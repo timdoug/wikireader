@@ -1,0 +1,37 @@
+From: Tim Douglas <me@timdoug.com>
+Subject: [PATCH] mm/nommu: fail a direct mapping whose end wraps
+
+The WikiReader's copy of the upstream patch "mm/nommu: fail a mapping
+that wraps or overlaps the process's own", without its overlap check:
+fixes/0029 here keeps exact aliases of one range in a process and
+rejects partial overlaps, and devmem-test relies on mapping a page of
+its own memory through /dev/mem.
+
+The address of a direct shared mapping is returned by the driver's
+get_unmapped_area() hook and used as it is. A range that ends at the top
+of the address space, such as the last page of a 32-bit one through
+/dev/mem, wraps vm_end to zero. Fail it with -ENOMEM.
+
+Signed-off-by: Tim Douglas <me@timdoug.com>
+
+diff --git a/mm/nommu.c b/mm/nommu.c
+index d1b4dcb6fc..b56c6a8a76 100644
+--- a/mm/nommu.c
++++ b/mm/nommu.c
+@@ -1244,8 +1244,15 @@ unsigned long do_mmap(struct file *file,
+ 				/* As above: a copy, not the file's pages. */
+ 				capabilities &= ~NOMMU_MAP_DIRECT;
+ 			} else {
++				unsigned long end;
++
++				/* The VMA end must not wrap to zero. */
++				if (check_add_overflow(addr, len, &end)) {
++					ret = -ENOMEM;
++					goto error_just_free;
++				}
+ 				vma->vm_start = region->vm_start = addr;
+-				vma->vm_end = region->vm_end = addr + len;
++				vma->vm_end = region->vm_end = end;
+ 			}
+ 		}
+ 	}

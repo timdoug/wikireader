@@ -3,10 +3,11 @@ Subject: [PATCH] mm/nommu: allow regions that start at the same address
 
 add_nommu_region() orders the global region tree by start address and
 calls BUG() when a different region already starts at the same address.
-Direct mappings of character devices can overlap other regions (see the
-comment above the search for shareable regions in do_mmap()), so the
-case is reachable from userspace: a /dev/mem mapping of the physical
-page that backs another process's anonymous mapping panics the kernel:
+Direct mappings of character devices and memory-backed files can overlap
+other regions (see the comment above the search for shareable regions in
+do_mmap()), so the case is reachable from userspace: once /dev/mem can be
+mapped on NOMMU, a /dev/mem mapping of the physical page that backs
+another process's anonymous mapping panics the kernel:
 
   kernel BUG at mm/nommu.c:490!
   Kernel panic - not syncing: Fatal exception in interrupt
@@ -16,19 +17,65 @@ shareable regions of a file and by /proc/maps, and both walks are
 correct when start addresses are equal. Order regions with equal starts
 by the address of their struct vm_region.
 
-Reproduced on QEMU's riscv64 virt machine with nommu_virt_defconfig plus
-CONFIG_DEVMEM=y and CONFIG_STRICT_DEVMEM=n, on top of the previous
-patch, which makes /dev/mem mappable on NOMMU again. With this patch the
-/dev/mem mapping succeeds, and reading it gives the other process's
-data.
+With CONFIG_DEBUG_NOMMU_REGIONS, validate_nommu_regions() calls BUG()
+for any overlap between neighbouring regions, so the same mapping, and
+any direct mapping that overlaps another region, also panics there.
+Check every region's start against the one before it, and check that
+the memory allocated for copies (VM_MAPPED_COPY, which anonymous and
+private copied mappings carry) never overlaps another copy's, tracking
+the highest end of the copies so far across the direct mappings ordered
+between them. Direct mappings may overlap anything.
 
 Fixes: 8feae13110d6 ("NOMMU: Make VMAs per MM as for MMU-mode linux")
 Signed-off-by: Tim Douglas <me@timdoug.com>
 
 diff --git a/mm/nommu.c b/mm/nommu.c
+index 6c6f953296..362ad812cd 100644
 --- a/mm/nommu.c
 +++ b/mm/nommu.c
-@@ -496,8 +496,11 @@
+@@ -437,26 +437,27 @@ void __init mmap_init(void)
+ #ifdef CONFIG_DEBUG_NOMMU_REGIONS
+ static noinline void validate_nommu_regions(void)
+ {
+-	struct vm_region *region, *last;
+-	struct rb_node *p, *lastp;
++	struct vm_region *region, *last = NULL;
++	unsigned long copy_top = 0;
++	struct rb_node *p;
+ 
+-	lastp = rb_first(&nommu_region_tree);
+-	if (!lastp)
+-		return;
+-
+-	last = rb_entry(lastp, struct vm_region, vm_rb);
+-	BUG_ON(last->vm_end <= last->vm_start);
+-	BUG_ON(last->vm_top < last->vm_end);
+-
+-	while ((p = rb_next(lastp))) {
++	for (p = rb_first(&nommu_region_tree); p; p = rb_next(p)) {
+ 		region = rb_entry(p, struct vm_region, vm_rb);
+-		last = rb_entry(lastp, struct vm_region, vm_rb);
+ 
+ 		BUG_ON(region->vm_end <= region->vm_start);
+ 		BUG_ON(region->vm_top < region->vm_end);
+-		BUG_ON(region->vm_start < last->vm_top);
++		BUG_ON(last && region->vm_start < last->vm_start);
+ 
+-		lastp = p;
++		/*
++		 * A direct mapping may overlap other regions, but the memory
++		 * allocated for one copy never overlaps another copy's, even
++		 * with direct mappings ordered between them.
++		 */
++		if (region->vm_flags & VM_MAPPED_COPY) {
++			BUG_ON(region->vm_start < copy_top);
++			copy_top = region->vm_top;
++		}
++		last = region;
+ 	}
+ }
+ #else
+@@ -486,8 +487,11 @@ static void add_nommu_region(struct vm_region *region)
  			p = &(*p)->rb_right;
  		else if (pregion == region)
  			return;
@@ -41,3 +88,4 @@ diff --git a/mm/nommu.c b/mm/nommu.c
  	}
  
  	rb_link_node(&region->vm_rb, parent, p);
+

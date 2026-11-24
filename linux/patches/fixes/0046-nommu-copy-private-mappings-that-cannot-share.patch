@@ -18,15 +18,15 @@ names or lines.  A private mapping in either case now gets a private
 copy, as MAP_PRIVATE allows; shared mappings are unchanged.
 
 Signed-off-by: Tim Douglas <me@timdoug.com>
----
+
+diff --git a/mm/nommu.c b/mm/nommu.c
+index 8df5b7d242..d1b4dcb6fc 100644
 --- a/mm/nommu.c
 +++ b/mm/nommu.c
-@@ -1025,6 +1025,18 @@
- 	       len, current->pid, current->comm);
- 	show_mem();
+@@ -1031,6 +1031,18 @@ static int do_mmap_private(struct vm_area_struct *vma,
  	return -ENOMEM;
-+}
-+
+ }
+ 
 +/*
 + * Whether [start, end) would partly overlap one of mm's mappings.  A Maple
 + * Tree slot holds one VMA, so such a range cannot be registered.
@@ -37,10 +37,12 @@ Signed-off-by: Tim Douglas <me@timdoug.com>
 +	struct vm_area_struct *vma = find_vma_intersection(mm, start, end);
 +
 +	return vma && (vma->vm_start != start || vma->vm_end != end);
- }
- 
++}
++
  /*
-@@ -1142,11 +1154,22 @@
+  * handle mapping creation for uClinux
+  */
+@@ -1160,12 +1172,23 @@ unsigned long do_mmap(struct file *file,
  			 * mappings */
  			if ((pregion->vm_pgoff != pgoff || rpglen != pglen) &&
  			    !(pgoff >= pregion->vm_pgoff && pgend <= rpgend)) {
@@ -53,7 +55,7 @@ Signed-off-by: Tim Douglas <me@timdoug.com>
  					goto sharing_violation;
  				continue;
  			}
-+
+ 
 +			/* A private mapping inside one of this process's own
 +			 * mappings of the region, such as a program reading
 +			 * its own executable, gets a copy instead. */
@@ -62,19 +64,20 @@ Signed-off-by: Tim Douglas <me@timdoug.com>
 +			if (!(vm_flags & VM_SHARED) &&
 +			    nommu_overlaps_partly(current->mm, start, start + len))
 +				continue;
- 
++
  			/* we've found a region we can share */
  			pregion->vm_usage++;
-@@ -1200,6 +1223,12 @@
- 				/* The VMA end must not wrap past TASK_SIZE. */
- 				ret = -ENOMEM;
- 				goto error_just_free;
+ 			vma->vm_region = pregion;
+@@ -1213,6 +1236,12 @@ unsigned long do_mmap(struct file *file,
+ 				if (!(capabilities & NOMMU_MAP_COPY))
+ 					goto error_just_free;
+ 
++				capabilities &= ~NOMMU_MAP_DIRECT;
 +			} else if (!(vm_flags & VM_SHARED) &&
 +				   (capabilities & NOMMU_MAP_COPY) &&
 +				   nommu_overlaps_partly(current->mm, addr,
 +							 addr + len)) {
 +				/* As above: a copy, not the file's pages. */
-+				capabilities &= ~NOMMU_MAP_DIRECT;
+ 				capabilities &= ~NOMMU_MAP_DIRECT;
  			} else {
  				vma->vm_start = region->vm_start = addr;
- 				vma->vm_end = region->vm_end = addr + len;

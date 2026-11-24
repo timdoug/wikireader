@@ -66,6 +66,7 @@ def main():
              "c33_mmap_errors/1-1": ["mmap-errors.c"],
              "c33_poll_events/1-1": ["poll-events.c"],
              "c33_nommu_mappings/1-1": ["nommu-mappings.c"],
+             "c33_nommu_warnings/1-1": ["nommu-warnings.c"],
              "c33_syscall_entry/1-1": ["syscall-entry.c"]}
     if args.port_tests:
         cases = sorted(local)

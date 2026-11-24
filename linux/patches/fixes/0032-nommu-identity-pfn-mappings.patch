@@ -14,13 +14,17 @@ NOMMU every /dev/mem mmap() fails after two WARNs:
 On NOMMU, a driver's get_unmapped_area() hook returns the physical
 address of the range that the driver then remaps, so a direct mapping is
 an identity mapping, and the NOMMU remap_pfn_range() returns success
-only for an identity mapping. Add remap_pfn_range_prepare() with the
-same check and the same VMA flags, call it and
-io_remap_pfn_range_prepare() from mmap_action_prepare(), and complete a
-prepared MMAP_REMAP_PFN action without further work.
+only for an identity mapping. Add remap_pfn_range_prepare(), which
+checks that the address is page aligned and that its page frame is the
+one requested, comparing frame numbers so that no high bits are shifted
+out, then that the range ends without wrapping inside the VMA, and sets
+the same VMA flags. Call it and io_remap_pfn_range_prepare() from
+mmap_action_prepare(), and complete a prepared MMAP_REMAP_PFN action
+without further work.
 
-A direct mapping of the last page of a 32-bit address space ends at
-2^32, which wraps vm_end to zero. Fail such a mapping with -ENOMEM.
+The previous patches make this safe: a /dev/mem mapping that aliases
+another region's start no longer hits BUG(), and one that overlaps the
+process's own mapping or wraps fails cleanly.
 
 Reproduced on QEMU's riscv64 virt machine with nommu_virt_defconfig plus
 CONFIG_DEVMEM=y and CONFIG_STRICT_DEVMEM=n: mapping offset 0x80000000 of
@@ -31,21 +35,10 @@ Fixes: ab04945f91bc ("mm: update mem char driver to use mmap_prepare")
 Signed-off-by: Tim Douglas <me@timdoug.com>
 
 diff --git a/mm/nommu.c b/mm/nommu.c
-index efbb86f0d..fc7301ef9 100644
+index bfd58c0cbe..1dbe5a3cc4 100644
 --- a/mm/nommu.c
 +++ b/mm/nommu.c
-@@ -1190,6 +1190,10 @@ unsigned long do_mmap(struct file *file,
- 					goto error_just_free;
- 
- 				capabilities &= ~NOMMU_MAP_DIRECT;
-+			} else if (addr > TASK_SIZE - len) {
-+				/* The VMA end must not wrap past TASK_SIZE. */
-+				ret = -ENOMEM;
-+				goto error_just_free;
- 			} else {
- 				vma->vm_start = region->vm_start = addr;
- 				vma->vm_end = region->vm_end = addr + len;
-@@ -1751,6 +1755,20 @@ int remap_pfn_range(struct vm_area_struct *vma, unsigned long addr,
+@@ -1660,6 +1660,26 @@ int remap_pfn_range(struct vm_area_struct *vma, unsigned long addr,
  }
  EXPORT_SYMBOL(remap_pfn_range);
  
@@ -53,11 +46,17 @@ index efbb86f0d..fc7301ef9 100644
 +{
 +	const struct mmap_action *action = &desc->action;
 +	const unsigned long start = action->remap.start;
++	unsigned long end;
 +
-+	/* The driver's get_unmapped_area() hook returned this address. */
-+	if (start != (action->remap.start_pfn << PAGE_SHIFT) ||
-+	    !range_in_vma_desc(desc, start, start + action->remap.size))
++	/*
++	 * The driver's get_unmapped_area() hook returned the physical
++	 * address, so the mapping can only be the identity mapping.
++	 */
++	if (!PAGE_ALIGNED(start) || action->remap.start_pfn != start >> PAGE_SHIFT)
 +		return -EINVAL;
++	if (check_add_overflow(start, action->remap.size, &end) ||
++	    !range_in_vma_desc(desc, start, end))
++		return -EFAULT;
 +
 +	vma_desc_set_flags_mask(desc, VMA_REMAP_FLAGS);
 +	return 0;
@@ -67,7 +66,7 @@ index efbb86f0d..fc7301ef9 100644
  {
  	unsigned long pfn = start >> PAGE_SHIFT;
 diff --git a/mm/util.c b/mm/util.c
-index 80f6c7148..2c3909ebf 100644
+index 80f6c71484..2c3909ebf6 100644
 --- a/mm/util.c
 +++ b/mm/util.c
 @@ -1607,7 +1607,9 @@ int mmap_action_prepare(struct vm_area_desc *desc)
@@ -91,3 +90,4 @@ index 80f6c7148..2c3909ebf 100644
  	case MMAP_IO_REMAP_PFN:
  	case MMAP_SIMPLE_IO_REMAP:
  	case MMAP_KERNEL_PAGES:
+

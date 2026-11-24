@@ -8,14 +8,15 @@ for a larger order fails and prints a WARNING with a stack trace the
 first time it happens. Any unprivileged program reaches it with one
 large mmap() or malloc():
 
-  WARNING: mm/page_alloc.c:5394 at __alloc_frozen_pages_noprof+0x2c8/0x862
+  WARNING: mm/page_alloc.c:5407 at __alloc_frozen_pages_noprof+0x2c8/0x862
   ...
   do_mmap+0x550/0x73c
   vm_mmap_pgoff+0x88/0xc0
 
-Check the order first and fail such a mapping through the existing
-allocation-failure path, which returns -ENOMEM and prints the usual
-"Allocation of length ... failed" report.
+Check the order first and fail such a mapping with -ENOMEM. A block of
+MAX_PAGE_ORDER itself is still allocated. The request cannot succeed
+however much memory is free, so the allocation-failure report, with its
+show_mem() dump, is not printed for it.
 
 Reproduced on QEMU's riscv64 virt machine with nommu_virt_defconfig: an
 8 MiB MAP_PRIVATE | MAP_ANONYMOUS mmap() fails with -ENOMEM either way,
@@ -23,16 +24,18 @@ and the WARNING only appears without this patch.
 
 Signed-off-by: Tim Douglas <me@timdoug.com>
 
----
+diff --git a/mm/nommu.c b/mm/nommu.c
+index 2209f39a73..da417979a8 100644
 --- a/mm/nommu.c
 +++ b/mm/nommu.c
-@@ -967,6 +967,9 @@ static int do_mmap_private(struct vm_area_struct *vma,
+@@ -956,6 +956,9 @@ static int do_mmap_private(struct vm_area_struct *vma,
  	 *   we're allocating is smaller than a page
  	 */
  	order = get_order(len);
 +	/* alloc_pages_exact() fails, with a WARN, above MAX_PAGE_ORDER. */
 +	if (order > MAX_PAGE_ORDER)
-+		goto enomem;
++		return -ENOMEM;
  	total = 1 << order;
  	point = len >> PAGE_SHIFT;
  
+

@@ -1,20 +1,33 @@
 From: Tim Douglas <me@timdoug.com>
-Subject: [PATCH] mm/nommu: unmapping an unmapped range succeeds
+Subject: [PATCH] mm/nommu: succeed in unmapping a range with no mappings in it
 
-Unmapping an already unmapped range is a successful no-op, including on
-NOMMU. Keep rejecting unsupported partial file mappings, and reject address
-wraparound before looking for overlapping VMAs.
+munmap() of a range that doesn't hold a mapping returns -EINVAL on
+NOMMU kernels and logs "munmap of memory not mmapped by process", up to
+five times a boot. Under POSIX such a call doesn't have any effect,
+munmap(2) lists it as not an error, and MMU kernels return 0. A NOMMU
+program that unmaps a region twice, or a library that unmaps a range it
+never mapped in full, therefore fails only on NOMMU.
+
+Return 0 when the range doesn't contain a mapping, if the start is page
+aligned; an unaligned start still fails with -EINVAL there, which
+matches MMU kernels. A mapping found by the search keeps the existing
+rules, so a private file mapping, which may begin at an unaligned
+address because of XIP, can still be unmapped with its own address. A
+range whose end wraps fails with -EINVAL before the search, which would
+otherwise run with an end below its start.
 
 Signed-off-by: Tim Douglas <me@timdoug.com>
 
 diff --git a/mm/nommu.c b/mm/nommu.c
+index 9dec6c9438..ba4b21d1b3 100644
 --- a/mm/nommu.c
 +++ b/mm/nommu.c
-@@ -1435,19 +1435,14 @@
+@@ -1513,20 +1513,17 @@ int do_munmap(struct mm_struct *mm, unsigned long start, size_t len, struct list
+ 	if (len == 0)
  		return -EINVAL;
  
- 	end = start + len;
-+	if (end < start)
+-	end = start + len;
++	if (check_add_overflow(start, len, &end))
 +		return -EINVAL;
  
  	/* find the first potentially overlapping VMA */
@@ -29,9 +42,13 @@ diff --git a/mm/nommu.c b/mm/nommu.c
 -		}
 -		return -EINVAL;
 -	}
-+	/* POSIX permits ranges that contain no mapped pages. */
++	/*
++	 * An empty range is not an error. Only a mapping's own start may be
++	 * unaligned: a private file mapping may be XIP.
++	 */
 +	if (!vma)
 +		return offset_in_page(start) ? -EINVAL : 0;
  
  	/* we're allowed to split an anonymous VMA but not a file-backed one */
  	if (vma->vm_file) {
+

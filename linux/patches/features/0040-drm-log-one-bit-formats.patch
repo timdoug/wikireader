@@ -1,19 +1,21 @@
 From: Tim Douglas <me@timdoug.com>
 Subject: [PATCH] drm/log: draw the one-bit monochrome formats
 
-drm_log picks the first format of the primary plane that drm_draw
-converts to, which on a monochrome panel's driver is now its own R1 or
-D1, a bit a pixel, rather than XRGB8888 at 32 times the memory and a
-conversion for every line.  Its glyphs are placed by column there, since
-a pixel has no bytes to step by.  A line is cleared to black, which is
-not a zero byte in D1, where a set bit is dark, and so is the new buffer;
-the timestamp prefix, which one bit a pixel cannot shade, is drawn in the
-text's color.
+drm_log draws in the first format of the primary plane that drm_draw can
+convert to. A plane that offers only R1 or D1 had none, and no log was
+shown; with the previous patch the log is drawn in that format, and on
+a plane that lists R1 or D1 before XRGB8888 it is drawn at a bit a pixel
+instead of 32.
+
+Glyphs are placed by column, since a pixel doesn't have a byte offset
+of its own. A line and a new buffer are cleared to black, which in D1
+is a byte of ones. The timestamp prefix cannot be shaded at one bit a
+pixel, so it is drawn in the text's color.
 
 Signed-off-by: Tim Douglas <me@timdoug.com>
----
+
 diff --git a/drivers/gpu/drm/clients/drm_log.c b/drivers/gpu/drm/clients/drm_log.c
-index 4654091fe..2ed708eb1 100644
+index 4654091fe1..d02c6e91a1 100644
 --- a/drivers/gpu/drm/clients/drm_log.c
 +++ b/drivers/gpu/drm/clients/drm_log.c
 @@ -49,6 +49,7 @@ struct drm_log_scanout {
@@ -68,7 +70,7 @@ index 4654091fe..2ed708eb1 100644
  	scanout->prefix_color = drm_draw_color_from_xrgb8888(0x4e9a06, format);
 +	/*
 +	 * A line is cleared to black, which is a zero byte but in D1, where a
-+	 * set bit is dark; and one bit a pixel has no shade for the prefix.
++	 * set bit is dark; and one bit a pixel cannot shade the prefix.
 +	 */
 +	if (drm_draw_is_mono(format)) {
 +		struct drm_framebuffer *fb = scanout->buffer->fb;
@@ -85,3 +87,4 @@ index 4654091fe..2ed708eb1 100644
  	return 0;
  }
  
+

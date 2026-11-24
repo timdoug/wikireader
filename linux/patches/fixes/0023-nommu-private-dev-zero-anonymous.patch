@@ -1,0 +1,46 @@
+From: Tim Douglas <me@timdoug.com>
+Subject: [PATCH] mm/nommu: make MAP_PRIVATE /dev/zero mappings anonymous
+
+A private mapping of /dev/zero on a NOMMU kernel fails with -EINVAL and
+a "kernel read not supported for file /dev/zero" warning.
+zero_mmap_capabilities() offers only NOMMU_MAP_COPY, so do_mmap_private()
+allocates a private copy and fills it with kernel_read(). A file with
+both ->read and ->read_iter is not supported by __kernel_read(), and
+/dev/zero has had both since commit 99f667352f6c.
+
+On MMU kernels, mm/vma.c turns a MAP_PRIVATE mapping of /dev/zero into
+an anonymous mapping. Do the same on NOMMU once the request has been
+validated against the file: the mapping is then allocated and zeroed
+on the anonymous path, and doesn't hold a reference to the file.
+MAP_UNINITIALIZED is cleared for such a mapping, since it applies to
+anonymous requests and the caller asked for the device's zeros.
+
+Fixes: 99f667352f6c ("/dev/zero: also implement ->read")
+Signed-off-by: Tim Douglas <me@timdoug.com>
+
+diff --git a/mm/nommu.c b/mm/nommu.c
+index da417979a8..9dec6c9438 100644
+--- a/mm/nommu.c
++++ b/mm/nommu.c
+@@ -1046,6 +1046,20 @@ unsigned long do_mmap(struct file *file,
+ 	if (ret < 0)
+ 		return ret;
+ 
++	/*
++	 * MAP_PRIVATE /dev/zero is an ancient way of getting an anonymous
++	 * mapping, and mm/vma.c makes it a truly anonymous one. Do the same
++	 * here, rather than filling a private copy through kernel_read(),
++	 * which /dev/zero does not support because it has both ->read and
++	 * ->read_iter.
++	 */
++	if ((flags & MAP_TYPE) == MAP_PRIVATE && file_is_dev_zero(file)) {
++		file = NULL;
++		pgoff = 0;
++		/* The device's memory is zeroed, whatever the flags. */
++		flags &= ~MAP_UNINITIALIZED;
++	}
++
+ 	if (current->mm->map_count >= get_sysctl_max_map_count())
+ 		return -ENOMEM;
+ 
+

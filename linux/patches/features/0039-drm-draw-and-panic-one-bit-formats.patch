@@ -1,21 +1,24 @@
 From: Tim Douglas <me@timdoug.com>
 Subject: [PATCH] drm/draw, drm/panic: draw the one-bit monochrome formats
 
-drm_draw converted colors to and blitted fonts into formats of two to
-four bytes a pixel; drm_panic, which draws with it, gave up on any other.
-DRM has R1 and D1, a bit a pixel, lit or dark where set, the leftmost in
-the high bit, which a monochrome panel's driver offers.
+drm_draw converts colors to, and blits glyphs into, formats of two to
+four bytes a pixel, and the panic screen is drawn only through it, so a
+plane in DRM_FORMAT_R1 or DRM_FORMAT_D1 doesn't get a panic screen. Those
+formats hold a bit a pixel, the leftmost in the most significant bit,
+with a set bit lit in R1 and dark in D1; a monochrome panel's driver can
+offer one of them as its plane's only format.
 
-A color converts to them by its BT.601 luma, lit at half or more.
-drm_draw_blit1() and drm_draw_fill1() take the rectangle's first column in
-pixels, since a pixel has no bytes to step by, and drm_draw_is_mono() says
-which formats need them.  drm_panic blits and fills those formats through
-them, into a mapping; one bit a pixel given as pages is not drawn.
+Convert a color to them by its BT.601 luma, lit at half or more. Add
+drm_draw_blit1() and drm_draw_fill1(), which take the rectangle's first
+column in pixels because a pixel doesn't have a byte offset of its own,
+and drm_draw_is_mono() to identify the formats that need them. The panic
+screen is drawn in those formats into a mapped buffer or through
+set_pixel; a one-bit buffer given as pages is rejected with -EINVAL.
 
 Signed-off-by: Tim Douglas <me@timdoug.com>
----
+
 diff --git a/drivers/gpu/drm/drm_draw.c b/drivers/gpu/drm/drm_draw.c
-index 5043baf90..1ae46886b 100644
+index 5043baf901..3a5941492d 100644
 --- a/drivers/gpu/drm/drm_draw.c
 +++ b/drivers/gpu/drm/drm_draw.c
 @@ -25,6 +25,8 @@
@@ -36,7 +39,7 @@ index 5043baf90..1ae46886b 100644
 + * @format: format
 + *
 + * R1 and D1 keep eight pixels a byte, the leftmost in the most significant
-+ * bit, and have no bytes a pixel to step by: they are drawn with
++ * bit, and don't have whole bytes a pixel to step by: they are drawn with
 + * drm_draw_blit1() and drm_draw_fill1(), which take a pixel offset.
 + *
 + * Returns:
@@ -198,7 +201,7 @@ index 5043baf90..1ae46886b 100644
  		     unsigned int height, unsigned int width,
  		     u16 color)
 diff --git a/drivers/gpu/drm/drm_draw_internal.h b/drivers/gpu/drm/drm_draw_internal.h
-index 44ddcee47..71d9cd08b 100644
+index 44ddcee474..71d9cd08bb 100644
 --- a/drivers/gpu/drm/drm_draw_internal.h
 +++ b/drivers/gpu/drm/drm_draw_internal.h
 @@ -19,8 +19,15 @@ static inline bool drm_draw_is_pixel_fg(const u8 *sbuf8, unsigned int spitch, in
@@ -229,7 +232,7 @@ index 44ddcee47..71d9cd08b 100644
  		     unsigned int height, unsigned int width,
  		     u16 color);
 diff --git a/drivers/gpu/drm/drm_panic_helper.c b/drivers/gpu/drm/drm_panic_helper.c
-index 8913c3d22..ba029eed7 100644
+index 8913c3d22e..ba029eed7b 100644
 --- a/drivers/gpu/drm/drm_panic_helper.c
 +++ b/drivers/gpu/drm/drm_panic_helper.c
 @@ -253,6 +253,12 @@ static void drm_panic_helper_blit(struct drm_scanout_buffer *sb, struct drm_rect
@@ -269,3 +272,4 @@ index 8913c3d22..ba029eed7 100644
  	drm_panic_helper_set_description(description);
  
  	ret = draw_panic_helper_dispatch(&sb, panic_type, fg_color, bg_color, qr_version);
+

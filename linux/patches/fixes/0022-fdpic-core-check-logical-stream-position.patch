@@ -1,18 +1,24 @@
 From: Tim Douglas <me@timdoug.com>
-Subject: [PATCH] binfmt_elf_fdpic: check the logical core stream position
+Subject: [PATCH] binfmt_elf_fdpic: check the logical core dump position
 
-Pipes do not advance file->f_pos, so a successful piped FDPIC core dump
-always triggers the final size warning. The coredump helpers already
-track the stream position independently of the output file. Include
-any pending skip, which is also part of the logical position.
+Every FDPIC core dump through a core_pattern pipe ends with
+
+  elf_core_dump: file->f_pos (0) != offset (N)
+
+because a pipe's f_pos is never advanced. The position in the dump is
+kept in cprm->pos by the dump helpers, whatever the output, and a skip at
+the end is still pending in cprm->to_skip, so check their sum instead.
+
+The check is kept to catch a mismatch between the headers and the data
+written; binfmt_elf.c doesn't have such a check.
 
 Signed-off-by: Tim Douglas <me@timdoug.com>
 
 diff --git a/fs/binfmt_elf_fdpic.c b/fs/binfmt_elf_fdpic.c
-index d3872169f..0582d1e49 100644
+index 1cab2a863c..e59b9518f5 100644
 --- a/fs/binfmt_elf_fdpic.c
 +++ b/fs/binfmt_elf_fdpic.c
-@@ -1649,11 +1649,11 @@ static bool elf_fdpic_core_dump(struct coredump_params *cprm)
+@@ -1706,11 +1706,11 @@ static bool elf_fdpic_core_dump(struct coredump_params *cprm)
  			goto end_coredump;
  	}
  

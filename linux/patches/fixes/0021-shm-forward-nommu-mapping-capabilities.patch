@@ -1,21 +1,37 @@
 From: Tim Douglas <me@timdoug.com>
-Subject: [PATCH] ipc/shm: forward NOMMU mapping capabilities
+Subject: [PATCH] ipc/shm: forward the backing file's NOMMU mapping capabilities
 
-Forward backing-file mapping capabilities through the System V shm
-wrapper, so NOMMU shmat can use the direct ramfs-backed shared mapping.
+shmat() of a System V shared memory segment fails with -ENODEV on NOMMU
+kernels. A shared mapping there needs NOMMU_MAP_DIRECT, and since commit
+b4caecd48005 the capabilities come from f_op->mmap_capabilities. The shm
+file wraps the shmem (ramfs) file whose pages back the segment, but its
+file_operations don't have mmap_capabilities, so validate_mmap_request()
+gives it the default for a regular file, NOMMU_MAP_COPY alone, and the
+MAP_SHARED request fails. Before that commit, the capabilities were
+found through the backing_dev_info of the mapping, which the shm file
+shares.
 
+Report the backing file's capabilities from the shm file. The hugetlb
+variant of the operations needs an MMU, so it is left alone.
+
+Fixes: b4caecd48005 ("fs: introduce f_op->mmap_capabilities for nommu mmap support")
 Signed-off-by: Tim Douglas <me@timdoug.com>
 
 diff --git a/ipc/shm.c b/ipc/shm.c
+index 83ac223352..d787810fce 100644
 --- a/ipc/shm.c
 +++ b/ipc/shm.c
-@@ -659,8 +659,24 @@
+@@ -657,8 +657,28 @@ static unsigned long shm_get_unmapped_area(struct file *file,
  						pgoff, flags);
  }
  
 +#ifndef CONFIG_MMU
-+/* The wrapper must preserve the backing file's direct mapping support.
-+ * Without this, NOMMU assumes an ordinary file and rejects MAP_SHARED. */
++/*
++ * Report the backing file's capabilities, so that a MAP_SHARED mapping of
++ * the segment is made on the backing file's pages. Without them the
++ * segment gets the default for a regular file, which cannot be mapped
++ * shared.
++ */
 +static unsigned int shm_mmap_capabilities(struct file *file)
 +{
 +	struct shm_file_data *sfd = shm_file_data(file);
@@ -27,16 +43,6 @@ diff --git a/ipc/shm.c b/ipc/shm.c
 +#endif
 +
  static const struct file_operations shm_file_operations = {
- 	.mmap		= shm_mmap,
-+#ifndef CONFIG_MMU
-+	.mmap_capabilities = shm_mmap_capabilities,
-+#endif
- 	.fsync		= shm_fsync,
- 	.release	= shm_release,
- 	.get_unmapped_area	= shm_get_unmapped_area,
-@@ -674,6 +690,9 @@
-  */
- static const struct file_operations shm_file_operations_huge = {
  	.mmap		= shm_mmap,
 +#ifndef CONFIG_MMU
 +	.mmap_capabilities = shm_mmap_capabilities,
