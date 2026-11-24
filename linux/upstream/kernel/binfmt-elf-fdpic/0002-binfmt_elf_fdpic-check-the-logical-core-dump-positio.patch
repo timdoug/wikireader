@@ -1,0 +1,51 @@
+From a7d054d3372902d29b90e9869ef23ef5ec949b56 Mon Sep 17 00:00:00 2001
+From: Tim Douglas <me@timdoug.com>
+Date: Mon, 23 Nov 2026 23:50:01 -0500
+Subject: [PATCH 2/2] binfmt_elf_fdpic: check the logical core dump position
+To: Kees Cook <kees@kernel.org>
+Cc: Alexander Viro <viro@zeniv.linux.org.uk>,
+    Christian Brauner <brauner@kernel.org>,
+    Jan Kara <jack@suse.cz>,
+    Greg Ungerer <gerg@linux-m68k.org>,
+    linux-fsdevel@vger.kernel.org,
+    linux-mm@kvack.org,
+    linux-kernel@vger.kernel.org
+
+Every FDPIC core dump through a core_pattern pipe ends with
+
+  elf_core_dump: file->f_pos (0) != offset (N)
+
+because a pipe's f_pos is never advanced. The position in the dump is
+kept in cprm->pos by the dump helpers, whatever the output, and a skip at
+the end is still pending in cprm->to_skip, so check their sum instead.
+
+The check is kept to catch a mismatch between the headers and the data
+written; binfmt_elf.c doesn't have such a check.
+
+Signed-off-by: Tim Douglas <me@timdoug.com>
+---
+ fs/binfmt_elf_fdpic.c | 6 +++---
+ 1 file changed, 3 insertions(+), 3 deletions(-)
+
+diff --git a/fs/binfmt_elf_fdpic.c b/fs/binfmt_elf_fdpic.c
+index 1cab2a863c..e59b9518f5 100644
+--- a/fs/binfmt_elf_fdpic.c
++++ b/fs/binfmt_elf_fdpic.c
+@@ -1706,11 +1706,11 @@ static bool elf_fdpic_core_dump(struct coredump_params *cprm)
+ 			goto end_coredump;
+ 	}
+ 
+-	if (cprm->file->f_pos != offset) {
++	if (cprm->pos + cprm->to_skip != offset) {
+ 		/* Sanity check */
+ 		printk(KERN_WARNING
+-		       "elf_core_dump: file->f_pos (%lld) != offset (%lld)\n",
+-		       cprm->file->f_pos, offset);
++		       "elf_core_dump: position (%lld) != offset (%lld)\n",
++		       cprm->pos + cprm->to_skip, offset);
+ 	}
+ 
+ 	ret = true;
+-- 
+2.47.3
+

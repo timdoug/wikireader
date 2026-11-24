@@ -1,0 +1,56 @@
+From 11fed2249f29287f2ee3fd149f19ae88710d3d28 Mon Sep 17 00:00:00 2001
+From: Tim Douglas <me@timdoug.com>
+Date: Tue, 24 Nov 2026 11:14:15 -0500
+Subject: [RFC PATCH 0/3] drm/draw: the one-bit monochrome formats for drm_panic and drm_log
+To: Jocelyn Falempe <jfalempe@redhat.com>
+Cc: Javier Martinez Canillas <javierm@redhat.com>,
+    Maarten Lankhorst <maarten.lankhorst@linux.intel.com>,
+    Maxime Ripard <mripard@kernel.org>,
+    Thomas Zimmermann <tzimmermann@suse.de>,
+    David Airlie <airlied@gmail.com>,
+    Simona Vetter <simona@ffwll.ch>,
+    dri-devel@lists.freedesktop.org,
+    linux-kernel@vger.kernel.org
+
+This adds the one-bit formats, DRM_FORMAT_R1 and DRM_FORMAT_D1, to
+drm_draw, so that the panic screen and drm_log can be drawn on a plane
+in either of them, with KUnit tests for the panic screen.
+
+I wrote it for the LCD controller of a NOMMU SoC (the Epson S1C33 in
+the WikiReader), whose only plane format is D1; that driver is not in
+the tree. Of the drivers in the tree that handle R1, none implements
+get_scanout_buffer, and those that list R1 as a plane format list
+XRGB8888 before it, so drm_log still draws in XRGB8888 there. Today the
+series therefore doesn't change anything for an in-tree driver, which
+is why it is an RFC: is this something you would take ahead of a user,
+for example for a monochrome driver adding panic support?
+
+Patch 1 converts a color to one bit by its BT.601 luma and adds a blit
+and a fill that take the first column in pixels. Patch 2 lets drm_log
+draw in those formats. Patch 3 draws the user and kmsg screens at
+128x64, 400x240 and 237x99, into a buffer of zeros and into one of ones,
+and requires the two to match: every pixel is written. Without patch 1,
+the eight mapped-buffer cases fail; with it, all 46 cases of the suite
+pass under kunit.py on riscv64.
+
+checkpatch reports "Macros with complex values should be enclosed in
+parentheses" for the new mode list; the existing list in the same file
+gets the same report, and such a list cannot be parenthesized.
+
+Tim Douglas (3):
+  drm/draw, drm/panic: draw the one-bit monochrome formats
+  drm/log: draw the one-bit monochrome formats
+  drm/tests: test the panic screen at one bit a pixel
+
+ drivers/gpu/drm/clients/drm_log.c             |  31 +++-
+ drivers/gpu/drm/drm_draw.c                    | 144 ++++++++++++++++++
+ drivers/gpu/drm/drm_draw_internal.h           |  11 ++
+ drivers/gpu/drm/drm_panic_helper.c            |  16 ++
+ drivers/gpu/drm/tests/drm_panic_helper_test.c |  84 ++++++++++
+ 5 files changed, 283 insertions(+), 3 deletions(-)
+
+
+base-commit: 2f50e0a0f9d319678a67715d4160ee890f5ee6f6
+-- 
+2.47.3
+

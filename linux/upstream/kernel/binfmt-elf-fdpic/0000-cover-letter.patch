@@ -1,0 +1,54 @@
+From a7d054d3372902d29b90e9869ef23ef5ec949b56 Mon Sep 17 00:00:00 2001
+From: Tim Douglas <me@timdoug.com>
+Date: Tue, 24 Nov 2026 00:06:17 -0500
+Subject: [PATCH 0/2] binfmt_elf_fdpic: the initial stack image and piped core dumps
+To: Kees Cook <kees@kernel.org>
+Cc: Alexander Viro <viro@zeniv.linux.org.uk>,
+    Christian Brauner <brauner@kernel.org>,
+    Jan Kara <jack@suse.cz>,
+    Greg Ungerer <gerg@linux-m68k.org>,
+    linux-fsdevel@vger.kernel.org,
+    linux-mm@kvack.org,
+    linux-kernel@vger.kernel.org
+
+Two fixes to the FDPIC ELF loader, found while porting Linux to a NOMMU
+CPU (the Epson S1C33) and reproduced on QEMU's riscv64 virt machine
+with nommu_virt_defconfig and on its ColdFire mcf5208evb machine.
+
+Patch 1: the loader copies the argument and environment image to the
+top of the NOMMU stack without checking that it fits in the stack
+allocated from PT_GNU_STACK. A large environment writes below the
+allocation; on riscv64 an 8 KB environment with an 8 KiB stack panics
+the kernel, and on ColdFire a 32 KB environment into the 16 KiB minimum
+stack makes the kernel jump to 0x78787878, the environment's "xxxx".
+The allocation is raised to hold the image plus three quarters of the
+requested size, and is unchanged when the image is at most a quarter of
+it, which covers ordinary execs.
+
+Patch 2: every FDPIC core dump through a core_pattern pipe ends with an
+"elf_core_dump: file->f_pos (0) != offset (N)" warning, because a pipe's
+f_pos is never advanced. The check now uses the dump's own position.
+
+The reproducer for patch 1 execs a program linked with PT_GNU_STACK
+sizes of 8 KiB, 64 KiB and the default, with environments from 2 bytes
+to the 128 KiB argument limit and with up to 60000 argv or envp entries,
+and checks that the image lies inside the stack mapping with the
+expected room below it. On both machines every layout passes, or fails
+with E2BIG when it is over the argument limit. The reproducer for patch
+2 sets core_pattern to a helper that reads the dump, and sends SIGQUIT
+to a child: the same dump arrives before and after the patch (1286144
+bytes on riscv64, 778240 on ColdFire), and only the unpatched kernel
+logs the warning.
+
+Tim Douglas (2):
+  binfmt_elf_fdpic: fit the initial NOMMU stack image into the stack
+  binfmt_elf_fdpic: check the logical core dump position
+
+ fs/binfmt_elf_fdpic.c | 69 +++++++++++++++++++++++++++++++++++++++----
+ 1 file changed, 63 insertions(+), 6 deletions(-)
+
+
+base-commit: 8d7fe9885c62fc9a95bf55d9db244d9672a8aadc
+-- 
+2.47.3
+

@@ -1,16 +1,18 @@
-From e819d4189db95743f8a68ae83d8dff73e88e08a6 Mon Sep 17 00:00:00 2001
+From a3145d458912050ec99083f017e18cdcc2c2c7be Mon Sep 17 00:00:00 2001
 From: Tim Douglas <me@timdoug.com>
 Date: Tue, 17 Nov 2026 23:00:13 -0500
-Subject: [PATCH 3/4] mm/nommu: check sharing only when a direct mapping
+Subject: [PATCH 4/7] mm/nommu: check sharing only when a direct mapping
  succeeded
 To: Andrew Morton <akpm@linux-foundation.org>
-Cc: Lorenzo Stoakes <ljs@kernel.org>,
-    "Liam R. Howlett" <liam@infradead.org>,
+Cc: "Liam R. Howlett" <liam@infradead.org>,
+    Lorenzo Stoakes <ljs@kernel.org>,
     Vlastimil Babka <vbabka@kernel.org>,
-    David Hildenbrand <david@kernel.org>,
     Jann Horn <jannh@google.com>,
     Pedro Falcato <pfalcato@suse.de>,
+    David Hildenbrand <david@kernel.org>,
     Mike Rapoport <rppt@kernel.org>,
+    Suren Baghdasaryan <surenb@google.com>,
+    Michal Hocko <mhocko@suse.com>,
     Greg Ungerer <gerg@linux-m68k.org>,
     linux-mm@kvack.org,
     linux-kernel@vger.kernel.org
@@ -47,10 +49,10 @@ Signed-off-by: Tim Douglas <me@timdoug.com>
  1 file changed, 1 insertion(+), 1 deletion(-)
 
 diff --git a/mm/nommu.c b/mm/nommu.c
-index 605cc4021a..ffa0c88c8e 100644
+index 151c69a186..b752505b0b 100644
 --- a/mm/nommu.c
 +++ b/mm/nommu.c
-@@ -932,7 +932,7 @@ static int do_mmap_private(struct vm_area_struct *vma,
+@@ -933,7 +933,7 @@ static int do_mmap_private(struct vm_area_struct *vma,
  	if (capabilities & NOMMU_MAP_DIRECT) {
  		ret = mmap_file(vma->vm_file, vma);
  		/* shouldn't return success if we're not sharing */

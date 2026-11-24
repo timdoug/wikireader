@@ -1,0 +1,111 @@
+From a0487765cdd0aaa5fb96e1fc9e4dbfbfb3655bf4 Mon Sep 17 00:00:00 2001
+From: Tim Douglas <me@timdoug.com>
+Date: Tue, 24 Nov 2026 10:53:00 -0500
+Subject: [PATCH 1/7] mm/nommu: allow regions that start at the same address
+To: Andrew Morton <akpm@linux-foundation.org>
+Cc: "Liam R. Howlett" <liam@infradead.org>,
+    Lorenzo Stoakes <ljs@kernel.org>,
+    Vlastimil Babka <vbabka@kernel.org>,
+    Jann Horn <jannh@google.com>,
+    Pedro Falcato <pfalcato@suse.de>,
+    David Hildenbrand <david@kernel.org>,
+    Mike Rapoport <rppt@kernel.org>,
+    Suren Baghdasaryan <surenb@google.com>,
+    Michal Hocko <mhocko@suse.com>,
+    Greg Ungerer <gerg@linux-m68k.org>,
+    linux-mm@kvack.org,
+    linux-kernel@vger.kernel.org
+
+add_nommu_region() orders the global region tree by start address and
+calls BUG() when a different region already starts at the same address.
+Direct mappings of character devices and memory-backed files can overlap
+other regions (see the comment above the search for shareable regions in
+do_mmap()), so the case is reachable from userspace: once /dev/mem can be
+mapped on NOMMU, a /dev/mem mapping of the physical page that backs
+another process's anonymous mapping panics the kernel:
+
+  kernel BUG at mm/nommu.c:490!
+  Kernel panic - not syncing: Fatal exception in interrupt
+
+The tree is only walked in order, by do_mmap() in the search for
+shareable regions of a file and by /proc/maps, and both walks are
+correct when start addresses are equal. Order regions with equal starts
+by the address of their struct vm_region.
+
+With CONFIG_DEBUG_NOMMU_REGIONS, validate_nommu_regions() calls BUG()
+for any overlap between neighbouring regions, so the same mapping, and
+any direct mapping that overlaps another region, also panics there.
+Check every region's start against the one before it, and check that
+the memory allocated for copies (VM_MAPPED_COPY, which anonymous and
+private copied mappings carry) never overlaps another copy's, tracking
+the highest end of the copies so far across the direct mappings ordered
+between them. Direct mappings may overlap anything.
+
+Fixes: 8feae13110d6 ("NOMMU: Make VMAs per MM as for MMU-mode linux")
+Signed-off-by: Tim Douglas <me@timdoug.com>
+---
+ mm/nommu.c | 34 +++++++++++++++++++---------------
+ 1 file changed, 19 insertions(+), 15 deletions(-)
+
+diff --git a/mm/nommu.c b/mm/nommu.c
+index 6c6f953296..362ad812cd 100644
+--- a/mm/nommu.c
++++ b/mm/nommu.c
+@@ -437,26 +437,27 @@ void __init mmap_init(void)
+ #ifdef CONFIG_DEBUG_NOMMU_REGIONS
+ static noinline void validate_nommu_regions(void)
+ {
+-	struct vm_region *region, *last;
+-	struct rb_node *p, *lastp;
++	struct vm_region *region, *last = NULL;
++	unsigned long copy_top = 0;
++	struct rb_node *p;
+ 
+-	lastp = rb_first(&nommu_region_tree);
+-	if (!lastp)
+-		return;
+-
+-	last = rb_entry(lastp, struct vm_region, vm_rb);
+-	BUG_ON(last->vm_end <= last->vm_start);
+-	BUG_ON(last->vm_top < last->vm_end);
+-
+-	while ((p = rb_next(lastp))) {
++	for (p = rb_first(&nommu_region_tree); p; p = rb_next(p)) {
+ 		region = rb_entry(p, struct vm_region, vm_rb);
+-		last = rb_entry(lastp, struct vm_region, vm_rb);
+ 
+ 		BUG_ON(region->vm_end <= region->vm_start);
+ 		BUG_ON(region->vm_top < region->vm_end);
+-		BUG_ON(region->vm_start < last->vm_top);
++		BUG_ON(last && region->vm_start < last->vm_start);
+ 
+-		lastp = p;
++		/*
++		 * A direct mapping may overlap other regions, but the memory
++		 * allocated for one copy never overlaps another copy's, even
++		 * with direct mappings ordered between them.
++		 */
++		if (region->vm_flags & VM_MAPPED_COPY) {
++			BUG_ON(region->vm_start < copy_top);
++			copy_top = region->vm_top;
++		}
++		last = region;
+ 	}
+ }
+ #else
+@@ -486,8 +487,11 @@ static void add_nommu_region(struct vm_region *region)
+ 			p = &(*p)->rb_right;
+ 		else if (pregion == region)
+ 			return;
++		/* Direct device mappings may alias another region's start. */
++		else if (region < pregion)
++			p = &(*p)->rb_left;
+ 		else
+-			BUG();
++			p = &(*p)->rb_right;
+ 	}
+ 
+ 	rb_link_node(&region->vm_rb, parent, p);
+-- 
+2.47.3
+

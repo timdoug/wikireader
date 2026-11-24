@@ -1,8 +1,8 @@
-From 50b6c4f3629176b77f70980b452669ec4f708cb8 Mon Sep 17 00:00:00 2001
+From b4ec605aa2d286206cef4f9986afc47045232f37 Mon Sep 17 00:00:00 2001
 From: Tim Douglas <me@timdoug.com>
 Date: Tue, 17 Nov 2026 23:22:54 -0500
-Subject: [PATCH] binfmt_elf_fdpic: fit the initial NOMMU stack image into the
- stack
+Subject: [PATCH 1/2] binfmt_elf_fdpic: fit the initial NOMMU stack image into
+ the stack
 To: Kees Cook <kees@kernel.org>
 Cc: Alexander Viro <viro@zeniv.linux.org.uk>,
     Christian Brauner <brauner@kernel.org>,
@@ -151,12 +151,6 @@ index d3872169f5..1cab2a863c 100644
  /*
   * present useful information to the program by shovelling it onto the new
   * process's stack
-
-base-commit: aebb7274476403040d582c61478df8f4a7bf9cd3
-prerequisite-patch-id: fe275a816be8b8a05aadbd94ca1d424208cda177
-prerequisite-patch-id: 5323d746edb41e3ff5ec488c81129bffb03a100d
-prerequisite-patch-id: 78f96e82e5a39b4ebb20fb4222d27e307900664f
-prerequisite-patch-id: 2984a5337263cd1718be6e29597a5f84166587e5
 -- 
 2.47.3
 

@@ -6,8 +6,8 @@
  *
  * Built several times with different -z stack-size values. Without
  * arguments, prints the stack pointer and the mapping bounds. With a
- * decimal argument, the PT_GNU_STACK size of this build, prints nothing
- * and exits with:
+ * decimal argument, the PT_GNU_STACK size of this build, doesn't print
+ * anything and exits with:
  *
  *   0  the image is inside the mapping, and the room below the stack
  *      pointer is at least min(size - image, size - size / 4), where size

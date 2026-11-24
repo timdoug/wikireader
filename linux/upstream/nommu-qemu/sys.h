@@ -12,6 +12,7 @@
 
 #define AT_FDCWD	-100
 #define O_RDONLY	0
+#define O_WRONLY	1
 #define O_RDWR		2
 #define O_SYNC		04010000
 #define PROT_READ	1
@@ -19,7 +20,12 @@
 #define MAP_SHARED	1
 #define MAP_PRIVATE	2
 #define MAP_ANONYMOUS	0x20
+#define MAP_UNINITIALIZED	0x4000000
 #define PTRACE_TRACEME	0
+#define IPC_PRIVATE	0
+#define IPC_CREAT	01000
+#define IPC_RMID	0
+#define SIGQUIT		3
 
 #if defined(__riscv)
 static inline long syscall6(long n, long a, long b, long c, long d, long e,
@@ -71,7 +77,10 @@ static inline long sys_open(const char *path, int flags)
 static inline long sys_mmap(void *addr, unsigned long len, int prot,
 			    int flags, int fd, unsigned long off)
 {
-#ifdef __NR_mmap2
+#if defined(__m68k__)
+	/* NOMMU m68k takes the mmap2 offset in PAGE_SIZE units, 8 KiB here. */
+	return sys(__NR_mmap2, addr, len, prot, flags, fd, off >> 13);
+#elif defined(__NR_mmap2)
 	return sys(__NR_mmap2, addr, len, prot, flags, fd, off >> 12);
 #else
 	return sys(__NR_mmap, addr, len, prot, flags, fd, off);

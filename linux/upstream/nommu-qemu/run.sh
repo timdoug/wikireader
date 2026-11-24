@@ -8,9 +8,9 @@
 #   run.sh build LINUX-TREE OUT     build the test programs and a kernel
 #   run.sh test OUT TEST            boot OUT's kernel on TEST; log in OUT/TEST.log
 #
-# Tests are listed in init.c. QEMU's mcf5208evb machine passes no command
-# line, so on m68k the test is built into the kernel: TEST=name at build
-# time, "stack" by default.
+# Tests are listed in init.c. QEMU's mcf5208evb machine doesn't pass a
+# command line, so on m68k the test is built into the kernel: TEST=name at
+# build time, "stack" by default.
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -76,7 +76,7 @@ build_progs() {
 	mkdir -p "$progs"
 	cflags="-Os $cflags_arch -I$out/hdr/include -ffreestanding -fPIE -fno-stack-protector -fno-builtin -Wall -Wextra -Werror"
 	ldflags="-nostdlib $ldflags_arch -Wl,-z,noexecstack"
-	for p in init stack-victim stack-victim-64k stack-victim-default holder; do
+	for p in init stack-victim stack-victim-64k stack-victim-default holder corecat devmapper; do
 		src=$p extra=
 		case $p in
 		stack-victim) extra=-Wl,-z,stack-size=8192 ;;

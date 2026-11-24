@@ -1,0 +1,148 @@
+From 11fed2249f29287f2ee3fd149f19ae88710d3d28 Mon Sep 17 00:00:00 2001
+From: Tim Douglas <me@timdoug.com>
+Date: Tue, 24 Nov 2026 00:03:48 -0500
+Subject: [RFC PATCH 3/3] drm/tests: test the panic screen at one bit a pixel
+To: Jocelyn Falempe <jfalempe@redhat.com>
+Cc: Javier Martinez Canillas <javierm@redhat.com>,
+    Maarten Lankhorst <maarten.lankhorst@linux.intel.com>,
+    Maxime Ripard <mripard@kernel.org>,
+    Thomas Zimmermann <tzimmermann@suse.de>,
+    David Airlie <airlied@gmail.com>,
+    Simona Vetter <simona@ffwll.ch>,
+    dri-devel@lists.freedesktop.org,
+    linux-kernel@vger.kernel.org
+
+Draw the user and kmsg panic screens in R1 and D1, at 128x64 and
+400x240, the sizes of small monochrome panels, and at 237x99, where the
+rows end inside a byte. The existing check, that every byte is 0x00 or
+0xff, cannot hold where a byte is eight pixels, so the screen is drawn
+twice, into a buffer of zeros and into one of ones, and the two must
+match outside the padding bits of each row; the result must contain both
+colors. The set_pixel test runs with the same modes.
+
+Without the previous patch, all eight mapped-buffer cases fail.
+
+Signed-off-by: Tim Douglas <me@timdoug.com>
+---
+ drivers/gpu/drm/tests/drm_panic_helper_test.c | 84 +++++++++++++++++++
+ 1 file changed, 84 insertions(+)
+
+diff --git a/drivers/gpu/drm/tests/drm_panic_helper_test.c b/drivers/gpu/drm/tests/drm_panic_helper_test.c
+index d0366e10d8..d84728fc6e 100644
+--- a/drivers/gpu/drm/tests/drm_panic_helper_test.c
++++ b/drivers/gpu/drm/tests/drm_panic_helper_test.c
+@@ -74,6 +74,22 @@ static const struct drm_test_mode drm_test_modes_cases[] = {
+ #endif
+ };
+ 
++/*
++ * One bit a pixel, at the sizes of small monochrome panels, and at a width
++ * that is not a multiple of 8 so that rows end inside a byte. The QR code
++ * does not fit these screens.
++ */
++#define DRM_MONO_TEST_MODE_LIST(func) \
++	DRM_PANIC_TEST_MODE(128, 64, DRM_FORMAT_R1, func) \
++	DRM_PANIC_TEST_MODE(400, 240, DRM_FORMAT_D1, func) \
++	DRM_PANIC_TEST_MODE(237, 99, DRM_FORMAT_R1, func) \
++	DRM_PANIC_TEST_MODE(237, 99, DRM_FORMAT_D1, func) \
++
++static const struct drm_test_mode drm_test_mono_modes_cases[] = {
++	DRM_MONO_TEST_MODE_LIST(user)
++	DRM_MONO_TEST_MODE_LIST(kmsg)
++};
++
+ #undef DRM_PANIC_TEST_MODE
+ 
+ static int drm_test_panic_init(struct kunit *test)
+@@ -215,6 +231,66 @@ static void drm_test_panic_screen_user_set_pixel(struct kunit *test)
+ 	KUNIT_ASSERT_EQ(test, ret, 0);
+ }
+ 
++/* Whether rows of 1bpp pixels match, ignoring the padding bits of each row. */
++static bool drm_test_panic_mono_rows_eq(const u8 *a, const u8 *b,
++					unsigned int pitch, unsigned int width,
++					unsigned int height)
++{
++	u8 last = 0xff << (pitch * 8 - width);
++	unsigned int y;
++
++	for (y = 0; y < height; y++, a += pitch, b += pitch) {
++		if (memcmp(a, b, pitch - 1) ||
++		    ((a[pitch - 1] ^ b[pitch - 1]) & last))
++			return false;
++	}
++	return true;
++}
++
++/*
++ * Test drawing the panic screen into a memory mapped framebuffer of one bit
++ * a pixel. A byte holds eight pixels, so the screen is drawn into a buffer
++ * of zeros and into a buffer of ones: every pixel has been written when the
++ * two come out the same.
++ */
++static void drm_test_panic_screen_mono_map(struct kunit *test)
++{
++	struct drm_scanout_buffer *sb = test->priv;
++	const struct drm_test_mode *params = test->param_value;
++	unsigned int pitch = DIV_ROUND_UP(params->width, 8);
++	size_t fb_size = pitch * params->height;
++	u8 *fb[2];
++	int i, ret;
++
++	sb->format = drm_format_info(params->format);
++	sb->width = params->width;
++	sb->height = params->height;
++	sb->pitch[0] = pitch;
++
++	for (i = 0; i < 2; i++) {
++		fb[i] = kunit_kmalloc(test, fb_size, GFP_KERNEL);
++		KUNIT_ASSERT_NOT_NULL(test, fb[i]);
++		memset(fb[i], i ? 0xff : 0x00, fb_size);
++		iosys_map_set_vaddr(&sb->map[0], fb[i]);
++
++		ret = params->draw_screen(sb);
++		KUNIT_ASSERT_EQ(test, ret, 0);
++	}
++
++	KUNIT_EXPECT_TRUE(test, drm_test_panic_mono_rows_eq(fb[0], fb[1], pitch,
++							    params->width,
++							    params->height));
++	/* The text is drawn: neither color covers the whole screen. */
++	KUNIT_EXPECT_NOT_NULL(test, memchr_inv(fb[0], 0x00, fb_size));
++	KUNIT_EXPECT_NOT_NULL(test, memchr_inv(fb[0], 0xff, fb_size));
++}
++
++/* The set_pixel callback with the 1bpp modes. */
++static void drm_test_panic_screen_mono_set_pixel(struct kunit *test)
++{
++	drm_test_panic_screen_user_set_pixel(test);
++}
++
+ static void drm_test_panic_desc(const struct drm_test_mode *t, char *desc)
+ {
+ 	sprintf(desc, "Panic screen %s, mode: %d x %d \t%p4cc",
+@@ -224,6 +300,10 @@ static void drm_test_panic_desc(const struct drm_test_mode *t, char *desc)
+ KUNIT_ARRAY_PARAM(drm_test_panic_screen_user_map, drm_test_modes_cases, drm_test_panic_desc);
+ KUNIT_ARRAY_PARAM(drm_test_panic_screen_user_page, drm_test_modes_cases, drm_test_panic_desc);
+ KUNIT_ARRAY_PARAM(drm_test_panic_screen_user_set_pixel, drm_test_modes_cases, drm_test_panic_desc);
++KUNIT_ARRAY_PARAM(drm_test_panic_screen_mono_map, drm_test_mono_modes_cases,
++		  drm_test_panic_desc);
++KUNIT_ARRAY_PARAM(drm_test_panic_screen_mono_set_pixel, drm_test_mono_modes_cases,
++		  drm_test_panic_desc);
+ 
+ static struct kunit_case drm_panic_screen_user_test[] = {
+ 	KUNIT_CASE_PARAM(drm_test_panic_screen_user_map,
+@@ -232,6 +312,10 @@ static struct kunit_case drm_panic_screen_user_test[] = {
+ 			 drm_test_panic_screen_user_page_gen_params),
+ 	KUNIT_CASE_PARAM(drm_test_panic_screen_user_set_pixel,
+ 			 drm_test_panic_screen_user_set_pixel_gen_params),
++	KUNIT_CASE_PARAM(drm_test_panic_screen_mono_map,
++			 drm_test_panic_screen_mono_map_gen_params),
++	KUNIT_CASE_PARAM(drm_test_panic_screen_mono_set_pixel,
++			 drm_test_panic_screen_mono_set_pixel_gen_params),
+ 	{ }
+ };
+ 
+-- 
+2.47.3
+
