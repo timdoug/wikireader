@@ -1,0 +1,65 @@
+From: Tim Douglas <me@timdoug.com>
+Subject: [PATCH] mm/nommu: call the mmap hook of a file only for mappings that may share
+
+When the mmap capabilities of a file include NOMMU_MAP_DIRECT,
+do_mmap_private() calls the file's mmap hook, and makes a private copy
+instead if the hook returns -ENOSYS. Commit fc4f4be9b527 ("mm/nommu:
+factor out check for NOMMU shared mappings into
+is_nommu_shared_mapping()") moved the check that a successful direct
+mapping is shared out of the success branch: the BUG_ON() became a
+WARN_ON_ONCE() that runs whatever the hook returned, and sets ret to
+-ENOSYS. The next commit, b6b7a8faf05c ("mm/nommu: don't use VM_MAYSHARE
+for MAP_PRIVATE mappings"), marked such mappings with VM_MAYOVERLAY
+instead of VM_MAYSHARE and left the check where it was.
+
+With NOMMU_MAP_DIRECT set, the only mapping for which
+is_nommu_shared_mapping() is false is a read-only private mapping made
+by a ptraced process: validate_mmap_request() clears NOMMU_MAP_DIRECT
+for a writable private mapping, and determine_vm_flags() leaves
+VM_MAYOVERLAY clear for a ptraced process, so that breakpoints can be
+written into the mapping. do_mmap() calls get_unmapped_area() only for
+mappings that may share, so the hook is called for a VMA of [0, 0), and
+the WARN fires whatever the hook returns. Starting a program from ramfs
+under a debugger therefore produces:
+
+  WARNING: mm/nommu.c:932 at do_mmap+0x4e0/0x73c
+
+Call the hook only when is_nommu_shared_mapping() is true, and make a
+private copy for any other mapping. Such a mapping gets the same result
+as before, without the WARN: the WARN branch set ret to -ENOSYS for any
+return value of the hook, so a private copy was made. The WARN after the
+hook is left in place; it now fires only for a hook that clears
+VM_MAYSHARE or VM_MAYOVERLAY.
+
+Reproduced on QEMU's riscv64 virt machine with nommu_virt_defconfig: a
+child calls ptrace(PTRACE_TRACEME) and maps a file of the initramfs
+read-only and private. The mapping succeeds with or without this patch;
+the warning only appears without it.
+
+Fixes: fc4f4be9b527 ("mm/nommu: factor out check for NOMMU shared mappings into is_nommu_shared_mapping()")
+Cc: David Hildenbrand <david@kernel.org>
+Signed-off-by: Tim Douglas <me@timdoug.com>
+
+diff --git a/mm/nommu.c b/mm/nommu.c
+index 063c69878b..c1b30eb3f9 100644
+--- a/mm/nommu.c
++++ b/mm/nommu.c
+@@ -941,11 +941,13 @@ static int do_mmap_private(struct vm_area_struct *vma,
+ 
+ 	/*
+ 	 * Invoke the file's mapping function so that it can keep track of
+-	 * shared mappings on devices or memory. VM_MAYOVERLAY will be set if
+-	 * it may attempt to share, which will make is_nommu_shared_mapping()
+-	 * happy.
++	 * shared mappings on devices or memory. It is called only for a
++	 * mapping for which is_nommu_shared_mapping() is true; any other
++	 * mapping, such as a read-only private mapping made by a ptraced
++	 * process, gets a private copy.
+ 	 */
+-	if (capabilities & NOMMU_MAP_DIRECT) {
++	if ((capabilities & NOMMU_MAP_DIRECT) &&
++	    is_nommu_shared_mapping(vma->vm_flags)) {
+ 		ret = mmap_file(vma->vm_file, vma);
+ 		/* shouldn't return success if we're not sharing */
+ 		if (WARN_ON_ONCE(!is_nommu_shared_mapping(vma->vm_flags)))
+

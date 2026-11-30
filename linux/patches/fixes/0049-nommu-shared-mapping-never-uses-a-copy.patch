@@ -1,0 +1,59 @@
+From: Tim Douglas <me@timdoug.com>
+Subject: [PATCH] mm/nommu: never let a shared mapping use a private copy
+
+A read-only private mapping of a file that supports direct mapping gets
+VM_MAYOVERLAY, so that other mappings of the file can share the region.
+When the direct mapping fails with -ENOSYS, as for a ramfs file whose
+pages are not physically adjacent, do_mmap_private() makes a private
+copy instead, and the region has VM_MAPPED_COPY set beside
+VM_MAYOVERLAY.
+
+The region search in do_mmap() matches that region for any request
+that is_nommu_shared_mapping() covers, MAP_SHARED included. A MAP_SHARED
+mapping of the file by another process then uses the copy: writes
+through it never reach the file, and they change the private mapping of
+the first process. On its own, the same MAP_SHARED request fails with
+-ENODEV, because validate_mmap_request() clears NOMMU_MAP_COPY for
+shared mappings.
+
+On riscv64 nommu_virt_defconfig, with a two-page ramfs file whose pages
+were written between those of another file:
+
+  mmap(file, PROT_WRITE, MAP_SHARED) alone:   -ENODEV
+  mmap(file, PROT_READ, MAP_PRIVATE):         0x805ca000
+  another process:
+    mmap(file, PROT_WRITE, MAP_SHARED):       0x805ca000
+    writes 'S' to the first byte
+  read() of the file afterwards:              '0'
+  first byte of the private mapping:          'S'
+
+Skip regions that are private copies when the request is MAP_SHARED,
+which is tested with VM_SHARED: MAP_SHARED alone sets it, and do_mmap()
+tests it to call do_mmap_shared_file(). VM_MAYSHARE gives the same
+result on current kernels, but before commit b6b7a8faf05c ("mm/nommu:
+don't use VM_MAYSHARE for MAP_PRIVATE mappings") it was also set on
+read-only private mappings, which may share copies. Private requests
+still share them; such a copy is a read-only overlay.
+
+Fixes: 8feae13110d6 ("NOMMU: Make VMAs per MM as for MMU-mode linux")
+Cc: stable@vger.kernel.org
+Cc: David Howells <dhowells@redhat.com>
+Signed-off-by: Tim Douglas <me@timdoug.com>
+
+diff --git a/mm/nommu.c b/mm/nommu.c
+index ccf22d66bf..f0f2770fa2 100644
+--- a/mm/nommu.c
++++ b/mm/nommu.c
+@@ -1150,6 +1150,11 @@ unsigned long do_mmap(struct file *file,
+ 			if (!is_nommu_shared_mapping(pregion->vm_flags))
+ 				continue;
+ 
++			/* Private copies are skipped for MAP_SHARED. */
++			if ((vm_flags & VM_SHARED) &&
++			    (pregion->vm_flags & VM_MAPPED_COPY))
++				continue;
++
+ 			/* search for overlapping mappings on the same file */
+ 			if (file_inode(pregion->vm_file) !=
+ 			    file_inode(file))
+

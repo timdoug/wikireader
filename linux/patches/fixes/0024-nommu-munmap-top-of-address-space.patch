@@ -1,0 +1,64 @@
+From: Tim Douglas <me@timdoug.com>
+Subject: [PATCH] mm/nommu: fail munmap() of a range that ends at or wraps past the top
+
+munmap(p, -p) for an anonymous mapping at p covers the range from p to
+the top of the address space, so the end of the range computes to zero.
+do_munmap() finds the mapping, and the range passes every check for an
+anonymous mapping, since an end of zero is not above vm_end.
+vmi_shrink_vma() then clears the Maple Tree from vm_start to the top,
+which removes the VMA and every VMA above it, sets vm_start of the VMA
+and of the region to 0, and doesn't free any pages, since the range to
+free runs from p down to 0. munmap() returns 0.
+
+exit_mmap() walks the Maple Tree, so the removed VMAs are never
+released: their pages, VMAs and regions leak, and the region of the
+shrunk VMA stays in the region tree with a start of 0. A second such
+call, by any process, puts a second region at 0, and add_nommu_region()
+calls BUG():
+
+  kernel BUG at mm/nommu.c:490!
+  Kernel panic - not syncing: Fatal exception in interrupt
+
+A wrong length in one munmap() call of an ordinary program is enough
+to corrupt the region tree; the calls don't need any privilege, and the
+panic happens with any kernel configuration. With
+CONFIG_DEBUG_NOMMU_REGIONS, the first call already ends in BUG() in the
+region validator, at mm/nommu.c:457.
+
+Fail a range that wraps, including one that ends exactly at the top of
+the address space, with -EINVAL before the search. MMU kernels return
+-EINVAL for both ranges in do_vmi_munmap().
+
+A direct mapping that ends exactly at the top of the address space also
+gets an end of zero. "mm/nommu: fail a direct mapping whose end wraps"
+makes mmap() fail such a mapping, so this patch doesn't change the
+result of munmap() for any mapping that mmap() creates. The two patches
+belong together in stable.
+
+Reproduced on QEMU's riscv64 virt machine with nommu_virt_defconfig and
+on QEMU's ColdFire mcf5208evb machine with m5208evb_defconfig: a process
+that maps anonymous memory at q and calls munmap(q, -q), twice, panics
+the kernel as above. With this patch, every such call fails with
+-EINVAL, the mappings stay usable, and the memory is released at exit.
+
+Fixes: 8feae13110d6 ("NOMMU: Make VMAs per MM as for MMU-mode linux")
+Cc: stable@vger.kernel.org
+Cc: David Howells <dhowells@redhat.com>
+Signed-off-by: Tim Douglas <me@timdoug.com>
+
+diff --git a/mm/nommu.c b/mm/nommu.c
+index 889d47ff79..babb589c89 100644
+--- a/mm/nommu.c
++++ b/mm/nommu.c
+@@ -1477,7 +1477,10 @@ int do_munmap(struct mm_struct *mm, unsigned long start, size_t len, struct list
+ 	if (len == 0)
+ 		return -EINVAL;
+ 
++	/* A range that wraps, or that ends at the top (end == 0), is invalid. */
+ 	end = start + len;
++	if (end < start)
++		return -EINVAL;
+ 
+ 	/* find the first potentially overlapping VMA */
+ 	vma = vma_find(&vmi, end);
+

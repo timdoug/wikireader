@@ -18,7 +18,7 @@ Fixes: b4caecd48005 ("fs: introduce f_op->mmap_capabilities for nommu mmap suppo
 Signed-off-by: Tim Douglas <me@timdoug.com>
 
 diff --git a/ipc/shm.c b/ipc/shm.c
-index 83ac223352..d787810fce 100644
+index 83ac223352..ca7a663c19 100644
 --- a/ipc/shm.c
 +++ b/ipc/shm.c
 @@ -657,8 +657,28 @@ static unsigned long shm_get_unmapped_area(struct file *file,
@@ -27,10 +27,10 @@ index 83ac223352..d787810fce 100644
  
 +#ifndef CONFIG_MMU
 +/*
-+ * Report the backing file's capabilities, so that a MAP_SHARED mapping of
-+ * the segment is made on the backing file's pages. Without them the
-+ * segment gets the default for a regular file, which cannot be mapped
-+ * shared.
++ * Report the capabilities of the backing file, so that a MAP_SHARED
++ * mapping of the segment is made on the pages of the backing file.
++ * Without them, the defaults of a regular file apply, and with those a
++ * shared mapping fails.
 + */
 +static unsigned int shm_mmap_capabilities(struct file *file)
 +{
@@ -50,3 +50,4 @@ index 83ac223352..d787810fce 100644
  	.fsync		= shm_fsync,
  	.release	= shm_release,
  	.get_unmapped_area	= shm_get_unmapped_area,
+

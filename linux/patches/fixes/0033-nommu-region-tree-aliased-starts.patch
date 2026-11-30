@@ -20,20 +20,27 @@ by the address of their struct vm_region.
 With CONFIG_DEBUG_NOMMU_REGIONS, validate_nommu_regions() calls BUG()
 for any overlap between neighbouring regions, so the same mapping, and
 any direct mapping that overlaps another region, also panics there.
-Check every region's start against the one before it, and check that
-the memory allocated for copies (VM_MAPPED_COPY, which anonymous and
-private copied mappings carry) never overlaps another copy's, tracking
-the highest end of the copies so far across the direct mappings ordered
-between them. Direct mappings may overlap anything.
+That includes two read-only private mappings of a ramfs file that share
+a page, which an FDPIC loader makes for a file's segments, without
+/dev/mem: on QEMU's riscv64 virt machine with
+CONFIG_DEBUG_NOMMU_REGIONS=y, mapping pages [0,2) and then [1,5) of a
+file hits "kernel BUG at mm/nommu.c:457".
+
+Check the start of every region against the one before it, and check
+that the blocks allocated for copies (VM_MAPPED_COPY, set on anonymous
+and private copied mappings) are disjoint, tracking the highest end of
+the copies so far across the direct mappings ordered between them.
+Direct mappings may overlap any region.
 
 Fixes: 8feae13110d6 ("NOMMU: Make VMAs per MM as for MMU-mode linux")
+Cc: David Howells <dhowells@redhat.com>
 Signed-off-by: Tim Douglas <me@timdoug.com>
 
 diff --git a/mm/nommu.c b/mm/nommu.c
-index 6c6f953296..362ad812cd 100644
+index 057fa5fcb8..063c69878b 100644
 --- a/mm/nommu.c
 +++ b/mm/nommu.c
-@@ -437,26 +437,27 @@ void __init mmap_init(void)
+@@ -447,26 +447,27 @@ void __init mmap_init(void)
  #ifdef CONFIG_DEBUG_NOMMU_REGIONS
  static noinline void validate_nommu_regions(void)
  {
@@ -63,9 +70,9 @@ index 6c6f953296..362ad812cd 100644
  
 -		lastp = p;
 +		/*
-+		 * A direct mapping may overlap other regions, but the memory
-+		 * allocated for one copy never overlaps another copy's, even
-+		 * with direct mappings ordered between them.
++		 * Direct mappings may overlap other regions. The blocks
++		 * allocated for copies are disjoint, also with direct mappings
++		 * ordered between them.
 +		 */
 +		if (region->vm_flags & VM_MAPPED_COPY) {
 +			BUG_ON(region->vm_start < copy_top);
@@ -75,11 +82,11 @@ index 6c6f953296..362ad812cd 100644
  	}
  }
  #else
-@@ -486,8 +487,11 @@ static void add_nommu_region(struct vm_region *region)
+@@ -496,8 +497,11 @@ static void add_nommu_region(struct vm_region *region)
  			p = &(*p)->rb_right;
  		else if (pregion == region)
  			return;
-+		/* Direct device mappings may alias another region's start. */
++		/* Regions of direct device mappings may have equal starts. */
 +		else if (region < pregion)
 +			p = &(*p)->rb_left;
  		else

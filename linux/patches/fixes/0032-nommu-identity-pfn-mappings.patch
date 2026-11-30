@@ -15,16 +15,18 @@ On NOMMU, a driver's get_unmapped_area() hook returns the physical
 address of the range that the driver then remaps, so a direct mapping is
 an identity mapping, and the NOMMU remap_pfn_range() returns success
 only for an identity mapping. Add remap_pfn_range_prepare(), which
-checks that the address is page aligned and that its page frame is the
-one requested, comparing frame numbers so that no high bits are shifted
-out, then that the range ends without wrapping inside the VMA, and sets
-the same VMA flags. Call it and io_remap_pfn_range_prepare() from
-mmap_action_prepare(), and complete a prepared MMAP_REMAP_PFN action
-without further work.
+checks that the address is page aligned and that the page frame of the
+address is the one requested, comparing frame numbers so that high bits
+are not shifted out, then that the range ends without wrapping inside
+the VMA, and sets the same VMA flags. Call it and
+io_remap_pfn_range_prepare() from mmap_action_prepare(), and complete a
+prepared MMAP_REMAP_PFN action without further work.
 
 The previous patches make this safe: a /dev/mem mapping that aliases
 another region's start no longer hits BUG(), and one that overlaps the
-process's own mapping or wraps fails cleanly.
+process's own mappings or wraps fails cleanly. Backported without them,
+this patch would make the BUG() and the overlapping VMAs reachable
+through /dev/mem, so it is kept from automatic stable selection.
 
 Reproduced on QEMU's riscv64 virt machine with nommu_virt_defconfig plus
 CONFIG_DEVMEM=y and CONFIG_STRICT_DEVMEM=n: mapping offset 0x80000000 of
@@ -32,13 +34,14 @@ CONFIG_DEVMEM=y and CONFIG_STRICT_DEVMEM=n: mapping offset 0x80000000 of
 0x80000000, and reading the mapping gives the kernel Image header.
 
 Fixes: ab04945f91bc ("mm: update mem char driver to use mmap_prepare")
+Cc: <stable+noautosel@kernel.org> # needs patches 1 and 2 of this series
 Signed-off-by: Tim Douglas <me@timdoug.com>
 
 diff --git a/mm/nommu.c b/mm/nommu.c
-index bfd58c0cbe..1dbe5a3cc4 100644
+index d712627eac..057fa5fcb8 100644
 --- a/mm/nommu.c
 +++ b/mm/nommu.c
-@@ -1660,6 +1660,26 @@ int remap_pfn_range(struct vm_area_struct *vma, unsigned long addr,
+@@ -1772,6 +1772,26 @@ int remap_pfn_range(struct vm_area_struct *vma, unsigned long addr,
  }
  EXPORT_SYMBOL(remap_pfn_range);
  

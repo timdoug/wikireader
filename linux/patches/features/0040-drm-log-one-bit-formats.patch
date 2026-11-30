@@ -2,10 +2,10 @@ From: Tim Douglas <me@timdoug.com>
 Subject: [PATCH] drm/log: draw the one-bit monochrome formats
 
 drm_log draws in the first format of the primary plane that drm_draw can
-convert to. A plane that offers only R1 or D1 had none, and no log was
-shown; with the previous patch the log is drawn in that format, and on
-a plane that lists R1 or D1 before XRGB8888 it is drawn at a bit a pixel
-instead of 32.
+convert to. The format list of a plane with only R1 or D1 didn't contain
+such a format, so the log wasn't shown; with the previous patch the log
+is drawn in that format, and on a plane whose format list has R1 or D1
+before XRGB8888 it is drawn at a bit a pixel instead of 32.
 
 Glyphs are placed by column, since a pixel doesn't have a byte offset
 of its own. A line and a new buffer are cleared to black, which in D1
@@ -15,7 +15,7 @@ pixel, so it is drawn in the text's color.
 Signed-off-by: Tim Douglas <me@timdoug.com>
 
 diff --git a/drivers/gpu/drm/clients/drm_log.c b/drivers/gpu/drm/clients/drm_log.c
-index 4654091fe1..d02c6e91a1 100644
+index 4654091fe1..c3fe6dc95b 100644
 --- a/drivers/gpu/drm/clients/drm_log.c
 +++ b/drivers/gpu/drm/clients/drm_log.c
 @@ -49,6 +49,7 @@ struct drm_log_scanout {
@@ -49,7 +49,7 @@ index 4654091fe1..d02c6e91a1 100644
  		src = font_data_glyph_buf(font->data, font->width, font->height,
  					  (unsigned char)s[i]);
 -		if (src)
-+		/* One bit a pixel is addressed by its column, not its bytes. */
++		/* At one bit a pixel, glyphs are placed by pixel column. */
 +		if (src && mono)
 +			drm_draw_blit1(&map, fb->pitches[0], i * scanout->scaled_font_w,
 +				       src, font_pitch, scanout->scaled_font_h,
@@ -64,13 +64,14 @@ index 4654091fe1..d02c6e91a1 100644
  	}
  
  	scanout->line++;
-@@ -242,6 +251,22 @@ static int drm_log_setup_modeset(struct drm_client_dev *client,
+@@ -242,6 +251,23 @@ static int drm_log_setup_modeset(struct drm_client_dev *client,
  	}
  	scanout->front_color = drm_draw_color_from_xrgb8888(0xffffff, format);
  	scanout->prefix_color = drm_draw_color_from_xrgb8888(0x4e9a06, format);
 +	/*
-+	 * A line is cleared to black, which is a zero byte but in D1, where a
-+	 * set bit is dark; and one bit a pixel cannot shade the prefix.
++	 * A line is cleared to black: a zero byte, except in D1, where a set
++	 * bit is dark. The prefix is drawn in the front color, since one bit a
++	 * pixel has two shades.
 +	 */
 +	if (drm_draw_is_mono(format)) {
 +		struct drm_framebuffer *fb = scanout->buffer->fb;
@@ -78,7 +79,7 @@ index 4654091fe1..d02c6e91a1 100644
 +
 +		scanout->clear = drm_draw_color_from_xrgb8888(0, format) ? 0xff : 0;
 +		scanout->prefix_color = scanout->front_color;
-+		/* A new buffer's zero bytes are not black in D1. */
++		/* In D1 a zero byte is white: clear a new buffer to black. */
 +		if (scanout->clear && !drm_client_buffer_vmap_local(scanout->buffer, &map)) {
 +			iosys_map_memset(&map, 0, scanout->clear, fb->height * fb->pitches[0]);
 +			drm_client_buffer_vunmap_local(scanout->buffer);
