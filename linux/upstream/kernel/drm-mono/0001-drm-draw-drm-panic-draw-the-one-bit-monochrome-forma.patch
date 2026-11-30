@@ -1,4 +1,4 @@
-From ceba509307b6d29cdfab2bf545486371ca9c03f5 Mon Sep 17 00:00:00 2001
+From b604e443d677a44c2ac25d33e525a721237b9deb Mon Sep 17 00:00:00 2001
 From: Tim Douglas <me@timdoug.com>
 Date: Tue, 24 Nov 2026 11:13:49 -0500
 Subject: [RFC PATCH 1/3] drm/draw, drm/panic: draw the one-bit monochrome
@@ -26,8 +26,6 @@ column in pixels because a pixel doesn't have a byte offset of its own,
 and drm_draw_is_mono() to identify the formats that need them. The panic
 screen is drawn in those formats into a mapped buffer or through
 set_pixel; a one-bit buffer given as pages is rejected with -EINVAL.
-
-Signed-off-by: Tim Douglas <me@timdoug.com>
 ---
  drivers/gpu/drm/drm_draw.c          | 144 ++++++++++++++++++++++++++++
  drivers/gpu/drm/drm_draw_internal.h |  11 +++
@@ -35,7 +33,7 @@ Signed-off-by: Tim Douglas <me@timdoug.com>
  3 files changed, 171 insertions(+)
 
 diff --git a/drivers/gpu/drm/drm_draw.c b/drivers/gpu/drm/drm_draw.c
-index 5043baf901..3a5941492d 100644
+index 5043baf901..477fec895a 100644
 --- a/drivers/gpu/drm/drm_draw.c
 +++ b/drivers/gpu/drm/drm_draw.c
 @@ -25,6 +25,8 @@
@@ -55,9 +53,9 @@ index 5043baf901..3a5941492d 100644
 + * drm_draw_is_mono - check if a format is one bit a pixel, monochrome
 + * @format: format
 + *
-+ * R1 and D1 keep eight pixels a byte, the leftmost in the most significant
-+ * bit, and don't have whole bytes a pixel to step by: they are drawn with
-+ * drm_draw_blit1() and drm_draw_fill1(), which take a pixel offset.
++ * R1 and D1 pack eight pixels into a byte, the leftmost in the most
++ * significant bit, so pixels are addressed by bit offset: they are drawn with
++ * drm_draw_blit1() and drm_draw_fill1(), whose offsets are in pixels.
 + *
 + * Returns:
 + * True for DRM_FORMAT_R1 and DRM_FORMAT_D1, false otherwise.
@@ -94,7 +92,7 @@ index 5043baf901..3a5941492d 100644
  /*
   * Blit functions
   */
-+/* Set the pixels of one byte that @mask selects to @bit. */
++/* Set the pixels of one byte selected by @mask to @bit. */
 +static void drm_draw_set_bits(struct iosys_map *dmap, unsigned int off,
 +			      u8 mask, u8 bit)
 +{

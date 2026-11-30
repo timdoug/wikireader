@@ -1,0 +1,197 @@
+From 6c47c4697770cf54a23e8fb297f673d4e951b13e Mon Sep 17 00:00:00 2001
+From: Tim Douglas <me@timdoug.com>
+Date: Tue, 24 Nov 2026 13:40:26 -0500
+Subject: [PATCH 2/3] mm/nommu: keep the mappings of a process from overlapping
+To: Andrew Morton <akpm@linux-foundation.org>
+Cc: "Liam R. Howlett" <liam@infradead.org>,
+    Lorenzo Stoakes <ljs@kernel.org>,
+    Vlastimil Babka <vbabka@kernel.org>,
+    Jann Horn <jannh@google.com>,
+    Pedro Falcato <pfalcato@suse.de>,
+    David Hildenbrand <david@kernel.org>,
+    Mike Rapoport <rppt@kernel.org>,
+    Suren Baghdasaryan <surenb@google.com>,
+    Michal Hocko <mhocko@suse.com>,
+    Greg Ungerer <gerg@linux-m68k.org>,
+    linux-mm@kvack.org,
+    linux-kernel@vger.kernel.org
+
+A Maple Tree slot holds one VMA, but do_mmap() stores each new VMA in
+the tree without checking for overlap, and on NOMMU the range of a new
+mapping can overlap one of the calling process's own mappings. A new
+mapping that covers an older one replaces it, and the older VMA can no
+longer be found to unmap or release, so the file and region references
+of the older VMA leak; one stored over the middle of an older VMA leaves
+the older pointer in the tree on both sides, so exit_mmap() frees the
+older VMA twice. On mainline, a program that maps pages [0,5) of a
+contiguous ramfs file read-only and private, then page 1, and exits
+produces, with SLUB debugging:
+
+  BUG vm_area_struct (Not tainted): Object already free
+  ...
+  delete_vma.isra.0+0x8e/0xaa
+  exit_mmap+0x8c/0x9e
+
+The overlap comes from three places: a private or shared mapping that
+shares an existing region of a file, such as the read-only overlay of a
+ramfs or XIP file; a direct mapping at the address returned by the
+driver's get_unmapped_area() hook, such as the overlapping segments an
+FDPIC loader maps or a /dev/mem mapping of the process's own memory; and
+a private copy allocated where a direct mapping of the process still
+covers memory that was freed, such as /dev/mem over freed pages.
+
+Keep each process's mappings from overlapping:
+
+- A private mapping that would overlap one of the process's own is
+  given a private copy instead of sharing the region or the pages of the
+  file. A copy is within the semantics of MAP_PRIVATE, and the contents
+  are the same.
+- A shared mapping that would overlap one of the process's own fails
+  with -EEXIST, the error that MAP_FIXED_NOREPLACE gives for a range that
+  is already mapped. On NOMMU two shared mappings of the same pages must
+  be at the same address, so this includes mapping the same shared file,
+  or attaching the same System V shm segment, twice in one process. That
+  used to succeed, with one of the two VMAs left out of the tree.
+- A copy whose memory lies under a direct mapping of the process is set
+  aside, and the allocation is repeated up to four times.
+
+total_vm is now raised only once the VMA is registered, so a mapping
+that fails at that point is not left counted. Mappings of other
+processes may still overlap: they are allowed in the global region tree.
+---
+ mm/nommu.c | 65 +++++++++++++++++++++++++++++++++++++++++++++++++-----
+ 1 file changed, 59 insertions(+), 6 deletions(-)
+
+diff --git a/mm/nommu.c b/mm/nommu.c
+index 57b918d5fc..f80831014c 100644
+--- a/mm/nommu.c
++++ b/mm/nommu.c
+@@ -921,7 +921,8 @@ static int do_mmap_private(struct vm_area_struct *vma,
+ 			   unsigned long capabilities)
+ {
+ 	unsigned long total, point;
+-	void *base;
++	void *base, *held[4];
++	unsigned int nheld = 0;
+ 	int ret, order;
+ 
+ 	/*
+@@ -965,7 +966,26 @@ static int do_mmap_private(struct vm_area_struct *vma,
+ 	if (sysctl_nr_trim_pages && total - point >= sysctl_nr_trim_pages)
+ 		total = point;
+ 
+-	base = alloc_pages_exact(total << PAGE_SHIFT, GFP_KERNEL);
++	/*
++	 * The block may lie under a direct mapping of the process that
++	 * outlived the memory it maps, such as /dev/mem over freed pages. Set
++	 * such a block aside and allocate again, a few times.
++	 */
++	for (;;) {
++		base = alloc_pages_exact(total << PAGE_SHIFT, GFP_KERNEL);
++		if (!base || nheld == ARRAY_SIZE(held) ||
++		    !find_vma_intersection(current->mm, (unsigned long)base,
++					   (unsigned long)base + len))
++			break;
++		held[nheld++] = base;
++	}
++	while (nheld)
++		free_pages_exact(held[--nheld], total << PAGE_SHIFT);
++	if (base && find_vma_intersection(current->mm, (unsigned long)base,
++					  (unsigned long)base + len)) {
++		free_pages_exact(base, total << PAGE_SHIFT);
++		base = NULL;
++	}
+ 	if (!base)
+ 		goto enomem;
+ 
+@@ -1032,7 +1052,7 @@ unsigned long do_mmap(struct file *file,
+ 	struct vm_area_struct *vma;
+ 	struct vm_region *region;
+ 	struct rb_node *rb;
+-	unsigned long capabilities, result;
++	unsigned long capabilities, result, charge = 0;
+ 	int ret;
+ 	VMA_ITERATOR(vmi, current->mm, 0);
+ 
+@@ -1144,10 +1164,19 @@ unsigned long do_mmap(struct file *file,
+ 			}
+ 
+ 			/* we've found a region we can share */
+-			pregion->vm_usage++;
+-			vma->vm_region = pregion;
+ 			start = pregion->vm_start;
+ 			start += (pgoff - pregion->vm_pgoff) << PAGE_SHIFT;
++
++			/*
++			 * A private mapping that would overlap one of the
++			 * process's own is copied instead.
++			 */
++			if (!(vm_flags & VM_SHARED) &&
++			    find_vma_intersection(current->mm, start, start + len))
++				continue;
++
++			pregion->vm_usage++;
++			vma->vm_region = pregion;
+ 			vma->vm_start = start;
+ 			vma->vm_end = start + len;
+ 
+@@ -1194,6 +1223,16 @@ unsigned long do_mmap(struct file *file,
+ 			} else if (check_add_overflow(addr, len, &end)) {
+ 				ret = -ENOMEM;
+ 				goto error_just_free;
++			} else if (find_vma_intersection(current->mm, addr, end)) {
++				/*
++				 * The range overlaps one of the process's own
++				 * mappings: a private mapping is copied instead,
++				 * and a shared one fails.
++				 */
++				ret = -EEXIST;
++				if (vm_flags & VM_SHARED)
++					goto error_just_free;
++				capabilities &= ~NOMMU_MAP_DIRECT;
+ 			} else {
+ 				vma->vm_start = region->vm_start = addr;
+ 				vma->vm_end = region->vm_end = end;
+@@ -1223,10 +1262,22 @@ unsigned long do_mmap(struct file *file,
+ 	/* okay... we have a mapping; now we have to register it */
+ 	result = vma->vm_start;
+ 
+-	current->mm->total_vm += len >> PAGE_SHIFT;
++	charge = len >> PAGE_SHIFT;
+ 
+ share:
+ 	BUG_ON(!vma->vm_region);
++	/*
++	 * A Maple Tree slot holds one VMA. Storing a VMA over another VMA of
++	 * the process replaces the older one, or puts it in the tree on both
++	 * sides, where it is freed twice. Private mappings that would overlap
++	 * were copied above, into memory clear of the mappings of the process,
++	 * so a shared mapping of a region that the process maps already fails
++	 * here.
++	 */
++	if (find_vma_intersection(current->mm, vma->vm_start, vma->vm_end)) {
++		ret = -EEXIST;
++		goto error_free_copy;
++	}
+ 	vma_iter_config(&vmi, vma->vm_start, vma->vm_end);
+ 	if (vma_iter_prealloc(&vmi, vma))
+ 		goto error_vma_iter_prealloc;
+@@ -1237,6 +1288,7 @@ unsigned long do_mmap(struct file *file,
+ 	current->mm->map_count++;
+ 	/* add the VMA to the tree */
+ 	vma_iter_store_new(&vmi, vma);
++	current->mm->total_vm += charge;
+ 
+ 	/* we flush the region from the icache only when the first executable
+ 	 * mapping of it is made  */
+@@ -1280,6 +1332,7 @@ unsigned long do_mmap(struct file *file,
+ 	show_mem();
+ 	ret = -ENOMEM;
+ 
++error_free_copy:
+ 	/* in case that the region is allocated via do_mmap_private() */
+ 	if ((region->vm_usage == 1) && (region->vm_flags & VM_MAPPED_COPY))
+ 		free_page_series(region->vm_start, region->vm_top);
+-- 
+2.47.3
+

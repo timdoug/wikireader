@@ -1,0 +1,107 @@
+From a3294c6f04e18d68344484f9a598336932bbb939 Mon Sep 17 00:00:00 2001
+From: Tim Douglas <me@timdoug.com>
+Date: Sat, 28 Nov 2026 12:23:02 -0500
+Subject: [PATCH 0/3] mm/nommu: overlapping mappings of a process, a BUG() and /dev/mem mmap
+To: Andrew Morton <akpm@linux-foundation.org>
+Cc: "Liam R. Howlett" <liam@infradead.org>,
+    Lorenzo Stoakes <ljs@kernel.org>,
+    Vlastimil Babka <vbabka@kernel.org>,
+    Jann Horn <jannh@google.com>,
+    Pedro Falcato <pfalcato@suse.de>,
+    David Hildenbrand <david@kernel.org>,
+    Mike Rapoport <rppt@kernel.org>,
+    Suren Baghdasaryan <surenb@google.com>,
+    Michal Hocko <mhocko@suse.com>,
+    Greg Ungerer <gerg@linux-m68k.org>,
+    David Howells <dhowells@redhat.com>,
+    linux-mm@kvack.org,
+    linux-kernel@vger.kernel.org
+
+These apply on top of "mm/nommu: a munmap() panic, direct mappings that
+wrap, MAP_SHARED of a copy" and "mm/nommu: two WARNs, /dev/zero and
+munmap() of an unmapped range". With them, the mappings of a NOMMU
+process no longer overlap one another, which fixes a double free
+reachable by any process, and /dev/mem can be mapped again. I found the
+problems while porting Linux to a NOMMU CPU (the Epson S1C33) and
+reproduced each, before and after the patch, on QEMU's riscv64 virt
+machine with nommu_virt_defconfig and on QEMU's ColdFire mcf5208evb
+machine (32-bit, big-endian, 8 KiB pages), with
+CONFIG_DEBUG_NOMMU_REGIONS=y:
+
+1. A direct mapping that starts at another region's start hits BUG() in
+   add_nommu_region(), and with CONFIG_DEBUG_NOMMU_REGIONS any direct
+   mapping that overlaps another region hits BUG() in the validator.
+   The overlapping read-only mappings an FDPIC loader makes of a ramfs
+   file's segments reach the validator today, and /dev/mem reaches both
+   once patch 3 makes it mappable.
+2. A Maple Tree slot holds one VMA, but a new VMA is stored over the
+   process's own mappings without a check. A mapping over the middle of
+   another leaves the older VMA in the tree on both sides, so
+   exit_mmap() frees it twice: a program that maps pages [0,5) of a
+   contiguous ramfs file read-only and private, then page 1, and exits
+   gives "BUG vm_area_struct (Not tainted): Object already free" with
+   SLUB debugging, then file reference count warnings, on both machines.
+   A private mapping that would overlap now gets a private copy, a
+   shared one fails with -EEXIST, and a copy allocated under a stale
+   direct mapping of the process is allocated again.
+3. Since /dev/mem moved to mmap_prepare, mapping it on NOMMU fails with
+   -EINVAL after two WARNs. Patch 3 has the Fixes: tag and
+   Cc: <stable+noautosel@kernel.org>, since a backport without patches 1
+   and 2 would make the BUG() and the overlaps reachable through
+   /dev/mem.
+
+Patch 2 changes one visible result: mapping the same shared file, or
+attaching the same System V shm segment, twice in one process now fails
+with -EEXIST. On NOMMU both mappings would have to be at the same
+address; until now the second replaced the first in the tree, so the
+references of the first leaked and unmapping either one removed the
+range. Keeping both would need VMAs that share a range to be tracked
+together, a larger change. If you would rather have that, I can work on
+it instead.
+
+The reproducers are freestanding static-PIE programs run as /init or
+exec'd by it, with CONFIG_DEVMEM=y and CONFIG_STRICT_DEVMEM=n:
+
+  1. pages [0,2) and then [1,5) of a contiguous ramfs file, read-only
+     and private (the second now a copy); a child maps two anonymous
+     pages and the parent maps the first page's offset of /dev/mem
+     MAP_SHARED, at the same start, and reads the child's data
+  2. the program above that maps an interior page and exits, under SLUB
+     debugging; another that also maps the same private range again, a
+     shared mapping over the private ones (-EEXIST) and one shared
+     range twice (-EEXIST), then exits; mmap() of /dev/mem at the offset
+     of one of the process's own pages fails with -EEXIST, also when
+     another process's /dev/mem region covers the page and when the
+     range starts with a VMA of that region; a longer /dev/mem mapping
+     over a shorter one of the same process fails with -EEXIST; and an
+     anonymous mapping of memory that a stale /dev/mem mapping covers
+     gets other memory
+  3. mmap(NULL, 4096, PROT_READ, MAP_SHARED, open("/dev/mem"), 0x80000000)
+     reads the kernel Image header on riscv64; on ColdFire, the second
+     page of the child in 1 is mapped and read
+
+With the series applied, the tests don't log any warnings, and SLUB
+debugging doesn't report anything at exit. I can send the programs and
+the QEMU script if that helps.
+
+Tim Douglas (3):
+  mm/nommu: allow regions that start at the same address
+  mm/nommu: keep the mappings of a process from overlapping
+  mm/nommu: handle PFN remap actions as identity mappings
+
+ mm/nommu.c | 119 +++++++++++++++++++++++++++++++++++++++++++----------
+ mm/util.c  |   5 ++-
+ 2 files changed, 102 insertions(+), 22 deletions(-)
+
+
+base-commit: 8d7fe9885c62fc9a95bf55d9db244d9672a8aadc
+prerequisite-patch-id: 9ed921e494ced5f63353a633f1a94ebb287b7ac1
+prerequisite-patch-id: 22841ed5dcda6c2c6e1cd75c477645c0451e5386
+prerequisite-patch-id: 3884eed27b1907f093dc59ec261f6f59e0b9979c
+prerequisite-patch-id: e82d01e3f6bb9b57323acf80dc23ccc466e46f76
+prerequisite-patch-id: aa73ae33d5c8fe0706f638b2393c1b7e671aa152
+prerequisite-patch-id: 94276a3b83d4477a4a7aa852eea7d9855802c719
+prerequisite-patch-id: 07f30fa3564c36452a28d54bdcd2d20d7c914efe
+-- 
+2.47.3
+

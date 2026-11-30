@@ -1,0 +1,86 @@
+From 140156ac2e088521f97fd8babcf0d98df35c3cf6 Mon Sep 17 00:00:00 2001
+From: Tim Douglas <me@timdoug.com>
+Date: Sat, 28 Nov 2026 12:23:01 -0500
+Subject: [PATCH 0/3] mm/nommu: a munmap() panic, direct mappings that wrap, MAP_SHARED of a copy
+To: Andrew Morton <akpm@linux-foundation.org>
+Cc: "Liam R. Howlett" <liam@infradead.org>,
+    Lorenzo Stoakes <ljs@kernel.org>,
+    Vlastimil Babka <vbabka@kernel.org>,
+    Jann Horn <jannh@google.com>,
+    Pedro Falcato <pfalcato@suse.de>,
+    Greg Ungerer <gerg@linux-m68k.org>,
+    David Howells <dhowells@redhat.com>,
+    linux-mm@kvack.org,
+    linux-kernel@vger.kernel.org
+
+These fix three problems in NOMMU mmap() and munmap() that go back to
+8feae13110d6 (2009). All three have Cc: stable and are meant for
+mm-hotfixes. I found them while porting Linux to a NOMMU CPU (the Epson
+S1C33) and reproduced patches 2 and 3, before and after the patch, on
+QEMU's riscv64 virt machine with nommu_virt_defconfig and on QEMU's
+ColdFire mcf5208evb machine (32-bit, big-endian, 8 KiB pages).
+
+1. A direct mapping that ends exactly at the top of the address
+   space, such as the last page of a 32-bit machine through /dev/mem
+   on stable kernels, gets a vm_end of zero. The region of such a
+   mapping is freed without being removed from the region tree, which
+   leaves a dangling pointer there. mmap() now fails such a mapping
+   with -ENOMEM.
+2. munmap(p, -p) for an anonymous mapping at p, a range whose end
+   computes to zero, returns 0, removes the VMA and every VMA above it
+   from the Maple Tree without freeing them, and leaves the region at
+   address 0. A second such call, by any process, panics the kernel in
+   add_nommu_region(), with any configuration. Every range that wraps
+   or ends at the top now fails with -EINVAL, which matches MMU
+   kernels. A reproducer is below its "---" line.
+3. A MAP_SHARED mapping of a file can get the private copy made for a
+   read-only private mapping in another process, for a ramfs file whose
+   pages are not physically adjacent. Writes through it never reach the
+   file and change the private mapping of the other process, and the
+   same MAP_SHARED request fails with -ENODEV when that copy is absent.
+
+Patches 1 and 2 belong together in stable: with patch 2 alone, munmap()
+fails for the mapping of patch 1. Patch 3 is independent of them.
+
+The reproducers are freestanding static-PIE programs run as /init. The
+core of each:
+
+  2. 64 times, a child maps 16 anonymous pages at q, calls
+     munmap(q, -q), then munmap(q, 16 pages), and checks both results.
+     Before: the second munmap(q, -q) panics the kernel. After:
+     munmap(q, -q) fails with -EINVAL and munmap(q, 16 pages) returns 0
+     in all 64 iterations
+  3. a two-page ramfs file is written page by page between the pages of
+     another file, and mapped PROT_READ and MAP_PRIVATE; another process
+     then maps it PROT_READ | PROT_WRITE and MAP_SHARED and writes to
+     it. Before: the shared mapping succeeds at the address of the
+     private copy, the file is unchanged, and the private mapping shows
+     the write. After: the shared mapping fails with -ENODEV, the same
+     result as the same request without the private mapping.
+
+With the patches applied, the tests don't log any WARNING or BUG. I can
+send the programs and the QEMU script if that helps.
+
+Patch 1 was found by reading the code. On mainline, /dev/mem mmap()
+fails on NOMMU since ab04945f91bc, so the QEMU machines don't reach it;
+the check was tested on the S1C33 port, where mmap() of the top page of
+the 32-bit address space through /dev/mem now fails with -ENOMEM. A
+direct mapping above TASK_SIZE, as on NOMMU SuperH, still succeeds: the
+check is for a wrap past the top, and TASK_SIZE is left unchecked.
+
+Four more NOMMU fixes, for the next merge window, follow in a separate
+series based on this one.
+
+Tim Douglas (3):
+  mm/nommu: fail a direct mapping whose end wraps
+  mm/nommu: fail munmap() of a range that ends at or wraps past the top
+  mm/nommu: never let a shared mapping use a private copy
+
+ mm/nommu.c | 15 +++++++++++++--
+ 1 file changed, 13 insertions(+), 2 deletions(-)
+
+
+base-commit: 8d7fe9885c62fc9a95bf55d9db244d9672a8aadc
+-- 
+2.47.3
+

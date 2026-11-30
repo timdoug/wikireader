@@ -1,6 +1,6 @@
-From 11fed2249f29287f2ee3fd149f19ae88710d3d28 Mon Sep 17 00:00:00 2001
+From c0a39ab6cbc2ba4e5d9e159c631d005b6e9c8cfa Mon Sep 17 00:00:00 2001
 From: Tim Douglas <me@timdoug.com>
-Date: Tue, 24 Nov 2026 11:14:15 -0500
+Date: Tue, 24 Nov 2026 15:41:03 -0500
 Subject: [RFC PATCH 0/3] drm/draw: the one-bit monochrome formats for drm_panic and drm_log
 To: Jocelyn Falempe <jfalempe@redhat.com>
 Cc: Javier Martinez Canillas <javierm@redhat.com>,
@@ -42,12 +42,12 @@ Tim Douglas (3):
   drm/log: draw the one-bit monochrome formats
   drm/tests: test the panic screen at one bit a pixel
 
- drivers/gpu/drm/clients/drm_log.c             |  31 +++-
+ drivers/gpu/drm/clients/drm_log.c             |  32 +++-
  drivers/gpu/drm/drm_draw.c                    | 144 ++++++++++++++++++
  drivers/gpu/drm/drm_draw_internal.h           |  11 ++
  drivers/gpu/drm/drm_panic_helper.c            |  16 ++
  drivers/gpu/drm/tests/drm_panic_helper_test.c |  84 ++++++++++
- 5 files changed, 283 insertions(+), 3 deletions(-)
+ 5 files changed, 284 insertions(+), 3 deletions(-)
 
 
 base-commit: 2f50e0a0f9d319678a67715d4160ee890f5ee6f6

@@ -1,4 +1,4 @@
-From 11fed2249f29287f2ee3fd149f19ae88710d3d28 Mon Sep 17 00:00:00 2001
+From c0a39ab6cbc2ba4e5d9e159c631d005b6e9c8cfa Mon Sep 17 00:00:00 2001
 From: Tim Douglas <me@timdoug.com>
 Date: Tue, 24 Nov 2026 00:03:48 -0500
 Subject: [RFC PATCH 3/3] drm/tests: test the panic screen at one bit a pixel
@@ -21,14 +21,12 @@ match outside the padding bits of each row; the result must contain both
 colors. The set_pixel test runs with the same modes.
 
 Without the previous patch, all eight mapped-buffer cases fail.
-
-Signed-off-by: Tim Douglas <me@timdoug.com>
 ---
  drivers/gpu/drm/tests/drm_panic_helper_test.c | 84 +++++++++++++++++++
  1 file changed, 84 insertions(+)
 
 diff --git a/drivers/gpu/drm/tests/drm_panic_helper_test.c b/drivers/gpu/drm/tests/drm_panic_helper_test.c
-index d0366e10d8..d84728fc6e 100644
+index d0366e10d8..3f89559c69 100644
 --- a/drivers/gpu/drm/tests/drm_panic_helper_test.c
 +++ b/drivers/gpu/drm/tests/drm_panic_helper_test.c
 @@ -74,6 +74,22 @@ static const struct drm_test_mode drm_test_modes_cases[] = {
@@ -38,7 +36,7 @@ index d0366e10d8..d84728fc6e 100644
 +/*
 + * One bit a pixel, at the sizes of small monochrome panels, and at a width
 + * that is not a multiple of 8 so that rows end inside a byte. The QR code
-+ * does not fit these screens.
++ * is larger than these screens.
 + */
 +#define DRM_MONO_TEST_MODE_LIST(func) \
 +	DRM_PANIC_TEST_MODE(128, 64, DRM_FORMAT_R1, func) \
@@ -107,7 +105,7 @@ index d0366e10d8..d84728fc6e 100644
 +	KUNIT_EXPECT_TRUE(test, drm_test_panic_mono_rows_eq(fb[0], fb[1], pitch,
 +							    params->width,
 +							    params->height));
-+	/* The text is drawn: neither color covers the whole screen. */
++	/* The text is drawn: both colors appear on the screen. */
 +	KUNIT_EXPECT_NOT_NULL(test, memchr_inv(fb[0], 0x00, fb_size));
 +	KUNIT_EXPECT_NOT_NULL(test, memchr_inv(fb[0], 0xff, fb_size));
 +}

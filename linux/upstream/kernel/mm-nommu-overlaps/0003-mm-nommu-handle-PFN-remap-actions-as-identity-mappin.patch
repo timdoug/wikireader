@@ -1,7 +1,7 @@
-From be830944c942c453987378d6be5fcb92bceeda03 Mon Sep 17 00:00:00 2001
+From a3294c6f04e18d68344484f9a598336932bbb939 Mon Sep 17 00:00:00 2001
 From: Tim Douglas <me@timdoug.com>
 Date: Tue, 24 Nov 2026 10:25:32 -0500
-Subject: [PATCH 3/7] mm/nommu: handle PFN remap actions as identity mappings
+Subject: [PATCH 3/3] mm/nommu: handle PFN remap actions as identity mappings
 To: Andrew Morton <akpm@linux-foundation.org>
 Cc: "Liam R. Howlett" <liam@infradead.org>,
     Lorenzo Stoakes <ljs@kernel.org>,
@@ -30,16 +30,18 @@ On NOMMU, a driver's get_unmapped_area() hook returns the physical
 address of the range that the driver then remaps, so a direct mapping is
 an identity mapping, and the NOMMU remap_pfn_range() returns success
 only for an identity mapping. Add remap_pfn_range_prepare(), which
-checks that the address is page aligned and that its page frame is the
-one requested, comparing frame numbers so that no high bits are shifted
-out, then that the range ends without wrapping inside the VMA, and sets
-the same VMA flags. Call it and io_remap_pfn_range_prepare() from
-mmap_action_prepare(), and complete a prepared MMAP_REMAP_PFN action
-without further work.
+checks that the address is page aligned and that the page frame of the
+address is the one requested, comparing frame numbers so that high bits
+are not shifted out, then that the range ends without wrapping inside
+the VMA, and sets the same VMA flags. Call it and
+io_remap_pfn_range_prepare() from mmap_action_prepare(), and complete a
+prepared MMAP_REMAP_PFN action without further work.
 
 The previous patches make this safe: a /dev/mem mapping that aliases
 another region's start no longer hits BUG(), and one that overlaps the
-process's own mapping or wraps fails cleanly.
+process's own mappings or wraps fails cleanly. Backported without them,
+this patch would make the BUG() and the overlapping VMAs reachable
+through /dev/mem, so it is kept from automatic stable selection.
 
 Reproduced on QEMU's riscv64 virt machine with nommu_virt_defconfig plus
 CONFIG_DEVMEM=y and CONFIG_STRICT_DEVMEM=n: mapping offset 0x80000000 of
@@ -47,17 +49,17 @@ CONFIG_DEVMEM=y and CONFIG_STRICT_DEVMEM=n: mapping offset 0x80000000 of
 0x80000000, and reading the mapping gives the kernel Image header.
 
 Fixes: ab04945f91bc ("mm: update mem char driver to use mmap_prepare")
-Signed-off-by: Tim Douglas <me@timdoug.com>
+Cc: <stable+noautosel@kernel.org> # needs patches 1 and 2 of this series
 ---
  mm/nommu.c | 20 ++++++++++++++++++++
  mm/util.c  |  5 ++++-
  2 files changed, 24 insertions(+), 1 deletion(-)
 
 diff --git a/mm/nommu.c b/mm/nommu.c
-index 9ac3e80957..151c69a186 100644
+index f80831014c..b38583dd09 100644
 --- a/mm/nommu.c
 +++ b/mm/nommu.c
-@@ -1673,6 +1673,26 @@ int remap_pfn_range(struct vm_area_struct *vma, unsigned long addr,
+@@ -1722,6 +1722,26 @@ int remap_pfn_range(struct vm_area_struct *vma, unsigned long addr,
  }
  EXPORT_SYMBOL(remap_pfn_range);
  

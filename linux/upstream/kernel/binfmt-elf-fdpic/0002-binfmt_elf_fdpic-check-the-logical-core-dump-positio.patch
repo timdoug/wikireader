@@ -1,4 +1,4 @@
-From a7d054d3372902d29b90e9869ef23ef5ec949b56 Mon Sep 17 00:00:00 2001
+From aea93278e5851e7989d3b83081624f1c370e1343 Mon Sep 17 00:00:00 2001
 From: Tim Douglas <me@timdoug.com>
 Date: Mon, 23 Nov 2026 23:50:01 -0500
 Subject: [PATCH 2/2] binfmt_elf_fdpic: check the logical core dump position
@@ -20,9 +20,7 @@ kept in cprm->pos by the dump helpers, whatever the output, and a skip at
 the end is still pending in cprm->to_skip, so check their sum instead.
 
 The check is kept to catch a mismatch between the headers and the data
-written; binfmt_elf.c doesn't have such a check.
-
-Signed-off-by: Tim Douglas <me@timdoug.com>
+written; binfmt_elf.c has no such check.
 ---
  fs/binfmt_elf_fdpic.c | 6 +++---
  1 file changed, 3 insertions(+), 3 deletions(-)

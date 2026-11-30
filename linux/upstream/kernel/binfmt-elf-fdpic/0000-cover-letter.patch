@@ -1,6 +1,6 @@
-From a7d054d3372902d29b90e9869ef23ef5ec949b56 Mon Sep 17 00:00:00 2001
+From aea93278e5851e7989d3b83081624f1c370e1343 Mon Sep 17 00:00:00 2001
 From: Tim Douglas <me@timdoug.com>
-Date: Tue, 24 Nov 2026 00:06:17 -0500
+Date: Tue, 24 Nov 2026 15:41:04 -0500
 Subject: [PATCH 0/2] binfmt_elf_fdpic: the initial stack image and piped core dumps
 To: Kees Cook <kees@kernel.org>
 Cc: Alexander Viro <viro@zeniv.linux.org.uk>,

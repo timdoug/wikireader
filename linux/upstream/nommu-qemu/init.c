@@ -13,20 +13,40 @@
  *                 mapping (0033)
  *   shm           System V shared memory attached with shmat() (0021)
  *   corepipe      a core dump piped to /corecat (0022)
- *   munmap-hole   munmap of a range with no mapping in it (0024)
+ *   munmap-hole   munmap of an unmapped range, and of ranges that end at or
+ *                 wrap past the top (0024, 0048)
  *   zero-private  private mmap of /dev/zero (0023)
  *   alias         the same shared file mapping twice, unmapped once (0029)
  *   selfmap       private mmap of part of the running executable (0046)
  *   devmem-self   /dev/mem mmap of a page of this process's own mapping
- *                 (mm-nommu patch 2: fails with EEXIST, original intact)
+ *                 (overlaps patch 2: fails with EEXIST, original intact)
  *   devmem-self-shared  the same, after another process has mapped that
- *                 page of /dev/mem, so the mapping shares its region
+ *                 page of /dev/mem, so the mapping shares that region
  *   devmem-span   a shared /dev/mem mapping whose range holds a VMA of the
  *                 shared region and then this process's own page
+ *   direct-file   read-only private mappings of pages [0,2) and then [1,5)
+ *                 of a contiguous ramfs file, which would overlap (overlaps
+ *                 patch 2 makes the second a copy)
+ *   devmem-grow   one page of /dev/mem, then two pages from the same offset
+ *   devmem-stale  /dev/mem over freed memory, then an anonymous mapping
+ *                 that is likely to get the same memory
+ *   munmap-exit   munmap(q, -q) then munmap(q, 16 pages), 64 times in
+ *                 /munmaptop, which checks each result and then exits,
+ *                 with MemFree before and after
+ *   shared-copy   a private copy of a scattered ramfs file, then a shared
+ *                 writable mapping of the file from another process
+ *   mm-send       bigmap, traced-map, zero-private, munmap-hole,
+ *                 munmap-exit and shared-copy in one boot: the tests of
+ *                 mm-nommu alone
+ *   interior      /interior maps pages [0,5) of a contiguous ramfs file
+ *                 read-only and private, then page 1 inside them, and exits
+ *   overlaps      /interior all: every kind of overlap between mappings of
+ *                 one process, private and shared, then exit
  *   mm            bigmap, traced-map, devmem, devmem-alias, devmem-self,
- *                 devmem-self-shared, devmem-span, zero-private and
- *                 munmap-hole in one boot, for ColdFire, which is built for
- *                 one test at a time
+ *                 devmem-self-shared, devmem-span, zero-private,
+ *                 munmap-hole, munmap-exit, shared-copy, direct-file,
+ *                 devmem-grow and devmem-stale in one boot, for ColdFire,
+ *                 which is built for one test at a time
  */
 #include "sys.h"
 
@@ -390,7 +410,7 @@ static void test_devmem(void)
 #endif
 
 /*
- * mm-nommu patch 2: a /dev/mem mapping of a page this process has mapped
+ * overlaps patch 2: a /dev/mem mapping of a page this process has mapped
  * itself would replace that mapping's VMA. It fails with EEXIST, and the
  * original mapping stays usable and can be unmapped.
  */
@@ -433,7 +453,7 @@ static int devmapper_child(void)
 }
 
 /*
- * mm-nommu patch 2 on the path that shares a region: /devmapper maps this
+ * overlaps patch 2 on the path that shares a region: /devmapper maps this
  * process's own page of /dev/mem first, so this process's /dev/mem mapping
  * of the page shares that region, and must still fail with EEXIST.
  */
@@ -479,7 +499,7 @@ static void test_devmem_self_shared(void)
 }
 
 /*
- * mm-nommu patch 2 with two VMAs in the range. Of two anonymous pages, the
+ * overlaps patch 2 with two VMAs in the range. Of two anonymous pages, the
  * first is unmapped, so this process's own page follows a page it does not
  * map. /devmapper maps both pages of /dev/mem; this process maps the first,
  * sharing /devmapper's region, then asks for both. The first VMA in that
@@ -534,6 +554,230 @@ static void test_devmem_span(void)
 		sys(__NR_munmap, p1, PAGE_BYTES, 0, 0, 0, 0);
 	sys(__NR_write, from_parent[1], "x", 1, 0, 0, 0);
 	wait_child(pid);
+}
+
+/*
+ * Overlapping private mappings of the same file, which an FDPIC loader
+ * makes for an XIP file's segments that share a page. Extending an empty
+ * ramfs file with ftruncate() gives it contiguous pages, which can be
+ * mapped directly. With the overlap series the second mapping is a copy.
+ */
+static void test_direct_file(void)
+{
+	static char page[PAGE_BYTES];
+	long fd = sys(__NR_openat, AT_FDCWD, "/five", O_RDWR | O_CREAT, 0644, 0, 0);
+	long i, p1, p2;
+
+	put("ftruncate(/five, 5 pages): ");
+	put_result(sys(__NR_ftruncate, fd, 5 * PAGE_BYTES, 0, 0, 0, 0));
+	put("\n");
+	for (i = 0; i < 5; i++) {
+		page[0] = '0' + i;
+		sys(__NR_write, fd, page, PAGE_BYTES, 0, 0, 0);
+	}
+	p1 = sys_mmap(0, 2 * PAGE_BYTES, PROT_READ, MAP_PRIVATE, fd, 0);
+	put("mmap(/five, pages 0-1, PROT_READ, MAP_PRIVATE): ");
+	put_result(p1);
+	put("\n");
+	p2 = sys_mmap(0, 4 * PAGE_BYTES, PROT_READ, MAP_PRIVATE, fd, PAGE_BYTES);
+	put("mmap(/five, pages 1-4, PROT_READ, MAP_PRIVATE): ");
+	put_result(p2);
+	put("\n");
+	if (!is_err(p1) && !is_err(p2)) {
+		put(p2 == p1 + (long)PAGE_BYTES ?
+		    "the two mappings overlap on the file's page 1\n" :
+		    "the two mappings are separate copies\n");
+		put(((char *)p2)[0] == '1' && ((char *)p2)[3 * PAGE_BYTES] == '4' ?
+		    "second mapping holds pages 1-4\n" :
+		    "second mapping does NOT hold pages 1-4\n");
+	}
+}
+
+/*
+ * A longer shared /dev/mem mapping over a shorter one of the same process;
+ * with the overlap series it fails with EEXIST.
+ */
+static void test_devmem_grow(void)
+{
+	unsigned long addr = 0;
+	long pid = start_holder(&addr);
+	long fd = sys_open("/dev/mem", O_RDONLY | O_SYNC);
+	long p1, p2;
+
+	if (pid < 0)
+		return;
+	p1 = sys_mmap(0, PAGE_BYTES, PROT_READ, MAP_SHARED, fd, addr);
+	put("mmap(/dev/mem, one page of /holder's): ");
+	put_result(p1);
+	put("\n");
+	p2 = sys_mmap(0, 2 * PAGE_BYTES, PROT_READ, MAP_SHARED, fd, addr);
+	put("mmap(/dev/mem, both of /holder's pages, same offset): ");
+	put_result(p2);
+	put("\n");
+	if (!is_err(p2))
+		put(mem_eq((const char *)p2 + PAGE_BYTES, "SECOND", 6) ?
+		    "longer mapping holds /holder's second page\n" :
+		    "longer mapping does NOT hold /holder's second page\n");
+	stop_holder(pid);
+}
+
+/*
+ * A stale /dev/mem mapping of freed memory must not make an anonymous
+ * mmap() fail: the overlap series allocates other memory instead.
+ */
+static void test_devmem_stale(void)
+{
+	long fd = sys_open("/dev/mem", O_RDONLY | O_SYNC);
+	long a, d, b;
+
+	a = sys_mmap(0, 4 * PAGE_BYTES, PROT_READ | PROT_WRITE,
+		     MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	if (is_err(a))
+		return;
+	sys(__NR_munmap, a, 4 * PAGE_BYTES, 0, 0, 0, 0);
+	d = sys_mmap(0, 4 * PAGE_BYTES, PROT_READ, MAP_SHARED, fd, a);
+	put("mmap(/dev/mem, the four pages just freed): ");
+	put_result(d);
+	put("\n");
+	b = sys_mmap(0, 4 * PAGE_BYTES, PROT_READ | PROT_WRITE,
+		     MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	put("mmap(4 pages anonymous) afterwards: ");
+	put_result(b);
+	put(b == a ? ", the same memory\n" : ", other memory\n");
+}
+
+/*
+ * A mapping strictly inside another of the same process: /interior's
+ * second mapping shares the first one's region and is stored over the
+ * middle of the first VMA's range in the Maple Tree. /interior then
+ * exits, so exit_mmap() walks that tree.
+ */
+static const char *interior_arg;
+
+static int interior_child(void)
+{
+	char *argv[3];
+	char *envp[1];
+
+	argv[0] = (char *)"/interior";
+	argv[1] = (char *)interior_arg;
+	argv[2] = 0;
+	envp[0] = 0;
+	sys(__NR_execve, argv[0], argv, envp, 0, 0, 0);
+	return 1;
+}
+
+static void test_interior(void)
+{
+	wait_child(spawn(interior_child, CHILD_STACK));
+	put("parent: after the child's exit\n");
+}
+
+/*
+ * A read-only private mapping of a ramfs file whose pages are scattered
+ * is a copy, and the region of the copy stays open to sharing. /sharewrite
+ * then maps the file shared and writable from another process and writes
+ * through the mapping, which reaches the file only if the mapping is not
+ * the copy. Writing the pages of /scattered between those of /padding
+ * keeps them from being physically adjacent, so the file cannot be mapped
+ * directly.
+ */
+static int sharewrite_child(void)
+{
+	char *argv[2];
+	char *envp[1];
+
+	argv[0] = (char *)"/sharewrite";
+	argv[1] = 0;
+	envp[0] = 0;
+	sys(__NR_execve, argv[0], argv, envp, 0, 0, 0);
+	return 1;
+}
+
+static void test_shared_copy(void)
+{
+	static char page[PAGE_BYTES];
+	long fd = sys(__NR_openat, AT_FDCWD, "/scattered", O_RDWR | O_CREAT, 0644, 0, 0);
+	long pad = sys(__NR_openat, AT_FDCWD, "/padding", O_RDWR | O_CREAT, 0644, 0, 0);
+	char c = 0;
+	long i, p;
+
+	for (i = 0; i < 2; i++) {
+		page[0] = '0' + i;
+		sys(__NR_write, fd, page, PAGE_BYTES, 0, 0, 0);
+		sys(__NR_write, pad, page, PAGE_BYTES, 0, 0, 0);
+	}
+	p = sys_mmap(0, 2 * PAGE_BYTES, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+	put("mmap(/scattered, MAP_SHARED, PROT_WRITE) on its own: ");
+	put_result(p);
+	put("\n");
+	if (!is_err(p))
+		sys(__NR_munmap, p, 2 * PAGE_BYTES, 0, 0, 0, 0);
+	p = sys_mmap(0, 2 * PAGE_BYTES, PROT_READ, MAP_PRIVATE, fd, 0);
+	put("mmap(/scattered, PROT_READ, MAP_PRIVATE): ");
+	put_result(p);
+	put("\n");
+	if (is_err(p))
+		return;
+	wait_child(spawn(sharewrite_child, CHILD_STACK));
+	sys(__NR_lseek, fd, 0, 0, 0, 0, 0);
+	sys(__NR_read, fd, &c, 1, 0, 0, 0);
+	put("file byte 0: ");
+	put(c == 'S' ? "'S', the write reached the file\n" : "'0', the file is unchanged\n");
+	put("private mapping byte 0: ");
+	put(((char *)p)[0] == 'S' ? "'S', changed by the other process\n" : "'0', unchanged\n");
+}
+
+/*
+ * munmap(q, -q) in a process that then exits: whatever the call leaves
+ * in the VMA and the region is released by exit_mmap().
+ */
+static int munmaptop_child(void)
+{
+	char *argv[2];
+	char *envp[1];
+
+	argv[0] = (char *)"/munmaptop";
+	argv[1] = 0;
+	envp[0] = 0;
+	sys(__NR_execve, argv[0], argv, envp, 0, 0, 0);
+	return 1;
+}
+
+static void put_memfree(const char *when)
+{
+	static char buf[2048];
+	long fd = sys_open("/proc/meminfo", O_RDONLY);
+	long n = fd < 0 ? -1 : sys(__NR_read, fd, buf, sizeof(buf) - 1, 0, 0, 0);
+	char *line = buf;
+
+	if (fd >= 0)
+		sys(__NR_close, fd, 0, 0, 0, 0, 0);
+	if (n <= 0)
+		return;
+	buf[n] = 0;
+	while (*line && !mem_eq(line, "MemFree:", 8)) {
+		while (*line && *line != '\n')
+			line++;
+		if (*line)
+			line++;
+	}
+	put("parent: ");
+	put(when);
+	put(": ");
+	while (*line && *line != '\n') {
+		char c[2] = { *line++, 0 };
+
+		put(c);
+	}
+	put("\n");
+}
+
+static void test_munmap_exit(void)
+{
+	put_memfree("before the child");
+	wait_child(spawn(munmaptop_child, CHILD_STACK));
+	put_memfree("after the child's exit");
 }
 
 static void test_devmem_alias(void)
@@ -646,13 +890,26 @@ static void test_munmap_hole(void)
 	put_result(sys(__NR_munmap, p + 1, 4096, 0, 0, 0, 0));
 	put("\nmunmap(range wrapping past the top): ");
 	put_result(sys(__NR_munmap, -8192L, 16384, 0, 0, 0, 0));
+	put("\nmunmap(unmapped range ending at the top): ");
+	put_result(sys(__NR_munmap, -(long)PAGE_BYTES, PAGE_BYTES, 0, 0, 0, 0));
+	put("\n");
+
+	/* A range from a mapping to the top, whose end computes to zero. */
+	p = sys_mmap(0, 2 * PAGE_BYTES, PROT_READ | PROT_WRITE,
+		     MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	if (is_err(p))
+		return;
+	put("munmap(q, -q) for an anonymous mapping at q: ");
+	put_result(sys(__NR_munmap, p, -p, 0, 0, 0, 0));
+	put("\nmunmap(q, 2 pages) afterwards: ");
+	put_result(sys(__NR_munmap, p, 2 * PAGE_BYTES, 0, 0, 0, 0));
 	put("\n");
 }
 
 /* fixes/0023 */
 static void test_zero_private(void)
 {
-	long fd = sys_open("/dev/zero", O_RDWR), p;
+	long fd = sys_open("/dev/zero", O_RDWR), p, freed;
 	long i, zero = 1;
 
 	put("open(/dev/zero): ");
@@ -670,27 +927,35 @@ static void test_zero_private(void)
 	for (i = 0; i < 8192; i++)
 		((char *)p)[i] = 0x5a;
 	sys(__NR_munmap, p, 8192, 0, 0, 0, 0);
+	freed = p;
 
 	/*
-	 * The memory just released is the next allocation of this size. An
-	 * anonymous MAP_UNINITIALIZED mapping shows it is not cleared, which
-	 * confirms CONFIG_MMAP_ALLOW_UNINITIALIZED; /dev/zero must still be
-	 * zeros with the flag.
+	 * The control: an anonymous MAP_UNINITIALIZED mapping of the memory
+	 * just released and filled with 0x5a shows the old data, which
+	 * confirms CONFIG_MMAP_ALLOW_UNINITIALIZED. The control counts only
+	 * when it lands on that memory, so the log says whether it did; the
+	 * /dev/zero mapping with the flag must be zeros wherever it lands.
 	 */
 	p = sys_mmap(0, 8192, PROT_READ | PROT_WRITE,
 		     MAP_PRIVATE | MAP_ANONYMOUS | MAP_UNINITIALIZED, -1, 0);
+	put("mmap(8 KiB anonymous, MAP_UNINITIALIZED): ");
+	put_result(p);
 	if (!is_err(p)) {
-		put(((char *)p)[100] == 0x5a ?
-		    "anonymous MAP_UNINITIALIZED mapping keeps the old data\n" :
-		    "anonymous MAP_UNINITIALIZED mapping is cleared\n");
+		put(p == freed ? ", the memory just released, " : ", other memory, ");
+		put(((char *)p)[100] == 0x5a ? "keeps the old data\n" : "is cleared\n");
 		for (i = 0; i < 8192; i++)
 			((char *)p)[i] = 0x5a;
 		sys(__NR_munmap, p, 8192, 0, 0, 0, 0);
+		freed = p;
+	} else {
+		put("\n");
 	}
 	p = sys_mmap(0, 8192, PROT_READ | PROT_WRITE,
 		     MAP_PRIVATE | MAP_UNINITIALIZED, fd, 0);
 	put("mmap(/dev/zero, 8 KiB, MAP_PRIVATE | MAP_UNINITIALIZED): ");
 	put_result(p);
+	if (!is_err(p))
+		put(p == freed ? ", the memory just released and filled" : ", other memory");
 	put("\n");
 	if (is_err(p))
 		return;
@@ -788,6 +1053,30 @@ void start_main(long *sp)
 		test_devmem_self_shared();
 	else if (str_eq(test, "devmem-span"))
 		test_devmem_span();
+	else if (str_eq(test, "direct-file"))
+		test_direct_file();
+	else if (str_eq(test, "devmem-grow"))
+		test_devmem_grow();
+	else if (str_eq(test, "devmem-stale"))
+		test_devmem_stale();
+	else if (str_eq(test, "interior"))
+		test_interior();
+	else if (str_eq(test, "overlaps")) {
+		interior_arg = "all";
+		test_interior();
+	}
+	else if (str_eq(test, "shared-copy"))
+		test_shared_copy();
+	else if (str_eq(test, "munmap-exit"))
+		test_munmap_exit();
+	else if (str_eq(test, "mm-send")) {
+		test_bigmap();
+		test_traced_map();
+		test_zero_private();
+		test_munmap_hole();
+		test_munmap_exit();
+		test_shared_copy();
+	}
 	else if (str_eq(test, "mm")) {
 		test_bigmap();
 		test_traced_map();
@@ -798,6 +1087,12 @@ void start_main(long *sp)
 		test_devmem_span();
 		test_zero_private();
 		test_munmap_hole();
+		test_munmap_exit();
+		test_shared_copy();
+		/* Last: these overlaps leave the VMA tree as it was before. */
+		test_direct_file();
+		test_devmem_grow();
+		test_devmem_stale();
 	}
 	else
 		put("unknown test\n");

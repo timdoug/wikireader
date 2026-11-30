@@ -12,3 +12,6 @@ file /stack-victim-default @PROGS@/stack-victim-default 0755 0 0
 nod /dev/zero 0666 0 0 c 1 5
 file /corecat @PROGS@/corecat 0755 0 0
 file /devmapper @PROGS@/devmapper 0755 0 0
+file /interior @PROGS@/interior 0755 0 0
+file /sharewrite @PROGS@/sharewrite 0755 0 0
+file /munmaptop @PROGS@/munmaptop 0755 0 0

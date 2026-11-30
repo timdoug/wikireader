@@ -1,114 +1,100 @@
-From 3f27df3f48209a95a78882fe6d45ec9f0cd46761 Mon Sep 17 00:00:00 2001
+From 9377c701c648dacb397e7b9122742e89b83b35c9 Mon Sep 17 00:00:00 2001
 From: Tim Douglas <me@timdoug.com>
-Date: Tue, 24 Nov 2026 11:02:12 -0500
-Subject: [PATCH 0/7] mm/nommu: /dev/mem and /dev/zero mmap, a BUG(), overlaps, two WARNs and munmap
+Date: Sat, 28 Nov 2026 12:23:02 -0500
+Subject: [PATCH 0/4] mm/nommu: two WARNs, /dev/zero and munmap() of an unmapped range
 To: Andrew Morton <akpm@linux-foundation.org>
 Cc: "Liam R. Howlett" <liam@infradead.org>,
     Lorenzo Stoakes <ljs@kernel.org>,
     Vlastimil Babka <vbabka@kernel.org>,
     Jann Horn <jannh@google.com>,
     Pedro Falcato <pfalcato@suse.de>,
-    David Hildenbrand <david@kernel.org>,
-    Mike Rapoport <rppt@kernel.org>,
-    Suren Baghdasaryan <surenb@google.com>,
-    Michal Hocko <mhocko@suse.com>,
     Greg Ungerer <gerg@linux-m68k.org>,
+    David Hildenbrand <david@kernel.org>,
+    Christoph Hellwig <hch@lst.de>,
+    David Howells <dhowells@redhat.com>,
     linux-mm@kvack.org,
     linux-kernel@vger.kernel.org
 
-These fix seven problems in NOMMU mmap() and munmap(). I found them while
-porting Linux to a NOMMU CPU (the Epson S1C33) and reproduced each,
-before and after the patch, on QEMU's riscv64 virt machine with
-nommu_virt_defconfig and on its ColdFire mcf5208evb machine (32-bit,
-big-endian, 8 KiB pages), with CONFIG_DEBUG_NOMMU_REGIONS=y:
+These fix four problems in NOMMU mmap() and munmap(), for the next
+merge window. I found them while porting Linux to a NOMMU CPU (the Epson
+S1C33) and reproduced each, before and after the patch, on QEMU's
+riscv64 virt machine with nommu_virt_defconfig and on QEMU's ColdFire
+mcf5208evb machine (32-bit, big-endian, 8 KiB pages).
 
-1. A direct mapping that starts at another region's start hits BUG() in
-   add_nommu_region(), and with CONFIG_DEBUG_NOMMU_REGIONS any direct
-   mapping that overlaps another region hits BUG() in the validator.
-   /dev/mem reaches both once patch 3 makes it mappable again.
-2. A mapping that overlaps the calling process's own mapping of another
-   region is stored over it in the process's Maple Tree, and a direct
-   mapping that ends at the top of the address space wraps vm_end to
-   zero. These now fail with -EEXIST and -ENOMEM.
-3. Since /dev/mem moved to mmap_prepare, mapping it on NOMMU fails with
-   -EINVAL after two WARNs. Patches 1 and 2 come first so that no point
-   in the series makes the BUG() reachable.
-4. A ptraced process's read-only private mapping of a ramfs file (any
-   program started from an initramfs under a debugger) triggers a
-   WARN on the legitimate private-copy fallback.
-5. Any private mapping larger than a MAX_PAGE_ORDER block triggers a
-   page allocator WARN, reachable by an unprivileged mmap() or malloc().
-6. A MAP_PRIVATE mapping of /dev/zero fails with -EINVAL and a "kernel
+The series is based on "mm/nommu: a munmap() panic, direct mappings that
+wrap, MAP_SHARED of a copy", sent for mm-hotfixes. The patches apply to
+mainline without it, but patch 4 relies on patch 2 there to fail a range
+that wraps; without it, such a range would return 0. The others are
+independent of one another.
+
+1. A ptraced process's read-only private mapping of a ramfs file (any
+   program started from an initramfs under a debugger) triggers a WARN:
+   the mmap hook of the file is called for an empty VMA, and a private
+   copy is made whatever the hook returns. The hook is now skipped for
+   such a mapping.
+2. Any anonymous mapping, or private copy of a file, larger than a
+   MAX_PAGE_ORDER block triggers a page allocator WARN, reachable by an
+   unprivileged mmap() or malloc(), and a panic with panic_on_warn.
+3. A MAP_PRIVATE mapping of /dev/zero fails with -EINVAL and a "kernel
    read not supported" warning, because the private copy is filled with
-   kernel_read(). The fix makes the mapping anonymous; mm/vma.c does
-   the same for MMU kernels.
-7. munmap() of a range with no mapping in it fails with -EINVAL and a
-   log message, although POSIX specifies success and MMU kernels
-   return 0.
-
-Patches 4 to 7 are independent of the others.
+   kernel_read(). The fix makes the mapping anonymous, which matches
+   mm/vma.c on MMU kernels.
+4. munmap() of an unmapped range fails with -EINVAL and logs "munmap
+   of memory not mmapped", although POSIX specifies success and MMU
+   kernels return 0. The message stays for an unaligned start, which
+   still fails. Patches 1 to 3 don't depend on this one.
 
 The reproducers are freestanding static-PIE programs run as /init. The
 core of each:
 
-  1. a child maps two anonymous pages and writes their address to a
-     pipe; the parent maps the first page's offset of /dev/mem
-     MAP_SHARED and reads the child's data
-  2. mmap() of /dev/mem at the offset of one of the process's own pages
-     fails with -EEXIST, and that page can still be read and unmapped;
-     also when another process's /dev/mem region covers the page, so the
-     mapping shares it, and when the range starts with a VMA of the
-     shared region and continues over the process's own page
-  3. mmap(NULL, 4096, PROT_READ, MAP_SHARED, open("/dev/mem"), 0x80000000)
-     reads the kernel Image header on riscv64; on ColdFire, the second
-     page of the child in 1 is mapped and read
-  4. ptrace(PTRACE_TRACEME); mmap(NULL, 4096, PROT_READ, MAP_PRIVATE,
+  1. ptrace(PTRACE_TRACEME); mmap(NULL, 4096, PROT_READ, MAP_PRIVATE,
      open("/some/initramfs/file"), 0)
-  5. mmap() of twice the largest block, MAP_PRIVATE | MAP_ANONYMOUS
-  6. mmap(NULL, 8192, PROT_READ | PROT_WRITE, MAP_PRIVATE,
+  2. mmap() of twice the largest block, MAP_PRIVATE | MAP_ANONYMOUS
+  3. mmap(NULL, 8192, PROT_READ | PROT_WRITE, MAP_PRIVATE,
      open("/dev/zero"), 0) reads as zeros, also with
      CONFIG_MMAP_ALLOW_UNINITIALIZED=y and MAP_UNINITIALIZED, on memory
      an anonymous MAP_UNINITIALIZED mapping shows is not cleared
-  7. p = mmap(NULL, 8192, ..., MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-     munmap(p, 8192) twice; munmap(p + 1, 4096) and a range wrapping
-     past the top must still fail with -EINVAL
+  4. p = mmap(NULL, 8192, ..., MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+     munmap(p, 8192) twice returns 0 both times; munmap(p + 1, 4096), a
+     range wrapping past the top and an unmapped range that ends at the
+     top must still fail with -EINVAL
 
-with CONFIG_DEVMEM=y and CONFIG_STRICT_DEVMEM=n for 1 to 3. With the
-series applied, the tests don't log any warnings. I can send the
-programs and the QEMU script if that helps.
+With the series applied, the tests don't log any WARNING or BUG; the
+"munmap of memory not mmapped" message appears once, for munmap(p + 1,
+4096) in reproducer 4. I can send the programs and the QEMU script if
+that helps.
 
-Three cases are verified by inspection rather than by the reproducers:
-a private XIP file mapping at an unaligned address, which munmap() can
-still release by its own address with patch 7 applied; a direct mapping
-above TASK_SIZE on NOMMU SuperH, which is allowed by patch 2 because
-only a wrap, not an address ceiling, is checked; and a direct mapping
-whose end wraps, which patch 2 fails with -ENOMEM. The wrap test above
-calls munmap(); the mmap() case was seen only on the S1C33 port, where
-a /dev/mem mapping of the top page of the 32-bit address space returns
--ENOMEM through the same check.
+One case is verified by inspection rather than by the reproducers: a
+direct (XIP) file mapping at an unaligned address, which munmap() can
+still release by the address of the mapping with patch 4 applied.
 
-A related problem is left for a separate series: two mappings of the
-same region in one process, such as a System V shm segment attached
-twice, share an address, and the second VMA is stored over the first.
-Patch 2 refuses an overlap only between different regions, since
-attaching a segment twice is legitimate; keeping both VMAs needs more
-than a check.
+Mappings of one process that overlap one another are left for a
+separate series. A Maple Tree slot holds one VMA, and storing a mapping
+over the middle of another of the same process puts the older VMA in
+the tree on both sides, so exit_mmap() frees it twice. On mainline, a
+program that maps pages [0,5) of a contiguous ramfs file read-only and
+private, then page 1, and exits produces "BUG vm_area_struct: Object
+already free" with SLUB debugging. A fix for that, with /dev/mem mmap()
+made to work again on top of it, comes next. The difference in munmap()
+between file-backed and anonymous mappings for a range that starts in a
+hole below the mapping, described in patch 4, and total_vm, which mmap()
+raises and munmap() never lowers, are separate as well.
 
-Tim Douglas (7):
-  mm/nommu: allow regions that start at the same address
-  mm/nommu: fail a mapping that wraps or overlaps the process's own
-  mm/nommu: handle PFN remap actions as identity mappings
-  mm/nommu: check sharing only when a direct mapping succeeded
-  mm/nommu: fail private mappings larger than the largest page block
+Tim Douglas (4):
+  mm/nommu: call the mmap hook of a file only for mappings that may
+    share
+  mm/nommu: don't WARN for a private copy above MAX_PAGE_ORDER
   mm/nommu: make MAP_PRIVATE /dev/zero mappings anonymous
-  mm/nommu: succeed in unmapping a range with no mappings in it
+  mm/nommu: return 0 from munmap() of an unmapped range
 
- mm/nommu.c | 135 ++++++++++++++++++++++++++++++++++++++++++-----------
- mm/util.c  |   5 +-
- 2 files changed, 111 insertions(+), 29 deletions(-)
+ mm/nommu.c | 34 ++++++++++++++++++++++++++++++----
+ 1 file changed, 30 insertions(+), 4 deletions(-)
 
 
 base-commit: 8d7fe9885c62fc9a95bf55d9db244d9672a8aadc
+prerequisite-patch-id: 9ed921e494ced5f63353a633f1a94ebb287b7ac1
+prerequisite-patch-id: 22841ed5dcda6c2c6e1cd75c477645c0451e5386
+prerequisite-patch-id: 3884eed27b1907f093dc59ec261f6f59e0b9979c
 -- 
 2.47.3
 

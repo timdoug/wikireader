@@ -57,11 +57,21 @@ configure_kernel() {
 	kmake "$defconfig"
 	{
 		cat "$here/nommu.config" "$here/nommu-$arch.config"
+		# EXTRA_CONFIG names a fragment of options for one build only.
+		[ -z "${EXTRA_CONFIG:-}" ] || cat "$EXTRA_CONFIG"
 		echo "CONFIG_INITRAMFS_SOURCE=\"$out/initramfs.list\""
 		if [ "$arch" = m68k ]; then
 			echo "CONFIG_BOOTPARAM_STRING=\"console=ttyS0,115200 rdinit=/init -- ${TEST:-stack}\""
 		fi
-	} > "$out/fragment.config"
+	} | awk '
+		# The last setting of a symbol wins, so EXTRA_CONFIG overrides.
+		{ sym = $0 }
+		/^CONFIG_/ { sub(/=.*/, "", sym) }
+		/^# CONFIG_.* is not set$/ { sym = $2 }
+		/^#/ && sym == $0 { next }
+		{ if (!(sym in line)) order[n++] = sym; line[sym] = $0 }
+		END { for (i = 0; i < n; i++) print line[order[i]] }
+	' > "$out/fragment.config"
 	"$tree/scripts/kconfig/merge_config.sh" -m -O "$out" "$out/.config" "$out/fragment.config" >/dev/null
 	kmake olddefconfig
 	# Every fragment line must survive olddefconfig.
@@ -76,7 +86,7 @@ build_progs() {
 	mkdir -p "$progs"
 	cflags="-Os $cflags_arch -I$out/hdr/include -ffreestanding -fPIE -fno-stack-protector -fno-builtin -Wall -Wextra -Werror"
 	ldflags="-nostdlib $ldflags_arch -Wl,-z,noexecstack"
-	for p in init stack-victim stack-victim-64k stack-victim-default holder corecat devmapper; do
+	for p in init stack-victim stack-victim-64k stack-victim-default holder corecat devmapper interior sharewrite munmaptop; do
 		src=$p extra=
 		case $p in
 		stack-victim) extra=-Wl,-z,stack-size=8192 ;;
@@ -142,7 +152,7 @@ test)
 	done
 	kill "$qemu" 2>/dev/null || true
 	wait "$qemu" 2>/dev/null || true
-	grep -E 'TEST-|SWEEP-|sweep .*(FAIL|killed)|WARNING:|kernel BUG|Kernel panic|Oops|Unable to handle|/stack-victim:|mmap|child |execve|match|Allocation of length' "$log" || true
+	grep -E 'TEST-|SWEEP-|sweep .*(FAIL|killed)|WARNING:|kernel BUG|Kernel panic|Oops|Unable to handle|/stack-victim:|mmap|child |execve|match|Allocation of length|byte 0|/sharewrite:|munmap|parent:' "$log" || true
 	;;
 *)
 	sed -n '2,14p' "$0" >&2
