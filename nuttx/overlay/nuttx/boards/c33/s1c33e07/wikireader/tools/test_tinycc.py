@@ -23,7 +23,7 @@ def main():
     args = parser.parse_args()
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=True)
-    image = out / 'kernel.elf'
+    image = out / 'init.app'
     if args.image.resolve() != image:
         shutil.copy2(args.image, image)
     source = args.tinycc / 'tests/c33/regression.c'
