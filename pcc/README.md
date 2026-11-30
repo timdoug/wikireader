@@ -7,15 +7,15 @@ WikiReader itself: `/usr/bin/pcc` on the Linux image
 
     revision            the upstream repository and commit
     patches/pcc.patch   changes to upstream's files
-    overlay/            new files: the back end, pcc/arch/c33/
+    overlay/            new files: the back end, arch/c33/
 
-PCC's own CVS server is offline; the pinned revision is from pcc-revived,
-a mirror of it. `linux/fetch.sh` clones it into the VM and
+PCC has lived on GitHub (PortableCC/pcc) since its CVS server went
+offline. `linux/fetch.sh` clones it into the VM and
 `linux/sync-trees.sh pcc` makes that tree the revision plus this directory.
 
 ## The back end
 
-`pcc/arch/c33/` follows the calling convention of GCC's `c33-linux-musl`
+`arch/c33/` follows the calling convention of GCC's `c33-linux-musl`
 (`host-tools/toolchain-c33/gcc/ABI.md`) and its FDPIC data model:
 
 - Arguments go in `%r6`-`%r9`, a 64-bit value in the next two with no
@@ -45,7 +45,8 @@ a mirror of it. `linux/fetch.sh` clones it into the VM and
 image's `pcc` in wremu, through Grifo. The calling convention was checked
 against GCC with the four caller/callee combinations of
 `tinycc/overlay/tests/c33/abi-*.c`, and the compiler against TinyCC's
-`tests/tests2` suite.
+`tests/tests2` suite (81 programs pass; most of the rest use VLAs, TLS,
+other targets' assembly or GNU extensions PCC does not have).
 
 Unsupported: variable-length arrays, `alloca`, thread-local storage,
 `__builtin_return_address`, and the C++ front end.

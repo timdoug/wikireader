@@ -95,9 +95,6 @@ myormake(NODE *q)
 		setlval(q, getlval(p));
 		q->n_rval = p->n_rval;
 		tfree(p);
-	} else if (p->n_op == PLUS || p->n_op == MINUS) {
-		/* An offset no OREG holds: the address into a register. */
-		(void)geninsn(p, INAREG);
 	}
 }
 

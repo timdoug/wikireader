@@ -1,7 +1,7 @@
-diff --git a/pcc/cc/Makefile.in b/pcc/cc/Makefile.in
-index 710139b..be75fac 100644
---- a/pcc/cc/Makefile.in
-+++ b/pcc/cc/Makefile.in
+diff --git a/cc/Makefile.in b/cc/Makefile.in
+index 1dc7da3a..dcd3848b 100644
+--- a/cc/Makefile.in
++++ b/cc/Makefile.in
 @@ -5,7 +5,7 @@
  
  @SET_MAKE@
@@ -11,11 +11,11 @@ index 710139b..be75fac 100644
  DIST_SUBDIRS=	$(ALL_SUBDIRS) driver
  
  all install clean:
-diff --git a/pcc/cc/cc/cc.c b/pcc/cc/cc/cc.c
-index 36b11e8..c556fe4 100644
---- a/pcc/cc/cc/cc.c
-+++ b/pcc/cc/cc/cc.c
-@@ -83,6 +83,10 @@
+diff --git a/cc/cc/cc.c b/cc/cc/cc.c
+index 0670142a..f890d2ea 100644
+--- a/cc/cc/cc.c
++++ b/cc/cc/cc.c
+@@ -81,6 +81,10 @@
  #include <sys/types.h>
  #ifdef HAVE_SYS_WAIT_H
  #include <sys/wait.h>
@@ -26,7 +26,28 @@ index 36b11e8..c556fe4 100644
  #endif
  
  #include <ctype.h>
-@@ -1572,10 +1576,9 @@ static int
+@@ -370,6 +374,7 @@ struct Wflags {
+ #define	USHORT		5
+ #define	INT		6
+ #define	UNSIGNED	7
++#define	LONG		8
+ #endif
+ 
+ /*
+@@ -393,6 +398,12 @@ struct Wflags {
+ #if WCHAR_SIZE != 4
+ #error WCHAR_TYPE vs. WCHAR_SIZE mismatch
+ #endif
++#elif WCHAR_TYPE == LONG
++#define WCT "long int"
++#define WCM "2147483647L"
++#if WCHAR_SIZE != 4
++#error WCHAR_TYPE vs. WCHAR_SIZE mismatch
++#endif
+ #else
+ #error WCHAR_TYPE not defined or invalid
+ #endif
+@@ -1588,10 +1599,9 @@ static int
  strlist_exec(struct strlist *l)
  {
  	sig_atomic_t exit_now = 0;
@@ -38,7 +59,7 @@ index 36b11e8..c556fe4 100644
  	int rv;
  
  	strlist_make_array(l, &argv, &argc);
-@@ -1587,27 +1590,17 @@ strlist_exec(struct strlist *l)
+@@ -1603,27 +1613,17 @@ strlist_exec(struct strlist *l)
  	if (noexec)
  		return 0;
  
@@ -77,20 +98,11 @@ index 36b11e8..c556fe4 100644
  	return exit_now;
  }
  
-diff --git a/pcc/cc/ccom/params.c b/pcc/cc/ccom/params.c
-index 73cc728..9d4dfe3 100644
---- a/pcc/cc/ccom/params.c
-+++ b/pcc/cc/ccom/params.c
-@@ -377,7 +377,7 @@ pr_rptr(void)
- 	w = w2 = pr_rd();
- 	if (sizeof(uintptr_t) > sizeof(int)) {
- 		w &= 0xffffffffL;
--		w2 = pr_rd() << 16;
-+		w2 = (uintptr_t)(unsigned)pr_rd() << 16;
- 		w2 = (w2 << 16) | w;
- 	}
- 	return w2;
-@@ -485,6 +485,35 @@ if (pdebug) printf("pr_hasell: dsym %d\n", dsym);
+diff --git a/cc/ccom/params.c b/cc/ccom/params.c
+index 9754374b..8f0a3d86 100644
+--- a/cc/ccom/params.c
++++ b/cc/ccom/params.c
+@@ -493,6 +493,35 @@ if (pdebug) printf("pr_hasell: dsym %d\n", dsym);
  	return 0;
  }
  
@@ -126,11 +138,11 @@ index 73cc728..9d4dfe3 100644
  /*
   * Extract the important parts of arguments and put away them for 
   * prototype checking.
-diff --git a/pcc/cc/ccom/pass1.h b/pcc/cc/ccom/pass1.h
-index 3a654c2..8e80ea3 100644
---- a/pcc/cc/ccom/pass1.h
-+++ b/pcc/cc/ccom/pass1.h
-@@ -481,6 +481,7 @@ int pr_ckproto(int usym, int udef, int old);
+diff --git a/cc/ccom/pass1.h b/cc/ccom/pass1.h
+index 52221c0c..d56c30e2 100644
+--- a/cc/ccom/pass1.h
++++ b/cc/ccom/pass1.h
+@@ -485,6 +485,7 @@ int pr_ckproto(int usym, int udef, int old);
  void pr_callchk(struct symtab *sp, P1ND *f, P1ND *a);
  void pr_oldstyle(struct symtab **as, int nparams);
  int pr_hasell(int);
@@ -138,11 +150,21 @@ index 3a654c2..8e80ea3 100644
  struct tdef *intdef(struct tdef *, TWORD);
  struct tdef *intdefq(TWORD);
  void incref(struct tdef *d, struct tdef *s);
-diff --git a/pcc/cc/ccom/pftn.c b/pcc/cc/ccom/pftn.c
-index a159a1c..76c2177 100644
---- a/pcc/cc/ccom/pftn.c
-+++ b/pcc/cc/ccom/pftn.c
-@@ -1455,6 +1455,12 @@ falloc(struct symtab *p, int w, NODE *pty)
+diff --git a/cc/ccom/pftn.c b/cc/ccom/pftn.c
+index f5cbfc7b..da500e4b 100644
+--- a/cc/ccom/pftn.c
++++ b/cc/ccom/pftn.c
+@@ -1236,7 +1236,8 @@ instring(struct symtab *sp)
+ 		inval(0, SZSHORT, p);
+ 		nfree(p);
+ 	} else if (t == ctype(SZINT < 32 ? ULONG : UNSIGNED) ||
+-	    t == ctype(SZINT < 32 ? LONG : INT)) {
++	    t == ctype(SZINT < 32 ? LONG : INT) ||
++	    (SZLONG == 32 && (t == LONG || t == ULONG))) {
+ 		/* convert to UTF-32 */
+ 		p = xbcon(0, NULL, t);
+ 		while (*s) {
+@@ -1458,6 +1459,12 @@ falloc(struct symtab *p, int w, NODE *pty)
  		SETOFF(rpole->curpos, al);
  	if (p == NULL) {
  		rpole->curpos += w;  /* we know it will fit */
@@ -155,11 +177,11 @@ index a159a1c..76c2177 100644
  		return(0);
  	}
  
-diff --git a/pcc/cc/ccom/symtabs.c b/pcc/cc/ccom/symtabs.c
-index e2d4ce9..a74f1d9 100644
---- a/pcc/cc/ccom/symtabs.c
-+++ b/pcc/cc/ccom/symtabs.c
-@@ -545,7 +545,27 @@ stradd(char *old, char *new)
+diff --git a/cc/ccom/symtabs.c b/cc/ccom/symtabs.c
+index 01951421..3bc61685 100644
+--- a/cc/ccom/symtabs.c
++++ b/cc/ccom/symtabs.c
+@@ -545,7 +545,31 @@ stradd(char *old, char *new)
  
  	while (*new != '\"') {
  		if (*new == '\\') {
@@ -185,13 +207,17 @@ index e2d4ce9..a74f1d9 100644
 +				savch(0x80 | (v & 0x3F));
 +			} else
 +				voct(v);
++		} else if ((strtype == 'L' || strtype == 'u' || strtype == 'U') &&
++		    (*(unsigned char *)new) > '~') {
++			/* UTF-8 in a wide string stays raw for u82cp(). */
++			savch(*new++);
  		} else if (*new < ' ' || *new > '~') {
  			voct(*(unsigned char *)new++);
  		} else {
-diff --git a/pcc/cc/ccom/trees.c b/pcc/cc/ccom/trees.c
-index 4f80d8c..e7cc2ce 100644
---- a/pcc/cc/ccom/trees.c
-+++ b/pcc/cc/ccom/trees.c
+diff --git a/cc/ccom/trees.c b/cc/ccom/trees.c
+index f53ecbec..f10c611e 100644
+--- a/cc/ccom/trees.c
++++ b/cc/ccom/trees.c
 @@ -317,6 +317,11 @@ buildtree(int o, P1ND *l, P1ND *r)
  				FLOAT_DIV(l, r);
  				break;
@@ -204,11 +230,50 @@ index 4f80d8c..e7cc2ce 100644
  			p1nfree(r);
  			return(l);
  		case EQ:
-diff --git a/pcc/common/softfloat.c b/pcc/common/softfloat.c
-index 5060542..1185475 100644
---- a/pcc/common/softfloat.c
-+++ b/pcc/common/softfloat.c
-@@ -1473,7 +1473,8 @@ strtosf(SFP sfp, char *str, TWORD tw)
+diff --git a/cc/cpp/token.c b/cc/cpp/token.c
+index 1dcf52b3..a52d7139 100644
+--- a/cc/cpp/token.c
++++ b/cc/cpp/token.c
+@@ -1457,7 +1457,8 @@ ppdir(char *s)
+ 	for (i = 0; i < NPPD; i++)
+ 		if (strcmp(bp, ppd[i].name) == 0)
+ 			break;
+-	if (i == NPPD || !F_ISWSNL(ch))
++	/* The name ends at any non-identifier character: #include<x>. */
++	if (i == NPPD)
+ 		goto bad;
+ 
+ 	*s = ch;
+diff --git a/common/softfloat.c b/common/softfloat.c
+index 66779b78..ac2949bf 100644
+--- a/common/softfloat.c
++++ b/common/softfloat.c
+@@ -1126,8 +1126,9 @@ soft_clcmp(int c1, int c2, int s1, int s2)
+ 	if (c1 == SOFT_INFINITE)
+ 		return s1 ? SFLEFTLESS : SFLEFTGTR;
+ 
++	/* Zero against a finite or infinite value: that value's sign decides. */
+ 	if (c1 == SOFT_ZERO)
+-		return s1 ? SFLEFTGTR : SFLEFTLESS;
++		return s2 ? SFLEFTGTR : SFLEFTLESS;
+ 
+ 	if (c1 == SOFT_NORMAL) {
+ 		if (c2 == SOFT_INFINITE)
+@@ -1164,10 +1165,9 @@ soft_cmp(SFP v1p, SFP v2p, int v)
+ 			xrv = SFLEFTLESS;
+ 		} else if (s1 < s2) {
+ 			xrv = SFLEFTGTR;
+-		} else if (e1 > e2) {
+-			xrv = SFLEFTGTR;
+-		} else if (e1 < e2) {
+-			xrv = SFLEFTLESS;
++		} else if (e1 != e2) {
++			/* The bigger exponent is the bigger magnitude. */
++			xrv = (e1 > e2) == (s1 == 0) ? SFLEFTGTR : SFLEFTLESS;
+ 		} else {
+ 			for (i = m1.len-1; i >= 0; i--) {
+ 				if (m1.val[i] > m2.val[i]) {
+@@ -1475,7 +1475,8 @@ strtosf(SFP sfp, char *str, TWORD tw)
  
  
  	LDBLPTR->make(sfp, rv, 0, e, &m);
@@ -218,10 +283,10 @@ index 5060542..1185475 100644
  
  #ifdef DEBUGFP
  	{
-diff --git a/pcc/common/unicode.c b/pcc/common/unicode.c
-index 460ee60..c6ebed4 100644
---- a/pcc/common/unicode.c
-+++ b/pcc/common/unicode.c
+diff --git a/common/unicode.c b/common/unicode.c
+index 40106dd7..df19d6f5 100644
+--- a/common/unicode.c
++++ b/common/unicode.c
 @@ -45,10 +45,13 @@ u82cp(char **q)
  	unsigned long c, r;
  	int i, sz;
@@ -239,10 +304,10 @@ index 460ee60..c6ebed4 100644
  
  	/* always eat the first value */
  	*q = (char *)t;
-diff --git a/pcc/config.sub b/pcc/config.sub
-index e047ac4..06e1405 100644
---- a/pcc/config.sub
-+++ b/pcc/config.sub
+diff --git a/config.sub b/config.sub
+index 7544dfdf..2cfa708e 100644
+--- a/config.sub
++++ b/config.sub
 @@ -257,7 +257,7 @@ case $basic_machine in
  	| avr | avr32 \
  	| ba \
@@ -261,34 +326,52 @@ index e047ac4..06e1405 100644
  	| c[123]* | c30-* | [cjt]90-* | c4x-* \
  	| c8051-* | clipper-* | craynv-* | cydra-* \
  	| d10v-* | d30v-* | dlx-* \
-diff --git a/pcc/configure b/pcc/configure
-index 55d501d..37e0055 100755
---- a/pcc/configure
-+++ b/pcc/configure
-@@ -2975,6 +2975,7 @@ case "$target_os" in
+diff --git a/configure b/configure
+index b7737de8..38730737 100755
+--- a/configure
++++ b/configure
+@@ -3006,6 +3006,7 @@ case "$target_os" in
  	case "$target_cpu" in
  	    aarch64) targmach=aarch64 ;;
  	    arm*) targmach=arm ;;
-+	    c33) targmach=c33 ;;
++	    c33) targmach=c33 wchar_type=LONG ;;
  	    i?86) targmach=i386 ;;
  	    m68k) targmach=m68k endian=big target_alias=m68k-linux-gnu ;;
  	    mips64el) targmach=mips64 ;;
-diff --git a/pcc/configure.ac b/pcc/configure.ac
-index 34951d4..70b49f0 100644
---- a/pcc/configure.ac
-+++ b/pcc/configure.ac
+@@ -3564,7 +3565,7 @@ fi
+ 
+ case $wchar_type in
+ USHORT) wchar_size=2 ;;
+-UNSIGNED|INT) wchar_size=4 ;;
++UNSIGNED|INT|LONG) wchar_size=4 ;;
+ *) as_fn_error $? "Unknown wchar_t '$wchar_type'." "$LINENO" 5 ;;
+ esac
+ 
+diff --git a/configure.ac b/configure.ac
+index 52ca413d..a3d22a3e 100644
+--- a/configure.ac
++++ b/configure.ac
 @@ -115,6 +115,7 @@ case "$target_os" in
  	case "$target_cpu" in
  	    aarch64) targmach=aarch64 ;;
  	    arm*) targmach=arm ;;
-+	    c33) targmach=c33 ;;
++	    c33) targmach=c33 wchar_type=LONG ;;
  	    i?86) targmach=i386 ;;
  	    m68k) targmach=m68k endian=big target_alias=m68k-linux-gnu ;;
  	    mips64el) targmach=mips64 ;;
-diff --git a/pcc/mip/mkext.c b/pcc/mip/mkext.c
-index 36ce976..e7595b7 100644
---- a/pcc/mip/mkext.c
-+++ b/pcc/mip/mkext.c
+@@ -601,7 +602,7 @@ fi
+ 
+ case $wchar_type in
+ USHORT) wchar_size=2 ;;
+-UNSIGNED|INT) wchar_size=4 ;;
++UNSIGNED|INT|LONG) wchar_size=4 ;;
+ *) AC_MSG_ERROR([Unknown wchar_t '$wchar_type'.]) ;;
+ esac
+ 
+diff --git a/mip/mkext.c b/mip/mkext.c
+index 24e2cd8b..7e27c910 100644
+--- a/mip/mkext.c
++++ b/mip/mkext.c
 @@ -205,14 +205,14 @@ main(int argc, char *argv[])
  	/* create fast-lookup tables */
  	mktables();
@@ -312,11 +395,11 @@ index 36ce976..e7595b7 100644
  	fprintf(fh, "#define NUMBITS %d\n", bitsz);
  	fprintf(fh, "#define BIT2BYTE(bits) "
  	     "((((bits)+NUMBITS-1)/NUMBITS)*(NUMBITS/8))\n");
-diff --git a/pcc/os/linux/ccconfig.h b/pcc/os/linux/ccconfig.h
-index e6a2803..93a22b0 100644
---- a/pcc/os/linux/ccconfig.h
-+++ b/pcc/os/linux/ccconfig.h
-@@ -68,6 +68,19 @@
+diff --git a/os/linux/ccconfig.h b/os/linux/ccconfig.h
+index f81d690b..b99c995c 100644
+--- a/os/linux/ccconfig.h
++++ b/os/linux/ccconfig.h
+@@ -69,6 +69,19 @@
  #define MUSL_DYLIB      "/lib/ld-musl-aarch64.so.1"
  #elif defined(mach_m68k)
  #define CPPMDADD        { "-D__m68k__", NULL, }

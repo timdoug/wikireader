@@ -355,6 +355,19 @@ struct optab table[] = {
 		0,	RLEFT,
 		"\tOI AL,AR\n", },
 
+/* On a char or short: the same, then extended back to the register's form. */
+{ OPSIMP,	INAREG,
+	SAREG,	TSMALL,
+	SAREG,	TW|TSMALL,
+		0,	RLEFT,
+		"\tOR AL,AR\nZX", },
+
+{ OPSIMP,	INAREG,
+	SAREG,	TSMALL,
+	SNCON,	TANY,
+		0,	RLEFT,
+		"\tOI AL,AR\nZX", },
+
 { MUL,		INAREG,
 	SAREG,	TW,
 	SAREG,	TW,

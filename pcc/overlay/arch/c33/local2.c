@@ -816,6 +816,13 @@ zzzcode(NODE *p, int c)
 		printf("\tadd %s,%%r15\n", rnames[DECRA(p->n_reg, 1)]);
 		break;
 
+	case 'X': /* extend a char or short result in place */
+		l = getlr(p, 'L');
+		printf("\t%s %s,%s\n", p->n_type == CHAR ? "ld.b" :
+		    p->n_type == UCHAR ? "ld.ub" : p->n_type == SHORT ?
+		    "ld.h" : "ld.uh", rnames[regno(l)], rnames[regno(l)]);
+		break;
+
 	default:
 		comperr("zzzcode %c", c);
 	}

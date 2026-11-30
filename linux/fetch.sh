@@ -75,6 +75,8 @@ pcc_revision=$2
 if [ ! -d "${pcc_src}/.git" ]; then
 	git clone -q "${pcc_url}" "${pcc_src}"
 else
+	# The pin can name a new home: PCC moved off its CVS mirror.
+	git -C "${pcc_src}" remote set-url origin "${pcc_url}"
 	git -C "${pcc_src}" fetch -q origin
 fi
 git -C "${pcc_src}" checkout -q --force --detach "${pcc_revision}"

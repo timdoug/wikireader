@@ -9,4 +9,4 @@ config BR2_PACKAGE_PCC
 	  Slower to compile than tinycc; its code (pcc -O) runs several
 	  times faster.
 
-	  https://github.com/arnoldrobbins/pcc-revived
+	  https://github.com/PortableCC/pcc

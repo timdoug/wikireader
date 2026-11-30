@@ -638,19 +638,13 @@ exname(char *p)
 }
 
 /*
- * Map types which are not defined on the local machine.
+ * Map types which are not defined on the local machine.  long stays a
+ * type of its own, word-sized: musl's wchar_t is long, and _Generic tells
+ * long from int.
  */
 TWORD
 ctype(TWORD type)
 {
-	switch (BTYPE(type)) {
-	case LONG:
-		MODTYPE(type,INT);
-		break;
-	case ULONG:
-		MODTYPE(type,UNSIGNED);
-		break;
-	}
 	return (type);
 }
 

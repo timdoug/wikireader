@@ -1,5 +1,5 @@
-# The PCC revision the C33 port is built against (linux/fetch.sh). The
-# project's own CVS server is offline; pcc-revived is a mirror of it.
+# The PCC revision the C33 port is built against (linux/fetch.sh): the
+# project's repository since it left CVS in 2025.
 #
 # name  url  revision
-pcc  https://github.com/arnoldrobbins/pcc-revived  0dec22c4295b505a2f64e2e2216786e0b20487c3
+pcc  https://github.com/PortableCC/pcc  5793c3e8f6b28da38bc25f057796d7c2b983f93f
