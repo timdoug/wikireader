@@ -1,10 +1,11 @@
 config BR2_PACKAGE_TINYCC
 	bool "tinycc"
 	depends on BR2_c33
+	select BR2_PACKAGE_WR_DEVFILES
 	help
 	  TinyCC with its Epson C33 back end: compiles C on the device,
 	  either into FDPIC programs (tcc -o) or straight into memory to
-	  run (tcc -run). Installs the C library's headers and start
-	  files with it.
+	  run (tcc -run). The C library's headers and start files come
+	  with it, from wr-devfiles.
 
 	  https://bellard.org/tcc/

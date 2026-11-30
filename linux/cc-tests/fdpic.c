@@ -1,4 +1,4 @@
-/* FDPIC code generation checks for tcc on C33 Linux. */
+/* FDPIC code generation checks for the C compilers on C33 Linux. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

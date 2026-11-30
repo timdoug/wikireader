@@ -19,5 +19,5 @@ which puts TinyCC's changes here. The Linux build reads them through
 `revision`, run `nuttx/fetch.sh --force` and fix any patch rejects there.
 
 Tests: `tests/c33/run-abi.py` (in the work tree) checks the NuttX calling
-convention against GCC's, and `linux/tcc-test.py` compiles and runs
-`linux/tcc-tests/` on the Linux image, both from memory and as programs.
+convention against GCC's, and `linux/cc-test.py` compiles and runs
+`linux/cc-tests/` on the Linux image, both from memory and as programs.

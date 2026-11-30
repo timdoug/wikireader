@@ -1,5 +1,5 @@
 #!/bin/sh
-# sync-trees.sh [linux] [musl] [buildroot] [tinycc]: make each pinned upstream tree
+# sync-trees.sh [linux] [musl] [buildroot] [tinycc] [pcc]: make each pinned upstream tree
 # in the VM exactly its revision plus this repository's patches and overlay
 # (sync-tree.py), so that nothing in the VM is a source.  fetch.sh fetches
 # the revisions; every build syncs the trees it reads first.
@@ -10,6 +10,7 @@ linux_src=${WR_LINUX_SOURCE:-$work/linux-src}
 musl_src=${WR_MUSL_SOURCE:-$work/musl}
 buildroot_src=${WR_BUILDROOT_SOURCE:-$work/buildroot}
 tinycc_src=${WR_TINYCC_SOURCE:-$work/tinycc}
+pcc_src=${WR_PCC_SOURCE:-$work/pcc}
 
 # Patches are grouped by kind (patches/README.md) and applied in number
 # order across the groups: a later patch may build on an earlier one.
@@ -19,7 +20,7 @@ ordered() {
 	done | sort | cut -d' ' -f2
 }
 
-[ $# -gt 0 ] || set -- linux musl buildroot tinycc
+[ $# -gt 0 ] || set -- linux musl buildroot tinycc pcc
 for t in "$@"; do
 		case $t in
 		linux)
@@ -39,6 +40,11 @@ for t in "$@"; do
 			python3 "$here/sync-tree.py" "$tinycc_src" \
 				--overlay "$here/../tinycc/overlay" \
 				"$here/../tinycc/patches/tinycc.patch" ;;
+		pcc)
+			# The C33 back end and its changes to PCC.
+			python3 "$here/sync-tree.py" "$pcc_src" \
+				--overlay "$here/../pcc/overlay" \
+				"$here/../pcc/patches/pcc.patch" ;;
 		*)
 			echo "sync-trees.sh: no tree $t" >&2
 			exit 1 ;;

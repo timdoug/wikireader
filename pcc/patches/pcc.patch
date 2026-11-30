@@ -1,0 +1,338 @@
+diff --git a/pcc/cc/Makefile.in b/pcc/cc/Makefile.in
+index 710139b..be75fac 100644
+--- a/pcc/cc/Makefile.in
++++ b/pcc/cc/Makefile.in
+@@ -5,7 +5,7 @@
+ 
+ @SET_MAKE@
+ 
+-ALL_SUBDIRS=	cc cpp ccom cxxcom
++ALL_SUBDIRS=	cc cpp ccom
+ DIST_SUBDIRS=	$(ALL_SUBDIRS) driver
+ 
+ all install clean:
+diff --git a/pcc/cc/cc/cc.c b/pcc/cc/cc/cc.c
+index 36b11e8..c556fe4 100644
+--- a/pcc/cc/cc/cc.c
++++ b/pcc/cc/cc/cc.c
+@@ -83,6 +83,10 @@
+ #include <sys/types.h>
+ #ifdef HAVE_SYS_WAIT_H
+ #include <sys/wait.h>
++#ifndef _WIN32
++#include <spawn.h>
++extern char **environ;
++#endif
+ #endif
+ 
+ #include <ctype.h>
+@@ -1572,10 +1576,9 @@ static int
+ strlist_exec(struct strlist *l)
+ {
+ 	sig_atomic_t exit_now = 0;
+-	sig_atomic_t child;
++	pid_t pid;
+ 	char **argv;
+ 	size_t argc;
+-	ssize_t result;
+ 	int rv;
+ 
+ 	strlist_make_array(l, &argv, &argc);
+@@ -1587,27 +1590,17 @@ strlist_exec(struct strlist *l)
+ 	if (noexec)
+ 		return 0;
+ 
+-	switch ((child = fork())) {
+-	case 0:
+-		execvp(argv[0], argv);
+-		result = write(STDERR_FILENO, "Exec of ", 8);
+-		result = write(STDERR_FILENO, argv[0], strlen(argv[0]));
+-		result = write(STDERR_FILENO, " failed\n", 8);
+-		(void)result;
+-		_exit(127);
+-	case -1:
+-		errorx(1, "fork failed");
+-	default:
+-		while (waitpid(child, &rv, 0) == -1 && errno == EINTR)
+-			/* nothing */(void)0;
+-		rv = WEXITSTATUS(rv);
+-		if (rv)
+-			errorx(1, "%s terminated with status %d", argv[0], rv);
+-		while (argc-- > 0)
+-			free(argv[argc]);
+-		free(argv);
+-		break;
+-	}
++	/* posix_spawn, not fork: it works without an MMU too. */
++	if ((rv = posix_spawnp(&pid, argv[0], NULL, NULL, argv, environ)) != 0)
++		errorx(1, "Exec of %s failed: %s", argv[0], strerror(rv));
++	while (waitpid(pid, &rv, 0) == -1 && errno == EINTR)
++		/* nothing */(void)0;
++	rv = WIFEXITED(rv) ? WEXITSTATUS(rv) : 128 + WTERMSIG(rv);
++	if (rv)
++		errorx(1, "%s terminated with status %d", argv[0], rv);
++	while (argc-- > 0)
++		free(argv[argc]);
++	free(argv);
+ 	return exit_now;
+ }
+ 
+diff --git a/pcc/cc/ccom/params.c b/pcc/cc/ccom/params.c
+index 73cc728..9d4dfe3 100644
+--- a/pcc/cc/ccom/params.c
++++ b/pcc/cc/ccom/params.c
+@@ -377,7 +377,7 @@ pr_rptr(void)
+ 	w = w2 = pr_rd();
+ 	if (sizeof(uintptr_t) > sizeof(int)) {
+ 		w &= 0xffffffffL;
+-		w2 = pr_rd() << 16;
++		w2 = (uintptr_t)(unsigned)pr_rd() << 16;
+ 		w2 = (w2 << 16) | w;
+ 	}
+ 	return w2;
+@@ -485,6 +485,35 @@ if (pdebug) printf("pr_hasell: dsym %d\n", dsym);
+ 	return 0;
+ }
+ 
++/*
++ * Count the named parameters of prototype dsym, and set *ell if an
++ * ellipsis follows them.  "(void)" has none.
++ */
++int
++pr_nnamed(int dsym, int *ell)
++{
++	int t, n = 0;
++
++	*ell = 0;
++	SEEKRD(dsym, t);
++	if (t == VOID)
++		return 0;
++	while (t != TNULL) {
++		if (t == TELLIPSIS) {
++			*ell = 1;
++			break;
++		}
++		n++;
++		if (ISSOU(BTYPE(t)))
++			(void)pr_rptr();
++		for (; t > BTMASK; t = DECREF(t))
++			if (ISFTN(t) || ISARY(t))
++				(void)pr_rptr();
++		t = pr_rd();
++	}
++	return n;
++}
++
+ /*
+  * Extract the important parts of arguments and put away them for 
+  * prototype checking.
+diff --git a/pcc/cc/ccom/pass1.h b/pcc/cc/ccom/pass1.h
+index 3a654c2..8e80ea3 100644
+--- a/pcc/cc/ccom/pass1.h
++++ b/pcc/cc/ccom/pass1.h
+@@ -481,6 +481,7 @@ int pr_ckproto(int usym, int udef, int old);
+ void pr_callchk(struct symtab *sp, P1ND *f, P1ND *a);
+ void pr_oldstyle(struct symtab **as, int nparams);
+ int pr_hasell(int);
++int pr_nnamed(int, int *);
+ struct tdef *intdef(struct tdef *, TWORD);
+ struct tdef *intdefq(TWORD);
+ void incref(struct tdef *d, struct tdef *s);
+diff --git a/pcc/cc/ccom/pftn.c b/pcc/cc/ccom/pftn.c
+index a159a1c..76c2177 100644
+--- a/pcc/cc/ccom/pftn.c
++++ b/pcc/cc/ccom/pftn.c
+@@ -1455,6 +1455,12 @@ falloc(struct symtab *p, int w, NODE *pty)
+ 		SETOFF(rpole->curpos, al);
+ 	if (p == NULL) {
+ 		rpole->curpos += w;  /* we know it will fit */
++		/*
++		 * An unnamed field takes space, at the end as anywhere:
++		 * musl pads struct timespec on 32-bit machines with one.
++		 */
++		if (rpole->curpos > rpole->maxsz)
++			rpole->maxsz = rpole->curpos;
+ 		return(0);
+ 	}
+ 
+diff --git a/pcc/cc/ccom/symtabs.c b/pcc/cc/ccom/symtabs.c
+index e2d4ce9..a74f1d9 100644
+--- a/pcc/cc/ccom/symtabs.c
++++ b/pcc/cc/ccom/symtabs.c
+@@ -545,7 +545,27 @@ stradd(char *old, char *new)
+ 
+ 	while (*new != '\"') {
+ 		if (*new == '\\') {
+-			voct(esccon(&new));
++			unsigned int v = esccon(&new);
++
++			/*
++			 * A wide string's code unit can pass a byte: keep it
++			 * as UTF-8, which u82cp() reads back whole.
++			 */
++			if (v > 0377) {
++				if (v < 0x800) {
++					savch(0xC0 | (v >> 6));
++				} else {
++					if (v < 0x10000) {
++						savch(0xE0 | (v >> 12));
++					} else {
++						savch(0xF0 | (v >> 18));
++						savch(0x80 | ((v >> 12) & 0x3F));
++					}
++					savch(0x80 | ((v >> 6) & 0x3F));
++				}
++				savch(0x80 | (v & 0x3F));
++			} else
++				voct(v);
+ 		} else if (*new < ' ' || *new > '~') {
+ 			voct(*(unsigned char *)new++);
+ 		} else {
+diff --git a/pcc/cc/ccom/trees.c b/pcc/cc/ccom/trees.c
+index 4f80d8c..e7cc2ce 100644
+--- a/pcc/cc/ccom/trees.c
++++ b/pcc/cc/ccom/trees.c
+@@ -317,6 +317,11 @@ buildtree(int o, P1ND *l, P1ND *r)
+ 				FLOAT_DIV(l, r);
+ 				break;
+ 			}
++			/*
++			 * The arithmetic is in long double: round to the
++			 * operation's own type, as the program would.
++			 */
++			FLOAT_FP2FP(l->n_scon, l->n_type);
+ 			p1nfree(r);
+ 			return(l);
+ 		case EQ:
+diff --git a/pcc/common/softfloat.c b/pcc/common/softfloat.c
+index 5060542..1185475 100644
+--- a/pcc/common/softfloat.c
++++ b/pcc/common/softfloat.c
+@@ -1473,7 +1473,8 @@ strtosf(SFP sfp, char *str, TWORD tw)
+ 
+ 
+ 	LDBLPTR->make(sfp, rv, 0, e, &m);
+-//	soft_fp2fp(sfp, tw);
++	/* 12.34f is the float nearest 12.34, not the long double. */
++	soft_fp2fp(sfp, tw);
+ 
+ #ifdef DEBUGFP
+ 	{
+diff --git a/pcc/common/unicode.c b/pcc/common/unicode.c
+index 460ee60..c6ebed4 100644
+--- a/pcc/common/unicode.c
++++ b/pcc/common/unicode.c
+@@ -45,10 +45,13 @@ u82cp(char **q)
+ 	unsigned long c, r;
+ 	int i, sz;
+ 
+-	if (*t == '\\')
++	if (*t == '\\') {
++		/* An escape gives the code unit itself, not a UTF-8 byte. */
+ 		c = esccon((char **)&t);
+-	else
+-		c = *t++;
++		*q = (char *)t;
++		return c;
++	}
++	c = *t++;
+ 
+ 	/* always eat the first value */
+ 	*q = (char *)t;
+diff --git a/pcc/config.sub b/pcc/config.sub
+index e047ac4..06e1405 100644
+--- a/pcc/config.sub
++++ b/pcc/config.sub
+@@ -257,7 +257,7 @@ case $basic_machine in
+ 	| avr | avr32 \
+ 	| ba \
+ 	| be32 | be64 \
+-	| bfin \
++	| bfin | c33 \
+ 	| c4x | c8051 | clipper \
+ 	| d10v | d30v | dlx | dsp16xx \
+ 	| e2k | epiphany \
+@@ -379,7 +379,7 @@ case $basic_machine in
+ 	| avr-* | avr32-* \
+ 	| ba-* \
+ 	| be32-* | be64-* \
+-	| bfin-* | bs2000-* \
++	| bfin-* | bs2000-* | c33-* \
+ 	| c[123]* | c30-* | [cjt]90-* | c4x-* \
+ 	| c8051-* | clipper-* | craynv-* | cydra-* \
+ 	| d10v-* | d30v-* | dlx-* \
+diff --git a/pcc/configure b/pcc/configure
+index 55d501d..37e0055 100755
+--- a/pcc/configure
++++ b/pcc/configure
+@@ -2975,6 +2975,7 @@ case "$target_os" in
+ 	case "$target_cpu" in
+ 	    aarch64) targmach=aarch64 ;;
+ 	    arm*) targmach=arm ;;
++	    c33) targmach=c33 ;;
+ 	    i?86) targmach=i386 ;;
+ 	    m68k) targmach=m68k endian=big target_alias=m68k-linux-gnu ;;
+ 	    mips64el) targmach=mips64 ;;
+diff --git a/pcc/configure.ac b/pcc/configure.ac
+index 34951d4..70b49f0 100644
+--- a/pcc/configure.ac
++++ b/pcc/configure.ac
+@@ -115,6 +115,7 @@ case "$target_os" in
+ 	case "$target_cpu" in
+ 	    aarch64) targmach=aarch64 ;;
+ 	    arm*) targmach=arm ;;
++	    c33) targmach=c33 ;;
+ 	    i?86) targmach=i386 ;;
+ 	    m68k) targmach=m68k endian=big target_alias=m68k-linux-gnu ;;
+ 	    mips64el) targmach=mips64 ;;
+diff --git a/pcc/mip/mkext.c b/pcc/mip/mkext.c
+index 36ce976..e7595b7 100644
+--- a/pcc/mip/mkext.c
++++ b/pcc/mip/mkext.c
+@@ -205,14 +205,14 @@ main(int argc, char *argv[])
+ 	/* create fast-lookup tables */
+ 	mktables();
+ 
+-	/* create efficient bitset sizes */
+-	if (sizeof(long) == 8) { /* 64-bit arch */
+-		bitary = "long";
+-		bitsz = 64;
+-	} else {
+-		bitary = "int";
+-		bitsz = sizeof(int) == 4 ? 32 : 16;
+-	}
++	/*
++	 * Bitsets of 32-bit words.  mkext runs on the build machine and the
++	 * compiler on the host, which can differ: a long of the build
++	 * machine's size breaks every bitset of a compiler cross-built for a
++	 * 32-bit host on a 64-bit build machine.
++	 */
++	bitary = "unsigned int";
++	bitsz = 32;
+ 	fprintf(fh, "#define NUMBITS %d\n", bitsz);
+ 	fprintf(fh, "#define BIT2BYTE(bits) "
+ 	     "((((bits)+NUMBITS-1)/NUMBITS)*(NUMBITS/8))\n");
+diff --git a/pcc/os/linux/ccconfig.h b/pcc/os/linux/ccconfig.h
+index e6a2803..93a22b0 100644
+--- a/pcc/os/linux/ccconfig.h
++++ b/pcc/os/linux/ccconfig.h
+@@ -68,6 +68,19 @@
+ #define MUSL_DYLIB      "/lib/ld-musl-aarch64.so.1"
+ #elif defined(mach_m68k)
+ #define CPPMDADD        { "-D__m68k__", NULL, }
++#elif defined(mach_c33)
++#define CPPMDADD	{ "-D__c33__", "-D__c33", "-D__c33pe__", "-D__FDPIC__", \
++	"-D__C33_FDPIC__", "-D__C33_SEP_DATA__", "-D__uClinux__", NULL, }
++#define MUSL_DYLIB	"/lib/ld-musl-c33.so.1"
++#define DEFLIBS		{ "-lgcc", "-lgcc_s_asneeded", "-lc", 0 }
++#define PCC_EARLY_AS_ARGS \
++	strlist_append(&args, "-mc33pe"); \
++	strlist_append(&args, "-mfdpic");
++#define PCC_EARLY_LD_ARGS \
++	strlist_append(&early_linker_flags, "-m"); \
++	strlist_append(&early_linker_flags, "c33fdpic"); \
++	strlist_append(&early_linker_flags, "-z"); \
++	strlist_append(&early_linker_flags, "stack-size=32768");
+ #else
+ #error defines for arch missing
+ #endif

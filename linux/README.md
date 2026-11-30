@@ -605,25 +605,34 @@ result and `-f` over a pipeline.
 
 ## Compiling C on the device
 
-`tcc` is on the image: TinyCC with the C33 back end in the repository's
-`tinycc/` (shared with NuttX), built by
-`buildroot/external/package/tinycc`. It compiles straight into memory and
-runs the result (`tcc -run prog.c args`), or writes FDPIC programs and
-objects (`tcc -o prog prog.c`, `tcc -c`) that link with GCC's and run as
-any other program. The image carries musl's headers, the kernel UAPI
+Two C compilers are on the image, with musl's headers, the kernel UAPI
 headers they use plus `<linux/fb.h>` and `<linux/input.h>` (1.3 MB in all,
-chosen by `install-headers.sh`), and musl's start files; the arithmetic and
-floating-point helpers come from `libgcc_s.so.1`. The back end and the
-FDPIC layout are described in `tinycc/overlay/README.c33.md`.
+chosen by `install-headers.sh`), musl's start files and libgcc
+(`buildroot/external/package/wr-devfiles`).
 
-The code is TinyCC's: locals live in memory, and each use loads them.
-TinyCC rebuilt by itself compiles at about half the speed of the GCC-built
-TinyCC (`README.c33.md`, "Bootstrap speed", measured on NuttX). Inline assembly, TLS
-and over-aligned or packed types are not supported.
+`tcc` is TinyCC with the C33 back end in the repository's `tinycc/` (shared
+with NuttX), built by `buildroot/external/package/tinycc`. It compiles
+straight into memory and runs the result (`tcc -run prog.c args`), or
+writes FDPIC programs and objects (`tcc -o prog prog.c`, `tcc -c`) that
+link with GCC's and run as any other program. The back end and the FDPIC
+layout are described in `tinycc/overlay/README.c33.md`. The code is
+TinyCC's: locals live in memory, and each use loads them. Inline assembly,
+TLS and over-aligned or packed types are not supported.
 
-`tcc-test.py` compiles and runs `tcc-tests/` on the image in wremu,
-through Grifo, each test both with `-run` and as a program, and the
-two-file test from separate objects.
+`pcc` is the Portable C Compiler with the C33 back end in the repository's
+`pcc/` (`buildroot/external/package/pcc`), and assembles and links with
+GNU `as` and `ld` (`buildroot/external/package/c33-binutils`). It keeps
+values in registers: with `-O`, its code runs two to seven times faster
+than TinyCC's, and within three times of GCC's `-O2`. It compiles about
+half as fast as TinyCC, and `ld` links about four times slower than
+TinyCC's linker: hello world takes about 8 seconds to build on the device
+against TinyCC's 3. Variable-length arrays, `alloca` and TLS are not
+supported. `pcc/README.md` describes the back end.
+
+`cc-test.py` compiles and runs `cc-tests/` on the image in wremu, through
+Grifo, with each compiler (`--cc tcc` or `--cc pcc` for one): with TinyCC
+both with `-run` and as a program, and the two-file test from separate
+objects.
 
 ## Debugging with GDB
 

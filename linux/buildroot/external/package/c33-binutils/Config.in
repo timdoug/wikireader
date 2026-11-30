@@ -1,0 +1,11 @@
+config BR2_PACKAGE_C33_BINUTILS
+	bool "c33-binutils"
+	depends on BR2_c33
+	help
+	  GNU as, ld and ar for the C33, running on the device: the
+	  repository's binutils port (host-tools/toolchain-c33/binutils),
+	  the one the cross toolchain is built from. libbfd is linked
+	  into each program, so a run starts without resolving its
+	  symbols.
+
+	  https://www.gnu.org/software/binutils/

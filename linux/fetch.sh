@@ -14,6 +14,7 @@ src=${work}/linux-src
 musl_src=${work}/musl
 buildroot_src=${work}/buildroot
 tinycc_src=${work}/tinycc
+pcc_src=${work}/pcc
 
 set -- $(sed -e 's/#.*//' "${here}/revisions" | awk '$1 == "linux" { print $2, $3 }')
 url=$1
@@ -67,6 +68,17 @@ else
 fi
 git -C "${tinycc_src}" checkout -q --force --detach "${tinycc_revision}"
 
+# PCC is pinned with its C33 port in ../pcc.
+set -- $(sed -e 's/#.*//' "${here}/../pcc/revision" | awk '$1 == "pcc" { print $2, $3 }')
+pcc_url=$1
+pcc_revision=$2
+if [ ! -d "${pcc_src}/.git" ]; then
+	git clone -q "${pcc_url}" "${pcc_src}"
+else
+	git -C "${pcc_src}" fetch -q origin
+fi
+git -C "${pcc_src}" checkout -q --force --detach "${pcc_revision}"
+
 # Each tree becomes exactly its revision plus this repository's patches and
 # overlay; builds do the same before they read a tree.
-"${here}/sync-trees.sh" linux musl buildroot tinycc
+"${here}/sync-trees.sh" linux musl buildroot tinycc pcc
