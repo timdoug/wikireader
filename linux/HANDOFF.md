@@ -11,7 +11,7 @@ right.
 
 ## State
 
-The port runs Linux 7.4-rc4 (`revisions`, from the mainline tree). It boots
+The port runs Linux 7.4-rc5 (`revisions`, from the mainline tree). It boots
 the production path and the Grifo launcher path, mounts the card, runs BusyBox
 as PID 1, draws a userspace terminal on the panel, takes touch input, blanks
 the display when idle, suspends to idle, and wakes on a touch. Battery and
@@ -22,12 +22,14 @@ the SD card's HSDMA through DMAengine (`drivers/dma/s1c33-hsdma.c`).
 `boot-test.sh` and `app-test.py` both pass, both through Grifo. It also runs
 X11 (Xorg 21.1, twm, xeyes and xterm): see "X11: where it stands".
 
-Validated 2026-11-23 in wremu on Linux 7.4-rc4: full-chain `boot-test.sh`,
+Validated 2026-11-30 in wremu on Linux 7.4-rc5: full-chain `boot-test.sh`,
 `app-test.py` (including launcher reboot and suspend with live-thread TLS),
-`debug/core-test.py`, `x11/run.py` and all 24 local LTP port regressions
-pass with a root image built from Buildroot 2026.11-rc2. Earlier the same
-day they passed with one from 2026.08.1. All 37 kernel patches
-apply in order to pristine v7.4-rc4. The root image and the musl sysroot
+`debug/core-test.py`, `x11/run.py`, `cc-test.py` (tcc and pcc) and all 25
+local LTP port regressions pass with a root image built from Buildroot
+2026.11-rc3. All 40 kernel patches apply in order to pristine v7.4-rc5. One
+`app-test.py` run on rc5 with an older root image ended in `terminate called
+after throwing an instance of 'Thrown'` from the C++ test; five later runs
+(rc4 and rc5, old and new image) passed, and the cause is not known. The root image and the musl sysroot
 were built against 7.3.1's UAPI headers, selected in the defconfig as
 `BR2_TOOLCHAIN_EXTERNAL_HEADERS_7_3`; `musl/build.sh` installs 7.4's on
 its next run. Measured with `compare-images.py` against the 2026.08.1
@@ -38,8 +40,8 @@ The series keeps upstream's deferred NOMMU region registration and error
 cleanup, and drops our duplicate mapping-count check. C33 uses the generic
 syscall-entry API and exposes its existing register set to ptrace;
 the syscall-entry regression checks number rewriting and preservation
-of a tracer-supplied return value. Logs are `artifacts/kernel-7.4-rc4-*` and
-`artifacts/buildroot-2026.11-rc2-*`.
+of a tracer-supplied return value. Logs are `artifacts/kernel-7.4-rc5-*` and
+`artifacts/buildroot-2026.11-rc3-*`.
 Linux 7.3 and 7.4 have not yet been checked on physical hardware; the device
 results below describe earlier kernels.
 
