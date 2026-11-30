@@ -8,5 +8,5 @@
 # revision here is the whole of an upstream update: re-run fetch.sh, fix any
 # patch rejects in work/, then "make update-port" to write them back.
 
-nuttx   https://github.com/apache/nuttx.git       8cf5ce244f1d3b31d71bf277883691e5afc21a26
-apps    https://github.com/apache/nuttx-apps.git  9a2c68962dce505291f12740c2244f673ac16b23
+nuttx   https://github.com/apache/nuttx.git       d2e9244c1b8d2688bb40095b2a27edcf666b7a96
+apps    https://github.com/apache/nuttx-apps.git  e296be444f080d027e6159b5cc3c44e7bffd05b8
