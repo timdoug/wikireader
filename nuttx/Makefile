@@ -75,7 +75,7 @@ update-port:
 # reason for a difference is an edit that has not been written back yet.
 .PHONY: diff
 diff:
-	@./update-port.sh > /dev/null && git -C ${ROOT_DIR} diff --stat -- nuttx
+	@./update-port.sh > /dev/null && git -C ${ROOT_DIR} diff --stat -- nuttx tinycc
 
 .PHONY: test
 test:

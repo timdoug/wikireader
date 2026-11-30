@@ -853,7 +853,7 @@ archives can silently corrupt results.
 | Tooling | Debugger/core register descriptions, disassembly metadata, emulator fixtures, ABI probes and build identity checks |
 
 TinyCC currently hard-codes scratch and frame registers in
-[its generator](../../../nuttx/overlay/tinycc/c33-gen.c). Mini vMac
+[its generator](../../../tinycc/overlay/c33-gen.c). Mini vMac
 [emits saves and helper calls directly](../../../minivmac/cfg/WRM68KJIT.h),
 and Game Boy [generates its hot assembly](../../../gameboy/gen-hot.py).
 Changing GCC alone would leave these producers using the wrong contracts.

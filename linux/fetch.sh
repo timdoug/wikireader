@@ -1,5 +1,5 @@
 #!/bin/sh
-# Fetch the pinned upstream kernel, musl and Buildroot onto the VM's
+# Fetch the pinned upstream kernel, musl, Buildroot and TinyCC onto the VM's
 # native filesystem, and make each its revision plus this repository's work.
 set -eu
 
@@ -13,6 +13,7 @@ work=${WR_LINUX_WORK:-${HOME}/wr-linux}
 src=${work}/linux-src
 musl_src=${work}/musl
 buildroot_src=${work}/buildroot
+tinycc_src=${work}/tinycc
 
 set -- $(sed -e 's/#.*//' "${here}/revisions" | awk '$1 == "linux" { print $2, $3 }')
 url=$1
@@ -52,6 +53,20 @@ else
 	git -C "${buildroot_src}" checkout --force --detach FETCH_HEAD
 fi
 
+# TinyCC is pinned with its C33 port, which NuttX shares, in ../tinycc.
+set -- $(sed -e 's/#.*//' "${here}/../tinycc/revision" | awk '$1 == "tinycc" { print $2, $3 }')
+tinycc_url=$1
+tinycc_revision=$2
+
+# repo.or.cz serves branches, not commits by hash: fetch them all (TinyCC
+# is small) and check the commit out.
+if [ ! -d "${tinycc_src}/.git" ]; then
+	git clone -q "${tinycc_url}" "${tinycc_src}"
+else
+	git -C "${tinycc_src}" fetch -q origin
+fi
+git -C "${tinycc_src}" checkout -q --force --detach "${tinycc_revision}"
+
 # Each tree becomes exactly its revision plus this repository's patches and
 # overlay; builds do the same before they read a tree.
-"${here}/sync-trees.sh" linux musl buildroot
+"${here}/sync-trees.sh" linux musl buildroot tinycc

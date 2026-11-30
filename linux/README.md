@@ -603,6 +603,28 @@ so Buildroot's `patches/0007` tells it so. `card/bin/t`, which `app-test`
 runs, checks a trace from the first call, a decoded call, an injected
 result and `-f` over a pipeline.
 
+## Compiling C on the device
+
+`tcc` is on the image: TinyCC with the C33 back end in the repository's
+`tinycc/` (shared with NuttX), built by
+`buildroot/external/package/tinycc`. It compiles straight into memory and
+runs the result (`tcc -run prog.c args`), or writes FDPIC programs and
+objects (`tcc -o prog prog.c`, `tcc -c`) that link with GCC's and run as
+any other program. The image carries musl's headers, the kernel UAPI
+headers they use plus `<linux/fb.h>` and `<linux/input.h>` (1.3 MB in all,
+chosen by `install-headers.sh`), and musl's start files; the arithmetic and
+floating-point helpers come from `libgcc_s.so.1`. The back end and the
+FDPIC layout are described in `tinycc/overlay/README.c33.md`.
+
+The code is TinyCC's: locals live in memory, and each use loads them.
+TinyCC rebuilt by itself compiles at about half the speed of the GCC-built
+TinyCC (`README.c33.md`, "Bootstrap speed", measured on NuttX). Inline assembly, TLS
+and over-aligned or packed types are not supported.
+
+`tcc-test.py` compiles and runs `tcc-tests/` on the image in wremu,
+through Grifo, each test both with `-run` and as a program, and the
+two-file test from separate objects.
+
 ## Debugging with GDB
 
 `gdbserver` is on the image, and the host's `c33-linux-musl-gdb`

@@ -1,0 +1,5 @@
+# The TinyCC revision the C33 port is built against, for NuttX
+# (nuttx/fetch.sh) and Linux (linux/fetch.sh).
+#
+# name  url  revision
+tinycc  https://repo.or.cz/tinycc.git  e9e9e7f6236895a32c5e905aada486bab6671e95

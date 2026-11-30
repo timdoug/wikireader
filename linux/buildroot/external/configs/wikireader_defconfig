@@ -79,3 +79,5 @@ BR2_PACKAGE_XAPP_TWM=y
 BR2_PACKAGE_WR_XTERM=y
 # An on-screen keyboard for X, laid out as the console's (xkeyboard).
 BR2_PACKAGE_XVKBD=y
+# A C compiler on the device: TinyCC, with musl's headers and start files.
+BR2_PACKAGE_TINYCC=y

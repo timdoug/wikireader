@@ -1,9 +1,52 @@
 # The Epson C33 PE target
 
-This checkout adds a C33 PE backend to TinyCC: `c33-gen.c` generates code,
-`c33-link.c` relocates it, and `c33-run.c` executes it in place. The target
-is used by a NuttX application that compiles C **on a WikiReader**, so the
-compiler runs on the C33 as well as generating code for it.
+This checkout adds a C33 PE backend to TinyCC: `c33-gen.c` generates code
+and `c33-link.c` relocates it. Two targets use it, both compiling C **on a
+WikiReader**, so the compiler runs on the C33 as well as generating code for
+it:
+
+- `c33`, no-MMU Linux with musl: FDPIC code, executables and `tcc -run`
+  (below, "Linux").
+- `c33-nuttx`, NuttX: absolute addresses, `tcc -run` only, through
+  `c33-run.c`. A compiler built with `CONFIG_TCC_NUTTX` runs on NuttX and
+  targets it.
+
+## Linux
+
+The code follows GCC's `-mfdpic` (`gcc/ABI.md` in the C33 toolchain), so
+tcc's objects link with GCC's and GNU ld's in either direction. `%r15`
+holds the module's data pointer, and each function saves the value it was
+entered with in its frame. Every address the code needs is loaded from a
+word in `.data` through `%r15` (`R_C33_DH`/`R_C33_DL`): an `R_C33_FUNCDESC`
+word for a function, which makes its address that of its descriptor
+{entry point, `%r15`}, and an `R_C33_32` word for anything else. A call
+loads `%r15` and the entry point from the descriptor and puts the caller's
+`%r15` back afterwards; a call to a static function is a direct
+`ext; call` and keeps `%r15`. A function's address in initialised data is
+`R_C33_FUNCDESC` too, and `.init_array` holds entry points.
+
+An executable has GNU ld's layout: one text and one data segment, `.got` at the start of the data segment and `__dp` there, the
+canonical descriptors of the program's functions in `.got`, and the words
+holding the program's own addresses listed in `.rofixup`, ending with
+`__dp`, which musl's `crt1.o` translates through the load map. Addresses in
+shared libraries are `R_C33_32` and `R_C33_FUNCDESC` dynamic relocations,
+without copy relocations, and `crt1.o`'s call to `__libc_start_main` goes
+through a `.plt` entry whose `.got` pair an `R_C33_FUNCDESC_VALUE`
+relocation fills. The kernel reads the stack size from `PT_GNU_STACK`:
+32 KB, GCC's default, or `-Wl,-z,stack-size=N`. The arithmetic and floating-point helpers
+come from GCC's `libgcc_s.so.1`.
+
+`tcc -run` lays the sections out in memory with the same descriptors and
+`%r15`-relative words, and `__dp` is the start of the writable sections, `main`
+is called through a descriptor, and `dlsym` returns the descriptors of the
+C library's functions.
+
+The Buildroot package (`linux/buildroot/external/package/tinycc` in the
+WikiReader repository) builds a `c33-tcc` for the build machine to compile
+tcc's runtime, `libtcc1.a` and `runmain.o`, then tcc itself with GCC, and
+installs musl's headers and start files with it.
+
+## NuttX
 
 The NuttX side of that port -- the NSH command, the target headers, the
 runtime the generated code links against and the application build -- is not

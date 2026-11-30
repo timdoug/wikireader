@@ -3,8 +3,14 @@
  *
  * The allocator uses caller-saved r4-r9. r0 and r1 are private scratch, r3
  * is the frame pointer and r2 a copy of it biased for reaching locals. All
- * four are preserved; r15 (GCC's data pointer) is untouched. Instruction
- * encodings follow the C33 PE core manual.
+ * four are preserved. Instruction encodings follow the C33 PE core manual.
+ *
+ * For NuttX, r15 (GCC's data pointer) is untouched and addresses are
+ * absolute. For Linux the code is FDPIC, following GCC's -mfdpic
+ * (gcc/ABI.md in the C33 toolchain): r15 holds the module's data pointer,
+ * every address is loaded from a word in .data through r15, a function
+ * pointer is the address of a descriptor {entry point, r15}, and a call
+ * through one restores the caller's r15 afterwards.
  */
 #ifdef TARGET_DEFS_ONLY
 #define NB_REGS 8
@@ -26,8 +32,14 @@
 #define USING_GLOBALS
 #include "tcc.h"
 
+#ifdef TARGETOS_NuttX
 ST_DATA const char * const target_machine_defs =
     "__c33__\0__c33\0__NuttX__\0";
+#else
+#define C33_FDPIC 1
+ST_DATA const char * const target_machine_defs =
+    "__c33__\0__c33\0__c33pe__\0__FDPIC__\0__C33_FDPIC__\0__C33_SEP_DATA__\0";
+#endif
 ST_DATA const int reg_classes[NB_REGS] = {
     RC_INT | RC_R(0), RC_INT | RC_R(1), RC_INT | RC_R(2),
     RC_INT | RC_R(3), RC_INT | RC_R(4), RC_INT | RC_R(5),
@@ -61,6 +73,83 @@ static void c33_imm(int d, uint32_t v)
     }
     o(0x6c00 | (v & 63) << 4 | d);
 }
+#ifdef C33_FDPIC
+static void c33_add(int d, int v);
+/* The words a function's code loads addresses from: one per symbol, addend
+ * and relocation, in .data. The table lasts one function, because symbols
+ * are renumbered between files. */
+static struct c33_pool { int c, addend, type; unsigned offset; } *c33_pool;
+static int c33_npool, c33_apool;
+/* A section symbol for .data, which the r15-relative loads refer to. */
+static int c33_pool_sym;
+/* The frame slot holding r15 as the function entered with it. */
+static int c33_r15_slot;
+
+static unsigned c33_pool_word(Sym *sym, int addend, int type)
+{
+    struct c33_pool *p;
+    int i;
+    if (!sym->c)
+        put_extern_sym(sym, NULL, 0, 0);
+    for (i = 0; i < c33_npool; i++) {
+        p = &c33_pool[i];
+        if (p->c == sym->c && p->addend == addend && p->type == type)
+            return p->offset;
+    }
+    if (c33_npool == c33_apool) {
+        c33_apool = c33_apool ? 2 * c33_apool : 16;
+        c33_pool = tcc_realloc(c33_pool, c33_apool * sizeof *c33_pool);
+    }
+    p = &c33_pool[c33_npool++];
+    p->c = sym->c;
+    p->addend = addend;
+    p->type = type;
+    p->offset = section_add(data_section, 4, 4);
+    greloca(data_section, sym, p->offset, type, addend);
+    return p->offset;
+}
+/* ld.w %rd,[%r15 + doff(.data + off)]: both prefixes, so a 26-bit offset. */
+static void c33_dp_load(int d, unsigned off)
+{
+    if (!c33_pool_sym)
+        c33_pool_sym = put_elf_sym(symtab_section, 0, 0,
+            ELFW(ST_INFO)(STB_LOCAL, STT_SECTION), 0, data_section->sh_num, NULL);
+    put_elf_reloca(symtab_section, cur_text_section, ind, R_C33_DH, c33_pool_sym, off);
+    o(0xc000);
+    put_elf_reloca(symtab_section, cur_text_section, ind, R_C33_DL, c33_pool_sym, off);
+    o(0xc000);
+    c33_rr(0x3000, d, 15);
+}
+/* C functions, and helpers such as __divdi3 */
+#define C33_IS_FUNC(t) (((t) & VT_BTYPE) == VT_FUNC || IS_ASM_FUNC(t))
+/* A function's address is its descriptor's, an offset from it too (a
+ * read through (struct fdesc *)f); anything else is the plain address,
+ * which the loader relocates. */
+static void c33_sym(int d, Sym *sym, int addend)
+{
+    if (nocode_wanted)
+        return;
+    if (!C33_IS_FUNC(sym->type.t)) {
+        c33_dp_load(d, c33_pool_word(sym, addend, R_C33_32));
+        return;
+    }
+    c33_dp_load(d, c33_pool_word(sym, 0, R_C33_FUNCDESC));
+    if (addend) {
+        /* r0 holds the flags across the add, for 64-bit carry chains */
+        c33_rr(0xa400, 0, 0); /* r0 = psr */
+        c33_add(d, addend);
+        c33_rr(0xa000, 0, 0); /* psr = r0 */
+    }
+}
+/* A static function is in this module, so it is called directly and keeps
+ * our r15. */
+static int c33_local_call(SValue *fn)
+{
+    return (fn->r & (VT_VALMASK | VT_LVAL | VT_SYM)) == (VT_CONST | VT_SYM)
+        && C33_IS_FUNC(fn->sym->type.t)
+        && (fn->sym->type.t & VT_STATIC) && fn->c.i == 0;
+}
+#else
 static void c33_sym(int d, Sym *sym, int addend)
 {
     greloca(cur_text_section, sym, ind, R_C33_H, addend);
@@ -70,6 +159,7 @@ static void c33_sym(int d, Sym *sym, int addend)
     greloca(cur_text_section, sym, ind, R_C33_L, addend);
     o(0x6c00 | d);
 }
+#endif
 /* Form an address value. Memory accesses below separately preserve flags
  * during address formation for long long carry/borrow chains. */
 static void c33_offset(int d, int base, int off)
@@ -356,6 +446,35 @@ static int c33_arg_in_memory(SValue *sv)
     int v = sv->r & VT_VALMASK;
     return v == VT_CONST || v == VT_LLOCAL || v == VT_LOCAL;
 }
+/* Call FN once the argument registers hold their values. The function
+ * address is loaded last, into r0, so loading it cannot disturb them; r5
+ * claims no GCC __builtin_apply forwarding descriptor. */
+static void c33_call(SValue *fn)
+{
+#ifdef C33_FDPIC
+    if (c33_local_call(fn)) {
+        c33_imm(5, 0);
+        greloca(cur_text_section, fn->sym, ind, R_C33_S_RM, 0);
+        o(0xc000);
+        greloca(cur_text_section, fn->sym, ind, R_C33_S_RL, 0);
+        o(0x1c00); /* call */
+        return;
+    }
+#endif
+    load(0, fn);
+    c33_mov(0, 4);
+    c33_imm(5, 0);
+#ifdef C33_FDPIC
+    /* r0 is a descriptor: enter with the callee's r15, then take ours
+     * back, which a function of another module does not preserve. */
+    c33_mem(0x3000, 15, 0, 4);
+    c33_rr(0x3000, 0, 0);
+    o(0x0600); /* call r0 */
+    c33_mem(0x3000, 15, 3, c33_r15_slot);
+#else
+    o(0x0600); /* call r0 */
+#endif
+}
 static int c33_direct_args(SValue *fn, int nb_args, const int *where,
                            const int *stackat)
 {
@@ -405,13 +524,9 @@ ST_FUNC void gfunc_call(int nb_args)
      * This also handles overlapping registers and indirect function calls. */
     save_regs(0);
     if (c33_direct_args(fn, nb_args, where, stackat)) {
-        load(0, fn);
-        c33_mov(0, 4);
         for (i = 0; i < nb_args; i++)
             load(where[i] - 4, &fn[i + 1]);
-        /* No GCC __builtin_apply forwarding descriptor is claimed. */
-        c33_imm(5, 0);
-        o(0x0600); /* call r0 */
+        c33_call(fn);
         if (is_float(fn->type.ref->type.t)) {
             c33_mov(10, 4);
             c33_mov(11, 5);
@@ -485,8 +600,6 @@ ST_FUNC void gfunc_call(int nb_args)
             }
         scratch += (size + 3) & -4;
     }
-    load(0, fn);
-    c33_mov(0, 4);
     c33_rr(0xa400, 1, 1);
     scratch = stack;
     for (i = 0; i < nb_args; i++) {
@@ -496,9 +609,7 @@ ST_FUNC void gfunc_call(int nb_args)
                 c33_mem(0x3000, where[i] + j, 1, scratch + j * 4);
         scratch += (size + 3) & -4;
     }
-    /* No GCC __builtin_apply forwarding descriptor is claimed. */
-    c33_imm(5, 0);
-    o(0x0600); /* call r0 */
+    c33_call(fn);
     if (is_float(fn->type.ref->type.t)) {
         c33_mov(10, 4);
         c33_mov(11, 5);
@@ -516,10 +627,16 @@ ST_FUNC void gfunc_prolog(Sym *func_sym)
     func_vc = 0;
     c33_prolog = ind;
     gen_fill_nops(C33_PROLOG_SIZE);
+#ifdef C33_FDPIC
+    c33_npool = 0;
+    c33_pool_sym = 0;
+    c33_r15_slot = loc = -4;
+    c33_mem(0x3c00, 15, 3, loc);
+#endif
     if ((func_vt.t & VT_BTYPE) == VT_STRUCT) {
         CType ret; int ra, rs;
         if (!gfunc_sret(&func_vt, 0, &ret, &ra, &rs)) {
-            func_vc = loc = -4;
+            func_vc = loc = loc - 4;
             c33_mem(0x3c00, 6, 3, loc);
             reg = 1;
         }
@@ -622,7 +739,9 @@ static void c33_helper(const char *name, int args, int result)
     gfunc_call(args);
     vpushi(0);
     vtop->type.t = result;
-    PUT_R_RET(vtop, result);
+    /* the return registers, as tccgen.c's PUT_R_RET puts them */
+    vtop->r = is_float(result) ? REG_FRET : REG_IRET;
+    vtop->r2 = (result & VT_BTYPE) == VT_LLONG ? REG_IRE2 : VT_CONST;
     if (is_float(result)) {
         c33_mov(10, 4);
         c33_mov(11, 5);

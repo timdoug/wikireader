@@ -1,0 +1,10 @@
+config BR2_PACKAGE_TINYCC
+	bool "tinycc"
+	depends on BR2_c33
+	help
+	  TinyCC with its Epson C33 back end: compiles C on the device,
+	  either into FDPIC programs (tcc -o) or straight into memory to
+	  run (tcc -run). Installs the C library's headers and start
+	  files with it.
+
+	  https://bellard.org/tcc/

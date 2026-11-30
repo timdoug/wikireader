@@ -12,6 +12,8 @@
 #   a file that does not exist upstream  -> copied whole into overlay/<name>/
 #   a file that does                     -> diffed into patches/<name>.patch
 #
+# TinyCC's go to ../tinycc/overlay/ and ../tinycc/patches/tinycc.patch.
+#
 # Committed work-tree changes and uncommitted ones are both picked up, so the
 # nested checkouts do not have to be kept tidy.  Files git ignores are skipped,
 # which is what keeps build output out of the port.
@@ -36,7 +38,25 @@ tree_for()
 	esac
 }
 
-sed -e 's/#.*//' "${here}/revisions" | awk 'NF == 3 { print }' |
+# NuttX's own components are ported here; TinyCC, which Linux builds too,
+# in the repository's tinycc/.
+overlay_for()
+{
+	case "$1" in
+	tinycc) echo "${here}/../tinycc/overlay" ;;
+	*)      echo "${here}/overlay/$1" ;;
+	esac
+}
+patch_for()
+{
+	case "$1" in
+	tinycc) echo "${here}/../tinycc/patches/tinycc.patch" ;;
+	*)      echo "${here}/patches/$1.patch" ;;
+	esac
+}
+
+sed -e 's/#.*//' "${here}/revisions" "${here}/../tinycc/revision" |
+awk 'NF == 3 { print }' |
 while read -r name url rev; do
 	dir=$(tree_for "${name}")
 	if [ ! -d "${dir}/.git" ]; then
@@ -57,7 +77,7 @@ while read -r name url rev; do
 	# Refresh overlay/<name>/ from the added files.  The directory is
 	# rebuilt rather than merged so that a file that stopped being part of
 	# the port disappears from the overlay too.
-	overlay="${here}/overlay/${name}"
+	overlay=$(overlay_for "${name}")
 	rm -rf "${overlay}"
 	count=0
 	for f in ${added}; do
@@ -69,9 +89,9 @@ while read -r name url rev; do
 	# ...and patches/<name>.patch from the modified ones.  An empty patch
 	# is removed rather than committed, so a component with nothing but new
 	# files (apps) carries no patch file at all.
-	patch="${here}/patches/${name}.patch"
+	patch=$(patch_for "${name}")
 	if [ -n "${modified}" ]; then
-		mkdir -p "${here}/patches"
+		mkdir -p "$(dirname "${patch}")"
 		# shellcheck disable=SC2086  # modified is a deliberate file list
 		git -C "${dir}" diff --binary "${rev}" -- ${modified} > "${patch}"
 		lines=$(wc -l < "${patch}" | tr -d ' ')

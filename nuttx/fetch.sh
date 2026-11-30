@@ -10,7 +10,8 @@
 #
 #     work/nuttx          apache/nuttx        + patches/nuttx.patch  + overlay/nuttx
 #     work/nuttx/apps     apache/nuttx-apps                          + overlay/apps
-#     work/nuttx/tinycc   repo.or.cz/tinycc   + patches/tinycc.patch + overlay/tinycc
+#     work/nuttx/tinycc   repo.or.cz/tinycc   + ../tinycc/patches/tinycc.patch
+#                                             + ../tinycc/overlay
 #
 # apps/ and tinycc/ sit inside the NuttX root because that is where
 # tools/configure.sh -a apps and CONFIG_INTERPRETERS_TCC_SRCDIR look for them.
@@ -54,7 +55,8 @@ note() { printf '==> %s\n' "$*"; }
 # The revision list drives everything.  Skip comments and blank lines.
 revisions()
 {
-	sed -e 's/#.*//' "${here}/revisions" | awk 'NF == 3 { print }'
+	sed -e 's/#.*//' "${here}/revisions" "${here}/../tinycc/revision" |
+		awk 'NF == 3 { print }'
 }
 
 # The upstream URL for a component, so that a clone taken from a local mirror
@@ -94,13 +96,30 @@ clone()
 	git -C "${dir}" checkout --quiet --detach "${rev}"
 }
 
+# NuttX's own components are ported here; TinyCC, which Linux builds too,
+# in the repository's tinycc/.
+overlay_for()
+{
+	case "$1" in
+	tinycc) echo "${here}/../tinycc/overlay" ;;
+	*)      echo "${here}/overlay/$1" ;;
+	esac
+}
+patch_for()
+{
+	case "$1" in
+	tinycc) echo "${here}/../tinycc/patches/tinycc.patch" ;;
+	*)      echo "${here}/patches/$1.patch" ;;
+	esac
+}
+
 # Apply patches/<name>.patch unless it is already in place.  git apply
 # --reverse --check succeeds exactly when the patch has been applied, which is
 # what makes re-running this script harmless.
 apply_patch()
 {
 	name="$1" dir="$2"
-	patch="${here}/patches/${name}.patch"
+	patch=$(patch_for "${name}")
 
 	[ -f "${patch}" ] || return 0
 
@@ -116,7 +135,7 @@ apply_patch()
 copy_overlay()
 {
 	name="$1" dir="$2"
-	src="${here}/overlay/${name}"
+	src=$(overlay_for "${name}")
 
 	[ -d "${src}" ] || return 0
 

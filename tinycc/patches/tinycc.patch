@@ -1,0 +1,768 @@
+diff --git a/.gitignore b/.gitignore
+index 6870b8d3..5f21d354 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -68,3 +68,11 @@ tests/vla_test
+ tests/hello
+ tests/tests2/fred.txt
+ libtcc.dylib
++
++# NuttX application build products (keep the fixed port configuration).
++!nuttx/config.h
++nuttx/Make.dep
++nuttx/.depend
++nuttx/.built
++nuttx/tcc_files.h
++__pycache__/
+diff --git a/Makefile b/Makefile
+index 62078ea3..7617b7d1 100644
+--- a/Makefile
++++ b/Makefile
+@@ -116,6 +116,8 @@ DEF-arm64-FreeBSD  = $(DEF-arm64) -DTARGETOS_FreeBSD
+ DEF-arm64-NetBSD   = $(DEF-arm64) -DTARGETOS_NetBSD
+ DEF-arm64-OpenBSD  = $(DEF-arm64) -DTARGETOS_OpenBSD
+ DEF-arm64-win32    = $(DEF-arm64) -DTCC_TARGET_PE
++DEF-c33            = -DTCC_TARGET_C33
++DEF-c33-nuttx      = $(DEF-c33) -DTARGETOS_NuttX
+ DEF-riscv64        = -DTCC_TARGET_RISCV64
+ DEF-c67            = -DTCC_TARGET_C67 -w # disable warnigs
+ DEF-x86_64-FreeBSD = $(DEF-x86_64) -DTARGETOS_FreeBSD
+@@ -134,11 +136,11 @@ all: $(PROGS) $(TCCLIBS) $(TCCDOCS)
+ 
+ # cross compiler targets to build
+ TCC_X = i386 x86_64 i386-win32 x86_64-win32 x86_64-osx arm arm64 arm64-win32 arm-wince c67
+-TCC_X += riscv64 arm64-osx
++TCC_X += riscv64 arm64-osx c33 c33-nuttx
+ # TCC_X += arm-fpa arm-fpa-ld arm-vfp arm-eabi
+ 
+ # cross libtcc1.a targets to build
+-LIBTCC1_X = $(filter-out c67,$(TCC_X))
++LIBTCC1_X = $(filter-out c67 c33-nuttx,$(TCC_X))
+ 
+ PROGS_CROSS = $(foreach X,$(TCC_X),$X-tcc$(EXESUF))
+ LIBTCC1_CROSS = $(foreach X,$(LIBTCC1_X),$X-libtcc1.a)
+@@ -179,6 +181,11 @@ INC-$T = {B}/include:{R}/include
+ LIB-$T = {R}/lib:{B}
+ CRT-$T = {R}/lib
+ endif
++# C33 Linux: a musl sysroot, laid out as the device is
++ROOT-c33 = /usr/c33-linux-musl
++INC-c33 = {B}/include:{R}/usr/include
++LIB-c33 = {R}/usr/lib:{R}/lib:{B}
++CRT-c33 = {R}/usr/lib
+ DEFINES += $(DEF-$T)
+ DEFINES += $(if $(ROOT-$T),-DCONFIG_SYSROOT="\"$(ROOT-$T)\"")
+ DEFINES += $(if $(CRT-$T),-DCONFIG_TCC_CRTPREFIX="\"$(CRT-$T)\"")
+@@ -215,6 +222,8 @@ arm-eabihf_FILES  = $(arm_FILES)
+ arm64_FILES = $(CORE_FILES) arm64-gen.c arm64-link.c arm64-asm.c arm64-tok.h
+ arm64-osx_FILES = $(arm64_FILES) tccmacho.c
+ arm64-win32_FILES = $(arm64_FILES) tccpe.c
++c33_FILES = $(CORE_FILES) c33-gen.c c33-link.c
++c33-nuttx_FILES = $(c33_FILES)
+ c67_FILES = $(CORE_FILES) c67-gen.c c67-link.c tcccoff.c
+ riscv64_FILES = $(CORE_FILES) riscv64-gen.c riscv64-link.c riscv64-asm.c
+ 
+diff --git a/configure b/configure
+index c63c7403..dd00a840 100755
+--- a/configure
++++ b/configure
+@@ -351,6 +351,9 @@ case "$cpu" in
+   riscv64)
+     cpu="riscv64"
+   ;;
++  c33)
++    cpu="c33"
++  ;;
+   *)
+     echo "Unsupported CPU"
+     exit 1
+@@ -644,7 +647,7 @@ cat >$TMPH <<EOF
+ #define GCC_MINOR $gcc_minor
+ 
+ #if !(TCC_TARGET_I386 || TCC_TARGET_X86_64 || TCC_TARGET_ARM\
+- || TCC_TARGET_ARM64 || TCC_TARGET_RISCV64 || TCC_TARGET_C67)
++ || TCC_TARGET_ARM64 || TCC_TARGET_RISCV64 || TCC_TARGET_C67 || TCC_TARGET_C33)
+ EOF
+ 
+ predefs=1
+diff --git a/conftest.c b/conftest.c
+index a4450d51..dd11e4e7 100644
+--- a/conftest.c
++++ b/conftest.c
+@@ -15,6 +15,7 @@ const char *platform_macros[] = {
+     "__ARM_EABI__",         "TCC_ARM_EABI",
+     "__aarch64__",          "TCC_TARGET_ARM64",
+     "__riscv",              "TCC_TARGET_RISCV64",
++    "__c33__",              "TCC_TARGET_C33",
+     "__APPLE__",            "TCC_TARGET_MACHO",
+     "__FreeBSD__",          "TARGETOS_FreeBSD",
+     "__FreeBSD_kernel__",   "TARGETOS_FreeBSD_kernel",
+diff --git a/include/tccdefs.h b/include/tccdefs.h
+index 2655c1dd..7caa31a0 100644
+--- a/include/tccdefs.h
++++ b/include/tccdefs.h
+@@ -60,6 +60,10 @@
+ #if defined _WIN32
+     #define __WCHAR_TYPE__ unsigned short
+     #define __WINT_TYPE__ unsigned short
++#elif defined __linux__ && defined __c33__
++    /* GCC's, and musl's wchar_t on the C33 */
++    #define __WCHAR_TYPE__ long
++    #define __WINT_TYPE__ unsigned int
+ #elif defined __linux__
+     #define __WCHAR_TYPE__ int
+     #define __WINT_TYPE__ unsigned int
+@@ -181,7 +185,11 @@
+ 
+     /* GCC's __uint128_t appears in some Linux/OSX header files.
+        Just make it some type with same size and alignment. */
++#if defined TCC_TARGET_C33
++    struct __uint128__ { char x[16]; } __attribute((__aligned__(4)));
++#else
+     struct __uint128__ { char x[16]; } __attribute((__aligned__(16)));
++#endif
+     #define __int128_t struct __uint128__
+     #define __uint128_t struct __uint128__
+ 
+diff --git a/lib/Makefile b/lib/Makefile
+index 3b166a86..7f79ba3e 100644
+--- a/lib/Makefile
++++ b/lib/Makefile
+@@ -74,6 +74,8 @@ OBJ-arm-eabi = $(OBJ-arm)
+ OBJ-arm-eabihf = $(OBJ-arm)
+ OBJ-arm-wince = $(ARM_O) $(WIN_O)
+ OBJ-riscv64 = $(RISCV64_O) armflush.o $(LIN_O)
++# GCC's shared libgcc has the C33 arithmetic helpers.
++OBJ-c33 = builtin.o $(filter runmain.o,$(COMMON_O))
+ 
+ OBJ-extra = $(filter $(EXTRA_O),$(OBJ-$T))
+ OBJ-libtcc1 = $(addprefix $(X),$(filter-out $(OBJ-extra),$(OBJ-$T)))
+diff --git a/lib/runmain.c b/lib/runmain.c
+index ed089c87..f79fe96b 100644
+--- a/lib/runmain.c
++++ b/lib/runmain.c
+@@ -7,14 +7,29 @@
+ # define _(s) _##s
+ #endif
+ 
++#if defined __c33__ && defined __FDPIC__
++/* FDPIC: the arrays hold entry points, which are called with our own data
++   pointer, taken from the descriptor of a function of ours. */
++typedef struct { void *entry, *got; } fdesc;
++static void run_dtors(void);
++# define ENTRY(f, e) (f.entry = (void *)(e), \
++                      f.got = ((fdesc *)(void *)run_dtors)->got, (void *)&f)
++#else
++typedef int fdesc;
++# define ENTRY(f, e) (e)
++#endif
++
+ #ifndef _WIN32
+ extern void (*_(_init_array_start)[]) (int argc, char **argv, char **envp);
+ extern void (*_(_init_array_end)[]) (int argc, char **argv, char **envp);
+ static void run_ctors(int argc, char **argv, char **env)
+ {
+     int i = 0;
+-    while (&_(_init_array_start)[i] != _(_init_array_end))
+-        (*_(_init_array_start)[i++])(argc, argv, env);
++    fdesc f;
++    while (&_(_init_array_start)[i] != _(_init_array_end)) {
++        void (*ctor)(int, char **, char **) = ENTRY(f, _(_init_array_start)[i++]);
++        ctor(argc, argv, env);
++    }
+ }
+ #endif
+ 
+@@ -23,8 +38,11 @@ extern void (*_(_fini_array_end)[]) (void);
+ static void run_dtors(void)
+ {
+     int i = 0;
+-    while (&_(_fini_array_end)[i] != _(_fini_array_start))
+-        (*_(_fini_array_end)[--i])();
++    fdesc f;
++    while (&_(_fini_array_end)[i] != _(_fini_array_start)) {
++        void (*dtor)(void) = ENTRY(f, _(_fini_array_end)[--i]);
++        dtor();
++    }
+ }
+ 
+ static void *rt_exitfunc[32];
+diff --git a/libtcc.c b/libtcc.c
+index 44ea25fa..30fa71e9 100644
+--- a/libtcc.c
++++ b/libtcc.c
+@@ -28,7 +28,11 @@
+ #include "tccdbg.c"
+ #include "tccasm.c"
+ #include "tccelf.c"
++#ifdef CONFIG_TCC_NUTTX
++#include "c33-run.c"
++#else
+ #include "tccrun.c"
++#endif
+ #ifdef TCC_TARGET_I386
+ #include "i386-gen.c"
+ #include "i386-link.c"
+@@ -53,6 +57,9 @@
+ #include "riscv64-gen.c"
+ #include "riscv64-link.c"
+ #include "riscv64-asm.c"
++#elif defined(TCC_TARGET_C33)
++#include "c33-gen.c"
++#include "c33-link.c"
+ #else
+ #error unknown target
+ #endif
+@@ -885,6 +892,9 @@ LIBTCCAPI TCCState *tcc_new(void)
+     s->warn_discarded_qualifiers = 1;
+     s->ms_extensions = 1;
+     s->unwind_tables = 1;
++#ifdef TCC_TARGET_C33
++    s->unwind_tables = 0;
++#endif
+ 
+ #ifdef CHAR_IS_UNSIGNED
+     s->char_is_unsigned = 1;
+@@ -1519,6 +1529,12 @@ static int tcc_set_linker(TCCState *s, const char *optarg)
+         } else if (link_option(&o, "O")) {
+             ignoring = 1;
+         } else if (link_option(&o, "z=")) {
++#ifdef TCC_C33_FDPIC
++            /* without an MMU, the stack's size comes from PT_GNU_STACK */
++            if (0 == strncmp(o.arg, "stack-size=", 11))
++                s->c33_stack_size = strtoul(o.arg + 11, NULL, 0);
++            else
++#endif
+             ignoring = 1;
+         } else if (link_option(&o, "L:")) {
+             tcc_add_library_path(s, o.arg);
+@@ -1777,6 +1793,8 @@ static const char dumpmachine_str[] =
+     "i386-pc"
+ #elif defined TCC_TARGET_X86_64
+     "x86_64-pc"
++#elif defined TCC_TARGET_C33
++    "c33"
+ #elif defined TCC_TARGET_C67
+     "c67"
+ #elif defined TCC_TARGET_ARM
+@@ -1787,7 +1805,9 @@ static const char dumpmachine_str[] =
+     "riscv64"
+ #endif
+     "-"
+-#ifdef TCC_TARGET_PE
++#ifdef TARGETOS_NuttX
++    "nuttx"
++#elif defined TCC_TARGET_PE
+     "mingw32"
+ #elif defined(TCC_TARGET_MACHO)
+     "apple-darwin"
+@@ -1797,7 +1817,7 @@ static const char dumpmachine_str[] =
+     "openbsd"
+ #elif TARGETOS_NetBSD
+     "netbsd"
+-#elif CONFIG_TCC_MUSL
++#elif CONFIG_TCC_MUSL || defined TCC_TARGET_C33
+     "linux-musl"
+ #else
+     "linux-gnu"
+diff --git a/tcc.h b/tcc.h
+index 9181ae0f..bdfb4208 100644
+--- a/tcc.h
++++ b/tcc.h
+@@ -41,6 +41,11 @@
+ 
+ #ifndef _WIN32
+ # include <unistd.h>
++# ifdef CONFIG_TCC_NUTTX
++/* NuttX implements the getopt globals as task-local accessor macros. */
++#  undef optarg
++#  undef optind
++# endif
+ # include <sys/time.h>
+ # ifndef CONFIG_TCC_STATIC
+ #  include <dlfcn.h>
+@@ -162,7 +167,7 @@ extern long double strtold (const char *__nptr, char **__endptr);
+ /* default target is I386 */
+ #if !defined(TCC_TARGET_I386) && !defined(TCC_TARGET_ARM) && \
+     !defined(TCC_TARGET_ARM64) && !defined(TCC_TARGET_C67) && \
+-    !defined(TCC_TARGET_X86_64) && !defined(TCC_TARGET_RISCV64)
++    !defined(TCC_TARGET_X86_64) && !defined(TCC_TARGET_RISCV64) && !defined(TCC_TARGET_C33)
+ # if defined __x86_64__
+ #  define TCC_TARGET_X86_64
+ # elif defined __arm__
+@@ -174,6 +179,8 @@ extern long double strtold (const char *__nptr, char **__endptr);
+ #  define TCC_TARGET_ARM64
+ # elif defined __riscv
+ #  define TCC_TARGET_RISCV64
++# elif defined __c33__
++#  define TCC_TARGET_C33
+ # else
+ #  define TCC_TARGET_I386
+ # endif
+@@ -198,9 +205,23 @@ extern long double strtold (const char *__nptr, char **__endptr);
+ #  define TCC_IS_NATIVE
+ # elif defined __riscv && defined __LP64__ && defined TCC_TARGET_RISCV64
+ #  define TCC_IS_NATIVE
++# elif defined __c33__ && defined TCC_TARGET_C33
++#  define TCC_IS_NATIVE
+ # endif
+ #endif
+ 
++#ifdef TCC_TARGET_C33
++/* A compiler that runs on NuttX generates code for it; any other C33
++   compiler generates FDPIC code for Linux. */
++# if defined CONFIG_TCC_NUTTX && !defined TARGETOS_NuttX
++#  define TARGETOS_NuttX 1
++# endif
++# undef CONFIG_TCC_BACKTRACE
++# define CONFIG_TCC_BACKTRACE 0
++# undef CONFIG_TCC_BCHECK
++# define CONFIG_TCC_BCHECK 0
++#endif
++
+ #if defined CONFIG_TCC_BACKTRACE && CONFIG_TCC_BACKTRACE==0
+ # undef CONFIG_TCC_BACKTRACE
+ #else
+@@ -224,7 +245,7 @@ extern long double strtold (const char *__nptr, char **__endptr);
+     || defined TARGETOS_NetBSD \
+     || defined TARGETOS_FreeBSD_kernel
+ # define TARGETOS_BSD 1
+-#elif !(defined TCC_TARGET_PE || defined TCC_TARGET_MACHO)
++#elif !(defined TCC_TARGET_PE || defined TCC_TARGET_MACHO || defined TARGETOS_NuttX)
+ # define TARGETOS_Linux 1 /* for tccdefs_.h */
+ #endif
+ 
+@@ -310,6 +331,8 @@ extern long double strtold (const char *__nptr, char **__endptr);
+ #  define CONFIG_TCC_ELFINTERP "/lib64/ld-linux-x86-64.so.2"
+ # elif defined(TCC_TARGET_RISCV64)
+ #  define CONFIG_TCC_ELFINTERP "/lib/ld-linux-riscv64-lp64d.so.1"
++# elif defined(TCC_TARGET_C33)
++#  define CONFIG_TCC_ELFINTERP "/lib/ld-musl-c33.so.1" /* musl only */
+ # elif defined(TCC_TARGET_ARM)
+ #  define CONFIG_TCC_ELFINTERP "/lib/ld-linux.so.3"
+ #  define CONFIG_TCC_ELFINTERP_ARMHF "/lib/ld-linux-armhf.so.3"
+@@ -318,6 +341,11 @@ extern long double strtold (const char *__nptr, char **__endptr);
+ # endif
+ #endif
+ 
++/* The C33 backend calls GCC's arithmetic and floating-point helpers. */
++#if defined TCC_TARGET_C33 && defined TARGETOS_Linux && !defined TCC_LIBGCC
++# define TCC_LIBGCC "libgcc_s.so.1"
++#endif
++
+ /* (target specific) libtcc1.a */
+ #ifndef TCC_LIBTCC1
+ # define TCC_LIBTCC1 "libtcc1.a"
+@@ -387,6 +415,9 @@ extern long double strtold (const char *__nptr, char **__endptr);
+ # include "riscv64-gen.c"
+ # include "riscv64-link.c"
+ # include "riscv64-asm.c"
++#elif defined(TCC_TARGET_C33)
++# include "c33-gen.c"
++# include "c33-link.c"
+ #else
+ #error unknown target
+ #endif
+@@ -405,9 +436,15 @@ extern long double strtold (const char *__nptr, char **__endptr);
+ # define ELFCLASSW ELFCLASS32
+ # define ElfW(type) Elf##32##_##type
+ # define ELFW(type) ELF##32##_##type
+-# define ElfW_Rel ElfW(Rel)
+-# define SHT_RELX SHT_REL
+-# define REL_SECTION_FMT ".rel%s"
++# ifdef TCC_TARGET_C33
++#  define ElfW_Rel ElfW(Rela)
++#  define SHT_RELX SHT_RELA
++#  define REL_SECTION_FMT ".rela%s"
++# else
++#  define ElfW_Rel ElfW(Rel)
++#  define SHT_RELX SHT_REL
++#  define REL_SECTION_FMT ".rel%s"
++# endif
+ #endif
+ /* target address type */
+ #define addr_t ElfW(Addr)
+@@ -936,6 +973,16 @@ struct TCCState {
+ 
+     addr_t tls_start, tls_end;
+ 
++#if defined TCC_TARGET_C33 && defined TARGETOS_Linux
++    /* FDPIC: the data pointer, .rofixup and how many words it lists */
++    addr_t c33_dp;
++    Section *c33_rofixup;
++    Section *c33_relsec; /* the section relocate() is relocating */
++    unsigned c33_nfixup;
++    int c33_stack_size;
++    addr_t c33_main_fd[2]; /* tcc -run calls main through this descriptor */
++#endif
++
+ #ifdef TCC_TARGET_RISCV64
+     struct pcrel_hi { addr_t addr, val; } **pcrel_hi_entries;
+     int nb_pcrel_hi_entries;
+@@ -1622,6 +1669,14 @@ ST_FUNC void build_got_entries(TCCState *s1, int got_sym); /* in tccelf.c */
+ #endif
+ 
+ ST_FUNC void relocate(TCCState *s1, ElfW_Rel *rel, int type, unsigned char *ptr, addr_t addr, addr_t val);
++#if defined TCC_TARGET_C33 && defined TARGETOS_Linux
++/* FDPIC executables and tcc -run, in c33-link.c */
++# define TCC_C33_FDPIC 1
++ST_FUNC void c33_build_got_entries(TCCState *s1);
++ST_FUNC void c33_add_linker_symbols(TCCState *s1);
++ST_FUNC int c33_dynamic_relocs(TCCState *s1, Section *sr);
++ST_FUNC void c33_fdpic_finish(TCCState *s1);
++#endif
+ 
+ /* ------------ xxx-gen.c ------------ */
+ ST_DATA const char * const target_machine_defs;
+diff --git a/tccelf.c b/tccelf.c
+index 9e2d1364..05d3ad02 100644
+--- a/tccelf.c
++++ b/tccelf.c
+@@ -1150,6 +1150,9 @@ static void relocate_section(TCCState *s1, Section *s, Section *sr)
+     int is_dwarf = s->sh_num >= s1->dwlo && s->sh_num < s1->dwhi;
+ 
+     qrel = (ElfW_Rel *)sr->data;
++#ifdef TCC_C33_FDPIC
++    s1->c33_relsec = s;
++#endif
+     for_each_elem(sr, 0, rel, ElfW_Rel) {
+ 	if (s->data == NULL) /* bss */
+ 	    continue;
+@@ -1175,7 +1178,11 @@ static void relocate_section(TCCState *s1, Section *s, Section *sr)
+     /* if the relocation is allocated, we change its symbol table */
+     if (sr->sh_flags & SHF_ALLOC) {
+         sr->link = s1->dynsym;
+-        if (s1->output_type & TCC_OUTPUT_DYN) {
++        if (s1->output_type & TCC_OUTPUT_DYN
++#ifdef TCC_C33_FDPIC
++            || s1->output_type == TCC_OUTPUT_EXE
++#endif
++            ) {
+             size_t r = (uint8_t*)qrel - sr->data;
+             if (sizeof ((Stab_Sym*)0)->n_value < PTR_SIZE
+                 && 0 == strcmp(s->name, ".stab"))
+@@ -1427,6 +1434,10 @@ ST_FUNC void build_got_entries(TCCState *s1, int got_sym)
+     int i, type, gotplt_entry, reloc_type, sym_index;
+     struct sym_attr *attr;
+     int pass = 0;
++#ifdef TCC_C33_FDPIC
++    c33_build_got_entries(s1);
++    return;
++#endif
+ redo:
+     for(i = 1; i < s1->nb_sections; i++) {
+         s = s1->sections[i];
+@@ -1970,6 +1981,9 @@ static void tcc_add_linker_symbols(TCCState *s1)
+         }
+     next_sec: ;
+     }
++#ifdef TCC_C33_FDPIC
++    c33_add_linker_symbols(s1);
++#endif
+ }
+ 
+ ST_FUNC void resolve_common_syms(TCCState *s1)
+@@ -2087,6 +2101,17 @@ static void bind_exe_dynsyms(TCCState *s1, int is_PIE)
+                 if (is_PIE)
+                     continue;
+                 type = ELFW(ST_TYPE)(esym->st_info);
++#ifdef TCC_C33_FDPIC
++                /* FDPIC: data stays in the library, reached through a
++                   word that ld.so relocates */
++                if (type == STT_OBJECT && sym->st_shndx == SHN_UNDEF) {
++                    int dynindex = put_elf_sym(s1->dynsym, 0, esym->st_size,
++                        esym->st_info, 0, 0, name);
++                    int index = sym - (ElfW(Sym) *) symtab_section->data;
++                    get_sym_attr(s1, index, 1)->dyn_index = dynindex;
++                    continue;
++                }
++#endif
+                 if ((type == STT_FUNC) || (type == STT_GNU_IFUNC)) {
+                     /* Indirect functions shall have STT_FUNC type in executable
+                      * dynsym section. Indeed, a dlsym call following a lazy
+@@ -2213,6 +2238,16 @@ static int set_sec_sizes(TCCState *s1)
+         if (s->sh_type == SHT_RELX && !(s->sh_flags & SHF_ALLOC)) {
+             /* when generating a DLL, we include relocations but
+                we may patch them */
++#ifdef TCC_C33_FDPIC
++            if (file_type == TCC_OUTPUT_EXE && s->link == symtab_section
++                && (s1->sections[s->sh_info]->sh_flags & SHF_ALLOC)) {
++                int count = c33_dynamic_relocs(s1, s);
++                if (count) {
++                    s->sh_flags |= SHF_ALLOC;
++                    s->sh_size = count * sizeof(ElfW_Rel);
++                }
++            } else
++#endif
+             if ((file_type & TCC_OUTPUT_DYN)
+                 && (s1->sections[s->sh_info]->sh_flags & SHF_ALLOC)) {
+                 int count = prepare_dynamic_rel(s1, s);
+@@ -2257,6 +2292,7 @@ struct dyn_inf {
+     int notes;
+     int ehfr;
+     int dyna;
++    int stack;
+ };
+ 
+ /* Decide the layout of sections loaded in memory. This must be done before
+@@ -2322,7 +2358,9 @@ static int sort_sections(TCCState *s1, int *sec_order, struct dyn_inf *d)
+             k = 0x45; /* +1 for data.ro */
+         /* <-- */
+         } else if (s->sh_type == SHT_NOTE) {
+-            k = 0x08, d->notes = 1;
++            k = 0x08;
++            if (j == 0x100) /* not .note.GNU-stack */
++                d->notes = 1;
+         } else if (s->sh_type == SHT_NOBITS) {
+             k = 0x70; /* bss */
+         } else if (s == d->interp) {
+@@ -2358,8 +2396,9 @@ static int sort_sections(TCCState *s1, int *sec_order, struct dyn_inf *d)
+             ++d->shnum;
+         if (k < 0x700) {
+             f = s->sh_flags & (SHF_ALLOC|SHF_WRITE|SHF_EXECINSTR);
+-#if TARGETOS_NetBSD || TARGETOS_FreeBSD
++#if TARGETOS_NetBSD || TARGETOS_FreeBSD || defined TCC_C33_FDPIC
+ 	    /* NetBSD only supports 2 PT_LOAD sections.
++	       FDPIC: one text and one data segment, GNU ld's layout.
+ 	       See: https://blog.netbsd.org/tnf/entry/the_first_report_on_lld */
+ 	    if ((f & SHF_WRITE) == 0)
+                 f |= SHF_EXECINSTR;
+@@ -2434,6 +2473,10 @@ static int layout_sections(TCCState *s1, int *sec_order, struct dyn_inf *d)
+         d->ehfr = phnum++;
+     if (d->relro)
+         d->relro = phnum++;
++#ifdef TCC_C33_FDPIC
++    if (s1->output_type == TCC_OUTPUT_EXE)
++        d->stack = phnum++;
++#endif
+     d->phnum = phnum;
+     d->phdr = tcc_mallocz(phnum * sizeof(ElfW(Phdr)));
+ 
+@@ -2550,6 +2593,15 @@ static int layout_sections(TCCState *s1, int *sec_order, struct dyn_inf *d)
+         fill_phdr(&d->phdr[d->ehfr], PT_GNU_EH_FRAME, eh_frame_hdr_section);
+     if (d->interp)
+         fill_phdr(&d->phdr[1], PT_INTERP, d->interp);
++#ifdef TCC_C33_FDPIC
++    if (d->stack) {
++        /* The FDPIC loader takes the stack size from here; GCC's default */
++        ph = fill_phdr(&d->phdr[d->stack], PT_GNU_STACK, NULL);
++        ph->p_flags = PF_R | PF_W;
++        ph->p_memsz = s1->c33_stack_size ? s1->c33_stack_size : 32768;
++        ph->p_align = 16;
++    }
++#endif
+     if (phfill) {
+         ph = &d->phdr[0];
+         ph->p_offset = sizeof(ElfW(Ehdr));
+@@ -2584,16 +2636,22 @@ static void fill_dynamic(TCCState *s1, struct dyn_inf *dyninf)
+     put_dt(dynamic, DT_SYMTAB, s1->dynsym->sh_addr);
+     put_dt(dynamic, DT_STRSZ, dyninf->dynstr->data_offset);
+     put_dt(dynamic, DT_SYMENT, sizeof(ElfW(Sym)));
+-#if PTR_SIZE == 8
++#ifdef TCC_C33_FDPIC
++    /* the program's __dp, for the descriptors ld.so makes */
++    put_dt(dynamic, DT_PLTGOT, s1->got->sh_addr);
++#endif
++#if SHT_RELX == SHT_RELA
+     put_dt(dynamic, DT_RELA, dyninf->rel_addr);
+     put_dt(dynamic, DT_RELASZ, dyninf->rel_size);
+     put_dt(dynamic, DT_RELAENT, sizeof(ElfW_Rel));
++#ifndef TCC_C33_FDPIC
+     if (s1->plt && s1->plt->reloc) {
+         put_dt(dynamic, DT_PLTGOT, s1->got->sh_addr);
+         put_dt(dynamic, DT_PLTRELSZ, s1->plt->reloc->data_offset);
+         put_dt(dynamic, DT_JMPREL, s1->plt->reloc->sh_addr);
+         put_dt(dynamic, DT_PLTREL, DT_RELA);
+     }
++#endif
+     put_dt(dynamic, DT_RELACOUNT, 0);
+ #else
+     put_dt(dynamic, DT_REL, dyninf->rel_addr);
+@@ -2713,6 +2771,12 @@ static int tcc_output_elf(TCCState *s1, FILE *f, int phnum, ElfW(Phdr) *phdr)
+         ? EF_ARM_VFP_FLOAT : EF_ARM_SOFT_FLOAT;
+ #elif defined TCC_TARGET_ARM
+     ehdr.e_ident[EI_OSABI] = ELFOSABI_ARM;
++#elif defined TCC_TARGET_C33
++    /* C33 PE, matching GNU as -mc33pe, and for Linux EF_C33_FDPIC. */
++    ehdr.e_flags = 0x50000000;
++# ifdef TARGETOS_Linux
++    ehdr.e_flags |= 1;
++# endif
+ #elif defined TCC_TARGET_RISCV64
+     /* XXX should be configurable */
+     ehdr.e_flags = EF_RISCV_FLOAT_ABI_DOUBLE;
+@@ -3153,6 +3217,9 @@ static int elf_output_file(TCCState *s1, const char *filename)
+         if (s1->nb_errors != 0)
+             goto the_end;
+         relocate_sections(s1);
++#ifdef TCC_C33_FDPIC
++        c33_fdpic_finish(s1);
++#endif
+         if (dynamic) {
+ 	    update_reloc_sections (s1, &dyninf);
+             dynamic->data_offset = dyninf.data_offset;
+diff --git a/tccgen.c b/tccgen.c
+index b04741d5..76016083 100644
+--- a/tccgen.c
++++ b/tccgen.c
+@@ -3198,7 +3198,7 @@ op_err:
+         gv(RC_TYPE(vtop->type.t));
+ }
+ 
+-#if defined TCC_TARGET_ARM64 || defined TCC_TARGET_RISCV64 || defined TCC_TARGET_ARM
++#if defined TCC_TARGET_ARM64 || defined TCC_TARGET_RISCV64 || defined TCC_TARGET_ARM || defined TCC_TARGET_C33
+ #define gen_cvt_itof1 gen_cvt_itof
+ #else
+ /* generic itof for unsigned long long case */
+@@ -3225,7 +3225,7 @@ static void gen_cvt_itof1(int t)
+ }
+ #endif
+ 
+-#if defined TCC_TARGET_ARM64 || defined TCC_TARGET_RISCV64
++#if defined TCC_TARGET_ARM64 || defined TCC_TARGET_RISCV64 || defined TCC_TARGET_C33
+ #define gen_cvt_ftoi1 gen_cvt_ftoi
+ #else
+ /* generic ftoi for unsigned long long case */
+@@ -3545,7 +3545,7 @@ ST_FUNC int type_size(CType *type, int *a)
+         return LDOUBLE_SIZE;
+     } else if (bt == VT_DOUBLE || bt == VT_LLONG) {
+ #if (defined TCC_TARGET_I386 && !defined TCC_TARGET_PE) \
+- || (defined TCC_TARGET_ARM && !defined TCC_ARM_EABI)
++ || (defined TCC_TARGET_ARM && !defined TCC_ARM_EABI) || defined TCC_TARGET_C33
+         *a = 4;
+ #else
+         *a = 8;
+@@ -4065,12 +4065,19 @@ redo:
+             } else {
+                 n = MAX_ALIGN;
+             }
++#ifdef TCC_TARGET_C33
++            if (n > 4)
++                tcc_error("C33: over-aligned types are not implemented yet");
++#endif
+             ad->a.aligned = exact_log2p1(n);
+ 	    if (n != 1 << (ad->a.aligned - 1))
+ 	      tcc_error("alignment of %d is larger than implemented", n);
+             break;
+         case TOK_PACKED1:
+         case TOK_PACKED2:
++#ifdef TCC_TARGET_C33
++            tcc_error("C33: packed types are not implemented yet");
++#endif
+             ad->a.packed = 1;
+             break;
+         case TOK_WEAK1:
+@@ -4846,7 +4853,11 @@ static int parse_btype(CType *type, AttributeDef *ad, int ignore_label)
+                     tcc_error("alignment must be a positive power of two");
+               }
+               skip(')');
+-              ad->a.aligned = exact_log2p1(n);
++  #ifdef TCC_TARGET_C33
++            if (n > 4)
++                tcc_error("C33: over-aligned types are not implemented yet");
++#endif
++            ad->a.aligned = exact_log2p1(n);
+             }
+             continue;
+         case TOK_LONG:
+@@ -5756,6 +5767,8 @@ ST_FUNC void unary(void)
+     case TOK_LSTR:
+ #ifdef TCC_TARGET_PE
+         t = VT_SHORT | VT_UNSIGNED;
++#elif defined TCC_TARGET_C33 && defined TARGETOS_Linux
++        t = VT_INT | VT_LONG; /* wchar_t is long */
+ #else
+         t = VT_INT;
+ #endif
+@@ -5966,6 +5979,10 @@ ST_FUNC void unary(void)
+             mk_pointer(&type);
+             vset(&type, VT_LOCAL, 0);       /* local frame */
+             while (level--) {
++#ifdef TCC_TARGET_C33
++                vpushi(12); /* saved r3 follows saved r0-r2 */
++                gen_op('+');
++#endif
+ #ifdef TCC_TARGET_RISCV64
+                 vpushi(2*PTR_SIZE);
+                 gen_op('-');
+@@ -5978,6 +5995,9 @@ ST_FUNC void unary(void)
+ #ifdef TCC_TARGET_ARM
+                 vpushi(2*PTR_SIZE);
+                 gen_op('+');
++#elif defined TCC_TARGET_C33
++                vpushi(16); /* return PC above pushn r3 */
++                gen_op('+');
+ #elif defined TCC_TARGET_RISCV64
+                 vpushi(PTR_SIZE);
+                 gen_op('-');
+@@ -8119,8 +8139,15 @@ static void init_putv(init_params *p, CType *type, unsigned long c)
+                 break;
+             case VT_PTR:
+             case VT_INT:
+-	        if (vtop->r & VT_SYM)
++	        if (vtop->r & VT_SYM) {
++#ifdef R_DATA_FUNCDESC
++                  if (((vtop->sym->type.t & VT_BTYPE) == VT_FUNC
++                       || IS_ASM_FUNC(vtop->sym->type.t)) && !val)
++	            greloc(sec, vtop->sym, c, R_DATA_FUNCDESC);
++                  else
++#endif
+ 	          greloc(sec, vtop->sym, c, R_DATA_PTR);
++                }
+ 	        write32le(ptr, val);
+ 	        break;
+ #endif
+diff --git a/tccpp.c b/tccpp.c
+index 214e9cd4..5c57de13 100644
+--- a/tccpp.c
++++ b/tccpp.c
+@@ -1694,6 +1694,9 @@ static int pragma_parse(TCCState *s1)
+         return 1;
+ 
+     } else if (tok == TOK_pack) {
++#ifdef TCC_TARGET_C33
++        tcc_error("C33: #pragma pack is not implemented yet");
++#endif
+         /* This may be:
+            #pragma pack(1) // set
+            #pragma pack() // reset to default
+@@ -3549,7 +3552,9 @@ static const char * const target_os_defs =
+     "_WIN64\0"
+ # endif
+ #else
+-# if defined TCC_TARGET_MACHO
++# if defined TARGETOS_NuttX
++    "__NuttX__\0"
++# elif defined TCC_TARGET_MACHO
+     "__APPLE__\0"
+ # elif TARGETOS_FreeBSD
+     "__FreeBSD__ 12\0"
+diff --git a/tccrun.c b/tccrun.c
+index 1003ea5d..66c126af 100644
+--- a/tccrun.c
++++ b/tccrun.c
+@@ -244,6 +244,14 @@ LIBTCCAPI int tcc_run(TCCState *s1, int argc, char **argv)
+     prog_main = (void*)get_sym_addr(s1, s1->run_main, 1, 1);
+     if ((addr_t)-1 == (addr_t)prog_main)
+         return -1;
++#ifdef TCC_C33_FDPIC
++    /* A function pointer is a descriptor, with the code's data pointer.
++       It is not a local: calling a function through a pointer to a local
++       does not count as reading it, and GCC deletes the stores. */
++    s1->c33_main_fd[0] = (addr_t)prog_main;
++    s1->c33_main_fd[1] = s1->c33_dp;
++    prog_main = (void*)s1->c33_main_fd;
++#endif
+ 
+     /* custom stdin for run_main, mainly if stdin is/was an input file.
+      * fileno(stdin) should remain 0, as posix mandates to use the smallest
+@@ -488,7 +496,8 @@ static int protect_pages(void *ptr, unsigned long length, int mode)
+         PROT_READ | PROT_WRITE | PROT_EXEC
+         };
+     if (mprotect(ptr, length, protect[mode]))
+-        return -1;
++        /* without an MMU, mprotect() is ENOSYS and the memory stays usable */
++        return errno == ENOSYS ? 0 : -1;
+ #endif
+ /* XXX: BSD sometimes dump core with bad system call */
+ #if (defined TCC_TARGET_ARM && !TARGETOS_BSD) \

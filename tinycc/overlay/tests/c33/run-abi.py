@@ -30,8 +30,8 @@ def run(cmd, name, cwd=out):
 host = out / 'host'
 host.mkdir(exist_ok=True)
 run([root / 'configure', '--cc=cc', '--config-bcheck=no', '--config-backtrace=no'], 'configure', host)
-run(['gmake', '-j4', 'c33-tcc'], 'host-build', host)
-tcc = host / 'c33-tcc'
+run(['gmake', '-j4', 'c33-nuttx-tcc'], 'host-build', host)
+tcc = host / 'c33-nuttx-tcc'
 base = [gcc, '-mc33pe', '-medda32', '-O2', '-g0', '-ffreestanding', '-I', src]
 for file in ('start.S', 'runtime.c'):
     run(base + ['-c', src / file, '-o', out / (file + '.o')], file)

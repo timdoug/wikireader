@@ -737,8 +737,10 @@ work/               the reconstructed, buildable trees (git-ignored)
 
 `overlay/` is ordinary source: `arch/c33` (the architecture port), the board
 under `boards/c33/s1c33e07/wikireader`, `libs/libc/machine/c33` (word-at-a-time
-string routines in assembly), `apps/interpreters/tinycc`, and TinyCC's C33 code
-generator. `patches/` is the small change to existing upstream files:
+string routines in assembly) and `apps/interpreters/tinycc`. TinyCC's C33
+back end, which the Linux image's compiler shares, is in the repository's
+`tinycc/` (its `revision`, `patches/` and `overlay/`). `patches/` is the
+small change to existing upstream files:
 registering the architecture in Kconfig, NXTerm's VT100 parsing and batched
 rendering, and the packed-framebuffer fixes.
 
