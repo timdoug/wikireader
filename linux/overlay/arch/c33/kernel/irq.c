@@ -115,6 +115,37 @@ static void c33_user_fault(unsigned int vector, struct pt_regs *regs)
 	force_sig_fault(sig, code, pc);
 }
 
+asmlinkage void __noreturn c33_bad_user_stack(struct pt_regs *regs,
+					      unsigned long sp);
+
+/*
+ * irq-entry.S comes here on the task's kernel stack when an exception
+ * interrupts a program whose %sp lies outside SDRAM.  The exception's vector
+ * and the program's registers were never saved: the frame holds only the
+ * stack pointer, and the program is killed.  An interrupt stays pending in
+ * the controller and is taken again on a valid stack.
+ */
+asmlinkage void __noreturn c33_bad_user_stack(struct pt_regs *regs,
+					      unsigned long sp)
+{
+	irqentry_state_t state;
+
+	if (current->thread.in_kernel)
+		panic("C33 exception with kernel sp %08lx\n", sp);
+	memset(regs, 0, sizeof(*regs));
+	regs->sp = sp;
+	regs->orig_r4 = -1L;
+	regs->from_user = 1;
+	current->thread.in_kernel = 1;
+	current->thread.regs = regs;
+	state = irqentry_enter(regs);
+	pr_err("%s[%d]: exception with sp %08lx outside RAM\n",
+	       current->comm, task_pid_nr(current), sp);
+	force_fatal_sig(SIGSEGV);
+	irqentry_exit(regs, state);
+	BUG();
+}
+
 asmlinkage struct pt_regs *c33_handle_irq(unsigned int vector,
 					  struct pt_regs *regs)
 {

@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 #include <linux/linkage.h>
+#include <asm/thread_info.h>
+#include <generated/asm-offsets.h>
 
 	.text
 
@@ -40,6 +42,18 @@ c33_exception:
 	 * two words are the hardware return frame consumed by RETI.
 	 */
 	sub %sp,21
+	xld.w [%sp+76],%r4
+
+	/*
+	 * A program can leave %sp anywhere.  Outside SDRAM the frame's stores
+	 * reach another address or none, and the call into C below returns
+	 * through the same stack, so the whole frame must lie in SDRAM.
+	 */
+	ld.w %r4,%sp
+	xsub %r4,CONFIG_PHYSICAL_START
+	xcmp %r4,CONFIG_C33_MEMORY_SIZE - PT_REGS_SIZE
+	xjrugt .Lbad_stack
+
 	xld.w [%sp+0],%r0
 	xld.w [%sp+4],%r1
 	xld.w [%sp+8],%r2
@@ -55,7 +69,6 @@ c33_exception:
 	xld.w [%sp+52],%r13
 	xld.w [%sp+56],%r14
 	xld.w [%sp+60],%r15
-	xld.w [%sp+76],%r4
 	xld.w %r5,[%sp+84]
 	xld.w [%sp+16],%r5
 	ld.w %r5,%alr
@@ -129,6 +142,25 @@ c33_restore:
 	pop %r4
 	reti
 	.size c33_restore,.-c33_restore
+
+	/*
+	 * The interrupted %sp is outside SDRAM, so the program's registers are
+	 * lost and it cannot continue.  Take the task's kernel stack from
+	 * c33_current_task and kill the program there; the call does not
+	 * return.
+	 */
+.Lbad_stack:
+	ld.w %r7,%sp
+	xadd %r7,PT_REGS_SIZE
+	xld.w %r6,c33_current_task
+	ld.w %r6,[%r6]
+	xld.w %r6,[%r6+TASK_STACK]
+	xadd %r6,THREAD_SIZE - PT_REGS_SIZE
+	ld.w %r5,%r6
+	xand %r5,0xfffffff0
+	ld.w %sp,%r5
+	xld.w %r15,__dp
+	xcall c33_bad_user_stack
 	.size c33_exception,.-c33_exception
 
 	.section .vectors,"a"

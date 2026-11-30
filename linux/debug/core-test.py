@@ -53,6 +53,7 @@ def main():
             "cp /mnt/sd/crash.txt /mnt/sd/lcore.txt; "
             "ulimit -S -c 0; /mnt/sd/crashtst.bin; "
             "cp /mnt/sd/crash.txt /mnt/sd/zcore.txt; "
+            "/mnt/sd/crashtst.bin stack; echo WILD STACK STATUS=$?; "
             "ulimit -S -c 64; /mnt/sd/crashtst.bin; "
             "echo CORE CAPTURE PASS; reboot -f\n")
         command = [str(app.require(root / "emulator/wremu")), "-n", "3000000000",
@@ -69,6 +70,11 @@ def main():
                 "Kernel panic" in text or "elf_core_dump:" in text:
             print(text, file=sys.stderr)
             raise SystemExit("Core capture did not survive through reboot")
+        # A program with %sp outside SDRAM is killed, and the kernel runs on.
+        if "WILD STACK STATUS=139" not in text or \
+                not re.search(r"crashtst\.bin\[\d+\]: exception with sp 13000000 outside RAM", text):
+            print(text, file=sys.stderr)
+            raise SystemExit("A wild user stack pointer was not caught")
         for stem in ("ecore", "lcore", "crash"):
             for suffix in ("elf", "map", "txt"):
                 name = f"{stem}.{suffix}"
@@ -109,7 +115,8 @@ def main():
         if result.returncode == 0 or "build IDs differ" not in result.stderr:
             raise SystemExit("Mismatched rootfs symbols were not rejected")
     print("Core passed: executable and shared-library SIGBUS PCs -> function/source line; "
-          "zero and small core limits; shell survives; reboot through Grifo")
+          "zero and small core limits; wild stack pointer killed; shell survives; "
+          "reboot through Grifo")
     print(f"Saved captures: {args.output}")
 
 
