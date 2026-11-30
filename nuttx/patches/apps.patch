@@ -125,10 +125,10 @@ index 904eb9f81..997a54189 100644
  #include "luamod_list.h"
    {NULL, NULL},
 diff --git a/nshlib/Kconfig b/nshlib/Kconfig
-index dba880a10..b5dbe50bd 100644
+index 1890a734d..21c1d4acd 100644
 --- a/nshlib/Kconfig
 +++ b/nshlib/Kconfig
-@@ -226,6 +226,29 @@ config NSH_DISABLEBG
+@@ -247,6 +247,29 @@ config NSH_DISABLEBG
  		where a minimal footprint is a necessity and background command
  		execution is not.
  
@@ -173,10 +173,10 @@ index aabe78396..249dd1a3a 100644
  #ifdef CONFIG_NSH_BUILTIN_APPS
  int nsh_builtin(FAR struct nsh_vtbl_s *vtbl, FAR const char *cmd,
 diff --git a/nshlib/nsh_command.c b/nshlib/nsh_command.c
-index ef3c0abaa..11b95484a 100644
+index e24d0ab7f..59f69d62c 100644
 --- a/nshlib/nsh_command.c
 +++ b/nshlib/nsh_command.c
-@@ -1283,6 +1283,34 @@ static int cmd_expr(FAR struct nsh_vtbl_s *vtbl, int argc, FAR char **argv)
+@@ -1285,6 +1285,34 @@ static int cmd_expr(FAR struct nsh_vtbl_s *vtbl, int argc, FAR char **argv)
   *
   ****************************************************************************/
  

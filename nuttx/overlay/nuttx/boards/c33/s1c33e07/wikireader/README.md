@@ -220,8 +220,8 @@ visible. Linux hosts should use `-l` instead of `-m`.
 
 Tested versions:
 
-* NuttX base: `c890786083765c0054a8f17e2c5ab603c6fad5d7`.
-* nuttx-apps: `8ff87439bf4aa4b0ee88322cddc1dcfb052d56e6`.
+* NuttX base: `8cf5ce244f1d3b31d71bf277883691e5afc21a26`.
+* nuttx-apps: `9a2c68962dce505291f12740c2244f673ac16b23`.
 * C33 GCC: 16.2.0; binutils: 2.47.20260726.
 * Python Kconfiglib: 14.1.0; GNU make; `flock`.
 * wremu with the UART changes and 256-event tap scripts in `~/wikireader/emulator`.

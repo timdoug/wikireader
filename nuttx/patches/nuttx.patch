@@ -12,7 +12,7 @@ index 8f79110e5e..c67b7c6c0a 100644
 +/tinycc/
 +/.venv/
 diff --git a/arch/Kconfig b/arch/Kconfig
-index b23706fcaa..4697591fbb 100644
+index 840e2bf80d..17e6d46ba1 100644
 --- a/arch/Kconfig
 +++ b/arch/Kconfig
 @@ -76,6 +76,16 @@ config ARCH_AVR
@@ -52,7 +52,7 @@ index b23706fcaa..4697591fbb 100644
  source "arch/hc/Kconfig"
  endif
 diff --git a/boards/Kconfig b/boards/Kconfig
-index 0360b2e58d..ad2cd902d4 100644
+index 6ab867a0a1..620e964bc3 100644
 --- a/boards/Kconfig
 +++ b/boards/Kconfig
 @@ -33,6 +33,10 @@ choice
@@ -66,7 +66,7 @@ index 0360b2e58d..ad2cd902d4 100644
  config ARCH_BOARD_AMBER
  	bool "Amber Web Server"
  	depends on ARCH_CHIP_ATMEGA128
-@@ -4203,6 +4207,7 @@ endif # ARCH_BOARD_CUSTOM
+@@ -4259,6 +4263,7 @@ endif # ARCH_BOARD_CUSTOM
  
  config ARCH_BOARD
  	string
@@ -74,7 +74,7 @@ index 0360b2e58d..ad2cd902d4 100644
  	default "amber"                        if ARCH_BOARD_AMBER
  	default "arduino-mega2560"             if ARCH_BOARD_ARDUINO_MEGA2560
  	default "arduino-due"                  if ARCH_BOARD_ARDUINO_DUE
-@@ -6414,3 +6419,7 @@ config BOARD_ETC_ROMFS_PASSWD_EXTRA_SUDOERS
+@@ -6513,3 +6518,7 @@ config BOARD_ETC_ROMFS_PASSWD_EXTRA_SUDOERS
  endif # BOARD_ETC_ROMFS_PASSWD_EXTRA_ENABLE
  
  endif # BOARD_ETC_ROMFS_PASSWD_ENABLE
