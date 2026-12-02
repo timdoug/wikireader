@@ -71,6 +71,7 @@ static bool port_mmio(void *ctx, uint32_t off, unsigned size, uint32_t *val,
 
 	if (is_write) {
 		uint8_t p6_before = p->reg[OFF_P6D];
+		uint8_t p0_before = p->reg[OFF_P0D];
 		uint8_t p5cfp_before = p->reg[OFF_P5CFP03];
 		uint8_t p5_before = p->reg[OFF_P5D];
 		for (unsigned k = 0; k < size; k++) {
@@ -80,6 +81,22 @@ static bool port_mmio(void *ctx, uint32_t off, unsigned size, uint32_t *val,
 					    | (v & mask);
 		}
 		p->writes++;
+
+		/*
+		 * A pin set as an input reads the level the board drives on
+		 * it; a write to its data bit goes to the output latch only.
+		 * The buttons (P60..P62) and the power switch (P03) are such
+		 * pins.  Grifo's SPI reconfiguration (sd_dma.c) reads P6D,
+		 * waits with interrupts off and writes the value back, and a
+		 * button released inside that window was pressed again by
+		 * the write-back, so its release interrupt was lost.
+		 */
+		uint8_t p6_in = BUTTON_MASK & (uint8_t)~p->reg[OFF_IOC6];
+		p->reg[OFF_P6D] = (p->reg[OFF_P6D] & (uint8_t)~p6_in)
+				  | (p6_before & p6_in);
+		uint8_t p0_in = (1u << POWER_BIT) & (uint8_t)~p->reg[OFF_IOC0];
+		p->reg[OFF_P0D] = (p->reg[OFF_P0D] & (uint8_t)~p0_in)
+				  | (p0_before & p0_in);
 
 		if (p->eeprom && !(p5_before & (1u << CS_EEPROM_BIT)) &&
 		    (p->reg[OFF_P5D] & (1u << CS_EEPROM_BIT)))

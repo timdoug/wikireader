@@ -38,6 +38,7 @@
  */
 #define OFF_P0D   (0x380u - PORT_BASE)
 #define OFF_IOC6  (0x38du - PORT_BASE)
+#define OFF_IOC0  (0x381u - PORT_BASE)
 
 /*
  * The power switch is P03, with its own port interrupt rather than the key
