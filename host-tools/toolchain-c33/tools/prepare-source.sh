@@ -6,7 +6,11 @@
 # changes to upstream's files, applied in number order across the groups --
 # and nothing else, so the repository is the only source of truth and the
 # tree can be thrown away.  Build directories at SRC's top (build, build-*)
-# are kept.
+# are kept, and so is a top-level .git: a development tree can be a git
+# checkout of the pristine tarball.
+#
+# PREPARE_SOURCE_MEMBERS, when set, lists the tarball's top-level entries to
+# extract (llvm-project is several gigabytes; a port needs a few of them).
 #
 # OVERLAYS is a colon-separated list of directories, each copied over the
 # tree's top, or DIR=SUB, copied into the tree's SUB.  PATCHES is one too,
@@ -54,7 +58,8 @@ top = sys.argv[1]
 h = 0
 for root, dirs, files in os.walk(top):
     if root == top:
-        dirs[:] = [d for d in dirs if d != "build" and not d.startswith("build-")]
+        dirs[:] = [d for d in dirs if d != "build" and not d.startswith("build-")
+                   and d != ".git"]
     dirs.sort()
     for name in sorted(files):
         st = os.lstat(os.path.join(root, name))
@@ -67,6 +72,7 @@ inputs=$(
 	{
 		cksum < "$tarball"
 		cksum < "$0"
+		echo "members ${PREPARE_SOURCE_MEMBERS:-}"
 		overlay_list | while read -r dir sub; do
 			echo "overlay $sub"
 			(cd "$dir" && find . -type f | LC_ALL=C sort | while read -r f; do
@@ -90,7 +96,13 @@ tmp=${TMPDIR:-${src%/*}}
 fresh=$(mktemp -d "${tmp%/}/${src##*/}.fresh.XXXXXX")
 trap 'rm -rf "$fresh"' EXIT
 mkdir -p "$src"
-tar -xf "$tarball" -C "$fresh" --strip-components=1
+top=$(tar -tf "$tarball" | head -1 | cut -d/ -f1)
+members=""
+for m in ${PREPARE_SOURCE_MEMBERS:-}; do
+	members="$members $top/$m"
+done
+# shellcheck disable=SC2086
+tar -xf "$tarball" -C "$fresh" --strip-components=1 $members
 overlay_list | while read -r dir sub; do
 	mkdir -p "$fresh/$sub"
 	cp -R "$dir/." "$fresh/$sub/"
@@ -101,6 +113,7 @@ for p in $(patch_list); do
 		exit 1
 	}
 done
-rsync -rlc --delete --exclude=/build --exclude='/build-*' "$fresh/" "$src/"
+rsync -rlc --delete --exclude=/build --exclude='/build-*' --exclude=/.git \
+	"$fresh/" "$src/"
 rm -rf "$fresh"
 echo "$inputs $(tree_stat)" > "$state"

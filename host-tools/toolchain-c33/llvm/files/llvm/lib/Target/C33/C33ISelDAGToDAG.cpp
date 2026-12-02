@@ -1,0 +1,200 @@
+//===-- C33ISelDAGToDAG.cpp - C33 instruction selector --------------------===//
+//
+// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+//===----------------------------------------------------------------------===//
+
+#include "C33.h"
+#include "C33SelectionDAGInfo.h"
+#include "C33Subtarget.h"
+#include "C33TargetMachine.h"
+#include "MCTargetDesc/C33MCTargetDesc.h"
+#include "llvm/CodeGen/SelectionDAGISel.h"
+#include "llvm/Support/Debug.h"
+
+using namespace llvm;
+
+#define DEBUG_TYPE "c33-isel"
+#define PASS_NAME "C33 DAG->DAG Pattern Instruction Selection"
+
+namespace {
+
+class C33DAGToDAGISel : public SelectionDAGISel {
+public:
+  C33DAGToDAGISel() = delete;
+  C33DAGToDAGISel(C33TargetMachine &TM, CodeGenOptLevel OptLevel)
+      : SelectionDAGISel(TM, OptLevel) {}
+
+  void Select(SDNode *N) override;
+  bool SelectAddr(SDValue Addr, SDValue &Base, SDValue &Offset);
+  bool SelectInlineAsmMemoryOperand(const SDValue &Op,
+                                    InlineAsm::ConstraintCode ConstraintID,
+                                    std::vector<SDValue> &OutOps) override;
+
+#include "C33GenDAGISel.inc"
+};
+
+class C33DAGToDAGISelLegacy : public SelectionDAGISelLegacy {
+public:
+  static char ID;
+  C33DAGToDAGISelLegacy(C33TargetMachine &TM, CodeGenOptLevel OptLevel)
+      : SelectionDAGISelLegacy(
+            ID, std::make_unique<C33DAGToDAGISel>(TM, OptLevel)) {}
+};
+
+} // namespace
+
+char C33DAGToDAGISelLegacy::ID = 0;
+
+INITIALIZE_PASS(C33DAGToDAGISelLegacy, DEBUG_TYPE, PASS_NAME, false, false)
+
+FunctionPass *llvm::createC33ISelDag(C33TargetMachine &TM,
+                                     CodeGenOptLevel OptLevel) {
+  return new C33DAGToDAGISelLegacy(TM, OptLevel);
+}
+
+// A base and a displacement the ext words can hold: [%rb] takes 0 to 2^26-1,
+// and a frame index becomes %sp or %r3 with a positive offset.
+bool C33DAGToDAGISel::SelectAddr(SDValue Addr, SDValue &Base,
+                                 SDValue &Offset) {
+  SDLoc DL(Addr);
+  // FDPIC: the module's data, [%dp] with the symbol's offset from __dp in
+  // the ext words.
+  {
+    SDValue A = Addr;
+    int64_t C = 0;
+    if (CurDAG->isBaseWithConstantOffset(A)) {
+      C = cast<ConstantSDNode>(A.getOperand(1))->getSExtValue();
+      A = A.getOperand(0);
+    }
+    if (A.getOpcode() == C33ISD::DPADDR) {
+      auto *G = cast<GlobalAddressSDNode>(A.getOperand(1));
+      Base = A.getOperand(0);
+      Offset = CurDAG->getTargetGlobalAddress(G->getGlobal(), DL, MVT::i32,
+                                              G->getOffset() + C);
+      return true;
+    }
+  }
+  if (auto *FIN = dyn_cast<FrameIndexSDNode>(Addr)) {
+    Base = CurDAG->getTargetFrameIndex(FIN->getIndex(), MVT::i32);
+    Offset = CurDAG->getTargetConstant(0, DL, MVT::i32);
+    return true;
+  }
+  if (CurDAG->isBaseWithConstantOffset(Addr)) {
+    int64_t C = cast<ConstantSDNode>(Addr.getOperand(1))->getSExtValue();
+    if (C >= 0 && isUInt<26>(C)) {
+      SDValue B = Addr.getOperand(0);
+      if (auto *FIN = dyn_cast<FrameIndexSDNode>(B))
+        Base = CurDAG->getTargetFrameIndex(FIN->getIndex(), MVT::i32);
+      else
+        Base = B;
+      Offset = CurDAG->getTargetConstant(C, DL, MVT::i32);
+      return true;
+    }
+  }
+  Base = Addr;
+  Offset = CurDAG->getTargetConstant(0, DL, MVT::i32);
+  return true;
+}
+
+bool C33DAGToDAGISel::SelectInlineAsmMemoryOperand(
+    const SDValue &Op, InlineAsm::ConstraintCode ConstraintID,
+    std::vector<SDValue> &OutOps) {
+  if (ConstraintID != InlineAsm::ConstraintCode::m)
+    return true;
+  SDValue Base, Offset;
+  SelectAddr(Op, Base, Offset);
+  OutOps.push_back(Base);
+  OutOps.push_back(Offset);
+  return false;
+}
+
+void C33DAGToDAGISel::Select(SDNode *N) {
+  if (N->isMachineOpcode()) {
+    N->setNodeId(-1);
+    return;
+  }
+
+  SDLoc DL(N);
+  switch (N->getOpcode()) {
+  case ISD::LOAD: {
+    // ld.<size> %rd,[%rb]+
+    auto *LD = cast<LoadSDNode>(N);
+    if (LD->getAddressingMode() != ISD::POST_INC)
+      break;
+    bool Signed = LD->getExtensionType() == ISD::SEXTLOAD;
+    unsigned Opc;
+    switch (LD->getMemoryVT().getSimpleVT().SimpleTy) {
+    case MVT::i8:
+      Opc = Signed ? C33::LDB_RBI : C33::LDUB_RBI;
+      break;
+    case MVT::i16:
+      Opc = Signed ? C33::LDH_RBI : C33::LDUH_RBI;
+      break;
+    case MVT::i32:
+      Opc = C33::LDW_RBI;
+      break;
+    default:
+      llvm_unreachable("unexpected post-increment load");
+    }
+    MachineSDNode *MN =
+        CurDAG->getMachineNode(Opc, DL, MVT::i32, MVT::i32, MVT::Other,
+                               LD->getBasePtr(), LD->getChain());
+    CurDAG->setNodeMemRefs(MN, {LD->getMemOperand()});
+    ReplaceNode(N, MN);
+    return;
+  }
+  case ISD::STORE: {
+    // ld.<size> [%rb]+,%rs
+    auto *ST = cast<StoreSDNode>(N);
+    if (ST->getAddressingMode() != ISD::POST_INC)
+      break;
+    unsigned Opc;
+    switch (ST->getMemoryVT().getSimpleVT().SimpleTy) {
+    case MVT::i8:
+      Opc = C33::STB_RBI;
+      break;
+    case MVT::i16:
+      Opc = C33::STH_RBI;
+      break;
+    case MVT::i32:
+      Opc = C33::STW_RBI;
+      break;
+    default:
+      llvm_unreachable("unexpected post-increment store");
+    }
+    MachineSDNode *MN = CurDAG->getMachineNode(
+        Opc, DL, MVT::i32, MVT::Other, ST->getValue(), ST->getBasePtr(),
+        ST->getChain());
+    CurDAG->setNodeMemRefs(MN, {ST->getMemOperand()});
+    ReplaceNode(N, MN);
+    return;
+  }
+  case ISD::FrameIndex: {
+    int FI = cast<FrameIndexSDNode>(N)->getIndex();
+    SDValue TFI = CurDAG->getTargetFrameIndex(FI, MVT::i32);
+    CurDAG->SelectNodeTo(N, C33::FRAMEADDR, MVT::i32, TFI,
+                         CurDAG->getTargetConstant(0, DL, MVT::i32));
+    return;
+  }
+  case ISD::ADD: {
+    // The address of a frame object plus a constant.
+    if (auto *FIN = dyn_cast<FrameIndexSDNode>(N->getOperand(0)))
+      if (auto *C = dyn_cast<ConstantSDNode>(N->getOperand(1)))
+        if (C->getSExtValue() >= 0) {
+          SDValue TFI = CurDAG->getTargetFrameIndex(FIN->getIndex(), MVT::i32);
+          CurDAG->SelectNodeTo(
+              N, C33::FRAMEADDR, MVT::i32, TFI,
+              CurDAG->getTargetConstant(C->getSExtValue(), DL, MVT::i32));
+          return;
+        }
+    break;
+  }
+  default:
+    break;
+  }
+
+  SelectCode(N);
+}

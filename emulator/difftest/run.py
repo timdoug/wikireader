@@ -39,29 +39,48 @@ def run_seed(seed, args, fat):
         reference = subprocess.check_output([str(host)], timeout=30).decode()
         (stage / 'host.out').write_text(reference)
         assert reference and all(re.fullmatch(r'[0-9a-f]{8}', s) for s in reference.splitlines())
-    cc = str(args.toolchain / 'c33-epson-elf-gcc')
     output_flags = ['-DDT_FILE_OUTPUT'] if args.file_output else []
-    compile_program([cc, '-mc33pe', '-w', *flags, *shlex.split(args.target_flags), '-Dmain=dt_main',
-                     *output_flags, '-I', str(HERE / 'runtime'), '-c', str(compile_source), '-o', str(obj)],
-                    stage / 'target-compile.log')
     wrapper = stage / 'app.o'
-    compile_program([cc, '-mc33pe', '-O2', '-mlong-calls', '-fno-builtin', *output_flags,
-                     '-I' + str(ROOT / 'samo-lib/grifo/include'),
-                     '-I' + str(ROOT / 'samo-lib/include'),
-                     '-I' + str(ROOT / 'samo-lib/mini-libc/include'),
-                     '-c', str(HERE / 'runtime/app.c'), '-o', str(wrapper)],
-                    stage / 'wrapper-compile.log')
-    # GCC 3.3.2's linker cannot parse the current application's OVERLAY
-    # sections. Use the production linker with the selected compiler's
-    # own arithmetic helpers; the compiler producing the tested code stays
-    # independent of the emulator and of the newer compiler.
-    libgcc = subprocess.check_output([cc, '-mc33pe', '-print-libgcc-file-name'], text=True).strip()
-    ld = Path(os.environ.get('DT_LD', ROOT / 'host-tools/toolchain-c33/work/install/bin/c33-epson-elf-ld'))
-    compile_program([str(ld), '-T', str(ROOT / 'samo-lib/grifo/lds/application.lds'),
+    grifo_includes = ['-I' + str(ROOT / 'samo-lib/grifo/include'),
+                      '-I' + str(ROOT / 'samo-lib/include'),
+                      '-I' + str(ROOT / 'samo-lib/mini-libc/include')]
+    if args.llvm:
+        # The C33 LLVM toolchain alone: clang, its integrated assembler,
+        # ld.lld, and runtimes it built (host-tools/toolchain-c33/llvm).
+        cc = str(args.llvm / 'clang')
+        target = ['--target=c33-unknown-elf']
+        compile_program([cc, *target, '-w', *flags, *shlex.split(args.target_flags),
+                         '-Dmain=dt_main', *output_flags, '-I', str(HERE / 'runtime'),
+                         '-c', str(compile_source), '-o', str(obj)], stage / 'target-compile.log')
+        compile_program([cc, *target, '-O2', '-fno-builtin', *output_flags, *grifo_includes,
+                         '-c', str(HERE / 'runtime/app.c'), '-o', str(wrapper)],
+                        stage / 'wrapper-compile.log')
+        runtimes = args.llvm_runtimes
+        libgcc = runtimes / 'libclang_rt.builtins-c33.a'
+        ld = args.llvm / 'ld.lld'
+        libs = [runtimes / 'libgrifo.a', runtimes / 'libc.a', libgcc]
+        # Grifo's application link (application-pre.mk): one RWX segment,
+        # no headers loaded.
+        ld_flags = ['-static', '-N']
+    else:
+        cc = str(args.toolchain / 'c33-epson-elf-gcc')
+        compile_program([cc, '-mc33pe', '-w', *flags, *shlex.split(args.target_flags), '-Dmain=dt_main',
+                         *output_flags, '-I', str(HERE / 'runtime'), '-c', str(compile_source), '-o', str(obj)],
+                        stage / 'target-compile.log')
+        compile_program([cc, '-mc33pe', '-O2', '-mlong-calls', '-fno-builtin', *output_flags,
+                         *grifo_includes, '-c', str(HERE / 'runtime/app.c'), '-o', str(wrapper)],
+                        stage / 'wrapper-compile.log')
+        # GCC 3.3.2's linker cannot parse the current application's OVERLAY
+        # sections. Use the production linker with the selected compiler's
+        # own arithmetic helpers; the compiler producing the tested code stays
+        # independent of the emulator and of the newer compiler.
+        libgcc = Path(subprocess.check_output([cc, '-mc33pe', '-print-libgcc-file-name'], text=True).strip())
+        ld = Path(os.environ.get('DT_LD', ROOT / 'host-tools/toolchain-c33/work/install/bin/c33-epson-elf-ld'))
+        libs = [ROOT / 'samo-lib/grifo/lib/libgrifo.a', ROOT / 'samo-lib/mini-libc/lib/libc.a', libgcc]
+        ld_flags = []
+    compile_program([str(ld), *ld_flags, '-T', str(ROOT / 'samo-lib/grifo/lds/application.lds'),
                      str(wrapper), str(obj), *map(str, args.extra_object),
-                     str(ROOT / 'samo-lib/grifo/lib/libgrifo.a'),
-                     str(ROOT / 'samo-lib/mini-libc/lib/libc.a'), libgcc,
-                     *map(str, args.extra_library), '-o', str(app)],
+                     *map(str, libs), *map(str, args.extra_library), '-o', str(app)],
                     stage / 'link.log')
     files = {'kernel.elf': (ROOT / 'samo-lib/grifo/grifo.elf').read_bytes(),
              'init.app': (ROOT / 'samo-lib/grifo/applications/init/init.app').read_bytes(),
@@ -76,7 +95,7 @@ def run_seed(seed, args, fat):
                     output_transport='Grifo filesystem' if args.file_output else 'UART',
                     extra_inputs={str(p): sha(p) for p in args.extra_object + args.extra_library},
                     emulator_sha256=sha(args.wremu), compiler_sha256=sha(Path(cc)),
-                    linker_sha256=sha(ld), libgcc_sha256=sha(Path(libgcc)),
+                    linker_sha256=sha(ld), libgcc_sha256=sha(libgcc),
                     source_sha256=sha(source), flash_sha256=sha(flash),
                     setting=os.environ.get('WREMU_MODEL', ''),
                     input_sha256={name: hashlib.sha256(data).hexdigest() for name, data in files.items()})
@@ -144,6 +163,9 @@ def main():
     parser.add_argument('--output', type=Path, help='Save qualified application output for a single test')
     parser.add_argument('--toolchain', type=Path, default=os.environ.get(
         'DT_TC', ROOT / 'host-tools/toolchain-install/bin'))
+    parser.add_argument('--llvm', type=Path, help='Build with the C33 LLVM toolchain in this bin directory')
+    parser.add_argument('--llvm-runtimes', type=Path, default=ROOT / 'host-tools/toolchain-c33/work/llvm-runtimes',
+                        help="Its runtimes (host-tools/toolchain-c33/llvm/runtimes.sh)")
     parser.add_argument('--wremu', type=Path, default=os.environ.get('DT_WREMU', ROOT / 'emulator/wremu'))
     parser.add_argument('--work', type=Path, default=os.environ.get('DT_WORK', '/tmp/dt'))
     parser.add_argument('--limit', type=int, default=int(os.environ.get('DT_NINSN', '400000000')))
@@ -157,6 +179,8 @@ def main():
     if args.output and args.first != args.last:
         parser.error('--output requires a single test')
     args.toolchain, args.wremu, args.work = args.toolchain.resolve(), args.wremu.resolve(), args.work.resolve()
+    if args.llvm:
+        args.llvm, args.llvm_runtimes = args.llvm.resolve(), args.llvm_runtimes.resolve()
     args.work.mkdir(parents=True, exist_ok=True)
     if args.source:
         args.source = args.source.resolve()

@@ -1,0 +1,31 @@
+From: Tim Douglas <me@timdoug.com>
+Subject: [PATCH] [lld] ELF: OVERLAY takes an AT> load region
+
+In GNU ld, "OVERLAY : { ... } > region AT> lma_region" stores the
+sections one after another in lma_region.  lld reported a syntax error
+for AT> after an overlay.  Each section now gets the load region: the
+first one's load address is the region's next free address, the later
+ones follow at the addresses their LMA expressions compute, and the
+region grows by each one's size.
+
+diff --git a/lld/ELF/ScriptParser.cpp b/lld/ELF/ScriptParser.cpp
+--- a/lld/ELF/ScriptParser.cpp
++++ b/lld/ELF/ScriptParser.cpp
+@@ -620,6 +620,17 @@
+       static_cast<OutputDesc *>(od)->osec.memoryRegionName =
+           std::string(regionName);
+   }
++  // "AT> region" (GNU ld syntax): the sections are stored one after another
++  // in that region.  The first one's load address is the region's next free
++  // address, the later ones follow at the addresses their lmaExpr computes,
++  // and the region grows by each one's size.
++  if (consume("AT")) {
++    expect(">");
++    StringRef regionName = readName();
++    for (SectionCommand *od : v)
++      static_cast<OutputDesc *>(od)->osec.lmaRegionName =
++          std::string(regionName);
++  }
+   if (noCrossRefs) {
+     NoCrossRefCommand cmd;
+     for (SectionCommand *od : v)

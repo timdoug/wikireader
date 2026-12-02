@@ -139,8 +139,13 @@ target - see *Data areas* below.
 
 ### Variadic calls and `__builtin_apply`
 
-Every anonymous argument is on the stack, where `va_arg` finds it; named
-arguments use the registers as in any call.  `__builtin_apply` forwards a
+Every anonymous argument is on the stack, where `va_arg` finds it, and so
+is the last named argument before them: this target defines neither
+`TARGET_STRICT_ARGUMENT_NAMING` nor `TARGET_PRETEND_OUTGOING_VARARGS_NAMED`,
+so in GCC's `calls.cc` and `function.cc` that argument counts as anonymous
+on both sides of the call.  `c_varargs (u32 n, ...)` takes `n` from `[%sp+4]`.
+The named arguments before the last use the argument registers.
+`__builtin_apply` forwards a
 prototyped function's arguments.  A variadic function's anonymous
 arguments are on the stack, where a typed destination does not look for
 them, so forwarding them is not supported, as nothing here uses it.

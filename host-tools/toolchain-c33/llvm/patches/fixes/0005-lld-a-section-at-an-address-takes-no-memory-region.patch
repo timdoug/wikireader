@@ -1,0 +1,26 @@
+From: Tim Douglas <me@timdoug.com>
+Subject: [PATCH] [lld] ELF: a section at an address takes no memory region
+
+GNU ld places an output section given an address and no memory region at
+that address, in no region.  lld chose a region by the section's flags,
+the first compatible one, even when the address lies outside it, and the
+section then joined the region's segment: a NOLOAD section in IVRAM put
+in the segment of .text in SDRAM made the file 256 MB longer to fill the
+gap between them.  Such a section now has no region.
+
+diff --git a/lld/ELF/LinkerScript.cpp b/lld/ELF/LinkerScript.cpp
+--- a/lld/ELF/LinkerScript.cpp
++++ b/lld/ELF/LinkerScript.cpp
+@@ -1162,6 +1162,12 @@
+   // An orphan section should continue the previous memory region.
+   if (sec->sectionIndex == UINT32_MAX && hint)
+     return {hint, hint};
++
++  // A section given an address and no region is placed at that address, in
++  // no region (GNU ld's rule); a region chosen by its flags would put it in
++  // a segment with sections far from it.
++  if (sec->addrExpr)
++    return {nullptr, nullptr};
+ 
+   // See if a region can be found by matching section flags.
+   for (auto &pair : memoryRegions) {

@@ -1,0 +1,31 @@
+From: Tim Douglas <me@timdoug.com>
+Subject: [PATCH] SimplifyCFG: count what a select costs past a basic instruction
+
+foldTwoEntryPHINode turns each PHI of an if into a select and weighs only
+the instructions it speculates against its budget.  On a target without
+conditional moves a select is a compare, a branch and a move, so folding a
+small if into two selects costs more than the branch it removes.  The
+select's cost from TargetTransformInfo, less a basic instruction's, now
+counts against the budget too: targets whose selects cost one basic
+instruction fold as before.
+
+diff --git a/llvm/lib/Transforms/Utils/SimplifyCFG.cpp b/llvm/lib/Transforms/Utils/SimplifyCFG.cpp
+--- a/llvm/lib/Transforms/Utils/SimplifyCFG.cpp
++++ b/llvm/lib/Transforms/Utils/SimplifyCFG.cpp
+@@ -3848,6 +3848,16 @@
+         !dominatesMergePoint(PN->getIncomingValue(1), BB, DomBI,
+                              AggressiveInsts, Cost, Budget, TTI, AC,
+                              ZeroCostInstructions))
++      return Changed;
++
++    // Each PHI becomes a select.  Where a select costs more than a basic
++    // instruction (a target without conditional moves branches for it),
++    // the difference counts against the budget too.
++    Cost += TTI.getCmpSelInstrCost(Instruction::Select, PN->getType(),
++                                   IfCond->getType(), CmpInst::BAD_ICMP_PREDICATE,
++                                   TargetTransformInfo::TCK_SizeAndLatency) -
++            TargetTransformInfo::TCC_Basic;
++    if (Cost > Budget)
+       return Changed;
+   }
+ 

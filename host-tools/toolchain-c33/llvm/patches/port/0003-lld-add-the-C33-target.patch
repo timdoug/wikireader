@@ -1,0 +1,216 @@
+From: Tim Douglas <me@timdoug.com>
+Subject: [PATCH] lld: add the C33 target
+
+ELF/Arch/C33.cpp (files/) applies the relocations with the arithmetic of
+binutils' bfd/elf32-c33.c.  This registers it, the c33elf and c33fdpic
+emulations and the elf32-c33 output format.
+
+The C33 has no MMU, so a separate read-only segment and RELRO are off,
+and dynamic relocations are RELA.  FDPIC output (-m c33fdpic, or
+EF_C33_FDPIC on the first object) follows bfd/elf32-c33.c: __dp is the
+start of the data segment, where a dynamic module's .got.plt and so
+DT_PLTGOT are, emitted with or without a .plt; .plt goes before the other
+code, so that a lazy stub's return address lies inside the text segment;
+and the TLS offsets follow variant I with an 8-byte TCB.
+
+diff --git a/lld/ELF/CMakeLists.txt b/lld/ELF/CMakeLists.txt
+--- a/lld/ELF/CMakeLists.txt
++++ b/lld/ELF/CMakeLists.txt
+@@ -28,6 +28,7 @@
+   Arch/LoongArch.cpp
+   Arch/Mips.cpp
+   Arch/MipsArchTree.cpp
++  Arch/C33.cpp
+   Arch/MSP430.cpp
+   Arch/PPC.cpp
+   Arch/PPC64.cpp
+diff --git a/lld/ELF/Config.h b/lld/ELF/Config.h
+--- a/lld/ELF/Config.h
++++ b/lld/ELF/Config.h
+@@ -215,6 +215,7 @@
+   void createFiles(llvm::opt::InputArgList &args);
+   void loadFiles();
+   void inferMachineType();
++  void setC33Configs(llvm::opt::InputArgList &args);
+   void waitForLTOCleanup();
+   template <class ELFT> void link(llvm::opt::InputArgList &args);
+   template <class ELFT> void compileBitcodeFiles(bool skipLinkedOutput);
+@@ -331,6 +332,8 @@
+   bool armCMSESupport = false;
+   bool asNeeded = false;
+   bool armBe8 = false;
++  // A C33 FDPIC module, whose text and data segments load independently.
++  bool c33Fdpic = false;
+   BsymbolicKind bsymbolic = BsymbolicKind::None;
+   CGProfileSortKind callGraphProfileSort;
+   llvm::StringRef irpgoProfilePath;
+diff --git a/lld/ELF/Driver.cpp b/lld/ELF/Driver.cpp
+--- a/lld/ELF/Driver.cpp
++++ b/lld/ELF/Driver.cpp
+@@ -174,6 +174,7 @@
+           .Case("elf_iamcu", {ELF32LEKind, EM_IAMCU})
+           .Case("elf64_sparc", {ELF64BEKind, EM_SPARCV9})
+           .Case("msp430elf", {ELF32LEKind, EM_MSP430})
++          .Cases({"c33elf", "c33fdpic"}, {ELF32LEKind, EM_SE_C33})
+           .Case("elf64_amdgpu", {ELF64LEKind, EM_AMDGPU})
+           .Case("elf64loongarch", {ELF64LEKind, EM_LOONGARCH})
+           .Case("elf64_s390", {ELF64BEKind, EM_S390})
+@@ -705,6 +706,8 @@
+ 
+     inferMachineType();
+     setConfigs(ctx, args);
++    if (ctx.arg.emachine == EM_SE_C33)
++      setC33Configs(args);
+     checkOptions(ctx);
+     if (errCount(ctx))
+       return;
+@@ -1328,7 +1331,8 @@
+ static bool getIsRela(Ctx &ctx, opt::InputArgList &args) {
+   // The psABI specifies the default relocation entry format.
+   bool rela = is_contained({EM_AARCH64, EM_AMDGPU, EM_HEXAGON, EM_LOONGARCH,
+-                            EM_PPC, EM_PPC64, EM_RISCV, EM_S390, EM_X86_64},
++                            EM_PPC, EM_PPC64, EM_RISCV, EM_S390, EM_SE_C33,
++                            EM_X86_64},
+                            ctx.arg.emachine);
+   // If -z rel or -z rela is specified, use the last option.
+   for (auto *arg : args.filtered(OPT_z)) {
+@@ -2348,6 +2352,23 @@
+ }
+ 
+ // If -m <machine_type> was not given, infer it from object files.
++// The C33 has no MMU: a separate read-only segment and RELRO protect
++// nothing.  FDPIC output follows -m c33fdpic or the first object's e_flags.
++void LinkerDriver::setC33Configs(opt::InputArgList &args) {
++  if (!args.hasArg(OPT_rosegment, OPT_no_rosegment))
++    ctx.arg.singleRoRx = true;
++  ctx.arg.zRelro = false;
++  ctx.arg.c33Fdpic = ctx.arg.emulation == "c33fdpic";
++  for (auto &f : files) {
++    if (f->kind() != InputFile::ObjKind)
++      continue;
++    if (cast<ELFFileBase>(f.get())->getObj<ELF32LE>().getHeader().e_flags &
++        EF_C33_FDPIC)
++      ctx.arg.c33Fdpic = true;
++    break;
++  }
++}
++
+ void LinkerDriver::inferMachineType() {
+   if (ctx.arg.ekind != ELFNoneKind)
+     return;
+diff --git a/lld/ELF/InputFiles.cpp b/lld/ELF/InputFiles.cpp
+--- a/lld/ELF/InputFiles.cpp
++++ b/lld/ELF/InputFiles.cpp
+@@ -1768,6 +1768,8 @@
+     return EM_MIPS;
+   case Triple::msp430:
+     return EM_MSP430;
++  case Triple::c33:
++    return EM_SE_C33;
+   case Triple::ppc:
+   case Triple::ppcle:
+     return EM_PPC;
+diff --git a/lld/ELF/InputSection.cpp b/lld/ELF/InputSection.cpp
+--- a/lld/ELF/InputSection.cpp
++++ b/lld/ELF/InputSection.cpp
+@@ -769,6 +769,7 @@
+     // Variant 1.
+   case EM_ARM:
+   case EM_AARCH64:
++  case EM_SE_C33:
+     return s.getVA(ctx, 0) + ctx.arg.wordsize * 2 +
+            ((tls->p_vaddr - ctx.arg.wordsize * 2) & (tls->p_align - 1));
+   case EM_MIPS:
+diff --git a/lld/ELF/ScriptParser.cpp b/lld/ELF/ScriptParser.cpp
+--- a/lld/ELF/ScriptParser.cpp
++++ b/lld/ELF/ScriptParser.cpp
+@@ -484,6 +484,7 @@
+       .Case("elf64-littleriscv", {ELF64LEKind, EM_RISCV})
+       .Case("elf64-sparc", {ELF64BEKind, EM_SPARCV9})
+       .Case("elf32-msp430", {ELF32LEKind, EM_MSP430})
++      .Cases({"elf32-c33", "elf32-c33fdpic"}, {ELF32LEKind, EM_SE_C33})
+       .Case("elf32-loongarch", {ELF32LEKind, EM_LOONGARCH})
+       .Case("elf64-loongarch", {ELF64LEKind, EM_LOONGARCH})
+       .Case("elf64-s390", {ELF64BEKind, EM_S390})
+diff --git a/lld/ELF/SyntheticSections.cpp b/lld/ELF/SyntheticSections.cpp
+--- a/lld/ELF/SyntheticSections.cpp
++++ b/lld/ELF/SyntheticSections.cpp
+@@ -1315,6 +1315,10 @@
+     }
+     addInt(DT_PLTREL, ctx.arg.isRela ? DT_RELA : DT_REL);
+   }
++  // C33 FDPIC: DT_PLTGOT is the module's %r15, which ld.so needs whether
++  // or not the module has a .plt.
++  else if (ctx.arg.emachine == EM_SE_C33 && ctx.in.gotPlt->isNeeded())
++    addInSec(DT_PLTGOT, *ctx.in.gotPlt);
+ 
+   if (ctx.arg.emachine == EM_AARCH64) {
+     if (ctx.arg.andFeatures & GNU_PROPERTY_AARCH64_FEATURE_1_BTI)
+diff --git a/lld/ELF/Target.cpp b/lld/ELF/Target.cpp
+--- a/lld/ELF/Target.cpp
++++ b/lld/ELF/Target.cpp
+@@ -71,6 +71,8 @@
+     return setMipsTargetInfo(ctx);
+   case EM_MSP430:
+     return setMSP430TargetInfo(ctx);
++  case EM_SE_C33:
++    return setC33TargetInfo(ctx);
+   case EM_PPC:
+     return setPPCTargetInfo(ctx);
+   case EM_PPC64:
+diff --git a/lld/ELF/Target.h b/lld/ELF/Target.h
+--- a/lld/ELF/Target.h
++++ b/lld/ELF/Target.h
+@@ -212,6 +212,7 @@
+ void setHexagonTargetInfo(Ctx &);
+ void setLoongArchTargetInfo(Ctx &);
+ void setMSP430TargetInfo(Ctx &);
++void setC33TargetInfo(Ctx &);
+ void setMipsTargetInfo(Ctx &);
+ void setPPC64TargetInfo(Ctx &);
+ void setPPCTargetInfo(Ctx &);
+diff --git a/lld/ELF/Writer.cpp b/lld/ELF/Writer.cpp
+--- a/lld/ELF/Writer.cpp
++++ b/lld/ELF/Writer.cpp
+@@ -693,6 +693,11 @@
+     else
+       rank |= RF_RODATA;
+   } else if (isExec) {
++    // C33 FDPIC: .plt goes before the other code.  A lazy stub's return
++    // address, which ld.so looks up to find the stub's module, is the end of
++    // the entry, and must not be the end of the text segment.
++    if (ctx.arg.c33Fdpic && osec.name == ".plt")
++      return rank | (RF_EXEC - 1);
+     // Place readonly .ltext before .lrodata and writable .ltext after .lbss to
+     // keep writable and readonly segments separate.
+     if (isLarge) {
+@@ -702,6 +707,10 @@
+     }
+   } else {
+     rank |= RF_WRITE;
++    // C33 FDPIC: .got.plt starts the data segment, at __dp, where ld.so's
++    // two words are.
++    if (ctx.arg.c33Fdpic && osec.name == ".got.plt")
++      return rank;
+     // The TLS initialization block needs to be a single contiguous block. Place
+     // TLS sections directly before the other RELRO sections.
+     if (!(osec.flags & SHF_TLS))
+@@ -839,6 +848,18 @@
+   // IRELATIVE relocations.
+   (void)updateRelIpltSymbols(ctx);
+ 
++  // C33 FDPIC: __dp, the module's %r15, is the start of its data segment,
++  // and every [%r15] displacement is positive.
++  if (ctx.arg.c33Fdpic)
++    if (auto *dp = dyn_cast_or_null<Defined>(ctx.symtab->find("__dp")))
++      if (dp->file == ctx.internalFile)
++        for (auto &p : ctx.phdrs)
++          if (p->p_type == PT_LOAD && (p->p_flags & PF_W) && p->firstSec) {
++            dp->section = p->firstSec;
++            dp->value = 0;
++            break;
++          }
++
+   PhdrEntry *last = nullptr;
+   OutputSection *lastRO = nullptr;
+   auto isLarge = [&ctx = ctx](OutputSection *osec) {

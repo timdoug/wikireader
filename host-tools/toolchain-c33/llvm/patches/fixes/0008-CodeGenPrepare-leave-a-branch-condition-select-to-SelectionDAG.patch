@@ -1,0 +1,29 @@
+From: Tim Douglas <me@timdoug.com>
+Subject: [PATCH] CodeGenPrepare: leave a branch condition's select to SelectionDAG
+
+On a target without selects, optimizeSelectInst turns every select into a
+branch and a PHI, including the logical and/or form of a condition that
+only a branch reads.  With a branch on that i1 PHI, the condition is
+computed into a register, where SelectionDAGBuilder would have split the
+original into two branches.  Such a select is now left alone.
+
+diff --git a/llvm/lib/CodeGen/CodeGenPrepare.cpp b/llvm/lib/CodeGen/CodeGenPrepare.cpp
+--- a/llvm/lib/CodeGen/CodeGenPrepare.cpp
++++ b/llvm/lib/CodeGen/CodeGenPrepare.cpp
+@@ -7766,6 +7766,16 @@
+     SelectKind = TargetLowering::ScalarCondVectorVal;
+   else
+     SelectKind = TargetLowering::ScalarValSelect;
++
++  // On a target without selects, a logical and/or of conditions read only by
++  // a branch stays: SelectionDAGBuilder splits it into branches, where a
++  // branch to a phi of i1 here would put the condition in a register.
++  if (!TLI->isSelectSupported(SelectKind) && ASI.size() == 1 &&
++      SI->getType()->isIntegerTy(1) && SI->hasOneUse() &&
++      isa<CondBrInst>(SI->user_back()) &&
++      (match(SI, m_LogicalAnd(m_Value(), m_Value())) ||
++       match(SI, m_LogicalOr(m_Value(), m_Value()))))
++    return false;
+ 
+   if (TLI->isSelectSupported(SelectKind) &&
+       (!isFormingBranchFromSelectProfitable(TTI, TLI, SI) ||

@@ -1,0 +1,192 @@
+From: Tim Douglas <me@timdoug.com>
+Subject: [PATCH] clang: add the C33 target
+
+The C types and ABI of EPSON's GCC (lib/Basic/Targets/C33,
+lib/CodeGen/Targets/C33 in files/), the bare-metal toolchain for
+c33-*-elf, and no frame pointer when optimizing.
+
+On c33-*-linux-musl the Linux toolchain links FDPIC executables with
+ld.lld -m c33fdpic, compiler-rt and GCC's 32 KB stack.  Code is compiled position-independent
+with the executable's own definitions local, but -pie is never passed:
+an FDPIC executable loads anywhere as it is.
+
+diff --git a/clang/lib/Basic/CMakeLists.txt b/clang/lib/Basic/CMakeLists.txt
+--- a/clang/lib/Basic/CMakeLists.txt
++++ b/clang/lib/Basic/CMakeLists.txt
+@@ -104,6 +104,7 @@
+   Targets/CSKY.cpp
+   Targets/DirectX.cpp
+   Targets/Hexagon.cpp
++  Targets/C33.cpp
+   Targets/Lanai.cpp
+   Targets/LoongArch.cpp
+   Targets/M68k.cpp
+diff --git a/clang/lib/Basic/Targets.cpp b/clang/lib/Basic/Targets.cpp
+--- a/clang/lib/Basic/Targets.cpp
++++ b/clang/lib/Basic/Targets.cpp
+@@ -22,6 +22,7 @@
+ #include "Targets/CSKY.h"
+ #include "Targets/DirectX.h"
+ #include "Targets/Hexagon.h"
++#include "Targets/C33.h"
+ #include "Targets/Lanai.h"
+ #include "Targets/LoongArch.h"
+ #include "Targets/M68k.h"
+@@ -134,6 +135,11 @@
+ 
+   case llvm::Triple::lanai:
+     return std::make_unique<LanaiTargetInfo>(Triple, Opts);
++
++  case llvm::Triple::c33:
++    if (os == llvm::Triple::Linux)
++      return std::make_unique<LinuxTargetInfo<C33TargetInfo>>(Triple, Opts);
++    return std::make_unique<C33TargetInfo>(Triple, Opts);
+ 
+   case llvm::Triple::aarch64_32:
+     if (Triple.isOSDarwin())
+diff --git a/clang/lib/CodeGen/CMakeLists.txt b/clang/lib/CodeGen/CMakeLists.txt
+--- a/clang/lib/CodeGen/CMakeLists.txt
++++ b/clang/lib/CodeGen/CMakeLists.txt
+@@ -144,6 +144,7 @@
+   Targets/CSKY.cpp
+   Targets/DirectX.cpp
+   Targets/Hexagon.cpp
++  Targets/C33.cpp
+   Targets/Lanai.cpp
+   Targets/LoongArch.cpp
+   Targets/M68k.cpp
+diff --git a/clang/lib/CodeGen/CodeGenModule.cpp b/clang/lib/CodeGen/CodeGenModule.cpp
+--- a/clang/lib/CodeGen/CodeGenModule.cpp
++++ b/clang/lib/CodeGen/CodeGenModule.cpp
+@@ -289,6 +289,8 @@
+     return createHexagonTargetCodeGenInfo(CGM);
+   case llvm::Triple::lanai:
+     return createLanaiTargetCodeGenInfo(CGM);
++  case llvm::Triple::c33:
++    return createC33TargetCodeGenInfo(CGM);
+   case llvm::Triple::r600:
+     return createAMDGPUTargetCodeGenInfo(CGM);
+   case llvm::Triple::amdgpu:
+diff --git a/clang/lib/CodeGen/TargetInfo.h b/clang/lib/CodeGen/TargetInfo.h
+--- a/clang/lib/CodeGen/TargetInfo.h
++++ b/clang/lib/CodeGen/TargetInfo.h
+@@ -520,6 +520,9 @@
+ createLanaiTargetCodeGenInfo(CodeGenModule &CGM);
+ 
+ std::unique_ptr<TargetCodeGenInfo>
++createC33TargetCodeGenInfo(CodeGenModule &CGM);
++
++std::unique_ptr<TargetCodeGenInfo>
+ createLoongArchTargetCodeGenInfo(CodeGenModule &CGM, unsigned GRLen,
+                                  unsigned FLen);
+ 
+diff --git a/clang/lib/Driver/ToolChains/BareMetal.cpp b/clang/lib/Driver/ToolChains/BareMetal.cpp
+--- a/clang/lib/Driver/ToolChains/BareMetal.cpp
++++ b/clang/lib/Driver/ToolChains/BareMetal.cpp
+@@ -49,6 +49,12 @@
+          Triple.getEnvironment() == llvm::Triple::EABI;
+ }
+ 
++/// Is the triple c33-*-elf (or c33-epson-elf)?  Anything but Linux.
++static bool isC33BareMetal(const llvm::Triple &Triple) {
++  return Triple.getArch() == llvm::Triple::c33 &&
++         Triple.getOS() == llvm::Triple::UnknownOS;
++}
++
+ /// Is the triple {ix86,x86_64}-*-none-elf?
+ static bool isX86BareMetal(const llvm::Triple &Triple) {
+   return Triple.isX86() && Triple.getOS() == llvm::Triple::UnknownOS &&
+@@ -281,7 +287,8 @@
+ bool BareMetal::handlesTarget(const llvm::Triple &Triple) {
+   return arm::isARMEABIBareMetal(Triple) ||
+          aarch64::isAArch64BareMetal(Triple) || isRISCVBareMetal(Triple) ||
+-         isPPCBareMetal(Triple) || isX86BareMetal(Triple);
++         isPPCBareMetal(Triple) || isX86BareMetal(Triple) ||
++         isC33BareMetal(Triple);
+ }
+ 
+ Tool *BareMetal::buildLinker() const {
+diff --git a/clang/lib/Driver/ToolChains/CommonArgs.cpp b/clang/lib/Driver/ToolChains/CommonArgs.cpp
+--- a/clang/lib/Driver/ToolChains/CommonArgs.cpp
++++ b/clang/lib/Driver/ToolChains/CommonArgs.cpp
+@@ -113,6 +113,7 @@
+   case llvm::Triple::sparcv9:
+   case llvm::Triple::amdgpu:
+   case llvm::Triple::r600:
++  case llvm::Triple::c33:
+   case llvm::Triple::csky:
+   case llvm::Triple::loongarch32:
+   case llvm::Triple::loongarch64:
+@@ -661,6 +662,8 @@
+     return "elf64ve";
+   case llvm::Triple::csky:
+     return "cskyelf_linux";
++  case llvm::Triple::c33:
++    return T.isOSLinux() ? "c33fdpic" : "c33elf";
+   default:
+     return nullptr;
+   }
+@@ -919,6 +922,13 @@
+     break;
+   case llvm::Triple::msp430:
+     msp430::getMSP430TargetFeatures(D, Args, Features);
++    break;
++  case llvm::Triple::c33:
++    if (Arg *A = Args.getLastArg(options::OPT_mlong_calls,
++                                 options::OPT_mno_long_calls))
++      Features.push_back(A->getOption().matches(options::OPT_mlong_calls)
++                             ? "+long-calls"
++                             : "-long-calls");
+     break;
+   case llvm::Triple::ve:
+     ve::getVETargetFeatures(D, Args, Features);
+diff --git a/clang/lib/Driver/ToolChains/Gnu.cpp b/clang/lib/Driver/ToolChains/Gnu.cpp
+--- a/clang/lib/Driver/ToolChains/Gnu.cpp
++++ b/clang/lib/Driver/ToolChains/Gnu.cpp
+@@ -328,6 +328,13 @@
+   ToolChain.addExtraOpts(CmdArgs);
+ 
+   CmdArgs.push_back("--eh-frame-hdr");
++
++  // C33 Linux: an FDPIC program's stack is taken whole without an MMU; the
++  // size is GCC's.
++  if (Arch == llvm::Triple::c33 && Triple.isOSLinux()) {
++    CmdArgs.push_back("-z");
++    CmdArgs.push_back("stack-size=32768");
++  }
+ 
+   if (const char *LDMOption = getLDMOption(ToolChain.getTriple(), Args)) {
+     CmdArgs.push_back("-m");
+@@ -359,7 +366,10 @@
+     if (Args.hasArg(options::OPT_rdynamic))
+       CmdArgs.push_back("-export-dynamic");
+     if (!IsShared) {
+-      IsPIE = Args.hasFlag(options::OPT_pie, options::OPT_no_pie,
++      // A C33 FDPIC executable is position-independent as it is: its
++      // segments load anywhere, and it has no PIE form.
++      IsPIE = Arch != llvm::Triple::c33 &&
++              Args.hasFlag(options::OPT_pie, options::OPT_no_pie,
+                            ToolChain.isPIEDefault(Args));
+       if (IsPIE)
+         CmdArgs.push_back("-pie");
+diff --git a/clang/lib/Driver/ToolChains/Linux.cpp b/clang/lib/Driver/ToolChains/Linux.cpp
+--- a/clang/lib/Driver/ToolChains/Linux.cpp
++++ b/clang/lib/Driver/ToolChains/Linux.cpp
+@@ -379,7 +379,7 @@
+ }
+ 
+ ToolChain::RuntimeLibType Linux::GetDefaultRuntimeLibType() const {
+-  if (getTriple().isAndroid())
++  if (getTriple().isAndroid() || getArch() == llvm::Triple::c33)
+     return ToolChain::RLT_CompilerRT;
+   return Generic_ELF::GetDefaultRuntimeLibType();
+ }
+@@ -1045,7 +1045,7 @@
+ }
+ 
+ const char *Linux::getDefaultLinker() const {
+-  if (getTriple().isAndroid())
++  if (getTriple().isAndroid() || getArch() == llvm::Triple::c33)
+     return "ld.lld";
+   return Generic_ELF::getDefaultLinker();
+ }

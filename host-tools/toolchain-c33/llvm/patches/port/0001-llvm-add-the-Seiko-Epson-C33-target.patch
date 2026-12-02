@@ -1,0 +1,328 @@
+From: Tim Douglas <me@timdoug.com>
+Subject: [PATCH] llvm: add the Seiko Epson C33 target
+
+The c33 architecture in the triple, its data layout, ELF machine
+EM_SE_C33 relocations and e_flags, the object readers, DWARF
+relocation resolution and runtime libcalls.  The target itself is in
+llvm/lib/Target/C33 (files/).
+
+diff --git a/llvm/CMakeLists.txt b/llvm/CMakeLists.txt
+--- a/llvm/CMakeLists.txt
++++ b/llvm/CMakeLists.txt
+@@ -628,6 +628,7 @@
+ 
+ set(LLVM_ALL_EXPERIMENTAL_TARGETS
+   ARC
++  C33
+   CSKY
+   DirectX
+   M68k
+diff --git a/llvm/include/llvm/BinaryFormat/ELF.h b/llvm/include/llvm/BinaryFormat/ELF.h
+--- a/llvm/include/llvm/BinaryFormat/ELF.h
++++ b/llvm/include/llvm/BinaryFormat/ELF.h
+@@ -707,6 +707,21 @@
+ #include "ELFRelocs/Lanai.def"
+ };
+ 
++// ELF Relocation types for C33.
++enum {
++#include "ELFRelocs/C33.def"
++};
++
++// C33 specific e_flags.  The core variant is in the top byte: 0 for the
++// base core, 'A' for ADV, 'P' for PE (binutils' tc-c33.c).
++enum : unsigned {
++  EF_C33_FDPIC = 0x00000001,
++  EF_C33_CORE_MASK = 0xff000000,
++  EF_C33_CORE_STD = 0x00000000,
++  EF_C33_CORE_ADV = 0x41000000,
++  EF_C33_CORE_PE = 0x50000000,
++};
++
+ // RISCV Specific e_flags
+ enum : unsigned {
+   EF_RISCV_RVC = 0x0001,
+diff --git a/llvm/include/llvm/Config/Targets.h.cmake b/llvm/include/llvm/Config/Targets.h.cmake
+--- a/llvm/include/llvm/Config/Targets.h.cmake
++++ b/llvm/include/llvm/Config/Targets.h.cmake
+@@ -39,6 +39,9 @@
+ /* Define if the Hexagon target is built in */
+ #cmakedefine01 LLVM_HAS_HEXAGON_TARGET
+ 
++/* Define if the C33 target is built in */
++#cmakedefine01 LLVM_HAS_C33_TARGET
++
+ /* Define if the Lanai target is built in */
+ #cmakedefine01 LLVM_HAS_LANAI_TARGET
+ 
+diff --git a/llvm/include/llvm/IR/RuntimeLibcalls.td b/llvm/include/llvm/IR/RuntimeLibcalls.td
+--- a/llvm/include/llvm/IR/RuntimeLibcalls.td
++++ b/llvm/include/llvm/IR/RuntimeLibcalls.td
+@@ -3414,6 +3414,7 @@
+ def isDefaultLibcallArch : RuntimeLibcallPredicate<[{
+   TT.isMIPS() || TT.isLoongArch() || TT.isVE() || TT.isBPF() ||
+   TT.getArch() == Triple::csky || TT.getArch() == Triple::arc ||
++  TT.getArch() == Triple::c33 ||
+   TT.getArch() == Triple::m68k ||  TT.getArch() == Triple::xtensa ||
+   (TT.isSystemZ() && !TT.isOSzOS())
+ }]>;
+diff --git a/llvm/include/llvm/Object/ELFObjectFile.h b/llvm/include/llvm/Object/ELFObjectFile.h
+--- a/llvm/include/llvm/Object/ELFObjectFile.h
++++ b/llvm/include/llvm/Object/ELFObjectFile.h
+@@ -1304,6 +1304,8 @@
+       return "elf32-hexagon";
+     case ELF::EM_LANAI:
+       return "elf32-lanai";
++    case ELF::EM_SE_C33:
++      return "elf32-c33";
+     case ELF::EM_MIPS:
+       return "elf32-mips";
+     case ELF::EM_MSP430:
+@@ -1381,6 +1383,8 @@
+     return Triple::hexagon;
+   case ELF::EM_LANAI:
+     return Triple::lanai;
++  case ELF::EM_SE_C33:
++    return Triple::c33;
+   case ELF::EM_MIPS:
+     switch (EF.getHeader().e_ident[ELF::EI_CLASS]) {
+     case ELF::ELFCLASS32:
+diff --git a/llvm/include/llvm/TargetParser/Triple.h b/llvm/include/llvm/TargetParser/Triple.h
+--- a/llvm/include/llvm/TargetParser/Triple.h
++++ b/llvm/include/llvm/TargetParser/Triple.h
+@@ -55,6 +55,7 @@
+     aarch64_be,  // AArch64 (big endian): aarch64_be
+     aarch64_32,  // AArch64 (little endian) ILP32: aarch64_32
+     arc,         // ARC: Synopsys ARC
++    c33,         // C33: Seiko Epson S1C33
+     avr,         // AVR: Atmel AVR microcontroller
+     bpfel,       // eBPF or extended BPF or 64-bit BPF (little endian)
+     bpfeb,       // eBPF or extended BPF or 64-bit BPF (big endian)
+diff --git a/llvm/include/module.modulemap b/llvm/include/module.modulemap
+--- a/llvm/include/module.modulemap
++++ b/llvm/include/module.modulemap
+@@ -85,6 +85,7 @@
+     textual header "llvm/BinaryFormat/ELFRelocs/ARC.def"
+     textual header "llvm/BinaryFormat/ELFRelocs/AVR.def"
+     textual header "llvm/BinaryFormat/ELFRelocs/BPF.def"
++    textual header "llvm/BinaryFormat/ELFRelocs/C33.def"
+     textual header "llvm/BinaryFormat/ELFRelocs/CSKY.def"
+     textual header "llvm/BinaryFormat/ELFRelocs/Hexagon.def"
+     textual header "llvm/BinaryFormat/ELFRelocs/i386.def"
+diff --git a/llvm/lib/CodeGen/TargetLoweringObjectFileImpl.cpp b/llvm/lib/CodeGen/TargetLoweringObjectFileImpl.cpp
+--- a/llvm/lib/CodeGen/TargetLoweringObjectFileImpl.cpp
++++ b/llvm/lib/CodeGen/TargetLoweringObjectFileImpl.cpp
+@@ -198,6 +198,7 @@
+     PersonalityEncoding = LSDAEncoding | dwarf::DW_EH_PE_indirect;
+     TTypeEncoding = LSDAEncoding | dwarf::DW_EH_PE_indirect;
+     break;
++  case Triple::c33:
+   case Triple::lanai:
+     LSDAEncoding = dwarf::DW_EH_PE_absptr;
+     PersonalityEncoding = dwarf::DW_EH_PE_absptr;
+diff --git a/llvm/lib/Object/ELF.cpp b/llvm/lib/Object/ELF.cpp
+--- a/llvm/lib/Object/ELF.cpp
++++ b/llvm/lib/Object/ELF.cpp
+@@ -97,6 +97,13 @@
+       break;
+     }
+     break;
++  case ELF::EM_SE_C33:
++    switch (Type) {
++#include "llvm/BinaryFormat/ELFRelocs/C33.def"
++    default:
++      break;
++    }
++    break;
+   case ELF::EM_PPC:
+     switch (Type) {
+ #include "llvm/BinaryFormat/ELFRelocs/PowerPC.def"
+@@ -226,6 +233,8 @@
+     return ELF::R_HEX_RELATIVE;
+   case ELF::EM_LANAI:
+     break;
++  case ELF::EM_SE_C33:
++    return ELF::R_C33_RELATIVE;
+   case ELF::EM_PPC:
+     break;
+   case ELF::EM_PPC64:
+diff --git a/llvm/lib/Object/RelocationResolver.cpp b/llvm/lib/Object/RelocationResolver.cpp
+--- a/llvm/lib/Object/RelocationResolver.cpp
++++ b/llvm/lib/Object/RelocationResolver.cpp
+@@ -376,7 +376,29 @@
+   case ELF::R_AVR_16:
+     return (S + Addend) & 0xFFFF;
+   case ELF::R_AVR_32:
++    return (S + Addend) & 0xFFFFFFFF;
++  default:
++    llvm_unreachable("Invalid relocation type");
++  }
++}
++
++static bool supportsC33(uint64_t Type) {
++  switch (Type) {
++  case ELF::R_C33_32:
++  case ELF::R_C33_REL32:
++    return true;
++  default:
++    return false;
++  }
++}
++
++static uint64_t resolveC33(uint64_t Type, uint64_t Offset, uint64_t S,
++                           uint64_t /*LocData*/, int64_t Addend) {
++  switch (Type) {
++  case ELF::R_C33_32:
+     return (S + Addend) & 0xFFFFFFFF;
++  case ELF::R_C33_REL32:
++    return (S + Addend - Offset) & 0xFFFFFFFF;
+   default:
+     llvm_unreachable("Invalid relocation type");
+   }
+@@ -865,6 +887,8 @@
+       return {supportsAVR, resolveAVR};
+     case Triple::lanai:
+       return {supportsLanai, resolveLanai};
++    case Triple::c33:
++      return {supportsC33, resolveC33};
+     case Triple::loongarch32:
+       return {supportsLoongArch, resolveLoongArch};
+     case Triple::mipsel:
+diff --git a/llvm/lib/ObjectYAML/ELFYAML.cpp b/llvm/lib/ObjectYAML/ELFYAML.cpp
+--- a/llvm/lib/ObjectYAML/ELFYAML.cpp
++++ b/llvm/lib/ObjectYAML/ELFYAML.cpp
+@@ -893,6 +893,9 @@
+   case ELF::EM_LANAI:
+ #include "llvm/BinaryFormat/ELFRelocs/Lanai.def"
+     break;
++  case ELF::EM_SE_C33:
++#include "llvm/BinaryFormat/ELFRelocs/C33.def"
++    break;
+   case ELF::EM_AMDGPU:
+ #include "llvm/BinaryFormat/ELFRelocs/AMDGPU.def"
+     break;
+diff --git a/llvm/lib/TargetParser/TargetDataLayout.cpp b/llvm/lib/TargetParser/TargetDataLayout.cpp
+--- a/llvm/lib/TargetParser/TargetDataLayout.cpp
++++ b/llvm/lib/TargetParser/TargetDataLayout.cpp
+@@ -497,6 +497,19 @@
+          "v512:512-v1024:1024-n8:16:32:64-G1";
+ }
+ 
++static std::string computeC33DataLayout() {
++  // Keep in sync with clang/lib/Basic/Targets/C33.cpp.  Alignment stops at
++  // a word (GCC's BIGGEST_ALIGNMENT is 32), and calls keep a 16-byte
++  // outgoing-argument base.
++  return "e"        // Little endian
++         "-m:e"     // ELF name mangling
++         "-p:32:32" // 32-bit pointers, 32-bit aligned
++         "-i64:32"  // 64-bit integers, 32-bit aligned
++         "-f64:32"  // doubles, 32-bit aligned
++         "-n32"     // 32-bit native integer width
++         "-S128";   // 128-bit natural stack alignment
++}
++
+ static std::string computeLanaiDataLayout() {
+   // Data layout (keep in sync with clang/lib/Basic/Targets.cpp)
+   return "E"        // Big endian
+@@ -644,6 +657,8 @@
+     return computeSPIRVDataLayout(*this);
+   case Triple::lanai:
+     return computeLanaiDataLayout();
++  case Triple::c33:
++    return computeC33DataLayout();
+   case Triple::wasm32:
+   case Triple::wasm64:
+     return computeWebAssemblyDataLayout(*this);
+diff --git a/llvm/lib/TargetParser/Triple.cpp b/llvm/lib/TargetParser/Triple.cpp
+--- a/llvm/lib/TargetParser/Triple.cpp
++++ b/llvm/lib/TargetParser/Triple.cpp
+@@ -54,6 +54,8 @@
+     return "amdil";
+   case arc:
+     return "arc";
++  case c33:
++    return "c33";
+   case arm:
+     return "arm";
+   case armeb:
+@@ -311,6 +313,8 @@
+ 
+   case arc:
+     return "arc";
++  case c33:
++    return "c33";
+ 
+   case arm:
+   case armeb:
+@@ -505,6 +509,7 @@
+       .Case("aarch64_be", aarch64_be)
+       .Case("aarch64_32", aarch64_32)
+       .Case("arc", arc)
++      .Case("c33", c33)
+       .Case("arm64", aarch64) // "arm64" is an alias for "aarch64"
+       .Case("arm64_32", aarch64_32)
+       .Case("arm", arm)
+@@ -655,6 +660,7 @@
+           .Case("aarch64_32", Triple::aarch64_32)
+           .Case("aarch64_lfi", Triple::aarch64)
+           .Case("arc", Triple::arc)
++          .Case("c33", Triple::c33)
+           .Case("arm64", Triple::aarch64)
+           .Case("arm64_32", Triple::aarch64_32)
+           .Case("arm64e", Triple::aarch64)
+@@ -1010,6 +1016,7 @@
+   case Triple::amdil64:
+   case Triple::amdil:
+   case Triple::arc:
++  case Triple::c33:
+   case Triple::armeb:
+   case Triple::avr:
+   case Triple::bpfeb:
+@@ -1785,6 +1792,7 @@
+   case llvm::Triple::aarch64_32:
+   case llvm::Triple::amdil:
+   case llvm::Triple::arc:
++  case llvm::Triple::c33:
+   case llvm::Triple::arm:
+   case llvm::Triple::armeb:
+   case llvm::Triple::csky:
+@@ -1896,6 +1904,7 @@
+   case Triple::aarch64_32:
+   case Triple::amdil:
+   case Triple::arc:
++  case Triple::c33:
+   case Triple::arm:
+   case Triple::armeb:
+   case Triple::csky:
+@@ -1998,6 +2007,7 @@
+   switch (getArch()) {
+   case Triple::UnknownArch:
+   case Triple::arc:
++  case Triple::c33:
+   case Triple::avr:
+   case Triple::csky:
+   case Triple::dxil:
+@@ -2131,6 +2141,7 @@
+   case Triple::kalimba:
+   case Triple::loongarch32:
+   case Triple::loongarch64:
++  case Triple::c33:
+   case Triple::msp430:
+   case Triple::nvptx64:
+   case Triple::nvptx:
+@@ -2271,6 +2282,7 @@
+   case Triple::loongarch64:
+   case Triple::mips64el:
+   case Triple::mipsel:
++  case Triple::c33:
+   case Triple::msp430:
+   case Triple::nvptx64:
+   case Triple::nvptx:
+@@ -2540,6 +2552,7 @@
+ 
+   switch (getArch()) {
+   case Triple::arc:
++  case Triple::c33:
+   case Triple::csky:
+   case Triple::hexagon:
+   case Triple::lanai:

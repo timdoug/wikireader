@@ -1,0 +1,50 @@
+#ifndef ELF_RELOC
+#error "ELF_RELOC must be defined"
+#endif
+
+// Seiko Epson S1C33, numbered as binutils' include/elf/c33.h.  An ext
+// prefix carries 13 bits, so a 32-bit value is split across two prefixes
+// and the instruction's own field: H (bits 31:19), M (18:6), L (5:0).  The
+// R forms are PC-relative (xcall, xjp), S_R the 22-bit short forms (scall),
+// D the offset from the default data area pointer %r15 (__dp).
+ELF_RELOC(R_C33_NONE,           0)
+ELF_RELOC(R_C33_32,             1)
+ELF_RELOC(R_C33_16,             2)
+ELF_RELOC(R_C33_8,              3)
+ELF_RELOC(R_C33_AH,             4)
+ELF_RELOC(R_C33_AL,             5)
+ELF_RELOC(R_C33_RH,             6)
+ELF_RELOC(R_C33_RM,             7)
+ELF_RELOC(R_C33_RL,             8)
+ELF_RELOC(R_C33_H,              9)
+ELF_RELOC(R_C33_M,             10)
+ELF_RELOC(R_C33_L,             11)
+ELF_RELOC(R_C33_DH,            12)
+ELF_RELOC(R_C33_DL,            13)
+ELF_RELOC(R_C33_GL,            14)
+ELF_RELOC(R_C33_SH,            15)
+ELF_RELOC(R_C33_SL,            16)
+ELF_RELOC(R_C33_TH,            17)
+ELF_RELOC(R_C33_TL,            18)
+ELF_RELOC(R_C33_ZH,            19)
+ELF_RELOC(R_C33_ZL,            20)
+ELF_RELOC(R_C33_DPH,           21)
+ELF_RELOC(R_C33_DPM,           22)
+ELF_RELOC(R_C33_DPL,           23)
+ELF_RELOC(R_C33_LOOP,          24)
+ELF_RELOC(R_C33_JP,            25)
+ELF_RELOC(R_C33_S_RH,          26)
+ELF_RELOC(R_C33_S_RM,          27)
+ELF_RELOC(R_C33_S_RL,          28)
+ELF_RELOC(R_C33_PUSHN_R0,      29)
+ELF_RELOC(R_C33_PUSHN_R1,      30)
+ELF_RELOC(R_C33_PUSH_R1,       31)
+ELF_RELOC(R_C33_FUNCDESC,      32)
+ELF_RELOC(R_C33_FUNCDESC_VALUE, 33)
+ELF_RELOC(R_C33_RELATIVE,      34)
+ELF_RELOC(R_C33_TLS_DTPMOD32,  35)
+ELF_RELOC(R_C33_TLS_DTPREL32,  36)
+ELF_RELOC(R_C33_TLS_TPREL32,   37)
+ELF_RELOC(R_C33_TLS_LE32,      38)
+ELF_RELOC(R_C33_REL32,         39)
+ELF_RELOC(R_C33_DPREL32,       40)

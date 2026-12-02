@@ -1,0 +1,147 @@
+# LLVM for the C33
+
+An LLVM 23.1.7 back end for the Seiko Epson S1C33 PE core, with clang, the
+integrated assembler, lld and compiler-rt's builtins: a C toolchain for the
+WikiReader without GNU tools.  The ABI is GCC's (`../gcc/ABI.md`), so
+objects from the two compilers link together.
+
+    build.sh        the tarball, files/ and patches/ into work/llvm-src,
+                    built into work/llvm-build (clang, lld, llc, llvm-mc,
+                    llvm-objdump, llvm-ar and the other binary tools)
+    runtimes.sh     compiler-rt's builtins (with its c33/ 32-bit division),
+                    libgrifo (samo-lib/grifo/stubs) and mini-libc, built with
+                    them into work/llvm-runtimes;
+                    with a Linux sysroot, compiler-rt's builtins, crtbegin
+                    and crtend for c33-unknown-linux-musl as well
+    files/          the new files: llvm/lib/Target/C33, its ELF relocation
+                    list, clang's target and ABI, lld's ELF/Arch/C33.cpp
+    patches/        port/ registers the target in LLVM, clang and lld, and
+                    port/0006 fixes compiler-rt's crtbegin for FDPIC;
+                    fixes/0007 and 0008 keep SimplifyCFG and CodeGenPrepare
+                    from turning branches into selects the core lacks;
+                    fixes/0004 adds "OVERLAY ... > ivram AT> sdram" to
+                    lld's script parser (samo-lib/grifo/lds/application.lds)
+    update-port.py  writes a development tree's changes back into files/
+                    and patches/
+    tests/          check-encodings.py, torture.py, libc-test.py
+
+`build.sh` leaves a top-level `.git` in `work/llvm-src` alone, so the tree
+can be a git checkout of the pristine tarball (`git init`, add, commit after
+the first `build.sh`); `update-port.py` diffs it against that commit.
+
+## The back end
+
+Every instruction is one 16-bit word, described in `C33InstrInfo.td` with
+the encoding GNU objdump decodes for each of the 65536 words under
+`-mc33pe`.  Wider immediates, symbol addresses and long displacements are
+code generator pseudos, which `C33AsmPrinter.cpp` expands into one or two
+`ext` words and the base instruction, in the shortest form for the
+operands.  The printed assembly is EPSON gas syntax, relocation operators
+included (`sym@h`, `sym@m`, `sym@l`, `sym@rh`, `doff_hi(sym)`), and the
+assembler parser reads gas's `x` pseudos (`xld.w`, `xadd`, ...).
+
+Branches, jumps and calls are relaxed by the assembler: `jrgt` reaches 256
+bytes, `sjrgt` (one `ext`) 2 MB, `xjrgt` (two) anywhere; a call to another
+section or file becomes `xcall` with an `R_C33_RH`/`RM`/`RL` triple.  lld
+applies the relocations with the arithmetic of binutils' `bfd/elf32-c33.c`,
+which never relaxes at link time either.
+
+Code is generated for bare-metal Grifo applications (`-medda32` in GCC's
+terms: absolute addresses through `ext` words).  Variadic calls follow GCC:
+the last named argument is on the stack with the anonymous ones.  Atomics of
+a word or less are inline, with interrupts masked around the access (GCC's
+sequences); 64-bit addition and subtraction carry through `adc`/`sbc`; a
+pre-emission pass fills delay slots (`call.d`, `jrcc.d`, `ret.d`).  The C
+types and predefined macros are GCC's, `int32_t` as `long` included.
+`-mno-long-calls`, GCC's option of that name, gives calls and jumps to
+other sections one `ext` word, reaching 4 MB; the default is two.
+
+What the code is made of follows the core.  Loops step pointers with the
+`[%rb]+` loads and stores (post-increment addressing, which the cost model
+gives loop strength reduction as its addressing mode); a `cmp %rX,0` whose register an ALU operation
+has just set, for an eq/ne branch, is dropped; a select is a compare and a
+branch, so the IR cost model makes it expensive, CodeGenPrepare turns
+selects back into shared branches, and the two generic fixes keep small ifs
+and `a || b` conditions as branches; and an innermost loop of 13 to 26
+bytes starts a 16-byte line, so that it runs from the fetch queue
+(the C33's loop fetch window).  compiler-rt's 32-bit division is the
+assembly of `c33/udivsi3.S`: the alignment in five tests and a loop over
+the quotient bits, the algorithm of libgcc's C33 routine.
+
+## Linux
+
+For `c33-unknown-linux-musl` the code is FDPIC (`../gcc/ABI.md`): %r15
+holds the module's data pointer, `__dp`; the module's own writable data is
+`[%r15]` plus its offset in two `ext` words (`doff_hi`/`doff_lo`); every
+other address, and every function's descriptor, is a pool word in `.data`;
+calls through pointers load the callee's entry and %r15 from its
+descriptor; %r15 is restored after each call.  A pool word holds a symbol
+alone, and an offset is added in code, since the start code relocates only
+values that lie in a segment.  Thread-local variables use GCC's sequences:
+the thread pointer is the word at 0x1fbc, local and initial exec add a
+`tlsle`/`tlsie` pool word to it, and the dynamic models call
+`__tls_get_addr` with a `{tlsmod, tlsoff}` pool pair.
+
+lld links FDPIC executables, static and dynamic, and shared libraries
+(`-m c33fdpic`), in the formats of binutils' `bfd/elf32-c33.c`, which
+musl's ld.so reads: a text and a data segment; `__dp` at the start of the
+data segment, where a dynamic module's `.got.plt` starts with ld.so's two
+words and `DT_PLTGOT` points; `.rofixup` listing every word holding an
+address of an executable, with `__dp`'s address last; `R_C33_RELATIVE`
+for a shared library's own addresses and `R_C33_FUNCDESC_VALUE` for its
+functions' descriptors; descriptors of a module's own functions in `.got`;
+a 28-byte `.plt` entry with a lazy stub for each call to a preemptible
+function, with an `R_C33_FUNCDESC_VALUE` slot in `.rela.plt`; symbolic
+`R_C33_32`, `R_C33_FUNCDESC` and TLS relocations for other modules'
+symbols; static TLS offsets in variant I.
+
+The clang driver links Linux programs with lld and compiler-rt, dynamic by
+default:
+
+    clang --target=c33-unknown-linux-musl --sysroot=SYSROOT -O2 foo.c
+
+musl builds with clang and lld, libc.so (which is ld.so) included,
+configured with `CC="clang --target=c33-unknown-linux-musl"`,
+`AR=llvm-ar` and `RANLIB=llvm-ranlib`, from the tree that `linux/musl`
+patches; its headers, libraries and the kernel's UAPI headers make a
+sysroot without GNU tools (`work/llvm-sysroot`).  That libc.so runs
+programs as ld.so on the Linux image, the root image's GCC-built BusyBox
+among them.
+
+## Checks
+
+- `tests/check-encodings.py`: `llvm-objdump`'s decode of all 65536 words
+  matches GNU objdump's, and `llvm-mc` assembles GNU's text for all 40203 valid
+  instruction words back to the same words.
+- `../tests/abi/run-abi-llvm.sh`: `abi-callee.c` and `abi-caller.c` built by
+  clang and GCC 16 in all four combinations agree on all 36 values.
+- `tests/torture.py`: GCC's 1,692 `gcc.c-torture/execute` sources at `-O2`
+  and `-Os`: 1,580 pass and none fail; 19 call runtime functions mini-libc omits
+  (GCC's DejaGnu board reports them too), 14 depend on GCC behaviour clang
+  does not share (GCC-only attributes, GCC's bit-field types, `__printf_chk`
+  folding), 79 use GNU C clang does not compile (nested functions, VLAs in
+  structs, `__builtin_longjmp`, `__int128`, other targets' options).  At
+  `-O0`, 1,574 pass.
+- `emulator/difftest/run.py --llvm work/llvm-build/bin`: generated programs
+  built by clang and run in wremu match the host build; seeds 1-110 at
+  `-O2` and 1-30 at `-O0`, `-O1`, `-Os` and `-O3` pass.
+- Grifo's `init.app` and `hello`, and Doom (`doom/smoke.py`'s title,
+  gameplay and save-load scenarios), built by clang and lld, run.  Doom
+  with GCC's flags (`-O2 -mno-long-calls`) renders 14.7 modeled frames a
+  second in `doom/benchmark.py`'s spawn scene, GCC's build 15.7.
+- `tests/libc-test.py`: musl's libc-test, built by clang against musl
+  built by clang and linked statically by lld, then run by
+  `linux/upstream-tests/run.py libc --binaries work/libc-test-llvm`: 318 of
+  the 340 static programs and math drivers pass.  The 22 others fail the
+  same way under GCC, for the causes `linux/upstream-tests/README.md`
+  lists (`fork` without an MMU, the OOM fillers, IPv4, `sscanf_long`'s
+  8 MB allocation, upstream musl bugs, the `long double` drivers).  With
+  the dynamic programs and the dlopen tests' libraries linked by lld as
+  well, 441 of 486 passed; the four failures beyond GCC's list
+  (`dlopen`, `time`, `tls_align`, `tls_align_dlopen`) were lld and
+  call-lowering bugs, fixed since, and pass in a rerun of those programs
+  and every TLS test.
+
+The applications and Linux boot through the FLASH, Grifo and `init.app` in
+wremu; the compiler-output suites (torture, difftest) run with
+`--bare-elf`.
