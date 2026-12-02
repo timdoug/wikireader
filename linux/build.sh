@@ -1,8 +1,9 @@
 #!/bin/sh
 # Build the kernel, linux/artifacts/linux.app, with GCC from linux/toolchain.sh,
-# or with LLVM when WR_LLVM names its bin directory: make LLVM=$WR_LLVM/,
-# the LLVM binary tools, and linux/llvm-toolchain.sh's c33-linux-musl-*
-# for the initramfs.  WR_ARTIFACTS moves the results out of linux/artifacts.
+# or with LLVM when WR_LLVM names the bin directory of linux/llvm-toolchain.sh's
+# install: make LLVM=$WR_LLVM/, the LLVM binary tools, and its
+# c33-linux-musl-clang for the initramfs. WR_ARTIFACTS moves the results out
+# of linux/artifacts.
 set -eu
 
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
@@ -14,20 +15,14 @@ jobs=${JOBS:-$(getconf _NPROCESSORS_ONLN)}
 cross=$tool_dir/install/bin/c33-epson-elf-
 artifacts=${WR_ARTIFACTS:-$root/linux/artifacts}
 if [ -n "${WR_LLVM:-}" ]; then
-	# kbuild's own programs run on the VM, built by its compiler: this
-	# clang has only the C33 back end.
-	kmake="LLVM=$WR_LLVM/ CC=$(dirname "$WR_LLVM")/../install/bin/c33-elf-clang"
-	kmake="$kmake HOSTCC=gcc HOSTCXX=g++ HOSTLDFLAGS=-fuse-ld=bfd"
-	objcopy=$WR_LLVM/llvm-objcopy objdump="$WR_LLVM/llvm-objdump --show-lma"
-	change_vma=
-	size=$WR_LLVM/llvm-size
-	user=$(dirname "$WR_LLVM")/../install/bin/c33-linux-musl-
+	kmake="LLVM=$WR_LLVM/"
+	objcopy=$WR_LLVM/llvm-objcopy size=$WR_LLVM/llvm-size
+	ucc=$WR_LLVM/c33-linux-musl-clang
 	cc=$WR_LLVM/clang
 else
 	kmake="CROSS_COMPILE=$cross"
-	objcopy=${cross}objcopy objdump=${cross}objdump size=${cross}size
-	change_vma=--change-section-vma
-	user=$tool_dir/install/bin/c33-linux-musl-
+	objcopy=${cross}objcopy size=${cross}size
+	ucc=$tool_dir/install/bin/c33-linux-musl-gcc
 	cc=${cross}gcc
 fi
 
@@ -59,7 +54,7 @@ make -C "$source_dir" O="$build_dir" ARCH=c33 $kmake wikireader_defconfig
 initramfs=$build_dir/c33-initramfs
 here=$root/linux/initramfs
 mkdir -p "$initramfs"
-"$here/build-freestanding.sh" "$user" \
+"$here/build-freestanding.sh" "$ucc" \
 	"$initramfs/rootstart" "$here/rootstart.S" "$here/rootstart.c" -Wall -Werror
 cat >"$initramfs.list" <<EOF
 dir /dev 0755 0 0
@@ -80,21 +75,10 @@ make -C "$source_dir" O="$build_dir" ARCH=c33 $kmake -j"$jobs" vmlinux
 cp "$build_dir/vmlinux" "$artifacts/vmlinux"
 $objcopy -O binary "$build_dir/vmlinux" "$artifacts/vmlinux.bin"
 cp "$build_dir/vmlinux.map" "$artifacts/vmlinux.map"
-# Grifo loads an ELF by its section addresses, and A0 RAM's sections are
-# linked where they run, which is not RAM until head.S has switched IVRAM
-# in: the launcher image gives them their load addresses in SDRAM instead,
-# where head.S copies them from.
-# llvm-objcopy changes section addresses only in relocatable files, so with
-# LLVM elf-section-vma.py does it after the strip.
-a0=$($objdump -h "$build_dir/vmlinux" | awk -v opt="$change_vma" '
-	$2 == ".a0.text" || $2 == ".a0.data" {
-		printf " %s%s=0x%s", opt == "" ? "" : opt " ", $2, $5 }')
-if [ -n "$change_vma" ]; then
-	$objcopy --strip-all $a0 "$build_dir/vmlinux" "$artifacts/linux.app"
-else
-	$objcopy --strip-all "$build_dir/vmlinux" "$artifacts/linux.app"
-	python3 "$root/linux/elf-section-vma.py" "$artifacts/linux.app" $a0
-fi
+# Grifo loads the program headers' segments at their load addresses, so A0
+# RAM's sections, linked where they run, go to SDRAM, from where head.S
+# copies them.
+$objcopy --strip-all "$build_dir/vmlinux" "$artifacts/linux.app"
 python3 "$root/samo-lib/grifo/scripts/xpm2icon" \
 	--icon="$artifacts/linux.ico" "$root/riscv/rvlinux.xpm"
 $size "$build_dir/vmlinux"

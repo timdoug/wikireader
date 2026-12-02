@@ -80,13 +80,6 @@ build/dec.o: CFLAGS += -mlong-calls
 # copies in the WebP bit reader without changing the legacy UI's build.
 build/vp8_dec.o build/zim_image.o build/tree_dec.o build/dec.o build/frame_dec.o: CFLAGS += -fbuiltin
 
-# After linking, give each overlay section its load address so the kernel's
-# ELF loader stores it in SDRAM; the code inside stays linked for IVRAM.
-POST_LINK = for s in ovlhtml ovlwrap ovlhuf ovlwebp ovldither; do \
-	lma=$$(${OBJDUMP} -h "$@" | awk -v s=$$s '$$2 == s { print "0x" $$5 }'); \
-	${OBJCOPY} --change-section-vma $$s=$$lma "$@" || exit 1; \
-done
-
 # Portable libwebp decoder only: no encoder, SIMD, threads, mux, or demux.
 SOURCES += alpha_dec.c
 SOURCES += buffer_dec.c

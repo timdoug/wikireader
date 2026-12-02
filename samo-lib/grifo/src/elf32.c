@@ -82,6 +82,19 @@ typedef struct {
 	uint32_t sh_entsize;		// Entry size if section holds table
 } __attribute__((packed)) elf32_sec;
 
+typedef struct {
+	uint32_t p_type;		// Segment type
+	uint32_t p_offset;		// Segment file offset
+	uint32_t p_vaddr;		// Segment virtual address
+	uint32_t p_paddr;		// Segment load address
+	uint32_t p_filesz;		// Segment size in file
+	uint32_t p_memsz;		// Segment size in memory
+	uint32_t p_flags;		// Segment flags
+	uint32_t p_align;		// Segment alignment
+} __attribute__((packed)) elf32_phdr;
+
+#define PT_LOAD		1		// Loadable program segment
+
 // sh_type
 
 #define SHT_NULL	0		// Section header table entry unused
@@ -188,6 +201,9 @@ ELF32_ErrorType ELF32_load(uint32_t *execution_address,
 		goto abort_close;
 	}
 
+	/* Zero-initialised sections are cleared where they run, by their
+	 * section headers, which name each one (the frame buffer among them),
+	 * and before the code loads, so that the loading message is up. */
 	int i;
 	for (i = 0; i < hdr.e_shnum; i++) {
 		Watchdog_KeepAlive(WATCHDOG_KEY);
@@ -207,28 +223,7 @@ ELF32_ErrorType ELF32_load(uint32_t *execution_address,
 
 		switch (sec.sh_type) {
 
-		case SHT_PROGBITS:
-			if (0 != (SHF_ALLOC & sec.sh_flags)) {
-				File_lseek(handle, sec.sh_offset);
-				n = File_read(handle, (void *)sec.sh_addr, sec.sh_size);
-				if (n < 0) {
-					DEBUG_ELF(1, "ELF: PROGBITS read: error=%ld\n", n);
-					rc = ELF32_DATA_READ_FAIL;
-					goto abort_close;
-				} else if (n != sec.sh_size) {
-					DEBUG_ELF(1, "ELF: PROGBITS read: read=%ld expected=%lu\n",
-						  n, sec.sh_size);
-					rc = ELF32_DATA_READ_FAIL;
-					goto abort_close;
-				}
-				DEBUG_ELF(2, "LOAD: 0x%08lx %08lx %08lx\n", sec.sh_addr, sec.sh_size, sec.sh_flags);
-				uint32_t end = sec.sh_addr + sec.sh_size;
-				if (end > *highest_free_address) {
-					*highest_free_address = end;
-				}
-			} else {
-				DEBUG_ELF(2, "SKIP: 0x%08lx %08lx %08lx\n", sec.sh_addr, sec.sh_size, sec.sh_flags);
-			}
+		case SHT_PROGBITS:		// loaded by the program headers below
 			break;
 
 		case SHT_NOBITS:
@@ -255,6 +250,45 @@ ELF32_ErrorType ELF32_load(uint32_t *execution_address,
 			DEBUG_ELF(3, "????: type = %lu\n", sec.sh_type);
 			break;
 		}
+	}
+
+
+	/* The file's contents go where the program headers load them, at each
+	 * segment's load address (p_paddr): a section linked to run elsewhere,
+	 * the kernel's A0 RAM code or a code overlay in IVRAM, is stored in
+	 * SDRAM and copied to where it runs by the program itself. */
+	for (i = 0; i < hdr.e_phnum; i++) {
+		Watchdog_KeepAlive(WATCHDOG_KEY);
+		elf32_phdr ph;
+		File_lseek(handle, hdr.e_phoff + sizeof(ph) * i);
+		n = File_read(handle, &ph, sizeof(ph));
+		if (n != sizeof(ph)) {
+			DEBUG_ELF(3, "ELF: program header read: read=%ld expected=%u\n",
+				  n, sizeof(ph));
+			rc = ELF32_DATA_READ_FAIL;
+			goto abort_close;
+		}
+		if (ph.p_type != PT_LOAD)
+			continue;
+		uint32_t end = ph.p_paddr + ph.p_memsz;
+		if (end > *highest_free_address) {
+			*highest_free_address = end;
+		}
+		if (0 == ph.p_filesz)
+			continue;
+		File_lseek(handle, ph.p_offset);
+		n = File_read(handle, (void *)ph.p_paddr, ph.p_filesz);
+		if (n < 0) {
+			DEBUG_ELF(1, "ELF: PT_LOAD read: error=%ld\n", n);
+			rc = ELF32_DATA_READ_FAIL;
+			goto abort_close;
+		} else if (n != ph.p_filesz) {
+			DEBUG_ELF(1, "ELF: PT_LOAD read: read=%ld expected=%lu\n",
+				  n, ph.p_filesz);
+			rc = ELF32_DATA_READ_FAIL;
+			goto abort_close;
+		}
+		DEBUG_ELF(2, "LOAD: 0x%08lx %08lx %08lx\n", ph.p_paddr, ph.p_filesz, ph.p_memsz);
 	}
 
 	DEBUG_ELF(2, "EXEC: 0x%08lx\n", hdr.e_entry);

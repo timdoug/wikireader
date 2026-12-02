@@ -19,8 +19,5 @@ cp "$main/.config" "$build/.config"
 make -s -C "$src" O="$build" ARCH=c33 CROSS_COMPILE="$cross" olddefconfig
 grep -E "^CONFIG_(SPI_S1C33|MMC_SPI|MMC_S1C33_SD|BUILTIN_DTB_NAME)=" "$build/.config"
 nice -n 19 make -s -C "$src" O="$build" ARCH=c33 CROSS_COMPILE="$cross" -j"${JOBS:-4}" vmlinux
-a0=$("${cross}objdump" -h "$build/vmlinux" | awk '
-	$2 == ".a0.text" || $2 == ".a0.data" {
-		printf " --change-section-vma %s=0x%s", $2, $5 }')
-"${cross}objcopy" --strip-all $a0 "$build/vmlinux" "$out/linux.app"
+"${cross}objcopy" --strip-all "$build/vmlinux" "$out/linux.app"
 echo "mmc_spi kernel at $out/linux.app"

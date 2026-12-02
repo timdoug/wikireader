@@ -83,10 +83,9 @@ SECTIONS
        the reader copies it in before the phase that needs it.  The C33's
        calls and jumps are PC-relative even in their long forms, so the code
        has to be linked for the address it runs at.  The kernel's ELF loader
-       places sections by their address, so after linking the reader's
-       Makefile moves each section's address to its load address (objcopy
-       --change-section-vma); ld's __load_start_* symbols still give the
-       load addresses. */
+       stores each segment at its load address (the program headers'
+       p_paddr), in SDRAM, and ld's __load_start_* symbols give those
+       addresses to the reader. */
     OVERLAY : NOCROSSREFS {
         ovlhtml { *(ovlhtml) . = ALIGN(4); }
         ovlwrap { *(ovlwrap) . = ALIGN(4); }
