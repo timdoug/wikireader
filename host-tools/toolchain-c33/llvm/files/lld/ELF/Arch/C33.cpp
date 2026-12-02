@@ -151,7 +151,9 @@ Defined *C33::defineHidden(StringRef name, SectionBase *sec, uint64_t value) {
 }
 
 void C33::initTargetSpecificSections() {
-  if (!ctx.arg.c33Fdpic)
+  // A relocatable link (-r) leaves the module's load-time words to the
+  // final link.
+  if (!ctx.arg.c33Fdpic || ctx.arg.relocatable)
     return;
   if (ctx.arg.pie) {
     Err(ctx) << "C33 FDPIC: an executable loads anywhere as it is; drop -pie";

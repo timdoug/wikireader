@@ -24,6 +24,12 @@ public:
   // CodeGenPrepare then makes branches of selects before isel, so that
   // selects on one condition share a branch.
   bool isSelectSupported(SelectSupportKind) const override { return false; }
+  // A compare gives an i32, and a vector compare, which legalization splits
+  // into scalars, a vector of them.
+  EVT getSetCCResultType(const DataLayout &DL, LLVMContext &Ctx,
+                         EVT VT) const override {
+    return VT.isVector() ? VT.changeVectorElementTypeToInteger() : MVT::i32;
+  }
   // An overflow intrinsic's flag becomes a value in a register, through
   // branches; the compare it replaces is cheaper.
   bool shouldFormOverflowOp(unsigned Opcode, EVT VT,
@@ -52,6 +58,8 @@ public:
   shouldExpandAtomicRMWInIR(const AtomicRMWInst *RMW) const override;
   bool isLegalAddImmediate(int64_t Imm) const override;
   Align getPrefLoopAlignment(MachineLoop *ML) const override;
+  Register getRegisterByName(const char *RegName, LLT VT,
+                             const MachineFunction &MF) const override;
   bool getPostIndexedAddressParts(SDNode *N, SDNode *Op, SDValue &Base,
                                   SDValue &Offset, ISD::MemIndexedMode &AM,
                                   SelectionDAG &DAG) const override;

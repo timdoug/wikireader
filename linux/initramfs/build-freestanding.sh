@@ -23,4 +23,4 @@ shift 4
 	-fno-unwind-tables -fno-asynchronous-unwind-tables \
 	-ffunction-sections -fdata-sections "$@" \
 	-static -nostdlib -s -Wl,--gc-sections -o "$out" "$start" "$source" \
-	"$(dirname "$0")/self-reloc.c" -lgcc
+	"$(dirname "$0")/self-reloc.c" "$("${cross}gcc" -print-libgcc-file-name)"

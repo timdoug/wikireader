@@ -24,6 +24,9 @@ C33MCAsmInfo::C33MCAsmInfo(const Triple &TT, const MCTargetOptions &Options)
   CalleeSaveStackSlotSize = 4;
   // gas comments start with ';'; '#' starts one at the start of a line.
   CommentString = ";";
+  // And gas separates statements on a line with a backquote (the kernel's
+  // ASM_NL).
+  SeparatorString = "`";
   InternalSymbolPrefix = ".L";
   Data16bitsDirective = "\t.short\t";
   Data32bitsDirective = "\t.long\t";

@@ -352,6 +352,12 @@ static bool isXPseudo(StringRef Name) {
 
 bool C33AsmParser::parseInstruction(ParseInstructionInfo &Info, StringRef Name,
                                     SMLoc NameLoc, OperandVector &Operands) {
+  // gas's shift and rotate pseudos, xsll %rd,imm and the rest: on the PE
+  // core every count, 0 to 31, fits the shift itself.
+  if (StringSwitch<bool>(Name)
+          .Cases({"xsll", "xsrl", "xsra", "xsla", "xrl", "xrr"}, true)
+          .Default(false))
+    Name = Name.drop_front();
   Operands.push_back(C33Operand::createToken(Name, NameLoc));
   InBrackets = false;
   AsmLexer &Lexer = getLexer();

@@ -1,0 +1,21 @@
+From: Tim Douglas <me@timdoug.com>
+Subject: [PATCH] kbuild: clang target for c33
+
+LLVM=1 builds of the C33 kernel take c33-unknown-elf: the kernel is
+bare-metal code, reaching its data through absolute addresses in ext
+words, which is what GCC's -medda32 gives.  The Linux triple selects the
+FDPIC model of user space instead.
+
+diff --git a/scripts/Makefile.clang b/scripts/Makefile.clang
+--- a/scripts/Makefile.clang
++++ b/scripts/Makefile.clang
+@@ -3,6 +3,9 @@
+ # relying on the target triple.
+ CLANG_TARGET_FLAGS_arm		:= arm-linux-gnueabi
+ CLANG_TARGET_FLAGS_arm64	:= aarch64-linux-gnu
++# The C33 kernel is bare-metal code, absolute addresses through ext words;
++# its Linux triple selects the FDPIC user-space model instead.
++CLANG_TARGET_FLAGS_c33		:= c33-unknown-elf
+ CLANG_TARGET_FLAGS_hexagon	:= hexagon-linux-musl
+ CLANG_TARGET_FLAGS_loongarch	:= loongarch64-linux-gnusf
+ CLANG_TARGET_FLAGS_m68k		:= m68k-linux-gnu

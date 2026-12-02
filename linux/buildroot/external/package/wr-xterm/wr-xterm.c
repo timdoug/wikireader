@@ -25,7 +25,7 @@ static void stop(int signal_number)
     stopped = signal_number;
 }
 
-static void fail(const char *what)
+static _Noreturn void fail(const char *what)
 {
     perror(what);
     exit(1);

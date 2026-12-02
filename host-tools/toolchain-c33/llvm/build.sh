@@ -23,13 +23,15 @@ tarball=llvm-project-$version.src.tar.xz
 src=$work/llvm-src
 build=$work/llvm-build
 jobs=${JOBS:-4}
+# Links take the most memory: one at a time on a small machine.
+link_jobs=${LINK_JOBS:-2}
 
 "$here/../../fetch-verified.sh" \
 	"https://github.com/llvm/llvm-project/releases/download/llvmorg-$version/$tarball" \
 	"$work/$tarball" \
 	dad1251bcc0b96000c6dc68097b571b7de9794cb77c30c0adbd35d297de6923c
 
-PREPARE_SOURCE_MEMBERS="llvm clang lld compiler-rt cmake third-party libc" \
+PREPARE_SOURCE_MEMBERS="llvm clang lld compiler-rt libunwind cmake third-party libc" \
 	"$here/../tools/prepare-source.sh" "$src" "$work/$tarball" \
 	"$here/files" "$here/patches"
 
@@ -42,7 +44,7 @@ if [ ! -f "$build/CMakeCache.txt" ]; then
 		-DLLVM_TARGETS_TO_BUILD='' \
 		-DLLVM_EXPERIMENTAL_TARGETS_TO_BUILD=C33 \
 		-DLLVM_PARALLEL_COMPILE_JOBS="$jobs" \
-		-DLLVM_PARALLEL_LINK_JOBS=2 \
+		-DLLVM_PARALLEL_LINK_JOBS="$link_jobs" \
 		-DLLVM_INCLUDE_TESTS=OFF \
 		-DLLVM_INCLUDE_BENCHMARKS=OFF \
 		-DLLVM_INCLUDE_EXAMPLES=OFF \
@@ -52,4 +54,5 @@ if [ ! -f "$build/CMakeCache.txt" ]; then
 		-DLLVM_ENABLE_LIBXML2=OFF
 fi
 ninja -C "$build" -j"$jobs" clang lld llc llvm-mc llvm-objdump llvm-ar \
-	llvm-objcopy llvm-readelf llvm-nm llvm-ranlib llvm-strip
+	llvm-objcopy llvm-readelf llvm-nm llvm-ranlib llvm-strip llvm-size \
+	llvm-strings llvm-symbolizer

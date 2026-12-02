@@ -12,6 +12,7 @@
 #include "C33SelectionDAGInfo.h"
 #include "C33Subtarget.h"
 #include "MCTargetDesc/C33MCTargetDesc.h"
+#include "llvm/ADT/StringSwitch.h"
 #include "llvm/CodeGen/CallingConvLower.h"
 #include "llvm/CodeGen/MachineFrameInfo.h"
 #include "llvm/CodeGen/MachineFunction.h"
@@ -815,6 +816,20 @@ Align C33TargetLowering::getPrefLoopAlignment(MachineLoop *ML) const {
     for (const MachineInstr &MI : *MBB)
       Size += TII->getInstSizeInBytes(MI);
   return Size > 12 && Size <= 26 ? Align(16) : Align(2);
+}
+
+// A global register variable: the kernel's current_stack_pointer is %sp.
+Register C33TargetLowering::getRegisterByName(const char *RegName, LLT VT,
+                                              const MachineFunction &MF) const {
+  Register Reg = StringSwitch<Register>(RegName)
+                     .Case("sp", C33::SP)
+                     .Case("r15", C33::R15)
+                     .Default(Register());
+  if (!Reg)
+    report_fatal_error(Twine("C33: invalid register name for a global "
+                             "register variable: ") +
+                       RegName);
+  return Reg;
 }
 
 // A load or store of N bytes whose base moves on by N afterwards: the

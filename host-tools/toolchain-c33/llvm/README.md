@@ -142,6 +142,10 @@ among them.
   call-lowering bugs, fixed since, and pass in a rerun of those programs
   and every TLS test.
 
+The whole Linux image, kernel and Buildroot root image, also builds with
+this toolchain alone (`linux/llvm-world.sh`; `linux/README.md`, "Building
+with LLVM"), and its `boot-test.sh` passes.
+
 The applications and Linux boot through the FLASH, Grifo and `init.app` in
 wremu; the compiler-output suites (torture, difftest) run with
 `--bare-elf`.

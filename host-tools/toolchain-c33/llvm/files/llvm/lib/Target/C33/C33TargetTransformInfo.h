@@ -62,6 +62,16 @@ public:
     return getIntImmCost(Imm, Ty, CostKind);
   }
 
+  // The core lacks vector registers: nothing for the vectorizers.
+  unsigned getNumberOfRegisters(unsigned ClassID) const override {
+    return ClassID == 1 ? 0 : 16;
+  }
+  TypeSize
+  getRegisterBitWidth(TargetTransformInfo::RegisterKind K) const override {
+    return K == TargetTransformInfo::RGK_Scalar ? TypeSize::getFixed(32)
+                                                : TypeSize::getFixed(0);
+  }
+
   // Loops step pointers with [%rb]+ loads and stores.
   TTI::AddressingModeKind
   getPreferredAddressingMode(const Loop *L, ScalarEvolution *SE) const override {

@@ -56,6 +56,11 @@ CFLAGS="-O2 -ffreestanding -fno-builtin -fomit-frame-pointer -w"
 compile_all "$builtins" "$out/builtins" $sources
 rm -f "$out/libclang_rt.builtins-c33.a"
 "$bin/llvm-ar" rcs "$out/libclang_rt.builtins-c33.a" "$out"/builtins/*.o
+# Also where clang finds it for c33-unknown-elf (-print-libgcc-file-name),
+# which the kernel links.
+baremetal=$("$bin/clang" -print-resource-dir)/lib/c33-unknown-unknown-elf
+mkdir -p "$baremetal"
+cp "$out/libclang_rt.builtins-c33.a" "$baremetal/libclang_rt.builtins.a"
 
 echo "==> libgrifo"
 rm -f "$out"/grifo/*.o

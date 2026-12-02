@@ -1586,6 +1586,55 @@ size written and read back, a mode set, the CRTC off and on), and
 requires the frontend to receive the scripted panel events from
 `/dev/input/event0`.
 
+## Building with LLVM
+
+The same image builds with LLVM alone, from
+`host-tools/toolchain-c33/llvm` (clang, lld, compiler-rt), beside the
+GCC world and sharing only its fetched sources:
+
+```sh
+linux/llvm-world.sh
+```
+
+`llvm-toolchain.sh` builds LLVM natively in the VM, one link at a time,
+into `~/wr-linux/llvm`. It then makes a sysroot of the kernel's UAPI
+headers and musl built by clang and lld, and installs compiler-rt (the
+builtins, crtbegin and crtend, and the bare-metal builtins the kernel
+links). It also builds compiler-rt's builtins and `atomic.c` as GCC's
+`libgcc_s.so.1` and `libatomic.so.1`, which TinyCC, PCC and GCC-built
+programs load, and installs `c33-linux-musl-*` names for Buildroot.
+`buildroot/llvm.fragment` points Buildroot at that toolchain, and
+`build.sh` builds the kernel with `make LLVM=` when `WR_LLVM` is set. The
+results go to `linux/artifacts/llvm`:
+
+    KERNEL=linux/artifacts/llvm/linux.app ROOTFS=linux/artifacts/llvm/linux.img linux/boot-test.sh
+    python3 linux/app-test.py --kernel linux/artifacts/llvm/linux.app --rootfs linux/artifacts/llvm/linux.img
+
+`boot-test.sh` passes. In `app-test.py`, NPTL, pthreads (dynamic and
+static), atomics and IPC pass, with the regression programs built by GCC
+running on the LLVM-built libc.so; the C++ test cannot run without a C++
+runtime for LLVM, and the strace checks after it, run by hand, pass.
+Without C++, Buildroot leaves out the modular X server, KDrive's Xfbdev
+taking its place, and gdbserver.
+
+What clang and lld differ in, and how the build meets it:
+
+- kbuild's own programs build with the VM's GCC (`HOSTCC=gcc`,
+  `HOSTLDFLAGS=-fuse-ld=bfd`): this clang has only the C33 back end. For
+  the same reason the kernel's `CC` is `c33-elf-clang`, clang with
+  `--target=c33-unknown-elf`, since kbuild runs `$CC` without the target
+  flags of `scripts/Makefile.clang` (patch 0050).
+- The kernel links with `-N` under lld, which otherwise loads the ELF
+  headers in a segment reaching from A0 RAM to SDRAM; and llvm-objcopy
+  changes section addresses only in relocatable files, so
+  `elf-section-vma.py` gives the launcher image its A0 RAM load addresses.
+- The `c33-linux-musl-gcc` wrapper answers `-dumpversion` with the GCC
+  version the Buildroot configuration declares, passes
+  `-Qunused-arguments` (Buildroot's linker options reach compiles, an
+  error under meson's `-Werror` probes), and fails when re-entered: clang
+  hands a language it lacks (Ada, in binutils' configure) to
+  `c33-linux-musl-gcc`, which is the wrapper again.
+
 ## LTP POSIX tests
 
 `make -C linux ltp-test` runs thirteen smoke cases. `make -C linux

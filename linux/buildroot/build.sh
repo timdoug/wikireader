@@ -2,7 +2,9 @@
 # Build the WikiReader root filesystem with Buildroot, using the
 # c33-linux-musl toolchain from linux/toolchain.sh, and leave it as the
 # ext4 image linux/artifacts/linux.img, which goes on the SD card beside
-# linux.app.
+# linux.app.  WR_BUILDROOT_FRAGMENT names configuration lines applied over
+# the defconfig (llvm.fragment: linux/llvm-toolchain.sh's toolchain), and
+# WR_ARTIFACTS moves the results out of linux/artifacts.
 set -eu
 
 if [ "$(uname -s)" != Linux ]; then
@@ -16,6 +18,7 @@ source_dir=${WR_BUILDROOT_SOURCE:-$guest_root/buildroot}
 build_dir=${WR_BUILDROOT_BUILD:-$guest_root/buildroot-build}
 tool_dir=${C33_TOOLCHAIN_WORK:-$guest_root/toolchain}
 external=$root/linux/buildroot/external
+artifacts=${WR_ARTIFACTS:-$root/linux/artifacts}
 
 if [ ! -x "$tool_dir/install/bin/c33-linux-musl-gcc" ]; then
 	echo "c33-linux-musl-gcc not found under $tool_dir/install" >&2
@@ -51,11 +54,15 @@ else
 fi
 make -C "$source_dir" O="$build_dir" BR2_EXTERNAL="$external" \
 	wikireader_defconfig
+if [ -n "${WR_BUILDROOT_FRAGMENT:-}" ]; then
+	cat "$WR_BUILDROOT_FRAGMENT" >> "$build_dir/.config"
+	make -C "$build_dir" olddefconfig
+fi
 # JOBS caps the parallel jobs, as it does for the kernel and the C library.
 make -C "$build_dir" ${JOBS:+BR2_JLEVEL=$JOBS}
 
-mkdir -p "$root/linux/artifacts"
-cp "$build_dir/images/rootfs.ext4" "$root/linux/artifacts/linux.img"
-rm -rf "$root/linux/artifacts/symbols"
-cp -R "$build_dir/images/symbols" "$root/linux/artifacts/symbols"
-printf '%s\n' "WikiReader root filesystem installed at linux/artifacts/linux.img"
+mkdir -p "$artifacts"
+cp "$build_dir/images/rootfs.ext4" "$artifacts/linux.img"
+rm -rf "$artifacts/symbols"
+cp -R "$build_dir/images/symbols" "$artifacts/symbols"
+printf '%s\n' "WikiReader root filesystem installed at $artifacts/linux.img"
