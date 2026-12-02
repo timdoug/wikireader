@@ -9,14 +9,16 @@ objects from the two compilers link together.
                     built into work/llvm-build (clang, lld, llc, llvm-mc,
                     llvm-objdump, llvm-ar and the other binary tools)
     runtimes.sh     compiler-rt's builtins (with its c33/ 32-bit division),
-                    libgrifo (samo-lib/grifo/stubs) and mini-libc, built with
-                    them into work/llvm-runtimes;
-                    with a Linux sysroot, compiler-rt's builtins, crtbegin
-                    and crtend for c33-unknown-linux-musl as well
+                    built by compiler-rt's own CMake into clang's resource
+                    directory, and libgrifo (samo-lib/grifo/stubs) and
+                    mini-libc into work/llvm-runtimes; with a Linux sysroot,
+                    compiler-rt's builtins, crtbegin, crtend and
+                    libclang_rt.atomic.so for c33-unknown-linux-musl too
     files/          the new files: llvm/lib/Target/C33, its ELF relocation
                     list, clang's target and ABI, lld's ELF/Arch/C33.cpp
-    patches/        port/ registers the target in LLVM, clang and lld, and
-                    port/0006 fixes compiler-rt's crtbegin for FDPIC;
+    patches/        port/ registers the target in LLVM, clang, lld and
+                    compiler-rt, whose crtbegin port/0006 also fixes for
+                    FDPIC;
                     fixes/0007 and 0008 keep SimplifyCFG and CodeGenPrepare
                     from turning branches into selects the core lacks;
                     fixes/0004 adds "OVERLAY ... > ivram AT> sdram" to

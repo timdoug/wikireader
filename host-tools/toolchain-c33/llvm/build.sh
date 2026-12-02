@@ -35,24 +35,29 @@ PREPARE_SOURCE_MEMBERS="llvm clang lld compiler-rt libunwind cmake third-party l
 	"$here/../tools/prepare-source.sh" "$src" "$work/$tarball" \
 	"$here/files" "$here/patches"
 
+# The host's back end too, with the host as clang's default target: make
+# LLVM= builds the kernel's own build programs (fixdep, kconfig) with this
+# clang for the machine it runs on. The configure step runs every time, so
+# that a changed option here reaches an existing build; -U drops an empty
+# default triple cached by an earlier configure, and CMake then computes
+# the host's.
 mkdir -p "$build"
-if [ ! -f "$build/CMakeCache.txt" ]; then
-	cmake -G Ninja -S "$src/llvm" -B "$build" \
-		-DCMAKE_BUILD_TYPE=Release \
-		-DLLVM_ENABLE_ASSERTIONS=ON \
-		-DLLVM_ENABLE_PROJECTS='clang;lld' \
-		-DLLVM_TARGETS_TO_BUILD='' \
-		-DLLVM_EXPERIMENTAL_TARGETS_TO_BUILD=C33 \
-		-DLLVM_PARALLEL_COMPILE_JOBS="$jobs" \
-		-DLLVM_PARALLEL_LINK_JOBS="$link_jobs" \
-		-DLLVM_INCLUDE_TESTS=OFF \
-		-DLLVM_INCLUDE_BENCHMARKS=OFF \
-		-DLLVM_INCLUDE_EXAMPLES=OFF \
-		-DCLANG_INCLUDE_TESTS=OFF \
-		-DLLVM_ENABLE_ZSTD=OFF \
-		-DLLVM_ENABLE_ZLIB=OFF \
-		-DLLVM_ENABLE_LIBXML2=OFF
-fi
+cmake -G Ninja -S "$src/llvm" -B "$build" \
+	-ULLVM_DEFAULT_TARGET_TRIPLE \
+	-DCMAKE_BUILD_TYPE=Release \
+	-DLLVM_ENABLE_ASSERTIONS=ON \
+	-DLLVM_ENABLE_PROJECTS='clang;lld' \
+	-DLLVM_TARGETS_TO_BUILD=host \
+	-DLLVM_EXPERIMENTAL_TARGETS_TO_BUILD=C33 \
+	-DLLVM_PARALLEL_COMPILE_JOBS="$jobs" \
+	-DLLVM_PARALLEL_LINK_JOBS="$link_jobs" \
+	-DLLVM_INCLUDE_TESTS=OFF \
+	-DLLVM_INCLUDE_BENCHMARKS=OFF \
+	-DLLVM_INCLUDE_EXAMPLES=OFF \
+	-DCLANG_INCLUDE_TESTS=OFF \
+	-DLLVM_ENABLE_ZSTD=OFF \
+	-DLLVM_ENABLE_ZLIB=OFF \
+	-DLLVM_ENABLE_LIBXML2=OFF
 ninja -C "$build" -j"$jobs" clang lld llc llvm-mc llvm-objdump llvm-ar \
 	llvm-objcopy llvm-readelf llvm-nm llvm-ranlib llvm-strip llvm-size \
 	llvm-strings llvm-symbolizer

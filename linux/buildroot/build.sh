@@ -20,8 +20,9 @@ tool_dir=${C33_TOOLCHAIN_WORK:-$guest_root/toolchain}
 external=$root/linux/buildroot/external
 artifacts=${WR_ARTIFACTS:-$root/linux/artifacts}
 
-if [ ! -x "$tool_dir/install/bin/c33-linux-musl-gcc" ]; then
-	echo "c33-linux-musl-gcc not found under $tool_dir/install" >&2
+if [ ! -x "$tool_dir/install/bin/c33-linux-musl-gcc" ] &&
+   [ ! -x "$tool_dir/install/bin/c33-linux-musl-clang" ]; then
+	echo "c33-linux-musl-gcc or -clang not found under $tool_dir/install" >&2
 	echo "Run make -C linux toolchain libc first." >&2
 	exit 1
 fi

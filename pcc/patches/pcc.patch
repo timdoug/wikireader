@@ -399,7 +399,7 @@ diff --git a/os/linux/ccconfig.h b/os/linux/ccconfig.h
 index f81d690b..b99c995c 100644
 --- a/os/linux/ccconfig.h
 +++ b/os/linux/ccconfig.h
-@@ -69,6 +69,19 @@
+@@ -69,6 +69,32 @@
  #define MUSL_DYLIB      "/lib/ld-musl-aarch64.so.1"
  #elif defined(mach_m68k)
  #define CPPMDADD        { "-D__m68k__", NULL, }
@@ -407,7 +407,20 @@ index f81d690b..b99c995c 100644
 +#define CPPMDADD	{ "-D__c33__", "-D__c33", "-D__c33pe__", "-D__FDPIC__", \
 +	"-D__C33_FDPIC__", "-D__C33_SEP_DATA__", "-D__uClinux__", NULL, }
 +#define MUSL_DYLIB	"/lib/ld-musl-c33.so.1"
++/* The compiler runtime: GCC's libgcc, or compiler-rt on a system built
++   by clang (C33_COMPILER_RT), with one crtbegin and crtend for static,
++   dynamic and shared links alike. */
++#ifdef C33_COMPILER_RT
++#define DEFLIBS		{ "-lclang_rt.builtins", "-lc", 0 }
++#define CRTBEGIN	"clang_rt.crtbegin.o"
++#define CRTEND		"clang_rt.crtend.o"
++#define CRTBEGIN_S	CRTBEGIN
++#define CRTEND_S	CRTEND
++#define CRTBEGIN_T	CRTBEGIN
++#define CRTEND_T	CRTEND
++#else
 +#define DEFLIBS		{ "-lgcc", "-lgcc_s_asneeded", "-lc", 0 }
++#endif
 +#define PCC_EARLY_AS_ARGS \
 +	strlist_append(&args, "-mc33pe"); \
 +	strlist_append(&args, "-mfdpic");

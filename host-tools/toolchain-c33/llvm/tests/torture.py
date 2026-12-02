@@ -29,6 +29,9 @@ ROOT = TC.parent.parent
 WORK = TC / 'work'
 BIN = WORK / 'llvm-build/bin'
 RT = WORK / 'llvm-runtimes'
+# compiler-rt's builtins, where clang finds them (runtimes.sh)
+BUILTINS = subprocess.run([BIN / 'clang', '--target=c33-unknown-elf', '-print-libgcc-file-name'],
+                          check=True, capture_output=True, text=True).stdout.strip()
 TESTRT = TC / 'tests/runtime'
 SRC = WORK / 'gcc-16.2.0/gcc/testsuite/gcc.c-torture/execute'
 WREMU = ROOT / 'emulator/wremu'
@@ -145,7 +148,7 @@ def one(src, opt, rtobjs, work, keep):
         first = next((l for l in r.stderr.splitlines() if 'error' in l), r.stderr[:200])
         return name, 'compile', re.sub(r'^.*?error: ', '', first)
     r = run([BIN / 'ld.lld', '-static', '-T', TESTRT / 'test.lds', *rtobjs, obj,
-             RT / 'libc.a', RT / 'libclang_rt.builtins-c33.a', RT / 'libc.a',
+             RT / 'libc.a', BUILTINS, RT / 'libc.a',
              '-o', prog], timeout=300)
     if r.returncode:
         undef = sorted(set(re.findall(r'undefined symbol: (\S+)', r.stderr)))

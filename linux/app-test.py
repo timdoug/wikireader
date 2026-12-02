@@ -189,18 +189,25 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--kernel", type=Path, default=root / "linux/artifacts/linux.app")
     parser.add_argument("--rootfs", type=Path, default=root / "linux/artifacts/linux.img")
+    parser.add_argument("--artifacts", type=Path, default=root / "linux/artifacts",
+                        help="where musl/tests.sh put the test programs")
     args = parser.parse_args()
     emulator = require(root / "emulator/wremu")
     grifo = require(root / "samo-lib/grifo/grifo.elf")
     launcher = require(root / "samo-lib/grifo/applications/init/init.app")
     app = require(args.kernel)
     system = require(args.rootfs)
-    # The programs t runs, as the device card carries them.
+    # The programs t runs, as the device card carries them. One the
+    # toolchain cannot build (the C++ test without a C++ compiler) stays off
+    # the card, and t reports it.
     tests = {}
     for line in (root / "linux/card/tests.list").read_text().splitlines():
         if line and not line.startswith("#"):
             name, src = line.split()
-            tests[name] = require(root / "linux/artifacts" / src).read_bytes()
+            if not (args.artifacts / src).exists() and src == "cxx-test":
+                print(f"not built: {src}")
+                continue
+            tests[name] = require(args.artifacts / src).read_bytes()
     card_test = require(root / "linux/card/bin/t")
     icon = require(root / "linux/artifacts/linux.ico")
     make_flash = require(root / "samo-lib/mbr/make-flash.py")

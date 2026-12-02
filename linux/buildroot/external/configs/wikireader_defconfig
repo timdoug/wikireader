@@ -24,8 +24,8 @@ BR2_TOOLCHAIN_EXTERNAL_PREINSTALLED=y
 BR2_TOOLCHAIN_EXTERNAL_PATH="$(HOME)/wr-linux/toolchain/install"
 BR2_TOOLCHAIN_EXTERNAL_CUSTOM_PREFIX="c33-linux-musl"
 BR2_TOOLCHAIN_EXTERNAL_GCC_16=y
-# "7.3.x or later", Buildroot's newest, for the sysroot's 7.3.1 headers.
-BR2_TOOLCHAIN_EXTERNAL_HEADERS_7_3=y
+# "7.4.x or later" (patch 0008), for the sysroot's Linux 7.4 headers.
+BR2_TOOLCHAIN_EXTERNAL_HEADERS_7_4=y
 # musl: Buildroot gives it wide characters and threads itself.
 BR2_TOOLCHAIN_EXTERNAL_CUSTOM_MUSL=y
 BR2_TOOLCHAIN_EXTERNAL_CXX=y

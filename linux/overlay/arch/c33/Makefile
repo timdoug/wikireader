@@ -18,7 +18,10 @@ ifdef CONFIG_LD_IS_LLD
 LDFLAGS_vmlinux += -N
 endif
 
-libs-y += arch/c33/lib/ $(shell $(CC) $(KBUILD_CFLAGS) -print-libgcc-file-name)
+# The compiler's runtime for the kernel's target: under clang the target is
+# in KBUILD_CPPFLAGS (scripts/Makefile.clang).
+libs-y += arch/c33/lib/ \
+	$(shell $(CC) $(KBUILD_CPPFLAGS) $(KBUILD_CFLAGS) -print-libgcc-file-name)
 
 all: vmlinux
 

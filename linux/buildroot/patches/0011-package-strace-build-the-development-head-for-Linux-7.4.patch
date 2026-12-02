@@ -1,0 +1,51 @@
+From: Tim Douglas <me@timdoug.com>
+Subject: [PATCH] package/strace: build the development head for Linux 7.4
+
+strace 7.3, the latest release, decodes structures as Linux 7.3 defines
+them and fails to build against Linux 7.4's headers, whose struct
+io_uring_rsrc_update2 and struct bpf_link_info differ. The development
+head bundles and decodes 7.4's. It is a git tree, built from
+configure.ac by ./bootstrap with the host autotools, with its version
+in .tarball-version because the downloaded tree lacks git's history.
+
+Signed-off-by: Tim Douglas <me@timdoug.com>
+
+diff --git a/package/strace/strace.hash b/package/strace/strace.hash
+--- a/package/strace/strace.hash
++++ b/package/strace/strace.hash
+@@ -1,5 +1,5 @@
+-# From https://github.com/strace/strace/releases/tag/v7.3
+-sha256  529634c40910895a9a1f3c5c1e65da2ca9ed72fb158dfc4bcc89efdf05e39b72  strace-7.3.tar.xz
++# Locally computed, the git download of strace's development head
++sha256  2468f9c054f6e5247870224944e42a26f07204b84f60f88a936a1a14e7c03d4f  strace-0cfc7cf26b4cd5ff3c1511d4ec1d68f88d3240a1-git4.tar.gz
+ # Locally computed
+ sha256  b897cf6bb865cdd72f49fba6ca7b66ad075b9bc51d3cf372923220ce18b5350f  COPYING
+ sha256  7c379436436a562834aa7d2f5dcae1f80a25230fa74201046ca1fba4367d39aa  LGPL-2.1-or-later
+diff --git a/package/strace/strace.mk b/package/strace/strace.mk
+--- a/package/strace/strace.mk
++++ b/package/strace/strace.mk
+@@ -4,9 +4,21 @@
+ #
+ ################################################################################
+ 
+-STRACE_VERSION = 7.3
+-STRACE_SOURCE = strace-$(STRACE_VERSION).tar.xz
+-STRACE_SITE = https://github.com/strace/strace/releases/download/v$(STRACE_VERSION)
++# The development head, the first to decode Linux 7.4's headers. A git
++# tree is built from configure.ac by ./bootstrap, which also generates the
++# xlat headers and the automake fragments. git-version-gen reads the version
++# from git, which is absent from the downloaded tree, so .tarball-version
++# holds it.
++STRACE_VERSION = 0cfc7cf26b4cd5ff3c1511d4ec1d68f88d3240a1
++STRACE_SITE = https://github.com/strace/strace.git
++STRACE_SITE_METHOD = git
++STRACE_DEPENDENCIES += host-autoconf host-automake
++
++define STRACE_BOOTSTRAP
++	echo $(STRACE_VERSION) > $(@D)/.tarball-version
++	cd $(@D) && $(HOST_MAKE_ENV) SOURCE_DATE_EPOCH=$(SOURCE_DATE_EPOCH) ./bootstrap
++endef
++STRACE_PRE_CONFIGURE_HOOKS += STRACE_BOOTSTRAP
+ STRACE_LICENSE = LGPL-2.1+
+ STRACE_LICENSE_FILES = COPYING LGPL-2.1-or-later
+ STRACE_CPE_ID_VALID = YES

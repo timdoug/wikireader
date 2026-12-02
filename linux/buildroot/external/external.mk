@@ -23,10 +23,3 @@ GLOBAL_INSTRUMENTATION_HOOKS += WR_LIBTOOL_NO_RUN_PATH
 # a session (wremu, high-water mark of the zeroed stack).
 CAGE_LDFLAGS += -Wl,-z,stack-size=65536
 FOOT_LDFLAGS += -Wl,-z,stack-size=65536
-
-# strace decodes structures as its own bundled kernel headers, Linux 7.3,
-# have them, and configure takes those only when the toolchain's are older.
-# Headers from Linux 7.4 change some (struct io_uring_rsrc_update2,
-# struct bpf_link_info), and strace 7.3 fails to build against them; the
-# bundled ones build with any toolchain's headers.
-STRACE_CONF_OPTS += --enable-bundled=yes

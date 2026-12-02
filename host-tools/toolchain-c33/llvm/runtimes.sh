@@ -1,32 +1,34 @@
 #!/bin/sh
-# Build the bare-metal runtimes with the C33 LLVM toolchain, no GNU tool:
+# Build the runtimes with the C33 LLVM toolchain, no GNU tool:
 #
 #   runtimes.sh [WORK]
 #
-#   compiler-rt's builtins   libclang_rt.builtins-c33.a, in libgcc's place
+#   compiler-rt's builtins   by compiler-rt's own CMake, for c33-unknown-elf,
+#                            in clang's resource directory
 #   samo-lib/grifo/stubs     libgrifo.a, Grifo's system calls
 #   samo-lib/mini-libc       libc.a
 #
-# into WORK/llvm-runtimes (WORK defaults to ../work).  The toolchain is
-# WORK/llvm-build/bin (build.sh).
+# libgrifo and libc go to WORK/llvm-runtimes (WORK defaults to ../work).
+# The toolchain is $LLVM_BIN, by default WORK/llvm-build/bin (build.sh); an
+# installed toolchain takes compiler-rt into its own resource directory.
 #
 # With a C33 Linux sysroot in $SYSROOT (default WORK/musl-sysroot/sysroot),
-# it also builds the FDPIC builtins and compiler-rt's crtbegin and crtend
-# for c33-unknown-linux-musl into clang's resource directory, where the
-# driver looks for them.
+# compiler-rt also builds for c33-unknown-linux-musl: the builtins,
+# crtbegin/crtend and the shared atomics library, libclang_rt.atomic.so.
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../../.." && pwd)
 work=$(cd "${1:-$here/../work}" && pwd)
-bin=$work/llvm-build/bin
+bin=${LLVM_BIN:-$work/llvm-build/bin}
 src=$work/llvm-project-23.1.7
 [ -d "$src" ] || src=$work/llvm-src
 out=$work/llvm-runtimes
 target=--target=c33-unknown-elf
 jobs=${JOBS:-4}
+resource=$("$bin/clang" -print-resource-dir)
 
-mkdir -p "$out/builtins" "$out/grifo" "$out/mini-libc"
+mkdir -p "$out/grifo" "$out/mini-libc"
 
 # Compile each SRC (relative to DIR) to OBJDIR in parallel, JOBS at a time,
 # with $CFLAGS.
@@ -40,27 +42,35 @@ compile_all() {
 	' compile
 }
 
-echo "==> compiler-rt builtins"
-builtins=$src/compiler-rt/lib/builtins
-# The generic C sources; those for Apple and trampolines do not apply, and
-# c33/ replaces the 32-bit division (the core lacks a divide instruction).
-c33_sources=$(cd "$builtins" && ls c33/*.c c33/*.S)
-sources=$(awk '/^set\(GENERIC_SOURCES/,/^\)/' "$builtins/CMakeLists.txt" |
-	tr -d ' ' | grep '\.c$' |
-	grep -v -e '^apple_versioning\.c$' -e '^os_version_check\.c$' \
-		-e '^trampoline_setup\.c$' -e '^u\{0,1\}divsi3\.c$' \
-		-e '^u\{0,1\}modsi3\.c$' -e '^u\{0,1\}divmodsi4\.c$')
-sources="$sources $c33_sources"
-rm -f "$out"/builtins/*.o
-CFLAGS="-O2 -ffreestanding -fno-builtin -fomit-frame-pointer -w"
-compile_all "$builtins" "$out/builtins" $sources
-rm -f "$out/libclang_rt.builtins-c33.a"
-"$bin/llvm-ar" rcs "$out/libclang_rt.builtins-c33.a" "$out"/builtins/*.o
-# Also where clang finds it for c33-unknown-elf (-print-libgcc-file-name),
-# which the kernel links.
-baremetal=$("$bin/clang" -print-resource-dir)/lib/c33-unknown-unknown-elf
-mkdir -p "$baremetal"
-cp "$out/libclang_rt.builtins-c33.a" "$baremetal/libclang_rt.builtins.a"
+# compiler-rt's builtins directory, a standalone CMake project, built for
+# TRIPLE into BUILD and installed in clang's resource directory, under
+# lib/TRIPLE, where the driver looks for it. Test programs are compiled,
+# not linked: the libraries they would link are the ones being built.
+compiler_rt() {
+	triple=$1 build=$2
+	shift 2
+	rm -rf "$build"
+	cmake -G Ninja -S "$src/compiler-rt/lib/builtins" -B "$build" \
+		-DCMAKE_BUILD_TYPE=Release \
+		-DCMAKE_C_COMPILER="$bin/clang" -DCMAKE_CXX_COMPILER="$bin/clang++" \
+		-DCMAKE_ASM_COMPILER="$bin/clang" \
+		-DCMAKE_C_COMPILER_TARGET="$triple" \
+		-DCMAKE_CXX_COMPILER_TARGET="$triple" \
+		-DCMAKE_ASM_COMPILER_TARGET="$triple" \
+		-DCMAKE_AR="$bin/llvm-ar" -DCMAKE_NM="$bin/llvm-nm" \
+		-DCMAKE_RANLIB="$bin/llvm-ranlib" \
+		-DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY \
+		-DLLVM_CMAKE_DIR="$work/llvm-build/lib/cmake/llvm" \
+		-DCOMPILER_RT_DEFAULT_TARGET_ONLY=ON \
+		-DLLVM_ENABLE_PER_TARGET_RUNTIME_DIR=ON \
+		-DCOMPILER_RT_INSTALL_PATH="$resource" "$@" >"$build.log"
+	ninja -C "$build" -j"$jobs" install >>"$build.log"
+}
+
+echo "==> compiler-rt for c33-unknown-elf"
+compiler_rt c33-unknown-elf "$work/compiler-rt-elf" \
+	-DCMAKE_SYSTEM_NAME=Generic -DCOMPILER_RT_BAREMETAL_BUILD=ON \
+	-DCOMPILER_RT_BUILTINS_ENABLE_PIC=OFF -DCOMPILER_RT_BUILD_CRT=OFF
 
 echo "==> libgrifo"
 rm -f "$out"/grifo/*.o
@@ -85,23 +95,16 @@ rm -f "$out/libc.a"
 sysroot=${SYSROOT:-$work/musl-sysroot/sysroot}
 if [ -d "$sysroot" ]; then
 	echo "==> compiler-rt for c33-unknown-linux-musl"
-	rtdir=$("$bin/clang" -print-resource-dir)/lib/c33-unknown-linux-musl
-	mkdir -p "$rtdir" "$out/linux-builtins"
-	rm -f "$out"/linux-builtins/*.o
-	CFLAGS="--sysroot=$sysroot -O2 -fno-builtin -fomit-frame-pointer -w"
-	target=--target=c33-unknown-linux-musl
-	compile_all "$builtins" "$out/linux-builtins" $sources
-	rm -f "$rtdir/libclang_rt.builtins.a"
-	"$bin/llvm-ar" rcs "$rtdir/libclang_rt.builtins.a" "$out"/linux-builtins/*.o
-	for c in crtbegin crtend; do
-		"$bin/clang" --target=c33-unknown-linux-musl --sysroot="$sysroot" \
-			-O2 -std=c11 -DCRT_HAS_INITFINI_ARRAY \
-			-fno-lto -c "$builtins/$c.c" -o "$rtdir/clang_rt.$c.o"
-	done
-	printf '%-28s %3d objects\n' "linux builtins" \
-		"$("$bin/llvm-ar" t "$rtdir/libclang_rt.builtins.a" | wc -l)"
+	# The atomics wider than a word come from compiler-rt's atomic.c in a
+	# shared library, libclang_rt.atomic.so, so that every module of a
+	# process takes the same locks. It is linked without start files,
+	# since atomic.c defines neither constructors nor destructors.
+	compiler_rt c33-unknown-linux-musl "$work/compiler-rt-linux" \
+		-DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSROOT="$sysroot" \
+		-DCOMPILER_RT_BUILD_STANDALONE_LIBATOMIC=ON \
+		-DCOMPILER_RT_LIBATOMIC_LINK_FLAGS=-nostartfiles
 fi
 
-for a in libclang_rt.builtins-c33.a libgrifo.a libc.a; do
+for a in libgrifo.a libc.a; do
 	printf '%-28s %3d objects\n' "$a" "$("$bin/llvm-ar" t "$out/$a" | wc -l)"
 done

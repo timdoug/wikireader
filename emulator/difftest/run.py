@@ -56,7 +56,8 @@ def run_seed(seed, args, fat):
                          '-c', str(HERE / 'runtime/app.c'), '-o', str(wrapper)],
                         stage / 'wrapper-compile.log')
         runtimes = args.llvm_runtimes
-        libgcc = runtimes / 'libclang_rt.builtins-c33.a'
+        libgcc = Path(subprocess.run([cc, *target, '-print-libgcc-file-name'], check=True,
+                                     capture_output=True, text=True).stdout.strip())
         ld = args.llvm / 'ld.lld'
         libs = [runtimes / 'libgrifo.a', runtimes / 'libc.a', libgcc]
         # Grifo's application link (application-pre.mk): one RWX segment,

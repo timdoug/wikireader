@@ -1,0 +1,72 @@
+From: Tim Douglas <me@timdoug.com>
+Subject: [PATCH] toolchain/toolchain-wrapper: pass linker options to links only
+
+The wrapper adds -pie, and the -Wl,-z hardening options, to every
+command with a file argument, compiles included. gcc drops them
+silently when the command stops before linking; clang prints an
+unused-argument warning for each, and a configure test built with
+-Werror then fails. Commands with -c, -S, -E, -M, -MM or -fsyntax-only
+stop before linking, so these options are left out of them.
+
+Signed-off-by: Tim Douglas <me@timdoug.com>
+
+diff --git a/toolchain/toolchain-wrapper.c b/toolchain/toolchain-wrapper.c
+--- a/toolchain/toolchain-wrapper.c
++++ b/toolchain/toolchain-wrapper.c
+@@ -236,6 +236,7 @@ int main(int argc, char **argv)
+ 	char *basename;
+ 	char *env_debug;
+ 	int ret, i, count = 0, debug = 0, found_shared = 0, found_nonoption = 0;
++	int linking;
+ 	size_t n_args;
+ 
+ 	/* Debug the wrapper to see arguments it was called with.
+@@ -310,6 +311,21 @@ int main(int argc, char **argv)
+ 		}
+ 	}
+ 
++	/* Linker options go to a link only. gcc drops them silently when
++	 * the command stops before linking; clang prints an unused-argument
++	 * warning for each, which -Werror turns into an error.
++	 */
++	linking = found_nonoption;
++	for (i = 1; i < argc; i++) {
++		if (!strcmp(argv[i], "-c") ||
++		    !strcmp(argv[i], "-S") ||
++		    !strcmp(argv[i], "-E") ||
++		    !strcmp(argv[i], "-M") ||
++		    !strcmp(argv[i], "-MM") ||
++		    !strcmp(argv[i], "-fsyntax-only"))
++			linking = 0;
++	}
++
+ 	/* Check for unsafe library and header paths */
+ 	for (i = 1; i < argc; i++) {
+ 		const struct str_len_s *opt;
+@@ -354,7 +370,7 @@ int main(int argc, char **argv)
+ 	/* start with predefined args */
+ 	for (i = 0; i < sizeof(predef_args) / sizeof(predef_args[0]); i++) {
+ 		/* skip linker flags when we know we are not linking */
+-		if (found_nonoption || strncmp(predef_args[i], "-Wl,", strlen("-Wl,")))
++		if (linking || strncmp(predef_args[i], "-Wl,", strlen("-Wl,")))
+ 			*cur++ = predef_args[i];
+ 	}
+ 
+@@ -466,7 +482,7 @@ int main(int argc, char **argv)
+ 		if (i == argc)
+ 			*cur++ = "-fPIE";
+ 
+-		if (!found_shared)
++		if (!found_shared && linking)
+ 			*cur++ = "-pie";
+ 	}
+ #endif
+@@ -476,7 +492,7 @@ int main(int argc, char **argv)
+ 		    !strcmp(argv[i], "-D__UBOOT__"))
+ 			break;
+ 	}
+-	if (i == argc && found_nonoption) {
++	if (i == argc && linking) {
+ #ifdef BR2_ZTEXT
+ 		*cur++ = "-Wl,-z,text";
+ #endif

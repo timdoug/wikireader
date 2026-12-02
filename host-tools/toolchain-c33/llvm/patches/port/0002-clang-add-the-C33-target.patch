@@ -157,18 +157,21 @@ diff --git a/clang/lib/Driver/ToolChains/Gnu.cpp b/clang/lib/Driver/ToolChains/G
  
    if (const char *LDMOption = getLDMOption(ToolChain.getTriple(), Args)) {
      CmdArgs.push_back("-m");
-@@ -359,7 +366,10 @@
+@@ -359,8 +366,13 @@
      if (Args.hasArg(options::OPT_rdynamic))
        CmdArgs.push_back("-export-dynamic");
      if (!IsShared) {
--      IsPIE = Args.hasFlag(options::OPT_pie, options::OPT_no_pie,
 +      // A C33 FDPIC executable is position-independent as it is: its
-+      // segments load anywhere, and it has no PIE form.
-+      IsPIE = Arch != llvm::Triple::c33 &&
-+              Args.hasFlag(options::OPT_pie, options::OPT_no_pie,
-                            ToolChain.isPIEDefault(Args));
++      // segments load anywhere, and it lacks a separate PIE form. -pie and
++      // -no-pie are read all the same, so that they are not reported as
++      // unused, and leave the link unchanged.
+       IsPIE = Args.hasFlag(options::OPT_pie, options::OPT_no_pie,
+-                           ToolChain.isPIEDefault(Args));
++                           ToolChain.isPIEDefault(Args)) &&
++              Arch != llvm::Triple::c33;
        if (IsPIE)
          CmdArgs.push_back("-pie");
+       CmdArgs.push_back("-dynamic-linker");
 diff --git a/clang/lib/Driver/ToolChains/Linux.cpp b/clang/lib/Driver/ToolChains/Linux.cpp
 --- a/clang/lib/Driver/ToolChains/Linux.cpp
 +++ b/clang/lib/Driver/ToolChains/Linux.cpp

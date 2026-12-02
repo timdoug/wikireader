@@ -28,7 +28,7 @@ PATCHES = {
     'port/0001-llvm-add-the-Seiko-Epson-C33-target.patch': lambda p: p.startswith('llvm/'),
     'port/0002-clang-add-the-C33-target.patch': lambda p: p.startswith('clang/'),
     'port/0003-lld-add-the-C33-target.patch': lambda p: p.startswith('lld/'),
-    'port/0006-compiler-rt-C33-FDPIC-constructor-tables.patch':
+    'port/0006-compiler-rt-add-the-C33-target.patch':
         lambda p: p.startswith('compiler-rt/'),
 }
 

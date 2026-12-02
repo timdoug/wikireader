@@ -12,12 +12,20 @@ TINYCC_SITE_METHOD = local
 TINYCC_LICENSE = LGPL-2.1+
 TINYCC_LICENSE_FILES = COPYING
 
+# Programs link the compiler runtime the system was built with (tcc.h,
+# TCC_LIBGCC): compiler-rt's builtins from clang, GCC's libgcc_s otherwise.
+ifeq ($(BR2_TOOLCHAIN_EXTERNAL_CLANG),y)
+TINYCC_RUNTIME_CFLAGS = -DC33_COMPILER_RT
+endif
+
+# configure puts the cross prefix in front of --cc: gcc or clang.
 TINYCC_CONF_OPTS = \
 	--cpu=c33 --targetos=Linux --cross-prefix=$(TARGET_CROSS) \
+	--cc=$(patsubst $(TARGET_CROSS)%,%,$(TARGET_CC)) \
 	--config-musl --prefix=/usr --config-bcheck=no --config-backtrace=no \
 	--sysincludepaths="{B}/include:/usr/include" \
 	--libpaths="{B}:/usr/lib:/lib" --crtprefix=/usr/lib \
-	--extra-cflags="$(TARGET_CFLAGS)" \
+	--extra-cflags="$(TARGET_CFLAGS) $(TINYCC_RUNTIME_CFLAGS)" \
 	--extra-ldflags="$(TARGET_LDFLAGS) -Wl,-z,stack-size=131072"
 
 # tcc's runtime (libtcc1.a, runmain.o) is compiled by tcc, so a C33

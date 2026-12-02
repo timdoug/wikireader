@@ -5,7 +5,7 @@ TinyCC runs each test straight from memory (tcc -run) and as an FDPIC
 program (tcc -o); PCC builds it as a program through GNU as and ld. The
 two-file test is also built from separately compiled objects. Every run
 prints "NAME: PASS".
-    cc-test.py [--cc tcc|pcc] [--rootfs IMG] [--tarball TGZ]
+    cc-test.py [--cc tcc|pcc] [--kernel APP] [--rootfs IMG] [--tarball TGZ]
 --tarball extracts a root overlay over / first, to try a build without
 rebuilding the root image.
 """
@@ -21,6 +21,7 @@ parser = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
 parser.add_argument("--cc", choices=("tcc", "pcc"), action="append",
                     help="the compiler to test, by default both")
+parser.add_argument("--kernel", type=Path, default=root / "linux/artifacts/linux.app")
 parser.add_argument("--rootfs", type=Path, default=root / "linux/artifacts/linux.img")
 parser.add_argument("--tarball", type=Path)
 parser.add_argument("--cycles", type=int, default=20_000_000_000)
@@ -58,7 +59,8 @@ for cc in compilers:
     for name, lines in runs[cc].items():
         # Each run's output carries the compiler, to count it apart.
         commands += [f"({line}) | sed 's/^/{cc} /'" for line in lines]
-cmd = [sys.executable, str(root / "linux/ask-app.py"), "--rootfs", str(args.rootfs),
+cmd = [sys.executable, str(root / "linux/ask-app.py"), "--kernel", str(args.kernel),
+       "--rootfs", str(args.rootfs),
        "--cycles", str(args.cycles), "--output", str(args.output)]
 for f in files:
     cmd += ["--file", f]

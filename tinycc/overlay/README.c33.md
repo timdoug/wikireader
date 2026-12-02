@@ -34,7 +34,9 @@ without copy relocations, and `crt1.o`'s call to `__libc_start_main` goes
 through a `.plt` entry whose `.got` pair an `R_C33_FUNCDESC_VALUE`
 relocation fills. The kernel reads the stack size from `PT_GNU_STACK`:
 32 KB, GCC's default, or `-Wl,-z,stack-size=N`. The arithmetic and floating-point helpers
-come from GCC's `libgcc_s.so.1`.
+come from the compiler runtime, `TCC_LIBGCC`: GCC's `libgcc_s.so.1`, or
+compiler-rt's `/usr/lib/libclang_rt.builtins.a` on a system built by clang
+(`C33_COMPILER_RT` defined).
 
 `tcc -run` lays the sections out in memory with the same descriptors and
 `%r15`-relative words, and `__dp` is the start of the writable sections, `main`

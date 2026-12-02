@@ -3,4 +3,4 @@ config BR2_PACKAGE_WR_DEVFILES
 	help
 	  What a compiler on the device links and includes: musl's
 	  headers with the kernel headers they use, the C runtime start
-	  files, and libgcc.
+	  files, and the compiler runtime (libgcc or compiler-rt).

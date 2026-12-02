@@ -1,0 +1,128 @@
+From: Tim Douglas <me@timdoug.com>
+Subject: [PATCH] toolchain/toolchain-external: add clang toolchains
+
+An external toolchain can be clang and the LLVM tools: compilers named
+<prefix>-clang and <prefix>-clang++, <prefix>-cpp as clang's
+preprocessor, the LLVM binary tools under the binutils names, and the
+sysroot in a clang configuration file. BR2_TOOLCHAIN_EXTERNAL_CLANG
+selects those names for TARGET_CC, TARGET_CXX and the toolchain
+checks, puts the toolchain wrapper in front of <prefix>-clang, drops
+gcc's LTO wrappers (the LLVM tools read bitcode themselves) and copies
+compiler-rt's libclang_rt.atomic.so to the target.
+
+clang's version is its own, so the gcc version check is skipped; the gcc
+version option is the GCC release with the same language features, for
+the packages that depend on one.
+
+Signed-off-by: Tim Douglas <me@timdoug.com>
+
+diff --git a/package/Makefile.in b/package/Makefile.in
+--- a/package/Makefile.in
++++ b/package/Makefile.in
+@@ -216,16 +216,21 @@ endif
+ # gcc-4.7 and later ships with wrappers that will automatically pass
+ # arguments to the binutils tools. Those are paths to necessary linker
+ # plugins.
+-ifeq ($(BR2_TOOLCHAIN_GCC_AT_LEAST_4_7),y)
++ifeq ($(BR2_TOOLCHAIN_GCC_AT_LEAST_4_7):$(BR2_TOOLCHAIN_EXTERNAL_CLANG),y:)
+ TARGET_GCC_WRAPPERS_PREFIX = gcc-
+ endif
+ 
+ # Define TARGET_xx variables for all common binutils/gcc
+ TARGET_AR       = $(TARGET_CROSS)$(TARGET_GCC_WRAPPERS_PREFIX)ar
+ TARGET_AS       = $(TARGET_CROSS)as
++ifeq ($(BR2_TOOLCHAIN_EXTERNAL_CLANG),y)
++TARGET_CC       = $(TARGET_CROSS)clang
++TARGET_CXX      = $(TARGET_CROSS)clang++
++else
+ TARGET_CC       = $(TARGET_CROSS)gcc
+-TARGET_CPP      = $(TARGET_CROSS)cpp
+ TARGET_CXX      = $(TARGET_CROSS)g++
++endif
++TARGET_CPP      = $(TARGET_CROSS)cpp
+ TARGET_FC       = $(TARGET_CROSS)gfortran
+ TARGET_LD       = $(TARGET_CROSS)ld
+ TARGET_NM       = $(TARGET_CROSS)$(TARGET_GCC_WRAPPERS_PREFIX)nm
+diff --git a/toolchain/toolchain-external/pkg-toolchain-external.mk b/toolchain/toolchain-external/pkg-toolchain-external.mk
+--- a/toolchain/toolchain-external/pkg-toolchain-external.mk
++++ b/toolchain/toolchain-external/pkg-toolchain-external.mk
+@@ -74,7 +74,7 @@ endif
+ ifeq ($(TOOLCHAIN_EXTERNAL_INSTALL_DIR),)
+ ifneq ($(TOOLCHAIN_EXTERNAL_PREFIX),)
+ # if no path set, figure it out from path
+-TOOLCHAIN_EXTERNAL_BIN := $(dir $(shell which $(TOOLCHAIN_EXTERNAL_PREFIX)-gcc))
++TOOLCHAIN_EXTERNAL_BIN := $(dir $(shell which $(TOOLCHAIN_EXTERNAL_PREFIX)-$(if $(BR2_TOOLCHAIN_EXTERNAL_CLANG),clang,gcc)))
+ endif
+ else
+ TOOLCHAIN_EXTERNAL_REL_BIN_PATH = $(call qstrip,$(BR2_TOOLCHAIN_EXTERNAL_REL_BIN_PATH))
+@@ -91,8 +91,13 @@ TOOLCHAIN_EXTERNAL_SUFFIX = \
+ 	$(if $(wildcard $(TOOLCHAIN_EXTERNAL_BIN)/*.br_real),.br_real)
+ 
+ TOOLCHAIN_EXTERNAL_CROSS = $(TOOLCHAIN_EXTERNAL_BIN)/$(TOOLCHAIN_EXTERNAL_PREFIX)-
++ifeq ($(BR2_TOOLCHAIN_EXTERNAL_CLANG),y)
++TOOLCHAIN_EXTERNAL_CC = $(TOOLCHAIN_EXTERNAL_CROSS)clang$(TOOLCHAIN_EXTERNAL_SUFFIX)
++TOOLCHAIN_EXTERNAL_CXX = $(TOOLCHAIN_EXTERNAL_CROSS)clang++$(TOOLCHAIN_EXTERNAL_SUFFIX)
++else
+ TOOLCHAIN_EXTERNAL_CC = $(TOOLCHAIN_EXTERNAL_CROSS)gcc$(TOOLCHAIN_EXTERNAL_SUFFIX)
+ TOOLCHAIN_EXTERNAL_CXX = $(TOOLCHAIN_EXTERNAL_CROSS)g++$(TOOLCHAIN_EXTERNAL_SUFFIX)
++endif
+ TOOLCHAIN_EXTERNAL_GDC = $(TOOLCHAIN_EXTERNAL_CROSS)gdc$(TOOLCHAIN_EXTERNAL_SUFFIX)
+ TOOLCHAIN_EXTERNAL_FC = $(TOOLCHAIN_EXTERNAL_CROSS)gfortran$(TOOLCHAIN_EXTERNAL_SUFFIX)
+ TOOLCHAIN_EXTERNAL_READELF = $(TOOLCHAIN_EXTERNAL_CROSS)readelf
+@@ -115,6 +120,11 @@ endif
+ 
+ TOOLCHAIN_EXTERNAL_LIBS += ld*.so.* libgcc_s.so.* libatomic.so.*
+ 
++# clang's atomics library, from compiler-rt
++ifeq ($(BR2_TOOLCHAIN_EXTERNAL_CLANG),y)
++TOOLCHAIN_EXTERNAL_LIBS += libclang_rt.atomic.so
++endif
++
+ ifneq ($(BR2_SSP_NONE),y)
+ TOOLCHAIN_EXTERNAL_LIBS += libssp.so.*
+ endif
+@@ -283,7 +293,7 @@ define TOOLCHAIN_EXTERNAL_INSTALL_WRAPPER
+ 		*-ar|*-ranlib|*-nm) \
+ 			ln -sf $$(echo $$i | sed 's%^$(HOST_DIR)%..%') .; \
+ 			;; \
+-		*cc|*cc-*|*++|*++-*|*cpp|*-gfortran|*-gdc) \
++		*cc|*cc-*|*++|*++-*|*cpp|*-gfortran|*-gdc|*-clang) \
+ 			ln -sf toolchain-wrapper $$base; \
+ 			;; \
+ 		*gdb|*gdbtui) \
+@@ -586,8 +596,10 @@ define $(2)_CONFIGURE_CMDS
+ 		$$(call toolchain_find_sysroot,$$(TOOLCHAIN_EXTERNAL_CC)),\
+ 		$$(call qstrip,$$(BR2_TOOLCHAIN_HEADERS_AT_LEAST)),\
+ 		$$(if $$(BR2_TOOLCHAIN_EXTERNAL_CUSTOM),loose,strict)); \
+-	$$(call check_gcc_version,$$(TOOLCHAIN_EXTERNAL_CC),\
+-		$$(call qstrip,$$(BR2_TOOLCHAIN_GCC_AT_LEAST))); \
++	if test "$$(BR2_TOOLCHAIN_EXTERNAL_CLANG)" != "y" ; then \
++		$$(call check_gcc_version,$$(TOOLCHAIN_EXTERNAL_CC),\
++			$$(call qstrip,$$(BR2_TOOLCHAIN_GCC_AT_LEAST))); \
++	fi ; \
+ 	if test "$$(BR2_arm)" = "y" ; then \
+ 		$$(call check_arm_abi,\
+ 			"$$(TOOLCHAIN_EXTERNAL_CC) $$(TOOLCHAIN_EXTERNAL_CFLAGS)") ; \
+diff --git a/toolchain/toolchain-external/toolchain-external-custom/Config.in.options b/toolchain/toolchain-external/toolchain-external-custom/Config.in.options
+--- a/toolchain/toolchain-external/toolchain-external-custom/Config.in.options
++++ b/toolchain/toolchain-external/toolchain-external-custom/Config.in.options
+@@ -40,6 +40,19 @@ config BR2_TOOLCHAIN_EXTERNAL_CUSTOM_PREFIX
+ 	  so you can leave this option at default value if you use them
+ 	  as external toolchain.
+ 
++config BR2_TOOLCHAIN_EXTERNAL_CLANG
++	bool "Toolchain is clang"
++	help
++	  Select this option if the external toolchain's compilers are
++	  clang and clang++, as <prefix>-clang and <prefix>-clang++,
++	  with <prefix>-cpp and the LLVM binary tools under the
++	  binutils names (<prefix>-ar, <prefix>-nm, ...).
++
++	  The gcc version below is then the GCC release with the
++	  language features of this clang, for the packages that
++	  depend on a gcc version; the compiler's own version is not
++	  checked against it.
++
+ choice
+ 	bool "External toolchain gcc version"
+ 	help

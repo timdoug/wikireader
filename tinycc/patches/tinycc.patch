@@ -132,7 +132,7 @@ index 99e8b58d..ccfc338c 100644
  OBJ-arm-eabihf = $(OBJ-arm)
  OBJ-arm-wince = $(ARM_O) $(WIN_O)
  OBJ-riscv64 = $(RISCV64_O) armflush.o $(LIN_O)
-+# GCC's shared libgcc has the C33 arithmetic helpers.
++# The C33 arithmetic helpers are the compiler runtime's (TCC_LIBGCC).
 +OBJ-c33 = builtin.o $(filter runmain.o,$(COMMON_O))
  
  OBJ-extra = $(filter $(EXTRA_O),$(OBJ-$T))
@@ -341,19 +341,25 @@ index d5b54a33..a05ce1f5 100644
  # elif defined(TCC_TARGET_ARM)
  #  define CONFIG_TCC_ELFINTERP "/lib/ld-linux.so.3"
  #  define CONFIG_TCC_ELFINTERP_ARMHF "/lib/ld-linux-armhf.so.3"
-@@ -318,6 +341,11 @@ extern long double strtold (const char *__nptr, char **__endptr);
+@@ -318,6 +341,17 @@ extern long double strtold (const char *__nptr, char **__endptr);
  # endif
  #endif
  
-+/* The C33 backend calls GCC's arithmetic and floating-point helpers. */
++/* The C33 backend calls the compiler runtime's arithmetic and
++   floating-point helpers: GCC's shared libgcc, or compiler-rt's builtins
++   on a system built by clang (C33_COMPILER_RT). */
 +#if defined TCC_TARGET_C33 && defined TARGETOS_Linux && !defined TCC_LIBGCC
-+# define TCC_LIBGCC "libgcc_s.so.1"
++# ifdef C33_COMPILER_RT
++#  define TCC_LIBGCC "/usr/lib/libclang_rt.builtins.a"
++# else
++#  define TCC_LIBGCC "libgcc_s.so.1"
++# endif
 +#endif
 +
  /* (target specific) libtcc1.a */
  #ifndef TCC_LIBTCC1
  # define TCC_LIBTCC1 "libtcc1.a"
-@@ -387,6 +415,9 @@ extern long double strtold (const char *__nptr, char **__endptr);
+@@ -387,6 +421,9 @@ extern long double strtold (const char *__nptr, char **__endptr);
  # include "riscv64-gen.c"
  # include "riscv64-link.c"
  # include "riscv64-asm.c"
@@ -363,7 +369,7 @@ index d5b54a33..a05ce1f5 100644
  #else
  #error unknown target
  #endif
-@@ -405,9 +436,15 @@ extern long double strtold (const char *__nptr, char **__endptr);
+@@ -405,9 +442,15 @@ extern long double strtold (const char *__nptr, char **__endptr);
  # define ELFCLASSW ELFCLASS32
  # define ElfW(type) Elf##32##_##type
  # define ELFW(type) ELF##32##_##type
@@ -382,7 +388,7 @@ index d5b54a33..a05ce1f5 100644
  #endif
  /* target address type */
  #define addr_t ElfW(Addr)
-@@ -937,6 +974,16 @@ struct TCCState {
+@@ -937,6 +980,16 @@ struct TCCState {
      addr_t tls_start, tls_end;
      int seen_execstack;
  
@@ -399,7 +405,7 @@ index d5b54a33..a05ce1f5 100644
  #ifdef TCC_TARGET_RISCV64
      struct pcrel_hi { addr_t addr, val; } **pcrel_hi_entries;
      int nb_pcrel_hi_entries;
-@@ -1623,6 +1670,14 @@ ST_FUNC void build_got_entries(TCCState *s1, int got_sym); /* in tccelf.c */
+@@ -1623,6 +1676,14 @@ ST_FUNC void build_got_entries(TCCState *s1, int got_sym); /* in tccelf.c */
  #endif
  
  ST_FUNC void relocate(TCCState *s1, ElfW_Rel *rel, int type, unsigned char *ptr, addr_t addr, addr_t val);

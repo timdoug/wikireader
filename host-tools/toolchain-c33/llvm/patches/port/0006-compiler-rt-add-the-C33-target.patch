@@ -1,0 +1,105 @@
+From: Tim Douglas <me@timdoug.com>
+Subject: [PATCH] compiler-rt: add the C33 target
+
+The builtins and crtbegin/crtend build for c33 with compiler-rt's own
+CMake. c33/udivsi3.S, the 32-bit division for a core that lacks a divide
+instruction, also defines __umodsi3 and __udivmodsi4, so it supersedes
+umodsi3.c and udivmodsi4.c.
+
+A C33 FDPIC function pointer is the address of a function descriptor,
+but .init_array and .fini_array hold entry points, which the start code
+calls with the module's own %r15. On C33 FDPIC, crtbegin.c writes
+__do_init and __do_fini into them with .p2align 2 and .long in inline
+assembly.
+
+diff --git a/compiler-rt/cmake/builtin-config-ix.cmake b/compiler-rt/cmake/builtin-config-ix.cmake
+--- a/compiler-rt/cmake/builtin-config-ix.cmake
++++ b/compiler-rt/cmake/builtin-config-ix.cmake
+@@ -81,6 +81,7 @@
+ set(ARM64 aarch64 arm64ec aarch64_lfi)
+ set(ARM32 arm armhf armv4t armv5te armv6 armv6m armv7m armv7em armv7 armv7s armv7k armv8m.base armv8m.main armv8.1m.main)
+ set(AVR avr)
++set(C33 c33)
+ set(HEXAGON hexagon)
+ set(X86 i386)
+ set(X86_64 x86_64)
+@@ -108,7 +109,7 @@
+ endif()
+ 
+ set(ALL_BUILTIN_SUPPORTED_ARCH
+-  ${X86} ${X86_64} ${AMDGPU} ${ARM32} ${ARM64} ${AVR}
++  ${X86} ${X86_64} ${AMDGPU} ${ARM32} ${ARM64} ${AVR} ${C33}
+   ${HEXAGON} ${MIPS32} ${MIPS64} ${NVPTX} ${PPC32} ${PPC64}
+   ${RISCV32} ${RISCV64} ${S390X} ${SPARC} ${SPARCV9} ${SPIRV64}
+   ${WASM32} ${WASM64} ${VE} ${LOONGARCH64} ${M68K})
+diff --git a/compiler-rt/cmake/crt-config-ix.cmake b/compiler-rt/cmake/crt-config-ix.cmake
+--- a/compiler-rt/cmake/crt-config-ix.cmake
++++ b/compiler-rt/cmake/crt-config-ix.cmake
+@@ -20,6 +20,7 @@
+ 
+ set(ARM64 aarch64)
+ set(ARM32 arm armhf)
++set(C33 c33)
+ set(HEXAGON hexagon)
+ set(X86 i386)
+ set(X86_64 x86_64)
+@@ -32,7 +33,7 @@
+ set(RISCV64 riscv64)
+ set(VE ve)
+ 
+-set(ALL_CRT_SUPPORTED_ARCH ${X86} ${X86_64} ${ARM32} ${ARM64} ${PPC32}
++set(ALL_CRT_SUPPORTED_ARCH ${X86} ${X86_64} ${ARM32} ${ARM64} ${C33} ${PPC32}
+     ${PPC64} ${RISCV32} ${RISCV64} ${VE} ${HEXAGON} ${LOONGARCH64}
+     ${MIPS32} ${MIPS64} ${SPARC} ${SPARCV9})
+ 
+diff --git a/compiler-rt/lib/builtins/CMakeLists.txt b/compiler-rt/lib/builtins/CMakeLists.txt
+--- a/compiler-rt/lib/builtins/CMakeLists.txt
++++ b/compiler-rt/lib/builtins/CMakeLists.txt
+@@ -996,6 +996,16 @@
+   ${GENERIC_SOURCES})
+ 
+ set(m68k_SOURCES ${GENERIC_SOURCES})
++
++# The PE core lacks a divide instruction, so c33/udivsi3.S holds a division
++# loop; it also defines __umodsi3 and __udivmodsi4.
++set(c33_SOURCES
++  c33/divmodsi4.c
++  c33/divsi3.c
++  c33/modsi3.c
++  c33/udivsi3.S
++  ${GENERIC_SOURCES})
++set_special_properties(c33/udivsi3.S SUPERSEDES umodsi3.c udivmodsi4.c)
+ 
+ add_custom_target(builtins)
+ set_target_properties(builtins PROPERTIES FOLDER "Compiler-RT/Metatargets")
+diff --git a/compiler-rt/lib/builtins/crtbegin.c b/compiler-rt/lib/builtins/crtbegin.c
+--- a/compiler-rt/lib/builtins/crtbegin.c
++++ b/compiler-rt/lib/builtins/crtbegin.c
+@@ -69,6 +69,13 @@
+ #  else
+ #   error "ptrauth_calls is only supported for AArch64"
+ #  endif
++# elif defined(__C33_FDPIC__)
++// A C33 FDPIC function pointer is the address of a descriptor, but
++// .init_array holds entry points.
++__asm__(".pushsection .init_array,\"aw\",@init_array\n\t"
++        ".p2align 2\n\t"
++        ".long __do_init\n\t"
++        ".popsection");
+ # else
+ __attribute__((section(".init_array"),
+                used)) static void (*__init)(void) = __do_init;
+@@ -143,6 +150,13 @@
+ #  else
+ #   error "ptrauth_calls is only supported for AArch64"
+ #  endif
++# elif defined(__C33_FDPIC__)
++// A C33 FDPIC function pointer is the address of a descriptor, but
++// .fini_array holds entry points.
++__asm__(".pushsection .fini_array,\"aw\",@fini_array\n\t"
++        ".p2align 2\n\t"
++        ".long __do_fini\n\t"
++        ".popsection");
+ # else
+ __attribute__((section(".fini_array"),
+                used)) static void (*__fini)(void) = __do_fini;

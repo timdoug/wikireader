@@ -26,14 +26,15 @@ step() {
 vm() {
 	limactl shell --workdir "$root" "$vm_name" env JOBS="$JOBS" \
 		WR_LLVM_WORK="$llvm" C33_TOOLCHAIN_WORK="$llvm" \
-		WR_LLVM="$llvm/llvm-build/bin" \
-		WR_LINUX_BUILD="$llvm/linux-build" \
+		WR_LLVM="$llvm/install/bin" \
+		WR_LINUX_BUILD="$llvm/linux-build" WR_MUSL_BUILD="$llvm/musl-build" \
 		WR_BUILDROOT_BUILD="$llvm/buildroot-build" \
 		WR_BUILDROOT_FRAGMENT="$root/linux/buildroot/llvm.fragment" \
 		WR_ARTIFACTS="$root/linux/artifacts/llvm" nice -n 19 "$@"
 }
 
 step vm ./linux/llvm-toolchain.sh
+step vm ./linux/musl/tests.sh
 step vm ./linux/buildroot/build.sh --full
 step vm ./linux/build.sh
 echo "=== $(date +%T) LLVM world done: linux/artifacts/llvm"

@@ -2,39 +2,22 @@ From: Tim Douglas <me@timdoug.com>
 Subject: [PATCH] Add the Epson S1C33 architecture, and trace NOMMU programs from their start
 
 The C33 is a no-MMU FDPIC port with the generic 32-bit system call table
-and 64-bit time only.  int 0 takes the number in r4 and arguments in
+and 64-bit time only. int 0 takes the number in r4 and arguments in
 r6-r11 and returns the result in r4; the kernel keeps the number in
-orig_r4, which tracers read and rewrite.  Its one architecture-specific
-call is 244, c33_set_tls.  clone takes its arguments in the generic order.
+orig_r4, which tracers read and rewrite. Its one architecture-specific
+call is 244, c33_set_tls. clone takes its arguments in the generic order.
 
 Without an MMU the tracee is started by vfork, and a seizing tracer can
 attach only once the exec is under way; on a single core the program has
-often made its first calls by then, or finished.  On NOMMU, have the
+often made its first calls by then, or finished. On NOMMU, have the
 child use PTRACE_TRACEME before the exec and skip the SIGTRAP that exec
 then stops it with, so a trace starts at the program's first call.
 
 Signed-off-by: Tim Douglas <me@timdoug.com>
 Upstream: not submitted
 
-diff --git a/configure b/configure
-index ff10fd5..7d36fbc 100755
---- a/configure
-+++ b/configure
-@@ -6378,6 +6378,12 @@ bfin)
- 
- printf "%s\n" "#define BFIN 1" >>confdefs.h
- 
-+	;;
-+c33*)
-+	arch=c33
-+
-+printf "%s\n" "#define C33 1" >>confdefs.h
-+
- 	;;
- csky*)
- 	arch=csky
 diff --git a/configure.ac b/configure.ac
-index 956bb85..89e1b0d 100644
+index cd4d4c72c..b195ca756 100644
 --- a/configure.ac
 +++ b/configure.ac
 @@ -97,6 +97,10 @@ bfin)
@@ -49,7 +32,7 @@ index 956bb85..89e1b0d 100644
  	arch=csky
  	AC_DEFINE([CSKY], 1, [Define for the C-SKY architecture])
 diff --git a/src/clone.c b/src/clone.c
-index 90f785e..57a1016 100644
+index e9c75d722..103c9a7b7 100644
 --- a/src/clone.c
 +++ b/src/clone.c
 @@ -42,7 +42,7 @@
@@ -61,23 +44,9 @@ index 90f785e..57a1016 100644
  # define ARG_FLAGS	0
  # define ARG_STACK	1
  # define ARG_PTID	2
-diff --git a/src/config.h.in b/src/config.h.in
-index b8c7c9d..c2bac5f 100644
---- a/src/config.h.in
-+++ b/src/config.h.in
-@@ -30,6 +30,9 @@
- /* Current copyright year. */
- #undef COPYRIGHT_YEAR
- 
-+/* Define for the Epson S1C33 architecture. */
-+#undef C33
-+
- /* Define for the C-SKY architecture */
- #undef CSKY
- 
 diff --git a/src/linux/c33/arch_defs_.h b/src/linux/c33/arch_defs_.h
 new file mode 100644
-index 0000000..273cc9c
+index 000000000..273cc9c65
 --- /dev/null
 +++ b/src/linux/c33/arch_defs_.h
 @@ -0,0 +1,2 @@
@@ -85,7 +54,7 @@ index 0000000..273cc9c
 +#define PERSONALITY0_AUDIT_ARCH { 107 | __AUDIT_ARCH_LE, 0 }
 diff --git a/src/linux/c33/arch_regs.c b/src/linux/c33/arch_regs.c
 new file mode 100644
-index 0000000..cb522ff
+index 000000000..84a8b2d0b
 --- /dev/null
 +++ b/src/linux/c33/arch_regs.c
 @@ -0,0 +1,12 @@
@@ -103,7 +72,7 @@ index 0000000..cb522ff
 +#define ARCH_SP_REG		c33_regs.sp
 diff --git a/src/linux/c33/get_error.c b/src/linux/c33/get_error.c
 new file mode 100644
-index 0000000..6b7ff88
+index 000000000..6b7ff88a1
 --- /dev/null
 +++ b/src/linux/c33/get_error.c
 @@ -0,0 +1,18 @@
@@ -127,7 +96,7 @@ index 0000000..6b7ff88
 +}
 diff --git a/src/linux/c33/get_scno.c b/src/linux/c33/get_scno.c
 new file mode 100644
-index 0000000..8210067
+index 000000000..8210067f6
 --- /dev/null
 +++ b/src/linux/c33/get_scno.c
 @@ -0,0 +1,14 @@
@@ -147,7 +116,7 @@ index 0000000..8210067
 +}
 diff --git a/src/linux/c33/get_syscall_args.c b/src/linux/c33/get_syscall_args.c
 new file mode 100644
-index 0000000..be63923
+index 000000000..be6392359
 --- /dev/null
 +++ b/src/linux/c33/get_syscall_args.c
 @@ -0,0 +1,15 @@
@@ -168,21 +137,21 @@ index 0000000..be63923
 +}
 diff --git a/src/linux/c33/ioctls_arch0.h b/src/linux/c33/ioctls_arch0.h
 new file mode 100644
-index 0000000..1f5b692
+index 000000000..1f5b6923f
 --- /dev/null
 +++ b/src/linux/c33/ioctls_arch0.h
 @@ -0,0 +1 @@
 +/* The C33 has no architecture-specific ioctls. */
 diff --git a/src/linux/c33/ioctls_inc0.h b/src/linux/c33/ioctls_inc0.h
 new file mode 100644
-index 0000000..a72f85c
+index 000000000..a72f85c39
 --- /dev/null
 +++ b/src/linux/c33/ioctls_inc0.h
 @@ -0,0 +1 @@
 +#include "../32/ioctls_inc.h"
 diff --git a/src/linux/c33/raw_syscall.h b/src/linux/c33/raw_syscall.h
 new file mode 100644
-index 0000000..3fe902a
+index 000000000..3fe902a15
 --- /dev/null
 +++ b/src/linux/c33/raw_syscall.h
 @@ -0,0 +1,25 @@
@@ -213,7 +182,7 @@ index 0000000..3fe902a
 +#endif /* !STRACE_RAW_SYSCALL_H */
 diff --git a/src/linux/c33/set_error.c b/src/linux/c33/set_error.c
 new file mode 100644
-index 0000000..114adb6
+index 000000000..114adb6b1
 --- /dev/null
 +++ b/src/linux/c33/set_error.c
 @@ -0,0 +1,20 @@
@@ -239,7 +208,7 @@ index 0000000..114adb6
 +}
 diff --git a/src/linux/c33/set_scno.c b/src/linux/c33/set_scno.c
 new file mode 100644
-index 0000000..855d96a
+index 000000000..855d96aa2
 --- /dev/null
 +++ b/src/linux/c33/set_scno.c
 @@ -0,0 +1,15 @@
@@ -258,9 +227,34 @@ index 0000000..855d96a
 +	c33_regs.orig_r4 = scno;
 +	return set_regs(tcp->pid);
 +}
+diff --git a/src/linux/c33/set_syscall_args.c b/src/linux/c33/set_syscall_args.c
+new file mode 100644
+index 000000000..ad7ed95a1
+--- /dev/null
++++ b/src/linux/c33/set_syscall_args.c
+@@ -0,0 +1,19 @@
++/*
++ * Copyright (c) 2026 The strace developers.
++ * All rights reserved.
++ *
++ * SPDX-License-Identifier: LGPL-2.1-or-later
++ */
++
++static int
++arch_set_syscall_args(struct tcb *tcp, unsigned int arg_mask,
++		      kernel_ulong_t args[])
++{
++	if (ptrace_syscall_info_is_valid() && get_regs(tcp) < 0)
++		return -1;
++	for (unsigned int i = 0; i < MAX_ARGS; ++i) {
++		if (arg_mask & (1U << i))
++			c33_regs.r[6 + i] = args[i];
++	}
++	return set_regs(tcp->pid);
++}
 diff --git a/src/linux/c33/syscallent.h b/src/linux/c33/syscallent.h
 new file mode 100644
-index 0000000..a9abf4c
+index 000000000..a9abf4ccf
 --- /dev/null
 +++ b/src/linux/c33/syscallent.h
 @@ -0,0 +1,3 @@
@@ -268,10 +262,10 @@ index 0000000..a9abf4c
 +/* [244 ... 259] are arch specific */
 +[244] = {1,	0,	SEN(printargs),	"c33_set_tls"},
 diff --git a/src/strace.c b/src/strace.c
-index fcd3aa8..f767f15 100644
+index 4212426eb..8bb4410a2 100644
 --- a/src/strace.c
 +++ b/src/strace.c
-@@ -1934,7 +1934,7 @@ startup_child(char **argv, char **env)
+@@ -1941,7 +1941,7 @@ startup_child(char **argv, char **env)
  		}
  		tcp = alloctcb(pid);
  		after_successful_attach(tcp, TCB_SKIP_DETACH_ON_FIRST_EXEC
@@ -280,7 +274,7 @@ index fcd3aa8..f767f15 100644
  						: (TCB_HIDE_LOG
  						   | post_attach_sigstop)));
  	} else {
-@@ -3159,7 +3159,13 @@ init(int argc, char *argv[])
+@@ -3179,7 +3179,13 @@ init(int argc, char *argv[])
  	}
  
  	debug_msg("ptrace_setoptions = %#x", ptrace_setoptions);
@@ -288,14 +282,14 @@ index fcd3aa8..f767f15 100644
 +	/*
 +	 * Without an MMU the tracee is started by vfork, and a seizing tracer
 +	 * can attach only once its exec is under way, by which time it may
-+	 * have run.  PTRACE_TRACEME before the exec stops it there instead.
++	 * have run. PTRACE_TRACEME before the exec stops it there instead.
 +	 */
 +	if (!NOMMU_SYSTEM)
 +		test_ptrace_seize();
- 	if (inject_set)
+ 	if (inject_set || (seccomp_filtering && followfork))
  		test_ptrace_set_syscall_info();
  	test_ptrace_get_syscall_info();
-@@ -3930,7 +3936,12 @@ next_event(void)
+@@ -3951,7 +3957,12 @@ next_event(void)
  				 * than SIGSTOP if we happened to attach
  				 * just before the process takes a signal.
  				 */

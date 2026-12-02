@@ -30,9 +30,14 @@ local LTP port regressions pass with a root image built from Buildroot
 `app-test.py` run on rc5 with an older root image ended in `terminate called
 after throwing an instance of 'Thrown'` from the C++ test; five later runs
 (rc4 and rc5, old and new image) passed, and the cause is not known. The root image and the musl sysroot
-were built against 7.3.1's UAPI headers, selected in the defconfig as
-`BR2_TOOLCHAIN_EXTERNAL_HEADERS_7_3`; `musl/build.sh` installs 7.4's on
-its next run. Measured with `compare-images.py` against the 2026.08.1
+are built against Linux 7.4's UAPI headers, `BR2_TOOLCHAIN_EXTERNAL_HEADERS_7_4`
+(Buildroot patch 0008), and strace is its development head, the first to
+decode 7.4's structures (patch 0011). Validated 2026-12-02 in wremu on those
+headers: `boot-test.sh`, `app-test.py` and `cc-test.py` pass for both the
+GCC world and the LLVM one (`llvm-world.sh`, README "Building with LLVM"),
+except the LLVM world's C++ test, unbuildable until LLVM has a C++ runtime. The
+C++ test's `terminate called after throwing an instance of 'Thrown'` came
+back once on the GCC world that day and passed on the rerun. Measured with `compare-images.py` against the 2026.08.1
 image, boot to the prompt (4.24 against 4.21 s), exec time (59 ms), startx
 (25.5 s) and memory at the prompt (22,848 KB) are the same, and 20 KB less
 is available with X up.

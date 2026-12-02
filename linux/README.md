@@ -1597,43 +1597,52 @@ linux/llvm-world.sh
 ```
 
 `llvm-toolchain.sh` builds LLVM natively in the VM, one link at a time,
-into `~/wr-linux/llvm`. It then makes a sysroot of the kernel's UAPI
-headers and musl built by clang and lld, and installs compiler-rt (the
-builtins, crtbegin and crtend, and the bare-metal builtins the kernel
-links). It also builds compiler-rt's builtins and `atomic.c` as GCC's
-`libgcc_s.so.1` and `libatomic.so.1`, which TinyCC, PCC and GCC-built
-programs load, and installs `c33-linux-musl-*` names for Buildroot.
-`buildroot/llvm.fragment` points Buildroot at that toolchain, and
+and installs it into `~/wr-linux/llvm/install` with LLVM's install
+components. It then makes the sysroot, the kernel's UAPI headers and musl
+built by clang and lld, and compiler-rt's own CMake build installs the
+builtins, crtbegin and crtend, and `libclang_rt.atomic.so` (the atomics
+wider than a word, linked by `-latomic`) in clang's resource directory,
+with the bare-metal builtins the kernel links. Cross builds call the
+compilers by the target's names, `c33-linux-musl-clang` and
+`c33-linux-musl-cpp`, which select clang's target, and
+`c33-unknown-linux-musl.cfg` beside clang sets the sysroot; the LLVM binary
+tools are `c33-linux-musl-ar` and so on. `-clang++` is left out until a C++
+runtime exists. `musl/tests.sh` builds the regression programs with that
+clang, `buildroot/llvm.fragment` points Buildroot at the toolchain as a clang
+toolchain (`BR2_TOOLCHAIN_EXTERNAL_CLANG`, Buildroot patch 0010), and
 `build.sh` builds the kernel with `make LLVM=` when `WR_LLVM` is set. The
 results go to `linux/artifacts/llvm`:
 
     KERNEL=linux/artifacts/llvm/linux.app ROOTFS=linux/artifacts/llvm/linux.img linux/boot-test.sh
-    python3 linux/app-test.py --kernel linux/artifacts/llvm/linux.app --rootfs linux/artifacts/llvm/linux.img
+    python3 linux/app-test.py --kernel linux/artifacts/llvm/linux.app \
+        --rootfs linux/artifacts/llvm/linux.img --artifacts linux/artifacts/llvm
 
 `boot-test.sh` passes. In `app-test.py`, NPTL, pthreads (dynamic and
-static), atomics and IPC pass, with the regression programs built by GCC
-running on the LLVM-built libc.so; the C++ test cannot run without a C++
-runtime for LLVM, and the strace checks after it, run by hand, pass.
-Without C++, Buildroot leaves out the modular X server, KDrive's Xfbdev
-taking its place, and gdbserver.
+static), atomics and IPC pass with the regression programs built by clang;
+the C++ test cannot be built without a C++ runtime for LLVM, and the
+benchmark and strace checks after it in `t`, run by hand, pass. Without
+C++, Buildroot leaves out the modular X server, KDrive's Xfbdev taking its
+place, and gdbserver. TinyCC and PCC on the image link compiler-rt's
+builtins and `clang_rt.crtbegin.o` under their own names
+(`C33_COMPILER_RT`, set by their packages on a clang toolchain).
 
-What clang and lld differ in, and how the build meets it:
+Where clang and lld differ from GCC and binutils here, and the change for each:
 
-- kbuild's own programs build with the VM's GCC (`HOSTCC=gcc`,
-  `HOSTLDFLAGS=-fuse-ld=bfd`): this clang has only the C33 back end. For
-  the same reason the kernel's `CC` is `c33-elf-clang`, clang with
-  `--target=c33-unknown-elf`, since kbuild runs `$CC` without the target
-  flags of `scripts/Makefile.clang` (patch 0050).
+- clang reads a configuration file named after the normalized triple
+  (`c33-unknown-linux-musl.cfg`), not after the prefix of its name.
+- Buildroot's toolchain wrapper passes linker options (`-pie`, the
+  `-Wl,-z` hardening options) to links only (Buildroot patch 0009): clang
+  reports them as unused in a compile, an error under configure's `-Werror`
+  probes. clang's C33 link reads `-pie` and leaves the link unchanged, an
+  FDPIC program being position-independent already.
 - The kernel links with `-N` under lld, which otherwise loads the ELF
-  headers in a segment reaching from A0 RAM to SDRAM; and llvm-objcopy
-  changes section addresses only in relocatable files, so
-  `elf-section-vma.py` gives the launcher image its A0 RAM load addresses.
-- The `c33-linux-musl-gcc` wrapper answers `-dumpversion` with the GCC
-  version the Buildroot configuration declares, passes
-  `-Qunused-arguments` (Buildroot's linker options reach compiles, an
-  error under meson's `-Werror` probes), and fails when re-entered: clang
-  hands a language it lacks (Ada, in binutils' configure) to
-  `c33-linux-musl-gcc`, which is the wrapper again.
+  headers in a segment reaching from A0 RAM to SDRAM. Its runtime library
+  comes from `$(CC) $(KBUILD_CPPFLAGS) $(KBUILD_CFLAGS)
+  -print-libgcc-file-name`, because clang's target is in
+  `KBUILD_CPPFLAGS`.
+- clang warns about every atomic operation wider than the inline ones
+  (`-Watomic-alignment`); `atomic-test` is written to make those calls and
+  is built without the warning.
 
 ## LTP POSIX tests
 

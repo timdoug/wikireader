@@ -1,0 +1,65 @@
+From: Tim Douglas <me@timdoug.com>
+Subject: [PATCH] toolchain: add the 7.4.x kernel headers choice
+
+A toolchain with Linux 7.4 headers is configured as 7.4.x, now the
+latest series in Buildroot's list, and 7.3.x stops being "or later".
+The kernel headers version choice gains 7.4 once Linux 7.4 is released.
+
+Signed-off-by: Tim Douglas <me@timdoug.com>
+
+diff --git a/package/linux-headers/Config.in.host b/package/linux-headers/Config.in.host
+--- a/package/linux-headers/Config.in.host
++++ b/package/linux-headers/Config.in.host
+@@ -131,8 +131,12 @@ choice
+ 	  If your kernel headers are more recent than the latest version
+ 	  in the choice, then select the latest version.
+ 
++config BR2_PACKAGE_HOST_LINUX_HEADERS_CUSTOM_7_4
++	bool "7.4.x or later"
++	select BR2_TOOLCHAIN_HEADERS_AT_LEAST_7_4
++
+ config BR2_PACKAGE_HOST_LINUX_HEADERS_CUSTOM_7_3
+-	bool "7.3.x or later"
++	bool "7.3.x"
+ 	select BR2_TOOLCHAIN_HEADERS_AT_LEAST_7_3
+ 
+ config BR2_PACKAGE_HOST_LINUX_HEADERS_CUSTOM_7_2
+diff --git a/toolchain/Config.in b/toolchain/Config.in
+--- a/toolchain/Config.in
++++ b/toolchain/Config.in
+@@ -709,6 +709,10 @@ config BR2_TOOLCHAIN_HEADERS_AT_LEAST_7_2
+ config BR2_TOOLCHAIN_HEADERS_AT_LEAST_7_3
+ 	bool
+ 	select BR2_TOOLCHAIN_HEADERS_AT_LEAST_7_2
++
++config BR2_TOOLCHAIN_HEADERS_AT_LEAST_7_4
++	bool
++	select BR2_TOOLCHAIN_HEADERS_AT_LEAST_7_3
+ 	select BR2_TOOLCHAIN_HEADERS_LATEST
+ 
+ # This should be selected by the latest version, above, to indicate that
+@@ -722,6 +726,7 @@ config BR2_TOOLCHAIN_HEADERS_LATEST
+ # stops affecting a value on the first matching default.
+ config BR2_TOOLCHAIN_HEADERS_AT_LEAST
+ 	string
++	default "7.4" if BR2_TOOLCHAIN_HEADERS_AT_LEAST_7_4
+ 	default "7.3" if BR2_TOOLCHAIN_HEADERS_AT_LEAST_7_3
+ 	default "7.2" if BR2_TOOLCHAIN_HEADERS_AT_LEAST_7_2
+ 	default "7.1" if BR2_TOOLCHAIN_HEADERS_AT_LEAST_7_1
+diff --git a/toolchain/toolchain-external/toolchain-external-custom/Config.in.options b/toolchain/toolchain-external/toolchain-external-custom/Config.in.options
+--- a/toolchain/toolchain-external/toolchain-external-custom/Config.in.options
++++ b/toolchain/toolchain-external/toolchain-external-custom/Config.in.options
+@@ -178,8 +178,12 @@ choice
+ 	  If your toolchain uses headers newer than the latest version
+ 	  in the choice, then select the latest version.
+ 
++config BR2_TOOLCHAIN_EXTERNAL_HEADERS_7_4
++	bool "7.4.x or later"
++	select BR2_TOOLCHAIN_HEADERS_AT_LEAST_7_4
++
+ config BR2_TOOLCHAIN_EXTERNAL_HEADERS_7_3
+-	bool "7.3.x or later"
++	bool "7.3.x"
+ 	select BR2_TOOLCHAIN_HEADERS_AT_LEAST_7_3
+ 
+ config BR2_TOOLCHAIN_EXTERNAL_HEADERS_7_2
