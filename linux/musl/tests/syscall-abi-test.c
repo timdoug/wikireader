@@ -42,6 +42,12 @@ static off_t size_of(int fd)
 	return fstat(fd, &st) ? -1 : st.st_size;
 }
 
+static void test_null_user_pointers(void)
+{
+	CHECK(syscall(SYS_capget, (void *)0, (void *)0) == -1 && errno == EFAULT);
+	CHECK(syscall(SYS_uname, (void *)0) == -1 && errno == EFAULT);
+}
+
 /* An offset at words 3-4: pread64 and pwrite64, the %r9:%r10 case. */
 static void test_pread_pwrite(int fd)
 {
@@ -205,6 +211,7 @@ int main(int argc, char **argv)
 	if (argc > 1 && !strcmp(argv[1], "--child"))
 		return child();
 	self = argv[0];
+	test_null_user_pointers();
 
 	fd = open(PATH, O_RDWR | O_CREAT | O_TRUNC, 0600);
 	CHECK(fd >= 0);

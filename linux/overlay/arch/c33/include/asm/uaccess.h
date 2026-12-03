@@ -12,6 +12,18 @@
 #include <linux/align.h>
 #include <linux/string.h>
 #include <linux/unaligned.h>
+#include <asm/page.h>
+
+/* A0 RAM backs the first page, including the exception vectors. Keep
+ * NULL and small offsets from NULL out of userspace copies.
+ */
+static __always_inline bool __access_ok(const void __user *ptr, unsigned long size)
+{
+	unsigned long addr = (unsigned long)ptr;
+
+	return !size || (addr >= PAGE_SIZE && size - 1 <= ~addr);
+}
+#define __access_ok __access_ok
 
 static __always_inline unsigned long
 raw_copy_from_user(void *to, const void __user *from, unsigned long n)
