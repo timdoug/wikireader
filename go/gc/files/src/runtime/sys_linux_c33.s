@@ -5,6 +5,7 @@
 // The C33 Linux kernel gets the syscall number in R4 and arguments in R6–R11.
 #define SYS_openat 56
 #define SYS_close 57
+#define SYS_pipe2 59
 #define SYS_read 63
 #define SYS_write 64
 #define SYS_exit 93
@@ -72,6 +73,15 @@ TEXT runtime·closefd(SB), NOSPLIT, $0-8
 	MOVW $SYS_close, R4
 	INT $0
 	MOVW R4, ret+4(FP)
+	RET
+
+// func pipe2(flags int32) (r, w, errno int32)
+TEXT runtime·pipe2(SB), NOSPLIT, $0-16
+	MOVW $r+4(FP), R6
+	MOVW flags+0(FP), R7
+	MOVW $SYS_pipe2, R4
+	INT $0
+	MOVW R4, errno+12(FP)
 	RET
 
 TEXT runtime·read(SB), NOSPLIT, $0-16

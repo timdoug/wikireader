@@ -1,6 +1,9 @@
 package main
 
-import "runtime"
+import (
+	"runtime"
+	"sync/atomic"
+)
 
 //go:noinline
 func readFrame(data *[2048]byte, index int) int {
@@ -25,6 +28,10 @@ func main() {
 	println("gc runtime:", runtime.Version(), runtime.GOOS, runtime.GOARCH)
 	if total := growStack(24); total != 325 {
 		panic(total)
+	}
+	var counter int64
+	if old := atomic.SwapInt64(&counter, 1<<40); old != 0 || atomic.LoadInt64(&counter) != 1<<40 {
+		panic("64-bit atomic swap returned an incorrect value")
 	}
 	results := make(chan []int, 4)
 	for worker := 1; worker <= 4; worker++ {
