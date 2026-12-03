@@ -92,3 +92,48 @@ largest available contiguous allocation. Under Grifo, the C33 assembler
 started and reported its version, while the C33 Go driver and linker hit
 that allocation limit. The stripped Go compiler alone requires more than
 32 MiB of mapped segments.
+
+## Test status
+
+The December 3, 2026 snapshot covers 261 standard-library package suites
+in Go's short mode on C33 Linux booted through Grifo. It includes the four
+passes recorded in the last boot before testing paused.
+
+| Result | Packages |
+| --- | ---: |
+| Passed an unfiltered short-mode run | 121 |
+| Verified across split runs | 7 |
+| Attempted without a complete pass | 18 |
+| Awaiting a recorded run | 114 |
+| Zero runnable cases in this setup (`embed`) | 1 |
+
+The split runs account for every listed top-level case in `database/sql`,
+`fmt`, `go/parser`, `hash/maphash`, `math/rand`, `math/rand/v2`, and `os`.
+As usual in short mode, a passing suite can include skips. The per-package
+ledger is local to the test workspace at
+`go/work/gc/stdlib-recheck/package-coverage.tsv`. The last boot's four
+additional passes are in `go/work/gc/doc-coverage/guest/serial.log`.
+
+The sweep caught a C33 kernel user-pointer validation error, a C33
+64-bit atomic alignment issue, and a file descriptor leak in the `os.Root`
+test helper. Those fixes are in `5e627428`, `45b5ac98`, and `032b0728`.
+The short-mode `math/rand/v2` permutation-distribution test passed after
+440 guest seconds. Suite timeouts and boot overhead vary, so that timing
+isn't a host wall-clock estimate for the rest of the sweep.
+
+### Open work
+
+1. Finish the `go/doc/comment` wrap test and verify `go/printer` with a
+   longer `-golden-timeout` on its guest test executable. The wrap run
+   completed 62 of 100 word-count groups before it was interrupted. Two
+   `go/printer` expression fixtures exceeded the default 10-second limit.
+2. Replay `net` with its source test fixtures and loopback enabled. The
+   sendfile run was missing `Isaac.Newton-Opticks.txt`. Keep the remaining
+   `net/http` checks in bounded batches. Its unfiltered short-mode run
+   reached the 20-minute guest deadline during an HTTP/2 case.
+3. Retry the other attempted suites and extend coverage to unverified
+   areas including `runtime`, `reflect`, JSON, image codecs, and crypto/TLS.
+   Use serial batches and keep separate guest logs for timed-out cases.
+4. Verify an end-to-end `go build` inside the guest. The Go driver printed
+   `go1.27.4 linux/c33` on the 1 GiB profile. Suites that require cgo also
+   need cgo support, while the current runner uses `CGO_ENABLED=0`.
