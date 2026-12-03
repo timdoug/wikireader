@@ -1,0 +1,135 @@
+diff --git a/src/archive/tar/common.go b/src/archive/tar/common.go
+--- a/src/archive/tar/common.go
++++ b/src/archive/tar/common.go
+@@ -345,7 +345,8 @@
+ 	format = FormatUSTAR | FormatPAX | FormatGNU
+ 	paxHdrs = make(map[string]string)
+ 
+-	var whyNoUSTAR, whyNoPAX, whyNoGNU string
++	// Format diagnostics only when no requested format can encode the header.
++	var whyNoUSTAR, whyNoPAX, whyNoGNU func() string
+ 	var preferPAX bool // Prefer PAX over USTAR
+ 	verifyString := func(s string, size int, name, paxKey string) {
+ 		// NUL-terminator is optional for path and linkpath.
+@@ -353,18 +354,21 @@
+ 		// but neither GNU nor BSD tar checks for it.
+ 		tooLong := len(s) > size
+ 		allowLongGNU := paxKey == paxPath || paxKey == paxLinkpath
+-		if hasNUL(s) || (tooLong && !allowLongGNU) {
+-			whyNoGNU = fmt.Sprintf("GNU cannot encode %s=%q", name, s)
++		if (tooLong && !allowLongGNU) || hasNUL(s) {
++			whyNoGNU = func() string { return fmt.Sprintf("GNU cannot encode %s=%q", name, s) }
+ 			format.mustNotBe(FormatGNU)
+ 		}
+-		if !isASCII(s) || tooLong {
+-			canSplitUSTAR := paxKey == paxPath
+-			if _, _, ok := splitUSTARPath(s); !canSplitUSTAR || !ok {
+-				whyNoUSTAR = fmt.Sprintf("USTAR cannot encode %s=%q", name, s)
++		if tooLong || !isASCII(s) {
++			canSplitUSTAR := false
++			if paxKey == paxPath {
++				_, _, canSplitUSTAR = splitUSTARPath(s)
++			}
++			if !canSplitUSTAR {
++				whyNoUSTAR = func() string { return fmt.Sprintf("USTAR cannot encode %s=%q", name, s) }
+ 				format.mustNotBe(FormatUSTAR)
+ 			}
+ 			if paxKey == paxNone {
+-				whyNoPAX = fmt.Sprintf("PAX cannot encode %s=%q", name, s)
++				whyNoPAX = func() string { return fmt.Sprintf("PAX cannot encode %s=%q", name, s) }
+ 				format.mustNotBe(FormatPAX)
+ 			} else {
+ 				paxHdrs[paxKey] = s
+@@ -376,14 +380,14 @@
+ 	}
+ 	verifyNumeric := func(n int64, size int, name, paxKey string) {
+ 		if !fitsInBase256(size, n) {
+-			whyNoGNU = fmt.Sprintf("GNU cannot encode %s=%d", name, n)
++			whyNoGNU = func() string { return fmt.Sprintf("GNU cannot encode %s=%d", name, n) }
+ 			format.mustNotBe(FormatGNU)
+ 		}
+ 		if !fitsInOctal(size, n) {
+-			whyNoUSTAR = fmt.Sprintf("USTAR cannot encode %s=%d", name, n)
++			whyNoUSTAR = func() string { return fmt.Sprintf("USTAR cannot encode %s=%d", name, n) }
+ 			format.mustNotBe(FormatUSTAR)
+ 			if paxKey == paxNone {
+-				whyNoPAX = fmt.Sprintf("PAX cannot encode %s=%d", name, n)
++				whyNoPAX = func() string { return fmt.Sprintf("PAX cannot encode %s=%d", name, n) }
+ 				format.mustNotBe(FormatPAX)
+ 			} else {
+ 				paxHdrs[paxKey] = strconv.FormatInt(n, 10)
+@@ -398,20 +402,20 @@
+ 			return // Always okay
+ 		}
+ 		if !fitsInBase256(size, ts.Unix()) {
+-			whyNoGNU = fmt.Sprintf("GNU cannot encode %s=%v", name, ts)
++			whyNoGNU = func() string { return fmt.Sprintf("GNU cannot encode %s=%v", name, ts) }
+ 			format.mustNotBe(FormatGNU)
+ 		}
+ 		isMtime := paxKey == paxMtime
+ 		fitsOctal := fitsInOctal(size, ts.Unix())
+ 		if (isMtime && !fitsOctal) || !isMtime {
+-			whyNoUSTAR = fmt.Sprintf("USTAR cannot encode %s=%v", name, ts)
++			whyNoUSTAR = func() string { return fmt.Sprintf("USTAR cannot encode %s=%v", name, ts) }
+ 			format.mustNotBe(FormatUSTAR)
+ 		}
+ 		needsNano := ts.Nanosecond() != 0
+ 		if !isMtime || !fitsOctal || needsNano {
+ 			preferPAX = true // USTAR may truncate sub-second measurements
+ 			if paxKey == paxNone {
+-				whyNoPAX = fmt.Sprintf("PAX cannot encode %s=%v", name, ts)
++				whyNoPAX = func() string { return fmt.Sprintf("PAX cannot encode %s=%v", name, ts) }
+ 				format.mustNotBe(FormatPAX)
+ 			} else {
+ 				paxHdrs[paxKey] = formatPAXTime(ts)
+@@ -506,10 +510,10 @@
+ 				whyOnlyGNU = "only GNU supports TypeGNUSparse"
+ 				format.mayOnlyBe(FormatGNU)
+ 			} else {
+-				whyNoGNU = "GNU supports sparse files only with TypeGNUSparse"
++				whyNoGNU = func() string { return "GNU supports sparse files only with TypeGNUSparse" }
+ 				format.mustNotBe(FormatGNU)
+ 			}
+-			whyNoUSTAR = "USTAR does not support sparse files"
++			whyNoUSTAR = func() string { return "USTAR does not support sparse files" }
+ 			format.mustNotBe(FormatUSTAR)
+ 		}
+ 	*/
+@@ -522,15 +526,21 @@
+ 		format.mayOnlyBe(wantFormat) // Set union of formats allowed and format wanted
+ 	}
+ 	if format == FormatUnknown {
++		describe := func(reason func() string) string {
++			if reason == nil {
++				return ""
++			}
++			return reason()
++		}
+ 		switch h.Format {
+ 		case FormatUSTAR:
+-			err = headerError{"Format specifies USTAR", whyNoUSTAR, whyOnlyPAX, whyOnlyGNU}
++			err = headerError{"Format specifies USTAR", describe(whyNoUSTAR), whyOnlyPAX, whyOnlyGNU}
+ 		case FormatPAX:
+-			err = headerError{"Format specifies PAX", whyNoPAX, whyOnlyGNU}
++			err = headerError{"Format specifies PAX", describe(whyNoPAX), whyOnlyGNU}
+ 		case FormatGNU:
+-			err = headerError{"Format specifies GNU", whyNoGNU, whyOnlyPAX}
++			err = headerError{"Format specifies GNU", describe(whyNoGNU), whyOnlyPAX}
+ 		default:
+-			err = headerError{whyNoUSTAR, whyNoPAX, whyNoGNU, whyOnlyPAX, whyOnlyGNU}
++			err = headerError{describe(whyNoUSTAR), describe(whyNoPAX), describe(whyNoGNU), whyOnlyPAX, whyOnlyGNU}
+ 		}
+ 	}
+ 	return format, paxHdrs, err
+diff --git a/src/archive/tar/writer.go b/src/archive/tar/writer.go
+--- a/src/archive/tar/writer.go
++++ b/src/archive/tar/writer.go
+@@ -453,7 +453,7 @@
+ // If the path is not splittable, then it will return ("", "", false).
+ func splitUSTARPath(name string) (prefix, suffix string, ok bool) {
+ 	length := len(name)
+-	if length <= nameSize || !isASCII(name) {
++	if length <= nameSize || length > prefixSize+1+nameSize || !isASCII(name) {
+ 		return "", "", false
+ 	} else if length > prefixSize+1 {
+ 		length = prefixSize + 1

@@ -1,0 +1,91 @@
+diff --git a/src/net/http/pattern.go b/src/net/http/pattern.go
+--- a/src/net/http/pattern.go
++++ b/src/net/http/pattern.go
+@@ -206,15 +206,31 @@
+ }
+ 
+ // relationship is a relationship between two patterns, p1 and p2.
+-type relationship string
++type relationship uint8
+ 
+ const (
+-	equivalent   relationship = "equivalent"   // both match the same requests
+-	moreGeneral  relationship = "moreGeneral"  // p1 matches everything p2 does & more
+-	moreSpecific relationship = "moreSpecific" // p2 matches everything p1 does & more
+-	disjoint     relationship = "disjoint"     // there is no request that both match
+-	overlaps     relationship = "overlaps"     // there is a request that both match, but neither is more specific
++	equivalent   relationship = iota + 1 // both match the same requests
++	moreGeneral                          // p1 matches everything p2 does & more
++	moreSpecific                         // p2 matches everything p1 does & more
++	disjoint                             // there is no request that both match
++	overlaps                             // there is a request that both match, but neither is more specific
+ )
++
++func (r relationship) String() string {
++	switch r {
++	case equivalent:
++		return "equivalent"
++	case moreGeneral:
++		return "moreGeneral"
++	case moreSpecific:
++		return "moreSpecific"
++	case disjoint:
++		return "disjoint"
++	case overlaps:
++		return "overlaps"
++	}
++	return fmt.Sprintf("relationship(%d)", uint8(r))
++}
+ 
+ // conflictsWith reports whether p1 conflicts with p2, that is, whether
+ // there is a request that both match but where neither is higher precedence
+diff --git a/src/net/http/routing_index_test.go b/src/net/http/routing_index_test.go
+--- a/src/net/http/routing_index_test.go
++++ b/src/net/http/routing_index_test.go
+@@ -16,26 +16,31 @@
+ 	// and compare conflicts found during indexing with those found
+ 	// by exhaustive comparison.
+ 	patterns := generatePatterns()
++	ids := make(map[*pattern]int, len(patterns))
++	for i, pat := range patterns {
++		ids[pat] = i
++	}
++	indexed := make([]bool, len(patterns))
+ 	var idx routingIndex
+ 	for i, pat := range patterns {
+-		got := indexConflicts(pat, &idx)
+-		want := trueConflicts(pat, patterns[:i])
+-		if !slices.Equal(got, want) {
+-			t.Fatalf("%q:\ngot  %q\nwant %q", pat, got, want)
++		idx.possiblyConflictingPatterns(pat, func(other *pattern) error {
++			if pat.conflictsWith(other) {
++				j, ok := ids[other]
++				if !ok || j >= i {
++					t.Fatalf("index returned unregistered pattern %q for %q", other, pat)
++				}
++				indexed[j] = true
++			}
++			return nil
++		})
++		for j, other := range patterns[:i] {
++			if want := pat.conflictsWith(other); indexed[j] != want {
++				t.Fatalf("conflict between %q and %q: index reports %t, want %t", pat, other, indexed[j], want)
++			}
++			indexed[j] = false
+ 		}
+ 		idx.addPattern(pat)
+ 	}
+-}
+-
+-func trueConflicts(pat *pattern, pats []*pattern) []string {
+-	var s []string
+-	for _, p := range pats {
+-		if pat.conflictsWith(p) {
+-			s = append(s, p.String())
+-		}
+-	}
+-	slices.Sort(s)
+-	return s
+ }
+ 
+ func indexConflicts(pat *pattern, idx *routingIndex) []string {

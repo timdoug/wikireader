@@ -1,0 +1,35 @@
+diff --git a/src/unicode/letter.go b/src/unicode/letter.go
+--- a/src/unicode/letter.go
++++ b/src/unicode/letter.go
+@@ -122,6 +122,9 @@
+ 
+ // is32 reports whether r is in the sorted slice of 32-bit ranges.
+ func is32(ranges []Range32, r uint32) bool {
++	if len(ranges) == 0 || r > ranges[len(ranges)-1].Hi {
++		return false
++	}
+ 	if len(ranges) <= linearMax {
+ 		for i := range ranges {
+ 			range_ := &ranges[i]
+@@ -358,6 +361,12 @@
+ 		return rune(asciiFold[r])
+ 	}
+ 
++	ranges := CaseRanges
++	if (len(caseOrbit) == 0 || r > rune(caseOrbit[len(caseOrbit)-1].From)) &&
++		(len(ranges) == 0 || uint32(r) > ranges[len(ranges)-1].Hi) {
++		return r
++	}
++
+ 	// Consult caseOrbit table for special cases.
+ 	lo := 0
+ 	hi := len(caseOrbit)
+@@ -378,7 +387,7 @@
+ 	// No folding specified. This is a one- or two-element
+ 	// equivalence class containing rune and ToLower(rune)
+ 	// and ToUpper(rune) if they are different from rune.
+-	if cr := lookupCaseRange(r, CaseRanges); cr != nil {
++	if cr := lookupCaseRange(r, ranges); cr != nil {
+ 		if l := convertCase(LowerCase, r, cr); l != r {
+ 			return l
+ 		}

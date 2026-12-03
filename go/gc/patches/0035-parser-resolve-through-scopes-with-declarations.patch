@@ -1,0 +1,71 @@
+diff --git a/src/go/parser/resolver.go b/src/go/parser/resolver.go
+--- a/src/go/parser/resolver.go
++++ b/src/go/parser/resolver.go
+@@ -26,6 +26,8 @@
+ 		topScope: pkgScope,
+ 		pkgScope: pkgScope,
+ 		depth:    1,
++		// Package declarations can be inserted while visiting an inner scope.
++		scopesWithDecls: []*ast.Scope{pkgScope},
+ 	}
+ 
+ 	for _, decl := range file.Decls {
+@@ -66,6 +68,10 @@
+ 	unresolved []*ast.Ident // unresolved identifiers
+ 	depth      int          // scope depth
+ 
++	// Identifier lookups only visit the package scope and inner scopes
++	// that contain declarations, in nesting order.
++	scopesWithDecls []*ast.Scope
++
+ 	// Label scopes
+ 	// (maintained by open/close LabelScope)
+ 	labelScope  *ast.Scope     // label scope for current function
+@@ -102,7 +108,18 @@
+ 	if debugResolve {
+ 		r.trace("closing scope")
+ 	}
++	last := len(r.scopesWithDecls) - 1
++	if r.scopesWithDecls[last] == r.topScope {
++		r.scopesWithDecls = r.scopesWithDecls[:last]
++	}
+ 	r.topScope = r.topScope.Outer
++}
++
++func (r *resolver) insert(scope *ast.Scope, obj *ast.Object) *ast.Object {
++	if scope == r.topScope && scope != r.pkgScope && len(scope.Objects) == 0 {
++		r.scopesWithDecls = append(r.scopesWithDecls, scope)
++	}
++	return scope.Insert(obj)
+ }
+ 
+ func (r *resolver) openLabelScope() {
+@@ -144,7 +161,7 @@
+ 			if debugResolve {
+ 				r.trace("declaring %s@%v", ident.Name, ident.Pos())
+ 			}
+-			if alt := scope.Insert(obj); alt != nil && r.declErr != nil {
++			if alt := r.insert(scope, obj); alt != nil && r.declErr != nil {
+ 				prevDecl := ""
+ 				if pos := alt.Pos(); pos.IsValid() {
+ 					prevDecl = r.sprintf("\n\tprevious declaration at %v", pos)
+@@ -171,7 +188,7 @@
+ 				if debugResolve {
+ 					r.trace("declaring %s@%v", ident.Name, ident.Pos())
+ 				}
+-				if alt := r.topScope.Insert(obj); alt != nil {
++				if alt := r.insert(r.topScope, obj); alt != nil {
+ 					ident.Obj = alt // redeclaration
+ 				} else {
+ 					n++ // new declaration
+@@ -202,8 +219,8 @@
+ 	if ident.Name == "_" {
+ 		return
+ 	}
+-	for s := r.topScope; s != nil; s = s.Outer {
+-		if obj := s.Lookup(ident.Name); obj != nil {
++	for i := len(r.scopesWithDecls) - 1; i >= 0; i-- {
++		if obj := r.scopesWithDecls[i].Lookup(ident.Name); obj != nil {
+ 			if debugResolve {
+ 				r.trace("resolved %v:%s to %v", ident.Pos(), ident.Name, obj)
+ 			}

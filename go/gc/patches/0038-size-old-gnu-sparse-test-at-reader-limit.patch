@@ -1,0 +1,23 @@
+diff --git a/src/archive/tar/reader_test.go b/src/archive/tar/reader_test.go
+--- a/src/archive/tar/reader_test.go
++++ b/src/archive/tar/reader_test.go
+@@ -1148,10 +1148,15 @@
+ 	}, {
+ 		input: makeInput(FormatGNU, "",
+ 			makeSparseStrings(func() sparseDatas {
+-				var datas sparseDatas
+-				// This is more than enough entries to exceed our limit.
+-				for i := range int64(1 << 20) {
+-					datas = append(datas, sparseEntry{i * 2, (i * 2) + 1})
++				var blk block
++				// Include an extension block beyond the sparse metadata limit.
++				// The reader stops at the limit with more entries still queued.
++				extensions := maxSpecialFileSize/blockSize + 1
++				entries := blk.toGNU().sparse().maxEntries() + extensions*blk.toSparse().maxEntries()
++				datas := make(sparseDatas, entries)
++				for i := range datas {
++					offset := 2 * int64(i)
++					datas[i] = sparseEntry{offset, offset + 1}
+ 				}
+ 				return datas
+ 			}())...),

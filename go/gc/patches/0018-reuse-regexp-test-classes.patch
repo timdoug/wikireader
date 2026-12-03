@@ -1,0 +1,160 @@
+diff --git a/src/regexp/syntax/parse_test.go b/src/regexp/syntax/parse_test.go
+--- a/src/regexp/syntax/parse_test.go
++++ b/src/regexp/syntax/parse_test.go
+@@ -6,6 +6,7 @@
+ 
+ import (
+ 	"fmt"
++	"slices"
+ 	"strings"
+ 	"testing"
+ 	"unicode"
+@@ -15,6 +16,16 @@
+ 	Regexp string
+ 	Dump   string
+ }
++
++// Build expected classes independently of the parser using Unicode's tables.
++// Walking the ranges avoids a search for every code point during test startup.
++var upperRanges = charClassRanges(unicode.Upper)
++var upperClass = charClassDump(upperRanges)
++var foldedUpperClass = charClassDump(foldCharClass(upperRanges))
++var canadianAboriginalClass = charClassDump(charClassRanges(unicode.Canadian_Aboriginal))
++var unassignedRanges = charClassRanges(unicode.Cn)
++var unassignedClass = charClassDump(unassignedRanges)
++var assignedClass = charClassDump(complementCharClass(unassignedRanges))
+ 
+ var parseTests = []parseTest{
+ 	// Base cases
+@@ -106,18 +117,18 @@
+ 	{`[\p{^Braille}]`, `cc{0x0-0x27ff 0x2900-0x10ffff}`},
+ 	{`[\P{^Braille}]`, `cc{0x2800-0x28ff}`},
+ 	{`[\pZ]`, `cc{0x20 0xa0 0x1680 0x2000-0x200a 0x2028-0x2029 0x202f 0x205f 0x3000}`},
+-	{`\p{Lu}`, mkCharClass(unicode.IsUpper)},
+-	{`\p{Uppercase_Letter}`, mkCharClass(unicode.IsUpper)},
+-	{`\p{upper case-let ter}`, mkCharClass(unicode.IsUpper)},
+-	{`\p{__upper case-let ter}`, mkCharClass(unicode.IsUpper)},
+-	{`\p{Canadian_Aboriginal}`, mkCharClass(func(r rune) bool { return unicode.In(r, unicode.Canadian_Aboriginal) })},
+-	{`[\p{Lu}]`, mkCharClass(unicode.IsUpper)},
+-	{`(?i)[\p{Lu}]`, mkCharClass(isUpperFold)},
++	{`\p{Lu}`, upperClass},
++	{`\p{Uppercase_Letter}`, upperClass},
++	{`\p{upper case-let ter}`, upperClass},
++	{`\p{__upper case-let ter}`, upperClass},
++	{`\p{Canadian_Aboriginal}`, canadianAboriginalClass},
++	{`[\p{Lu}]`, upperClass},
++	{`(?i)[\p{Lu}]`, foldedUpperClass},
+ 	{`\p{Any}`, `dot{}`},
+ 	{`\p{^Any}`, `cc{}`},
+ 	{`(?i)\p{ascii}`, `cc{0x0-0x7f 0x17f 0x212a}`},
+-	{`\p{Assigned}`, mkCharClass(func(r rune) bool { return !unicode.In(r, unicode.Cn) })},
+-	{`\p{^Assigned}`, mkCharClass(func(r rune) bool { return unicode.In(r, unicode.Cn) })},
++	{`\p{Assigned}`, assignedClass},
++	{`\p{^Assigned}`, unassignedClass},
+ 
+ 	// Hex, octal.
+ 	{`[\012-\234]\141`, `cat{cc{0xa-0x9c}lit{a}}`},
+@@ -395,39 +406,70 @@
+ 	b.WriteByte('}')
+ }
+ 
+-func mkCharClass(f func(rune) bool) string {
+-	re := &Regexp{Op: OpCharClass}
+-	lo := rune(-1)
+-	for i := rune(0); i <= unicode.MaxRune; i++ {
+-		if f(i) {
+-			if lo < 0 {
+-				lo = i
+-			}
+-		} else {
+-			if lo >= 0 {
+-				re.Rune = append(re.Rune, lo, i-1)
+-				lo = -1
+-			}
+-		}
+-	}
+-	if lo >= 0 {
+-		re.Rune = append(re.Rune, lo, unicode.MaxRune)
+-	}
+-	return dump(re)
+-}
+-
+-func isUpperFold(r rune) bool {
+-	if unicode.IsUpper(r) {
+-		return true
+-	}
+-	c := unicode.SimpleFold(r)
+-	for c != r {
+-		if unicode.IsUpper(c) {
+-			return true
+-		}
+-		c = unicode.SimpleFold(c)
+-	}
+-	return false
++func charClassDump(ranges []rune) string {
++	return dump(&Regexp{Op: OpCharClass, Rune: ranges})
++}
++
++// appendCharClassRange merges consecutive or overlapping sorted ranges.
++func appendCharClassRange(ranges []rune, lo, hi rune) []rune {
++	if last := len(ranges) - 1; last >= 0 && lo <= ranges[last]+1 {
++		ranges[last] = max(ranges[last], hi)
++		return ranges
++	}
++	return append(ranges, lo, hi)
++}
++
++func charClassRanges(table *unicode.RangeTable) []rune {
++	var ranges []rune
++	add := func(lo, hi, stride rune) {
++		if stride == 1 {
++			ranges = appendCharClassRange(ranges, lo, hi)
++			return
++		}
++		for r := lo; r <= hi; r += stride {
++			ranges = appendCharClassRange(ranges, r, r)
++		}
++	}
++	for _, entry := range table.R16 {
++		add(rune(entry.Lo), rune(entry.Hi), rune(entry.Stride))
++	}
++	for _, entry := range table.R32 {
++		add(rune(entry.Lo), rune(entry.Hi), rune(entry.Stride))
++	}
++	return ranges
++}
++
++func foldCharClass(ranges []rune) []rune {
++	var runes []rune
++	for i := 0; i < len(ranges); i += 2 {
++		for r := ranges[i]; r <= ranges[i+1]; r++ {
++			runes = append(runes, r)
++			for c := unicode.SimpleFold(r); c != r; c = unicode.SimpleFold(c) {
++				runes = append(runes, c)
++			}
++		}
++	}
++	slices.Sort(runes)
++	var folded []rune
++	for _, r := range runes {
++		folded = appendCharClassRange(folded, r, r)
++	}
++	return folded
++}
++
++func complementCharClass(ranges []rune) []rune {
++	var complement []rune
++	next := rune(0)
++	for i := 0; i < len(ranges); i += 2 {
++		if next < ranges[i] {
++			complement = append(complement, next, ranges[i]-1)
++		}
++		next = ranges[i+1] + 1
++	}
++	if next <= unicode.MaxRune {
++		complement = append(complement, next, unicode.MaxRune)
++	}
++	return complement
+ }
+ 
+ func TestFoldConstants(t *testing.T) {

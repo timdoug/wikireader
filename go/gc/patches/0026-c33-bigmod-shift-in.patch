@@ -1,0 +1,45 @@
+diff --git a/src/crypto/internal/fips140/bigmod/nat.go b/src/crypto/internal/fips140/bigmod/nat.go
+--- a/src/crypto/internal/fips140/bigmod/nat.go
++++ b/src/crypto/internal/fips140/bigmod/nat.go
+@@ -630,14 +630,7 @@
+ 	// based on whether 2x + b overflows m.
+ 	needSubtraction := no
+ 	for i := _W - 1; i >= 0; i-- {
+-		carry := (y >> i) & 1
+-		var borrow uint
+-		mask := ctMask(needSubtraction)
+-		for i := 0; i < size; i++ {
+-			l := xLimbs[i] ^ (mask & (xLimbs[i] ^ dLimbs[i]))
+-			xLimbs[i], carry = bits.Add(l, l, carry)
+-			dLimbs[i], borrow = bits.Sub(xLimbs[i], mLimbs[i], borrow)
+-		}
++		carry, borrow := shiftInBit(xLimbs, dLimbs, mLimbs, ctMask(needSubtraction), (y>>i)&1)
+ 		// Like in maybeSubtractModulus, we need the subtraction if either it
+ 		// didn't underflow (meaning 2x + b > m) or if computing 2x + b
+ 		// overflowed (meaning 2x + b > 2^_W*n > m).
+diff --git a/src/crypto/internal/fips140/bigmod/nat_test.go b/src/crypto/internal/fips140/bigmod/nat_test.go
+--- a/src/crypto/internal/fips140/bigmod/nat_test.go
++++ b/src/crypto/internal/fips140/bigmod/nat_test.go
+@@ -114,9 +114,6 @@
+ }
+ 
+ func TestShiftIn(t *testing.T) {
+-	if bits.UintSize != 64 {
+-		t.Skip("examples are only valid in 64 bit")
+-	}
+ 	examples := []struct {
+ 		m, x, expected []byte
+ 		y              uint64
+@@ -144,7 +141,11 @@
+ 
+ 	for i, tt := range examples {
+ 		m := modulusFromBytes(tt.m)
+-		got := natFromBytes(tt.x).ExpandFor(m).shiftIn(uint(tt.y), m)
++		got := natFromBytes(tt.x).ExpandFor(m)
++		if bits.UintSize == 32 {
++			got.shiftIn(uint(tt.y>>32), m)
++		}
++		got.shiftIn(uint(tt.y), m)
+ 		if exp := natFromBytes(tt.expected).ExpandFor(m); got.Equal(exp) != 1 {
+ 			t.Errorf("%d: got %v, expected %v", i, got, exp)
+ 		}

@@ -1,0 +1,26 @@
+diff --git a/src/archive/tar/strconv.go b/src/archive/tar/strconv.go
+--- a/src/archive/tar/strconv.go
++++ b/src/archive/tar/strconv.go
+@@ -179,12 +179,16 @@
+ 		f.err = ErrFieldTooLong
+ 	}
+ 
+-	s := strconv.FormatInt(x, 8)
+-	// Add leading zeros, but leave room for a NUL.
+-	if n := len(b) - len(s) - 1; n > 0 {
+-		s = strings.Repeat("0", n) + s
+-	}
+-	f.formatString(b, s)
++	// Preserve the single-digit zero fallback for a one-byte field.
++	if len(b) == 1 {
++		b[0] = '0'
++		return
++	}
++	b[len(b)-1] = 0
++	for i := len(b) - 2; i >= 0; i-- {
++		b[i] = '0' + byte(x&7)
++		x >>= 3
++	}
+ }
+ 
+ // fitsInOctal reports whether the integer x fits in a field n-bytes long

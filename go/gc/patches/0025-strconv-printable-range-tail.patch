@@ -1,0 +1,16 @@
+diff --git a/src/strconv/quote.go b/src/strconv/quote.go
+--- a/src/strconv/quote.go
++++ b/src/strconv/quote.go
+@@ -546,6 +546,12 @@
+ 	}
+ 
+ 	rr, isPrint, isNotPrint := uint32(r), isPrint32, isNotPrint32
++	last := len(isPrint) - 2
++	if rr > isPrint[last-1] && r >= 0x20000 {
++		// The final pair covers every possible match above the preceding range.
++		return isPrint[last] <= rr && rr <= isPrint[last+1]
++	}
++
+ 	i, _ := bsearch(isPrint, rr)
+ 	if i >= len(isPrint) || rr < isPrint[i&^1] || isPrint[i|1] < rr {
+ 		return false

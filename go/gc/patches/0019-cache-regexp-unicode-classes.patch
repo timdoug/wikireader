@@ -1,0 +1,58 @@
+diff --git a/src/regexp/syntax/parse.go b/src/regexp/syntax/parse.go
+--- a/src/regexp/syntax/parse.go
++++ b/src/regexp/syntax/parse.go
+@@ -124,6 +124,11 @@
+ 	runeSize = 4 // rune is int32
+ )
+ 
++type unicodeClassKey struct {
++	table, fold *unicode.RangeTable
++	sign        int
++}
++
+ type parser struct {
+ 	flags       Flags     // parse mode flags
+ 	stack       []*Regexp // stack of parsed expressions
+@@ -136,6 +141,11 @@
+ 	repeats     int64             // product of all repetitions seen
+ 	height      map[*Regexp]int   // regexp height, for height limit check
+ 	size        map[*Regexp]int64 // regexp compiled size, for size limit check
++
++	// Cache one expanded Unicode class after it repeats. Keep the cached
++	// slice separate from the mutable rune slices in the parse tree.
++	lastUnicodeClass unicodeClassKey
++	lastUnicodeRunes []rune
+ }
+ 
+ func (p *parser) newRegexp(op Op) *Regexp {
+@@ -1807,7 +1817,17 @@
+ 		sign = -sign
+ 	}
+ 
+-	if p.flags&FoldCase == 0 || fold == nil {
++	if p.flags&FoldCase == 0 {
++		fold = nil
++	}
++	key := unicodeClassKey{tab, fold, sign}
++	atStart := len(r) == 0
++	repeated := atStart && p.lastUnicodeClass == key
++	if repeated && p.lastUnicodeRunes != nil {
++		return append(r, p.lastUnicodeRunes...), t, nil
++	}
++
++	if fold == nil {
+ 		if sign > 0 {
+ 			r = appendTable(r, tab)
+ 		} else {
+@@ -1827,6 +1847,11 @@
+ 		} else {
+ 			r = appendNegatedClass(r, tmp)
+ 		}
++	}
++	if repeated {
++		p.lastUnicodeRunes = append(p.lastUnicodeRunes[:0], r...)
++	} else if atStart {
++		p.lastUnicodeClass, p.lastUnicodeRunes = key, nil
+ 	}
+ 	return r, t, nil
+ }
