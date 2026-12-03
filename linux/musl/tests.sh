@@ -3,8 +3,7 @@
 # compiler, once musl and the shared runtimes are installed (make -C linux
 # libc runs musl/build.sh, toolchain.sh final, then this). app-test.py runs
 # those in linux/artifacts from the SD card. The compiler is the toolchain's
-# gcc, or its clang (linux/llvm-world.sh, with WR_ARTIFACTS for the output);
-# the C++ test needs a C++ compiler, which the LLVM toolchain lacks so far.
+# gcc, or its clang (linux/llvm-world.sh, with WR_ARTIFACTS for the output).
 set -eu
 
 if [ "$(uname -s)" != Linux ]; then
@@ -88,9 +87,15 @@ esac
 "$cc" -std=gnu11 -Os -Wall -Werror $atomic_flags -pthread "$src/atomic-test.c" \
 	-latomic -o "$out/atomic-test"
 rm -f "$out/cxx-test"
-if [ -x "$cxx" ]; then
-	"$cxx" -Os -Wall -Werror -pthread "$src/cxx-test.cc" -latomic -o "$out/cxx-test"
+"$cxx" -Os -Wall -Werror $atomic_flags -pthread "$src/cxx-test.cc" \
+	-latomic -o "$out/cxx-test"
+if [ "$cc" = "${cross}gcc" ]; then
 	python3 "$root/host-tools/toolchain-c33/gcc/tools/check-runtime.py" "$prefix" "$out/cxx-test"
+else
+	unwind=$prefix/$target/sysroot/usr/lib/libunwind.so.1
+	"${cross}readelf" -d "$out/cxx-test" | grep -F '[libunwind.so.1]'
+	python3 "$root/host-tools/toolchain-c33/gcc/tools/check-eh-table.py" \
+		"$unwind" "$out/cxx-test"
 fi
 
 "${cross}size" "$build_dir/smoke" "$build_dir/smoke-static"

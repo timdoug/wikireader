@@ -35,12 +35,20 @@ are built against Linux 7.4's UAPI headers, `BR2_TOOLCHAIN_EXTERNAL_HEADERS_7_4`
 decode 7.4's structures (patch 0011). Validated 2026-12-02 in wremu on those
 headers: `boot-test.sh`, `app-test.py` and `cc-test.py` pass for both the
 GCC world and the LLVM one (`llvm-world.sh`, README "Building with LLVM"),
-except the LLVM world's C++ test, unbuildable until LLVM has a C++ runtime. The
-C++ test's `terminate called after throwing an instance of 'Thrown'` came
+with the LLVM C++ test absent in that build. The GCC C++ test's
+`terminate called after throwing an instance of 'Thrown'` came
 back once on the GCC world that day and passed on the rerun. Measured with `compare-images.py` against the 2026.08.1
 image, boot to the prompt (4.24 against 4.21 s), exec time (59 ms), startx
 (25.5 s) and memory at the prompt (22,848 KB) are the same, and 20 KB less
 is available with X up.
+
+The LLVM toolchain now installs libc++, libc++abi and libunwind in its
+sysroot. The C33 unwinder finds each module's frame tables and data
+pointer through musl's FDPIC load map. Buildroot copies the shared
+runtimes into the root image. On 2026-12-02 the rebuilt LLVM image passed
+`boot-test.sh`, `app-test.py`, `cc-test.py` and `x11/run.py` through
+Grifo in wremu. Static and dynamic C++20 smoke programs also passed.
+
 The series keeps upstream's deferred NOMMU region registration and error
 cleanup, and drops our duplicate mapping-count check. C33 uses the generic
 syscall-entry API and exposes its existing register set to ptrace;

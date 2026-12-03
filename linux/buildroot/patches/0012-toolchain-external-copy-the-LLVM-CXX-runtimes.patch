@@ -1,0 +1,20 @@
+Subject: [PATCH] toolchain-external: copy the LLVM C++ runtimes
+
+BR2_INSTALL_LIBSTDCPP also represents C++ support for the C33 clang
+toolchain. Install the versioned LLVM libraries from its sysroot.
+
+diff --git a/toolchain/toolchain-external/pkg-toolchain-external.mk b/toolchain/toolchain-external/pkg-toolchain-external.mk
+--- a/toolchain/toolchain-external/pkg-toolchain-external.mk
++++ b/toolchain/toolchain-external/pkg-toolchain-external.mk
+@@ -164,7 +164,11 @@ TOOLCHAIN_EXTERNAL_LIBS += libc.so
+ endif
+ 
+ ifeq ($(BR2_INSTALL_LIBSTDCPP),y)
++ifeq ($(BR2_c33)$(BR2_TOOLCHAIN_EXTERNAL_CLANG),yy)
++TOOLCHAIN_EXTERNAL_LIBS += libc++.so.* libc++abi.so.* libunwind.so.*
++else
+ TOOLCHAIN_EXTERNAL_LIBS += libstdc++.so.*
++endif
+ endif
+ 
+ ifeq ($(BR2_TOOLCHAIN_HAS_FORTRAN),y)

@@ -10,10 +10,15 @@
 #include "C33.h"
 #include "C33MachineFunctionInfo.h"
 #include "C33TargetTransformInfo.h"
+#include "MCTargetDesc/C33BaseInfo.h"
 #include "TargetInfo/C33TargetInfo.h"
+#include "llvm/BinaryFormat/Dwarf.h"
+#include "llvm/CodeGen/MachineModuleInfoImpls.h"
 #include "llvm/CodeGen/Passes.h"
 #include "llvm/CodeGen/TargetLoweringObjectFileImpl.h"
 #include "llvm/CodeGen/TargetPassConfig.h"
+#include "llvm/MC/MCExpr.h"
+#include "llvm/MC/MCStreamer.h"
 #include "llvm/MC/TargetRegistry.h"
 #include "llvm/Support/Compiler.h"
 
@@ -27,6 +32,54 @@ extern "C" LLVM_ABI LLVM_EXTERNAL_VISIBILITY void LLVMInitializeC33Target() {
   initializeC33DelaySlotFillerPass(PR);
 }
 
+namespace {
+class C33TargetObjectFile : public TargetLoweringObjectFileELF {
+public:
+  void Initialize(MCContext &Ctx, const TargetMachine &TM) override {
+    TargetLoweringObjectFileELF::Initialize(Ctx, TM);
+    if (TM.getTargetTriple().isOSLinux()) {
+      // FDPIC text and data can move independently. The LSDA is in text,
+      // while the personality descriptor and RTTI are reached via data.
+      LSDAEncoding = dwarf::DW_EH_PE_pcrel | dwarf::DW_EH_PE_sdata4;
+      PersonalityEncoding = TTypeEncoding =
+          dwarf::DW_EH_PE_datarel | dwarf::DW_EH_PE_sdata4 |
+          dwarf::DW_EH_PE_indirect;
+    }
+  }
+
+  void emitPersonalityValueImpl(MCStreamer &Streamer, const DataLayout &DL,
+                                const MCSymbol *Sym,
+                                const MachineModuleInfo *MMI) const override {
+    if ((getPersonalityEncoding() & 0x70) != dwarf::DW_EH_PE_datarel) {
+      TargetLoweringObjectFileELF::emitPersonalityValueImpl(Streamer, DL, Sym,
+                                                           MMI);
+      return;
+    }
+    MCContext &Ctx = Streamer.getContext();
+    Streamer.emitValue(MCSpecifierExpr::create(MCSymbolRefExpr::create(Sym, Ctx),
+                                              C33::S_FUNCDESC, Ctx),
+                       DL.getPointerSize());
+  }
+
+  const MCExpr *getTTypeGlobalReference(const GlobalValue *GV, unsigned Encoding,
+                                       const TargetMachine &TM,
+                                       MachineModuleInfo *MMI,
+                                       MCStreamer &Streamer) const override {
+    if ((Encoding & 0x70) != dwarf::DW_EH_PE_datarel)
+      return TargetLoweringObjectFileELF::getTTypeGlobalReference(
+          GV, Encoding, TM, MMI, Streamer);
+
+    MCSymbol *Stub = getSymbolWithGlobalValueBase(GV, ".DW.stub", TM);
+    auto &Entry = MMI->getObjFileInfo<MachineModuleInfoELF>().getGVStubEntry(Stub);
+    if (!Entry.getPointer())
+      Entry = {TM.getSymbol(GV), !GV->hasLocalLinkage()};
+    MCContext &Ctx = Streamer.getContext();
+    return MCSpecifierExpr::create(MCSymbolRefExpr::create(Stub, Ctx),
+                                   C33::S_DPREL, Ctx);
+  }
+};
+} // namespace
+
 C33TargetMachine::C33TargetMachine(const Target &T, const Triple &TT,
                                    StringRef CPU, StringRef FS,
                                    const TargetOptions &Options,
@@ -37,7 +90,7 @@ C33TargetMachine::C33TargetMachine(const Target &T, const Triple &TT,
                                RM.value_or(TT.isOSLinux() ? Reloc::PIC_
                                                           : Reloc::Static),
                                getEffectiveCodeModel(CM, CodeModel::Small), OL),
-      TLOF(std::make_unique<TargetLoweringObjectFileELF>()),
+      TLOF(std::make_unique<C33TargetObjectFile>()),
       Subtarget(TT, CPU, FS, *this) {
   initAsmInfo();
 }

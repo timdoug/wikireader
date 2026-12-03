@@ -46,7 +46,7 @@ XSERVER_XORG_SERVER_CONF_OPTS += \
 	--disable-xf86-input-inputtest \
 	--with-default-font-path=built-ins --with-xkb-output=/tmp \
 	CFLAGS="$(TARGET_CFLAGS) -I$(STAGING_DIR)/usr/include/pixman-1 \
-		-DXKB_COMPILED_KEYMAP=\\\"$(WR_XORG_KEYMAP)\\\""
+		-DXKB_COMPILED_KEYMAP=$(WR_XORG_KEYMAP)"
 XSERVER_XORG_SERVER_CONF_ENV += \
 	LDFLAGS="$(TARGET_LDFLAGS) -Wl,-z,stack-size=131072"
 endif

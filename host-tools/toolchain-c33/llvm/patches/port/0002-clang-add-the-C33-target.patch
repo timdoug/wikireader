@@ -184,7 +184,27 @@ diff --git a/clang/lib/Driver/ToolChains/Linux.cpp b/clang/lib/Driver/ToolChains
      return ToolChain::RLT_CompilerRT;
    return Generic_ELF::GetDefaultRuntimeLibType();
  }
-@@ -1045,7 +1045,7 @@
+@@ -391,9 +391,18 @@
+ }
+
+ ToolChain::CXXStdlibType Linux::GetDefaultCXXStdlibType() const {
+-  if (getTriple().isAndroid())
++  if (getTriple().isAndroid() || getArch() == llvm::Triple::c33)
+     return ToolChain::CST_Libcxx;
+   return ToolChain::CST_Libstdcxx;
++}
++
++void Linux::AddCXXStdlibLibArgs(const ArgList &Args,
++                                ArgStringList &CmdArgs) const {
++  Generic_ELF::AddCXXStdlibLibArgs(Args, CmdArgs);
++  if (getArch() == llvm::Triple::c33 && GetCXXStdlibType(Args) == CST_Libcxx) {
++    CmdArgs.push_back("-lc++abi");
++    CmdArgs.push_back("-lunwind");
++  }
+ }
+
+ bool Linux::HasNativeLLVMSupport() const { return true; }
+@@ -1045,7 +1054,7 @@
  }
  
  const char *Linux::getDefaultLinker() const {
@@ -193,3 +213,15 @@ diff --git a/clang/lib/Driver/ToolChains/Linux.cpp b/clang/lib/Driver/ToolChains
      return "ld.lld";
    return Generic_ELF::getDefaultLinker();
  }
+diff --git a/clang/lib/Driver/ToolChains/Linux.h b/clang/lib/Driver/ToolChains/Linux.h
+--- a/clang/lib/Driver/ToolChains/Linux.h
++++ b/clang/lib/Driver/ToolChains/Linux.h
+@@ -47,6 +47,8 @@
+   RuntimeLibType GetDefaultRuntimeLibType() const override;
+   unsigned GetDefaultDwarfVersion() const override;
+   CXXStdlibType GetDefaultCXXStdlibType() const override;
++  void AddCXXStdlibLibArgs(const llvm::opt::ArgList &Args,
++                          llvm::opt::ArgStringList &CmdArgs) const override;
+   bool
+   IsAArch64OutlineAtomicsDefault(const llvm::opt::ArgList &Args) const override;
+   bool isPIEDefault(const llvm::opt::ArgList &Args) const override;

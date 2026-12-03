@@ -37,6 +37,7 @@ enum Specifier : uint16_t {
   S_AL,      // sym@al
   S_DOFF_HI, // doff_hi(sym)
   S_DOFF_LO, // doff_lo(sym)
+  S_DPREL,    // dprel(sym): sym's byte offset from __dp
   S_FUNCDESC, // funcdesc(sym): the address of sym's canonical descriptor
   S_TLSLE,    // tlsle(sym): sym's offset from the thread pointer, local exec
   S_TLSIE,    // tlsie(sym): the same, resolved at load time (initial exec)
@@ -46,7 +47,7 @@ enum Specifier : uint16_t {
 
 // A specifier of a data word, which always leaves a relocation.
 inline bool isDataSpecifier(uint16_t S) {
-  return S == S_FUNCDESC || S == S_TLSLE || S == S_TLSIE || S == S_TLSMOD ||
+  return S == S_DPREL || S == S_FUNCDESC || S == S_TLSLE || S == S_TLSIE || S == S_TLSMOD ||
          S == S_TLSOFF;
 }
 

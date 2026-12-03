@@ -1,8 +1,6 @@
 # Over wikireader_defconfig: the all-LLVM toolchain of linux/llvm-toolchain.sh,
-# clang as Buildroot's external toolchain (patch 0010). It lacks a C++
-# runtime so far, so C++ and the gdbserver copied from GCC's toolchain are
-# off, and packages that depend on them drop out.
+# clang as Buildroot's external toolchain (patch 0010). The toolchain
+# installs libc++, libc++abi and libunwind, and doesn't build gdbserver.
 BR2_TOOLCHAIN_EXTERNAL_PATH="$(HOME)/wr-linux/llvm/install"
 BR2_TOOLCHAIN_EXTERNAL_CLANG=y
-# BR2_TOOLCHAIN_EXTERNAL_CXX is not set
 # BR2_TOOLCHAIN_EXTERNAL_GDB_SERVER_COPY is not set

@@ -1,6 +1,6 @@
 #!/bin/sh
 # The Linux image built by LLVM alone, in the wr-linux VM: clang, lld and
-# compiler-rt from host-tools/toolchain-c33/llvm, musl built by them
+# the LLVM runtimes from host-tools/toolchain-c33/llvm, musl built by them
 # (linux/llvm-toolchain.sh), Buildroot's root image over that toolchain
 # (linux/buildroot/llvm.fragment) and the kernel with make LLVM=.
 #
@@ -8,10 +8,8 @@
 #
 # Everything goes to its own directories, $guest_root/llvm in the VM and
 # linux/artifacts/llvm here, beside the GCC world's, which stays as it was.
-# The VM's sources (make -C linux fetch) are shared.  Without a C++ runtime
-# for LLVM yet, the image leaves out what needs C++: the modular X server
-# (KDrive's Xfbdev takes its place) and gdbserver.  JOBS sets the
-# parallelism, 4 by default; every step runs at the lowest priority.
+# The VM's sources (make -C linux fetch) are shared. JOBS sets the
+# parallelism, 4 by default, and every step runs at the lowest priority.
 set -eu
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$root"

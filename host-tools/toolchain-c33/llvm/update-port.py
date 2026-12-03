@@ -30,6 +30,8 @@ PATCHES = {
     'port/0003-lld-add-the-C33-target.patch': lambda p: p.startswith('lld/'),
     'port/0006-compiler-rt-add-the-C33-target.patch':
         lambda p: p.startswith('compiler-rt/'),
+    'port/0007-libunwind-add-the-C33-FDPIC-target.patch':
+        lambda p: p.startswith(('libunwind/', 'libcxxabi/')),
 }
 
 # lld/ELF/ScriptParser.cpp: the C33 output format belongs to the port, the
@@ -64,6 +66,10 @@ def header(patch):
     text = (HERE / 'patches' / patch).read_text()
     return text[:text.index('diff --git')]
 
+
+for runtime in ('libcxx', 'libcxxabi', 'libunwind', 'runtimes'):
+    if (TREE / runtime).exists() and not git('ls-tree', 'HEAD', runtime):
+        sys.exit(f'HEAD is missing pristine {runtime}/. Use a baseline with the runtime sources.')
 
 status = git('status', '--porcelain', '--untracked-files=all').splitlines()
 added = sorted(l[3:] for l in status if l.startswith('??') and not l.endswith('.DS_Store'))

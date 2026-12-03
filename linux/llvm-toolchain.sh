@@ -8,7 +8,7 @@
 # binary tools. The sysroot, c33-linux-musl/sysroot, holds the kernel's
 # UAPI headers and musl, built with them, and clang's resource directory
 # holds compiler-rt (runtimes.sh). Cross builds call the compilers by the
-# target's names, c33-linux-musl-clang and -cpp, and
+# target's names, c33-linux-musl-clang, -clang++ and -cpp, and
 # c33-unknown-linux-musl.cfg in the same directory sets the sysroot; the
 # LLVM binary tools are c33-linux-musl-ar, -nm and so on. The kernel builds
 # with make LLVM=$guest_root/llvm/install/bin/ (linux/build.sh with WR_LLVM
@@ -50,9 +50,7 @@ done
 # The target's names. The part of the name before -clang or -cpp (the
 # preprocessor) selects clang's target, and the configuration file named
 # after the normalized triple, c33-unknown-linux-musl.cfg, read from the
-# directory of the clang binary, adds the sysroot. -clang++ is left out
-# until a C++ runtime exists, since Buildroot's C++ check passes whenever
-# the name exists.
+# directory of the clang binary, adds the sysroot.
 for t in clang cpp; do
 	ln -sf clang "$bin/$target-$t"
 done
@@ -89,5 +87,9 @@ ln -sf ../usr/lib/libc.so "$sysroot/lib/ld-musl-c33.so.1"
 rtdir=$(dirname "$("$bin/$target-clang" -print-libgcc-file-name)")
 cp "$rtdir/libclang_rt.atomic.so" "$sysroot/lib/"
 ln -sf ../../lib/libclang_rt.atomic.so "$sysroot/usr/lib/libatomic.so"
+
+LLVM_BIN=$bin SYSROOT=$sysroot \
+	"$root/host-tools/toolchain-c33/llvm/cxx-runtimes.sh" "$llvm"
+ln -sf clang "$bin/$target-clang++"
 
 printf '%s\n' "LLVM toolchain installed in $install"

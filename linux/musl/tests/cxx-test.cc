@@ -7,6 +7,7 @@
 #include <atomic>
 #include <cstdio>
 #include <cstdint>
+#include <exception>
 #include <functional>
 #include <iostream>
 #include <map>
@@ -154,7 +155,7 @@ static void exceptions(void)
 
 	// Thrown from inside libstdc++.
 	try {
-		std::stoi("not a number");
+		(void)std::stoi("not a number");
 		CHECK(false);
 	} catch (const std::invalid_argument &) {
 	}
@@ -391,7 +392,7 @@ static void exception_bench()
 		try { (void)std::vector<int>().at(3); CHECK(false); }
 		catch (const std::out_of_range &) { }
 	}
-	std::printf("BENCH libstdc++ throw: %lld ns\n", (now() - start) / 32);
+	std::printf("BENCH vector::at throw: %lld ns\n", (now() - start) / 32);
 	std::puts(failures ? "BENCH FAIL" : "BENCH PASS");
 }
 

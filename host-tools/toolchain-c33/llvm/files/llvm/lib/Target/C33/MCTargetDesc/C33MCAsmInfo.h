@@ -20,6 +20,9 @@ class C33MCAsmInfo : public MCAsmInfoELF {
 public:
   explicit C33MCAsmInfo(const Triple &TT, const MCTargetOptions &Options);
 
+  const MCExpr *getExprForPersonalitySymbol(const MCSymbol *Sym,
+                                           unsigned Encoding,
+                                           MCStreamer &Streamer) const override;
   void printSpecifierExpr(raw_ostream &OS,
                           const MCSpecifierExpr &Expr) const override;
   bool evaluateAsRelocatableImpl(const MCSpecifierExpr &Expr, MCValue &Res,

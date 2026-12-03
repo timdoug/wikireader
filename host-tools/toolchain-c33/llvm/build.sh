@@ -31,7 +31,7 @@ link_jobs=${LINK_JOBS:-2}
 	"$work/$tarball" \
 	dad1251bcc0b96000c6dc68097b571b7de9794cb77c30c0adbd35d297de6923c
 
-PREPARE_SOURCE_MEMBERS="llvm clang lld compiler-rt libunwind cmake third-party libc" \
+PREPARE_SOURCE_MEMBERS="llvm clang lld compiler-rt runtimes libunwind libcxxabi libcxx cmake third-party libc" \
 	"$here/../tools/prepare-source.sh" "$src" "$work/$tarball" \
 	"$here/files" "$here/patches"
 

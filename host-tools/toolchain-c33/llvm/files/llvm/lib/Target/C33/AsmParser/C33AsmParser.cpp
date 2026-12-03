@@ -235,6 +235,7 @@ bool C33AsmParser::parsePrimaryExpr(const MCExpr *&Res, SMLoc &EndLoc) {
     uint16_t Spec = StringSwitch<uint16_t>(Lexer.getTok().getIdentifier().lower())
                         .Case("doff_hi", C33::S_DOFF_HI)
                         .Case("doff_lo", C33::S_DOFF_LO)
+                        .Case("dprel", C33::S_DPREL)
                         .Case("funcdesc", C33::S_FUNCDESC)
                         .Case("tlsle", C33::S_TLSLE)
                         .Case("tlsie", C33::S_TLSIE)

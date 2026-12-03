@@ -7,25 +7,31 @@ With XKB_COMPILED_KEYMAP defined, a device's keymap is read from that
 .xkm file rather than compiled by running xkbcomp, which needs fork and
 the rules and component files on the target.
 
+Stringify the path in the source so the configure probes and the build
+can pass the same flag without shell quoting.
+
 Signed-off-by: Tim Douglas <me@timdoug.com>
 Upstream: N/A a WikiReader without an MMU
 ---
- xkb/ddxLoad.c | 22 ++++++++++++++++++++++
- 1 file changed, 22 insertions(+)
+ xkb/ddxLoad.c | 27 +++++++++++++++++++++++++++
+ 1 file changed, 27 insertions(+)
 
 diff --git a/xkb/ddxLoad.c b/xkb/ddxLoad.c
 index bbe3952..7585a2f 100644
 --- a/xkb/ddxLoad.c
 +++ b/xkb/ddxLoad.c
-@@ -473,6 +473,28 @@ XkbCompileKeymapForDevice(DeviceIntPtr dev, XkbRMLVOSet * rmlvo, int need)
+@@ -473,6 +473,33 @@ XkbCompileKeymapForDevice(DeviceIntPtr dev, XkbRMLVOSet * rmlvo, int need)
      XkbComponentNamesRec kccgst = { 0 };
      char name[PATH_MAX];
  
 +#ifdef XKB_COMPILED_KEYMAP
++#define XKB_STRINGIFY_(path) #path
++#define XKB_STRINGIFY(path) XKB_STRINGIFY_(path)
 +    /* Every keyboard gets the keymap xkbcomp compiled when the server was
 +       built, so that starting needs neither xkbcomp nor the rules. */
 +    {
-+        FILE *file = fopen(XKB_COMPILED_KEYMAP, "r");
++        const char *path = XKB_STRINGIFY(XKB_COMPILED_KEYMAP);
++        FILE *file = fopen(path, "r");
 +
 +        if (file) {
 +            unsigned missing = XkmReadFile(file, need, XkmAllIndicesMask,
@@ -39,8 +45,10 @@ index bbe3952..7585a2f 100644
 +                xkb = NULL;
 +            }
 +        }
-+        LogMessage(X_WARNING, "XKB: cannot load %s\n", XKB_COMPILED_KEYMAP);
++        LogMessage(X_WARNING, "XKB: cannot load %s\n", path);
 +    }
++#undef XKB_STRINGIFY
++#undef XKB_STRINGIFY_
 +#endif
 +
      if (XkbRMLVOtoKcCGST(dev, rmlvo, &kccgst)) {

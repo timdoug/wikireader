@@ -1,9 +1,9 @@
 # LLVM for the C33
 
 An LLVM 23.1.7 back end for the Seiko Epson S1C33 PE core, with clang, the
-integrated assembler, lld and compiler-rt's builtins: a C toolchain for the
-WikiReader without GNU tools.  The ABI is GCC's (`../gcc/ABI.md`), so
-objects from the two compilers link together.
+integrated assembler, lld and compiler-rt's builtins. On Linux the
+toolchain also builds C++ with libc++, libc++abi and libunwind. It uses
+GCC's C33 ABI (`../gcc/ABI.md`).
 
     build.sh        the tarball, files/ and patches/ into work/llvm-src,
                     built into work/llvm-build (clang, lld, llc, llvm-mc,
@@ -14,6 +14,8 @@ objects from the two compilers link together.
                     mini-libc into work/llvm-runtimes; with a Linux sysroot,
                     compiler-rt's builtins, crtbegin, crtend and
                     libclang_rt.atomic.so for c33-unknown-linux-musl too
+    cxx-runtimes.sh libc++, libc++abi and libunwind for C33 Linux, built
+                    together and installed in the musl sysroot
     files/          the new files: llvm/lib/Target/C33, its ELF relocation
                     list, clang's target and ABI, lld's ELF/Arch/C33.cpp
     patches/        port/ registers the target in LLVM, clang, lld and
@@ -101,6 +103,14 @@ The clang driver links Linux programs with lld and compiler-rt, dynamic by
 default:
 
     clang --target=c33-unknown-linux-musl --sysroot=SYSROOT -O2 foo.c
+
+`c33-linux-musl-clang++` uses the same sysroot and links libc++, libc++abi
+and libunwind. A landing pad receives the exception pointer in %r4 and the
+selector in %r5. The call-frame entries and language-specific tables are
+PC-relative, and references to personality descriptors and type info go
+through %r15-relative slots in writable data. Libunwind uses musl's
+`dl_iterate_phdr` load maps to find the frame tables and recover %r15
+when unwinding across modules.
 
 musl builds with clang and lld, libc.so (which is ld.so) included,
 configured with `CC="clang --target=c33-unknown-linux-musl"`,

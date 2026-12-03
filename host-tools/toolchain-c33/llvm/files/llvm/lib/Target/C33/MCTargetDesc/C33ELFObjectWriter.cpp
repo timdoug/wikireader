@@ -52,6 +52,8 @@ unsigned C33ELFObjectWriter::getRelocType(const MCFixup &Fixup,
     return ELF::R_C33_16;
   case FK_Data_4:
     switch (Target.getSpecifier()) {
+    case C33::S_DPREL:
+      return ELF::R_C33_DPREL32;
     case C33::S_FUNCDESC:
       return ELF::R_C33_FUNCDESC;
     case C33::S_TLSLE:

@@ -121,6 +121,37 @@ diff --git a/lld/ELF/InputSection.cpp b/lld/ELF/InputSection.cpp
      return s.getVA(ctx, 0) + ctx.arg.wordsize * 2 +
             ((tls->p_vaddr - ctx.arg.wordsize * 2) & (tls->p_align - 1));
    case EM_MIPS:
+@@ -807,6 +808,7 @@
+   case R_DTPREL:
+   case R_RELAX_GOT_PC_NOPIC:
+   case RE_AARCH64_AUTH:
++  case RE_C33_DPREL: // C33::relocate subtracts __dp.
+   case RE_RISCV_ADD:
+   case RE_RISCV_LEB128:
+     return r.sym->getVA(ctx, a);
+diff --git a/lld/ELF/Relocations.cpp b/lld/ELF/Relocations.cpp
+--- a/lld/ELF/Relocations.cpp
++++ b/lld/ELF/Relocations.cpp
+@@ -147,7 +147,7 @@
+ static bool isRelExpr(RelExpr expr) {
+   return oneof<R_PC, R_GOTREL, R_GOTPLTREL, RE_ARM_PCA, RE_MIPS_GOTREL,
+                RE_PPC64_CALL, RE_AARCH64_PAGE_PC, R_RELAX_GOT_PC,
+-               RE_RISCV_PC_INDIRECT, RE_LOONGARCH_PAGE_PC,
++               RE_C33_DPREL, RE_RISCV_PC_INDIRECT, RE_LOONGARCH_PAGE_PC,
+                RE_LOONGARCH_PC_INDIRECT>(expr);
+ }
+
+diff --git a/lld/ELF/Relocations.h b/lld/ELF/Relocations.h
+--- a/lld/ELF/Relocations.h
++++ b/lld/ELF/Relocations.h
+@@ -99,6 +99,7 @@
+   RE_AARCH64_AUTH,
+   RE_ARM_PCA,
+   RE_ARM_SBREL,
++  RE_C33_DPREL,
+   RE_MIPS_GOTREL,
+   RE_MIPS_GOT_GP,
+   RE_MIPS_GOT_GP_PC,
 diff --git a/lld/ELF/ScriptParser.cpp b/lld/ELF/ScriptParser.cpp
 --- a/lld/ELF/ScriptParser.cpp
 +++ b/lld/ELF/ScriptParser.cpp

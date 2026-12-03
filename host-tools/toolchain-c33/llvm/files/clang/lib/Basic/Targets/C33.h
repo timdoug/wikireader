@@ -84,6 +84,10 @@ public:
 
   std::string_view getClobbers() const override { return ""; }
 
+  int getEHDataRegisterNumber(unsigned RegNo) const override {
+    return RegNo < 2 ? 4 + static_cast<int>(RegNo) : -1;
+  }
+
   bool hasBitIntType() const override { return true; }
 };
 

@@ -197,16 +197,11 @@ def main():
     launcher = require(root / "samo-lib/grifo/applications/init/init.app")
     app = require(args.kernel)
     system = require(args.rootfs)
-    # The programs t runs, as the device card carries them. One the
-    # toolchain cannot build (the C++ test without a C++ compiler) stays off
-    # the card, and t reports it.
+    # The programs t runs, as the device card carries them.
     tests = {}
     for line in (root / "linux/card/tests.list").read_text().splitlines():
         if line and not line.startswith("#"):
             name, src = line.split()
-            if not (args.artifacts / src).exists() and src == "cxx-test":
-                print(f"not built: {src}")
-                continue
             tests[name] = require(args.artifacts / src).read_bytes()
     card_test = require(root / "linux/card/bin/t")
     icon = require(root / "linux/artifacts/linux.ico")

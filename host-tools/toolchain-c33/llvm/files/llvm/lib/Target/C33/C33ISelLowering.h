@@ -39,6 +39,9 @@ public:
 
   C33TargetLowering(const TargetMachine &TM, const C33Subtarget &STI);
 
+  Register getExceptionPointerRegister(const Constant *) const override;
+  Register getExceptionSelectorRegister(const Constant *) const override;
+
   SDValue LowerOperation(SDValue Op, SelectionDAG &DAG) const override;
 
   MachineBasicBlock *

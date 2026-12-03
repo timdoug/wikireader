@@ -8,7 +8,9 @@
 
 #include "C33MCAsmInfo.h"
 #include "C33BaseInfo.h"
+#include "llvm/BinaryFormat/Dwarf.h"
 #include "llvm/MC/MCExpr.h"
+#include "llvm/MC/MCStreamer.h"
 #include "llvm/MC/MCValue.h"
 #include "llvm/Support/raw_ostream.h"
 #include "llvm/TargetParser/Triple.h"
@@ -38,6 +40,16 @@ C33MCAsmInfo::C33MCAsmInfo(const Triple &TT, const MCTargetOptions &Options)
   MinInstAlignment = 2;
 }
 
+const MCExpr *C33MCAsmInfo::getExprForPersonalitySymbol(
+    const MCSymbol *Sym, unsigned Encoding, MCStreamer &Streamer) const {
+  if ((Encoding & 0x70) == dwarf::DW_EH_PE_datarel) {
+    MCContext &Ctx = Streamer.getContext();
+    return MCSpecifierExpr::create(MCSymbolRefExpr::create(Sym, Ctx),
+                                   C33::S_DPREL, Ctx);
+  }
+  return MCAsmInfoELF::getExprForPersonalitySymbol(Sym, Encoding, Streamer);
+}
+
 void C33MCAsmInfo::printSpecifierExpr(raw_ostream &OS,
                                       const MCSpecifierExpr &Expr) const {
   const char *Suffix = nullptr, *Function = nullptr;
@@ -52,6 +64,7 @@ void C33MCAsmInfo::printSpecifierExpr(raw_ostream &OS,
   case C33::S_AL:      Suffix = "al"; break;
   case C33::S_DOFF_HI: Function = "doff_hi"; break;
   case C33::S_DOFF_LO: Function = "doff_lo"; break;
+  case C33::S_DPREL:  Function = "dprel"; break;
   case C33::S_FUNCDESC: Function = "funcdesc"; break;
   case C33::S_TLSLE:   Function = "tlsle"; break;
   case C33::S_TLSIE:   Function = "tlsie"; break;

@@ -1,0 +1,594 @@
+Subject: [PATCH] libunwind, libcxxabi: add C33 FDPIC exception handling
+
+Use musl's FDPIC load map to find unwind sections and use the frame's
+data pointer to resolve personality descriptors and RTTI. Capture and
+restore C33 register state using the existing DWARF register numbers.
+
+diff --git a/libcxxabi/src/cxa_personality.cpp b/libcxxabi/src/cxa_personality.cpp
+--- a/libcxxabi/src/cxa_personality.cpp
++++ b/libcxxabi/src/cxa_personality.cpp
+@@ -688,7 +688,7 @@
+         return;
+     }
+     results.languageSpecificData = lsda;
+-#if defined(_AIX)
++#if defined(_AIX) || defined(__C33_FDPIC__)
+     uintptr_t base = _Unwind_GetDataRelBase(context);
+ #else
+     uintptr_t base = 0;
+@@ -1051,7 +1051,7 @@
+         // Cache base for calculating the address of ttype in
+         // __cxa_call_unexpected.
+         if (results.ttypeIndex < 0) {
+-#if defined(_AIX)
++#if defined(_AIX) || defined(__C33_FDPIC__)
+           exception_header->catchTemp = (void *)_Unwind_GetDataRelBase(context);
+ #else
+           exception_header->catchTemp = 0;
+@@ -1095,7 +1095,7 @@
+     if (results.ttypeIndex < 0) {
+       __cxa_exception* exception_header =
+             (__cxa_exception*)(unwind_exception + 1) - 1;
+-#if defined(_AIX)
++#if defined(_AIX) || defined(__C33_FDPIC__)
+       exception_header->catchTemp = (void *)_Unwind_GetDataRelBase(context);
+ #else
+       exception_header->catchTemp = 0;
+diff --git a/libunwind/include/__libunwind_config.h b/libunwind/include/__libunwind_config.h
+--- a/libunwind/include/__libunwind_config.h
++++ b/libunwind/include/__libunwind_config.h
+@@ -22,6 +22,7 @@
+ #define _LIBUNWIND_HIGHEST_DWARF_REGISTER_PPC64     116
+ #define _LIBUNWIND_HIGHEST_DWARF_REGISTER_ARM64     95
+ #define _LIBUNWIND_HIGHEST_DWARF_REGISTER_ARM       287
++#define _LIBUNWIND_HIGHEST_DWARF_REGISTER_C33       22
+ #define _LIBUNWIND_HIGHEST_DWARF_REGISTER_OR1K      32
+ #define _LIBUNWIND_HIGHEST_DWARF_REGISTER_MIPS      65
+ #define _LIBUNWIND_HIGHEST_DWARF_REGISTER_SPARC     31
+@@ -93,6 +94,11 @@
+ #    define _LIBUNWIND_CURSOR_SIZE 49
+ #  endif
+ #  define _LIBUNWIND_HIGHEST_DWARF_REGISTER _LIBUNWIND_HIGHEST_DWARF_REGISTER_ARM
++# elif defined(__c33__)
++#  define _LIBUNWIND_TARGET_C33 1
++#  define _LIBUNWIND_CONTEXT_SIZE 9
++#  define _LIBUNWIND_CURSOR_SIZE 16
++#  define _LIBUNWIND_HIGHEST_DWARF_REGISTER _LIBUNWIND_HIGHEST_DWARF_REGISTER_C33
+ # elif defined(__or1k__)
+ #  define _LIBUNWIND_TARGET_OR1K 1
+ #  define _LIBUNWIND_CONTEXT_SIZE 16
+diff --git a/libunwind/src/AddressSpace.hpp b/libunwind/src/AddressSpace.hpp
+--- a/libunwind/src/AddressSpace.hpp
++++ b/libunwind/src/AddressSpace.hpp
+@@ -135,6 +135,7 @@
+ #if defined(_LIBUNWIND_USE_DL_ITERATE_PHDR)
+   size_t          text_segment_length;
+ #endif
++  uintptr_t datarel_base = 0;
+ #if defined(_LIBUNWIND_SUPPORT_DWARF_UNWIND)
+   uintptr_t __ptrauth_unwind_uis_dwarf_section
+                   dwarf_section = 0;
+@@ -407,10 +408,20 @@
+ static FrameHeaderCache TheFrameHeaderCache;
+ #endif
+ 
+-static bool checkAddrInSegment(const Elf_Phdr *phdr, size_t image_base,
++static uintptr_t getPhdrAddress(const Elf_Phdr *phdr,
++                                const dl_phdr_info *info) {
++#if defined(__C33_FDPIC__)
++  return reinterpret_cast<uintptr_t>(
++      __RELOC_POINTER(phdr->p_vaddr, info->dlpi_addr));
++#else
++  return info->dlpi_addr + phdr->p_vaddr;
++#endif
++}
++
++static bool checkAddrInSegment(const Elf_Phdr *phdr, const dl_phdr_info *info,
+                                dl_iterate_cb_data *cbdata) {
+   if (phdr->p_type == PT_LOAD) {
+-    uintptr_t begin = image_base + phdr->p_vaddr;
++    uintptr_t begin = getPhdrAddress(phdr, info);
+     uintptr_t end = begin + phdr->p_memsz;
+     if (cbdata->targetAddr >= begin && cbdata->targetAddr < end) {
+       cbdata->sects->dso_base = begin;
+@@ -421,12 +432,13 @@
+   return false;
+ }
+ 
+-static bool checkForUnwindInfoSegment(const Elf_Phdr *phdr, size_t image_base,
++static bool checkForUnwindInfoSegment(const Elf_Phdr *phdr,
++                                      const dl_phdr_info *info,
+                                       dl_iterate_cb_data *cbdata) {
+ #if defined(_LIBUNWIND_SUPPORT_DWARF_INDEX)
+   if (phdr->p_type == PT_GNU_EH_FRAME) {
+     EHHeaderParser<LocalAddressSpace>::EHHeaderInfo hdrInfo;
+-    uintptr_t eh_frame_hdr_start = image_base + phdr->p_vaddr;
++    uintptr_t eh_frame_hdr_start = getPhdrAddress(phdr, info);
+     cbdata->sects->dwarf_index_section = eh_frame_hdr_start;
+     cbdata->sects->dwarf_index_section_length = phdr->p_memsz;
+     if (EHHeaderParser<LocalAddressSpace>::decodeEHHdr(
+@@ -442,7 +454,7 @@
+   return false;
+ #elif defined(_LIBUNWIND_ARM_EHABI)
+   if (phdr->p_type == PT_ARM_EXIDX) {
+-    uintptr_t exidx_start = image_base + phdr->p_vaddr;
++    uintptr_t exidx_start = getPhdrAddress(phdr, info);
+     cbdata->sects->arm_section = exidx_start;
+     cbdata->sects->arm_section_length = phdr->p_memsz;
+     return true;
+@@ -456,8 +468,15 @@
+ static int findUnwindSectionsByPhdr(struct dl_phdr_info *pinfo,
+                                     size_t pinfo_size, void *data) {
+   auto cbdata = static_cast<dl_iterate_cb_data *>(data);
+-  if (pinfo->dlpi_phnum == 0 || cbdata->targetAddr < pinfo->dlpi_addr)
++  if (pinfo->dlpi_phnum == 0)
+     return 0;
++#if defined(__C33_FDPIC__)
++  if (!pinfo->dlpi_addr.map)
++    return 0;
++#else
++  if (cbdata->targetAddr < pinfo->dlpi_addr)
++    return 0;
++#endif
+ #if defined(_LIBUNWIND_USE_FRAME_HEADER_CACHE)
+   if (TheFrameHeaderCache.find(pinfo, pinfo_size, data))
+     return 1;
+@@ -466,27 +485,29 @@
+   (void)pinfo_size;
+ #endif
+ 
+-  Elf_Addr image_base = pinfo->dlpi_addr;
+-
+   // Most shared objects seen in this callback function likely don't contain the
+   // target address, so optimize for that. Scan for a matching PT_LOAD segment
+   // first and bail when it isn't found.
+   bool found_text = false;
+   for (Elf_Half i = 0; i < pinfo->dlpi_phnum; ++i) {
+-    if (checkAddrInSegment(&pinfo->dlpi_phdr[i], image_base, cbdata)) {
++    if (checkAddrInSegment(&pinfo->dlpi_phdr[i], pinfo, cbdata)) {
+       found_text = true;
+       break;
+     }
+   }
+   if (!found_text)
+     return 0;
++#if defined(__C33_FDPIC__)
++  cbdata->sects->datarel_base =
++      reinterpret_cast<uintptr_t>(pinfo->dlpi_addr.got_value);
++#endif
+ 
+   // PT_GNU_EH_FRAME and PT_ARM_EXIDX are usually near the end. Iterate
+   // backward.
+   bool found_unwind = false;
+   for (Elf_Half i = pinfo->dlpi_phnum; i > 0; i--) {
+     const Elf_Phdr *phdr = &pinfo->dlpi_phdr[i - 1];
+-    if (checkForUnwindInfoSegment(phdr, image_base, cbdata)) {
++    if (checkForUnwindInfoSegment(phdr, pinfo, cbdata)) {
+       found_unwind = true;
+       break;
+     }
+diff --git a/libunwind/src/DwarfInstructions.hpp b/libunwind/src/DwarfInstructions.hpp
+--- a/libunwind/src/DwarfInstructions.hpp
++++ b/libunwind/src/DwarfInstructions.hpp
+@@ -204,8 +204,12 @@
+     R &registers, bool &isSignalFrame, bool stage2) {
+   FDE_Info fdeInfo;
+   CIE_Info cieInfo;
+-  if (CFI_Parser<A>::decodeFDE(addressSpace, fdeStart, &fdeInfo,
+-                               &cieInfo) == NULL) {
++  pint_t datarelBase = 0;
++#if defined(__C33_FDPIC__)
++  datarelBase = registers.getRegister(15);
++#endif
++  if (CFI_Parser<A>::decodeFDE(addressSpace, fdeStart, &fdeInfo, &cieInfo,
++                               false, datarelBase) == NULL) {
+     PrologInfo prolog;
+     if (CFI_Parser<A>::template parseFDEInstructions<R>(
+             addressSpace, fdeInfo, cieInfo, pc, R::getArch(), &prolog)) {
+diff --git a/libunwind/src/DwarfParser.hpp b/libunwind/src/DwarfParser.hpp
+--- a/libunwind/src/DwarfParser.hpp
++++ b/libunwind/src/DwarfParser.hpp
+@@ -163,17 +163,19 @@
+   template <typename R>
+   static bool findFDE(A &addressSpace, typename R::link_hardened_reg_arg_t pc,
+                       pint_t ehSectionStart, size_t sectionLength,
+-                      pint_t fdeHint, FDE_Info *fdeInfo, CIE_Info *cieInfo);
++                      pint_t fdeHint, FDE_Info *fdeInfo, CIE_Info *cieInfo,
++                      pint_t datarelBase = 0);
+   static const char *decodeFDE(A &addressSpace, pint_t fdeStart,
+                                FDE_Info *fdeInfo, CIE_Info *cieInfo,
+-                               bool useCIEInfo = false);
++                               bool useCIEInfo = false, pint_t datarelBase = 0);
+   template <typename R>
+   static bool parseFDEInstructions(A &addressSpace, const FDE_Info &fdeInfo,
+                                    const CIE_Info &cieInfo,
+                                    typename R::link_hardened_reg_arg_t upToPC,
+                                    int arch, PrologInfo *results);
+ 
+-  static const char *parseCIE(A &addressSpace, pint_t cie, CIE_Info *cieInfo);
++  static const char *parseCIE(A &addressSpace, pint_t cie, CIE_Info *cieInfo,
++                              pint_t datarelBase = 0);
+ };
+ 
+ /// Parse a FDE into a CIE_Info and an FDE_Info. If useCIEInfo is
+@@ -183,7 +185,7 @@
+ template <typename A>
+ const char *CFI_Parser<A>::decodeFDE(A &addressSpace, pint_t fdeStart,
+                                      FDE_Info *fdeInfo, CIE_Info *cieInfo,
+-                                     bool useCIEInfo) {
++                                     bool useCIEInfo, pint_t datarelBase) {
+   pint_t p = fdeStart;
+   pint_t cfiLength = (pint_t)addressSpace.get32(p);
+   p += 4;
+@@ -203,7 +205,7 @@
+     if (cieInfo->cieStart != cieStart)
+       return "CIE start does not match";
+   } else {
+-    const char *err = parseCIE(addressSpace, cieStart, cieInfo);
++    const char *err = parseCIE(addressSpace, cieStart, cieInfo, datarelBase);
+     if (err != NULL)
+       return err;
+   }
+@@ -247,7 +249,7 @@
+                             typename R::link_hardened_reg_arg_t pc,
+                             pint_t ehSectionStart, size_t sectionLength,
+                             pint_t fdeHint, FDE_Info *fdeInfo,
+-                            CIE_Info *cieInfo) {
++                            CIE_Info *cieInfo, pint_t datarelBase) {
+   //fprintf(stderr, "findFDE(0x%llX)\n", (long long)pc);
+   pint_t p = (fdeHint != 0) ? fdeHint : ehSectionStart;
+   const pint_t ehSectionEnd = (sectionLength == SIZE_MAX)
+@@ -276,7 +278,7 @@
+       pint_t cieStart = p - ciePointer;
+       // Validate pointer to CIE is within section.
+       if ((ehSectionStart <= cieStart) && (cieStart < ehSectionEnd)) {
+-        if (parseCIE(addressSpace, cieStart, cieInfo) == NULL) {
++        if (parseCIE(addressSpace, cieStart, cieInfo, datarelBase) == NULL) {
+           p += 4;
+           // Parse pc begin and range.
+           pint_t pcStart =
+@@ -328,7 +330,7 @@
+ /// Extract info from a CIE
+ template <typename A>
+ const char *CFI_Parser<A>::parseCIE(A &addressSpace, pint_t cie,
+-                                    CIE_Info *cieInfo) {
++                                    CIE_Info *cieInfo, pint_t datarelBase) {
+   cieInfo->pointerEncoding = 0;
+   cieInfo->lsdaEncoding = DW_EH_PE_omit;
+   cieInfo->personalityEncoding = 0;
+@@ -395,7 +397,7 @@
+         cieInfo->personalityOffsetInCIE = (uint8_t)(p - cie);
+         pint_t personality = addressSpace.getEncodedP(
+             p, cieContentEnd, cieInfo->personalityEncoding,
+-            /*datarelBase=*/0, &resultAddr);
++            datarelBase, &resultAddr);
+ #if defined(_LIBUNWIND_TARGET_AARCH64_AUTHENTICATED_UNWINDING)
+         if (personality) {
+           // The GOT for the personality function was signed address
+diff --git a/libunwind/src/EHHeaderParser.hpp b/libunwind/src/EHHeaderParser.hpp
+--- a/libunwind/src/EHHeaderParser.hpp
++++ b/libunwind/src/EHHeaderParser.hpp
+@@ -41,14 +41,16 @@
+   static bool findFDE(A &addressSpace, typename R::link_hardened_reg_arg_t pc,
+                       pint_t ehHdrStart, uint32_t sectionLength,
+                       typename CFI_Parser<A>::FDE_Info *fdeInfo,
+-                      typename CFI_Parser<A>::CIE_Info *cieInfo);
++                      typename CFI_Parser<A>::CIE_Info *cieInfo,
++                      pint_t datarelBase);
+ 
+ private:
+   static bool decodeTableEntry(A &addressSpace, pint_t &tableEntry,
+                                pint_t ehHdrStart, pint_t ehHdrEnd,
+                                uint8_t tableEnc,
+                                typename CFI_Parser<A>::FDE_Info *fdeInfo,
+-                               typename CFI_Parser<A>::CIE_Info *cieInfo);
++                               typename CFI_Parser<A>::CIE_Info *cieInfo,
++                               pint_t datarelBase);
+   static size_t getTableEntrySize(uint8_t tableEnc);
+ };
+ 
+@@ -95,14 +97,14 @@
+ bool EHHeaderParser<A>::decodeTableEntry(
+     A &addressSpace, pint_t &tableEntry, pint_t ehHdrStart, pint_t ehHdrEnd,
+     uint8_t tableEnc, typename CFI_Parser<A>::FDE_Info *fdeInfo,
+-    typename CFI_Parser<A>::CIE_Info *cieInfo) {
++    typename CFI_Parser<A>::CIE_Info *cieInfo, pint_t datarelBase) {
+   // Have to decode the whole FDE for the PC range anyway, so just throw away
+   // the PC start.
+   addressSpace.getEncodedP(tableEntry, ehHdrEnd, tableEnc, ehHdrStart);
+   pint_t fde =
+       addressSpace.getEncodedP(tableEntry, ehHdrEnd, tableEnc, ehHdrStart);
+-  const char *message =
+-      CFI_Parser<A>::decodeFDE(addressSpace, fde, fdeInfo, cieInfo);
++  const char *message = CFI_Parser<A>::decodeFDE(
++      addressSpace, fde, fdeInfo, cieInfo, false, datarelBase);
+   if (message != NULL) {
+     _LIBUNWIND_DEBUG_LOG("EHHeaderParser::decodeTableEntry: bad fde: %s",
+                          message);
+@@ -118,7 +120,7 @@
+                                 typename R::link_hardened_reg_arg_t pc,
+                                 pint_t ehHdrStart, uint32_t sectionLength,
+                                 typename CFI_Parser<A>::FDE_Info *fdeInfo,
+-                                typename CFI_Parser<A>::CIE_Info *cieInfo) {
++                                typename CFI_Parser<A>::CIE_Info *cieInfo, pint_t datarelBase) {
+   pint_t ehHdrEnd = ehHdrStart + sectionLength;
+ 
+   EHHeaderParser<A>::EHHeaderInfo hdrInfo;
+@@ -151,7 +153,7 @@
+ 
+   tableEntry = hdrInfo.table + low * tableEntrySize;
+   if (decodeTableEntry(addressSpace, tableEntry, ehHdrStart, ehHdrEnd,
+-                       hdrInfo.table_enc, fdeInfo, cieInfo)) {
++                       hdrInfo.table_enc, fdeInfo, cieInfo, datarelBase)) {
+     if (pc >= fdeInfo->pcStart && pc < fdeInfo->pcEnd)
+       return true;
+   }
+diff --git a/libunwind/src/Registers.hpp b/libunwind/src/Registers.hpp
+--- a/libunwind/src/Registers.hpp
++++ b/libunwind/src/Registers.hpp
+@@ -40,6 +40,7 @@
+   REGISTERS_ARM64,
+   REGISTERS_ARM,
+   REGISTERS_OR1K,
++  REGISTERS_C33,
+   REGISTERS_MIPS_O32,
+   REGISTERS_MIPS_NEWABI,
+   REGISTERS_SPARC,
+@@ -2787,6 +2788,74 @@
+ }
+ #endif // _LIBUNWIND_TARGET_ARM
+ 
++
++#if defined(_LIBUNWIND_TARGET_C33)
++class _LIBUNWIND_HIDDEN Registers_c33 {
++public:
++  typedef uint32_t reg_t;
++  typedef uint32_t link_reg_t;
++  typedef const link_reg_t &link_hardened_reg_arg_t;
++
++  Registers_c33() = default;
++  explicit Registers_c33(const void *registers) {
++    static_assert(check_fit<Registers_c33, unw_context_t>::does_fit,
++                  "C33 registers do not fit into unw_context_t");
++    memcpy(_registers, registers, sizeof(_registers));
++  }
++
++  static constexpr int lastDwarfRegNum() {
++    return _LIBUNWIND_HIGHEST_DWARF_REGISTER_C33;
++  }
++  static int getArch() { return REGISTERS_C33; }
++
++  bool validRegister(int num) const { return index(num) >= 0; }
++  uint32_t getRegister(int num) const {
++    int i = index(num);
++    if (i < 0)
++      _LIBUNWIND_ABORT("unsupported C33 register");
++    return _registers[i];
++  }
++  void setRegister(int num, uint32_t value) {
++    int i = index(num);
++    if (i < 0)
++      _LIBUNWIND_ABORT("unsupported C33 register");
++    _registers[i] = value;
++  }
++  static const char *getRegisterName(int num) {
++    static const char *const names[] = {
++        "r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7",
++        "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15", "sp", "pc"};
++    int i = index(num);
++    return i < 0 ? "unknown register" : names[i];
++  }
++
++  bool validFloatRegister(int) const { return false; }
++  double getFloatRegister(int) const { _LIBUNWIND_ABORT("no C33 float register"); }
++  void setFloatRegister(int, double) { _LIBUNWIND_ABORT("no C33 float register"); }
++
++  bool validVectorRegister(int) const { return false; }
++  v128 getVectorRegister(int) const { _LIBUNWIND_ABORT("no C33 vector register"); }
++  void setVectorRegister(int, v128) { _LIBUNWIND_ABORT("no C33 vector register"); }
++
++  uint32_t getSP() const { return _registers[16]; }
++  void setSP(uint32_t value) { _registers[16] = value; }
++  uint32_t getIP() const { return _registers[17]; }
++  void setIP(uint32_t value) { _registers[17] = value; }
++  void jumpto();
++
++private:
++  static int index(int num) {
++    if (num == UNW_REG_IP || num == 22)
++      return 17;
++    if (num == UNW_REG_SP)
++      return 16;
++    return num >= 0 && num <= 16 ? num : -1;
++  }
++
++  // The assembly routines store r0-r15, SP and PC in that order.
++  uint32_t _registers[18] = {};
++};
++#endif // _LIBUNWIND_TARGET_C33
+ 
+ #if defined(_LIBUNWIND_TARGET_OR1K)
+ /// Registers_or1k holds the register state of a thread in an OpenRISC1000
+diff --git a/libunwind/src/UnwindCursor.hpp b/libunwind/src/UnwindCursor.hpp
+--- a/libunwind/src/UnwindCursor.hpp
++++ b/libunwind/src/UnwindCursor.hpp
+@@ -1286,6 +1286,10 @@
+   }
+ #endif
+ 
++#if defined(_LIBUNWIND_TARGET_C33)
++  compact_unwind_encoding_t dwarfEncoding(Registers_c33 &) const { return 0; }
++#endif
++
+ #if defined (_LIBUNWIND_TARGET_OR1K)
+   compact_unwind_encoding_t dwarfEncoding(Registers_or1k &) const {
+     return 0;
+@@ -1811,13 +1815,15 @@
+   if (fdeSectionOffsetHint != 0) {
+     foundFDE = CFI_Parser<A>::template findFDE<R>(
+         _addressSpace, pc, sects.dwarf_section, sects.dwarf_section_length,
+-        sects.dwarf_section + fdeSectionOffsetHint, &fdeInfo, &cieInfo);
++        sects.dwarf_section + fdeSectionOffsetHint, &fdeInfo, &cieInfo,
++        sects.datarel_base);
+   }
+ #if defined(_LIBUNWIND_SUPPORT_DWARF_INDEX)
+   if (!foundFDE && (sects.dwarf_index_section != 0)) {
+     foundFDE = EHHeaderParser<A>::template findFDE<R>(
+         _addressSpace, pc, sects.dwarf_index_section,
+-        (uint32_t)sects.dwarf_index_section_length, &fdeInfo, &cieInfo);
++        (uint32_t)sects.dwarf_index_section_length, &fdeInfo, &cieInfo,
++        sects.datarel_base);
+   }
+ #endif
+   if (!foundFDE) {
+@@ -1827,7 +1833,7 @@
+     if (cachedFDE != 0) {
+       foundFDE = CFI_Parser<A>::template findFDE<R>(
+           _addressSpace, pc, sects.dwarf_section, sects.dwarf_section_length,
+-          cachedFDE, &fdeInfo, &cieInfo);
++          cachedFDE, &fdeInfo, &cieInfo, sects.datarel_base);
+       foundInCache = foundFDE;
+     }
+   }
+@@ -1835,10 +1841,15 @@
+     // Still not found, do full scan of __eh_frame section.
+     foundFDE = CFI_Parser<A>::template findFDE<R>(
+         _addressSpace, pc, sects.dwarf_section, sects.dwarf_section_length, 0,
+-        &fdeInfo, &cieInfo);
++        &fdeInfo, &cieInfo, sects.datarel_base);
+   }
+   if (foundFDE) {
+     if (getInfoFromFdeCie(fdeInfo, cieInfo, pc, sects.dso_base)) {
++#if defined(__C33_FDPIC__)
++      // The caller's module may differ from the callee's. Its load map
++      // supplies the data pointer both for unwinding and for resumption.
++      _registers.setRegister(15, sects.datarel_base);
++#endif
+       // Add to cache (to make next lookup faster) if we had no hint
+       // and there was no index.
+       if (!foundInCache && (fdeSectionOffsetHint == 0)) {
+diff --git a/libunwind/src/UnwindLevel1-gcc-ext.c b/libunwind/src/UnwindLevel1-gcc-ext.c
+--- a/libunwind/src/UnwindLevel1-gcc-ext.c
++++ b/libunwind/src/UnwindLevel1-gcc-ext.c
+@@ -64,7 +64,9 @@
+ _LIBUNWIND_EXPORT uintptr_t
+ _Unwind_GetDataRelBase(struct _Unwind_Context *context) {
+   _LIBUNWIND_TRACE_API("_Unwind_GetDataRelBase(context=%p)", (void *)context);
+-#if defined(_AIX)
++#if defined(__C33_FDPIC__)
++  return _Unwind_GetGR(context, 15);
++#elif defined(_AIX)
+   return unw_get_data_rel_base((unw_cursor_t *)context);
+ #else
+   (void)context;
+diff --git a/libunwind/src/UnwindRegistersRestore.S b/libunwind/src/UnwindRegistersRestore.S
+--- a/libunwind/src/UnwindRegistersRestore.S
++++ b/libunwind/src/UnwindRegistersRestore.S
+@@ -890,6 +890,32 @@
+   JMP(lr)
+ 
+ #endif
++
++#elif defined(__c33__)
++
++DEFINE_LIBUNWIND_FUNCTION(_ZN9libunwind13Registers_c336jumptoEv)
++  ; Put the target PC on the target stack. ret pops it and restores SP.
++  xld.w %r0,[%r6+64]
++  xld.w %r1,[%r6+68]
++  ld.w %sp,%r0
++  push %r1
++  ld.w %r0,[%r6]
++  xld.w %r1,[%r6+4]
++  xld.w %r2,[%r6+8]
++  xld.w %r3,[%r6+12]
++  xld.w %r4,[%r6+16]
++  xld.w %r5,[%r6+20]
++  xld.w %r7,[%r6+28]
++  xld.w %r8,[%r6+32]
++  xld.w %r9,[%r6+36]
++  xld.w %r10,[%r6+40]
++  xld.w %r11,[%r6+44]
++  xld.w %r12,[%r6+48]
++  xld.w %r13,[%r6+52]
++  xld.w %r14,[%r6+56]
++  xld.w %r15,[%r6+60]
++  xld.w %r6,[%r6+24]
++  ret
+ 
+ #elif defined(__or1k__)
+ 
+diff --git a/libunwind/src/UnwindRegistersSave.S b/libunwind/src/UnwindRegistersSave.S
+--- a/libunwind/src/UnwindRegistersSave.S
++++ b/libunwind/src/UnwindRegistersSave.S
+@@ -1050,6 +1050,34 @@
+ 
+ #endif
+ 
++#elif defined(__c33__)
++
++DEFINE_LIBUNWIND_FUNCTION(__unw_getcontext)
++  ld.w [%r6],%r0
++  xld.w [%r6+4],%r1
++  xld.w [%r6+8],%r2
++  xld.w [%r6+12],%r3
++  xld.w [%r6+16],%r4
++  xld.w [%r6+20],%r5
++  xld.w [%r6+24],%r6
++  xld.w [%r6+28],%r7
++  xld.w [%r6+32],%r8
++  xld.w [%r6+36],%r9
++  xld.w [%r6+40],%r10
++  xld.w [%r6+44],%r11
++  xld.w [%r6+48],%r12
++  xld.w [%r6+52],%r13
++  xld.w [%r6+56],%r14
++  xld.w [%r6+60],%r15
++
++  ld.w %r4,%sp
++  add %r4,4
++  xld.w [%r6+64],%r4
++  ld.w %r4,[%sp]
++  xld.w [%r6+68],%r4
++  ld.w %r4,0
++  ret
++
+ #elif defined(__or1k__)
+ 
+ #
+diff --git a/libunwind/src/assembly.h b/libunwind/src/assembly.h
+--- a/libunwind/src/assembly.h
++++ b/libunwind/src/assembly.h
+@@ -32,6 +32,8 @@
+ #define PPC64_OFFS_VRSAVE 304
+ #define PPC64_OFFS_FP     312
+ #define PPC64_OFFS_V      824
++#elif defined(__c33__)
++#define SEPARATOR `
+ #elif defined(__APPLE__) && defined(__aarch64__)
+ #define SEPARATOR %%
+ #elif defined(__riscv)
+diff --git a/libunwind/src/config.h b/libunwind/src/config.h
+--- a/libunwind/src/config.h
++++ b/libunwind/src/config.h
+@@ -126,7 +126,8 @@
+ #if defined(__i386__) || defined(__x86_64__) || defined(__powerpc__) ||        \
+     (!defined(__APPLE__) && defined(__arm__)) || defined(__aarch64__) ||       \
+     defined(__mips__) || defined(__riscv) || defined(__hexagon__) ||           \
+-    defined(__sparc__) || defined(__s390x__) || defined(__loongarch__)
++    defined(__sparc__) || defined(__s390x__) || defined(__loongarch__) ||      \
++    defined(__c33__)
+ #if !defined(_LIBUNWIND_BUILD_SJLJ_APIS)
+ #define _LIBUNWIND_BUILD_ZERO_COST_APIS
+ #endif
+diff --git a/libunwind/src/libunwind.cpp b/libunwind/src/libunwind.cpp
+--- a/libunwind/src/libunwind.cpp
++++ b/libunwind/src/libunwind.cpp
+@@ -57,6 +57,8 @@
+ # define REGISTER_KIND Registers_arm64
+ #elif defined(__arm__)
+ # define REGISTER_KIND Registers_arm
++#elif defined(__c33__)
++# define REGISTER_KIND Registers_c33
+ #elif defined(__or1k__)
+ # define REGISTER_KIND Registers_or1k
+ #elif defined(__hexagon__)

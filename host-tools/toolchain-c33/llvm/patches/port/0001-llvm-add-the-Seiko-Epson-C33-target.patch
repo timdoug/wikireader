@@ -109,17 +109,6 @@ diff --git a/llvm/include/module.modulemap b/llvm/include/module.modulemap
      textual header "llvm/BinaryFormat/ELFRelocs/CSKY.def"
      textual header "llvm/BinaryFormat/ELFRelocs/Hexagon.def"
      textual header "llvm/BinaryFormat/ELFRelocs/i386.def"
-diff --git a/llvm/lib/CodeGen/TargetLoweringObjectFileImpl.cpp b/llvm/lib/CodeGen/TargetLoweringObjectFileImpl.cpp
---- a/llvm/lib/CodeGen/TargetLoweringObjectFileImpl.cpp
-+++ b/llvm/lib/CodeGen/TargetLoweringObjectFileImpl.cpp
-@@ -198,6 +198,7 @@
-     PersonalityEncoding = LSDAEncoding | dwarf::DW_EH_PE_indirect;
-     TTypeEncoding = LSDAEncoding | dwarf::DW_EH_PE_indirect;
-     break;
-+  case Triple::c33:
-   case Triple::lanai:
-     LSDAEncoding = dwarf::DW_EH_PE_absptr;
-     PersonalityEncoding = dwarf::DW_EH_PE_absptr;
 diff --git a/llvm/lib/Object/ELF.cpp b/llvm/lib/Object/ELF.cpp
 --- a/llvm/lib/Object/ELF.cpp
 +++ b/llvm/lib/Object/ELF.cpp

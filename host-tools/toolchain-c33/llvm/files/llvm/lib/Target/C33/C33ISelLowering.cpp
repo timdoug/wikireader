@@ -35,6 +35,14 @@ using namespace llvm;
 #define GET_CALLING_CONV_IMPL
 #include "C33GenCallingConv.inc"
 
+Register C33TargetLowering::getExceptionPointerRegister(const Constant *) const {
+  return C33::R4;
+}
+
+Register C33TargetLowering::getExceptionSelectorRegister(const Constant *) const {
+  return C33::R5;
+}
+
 C33TargetLowering::C33TargetLowering(const TargetMachine &TM,
                                      const C33Subtarget &STI)
     : TargetLowering(TM, STI), Subtarget(STI) {

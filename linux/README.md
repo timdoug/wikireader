@@ -1589,8 +1589,8 @@ requires the frontend to receive the scripted panel events from
 ## Building with LLVM
 
 The same image builds with LLVM alone, from
-`host-tools/toolchain-c33/llvm` (clang, lld, compiler-rt), beside the
-GCC world and sharing only its fetched sources:
+`host-tools/toolchain-c33/llvm` (clang, lld, compiler-rt, libc++, libc++abi
+and libunwind), beside the GCC world and sharing its fetched sources:
 
 ```sh
 linux/llvm-world.sh
@@ -1602,28 +1602,26 @@ components. It then makes the sysroot, the kernel's UAPI headers and musl
 built by clang and lld, and compiler-rt's own CMake build installs the
 builtins, crtbegin and crtend, and `libclang_rt.atomic.so` (the atomics
 wider than a word, linked by `-latomic`) in clang's resource directory,
-with the bare-metal builtins the kernel links. Cross builds call the
-compilers by the target's names, `c33-linux-musl-clang` and
+with the bare-metal builtins the kernel links. The C++ runtimes build
+against the installed musl sysroot. Cross builds call the compilers by
+the target's names, `c33-linux-musl-clang`, `c33-linux-musl-clang++` and
 `c33-linux-musl-cpp`, which select clang's target, and
 `c33-unknown-linux-musl.cfg` beside clang sets the sysroot; the LLVM binary
-tools are `c33-linux-musl-ar` and so on. `-clang++` is left out until a C++
-runtime exists. `musl/tests.sh` builds the regression programs with that
-clang, `buildroot/llvm.fragment` points Buildroot at the toolchain as a clang
-toolchain (`BR2_TOOLCHAIN_EXTERNAL_CLANG`, Buildroot patch 0010), and
-`build.sh` builds the kernel with `make LLVM=` when `WR_LLVM` is set. The
-results go to `linux/artifacts/llvm`:
+tools are `c33-linux-musl-ar` and so on. `musl/tests.sh` builds the C and C++
+regression programs. `buildroot/llvm.fragment` selects the clang toolchain
+(`BR2_TOOLCHAIN_EXTERNAL_CLANG`, Buildroot patch 0010). `build.sh` builds
+the kernel with `make LLVM=` when `WR_LLVM` is set. The results go to
+`linux/artifacts/llvm`:
 
     KERNEL=linux/artifacts/llvm/linux.app ROOTFS=linux/artifacts/llvm/linux.img linux/boot-test.sh
     python3 linux/app-test.py --kernel linux/artifacts/llvm/linux.app \
         --rootfs linux/artifacts/llvm/linux.img --artifacts linux/artifacts/llvm
 
-`boot-test.sh` passes. In `app-test.py`, NPTL, pthreads (dynamic and
-static), atomics and IPC pass with the regression programs built by clang;
-the C++ test cannot be built without a C++ runtime for LLVM, and the
-benchmark and strace checks after it in `t`, run by hand, pass. Without
-C++, Buildroot leaves out the modular X server, KDrive's Xfbdev taking its
-place, and gdbserver. TinyCC and PCC on the image link compiler-rt's
-builtins and `clang_rt.crtbegin.o` under their own names
+Buildroot copies the versioned C++ libraries from the sysroot into the
+image. The C++ regression in `app-test.py` exercises exceptions, RTTI,
+constructors, threads, and unwinding through shared libraries. TinyCC and
+PCC on the image link compiler-rt's builtins and `clang_rt.crtbegin.o`
+under their own names
 (`C33_COMPILER_RT`, set by their packages on a clang toolchain).
 
 Where clang and lld differ from GCC and binutils here, and the change for each:

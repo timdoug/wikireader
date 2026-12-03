@@ -508,6 +508,8 @@ RelExpr C33::getRelExpr(RelType type, const Symbol &s,
   case R_C33_JP:
   case R_C33_REL32:
     return R_PC;
+  case R_C33_DPREL32:
+    return RE_C33_DPREL;
   // Static executables only: the TLS offsets are link-time constants, and
   // the module index is 1.
   case R_C33_TLS_LE32:
