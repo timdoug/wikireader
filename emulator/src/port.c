@@ -134,7 +134,7 @@ static bool port_mmio(void *ctx, uint32_t off, unsigned size, uint32_t *val,
 		if (i <= OFF_P5CFP03 && i + size > OFF_P5CFP03 && p->cpu &&
 		    (p5cfp_before & P53_FUNC_MASK) == P53_FUNC_SDA10 &&
 		    (p->reg[OFF_P5CFP03] & P53_FUNC_MASK) != P53_FUNC_SDA10 &&
-		    p->cpu->cur_pc - SDRAM_BASE < SDRAM_SIZE) {
+		    p->cpu->cur_pc - SDRAM_BASE < p->sdram_size) {
 			fprintf(stderr,
 				"P53 taken off SDA10 while the SDRAM is running: "
 				"the address line the program is executing over "
@@ -248,6 +248,7 @@ void port_reset(struct port *p)
 	const struct itc *keep = p->itc;
 	struct c33 *cpu = p->cpu;
 	struct eeprom *eeprom = p->eeprom;
+	uint32_t sdram_size = p->sdram_size;
 
 	memset(p, 0, sizeof *p);
 	p->itc = keep;
@@ -256,6 +257,7 @@ void port_reset(struct port *p)
 
 	p->cpu = cpu;
 	p->eeprom = eeprom;
+	p->sdram_size = sdram_size;
 	p->reg[OFF_P5D] = (1u << CS_SDCARD_BIT) | (1u << CS_EEPROM_BIT);
 	/* Pull-ups per REG_MISC_PUP6. In particular P64 is high while no CTP
 	 * receive sequence is in progress; leaving it low makes Suspend()
@@ -306,7 +308,7 @@ void port_attach(struct mem *m, struct port *p, const struct itc *itc)
 {
 	const char *rev = getenv("WREMU_BOARD_REV");
 
-	p->itc = itc;
+	*p = (struct port){ .itc = itc, .sdram_size = m->sdram_size };
 	port_reset(p);
 	porta_value = (uint8_t)(0x08u ^ (rev ? strtoul(rev, NULL, 0) & 0x0fu : 0x07u));
 	mem_add_mmio(m, "ports", PORT_BASE, PORT_LEN, port_mmio, p);

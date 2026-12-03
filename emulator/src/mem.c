@@ -1,5 +1,6 @@
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 
 #include "mem.h"
 #include "itc.h"
@@ -7,26 +8,49 @@
 
 bool mem_init(struct mem *m)
 {
+	return mem_init_with_sdram(m, SDRAM_SIZE);
+}
+
+bool mem_init_with_sdram(struct mem *m, uint32_t size)
+{
 	memset(m, 0, sizeof *m);
 	m->a0ram  = calloc(1, A0RAM_SIZE);
 	m->ivram  = calloc(1, IVRAM_SIZE);
 	m->dstram = calloc(1, DSTRAM_SIZE);
-	m->sdram  = calloc(1, SDRAM_SIZE);
+	m->sdram_size = size;
+	if (size > SDRAM_SIZE) {
+		void *ram = mmap(NULL, size, PROT_READ | PROT_WRITE,
+				 MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+		if (ram != MAP_FAILED)
+			m->sdram = ram;
+	} else {
+		m->sdram = calloc(1, size);
+	}
 	m->log = stderr;
 	return m->a0ram && m->ivram && m->dstram && m->sdram;
 }
 
-void mem_clear_ram(struct mem *m)
+bool mem_clear_ram(struct mem *m)
 {
 	memset(m->a0ram,  0, A0RAM_SIZE);
 	memset(m->ivram,  0, IVRAM_SIZE);
 	memset(m->dstram, 0, DSTRAM_SIZE);
-	memset(m->sdram,  0, SDRAM_SIZE);
+	if (m->sdram_size > SDRAM_SIZE) {
+		/* Replace the mapping at the same address with demand-zero pages. */
+		return mmap(m->sdram, m->sdram_size, PROT_READ | PROT_WRITE,
+			    MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) != MAP_FAILED;
+	}
+	memset(m->sdram,  0, m->sdram_size);
+	return true;
 }
 
 void mem_free(struct mem *m)
 {
-	free(m->a0ram); free(m->ivram); free(m->dstram); free(m->sdram);
+	free(m->a0ram); free(m->ivram); free(m->dstram);
+	if (m->sdram && m->sdram_size > SDRAM_SIZE)
+		munmap(m->sdram, m->sdram_size);
+	else
+		free(m->sdram);
 	memset(m, 0, sizeof *m);
 }
 
@@ -80,7 +104,7 @@ uint64_t mem_wait(void *ctx, enum mem_access access, uint32_t addr,
 	if (free && addr - REG_BASE < REG_SIZE)
 		free = free - model.dma_bus_hold + model.dma_reg_hold;
 	if (now < free && !local_ram(m, addr) &&
-	    addr - SDRAM_BASE >= SDRAM_SIZE &&
+	    addr - SDRAM_BASE >= m->sdram_size &&
 	    access != MEM_DMA_READ && access != MEM_DMA_WRITE)
 		stall = free - now;
 
@@ -103,7 +127,7 @@ uint64_t mem_wait(void *ctx, enum mem_access access, uint32_t addr,
 		   as it does with an internal-RAM stream. Calibrated against
 		   the identical pipeline-probe bytes in both code placements;
 		   retain the internal-code costs used by spibench. */
-		if (wremu_cur_pc - SDRAM_BASE < SDRAM_SIZE)
+		if (wremu_cur_pc - SDRAM_BASE < m->sdram_size)
 			half -= half < model.a0_sdram_overlap ? half :
 				model.a0_sdram_overlap;
 		m->a0_half += half;
@@ -112,7 +136,7 @@ uint64_t mem_wait(void *ctx, enum mem_access access, uint32_t addr,
 	}
 
 	if ((access == MEM_CPU_READ || access == MEM_CPU_WRITE) &&
-	    m->cpu_data_hook && addr - SDRAM_BASE < SDRAM_SIZE)
+	    m->cpu_data_hook && addr - SDRAM_BASE < m->sdram_size)
 		m->cpu_data_hook(m->cpu_data_ctx, now);
 
 	stall += m->wait ? m->wait(m->wait_ctx, access, addr, size,
@@ -121,10 +145,10 @@ uint64_t mem_wait(void *ctx, enum mem_access access, uint32_t addr,
 	    (access == MEM_CPU_READ || access == MEM_CPU_WRITE)) {
 		uint32_t b = ~0u;
 
-		if (addr - SDRAM_BASE < SDRAM_SIZE)
+		if (addr - SDRAM_BASE < m->sdram_size)
 			b = (addr - SDRAM_BASE) >> MEM_DP_SHIFT;
 		else if (addr < (1u << 20))
-			b = MEM_DP_SDRAM + (addr >> MEM_DP_SHIFT);
+			b = MEM_DP_SDRAM(m) + (addr >> MEM_DP_SHIFT);
 		if (b != ~0u) {
 			uint32_t pc = *m->pc_src, sp = *m->sp_src;
 			unsigned k = pc < m->dp_ktext_end ? 0 : 2;
@@ -143,12 +167,12 @@ uint64_t mem_wait(void *ctx, enum mem_access access, uint32_t addr,
    bucket touched, the last four the wait split by kind. */
 void mem_dump_dataprofile(const struct mem *m, FILE *out)
 {
-	for (uint32_t b = 0; m->dp_count && b < MEM_DP_BUCKETS; b++)
+	for (uint32_t b = 0; m->dp_count && b < MEM_DP_BUCKETS(m); b++)
 		if (m->dp_count[b])
 			fprintf(out, "%08x %llu %llu %llu %llu %llu %llu\n",
-				b < MEM_DP_SDRAM ?
+				b < MEM_DP_SDRAM(m) ?
 				SDRAM_BASE + (b << MEM_DP_SHIFT) :
-				(b - MEM_DP_SDRAM) << MEM_DP_SHIFT,
+				(b - MEM_DP_SDRAM(m)) << MEM_DP_SHIFT,
 				(unsigned long long)m->dp_count[b],
 				(unsigned long long)m->dp_wait[b],
 				(unsigned long long)m->dp_class[b * 4],
@@ -170,7 +194,7 @@ void mem_dump_dataprofile(const struct mem *m, FILE *out)
  */
 void mem_set_sdram_size(struct mem *m, uint32_t bytes)
 {
-	if (bytes >= SDRAM_SIZE || (bytes & (bytes - 1)))
+	if (bytes >= m->sdram_size || (bytes & (bytes - 1)))
 		bytes = 0;
 	if (m->sdram_alias != bytes) {
 		m->sdram_alias = bytes;
@@ -180,7 +204,7 @@ void mem_set_sdram_size(struct mem *m, uint32_t bytes)
 
 static uint8_t *ram_ptr(struct mem *m, uint32_t a, unsigned size)
 {
-	if (a >= SDRAM_BASE && a - SDRAM_BASE <= SDRAM_SIZE - size) {
+	if (a - SDRAM_BASE <= m->sdram_size - size) {
 		uint32_t off = a - SDRAM_BASE;
 		if (m->sdram_alias) {
 			off &= m->sdram_alias - 1;
@@ -241,14 +265,14 @@ static bool chip_id(uint32_t addr, unsigned size, uint32_t *value)
 
 uint8_t *mem_region(struct mem *m, uint32_t addr, uint32_t *base, uint32_t *len)
 {
-	if (addr >= SDRAM_BASE && addr < SDRAM_BASE + SDRAM_SIZE) {
+	if (addr - SDRAM_BASE < m->sdram_size) {
 		if (m->sdram_alias) {
 			/* Each alias window maps linearly onto the same cells. */
 			*base = SDRAM_BASE + ((addr - SDRAM_BASE) & ~(m->sdram_alias - 1));
 			*len = m->sdram_alias;
 			return m->sdram;
 		}
-		*base = SDRAM_BASE; *len = SDRAM_SIZE; return m->sdram;
+		*base = SDRAM_BASE; *len = m->sdram_size; return m->sdram;
 	}
 	if (addr < A0RAM_SIZE) {
 		*base = 0; *len = A0RAM_SIZE; return m->a0ram;

@@ -121,6 +121,10 @@ static void publish_size(struct sdramc *s)
 	    (s->reg[OFF_APP] & APPON)) {
 		const struct geometry *g = &geometry[s->reg[OFF_CTL] & 7];
 		bytes = (uint32_t)g->banks << (g->row_bits + g->col_bits + 1);
+		/* Synthetic boards use the programmed timings and decode
+		   the entire expanded window. */
+		if (s->mem && s->mem->sdram_size > SDRAM_SIZE)
+			bytes = s->mem->sdram_size;
 	}
 	if (s->mem)
 		mem_set_sdram_size(s->mem, bytes);
@@ -628,9 +632,9 @@ static void deferred_iq_cpu_drain(struct sdramc *s, enum mem_access access,
 static void flush_written(void *ctx, uint32_t addr, unsigned size)
 {
 	struct sdramc *s = ctx;
-	if (addr - SDRAM_BASE >= SDRAM_SIZE)
+	if (addr - SDRAM_BASE >= s->mem->sdram_size)
 		return;
-	uint32_t mask = (s->mem->sdram_alias ? s->mem->sdram_alias : SDRAM_SIZE) - 1;
+	uint32_t mask = (s->mem->sdram_alias ? s->mem->sdram_alias : s->mem->sdram_size) - 1;
 	uint32_t first = (addr - SDRAM_BASE) & mask;
 	uint32_t last = first + size - 1;
 
@@ -691,7 +695,7 @@ uint64_t sdramc_wait_slow(void *ctx, enum mem_access access, uint32_t addr,
 {
 	struct sdramc *s = ctx;
 	uint64_t now, ready, wait;
-	if (addr < SDRAM_BASE || addr - SDRAM_BASE >= SDRAM_SIZE ||
+	if (addr - SDRAM_BASE >= s->mem->sdram_size ||
 	    !(s->reg[OFF_INI] & SDON) || !(s->reg[OFF_APP] & APPON) ||
 	    !s->initialised)
 		return 0;
@@ -990,7 +994,7 @@ static uint64_t sdramc_wait(void *ctx, enum mem_access access, uint32_t addr,
 {
 	struct sdramc *s = ctx;
 	uint64_t now = mclk_now * 2;
-	if (addr - SDRAM_BASE >= SDRAM_SIZE ||
+	if (addr - SDRAM_BASE >= s->mem->sdram_size ||
 	    !(s->reg[OFF_INI] & SDON) || !(s->reg[OFF_APP] & APPON) ||
 	    !s->initialised)
 		return 0;
@@ -1049,7 +1053,7 @@ slow:
 uint64_t sdramc_fetch_wait(void *ctx, uint32_t addr, uint64_t now)
 {
 	struct sdramc *s = ctx;
-	if (addr - SDRAM_BASE < SDRAM_SIZE)
+	if (addr - SDRAM_BASE < s->mem->sdram_size)
 		return sdramc_wait(s, MEM_CPU_FETCH, addr, 2, now);
 	/* Internal RAM and MMIO retain the memory map's DMA bus arbitration. */
 	return mem_wait(s->mem, MEM_CPU_FETCH, addr, 2, now);
@@ -1103,6 +1107,9 @@ static bool sdramc_mmio(void *ctx, uint32_t off, unsigned size, uint32_t *val,
 	}
 
 	*val = s->reg[i];
+	/* Reserved CTL bits advertise log2(capacity / 64 MiB) to C33 Linux. */
+	if (i == OFF_CTL && s->mem->sdram_size > SDRAM_SIZE)
+		*val |= 0x57500000u | ((__builtin_ctz(s->mem->sdram_size) - 26u) << 16);
 	if (i == OFF_INI && s->initialised)
 		*val |= SDEN;
 	/* Self-refresh is entered and left as soon as it is asked for. */

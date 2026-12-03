@@ -57,10 +57,17 @@ config MMU
 
 config ARCH_FORCE_MAX_ORDER
 	int
+	default 15 if C33_WREMU_LARGE_ALLOC
 	default 12
 	help
 	  The no-MMU ELF loader allocates each segment contiguously. Allow up
 	  to 16 MiB per allocation so binaries can use the available SDRAM.
+
+config C33_WREMU_LARGE_ALLOC
+	bool "Allow 128 MiB contiguous allocations for wremu"
+	help
+	  Build a kernel for wremu's gigabyte SDRAM profiles. Large no-MMU
+	  userspace mappings need a single contiguous allocation.
 
 config NR_CPUS
 	int

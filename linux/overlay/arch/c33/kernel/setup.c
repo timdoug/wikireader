@@ -18,6 +18,9 @@
 #define C33_WATCHDOG_ENABLE        ((volatile u16 *)0x00300662UL)
 #define C33_SDRAMC_CTL             ((volatile u32 *)0x00301604UL)
 #define C33_SDRAMC_ADDRC_MASK      7
+#define C33_SDRAMC_WREMU_256M      0x57520000U
+#define C33_SDRAMC_WREMU_1G        0x57540000U
+#define C33_SDRAMC_WREMU_2G        0x57550000U
 
 unsigned long memory_start;
 EXPORT_SYMBOL(memory_start);
@@ -124,7 +127,19 @@ static unsigned long __init c33_ram_size(void)
 		SZ_64M, /* 32M x 16 bits x 1 */
 	};
 
-	return addrc_size[*C33_SDRAMC_CTL & C33_SDRAMC_ADDRC_MASK];
+	u32 ctl = *C33_SDRAMC_CTL;
+
+	/* wremu's larger boards report their capacity in reserved CTL bits. */
+	switch (ctl & 0xffff0000U) {
+	case C33_SDRAMC_WREMU_256M:
+		return SZ_256M;
+	case C33_SDRAMC_WREMU_1G:
+		return SZ_1G;
+	case C33_SDRAMC_WREMU_2G:
+		return SZ_2G;
+	default:
+		return addrc_size[ctl & C33_SDRAMC_ADDRC_MASK];
+	}
 }
 
 void __init setup_arch(char **cmdline_p)

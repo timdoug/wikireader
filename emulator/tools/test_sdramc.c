@@ -364,6 +364,34 @@ int main(void)
 	write_width(&mem, &sdramc);
 	accepted_alias_writes(&mem, &sdramc);
 	mem_free(&mem);
+
+	static const struct { uint32_t bytes, ctl; } extended[] = {
+		{ SDRAM_SIZE_256M, 0x57520005 },
+		{ SDRAM_SIZE_1G,   0x57540005 },
+		{ SDRAM_SIZE_2G,   0x57550005 },
+	};
+	for (unsigned i = 0; i < sizeof extended / sizeof extended[0]; i++) {
+		uint32_t end = SDRAM_BASE + extended[i].bytes;
+		uint32_t base, size;
+
+		if (!mem_init_with_sdram(&mem, extended[i].bytes))
+			return 1;
+		sdramc_attach(&mem, &sdramc);
+		timing_setup(&mem, &sdramc, 0x8000000b, 0xfff);
+		mem_write(&mem, CTL, 4, 5);	/* A 16 MiB setting on the real board. */
+		check("extended SDRAM is advertised in reserved timing bits",
+		      mem_read(&mem, CTL, 4), extended[i].ctl);
+		mem_write(&mem, end - 4, 4, 0x12345678);
+		check("last extended SDRAM word is writable",
+		      mem_read(&mem, end - 4, 4), 0x12345678);
+		check("extended SDRAM keeps the first 16 MiB separate",
+		      mem_read(&mem, SDRAM_BASE + (16u << 20) - 4, 4), 0);
+		check("end of extended SDRAM is unmapped",
+		      mem_region(&mem, end, &base, &size) == NULL, 1);
+		check("extended SDRAM resets", mem_clear_ram(&mem), 1);
+		check("extended SDRAM resets to zero", mem_read(&mem, end - 4, 4), 0);
+		mem_free(&mem);
+	}
 	printf("\n%s\n", fails ? "FAILURES" : "all SDRAMC tests passed");
 	return fails != 0;
 }

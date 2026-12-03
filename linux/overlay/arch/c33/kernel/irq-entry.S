@@ -50,15 +50,21 @@ c33_exception:
 	 * through the same stack, so the whole frame must lie in SDRAM.
 	 */
 	ld.w %r4,%sp
-	xsub %r4,CONFIG_PHYSICAL_START
-	xcmp %r4,CONFIG_C33_MEMORY_SIZE - PT_REGS_SIZE
+	xcmp %r4,CONFIG_PHYSICAL_START
+	xjrult .Lbad_stack
+	xcmp %r4,CONFIG_PHYSICAL_START + 0x80000000 - PT_REGS_SIZE
+	xjrugt .Lbad_stack
+	xld.w [%sp+20],%r5
+	xld.w %r5,memory_end
+	ld.w %r5,[%r5]
+	xsub %r5,PT_REGS_SIZE
+	cmp %r4,%r5
 	xjrugt .Lbad_stack
 
 	xld.w [%sp+0],%r0
 	xld.w [%sp+4],%r1
 	xld.w [%sp+8],%r2
 	xld.w [%sp+12],%r3
-	xld.w [%sp+20],%r5
 	xld.w [%sp+24],%r6
 	xld.w [%sp+28],%r7
 	xld.w [%sp+32],%r8

@@ -84,6 +84,7 @@ struct port {
 	/* For the pins this port holds that other devices depend on. */
 	struct c33 *cpu;
 	struct eeprom *eeprom;
+	uint32_t sdram_size;
 };
 
 void port_attach(struct mem *m, struct port *p, const struct itc *itc);

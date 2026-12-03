@@ -31,6 +31,9 @@
 #define CHIP_ID_SIZE 4u
 #define SDRAM_BASE   0x10000000u
 #define SDRAM_SIZE   (32u * 1024 * 1024)
+#define SDRAM_SIZE_256M (256u << 20)
+#define SDRAM_SIZE_1G   (1u << 30)
+#define SDRAM_SIZE_2G   (2u << 30)
 
 #define REG_BASE     0x00300000u
 #define REG_SIZE     0x00010000u
@@ -64,6 +67,7 @@ struct mmio_dev {
 
 struct mem {
 	uint8_t *a0ram, *ivram, *dstram, *sdram;
+	uint32_t sdram_size;
 	/* Half-MCLK owed by A0 RAM data accesses, carried to the next one. */
 	unsigned a0_half;
 	/*
@@ -112,7 +116,7 @@ struct mem {
 	/* ... and the wait split four ways: kernel or user by the PC (below
 	   dp_ktext_end is the kernel), stack or not by the address's distance
 	   above the SP. */
-	uint64_t   *dp_class;		/* MEM_DP_BUCKETS * 4 */
+	uint64_t   *dp_class;		/* Four counters per data-profile bucket. */
 	const uint32_t *sp_src;
 	uint32_t    dp_ktext_end;
 };
@@ -120,11 +124,12 @@ struct mem {
 /* Data-profile buckets, a word each: SDRAM, then the internal RAMs
    below 1 MB. */
 #define MEM_DP_SHIFT	2
-#define MEM_DP_SDRAM	(SDRAM_SIZE >> MEM_DP_SHIFT)
-#define MEM_DP_BUCKETS	(MEM_DP_SDRAM + ((1u << 20) >> MEM_DP_SHIFT))
+#define MEM_DP_SDRAM(m)	((m)->sdram_size >> MEM_DP_SHIFT)
+#define MEM_DP_BUCKETS(m) (MEM_DP_SDRAM(m) + ((1u << 20) >> MEM_DP_SHIFT))
 void mem_dump_dataprofile(const struct mem *m, FILE *out);
 
 bool mem_init(struct mem *m);
+bool mem_init_with_sdram(struct mem *m, uint32_t size);
 void mem_free(struct mem *m);
 /* bytes must be a power of two below the full window, or 0 for no aliasing. */
 void mem_set_sdram_size(struct mem *m, uint32_t bytes);
@@ -133,7 +138,7 @@ void mem_set_sdram_size(struct mem *m, uint32_t bytes);
  * so a machine coming back on must not find the last session's contents --
  * least of all the framebuffer.
  */
-void mem_clear_ram(struct mem *m);
+bool mem_clear_ram(struct mem *m);
 void mem_add_mmio(struct mem *m, const char *name, uint32_t off, uint32_t len,
 		  mmio_fn fn, void *ctx);
 void mem_set_timing(struct mem *m, mem_wait_fn fn, void *ctx);

@@ -273,12 +273,12 @@ static bool hs_transfer(struct dma *d, unsigned ch, bool spi)
 	return true;
 }
 
-static bool valid_descriptor(uint32_t addr)
+static bool valid_descriptor(const struct dma *d, uint32_t addr)
 {
 	bool ram = (addr >= DSTRAM_BASE &&
 		    addr - DSTRAM_BASE <= DSTRAM_SIZE - 16u) ||
 		   (addr >= SDRAM_BASE &&
-		    addr - SDRAM_BASE <= SDRAM_SIZE - 16u);
+		    addr - SDRAM_BASE <= d->mem->sdram_size - 16u);
 	return ram && !(addr & 0x0fu);
 }
 
@@ -289,7 +289,7 @@ static bool valid_dual_address(const struct dma *d, uint32_t addr, unsigned size
 	return (!d->mem->ivram_area0 && addr >= IVRAM_BASE &&
 		addr - IVRAM_BASE <= IVRAM_SIZE - size) ||
 	       (addr >= DSTRAM_BASE && addr - DSTRAM_BASE <= DSTRAM_SIZE - size) ||
-	       (addr >= SDRAM_BASE && addr - SDRAM_BASE <= SDRAM_SIZE - size) ||
+	       (addr >= SDRAM_BASE && addr - SDRAM_BASE <= d->mem->sdram_size - size) ||
 	       (addr >= REG_BASE && addr - REG_BASE <= REG_SIZE - size);
 }
 
@@ -312,7 +312,7 @@ static bool idma_transfer(struct dma *d, unsigned channel, bool *terminal)
     if (!(d->reg[IDMA_ENABLE] & 1) || !cmu_dma_enabled(d->cmu) || d->qn >= ASYNC_DEPTH)
         return false;
     uint32_t desc = get32(d, IDMA_BASE_LO) + channel * 16u;
-    if (!valid_descriptor(desc)) {
+    if (!valid_descriptor(d, desc)) {
         d->invalid_descriptors++;
         return false;
     }
@@ -341,7 +341,7 @@ static bool idma_unit(struct dma *d, unsigned channel, bool *terminal,
 
 	base = get32(d, IDMA_BASE_LO);
 	desc = base + channel * 16u;
-	if (!valid_descriptor(desc)) {
+	if (!valid_descriptor(d, desc)) {
 		d->invalid_descriptors++;
 		return false;
 	}

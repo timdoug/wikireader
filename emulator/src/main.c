@@ -60,6 +60,7 @@ static void usage(const char *p)
 		"  -t N   trace the first N instructions\n"
 		"  -n N   stop after N instructions (default 1000000; unlimited with -g)\n"
 		"  -m     trace unclaimed MMIO register accesses\n"
+		"  --ram-mib 32|256|1024|2048  select SDRAM capacity (default 32)\n"
 		"  --trace-sd  trace SD-card commands and data transfers\n"
 		"  -s     trace grifo syscalls by name\n"
 		"  -A     accepted for compatibility; alignment traps are always on\n"
@@ -213,7 +214,10 @@ static void machine_power_on(struct c33 *cpu, struct mem *mem,
 	 * Power was removed, so nothing volatile survives. Do this before the
 	 * boot image is placed, or it would be wiped straight back out.
 	 */
-	mem_clear_ram(mem);
+	if (!mem_clear_ram(mem)) {
+		perror("reset SDRAM");
+		exit(1);
+	}
 
 	itc_reset(itc);
 	cmu_reset(cmu);
@@ -455,6 +459,7 @@ int main(int argc, char **argv)
 	unsigned long long prof_exec0 = 0, prof_clk0 = 0, prof_idle0 = 0;
 	unsigned long long prof_exec = 0, prof_clk = 0, prof_idle = 0;
 	uint32_t dump = 0; bool dump_on = false;
+	uint32_t sdram_size = SDRAM_SIZE;
 	unsigned long dump_len = 64;
 	const char *dump_path = NULL;
 
@@ -486,6 +491,22 @@ int main(int argc, char **argv)
 			eeprom_path = argv[++i];
 		else if (!strcmp(argv[i], "-c") && i + 1 < argc)
 			card = argv[++i];
+		else if (!strcmp(argv[i], "--ram-mib") && i + 1 < argc) {
+			const char *size = argv[++i];
+
+			if (!strcmp(size, "32"))
+				sdram_size = SDRAM_SIZE;
+			else if (!strcmp(size, "256"))
+				sdram_size = SDRAM_SIZE_256M;
+			else if (!strcmp(size, "1024"))
+				sdram_size = SDRAM_SIZE_1G;
+			else if (!strcmp(size, "2048"))
+				sdram_size = SDRAM_SIZE_2G;
+			else {
+				fprintf(stderr, "--ram-mib accepts 32, 256, 1024 or 2048\n");
+				return 2;
+			}
+		}
 		else if (!strcmp(argv[i], "--uart-input") && i + 1 < argc)
 			uart_input = argv[++i];
 		else if (!strcmp(argv[i], "--uart-tcp") && i + 1 < argc)
@@ -639,7 +660,7 @@ int main(int argc, char **argv)
 		limit = ~0UL;
 
 	struct mem mem;
-	if (!mem_init(&mem)) {
+	if (!mem_init_with_sdram(&mem, sdram_size)) {
 		fprintf(stderr, "error: cannot allocate guest memory\n");
 		return 1;
 	}
@@ -842,10 +863,10 @@ int main(int argc, char **argv)
 		cpu.pcrows    = calloc(C33_PCBUCKETS, sizeof *cpu.pcrows);
 	const char *dataprof_path = getenv("WREMU_DATAPROF");
 	if (dataprof_path && pc_profile) {
-		mem.dp_count = calloc(MEM_DP_BUCKETS, sizeof *mem.dp_count);
-		mem.dp_wait  = calloc(MEM_DP_BUCKETS, sizeof *mem.dp_wait);
+		mem.dp_count = calloc(MEM_DP_BUCKETS(&mem), sizeof *mem.dp_count);
+		mem.dp_wait  = calloc(MEM_DP_BUCKETS(&mem), sizeof *mem.dp_wait);
 		mem.dp_on    = &cpu.pc_profile;
-		mem.dp_class = calloc(MEM_DP_BUCKETS * 4, sizeof *mem.dp_class);
+		mem.dp_class = calloc(MEM_DP_BUCKETS(&mem) * 4, sizeof *mem.dp_class);
 		mem.sp_src   = &cpu.sr[SR_SP];
 		/* WREMU_KTEXT: where the kernel's text ends; PCs below it, and
 		   in the internal RAMs, count as the kernel's. */

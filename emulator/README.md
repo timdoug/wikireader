@@ -390,6 +390,14 @@ rm -f /tmp/flash.rom && python3 ../samo-lib/mbr/make-flash.py /tmp/flash.rom
 ./wremu -g -N 3,1000000 -e /tmp/flash.rom -c images/wrcard.img
 ```
 
+`--ram-mib 256`, `--ram-mib 1024`, and `--ram-mib 2048` select
+emulator-only SDRAM profiles for C33 Linux tests. They extend the contiguous
+window starting at `0x10000000`. Its last byte is `0x1fffffff` at 256 MiB,
+`0x4fffffff` at 1 GiB, and `0x8fffffff` at 2 GiB. Linux learns the capacity
+from reserved SDRAM controller bits, so rebuild the C33 kernel to recognize
+the signatures. Host pages are backed on demand, and accesses use the boot
+loader's programmed timings. The default is 32 MiB.
+
 With a window, the device initially appears powered off. Press `P` or click
 the power symbol. Click the touch panel, use `1`, `2`, and `3` for the random,
 search, and history buttons, and use `Q` or `Esc` to quit.
