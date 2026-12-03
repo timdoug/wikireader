@@ -3,7 +3,7 @@
 # or with LLVM when WR_LLVM names the bin directory of linux/llvm-toolchain.sh's
 # install: make LLVM=$WR_LLVM/, the LLVM binary tools, and its
 # c33-linux-musl-clang for the initramfs. WR_ARTIFACTS moves the results out
-# of linux/artifacts.
+# of linux/artifacts. WR_LINUX_CONFIG_FRAGMENT adds options to the defconfig.
 set -eu
 
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
@@ -47,6 +47,10 @@ fi
 
 mkdir -p "$build_dir" "$artifacts"
 make -C "$source_dir" O="$build_dir" ARCH=c33 $kmake wikireader_defconfig
+if [ -n "${WR_LINUX_CONFIG_FRAGMENT:-}" ]; then
+	(cd "$build_dir" && "$source_dir/scripts/kconfig/merge_config.sh" -m -O "$build_dir" \
+		"$build_dir/.config" "$WR_LINUX_CONFIG_FRAGMENT")
+fi
 
 # The system is linux.img on the SD card (make -C linux rootfs); the kernel's
 # own initramfs holds only rootstart, which mounts it, and the device nodes

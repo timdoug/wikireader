@@ -51,6 +51,35 @@ trip. The standard-library workload checks SHA-256, reflection with large
 arguments, nil-panic recovery, time64 file metadata, subprocesses, and HTTP
 over a Unix socket. The WikiReader kernel enables Unix-domain networking.
 
+Run Go's upstream package tests with the same kernel and root filesystem.
+The runner needs `mke2fs` to put the Go sources and test fixtures on a
+read-only image. It records build logs, serial logs, and a package result
+table under `go/work/gc/package-tests/`.
+
+```sh
+go/gc/test-packages.py encoding/binary compress/lzw math/bits
+go/gc/test-packages.py --build-only std
+```
+
+The runner uses Go's short-test mode by default. Use `--run` to select test
+names or `--batch-size 1` to boot a fresh kernel for each package.
+The guest allows the Go test timeout plus 15 seconds for program
+initialization and execution, so a stall before the test timer starts can't
+stop the batch.
+Use `--binaries-from` with a previous run directory to reuse its executables.
+Use `--fixtures` with a matching source image to reuse that image. The runner
+cleans up the fixture image it creates for a run after its emulator jobs exit.
+
+For TCP and UDP tests, include `go/gc/testdata/inet.config` in the
+kernel build fragment and pass that kernel with `--kernel`. The fragment
+enables IPv4 and IPv6, and the runner brings up loopback before testing.
+
+With a rebuilt emulator and C33 kernel, `--ram-mib 256`, `--ram-mib 1024`,
+and `--ram-mib 2048` select larger boards for testing. The runner defaults to
+32 MiB. Set `WR_LINUX_CONFIG_FRAGMENT` to the absolute path of
+`go/gc/testdata/large-alloc.config` when building a kernel for suites that need
+up to 128 MiB in a single contiguous mapping.
+
 `go/gc/gen-syscall.sh` refreshes the checked-in Linux syscall declarations
 from the C33 LLVM musl sysroot. It boots the Linux image under Grifo to
 capture musl's errno and signal strings. The supported configuration uses
