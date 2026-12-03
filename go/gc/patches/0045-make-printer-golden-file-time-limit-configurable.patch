@@ -1,0 +1,20 @@
+diff --git a/src/go/printer/printer_test.go b/src/go/printer/printer_test.go
+--- a/src/go/printer/printer_test.go
++++ b/src/go/printer/printer_test.go
+@@ -26,6 +26,7 @@
+ )
+ 
+ var update = flag.Bool("update", false, "update golden files")
++var goldenTimeout = flag.Duration("golden-timeout", 10*time.Second, "time limit for checking one golden file")
+ 
+ var fset = token.NewFileSet()
+ 
+@@ -155,7 +156,7 @@
+ 
+ 	// wait with timeout
+ 	select {
+-	case <-time.After(10 * time.Second): // plenty of a safety margin, even for very slow machines
++	case <-time.After(*goldenTimeout):
+ 		// test running past time out
+ 		t.Errorf("%s: running too slowly", source)
+ 	case <-cc:

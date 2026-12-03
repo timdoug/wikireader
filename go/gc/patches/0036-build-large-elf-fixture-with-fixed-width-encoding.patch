@@ -1,0 +1,97 @@
+diff --git a/src/debug/elf/file_test.go b/src/debug/elf/file_test.go
+--- a/src/debug/elf/file_test.go
++++ b/src/debug/elf/file_test.go
+@@ -10,6 +10,7 @@
+ 	"compress/gzip"
+ 	"debug/dwarf"
+ 	"encoding/binary"
++	"encoding/hex"
+ 	"errors"
+ 	"fmt"
+ 	"io"
+@@ -1347,7 +1348,19 @@
+ 	//   [65296] .strtab           STRTAB          00000000 17e944 08f74d 00      0   0  1
+ 	//   [65297] .shstrtab         STRTAB          00000000 20e091 0cf3bb 00      0   0  1
+ 
++	const generatedSections = 65288
+ 	var buf bytes.Buffer
++
++	writeNames := func(prefix string) {
++		var index [2]byte
++		var suffix [5]byte // Four lowercase hex digits and a NUL.
++		for i := 1; i <= generatedSections; i++ {
++			binary.BigEndian.PutUint16(index[:], uint16(i))
++			hex.Encode(suffix[:4], index[:])
++			buf.WriteString(prefix)
++			buf.Write(suffix[:])
++		}
++	}
+ 
+ 	{
+ 		buf.Grow(0x55AF1C) // 3003468 + 40 * 65298
+@@ -1378,12 +1391,7 @@
+ 		// Write section [65296].
+ 		buf.Write([]byte{0})
+ 		buf.Write([]byte("y.c\x00"))
+-		for i := 1; i <= 65288; i++ {
+-			// var_0001 ~ var_ff08
+-			name := fmt.Sprintf("var_%04x", i)
+-			buf.Write([]byte(name))
+-			buf.Write([]byte{0})
+-		}
++		writeNames("var_")
+ 
+ 		// Write section [65297].
+ 		buf.Write([]byte{0})
+@@ -1393,12 +1401,7 @@
+ 		buf.Write([]byte(".text\x00"))
+ 		buf.Write([]byte(".data\x00"))
+ 		buf.Write([]byte(".bss\x00"))
+-		for i := 1; i <= 65288; i++ {
+-			// s_0001 ~ s_ff08
+-			name := fmt.Sprintf("section_%04x", i)
+-			buf.Write([]byte(name))
+-			buf.Write([]byte{0})
+-		}
++		writeNames("section_")
+ 		buf.Write([]byte(".comment\x00"))
+ 		buf.Write([]byte(".note.GNU-stack\x00"))
+ 		buf.Write([]byte(".symtab_shndx\x00"))
+@@ -1430,17 +1433,26 @@
+ 			Off:       0x34,
+ 			Addralign: 0x01,
+ 		})
+-		// s_1 ~ s_65537
+-		for i := 0; i < 65288; i++ {
+-			s := Section32{
+-				Name:      uint32(0x2C + i*13),
+-				Type:      uint32(SHT_PROGBITS),
+-				Flags:     uint32(SHF_WRITE | SHF_ALLOC),
+-				Off:       uint32(0x34 + i*4),
+-				Size:      0x04,
+-				Addralign: 0x04,
+-			}
+-			binary.Write(&buf, binary.LittleEndian, s)
++		// The generated sections have the same layout. Encode their 32-bit
++		// fields as a slice in Section32 order, using a reusable buffer.
++		var section [40]byte
++		for i := range generatedSections {
++			fields := [...]uint32{
++				uint32(0x2C + i*13),           // Name
++				uint32(SHT_PROGBITS),          // Type
++				uint32(SHF_WRITE | SHF_ALLOC), // Flags
++				0,                             // Addr
++				uint32(0x34 + i*4),            // Off
++				4,                             // Size
++				0,                             // Link
++				0,                             // Info
++				4,                             // Addralign
++				0,                             // Entsize
++			}
++			if _, err := binary.Encode(section[:], binary.LittleEndian, fields[:]); err != nil {
++				t.Fatal(err)
++			}
++			buf.Write(section[:])
+ 		}
+ 		// .comment
+ 		binary.Write(&buf, binary.LittleEndian, Section32{

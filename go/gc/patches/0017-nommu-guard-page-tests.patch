@@ -1,0 +1,28 @@
+diff --git a/src/bytes/boundary_test.go b/src/bytes/boundary_test.go
+--- a/src/bytes/boundary_test.go
++++ b/src/bytes/boundary_test.go
+@@ -29,7 +29,11 @@
+ 	if err != nil {
+ 		t.Fatalf("mmap failed %s", err)
+ 	}
++	t.Cleanup(func() { syscall.Munmap(b) })
+ 	err = syscall.Mprotect(b[:pagesize], syscall.PROT_NONE)
++	if err == syscall.ENOSYS {
++		t.Skip("guard pages require mprotect")
++	}
+ 	if err != nil {
+ 		t.Fatalf("mprotect low failed %s\n", err)
+ 	}
+diff --git a/src/crypto/internal/cryptotest/boundary.go b/src/crypto/internal/cryptotest/boundary.go
+--- a/src/crypto/internal/cryptotest/boundary.go
++++ b/src/crypto/internal/cryptotest/boundary.go
+@@ -24,6 +24,9 @@
+ 	}
+ 	t.Cleanup(func() { syscall.Munmap(b) })
+ 	if err := syscall.Mprotect(b[:pageSize], syscall.PROT_NONE); err != nil {
++		if err == syscall.ENOSYS {
++			t.Skip("guard pages require mprotect")
++		}
+ 		t.Fatalf("mprotect low failed: %v", err)
+ 	}
+ 	if err := syscall.Mprotect(b[len(b)-pageSize:], syscall.PROT_NONE); err != nil {

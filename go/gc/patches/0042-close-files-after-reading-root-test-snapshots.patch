@@ -1,0 +1,13 @@
+diff --git a/src/os/root_test.go b/src/os/root_test.go
+--- a/src/os/root_test.go
++++ b/src/os/root_test.go
+@@ -2850,6 +2850,9 @@ func dirTreeContents(t *testing.T, dir string) (contents []string) {
+ 				ent += " (unreadable)"
+ 			} else {
+ 				content, err := io.ReadAll(f)
++				if closeErr := f.Close(); err == nil {
++					err = closeErr
++				}
+ 				if err != nil {
+ 					t.Fatal(err)
+ 				}

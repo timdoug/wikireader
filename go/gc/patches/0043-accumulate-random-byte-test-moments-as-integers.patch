@@ -1,0 +1,33 @@
+diff --git a/src/math/rand/rand_test.go b/src/math/rand/rand_test.go
+--- a/src/math/rand/rand_test.go
++++ b/src/math/rand/rand_test.go
+@@ -381,13 +381,22 @@
+ 
+ 	expected := &statsResults{mean, stddev, 0.10 * errorScale, 0.08 * errorScale}
+ 
+-	// Cast bytes as floats to use the common distribution-validity checks.
+-	samples := make([]float64, n)
+-	for i, val := range buf {
+-		samples[i] = float64(val)
+-	}
+-	// Make sure that the entire set matches the expected distribution.
+-	checkSampleDistribution(t, samples, expected)
++	// The byte sum and sum of squares are exact integers for these buffer sizes.
++	var sum, squaresum uint64
++	for _, b := range buf {
++		v := uint32(b)
++		sum += uint64(v)
++		squaresum += uint64(v * v)
++	}
++	sampleCount := float64(len(buf))
++	actualMean := float64(sum) / sampleCount
++	actual := statsResults{
++		mean:   actualMean,
++		stddev: math.Sqrt(float64(squaresum)/sampleCount - actualMean*actualMean),
++	}
++	if err := actual.checkSimilarDistribution(expected); err != nil {
++		t.Error(err)
++	}
+ }
+ 
+ func TestReadUniformity(t *testing.T) {

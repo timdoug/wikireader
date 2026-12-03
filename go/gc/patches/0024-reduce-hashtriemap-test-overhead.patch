@@ -1,0 +1,255 @@
+diff --git a/src/internal/sync/hashtriemap_test.go b/src/internal/sync/hashtriemap_test.go
+--- a/src/internal/sync/hashtriemap_test.go
++++ b/src/internal/sync/hashtriemap_test.go
+@@ -5,7 +5,6 @@
+ package sync_test
+ 
+ import (
+-	"fmt"
+ 	isync "internal/sync"
+ 	"math"
+ 	"runtime"
+@@ -745,153 +744,135 @@
+ }
+ 
+ func expectPresent[K, V comparable](t *testing.T, key K, want V) func(got V, ok bool) {
+-	t.Helper()
+ 	return func(got V, ok bool) {
+-		t.Helper()
+-
+ 		if !ok {
++			t.Helper()
+ 			t.Errorf("expected key %v to be present in map", key)
+ 		}
+ 		if ok && got != want {
++			t.Helper()
+ 			t.Errorf("expected key %v to have value %v, got %v", key, want, got)
+ 		}
+ 	}
+ }
+ 
+ func expectMissing[K, V comparable](t *testing.T, key K, want V) func(got V, ok bool) {
+-	t.Helper()
+ 	if want != *new(V) {
+ 		// This is awkward, but the want argument is necessary to smooth over type inference.
+ 		// Just make sure the want argument always looks the same.
+ 		panic("expectMissing must always have a zero value variable")
+ 	}
+ 	return func(got V, ok bool) {
+-		t.Helper()
+-
+ 		if ok {
++			t.Helper()
+ 			t.Errorf("expected key %v to be missing from map, got value %v", key, got)
+ 		}
+ 		if !ok && got != want {
++			t.Helper()
+ 			t.Errorf("expected missing key %v to be paired with the zero value; got %v", key, got)
+ 		}
+ 	}
+ }
+ 
+ func expectLoaded[K, V comparable](t *testing.T, key K, want V) func(got V, loaded bool) {
+-	t.Helper()
+ 	return func(got V, loaded bool) {
+-		t.Helper()
+-
+ 		if !loaded {
++			t.Helper()
+ 			t.Errorf("expected key %v to have been loaded, not stored", key)
+ 		}
+ 		if got != want {
++			t.Helper()
+ 			t.Errorf("expected key %v to have value %v, got %v", key, want, got)
+ 		}
+ 	}
+ }
+ 
+ func expectStored[K, V comparable](t *testing.T, key K, want V) func(got V, loaded bool) {
+-	t.Helper()
+ 	return func(got V, loaded bool) {
+-		t.Helper()
+-
+ 		if loaded {
++			t.Helper()
+ 			t.Errorf("expected inserted key %v to have been stored, not loaded", key)
+ 		}
+ 		if got != want {
++			t.Helper()
+ 			t.Errorf("expected inserted key %v to have value %v, got %v", key, want, got)
+ 		}
+ 	}
+ }
+ 
+ func expectDeleted[K, V comparable](t *testing.T, key K, old V) func(deleted bool) {
+-	t.Helper()
+ 	return func(deleted bool) {
+-		t.Helper()
+-
+ 		if !deleted {
++			t.Helper()
+ 			t.Errorf("expected key %v with value %v to be in map and deleted", key, old)
+ 		}
+ 	}
+ }
+ 
+ func expectNotDeleted[K, V comparable](t *testing.T, key K, old V) func(deleted bool) {
+-	t.Helper()
+ 	return func(deleted bool) {
+-		t.Helper()
+-
+ 		if deleted {
++			t.Helper()
+ 			t.Errorf("expected key %v with value %v to not be in map and thus not deleted", key, old)
+ 		}
+ 	}
+ }
+ 
+ func expectSwapped[K, V comparable](t *testing.T, key K, old, new V) func(swapped bool) {
+-	t.Helper()
+ 	return func(swapped bool) {
+-		t.Helper()
+-
+ 		if !swapped {
++			t.Helper()
+ 			t.Errorf("expected key %v with value %v to be in map and swapped for %v", key, old, new)
+ 		}
+ 	}
+ }
+ 
+ func expectNotSwapped[K, V comparable](t *testing.T, key K, old, new V) func(swapped bool) {
+-	t.Helper()
+ 	return func(swapped bool) {
+-		t.Helper()
+-
+ 		if swapped {
++			t.Helper()
+ 			t.Errorf("expected key %v with value %v to not be in map or not swapped for %v", key, old, new)
+ 		}
+ 	}
+ }
+ 
+ func expectLoadedFromSwap[K, V comparable](t *testing.T, key K, want, new V) func(got V, loaded bool) {
+-	t.Helper()
+ 	return func(got V, loaded bool) {
+-		t.Helper()
+-
+ 		if !loaded {
++			t.Helper()
+ 			t.Errorf("expected key %v to be in map and for %v to have been swapped for %v", key, want, new)
+ 		} else if want != got {
++			t.Helper()
+ 			t.Errorf("key %v had its value %v swapped for %v, but expected it to have value %v", key, got, new, want)
+ 		}
+ 	}
+ }
+ 
+ func expectNotLoadedFromSwap[K, V comparable](t *testing.T, key K, new V) func(old V, loaded bool) {
+-	t.Helper()
+ 	return func(old V, loaded bool) {
+-		t.Helper()
+-
+ 		if loaded {
++			t.Helper()
+ 			t.Errorf("expected key %v to not be in map, but found value %v for it", key, old)
+ 		}
+ 	}
+ }
+ 
+ func expectLoadedFromDelete[K, V comparable](t *testing.T, key K, want V) func(got V, loaded bool) {
+-	t.Helper()
+ 	return func(got V, loaded bool) {
+-		t.Helper()
+-
+ 		if !loaded {
++			t.Helper()
+ 			t.Errorf("expected key %v to be in map to be deleted", key)
+ 		} else if want != got {
++			t.Helper()
+ 			t.Errorf("key %v was deleted with value %v, but expected it to have value %v", key, got, want)
+ 		}
+ 	}
+ }
+ 
+ func expectNotLoadedFromDelete[K, V comparable](t *testing.T, key K, _ V) func(old V, loaded bool) {
+-	t.Helper()
+ 	return func(old V, loaded bool) {
+-		t.Helper()
+-
+ 		if loaded {
++			t.Helper()
+ 			t.Errorf("expected key %v to not be in map, but found value %v for it", key, old)
+ 		}
+ 	}
+@@ -905,22 +886,14 @@
+ 	return m
+ }
+ 
+-var (
+-	testDataSmall [8]string
+-	testData      [128]string
+-	testDataLarge [128 << 10]string
+-)
+-
+-func init() {
+-	for i := range testDataSmall {
+-		testDataSmall[i] = fmt.Sprintf("%b", i)
+-	}
+-	for i := range testData {
+-		testData[i] = fmt.Sprintf("%b", i)
+-	}
+-	for i := range testDataLarge {
+-		testDataLarge[i] = fmt.Sprintf("%b", i)
+-	}
++var testData = binaryTestKeys(128)
++
++func binaryTestKeys(n int) []string {
++	keys := make([]string, n)
++	for i := range keys {
++		keys[i] = strconv.FormatInt(int64(i), 2)
++	}
++	return keys
+ }
+ 
+ // TestConcurrentCache tests HashTrieMap in a scenario where it is used as
+diff --git a/src/internal/sync/hashtriemap_bench_test.go b/src/internal/sync/hashtriemap_bench_test.go
+--- a/src/internal/sync/hashtriemap_bench_test.go
++++ b/src/internal/sync/hashtriemap_bench_test.go
+@@ -6,11 +6,16 @@
+ 
+ import (
+ 	isync "internal/sync"
++	"sync"
+ 	"testing"
+ )
+ 
++var largeBenchmarkKeys = sync.OnceValue(func() []string {
++	return binaryTestKeys(128 << 10)
++})
++
+ func BenchmarkHashTrieMapLoadSmall(b *testing.B) {
+-	benchmarkHashTrieMapLoad(b, testDataSmall[:])
++	benchmarkHashTrieMapLoad(b, binaryTestKeys(8))
+ }
+ 
+ func BenchmarkHashTrieMapLoad(b *testing.B) {
+@@ -18,7 +23,7 @@
+ }
+ 
+ func BenchmarkHashTrieMapLoadLarge(b *testing.B) {
+-	benchmarkHashTrieMapLoad(b, testDataLarge[:])
++	benchmarkHashTrieMapLoad(b, largeBenchmarkKeys())
+ }
+ 
+ func benchmarkHashTrieMapLoad(b *testing.B, data []string) {
+@@ -45,7 +50,9 @@
+ }
+ 
+ func BenchmarkHashTrieMapLoadOrStoreLarge(b *testing.B) {
+-	benchmarkHashTrieMapLoadOrStore(b, testDataLarge[:])
++	data := largeBenchmarkKeys()
++	b.ResetTimer()
++	benchmarkHashTrieMapLoadOrStore(b, data)
+ }
+ 
+ func benchmarkHashTrieMapLoadOrStore(b *testing.B, data []string) {

@@ -1,0 +1,102 @@
+diff --git a/src/crypto/subtle/xor_test.go b/src/crypto/subtle/xor_test.go
+--- a/src/crypto/subtle/xor_test.go
++++ b/src/crypto/subtle/xor_test.go
+@@ -7,44 +7,58 @@
+ import (
+ 	"bytes"
+ 	"crypto/internal/cryptotest"
+-	"crypto/rand"
+ 	. "crypto/subtle"
+ 	"fmt"
++	"math/rand"
+ 	"testing"
+ )
+ 
+ func TestXORBytes(t *testing.T) {
++	// The bytes only exercise XOR. A local source makes failures reproducible.
++	rng := rand.New(rand.NewSource(1))
+ 	for n := 1; n <= 1024; n++ {
+ 		if n > 16 && testing.Short() {
+ 			n += n >> 3
+ 		}
+-		for alignP := 0; alignP < 8; alignP++ {
+-			for alignQ := 0; alignQ < 8; alignQ++ {
+-				for alignD := 0; alignD < 8; alignD++ {
+-					p := make([]byte, alignP+n, alignP+n+100)[alignP:]
+-					q := make([]byte, alignQ+n, alignQ+n+100)[alignQ:]
+-					if n&1 != 0 {
+-						p = p[:n]
+-					} else {
+-						q = q[:n]
+-					}
+-					rand.Read(p)
+-					rand.Read(q)
+-
+-					d := make([]byte, alignD+n+100)
+-					rand.Read(d)
+-
+-					want := bytes.Clone(d)
+-					for i := range n {
+-						want[alignD+i] = p[i] ^ q[i]
+-					}
++		const alignments, padding = 8, 100
++		// Shift the input slices to exercise every alignment. Each case
++		// restores its buffers before the in-place operations mutate them.
++		pInput := make([]byte, n+alignments-1)
++		qInput := make([]byte, len(pInput))
++		dInput := make([]byte, len(pInput)+padding)
++		rng.Read(pInput)
++		rng.Read(qInput)
++		rng.Read(dInput)
++		pBuffer := make([]byte, len(dInput))
++		qBuffer := make([]byte, len(dInput))
++		dBuffer := make([]byte, len(dInput))
++		wantBuffer := make([]byte, len(dInput))
++		wantXOR := make([]byte, n)
++		p1, zero := make([]byte, n), make([]byte, n)
++		for alignP := 0; alignP < alignments; alignP++ {
++			pSource := pInput[alignP : alignP+n]
++			for alignQ := 0; alignQ < alignments; alignQ++ {
++				qSource := qInput[alignQ : alignQ+n]
++				for i := range wantXOR {
++					wantXOR[i] = pSource[i] ^ qSource[i]
++				}
++				for alignD := 0; alignD < alignments; alignD++ {
++					p := pBuffer[alignP : alignP+n : alignP+n+padding]
++					q := qBuffer[alignQ : alignQ+n : alignQ+n+padding]
++					d := dBuffer[:alignD+n+padding]
++					want := wantBuffer[:len(d)]
++					copy(p, pSource)
++					copy(q, qSource)
++					copy(d, dInput)
++					copy(want, dInput)
++					copy(want[alignD:], wantXOR)
+ 
+ 					if nn := XORBytes(d[alignD:], p, q); !bytes.Equal(d, want) {
+ 						t.Errorf("n=%d alignP=%d alignQ=%d alignD=%d:\n\tp = %x\n\tq = %x\n\td = %x\n\twant %x\n", n, alignP, alignQ, alignD, p, q, d, want)
+ 					} else if nn != n {
+ 						t.Errorf("n=%d alignP=%d alignQ=%d alignD=%d: got %d, want %d", n, alignP, alignQ, alignD, nn, n)
+ 					}
+-					p1 := bytes.Clone(p)
++					copy(p1, p)
+ 					if nn := XORBytes(p, p, q); !bytes.Equal(p, want[alignD:alignD+n]) {
+ 						t.Errorf("n=%d alignP=%d alignQ=%d alignD=%d:\n\tp = %x\n\tq = %x\n\td = %x\n\twant %x\n", n, alignP, alignQ, alignD, p, q, d, want)
+ 					} else if nn != n {
+@@ -56,13 +70,13 @@
+ 						t.Errorf("n=%d alignP=%d alignQ=%d alignD=%d: got %d, want %d", n, alignP, alignQ, alignD, nn, n)
+ 					}
+ 
+-					if nn := XORBytes(p, p, p); !bytes.Equal(p, make([]byte, n)) {
+-						t.Errorf("n=%d alignP=%d alignQ=%d alignD=%d: got %x, want %x", n, alignP, alignQ, alignD, p, make([]byte, n))
++					if nn := XORBytes(p, p, p); !bytes.Equal(p, zero) {
++						t.Errorf("n=%d alignP=%d alignQ=%d alignD=%d: got %x, want %x", n, alignP, alignQ, alignD, p, zero)
+ 					} else if nn != n {
+ 						t.Errorf("n=%d alignP=%d alignQ=%d alignD=%d: got %d, want %d", n, alignP, alignQ, alignD, nn, n)
+ 					}
+-					if nn := XORBytes(p1, q, q); !bytes.Equal(p1, make([]byte, n)) {
+-						t.Errorf("n=%d alignP=%d alignQ=%d alignD=%d: got %x, want %x", n, alignP, alignQ, alignD, p1, make([]byte, n))
++					if nn := XORBytes(p1, q, q); !bytes.Equal(p1, zero) {
++						t.Errorf("n=%d alignP=%d alignQ=%d alignD=%d: got %x, want %x", n, alignP, alignQ, alignD, p1, zero)
+ 					} else if nn != n {
+ 						t.Errorf("n=%d alignP=%d alignQ=%d alignD=%d: got %d, want %d", n, alignP, alignQ, alignD, nn, n)
+ 					}

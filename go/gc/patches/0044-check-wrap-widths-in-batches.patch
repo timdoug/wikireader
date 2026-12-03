@@ -1,0 +1,126 @@
+diff --git a/src/go/doc/comment/wrap_test.go b/src/go/doc/comment/wrap_test.go
+--- a/src/go/doc/comment/wrap_test.go
++++ b/src/go/doc/comment/wrap_test.go
+@@ -37,53 +37,57 @@
+ 		words = append(words, s[:n])
+ 	}
+ 
++	widths := make([]int, len(words))
++	for i, word := range words {
++		widths[i] = utf8.RuneCountInString(word)
++	}
++
+ 	for n := 1; n <= len(words) && !t.Failed(); n++ {
+ 		t.Run(fmt.Sprint("n=", n), func(t *testing.T) {
+-			words := words[:n]
++			words, widths := words[:n], widths[:n]
+ 			t.Logf("words: %v", words)
+-			for max := 1; max < 100 && !t.Failed(); max++ {
+-				t.Run(fmt.Sprint("max=", max), func(t *testing.T) {
+-					seq := wrap(words, max)
++			// Keep all widths in the same subtest so they can share these word lengths.
++			for max := 1; max < 100; max++ {
++				seq := wrap(words, max)
+ 
+-					// Compute score for seq.
+-					start := 0
+-					score := int64(0)
+-					if len(seq) == 0 {
+-						t.Fatalf("wrap seq is empty")
++				// Compute score for seq.
++				start := 0
++				score := int64(0)
++				if len(seq) == 0 {
++					t.Fatalf("width %d: wrap seq is empty", max)
++				}
++				if seq[0] != 0 {
++					t.Fatalf("width %d: wrap seq does not start with 0", max)
++				}
++				for _, n := range seq[1:] {
++					if n <= start {
++						t.Fatalf("width %d: wrap seq is non-increasing: %v", max, seq)
+ 					}
+-					if seq[0] != 0 {
+-						t.Fatalf("wrap seq does not start with 0")
++					if n > len(words) {
++						t.Fatalf("width %d: wrap seq contains %d > %d: %v", max, n, len(words), seq)
+ 					}
+-					for _, n := range seq[1:] {
+-						if n <= start {
+-							t.Fatalf("wrap seq is non-increasing: %v", seq)
+-						}
+-						if n > len(words) {
+-							t.Fatalf("wrap seq contains %d > %d: %v", n, len(words), seq)
+-						}
+-						size := -1
+-						for _, s := range words[start:n] {
+-							size += 1 + utf8.RuneCountInString(s)
+-						}
+-						if n-start == 1 && size >= max {
+-							// no score
+-						} else if size > max {
+-							t.Fatalf("wrap used overlong line %d:%d: %v", start, n, words[start:n])
+-						} else if n != len(words) {
+-							score += int64(max-size)*int64(max-size) + wrapPenalty(words[n-1])
+-						}
+-						start = n
++					size := -1
++					for _, width := range widths[start:n] {
++						size += 1 + width
+ 					}
+-					if start != len(words) {
+-						t.Fatalf("wrap seq does not use all words (%d < %d): %v", start, len(words), seq)
++					if n-start == 1 && size >= max {
++						// no score
++					} else if size > max {
++						t.Fatalf("width %d: wrap used overlong line %d:%d: %v", max, start, n, words[start:n])
++					} else if n != len(words) {
++						score += int64(max-size)*int64(max-size) + wrapPenalty(words[n-1])
+ 					}
++					start = n
++				}
++				if start != len(words) {
++					t.Fatalf("width %d: wrap seq does not use all words (%d < %d): %v", max, start, len(words), seq)
++				}
+ 
+-					// Check that score matches slow reference implementation.
+-					slowSeq, slowScore := wrapSlow(words, max)
+-					if score != slowScore {
+-						t.Fatalf("wrap score = %d != wrapSlow score %d\nwrap: %v\nslow: %v", score, slowScore, seq, slowSeq)
+-					}
+-				})
++				// Check that score matches slow reference implementation.
++				slowSeq, slowScore := wrapSlow(words, widths, max)
++				if score != slowScore {
++					t.Fatalf("width %d: wrap score = %d != wrapSlow score %d\nwrap: %v\nslow: %v", max, score, slowScore, seq, slowSeq)
++				}
+ 			}
+ 		})
+ 	}
+@@ -93,7 +97,7 @@
+ // It returns a minimal-score sequence along with the score.
+ // It is OK if wrap returns a different sequence as long as that
+ // sequence has the same score.
+-func wrapSlow(words []string, max int) (seq []int, score int64) {
++func wrapSlow(words []string, widths []int, max int) (seq []int, score int64) {
+ 	// Quadratic dynamic programming algorithm for line wrapping problem.
+ 	// best[i] tracks the best score possible for words[:i],
+ 	// assuming that for i < len(words) the line breaks after those words.
+@@ -102,7 +106,7 @@
+ 	bestleft := make([]int, len(words)+1)
+ 	best[0] = 0
+ 	for i, w := range words {
+-		if utf8.RuneCountInString(w) >= max {
++		if widths[i] >= max {
+ 			// Overlong word must appear on line by itself. No effect on score.
+ 			best[i+1] = best[i]
+ 			continue
+@@ -111,7 +115,7 @@
+ 		p := wrapPenalty(w)
+ 		n := -1
+ 		for j := i; j >= 0; j-- {
+-			n += 1 + utf8.RuneCountInString(words[j])
++			n += 1 + widths[j]
+ 			if n > max {
+ 				break
+ 			}

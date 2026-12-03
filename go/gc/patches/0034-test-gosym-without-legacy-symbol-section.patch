@@ -1,0 +1,49 @@
+diff --git a/src/debug/gosym/pclntab_test.go b/src/debug/gosym/pclntab_test.go
+--- a/src/debug/gosym/pclntab_test.go
++++ b/src/debug/gosym/pclntab_test.go
+@@ -84,16 +84,22 @@
+ }
+ 
+ func parse(file string, f *elf.File, t *testing.T) (*elf.File, *Table) {
+-	s := f.Section(".gosymtab")
+-	if s == nil {
+-		t.Skip("no .gosymtab section")
+-	}
+-	symdat, err := s.Data()
+-	if err != nil {
++	pclnSection := f.Section(".gopclntab")
++	if pclnSection == nil {
+ 		f.Close()
+-		t.Fatalf("reading %s gosymtab: %v", file, err)
+-	}
+-	pclndat, err := f.Section(".gopclntab").Data()
++		t.Skip("no .gopclntab section")
++	}
++	// Go binaries can store functions in .gopclntab alone.
++	var symdat []byte
++	if s := f.Section(".gosymtab"); s != nil {
++		var err error
++		symdat, err = s.Data()
++		if err != nil {
++			f.Close()
++			t.Fatalf("reading %s gosymtab: %v", file, err)
++		}
++	}
++	pclndat, err := pclnSection.Data()
+ 	if err != nil {
+ 		f.Close()
+ 		t.Fatalf("reading %s gopclntab: %v", file, err)
+@@ -103,7 +109,12 @@
+ 	tab, err := NewTable(symdat, pcln)
+ 	if err != nil {
+ 		f.Close()
+-		t.Fatalf("parsing %s gosymtab: %v", file, err)
++		t.Fatalf("parsing Go symbol and line tables in %s: %v", file, err)
++	}
++
++	if len(tab.Funcs) == 0 {
++		f.Close()
++		t.Fatalf("no functions in %s Go symbol and line tables", file)
+ 	}
+ 
+ 	return f, tab

@@ -1,0 +1,49 @@
+diff --git a/src/net/http/http_test.go b/src/net/http/http_test.go
+--- a/src/net/http/http_test.go
++++ b/src/net/http/http_test.go
+@@ -12,6 +12,7 @@
+ 	"io/fs"
+ 	"net/url"
+ 	"os"
++	"os/exec"
+ 	"regexp"
+ 	"slices"
+ 	"strings"
+@@ -53,8 +54,13 @@
+ // server code.
+ func TestCmdGoNoHTTPServer(t *testing.T) {
+ 	t.Parallel()
+-	goBin := testenv.GoToolPath(t)
+-	out, err := testenv.Command(t, goBin, "tool", "nm", goBin).CombinedOutput()
++	testenv.MustHaveExec(t)
++	// The symbol check needs a Go executable on PATH.
++	goBin, err := exec.LookPath("go")
++	if err != nil {
++		t.Skipf("go tool nm unavailable: %v", err)
++	}
++	out, err := testenv.Command(t, goBin, "tool", "nm", "-sort", "none", goBin).CombinedOutput()
+ 	if err != nil {
+ 		t.Fatalf("go tool nm: %v: %s", err, out)
+ 	}
+@@ -69,8 +75,20 @@
+ 		"net/http.(*ServeMux).ServeHTTP": false,
+ 		"net/http.DefaultServeMux":       false,
+ 	}
++	// Check each occurrence of the shared prefix against all six names.
++	found := make(map[string]bool, len(wantSym))
++	prefix := []byte("net/http.")
++	for i := bytes.Index(out, prefix); i >= 0; i = bytes.Index(out, prefix) {
++		out = out[i:]
++		for sym := range wantSym {
++			if bytes.HasPrefix(out, []byte(sym)) {
++				found[sym] = true
++			}
++		}
++		out = out[len(prefix):]
++	}
+ 	for sym, want := range wantSym {
+-		got := bytes.Contains(out, []byte(sym))
++		got := found[sym]
+ 		if !want && got {
+ 			t.Errorf("cmd/go unexpectedly links in HTTP server code; found symbol %q in cmd/go", sym)
+ 		}

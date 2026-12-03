@@ -1,0 +1,401 @@
+diff --git a/src/bytes/bytes_test.go b/src/bytes/bytes_test.go
+--- a/src/bytes/bytes_test.go
++++ b/src/bytes/bytes_test.go
+@@ -14,6 +14,7 @@
+ 	"math/rand"
+ 	"slices"
+ 	"strings"
++	"sync"
+ 	"testing"
+ 	"unicode"
+ 	"unicode/utf8"
+@@ -2186,21 +2187,22 @@
+ }
+ 
+ var bytesdata = []struct {
+-	name string
+-	data []byte
++	name  string
++	input func() []byte
+ }{
+-	{"ASCII", makeFieldsInputASCII()},
+-	{"Mixed", makeFieldsInput()},
++	{"ASCII", sync.OnceValue(makeFieldsInputASCII)},
++	{"Mixed", sync.OnceValue(makeFieldsInput)},
+ }
+ 
+ func BenchmarkFields(b *testing.B) {
+ 	for _, sd := range bytesdata {
+ 		b.Run(sd.name, func(b *testing.B) {
++			input := sd.input()
+ 			for j := 1 << 4; j <= 1<<20; j <<= 4 {
+ 				b.Run(fmt.Sprintf("%d", j), func(b *testing.B) {
+ 					b.ReportAllocs()
+ 					b.SetBytes(int64(j))
+-					data := sd.data[:j]
++					data := input[:j]
+ 					for i := 0; i < b.N; i++ {
+ 						Fields(data)
+ 					}
+@@ -2213,11 +2215,12 @@
+ func BenchmarkFieldsFunc(b *testing.B) {
+ 	for _, sd := range bytesdata {
+ 		b.Run(sd.name, func(b *testing.B) {
++			input := sd.input()
+ 			for j := 1 << 4; j <= 1<<20; j <<= 4 {
+ 				b.Run(fmt.Sprintf("%d", j), func(b *testing.B) {
+ 					b.ReportAllocs()
+ 					b.SetBytes(int64(j))
+-					data := sd.data[:j]
++					data := input[:j]
+ 					for i := 0; i < b.N; i++ {
+ 						FieldsFunc(data, unicode.IsSpace)
+ 					}
+@@ -2284,28 +2287,38 @@
+ 	return x
+ }
+ 
+-var benchInputHard = makeBenchInputHard()
++// Prepare the benchmark input lazily so ordinary tests skip the allocation.
++var benchInputHardOnce = sync.OnceValue(makeBenchInputHard)
++
++func benchInputHard(b *testing.B) []byte {
++	input := benchInputHardOnce()
++	b.ResetTimer()
++	return input
++}
+ 
+ func benchmarkIndexHard(b *testing.B, sep []byte) {
+-	n := Index(benchInputHard, sep)
++	input := benchInputHard(b)
++	n := Index(input, sep)
+ 	if n < 0 {
+-		n = len(benchInputHard)
++		n = len(input)
+ 	}
+ 	b.SetBytes(int64(n))
+ 	for i := 0; i < b.N; i++ {
+-		Index(benchInputHard, sep)
++		Index(input, sep)
+ 	}
+ }
+ 
+ func benchmarkLastIndexHard(b *testing.B, sep []byte) {
++	input := benchInputHard(b)
+ 	for i := 0; i < b.N; i++ {
+-		LastIndex(benchInputHard, sep)
++		LastIndex(input, sep)
+ 	}
+ }
+ 
+ func benchmarkCountHard(b *testing.B, sep []byte) {
++	input := benchInputHard(b)
+ 	for i := 0; i < b.N; i++ {
+-		Count(benchInputHard, sep)
++		Count(input, sep)
+ 	}
+ }
+ 
+@@ -2325,36 +2338,41 @@
+ func BenchmarkCountHard3(b *testing.B) { benchmarkCountHard(b, []byte("<b>hello world</b>")) }
+ 
+ func BenchmarkSplitEmptySeparator(b *testing.B) {
++	input := benchInputHard(b)
+ 	for i := 0; i < b.N; i++ {
+-		Split(benchInputHard, nil)
++		Split(input, nil)
+ 	}
+ }
+ 
+ func BenchmarkSplitSingleByteSeparator(b *testing.B) {
++	input := benchInputHard(b)
+ 	sep := []byte("/")
+ 	for i := 0; i < b.N; i++ {
+-		Split(benchInputHard, sep)
++		Split(input, sep)
+ 	}
+ }
+ 
+ func BenchmarkSplitMultiByteSeparator(b *testing.B) {
++	input := benchInputHard(b)
+ 	sep := []byte("hello")
+ 	for i := 0; i < b.N; i++ {
+-		Split(benchInputHard, sep)
++		Split(input, sep)
+ 	}
+ }
+ 
+ func BenchmarkSplitNSingleByteSeparator(b *testing.B) {
++	input := benchInputHard(b)
+ 	sep := []byte("/")
+ 	for i := 0; i < b.N; i++ {
+-		SplitN(benchInputHard, sep, 10)
++		SplitN(input, sep, 10)
+ 	}
+ }
+ 
+ func BenchmarkSplitNMultiByteSeparator(b *testing.B) {
++	input := benchInputHard(b)
+ 	sep := []byte("hello")
+ 	for i := 0; i < b.N; i++ {
+-		SplitN(benchInputHard, sep, 10)
++		SplitN(input, sep, 10)
+ 	}
+ }
+ 
+diff --git a/src/bytes/iter_test.go b/src/bytes/iter_test.go
+--- a/src/bytes/iter_test.go
++++ b/src/bytes/iter_test.go
+@@ -10,47 +10,53 @@
+ )
+ 
+ func BenchmarkSplitSeqEmptySeparator(b *testing.B) {
++	input := benchInputHard(b)
+ 	for range b.N {
+-		for range SplitSeq(benchInputHard, nil) {
++		for range SplitSeq(input, nil) {
+ 		}
+ 	}
+ }
+ 
+ func BenchmarkSplitSeqSingleByteSeparator(b *testing.B) {
++	input := benchInputHard(b)
+ 	sep := []byte("/")
+ 	for range b.N {
+-		for range SplitSeq(benchInputHard, sep) {
++		for range SplitSeq(input, sep) {
+ 		}
+ 	}
+ }
+ 
+ func BenchmarkSplitSeqMultiByteSeparator(b *testing.B) {
++	input := benchInputHard(b)
+ 	sep := []byte("hello")
+ 	for range b.N {
+-		for range SplitSeq(benchInputHard, sep) {
++		for range SplitSeq(input, sep) {
+ 		}
+ 	}
+ }
+ 
+ func BenchmarkSplitAfterSeqEmptySeparator(b *testing.B) {
++	input := benchInputHard(b)
+ 	for range b.N {
+-		for range SplitAfterSeq(benchInputHard, nil) {
++		for range SplitAfterSeq(input, nil) {
+ 		}
+ 	}
+ }
+ 
+ func BenchmarkSplitAfterSeqSingleByteSeparator(b *testing.B) {
++	input := benchInputHard(b)
+ 	sep := []byte("/")
+ 	for range b.N {
+-		for range SplitAfterSeq(benchInputHard, sep) {
++		for range SplitAfterSeq(input, sep) {
+ 		}
+ 	}
+ }
+ 
+ func BenchmarkSplitAfterSeqMultiByteSeparator(b *testing.B) {
++	input := benchInputHard(b)
+ 	sep := []byte("hello")
+ 	for range b.N {
+-		for range SplitAfterSeq(benchInputHard, sep) {
++		for range SplitAfterSeq(input, sep) {
+ 		}
+ 	}
+ }
+diff --git a/src/strings/iter_test.go b/src/strings/iter_test.go
+--- a/src/strings/iter_test.go
++++ b/src/strings/iter_test.go
+@@ -10,43 +10,49 @@
+ )
+ 
+ func BenchmarkSplitSeqEmptySeparator(b *testing.B) {
++	input := benchInputHard(b)
+ 	for range b.N {
+-		for range SplitSeq(benchInputHard, "") {
++		for range SplitSeq(input, "") {
+ 		}
+ 	}
+ }
+ 
+ func BenchmarkSplitSeqSingleByteSeparator(b *testing.B) {
++	input := benchInputHard(b)
+ 	for range b.N {
+-		for range SplitSeq(benchInputHard, "/") {
++		for range SplitSeq(input, "/") {
+ 		}
+ 	}
+ }
+ 
+ func BenchmarkSplitSeqMultiByteSeparator(b *testing.B) {
++	input := benchInputHard(b)
+ 	for range b.N {
+-		for range SplitSeq(benchInputHard, "hello") {
++		for range SplitSeq(input, "hello") {
+ 		}
+ 	}
+ }
+ 
+ func BenchmarkSplitAfterSeqEmptySeparator(b *testing.B) {
++	input := benchInputHard(b)
+ 	for range b.N {
+-		for range SplitAfterSeq(benchInputHard, "") {
++		for range SplitAfterSeq(input, "") {
+ 		}
+ 	}
+ }
+ 
+ func BenchmarkSplitAfterSeqSingleByteSeparator(b *testing.B) {
++	input := benchInputHard(b)
+ 	for range b.N {
+-		for range SplitAfterSeq(benchInputHard, "/") {
++		for range SplitAfterSeq(input, "/") {
+ 		}
+ 	}
+ }
+ 
+ func BenchmarkSplitAfterSeqMultiByteSeparator(b *testing.B) {
++	input := benchInputHard(b)
+ 	for range b.N {
+-		for range SplitAfterSeq(benchInputHard, "hello") {
++		for range SplitAfterSeq(input, "hello") {
+ 		}
+ 	}
+ }
+diff --git a/src/strings/strings_test.go b/src/strings/strings_test.go
+--- a/src/strings/strings_test.go
++++ b/src/strings/strings_test.go
+@@ -15,6 +15,7 @@
+ 	"slices"
+ 	"strconv"
+ 	. "strings"
++	"sync"
+ 	"testing"
+ 	"unicode"
+ 	"unicode/utf8"
+@@ -1907,23 +1908,33 @@
+ 	return string(x)
+ }
+ 
+-var benchInputHard = makeBenchInputHard()
++// Prepare the benchmark input lazily so ordinary tests skip the allocation.
++var benchInputHardOnce = sync.OnceValue(makeBenchInputHard)
++
++func benchInputHard(b *testing.B) string {
++	input := benchInputHardOnce()
++	b.ResetTimer()
++	return input
++}
+ 
+ func benchmarkIndexHard(b *testing.B, sep string) {
++	input := benchInputHard(b)
+ 	for i := 0; i < b.N; i++ {
+-		Index(benchInputHard, sep)
++		Index(input, sep)
+ 	}
+ }
+ 
+ func benchmarkLastIndexHard(b *testing.B, sep string) {
++	input := benchInputHard(b)
+ 	for i := 0; i < b.N; i++ {
+-		LastIndex(benchInputHard, sep)
++		LastIndex(input, sep)
+ 	}
+ }
+ 
+ func benchmarkCountHard(b *testing.B, sep string) {
++	input := benchInputHard(b)
+ 	for i := 0; i < b.N; i++ {
+-		Count(benchInputHard, sep)
++		Count(input, sep)
+ 	}
+ }
+ 
+@@ -2018,19 +2029,23 @@
+ 	return string(x)
+ }
+ 
+-var stringdata = []struct{ name, data string }{
+-	{"ASCII", makeFieldsInputASCII()},
+-	{"Mixed", makeFieldsInput()},
++var stringdata = []struct {
++	name  string
++	input func() string
++}{
++	{"ASCII", sync.OnceValue(makeFieldsInputASCII)},
++	{"Mixed", sync.OnceValue(makeFieldsInput)},
+ }
+ 
+ func BenchmarkFields(b *testing.B) {
+ 	for _, sd := range stringdata {
+ 		b.Run(sd.name, func(b *testing.B) {
++			input := sd.input()
+ 			for j := 1 << 4; j <= 1<<20; j <<= 4 {
+ 				b.Run(fmt.Sprintf("%d", j), func(b *testing.B) {
+ 					b.ReportAllocs()
+ 					b.SetBytes(int64(j))
+-					data := sd.data[:j]
++					data := input[:j]
+ 					for i := 0; i < b.N; i++ {
+ 						Fields(data)
+ 					}
+@@ -2043,11 +2058,12 @@
+ func BenchmarkFieldsFunc(b *testing.B) {
+ 	for _, sd := range stringdata {
+ 		b.Run(sd.name, func(b *testing.B) {
++			input := sd.input()
+ 			for j := 1 << 4; j <= 1<<20; j <<= 4 {
+ 				b.Run(fmt.Sprintf("%d", j), func(b *testing.B) {
+ 					b.ReportAllocs()
+ 					b.SetBytes(int64(j))
+-					data := sd.data[:j]
++					data := input[:j]
+ 					for i := 0; i < b.N; i++ {
+ 						FieldsFunc(data, unicode.IsSpace)
+ 					}
+@@ -2058,32 +2074,37 @@
+ }
+ 
+ func BenchmarkSplitEmptySeparator(b *testing.B) {
++	input := benchInputHard(b)
+ 	for i := 0; i < b.N; i++ {
+-		Split(benchInputHard, "")
++		Split(input, "")
+ 	}
+ }
+ 
+ func BenchmarkSplitSingleByteSeparator(b *testing.B) {
++	input := benchInputHard(b)
+ 	for i := 0; i < b.N; i++ {
+-		Split(benchInputHard, "/")
++		Split(input, "/")
+ 	}
+ }
+ 
+ func BenchmarkSplitMultiByteSeparator(b *testing.B) {
++	input := benchInputHard(b)
+ 	for i := 0; i < b.N; i++ {
+-		Split(benchInputHard, "hello")
++		Split(input, "hello")
+ 	}
+ }
+ 
+ func BenchmarkSplitNSingleByteSeparator(b *testing.B) {
++	input := benchInputHard(b)
+ 	for i := 0; i < b.N; i++ {
+-		SplitN(benchInputHard, "/", 10)
++		SplitN(input, "/", 10)
+ 	}
+ }
+ 
+ func BenchmarkSplitNMultiByteSeparator(b *testing.B) {
++	input := benchInputHard(b)
+ 	for i := 0; i < b.N; i++ {
+-		SplitN(benchInputHard, "hello", 10)
++		SplitN(input, "hello", 10)
+ 	}
+ }
+ 
