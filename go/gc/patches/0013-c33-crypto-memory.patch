@@ -1,0 +1,23 @@
+diff --git a/src/crypto/internal/fips140/drbg/entropy_fips140.go b/src/crypto/internal/fips140/drbg/entropy_fips140.go
+--- a/src/crypto/internal/fips140/drbg/entropy_fips140.go
++++ b/src/crypto/internal/fips140/drbg/entropy_fips140.go
+@@ -9,7 +9,7 @@
+ // that does not support FIPS 140-3 mode, but as the BSS variable doesn't cost
+ // much, don't bother.)
+ //
+-//go:build !wasm
++//go:build !wasm && !c33
+ 
+ package drbg
+ 
+diff --git a/src/crypto/internal/fips140/fips140.go b/src/crypto/internal/fips140/fips140.go
+--- a/src/crypto/internal/fips140/fips140.go
++++ b/src/crypto/internal/fips140/fips140.go
+@@ -53,6 +53,7 @@
+ 	// for the CPU jitter entropy source.
+ 	switch {
+ 	case runtime.GOARCH == "wasm",
++		runtime.GOARCH == "c33", // the entropy buffer exceeds available RAM
+ 		runtime.GOOS == "windows" && runtime.GOARCH == "386",
+ 		runtime.GOOS == "openbsd", // due to -fexecute-only, see #70880
+ 		runtime.GOOS == "aix":

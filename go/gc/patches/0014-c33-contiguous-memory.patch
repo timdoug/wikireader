@@ -1,0 +1,36 @@
+diff --git a/src/runtime/mem.go b/src/runtime/mem.go
+--- a/src/runtime/mem.go
++++ b/src/runtime/mem.go
+@@ -183,6 +183,19 @@
+ // to align bytes. It may reserve either n or n+align bytes, so it returns the
+ // size that was reserved.
+ func sysReserveAligned(v unsafe.Pointer, size, align uintptr, vmaName string) (unsafe.Pointer, uintptr) {
++	if GOARCH == "c33" {
++		// The no-MMU page allocator aligns an allocation of at least
++		// align bytes. Request only the arena bytes we will use.
++		p := sysReserve(v, size, vmaName)
++		if p == nil {
++			return nil, 0
++		}
++		if uintptr(p)&(align-1) != 0 {
++			sysUnreserve(p, size)
++			return nil, 0
++		}
++		return p, size
++	}
+ 	if isSbrkPlatform {
+ 		if v != nil {
+ 			throw("unexpected heap arena hint on sbrk platform")
+diff --git a/src/cmd/link/internal/ld/lib.go b/src/cmd/link/internal/ld/lib.go
+--- a/src/cmd/link/internal/ld/lib.go
++++ b/src/cmd/link/internal/ld/lib.go
+@@ -2383,6 +2383,9 @@
+ // based on the architecture.
+ func hostlinkArchArgs(arch *sys.Arch) []string {
+ 	switch arch.Family {
++	case sys.C33:
++		// Each no-MMU LOAD segment needs contiguous physical pages.
++		return []string{"-Wl,--rosegment"}
+ 	case sys.I386:
+ 		return []string{"-m32"}
+ 	case sys.AMD64:

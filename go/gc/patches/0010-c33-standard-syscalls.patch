@@ -1,0 +1,67 @@
+diff --git a/src/internal/syscall/unix/at_fstatat.go b/src/internal/syscall/unix/at_fstatat.go
+--- a/src/internal/syscall/unix/at_fstatat.go
++++ b/src/internal/syscall/unix/at_fstatat.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build dragonfly || (linux && !(loong64 || mips64 || mips64le)) || netbsd
++//go:build dragonfly || (linux && !(c33 || loong64 || mips64 || mips64le)) || netbsd
+ 
+ package unix
+ 
+diff --git a/src/internal/syscall/unix/at_fstatat2.go b/src/internal/syscall/unix/at_fstatat2.go
+--- a/src/internal/syscall/unix/at_fstatat2.go
++++ b/src/internal/syscall/unix/at_fstatat2.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build freebsd || (linux && (loong64 || mips64 || mips64le))
++//go:build freebsd || (linux && (c33 || loong64 || mips64 || mips64le))
+ 
+ package unix
+ 
+diff --git a/src/internal/syscall/unix/renameat2_sysnum_linux.go b/src/internal/syscall/unix/renameat2_sysnum_linux.go
+--- a/src/internal/syscall/unix/renameat2_sysnum_linux.go
++++ b/src/internal/syscall/unix/renameat2_sysnum_linux.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build linux && (loong64 || riscv64)
++//go:build linux && (c33 || loong64 || riscv64)
+ 
+ package unix
+ 
+diff --git a/src/internal/syscall/unix/renameat_sysnum_linux.go b/src/internal/syscall/unix/renameat_sysnum_linux.go
+--- a/src/internal/syscall/unix/renameat_sysnum_linux.go
++++ b/src/internal/syscall/unix/renameat_sysnum_linux.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build linux && !(loong64 || riscv64)
++//go:build linux && !(c33 || loong64 || riscv64)
+ 
+ package unix
+ 
+diff --git a/src/internal/syscall/unix/sysnum_linux_generic.go b/src/internal/syscall/unix/sysnum_linux_generic.go
+--- a/src/internal/syscall/unix/sysnum_linux_generic.go
++++ b/src/internal/syscall/unix/sysnum_linux_generic.go
+@@ -2,13 +2,12 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build linux && (arm64 || loong64 || riscv64)
++//go:build linux && (arm64 || c33 || loong64 || riscv64)
+ 
+ package unix
+ 
+ // This file is named "generic" because at a certain point Linux started
+-// standardizing on system call numbers across architectures. So far this
+-// means only arm64 loong64 and riscv64 use the standard numbers.
++// standardizing on system call numbers across architectures.
+ 
+ const (
+ 	getrandomTrap       uintptr = 278

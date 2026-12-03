@@ -1,0 +1,118 @@
+diff --git a/src/runtime/mem_linux.go b/src/runtime/mem_linux.go
+--- a/src/runtime/mem_linux.go
++++ b/src/runtime/mem_linux.go
+@@ -40,6 +40,11 @@
+ const madviseUnsupported = 0
+ 
+ func sysUnusedOS(v unsafe.Pointer, n uintptr) {
++	if GOARCH == "c33" {
++		// The page allocator can reuse this memory. The no-MMU kernel
++		// can't discard its backing and fault pages in later.
++		return
++	}
+ 	if uintptr(v)&(physPageSize-1) != 0 || n&(physPageSize-1) != 0 {
+ 		// madvise will round this to any physical page
+ 		// *covered* by this range, so an unaligned madvise
+@@ -87,6 +92,9 @@
+ }
+ 
+ func sysUsedOS(v unsafe.Pointer, n uintptr) {
++	if GOARCH == "c33" {
++		return
++	}
+ 	if debug.harddecommit > 0 {
+ 		p, err := mmap(v, n, _PROT_READ|_PROT_WRITE, _MAP_ANON|_MAP_FIXED|_MAP_PRIVATE, -1, 0)
+ 		if err == _ENOMEM {
+@@ -161,7 +169,13 @@
+ }
+ 
+ func sysReserveOS(v unsafe.Pointer, n uintptr, vmaName string) unsafe.Pointer {
+-	p, err := mmap(v, n, _PROT_NONE, _MAP_ANON|_MAP_PRIVATE, -1, 0)
++	prot := int32(_PROT_NONE)
++	if GOARCH == "c33" {
++		// Reserve and commit the same mapping on no-MMU Linux.
++		v = nil
++		prot = _PROT_READ | _PROT_WRITE
++	}
++	p, err := mmap(v, n, prot, _MAP_ANON|_MAP_PRIVATE, -1, 0)
+ 	if err != 0 {
+ 		return nil
+ 	}
+@@ -170,6 +184,9 @@
+ }
+ 
+ func sysMapOS(v unsafe.Pointer, n uintptr, vmaName string) {
++	if GOARCH == "c33" {
++		return // sysReserveOS already backed this range.
++	}
+ 	p, err := mmap(v, n, _PROT_READ|_PROT_WRITE, _MAP_ANON|_MAP_FIXED|_MAP_PRIVATE, -1, 0)
+ 	if err == _ENOMEM {
+ 		throw("runtime: out of memory")
+@@ -190,5 +207,5 @@
+ }
+ 
+ func needZeroAfterSysUnusedOS() bool {
+-	return debug.madvdontneed == 0
+-}
++	return GOARCH == "c33" || debug.madvdontneed == 0
++}
+diff --git a/src/runtime/malloc.go b/src/runtime/malloc.go
+--- a/src/runtime/malloc.go
++++ b/src/runtime/malloc.go
+@@ -256,7 +256,7 @@
+ 	// logHeapArenaBytes is log_2 of heapArenaBytes. For clarity,
+ 	// prefer using heapArenaBytes where possible (we need the
+ 	// constant to compute some other constants).
+-	logHeapArenaBytes = (6+20)*(_64bit*(1-goos.IsWindows)*(1-goarch.IsWasm)*(1-goos.IsIos*goarch.IsArm64)) + (2+20)*(_64bit*goos.IsWindows) + (2+20)*(1-_64bit) + (9+10)*goarch.IsWasm + (2+20)*goos.IsIos*goarch.IsArm64
++	logHeapArenaBytes = (6+20)*(_64bit*(1-goos.IsWindows)*(1-goarch.IsWasm)*(1-goos.IsIos*goarch.IsArm64)) + (2+20)*(_64bit*goos.IsWindows) + (2+20)*(1-_64bit) - 2*goarch.IsC33 + (9+10)*goarch.IsWasm + (2+20)*goos.IsIos*goarch.IsArm64
+ 
+ 	// heapArenaBitmapWords is the size of each heap arena's bitmap in uintptrs.
+ 	heapArenaBitmapWords = heapArenaWords / (8 * goarch.PtrSize)
+@@ -662,9 +662,11 @@
+ 		// heap reservation.
+ 
+ 		const arenaMetaSize = (1 << arenaBits) * unsafe.Sizeof(heapArena{})
+-		meta := uintptr(sysReserve(nil, arenaMetaSize, "heap reservation"))
+-		if meta != 0 {
+-			mheap_.heapArenaAlloc.init(meta, arenaMetaSize, true)
++		if GOARCH != "c33" {
++			meta := uintptr(sysReserve(nil, arenaMetaSize, "heap reservation"))
++			if meta != 0 {
++				mheap_.heapArenaAlloc.init(meta, arenaMetaSize, true)
++			}
+ 		}
+ 
+ 		// We want to start the arena low, but if we're linked
+@@ -698,12 +700,14 @@
+ 			256 << 20,
+ 			128 << 20,
+ 		}
+-		for _, arenaSize := range arenaSizes {
+-			a, size := sysReserveAligned(unsafe.Pointer(p), arenaSize, heapArenaBytes, "heap reservation")
+-			if a != nil {
+-				mheap_.arena.init(uintptr(a), size, false)
+-				p = mheap_.arena.end // For hint below
+-				break
++		if GOARCH != "c33" {
++			for _, arenaSize := range arenaSizes {
++				a, size := sysReserveAligned(unsafe.Pointer(p), arenaSize, heapArenaBytes, "heap reservation")
++				if a != nil {
++					mheap_.arena.init(uintptr(a), size, false)
++					p = mheap_.arena.end // For hint below
++					break
++				}
+ 			}
+ 		}
+ 		hint := (*arenaHint)(mheap_.arenaHintAlloc.alloc())
+diff --git a/src/runtime/mpagealloc.go b/src/runtime/mpagealloc.go
+--- a/src/runtime/mpagealloc.go
++++ b/src/runtime/mpagealloc.go
+@@ -61,7 +61,7 @@
+ 	// size (see heapArenaBytes).
+ 	pallocChunkPages    = 1 << logPallocChunkPages
+ 	pallocChunkBytes    = pallocChunkPages * pageSize
+-	logPallocChunkPages = 9*(1-goarch.IsWasm) + 6*goarch.IsWasm
++	logPallocChunkPages = 9*(1-goarch.IsWasm) + 6*goarch.IsWasm - 2*goarch.IsC33
+ 	logPallocChunkBytes = logPallocChunkPages + gc.PageShift
+ 
+ 	// The number of radix bits for each level.

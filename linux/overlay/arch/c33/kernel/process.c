@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0
 #include <linux/elfcore.h>
 #include <linux/kernel.h>
+#include <linux/mm.h>
 #include <linux/mm_types.h>
 #include <linux/reboot.h>
 #include <linux/sched.h>
@@ -46,10 +47,37 @@ SYSCALL_DEFINE1(c33_set_tls, unsigned long, tls)
 asmlinkage struct pt_regs *c33_exception_enter(struct pt_regs *regs);
 asmlinkage struct pt_regs *c33_exception_exit(struct pt_regs *regs);
 
+static bool c33_user_stack_overflow(unsigned long sp, unsigned long stack_lo,
+				    bool on_altstack)
+{
+	struct mm_struct *mm = current->mm;
+	struct vm_area_struct *vma;
+	unsigned long frame;
+	bool overflow;
+
+	if (sp < 108)
+		return true;
+	frame = sp - 108;
+	if (frame >= stack_lo)
+		return false;
+	if (on_altstack || sp >= stack_lo)
+		return true;
+
+	/* A user runtime can switch to a writable mapping below the exec stack. */
+	if (!mmap_read_trylock(mm))
+		return false; /* The exception path cannot wait for a mapping change. */
+	vma = find_vma(mm, frame);
+	overflow = !vma || frame < vma->vm_start || sp > vma->vm_end ||
+		   !(vma->vm_flags & VM_WRITE);
+	mmap_read_unlock(mm);
+	return overflow;
+}
+
 asmlinkage struct pt_regs *c33_exception_enter(struct pt_regs *regs)
 {
 	struct pt_regs *kernel_regs;
 	unsigned long stack_lo;
+	bool on_altstack;
 
 	if (current->thread.in_kernel) {
 		regs->from_user = 0;
@@ -69,9 +97,9 @@ asmlinkage struct pt_regs *c33_exception_enter(struct pt_regs *regs)
 	 * against its own allocation rather than diagnosing a valid handler
 	 * syscall or interrupt as an ordinary-stack overflow.
 	 */
-	stack_lo = on_sig_stack(regs->sp) ? current->sas_ss_sp :
-		current->thread.stack_lo;
-	if (unlikely(regs->sp - 108 < stack_lo)) {
+	on_altstack = on_sig_stack(regs->sp);
+	stack_lo = on_altstack ? current->sas_ss_sp : current->thread.stack_lo;
+	if (unlikely(c33_user_stack_overflow(regs->sp, stack_lo, on_altstack))) {
 		pr_err("%s[%d]: stack overflow: sp %08lx, stack from %08lx, pc %08lx\n",
 		       current->comm, task_pid_nr(current), regs->sp,
 		       stack_lo, regs->pc);

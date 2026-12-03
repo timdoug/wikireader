@@ -55,6 +55,13 @@ config NO_IOPORT_MAP
 config MMU
 	def_bool n
 
+config ARCH_FORCE_MAX_ORDER
+	int
+	default 12
+	help
+	  The no-MMU ELF loader allocates each segment contiguously. Allow up
+	  to 16 MiB per allocation so binaries can use the available SDRAM.
+
 config NR_CPUS
 	int
 	default 1

@@ -1,0 +1,226 @@
+diff --git a/src/internal/platform/supported.go b/src/internal/platform/supported.go
+--- a/src/internal/platform/supported.go
++++ b/src/internal/platform/supported.go
+@@ -99,6 +99,10 @@
+ // MustLinkExternal reports whether goos/goarch requires external linking
+ // with or without cgo dependencies.
+ func MustLinkExternal(goos, goarch string, withCgo bool) bool {
++	if goos == "linux" && goarch == "c33" {
++		// The external linker lays out the FDPIC load segments.
++		return true
++	}
+ 	if withCgo {
+ 		switch goarch {
+ 		case "mips", "mipsle", "mips64", "mips64le":
+diff --git a/src/cmd/dist/build.go b/src/cmd/dist/build.go
+--- a/src/cmd/dist/build.go
++++ b/src/cmd/dist/build.go
+@@ -73,6 +73,7 @@
+ 	"amd64",
+ 	"arm",
+ 	"arm64",
++	"c33",
+ 	"loong64",
+ 	"mips",
+ 	"mipsle",
+@@ -633,6 +634,9 @@
+ // duplicated here to avoid version skew in the MustLinkExternal function
+ // during bootstrapping.
+ func mustLinkExternal(goos, goarch string, cgoEnabled bool) bool {
++	if goos == "linux" && goarch == "c33" {
++		return true
++	}
+ 	if cgoEnabled {
+ 		switch goarch {
+ 		case "mips", "mipsle", "mips64", "mips64le":
+@@ -1796,6 +1800,7 @@
+ 	"linux/amd64":     true,
+ 	"linux/arm":       true,
+ 	"linux/arm64":     true,
++	"linux/c33":       false,
+ 	"linux/loong64":   true,
+ 	"linux/ppc64":     true,
+ 	"linux/ppc64le":   true,
+diff --git a/src/internal/platform/zosarch.go b/src/internal/platform/zosarch.go
+--- a/src/internal/platform/zosarch.go
++++ b/src/internal/platform/zosarch.go
+@@ -29,6 +29,7 @@
+ 	{"linux", "amd64"},
+ 	{"linux", "arm"},
+ 	{"linux", "arm64"},
++	{"linux", "c33"},
+ 	{"linux", "loong64"},
+ 	{"linux", "mips"},
+ 	{"linux", "mips64"},
+@@ -81,6 +82,7 @@
+ 	{"linux", "amd64"}:     {CgoSupported: true, FirstClass: true},
+ 	{"linux", "arm"}:       {CgoSupported: true, FirstClass: true},
+ 	{"linux", "arm64"}:     {CgoSupported: true, FirstClass: true},
++	{"linux", "c33"}:      {},
+ 	{"linux", "loong64"}:   {CgoSupported: true},
+ 	{"linux", "mips"}:      {CgoSupported: true},
+ 	{"linux", "mips64"}:    {CgoSupported: true},
+diff --git a/src/cmd/internal/objabi/reloctype.go b/src/cmd/internal/objabi/reloctype.go
+--- a/src/cmd/internal/objabi/reloctype.go
++++ b/src/cmd/internal/objabi/reloctype.go
+@@ -438,6 +438,11 @@
+ 	R_DWTXTADDR_U3
+ 	R_DWTXTADDR_U4
+ 
++	// R_C33_CALL relocates the two extension words and opcode of a C33 call.
++	R_C33_CALL
++	R_C33_DPREL // two extension words holding an offset from __dp
++	R_C33_JUMP  // two extension words and opcode of a C33 jump
++
+ 	// R_WEAK marks the relocation as a weak reference.
+ 	// A weak relocation does not make the symbol it refers to reachable,
+ 	// and is only honored by the linker if the symbol is in some other way
+@@ -456,7 +461,7 @@
+ func (r RelocType) IsDirectCall() bool {
+ 	switch r {
+ 	case R_CALL, R_CALLARM, R_CALLARM64, R_CALLLOONG64, R_CALLMIPS, R_CALLPOWER,
+-		R_RISCV_CALL, R_RISCV_JAL, R_RISCV_JAL_TRAMP:
++		R_RISCV_CALL, R_RISCV_JAL, R_RISCV_JAL_TRAMP, R_C33_CALL:
+ 		return true
+ 	}
+ 	return false
+@@ -469,7 +474,7 @@
+ // the target address in register or memory.
+ func (r RelocType) IsDirectJump() bool {
+ 	switch r {
+-	case R_JMPMIPS:
++	case R_JMPMIPS, R_C33_JUMP:
+ 		return true
+ 	}
+ 	return false
+diff --git a/src/cmd/internal/objabi/reloctype_string.go b/src/cmd/internal/objabi/reloctype_string.go
+--- a/src/cmd/internal/objabi/reloctype_string.go
++++ b/src/cmd/internal/objabi/reloctype_string.go
+@@ -114,11 +114,14 @@
+ 	_ = x[R_DWTXTADDR_U2-104]
+ 	_ = x[R_DWTXTADDR_U3-105]
+ 	_ = x[R_DWTXTADDR_U4-106]
++	_ = x[R_C33_CALL-107]
++	_ = x[R_C33_DPREL-108]
++	_ = x[R_C33_JUMP-109]
+ }
+ 
+-const _RelocType_name = "R_ADDRR_ADDRPOWERR_ADDRARM64R_ADDRMIPSR_ADDROFFR_SIZER_CALLR_CALLARMR_CALLARM64R_CALLINDR_CALLPOWERR_CALLMIPSR_CONSTR_PCRELR_TLS_LER_TLS_IER_GOTOFFR_PLT0R_PLT1R_PLT2R_USEFIELDR_USETYPER_USEIFACER_USEIFACEMETHODR_USENAMEDMETHODR_METHODOFFR_KEEPR_POWER_TOCR_GOTPCRELR_JMPMIPSR_DWARFSECREFR_ARM64_TLS_LER_ARM64_TLS_IER_ARM64_GOTPCRELR_ARM64_GOTR_ARM64_PCRELR_ARM64_PCREL_LDST8R_ARM64_PCREL_LDST16R_ARM64_PCREL_LDST32R_ARM64_PCREL_LDST64R_ARM64_LDST8R_ARM64_LDST16R_ARM64_LDST32R_ARM64_LDST64R_ARM64_LDST128R_POWER_TLS_LER_POWER_TLS_IER_POWER_TLSR_POWER_TLS_IE_PCREL34R_POWER_TLS_LE_TPREL34R_ADDRPOWER_DSR_ADDRPOWER_GOTR_ADDRPOWER_GOT_PCREL34R_ADDRPOWER_PCRELR_ADDRPOWER_TOCRELR_ADDRPOWER_TOCREL_DSR_ADDRPOWER_D34R_ADDRPOWER_PCREL34R_RISCV_JALR_RISCV_JAL_TRAMPR_RISCV_CALLR_RISCV_PCREL_ITYPER_RISCV_PCREL_STYPER_RISCV_TLS_IER_RISCV_TLS_LER_RISCV_GOT_HI20R_RISCV_GOT_PCREL_ITYPER_RISCV_PCREL_HI20R_RISCV_PCREL_LO12_IR_RISCV_PCREL_LO12_SR_RISCV_BRANCHR_RISCV_ADD32R_RISCV_SUB32R_RISCV_RVC_BRANCHR_RISCV_RVC_JUMPR_PCRELDBLR_LOONG64_ADDR_HIR_LOONG64_ADDR_LOR_LOONG64_ADDR64_HIR_LOONG64_ADDR64_LOR_LOONG64_ADDR_PCREL20_S2R_LOONG64_TLS_LE_HIR_LOONG64_TLS_LE_LOR_CALLLOONG64R_LOONG64_CALL36R_LOONG64_TLS_IE_HIR_LOONG64_TLS_IE_LOR_LOONG64_GOT_HIR_LOONG64_GOT_LOR_LOONG64_GOT64_HIR_LOONG64_GOT64_LOR_LOONG64_ADD64R_LOONG64_SUB64R_JMP16LOONG64R_JMP21LOONG64R_ADDRMIPSUR_ADDRMIPSTLSR_ADDRCUOFFR_WASMIMPORTR_XCOFFREFR_PEIMAGEOFFR_INITORDERR_DWTXTADDR_U1R_DWTXTADDR_U2R_DWTXTADDR_U3R_DWTXTADDR_U4"
++const _RelocType_name = "R_ADDRR_ADDRPOWERR_ADDRARM64R_ADDRMIPSR_ADDROFFR_SIZER_CALLR_CALLARMR_CALLARM64R_CALLINDR_CALLPOWERR_CALLMIPSR_CONSTR_PCRELR_TLS_LER_TLS_IER_GOTOFFR_PLT0R_PLT1R_PLT2R_USEFIELDR_USETYPER_USEIFACER_USEIFACEMETHODR_USENAMEDMETHODR_METHODOFFR_KEEPR_POWER_TOCR_GOTPCRELR_JMPMIPSR_DWARFSECREFR_ARM64_TLS_LER_ARM64_TLS_IER_ARM64_GOTPCRELR_ARM64_GOTR_ARM64_PCRELR_ARM64_PCREL_LDST8R_ARM64_PCREL_LDST16R_ARM64_PCREL_LDST32R_ARM64_PCREL_LDST64R_ARM64_LDST8R_ARM64_LDST16R_ARM64_LDST32R_ARM64_LDST64R_ARM64_LDST128R_POWER_TLS_LER_POWER_TLS_IER_POWER_TLSR_POWER_TLS_IE_PCREL34R_POWER_TLS_LE_TPREL34R_ADDRPOWER_DSR_ADDRPOWER_GOTR_ADDRPOWER_GOT_PCREL34R_ADDRPOWER_PCRELR_ADDRPOWER_TOCRELR_ADDRPOWER_TOCREL_DSR_ADDRPOWER_D34R_ADDRPOWER_PCREL34R_RISCV_JALR_RISCV_JAL_TRAMPR_RISCV_CALLR_RISCV_PCREL_ITYPER_RISCV_PCREL_STYPER_RISCV_TLS_IER_RISCV_TLS_LER_RISCV_GOT_HI20R_RISCV_GOT_PCREL_ITYPER_RISCV_PCREL_HI20R_RISCV_PCREL_LO12_IR_RISCV_PCREL_LO12_SR_RISCV_BRANCHR_RISCV_ADD32R_RISCV_SUB32R_RISCV_RVC_BRANCHR_RISCV_RVC_JUMPR_PCRELDBLR_LOONG64_ADDR_HIR_LOONG64_ADDR_LOR_LOONG64_ADDR64_HIR_LOONG64_ADDR64_LOR_LOONG64_ADDR_PCREL20_S2R_LOONG64_TLS_LE_HIR_LOONG64_TLS_LE_LOR_CALLLOONG64R_LOONG64_CALL36R_LOONG64_TLS_IE_HIR_LOONG64_TLS_IE_LOR_LOONG64_GOT_HIR_LOONG64_GOT_LOR_LOONG64_GOT64_HIR_LOONG64_GOT64_LOR_LOONG64_ADD64R_LOONG64_SUB64R_JMP16LOONG64R_JMP21LOONG64R_ADDRMIPSUR_ADDRMIPSTLSR_ADDRCUOFFR_WASMIMPORTR_XCOFFREFR_PEIMAGEOFFR_INITORDERR_DWTXTADDR_U1R_DWTXTADDR_U2R_DWTXTADDR_U3R_DWTXTADDR_U4R_C33_CALLR_C33_DPRELR_C33_JUMP"
+ 
+-var _RelocType_index = [...]uint16{0, 6, 17, 28, 38, 47, 53, 59, 68, 79, 88, 99, 109, 116, 123, 131, 139, 147, 153, 159, 165, 175, 184, 194, 210, 226, 237, 243, 254, 264, 273, 286, 300, 314, 330, 341, 354, 373, 393, 413, 433, 446, 460, 474, 488, 503, 517, 531, 542, 564, 586, 600, 615, 638, 655, 673, 694, 709, 728, 739, 756, 768, 787, 806, 820, 834, 850, 873, 891, 911, 931, 945, 958, 971, 989, 1005, 1015, 1032, 1049, 1068, 1087, 1112, 1131, 1150, 1163, 1179, 1198, 1217, 1233, 1249, 1267, 1285, 1300, 1315, 1329, 1343, 1354, 1367, 1378, 1390, 1400, 1412, 1423, 1437, 1451, 1465, 1479}
++var _RelocType_index = [...]uint16{0, 6, 17, 28, 38, 47, 53, 59, 68, 79, 88, 99, 109, 116, 123, 131, 139, 147, 153, 159, 165, 175, 184, 194, 210, 226, 237, 243, 254, 264, 273, 286, 300, 314, 330, 341, 354, 373, 393, 413, 433, 446, 460, 474, 488, 503, 517, 531, 542, 564, 586, 600, 615, 638, 655, 673, 694, 709, 728, 739, 756, 768, 787, 806, 820, 834, 850, 873, 891, 911, 931, 945, 958, 971, 989, 1005, 1015, 1032, 1049, 1068, 1087, 1112, 1131, 1150, 1163, 1179, 1198, 1217, 1233, 1249, 1267, 1285, 1300, 1315, 1329, 1343, 1354, 1367, 1378, 1390, 1400, 1412, 1423, 1437, 1451, 1465, 1479, 1489, 1500, 1510}
+ 
+ func (i RelocType) String() string {
+ 	idx := int(i) - 1
+diff --git a/src/cmd/link/main.go b/src/cmd/link/main.go
+--- a/src/cmd/link/main.go
++++ b/src/cmd/link/main.go
+@@ -9,6 +9,7 @@
+ 	"cmd/link/internal/amd64"
+ 	"cmd/link/internal/arm"
+ 	"cmd/link/internal/arm64"
++	"cmd/link/internal/c33"
+ 	"cmd/link/internal/ld"
+ 	"cmd/link/internal/loong64"
+ 	"cmd/link/internal/mips"
+@@ -54,6 +55,8 @@
+ 		arch, theArch = arm.Init()
+ 	case "arm64":
+ 		arch, theArch = arm64.Init()
++	case "c33":
++		arch, theArch = c33.Init()
+ 	case "loong64":
+ 		arch, theArch = loong64.Init()
+ 	case "mips", "mipsle":
+diff --git a/src/cmd/link/internal/ld/elf.go b/src/cmd/link/internal/ld/elf.go
+--- a/src/cmd/link/internal/ld/elf.go
++++ b/src/cmd/link/internal/ld/elf.go
+@@ -112,6 +112,7 @@
+ 	ELF32SHDRSIZE = 40
+ 	ELF32SYMSIZE  = 16
+ 	ELF32RELSIZE  = 8
++	ELF32RELASIZE = 12
+ )
+ 
+ var elfstrdat []byte
+@@ -170,7 +171,7 @@
+ func Elfinit(ctxt *Link) {
+ 	ctxt.IsELF = true
+ 
+-	if ctxt.Arch.InFamily(sys.AMD64, sys.ARM64, sys.Loong64, sys.MIPS64, sys.PPC64, sys.RISCV64, sys.S390X) {
++	if ctxt.Arch.InFamily(sys.AMD64, sys.ARM64, sys.C33, sys.Loong64, sys.MIPS64, sys.PPC64, sys.RISCV64, sys.S390X) {
+ 		elfRelType = ".rela"
+ 	} else {
+ 		elfRelType = ".rel"
+@@ -203,7 +204,7 @@
+ 		ehdr.Shentsize = ELF64SHDRSIZE // Must be ELF64SHDRSIZE
+ 
+ 	// 32-bit architectures
+-	case sys.ARM, sys.MIPS:
++	case sys.ARM, sys.C33, sys.MIPS:
+ 		if ctxt.Arch.Family == sys.ARM {
+ 			// we use EABI on linux/arm, freebsd/arm, netbsd/arm.
+ 			if ctxt.HeadType == objabi.Hlinux || ctxt.HeadType == objabi.Hfreebsd || ctxt.HeadType == objabi.Hnetbsd {
+@@ -217,6 +218,8 @@
+ 				// appropriate.
+ 				ehdr.Flags = 0x5000002 // has entry point, Version5 EABI
+ 			}
++		} else if ctxt.Arch.Family == sys.C33 {
++			ehdr.Flags = 0x50000001 // PE core and FDPIC
+ 		} else if ctxt.Arch.Family == sys.MIPS {
+ 			ehdr.Flags = 0x50001004 // MIPS 32 CPIC O32
+ 		}
+@@ -1708,6 +1711,8 @@
+ 	switch ctxt.Arch.Family {
+ 	default:
+ 		Exitf("unknown architecture in asmbelf: %v", ctxt.Arch.Family)
++	case sys.C33:
++		eh.Machine = uint16(elf.EM_SE_C33)
+ 	case sys.MIPS, sys.MIPS64:
+ 		eh.Machine = uint16(elf.EM_MIPS)
+ 	case sys.Loong64:
+diff --git a/src/cmd/go/internal/load/pkg.go b/src/cmd/go/internal/load/pkg.go
+--- a/src/cmd/go/internal/load/pkg.go
++++ b/src/cmd/go/internal/load/pkg.go
+@@ -2687,10 +2687,12 @@
+ 
+-	// External linking mode forces an import of runtime/cgo.
++	// Pure Go on C33 uses the external linker for FDPIC layout.
++	// Other ports require runtime/cgo for external linking.
+ 	if what := externalLinkingReason(s, p); what != "" && cfg.BuildContext.Compiler != "gccgo" {
+-		if !cfg.BuildContext.CgoEnabled {
++		if cfg.BuildContext.CgoEnabled {
++			deps = append(deps, "runtime/cgo")
++		} else if cfg.Goos != "linux" || cfg.Goarch != "c33" {
+ 			return nil, fmt.Errorf("%s requires external (cgo) linking, but cgo is not enabled", what)
+ 		}
+-		deps = append(deps, "runtime/cgo")
+ 	}
+ 	// On ARM with GOARM=5, it forces an import of math, for soft floating point.
+ 	if cfg.Goarch == "arm" {
+diff --git a/src/cmd/link/internal/ld/lib.go b/src/cmd/link/internal/ld/lib.go
+--- a/src/cmd/link/internal/ld/lib.go
++++ b/src/cmd/link/internal/ld/lib.go
+@@ -584,7 +584,8 @@
+ 	// We now have enough information to determine the link mode.
+ 	determineLinkMode(ctxt)
+ 
+-	if ctxt.LinkMode == LinkExternal && !iscgo && !(buildcfg.GOOS == "darwin" && ctxt.BuildMode != BuildModePlugin && ctxt.Arch.Family == sys.AMD64) {
++	if ctxt.LinkMode == LinkExternal && !iscgo && ctxt.Arch.Family != sys.C33 &&
++		!(buildcfg.GOOS == "darwin" && ctxt.BuildMode != BuildModePlugin && ctxt.Arch.Family == sys.AMD64) {
+ 		// This indicates a user requested -linkmode=external.
+ 		// The startup code uses an import of runtime/cgo to decide
+ 		// whether to initialize the TLS.  So give it one. This could
+diff --git a/src/cmd/link/internal/ld/pcln.go b/src/cmd/link/internal/ld/pcln.go
+--- a/src/cmd/link/internal/ld/pcln.go
++++ b/src/cmd/link/internal/ld/pcln.go
+@@ -169,7 +169,7 @@
+ 				case sys.AMD64:
+ 					deferreturn--
+ 
+-				case sys.ARM, sys.ARM64, sys.Loong64, sys.MIPS, sys.MIPS64, sys.PPC64, sys.RISCV64:
++				case sys.ARM, sys.ARM64, sys.C33, sys.Loong64, sys.MIPS, sys.MIPS64, sys.PPC64, sys.RISCV64:
+ 					// no change
+ 				case sys.S390X:
+ 					deferreturn -= 2

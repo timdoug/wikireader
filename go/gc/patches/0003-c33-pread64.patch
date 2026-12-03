@@ -1,0 +1,12 @@
+diff --git a/src/internal/runtime/syscall/linux/syscall_linux.go b/src/internal/runtime/syscall/linux/syscall_linux.go
+--- a/src/internal/runtime/syscall/linux/syscall_linux.go
++++ b/src/internal/runtime/syscall/linux/syscall_linux.go
+@@ -75,7 +75,7 @@
+ 	}
+ 	var r1, e uintptr
+ 	switch goarch.GOARCH {
+-	case "386":
++	case "386", "c33":
+ 		r1, _, e = Syscall6(SYS_PREAD64, uintptr(fd), uintptr(p0), uintptr(len(p)), uintptr(offset), uintptr(offset>>32), 0)
+ 	case "arm", "mipsle":
+ 		r1, _, e = Syscall6(SYS_PREAD64, uintptr(fd), uintptr(p0), uintptr(len(p)), 0, uintptr(offset), uintptr(offset>>32))

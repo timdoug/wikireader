@@ -1,0 +1,107 @@
+diff --git a/src/cmd/compile/internal/ssa/schedule.go b/src/cmd/compile/internal/ssa/schedule.go
+--- a/src/cmd/compile/internal/ssa/schedule.go
++++ b/src/cmd/compile/internal/ssa/schedule.go
+@@ -92,7 +92,7 @@
+ func (op Op) isLoweredGetClosurePtr() bool {
+ 	switch op {
+ 	case OpAMD64LoweredGetClosurePtr, OpPPC64LoweredGetClosurePtr, OpARMLoweredGetClosurePtr, OpARM64LoweredGetClosurePtr,
+-		Op386LoweredGetClosurePtr, OpMIPS64LoweredGetClosurePtr, OpLOONG64LoweredGetClosurePtr, OpS390XLoweredGetClosurePtr, OpMIPSLoweredGetClosurePtr,
++		Op386LoweredGetClosurePtr, OpC33LoweredGetClosurePtr, OpMIPS64LoweredGetClosurePtr, OpLOONG64LoweredGetClosurePtr, OpS390XLoweredGetClosurePtr, OpMIPSLoweredGetClosurePtr,
+ 		OpRISCV64LoweredGetClosurePtr, OpWasmLoweredGetClosurePtr:
+ 		return true
+ 	}
+diff --git a/src/internal/bytealg/bytealg.go b/src/internal/bytealg/bytealg.go
+--- a/src/internal/bytealg/bytealg.go
++++ b/src/internal/bytealg/bytealg.go
+@@ -120,4 +120,6 @@
+ // without zeroing the bytes (including the bytes between len and cap).
+ // It is the caller's responsibility to ensure uninitialized bytes
+ // do not leak to the end user.
++//
++//go:linkname MakeNoZero
+ func MakeNoZero(n int) []byte
+diff --git a/src/internal/abi/abi_test.s b/src/internal/abi/abi_test.s
+--- a/src/internal/abi/abi_test.s
++++ b/src/internal/abi/abi_test.s
+@@ -16,6 +16,9 @@
+ #ifdef GOARCH_mipsle
+ #define PTRSIZE 4
+ #endif
++#ifdef GOARCH_c33
++#define PTRSIZE 4
++#endif
+ #ifndef PTRSIZE
+ #define PTRSIZE 8
+ #endif
+diff --git a/src/internal/runtime/maps/runtime_hash32.go b/src/internal/runtime/maps/runtime_hash32.go
+--- a/src/internal/runtime/maps/runtime_hash32.go
++++ b/src/internal/runtime/maps/runtime_hash32.go
+@@ -5,7 +5,7 @@
+ // Hashing algorithm inspired by
+ // wyhash: https://github.com/wangyi-fudan/wyhash/blob/ceb019b530e2c1c14d70b79bfa2bc49de7d95bc1/Modern%20Non-Cryptographic%20Hash%20Function%20and%20Pseudorandom%20Number%20Generator.pdf
+ 
+-//go:build 386 || arm || mips || mipsle || wasm || (gccgo && (ppc || s390))
++//go:build 386 || arm || c33 || mips || mipsle || wasm || (gccgo && (ppc || s390))
+ 
+ package maps
+ 
+diff --git a/src/runtime/tagptr_32bit.go b/src/runtime/tagptr_32bit.go
+--- a/src/runtime/tagptr_32bit.go
++++ b/src/runtime/tagptr_32bit.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build 386 || arm || mips || mipsle || (gccgo && (ppc || s390))
++//go:build 386 || arm || c33 || mips || mipsle || (gccgo && (ppc || s390))
+ 
+ package runtime
+ 
+diff --git a/src/runtime/mpagealloc_32bit.go b/src/runtime/mpagealloc_32bit.go
+--- a/src/runtime/mpagealloc_32bit.go
++++ b/src/runtime/mpagealloc_32bit.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build 386 || arm || mips || mipsle || wasm || (gccgo && (ppc || s390))
++//go:build 386 || arm || c33 || mips || mipsle || wasm || (gccgo && (ppc || s390))
+ 
+ // wasm is a treated as a 32-bit architecture for the purposes of the page
+ // allocator, even though it has 64-bit pointers. This is because any wasm
+diff --git a/src/runtime/panic32.go b/src/runtime/panic32.go
+--- a/src/runtime/panic32.go
++++ b/src/runtime/panic32.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build 386 || arm || mips || mipsle || (gccgo && (ppc || s390))
++//go:build 386 || arm || c33 || mips || mipsle || (gccgo && (ppc || s390))
+ 
+ package runtime
+ 
+diff --git a/src/runtime/vlrt.go b/src/runtime/vlrt.go
+--- a/src/runtime/vlrt.go
++++ b/src/runtime/vlrt.go
+@@ -23,7 +23,7 @@
+ // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+ // THE SOFTWARE.
+ 
+-//go:build arm || 386 || mips || mipsle
++//go:build arm || 386 || c33 || mips || mipsle
+ 
+ package runtime
+ 
+@@ -223,9 +223,8 @@
+ 
+ //go:nosplit
+ func dodiv(n, d uint64) (q, r uint64) {
+-	if GOARCH == "arm" {
+-		// arm doesn't have a division instruction, so
+-		// slowdodiv is the best that we can do.
++	if GOARCH == "arm" || GOARCH == "c33" {
++		// These cores need software division.
+ 		return slowdodiv(n, d)
+ 	}
+ 

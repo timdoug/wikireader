@@ -1,5 +1,12 @@
 # Go on the WikiReader
 
+The standard Go 1.27.4 toolchain targets `linux/c33`. It builds the pure-Go
+standard library and statically linked FDPIC executables. The Grifo tests
+exercise the Go runtime, file I/O, reflection, subprocesses, and Unix
+sockets. [Build and test Go 1.27.4 for C33](gc/README.md)
+
+## GCC Go
+
 The C33 Linux port uses GCC 16.2's Go frontend and `libgo`. The compiler
 runs in the `wr-linux` build VM and emits C33 FDPIC ELF for musl. `libgo`
 reports `linux/c33` and its standard library comes from Go 1.18.

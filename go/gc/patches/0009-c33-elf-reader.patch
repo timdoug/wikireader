@@ -1,0 +1,61 @@
+diff --git a/src/debug/elf/file.go b/src/debug/elf/file.go
+--- a/src/debug/elf/file.go
++++ b/src/debug/elf/file.go
+@@ -795,7 +795,9 @@
+ 	case f.Class == ELFCLASS64 && f.Machine == EM_AARCH64:
+ 		return f.applyRelocationsARM64(dst, rels)
+ 	case f.Class == ELFCLASS32 && f.Machine == EM_PPC:
+-		return f.applyRelocationsPPC(dst, rels)
++		return f.applyRelocations32Rela(dst, rels, uint8(R_PPC_ADDR32))
++	case f.Class == ELFCLASS32 && f.Machine == EM_SE_C33:
++		return f.applyRelocations32Rela(dst, rels, 1) // R_C33_32
+ 	case f.Class == ELFCLASS64 && f.Machine == EM_PPC64:
+ 		return f.applyRelocationsPPC64(dst, rels)
+ 	case f.Class == ELFCLASS32 && f.Machine == EM_MIPS:
+@@ -974,7 +976,7 @@
+ 	return nil
+ }
+ 
+-func (f *File) applyRelocationsPPC(dst []byte, rels []byte) error {
++func (f *File) applyRelocations32Rela(dst []byte, rels []byte, addr32 uint8) error {
+ 	// 12 is the size of Rela32.
+ 	if len(rels)%12 != 0 {
+ 		return errors.New("length of relocation section is not a multiple of 12")
+@@ -991,7 +993,7 @@
+ 	for b.Len() > 0 {
+ 		binary.Read(b, f.ByteOrder, &rela)
+ 		symNo := rela.Info >> 8
+-		t := R_PPC(rela.Info & 0xff)
++		t := uint8(rela.Info)
+ 
+ 		if symNo == 0 || symNo > uint32(len(symbols)) {
+ 			continue
+@@ -1001,8 +1003,7 @@
+ 			continue
+ 		}
+ 
+-		switch t {
+-		case R_PPC_ADDR32:
++		if t == addr32 {
+ 			putUint(f.ByteOrder, dst, uint64(rela.Off), 4, sym.Value, int64(rela.Addend), false)
+ 		}
+ 	}
+diff --git a/src/cmd/cgo/main.go b/src/cmd/cgo/main.go
+--- a/src/cmd/cgo/main.go
++++ b/src/cmd/cgo/main.go
+@@ -206,6 +206,7 @@
+ 	"amd64":    8,
+ 	"arm":      4,
+ 	"arm64":    8,
++	"c33":      4,
+ 	"loong64":  8,
+ 	"m68k":     4,
+ 	"mips":     4,
+@@ -232,6 +233,7 @@
+ 	"amd64":    8,
+ 	"arm":      4,
+ 	"arm64":    8,
++	"c33":      4,
+ 	"loong64":  8,
+ 	"m68k":     4,
+ 	"mips":     4,

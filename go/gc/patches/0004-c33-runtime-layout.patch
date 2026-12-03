@@ -1,0 +1,39 @@
+diff --git a/src/cmd/link/internal/ld/target.go b/src/cmd/link/internal/ld/target.go
+--- a/src/cmd/link/internal/ld/target.go
++++ b/src/cmd/link/internal/ld/target.go
+@@ -72,6 +72,10 @@
+ // UseRelro reports whether to make use of "read only relocations" aka
+ // relro.
+ func (t *Target) UseRelro() bool {
++	if t.Arch.Family == sys.C33 {
++		// The FDPIC start code updates pointers in these sections.
++		return t.IsELF
++	}
+ 	switch t.BuildMode {
+ 	case BuildModeCArchive, BuildModeCShared, BuildModeShared, BuildModePIE, BuildModePlugin:
+ 		return t.IsELF || t.HeadType == objabi.Haix || t.HeadType == objabi.Hdarwin
+diff --git a/src/internal/runtime/atomic/xchg8.go b/src/internal/runtime/atomic/xchg8.go
+--- a/src/internal/runtime/atomic/xchg8.go
++++ b/src/internal/runtime/atomic/xchg8.go
+@@ -1,6 +1,8 @@
+ // Copyright 2025 The Go Authors. All rights reserved.
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
++
++//go:build !c33
+ 
+ package atomic
+ 
+diff --git a/src/cmd/internal/objabi/flag.go b/src/cmd/internal/objabi/flag.go
+--- a/src/cmd/internal/objabi/flag.go
++++ b/src/cmd/internal/objabi/flag.go
+@@ -229,7 +229,8 @@
+ 	// build ID of the binary, so that if the compiler is changed and
+ 	// rebuilt, we notice and rebuild all packages.
+ 	if s == "full" {
+-		if strings.Contains(buildcfg.Version, "devel") {
++		// C33 tools are rebuilt in place against the same release sources.
++		if strings.Contains(buildcfg.Version, "devel") || buildcfg.GOARCH == "c33" {
+ 			p += " buildID=" + buildID
+ 		}
+ 	}

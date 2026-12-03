@@ -1,0 +1,148 @@
+diff --git a/src/internal/syslist/syslist.go b/src/internal/syslist/syslist.go
+--- a/src/internal/syslist/syslist.go
++++ b/src/internal/syslist/syslist.go
+@@ -63,6 +63,7 @@
+ 	"armbe":       true,
+ 	"arm64":       true,
+ 	"arm64be":     true,
++	"c33":         true,
+ 	"loong64":     true,
+ 	"mips":        true,
+ 	"mipsle":      true,
+diff --git a/src/internal/goarch/goarch.go b/src/internal/goarch/goarch.go
+--- a/src/internal/goarch/goarch.go
++++ b/src/internal/goarch/goarch.go
+@@ -28,6 +28,7 @@
+ 	RISCV64
+ 	S390X
+ 	WASM
++	C33
+ )
+
+ // PtrSize is the size of a pointer in bytes - unsafe.Sizeof(uintptr(0)) but as an ideal constant.
+diff --git a/src/cmd/internal/sys/arch.go b/src/cmd/internal/sys/arch.go
+--- a/src/cmd/internal/sys/arch.go
++++ b/src/cmd/internal/sys/arch.go
+@@ -24,6 +24,7 @@
+ 	RISCV64 = goarch.RISCV64
+ 	S390X   = goarch.S390X
+ 	Wasm    = goarch.WASM
++	C33     = goarch.C33
+ )
+
+ // Arch represents an individual architecture.
+@@ -269,7 +270,18 @@
+ 	FixedFrameSize: 0,
+ }
+
++var ArchC33 = &Arch{
++	Name:      "c33",
++	Family:    C33,
++	ByteOrder: binary.LittleEndian,
++	PtrSize:   4,
++	RegSize:   4,
++	MinLC:     2,
++	Alignment: 4,
++}
++
+ var Archs = [...]*Arch{
++	ArchC33,
+ 	Arch386,
+ 	ArchAMD64,
+ 	ArchARM,
+diff --git a/src/cmd/internal/obj/link.go b/src/cmd/internal/obj/link.go
+--- a/src/cmd/internal/obj/link.go
++++ b/src/cmd/internal/obj/link.go
+@@ -447,6 +447,7 @@
+ 	ABaseRISCV
+ 	ABaseS390X
+ 	ABaseWasm
++	ABaseC33
+
+ 	AllowedOpCodes = 1 << 11            // The number of opcodes available for any given architecture.
+ 	AMask          = AllowedOpCodes - 1 // AND with this to use the opcode as an array index.
+diff --git a/src/cmd/internal/obj/util.go b/src/cmd/internal/obj/util.go
+--- a/src/cmd/internal/obj/util.go
++++ b/src/cmd/internal/obj/util.go
+@@ -579,6 +579,7 @@
+ 	RBaseRISCV   = 20 * 1024 // range [20k, 21k)
+ 	RBaseWasm    = 21 * 1024
+ 	RBaseLOONG64 = 22 * 1024 // range [22K, 25k)
++	RBaseC33     = 25 * 1024
+ )
+
+ // RegisterRegister binds a pretty-printer (Rconv) for register
+diff --git a/src/cmd/compile/internal/types2/sizes.go b/src/cmd/compile/internal/types2/sizes.go
+--- a/src/cmd/compile/internal/types2/sizes.go
++++ b/src/cmd/compile/internal/types2/sizes.go
+@@ -228,6 +228,7 @@
+
+ // common architecture word sizes and alignments
+ var gcArchSizes = map[string]*gcSizes{
++	"c33":      {4, 4},
+ 	"386":      {4, 4},
+ 	"amd64":    {8, 8},
+ 	"amd64p32": {4, 8},
+diff --git a/src/go/types/sizes.go b/src/go/types/sizes.go
+--- a/src/go/types/sizes.go
++++ b/src/go/types/sizes.go
+@@ -231,6 +231,7 @@
+
+ // common architecture word sizes and alignments
+ var gcArchSizes = map[string]*gcSizes{
++	"c33":      {4, 4},
+ 	"386":      {4, 4},
+ 	"amd64":    {8, 8},
+ 	"amd64p32": {4, 8},
+diff --git a/src/cmd/compile/main.go b/src/cmd/compile/main.go
+--- a/src/cmd/compile/main.go
++++ b/src/cmd/compile/main.go
+@@ -9,6 +9,7 @@
+ 	"cmd/compile/internal/arm"
+ 	"cmd/compile/internal/arm64"
+ 	"cmd/compile/internal/base"
++	"cmd/compile/internal/c33"
+ 	"cmd/compile/internal/gc"
+ 	"cmd/compile/internal/loong64"
+ 	"cmd/compile/internal/mips"
+@@ -30,6 +31,7 @@
+ 	"amd64":    amd64.Init,
+ 	"arm":      arm.Init,
+ 	"arm64":    arm64.Init,
++	"c33":      c33.Init,
+ 	"loong64":  loong64.Init,
+ 	"mips":     mips.Init,
+ 	"mipsle":   mips.Init,
+diff --git a/src/cmd/compile/internal/ssa/config.go b/src/cmd/compile/internal/ssa/config.go
+--- a/src/cmd/compile/internal/ssa/config.go
++++ b/src/cmd/compile/internal/ssa/config.go
+@@ -176,6 +176,17 @@
+ func NewConfig(arch string, types Types, ctxt *obj.Link, optimize, softfloat bool) *Config {
+ 	c := &Config{arch: arch, Types: types}
+ 	switch arch {
++	case "c33":
++		c.PtrSize = 4
++		c.RegSize = 4
++		c.hasGReg = true
++		c.lowerBlock = rewriteBlockC33
++		c.lowerValue = rewriteValueC33
++		c.registers = registersC33[:]
++		c.gpRegMask = gpRegMaskC33
++		c.specialRegMask = specialRegMaskC33
++		c.FPReg = framepointerRegC33
++		c.LinkReg = linkRegC33
+ 	case "amd64":
+ 		c.PtrSize = 8
+ 		c.RegSize = 8
+diff --git a/src/cmd/asm/internal/arch/arch.go b/src/cmd/asm/internal/arch/arch.go
+--- a/src/cmd/asm/internal/arch/arch.go
++++ b/src/cmd/asm/internal/arch/arch.go
+@@ -61,6 +61,8 @@
+ 		return archArm()
+ 	case "arm64":
+ 		return archArm64()
++	case "c33":
++		return archC33()
+ 	case "loong64":
+ 		return archLoong64(&loong64.Linkloong64)
+ 	case "mips":

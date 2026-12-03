@@ -1,0 +1,95 @@
+diff --git a/src/cmd/compile/internal/typecheck/_builtin/runtime.go b/src/cmd/compile/internal/typecheck/_builtin/runtime.go
+--- a/src/cmd/compile/internal/typecheck/_builtin/runtime.go
++++ b/src/cmd/compile/internal/typecheck/_builtin/runtime.go
+@@ -18,6 +18,23 @@
+ func newobject(typ *byte) *any
+ func mallocgc(size uintptr, typ *byte, needszero bool) unsafe.Pointer
+ func panicdivide()
++
++func goPanicExtendIndex(hi int, lo uint, y int)
++func goPanicExtendIndexU(hi uint, lo uint, y int)
++func goPanicExtendSliceAlen(hi int, lo uint, y int)
++func goPanicExtendSliceAlenU(hi uint, lo uint, y int)
++func goPanicExtendSliceAcap(hi int, lo uint, y int)
++func goPanicExtendSliceAcapU(hi uint, lo uint, y int)
++func goPanicExtendSliceB(hi int, lo uint, y int)
++func goPanicExtendSliceBU(hi uint, lo uint, y int)
++func goPanicExtendSlice3Alen(hi int, lo uint, y int)
++func goPanicExtendSlice3AlenU(hi uint, lo uint, y int)
++func goPanicExtendSlice3Acap(hi int, lo uint, y int)
++func goPanicExtendSlice3AcapU(hi uint, lo uint, y int)
++func goPanicExtendSlice3B(hi int, lo uint, y int)
++func goPanicExtendSlice3BU(hi uint, lo uint, y int)
++func goPanicExtendSlice3C(hi int, lo uint, y int)
++func goPanicExtendSlice3CU(hi uint, lo uint, y int)
+ func panicshift()
+ func panicmakeslicelen()
+ func panicmakeslicecap()
+diff --git a/src/cmd/compile/internal/ssagen/ssa.go b/src/cmd/compile/internal/ssagen/ssa.go
+--- a/src/cmd/compile/internal/ssagen/ssa.go
++++ b/src/cmd/compile/internal/ssagen/ssa.go
+@@ -186,7 +186,7 @@
+ 	ir.Syms.Zerobase = typecheck.LookupRuntimeVar("zerobase")
+ 	ir.Syms.ZeroVal = typecheck.LookupRuntimeVar("zeroVal")
+ 
+-	if Arch.LinkArch.Family == sys.Wasm {
++	if Arch.LinkArch.Family == sys.Wasm || Arch.LinkArch.Family == sys.C33 {
+ 		BoundsCheckFunc[ssa.BoundsIndex] = typecheck.LookupRuntimeFunc("goPanicIndex")
+ 		BoundsCheckFunc[ssa.BoundsIndexU] = typecheck.LookupRuntimeFunc("goPanicIndexU")
+ 		BoundsCheckFunc[ssa.BoundsSliceAlen] = typecheck.LookupRuntimeFunc("goPanicSliceAlen")
+@@ -5541,9 +5541,7 @@
+ 	b.AddEdgeTo(bPanic)
+ 
+ 	s.startBlock(bPanic)
+-	if Arch.LinkArch.Family == sys.Wasm {
+-		// TODO(khr): figure out how to do "register" based calling convention for bounds checks.
+-		// Should be similar to gcWriteBarrier, but I can't make it work.
++	if Arch.LinkArch.Family == sys.Wasm || Arch.LinkArch.Family == sys.C33 {
+ 		s.rtcall(BoundsCheckFunc[kind], false, nil, idx, len)
+ 	} else {
+ 		mem := s.newValue3I(ssa.OpPanicBounds, types.TypeMem, int64(kind), idx, len, s.mem())
+@@ -7763,8 +7761,13 @@
+ 		b.AddEdgeTo(bPanic)
+ 
+ 		s.startBlock(bPanic)
+-		mem := s.newValue4I(ssa.OpPanicExtend, types.TypeMem, int64(kind), hi, lo, len, s.mem())
+-		s.endBlock().SetControl(mem)
++		if Arch.LinkArch.Family == sys.C33 {
++			name := "goPanicExtend" + strings.TrimPrefix(BoundsCheckFunc[kind].Name, "runtime.goPanic")
++			s.rtcall(typecheck.LookupRuntimeFunc(name), false, nil, hi, lo, len)
++		} else {
++			mem := s.newValue4I(ssa.OpPanicExtend, types.TypeMem, int64(kind), hi, lo, len, s.mem())
++			s.endBlock().SetControl(mem)
++		}
+ 		s.startBlock(bNext)
+ 
+ 		return lo
+@@ -7886,7 +7889,7 @@
+ 	} else {
+ 		// TODO(mdempsky): Can these differences be eliminated?
+ 		switch Arch.LinkArch.Family {
+-		case sys.AMD64, sys.I386, sys.PPC64, sys.RISCV64, sys.S390X, sys.Wasm:
++		case sys.AMD64, sys.C33, sys.I386, sys.PPC64, sys.RISCV64, sys.S390X, sys.Wasm:
+ 			p.To.Type = obj.TYPE_REG
+ 		case sys.ARM, sys.ARM64, sys.Loong64, sys.MIPS, sys.MIPS64:
+ 			p.To.Type = obj.TYPE_MEM
+diff --git a/src/runtime/os_linux.go b/src/runtime/os_linux.go
+--- a/src/runtime/os_linux.go
++++ b/src/runtime/os_linux.go
+@@ -526,6 +526,16 @@
+ 
+ //go:nosplit
+ func (c *sigctxt) fixsigcode(sig uint32) {
++	if GOARCH == "c33" && sig == _SIGSEGV {
++		// On no-MMU C33, address zero is mapped. The compiler
++		// checks nil explicitly and traps with INT 1. The kernel
++		// reports the resume PC as the fault address for this trap.
++		pc := c.sigpc()
++		if pc >= 2 && uintptr(c.sigaddr()) == pc && findfunc(pc-2).valid() &&
++			*(*uint16)(unsafe.Pointer(pc-2)) == 0x0481 {
++			c.set_sigaddr(0)
++		}
++	}
+ }
+ 
+ // sysSigaction calls the rt_sigaction system call.
