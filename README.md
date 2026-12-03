@@ -148,6 +148,10 @@ on the device and in the emulator.
   in SystemVerilog. In the Tang Primer 20K Dock simulation, the stock
   firmware boots from microSD, draws to the RGB panel, and returns search
   results for `apple` typed through a modeled GT911 touch panel.
+- [`Circuits/primer20k-adafruit1591`](Circuits/primer20k-adafruit1591/README.md)
+  contains the KiCad design for a handheld carrier that pairs the same FPGA
+  module with an Adafruit #1591 touchscreen. The project notes cover the
+  mechanical fit, carrier bitstream, and bench tests still ahead.
 - `romdump`: `romdump.app` copies the boot FLASH and the chip's 64 KB boot
   ROM to the card. We dumped three devices, and all three boot ROMs match.
   Most of the ROM is an MP3 decoder that Epson's manuals do not mention.

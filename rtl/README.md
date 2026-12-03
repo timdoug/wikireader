@@ -76,6 +76,13 @@ reference search keyboard and the result of typing `apple`. The DDR3 build
 translates a GT911 I²C touch panel on Dock J4 into the firmware's touch UART
 protocol. The onboard DDR3 requires the Gowin toolchain.
 
+The stock DDR3 build has been placed and routed for the Dock. Physical boot
+and touch still need bench verification. The
+[Adafruit #1591 carrier](../Circuits/primer20k-adafruit1591/README.md) reuses
+the same Primer module and its DDR3 and microSD connections. It has a separate
+display connector and a TSC2007 resistive touch controller. Its project notes
+describe the changes needed for a carrier-specific bitstream.
+
 ## Connect memory and interrupts
 
 - Assert active-high `reset` for a rising clock edge. The first transaction
