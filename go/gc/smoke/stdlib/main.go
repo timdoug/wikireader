@@ -31,6 +31,10 @@ type value int
 func (v value) Add(n int) int { return int(v) + n }
 
 func checkReflect() {
+	var narrow any = int8(-123)
+	if got, ok := reflect.TypeAssert[int8](reflect.ValueOf(&narrow).Elem()); !ok || got != -123 {
+		panic("reflect.TypeAssert returned an incorrect int8")
+	}
 	change := reflect.ValueOf(func(p payload) payload {
 		p[len(p)-1]++
 		return p

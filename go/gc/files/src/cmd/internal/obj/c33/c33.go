@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"internal/abi"
 	"math"
+	"sort"
 )
 
 const (
@@ -63,13 +64,16 @@ const (
 	ARL
 	AMLTUW
 	AMLTW
+	AMOVWP
+	AMOVBUP
+	ASBC
 )
 
 var Anames = [...]string{
 	obj.A_ARCHSPECIFIC: "MOVW", "ADD", "SUB", "AND", "OR", "XOR", "CMP", "NOPHW", "INT",
 	"BEQ", "BNE", "BLT", "BLE", "BLTU", "BLEU",
 	"MOVB", "MOVBU", "MOVH", "MOVHU", "PSRCLR", "ADC",
-	"SLL", "SRL", "SRA", "RL", "MLTUW", "MLTW",
+	"SLL", "SRL", "SRA", "RL", "MLTUW", "MLTW", "MOVWP", "MOVBUP", "SBC",
 }
 
 func init() {
@@ -236,14 +240,23 @@ func stackSplit(ctxt *obj.Link, sym *obj.LSym, allocate obj.ProgAlloc, size int3
 	return resume
 }
 
+const maxBranchSize = 6
+
+type localBranch struct {
+	prog        *obj.Prog
+	oldPC       int64
+	size        int64
+	savedBefore int64
+}
+
 func assemble(ctxt *obj.Link, sym *obj.LSym, _ obj.ProgAlloc) {
 	text := sym.Func().Text
 	if ctxt.Errors != 0 {
 		return
 	}
-	// Instruction sizes are independent of branch displacement. Reserve each
-	// branch and fill its two extension words and opcode after layout.
-	var branches []*obj.Prog
+	// Start with enough space for every local branch, including forward targets.
+	var branches []localBranch
+	firstReloc := len(sym.R)
 	enc := encoder{ctxt: ctxt, sym: sym, frame: frame(text)}
 	for p := text; p != nil; p = p.Link {
 		p.Pc = int64(len(enc.code))
@@ -278,27 +291,83 @@ func assemble(ctxt *obj.Link, sym *obj.LSym, _ obj.ProgAlloc) {
 				enc.emit(0xc000, 0xc000, 0x1e00)
 				continue
 			}
-			branches = append(branches, p)
+			branches = append(branches, localBranch{prog: p, oldPC: p.Pc})
 			enc.emit(0, 0, 0)
 		default:
 			enc.instruction(p)
 		}
 	}
-	for _, p := range branches {
-		target := p.To.Target()
-		if target == nil {
-			ctxt.Diag("%v: C33 branches require a local label", p)
-			continue
-		}
-		// Displacement is measured in bytes from the final word of the branch.
-		delta := uint32(target.Pc - (p.Pc + 4))
-		op := branchOpcode(p.As)
-		ctxt.Arch.ByteOrder.PutUint16(enc.code[p.Pc:], ext(delta>>22<<3))
-		ctxt.Arch.ByteOrder.PutUint16(enc.code[p.Pc+2:], ext(delta>>9))
-		ctxt.Arch.ByteOrder.PutUint16(enc.code[p.Pc+4:], op|uint16(delta>>1&0xff))
-	}
+	enc.finishBranches(text, branches, sym.R[firstReloc:])
 	sym.P = enc.code
 	sym.Size = int64(len(enc.code))
+}
+
+func branchSize(delta int64) int64 {
+	// The opcode encodes a signed displacement in halfwords. Each prefix
+	// adds 13 bits, up to the full 32-bit byte displacement with two prefixes.
+	switch {
+	case -1<<8 <= delta && delta < 1<<8:
+		return 2
+	case -1<<21 <= delta && delta < 1<<21:
+		return 4
+	default:
+		return maxBranchSize
+	}
+}
+
+func (e *encoder) finishBranches(text *obj.Prog, branches []localBranch, relocs []obj.Reloc) {
+	var oldEnd, saved int64
+	for i := range branches {
+		branch := &branches[i]
+		target := branch.prog.To.Target()
+		if target == nil {
+			e.ctxt.Diag("%v: C33 branches require a local label", branch.prog)
+			return
+		}
+		// Measure from the final opcode. Removing prefixes can only bring
+		// that opcode and the target closer, so the first layout bounds the
+		// displacement even when other branches in between shrink too.
+		branch.size = branchSize(target.Pc - (branch.oldPC + maxBranchSize - 2))
+		branch.savedBefore = saved
+		copy(e.code[oldEnd-saved:], e.code[oldEnd:branch.oldPC])
+		oldEnd = branch.oldPC + maxBranchSize
+		saved += maxBranchSize - branch.size
+	}
+	if saved != 0 {
+		copy(e.code[oldEnd-saved:], e.code[oldEnd:])
+		e.code = e.code[:int64(len(e.code))-saved]
+		// The linker and PC tables both need offsets in the compact layout.
+		// Before and after a branch, instructions at the same PC share the
+		// same adjustment, including zero-width labels and metadata.
+		rebase := func(pc int64) int64 {
+			i := sort.Search(len(branches), func(i int) bool { return branches[i].oldPC >= pc })
+			if i == len(branches) {
+				return pc - saved
+			}
+			return pc - branches[i].savedBefore
+		}
+		for p := text; p != nil; p = p.Link {
+			p.Pc = rebase(p.Pc)
+		}
+		for i := range relocs {
+			relocs[i].Off = int32(rebase(int64(relocs[i].Off)))
+		}
+	}
+	order := e.ctxt.Arch.ByteOrder
+	for _, branch := range branches {
+		p := branch.prog
+		pc := p.Pc
+		delta := uint32(p.To.Target().Pc - (pc + branch.size - 2))
+		if branch.size == maxBranchSize {
+			order.PutUint16(e.code[pc:], ext(delta>>22<<3))
+			pc += 2
+		}
+		if branch.size >= 4 {
+			order.PutUint16(e.code[pc:], ext(delta>>9))
+			pc += 2
+		}
+		order.PutUint16(e.code[pc:], branchOpcode(p.As)|uint16(delta>>1&0xff))
+	}
 }
 
 func branchOpcode(as obj.As) uint16 {
@@ -338,6 +407,23 @@ func ext(imm uint32) uint16 { return 0xc000 | uint16(imm&0x1fff) }
 
 func (e *encoder) immediate(op, dst uint16, imm uint32) {
 	e.emit(ext(imm>>19), ext(imm>>6), op|uint16(imm&63)<<4|dst)
+}
+
+func (e *encoder) registerImmediate(op, dst uint16, imm uint32, signed bool) {
+	// The opcode holds six immediate bits, and each prefix adds thirteen.
+	value := int64(imm)
+	min, end := int64(0), int64(1<<6)
+	if signed {
+		value = int64(int32(imm))
+		min, end = -1<<5, 1<<5
+	}
+	if value < min<<13 || value >= end<<13 {
+		e.emit(ext(imm >> 19))
+	}
+	if value < min || value >= end {
+		e.emit(ext(imm >> 6))
+	}
+	e.emit(op | uint16(imm&63)<<4 | dst)
 }
 
 func reg(r int16) bool { return r >= REG_R0 && r <= REG_R15 }
@@ -396,7 +482,7 @@ var moveEncodings = map[obj.As]moveEncoding{
 
 func (e *encoder) memory(p *obj.Prog, a obj.Addr, r int16, store bool, enc moveEncoding) {
 	base, offset := e.address(a)
-	if (!reg(base) && base != REGSP) || !reg(r) || offset < 0 || offset > 0x3ffffff || offset%enc.size != 0 {
+	if (!reg(base) && base != REGSP) || !reg(r) || offset < 0 || offset > 0x3ffffff {
 		e.ctxt.Diag("%v: unsupported C33 memory address", p)
 		return
 	}
@@ -406,7 +492,7 @@ func (e *encoder) memory(p *obj.Prog, a obj.Addr, r int16, store bool, enc moveE
 		if store {
 			op = enc.storeSP
 		}
-		if offset/enc.size <= 63 {
+		if offset%enc.size == 0 && offset/enc.size <= 63 {
 			e.emit(op | uint16(offset/enc.size)<<4 | dst)
 		} else {
 			// Prefix words change SP offsets from access units to bytes.
@@ -434,6 +520,29 @@ func (e *encoder) instruction(p *obj.Prog) {
 			e.emit(0x0640)
 			return
 		}
+	case AMOVWP, AMOVBUP:
+		// The post-increment forms take a plain GPR address and advance
+		// it by the access size.
+		load, store := uint16(0x3100), uint16(0x3d00)
+		if p.As == AMOVBUP {
+			load, store = 0x2500, 0x3500
+		}
+		if from.Type == obj.TYPE_MEM && to.Type == obj.TYPE_REG && reg(to.Reg) {
+			base, offset := e.address(from)
+			if reg(base) && offset == 0 {
+				e.emit(load | uint16(base-REG_R0)<<4 | uint16(to.Reg-REG_R0))
+				return
+			}
+		}
+		if from.Type == obj.TYPE_REG && reg(from.Reg) && to.Type == obj.TYPE_MEM {
+			base, offset := e.address(to)
+			if reg(base) && offset == 0 {
+				e.emit(store | uint16(base-REG_R0)<<4 | uint16(from.Reg-REG_R0))
+				return
+			}
+		}
+		e.ctxt.Diag("%v: post-increment move requires (Rn) and a register", p)
+		return
 	case AMOVB, AMOVBU, AMOVH, AMOVHU, AMOVW:
 		enc := moveEncodings[p.As]
 		if p.As == AMOVW && from.Type == obj.TYPE_REG && to.Type == obj.TYPE_REG {
@@ -472,7 +581,7 @@ func (e *encoder) instruction(p *obj.Prog) {
 				}
 			case obj.TYPE_CONST:
 				if p.As == AMOVW && from.Offset >= math.MinInt32 && from.Offset <= math.MaxUint32 {
-					e.immediate(0x6c00, dst, uint32(from.Offset))
+					e.registerImmediate(0x6c00, dst, uint32(from.Offset), true)
 					return
 				}
 			case obj.TYPE_MEM:
@@ -491,12 +600,12 @@ func (e *encoder) instruction(p *obj.Prog) {
 				}
 				if base == REGSP {
 					e.emit(0xa410 | dst) // ld.w Rd, %sp
-					e.immediate(0x6000, dst, uint32(offset))
+					e.registerImmediate(0x6000, dst, uint32(offset), false)
 					return
 				}
 				if reg(base) {
 					e.emit(0x2e00 | uint16(base-REG_R0)<<4 | dst)
-					e.immediate(0x6000, dst, uint32(offset))
+					e.registerImmediate(0x6000, dst, uint32(offset), false)
 					return
 				}
 			}
@@ -529,18 +638,18 @@ func (e *encoder) instruction(p *obj.Prog) {
 			if p.As == ASUB {
 				op = 0x6400
 			}
-			e.immediate(op, uint16(to.Reg-REG_R0), uint32(from.Offset))
+			e.registerImmediate(op, uint16(to.Reg-REG_R0), uint32(from.Offset), false)
 			return
 		}
 		fallthrough
-	case AAND, AOR, AXOR, ACMP, AADC, ASLL, ASRL, ASRA, ARL, AMLTUW, AMLTW:
+	case AAND, AOR, AXOR, ACMP, AADC, ASBC, ASLL, ASRL, ASRA, ARL, AMLTUW, AMLTW:
 		if to.Type == obj.TYPE_REG && reg(to.Reg) {
 			dst := uint16(to.Reg - REG_R0)
 			if from.Type == obj.TYPE_REG && reg(from.Reg) {
 				op := map[obj.As]uint16{
 					AADD: 0x2200, ASUB: 0x2600, AAND: 0x3200, AOR: 0x3600, AXOR: 0x3a00,
 					ACMP: 0x2a00, AADC: 0xb800, ASLL: 0x8d00, ASRL: 0x8900, ASRA: 0x9100, ARL: 0x9d00,
-					AMLTUW: 0xae00, AMLTW: 0xaa00,
+					AMLTUW: 0xae00, AMLTW: 0xaa00, ASBC: 0xbc00,
 				}[p.As]
 				e.emit(op | uint16(from.Reg-REG_R0)<<4 | dst)
 				return

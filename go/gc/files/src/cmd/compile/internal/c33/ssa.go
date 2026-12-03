@@ -130,7 +130,18 @@ func ssaGenValue(s *ssagen.State, v *ssa.Value) {
 	case ssa.OpC33RL:
 		p := s.Prog(c33.ARL)
 		p.From, p.To = reg(v.Args[1].Reg()), reg(v.Reg())
-	case ssa.OpC33SetEQ, ssa.OpC33SetNE, ssa.OpC33SetLT, ssa.OpC33SetLE, ssa.OpC33SetLTU, ssa.OpC33SetLEU:
+	case ssa.OpC33SetLTU:
+		// CMP sets the borrow flag when the unsigned left operand is
+		// smaller. Read it as a word with ADC, keeping the carry chains
+		// used by multiword arithmetic branch-free.
+		cmp := s.Prog(c33.ACMP)
+		cmp.From, cmp.To = reg(v.Args[1].Reg()), reg(v.Args[0].Reg())
+		zero := s.Prog(c33.AMOVW)
+		zero.From.SetConst(0)
+		zero.To = reg(v.Reg())
+		adc := s.Prog(c33.AADC)
+		adc.From, adc.To = zero.To, zero.To
+	case ssa.OpC33SetEQ, ssa.OpC33SetNE, ssa.OpC33SetLT, ssa.OpC33SetLE, ssa.OpC33SetLEU:
 		cmp := s.Prog(c33.ACMP)
 		cmp.From, cmp.To = reg(v.Args[1].Reg()), reg(v.Args[0].Reg())
 		set := s.Prog(c33.AMOVW)

@@ -17,7 +17,7 @@ mkdir -p "$out"
 export GOROOT="$sdk" GOTOOLCHAIN=local GOCACHE="$work/cache" GOWORK=off
 export GOMAXPROCS="$jobs"
 GOOS=$("$sdk/bin/go" env GOHOSTOS) GOARCH=$("$sdk/bin/go" env GOHOSTARCH) \
-	"$sdk/bin/go" test -p "$jobs" cmd/link/internal/c33
+	"$sdk/bin/go" test -p "$jobs" cmd/internal/obj/c33 cmd/link/internal/c33
 export GOOS=linux GOARCH=c33 CGO_ENABLED=0
 export CC="\"$llvm_bin/clang\" --target=$triple \"--sysroot=$sysroot\" -static"
 "$sdk/bin/go" build -p "$jobs" -o "$out/runtime.bin" "$here/smoke/runtime/main.go"

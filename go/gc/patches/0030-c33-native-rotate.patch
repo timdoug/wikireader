@@ -1,0 +1,24 @@
+diff --git a/src/cmd/compile/internal/ssagen/intrinsics.go b/src/cmd/compile/internal/ssagen/intrinsics.go
+--- a/src/cmd/compile/internal/ssagen/intrinsics.go
++++ b/src/cmd/compile/internal/ssagen/intrinsics.go
+@@ -1094,7 +1094,7 @@
+ 		func(s *state, n *ir.CallExpr, args []*ssa.Value) *ssa.Value {
+ 			return s.newValue2(ssa.OpRotateLeft32, types.Types[types.TUINT32], args[0], args[1])
+ 		},
+-		sys.AMD64, sys.ARM, sys.ARM64, sys.Loong64, sys.PPC64, sys.RISCV64, sys.S390X, sys.Wasm)
++		sys.AMD64, sys.ARM, sys.ARM64, sys.C33, sys.Loong64, sys.PPC64, sys.RISCV64, sys.S390X, sys.Wasm)
+ 	addF("math/bits", "RotateLeft64",
+ 		func(s *state, n *ir.CallExpr, args []*ssa.Value) *ssa.Value {
+ 			return s.newValue2(ssa.OpRotateLeft64, types.Types[types.TUINT64], args[0], args[1])
+diff --git a/src/cmd/compile/internal/ssa/rewrite.go b/src/cmd/compile/internal/ssa/rewrite.go
+--- a/src/cmd/compile/internal/ssa/rewrite.go
++++ b/src/cmd/compile/internal/ssa/rewrite.go
+@@ -2500,7 +2500,7 @@
+ 	switch c.arch {
+ 	case "386", "amd64", "arm64", "loong64", "riscv64":
+ 		return true
+-	case "arm", "s390x", "ppc64", "ppc64le", "wasm":
++	case "arm", "c33", "s390x", "ppc64", "ppc64le", "wasm":
+ 		return bits >= 32
+ 	default:
+ 		return false
