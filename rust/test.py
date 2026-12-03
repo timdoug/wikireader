@@ -8,6 +8,7 @@ abitest exchanges every argument shape with C, prints its verdict and
 returns at once.
 """
 
+import argparse
 import importlib.util
 import re
 from pathlib import Path
@@ -56,6 +57,10 @@ def read_pgm(path):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--backend", choices=("gcc", "llvm"), default="gcc")
+    args = parser.parse_args()
+    suffix = "-llvm" if args.backend == "llvm" else ""
     emulator = require(ROOT / "emulator/wremu")
     rust = ROOT / "rust"
     fat = load_fat_helper()
@@ -73,7 +78,7 @@ def main():
                             str(ROOT / "samo-lib/grifo/scripts/xpm2icon"),
                             f"--icon={icon}", str(rust / name / f"{name}.xpm")],
                            check=True)
-            files[f"{name}.app"] = require(rust / name / f"{name}.app").read_bytes()
+            files[f"{name}.app"] = require(rust / name / f"{name}{suffix}.app").read_bytes()
             files[f"{name}.ico"] = icon.read_bytes()
         card = out / "card.img"
         flash = out / "flash.rom"
@@ -106,6 +111,9 @@ def main():
             print(log, file=sys.stderr)
             raise SystemExit("rust hello failed; missing: " + ", ".join(missing))
         screen = rust / "hello/screen.pgm"
+        if suffix:
+            screen = rust / "hello/ask/llvm/screen.pgm"
+            screen.parent.mkdir(parents=True, exist_ok=True)
         screen.write_bytes((out / "screen.pgm").read_bytes())
         width, height, pixels = read_pgm(screen)
         black = lambda x, y: pixels[y * width + x] < 128

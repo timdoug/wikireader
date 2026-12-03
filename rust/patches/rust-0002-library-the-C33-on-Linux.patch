@@ -4,7 +4,8 @@ std's per-architecture lists gain the C33: the generic stat layout of
 riscv32, exception data in %r4/%r5, malloc's 8-byte minimum alignment.
 There is no MMU, so no guard page for the stack-overflow handler to
 fault on; the C33 takes handler_none.  The unwinder is libgcc's, as the
-toolchain's C++ uses (gcc_eh static, gcc_s shared), and
+toolchain's C++ uses (gcc_eh static, gcc_s shared). The LLVM
+build selects system-llvm-libunwind.
 _Unwind_Exception is aligned to GCC's BIGGEST_ALIGNMENT, 4.  libc comes
 from ../../libc, the crate with the C33 added (patches/libc-0001).  The
 sort tests take a list of lengths the C33's small, MMU-less memory holds,
@@ -126,24 +127,31 @@ index b2fa38293..3b1f2f4cb 100644
  const UNWIND_DATA_REG: (i32, i32) = (3, 4); // R3, R4 / X3, X4
  
 diff --git a/library/unwind/src/lib.rs b/library/unwind/src/lib.rs
-index fb0acdab8..37e5b53ab 100644
 --- a/library/unwind/src/lib.rs
 +++ b/library/unwind/src/lib.rs
-@@ -59,7 +59,7 @@
+@@ -59,7 +59,11 @@
  #[link(name = "unwind")]
  unsafe extern "C" {}
  
 -#[cfg(all(target_env = "musl", not(target_abi = "pauthtest")))]
-+#[cfg(all(target_env = "musl", not(target_abi = "pauthtest"), not(target_arch = "c33")))]
++#[cfg(all(
++    target_env = "musl",
++    not(target_abi = "pauthtest"),
++    any(not(target_arch = "c33"), feature = "system-llvm-libunwind"),
++))]
  cfg_select! {
      all(feature = "llvm-libunwind", feature = "system-llvm-libunwind") => {
          compile_error!(
-@@ -95,6 +95,12 @@
+@@ -95,6 +99,16 @@
      }
  }
  
 +// The C33's musl toolchain has libgcc's unwinder, which its C++ uses too.
-+#[cfg(all(target_env = "musl", target_arch = "c33"))]
++#[cfg(all(
++    target_env = "musl",
++    target_arch = "c33",
++    not(feature = "system-llvm-libunwind"),
++))]
 +#[link(name = "gcc_eh", kind = "static", modifiers = "-bundle", cfg(target_feature = "crt-static"))]
 +#[link(name = "gcc_s", cfg(not(target_feature = "crt-static")))]
 +unsafe extern "C" {}

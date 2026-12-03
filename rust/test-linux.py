@@ -6,6 +6,7 @@ round trip, four threads over a channel, and a clock; and that panics
 unwind: caught, destructors run, across a thread join.  The FAT fixture
 cannot make folders, so the shell puts r in /mnt/sd/bin first."""
 
+import argparse
 from pathlib import Path
 import re
 import subprocess
@@ -15,17 +16,30 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 def main():
-    program = ROOT / "rust/stdhello/stdhello.bin"
-    unwind = ROOT / "rust/unwindtest/unwindtest.bin"
-    for p in (program, unwind):
-        if not p.exists():
-            raise SystemExit(f"missing: {p} (rust/build-linux.sh)")
-    out = ROOT / "rust/stdhello/ask"
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--backend", choices=("gcc", "llvm"), default="gcc")
+    parser.add_argument("--kernel", type=Path)
+    parser.add_argument("--rootfs", type=Path)
+    args = parser.parse_args()
+    suffix = "-llvm" if args.backend == "llvm" else ""
+    image_dir = ROOT / "linux/artifacts"
+    if suffix:
+        image_dir /= "llvm"
+    image_args = ["--kernel", str(args.kernel or image_dir / "linux.app"),
+                  "--rootfs", str(args.rootfs or image_dir / "linux.img")]
+    programs = {name: ROOT / f"rust/{name}/{name}{suffix}.bin"
+                for name in ("stdhello", "unwindtest", "sdprobe", "drmhello")}
+    for program in programs.values():
+        if not program.exists():
+            raise SystemExit(f"missing: {program} (rust/build-linux.sh)")
+    log_dir = "llvm" if suffix else ""
+    out = ROOT / "rust/stdhello/ask" / log_dir
     result = subprocess.run(
-        [sys.executable, str(ROOT / "linux/ask-app.py"),
-         "--file", f"stdhello.bin={program}", "--file", f"unwind.bin={unwind}",
-         "--file", f"sdprobe.bin={ROOT / 'rust/sdprobe/sdprobe.bin'}",
-         "--file", f"drmhello.bin={ROOT / 'rust/drmhello/drmhello.bin'}",
+        [sys.executable, str(ROOT / "linux/ask-app.py"), *image_args,
+         "--file", f"stdhello.bin={programs['stdhello']}",
+         "--file", f"unwind.bin={programs['unwindtest']}",
+         "--file", f"sdprobe.bin={programs['sdprobe']}",
+         "--file", f"drmhello.bin={programs['drmhello']}",
          "--file", f"r.sh={ROOT / 'rust/card/bin/r'}", "--output", str(out),
          "mkdir -p /mnt/sd/bin && cp /mnt/sd/r.sh /mnt/sd/bin/r && r && cat /mnt/sd/rust.txt"],
         capture_output=True, timeout=600)
@@ -49,7 +63,7 @@ def main():
         raise SystemExit("stdhello failed; missing: " + ", ".join(missing or ["done"]))
     print("rust passed under C33 Linux: std (args, env, files, threads, channel, "
           "time) and unwinding panics")
-    drm_test()
+    drm_test(programs["drmhello"], image_args, ROOT / "rust/drmhello/ask" / log_dir)
 
 
 def read_pgm(path):
@@ -57,17 +71,13 @@ def read_pgm(path):
     return int(parts[1]), int(parts[2]), parts[4]
 
 
-def drm_test():
+def drm_test(program, image_args, out):
     """drmhello under openvt, as the device runs it; the run stops while it
     holds the panel, so the emulator's screen.pgm is its picture."""
-    program = ROOT / "rust/drmhello/drmhello.bin"
-    if not program.exists():
-        raise SystemExit(f"missing: {program} (rust/build-linux.sh drmhello)")
-    out = ROOT / "rust/drmhello/ask"
     screen = out / "screen.pgm"
     screen.unlink(missing_ok=True)
     result = subprocess.run(
-        [sys.executable, str(ROOT / "linux/ask-app.py"), "--cycles", "1500000000",
+        [sys.executable, str(ROOT / "linux/ask-app.py"), *image_args, "--cycles", "1500000000",
          "--file", f"drmhello.bin={program}", "--output", str(out),
          "openvt -c 2 -s -w -- sh -c '/mnt/sd/drmhello.bin 600 > /tmp/d.txt 2>&1' & "
          "sleep 3; cat /tmp/d.txt; sleep 600"],

@@ -58,6 +58,6 @@ cmake -G Ninja -S "$src/llvm" -B "$build" \
 	-DLLVM_ENABLE_ZSTD=OFF \
 	-DLLVM_ENABLE_ZLIB=OFF \
 	-DLLVM_ENABLE_LIBXML2=OFF
-ninja -C "$build" -j"$jobs" clang lld llc llvm-mc llvm-objdump llvm-ar \
+ninja -C "$build" -j"$jobs" clang lld llc llvm-config llvm-mc llvm-objdump llvm-ar \
 	llvm-objcopy llvm-readelf llvm-nm llvm-ranlib llvm-strip llvm-size \
 	llvm-strings llvm-symbolizer

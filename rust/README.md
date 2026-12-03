@@ -1,16 +1,66 @@
 # Rust on the WikiReader
 
-Rust applications for Grifo, compiled by rustc with
+Rust applications for Grifo and WikiReader Linux can use LLVM or GCC.
+The GCC toolchain compiles through
 [rustc_codegen_gcc](https://github.com/rust-lang/rustc_codegen_gcc) driving
-the C33 GCC 16.2 backend through libgccjit.  `hello/` is a `no_std` Grifo
-application: it prints on the serial port and the panel, draws a Sierpinski
-triangle and returns to the launcher at the next tap.  `abitest/` checks
+the C33 GCC 16.2 backend through libgccjit. The LLVM toolchain uses rustc's
+LLVM backend with the C33 target in `host-tools/toolchain-c33/llvm`.
+`hello/` is a `no_std` Grifo application that prints on the serial port
+and the panel, draws a Sierpinski triangle, and returns to the launcher
+at the next tap. `abitest/` checks
 the calling convention against the C compiler: 107 calls in both
-directions with structs of every shape around GCC's register/stack rule,
+directions with structs of every shape around the C33 register/stack rule,
 narrow and 64-bit scalars, floats and variadic arguments.  C sources in a
 crate's `c/` are compiled with the C applications' flags and linked in.
 
-## Pieces
+## Building with LLVM
+
+Build the C33 LLVM tools on the host with
+`host-tools/toolchain-c33/llvm/build.sh`. For Linux, build the LLVM world
+in `wr-linux` with `linux/llvm-world.sh`. The Rust cross-build needs its
+musl sysroot with libunwind. On macOS, copy that sysroot out of the VM
+from the repository root:
+
+```sh
+sdk="$PWD/host-tools/toolchain-c33/work/llvm-sysroot"
+mkdir -p "$sdk"
+limactl shell wr-linux -- sh -c \
+    'tar -C "$HOME/wr-linux/llvm/install/c33-linux-musl/sysroot" -cf - .' |
+    tar -C "$sdk" -xf -
+SYSROOT="$sdk" host-tools/toolchain-c33/llvm/runtimes.sh
+```
+
+The runtimes script installs the host clang's C33 compiler-rt builtins and
+builds the Grifo stubs and mini-libc. `WR_RUST_LLVM_BIN` can select another
+C33 LLVM bin directory and `WR_RUST_LLVM_SYSROOT` another musl sysroot.
+`build-rustc-llvm.sh` runs at low priority with three jobs by default.
+
+From `rust/`:
+
+```sh
+./fetch.sh
+./build-rustc-llvm.sh
+WR_RUST_BACKEND=llvm ./build.sh hello
+WR_RUST_BACKEND=llvm ./build.sh abitest
+python3 test.py --backend llvm
+
+WR_RUST_BACKEND=llvm ./build-std.sh
+for app in stdhello unwindtest sdprobe drmhello; do
+    WR_RUST_BACKEND=llvm ./build-linux.sh "$app"
+done
+python3 test-linux.py --backend llvm
+```
+
+LLVM uses the `c33-llvm` toolchain under the same workspace rustup as
+`c33`. Its targets are `c33-epson-none-llvm` and
+`c33-unknown-linux-musl-llvm`. Linux std selects
+`system-llvm-libunwind` so Rust panics use the same FDPIC unwinder as
+LLVM C++. The LLVM application files end in `-llvm.app` or `-llvm.bin`.
+The test scripts put them on the virtual card under the usual launcher
+and regression names. The Linux test uses `linux/artifacts/llvm` by default
+with `--backend llvm`.
+
+## GCC pieces
 
 - `gcc/patches/jit/`: libgccjit for the C33, applied after the port's own
   patches (`host-tools/toolchain-c33/gcc/patches`) in a tree of its own.
@@ -45,7 +95,7 @@ with stage 1's rlibs as its rustc-dev, linked into rustup as `c33`.
 Everything goes to `work/` (git-ignored, about 8 GB); nothing to `~/.rustup`
 or `~/.cargo`.
 
-## Building
+## Building with GCC
 
     ./fetch.sh          # rustc_codegen_gcc, rustup + its nightly, rustc's source
     ./build-gccjit.sh   # work/install/lib/libgccjit.so (the toolchain's binutils first)
@@ -59,7 +109,7 @@ or `~/.cargo`.
 Bootstrap has to run with the caller's environment: a different
 `CARGO_HOME` changes every crate's fingerprint and rebuilds both stages.
 
-## Linux: std
+## Linux: std with GCC
 
 `stdhello/` is a program for C33 Linux with Rust's full standard library
 (`c33-unknown-linux-musl`: musl, static FDPIC, no MMU): arguments,
@@ -188,6 +238,9 @@ so `cfg(target_has_reliable_f128_math)` is off on C33 Linux (core's tests
 of them are left out) and a program that calls them does not link.
 
 ## On the device
+
+Use the card's usual short names for either backend, such as `hello.app`
+for `hello-llvm.app` and `unwind.bin` for `unwindtest-llvm.bin`.
 
 Convert the icon and copy both files to the card, and add a line to
 `init.ini`:

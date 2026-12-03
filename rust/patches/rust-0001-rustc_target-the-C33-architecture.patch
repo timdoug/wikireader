@@ -1,25 +1,58 @@
-rustc_target: the Seiko Epson C33 architecture
+rustc_target and rustc_llvm: add the Seiko Epson C33 architecture
 
-Arch::C33 ("c33") with the C calling convention of the C33 GCC port,
-for code generated through rustc_codegen_gcc: records GCC gives a scalar
-mode travel in registers (a lone double as a double), others are returned
-through a hidden pointer and passed by value on the stack.  LLVM has no
-C33 backend, so its c-variadic lowering reports a bug; c-variadic
-definitions are unstable, as for the other targets without a tested
-lowering.
+Use the C33 GCC port's C calling convention in both backends. Records
+GCC gives a scalar mode travel in registers, and the other records
+return through a hidden pointer and pass by value on the stack.
+Initialize the LLVM target when llvm-config reports C33 support.
 
 diff --git a/compiler/rustc_codegen_llvm/src/va_arg.rs b/compiler/rustc_codegen_llvm/src/va_arg.rs
-index c74ea60ac..cbc4ceadc 100644
 --- a/compiler/rustc_codegen_llvm/src/va_arg.rs
 +++ b/compiler/rustc_codegen_llvm/src/va_arg.rs
-@@ -1295,6 +1295,7 @@ pub(super) fn emit_va_arg<'ll, 'tcx>(
+@@ -1295,6 +1295,15 @@
  
          Arch::Bpf => bug!("bpf does not support c-variadic functions"),
          Arch::SpirV => bug!("spirv does not support c-variadic functions"),
-+        Arch::C33 => bug!("c33 has no LLVM backend"),
++        Arch::C33 => emit_ptr_va_arg(
++            bx,
++            addr,
++            layout,
++            PassMode::Direct,
++            SlotSize::Bytes4,
++            AllowHigherAlign::No,
++            ForceRightAdjust::No,
++        ),
  
          Arch::Avr | Arch::M68k | Arch::Msp430 => {
              std::assert_matches!(stability, CVariadicStatus::Unstable { .. });
+diff --git a/compiler/rustc_llvm/build.rs b/compiler/rustc_llvm/build.rs
+--- a/compiler/rustc_llvm/build.rs
++++ b/compiler/rustc_llvm/build.rs
+@@ -14,6 +14,7 @@
+     "aarch64",
+     "amdgpu",
+     "avr",
++    "c33",
+     "loongarch",
+     "m68k",
+     "csky",
+diff --git a/compiler/rustc_llvm/src/lib.rs b/compiler/rustc_llvm/src/lib.rs
+--- a/compiler/rustc_llvm/src/lib.rs
++++ b/compiler/rustc_llvm/src/lib.rs
+@@ -128,6 +128,14 @@
+         LLVMInitializeAVRAsmParser
+     );
+     init_target!(
++        llvm_component = "c33",
++        LLVMInitializeC33TargetInfo,
++        LLVMInitializeC33Target,
++        LLVMInitializeC33TargetMC,
++        LLVMInitializeC33AsmPrinter,
++        LLVMInitializeC33AsmParser
++    );
++    init_target!(
+         llvm_component = "m68k",
+         LLVMInitializeM68kTargetInfo,
+         LLVMInitializeM68kTarget,
 diff --git a/compiler/rustc_span/src/symbol.rs b/compiler/rustc_span/src/symbol.rs
 index 95197e6c9..325c9dff6 100644
 --- a/compiler/rustc_span/src/symbol.rs
@@ -238,3 +271,24 @@ index b209fe188..c9787c4e6 100644
          }
      }
  
+diff --git a/compiler/rustc_codegen_llvm/src/abi.rs b/compiler/rustc_codegen_llvm/src/abi.rs
+index e50fc4bea..1defcd97f 100644
+--- a/compiler/rustc_codegen_llvm/src/abi.rs
++++ b/compiler/rustc_codegen_llvm/src/abi.rs
+@@ -181,6 +181,16 @@ fn llvm_type<'ll>(&self, cx: &CodegenCx<'ll, '_>) -> &'ll Type {
+
+ impl LlvmType for CastTarget {
+     fn llvm_type<'ll>(&self, cx: &CodegenCx<'ll, '_>) -> &'ll Type {
++        if cx.sess().target.arch == Arch::C33
++            && self.prefix.is_empty()
++            && self.rest.unit == Reg::i32()
++            && self.rest.total == Size::from_bytes(8)
++        {
++            // Match Clang's aggregate coercion so both words stay in registers
++            // when the argument starts in the last argument register.
++            return cx.type_ix(64);
++        }
++
+         let rest_ll_unit = self.rest.unit.llvm_type(cx);
+         let rest_count = if self.rest.total == Size::ZERO {
+             0

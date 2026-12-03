@@ -1,13 +1,13 @@
 #!/bin/sh
-# Build a Rust program for C33 Linux (std, musl, FDPIC) with
-# rustc_codegen_gcc and the c33-linux-musl libgccjit.
+# Build a Rust program for C33 Linux (std, musl, FDPIC).
 #
 #   ./build-linux.sh [crate-dir]      (default: stdhello)
 #
 # Needs the "c33" toolchain with the target installed (build-std.sh, which
 # also puts the backend and libgccjit in it) and the toolchain's
 # c33-linux-musl GCC, which links.  The program lands in the crate as
-# NAME.bin.
+# NAME.bin. WR_RUST_BACKEND=llvm uses the c33-llvm toolchain and writes
+# NAME-llvm.bin.
 set -e
 
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -21,7 +21,30 @@ export CARGO_HOME="${HERE}/work/cargo"
 export PATH="${CARGO_HOME}/bin:${TCBIN}:${PATH}"
 
 cd "${CRATE}"
-cargo +c33 build --release
-cp "target/c33-unknown-linux-musl/release/${NAME}" "${NAME}.bin"
-c33-linux-musl-readelf -h -l "${NAME}.bin" | grep -E 'Type|Flags|LOAD|GNU_STACK'
-echo "==> ${CRATE}/${NAME}.bin"
+case ${WR_RUST_BACKEND:-gcc} in
+gcc)
+	TOOLCHAIN=c33
+	TARGET=c33-unknown-linux-musl
+	READELF=c33-linux-musl-readelf
+	BINARY=${NAME}.bin
+	set --
+	;;
+llvm)
+	TOOLCHAIN=c33-llvm
+	TARGET=c33-unknown-linux-musl-llvm
+	. "${HERE}/llvm-linux-env.sh"
+	export RUSTFLAGS="${RUSTFLAGS:-} $LLVM_RUSTFLAGS"
+	READELF=$LLVM_BIN/llvm-readelf
+	BINARY=${NAME}-llvm.bin
+	set -- --target "$TARGET" --config 'unstable.build-std-features=["system-llvm-libunwind"]'
+	;;
+*)
+	echo "WR_RUST_BACKEND must be gcc or llvm" >&2
+	exit 1
+	;;
+esac
+
+cargo "+${TOOLCHAIN}" build --release "$@"
+cp "target/$TARGET/release/${NAME}" "$BINARY"
+"$READELF" -h -l "$BINARY" | grep -E 'Type|Flags|LOAD|GNU_STACK'
+echo "==> ${CRATE}/$BINARY"
