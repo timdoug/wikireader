@@ -1,0 +1,45 @@
+diff --git a/libgo/go/os/dir_largefile.go b/libgo/go/os/dir_largefile.go
+--- a/libgo/go/os/dir_largefile.go
++++ b/libgo/go/os/dir_largefile.go
+@@ -5,6 +5,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+
++// +build !c33
+ // +build aix hurd linux solaris,386 solaris,sparc
+
+ package os
+diff --git a/libgo/go/os/dir_regfile.go b/libgo/go/os/dir_regfile.go
+--- a/libgo/go/os/dir_regfile.go
++++ b/libgo/go/os/dir_regfile.go
+@@ -5,11 +5,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+
+-// +build !aix
+-// +build !hurd
+-// +build !linux
+-// +build !solaris !386
+-// +build !solaris !sparc
++// +build c33 !aix,!hurd,!linux,!solaris !aix,!hurd,!linux,!386,!sparc
+
+ package os
+
+diff --git a/libgo/runtime/go-ffi.c b/libgo/runtime/go-ffi.c
+--- a/libgo/runtime/go-ffi.c
++++ b/libgo/runtime/go-ffi.c
+@@ -149,4 +149,14 @@
+ 	return &ffi_type_void;
+ }
+
++#else
++
++void *go_make_cif(const void *) __asm__(GOSYM_PREFIX "reflect.makeCIF");
++
++void *
++go_make_cif(const void *type __attribute__((unused)))
++{
++  runtime_throw("libgo built without FFI cannot make a reflective function call");
++}
++
+ #endif /* defined(USE_LIBFFI) */

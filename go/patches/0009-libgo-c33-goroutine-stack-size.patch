@@ -1,0 +1,13 @@
+diff --git a/libgo/runtime/proc.c b/libgo/runtime/proc.c
+--- a/libgo/runtime/proc.c
++++ b/libgo/runtime/proc.c
+@@ -49,6 +49,9 @@
+
+ #if defined(USING_SPLIT_STACK) && defined(LINKER_SUPPORTS_SPLIT_STACK)
+ # define StackMin PTHREAD_STACK_MIN
++#elif defined(__c33__)
++/* The WikiReader has 32 MiB of physical memory and no split stacks.  */
++# define StackMin (256 * 1024)
+ #else
+ # define StackMin ((sizeof(char *) < 8) ? 2 * 1024 * 1024 : 4 * 1024 * 1024)
+ #endif

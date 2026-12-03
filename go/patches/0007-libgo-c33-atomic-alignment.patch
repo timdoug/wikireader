@@ -1,0 +1,259 @@
+diff --git a/libgo/runtime/runtime.h b/libgo/runtime/runtime.h
+--- a/libgo/runtime/runtime.h
++++ b/libgo/runtime/runtime.h
+@@ -49,6 +49,14 @@
+ typedef uintptr		uintgo; // Go's uint
+
+ typedef uintptr		uintreg;
++
++/* C33 uses libatomic's locked operations for 64-bit values.  Its
++   ABI aligns both words of such a value on a four-byte boundary.  */
++#ifdef __c33__
++# define GO_ATOMIC64_ALIGNMENT __alignof__ (uint64)
++#else
++# define GO_ATOMIC64_ALIGNMENT 8
++#endif
+
+ /* Defined types.  */
+
+diff --git a/libgo/go/runtime/internal/atomic/atomic.c b/libgo/go/runtime/internal/atomic/atomic.c
+--- a/libgo/go/runtime/internal/atomic/atomic.c
++++ b/libgo/go/runtime/internal/atomic/atomic.c
+@@ -47,7 +47,7 @@
+ uint64_t
+ Load64 (uint64_t *ptr)
+ {
+-  if (((uintptr_t) ptr & 7) != 0)
++  if (((uintptr_t) ptr & (GO_ATOMIC64_ALIGNMENT - 1)) != 0)
+     panicUnaligned ();
+   return __atomic_load_n (ptr, __ATOMIC_SEQ_CST);
+ }
+@@ -69,7 +69,7 @@
+ uint64_t
+ LoadAcq64 (uint64_t *ptr)
+ {
+-  if (((uintptr_t) ptr & 7) != 0)
++  if (((uintptr_t) ptr & (GO_ATOMIC64_ALIGNMENT - 1)) != 0)
+     panicUnaligned ();
+   return __atomic_load_n (ptr, __ATOMIC_ACQUIRE);
+ }
+@@ -121,7 +121,7 @@
+ int64_t
+ Loadint64 (int64_t *ptr)
+ {
+-  if (((uintptr_t) ptr & 7) != 0)
++  if (((uintptr_t) ptr & (GO_ATOMIC64_ALIGNMENT - 1)) != 0)
+     panicUnaligned ();
+   return __atomic_load_n (ptr, __ATOMIC_SEQ_CST);
+ }
+@@ -153,7 +153,7 @@
+ uint64_t
+ Xadd64 (uint64_t *ptr, int64_t delta)
+ {
+-  if (((uintptr_t) ptr & 7) != 0)
++  if (((uintptr_t) ptr & (GO_ATOMIC64_ALIGNMENT - 1)) != 0)
+     panicUnaligned ();
+   return __atomic_add_fetch (ptr, (uint64_t) delta, __ATOMIC_SEQ_CST);
+ }
+@@ -175,7 +175,7 @@
+ int64_t
+ Xaddint64 (int64_t *ptr, int64_t delta)
+ {
+-  if (((uintptr_t) ptr & 7) != 0)
++  if (((uintptr_t) ptr & (GO_ATOMIC64_ALIGNMENT - 1)) != 0)
+     panicUnaligned ();
+   return __atomic_add_fetch (ptr, delta, __ATOMIC_SEQ_CST);
+ }
+@@ -207,7 +207,7 @@
+ uint64_t
+ Xchg64 (uint64_t *ptr, uint64_t new)
+ {
+-  if (((uintptr_t) ptr & 7) != 0)
++  if (((uintptr_t) ptr & (GO_ATOMIC64_ALIGNMENT - 1)) != 0)
+     panicUnaligned ();
+   return __atomic_exchange_n (ptr, new, __ATOMIC_SEQ_CST);
+ }
+@@ -289,7 +289,7 @@
+ _Bool
+ Cas64 (uint64_t *ptr, uint64_t old, uint64_t new)
+ {
+-  if (((uintptr_t) ptr & 7) != 0)
++  if (((uintptr_t) ptr & (GO_ATOMIC64_ALIGNMENT - 1)) != 0)
+     panicUnaligned ();
+   return __atomic_compare_exchange_n (ptr, &old, new, false, __ATOMIC_SEQ_CST, __ATOMIC_RELAXED);
+ }
+@@ -381,7 +381,7 @@
+ void
+ Store64 (uint64_t *ptr, uint64_t val)
+ {
+-  if (((uintptr_t) ptr & 7) != 0)
++  if (((uintptr_t) ptr & (GO_ATOMIC64_ALIGNMENT - 1)) != 0)
+     panicUnaligned ();
+   __atomic_store_n (ptr, val, __ATOMIC_SEQ_CST);
+ }
+@@ -403,7 +403,7 @@
+ void
+ StoreRel64 (uint64_t *ptr, uint64_t val)
+ {
+-  if (((uintptr_t) ptr & 7) != 0)
++  if (((uintptr_t) ptr & (GO_ATOMIC64_ALIGNMENT - 1)) != 0)
+     panicUnaligned ();
+   __atomic_store_n (ptr, val, __ATOMIC_RELEASE);
+ }
+diff --git a/libgo/go/sync/atomic/atomic.c b/libgo/go/sync/atomic/atomic.c
+--- a/libgo/go/sync/atomic/atomic.c
++++ b/libgo/go/sync/atomic/atomic.c
+@@ -29,7 +29,7 @@
+ int64_t
+ SwapInt64 (int64_t *addr, int64_t new)
+ {
+-  if (((uintptr_t) addr & 7) != 0)
++  if (((uintptr_t) addr & (GO_ATOMIC64_ALIGNMENT - 1)) != 0)
+     panicUnaligned ();
+   return __atomic_exchange_n (addr, new, __ATOMIC_SEQ_CST);
+ }
+@@ -51,7 +51,7 @@
+ uint64_t
+ SwapUint64 (uint64_t *addr, uint64_t new)
+ {
+-  if (((uintptr_t) addr & 7) != 0)
++  if (((uintptr_t) addr & (GO_ATOMIC64_ALIGNMENT - 1)) != 0)
+     panicUnaligned ();
+   return __atomic_exchange_n (addr, new, __ATOMIC_SEQ_CST);
+ }
+@@ -84,7 +84,7 @@
+ _Bool
+ CompareAndSwapInt64 (int64_t *val, int64_t old, int64_t new)
+ {
+-  if (((uintptr_t) val & 7) != 0)
++  if (((uintptr_t) val & (GO_ATOMIC64_ALIGNMENT - 1)) != 0)
+     panicUnaligned ();
+   return __atomic_compare_exchange_n (val, &old, new, false, __ATOMIC_SEQ_CST,
+ 				      __ATOMIC_RELAXED);
+@@ -108,7 +108,7 @@
+ _Bool
+ CompareAndSwapUint64 (uint64_t *val, uint64_t old, uint64_t new)
+ {
+-  if (((uintptr_t) val & 7) != 0)
++  if (((uintptr_t) val & (GO_ATOMIC64_ALIGNMENT - 1)) != 0)
+     panicUnaligned ();
+   return __atomic_compare_exchange_n (val, &old, new, false, __ATOMIC_SEQ_CST,
+ 				      __ATOMIC_RELAXED);
+@@ -152,7 +152,7 @@
+ int64_t
+ AddInt64 (int64_t *val, int64_t delta)
+ {
+-  if (((uintptr_t) val & 7) != 0)
++  if (((uintptr_t) val & (GO_ATOMIC64_ALIGNMENT - 1)) != 0)
+     panicUnaligned ();
+   return __atomic_add_fetch (val, delta, __ATOMIC_SEQ_CST);
+ }
+@@ -164,7 +164,7 @@
+ uint64_t
+ AddUint64 (uint64_t *val, uint64_t delta)
+ {
+-  if (((uintptr_t) val & 7) != 0)
++  if (((uintptr_t) val & (GO_ATOMIC64_ALIGNMENT - 1)) != 0)
+     panicUnaligned ();
+   return __atomic_add_fetch (val, delta, __ATOMIC_SEQ_CST);
+ }
+@@ -196,7 +196,7 @@
+ int64_t
+ LoadInt64 (int64_t *addr)
+ {
+-  if (((uintptr_t) addr & 7) != 0)
++  if (((uintptr_t) addr & (GO_ATOMIC64_ALIGNMENT - 1)) != 0)
+     panicUnaligned ();
+   return __atomic_load_n (addr, __ATOMIC_SEQ_CST);
+ }
+@@ -218,7 +218,7 @@
+ uint64_t
+ LoadUint64 (uint64_t *addr)
+ {
+-  if (((uintptr_t) addr & 7) != 0)
++  if (((uintptr_t) addr & (GO_ATOMIC64_ALIGNMENT - 1)) != 0)
+     panicUnaligned ();
+   return __atomic_load_n (addr, __ATOMIC_SEQ_CST);
+ }
+@@ -260,7 +260,7 @@
+ void
+ StoreInt64 (int64_t *addr, int64_t val)
+ {
+-  if (((uintptr_t) addr & 7) != 0)
++  if (((uintptr_t) addr & (GO_ATOMIC64_ALIGNMENT - 1)) != 0)
+     panicUnaligned ();
+   __atomic_store_n (addr, val, __ATOMIC_SEQ_CST);
+ }
+@@ -282,7 +282,7 @@
+ void
+ StoreUint64 (uint64_t *addr, uint64_t val)
+ {
+-  if (((uintptr_t) addr & 7) != 0)
++  if (((uintptr_t) addr & (GO_ATOMIC64_ALIGNMENT - 1)) != 0)
+     panicUnaligned ();
+   __atomic_store_n (addr, val, __ATOMIC_SEQ_CST);
+ }
+diff --git a/libgo/go/runtime/runtime1.go b/libgo/go/runtime/runtime1.go
+--- a/libgo/go/runtime/runtime1.go
++++ b/libgo/go/runtime/runtime1.go
+@@ -107,6 +107,8 @@
+ // TODO: These should be locals in testAtomic64, but we don't 8-byte
+ // align stack variables on 386.
+ var test_z64, test_x64 uint64
++
++const atomic64Align = 8 - 4*goarch.IsC33
+
+ func testAtomic64() {
+ 	test_z64 = 42
+diff --git a/libgo/go/runtime/proc.go b/libgo/go/runtime/proc.go
+--- a/libgo/go/runtime/proc.go
++++ b/libgo/go/runtime/proc.go
+@@ -687,9 +687,9 @@
+ 	sigsave(&_g_.m.sigmask)
+ 	initSigmask = _g_.m.sigmask
+
+-	if offset := unsafe.Offsetof(sched.timeToRun); offset%8 != 0 {
++	if offset := unsafe.Offsetof(sched.timeToRun); offset%atomic64Align != 0 {
+ 		println(offset)
+-		throw("sched.timeToRun not aligned to 8 bytes")
++		throw("sched.timeToRun is misaligned")
+ 	}
+
+ 	goargs()
+diff --git a/libgo/go/runtime/mstats.go b/libgo/go/runtime/mstats.go
+--- a/libgo/go/runtime/mstats.go
++++ b/libgo/go/runtime/mstats.go
+@@ -377,13 +377,13 @@
+ }
+
+ func init() {
+-	if offset := unsafe.Offsetof(memstats.heapStats); offset%8 != 0 {
++	if offset := unsafe.Offsetof(memstats.heapStats); offset%atomic64Align != 0 {
+ 		println(offset)
+-		throw("memstats.heapStats not aligned to 8 bytes")
+-	}
+-	if offset := unsafe.Offsetof(memstats.gcPauseDist); offset%8 != 0 {
++		throw("memstats.heapStats is misaligned")
++	}
++	if offset := unsafe.Offsetof(memstats.gcPauseDist); offset%atomic64Align != 0 {
+ 		println(offset)
+-		throw("memstats.gcPauseDist not aligned to 8 bytes")
++		throw("memstats.gcPauseDist is misaligned")
+ 	}
+ 	// Ensure the size of heapStatsDelta causes adjacent fields/slots (e.g.
+ 	// [3]heapStatsDelta) to be 8-byte aligned.
+diff --git a/libgo/go/runtime/mgcpacer.go b/libgo/go/runtime/mgcpacer.go
+--- a/libgo/go/runtime/mgcpacer.go
++++ b/libgo/go/runtime/mgcpacer.go
+@@ -62,9 +62,9 @@
+ )
+
+ func init() {
+-	if offset := unsafe.Offsetof(gcController.heapLive); offset%8 != 0 {
++	if offset := unsafe.Offsetof(gcController.heapLive); offset%atomic64Align != 0 {
+ 		println(offset)
+-		throw("gcController.heapLive not aligned to 8 bytes")
++		throw("gcController.heapLive is misaligned")
+ 	}
+ }
+

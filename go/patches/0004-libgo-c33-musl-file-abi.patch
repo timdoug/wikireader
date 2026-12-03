@@ -1,0 +1,43 @@
+diff --git a/libgo/sysinfo.c b/libgo/sysinfo.c
+--- a/libgo/sysinfo.c
++++ b/libgo/sysinfo.c
+@@ -365,7 +365,7 @@
+ typedef loff_t libgo_loff_t_type;
+ #endif
+
+-#if defined(HAVE_OFF64_T)
++#if defined(HAVE_OFF64_T) && !defined(__c33__)
+ typedef off64_t libgo_off_t_type;
+ #else
+ typedef off_t libgo_off_t_type;
+diff --git a/libgo/go/syscall/libcall_posix_largefile.go b/libgo/go/syscall/libcall_posix_largefile.go
+--- a/libgo/go/syscall/libcall_posix_largefile.go
++++ b/libgo/go/syscall/libcall_posix_largefile.go
+@@ -2,7 +2,8 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+
+-//go:build aix || hurd || linux || (solaris && 386) || (solaris && sparc)
++//go:build !c33 && (aix || hurd || linux || (solaris && 386) || (solaris && sparc))
++// +build !c33
+ // +build aix hurd linux solaris,386 solaris,sparc
+
+ // POSIX library calls on systems which use the largefile interface.
+diff --git a/libgo/go/syscall/libcall_posix_regfile.go b/libgo/go/syscall/libcall_posix_regfile.go
+--- a/libgo/go/syscall/libcall_posix_regfile.go
++++ b/libgo/go/syscall/libcall_posix_regfile.go
+@@ -2,12 +2,8 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+
+-//go:build !aix && !hurd && !linux && (!solaris || !386) && (!solaris || !sparc)
+-// +build !aix
+-// +build !hurd
+-// +build !linux
+-// +build !solaris !386
+-// +build !solaris !sparc
++//go:build c33 || (!aix && !hurd && !linux && (!solaris || !386) && (!solaris || !sparc))
++// +build c33 !aix,!hurd,!linux,!solaris !aix,!hurd,!linux,!386,!sparc
+
+ // POSIX library calls on systems which do not use the largefile
+ // interface.

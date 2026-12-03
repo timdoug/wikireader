@@ -1,0 +1,25 @@
+diff --git a/libgo/go/runtime/mgcmark.go b/libgo/go/runtime/mgcmark.go
+--- a/libgo/go/runtime/mgcmark.go
++++ b/libgo/go/runtime/mgcmark.go
+@@ -48,7 +48,7 @@
+ 	//
+ 	// Must be a multiple of the pageInUse bitmap element size and
+ 	// must also evenly divide pagesPerArena.
+-	pagesPerSpanRoot = 512
++	pagesPerSpanRoot = 512 - (512-pagesPerArena)*goarch.IsC33
+ )
+
+ // gcMarkRootPrepare queues root scanning jobs (stacks, globals, and
+diff --git a/libgo/sysinfo.c b/libgo/sysinfo.c
+--- a/libgo/sysinfo.c
++++ b/libgo/sysinfo.c
+@@ -357,6 +357,9 @@
+ #if !defined(SYS_timer_settime) && defined(SYS_timer_settime32)
+ // musl defines SYS_timer_settim32 on 32-bit systems.
+ #define SYS_timer_settime SYS_timer_settime32
++#elif defined(__c33__) && !defined(SYS_timer_settime)
++// C33 Linux uses the time64 syscall and musl uses a 64-bit time_t.
++#define SYS_timer_settime SYS_timer_settime64
+ #endif
+
+ #if defined(HAVE_LOFF_T)

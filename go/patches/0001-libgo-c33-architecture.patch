@@ -1,0 +1,263 @@
+diff --git a/libgo/configure.ac b/libgo/configure.ac
+--- a/libgo/configure.ac
++++ b/libgo/configure.ac
+@@ -244,10 +244,10 @@
+ #   - libgo/go/syscall/endian_XX.go
+ #   - possibly others
+ # - possibly update files in libgo/go/internal/syscall/unix
+-ALLGOARCH="386 alpha amd64 amd64p32 arm armbe arm64 arm64be ia64 m68k mips mipsle mips64 mips64le mips64p32 mips64p32le nios2 ppc ppc64 ppc64le riscv riscv64 s390 s390x sh shbe sparc sparc64 wasm"
++ALLGOARCH="386 alpha amd64 amd64p32 arm armbe arm64 arm64be c33 ia64 m68k mips mipsle mips64 mips64le mips64p32 mips64p32le nios2 ppc ppc64 ppc64le riscv riscv64 s390 s390x sh shbe sparc sparc64 wasm"
+
+ # All known GOARCH family values.
+-ALLGOARCHFAMILY="I386 ALPHA AMD64 ARM ARM64 IA64 M68K MIPS MIPS64 NIOS2 PPC PPC64 RISCV RISCV64 S390 S390X SH SPARC SPARC64 WASM"
++ALLGOARCHFAMILY="I386 ALPHA AMD64 ARM ARM64 C33 IA64 M68K MIPS MIPS64 NIOS2 PPC PPC64 RISCV RISCV64 S390 S390X SH SPARC SPARC64 WASM"
+
+ GOARCH=unknown
+ case ${host} in
+@@ -287,6 +287,9 @@
+     ;;
+   ia64-*-*)
+     GOARCH=ia64
++    ;;
++  c33-*-*)
++    GOARCH=c33
+     ;;
+   m68k*-*-*)
+     GOARCH=m68k
+@@ -384,6 +387,7 @@
+    AC_MSG_ERROR("could not determine GOARCH from ${host}")
+ fi
+
++AM_CONDITIONAL(LIBGO_HAS_CONTEXT_ASM, test "$GOARCH" = "amd64" -o "$GOARCH" = "c33")
+ AM_CONDITIONAL(LIBGO_IS_X86, test "$GOARCH" = "386" -o "$GOARCH" = "amd64" -o "$GOARCH" = "amd64p32")
+
+ FUNCTION_DESCRIPTORS=false
+diff --git a/libgo/configure b/libgo/configure
+--- a/libgo/configure
++++ b/libgo/configure
+@@ -668,6 +668,8 @@
+ FUNCTION_DESCRIPTORS
+ LIBGO_IS_X86_FALSE
+ LIBGO_IS_X86_TRUE
++LIBGO_HAS_CONTEXT_ASM_FALSE
++LIBGO_HAS_CONTEXT_ASM_TRUE
+ ALLGOARCHFAMILY
+ ALLGOARCH
+ GOARCH
+@@ -14140,10 +14142,10 @@
+ #   - libgo/go/syscall/endian_XX.go
+ #   - possibly others
+ # - possibly update files in libgo/go/internal/syscall/unix
+-ALLGOARCH="386 alpha amd64 amd64p32 arm armbe arm64 arm64be ia64 m68k mips mipsle mips64 mips64le mips64p32 mips64p32le nios2 ppc ppc64 ppc64le riscv riscv64 s390 s390x sh shbe sparc sparc64 wasm"
++ALLGOARCH="386 alpha amd64 amd64p32 arm armbe arm64 arm64be c33 ia64 m68k mips mipsle mips64 mips64le mips64p32 mips64p32le nios2 ppc ppc64 ppc64le riscv riscv64 s390 s390x sh shbe sparc sparc64 wasm"
+
+ # All known GOARCH family values.
+-ALLGOARCHFAMILY="I386 ALPHA AMD64 ARM ARM64 IA64 M68K MIPS MIPS64 NIOS2 PPC PPC64 RISCV RISCV64 S390 S390X SH SPARC SPARC64 WASM"
++ALLGOARCHFAMILY="I386 ALPHA AMD64 ARM ARM64 C33 IA64 M68K MIPS MIPS64 NIOS2 PPC PPC64 RISCV RISCV64 S390 S390X SH SPARC SPARC64 WASM"
+
+ GOARCH=unknown
+ case ${host} in
+@@ -14196,6 +14198,9 @@
+   ia64-*-*)
+     GOARCH=ia64
+     ;;
++  c33-*-*)
++    GOARCH=c33
++    ;;
+   m68k*-*-*)
+     GOARCH=m68k
+     ;;
+@@ -14346,6 +14351,14 @@
+
+ if test "${GOARCH}" = "unknown"; then
+    as_fn_error $? "\"could not determine GOARCH from ${host}\"" "$LINENO" 5
++fi
++
++ if test "$GOARCH" = "amd64" -o "$GOARCH" = "c33"; then
++  LIBGO_HAS_CONTEXT_ASM_TRUE=
++  LIBGO_HAS_CONTEXT_ASM_FALSE='#'
++else
++  LIBGO_HAS_CONTEXT_ASM_TRUE='#'
++  LIBGO_HAS_CONTEXT_ASM_FALSE=
+ fi
+
+  if test "$GOARCH" = "386" -o "$GOARCH" = "amd64" -o "$GOARCH" = "amd64p32"; then
+diff --git a/libgo/Makefile.am b/libgo/Makefile.am
+--- a/libgo/Makefile.am
++++ b/libgo/Makefile.am
+@@ -444,7 +444,7 @@
+ endif
+
+ runtime_context_asm_file =
+-if LIBGO_IS_X86
++if LIBGO_HAS_CONTEXT_ASM
+ if LIBGO_IS_LINUX
+ runtime_context_asm_file += runtime/go-context.S
+ endif
+diff --git a/libgo/Makefile.in b/libgo/Makefile.in
+--- a/libgo/Makefile.in
++++ b/libgo/Makefile.in
+@@ -104,7 +104,7 @@
+ # Using an import file for libgo avoid requiring to use the -brtl flag
+ # when builing a go program
+ @LIBGO_IS_AIX_TRUE@am__append_2 = -Wl,-bbigtoc -Wl,-bI:$(srcdir)/libgo.imp
+-@LIBGO_IS_LINUX_TRUE@@LIBGO_IS_X86_TRUE@am__append_3 = runtime/go-context.S
++@LIBGO_IS_LINUX_TRUE@@LIBGO_HAS_CONTEXT_ASM_TRUE@am__append_3 = runtime/go-context.S
+ @GOC_IS_LLGO_TRUE@am__append_4 = libgo-llgo.la libgobegin-llgo.a
+ @GOC_IS_LLGO_FALSE@am__append_5 = libgo.la libgobegin.a
+ subdir = .
+@@ -236,8 +236,8 @@
+ 	$(am__DEPENDENCIES_4) $(am__DEPENDENCIES_4) \
+ 	$(am__DEPENDENCIES_4) $(am__DEPENDENCIES_4)
+ libgo_llgo_la_DEPENDENCIES = $(am__DEPENDENCIES_5)
+-@LIBGO_IS_LINUX_TRUE@@LIBGO_IS_X86_TRUE@am__objects_1 =  \
+-@LIBGO_IS_LINUX_TRUE@@LIBGO_IS_X86_TRUE@	runtime/go-context.lo
++@LIBGO_IS_LINUX_TRUE@@LIBGO_HAS_CONTEXT_ASM_TRUE@am__objects_1 =  \
++@LIBGO_IS_LINUX_TRUE@@LIBGO_HAS_CONTEXT_ASM_TRUE@	runtime/go-context.lo
+ am__objects_2 = $(am__objects_1)
+ @LIBGO_IS_RTEMS_TRUE@am__objects_3 =  \
+ @LIBGO_IS_RTEMS_TRUE@	runtime/rtems-task-variable-add.lo
+diff --git a/libgo/goarch.sh b/libgo/goarch.sh
+--- a/libgo/goarch.sh
++++ b/libgo/goarch.sh
+@@ -88,6 +88,16 @@
+ 		;;
+ 	esac
+ 	;;
++    c33)
++	family=C33
++	cachelinesize=16
++	int64align=4
++	maxalign=4
++	minframesize=4
++	pcquantum=2
++	ptrsize=4
++	stackalign=16
++	;;
+     ia64)
+ 	family=IA64
+ 	cachelinesize=128
+diff --git a/libgo/match.sh b/libgo/match.sh
+--- a/libgo/match.sh
++++ b/libgo/match.sh
+@@ -132,7 +132,7 @@
+ 	aix | android | darwin | dragonfly | freebsd | illumos | hurd | ios | js | linux | nacl | netbsd | openbsd | plan9 | solaris | windows | zos)
+ 	    tag1=nonmatchingtag
+ 	    ;;
+-	386 | amd64 | amd64p32 | arm | armbe | arm64 | arm64be | alpha | ia64 | m68k | mips | mipsle | mips64 | mips64le | mips64p32 | mips64p32le | nios2 | ppc | ppc64 | ppc64le | riscv | riscv64 | s390 | s390x | sh | shbe | sparc | sparc64 | wasm)
++	386 | amd64 | amd64p32 | arm | armbe | arm64 | arm64be | alpha | c33 | ia64 | m68k | mips | mipsle | mips64 | mips64le | mips64p32 | mips64p32le | nios2 | ppc | ppc64 | ppc64le | riscv | riscv64 | s390 | s390x | sh | shbe | sparc | sparc64 | wasm)
+ 	    tag1=nonmatchingtag
+ 	    ;;
+ 	*)
+@@ -149,7 +149,7 @@
+ 	aix | android | darwin | dragonfly | freebsd | hurd | ios | illumos | js | linux | nacl | netbsd | openbsd | plan9 | solaris | windows | zos)
+ 	    tag2=nonmatchingtag
+ 	    ;;
+-	386 | amd64 | amd64p32 | arm | armbe | arm64 | arm64be | alpha | ia64 | m68k | mips | mipsle | mips64 | mips64le | mips64p32 | mips64p32le | nios2 | ppc | ppc64 | ppc64le | riscv | riscv64 | s390 | s390x | sh | shbe | sparc | sparc64 | wasm)
++	386 | amd64 | amd64p32 | arm | armbe | arm64 | arm64be | alpha | c33 | ia64 | m68k | mips | mipsle | mips64 | mips64le | mips64p32 | mips64p32le | nios2 | ppc | ppc64 | ppc64le | riscv | riscv64 | s390 | s390x | sh | shbe | sparc | sparc64 | wasm)
+ 	    tag2=nonmatchingtag
+ 	    ;;
+     esac
+diff --git a/libgo/runtime/runtime.h b/libgo/runtime/runtime.h
+--- a/libgo/runtime/runtime.h
++++ b/libgo/runtime/runtime.h
+@@ -482,13 +482,19 @@
+ // collecting a backtrace.
+ extern uint32 __go_runtime_in_callers;
+
+-// Cheaper context switch functions.  Currently only defined on
+-// Linux/AMD64.
++// Cheaper context switch functions for Linux/AMD64 and Linux/C33.
+ #if defined(__x86_64__) && defined(__linux__) && !defined(__CET__)
+ typedef struct {
+ 	uint64 regs[8];
+ } __go_context_t;
+ int __go_getcontext(__go_context_t*);
++int __go_setcontext(__go_context_t*);
++void __go_makecontext(__go_context_t*, void (*)(), void*, size_t);
++#elif defined(__c33__) && defined(__linux__)
++typedef struct {
++	uint32 regs[7];
++} __go_context_t;
++int __go_getcontext(__go_context_t*) __attribute__((returns_twice));
+ int __go_setcontext(__go_context_t*);
+ void __go_makecontext(__go_context_t*, void (*)(), void*, size_t);
+ #else
+diff --git a/libgo/runtime/go-context.S b/libgo/runtime/go-context.S
+--- a/libgo/runtime/go-context.S
++++ b/libgo/runtime/go-context.S
+@@ -69,6 +69,62 @@
+ 	.section	.note.GNU-split-stack,"",@progbits
+ 	.section	.note.GNU-no-split-stack,"",@progbits
+
++#elif defined(__c33__) && defined(__linux__)
++
++// r0-r3, the caller's SP and PC, and the FDPIC module's data pointer.
++	.text
++	.align 1
++	.globl __go_getcontext
++	.type __go_getcontext,@function
++__go_getcontext:
++	ld.w	[%r6],%r0
++	xld.w	[%r6+4],%r1
++	xld.w	[%r6+8],%r2
++	xld.w	[%r6+12],%r3
++	ld.w	%r4,%sp
++	add	%r4,4
++	xld.w	[%r6+16],%r4
++	ld.w	%r4,[%sp]
++	xld.w	[%r6+20],%r4
++	xld.w	[%r6+24],%r15
++	ld.w	%r4,0
++	ret
++	.size __go_getcontext,.-__go_getcontext
++
++	.globl __go_setcontext
++	.type __go_setcontext,@function
++__go_setcontext:
++	ld.w	%r0,[%r6]
++	xld.w	%r1,[%r6+4]
++	xld.w	%r2,[%r6+8]
++	xld.w	%r3,[%r6+12]
++	xld.w	%r7,[%r6+16]
++	xld.w	%r5,[%r6+20]
++	xld.w	%r15,[%r6+24]
++	ld.w	%sp,%r7
++	ld.w	%r4,0
++	jp	%r5
++	.size __go_setcontext,.-__go_setcontext
++
++	.globl __go_makecontext
++	.type __go_makecontext,@function
++__go_makecontext:
++	// Match a regular call's 16-byte alignment before the return PC.
++	ld.w	%r4,%r8
++	add	%r4,%r9
++	and	%r4,-16
++	sub	%r4,4
++	ld.w	%r5,0
++	ld.w	[%r4],%r5
++	xld.w	[%r6+16],%r4
++	// The function pointer is an FDPIC descriptor (entry, data pointer).
++	ld.w	%r4,[%r7]
++	xld.w	[%r6+20],%r4
++	xld.w	%r4,[%r7+4]
++	xld.w	[%r6+24],%r4
++	ret
++	.size __go_makecontext,.-__go_makecontext
++
+ #endif
+
+ 	.section	.note.GNU-stack,"",@progbits
+diff --git a/libgo/runtime/go-signal.c b/libgo/runtime/go-signal.c
+--- a/libgo/runtime/go-signal.c
++++ b/libgo/runtime/go-signal.c
+@@ -262,7 +262,7 @@
+ # endif
+ #elif defined(__PPC__) && defined(_AIX)
+ 	ret.sigpc = ((ucontext_t*)(context))->uc_mcontext.jmp_context.iar;
+-#elif defined(__aarch64__) && defined(__linux__)
++#elif (defined(__aarch64__) || defined(__c33__)) && defined(__linux__)
+ 	ret.sigpc = ((ucontext_t*)(context))->uc_mcontext.pc;
+ #elif defined(__NetBSD__)
+ 	ret.sigpc = _UC_MACHINE_PC(((ucontext_t*)(context)));

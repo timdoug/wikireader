@@ -1,0 +1,16 @@
+diff --git a/libbacktrace/elf.c b/libbacktrace/elf.c
+--- a/libbacktrace/elf.c
++++ b/libbacktrace/elf.c
+@@ -7411,9 +7411,9 @@
+ 		      int descriptor, backtrace_error_callback error_callback,
+ 		      void *data, fileline *fileline_fn)
+ {
+-  int ret;
+-  int found_sym;
+-  int found_dwarf;
++  int ret = -1;
++  int found_sym = 0;
++  int found_dwarf = 0;
+   fileline elf_fileline_fn = elf_nodebug;
+   struct phdr_data pd;
+

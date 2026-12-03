@@ -1,0 +1,182 @@
+diff --git a/libgo/go/runtime/mpagealloc_32bit.go b/libgo/go/runtime/mpagealloc_32bit.go
+--- a/libgo/go/runtime/mpagealloc_32bit.go
++++ b/libgo/go/runtime/mpagealloc_32bit.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+
+-//go:build 386 || arm || mips || mipsle || wasm || (ios && arm64) || amd64p32 || armbe || m68k || mips64p32 || mips64p32le || nios2 || ppc || riscv || s390 || sh || shbe || sparc
++//go:build 386 || arm || mips || mipsle || wasm || (ios && arm64) || amd64p32 || armbe || m68k || mips64p32 || mips64p32le || c33 || nios2 || ppc || riscv || s390 || sh || shbe || sparc
+
+ // wasm is a treated as a 32-bit architecture for the purposes of the page
+ // allocator, even though it has 64-bit pointers. This is because any wasm
+diff --git a/libgo/go/runtime/hash32.go b/libgo/go/runtime/hash32.go
+--- a/libgo/go/runtime/hash32.go
++++ b/libgo/go/runtime/hash32.go
+@@ -5,7 +5,7 @@
+ // Hashing algorithm inspired by
+ // wyhash: https://github.com/wangyi-fudan/wyhash/blob/ceb019b530e2c1c14d70b79bfa2bc49de7d95bc1/Modern%20Non-Cryptographic%20Hash%20Function%20and%20Pseudorandom%20Number%20Generator.pdf
+
+-//go:build 386 || arm || mips || mipsle || amd64p32 || armbe || m68k || mips64p32 || mips64p32le || nios2 || ppc || riscv || s390 || sh || shbe || sparc
++//go:build 386 || arm || mips || mipsle || amd64p32 || armbe || m68k || mips64p32 || mips64p32le || c33 || nios2 || ppc || riscv || s390 || sh || shbe || sparc
+
+ package runtime
+
+diff --git a/libgo/go/runtime/lfstack_32bit.go b/libgo/go/runtime/lfstack_32bit.go
+--- a/libgo/go/runtime/lfstack_32bit.go
++++ b/libgo/go/runtime/lfstack_32bit.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+
+-//go:build 386 || arm || mips || mipsle || amd64p32 || armbe || m68k || mips64p32 || mips64p32le || nios2 || ppc || riscv || s390 || sh || shbe || sparc
++//go:build 386 || arm || mips || mipsle || amd64p32 || armbe || m68k || mips64p32 || mips64p32le || c33 || nios2 || ppc || riscv || s390 || sh || shbe || sparc
+ // +build 386 arm mips mipsle amd64p32 armbe m68k mips64p32 mips64p32le nios2 ppc riscv s390 sh shbe sparc
+
+ package runtime
+diff --git a/libgo/go/runtime/panic32.go b/libgo/go/runtime/panic32.go
+--- a/libgo/go/runtime/panic32.go
++++ b/libgo/go/runtime/panic32.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+
+-//go:build 386 || amd64p32 || arm || mips || mipsle || armbe || m68k || nios2 || ppc || riscv || s390 || sh || shbe || sparc
++//go:build 386 || amd64p32 || arm || mips || mipsle || armbe || m68k || c33 || nios2 || ppc || riscv || s390 || sh || shbe || sparc
+
+ package runtime
+
+diff --git a/libgo/go/syscall/endian_little.go b/libgo/go/syscall/endian_little.go
+--- a/libgo/go/syscall/endian_little.go
++++ b/libgo/go/syscall/endian_little.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+
+-//go:build 386 || alpha || amd64 || amd64p32 || arm || arm64 || ia64 || ppc64le || mips64le || mipsle || mips64p32le || nios2 || riscv || riscv64 || sh || wasm
++//go:build 386 || alpha || amd64 || amd64p32 || arm || arm64 || ia64 || ppc64le || mips64le || mipsle || mips64p32le || c33 || nios2 || riscv || riscv64 || sh || wasm
+
+ package syscall
+
+diff --git a/libgo/go/internal/syscall/unix/sysnum_linux_generic.go b/libgo/go/internal/syscall/unix/sysnum_linux_generic.go
+--- a/libgo/go/internal/syscall/unix/sysnum_linux_generic.go
++++ b/libgo/go/internal/syscall/unix/sysnum_linux_generic.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+
+-//go:build linux && (arm64 || riscv64 || arm64be || nios2 || riscv)
++//go:build linux && (arm64 || riscv64 || arm64be || c33 || nios2 || riscv)
+
+ package unix
+
+diff --git a/libgo/go/runtime/mpagealloc.go b/libgo/go/runtime/mpagealloc.go
+--- a/libgo/go/runtime/mpagealloc.go
++++ b/libgo/go/runtime/mpagealloc.go
+@@ -48,6 +48,7 @@
+ package runtime
+
+ import (
++	"internal/goarch"
+ 	"runtime/internal/atomic"
+ 	"unsafe"
+ )
+@@ -57,7 +58,7 @@
+ 	// in the bitmap at once.
+ 	pallocChunkPages    = 1 << logPallocChunkPages
+ 	pallocChunkBytes    = pallocChunkPages * pageSize
+-	logPallocChunkPages = 9
++	logPallocChunkPages = 9 - 2*goarch.IsC33
+ 	logPallocChunkBytes = logPallocChunkPages + pageShift
+
+ 	// The number of radix bits for each level.
+diff --git a/libgo/go/runtime/malloc.go b/libgo/go/runtime/malloc.go
+--- a/libgo/go/runtime/malloc.go
++++ b/libgo/go/runtime/malloc.go
+@@ -266,7 +266,7 @@
+ 	// logHeapArenaBytes is log_2 of heapArenaBytes. For clarity,
+ 	// prefer using heapArenaBytes where possible (we need the
+ 	// constant to compute some other constants).
+-	logHeapArenaBytes = (6+20)*(_64bit*(1-goos.IsWindows)*(1-goarch.IsWasm)*(1-goos.IsIos*goarch.IsArm64)) + (2+20)*(_64bit*goos.IsWindows) + (2+20)*(1-_64bit) + (2+20)*goarch.IsWasm + (2+20)*goos.IsIos*goarch.IsArm64
++	logHeapArenaBytes = (6+20)*(_64bit*(1-goos.IsWindows)*(1-goarch.IsWasm)*(1-goos.IsIos*goarch.IsArm64)) + (2+20)*(_64bit*goos.IsWindows) + (2+20)*(1-_64bit) - 2*goarch.IsC33 + (2+20)*goarch.IsWasm + (2+20)*goos.IsIos*goarch.IsArm64
+
+ 	// heapArenaBitmapBytes is the size of each heap arena's bitmap.
+ 	heapArenaBitmapBytes = heapArenaBytes / (goarch.PtrSize * 8 / 2)
+@@ -583,9 +583,12 @@
+ 		// heap reservation.
+
+ 		const arenaMetaSize = (1 << arenaBits) * unsafe.Sizeof(heapArena{})
+-		meta := uintptr(sysReserve(nil, arenaMetaSize))
+-		if meta != 0 {
+-			mheap_.heapArenaAlloc.init(meta, arenaMetaSize, true)
++		// A C33 anonymous mapping immediately consumes physical RAM.
++		if GOARCH != "c33" {
++			meta := uintptr(sysReserve(nil, arenaMetaSize))
++			if meta != 0 {
++				mheap_.heapArenaAlloc.init(meta, arenaMetaSize, true)
++			}
+ 		}
+
+ 		// We want to start the arena low, but if we're linked
+@@ -619,12 +622,14 @@
+ 			256 << 20,
+ 			128 << 20,
+ 		}
+-		for _, arenaSize := range &arenaSizes {
+-			a, size := sysReserveAligned(unsafe.Pointer(p), arenaSize, heapArenaBytes)
+-			if a != nil {
+-				mheap_.arena.init(uintptr(a), size, false)
+-				p = mheap_.arena.end // For hint below
+-				break
++		if GOARCH != "c33" {
++			for _, arenaSize := range &arenaSizes {
++				a, size := sysReserveAligned(unsafe.Pointer(p), arenaSize, heapArenaBytes)
++				if a != nil {
++					mheap_.arena.init(uintptr(a), size, false)
++					p = mheap_.arena.end // For hint below
++					break
++				}
+ 			}
+ 		}
+ 		hint := (*arenaHint)(mheap_.arenaHintAlloc.alloc())
+diff --git a/libgo/go/runtime/mem_gccgo.go b/libgo/go/runtime/mem_gccgo.go
+--- a/libgo/go/runtime/mem_gccgo.go
++++ b/libgo/go/runtime/mem_gccgo.go
+@@ -67,6 +67,11 @@
+ }
+
+ func sysUnused(v unsafe.Pointer, n uintptr) {
++	if GOARCH == "c33" {
++		// The page allocator can reuse these pages, but the no-MMU kernel
++		// cannot discard their backing and later fault in replacements.
++		return
++	}
+ 	// By default, Linux's "transparent huge page" support will
+ 	// merge pages into a huge page if there's even a single
+ 	// present regular page, undoing the effects of the DONTNEED
+@@ -178,7 +183,14 @@
+ }
+
+ func sysReserve(v unsafe.Pointer, n uintptr) unsafe.Pointer {
+-	p, err := mmap(v, n, _PROT_NONE, _MAP_ANON|_MAP_PRIVATE, mmapFD, 0)
++	prot := int32(_PROT_NONE)
++	if GOARCH == "c33" {
++		// Reserve and commit in one mapping. The kernel cannot remap it
++		// at a chosen address, and the address hint cannot help.
++		v = nil
++		prot = _PROT_READ | _PROT_WRITE
++	}
++	p, err := mmap(v, n, prot, _MAP_ANON|_MAP_PRIVATE, mmapFD, 0)
+ 	if err != 0 {
+ 		return nil
+ 	}
+@@ -187,6 +199,9 @@
+
+ func sysMap(v unsafe.Pointer, n uintptr, sysStat *sysMemStat) {
+ 	sysStat.add(int64(n))
++	if GOARCH == "c33" {
++		return // sysReserve already backed this range.
++	}
+
+ 	if GOOS == "aix" {
+ 		// AIX does not allow mapping a range that is already mapped.

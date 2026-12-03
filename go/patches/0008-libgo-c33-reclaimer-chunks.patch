@@ -1,0 +1,12 @@
+diff --git a/libgo/go/runtime/mheap.go b/libgo/go/runtime/mheap.go
+--- a/libgo/go/runtime/mheap.go
++++ b/libgo/go/runtime/mheap.go
+@@ -43,7 +43,7 @@
+ 	//
+ 	// Must be a multiple of the pageInUse bitmap element size and
+ 	// must also evenly divide pagesPerArena.
+-	pagesPerReclaimerChunk = 512
++	pagesPerReclaimerChunk = 512 - (512-pagesPerArena)*goarch.IsC33
+
+ 	// physPageAlignedStacks indicates whether stack allocations must be
+ 	// physical page aligned. This is a requirement for MAP_STACK on
