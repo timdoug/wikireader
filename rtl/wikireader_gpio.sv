@@ -1,0 +1,106 @@
+// S1C33E07 port register file and board pins used by flash, SD and the menu.
+module wikireader_gpio #(
+    parameter integer BUTTON_SAMPLE_BITS = 17
+) (
+    input wire clk, reset, write,
+    input wire [6:0] addr,
+    input wire [1:0] size,
+    input wire [31:0] wdata,
+    output wire [31:0] rdata,
+    input wire [2:0] buttons,
+    output wire flash_cs_n, sd_cs_n, sd_buffer,
+    output wire key_event
+);
+    reg [7:0] port_regs [0:87];
+    (* async_reg = "true" *) reg [2:0] buttons_meta, buttons_sync;
+    reg [2:0] buttons_sample, buttons_stable;
+    reg [BUTTON_SAMPLE_BITS-1:0] sample_count;
+    reg key_was_matching;
+    wire [7:0] port6 = {port_regs[12][7:3],
+                       (buttons_stable & ~port_regs[13][2:0]) |
+                       (port_regs[12][2:0] & port_regs[13][2:0])};
+    wire key_matches = ((port6 ^ port_regs[7'h52]) & port_regs[7'h54]) == 0;
+    assign key_event = port_regs[7'h50][2:0] == 3'd4 && key_was_matching && !key_matches;
+
+    always @(posedge clk) begin
+        if (reset) begin
+            buttons_meta <= 0;
+            buttons_sync <= 0;
+            buttons_sample <= 0;
+            buttons_stable <= 0;
+            sample_count <= 0;
+            key_was_matching <= 1;
+        end else begin
+            buttons_meta <= buttons;
+            buttons_sync <= buttons_meta;
+            sample_count <= sample_count + 1'b1;
+            if (&sample_count) begin
+                buttons_sample <= buttons_sync;
+                if (buttons_sample == buttons_sync)
+                    buttons_stable <= buttons_sync;
+            end
+            key_was_matching <= key_matches;
+        end
+    end
+
+    function automatic [7:0] mask(input [6:0] a);
+        if (a <= 7'h13) begin
+            case (a)
+                7'h06, 7'h07: mask = 8'h7f;
+                7'h0e: mask = 8'h1f;
+                7'h0f: mask = 0;
+                7'h10, 7'h11: mask = 8'h3f;
+                default: mask = 8'hff;
+            endcase
+        end else if (a >= 7'h20 && a <= 7'h33) begin
+            case (a)
+                7'h27: mask = 8'h3f;
+                7'h2f: mask = 8'h03;
+                7'h31: mask = 8'h0f;
+                default: mask = 8'hff;
+            endcase
+        end else if (a >= 7'h40 && a <= 7'h47) begin
+            mask = 8'hff;
+        end else begin
+            case (a)
+                7'h50: mask = 8'h77;
+                7'h52, 7'h54: mask = 8'h1f;
+                7'h53, 7'h55: mask = 8'h0f;
+                default: mask = 0;
+            endcase
+        end
+    endfunction
+
+    function automatic [7:0] read_byte(input [6:0] a);
+        if (a == 7'h0c)
+            read_byte = port6;
+        else if (a < 7'd88)
+            read_byte = port_regs[a];
+        else
+            read_byte = 0;
+    endfunction
+
+    wire [6:0] base = {addr[6:2], 2'b0};
+    wire [31:0] word = {read_byte(base + 7'd3), read_byte(base + 7'd2),
+                        read_byte(base + 7'd1), read_byte(base)};
+    assign rdata = word >> {addr[1:0], 3'b0};
+    assign flash_cs_n = port_regs[10][2];
+    assign sd_cs_n = port_regs[10][0];
+    assign sd_buffer = ~port_regs[6][2] & port_regs[6][3];
+
+    wire [3:0] lanes = (size == 0 ? 4'b0001 : size == 1 ? 4'b0011 : 4'b1111) << addr[1:0];
+    wire [31:0] data = wdata << {addr[1:0], 3'b0};
+    genvar i;
+    generate for (i = 0; i < 88; i = i + 1) begin : bytes
+        localparam [7:0] BITS = mask(i[6:0]);
+        localparam [7:0] INITIAL = i == 10 ? 8'h05 : i == 12 ? 8'h38 :
+                                  i == 42 ? 8'h80 : i == 66 || i == 67 ||
+                                  i == 70 || i == 71 ? 8'hff : 8'h00;
+        always @(posedge clk) begin
+            if (reset)
+                port_regs[i] <= INITIAL;
+            else if (write && addr[6:2] == i[6:2] && lanes[i%4])
+                port_regs[i] <= data[(i%4)*8 +: 8] & BITS;
+        end
+    end endgenerate
+endmodule

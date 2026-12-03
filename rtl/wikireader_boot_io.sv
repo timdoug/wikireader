@@ -1,0 +1,200 @@
+// Board-facing peripherals needed by the stock flash boot programs.
+module wikireader_boot_io #(
+    parameter RUNTIME_IO = 1
+) (
+    input wire clk, reset,
+    input wire access, write,
+    input wire [15:0] addr,
+    input wire [1:0] size,
+    input wire [31:0] wdata,
+    output reg [31:0] rdata,
+    input wire [2:0] buttons,
+    input wire sd_miso, console_rx, touch_rx,
+    output wire sd_clk, sd_mosi, sd_cs_n, console_tx,
+    output wire sdram_command,
+    output wire irq_valid, wake, slp_auto_wake,
+    output wire [7:0] irq_vector,
+    output wire [3:0] irq_level
+);
+    wire gpio_selected = addr >= 16'h0380 && addr < 16'h03d8;
+    wire spi_selected = addr[15:5] == 11'h0b8;
+    wire uart_selected = addr[15:4] == 12'h0b0;
+    wire touch_selected = addr[15:4] == 12'h0b1;
+    wire timer_selected = addr[15:7] == 9'h00f;
+    wire itc_selected = addr >= 16'h0260 && addr < 16'h02a0;
+    reg [31:0] gatedclk0, gatedclk1, clkcntl, pll, sscg, opt;
+    assign slp_auto_wake = !opt[0];
+    reg [7:0] protect;
+    wire [31:0] gpio_data, spi_data;
+    wire [7:0] uart_data, touch_data;
+    wire [15:0] timer_data;
+    wire [31:0] itc_data;
+    wire [2:0] console_events;
+    wire key_event;
+    wire spi_clk, spi_mosi, flash_cs_n, flash_miso, sd_select_n, sd_buffer;
+    assign sd_cs_n = sd_select_n || !sd_buffer;
+    assign sd_clk = spi_clk && sd_buffer;
+    assign sd_mosi = spi_mosi || !sd_buffer;
+
+    wikireader_gpio gpio (
+        .clk(clk), .reset(reset), .write(access && write && gpio_selected),
+        .addr(addr[6:0]), .size(size), .wdata(wdata), .rdata(gpio_data), .buttons(buttons),
+        .flash_cs_n(flash_cs_n), .sd_cs_n(sd_select_n), .sd_buffer(sd_buffer), .key_event(key_event)
+    );
+    wikireader_spi spi (
+        .clk(clk), .reset(reset), .access(access && spi_selected), .write(write),
+        .clock_enable(gatedclk1[6]), .word_addr(addr[4:2]), .wdata(wdata), .rdata(spi_data),
+        .sck(spi_clk), .mosi(spi_mosi), .miso(!flash_cs_n ? flash_miso : sd_cs_n || sd_miso)
+    );
+    wikireader_flash flash (
+        .clk(clk), .reset(reset), .cs_n(flash_cs_n),
+        .sck(spi_clk), .mosi(spi_mosi), .miso(flash_miso)
+    );
+    wikireader_console console (
+        .clk(clk), .reset(reset), .enable(gatedclk1[25] && gatedclk1[5]),
+        .access(access && uart_selected), .write(write), .addr(addr[3:0]), .wdata(wdata[7:0]),
+        .rdata(uart_data), .rx(console_rx), .tx(console_tx), .events(console_events)
+    );
+    generate if (RUNTIME_IO) begin : runtime
+        wire [5:0] timer_a, timer_b;
+        wire [2:0] touch_events;
+        wikireader_console #(.BAUD(9600)) touch_panel (
+            .clk(clk), .reset(reset), .enable(gatedclk1[25] && gatedclk1[5]),
+            .access(access && touch_selected), .write(write), .addr(addr[3:0]), .wdata(wdata[7:0]),
+            .rdata(touch_data), .rx(touch_rx), .tx(), .events(touch_events)
+        );
+        wikireader_timer16 timers (
+            .clk(clk), .reset(reset), .write(access && write && timer_selected),
+            .clock_enable(gatedclk1[18:13]), .offset(addr[6:0]), .wdata(wdata[15:0]),
+            .rdata(timer_data), .compare_a(timer_a), .compare_b(timer_b)
+        );
+        wikireader_itc itc (
+            .clk(clk), .reset(reset), .write(access && write && itc_selected),
+            .offset(addr[5:0] ^ 6'h20), .size(size), .wdata(wdata), .rdata(itc_data),
+            .timer_a(timer_a), .timer_b(timer_b), .serial_flags({touch_events, console_events}),
+            .key_event(key_event),
+            .irq_valid(irq_valid), .wake(wake), .irq_vector(irq_vector), .irq_level(irq_level)
+        );
+    end else begin : loader_only
+        assign timer_data = 0;
+        assign touch_data = 0;
+        assign itc_data = 0;
+        assign irq_valid = 0;
+        assign wake = 0;
+        assign irq_vector = 0;
+        assign irq_level = 0;
+    end endgenerate
+
+    reg [31:0] sdram_ctl, sdram_ref, sdram_app;
+    reg [4:0] sdram_ini;
+    reg sdram_initialized;
+    assign sdram_command = sdram_ini[2:0] != 0;
+    // The DDR3 controller keeps refreshing memory across guest HALT. Report
+    // that the refresh handoff is safe when the Epson guest requests it.
+    wire [31:0] sdram_ref_read = sdram_ref | (sdram_ref[23] ? 32'h02000000 : 32'b0);
+
+    // USB power and the RGB panel have no corresponding battery, thermistor
+    // or contrast rail. Publish nominal inputs for the firmware's ADC sweep.
+    reg [15:0] adc_clk, adc_channels, adc_ctrl, adc_adv;
+    reg [4:0] adc_ready;
+    always @* begin
+        if (gpio_selected) rdata = gpio_data;
+        else if (spi_selected) rdata = spi_data;
+        else if (uart_selected) rdata = {24'b0, uart_data};
+        else if (touch_selected) rdata = {24'b0, touch_data};
+        else if (timer_selected) rdata = {16'b0, timer_data};
+        else if (itc_selected) rdata = itc_data;
+        else begin
+            rdata = 0;
+            case (addr)
+                16'h0520: rdata = {16'b0, adc_clk};
+                16'h0542: rdata = {16'b0, adc_channels};
+                16'h0544: rdata = {16'b0, adc_ctrl};
+                16'h0546: rdata = {27'b0, adc_ready};
+                16'h0548: rdata = 32'd832;
+                16'h054a: rdata = 32'd502;
+                16'h054c, 16'h054e, 16'h0550: rdata = 32'd512;
+                16'h055e: rdata = {16'b0, adc_adv};
+                16'h0c01: rdata = 15; // Board revision 7, the 32 MiB model.
+                16'h1600: rdata = {27'b0, sdram_ini[4], sdram_initialized, sdram_ini[2:0]};
+                16'h1604: rdata = sdram_ctl;
+                16'h1608: rdata = sdram_ref_read;
+                16'h1610: rdata = sdram_app;
+                16'h1b00: rdata = gatedclk0;
+                16'h1b04: rdata = gatedclk1;
+                16'h1b08: rdata = clkcntl;
+                16'h1b0c: rdata = pll;
+                16'h1b10: rdata = sscg;
+                16'h1b14: rdata = opt;
+                16'h1b24: rdata = {24'b0, protect};
+                default: begin end
+            endcase
+        end
+    end
+
+    wire adc_start = wdata[2:1] == 2'b11 && adc_clk[3];
+    function automatic [4:0] adc_channel_mask(input [15:0] channels);
+        integer i;
+        for (i = 0; i < 5; i = i + 1)
+            adc_channel_mask[i] = i[2:0] >= channels[10:8] && i[2:0] <= channels[13:11];
+    endfunction
+    always @(posedge clk) begin
+        if (reset) begin
+            protect <= 0;
+            gatedclk0 <= 8;
+            gatedclk1 <= 32'h3f0fffff;
+            clkcntl <= 32'h00770003;
+            pll <= 32'h00101804;
+            sscg <= 32'h0000f000;
+            opt <= 0;
+            adc_clk <= 0;
+            adc_channels <= 0;
+            adc_ctrl <= 16'h0310;
+            adc_adv <= 0;
+            adc_ready <= 0;
+            sdram_ini <= 0;
+            sdram_initialized <= 0;
+            sdram_ctl <= 0;
+            sdram_ref <= 0;
+            sdram_app <= 0;
+        end else if (access) begin
+            if (write) begin
+                case (addr)
+                    16'h0520: adc_clk <= wdata[15:0] & 16'h000f;
+                    16'h0542: adc_channels <= wdata[15:0] & 16'h3f38;
+                    16'h0544: begin
+                        adc_ctrl <= wdata[15:0] & 16'hf374;
+                        if (adc_start)
+                            adc_ready <= adc_ready | adc_channel_mask(adc_channels);
+                    end
+                    16'h055e: adc_adv <= wdata[15:0] & 16'h0100;
+                    16'h1600: begin
+                        sdram_ini <= wdata[4:0];
+                        if (!wdata[4] || wdata[2])
+                            sdram_initialized <= wdata[4] && wdata[2];
+                    end
+                    16'h1604: sdram_ctl <= wdata;
+                    16'h1608: sdram_ref <= wdata & 32'h01ff0fff;
+                    16'h1610: sdram_app <= wdata;
+                    16'h1b00: if (protect == 8'h96) gatedclk0 <= wdata;
+                    16'h1b04: if (protect == 8'h96) gatedclk1 <= wdata;
+                    16'h1b08: if (protect == 8'h96) clkcntl <= wdata;
+                    16'h1b0c: if (protect == 8'h96) pll <= wdata;
+                    16'h1b10: if (protect == 8'h96) sscg <= wdata;
+                    16'h1b14: if (protect == 8'h96) opt <= wdata;
+                    16'h1b24: protect <= wdata[7:0];
+                    default: begin end
+                endcase
+            end else begin
+                case (addr)
+                    16'h0548: adc_ready[0] <= 0;
+                    16'h054a: adc_ready[1] <= 0;
+                    16'h054c: adc_ready[2] <= 0;
+                    16'h054e: adc_ready[3] <= 0;
+                    16'h0550: adc_ready[4] <= 0;
+                    default: begin end
+                endcase
+            end
+        end
+    end
+endmodule

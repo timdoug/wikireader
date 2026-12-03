@@ -1,0 +1,278 @@
+/* Build a standalone CPU test fixture and trace it with the emulator core. */
+#include <inttypes.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+#include "../emulator/src/c33.h"
+
+enum { RAM_SIZE = 0x2000, ENTRY = 0x400 };
+static uint8_t ram[RAM_SIZE];
+static uint32_t cursor;
+static bool tracing;
+
+static unsigned ram_index(uint32_t address)
+{
+    if ((address >> 16) == 6)
+        address += 0x1800;  /* Put the fixed debug area behind its own alias. */
+    return address & (RAM_SIZE - 1);
+}
+
+static uint32_t read_ram(void *ctx, uint32_t address, unsigned size)
+{
+    (void)ctx;
+    uint32_t value = 0;
+    for (unsigned i = 0; i < size; i++)
+        value |= (uint32_t)ram[ram_index(address + i)] << (8 * i);
+    return value;
+}
+
+static void write_ram(void *ctx, uint32_t address, unsigned size, uint32_t value)
+{
+    (void)ctx;
+    if (tracing) {
+        uint32_t mask = size == 4 ? UINT32_MAX : (1u << (size * 8)) - 1;
+        printf("W %08" PRIx32 " %x %08" PRIx32 "\n", address, size, value & mask);
+    }
+    for (unsigned i = 0; i < size; i++)
+        ram[ram_index(address + i)] = (uint8_t)(value >> (8 * i));
+}
+
+static void emit(uint16_t insn)
+{
+    write_ram(NULL, cursor, 2, insn);
+    cursor += 2;
+}
+
+static void move_immediate(unsigned reg, uint32_t value)
+{
+    emit(0xc000 | (value >> 19));
+    emit(0xc000 | ((value >> 6) & 0x1fff));
+    emit(0x6c00 | ((value & 63) << 4) | reg);
+}
+
+static uint32_t next_random(void)
+{
+    static uint32_t state = 0x243f6a88;
+    state ^= state << 13;
+    state ^= state >> 17;
+    state ^= state << 5;
+    return state;
+}
+
+static void handler(unsigned vector, uint32_t address, const uint16_t *code, size_t length)
+{
+    write_ram(NULL, 4 * vector, 4, address);
+    cursor = address;
+    for (size_t i = 0; i < length; i++)
+        emit(code[i]);
+}
+
+#define HANDLER(vector, address, ...) do {                          \
+    const uint16_t code[] = { __VA_ARGS__ };                         \
+    handler(vector, address, code, sizeof(code) / sizeof(code[0])); \
+} while (0)
+
+static void build_fixture(uint32_t *irq_pc, uint32_t *nmi_pc, uint32_t *wake_pc)
+{
+    write_ram(NULL, 0, 4, ENTRY | 1);    /* The reset vector is rounded down. */
+    write_ram(NULL, 0x60000, 4, 0x14a1);
+    HANDLER(2, 0x1400, 0x501f, 0x606f, 0x5c1f, 0x04c0); /* Skip all three ext words. */
+    HANDLER(3, 0x1420, 0xa4a9, 0x04c0);                 /* Read IDIR, then reti. */
+    HANDLER(6, 0x1440, 0x501f, 0x602f, 0x5c1f, 0x04c0); /* Skip the faulting load. */
+    HANDLER(7, 0x1460, 0x601a, 0x04c0);                 /* NMI increments r10. */
+    HANDLER(14, 0x1480, 0x6018, 0x04c0);                /* int 2 increments r8. */
+    HANDLER(20, 0x14c0, 0xa406, 0x04c0);                /* IRQ copies its PSR to r6. */
+    cursor = 0x14a0;
+    emit(0x6c10);                     /* Debug handler overwrites r0. */
+    emit(0x0440);                     /* retd restores it. */
+    cursor = 0x14e0;
+    emit(0x6017);
+    emit(0x0740);                     /* ret.d */
+    emit(0x6017);                     /* return delay slot */
+
+    cursor = ENTRY;
+    move_immediate(0, RAM_SIZE | 3);
+    emit(0xa001);                     /* ld.w %sp,%r0, clears low SP bits */
+    for (unsigned reg = 0; reg < 16; reg++)
+        move_immediate(reg, next_random());
+
+    static const uint16_t alu[] = {
+        0x2200, 0x2600, 0x2a00, 0x3200, 0x3600, 0x3a00, 0x3e00,
+        0x6000, 0x6400, 0x6800, 0x6c00, 0x7000, 0x7400, 0x7800, 0x7c00,
+        0x8800, 0x8900, 0x8c00, 0x8d00, 0x9000, 0x9100, 0x9400, 0x9500,
+        0x9800, 0x9900, 0x9c00, 0x9d00, 0x9200, 0x9a00,
+        0xa100, 0xa200, 0xa500, 0xa600, 0xa900, 0xaa00, 0xad00, 0xae00,
+        0xb800, 0xbc00,
+    };
+    for (unsigned i = 0; i < 512; i++) {
+        uint32_t random = next_random();
+        if (i % 3 == 1)
+            emit(0xc000 | (random & 0x1fff));
+        else if (i % 3 == 2) {
+            emit(0xc000 | (random & 0x1fff));
+            emit(0xc000 | ((random >> 13) & 0x1fff));
+        }
+        emit(alu[i % (sizeof(alu) / sizeof(alu[0]))] | (random >> 24));
+    }
+
+    move_immediate(12, 0x1900);
+    move_immediate(11, 0x1901);
+    move_immediate(1, 0x80ff8103);
+    emit(0x3cc1);                     /* ld.w [%r12],%r1 */
+    emit(0x20c2);                     /* ld.b %r2,[%r12] */
+    emit(0x25b3);                     /* ld.ub %r3,[%r11]+ */
+    emit(0x29b4);                     /* ld.h %r4,[%r11]+ */
+    emit(0x2ccc);                     /* ld.uh %r12,[%r12] */
+    move_immediate(12, 0x1900);
+    emit(0x31cc);                     /* postincrement wins over load if rd == base */
+    emit(0x35c1);                     /* byte store with postincrement */
+    emit(0x38b1);                     /* halfword store */
+    emit(0xc002);
+    emit(0x20b5);                     /* prefix extends base-register offset in bytes */
+    emit(0xb0b3);                     /* bset */
+    emit(0xacb2);                     /* bclr */
+    emit(0xb4b0);                     /* bnot */
+    emit(0xa8b3);                     /* btst */
+    emit(0x8408);                     /* sub %sp,8 words */
+    emit(0x5c11);                     /* word store with scaled SP-relative offset */
+    emit(0x5012);
+    emit(0xc000);
+    emit(0x5c41);                     /* prefixed SP offset in bytes */
+    emit(0xc000);
+    emit(0x5043);
+    emit(0x8008);
+    emit(0x0011);                     /* push/pop */
+    emit(0x0054);
+    emit(0x020f);                     /* pushn/popn cover all 16 registers */
+    emit(0x6c01);
+    emit(0x024f);
+    emit(0x0093);                     /* pushs ahr/pops ahr */
+    emit(0xa003);
+    emit(0x00d3);
+    emit(0x009f);                     /* unsupported special stack register is a no-op */
+
+    for (unsigned cond = 0; cond < 20; cond++) {
+        emit(0xbf80 | (cond % 4));    /* psrclr */
+        emit(0xbf40 | ((cond + 1) % 4));
+        emit(((0x08 + cond) << 8) | 2);
+        emit(0x6018);
+    }
+
+    move_immediate(7, 0x14e1);
+    emit(0x0707);                     /* call.d %r7 */
+    emit(0x6018);
+    emit(0xc007);                     /* high branch prefix ignores its low three bits */
+    emit(0xc000);
+    emit(0x1e02);
+    emit(0x6008);                     /* skipped */
+    emit(0x0482);                     /* software trap */
+    emit(0xe000);                     /* undefined on PE */
+    emit(0xc000);
+    emit(0xc000);
+    emit(0xc000);                     /* prefix overflow */
+    emit(0x30c5);                     /* misaligned word access, r12 is 0x1905 */
+    emit(0x0400);                     /* brk */
+    emit(0xbf44);                     /* psrset IE */
+    emit(0xc200);
+    *irq_pc = cursor;                 /* IRQ must wait for the extended instruction. */
+    emit(0xc353);
+    emit(0x6ec4);
+    emit(0xbf81);                     /* clear Z */
+    emit(0x1903);                     /* false jreq.d still has a delay slot */
+    *nmi_pc = cursor;
+    emit(0xa4f5);                     /* ld.w %r5,%pc is valid in the slot */
+    emit(0x0080);                     /* halt and wake via NMI */
+    *wake_pc = cursor;
+    emit(0x6010);
+    emit(0x0040);                     /* slp is the test terminator */
+}
+
+static void print_retirement(const struct c33 *cpu)
+{
+    printf("R %08" PRIx32 " %04x %08" PRIx32 " %08" PRIx32 " %08" PRIx32
+           " %08" PRIx32 " %08" PRIx32 " %08" PRIx32 " %08" PRIx32 " %x\n",
+           cpu->cur_pc, cpu->last_insn, cpu->pc, cpu->sr[SR_PSR], cpu->sr[SR_SP],
+           cpu->sr[SR_ALR], cpu->sr[SR_AHR], cpu->sr[SR_TTBR], cpu->sr[SR_IDIR], cpu->sleeping);
+    for (unsigned i = 0; i < 16; i++)
+        printf("%08" PRIx32 "%c", cpu->r[i], i == 15 ? '\n' : ' ');
+}
+
+static bool load_smoke(const char *path)
+{
+    FILE *program = fopen(path, "rb");
+    if (!program) {
+        perror(path);
+        return false;
+    }
+    size_t count = fread(ram + ENTRY, 1, 0x1900 - ENTRY, program);
+    bool valid = count != 0 && !ferror(program) && feof(program);
+    fclose(program);
+    if (!valid)
+        fprintf(stderr, "invalid program image: %s\n", path);
+    write_ram(NULL, 0, 4, ENTRY);
+    return valid;
+}
+
+int main(int argc, char **argv)
+{
+    if (argc != 2 && argc != 3)
+        return 1;
+
+    bool compiled = argc == 3;
+    uint32_t irq_pc = UINT32_MAX, nmi_pc = UINT32_MAX, wake_pc = UINT32_MAX;
+    if (compiled) {
+        if (!load_smoke(argv[2]))
+            return 1;
+    } else {
+        build_fixture(&irq_pc, &nmi_pc, &wake_pc);
+    }
+    FILE *image = fopen(argv[1], "wb");
+    if (!image) {
+        perror(argv[1]);
+        return 1;
+    }
+    if (fwrite(ram, 1, sizeof(ram), image) != sizeof(ram) || fclose(image)) {
+        perror(argv[1]);
+        return 1;
+    }
+
+    struct c33 cpu = { .bus = { .read = read_ram, .write = write_ram } };
+    c33_reset(&cpu, read_ram(NULL, 0, 4));
+    tracing = true;
+    for (unsigned i = 0; i < 2000; i++) {
+        bool was_sleeping = cpu.sleeping;
+        if (cpu.pc == irq_pc && !cpu.irq_pending) {
+            puts("I 14 3");
+            c33_raise_irq(&cpu, 20, 3);
+            irq_pc = UINT32_MAX;
+        }
+        if (cpu.pc == nmi_pc || (was_sleeping && cpu.pc == wake_pc)) {
+            puts("N");
+            c33_raise_nmi(&cpu);
+            if (was_sleeping)
+                wake_pc = UINT32_MAX;
+            else
+                nmi_pc = UINT32_MAX;
+        }
+
+        c33_step(&cpu);
+        if (cpu.halted) {
+            fprintf(stderr, "reference stopped at %08" PRIx32 ": %s\n", cpu.fault_pc, cpu.fault);
+            return 1;
+        }
+        if (!was_sleeping)
+            print_retirement(&cpu);
+        if (cpu.sleeping && cpu.last_insn == 0x0040) {
+            if (compiled && read_ram(NULL, 0x1900, 4) != UINT32_C(0xaaaa2475)) {
+                fprintf(stderr, "wrong checksum: %08" PRIx32 "\n", read_ram(NULL, 0x1900, 4));
+                return 1;
+            }
+            printf("E %u\n", compiled ? 0u : 1u);
+            return 0;
+        }
+    }
+
+    fputs("reference timed out\n", stderr);
+    return 1;
+}

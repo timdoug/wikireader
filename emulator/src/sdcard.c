@@ -469,8 +469,21 @@ static uint8_t pop_response(struct sdcard *sd)
 	return value;
 }
 
+void sd_spi_deselect(struct sdcard *sd)
+{
+	sd->cmdlen = 0;
+	sd->collecting = false;
+	sd->resp_len = sd->resp_pos = 0;
+	sd->resp_bit = 0;
+	sd->streaming = false;
+	sd->awaiting_token = false;
+	sd->receiving = false;
+	sd->write_multi = false;
+	sd->block_timing = false;
+}
+
 /* One SPI byte exchange: host sends `out`, card returns a byte. */
-static uint8_t sd_xfer(struct sdcard *sd, uint8_t out)
+uint8_t sd_spi_exchange(struct sdcard *sd, uint8_t out)
 {
 	/* Return the data-response token first, then remain busy even across
 	 * deselection. A new command or write token cannot bypass programming. */
@@ -642,15 +655,7 @@ static void complete_spi(struct sdcard *sd)
 		 * card then releases MISO. Keeping a CMD18 stream alive here made
 		 * wait_ready() drain an unrequested sector using CPU PIO.
 		 */
-		sd->cmdlen = 0;
-		sd->collecting = false;
-		sd->resp_len = sd->resp_pos = 0;
-		sd->resp_bit = 0;
-		sd->streaming = false;
-		sd->awaiting_token = false;
-		sd->receiving = false;
-		sd->write_multi = false;
-		sd->block_timing = false;
+		sd_spi_deselect(sd);
 	}
 	sd->rxd = 0;
 	for (unsigned i = 0; i < bytes; i++) {
@@ -659,7 +664,7 @@ static void complete_spi(struct sdcard *sd)
 		sd->byte_deadline = sd->deadline -
 			(uint64_t)(bytes - i - 1) * 8 * spi_divider(sd);
 		uint8_t rx = ee ? eeprom_exchange(sd->eeprom, tx) :
-			card ? sd_xfer(sd, tx) : 0xff;
+			card ? sd_spi_exchange(sd, tx) : 0xff;
 		sd->rxd = (sd->rxd << 8) | rx;
 	}
 	if (sd->spi_rxmask & 2u) {

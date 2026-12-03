@@ -144,6 +144,10 @@ on the device and in the emulator.
 
 ### Hardware research
 
+- [`rtl`](rtl/README.md) implements the C33 PE integer core and LCD controller
+  in SystemVerilog. In the Tang Primer 20K Dock simulation, the stock
+  firmware boots from microSD, draws to the RGB panel, and returns search
+  results for `apple` typed through a modeled GT911 touch panel.
 - `romdump`: `romdump.app` copies the boot FLASH and the chip's 64 KB boot
   ROM to the card. We dumped three devices, and all three boot ROMs match.
   Most of the ROM is an MP3 decoder that Epson's manuals do not mention.

@@ -1,0 +1,12 @@
+// Dock PMOD J14 pin 8 (MIC_DAT0). Share ground through pin 3 or 4.
+IO_LOC "touch_rx" P8;
+IO_PORT "touch_rx" IO_TYPE=LVCMOS33 PULL_MODE=UP;
+// Dock touch connector J4.
+IO_LOC "touch_reset_n" A12;
+IO_PORT "touch_reset_n" IO_TYPE=LVCMOS33;
+IO_LOC "touch_int" C11;
+IO_PORT "touch_int" IO_TYPE=LVCMOS33 PULL_MODE=NONE;
+IO_LOC "touch_sda" F14;
+IO_PORT "touch_sda" IO_TYPE=LVCMOS33 PULL_MODE=UP;
+IO_LOC "touch_scl" F16;
+IO_PORT "touch_scl" IO_TYPE=LVCMOS33 PULL_MODE=UP;

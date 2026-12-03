@@ -1,0 +1,20 @@
+set vendor $::env(PRIMER_DDR3_VENDOR)
+set sources $::env(PRIMER_DDR3_SOURCE)
+set_device -name GW2A-18C GW2A-LV18PG256C8/I7
+set_option -top_module wikireader_primer20k_ddr3
+set_option -synthesis_tool gowinsynthesis
+set_option -verilog_std sysv2017
+set_option -use_sspi_as_gpio 1
+set_option -include_path [file normalize build]
+set_option -output_base_name primer-stock-ddr3
+# The default router left unrouted nets on GW2A-18C in Gowin 1.9.10.03.
+set_option -route_option 2
+set_option -route_maxfan 60
+foreach source [split $::env(PRIMER_DDR3_RTL)] {
+    add_file -type verilog [file join $sources $source]
+}
+add_file -type verilog [file join $vendor gowin_rpll gowin_rpll.v]
+add_file -type verilog [file join $vendor ddr3_memory_interface ddr3_memory_interface.v]
+add_file -type cst ../primer-stock-ddr3.cst
+add_file -type sdc [file join $sources boards tang_primer_20k ddr3.sdc]
+run all

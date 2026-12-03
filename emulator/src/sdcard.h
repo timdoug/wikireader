@@ -122,6 +122,10 @@ struct sdcard {
 	void *before_event_ctx;
 };
 
+/* Card-side byte protocol for a separate SPI controller (e.g. FPGA simulation). */
+uint8_t sd_spi_exchange(struct sdcard *sd, uint8_t out);
+void sd_spi_deselect(struct sdcard *sd);
+
 bool sd_attach(struct mem *m, struct sdcard *sd, const char *image_path,
 	       const struct port *port, struct eeprom *eeprom, bool readonly);
 /* After sd_attach with readonly: accept writes into memory (-V). */
