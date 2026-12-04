@@ -1,0 +1,56 @@
+diff --git a/src/io/fs/glob.go b/src/io/fs/glob.go
+--- a/src/io/fs/glob.go
++++ b/src/io/fs/glob.go
+@@ -5,6 +5,7 @@
+ package fs
+ 
+ import (
++	"internal/stringslite"
+ 	"path"
+ )
+ 
+@@ -31,23 +32,26 @@
+ // Otherwise, Glob uses [ReadDir] to traverse the directory tree
+ // and look for matches for the pattern.
+ func Glob(fsys FS, pattern string) (matches []string, err error) {
+-	return globWithLimit(fsys, pattern, 0)
++	if fsys, ok := fsys.(GlobFS); ok {
++		return fsys.Glob(pattern)
++	}
++	// Splitting a pattern can cut through a character class or an escape.
++	// Patterns containing neither are valid at every directory prefix.
++	checkSyntax := stringslite.IndexByte(pattern, '[') >= 0 || stringslite.IndexByte(pattern, '\\') >= 0
++	return globWithLimit(fsys, pattern, 0, checkSyntax)
+ }
+ 
+-func globWithLimit(fsys FS, pattern string, depth int) (matches []string, err error) {
++func globWithLimit(fsys FS, pattern string, depth int, checkSyntax bool) (matches []string, err error) {
+ 	// This limit is added to prevent stack exhaustion issues. See
+ 	// CVE-2022-30630.
+ 	const pathSeparatorsLimit = 10000
+ 	if depth > pathSeparatorsLimit {
+ 		return nil, path.ErrBadPattern
+ 	}
+-	if fsys, ok := fsys.(GlobFS); ok {
+-		return fsys.Glob(pattern)
+-	}
+-
+-	// Check pattern is well-formed.
+-	if _, err := path.Match(pattern, ""); err != nil {
+-		return nil, err
++	if checkSyntax {
++		if _, err := path.Match(pattern, ""); err != nil {
++			return nil, err
++		}
+ 	}
+ 	if !hasMeta(pattern) {
+ 		if _, err = Stat(fsys, pattern); err != nil {
+@@ -69,7 +73,7 @@
+ 	}
+ 
+ 	var m []string
+-	m, err = globWithLimit(fsys, dir, depth+1)
++	m, err = globWithLimit(fsys, dir, depth+1, checkSyntax)
+ 	if err != nil {
+ 		return nil, err
+ 	}
