@@ -1,0 +1,62 @@
+diff --git a/src/compress/flate/inflate.go b/src/compress/flate/inflate.go
+--- a/src/compress/flate/inflate.go
++++ b/src/compress/flate/inflate.go
+@@ -265,24 +265,29 @@
+ 
+ // Decompress state.
+ type decompressor struct {
++	decompressorState
++
++	rBuf *bufio.Reader // created if provided io.Reader does not implement io.ByteReader
++
++	// Huffman decoders for literal/length, distance.
++	h1, h2 huffmanDecoder
++
++	// Length arrays used to define Huffman codes.
++	bits     *[maxNumLit + maxNumDist]int
++	codebits *[numCodes]int
++
++	// Output history, buffer.
++	dict dictDecoder
++}
++
++type decompressorState struct {
+ 	// Input source.
+ 	r       Reader
+-	rBuf    *bufio.Reader // created if provided io.Reader does not implement io.ByteReader
+ 	roffset int64
+ 
+ 	// Input bits, in top of b.
+ 	b  uint32
+ 	nb uint
+-
+-	// Huffman decoders for literal/length, distance.
+-	h1, h2 huffmanDecoder
+-
+-	// Length arrays used to define Huffman codes.
+-	bits     *[maxNumLit + maxNumDist]int
+-	codebits *[numCodes]int
+-
+-	// Output history, buffer.
+-	dict dictDecoder
+ 
+ 	// Temporary buffer (avoids repeated allocation).
+ 	buf [4]byte
+@@ -784,13 +789,10 @@
+ }
+ 
+ func (f *decompressor) Reset(r io.Reader, dict []byte) error {
+-	*f = decompressor{
+-		rBuf:     f.rBuf,
+-		bits:     f.bits,
+-		codebits: f.codebits,
+-		dict:     f.dict,
+-		step:     (*decompressor).nextBlock,
+-	}
++	f.decompressorState = decompressorState{step: (*decompressor).nextBlock}
++	// A dynamic block initializes its tables before use. Keep the inline
++	// storage and release any overflow tables from the previous stream.
++	f.h1.links, f.h2.links = nil, nil
+ 	f.makeReader(r)
+ 	f.dict.init(maxMatchOffset, dict)
+ 	return nil

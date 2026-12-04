@@ -115,14 +115,14 @@ cross-built with the rebuilt SDK. The package sweep primarily uses the
 | Result | Packages |
 | --- | ---: |
 | Passed an unfiltered short-mode run | 203 |
-| Verified across split runs | 9 |
-| Attempted without a complete pass | 30 |
+| Verified across split runs | 10 |
+| Attempted without a complete pass | 29 |
 | Awaiting a recorded run | 15 |
 | Zero runnable cases in this setup | 4 |
 
-The split runs account for every listed top-level case in `database/sql`,
-`encoding/json`, `fmt`, `go/parser`, `hash/maphash`, `math/rand`,
-`math/rand/v2`, `net`, and `os`.
+The split runs account for every listed top-level case in `compress/flate`,
+`database/sql`, `encoding/json`, `fmt`, `go/parser`, `hash/maphash`,
+`math/rand`, `math/rand/v2`, `net`, and `os`.
 As usual in short mode, a passing suite can include skips. The per-package
 ledger is local to the test workspace at
 `go/work/gc/stdlib-recheck/package-coverage.tsv`. The `go/doc/comment` run
@@ -181,6 +181,13 @@ full suite reached its six-minute deadline after completing 68 cases.
 A second run of the same binary completed the remaining 52 cases in 104
 guest seconds. The combined result was 119 passes and one short-mode skip.
 `unique` passed on 256 MiB in 230 guest seconds.
+
+`compress/flate` preserves the decompressor's inline Huffman storage across
+reader resets and releases the previous stream's overflow tables. A native
+small-stream reset benchmark went from about 226 to 62 ns/op on Apple M2.
+Two runs of the same C33 binary on 1 GiB accounted for all 46 cases with
+44 passes and two short-mode skips. The separate `compress/gzip` suite
+reached its twelve-minute deadline.
 
 The sweep caught a C33 kernel user-pointer validation error, a C33
 64-bit atomic alignment issue, and a file descriptor leak in the `os.Root`
