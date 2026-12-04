@@ -1,0 +1,12 @@
+diff --git a/src/runtime/gcinfo_test.go b/src/runtime/gcinfo_test.go
+--- a/src/runtime/gcinfo_test.go
++++ b/src/runtime/gcinfo_test.go
+@@ -156,7 +156,7 @@ type BigStruct struct {
+ 
+ func infoBigStruct() []byte {
+ 	switch runtime.GOARCH {
+-	case "386", "arm", "mips", "mipsle":
++	case "386", "arm", "c33", "mips", "mipsle":
+ 		return []byte{
+ 			typePointer,                                                // q *int
+ 			typeScalar, typeScalar, typeScalar, typeScalar, typeScalar, // w byte; e [17]byte
