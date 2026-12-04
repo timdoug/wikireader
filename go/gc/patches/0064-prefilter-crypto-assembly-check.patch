@@ -1,0 +1,15 @@
+diff --git a/src/crypto/crypto_test.go b/src/crypto/crypto_test.go
+--- a/src/crypto/crypto_test.go
++++ b/src/crypto/crypto_test.go
+@@ -130,6 +130,11 @@
+ 			t.Fatal(err)
+ 		}
+ 
++		// Files without either mnemonic cannot match the instruction pattern.
++		if !bytes.Contains(f, []byte("BYTE")) && !bytes.Contains(f, []byte("WORD")) {
++			return nil
++		}
++
+ 		i := 1
+ 		for line := range bytes.Lines(f) {
+ 			if matcher.Match(line) {

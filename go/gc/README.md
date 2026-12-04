@@ -231,7 +231,13 @@ its deadline.
 the relevant tests first request them. The previous C33 run reached
 the startup watchdog while parsing a 70,000-digit fixture. The native
 short suite passed, and the C33 retry reached `TestAddVV` before its
-test deadline.
+test deadline. Listing all 220 cases took 11 guest seconds, and the
+first selected run accounted for 74 cases in 25 guest seconds.
+
+The `crypto` assembly test filters files for `BYTE` and `WORD` before
+checking individual lines. The C33 check went from 132.91 to 14.40 guest seconds.
+The selected `crypto` run recorded eight passes and one short-mode
+skip. `TestSignMessage` remains in the RSA group.
 
 The sweep caught a C33 kernel user-pointer validation error, a C33
 64-bit atomic alignment issue, and a file descriptor leak in the `os.Root`
