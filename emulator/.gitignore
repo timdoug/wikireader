@@ -1,5 +1,6 @@
 # build output
 wremu
+wremu-kv260
 src/*.o
 .build-flags
 .build-flags.tmp

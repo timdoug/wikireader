@@ -64,10 +64,15 @@ struct mmio_dev {
 };
 
 #define MAX_MMIO 16
+#define MAX_EXT_MMIO 8
 
 struct mem {
 	uint8_t *a0ram, *ivram, *dstram, *sdram;
 	uint32_t sdram_size;
+	/* Devices outside the S1C33 register block, by absolute address: the
+	   KV260 fabric's. */
+	struct mmio_dev ext[MAX_EXT_MMIO];
+	unsigned next;
 	/* Half-MCLK owed by A0 RAM data accesses, carried to the next one. */
 	unsigned a0_half;
 	/*
@@ -141,6 +146,10 @@ void mem_set_sdram_size(struct mem *m, uint32_t bytes);
 bool mem_clear_ram(struct mem *m);
 void mem_add_mmio(struct mem *m, const char *name, uint32_t off, uint32_t len,
 		  mmio_fn fn, void *ctx);
+/* A device at an absolute address outside REG_BASE; fn is called with the
+   offset from addr. */
+void mem_add_ext_mmio(struct mem *m, const char *name, uint32_t addr,
+		      uint32_t len, mmio_fn fn, void *ctx);
 void mem_set_timing(struct mem *m, mem_wait_fn fn, void *ctx);
 uint64_t mem_wait(void *ctx, enum mem_access access, uint32_t addr,
 		  unsigned size, uint64_t now);
@@ -159,5 +168,8 @@ void     mem_write(void *ctx, uint32_t addr, unsigned size, uint32_t val);
 
 /* Load an ELF32 little-endian c33 image; returns entry point or 0 on error. */
 uint32_t elf_load(struct mem *m, const char *path, char *err, size_t errlen);
+/* The same, with each segment at its physical address. */
+uint32_t elf_load_physical(struct mem *m, const char *path, char *err,
+			   size_t errlen);
 
 #endif /* MEM_H */

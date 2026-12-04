@@ -26,7 +26,22 @@ struct phdr32 {
 
 #define PT_LOAD 1
 
+static uint32_t load(struct mem *m, const char *path, char *err, size_t errlen,
+		     bool physical);
+
 uint32_t elf_load(struct mem *m, const char *path, char *err, size_t errlen)
+{
+	return load(m, path, err, errlen, false);
+}
+
+uint32_t elf_load_physical(struct mem *m, const char *path, char *err,
+			   size_t errlen)
+{
+	return load(m, path, err, errlen, true);
+}
+
+static uint32_t load(struct mem *m, const char *path, char *err, size_t errlen,
+		     bool physical)
 {
 	FILE *fp = fopen(path, "rb");
 	if (!fp) {
@@ -74,11 +89,14 @@ uint32_t elf_load(struct mem *m, const char *path, char *err, size_t errlen)
 				return 0;
 			}
 		}
-		for (uint32_t k = 0; k < ph.memsz; k++)
-			mem_write(m, ph.vaddr + k, 1, buf[k]);
+		uint32_t at = physical ? ph.paddr : ph.vaddr;
 
-		fprintf(stderr, "  segment %u: vaddr 0x%08x  filesz %u  memsz %u\n",
-			i, ph.vaddr, ph.filesz, ph.memsz);
+		for (uint32_t k = 0; k < ph.memsz; k++)
+			mem_write(m, at + k, 1, buf[k]);
+
+		fprintf(stderr, "  segment %u: %s 0x%08x  filesz %u  memsz %u\n",
+			i, physical ? "paddr" : "vaddr", at, ph.filesz,
+			ph.memsz);
 		free(buf);
 		loaded++;
 	}

@@ -62,6 +62,14 @@ void mem_add_mmio(struct mem *m, const char *name, uint32_t off, uint32_t len,
 	m->dev[m->ndev++] = (struct mmio_dev){ name, off, len, fn, ctx };
 }
 
+void mem_add_ext_mmio(struct mem *m, const char *name, uint32_t addr,
+		      uint32_t len, mmio_fn fn, void *ctx)
+{
+	if (m->next >= MAX_EXT_MMIO)
+		return;
+	m->ext[m->next++] = (struct mmio_dev){ name, addr, len, fn, ctx };
+}
+
 void mem_set_timing(struct mem *m, mem_wait_fn fn, void *ctx)
 {
 	m->wait = fn;
@@ -229,8 +237,19 @@ static uint8_t *ram_ptr(struct mem *m, uint32_t a, unsigned size)
 static bool mmio(struct mem *m, uint32_t a, unsigned size, uint32_t *v,
 		 bool write)
 {
-	if (a < REG_BASE || a >= REG_BASE + REG_SIZE)
+	if (a < REG_BASE || a >= REG_BASE + REG_SIZE) {
+		for (unsigned i = 0; i < m->next; i++) {
+			struct mmio_dev *d = &m->ext[i];
+
+			if (a - d->off < d->len) {
+				if (!d->fn(d->ctx, a - d->off, size, v, write) &&
+				    !write)
+					*v = 0;
+				return true;
+			}
+		}
 		return false;
+	}
 	uint32_t off = a - REG_BASE;
 	for (unsigned i = 0; i < m->ndev; i++) {
 		struct mmio_dev *d = &m->dev[i];

@@ -40,6 +40,24 @@ all: wremu
 wremu: $(OBJS) .build-flags $(FLAGS_CHANGED)
 	$(CC) $(CFLAGS) -o $@ $(OBJS) $(SDL_LIBS)
 
+# The KV260 machine, src/kv260.c, with the virtio devices it shares with the
+# board's ARM-side daemon (../kv260/virtio) and libslirp for its network.
+SLIRP_CFLAGS := $(shell pkg-config --cflags slirp 2>/dev/null)
+SLIRP_LIBS   := $(shell pkg-config --libs slirp 2>/dev/null)
+VIRTIO_OBJS = src/virtio-virtio.o src/virtio-blk.o src/virtio-net.o \
+	src/virtio-input.o
+KV260_OBJS = src/kv260.o $(C33_OBJS) src/mem.o src/elf.o src/uart.o \
+	src/itc.o src/cmu.o src/timer.o src/wdt.o src/model.o $(VIRTIO_OBJS)
+
+wremu-kv260: $(KV260_OBJS) .build-flags $(FLAGS_CHANGED)
+	$(CC) $(CFLAGS) -o $@ $(KV260_OBJS) $(SLIRP_LIBS)
+
+src/kv260.o: src/kv260.c .build-flags $(FLAGS_CHANGED) $(PGO_USE)
+	$(CC) $(CFLAGS) $(SLIRP_CFLAGS) -MMD -MP -c -o $@ $<
+
+src/virtio-%.o: ../kv260/virtio/%.c .build-flags $(FLAGS_CHANGED) $(PGO_USE)
+	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
+
 # Header dependencies come from the compiler. They used to be a hand-written
 # list of every header, which is a list that goes stale: wdt.h was missing
 # from it, so changing a struct layout left objects compiled against the old
@@ -57,10 +75,10 @@ src/c33_jit_enter.o: src/c33_jit_enter.S .build-flags $(FLAGS_CHANGED)
 # make versions whose timestamps cannot distinguish two builds in one second.
 .build-flags: FORCE
 	@printf '%s\n' '$(CC)' '$(CFLAGS)' '$(SDL_LIBS)' '$(PGO_PROFILE_ID)' > $@.tmp
-	@cmp -s $@.tmp $@ || { mv $@.tmp $@; rm -f $(OBJS) wremu; }
+	@cmp -s $@.tmp $@ || { mv $@.tmp $@; rm -f $(OBJS) wremu $(KV260_OBJS) wremu-kv260; }
 	@rm -f $@.tmp
 
--include $(OBJS:.o=.d)
+-include $(OBJS:.o=.d) $(KV260_OBJS:.o=.d)
 
 # Regenerate the decode tables from binutils' disassembler. Requires
 # allinsn_full.txt, produced by disassembling all 65536 encodings with
@@ -311,6 +329,7 @@ test-score-model:
 
 clean:
 	rm -f wremu $(OBJS) $(OBJS:.o=.d) .build-flags .build-flags.tmp
+	rm -f wremu-kv260 $(KV260_OBJS) $(KV260_OBJS:.o=.d)
 
 .PHONY: test-uart
 test-uart: tools/test_uart.c src/uart.o src/cmu.o src/itc.o src/mem.o src/model.o
