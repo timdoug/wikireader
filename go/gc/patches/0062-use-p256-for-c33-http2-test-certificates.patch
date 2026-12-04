@@ -1,0 +1,72 @@
+diff --git a/src/net/http/internal/testcert/testcert.go b/src/net/http/internal/testcert/testcert.go
+--- a/src/net/http/internal/testcert/testcert.go
++++ b/src/net/http/internal/testcert/testcert.go
+@@ -63,3 +63,25 @@
+ -----END RSA TESTING KEY-----`))
+ 
+ func testingKey(s string) string { return strings.ReplaceAll(s, "TESTING KEY", "PRIVATE KEY") }
++
++// LocalhostECDSACert is a P-256 certificate for the names and addresses in LocalhostCert.
++// Generate it with the LocalhostCert command using -ecdsa-curve P256 in place of -rsa-bits 2048.
++var LocalhostECDSACert = []byte(`-----BEGIN CERTIFICATE-----
++MIIBvTCCAWKgAwIBAgIQahN5hEjLptclNkFRWvpJQTAKBggqhkjOPQQDAjASMRAw
++DgYDVQQKEwdBY21lIENvMCAXDTcwMDEwMTAwMDAwMFoYDzIwODQwMTI5MTYwMDAw
++WjASMRAwDgYDVQQKEwdBY21lIENvMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE
++1RLbIg5opNdTgrema7XddpyObnoAy6nVlwif94MBhaHpJ+nZMjYXZ+Qk1ToelIl/
++7uG8ZgqKGIhSrbRQVNqgL6OBlzCBlDAOBgNVHQ8BAf8EBAMCAoQwEwYDVR0lBAww
++CgYIKwYBBQUHAwEwDwYDVR0TAQH/BAUwAwEB/zAdBgNVHQ4EFgQUocK1fLuWukou
++khT1SYLq1fXOBR0wPQYDVR0RBDYwNIILZXhhbXBsZS5jb22CDSouZXhhbXBsZS5j
++b22HBH8AAAGHEAAAAAAAAAAAAAAAAAAAAAEwCgYIKoZIzj0EAwIDSQAwRgIhALZB
++I10DTZzwrcu5fjd6pRKlM3MeXg/GQzdtpHGskujLAiEAlfl/XaOQAULmMiETsJAK
++V+fvWUhv9T0Wfyf7bHngOlw=
++-----END CERTIFICATE-----`)
++
++// LocalhostECDSAKey is the private key for LocalhostECDSACert.
++var LocalhostECDSAKey = []byte(testingKey(`-----BEGIN TESTING KEY-----
++MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgDyg56catJe9YYi3t
++8fopi5coW9cqmwYms9bBzHoCFN2hRANCAATVEtsiDmik11OCt6Zrtd12nI5uegDL
++qdWXCJ/3gwGFoekn6dkyNhdn5CTVOh6UiX/u4bxmCooYiFKttFBU2qAv
++-----END TESTING KEY-----`))
+diff --git a/src/net/http/internal/http2/server_test.go b/src/net/http/internal/http2/server_test.go
+--- a/src/net/http/internal/http2/server_test.go
++++ b/src/net/http/internal/http2/server_test.go
+@@ -203,12 +203,8 @@
+ 
+ 	tlsConfig := h1server.TLSConfig
+ 	if tlsConfig == nil {
+-		cert, err := tls.X509KeyPair(testcert.LocalhostCert, testcert.LocalhostKey)
+-		if err != nil {
+-			t.Fatal(err)
+-		}
+ 		tlsConfig = &tls.Config{
+-			Certificates:       []tls.Certificate{cert},
++			Certificates:       []tls.Certificate{testPipeServerCertificate},
+ 			InsecureSkipVerify: true,
+ 			NextProtos:         []string{"h2"},
+ 		}
+@@ -5395,14 +5391,23 @@
+ }
+ 
+ var (
+-	testServerTLSConfig *tls.Config
+-	testClientTLSConfig *tls.Config
++	testServerTLSConfig       *tls.Config
++	testClientTLSConfig       *tls.Config
++	testPipeServerCertificate tls.Certificate
+ )
+ 
+ func init() {
+ 	cert, err := tls.X509KeyPair(testcert.LocalhostCert, testcert.LocalhostKey)
+ 	if err != nil {
+ 		panic(err)
++	}
++	testPipeServerCertificate = cert
++	if runtime.GOARCH == "c33" {
++		// The in-memory protocol tests can use a cheaper TLS signature on C33.
++		testPipeServerCertificate, err = tls.X509KeyPair(testcert.LocalhostECDSACert, testcert.LocalhostECDSAKey)
++		if err != nil {
++			panic(err)
++		}
+ 	}
+ 	testServerTLSConfig = &tls.Config{
+ 		Certificates: []tls.Certificate{cert},

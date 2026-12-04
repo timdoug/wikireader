@@ -116,8 +116,8 @@ cross-built with the rebuilt SDK. The package sweep primarily uses the
 | --- | ---: |
 | Passed an unfiltered short-mode run | 211 |
 | Verified across split runs | 10 |
-| Attempted without a complete pass | 26 |
-| Awaiting a recorded run | 10 |
+| Attempted without a complete pass | 27 |
+| Awaiting a recorded run | 9 |
 | Zero runnable cases in this setup | 4 |
 
 The split runs account for every listed top-level case in `compress/flate`,
@@ -220,6 +220,12 @@ seconds, with 215 passes and three skips.
 distribution. `TestMUDTracking` passed in 290 guest seconds. Split runs
 account for 29 of the 30 cases. The legacy `TestTraceV1` fixtures still
 need a complete run.
+
+The in-memory HTTP/2 protocol tests use a P-256 certificate on C33.
+With that fixture, `TestConfigServerSettings` took 12.45 guest seconds
+and `TestConfigPingTimeoutServer` took 13.66, down from 20.91 and 21.68.
+The native short suite passed, and the C33 run passed 69 cases before
+its deadline.
 
 The sweep caught a C33 kernel user-pointer validation error, a C33
 64-bit atomic alignment issue, and a file descriptor leak in the `os.Root`
