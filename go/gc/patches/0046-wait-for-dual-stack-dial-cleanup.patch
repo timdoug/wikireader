@@ -1,0 +1,25 @@
+diff --git a/src/net/dial_test.go b/src/net/dial_test.go
+--- a/src/net/dial_test.go
++++ b/src/net/dial_test.go
+@@ -126,8 +126,20 @@ func TestDialerDualStackFDLeak(t *testing.T) {
+ 	}
+ 	wg.Wait()
+ 	dss.teardown()
++
++	// Dial returns the winning connection before the other racer necessarily
++	// finishes closing its socket. Allow that cleanup to finish before
++	// checking for descriptors that remain open.
+ 	after := sw.Sockets()
++	if len(after) != len(before) {
++		t.Logf("waiting for dial cleanup: got sockets %v; want %v", after, before)
++		deadline := time.Now().Add(d.Timeout)
++		for len(after) != len(before) && time.Now().Before(deadline) {
++			time.Sleep(10 * time.Millisecond)
++			after = sw.Sockets()
++		}
++	}
+ 	if len(after) != len(before) {
+-		t.Errorf("got %d; want %d", len(after), len(before))
++		t.Errorf("after dial cleanup: got sockets %v; want %v", after, before)
+ 	}
+ }
