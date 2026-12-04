@@ -1,0 +1,15 @@
+diff --git a/src/net/http/internal/chunked_test.go b/src/net/http/internal/chunked_test.go
+--- a/src/net/http/internal/chunked_test.go
++++ b/src/net/http/internal/chunked_test.go
+@@ -265,9 +265,10 @@
+ func TestChunkReaderByteAtATime(t *testing.T) {
+ 	// Sending one byte per chunk should not trip the excess-overhead detection.
+ 	const bodylen = 1 << 20
++	chunk := []byte("1\r\nX\r\n")
+ 	r := NewChunkedReader(&funcReader{f: func(i int) ([]byte, error) {
+ 		if i < bodylen {
+-			return []byte("1\r\nX\r\n"), nil
++			return chunk, nil
+ 		}
+ 		return []byte("0\r\n"), nil
+ 	}})

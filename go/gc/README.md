@@ -108,11 +108,11 @@ cross-built with the rebuilt SDK. The package sweep primarily uses the
 
 | Result | Packages |
 | --- | ---: |
-| Passed an unfiltered short-mode run | 182 |
+| Passed an unfiltered short-mode run | 193 |
 | Verified across split runs | 8 |
-| Attempted without a complete pass | 32 |
-| Awaiting a recorded run | 36 |
-| Zero runnable cases in this setup | 3 |
+| Attempted without a complete pass | 33 |
+| Awaiting a recorded run | 23 |
+| Zero runnable cases in this setup | 4 |
 
 The split runs account for every listed top-level case in `database/sql`,
 `fmt`, `go/parser`, `hash/maphash`, `math/rand`, `math/rand/v2`, `net`, and
@@ -150,6 +150,9 @@ The full source scan took 170 guest seconds.
 
 The `time` suite loaded its timezone data from the SDK archive and reached
 `TestStopResult`, where the three-minute suite deadline expired.
+
+`net/http/internal` passed on 256 MiB. The one-byte chunk test reused its
+input buffer across all 1,048,576 chunks and took 345 guest seconds.
 
 The sweep caught a C33 kernel user-pointer validation error, a C33
 64-bit atomic alignment issue, and a file descriptor leak in the `os.Root`
