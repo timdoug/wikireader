@@ -72,7 +72,9 @@ initialization and execution, so a stall before the test timer starts can't
 stop the batch.
 Use `--binaries-from` with a previous run directory to reuse its executables.
 Use `--fixtures` with a matching source image to reuse that image. The runner
-cleans up the fixture image it creates for a run after its emulator jobs exit.
+also exposes the SDK's timezone archive at `GOROOT/lib/time/zoneinfo.zip`
+inside the guest. It cleans up the fixture image it creates for a run after
+its emulator jobs exit.
 
 For TCP and UDP tests, include `go/gc/testdata/inet.config` in the
 kernel build fragment and pass that kernel with `--kernel`. The fragment
@@ -106,10 +108,10 @@ cross-built with the rebuilt SDK. The package sweep primarily uses the
 
 | Result | Packages |
 | --- | ---: |
-| Passed an unfiltered short-mode run | 162 |
+| Passed an unfiltered short-mode run | 182 |
 | Verified across split runs | 8 |
-| Attempted without a complete pass | 23 |
-| Awaiting a recorded run | 65 |
+| Attempted without a complete pass | 32 |
+| Awaiting a recorded run | 36 |
 | Zero runnable cases in this setup | 3 |
 
 The split runs account for every listed top-level case in `database/sql`,
@@ -145,6 +147,9 @@ seconds. The one-byte-at-a-time input test took 264 guest seconds.
 `internal/copyright` passed on 256 MiB after the C33 source files gained
 references to the Go license and the SDK build began installing that license.
 The full source scan took 170 guest seconds.
+
+The `time` suite loaded its timezone data from the SDK archive and reached
+`TestStopResult`, where the three-minute suite deadline expired.
 
 The sweep caught a C33 kernel user-pointer validation error, a C33
 64-bit atomic alignment issue, and a file descriptor leak in the `os.Root`

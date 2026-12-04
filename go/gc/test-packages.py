@@ -71,7 +71,8 @@ def run_batch(output, assets, index, batch, args):
     directory.mkdir()
     helper, watchdog, fixtures = assets
     files = ["--file", f"mount.bin={helper}", "--file", f"watchdog.bin={watchdog}",
-             "--file", f"fixtures.img={fixtures}"]
+             "--file", f"fixtures.img={fixtures}",
+             "--file", f"zoneinfo.zip={SDK / 'lib/time/zoneinfo.zip'}"]
     commands = []
     emulator_args = []
     if args.ram_mib > 32:
@@ -81,8 +82,9 @@ def run_batch(output, assets, index, batch, args):
                      'echo "GOTEST-MEMORY-KIB $mem_kib"',
                      f'[ "$mem_kib" -ge {min_memory_kib} ] || '
                      f'{{ echo "Kernel detected less than {args.ram_mib} MiB of SDRAM"; exit 1; }}']
-    commands += ["mkdir -p /tmp/go/src || exit 1",
+    commands += ["mkdir -p /tmp/go/src /tmp/go/lib/time || exit 1",
                  "/mnt/sd/mount.bin /mnt/sd/fixtures.img /tmp/go/src || exit 1",
+                 "ln -sf /mnt/sd/zoneinfo.zip /tmp/go/lib/time/zoneinfo.zip || exit 1",
                  "export GOROOT=/tmp/go"]
     flags = [f"-test.timeout={args.timeout}s"]
     if not args.full:
