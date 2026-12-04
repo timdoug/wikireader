@@ -1,0 +1,45 @@
+diff --git a/src/reflect/type.go b/src/reflect/type.go
+--- a/src/reflect/type.go
++++ b/src/reflect/type.go
+@@ -1180,9 +1180,8 @@
+ 	}
+ 	f.Offset = p.Offset
+ 
+-	// We can't safely use this optimization on js or wasi,
+-	// which do not appear to support read-only data.
+-	if i < 256 && runtime.GOOS != "js" && runtime.GOOS != "wasip1" {
++	// Sharing a preallocated index slice requires read-only data protection.
++	if i < 256 && runtime.GOARCH != "c33" && runtime.GOOS != "js" && runtime.GOOS != "wasip1" {
+ 		staticuint64s := getStaticuint64s()
+ 		p := unsafe.Pointer(&(*staticuint64s)[i])
+ 		if unsafe.Sizeof(int(0)) == 4 && goarch.BigEndian {
+diff --git a/src/reflect/all_test.go b/src/reflect/all_test.go
+--- a/src/reflect/all_test.go
++++ b/src/reflect/all_test.go
+@@ -6981,18 +6981,16 @@
+ }
+ 
+ func TestTypeFieldReadOnly(t *testing.T) {
+-	if runtime.GOOS == "js" || runtime.GOOS == "wasip1" {
+-		// This is OK because we don't use the optimization
+-		// for js or wasip1.
+-		t.Skip("test does not fault on GOOS=js")
+-	}
+-
+-	// It's important that changing one StructField.Index
+-	// value not affect other StructField.Index values.
+-	// Right now StructField.Index is read-only;
+-	// that saves allocations but is otherwise not important.
++	// A write to a field index must leave other lookups unaffected.
+ 	typ := TypeFor[struct{ f int }]()
+ 	f := typ.Field(0)
++	if runtime.GOARCH == "c33" || runtime.GOOS == "js" || runtime.GOOS == "wasip1" {
++		f.Index[0] = 1
++		if got := typ.Field(0).Index[0]; got != 0 {
++			t.Errorf("fresh field index = %d, want 0", got)
++		}
++		return
++	}
+ 	defer debug.SetPanicOnFault(debug.SetPanicOnFault(true))
+ 	shouldPanic("", func() {
+ 		f.Index[0] = 1
