@@ -1,0 +1,14 @@
+diff --git a/src/regexp/syntax/regexp.go b/src/regexp/syntax/regexp.go
+--- a/src/regexp/syntax/regexp.go
++++ b/src/regexp/syntax/regexp.go
+@@ -152,6 +152,10 @@
+ 		for i := 0; i < len(re.Rune); i += 2 {
+ 			lo := max(minFold, re.Rune[i])
+ 			hi := min(maxFold, re.Rune[i+1])
++			if lo == minFold && hi == maxFold {
++				// This range already contains every rune involved in folding.
++				continue
++			}
+ 			for r := lo; r <= hi; r++ {
+ 				for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
+ 					if !(lo <= f && f <= hi) && !inCharClass(f, re.Rune) {

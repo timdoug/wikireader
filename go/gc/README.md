@@ -114,9 +114,9 @@ cross-built with the rebuilt SDK. The package sweep primarily uses the
 
 | Result | Packages |
 | --- | ---: |
-| Passed an unfiltered short-mode run | 198 |
+| Passed an unfiltered short-mode run | 200 |
 | Verified across split runs | 8 |
-| Attempted without a complete pass | 36 |
+| Attempted without a complete pass | 34 |
 | Awaiting a recorded run | 15 |
 | Zero runnable cases in this setup | 4 |
 
@@ -165,6 +165,10 @@ visiting only edges present in the graph. The dependency check took 353
 guest seconds. The preceding run reached its six-minute deadline while
 still computing the closure.
 
+`regexp/syntax` passed in 293 guest seconds after skipping case-fold scans
+for ranges that already contain every foldable rune. `TestSimplify` passed
+in 11 guest seconds, and the full `regexp` suite also passed.
+
 The sweep caught a C33 kernel user-pointer validation error, a C33
 64-bit atomic alignment issue, and a file descriptor leak in the `os.Root`
 test helper. Those fixes are in `5e627428`, `45b5ac98`, and `032b0728`.
@@ -176,7 +180,7 @@ isn't a host wall-clock estimate for the rest of the sweep.
 
 1. Run the lighter suites first in serial batches. The rebuilt binaries are
    under `go/work/gc/package-tests/run-meiyzz_z/` and the current source
-   fixture is `go/work/gc/continued/fixtures-copyright.img`.
+   fixture is `go/work/gc/continued/fixtures-0052.img`.
 2. Continue `net/http` with its source fixtures and loopback enabled.
    The C33 test driver lists 630 cases. The serial plan prioritizes cases
    without a terminal result in the earlier logs and is recorded in
