@@ -1,0 +1,55 @@
+diff --git a/src/runtime/pprof/pprof_test.go b/src/runtime/pprof/pprof_test.go
+--- a/src/runtime/pprof/pprof_test.go
++++ b/src/runtime/pprof/pprof_test.go
+@@ -47,6 +47,15 @@
+ 	*y = accum
+ }
+ 
++// cpuHogIterations scales each call for the slower C33 target.
++// cpuHogger still enforces the profiling duration and minimum call count.
++func cpuHogIterations(iterations int) int {
++	if runtime.GOARCH == "c33" {
++		return iterations / 32
++	}
++	return iterations
++}
++
+ var (
+ 	salt1 = 0
+ 	salt2 = 0
+@@ -56,7 +65,7 @@
+ // Must not call other functions nor access heap/globals in the loop,
+ // otherwise under race detector the samples will be in the race runtime.
+ func cpuHog1(x int) int {
+-	return cpuHog0(x, 1e5)
++	return cpuHog0(x, cpuHogIterations(1e5))
+ }
+ 
+ func cpuHog0(x, n int) int {
+@@ -73,7 +82,7 @@
+ 
+ func cpuHog2(x int) int {
+ 	foo := x
+-	for i := 0; i < 1e5; i++ {
++	for i := 0; i < cpuHogIterations(1e5); i++ {
+ 		if foo > 0 {
+ 			foo *= foo
+ 		} else {
+@@ -305,7 +314,7 @@
+ }
+ 
+ func inlinedCaller(x int) int {
+-	x = inlinedCallee(x, 1e5)
++	x = inlinedCallee(x, cpuHogIterations(1e5))
+ 	return x
+ }
+ 
+@@ -383,7 +392,7 @@
+ 	if n == 0 {
+ 		return 1
+ 	}
+-	y := inlinedCallee(x, 1e4)
++	y := inlinedCallee(x, cpuHogIterations(1e4))
+ 	return y * recursionCallee(n-1, x)
+ }
+ 
