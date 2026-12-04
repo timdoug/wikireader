@@ -114,24 +114,26 @@ The December 4, 2026 snapshot tracks 261 standard-library package suites
 in Go's short mode on C33 Linux booted through Grifo. All 261 test binaries
 cross-built with the rebuilt SDK. The package sweep primarily uses the
 256 MiB Grifo profile and uses 1 GiB for suites with larger memory needs.
+The audit has verified 228 of the 257 suites with runnable cases.
 
 | Result | Packages |
 | --- | ---: |
-| Passed an unfiltered short-mode run | 212 |
-| Verified across split runs | 10 |
-| Attempted without a complete pass | 27 |
-| Awaiting a recorded run | 8 |
+| Passed an unfiltered short-mode run | 216 |
+| Verified across split runs | 12 |
+| Attempted without a complete pass | 22 |
+| Unverified in the package ledger | 7 |
 | Zero runnable cases in this setup | 4 |
 
 The split runs account for every listed top-level case in `compress/flate`,
 `database/sql`, `encoding/json`, `fmt`, `go/parser`, `hash/maphash`,
-`math/rand`, `math/rand/v2`, `net`, and `os`.
+`math/rand`, `math/rand/v2`, `net`, `net/http/httptest`, `os`, and `strconv`.
 As usual in short mode, a passing suite can include skips. The per-package
-ledger is local to the test workspace at
-`go/work/gc/stdlib-recheck/package-coverage.tsv`. The `go/doc/comment` run
-completed all 100 wrap groups. The `go/printer` run passed with
-`--test-arg=-golden-timeout=60s`. Its two expression fixtures took 12.78
-and 10.15 guest seconds, above the default 10-second limit.
+ledger lives at `go/work/gc/stdlib-recheck/package-coverage.tsv`. The
+per-case records and serial logs live under the Git-ignored
+`go/work/gc/continued/case-inventories/` and `go/work/gc/package-tests/`.
+The `go/doc/comment` run completed all 100 wrap groups. The `go/printer`
+run passed with `--test-arg=-golden-timeout=60s`. Its two expression
+fixtures took 12.78 and 10.15 guest seconds, above the default 10-second limit.
 
 The two `net` runs cover all 310 entries from the C33 test driver. The
 main run recorded 258 passes and 51 short-mode skips. The separate
@@ -257,18 +259,41 @@ The short-mode `math/rand/v2` permutation-distribution test passed after
 440 guest seconds. Suite timeouts and boot overhead vary, so that timing
 isn't a host wall-clock estimate for the rest of the sweep.
 
+### Recent C33 results
+
+- `crypto/ecdh` and `crypto/ecdsa` passed their complete short suites.
+  The smaller P-384 and P-521 generator tables also let X.509's
+  `TestParseECPrivateKey` finish in 86 guest seconds. ML-DSA's `TestSign`
+  and `TestExternalMu` passed with the word-sized field reduction.
+- `net/http`'s expect-continue test passed with a virtual clock. The
+  HTTP/2 request-body race test passed all 100 iterations in 21 guest
+  seconds after correcting the stream ID and avoiding stack formatting
+  for goroutine checks on C33.
+- `encoding/gob` passed `TestLargeMap` in 221 guest seconds on 1 GiB.
+  `TestLargeSlice` is the only case still pending on the binary with the
+  byte-array optimization.
+- `encoding/json/jsontext` passed the full 10,000-level nesting test.
+  `FuzzCoder` is its only remaining case. `image/jpeg` passed its full
+  short suite natively. The sampled C33 transforms produced identical
+  coefficients and ran 2.4 to 7.9 times as fast after reusing intermediate
+  calculations. The full C33 `TestDCT` is still pending.
+- The current `runtime` binary has 332 passes, 121 skips, and 66 pending
+  cases. The newer `runtime/pprof` binary has 20 passes, 3 skips, and 24
+  pending cases. `TestTracebackAll` is still pending after the run stopped.
+
 ### Open work
 
-1. Run the lighter suites first in serial batches. The rebuilt binaries are
-   under `go/work/gc/package-tests/run-meiyzz_z/` and the current source
-   fixture is `go/work/gc/continued/fixtures-0056.img`.
-2. Continue `net/http` with its source fixtures and loopback enabled.
-   Split runs account for 219 of the 630 cases listed by the C33 test
-   driver. The per-case ledger is
-   `go/work/gc/continued/net-http-current-cases.tsv`.
-3. Return to the CPU-heavy suites after the lighter batches. The Gob and RSA
-   suites are deferred. `encoding/gob` and `compress/gzip` hit contiguous
-   allocation failures on 256 MiB and need the larger memory profile.
+1. Run the lighter cases first with `--jobs 1` and one low-priority
+   emulator. Use the binary recorded in the package's `resume.json`
+   when continuing a split run. The current source fixture is
+   `go/work/gc/continued/fixtures-0056.img`.
+2. Continue `net/http` with its source fixtures and loopback enabled. The
+   ledger at `go/work/gc/continued/net-http-current-cases.tsv` records 420
+   passes, 6 skips, and 204 remaining cases. The current HTTP/2 binary
+   has 85 passes, 1 skip, and 315 remaining cases.
+3. Return to the CPU-heavy cases after the lighter batches, with the RSA
+   suites last. Large Gob and gzip cases hit contiguous allocation
+   failures on 256 MiB, so use the larger memory profile for those cases.
 4. Verify an end-to-end `go build` inside the guest. The Go driver printed
    `go1.27.4 linux/c33` on the 1 GiB profile. Suites that require cgo also
    need cgo support, while the current runner uses `CGO_ENABLED=0`.
