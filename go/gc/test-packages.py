@@ -109,9 +109,11 @@ def run_batch(output, assets, index, batch, args, fmt_archive=None):
             commands += ["mkdir -p /tmp/go/pkg/linux_c33 || exit 1",
                          "ln -s /mnt/sd/fmt.a /tmp/go/pkg/linux_c33/fmt.a || exit 1"]
             run_env = 'GODEBUG="${GODEBUG:+$GODEBUG,}installgoroot=all" '
+        # Like go test, give the test process /dev/null for stdin.
         commands += [f"echo {shlex.quote('GOTEST-BEGIN ' + package)}",
                      "read -r test_started _ </proc/uptime",
                      f"(cd {shlex.quote('/tmp/go/src/' + package)} && "
+                     "exec < /dev/null && "
                      f"{run_env}/mnt/sd/watchdog.bin {hard_timeout} "
                      f"{shlex.join(['/mnt/sd/' + name, *flags])})",
                      "test_status=$?",
