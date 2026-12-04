@@ -1,0 +1,315 @@
+diff --git a/src/crypto/internal/fips140/nistec/generate.go b/src/crypto/internal/fips140/nistec/generate.go
+index 75b1ac6..0da069a 100644
+--- a/src/crypto/internal/fips140/nistec/generate.go
++++ b/src/crypto/internal/fips140/nistec/generate.go
+@@ -79,6 +79,7 @@ func main() {
+ 		if err := t.Execute(buf, map[string]interface{}{
+ 			"P": c.P, "p": p, "B": B, "Gx": Gx, "Gy": Gy,
+ 			"Element": c.Element, "ElementLen": elementLen,
++			"LargeCurve": c.Params.BitSize >= 384,
+ 		}); err != nil {
+ 			log.Fatal(err)
+ 		}
+@@ -517,10 +518,25 @@ func (p *{{.P}}Point) ScalarMult(q *{{.P}}Point, scalar []byte) (*{{.P}}Point, e
+ 	return p, nil
+ }
+ 
++{{if .LargeCurve -}}
++const {{.p}}GeneratorTableLength = {{.p}}ElementLength * 2 / largeCurveGeneratorTableStride
++
++var {{.p}}GeneratorTable *[{{.p}}GeneratorTableLength]{{.p}}Table
++{{else -}}
+ var {{.p}}GeneratorTable *[{{.p}}ElementLength * 2]{{.p}}Table
++{{end -}}
+ var {{.p}}GeneratorTableOnce sync.Once
+ 
+ // generatorTable returns a sequence of {{.p}}Tables. The first table contains
++{{if .LargeCurve -}}
++// multiples of G. Each successive table is the previous table doubled
++// four times for each window in the stride.
++func (p *{{.P}}Point) generatorTable() *[{{.p}}GeneratorTableLength]{{.p}}Table {
++	{{.p}}GeneratorTableOnce.Do(func() {
++		{{.p}}GeneratorTable = new([{{.p}}GeneratorTableLength]{{.p}}Table)
++		base := New{{.P}}Point().SetGenerator()
++		for i := range {{.p}}GeneratorTable {
++{{else -}}
+ // multiples of G. Each successive table is the previous table doubled four
+ // times.
+ func (p *{{.P}}Point) generatorTable() *[{{.p}}ElementLength * 2]{{.p}}Table {
+@@ -528,14 +544,21 @@ func (p *{{.P}}Point) generatorTable() *[{{.p}}ElementLength * 2]{{.p}}Table {
+ 		{{.p}}GeneratorTable = new([{{.p}}ElementLength * 2]{{.p}}Table)
+ 		base := New{{.P}}Point().SetGenerator()
+ 		for i := 0; i < {{.p}}ElementLength*2; i++ {
++{{end -}}
+ 			{{.p}}GeneratorTable[i][0] = New{{.P}}Point().Set(base)
+ 			for j := 1; j < 15; j++ {
+ 				{{.p}}GeneratorTable[i][j] = New{{.P}}Point().Add({{.p}}GeneratorTable[i][j-1], base)
+ 			}
++{{if .LargeCurve -}}
++			for range 4 * largeCurveGeneratorTableStride {
++				base.Double(base)
++			}
++{{else -}}
+ 			base.Double(base)
+ 			base.Double(base)
+ 			base.Double(base)
+ 			base.Double(base)
++{{end -}}
+ 		}
+ 	})
+ 	return {{.p}}GeneratorTable
+@@ -557,6 +580,28 @@ func (p *{{.P}}Point) ScalarBaseMult(scalar []byte) (*{{.P}}Point, error) {
+ 	// doublings between iterations.
+ 	t := New{{.P}}Point()
+ 	p.Set(New{{.P}}Point())
++{{if .LargeCurve -}}
++	if largeCurveGeneratorTableStride > 1 {
++		// The tables cover windows 0, stride, 2*stride, ... counting
++		// from the least significant window. Process the other windows
++		// by shifting the accumulated point four bits between passes.
++		for offset := largeCurveGeneratorTableStride - 1; offset >= 0; offset-- {
++			if offset != largeCurveGeneratorTableStride - 1 {
++				for range 4 {
++					p.Double(p)
++				}
++			}
++			for i := range tables {
++				window := i*largeCurveGeneratorTableStride + offset
++				b := scalar[len(scalar)-1-window/2]
++				digit := (b >> (4 * (window % 2))) & 0b1111
++				tables[i].Select(t, digit)
++				p.Add(p, t)
++			}
++		}
++		return p, nil
++	}
++{{end -}}
+ 	tableIndex := len(tables) - 1
+ 	for _, byte := range scalar {
+ 		windowValue := byte >> 4
+diff --git a/src/crypto/internal/fips140/nistec/large_curve_c33.go b/src/crypto/internal/fips140/nistec/large_curve_c33.go
+new file mode 100644
+index 0000000..a4394b4
+--- /dev/null
++++ b/src/crypto/internal/fips140/nistec/large_curve_c33.go
+@@ -0,0 +1,12 @@
++// Copyright 2026 The Go Authors. All rights reserved.
++// Use of this source code is governed by a BSD-style
++// license that can be found in the LICENSE file.
++
++//go:build c33
++
++package nistec
++
++// The C33 keeps one table for every four scalar windows on P-384 and P-521.
++// This trades twelve doublings per multiplication for less startup work
++// and a smaller table.
++const largeCurveGeneratorTableStride = 4
+diff --git a/src/crypto/internal/fips140/nistec/large_curve_generic.go b/src/crypto/internal/fips140/nistec/large_curve_generic.go
+new file mode 100644
+index 0000000..dcfdee3
+--- /dev/null
++++ b/src/crypto/internal/fips140/nistec/large_curve_generic.go
+@@ -0,0 +1,9 @@
++// Copyright 2026 The Go Authors. All rights reserved.
++// Use of this source code is governed by a BSD-style
++// license that can be found in the LICENSE file.
++
++//go:build !c33
++
++package nistec
++
++const largeCurveGeneratorTableStride = 1
+diff --git a/src/crypto/internal/fips140/nistec/large_curve_test.go b/src/crypto/internal/fips140/nistec/large_curve_test.go
+new file mode 100644
+index 0000000..6ca35d1
+--- /dev/null
++++ b/src/crypto/internal/fips140/nistec/large_curve_test.go
+@@ -0,0 +1,51 @@
++// Copyright 2026 The Go Authors. All rights reserved.
++// Use of this source code is governed by a BSD-style
++// license that can be found in the LICENSE file.
++
++package nistec_test
++
++import (
++	"bytes"
++	"crypto/internal/fips140/nistec"
++	"testing"
++)
++
++func TestLargeCurveScalarBaseMult(t *testing.T) {
++	t.Run("P384", func(t *testing.T) {
++		testLargeCurveScalarBaseMult(t, nistec.NewP384Point(), nistec.NewP384Point().SetGenerator(), 48)
++	})
++	t.Run("P521", func(t *testing.T) {
++		testLargeCurveScalarBaseMult(t, nistec.NewP521Point(), nistec.NewP521Point().SetGenerator(), 66)
++	})
++}
++
++func testLargeCurveScalarBaseMult[P nistPoint[P]](t *testing.T, p, generator P, scalarSize int) {
++	t.Helper()
++	zero := make([]byte, scalarSize)
++	one := make([]byte, scalarSize)
++	one[scalarSize-1] = 1
++	mixed := make([]byte, scalarSize)
++	for i := range mixed {
++		mixed[i] = byte(17*i + 1)
++	}
++	wantMixed, err := p.ScalarMult(generator, mixed)
++	if err != nil {
++		t.Fatal(err)
++	}
++	for _, test := range []struct {
++		scalar []byte
++		want   []byte
++	}{
++		{zero, []byte{0}},
++		{one, generator.Bytes()},
++		{mixed, wantMixed.Bytes()},
++	} {
++		got, err := p.ScalarBaseMult(test.scalar)
++		if err != nil {
++			t.Fatal(err)
++		}
++		if !bytes.Equal(got.Bytes(), test.want) {
++			t.Fatalf("ScalarBaseMult(%x) = %x, want %x", test.scalar, got.Bytes(), test.want)
++		}
++	}
++}
+diff --git a/src/crypto/internal/fips140/nistec/p384.go b/src/crypto/internal/fips140/nistec/p384.go
+index 352f1a8..86c3765 100644
+--- a/src/crypto/internal/fips140/nistec/p384.go
++++ b/src/crypto/internal/fips140/nistec/p384.go
+@@ -383,25 +383,26 @@ func (p *P384Point) ScalarMult(q *P384Point, scalar []byte) (*P384Point, error)
+ 	return p, nil
+ }
+ 
+-var p384GeneratorTable *[p384ElementLength * 2]p384Table
++const p384GeneratorTableLength = p384ElementLength * 2 / largeCurveGeneratorTableStride
++
++var p384GeneratorTable *[p384GeneratorTableLength]p384Table
+ var p384GeneratorTableOnce sync.Once
+ 
+ // generatorTable returns a sequence of p384Tables. The first table contains
+-// multiples of G. Each successive table is the previous table doubled four
+-// times.
+-func (p *P384Point) generatorTable() *[p384ElementLength * 2]p384Table {
++// multiples of G. Each successive table is the previous table doubled
++// four times for each window in the stride.
++func (p *P384Point) generatorTable() *[p384GeneratorTableLength]p384Table {
+ 	p384GeneratorTableOnce.Do(func() {
+-		p384GeneratorTable = new([p384ElementLength * 2]p384Table)
++		p384GeneratorTable = new([p384GeneratorTableLength]p384Table)
+ 		base := NewP384Point().SetGenerator()
+-		for i := 0; i < p384ElementLength*2; i++ {
++		for i := range p384GeneratorTable {
+ 			p384GeneratorTable[i][0] = NewP384Point().Set(base)
+ 			for j := 1; j < 15; j++ {
+ 				p384GeneratorTable[i][j] = NewP384Point().Add(p384GeneratorTable[i][j-1], base)
+ 			}
+-			base.Double(base)
+-			base.Double(base)
+-			base.Double(base)
+-			base.Double(base)
++			for range 4 * largeCurveGeneratorTableStride {
++				base.Double(base)
++			}
+ 		}
+ 	})
+ 	return p384GeneratorTable
+@@ -423,6 +424,26 @@ func (p *P384Point) ScalarBaseMult(scalar []byte) (*P384Point, error) {
+ 	// doublings between iterations.
+ 	t := NewP384Point()
+ 	p.Set(NewP384Point())
++	if largeCurveGeneratorTableStride > 1 {
++		// The tables cover windows 0, stride, 2*stride, ... counting
++		// from the least significant window. Process the other windows
++		// by shifting the accumulated point four bits between passes.
++		for offset := largeCurveGeneratorTableStride - 1; offset >= 0; offset-- {
++			if offset != largeCurveGeneratorTableStride-1 {
++				for range 4 {
++					p.Double(p)
++				}
++			}
++			for i := range tables {
++				window := i*largeCurveGeneratorTableStride + offset
++				b := scalar[len(scalar)-1-window/2]
++				digit := (b >> (4 * (window % 2))) & 0b1111
++				tables[i].Select(t, digit)
++				p.Add(p, t)
++			}
++		}
++		return p, nil
++	}
+ 	tableIndex := len(tables) - 1
+ 	for _, byte := range scalar {
+ 		windowValue := byte >> 4
+diff --git a/src/crypto/internal/fips140/nistec/p521.go b/src/crypto/internal/fips140/nistec/p521.go
+index 429f637..323d0ec 100644
+--- a/src/crypto/internal/fips140/nistec/p521.go
++++ b/src/crypto/internal/fips140/nistec/p521.go
+@@ -383,25 +383,26 @@ func (p *P521Point) ScalarMult(q *P521Point, scalar []byte) (*P521Point, error)
+ 	return p, nil
+ }
+ 
+-var p521GeneratorTable *[p521ElementLength * 2]p521Table
++const p521GeneratorTableLength = p521ElementLength * 2 / largeCurveGeneratorTableStride
++
++var p521GeneratorTable *[p521GeneratorTableLength]p521Table
+ var p521GeneratorTableOnce sync.Once
+ 
+ // generatorTable returns a sequence of p521Tables. The first table contains
+-// multiples of G. Each successive table is the previous table doubled four
+-// times.
+-func (p *P521Point) generatorTable() *[p521ElementLength * 2]p521Table {
++// multiples of G. Each successive table is the previous table doubled
++// four times for each window in the stride.
++func (p *P521Point) generatorTable() *[p521GeneratorTableLength]p521Table {
+ 	p521GeneratorTableOnce.Do(func() {
+-		p521GeneratorTable = new([p521ElementLength * 2]p521Table)
++		p521GeneratorTable = new([p521GeneratorTableLength]p521Table)
+ 		base := NewP521Point().SetGenerator()
+-		for i := 0; i < p521ElementLength*2; i++ {
++		for i := range p521GeneratorTable {
+ 			p521GeneratorTable[i][0] = NewP521Point().Set(base)
+ 			for j := 1; j < 15; j++ {
+ 				p521GeneratorTable[i][j] = NewP521Point().Add(p521GeneratorTable[i][j-1], base)
+ 			}
+-			base.Double(base)
+-			base.Double(base)
+-			base.Double(base)
+-			base.Double(base)
++			for range 4 * largeCurveGeneratorTableStride {
++				base.Double(base)
++			}
+ 		}
+ 	})
+ 	return p521GeneratorTable
+@@ -423,6 +424,26 @@ func (p *P521Point) ScalarBaseMult(scalar []byte) (*P521Point, error) {
+ 	// doublings between iterations.
+ 	t := NewP521Point()
+ 	p.Set(NewP521Point())
++	if largeCurveGeneratorTableStride > 1 {
++		// The tables cover windows 0, stride, 2*stride, ... counting
++		// from the least significant window. Process the other windows
++		// by shifting the accumulated point four bits between passes.
++		for offset := largeCurveGeneratorTableStride - 1; offset >= 0; offset-- {
++			if offset != largeCurveGeneratorTableStride-1 {
++				for range 4 {
++					p.Double(p)
++				}
++			}
++			for i := range tables {
++				window := i*largeCurveGeneratorTableStride + offset
++				b := scalar[len(scalar)-1-window/2]
++				digit := (b >> (4 * (window % 2))) & 0b1111
++				tables[i].Select(t, digit)
++				p.Add(p, t)
++			}
++		}
++		return p, nil
++	}
+ 	tableIndex := len(tables) - 1
+ 	for _, byte := range scalar {
+ 		windowValue := byte >> 4
