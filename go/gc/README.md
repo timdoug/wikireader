@@ -114,10 +114,10 @@ cross-built with the rebuilt SDK. The package sweep primarily uses the
 
 | Result | Packages |
 | --- | ---: |
-| Passed an unfiltered short-mode run | 210 |
+| Passed an unfiltered short-mode run | 211 |
 | Verified across split runs | 10 |
 | Attempted without a complete pass | 26 |
-| Awaiting a recorded run | 11 |
+| Awaiting a recorded run | 10 |
 | Zero runnable cases in this setup | 4 |
 
 The split runs account for every listed top-level case in `compress/flate`,
@@ -210,6 +210,11 @@ panicked. The `crypto/dsa` short suite passed in 22 guest seconds, with
 three passes and two short-mode skips. The public `crypto/mlkem` suite
 passed in 196 guest seconds, including all 100 iterations of its
 accumulated test.
+
+`reflect.Type.Field` returns a fresh index slice on C33. The regression
+mutates one index and checks that a fresh lookup still returns the
+original index. The full `reflect` short suite passed in 272 guest
+seconds, with 215 passes and three skips.
 
 The sweep caught a C33 kernel user-pointer validation error, a C33
 64-bit atomic alignment issue, and a file descriptor leak in the `os.Root`
