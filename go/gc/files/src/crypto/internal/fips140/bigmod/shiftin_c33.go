@@ -1,4 +1,4 @@
-//go:build !purego
+//go:build c33 && !purego
 
 package bigmod
 

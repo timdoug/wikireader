@@ -1,4 +1,4 @@
-//go:build gc && !purego
+//go:build c33 && gc && !purego
 
 package poly1305
 
