@@ -1,0 +1,32 @@
+diff --git a/src/encoding/json/decode_test.go b/src/encoding/json/decode_test.go
+--- a/src/encoding/json/decode_test.go
++++ b/src/encoding/json/decode_test.go
+@@ -2948,9 +2948,11 @@
+ 	}}
+ 
+ 	for _, tt := range tests {
++		// Reuse the input across targets to avoid copying the large fixtures.
++		data := []byte(tt.data)
+ 		for _, target := range targets {
+ 			t.Run(target.Name+"-"+tt.Name, func(t *testing.T) {
+-				err := Unmarshal([]byte(tt.data), target.newValue())
++				err := Unmarshal(data, target.newValue())
+ 				if !tt.errMaxDepth {
+ 					if err != nil {
+ 						t.Errorf("%s: %s: Unmarshal error: %v", tt.Where, target.Where, err)
+diff --git a/src/encoding/json/v2_decode_test.go b/src/encoding/json/v2_decode_test.go
+--- a/src/encoding/json/v2_decode_test.go
++++ b/src/encoding/json/v2_decode_test.go
+@@ -2979,9 +2979,11 @@
+ 	}}
+ 
+ 	for _, tt := range tests {
++		// Reuse the input across targets to avoid copying the large fixtures.
++		data := []byte(tt.data)
+ 		for _, target := range targets {
+ 			t.Run(target.Name+"-"+tt.Name, func(t *testing.T) {
+-				err := Unmarshal([]byte(tt.data), target.newValue())
++				err := Unmarshal(data, target.newValue())
+ 				if !tt.errMaxDepth {
+ 					if err != nil {
+ 						t.Errorf("%s: %s: Unmarshal error: %v", tt.Where, target.Where, err)

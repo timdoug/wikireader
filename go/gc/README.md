@@ -114,15 +114,15 @@ cross-built with the rebuilt SDK. The package sweep primarily uses the
 
 | Result | Packages |
 | --- | ---: |
-| Passed an unfiltered short-mode run | 202 |
-| Verified across split runs | 8 |
-| Attempted without a complete pass | 32 |
+| Passed an unfiltered short-mode run | 203 |
+| Verified across split runs | 9 |
+| Attempted without a complete pass | 30 |
 | Awaiting a recorded run | 15 |
 | Zero runnable cases in this setup | 4 |
 
 The split runs account for every listed top-level case in `database/sql`,
-`fmt`, `go/parser`, `hash/maphash`, `math/rand`, `math/rand/v2`, `net`, and
-`os`.
+`encoding/json`, `fmt`, `go/parser`, `hash/maphash`, `math/rand`,
+`math/rand/v2`, `net`, and `os`.
 As usual in short mode, a passing suite can include skips. The per-package
 ledger is local to the test workspace at
 `go/work/gc/stdlib-recheck/package-coverage.tsv`. The `go/doc/comment` run
@@ -175,6 +175,13 @@ began checking suffix order from each first byte and the rank of its tail.
 The 32-bit forced-allocation case passed in 11.31 guest seconds. The
 previous run reached its five-minute deadline during that case.
 
+`encoding/json` now reuses each depth fixture across its four decoding
+targets. All 24 depth cases passed on 256 MiB in 323 guest seconds. The
+full suite reached its six-minute deadline after completing 68 cases.
+A second run of the same binary completed the remaining 52 cases in 104
+guest seconds. The combined result was 119 passes and one short-mode skip.
+`unique` passed on 256 MiB in 230 guest seconds.
+
 The sweep caught a C33 kernel user-pointer validation error, a C33
 64-bit atomic alignment issue, and a file descriptor leak in the `os.Root`
 test helper. Those fixes are in `5e627428`, `45b5ac98`, and `032b0728`.
@@ -186,7 +193,7 @@ isn't a host wall-clock estimate for the rest of the sweep.
 
 1. Run the lighter suites first in serial batches. The rebuilt binaries are
    under `go/work/gc/package-tests/run-meiyzz_z/` and the current source
-   fixture is `go/work/gc/continued/fixtures-0052.img`.
+   fixture is `go/work/gc/continued/fixtures-0053.img`.
 2. Continue `net/http` with its source fixtures and loopback enabled.
    The C33 test driver lists 630 cases. The serial plan prioritizes cases
    without a terminal result in the earlier logs and is recorded in
