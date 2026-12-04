@@ -106,10 +106,10 @@ cross-built with the rebuilt SDK. The package sweep primarily uses the
 
 | Result | Packages |
 | --- | ---: |
-| Passed an unfiltered short-mode run | 153 |
+| Passed an unfiltered short-mode run | 162 |
 | Verified across split runs | 8 |
-| Attempted without a complete pass | 20 |
-| Awaiting a recorded run | 77 |
+| Attempted without a complete pass | 23 |
+| Awaiting a recorded run | 65 |
 | Zero runnable cases in this setup | 3 |
 
 The split runs account for every listed top-level case in `database/sql`,
@@ -142,6 +142,10 @@ seconds. `encoding/pem` passed on 1 GiB, with its large regression taking
 headers directly reduced the metadata regression from 423 to 303 guest
 seconds. The one-byte-at-a-time input test took 264 guest seconds.
 
+`internal/copyright` passed on 256 MiB after the C33 source files gained
+references to the Go license and the SDK build began installing that license.
+The full source scan took 170 guest seconds.
+
 The sweep caught a C33 kernel user-pointer validation error, a C33
 64-bit atomic alignment issue, and a file descriptor leak in the `os.Root`
 test helper. Those fixes are in `5e627428`, `45b5ac98`, and `032b0728`.
@@ -151,15 +155,16 @@ isn't a host wall-clock estimate for the rest of the sweep.
 
 ### Open work
 
-1. Continue `net/http` with its source fixtures and loopback enabled.
+1. Run the lighter suites first in serial batches. The rebuilt binaries are
+   under `go/work/gc/package-tests/run-meiyzz_z/` and the current source
+   fixture is `go/work/gc/continued/fixtures-copyright.img`.
+2. Continue `net/http` with its source fixtures and loopback enabled.
    The C33 test driver lists 630 cases. The serial plan prioritizes cases
    without a terminal result in the earlier logs and is recorded in
    `go/work/gc/continued/net-http-resume-plan.tsv`.
-2. Resume the other suites in serial batches to limit host CPU use. The
-   rebuilt binaries are under `go/work/gc/package-tests/run-75_u21zg/`
-   and the matching source image is `go/work/gc/continued/rebuilt-fixtures.img`.
-   Finish the `encoding/gob` retry on the 1 GiB profile after a contiguous
-   guest allocation failed on the 256 MiB profile.
-3. Verify an end-to-end `go build` inside the guest. The Go driver printed
+3. Return to the CPU-heavy suites after the lighter batches. The Gob and RSA
+   suites are deferred. `encoding/gob` and `compress/gzip` hit contiguous
+   allocation failures on 256 MiB and need the larger memory profile.
+4. Verify an end-to-end `go build` inside the guest. The Go driver printed
    `go1.27.4 linux/c33` on the 1 GiB profile. Suites that require cgo also
    need cgo support, while the current runner uses `CGO_ENABLED=0`.
