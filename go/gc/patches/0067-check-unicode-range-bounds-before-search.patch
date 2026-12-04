@@ -1,0 +1,33 @@
+diff --git a/src/unicode/letter.go b/src/unicode/letter.go
+--- a/src/unicode/letter.go
++++ b/src/unicode/letter.go
+@@ -121,10 +121,8 @@
+ }
+ 
+ // is32 reports whether r is in the sorted slice of 32-bit ranges.
++// The caller checks the first and last range endpoints.
+ func is32(ranges []Range32, r uint32) bool {
+-	if len(ranges) == 0 || r > ranges[len(ranges)-1].Hi {
+-		return false
+-	}
+ 	if len(ranges) <= linearMax {
+ 		for i := range ranges {
+ 			range_ := &ranges[i]
+@@ -164,7 +162,7 @@
+ 		return is16(r16, uint16(r))
+ 	}
+ 	r32 := rangeTab.R32
+-	if len(r32) > 0 && r >= rune(r32[0].Lo) {
++	if len(r32) > 0 && r >= rune(r32[0].Lo) && uint32(r) <= r32[len(r32)-1].Hi {
+ 		return is32(r32, uint32(r))
+ 	}
+ 	return false
+@@ -177,7 +175,7 @@
+ 		return is16(r16[off:], uint16(r))
+ 	}
+ 	r32 := rangeTab.R32
+-	if len(r32) > 0 && r >= rune(r32[0].Lo) {
++	if len(r32) > 0 && r >= rune(r32[0].Lo) && uint32(r) <= r32[len(r32)-1].Hi {
+ 		return is32(r32, uint32(r))
+ 	}
+ 	return false
