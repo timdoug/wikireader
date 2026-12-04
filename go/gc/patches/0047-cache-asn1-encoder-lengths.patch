@@ -1,0 +1,64 @@
+diff --git a/src/encoding/asn1/marshal.go b/src/encoding/asn1/marshal.go
+--- a/src/encoding/asn1/marshal.go
++++ b/src/encoding/asn1/marshal.go
+@@ -126,10 +126,18 @@
+ 	scratch [8]byte
+ 	tag     encoder
+ 	body    encoder
++	length  int
++}
++
++func (t *taggedEncoder) setTag(header tagAndLength) {
++	t.tag = bytesEncoder(appendTagAndLength(t.scratch[:0], header))
++	// The payload length is already known when the tag is set. Reuse it
++	// so enclosing encoders do not walk the same nested values again.
++	t.length = t.tag.Len() + header.length
+ }
+ 
+ func (t *taggedEncoder) Len() int {
+-	return t.tag.Len() + t.body.Len()
++	return t.length
+ }
+ 
+ func (t *taggedEncoder) Encode(dst []byte) {
+@@ -615,7 +623,7 @@
+ 
+ 		t := new(taggedEncoder)
+ 
+-		t.tag = bytesEncoder(appendTagAndLength(t.scratch[:0], tagAndLength{rv.Class, rv.Tag, len(rv.Bytes), rv.IsCompound}))
++		t.setTag(tagAndLength{rv.Class, rv.Tag, len(rv.Bytes), rv.IsCompound})
+ 		t.body = bytesEncoder(rv.Bytes)
+ 
+ 		return t, nil
+@@ -695,18 +703,18 @@
+ 		}
+ 
+ 		if params.explicit {
+-			t.tag = bytesEncoder(appendTagAndLength(t.scratch[:0], tagAndLength{ClassUniversal, tag, bodyLen, isCompound}))
++			t.setTag(tagAndLength{ClassUniversal, tag, bodyLen, isCompound})
+ 
+ 			tt := new(taggedEncoder)
+ 
+ 			tt.body = t
+ 
+-			tt.tag = bytesEncoder(appendTagAndLength(tt.scratch[:0], tagAndLength{
++			tt.setTag(tagAndLength{
+ 				class:      class,
+ 				tag:        *params.tag,
+-				length:     bodyLen + t.tag.Len(),
++				length:     t.Len(),
+ 				isCompound: true,
+-			}))
++			})
+ 
+ 			return tt, nil
+ 		}
+@@ -715,7 +723,7 @@
+ 		tag = *params.tag
+ 	}
+ 
+-	t.tag = bytesEncoder(appendTagAndLength(t.scratch[:0], tagAndLength{class, tag, bodyLen, isCompound}))
++	t.setTag(tagAndLength{class, tag, bodyLen, isCompound})
+ 
+ 	return t, nil
+ }
