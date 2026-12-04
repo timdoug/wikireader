@@ -117,6 +117,7 @@ def run_batch(output, assets, index, batch, args):
     with (directory / "launcher.log").open("w") as log:
         subprocess.run([sys.executable, ROOT / "linux/ask-app.py", "--kernel", args.kernel,
                         "--rootfs", args.rootfs, "--cycles", str(cycles), "--output", directory,
+                        "--emulator", args.emulator,
                         "--file", f"tests.sh={script}", *files, "sleep 1; sh /mnt/sd/tests.sh",
                         *emulator_args],
                        cwd=ROOT, stdout=log, stderr=subprocess.STDOUT, check=False)
@@ -170,6 +171,8 @@ def main():
     parser.add_argument("--fixtures", type=Path, metavar="IMAGE", help="reuse a Go source fixture image")
     parser.add_argument("--kernel", type=Path, default=IMAGE / "linux.app")
     parser.add_argument("--rootfs", type=Path, default=IMAGE / "linux.img")
+    parser.add_argument("--emulator", type=Path, default=ROOT / "emulator/wremu",
+                        help="path to an alternate wremu executable")
     parser.add_argument("--ram-mib", type=int, choices=[32, 256, 1024, 2048], default=32,
                         help="emulator SDRAM capacity (default 32)")
     parser.add_argument("--full", action="store_true", help="run without Go's short-test flag")
@@ -180,6 +183,7 @@ def main():
     options = [f"-overlay={args.overlay.resolve()}"] if args.overlay else []
     args.kernel = args.kernel.resolve()
     args.rootfs = args.rootfs.resolve()
+    args.emulator = args.emulator.resolve()
     if args.binaries_from:
         args.binaries_from = args.binaries_from.resolve()
         if not (args.binaries_from / "packages").is_dir():

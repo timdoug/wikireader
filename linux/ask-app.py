@@ -23,6 +23,8 @@ parser = argparse.ArgumentParser(description=__doc__,
 parser.add_argument("commands")
 parser.add_argument("--kernel", type=Path, default=root / "linux/artifacts/linux.app")
 parser.add_argument("--rootfs", type=Path, default=root / "linux/artifacts/linux.img")
+parser.add_argument("--emulator", type=Path, default=root / "emulator/wremu",
+                    help="path to the wremu executable")
 parser.add_argument("--cycles", type=int, default=4_000_000_000,
                     help="wremu's cycle budget (-n)")
 parser.add_argument("--file", action="append", default=[], metavar="NAME=PATH",
@@ -61,7 +63,7 @@ with tempfile.TemporaryDirectory(prefix="wr-ask-app-") as temporary:
     uart.write_text(f"{args.commands}\necho ASK-DONE\npoweroff -f\n")
     with log.open("w") as output:
         # The tap opens the Linux icon in Grifo's menu, as signal-test.py's.
-        subprocess.run([str(app.require(root / "emulator/wremu")), "-n", str(args.cycles),
+        subprocess.run([str(app.require(args.emulator.resolve())), "-n", str(args.cycles),
                         "-T", "40,36,100000000", "--uart-input", str(uart),
                         "--uart-start", "850000000", "--uart-gap", "200000",
                         "-c", str(card), "-e", str(flash), *extra], cwd=out,

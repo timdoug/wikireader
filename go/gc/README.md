@@ -76,6 +76,12 @@ also exposes the SDK's timezone archive at `GOROOT/lib/time/zoneinfo.zip`
 inside the guest. It cleans up the fixture image it creates for a run after
 its emulator jobs exit.
 
+Use `--emulator` to select a separate `wremu` build. A profile trained on
+`encoding/json/internal/jsonwire` reduced wall time from 56.4 to 37.4 seconds
+for `crypto/hmac` and from 87.2 to 45.2 seconds for `internal/zstd`. Each
+comparison ran one serial pair with the same guest inputs and matching
+case results. See the [emulator build instructions](../../emulator/README.md#optional-profile-guided-optimization).
+
 For TCP and UDP tests, include `go/gc/testdata/inet.config` in the
 kernel build fragment and pass that kernel with `--kernel`. The fragment
 enables IPv4 and IPv6, and the runner brings up loopback before testing.
@@ -101,17 +107,17 @@ that allocation limit. The stripped Go compiler alone requires more than
 
 ## Test status
 
-The December 3, 2026 snapshot tracks 261 standard-library package suites
+The December 4, 2026 snapshot tracks 261 standard-library package suites
 in Go's short mode on C33 Linux booted through Grifo. All 261 test binaries
 cross-built with the rebuilt SDK. The package sweep primarily uses the
 256 MiB Grifo profile and uses 1 GiB for suites with larger memory needs.
 
 | Result | Packages |
 | --- | ---: |
-| Passed an unfiltered short-mode run | 193 |
+| Passed an unfiltered short-mode run | 195 |
 | Verified across split runs | 8 |
-| Attempted without a complete pass | 33 |
-| Awaiting a recorded run | 23 |
+| Attempted without a complete pass | 39 |
+| Awaiting a recorded run | 15 |
 | Zero runnable cases in this setup | 4 |
 
 The split runs account for every listed top-level case in `database/sql`,
