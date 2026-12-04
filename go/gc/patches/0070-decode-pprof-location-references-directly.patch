@@ -1,0 +1,45 @@
+diff --git a/src/internal/profile/encode.go b/src/internal/profile/encode.go
+--- a/src/internal/profile/encode.go
++++ b/src/internal/profile/encode.go
+@@ -224,7 +224,9 @@
+ 		functions[f.ID] = f
+ 	}
+ 
+-	locations := make(map[uint64]*Location)
++	// The profile writer normally assigns consecutive location IDs.
++	locationIDs := make([]*Location, len(p.Location)+1)
++	sparseLocations := make(map[uint64]*Location)
+ 	for _, l := range p.Location {
+ 		l.Mapping = mappings[l.mappingIDX]
+ 		l.mappingIDX = 0
+@@ -237,7 +239,11 @@
+ 				l.Line[i].functionIDX = 0
+ 			}
+ 		}
+-		locations[l.ID] = l
++		if l.ID < uint64(len(locationIDs)) {
++			locationIDs[l.ID] = l
++		} else {
++			sparseLocations[l.ID] = l
++		}
+ 	}
+ 
+ 	for _, st := range p.SampleType {
+@@ -265,8 +271,15 @@
+ 			s.NumLabel = numLabels
+ 		}
+ 		s.Location = nil
+-		for _, lid := range s.locationIDX {
+-			s.Location = append(s.Location, locations[lid])
++		if n := len(s.locationIDX); n > 0 {
++			s.Location = make([]*Location, n)
++		}
++		for i, id := range s.locationIDX {
++			if id < uint64(len(locationIDs)) {
++				s.Location[i] = locationIDs[id]
++			} else {
++				s.Location[i] = sparseLocations[id]
++			}
+ 		}
+ 		s.locationIDX = nil
+ 	}
