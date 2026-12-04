@@ -1,0 +1,23 @@
+diff --git a/src/net/http/internal/http2/gotrack.go b/src/net/http/internal/http2/gotrack.go
+index ba0db16..755da2d 100644
+--- a/src/net/http/internal/http2/gotrack.go
++++ b/src/net/http/internal/http2/gotrack.go
+@@ -11,6 +11,7 @@ import (
+ 	"bytes"
+ 	"errors"
+ 	"fmt"
++	"internal/runtime/exithook"
+ 	"os"
+ 	"runtime"
+ 	"strconv"
+@@ -60,6 +61,10 @@ func (g goroutineLock) checkNotOn() {
+ var goroutineSpace = []byte("goroutine ")
+ 
+ func curGoroutineID() uint64 {
++	if runtime.GOARCH == "c33" {
++		// Formatting a stack trace for each debug check is costly on C33.
++		return exithook.Goid()
++	}
+ 	bp := littleBuf.Get().(*[]byte)
+ 	defer littleBuf.Put(bp)
+ 	b := *bp

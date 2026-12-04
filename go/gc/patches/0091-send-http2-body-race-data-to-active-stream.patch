@@ -1,0 +1,26 @@
+diff --git a/src/net/http/internal/http2/server_test.go b/src/net/http/internal/http2/server_test.go
+index 27e3b01..90c6ab4 100644
+--- a/src/net/http/internal/http2/server_test.go
++++ b/src/net/http/internal/http2/server_test.go
+@@ -3846,17 +3846,16 @@ func testRequestBodyReadCloseRace(t *testing.T) {
+ 			BlockFragment: st.encodeHeader(),
+ 			EndHeaders:    true,
+ 		})
+-		st.writeData(1, false, data)
++		st.writeData(streamID, false, data)
+ 
+ 		for {
+-			// Look for a RST_STREAM frame.
+-			// Skip over anything else (HEADERS and WINDOW_UPDATE).
++			// Look for the reset of this request's stream.
+ 			fr := st.readFrame()
+ 			if fr == nil {
+-				t.Fatalf("got no RSTStreamFrame, want one")
++				t.Fatalf("stream %d: got no RST_STREAM", streamID)
+ 			}
+ 			rst, ok := fr.(*RSTStreamFrame)
+-			if !ok {
++			if !ok || rst.StreamID != streamID {
+ 				continue
+ 			}
+ 			// We can get NO or STREAM_CLOSED depending on scheduling.
