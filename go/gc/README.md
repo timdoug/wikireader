@@ -101,14 +101,14 @@ that allocation limit. The stripped Go compiler alone requires more than
 
 The December 3, 2026 snapshot tracks 261 standard-library package suites
 in Go's short mode on C33 Linux booted through Grifo. All 261 test binaries
-cross-built with the rebuilt SDK. The package sweep used the 256 MiB Grifo
-profile, with 1 GiB for the `runtime` run.
+cross-built with the rebuilt SDK. The package sweep primarily uses the
+256 MiB Grifo profile and uses 1 GiB for suites with larger memory needs.
 
 | Result | Packages |
 | --- | ---: |
-| Passed an unfiltered short-mode run | 150 |
+| Passed an unfiltered short-mode run | 152 |
 | Verified across split runs | 8 |
-| Attempted without a complete pass | 23 |
+| Attempted without a complete pass | 21 |
 | Awaiting a recorded run | 77 |
 | Zero runnable cases in this setup | 3 |
 
@@ -133,6 +133,11 @@ encoder caches each tagged value's encoded length and reuses it when
 building the surrounding value. Both nesting tests passed at their
 original limits.
 
+`io/fs` passed on 256 MiB after the glob change removed repeated syntax
+scans for simple patterns. Its depth-limit regression took 3.76 guest
+seconds. `encoding/pem` passed on 1 GiB, with its large regression taking
+729 guest seconds.
+
 The sweep caught a C33 kernel user-pointer validation error, a C33
 64-bit atomic alignment issue, and a file descriptor leak in the `os.Root`
 test helper. Those fixes are in `5e627428`, `45b5ac98`, and `032b0728`.
@@ -149,8 +154,9 @@ isn't a host wall-clock estimate for the rest of the sweep.
 2. Resume the other suites in serial batches to limit host CPU use. The
    rebuilt binaries are under `go/work/gc/package-tests/run-75_u21zg/`
    and the matching source image is `go/work/gc/continued/rebuilt-fixtures.img`.
-   Retry `encoding/gob` and `encoding/pem` on the 1 GiB profile after
-   contiguous guest allocations failed on the 256 MiB profile.
+   Finish the `encoding/gob` retry on the 1 GiB profile after a contiguous
+   guest allocation failed on the 256 MiB profile. `mime/multipart`
+   exceeded the 12-minute guest deadline, and its C33 retry is pending.
 3. Verify an end-to-end `go build` inside the guest. The Go driver printed
    `go1.27.4 linux/c33` on the 1 GiB profile. Suites that require cgo also
    need cgo support, while the current runner uses `CGO_ENABLED=0`.
