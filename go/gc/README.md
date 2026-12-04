@@ -54,7 +54,9 @@ over a Unix socket. The WikiReader kernel enables Unix-domain networking.
 Run Go's upstream package tests with the same kernel and root filesystem.
 The runner needs `mke2fs` to put the Go sources and test fixtures on a
 read-only image. It records build logs, serial logs, and a package result
-table under `go/work/gc/package-tests/`.
+table under `go/work/gc/package-tests/`. The pass total requires a Go test
+pass verdict. Empty runs and commands that only list tests keep their
+successful exit status and appear separately in the report.
 
 ```sh
 go/gc/test-packages.py encoding/binary compress/lzw math/bits

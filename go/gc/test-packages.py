@@ -120,16 +120,26 @@ def run_batch(output, assets, index, batch, args):
                        cwd=ROOT, stdout=log, stderr=subprocess.STDOUT, check=False)
     serial = directory / "serial.log"
     transcript = serial.read_text(errors="replace") if serial.exists() else ""
+    return directory, package_results(transcript)
+
+
+def package_results(transcript):
     results = {}
     for section in transcript.split("\nGOTEST-BEGIN ")[1:]:
         package, _, log = section.partition("\n")
         match = re.search(rf"^GOTEST-END {re.escape(package)}:(\d+)$", log, re.M)
         if not match:
             results[package] = "INCOMPLETE"
-        elif match[1] == "0":
-            results[package] = "PASS"
+            continue
+        package_log = log[:match.start()]
+        if match[1] == "0":
+            if re.search(r"^\x16?testing: warning: no tests to run$", package_log, re.M):
+                results[package] = "NO TESTS"
+            elif re.search(r"^\x16?PASS$", package_log, re.M):
+                results[package] = "PASS"
+            else:
+                results[package] = "NO TEST RESULT"
         else:
-            package_log = log[:match.start()]
             guard_expired = match[1] == "124" and re.search(r"^GOTEST-WATCHDOG$", package_log, re.M)
             if guard_expired or "panic: test timed out" in package_log:
                 results[package] = "TIMEOUT"
@@ -138,7 +148,7 @@ def run_batch(output, assets, index, batch, args):
                 results[package] = "OUT OF MEMORY"
             else:
                 results[package] = f"FAIL ({match[1]})"
-    return directory, results
+    return results
 
 
 def main():
@@ -217,14 +227,23 @@ def main():
         batches = [ready[i:i + args.batch_size] for i in range(0, len(ready), args.batch_size)]
         results_by_batch = schedule(lambda index, batch: run_batch(output, fixtures, index, batch, args),
                                     range(len(batches)), batches)
+        passed = 0
+        without_results = 0
         with (output / "results.tsv").open("w", buffering=1) as report:
             for batch, (directory, results) in zip(batches, results_by_batch):
                 for package, _ in batch:
                     status = results.get(package, "INCOMPLETE")
                     print(package, status, directory.name, sep="\t", file=report)
                     print(f"{status} {package} ({directory.name})", flush=True)
-                    failures += status != "PASS"
-    print(f"{len(builds) - failures} of {len(builds)} test packages passed", flush=True)
+                    if status == "PASS":
+                        passed += 1
+                    elif status in {"NO TESTS", "NO TEST RESULT"}:
+                        without_results += 1
+                    else:
+                        failures += 1
+    print(f"{passed} of {len(builds)} test packages passed", flush=True)
+    if without_results:
+        print(f"{without_results} test packages produced no test result", flush=True)
     return int(failures != 0)
 
 
