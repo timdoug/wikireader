@@ -1,0 +1,382 @@
+{
+  "date": "2026-12-04",
+  "release_source_revision": "a157d6aedc6e53a6817608d0329f5fe3e5d71f2f",
+  "host": "Apple silicon, macOS",
+  "compiler": "Apple clang version 21.0.0 (clang-2100.4.1.1)",
+  "release_build_flags": "-O2 -g -flto",
+  "timing_method": "Time the wremu subprocess from launch through guest poweroff. The timed interval includes boot and the full guest test batch. Build and fixture preparation happen outside it.",
+  "go_test_parameters": {
+    "ram_mib": 256,
+    "jobs": 1,
+    "batch_size": 1,
+    "timeout_guest_seconds": 160,
+    "short": true,
+    "verbose": true,
+    "fast_uart_in_both_release_modes": true,
+    "host_nice": 10,
+    "reused_test_binaries": true
+  },
+  "release_input_sha256": {
+    "emulator_binary": "703b2dad44832231dca0d40c796082dcaf14f7d2206de5f55be7b3578fc12835",
+    "linux_kernel": "295c574c6a54f8081ebce84a134a891cccfd19b8550c7bb6691dd3a19ccb38a5",
+    "rootfs": "998f0ea7a6cda79fca42faaf14fa8890fe7dbc57e463f2b23a0db80ed3f53ac7",
+    "source_fixture_image": "62239e8434e25b10cb19526f5ac8d0355cb6aeea6fdad945a1f55f9e6742b2b3",
+    "internal/zstd_test_binary": "1d7f3cfb954f3745acab415c709bcf3274eeb741077d3104fac2f5e8553e3797",
+    "crypto/hmac_test_binary": "8bcc9bb6c770679dcbeda74fca13ee39b48dd2d8c49b8db8ef3fe9f30a33e508"
+  },
+  "release_suites": {
+    "internal/zstd": {
+      "same_build_runs_in_order": [
+        {
+          "run_id": "run-79g_flnu",
+          "arm": "interpreter",
+          "wall_seconds": 62.342441,
+          "cpu_seconds": 61.57563,
+          "guest_instructions": 582008566,
+          "guest_ms": 60385.0,
+          "case_results": 558,
+          "jit_instructions": 0,
+          "functional_instructions": 0,
+          "slices": 0,
+          "jit_dispatch": null
+        },
+        {
+          "run_id": "run-jdhlgb_o",
+          "arm": "arm64",
+          "wall_seconds": 20.700027,
+          "cpu_seconds": 20.653009,
+          "guest_instructions": 564952218,
+          "guest_ms": 42655.7,
+          "case_results": 558,
+          "jit_instructions": 329751666,
+          "functional_instructions": 46692036,
+          "slices": 12151825,
+          "jit_dispatch": "19407910 ran; 0 state; 6666835 deadline; 0 page limit; 786140 cold; 15283038 unsupported; 0 cache full; 5396266 RAM guards"
+        }
+      ],
+      "matching_case_status_counts": {
+        "PASS": 552,
+        "SKIP": 6
+      },
+      "case_status_sha256": "ff5e70fefb1a007c561cf8b1b8e78c7c84431376718e426bd49fb4af4681d506",
+      "separate_pgo_reference_and_fast_cpu_runs": [
+        {
+          "run_id": "run-ri2ptf4l",
+          "arm": "interpreter",
+          "wall_seconds": 45.081297,
+          "cpu_seconds": 44.889587,
+          "guest_instructions": 584773451,
+          "guest_ms": 60634.9,
+          "case_results": 558,
+          "jit_instructions": 0,
+          "functional_instructions": 0,
+          "slices": 0
+        },
+        {
+          "run_id": "run-f3qm4v4c",
+          "arm": "arm64",
+          "wall_seconds": 29.705483,
+          "cpu_seconds": 28.962582,
+          "guest_instructions": 563531831,
+          "guest_ms": 42595.7,
+          "case_results": 558,
+          "jit_instructions": 328691304,
+          "functional_instructions": 46621399,
+          "slices": 12135029
+        }
+      ]
+    },
+    "crypto/hmac": {
+      "same_build_runs_in_order": [
+        {
+          "run_id": "run-93js3lw0",
+          "arm": "arm64",
+          "wall_seconds": 19.571654,
+          "cpu_seconds": 19.492472,
+          "guest_instructions": 500425358,
+          "guest_ms": 38025.7,
+          "case_results": 234,
+          "jit_instructions": 288907806,
+          "functional_instructions": 44076363,
+          "slices": 11157957,
+          "jit_dispatch": "18634199 ran; 0 state; 6335563 deadline; 0 page limit; 737004 cold; 14888473 unsupported; 0 cache full; 4807739 RAM guards"
+        },
+        {
+          "run_id": "run-qi8td_zn",
+          "arm": "interpreter",
+          "wall_seconds": 61.914163,
+          "cpu_seconds": 61.551087,
+          "guest_instructions": 639405062,
+          "guest_ms": 58144.9,
+          "case_results": 234,
+          "jit_instructions": 0,
+          "functional_instructions": 0,
+          "slices": 0,
+          "jit_dispatch": null
+        }
+      ],
+      "matching_case_status_counts": {
+        "PASS": 205,
+        "SKIP": 29
+      },
+      "case_status_sha256": "0a8f70e72c94104766c0c39c9375a80f507fa9ecbf953c8ad92a261987d8227e",
+      "separate_pgo_reference_and_fast_cpu_runs": [
+        {
+          "run_id": "run-9wspxamm",
+          "arm": "interpreter",
+          "wall_seconds": 39.077982,
+          "cpu_seconds": 38.510292,
+          "guest_instructions": 642243061,
+          "guest_ms": 58424.9,
+          "case_results": 234,
+          "jit_instructions": 0,
+          "functional_instructions": 0,
+          "slices": 0
+        },
+        {
+          "run_id": "run-5_22hegw",
+          "arm": "arm64",
+          "wall_seconds": 25.581565,
+          "cpu_seconds": 24.983315,
+          "guest_instructions": 504072661,
+          "guest_ms": 38215.8,
+          "case_results": 234,
+          "jit_instructions": 291319231,
+          "functional_instructions": 44416517,
+          "slices": 11259936
+        }
+      ]
+    }
+  },
+  "pgo_reference_note": "The timed interpreter reference was rebuilt from the pre-fast-CPU source with the existing Go profile and fast UART. Clang ignored mismatched profile data for two functions. These runs were separate from the same-build release pairs.",
+  "zstd_host_sample_top_of_stack": {
+    "period_ms": 2,
+    "total_samples": 3400,
+    "selected_leaf_counts": {
+      "c33_step": 1040,
+      "dma_poll": 498,
+      "main": 344,
+      "sdramc_wait_slow": 253,
+      "timer_poll": 215,
+      "sdramc_fetch_wait": 207,
+      "sd_poll": 127,
+      "wdt_poll": 98,
+      "itc_next_irq": 88,
+      "uart_poll": 83,
+      "sdramc_wait": 44
+    }
+  },
+  "exploratory_comparisons": {
+    "linux_runtime": {
+      "simple_instruction_batch": {
+        "host_seconds": {
+          "before": [
+            14.814401
+          ],
+          "after": [
+            16.527574
+          ]
+        },
+        "identical_guest_work_output_pixels": true,
+        "writable_card_sha256": "bccf18942ba2554e1c25d6bd31484c62d790729cbca07b345a14f5ee9d5dcf8b"
+      },
+      "packed_decode_table": {
+        "host_seconds": {
+          "before": [
+            15.689392,
+            17.41137
+          ],
+          "after": [
+            25.131866,
+            18.949942
+          ]
+        },
+        "identical_guest_work_output_pixels": true,
+        "writable_card_sha256": "bccf18942ba2554e1c25d6bd31484c62d790729cbca07b345a14f5ee9d5dcf8b"
+      }
+    },
+    "zstd_with_fast_uart": {
+      "native_fill": [
+        {
+          "run_id": "run-oy64bfya",
+          "arm": "native",
+          "wall_seconds": 45.997847,
+          "cpu_seconds": 45.813527,
+          "guest_instructions": 588634744,
+          "guest_ms": 61056.3,
+          "case_results": 558,
+          "native_instructions": 25827414
+        },
+        {
+          "run_id": "run-vcgyrgs9",
+          "arm": "interpreted",
+          "wall_seconds": 48.088871,
+          "cpu_seconds": 47.988229,
+          "guest_instructions": 588296930,
+          "guest_ms": 60964.9,
+          "case_results": 558,
+          "native_instructions": 0
+        }
+      ],
+      "native_copy_with_fill": [
+        {
+          "run_id": "run-e7iufr5g",
+          "arm": "fill-and-copy",
+          "wall_seconds": 43.437364,
+          "cpu_seconds": 43.316965,
+          "guest_instructions": 583361789,
+          "guest_ms": 60496.1,
+          "case_results": 558,
+          "native_instructions": 25797828,
+          "copy_instructions": 13719600
+        },
+        {
+          "run_id": "run-19heeqgt",
+          "arm": "fill-only",
+          "wall_seconds": 44.614559,
+          "cpu_seconds": 44.5447,
+          "guest_instructions": 580786551,
+          "guest_ms": 60296.2,
+          "case_results": 558,
+          "native_instructions": 25791948,
+          "copy_instructions": 0
+        }
+      ],
+      "precompiled_traces": {
+        "control": "interrupted",
+        "finished_runs": [
+          {
+            "run_id": "run-17e2nj2o",
+            "arm": "with-traces",
+            "wall_seconds": 42.544732,
+            "cpu_seconds": 42.28908,
+            "guest_instructions": 582040600,
+            "guest_ms": 60045.6,
+            "case_results": 558,
+            "native_instructions": 25785282,
+            "copy_instructions": 13613920,
+            "trace_instructions": 44597272
+          }
+        ]
+      },
+      "runtime_translation_per_instruction_dispatch": [
+        {
+          "run_id": "run-zuum8in1",
+          "arm": "arm64",
+          "wall_seconds": 65.580008,
+          "cpu_seconds": 65.037256,
+          "guest_instructions": 581444478,
+          "guest_ms": 56073.0,
+          "case_results": 558,
+          "jit_instructions": 116818271,
+          "jit_entries": 15147091,
+          "jit_attempts": 278967450
+        },
+        {
+          "run_id": "run-yu_celvd",
+          "arm": "interpreter",
+          "wall_seconds": 63.070687,
+          "cpu_seconds": 62.864248,
+          "guest_instructions": 583573363,
+          "guest_ms": 60524.9,
+          "case_results": 558,
+          "jit_instructions": 0,
+          "jit_entries": 0,
+          "jit_attempts": 0
+        }
+      ],
+      "runtime_translation_shared_scheduler_hash_cache": [
+        {
+          "run_id": "run-at1eaoem",
+          "arm": "arm64",
+          "wall_seconds": 29.970496,
+          "cpu_seconds": 29.78208,
+          "guest_instructions": 575710096,
+          "guest_ms": 44418.4,
+          "case_results": 558,
+          "jit_instructions": 117144869,
+          "functional_instructions": 263361526,
+          "slices": 12389716,
+          "jit_dispatch": "16503378 ran; 0 state; 4776301 deadline; 185850355 table full; 226963 cold; 10719197 unsupported; 0 cache full; 4126931 RAM guards"
+        },
+        {
+          "run_id": "run-2tp_hdh_",
+          "arm": "interpreter",
+          "wall_seconds": 60.521246,
+          "cpu_seconds": 60.188996,
+          "guest_instructions": 581926953,
+          "guest_ms": 60364.9,
+          "case_results": 558,
+          "jit_instructions": 0,
+          "functional_instructions": 0,
+          "slices": 0,
+          "jit_dispatch": null
+        }
+      ],
+      "runtime_translation_shared_scheduler_page_cache": [
+        {
+          "run_id": "run-oiwmsrqk",
+          "arm": "arm64",
+          "wall_seconds": 21.170776,
+          "cpu_seconds": 21.08241,
+          "guest_instructions": 564465540,
+          "guest_ms": 42655.7,
+          "case_results": 558,
+          "jit_instructions": 329009001,
+          "functional_instructions": 46774374,
+          "slices": 12195055,
+          "jit_dispatch": "19423328 ran; 0 state; 6703802 deadline; 0 table full; 784342 cold; 15278254 unsupported; 0 cache full; 5399784 RAM guards"
+        }
+      ]
+    },
+    "uart": [
+      {
+        "run_id": "run-876aqmdz",
+        "arm": "timed",
+        "wall_seconds": 64.894362,
+        "cpu_seconds": 64.390294,
+        "guest_instructions": 703670648,
+        "guest_ms": 68852.2,
+        "case_results": 558,
+        "package": "internal/zstd"
+      },
+      {
+        "run_id": "run-qu7s7x55",
+        "arm": "immediate",
+        "wall_seconds": 59.553494,
+        "cpu_seconds": 58.800308,
+        "guest_instructions": 584372638,
+        "guest_ms": 60564.9,
+        "case_results": 558,
+        "package": "internal/zstd"
+      },
+      {
+        "run_id": "run-yaf4r4o7",
+        "arm": "immediate",
+        "wall_seconds": 51.951513,
+        "cpu_seconds": 51.87019,
+        "guest_instructions": 641076520,
+        "guest_ms": 58325.0,
+        "case_results": 234,
+        "package": "crypto/hmac"
+      },
+      {
+        "run_id": "run-gfcqamxb",
+        "arm": "timed",
+        "wall_seconds": 55.94466,
+        "cpu_seconds": 55.83793,
+        "guest_instructions": 729126103,
+        "guest_ms": 63932.1,
+        "case_results": 234,
+        "package": "crypto/hmac"
+      }
+    ]
+  },
+  "regression_targets": [
+    "test-fast-cpu",
+    "test-isa",
+    "test-exception",
+    "test-dma-timeline",
+    "test-cpu-dma-order"
+  ]
+}
