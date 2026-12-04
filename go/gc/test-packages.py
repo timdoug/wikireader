@@ -66,7 +66,7 @@ def make_fixtures(output, existing_image):
     return helper, watchdog, fixtures
 
 
-def run_batch(output, assets, index, batch, args):
+def run_batch(output, assets, index, batch, args, fmt_archive=None):
     directory = output / f"batch-{index:03}"
     directory.mkdir()
     helper, watchdog, fixtures = assets
@@ -102,10 +102,17 @@ def run_batch(output, assets, index, batch, args):
         files += ["--file", f"{name}={binary}"]
         if number:
             commands += ["sync", "echo 3 >/proc/sys/vm/drop_caches"]
+        run_env = ""
+        if package == "go/types" and fmt_archive is not None:
+            # The examples import fmt through go/importer.
+            files += ["--file", f"fmt.a={fmt_archive}"]
+            commands += ["mkdir -p /tmp/go/pkg/linux_c33 || exit 1",
+                         "ln -s /mnt/sd/fmt.a /tmp/go/pkg/linux_c33/fmt.a || exit 1"]
+            run_env = 'GODEBUG="${GODEBUG:+$GODEBUG,}installgoroot=all" '
         commands += [f"echo {shlex.quote('GOTEST-BEGIN ' + package)}",
                      "read -r test_started _ </proc/uptime",
                      f"(cd {shlex.quote('/tmp/go/src/' + package)} && "
-                     f"/mnt/sd/watchdog.bin {hard_timeout} "
+                     f"{run_env}/mnt/sd/watchdog.bin {hard_timeout} "
                      f"{shlex.join(['/mnt/sd/' + name, *flags])})",
                      "test_status=$?",
                      "read -r test_finished _ </proc/uptime",
@@ -229,9 +236,18 @@ def main():
         if args.build_only or not ready:
             return int(failures != 0)
 
+        fmt_archive = None
+        if any(package == "go/types" for package, _ in ready):
+            archive = subprocess.check_output(
+                [GO, "list", "-p=1", *options, "-export", "-f", "{{.Export}}", "fmt"],
+                cwd=ROOT, env=ENV, text=True,
+            ).strip()
+            fmt_archive = Path(archive)
+            if not fmt_archive.is_file():
+                raise FileNotFoundError(f"C33 fmt export archive: {archive!r}")
         fixtures = make_fixtures(scratch, args.fixtures)
         batches = [ready[i:i + args.batch_size] for i in range(0, len(ready), args.batch_size)]
-        results_by_batch = schedule(lambda index, batch: run_batch(output, fixtures, index, batch, args),
+        results_by_batch = schedule(lambda index, batch: run_batch(output, fixtures, index, batch, args, fmt_archive),
                                     range(len(batches)), batches)
         passed = 0
         without_results = 0

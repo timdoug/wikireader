@@ -75,6 +75,9 @@ Use `--fixtures` with a matching source image to reuse that image. The runner
 also exposes the SDK's timezone archive at `GOROOT/lib/time/zoneinfo.zip`
 inside the guest. It cleans up the fixture image it creates for a run after
 its emulator jobs exit.
+For `go/types`, the runner builds the C33 `fmt` export archive and places
+it in `GOROOT/pkg/linux_c33` with `GODEBUG=installgoroot=all` for that suite.
+The examples can then import `fmt` directly from the archive.
 
 Use `--emulator` to select a separate `wremu` build. A profile trained on
 `encoding/json/internal/jsonwire` reduced wall time from 56.4 to 37.4 seconds
