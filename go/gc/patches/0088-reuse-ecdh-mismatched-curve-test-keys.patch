@@ -1,0 +1,55 @@
+diff --git a/src/crypto/ecdh/ecdh_test.go b/src/crypto/ecdh/ecdh_test.go
+index cfa919a..fef70d6 100644
+--- a/src/crypto/ecdh/ecdh_test.go
++++ b/src/crypto/ecdh/ecdh_test.go
+@@ -494,32 +494,34 @@ func TestMismatchedCurves(t *testing.T) {
+ 	curves := []struct {
+ 		name  string
+ 		curve ecdh.Curve
++		key   *ecdh.PrivateKey
+ 	}{
+-		{"P256", ecdh.P256()},
+-		{"P384", ecdh.P384()},
+-		{"P521", ecdh.P521()},
+-		{"X25519", ecdh.X25519()},
++		{name: "P256", curve: ecdh.P256()},
++		{name: "P384", curve: ecdh.P384()},
++		{name: "P521", curve: ecdh.P521()},
++		{name: "X25519", curve: ecdh.X25519()},
+ 	}
+ 
+-	for _, privCurve := range curves {
+-		priv, err := privCurve.curve.GenerateKey(rand.Reader)
++	// Only the curve identities matter for these pairs.
++	for i := range curves {
++		c := &curves[i]
++		key, err := c.curve.GenerateKey(rand.Reader)
+ 		if err != nil {
+-			t.Fatalf("failed to generate test key: %s", err)
++			t.Fatalf("failed to generate %s test key: %v", c.name, err)
+ 		}
++		c.key = key
++	}
+ 
++	for _, privCurve := range curves {
+ 		for _, pubCurve := range curves {
+-			if privCurve == pubCurve {
++			if privCurve.curve == pubCurve.curve {
+ 				continue
+ 			}
+ 			t.Run(fmt.Sprintf("%s/%s", privCurve.name, pubCurve.name), func(t *testing.T) {
+-				pub, err := pubCurve.curve.GenerateKey(rand.Reader)
+-				if err != nil {
+-					t.Fatalf("failed to generate test key: %s", err)
+-				}
+-				expected := "crypto/ecdh: private key and public key curves do not match"
+-				_, err = priv.ECDH(pub.PublicKey())
+-				if err.Error() != expected {
+-					t.Fatalf("unexpected error: want %q, got %q", expected, err)
++				const expected = "crypto/ecdh: private key and public key curves do not match"
++				_, err := privCurve.key.ECDH(pubCurve.key.PublicKey())
++				if err == nil || err.Error() != expected {
++					t.Fatalf("unexpected error: want %q, got %v", expected, err)
+ 				}
+ 			})
+ 		}
