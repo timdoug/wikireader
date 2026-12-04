@@ -90,6 +90,7 @@ static void usage(const char *p)
 		"  --uart-input F  receive console bytes from F (- for stdin)\n"
 		"  --uart-start N  first console byte cycle (default 1000000)\n"
 		"  --uart-gap N    cycles between console bytes (default 50000)\n"
+		"  --fast-uart     complete console output without emulating baud delays\n"
 		"  --uart-tcp P    also serve the console on 127.0.0.1:P, one client\n"
 		"                  at a time: its bytes are received, and every byte\n"
 		"                  sent goes to it as well as to stdout\n"
@@ -332,6 +333,7 @@ int main(int argc, char **argv)
 	bool card_readonly = false;
 	bool card_volatile = false;
 	const char *uart_input = NULL;
+	bool fast_uart = false;
 	int uart_fd = -1, uart_listen = -1, uart_tcp_port = 0;
 	uint64_t uart_due = 1000000, uart_gap = 50000;
 	if (getenv("WREMU_HOLD_MS"))
@@ -509,6 +511,8 @@ int main(int argc, char **argv)
 		}
 		else if (!strcmp(argv[i], "--uart-input") && i + 1 < argc)
 			uart_input = argv[++i];
+		else if (!strcmp(argv[i], "--fast-uart"))
+			fast_uart = true;
 		else if (!strcmp(argv[i], "--uart-tcp") && i + 1 < argc)
 			uart_tcp_port = atoi(argv[++i]);
 		else if ((!strcmp(argv[i], "--uart-start") ||
@@ -669,6 +673,7 @@ int main(int argc, char **argv)
 
 	struct uart uart;
 	uart_attach(&mem, &uart, stdout);
+	uart.tx_immediate = fast_uart;
 
 	struct periph periph;
 	periph_attach(&mem, &periph);

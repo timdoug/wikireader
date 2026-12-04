@@ -98,6 +98,25 @@ int main(void)
     mem_write(&m, REG + 0xb00, 1, 'c');
     assert(mem_read(&m, REG + 0xb02, 1) & 2);     /* untimed: at once */
 
+    /* Immediate console output leaves the guest clock and RX path active. */
+    u.tx_immediate = true;
+    uart_reset(&u);
+    uart_set_clock(&u, &clock);
+    mem_write(&m, REG + 0xb03, 1, 0xc3);
+    mem_write(&m, REG + 0x286, 1, 4);
+    size_t output_start = u.capture_len;
+    mem_write(&m, REG + 0xb00, 1, 'g');
+    assert(mem_read(&m, REG + 0x286, 1) & 4);
+    mem_write(&m, REG + 0x286, 1, 4);
+    mem_write(&m, REG + 0xb00, 1, 'h');
+    assert(mem_read(&m, REG + 0x286, 1) & 4);
+    assert(mem_read(&m, REG + 0xb02, 1) == 2);
+    assert(!uart_deadline(&u, &at));
+    assert(u.capture_len == output_start + 2 &&
+           u.capture[output_start] == 'g' && u.capture[output_start + 1] == 'h');
+    assert(uart_receive(&u, 'S'));
+    assert(mem_read(&m, REG + 0xb01, 1) == 'S');
+
     /* With either EFSIO gate off the port is dead: writes are dropped,
        reads are zero, input is refused and no interrupt is raised.  Both
        gates are on at reset; the kernel has to keep them that way. */
@@ -128,6 +147,6 @@ int main(void)
         uart_set_cmu(&u, NULL);
     }
     mem_free(&m);
-    puts("UART FIFO/IRQ/reset: PASS");
+    puts("UART FIFO/IRQ/reset and immediate console output: PASS");
     return 0;
 }

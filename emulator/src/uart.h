@@ -18,6 +18,7 @@ struct uart {
 	unsigned long gated_accesses;         /* register traffic while unclocked */
 	uint64_t      tx_done;                /* when the shift register frees */
 	bool          tx_buffered;            /* a byte waiting behind it */
+	bool          tx_immediate;           /* complete console output on write */
 	unsigned long tx_count;
 	char          capture[4096];
 	size_t        capture_len;

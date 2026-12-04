@@ -75,8 +75,10 @@ def run_batch(output, assets, index, batch, args, fmt_archive=None):
              "--file", f"zoneinfo.zip={SDK / 'lib/time/zoneinfo.zip'}"]
     commands = []
     emulator_args = []
+    if args.fast_uart:
+        emulator_args.append("--fast-uart")
     if args.ram_mib > 32:
-        emulator_args = ["--", "--ram-mib", str(args.ram_mib)]
+        emulator_args += ["--ram-mib", str(args.ram_mib)]
         min_memory_kib = args.ram_mib * 960
         commands += ["read -r _ mem_kib _ </proc/meminfo",
                      'echo "GOTEST-MEMORY-KIB $mem_kib"',
@@ -128,7 +130,7 @@ def run_batch(output, assets, index, batch, args, fmt_archive=None):
                         "--rootfs", args.rootfs, "--cycles", str(cycles), "--output", directory,
                         "--emulator", args.emulator,
                         "--file", f"tests.sh={script}", *files, "sleep 1; sh /mnt/sd/tests.sh",
-                        *emulator_args],
+                        *(["--", *emulator_args] if emulator_args else [])],
                        cwd=ROOT, stdout=log, stderr=subprocess.STDOUT, check=False)
     serial = directory / "serial.log"
     transcript = serial.read_text(errors="replace") if serial.exists() else ""
@@ -182,6 +184,8 @@ def main():
     parser.add_argument("--rootfs", type=Path, default=IMAGE / "linux.img")
     parser.add_argument("--emulator", type=Path, default=ROOT / "emulator/wremu",
                         help="path to an alternate wremu executable")
+    parser.add_argument("--fast-uart", action="store_true",
+                        help="disable the emulator's console output baud delays")
     parser.add_argument("--ram-mib", type=int, choices=[32, 256, 1024, 2048], default=32,
                         help="emulator SDRAM capacity (default 32)")
     parser.add_argument("--full", action="store_true", help="run without Go's short-test flag")

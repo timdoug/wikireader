@@ -12,7 +12,7 @@
  * console where this model charged nothing.  The frame comes from the baud
  * rate registers as the firmware programs them: a bit is 2 * (BRTRD + 1)
  * DIVMD clocks, and the EFSIF runs from the CPU's clock here.  Without a
- * clock (the tests) a write completes at once, as before.
+ * clock or with immediate console output, a write completes at once.
  */
 
 #include <stdio.h>
@@ -172,7 +172,7 @@ static bool uart_mmio(void *ctx, uint32_t off, unsigned size, uint32_t *val,
 		case OFF_TXD:
 			/* A free shifter takes the byte and the buffer is empty
 			   again at once; a busy one leaves it waiting. */
-			if (u->clock) {
+			if (u->clock && !u->tx_immediate) {
 				uart_settle(u);
 				if (*u->clock >= u->tx_done) {
 					u->tx_done = *u->clock + uart_frame(u);

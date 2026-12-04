@@ -67,6 +67,11 @@ The runner uses Go's short-test mode by default. Use `-v` to record individual
 test cases, `--run` to select test names, or `--batch-size 1` to boot a fresh
 kernel for each package. Repeat `--test-arg=ARG` to pass package-specific flags
 to the test binary.
+Use `--fast-uart` for functional runs that produce a lot of console output.
+The flag completes console transmission immediately. The default models
+the hardware baud rate for timing comparisons. In serial A/B runs on the
+same emulator binary, `internal/zstd` went from 64.9 to 59.6 host seconds
+and `crypto/hmac` went from 55.9 to 52.0. All reported case verdicts matched.
 The guest allows the Go test timeout plus 15 seconds for program
 initialization and execution, so a stall before the test timer starts can't
 stop the batch.

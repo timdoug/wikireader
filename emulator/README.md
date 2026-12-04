@@ -438,6 +438,7 @@ data.
 | `-H` | Profile executed addresses. |
 | `-X ADDR[,NAME]` | Count entries, report the longest gaps, and list the eight most frequent callers (the return address at entry; resolve with `addr2line`). |
 | `-Y A,B`, `-y M,N` | Limit profiling by address or guest-time interval. |
+| `--fast-uart` | Complete console transmission immediately for functional runs. |
 | `-F FILE` | Write non-empty profile buckets: address, instructions, MCLK cycles, cycles waiting for the fetch, SDRAM row activations. Buckets cover 2 MB of SDRAM and, separately, the internal RAMs, so code in A0 RAM or IVRAM is never confused with the kernel or application at the same SDRAM offset. |
 | `-Z ADDR` | Rebase the scripted input timeline on the first hit of `ADDR`. |
 
