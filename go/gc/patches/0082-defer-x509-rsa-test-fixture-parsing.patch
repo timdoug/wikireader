@@ -1,0 +1,179 @@
+diff --git a/src/crypto/x509/verify_test.go b/src/crypto/x509/verify_test.go
+--- a/src/crypto/x509/verify_test.go
++++ b/src/crypto/x509/verify_test.go
+@@ -27,4 +27,5 @@
+ 	"strconv"
+ 	"strings"
++	"sync"
+ 	"testing"
+ 	"time"
+@@ -36,4 +37,5 @@
+ 	intermediates []string
+ 	roots         []string
++	makeCerts     func() (string, []string)
+ 	currentTime   int64
+ 	dnsName       string
+@@ -94,7 +96,10 @@
+ 	},
+ 	{
+-		name:        "TooManyDNS",
+-		leaf:        generatePEMCertWithRepeatSAN(1677615892, 200, "fake.dns"),
+-		roots:       []string{generatePEMCertWithRepeatSAN(1677615892, 200, "fake.dns")},
++		name: "TooManyDNS",
++		makeCerts: sync.OnceValues(func() (string, []string) {
++			leaf := generatePEMCertWithRepeatSAN(1677615892, 200, "fake.dns")
++			roots := []string{generatePEMCertWithRepeatSAN(1677615892, 200, "fake.dns")}
++			return leaf, roots
++		}),
+ 		currentTime: 1677615892,
+ 		dnsName:     "www.example.com",
+@@ -104,7 +109,10 @@
+ 	},
+ 	{
+-		name:        "TooManyIPs",
+-		leaf:        generatePEMCertWithRepeatSAN(1677615892, 150, "4.3.2.1"),
+-		roots:       []string{generatePEMCertWithRepeatSAN(1677615892, 150, "4.3.2.1")},
++		name: "TooManyIPs",
++		makeCerts: sync.OnceValues(func() (string, []string) {
++			leaf := generatePEMCertWithRepeatSAN(1677615892, 150, "4.3.2.1")
++			roots := []string{generatePEMCertWithRepeatSAN(1677615892, 150, "4.3.2.1")}
++			return leaf, roots
++		}),
+ 		currentTime: 1677615892,
+ 		dnsName:     "1.2.3.4",
+@@ -440,4 +448,8 @@
+ 
+ func testVerify(t *testing.T, test verifyTest, useSystemRoots bool) {
++	if test.makeCerts != nil {
++		test.leaf, test.roots = test.makeCerts()
++	}
++
+ 	opts := VerifyOptions{
+ 		Intermediates: NewCertPool(),
+diff --git a/src/crypto/x509/x509_test.go b/src/crypto/x509/x509_test.go
+--- a/src/crypto/x509/x509_test.go
++++ b/src/crypto/x509/x509_test.go
+@@ -38,4 +38,5 @@
+ 	"slices"
+ 	"strings"
++	"sync"
+ 	"testing"
+ 	"time"
+@@ -212,14 +213,13 @@
+ }
+ 
+-var testPrivateKey *rsa.PrivateKey
+-
+-func init() {
++// Load the RSA fixture only when a test uses it.
++var testPrivateKey = sync.OnceValue(func() *rsa.PrivateKey {
+ 	block, _ := pem.Decode([]byte(pemPrivateKey))
+-
+-	var err error
+-	if testPrivateKey, err = ParsePKCS1PrivateKey(block.Bytes); err != nil {
++	key, err := ParsePKCS1PrivateKey(block.Bytes)
++	if err != nil {
+ 		panic("Failed to parse private key: " + err.Error())
+ 	}
+-}
++	return key
++})
+ 
+ func bigFromString(s string) *big.Int {
+@@ -703,11 +703,11 @@
+ 	}
+ 	tests := []test{
+-		{"RSA/RSA", &testPrivateKey.PublicKey, testPrivateKey, true, SHA384WithRSA},
+-		{"RSA/ECDSA", &testPrivateKey.PublicKey, ecdsaPriv, false, ECDSAWithSHA384},
+-		{"ECDSA/RSA", &ecdsaPriv.PublicKey, testPrivateKey, false, SHA256WithRSA},
++		{"RSA/RSA", &testPrivateKey().PublicKey, testPrivateKey(), true, SHA384WithRSA},
++		{"RSA/ECDSA", &testPrivateKey().PublicKey, ecdsaPriv, false, ECDSAWithSHA384},
++		{"ECDSA/RSA", &ecdsaPriv.PublicKey, testPrivateKey(), false, SHA256WithRSA},
+ 		{"ECDSA/ECDSA", &ecdsaPriv.PublicKey, ecdsaPriv, true, ECDSAWithSHA256},
+-		{"RSAPSS/RSAPSS", &testPrivateKey.PublicKey, testPrivateKey, true, SHA256WithRSAPSS},
+-		{"ECDSA/RSAPSS", &ecdsaPriv.PublicKey, testPrivateKey, false, SHA256WithRSAPSS},
+-		{"RSAPSS/ECDSA", &testPrivateKey.PublicKey, ecdsaPriv, false, ECDSAWithSHA384},
++		{"RSAPSS/RSAPSS", &testPrivateKey().PublicKey, testPrivateKey(), true, SHA256WithRSAPSS},
++		{"ECDSA/RSAPSS", &ecdsaPriv.PublicKey, testPrivateKey(), false, SHA256WithRSAPSS},
++		{"RSAPSS/ECDSA", &testPrivateKey().PublicKey, ecdsaPriv, false, ECDSAWithSHA384},
+ 		{"Ed25519", ed25519Pub, ed25519Priv, true, PureEd25519},
+ 	}
+@@ -1511,6 +1511,6 @@
+ 	}
+ 	tests := []test{
+-		{"RSA", testPrivateKey, SHA256WithRSA},
+-		{"RSA-PSS-SHA256", testPrivateKey, SHA256WithRSAPSS},
++		{"RSA", testPrivateKey(), SHA256WithRSA},
++		{"RSA-PSS-SHA256", testPrivateKey(), SHA256WithRSAPSS},
+ 		{"ECDSA-256", ecdsa256Priv, ECDSAWithSHA256},
+ 		{"ECDSA-384", ecdsa384Priv, ECDSAWithSHA256},
+@@ -1573,5 +1573,5 @@
+ func marshalAndParseCSR(t *testing.T, template *CertificateRequest) *CertificateRequest {
+ 	t.Helper()
+-	derBytes, err := CreateCertificateRequest(rand.Reader, template, testPrivateKey)
++	derBytes, err := CreateCertificateRequest(rand.Reader, template, testPrivateKey())
+ 	if err != nil {
+ 		t.Fatal(err)
+@@ -1738,5 +1738,5 @@
+ func serialiseAndParse(t *testing.T, template *Certificate) *Certificate {
+ 	t.Helper()
+-	derBytes, err := CreateCertificate(rand.Reader, template, template, &testPrivateKey.PublicKey, testPrivateKey)
++	derBytes, err := CreateCertificate(rand.Reader, template, template, &testPrivateKey().PublicKey, testPrivateKey())
+ 	if err != nil {
+ 		t.Fatalf("failed to create certificate: %s", err)
+@@ -1775,5 +1775,5 @@
+ 
+ 	template.MaxPathLen = 5
+-	if _, err := CreateCertificate(rand.Reader, template, template, &testPrivateKey.PublicKey, testPrivateKey); err == nil {
++	if _, err := CreateCertificate(rand.Reader, template, template, &testPrivateKey().PublicKey, testPrivateKey()); err == nil {
+ 		t.Error("specifying a MaxPathLen when IsCA is false should fail")
+ 	}
+@@ -1781,5 +1781,5 @@
+ 	template.MaxPathLen = 0
+ 	template.MaxPathLenZero = true
+-	if _, err := CreateCertificate(rand.Reader, template, template, &testPrivateKey.PublicKey, testPrivateKey); err == nil {
++	if _, err := CreateCertificate(rand.Reader, template, template, &testPrivateKey().PublicKey, testPrivateKey()); err == nil {
+ 		t.Error("setting MaxPathLenZero when IsCA is false should fail")
+ 	}
+@@ -2461,5 +2461,5 @@
+ 
+ 	for range 100 {
+-		derBytes, err := CreateCertificate(rand.Reader, &template, &template, &testPrivateKey.PublicKey, testPrivateKey)
++		derBytes, err := CreateCertificate(rand.Reader, &template, &template, &testPrivateKey().PublicKey, testPrivateKey())
+ 		if err != nil {
+ 			t.Fatalf("failed to create certificate: %s", err)
+@@ -2492,5 +2492,5 @@
+ 	}
+ 
+-	derBytes, err := CreateCertificate(rand.Reader, &template, &template, &testPrivateKey.PublicKey, testPrivateKey)
++	derBytes, err := CreateCertificate(rand.Reader, &template, &template, &testPrivateKey().PublicKey, testPrivateKey())
+ 	if err != nil {
+ 		t.Fatalf("failed to create certificate: %s", err)
+@@ -3169,5 +3169,5 @@
+ 	}
+ 
+-	_, err := CreateCertificate(rand.Reader, template, template, testPrivateKey.Public(), testPrivateKey)
++	_, err := CreateCertificate(rand.Reader, template, template, testPrivateKey().Public(), testPrivateKey())
+ 	if !strings.Contains(err.Error(), errorContains) {
+ 		t.Errorf("expected error containing %q, got %s", errorContains, err)
+@@ -3328,5 +3328,5 @@
+ 	}
+ 	expectedErr := "signature returned by signer is invalid"
+-	_, err := CreateCertificate(rand.Reader, template, template, testPrivateKey.Public(), &brokenSigner{testPrivateKey.Public()})
++	_, err := CreateCertificate(rand.Reader, template, template, testPrivateKey().Public(), &brokenSigner{testPrivateKey().Public()})
+ 	if err == nil {
+ 		t.Fatal("expected CreateCertificate to fail with a broken signer")
+@@ -3337,5 +3337,5 @@
+ 
+ func TestMismatchedTemplateSignatureAlgorithm(t *testing.T) {
+-	rsaPriv := testPrivateKey
++	rsaPriv := testPrivateKey()
+ 	ecdsaPriv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+ 	if err != nil {
+@@ -3488,5 +3488,5 @@
+ 		SignatureAlgorithm: sigAlg,
+ 	}
+-	_, err := CreateCertificate(rand.Reader, template, template, testPrivateKey.Public(), &brokenSigner{testPrivateKey.Public()})
++	_, err := CreateCertificate(rand.Reader, template, template, testPrivateKey().Public(), &brokenSigner{testPrivateKey().Public()})
+ 	if err == nil {
+ 		t.Fatal("CreateCertificate didn't fail when SignatureAlgorithm = MD5WithRSA")
