@@ -104,9 +104,9 @@ profile, with 1 GiB for the `runtime` run.
 
 | Result | Packages |
 | --- | ---: |
-| Passed an unfiltered short-mode run | 147 |
+| Passed an unfiltered short-mode run | 148 |
 | Verified across split runs | 7 |
-| Attempted without a complete pass | 27 |
+| Attempted without a complete pass | 26 |
 | Awaiting a recorded run | 77 |
 | Zero runnable cases in this setup | 3 |
 
@@ -114,9 +114,10 @@ The split runs account for every listed top-level case in `database/sql`,
 `fmt`, `go/parser`, `hash/maphash`, `math/rand`, `math/rand/v2`, and `os`.
 As usual in short mode, a passing suite can include skips. The per-package
 ledger is local to the test workspace at
-`go/work/gc/stdlib-recheck/package-coverage.tsv`. The final `go/doc/comment`
-run completed all 100 wrap groups in
-`go/work/gc/package-tests/run-b5y_reit/batch-000/serial.log`.
+`go/work/gc/stdlib-recheck/package-coverage.tsv`. The `go/doc/comment` run
+completed all 100 wrap groups. The `go/printer` run passed with
+`--test-arg=-golden-timeout=60s`. Its two expression fixtures took 12.78
+and 10.15 guest seconds, above the default 10-second limit.
 
 The sweep caught a C33 kernel user-pointer validation error, a C33
 64-bit atomic alignment issue, and a file descriptor leak in the `os.Root`
@@ -127,15 +128,13 @@ isn't a host wall-clock estimate for the rest of the sweep.
 
 ### Open work
 
-1. Finish `go/printer` with `--test-arg=-golden-timeout=60s`. Two expression
-   fixtures exceeded the default 10-second limit in the earlier run.
-2. Finish `net` with its source fixtures and loopback enabled. The latest
+1. Finish `net` with its source fixtures and loopback enabled. The earlier
    replay passed all six sendfile tests and reached `TestSplice` before
    the sweep paused. The `net/http` test groups are listed in
    `go/work/gc/continued/net-http-plan.tsv`.
-3. Resume the other suites in serial batches to limit host CPU use. The
+2. Resume the other suites in serial batches to limit host CPU use. The
    rebuilt binaries are under `go/work/gc/package-tests/run-75_u21zg/`
    and the matching source image is `go/work/gc/continued/rebuilt-fixtures.img`.
-4. Verify an end-to-end `go build` inside the guest. The Go driver printed
+3. Verify an end-to-end `go build` inside the guest. The Go driver printed
    `go1.27.4 linux/c33` on the 1 GiB profile. Suites that require cgo also
    need cgo support, while the current runner uses `CGO_ENABLED=0`.
