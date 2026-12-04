@@ -1,0 +1,87 @@
+diff --git a/src/runtime/vlrt.go b/src/runtime/vlrt.go
+--- a/src/runtime/vlrt.go
++++ b/src/runtime/vlrt.go
+@@ -27,7 +27,10 @@
+ 
+ package runtime
+ 
+-import "unsafe"
++import (
++	"math/bits"
++	"unsafe"
++)
+ 
+ const (
+ 	sign32 = 1 << (32 - 1)
+@@ -223,6 +226,9 @@
+ 
+ //go:nosplit
+ func dodiv(n, d uint64) (q, r uint64) {
++	if GOARCH == "c33" && uint32(d>>32) == 0 {
++		return c33Div64By32(n, uint32(d))
++	}
+ 	if GOARCH == "arm" || GOARCH == "c33" {
+ 		// These cores need software division.
+ 		return slowdodiv(n, d)
+@@ -264,6 +270,61 @@
+ 	return uint64(qhi)<<32 + uint64(qlo), uint64(rlo)
+ }
+ 
++// c33Div64By32 divides a 64-bit dividend by a 32-bit divisor using C33's
++// word division. The two low quotient digits use the algorithm in
++// math/bits.Div64, scaled to 16-bit digits.
++//
++//go:nosplit
++func c33Div64By32(n uint64, d uint32) (q, r uint64) {
++	if d == 0 {
++		panicdivide()
++	}
++
++	hi, lo := uint32(n>>32), uint32(n)
++	var qhi uint32
++	if hi >= d {
++		qhi = hi / d
++		hi -= qhi * d
++	}
++	if hi == 0 {
++		qlo := lo / d
++		return uint64(qhi)<<32 | uint64(qlo), uint64(lo - qlo*d)
++	}
++
++	const base = 1 << 16
++	s := uint(bits.LeadingZeros32(d))
++	d <<= s
++	dhi, dlo := d>>16, d&(base-1)
++	top := hi<<s | lo>>(32-s)
++	lo <<= s
++	middle, bottom := lo>>16, lo&(base-1)
++
++	q1 := top / dhi
++	rhat := top - q1*dhi
++	for q1 >= base || q1*dlo > rhat*base+middle {
++		q1--
++		rhat += dhi
++		if rhat >= base {
++			break
++		}
++	}
++
++	next := top*base + middle - q1*d
++	q0 := next / dhi
++	rhat = next - q0*dhi
++	for q0 >= base || q0*dlo > rhat*base+bottom {
++		q0--
++		rhat += dhi
++		if rhat >= base {
++			break
++		}
++	}
++
++	qlo := q1*base + q0
++	remainder := (next*base + bottom - q0*d) >> s
++	return uint64(qhi)<<32 | uint64(qlo), uint64(remainder)
++}
++
+ //go:nosplit
+ func slowdodiv(n, d uint64) (q, r uint64) {
+ 	if d == 0 {
