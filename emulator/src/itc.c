@@ -17,7 +17,8 @@
 #include "itc.h"
 
 /* Priority register offsets within the block, from samo-lib/include/regs.h. */
-#define PP23L      (0x261u - ITC_BASE)   /* port input 2 low, input 3 high */
+#define PP01L      (0x260u - ITC_BASE)   /* port input 0 low, input 1 high */
+#define PP23L     (0x261u - ITC_BASE)   /* port input 2 low, input 3 high */
 #define PK01L      (0x262u - ITC_BASE)   /* key input 0 low, input 1 high */
 #define PHSD01L    (0x263u - ITC_BASE)   /* HSDMA 0 low, HSDMA 1 high */
 #define PHSD23L    (0x264u - ITC_BASE)   /* HSDMA 2 low, HSDMA 3 high */
@@ -114,10 +115,18 @@ unsigned itc_priority(const struct itc *t, unsigned vector)
 		return (t->reg[preg[channel / 2]] >> (channel & 1u ? 4 : 0)) & 0x7;
 	}
 	switch (vector) {
+	case 16:
+		return t->reg[PP01L] & 0x7;        /* port input 0 */
+	case 17:
+		return (t->reg[PP01L] >> 4) & 0x7; /* port input 1 */
+	case 18:
+		return t->reg[PP23L] & 0x7;        /* port input 2 */
 	case 19:
 		return (t->reg[PP23L] >> 4) & 0x7; /* port input 3 */
 	case 20:
 		return t->reg[PK01L] & 0x7;        /* key input 0 */
+	case 21:
+		return (t->reg[PK01L] >> 4) & 0x7; /* key input 1 */
 	case VEC_SERIAL0_ERR:
 	case VEC_SERIAL0_RX:
 	case VEC_SERIAL0_TX:
@@ -154,8 +163,9 @@ bool itc_enabled(const struct itc *t, unsigned vector)
 			(1u << (2u + 4u * (channel & 1u) + is_a))) != 0;
 	}
 	switch (vector) {
-	case 19: return (t->reg[EK01_EP03] & (1u << 3)) != 0; /* port input 3 */
-	case 20: return (t->reg[EK01_EP03] & (1u << 4)) != 0; /* key input 0 */
+	case 16: case 17: case 18: case 19: case 20: case 21:
+		/* Port inputs 0-3, then key inputs 0 and 1. */
+		return (t->reg[EK01_EP03] & (1u << (vector - 16))) != 0;
 	case 56: return (t->reg[ESIF01] & (1u << 0)) != 0;  /* serial 0 error */
 	case 57: return (t->reg[ESIF01] & (1u << 1)) != 0;  /* serial 0 rx    */
 	case 58: return (t->reg[ESIF01] & (1u << 2)) != 0;  /* serial 0 tx    */
@@ -176,7 +186,7 @@ bool itc_next_irq(const struct itc *t, unsigned *vector, unsigned *priority)
 {
 	/* Candidate bits follow Table III.2.1.1.1's fixed priority order.
 	 * Read live registers, including flags set directly by DMA. */
-	unsigned port = t->reg[FK01_FP03] & t->reg[EK01_EP03] & 0x18u;
+	unsigned port = t->reg[FK01_FP03] & t->reg[EK01_EP03] & 0x3fu;
 	unsigned dma = t->reg[FDMA] & t->reg[EDMA] & 0x0fu;
 	unsigned timer01 = t->reg[F16T01] & t->reg[E16T01] & 0xccu;
 	unsigned timer23 = t->reg[F16T23] & t->reg[E16T23] & 0xccu;
@@ -186,17 +196,17 @@ bool itc_next_irq(const struct itc *t, unsigned *vector, unsigned *priority)
 	 * before paying to pack candidate bits; retain the original fast path. */
 	if (!(port | dma | timer01 | timer23 | timer45 | serial))
 		return false;
-	uint32_t pending = (port >> 3) | (dma << 2) |
-		(timer_candidates(timer01) << 6) |
-		(timer_candidates(timer23) << 10) |
-		(timer_candidates(timer45) << 14) | (serial << 18);
+	uint32_t pending = port | (dma << 6) |
+		(timer_candidates(timer01) << 10) |
+		(timer_candidates(timer23) << 14) |
+		(timer_candidates(timer45) << 18) | (serial << 22);
 	static const uint8_t vectors[] = {
-		19, 20, 22, 23, 24, 25,
+		16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
 		30, 31, 34, 35, 38, 39, 42, 43, 46, 47, 50, 51,
 		56, 57, 58, 60, 61, 62
 	};
 	static const uint8_t preg[] = {
-		PP23L, PK01L, PHSD01L, PHSD01L, PHSD23L, PHSD23L,
+		PP01L, PP01L, PP23L, PP23L, PK01L, PK01L, PHSD01L, PHSD01L, PHSD23L, PHSD23L,
 		P16T01, P16T01, P16T01, P16T01,
 		P16T23, P16T23, P16T23, P16T23,
 		P16T45, P16T45, P16T45, P16T45,
@@ -204,7 +214,7 @@ bool itc_next_irq(const struct itc *t, unsigned *vector, unsigned *priority)
 		PSI01_PAD, PSI01_PAD, PSI01_PAD
 	};
 	static const uint8_t shift[] = {
-		4, 0, 0, 4, 0, 4,
+		0, 4, 0, 4, 0, 4, 0, 4, 0, 4,
 		0, 0, 4, 4, 0, 0, 4, 4, 0, 0, 4, 4,
 		4, 4, 4, 0, 0, 0
 	};
@@ -241,8 +251,10 @@ void itc_set_flag(struct itc *t, unsigned vector)
 		return;
 	}
 	switch (vector) {
-	case 19: t->reg[FK01_FP03] |= 1u << 3; break;  /* port input 3 */
-	case 20: t->reg[FK01_FP03] |= 1u << 4; break;  /* key input 0 */
+	case 16: case 17: case 18: case 19: case 20: case 21:
+		/* Port inputs 0-3, then key inputs 0 and 1. */
+		t->reg[FK01_FP03] |= 1u << (vector - 16);
+		break;
 	case 56: case 57: case 58:
 	case 60: case 61: case 62:
 		/* error/rx/tx are bits 0/1/2 for ch0 and 3/4/5 for ch1. */

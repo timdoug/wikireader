@@ -72,8 +72,12 @@ struct s1c33_itc_source {
 		       .priority = (pri), .shift = (pri_shift) }
 
 static const struct s1c33_itc_source s1c33_itc_sources[S1C33_ITC_VECTORS] = {
+	S1C33_SOURCE(16, 0, 0, 0x0, 0),	/* port input 0 */
+	S1C33_SOURCE(17, 0, 1, 0x0, 4),	/* port input 1 */
+	S1C33_SOURCE(18, 0, 2, 0x1, 0),	/* port input 2 */
 	S1C33_SOURCE(19, 0, 3, 0x1, 4),	/* port input 3 */
 	S1C33_SOURCE(20, 0, 4, 0x2, 0),	/* key input 0 */
+	S1C33_SOURCE(21, 0, 5, 0x2, 4),	/* key input 1 */
 	S1C33_SOURCE(22, 1, 0, 0x3, 0),	/* HSDMA0 */
 	S1C33_SOURCE(23, 1, 1, 0x3, 4),	/* HSDMA1 */
 	S1C33_SOURCE(24, 1, 2, 0x4, 0),	/* HSDMA2 */

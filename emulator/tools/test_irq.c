@@ -75,7 +75,7 @@ static void check_pending_groups(void)
 	 * Include reserved bits, mismatched flag/enables, zero priorities,
 	 * simultaneous causes and repeated reads of the same register state. */
 	static const uint8_t vectors[6][8] = {
-		{0, 0, 0, 19, 20, 0, 0, 0},
+		{16, 17, 18, 19, 20, 21, 0, 0},
 		{22, 23, 24, 25, 0, 0, 0, 0},
 		{0, 0, 30, 31, 0, 0, 34, 35},
 		{0, 0, 38, 39, 0, 0, 42, 43},
