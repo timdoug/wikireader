@@ -114,10 +114,10 @@ cross-built with the rebuilt SDK. The package sweep primarily uses the
 
 | Result | Packages |
 | --- | ---: |
-| Passed an unfiltered short-mode run | 208 |
+| Passed an unfiltered short-mode run | 210 |
 | Verified across split runs | 10 |
 | Attempted without a complete pass | 26 |
-| Awaiting a recorded run | 13 |
+| Awaiting a recorded run | 11 |
 | Zero runnable cases in this setup | 4 |
 
 The split runs account for every listed top-level case in `compress/flate`,
@@ -203,6 +203,14 @@ from the original rational references. The previous run reached its
 six-minute deadline during `TestCompress`. The case passed in 0.62 guest
 seconds with the integer reference.
 
+The C33 assembler preserves distinct address pools for inlined closures
+after the Go object writer strips their inline hashes. The rebuilt compiler
+passed the `runtime/pprof` multithreaded CPU profiling case that previously
+panicked. The `crypto/dsa` short suite passed in 22 guest seconds, with
+three passes and two short-mode skips. The public `crypto/mlkem` suite
+passed in 196 guest seconds, including all 100 iterations of its
+accumulated test.
+
 The sweep caught a C33 kernel user-pointer validation error, a C33
 64-bit atomic alignment issue, and a file descriptor leak in the `os.Root`
 test helper. Those fixes are in `5e627428`, `45b5ac98`, and `032b0728`.
@@ -216,7 +224,7 @@ isn't a host wall-clock estimate for the rest of the sweep.
    under `go/work/gc/package-tests/run-meiyzz_z/` and the current source
    fixture is `go/work/gc/continued/fixtures-0056.img`.
 2. Continue `net/http` with its source fixtures and loopback enabled.
-   Split runs account for 150 of the 630 cases listed by the C33 test
+   Split runs account for 219 of the 630 cases listed by the C33 test
    driver. The per-case ledger is
    `go/work/gc/continued/net-http-current-cases.tsv`.
 3. Return to the CPU-heavy suites after the lighter batches. The Gob and RSA
