@@ -343,6 +343,72 @@ Apple silicon can also translate C33 blocks to ARM64 in this mode. Other hosts
 use the functional interpreter. Use the default timing model for hardware
 comparisons, display pacing, and CPU tracing.
 
+#### What drove the speedup
+
+A host sample of Zstandard put 1,040 of 3,400 samples directly in `c33_step`,
+498 in `dma_poll`, and 504 in SDRAM timing functions. Even eliminating the
+work attributed directly to `c33_step` would have yielded about 1.44× under
+that distribution. Instruction dispatch, memory timing, and device polling
+all mattered.
+
+Skipping empty DMA polls reduced work in the timed emulator. Immediate UART
+output saved 8.2% on Zstandard and 7.1% on HMAC in separate comparisons. Both
+changes were useful on their own, and the larger speedup came from changing
+how the CPU and devices share the run loop.
+
+| Experiment | Workload | Host wall time | Finding |
+| --- | --- | ---: | --- |
+| Packed decode table | Linux runtime benchmark | 16.55 → 22.04 s | Each instruction still paid for fetching and dispatch. The cached path cost more end to end. |
+| Instruction batching with the existing timed CPU | Linux runtime benchmark | 14.81 → 16.53 s | The prototype preserved guest work and increased host time. |
+| Native fill, then native copy | Go Zstandard | 48.09 → 46.00 s for fill. 44.61 → 43.44 s for copy on top of fill. | Each loop covered a small share of the run. |
+| ARM64 blocks with the per-instruction dispatcher | Go Zstandard | 63.07 → 65.58 s | About 20% of guest instructions ran in native code. Only 15 million of 279 million dispatch attempts retired instructions. |
+| ARM64 blocks and a shared scheduler | Go Zstandard | 60.52 → 29.97 s | Native blocks and functional interpreter fallback ran under the same deadlines. Native coverage was still about 20%. |
+
+Precompiled traces handled another 44.6 million Zstandard instructions with
+native fill and copy enabled. The control run was interrupted, so that
+experiment established coverage only.
+
+The shared scheduler prototype counted 186 million dispatch failures after
+the bounded hash table ran out of slots in its probe window. Indexing
+translated blocks by guest RAM page and instruction address eliminated those
+failures in the measured runs. Native coverage reached about 58% in both
+Zstandard and HMAC.
+
+Linked blocks keep registers live across branches and calls. Both the ARM64
+engine and the functional interpreter can access ordinary SDRAM directly.
+The scheduler limits execution using SD, DMA, timer, UART, and watchdog
+deadlines, together with the limits for host input and retired instructions.
+The interpreter handles MMIO, faults, and unsupported instructions. Writes to
+translated pages invalidate cached code, including blocks that cross into a
+written page.
+
+#### Go package measurements
+
+These single-worker runs used the same ordinary LTO emulator binary, guest
+kernel, saved test binaries, and fixtures, with 256 MiB SDRAM and `--fast-uart`
+in both arms. Host wall time covers emulator launch through guest poweroff.
+The runs compared individual PASS and SKIP verdicts and used one pair per
+package, with the run order reversed for the second package.
+
+| Go package | Interpreter | `--fast-cpu` | Speedup | Matching case verdicts |
+| --- | ---: | ---: | ---: | ---: |
+| `internal/zstd` | 62.34 s | 20.70 s | 3.01× | 558 |
+| `crypto/hmac` | 61.91 s | 19.57 s | 3.16× | 234 |
+
+Separate runs with the rebuilt PGO interpreter took 45.08 s for Zstandard
+and 39.08 s for HMAC. The final `--fast-cpu` runs ranged from 20.70 to 29.71 s
+and 19.57 to 25.58 s respectively. The guest instruction counts and simulated
+time also changed under functional timing. These measurements describe the
+wall-clock cost of completing the two short-test workloads.
+
+Use the [Go runner](../go/gc/README.md#run) with `--jobs 1 --batch-size 1` and
+reuse the kernel, binaries, and fixtures when comparing the two modes.
+`make -C emulator test-fast-cpu` checks the functional memory deadline and
+compares the ARM64 backend with the interpreter on Apple silicon. The CPU ISA,
+exception, DMA timeline, and CPU/DMA ordering tests also passed. The
+[benchmark record](tools/fast-cpu-speed-2026-12-04.json) includes input hashes,
+run order, guest counters, and the exploratory measurements.
+
 ### Decoded-block experiments
 
 Two decoded-block prototypes were evaluated on 2026-10-03. They cache up to

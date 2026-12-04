@@ -73,6 +73,8 @@ With 256 MiB SDRAM and `--fast-uart` in both modes, serial runs of the same
 emulator build and guest binaries took 62.3 vs 20.7 host seconds for
 `internal/zstd` and 61.9 vs 19.6 for `crypto/hmac`. All reported case verdicts
 matched.
+[Emulator performance findings](../../emulator/README.md#functional-cpu-mode)
+cover the execution changes and the benchmark setup.
 
 Use `--fast-uart` for functional runs that produce a lot of console output.
 The flag completes console transmission immediately. The default models
