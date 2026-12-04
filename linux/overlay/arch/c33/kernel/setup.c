@@ -2,6 +2,7 @@
 #include <linux/export.h>
 #include <linux/init.h>
 #include <linux/kernel.h>
+#include <linux/libfdt.h>
 #include <linux/memblock.h>
 #include <linux/mm.h>
 #include <linux/of_fdt.h>
@@ -27,11 +28,20 @@ EXPORT_SYMBOL(memory_start);
 unsigned long memory_end;
 EXPORT_SYMBOL(memory_end);
 
-asmlinkage __visible void __init c33_start(int argc, char **argv);
+asmlinkage __visible void __init c33_start(unsigned long arg0,
+					   unsigned long arg1);
 
 /* The launcher's arguments, copied out of its memory before anything runs. */
 static char c33_launcher_args[COMMAND_LINE_SIZE] __initdata;
 static bool c33_launched __initdata;
+
+/*
+ * A bootloader other than Grifo enters with the FDT magic in %r6 and the
+ * physical address of a flattened device tree in %r7
+ * (Documentation/arch/c33/booting.rst).
+ */
+#define C33_BOOT_FDT_MAGIC 0xd00dfeedUL
+static void *c33_boot_fdt __initdata;
 
 static void early_uart_putc(char c)
 {
@@ -52,10 +62,10 @@ static void early_uart_puts(const char *s)
 /*
  * Grifo enters an application as code(argc, argv) with the arguments its
  * init.ini line carried, so the launcher can hand Linux a command line that is
- * editable on the card.  Nothing else on this machine can: a direct boot
- * arrives with whatever the loader left in those registers, so only trust them
- * when the incoming trap table says a launcher is resident, and copy the
- * strings out before the kernel is free to reuse that memory.
+ * editable on the card. A direct boot arrives with whatever the loader left
+ * in those registers, so they are trusted only when the incoming trap table
+ * is Grifo's, and the strings are copied out before the kernel reuses that
+ * memory.
  */
 static void __init c33_save_launcher_args(int argc, char **argv)
 {
@@ -88,7 +98,25 @@ static void __init c33_save_launcher_args(int argc, char **argv)
 	c33_launcher_args[used] = '\0';
 }
 
-asmlinkage __visible void __init c33_start(int argc, char **argv)
+/*
+ * The tree is used only if it lies above the kernel image, where clearing
+ * the BSS leaves it intact, and its header checks out; otherwise the boot
+ * continues on the built-in tree.
+ */
+static void __init c33_save_boot_fdt(unsigned long magic, unsigned long addr)
+{
+	if (magic != C33_BOOT_FDT_MAGIC)
+		return;
+	if ((addr & 7) || addr < (unsigned long)_end ||
+	    fdt_check_header((void *)addr)) {
+		early_uart_puts("\r\nC33 Linux: bad boot device tree\r\n");
+		return;
+	}
+	c33_boot_fdt = (void *)addr;
+}
+
+asmlinkage __visible void __init c33_start(unsigned long arg0,
+					   unsigned long arg1)
 {
 	unsigned long *p;
 
@@ -96,7 +124,9 @@ asmlinkage __visible void __init c33_start(int argc, char **argv)
 	     p < (unsigned long *)__bss_stop; p++)
 		*p = 0;
 
-	c33_save_launcher_args(argc, argv);
+	c33_save_launcher_args((int)arg0, (char **)arg1);
+	if (!c33_launched)
+		c33_save_boot_fdt(arg0, arg1);
 
 	/* Grifo arms a 20-second watchdog before starting an application. */
 	*C33_WATCHDOG_WRITE_PROTECT = 0x96;
@@ -144,18 +174,23 @@ static unsigned long __init c33_ram_size(void)
 
 void __init setup_arch(char **cmdline_p)
 {
-	unsigned long size = c33_ram_size();
+	void *fdt = c33_boot_fdt ?: __dtb_start;
+	unsigned long size;
 
 	c33_iram_init();
 
-	/*
-	 * The board is described by the device tree built into the kernel;
-	 * nothing loads one alongside it.  It has no /memory node, since the
-	 * SDRAM controller says how much there is, and no bootargs: the
-	 * command line is made below, after the scan would have set it.
-	 */
-	if (!early_init_dt_scan(__dtb_start, __pa(__dtb_start)))
+	if (!early_init_dt_scan(fdt, __pa(fdt)))
 		early_uart_puts("\r\nC33 Linux: no device tree\r\n");
+
+	/*
+	 * A bootloader's tree describes memory in /memory, and the scan has
+	 * added it to memblock. The built-in WikiReader tree omits /memory:
+	 * the address configuration in the SDRAM controller gives the size.
+	 */
+	if (memblock_phys_mem_size())
+		size = memblock_end_of_DRAM() - CONFIG_PHYSICAL_START;
+	else
+		size = c33_ram_size();
 
 	memory_start = PAGE_ALIGN((unsigned long)_end);
 	if (memory_start - CONFIG_PHYSICAL_START > size) {
@@ -166,31 +201,43 @@ void __init setup_arch(char **cmdline_p)
 	memory_end = CONFIG_PHYSICAL_START + size;
 
 	setup_initial_init_mm(_stext, _etext, _edata, _end);
-	memblock_add(CONFIG_PHYSICAL_START, size);
+	if (!memblock_phys_mem_size())
+		memblock_add(CONFIG_PHYSICAL_START, size);
 	memblock_reserve(CONFIG_PHYSICAL_START,
 			 memory_start - CONFIG_PHYSICAL_START);
+	early_init_fdt_reserve_self();
+	early_init_fdt_scan_reserved_mem();
 	pr_info("C33 memory: %lu MiB of SDRAM at %08x\n",
 		size >> 20, CONFIG_PHYSICAL_START);
 
-	/*
-	 * The launcher's arguments extend the built-in line rather than
-	 * replacing it, so a card entry carrying no arguments still gets a
-	 * console, and a later argument still wins over an earlier one.
-	 */
-	if (c33_launcher_args[0])
-		snprintf(boot_command_line, COMMAND_LINE_SIZE, "%s %s",
-			 CONFIG_CMDLINE, c33_launcher_args);
-	else
+	if (c33_launched) {
+		/*
+		 * The launcher's arguments extend the built-in line rather
+		 * than replacing it, so a card entry carrying no arguments
+		 * still gets a console, and a later argument still wins over
+		 * an earlier one.
+		 */
+		if (c33_launcher_args[0])
+			snprintf(boot_command_line, COMMAND_LINE_SIZE, "%s %s",
+				 CONFIG_CMDLINE, c33_launcher_args);
+		else
+			strscpy(boot_command_line, CONFIG_CMDLINE,
+				COMMAND_LINE_SIZE);
+	} else if (!c33_boot_fdt) {
+		/*
+		 * A direct boot is the bring-up and recovery path, so it
+		 * prints the whole boot log and runs the userspace
+		 * self-tests; from the launcher both are asked for by name on
+		 * the init.ini line. See the initramfs rcS.
+		 */
 		strscpy(boot_command_line, CONFIG_CMDLINE, COMMAND_LINE_SIZE);
-	/*
-	 * A direct boot is the bring-up and recovery path, so it prints the
-	 * whole boot log and runs the userspace self-tests; from the launcher
-	 * both are asked for by name on the init.ini line.  See the initramfs
-	 * rcS.
-	 */
-	if (!c33_launched)
 		strlcat(boot_command_line, " loglevel=7 wr.selftest",
 			COMMAND_LINE_SIZE);
+	}
+	/*
+	 * With a bootloader's tree, the scan has already set the line from
+	 * /chosen/bootargs, or from CONFIG_CMDLINE when bootargs is absent.
+	 */
 	*cmdline_p = boot_command_line;
 	parse_early_param();
 

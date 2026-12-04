@@ -41,7 +41,9 @@ config BUILTIN_DTB_NAME
 	default "wikireader"
 	help
 	  The board's device tree, from arch/c33/boot/dts, built into the
-	  kernel: Grifo loads the kernel alone.
+	  kernel. It is used when the kernel is entered without a device
+	  tree, which is how Grifo enters it. A bootloader passes its own
+	  tree as Documentation/arch/c33/booting.rst describes.
 
 config GENERIC_CSUM
 	def_bool y
