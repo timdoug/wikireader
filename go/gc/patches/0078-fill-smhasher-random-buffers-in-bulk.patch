@@ -1,0 +1,13 @@
+--- a/src/runtime/hash_test.go
++++ b/src/runtime/hash_test.go
+@@ -98,8 +98,8 @@
+ 			for i := 0; i < OFFMAX; i++ {
+ 				var b [KEYMAX + OFFMAX + 2*PAD]byte
+ 				var c [KEYMAX + OFFMAX + 2*PAD]byte
+-				randBytes(r, b[:])
+-				randBytes(r, c[:])
++				r.Read(b[:])
++				r.Read(c[:])
+ 				copy(c[PAD+i:PAD+i+n], b[PAD:PAD+n])
+ 				if BytesHash(b[PAD:PAD+n], 0) != BytesHash(c[PAD+i:PAD+i+n], 0) {
+ 					t.Errorf("hash depends on bytes outside key")
