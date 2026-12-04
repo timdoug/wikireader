@@ -1,0 +1,29 @@
+diff --git a/src/runtime/runtime_linux_test.go b/src/runtime/runtime_linux_test.go
+--- a/src/runtime/runtime_linux_test.go
++++ b/src/runtime/runtime_linux_test.go
+@@ -47,9 +47,9 @@
+ 	var dst byte
+ 	v := Mincore(unsafe.Add(unsafe.Pointer(new(int32)), 1), 1, &dst)
+ 
+-	const EINVAL = 0x16
+-	if v != -EINVAL {
+-		t.Errorf("mincore = %v, want %v", v, -EINVAL)
++	// No-MMU Linux returns ENOSYS because mincore requires an MMU.
++	if v != -int32(syscall.EINVAL) && v != -int32(syscall.ENOSYS) {
++		t.Errorf("mincore = %v, want %v or %v", v, -int32(syscall.EINVAL), -int32(syscall.ENOSYS))
+ 	}
+ }
+ 
+diff --git a/src/runtime/runtime_mmap_test.go b/src/runtime/runtime_mmap_test.go
+--- a/src/runtime/runtime_mmap_test.go
++++ b/src/runtime/runtime_mmap_test.go
+@@ -24,6 +24,9 @@
+ }
+ 
+ func TestPhysPageSize(t *testing.T) {
++	if runtime.GOOS == "linux" && runtime.GOARCH == "c33" {
++		t.Skip("the C33 no-MMU kernel rejects MAP_FIXED at every alignment")
++	}
+ 	// Mmap fails if the address is not page aligned, so we can
+ 	// use this to test if the page size is the true page size.
+ 	ps := runtime.GetPhysPageSize()
