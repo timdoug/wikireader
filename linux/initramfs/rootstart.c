@@ -5,7 +5,8 @@
  * card, mount it, set the clock, attach the image to a loop device, mount
  * that, credit the random seed the last boot saved, move the card to
  * /mnt/sd inside the image, mount the kernel's file systems there, and
- * become its /sbin/init.
+ * become its /sbin/init. With root= on the command line, the system is that
+ * block device instead, mounted directly.
  *
  * With no C library, this is freestanding and its system calls go through
  * c33_syscall.  If anything fails there is no shell to fall back to, so it
@@ -268,13 +269,83 @@ static void __attribute__((noreturn)) fail(const char *why, long error)
 		;
 }
 
-void root_main(void)
+/*
+ * root=DEVICE on the command line names a block device holding the system
+ * itself: the virtio disk on the KV260. root= is left out of init's
+ * arguments, so it is read from /proc/cmdline, and the last one is used.
+ * Without it, the system is linux.img on the SD card.
+ */
+static char root_device[64];
+
+static void read_root_param(void)
 {
-	static const struct rlimit64 core_limit = {
-		.rlim_cur = 4 * 1024 * 1024, .rlim_max = RLIM64_INFINITY,
-	};
-	static char *const argv[] = { "/sbin/init", 0 };
-	static char *const envp[] = { "HOME=/root", "TERM=linux", "LANG=C.UTF-8", 0 };
+	static char line[1024];
+	const char *p;
+	long fd, n = -1;
+
+	sys(__NR_mkdirat, AT_FDCWD, "/proc", 0555, 0, 0);
+	if (sys(__NR_mount, "proc", "/proc", "proc", 0, 0))
+		return;
+	fd = sys(__NR_openat, AT_FDCWD, "/proc/cmdline", O_RDONLY, 0, 0);
+	if (fd >= 0) {
+		n = sys(__NR_read, fd, line, sizeof(line) - 1, 0, 0);
+		sys(__NR_close, fd, 0, 0, 0, 0);
+	}
+	sys(__NR_umount2, "/proc", 0, 0, 0, 0);
+	if (n <= 0)
+		return;
+	line[n] = '\0';
+	for (p = line; *p; p++) {
+		size_t i = 0;
+
+		if ((p != line && p[-1] != ' ') || p[0] != 'r' || p[1] != 'o' ||
+		    p[2] != 'o' || p[3] != 't' || p[4] != '=')
+			continue;
+		for (p += 5; *p && *p != ' ' && *p != '\n' &&
+			     i < sizeof(root_device) - 1; p++)
+			root_device[i++] = *p;
+		root_device[i] = '\0';
+		if (!*p)
+			break;
+	}
+}
+
+/*
+ * The disk's major number is assigned when it is probed, so its node comes
+ * from a devtmpfs on /dev, detached once the system is mounted.
+ */
+static void mount_block_root(void)
+{
+	long error;
+	int i;
+
+	error = sys(__NR_mount, "devtmpfs", "/dev", "devtmpfs", 0, 0);
+	if (error)
+		fail("could not mount devtmpfs", error);
+	for (i = 0; i < CARD_TRIES; i++) {
+		long fd = sys(__NR_openat, AT_FDCWD, root_device, O_RDONLY, 0, 0);
+
+		if (fd >= 0) {
+			sys(__NR_close, fd, 0, 0, 0, 0);
+			error = sys(__NR_mount, root_device, "/newroot", "ext4",
+				    MS_NOATIME, "");
+			if (!error)
+				break;
+		} else {
+			error = fd;
+		}
+		sleep_50ms();
+	}
+	if (error)
+		fail("could not mount the root device", error);
+	/* MNT_DETACH */
+	sys(__NR_umount2, "/dev", 2, 0, 0, 0);
+	credit_seed();
+	mount_kernel_fs();
+}
+
+static void mount_card_root(void)
+{
 	long error = 0, image, loop;
 	int i;
 
@@ -331,17 +402,40 @@ void root_main(void)
 		fail(IMAGE " has no /mnt/sd", error);
 	card_dir = "/newroot/mnt/sd";
 	mount_kernel_fs();
+}
+
+void root_main(void)
+{
+	static const struct rlimit64 core_limit = {
+		.rlim_cur = 4 * 1024 * 1024, .rlim_max = RLIM64_INFINITY,
+	};
+	static char *const argv[] = { "/sbin/init", 0 };
+	static char *const envp[] = { "HOME=/root", "TERM=linux", "LANG=C.UTF-8", 0 };
+	long error;
+
+	read_root_param();
+	if (root_device[0])
+		mount_block_root();
+	else
+		mount_card_root();
 
 	sys(__NR_chdir, "/newroot", 0, 0, 0, 0);
 	error = sys(__NR_mount, ".", "/", 0, MS_MOVE, 0);
 	if (!error)
 		error = sys(__NR_chroot, ".", 0, 0, 0, 0);
 	if (error)
-		fail("could not switch to " IMAGE, error);
-	card_dir = "/mnt/sd";
+		fail("could not switch to the system", error);
+	if (card_dir)
+		card_dir = "/mnt/sd";
 	sys(__NR_chdir, "/", 0, 0, 0, 0);
 
-	put(1, "C33 root: running " IMAGE " from the SD card\n");
+	if (root_device[0]) {
+		put(1, "C33 root: running the system from ");
+		put(1, root_device);
+		put(1, "\n");
+	} else {
+		put(1, "C33 root: running " IMAGE " from the SD card\n");
+	}
 	/* Inherited by init and every service; shells can lower it to zero.
 	 * The pipe collector also enforces this limit, since Linux itself
 	 * does not enforce RLIMIT_CORE for piped dumps. */
@@ -349,5 +443,5 @@ void root_main(void)
 	if (error)
 		fail("could not set the core size limit", error);
 	error = sys(__NR_execve, argv[0], argv, envp, 0, 0);
-	fail(IMAGE " has no /sbin/init", error);
+	fail("the system has no /sbin/init", error);
 }

@@ -1,0 +1,129 @@
+// SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+/*
+ * The C33 soft core on an AMD Kria KV260. The fabric holds copies of the
+ * S1C33E07 blocks used by the kernel, at their addresses: A0 RAM with the internal video
+ * RAM in area 0, the interrupt controller, the 16-bit timers with timer 0's
+ * output wired to timer 5's external clock, the watchdog, the clock
+ * management unit and serial channel 0. Memory is the C33's 2 GiB region of
+ * the board's DDR4. Disk, network and input are virtio-mmio devices served
+ * by the ARM side, each on a port or key input of the interrupt controller.
+ * The kernel is loaded and this tree handed to it from the ARM side
+ * (Documentation/arch/c33/booting.rst).
+ */
+/dts-v1/;
+
+#include "s1c33e07.dtsi"
+
+/ {
+	model = "C33 on AMD Kria KV260";
+	compatible = "xlnx,zynqmp-sk-kv260", "epson,s1c33e07";
+
+	aliases {
+		serial0 = &uart0;
+	};
+
+	chosen {
+		bootargs = "console=ttyEP0,115200 root=/dev/vda";
+		stdout-path = "serial0:115200n8";
+	};
+
+	memory@10000000 {
+		device_type = "memory";
+		reg = <0x10000000 0x80000000>;
+	};
+
+	reserved-memory {
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges;
+
+		framebuffer@8fe00000 {
+			reg = <0x8fe00000 0x200000>;
+			no-map;
+		};
+	};
+
+	/* Scanned out by the fabric to the board's display connector. */
+	framebuffer@8fe00000 {
+		compatible = "simple-framebuffer";
+		reg = <0x8fe00000 0x180000>;
+		width = <1024>;
+		height = <768>;
+		stride = <2048>;
+		format = "r5g6b5";
+	};
+
+	fabric {
+		compatible = "simple-bus";
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges;
+
+		/* Block, network, keyboard and mouse. */
+		virtio@400000 {
+			compatible = "virtio,mmio";
+			reg = <0x400000 0x200>;
+			interrupts = <16 3>;
+		};
+
+		virtio@401000 {
+			compatible = "virtio,mmio";
+			reg = <0x401000 0x200>;
+			interrupts = <17 3>;
+		};
+
+		virtio@402000 {
+			compatible = "virtio,mmio";
+			reg = <0x402000 0x200>;
+			interrupts = <18 3>;
+		};
+
+		virtio@403000 {
+			compatible = "virtio,mmio";
+			reg = <0x403000 0x200>;
+			interrupts = <21 3>;
+		};
+
+		/* Writing 0x5555 to the power register powers the C33 off and
+		 * 0x7777 restarts it, through the ARM side. */
+		power: syscon@410000 {
+			compatible = "syscon";
+			reg = <0x410000 0x10>;
+		};
+	};
+
+	poweroff {
+		compatible = "syscon-poweroff";
+		regmap = <&power>;
+		offset = <0>;
+		value = <0x5555>;
+	};
+
+	reboot {
+		compatible = "syscon-reboot";
+		regmap = <&power>;
+		offset = <0>;
+		value = <0x7777>;
+	};
+};
+
+&osc3 {
+	clock-frequency = <48000000>;
+};
+
+&osc1 {
+	clock-frequency = <32768>;
+};
+
+&pinctrl {
+	status = "disabled";
+};
+
+&hsdma {
+	status = "disabled";
+};
+
+&uart0 {
+	current-speed = <115200>;
+	status = "okay";
+};

@@ -18,5 +18,9 @@ properties:
         items:
           - const: openmoko,wikireader
           - const: epson,s1c33e07
+      - description: A C33 soft core on the AMD Kria KV260 starter kit
+        items:
+          - const: xlnx,zynqmp-sk-kv260
+          - const: epson,s1c33e07
 
 additionalProperties: true

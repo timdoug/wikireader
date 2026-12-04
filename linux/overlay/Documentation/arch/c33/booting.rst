@@ -53,8 +53,8 @@ Hardware state at entry
 ``_start`` reads the S1C33E07 LCD controller's display address and
 internal-RAM registers and copies the kernel's hot sections into A0 RAM.
 ``c33_start`` writes the watchdog registers and prints to the first S1C33
-serial channel before any driver runs. A machine other than the WikiReader
-provides these at the S1C33E07 addresses: RAM from 0x0 to 0x5000 (A0 RAM
-and the internal video RAM joined to area 0), the serial channel and
-watchdog as working registers, and LCD controller registers that read as
-zero where the machine has no controller.
+serial channel before any driver runs. On a machine other than the
+WikiReader, these are present at the S1C33E07 addresses: RAM from 0x0 to
+0x5000 (A0 RAM and the internal video RAM joined to area 0), the serial
+channel and watchdog as working registers, and LCD controller registers
+that read as zero on a machine without that controller.
