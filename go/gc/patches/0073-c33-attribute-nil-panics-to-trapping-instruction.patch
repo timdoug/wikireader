@@ -1,0 +1,23 @@
+diff --git a/src/runtime/os_linux.go b/src/runtime/os_linux.go
+--- a/src/runtime/os_linux.go
++++ b/src/runtime/os_linux.go
+@@ -525,18 +525,7 @@
+ }
+ 
+ //go:nosplit
+-func (c *sigctxt) fixsigcode(sig uint32) {
+-	if GOARCH == "c33" && sig == _SIGSEGV {
+-		// On no-MMU C33, address zero is mapped. The compiler
+-		// checks nil explicitly and traps with INT 1. The kernel
+-		// reports the resume PC as the fault address for this trap.
+-		pc := c.sigpc()
+-		if pc >= 2 && uintptr(c.sigaddr()) == pc && findfunc(pc-2).valid() &&
+-			*(*uint16)(unsafe.Pointer(pc-2)) == 0x0481 {
+-			c.set_sigaddr(0)
+-		}
+-	}
+-}
++func (c *sigctxt) fixsigcode(sig uint32) {}
+ 
+ // sysSigaction calls the rt_sigaction system call.
+ //

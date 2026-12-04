@@ -27,9 +27,7 @@ func (c *sigctxt) sigpc() uintptr { return uintptr(c.regs().pc) }
 func (c *sigctxt) sigsp() uintptr       { return uintptr(c.regs().sp) }
 func (c *sigctxt) siglr() uintptr       { return 0 }
 func (c *sigctxt) fault() uintptr       { return uintptr(c.info.si_addr) }
-func (c *sigctxt) sigaddr() uint32      { return c.info.si_addr }
 func (c *sigctxt) sigcode() uint32      { return uint32(c.info.si_code) }
-func (c *sigctxt) set_sigaddr(x uint32) { c.info.si_addr = x }
 func (c *sigctxt) set_sigcode(x uint32) { c.info.si_code = int32(x) }
 
 func dumpregs(c *sigctxt) {
@@ -44,8 +42,17 @@ func dumpregs(c *sigctxt) {
 	print("psr ", hex(regs.psr), "\n")
 }
 
-func (c *sigctxt) preparePanic(_ uint32, gp *g) {
+func (c *sigctxt) preparePanic(sig uint32, gp *g) {
 	pc, sp := c.sigpc(), c.sigsp()
+	// The nil check uses INT 1 because address zero is mapped on C33.
+	// Linux reports the following instruction as both PC and fault address.
+	// Unwinding a signal frame needs the PC of the trap itself.
+	if sig == _SIGSEGV && pc >= 2 && c.fault() == pc && findfunc(pc-2).valid() &&
+		*(*uint16)(unsafe.Pointer(pc - 2)) == 0x0481 {
+		pc -= 2
+		gp.sigpc = pc
+		gp.sigcode1 = 0
+	}
 	target := abi.FuncPCABIInternal(sigpanic)
 	if shouldPushSigpanic(gp, pc, *(*uintptr)(unsafe.Pointer(sp))) {
 		c.pushCall(target, pc)
