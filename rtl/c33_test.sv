@@ -1,4 +1,4 @@
-module c33_test;
+module c33_test #(parameter PIPELINED = 0, parameter DECODE_AFTER_FETCH = 0);
     localparam integer RAM_SIZE = 8192;
 
     reg clk = 0;
@@ -11,13 +11,18 @@ module c33_test;
     wire irq_ack, sleeping, fault;
 
     wire mem_valid, mem_fetch, mem_write, retire_valid;
-    wire [31:0] mem_addr, mem_wdata, retire_pc;
+    wire mem_peek;
+    wire mem_early_valid, mem_early_write;
+    wire [31:0] mem_addr, mem_wdata, mem_peek_addr, retire_pc;
+    wire [31:0] mem_early_addr, mem_early_wdata;
     wire [1:0] mem_size;
+    wire [1:0] mem_early_size;
     wire [15:0] retire_insn;
 
     integer cycle = 0;
-    reg no_wait;
+    reg no_wait, enable_peek;
     wire mem_ready = no_wait || (cycle % 7 == 3 || cycle % 7 == 5);
+    wire mem_peek_ready = enable_peek && mem_peek && !mem_write && (no_wait || cycle % 4 != 2);
     reg [7:0] ram [0:RAM_SIZE-1];
 
     function automatic [12:0] ram_index(input [31:0] address);
@@ -31,12 +36,17 @@ module c33_test;
     wire [31:0] mem_rdata = mem_size == 0 ? {24'hbadbad, byte0} :
                             mem_size == 1 ? {16'hdead, byte1, byte0} :
                             {byte3, byte2, byte1, byte0};
+    wire [15:0] mem_peek_data = {ram[ram_index(mem_peek_addr + 32'd1)], ram[ram_index(mem_peek_addr)]};
 
-    c33_core dut (
+    c33_core #(.PIPELINED(PIPELINED), .DECODE_AFTER_FETCH(DECODE_AFTER_FETCH)) dut (
         .clk(clk), .reset(reset),
-        .mem_valid(mem_valid), .mem_ready(mem_ready), .mem_fetch(mem_fetch),
+        .mem_valid(mem_valid), .mem_ready(mem_ready), .mem_fetch(mem_fetch), .mem_data_access(),
         .mem_write(mem_write), .mem_addr(mem_addr), .mem_size(mem_size),
         .mem_wdata(mem_wdata), .mem_rdata(mem_rdata),
+        .mem_early_valid(mem_early_valid), .mem_early_addr(mem_early_addr), .mem_early_write(mem_early_write),
+        .mem_early_size(mem_early_size), .mem_early_wdata(mem_early_wdata),
+        .mem_peek(mem_peek), .mem_peek_addr(mem_peek_addr), .mem_peek_ready(mem_peek_ready),
+        .mem_peek_data(mem_peek_data), .mem_peek_advance(),
         .irq_valid(irq_valid), .irq_vector(irq_vector), .irq_level(irq_level),
         .irq_ack(irq_ack), .nmi(nmi), .wake(1'b0), .sleeping(sleeping), .fault(fault),
         .retire_valid(retire_valid), .retire_pc(retire_pc), .retire_insn(retire_insn)
@@ -54,6 +64,7 @@ module c33_test;
     string image_path, trace_path;
     initial begin
         no_wait = $test$plusargs("no_wait");
+        enable_peek = $test$plusargs("peek");
         if (!$value$plusargs("image=%s", image_path))
             image_path = "build/ram.bin";
         if (!$value$plusargs("trace=%s", trace_path))
@@ -136,8 +147,8 @@ module c33_test;
                         $fatal(1, "missing expected IRQ count");
                     if (!sleeping || irq_count != expected_irqs || (!no_wait && stalls == 0))
                         $fatal(1, "missing sleep, interrupt acknowledgement or bus stall");
-                    $display("C33 RTL matched %0d retirements and %0d writes (%0d stalled cycles)",
-                             retired, writes, stalls);
+                    $display("C33 RTL matched %0d retirements and %0d writes (%0d cycles, %0d stalled)",
+                             retired, writes, cycle, stalls);
                     $fclose(trace);
                     $finish;
                 end
@@ -149,10 +160,20 @@ module c33_test;
     reg stalled = 0;
     reg [67:0] last_request;
     wire [67:0] request = {mem_addr, mem_wdata, mem_size, mem_fetch, mem_write};
+    reg preissued = 0;
+    reg [67:0] preissued_request;
     always @(posedge clk) begin
         if (!reset) begin
+            if (mem_peek && mem_valid && mem_fetch)
+                $fatal(1, "instruction peek overlaps a demand fetch");
+            if ((dut.take_irq || dut.take_nmi) && (mem_valid || mem_early_valid))
+                $fatal(1, "interrupt entry overlaps a memory request");
             if (stalled && (!mem_valid || request !== last_request))
                 $fatal(1, "request changed before acknowledgement");
+            if (preissued && (!mem_valid || request !== preissued_request))
+                $fatal(1, "preissued access differs from the registered request");
+            preissued = mem_early_valid;
+            preissued_request = {mem_early_addr, mem_early_wdata, mem_early_size, 1'b0, mem_early_write};
             stalled = mem_valid && !mem_ready;
             last_request = request;
             if (stalled)

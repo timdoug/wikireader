@@ -5,10 +5,12 @@
 #include <cstdio>
 #include <cstdlib>
 #include <string>
+#include <vector>
 
 #include "Vwikireader_primer20k_stock_soc.h"
 extern "C" {
 #include "sdcard.h"
+#include "touch.h"
 }
 
 namespace {
@@ -18,6 +20,45 @@ constexpr unsigned clocks_per_uart_bit = 469;
 // Half-period ratio for the Dock's 27 MHz CPU and 99.5625 MHz DDR3 app clocks.
 constexpr uint64_t cpu_half_period = 118, app_half_period = 32;
 using Pixels = std::array<uint8_t, guest_width * guest_height>;
+
+struct CycleProfile {
+    unsigned cycles = 0, retired = 0, spi = 0, ddr_reads = 0;
+    unsigned fetch_wait = 0, data_wait = 0, local_wait = 0, sleeping = 0;
+    unsigned long blocks = 0;
+
+    void count(unsigned activity, bool retire)
+    {
+        ++cycles;
+        spi += (activity & 16) != 0;
+        if (retire)
+            ++retired;
+        else if (activity & 1)
+            ++fetch_wait;
+        else if (activity & 2)
+            ++data_wait;
+        else if (activity & 4)
+            ++local_wait;
+        else if (activity & 8)
+            ++sleeping;
+    }
+
+    unsigned other() const
+    {
+        return cycles - retired - fetch_wait - data_wait - local_wait - sleeping;
+    }
+
+    void report(const char *phase, const CycleProfile &start) const
+    {
+        std::printf("Profile %s cycles=%u retired=%u ddr_fetch_wait=%u ddr_data_wait=%u "
+                    "local_wait=%u sleep=%u other=%u sd_spi_active=%u sd_blocks=%lu ddr_reads=%u\n",
+                    phase, cycles - start.cycles, retired - start.retired,
+                    fetch_wait - start.fetch_wait, data_wait - start.data_wait,
+                    local_wait - start.local_wait, sleeping - start.sleeping,
+                    other() - start.other(), spi - start.spi, blocks - start.blocks,
+                    ddr_reads - start.ddr_reads);
+        std::fflush(stdout);
+    }
+};
 
 bool load_frame(const char *path, Pixels &pixels)
 {
@@ -148,8 +189,13 @@ struct Panel {
 // Model the GT911's ID and first-contact registers on the open-drain I2C bus.
 struct TouchPanel {
     enum class Transfer { idle, receive, send };
+    struct Key { uint16_t x, y; };
+    static constexpr unsigned event_spacing = 1'350'000;
+    std::vector<Key> keys;
     Transfer transfer = Transfer::idle;
     unsigned start_tick = 0, event = 0, command_byte = 0, bits = 0;
+    unsigned query_tick = 0, article_tick = 0, article_press = 0, article_events = 0;
+    uint16_t result_y = 61;
     uint16_t address = 0, x = 0, y = 0;
     uint8_t byte = 0, status = 0;
     bool previous_scl = true, previous_sda = true, sda_low = false;
@@ -187,15 +233,22 @@ struct TouchPanel {
 
     void step(Vwikireader_primer20k_stock_soc &soc, unsigned tick)
     {
-        constexpr unsigned event_spacing = 1'350'000;
-        constexpr std::array<unsigned, 5> cols{{12, 228, 228, 204, 60}};
-        constexpr std::array<unsigned, 5> rows{{168, 139, 139, 168, 139}};
         // Keep each sample stable until the host acknowledges it by clearing status.
-        if (start_tick && !status && event < 2 * cols.size() &&
+        if (start_tick && !status && event < 2 * keys.size() &&
             tick >= start_tick + event * event_spacing) {
-            x = uint16_t(120 + cols[event / 2]);
-            y = uint16_t(32 + rows[event / 2]);
+            x = keys[event / 2].x;
+            y = keys[event / 2].y;
+            if (event == 2 * (keys.size() - 1))
+                query_tick = tick;
             status = (event++ & 1) ? 0x80 : 0x81;
+        }
+        if (article_tick && event == 2 * keys.size() && !status && article_events < 2 &&
+            tick >= article_tick + article_events * event_spacing) {
+            x = 120 + 30;
+            y = 32 + result_y;
+            if (article_events == 0)
+                article_press = tick;
+            status = article_events++ ? 0x80 : 0x81;
         }
 
         bool scl = !soc.touch_scl_low, sda = !soc.touch_sda_low;
@@ -285,15 +338,57 @@ struct Ddr3 {
 
 int main(int argc, char **argv)
 {
-    if (argc < 3 || argc > 5) {
-        std::fputs("usage: primer-stock-test card.img output.pgm [keyboard.pgm [typed.pgm]]\n", stderr);
+    const char *query = "apple";
+    TouchPanel touch;
+    while (argc > 2) {
+        std::string option = argv[1];
+        if (option == "--query") {
+            query = argv[2];
+        } else if (option == "--result-row") {
+            char *end;
+            long row = std::strtol(argv[2], &end, 10);
+            if (*end || row < 1 || row > 5) {
+                std::fputs("The search result row must be between 1 and 5\n", stderr);
+                return 2;
+            }
+            touch.result_y = uint16_t(23 + 19 * row);
+        } else {
+            break;
+        }
+        argc -= 2;
+        argv += 2;
+    }
+    if (argc < 3 || argc > 6) {
+        std::fputs("usage: primer-stock-test [--query TEXT] [--result-row N] card.img output.pgm "
+                   "[keyboard.pgm [typed.pgm [article.pgm]]]\n", stderr);
         return 2;
     }
-    bool check_ui = argc >= 4, check_touch = argc == 5;
-    Pixels keyboard, typed;
+    bool check_ui = argc >= 4, check_touch = argc >= 5, check_article = argc == 6;
+    if (check_touch) {
+        if (!*query) {
+            std::fputs("The search query must contain at least one key\n", stderr);
+            return 2;
+        }
+        for (const char *ch = query; *ch; ++ch) {
+            int x, y;
+            if (!touch_key_pos(*ch, &x, &y)) {
+                std::fprintf(stderr, "The reader keyboard can't type byte 0x%02x\n", unsigned(uint8_t(*ch)));
+                return 2;
+            }
+            touch.keys.push_back({uint16_t(120 + x), uint16_t(32 + y)});
+        }
+    }
+    Pixels keyboard, typed, article;
     if ((check_ui && !load_frame(argv[3], keyboard)) ||
-        (check_touch && !load_frame(argv[4], typed))) {
+        (check_touch && !load_frame(argv[4], typed)) ||
+        (check_article && !load_frame(argv[5], article))) {
         std::fputs("Expected 240×208 binary PGM reference images\n", stderr);
+        return 2;
+    }
+    constexpr unsigned first_keyboard_pixel = 126 * guest_width;
+    if (check_article && (article == keyboard ||
+        std::equal(typed.begin() + first_keyboard_pixel, typed.end(), article.begin() + first_keyboard_pixel))) {
+        std::fputs("The article reference still shows the search keyboard\n", stderr);
         return 2;
     }
     mem memory{};
@@ -306,7 +401,7 @@ int main(int argc, char **argv)
     Ddr3 ddr{memory};
     Console console;
     Panel panel;
-    TouchPanel touch;
+    CycleProfile profile, from_key, from_tap;
     soc.app_clk = 0;
     soc.reset_n = 0;
     soc.buttons = 0;
@@ -342,6 +437,7 @@ int main(int argc, char **argv)
         soc.eval();
         uint64_t cpu_rising = uint64_t(tick) * (2 * cpu_half_period) + cpu_half_period;
         advance_app(cpu_rising);
+        unsigned activity = soc.profile_activity;
         soc.clk = 1;
         soc.eval();
         card.step(soc);
@@ -349,6 +445,16 @@ int main(int argc, char **argv)
         console.step(soc.uart_tx);
         bool new_frame = panel.step(soc);
         advance_app(cpu_rising + cpu_half_period);
+        if (tick != 0)
+            profile.count(activity, soc.retire_valid);
+        if (touch.query_tick == tick || touch.article_press == tick || new_frame || !kernel_started) {
+            profile.blocks = card.device.blocks_read;
+            profile.ddr_reads = ddr.reads;
+        }
+        if (touch.query_tick == tick)
+            from_key = profile;
+        if (touch.article_press == tick)
+            from_tap = profile;
         if (tick < 16)
             continue;
         if (!(soc.led_n & 2)) {
@@ -370,6 +476,7 @@ int main(int argc, char **argv)
                 }
                 std::printf("\nStock loader reached kernel entry %08x from SD (%lu blocks, %u cycles, %u DDR3 writes and %u reads)\n",
                             last_pc, card.device.blocks_read, tick, ddr.writes, ddr.reads);
+                profile.report("loader", {});
                 kernel_started = true;
                 if (!check_ui) {
                     result = 0;
@@ -377,15 +484,30 @@ int main(int argc, char **argv)
                 }
             }
         }
-        if (kernel_started && new_frame &&
-            console.text.find("Mahatma super slim kernel") != std::string::npos) {
-            if (touch.start_tick && panel.frame == typed) {
-                std::puts("Stock search screen matches after typing apple on the GT911 panel");
+        if (kernel_started && new_frame) {
+            if (touch.article_press && panel.frame == article) {
+                std::printf("Stock article screen matches after tapping the result for %s "
+                            "(%u cycles from tap, %u total, %u DDR3 reads)\n",
+                            query, tick - touch.article_press, tick, ddr.reads);
+                profile.report("article", from_tap);
                 result = 0;
                 break;
             }
+            if (touch.query_tick && !touch.article_tick && panel.frame == typed) {
+                std::printf("Stock search screen matches after typing %s on the GT911 panel "
+                            "(%u cycles from final key, %u total, %u DDR3 reads)\n",
+                            query, tick - touch.query_tick, tick, ddr.reads);
+                profile.report("search", from_key);
+                if (!check_article) {
+                    result = 0;
+                    break;
+                }
+                touch.article_tick = tick + TouchPanel::event_spacing;
+            }
             if (!touch.start_tick && panel.frame == keyboard) {
-                std::puts("Stock search keyboard matches the reference framebuffer");
+                std::printf("Stock search keyboard matches the reference framebuffer "
+                            "(%u cycles, %u DDR3 reads)\n", tick, ddr.reads);
+                profile.report("boot", {});
                 if (!check_touch) {
                     result = 0;
                     break;

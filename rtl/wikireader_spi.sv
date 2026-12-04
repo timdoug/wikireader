@@ -5,6 +5,10 @@ module wikireader_spi (
     input wire [2:0] word_addr,
     input wire [31:0] wdata,
     output reg [31:0] rdata,
+    output wire dma_tx_request, dma_tx_ready, dma_rx_valid,
+    output wire [31:0] dma_rx_data,
+    input wire dma_tx_valid, dma_rx_ready,
+    input wire [31:0] dma_tx_data,
     output wire sck, mosi,
     input wire miso
 );
@@ -18,9 +22,15 @@ module wikireader_spi (
     reg [17:0] wait_halves;
 
     wire enabled = clock_enable && ctl[1:0] == 2'b11;
-    wire tx_write = access && write && word_addr == 1;
-    wire rx_read = access && !write && word_addr == 0;
+    wire cpu_tx_write = access && write && word_addr == 1;
+    wire cpu_rx_read = access && !write && word_addr == 0;
     wire launch = enabled && !shifting && queued && wait_halves == 0;
+    assign dma_tx_request = launch;
+    assign dma_tx_ready = enabled && !cpu_tx_write && (!queued || launch);
+    assign dma_rx_valid = enabled && !cpu_rx_read && rx_full;
+    assign dma_rx_data = rx_data;
+    wire tx_write = cpu_tx_write || (dma_tx_valid && dma_tx_ready);
+    wire rx_read = cpu_rx_read || (dma_rx_valid && dma_rx_ready);
     wire [31:0] sample = {rx_shift[30:0], miso};
     wire [31:0] valid_rx = !rx_mask[1] ? 32'hffffffff :
                            32'hffffffff >> (5'd31 - rx_mask[14:10]);
@@ -120,7 +130,7 @@ module wikireader_spi (
                 end
             end
             if (tx_write && (!queued || launch)) begin
-                queued_data <= wdata;
+                queued_data <= cpu_tx_write ? wdata : dma_tx_data;
                 queued <= 1;
             end
         end

@@ -32,8 +32,11 @@ module wikireader_sim (
     output wire [2:0]  pixel_bit
 );
     c33_core core (
-        .clk, .reset, .mem_valid, .mem_ready, .mem_fetch, .mem_write, .mem_addr, .mem_size,
-        .mem_wdata, .mem_rdata, .irq_valid, .irq_vector, .irq_level, .irq_ack, .nmi, .wake,
+        .clk, .reset, .mem_valid, .mem_ready, .mem_fetch, .mem_data_access(), .mem_write, .mem_addr, .mem_size,
+        .mem_wdata, .mem_rdata, .mem_peek(), .mem_peek_addr(), .mem_peek_ready(1'b0), .mem_peek_data(16'b0),
+        .mem_peek_advance(),
+        .mem_early_valid(), .mem_early_addr(), .mem_early_write(), .mem_early_size(), .mem_early_wdata(),
+        .irq_valid, .irq_vector, .irq_level, .irq_ack, .nmi, .wake,
         .sleeping, .fault, .retire_valid, .retire_pc, .retire_insn
     );
     assign lcd_selected = mem_addr[31:8] == 24'h00301a;

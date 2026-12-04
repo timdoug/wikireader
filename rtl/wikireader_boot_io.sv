@@ -1,6 +1,7 @@
 // Board-facing peripherals needed by the stock flash boot programs.
 module wikireader_boot_io #(
-    parameter RUNTIME_IO = 1
+    parameter RUNTIME_IO = 1,
+    parameter SD_DMA = 0
 ) (
     input wire clk, reset,
     input wire access, write,
@@ -14,7 +15,12 @@ module wikireader_boot_io #(
     output wire sdram_command,
     output wire irq_valid, wake, slp_auto_wake,
     output wire [7:0] irq_vector,
-    output wire [3:0] irq_level
+    output wire [3:0] irq_level,
+    output wire dma_valid, dma_write,
+    output wire [31:0] dma_addr, dma_wdata,
+    output wire [1:0] dma_size,
+    input wire dma_ready,
+    input wire [31:0] dma_rdata
 );
     wire gpio_selected = addr >= 16'h0380 && addr < 16'h03d8;
     wire spi_selected = addr[15:5] == 11'h0b8;
@@ -29,6 +35,9 @@ module wikireader_boot_io #(
     wire [7:0] uart_data, touch_data;
     wire [15:0] timer_data;
     wire [31:0] itc_data;
+    wire dma_selected, spi_dma_tx_request, spi_dma_tx_ready, spi_dma_rx_valid;
+    wire spi_dma_tx_valid, spi_dma_rx_ready;
+    wire [31:0] dma_io_data, spi_dma_rx_data, spi_dma_tx_data;
     wire [2:0] console_events;
     wire key_event;
     wire spi_clk, spi_mosi, flash_cs_n, flash_miso, sd_select_n, sd_buffer;
@@ -44,8 +53,33 @@ module wikireader_boot_io #(
     wikireader_spi spi (
         .clk(clk), .reset(reset), .access(access && spi_selected), .write(write),
         .clock_enable(gatedclk1[6]), .word_addr(addr[4:2]), .wdata(wdata), .rdata(spi_data),
+        .dma_tx_request(spi_dma_tx_request), .dma_tx_ready(spi_dma_tx_ready),
+        .dma_rx_valid(spi_dma_rx_valid), .dma_rx_data(spi_dma_rx_data),
+        .dma_tx_valid(spi_dma_tx_valid), .dma_rx_ready(spi_dma_rx_ready), .dma_tx_data(spi_dma_tx_data),
         .sck(spi_clk), .mosi(spi_mosi), .miso(!flash_cs_n ? flash_miso : sd_cs_n || sd_miso)
     );
+    generate if (SD_DMA) begin : sd_dma
+        wikireader_sd_dma controller (
+            .clk(clk), .reset(reset), .write(access && write), .addr(addr), .wdata(wdata),
+            .selected(dma_selected), .rdata(dma_io_data),
+            .spi_tx_request(spi_dma_tx_request), .spi_tx_ready(spi_dma_tx_ready),
+            .spi_rx_valid(spi_dma_rx_valid), .spi_rx_data(spi_dma_rx_data),
+            .spi_tx_valid(spi_dma_tx_valid), .spi_rx_ready(spi_dma_rx_ready), .spi_tx_data(spi_dma_tx_data),
+            .mem_valid(dma_valid), .mem_write(dma_write), .mem_addr(dma_addr),
+            .mem_size(dma_size), .mem_wdata(dma_wdata), .mem_ready(dma_ready), .mem_rdata(dma_rdata)
+        );
+    end else begin : no_sd_dma
+        assign dma_selected = 0;
+        assign dma_io_data = 0;
+        assign spi_dma_tx_valid = 0;
+        assign spi_dma_rx_ready = 0;
+        assign spi_dma_tx_data = 0;
+        assign dma_valid = 0;
+        assign dma_write = 0;
+        assign dma_addr = 0;
+        assign dma_size = 0;
+        assign dma_wdata = 0;
+    end endgenerate
     wikireader_flash flash (
         .clk(clk), .reset(reset), .cs_n(flash_cs_n),
         .sck(spi_clk), .mosi(spi_mosi), .miso(flash_miso)
@@ -103,6 +137,7 @@ module wikireader_boot_io #(
         else if (uart_selected) rdata = {24'b0, uart_data};
         else if (touch_selected) rdata = {24'b0, touch_data};
         else if (timer_selected) rdata = {16'b0, timer_data};
+        else if (dma_selected) rdata = dma_io_data;
         else if (itc_selected) rdata = itc_data;
         else begin
             rdata = 0;

@@ -134,6 +134,7 @@ extern "C" void c33_rtl_step(c33 *host)
     drive_irq(*host);
     cpu->nmi = host->nmi_pending;
     host->nmi_pending = false;
+    cpu->eval();
     const bool was_sleeping = cpu->sleeping;
     ++host->cycles;
     for (unsigned tick = 0; tick < 64; ++tick) {

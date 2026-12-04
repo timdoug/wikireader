@@ -14,7 +14,25 @@ because this core doesn't have a coprocessor interface. An ordinary
 treatment of that silicon-dependent read.
 
 The core clocks each instruction through fetch, execute, and any required
-bus transactions. Its cycle counts differ from the Epson pipeline's.
+bus transactions. It registers the decoded operation and operand form with
+the instruction word. The core selects the fetch address during the interrupt
+check and issues the bus request once arbitration permits it. If the board
+already has the next sequential word buffered, the core can latch it while
+retiring the current word and still check interrupts before executing it.
+`mem_peek` presents `mem_peek_addr` independently of the demand bus, so
+ordinary loads and stores can retire alongside a lookup. The wrapper returns
+a halfword on `mem_peek_data` with `mem_peek_ready` asserted. The wrapper
+suppresses a hit if the current store could invalidate that halfword. Wrappers
+without a side-effect-free lookup tie `mem_peek_ready` low.
+`mem_peek_advance` lets a wrapper start another read after returning the
+buffered word. Retiring an ordinary load or store requires the demand bus
+to acknowledge the access first.
+
+The experimental `PIPELINED` mode queues a decoded instruction and reads
+its operands while the preceding instruction retires. It forwards both
+the normal register result and any postincrement update. The mode discards
+queued words on redirects and memory writes. Instruction prefixes still
+execute and retire as individual words.
 
 ## Build and verify
 
@@ -40,6 +58,14 @@ when it's installed elsewhere.
 
 The synthesis top is `c33_core`. For another synthesis tool, run
 `make -C rtl build/c33_decode.svh` and add `rtl/build` to the include path.
+
+`make -C rtl primer-perf` runs six loops from the same `ubench.S` used to
+measure the original hardware. It reports steady-state cycles per pass for
+code in internal video RAM and external RAM, and derives relative speed from
+the CPU clocks. Both cases put the load and store operands in external RAM.
+`PRIMER_PERF_MHZ=60` changes the modeled FPGA CPU clock for an experiment.
+The test uses a modeled DDR3 application port and doesn't check FPGA timing
+or measure stock UI latency.
 
 ## Boot the original firmware in simulation
 
@@ -76,8 +102,12 @@ reference search keyboard and the result of typing `apple`. The DDR3 build
 translates a GT911 I²C touch panel on Dock J4 into the firmware's touch UART
 protocol. The onboard DDR3 requires the Gowin toolchain.
 
-The stock DDR3 build has been placed and routed for the Dock. Physical boot
-and touch still need bench verification. The
+The 4 KiB cached build with decode after fetch passed the Dock's CPU and
+DDR3 application clock constraints in Gowin. The
+[performance handoff](boards/tang_primer_20k/README.md#performance-handoff)
+records the workload timings, reproduction commands, and the routing limits
+of the SD DMA and early RAM prototypes. Physical boot and touch still need
+bench verification. The
 [Adafruit #1591 carrier](../Circuits/primer20k-adafruit1591/README.md) reuses
 the same Primer module and its DDR3 and microSD connections. It has a separate
 display connector and a TSC2007 resistive touch controller. Its project notes
@@ -94,8 +124,15 @@ describe the changes needed for a carrier-specific bitstream.
   is a byte address and `mem_size` is 0 for a byte, 1 for a halfword, or
   2 for a word. Read and write values are right-justified, with little-endian
   byte order. Only the low byte or halfword matters for a narrow transfer.
-  `mem_fetch` marks instruction halfword reads. Vector and stack accesses
-  use the same port.
+  `mem_fetch` selects instruction halfword reads and can be high while
+  `mem_valid` is low. `mem_data_access` indicates a data transaction in
+  progress, including stack and exception accesses. The reset vector uses
+  the same port.
+- The optional `mem_early_*` outputs preview an aligned load or store on
+  the cycle before its registered bus request. The core suppresses the
+  preview on exception entry. The Primer experiment uses it for internal
+  RAM when the bus is idle and owned by the CPU. The regular request and
+  acknowledgement still complete the instruction.
 - Hold `irq_valid`, `irq_vector`, and `irq_level` stable until the core
   pulses `irq_ack` or the interrupt controller withdraws the request.
   A maskable interrupt requires `PSR.IE` and a priority greater than

@@ -1,0 +1,286 @@
+// The SD driver's advanced HSDMA channels 2/3 and SPI receive-paced IDMA 0x24.
+module wikireader_sd_dma (
+    input wire clk, reset,
+    input wire write,
+    input wire [15:0] addr,
+    input wire [31:0] wdata,
+    output reg selected,
+    output reg [31:0] rdata,
+
+    input wire spi_tx_request, spi_tx_ready, spi_rx_valid,
+    input wire [31:0] spi_rx_data,
+    output wire spi_tx_valid, spi_rx_ready,
+    output wire [31:0] spi_tx_data,
+
+    output reg mem_valid, mem_write,
+    output reg [31:0] mem_addr, mem_wdata,
+    output reg [1:0] mem_size,
+    input wire mem_ready,
+    input wire [31:0] mem_rdata
+);
+    localparam [31:0] SPI_RXD = 32'h0030_1700, SPI_TXD = 32'h0030_1704;
+    localparam [1:0] BYTE = 0, WORD = 2;
+    typedef enum logic [3:0] {
+        IDLE, RX_STORE, TX_LOAD, TX_SEND, IDMA_CONTROL, IDMA_COUNT,
+        IDMA_SOURCE, IDMA_DESTINATION, IDMA_LOAD, IDMA_SEND, IDMA_WRITEBACK
+    } state_t;
+    state_t state;
+
+    reg [15:0] tx_count, rx_count;
+    reg tx_enabled, rx_enabled, tx_dual, rx_dual, tx_word, rx_word, rx_increment;
+    reg [31:0] tx_source, tx_destination, rx_source, rx_destination;
+    reg advanced, tx_pending, tx_done, rx_done;
+    reg [7:0] selectors;
+
+    reg [31:0] idma_base, descriptor_addr, descriptor_count, descriptor_source;
+    reg idma_enabled, idma_request, idma_armed, idma_pending;
+    reg [1:0] descriptor_size;
+    reg [31:0] payload;
+
+    function automatic ram_address(input [31:0] address);
+        ram_address = address[31:25] == 7'h08 || address < 32'h2000 ||
+                      (address >= 32'h0008_0000 && address < 32'h0008_3000) ||
+                      (address >= 32'h0008_4000 && address < 32'h0008_4800);
+    endfunction
+
+    wire tx_active = advanced && tx_enabled && tx_dual && tx_count != 0 &&
+                     selectors[3:0] == 9 && tx_destination == SPI_TXD;
+    wire rx_active = advanced && rx_enabled && rx_dual && rx_count != 0 &&
+                     selectors[7:4] == 9 && rx_source == SPI_RXD;
+    wire idma_active = idma_enabled && idma_request && idma_armed;
+    wire [31:0] next_descriptor = idma_base + 32'h240;
+    assign spi_rx_ready = state == IDLE && rx_active && ram_address(rx_destination) &&
+                          (!rx_word || rx_destination[1:0] == 0);
+    assign spi_tx_valid = (state == TX_SEND && tx_active) ||
+                          (state == IDMA_SEND && idma_active);
+    assign spi_tx_data = payload;
+
+    always @* begin
+        selected = 1'b1;
+        rdata = 0;
+        case (addr)
+            16'h0281: rdata = {28'b0, rx_done, tx_done, 2'b0};
+            16'h0299: rdata = {24'b0, selectors};
+            16'h029b: rdata = {27'b0, idma_request, 4'b0};
+            16'h029c: rdata = {27'b0, idma_armed, 4'b0};
+            16'h1100: rdata = {16'b0, idma_base[15:0]};
+            16'h1102: rdata = {16'b0, idma_base[31:16]};
+            16'h1105: rdata = {31'b0, idma_enabled};
+            16'h1140: rdata = {16'b0, tx_count};
+            16'h1142: rdata = {16'b0, tx_dual, 15'b0};
+            16'h114c: rdata = {31'b0, tx_enabled};
+            16'h114e: rdata = {31'b0, tx_pending};
+            16'h1150: rdata = {16'b0, rx_count};
+            16'h1152: rdata = {16'b0, rx_dual, 15'b0};
+            16'h115a: rdata = {18'b0, rx_increment, 13'b0};
+            16'h115c: rdata = {31'b0, rx_enabled};
+            16'h115e: rdata = {31'b0, spi_rx_valid};
+            16'h1182: rdata = {31'b0, tx_word};
+            16'h1184: rdata = {16'b0, tx_source[15:0]};
+            16'h1186: rdata = {16'b0, tx_source[31:16]};
+            16'h1188: rdata = {16'b0, tx_destination[15:0]};
+            16'h118a: rdata = {16'b0, tx_destination[31:16]};
+            16'h1192: rdata = {31'b0, rx_word};
+            16'h1194: rdata = {16'b0, rx_source[15:0]};
+            16'h1196: rdata = {16'b0, rx_source[31:16]};
+            16'h1198: rdata = {16'b0, rx_destination[15:0]};
+            16'h119a: rdata = {16'b0, rx_destination[31:16]};
+            16'h119c: rdata = {31'b0, advanced};
+            default: selected = 1'b0;
+        endcase
+    end
+
+    always @* begin
+        mem_valid = 1;
+        mem_write = 0;
+        mem_addr = descriptor_addr;
+        mem_size = WORD;
+        mem_wdata = payload;
+        case (state)
+            RX_STORE: begin
+                mem_addr = rx_destination;
+                mem_size = rx_word ? WORD : BYTE;
+                mem_write = 1;
+            end
+            TX_LOAD: begin
+                mem_addr = tx_source;
+                mem_size = tx_word ? WORD : BYTE;
+            end
+            IDMA_CONTROL: begin end
+            IDMA_COUNT: mem_addr = descriptor_addr + 32'd4;
+            IDMA_SOURCE: mem_addr = descriptor_addr + 32'd8;
+            IDMA_DESTINATION: mem_addr = descriptor_addr + 32'd12;
+            IDMA_LOAD: begin
+                mem_addr = descriptor_source;
+                mem_size = descriptor_size;
+            end
+            IDMA_WRITEBACK: begin
+                mem_addr = descriptor_addr + 32'd4;
+                mem_wdata = descriptor_count - 32'd1;
+                mem_write = 1;
+            end
+            default: mem_valid = 0;
+        endcase
+    end
+
+    always @(posedge clk) begin
+        if (reset) begin
+            state <= IDLE;
+            tx_count <= 0;
+            rx_count <= 0;
+            tx_enabled <= 0;
+            rx_enabled <= 0;
+            tx_dual <= 0;
+            rx_dual <= 0;
+            tx_word <= 0;
+            rx_word <= 0;
+            rx_increment <= 0;
+            tx_source <= 0;
+            tx_destination <= 0;
+            rx_source <= 0;
+            rx_destination <= 0;
+            advanced <= 0;
+            tx_pending <= 0;
+            tx_done <= 0;
+            rx_done <= 0;
+            selectors <= 0;
+            idma_base <= 0;
+            idma_enabled <= 0;
+            idma_request <= 0;
+            idma_armed <= 0;
+            idma_pending <= 0;
+        end else begin
+            // TX-empty is edge-triggered. Wait for the CPU's first character.
+            if (spi_tx_request && tx_active)
+                tx_pending <= 1;
+            if (write) begin
+                case (addr)
+                    16'h0281: begin
+                        tx_done <= tx_done && !wdata[2];
+                        rx_done <= rx_done && !wdata[3];
+                    end
+                    16'h0299: selectors <= wdata[7:0];
+                    16'h029b: idma_request <= wdata[4];
+                    16'h029c: idma_armed <= wdata[4];
+                    16'h1100: if (!idma_enabled) idma_base[15:0] <= wdata[15:0];
+                    16'h1102: if (!idma_enabled) idma_base[31:16] <= wdata[15:0];
+                    16'h1105: begin
+                        idma_enabled <= wdata[0];
+                        if (!wdata[0]) idma_pending <= 0;
+                    end
+                    16'h1140: tx_count <= wdata[15:0];
+                    16'h1142: tx_dual <= wdata[15];
+                    16'h114c: begin
+                        tx_enabled <= wdata[0];
+                        if (!wdata[0]) tx_pending <= 0;
+                    end
+                    16'h114e: if (wdata[0]) tx_pending <= 0;
+                    16'h1150: rx_count <= wdata[15:0];
+                    16'h1152: rx_dual <= wdata[15];
+                    16'h115a: rx_increment <= wdata[13];
+                    16'h115c: rx_enabled <= wdata[0];
+                    16'h1182: tx_word <= wdata[0];
+                    16'h1184: tx_source[15:0] <= wdata[15:0];
+                    16'h1186: tx_source[31:16] <= wdata[15:0];
+                    16'h1188: tx_destination[15:0] <= wdata[15:0];
+                    16'h118a: tx_destination[31:16] <= wdata[15:0];
+                    16'h1192: rx_word <= wdata[0];
+                    16'h1194: rx_source[15:0] <= wdata[15:0];
+                    16'h1196: rx_source[31:16] <= wdata[15:0];
+                    16'h1198: rx_destination[15:0] <= wdata[15:0];
+                    16'h119a: rx_destination[31:16] <= wdata[15:0];
+                    16'h119c: advanced <= wdata[0];
+                    default: begin end
+                endcase
+            end
+
+            case (state)
+                IDLE: begin
+                    if (spi_rx_valid && spi_rx_ready) begin
+                        payload <= spi_rx_data;
+                        idma_pending <= idma_active;
+                        state <= RX_STORE;
+                    end else if (tx_pending && tx_active && ram_address(tx_source) &&
+                                 (!tx_word || tx_source[1:0] == 0)) begin
+                        tx_pending <= 0;
+                        state <= TX_LOAD;
+                    end else if (idma_pending && idma_active) begin
+                        idma_pending <= 0;
+                        descriptor_addr <= next_descriptor;
+                        if (idma_base[3:0] == 0 && ram_address(next_descriptor) &&
+                            ram_address(next_descriptor + 32'd12))
+                            state <= IDMA_CONTROL;
+                    end
+                end
+                RX_STORE: if (mem_ready) begin
+                    rx_count <= rx_count - 1'b1;
+                    if (rx_increment)
+                        rx_destination <= rx_destination + (rx_word ? 32'd4 : 32'd1);
+                    if (rx_count == 1) begin
+                        rx_enabled <= 0;
+                        rx_done <= 1;
+                    end
+                    state <= IDLE;
+                end
+                TX_LOAD: if (mem_ready) begin
+                    payload <= mem_rdata;
+                    state <= TX_SEND;
+                end
+                TX_SEND: if (!tx_active || spi_tx_ready) begin
+                    if (tx_active) begin
+                        tx_count <= tx_count - 1'b1;
+                        if (tx_count == 1) begin
+                            tx_enabled <= 0;
+                            tx_done <= 1;
+                        end
+                    end
+                    state <= IDLE;
+                end
+                IDMA_CONTROL: if (mem_ready) begin
+                    descriptor_size <= mem_rdata[17:16];
+                    // SD transfers one unit per trigger with fixed addresses.
+                    if (mem_rdata == 0 || mem_rdata == 32'h0002_0000)
+                        state <= IDMA_COUNT;
+                    else
+                        state <= IDLE;
+                end
+                IDMA_COUNT: if (mem_ready) begin
+                    descriptor_count <= mem_rdata;
+                    if (mem_rdata != 0)
+                        state <= IDMA_SOURCE;
+                    else
+                        state <= IDLE;
+                end
+                IDMA_SOURCE: if (mem_ready) begin
+                    descriptor_source <= mem_rdata;
+                    if (ram_address(mem_rdata) && (descriptor_size == BYTE || mem_rdata[1:0] == 0))
+                        state <= IDMA_DESTINATION;
+                    else
+                        state <= IDLE;
+                end
+                IDMA_DESTINATION: if (mem_ready) begin
+                    if (mem_rdata == SPI_TXD)
+                        state <= IDMA_LOAD;
+                    else
+                        state <= IDLE;
+                end
+                IDMA_LOAD: if (mem_ready) begin
+                    payload <= mem_rdata;
+                    state <= IDMA_SEND;
+                end
+                IDMA_SEND: begin
+                    if (!idma_active)
+                        state <= IDLE;
+                    else if (spi_tx_ready)
+                        state <= IDMA_WRITEBACK;
+                end
+                IDMA_WRITEBACK: if (mem_ready) begin
+                    if (descriptor_count == 1)
+                        idma_armed <= 0;
+                    state <= IDLE;
+                end
+                default: state <= IDLE;
+            endcase
+        end
+    end
+endmodule

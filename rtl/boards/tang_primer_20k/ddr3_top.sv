@@ -1,4 +1,10 @@
-module wikireader_primer20k_ddr3 (
+module wikireader_primer20k_ddr3 #(
+    parameter PIPELINED = 0,
+    parameter DECODE_AFTER_FETCH = 0,
+    parameter SD_DMA = 0,
+    parameter EARLY_RAM = 0,
+    parameter integer CACHE_LINES = 0
+) (
     input  wire        clk, reset_n,
     output wire [1:0]  led_n,
     output wire        lcd_dclk, lcd_de, lcd_hs, lcd_vs, lcd_bl,
@@ -30,7 +36,10 @@ module wikireader_primer20k_ddr3 (
     assign touch_scl = touch_scl_low ? 1'b0 : 1'bz;
     assign touch_sda = touch_sda_low ? 1'b0 : 1'bz;
     assign touch_int = touch_int_low ? 1'b0 : 1'bz;
-    wikireader_primer20k_stock_soc #(.GOWIN_RAM(1)) soc (
+    wikireader_primer20k_stock_soc #(
+        .GOWIN_RAM(1), .PIPELINED(PIPELINED), .CACHE_LINES(CACHE_LINES),
+        .DECODE_AFTER_FETCH(DECODE_AFTER_FETCH), .SD_DMA(SD_DMA), .EARLY_RAM(EARLY_RAM)
+    ) soc (
         .clk(clk), .app_clk(app_clk), .reset_n(reset_n),
         .buttons(~button_n), .uart_rx(uart_rx), .touch_rx(touch_rx),
         .touch_scl_in(touch_scl), .touch_sda_in(touch_sda), .touch_scl_low(touch_scl_low),

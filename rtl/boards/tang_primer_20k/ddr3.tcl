@@ -10,11 +10,15 @@ set_option -output_base_name primer-stock-ddr3
 # The default router left unrouted nets on GW2A-18C in Gowin 1.9.10.03.
 set_option -route_option 2
 set_option -route_maxfan 60
+if {[info exists ::env(PRIMER_DDR3_PLACE)]} {
+    set_option -place_option $::env(PRIMER_DDR3_PLACE)
+}
 foreach source [split $::env(PRIMER_DDR3_RTL)] {
     add_file -type verilog [file join $sources $source]
 }
+add_file -type verilog ddr3_top.sv
 add_file -type verilog [file join $vendor gowin_rpll gowin_rpll.v]
 add_file -type verilog [file join $vendor ddr3_memory_interface ddr3_memory_interface.v]
-add_file -type cst ../primer-stock-ddr3.cst
+add_file -type cst primer-stock-ddr3.cst
 add_file -type sdc [file join $sources boards tang_primer_20k ddr3.sdc]
 run all
