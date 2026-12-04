@@ -1,0 +1,59 @@
+diff --git a/src/encoding/gob/codec_test.go b/src/encoding/gob/codec_test.go
+--- a/src/encoding/gob/codec_test.go
++++ b/src/encoding/gob/codec_test.go
+@@ -11,6 +11,7 @@
+ 	"math"
+ 	"math/rand"
+ 	"reflect"
++	"slices"
+ 	"strings"
+ 	"testing"
+ 	"time"
+@@ -1560,8 +1561,12 @@
+ 	if err != nil {
+ 		t.Fatal("decode:", err)
+ 	}
+-	if !reflect.DeepEqual(in, out) {
+-		t.Errorf("output mismatch")
++}
++
++func checkLargeSliceRoundTrip[T comparable](t *testing.T, want, got []T) {
++	if (want == nil) != (got == nil) || !slices.Equal(want, got) {
++		t.Helper()
++		t.Error("output mismatch")
+ 	}
+ }
+ 
+@@ -1577,6 +1582,9 @@
+ 		st := &LargeSliceByte{S: s}
+ 		rt := &LargeSliceByte{}
+ 		testEncodeDecode(t, st, rt)
++		if (st.S == nil) != (rt.S == nil) || !bytes.Equal(st.S, rt.S) {
++			t.Error("output mismatch")
++		}
+ 	})
+ 	t.Run("int8", func(t *testing.T) {
+ 		if unsafe.Sizeof(uintptr(0)) > 4 {
+@@ -1589,6 +1597,7 @@
+ 		st := &LargeSliceInt8{S: s}
+ 		rt := &LargeSliceInt8{}
+ 		testEncodeDecode(t, st, rt)
++		checkLargeSliceRoundTrip(t, st.S, rt.S)
+ 	})
+ 	t.Run("struct", func(t *testing.T) {
+ 		if unsafe.Sizeof(uintptr(0)) > 4 {
+@@ -1602,6 +1611,7 @@
+ 		st := &LargeSliceStruct{S: s}
+ 		rt := &LargeSliceStruct{}
+ 		testEncodeDecode(t, st, rt)
++		checkLargeSliceRoundTrip(t, st.S, rt.S)
+ 	})
+ 	t.Run("string", func(t *testing.T) {
+ 		if unsafe.Sizeof(uintptr(0)) > 4 {
+@@ -1614,5 +1624,6 @@
+ 		st := &LargeSliceString{S: s}
+ 		rt := &LargeSliceString{}
+ 		testEncodeDecode(t, st, rt)
++		checkLargeSliceRoundTrip(t, st.S, rt.S)
+ 	})
+ }
