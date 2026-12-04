@@ -1,3 +1,6 @@
+// Copyright notices and redistribution terms are in the LICENSE file
+// at the root of the Go source tree.
+
 package c33
 
 import (

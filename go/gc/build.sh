@@ -34,6 +34,7 @@ for patch in "$here"/patches/*.patch; do
 	(cd "$sdk" && patch -s -p1 < "$patch")
 done
 cp -R "$here/files/." "$sdk/"
+cp "$here/LICENSE" "$sdk/LICENSE"
 
 export GOROOT="$sdk" GOCACHE="$work/cache" GOTOOLCHAIN=local GOWORK=off
 export GOMAXPROCS="$jobs"

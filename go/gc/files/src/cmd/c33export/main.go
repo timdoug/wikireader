@@ -1,3 +1,6 @@
+// Copyright notices and redistribution terms are in the LICENSE file
+// at the root of the Go source tree.
+
 // c33export connects the smoke test's Go code to the C33 ELF assembler
 // while cmd/link and the target runtime are being brought up.
 package main
