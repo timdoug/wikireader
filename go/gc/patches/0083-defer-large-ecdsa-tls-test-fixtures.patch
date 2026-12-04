@@ -1,0 +1,177 @@
+diff --git a/src/crypto/tls/certificates_generator_test.go b/src/crypto/tls/certificates_generator_test.go
+index 02c8f90..c4339f9 100644
+--- a/src/crypto/tls/certificates_generator_test.go
++++ b/src/crypto/tls/certificates_generator_test.go
+@@ -399,6 +399,7 @@ import (
+ 	"crypto/rsa"
+ 	"crypto/x509"
+ 	"encoding/pem"
++	"sync"
+ )
+ 
+ `)
+@@ -407,6 +408,17 @@ import (
+ `)
+ 	for _, p := range pairs {
+ 		fmt.Fprintf(&buf, "\t// %s\n", p.comment)
++		// These curves build large generator tables when parsing their keys.
++		// Initialize them only for tests that need the fixtures.
++		if p.name == "testECDSAP384" || p.name == "testECDSAP521" {
++			fmt.Fprintf(&buf, "\t%sCert = sync.OnceValue(func() Certificate {\n"+
++				"\t\treturn parseTestCert(%sCertPEM, %sKeyPEM)\n"+
++				"\t})\n", p.name, p.name, p.name)
++			fmt.Fprintf(&buf, "\t%sKey = func() %s {\n"+
++				"\t\treturn %sCert().PrivateKey.(%s)\n"+
++				"\t}\n\n", p.name, p.keyType, p.name, p.keyType)
++			continue
++		}
+ 		fmt.Fprintf(&buf, "\t%sCert = parseTestCert(%sCertPEM, %sKeyPEM)\n",
+ 			p.name, p.name, p.name)
+ 		// ML-DSA is unavailable in FIPS 140-3 module v1.0.0; the cert
+diff --git a/src/crypto/tls/certificates_test.go b/src/crypto/tls/certificates_test.go
+index ca85834..59c29a1 100644
+--- a/src/crypto/tls/certificates_test.go
++++ b/src/crypto/tls/certificates_test.go
+@@ -10,6 +10,7 @@ import (
+ 	"crypto/rsa"
+ 	"crypto/x509"
+ 	"encoding/pem"
++	"sync"
+ )
+ 
+ var (
+@@ -30,12 +31,20 @@ var (
+ 	testRSA2048Key  = testRSA2048Cert.PrivateKey.(*rsa.PrivateKey)
+ 
+ 	// ECDSA P-384 server leaf, SAN=test.golang.example, issued by Root.
+-	testECDSAP384Cert = parseTestCert(testECDSAP384CertPEM, testECDSAP384KeyPEM)
+-	testECDSAP384Key  = testECDSAP384Cert.PrivateKey.(*ecdsa.PrivateKey)
++	testECDSAP384Cert = sync.OnceValue(func() Certificate {
++		return parseTestCert(testECDSAP384CertPEM, testECDSAP384KeyPEM)
++	})
++	testECDSAP384Key = func() *ecdsa.PrivateKey {
++		return testECDSAP384Cert().PrivateKey.(*ecdsa.PrivateKey)
++	}
+ 
+ 	// ECDSA P-521 server leaf, SAN=test.golang.example, issued by Root.
+-	testECDSAP521Cert = parseTestCert(testECDSAP521CertPEM, testECDSAP521KeyPEM)
+-	testECDSAP521Key  = testECDSAP521Cert.PrivateKey.(*ecdsa.PrivateKey)
++	testECDSAP521Cert = sync.OnceValue(func() Certificate {
++		return parseTestCert(testECDSAP521CertPEM, testECDSAP521KeyPEM)
++	})
++	testECDSAP521Key = func() *ecdsa.PrivateKey {
++		return testECDSAP521Cert().PrivateKey.(*ecdsa.PrivateKey)
++	}
+ 
+ 	// Ed25519 server leaf, SAN=test.golang.example, issued by Root.
+ 	testEd25519Cert = parseTestCert(testEd25519CertPEM, testEd25519KeyPEM)
+diff --git a/src/crypto/tls/handshake_server_test.go b/src/crypto/tls/handshake_server_test.go
+index 75bc00e..cd210ee 100644
+--- a/src/crypto/tls/handshake_server_test.go
++++ b/src/crypto/tls/handshake_server_test.go
+@@ -1490,16 +1490,18 @@ func BenchmarkHandshakeServer(b *testing.B) {
+ 		})
+ 	})
+ 	b.Run("ECDHE-P521-ECDSA-P521", func(b *testing.B) {
+-		if testECDSAP521Key.PublicKey.Curve != elliptic.P521() {
++		cert := testECDSAP521Cert()
++		key := testECDSAP521Key()
++		if key.PublicKey.Curve != elliptic.P521() {
+ 			b.Fatal("test ECDSA key doesn't use curve P-521")
+ 		}
+ 		b.Run("TLSv13", func(b *testing.B) {
+ 			benchmarkHandshakeServer(b, VersionTLS13, TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256,
+-				CurveP521, testECDSAP521Cert.Certificate[0], testECDSAP521Key)
++				CurveP521, cert.Certificate[0], key)
+ 		})
+ 		b.Run("TLSv12", func(b *testing.B) {
+ 			benchmarkHandshakeServer(b, VersionTLS12, TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256,
+-				CurveP521, testECDSAP521Cert.Certificate[0], testECDSAP521Key)
++				CurveP521, cert.Certificate[0], key)
+ 		})
+ 	})
+ }
+@@ -2175,6 +2177,7 @@ func testHandshakeChainExpiryResumption(t *testing.T, version uint16) {
+ 	now := time.Now()
+ 
+ 	createChain := func(leafNotAfter, rootNotAfter time.Time) (leafDER, expiredLeafDER []byte, root *x509.Certificate) {
++		rootKey := testECDSAP521Key()
+ 		tmpl := &x509.Certificate{
+ 			Subject:               pkix.Name{CommonName: "root"},
+ 			NotBefore:             rootNotAfter.Add(-time.Hour * 24),
+@@ -2182,7 +2185,7 @@ func testHandshakeChainExpiryResumption(t *testing.T, version uint16) {
+ 			IsCA:                  true,
+ 			BasicConstraintsValid: true,
+ 		}
+-		rootDER, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &testECDSAP521Key.PublicKey, testECDSAP521Key)
++		rootDER, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &rootKey.PublicKey, rootKey)
+ 		if err != nil {
+ 			t.Fatalf("CreateCertificate: %v", err)
+ 		}
+@@ -2198,12 +2201,12 @@ func testHandshakeChainExpiryResumption(t *testing.T, version uint16) {
+ 			NotAfter:  leafNotAfter,
+ 			KeyUsage:  x509.KeyUsageDigitalSignature,
+ 		}
+-		leafCertDER, err := x509.CreateCertificate(rand.Reader, tmpl, root, &testECDSAP256Key.PublicKey, testECDSAP521Key)
++		leafCertDER, err := x509.CreateCertificate(rand.Reader, tmpl, root, &testECDSAP256Key.PublicKey, rootKey)
+ 		if err != nil {
+ 			t.Fatalf("CreateCertificate: %v", err)
+ 		}
+ 		tmpl.NotBefore, tmpl.NotAfter = leafNotAfter.Add(-time.Hour*24*365), leafNotAfter.Add(-time.Hour*24*364)
+-		expiredLeafDERCertDER, err := x509.CreateCertificate(rand.Reader, tmpl, root, &testECDSAP256Key.PublicKey, testECDSAP521Key)
++		expiredLeafDERCertDER, err := x509.CreateCertificate(rand.Reader, tmpl, root, &testECDSAP256Key.PublicKey, rootKey)
+ 		if err != nil {
+ 			t.Fatalf("CreateCertificate: %v", err)
+ 		}
+@@ -2293,6 +2296,7 @@ func TestHandshakeGetConfigForClientDifferentClientCAs(t *testing.T) {
+ }
+ 
+ func testHandshakeGetConfigForClientDifferentClientCAs(t *testing.T, version uint16) {
++	rootKey := testECDSAP521Key()
+ 	now := time.Now()
+ 	tmpl := &x509.Certificate{
+ 		Subject:               pkix.Name{CommonName: "root"},
+@@ -2301,7 +2305,7 @@ func testHandshakeGetConfigForClientDifferentClientCAs(t *testing.T, version uin
+ 		IsCA:                  true,
+ 		BasicConstraintsValid: true,
+ 	}
+-	rootDER, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &testECDSAP521Key.PublicKey, testECDSAP521Key)
++	rootDER, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &rootKey.PublicKey, rootKey)
+ 	if err != nil {
+ 		t.Fatalf("CreateCertificate: %v", err)
+ 	}
+@@ -2325,7 +2329,7 @@ func testHandshakeGetConfigForClientDifferentClientCAs(t *testing.T, version uin
+ 		NotAfter:  now.Add(time.Hour * 24),
+ 		KeyUsage:  x509.KeyUsageDigitalSignature,
+ 	}
+-	certA, err := x509.CreateCertificate(rand.Reader, tmpl, rootA, &testECDSAP256Key.PublicKey, testECDSAP521Key)
++	certA, err := x509.CreateCertificate(rand.Reader, tmpl, rootA, &testECDSAP256Key.PublicKey, rootKey)
+ 	if err != nil {
+ 		t.Fatalf("CreateCertificate: %v", err)
+ 	}
+@@ -2411,6 +2415,7 @@ func TestHandshakeChangeRootCAsResumption(t *testing.T) {
+ }
+ 
+ func testHandshakeChangeRootCAsResumption(t *testing.T, version uint16) {
++	rootKey := testECDSAP521Key()
+ 	now := time.Now()
+ 	tmpl := &x509.Certificate{
+ 		Subject:               pkix.Name{CommonName: "root"},
+@@ -2419,7 +2424,7 @@ func testHandshakeChangeRootCAsResumption(t *testing.T, version uint16) {
+ 		IsCA:                  true,
+ 		BasicConstraintsValid: true,
+ 	}
+-	rootDER, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &testECDSAP521Key.PublicKey, testECDSAP521Key)
++	rootDER, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &rootKey.PublicKey, rootKey)
+ 	if err != nil {
+ 		t.Fatalf("CreateCertificate: %v", err)
+ 	}
+@@ -2443,7 +2448,7 @@ func testHandshakeChangeRootCAsResumption(t *testing.T, version uint16) {
+ 		NotAfter:  now.Add(time.Hour * 24),
+ 		KeyUsage:  x509.KeyUsageDigitalSignature,
+ 	}
+-	certA, err := x509.CreateCertificate(rand.Reader, tmpl, rootA, &testECDSAP256Key.PublicKey, testECDSAP521Key)
++	certA, err := x509.CreateCertificate(rand.Reader, tmpl, rootA, &testECDSAP256Key.PublicKey, rootKey)
+ 	if err != nil {
+ 		t.Fatalf("CreateCertificate: %v", err)
+ 	}
