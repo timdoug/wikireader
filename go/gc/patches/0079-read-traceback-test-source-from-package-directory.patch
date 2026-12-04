@@ -1,0 +1,17 @@
+diff --git a/src/runtime/traceback_system_test.go b/src/runtime/traceback_system_test.go
+--- a/src/runtime/traceback_system_test.go
++++ b/src/runtime/traceback_system_test.go
+@@ -406,7 +406,12 @@ func formatStack(pcs []uintptr) string {
+ 			i++
+ 		}
+ 		if base := filepath.Base(fr.File); base == "traceback_system_test.go" || debug {
+-			content, err := os.ReadFile(fr.File)
++			source := fr.File
++			if base == "traceback_system_test.go" {
++				// The package directory is available even when the build host's paths aren't.
++				source = base
++			}
++			content, err := os.ReadFile(source)
+ 			if err != nil {
+ 				panic(err)
+ 			}
