@@ -1,0 +1,26 @@
+diff --git a/src/net/http/clientserver_test.go b/src/net/http/clientserver_test.go
+--- a/src/net/http/clientserver_test.go
++++ b/src/net/http/clientserver_test.go
+@@ -24,6 +24,7 @@
+ 	"net/http/httptest"
+ 	"net/http/httptrace"
+ 	"net/http/httputil"
++	"net/http/internal/testcert"
+ 	"net/textproto"
+ 	"net/url"
+ 	"os"
+@@ -289,6 +290,14 @@
+ 		p.SetHTTP2(true)
+ 		cst.ts.EnableHTTP2 = true
+ 		cst.ts.TLS = cst.ts.Config.TLSConfig
++		if cst.ts.TLS == nil && runtime.GOARCH == "c33" {
++			// Use a cheaper signature for protocol tests on C33.
++			cert, err := tls.X509KeyPair(testcert.LocalhostECDSACert, testcert.LocalhostECDSAKey)
++			if err != nil {
++				t.Fatal(err)
++			}
++			cst.ts.TLS = &tls.Config{Certificates: []tls.Certificate{cert}}
++		}
+ 		cst.ts.StartTLS()
+ 	case http3Mode:
+ 		http.ProtocolSetHTTP3(p)
