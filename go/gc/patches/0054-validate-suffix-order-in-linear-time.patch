@@ -1,0 +1,35 @@
+diff --git a/src/index/suffixarray/suffixarray_test.go b/src/index/suffixarray/suffixarray_test.go
+--- a/src/index/suffixarray/suffixarray_test.go
++++ b/src/index/suffixarray/suffixarray_test.go
+@@ -453,13 +453,25 @@
+ 		t.Errorf("build %v: len(sa) = %d, want %d", x, len(sa), len(x))
+ 		return false
+ 	}
++	// Suffixes that start with the same byte must be ordered like their
++	// tails. Repeatedly comparing tails eventually reaches differing
++	// bytes or the empty suffix, which gets rank zero.
++	rank := make([]int, len(x)+1)
++	for i, start := range sa {
++		if start < 0 || start >= len(x) {
++			t.Errorf("build %s: sa[%d] = %d is out of range", x, i, start)
++			return false
++		}
++		if rank[start] != 0 {
++			t.Errorf("build %s: sa[%d] repeats suffix %d", x, i, start)
++			return false
++		}
++		rank[start] = i + 1
++	}
+ 	for i := 0; i+1 < len(sa); i++ {
+-		if sa[i] < 0 || sa[i] >= len(x) || sa[i+1] < 0 || sa[i+1] >= len(x) {
+-			t.Errorf("build %s: sa out of range: %v\n", x, sa)
+-			return false
+-		}
+-		if bytes.Compare(x[sa[i]:], x[sa[i+1]:]) >= 0 {
+-			t.Errorf("build %v -> %v\nsa[%d:] = %d,%d out of order", x, sa, i, sa[i], sa[i+1])
++		left, right := sa[i], sa[i+1]
++		if x[left] > x[right] || x[left] == x[right] && rank[left+1] >= rank[right+1] {
++			t.Errorf("build %v -> %v\nsa[%d:] = %d,%d out of order", x, sa, i, left, right)
+ 			return false
+ 		}
+ 	}

@@ -114,9 +114,9 @@ cross-built with the rebuilt SDK. The package sweep primarily uses the
 
 | Result | Packages |
 | --- | ---: |
-| Passed an unfiltered short-mode run | 200 |
+| Passed an unfiltered short-mode run | 202 |
 | Verified across split runs | 8 |
-| Attempted without a complete pass | 34 |
+| Attempted without a complete pass | 32 |
 | Awaiting a recorded run | 15 |
 | Zero runnable cases in this setup | 4 |
 
@@ -155,7 +155,8 @@ references to the Go license and the SDK build began installing that license.
 The full source scan took 170 guest seconds.
 
 The `time` suite loaded its timezone data from the SDK archive and reached
-`TestStopResult`, where the three-minute suite deadline expired.
+`TestStopResult`, where the three-minute and eight-minute suite deadlines
+expired. The `sync` suite passed in 135 guest seconds on 256 MiB.
 
 `net/http/internal` passed on 256 MiB. The one-byte chunk test reused its
 input buffer across all 1,048,576 chunks and took 345 guest seconds.
@@ -168,6 +169,11 @@ still computing the closure.
 `regexp/syntax` passed in 293 guest seconds after skipping case-fold scans
 for ranges that already contain every foldable rune. `TestSimplify` passed
 in 11 guest seconds, and the full `regexp` suite also passed.
+
+`index/suffixarray` passed in 189 guest seconds on 256 MiB after the test
+began checking suffix order from each first byte and the rank of its tail.
+The 32-bit forced-allocation case passed in 11.31 guest seconds. The
+previous run reached its five-minute deadline during that case.
 
 The sweep caught a C33 kernel user-pointer validation error, a C33
 64-bit atomic alignment issue, and a file descriptor leak in the `os.Root`
