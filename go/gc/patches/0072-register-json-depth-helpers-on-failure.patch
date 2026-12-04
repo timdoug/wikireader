@@ -1,0 +1,37 @@
+diff --git a/src/encoding/json/jsontext/coder_test.go b/src/encoding/json/jsontext/coder_test.go
+--- a/src/encoding/json/jsontext/coder_test.go
++++ b/src/encoding/json/jsontext/coder_test.go
+@@ -611,14 +611,14 @@
+ 	t.Run("Decoder", func(t *testing.T) {
+ 		var dec Decoder
+ 		checkReadToken := func(t *testing.T, wantKind Kind, wantErr error) {
+-			t.Helper()
+ 			if tok, err := dec.ReadToken(); tok.Kind() != wantKind || !equalError(err, wantErr) {
++				t.Helper()
+ 				t.Fatalf("Decoder.ReadToken = (%q, %v), want (%q, %v)", byte(tok.Kind()), err, byte(wantKind), wantErr)
+ 			}
+ 		}
+ 		checkReadValue := func(t *testing.T, wantLen int, wantErr error) {
+-			t.Helper()
+ 			if val, err := dec.ReadValue(); len(val) != wantLen || !equalError(err, wantErr) {
++				t.Helper()
+ 				t.Fatalf("Decoder.ReadValue = (%d, %v), want (%d, %v)", len(val), err, wantLen, wantErr)
+ 			}
+ 		}
+@@ -716,14 +716,14 @@
+ 	t.Run("Encoder", func(t *testing.T) {
+ 		var enc Encoder
+ 		checkWriteToken := func(t *testing.T, tok Token, wantErr error) {
+-			t.Helper()
+ 			if err := enc.WriteToken(tok); !equalError(err, wantErr) {
++				t.Helper()
+ 				t.Fatalf("Encoder.WriteToken = %v, want %v", err, wantErr)
+ 			}
+ 		}
+ 		checkWriteValue := func(t *testing.T, val Value, wantErr error) {
+-			t.Helper()
+ 			if err := enc.WriteValue(val); !equalError(err, wantErr) {
++				t.Helper()
+ 				t.Fatalf("Encoder.WriteValue = %v, want %v", err, wantErr)
+ 			}
+ 		}
