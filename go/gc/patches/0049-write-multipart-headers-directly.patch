@@ -1,0 +1,43 @@
+diff --git a/src/mime/multipart/writer.go b/src/mime/multipart/writer.go
+--- a/src/mime/multipart/writer.go
++++ b/src/mime/multipart/writer.go
+@@ -103,17 +103,21 @@
+ 	}
+ 	var b bytes.Buffer
+ 	if w.lastpart != nil {
+-		fmt.Fprintf(&b, "\r\n--%s\r\n", w.boundary)
+-	} else {
+-		fmt.Fprintf(&b, "--%s\r\n", w.boundary)
+-	}
++		b.WriteString("\r\n")
++	}
++	b.WriteString("--")
++	b.WriteString(w.boundary)
++	b.WriteString("\r\n")
+ 
+ 	for _, k := range slices.Sorted(maps.Keys(header)) {
+ 		for _, v := range header[k] {
+-			fmt.Fprintf(&b, "%s: %s\r\n", k, v)
+-		}
+-	}
+-	fmt.Fprintf(&b, "\r\n")
++			b.WriteString(k)
++			b.WriteString(": ")
++			b.WriteString(v)
++			b.WriteString("\r\n")
++		}
++	}
++	b.WriteString("\r\n")
+ 	_, err := io.Copy(w.w, &b)
+ 	if err != nil {
+ 		return nil, err
+@@ -156,8 +160,7 @@
+ // given field name.
+ func (w *Writer) CreateFormField(fieldname string) (io.Writer, error) {
+ 	h := make(textproto.MIMEHeader)
+-	h.Set("Content-Disposition",
+-		fmt.Sprintf(`form-data; name="%s"`, escapeQuotes(fieldname)))
++	h.Set("Content-Disposition", `form-data; name="`+escapeQuotes(fieldname)+`"`)
+ 	return w.CreatePart(h)
+ }
+ 
