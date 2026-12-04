@@ -1,0 +1,81 @@
+diff --git a/src/image/png/writer_test.go b/src/image/png/writer_test.go
+--- a/src/image/png/writer_test.go
++++ b/src/image/png/writer_test.go
+@@ -20,6 +20,14 @@
+ 	b0, b1 := m0.Bounds(), m1.Bounds()
+ 	if !b0.Size().Eq(b1.Size()) {
+ 		return fmt.Errorf("dimensions differ: %v vs %v", b0, b1)
++	}
++	// Equal NRGBA storage proves equal colors. Fall back to per-pixel
++	// comparison when storage differs, since different channel values
++	// may still have the same premultiplied color.
++	if n0, ok := m0.(*image.NRGBA); ok {
++		if n1, ok := m1.(*image.NRGBA); ok && n0.Stride == n1.Stride && bytes.Equal(n0.Pix, n1.Pix) {
++			return nil
++		}
+ 	}
+ 	dx := b1.Min.X - b0.Min.X
+ 	dy := b1.Min.Y - b0.Min.Y
+@@ -235,6 +243,20 @@
+ 	}
+ }
+ 
++// convertRepeatingRGBA converts one tile of a repeating fixture.
++func convertRepeatingRGBA(m *image.RGBA, period int) *image.NRGBA {
++	b := m.Bounds()
++	tileRect := image.Rectangle{Min: b.Min, Max: b.Min.Add(image.Pt(period, period))}
++	tile := convertToNRGBA(m.SubImage(tileRect))
++	got := image.NewNRGBA(b)
++	for y := b.Min.Y; y < b.Max.Y; y += period {
++		for x := b.Min.X; x < b.Max.X; x += period {
++			draw.Draw(got, image.Rect(x, y, x+period, y+period), tile, tile.Bounds().Min, draw.Src)
++		}
++	}
++	return got
++}
++
+ func TestWriteRGBA(t *testing.T) {
+ 	const width, height = 640, 480
+ 	transparentImg := image.NewRGBA(image.Rect(0, 0, width, height))
+@@ -245,22 +267,23 @@
+ 		for x := 0; x < width; x++ {
+ 			opaqueColor := color.RGBA{uint8(x), uint8(y), uint8(y + x), 255}
+ 			translucentColor := color.RGBA{uint8(x) % 128, uint8(y) % 128, uint8(y+x) % 128, 128}
+-			opaqueImg.Set(x, y, opaqueColor)
+-			translucentImg.Set(x, y, translucentColor)
++			opaqueImg.SetRGBA(x, y, opaqueColor)
++			translucentImg.SetRGBA(x, y, translucentColor)
+ 			if y%2 == 0 {
+-				mixedImg.Set(x, y, opaqueColor)
++				mixedImg.SetRGBA(x, y, opaqueColor)
+ 			}
+ 		}
+ 	}
+ 
+ 	testCases := []struct {
+-		name string
+-		img  image.Image
++		name   string
++		img    *image.RGBA
++		period int
+ 	}{
+-		{"Transparent RGBA", transparentImg},
+-		{"Opaque RGBA", opaqueImg},
+-		{"50/50 Transparent/Opaque RGBA", mixedImg},
+-		{"RGBA with variable alpha", translucentImg},
++		{"Transparent RGBA", transparentImg, 256},
++		{"Opaque RGBA", opaqueImg, 256},
++		{"50/50 Transparent/Opaque RGBA", mixedImg, 256},
++		{"RGBA with variable alpha", translucentImg, 128},
+ 	}
+ 
+ 	for _, tc := range testCases {
+@@ -270,7 +293,7 @@
+ 			if err != nil {
+ 				t.Fatal(err)
+ 			}
+-			err = diff(convertToNRGBA(m0), m1)
++			err = diff(convertRepeatingRGBA(m0, tc.period), m1)
+ 			if err != nil {
+ 				t.Error(err)
+ 			}

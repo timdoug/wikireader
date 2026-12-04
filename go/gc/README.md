@@ -114,10 +114,10 @@ cross-built with the rebuilt SDK. The package sweep primarily uses the
 
 | Result | Packages |
 | --- | ---: |
-| Passed an unfiltered short-mode run | 203 |
+| Passed an unfiltered short-mode run | 206 |
 | Verified across split runs | 10 |
-| Attempted without a complete pass | 29 |
-| Awaiting a recorded run | 15 |
+| Attempted without a complete pass | 28 |
+| Awaiting a recorded run | 13 |
 | Zero runnable cases in this setup | 4 |
 
 The split runs account for every listed top-level case in `compress/flate`,
@@ -189,6 +189,12 @@ Two runs of the same C33 binary on 1 GiB accounted for all 46 cases with
 44 passes and two short-mode skips. The separate `compress/gzip` suite
 reached its twelve-minute deadline.
 
+`image/png` passed on 256 MiB in 341 guest seconds. The RGBA round-trip
+test tiles one converted reference region for each repeating input.
+The four reference images match the original per-pixel conversion byte
+for byte. `crypto/internal/fips140/ecdsa` and
+`crypto/internal/fips140/bigmod` passed in 248 and 95 guest seconds.
+
 The sweep caught a C33 kernel user-pointer validation error, a C33
 64-bit atomic alignment issue, and a file descriptor leak in the `os.Root`
 test helper. Those fixes are in `5e627428`, `45b5ac98`, and `032b0728`.
@@ -200,7 +206,7 @@ isn't a host wall-clock estimate for the rest of the sweep.
 
 1. Run the lighter suites first in serial batches. The rebuilt binaries are
    under `go/work/gc/package-tests/run-meiyzz_z/` and the current source
-   fixture is `go/work/gc/continued/fixtures-0053.img`.
+   fixture is `go/work/gc/continued/fixtures-0056.img`.
 2. Continue `net/http` with its source fixtures and loopback enabled.
    The C33 test driver lists 630 cases. The serial plan prioritizes cases
    without a terminal result in the earlier logs and is recorded in
