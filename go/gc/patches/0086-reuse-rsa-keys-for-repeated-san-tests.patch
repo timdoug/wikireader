@@ -1,0 +1,48 @@
+diff --git a/src/crypto/x509/verify_test.go b/src/crypto/x509/verify_test.go
+index ea3f8f7..6b47aa5 100644
+--- a/src/crypto/x509/verify_test.go
++++ b/src/crypto/x509/verify_test.go
+@@ -96,8 +96,8 @@ var verifyTests = []verifyTest{
+ 	{
+ 		name: "TooManyDNS",
+ 		makeCerts: sync.OnceValues(func() (string, []string) {
+-			leaf := generatePEMCertWithRepeatSAN(1677615892, 200, "fake.dns")
+-			roots := []string{generatePEMCertWithRepeatSAN(1677615892, 200, "fake.dns")}
++			leaf := generatePEMCertWithRepeatSAN(1677615892, 200, "fake.dns", testPrivateKey())
++			roots := []string{generatePEMCertWithRepeatSAN(1677615892, 200, "fake.dns", rsaPrivateKey)}
+ 			return leaf, roots
+ 		}),
+ 		currentTime: 1677615892,
+@@ -109,8 +109,8 @@ var verifyTests = []verifyTest{
+ 	{
+ 		name: "TooManyIPs",
+ 		makeCerts: sync.OnceValues(func() (string, []string) {
+-			leaf := generatePEMCertWithRepeatSAN(1677615892, 150, "4.3.2.1")
+-			roots := []string{generatePEMCertWithRepeatSAN(1677615892, 150, "4.3.2.1")}
++			leaf := generatePEMCertWithRepeatSAN(1677615892, 150, "4.3.2.1", testPrivateKey())
++			roots := []string{generatePEMCertWithRepeatSAN(1677615892, 150, "4.3.2.1", rsaPrivateKey)}
+ 			return leaf, roots
+ 		}),
+ 		currentTime: 1677615892,
+@@ -586,7 +586,9 @@ func nameToKey(name *pkix.Name) string {
+ 	return strings.Join(name.Country, ",") + "/" + strings.Join(name.Organization, ",") + "/" + strings.Join(name.OrganizationalUnit, ",") + "/" + name.CommonName
+ }
+ 
+-func generatePEMCertWithRepeatSAN(currentTime int64, count int, san string) string {
++// The hostname tests reuse distinct RSA keys for the leaf and root. Their
++// inputs vary the SAN list while the signature algorithm stays fixed.
++func generatePEMCertWithRepeatSAN(currentTime int64, count int, san string, privKey *rsa.PrivateKey) string {
+ 	cert := Certificate{
+ 		NotBefore: time.Unix(currentTime, 0),
+ 		NotAfter:  time.Unix(currentTime, 0),
+@@ -596,10 +598,6 @@ func generatePEMCertWithRepeatSAN(currentTime int64, count int, san string) stri
+ 	} else {
+ 		cert.DNSNames = slices.Repeat([]string{san}, count)
+ 	}
+-	privKey, err := rsa.GenerateKey(rand.Reader, 4096)
+-	if err != nil {
+-		log.Fatal(err)
+-	}
+ 	certBytes, err := CreateCertificate(rand.Reader, &cert, &cert, &privKey.PublicKey, privKey)
+ 	if err != nil {
+ 		log.Fatal(err)
