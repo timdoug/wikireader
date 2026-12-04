@@ -1,0 +1,25 @@
+diff --git a/src/net/http/serve_test.go b/src/net/http/serve_test.go
+index 74d1009..5fc0967 100644
+--- a/src/net/http/serve_test.go
++++ b/src/net/http/serve_test.go
+@@ -7855,5 +7855,5 @@ func testServerReadAfterHandlerAbort100Continue(t *testing.T, mode testMode) {
+ // Issue 75933.
+ func TestServerExpect100ContinueUnreadBody(t *testing.T) {
+-	run(t, testServerExpect100ContinueUnreadBody)
++	runSynctest(t, testServerExpect100ContinueUnreadBody)
+ }
+ func testServerExpect100ContinueUnreadBody(t *testing.T, mode testMode) {
+@@ -7863,10 +7863,11 @@ func testServerExpect100ContinueUnreadBody(t *testing.T, mode testMode) {
+ 		// TODO: Read in this situation should return an error.
+ 		io.ReadAll(r.Body)
+-	}))
++	}), optFakeNet)
+ 
+ 	req, _ := NewRequest("POST", cst.ts.URL, strings.NewReader("some body"))
+ 	req.Header.Set("Expect", "100-continue")
+ 
+-	// Set a short timeout on the client to catch the hang quickly.
++	// The fake clock lets the handshake finish before the deadline and
++	// still fires the timeout if the request stalls.
+ 	cst.c.Timeout = 2 * time.Second
+ 	cst.tr.ExpectContinueTimeout = 10 * time.Second
