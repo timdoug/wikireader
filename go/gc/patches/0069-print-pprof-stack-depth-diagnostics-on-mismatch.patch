@@ -1,0 +1,20 @@
+diff --git a/src/runtime/pprof/pprof_test.go b/src/runtime/pprof/pprof_test.go
+--- a/src/runtime/pprof/pprof_test.go
++++ b/src/runtime/pprof/pprof_test.go
+@@ -2798,8 +2798,6 @@
+ 			if err != nil {
+ 				t.Fatalf("failed to parse heap profile: %v", err)
+ 			}
+-			t.Logf("Profile = %v", p)
+-
+ 			stks := profileStacks(p)
+ 			var matchedStacks [][]string
+ 			for _, stk := range stks {
+@@ -2820,6 +2818,7 @@
+ 				// Found what we wanted
+ 				return
+ 			}
++			t.Logf("Profile = %v", p)
+ 			for _, stk := range matchedStacks {
+ 				t.Logf("matched stack=%s", stk)
+ 				if len(stk) != depth {
