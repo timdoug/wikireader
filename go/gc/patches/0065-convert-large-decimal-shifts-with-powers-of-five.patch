@@ -1,0 +1,27 @@
+diff --git a/src/math/big/decimal.go b/src/math/big/decimal.go
+--- a/src/math/big/decimal.go
++++ b/src/math/big/decimal.go
+@@ -79,10 +79,22 @@
+ 		shift = 0
+ 	}
+ 
++	var decimalShift int
++	if shift < -4*maxShift {
++		// For a large right shift, m / 2^k is (m * 5^k) / 10^k.
++		// Multiply in binary and account for the power of ten in the
++		// decimal exponent, saving repeated shifts of the decimal digits.
++		stk := getStack()
++		defer stk.free()
++		pow5 := nat(nil).expNN(stk, nat{5}, nat{Word(-shift)}, nil, false)
++		m = nat(nil).mul(stk, m, pow5)
++		decimalShift, shift = shift, 0
++	}
++
+ 	// Convert mantissa into decimal representation.
+ 	s := m.utoa(10)
+ 	n := len(s)
+-	x.exp = n
++	x.exp = n + decimalShift
+ 	// Trim trailing zeros; instead the exponent is tracking
+ 	// the decimal point independent of the number of digits.
+ 	for n > 0 && s[n-1] == '0' {

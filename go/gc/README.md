@@ -236,6 +236,10 @@ the startup watchdog while parsing a 70,000-digit fixture. The native
 short suite passed, and the C33 retry reached `TestAddVV` before its
 test deadline. Listing all 220 cases took 11 guest seconds, and the
 first selected run accounted for 74 cases in 25 guest seconds.
+Large right shifts in decimal conversion now use exact integer
+multiplication by powers of five. On C33, `TestFloatAppendText` went
+from 73.72 to 53.77 guest seconds. `TestFloatJSONEncoding` passed in
+55.10 seconds after timing out in an earlier run.
 
 The `crypto` assembly test filters files for `BYTE` and `WORD` before
 checking individual lines. The C33 check went from 132.91 to 14.40 guest seconds.
