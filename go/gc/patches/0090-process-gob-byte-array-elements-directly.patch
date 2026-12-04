@@ -1,0 +1,133 @@
+diff --git a/src/encoding/gob/decode.go b/src/encoding/gob/decode.go
+index 555af8f..84b4bc0 100644
+--- a/src/encoding/gob/decode.go
++++ b/src/encoding/gob/decode.go
+@@ -256,6 +256,38 @@ func decUint8(i *decInstr, state *decoderState, value reflect.Value) {
+ 	value.SetUint(v)
+ }
+ 
++// decByteArrayElements decodes unsigned integers into a fixed byte array.
++func decByteArrayElements(state *decoderState, v reflect.Value, length int, ovfl error) bool {
++	if !v.CanSet() {
++		return false
++	}
++	data := v.Bytes()[:length]
++	for len(data) > 0 {
++		encoded := state.b.Bytes()
++		limit := min(len(encoded), len(data))
++		if limit == 0 {
++			errorf("decoding array or slice: length exceeds input size (%d elements)", length)
++		}
++		n := 0
++		for n < limit && encoded[n] <= 0x7f {
++			n++
++		}
++		copy(data, encoded[:n])
++		state.b.Drop(n)
++		data = data[n:]
++		if n == limit {
++			continue
++		}
++		b := state.decodeUint()
++		if b > math.MaxUint8 {
++			error_(ovfl)
++		}
++		data[0] = byte(b)
++		data = data[1:]
++	}
++	return true
++}
++
+ // decInt16 decodes an integer and stores it as an int16 in value.
+ func decInt16(i *decInstr, state *decoderState, value reflect.Value) {
+ 	v := state.decodeInt()
+@@ -861,6 +893,9 @@ func (dec *Decoder) decOpFor(wireId typeId, rt reflect.Type, name string, inProg
+ 			elemOp := dec.decOpFor(elemId, t.Elem(), name, inProgress)
+ 			ovfl := overflow(name)
+ 			helper := decArrayHelper[t.Elem().Kind()]
++			if elemId == tUint && t.Elem() == reflect.TypeFor[byte]() {
++				helper = decByteArrayElements
++			}
+ 			op = func(i *decInstr, state *decoderState, value reflect.Value) {
+ 				state.dec.decodeArray(state, value, *elemOp, t.Len(), ovfl, helper)
+ 			}
+diff --git a/src/encoding/gob/encode.go b/src/encoding/gob/encode.go
+index 15932aa..743755d 100644
+--- a/src/encoding/gob/encode.go
++++ b/src/encoding/gob/encode.go
+@@ -246,6 +246,28 @@ func encUint8Array(i *encInstr, state *encoderState, v reflect.Value) {
+ 	}
+ }
+ 
++// encByteArrayElements encodes the elements of a fixed byte array as
++// unsigned integers, as required by the array wire format.
++func encByteArrayElements(state *encoderState, v reflect.Value) bool {
++	if !v.CanAddr() {
++		addressable := reflect.New(v.Type()).Elem()
++		addressable.Set(v)
++		v = addressable
++	}
++	data := v.Bytes()
++	start := 0
++	for i, b := range data {
++		if b > 0x7f {
++			// Bytes below 128 already have their wire representation.
++			state.b.Write(data[start:i])
++			state.encodeUint(uint64(b))
++			start = i + 1
++		}
++	}
++	state.b.Write(data[start:])
++	return true
++}
++
+ // encString encodes the string referenced by v.
+ // Strings are encoded as an unsigned count followed by the raw bytes.
+ func encString(i *encInstr, state *encoderState, v reflect.Value) {
+@@ -522,6 +544,9 @@ func encOpFor(rt reflect.Type, inProgress map[reflect.Type]*encOp, building map[
+ 			// True arrays have size in the type.
+ 			elemOp, elemIndir := encOpFor(t.Elem(), inProgress, building)
+ 			helper := encArrayHelper[t.Elem().Kind()]
++			if t.Elem() == reflect.TypeFor[byte]() {
++				helper = encByteArrayElements
++			}
+ 			op = func(i *encInstr, state *encoderState, array reflect.Value) {
+ 				state.update(i)
+ 				state.enc.encodeArray(state.b, array, *elemOp, elemIndir, array.Len(), helper)
+diff --git a/src/encoding/gob/encoder_test.go b/src/encoding/gob/encoder_test.go
+index 4cd9f2e..e17e600 100644
+--- a/src/encoding/gob/encoder_test.go
++++ b/src/encoding/gob/encoder_test.go
+@@ -374,6 +374,32 @@ func TestArray(t *testing.T) {
+ 	}
+ }
+ 
++func TestByteArrayWireCompatibility(t *testing.T) {
++	type byteArray [4]byte
++	want := byteArray{0, 127, 128, 255}
++	wide := [4]uint16{0, 127, 128, 255}
++	for _, input := range []any{want, &want} {
++		var got [4]uint16
++		if err := encAndDec(input, &got); err != nil {
++			t.Fatal(err)
++		}
++		if got != wide {
++			t.Fatalf("decoding %T into a uint16 array got %v, want %v", input, got, wide)
++		}
++	}
++	var got byteArray
++	if err := encAndDec(wide, &got); err != nil {
++		t.Fatal(err)
++	}
++	if got != want {
++		t.Fatalf("decoding a uint16 array into bytes got %v, want %v", got, want)
++	}
++	wide[3] = 256
++	if err := encAndDec(wide, &got); err == nil || !strings.Contains(err.Error(), "out of range") {
++		t.Fatalf("decoding 256 into a byte returned %v, want an overflow error", err)
++	}
++}
++
+ func TestRecursiveMapType(t *testing.T) {
+ 	type recursiveMap map[string]recursiveMap
+ 	r1 := recursiveMap{"A": recursiveMap{"B": nil, "C": nil}, "D": nil}
