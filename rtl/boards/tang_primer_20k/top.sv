@@ -49,10 +49,22 @@ module wikireader_primer20k_soc #(
     output wire        retire_valid,
     output wire [31:0] retire_pc
 );
+    // A reset lasts 64 clocks past the button's release, the time taken
+    // by the peripherals' register RAMs to return to their reset values.
     reg [2:0] reset_sync = 3'b111;
-    always @(posedge clk)
+    reg [5:0] reset_count = 0;
+    reg reset = 1;
+    always @(posedge clk) begin
         reset_sync <= {reset_sync[1:0], !reset_n};
-    wire reset = reset_sync[2];
+        if (reset_sync[2]) begin
+            reset_count <= 0;
+            reset <= 1;
+        end else begin
+            reset_count <= reset_count + 6'd1;
+            if (&reset_count)
+                reset <= 0;
+        end
+    end
     wire sleeping, fault;
 
     wire c_i_req, c_i_ready, c_d_req, c_d_write, c_d_busy, c_d_ready;

@@ -71,36 +71,46 @@ module wikireader_gpio #(
         end
     endfunction
 
-    function automatic [7:0] read_byte(input [6:0] a);
-        if (a == 7'h0c)
-            read_byte = port6;
-        else if (a < 7'd88)
-            read_byte = port_regs[a];
-        else
-            read_byte = 0;
+    // Flip-flops hold the bytes that drive pins or the key comparison;
+    // every byte is read back from the register RAM, and port 6 shows its
+    // pins.
+    function automatic [8*128-1:0] initial_bytes(input integer unused);
+        integer n;
+        for (n = 0; n < 128; n = n + 1)
+            initial_bytes[8*n +: 8] = n == 10 ? 8'h05 : n == 12 ? 8'h38 :
+                                      n == 42 ? 8'h80 : n == 66 || n == 67 ||
+                                      n == 70 || n == 71 ? 8'hff : 8'h00;
+    endfunction
+    function automatic in_logic(input integer n);
+        in_logic = n == 6 || n == 10 || n == 12 || n == 13 ||
+                   n == 80 || n == 82 || n == 84;
     endfunction
 
     wire [6:0] base = {addr[6:2], 2'b0};
-    wire [31:0] word = {read_byte(base + 7'd3), read_byte(base + 7'd2),
-                        read_byte(base + 7'd1), read_byte(base)};
+    wire [3:0] lanes = (size == 0 ? 4'b0001 : size == 1 ? 4'b0011 : 4'b1111) << addr[1:0];
+    wire [31:0] data = (wdata << {addr[1:0], 3'b0}) &
+                       {mask(base + 7'd3), mask(base + 7'd2), mask(base + 7'd1), mask(base)};
+    wire [31:0] stored_word;
+    wikireader_reg_ram #(.ADDR_BITS(5), .INITIAL(initial_bytes(0))) storage (
+        .clk(clk), .reset(reset), .lanes({4{write}} & lanes),
+        .waddr(addr[6:2]), .raddr(addr[6:2]), .wdata(data), .rdata(stored_word)
+    );
+    wire [31:0] word = {stored_word[31:8], base == 7'h0c ? port6 : stored_word[7:0]};
     assign rdata = word >> {addr[1:0], 3'b0};
     assign flash_cs_n = port_regs[10][2];
     assign sd_cs_n = port_regs[10][0];
     assign sd_buffer = ~port_regs[6][2] & port_regs[6][3];
 
-    wire [3:0] lanes = (size == 0 ? 4'b0001 : size == 1 ? 4'b0011 : 4'b1111) << addr[1:0];
-    wire [31:0] data = wdata << {addr[1:0], 3'b0};
     genvar i;
     generate for (i = 0; i < 88; i = i + 1) begin : bytes
-        localparam [7:0] BITS = mask(i[6:0]);
-        localparam [7:0] INITIAL = i == 10 ? 8'h05 : i == 12 ? 8'h38 :
-                                  i == 42 ? 8'h80 : i == 66 || i == 67 ||
-                                  i == 70 || i == 71 ? 8'hff : 8'h00;
-        always @(posedge clk) begin
-            if (reset)
-                port_regs[i] <= INITIAL;
-            else if (write && addr[6:2] == i[6:2] && lanes[i%4])
-                port_regs[i] <= data[(i%4)*8 +: 8] & BITS;
+        localparam [7:0] INITIAL = i == 10 ? 8'h05 : i == 12 ? 8'h38 : 8'h00;
+        if (in_logic(i)) begin : held
+            always @(posedge clk) begin
+                if (reset)
+                    port_regs[i] <= INITIAL;
+                else if (write && addr[6:2] == i[6:2] && lanes[i%4])
+                    port_regs[i] <= data[(i%4)*8 +: 8];
+            end
         end
     end endgenerate
 endmodule

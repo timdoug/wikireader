@@ -29,7 +29,9 @@ module wikireader_boot_io #(
     wire touch_selected = addr[15:4] == 12'h0b1;
     wire timer_selected = addr[15:7] == 9'h00f;
     wire itc_selected = addr >= 16'h0260 && addr < 16'h02a0;
-    reg [31:0] gatedclk0, gatedclk1, clkcntl, pll, sscg, opt;
+    // The clock and SDRAM registers are read back from the register RAM.
+    // Flip-flops hold the three whose bits act on the board.
+    reg [31:0] gatedclk1, opt;
     assign slp_auto_wake = !opt[0];
     reg [7:0] protect;
     wire [31:0] gpio_data, spi_data;
@@ -120,13 +122,22 @@ module wikireader_boot_io #(
         assign irq_level = 0;
     end endgenerate
 
-    reg [31:0] sdram_ctl, sdram_ref, sdram_app;
+    reg [31:0] sdram_ref;
     reg [4:0] sdram_ini;
     reg sdram_initialized;
     assign sdram_command = sdram_ini[2:0] != 0;
     // The DDR3 controller keeps refreshing memory across guest HALT. Report
     // that the refresh handoff is safe when the Epson guest requests it.
-    wire [31:0] sdram_ref_read = sdram_ref | (sdram_ref[23] ? 32'h02000000 : 32'b0);
+    wire clock_selected = addr[15:5] == 11'h0d8 && addr[4:2] <= 3'd5 && addr[1:0] == 0;
+    wire sdram_selected = addr == 16'h1604 || addr == 16'h1608 || addr == 16'h1610;
+    wire [31:0] stored_word;
+    wikireader_reg_ram #(.ADDR_BITS(4), .INITIAL({352'b0, 32'h0000f000, 32'h00101804,
+                                                  32'h00770003, 32'h3f0fffff, 32'h00000008})) storage (
+        .clk(clk), .reset(reset),
+        .lanes({4{access && write && (sdram_selected || (clock_selected && protect == 8'h96))}}),
+        .waddr({sdram_selected, addr[4:2]}), .raddr({sdram_selected, addr[4:2]}),
+        .wdata(addr == 16'h1608 ? wdata & 32'h01ff0fff : wdata), .rdata(stored_word)
+    );
 
     // USB power and the RGB panel have no corresponding battery, thermistor
     // or contrast rail. Publish nominal inputs for the firmware's ADC sweep.
@@ -157,15 +168,9 @@ module wikireader_boot_io #(
                 16'h055e: rdata = {16'b0, adc_adv};
                 16'h0c01: rdata = 15; // Board revision 7, the 32 MiB model.
                 16'h1600: rdata = {27'b0, sdram_ini[4], sdram_initialized, sdram_ini[2:0]};
-                16'h1604: rdata = sdram_ctl;
-                16'h1608: rdata = sdram_ref_read;
-                16'h1610: rdata = sdram_app;
-                16'h1b00: rdata = gatedclk0;
-                16'h1b04: rdata = gatedclk1;
-                16'h1b08: rdata = clkcntl;
-                16'h1b0c: rdata = pll;
-                16'h1b10: rdata = sscg;
-                16'h1b14: rdata = opt;
+                16'h1604, 16'h1610, 16'h1b00, 16'h1b04, 16'h1b08, 16'h1b0c, 16'h1b10, 16'h1b14:
+                    rdata = stored_word;
+                16'h1608: rdata = {stored_word[31:26], stored_word[25] || sdram_ref[23], stored_word[24:0]};
                 16'h1b24: rdata = {24'b0, protect};
                 default: begin end
             endcase
@@ -181,11 +186,7 @@ module wikireader_boot_io #(
     always @(posedge clk) begin
         if (reset) begin
             protect <= 0;
-            gatedclk0 <= 8;
             gatedclk1 <= 32'h3f0fffff;
-            clkcntl <= 32'h00770003;
-            pll <= 32'h00101804;
-            sscg <= 32'h0000f000;
             opt <= 0;
             adc_clk <= 0;
             adc_channels <= 0;
@@ -194,9 +195,7 @@ module wikireader_boot_io #(
             adc_ready <= 0;
             sdram_ini <= 0;
             sdram_initialized <= 0;
-            sdram_ctl <= 0;
             sdram_ref <= 0;
-            sdram_app <= 0;
         end else if (access) begin
             if (write) begin
                 case (addr)
@@ -213,14 +212,8 @@ module wikireader_boot_io #(
                         if (!wdata[4] || wdata[2])
                             sdram_initialized <= wdata[4] && wdata[2];
                     end
-                    16'h1604: sdram_ctl <= wdata;
                     16'h1608: sdram_ref <= wdata & 32'h01ff0fff;
-                    16'h1610: sdram_app <= wdata;
-                    16'h1b00: if (protect == 8'h96) gatedclk0 <= wdata;
                     16'h1b04: if (protect == 8'h96) gatedclk1 <= wdata;
-                    16'h1b08: if (protect == 8'h96) clkcntl <= wdata;
-                    16'h1b0c: if (protect == 8'h96) pll <= wdata;
-                    16'h1b10: if (protect == 8'h96) sscg <= wdata;
                     16'h1b14: if (protect == 8'h96) opt <= wdata;
                     16'h1b24: protect <= wdata[7:0];
                     default: begin end

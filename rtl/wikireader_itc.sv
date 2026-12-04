@@ -11,14 +11,32 @@ module wikireader_itc (
     output wire [7:0] irq_vector,
     output wire [3:0] irq_level
 );
-    // Offsets within the register area starting at 0x260.
+    // Offsets within the register area starting at 0x260. Flip-flops hold
+    // the flag bytes with a source on this board and the bytes that select
+    // or rank a request; every other byte is read back from the register
+    // RAM.
     reg [7:0] regs [0:63];
     wire [5:0] base = {offset[5:2], 2'b0};
-    wire [31:0] word = {regs[base + 6'd3], regs[base + 6'd2], regs[base + 6'd1], regs[base]};
+    wire [31:0] stored_word;
+    wire [31:0] word;
     wire [31:0] write_data = wdata << {offset[1:0], 3'b0};
     wire [3:0] lanes = (size == 0 ? 4'b0001 : size == 1 ? 4'b0011 : 4'b1111) << offset[1:0];
     wire w1c = regs[63][0];
     assign rdata = word >> {offset[1:0], 3'b0};
+
+    // Byte 58 is read-only zero.
+    wikireader_reg_ram #(.ADDR_BITS(4), .INITIAL(512'h01 << 8*63)) storage (
+        .clk(clk), .reset(reset),
+        .lanes({4{write}} & lanes & ~{1'b0, base[5:2] == 4'd14, 2'b0}),
+        .waddr(base[5:2]), .raddr(base[5:2]),
+        .wdata(base[5:4] == 2'b10 && w1c ? stored_word & ~write_data : write_data),
+        .rdata(stored_word)
+    );
+
+    function automatic in_logic(input integer n);
+        in_logic = n == 2 || (n >= 6 && n <= 10) || n == 16 || (n >= 18 && n <= 20) ||
+                   n == 22 || n == 32 || (n >= 34 && n <= 36) || n == 38 || n == 63;
+    endfunction
 
     genvar i;
     generate for (i = 0; i < 64; i = i + 1) begin : register_byte
@@ -38,13 +56,20 @@ module wikireader_itc (
             assign events = 0;
         end
 
-        always @(posedge clk) begin
-            if (reset)
-                regs[i] <= i == 63 ? 8'h01 : 8'h00;
-            else if (byte_write && i != 58)
-                regs[i] <= ((i >= 32 && i < 48 && w1c) ? regs[i] & ~data : data) | events;
-            else
-                regs[i] <= regs[i] | events;
+        if (i < 4) begin : read_lane
+            assign word[8*i +: 8] = base == 6'd32 && in_logic(32 + i) ? regs[32 + i] :
+                                    base == 6'd36 && in_logic(36 + i) ? regs[36 + i] :
+                                    stored_word[8*i +: 8];
+        end
+        if (in_logic(i)) begin : held
+            always @(posedge clk) begin
+                if (reset)
+                    regs[i] <= i == 63 ? 8'h01 : 8'h00;
+                else if (byte_write)
+                    regs[i] <= ((i >= 32 && i < 48 && w1c) ? regs[i] & ~data : data) | events;
+                else
+                    regs[i] <= regs[i] | events;
+            end
         end
     end endgenerate
 
@@ -62,27 +87,33 @@ module wikireader_itc (
     assign levels[47:39] = {3{regs[9][6:4]}};
     assign levels[56:48] = {3{regs[10][2:0]}};
 
-    function automatic [10:0] select_irq(input [18:0] requests, input [56:0] priorities);
-        reg [10:0] tree [0:62];
+    // Sources sharing a priority register form one candidate, the lowest
+    // pending source of the group. The highest level wins and the lowest
+    // source wins a tie.
+    wire [98:0] candidates;
+    assign candidates[10:0] = pending[0] ? {levels[2:0], 8'd20} : 11'b0;
+    generate for (i = 0; i < 6; i = i + 1) begin : timer_candidate
+        wire [1:0] request = pending[2*i+1 +: 2];
+        assign candidates[11*(i+1) +: 11] = request == 0 ? 11'b0 :
+            {levels[6*i+3 +: 3], 8'd30 + 8'(4*i) + {7'b0, !request[0]}};
+    end endgenerate
+    generate for (i = 0; i < 2; i = i + 1) begin : serial_candidate
+        wire [2:0] request = pending[13+3*i +: 3];
+        assign candidates[11*(i+7) +: 11] = request == 0 ? 11'b0 :
+            {levels[39+9*i +: 3], 8'd56 + 8'(4*i) + {6'b0, request[0] ? 2'd0 : request[1] ? 2'd1 : 2'd2}};
+    end endgenerate
+
+    function automatic [10:0] select_irq(input [98:0] choices);
+        reg [10:0] tree [0:30];
         integer n;
-        for (n = 0; n < 32; n = n + 1) begin
-            tree[n + 31] = 0;
-            if (n < 19 && requests[n]) begin
-                tree[n + 31][10:8] = priorities[n*3 +: 3];
-                if (n == 0)
-                    tree[n + 31][7:0] = 8'd20;
-                else if (n < 13)
-                    tree[n + 31][7:0] = 8'd30 + 8'(4*((n-1)/2) + (n-1)%2);
-                else
-                    tree[n + 31][7:0] = 8'd56 + 8'(n - 13 + (n >= 16 ? 1 : 0));
-            end
-        end
-        for (n = 30; n >= 0; n = n - 1)
+        for (n = 0; n < 16; n = n + 1)
+            tree[n + 15] = n < 9 ? choices[11*n +: 11] : 11'b0;
+        for (n = 14; n >= 0; n = n - 1)
             tree[n] = tree[2*n+1][10:8] >= tree[2*n+2][10:8] ? tree[2*n+1] : tree[2*n+2];
         select_irq = tree[0];
     endfunction
 
-    wire [10:0] selected = select_irq(pending, levels);
+    wire [10:0] selected = select_irq(candidates);
     assign irq_vector = selected[7:0];
     assign irq_level = {1'b0, selected[10:8]};
     assign irq_valid = irq_level != 0;

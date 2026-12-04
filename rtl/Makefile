@@ -22,7 +22,8 @@ SYSTEM_RTL := $(RTL) wikireader_lcdc.sv system_sim.sv
 PRIMER := boards/tang_primer_20k
 PRIMER_TOP := wikireader_primer20k
 BOOT_IO_RTL := wikireader_boot_io.sv wikireader_console.sv wikireader_gpio.sv \
-	wikireader_spi.sv wikireader_flash.sv wikireader_timer16.sv wikireader_itc.sv wikireader_sd_dma.sv
+	wikireader_spi.sv wikireader_flash.sv wikireader_timer16.sv wikireader_itc.sv wikireader_sd_dma.sv \
+	wikireader_reg_ram.sv
 PRIMER_RTL := $(RTL) $(BOOT_IO_RTL) wikireader_lcdc.sv $(PRIMER)/top.sv $(PRIMER)/panel_480x272.sv
 PRIMER_TOUCH_RTL := $(PRIMER)/i2c_byte.sv $(PRIMER)/gt911.sv $(PRIMER)/touch_input.sv
 PRIMER_STOCK_RTL = $(PRIMER_RTL) $(PRIMER_FLASH_RTL) $(PRIMER_TOUCH_RTL) $(PRIMER)/ddr3_cache.sv $(PRIMER)/stock_soc.sv
@@ -256,7 +257,7 @@ primer-perf: build/primer-perf.vvp build/primer-perf.o build/primer-perf.bin
 	$(PYTHON) $(PRIMER)/perf.py --cpu-mhz $(PRIMER_PERF_MHZ) --ddr-read-clocks $(PRIMER_PERF_DDR_READ_CLOCKS) \
 		--nm "$(CROSS_COMPILE)nm" --vvp "$(VVP)" $^ $(UBENCH_DEVICE)
 
-build/primer-runtime-test.vvp: $(PRIMER)/runtime_test.sv wikireader_timer16.sv wikireader_itc.sv wikireader_console.sv wikireader_gpio.sv | build
+build/primer-runtime-test.vvp: $(PRIMER)/runtime_test.sv wikireader_timer16.sv wikireader_itc.sv wikireader_console.sv wikireader_gpio.sv wikireader_reg_ram.sv | build
 	$(IVERILOG) -g2012 -Wall -s primer_runtime_test -o $@ $^
 
 primer-runtime-test: build/primer-runtime-test.vvp
