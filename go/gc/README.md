@@ -58,11 +58,13 @@ table under `go/work/gc/package-tests/`.
 
 ```sh
 go/gc/test-packages.py encoding/binary compress/lzw math/bits
-go/gc/test-packages.py --build-only std
+go/gc/test-packages.py --build-only std vendor/golang.org/x/crypto/internal/poly1305
 ```
 
-The runner uses Go's short-test mode by default. Use `--run` to select test
-names or `--batch-size 1` to boot a fresh kernel for each package.
+The runner uses Go's short-test mode by default. Use `-v` to record individual
+test cases, `--run` to select test names, or `--batch-size 1` to boot a fresh
+kernel for each package. Repeat `--test-arg=ARG` to pass package-specific flags
+to the test binary.
 The guest allows the Go test timeout plus 15 seconds for program
 initialization and execution, so a stall before the test timer starts can't
 stop the batch.
@@ -95,24 +97,26 @@ that allocation limit. The stripped Go compiler alone requires more than
 
 ## Test status
 
-The December 3, 2026 snapshot covers 261 standard-library package suites
-in Go's short mode on C33 Linux booted through Grifo. It includes the four
-passes recorded in the last boot before testing paused.
+The December 3, 2026 snapshot tracks 261 standard-library package suites
+in Go's short mode on C33 Linux booted through Grifo. All 261 test binaries
+cross-built with the rebuilt SDK. The package sweep used the 256 MiB Grifo
+profile, with 1 GiB for the `runtime` run.
 
 | Result | Packages |
 | --- | ---: |
-| Passed an unfiltered short-mode run | 121 |
+| Passed an unfiltered short-mode run | 147 |
 | Verified across split runs | 7 |
-| Attempted without a complete pass | 18 |
-| Awaiting a recorded run | 114 |
-| Zero runnable cases in this setup (`embed`) | 1 |
+| Attempted without a complete pass | 27 |
+| Awaiting a recorded run | 77 |
+| Zero runnable cases in this setup | 3 |
 
 The split runs account for every listed top-level case in `database/sql`,
 `fmt`, `go/parser`, `hash/maphash`, `math/rand`, `math/rand/v2`, and `os`.
 As usual in short mode, a passing suite can include skips. The per-package
 ledger is local to the test workspace at
-`go/work/gc/stdlib-recheck/package-coverage.tsv`. The last boot's four
-additional passes are in `go/work/gc/doc-coverage/guest/serial.log`.
+`go/work/gc/stdlib-recheck/package-coverage.tsv`. The final `go/doc/comment`
+run completed all 100 wrap groups in
+`go/work/gc/package-tests/run-b5y_reit/batch-000/serial.log`.
 
 The sweep caught a C33 kernel user-pointer validation error, a C33
 64-bit atomic alignment issue, and a file descriptor leak in the `os.Root`
@@ -123,17 +127,15 @@ isn't a host wall-clock estimate for the rest of the sweep.
 
 ### Open work
 
-1. Finish the `go/doc/comment` wrap test and verify `go/printer` with a
-   longer `-golden-timeout` on its guest test executable. The wrap run
-   completed 62 of 100 word-count groups before it was interrupted. Two
-   `go/printer` expression fixtures exceeded the default 10-second limit.
-2. Replay `net` with its source test fixtures and loopback enabled. The
-   sendfile run was missing `Isaac.Newton-Opticks.txt`. Keep the remaining
-   `net/http` checks in bounded batches. Its unfiltered short-mode run
-   reached the 20-minute guest deadline during an HTTP/2 case.
-3. Retry the other attempted suites and extend coverage to unverified
-   areas including `runtime`, `reflect`, JSON, image codecs, and crypto/TLS.
-   Use serial batches and keep separate guest logs for timed-out cases.
+1. Finish `go/printer` with `--test-arg=-golden-timeout=60s`. Two expression
+   fixtures exceeded the default 10-second limit in the earlier run.
+2. Finish `net` with its source fixtures and loopback enabled. The latest
+   replay passed all six sendfile tests and reached `TestSplice` before
+   the sweep paused. The `net/http` test groups are listed in
+   `go/work/gc/continued/net-http-plan.tsv`.
+3. Resume the other suites in serial batches to limit host CPU use. The
+   rebuilt binaries are under `go/work/gc/package-tests/run-75_u21zg/`
+   and the matching source image is `go/work/gc/continued/rebuilt-fixtures.img`.
 4. Verify an end-to-end `go build` inside the guest. The Go driver printed
    `go1.27.4 linux/c33` on the 1 GiB profile. Suites that require cgo also
    need cgo support, while the current runner uses `CGO_ENABLED=0`.

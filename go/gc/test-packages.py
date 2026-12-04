@@ -87,10 +87,13 @@ def run_batch(output, assets, index, batch, args):
     flags = [f"-test.timeout={args.timeout}s"]
     if not args.full:
         flags.append("-test.short")
+    if args.verbose:
+        flags.append("-test.v")
     if args.run:
         flags += ["-test.run", args.run]
     if args.skip:
         flags += ["-test.skip", args.skip]
+    flags.extend(args.test_arg)
     hard_timeout = args.timeout + TEST_STARTUP_GRACE
     for number, (package, binary) in enumerate(batch):
         name = f"p{number:03}.bin"
@@ -146,6 +149,9 @@ def main():
     parser.add_argument("--timeout", type=int, default=45, help="guest seconds for Go's test timer")
     parser.add_argument("--run", help="pattern passed to -test.run")
     parser.add_argument("--skip", help="pattern passed to -test.skip")
+    parser.add_argument("-v", "--verbose", action="store_true", help="log individual test cases")
+    parser.add_argument("--test-arg", action="append", default=[], metavar="ARG",
+                        help="pass an argument to every test binary (repeatable, use --test-arg=ARG)")
     parser.add_argument("--overlay", type=Path, help="Go source overlay used during the test build")
     parser.add_argument("--binaries-from", type=Path, metavar="RUN",
                         help="reuse the test binaries under a previous run's packages directory")
