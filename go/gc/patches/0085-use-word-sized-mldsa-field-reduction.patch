@@ -1,0 +1,24 @@
+diff --git a/src/crypto/internal/fips140/mldsa/field.go b/src/crypto/internal/fips140/mldsa/field.go
+index cfa78e4..5e2294b 100644
+--- a/src/crypto/internal/fips140/mldsa/field.go
++++ b/src/crypto/internal/fips140/mldsa/field.go
+@@ -8,7 +8,6 @@ import (
+ 	"crypto/internal/constanttime"
+ 	"crypto/internal/fips140/sha3"
+ 	"errors"
+-	"math/bits"
+ )
+ 
+ const (
+@@ -69,8 +68,9 @@ func fieldInfinityNorm(r fieldElement) uint32 {
+ 
+ // fieldReduceOnce reduces a value a < 2q.
+ func fieldReduceOnce(a uint32) fieldElement {
+-	x, b := bits.Sub64(uint64(a), uint64(q), 0)
+-	return fieldElement(x + b*q)
++	x := a - q
++	// Since a < 2q and q < 2³¹, x has its top bit set exactly when a < q.
++	return fieldElement(x + (uint32(int32(x)>>31) & q))
+ }
+ 
+ // fieldAdd returns a + b mod q.
