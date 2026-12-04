@@ -1,9 +1,12 @@
+// The CPU and the peripherals run from a PLL at the WikiReader's 60 MHz
+// MCLK, so guest timers and baud rates keep their stock values.
 module wikireader_primer20k_ddr3 #(
-    parameter PIPELINED = 0,
-    parameter DECODE_AFTER_FETCH = 0,
-    parameter SD_DMA = 0,
-    parameter EARLY_RAM = 0,
-    parameter integer CACHE_LINES = 0
+    parameter SD_DMA = 1,
+    parameter integer CACHE_INDEX_BITS = 10,
+    // CPU clock = 27 MHz * CPU_MULTIPLY / CPU_DIVIDE.
+    parameter integer CPU_MULTIPLY = 20,
+    parameter integer CPU_DIVIDE = 9,
+    parameter integer CPU_VCO_DIVIDE = 16
 ) (
     input  wire        clk, reset_n,
     output wire [1:0]  led_n,
@@ -24,7 +27,8 @@ module wikireader_primer20k_ddr3 #(
     inout  wire [15:0] ddr_dq,
     inout  wire [1:0]  ddr_dqs, ddr_dqs_n
 );
-    wire memory_clk, pll_lock, app_clk, app_calibrated;
+    localparam integer CLOCK_HZ = 27000000 / CPU_DIVIDE * CPU_MULTIPLY;
+    wire memory_clk, pll_lock, app_clk, app_calibrated, cpu_clk, cpu_lock;
     wire app_cmd_ready, app_wr_ready, app_rd_valid;
     wire app_cmd_en, app_wr_en;
     wire [2:0] app_cmd;
@@ -37,10 +41,10 @@ module wikireader_primer20k_ddr3 #(
     assign touch_sda = touch_sda_low ? 1'b0 : 1'bz;
     assign touch_int = touch_int_low ? 1'b0 : 1'bz;
     wikireader_primer20k_stock_soc #(
-        .GOWIN_RAM(1), .PIPELINED(PIPELINED), .CACHE_LINES(CACHE_LINES),
-        .DECODE_AFTER_FETCH(DECODE_AFTER_FETCH), .SD_DMA(SD_DMA), .EARLY_RAM(EARLY_RAM)
+        .GOWIN_RAM(1), .SD_DMA(SD_DMA), .CACHE_INDEX_BITS(CACHE_INDEX_BITS),
+        .CLOCK_HZ(CLOCK_HZ), .PANEL_DIV(CLOCK_HZ / 9500000)
     ) soc (
-        .clk(clk), .app_clk(app_clk), .reset_n(reset_n),
+        .clk(cpu_clk), .app_clk(app_clk), .reset_n(reset_n && cpu_lock),
         .buttons(~button_n), .uart_rx(uart_rx), .touch_rx(touch_rx),
         .touch_scl_in(touch_scl), .touch_sda_in(touch_sda), .touch_scl_low(touch_scl_low),
         .touch_sda_low(touch_sda_low), .touch_reset_n(touch_reset_n), .touch_int_low(touch_int_low),
@@ -53,6 +57,20 @@ module wikireader_primer20k_ddr3 #(
         .app_wr_ready(app_wr_ready), .app_rd_valid(app_rd_valid),
         .app_cmd_en(app_cmd_en), .app_wr_en(app_wr_en), .app_cmd(app_cmd),
         .app_addr(app_addr), .app_wdata(app_wdata), .app_mask(app_mask), .app_rdata(app_rdata)
+    );
+
+    rPLL #(
+        .FCLKIN("27"), .IDIV_SEL(CPU_DIVIDE - 1), .FBDIV_SEL(CPU_MULTIPLY - 1),
+        .ODIV_SEL(CPU_VCO_DIVIDE), .DYN_IDIV_SEL("false"), .DYN_FBDIV_SEL("false"),
+        .DYN_ODIV_SEL("false"), .PSDA_SEL("0000"), .DYN_DA_EN("false"), .DUTYDA_SEL("1000"),
+        .CLKOUT_FT_DIR(1'b1), .CLKOUTP_FT_DIR(1'b1), .CLKOUT_DLY_STEP(0), .CLKOUTP_DLY_STEP(0),
+        .CLKFB_SEL("internal"), .CLKOUT_BYPASS("false"), .CLKOUTP_BYPASS("false"),
+        .CLKOUTD_BYPASS("false"), .DYN_SDIV_SEL(2), .CLKOUTD_SRC("CLKOUT"),
+        .CLKOUTD3_SRC("CLKOUT"), .DEVICE("GW2A-18C")
+    ) cpu_pll (
+        .CLKOUT(cpu_clk), .LOCK(cpu_lock), .CLKOUTP(), .CLKOUTD(), .CLKOUTD3(),
+        .RESET(!reset_n), .RESET_P(1'b0), .CLKIN(clk), .CLKFB(1'b0),
+        .FBDSEL(6'b0), .IDSEL(6'b0), .ODSEL(6'b0), .PSDA(4'b0), .DUTYDA(4'b0), .FDLY(4'b0)
     );
 
     // Use the PLL, DDR3 core and pinout from Sipeed's Primer 20K DDR3 example.

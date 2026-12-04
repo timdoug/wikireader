@@ -2,6 +2,8 @@
 module wikireader_sd_dma (
     input wire clk, reset,
     input wire write,
+    // Transfer size of the register access: 2 marks a 32-bit one.
+    input wire [1:0] size,
     input wire [15:0] addr,
     input wire [31:0] wdata,
     output reg selected,
@@ -26,8 +28,8 @@ module wikireader_sd_dma (
     } state_t;
     state_t state;
 
-    reg [15:0] tx_count, rx_count;
-    reg tx_enabled, rx_enabled, tx_dual, rx_dual, tx_word, rx_word, rx_increment;
+    reg [23:0] tx_count, rx_count;
+    reg tx_enabled, rx_enabled, tx_dual, rx_dual, tx_word, rx_word, tx_increment, rx_increment;
     reg [31:0] tx_source, tx_destination, rx_source, rx_destination;
     reg advanced, tx_pending, tx_done, rx_done;
     reg [7:0] selectors;
@@ -66,24 +68,25 @@ module wikireader_sd_dma (
             16'h1100: rdata = {16'b0, idma_base[15:0]};
             16'h1102: rdata = {16'b0, idma_base[31:16]};
             16'h1105: rdata = {31'b0, idma_enabled};
-            16'h1140: rdata = {16'b0, tx_count};
-            16'h1142: rdata = {16'b0, tx_dual, 15'b0};
+            16'h1140: rdata = {16'b0, tx_count[15:0]};
+            16'h1142: rdata = {16'b0, tx_dual, 7'b0, tx_count[23:16]};
+            16'h1146: rdata = {18'b0, tx_increment, 13'b0};
             16'h114c: rdata = {31'b0, tx_enabled};
             16'h114e: rdata = {31'b0, tx_pending};
-            16'h1150: rdata = {16'b0, rx_count};
-            16'h1152: rdata = {16'b0, rx_dual, 15'b0};
+            16'h1150: rdata = {16'b0, rx_count[15:0]};
+            16'h1152: rdata = {16'b0, rx_dual, 7'b0, rx_count[23:16]};
             16'h115a: rdata = {18'b0, rx_increment, 13'b0};
             16'h115c: rdata = {31'b0, rx_enabled};
             16'h115e: rdata = {31'b0, spi_rx_valid};
             16'h1182: rdata = {31'b0, tx_word};
-            16'h1184: rdata = {16'b0, tx_source[15:0]};
+            16'h1184: rdata = size == WORD ? tx_source : {16'b0, tx_source[15:0]};
             16'h1186: rdata = {16'b0, tx_source[31:16]};
-            16'h1188: rdata = {16'b0, tx_destination[15:0]};
+            16'h1188: rdata = size == WORD ? tx_destination : {16'b0, tx_destination[15:0]};
             16'h118a: rdata = {16'b0, tx_destination[31:16]};
             16'h1192: rdata = {31'b0, rx_word};
-            16'h1194: rdata = {16'b0, rx_source[15:0]};
+            16'h1194: rdata = size == WORD ? rx_source : {16'b0, rx_source[15:0]};
             16'h1196: rdata = {16'b0, rx_source[31:16]};
-            16'h1198: rdata = {16'b0, rx_destination[15:0]};
+            16'h1198: rdata = size == WORD ? rx_destination : {16'b0, rx_destination[15:0]};
             16'h119a: rdata = {16'b0, rx_destination[31:16]};
             16'h119c: rdata = {31'b0, advanced};
             default: selected = 1'b0;
@@ -134,6 +137,7 @@ module wikireader_sd_dma (
             rx_dual <= 0;
             tx_word <= 0;
             rx_word <= 0;
+            tx_increment <= 0;
             rx_increment <= 0;
             tx_source <= 0;
             tx_destination <= 0;
@@ -168,26 +172,49 @@ module wikireader_sd_dma (
                         idma_enabled <= wdata[0];
                         if (!wdata[0]) idma_pending <= 0;
                     end
-                    16'h1140: tx_count <= wdata[15:0];
-                    16'h1142: tx_dual <= wdata[15];
+                    16'h1140: tx_count[15:0] <= wdata[15:0];
+                    16'h1142: begin
+                        tx_dual <= wdata[15];
+                        tx_count[23:16] <= wdata[7:0];
+                    end
+                    16'h1146: tx_increment <= wdata[13];
                     16'h114c: begin
                         tx_enabled <= wdata[0];
                         if (!wdata[0]) tx_pending <= 0;
                     end
                     16'h114e: if (wdata[0]) tx_pending <= 0;
-                    16'h1150: rx_count <= wdata[15:0];
-                    16'h1152: rx_dual <= wdata[15];
+                    16'h1150: rx_count[15:0] <= wdata[15:0];
+                    16'h1152: begin
+                        rx_dual <= wdata[15];
+                        rx_count[23:16] <= wdata[7:0];
+                    end
                     16'h115a: rx_increment <= wdata[13];
                     16'h115c: rx_enabled <= wdata[0];
                     16'h1182: tx_word <= wdata[0];
-                    16'h1184: tx_source[15:0] <= wdata[15:0];
+                    16'h1184: begin
+                        tx_source[15:0] <= wdata[15:0];
+                        if (size == WORD)
+                            tx_source[31:16] <= wdata[31:16];
+                    end
                     16'h1186: tx_source[31:16] <= wdata[15:0];
-                    16'h1188: tx_destination[15:0] <= wdata[15:0];
+                    16'h1188: begin
+                        tx_destination[15:0] <= wdata[15:0];
+                        if (size == WORD)
+                            tx_destination[31:16] <= wdata[31:16];
+                    end
                     16'h118a: tx_destination[31:16] <= wdata[15:0];
                     16'h1192: rx_word <= wdata[0];
-                    16'h1194: rx_source[15:0] <= wdata[15:0];
+                    16'h1194: begin
+                        rx_source[15:0] <= wdata[15:0];
+                        if (size == WORD)
+                            rx_source[31:16] <= wdata[31:16];
+                    end
                     16'h1196: rx_source[31:16] <= wdata[15:0];
-                    16'h1198: rx_destination[15:0] <= wdata[15:0];
+                    16'h1198: begin
+                        rx_destination[15:0] <= wdata[15:0];
+                        if (size == WORD)
+                            rx_destination[31:16] <= wdata[31:16];
+                    end
                     16'h119a: rx_destination[31:16] <= wdata[15:0];
                     16'h119c: advanced <= wdata[0];
                     default: begin end
@@ -229,6 +256,8 @@ module wikireader_sd_dma (
                 TX_SEND: if (!tx_active || spi_tx_ready) begin
                     if (tx_active) begin
                         tx_count <= tx_count - 1'b1;
+                        if (tx_increment)
+                            tx_source <= tx_source + (tx_word ? 32'd4 : 32'd1);
                         if (tx_count == 1) begin
                             tx_enabled <= 0;
                             tx_done <= 1;

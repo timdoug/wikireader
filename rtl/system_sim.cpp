@@ -17,7 +17,8 @@ namespace {
 // The generated model unregisters scopes from its context at destruction.
 std::unique_ptr<VerilatedContext> context;
 std::unique_ptr<Vc33RTL> cpu;
-bool after_reset;
+bool after_reset, vector_pending;
+uint32_t reset_entry;
 
 void edge()
 {
@@ -35,38 +36,58 @@ void settle_devices(c33 &host)
         host.bus.before_data(host.bus.before_data_ctx);
 }
 
-void service_bus(c33 &host)
-{
-    const auto addr = cpu->mem_addr;
-    const unsigned size = 1u << cpu->mem_size;
-    const auto fetch = cpu->mem_fetch;
-    const auto write = cpu->mem_write;
-    if (fetch) {
-        host.cur_pc = addr;
-        wremu_cur_pc = addr;
-    }
+// Answer the requests the core made in this cycle. The answers are applied
+// after the clock edge. Fetches run ahead of execution, so only data
+// accesses advance the timing model.
+struct Answers {
+    bool i_ready = false, d_ready = false;
+    uint16_t i_rdata = 0;
+    uint32_t d_rdata = 0;
+};
 
+Answers service_bus(c33 &host)
+{
+    Answers answers;
+    if (cpu->i_req) {
+        answers.i_ready = true;
+        answers.i_rdata = host.bus.read(host.bus.ctx, cpu->i_addr, 2);
+    }
+    if (!cpu->d_req)
+        return answers;
+    const auto addr = cpu->d_addr;
+    const unsigned size = 1u << cpu->d_size;
+    const auto write = cpu->d_write;
+    answers.d_ready = true;
+    if (vector_pending && !write) {
+        vector_pending = false;
+        answers.d_rdata = reset_entry;
+        return answers;
+    }
     settle_devices(host);
     const uint64_t start = host.clk;
-    uint64_t wait = 0;
-    if (fetch && host.bus.fetch_wait) {
-        wait = host.bus.fetch_wait(host.bus.fetch_wait_ctx, addr, start);
-        wremu_fetch_restart = false;
-    } else if (host.bus.wait) {
-        const auto access = fetch ? MEM_CPU_FETCH : write ? MEM_CPU_WRITE : MEM_CPU_READ;
-        wait = host.bus.wait(host.bus.ctx, access, addr, size, start);
+    if (host.bus.wait) {
+        const uint64_t wait = host.bus.wait(host.bus.ctx, write ? MEM_CPU_WRITE : MEM_CPU_READ,
+                                            addr, size, start);
+        host.clk = std::max(host.clk, start + wait);
     }
-    host.clk = std::max(host.clk, start + wait);
     if (host.clk != start)
         settle_devices(host);
-
     if (write)
-        host.bus.write(host.bus.ctx, addr, size, cpu->mem_wdata);
-    else if (cpu->lcd_selected && !fetch)
-        cpu->mem_rdata = cpu->lcd_rdata;
+        host.bus.write(host.bus.ctx, addr, size, cpu->d_wdata);
+    else if (cpu->lcd_selected)
+        answers.d_rdata = cpu->lcd_rdata;
     else
-        cpu->mem_rdata = host.bus.read(host.bus.ctx, addr, size);
-    cpu->mem_ready = 1;
+        answers.d_rdata = host.bus.read(host.bus.ctx, addr, size);
+    return answers;
+}
+
+void apply(const Answers &answers)
+{
+    cpu->i_ready = answers.i_ready;
+    cpu->i_rdata = answers.i_rdata;
+    cpu->d_ready = answers.d_ready;
+    cpu->d_rdata = answers.d_rdata;
+    cpu->eval();
 }
 
 void drive_irq(c33 &host)
@@ -111,13 +132,13 @@ extern "C" void c33_rtl_reset(c33 *host, uint32_t entry)
     cpu->nmi = 0;
     cpu->irq_valid = 0;
     cpu->wake = 0;
-    cpu->mem_ready = 0;
+    apply({});
     edge();
     cpu->reset = 0;
-    cpu->mem_ready = 1;
-    cpu->mem_rdata = entry;
-    edge();
-    cpu->mem_ready = 0;
+    cpu->eval();
+    // The core's first load reads the reset vector.
+    vector_pending = true;
+    reset_entry = entry;
     wremu_fetch_restart = true;
     after_reset = true;
 }
@@ -138,11 +159,10 @@ extern "C" void c33_rtl_step(c33 *host)
     const bool was_sleeping = cpu->sleeping;
     ++host->cycles;
     for (unsigned tick = 0; tick < 64; ++tick) {
-        cpu->mem_ready = 0;
-        if (cpu->mem_valid)
-            service_bus(*host);
+        const Answers answers = service_bus(*host);
         ++host->clk;
         edge();
+        apply(answers);
         cpu->nmi = 0;
         if (cpu->irq_ack) {
             ++host->irqs_taken;
@@ -166,7 +186,9 @@ extern "C" void c33_rtl_step(c33 *host)
             if (host->last_insn == 0x0040 && host->sleeping && host->slp_auto_wake &&
                 host->slp_auto_wake(host->slp_ctx)) {
                 cpu->wake = 1;
+                const Answers woken = service_bus(*host);
                 edge();
+                apply(woken);
                 ++host->clk;
                 cpu->wake = 0;
                 host->sleeping = cpu->sleeping;
@@ -195,7 +217,6 @@ extern "C" bool c33_rtl_lcd_write_pgm(lcd *host_lcd, mem *memory, const char *pa
         for (unsigned x = 0; x < LCD_WIDTH; ++x) {
             cpu->pixel_x = x;
             cpu->pixel_y = y;
-            cpu->mem_ready = 0;
             cpu->eval();
             bool black = cpu->pixel_valid &&
                          ((mem_read(memory, cpu->pixel_address, 1) >> cpu->pixel_bit) & 1u);

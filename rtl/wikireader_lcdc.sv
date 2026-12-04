@@ -1,5 +1,10 @@
 // Firmware-facing S1C33E07 LCD registers and monochrome pixel address generation.
-module wikireader_lcdc (
+//
+// With REGISTERED set, pixel_valid and pixel_address follow x and y by three
+// clocks.
+module wikireader_lcdc #(
+    parameter REGISTERED = 0
+) (
     input  wire        clk,
     input  wire        reset,
     input  wire        write,
@@ -17,47 +22,96 @@ module wikireader_lcdc (
 );
     localparam [5:0] PS = 6'h01, IRAM = 6'h19, MADD = 6'h1c, MLADD = 6'h1d,
                      SADD = 6'h20, SSP = 6'h22, SEP = 6'h23;
-    reg [31:0] registers [0:63];
     wire [5:0] index = offset[7:2];
     wire [4:0] shift = {offset[1:0], 3'b0};
     wire [31:0] aligned_data = wdata << shift;
     wire [3:0] write_lanes = (size == 0 ? 4'b0001 : size == 1 ? 4'b0011 : 4'b1111)
                              << offset[1:0];
-    assign rdata = registers[index] >> shift;
-    assign ivram_area0 = registers[IRAM][0];
+
+    // Every register reads back from distributed RAM. The seven registers
+    // that steer the display are also kept in flip-flops.
+    reg [31:0] ps /* verilator public_flat_rd */, iram /* verilator public_flat_rd */,
+               madd /* verilator public_flat_rd */, mladd /* verilator public_flat_rd */,
+               sadd /* verilator public_flat_rd */, ssp /* verilator public_flat_rd */,
+               sep /* verilator public_flat_rd */;
+    wire [31:0] word;
+    assign rdata = word >> shift;
+    assign ivram_area0 = iram[0];
+
+    genvar lane;
+    generate for (lane = 0; lane < 4; lane = lane + 1) begin : register_byte
+        reg [7:0] readback [0:63];
+        integer i;
+        initial for (i = 0; i < 64; i = i + 1) readback[i] = 0;
+        assign word[lane*8 +: 8] = readback[index];
+        always @(posedge clk) begin
+            if (write && write_lanes[lane])
+                readback[index] <= aligned_data[lane*8 +: 8];
+            if (reset) begin
+                ps[lane*8 +: 8] <= 0;
+                iram[lane*8 +: 8] <= 0;
+                madd[lane*8 +: 8] <= 0;
+                mladd[lane*8 +: 8] <= 0;
+                sadd[lane*8 +: 8] <= 0;
+                ssp[lane*8 +: 8] <= 0;
+                sep[lane*8 +: 8] <= 0;
+            end else if (write && write_lanes[lane]) begin
+                case (index)
+                    PS: ps[lane*8 +: 8] <= aligned_data[lane*8 +: 8];
+                    IRAM: iram[lane*8 +: 8] <= aligned_data[lane*8 +: 8];
+                    MADD: madd[lane*8 +: 8] <= aligned_data[lane*8 +: 8];
+                    MLADD: mladd[lane*8 +: 8] <= aligned_data[lane*8 +: 8];
+                    SADD: sadd[lane*8 +: 8] <= aligned_data[lane*8 +: 8];
+                    SSP: ssp[lane*8 +: 8] <= aligned_data[lane*8 +: 8];
+                    SEP: sep[lane*8 +: 8] <= aligned_data[lane*8 +: 8];
+                    default: begin end
+                endcase
+            end
+        end
+    end endgenerate
 
     wire [9:0] word_x = {7'b0, x[7:5]};
     wire [9:0] row_y = {2'b0, y};
-    wire [9:0] pip_x_start = registers[SSP][9:0];
-    wire [9:0] pip_y_start = registers[SSP][25:16];
-    wire [9:0] pip_x_end = registers[SEP][9:0];
-    wire [9:0] pip_y_end = registers[SEP][25:16];
-    wire pip = registers[SSP][31] && word_x >= pip_x_start && word_x <= pip_x_end &&
+    wire [9:0] pip_x_start = ssp[9:0];
+    wire [9:0] pip_y_start = ssp[25:16];
+    wire [9:0] pip_x_end = sep[9:0];
+    wire [9:0] pip_y_end = sep[25:16];
+    wire pip = ssp[31] && word_x >= pip_x_start && word_x <= pip_x_end &&
                row_y >= pip_y_start && row_y <= pip_y_end;
 
-    wire [9:0] main_stride = registers[MLADD][9:0];
+    wire [9:0] main_stride = mladd[9:0];
     wire [10:0] stride = pip ? {1'b0, pip_x_end} - {1'b0, pip_x_start} + 11'd1 :
                          main_stride == 0 ? 11'd8 : {1'b0, main_stride};
     wire [9:0] row = pip ? row_y - pip_y_start : row_y;
     wire [9:0] word_column = pip ? word_x - pip_x_start : word_x;
-    wire [20:0] word_offset = row * stride + {11'b0, word_column};
-    wire [31:0] base = registers[pip ? SADD : MADD];
-
-    assign pixel_valid = x < 8'd240 && y < 8'd208 && registers[PS][1:0] == 2'b11 && base != 0;
-    assign pixel_address = base + {9'b0, word_offset, x[4:3]};
+    wire [31:0] base = pip ? sadd : madd;
+    wire visible = x < 8'd240 && y < 8'd208 && ps[1:0] == 2'b11 && base != 0;
     assign pixel_bit = ~x[2:0];  // A byte's most significant bit appears first.
 
-    // Decode byte write enables separately so updates don't read back the
-    // entire dynamically addressed register before writing it.
-    genvar reg_index, lane;
-    generate for (reg_index = 0; reg_index < 64; reg_index = reg_index + 1) begin : register_word
-        for (lane = 0; lane < 4; lane = lane + 1) begin : register_byte
-            always @(posedge clk) begin
-                if (reset)
-                    registers[reg_index][lane*8 +: 8] <= 0;
-                else if (write && index == reg_index[5:0] && write_lanes[lane])
-                    registers[reg_index][lane*8 +: 8] <= aligned_data[lane*8 +: 8];
-            end
+    generate if (REGISTERED) begin : pipeline
+        reg [10:0] stride_q;
+        reg [9:0] row_q, column_q;
+        reg [31:0] base_q, base_qq, address_q;
+        reg [20:0] offset_q;
+        reg [1:0] byte_q, byte_qq;
+        reg [2:0] visible_q;
+        always @(posedge clk) begin
+            stride_q <= stride;
+            row_q <= row;
+            column_q <= word_column;
+            base_q <= base;
+            byte_q <= x[4:3];
+            offset_q <= row_q * stride_q + {11'b0, column_q};
+            base_qq <= base_q;
+            byte_qq <= byte_q;
+            address_q <= base_qq + {9'b0, offset_q, byte_qq};
+            visible_q <= {visible_q[1:0], visible};
         end
+        assign pixel_valid = visible_q[2];
+        assign pixel_address = address_q;
+    end else begin : direct
+        wire [20:0] word_offset = row * stride + {11'b0, word_column};
+        assign pixel_valid = visible;
+        assign pixel_address = base + {9'b0, word_offset, x[4:3]};
     end endgenerate
 endmodule

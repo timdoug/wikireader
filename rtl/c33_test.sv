@@ -1,4 +1,5 @@
-module c33_test #(parameter PIPELINED = 0, parameter DECODE_AFTER_FETCH = 0);
+// Compare the core with the emulator's trace, one retired word at a time.
+module c33_test;
     localparam integer RAM_SIZE = 8192;
 
     reg clk = 0;
@@ -10,43 +11,43 @@ module c33_test #(parameter PIPELINED = 0, parameter DECODE_AFTER_FETCH = 0);
     reg [3:0] irq_level = 0;
     wire irq_ack, sleeping, fault;
 
-    wire mem_valid, mem_fetch, mem_write, retire_valid;
-    wire mem_peek;
-    wire mem_early_valid, mem_early_write;
-    wire [31:0] mem_addr, mem_wdata, mem_peek_addr, retire_pc;
-    wire [31:0] mem_early_addr, mem_early_wdata;
-    wire [1:0] mem_size;
-    wire [1:0] mem_early_size;
+    wire i_req, d_req, d_write, retire_valid;
+    wire [31:0] i_addr, d_addr, d_wdata, retire_pc;
+    wire [1:0] d_size;
     wire [15:0] retire_insn;
 
     integer cycle = 0;
-    reg no_wait, enable_peek;
-    wire mem_ready = no_wait || (cycle % 7 == 3 || cycle % 7 == 5);
-    wire mem_peek_ready = enable_peek && mem_peek && !mem_write && (no_wait || cycle % 4 != 2);
+    reg no_wait;
     reg [7:0] ram [0:RAM_SIZE-1];
 
     function automatic [12:0] ram_index(input [31:0] address);
         ram_index = address[12:0] + (address[31:16] == 16'h0006 ? 13'h1800 : 13'h0000);
     endfunction
 
-    wire [7:0] byte0 = ram[ram_index(mem_addr)];
-    wire [7:0] byte1 = ram[ram_index(mem_addr + 32'd1)];
-    wire [7:0] byte2 = ram[ram_index(mem_addr + 32'd2)];
-    wire [7:0] byte3 = ram[ram_index(mem_addr + 32'd3)];
-    wire [31:0] mem_rdata = mem_size == 0 ? {24'hbadbad, byte0} :
-                            mem_size == 1 ? {16'hdead, byte1, byte0} :
-                            {byte3, byte2, byte1, byte0};
-    wire [15:0] mem_peek_data = {ram[ram_index(mem_peek_addr + 32'd1)], ram[ram_index(mem_peek_addr)]};
+    // Both ports register a request and answer in a later cycle. The wait
+    // patterns have different periods, so the stalls drift against each other.
+    reg i_pending = 0, d_pending = 0, d_pending_write = 0;
+    reg [31:0] i_address = 0, d_address = 0;
+    reg [1:0] d_pending_size = 0;
+    wire i_ready = i_pending && (no_wait || cycle % 5 != 3);
+    wire [15:0] i_rdata = i_ready ? {ram[ram_index(i_address + 32'd1)], ram[ram_index(i_address)]} : 16'hdead;
+    wire d_ready = d_pending && (no_wait || cycle % 7 == 3 || cycle % 7 == 5 || cycle % 7 == 6);
+    wire d_busy = !no_wait && cycle % 11 == 4;
+    wire [7:0] byte0 = ram[ram_index(d_address)];
+    wire [7:0] byte1 = ram[ram_index(d_address + 32'd1)];
+    wire [7:0] byte2 = ram[ram_index(d_address + 32'd2)];
+    wire [7:0] byte3 = ram[ram_index(d_address + 32'd3)];
+    wire [31:0] d_rdata = !d_ready || d_pending_write ? 32'hbadbadba :
+                          d_pending_size == 0 ? {24'hbadbad, byte0} :
+                          d_pending_size == 1 ? {16'hdead, byte1, byte0} :
+                          {byte3, byte2, byte1, byte0};
+    wire d_accept = d_req && !d_busy && (!d_pending || d_ready);
 
-    c33_core #(.PIPELINED(PIPELINED), .DECODE_AFTER_FETCH(DECODE_AFTER_FETCH)) dut (
+    c33_core dut (
         .clk(clk), .reset(reset),
-        .mem_valid(mem_valid), .mem_ready(mem_ready), .mem_fetch(mem_fetch), .mem_data_access(),
-        .mem_write(mem_write), .mem_addr(mem_addr), .mem_size(mem_size),
-        .mem_wdata(mem_wdata), .mem_rdata(mem_rdata),
-        .mem_early_valid(mem_early_valid), .mem_early_addr(mem_early_addr), .mem_early_write(mem_early_write),
-        .mem_early_size(mem_early_size), .mem_early_wdata(mem_early_wdata),
-        .mem_peek(mem_peek), .mem_peek_addr(mem_peek_addr), .mem_peek_ready(mem_peek_ready),
-        .mem_peek_data(mem_peek_data), .mem_peek_advance(),
+        .i_req(i_req), .i_addr(i_addr), .i_ready(i_ready), .i_rdata(i_rdata),
+        .d_req(d_req), .d_write(d_write), .d_addr(d_addr), .d_size(d_size), .d_wdata(d_wdata),
+        .d_busy(d_busy), .d_ready(d_ready), .d_rdata(d_rdata),
         .irq_valid(irq_valid), .irq_vector(irq_vector), .irq_level(irq_level),
         .irq_ack(irq_ack), .nmi(nmi), .wake(1'b0), .sleeping(sleeping), .fault(fault),
         .retire_valid(retire_valid), .retire_pc(retire_pc), .retire_insn(retire_insn)
@@ -64,7 +65,6 @@ module c33_test #(parameter PIPELINED = 0, parameter DECODE_AFTER_FETCH = 0);
     string image_path, trace_path;
     initial begin
         no_wait = $test$plusargs("no_wait");
-        enable_peek = $test$plusargs("peek");
         if (!$value$plusargs("image=%s", image_path))
             image_path = "build/ram.bin";
         if (!$value$plusargs("trace=%s", trace_path))
@@ -94,17 +94,27 @@ module c33_test #(parameter PIPELINED = 0, parameter DECODE_AFTER_FETCH = 0);
         integer count, i;
         begin
             if (event_type != "W" || $fscanf(trace, "%h %h %h", address, count, value) != 3)
-                $fatal(1, "unexpected write at %08x after word %0d", mem_addr, retired);
-            check32("write address", mem_addr, address);
-            check32("write size", 32'd1 << mem_size, count);
+                $fatal(1, "unexpected write at %08x after word %0d", d_addr, retired);
+            check32("write address", d_addr, address);
+            check32("write size", 32'd1 << d_size, count);
             mask = count == 1 ? 32'hff : count == 2 ? 32'hffff : 32'hffffffff;
-            check32("write data", mem_wdata & mask, value);
+            check32("write data", d_wdata & mask, value);
             for (i = 0; i < count; i = i + 1)
-                ram[ram_index(mem_addr + i)] <= mem_wdata[8*i +: 8];
+                ram[ram_index(d_addr + i)] <= d_wdata[8*i +: 8];
             writes = writes + 1;
             next_event();
         end
     endtask
+
+    // The register file as of the last retired word. Execute results arrive
+    // with the retirement and a load result one or more cycles later.
+    reg [31:0] shadow [0:15];
+    reg [31:0] awaited_value;
+    reg [3:0] awaited_reg;
+    reg awaited = 0, load_issued;
+    reg [3:0] load_reg;
+    integer r;
+    initial for (r = 0; r < 16; r = r + 1) shadow[r] = 0;
 
     task automatic check_retirement;
         reg [31:0] at, expected_word, pc, psr, sp, alr, ahr, ttbr, idir, asleep, value;
@@ -125,10 +135,18 @@ module c33_test #(parameter PIPELINED = 0, parameter DECODE_AFTER_FETCH = 0);
             check32("TTBR", dut.ttbr, ttbr);
             check32("IDIR", dut.idir, idir);
             check32("sleeping", {31'b0, sleeping}, asleep);
+            if (awaited)
+                $fatal(1, "load into r%0d is still outstanding after word %0d", awaited_reg, retired);
             for (i = 0; i < 16; i = i + 1) begin
                 if ($fscanf(trace, "%h", value) != 1)
                     $fatal(1, "incomplete register state");
-                check32($sformatf("r%0d", i), dut.gpr[i], value);
+                if (load_issued && load_reg == i[3:0]) begin
+                    awaited = 1;
+                    awaited_reg = i[3:0];
+                    awaited_value = value;
+                end else begin
+                    check32($sformatf("r%0d", i), shadow[i], value);
+                end
             end
             next_event();
             case (event_type)
@@ -136,6 +154,13 @@ module c33_test #(parameter PIPELINED = 0, parameter DECODE_AFTER_FETCH = 0);
                     if ($fscanf(trace, "%h %h", irq_vector, irq_level) != 2)
                         $fatal(1, "incomplete IRQ event");
                     irq_valid = 1;
+                    // The trace raises the request between two words. Load
+                    // the core's request stage as if it had arrived a
+                    // cycle earlier.
+                    dut.irq_above = irq_level > dut.psr[11:8];
+                    dut.irq_vector_q = irq_vector;
+                    dut.irq_level_q = irq_level;
+                    dut.irq_hold = 0;
                     next_event();
                 end
                 "N": begin
@@ -143,9 +168,7 @@ module c33_test #(parameter PIPELINED = 0, parameter DECODE_AFTER_FETCH = 0);
                     next_event();
                 end
                 "E": begin
-                    if ($fscanf(trace, "%d", expected_irqs) != 1)
-                        $fatal(1, "missing expected IRQ count");
-                    if (!sleeping || irq_count != expected_irqs || (!no_wait && stalls == 0))
+                    if (!sleeping || irq_count != expected_irqs_at_end() || (!no_wait && stalls == 0))
                         $fatal(1, "missing sleep, interrupt acknowledgement or bus stall");
                     $display("C33 RTL matched %0d retirements and %0d writes (%0d cycles, %0d stalled)",
                              retired, writes, cycle, stalls);
@@ -157,29 +180,46 @@ module c33_test #(parameter PIPELINED = 0, parameter DECODE_AFTER_FETCH = 0);
         end
     endtask
 
-    reg stalled = 0;
-    reg [67:0] last_request;
-    wire [67:0] request = {mem_addr, mem_wdata, mem_size, mem_fetch, mem_write};
-    reg preissued = 0;
-    reg [67:0] preissued_request;
+    function automatic integer expected_irqs_at_end;
+        integer count;
+        begin
+            if ($fscanf(trace, "%d", count) != 1)
+                $fatal(1, "missing expected IRQ count");
+            expected_irqs_at_end = count;
+        end
+    endfunction
+
     always @(posedge clk) begin
         if (!reset) begin
-            if (mem_peek && mem_valid && mem_fetch)
-                $fatal(1, "instruction peek overlaps a demand fetch");
-            if ((dut.take_irq || dut.take_nmi) && (mem_valid || mem_early_valid))
-                $fatal(1, "interrupt entry overlaps a memory request");
-            if (stalled && (!mem_valid || request !== last_request))
-                $fatal(1, "request changed before acknowledgement");
-            if (preissued && (!mem_valid || request !== preissued_request))
-                $fatal(1, "preissued access differs from the registered request");
-            preissued = mem_early_valid;
-            preissued_request = {mem_early_addr, mem_early_wdata, mem_early_size, 1'b0, mem_early_write};
-            stalled = mem_valid && !mem_ready;
-            last_request = request;
-            if (stalled)
+            // Sample this cycle's requests and register writes before the edge.
+            if (dut.w2_en) begin
+                shadow[dut.w2_idx] = dut.m_data;
+                if (awaited && awaited_reg == dut.w2_idx) begin
+                    check32($sformatf("loaded r%0d", awaited_reg), dut.m_data, awaited_value);
+                    awaited = 0;
+                end
+            end
+            if (dut.w1_en)
+                shadow[dut.w1_idx] = dut.w1_data;
+            load_issued = dut.issue && !d_write && dut.req_dest == 3'd1;
+            load_reg = dut.req_idx;
+            if (load_issued && awaited && awaited_reg == load_reg)
+                awaited = 0;  // A later load replaces the register before the first arrives.
+            if (d_accept !== dut.issue)
+                $fatal(1, "core and memory disagree on an accepted request");
+            if (d_pending && !d_ready)
                 stalls = stalls + 1;
-            if (mem_valid && mem_ready && mem_write)
+            if (d_accept && d_write)
                 check_write();
+            if (d_ready || !d_pending)
+                d_pending <= d_accept;
+            if (d_accept) begin
+                d_address <= d_addr;
+                d_pending_size <= d_size;
+                d_pending_write <= d_write;
+            end
+            i_pending <= i_req;
+            i_address <= i_addr;
             cycle <= cycle + 1;
             nmi <= 0;
 
@@ -194,7 +234,7 @@ module c33_test #(parameter PIPELINED = 0, parameter DECODE_AFTER_FETCH = 0);
             end
             if (retire_valid)
                 check_retirement();
-            if (cycle == 20000)
+            if (cycle == 2000000)
                 $fatal(1, "timeout after %0d words (PC %08x)", retired, dut.pc);
         end
     end

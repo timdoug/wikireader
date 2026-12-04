@@ -4,10 +4,12 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <string>
 #include <vector>
 
 #include "Vwikireader_primer20k_stock_soc.h"
+#include "Vwikireader_primer20k_stock_soc___024root.h"
 extern "C" {
 #include "sdcard.h"
 #include "touch.h"
@@ -16,19 +18,22 @@ extern "C" {
 namespace {
 constexpr unsigned panel_width = 480, panel_height = 272;
 constexpr unsigned guest_width = 240, guest_height = 208;
-constexpr unsigned clocks_per_uart_bit = 469;
-// Half-period ratio for the Dock's 27 MHz CPU and 99.5625 MHz DDR3 app clocks.
-constexpr uint64_t cpu_half_period = 118, app_half_period = 32;
+constexpr unsigned clock_hz = 60'000'000;
+constexpr unsigned clocks_per_uart_bit = (clock_hz + 57600 / 2) / 57600;
+// Half-period ratio for the 60 MHz CPU and 99.5625 MHz DDR3 app clocks.
+constexpr uint64_t cpu_half_period = 531, app_half_period = 320;
 using Pixels = std::array<uint8_t, guest_width * guest_height>;
 
 struct CycleProfile {
     unsigned cycles = 0, retired = 0, spi = 0, ddr_reads = 0;
     unsigned fetch_wait = 0, data_wait = 0, local_wait = 0, sleeping = 0;
     unsigned long blocks = 0;
+    std::array<unsigned, 16> steps{};
 
-    void count(unsigned activity, bool retire)
+    void count(unsigned activity, bool retire, unsigned step)
     {
         ++cycles;
+        ++steps[step];
         spi += (activity & 16) != 0;
         if (retire)
             ++retired;
@@ -56,6 +61,13 @@ struct CycleProfile {
                     local_wait - start.local_wait, sleeping - start.sleeping,
                     other() - start.other(), spi - start.spi, blocks - start.blocks,
                     ddr_reads - start.ddr_reads);
+        static const char *const names[] = {"run", "stack", "jump", "mul_shift", "sequence", "memory",
+                                            "port_busy", "redirect_wait", "after_load", "after_redirect",
+                                            "starved", "asleep"};
+        std::printf("Execute %s", phase);
+        for (unsigned i = 0; i < 12; ++i)
+            std::printf(" %s=%u", names[i], steps[i] - start.steps[i]);
+        std::printf("\n");
         std::fflush(stdout);
     }
 };
@@ -80,6 +92,19 @@ struct Card {
     uint8_t input = 0, output = 0xff;
     bool previous_clock = false, previous_select_n = true;
 
+    // The byte the card sends during the coming exchange. The card model
+    // returns it together with the exchange, so it is taken from a copy of
+    // the model first. The model's answer depends on the host's byte only
+    // while it collects a command or a data block, and it answers all-ones
+    // then.
+    uint8_t coming()
+    {
+        if (device.receiving || device.collecting)
+            return 0xff;
+        sdcard copy = device;
+        return sd_spi_exchange(&copy, 0xff);
+    }
+
     void step(Vwikireader_primer20k_stock_soc &soc)
     {
         if (soc.sd_cs_n) {
@@ -89,16 +114,19 @@ struct Card {
             input = 0;
             output = 0xff;
             soc.sd_miso = 1;
-        } else if (soc.sd_clk && !previous_clock) {
-            input = uint8_t((input << 1) | soc.sd_mosi);
-            if (++bits == 8) {
-                // The next byte carries the card's response. The extra idle
-                // byte before a command response is within the SPI protocol.
-                output = sd_spi_exchange(&device, input);
-                bits = 0;
+        } else {
+            if (previous_select_n)
+                output = coming();
+            if (soc.sd_clk && !previous_clock) {
+                input = uint8_t((input << 1) | soc.sd_mosi);
+                if (++bits == 8) {
+                    sd_spi_exchange(&device, input);
+                    output = coming();
+                    bits = 0;
+                }
+            } else if ((!soc.sd_clk && previous_clock) || previous_select_n) {
+                soc.sd_miso = (output >> (7 - bits)) & 1;
             }
-        } else if ((!soc.sd_clk && previous_clock) || previous_select_n) {
-            soc.sd_miso = (output >> (7 - bits)) & 1;
         }
         previous_clock = soc.sd_clk;
         previous_select_n = soc.sd_cs_n;
@@ -186,14 +214,63 @@ struct Panel {
     }
 };
 
+// Read the guest image straight from internal RAM, the way the LCD
+// controller addresses it. The C33 reference timings poll the frame
+// buffer this way, without the panel's scan-out delay.
+bool guest_image(const Vwikireader_primer20k_stock_soc &soc, Pixels &pixels)
+{
+    const auto &r = *soc.rootp;
+    uint32_t ps = r.wikireader_primer20k_stock_soc__DOT__soc__DOT__lcd__DOT__ps;
+    uint32_t iram = r.wikireader_primer20k_stock_soc__DOT__soc__DOT__lcd__DOT__iram;
+    uint32_t madd = r.wikireader_primer20k_stock_soc__DOT__soc__DOT__lcd__DOT__madd;
+    uint32_t mladd = r.wikireader_primer20k_stock_soc__DOT__soc__DOT__lcd__DOT__mladd;
+    uint32_t sadd = r.wikireader_primer20k_stock_soc__DOT__soc__DOT__lcd__DOT__sadd;
+    uint32_t ssp = r.wikireader_primer20k_stock_soc__DOT__soc__DOT__lcd__DOT__ssp;
+    uint32_t sep = r.wikireader_primer20k_stock_soc__DOT__soc__DOT__lcd__DOT__sep;
+    const auto &ram = r.wikireader_primer20k_stock_soc__DOT__soc__DOT__inferred_ram__DOT__ram;
+    if ((ps & 3) != 3)
+        return false;
+    bool area0 = iram & 1;
+    for (unsigned y = 0; y < guest_height; ++y) {
+        for (unsigned x = 0; x < guest_width; ++x) {
+            unsigned column = x / 32, row = y;
+            unsigned x0 = ssp & 0x3ff, y0 = (ssp >> 16) & 0x3ff, x1 = sep & 0x3ff, y1 = (sep >> 16) & 0x3ff;
+            bool pip = (ssp >> 31) && column >= x0 && column <= x1 && y >= y0 && y <= y1;
+            unsigned stride = pip ? x1 - x0 + 1 : (mladd & 0x3ff) ? mladd & 0x3ff : 8;
+            uint32_t base = pip ? sadd : madd;
+            if (pip) {
+                row -= y0;
+                column -= x0;
+            }
+            uint32_t address = base + 4 * (row * stride + column) + ((x >> 3) & 3);
+            int word = -1;
+            if (address < 0x2000)
+                word = address >> 2;
+            else if (area0 && address < 0x5000)
+                word = address >> 2;
+            else if (!area0 && address >= 0x80000 && address < 0x83000)
+                word = 2048 + ((address - 0x80000) >> 2);
+            else if (address >= 0x84000 && address < 0x84800)
+                word = 5120 + ((address - 0x84000) >> 2);
+            bool black = base && word >= 0 &&
+                ((ram[word] >> (8 * (address & 3) + 7 - (x & 7))) & 1);
+            pixels[y * guest_width + x] = black ? 0 : 255;
+        }
+    }
+    return true;
+}
+
 // Model the GT911's ID and first-contact registers on the open-drain I2C bus.
 struct TouchPanel {
     enum class Transfer { idle, receive, send };
     struct Key { uint16_t x, y; };
-    static constexpr unsigned event_spacing = 1'350'000;
+    static constexpr unsigned event_spacing = clock_hz / 20;
+    // Clocks between a scripted press and its release, and to the next press.
+    unsigned spacing = event_spacing;
     std::vector<Key> keys;
     Transfer transfer = Transfer::idle;
-    unsigned start_tick = 0, event = 0, command_byte = 0, bits = 0;
+    uint64_t start_tick = 0;
+    unsigned event = 0, command_byte = 0, bits = 0;
     unsigned query_tick = 0, article_tick = 0, article_press = 0, article_events = 0;
     uint16_t result_y = 61;
     uint16_t address = 0, x = 0, y = 0;
@@ -231,15 +308,15 @@ struct TouchPanel {
         return true;
     }
 
-    void step(Vwikireader_primer20k_stock_soc &soc, unsigned tick)
+    void step(Vwikireader_primer20k_stock_soc &soc, uint64_t tick)
     {
         // Keep each sample stable until the host acknowledges it by clearing status.
         if (start_tick && !status && event < 2 * keys.size() &&
-            tick >= start_tick + event * event_spacing) {
+            tick >= start_tick + uint64_t(event) * spacing) {
             x = keys[event / 2].x;
             y = keys[event / 2].y;
             if (event == 2 * (keys.size() - 1))
-                query_tick = tick;
+                query_tick = unsigned(tick);
             status = (event++ & 1) ? 0x80 : 0x81;
         }
         if (article_tick && event == 2 * keys.size() && !status && article_events < 2 &&
@@ -247,7 +324,7 @@ struct TouchPanel {
             x = 120 + 30;
             y = 32 + result_y;
             if (article_events == 0)
-                article_press = tick;
+                article_press = unsigned(tick);
             status = article_events++ ? 0x80 : 0x81;
         }
 
@@ -284,9 +361,44 @@ struct TouchPanel {
     }
 };
 
+// Types text into the console's receive pin, 8N1 at the console's bit rate.
+struct Typist {
+    std::string text;
+    size_t next = 0;
+    uint64_t start_tick = 0;
+    unsigned bit = 0, elapsed = 0;
+    bool sending = false;
+    uint16_t frame = 0;
+
+    void step(Vwikireader_primer20k_stock_soc &soc, uint64_t tick)
+    {
+        if (sending) {
+            if (++elapsed == clocks_per_uart_bit) {
+                elapsed = 0;
+                if (++bit == 10) {
+                    sending = false;
+                    // Leave the guest time to take each character.
+                    start_tick = tick + clock_hz / 300;
+                } else {
+                    soc.uart_rx = (frame >> bit) & 1;
+                }
+            }
+        } else if (start_tick && tick >= start_tick && next < text.size()) {
+            frame = uint16_t(0x200 | (uint8_t(text[next++]) << 1));
+            sending = true;
+            bit = elapsed = 0;
+            soc.uart_rx = 0;
+        }
+    }
+};
+
 struct Ddr3 {
     mem &memory;
     uint32_t read_addr = 0;
+    // Application clocks from a read command to the data, 5 unless
+    // PRIMER_DDR3_READ_CLOCKS is set.
+    unsigned read_clocks = std::getenv("PRIMER_DDR3_READ_CLOCKS") ?
+        unsigned(std::strtoul(std::getenv("PRIMER_DDR3_READ_CLOCKS"), nullptr, 10)) : 5;
     unsigned read_delay = 0, writes = 0, reads = 0;
 
     void prepare(Vwikireader_primer20k_stock_soc &soc, unsigned tick)
@@ -329,7 +441,7 @@ struct Ddr3 {
                 std::exit(1);
             }
             read_addr = addr;
-            read_delay = 5;
+            read_delay = read_clocks;
             ++reads;
         }
     }
@@ -339,6 +451,11 @@ struct Ddr3 {
 int main(int argc, char **argv)
 {
     const char *query = "apple";
+    // --run keeps the guest going after kernel entry for a number of CPU
+    // clocks, or until --until's text appears on the console.
+    uint64_t run_limit = 0;
+    const char *until = nullptr, *type_after = nullptr, *taps_after = nullptr, *trace_after = nullptr;
+    Typist typist;
     TouchPanel touch;
     while (argc > 2) {
         std::string option = argv[1];
@@ -352,6 +469,36 @@ int main(int argc, char **argv)
                 return 2;
             }
             touch.result_y = uint16_t(23 + 19 * row);
+        } else if (option == "--run") {
+            run_limit = std::strtoull(argv[2], nullptr, 10);
+        } else if (option == "--until") {
+            until = argv[2];
+        } else if (option == "--type") {
+            // Text for the console, sent once --type-after's text shows.
+            typist.text = argv[2];
+        } else if (option == "--trace-after") {
+            trace_after = argv[2];
+        } else if (option == "--type-after") {
+            type_after = argv[2];
+        } else if (option == "--taps") {
+            // Guest coordinates "x,y x,y ...", tapped once --taps-after's
+            // text shows on the console.
+            const char *at = argv[2];
+            while (*at) {
+                char *end;
+                long x = std::strtol(at, &end, 10);
+                long y = *end == ',' ? std::strtol(end + 1, &end, 10) : -1;
+                if (x < 0 || x >= 240 || y < 0 || y >= 208) {
+                    std::fputs("Taps are x,y pairs inside 240x208\n", stderr);
+                    return 2;
+                }
+                touch.keys.push_back({uint16_t(120 + x), uint16_t(32 + y)});
+                at = *end ? end + 1 : end;
+            }
+        } else if (option == "--taps-after") {
+            taps_after = argv[2];
+        } else if (option == "--tap-spacing-ms") {
+            touch.spacing = unsigned(std::strtoul(argv[2], nullptr, 10)) * (clock_hz / 1000);
         } else {
             break;
         }
@@ -359,7 +506,7 @@ int main(int argc, char **argv)
         argv += 2;
     }
     if (argc < 3 || argc > 6) {
-        std::fputs("usage: primer-stock-test [--query TEXT] [--result-row N] card.img output.pgm "
+        std::fputs("usage: primer-stock-test [--query TEXT] [--result-row N] [--run CLOCKS [--until TEXT]] card.img output.pgm "
                    "[keyboard.pgm [typed.pgm [article.pgm]]]\n", stderr);
         return 2;
     }
@@ -395,6 +542,8 @@ int main(int argc, char **argv)
     Card card;
     if (!mem_init(&memory) || !sd_attach(&memory, &card.device, argv[1], nullptr, nullptr, true))
         return 2;
+    // The image stays untouched: guest writes are kept in memory.
+    sd_volatile_writes(&card.device);
 
     VerilatedContext context;
     Vwikireader_primer20k_stock_soc soc(&context);
@@ -411,10 +560,21 @@ int main(int argc, char **argv)
     soc.touch_sda_in = 1;
     soc.sd_miso = 1;
 
+    // The first tick at which the frame buffer held each expected image,
+    // sampled every millisecond.
+    unsigned image_tick[3] = {0, 0, 0};
+    Pixels image;
     uint32_t last_pc = 0;
+    std::array<uint32_t, 48> recent_pc{};
+    size_t recent_at = 0;
+    bool rom_reported = false;
+    std::array<uint32_t, 64> region_from{}, region_to{};
+    std::array<uint64_t, 64> region_tick{};
+    size_t region_at = 0;
     bool kernel_started = false;
     int result = 1;
-    unsigned limit = check_ui ? 300'000'000 : 100'000'000;
+    uint64_t limit = run_limit ? run_limit : check_ui ? 660'000'000 : 220'000'000;
+    size_t until_seen = 0;
     // Offset the app clock so its edges always fall between CPU edges.
     uint64_t app_edge = 1;
     unsigned app_tick = 0;
@@ -430,23 +590,28 @@ int main(int argc, char **argv)
             app_edge += app_half_period;
         }
     };
-    for (unsigned tick = 0; tick != limit; ++tick) {
+    // The stock UI checks finish well inside 32 bits of clocks, and their
+    // reports use the narrow count.
+    for (uint64_t wide_tick = 0; wide_tick != limit; ++wide_tick) {
+        unsigned tick = unsigned(wide_tick);
         soc.clk = 0;
-        if (tick == 8)
+        if (wide_tick == 8)
             soc.reset_n = 1;
         soc.eval();
-        uint64_t cpu_rising = uint64_t(tick) * (2 * cpu_half_period) + cpu_half_period;
+        uint64_t cpu_rising = wide_tick * (2 * cpu_half_period) + cpu_half_period;
         advance_app(cpu_rising);
         unsigned activity = soc.profile_activity;
+        unsigned step = soc.rootp->wikireader_primer20k_stock_soc__DOT__soc__DOT__core__DOT__profile_step;
         soc.clk = 1;
         soc.eval();
         card.step(soc);
-        touch.step(soc, tick);
+        touch.step(soc, wide_tick);
+        typist.step(soc, wide_tick);
         console.step(soc.uart_tx);
         bool new_frame = panel.step(soc);
         advance_app(cpu_rising + cpu_half_period);
-        if (tick != 0)
-            profile.count(activity, soc.retire_valid);
+        if (wide_tick != 0)
+            profile.count(activity, soc.retire_valid, step);
         if (touch.query_tick == tick || touch.article_press == tick || new_frame || !kernel_started) {
             profile.blocks = card.device.blocks_read;
             profile.ddr_reads = ddr.reads;
@@ -455,13 +620,36 @@ int main(int argc, char **argv)
             from_key = profile;
         if (touch.article_press == tick)
             from_tap = profile;
-        if (tick < 16)
+        if (check_ui && kernel_started && tick % (clock_hz / 1000) == 0) {
+            unsigned phase = touch.article_press ? 2 : touch.query_tick ? 1 : 0;
+            const Pixels &expected = phase == 2 ? article : phase == 1 ? typed : keyboard;
+            bool wanted = phase == 0 || (phase == 1 && check_touch) || (phase == 2 && check_article);
+            if (wanted && !image_tick[phase] && guest_image(soc, image) && image == expected)
+                image_tick[phase] = tick;
+        }
+        if (wide_tick < 16)
             continue;
         if (!(soc.led_n & 2)) {
             std::fprintf(stderr, "CPU fault after PC %08x\n", last_pc);
             break;
         }
         if (soc.retire_valid) {
+            // A guest that returns to the boot ROM after kernel entry has
+            // reset itself: show how it got there.
+            recent_pc[recent_at++ % recent_pc.size()] = soc.retire_pc;
+            if (run_limit && kernel_started && !rom_reported && (soc.retire_pc >> 16) == 0x00c0) {
+                rom_reported = true;
+                std::printf("\n[guest entered the boot ROM at %llu cycles; retired PCs, oldest first:", (unsigned long long)wide_tick);
+                for (size_t i = 0; i < recent_pc.size(); ++i)
+                    std::printf(" %08x", recent_pc[(recent_at + i) % recent_pc.size()]);
+                std::printf("]\n");
+            }
+            // Moves between 64 KiB regions, for --trace-after.
+            if ((soc.retire_pc >> 16) != (last_pc >> 16)) {
+                region_from[region_at % region_from.size()] = last_pc;
+                region_to[region_at % region_from.size()] = soc.retire_pc;
+                region_tick[region_at++ % region_from.size()] = wide_tick;
+            }
             last_pc = soc.retire_pc;
             if (!kernel_started && last_pc >= SDRAM_BASE && last_pc < SDRAM_BASE + SDRAM_SIZE) {
                 auto entry = console.text.find("EXEC: ");
@@ -478,10 +666,52 @@ int main(int argc, char **argv)
                             last_pc, card.device.blocks_read, tick, ddr.writes, ddr.reads);
                 profile.report("loader", {});
                 kernel_started = true;
-                if (!check_ui) {
+                // Console text from before kernel entry doesn't count for the markers.
+                until_seen = console.text.size();
+                if (!check_ui && !run_limit) {
                     result = 0;
                     break;
                 }
+            }
+        }
+        if (run_limit && kernel_started) {
+            auto shown = [&](const char *text) {
+                size_t from = until_seen > std::strlen(text) ? until_seen - std::strlen(text) : 0;
+                return console.text.find(text, from) != std::string::npos;
+            };
+            bool grew = console.text.size() != until_seen;
+            if (grew && type_after && shown(type_after)) {
+                std::printf("\n[typing starts at %llu cycles]\n", (unsigned long long)wide_tick);
+                typist.start_tick = wide_tick + clock_hz;
+                type_after = nullptr;
+            }
+            if (grew && taps_after && shown(taps_after)) {
+                std::printf("\n[taps start at %llu cycles]\n", (unsigned long long)wide_tick);
+                touch.start_tick = wide_tick + clock_hz / 2;
+                taps_after = nullptr;
+            }
+            if (grew && trace_after && shown(trace_after)) {
+                std::printf("\n[moves between 64 KiB regions before \"%s\", oldest first]\n", trace_after);
+                for (size_t i = 0; i < region_from.size(); ++i) {
+                    size_t at = (region_at + i) % region_from.size();
+                    std::printf("  %llu: %08x -> %08x\n", (unsigned long long)region_tick[at], region_from[at], region_to[at]);
+                }
+                trace_after = nullptr;
+            }
+            if (grew) {
+                bool done = until && shown(until);
+                until_seen = console.text.size();
+                if (done) {
+                    std::printf("\nConsole showed \"%s\" after %llu cycles\n", until, (unsigned long long)wide_tick);
+                    profile.report("run", {});
+                    result = 0;
+                    break;
+                }
+            }
+            if (wide_tick == limit - 1 && !until) {
+                profile.report("run", {});
+                result = 0;
+                break;
             }
         }
         if (kernel_started && new_frame) {
@@ -489,6 +719,8 @@ int main(int argc, char **argv)
                 std::printf("Stock article screen matches after tapping the result for %s "
                             "(%u cycles from tap, %u total, %u DDR3 reads)\n",
                             query, tick - touch.article_press, tick, ddr.reads);
+                std::printf("Frame buffer held the article %u cycles after the tap\n",
+                            image_tick[2] - touch.article_press);
                 profile.report("article", from_tap);
                 result = 0;
                 break;
@@ -497,6 +729,8 @@ int main(int argc, char **argv)
                 std::printf("Stock search screen matches after typing %s on the GT911 panel "
                             "(%u cycles from final key, %u total, %u DDR3 reads)\n",
                             query, tick - touch.query_tick, tick, ddr.reads);
+                std::printf("Frame buffer held the search results %u cycles after the final key\n",
+                            image_tick[1] - touch.query_tick);
                 profile.report("search", from_key);
                 if (!check_article) {
                     result = 0;
@@ -507,15 +741,16 @@ int main(int argc, char **argv)
             if (!touch.start_tick && panel.frame == keyboard) {
                 std::printf("Stock search keyboard matches the reference framebuffer "
                             "(%u cycles, %u DDR3 reads)\n", tick, ddr.reads);
+                std::printf("Frame buffer held the keyboard after %u cycles\n", image_tick[0]);
                 profile.report("boot", {});
                 if (!check_touch) {
                     result = 0;
                     break;
                 }
-                touch.start_tick = tick + 1'350'000;
+                touch.start_tick = tick + TouchPanel::event_spacing;
             }
         }
-        if (tick == limit - 1)
+        if (wide_tick == limit - 1)
             std::fprintf(stderr, "Boot timed out at PC %08x after %lu SD commands (sleeping %d)\n",
                          last_pc, card.device.commands, !(soc.led_n & 1));
     }

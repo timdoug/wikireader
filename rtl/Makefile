@@ -25,21 +25,16 @@ BOOT_IO_RTL := wikireader_boot_io.sv wikireader_console.sv wikireader_gpio.sv \
 	wikireader_spi.sv wikireader_flash.sv wikireader_timer16.sv wikireader_itc.sv wikireader_sd_dma.sv
 PRIMER_RTL := $(RTL) $(BOOT_IO_RTL) wikireader_lcdc.sv $(PRIMER)/top.sv $(PRIMER)/panel_480x272.sv
 PRIMER_TOUCH_RTL := $(PRIMER)/i2c_byte.sv $(PRIMER)/gt911.sv $(PRIMER)/touch_input.sv
-PRIMER_STOCK_RTL = $(PRIMER_RTL) $(PRIMER_FLASH_RTL) $(PRIMER_TOUCH_RTL) $(PRIMER)/ddr3_bridge.sv $(PRIMER)/stock_soc.sv
+PRIMER_STOCK_RTL = $(PRIMER_RTL) $(PRIMER_FLASH_RTL) $(PRIMER_TOUCH_RTL) $(PRIMER)/ddr3_cache.sv $(PRIMER)/stock_soc.sv
 PRIMER_PART := GW2A-LV18PG256C8/I7
 PRIMER_FAMILY := GW2A-18C
 PRIMER_RUN ?= build/primer-display
-PRIMER_PIPELINED ?= 0
-PRIMER_CACHE_LINES ?= 0
-PRIMER_DECODE_AFTER_FETCH ?= 0
-PRIMER_SD_DMA ?= 0
-PRIMER_EARLY_RAM ?= 0
-PRIMER_CPU_SUFFIX := $(if $(filter 1,$(PRIMER_PIPELINED)),-pipe)$(if $(filter 1,$(PRIMER_DECODE_AFTER_FETCH)),-decode-after-fetch)
-PRIMER_CACHE_SUFFIX := $(if $(filter-out 0,$(PRIMER_CACHE_LINES)),-cache$(PRIMER_CACHE_LINES))
-PRIMER_VARIANT := $(PRIMER_CPU_SUFFIX)$(PRIMER_CACHE_SUFFIX)
-PRIMER_STOCK_VARIANT := $(PRIMER_VARIANT)$(if $(filter 1,$(PRIMER_SD_DMA)),-sd-dma)$(if $(filter 1,$(PRIMER_EARLY_RAM)),-early-ram)
-C33_TEST_VVP := build/c33_test$(PRIMER_CPU_SUFFIX).vvp
-PRIMER_PERF_MHZ ?= 27
+# The cache holds 2^PRIMER_CACHE_INDEX_BITS lines of 16 bytes.
+PRIMER_CACHE_INDEX_BITS ?= 10
+PRIMER_SD_DMA ?= 1
+PRIMER_STOCK_VARIANT := $(if $(filter-out 10,$(PRIMER_CACHE_INDEX_BITS)),-cache$(PRIMER_CACHE_INDEX_BITS))$(if $(filter 0,$(PRIMER_SD_DMA)),-no-sd-dma)
+C33_TEST_VVP := build/c33_test.vvp
+PRIMER_PERF_MHZ ?= 60
 PRIMER_PERF_DDR_READ_CLOCKS ?= 5
 UBENCH_ASM := ../nuttx/overlay/apps/system/bench/ubench.S
 UBENCH_DEVICE := ../nuttx/overlay/nuttx/boards/c33/s1c33e07/wikireader/tools/ubench-device.txt
@@ -50,7 +45,7 @@ ORACLE_HEADERS := $(wildcard $(EMU)/src/*.h) $(TABLES) $(EMU)/c33_syscalls.h
 
 .DELETE_ON_ERROR:
 .PHONY: primer-perf primer-sd-dma-test
-.PHONY: all test test-compiled system-sim test-stock primer-display primer-display-test primer-stock primer-stock-test primer-stock-ui-test primer-stock-ddr3 primer-ddr3-test primer-runtime-test primer-touch-test FORCE synth clean
+.PHONY: all test test-random test-compiled system-sim test-stock primer-display primer-display-test primer-stock primer-stock-test primer-stock-ui-test primer-stock-ddr3 primer-ddr3-test primer-runtime-test primer-touch-test FORCE synth clean
 
 all: test
 
@@ -64,15 +59,21 @@ build/reference: reference.c $(ORACLE) $(ORACLE_HEADERS) | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ reference.c $(ORACLE) $(LDFLAGS)
 
 $(C33_TEST_VVP): $(RTL) c33_test.sv $(DECODE)
-	$(IVERILOG) -g2012 -Wall -Ibuild -s c33_test -P c33_test.PIPELINED=$(PRIMER_PIPELINED) \
-		-P c33_test.DECODE_AFTER_FETCH=$(PRIMER_DECODE_AFTER_FETCH) -o $@ $(RTL) c33_test.sv
+	$(IVERILOG) -g2012 -Wall -Ibuild -s c33_test -o $@ $(RTL) c33_test.sv
 
 test: build/reference $(C33_TEST_VVP)
 	build/reference build/ram.bin > build/trace.txt
 	$(VVP) $(C33_TEST_VVP) +no_wait
 	$(VVP) $(C33_TEST_VVP)
-	$(VVP) $(C33_TEST_VVP) +peek +no_wait
-	$(VVP) $(C33_TEST_VVP) +peek
+
+# Random programs with interrupts at arbitrary retirements.
+RANDOM_SEEDS ?= 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16
+test-random: build/reference $(C33_TEST_VVP)
+	@set -e; for seed in $(RANDOM_SEEDS); do \
+		build/reference build/random-ram.bin random $$seed > build/random-trace.txt; \
+		$(VVP) $(C33_TEST_VVP) +no_wait +image=build/random-ram.bin +trace=build/random-trace.txt | grep matched; \
+		$(VVP) $(C33_TEST_VVP) +image=build/random-ram.bin +trace=build/random-trace.txt | grep matched; \
+	done
 
 build/smoke.elf: smoke.c Makefile | build
 	$(CROSS_COMPILE)gcc -O2 -mc33pe -ffreestanding -nostdlib \
@@ -83,8 +84,8 @@ build/smoke.bin: build/smoke.elf
 
 test-compiled: build/reference $(C33_TEST_VVP) build/smoke.bin
 	build/reference build/compiled-ram.bin build/smoke.bin > build/compiled-trace.txt
+	$(VVP) $(C33_TEST_VVP) +no_wait +image=build/compiled-ram.bin +trace=build/compiled-trace.txt
 	$(VVP) $(C33_TEST_VVP) +image=build/compiled-ram.bin +trace=build/compiled-trace.txt
-	$(VVP) $(C33_TEST_VVP) +peek +image=build/compiled-ram.bin +trace=build/compiled-trace.txt
 
 build/sim:
 	mkdir -p $@
@@ -196,11 +197,8 @@ primer-stock-ddr3: $(DECODE) $(PRIMER_STOCK)/boot.hex $(PRIMER_STOCK)/ram.hex $(
 	mkdir -p "$(PRIMER_GOWIN_RUN)"
 	cat $(PRIMER)/primer.cst $(PRIMER)/touch.cst > "$(PRIMER_GOWIN_RUN)/primer-stock-ddr3.cst"
 	awk '/^IO_(LOC|PORT) "ddr_/' "$(GOWIN_DDR3_EXAMPLE)/src/ddr3.cst" >> "$(PRIMER_GOWIN_RUN)/primer-stock-ddr3.cst"
-	sed -e 's/parameter PIPELINED = 0/parameter PIPELINED = $(PRIMER_PIPELINED)/' \
-		-e 's/parameter DECODE_AFTER_FETCH = 0/parameter DECODE_AFTER_FETCH = $(PRIMER_DECODE_AFTER_FETCH)/' \
-		-e 's/parameter SD_DMA = 0/parameter SD_DMA = $(PRIMER_SD_DMA)/' \
-		-e 's/parameter EARLY_RAM = 0/parameter EARLY_RAM = $(PRIMER_EARLY_RAM)/' \
-		-e 's/parameter integer CACHE_LINES = 0/parameter integer CACHE_LINES = $(PRIMER_CACHE_LINES)/' \
+	sed -e 's/parameter SD_DMA = 1/parameter SD_DMA = $(PRIMER_SD_DMA)/' \
+		-e 's/parameter integer CACHE_INDEX_BITS = 10/parameter integer CACHE_INDEX_BITS = $(PRIMER_CACHE_INDEX_BITS)/' \
 		$(PRIMER)/ddr3_top.sv > "$(PRIMER_GOWIN_RUN)/ddr3_top.sv"
 	ln -sfn "$(CURDIR)/build" "$(PRIMER_GOWIN_RUN)/build"
 	vendor_src=$$(realpath "$(GOWIN_DDR3_EXAMPLE)/src") && cd "$(PRIMER_GOWIN_RUN)" && \
@@ -212,9 +210,8 @@ primer-stock-ddr3: $(DECODE) $(PRIMER_STOCK)/boot.hex $(PRIMER_STOCK)/ram.hex $(
 $(PRIMER_STOCK_TEST): $(filter-out $(PRIMER_FLASH_RTL),$(PRIMER_STOCK_RTL)) $(PRIMER_STOCK)/flash.stamp $(DECODE) $(PRIMER)/stock_test.cpp $(EMU_OBJS) Makefile | $(PRIMER_STOCK)
 	rm -f $@
 	$(VERILATOR) --cc --exe --build -j $(VERILATOR_JOBS) --Mdir $(PRIMER_STOCK)/verilated$(PRIMER_STOCK_VARIANT) \
-		--top-module wikireader_primer20k_stock_soc -GPIPELINED=$(PRIMER_PIPELINED) \
-		-GDECODE_AFTER_FETCH=$(PRIMER_DECODE_AFTER_FETCH) \
-		-GCACHE_LINES=$(PRIMER_CACHE_LINES) -GSD_DMA=$(PRIMER_SD_DMA) -GEARLY_RAM=$(PRIMER_EARLY_RAM) -Ibuild \
+		--top-module wikireader_primer20k_stock_soc \
+		-GCACHE_INDEX_BITS=$(PRIMER_CACHE_INDEX_BITS) -GSD_DMA=$(PRIMER_SD_DMA) -Ibuild -O3 \
 		-CFLAGS "-I$(abspath $(EMU)/src)" -LDFLAGS "$(abspath $(EMU_OBJS)) $(SDL_LIBS) $(LDFLAGS)" \
 		-o $(abspath $@) $(PRIMER_STOCK_RTL) $(abspath $(PRIMER)/stock_test.cpp)
 
@@ -240,16 +237,14 @@ primer-stock-ui-test: build/wremu-reference $(PRIMER_STOCK_TEST) $(PRIMER_STOCK)
 		"$(PRIMER_UI_DIR)/reference-keyboard/screen.pgm" "$(PRIMER_UI_DIR)/reference-search/screen.pgm" \
 		"$(PRIMER_UI_DIR)/reference-article/screen.pgm"
 
-build/primer-ddr3-test$(PRIMER_CACHE_SUFFIX).vvp: $(PRIMER)/ddr3_bridge.sv $(PRIMER)/ddr3_test.sv | build
-	$(IVERILOG) -g2012 -Wall -s primer_ddr3_test -P primer_ddr3_test.CACHE_LINES=$(PRIMER_CACHE_LINES) -o $@ $^
+build/primer-ddr3-test.vvp: $(PRIMER)/ddr3_cache.sv $(PRIMER)/ddr3_test.sv | build
+	$(IVERILOG) -g2012 -Wall -s primer_ddr3_test -o $@ $^
 
-primer-ddr3-test: build/primer-ddr3-test$(PRIMER_CACHE_SUFFIX).vvp
+primer-ddr3-test: build/primer-ddr3-test.vvp
 	$(VVP) $<
 
-build/primer-perf$(PRIMER_VARIANT).vvp: $(RTL) $(DECODE) $(PRIMER)/top.sv $(PRIMER)/ddr3_bridge.sv $(PRIMER)/perf_test.sv
-	$(IVERILOG) -g2012 -Ibuild -s primer_perf_test -P primer_perf_test.PIPELINED=$(PRIMER_PIPELINED) \
-		-P primer_perf_test.DECODE_AFTER_FETCH=$(PRIMER_DECODE_AFTER_FETCH) \
-		-P primer_perf_test.CACHE_LINES=$(PRIMER_CACHE_LINES) -o $@ $(filter %.sv,$^)
+build/primer-perf.vvp: $(RTL) $(DECODE) $(PRIMER)/ddr3_cache.sv $(PRIMER)/perf_test.sv
+	$(IVERILOG) -g2012 -Ibuild -s primer_perf_test -o $@ $(filter %.sv,$^)
 
 build/primer-perf.o: $(UBENCH_ASM) | build
 	$(CROSS_COMPILE)gcc -mc33pe -c -o $@ $<
@@ -257,7 +252,7 @@ build/primer-perf.o: $(UBENCH_ASM) | build
 build/primer-perf.bin: build/primer-perf.o
 	$(CROSS_COMPILE)objcopy -O binary -j .text $< $@
 
-primer-perf: build/primer-perf$(PRIMER_VARIANT).vvp build/primer-perf.o build/primer-perf.bin
+primer-perf: build/primer-perf.vvp build/primer-perf.o build/primer-perf.bin
 	$(PYTHON) $(PRIMER)/perf.py --cpu-mhz $(PRIMER_PERF_MHZ) --ddr-read-clocks $(PRIMER_PERF_DDR_READ_CLOCKS) \
 		--nm "$(CROSS_COMPILE)nm" --vvp "$(VVP)" $^ $(UBENCH_DEVICE)
 

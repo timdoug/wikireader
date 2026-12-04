@@ -3,6 +3,7 @@ module primer_sd_dma_test;
     reg clk = 0, reset = 1, write = 0;
     always #5 clk = !clk;
     reg [15:0] addr;
+    reg [1:0] size = 1;
     reg [31:0] wdata;
     wire selected;
     wire [31:0] rdata;
@@ -154,7 +155,18 @@ module primer_sd_dma_test;
         check_reg(16'h0281, 8);
         if (bytes[0] !== 8'h89 || tx_count != 2)
             $fatal(1, "Incorrect SPI IDMA byte sequence");
-        $display("SD DMA passed word TX/RX and receive-paced byte IDMA with stalled memory");
+        // A 32-bit write sets both halves of an address register, and the
+        // control register's low byte extends the count.
+        size = 2;
+        set_reg(16'h1198, 32'h1234_5678);
+        check_reg(16'h1198, 32'h1234_5678);
+        size = 1;
+        check_reg(16'h119a, 'h1234);
+        set_reg(16'h1152, 'h8001);
+        set_reg(16'h1150, 'h0002);
+        check_reg(16'h1152, 'h8001);
+        check_reg(16'h1150, 'h0002);
+        $display("SD DMA passed word TX/RX, receive-paced byte IDMA with stalled memory, and wide registers");
         $finish;
     end
 endmodule

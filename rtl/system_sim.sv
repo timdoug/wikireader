@@ -1,15 +1,19 @@
 // Use the same CPU and LCD address generator as the board with host memory and I/O.
+// The host answers each request in the cycle after it is made.
 module wikireader_sim (
     input  wire        clk,
     input  wire        reset,
-    output wire        mem_valid,
-    input  wire        mem_ready,
-    output wire        mem_fetch,
-    output wire        mem_write,
-    output wire [31:0] mem_addr,
-    output wire [1:0]  mem_size,
-    output wire [31:0] mem_wdata,
-    input  wire [31:0] mem_rdata,
+    output wire        i_req,
+    output wire [31:0] i_addr,
+    input  wire        i_ready,
+    input  wire [15:0] i_rdata,
+    output wire        d_req,
+    output wire        d_write,
+    output wire [31:0] d_addr,
+    output wire [1:0]  d_size,
+    output wire [31:0] d_wdata,
+    input  wire        d_ready,
+    input  wire [31:0] d_rdata,
     output wire        lcd_selected,
     output wire [31:0] lcd_rdata,
 
@@ -32,18 +36,17 @@ module wikireader_sim (
     output wire [2:0]  pixel_bit
 );
     c33_core core (
-        .clk, .reset, .mem_valid, .mem_ready, .mem_fetch, .mem_data_access(), .mem_write, .mem_addr, .mem_size,
-        .mem_wdata, .mem_rdata, .mem_peek(), .mem_peek_addr(), .mem_peek_ready(1'b0), .mem_peek_data(16'b0),
-        .mem_peek_advance(),
-        .mem_early_valid(), .mem_early_addr(), .mem_early_write(), .mem_early_size(), .mem_early_wdata(),
+        .clk, .reset, .i_req, .i_addr, .i_ready, .i_rdata,
+        .d_req, .d_write, .d_addr, .d_size, .d_wdata, .d_busy(1'b0), .d_ready, .d_rdata,
         .irq_valid, .irq_vector, .irq_level, .irq_ack, .nmi, .wake,
         .sleeping, .fault, .retire_valid, .retire_pc, .retire_insn
     );
-    assign lcd_selected = mem_addr[31:8] == 24'h00301a;
-    wire lcd_write = mem_valid && mem_ready && mem_write && lcd_selected;
+    // With an answer every cycle, each request is accepted as it is made.
+    assign lcd_selected = d_addr[31:8] == 24'h00301a;
+    wire lcd_write = d_req && d_write && lcd_selected;
     wikireader_lcdc lcd (
-        .clk, .reset, .write(lcd_write), .offset(mem_addr[7:0]), .size(mem_size),
-        .wdata(mem_wdata), .rdata(lcd_rdata), .x(pixel_x), .y(pixel_y),
+        .clk, .reset, .write(lcd_write), .offset(d_addr[7:0]), .size(d_size),
+        .wdata(d_wdata), .rdata(lcd_rdata), .x(pixel_x), .y(pixel_y),
         .pixel_valid, .pixel_address, .pixel_bit, .ivram_area0()
     );
 endmodule

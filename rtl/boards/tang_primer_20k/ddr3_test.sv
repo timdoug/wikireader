@@ -1,40 +1,72 @@
-`timescale 1ns/1ps
-module primer_ddr3_test #(parameter integer CACHE_LINES = 0);
+// Drive both cache ports with random requests over a few conflicting lines
+// and compare every answer with a byte model of the memory.
+module primer_ddr3_test;
+    localparam integer LINES = 32, REQUESTS = 200000;
     reg clk = 0, app_clk = 0, reset_n = 1;
-    always #19 clk = !clk;
+    always #8 clk = !clk;
     always #5 app_clk = !app_clk;
-    reg valid = 0, fetch = 0, peek = 0, write = 0;
-    reg [24:0] addr = 0, peek_addr = 0;
-    reg [1:0] size = 0;
-    reg [31:0] wdata = 0;
-    wire ready, peek_ready;
-    wire [31:0] rdata;
-    wire [15:0] peek_data;
-    reg expected_peek_hit;
-    reg [15:0] expected_peek_data;
+
+    // Four tags over eight indexes. Neighbouring indexes share a tag often
+    // enough for fetch and data lines to displace each other.
+    function automatic [20:0] line_address(input [4:0] slot);
+        reg [10:0] tag;
+        reg [9:0] index;
+        begin
+            tag = slot[4:3] == 0 ? 11'h000 : slot[4:3] == 1 ? 11'h001 :
+                  slot[4:3] == 2 ? 11'h400 : 11'h7ff;
+            index = slot[2] ? {8'hff, slot[1:0]} : {8'h00, slot[1:0]};
+            line_address = {tag, index};
+        end
+    endfunction
+    function automatic integer line_slot(input [20:0] address);
+        integer tag, index;
+        begin
+            tag = address[20:10] == 11'h000 ? 0 : address[20:10] == 11'h001 ? 1 :
+                  address[20:10] == 11'h400 ? 2 : address[20:10] == 11'h7ff ? 3 : -1;
+            index = address[9:2] == 8'h00 ? address[1:0] :
+                    address[9:2] == 8'hff ? 4 + address[1:0] : -1;
+            line_slot = tag < 0 || index < 0 ? -1 : tag * 8 + index;
+        end
+    endfunction
+
+    reg [7:0] model [0:LINES*16-1];
+    reg [127:0] ddr [0:LINES-1];
+    integer i;
+
+    reg i_req = 0, d_req = 0, d_write = 0;
+    reg [24:0] i_addr = 0, d_addr = 0;
+    reg [1:0] d_size = 0;
+    reg [31:0] d_wdata = 0;
+    wire i_ready, d_busy, d_store_busy, d_ready;
+    wire [15:0] i_rdata;
+    wire [31:0] d_rdata;
+    reg d_pending = 0;
+    wire d_valid = d_req && !(d_write ? d_store_busy : d_busy) && (!d_pending || d_ready);
+    reg v_req = 0;
+    reg [20:0] v_line = 0;
+    wire [20:0] v_base;
+    wire [1:0] v_valid;
+    wire [255:0] v_data;
 
     reg calibrated = 0, rd_valid = 0;
-    integer tick = 0, writes = 0, reads = 0, read_delay = 0, bus_cycles = 0;
-    integer original_cycles, fetch_cycles, previous_reads, previous_writes, word_index;
-    reg [127:0] expected_line, expected_far;
-    reg block_writes = 0;
-    wire cmd_ready = tick % 4 == 0 || tick % 4 == 2;
-    wire wr_ready = !block_writes && tick % 5 == 2;
+    integer tick = 0, writes = 0, reads = 0, read_delay = 0;
+    wire cmd_ready = tick % 4 != 1;
+    wire wr_ready = tick % 5 != 2;
     wire cmd_en, wr_en;
     wire [2:0] cmd;
     wire [27:0] app_addr;
     wire [127:0] app_wdata;
     wire [15:0] app_mask;
     reg [127:0] app_rdata;
-    reg [127:0] lines [0:4];
-    integer i;
-    wire [2:0] line = app_addr == 28'h0000010 ? 3'd4 : {1'b0, app_addr[24], app_addr[3]};
+    wire [20:0] app_line = {app_addr[24], app_addr[22:3]};
+    integer app_slot;
 
-    primer_ddr3_bridge #(.CACHE_LINES(CACHE_LINES)) dut (
+    primer_ddr3_cache dut (
         .reset_n(reset_n), .cpu_clk(clk),
-        .cpu_valid(valid), .cpu_fetch(fetch), .cpu_write(write), .cpu_addr(addr), .cpu_size(size),
-        .cpu_wdata(wdata), .cpu_ready(ready), .cpu_rdata(rdata),
-        .cpu_peek(peek), .cpu_peek_addr(peek_addr), .cpu_peek_ready(peek_ready), .cpu_peek_data(peek_data),
+        .i_req(i_req), .i_addr(i_addr), .i_ready(i_ready), .i_rdata(i_rdata),
+        .d_valid(d_valid), .d_write(d_write), .d_addr(d_addr), .d_size(d_size),
+        .d_wdata(d_wdata), .d_busy(d_busy), .d_store_busy(d_store_busy), .d_ready(d_ready), .d_rdata(d_rdata),
+        .v_req(v_req), .v_line(v_line), .v_base(v_base), .v_valid(v_valid), .v_data(v_data),
         .app_clk(app_clk), .app_calibrated(calibrated),
         .app_cmd_ready(cmd_ready), .app_wr_ready(wr_ready), .app_cmd_en(cmd_en),
         .app_wr_en(wr_en), .app_cmd(cmd), .app_addr(app_addr), .app_wdata(app_wdata),
@@ -47,9 +79,10 @@ module primer_ddr3_test #(parameter integer CACHE_LINES = 0);
         if (read_delay != 0)
             read_delay <= read_delay - 1;
         if (cmd_en) begin
-            if (!calibrated || !cmd_ready ||
-                (app_addr != 28'h0000000 && app_addr != 28'h0000008 && app_addr != 28'h0000010 &&
-                 app_addr != 28'h1000000 && app_addr != 28'h17ffff8))
+            app_slot = line_slot(app_line);
+            // Reads ahead of the fetch port reach lines outside the model.
+            if (!calibrated || !cmd_ready || (app_slot < 0 && cmd != 3'b001) ||
+                app_addr[27:25] != 0 || app_addr[23] || app_addr[2:0] != 0)
                 $fatal(1, "Incorrect DDR3 command address or timing at %h", app_addr);
             case (cmd)
                 3'b000: begin
@@ -57,14 +90,14 @@ module primer_ddr3_test #(parameter integer CACHE_LINES = 0);
                         $fatal(1, "DDR3 write command without data handshake");
                     for (i = 0; i < 16; i = i + 1)
                         if (!app_mask[i])
-                            lines[line][8*i +: 8] <= app_wdata[8*i +: 8];
+                            ddr[app_slot][8*i +: 8] <= app_wdata[8*i +: 8];
                     writes <= writes + 1;
                 end
                 3'b001: begin
                     if (read_delay != 0 || wr_en)
                         $fatal(1, "DDR3 read overlapped a pending transfer");
-                    app_rdata <= lines[line];
-                    read_delay <= 7;
+                    app_rdata <= app_slot < 0 ? {4{11'h5a5, app_line}} : ddr[app_slot];
+                    read_delay <= 3 + tick % 5;
                     reads <= reads + 1;
                 end
                 default: $fatal(1, "Unexpected DDR3 command %x", cmd);
@@ -72,196 +105,176 @@ module primer_ddr3_test #(parameter integer CACHE_LINES = 0);
         end
     end
 
-    task automatic access(input bit store, input [24:0] a, input [1:0] width,
-                          input [31:0] value);
-        @(negedge clk);
-        valid = 1;
-        write = store;
-        addr = a;
-        size = width;
-        wdata = value;
-        do begin
-            @(posedge clk);
-            bus_cycles = bus_cycles + 1;
-            if (peek && (peek_ready !== expected_peek_hit || (expected_peek_hit && peek_data !== expected_peek_data)))
-                $fatal(1, "Incorrect instruction peek at %h during data access %h", peek_addr, a);
-        end while (!ready);
-        if (store && !calibrated)
-            $fatal(1, "Store accepted before DDR3 calibration");
-        if (!store && rdata !== value)
-            $fatal(1, "Read %h at %h, expected %h", rdata, a, value);
-        @(negedge clk);
-        valid = 0;
+    function automatic integer model_index(input [24:0] address);
+        model_index = line_slot(address[24:4]) * 16 + address[3:0];
+    endfunction
+
+    // Fetch port. A halfword read on the edge that commits a store to its
+    // word may show either value and is skipped.
+    reg f_pending = 0;
+    reg [24:0] f_addr, stored_addr = 0;
+    integer stored_cycle = -10, f_cycle = 0, cycle = 0, fetches = 0, loads = 0, stores = 0, done = 0;
+    reg [15:0] f_expected;
+
+    // Data port
+    reg p_write;
+    reg [24:0] p_addr;
+    reg [1:0] p_size;
+    reg [31:0] expected, mask, p_wdata;
+    integer seed = 1;
+
+    task automatic next_data;
+        reg [4:0] slot;
+        reg [3:0] offset;
+        begin
+            d_req = $urandom(seed) % 4 != 0;
+            d_write = $urandom(seed) % 3 == 0;
+            d_size = $urandom(seed) % 3;
+            slot = $urandom(seed);
+            offset = $urandom(seed);
+            if (d_size == 1) offset[0] = 0;
+            if (d_size == 2) offset[1:0] = 0;
+            d_addr = {line_address(slot), offset};
+            d_wdata = $urandom(seed);
+        end
+    endtask
+    task automatic next_fetch;
+        reg [4:0] slot;
+        reg [3:0] offset;
+        begin
+            i_req = $urandom(seed) % 5 != 0;
+            // Stay on a line for a while, the way sequential code does.
+            if ($urandom(seed) % 4 == 0) begin
+                slot = $urandom(seed);
+                offset = $urandom(seed);
+                i_addr = {line_address(slot), offset[3:1], 1'b0};
+            end else begin
+                i_addr[3:1] = i_addr[3:1] + 1'b1;
+            end
+        end
     endtask
 
-    task automatic instruction(input [24:0] a, input [15:0] expected);
-        fetch = 1;
-        access(0, a, 1, {16'b0, expected});
-        fetch = 0;
-    endtask
+    always @(posedge clk) if (reset_n && cycle > 4) begin
+        cycle <= cycle + 1;
+        if (f_pending && i_ready) begin
+            f_expected = {model[model_index(f_addr) + 1], model[model_index(f_addr)]};
+            if (!(stored_addr[24:2] == f_addr[24:2] && f_cycle == stored_cycle) &&
+                i_rdata !== f_expected)
+                $fatal(1, "Fetched %h at %h, expected %h (cycle %0d)", i_rdata, f_addr, f_expected, cycle);
+            fetches <= fetches + 1;
+        end
+        f_pending <= i_req;
+        f_addr <= i_addr;
+        f_cycle <= cycle;
 
-    task automatic check_peek(input [24:0] a, input bit hit, input [15:0] expected);
-        @(negedge clk);
-        peek = 1;
-        peek_addr = a;
-        @(posedge clk);
-        if (ready || peek_ready !== hit || (hit && peek_data !== expected))
-            $fatal(1, "Incorrect instruction peek at %h", a);
-        @(negedge clk);
-        peek = 0;
-    endtask
+        if (d_ready) begin
+            if (!d_pending)
+                $fatal(1, "Data response without a request");
+            if (!p_write) begin
+                expected = {model[model_index(p_addr) + (p_size == 2 ? 3 : 0)],
+                            model[model_index(p_addr) + (p_size == 2 ? 2 : 0)],
+                            model[model_index(p_addr) + (p_size != 0 ? 1 : 0)],
+                            model[model_index(p_addr)]};
+                mask = p_size == 0 ? 32'hff : p_size == 1 ? 32'hffff : 32'hffffffff;
+                if ((d_rdata & mask) !== (expected & mask))
+                    $fatal(1, "Loaded %h at %h size %0d, expected %h (cycle %0d)",
+                           d_rdata, p_addr, p_size, expected, cycle);
+                loads <= loads + 1;
+            end else begin
+                for (i = 0; i < (1 << p_size); i = i + 1)
+                    model[model_index(p_addr) + i] <= p_wdata[8*i +: 8];
+                stored_addr <= p_addr;
+                stored_cycle <= cycle;
+                stores <= stores + 1;
+            end
+            d_pending <= 0;
+            done <= done + 1;
+        end
+        if (d_valid) begin
+            d_pending <= 1;
+            p_write <= d_write;
+            p_addr <= d_addr;
+            p_size <= d_size;
+            p_wdata <= d_wdata;
+        end
+    end else begin
+        cycle <= cycle + 1;
+    end
+
+    // Display rows. Most requests name lines outside the model, which the
+    // memory answers with a pattern of the line number, so the two lines
+    // can be checked whatever the stores do. The rest land on the lines the
+    // other ports use.
+    integer rows = 0, row_wait = 0;
+    reg row_checked = 1, row_outside = 0;
+    function automatic [127:0] pattern(input [20:0] line);
+        pattern = {4{11'h5a5, line}};
+    endfunction
+    always @(posedge clk) if (reset_n && calibrated) begin
+        v_req <= 0;
+        if (row_wait != 0)
+            row_wait <= row_wait - 1;
+        if (v_req) begin
+            row_checked <= 0;
+        end else if (!row_checked && v_valid == 2'b11) begin
+            if (row_outside && (v_data[127:0] !== pattern(v_base) ||
+                                v_data[255:128] !== pattern(v_base + 21'd1)))
+                $fatal(1, "Display row at line %h holds %h", v_base, v_data);
+            row_checked <= 1;
+            rows <= rows + 1;
+        end
+        // Some requests arrive before the last row is in.
+        if (row_wait == 0 && !v_req) begin
+            if ($urandom(seed) % 4 != 0) begin
+                row_outside <= 1;
+                v_line <= {11'h155, 2'b0, 8'($urandom(seed))};
+            end else begin
+                row_outside <= 0;
+                v_line <= line_address(5'($urandom(seed)));
+            end
+            v_req <= 1;
+            row_wait <= 20 + $urandom(seed) % 400;
+        end
+    end
+
+
+    reg d_pending_accept = 0;
+    always @(posedge clk) d_pending_accept <= d_valid;
+    // Present the next requests after the edge that sampled the last ones.
+    always @(negedge clk) if (reset_n) begin
+        if (!d_req || d_pending_accept)
+            next_data();
+        next_fetch();
+    end
 
     initial begin
-        lines[0] = '1;
-        lines[1] = 128'hfedcba9876543210_ffeeddccbbaa9988;
-        lines[2] = '1;
-        lines[3] = '1;
-        lines[4] = 128'h1111222233334444_5555666677778888;
-        #1 reset_n = 0;
-        #110 reset_n = 1;
-        fork
-            begin
-                #530 calibrated = 1;
-            end
-            access(1, 25'h000000f, 0, 32'h12345678);
-        join
-        access(1, 25'h0000008, 2, 32'ha1b2c3d4);
-        access(1, 25'h000000c, 1, 32'h56789abc);
-        access(1, 25'h100000c, 2, 32'h11223344);
-        access(1, 25'h1ffffff, 0, 32'h76543210);
-        access(0, 25'h0000008, 2, 32'ha1b2c3d4);
-        access(0, 25'h000000c, 2, 32'h78ff9abc);
-        access(0, 25'h100000c, 2, 32'h11223344);
-        access(0, 25'h000000e, 1, 32'h000078ff);
-        access(0, 25'h000000f, 0, 32'h00000078);
-        access(0, 25'h1fffffc, 2, 32'h10ffffff);
-        if (writes != 3 || reads != 4)
-            $fatal(1, "DDR3 bridge duplicated or dropped a transfer");
-        $display("C33 DDR3 bridge passed bank separation, byte masks, and stalled transfers across two clocks");
-
-        expected_line = lines[0];
-        expected_far = lines[2];
-        original_cycles = bus_cycles;
-        previous_reads = reads;
-        for (word_index = 0; word_index < 8; word_index = word_index + 1) begin
-            if (word_index % 2 == 0)
-                access(0, 25'(2 * word_index), 1, {16'b0, expected_line[16 * word_index +: 16]});
-            else
-                access(0, 25'h1000000 + 25'(2 * word_index), 1,
-                       {16'b0, expected_far[16 * word_index +: 16]});
+        for (i = 0; i < LINES; i = i + 1) begin
+            ddr[i] = {$urandom(seed), $urandom(seed), $urandom(seed), $urandom(seed)};
         end
-        if (reads != previous_reads + (CACHE_LINES ? 7 : 8))
-            $fatal(1, "Unexpected DDR3 reads for alternating data lines (%0d)", reads - previous_reads);
-        original_cycles = bus_cycles - original_cycles;
-        fetch_cycles = bus_cycles;
-        previous_reads = reads;
-        for (word_index = 0; word_index < 8; word_index = word_index + 1)
-            instruction(25'(2 * word_index), expected_line[16 * word_index +: 16]);
-        fetch_cycles = bus_cycles - fetch_cycles;
-        if (reads != previous_reads + 1 || fetch_cycles >= original_cycles)
-            $fatal(1, "Sequential instruction words did not share a DDR3 read");
-        $display("Eight sequential instruction words: %0d uncached vs %0d buffered CPU bus cycles",
-                 original_cycles, fetch_cycles);
-
-        previous_reads = reads;
-        check_peek(25'h0000008, 1, 16'hc3d4);
-        check_peek(25'h0000010, 0, 0);
-        instruction(25'h0000010, 16'h9988);
-        instruction(25'h0000008, 16'hc3d4);
-        peek_addr = 25'h000001e;
-        peek = 1;
-        expected_peek_hit = 1;
-        expected_peek_data = 16'hfedc;
-        access(0, 25'h0000008, 2, 32'ha1b2c3d4);
-        access(1, 25'h1000009, 0, 32'h00000056);
-        peek = 0;
-        access(0, 25'h0000009, 0, 32'h000000c3);
-        instruction(25'h0000008, 16'hc3d4);
-        peek_addr = 25'h0000008;
-        peek = 1;
-        expected_peek_hit = 0;
-        access(1, 25'h0000009, 0, 32'h00000012);
-        peek = 0;
-        access(0, 25'h0000008, 2, 32'ha1b212d4);
-        check_peek(25'h0000008, 0, 0);
-        instruction(25'h0000008, 16'h12d4);
-        instruction(25'h000001e, 16'hfedc);
-        instruction(25'h1000008, 16'h56ff);
-        instruction(25'h0000008, 16'h12d4);
-        if (reads != previous_reads + (CACHE_LINES ? 4 : 6) || writes != 5)
-            $fatal(1, "Instruction buffer did not preserve, invalidate, or replace the expected lines (%0d reads)",
-                   reads - previous_reads);
-
-        previous_reads = reads;
+        for (i = 0; i < LINES * 16; i = i + 1)
+            model[i] = ddr[i / 16][8 * (i % 16) +: 8];
         #1 reset_n = 0;
         #110 reset_n = 1;
-        instruction(25'h0000010, 16'h9988);
-        instruction(25'h0000008, 16'h12d4);
-        access(0, 25'h0000008, 2, 32'ha1b212d4);
-        if (reads != previous_reads + (CACHE_LINES ? 2 : 3))
-            $fatal(1, "A DDR3 buffer survived reset");
-        $display("C33 DDR3 buffers passed branch targets, overlapping stores, and reset");
-
-        block_writes = 1;
-        previous_writes = writes;
-        original_cycles = bus_cycles;
-        access(1, 25'h0000010, 2, 32'haabbccdd);
-        access(1, 25'h0000011, 0, 32'h99);
-        access(1, 25'h0000012, 1, 32'h5566);
-        repeat (24) @(negedge clk);
-        access(1, 25'h0000010, 0, 32'hfe);
-        if (writes != previous_writes || bus_cycles - original_cycles != 4)
-            $fatal(1, "Posted stores blocked on the application port");
-        block_writes = 0;
-        access(0, 25'h0000010, 2, 32'h556699fe);
-        if (writes != previous_writes + 2 || lines[1][63:32] != 32'hffeeddcc)
-            $fatal(1, "Combined stores were duplicated, reordered, or missed a byte mask");
-
-        previous_writes = writes;
-        access(1, 25'h0000013, 0, 32'h81);
-        repeat (32) @(negedge clk);
-        if (writes != previous_writes + 1 || lines[1][31:0] != 32'h816699fe)
-            $fatal(1, "A posted store failed to drain while the CPU was idle");
-        $display("C33 DDR3 writes combined bytes and drained in order under backpressure");
-
-        #1 reset_n = 0;
-        #110 reset_n = 1;
-        instruction(25'h0000000, 16'hffff);
-        instruction(25'h0000010, 16'h99fe);
-        previous_reads = reads;
-        check_peek(25'h0000012, 1, 16'h8166);
-        access(0, 25'h100000c, 2, 32'h11223344);
-        if (reads != previous_reads + 2)
-            $fatal(1, "An unrelated data miss did not wait for the speculative read");
-        original_cycles = bus_cycles;
-        instruction(25'h0000000, 16'hffff);
-        instruction(25'h0000020, 16'h8888);
-        if (reads != previous_reads + 2 || bus_cycles - original_cycles != 2)
-            $fatal(1, "Prefetch evicted a demand line or stalled at the next line");
-
-        #1 reset_n = 0;
-        #110 reset_n = 1;
-        instruction(25'h0000000, 16'hffff);
-        instruction(25'h0000010, 16'h99fe);
-        previous_reads = reads;
-        check_peek(25'h0000012, 1, 16'h8166);
-        access(1, 25'h0000020, 0, 32'ha5);
-        instruction(25'h0000020, 16'h88a5);
-        if (reads != previous_reads + 2)
-            $fatal(1, "A store did not invalidate the speculative instruction line");
-        $display("Sequential instruction prefetch passed concurrent data, branch reuse, and store invalidation");
-
-        access(0, 25'h0000010, 2, 32'h816699fe);
-        access(0, 25'h0000020, 2, 32'h777788a5);
-        previous_reads = reads;
-        access(0, 25'h0000010, 2, 32'h816699fe);
-        if (reads != previous_reads + (CACHE_LINES ? 0 : 1))
-            $fatal(1, "Expected the shared cache to retain the displaced data line");
+        #400 calibrated = 1;
+        wait (done >= REQUESTS);
+        // The last stores leave the combining buffer by age.
+        d_req = 0;
+        repeat (200) @(posedge clk);
+        for (i = 0; i < LINES * 16; i = i + 1)
+            if (model[i] !== ddr[i / 16][8 * (i % 16) +: 8])
+                $fatal(1, "DDR3 byte %0d holds %h, expected %h", i, ddr[i / 16][8 * (i % 16) +: 8], model[i]);
+        if (rows < 100)
+            $fatal(1, "Only %0d display rows were read", rows);
+        if (writes >= stores || reads == 0 || fetches < REQUESTS / 4)
+            $fatal(1, "Unexpected traffic: %0d fetches, %0d loads, %0d stores, %0d reads, %0d writes",
+                   fetches, loads, stores, reads, writes);
+        $display("C33 DDR3 cache matched %0d fetches, %0d loads, %0d stores and %0d display rows through %0d line reads and %0d line writes",
+                 fetches, loads, stores, rows, reads, writes);
         $finish;
     end
 
     initial begin
-        #20000;
-        $fatal(1, "Timed out waiting for the DDR3 bridge");
+        #400000000;
+        $fatal(1, "Timed out waiting for the DDR3 cache (%0d requests done)", done);
     end
 endmodule

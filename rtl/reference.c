@@ -188,6 +188,218 @@ static void build_fixture(uint32_t *irq_pc, uint32_t *nmi_pc, uint32_t *wake_pc)
     emit(0x0040);                     /* slp is the test terminator */
 }
 
+/* Random programs exercise the pipeline's forwarding, stalls and redirects. */
+static uint32_t random_state;
+
+static uint32_t rnd(void)
+{
+    random_state ^= random_state << 13;
+    random_state ^= random_state >> 17;
+    random_state ^= random_state << 5;
+    return random_state;
+}
+
+static unsigned pick(unsigned count)
+{
+    return (rnd() >> 8) % count;
+}
+
+enum { DATA = 0x1900, DATA_SIZE = 0x200, SUBROUTINES = 0x1000, SUBROUTINE_COUNT = 8,
+       RANDOM_END = 0xf80 };
+
+static void random_prefixes(void)
+{
+    for (unsigned count = pick(4) == 0 ? 1 + pick(2) : 0; count; count--)
+        emit(0xc000 | (rnd() & 0x1fff));
+}
+
+/* One word that neither transfers control nor depends on a prefix. */
+static void slot_instruction(void)
+{
+    static const uint8_t reg_ops[] = { 0x22, 0x26, 0x2a, 0x32, 0x36, 0x3a, 0x2e, 0xa1, 0xa9, 0xb8 };
+    unsigned rd = pick(12);
+    switch (pick(4)) {
+    case 0:
+        emit(0x6000 | (pick(8) << 10) | (pick(64) << 4) | rd);
+        break;
+    case 1:
+        emit((pick(2) ? 0x2400 : 0x3400) | (15 << 4) | rd);     /* byte at [%r15] */
+        break;
+    case 2:
+        emit((pick(2) ? 0x5000 : 0x5c00) | ((4 + pick(12)) << 4) | rd); /* word at [%sp+n] */
+        break;
+    default:
+        emit((reg_ops[pick(sizeof(reg_ops))] << 8) | (pick(16) << 4) | rd);
+        break;
+    }
+}
+
+static void random_simple(void)
+{
+    static const uint8_t reg_ops[] = {
+        0x22, 0x26, 0x2a, 0x32, 0x36, 0x3a, 0x3e, 0x2e, 0xa1, 0xa5, 0xa9, 0xad, 0xb8, 0xbc,
+        0x92, 0x9a, 0x89, 0x8d, 0x91, 0x95, 0x99, 0x9d, 0xa2, 0xa6, 0xaa, 0xae,
+    };
+    static const uint8_t shift_ops[] = {
+        0x88, 0x8c, 0x90, 0x94, 0x98, 0x9c, 0x23, 0x27, 0x2b, 0x2f, 0x33, 0x37,
+    };
+    static const uint8_t loads[] = { 0x20, 0x24, 0x28, 0x2c, 0x30 };
+    static const uint8_t stores[] = { 0x34, 0x38, 0x3c };
+    unsigned rd = pick(12), choice = pick(100);
+    if (choice < 35) {
+        random_prefixes();
+        emit((reg_ops[pick(sizeof(reg_ops))] << 8) | (pick(16) << 4) | rd);
+    } else if (choice < 50) {
+        random_prefixes();
+        emit(0x6000 | (pick(8) << 10) | (pick(64) << 4) | rd);
+    } else if (choice < 58) {
+        emit((shift_ops[pick(sizeof(shift_ops))] << 8) | (pick(16) << 4) | rd);
+    } else if (choice < 72) {
+        unsigned op = loads[pick(sizeof(loads))];
+        unsigned align = op >= 0x30 ? 4 : op >= 0x28 ? 2 : 1;
+        emit(0xc000 | (pick(DATA_SIZE / align) * align));
+        emit((op << 8) | (15 << 4) | rd);
+    } else if (choice < 82) {
+        unsigned op = stores[pick(sizeof(stores))];
+        unsigned align = op == 0x3c ? 4 : op == 0x38 ? 2 : 1;
+        emit(0xc000 | (pick(DATA_SIZE / align) * align));
+        emit((op << 8) | (15 << 4) | pick(16));
+    } else if (choice < 90) {
+        static const uint8_t sp_ops[] = { 0x40, 0x44, 0x48, 0x4c, 0x50, 0x54, 0x58, 0x5c };
+        /* Offset zero holds a subroutine's return address. */
+        emit((sp_ops[pick(sizeof(sp_ops))] << 8) | ((4 + pick(12)) << 4) | rd);
+    } else if (choice < 94) {
+        static const uint8_t bit_ops[] = { 0xa8, 0xac, 0xb0, 0xb4 };
+        emit(0xc000 | pick(DATA_SIZE));
+        emit((bit_ops[pick(sizeof(bit_ops))] << 8) | (15 << 4) | pick(8));
+    } else if (choice < 97) {
+        switch (pick(5)) {
+        case 0: emit(0xa002 | (pick(16) << 4)); break;            /* ld.w %alr,%rs */
+        case 1: emit(0xa003 | (pick(16) << 4)); break;            /* ld.w %ahr,%rs */
+        case 2: emit(0xa400 | ((2 + pick(2)) << 4) | rd); break;  /* ld.w %rd,%alr or %ahr */
+        case 3: emit(0xa400 | (pick(2) << 4) | rd); break;        /* ld.w %rd,%psr or %sp */
+        default:
+            emit(0x0093);                                         /* pushs %ahr */
+            emit(0xa002 | (pick(16) << 4));
+            emit(0x00d3);                                         /* pops %ahr */
+            break;
+        }
+    } else {
+        emit((pick(3) ? 0xbf40 : 0xbf80) | (pick(4) == 0 ? 4 : pick(4)));  /* psrset or psrclr */
+    }
+}
+
+static void random_block(void)
+{
+    static const uint8_t post_loads[] = { 0x21, 0x25, 0x29, 0x2d, 0x31 };
+    static const uint8_t post_stores[] = { 0x35, 0x39, 0x3d };
+    unsigned choice = pick(100);
+    if (choice < 14) {
+        /* Forward branch over a few instructions, with or without a slot. */
+        unsigned delayed = pick(2), opcode = 0x08 + 2 * pick(12);
+        if (opcode >= 0x1c)
+            opcode = 0x1e;
+        uint32_t branch = cursor;
+        emit(0);
+        if (delayed)
+            slot_instruction();
+        for (unsigned count = pick(4); count; count--)
+            random_simple();
+        write_ram(NULL, branch, 2, ((opcode + delayed) << 8) | ((cursor - branch) / 2));
+    } else if (choice < 20) {
+        unsigned delayed = pick(2);
+        emit(0x6c00 | ((2 + pick(4)) << 4) | 13);       /* ld.w %r13,count */
+        uint32_t top = cursor;
+        for (unsigned count = 1 + pick(3); count; count--)
+            random_simple();
+        emit(0x6400 | (1 << 4) | 13);                   /* sub %r13,1 */
+        if (pick(2))
+            emit(0x6c00 | (pick(64) << 4) | pick(12));  /* ld.w leaves the flags alone */
+        emit(((0x1a + delayed) << 8) | (((int32_t)(top - cursor) / 2) & 0xff));
+        if (delayed)
+            slot_instruction();
+    } else if (choice < 27) {
+        uint32_t target = SUBROUTINES + 0x40 * pick(SUBROUTINE_COUNT);
+        unsigned delayed = pick(2);
+        if (pick(2)) {
+            move_immediate(12, target | pick(2));
+            emit((delayed ? 0x0700 : 0x0600) | 12);     /* call %r12 */
+        } else {
+            int32_t offset = ((int32_t)target - (int32_t)(cursor + 2)) / 2;
+            emit(0xc000 | ((offset >> 8) & 0x1fff));
+            emit(((0x1c + delayed) << 8) | (offset & 0xff));
+        }
+        if (delayed)
+            slot_instruction();
+    } else if (choice < 32) {
+        unsigned reg = pick(12);
+        emit((pick(2) ? 0x0200 : 0x0010) | reg);        /* pushn or push */
+        unsigned popn = ram[ram_index(cursor - 1)] == 0x02;
+        for (unsigned count = pick(3); count; count--)
+            random_simple();
+        emit((popn ? 0x0240 : 0x0050) | (popn || pick(2) ? reg : pick(12)));
+    } else if (choice < 40) {
+        unsigned store = pick(2);
+        unsigned op = store ? post_stores[pick(sizeof(post_stores))] : post_loads[pick(sizeof(post_loads))];
+        unsigned size = store ? op - 0x35 : op - 0x21;
+        unsigned align = size >= 8 ? 4 : size >= 4 ? 2 : 1;
+        if (!store)
+            align = op == 0x31 ? 4 : op >= 0x29 ? 2 : 1;
+        move_immediate(14, DATA + pick((DATA_SIZE - 32) / align) * align);
+        for (unsigned count = 1 + pick(4); count; count--) {
+            /* A load into its own base keeps the incremented address. */
+            emit((op << 8) | (14 << 4) | (!store && pick(8) == 0 ? 14 : pick(12)));
+            if (pick(3) == 0)
+                random_simple();
+        }
+    } else {
+        random_simple();
+    }
+}
+
+static uint32_t build_random(uint32_t seed)
+{
+    random_state = seed * 2654435761u + 1;
+    write_ram(NULL, 0, 4, ENTRY);
+    HANDLER(2, 0x1400, 0x501f, 0x606f, 0x5c1f, 0x04c0);
+    HANDLER(3, 0x1420, 0xa4a9, 0x04c0);
+    HANDLER(6, 0x1440, 0x501f, 0x602f, 0x5c1f, 0x04c0);
+    HANDLER(7, 0x1460, 0x601a, 0x04c0);
+    HANDLER(14, 0x1480, 0x6018, 0x04c0);
+    HANDLER(20, 0x14c0, 0xa406, 0x04c0);
+    for (unsigned i = 0; i < DATA_SIZE; i++)
+        ram[DATA + i] = (uint8_t)rnd();
+
+    for (unsigned i = 0; i < SUBROUTINE_COUNT; i++) {
+        cursor = SUBROUTINES + 0x40 * i;
+        for (unsigned count = pick(4); count; count--)
+            random_simple();
+        if (pick(2)) {
+            emit(0x0740);                               /* ret.d */
+            slot_instruction();
+        } else {
+            emit(0x0640);
+        }
+    }
+
+    cursor = ENTRY;
+    move_immediate(0, RAM_SIZE);
+    emit(0xa001);
+    emit(0x8410);                                       /* sub %sp,16 words */
+    for (unsigned reg = 0; reg < 14; reg++)
+        move_immediate(reg, rnd());
+    move_immediate(15, DATA);
+    emit(0xbf44);                                       /* psrset IE */
+    while (cursor < RANDOM_END)
+        random_block();
+    uint32_t quiet = cursor;
+    emit(0xbf44);
+    for (unsigned i = 0; i < 8; i++)
+        emit(0x0000);
+    emit(0x0040);
+    return quiet;
+}
+
 static void print_retirement(const struct c33 *cpu)
 {
     printf("R %08" PRIx32 " %04x %08" PRIx32 " %08" PRIx32 " %08" PRIx32
@@ -216,14 +428,17 @@ static bool load_smoke(const char *path)
 
 int main(int argc, char **argv)
 {
-    if (argc != 2 && argc != 3)
+    if (argc < 2 || argc > 4)
         return 1;
 
-    bool compiled = argc == 3;
+    bool compiled = argc == 3, random = argc == 4;
     uint32_t irq_pc = UINT32_MAX, nmi_pc = UINT32_MAX, wake_pc = UINT32_MAX;
+    uint32_t quiet_pc = UINT32_MAX;
     if (compiled) {
         if (!load_smoke(argv[2]))
             return 1;
+    } else if (random) {
+        quiet_pc = build_random((uint32_t)strtoul(argv[3], NULL, 0));
     } else {
         build_fixture(&irq_pc, &nmi_pc, &wake_pc);
     }
@@ -240,7 +455,9 @@ int main(int argc, char **argv)
     struct c33 cpu = { .bus = { .read = read_ram, .write = write_ram } };
     c33_reset(&cpu, read_ram(NULL, 0, 4));
     tracing = true;
-    for (unsigned i = 0; i < 2000; i++) {
+    unsigned next_interrupt = 40;
+    bool quiet = false;
+    for (unsigned i = 0; i < (random ? 60000u : 2000u); i++) {
         bool was_sleeping = cpu.sleeping;
         if (cpu.pc == irq_pc && !cpu.irq_pending) {
             puts("I 14 3");
@@ -255,6 +472,20 @@ int main(int argc, char **argv)
             else
                 nmi_pc = UINT32_MAX;
         }
+        /* The test bench reads one event after each retirement. */
+        quiet = quiet || cpu.pc == quiet_pc;
+        if (random && !quiet && i > 60 && next_interrupt-- == 0) {
+            next_interrupt = 3 + pick(60);
+            if (pick(6) == 0) {
+                if (cpu.sp_initialized && !cpu.nmi_active && !cpu.nmi_pending && !cpu.debug_mode) {
+                    puts("N");
+                    c33_raise_nmi(&cpu);
+                }
+            } else if (!cpu.irq_pending) {
+                puts("I 14 3");
+                c33_raise_irq(&cpu, 20, 3);
+            }
+        }
 
         c33_step(&cpu);
         if (cpu.halted) {
@@ -268,7 +499,7 @@ int main(int argc, char **argv)
                 fprintf(stderr, "wrong checksum: %08" PRIx32 "\n", read_ram(NULL, 0x1900, 4));
                 return 1;
             }
-            printf("E %u\n", compiled ? 0u : 1u);
+            printf("E %lu\n", random ? cpu.irqs_taken : compiled ? 0ul : 1ul);
             return 0;
         }
     }

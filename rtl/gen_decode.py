@@ -77,9 +77,10 @@ def main():
         names = sorted({entry[column] for entry in table})
         width = (len(names) - 1).bit_length()
         decode_width += width
+        print(f"localparam {signal.upper()}_BITS = {width};")
         for number, name in enumerate(names):
             print(f"localparam [{width - 1}:0] {name} = {width}'d{number};")
-        print(f"reg [{width - 1}:0] {signal};\n")
+        print()
 
     print(f"function automatic [{decode_width - 1}:0] decode_instruction(input [15:0] word);\n    casez (word)")
     for (op, form), encodings in groups.items():

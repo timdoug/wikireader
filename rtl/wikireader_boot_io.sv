@@ -1,7 +1,8 @@
 // Board-facing peripherals needed by the stock flash boot programs.
 module wikireader_boot_io #(
     parameter RUNTIME_IO = 1,
-    parameter SD_DMA = 0
+    parameter SD_DMA = 0,
+    parameter integer CLOCK_HZ = 27000000
 ) (
     input wire clk, reset,
     input wire access, write,
@@ -60,7 +61,7 @@ module wikireader_boot_io #(
     );
     generate if (SD_DMA) begin : sd_dma
         wikireader_sd_dma controller (
-            .clk(clk), .reset(reset), .write(access && write), .addr(addr), .wdata(wdata),
+            .clk(clk), .reset(reset), .write(access && write), .size(size), .addr(addr), .wdata(wdata),
             .selected(dma_selected), .rdata(dma_io_data),
             .spi_tx_request(spi_dma_tx_request), .spi_tx_ready(spi_dma_tx_ready),
             .spi_rx_valid(spi_dma_rx_valid), .spi_rx_data(spi_dma_rx_data),
@@ -84,7 +85,7 @@ module wikireader_boot_io #(
         .clk(clk), .reset(reset), .cs_n(flash_cs_n),
         .sck(spi_clk), .mosi(spi_mosi), .miso(flash_miso)
     );
-    wikireader_console console (
+    wikireader_console #(.CLOCK_HZ(CLOCK_HZ)) console (
         .clk(clk), .reset(reset), .enable(gatedclk1[25] && gatedclk1[5]),
         .access(access && uart_selected), .write(write), .addr(addr[3:0]), .wdata(wdata[7:0]),
         .rdata(uart_data), .rx(console_rx), .tx(console_tx), .events(console_events)
@@ -92,7 +93,7 @@ module wikireader_boot_io #(
     generate if (RUNTIME_IO) begin : runtime
         wire [5:0] timer_a, timer_b;
         wire [2:0] touch_events;
-        wikireader_console #(.BAUD(9600)) touch_panel (
+        wikireader_console #(.CLOCK_HZ(CLOCK_HZ), .BAUD(9600)) touch_panel (
             .clk(clk), .reset(reset), .enable(gatedclk1[25] && gatedclk1[5]),
             .access(access && touch_selected), .write(write), .addr(addr[3:0]), .wdata(wdata[7:0]),
             .rdata(touch_data), .rx(touch_rx), .tx(), .events(touch_events)
@@ -143,6 +144,10 @@ module wikireader_boot_io #(
             rdata = 0;
             case (addr)
                 16'h0520: rdata = {16'b0, adc_clk};
+                // Standard mode keeps the last conversion, the start channel's,
+                // in the data register.
+                16'h0540: rdata = adc_channels[10:8] == 0 ? 32'd832 :
+                                  adc_channels[10:8] == 1 ? 32'd502 : 32'd512;
                 16'h0542: rdata = {16'b0, adc_channels};
                 16'h0544: rdata = {16'b0, adc_ctrl};
                 16'h0546: rdata = {27'b0, adc_ready};

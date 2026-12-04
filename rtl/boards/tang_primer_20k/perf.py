@@ -26,7 +26,7 @@ def command_output(command):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cpu-mhz", type=float, default=27)
+    parser.add_argument("--cpu-mhz", type=float, default=60)
     parser.add_argument("--ddr-read-clocks", type=int, default=5)
     parser.add_argument("--nm", required=True)
     parser.add_argument("--vvp", required=True)

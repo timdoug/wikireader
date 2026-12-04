@@ -1,12 +1,15 @@
 // Tang Primer 20K Dock and the shared fabric behind its pins.
+//
+// The core's fetch port reads internal RAM, the boot ROM and the external
+// memory cache. The data port is shared with the SD card DMA controller
+// and reaches internal RAM, external memory and the peripherals.
 module wikireader_primer20k_soc #(
     parameter STOCK_BOOT = 0,
     parameter RUNTIME_IO = 1,
     parameter GOWIN_RAM = 0,
-    parameter PIPELINED = 0,
-    parameter DECODE_AFTER_FETCH = 0,
     parameter SD_DMA = 0,
-    parameter EARLY_RAM = 0
+    parameter integer CLOCK_HZ = 27000000,
+    parameter integer PANEL_DIV = 3
 ) (
     input  wire       clk,
     input  wire       reset_n,
@@ -23,14 +26,27 @@ module wikireader_primer20k_soc #(
     input  wire       uart_rx, touch_rx, sd_miso,
     output wire       uart_tx, sd_clk, sd_mosi, sd_cs_n,
 
-    output wire        ext_valid, ext_fetch, ext_peek, ext_write,
-    output wire [24:0] ext_addr, ext_peek_addr,
-    output wire [1:0]  ext_size,
-    output wire [31:0] ext_wdata,
-    input  wire        ext_ready, ext_peek_ready,
-    input  wire [31:0] ext_rdata,
-    input  wire [15:0] ext_peek_data,
-    output wire retire_valid,
+    // External memory. The fetch port follows the core's instruction port.
+    // ext_d_valid marks a data request accepted on this clock edge, and
+    // ext_d_busy holds every data request off.
+    output wire        ext_i_req,
+    output wire [24:0] ext_i_addr,
+    input  wire        ext_i_ready,
+    input  wire [15:0] ext_i_rdata,
+    output wire        ext_d_valid, ext_d_write,
+    output wire [24:0] ext_d_addr,
+    output wire [1:0]  ext_d_size,
+    output wire [31:0] ext_d_wdata,
+    input  wire        ext_d_busy, ext_d_store_busy, ext_d_ready,
+    input  wire [31:0] ext_d_rdata,
+    // The external memory's display row buffer: a request for two lines,
+    // and the lines it holds.
+    output reg         ext_v_req,
+    output reg  [20:0] ext_v_line,
+    input  wire [20:0] ext_v_base,
+    input  wire [1:0]  ext_v_valid,
+    input  wire [255:0] ext_v_data,
+    output wire        retire_valid,
     output wire [31:0] retire_pc
 );
     reg [2:0] reset_sync = 3'b111;
@@ -39,23 +55,14 @@ module wikireader_primer20k_soc #(
     wire reset = reset_sync[2];
     wire sleeping, fault;
 
-    wire mem_valid, mem_fetch, mem_data_access, mem_peek, mem_peek_advance, mem_write;
-    wire [31:0] mem_addr, mem_wdata, mem_rdata;
-    wire [31:0] mem_peek_addr;
-    wire [15:0] mem_peek_data;
-    wire [1:0] mem_size;
-    wire cpu_mem_valid, cpu_mem_fetch, cpu_mem_data_access, cpu_mem_write;
-    wire [31:0] cpu_mem_addr, cpu_mem_wdata;
-    wire [1:0] cpu_mem_size;
-    wire early_valid, early_write;
-    wire [31:0] early_addr, early_wdata;
-    wire [1:0] early_size;
-    wire early_ram;
-    wire dma_grant, dma_valid, dma_write;
+    wire c_i_req, c_i_ready, c_d_req, c_d_write, c_d_busy, c_d_ready;
+    wire [31:0] c_i_addr, c_d_addr, c_d_wdata, d_rdata;
+    wire [15:0] c_i_rdata;
+    wire [1:0] c_d_size;
+    wire dma_valid, dma_write;
     wire [31:0] dma_addr, dma_wdata;
     wire [1:0] dma_size;
-    reg ready;
-    wire sdram_command;
+    wire sdram_command, ivram_area0;
     wire irq_valid, wake, slp_auto_wake;
     wire [7:0] irq_vector;
     wire [3:0] irq_level;
@@ -63,103 +70,265 @@ module wikireader_primer20k_soc #(
     // The board clock keeps running during guest clock changes. A completed
     // SLP in the E07's automatic wake mode resumes on the following edge.
     wire core_wake = wake || (retire_valid && retire_insn == 16'h0040 && slp_auto_wake);
-    wire external_selected = STOCK_BOOT && mem_addr[31:25] == 7'h08 && !sdram_command;
-    wire peek_external = STOCK_BOOT && mem_peek_addr[31:25] == 7'h08 && !sdram_command;
-    wire local_peek = mem_peek && !peek_external && !early_ram &&
-                      (!mem_data_access || external_selected || (EARLY_RAM && ready));
-    wire ram_fetch_hit;
-    wire demand_hit = mem_fetch && ram_fetch_hit;
-    wire access_start = mem_valid && !external_selected && !ready && !demand_hit;
-    wire bus_ready = external_selected ? ext_ready : ready || demand_hit;
-    wire cpu_mem_ready = !dma_grant && bus_ready;
 
-    generate if (STOCK_BOOT && SD_DMA) begin : bus_arbiter
-        // Hold ownership through the response so neither master can consume
-        // the other's acknowledgement. Alternate when both have work.
-        reg owner_dma;
-        always @(posedge clk) begin
-            if (reset)
-                owner_dma <= 0;
-            else if (!mem_valid || bus_ready)
-                owner_dma <= dma_valid && (!owner_dma || !cpu_mem_valid);
-        end
-        assign dma_grant = owner_dma;
-    end else begin : cpu_only_bus
-        assign dma_grant = 0;
-    end endgenerate
-
-    assign mem_valid = dma_grant ? dma_valid : cpu_mem_valid;
-    assign mem_fetch = !dma_grant && cpu_mem_fetch;
-    assign mem_data_access = dma_grant ? dma_valid : cpu_mem_data_access;
-    assign mem_write = dma_grant ? dma_write : cpu_mem_write;
-    assign mem_addr = dma_grant ? dma_addr : cpu_mem_addr;
-    assign mem_size = dma_grant ? dma_size : cpu_mem_size;
-    assign mem_wdata = dma_grant ? dma_wdata : cpu_mem_wdata;
-    assign ext_valid = mem_valid && external_selected;
-    assign ext_fetch = mem_fetch;
-    assign ext_peek = mem_peek && peek_external;
-    assign ext_addr = mem_addr[24:0];
-    assign ext_peek_addr = mem_peek_addr[24:0];
-    assign ext_write = mem_write;
-    assign ext_size = mem_size;
-    assign ext_wdata = mem_wdata;
-
-    c33_core #(.PIPELINED(PIPELINED), .DECODE_AFTER_FETCH(DECODE_AFTER_FETCH)) core (
-        .clk(clk), .reset(reset), .mem_valid(cpu_mem_valid), .mem_ready(cpu_mem_ready),
-        .mem_fetch(cpu_mem_fetch), .mem_data_access(cpu_mem_data_access),
-        .mem_write(cpu_mem_write), .mem_addr(cpu_mem_addr), .mem_size(cpu_mem_size),
-        .mem_wdata(cpu_mem_wdata), .mem_rdata(mem_rdata),
-        .mem_early_valid(early_valid), .mem_early_addr(early_addr), .mem_early_write(early_write),
-        .mem_early_size(early_size), .mem_early_wdata(early_wdata),
-        .mem_peek(mem_peek), .mem_peek_addr(mem_peek_addr), .mem_peek_data(mem_peek_data),
-        .mem_peek_advance(mem_peek_advance),
-        .mem_peek_ready(peek_external ? ext_peek_ready : local_peek && ram_fetch_hit),
+    c33_core core (
+        .clk(clk), .reset(reset),
+        .i_req(c_i_req), .i_addr(c_i_addr), .i_ready(c_i_ready), .i_rdata(c_i_rdata),
+        .d_req(c_d_req), .d_write(c_d_write), .d_addr(c_d_addr), .d_size(c_d_size),
+        .d_wdata(c_d_wdata), .d_busy(c_d_busy), .d_ready(c_d_ready), .d_rdata(d_rdata),
         .irq_valid(irq_valid), .irq_vector(irq_vector), .irq_level(irq_level), .irq_ack(),
         .nmi(1'b0), .wake(core_wake), .sleeping(sleeping), .fault(fault),
         .retire_valid(retire_valid), .retire_pc(retire_pc), .retire_insn(retire_insn)
     );
     assign led_n = {~fault, ~sleeping};
 
-    wire [31:0] lcd_read;
-    wire [31:0] pixel_address;
-    wire [2:0] pixel_bit;
-    wire [7:0] x, y;
-    wire pixel_valid, ivram_area0;
-    wire lcd_selected = mem_addr[31:8] == 24'h00301a;
-
-    wikireader_lcdc lcd (
-        .clk(clk), .reset(reset), .write(access_start && mem_write && lcd_selected),
-        .size(mem_size), .offset(mem_addr[7:0]), .wdata(mem_wdata), .rdata(lcd_read),
-        .x(x), .y(y), .pixel_valid(pixel_valid), .pixel_address(pixel_address),
-        .pixel_bit(pixel_bit), .ivram_area0(ivram_area0)
-    );
-
-    // The three internal RAM windows share a single dual-port memory.
-    // Word offsets 0, 2048 and 5120 back A0RAM, IVRAM and DSTRAM respectively.
-    localparam [12:0] UNMAPPED = 13'h1fff;
-    function automatic [12:0] ram_word(input [31:0] address, input area0);
-        if (address < 32'h2000)
-            ram_word = {2'b0, address[12:2]};
-        else if (area0 && address < 32'h5000)
-            ram_word = address[14:2];
-        else if (!area0 && address >= 32'h80000 && address < 32'h83000)
-            ram_word = 13'd2048 + {1'b0, address[13:2]};
-        else if (address >= 32'h84000 && address < 32'h84800)
-            ram_word = 13'd5120 + {4'b0, address[10:2]};
-        else
-            ram_word = UNMAPPED;
+    // The three internal RAM windows occupy three banks of 2048 words:
+    // A0RAM, then IVRAM across the second bank and half of the third, then
+    // DSTRAM in the third bank's upper half. The result holds a mapped flag,
+    // the bank and the word within it.
+    function automatic [13:0] ram_slot(input [31:0] a, input area0);
+        reg low, a0, moved, iv, ds;
+        begin
+            low = a[31:15] == 0;
+            a0 = low && a[14:13] == 0;
+            moved = area0 && low && (a[14:13] == 1 || (a[14:13] == 2 && !a[12]));
+            iv = !area0 && a[31:14] == 18'h00020 && !(a[13] && a[12]);
+            ds = a[31:11] == 21'h000108;
+            ram_slot = {a0 || moved || iv || ds,
+                        a0 ? 2'd0 : ds ? 2'd2 : moved ? a[14:13] : {a[13], !a[13]},
+                        a[12] || (a[19] && a[14]), a[11:2]};
+        end
+    endfunction
+    function automatic external(input [31:0] a);
+        external = STOCK_BOOT != 0 && a[31:25] == 7'h08 && !sdram_command;
     endfunction
 
+    // ------------------------------------------------------------------
+    // Data port
+    // ------------------------------------------------------------------
+    // The DMA controller takes the port ahead of the core. Each accepted
+    // request is answered by exactly one of the three ready strobes.
+    reg pend, pend_dma, ram_ready, io_strobe, io_ready;
+    wire dma_grant = SD_DMA != 0 && dma_valid && !(pend && pend_dma);
+    // The core is told the port is busy while a DMA transfer is outstanding,
+    // so its request must not be accepted on the edge that completes one.
+    wire dma_outstanding = pend && pend_dma;
+    wire p_req = dma_grant || (c_d_req && !dma_outstanding);
+    wire p_write = dma_grant ? dma_write : c_d_write;
+    wire [31:0] p_addr = dma_grant ? dma_addr : c_d_addr;
+    wire [1:0] p_size = dma_grant ? dma_size : c_d_size;
+    wire [31:0] p_wdata = dma_grant ? dma_wdata : c_d_wdata;
+    wire any_ready = ram_ready || io_ready || ext_d_ready;
+    wire p_busy = p_write ? ext_d_store_busy : ext_d_busy;
+    wire p_accept = p_req && !p_busy && (!pend || any_ready);
+    wire [13:0] p_slot = ram_slot(p_addr, ivram_area0);
+    wire p_ram = p_slot[13];
+    wire p_external = external(p_addr);
+    assign c_d_busy = (c_d_write ? ext_d_store_busy : ext_d_busy) || dma_grant || dma_outstanding;
+    assign c_d_ready = any_ready && !pend_dma;
+    wire dma_ready = any_ready && pend_dma;
+    assign ext_d_valid = p_accept && p_external;
+    assign ext_d_write = p_write;
+    assign ext_d_addr = p_addr[24:0];
+    assign ext_d_size = p_size;
+    assign ext_d_wdata = p_wdata;
+
+    // The peripherals take a registered request in the cycle after it is
+    // accepted and their answer is registered again.
+    reg io_write;
+    reg [31:0] io_addr, io_wdata, io_data;
+    reg [1:0] io_size, ram_byte, b_bank;
+    wire [4:0] io_shift = {io_addr[1:0], 3'b0};
+    wire [31:0] b_word;
+    assign d_rdata = ram_ready ? b_word >> {ram_byte, 3'b0} : io_ready ? io_data : ext_d_rdata;
+    always @(posedge clk) begin
+        io_write <= p_write;
+        io_addr <= p_addr;
+        io_size <= p_size;
+        io_wdata <= p_wdata;
+        ram_byte <= p_addr[1:0];
+        b_bank <= p_slot[12:11];
+        if (reset) begin
+            pend <= 0;
+            pend_dma <= 0;
+            ram_ready <= 0;
+            io_strobe <= 0;
+            io_ready <= 0;
+        end else begin
+            if (any_ready)
+                pend <= 0;
+            if (p_accept) begin
+                pend <= 1;
+                pend_dma <= dma_grant;
+            end
+            ram_ready <= p_accept && p_ram;
+            io_strobe <= p_accept && !p_ram && !p_external;
+            io_ready <= io_strobe;
+        end
+    end
+
+    // ------------------------------------------------------------------
+    // Fetch port and the video reads that share its RAM port
+    // ------------------------------------------------------------------
+    wire [31:0] pixel_address, lcd_read;
+    wire [7:0] x, y, fetch_x;
+    wire pixel_valid, video_fetch, video_load, video_row_start;
+    reg [2:0] video_column;
+    reg [7:0] video_row;
+    reg [6:0] video_stage;
+    reg [13:0] video_slot;
+    reg video_take;
+    reg [31:0] next_word, shown_word;
+    reg next_valid, shown_valid;
+    // An image in external memory is read a row at a time. At the start
+    // of a scan line the row's first word address goes through the LCD
+    // controller, and the two memory lines from there are requested.
+    reg video_row_probe, video_ext, video_hit, video_second;
+    reg [1:0] video_word;
+    wire [20:0] ext_v_next = ext_v_base + 21'd1;
+    wire [127:0] video_line = video_second ? ext_v_data[255:128] : ext_v_data[127:0];
+
+    wire [13:0] i_slot = ram_slot(c_i_addr, ivram_area0);
+    wire [10:0] a_index = video_take ? video_slot[10:0] : i_slot[10:0];
+    wire [31:0] a_word;
+    reg [1:0] a_bank;
+    reg i_ram, i_ext, i_rom, i_none, i_half;
+    reg [7:0] i_rom_index;
+    wire [31:0] rom_word;
+    assign ext_i_req = c_i_req && external(c_i_addr);
+    assign ext_i_addr = c_i_addr[24:0];
+    assign c_i_ready = i_ram || ext_i_ready || (i_rom && !io_strobe) || i_none;
+    assign c_i_rdata = i_ram ? (i_half ? a_word[31:16] : a_word[15:0]) :
+                       i_ext ? ext_i_rdata :
+                       i_rom ? (i_half ? rom_word[31:16] : rom_word[15:0]) : 16'b0;
+    wire i_rom_selected = STOCK_BOOT != 0 && c_i_addr[31:10] == 22'h003001;
+    always @(posedge clk) begin
+        a_bank <= video_take ? video_slot[12:11] : i_slot[12:11];
+        i_half <= c_i_addr[1];
+        i_rom_index <= c_i_addr[9:2];
+        i_ram <= c_i_req && !video_take && i_slot[13];
+        i_ext <= external(c_i_addr);
+        i_rom <= c_i_req && i_rom_selected;
+        i_none <= c_i_req && !i_slot[13] && !external(c_i_addr) && !i_rom_selected;
+        if (reset) begin
+            i_ram <= 0;
+            i_rom <= 0;
+            i_none <= 0;
+        end
+    end
+
+    // A group's word address leaves the LCD controller three clocks after
+    // the coordinates are held, and the word is read two clocks later.
+    wikireader_lcdc #(.REGISTERED(1)) lcd (
+        .clk(clk), .reset(reset),
+        .write(io_strobe && io_write && io_addr[31:8] == 24'h00301a),
+        .size(io_size), .offset(io_addr[7:0]), .wdata(io_wdata), .rdata(lcd_read),
+        .x({video_column, 5'b0}), .y(video_row), .pixel_valid(pixel_valid),
+        .pixel_address(pixel_address), .pixel_bit(), .ivram_area0(ivram_area0)
+    );
+    always @(posedge clk) begin
+        if (video_fetch) begin
+            video_column <= fetch_x[7:5];
+            video_row <= y;
+            video_row_probe <= 0;
+        end else if (video_row_start) begin
+            video_column <= 0;
+            video_row <= y;
+            video_row_probe <= 1;
+        end
+        video_stage <= {video_stage[5:0], video_fetch || video_row_start};
+        video_slot <= ram_slot(pixel_address, ivram_area0);
+        video_ext <= external(pixel_address);
+        video_second <= pixel_address[24:4] != ext_v_base;
+        video_hit <= (pixel_address[24:4] == ext_v_base && ext_v_valid[0]) ||
+                     (pixel_address[24:4] == ext_v_next && ext_v_valid[1]);
+        video_word <= pixel_address[3:2];
+        video_take <= video_stage[4] && !video_row_probe;
+        ext_v_req <= video_stage[4] && video_row_probe && pixel_valid && external(pixel_address);
+        ext_v_line <= pixel_address[24:4];
+        if (video_stage[6] && !video_row_probe) begin
+            next_word <= video_ext ? video_line[{video_word, 5'b0} +: 32] : a_word;
+            next_valid <= pixel_valid && (video_ext ? video_hit : video_slot[13]);
+        end
+        if (video_load) begin
+            shown_word <= next_word;
+            shown_valid <= next_valid;
+        end
+        if (reset) begin
+            video_stage <= 0;
+            video_take <= 0;
+            video_row_probe <= 0;
+            ext_v_req <= 0;
+        end
+    end
+
+    wire white;
+    panel_480x272 #(.DIV(PANEL_DIV)) video (
+        .clk(clk), .reset(reset), .dclk(lcd_dclk), .de(lcd_de), .hs(lcd_hs), .vs(lcd_vs),
+        .white(white), .guest_x(x), .guest_y(y),
+        .guest_black(shown_valid && shown_word[{x[4:3], ~x[2:0]}]),
+        .fetch(video_fetch), .fetch_x(fetch_x), .load(video_load), .row_start(video_row_start)
+    );
+    assign lcd_bl = !reset;
+    assign {lcd_r, lcd_g, lcd_b} = {16{white}};
+
+    // ------------------------------------------------------------------
+    // Internal RAM
+    // ------------------------------------------------------------------
+    wire b_write = p_accept && p_write && p_ram;
+    wire [3:0] b_lanes = (p_size == 0 ? 4'b0001 : p_size == 1 ? 4'b0011 : 4'b1111) << p_addr[1:0];
+    wire [31:0] b_wdata = p_wdata << {p_addr[1:0], 3'b0};
+    genvar bank, lane;
+    generate if (GOWIN_RAM) begin : vendor_ram
+        // The DPBs initialize to zero, matching the stock boot's empty
+        // internal RAM.
+        wire [31:0] a_q [0:2], b_q [0:2];
+        for (bank = 0; bank < 3; bank = bank + 1) begin : bank_ram
+            for (lane = 0; lane < 4; lane = lane + 1) begin : lane_ram
+                primer_dpram #(.ADDR_BITS(11), .WIDTH(8), .GOWIN_RAM(1)) ram (
+                    .clk(clk), .a_addr(a_index), .a_dout(a_q[bank][8*lane +: 8]),
+                    .b_we({1'b0, b_write && p_slot[12:11] == bank && b_lanes[lane]}),
+                    .b_addr(p_slot[10:0]), .b_din(b_wdata[8*lane +: 8]),
+                    .b_dout(b_q[bank][8*lane +: 8])
+                );
+            end
+        end
+        assign a_word = a_q[a_bank];
+        assign b_word = b_q[b_bank];
+    end else begin : inferred_ram
+        reg [31:0] ram [0:5631] /* verilator public_flat_rd */;
+        reg [31:0] a_q, b_q;
+        wire [12:0] a_slot = {video_take ? video_slot[12:11] : i_slot[12:11], a_index};
+        if (STOCK_BOOT) begin : stock_init
+            initial $readmemh("build/primer-stock/ram.hex", ram);
+        end else begin : display_init
+            initial $readmemh("build/primer-display.hex", ram);
+        end
+        for (lane = 0; lane < 4; lane = lane + 1) begin : write_lane
+            always @(posedge clk)
+                if (b_write && b_lanes[lane])
+                    ram[p_slot[12:0]][lane*8 +: 8] <= b_wdata[lane*8 +: 8];
+        end
+        always @(posedge clk) begin
+            a_q <= ram[a_slot];
+            b_q <= ram[p_slot[12:0]];
+        end
+        assign a_word = a_q;
+        assign b_word = b_q;
+    end endgenerate
+
+    // ------------------------------------------------------------------
+    // Boot ROM and peripherals
+    // ------------------------------------------------------------------
     wire [31:0] boot_io_data;
-    wire [31:0] boot_rom_data;
     wire [31:0] reset_entry = STOCK_BOOT ? 32'h00c00400 : 32'h00000400;
     generate if (STOCK_BOOT) begin : stock
         reg [31:0] boot_rom [0:255];
         initial $readmemh("build/primer-stock/boot.hex", boot_rom);
-        assign boot_rom_data = boot_rom[mem_addr[9:2]];
-        wikireader_boot_io #(.RUNTIME_IO(RUNTIME_IO), .SD_DMA(SD_DMA)) boot_io (
-            .clk(clk), .reset(reset), .access(access_start && mem_addr[31:16] == 16'h0030),
-            .write(mem_write), .addr(mem_addr[15:0]), .size(mem_size), .wdata(mem_wdata),
+        assign rom_word = boot_rom[io_strobe ? io_addr[9:2] : i_rom_index];
+        wikireader_boot_io #(.RUNTIME_IO(RUNTIME_IO), .SD_DMA(SD_DMA), .CLOCK_HZ(CLOCK_HZ)) boot_io (
+            .clk(clk), .reset(reset), .access(io_strobe && io_addr[31:16] == 16'h0030),
+            .write(io_write), .addr(io_addr[15:0]), .size(io_size), .wdata(io_wdata),
             .rdata(boot_io_data), .buttons(buttons), .sd_miso(sd_miso), .console_rx(uart_rx),
             .touch_rx(touch_rx),
             .sd_clk(sd_clk), .sd_mosi(sd_mosi), .sd_cs_n(sd_cs_n), .console_tx(uart_tx),
@@ -167,10 +336,10 @@ module wikireader_primer20k_soc #(
             .irq_vector(irq_vector), .irq_level(irq_level), .slp_auto_wake(slp_auto_wake),
             .dma_valid(dma_valid), .dma_write(dma_write), .dma_addr(dma_addr),
             .dma_size(dma_size), .dma_wdata(dma_wdata),
-            .dma_ready(dma_grant && bus_ready), .dma_rdata(mem_rdata)
+            .dma_ready(dma_ready), .dma_rdata(d_rdata)
         );
     end else begin : display
-        assign boot_rom_data = 0;
+        assign rom_word = 0;
         assign boot_io_data = 0;
         assign sd_clk = 0;
         assign sd_mosi = 1;
@@ -188,181 +357,23 @@ module wikireader_primer20k_soc #(
         assign dma_size = 0;
         assign dma_wdata = 0;
     end endgenerate
-    wire [12:0] early_word = ram_word(early_addr, ivram_area0);
-    // Pre-issue only to internal RAM, while the CPU owns an idle bus.
-    // A waiting DMA request would take ownership before the response.
-    assign early_ram = EARLY_RAM && early_valid && !dma_grant && !dma_valid &&
-                       !mem_valid && !ready && early_word != UNMAPPED;
-    wire [12:0] cpu_word = early_ram ? early_word :
-                           ram_word(local_peek ? mem_peek_addr : mem_addr, ivram_area0);
-    wire [12:0] video_word = ram_word(pixel_address, ivram_area0);
-    wire cpu_ram = cpu_word != UNMAPPED;
-    wire video_ram = video_word != UNMAPPED;
-    wire [4:0] cpu_shift = {mem_addr[1:0], 3'b0};
-    wire [1:0] ram_byte = early_ram ? early_addr[1:0] : mem_addr[1:0];
-    wire [1:0] ram_size = early_ram ? early_size : mem_size;
-    wire [31:0] ram_wdata = early_ram ? early_wdata : mem_wdata;
-    wire [31:0] store_data = ram_wdata << {ram_byte, 3'b0};
-    wire [3:0] store_lanes = (ram_size == 0 ? 4'b0001 : ram_size == 1 ? 4'b0011 : 4'b1111)
-                             << ram_byte;
-
-    wire [31:0] cpu_data, video_data;
-    reg [31:0] io_data;
-    reg [4:0] response_shift;
-    reg response_ram, video_valid;
-    reg [4:0] video_bit;
-    assign mem_rdata = external_selected ? ext_rdata :
-                       demand_hit ? cpu_data >> cpu_shift :
-                       response_ram ? cpu_data >> response_shift : io_data;
-    assign mem_peek_data = peek_external ? ext_peek_data :
-                           mem_peek_addr[1] ? cpu_data[31:16] : cpu_data[15:0];
-
-    // The CPU port can look ahead while external memory handles a data access.
-    wire ram_instruction = cpu_ram && (local_peek || (mem_fetch && !external_selected));
-    wire ram_advance;
-    wire [12:0] ram_port_word;
-    wire lookahead = local_peek && mem_peek_addr[1] && mem_peek_advance;
-    wire cpu_access = early_ram || (access_start && cpu_ram) ||
-                      (local_peek && cpu_ram && !ram_fetch_hit) || ram_advance;
-    wire cpu_ram_write = early_ram ? early_write : access_start && mem_write;
-    primer_ram_fetch ram_fetch (
-        .clk(clk), .reset(reset), .access(cpu_access), .instruction(ram_instruction),
-        .word_address(cpu_word), .hit(ram_fetch_hit), .lookahead(lookahead),
-        .advance(ram_advance), .read_address(ram_port_word)
-    );
-    genvar i;
-    generate if (GOWIN_RAM) begin : vendor_ram
-        primer_gowin_internal_ram ram (
-            .clk(clk), .cpu_en(cpu_access), .cpu_write(cpu_ram_write),
-            .lanes(store_lanes), .cpu_word(ram_port_word), .wdata(store_data), .rdata(cpu_data),
-            .video_en(video_ram), .video_word(video_word), .video_data(video_data)
-        );
-    end else begin : inferred_ram
-        reg [31:0] ram [0:5631];
-        reg [31:0] cpu_q, video_q;
-        if (STOCK_BOOT) begin : stock_init
-            initial $readmemh("build/primer-stock/ram.hex", ram);
-        end else begin : display_init
-            initial $readmemh("build/primer-display.hex", ram);
-        end
-        for (i = 0; i < 4; i = i + 1) begin : write_lane
-            always @(posedge clk)
-                if (cpu_access && cpu_ram_write && store_lanes[i])
-                    ram[ram_port_word][i*8 +: 8] <= store_data[i*8 +: 8];
-        end
-        always @(posedge clk) begin
-            if (cpu_access && !cpu_ram_write)
-                cpu_q <= ram[ram_port_word];
-            if (video_ram)
-                video_q <= ram[video_word];
-        end
-        assign cpu_data = cpu_q;
-        assign video_data = video_q;
-    end endgenerate
 
     always @(posedge clk) begin
-        if (reset) begin
-            ready <= 1'b0;
-        end else begin
-            ready <= access_start || early_ram;
-            if (early_ram) begin
-                response_ram <= 1'b1;
-                response_shift <= {ram_byte, 3'b0};
-            end
-            if (access_start) begin
-                response_ram <= cpu_ram;
-                response_shift <= cpu_shift;
-                if (lcd_selected)
-                    io_data <= lcd_read;
-                else if (mem_addr == 32'h00c00000)
-                    io_data <= reset_entry;
-                else if (STOCK_BOOT && mem_addr[31:10] == 22'h003001)
-                    io_data <= boot_rom_data >> cpu_shift;
-                else if (STOCK_BOOT && mem_addr[31:2] == 30'h00008000)
-                    io_data <= 32'h21070e06 >> cpu_shift;
-                else if (mem_addr[31:16] == 16'h0030)
-                    io_data <= boot_io_data;
-                else
-                    io_data <= 0;
-            end
-        end
-        video_valid <= pixel_valid && video_ram;
-        video_bit <= {pixel_address[1:0], pixel_bit};
-    end
-
-    wire white;
-    panel_480x272 video (
-        .clk(clk), .reset(reset), .dclk(lcd_dclk), .de(lcd_de), .hs(lcd_hs), .vs(lcd_vs),
-        .white(white), .guest_x(x), .guest_y(y), .guest_black(video_valid && video_data[video_bit])
-    );
-    assign lcd_bl = !reset;
-    assign {lcd_r, lcd_g, lcd_b} = {16{white}};
-endmodule
-
-// Reuse the held word and start the next RAM read as its upper halfword is
-// consumed. Keep the increment local to a 64-byte region so it cannot
-// cross between RAM windows.
-module primer_ram_fetch (
-    input wire clk, reset, access, instruction, lookahead,
-    input wire [12:0] word_address,
-    output wire hit, advance,
-    output wire [12:0] read_address
-);
-    reg valid;
-    reg [12:0] address;
-    assign hit = instruction && valid && address == word_address;
-    assign advance = lookahead && hit && !(&word_address[3:0]);
-    assign read_address = {word_address[12:4], word_address[3:0] + {3'b0, advance}};
-    always @(posedge clk) begin
-        if (reset) begin
-            valid <= 0;
-        end else if (access) begin
-            valid <= instruction;
-            address <= read_address;
+        if (io_strobe) begin
+            if (io_addr[31:8] == 24'h00301a)
+                io_data <= lcd_read;
+            else if (io_addr == 32'h00c00000)
+                io_data <= reset_entry;
+            else if (STOCK_BOOT && io_addr[31:10] == 22'h003001)
+                io_data <= rom_word >> io_shift;
+            else if (STOCK_BOOT && io_addr[31:2] == 30'h00008000)
+                io_data <= 32'h21070e06 >> io_shift;
+            else if (io_addr[31:16] == 16'h0030)
+                io_data <= boot_io_data;
+            else
+                io_data <= 0;
         end
     end
-endmodule
-
-// The vendor flow needs an explicit hold-on-write mode for GW2A block RAM.
-// Each of three banks contains 2048 words with four independent byte lanes.
-// The DPBs initialize to zero, matching the stock boot's empty internal RAM.
-module primer_gowin_internal_ram (
-    input wire clk, cpu_en, cpu_write, video_en,
-    input wire [3:0] lanes,
-    input wire [12:0] cpu_word, video_word,
-    input wire [31:0] wdata,
-    output wire [31:0] rdata, video_data
-);
-    reg [1:0] cpu_bank, video_bank;
-    wire [31:0] cpu_q [0:2], video_q [0:2];
-    always @(posedge clk) begin
-        if (cpu_en && !cpu_write)
-            cpu_bank <= cpu_word[12:11];
-        if (video_en)
-            video_bank <= video_word[12:11];
-    end
-    assign rdata = cpu_q[cpu_bank];
-    assign video_data = video_q[video_bank];
-
-    genvar bank, lane;
-    generate for (bank = 0; bank < 3; bank = bank + 1) begin : bank_ram
-        wire cpu_select = cpu_en && cpu_word[12:11] == bank[1:0];
-        wire video_select = video_en && video_word[12:11] == bank[1:0];
-        for (lane = 0; lane < 4; lane = lane + 1) begin : lane_ram
-            wire [15:0] a, b;
-            DPB #(.BIT_WIDTH_0(8), .BIT_WIDTH_1(8),
-                  .WRITE_MODE0(2'b00), .WRITE_MODE1(2'b00)) block_ram (
-                .CLKA(clk), .CEA(cpu_select && (!cpu_write || lanes[lane])),
-                .OCEA(1'b1), .RESETA(1'b0), .WREA(cpu_write), .BLKSELA(3'b0),
-                .ADA({cpu_word[10:0], 3'b0}), .DIA({8'b0, wdata[8*lane +: 8]}), .DOA(a),
-                .CLKB(clk), .CEB(video_select),
-                .OCEB(1'b1), .RESETB(1'b0), .WREB(1'b0), .BLKSELB(3'b0),
-                .ADB({video_word[10:0], 3'b0}), .DIB(16'b0), .DOB(b)
-            );
-            assign cpu_q[bank][8*lane +: 8] = a[7:0];
-            assign video_q[bank][8*lane +: 8] = b[7:0];
-        end
-    end endgenerate
 endmodule
 
 module wikireader_primer20k #(
@@ -389,8 +400,10 @@ module wikireader_primer20k #(
         .lcd_bl(lcd_bl), .lcd_r(lcd_r), .lcd_g(lcd_g), .lcd_b(lcd_b),
         .buttons(~button_n), .uart_rx(uart_rx), .touch_rx(1'b1), .uart_tx(uart_tx),
         .sd_miso(sd_miso), .sd_clk(sd_clk), .sd_mosi(sd_mosi), .sd_cs_n(sd_cs_n),
-        .ext_valid(ext_valid), .ext_addr(), .ext_size(), .ext_fetch(), .ext_peek(), .ext_peek_addr(),
-        .ext_write(), .ext_wdata(), .ext_ready(1'b0), .ext_peek_ready(1'b0), .ext_peek_data(16'b0),
-        .ext_rdata(32'b0), .retire_valid(), .retire_pc()
+        .ext_i_req(), .ext_i_addr(), .ext_i_ready(1'b0), .ext_i_rdata(16'b0),
+        .ext_d_valid(ext_valid), .ext_d_write(), .ext_d_addr(), .ext_d_size(), .ext_d_wdata(),
+        .ext_d_busy(1'b0), .ext_d_store_busy(1'b0), .ext_d_ready(1'b0), .ext_d_rdata(32'b0),
+        .ext_v_req(), .ext_v_line(), .ext_v_base(21'b0), .ext_v_valid(2'b0), .ext_v_data(256'b0),
+        .retire_valid(), .retire_pc()
     );
 endmodule
