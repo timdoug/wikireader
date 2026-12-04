@@ -117,9 +117,9 @@ cross-built with the rebuilt SDK. The package sweep primarily uses the
 
 | Result | Packages |
 | --- | ---: |
-| Passed an unfiltered short-mode run | 211 |
+| Passed an unfiltered short-mode run | 212 |
 | Verified across split runs | 10 |
-| Attempted without a complete pass | 28 |
+| Attempted without a complete pass | 27 |
 | Awaiting a recorded run | 8 |
 | Zero runnable cases in this setup | 4 |
 
@@ -241,6 +241,10 @@ The `crypto` assembly test filters files for `BYTE` and `WORD` before
 checking individual lines. The C33 check went from 132.91 to 14.40 guest seconds.
 The selected `crypto` run recorded eight passes and one short-mode
 skip. `TestSignMessage` remains in the RSA group.
+
+`go/types` passed its full short suite in 320 guest seconds, with 138
+passes and 25 skips. The generated-source check, `TestGenerate`, took
+176.52 seconds.
 
 The sweep caught a C33 kernel user-pointer validation error, a C33
 64-bit atomic alignment issue, and a file descriptor leak in the `os.Root`
