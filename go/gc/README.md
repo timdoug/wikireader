@@ -216,6 +216,11 @@ mutates one index and checks that a fresh lookup still returns the
 original index. The full `reflect` short suite passed in 272 guest
 seconds, with 215 passes and three skips.
 
+`internal/trace` skips zero Dirac deltas in its mutator utilization
+distribution. `TestMUDTracking` passed in 290 guest seconds. Split runs
+account for 29 of the 30 cases. The legacy `TestTraceV1` fixtures still
+need a complete run.
+
 The sweep caught a C33 kernel user-pointer validation error, a C33
 64-bit atomic alignment issue, and a file descriptor leak in the `os.Root`
 test helper. Those fixes are in `5e627428`, `45b5ac98`, and `032b0728`.

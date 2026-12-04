@@ -1,0 +1,20 @@
+diff --git a/src/internal/trace/mud.go b/src/internal/trace/mud.go
+--- a/src/internal/trace/mud.go
++++ b/src/internal/trace/mud.go
+@@ -212,10 +212,12 @@
+ 			}
+ 			return (y-csum)/rate + prevX, true
+ 		}
+-		newCsum += e.dirac
+-		if newCsum >= y {
+-			// y was exceeded by the Dirac delta at e.x.
+-			return e.x, true
++		if e.dirac != 0 {
++			newCsum += e.dirac
++			if newCsum >= y {
++				// y was exceeded by the Dirac delta at e.x.
++				return e.x, true
++			}
+ 		}
+ 		csum, prevX = newCsum, e.x
+ 		rate += e.delta
