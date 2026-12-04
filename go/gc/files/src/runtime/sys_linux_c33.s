@@ -68,6 +68,12 @@ TEXT runtime·open(SB), NOSPLIT, $0-16
 	MOVW perm+8(FP), R9
 	MOVW $SYS_openat, R4
 	INT $0
+	// Return -1 for Linux syscall errors, as required by runtime.open.
+	MOVW $0xfffff001, R5
+	CMP R5, R4
+	BLTU openok
+	MOVW $-1, R4
+openok:
 	MOVW R4, ret+12(FP)
 	RET
 
@@ -75,6 +81,12 @@ TEXT runtime·closefd(SB), NOSPLIT, $0-8
 	MOVW fd+0(FP), R6
 	MOVW $SYS_close, R4
 	INT $0
+	// Return -1 for Linux syscall errors, as required by runtime.closefd.
+	MOVW $0xfffff001, R5
+	CMP R5, R4
+	BLTU closeok
+	MOVW $-1, R4
+closeok:
 	MOVW R4, ret+4(FP)
 	RET
 
