@@ -114,9 +114,9 @@ cross-built with the rebuilt SDK. The package sweep primarily uses the
 
 | Result | Packages |
 | --- | ---: |
-| Passed an unfiltered short-mode run | 195 |
+| Passed an unfiltered short-mode run | 198 |
 | Verified across split runs | 8 |
-| Attempted without a complete pass | 39 |
+| Attempted without a complete pass | 36 |
 | Awaiting a recorded run | 15 |
 | Zero runnable cases in this setup | 4 |
 
@@ -159,6 +159,11 @@ The `time` suite loaded its timezone data from the SDK archive and reached
 
 `net/http/internal` passed on 256 MiB. The one-byte chunk test reused its
 input buffer across all 1,048,576 chunks and took 345 guest seconds.
+
+`internal/dag` and `go/build` passed after the transitive closure began
+visiting only edges present in the graph. The dependency check took 353
+guest seconds. The preceding run reached its six-minute deadline while
+still computing the closure.
 
 The sweep caught a C33 kernel user-pointer validation error, a C33
 64-bit atomic alignment issue, and a file descriptor leak in the `os.Root`

@@ -1,0 +1,40 @@
+diff --git a/src/internal/dag/parse.go b/src/internal/dag/parse.go
+--- a/src/internal/dag/parse.go
++++ b/src/internal/dag/parse.go
+@@ -145,17 +145,26 @@
+ 
+ 	// Complete transitive closure.
+ 	for _, k := range g.Nodes {
++		destinations := g.edges[k]
++		if len(destinations) == 0 {
++			continue
++		}
+ 		for _, i := range g.Nodes {
+-			for _, j := range g.Nodes {
+-				if i != k && k != j && g.HasEdge(i, k) && g.HasEdge(k, j) {
+-					if i == j {
+-						// Can only happen along with a "use of X before deps" error above,
+-						// but this error is more specific - it makes clear that reordering the
+-						// rules will not be enough to fix the problem.
+-						errorf("graph cycle: %s < %s < %s", j, k, i)
+-					}
+-					g.AddEdge(i, j)
+-				}
++			outgoing := g.edges[i]
++			if i == k || !outgoing[k] {
++				continue
++			}
++			for j := range destinations {
++				if k == j {
++					continue
++				}
++				if i == j {
++					// Can only happen along with a "use of X before deps" error above,
++					// but this error is more specific - it makes clear that reordering the
++					// rules will not be enough to fix the problem.
++					errorf("graph cycle: %s < %s < %s", j, k, i)
++				}
++				outgoing[j] = true
+ 			}
+ 		}
+ 	}
