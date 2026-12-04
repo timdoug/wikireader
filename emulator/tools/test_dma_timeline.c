@@ -176,6 +176,26 @@ static void select_pattern(struct queued_fixture *f)
     f->sd.resp[0] = 0x11; f->sd.resp[1] = 0x22; f->sd.resp[2] = 0x33;
     f->sd.resp_pos = 0; f->sd.resp_len = 3;
 }
+
+static void spi_deadline_with_empty_dma_queue(void)
+{
+    struct queued_fixture f;
+    queued_setup(&f, 0);
+    select_pattern(&f);
+    mem_write(&f.mem, REG(0x1708), 4, (7u << 10) | 15u);
+    mem_write(&f.mem, REG(0x1704), 4, 0xff);
+    assert(f.dma.qn == 0 && f.sd.busy && f.sd.deadline > f.clock);
+
+    f.clock = f.sd.deadline - 1;
+    dma_poll(&f.dma);
+    check("idle DMA polling leaves a future SPI edge pending", f.sd.xfers, 0);
+    f.clock++;
+    dma_poll(&f.dma);
+    check("idle DMA polling still completes a due SPI edge", f.sd.xfers, 1);
+    check("SPI completion works without a queued DMA transfer", f.dma.qn, 0);
+    mem_free(&f.mem);
+}
+
 static void queued_transfers(bool late)
 {
     struct queued_fixture f;
@@ -496,6 +516,7 @@ int main(void)
 	run(0, 100, 38, true, false);  /* premature data would start the actual SPI wire */
 	run(100, 0, 38, true, false);
     run(0, 100, 38, false, true); /* MMIO sampled at the actual response edge */
+    spi_deadline_with_empty_dma_queue();
     queued_transfers(false); queued_transfers(true);
     cancelled_transfers();
     receive_during_writeback(false); receive_during_writeback(true);

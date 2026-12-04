@@ -558,6 +558,11 @@ void dma_poll(struct dma *d)
 		async_service(d);
 		return;
 	}
+	/* The CPU polls between instructions, even with no DMA work queued.
+	 * A due SPI edge can raise a new request with both trigger flags clear. */
+	if (!d->qn && !((d->reg[HS_TF(2)] | d->reg[HS_TF(3)]) & 1u) &&
+	    (!d->sd || !d->sd->busy || d->sd->deadline > *d->clock))
+		return;
 	d->polling = true;
 	for (;;) {
 		uint64_t now = *d->clock, at, start = async_start(d);
