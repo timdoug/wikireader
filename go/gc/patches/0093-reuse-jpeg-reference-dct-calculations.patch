@@ -1,0 +1,231 @@
+diff --git a/src/image/jpeg/dct_test.go b/src/image/jpeg/dct_test.go
+--- a/src/image/jpeg/dct_test.go
++++ b/src/image/jpeg/dct_test.go
+@@ -77,7 +77,9 @@
+ 	// The “fast” ones are not inverses because the fast IDCT
+ 	// is optimized for 8-bit inputs, not full 16-bit ones.
++	referenceFDCT := memoizeDCT(slowFDCT)
++	referenceIDCT := memoizeDCT(slowIDCT)
+ 	slowRoundTrip := func(b *block) {
+-		slowFDCT(b)
+-		slowIDCT(b)
++		referenceFDCT(b)
++		referenceIDCT(b)
+ 		for j := range b {
+ 			b[j] = b[j]/8 + 128
+@@ -88,11 +90,25 @@
+ 
+ 	if testSlowVsBig {
+-		testDCT(t, "slowFDCT", blocks, slowFDCT, slowerFDCT, 0, 64)
+-		testDCT(t, "slowIDCT", blocks, slowIDCT, slowerIDCT, 0, 64)
++		testDCT(t, "slowFDCT", blocks, referenceFDCT, slowerFDCT, 0, 64)
++		testDCT(t, "slowIDCT", blocks, referenceIDCT, slowerIDCT, 0, 64)
+ 	}
+ 
+ 	// Check that the optimized and slow FDCT implementations agree.
+-	testDCT(t, "FDCT", blocks, fdct, slowFDCT, 1, 8)
+-	testDCT(t, "IDCT", blocks, idct, slowIDCT, 1, 8)
++	testDCT(t, "FDCT", blocks, fdct, referenceFDCT, 1, 8)
++	testDCT(t, "IDCT", blocks, idct, referenceIDCT, 1, 8)
++}
++
++// memoizeDCT reuses a reference transform for identical input blocks.
++func memoizeDCT(transform func(*block)) func(*block) {
++	results := make(map[block]block)
++	return func(b *block) {
++		if result, ok := results[*b]; ok {
++			*b = result
++			return
++		}
++		input := *b
++		transform(b)
++		results[input] = *b
++	}
+ }
+ 
+@@ -215,6 +231,8 @@
+ 
+ var (
+-	bigFloat1     = big.NewFloat(1)
+-	bigFloatSqrt2 = bigFloat("1.41421356237309504880168872420969807856967187537694807317667974")
++	bigFloat1       = big.NewFloat(1)
++	bigFloatHalf    = big.NewFloat(0.5)
++	bigFloatNegHalf = big.NewFloat(-0.5)
++	bigFloatSqrt2   = bigFloat("1.41421356237309504880168872420969807856967187537694807317667974")
+ )
+ 
+@@ -268,12 +286,28 @@
+ func slowFDCT(b *block) {
+ 	var dst block
+-	for v := 0; v < 8; v++ {
+-		for u := 0; u < 8; u++ {
++	for u := 0; u < 8; u++ {
++		// The x factors are shared by all output rows. Keep the original
++		// multiplication order for both values of alpha(v).
++		var firstRow, otherRows [8][8]float64
++		firstScale := alpha(u) * alpha(0)
++		otherScale := alpha(u) * alpha(1)
++		for y := 0; y < 8; y++ {
++			for x := 0; x < 8; x++ {
++				value := float64(b[8*y+x] - 128)
++				xFactor := cosines[((2*x+1)*u)%32]
++				firstRow[y][x] = firstScale * value * xFactor
++				otherRows[y][x] = otherScale * value * xFactor
++			}
++		}
++		for v := 0; v < 8; v++ {
++			xFactors := &otherRows
++			if v == 0 {
++				xFactors = &firstRow
++			}
+ 			sum := 0.0
+ 			for y := 0; y < 8; y++ {
++				yFactor := cosines[((2*y+1)*v)%32]
+ 				for x := 0; x < 8; x++ {
+-					sum += alpha(u) * alpha(v) * float64(b[8*y+x]-128) *
+-						cosines[((2*x+1)*u)%32] *
+-						cosines[((2*y+1)*v)%32]
++					sum += xFactors[y][x] * yFactor
+ 				}
+ 			}
+@@ -287,26 +321,33 @@
+ func slowerFDCT(b *block) {
+ 	var dst block
+-	for v := 0; v < 8; v++ {
+-		for u := 0; u < 8; u++ {
+-			sum := big.NewFloat(0)
++	var firstRow, otherRows [blockSize]big.Float
++	var value, scaled, sum, term big.Float
++	for u := 0; u < 8; u++ {
++		// Cache each term up to the last cosine. The two arrays account
++		// for alpha(v) with v == 0 and v != 0.
++		// The samples fit exactly in the 64-bit precision of bigCosines.
++		for i, sample := range b {
++			value.SetInt64(int64(sample - 128))
++			scaled.Mul(&value, bigAlpha(u))
++			cosine := bigCosines[((2*(i%8)+1)*u)%32]
++			term.Mul(&scaled, bigAlpha(0))
++			firstRow[i].Mul(&term, cosine)
++			term.Mul(&scaled, bigAlpha(1))
++			otherRows[i].Mul(&term, cosine)
++		}
++		for v := 0; v < 8; v++ {
++			prefixes := &otherRows
++			if v == 0 {
++				prefixes = &firstRow
++			}
++			sum.SetInt64(0)
+ 			for y := 0; y < 8; y++ {
++				cosine := bigCosines[((2*y+1)*v)%32]
+ 				for x := 0; x < 8; x++ {
+-					f := big.NewFloat(float64(b[8*y+x] - 128))
+-					f = new(big.Float).Mul(f, bigAlpha(u))
+-					f = new(big.Float).Mul(f, bigAlpha(v))
+-					f = new(big.Float).Mul(f, bigCosines[((2*x+1)*u)%32])
+-					f = new(big.Float).Mul(f, bigCosines[((2*y+1)*v)%32])
+-					sum = new(big.Float).Add(sum, f)
++					term.Mul(&prefixes[8*y+x], cosine)
++					sum.Add(&sum, &term)
+ 				}
+ 			}
+-			// Int64 truncates toward zero, so add ±0.5
+-			// as needed to round
+-			if sum.Sign() > 0 {
+-				sum = new(big.Float).Add(sum, big.NewFloat(+0.5))
+-			} else {
+-				sum = new(big.Float).Add(sum, big.NewFloat(-0.5))
+-			}
+-			i, _ := sum.Int64()
+-			dst[8*v+u] = int32(i)
++			dst[8*v+u] = roundBigDCT(&sum)
+ 		}
+ 	}
+@@ -325,12 +366,19 @@
+ func slowIDCT(b *block) {
+ 	var dst block
+-	for y := 0; y < 8; y++ {
+-		for x := 0; x < 8; x++ {
++	for x := 0; x < 8; x++ {
++		// Compute the part of each term that is independent of y once.
++		var xFactors [8][8]float64
++		for v := 0; v < 8; v++ {
++			for u := 0; u < 8; u++ {
++				xFactors[v][u] = alpha(u) * alpha(v) * float64(b[8*v+u]) *
++					cosines[((2*x+1)*u)%32]
++			}
++		}
++		for y := 0; y < 8; y++ {
+ 			sum := 0.0
+ 			for v := 0; v < 8; v++ {
++				yFactor := cosines[((2*y+1)*v)%32]
+ 				for u := 0; u < 8; u++ {
+-					sum += alpha(u) * alpha(v) * float64(b[8*v+u]) *
+-						cosines[((2*x+1)*u)%32] *
+-						cosines[((2*y+1)*v)%32]
++					sum += xFactors[v][u] * yFactor
+ 				}
+ 			}
+@@ -344,29 +392,44 @@
+ func slowerIDCT(b *block) {
+ 	var dst block
+-	for y := 0; y < 8; y++ {
+-		for x := 0; x < 8; x++ {
+-			sum := big.NewFloat(0)
++	var prefixes [blockSize]big.Float
++	var value, scaled, sum, term big.Float
++	for x := 0; x < 8; x++ {
++		// The first three factors after the coefficient are independent of y.
++		for i, sample := range b {
++			u, v := i%8, i/8
++			value.SetInt64(int64(sample))
++			scaled.Mul(&value, bigAlpha(u))
++			term.Mul(&scaled, bigAlpha(v))
++			prefixes[i].Mul(&term, bigCosines[((2*x+1)*u)%32])
++		}
++		for y := 0; y < 8; y++ {
++			sum.SetInt64(0)
+ 			for v := 0; v < 8; v++ {
++				cosine := bigCosines[((2*y+1)*v)%32]
+ 				for u := 0; u < 8; u++ {
+-					f := big.NewFloat(float64(b[8*v+u]))
+-					f = new(big.Float).Mul(f, bigAlpha(u))
+-					f = new(big.Float).Mul(f, bigAlpha(v))
+-					f = new(big.Float).Mul(f, bigCosines[((2*x+1)*u)%32])
+-					f = new(big.Float).Mul(f, bigCosines[((2*y+1)*v)%32])
+-					f = new(big.Float).Quo(f, big.NewFloat(8))
+-					sum = new(big.Float).Add(sum, f)
++					i := 8*v + u
++					if b[i] == 0 {
++						continue
++					}
++					term.Mul(&prefixes[i], cosine)
++					// Scale by 1/8 exactly by changing the exponent.
++					term.SetMantExp(&term, -3)
++					sum.Add(&sum, &term)
+ 				}
+ 			}
+-			// Int64 truncates toward zero, so add ±0.5
+-			// as needed to round
+-			if sum.Sign() > 0 {
+-				sum = new(big.Float).Add(sum, big.NewFloat(+0.5))
+-			} else {
+-				sum = new(big.Float).Add(sum, big.NewFloat(-0.5))
+-			}
+-			i, _ := sum.Int64()
+-			dst[8*y+x] = int32(i)
++			dst[8*y+x] = roundBigDCT(&sum)
+ 		}
+ 	}
+ 	*b = dst
++}
++
++func roundBigDCT(sum *big.Float) int32 {
++	// Int64 truncates toward zero, so add ±0.5 before converting.
++	if sum.Sign() > 0 {
++		sum.Add(sum, bigFloatHalf)
++	} else {
++		sum.Add(sum, bigFloatNegHalf)
++	}
++	i, _ := sum.Int64()
++	return int32(i)
+ }
