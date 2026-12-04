@@ -65,6 +65,7 @@ void dma_attach(struct mem *m, struct dma *d, struct itc *itc,
 void dma_reset(struct dma *d);
 void dma_set_clock(struct dma *d, uint64_t *clock);
 void dma_set_cpu_sleeping(struct dma *d, const bool *sleeping);
+bool dma_deadline(const struct dma *d, uint64_t *at);
 void dma_poll(struct dma *d);
 
 #endif /* DMA_H */

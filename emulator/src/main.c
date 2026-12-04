@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <poll.h>
 #include <unistd.h>
 #include <netinet/in.h>
@@ -16,6 +17,7 @@
 #include <string.h>
 
 #include "c33.h"
+#include "c33_jit.h"
 #include "mem.h"
 #include "model.h"
 #include "uart.h"
@@ -37,6 +39,87 @@ struct cpu_data_events {
 	struct sdcard *sd;
 	struct dma *dma;
 };
+
+struct jit_writes {
+    struct c33_jit *blocks;
+    void (*machine_write)(void *, uint32_t, unsigned);
+    void *machine_ctx;
+};
+
+static void jit_ram_written(void *ctx, uint32_t address, unsigned size)
+{
+    struct jit_writes *hooks = ctx;
+    if (hooks->machine_write)
+        hooks->machine_write(hooks->machine_ctx, address, size);
+    c33_jit_written(hooks->blocks, address, size);
+}
+
+static unsigned jit_clock_limit(const struct c33 *cpu, const struct dma *dma,
+                                const struct sdcard *sd, const struct timerblk *timer,
+                                const struct uart *uart, const struct wdt *wdt)
+{
+    uint64_t deadline = timer->deadline_valid ? timer->next_deadline : UINT64_MAX;
+    uint64_t at;
+    if (dma_deadline(dma, &at) && at < deadline)
+        deadline = at;
+    if (sd_next_event(sd, &at) && at < deadline)
+        deadline = at;
+    if (uart_deadline(uart, &at) && at < deadline)
+        deadline = at;
+    if (deadline <= cpu->clk)
+        return 0;
+    uint64_t clocks = deadline - cpu->clk;
+    if (wdt_deadline(wdt, &at) && at < clocks)
+        clocks = at;
+    return clocks < UINT_MAX ? (unsigned)clocks : UINT_MAX;
+}
+
+struct cpu_slice_stats {
+    uint64_t slices, native_instructions, interpreted;
+    uint64_t jit_stops[C33_JIT_STOP_COUNT];
+};
+
+static uint64_t run_cpu_slice(struct c33 *cpu, struct mem *mem, struct c33_jit *jit,
+                              uint64_t cycle_end, uint64_t clock_end,
+                              struct cpu_slice_stats *stats)
+{
+    struct c33_functional_memory fast = {mem, clock_end, false};
+    uint64_t entered = cpu->cycles;
+    unsigned retry = 0;
+    uint64_t native_instructions = 0, interpreted = 0;
+    while (cpu->cycles < cycle_end && cpu->clk < clock_end && !cpu->halted &&
+           !cpu->sleeping && !cpu->nmi_pending && !cpu->debug_mode && !fast.boundary &&
+           cpu->pc - SDRAM_BASE < mem->sdram_size) {
+        if (jit && !retry && !cpu->n_ext && !cpu->delay_pending) {
+            uint64_t left = cycle_end - cpu->cycles;
+            unsigned steps = left < UINT_MAX ? (unsigned)left : UINT_MAX;
+            left = clock_end - cpu->clk;
+            unsigned clocks = left < UINT_MAX ? (unsigned)left : UINT_MAX;
+            struct c33_jit_result ran = c33_jit_run(jit, cpu, steps, clocks);
+            stats->jit_stops[ran.stop]++;
+            if (ran.retired) {
+                cpu->cycles += ran.retired;
+                cpu->clk += ran.clocks;
+                cpu->fetch_ahead = 0;
+                cpu->frontend_valid = false;
+                wremu_fetch_restart = true;
+                native_instructions += ran.retired;
+                continue;
+            }
+            if (ran.stop == C33_JIT_RAM_GUARD || ran.stop == C33_JIT_CLOCK_LIMIT)
+                retry = 3;
+        }
+        c33_step_functional(cpu, &fast);
+        interpreted++;
+        if (retry)
+            retry--;
+    }
+    stats->native_instructions += native_instructions;
+    stats->interpreted += interpreted;
+    stats->slices++;
+    cpu->frontend_valid = false;
+    return cpu->cycles - entered;
+}
 
 static void settle_cpu_data(void *ctx)
 {
@@ -91,6 +174,7 @@ static void usage(const char *p)
 		"  --uart-start N  first console byte cycle (default 1000000)\n"
 		"  --uart-gap N    cycles between console bytes (default 50000)\n"
 		"  --fast-uart     complete console output without emulating baud delays\n"
+		"  --fast-cpu      use functional CPU/SDRAM timing for headless test runs\n"
 		"  --uart-tcp P    also serve the console on 127.0.0.1:P, one client\n"
 		"                  at a time: its bytes are received, and every byte\n"
 		"                  sent goes to it as well as to stdout\n"
@@ -334,6 +418,7 @@ int main(int argc, char **argv)
 	bool card_volatile = false;
 	const char *uart_input = NULL;
 	bool fast_uart = false;
+	bool fast_cpu = false;
 	int uart_fd = -1, uart_listen = -1, uart_tcp_port = 0;
 	uint64_t uart_due = 1000000, uart_gap = 50000;
 	if (getenv("WREMU_HOLD_MS"))
@@ -513,6 +598,8 @@ int main(int argc, char **argv)
 			uart_input = argv[++i];
 		else if (!strcmp(argv[i], "--fast-uart"))
 			fast_uart = true;
+		else if (!strcmp(argv[i], "--fast-cpu"))
+			fast_cpu = true;
 		else if (!strcmp(argv[i], "--uart-tcp") && i + 1 < argc)
 			uart_tcp_port = atoi(argv[++i]);
 		else if ((!strcmp(argv[i], "--uart-start") ||
@@ -926,6 +1013,25 @@ int main(int argc, char **argv)
 	signal(SIGTERM, note_signal);
 	signal(SIGINT, note_signal);
 
+    struct c33_jit *jit = NULL;
+    struct jit_writes jit_writes = {0};
+    struct cpu_slice_stats slice_stats = {0};
+    unsigned jit_epoch = mem.region_epoch;
+    bool functional_cpu = fast_cpu && !gui && !trace_syscalls && !profile && !pc_profile &&
+        !nbp && !nprobe && !type_text && !ndrags && !nbtns && !dataprof_path &&
+        !mem.watch_on && !trace && !anchor && !arm_addr;
+    unsigned taps_remaining = ntaps;
+    if (fast_cpu && !functional_cpu)
+        fprintf(stderr, "--fast-cpu is inactive with display pacing, CPU tracing, or scripted input other than taps\n");
+    if (functional_cpu) {
+        jit = c33_jit_create(mem.sdram, mem.sdram_size);
+        if (jit) {
+            jit_writes = (struct jit_writes) {jit, mem.ram_written, mem.ram_written_ctx};
+            mem.ram_written = jit_ram_written;
+            mem.ram_written_ctx = &jit_writes;
+        }
+    }
+
 	while (!cpu.halted && retired_before_reset + cpu.cycles < limit) {
 		/*
 		 * An off device runs nothing and consumes no input. This has
@@ -1101,6 +1207,7 @@ int main(int argc, char **argv)
 			if (t->down_done && !t->up_done &&
 			    cpu.cycles >= t->at + HOLD_CYCLES) {
 				t->up_done = true;
+				taps_remaining--;
 				fprintf(stderr, "  [tap up]\n");
 				touch_post(&touch, &cpu, t->x, t->y, false);
 			}
@@ -1365,6 +1472,7 @@ int main(int argc, char **argv)
 			 */
 			fprintf(stderr, "  [watchdog reset]\n");
 			resets++;
+			if (jit) c33_jit_reset(jit);
 			retired_before_reset += cpu.cycles;
 			clk_before_reset += cpu.clk;
 			machine_power_on(&cpu, &mem, &port, &itc, &cmu,
@@ -1551,6 +1659,37 @@ int main(int argc, char **argv)
 			}
 		}
 
+        if (functional_cpu && !taps_remaining && touch.head == touch.tail &&
+            !mem.sdram_alias && cpu.pc - SDRAM_BASE < mem.sdram_size &&
+            mem.dma_bus_free <= cpu.clk && !cpu.sleeping && !cpu.nmi_pending && !cpu.debug_mode) {
+            unsigned vector, priority;
+            cpu.irq_pending = itc_next_irq(&itc, &vector, &priority);
+            if (cpu.irq_pending) {
+                cpu.irq_vector = vector;
+                cpu.irq_priority = priority;
+            } else {
+                uint64_t stop_cycle = limit - retired_before_reset;
+                if ((uart_fd >= 0 || uart_listen >= 0) && uart_due < stop_cycle)
+                    stop_cycle = uart_due;
+                /* Periodically return to the host loop even without a device event. */
+                if (stop_cycle > cpu.cycles && stop_cycle - cpu.cycles > 65536)
+                    stop_cycle = cpu.cycles + 65536;
+                unsigned clocks = jit_clock_limit(&cpu, &dma, &sd, &timer, &uart, &wdt);
+                if (jit && jit_epoch != mem.region_epoch) {
+                    c33_jit_reset(jit);
+                    jit_epoch = mem.region_epoch;
+                }
+                if (clocks && stop_cycle > cpu.cycles) {
+                    uint64_t retired = run_cpu_slice(&cpu, &mem, jit, stop_cycle,
+                                                     cpu.clk + clocks, &slice_stats);
+                    if (retired) {
+                        executed += retired;
+                        continue;
+                    }
+                }
+            }
+        }
+
 		c33_step(&cpu);
 		executed++;
 
@@ -1569,6 +1708,25 @@ int main(int argc, char **argv)
 	}
 
 done:
+    if (functional_cpu) {
+        printf("--- slices: %llu native, %llu functional interpreted, %llu slices ---\n",
+               (unsigned long long)slice_stats.native_instructions,
+               (unsigned long long)slice_stats.interpreted,
+               (unsigned long long)slice_stats.slices);
+    }
+    if (jit) {
+        printf("--- JIT dispatch: %llu ran; %llu state; %llu deadline; %llu page limit; "
+               "%llu cold; %llu unsupported; %llu cache full; %llu RAM guards ---\n",
+               (unsigned long long)slice_stats.jit_stops[C33_JIT_RAN],
+               (unsigned long long)slice_stats.jit_stops[C33_JIT_INELIGIBLE],
+               (unsigned long long)slice_stats.jit_stops[C33_JIT_CLOCK_LIMIT],
+               (unsigned long long)slice_stats.jit_stops[C33_JIT_PAGE_LIMIT],
+               (unsigned long long)slice_stats.jit_stops[C33_JIT_COLD],
+               (unsigned long long)slice_stats.jit_stops[C33_JIT_UNSUPPORTED],
+               (unsigned long long)slice_stats.jit_stops[C33_JIT_CACHE_FULL],
+               (unsigned long long)slice_stats.jit_stops[C33_JIT_RAM_GUARD]);
+        c33_jit_destroy(jit);
+    }
 	if (uart_fd >= 0 && uart_fd != STDIN_FILENO) close(uart_fd);
 	if (uart_listen >= 0) close(uart_listen);
 	if (stop && strcmp(stop, "breakpoint") &&

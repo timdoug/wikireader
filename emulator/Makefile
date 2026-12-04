@@ -27,7 +27,7 @@ override CFLAGS += $(if $(filter 1,$(LTO)),-flto) $(PGO_FLAGS) $(SDL_CFLAGS)
 # Exercise the optimized objects without applying that profile to test code.
 TEST_CFLAGS = $(filter-out -fprofile-instr-use=% -Werror=profile-instr-out-of-date,$(CFLAGS))
 C33_OBJS = src/c33.o src/frontend.o
-OBJS     = $(C33_OBJS) src/mem.o src/elf.o src/uart.o src/sdcard.o src/periph.o src/lcd.o src/display.o src/touch.o src/timer.o src/wdt.o src/itc.o src/cmu.o src/port.o src/eeprom.o src/sdramc.o src/dma.o src/model.o src/main.o
+OBJS     = $(C33_OBJS) src/mem.o src/elf.o src/uart.o src/sdcard.o src/periph.o src/lcd.o src/display.o src/touch.o src/timer.o src/wdt.o src/itc.o src/cmu.o src/port.o src/eeprom.o src/sdramc.o src/dma.o src/model.o src/main.o src/c33_jit.o src/c33_jit_enter.o
 # Hash the profile as well as its path: merging new data into the same file
 # must invalidate objects, even on make versions with coarse timestamps.
 PGO_PROFILE_ID := $(if $(PGO_USE),$(shell cksum '$(PGO_USE)' 2>/dev/null))
@@ -47,6 +47,9 @@ wremu: $(OBJS) .build-flags $(FLAGS_CHANGED)
 # about that -- the numbers are just wrong.
 src/%.o: src/%.c .build-flags $(FLAGS_CHANGED) $(PGO_USE)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
+
+src/c33_jit_enter.o: src/c33_jit_enter.S .build-flags $(FLAGS_CHANGED)
+	$(CC) $(CPPFLAGS) $(filter-out -flto $(PGO_FLAGS),$(CFLAGS)) $(ASFLAGS) -c -o $@ $<
 
 # Rebuild when optimization/compiler/link flags change, including LTO=0.
 # Preserve the stamp's timestamp when nothing changed so normal make is idle.
@@ -93,6 +96,11 @@ test-isa: tools/test_isa.c $(C33_OBJS) src/model.o
 	/tmp/test_isa
 
 # Synchronous exception entry, saved PCs, IDIR, and PE-removed opcodes.
+.PHONY: test-fast-cpu
+test-fast-cpu: tools/test_fast_cpu.c $(C33_OBJS) src/c33_jit.o src/c33_jit_enter.o src/mem.o src/model.o
+	$(CC) $(TEST_CFLAGS) -o /tmp/test_fast_cpu tools/test_fast_cpu.c $(C33_OBJS) src/c33_jit.o src/c33_jit_enter.o src/mem.o src/model.o
+	/tmp/test_fast_cpu
+
 test-exception: tools/test_exception.c $(C33_OBJS) src/model.o src/mem.o
 	$(CC) $(TEST_CFLAGS) -o /tmp/test_exception tools/test_exception.c $(C33_OBJS) src/model.o
 	/tmp/test_exception
@@ -264,7 +272,7 @@ test-sleigh:
 check: test-frontend-cpu test-frontend-native test-dma-write-deadline test-dma-timeline test-cpu-dma-order test-fetch-accounting test-a0-timing test-score-model test-uart test test-isa test-irq test-itc-select test-exception test-lcd test-adc test-cmu test-timer test-sdramc test-sdramc-fetch test-chipid test-port test-display test-sd test-sd-timing test-fat32-fixture test-mmc-power test-event-wait test-wdt test-wdt-reset test-dma test-gui-boot
 
 .PHONY: test-frontend-cpu
-check: test-sdramc-deferred test-suspend
+check: test-sdramc-deferred test-suspend test-fast-cpu
 
 .PHONY: test-sdramc-deferred
 test-sdramc-deferred: tools/test_sdramc_deferred.c src/mem.o src/model.o

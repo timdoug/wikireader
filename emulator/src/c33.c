@@ -398,6 +398,39 @@ static void wr(struct c33 *c, uint32_t a, unsigned sz, uint32_t v)
 		c->frontend_code_dirty = true;
 }
 
+static uint32_t rd_functional(struct c33 *cpu, struct c33_functional_memory *fast,
+                              uint32_t address, unsigned size)
+{
+    struct mem *mem = fast->mem;
+    uint32_t offset = address - SDRAM_BASE;
+    if (!(address & (size - 1)) && offset <= mem->sdram_size - size &&
+        cpu->clk < fast->deadline && fast->deadline - cpu->clk > 7) {
+        uint32_t value = 0;
+        memcpy(&value, mem->sdram + offset, size);
+        cpu->clk += 7;
+        return value;
+    }
+    fast->boundary = true;
+    return rd(cpu, address, size);
+}
+
+static void wr_functional(struct c33 *cpu, struct c33_functional_memory *fast,
+                          uint32_t address, unsigned size, uint32_t value)
+{
+    struct mem *mem = fast->mem;
+    uint32_t offset = address - SDRAM_BASE;
+    if (!(address & (size - 1)) && offset <= mem->sdram_size - size &&
+        cpu->clk < fast->deadline && fast->deadline - cpu->clk > 4) {
+        memcpy(mem->sdram + offset, &value, size);
+        if (mem->ram_written)
+            mem->ram_written(mem->ram_written_ctx, address, size);
+        cpu->clk += 4;
+        return;
+    }
+    fast->boundary = true;
+    wr(cpu, address, size, value);
+}
+
 /* ---- flags ----------------------------------------------------------- */
 
 /*
@@ -937,7 +970,8 @@ void c33_fault(struct c33 *c, const char *why)
 	fault(c, why);
 }
 
-void c33_step(struct c33 *c)
+static inline __attribute__((always_inline))
+void step(struct c33 *c, struct c33_functional_memory *fast)
 {
 	if (c->halted)
 		return;
@@ -945,7 +979,7 @@ void c33_step(struct c33 *c)
 	/* The ITC keeps every cause flag pending and continuously presents the
 	 * highest-priority enabled one. Refreshing here lets a later, higher
 	 * priority cause replace the current request without losing either. */
-	if (c->irq_poll) {
+	if (!fast && c->irq_poll) {
 		unsigned vector, priority;
 		c->irq_pending = c->irq_poll(c->irq_ctx, &vector, &priority);
 		if (c->irq_pending) {
@@ -1026,7 +1060,7 @@ void c33_step(struct c33 *c)
 	c->access_fault = false;
 
 	/* A syscall has returned once execution resumes past its .short. */
-	if (c->trace_syscalls && c->sysret_pc && at == c->sysret_pc) {
+	if (!fast && c->trace_syscalls && c->sysret_pc && at == c->sysret_pc) {
 		const char *nm = (c->sysret_num <= C33_SYSCALL_MAX &&
 				  c33_syscall_name[c->sysret_num])
 			       ? c33_syscall_name[c->sysret_num] : "?";
@@ -1037,110 +1071,120 @@ void c33_step(struct c33 *c)
 
 	c->cur_pc = at;
 	wremu_cur_pc = at;
-	if (at != c->seq_next || at >= 0x5000u) {
-		c->fetch_ahead = 0;
-	} else {
-		/* The fetch waits while a data access does. */
-		int free = (int)(c->clk - c->step_clk0 - c->step_stall) -
-			   (int)c->touches;
-
-		c->fetch_ahead += 2 * (free > 0 ? free : 0) - 1;
-		if (c->fetch_ahead < 0)
+    uint64_t clk0 = c->clk;
+    uint64_t rows0 = !fast && c->row_counter ? *c->row_counter : 0;
+    uint16_t insn;
+    if (fast) {
+        memcpy(&insn, fast->mem->sdram + (at - SDRAM_BASE), sizeof insn);
+        c->seq_next = c->fetch_seq = at + 2;
+        c->fetch_ahead = 0;
+        c->frontend_step = false;
+        c->touches = 0;
+        c->step_stall = 0;
+        c->step_clk0 = c->clk;
+    } else {
+		if (at != c->seq_next || at >= 0x5000u) {
 			c->fetch_ahead = 0;
-		if (c->fetch_ahead > (int)model.fetch_ahead)
-			c->fetch_ahead = (int)model.fetch_ahead;
-	}
-	c->touches = 0;
-	c->step_stall = 0;
-	c->step_clk0 = c->clk;
-	c->seq_next = at + 2;
-	/* A jump leaves the fetch path holding halfwords for an address the
-	   program is no longer going to, and it could not have started on the
-	   target any earlier than this. */
-	c->fetch_seq = at + 2;
-	uint64_t clk0 = c->clk;
-	uint64_t rows0 = c->row_counter ? *c->row_counter : 0;
-	uint64_t before_fetch = c->clk;
-	uint64_t fetch_delay = 0;
-	if (c->bus.fetch_wait)
-		fetch_delay = c->bus.fetch_wait(c->bus.fetch_wait_ctx, at, before_fetch);
-	else if (c->bus.wait)
-		fetch_delay = c->bus.wait(c->bus.ctx, MEM_CPU_FETCH, at, 2, before_fetch);
-	complete_wait(c, before_fetch, fetch_delay);
-	uint16_t insn;
-	bool explicit_fetch = false;
-	if (c->clk == before_fetch)
-		explicit_fetch = frontend_start(c, at, &insn);
-	else {
-		c->frontend_valid = false;
-		c->frontend_step = false;
-	}
-	if (!explicit_fetch) {
-		if (at < 0x10000000u && (!model.iram_word_fetch || !(at & 2)))
-			/* A0 RAM and the other internal memories are not the same
-			   thing: fetching from A0 measured exactly one cycle, and
-			   from IVRAM about two.
+		} else {
+			/* The fetch waits while a data access does. */
+			int free = (int)(c->clk - c->step_clk0 - c->step_stall) -
+				   (int)c->touches;
 
-			   Under iram_word_fetch the charge falls on the fetch that
-			   starts a 32-bit word and not on the halfword after it, the
-			   internal bus being 32 bits wide. The device says so by the
-			   slope: its loops out of internal RAM cost about 0.9 cycles
-			   a code byte whatever the instructions are, where a charge
-			   per instruction makes a loop of two-byte ones cost twice as
-			   much a byte as a loop of four-byte ones. */
-			c->clk += at < A0RAM_SIZE ? model.iram_fetch_wait
-				: at < IVRAM_BASE ? model.ivram_a0_fetch_wait
-				: model.ivram_fetch_wait;
-		/* Internal RAM has no queue to serve the fetch out of, so the bubble
-		   is simply added here; in SDRAM it is a floor on the queue's wait
-		   and sdramc applies it.  Cleared either way, so that a jump into a
-		   region charging nothing cannot leave it set for the fetch after. */
-		if (wremu_fetch_restart && at < 0x10000000u)
-			c->clk += model.branch_bubble;
-		wremu_fetch_restart = false;
-		/* Decode samples instruction memory at the fetch response, not
-		 * at the preceding main-loop poll. A DMA completion during any
-		 * fetch latency must land before reading those bytes. This is
-		 * event settlement, without another data access or bus charge. */
-		if (c->clk != before_fetch)
-			before_data(c);
+			c->fetch_ahead += 2 * (free > 0 ? free : 0) - 1;
+			if (c->fetch_ahead < 0)
+				c->fetch_ahead = 0;
+			if (c->fetch_ahead > (int)model.fetch_ahead)
+				c->fetch_ahead = (int)model.fetch_ahead;
+		}
+		c->touches = 0;
+		c->step_stall = 0;
+		c->step_clk0 = c->clk;
+		c->seq_next = at + 2;
+		/* A jump leaves the fetch path holding halfwords for an address the
+		   program is no longer going to, and it could not have started on the
+		   target any earlier than this. */
+		c->fetch_seq = at + 2;
+		uint64_t before_fetch = c->clk;
+		uint64_t fetch_delay = 0;
+		if (c->bus.fetch_wait)
+			fetch_delay = c->bus.fetch_wait(c->bus.fetch_wait_ctx, at, before_fetch);
+		else if (c->bus.wait)
+			fetch_delay = c->bus.wait(c->bus.ctx, MEM_CPU_FETCH, at, 2, before_fetch);
+		complete_wait(c, before_fetch, fetch_delay);
+		bool explicit_fetch = false;
+		if (c->clk == before_fetch)
+			explicit_fetch = frontend_start(c, at, &insn);
+		else {
+			c->frontend_valid = false;
+			c->frontend_step = false;
+		}
+		if (!explicit_fetch) {
+			if (at < 0x10000000u && (!model.iram_word_fetch || !(at & 2)))
+				/* A0 RAM and the other internal memories are not the same
+				   thing: fetching from A0 measured exactly one cycle, and
+				   from IVRAM about two.
 
-		/*
-		 * Fetch fast path.
-		 *
-		 * The generic path is an indirect call into mem_read followed by a
-		 * search of the memory map, for every instruction. Caching the region
-		 * the PC currently sits in turns the common case into a bounds check
-		 * and a load. The cache holds a pointer into the same buffer rather
-		 * than a copy, so writes through the bus stay visible.
-		 */
-		refresh_regions(c);
-		/*
-		 * Written to avoid wrapping: "at + 2 <= fetch_hi" would be true for
-		 * an address near 0xffffffff, letting a wild PC index far outside the
-		 * region. A stray jump is exactly when this path must not misbehave.
-		 */
-		if (at >= c->fetch_lo && at < c->fetch_hi && c->fetch_hi - at >= 2) {
-			memcpy(&insn, c->fetch_ptr + (at - c->fetch_lo), 2);
-		} else if (c->bus.region) {
-			uint32_t base, len;
-			uint8_t *p = c->bus.region(c->bus.ctx, at, &base, &len);
-			if (p && at >= base && at - base <= len - 2) {
-				c->fetch_ptr = p;
-				c->fetch_lo  = base;
-				c->fetch_hi  = base + len;
-				memcpy(&insn, p + (at - base), 2);
+				   Under iram_word_fetch the charge falls on the fetch that
+				   starts a 32-bit word and not on the halfword after it, the
+				   internal bus being 32 bits wide. The device says so by the
+				   slope: its loops out of internal RAM cost about 0.9 cycles
+				   a code byte whatever the instructions are, where a charge
+				   per instruction makes a loop of two-byte ones cost twice as
+				   much a byte as a loop of four-byte ones. */
+				c->clk += at < A0RAM_SIZE ? model.iram_fetch_wait
+					: at < IVRAM_BASE ? model.ivram_a0_fetch_wait
+					: model.ivram_fetch_wait;
+			/* Internal RAM has no queue to serve the fetch out of, so the bubble
+			   is simply added here; in SDRAM it is a floor on the queue's wait
+			   and sdramc applies it.  Cleared either way, so that a jump into a
+			   region charging nothing cannot leave it set for the fetch after. */
+			if (wremu_fetch_restart && at < 0x10000000u)
+				c->clk += model.branch_bubble;
+			wremu_fetch_restart = false;
+			/* Decode samples instruction memory at the fetch response, not
+			 * at the preceding main-loop poll. A DMA completion during any
+			 * fetch latency must land before reading those bytes. This is
+			 * event settlement, without another data access or bus charge. */
+			if (c->clk != before_fetch)
+				before_data(c);
+
+			/*
+			 * Fetch fast path.
+			 *
+			 * The generic path is an indirect call into mem_read followed by a
+			 * search of the memory map, for every instruction. Caching the region
+			 * the PC currently sits in turns the common case into a bounds check
+			 * and a load. The cache holds a pointer into the same buffer rather
+			 * than a copy, so writes through the bus stay visible.
+			 */
+			refresh_regions(c);
+			/*
+			 * Written to avoid wrapping: "at + 2 <= fetch_hi" would be true for
+			 * an address near 0xffffffff, letting a wild PC index far outside the
+			 * region. A stray jump is exactly when this path must not misbehave.
+			 */
+			if (at >= c->fetch_lo && at < c->fetch_hi && c->fetch_hi - at >= 2) {
+				memcpy(&insn, c->fetch_ptr + (at - c->fetch_lo), 2);
+			} else if (c->bus.region) {
+				uint32_t base, len;
+				uint8_t *p = c->bus.region(c->bus.ctx, at, &base, &len);
+				if (p && at >= base && at - base <= len - 2) {
+					c->fetch_ptr = p;
+					c->fetch_lo  = base;
+					c->fetch_hi  = base + len;
+					memcpy(&insn, p + (at - base), 2);
+				} else {
+					/* Fetch timing was charged above. This remains an
+					 * instruction fetch, without another CPU data access. */
+					insn = (uint16_t)c->bus.read(c->bus.ctx, at, 2);
+					if (c->access_fault)
+						return;
+				}
 			} else {
-				/* Fetch timing was charged above. This remains an
-				 * instruction fetch, without another CPU data access. */
 				insn = (uint16_t)c->bus.read(c->bus.ctx, at, 2);
 				if (c->access_fault)
 					return;
 			}
-		} else {
-			insn = (uint16_t)c->bus.read(c->bus.ctx, at, 2);
-			if (c->access_fault)
-				return;
 		}
 	}
 	wremu_fetch_restart = false;
@@ -1148,10 +1192,10 @@ void c33_step(struct c33 *c)
 	c->last_insn = insn;
 	const struct c33_form *f = &c33_forms[c33_form_of[insn]];
 	uint8_t op = pe_encoding_valid(insn) ? f->op : OP_INVALID;
-	if (c->profile)
+	if (!fast && c->profile)
 		c->opcount[op]++;
 	unsigned bucket = C33_PCBUCKET(at);
-	if (c->pc_profile) {
+	if (!fast && c->pc_profile) {
 		c->pcbuckets[bucket]++;
 		c->pcsample[bucket] = at;   /* buckets alias; keep a real address */
 		c->pcfetch[bucket] += clk_fetched - clk0;
@@ -1159,7 +1203,7 @@ void c33_step(struct c33 *c)
 
 	c->pc = at + 2;
 	c->cycles++;
-	{
+	if (!fast) {
 		uint32_t sp = c->sr[SR_SP];
 		if (sp - 0x84000u < 0x800u && sp < c->sp_low_dstram)
 			c->sp_low_dstram = sp;
@@ -1179,6 +1223,14 @@ void c33_step(struct c33 *c)
 	if (extended_address_phase(op, f, had_ext))
 		c->clk++;
 
+    if (fast && (op == OP_INT || op == OP_RETI || op == OP_RETD || op == OP_BRK))
+        fast->boundary = true;
+
+#define step_read(...) (fast && !fast->boundary ? rd_functional(c, fast, __VA_ARGS__) : rd(c, __VA_ARGS__))
+#define step_write(...) do { \
+    if (fast && !fast->boundary) wr_functional(c, fast, __VA_ARGS__); \
+    else wr(c, __VA_ARGS__); \
+} while (0)
 	switch (op) {
 	case OP_INVALID:
 	case OP_DIV0S: case OP_DIV0U: case OP_DIV1: case OP_DIV2S: case OP_DIV3S:
@@ -1198,6 +1250,7 @@ void c33_step(struct c33 *c)
 		 * through TTBR + 0x0c with the following PC saved (6.3.9).
 		 */
 		c->sr[SR_IDIR] = (c->sr[SR_IDIR] & 0xffff0000u) | insn;
+		if (fast) fast->boundary = true;
 		take_exception(c, 3, c->pc);
 		break;
 
@@ -1214,6 +1267,7 @@ void c33_step(struct c33 *c)
 			 */
 			c->n_ext = 0;
 			/* Save the first prefix, not the third (6.3.10). */
+			if (fast) fast->boundary = true;
 			take_exception(c, 2, c->cur_pc - 4);
 		}
 		/* A prefix completes no instruction but is one: it is fetched
@@ -1232,7 +1286,7 @@ void c33_step(struct c33 *c)
 			c->clk += c->fetch_ahead > 0 ? model.ext_local : 1;
 		c->frontend_next_pc = c->pc;
 		c->frontend_step = false;
-		if (c->pc_profile) {
+		if (!fast && c->pc_profile) {
 			c->pcclk[bucket] += c->clk - clk0;
 			if (c->row_counter)
 				c->pcrows[bucket] += *c->row_counter - rows0;
@@ -1271,38 +1325,38 @@ void c33_step(struct c33 *c)
 			c->r[a] = c->r[b];
 		} else if ((f->shape_id == SHAPE_R_LRB)) {
 			/* an ext prefix turns [%rs] into [%rs+imm] */
-			uint32_t v = rd(c, c->r[b] + imm_ext(c, 0, 0), 4);
+			uint32_t v = step_read(c->r[b] + imm_ext(c, 0, 0), 4);
 			if (!c->access_fault)
 				c->r[a] = v;
 		} else if ((f->shape_id == SHAPE_R_LRBP)) {
 			uint32_t addr = c->r[b];
-			uint32_t v = rd(c, addr, 4);
+			uint32_t v = step_read(addr, 4);
 			if (!c->access_fault) {
 				c->r[b] = addr + 4;
 				if (a != b)
 					c->r[a] = v;
 			}
 		} else if ((f->shape_id == SHAPE_LRB_R)) {
-			wr(c, c->r[a] + imm_ext(c, 0, 0), 4, c->r[b]);
+			step_write(c->r[a] + imm_ext(c, 0, 0), 4, c->r[b]);
 		} else if ((f->shape_id == SHAPE_LRBP_R)) {
-			wr(c, c->r[a], 4, c->r[b]);
+			step_write(c->r[a], 4, c->r[b]);
 			if (!c->access_fault)
 				c->r[a] += 4;
 		} else if ((f->shape_id == SHAPE_R_LSPPIB)) {
-			uint32_t v = rd(c, c->sr[SR_SP] +
+			uint32_t v = step_read(c->sr[SR_SP] +
 					sp_disp(c, (uint32_t)b, f->f[1].width, 4), 4);
 			if (!c->access_fault)
 				c->r[a] = v;
 		} else if ((f->shape_id == SHAPE_LSPPIB_R)) {
-			wr(c, c->sr[SR_SP] +
+			step_write(c->sr[SR_SP] +
 			   sp_disp(c, (uint32_t)a, f->f[0].width, 4), 4, c->r[b]);
 		} else if ((f->shape_id == SHAPE_R_LDPPIB)) {
-			uint32_t v = rd(c, c->sr[SR_DP] +
+			uint32_t v = step_read(c->sr[SR_DP] +
 					sp_disp(c, (uint32_t)b, f->f[1].width, 4), 4);
 			if (!c->access_fault)
 				c->r[a] = v;
 		} else if ((f->shape_id == SHAPE_LDPPIB_R)) {
-			wr(c, c->sr[SR_DP] +
+			step_write(c->sr[SR_DP] +
 			   sp_disp(c, (uint32_t)a, f->f[0].width, 4), 4, c->r[b]);
 		} else if (f->sreg == 1) {
 			/* ld.w %sreg,%rN  (0xa00N): index is bits 3:0 */
@@ -1345,7 +1399,7 @@ void c33_step(struct c33 *c)
 		} else if ((f->shape_id == SHAPE_R_LRB) || (f->shape_id == SHAPE_R_LRBP)) {
 			uint32_t off = (f->shape_id == SHAPE_R_LRB) ? imm_ext(c, 0, 0) : 0;
 			uint32_t addr = c->r[b] + off;
-			uint32_t v = rd(c, addr, sz);
+			uint32_t v = step_read(addr, sz);
 			if (sext && !c->access_fault)
 				v = sz == 1 ? (uint32_t)(int8_t)v
 					    : (uint32_t)(int16_t)v;
@@ -1360,11 +1414,11 @@ void c33_step(struct c33 *c)
 			}
 		} else if ((f->shape_id == SHAPE_LRB_R) || (f->shape_id == SHAPE_LRBP_R)) {
 			uint32_t off = (f->shape_id == SHAPE_LRB_R) ? imm_ext(c, 0, 0) : 0;
-			wr(c, c->r[a] + off, sz, c->r[b]);
+			step_write(c->r[a] + off, sz, c->r[b]);
 			if ((f->shape_id == SHAPE_LRBP_R) && !c->access_fault)
 				c->r[a] += sz;
 		} else if ((f->shape_id == SHAPE_R_LSPPIB)) {
-			uint32_t v = rd(c, c->sr[SR_SP] +
+			uint32_t v = step_read(c->sr[SR_SP] +
 					sp_disp(c, (uint32_t)b, f->f[1].width, sz),
 					sz);
 			if (sext && !c->access_fault)
@@ -1373,7 +1427,7 @@ void c33_step(struct c33 *c)
 			if (!c->access_fault)
 				c->r[a] = v;
 		} else if ((f->shape_id == SHAPE_LSPPIB_R)) {
-			wr(c, c->sr[SR_SP] +
+			step_write(c->sr[SR_SP] +
 			   sp_disp(c, (uint32_t)a, f->f[0].width, sz), sz, c->r[b]);
 		} else {
 			fault(c, "unhandled ld.b/h form");
@@ -1549,24 +1603,24 @@ void c33_step(struct c33 *c)
 	case OP_PUSHN:
 		for (int i = a; i >= 0; i--) {
 			c->sr[SR_SP] -= 4;
-			wr(c, c->sr[SR_SP], 4, c->r[i]);
+			step_write(c->sr[SR_SP], 4, c->r[i]);
 		}
 		break;
 
 	case OP_POPN:
 		for (int i = 0; i <= a; i++) {
-			c->r[i] = rd(c, c->sr[SR_SP], 4);
+			c->r[i] = step_read(c->sr[SR_SP], 4);
 			c->sr[SR_SP] += 4;
 		}
 		break;
 
 	case OP_PUSH:
 		c->sr[SR_SP] -= 4;
-		wr(c, c->sr[SR_SP], 4, c->r[a]);
+		step_write(c->sr[SR_SP], 4, c->r[a]);
 		break;
 
 	case OP_POP:
-		c->r[a] = rd(c, c->sr[SR_SP], 4);
+		c->r[a] = step_read(c->sr[SR_SP], 4);
 		c->sr[SR_SP] += 4;
 		break;
 
@@ -1601,7 +1655,7 @@ void c33_step(struct c33 *c)
 			 */
 			uint32_t ra = (op == OP_CALL_D) ? at + 4 : at + 2;
 			c->sr[SR_SP] -= 4;
-			wr(c, c->sr[SR_SP], 4, ra);
+			step_write(c->sr[SR_SP], 4, ra);
 		}
 		if (is_delayed(op)) {
 			c->delay_pending = true;
@@ -1613,13 +1667,13 @@ void c33_step(struct c33 *c)
 	}
 
 	case OP_RET:
-		c->pc = pc_value(rd(c, c->sr[SR_SP], 4));
+		c->pc = pc_value(step_read(c->sr[SR_SP], 4));
 		if (!c->access_fault)
 			c->sr[SR_SP] += 4;
 		break;
 
 	case OP_RET_D: {
-		uint32_t target = pc_value(rd(c, c->sr[SR_SP], 4));
+		uint32_t target = pc_value(step_read(c->sr[SR_SP], 4));
 		if (!c->access_fault) {
 			c->sr[SR_SP] += 4;
 			c->delay_pending = true;
@@ -1719,14 +1773,14 @@ void c33_step(struct c33 *c)
 		if ((insn & 0xf) == SR_ALR || (insn & 0xf) == SR_AHR)
 			for (int i = (int)(insn & 0xf); i >= SR_ALR; i--) {
 				c->sr[SR_SP] -= 4;
-				wr(c, c->sr[SR_SP], 4, c->sr[i]);
+				step_write(c->sr[SR_SP], 4, c->sr[i]);
 			}
 		break;
 
 	case OP_POPS:
 		if ((insn & 0xf) == SR_ALR || (insn & 0xf) == SR_AHR)
 			for (int i = SR_ALR; i <= (int)(insn & 0xf); i++) {
-				c->sr[i] = rd(c, c->sr[SR_SP], 4);
+				c->sr[i] = step_read(c->sr[SR_SP], 4);
 				c->sr[SR_SP] += 4;
 			}
 		break;
@@ -1740,7 +1794,7 @@ void c33_step(struct c33 *c)
 		 * bit number (3 bits, so a byte operand). */
 		uint32_t addr = c->r[a] + imm_ext(c, 0, 0);   /* ext -> [%rN+imm] */
 		uint32_t bit = 1u << (b & 7);
-		uint32_t v = rd(c, addr, 1);
+		uint32_t v = step_read(addr, 1);
 		if (op == OP_BTST) {
 			uint32_t p = c->sr[SR_PSR] & ~PSR_Z;
 			if (!(v & bit))
@@ -1750,7 +1804,7 @@ void c33_step(struct c33 *c)
 			v = op == OP_BSET ? (v | bit)
 			  : op == OP_BCLR ? (v & ~bit)
 					  : (v ^ bit);
-			wr(c, addr, 1, v & 0xff);
+			step_write(addr, 1, v & 0xff);
 		}
 		break;
 	}
@@ -1780,10 +1834,10 @@ void c33_step(struct c33 *c)
 		 * exception stack frame.  Hardware and NMI interrupts remain
 		 * pending while the processor is in debug mode.
 		 */
-		wr(c, c->sr[SR_DBBR] + 0x08, 4, c->pc);
-		wr(c, c->sr[SR_DBBR] + 0x0c, 4, c->r[0]);
+		step_write(c->sr[SR_DBBR] + 0x08, 4, c->pc);
+		step_write(c->sr[SR_DBBR] + 0x0c, 4, c->r[0]);
 		if (!c->access_fault) {
-			c->pc = pc_value(rd(c, c->sr[SR_DBBR], 4));
+			c->pc = pc_value(step_read(c->sr[SR_DBBR], 4));
 			if (!c->access_fault)
 				c->debug_mode = true;
 		}
@@ -1804,11 +1858,11 @@ void c33_step(struct c33 *c)
 	 */
 	case OP_INT: {
 		uint32_t vec = 12u + ((uint32_t)a & 3u);
-		uint32_t target = rd(c, c->sr[SR_TTBR] + vec * 4, 4);
+		uint32_t target = step_read(c->sr[SR_TTBR] + vec * 4, 4);
 
 		if (a == 1) {
 			/* the halfword at the return PC is the syscall index */
-			unsigned n = (unsigned)rd(c, c->pc, 2);
+			unsigned n = (unsigned)step_read(c->pc, 2);
 			c->syscalls++;
 			/*
 			 * The stub has no ret: grifo's handler rewrites the
@@ -1816,7 +1870,7 @@ void c33_step(struct c33 *c)
 			 * the stub. That address is what `call` pushed, still
 			 * on top of the stack as we take the trap.
 			 */
-			c->sysret_pc = rd(c, c->sr[SR_SP], 4);
+			c->sysret_pc = step_read(c->sr[SR_SP], 4);
 			c->sysret_num = n;
 			if (c->trace_syscalls) {
 				const char *nm = (n <= C33_SYSCALL_MAX &&
@@ -1832,9 +1886,9 @@ void c33_step(struct c33 *c)
 		}
 
 		c->sr[SR_SP] -= 4;
-		wr(c, c->sr[SR_SP], 4, c->pc);          /* return PC = at + 2 */
+		step_write(c->sr[SR_SP], 4, c->pc);          /* return PC = at + 2 */
 		c->sr[SR_SP] -= 4;
-		wr(c, c->sr[SR_SP], 4, c->sr[SR_PSR]);
+		step_write(c->sr[SR_SP], 4, c->sr[SR_PSR]);
 		c->sr[SR_PSR] &= ~PSR_IE;               /* enter with ints off */
 		c->pc = pc_value(target);
 		break;
@@ -1843,10 +1897,10 @@ void c33_step(struct c33 *c)
 	case OP_RETI: {
 		/* The manual orders these reads PC first, then PSR, then SP update. */
 		uint32_t sp = c->sr[SR_SP];
-		uint32_t target = rd(c, sp + 4, 4);
+		uint32_t target = step_read(sp + 4, 4);
 		if (c->access_fault)
 			break;
-		uint32_t status = rd(c, sp, 4);
+		uint32_t status = step_read(sp, 4);
 		if (c->access_fault)
 			break;
 		c->pc = pc_value(target);
@@ -1859,9 +1913,9 @@ void c33_step(struct c33 *c)
 
 	case OP_RETD:
 		/* Debug save area layout, Core Manual retd instruction page. */
-		c->r[0] = rd(c, c->sr[SR_DBBR] + 0x0c, 4);
+		c->r[0] = step_read(c->sr[SR_DBBR] + 0x0c, 4);
 		if (!c->access_fault) {
-			c->pc = pc_value(rd(c, c->sr[SR_DBBR] + 0x08, 4));
+			c->pc = pc_value(step_read(c->sr[SR_DBBR] + 0x08, 4));
 			if (!c->access_fault)
 				c->debug_mode = false;
 		}
@@ -1872,6 +1926,9 @@ void c33_step(struct c33 *c)
 		break;
 	}
 
+#undef step_read
+#undef step_write
+
 	/*
 	 * ext prefixes modify exactly the next instruction. Any that the
 	 * handler above did not consume are discarded here -- otherwise a
@@ -1880,7 +1937,7 @@ void c33_step(struct c33 *c)
 	 */
 	/* Charge MCLK cycles; a taken conditional branch costs one more. */
 	unsigned execution_cost = cycle_cost(op, f, insn, conditional_taken, c->pc);
-	if (!c->frontend_step)
+	if (fast || !c->frontend_step)
 		c->clk += execution_cost;
 
 	if (c->n_ext) {
@@ -1899,7 +1956,7 @@ void c33_step(struct c33 *c)
 		c->delay_pending = false;
 		c->pc = delay_to;
 	}
-	if (c->frontend_step) {
+	if (!fast && c->frontend_step) {
 		if (conditional_taken && !is_delayed(op))
 			execution_cost = 3;
 		bool redirect = c->pc != at + 2 || wremu_fetch_restart ||
@@ -1907,11 +1964,21 @@ void c33_step(struct c33 *c)
 			op == OP_CALL || op == OP_RET || op == OP_RETI || op == OP_RETD;
 		frontend_finish(c, execution_cost, redirect);
 	}
-	if (c->pc_profile) {
+	if (!fast && c->pc_profile) {
 		c->pcclk[bucket] += c->clk - clk0;
 		if (c->row_counter)
 			c->pcrows[bucket] += *c->row_counter - rows0;
 	}
+}
+
+void c33_step(struct c33 *c)
+{
+    step(c, NULL);
+}
+
+void c33_step_functional(struct c33 *c, struct c33_functional_memory *fast)
+{
+    step(c, fast);
 }
 
 void c33_report_dropped_ext(const struct c33 *c, FILE *out)

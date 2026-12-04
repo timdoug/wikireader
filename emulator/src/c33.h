@@ -235,6 +235,18 @@ void     c33_dump_pcprofile(const struct c33 *c, FILE *out);
 void     c33_dump_pcprofile_full(const struct c33 *c, FILE *out);
 /* Execute one instruction (an ext prefix counts as one). */
 void     c33_step(struct c33 *c);
+
+struct c33_functional_memory {
+    struct mem *mem;
+    uint64_t deadline;
+    bool boundary;
+};
+
+/* Execute the same ISA using functional timing for canonical SDRAM.
+ * Called only inside a scheduler slice with settled devices and IRQs.
+ */
+void c33_step_functional(struct c33 *c, struct c33_functional_memory *fast);
+
 /* Human-readable single-instruction disassembly, for tracing. */
 #include <stdio.h>
 void     c33_report_dropped_ext(const struct c33 *c, FILE *out);

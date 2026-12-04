@@ -75,6 +75,8 @@ def run_batch(output, assets, index, batch, args, fmt_archive=None):
              "--file", f"zoneinfo.zip={SDK / 'lib/time/zoneinfo.zip'}"]
     commands = []
     emulator_args = []
+    if args.fast_cpu:
+        emulator_args += ["--fast-cpu"]
     if args.fast_uart:
         emulator_args.append("--fast-uart")
     if args.ram_mib > 32:
@@ -184,6 +186,8 @@ def main():
     parser.add_argument("--rootfs", type=Path, default=IMAGE / "linux.img")
     parser.add_argument("--emulator", type=Path, default=ROOT / "emulator/wremu",
                         help="path to an alternate wremu executable")
+    parser.add_argument("--fast-cpu", action="store_true",
+                        help="run the emulator with functional CPU/SDRAM timing")
     parser.add_argument("--fast-uart", action="store_true",
                         help="disable the emulator's console output baud delays")
     parser.add_argument("--ram-mib", type=int, choices=[32, 256, 1024, 2048], default=32,

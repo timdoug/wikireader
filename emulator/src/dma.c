@@ -547,6 +547,17 @@ static void async_service(struct dma *d)
 	}
 }
 
+bool dma_deadline(const struct dma *d, uint64_t *at)
+{
+	if (!model.dma_async || !d->clock) return false;
+	uint64_t next = async_start(d);
+	for (unsigned i = 0; i < d->qn; i++)
+		if (d->q[i].due < next) next = d->q[i].due;
+	if (next == UINT64_MAX) return false;
+	*at = next;
+	return true;
+}
+
 void dma_poll(struct dma *d)
 {
 	if (!model.dma_async || !d->clock)

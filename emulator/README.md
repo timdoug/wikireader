@@ -335,6 +335,14 @@ verified by the full runtime and upstream workflows. The
 [measurements](tools/irq-speed-2026-10-03.json) include all trials, discarded
 variants, profiles, binaries and fixture identities.
 
+### Functional CPU mode
+
+Use `--fast-cpu` for headless guest tests. It runs instructions in batches
+between device deadlines and uses approximate CPU and SDRAM timing. macOS on
+Apple silicon can also translate C33 blocks to ARM64 in this mode. Other hosts
+use the functional interpreter. Use the default timing model for hardware
+comparisons, display pacing, and CPU tracing.
+
 ### Decoded-block experiments
 
 Two decoded-block prototypes were evaluated on 2026-10-03. They cache up to
@@ -438,6 +446,7 @@ data.
 | `-H` | Profile executed addresses. |
 | `-X ADDR[,NAME]` | Count entries, report the longest gaps, and list the eight most frequent callers (the return address at entry; resolve with `addr2line`). |
 | `-Y A,B`, `-y M,N` | Limit profiling by address or guest-time interval. |
+| `--fast-cpu` | Use functional CPU and SDRAM timing for headless test runs. |
 | `--fast-uart` | Complete console transmission immediately for functional runs. |
 | `-F FILE` | Write non-empty profile buckets: address, instructions, MCLK cycles, cycles waiting for the fetch, SDRAM row activations. Buckets cover 2 MB of SDRAM and, separately, the internal RAMs, so code in A0 RAM or IVRAM is never confused with the kernel or application at the same SDRAM offset. |
 | `-Z ADDR` | Rebase the scripted input timeline on the first hit of `ADDR`. |

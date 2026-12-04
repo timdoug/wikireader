@@ -67,6 +67,13 @@ The runner uses Go's short-test mode by default. Use `-v` to record individual
 test cases, `--run` to select test names, or `--batch-size 1` to boot a fresh
 kernel for each package. Repeat `--test-arg=ARG` to pass package-specific flags
 to the test binary.
+Use `--fast-cpu` to speed up headless functional runs with approximate CPU and
+SDRAM timing. The emulator can translate C33 blocks to ARM64 on Apple silicon.
+With 256 MiB SDRAM and `--fast-uart` in both modes, serial runs of the same
+emulator build and guest binaries took 62.3 vs 20.7 host seconds for
+`internal/zstd` and 61.9 vs 19.6 for `crypto/hmac`. All reported case verdicts
+matched.
+
 Use `--fast-uart` for functional runs that produce a lot of console output.
 The flag completes console transmission immediately. The default models
 the hardware baud rate for timing comparisons. In serial A/B runs on the
