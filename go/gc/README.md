@@ -116,8 +116,8 @@ cross-built with the rebuilt SDK. The package sweep primarily uses the
 | --- | ---: |
 | Passed an unfiltered short-mode run | 211 |
 | Verified across split runs | 10 |
-| Attempted without a complete pass | 27 |
-| Awaiting a recorded run | 9 |
+| Attempted without a complete pass | 28 |
+| Awaiting a recorded run | 8 |
 | Zero runnable cases in this setup | 4 |
 
 The split runs account for every listed top-level case in `compress/flate`,
@@ -226,6 +226,12 @@ With that fixture, `TestConfigServerSettings` took 12.45 guest seconds
 and `TestConfigPingTimeoutServer` took 13.66, down from 20.91 and 21.68.
 The native short suite passed, and the C33 run passed 69 cases before
 its deadline.
+
+`math/big` constructs its large decimal multiplication fixtures when
+the relevant tests first request them. The previous C33 run reached
+the startup watchdog while parsing a 70,000-digit fixture. The native
+short suite passed, and the C33 retry reached `TestAddVV` before its
+test deadline.
 
 The sweep caught a C33 kernel user-pointer validation error, a C33
 64-bit atomic alignment issue, and a file descriptor leak in the `os.Root`

@@ -1,0 +1,94 @@
+diff --git a/src/math/big/nat_test.go b/src/math/big/nat_test.go
+--- a/src/math/big/nat_test.go
++++ b/src/math/big/nat_test.go
+@@ -11,6 +11,7 @@
+ 	"math/rand/v2"
+ 	"runtime"
+ 	"strings"
++	"sync"
+ 	"testing"
+ )
+ 
+@@ -145,23 +146,30 @@
+ 		natFromString("515377520732011331036461129765621272702107522001"),
+ 		natFromString("22876792454961"),
+ 	},
+-	// z = 111....1 (70000 digits)
+-	// x = 10^(99*700) + ... + 10^1400 + 10^700 + 1
+-	// y = 111....1 (700 digits, larger than Karatsuba threshold on 32-bit and 64-bit)
+-	{
+-		natFromString(strings.Repeat("1", 70000)),
+-		natFromString("1" + strings.Repeat(strings.Repeat("0", 699)+"1", 99)),
+-		natFromString(strings.Repeat("1", 700)),
+-	},
+-	// z = 111....1 (20000 digits)
+-	// x = 10^10000 + 1
+-	// y = 111....1 (10000 digits)
+-	{
+-		natFromString(strings.Repeat("1", 20000)),
+-		natFromString("1" + strings.Repeat("0", 9999) + "1"),
+-		natFromString(strings.Repeat("1", 10000)),
+-	},
+-}
++}
++
++// Construct the large decimal fixtures only for the multiplication and
++// squaring cases that exercise them.
++var prodNNWithLargeCases = sync.OnceValue(func() []argNN {
++	return append(prodNN,
++		// z = 111....1 (70000 digits)
++		// x = 10^(99*700) + ... + 10^1400 + 10^700 + 1
++		// y = 111....1 (700 digits, larger than Karatsuba threshold on 32-bit and 64-bit)
++		argNN{
++			natFromString(strings.Repeat("1", 70000)),
++			natFromString("1" + strings.Repeat(strings.Repeat("0", 699)+"1", 99)),
++			natFromString(strings.Repeat("1", 700)),
++		},
++		// z = 111....1 (20000 digits)
++		// x = 10^10000 + 1
++		// y = 111....1 (10000 digits)
++		argNN{
++			natFromString(strings.Repeat("1", 20000)),
++			natFromString("1" + strings.Repeat("0", 9999) + "1"),
++			natFromString(strings.Repeat("1", 10000)),
++		},
++	)
++})
+ 
+ func natFromString(s string) nat {
+ 	x, _, _, err := nat(nil).scan(strings.NewReader(s), 0, false)
+@@ -235,7 +243,7 @@
+ 	})
+ 	t.Run("Karatsuba", func(t *testing.T) {
+ 		setDuringTest(t, &karatsubaThreshold, 2)
+-		for _, a := range prodNN {
++		for _, a := range prodNNWithLargeCases() {
+ 			testFunSNN(t, "mul", nat.mul, a)
+ 			a.x, a.y = a.y, a.x
+ 			testFunSNN(t, "mul", nat.mul, a)
+@@ -243,7 +251,7 @@
+ 	})
+ 
+ 	t.Run("Mul", func(t *testing.T) {
+-		for _, a := range prodNN {
++		for _, a := range prodNNWithLargeCases() {
+ 			testFunSNN(t, "mul", nat.mul, a)
+ 			a.x, a.y = a.y, a.x
+ 			testFunSNN(t, "mul", nat.mul, a)
+@@ -280,14 +288,14 @@
+ 	t.Run("Karatsuba", func(t *testing.T) {
+ 		setDuringTest(t, &basicSqrThreshold, 2)
+ 		setDuringTest(t, &karatsubaSqrThreshold, 2)
+-		for _, a := range prodNN {
++		for _, a := range prodNNWithLargeCases() {
+ 			testSqr(t, a.x)
+ 			testSqr(t, a.y)
+ 			testSqr(t, a.z)
+ 		}
+ 	})
+ 	t.Run("Sqr", func(t *testing.T) {
+-		for _, a := range prodNN {
++		for _, a := range prodNNWithLargeCases() {
+ 			testSqr(t, a.x)
+ 			testSqr(t, a.y)
+ 			testSqr(t, a.z)
