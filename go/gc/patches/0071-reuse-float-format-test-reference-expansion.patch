@@ -1,0 +1,68 @@
+diff --git a/src/internal/strconv/export_test.go b/src/internal/strconv/export_test.go
+--- a/src/internal/strconv/export_test.go
++++ b/src/internal/strconv/export_test.go
+@@ -21,3 +21,34 @@
+ 	optimize = b
+ 	return old
+ }
++
++// FormatFloat64ScientificReference formats f at each precision in the
++// results slice, expanding the binary value only once.
++func FormatFloat64ScientificReference(f float64, results []string) {
++	b := float64bits(f)
++	neg := b>>(float64ExpBits+float64MantBits) != 0
++	exp := int(b>>float64MantBits) & (1<<float64ExpBits - 1)
++	mant := b & (1<<float64MantBits - 1)
++	if exp == 1<<float64ExpBits-1 {
++		// The formatter handles infinities and NaNs before decimal conversion.
++		for prec := range results {
++			results[prec] = FormatFloat(f, 'e', prec, 64)
++		}
++		return
++	}
++	if exp == 0 {
++		exp++
++	} else {
++		mant |= 1 << float64MantBits
++	}
++
++	var d decimal
++	d.Assign(mant)
++	d.Shift(exp + float64Bias - float64MantBits)
++	for prec := range results {
++		rounded := d
++		rounded.Round(prec + 1)
++		var dst [24]byte
++		results[prec] = string(fmtEFG(dst[:0], neg, rounded.d[:], rounded.dp, rounded.nd, prec, 'e', false))
++	}
++}
+diff --git a/src/internal/strconv/fp_test.go b/src/internal/strconv/fp_test.go
+--- a/src/internal/strconv/fp_test.go
++++ b/src/internal/strconv/fp_test.go
+@@ -231,9 +231,13 @@
+ }
+ 
+ func TestFormatFloatTestdata(t *testing.T) {
++	previous := SetOptimize(true)
++	defer SetOptimize(previous)
++
+ 	// Test testbase inputs, optimized against not.
+ 	name, data := openTestbase(t, "ftoa")
+ 	fail := 0
++	var reference [19]string
+ 	lineno := 0
+ 	for line := range strings.Lines(data) {
+ 		lineno++
+@@ -247,10 +251,8 @@
+ 			t.Errorf("%s:%d: ParseFloat(%#q): %v", name, lineno, s, err)
+ 			continue
+ 		}
+-		for i := range 19 {
+-			SetOptimize(false)
+-			want := FormatFloat(f, 'e', i, 64)
+-			SetOptimize(true)
++		FormatFloat64ScientificReference(f, reference[:])
++		for i, want := range reference {
+ 			have := FormatFloat(f, 'e', i, 64)
+ 			if have != want {
+ 				t.Errorf("FormatFloat(%#x, 'e', %d) = %s, want %s", f, i, have, want)
