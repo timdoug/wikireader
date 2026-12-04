@@ -1,0 +1,66 @@
+--- a/src/time/time.go
++++ b/src/time/time.go
+@@ -1838,52 +1838,20 @@
+ 		qmod2 = int(sec/d1) & 1
+ 		r = Duration(sec%d1)*Second + Duration(nsec)
+ 
+-	// General case.
+-	// This could be faster if more cleverness were applied,
+-	// but it's really only here to avoid special case restrictions in the API.
+-	// No one will care about these cases.
+ 	default:
+-		// Compute nanoseconds as 128-bit number.
+-		sec := uint64(sec)
+-		tmp := (sec >> 32) * 1e9
+-		u1 := tmp >> 32
+-		u0 := tmp << 32
+-		tmp = (sec & 0xFFFFFFFF) * 1e9
+-		u0x, u0 := u0, u0+tmp
+-		if u0 < u0x {
+-			u1++
+-		}
+-		u0x, u0 = u0, u0+uint64(nsec)
+-		if u0 < u0x {
+-			u1++
+-		}
++		// Compute nanoseconds as a 128-bit number.
++		hi, lo := bits.Mul64(uint64(sec), 1e9)
++		lo, carry := bits.Add64(lo, uint64(nsec), 0)
++		hi += carry
+ 
+-		// Compute remainder by subtracting r<<k for decreasing k.
+-		// Quotient parity is whether we subtract on last round.
+-		d1 := uint64(d)
+-		for d1>>63 != 1 {
+-			d1 <<= 1
++		divisor := uint64(d)
++		if hi >= divisor {
++			// Reducing hi subtracts an even multiple of the divisor from
++			// the dividend, so it preserves both remainder and quotient parity.
++			hi %= divisor
+ 		}
+-		d0 := uint64(0)
+-		for {
+-			qmod2 = 0
+-			if u1 > d1 || u1 == d1 && u0 >= d0 {
+-				// subtract
+-				qmod2 = 1
+-				u0x, u0 = u0, u0-d0
+-				if u0 > u0x {
+-					u1--
+-				}
+-				u1 -= d1
+-			}
+-			if d1 == 0 && d0 == uint64(d) {
+-				break
+-			}
+-			d0 >>= 1
+-			d0 |= (d1 & 1) << 63
+-			d1 >>= 1
+-		}
+-		r = Duration(u0)
++		q, rem := bits.Div64(hi, lo, divisor)
++		qmod2, r = int(q&1), Duration(rem)
+ 	}
+ 
+ 	if neg && r != 0 {
