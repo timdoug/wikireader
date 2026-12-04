@@ -107,19 +107,26 @@ profile, with 1 GiB for the `runtime` run.
 | Result | Packages |
 | --- | ---: |
 | Passed an unfiltered short-mode run | 148 |
-| Verified across split runs | 7 |
-| Attempted without a complete pass | 26 |
+| Verified across split runs | 8 |
+| Attempted without a complete pass | 25 |
 | Awaiting a recorded run | 77 |
 | Zero runnable cases in this setup | 3 |
 
 The split runs account for every listed top-level case in `database/sql`,
-`fmt`, `go/parser`, `hash/maphash`, `math/rand`, `math/rand/v2`, and `os`.
+`fmt`, `go/parser`, `hash/maphash`, `math/rand`, `math/rand/v2`, `net`, and
+`os`.
 As usual in short mode, a passing suite can include skips. The per-package
 ledger is local to the test workspace at
 `go/work/gc/stdlib-recheck/package-coverage.tsv`. The `go/doc/comment` run
 completed all 100 wrap groups. The `go/printer` run passed with
 `--test-arg=-golden-timeout=60s`. Its two expression fixtures took 12.78
 and 10.15 guest seconds, above the default 10-second limit.
+
+The two `net` runs cover all 310 entries from the C33 test driver. The
+main run recorded 258 passes and 51 short-mode skips. The separate
+`TestSplice` run passed all five 1 GiB transfer cases in about 1,652 guest
+seconds. The dual-stack descriptor check waits for the losing dial to
+finish closing its socket.
 
 The sweep caught a C33 kernel user-pointer validation error, a C33
 64-bit atomic alignment issue, and a file descriptor leak in the `os.Root`
@@ -130,10 +137,10 @@ isn't a host wall-clock estimate for the rest of the sweep.
 
 ### Open work
 
-1. Finish `net` with its source fixtures and loopback enabled. The earlier
-   replay passed all six sendfile tests and reached `TestSplice` before
-   the sweep paused. The `net/http` test groups are listed in
-   `go/work/gc/continued/net-http-plan.tsv`.
+1. Continue `net/http` with its source fixtures and loopback enabled.
+   The C33 test driver lists 630 cases. The serial plan prioritizes cases
+   without a terminal result in the earlier logs and is recorded in
+   `go/work/gc/continued/net-http-resume-plan.tsv`.
 2. Resume the other suites in serial batches to limit host CPU use. The
    rebuilt binaries are under `go/work/gc/package-tests/run-75_u21zg/`
    and the matching source image is `go/work/gc/continued/rebuilt-fixtures.img`.
