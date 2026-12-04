@@ -12,6 +12,7 @@ import (
 	"internal/abi"
 	"math"
 	"sort"
+	"strings"
 )
 
 const (
@@ -431,10 +432,14 @@ func (e *encoder) registerImmediate(op, dst uint16, imm uint32, signed bool) {
 
 func reg(r int16) bool { return r >= REG_R0 && r <= REG_R15 }
 
+// The object writer strips inline hashes from symbol names. Escaping the target
+// name here gives each generated function its own address pool.
+var addressPoolEscaper = strings.NewReplacer("%", "%25", "#", "%23")
+
 func (e *encoder) globalAddress(a obj.Addr, dst uint16) {
 	// FDPIC can place text and data at independent addresses. Load a
 	// pointer from a writable pool so startup can relocate it.
-	name := fmt.Sprintf("%s.c33addr.%s.%d.%t", e.ctxt.Pkgpath, a.Sym.Name, a.Sym.ABI(), a.Sym.Static())
+	name := fmt.Sprintf("%s.c33addr.%s.%d.%t", e.ctxt.Pkgpath, addressPoolEscaper.Replace(a.Sym.Name), a.Sym.ABI(), a.Sym.Static())
 	pool := e.ctxt.LookupInit(name, func(s *obj.LSym) {
 		s.Set(obj.AttrLocal, true)
 		flags := obj.NOPTR

@@ -11,6 +11,31 @@ import (
 	"testing"
 )
 
+func TestAddressPoolPreservesInlineHashes(t *testing.T) {
+	ctxt := obj.Linknew(&Linkc33)
+	ctxt.Pkgpath = "testpkg"
+	ctxt.DiagFunc = t.Fatalf
+	e := encoder{ctxt: ctxt, sym: &obj.LSym{Name: "testpkg.load"}}
+	targets := []*obj.LSym{
+		ctxt.Lookup("testpkg.matcher#NNZf7pcKE6U=#"),
+		ctxt.Lookup("testpkg.matcher#nDs80Pc7D+c=#"),
+		ctxt.Lookup("testpkg.matcher%23NNZf7pcKE6U=%23"),
+	}
+	seen := make(map[string]bool)
+	for i, target := range targets {
+		e.globalAddress(obj.Addr{Sym: target}, 4)
+		pool := e.sym.R[i].Sym
+		name := obj.TrimInlineHash(pool.Name)
+		if seen[name] {
+			t.Errorf("object-file address pool name %q is shared by multiple targets", name)
+		}
+		seen[name] = true
+		if len(pool.R) != 1 || pool.R[0].Sym != target {
+			t.Errorf("address pool for %s has relocations %v", target.Name, pool.R)
+		}
+	}
+}
+
 func TestBranchSize(t *testing.T) {
 	for _, test := range []struct{ delta, size int64 }{
 		{-(1 << 21) - 2, 6}, {-(1 << 21), 4},
