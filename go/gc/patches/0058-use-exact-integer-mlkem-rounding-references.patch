@@ -1,0 +1,89 @@
+diff --git a/src/crypto/internal/fips140/mlkem/field_test.go b/src/crypto/internal/fips140/mlkem/field_test.go
+--- a/src/crypto/internal/fips140/mlkem/field_test.go
++++ b/src/crypto/internal/fips140/mlkem/field_test.go
+@@ -9,7 +9,6 @@
+ 	"crypto/rand"
+ 	"math/big"
+ 	mathrand "math/rand/v2"
+-	"strconv"
+ 	"testing"
+ )
+ 
+@@ -88,7 +87,13 @@
+ 	}
+ }
+ 
+-func CompressRat(x fieldElement, d uint8) uint16 {
++// roundRatio rounds the nonnegative ratio num/den to the nearest integer,
++// with halves rounded up. The reference numerators fit in 23 bits.
++func roundRatio(num, den uint32) uint32 {
++	return (2*num + den) / (2 * den)
++}
++
++func compressReference(x fieldElement, d uint8) uint16 {
+ 	if x >= q {
+ 		panic("x out of range")
+ 	}
+@@ -96,23 +101,14 @@
+ 		panic("d out of range")
+ 	}
+ 
+-	precise := big.NewRat((1<<d)*int64(x), q) // (2ᵈ / q) * x == (2ᵈ * x) / q
+-
+-	// FloatString rounds halves away from 0, and our result should always be positive,
+-	// so it should work as we expect. (There's no direct way to round a Rat.)
+-	rounded, err := strconv.ParseInt(precise.FloatString(0), 10, 64)
+-	if err != nil {
+-		panic(err)
+-	}
+-
+-	// If we rounded up, `rounded` may be equal to 2ᵈ, so we perform a final reduction.
+-	return uint16(rounded % (1 << d))
++	// Round (2ᵈ * x) / q, then reduce in case rounding produced 2ᵈ.
++	return uint16(roundRatio(uint32(x)<<d, q) % (1 << d))
+ }
+ 
+ func TestCompress(t *testing.T) {
+ 	for d := 1; d < 12; d++ {
+ 		for n := 0; n < q; n++ {
+-			expected := CompressRat(fieldElement(n), uint8(d))
++			expected := compressReference(fieldElement(n), uint8(d))
+ 			result := compress(fieldElement(n), uint8(d))
+ 			if result != expected {
+ 				t.Errorf("compress(%d, %d): got %d, expected %d", n, d, result, expected)
+@@ -121,7 +117,7 @@
+ 	}
+ }
+ 
+-func DecompressRat(y uint16, d uint8) fieldElement {
++func decompressReference(y uint16, d uint8) fieldElement {
+ 	if y >= 1<<d {
+ 		panic("y out of range")
+ 	}
+@@ -129,23 +125,14 @@
+ 		panic("d out of range")
+ 	}
+ 
+-	precise := big.NewRat(q*int64(y), 1<<d) // (q / 2ᵈ) * y  ==  (q * y) / 2ᵈ
+-
+-	// FloatString rounds halves away from 0, and our result should always be positive,
+-	// so it should work as we expect. (There's no direct way to round a Rat.)
+-	rounded, err := strconv.ParseInt(precise.FloatString(0), 10, 64)
+-	if err != nil {
+-		panic(err)
+-	}
+-
+-	// If we rounded up, `rounded` may be equal to q, so we perform a final reduction.
+-	return fieldElement(rounded % q)
++	// Round (q * y) / 2ᵈ, then reduce in case rounding produced q.
++	return fieldElement(roundRatio(q*uint32(y), 1<<d) % q)
+ }
+ 
+ func TestDecompress(t *testing.T) {
+ 	for d := 1; d < 12; d++ {
+ 		for n := 0; n < (1 << d); n++ {
+-			expected := DecompressRat(uint16(n), uint8(d))
++			expected := decompressReference(uint16(n), uint8(d))
+ 			result := decompress(uint16(n), uint8(d))
+ 			if result != expected {
+ 				t.Errorf("decompress(%d, %d): got %d, expected %d", n, d, result, expected)
