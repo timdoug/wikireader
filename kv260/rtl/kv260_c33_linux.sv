@@ -352,8 +352,12 @@ module kv260_c33_linux #(
     wire p_ram = p_slot[13];
     wire p_external = is_external(p_addr);
     wire p_forwarded = is_forwarded(p_addr);
-    wire p_held = (p_external && (p_write ? ext_d_store_busy : ext_d_busy)) ||
-                  (p_forwarded && fwd_busy);
+    // A core request is held on exactly the condition d_busy reports, so
+    // an access the core repeats was never performed. The external port's
+    // busy flags hold every core access, not only external ones, which
+    // keeps d_busy independent of the address.
+    wire ext_held = p_write ? ext_d_store_busy : ext_d_busy;
+    wire p_held = ((p_external || !w_grant) && ext_held) || (p_forwarded && fwd_busy);
     wire p_accept = p_req && !p_held && (!pend || any_ready);
     assign d_busy = (d_write ? ext_d_store_busy : ext_d_busy) || (is_forwarded(d_addr) && fwd_busy) ||
                     w_grant || window_outstanding;

@@ -11,6 +11,14 @@
 // access to the page of the data record sets d_fault, and a fetch from the
 // page of the fetch record returns a faulting word, which raises a page
 // fault only in execute.
+//
+// Each port answers from a one-entry micro-TLB: the core's issue and fault
+// decisions and the physical address depend on one page compare and the
+// stored entry, not on the search of the TLB. An access to another page
+// holds d_busy, or answers the fetch as not ready, for a cycle while the
+// TLB entry for the page is copied into the port's micro-TLB. Both
+// micro-TLBs are emptied by tlbi, by a PTBR or MMUCR write and by every
+// TLB fill, so the ports use only translations the TLB holds.
 module c33_mmu #(
     parameter TLB_ENTRIES = 16
 ) (
@@ -102,6 +110,11 @@ module c33_mmu #(
 
     wire [7:0] asid = ptbr[7:0];
 
+    // A fetch that misses the fetch micro-TLB leaves its page here, and
+    // the TLB is searched for it in the next cycle.
+    reg if_pending;
+    reg [19:0] if_vpn;
+
     reg i_hit, d_hit;
     reg [19:0] i_ppn, d_ppn;
     reg [7:0] i_flags, d_flags;
@@ -114,7 +127,7 @@ module c33_mmu #(
         i_flags = 0;
         d_flags = 0;
         for (e = 0; e < TLB_ENTRIES; e = e + 1) begin
-            if (tlb_valid[e] && tlb_vpn[e] == i_addr[31:12] &&
+            if (tlb_valid[e] && tlb_vpn[e] == if_vpn &&
                 (tlb_flags[e][5] || tlb_asid[e] == asid)) begin
                 i_hit = 1;
                 i_ppn = tlb_ppn[e];
@@ -137,13 +150,23 @@ module c33_mmu #(
     // ------------------------------------------------------------------
     // Data port
     // ------------------------------------------------------------------
+    // A failed walk is recorded only for a page the TLB doesn't hold: a fill
+    // of the recorded page clears the record. So a page is either in the
+    // TLB or recorded, and on each port the micro-TLB and the record decide
+    // alone.
+    reg u_valid;
+    reg [19:0] u_vpn, u_ppn;
+    reg [7:0] u_flags;
     wire d_translate = xlat_on && !d_phys;
-    wire [3:0] d_check = check(d_flags, d_access, d_user);
+    wire u_hit = u_valid && u_vpn == d_addr[31:12];
+    wire [3:0] d_check = check(u_flags, d_access, d_user);
     wire d_recorded = dfault_valid && dfault_vpn == d_addr[31:12];
-    assign d_xlat_ok = !d_translate || (d_hit && d_check == 0);
-    assign d_fault = d_translate && (d_hit ? d_check != 0 : d_recorded);
-    assign d_cause = d_hit ? d_check : dfault_cause;
-    assign d_paddr = d_translate ? {d_ppn, d_addr[11:0]} : d_addr;
+    assign d_xlat_ok = !d_translate || (u_hit && d_check == 0);
+    assign d_fault = d_translate && (u_hit ? d_check != 0 : d_recorded);
+    assign d_cause = u_hit ? d_check : dfault_cause;
+    assign d_paddr = d_translate ? {u_ppn, d_addr[11:0]} : d_addr;
+    // The TLB entry for a requested page the micro-TLB lacks.
+    wire u_fill = (d_req || d_probe) && d_translate && !u_hit && d_hit;
 
     localparam [2:0] W_IDLE = 0, W_ROOT = 1, W_ROOT_WAIT = 2, W_LEAF = 3, W_LEAF_WAIT = 4;
     reg [2:0] walk;
@@ -171,12 +194,26 @@ module c33_mmu #(
     // ------------------------------------------------------------------
     // Instruction port
     // ------------------------------------------------------------------
-    wire [3:0] i_check = check(i_flags, ACC_FETCH, i_user);
+    reg iu_valid;
+    reg [19:0] iu_vpn, iu_ppn;
+    reg [7:0] iu_flags;
+    wire iu_hit = iu_valid && iu_vpn == i_addr[31:12];
+    wire [3:0] i_check = check(iu_flags, ACC_FETCH, i_user);
     wire i_recorded = ifault_valid && ifault_vpn == i_addr[31:12];
-    wire i_pass = !xlat_on || (i_hit && i_check == 0);
-    wire i_bad = xlat_on && (i_hit ? i_check != 0 : i_recorded);
+    wire i_pass = !xlat_on || (iu_hit && i_check == 0);
+    wire i_bad = xlat_on && (iu_hit ? i_check != 0 : i_recorded);
     assign m_i_req = i_req && i_pass;
-    assign m_i_addr = xlat_on ? {i_ppn, i_addr[11:0]} : i_addr;
+    assign m_i_addr = xlat_on ? {iu_ppn, i_addr[11:0]} : i_addr;
+    // The core drops the request it makes in a cycle that answers its
+    // previous fetch as not ready, and requests the unanswered address
+    // again in the cycle after. A miss is searched for in that middle
+    // cycle, so the entry is in the micro-TLB when the fetch is repeated,
+    // and the dropped request is not searched for, so it can't replace the
+    // entry. i_out is set for a request the core keeps.
+    reg i_out;
+    wire i_unanswered = i_out && !i_ready;
+    wire i_miss = i_req && xlat_on && !iu_hit && !i_unanswered;
+    wire iu_fill = if_pending && i_hit;
     reg i_sent, i_faulted;
     reg [3:0] i_fault_cause;
     assign i_ready = i_sent ? m_i_ready : i_faulted;
@@ -186,7 +223,8 @@ module c33_mmu #(
     assign i_cause = i_fault_cause;
 
     wire d_wants_walk = d_req && d_translate && !d_hit && !d_recorded;
-    wire i_wants_walk = i_req && xlat_on && !i_hit && !i_recorded;
+    wire i_wants_walk = if_pending && xlat_on && !i_hit &&
+                        !(ifault_valid && ifault_vpn == if_vpn);
 
     // A root entry: a leaf (megapage), a pointer to a second-level table,
     // or a fault. A second-level entry: a leaf or a fault.
@@ -226,6 +264,12 @@ module c33_mmu #(
                     ifault_cause <= cause;
                 end
             end else if (walk_fill_ok) begin
+                if (dfault_valid && dfault_vpn == walk_va[31:12])
+                    dfault_valid <= 0;
+                if (ifault_valid && ifault_vpn == walk_va[31:12])
+                    ifault_valid <= 0;
+                u_valid <= 0;
+                iu_valid <= 0;
                 tlb_valid[tlb_next] <= 1;
                 tlb_vpn[tlb_next] <= walk_va[31:12];
                 tlb_ppn[tlb_next] <= ppn;
@@ -242,6 +286,14 @@ module c33_mmu #(
             for (k = 0; k < TLB_ENTRIES; k = k + 1)
                 tlb_valid[k] <= 0;
             tlb_next <= 0;
+            u_valid <= 0;
+            u_vpn <= 0;
+            u_ppn <= 0;
+            u_flags <= 0;
+            iu_valid <= 0;
+            iu_vpn <= 0;
+            iu_ppn <= 0;
+            iu_flags <= 0;
             walk <= W_IDLE;
             walk_data <= 0;
             walk_fill_ok <= 0;
@@ -256,13 +308,32 @@ module c33_mmu #(
             dfault_vpn <= 0;
             ifault_cause <= 0;
             dfault_cause <= 0;
+            i_out <= 0;
+            if_pending <= 0;
+            if_vpn <= 0;
             i_sent <= 0;
             i_faulted <= 0;
             i_fault_cause <= 0;
         end else begin
+            i_out <= i_req && !i_unanswered;
+            if_pending <= i_miss;
+            if_vpn <= i_addr[31:12];
             i_sent <= m_i_req;
             i_faulted <= i_req && i_bad;
-            i_fault_cause <= i_hit ? i_check : ifault_cause;
+            i_fault_cause <= iu_hit ? i_check : ifault_cause;
+
+            if (u_fill) begin
+                u_valid <= 1;
+                u_vpn <= d_addr[31:12];
+                u_ppn <= d_ppn;
+                u_flags <= d_flags;
+            end
+            if (iu_fill) begin
+                iu_valid <= 1;
+                iu_vpn <= if_vpn;
+                iu_ppn <= i_ppn;
+                iu_flags <= i_flags;
+            end
 
             if (core_accepted)
                 core_out <= 1;
@@ -273,9 +344,9 @@ module c33_mmu #(
                 W_IDLE: if (d_wants_walk || i_wants_walk) begin
                     walk <= W_ROOT;
                     walk_data <= d_wants_walk;
-                    walk_va <= d_wants_walk ? d_addr : i_addr;
+                    walk_va <= d_wants_walk ? d_addr : {if_vpn, 12'b0};
                     walk_addr <= {ptbr[31:12], 12'b0} +
-                                 {20'b0, d_wants_walk ? d_addr[31:22] : i_addr[31:22], 2'b0};
+                                 {20'b0, d_wants_walk ? d_addr[31:22] : if_vpn[19:10], 2'b0};
                     walk_fill_ok <= 1;
                     walk_record_ok <= 1;
                 end
@@ -313,6 +384,10 @@ module c33_mmu #(
             if (tlb_flush)
                 for (k = 0; k < TLB_ENTRIES; k = k + 1)
                     tlb_valid[k] <= 0;
+            if (tlb_flush || walk_abort) begin
+                u_valid <= 0;
+                iu_valid <= 0;
+            end
             if (tlb_flush || walk_abort || fault_clear) begin
                 ifault_valid <= 0;
                 dfault_valid <= 0;
