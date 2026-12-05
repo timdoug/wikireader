@@ -437,12 +437,14 @@ static uint8_t *read_file(const char *path, size_t *len, size_t max)
 static void usage(const char *argv0)
 {
 	fprintf(stderr,
-		"usage: %s -k VMLINUX -d DTB [-b DISK] [-r] [-N] [-n INSNS]\n"
+		"usage: %s -k VMLINUX -d DTB [-b DISK] [-r] [-N] [-x] [-n INSNS]\n"
 		"  -k  kernel ELF\n"
 		"  -d  flattened device tree\n"
 		"  -b  disk image for the virtio block device\n"
 		"  -r  open the disk read-only\n"
 		"  -N  user-mode network through slirp (10.0.2.0/24)\n"
+		"  -x  extended personality: MMU, privilege, ll.w/sc.w\n"
+		"      (kv260/MMU.md); the default is the C33 PE\n"
 		"  -n  stop after this many instructions\n"
 		"The console is stdin and stdout; Ctrl-] ends the run.\n",
 		argv0);
@@ -452,7 +454,7 @@ static void usage(const char *argv0)
 int main(int argc, char **argv)
 {
 	const char *kernel = NULL, *dtb_path = NULL, *disk = NULL;
-	bool readonly = false, network = false;
+	bool readonly = false, network = false, extended = false;
 	unsigned long long limit = 0;
 	uint8_t *dtb;
 	size_t dtb_len;
@@ -467,13 +469,14 @@ int main(int argc, char **argv)
 	bool stdin_ready = false;
 	uint64_t uart_due = 0;
 
-	while ((opt = getopt(argc, argv, "k:d:b:rNn:")) != -1) {
+	while ((opt = getopt(argc, argv, "k:d:b:rNxn:")) != -1) {
 		switch (opt) {
 		case 'k': kernel = optarg; break;
 		case 'd': dtb_path = optarg; break;
 		case 'b': disk = optarg; break;
 		case 'r': readonly = true; break;
 		case 'N': network = true; break;
+		case 'x': extended = true; break;
 		case 'n': limit = strtoull(optarg, NULL, 0); break;
 		default: usage(argv[0]);
 		}
@@ -498,6 +501,8 @@ int main(int argc, char **argv)
 	cmu_reset_state();
 
 	memset(&cpu, 0, sizeof cpu);
+	/* The personality input the ARM loader sets before releasing reset. */
+	cpu.extended = extended;
 	cpu.bus = (struct c33_bus){
 		.read = mem_read,
 		.write = mem_write,

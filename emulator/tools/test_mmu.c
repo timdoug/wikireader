@@ -1,0 +1,620 @@
+/*
+ * The extended personality of the KV260 core: kv260/MMU.md.
+ *
+ * PE mode first (the extension stays invisible), then privilege, the
+ * banked stack pointer, translation, precise faults, the TLB, ll.w/sc.w
+ * and double faults. Instructions are hand-encoded; the physical memory is
+ * a flat 4 MiB RAM.
+ */
+
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "../src/c33.h"
+
+#define RAM_SIZE  0x400000u
+#define TTBR      0x400u
+#define HANDLERS  0x8000u          /* vector v at HANDLERS + v * 16 */
+#define KCODE     0x1000u
+#define KSTACK    0x7000u
+#define ROOT1     0x100000u
+#define L2_1      0x101000u
+#define ROOT2     0x102000u
+#define L2_2      0x103000u
+
+/* User window, VA 0x40000000 + page * 0x1000. */
+#define UVA(page) (0x40000000u + (page) * 0x1000u)
+#define UPA(page) (0x200000u + (page) * 0x1000u)
+enum {
+	PG_CODE = 0, PG_DATA = 1, PG_STACK2 = 2, PG_HOLE = 3, PG_STACK = 4,
+	PG_NOA = 5, PG_NOD = 6, PG_RO = 7, PG_SUPER = 8
+};
+
+/* Encodings, from c33-epson-elf-objdump over every halfword. */
+#define LDW_R_RB(rd, rb)   (0x3000u | (rb) << 4 | (rd))   /* ld.w %rd,[%rb] */
+#define LDW_RB_R(rb, rs)   (0x3c00u | (rb) << 4 | (rs))   /* ld.w [%rb],%rs */
+#define LDW_R_RBP(rd, rb)  (0x3100u | (rb) << 4 | (rd))   /* ld.w %rd,[%rb]+ */
+#define LDB_RB_R(rb, rs)   (0x3400u | (rb) << 4 | (rs))   /* ld.b [%rb],%rs */
+#define PUSHN(n)           (0x0200u | (n))
+#define PUSH(r)            (0x0010u | (r))
+#define PSRSET(n)          (0xbf40u | (n))
+#define PSRCLR(n)          (0xbf80u | (n))
+#define LD_SREG_R(s, rs)   (0xa000u | (rs) << 4 | (s))     /* ld.w %sreg,%rs */
+#define LD_R_SREG(rd, s)   (0xa400u | (s) << 4 | (rd))     /* ld.w %rd,%sreg */
+#define INT(n)             (0x0480u | (n))
+#define CALLD_R(r)         (0x0700u | (r))
+#define JP(d)              (0x1e00u | ((d) & 0xffu))
+#define BSET(rb, bit)      (0xb000u | (rb) << 4 | (bit))
+#define EXT(imm)           (0xc000u | (imm))
+#define LDI(rd, imm)       (0x6c00u | ((imm) & 0x3fu) << 4 | (rd))
+#define RETI 0x04c0u
+#define RETD 0x0440u
+#define BRK  0x0400u
+#define HALT 0x0080u
+#define NOP  0x0000u
+#define LLW(rd, rb)        (0xaf00u | (rb) << 4 | (rd))
+#define SCW(rs, rb)        (0x0500u | (rb) << 4 | (rs))
+#define TLBI_VA(r)         (0x0300u | (r))
+#define TLBI_ALL           0x0320u
+#define FENCE              0x0330u
+
+static uint8_t ram[RAM_SIZE];
+static struct c33 c;
+static int fails;
+
+static uint32_t tr(void *ctx, uint32_t a, unsigned sz)
+{
+	uint32_t v = 0;
+	for (unsigned i = 0; i < sz; i++)
+		v |= (uint32_t)ram[(a + i) & (RAM_SIZE - 1)] << (8 * i);
+	return v;
+}
+
+static void tw(void *ctx, uint32_t a, unsigned sz, uint32_t v)
+{
+	for (unsigned i = 0; i < sz; i++)
+		ram[(a + i) & (RAM_SIZE - 1)] = (uint8_t)(v >> (8 * i));
+}
+
+static void put16(uint32_t pa, uint16_t v) { tw(NULL, pa, 2, v); }
+static void put32(uint32_t pa, uint32_t v) { tw(NULL, pa, 4, v); }
+static uint32_t get32(uint32_t pa) { return tr(NULL, pa, 4); }
+
+static void check(const char *what, uint32_t got, uint32_t want)
+{
+	printf("%-62s %s\n", what, got == want ? "ok" : "FAIL");
+	if (got != want) {
+		printf("    got 0x%08x, wanted 0x%08x\n", got, want);
+		fails++;
+	}
+}
+
+static uint32_t handler(unsigned v) { return HANDLERS + v * 16; }
+static uint32_t pte(uint32_t pa, uint32_t flags) { return (pa >> 12) << 10 | flags; }
+
+#define KERNEL_FLAGS (PTE_V | PTE_R | PTE_W | PTE_X | PTE_A | PTE_D | PTE_G)
+#define URW (PTE_V | PTE_R | PTE_W | PTE_U | PTE_A | PTE_D)
+
+static void map_user(uint32_t l2, unsigned page, uint32_t pa, uint32_t flags)
+{
+	put32(l2 + page * 4, pte(pa, flags));
+}
+
+/* A fresh machine: reset, vectors, the page tables; translation off. */
+static void setup(bool extended)
+{
+	memset(&c, 0, sizeof c);
+	memset(ram, 0, sizeof ram);
+	c.bus.read = tr;
+	c.bus.write = tw;
+	c.extended = extended;
+	c33_reset(&c, KCODE);
+	c.sr[SR_TTBR] = TTBR;
+	for (unsigned v = 0; v < 256; v++)
+		put32(TTBR + v * 4, handler(v));
+	c.sr[SR_SP] = KSTACK;
+	c.sp_initialized = true;
+
+	/* Kernel: one global identity megapage over all of RAM. */
+	put32(ROOT1 + 0 * 4, pte(0, KERNEL_FLAGS));
+	put32(ROOT1 + 0x100 * 4, pte(L2_1, PTE_V));
+	map_user(L2_1, PG_CODE, UPA(PG_CODE), PTE_V | PTE_R | PTE_X | PTE_U | PTE_A);
+	map_user(L2_1, PG_DATA, UPA(PG_DATA), URW);
+	map_user(L2_1, PG_STACK2, UPA(PG_STACK2), URW);
+	map_user(L2_1, PG_STACK, UPA(PG_STACK), URW);
+	map_user(L2_1, PG_NOA, UPA(PG_NOA), URW & ~PTE_A);
+	map_user(L2_1, PG_NOD, UPA(PG_NOD), URW & ~PTE_D);
+	map_user(L2_1, PG_RO, UPA(PG_RO), PTE_V | PTE_R | PTE_U | PTE_A);
+	map_user(L2_1, PG_SUPER, UPA(PG_SUPER), URW & ~PTE_U);
+
+	/* A second address space: the data page maps elsewhere. */
+	put32(ROOT2 + 0 * 4, pte(0, KERNEL_FLAGS));
+	put32(ROOT2 + 0x100 * 4, pte(L2_2, PTE_V));
+	map_user(L2_2, PG_CODE, UPA(PG_CODE), PTE_V | PTE_R | PTE_X | PTE_U | PTE_A);
+	map_user(L2_2, PG_DATA, UPA(0x10), URW);
+	c.sr[SR_PTBR] = ROOT1 | 1;
+}
+
+static void mmu_on(void) { c.sr[SR_MMUCR] = MMUCR_E; }
+
+/* Enter user mode at pc with the given user stack: the state after reti. */
+static void to_user(uint32_t pc, uint32_t usp, uint32_t psr)
+{
+	c.sp_other = c.sr[SR_SP];
+	c.sr[SR_SP] = usp;
+	c.sr[SR_PSR] = PSR_U | psr;
+	c.pc = pc;
+}
+
+static void step(unsigned n)
+{
+	while (n--)
+		c33_step(&c);
+}
+
+/* ---- PE mode -------------------------------------------------------- */
+
+static void test_pe_mode(void)
+{
+	printf("\nPE mode keeps the extension invisible\n");
+	setup(false);
+	put16(KCODE, LLW(1, 2));
+	step(1);
+	check("ll.w raises undefined instruction (vector 3)", c.pc, handler(3));
+	check("IDIR records the word", c.sr[SR_IDIR] & 0xffff, LLW(1, 2));
+
+	static const uint16_t new_words[] = {
+		SCW(1, 2), TLBI_VA(1), TLBI_ALL, FENCE, 0x0310u
+	};
+	for (unsigned i = 0; i < sizeof new_words / sizeof new_words[0]; i++) {
+		setup(false);
+		put16(KCODE, new_words[i]);
+		step(1);
+		char what[80];
+		snprintf(what, sizeof what, "0x%04x is undefined", new_words[i]);
+		check(what, c.pc, handler(3));
+	}
+
+	setup(false);
+	c.r[1] = 0xffffffffu;
+	put16(KCODE, LD_SREG_R(SR_SOR, 1));
+	put16(KCODE + 2, LD_SREG_R(SR_DP, 1));
+	put16(KCODE + 4, LD_SREG_R(SR_USP, 1));
+	step(3);
+	check("writes to unimplemented special registers are NOPs",
+	      c.sr[SR_SOR] | c.sr[SR_DP] | c.sp_other, 0);
+
+	setup(false);
+	put32(KSTACK - 8, PSR_U | PSR_Z);
+	put32(KSTACK - 4, KCODE + 0x100);
+	c.sr[SR_SP] = KSTACK - 8;
+	put16(KCODE, RETI);
+	step(1);
+	check("reti masks PSR bit 12", c.sr[SR_PSR], PSR_Z);
+	check("reti returns", c.pc, KCODE + 0x100);
+}
+
+/* ---- privilege and stacks -------------------------------------------- */
+
+static void test_reset_state(void)
+{
+	printf("\nextended reset state\n");
+	setup(true);
+	check("PSR is supervisor", c.sr[SR_PSR], 0);
+	check("MMUCR is off", c.sr[SR_MMUCR], 0);
+	c.r[1] = 0xffffffffu;
+	put16(KCODE, LD_SREG_R(SR_MMUCR, 1));
+	put16(KCODE + 2, LD_SREG_R(SR_PSR, 1));
+	put16(KCODE + 4, LD_SREG_R(SR_PTBR, 1));
+	step(3);
+	check("MMUCR keeps only E", c.sr[SR_MMUCR], MMUCR_E);
+	check("ld.w %psr leaves U clear", c.sr[SR_PSR] & PSR_U, 0);
+	check("PTBR bits 11-8 read as zero", c.sr[SR_PTBR], 0xfffff0ffu);
+}
+
+static void test_reti_to_user(void)
+{
+	printf("\nreti to user mode and back through int\n");
+	setup(true);
+	put32(KSTACK - 8, PSR_U | PSR_IE);
+	put32(KSTACK - 4, UPA(PG_CODE));
+	c.sr[SR_SP] = KSTACK - 8;
+	c.r[1] = UPA(PG_STACK) + 0x100;
+	put16(KCODE, LD_SREG_R(SR_USP, 1));
+	put16(KCODE + 2, RETI);
+	step(2);
+	check("PSR.U set by reti", c.sr[SR_PSR], PSR_U | PSR_IE);
+	check("user SP is the USP bank", c.sr[SR_SP], UPA(PG_STACK) + 0x100);
+	check("SSP bank holds the popped kernel stack", c.sp_other, KSTACK);
+
+	c.r[1] = 0x12345678;
+	put16(UPA(PG_CODE), PUSH(1));
+	put16(UPA(PG_CODE) + 2, INT(0));
+	step(2);
+	check("user push lands on the user stack",
+	      get32(UPA(PG_STACK) + 0xfc), 0x12345678);
+	check("int 0 enters vector 12", c.pc, handler(12));
+	check("handler runs in supervisor mode", c.sr[SR_PSR] & (PSR_U | PSR_IE), 0);
+	check("frame is on the kernel stack", c.sr[SR_SP], KSTACK - 8);
+	check("frame return PC", get32(KSTACK - 4), UPA(PG_CODE) + 4);
+	check("frame PSR keeps U", get32(KSTACK - 8), PSR_U | PSR_IE);
+	put16(handler(12), LD_R_SREG(2, SR_USP));
+	put16(handler(12) + 2, RETI);
+	step(1);
+	check("%usp reads the user bank", c.r[2], UPA(PG_STACK) + 0xfc);
+	step(1);
+	check("reti returns to user mode", c.sr[SR_PSR] & PSR_U, PSR_U);
+	check("user SP restored", c.sr[SR_SP], UPA(PG_STACK) + 0xfc);
+	check("kernel SP restored", c.sp_other, KSTACK);
+}
+
+static void test_privilege(void)
+{
+	static const struct { const char *name; uint16_t insn; uint32_t r1; } cases[] = {
+		{ "psrclr 4", PSRCLR(4), 0 },
+		{ "psrset 4", PSRSET(4), 0 },
+		{ "ld.w %psr,%r1 changing IE", LD_SREG_R(SR_PSR, 1), 0 },
+		{ "ld.w %psr,%r1 changing IL", LD_SREG_R(SR_PSR, 1), PSR_IE | 3u << 8 },
+		{ "ld.w %ttbr,%r1", LD_SREG_R(SR_TTBR, 1), 0 },
+		{ "ld.w %r1,%ttbr", LD_R_SREG(1, SR_TTBR), 0 },
+		{ "ld.w %r1,%ptbr", LD_R_SREG(1, SR_PTBR), 0 },
+		{ "ld.w %mmucr,%r1", LD_SREG_R(SR_MMUCR, 1), 0 },
+		{ "ld.w %usp,%r1", LD_SREG_R(SR_USP, 1), 0 },
+		{ "ld.w %r1,%ssp", LD_R_SREG(1, SR_SSP), 0 },
+		{ "ld.w %r1,%cpuid", LD_R_SREG(1, SR_CPUID), 0 },
+		{ "reti", RETI, 0 },
+		{ "retd", RETD, 0 },
+		{ "brk", BRK, 0 },
+		{ "halt", HALT, 0 },
+		{ "tlbi.all", TLBI_ALL, 0 },
+		{ "tlbi.va %r1", TLBI_VA(1), 0 },
+	};
+
+	printf("\nprivileged operations from user mode raise vector 5\n");
+	for (unsigned i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+		setup(true);
+		put16(UPA(PG_CODE), cases[i].insn);
+		to_user(UPA(PG_CODE), UPA(PG_STACK) + 0x100, PSR_IE);
+		c.r[1] = cases[i].r1;
+		step(1);
+		char what[80];
+		snprintf(what, sizeof what, "%s: vector 5, FSR, FAR, state kept", cases[i].name);
+		bool ok = c.pc == handler(5) &&
+			  c.sr[SR_FSR] == (C33_FAULT_PRIVILEGE | 1u << 6) &&
+			  c.sr[SR_FAR] == UPA(PG_CODE) &&
+			  get32(KSTACK - 4) == UPA(PG_CODE) &&
+			  get32(KSTACK - 8) == (PSR_U | PSR_IE) &&
+			  c.sp_other == UPA(PG_STACK) + 0x100 &&
+			  c.r[1] == cases[i].r1 && !c.halted;
+		check(what, ok, 1);
+	}
+
+	printf("\noperations allowed in user mode\n");
+	setup(true);
+	c.r[1] = 0xabcd0000;
+	c.r[2] = PSR_U | PSR_IE | PSR_Z | PSR_C;
+	put16(UPA(PG_CODE), PSRSET(1));
+	put16(UPA(PG_CODE) + 2, LD_SREG_R(SR_TP, 1));
+	put16(UPA(PG_CODE) + 4, LD_R_SREG(3, SR_TP));
+	put16(UPA(PG_CODE) + 6, LD_R_SREG(4, SR_PSR));
+	put16(UPA(PG_CODE) + 8, LD_SREG_R(SR_PSR, 2));
+	put16(UPA(PG_CODE) + 10, FENCE);
+	to_user(UPA(PG_CODE), UPA(PG_STACK) + 0x100, PSR_IE);
+	step(6);
+	check("six user instructions complete", c.pc, UPA(PG_CODE) + 12);
+	check("%tp written and read in user mode", c.r[3], 0xabcd0000);
+	check("PSR readable in user mode", c.r[4], PSR_U | PSR_IE | PSR_Z);
+	check("ld.w %psr changes only the flags", c.sr[SR_PSR], PSR_U | PSR_IE | PSR_Z | PSR_C);
+}
+
+static void test_interrupt_from_user(void)
+{
+	printf("\nan interrupt in user mode uses the kernel stack\n");
+	setup(true);
+	put16(UPA(PG_CODE), NOP);
+	to_user(UPA(PG_CODE), 0xdead0000u, PSR_IE);
+	c33_raise_irq(&c, 20, 3);
+	step(1);
+	check("interrupt handler entered", c.pc, handler(20) + 2);
+	check("IL set, U and IE clear", c.sr[SR_PSR], 3u << 8);
+	check("frame on the kernel stack", get32(KSTACK - 4), UPA(PG_CODE));
+	check("any user SP value is harmless", c.sp_other, 0xdead0000u);
+}
+
+/* ---- translation ------------------------------------------------------ */
+
+/* Run one user instruction at the start of the code page with the MMU on. */
+static void user_insn(uint16_t insn)
+{
+	setup(true);
+	mmu_on();
+	put16(UPA(PG_CODE), insn);
+	put16(UPA(PG_CODE) + 2, NOP);
+	to_user(UVA(PG_CODE), UVA(PG_STACK) + 0x800, PSR_IE);
+}
+
+static void expect_fault(const char *what, uint32_t far, unsigned cause,
+			 unsigned access, uint32_t ret)
+{
+	char buf[120];
+	snprintf(buf, sizeof buf, "%s: vector 4", what);
+	check(buf, c.pc, handler(4));
+	snprintf(buf, sizeof buf, "%s: FSR", what);
+	check(buf, c.sr[SR_FSR], cause | access << 4 | 1u << 6);
+	snprintf(buf, sizeof buf, "%s: FAR", what);
+	check(buf, c.sr[SR_FAR], far);
+	snprintf(buf, sizeof buf, "%s: saved PC", what);
+	check(buf, get32(KSTACK - 4), ret);
+}
+
+static void test_translation(void)
+{
+	printf("\ntranslated loads and stores\n");
+	user_insn(LDW_R_RB(1, 2));
+	put32(UPA(PG_DATA) + 0x10, 0xcafef00d);
+	c.r[2] = UVA(PG_DATA) + 0x10;
+	step(1);
+	check("user load through a second-level entry", c.r[1], 0xcafef00d);
+
+	user_insn(LDW_RB_R(2, 1));
+	c.r[1] = 0x600df00d;
+	c.r[2] = UVA(PG_DATA) + 0x20;
+	step(1);
+	check("user store reaches the physical page", get32(UPA(PG_DATA) + 0x20), 0x600df00d);
+
+	setup(true);
+	mmu_on();
+	put16(KCODE, LDW_R_RB(1, 2));
+	put32(0x3000, 0x11223344);
+	c.r[2] = 0x3000;
+	step(1);
+	check("supervisor code and data through the global megapage", c.r[1], 0x11223344);
+
+	printf("\npage faults\n");
+	user_insn(LDW_R_RB(1, 2));
+	c.r[1] = 0x5a5a5a5a;
+	c.r[2] = UVA(PG_HOLE) + 4;
+	step(1);
+	expect_fault("second-level entry invalid", UVA(PG_HOLE) + 4,
+		     C33_FAULT_LEAF_INVALID, 1, UVA(PG_CODE));
+	check("destination register unchanged", c.r[1], 0x5a5a5a5a);
+
+	user_insn(LDW_R_RB(1, 2));
+	c.r[2] = 0x80000000u;
+	step(1);
+	expect_fault("root entry invalid", 0x80000000u, C33_FAULT_ROOT_INVALID, 1, UVA(PG_CODE));
+
+	user_insn(LDW_RB_R(2, 1));
+	c.r[2] = UVA(PG_RO);
+	step(1);
+	expect_fault("store to a read-only page", UVA(PG_RO), C33_FAULT_PERMISSION, 2, UVA(PG_CODE));
+
+	user_insn(LDW_R_RB(1, 2));
+	c.r[2] = UVA(PG_SUPER);
+	step(1);
+	expect_fault("user load from a supervisor page", UVA(PG_SUPER), C33_FAULT_USER, 1, UVA(PG_CODE));
+
+	user_insn(LDW_R_RB(1, 2));
+	c.r[2] = UVA(PG_NOA);
+	step(1);
+	expect_fault("load with A clear", UVA(PG_NOA), C33_FAULT_ACCESSED, 1, UVA(PG_CODE));
+
+	user_insn(LDW_R_RB(1, 2));
+	put32(UPA(PG_NOD), 0x77);
+	c.r[2] = UVA(PG_NOD);
+	step(1);
+	check("load with D clear succeeds", c.r[1], 0x77);
+	user_insn(LDW_RB_R(2, 1));
+	c.r[2] = UVA(PG_NOD);
+	step(1);
+	expect_fault("store with D clear", UVA(PG_NOD), C33_FAULT_DIRTY, 2, UVA(PG_CODE));
+
+	user_insn(BSET(2, 0));
+	c.r[2] = UVA(PG_RO);
+	step(1);
+	expect_fault("bset on a read-only page checks as a store", UVA(PG_RO),
+		     C33_FAULT_PERMISSION, 3, UVA(PG_CODE));
+
+	user_insn(NOP);
+	put32(ROOT1 + 0x200 * 4, pte(0x1000, PTE_V | PTE_R | PTE_A));
+	put16(UPA(PG_CODE), LDW_R_RB(1, 2));
+	c.r[2] = 0x80000000u;
+	step(1);
+	expect_fault("misaligned megapage", 0x80000000u, C33_FAULT_MEGAPAGE, 1, UVA(PG_CODE));
+
+	user_insn(LDW_R_RB(1, 2));
+	put32(ROOT1 + 0x201 * 4, 1u << 30 | PTE_V | PTE_R | PTE_U | PTE_A);
+	c.r[2] = 0x80400000u;
+	step(1);
+	expect_fault("physical address above 32 bits", 0x80400000u, C33_FAULT_PHYSICAL, 1, UVA(PG_CODE));
+
+	printf("\nsupervisor fetch from a user page\n");
+	setup(true);
+	mmu_on();
+	c.pc = UVA(PG_CODE);
+	step(1);
+	check("vector 4", c.pc, handler(4));
+	check("FSR: user page, fetch, supervisor", c.sr[SR_FSR], C33_FAULT_USER);
+}
+
+static void test_precise(void)
+{
+	printf("\nprecise restart (MMU.md 5.4)\n");
+
+	user_insn(LDW_R_RBP(1, 2));
+	c.r[1] = 0x1111;
+	c.r[2] = UVA(PG_HOLE);
+	step(1);
+	check("post-increment fault: vector 4", c.pc, handler(4));
+	check("post-increment fault: base register unchanged", c.r[2], UVA(PG_HOLE));
+	check("post-increment fault: destination unchanged", c.r[1], 0x1111);
+
+	/* pushn %r3 from 0x40004008: two stores land, the third faults. */
+	user_insn(PUSHN(3));
+	c.sr[SR_SP] = UVA(PG_STACK) + 8;
+	put32(UPA(PG_STACK) + 4, 0xaaaaaaaa);
+	put32(UPA(PG_STACK) + 0, 0xbbbbbbbb);
+	c.r[0] = 0; c.r[1] = 1; c.r[2] = 2; c.r[3] = 3;
+	step(1);
+	expect_fault("pushn across a page", UVA(PG_HOLE) + 0xffc,
+		     C33_FAULT_LEAF_INVALID, 2, UVA(PG_CODE));
+	check("pushn: user SP unchanged", c.sp_other, UVA(PG_STACK) + 8);
+	check("pushn: first store undone", get32(UPA(PG_STACK) + 4), 0xaaaaaaaa);
+	check("pushn: second store undone", get32(UPA(PG_STACK) + 0), 0xbbbbbbbb);
+
+	/* call.d at the end of the code page; the slot is in the data page,
+	   which is not executable. */
+	user_insn(NOP);
+	put16(UPA(PG_CODE) + 0xffe, CALLD_R(1));
+	c.pc = UVA(PG_CODE) + 0xffe;
+	c.r[1] = UVA(PG_CODE) + 0x100;
+	put32(UPA(PG_STACK) + 0x7fc, 0xcccccccc);
+	step(2);
+	expect_fault("delay slot fetch", UVA(PG_DATA), C33_FAULT_PERMISSION, 0,
+		     UVA(PG_CODE) + 0xffe);
+	check("call.d: user SP unchanged", c.sp_other, UVA(PG_STACK) + 0x800);
+	check("call.d: return address not pushed", get32(UPA(PG_STACK) + 0x7fc), 0xcccccccc);
+
+	user_insn(EXT(0));
+	put16(UPA(PG_CODE) + 2, LDW_R_RB(1, 2));
+	c.r[2] = UVA(PG_HOLE);
+	step(2);
+	expect_fault("ext then load", UVA(PG_HOLE), C33_FAULT_LEAF_INVALID, 1, UVA(PG_CODE));
+
+	printf("\nrepair with tlbi.va and retry (MMU.md 5.6)\n");
+	user_insn(LDW_R_RB(1, 2));
+	put32(UPA(PG_NOA), 0x4242);
+	c.r[2] = UVA(PG_NOA);
+	put16(handler(4), RETI);
+	step(1);
+	check("first access faults on A", c.sr[SR_FSR] & 0xf, C33_FAULT_ACCESSED);
+	map_user(L2_1, PG_NOA, UPA(PG_NOA), URW);
+	step(2);
+	check("without tlbi the stale entry faults again", c.pc, handler(4));
+	put16(handler(4), TLBI_VA(2));
+	put16(handler(4) + 2, RETI);
+	step(3);
+	check("after tlbi.va the retry loads", c.r[1], 0x4242);
+	check("and continues in user mode", c.pc, UVA(PG_CODE) + 2);
+}
+
+static void test_asid(void)
+{
+	printf("\naddress spaces\n");
+	user_insn(LDW_R_RB(1, 2));
+	put16(UPA(PG_CODE) + 2, LDW_R_RB(3, 2));
+	put32(UPA(PG_DATA), 0x1111);
+	put32(UPA(0x10), 0x2222);
+	c.r[2] = UVA(PG_DATA);
+	step(1);
+	c.sr[SR_PTBR] = ROOT2 | 2;
+	step(1);
+	check("ASID 1 loads from its own page", c.r[1], 0x1111);
+	check("ASID 2 loads from its own page without a flush", c.r[3], 0x2222);
+}
+
+static void test_llsc(void)
+{
+	printf("\nll.w and sc.w\n");
+	setup(true);
+	mmu_on();
+	put32(0x3000, 5);
+	c.r[2] = 0x3000;
+	c.r[3] = 9;
+	put16(KCODE, LLW(1, 2));
+	put16(KCODE + 2, SCW(3, 2));
+	step(2);
+	check("ll.w loads", c.r[1], 5);
+	check("sc.w stores with the reservation", get32(0x3000), 9);
+	check("sc.w sets Z on success", c.sr[SR_PSR] & PSR_Z, PSR_Z);
+
+	put16(KCODE + 4, SCW(1, 2));
+	step(1);
+	check("a second sc.w fails", get32(0x3000), 9);
+	check("and clears Z", c.sr[SR_PSR] & PSR_Z, 0);
+
+	setup(true);
+	put32(0x3000, 5);
+	c.r[2] = 0x3000;
+	c.r[3] = 9;
+	put16(KCODE, LLW(1, 2));
+	put16(KCODE + 2, INT(0));
+	put16(KCODE + 4, SCW(3, 2));
+	put16(handler(12), RETI);
+	step(4);
+	check("an exception and reti clear the reservation", get32(0x3000), 5);
+
+	setup(true);
+	put32(0x3000, 5);
+	c.r[2] = 0x3000;
+	c.r[4] = 0x3010;
+	put16(KCODE, LLW(1, 2));
+	put16(KCODE + 2, SCW(3, 4));
+	step(2);
+	check("sc.w to another line fails", c.sr[SR_PSR] & PSR_Z, 0);
+
+	setup(true);
+	put16(KCODE, EXT(0));
+	put16(KCODE + 2, LLW(1, 2));
+	step(2);
+	check("ext before ll.w is undefined", c.pc, handler(3));
+
+	user_insn(LLW(1, 2));
+	put16(UPA(PG_CODE) + 2, SCW(3, 2));
+	c.r[2] = UVA(PG_RO);
+	step(2);
+	expect_fault("sc.w on a read-only page", UVA(PG_RO), C33_FAULT_PERMISSION, 2,
+		     UVA(PG_CODE) + 2);
+}
+
+static void test_double_fault(void)
+{
+	printf("\ndouble faults stop the core (MMU.md 4.5)\n");
+	user_insn(INT(0));
+	c.sp_other = UVA(PG_HOLE) + 0x10;
+	c.r[5] = 0x5555;
+	step(1);
+	check("unmapped kernel stack: halted", c.halted, 1);
+	check("stage 1", c.df_stage, 1);
+	check("failing frame address", c.df_address, UVA(PG_HOLE) + 0xc);
+	check("recorded vector", c.df_vector, 12);
+	check("recorded return PC", c.df_pc, UVA(PG_CODE) + 2);
+	check("PSR unchanged", c.sr[SR_PSR], PSR_U | PSR_IE);
+	check("registers unchanged", c.r[5], 0x5555);
+
+	user_insn(INT(1));
+	put32(TTBR + 13 * 4, UVA(PG_HOLE));
+	step(1);
+	check("unmapped handler: halted", c.halted, 1);
+	check("stage 3", c.df_stage, 3);
+	check("failing handler address", c.df_address, UVA(PG_HOLE));
+	check("kernel stack untouched", c.sp_other, KSTACK);
+}
+
+static void test_misaligned(void)
+{
+	printf("\nmisaligned access keeps the PE rule\n");
+	user_insn(LDW_R_RB(1, 2));
+	c.r[2] = UVA(PG_DATA) + 2;
+	step(1);
+	check("vector 6", c.pc, handler(6));
+	check("saved PC is the load", get32(KSTACK - 4), UVA(PG_CODE));
+}
+
+int main(void)
+{
+	test_pe_mode();
+	test_reset_state();
+	test_reti_to_user();
+	test_privilege();
+	test_interrupt_from_user();
+	test_translation();
+	test_precise();
+	test_asid();
+	test_llsc();
+	test_double_fault();
+	test_misaligned();
+	printf("\n%s (%d failures)\n", fails ? "FAILED" : "all passed", fails);
+	return fails != 0;
+}

@@ -33,7 +33,7 @@ OBJS     = $(C33_OBJS) src/mem.o src/elf.o src/uart.o src/sdcard.o src/periph.o 
 PGO_PROFILE_ID := $(if $(PGO_USE),$(shell cksum '$(PGO_USE)' 2>/dev/null))
 FLAGS_CHANGED := $(shell printf '%s\n' '$(CC)' '$(CFLAGS)' '$(SDL_LIBS)' '$(PGO_PROFILE_ID)' | cmp -s - .build-flags || echo FORCE)
 
-.PHONY: all clean tables test test-isa test-irq test-exception test-lcd test-adc test-cmu test-timer test-sdramc test-chipid test-port test-dma test-gui-boot check difftest test-manual test-sleigh FORCE
+.PHONY: all clean tables test test-isa test-irq test-exception test-mmu test-lcd test-adc test-cmu test-timer test-sdramc test-chipid test-port test-dma test-gui-boot check difftest test-manual test-sleigh FORCE
 
 all: wremu
 
@@ -122,6 +122,11 @@ test-fast-cpu: tools/test_fast_cpu.c $(C33_OBJS) src/c33_jit.o src/c33_jit_enter
 test-exception: tools/test_exception.c $(C33_OBJS) src/model.o src/mem.o
 	$(CC) $(TEST_CFLAGS) -o /tmp/test_exception tools/test_exception.c $(C33_OBJS) src/model.o
 	/tmp/test_exception
+
+# The KV260 core's extended personality: kv260/MMU.md.
+test-mmu: tools/test_mmu.c $(C33_OBJS) src/model.o src/mem.o
+	$(CC) $(TEST_CFLAGS) -o /tmp/test_mmu tools/test_mmu.c $(C33_OBJS) src/model.o
+	/tmp/test_mmu
 
 # LCD sub-window (PIP) compositing, against grifo's own window arithmetic.
 test-lcd: tools/test_lcd.c src/lcd.o src/mem.o src/model.o
@@ -287,7 +292,7 @@ test-sleigh:
 	python3 tools/check_sleigh.py "$(S1C33_SLEIGH)"
 
 # Everything that can be checked without hardware.
-check: test-frontend-cpu test-frontend-native test-dma-write-deadline test-dma-timeline test-cpu-dma-order test-fetch-accounting test-a0-timing test-score-model test-uart test test-isa test-irq test-itc-select test-exception test-lcd test-adc test-cmu test-timer test-sdramc test-sdramc-fetch test-chipid test-port test-display test-sd test-sd-timing test-fat32-fixture test-mmc-power test-event-wait test-wdt test-wdt-reset test-dma test-gui-boot
+check: test-frontend-cpu test-frontend-native test-dma-write-deadline test-dma-timeline test-cpu-dma-order test-fetch-accounting test-a0-timing test-score-model test-uart test test-isa test-irq test-itc-select test-exception test-mmu test-lcd test-adc test-cmu test-timer test-sdramc test-sdramc-fetch test-chipid test-port test-display test-sd test-sd-timing test-fat32-fixture test-mmc-power test-event-wait test-wdt test-wdt-reset test-dma test-gui-boot
 
 .PHONY: test-frontend-cpu
 check: test-sdramc-deferred test-suspend test-fast-cpu

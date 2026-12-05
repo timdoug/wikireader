@@ -43,6 +43,58 @@ enum c33_sreg {
 #define PSR_IL_SHIFT 8
 #define PSR_IL_MASK  (0xfu << PSR_IL_SHIFT)
 
+/*
+ * The extended personality of the KV260 core (kv260/MMU.md). PE mode, the
+ * default, is the C33 PE; c->extended selects the extension at reset.
+ * The new special registers reuse numbers the PE leaves unimplemented.
+ */
+#define PSR_U        (1u << 12)   /* user mode */
+#define SR_PTBR      SR_LCO       /* root table address, ASID */
+#define SR_FAR       SR_LSA       /* fault address */
+#define SR_FSR       SR_LEA       /* fault status */
+#define SR_MMUCR     SR_SOR       /* bit 0: translation on */
+#define SR_TP        SR_DP        /* user thread pointer */
+#define SR_CPUID     SR_RSVD12    /* core number */
+#define MMUCR_E      1u
+#define C33_VECTOR_PAGE_FAULT 4
+#define C33_VECTOR_PRIVILEGE  5
+/* FSR.CAUSE values. */
+enum c33_fault_cause {
+	C33_FAULT_ROOT_INVALID = 1, C33_FAULT_LEAF_INVALID = 2,
+	C33_FAULT_PERMISSION = 3, C33_FAULT_USER = 4, C33_FAULT_ACCESSED = 5,
+	C33_FAULT_DIRTY = 6, C33_FAULT_MEGAPAGE = 7, C33_FAULT_PRIVILEGE = 8,
+	C33_FAULT_PHYSICAL = 9
+};
+/* Sv32 page table entry bits. */
+#define PTE_V (1u << 0)
+#define PTE_R (1u << 1)
+#define PTE_W (1u << 2)
+#define PTE_X (1u << 3)
+#define PTE_U (1u << 4)
+#define PTE_G (1u << 5)
+#define PTE_A (1u << 6)
+#define PTE_D (1u << 7)
+#define C33_TLB_SIZE 256u
+#define C33_UNDO_SIZE 32u
+
+struct c33_tlb_entry {
+	uint32_t vpn;       /* virtual address >> 12 */
+	uint32_t ppn;       /* physical address >> 12 */
+	uint8_t  flags;     /* PTE bits 7-0; G also set from a global table */
+	uint8_t  asid;
+	bool     valid;
+};
+
+/* Registers restored when an instruction unit faults (MMU.md 5.4). */
+struct c33_unit_state {
+	uint32_t r[16];
+	uint32_t sr[16];
+	uint32_t pc;
+	uint32_t sp_other;
+	uint32_t resv_line;
+	bool     resv_valid;
+};
+
 struct c33;
 
 /* Bus callbacks; the memory map lives outside the core. */
@@ -152,6 +204,31 @@ struct c33 {
 	uint64_t frontend_data_end, frontend_seen_clk;
 	bool     access_fault; /* current memory access took an exception */
 	bool     debug_mode;   /* brk/debug exception active until retd */
+
+	/*
+	 * Extended personality state (kv260/MMU.md); untouched in PE mode.
+	 * sr[SR_SP] is always the stack pointer of the current mode and
+	 * sp_other the other bank, so existing code keeps using sr[SR_SP].
+	 */
+	uint32_t sp_other;
+	bool     debug_u;      /* PSR.U latched by debug entry */
+	bool     resv_valid;   /* ll.w reservation */
+	uint32_t resv_line;    /* physical address of the reserved line */
+	bool     mmu_bypass;   /* physical access inside a translated step */
+	bool     rmw_access;   /* bset/bclr/bnot: check as a store first */
+	bool     unit_fault;   /* the current unit raised vector unit_vector */
+	unsigned unit_vector;
+	uint32_t unit_return;  /* saved PC for that exception */
+	uint32_t unit_pc;      /* first instruction of the current unit */
+	struct c33_unit_state unit;
+	unsigned undo_count;
+	struct { uint32_t addr, value; unsigned size; } undo[C33_UNDO_SIZE];
+	struct c33_tlb_entry tlb[C33_TLB_SIZE];
+	unsigned long tlb_misses;
+	/* Terminal double fault (MMU.md 4.5): the record the ARM side reads. */
+	bool     double_fault;
+	uint32_t df_pc, df_psr, df_address;
+	unsigned df_vector, df_stage;
 	uint64_t cycles;      /* instructions retired */
 	uint64_t clk;         /* MCLK cycles, per the manual's CLK lines */
 	bool     halted;
@@ -169,6 +246,10 @@ struct c33 {
 	 * reset clear them, below it to have them survive.
 	 */
 	char     reset_barrier__[0];
+
+	/* Personality input sampled at reset: false is the C33 PE, true the
+	   extended core of kv260/MMU.md. A board input, so reset keeps it. */
+	bool     extended;
 
 	struct c33_bus bus;
 	const unsigned *region_epoch;

@@ -239,11 +239,302 @@ void c33_dump_pcprofile_full(const struct c33 *c, FILE *out)
 
 void c33_raise_irq(struct c33 *c, unsigned vector, unsigned priority);
 
+/* ---- extended personality: translation and precise faults ------------
+ *
+ * kv260/MMU.md. Everything here runs only with c->extended set and is
+ * unreachable in PE mode.
+ *
+ * Precise faults use a snapshot rather than per-instruction pre-checks.
+ * Each instruction unit -- the first ext through its target, or a delayed
+ * branch through its slot -- starts by copying the registers, and the
+ * bytes each RAM store inside the unit replaces are logged. A page fault
+ * or privilege violation anywhere in the unit marks it; the step then puts
+ * the registers and the logged bytes back and enters the exception with
+ * the unit's first PC, so a unit either completes or is undone entirely.
+ */
+
+enum mmu_access { ACC_FETCH = 0, ACC_LOAD = 1, ACC_STORE = 2, ACC_RMW = 3 };
+
+static bool translating(const struct c33 *c)
+{
+	return c->extended && (c->sr[SR_MMUCR] & MMUCR_E) && !c->debug_mode &&
+	       !c->mmu_bypass;
+}
+
+/* Every tlbi is a full flush (permitted by MMU.md 5.7). */
+static void tlb_flush(struct c33 *c)
+{
+	for (unsigned i = 0; i < C33_TLB_SIZE; i++)
+		c->tlb[i].valid = false;
+}
+
+/* Walk the Sv32 tables for va: 0 with the leaf's page and flags, or a
+   fault cause. Table reads are physical. */
+static unsigned mmu_walk(struct c33 *c, uint32_t va, uint32_t *ppn, uint8_t *flags)
+{
+	uint32_t root = c->sr[SR_PTBR] & 0xfffff000u;
+	uint32_t pte = c->bus.read(c->bus.ctx, root + (va >> 22) * 4, 4);
+	bool global;
+
+	c->tlb_misses++;
+	if (!(pte & PTE_V))
+		return C33_FAULT_ROOT_INVALID;
+	if (pte & (PTE_R | PTE_W | PTE_X)) {
+		/* 4 MiB megapage */
+		if (pte >> 30)
+			return C33_FAULT_PHYSICAL;
+		if ((pte >> 10) & 0x3ffu)
+			return C33_FAULT_MEGAPAGE;
+		if ((pte & (PTE_R | PTE_W)) == PTE_W)
+			return C33_FAULT_PERMISSION;
+		*ppn = (pte >> 10) | ((va >> 12) & 0x3ffu);
+		*flags = (uint8_t)pte;
+		return 0;
+	}
+	if (pte & (PTE_D | PTE_A | PTE_U))
+		return C33_FAULT_PERMISSION;
+	if (pte >> 30)
+		return C33_FAULT_PHYSICAL;
+	global = pte & PTE_G;
+	pte = c->bus.read(c->bus.ctx,
+			  ((pte >> 10) << 12) + ((va >> 12) & 0x3ffu) * 4, 4);
+	if (!(pte & PTE_V))
+		return C33_FAULT_LEAF_INVALID;
+	if (!(pte & (PTE_R | PTE_W | PTE_X)) || (pte & (PTE_R | PTE_W)) == PTE_W)
+		return C33_FAULT_PERMISSION;
+	if (pte >> 30)
+		return C33_FAULT_PHYSICAL;
+	*ppn = pte >> 10;
+	*flags = (uint8_t)pte | (global ? PTE_G : 0);
+	return 0;
+}
+
+/* MMU.md 5.3, in the order the causes are reported. */
+static unsigned mmu_check(uint8_t flags, enum mmu_access acc, bool user)
+{
+	if (user && !(flags & PTE_U))
+		return C33_FAULT_USER;
+	if (!user && acc == ACC_FETCH && (flags & PTE_U))
+		return C33_FAULT_USER;
+	if (acc == ACC_FETCH ? !(flags & PTE_X) :
+	    acc == ACC_LOAD ? !(flags & PTE_R) : !(flags & PTE_W))
+		return C33_FAULT_PERMISSION;
+	if (!(flags & PTE_A))
+		return C33_FAULT_ACCESSED;
+	if (acc >= ACC_STORE && !(flags & PTE_D))
+		return C33_FAULT_DIRTY;
+	return 0;
+}
+
+/* Translate va for an access from the given mode: 0 and *pa, or a cause.
+   FAR, FSR and the unit state are left alone, so exception entry can
+   probe with it. */
+static unsigned mmu_translate(struct c33 *c, uint32_t va, enum mmu_access acc,
+			      bool user, uint32_t *pa)
+{
+	uint32_t vpn = va >> 12;
+	struct c33_tlb_entry *e = &c->tlb[vpn & (C33_TLB_SIZE - 1)];
+	uint8_t asid = (uint8_t)c->sr[SR_PTBR];
+	unsigned cause;
+
+	if (!e->valid || e->vpn != vpn ||
+	    (!(e->flags & PTE_G) && e->asid != asid)) {
+		uint32_t ppn;
+		uint8_t flags;
+
+		cause = mmu_walk(c, va, &ppn, &flags);
+		if (cause)
+			return cause;
+		*e = (struct c33_tlb_entry){ vpn, ppn, flags, asid, true };
+	}
+	cause = mmu_check(e->flags, acc, user);
+	if (cause)
+		return cause;
+	*pa = e->ppn << 12 | (va & 0xfffu);
+	return 0;
+}
+
+/* Mark the current unit as faulting; the first fault wins. */
+static void unit_raise(struct c33 *c, unsigned vector, uint32_t return_pc)
+{
+	if (c->unit_fault)
+		return;
+	c->unit_fault = true;
+	c->unit_vector = vector;
+	c->unit_return = return_pc;
+	c->access_fault = true;
+}
+
+/* Translate an access of the current instruction, raising a page fault
+   on failure. Returns false when the access must not happen. */
+static bool mmu_access(struct c33 *c, uint32_t va, enum mmu_access acc, uint32_t *pa)
+{
+	bool user;
+	unsigned cause;
+
+	if (c->unit_fault)
+		return false;
+	if (!translating(c)) {
+		*pa = va;
+		return true;
+	}
+	user = c->sr[SR_PSR] & PSR_U;
+	cause = mmu_translate(c, va, acc, user, pa);
+	if (!cause)
+		return true;
+	c->sr[SR_FAR] = va;
+	c->sr[SR_FSR] = cause | (unsigned)acc << 4 | (user ? 1u << 6 : 0);
+	unit_raise(c, C33_VECTOR_PAGE_FAULT, c->unit_pc);
+	return false;
+}
+
+static void privilege_fault(struct c33 *c)
+{
+	c->sr[SR_FAR] = c->cur_pc;
+	c->sr[SR_FSR] = C33_FAULT_PRIVILEGE | 1u << 6;
+	unit_raise(c, C33_VECTOR_PRIVILEGE, c->unit_pc);
+}
+
+/* Remember the bytes a store inside the unit replaces. Device registers
+   are not logged: they are supervisor mappings outside any page fault. */
+static void undo_record(struct c33 *c, uint32_t pa, unsigned size)
+{
+	uint32_t old = 0;
+
+	if (c->bus.region) {
+		uint32_t base, len;
+		uint8_t *p = c->bus.region(c->bus.ctx, pa, &base, &len);
+
+		if (!p || pa < base || pa - base > len - size)
+			return;
+		memcpy(&old, p + (pa - base), size);
+	} else {
+		old = c->bus.read(c->bus.ctx, pa, size);
+	}
+	if (c->undo_count == C33_UNDO_SIZE) {
+		c->halted = true;
+		c->fault = "unit undo log overflow";
+		return;
+	}
+	c->undo[c->undo_count].addr = pa;
+	c->undo[c->undo_count].size = size;
+	c->undo[c->undo_count].value = old;
+	c->undo_count++;
+}
+
+static void unit_begin(struct c33 *c, uint32_t at)
+{
+	c->unit_pc = at;
+	memcpy(c->unit.r, c->r, sizeof c->r);
+	memcpy(c->unit.sr, c->sr, sizeof c->unit.sr);
+	c->unit.pc = at;
+	c->unit.sp_other = c->sp_other;
+	c->unit.resv_valid = c->resv_valid;
+	c->unit.resv_line = c->resv_line;
+	c->undo_count = 0;
+}
+
+/* MMU.md 4.5: the core stops with a record for the ARM side. */
+static void double_fault(struct c33 *c, unsigned vector, uint32_t return_pc,
+			 unsigned stage, uint32_t address)
+{
+	c->double_fault = true;
+	c->df_pc = return_pc;
+	c->df_psr = c->sr[SR_PSR];
+	c->df_vector = vector;
+	c->df_stage = stage;
+	c->df_address = address;
+	c->halted = true;
+	c->fault = "double fault";
+	c->fault_pc = return_pc;
+	fprintf(stderr, "c33: double fault entering vector %u: stage %u, "
+		"address 0x%08x, pc 0x%08x, psr 0x%08x\n",
+		vector, stage, address, return_pc, c->sr[SR_PSR]);
+}
+
+/*
+ * Exception entry in extended mode (MMU.md 4.1): check the frame words,
+ * the vector and the handler's first fetch, then commit. A failed check
+ * is a double fault with all state left unchanged.
+ */
+static void enter_exception_ext(struct c33 *c, unsigned vector,
+				uint32_t return_pc, bool irq, unsigned level)
+{
+	bool user = c->sr[SR_PSR] & PSR_U;
+	bool xlat = (c->sr[SR_MMUCR] & MMUCR_E) && !c->debug_mode;
+	uint32_t ssp = user ? c->sp_other : c->sr[SR_SP];
+	uint32_t pa_pc = ssp - 4, pa_psr = ssp - 8, handler, pa, old;
+
+	if (xlat && mmu_translate(c, ssp - 4, ACC_STORE, false, &pa_pc)) {
+		double_fault(c, vector, return_pc, 1, ssp - 4);
+		return;
+	}
+	if (xlat && mmu_translate(c, ssp - 8, ACC_STORE, false, &pa_psr)) {
+		double_fault(c, vector, return_pc, 1, ssp - 8);
+		return;
+	}
+	handler = pc_value(c->bus.read(c->bus.ctx,
+				       c->sr[SR_TTBR] + vector * 4, 4));
+	if (xlat && mmu_translate(c, handler, ACC_FETCH, false, &pa)) {
+		double_fault(c, vector, return_pc, 3, handler);
+		return;
+	}
+
+	old = c->sr[SR_PSR];
+	if (user)
+		c->sp_other = c->sr[SR_SP];
+	c->sr[SR_SP] = ssp - 8;
+	c->bus.write(c->bus.ctx, pa_pc, 4, return_pc);
+	c->bus.write(c->bus.ctx, pa_psr, 4, old);
+	c->sr[SR_PSR] = old & ~(PSR_U | PSR_IE);
+	if (irq)
+		c->sr[SR_PSR] = (c->sr[SR_PSR] & ~PSR_IL_MASK) |
+				(level << PSR_IL_SHIFT);
+	c->resv_valid = false;
+	c->pc = handler;
+	c->n_ext = 0;
+	c->delay_pending = false;
+	c->frontend_step = false;
+	c->frontend_valid = false;
+}
+
+/* Undo the faulting unit and enter its exception. */
+static void unit_unwind(struct c33 *c)
+{
+	uint32_t far = c->sr[SR_FAR], fsr = c->sr[SR_FSR];
+
+	while (c->undo_count) {
+		c->undo_count--;
+		c->bus.write(c->bus.ctx, c->undo[c->undo_count].addr,
+			     c->undo[c->undo_count].size,
+			     c->undo[c->undo_count].value);
+	}
+	memcpy(c->r, c->unit.r, sizeof c->r);
+	memcpy(c->sr, c->unit.sr, sizeof c->unit.sr);
+	c->sr[SR_FAR] = far;
+	c->sr[SR_FSR] = fsr;
+	c->pc = c->unit.pc;
+	c->sp_other = c->unit.sp_other;
+	c->resv_valid = c->unit.resv_valid;
+	c->resv_line = c->unit.resv_line;
+	c->n_ext = 0;
+	c->delay_pending = false;
+	c->unit_fault = false;
+	c->access_fault = false;
+	enter_exception_ext(c, c->unit_vector, c->unit_return, false, 0);
+}
+
 static bool misaligned(struct c33 *c, uint32_t a, unsigned sz)
 {
 	if (sz < 2 || (a & (sz - 1)) == 0)
 		return false;
 
+	if (c->extended) {
+		/* PE rule: the saved PC is the load or store itself. */
+		c->misaligned_hits++;
+		unit_raise(c, VECTOR_ADDRESS_MISALIGNED, c->cur_pc);
+		return true;
+	}
 	c->misaligned_hits++;
 	if (c->misaligned_hits <= 8)
 		fprintf(stderr, "misaligned %u-byte access at 0x%08x from pc 0x%08x\n",
@@ -361,7 +652,12 @@ static bool frontend_code_overlap(const struct c33 *c, uint32_t a, unsigned size
 static uint32_t rd(struct c33 *c, uint32_t a, unsigned sz)
 {
 	c->touches++;
+	if (c->extended && c->unit_fault)
+		return 0;
 	if (misaligned(c, a, sz))
+		return 0;
+	if (c->extended &&
+	    !mmu_access(c, a, c->rmw_access ? ACC_RMW : ACC_LOAD, &a))
 		return 0;
 	data_wait(c, MEM_CPU_READ, a, sz);
 
@@ -390,12 +686,119 @@ static uint32_t rd(struct c33 *c, uint32_t a, unsigned sz)
 static void wr(struct c33 *c, uint32_t a, unsigned sz, uint32_t v)
 {
 	c->touches++;
+	if (c->extended && c->unit_fault)
+		return;
 	if (misaligned(c, a, sz))
 		return;
+	if (c->extended) {
+		if (!mmu_access(c, a, c->rmw_access ? ACC_RMW : ACC_STORE, &a))
+			return;
+		undo_record(c, a, sz);
+	}
 	data_wait(c, MEM_CPU_WRITE, a, sz);
 	c->bus.write(c->bus.ctx, a, sz, v);
 	if (c->frontend_step && frontend_code_overlap(c, a, sz))
 		c->frontend_code_dirty = true;
+}
+
+/*
+ * The instructions of the extended personality (MMU.md 5.7, 7, 8). They sit
+ * in encodings every C33 core leaves unassigned, so the decoder reports
+ * them as invalid. Returns true when insn is one of them.
+ */
+static bool ext_insn(struct c33 *c, uint16_t insn)
+{
+	bool user = c->sr[SR_PSR] & PSR_U;
+	unsigned rx = insn & 0xfu, ry = (insn >> 4) & 0xfu;
+	uint32_t va, pa, v;
+
+	if (c->n_ext)
+		return false;                   /* ext before them: undefined */
+	if ((insn & 0xffc0u) == 0x0300u) {
+		unsigned sub = (insn >> 4) & 3u;
+
+		if (sub >= 2 && rx)
+			return false;
+		if (sub == 3)
+			return true;            /* fence: emulated stores complete at once */
+		if (user)
+			privilege_fault(c);
+		else
+			tlb_flush(c);           /* tlbi.va, tlbi.asid, tlbi.all */
+		return true;
+	}
+	if ((insn & 0xff00u) == 0xaf00u) {      /* ll.w %rx,[%ry] */
+		va = c->r[ry];
+		if (misaligned(c, va, 4) || !mmu_access(c, va, ACC_LOAD, &pa))
+			return true;
+		c->mmu_bypass = true;
+		v = rd(c, pa, 4);
+		c->mmu_bypass = false;
+		if (!c->unit_fault) {
+			c->r[rx] = v;
+			c->resv_valid = true;
+			c->resv_line = pa & ~15u;
+		}
+		return true;
+	}
+	if ((insn & 0xff00u) == 0x0500u) {      /* sc.w %rx,[%ry] */
+		bool held;
+
+		va = c->r[ry];
+		if (misaligned(c, va, 4) || !mmu_access(c, va, ACC_STORE, &pa))
+			return true;
+		held = c->resv_valid && c->resv_line == (pa & ~15u);
+		c->resv_valid = false;
+		if (held) {
+			c->mmu_bypass = true;
+			wr(c, pa, 4, c->r[rx]);
+			c->mmu_bypass = false;
+		}
+		if (held && !c->unit_fault)
+			c->sr[SR_PSR] |= PSR_Z;
+		else
+			c->sr[SR_PSR] &= ~PSR_Z;
+		return true;
+	}
+	return false;
+}
+
+static bool sreg_privileged(unsigned reg)
+{
+	return reg == SR_TTBR || reg == SR_PTBR || reg == SR_FAR ||
+	       reg == SR_FSR || reg == SR_MMUCR || reg == SR_CPUID ||
+	       reg == SR_USP || reg == SR_SSP;
+}
+
+/* MMU.md 3.2: operations that raise a privilege violation in user mode. */
+static bool privileged(const struct c33 *c, uint8_t op,
+		       const struct c33_form *f, uint16_t insn)
+{
+	switch (op) {
+	case OP_PSRSET:
+	case OP_PSRCLR:
+		return fld(insn, &f->f[0]) == 4;
+	case OP_RETI:
+	case OP_RETD:
+	case OP_BRK:
+	case OP_HALT:
+	case OP_SLP:
+		return true;
+	case OP_LD_W:
+		if (f->sreg == 1) {
+			unsigned reg = insn & 0xfu;
+
+			if (reg == SR_PSR)
+				return ((c->r[fld(insn, &f->f[0])] ^ c->sr[SR_PSR]) &
+					(PSR_IE | PSR_IL_MASK)) != 0;
+			return sreg_privileged(reg);
+		}
+		if (f->sreg == 2)
+			return sreg_privileged((insn >> 4) & 0xfu);
+		return false;
+	default:
+		return false;
+	}
 }
 
 static uint32_t rd_functional(struct c33 *cpu, struct c33_functional_memory *fast,
@@ -870,6 +1273,11 @@ static void take_irq(struct c33 *c)
 	if (!target)
 		return;              /* no handler installed yet */
 
+	if (c->extended) {
+		enter_exception_ext(c, c->irq_vector, c->pc, true, c->irq_priority);
+		c->irqs_taken++;
+		return;
+	}
 	c->sr[SR_SP] -= 4;
 	c->bus.write(c->bus.ctx, c->sr[SR_SP], 4, c->pc);
 	c->sr[SR_SP] -= 4;
@@ -891,6 +1299,10 @@ static void take_exception(struct c33 *c, unsigned vector, uint32_t return_pc)
 {
 	if (c->frontend_step && c->clk * 4 < c->frontend.now)
 		c->clk = (c->frontend.now + 3) / 4;
+	if (c->extended) {
+		enter_exception_ext(c, vector, return_pc, false, 0);
+		return;
+	}
 	uint32_t target = c->bus.read(c->bus.ctx,
 				      c->sr[SR_TTBR] + vector * 4, 4);
 
@@ -920,6 +1332,21 @@ static void take_nmi(struct c33 *c)
 /* Architectural restrictions on the special-register transfer forms. */
 static bool read_sreg(const struct c33 *c, unsigned reg, uint32_t *value)
 {
+	bool user = c->sr[SR_PSR] & PSR_U;
+
+	if (c->extended)
+		switch (reg) {
+		case SR_PTBR: case SR_FAR: case SR_FSR: case SR_MMUCR:
+		case SR_TP: case SR_CPUID:
+			*value = c->sr[reg];
+			return true;
+		case SR_USP:
+			*value = user ? c->sr[SR_SP] : c->sp_other;
+			return true;
+		case SR_SSP:
+			*value = user ? c->sp_other : c->sr[SR_SP];
+			return true;
+		}
 	switch (reg) {
 	case SR_PSR: case SR_SP: case SR_ALR: case SR_AHR:
 	case SR_TTBR: case SR_IDIR: case SR_DBBR:
@@ -932,6 +1359,33 @@ static bool read_sreg(const struct c33 *c, unsigned reg, uint32_t *value)
 
 static void write_sreg(struct c33 *c, unsigned reg, uint32_t value)
 {
+	bool user = c->sr[SR_PSR] & PSR_U;
+
+	if (c->extended)
+		switch (reg) {
+		case SR_PSR:
+			/* ld.w %psr leaves U alone (MMU.md 3.1). */
+			c->sr[reg] = psr_value(value) | (c->sr[reg] & PSR_U);
+			return;
+		case SR_PTBR:
+			c->sr[reg] = value & 0xfffff0ffu;
+			return;
+		case SR_MMUCR:
+			c->sr[reg] = value & MMUCR_E;
+			return;
+		case SR_TP:
+			c->sr[reg] = value;
+			return;
+		case SR_FAR: case SR_FSR: case SR_CPUID:
+			return;             /* read only */
+		case SR_USP:
+			*(user ? &c->sr[SR_SP] : &c->sp_other) = value & ~3u;
+			return;
+		case SR_SSP:
+			*(user ? &c->sp_other : &c->sr[SR_SP]) = value & ~3u;
+			c->sp_initialized = true;
+			return;
+		}
 	switch (reg) {
 	case SR_PSR:
 		c->sr[reg] = psr_value(value);
@@ -1058,6 +1512,14 @@ void step(struct c33 *c, struct c33_functional_memory *fast)
 
 	uint32_t at = c->pc;
 	c->access_fault = false;
+	if (c->extended) {
+		if (c->halted)
+			return;             /* a double fault while taking an interrupt */
+		c->unit_fault = false;
+		c->rmw_access = false;
+		if (!c->n_ext && !c->delay_pending)
+			unit_begin(c, at);
+	}
 
 	/* A syscall has returned once execution resumes past its .short. */
 	if (!fast && c->trace_syscalls && c->sysret_pc && at == c->sysret_pc) {
@@ -1104,6 +1566,12 @@ void step(struct c33 *c, struct c33_functional_memory *fast)
 		   program is no longer going to, and it could not have started on the
 		   target any earlier than this. */
 		c->fetch_seq = at + 2;
+		/* fetch_at is the physical address; at stays virtual. */
+		uint32_t fetch_at = at;
+		if (c->extended && !mmu_access(c, at, ACC_FETCH, &fetch_at)) {
+			unit_unwind(c);
+			return;
+		}
 		uint64_t before_fetch = c->clk;
 		uint64_t fetch_delay = 0;
 		if (c->bus.fetch_wait)
@@ -1112,7 +1580,11 @@ void step(struct c33 *c, struct c33_functional_memory *fast)
 			fetch_delay = c->bus.wait(c->bus.ctx, MEM_CPU_FETCH, at, 2, before_fetch);
 		complete_wait(c, before_fetch, fetch_delay);
 		bool explicit_fetch = false;
-		if (c->clk == before_fetch)
+		if (c->extended) {
+			/* The local frontend reads internal RAM by physical address. */
+			c->frontend_valid = false;
+			c->frontend_step = false;
+		} else if (c->clk == before_fetch)
 			explicit_fetch = frontend_start(c, at, &insn);
 		else {
 			c->frontend_valid = false;
@@ -1163,25 +1635,25 @@ void step(struct c33 *c, struct c33_functional_memory *fast)
 			 * an address near 0xffffffff, letting a wild PC index far outside the
 			 * region. A stray jump is exactly when this path must not misbehave.
 			 */
-			if (at >= c->fetch_lo && at < c->fetch_hi && c->fetch_hi - at >= 2) {
-				memcpy(&insn, c->fetch_ptr + (at - c->fetch_lo), 2);
+			if (fetch_at >= c->fetch_lo && fetch_at < c->fetch_hi && c->fetch_hi - fetch_at >= 2) {
+				memcpy(&insn, c->fetch_ptr + (fetch_at - c->fetch_lo), 2);
 			} else if (c->bus.region) {
 				uint32_t base, len;
-				uint8_t *p = c->bus.region(c->bus.ctx, at, &base, &len);
-				if (p && at >= base && at - base <= len - 2) {
+				uint8_t *p = c->bus.region(c->bus.ctx, fetch_at, &base, &len);
+				if (p && fetch_at >= base && fetch_at - base <= len - 2) {
 					c->fetch_ptr = p;
 					c->fetch_lo  = base;
 					c->fetch_hi  = base + len;
-					memcpy(&insn, p + (at - base), 2);
+					memcpy(&insn, p + (fetch_at - base), 2);
 				} else {
 					/* Fetch timing was charged above. This remains an
 					 * instruction fetch, without another CPU data access. */
-					insn = (uint16_t)c->bus.read(c->bus.ctx, at, 2);
+					insn = (uint16_t)c->bus.read(c->bus.ctx, fetch_at, 2);
 					if (c->access_fault)
 						return;
 				}
 			} else {
-				insn = (uint16_t)c->bus.read(c->bus.ctx, at, 2);
+				insn = (uint16_t)c->bus.read(c->bus.ctx, fetch_at, 2);
 				if (c->access_fault)
 					return;
 			}
@@ -1192,6 +1664,15 @@ void step(struct c33 *c, struct c33_functional_memory *fast)
 	c->last_insn = insn;
 	const struct c33_form *f = &c33_forms[c33_form_of[insn]];
 	uint8_t op = pe_encoding_valid(insn) ? f->op : OP_INVALID;
+	if (c->extended) {
+		if (op == OP_INVALID && ext_insn(c, insn))
+			op = OP_NOP;
+		else if ((c->sr[SR_PSR] & PSR_U) && privileged(c, op, f, insn))
+			privilege_fault(c);
+		if (c->unit_fault)
+			op = OP_NOP;            /* unwound after the switch */
+		c->rmw_access = op == OP_BSET || op == OP_BCLR || op == OP_BNOT;
+	}
 	if (!fast && c->profile)
 		c->opcount[op]++;
 	unsigned bucket = C33_PCBUCKET(at);
@@ -1833,13 +2314,28 @@ void step(struct c33 *c, struct c33_functional_memory *fast)
 		 * branch through its vector.  This is deliberately not the normal
 		 * exception stack frame.  Hardware and NMI interrupts remain
 		 * pending while the processor is in debug mode.
+		 *
+		 * Extended mode (MMU.md 4.4): the debug area is physical, and
+		 * entry latches PSR.U and clears it.
 		 */
+		if (c->extended)
+			c->mmu_bypass = true;
 		step_write(c->sr[SR_DBBR] + 0x08, 4, c->pc);
 		step_write(c->sr[SR_DBBR] + 0x0c, 4, c->r[0]);
 		if (!c->access_fault) {
 			c->pc = pc_value(step_read(c->sr[SR_DBBR], 4));
 			if (!c->access_fault)
 				c->debug_mode = true;
+		}
+		c->mmu_bypass = false;
+		if (c->extended && c->debug_mode) {
+			c->debug_u = c->sr[SR_PSR] & PSR_U;
+			if (c->debug_u) {
+				uint32_t ssp = c->sp_other;
+				c->sp_other = c->sr[SR_SP];
+				c->sr[SR_SP] = ssp;
+				c->sr[SR_PSR] &= ~PSR_U;
+			}
 		}
 		break;
 
@@ -1858,6 +2354,10 @@ void step(struct c33 *c, struct c33_functional_memory *fast)
 	 */
 	case OP_INT: {
 		uint32_t vec = 12u + ((uint32_t)a & 3u);
+		if (c->extended) {
+			take_exception(c, vec, c->pc);
+			break;
+		}
 		uint32_t target = step_read(c->sr[SR_TTBR] + vec * 4, 4);
 
 		if (a == 1) {
@@ -1897,6 +2397,26 @@ void step(struct c33 *c, struct c33_functional_memory *fast)
 	case OP_RETI: {
 		/* The manual orders these reads PC first, then PSR, then SP update. */
 		uint32_t sp = c->sr[SR_SP];
+		if (c->extended) {
+			/* MMU.md 4.2: U comes from the frame; to user mode the
+			   stack pointer switches to the user bank. */
+			uint32_t target = step_read(sp + 4, 4);
+			uint32_t status = step_read(sp, 4);
+			if (c->access_fault)
+				break;
+			uint32_t psr = psr_value(status) | (status & PSR_U);
+			c->pc = pc_value(target);
+			c->sr[SR_SP] = sp + 8;
+			if (psr & PSR_U) {
+				uint32_t usp = c->sp_other;
+				c->sp_other = c->sr[SR_SP];
+				c->sr[SR_SP] = usp;
+			}
+			c->sr[SR_PSR] = psr;
+			c->resv_valid = false;
+			c->nmi_active = false;
+			break;
+		}
 		uint32_t target = step_read(sp + 4, 4);
 		if (c->access_fault)
 			break;
@@ -1919,6 +2439,13 @@ void step(struct c33 *c, struct c33_functional_memory *fast)
 			if (!c->access_fault)
 				c->debug_mode = false;
 		}
+		if (c->extended && !c->debug_mode && c->debug_u) {
+			uint32_t usp = c->sp_other;
+			c->sp_other = c->sr[SR_SP];
+			c->sr[SR_SP] = usp;
+			c->sr[SR_PSR] |= PSR_U;
+			c->debug_u = false;
+		}
 		break;
 
 	default:
@@ -1928,6 +2455,11 @@ void step(struct c33 *c, struct c33_functional_memory *fast)
 
 #undef step_read
 #undef step_write
+
+	if (c->extended && c->unit_fault) {
+		unit_unwind(c);
+		return;
+	}
 
 	/*
 	 * ext prefixes modify exactly the next instruction. Any that the
