@@ -33,6 +33,7 @@
 #include "port.h"
 #include "eeprom.h"
 #include "sdramc.h"
+#include "cachesim.h"
 #include "dma.h"
 
 struct cpu_data_events {
@@ -817,6 +818,8 @@ int main(int argc, char **argv)
 	port_attach(&mem, &port, &itc);
 
 	struct sdramc sdramc, sdramc_at_open, sdramc_at_close;
+	if (cachesim_init())
+		sdramc_access_hook = cachesim_access;
 	uint64_t *row_hist_at_open = calloc(SDRAMC_ROW_HIST_ROWS, sizeof *row_hist_at_open);
 	struct sdramc_pair *pair_hist_at_open = calloc(SDRAMC_PAIR_HIST_SIZE, sizeof *pair_hist_at_open);
 	uint64_t *row_hist_at_close = calloc(SDRAMC_ROW_HIST_ROWS, sizeof *row_hist_at_close);
@@ -2009,6 +2012,7 @@ done:
 			c33_dump_pcprofile(&cpu, stdout);
 	}
 	model_describe(stdout);
+	cachesim_finish(cpu.clk);
 	printf("--- cmu: %lu writes, %lu blocked while protected, mclk %u Hz ---\n",
 	       cmu.writes, cmu.blocked, cmu_mclk_hz(&cmu));
 	printf("--- cmu gates: %lu spi, %lu efsif0, %lu efsif1 accesses while"

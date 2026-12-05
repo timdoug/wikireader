@@ -27,7 +27,7 @@ override CFLAGS += $(if $(filter 1,$(LTO)),-flto) $(PGO_FLAGS) $(SDL_CFLAGS)
 # Exercise the optimized objects without applying that profile to test code.
 TEST_CFLAGS = $(filter-out -fprofile-instr-use=% -Werror=profile-instr-out-of-date,$(CFLAGS))
 C33_OBJS = src/c33.o src/frontend.o
-OBJS     = $(C33_OBJS) src/mem.o src/elf.o src/uart.o src/sdcard.o src/periph.o src/lcd.o src/display.o src/touch.o src/timer.o src/wdt.o src/itc.o src/cmu.o src/port.o src/eeprom.o src/sdramc.o src/dma.o src/model.o src/main.o src/c33_jit.o src/c33_jit_enter.o
+OBJS     = $(C33_OBJS) src/mem.o src/elf.o src/uart.o src/sdcard.o src/periph.o src/lcd.o src/display.o src/touch.o src/timer.o src/wdt.o src/itc.o src/cmu.o src/port.o src/eeprom.o src/sdramc.o src/cachesim.o src/dma.o src/model.o src/main.o src/c33_jit.o src/c33_jit_enter.o
 # Hash the profile as well as its path: merging new data into the same file
 # must invalidate objects, even on make versions with coarse timestamps.
 PGO_PROFILE_ID := $(if $(PGO_USE),$(shell cksum '$(PGO_USE)' 2>/dev/null))

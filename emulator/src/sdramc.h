@@ -126,5 +126,7 @@ void sdramc_set_events(struct sdramc *s, uint64_t *clock,
                       void (*events)(void *ctx), void *ctx);
 /* Fetch timing without generic CPU data/MMIO arbitration for SDRAM. */
 uint64_t sdramc_fetch_wait(void *ctx, uint32_t addr, uint64_t now);
+/* Called with every SDRAM access when set, for measurement tools. */
+extern void (*sdramc_access_hook)(enum mem_access access, uint32_t addr, uint64_t mclk);
 
 #endif /* SDRAMC_H */

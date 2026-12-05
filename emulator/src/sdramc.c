@@ -989,6 +989,8 @@ static uint64_t deferred_iq_fetch(struct sdramc *s, uint32_t addr, uint64_t now)
 	return wait;
 }
 
+void (*sdramc_access_hook)(enum mem_access access, uint32_t addr, uint64_t mclk);
+
 static uint64_t sdramc_wait(void *ctx, enum mem_access access, uint32_t addr,
 			    unsigned size, uint64_t mclk_now)
 {
@@ -998,6 +1000,8 @@ static uint64_t sdramc_wait(void *ctx, enum mem_access access, uint32_t addr,
 	    !(s->reg[OFF_INI] & SDON) || !(s->reg[OFF_APP] & APPON) ||
 	    !s->initialised)
 		return 0;
+	if (sdramc_access_hook)
+		sdramc_access_hook(access, addr, mclk_now);
 	if (model.iq_deferred) {
 		current_kind = access;
 		deferred_iq_advance(s, now);
