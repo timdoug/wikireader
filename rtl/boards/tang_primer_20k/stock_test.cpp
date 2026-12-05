@@ -636,7 +636,7 @@ int main(int argc, char **argv)
     Ddr3 ddr{memory};
     Console console;
     Panel panel;
-    CycleProfile profile, from_key, from_tap;
+    CycleProfile profile, from_tap;
     soc.app_clk = 0;
     soc.reset_n = 0;
     soc.buttons = 0;
@@ -646,9 +646,9 @@ int main(int argc, char **argv)
     soc.touch_sda_in = 1;
     soc.sd_miso = 1;
 
-    // The first tick at which the frame buffer held each expected image,
-    // sampled every millisecond.
-    unsigned image_tick[3] = {0, 0, 0};
+    // Sample boot and article latency every millisecond. The search
+    // repaint follows a UI timer, so only check its scanned pixels.
+    unsigned keyboard_tick = 0, article_image_tick = 0;
     Pixels image;
     uint32_t last_pc = 0;
     std::array<uint32_t, 48> recent_pc{};
@@ -698,20 +698,17 @@ int main(int argc, char **argv)
         advance_app(cpu_rising + cpu_half_period);
         if (wide_tick != 0)
             profile.count(activity, soc.retire_valid, step);
-        if (touch.query_tick == tick || touch.article_press == tick || new_frame || !kernel_started) {
+        if (touch.article_press == tick || new_frame || !kernel_started) {
             profile.blocks = card.device.blocks_read;
             profile.ddr_reads = ddr.reads;
         }
-        if (touch.query_tick == tick)
-            from_key = profile;
         if (touch.article_press == tick)
             from_tap = profile;
         if (check_ui && kernel_started && tick % (clock_hz / 1000) == 0) {
-            unsigned phase = touch.article_press ? 2 : touch.query_tick ? 1 : 0;
-            const Pixels &expected = phase == 2 ? article : phase == 1 ? typed : keyboard;
-            bool wanted = phase == 0 || (phase == 1 && check_touch) || (phase == 2 && check_article);
-            if (wanted && !image_tick[phase] && guest_image(soc, image) && image == expected)
-                image_tick[phase] = tick;
+            if (touch.article_press && !article_image_tick && guest_image(soc, image) && image == article)
+                article_image_tick = tick;
+            else if (!touch.query_tick && !keyboard_tick && guest_image(soc, image) && image == keyboard)
+                keyboard_tick = tick;
         }
         if (wide_tick < 16)
             continue;
@@ -806,18 +803,13 @@ int main(int argc, char **argv)
                             "(%u cycles from tap, %u total, %u DDR3 reads)\n",
                             query, tick - touch.article_press, tick, ddr.reads);
                 std::printf("Frame buffer held the article %u cycles after the tap\n",
-                            image_tick[2] - touch.article_press);
+                            article_image_tick - touch.article_press);
                 profile.report("article", from_tap);
                 result = 0;
                 break;
             }
             if (touch.query_tick && !touch.article_tick && panel.frame == typed) {
-                std::printf("Stock search screen matches after typing %s on the GT911 panel "
-                            "(%u cycles from final key, %u total, %u DDR3 reads)\n",
-                            query, tick - touch.query_tick, tick, ddr.reads);
-                std::printf("Frame buffer held the search results %u cycles after the final key\n",
-                            image_tick[1] - touch.query_tick);
-                profile.report("search", from_key);
+                std::printf("Stock search screen matches after typing %s on the GT911 panel\n", query);
                 if (!check_article) {
                     result = 0;
                     break;
@@ -827,7 +819,7 @@ int main(int argc, char **argv)
             if (!touch.start_tick && panel.frame == keyboard) {
                 std::printf("Stock search keyboard matches the reference framebuffer "
                             "(%u cycles, %u DDR3 reads)\n", tick, ddr.reads);
-                std::printf("Frame buffer held the keyboard after %u cycles\n", image_tick[0]);
+                std::printf("Frame buffer held the keyboard after %u cycles\n", keyboard_tick);
                 profile.report("boot", {});
                 if (!check_touch) {
                     result = 0;
