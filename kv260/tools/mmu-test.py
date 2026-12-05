@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Boot the MMU kernel on wremu-kv260's extended core and run mmutest.
+"""Boot the MMU kernel on the extended core and run mmutest: in wremu-kv260,
+in the fabric testbench, or on the board through c33-linuxd.
 
     mmu-test.py --disk IMAGE --mmutest BINARY [--kernel VMLINUX] [--dtb DTB]
                 [--emulator PROGRAM] [--core-time] [--ram MIB]
@@ -90,7 +91,8 @@ def main():
     ap.add_argument("--mmutest", default=ARTIFACTS / "mmutest")
     ap.add_argument("--emulator", default=ROOT / "emulator/wremu-kv260",
                     help="wremu-kv260, kv260/build/wremu-kv260-rtl for the "
-                    "RTL core, or kv260/build/linux-test for the fabric")
+                    "RTL core, kv260/build/linux-test for the fabric, or "
+                    "c33-linuxd on the board")
     ap.add_argument("--core-time", action="store_true",
                     help="pass -c: the timers count core clocks")
     ap.add_argument("--ram", type=int,
@@ -147,8 +149,9 @@ def main():
             ok = compile_tests(until, send, lambda: out)
         send("poweroff")
         # wremu-kv260 and wremu-kv260-rtl print "kv260: stopped (power
-        # off)", and linux-test prints "linux-test: stopped (power off)".
-        powered_off = until(re.compile(rb"(kv260|linux-test): stopped \(power off\)"))
+        # off)", linux-test prints "linux-test: stopped (power off)" and
+        # c33-linuxd prints "c33-linuxd: stopped (power off)".
+        powered_off = until(re.compile(rb"(kv260|linux-test|c33-linuxd): stopped \(power off\)"))
         try:
             emu.wait(timeout=30)
         except subprocess.TimeoutExpired:

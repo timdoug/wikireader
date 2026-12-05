@@ -519,3 +519,11 @@ sudo c33-linuxd -x -k vmlinux -d kv260.dtb -b root.img
 
 `-t TAP` connects the network device to an existing TAP interface. For
 more guest RAM, load the module with `ram_mib=N`; CMA must hold it.
+
+The MMU test runs on the board from a checkout holding
+`linux/artifacts/kv260-mmu/` and `linux/cc-tests/`, with e2fsprogs
+installed, and passes on the daemon's power-off line:
+
+```sh
+sudo kv260/tools/mmu-test.py --disk root.img --emulator /usr/local/bin/c33-linuxd
+```
