@@ -2,6 +2,9 @@
 module wikireader_primer20k_stock_soc #(
     parameter GOWIN_RAM = 0,
     parameter SD_DMA = 1,
+    parameter SD_LINK = 0,
+    // app_clk is the same clock as clk.
+    parameter SAME_CLOCK = 0,
     parameter integer CACHE_INDEX_BITS = 10,
     parameter integer CLOCK_HZ = 60000000,
     parameter integer PANEL_DIV = 6
@@ -10,6 +13,11 @@ module wikireader_primer20k_stock_soc #(
     input  wire [2:0]   buttons,
     input  wire         uart_rx, touch_rx, sd_miso,
     input  wire         touch_scl_in, touch_sda_in,
+    // The SD card's byte link, used with SD_LINK.
+    output wire         sd_link_strobe,
+    output wire [7:0]   sd_link_tx,
+    input  wire         sd_link_ready,
+    input  wire [7:0]   sd_link_rx,
     output wire         touch_scl_low, touch_sda_low, touch_reset_n, touch_int_low,
     output wire         uart_tx, sd_clk, sd_mosi, sd_cs_n,
     output wire [1:0]   led_n,
@@ -78,7 +86,7 @@ module wikireader_primer20k_stock_soc #(
         .panel_reset_n(touch_reset_n), .int_low(touch_int_low), .guest_rx(guest_touch_rx)
     );
     wikireader_primer20k_soc #(
-        .STOCK_BOOT(1), .GOWIN_RAM(GOWIN_RAM), .SD_DMA(SD_DMA),
+        .STOCK_BOOT(1), .GOWIN_RAM(GOWIN_RAM), .SD_DMA(SD_DMA), .SD_LINK(SD_LINK),
         .CLOCK_HZ(CLOCK_HZ), .PANEL_DIV(PANEL_DIV)
     ) soc (
         .clk(clk), .reset_n(reset_n), .led_n(led_n),
@@ -86,13 +94,16 @@ module wikireader_primer20k_stock_soc #(
         .lcd_bl(lcd_bl), .lcd_r(lcd_r), .lcd_g(lcd_g), .lcd_b(lcd_b),
         .buttons(buttons), .uart_rx(uart_rx), .touch_rx(guest_touch_rx), .uart_tx(uart_tx),
         .sd_miso(sd_miso), .sd_clk(sd_clk), .sd_mosi(sd_mosi), .sd_cs_n(sd_cs_n),
+        .sd_link_strobe(sd_link_strobe), .sd_link_tx(sd_link_tx),
+        .sd_link_ready(sd_link_ready), .sd_link_rx(sd_link_rx),
         .ext_i_req(i_req), .ext_i_addr(i_addr), .ext_i_ready(i_ready), .ext_i_rdata(i_rdata),
         .ext_d_valid(d_valid), .ext_d_write(d_write), .ext_d_addr(d_addr), .ext_d_size(d_size),
         .ext_d_wdata(d_wdata), .ext_d_busy(d_busy), .ext_d_store_busy(d_store_busy), .ext_d_ready(d_ready), .ext_d_rdata(d_rdata),
         .ext_v_req(v_req), .ext_v_line(v_line), .ext_v_base(v_base), .ext_v_valid(v_valid), .ext_v_index(v_index), .ext_v_word(v_word),
         .retire_valid(retire_valid), .retire_pc(retire_pc)
     );
-    primer_ddr3_cache #(.INDEX_BITS(CACHE_INDEX_BITS), .GOWIN_RAM(GOWIN_RAM)) cache (
+    primer_ddr3_cache #(.INDEX_BITS(CACHE_INDEX_BITS), .GOWIN_RAM(GOWIN_RAM),
+                        .SAME_CLOCK(SAME_CLOCK)) cache (
         .reset_n(reset_n), .cpu_clk(clk),
         .i_req(i_req), .i_addr(i_addr), .i_ready(i_ready), .i_rdata(i_rdata),
         .d_valid(d_valid), .d_write(d_write), .d_addr(d_addr), .d_size(d_size),

@@ -1,5 +1,13 @@
 // S1C33E07 master SPI registers at 0x00301700. Transfers are MSB first.
-module wikireader_spi (
+//
+// With FAST_LINK, while link_enable is high, a character of whole bytes is
+// exchanged a byte at a time over the parallel link instead of shifted on
+// SCK: link_strobe carries link_tx out and takes link_rx in on the same
+// clock, whenever link_ready is high. The registers, DMA requests and
+// inter-character wait are unchanged.
+module wikireader_spi #(
+    parameter FAST_LINK = 0
+) (
     input wire clk, reset, clock_enable,
     input wire access, write,
     input wire [2:0] word_addr,
@@ -10,7 +18,11 @@ module wikireader_spi (
     input wire dma_tx_valid, dma_rx_ready,
     input wire [31:0] dma_tx_data,
     output wire sck, mosi,
-    input wire miso
+    input wire miso,
+    input wire link_enable, link_ready,
+    input wire [7:0] link_rx,
+    output reg link_strobe,
+    output wire [7:0] link_tx
 );
     reg [14:0] ctl, rx_mask;
     reg [15:0] wait_clocks;
@@ -20,6 +32,11 @@ module wikireader_spi (
     reg [4:0] last_bit, bit_index;
     reg [7:0] half_period, half_count;
     reg [17:0] wait_halves;
+    reg fast;
+    reg [2:0] bytes_left;
+    assign link_tx = tx_shift[31:24];
+    // A character uses the link when its length is a whole number of bytes.
+    wire use_link = FAST_LINK && link_enable && ctl[12:10] == 3'b111;
 
     wire enabled = clock_enable && ctl[1:0] == 2'b11;
     wire cpu_tx_write = access && write && word_addr == 1;
@@ -72,7 +89,11 @@ module wikireader_spi (
             half_period <= 1;
             half_count <= 1;
             wait_halves <= 0;
+            fast <= 0;
+            bytes_left <= 0;
+            link_strobe <= 0;
         end else if (clock_enable) begin
+            link_strobe <= 0;
             if (rx_read) begin
                 rx_full <= 0;
                 rx_overflow <= 0;
@@ -97,6 +118,25 @@ module wikireader_spi (
                 half_count <= (8'd2 << ctl[6:4]) - 1'b1;
                 shifting <= 1;
                 trailing <= 0;
+                fast <= use_link;
+                bytes_left <= {1'b0, ctl[14:13]};
+            end else if (shifting && enabled && fast) begin
+                if (link_strobe) begin
+                    rx_shift <= {rx_shift[23:0], link_rx};
+                    tx_shift <= tx_shift << 8;
+                    if (bytes_left == 0) begin
+                        rx_data <= {rx_shift[23:0], link_rx} & valid_rx;
+                        rx_full <= 1;
+                        rx_overflow <= !rx_read && (rx_full || rx_overflow);
+                        shifting <= 0;
+                        fast <= 0;
+                        wait_halves <= {1'b0, wait_clocks, 1'b0} + 18'd2;
+                    end else begin
+                        bytes_left <= bytes_left - 1'b1;
+                    end
+                end else if (link_ready) begin
+                    link_strobe <= 1;
+                end
             end else if (shifting && enabled) begin
                 if (half_count != 0) begin
                     half_count <= half_count - 1'b1;

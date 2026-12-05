@@ -8,6 +8,7 @@ module wikireader_primer20k_soc #(
     parameter RUNTIME_IO = 1,
     parameter GOWIN_RAM = 0,
     parameter SD_DMA = 0,
+    parameter SD_LINK = 0,
     parameter integer CLOCK_HZ = 27000000,
     parameter integer PANEL_DIV = 3
 ) (
@@ -25,6 +26,11 @@ module wikireader_primer20k_soc #(
     input  wire [2:0] buttons,
     input  wire       uart_rx, touch_rx, sd_miso,
     output wire       uart_tx, sd_clk, sd_mosi, sd_cs_n,
+    // The SD card's byte link, used with SD_LINK.
+    output wire       sd_link_strobe,
+    output wire [7:0] sd_link_tx,
+    input  wire       sd_link_ready,
+    input  wire [7:0] sd_link_rx,
 
     // External memory. The fetch port follows the core's instruction port.
     // ext_d_valid marks a data request accepted on this clock edge, and
@@ -351,7 +357,8 @@ module wikireader_primer20k_soc #(
         reg [31:0] boot_rom [0:255];
         initial $readmemh("build/primer-stock/boot.hex", boot_rom);
         assign rom_word = boot_rom[io_strobe ? io_addr[9:2] : i_rom_index];
-        wikireader_boot_io #(.RUNTIME_IO(RUNTIME_IO), .SD_DMA(SD_DMA), .CLOCK_HZ(CLOCK_HZ)) boot_io (
+        wikireader_boot_io #(.RUNTIME_IO(RUNTIME_IO), .SD_DMA(SD_DMA), .SD_LINK(SD_LINK),
+                             .CLOCK_HZ(CLOCK_HZ)) boot_io (
             .clk(clk), .reset(reset), .access(io_strobe && io_addr[31:16] == 16'h0030),
             .write(io_write), .addr(io_addr[15:0]), .size(io_size), .wdata(io_wdata),
             .rdata(boot_io_data), .buttons(buttons), .sd_miso(sd_miso), .console_rx(uart_rx),
@@ -361,9 +368,13 @@ module wikireader_primer20k_soc #(
             .irq_vector(irq_vector), .irq_level(irq_level), .slp_auto_wake(slp_auto_wake),
             .dma_valid(dma_valid), .dma_write(dma_write), .dma_addr(dma_addr),
             .dma_size(dma_size), .dma_wdata(dma_wdata),
-            .dma_ready(dma_ready), .dma_rdata(d_rdata)
+            .dma_ready(dma_ready), .dma_rdata(d_rdata),
+            .sd_link_strobe(sd_link_strobe), .sd_link_tx(sd_link_tx),
+            .sd_link_ready(sd_link_ready), .sd_link_rx(sd_link_rx)
         );
     end else begin : display
+        assign sd_link_strobe = 0;
+        assign sd_link_tx = 0;
         assign rom_word = 0;
         assign boot_io_data = 0;
         assign sd_clk = 0;
@@ -425,6 +436,7 @@ module wikireader_primer20k #(
         .lcd_bl(lcd_bl), .lcd_r(lcd_r), .lcd_g(lcd_g), .lcd_b(lcd_b),
         .buttons(~button_n), .uart_rx(uart_rx), .touch_rx(1'b1), .uart_tx(uart_tx),
         .sd_miso(sd_miso), .sd_clk(sd_clk), .sd_mosi(sd_mosi), .sd_cs_n(sd_cs_n),
+        .sd_link_strobe(), .sd_link_tx(), .sd_link_ready(1'b0), .sd_link_rx(8'h00),
         .ext_i_req(), .ext_i_addr(), .ext_i_ready(1'b0), .ext_i_rdata(16'b0),
         .ext_d_valid(ext_valid), .ext_d_write(), .ext_d_addr(), .ext_d_size(), .ext_d_wdata(),
         .ext_d_busy(1'b0), .ext_d_store_busy(1'b0), .ext_d_ready(1'b0), .ext_d_rdata(32'b0),
