@@ -8,20 +8,29 @@ networked system with virtio devices.
 
 The fabric holds the WikiReader of the [Primer board](../rtl/boards/tang_primer_20k/README.md):
 the C33 core, the S1C33E07 peripherals, the LCD controller, the boot ROM
-and flash, and the 16 KiB external memory cache, at the WikiReader's
-60 MHz. A board boots the way a WikiReader does: the reset ROM, the MBR
+and flash, and the external memory cache, here 64 KiB, clocked at
+140 MHz. The 16-bit timers count at the WikiReader's 60 MHz, so Grifo, the
+applications and Linux keep their timing. A board boots the way a
+WikiReader does: the reset ROM, the MBR
 flash from `samo-lib/mbr/make-flash.py`, Grifo (`kernel.elf`), `init.app`,
 and the application in `init.ini`, all from a card image.
 
 The board-specific parts are in `rtl/`:
 
-- `kv260_app_axi.sv` connects the cache's DDR3 application port to the PS
-  DDR through S_AXI_HP0_FPD, one 16-byte line a beat. The 32 MiB of guest RAM
-  is a contiguous buffer allocated by the driver. A read waits for every
-  earlier write's response, because AXI doesn't order reads behind writes.
+- `kv260_l2.sv` is a 1 MiB second-level cache between the first-level
+  cache's DDR3 application port and the PS DDR, reached through
+  S_AXI_HP0_FPD: four ways of 4096 sets of 64-byte lines in UltraRAM,
+  write-back and write-allocate, with tree pseudo-LRU replacement. The tags
+  and the four ways are read together, so a read hit is answered in the
+  clock after its request. A miss moves whole lines as four-beat bursts. The
+  32 MiB of guest RAM is a contiguous buffer allocated by the driver. A line
+  read waits for every earlier write's response, because AXI doesn't order
+  reads behind writes.
 - `kv260_sd_card.sv` is an SPI-mode SDHC card that answers the commands of
-  the emulator's card model (`emulator/src/sdcard.c`) byte for byte. The
-  ARM side keeps the card's blocks in an image file. The card sends 0xff
+  the emulator's card model (`emulator/src/sdcard.c`) byte for byte. While
+  the card alone is selected, the SPI controller exchanges whole bytes with
+  it over a parallel link, one every three clocks, instead of shifting them
+  on SCK. The ARM side keeps the card's blocks in an image file. The card sends 0xff
   until a requested block arrives in one of two read buffers, and it fetches
   the next block of a multiple-block read while sending the current one.
   A written block goes to the ARM from a third buffer, and the card holds
@@ -32,13 +41,18 @@ The board-specific parts are in `rtl/`:
   serial protocol.
 - `kv260_wikireader.sv` holds these, the AXI-Lite register block, and a
   capture of the panel signals into a 240×208 bitmap. Its header lists the
-  registers.
+  registers. It sets the shared RTL's board options: `SD_LINK` for the
+  card's byte link, `TIMER_HZ` for the timers' 60 MHz, and `SAME_CLOCK`,
+  which runs the first-level cache's mailbox on the CPU clock, ends a line
+  read in the clock its data returns, and answers a fetch from a line being
+  filled with the returned data.
 - `kv260_wikireader_bd.v` is the block design's Verilog shell.
 
 `fpga/build.tcl` builds the block design: the Zynq PS with the KV260 SOM
-preset, a clocking wizard that makes 60 MHz from the PS's 100 MHz
-`pl_clk0`, and a SmartConnect from M_AXI_HPM0_FPD to the registers at
-`0xa0000000`. The interrupt is `pl_ps_irq0[0]`, GIC SPI 89.
+preset, a clocking wizard that makes the WikiReader clock from the PS's
+100 MHz `pl_clk0`, and a SmartConnect from M_AXI_HPM0_FPD to the registers
+at `0xa0000000`. The WikiReader clock also runs both AXI ports, so the
+fabric has one clock domain. The interrupt is `pl_ps_irq0[0]`, GIC SPI 89.
 
 The ARM side is in `arm/` and `host/`:
 
@@ -59,12 +73,17 @@ The ARM side is in `arm/` and `host/`:
 
 ## Simulate
 
-`make -C kv260 build/fabric-test` builds the fabric with Verilator. The
-test plays the ARM side through `host/wrhost.c` on the simulated AXI-Lite
-port and models the DDR behind the HP port with a 24-clock (240 ns) read
-latency. With reference frames it waits for each frame in the captured
-image, checks that the image read over AXI-Lite matches, and types and taps
-through the touch FIFO in between.
+`make -C kv260 build/fabric-test` builds the fabric with Verilator at
+140 MHz; `make -C kv260 BUILD=build-100 CLOCK_HZ=100000000 build-100/fabric-test`
+builds it for another clock. The test plays the ARM side through
+`host/wrhost.c` on the simulated AXI-Lite port and models the DDR behind
+the HP port with a 240 ns read latency and four-beat bursts. With reference
+frames it waits for each frame in the captured image, checks that the image
+read over AXI-Lite matches, and types and taps through the touch FIFO in
+between. `--profile-every` and `--profile-at` print where the cycles went:
+retired instructions, waits for the second-level cache or DDR on fetches
+and loads, sleep and pipeline stalls, with the card blocks read and the
+second-level cache's requests, misses and write-backs.
 
 ```sh
 cd rtl
@@ -79,15 +98,17 @@ responses is zero.
 
 | Paris workload | KV260 fabric | Primer | Original hardware model |
 | --- | ---: | ---: | ---: |
-| Reset to matching keyboard | 908 ms | 882 ms | 1,476 ms |
-| Last key to matching search results | 273 ms | 264 ms | 269 ms |
-| Tap to matching article frame with photo | 1,655 ms | 1,568 ms | 3,262 ms |
+| Reset to matching keyboard | 297 ms | 882 ms | 1,476 ms |
+| Last key to matching search results | 271 ms | 264 ms | 269 ms |
+| Tap to matching article frame with photo | 642 ms | 1,568 ms | 3,262 ms |
+
+The search step's time is set by the guest's timers, so it is the same at
+every clock.
 
 The repository's C33 Linux and its X desktop run on the fabric too. The card
 of `linux/x11/run.py` boots through Grifo and the launcher to the BusyBox
-shell, with the prompt up 4.03 s after the kernel starts. The test then
-types a command that starts X and waits for its windows, taps the xeyes
-window, and checks that the pupils moved:
+shell. The test then types a command that starts X and waits for its
+windows, taps the xeyes window, and checks that the pupils moved:
 
 ```sh
 cd rtl
@@ -100,12 +121,32 @@ cd rtl
 
 twm, the xterm, xeyes and xvkbd come up with the window geometry and xterm
 pixel count of the reference emulator's run, and `XEYES PASS` is printed
-29.8 s after reset. The count of AXI error responses is zero, and 34,389
-card blocks are read and 386 written. The quotes in the echoed markers keep the
-console's echo of the typed command from matching. Typed characters are
-3.3 ms apart, because the guest's UART overruns on back-to-back characters
-at 57600 baud. The simulation runs at about 0.5 MHz, so the run lasts about
-an hour.
+12.48 s after reset, a time that includes the test's own waits. The count of
+AXI error responses is zero, and 38,381 card blocks are read and 127
+written. The quotes in the echoed markers keep the console's echo of the
+typed command from matching. Typed characters are 3.3 ms of guest time
+apart, because the guest's UART overruns on back-to-back characters at
+57600 baud. The simulation runs at about 1.4 MHz, so the run lasts about
+20 minutes.
+
+To time the boot to the desktop, `wr.blank=0` on the card's `init.ini`
+line keeps the panel on. The test types a plain `startx`, prints a cycle
+profile for each second, and stops when the panel matches a frame of the
+finished desktop captured by an earlier run:
+
+```sh
+cd rtl
+../kv260/build/fabric-test --clocks 1400000000 --profile-every 1000 \
+  --profile-at 'C33 BusyBox shell ready on ttyEP0' \
+  --type-after 'C33 BusyBox shell ready on ttyEP0' 'startx >/dev/null 2>&1' \
+  --until-frame desktop.pgm card.img out.pgm
+```
+
+The shell is ready 1.00 s after reset, and twm, the xterm, xeyes and the
+on-screen keyboard are drawn 5.18 s after reset, a time that includes the
+second the test waits before typing. While X starts, about 70% of the
+cycles retire an instruction, and the rest go to cache misses, branch and
+load bubbles, and waits for card blocks.
 
 ## Build the bitstream
 
@@ -119,28 +160,26 @@ then run the build from `rtl/`:
 ```sh
 make -C kv260 generated
 cd rtl && ../kv260/vm/run.sh vivado -mode batch -source ../kv260/fpga/build.tcl \
-    -tclargs /tmp/kv260-vivado/build
+    -tclargs /tmp/kv260-vivado/build [MHZ]
 ```
 
-The output directory receives `kv260-wikireader.bit.bin` for the FPGA
-manager, the timing and utilization reports, and the checkpoints. The build
-runs for about 15 minutes in the VM.
-
-`fpga/kv260.xdc` constrains the signals that cross between the 60 MHz
-WikiReader clock and the 100 MHz AXI clock. The cache's mailbox crosses with
-a toggle handshake, and the RAM base, the error count and the resets cross
-through two-flop synchronizers, so each crossing is held to one AXI period
-of datapath delay.
+MHZ is the WikiReader clock, 140 by default. The output directory receives
+`kv260-wikireader.bit.bin` for the FPGA manager, the timing and utilization
+reports, and the checkpoints. The build runs for about 15 minutes in the VM.
 
 | Vivado 2026.2, xck26-sfvc784-2LV-c | Result |
 | --- | ---: |
-| WikiReader clock | 60.013 MHz, setup slack 8.06 ns |
-| AXI clock (`pl_clk0`) | 100 MHz, setup slack 6.54 ns |
+| WikiReader clock | 140.028 MHz, setup slack 0.452 ns |
 | Worst hold slack | 0.011 ns |
-| CLB LUTs | 9,828 (8.4%) |
-| CLB registers | 6,897 (2.9%) |
-| Block RAM tiles | 24.5 (17%) |
+| CLB LUTs | 10,781 (9.2%) |
+| CLB registers | 6,855 (2.9%) |
+| Block RAM tiles | 37.5 (26%) |
+| UltraRAM blocks | 33 (52%) |
 | DSP slices | 5 |
+
+The slowest paths run from the second-level cache's state to the UltraRAM
+write data, 82% of it routing. The same RTL meets timing at 120 MHz with
+1.39 ns of slack.
 
 ## Run on the board
 
