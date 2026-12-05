@@ -250,10 +250,11 @@ primer-stock-ui-test primer-stock-open-ddr3-ui-test: build/wremu-reference $(PRI
 		"$(PRIMER_UI_DIR)/reference-keyboard/screen.pgm" "$(PRIMER_UI_DIR)/reference-search/screen.pgm" \
 		"$(PRIMER_UI_DIR)/reference-article/screen.pgm"
 
-build/primer-ddr3-test.vvp: $(PRIMER)/ddr3_cache.sv $(PRIMER)/ddr3_test.sv | build
-	$(IVERILOG) -g2012 -Wall -s primer_ddr3_test -o $@ $^
+PRIMER_CACHE_TEST := build/primer-ddr3-test$(if $(filter-out 10,$(PRIMER_CACHE_INDEX_BITS)),-cache$(PRIMER_CACHE_INDEX_BITS)).vvp
+$(PRIMER_CACHE_TEST): $(PRIMER)/ddr3_cache.sv $(PRIMER)/ddr3_test.sv | build
+	$(IVERILOG) -g2012 -Wall -s primer_ddr3_test -Pprimer_ddr3_test.INDEX_BITS=$(PRIMER_CACHE_INDEX_BITS) -o $@ $^
 
-primer-ddr3-test: build/primer-ddr3-test.vvp
+primer-ddr3-test: $(PRIMER_CACHE_TEST)
 	$(VVP) $<
 
 build/primer-perf.vvp: $(RTL) $(DECODE) $(PRIMER)/ddr3_cache.sv $(PRIMER)/perf_test.sv

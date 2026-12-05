@@ -1,13 +1,14 @@
 // Drive both cache ports with random requests over a few conflicting lines
 // and compare every answer with a byte model of the memory.
-module primer_ddr3_test;
+module primer_ddr3_test #(parameter integer INDEX_BITS = 10);
     localparam integer LINES = 32, REQUESTS = 200000;
     reg clk = 0, app_clk = 0, reset_n = 1;
     always #8 clk = !clk;
     always #5 app_clk = !app_clk;
 
-    // Four tags over eight indexes. Neighbouring indexes share a tag often
-    // enough for fetch and data lines to displace each other.
+    // At 16 KiB these addresses cover four tags over eight indexes.
+    // At 32 KiB, line address bit 10 selects the upper half of the cache.
+    // Both halves still see conflicting tags.
     function automatic [20:0] line_address(input [4:0] slot);
         reg [10:0] tag;
         reg [9:0] index;
@@ -61,7 +62,7 @@ module primer_ddr3_test;
     wire [20:0] app_line = {app_addr[24], app_addr[22:3]};
     integer app_slot;
 
-    primer_ddr3_cache dut (
+    primer_ddr3_cache #(.INDEX_BITS(INDEX_BITS)) dut (
         .reset_n(reset_n), .cpu_clk(clk),
         .i_req(i_req), .i_addr(i_addr), .i_ready(i_ready), .i_rdata(i_rdata),
         .d_valid(d_valid), .d_write(d_write), .d_addr(d_addr), .d_size(d_size),
@@ -241,10 +242,13 @@ module primer_ddr3_test;
     reg d_pending_accept = 0;
     always @(posedge clk) d_pending_accept <= d_valid;
     // Present the next requests after the edge that sampled the last ones.
-    always @(negedge clk) if (reset_n) begin
+    always @(negedge clk) if (reset_n && done < REQUESTS) begin
         if (!d_req || d_pending_accept)
             next_data();
         next_fetch();
+    end else begin
+        d_req = 0;
+        i_req = 0;
     end
 
     initial begin
@@ -258,7 +262,6 @@ module primer_ddr3_test;
         #400 calibrated = 1;
         wait (done >= REQUESTS);
         // The last stores leave the combining buffer by age.
-        d_req = 0;
         repeat (200) @(posedge clk);
         for (i = 0; i < LINES * 16; i = i + 1)
             if (model[i] !== ddr[i / 16][8 * (i % 16) +: 8])
