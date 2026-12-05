@@ -1,0 +1,153 @@
+diff --git a/apycula/gowin_pack.py b/apycula/gowin_pack.py
+index 82b5165..9101ef5 100644
+--- a/apycula/gowin_pack.py
++++ b/apycula/gowin_pack.py
+@@ -933,7 +933,8 @@ class BankDesc:
+         self.bels.append(bel)
+         self.check_or_set_attr(bel, 'PULL_STRENGTH')
+         if not bel.is_diff_io():
+-            self.check_or_set_attr(bel, 'IO_TYPE')
++            if not device.allow_mixed_bank_input(self, bel):
++                self.check_or_set_attr(bel, 'IO_TYPE')
+             if 'IS_OUTPUT' in bel.flags:
+                 self.check_or_set_attr(bel, 'BANK_VCCIO')
+                 self.has_outputs = True
+@@ -1150,6 +1151,15 @@ class Device:
+             new_typ = diff_type
+         return CellDesc(cell.name, new_typ, cell.parms, new_attrs, cell.connections)
+ 
++    def allow_cmos15_in_sstl_bank(self, bel: IoBelDesc) -> bool:
++        return False
++
++    def allow_mixed_bank_input(self, bank: BankDesc, bel: IoBelDesc) -> bool:
++        return False
++
++    def supports_sstl15_internal_vref(self, bel: IoBelDesc) -> bool:
++        return False
++
+     def normalize_io_bel_attr(self, bel: IoBelDesc) -> IoBelDesc:
+         """ Modify IO attrs """
+         mod_cell = self.normalize_io_cell_attr(bel.cell)
+@@ -1158,8 +1168,13 @@ class Device:
+         orig_io_type = dict(_convert_legacy_io_cell_attr(attr, val) for attr, val in bel.cell.attrs.items()).get('IO_TYPE')
+         if orig_io_type in BankDesc._vcc_ios:
+             flags['IO_TYPE_VCCIO'] = BankDesc._vcc_ios[orig_io_type]
+-        # single ended SSTL and HSTL inputs compare against VREF, which can't be configured yet
+-        if (mod_cell.attrs.get('IO_TYPE') in {'SSTL', 'HSTL'} and bel.cell.typ in {'IBUF', 'IOBUF'}
++        # The Primer's GW2A-18C selects I50 for SSTL15, including output-only banks.
++        if (orig_io_type == 'SSTL15' and not bel.is_diff_io()
++                and mod_cell.attrs.get('VREF', 'INTERNAL') == 'INTERNAL'
++                and mod_cell.attrs.get('BANK_VCCIO') == '1.5'
++                and self.supports_sstl15_internal_vref(bel)):
++            flags['INTERNAL_VREF'] = True
++        elif (mod_cell.attrs.get('IO_TYPE') in {'SSTL', 'HSTL'} and bel.cell.typ in {'IBUF', 'IOBUF'}
+                 and not bel.is_diff_io()):
+             print(f"Warning: X{bel.x}Y{bel.y}/IOB{bel.idx_str} ({bel.cell.name}) is a {orig_io_type} input, "
+                   "but VREF is not supported: the input has no reference voltage.", file=sys.stderr)
+@@ -1735,7 +1750,7 @@ class Device:
+         """ Default IO_TYPE """
+         return "LVDS25"
+ 
+-    def get_lvds_bank_vccio(self) -> str:
++    def get_lvds_bank_vccio(self, bank_desc: BankDesc = None) -> str:
+         """ Default BANK_VCCIO for banks with LVDS outputs """
+         return "1.2"
+ 
+@@ -1815,7 +1830,7 @@ class Device:
+                     bank_desc.set_attr("LVDS_OUT", "ON")
+                     default_io_type = self.get_default_tlvds_io_type()
+                 if bank_desc.has_lvds_outputs:
+-                    bank_desc.force_bank_vccio(self.get_lvds_bank_vccio())
++                    bank_desc.force_bank_vccio(self.get_lvds_bank_vccio(bank_desc))
+                 if not bank_desc.bank_pull_strength:
+                     default_pull_strength = self.get_default_pull_strength()
+                     bank_desc.set_attr("PULL_STRENGTH", default_pull_strength)
+@@ -1888,7 +1903,9 @@ class Device:
+     def process_IBUF(self, bank_desc: BankDesc, bel: IoBelDesc) -> list[CellFuseBits]:
+         av = self.set_io_attrvals(bel, self.default_ibuf_attrs)
+         fuses = []
+-        if not bank_desc.has_outputs:
++        if (not bank_desc.has_outputs or
++                (bank_desc.io_type == 'SSTL' and bel.cell.attrs.get('IO_TYPE') == 'LVCMOS15'
++                 and self.allow_cmos15_in_sstl_bank(bel))):
+             io_type = bel.cell.attrs.get('IO_TYPE', self.get_default_io_type())
+             self.chipdb.get_iob_attr_val(AttrVal("IO_TYPE", io_type), av)
+         else:
+@@ -2032,7 +2049,7 @@ class Device:
+     def process_ELVDS_OBUF(self, bank_desc: BankDesc, bel: IoBelDesc) -> list[CellFuseBits]:
+         self.check_elvds_placement(bel)
+ 
+-        av = self.set_io_attrvals(bel, self.default_elvds_obuf_attrs, force_attrs = {'DRIVE': '8', 'BANK_VCCIO': self.get_lvds_bank_vccio()})
++        av = self.set_io_attrvals(bel, self.default_elvds_obuf_attrs, force_attrs = {'DRIVE': '8', 'BANK_VCCIO': self.get_lvds_bank_vccio(bank_desc)})
+         fuses = []
+         io_type = bel.cell.attrs.get('IO_TYPE')
+         if io_type:
+@@ -5390,6 +5407,68 @@ class GW2A_18C(GW2A):
+     def __init__(self, cli_args: CliArgs, pnr: Netlist):
+         super().__init__(cli_args, pnr)
+ 
++        self.oser4_tristates = set()
++
++    def get_OSER4_fuses(self, bel: BelDesc) -> list[CellFuseBits]:
++        # nextpnr disconnects both TX ports if Q1 doesn't drive the IOB's OEN.
++        if bel.cell.connections.get('TX0') or bel.cell.connections.get('TX1'):
++            self.oser4_tristates.add((bel.x, bel.y, bel.idx_str))
++        return super().get_OSER4_fuses(bel)
++
++    def set_iobuf_attrs(self, bel: IoBelDesc, av: set[int]):
++        super().set_iobuf_attrs(bel, av)
++        if (self.supports_sstl15_internal_vref(bel)
++                and bel.flags.get('IO_TYPE_VCCIO') == '1.5'
++                and bel.cell.attrs.get('IO_TYPE') in {'SSTL', 'SSTL_D'}):
++            # Both halves of a differential strobe use the positive pad's OSER4.
++            idx = 'A' if bel.is_diff_io() else bel.idx_str
++            if (bel.x, bel.y, idx) in self.oser4_tristates:
++                self.chipdb.get_iob_attr_val(AttrVal('TRI_MUX', 'TMDDR'), av)
++                if bel.cell.attrs.get('PULLMODE') == 'NONE':
++                    self.chipdb.get_iob_attr_val(AttrVal('PULLMODE', 'NONE'), av)
++
++    def allow_cmos15_in_sstl_bank(self, bel: IoBelDesc) -> bool:
++        return self.get_bel_bank(bel) in {4, 5, 6}
++
++    def allow_mixed_bank_input(self, bank: BankDesc, bel: IoBelDesc) -> bool:
++        # The Dock buttons share the DDR supply. Only input-only LVCMOS15
++        # pads can take this exception, and only alongside internal SSTL15.
++        types = {bank.io_type, bel.cell.attrs.get('IO_TYPE')}
++        if types != {'LVCMOS15', 'SSTL'} or not self.allow_cmos15_in_sstl_bank(bel):
++            return False
++        for pin in bank.bels:
++            if pin.is_diff_io():
++                continue
++            if pin.cell.attrs.get('IO_TYPE') == 'LVCMOS15' and pin.cell.typ == 'IBUF':
++                continue
++            if pin.flags.get('INTERNAL_VREF'):
++                continue
++            return False
++        if bank.io_type != 'SSTL':
++            bank.set_attr('IO_TYPE', 'SSTL')
++            bank.set_attr_bels['IO_TYPE'] = bel
++        return True
++
++    def supports_sstl15_internal_vref(self, bel: IoBelDesc) -> bool:
++        bank = self.get_bel_bank(bel)
++        return bank in {4, 5} or (bank == 6 and bel.cell.typ == 'OBUF')
++
++    def add_io_to_bank(self, bel: IoBelDesc):
++        super().add_io_to_bank(bel)
++        if bel.flags.get('INTERNAL_VREF'):
++            bank = self.io_banks[self.get_bel_bank(bel)]
++            bank.set_attr('IO_BANK', 'I50')
++            # Honor the explicit 1.5 V constraint even on an input-only bank.
++            bank.check_or_set_attr(bel, 'BANK_VCCIO')
++
++    def get_lvds_bank_vccio(self, bank_desc: BankDesc = None) -> str:
++        if bank_desc and bank_desc.attrs.get('IO_BANK') == 'I50':
++            pairs = [bel for bel in bank_desc.bels if bel.is_diff_io()]
++            if pairs and all(bel.cell.attrs.get('IO_TYPE') == 'SSTL_D'
++                    and bel.flags.get('IO_TYPE_VCCIO') == '1.5' for bel in pairs):
++                return '1.5'
++        return super().get_lvds_bank_vccio(bank_desc)
++
+     # as on GW1N
+     get_RAM16SDP2_fuses = get_RAM16SDP1_fuses = Device.get_RAM16SDP4_fuses
+ 
