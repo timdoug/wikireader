@@ -15,6 +15,7 @@ EMU := ../emulator
 EMU_MODULES := c33 frontend mem elf uart sdcard periph lcd display touch timer wdt \
 	itc cmu port eeprom sdramc dma model
 EMU_OBJS := $(addprefix build/sim/,$(addsuffix .o,$(EMU_MODULES)))
+EMU_JIT_OBJS := build/sim/c33_jit.o build/sim/c33_jit_enter.o
 SDL_CFLAGS = $(shell pkg-config --cflags sdl2)
 SDL_LIBS = $(shell pkg-config --libs sdl2)
 RTL := c33_core.sv
@@ -94,6 +95,9 @@ build/sim:
 build/sim/%.o: $(EMU)/src/%.c Makefile | build/sim
 	$(CC) $(CPPFLAGS) $(CFLAGS) -Wno-unused-parameter $(SDL_CFLAGS) -MMD -MP -c $< -o $@
 
+build/sim/c33_jit_enter.o: $(EMU)/src/c33_jit_enter.S | build/sim
+	$(CC) $(CPPFLAGS) -c $< -o $@
+
 build/sim/main.o: $(EMU)/src/main.c Makefile | build/sim
 	$(CC) $(CPPFLAGS) $(CFLAGS) -Wno-unused-parameter $(SDL_CFLAGS) -MMD -MP \
 		-Dc33_step=c33_rtl_step -Dc33_reset=c33_rtl_reset -Dlcd_write_pgm=c33_rtl_lcd_write_pgm -c $< -o $@
@@ -101,19 +105,19 @@ build/sim/main.o: $(EMU)/src/main.c Makefile | build/sim
 build/sim/main-ref.o: $(EMU)/src/main.c Makefile | build/sim
 	$(CC) $(CPPFLAGS) $(CFLAGS) -Wno-unused-parameter $(SDL_CFLAGS) -MMD -MP -c $< -o $@
 
--include $(EMU_OBJS:.o=.d) build/sim/main.d build/sim/main-ref.d
+-include $(EMU_OBJS:.o=.d) build/sim/c33_jit.d build/sim/main.d build/sim/main-ref.d
 
-build/wremu-reference: build/sim/main-ref.o $(EMU_OBJS)
+build/wremu-reference: build/sim/main-ref.o $(EMU_OBJS) $(EMU_JIT_OBJS)
 	$(CC) -o $@ $^ $(SDL_LIBS) $(LDFLAGS)
 
 system-sim: build/wremu-rtl
 
-build/wremu-rtl: $(SYSTEM_RTL) $(DECODE) system_sim.cpp build/sim/main.o $(EMU_OBJS) Makefile
+build/wremu-rtl: $(SYSTEM_RTL) $(DECODE) system_sim.cpp build/sim/main.o $(EMU_OBJS) $(EMU_JIT_OBJS) Makefile
 	rm -f $@
 	$(VERILATOR) --cc --exe --build -j $(VERILATOR_JOBS) --Mdir build/verilated \
 		--top-module wikireader_sim --prefix Vc33RTL -Ibuild \
 		-CFLAGS "-I$(abspath $(EMU)/src)" \
-		-LDFLAGS "$(abspath build/sim/main.o $(EMU_OBJS)) $(SDL_LIBS) $(LDFLAGS)" \
+		-LDFLAGS "$(abspath build/sim/main.o $(EMU_OBJS) $(EMU_JIT_OBJS)) $(SDL_LIBS) $(LDFLAGS)" \
 		-o $(abspath $@) $(SYSTEM_RTL) $(abspath system_sim.cpp)
 
 test-stock: build/wremu-reference build/wremu-rtl
