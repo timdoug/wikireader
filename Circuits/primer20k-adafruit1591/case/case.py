@@ -10,19 +10,21 @@ import cadquery as cq
 
 HERE = Path(__file__).resolve().parent
 X0, X1 = -7, 111
-Y0, Y1 = -12, 111
+Y0, Y1 = -12, 95
 WALL = 2.5
 FLOOR = 2.5
 PCB_Z = 7
 SEAM = 19.5
 FACE = 27
-PANEL_X, PANEL_Y = -2.75, 32
+PANEL_X, PANEL_Y = -2.75, 16
 PANEL_W, PANEL_H = 105.5, 67.2
 SEAT = 22
 POCKET_GAP = 0.75
 BOARD_HOLES = [(x, y) for x in (3.5, 102.5) for y in (3.5, 70.5)]
-CASE_HOLES = [(x, y) for x in (0, 105) for y in (-5.8, 104.8)]
-KEYS = [(x, 5) for x in (58, 66, 74, 82)]
+CASE_HOLES = [(x, y) for x in (0, 105) for y in (-5.8, 88.8)]
+# SW1 (Reset) is accessible with the bezel removed. The 7.2 mm feet
+# still cover SW2-SW4 after shifting their axes 0.75 mm toward USB.
+KEYS = [(x + 0.75, 5) for x in (66, 74, 82)]
 KEY_REST = PCB_Z + 3.5  # Top of the KMR2 actuator in the PCBA STEP.
 
 
@@ -79,7 +81,11 @@ def bezel():
     # Clearance for the protective film pull tab on the panel drawing.
     lid = lid.cut(box(right-1, top-10, SEAT, X1-2, top, FACE+1))
 
-    lid = lid.union(box(52.8, -0.2, 13.6, 87.2, 9.8, FACE, 2))
+    guide = box(61.6, -0.2, 13.6, 88, 9.8, FACE, 2)
+    # Leave the upper and lower bearings intact around the Random stem.
+    # The broad shoulder of the flex passes the open side between them.
+    guide = guide.cut(box(60, -1, 15, 64.6, 11, FACE-WALL))
+    lid = lid.union(guide)
     for x, y in KEYS:
         lid = lid.cut(post(x, y, 13, FACE+1, 5.8))
     return lid
