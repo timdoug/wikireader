@@ -22,6 +22,22 @@ module wikireader_primer20k_stock_soc #(
     output wire [4:0]   profile_activity,
 `endif
 
+`ifdef PRIMER_OPEN_DDR3_SIM
+    output wire         app_calibrated, cke, cs_n, ras_n, cas_n, we_n, wren, rden, align,
+    output wire [2:0]   bank,
+    output wire [12:0]  addr,
+    output wire [3:0]   enables,
+    output wire [31:0]  wdata,
+    input wire          valid, last, calibrated,
+    input wire [31:0]   rdata
+);
+    wire app_wr_ready, app_cmd_ready, app_rd_valid, app_cmd_en, app_wr_en;
+    wire [2:0] app_cmd;
+    wire [27:0] app_addr;
+    wire [15:0] app_mask;
+    wire [127:0] app_rdata, app_wdata;
+    primer_open_ddr3_controller #(.REFRESH_CYCLES(`PRIMER_OPEN_DDR3_FAST ? 760 : 628)) memory (.reset(!reset_n), .rst_n(), .odt(), .wstb(), .*);
+`else
     input  wire         app_calibrated, app_cmd_ready, app_wr_ready, app_rd_valid,
     output wire         app_cmd_en, app_wr_en,
     output wire [2:0]   app_cmd,
@@ -30,6 +46,7 @@ module wikireader_primer20k_stock_soc #(
     output wire [15:0]  app_mask,
     input  wire [127:0] app_rdata
 );
+`endif
     wire i_req, i_ready, d_valid, d_write, d_busy, d_store_busy, d_ready;
     wire [24:0] i_addr, d_addr;
     wire [15:0] i_rdata;

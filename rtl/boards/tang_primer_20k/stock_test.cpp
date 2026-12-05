@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <string>
 #include <vector>
 
@@ -18,10 +19,19 @@ extern "C" {
 namespace {
 constexpr unsigned panel_width = 480, panel_height = 272;
 constexpr unsigned guest_width = 240, guest_height = 208;
+#if defined(PRIMER_OPEN_DDR3_SIM) && !PRIMER_OPEN_DDR3_FAST
+constexpr unsigned clock_hz = 40'500'000;
+#else
 constexpr unsigned clock_hz = 60'000'000;
+#endif
 constexpr unsigned clocks_per_uart_bit = (clock_hz + 57600 / 2) / 57600;
+#ifdef PRIMER_OPEN_DDR3_SIM
+constexpr uint64_t cpu_half_period = PRIMER_OPEN_DDR3_FAST ? 261 : 4,
+                   app_half_period = PRIMER_OPEN_DDR3_FAST ? 160 : 2;
+#else
 // Half-period ratio for the 60 MHz CPU and 99.5625 MHz DDR3 app clocks.
 constexpr uint64_t cpu_half_period = 531, app_half_period = 320;
+#endif
 using Pixels = std::array<uint8_t, guest_width * guest_height>;
 
 struct CycleProfile {
@@ -394,6 +404,81 @@ struct Typist {
 
 struct Ddr3 {
     mem &memory;
+#ifdef PRIMER_OPEN_DDR3_SIM
+    // Model the memory at the controller/PHY boundary. Decode actual ACT/CAS
+    // commands, apply the four byte enables and return four DFI words per BL8.
+    unsigned writes = 0, reads = 0, refreshes = 0, training_reads = 0;
+    unsigned row[8]{}, active = 0, read_beat = 0, write_beat = 4, read_pipe = 0;
+    std::deque<uint32_t> read_queue;
+    uint32_t write_addr = 0;
+
+    void prepare(Vwikireader_primer20k_stock_soc &soc, unsigned)
+    {
+        soc.calibrated = training_reads >= 8;
+        soc.valid = (read_pipe >> 1) & 1;
+        soc.last = soc.valid && read_beat == 3;
+        if (soc.valid) {
+            if (read_queue.empty()) fail("read beat without a READ command");
+            soc.rdata = mem_read(&memory, read_queue.front() + 4 * read_beat++, 4);
+            if (read_beat == 4) {
+                read_beat = 0;
+                read_queue.pop_front();
+            }
+        }
+    }
+
+    static void fail(const char *msg)
+    {
+        std::fprintf(stderr, "Open DDR3 simulation: %s\n", msg);
+        std::exit(1);
+    }
+
+    void accept(const Vwikireader_primer20k_stock_soc &soc)
+    {
+        read_pipe = ((read_pipe << 1) | soc.rden) & 3;
+        if (soc.wren) {
+            if (write_beat >= 4) fail("unexpected write beat");
+            for (unsigned byte = 0; byte < 4; ++byte)
+                if (soc.enables & (1u << byte))
+                    mem_write(&memory, write_addr + 4 * write_beat + byte, 1, soc.wdata >> (8 * byte));
+            ++write_beat;
+        }
+        if (!soc.cke || soc.cs_n) return;
+        unsigned command = (soc.ras_n << 2) | (soc.cas_n << 1) | soc.we_n;
+        unsigned bit = 1u << soc.bank;
+        switch (command) {
+        case 1: // REF
+            if (active) fail("refresh with an active bank");
+            ++refreshes;
+            break;
+        case 3: // ACT
+            if (active & bit) fail("ACT on an active bank");
+            row[soc.bank] = soc.addr;
+            active |= bit;
+            break;
+        case 4: // WRITE
+        case 5: { // READ
+            if (!(active & bit) || !(soc.addr & 1024) || (soc.addr & 7))
+                fail("invalid auto-precharged BL8 command");
+            uint32_t offset = (((row[soc.bank] * 8 + soc.bank) * 1024) + (soc.addr & 1023)) * 2;
+            if (offset >= SDRAM_SIZE) fail("CAS outside guest memory");
+            active &= ~bit;
+            if (command == 4) {
+                if (write_beat != 4) fail("incomplete write burst");
+                write_addr = SDRAM_BASE + offset;
+                write_beat = 0;
+                ++writes;
+            } else {
+                if (read_queue.size() >= 2) fail("incomplete read burst");
+                read_queue.push_back(SDRAM_BASE + offset);
+                if (soc.align) ++training_reads;
+                else ++reads;
+            }
+            break;
+        }
+        }
+    }
+#else
     uint32_t read_addr = 0;
     // Application clocks from a read command to the data, 5 unless
     // PRIMER_DDR3_READ_CLOCKS is set.
@@ -445,6 +530,7 @@ struct Ddr3 {
             ++reads;
         }
     }
+#endif
 };
 } // namespace
 

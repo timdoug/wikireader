@@ -229,7 +229,9 @@ $(PRIMER_STOCK_TEST): $(filter-out $(PRIMER_FLASH_RTL),$(PRIMER_STOCK_RTL)) $(PR
 primer-stock-test: $(PRIMER_STOCK_TEST) $(PRIMER_STOCK)/boot.hex $(PRIMER_STOCK)/ram.hex $(PRIMER_STOCK)/flash.stamp
 	$(PRIMER_STOCK_TEST) "$(CARD)" $(PRIMER_STOCK)/splash$(PRIMER_STOCK_VARIANT).pgm
 
-primer-stock-ui-test: build/wremu-reference $(PRIMER_STOCK_TEST) $(PRIMER_STOCK)/boot.hex $(PRIMER_STOCK)/ram.hex $(PRIMER_STOCK)/flash.stamp
+primer-stock-ui-test: UI_TEST = $(PRIMER_STOCK_TEST)
+primer-stock-ui-test: $(PRIMER_STOCK_TEST)
+primer-stock-ui-test primer-stock-open-ddr3-ui-test: build/wremu-reference $(PRIMER_STOCK)/boot.hex $(PRIMER_STOCK)/ram.hex $(PRIMER_STOCK)/flash.stamp
 	mkdir -p "$(PRIMER_UI_DIR)/reference-keyboard" "$(PRIMER_UI_DIR)/reference-search" "$(PRIMER_UI_DIR)/reference-article"
 	@set -eu; flash_path=$$(realpath "$(FLASH)"); card_path=$$(realpath "$(CARD)"); \
 		query="$$PRIMER_QUERY"; row="$$PRIMER_RESULT_ROW"; \
@@ -243,7 +245,7 @@ primer-stock-ui-test: build/wremu-reference $(PRIMER_STOCK_TEST) $(PRIMER_STOCK)
 		(cd "$(PRIMER_UI_DIR)/reference-article" && "$(CURDIR)/build/wremu-reference" -V \
 		-e "$$flash_path" -c "$$card_path" -n "$$((tap + 120000000))" -K "180000000,$$query" \
 		-T "30,$$((23 + 19 * row)),$$tap" > run.log 2>&1)
-	$(PRIMER_STOCK_TEST) --query "$$PRIMER_QUERY" --result-row "$$PRIMER_RESULT_ROW" \
+	$(UI_TEST) --query "$$PRIMER_QUERY" --result-row "$$PRIMER_RESULT_ROW" \
 		"$(CARD)" "$(PRIMER_UI_DIR)/ui$(PRIMER_STOCK_VARIANT).pgm" \
 		"$(PRIMER_UI_DIR)/reference-keyboard/screen.pgm" "$(PRIMER_UI_DIR)/reference-search/screen.pgm" \
 		"$(PRIMER_UI_DIR)/reference-article/screen.pgm"
@@ -290,3 +292,5 @@ synth: $(DECODE)
 
 clean:
 	rm -rf build
+
+include $(PRIMER)/open_ddr3.mk

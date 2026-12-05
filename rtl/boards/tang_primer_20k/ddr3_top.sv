@@ -2,6 +2,9 @@
 // MCLK, so guest timers and baud rates keep their stock values.
 module wikireader_primer20k_ddr3 #(
     parameter SD_DMA = 1,
+`ifdef PRIMER_OPEN_DDR3
+    parameter OPEN_DDR_FAST = 0,
+`endif
     parameter integer CACHE_INDEX_BITS = 10,
     // CPU clock = 27 MHz * CPU_MULTIPLY / CPU_DIVIDE.
     parameter integer CPU_MULTIPLY = 20,
@@ -19,7 +22,11 @@ module wikireader_primer20k_ddr3 #(
     inout  wire        touch_scl, touch_sda, touch_int,
     output wire        touch_reset_n,
 
+`ifdef PRIMER_OPEN_DDR3
+    output wire [12:0] ddr_addr,
+`else
     output wire [13:0] ddr_addr,
+`endif
     output wire [2:0]  ddr_bank,
     output wire        ddr_cs, ddr_ras, ddr_cas, ddr_we, ddr_ck, ddr_ck_n,
     output wire        ddr_cke, ddr_odt, ddr_reset_n,
@@ -29,6 +36,12 @@ module wikireader_primer20k_ddr3 #(
 );
     localparam integer CLOCK_HZ = 27000000 / CPU_DIVIDE * CPU_MULTIPLY;
     wire memory_clk, pll_lock, app_clk, app_calibrated, cpu_clk, cpu_lock;
+`ifdef PRIMER_OPEN_DDR3
+    wire memory_locked;
+    wire soc_reset_n = reset_n && cpu_lock && memory_locked;
+`else
+    wire soc_reset_n = reset_n && cpu_lock;
+`endif
     wire app_cmd_ready, app_wr_ready, app_rd_valid;
     wire app_cmd_en, app_wr_en;
     wire [2:0] app_cmd;
@@ -44,7 +57,7 @@ module wikireader_primer20k_ddr3 #(
         .GOWIN_RAM(1), .SD_DMA(SD_DMA), .CACHE_INDEX_BITS(CACHE_INDEX_BITS),
         .CLOCK_HZ(CLOCK_HZ), .PANEL_DIV(CLOCK_HZ / 9500000)
     ) soc (
-        .clk(cpu_clk), .app_clk(app_clk), .reset_n(reset_n && cpu_lock),
+        .clk(cpu_clk), .app_clk(app_clk), .reset_n(soc_reset_n),
         .buttons(~button_n), .uart_rx(uart_rx), .touch_rx(touch_rx),
         .touch_scl_in(touch_scl), .touch_sda_in(touch_sda), .touch_scl_low(touch_scl_low),
         .touch_sda_low(touch_sda_low), .touch_reset_n(touch_reset_n), .touch_int_low(touch_int_low),
@@ -73,6 +86,9 @@ module wikireader_primer20k_ddr3 #(
         .FBDSEL(6'b0), .IDSEL(6'b0), .ODSEL(6'b0), .PSDA(4'b0), .DUTYDA(4'b0), .FDLY(4'b0)
     );
 
+`ifdef PRIMER_OPEN_DDR3
+    primer_open_ddr3 #(.FAST(OPEN_DDR_FAST)) ddr (.*);
+`else
     // Use the PLL, DDR3 core and pinout from Sipeed's Primer 20K DDR3 example.
     Gowin_rPLL pll (.clkin(clk), .reset(!reset_n), .clkout(memory_clk), .lock(pll_lock));
     assign ddr_cs = 1'b0;
@@ -91,4 +107,5 @@ module wikireader_primer20k_ddr3 #(
         .O_ddr_odt(ddr_odt), .O_ddr_reset_n(ddr_reset_n), .O_ddr_dqm(ddr_dm),
         .IO_ddr_dq(ddr_dq), .IO_ddr_dqs(ddr_dqs), .IO_ddr_dqs_n(ddr_dqs_n)
     );
+`endif
 endmodule
