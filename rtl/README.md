@@ -59,6 +59,31 @@ With `c33-epson-elf-gcc` and `c33-epson-elf-objcopy` on your PATH,
 checksum program. Use `CROSS_COMPILE` to specify the toolchain prefix
 when it's installed elsewhere.
 
+### The extended personality
+
+With the `extended` input high at reset, `c33_core` is the extended C33 of
+[kv260/MMU.md](../kv260/MMU.md): user and supervisor modes, banked stack
+pointers, the fault registers, `tlbi`, `fence`, `ll.w` and `sc.w`.
+`c33_mmu.sv` sits between the core and the memory ports. It holds a
+16-entry TLB and the Sv32 walker, and a fault is signalled before the
+access leaves the core, so every fault is precise. With `extended` low, the core
+is the C33 PE and the extra ports are idle.
+
+```sh
+make -C rtl test-mmu
+```
+
+Run it with Verilator and `c33-epson-elf-gcc` on PATH. It builds
+`mmu_test.S`, a self-checking program that covers each privileged
+operation from user mode, fetch and data faults with each cause, faults
+in delay slots and on prefetched instructions, A and D repair and retry,
+stack instructions across a page end, an exception frame that straddles a
+page, ASIDs, each `tlbi`, `ll.w` and `sc.w`, and both stages of a double
+fault. The Verilated core and translation unit run it in lockstep with
+the emulator's C model, and the harness compares the registers, special
+registers and stored words at every retirement. Each run is repeated with random
+memory stalls (`MMU_STALL_SEEDS`).
+
 The synthesis top is `c33_core`. For another synthesis tool, run
 `make -C rtl build/c33_decode.svh` and add `rtl/build` to the include path.
 

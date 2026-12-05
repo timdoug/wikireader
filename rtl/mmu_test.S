@@ -1,0 +1,597 @@
+/*
+ * Directed tests of the extended C33 (kv260/MMU.md, section 11.1), run by
+ * mmu_lockstep.cpp on the C model and the RTL in lockstep. The program
+ * runs in supervisor mode at the physical address, turns translation on
+ * through an identity megapage, and enters user code with reti. Every
+ * exception is logged at LOG: the vector, FAR, FSR, the saved PC and PSR,
+ * and %usp. The handler then follows `action`: 0 returns to the kernel at
+ * `resume` on the stack in `saved_ksp`, 1 sets the bits `fix_bits` in the
+ * entry at `fix_pte` and restarts the instruction, and 2 continues after
+ * the faulting halfword. int 0 always returns to the kernel, and int 1
+ * returns to the next instruction.
+ */
+#include "mmu_test.h"
+
+#define RESUME		(KDATA + 0)
+#define SAVED_KSP	(KDATA + 4)
+#define ACTION		(KDATA + 8)
+#define FIX_PTE		(KDATA + 12)
+#define FIX_BITS	(KDATA + 16)
+#define LOG_PTR		(KDATA + 20)
+
+#define PTE_A		0x40
+#define PTE_D		0x80
+
+/* The extended instructions, assembled as halfwords. */
+.macro wsr sreg, rs
+	.short	0xa000 | ((\rs) << 4) | (\sreg)
+.endm
+.macro rsr rd, sreg
+	.short	0xa400 | ((\sreg) << 4) | (\rd)
+.endm
+.macro tlbi_va r
+	.short	0x0300 | (\r)
+.endm
+.macro tlbi_asid r
+	.short	0x0310 | (\r)
+.endm
+.macro tlbi_all
+	.short	0x0320
+.endm
+.macro fence
+	.short	0x0330
+.endm
+.macro llw rd, rb
+	.short	0xaf00 | ((\rb) << 4) | (\rd)
+.endm
+.macro scw rs, rb
+	.short	0x0500 | ((\rb) << 4) | (\rs)
+.endm
+#define PTBR	4
+#define FAR	5
+#define FSR	6
+#define MMUCR	7
+#define TP	9
+#define USP	13
+#define SSP	14
+
+/* Store a constant in a kernel variable. */
+.macro set var, value
+	xld.w	%r10,\value
+	xld.w	%r11,\var
+	ld.w	[%r11],%r10
+.endm
+
+/* Return to the code after this macro when the next exception aborts. */
+.macro resume_here
+	xld.w	%r10,1f
+	xld.w	%r11,RESUME
+	ld.w	[%r11],%r10
+	xld.w	%r11,SAVED_KSP
+	ld.w	%r10,%sp
+	ld.w	[%r11],%r10
+.endm
+
+/* Run user code at entry with the user stack usp until it aborts. */
+.macro user_run entry, usp, psr=PSR_U
+	resume_here
+	xld.w	%r4,\entry
+	xld.w	%r5,\usp
+	wsr	USP, 5
+	xld.w	%r6,\psr
+	sub	%sp,2
+	ld.w	[%sp+0x1],%r4
+	ld.w	[%sp+0x0],%r6
+	reti
+1:
+.endm
+
+/* Rewrite the second-level entry of user page n. */
+.macro set_pte n, pa, flags
+	set	(L2_1+(\n)*4), ((((\pa)>>12)<<10)|(\flags))
+.endm
+
+	.section .ktext,"ax"
+	.global	_start
+_start:
+	xld.w	%r4,KSTACK
+	ld.w	%sp,%r4
+
+	/* The vector table at 0: vectors 0-15 have stubs, the rest share 15. */
+	ld.w	%r4,0
+	xld.w	%r5,stubs
+	ld.w	%r6,0
+1:	ld.w	%r7,%r6
+	xcmp	%r7,15
+	jrle	2f
+	ld.w	%r7,15
+2:	sll	%r7,4
+	add	%r7,%r5
+	ld.w	[%r4]+,%r7
+	add	%r6,1
+	xcmp	%r6,256
+	jrne	1b
+	ld.w	%r4,0
+	ld.w	%ttbr,%r4
+
+	set	LOG_PTR, LOG
+	set	ACTION, 0
+
+	/* Translation on through the identity megapage. */
+	xld.w	%r4,ROOT1 + 1
+	wsr	PTBR, 4
+	tlbi_all
+	ld.w	%r4,1
+	wsr	MMUCR, 4
+
+	/* Values the address-space tests read. */
+	set	UPA(PG_DATA), 0x11111111
+	set	UPA(PG_DATA4), 0x44444444
+
+	/* ---- reti to user mode and back with int 0 ---- */
+	user_run	u_basic, UVA(PG_STACK)+0x800
+
+	/* ---- privileged operations, each skipped ---- */
+	set	ACTION, 2
+	user_run	u_privileged, UVA(PG_STACK)+0x800
+	set	ACTION, 0
+
+	/* ---- fetch faults ---- */
+	user_run	u_fetch_hole, UVA(PG_STACK)+0x800
+	user_run	u_fetch_nox, UVA(PG_STACK)+0x800
+	user_run	u_fetch_super, UVA(PG_STACK)+0x800
+	/* An ext at the end of a page, the instruction in a hole. */
+	user_run	UVA(PG_CODE2)+0xffe, UVA(PG_STACK)+0x800
+	/* A taken jump before a hole: the prefetched words never execute. */
+	xld.w	%r9,u_back
+	user_run	UVA(PG_CODE2)+0xff8, UVA(PG_STACK)+0x800
+	/* Delayed transfers at the end of a page, their slots faulting. */
+	user_run	u_jpd_end, UVA(PG_STACK)+0x800
+	user_run	u_calld_end, UVA(PG_STACK)+0x800
+	user_run	u_retd_end, UVA(PG_STACK)+0x800
+	user_run	u_slot_privileged, UVA(PG_STACK)+0x800
+
+	/* ---- data faults, each skipped ---- */
+	set	ACTION, 2
+	user_run	u_data, UVA(PG_STACK)+0x800
+	set	ACTION, 0
+	user_run	u_ext_data, UVA(PG_STACK)+0x800
+
+	/* ---- A and D faults, repaired and restarted ---- */
+	set	ACTION, 1
+	set	FIX_PTE, L2_1+PG_NOA*4
+	set	FIX_BITS, PTE_A
+	user_run	u_load_noa, UVA(PG_STACK)+0x800
+	set	ACTION, 1
+	set	FIX_PTE, L2_1+PG_NOD*4
+	set	FIX_BITS, PTE_D
+	user_run	u_store_nod, UVA(PG_STACK)+0x800
+	set	ACTION, 0
+	set_pte	PG_NOA, UPA(PG_NOA), 0x97	/* V R W U D */
+	set_pte	PG_NOD, UPA(PG_NOD), 0x57	/* V R W U A */
+	tlbi_all
+
+	/* ---- stack transfers ---- */
+	/* pushn across into a hole: memory and %sp are unchanged. */
+	user_run	u_pushn, UVA(PG_STACK)+8
+	/* pushs across into a hole. */
+	user_run	u_pushs, UVA(PG_STACK)+4
+	/* push into a hole. */
+	user_run	u_push, UVA(PG_STACK)
+	/* pop from a hole. */
+	user_run	u_pop, UVA(PG_HOLE)+0x10
+	/* popn across into a page without A, repaired. */
+	set	ACTION, 1
+	set	FIX_PTE, L2_1+PG_NOA*4
+	set	FIX_BITS, PTE_A
+	user_run	u_popn, UVA(PG_STACK)+0xff8
+	/* pushn across into a page without D, repaired. */
+	set	ACTION, 1
+	set	FIX_PTE, L2_1+PG_NOD*4
+	set	FIX_BITS, PTE_D
+	user_run	u_pushn, UVA(PG_DATA3)+8
+	/* call pushing into a page without A, repaired. */
+	set_pte	PG_NOA, UPA(PG_NOA), 0x97
+	tlbi_all
+	set	ACTION, 1
+	set	FIX_PTE, L2_1+PG_NOA*4
+	set	FIX_BITS, PTE_A
+	user_run	u_call, UVA(PG_NOD)
+	set	ACTION, 0
+	/* ret and ret.d popping from a hole. */
+	user_run	u_ret, UVA(PG_HOLE)+0x20
+	user_run	u_retd, UVA(PG_HOLE)+0x20
+
+	/* ---- the frame straddles two kernel pages ---- */
+	xld.w	%r4,0x00401004
+	ld.w	%sp,%r4
+	user_run	u_basic, UVA(PG_STACK)+0x800
+	xld.w	%r4,KSTACK
+	ld.w	%sp,%r4
+
+	/* ---- address spaces ---- */
+	xld.w	%r4,ROOT2 + 2
+	wsr	PTBR, 4
+	user_run	u_read_data, UVA(PG_STACK)+0x800
+	xld.w	%r4,ROOT1 + 1
+	wsr	PTBR, 4
+	user_run	u_read_data, UVA(PG_STACK)+0x800
+
+	/* ---- tlbi after changing an entry ---- */
+	set_pte	PG_DATA, UPA(PG_DATA4), 0xd7
+	xld.w	%r4,UVA(PG_DATA)
+	tlbi_va	4
+	user_run	u_read_data, UVA(PG_STACK)+0x800
+	set_pte	PG_DATA, UPA(PG_DATA), 0xd7
+	ld.w	%r4,1
+	tlbi_asid 4
+	user_run	u_read_data, UVA(PG_STACK)+0x800
+	set_pte	PG_DATA, UPA(PG_DATA4), 0xd7
+	fence
+	tlbi_all
+	user_run	u_read_data, UVA(PG_STACK)+0x800
+	set_pte	PG_DATA, UPA(PG_DATA), 0xd7
+	tlbi_all
+
+	/* ---- ll.w and sc.w ---- */
+	set	ACTION, 2
+	user_run	u_llsc, UVA(PG_STACK)+0x800
+	set	ACTION, 0
+
+	/* ---- supervisor accesses ---- */
+	xld.w	%r5,UVA(PG_DATA)
+	ld.w	%r4,[%r5]		/* a user page: allowed */
+	ld.w	[%r5],%r4
+	resume_here
+	xld.w	%r5,UVA(PG_RO)
+	ld.w	[%r5],%r4		/* read only: cause 3 */
+1:
+	resume_here
+	xld.w	%r5,UVA(PG_HOLE)
+	ld.w	%r4,[%r5]		/* unmapped: cause 2 */
+1:
+	resume_here
+	xld.w	%r4,u_basic
+	jp	%r4			/* a user page: cause 4 */
+1:
+	resume_here
+	xld.w	%r4,0x00402000
+	ld.w	[%r4],%r4		/* the unmapped kernel page */
+1:
+	/* %usp and %ssp */
+	xld.w	%r4,0x12345678
+	wsr	USP, 4
+	rsr	5, USP
+	rsr	6, SSP
+	xld.w	%r4,KSTACK - 0x40
+	wsr	SSP, 4
+	rsr	7, SSP
+	ld.w	%r8,%sp
+	xld.w	%r4,KSTACK
+	ld.w	%sp,%r4
+	/* reti to supervisor mode */
+	xld.w	%r4,1f
+	ld.w	%r6,0
+	sub	%sp,2
+	ld.w	[%sp+0x1],%r4
+	ld.w	[%sp+0x0],%r6
+	reti
+	nop
+1:	ld.w	%r4,%psr
+	rsr	5, FAR
+	rsr	6, FSR
+	rsr	7, PTBR
+	rsr	8, MMUCR
+
+	/* ---- the last test ---- */
+	xld.w	%r4,FINAL_TEST
+	ld.w	%r4,[%r4]
+	cmp	%r4,1
+	jreq	df_frame
+	cmp	%r4,2
+	jreq	df_handler
+done:
+	set	FINISH, 0x600dc0de
+1:	jp	1b
+
+	/* An exception with the supervisor stack in an unmapped page. */
+df_frame:
+	xld.w	%r4,0x00403008
+	ld.w	%sp,%r4
+	int	0
+	jp	done
+	/* A handler in a user page: the fetch faults. */
+df_handler:
+	set	13*4, u_basic
+	int	1
+	jp	done
+
+	/* ---- the exception handler ---- */
+	.balign	16
+stubs:
+	.irp	v, 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15
+	.balign	16
+	pushn	%r3
+	ld.w	%r0,\v
+	xjp	common
+	.endr
+
+	/* %r0 is the vector; the frame is at [%sp+16]. */
+common:
+	xld.w	%r1,LOG_PTR
+	ld.w	%r2,[%r1]
+	ld.w	[%r2]+,%r0
+	rsr	3, FAR
+	ld.w	[%r2]+,%r3
+	rsr	3, FSR
+	ld.w	[%r2]+,%r3
+	ld.w	%r3,[%sp+0x5]
+	ld.w	[%r2]+,%r3
+	ld.w	%r3,[%sp+0x4]
+	ld.w	[%r2]+,%r3
+	rsr	3, USP
+	ld.w	[%r2]+,%r3
+	ld.w	[%r1],%r2
+	cmp	%r0,12
+	jreq	abort
+	cmp	%r0,13
+	jreq	back
+	xld.w	%r1,ACTION
+	ld.w	%r2,[%r1]
+	cmp	%r2,1
+	jreq	fix
+	cmp	%r2,2
+	jreq	skip
+abort:
+	xld.w	%r1,SAVED_KSP
+	ld.w	%r1,[%r1]
+	ld.w	%sp,%r1
+	xld.w	%r1,RESUME
+	ld.w	%r1,[%r1]
+	jp	%r1
+fix:
+	ld.w	%r3,0
+	ld.w	[%r1],%r3
+	xld.w	%r1,FIX_PTE
+	ld.w	%r1,[%r1]
+	xld.w	%r2,FIX_BITS
+	ld.w	%r2,[%r2]
+	ld.w	%r3,[%r1]
+	or	%r3,%r2
+	ld.w	[%r1],%r3
+	rsr	1, FAR
+	tlbi_va	1
+	jp	back
+skip:
+	ld.w	%r3,[%sp+0x5]
+	add	%r3,2
+	ld.w	[%sp+0x5],%r3
+back:
+	popn	%r3
+	reti
+
+/* ---------------------------------------------------------------------- */
+/* User code */
+
+	.section .utext,"ax"
+u_basic:
+	ld.w	%r4,7
+	int	0
+
+u_privileged:
+	psrset	4
+	psrclr	4
+	reti
+	retd
+	brk
+	halt
+	slp
+	ld.w	%ttbr,%r4
+	ld.w	%r4,%ttbr
+	rsr	4, PTBR
+	wsr	PTBR, 4
+	rsr	4, FAR
+	rsr	4, FSR
+	rsr	4, MMUCR
+	wsr	MMUCR, 4
+	rsr	4, USP
+	rsr	4, SSP
+	wsr	SSP, 4
+	rsr	4, 12
+	tlbi_all
+	tlbi_va	4
+	tlbi_asid 4
+	ld.w	%r5,%psr
+	xxor	%r5,0x10
+	ld.w	%psr,%r5		/* IE changes: refused */
+	ld.w	%r5,%psr
+	xxor	%r5,0x100
+	ld.w	%psr,%r5		/* IL changes: refused */
+	/* Allowed. */
+	ld.w	%r5,%psr
+	xxor	%r5,0x2
+	ld.w	%psr,%r5		/* Z only */
+	psrset	1
+	psrclr	0
+	fence
+	xld.w	%r6,0xabcdef01
+	wsr	TP, 6
+	rsr	7, TP
+	ld.w	%r8,%psr
+	int	0
+
+u_fetch_hole:
+	xld.w	%r4,UVA(PG_HOLE) + 0x100
+	jp	%r4
+u_fetch_nox:
+	xld.w	%r4,UVA(PG_NOX)
+	jp	%r4
+u_fetch_super:
+	xld.w	%r4,UVA(PG_SUPERX)
+	jp	%r4
+
+u_jpd_end:
+	xld.w	%r4,u_basic
+	xld.w	%r9,UVA(PG_CODE)+0xffe
+	jp	%r9
+
+u_slot_privileged:
+	jp.d	1f
+	psrset	4
+1:	int	0
+
+u_data:
+	xld.w	%r5,UVA(PG_HOLE)
+	ld.w	%r4,[%r5]		/* cause 2 */
+	ld.w	%r4,[%r5]+		/* cause 2, %r5 unchanged */
+	xld.w	%r5,UVA(PG_RO)
+	ld.w	%r4,[%r5]		/* allowed */
+	ld.w	[%r5],%r4		/* cause 3 store */
+	bset	[%r5],1			/* cause 3, read-modify-write */
+	btst	[%r5],1			/* allowed */
+	xld.w	%r5,UVA(PG_SUPER)
+	ld.w	%r4,[%r5]		/* cause 4 */
+	xld.w	%r5,UVA(PG_XONLY)
+	ld.w	%r4,[%r5]		/* cause 3 */
+	xld.w	%r5,UVA(PG_WONLY)
+	ld.w	%r4,[%r5]		/* cause 3, from the walk */
+	xld.w	%r5,UVA(PG_NOA)
+	btst	[%r5],1			/* cause 5 */
+	xld.w	%r5,UVA(PG_NOD)
+	ld.w	%r4,[%r5]		/* allowed */
+	ld.b	[%r5],%r4		/* cause 6 */
+	xld.w	%r5,0x80000000 + KDATA
+	ld.w	%r4,[%r5]		/* a user megapage: allowed */
+	xld.w	%r5,0x80400000
+	ld.w	%r4,[%r5]		/* cause 7 */
+	xld.w	%r5,0x80800000
+	ld.w	%r4,[%r5]		/* cause 9 */
+	xld.w	%r5,0x80c00000
+	ld.w	%r4,[%r5]		/* cause 9, second level */
+	xld.w	%r5,0x40400000
+	ld.w	%r4,[%r5]		/* cause 3: A in a pointer */
+	xld.w	%r5,0x40800000
+	ld.w	%r4,[%r5]		/* cause 1 */
+	xld.w	%r5,KDATA
+	ld.w	%r4,[%r5]		/* the kernel: cause 4 */
+	xld.w	%r5,UVA(PG_DATA) + 2
+	ld.w	%r4,[%r5]		/* misaligned: vector 6 */
+	int	0
+
+u_ext_data:
+	xld.w	%r5,UVA(PG_STACK2)
+	xld.w	%r4,[%r5+0x1000]	/* the hole after the page */
+	int	0
+
+u_load_noa:
+	xld.w	%r5,UVA(PG_NOA) + 0x10
+	ld.w	%r4,[%r5]
+	xld.w	%r5,UVA(PG_DATA3)
+	ld.w	[%r5],%r4
+	int	0
+
+u_store_nod:
+	xld.w	%r5,UVA(PG_NOD) + 0x20
+	ld.w	%r4,0x15
+	ld.h	[%r5],%r4
+	int	0
+
+u_pushn:
+	ld.w	%r0,1
+	ld.w	%r1,2
+	ld.w	%r2,3
+	ld.w	%r3,4
+	pushn	%r3
+	ld.w	%r0,0
+	popn	%r3
+	int	0
+u_pushs:
+	ld.w	%r4,9
+	ld.w	%alr,%r4
+	pushs	%ahr
+	int	0
+u_push:
+	ld.w	%r4,5
+	push	%r4
+	int	0
+u_pop:
+	pop	%r4
+	int	0
+u_popn:
+	popn	%r3
+	int	0
+u_call:
+	call	1f
+	int	0
+1:	ret
+u_ret:
+	ret
+u_retd:
+	ret.d
+	nop
+
+u_read_data:
+	xld.w	%r5,UVA(PG_DATA)
+	ld.w	%r4,[%r5]
+	xld.w	%r6,UVA(PG_DATA3) + 0x40
+	ld.w	[%r6],%r4
+	int	0
+
+u_llsc:
+	xld.w	%r5,UVA(PG_DATA3) + 0x100
+	llw	4, 5
+	add	%r4,1
+	scw	4, 5			/* held: stored, Z set */
+	ld.w	%r6,%psr
+	scw	4, 5			/* not held: Z clear */
+	ld.w	%r7,%psr
+	llw	4, 5
+	int	1			/* exception entry clears it */
+	scw	4, 5
+	ld.w	%r8,%psr
+	llw	4, 5
+	add	%r5,16
+	scw	4, 5			/* another line */
+	ld.w	%r9,%psr
+	sub	%r5,16
+	llw	4, 5
+	add	%r5,4
+	scw	4, 5			/* the same line */
+	ld.w	%r10,%psr
+	xld.w	%r5,UVA(PG_RO)
+	scw	4, 5			/* not held, still a store fault */
+	xld.w	%r5,UVA(PG_HOLE)
+	llw	4, 5			/* cause 2 */
+	xld.w	%r5,UVA(PG_DATA3) + 2
+	llw	4, 5			/* misaligned */
+	int	0
+
+	/* The end of the first code page: a jp.d whose slot is in a data page. */
+	.section .utext_end,"ax"
+	jp.d	%r4
+	/* A call.d whose slot is in a hole. */
+	.section .utext3_end,"ax"
+	call.d	%r4
+	/* A ret.d whose slot is in a supervisor page. */
+	.section .utext4_end,"ax"
+	ret.d
+
+	.section .utext2,"ax"
+u_back:
+	ld.w	%r4,8
+	int	0
+	.org	0xff8
+	nop
+	nop
+	jp	%r9			/* %r9 is u_back, set by the kernel */
+	.short	0xc010			/* ext, the instruction in the hole */
+
+	.section .utext3,"ax"
+u_calld_end:
+	xld.w	%r4,u_basic
+	xld.w	%r9,UVA(PG_CODE3)+0xffe
+	jp	%r9
+	.section .utext4,"ax"
+u_retd_end:
+	xld.w	%r9,UVA(PG_CODE4)+0xffe
+	jp	%r9

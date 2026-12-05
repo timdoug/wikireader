@@ -1,0 +1,66 @@
+// The extended core and the translation unit, with the memory ports left
+// to the host: mmu_lockstep.cpp compares this against the C model.
+module c33_mmu_sim (
+    input  wire        clk,
+    input  wire        reset,
+
+    output wire        m_i_req,
+    output wire [31:0] m_i_addr,
+    input  wire        m_i_ready,
+    input  wire [15:0] m_i_rdata,
+
+    output wire        m_d_req,
+    output wire        m_d_write,
+    output wire [31:0] m_d_addr,
+    output wire [1:0]  m_d_size,
+    output wire [31:0] m_d_wdata,
+    input  wire        m_d_busy,
+    input  wire        m_d_ready,
+    input  wire [31:0] m_d_rdata,
+
+    output wire        retire_valid,
+    output wire [31:0] retire_pc,
+    output wire [15:0] retire_insn,
+    output wire        fault,
+    output wire        double_fault,
+    output wire [31:0] df_pc,
+    output wire [31:0] df_psr,
+    output wire [31:0] df_address,
+    output wire [7:0]  df_vector,
+    output wire [1:0]  df_stage,
+    output wire        sleeping
+);
+    wire i_req, i_ready, i_fault, i_user;
+    wire [31:0] i_addr;
+    wire [15:0] i_rdata, i_upper;
+    wire [3:0] i_cause;
+    wire d_req, d_write, d_busy, d_ready, d_user, d_probe, d_phys, d_fault, d_xlat_ok;
+    wire [31:0] d_addr, d_wdata, d_rdata, d_paddr;
+    wire [1:0] d_size, d_access;
+    wire [3:0] d_cause;
+    wire xlat_on, tlb_flush, walk_abort, fault_clear, fetch_restart, irq_ack;
+    wire [31:0] ptbr;
+
+    c33_core #(.RESET_TTBR(32'h0)) core (
+        .clk, .reset,
+        .i_req, .i_addr, .i_ready, .i_rdata, .i_upper,
+        .d_req, .d_write, .d_addr, .d_size, .d_wdata, .d_busy, .d_ready, .d_rdata,
+        .irq_valid(1'b0), .irq_vector(8'd0), .irq_level(4'd0), .irq_ack, .nmi(1'b0), .wake(1'b0),
+        .sleeping, .fault, .retire_valid, .retire_pc, .retire_pair(), .retire_prefix(),
+        .retire_insn,
+        .extended(1'b1), .i_fault, .i_cause, .i_user, .d_access, .d_user, .d_probe, .d_phys,
+        .d_fault, .d_cause, .d_xlat_ok, .d_paddr, .mem_idle(1'b1),
+        .xlat_on, .ptbr_value(ptbr), .tlb_flush, .walk_abort, .fault_clear, .fetch_restart,
+        .double_fault, .df_pc, .df_psr, .df_address, .df_vector, .df_stage
+    );
+
+    c33_mmu mmu (
+        .clk, .reset,
+        .xlat_on, .ptbr, .tlb_flush, .walk_abort, .fault_clear, .fetch_restart,
+        .i_req, .i_addr, .i_user, .i_ready, .i_rdata, .i_upper, .i_fault, .i_cause,
+        .d_req, .d_write, .d_addr, .d_size, .d_wdata, .d_access, .d_user, .d_probe, .d_phys,
+        .d_busy, .d_ready, .d_rdata, .d_fault, .d_cause, .d_xlat_ok, .d_paddr,
+        .m_i_req, .m_i_addr, .m_i_ready, .m_i_rdata, .m_i_upper(16'h0000),
+        .m_d_req, .m_d_write, .m_d_addr, .m_d_size, .m_d_wdata, .m_d_busy, .m_d_ready, .m_d_rdata
+    );
+endmodule

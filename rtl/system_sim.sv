@@ -39,7 +39,12 @@ module wikireader_sim (
         .clk, .reset, .i_req, .i_addr, .i_ready, .i_rdata, .i_upper(16'b0),
         .d_req, .d_write, .d_addr, .d_size, .d_wdata, .d_busy(1'b0), .d_ready, .d_rdata,
         .irq_valid, .irq_vector, .irq_level, .irq_ack, .nmi, .wake,
-        .sleeping, .fault, .retire_valid, .retire_pc, .retire_insn
+        .sleeping, .fault, .retire_valid, .retire_pc, .retire_pair(), .retire_prefix(),
+        .retire_insn,
+        // The extended personality is off: kv260/MMU.md.
+        .i_user(), .d_access(), .d_user(), .d_probe(), .d_phys(), .xlat_on(), .ptbr_value(),
+        .tlb_flush(), .walk_abort(), .fault_clear(), .fetch_restart(), .double_fault(),
+        .df_pc(), .df_psr(), .df_address(), .df_vector(), .df_stage()
     );
     // With an answer every cycle, each request is accepted as it is made.
     assign lcd_selected = d_addr[31:8] == 24'h00301a;

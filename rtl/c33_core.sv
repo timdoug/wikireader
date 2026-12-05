@@ -49,12 +49,42 @@ module c33_core #(
     output reg  [31:0] retire_pc,
     output reg         retire_pair /* verilator public_flat_rd */,  // EXT at retire_pc - 2 also retired on this edge
     output reg  [12:0] retire_prefix,
-    output reg  [15:0] retire_insn
+    output reg  [15:0] retire_insn,
+
+    // The extended personality of kv260/MMU.md, selected by `extended` at
+    // reset and connected to c33_mmu. With the defaults the core is a PE.
+    input  wire        extended = 1'b0,
+    input  wire        i_fault = 1'b0,        // with i_ready: the fetch faulted
+    input  wire [3:0]  i_cause = 4'd0,
+    output wire        i_user,
+    output wire [1:0]  d_access,              // 0 fetch, 1 load, 2 store, 3 read-modify-write
+    output wire        d_user,
+    output wire        d_probe,               // translate and check without an access
+    output wire        d_phys,
+    input  wire        d_fault = 1'b0,
+    input  wire [3:0]  d_cause = 4'd0,
+    input  wire        d_xlat_ok = 1'b1,
+    input  wire [31:0] d_paddr = 32'd0,
+    input  wire        mem_idle = 1'b1,       // earlier stores have reached the L2
+    output wire        xlat_on,
+    output wire [31:0] ptbr_value,
+    output wire        tlb_flush,
+    output wire        walk_abort,
+    output wire        fault_clear,
+    output wire        fetch_restart,
+    output reg         double_fault,
+    output reg  [31:0] df_pc,
+    output reg  [31:0] df_psr,
+    output reg  [31:0] df_address,
+    output reg  [7:0]  df_vector,
+    output reg  [1:0]  df_stage
 );
 
     localparam [1:0] BYTE = 0, HALF = 1, WORD = 2;
     localparam [31:0] PSR_MASK = 32'h0000_0f1f, DBBR = 32'h0006_0000;
-    localparam integer N = 0, Z = 1, V = 2, C = 3, IE = 4;
+    localparam integer N = 0, Z = 1, V = 2, C = 3, IE = 4, U = 12;
+    localparam [1:0] ACC_FETCH = 0, ACC_LOAD = 1, ACC_STORE = 2, ACC_RMW = 3;
+    localparam [3:0] CAUSE_PRIVILEGED = 8;
 
     `include "c33_decode.svh"
 
@@ -64,11 +94,38 @@ module c33_core #(
     localparam [2:0] R_ARITH = 0, R_LOGIC = 1, R_IMM = 2, R_EXTEND = 3, R_SPECIAL = 4, R_SWAP = 5;
     localparam [1:0] FL_NONE = 0, FL_ARITH = 1, FL_LOGIC = 2;
     localparam [1:0] E_INVALID = 1, E_PREFIX = 2, E_INT = 3;
+    // X_EXCP1, X_EXCP2 and X_EXCPH check an extended-mode exception frame
+    // and handler before the frame is written (MMU.md 4.1).
     localparam [4:0] X_RUN = 0, X_STACK = 1, X_JUMP = 2, X_BIT = 3, X_MUL = 4, X_SHIFT = 5,
                      X_EXC0 = 6, X_EXC1 = 7, X_EXC2 = 8, X_RETI1 = 9, X_RETI2 = 10, X_BRK1 = 11,
-                     X_BRK2 = 12, X_RETD1 = 13, X_RESET = 14, X_STOP = 15, X_WAIT = 16;
+                     X_BRK2 = 12, X_RETD1 = 13, X_RESET = 14, X_STOP = 15, X_WAIT = 16,
+                     X_EXCP1 = 17, X_EXCP2 = 18, X_EXCPH = 19;
     localparam [2:0] M_NONE = 0, M_GPR = 1, M_ALR = 2, M_AHR = 3, M_PC = 4, M_TMP = 5;
-    localparam [1:0] B_SP = 0, B_XB = 1, B_TTBR = 2, B_DBBR = 3;
+    localparam [2:0] B_SP = 0, B_XB = 1, B_TTBR = 2, B_DBBR = 3, B_SSP = 4, B_TMP = 5;
+
+    // Special registers whose access from user mode raises a privilege
+    // violation (MMU.md 3.2).
+    function automatic sreg_privileged(input [3:0] sreg);
+        sreg_privileged = sreg == 4 || sreg == 5 || sreg == 6 || sreg == 7 || sreg == 8 ||
+                          sreg == 12 || sreg == 13 || sreg == 14;
+    endfunction
+
+    // An instruction that raises a privilege violation in user mode. source
+    // is the register an ld.w %psr,%rs writes; status the current PSR.
+    function automatic privileged_insn(
+        input [OP_BITS-1:0] op, input [FORM_BITS-1:0] form, input [15:0] insn,
+        input [31:0] source, input [31:0] status, input tlbi
+    );
+        case (op)
+            OP_PSRSET, OP_PSRCLR: privileged_insn = insn[4:0] == 5'd4;
+            OP_RETI, OP_RETD, OP_BRK, OP_HALT, OP_SLP: privileged_insn = 1;
+            OP_LD_W: privileged_insn =
+                form == F_TO_SPECIAL ? (insn[3:0] == 0 ? ((source ^ status) & 32'h0000_0f10) != 0 :
+                                        sreg_privileged(insn[3:0])) :
+                form == F_FROM_SPECIAL && sreg_privileged(insn[7:4]);
+            default: privileged_insn = tlbi;
+        endcase
+    endfunction
 
     function automatic [31:0] aligned_pc(input [31:0] address);
         aligned_pc = {address[31:1], 1'b0};
@@ -108,6 +165,25 @@ module c33_core #(
     reg [31:0] delay_target /* verilator public_flat_rd */;
     reg [1:0] ext_count /* verilator public_flat_rd */;
 
+    // Extended personality. sp is the bank selected by PSR.U and sp_other
+    // the other one.
+    reg ext_mode /* verilator public_flat_rd */;
+    reg [31:0] sp_other /* verilator public_flat_rd */;
+    reg [31:0] ptbr /* verilator public_flat_rd */;
+    reg [31:0] far /* verilator public_flat_rd */;
+    reg [6:0] fsr /* verilator public_flat_rd */;
+    reg mmucr /* verilator public_flat_rd */;
+    reg [31:0] tp /* verilator public_flat_rd */;
+    reg resv_valid /* verilator public_flat_rd */;
+    reg [27:0] resv_line;
+    wire user = psr[U];
+    assign xlat_on = ext_mode && mmucr && !debug_mode;
+    assign i_user = user;
+    assign ptbr_value = ptbr;
+    // A delay slot or a word of an instruction can fault only in user mode
+    // or with translation on.
+    wire checked = ext_mode && (user || xlat_on);
+
     // ------------------------------------------------------------------
     // Fetch
     // ------------------------------------------------------------------
@@ -118,9 +194,10 @@ module c33_core #(
     reg a_valid, nn_valid, fe_wait;
     reg [2:0] q_valid;
     reg [31:0] q_pc [0:2];
-    // Each queued word carries two predecoded bits: call and return.
-    reg [17:0] q_insn [0:2];
-    reg [17:0] q_upper [0:2];
+    // Each queued word carries two predecoded bits, call and return, and
+    // in extended mode a fault flag (bit 18) and a fault cause (bits 22-19).
+    reg [22:0] q_insn [0:2];
+    reg [22:0] q_upper [0:2];
     reg [2:0] q_two;
     // A delay slot fetched ahead of a nonsequential target contributes only
     // its first halfword, including when the cache asks us to retry it.
@@ -155,6 +232,18 @@ module c33_core #(
     wire [OP_BITS-1:0] d_op;
     wire [FORM_BITS-1:0] d_form;
     assign {d_op, d_form} = decode_instruction(d_insn);
+
+    // The extended instructions sit in encodings the PE leaves undefined
+    // (MMU.md 5.7, 7 and 8); a prefix before one leaves it undefined.
+    wire d_xvalid = ext_mode && d_op == OP_INVALID && immediate_count == 0;
+    wire d_barrier = d_xvalid && d_insn[15:6] == 10'b0000_0011_00 && (!d_insn[5] || d_insn[3:0] == 0);
+    wire d_tlbi = d_barrier && d_insn[5:4] != 2'b11;
+    wire d_ll = d_xvalid && d_insn[15:8] == 8'haf;
+    wire d_sc = d_xvalid && d_insn[15:8] == 8'h05;
+    // Writing PTBR or MMUCR discards the instructions fetched after it, as
+    // tlbi and fence do: they end with a jump to the next instruction.
+    wire d_serial = d_barrier || (ext_mode && d_op == OP_LD_W && d_form == F_TO_SPECIAL &&
+                                  (d_insn[3:0] == 4'd4 || d_insn[3:0] == 4'd7));
 
     wire [31:0] d_ext_offset = immediate_count == 0 ? 32'b0 : {6'b0, immediate_bits};
     // With one prefix, d_ext_bits[12:0] is the entire prefix.
@@ -199,7 +288,7 @@ module c33_core #(
     wire d_pred_taken = (d_direct && (d_unconditional || d_branch_offset[31])) || d_ret_pred;
     // These transfers resolve in execute. Without a delay slot the words
     // behind them are never executed, so fetch waits for the target.
-    wire d_register_transfer = (d_ret && !d_delayed && !d_ret_pred) || d_op == OP_RETI || d_op == OP_RETD ||
+    wire d_register_transfer = (d_ret && !d_delayed && !d_ret_pred) || d_op == OP_RETI || d_op == OP_RETD || d_serial ||
                                d_op == OP_BRK || d_op == OP_INT || d_op == OP_JPR ||
                                ((d_op == OP_JP || d_op == OP_CALL) && d_form == F_R);
     wire d_delayed_transfer = (d_direct && d_delayed) || d_op == OP_JPR_D || d_op == OP_RET_D ||
@@ -251,6 +340,7 @@ module c33_core #(
                         d_res = R_SPECIAL;
                         case (d_insn[7:4])
                             0, 1, 2, 3, 8, 10, 11: d_wr1 = 1;
+                            4, 5, 6, 7, 9, 12, 13, 14: d_wr1 = ext_mode;
                             // The silicon returns a stale PC outside a delay slot.
                             15: if (d_slot) d_wr1 = 1; else d_cls = C_FAULT;
                             default: begin end
@@ -329,6 +419,18 @@ module c33_core #(
             // The PE decodes coprocessor instructions. This core has no coprocessor port.
             default: d_cls = C_FAULT;
         endcase
+        if (d_barrier) begin
+            d_cls = C_SIMPLE;
+            d_exc = 0;
+        end
+        if (d_ll || d_sc) begin
+            d_cls = C_MEM;
+            d_exc = 0;
+            d_store = d_sc;
+            d_width = WORD;
+            d_signed = 0;
+            d_imm = 0;
+        end
     end
 
     // ------------------------------------------------------------------
@@ -345,6 +447,8 @@ module c33_core #(
     reg [2:0] x_res;
     reg [1:0] x_flag, x_logic, x_size, x_exc;
     reg x_wr1, x_rhs_imm, x_lhs_b, x_sub, x_carry, x_store, x_postinc, x_sprel, x_signed;
+    reg x_ifault, x_tlbi, x_serial, x_ll, x_sc, x_stack_probe;
+    reg [3:0] x_icause;
     reg [4:0] xs;
     reg [3:0] stack_reg;
     reg stack_final;
@@ -358,14 +462,14 @@ module c33_core #(
     reg [31:0] shift_q;
 
     // Memory stage
-    reg m_valid;
-    reg [2:0] m_dest;
-    reg [3:0] m_idx;
+    reg m_valid /* verilator public_flat_rd */;
+    reg [2:0] m_dest /* verilator public_flat_rd */;
+    reg [3:0] m_idx /* verilator public_flat_rd */;
     reg [1:0] m_size;
     reg m_signed;
     wire advance = !m_valid || d_ready;
     wire m_done = m_valid && d_ready;
-    wire [31:0] m_data = extend_load(d_rdata, m_size, m_signed);
+    wire [31:0] m_data /* verilator public_flat_rd */ = extend_load(d_rdata, m_size, m_signed);
 
     wire [3:0] rd = x_insn[3:0], rs = x_insn[7:4];
     wire delayed = x_insn[8];
@@ -400,9 +504,17 @@ module c33_core #(
             1: special_value = sp;
             2: special_value = alr;
             3: special_value = ahr;
+            4: special_value = ptbr;
+            5: special_value = far;
+            6: special_value = {25'b0, fsr};
+            7: special_value = {31'b0, mmucr};
             8: special_value = ttbr;
+            9: special_value = tp;
             10: special_value = idir;
             11: special_value = DBBR;
+            12: special_value = 32'b0;
+            13: special_value = user ? sp : sp_other;
+            14: special_value = user ? sp_other : sp;
             default: special_value = x_pc + 32'd2;
         endcase
     end
@@ -481,6 +593,12 @@ module c33_core #(
     wire d_special_stack = d_op == OP_PUSHS || d_op == OP_POPS;
     wire [3:0] d_stack_first = d_push || d_op == OP_POP ? d_insn[3:0] : d_special_stack ? 4'd2 : 4'd0;
     wire [3:0] d_stack_last = d_push && d_op != OP_PUSH ? (d_special_stack ? 4'd2 : 4'd0) : d_insn[3:0];
+    // With translation on, a transfer of several words first checks the
+    // last word, so the words move only if every word can (MMU.md 5.4).
+    // The first word is checked by the first transfer.
+    wire [3:0] d_stack_span = d_push ? d_stack_first - d_stack_last : d_stack_last - d_stack_first;
+    wire d_stack_noop = d_special_stack && d_insn[3:0] != 4'd2 && d_insn[3:0] != 4'd3;
+    wire d_stack_probe = xlat_on && d_cls == C_STACK && !d_stack_noop && d_stack_span != 0;
     wire [3:0] stack_next = push ? stack_current - 4'd1 : stack_current + 4'd1;
     wire stack_noop = special_stack && rd != 4'd2 && rd != 4'd3;
 
@@ -502,9 +620,36 @@ module c33_core #(
     wire [1:0] data_low = data_base[1:0] + x_imm[1:0];
     wire misaligned = x_cls == C_MEM && ((x_size != BYTE && data_low[0]) ||
                                          (x_size == WORD && data_low[1]));
-    wire sync_exception = x_cls == C_EXC || misaligned;
+
+    // Extended-mode exceptions, in the order they are raised: the fetch of
+    // the instruction, a privileged operation, the data access of the
+    // instruction, and the delay slot of a delayed transfer. A delayed transfer
+    // commits only with the slot fetched and allowed, so the pair restarts
+    // from the transfer (MMU.md 5.4).
+    wire x_privileged = ext_mode && user && privileged_insn(x_op, x_form, x_insn, x_b, psr, x_tlbi);
+    wire run_req = x_cls == C_MEM || x_cls == C_CALL || x_cls == C_RET || x_cls == C_BIT ||
+                   x_cls == C_RETI || (x_cls == C_STACK && !stack_noop);
+    wire run_fault = run_req && d_fault;
+    wire slot_check = checked && delayed &&
+                      (x_cls == C_BRANCH || x_cls == C_CALL || x_cls == C_JPR || x_cls == C_RET);
+    // The source register of the slot, assigned with the register file.
+    wire [31:0] slot_source;
+    wire slot_privileged = user && privileged_insn(d_op, d_form, d_insn, slot_source, psr, d_tlbi);
+    wire slot_fault = slot_check && q_valid[0] && advance && (q_insn[0][18] || slot_privileged) &&
+                      (!run_req || d_xlat_ok);
+    // Later steps that can still fault: the second load of reti. The checks
+    // before a multiple transfer and before bset, bclr and bnot cover the
+    // others.
+    wire late_fault = x_valid && d_fault &&
+                      (xs == X_RETI1 || xs == X_STACK || (xs == X_BIT && x_op != OP_BTST && !m_valid));
+    // A fault while checking an exception frame or handler is a double fault.
+    wire frame_fault = d_fault && (xs == X_EXCP1 || xs == X_EXCP2 || (xs == X_EXCPH && !m_valid));
+    wire [2:0] unit_halves = {1'b0, x_ext_count} + {2'b0, x_pair};
+    wire [31:0] unit_start = x_pc - {28'b0, unit_halves, 1'b0};
+
+    wire sync_exception = x_cls == C_EXC || misaligned || x_ifault || x_privileged || run_fault || slot_fault;
     wire interrupted = take_nmi || take_irq;
-    assign take_exc = interrupted || (x_go && sync_exception);
+    assign take_exc = interrupted || (x_go && sync_exception) || late_fault;
     wire x_exec = x_go && !interrupted && !sync_exception;
 
     // A resolved transfer redirects fetch once, before the instruction
@@ -573,6 +718,9 @@ module c33_core #(
                     C_STACK: begin
                         if (stack_noop) begin
                             finish = 1;
+                        end else if (x_stack_probe) begin
+                            req = 1;
+                            xs_next = X_STACK;
                         end else begin
                             req = 1;
                             req_write = push;
@@ -685,6 +833,20 @@ module c33_core #(
             X_EXC0: begin
                 req = 1;
                 req_dest = M_PC;
+                xs_next = xlat_on ? X_EXCP1 : X_EXC1;
+            end
+            X_EXCP1: begin
+                req = 1;
+                xs_next = X_EXCP2;
+            end
+            X_EXCP2: begin
+                req = 1;
+                xs_next = X_EXCPH;
+            end
+            // The handler address is the vector word loaded by X_EXC0.
+            X_EXCPH: begin
+                req = 1;
+                step_ok = !m_valid;
                 xs_next = X_EXC1;
             end
             X_EXC1: begin
@@ -710,13 +872,42 @@ module c33_core #(
             end
             default: step_ok = 0;
         endcase
+        if (xs == X_RUN) begin
+            // A delayed transfer waits for the slot, which is checked with it.
+            if (slot_check && !q_valid[0])
+                step_ok = 0;
+            // tlbi, fence and the PTBR and MMUCR writes wait for earlier
+            // accesses to reach the L2, then jump to the next instruction.
+            if (x_serial) begin
+                if (m_valid || !mem_idle)
+                    step_ok = 0;
+                finish = 0;
+                xs_next = X_JUMP;
+            end
+        end
         if (finish)
             xs_next = X_RUN;
     end
 
+    // The kind of access in this step, for translation. A probe checks an
+    // access without making it.
+    wire step_store = (xs == X_RUN && ((x_cls == C_MEM && x_store) || x_cls == C_CALL ||
+                                       (x_cls == C_STACK && push) || x_cls == C_BRK)) ||
+                      (xs == X_STACK && push) || (xs == X_BIT && x_op != OP_BTST) || xs == X_BRK1 ||
+                      xs == X_EXC1 || xs == X_EXC2 || xs == X_EXCP1 || xs == X_EXCP2;
+    wire exception_step = xs == X_EXC0 || xs == X_EXC1 || xs == X_EXC2 ||
+                          xs == X_EXCP1 || xs == X_EXCP2 || xs == X_EXCPH;
+    wire sc_held = resv_valid && resv_line == d_paddr[31:4];
+    assign d_access = xs == X_EXCPH ? ACC_FETCH :
+                      xs == X_RUN && x_cls == C_BIT && x_op != OP_BTST ? ACC_RMW :
+                      step_store ? ACC_STORE : ACC_LOAD;
+    assign d_user = user && !exception_step;
+    assign d_probe = (xs == X_RUN && ((x_cls == C_STACK && x_stack_probe) || (x_sc && !sc_held))) ||
+                     xs == X_EXCP1 || xs == X_EXCP2 || xs == X_EXCPH;
+
     // The address of a step's transfer is a registered base choice plus a
     // registered offset, both set when the step is entered.
-    reg [1:0] ag_base;
+    reg [2:0] ag_base;
     reg [31:0] ag_offset;
     reg [31:0] ag_base_value;
     always @* begin
@@ -724,10 +915,14 @@ module c33_core #(
             B_SP: ag_base_value = sp;
             B_XB: ag_base_value = x_b;
             B_TTBR: ag_base_value = ttbr;
+            // The exception frame is on the supervisor stack in either mode.
+            B_SSP: ag_base_value = user ? sp_other : sp;
+            B_TMP: ag_base_value = tmp_pc;
             default: ag_base_value = DBBR;
         endcase
     end
-    reg [1:0] step_base, d_base;
+    assign d_phys = !xlat_on || ag_base == B_TTBR || ag_base == B_DBBR;
+    reg [2:0] step_base, d_base;
     reg [31:0] step_offset, d_offset;
     always @* begin
         step_base = B_SP;
@@ -747,8 +942,15 @@ module c33_core #(
                 step_base = B_DBBR;
                 step_offset = 32'd8;
             end
-            X_EXC1: step_offset = -32'd4;
-            X_EXC2: step_offset = -32'd8;
+            X_EXCP1, X_EXC1: begin
+                step_base = B_SSP;
+                step_offset = -32'd4;
+            end
+            X_EXCP2, X_EXC2: begin
+                step_base = B_SSP;
+                step_offset = -32'd8;
+            end
+            X_EXCPH: step_base = B_TMP;
             default: begin end
         endcase
         d_base = B_SP;
@@ -759,7 +961,8 @@ module c33_core #(
                 d_offset = d_imm;
             end
             C_CALL: d_offset = -32'd4;
-            C_STACK: d_offset = d_push ? -32'd4 : 32'd0;
+            C_STACK: d_offset = !d_stack_probe ? (d_push ? -32'd4 : 32'd0) :
+                                d_push ? -{25'b0, {1'b0, d_stack_span} + 5'd1, 2'b0} : {26'b0, d_stack_span, 2'b0};
             C_RETI: d_offset = 32'd4;
             C_BRK: begin
                 d_base = B_DBBR;
@@ -776,19 +979,39 @@ module c33_core #(
     always @* begin
         if (take_nmi) exc_vector_next = 8'd7;
         else if (take_irq) exc_vector_next = irq_vector_q;
-        else if (misaligned) exc_vector_next = 8'd6;
+        else if (late_fault || x_ifault) exc_vector_next = 8'd4;
+        else if (x_privileged) exc_vector_next = 8'd5;
         else if (x_exc == E_PREFIX) exc_vector_next = 8'd2;
         else if (x_exc == E_INT) exc_vector_next = 8'd12 + {6'b0, x_insn[1:0]};
-        else exc_vector_next = 8'd3;
+        else if (x_cls == C_EXC) exc_vector_next = 8'd3;
+        else if (misaligned) exc_vector_next = 8'd6;
+        else if (run_fault) exc_vector_next = 8'd4;
+        else exc_vector_next = q_insn[0][18] ? 8'd4 : 8'd5;
     end
     assign d_req = !reset && req && step_ok;
     assign d_write = req_write;
-    assign d_addr = ag_base_value + ag_offset;
+    // The check before a multiple stack transfer: decode sets the address
+    // to the last word. The check is made on the first word the transfer
+    // would reach in the page of the last word, so FAR holds the word that
+    // sequential execution would fault on.
+    wire [31:0] step_address = ag_base_value + ag_offset;
+    wire [31:0] stack_first = push ? sp - 32'd4 : sp;
+    wire stack_probe_now = xs == X_RUN && x_cls == C_STACK && x_stack_probe;
+    wire [31:0] stack_probe_address = step_address[31:12] == stack_first[31:12] ? stack_first :
+                                      {step_address[31:12], push ? 12'hffc : 12'h000};
+    assign d_addr = stack_probe_now ? stack_probe_address : step_address;
     assign d_size = req_size;
     assign d_wdata = req_wdata;
     wire issue = d_req && !d_busy && advance;
     wire fire = step_ok && advance && (!req || !d_busy);
     wire x_finish = fire && finish;
+
+    // Events the translation unit follows.
+    wire run_commit = fire && xs == X_RUN;
+    assign tlb_flush = run_commit && x_tlbi;
+    assign walk_abort = tlb_flush || (run_commit && x_serial && x_form == F_TO_SPECIAL);
+    assign fault_clear = take_exc || (fire && xs == X_RETI2);
+    assign fetch_restart = x_redir || take_exc;
 
     // Register file write ports. Execute writes results and base updates,
     // and the memory stage writes load data.
@@ -799,12 +1022,13 @@ module c33_core #(
     wire [3:0] w1_idx = xs == X_RUN && x_cls == C_MEM ? rs : rd;
     wire [31:0] w1_data = xs == X_SHIFT || x_cls == C_SHIFT ? shift_out :
                           x_cls == C_MEM ? x_b + (32'd1 << x_size) : x_result;
-    wire w2_en = m_done && m_dest == M_GPR;
+    wire w2_en /* verilator public_flat_rd */ = m_done && m_dest == M_GPR;
     wire [3:0] w2_idx = m_idx;
 
     // A push with several registers reads each one through decode's left
     // port, which is idle while execute holds the instruction.
-    wire borrow = x_valid && ((xs == X_RUN && ((x_cls == C_STACK && push && !special_stack && !stack_final) ||
+    wire borrow = x_valid && ((xs == X_RUN && ((x_cls == C_STACK && push && !special_stack && !stack_final &&
+                                                !x_stack_probe) ||
                                                x_cls == C_BRK)) ||
                               (xs == X_STACK && push && !special_stack && !stack_final));
     wire [3:0] left_index = !borrow ? d_insn[3:0] : x_cls == C_BRK ? 4'd0 : stack_next;
@@ -819,6 +1043,9 @@ module c33_core #(
     // advance, so the bypass selects can ignore the stall.
     wire w1_bypass = step_ok && w1_select;
     wire w2_bypass = m_valid && m_dest == M_GPR;
+    // The source of a delay slot is read without the execute bypass: the
+    // transfer in execute leaves the registers unchanged.
+    assign slot_source = w2_bypass && w2_idx == right_index ? m_data : right_port;
     wire [31:0] left_value = w1_bypass && w1_idx == left_index ? w1_data :
                              w2_bypass && w2_idx == left_index ? m_data : left_port;
     wire [31:0] right_value = w1_bypass && w1_idx == right_index ? w1_data :
@@ -890,18 +1117,21 @@ module c33_core #(
 
     reg [2:0] v;
     reg [31:0] e_pc [0:2];
-    reg [17:0] e_insn [0:2];
+    reg [22:0] e_insn [0:2];
     wire fetched_return = i_rdata[15:9] == 7'b0000011 && i_rdata[7:0] == 8'h40;
     wire fetched_call = i_rdata[15:9] == 7'b0001110 || (i_rdata[15:9] == 7'b0000011 && i_rdata[7:4] == 4'h0);
-    wire [17:0] fetched_word = {fetched_call, fetched_return, i_rdata};
+    // A faulting fetch is queued as a nop that raises the fault in execute.
+    wire [22:0] fetched_word = i_fault ? {i_cause, 1'b1, 18'b0} :
+                               {5'b0, fetched_call, fetched_return, i_rdata};
     wire upper_return = i_upper[15:9] == 7'b0000011 && i_upper[7:0] == 8'h40;
     wire upper_call = i_upper[15:9] == 7'b0001110 ||
                       (i_upper[15:9] == 7'b0000011 && i_upper[7:4] == 4'h0);
-    wire [17:0] fetched_upper = {upper_call, upper_return, i_upper};
+    wire [22:0] fetched_upper = i_fault ? {i_cause, 1'b1, 18'b0} :
+                                {5'b0, upper_call, upper_return, i_upper};
     wire two = WIDE_FETCH && !pc_a[1] && !a_single && !(d_take && d_delayed);
     wire [31:0] sequential_pc = WIDE_FETCH ? {i_addr[31:2] + 30'd1, 2'b00} : i_addr + 32'd2;
     reg [2:0] halves;
-    reg [17:0] e_upper [0:2];
+    reg [22:0] e_upper [0:2];
     integer i;
     always @(posedge clk) begin
         if (reset) begin
@@ -1079,6 +1309,21 @@ module c33_core #(
             exc_return <= 0;
             exc_irq <= 0;
             exc_level <= 0;
+            ext_mode <= extended;
+            sp_other <= 0;
+            ptbr <= 0;
+            far <= 0;
+            fsr <= 0;
+            mmucr <= 0;
+            tp <= 0;
+            resv_valid <= 0;
+            resv_line <= 0;
+            double_fault <= 0;
+            df_pc <= 0;
+            df_psr <= 0;
+            df_address <= 0;
+            df_vector <= 0;
+            df_stage <= 0;
             m_valid <= 0;
             m_dest <= M_NONE;
             sleeping <= 0;
@@ -1108,7 +1353,7 @@ module c33_core #(
             shift_q <= shift_result;
 
             // Memory stage
-            if (issue) begin
+            if (issue && !d_probe) begin
                 m_valid <= 1;
                 m_dest <= req_dest;
                 m_idx <= req_idx;
@@ -1153,6 +1398,26 @@ module c33_core #(
                     irq_ack <= 1;
                     exc_return <= x_pair ? {x_pc[31:2], 2'b00} : x_pc;
                     x_valid <= 0;
+                end else if (late_fault || x_ifault || x_privileged ||
+                             (x_cls != C_EXC && !misaligned)) begin
+                    // A page fault or privilege violation restarts the
+                    // instruction from the first prefix, or a delayed
+                    // transfer whose slot faults from the transfer.
+                    exc_return <= unit_start;
+                    if (late_fault || (!x_ifault && !x_privileged && run_fault)) begin
+                        far <= d_addr;
+                        fsr <= {d_user, d_access, d_cause};
+                    end else if (x_ifault) begin
+                        far <= x_pc;
+                        fsr <= {user, ACC_FETCH, x_icause};
+                    end else if (x_privileged) begin
+                        far <= x_pc;
+                        fsr <= {1'b1, 2'b00, CAUSE_PRIVILEGED};
+                    end else begin
+                        far <= q_pc[0];
+                        fsr <= q_insn[0][18] ? {user, ACC_FETCH, q_insn[0][22:19]} :
+                                               {1'b1, 2'b00, CAUSE_PRIVILEGED};
+                    end
                 end else if (misaligned) begin
                     exc_return <= x_pc;
                 end else if (x_exc == E_PREFIX) begin
@@ -1165,6 +1430,16 @@ module c33_core #(
                 end
             end else if (x_exec && x_cls == C_FAULT) begin
                 fault <= 1;
+                xs <= X_STOP;
+            end else if (frame_fault) begin
+                // MMU.md 4.5: the core stops with every register, both stack
+                // pointers and memory as they were before the entry.
+                double_fault <= 1;
+                df_pc <= exc_return;
+                df_psr <= psr;
+                df_vector <= exc_vector;
+                df_stage <= xs == X_EXCPH ? 2'd3 : 2'd1;
+                df_address <= d_addr;
                 xs <= X_STOP;
             end else if (fire) begin
                 xs <= xs_next;
@@ -1183,16 +1458,38 @@ module c33_core #(
                             end
                             if (x_form == F_TO_SPECIAL) begin
                                 case (rd)
-                                    0: psr <= x_b & PSR_MASK;
+                                    // ld.w %psr leaves U alone (MMU.md 3.1).
+                                    0: psr <= (x_b & PSR_MASK) | (psr & 32'h0000_1000);
                                     1: begin
                                         sp <= {x_b[31:2], 2'b0};
                                         sp_initialized <= 1'b1;
                                     end
                                     2: alr <= x_b;
                                     3: ahr <= x_b;
+                                    4: if (ext_mode) ptbr <= x_b & 32'hffff_f0ff;
+                                    7: if (ext_mode) mmucr <= x_b[0];
                                     8: ttbr <= {x_b[31:10], 10'b0};
+                                    9: if (ext_mode) tp <= x_b;
+                                    13: if (ext_mode) begin
+                                        if (user)
+                                            sp <= {x_b[31:2], 2'b0};
+                                        else
+                                            sp_other <= {x_b[31:2], 2'b0};
+                                    end
+                                    14: if (ext_mode) begin
+                                        if (user) begin
+                                            sp_other <= {x_b[31:2], 2'b0};
+                                        end else begin
+                                            sp <= {x_b[31:2], 2'b0};
+                                            sp_initialized <= 1'b1;
+                                        end
+                                    end
                                     default: begin end
                                 endcase
+                            end
+                            if (x_serial) begin
+                                tmp_pc <= x_pc + 32'd2;
+                                jump_keep <= 0;
                             end
                             if (x_form == F_SP_I)
                                 sp <= x_op == OP_ADD ? sp + x_imm : sp - x_imm;
@@ -1209,7 +1506,17 @@ module c33_core #(
                             sp <= sp + 32'd4;
                             jump_keep <= delayed;
                         end
-                        C_STACK: if (!stack_noop) begin
+                        C_MEM: begin
+                            if (x_ll) begin
+                                resv_valid <= 1;
+                                resv_line <= d_paddr[31:4];
+                            end
+                            if (x_sc) begin
+                                psr[Z] <= sc_held;
+                                resv_valid <= 0;
+                            end
+                        end
+                        C_STACK: if (!stack_noop && !x_stack_probe) begin
                             sp <= push ? sp - 32'd4 : sp + 32'd4;
                             stack_reg <= stack_next;
                             stack_final <= stack_next == stack_last;
@@ -1238,14 +1545,29 @@ module c33_core #(
                         psr[Z] <= shift_q == 0;
                     end
                     X_RETI2: begin
-                        psr <= tmp_d & PSR_MASK;
-                        sp <= sp + 32'd8;
+                        // In extended mode U comes from the frame, and a return
+                        // to user mode switches to the user stack.
+                        psr <= (tmp_d & PSR_MASK) | (ext_mode ? tmp_d & 32'h0000_1000 : 32'b0);
+                        if (ext_mode && tmp_d[U]) begin
+                            sp <= sp_other;
+                            sp_other <= sp + 32'd8;
+                        end else begin
+                            sp <= sp + 32'd8;
+                        end
                         nmi_active <= 0;
+                        resv_valid <= 0;
                     end
                     X_BRK2: debug_mode <= 1;
                     X_RETD1: debug_mode <= 0;
                     X_EXC2: begin
-                        sp <= sp - 32'd8;
+                        if (user) begin
+                            sp_other <= sp;
+                            sp <= sp_other - 32'd8;
+                        end else begin
+                            sp <= sp - 32'd8;
+                        end
+                        psr[U] <= 1'b0;
+                        resv_valid <= 0;
                         psr[IE] <= 1'b0;
                         if (exc_irq)
                             psr[11:8] <= exc_level;
@@ -1318,6 +1640,13 @@ module c33_core #(
                 x_postinc <= d_postinc;
                 x_sprel <= d_sprel;
                 x_signed <= d_signed;
+                x_ifault <= q_insn[0][18] || (d_pair && q_upper[0][18]);
+                x_icause <= q_insn[0][18] ? q_insn[0][22:19] : q_upper[0][22:19];
+                x_tlbi <= d_tlbi;
+                x_serial <= d_serial;
+                x_ll <= d_ll;
+                x_sc <= d_sc;
+                x_stack_probe <= d_stack_probe;
                 d_slot <= d_delayed_transfer;
                 if (d_op == OP_EXT && d_ext_count != 2) begin
                     d_ext_count <= d_pair ? 2'd2 : d_ext_count + 2'd1;

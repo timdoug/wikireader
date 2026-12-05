@@ -13,7 +13,7 @@ CFLAGS   ?= -O2 -Wall -Wextra
 
 EMU := ../emulator
 EMU_MODULES := c33 frontend mem elf uart sdcard periph lcd display touch timer wdt \
-	itc cmu port eeprom sdramc dma model
+	itc cmu port eeprom sdramc cachesim dma model
 EMU_OBJS := $(addprefix build/sim/,$(addsuffix .o,$(EMU_MODULES)))
 EMU_JIT_OBJS := build/sim/c33_jit.o build/sim/c33_jit_enter.o
 SDL_CFLAGS = $(shell pkg-config --cflags sdl2)
@@ -49,7 +49,7 @@ ORACLE_HEADERS := $(wildcard $(EMU)/src/*.h) $(TABLES) $(EMU)/c33_syscalls.h
 
 .DELETE_ON_ERROR:
 .PHONY: primer-perf primer-sd-dma-test primer-flash-test
-.PHONY: all test test-random test-compiled system-sim test-stock primer-display primer-display-test primer-stock primer-stock-test primer-stock-ui-test primer-stock-ddr3 primer-ddr3-test primer-runtime-test primer-touch-test FORCE synth clean
+.PHONY: all test test-random test-compiled test-mmu system-sim test-stock primer-display primer-display-test primer-stock primer-stock-test primer-stock-ui-test primer-stock-ddr3 primer-ddr3-test primer-runtime-test primer-touch-test FORCE synth clean
 
 all: test
 
@@ -97,8 +97,8 @@ build/sim:
 build/sim/%.o: $(EMU)/src/%.c Makefile | build/sim
 	$(CC) $(CPPFLAGS) $(CFLAGS) -Wno-unused-parameter $(SDL_CFLAGS) -MMD -MP -c $< -o $@
 
-build/sim/c33_jit_enter.o: $(EMU)/src/c33_jit_enter.S | build/sim
-	$(CC) $(CPPFLAGS) -c $< -o $@
+build/sim/c33_jit_enter.o: $(EMU)/src/c33_jit_enter.S Makefile | build/sim
+	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 
 build/sim/main.o: $(EMU)/src/main.c Makefile | build/sim
 	$(CC) $(CPPFLAGS) $(CFLAGS) -Wno-unused-parameter $(SDL_CFLAGS) -MMD -MP \
@@ -121,6 +121,32 @@ build/wremu-rtl: $(SYSTEM_RTL) $(DECODE) system_sim.cpp build/sim/main.o $(EMU_O
 		-CFLAGS "-I$(abspath $(EMU)/src)" \
 		-LDFLAGS "$(abspath build/sim/main.o $(EMU_OBJS) $(EMU_JIT_OBJS)) $(SDL_LIBS) $(LDFLAGS)" \
 		-o $(abspath $@) $(SYSTEM_RTL) $(abspath system_sim.cpp)
+
+# The extended core and the translation unit against the C model, in
+# lockstep: kv260/MMU.md, section 11.1.
+MMU_RTL := c33_core.sv c33_mmu.sv mmu_sim.sv
+MMU_ORACLE_OBJS := build/sim/c33.o build/sim/frontend.o build/sim/model.o
+MMU_STALL_SEEDS ?= 1 2 3 4
+
+build/mmu_test.elf: mmu_test.S mmu_test.h mmu_test.ld | build
+	$(CROSS_COMPILE)gcc -mc33pe -c -o build/mmu_test.o mmu_test.S
+	$(CROSS_COMPILE)ld -T mmu_test.ld -o $@ build/mmu_test.o
+
+build/mmu-lockstep: $(MMU_RTL) $(DECODE) mmu_lockstep.cpp mmu_test.h $(MMU_ORACLE_OBJS) Makefile
+	rm -f $@
+	$(VERILATOR) --cc --exe --build -j $(VERILATOR_JOBS) --Mdir build/verilated-mmu \
+		--top-module c33_mmu_sim --prefix Vc33MMU -Ibuild \
+		-CFLAGS "-I$(abspath $(EMU)/src) -I$(abspath .)" \
+		-LDFLAGS "$(abspath $(MMU_ORACLE_OBJS)) $(LDFLAGS)" \
+		-o $(abspath $@) $(MMU_RTL) $(abspath mmu_lockstep.cpp)
+
+test-mmu: build/mmu-lockstep build/mmu_test.elf
+	@set -e; for final in 0 1 2; do \
+		build/mmu-lockstep build/mmu_test.elf --final $$final | tail -1; \
+		for seed in $(MMU_STALL_SEEDS); do \
+			build/mmu-lockstep build/mmu_test.elf --final $$final --stall $$seed | tail -1; \
+		done; \
+	done
 
 test-stock: build/wremu-reference build/wremu-rtl
 	$(PYTHON) test_stock.py --reference build/wremu-reference --rtl build/wremu-rtl \
