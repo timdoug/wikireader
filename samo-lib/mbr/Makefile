@@ -202,17 +202,11 @@ flash-mbr: all
 	time ${FLASH07} ${PROTECT} --port="${BOOTLOADER_TTY}" --aux-port="${BOOTLOADER_AUX}" --boot="${BOOT_FILE}" \
 	--map-file="${FLASH_ROM_MAP_FILE}" ${UPDATE_ARGS}
 
-# serial number must be padded with 0xFF as that is
-# the value of erased FLASH memory bytes
-# Note: the dd commands below are required to pad and truncate
-#       the serial number correctly
-#       the swapped bs and count are intentional as the () code
-#	produces two writes and the final dd takes just 32 bytes
+# The erased FLASH value is one byte in every locale.
 .PHONY: always-build
+serial.header: export SERIAL_NUMBER := $(SERIAL_NUMBER)
 serial.header: always-build
-	( echo -n ${SERIAL_NUMBER} ; \
-	  dd bs=32 count=1 if=/dev/zero | tr '\0' '\377' ; \
-	) | dd bs=1 count=32 > "$@"
+	python3 -c 'import os, sys; sys.stdout.buffer.write(os.fsencode(os.environ["SERIAL_NUMBER"])[:32].ljust(32, b"\xff"))' > "$@"
 
 
 .PHONY: install
