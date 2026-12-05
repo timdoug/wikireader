@@ -1,0 +1,61 @@
+# KV260 WikiReader: fabric simulation, FPGA build and ARM-side programs.
+#
+#   make -C kv260 fabric-test CARD=card.img     boot a card in Verilator
+#   make -C kv260 fpga                          Vivado build in the VM
+#
+# FLASH is the boot flash image built into the fabric, by default the repo's
+# MBR flash from samo-lib/mbr/make-flash.py.
+
+PYTHON ?= python3
+VERILATOR ?= verilator
+VERILATOR_JOBS ?= 4
+CROSS_COMPILE ?= $(abspath ../host-tools/toolchain-c33/work/install/bin)/c33-epson-elf-
+FLASH ?= $(abspath ../samo-lib/mbr/flash.rom)
+CACHE_INDEX_BITS ?= 10
+
+RTL_DIR := ../rtl
+PRIMER := $(RTL_DIR)/boards/tang_primer_20k
+BUILD := build
+SOC_RTL := c33_core.sv wikireader_boot_io.sv wikireader_console.sv wikireader_gpio.sv \
+	wikireader_spi.sv wikireader_flash.sv wikireader_timer16.sv wikireader_itc.sv \
+	wikireader_sd_dma.sv wikireader_reg_ram.sv wikireader_lcdc.sv \
+	boards/tang_primer_20k/top.sv boards/tang_primer_20k/panel_480x272.sv \
+	build/primer-stock/flash_payload.sv boards/tang_primer_20k/i2c_byte.sv \
+	boards/tang_primer_20k/gt911.sv boards/tang_primer_20k/touch_input.sv \
+	boards/tang_primer_20k/ddr3_cache.sv boards/tang_primer_20k/stock_soc.sv
+KV260_RTL := rtl/kv260_sd_card.sv rtl/kv260_app_axi.sv rtl/kv260_uart.sv rtl/kv260_wikireader.sv
+GENERATED := build/c33_decode.svh build/primer-stock/boot.hex build/primer-stock/ram.hex \
+	build/primer-stock/flash.stamp
+EMU_OBJS := $(addprefix build/sim/,$(addsuffix .o,c33 frontend mem elf uart sdcard periph lcd \
+	display touch timer wdt itc cmu port eeprom sdramc dma model))
+SDL_LIBS = $(shell pkg-config --libs sdl2)
+FABRIC_TEST := $(BUILD)/fabric-test
+
+.PHONY: all generated fabric-test fpga clean FORCE
+all: $(FABRIC_TEST)
+
+$(BUILD):
+	mkdir -p $@
+
+# The reset ROM, the empty internal RAM image and the flash payload come
+# from the RTL Makefile, which writes them under rtl/build.
+generated:
+	$(MAKE) -C $(RTL_DIR) $(GENERATED) $(EMU_OBJS) FLASH="$(FLASH)" CROSS_COMPILE="$(CROSS_COMPILE)"
+
+$(FABRIC_TEST): generated $(KV260_RTL) sim/fabric_test.cpp host/wrhost.c host/wrhost.h Makefile | $(BUILD)
+	rm -f $@
+	cd $(RTL_DIR) && $(VERILATOR) --cc --exe --build -j $(VERILATOR_JOBS) \
+		--Mdir $(abspath $(BUILD))/verilated --top-module kv260_wikireader \
+		-GCACHE_INDEX_BITS=$(CACHE_INDEX_BITS) -Ibuild -O3 -Wno-fatal -Wno-lint -Wno-style \
+		-CFLAGS "-I$(abspath host) -I$(abspath ../emulator/src)" \
+		-LDFLAGS "$(addprefix $(abspath $(RTL_DIR))/,$(EMU_OBJS)) $(SDL_LIBS)" \
+		-o $(abspath $@) $(SOC_RTL) $(addprefix $(abspath .)/,$(KV260_RTL)) \
+		$(abspath sim/fabric_test.cpp) $(abspath host/wrhost.c)
+
+# Runs from rtl/, where the RTL's memory images are found.
+fabric-test: $(FABRIC_TEST)
+	@test -n "$(CARD)" || { echo "Set CARD to a card image" >&2; exit 2; }
+	cd $(RTL_DIR) && $(abspath $(FABRIC_TEST)) $(FABRIC_ARGS) "$(CARD)" $(abspath $(BUILD))/fabric.pgm $(FRAMES)
+
+clean:
+	rm -rf $(BUILD)
