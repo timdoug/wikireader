@@ -19,7 +19,9 @@
 // reset, which leaves the guest's memory as it was, and clears its tags on
 // this clock domain's reset.
 module kv260_l2 #(
-    parameter integer ADDR_BITS = 49
+    parameter integer ADDR_BITS = 49,
+    // The cached range: 2^LINE_BITS lines of 16 bytes, 32 MiB by default.
+    parameter integer LINE_BITS = 21
 ) (
     input  wire                 clk, reset,
     input  wire [63:0]          ram_base,
@@ -28,7 +30,7 @@ module kv260_l2 #(
     output wire                 app_cmd_ready, app_wr_ready,
     input  wire                 app_cmd_en, app_wr_en,
     input  wire [2:0]           app_cmd,
-    input  wire [27:0]          app_addr,
+    input  wire [LINE_BITS-1:0] app_line,
     input  wire [127:0]         app_wdata,
     input  wire [15:0]          app_mask,
     output wire                 app_rd_valid,
@@ -86,38 +88,39 @@ module kv260_l2 #(
                      S_RELOOK = 9;
     reg [3:0] state;
 
-    // The first-level cache addresses x16 DDR3 columns: its 16-byte line
-    // number sits above three column bits, with the 16 MiB half in a bank
-    // bit.
-    wire [20:0] app_line = {app_addr[24], app_addr[22:3]};
+    // A 64-byte set line holds four 16-byte lines, and 4096 sets leave
+    // LINE_BITS - 14 bits of tag.
+    localparam integer TAG_BITS = LINE_BITS - 14;
+    localparam integer WAY_BITS = TAG_BITS + 2;
+    localparam integer TAG_WORD = 3 + 4 * WAY_BITS;
     reg req_write;
-    reg [20:0] req_line;
+    reg [LINE_BITS-1:0] req_line;
     reg [127:0] req_wdata;
     reg [15:0] req_strb;
     wire [11:0] req_set = req_line[13:2];
-    wire [6:0] req_tag = req_line[20:14];
+    wire [TAG_BITS-1:0] req_tag = req_line[LINE_BITS-1:14];
     wire [1:0] req_word = req_line[1:0];
 
     // ------------------------------------------------------------------
     // Tags: a word a set, {lru[2:0], way 3 .. way 0}, each way
-    // {valid, dirty, tag[6:0]}.
+    // {valid, dirty, tag}.
     // ------------------------------------------------------------------
     reg [11:0] clear_set;
     reg [11:0] tag_addr;
     reg tag_we;
-    reg [38:0] tag_din;
-    reg [38:0] tag_q;
-    reg [38:0] tag_mem [0:4095];
+    reg [TAG_WORD-1:0] tag_din;
+    reg [TAG_WORD-1:0] tag_q;
+    reg [TAG_WORD-1:0] tag_mem [0:4095];
     always @(posedge clk) begin
         if (tag_we)
             tag_mem[tag_addr] <= tag_din;
         tag_q <= tag_mem[tag_addr];
     end
 
-    wire [8:0] ways [0:3];
+    wire [WAY_BITS-1:0] ways [0:3];
     genvar wi;
     generate for (wi = 0; wi < 4; wi = wi + 1) begin : way_fields
-        assign ways[wi] = tag_q[9*wi +: 9];
+        assign ways[wi] = tag_q[WAY_BITS*wi +: WAY_BITS];
     end endgenerate
 
     // Tree pseudo-LRU: bit 0 points away from the pair used last, bits 1
@@ -131,15 +134,16 @@ module kv260_l2 #(
     always @* begin
         hit = 0;
         hit_way = 0;
-        victim = tag_q[36] ? (tag_q[38] ? 2'd3 : 2'd2) : (tag_q[37] ? 2'd1 : 2'd0);
+        victim = tag_q[TAG_WORD-3] ? (tag_q[TAG_WORD-1] ? 2'd3 : 2'd2) :
+                 (tag_q[TAG_WORD-2] ? 2'd1 : 2'd0);
         for (int w = 3; w >= 0; w--) begin
-            if (ways[w][8] && ways[w][6:0] == req_tag) begin
+            if (ways[w][WAY_BITS-1] && ways[w][TAG_BITS-1:0] == req_tag) begin
                 hit = 1;
                 hit_way = w[1:0];
             end
         end
         for (int w = 3; w >= 0; w--)
-            if (!ways[w][8])
+            if (!ways[w][WAY_BITS-1])
                 victim = w[1:0];
     end
 
@@ -147,8 +151,8 @@ module kv260_l2 #(
     // Data: a memory a way, {set, word} addressing 128-bit words.
     // ------------------------------------------------------------------
     reg [1:0] fill_way;
-    reg [38:0] tag_saved;
-    reg [6:0] victim_tag;
+    reg [TAG_WORD-1:0] tag_saved;
+    reg [TAG_BITS-1:0] victim_tag;
     reg [2:0] beat;
     reg [127:0] writeback [0:3];
     reg [13:0] d_addr;
@@ -177,9 +181,9 @@ module kv260_l2 #(
             S_LOOKUP: if (hit) begin
                 tag_we = 1;
                 tag_din = tag_q;
-                tag_din[38:36] = touch(tag_q[38:36], hit_way);
+                tag_din[TAG_WORD-1 -: 3] = touch(tag_q[TAG_WORD-1 -: 3], hit_way);
                 if (req_write) begin
-                    tag_din[9*hit_way + 7] = 1'b1;
+                    tag_din[WAY_BITS*hit_way + TAG_BITS] = 1'b1;
                     d_we[hit_way] = 1;
                 end
             end
@@ -193,7 +197,7 @@ module kv260_l2 #(
             S_FILL_DONE: begin
                 tag_we = 1;
                 tag_din = tag_saved;
-                tag_din[9*fill_way +: 9] = {2'b10, req_tag};
+                tag_din[WAY_BITS*fill_way +: WAY_BITS] = {2'b10, req_tag};
             end
             default: begin end
         endcase
@@ -208,8 +212,8 @@ module kv260_l2 #(
     assign m_axi_wdata = writeback[send_beat];
     assign m_axi_wlast = send_beat == 2'd3;
     reg [7:0] writes_out;
-    wire [63:0] fill_address = ram_base + {39'b0, req_tag, req_set, 6'b0};
-    wire [63:0] victim_address = ram_base + {39'b0, victim_tag, req_set, 6'b0};
+    wire [63:0] fill_address = ram_base + {{(60-LINE_BITS){1'b0}}, req_tag, req_set, 6'b0};
+    wire [63:0] victim_address = ram_base + {{(60-LINE_BITS){1'b0}}, victim_tag, req_set, 6'b0};
 
     always @(posedge clk) begin
         if (reset) begin
@@ -252,9 +256,9 @@ module kv260_l2 #(
                         misses <= misses + 1'b1;
                         fill_way <= victim;
                         tag_saved <= tag_q;
-                        victim_tag <= ways[victim][6:0];
+                        victim_tag <= ways[victim][TAG_BITS-1:0];
                         beat <= 0;
-                        state <= ways[victim][8:7] == 2'b11 ? S_WB_READ : S_FILL_ADDR;
+                        state <= ways[victim][WAY_BITS-1 -: 2] == 2'b11 ? S_WB_READ : S_FILL_ADDR;
                     end
                 end
                 // The victim's words come out of the data memory a clock

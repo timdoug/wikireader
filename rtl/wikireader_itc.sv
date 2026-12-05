@@ -1,4 +1,5 @@
-// S1C33 interrupt registers for the board's timers and serial interfaces.
+// S1C33 interrupt registers for the board's timers, serial interfaces and
+// port and key inputs.
 module wikireader_itc (
     input wire clk, reset, write,
     input wire [5:0] offset,
@@ -6,7 +7,9 @@ module wikireader_itc (
     input wire [31:0] wdata,
     output wire [31:0] rdata,
     input wire [5:0] timer_a, timer_b, serial_flags,
+    // Key input 0, and port inputs 0-3 and key input 1 (vectors 16-19, 21).
     input wire key_event,
+    input wire [4:0] input_events = 5'b0,
     output wire irq_valid, wake,
     output wire [7:0] irq_vector,
     output wire [3:0] irq_level
@@ -34,7 +37,7 @@ module wikireader_itc (
     );
 
     function automatic in_logic(input integer n);
-        in_logic = n == 2 || (n >= 6 && n <= 10) || n == 16 || (n >= 18 && n <= 20) ||
+        in_logic = n <= 2 || (n >= 6 && n <= 10) || n == 16 || (n >= 18 && n <= 20) ||
                    n == 22 || n == 32 || (n >= 34 && n <= 36) || n == 38 || n == 63;
     endfunction
 
@@ -45,7 +48,7 @@ module wikireader_itc (
         wire [7:0] data = write_data[8*(i%4) +: 8];
         wire [7:0] events;
         if (i == 32) begin : keys
-            assign events = {3'b0, key_event, 4'b0};
+            assign events = {2'b0, input_events[4], key_event, input_events[3:0]};
         end else if (i >= 34 && i <= 36) begin : timers
             localparam integer even = 2 * (i - 34);
             assign events = {timer_a[even+1], timer_b[even+1], 2'b0,
@@ -73,10 +76,13 @@ module wikireader_itc (
         end
     end endgenerate
 
-    wire [18:0] pending;
-    wire [56:0] levels;
+    wire [23:0] pending;
+    wire [71:0] levels;
     assign pending[0] = regs[16][4] && regs[32][4];
     assign levels[2:0] = regs[2][2:0];
+    // Port inputs 0-3 and key input 1.
+    assign pending[23:19] = {regs[16][5] && regs[32][5], regs[16][3:0] & regs[32][3:0]};
+    assign levels[71:57] = {regs[2][6:4], regs[1][6:4], regs[1][2:0], regs[0][6:4], regs[0][2:0]};
     generate for (i = 0; i < 6; i = i + 1) begin : timer_irq
         localparam integer SHIFT = i % 2 == 0 ? 0 : 4;
         wire [7:0] irq = regs[18+i/2] & regs[34+i/2];
@@ -89,25 +95,31 @@ module wikireader_itc (
 
     // Sources sharing a priority register form one candidate, the lowest
     // pending source of the group. The highest level wins and the lowest
-    // source wins a tie.
-    wire [98:0] candidates;
-    assign candidates[10:0] = pending[0] ? {levels[2:0], 8'd20} : 11'b0;
+    // source wins a tie, so the candidates are in vector order: port inputs
+    // 0-3, key inputs 0 and 1, the timers and the serial interfaces.
+    wire [153:0] candidates;
+    assign candidates[11*4 +: 11] = pending[0] ? {levels[2:0], 8'd20} : 11'b0;
+    generate for (i = 0; i < 5; i = i + 1) begin : input_candidate
+        localparam [7:0] VECTOR = i == 4 ? 8'd21 : 8'd16 + 8'(i);
+        localparam integer SLOT = i == 4 ? 5 : i;
+        assign candidates[11*SLOT +: 11] = pending[19+i] ? {levels[57+3*i +: 3], VECTOR} : 11'b0;
+    end endgenerate
     generate for (i = 0; i < 6; i = i + 1) begin : timer_candidate
         wire [1:0] request = pending[2*i+1 +: 2];
-        assign candidates[11*(i+1) +: 11] = request == 0 ? 11'b0 :
+        assign candidates[11*(i+6) +: 11] = request == 0 ? 11'b0 :
             {levels[6*i+3 +: 3], 8'd30 + 8'(4*i) + {7'b0, !request[0]}};
     end endgenerate
     generate for (i = 0; i < 2; i = i + 1) begin : serial_candidate
         wire [2:0] request = pending[13+3*i +: 3];
-        assign candidates[11*(i+7) +: 11] = request == 0 ? 11'b0 :
+        assign candidates[11*(i+12) +: 11] = request == 0 ? 11'b0 :
             {levels[39+9*i +: 3], 8'd56 + 8'(4*i) + {6'b0, request[0] ? 2'd0 : request[1] ? 2'd1 : 2'd2}};
     end endgenerate
 
-    function automatic [10:0] select_irq(input [98:0] choices);
+    function automatic [10:0] select_irq(input [153:0] choices);
         reg [10:0] tree [0:30];
         integer n;
         for (n = 0; n < 16; n = n + 1)
-            tree[n + 15] = n < 9 ? choices[11*n +: 11] : 11'b0;
+            tree[n + 15] = n < 14 ? choices[11*n +: 11] : 11'b0;
         for (n = 14; n >= 0; n = n - 1)
             tree[n] = tree[2*n+1][10:8] >= tree[2*n+2][10:8] ? tree[2*n+1] : tree[2*n+2];
         select_irq = tree[0];

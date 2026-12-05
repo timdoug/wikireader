@@ -11,7 +11,9 @@ module wikireader_console #(
     output reg [7:0] rdata,
     input wire rx,
     output wire tx,
-    output wire [2:0] events
+    output wire [2:0] events,
+    // A byte is arriving or waits in the receive buffer.
+    output wire rx_busy
 );
     localparam integer BIT_TICKS = (CLOCK_HZ + BAUD/2) / BAUD;
     localparam integer TICK_BITS = $clog2(BIT_TICKS);
@@ -28,6 +30,7 @@ module wikireader_console #(
     reg rx_meta, rx_sync, framing_error, overrun;
 
     assign tx = tx_frame[0];
+    assign rx_busy = rx_active || rx_pending;
     wire reading_rx = access && !write && addr == 1;
     wire finish_rx = enable && rx_active && rx_time == 0 && rx_bit == 9;
     wire start_tx = enable && tx_left == 0 && tx_pending;

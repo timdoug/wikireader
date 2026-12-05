@@ -26,7 +26,9 @@ module primer_ddr3_cache #(
     // read without synchronizer stages, a line read ends in the clock its
     // data returns, and a fetch from a line being filled is answered from
     // the returned data before the line is written.
-    parameter SAME_CLOCK = 0
+    parameter SAME_CLOCK = 0,
+    // The cached range: 2^LINE_BITS lines of 16 bytes, 32 MiB by default.
+    parameter integer LINE_BITS = 21
 ) (
     input  wire         reset_n,
     input  wire         cpu_clk,
@@ -34,7 +36,7 @@ module primer_ddr3_cache #(
     // Fetch port. A request registered on one edge is answered in the
     // following cycle.
     input  wire         i_req,
-    input  wire [24:0]  i_addr,
+    input  wire [LINE_BITS+3:0] i_addr,
     output wire         i_ready,
     output wire [15:0]  i_rdata,
     output wire [15:0]  i_upper,
@@ -43,7 +45,7 @@ module primer_ddr3_cache #(
     // reports that the port can't take a load and d_store_busy that it
     // can't take a store.
     input  wire         d_valid, d_write,
-    input  wire [24:0]  d_addr,
+    input  wire [LINE_BITS+3:0] d_addr,
     input  wire [1:0]   d_size,
     input  wire [31:0]  d_wdata,
     output wire         d_busy, d_store_busy, d_ready,
@@ -53,8 +55,8 @@ module primer_ddr3_cache #(
     // v_base and v_valid describe what the buffer holds. v_word is the
     // 32-bit word at v_index, whose high bit selects the second line.
     input  wire         v_req,
-    input  wire [20:0]  v_line,
-    output reg  [20:0]  v_base,
+    input  wire [LINE_BITS-1:0] v_line,
+    output reg  [LINE_BITS-1:0] v_base,
     output reg  [1:0]   v_valid,
     input  wire [2:0]   v_index,
     output wire [31:0]  v_word,
@@ -64,12 +66,14 @@ module primer_ddr3_cache #(
     output wire         app_cmd_en, app_wr_en,
     output wire [2:0]   app_cmd,
     output wire [27:0]  app_addr,
+    // The line of the request, for a memory port addressed by line.
+    output wire [LINE_BITS-1:0] app_line,
     output wire [127:0] app_wdata,
     output wire [15:0]  app_mask,
     input  wire         app_rd_valid,
     input  wire [127:0] app_rdata
 );
-    localparam integer TAG_BITS = 21 - INDEX_BITS;
+    localparam integer TAG_BITS = LINE_BITS - INDEX_BITS;
 
     (* async_reg = "true" *) reg [1:0] cpu_reset_pipe, app_reset_pipe;
     wire cpu_reset = cpu_reset_pipe[1], app_reset = app_reset_pipe[1];
@@ -90,27 +94,27 @@ module primer_ddr3_cache #(
     localparam [1:0] B_CHECK = 0, B_RELOOK = 1, B_FILL = 2, B_BLOCKED = 3;
     localparam [1:0] P_NONE = 0, P_WANTED = 1, P_FLIGHT = 2, P_VALID = 3;
     reg [3:0] engine;
-    reg [20:0] fill_line;
+    reg [LINE_BITS-1:0] fill_line;
     reg fill_for_data, fill_from_ahead;
     reg [INDEX_BITS-1:0] clear_index;
     wire engine_owns_port = engine == E_WRITE || engine == E_PROBE || engine == E_CLEAR;
     wire fill_pending = engine != E_IDLE;
     wire [INDEX_BITS-1:0] fill_index = fill_line[INDEX_BITS-1:0];
-    wire [20:0] next_line = fill_line + 21'd1;
+    wire [LINE_BITS-1:0] next_line = fill_line + {{(LINE_BITS-1){1'b0}}, 1'b1};
 
     reg b_pending, b_write;
     reg [1:0] b_state, b_size;
-    reg [24:0] b_addr;
+    reg [LINE_BITS+3:0] b_addr;
     reg [31:0] b_wdata;
-    wire [20:0] b_line = b_addr[24:4];
+    wire [LINE_BITS-1:0] b_line = b_addr[LINE_BITS+3:4];
     wire b_store_check = b_pending && b_write && b_state == B_CHECK;
 
     reg victim_valid;
-    reg [20:0] victim_line;
+    reg [LINE_BITS-1:0] victim_line;
     reg [127:0] victim_data;
 
     reg [1:0] ahead_state;
-    reg [20:0] ahead_line;
+    reg [LINE_BITS-1:0] ahead_line;
     reg [127:0] ahead_data;
     reg ahead_cancelled;
 
@@ -128,7 +132,7 @@ module primer_ddr3_cache #(
     // Memories
     // ------------------------------------------------------------------
     reg i_req_q;
-    reg [24:0] i_addr_q;
+    reg [LINE_BITS+3:0] i_addr_q;
     wire [TAG_BITS:0] a_tag, b_tag;
     wire [127:0] a_line, b_line_data;
     reg [127:0] mailbox_rdata;
@@ -156,7 +160,7 @@ module primer_ddr3_cache #(
     wire fill_write = engine == E_WRITE;
     wire b_tag_we = fill_write || engine == E_CLEAR;
     wire [TAG_BITS:0] b_tag_din = engine == E_CLEAR ? {(TAG_BITS+1){1'b0}} :
-                                  {1'b1, fill_line[20:INDEX_BITS]};
+                                  {1'b1, fill_line[LINE_BITS-1:INDEX_BITS]};
 
     genvar half;
     generate for (half = 0; half < 8; half = half + 1) begin : data_half
@@ -180,9 +184,9 @@ module primer_ddr3_cache #(
     // write, which covers a fetch lookup made on the edge of that write.
     wire fill_unsettled = fill_pending && engine != E_PROBED;
     wire a_filling = fill_unsettled && i_addr_q[INDEX_BITS+3:4] == fill_index;
-    wire a_hit = a_tag[TAG_BITS] && a_tag[TAG_BITS-1:0] == i_addr_q[24:INDEX_BITS+4] && !a_filling;
-    wire victim_hit = victim_valid && victim_line == i_addr_q[24:4];
-    wire fill_forward = SAME_CLOCK && !fill_for_data && fill_line == i_addr_q[24:4] &&
+    wire a_hit = a_tag[TAG_BITS] && a_tag[TAG_BITS-1:0] == i_addr_q[LINE_BITS+3:INDEX_BITS+4] && !a_filling;
+    wire victim_hit = victim_valid && victim_line == i_addr_q[LINE_BITS+3:4];
+    wire fill_forward = SAME_CLOCK && !fill_for_data && fill_line == i_addr_q[LINE_BITS+3:4] &&
                         (engine == E_CLAIM || engine == E_WRITE || engine == E_PROBE || engine == E_SETTLE);
     assign i_ready = i_req_q && (a_hit || victim_hit || fill_forward);
     assign i_rdata = fill_forward ? fill_data[{i_addr_q[3:1], 4'b0} +: 16] :
@@ -197,7 +201,7 @@ module primer_ddr3_cache #(
     // A load gets one check per tag lookup. A miss issues another lookup
     // after the fill. Only a store can stall in B_CHECK and need a saved hit.
     reg load_lookup, b_first, store_hit_q;
-    wire tag_hit = b_tag[TAG_BITS] && b_tag[TAG_BITS-1:0] == b_addr[24:INDEX_BITS+4];
+    wire tag_hit = b_tag[TAG_BITS] && b_tag[TAG_BITS-1:0] == b_addr[LINE_BITS+3:INDEX_BITS+4];
     wire b_checking = b_pending && b_state == B_CHECK;
     wire store_accept;
     wire load_done = load_lookup && tag_hit && !b_filling;
@@ -217,7 +221,7 @@ module primer_ddr3_cache #(
     // ------------------------------------------------------------------
     reg cpu_busy, request, response, mailbox_ahead, mailbox_video;
     (* async_reg = "true" *) reg [1:0] request_sync, response_sync, calibrated_sync;
-    reg [20:0] mailbox_line;
+    reg [LINE_BITS-1:0] mailbox_line;
     reg mailbox_write;
     reg [15:0] mailbox_bytes;
     reg [127:0] mailbox_wdata;
@@ -228,7 +232,7 @@ module primer_ddr3_cache #(
     // On one clock, high in the clock a line read's data returns.
     wire read_returning;
 
-    reg [20:0] store_line_addr;
+    reg [LINE_BITS-1:0] store_line_addr;
     reg [15:0] store_bytes;
     reg [127:0] store_line;
     reg [3:0] store_age;
@@ -260,8 +264,8 @@ module primer_ddr3_cache #(
     wire b_load_miss = b_checking && !b_write && !load_done;
     wire b_start_fill = b_load_miss && !fill_pending;
     wire a_start_fill = a_miss && !fill_pending && !b_start_fill;
-    wire ahead_match = ahead_state != P_NONE && !ahead_cancelled && ahead_line == i_addr_q[24:4];
-    wire probe_hit = b_tag[TAG_BITS] && b_tag[TAG_BITS-1:0] == next_line[20:INDEX_BITS];
+    wire ahead_match = ahead_state != P_NONE && !ahead_cancelled && ahead_line == i_addr_q[LINE_BITS+3:4];
+    wire probe_hit = b_tag[TAG_BITS] && b_tag[TAG_BITS-1:0] == next_line[LINE_BITS-1:INDEX_BITS];
 
     always @(posedge cpu_clk) begin
         i_req_q <= i_req;
@@ -332,7 +336,7 @@ module primer_ddr3_cache #(
                         fill_for_data <= 1;
                     end else if (a_start_fill) begin
                         engine <= ahead_match ? E_AHEAD : E_REQUEST;
-                        fill_line <= i_addr_q[24:4];
+                        fill_line <= i_addr_q[LINE_BITS+3:4];
                         fill_for_data <= 0;
                     end
                 end
@@ -379,7 +383,7 @@ module primer_ddr3_cache #(
             // Read ahead
             if (engine == E_WRITE && fill_from_ahead)
                 ahead_state <= P_NONE;
-            if (engine == E_PROBED && !probe_hit && ahead_state != P_FLIGHT && fill_line != {21{1'b1}}) begin
+            if (engine == E_PROBED && !probe_hit && ahead_state != P_FLIGHT && fill_line != {LINE_BITS{1'b1}}) begin
                 ahead_state <= P_WANTED;
                 ahead_line <= next_line;
             end
@@ -437,7 +441,7 @@ module primer_ddr3_cache #(
                 cpu_busy <= 0;
             if (send_store || send_read || send_ahead || send_video) begin
                 mailbox_line <= send_store ? store_line_addr : send_read ? fill_line :
-                                send_ahead ? ahead_line : v_base + {20'b0, video_second};
+                                send_ahead ? ahead_line : v_base + {{(LINE_BITS-1){1'b0}}, video_second};
                 mailbox_write <= send_store;
                 mailbox_ahead <= send_ahead;
                 mailbox_video <= send_video;
@@ -487,6 +491,7 @@ module primer_ddr3_cache #(
     // has 13 row bits. Put each 16 MiB half in its own bank and keep A13 low.
     // The three low column bits align each BL8 burst.
     assign app_addr = {3'b0, mailbox_line[20], 1'b0, mailbox_line[19:0], 3'b0};
+    assign app_line = mailbox_line;
     assign app_cmd = mailbox_write ? 3'b000 : 3'b001;
     // On one clock a request goes out in the cycle after its toggle.
     wire issue = SAME_CLOCK ? !waiting_for_read && request_seen != response && app_calibrated : wanted;

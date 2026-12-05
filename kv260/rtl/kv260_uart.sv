@@ -1,7 +1,8 @@
 // 8N1 serial lines between the ARM's byte FIFOs and the WikiReader's
 // console and touch UART pins.
 
-// Bytes from a FIFO, sent on a serial line.
+// Bytes from a FIFO, sent on a serial line. A frame starts only while hold
+// is low: the receiver's flow control.
 module kv260_uart_tx #(
     parameter integer CLOCK_HZ = 60000000,
     parameter integer BAUD = 57600,
@@ -11,7 +12,8 @@ module kv260_uart_tx #(
     input  wire       push,
     input  wire [7:0] data,
     output wire       full,
-    output wire       tx
+    output wire       tx,
+    input  wire       hold = 1'b0
 );
     localparam integer BIT_CLOCKS = (CLOCK_HZ + BAUD / 2) / BAUD;
     reg [7:0] fifo [0:(1 << DEPTH_BITS) - 1];
@@ -34,7 +36,7 @@ module kv260_uart_tx #(
             if (push && !full)
                 head <= head + 1'b1;
             if (left == 0) begin
-                if (head != tail) begin
+                if (head != tail && !hold) begin
                     frame <= {1'b1, fifo[tail[DEPTH_BITS-1:0]], 1'b0};
                     tail <= tail + 1'b1;
                     left <= 4'd10;

@@ -126,7 +126,8 @@ module wikireader_boot_io #(
     wikireader_console #(.CLOCK_HZ(CLOCK_HZ)) console (
         .clk(clk), .reset(reset), .enable(gatedclk1[25] && gatedclk1[5]),
         .access(access && uart_selected), .write(write), .addr(addr[3:0]), .wdata(wdata[7:0]),
-        .rdata(uart_data), .rx(console_rx), .tx(console_tx), .events(console_events)
+        .rdata(uart_data), .rx(console_rx), .tx(console_tx), .events(console_events),
+        .rx_busy()
     );
     generate if (RUNTIME_IO) begin : runtime
         wire [5:0] timer_a, timer_b;
@@ -134,7 +135,7 @@ module wikireader_boot_io #(
         wikireader_console #(.CLOCK_HZ(CLOCK_HZ), .BAUD(9600)) touch_panel (
             .clk(clk), .reset(reset), .enable(gatedclk1[25] && gatedclk1[5]),
             .access(access && touch_selected), .write(write), .addr(addr[3:0]), .wdata(wdata[7:0]),
-            .rdata(touch_data), .rx(touch_rx), .tx(), .events(touch_events)
+            .rdata(touch_data), .rx(touch_rx), .tx(), .events(touch_events), .rx_busy()
         );
         wikireader_timer16 timers (
             .clk(clk), .reset(reset), .write(access && write && timer_selected),
@@ -145,7 +146,7 @@ module wikireader_boot_io #(
             .clk(clk), .reset(reset), .write(access && write && itc_selected),
             .offset(addr[5:0] ^ 6'h20), .size(size), .wdata(wdata), .rdata(itc_data),
             .timer_a(timer_a), .timer_b(timer_b), .serial_flags({touch_events, console_events}),
-            .key_event(key_event),
+            .key_event(key_event), .input_events(5'b0),
             .irq_valid(irq_valid), .wake(wake), .irq_vector(irq_vector), .irq_level(irq_level)
         );
     end else begin : loader_only

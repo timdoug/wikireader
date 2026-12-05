@@ -198,11 +198,15 @@ module kv260_wikireader #(
     wire [31:0] l2_writebacks /* verilator public_flat_rd */;
     wire [31:0] l2_reads /* verilator public_flat_rd */;
     wire [31:0] l2_writes /* verilator public_flat_rd */;
+    // The first-level cache addresses x16 DDR3 columns: the 16-byte line
+    // number sits above three column bits, with the 16 MiB half in a bank
+    // bit.
+    wire [20:0] app_line = {app_addr[24], app_addr[22:3]};
     kv260_l2 #(.ADDR_BITS(ADDR_BITS)) ddr (
         .clk(mem_clk), .reset(!mem_resetn), .ram_base(base_axi),
         .app_cmd_ready(app_cmd_ready), .app_wr_ready(app_wr_ready),
         .app_cmd_en(app_cmd_en), .app_wr_en(app_wr_en), .app_cmd(app_cmd),
-        .app_addr(app_addr), .app_wdata(app_wdata), .app_mask(app_mask),
+        .app_line(app_line), .app_wdata(app_wdata), .app_mask(app_mask),
         .app_rd_valid(app_rd_valid), .app_rdata(app_rdata),
         .m_axi_awaddr(m_axi_awaddr), .m_axi_awlen(m_axi_awlen), .m_axi_awsize(m_axi_awsize),
         .m_axi_awburst(m_axi_awburst), .m_axi_awcache(m_axi_awcache), .m_axi_awprot(m_axi_awprot),
