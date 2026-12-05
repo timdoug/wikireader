@@ -1,0 +1,36 @@
+{
+    "tcc": {
+        "fdpic": [
+            "tcc -run fdpic.c a b",
+            "tcc -Wall -Werror -o fdpic fdpic.c && ./fdpic a b"
+        ],
+        "ctor": [
+            "tcc -run ctor.c",
+            "tcc -o ctor ctor.c && ./ctor"
+        ],
+        "files": [
+            "tcc -run files.c",
+            "tcc -o files files.c && ./files"
+        ],
+        "multi": [
+            "tcc multi2.c -run multi1.c",
+            "tcc -o multi multi1.c multi2.c && ./multi",
+            "tcc -c multi2.c && tcc -o multi multi1.c multi2.o && ./multi"
+        ]
+    },
+    "pcc": {
+        "fdpic": [
+            "pcc -O -o fdpic fdpic.c && ./fdpic a b"
+        ],
+        "ctor": [
+            "pcc -O -o ctor ctor.c && ./ctor"
+        ],
+        "files": [
+            "pcc -O -o files files.c && ./files"
+        ],
+        "multi": [
+            "pcc -O -o multi multi1.c multi2.c && ./multi",
+            "pcc -O -c multi2.c && pcc -O -o multi multi1.c multi2.o && ./multi"
+        ]
+    }
+}

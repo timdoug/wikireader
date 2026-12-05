@@ -3,12 +3,14 @@
 
     mmu-test.py --disk IMAGE --mmutest BINARY [--kernel VMLINUX] [--dtb DTB]
 
-The disk is copied, mmutest is written into the copy as /usr/bin/mmutest
+The disk is copied, mmutest and linux/cc-tests/ are written into the copy
 with debugfs, and the copy is booted with -x. The test passes when the
-shell comes up, every mmutest check passes, and the guest powers off
-through the syscon register.
+shell comes up, every mmutest check passes, TinyCC and PCC build and run
+each of linux/cc-tests/ (the command lines in runs.json), and the guest
+powers off through the syscon register.
 """
 import argparse
+import json
 import os
 import re
 import select
@@ -21,6 +23,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 ARTIFACTS = ROOT / "linux/artifacts/kv260-mmu"
+CC_TESTS = ROOT / "linux/cc-tests"
+GUEST_CC_TESTS = "/usr/share/cc-tests"
 PROMPT = b"/ # "
 TIMEOUT = 1800
 E2FSPROGS = ["", "/opt/homebrew/opt/e2fsprogs/sbin/"]
@@ -43,10 +47,36 @@ def install(disk, binary):
         sys.exit(f"mmu-test: e2fsck failed with status {fsck.returncode}")
     commands = (f"rm /usr/bin/mmutest\n"
                 f"write {binary} /usr/bin/mmutest\n"
-                f"set_inode_field /usr/bin/mmutest mode 0100755\n")
+                f"set_inode_field /usr/bin/mmutest mode 0100755\n"
+                f"mkdir {GUEST_CC_TESTS}\n")
+    for source in sorted(CC_TESTS.glob("*.c")):
+        guest = f"{GUEST_CC_TESTS}/{source.name}"
+        commands += f"rm {guest}\nwrite {source} {guest}\n"
     subprocess.run([e2fsprogs("debugfs"), "-w", "-f", "-", str(disk)],
                    input=commands.encode(), check=True,
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def compile_tests(until, send, output):
+    runs = json.loads((CC_TESTS / "runs.json").read_text())
+    commands = [f"cd /tmp && cp {GUEST_CC_TESTS}/*.c ."]
+    for cc, tests in runs.items():
+        for lines in tests.values():
+            commands += [f"({line}) | sed 's/^/{cc} /'" for line in lines]
+    # The echoed command holds "cc-tests-done=$((1))", not the result.
+    commands.append("echo cc-tests-done=$((1))")
+    send("; ".join(commands))
+    if not until(re.compile(rb"cc-tests-done=1")):
+        return False
+    log = output().decode(errors="replace")
+    ok = True
+    for cc, tests in runs.items():
+        for name, lines in tests.items():
+            passes = len(re.findall(rf"^{cc} {name}: PASS", log, re.M))
+            print(f"mmu-test: {cc} {name}: {passes} of {len(lines)} runs "
+                  "passed")
+            ok = ok and passes == len(lines)
+    return ok
 
 
 def main():
@@ -101,6 +131,8 @@ def main():
             ok = until(re.compile(rb"mmutest-status=\d"))
             ok = ok and b"mmutest-status=0" in out
             ok = ok and b" 0 failed" in out
+        if ok:
+            ok = compile_tests(until, send, lambda: out)
         send("poweroff")
         powered_off = until(b"kv260: stopped (power off)")
         try:
@@ -113,7 +145,8 @@ def main():
 
     if ok and powered_off:
         print("\nKV260 MMU test passed: the MMU kernel ran the FDPIC "
-              "userland and every mmutest check, and powered off.")
+              "userland, every mmutest check and the compiler tests, and "
+              "powered off.")
         return 0
     print("\nKV260 MMU test FAILED", file=sys.stderr)
     return 1

@@ -10,6 +10,7 @@ prints "NAME: PASS".
 rebuilding the root image.
 """
 import argparse
+import json
 from pathlib import Path
 import re
 import subprocess
@@ -28,23 +29,9 @@ parser.add_argument("--cycles", type=int, default=20_000_000_000)
 parser.add_argument("--output", type=Path, default=root / "linux/artifacts/cc-test")
 args = parser.parse_args()
 
-runs = {
-    "tcc": {
-        "fdpic": ["tcc -run fdpic.c a b", "tcc -Wall -Werror -o fdpic fdpic.c && ./fdpic a b"],
-        "ctor": ["tcc -run ctor.c", "tcc -o ctor ctor.c && ./ctor"],
-        "files": ["tcc -run files.c", "tcc -o files files.c && ./files"],
-        "multi": ["tcc multi2.c -run multi1.c",
-                  "tcc -o multi multi1.c multi2.c && ./multi",
-                  "tcc -c multi2.c && tcc -o multi multi1.c multi2.o && ./multi"],
-    },
-    "pcc": {
-        "fdpic": ["pcc -O -o fdpic fdpic.c && ./fdpic a b"],
-        "ctor": ["pcc -O -o ctor ctor.c && ./ctor"],
-        "files": ["pcc -O -o files files.c && ./files"],
-        "multi": ["pcc -O -o multi multi1.c multi2.c && ./multi",
-                  "pcc -O -c multi2.c && pcc -O -o multi multi1.c multi2.o && ./multi"],
-    },
-}
+# The command lines for each compiler and test, shared with
+# kv260/tools/mmu-test.py.
+runs = json.loads((tests / "runs.json").read_text())
 compilers = args.cc or ["tcc", "pcc"]
 
 sources = sorted(tests.glob("*.c"))

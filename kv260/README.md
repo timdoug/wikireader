@@ -417,7 +417,7 @@ WR_ARTIFACTS=$PWD/linux/artifacts/kv260-mmu \
 WR_LINUX_BUILD=$HOME/wr-linux/linux-build-mmu \
 WR_LINUX_CONFIG_FRAGMENT="$PWD/linux/kv260.config $PWD/linux/kv260-mmu.config" \
 	./linux/build.sh
-c33-linux-musl-gcc -O2 -Wall -Wextra -o linux/artifacts/kv260-mmu/mmutest \
+c33-linux-musl-gcc -O2 -Wall -Wextra -pthread -o linux/artifacts/kv260-mmu/mmutest \
 	kv260/tools/mmutest.c
 
 # On the host.
@@ -426,10 +426,12 @@ emulator/wremu-kv260 -x -k linux/artifacts/kv260-mmu/vmlinux \
 kv260/tools/mmu-test.py --disk root.img
 ```
 
-`tools/mmu-test.py` installs `mmutest` in a copy of the image with
-`debugfs`, boots the copy with `-x`, and passes when all 37 checks pass
-and the guest powers off. The checks cover user mode and the interrupt
-flag after signal return and ptrace, user copies that fault part way, page
-protection, demand paging, copy-on-write after `fork`, per-process TLS
-and every emulated atomic sequence. `make -C emulator test-mmu` tests the
+`tools/mmu-test.py` installs `mmutest` and `linux/cc-tests/` in a copy of
+the image with `debugfs` and boots the copy with `-x`. It passes when all
+42 checks pass, TinyCC and PCC build and run every compiler test, and the
+guest powers off. The checks cover user mode and the interrupt flag after
+signal return and ptrace, user copies that fault part way, page
+protection, demand paging, copy-on-write after `fork`, per-process TLS,
+every emulated atomic sequence, and four threads contending for a
+counter and a mutex. `make -C emulator test-mmu` tests the
 emulator's MMU alone.

@@ -13,6 +13,8 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/futex.h>
+#include <pthread.h>
+#include <sched.h>
 #include <setjmp.h>
 #include <signal.h>
 #include <stdint.h>
@@ -372,6 +374,70 @@ static void test_atomic_sizes(void)
 	check("word exchange", XCHG(&w, 5) == 0xcafef00d && w == 5);
 }
 
+/* ---- 11.2: threads, TLS and atomics under contention ------------------ */
+
+#define THREADS		4
+#define ROUNDS		20000
+
+static __thread int thread_index = -1;
+static volatile uint32_t shared_word;
+static volatile uint16_t shared_half;
+static unsigned long locked_count;
+static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+static volatile uint32_t retries;
+
+static void *worker(void *arg)
+{
+	int index = (int)(intptr_t)arg;
+
+	thread_index = index;
+	for (int i = 0; i < ROUNDS; i++) {
+		uint32_t seen = shared_word;
+
+		while (!CAS(&shared_word, &seen, seen + 1))
+			__atomic_fetch_add(&retries, 1, __ATOMIC_RELAXED);
+		__atomic_fetch_add(&shared_half, 1, __ATOMIC_SEQ_CST);
+		pthread_mutex_lock(&lock);
+		locked_count++;
+		pthread_mutex_unlock(&lock);
+		if (thread_index != index)
+			return (void *)1;
+		if ((i & 1023) == 0)
+			sched_yield();
+	}
+	return (void *)(intptr_t)(thread_index != index);
+}
+
+static void test_threads(void)
+{
+	pthread_t t[THREADS];
+	int started = 0, bad = 0;
+	char what[64];
+
+	thread_index = THREADS;
+	for (int i = 0; i < THREADS; i++)
+		if (pthread_create(&t[i], NULL, worker, (void *)(intptr_t)i) == 0)
+			started++;
+	for (int i = 0; i < started; i++) {
+		void *r;
+
+		pthread_join(t[i], &r);
+		bad += r != NULL;
+	}
+	check("four threads start and are joined", started == THREADS);
+	check("each thread's __thread variable holds its own value",
+	      bad == 0 && thread_index == THREADS);
+	check("contended word compare-and-swap loses no increment",
+	      shared_word == THREADS * ROUNDS);
+	check("contended halfword fetch_add loses no increment",
+	      shared_half == (uint16_t)(THREADS * ROUNDS));
+	check("a contended mutex loses no increment",
+	      locked_count == THREADS * ROUNDS);
+	snprintf(what, sizeof what, "  (%u compare-and-swap retries)",
+		 (unsigned)retries);
+	printf("mmutest: %s\n", what);
+}
+
 static int psrclr_at(unsigned long pc)
 {
 	return *(volatile uint16_t *)pc == PSRCLR_IE;
@@ -473,6 +539,7 @@ int main(int argc, char **argv)
 	test_demand_paging();
 	test_atomic_sizes();
 	test_atomic_faults();
+	test_threads();
 
 	close(fd);
 	unlink(scratch);
