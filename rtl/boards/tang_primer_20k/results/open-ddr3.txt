@@ -100,3 +100,28 @@ XEYES PASS
 
 Whole-panel comparison
 4 differing pixels of 49920
+
+32 KiB L1, 60 MHz CPU / 97.875 MHz DDR, RTL simulation, 2026-12-05
+Stock search keyboard matches the reference framebuffer (54954980 cycles, 21145 DDR3 reads)
+Frame buffer held the keyboard after 54240000 cycles
+Profile boot cycles=54954980 retired=40505601 ddr_fetch_wait=192390 ddr_data_wait=970254 local_wait=3504516 sleep=1 other=9782218 sd_spi_active=22386912 sd_blocks=1354 ddr_reads=21145
+Stock article screen matches after tapping the result for paris (98801700 cycles from tap, 200900780 total, 370446 DDR3 reads)
+Frame buffer held the article 97340920 cycles after the tap
+Profile article cycles=98801700 retired=72260653 ddr_fetch_wait=736141 ddr_data_wait=8411594 local_wait=3160290 sleep=3373935 other=10859087 sd_spi_active=8448288 sd_blocks=510 ddr_reads=322509
+
+Same Linux self-test card as the 16 KiB run above
+C33 BusyBox init: kernel self-test passed
+C33 BusyBox recovery suite passed: hush + file/text/archive tools
+C33 BusyBox conveniences passed: arithmetic + filenames + archives + patch + diagnostics
+C33 MMC/SPI: mounted /dev/mmcblk0p1 and persisted linux.ok
+Console showed "C33 BusyBox shell ready on ttyEP0" after 510779924 cycles
+Profile run cycles=510779924 retired=308352398 ddr_fetch_wait=56000239 ddr_data_wait=65917237 local_wait=16137514 sleep=2016252 other=62356284 sd_spi_active=209406592 sd_blocks=12559 ddr_reads=5274255
+
+32 KiB L1, 40.5 / 81 MHz post-route build
+CPU 57.31 MHz, controller 119.52 MHz, 16129 LUT4s, 39 of 46 BSRAMs.
+d89876396d75a448d90979ae64369d599fe54ec82c66618a58135b7fd463817a  Bitstream
+
+32 KiB L1, 60 / 97.875 MHz target, router1, heap timing weight 25
+CPU maxima in MHz for seeds 1, 2, 3, 4, 7, 9, 12: 55.98, 59.02, 57.10, 58.02, 58.14, 57.54, 56.07
+Best route at seed 2: CPU 59.02 MHz (FAIL at 60), controller 105.73 MHz (PASS), 16209 LUT4s, 39 BSRAMs.
+Experimental 2048 x 8 byte banks, seeds 4, 5, 7: CPU 56.92, 59.47, 57.67 MHz, 15929 LUT4s, 39 BSRAMs.
