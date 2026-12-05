@@ -1,0 +1,714 @@
+# C33 MMU extension
+
+Draft specification for a memory management unit, a user/supervisor
+privilege split and load-linked/store-conditional atomics on the KV260 C33
+core. The core has two personalities, selected at reset. PE mode is the
+C33 PE exactly, for Grifo, Grifo applications, NuttX and the no-MMU Linux
+port. Extended mode adds the features below for an MMU kernel. The
+original WikiReader keeps the plain PE.
+
+**Compatibility promise.** PE mode runs original WikiReader images
+unchanged. Extended-mode Linux runs the documented legacy FDPIC binary set
+(section 11.2); existing Go binaries require PE mode or a rebuild.
+
+References: C33 PE Core Manual (`s1c33.pdf`) sections 2, 5.14 and 6.3,
+and the S1C33E07 manual (`id001580.pdf`) for reserved special registers;
+`emulator/src/c33.c` for the PE behaviour as modelled;
+`linux/overlay/arch/c33/kernel/irq-entry.S` for the current kernel entry;
+`linux/overlay/arch/c33/include/uapi/asm/tls.h` for the TLS slot.
+
+## 1. Summary
+
+| Feature | Mechanism |
+| --- | --- |
+| Personality | PE or extended, selected at reset by the board |
+| Privilege | PSR.U bit; user mode traps privileged instructions |
+| Stacks | Banked SP: user SP and supervisor SP, switched on exception entry and `reti` |
+| Translation | 32-bit virtual to 32-bit physical, 4 KiB pages and 4 MiB megapages, RISC-V Sv32 page table format, hardware walker |
+| Address spaces | 8-bit ASID, global mappings |
+| TLB maintenance | `tlbi.va`, `tlbi.asid`, `tlbi.all` |
+| Ordering | `fence` |
+| Atomics | `ll.w`, `sc.w` |
+| Thread pointer | `%tp`, user-accessible special register |
+| Faults | Precise and restartable, vector 4 (page fault) and vector 5 (privilege violation) |
+| Legacy binaries | Kernel emulation of the compilers' interrupt-masking atomics, and a mapped TLS slot page |
+
+## 2. Personalities
+
+The personality is an input to the core, sampled at reset. On the KV260
+the ARM loader sets it in a fabric control register before releasing the
+C33 from reset.
+
+### 2.1 PE mode
+
+The core is a C33 PE. Decode, special registers, PSR, exception frames and
+vectors match the PE manual and the WikiReader machine in wremu:
+
+- Every encoding from this document raises the undefined instruction
+  exception (vector 3).
+- Writes to unimplemented special registers (4-7, 9, 12-14) execute as
+  NOPs (PE manual, `ld.w %special,%rs`).
+- PSR bit 12 and other undefined PSR bits read as zero, in `ld.w %psr`,
+  `reti` and every other PSR write.
+- Vectors 4 and 5 are never raised.
+
+The unchanged WikiReader image, Grifo and no-MMU Linux run in PE mode.
+
+### 2.2 Extended mode
+
+Everything in sections 3-9 applies. The reset state is supervisor mode
+(PSR = 0), translation off (MMUCR = 0) and both stack pointers undefined
+until written. Extended mode is for software written for it; programs
+that write unimplemented PE special registers or put arbitrary values in
+reserved PSR bits behave differently there.
+
+Feature discovery is through the device tree
+(`compatible = "epson,c33pe-mmu"` on the CPU node), not a register.
+
+### 2.3 Encoding and register choices
+
+- Every new instruction uses an encoding that is unassigned on all C33
+  cores (PE, STD and ADV): all 546 were checked against
+  `c33-epson-elf-objdump`.
+- The new special registers use numbers the PE does not implement. Numbers
+  4-7 and 9 are the ADV core's LCO, LSA, LEA, SOR and DP; 12 is
+  unassigned; 13 and 14 are already named `%usp` and `%ssp` in binutils.
+- The new vectors use numbers the PE manual lists as reserved (4 and 5).
+
+## 3. Privilege
+
+### 3.1 PSR.U
+
+PSR bit 12 is U. U = 1 is user mode, U = 0 supervisor mode.
+
+U changes only through exception entry (cleared) and `reti` (restored from
+the popped PSR). `ld.w %psr,%rs` leaves U unchanged in both modes.
+
+### 3.2 Privileged operations
+
+In user mode the following raise a privilege violation (vector 5,
+FSR.CAUSE = 8) before any state changes:
+
+- `psrset 4`, `psrclr 4` (IE); section 9.4 covers existing binaries
+- `ld.w %psr,%rs` writing a different IE or IL value; N, Z, V and C are
+  written normally
+- `ld.w %sreg,%rs` and `ld.w %rd,%sreg` for TTBR and every register in
+  section 6 except `%tp`
+- `reti`, `retd`, `brk`, `halt`, `slp`
+- `tlbi.va`, `tlbi.asid`, `tlbi.all`
+
+`int 0` to `int 3`, `fence`, `ll.w`, `sc.w`, `ld.w %rd,%psr` and both
+directions of `%tp` are allowed in user mode. Linux uses `int 0` for
+system calls and `int 3` for breakpoints.
+
+Access to device registers is controlled by the page tables (U = 0 on
+those mappings), not by a separate I/O privilege check.
+
+### 3.3 Banked stack pointer
+
+The core holds two stack pointers, USP and SSP. `%sp` in every instruction
+(push, pop, call, `[%sp+imm]`, `add %sp`, `ld.w %sp,%rs`) refers to USP when
+PSR.U = 1 and to SSP when PSR.U = 0. Supervisor code reads and writes the
+user bank through `%usp` (special register 13). `%ssp` (special register 14)
+is the supervisor bank and is the same register as `%sp` in supervisor mode.
+
+At reset `%sp` is SSP. The PE rule that masks NMI until the first
+`ld.w %sp,%rs` applies to SSP.
+
+## 4. Exceptions
+
+### 4.1 Entry
+
+Every exception and interrupt that uses the stack frame (vectors 2-255)
+runs in two phases. The check phase changes no state:
+
+1. Translate SSP - 4 and SSP - 8 for a supervisor store. The two words
+   can lie in different pages.
+2. Read the vector word, the physical word at TTBR + vector * 4.
+3. When MMUCR.E = 1, translate the vector word as a supervisor
+   instruction fetch.
+
+If any check fails, a double fault (section 4.5) is raised with
+every register, both stack pointers, PSR and memory unchanged. Otherwise
+the commit phase runs:
+
+4. `old = PSR`; `PSR.U = 0` (`%sp` is now SSP)
+5. `SSP -= 4; [SSP] = return PC`
+6. `SSP -= 4; [SSP] = old`
+7. `PSR.IE = 0`; for a maskable interrupt `PSR.IL = level`
+8. Clear the LL reservation (section 8)
+9. `PC = vector word`
+
+The frame is the PE frame. It is written to the supervisor stack
+regardless of the interrupted mode, so the interrupted user `%sp` may be
+any value. The return PC rules of the PE are unchanged for existing
+exceptions (section 6.3 of the PE manual); section 5.4 defines it for
+page faults.
+
+### 4.2 `reti`
+
+In supervisor mode:
+
+1. `pc = [SSP + 4]`, `psr = [SSP]`, `SSP += 8`
+2. `PSR = psr` (U included), `PC = pc`
+3. Clear the LL reservation
+
+If the restored PSR has U = 1, `%sp` is USP from the next instruction on.
+
+A return to user mode is: build the frame on the kernel stack, write
+`%usp`, `reti`. The current Linux exit path builds a three-word shim below
+the user stack and runs `reti` on it (`c33_restore`); the shim and the
+`.Lbad_stack` check are not used in extended mode.
+
+### 4.3 Vectors
+
+| Vector | Use | Return PC |
+| --- | --- | --- |
+| 4 | Page fault (FSR, FAR) | Section 5.4 |
+| 5 | Privilege violation (FSR.CAUSE = 8) | Faulting instruction |
+| 1, 8-11 | Reserved | - |
+
+All other vectors keep their PE meaning.
+
+### 4.4 Debug mode
+
+`brk`, the debug exception, `retd` and the save area at DBBR keep the PE
+behaviour: PC and R0 are saved at DBBR + 8 and DBBR + 12, the handler
+address is read from DBBR, and other exceptions stay pending until `retd`.
+The extensions in extended mode are:
+
+- While the core is in debug mode, translation is suspended: every access
+  is physical, whatever MMUCR.E holds.
+- Debug entry latches PSR.U and clears it, so the handler runs in
+  supervisor mode and `%sp` is SSP. `retd` restores the latched U and the
+  translation state.
+
+### 4.5 Double fault
+
+A double fault is terminal. The core stops executing and latches a
+record that the ARM side reads through the fabric's control registers:
+
+| Field | Contents |
+| --- | --- |
+| PC | The return PC the failed exception would have pushed |
+| PSR | PSR before the failed entry |
+| Vector | The exception being entered |
+| Stage | 1 frame translation, 2 vector read, 3 handler fetch translation |
+| Address | The failing frame, vector or handler address |
+
+The register file, both stack pointers and memory are left as they were
+before the failed entry. The core restarts only through reset. A recoverable double-fault
+handler is outside this version of the specification.
+
+## 5. Translation
+
+### 5.1 Enable, table switch and instruction fetch
+
+When MMUCR.E = 0 every address is physical. When MMUCR.E = 1 every
+instruction fetch, load, store and exception-frame access is translated,
+in both modes. Vector reads (TTBR) and debug-mode accesses are always
+physical.
+
+A write to MMUCR or PTBR discards every instruction fetched after it,
+and the next instruction is fetched under the new state. That next
+instruction is translated, so the code that enables translation must be
+mapped at a virtual address equal to the physical address (an identity
+mapping of that page), and code that switches PTBR must be mapped at the
+same address in both tables (Linux kernel text, mapped global).
+
+Instruction fetches ahead of execution (prefetch, the next-line buffer,
+paired fetch) report a fault only when the faulting instruction reaches
+execution. A prefetch past a taken branch, or past the end of the mapped
+code, never raises an exception.
+
+### 5.2 Page table format
+
+The format is RISC-V Sv32, bit for bit. Two levels, 4 KiB pages, 1024
+four-byte entries per table:
+
+```
+VA[31:22]  VPN[1], index into the root table (PTBR)
+VA[21:12]  VPN[0], index into the second-level table
+VA[11:0]   offset in the page
+```
+
+Page table entry:
+
+```
+31             20 19          10 9   8 7   6   5   4   3   2   1   0
++----------------+--------------+-----+---+---+---+---+---+---+---+---+
+|     PPN[1]     |    PPN[0]    | RSW | D | A | G | U | X | W | R | V |
++----------------+--------------+-----+---+---+---+---+---+---+---+---+
+```
+
+| Field | Meaning |
+| --- | --- |
+| V | Valid. With V = 0 bits 31-1 are ignored by hardware (swap entries) |
+| R, W, X | Read, write, execute permission |
+| U | Accessible in user mode |
+| G | Global: matches every ASID |
+| A | Accessed |
+| D | Dirty |
+| RSW | Ignored by hardware, for the kernel |
+| PPN | Physical page number; the physical address is PPN << 12 |
+
+Sv32 defines a 34-bit physical address. The C33 bus is 32 bits, so
+PPN[1] bits 11-10 (PTE bits 31-30) must be zero; otherwise the access
+faults with CAUSE = 9. Software uses the standard Sv32 masks unchanged.
+
+Entry rules:
+
+- A valid entry with R = W = X = 0 is non-leaf: PPN is the physical page
+  of the second-level table. In a non-leaf entry D, A and U must be zero
+  (CAUSE = 3 otherwise). A non-leaf entry in the second level is reserved
+  (CAUSE = 3).
+- A valid root entry with any of R, W or X set is a 4 MiB megapage, and
+  the entry's PPN[0] must be zero (CAUSE = 7 otherwise).
+- W = 1 with R = 0 is reserved (CAUSE = 3).
+- G = 1 in a non-leaf entry makes every translation below it global. A
+  translation is global if G is set in the leaf or in the non-leaf entry
+  above it.
+
+A and D are not set by hardware (Sv32 with Svade behaviour). An access
+through an entry with A = 0, or a store through an entry with D = 0,
+raises a page fault with CAUSE = 5 or 6.
+
+### 5.3 Permission checks
+
+| Access | Required in user mode | Required in supervisor mode |
+| --- | --- | --- |
+| Fetch | V, X, U, A | V, X, A, and U = 0 |
+| Load | V, R, U, A | V, R, A |
+| Store | V, W, U, A, D | V, W, A, D |
+
+Supervisor loads and stores may use user pages, with the range checks and
+fault recovery of section 9.2. Supervisor fetches from user pages fault
+(CAUSE = 4).
+
+`bset`, `bclr` and `bnot` check as a store before the read. `btst` checks
+as a load.
+
+### 5.4 Precise page faults and the commit rule
+
+An instruction changes architectural state (registers, either stack
+pointer, PSR, memory) only after every translation it will use has
+succeeded. The translations an instruction uses are the fetch of the
+instruction, the fetch of any `ext` prefixes before it, the instruction's
+data accesses, and for a delayed branch the fetch of the delay slot
+instruction. A page fault
+therefore leaves all state as it was before the instruction, and the saved
+PC is the restart address:
+
+| Faulting translation | Saved PC |
+| --- | --- |
+| Fetch of an instruction | That instruction |
+| Fetch of an `ext` prefix or an extended instruction | The first `ext` of the sequence |
+| Data access of an extended instruction | The first `ext` of the sequence |
+| Data access of `call`, `call.d`, `ret`, `ret.d`, `int` | That instruction |
+| Fetch of a delay slot instruction | The delayed branch; `call.d` has not pushed and `ret.d` has not popped |
+| Post-increment loads `[%rb]+` | That instruction, `%rb` unchanged |
+| `push`, `pop`, `pushn`, `popn`, `pushs`, `pops` | That instruction, `%sp` and all registers unchanged |
+
+Delay slot instructions never access memory (PE manual 5.14.2), so a
+delayed branch and the delay slot form one unit: the branch's own data access
+and the slot's fetch are both translated before either commits.
+
+`pushn` and `popn` move at most 16 words (64 bytes), which spans at most
+two pages; the first and last addresses are translated before the first
+access.
+
+Interrupts remain masked between an `ext` and the extended instruction
+and between a delayed branch and the delay slot (unchanged PE behaviour).
+
+### 5.5 Fault registers
+
+On a page fault or privilege violation, FAR holds the faulting virtual
+address (the instruction address for fetch faults and privilege
+violations) and FSR holds:
+
+| Bits | Field | Values |
+| --- | --- | --- |
+| 3-0 | CAUSE | 1 root entry invalid, 2 second-level entry invalid, 3 permission or reserved encoding, 4 user/supervisor mismatch, 5 A clear, 6 D clear on store, 7 misaligned megapage, 8 privileged instruction, 9 physical address above 32 bits |
+| 5-4 | ACCESS | 0 fetch, 1 load, 2 store, 3 read-modify-write |
+| 6 | USER | 1 if the access was from user mode |
+
+### 5.6 Updating an entry after a fault
+
+A page fault does not change the TLB. Because an entry may be loaded at
+any time while it is valid (section 5.7), a stale translation can be
+loaded between the fault and the repair. The repair sequence is
+therefore:
+
+1. Update the entry (for example set A, or D for a store) with an
+   ordinary store, under the page table lock.
+2. Execute `tlbi.va` for the faulting address. This completes the store,
+   abandons any older walk and removes any stale translation.
+3. Return with `reti`; the restarted access walks the updated table.
+
+Linux's generic fault path sets A and D through `ptep_set_access_flags()`
+and then flushes the page from the local TLB in `update_mmu_cache()`.
+
+### 5.7 ASIDs and TLB
+
+PTBR bits 31-12 are the physical address of the root table and bits 7-0
+the current ASID. Bits 11-8 read as zero. Writing PTBR does not invalidate
+TLB entries.
+
+Translations from non-global entries are tagged with the ASID that was
+current when they were loaded. Global translations match in every address
+space; the kernel's mappings are global.
+
+The TLB is not architecturally visible: TLB size, associativity and
+replacement are implementation choices, and an entry may be loaded at any
+time while it is valid in the current tables. Software invalidates after
+changing or removing a valid entry:
+
+| Instruction | Encoding | Effect |
+| --- | --- | --- |
+| `tlbi.va %rs` | `0x0300 \| rs` | Invalidate entries for the page that contains the address in `%rs`, every ASID, global included |
+| `tlbi.asid %rs` | `0x0310 \| rs` | Invalidate non-global entries with ASID `%rs[7:0]` |
+| `tlbi.all` | `0x0320` | Invalidate every entry |
+
+An implementation may invalidate more entries than an instruction names,
+up to the whole TLB. The first implementation makes all three a full
+flush; ASID-selective and page-selective invalidation can follow without
+an ISA change.
+
+Each `tlbi`:
+
+1. completes every earlier store to the point of coherence (the L2),
+2. abandons any table walk in progress,
+3. invalidates the entries named (or more),
+4. discards every instruction fetched after it.
+
+Later fetches and data accesses therefore walk the tables as they are
+after the earlier stores. A `tlbi` is unnecessary when an invalid entry
+becomes valid, because invalid entries are never loaded into the TLB.
+
+### 5.8 Caches
+
+Caches behave as physically addressed: loads through two virtual mappings
+of one physical page return the same data, and cache maintenance is
+independent of the virtual address. The current L1 is a 64 KiB
+direct-mapped cache, so the L1 index (bits 15-4) extends past the page
+offset; it is indexed and tagged with the translated address (section 10).
+
+Whether a physical address is cached is determined by the physical memory
+map (unchanged). Page table entries do not carry cache attributes.
+
+## 6. Special registers
+
+Accessed with the existing `ld.w %rd,%sreg` (`0xA400 | sreg << 4 | rd`)
+and `ld.w %sreg,%rs` (`0xA000 | rs << 4 | sreg`) forms. In PE mode all of
+these are unimplemented (section 2.1).
+
+| Number | Name | Reset | Access | Contents |
+| --- | --- | --- | --- | --- |
+| 4 | `%ptbr` | 0 | Supervisor | Root table physical address, ASID |
+| 5 | `%far` | 0 | Supervisor, read only | Fault address |
+| 6 | `%fsr` | 0 | Supervisor, read only | Fault status |
+| 7 | `%mmucr` | 0 | Supervisor | Bit 0 E (translation on); other bits read as zero |
+| 9 | `%tp` | 0 | User and supervisor | Thread pointer for the `c33-linux-gnu` ABI |
+| 12 | `%cpuid` | 0 | Supervisor, read only | Core number, for the multicore design |
+| 13 | `%usp` | undefined | Supervisor | User stack pointer bank |
+| 14 | `%ssp` | undefined | Supervisor | Supervisor stack pointer bank |
+
+Binutils names 4-7 and 9 `%lco`, `%lsa`, `%lea`, `%sor` and `%dp` after
+the ADV core registers. The new names are assembled when the target is the
+extended core.
+
+## 7. `fence`
+
+Encoding `0x0330`. Completes every earlier load and store to the point of
+coherence (the L2) before any later access, and discards fetched but
+unexecuted instructions. Used after writing code (the L1 holds code and
+data in one array, but the fetch buffers do not snoop stores), before
+releasing a lock, and between a page table store and a dependent access when no
+`tlbi` follows.
+
+## 8. `ll.w` and `sc.w`
+
+| Instruction | Encoding | Effect |
+| --- | --- | --- |
+| `ll.w %rd,[%rb]` | `0xAF00 \| rb << 4 \| rd` | Load word, set a reservation on the word's 16-byte line |
+| `sc.w %rs,[%rb]` | `0x0500 \| rb << 4 \| rs` | If the reservation is held on that line, store `%rs` and set PSR.Z = 1; otherwise leave memory unchanged and set PSR.Z = 0. Clears the reservation either way. N, V and C are unchanged. |
+
+The reservation is cleared by exception entry, `reti`, `sc.w`, and (in the
+multicore design) a store from another core to the reserved line. An `ext`
+before either instruction raises the undefined instruction exception.
+Both are translated, checked as a load (`ll.w`) or a store (`sc.w`), and
+fault precisely. Both require word alignment.
+
+Compare-and-swap:
+
+```
+1:  ll.w  %r4,[%r6]
+    cmp   %r4,%r7
+    jrne  2f
+    ld.w  %r5,%r8
+    sc.w  %r5,[%r6]
+    jrne  1b
+2:
+```
+
+## 9. Software
+
+### 9.1 Linux configuration
+
+The C33 arch port gains an MMU configuration beside the existing no-MMU
+one:
+
+- page tables in the Sv32 format, the generic ASID allocator, and
+  software A/D handling (section 5.6)
+- `PAGE_OFFSET = 0x80000000`: the KV260's physical DDR at 0x10000000 is
+  direct-mapped, lowmem only (about 1.75 GiB), vmalloc and fixmap above it.
+  HIGHMEM is deferred until a measured build is short of memory.
+- user space 0x00000000-0x7fffffff, page 0 unmapped
+- exception entry on SSP with the user SP read from `%usp`, replacing the
+  stack checks and return shim in `irq-entry.S`
+- `binfmt_elf_fdpic` for the existing user space, then plain ELF once the
+  `c33-linux-gnu` ABI exists
+
+### 9.2 Kernel requirements
+
+Each of these replaces behaviour the no-MMU port has today:
+
+- **U from kernel state only.** Every return to user space builds PSR.U = 1,
+  IE = 1 and IL = 0 in the kernel. `start_thread()` sets U. Signal return
+  and ptrace copy only N, Z, V and C from user-controlled data;
+  `c33_user_psr()` forces U = 1, IE = 1 and IL = 0.
+- **`TASK_SIZE = 0x80000000`** (today `0xffffffff`). `access_ok(ptr, size)`
+  is `size <= TASK_SIZE && ptr <= TASK_SIZE - size`, which avoids
+  overflow.
+- **User mappings are U = 1.** Below `TASK_SIZE` the kernel maps only
+  pages with U = 1, so a supervisor access to a checked user address uses
+  the same R and W permissions as a user access. This is the basis of
+  the permission check in section 9.4.
+- **Fault-recovering user access.** `copy_to_user`, `copy_from_user`,
+  `get_user`, `put_user`, `strncpy_from_user`, `clear_user` and the futex
+  atomics use exception-table fixups. A supervisor page fault at a user
+  address is first handled by the normal fault path, which populates an
+  untouched anonymous page, breaks copy-on-write, or reads a file page,
+  and may sleep; the access is then retried. The fixup is taken only when
+  the fault cannot be resolved (no mapping, or a permission the mapping
+  does not grant) or the context cannot sleep (`pagefault_disable()`,
+  atomic context). The fixup returns `-EFAULT` or the count not copied,
+  and partial copies are reported exactly. The raw `memcpy` user copies
+  are removed.
+- **Legacy TLS page** (section 9.3) and **legacy atomic emulation**
+  (section 9.4).
+
+Required tests: signal return with a forged PSR (U = 0, IE = 0) stays in
+user mode with interrupts on; ptrace writing PSR likewise; a `read()` into
+a fresh anonymous mapping that the program has not touched; a `read()`
+after `fork()` whose buffer is a copy-on-write page, so the first write to
+the page comes from the system call; a `read()` and a `write()` whose
+buffer runs from a mapped page into an unmapped page return a partial
+count; a futex call on an unmapped address returns `-EFAULT`.
+
+### 9.3 Legacy thread pointer
+
+Existing C33 Linux binaries read the thread pointer from the fixed address
+`0x00001fbc` (GCC `c33-linux-tls.h`, LLVM `C33ISelLowering.cpp`, kernel
+`asm/tls.h`). On the no-MMU port that word is in A0 RAM, in a page shared
+with other on-chip data.
+
+For an FDPIC process the MMU kernel maps a dedicated read-only user page at
+virtual address `0x1000`, one page per address space. The page is zero
+except for offset `0xfbc`, which holds the pointer of the thread running
+in that address space. The kernel writes the word through the direct map:
+
+- on every switch to a task in that address space;
+- in `c33_set_tls` before the system call returns, so the calling thread
+  reads the new pointer without a context switch (the no-MMU syscall in
+  `kernel/process.c` writes the A0 word the same way);
+- on exec, where the new address space starts with zero.
+
+User addresses `0x1000-0x1fff` are reserved in those processes. The
+physical A0 page is never mapped to user space.
+
+One page serves every task in an address space only if those tasks never
+run at the same time. In the multicore design, every task that shares an
+FDPIC address space runs on one core (forced affinity): threads, and also
+tasks from `CLONE_VM` without `CLONE_THREAD`, `vfork()` included. Binaries
+for the `c33-linux-gnu` ABI use `%tp` and run on any core.
+
+Required test: `c33_set_tls` followed immediately by a load from `0x1fbc`
+in the same thread returns the new pointer.
+
+### 9.4 Legacy atomics
+
+Existing binaries implement compare-and-swap and exchange by masking
+interrupts around a load and a store. GCC (`c33.md`, `c33_cas` and
+`c33_xchg`) and LLVM (`C33AsmPrinter.cpp`) emit the same two sequences:
+
+```
+compare-and-swap                exchange
+ld.w   %rS,%psr                 ld.w   %rS,%psr
+psrclr 4                        psrclr 4
+LD     %rD,[%rA]                LD     %rD,[%rA]
+cmp    %rD,%rE                  ST     [%rA],%rN
+jrne   L                        ld.w   %psr,%rS
+ST     [%rA],%rN
+L: ld.w %psr,%rS
+```
+
+LD is `ld.ub`, `ld.uh` or `ld.w`, and ST the store of the same size.
+
+In extended mode `psrclr 4` from user mode raises vector 5. The kernel
+reads the instructions that follow and, if they match one of the two
+sequences exactly (registers consistent, `jrne` targeting the final
+instruction), performs the operation on behalf of the program. Let `A` be
+`%rA`, `n` the access size (1, 2 or 4 bytes), `W = A & ~3` the containing
+word, `shift = (A & 3) * 8` (little-endian) and `mask = (1 << 8n) - 1`.
+
+1. **Alignment.** If `A` is not a multiple of `n`, the original LD raises
+   the address misaligned exception (vector 6). The emulation delivers the
+   signal the kernel sends for vector 6, under the signal rule below.
+2. **Address check.** `access_ok(W, 4)` must hold; otherwise the
+   emulation delivers `SIGSEGV` under the signal rule. `W` is aligned, so
+   `A` to `A + n - 1` lies in the same word and the same page. Below
+   `TASK_SIZE` the MMU kernel maps only U = 1 pages (section 9.2), and
+   supervisor loads and stores check the same R, W, A and D bits as user
+   ones (section 5.3), so after this check the emulated `ll.w` succeeds
+   exactly when the original LD would, and the emulated `sc.w` exactly
+   when the original ST would. `sc.w` is executed only when the original
+   ST would execute.
+3. **Attempt**, with page faults disabled, using `ll.w`/`sc.w` on every
+   configuration, one core included:
+   1. `fence`
+   2. `ll.w w,[W]`; `old = (w >> shift) & mask`
+   3. Compare-and-swap only: if `old != %rE` (the full 32-bit register,
+      which matches `cmp %rD,%rE` against the zero-extended load), go to
+      step 6 without storing.
+   4. `new = (w & ~(mask << shift)) | ((%rN & mask) << shift)`, which
+      leaves the neighbouring bytes of `W` unchanged
+   5. `sc.w new,[W]`; if it fails (Z = 0) because the reservation was
+      lost, to an interrupt or to a store by another core to the same
+      line, neighbouring bytes included, go back to step 2.
+   6. `fence`
+4. **Faults.** A fault inside the attempt leaves the attempt with the
+   user word unchanged. The kernel then resolves the fault through the
+   normal fault path (which may sleep) and repeats the whole operation
+   from step 3. An unresolvable fault delivers the signal the original
+   instruction would have raised (`SIGSEGV` with `SEGV_MAPERR` or
+   `SEGV_ACCERR`, `si_addr` = `A`) under the signal rule. A failed compare
+   never writes, so a read-only page faults only when the original ST
+   would execute.
+5. **Results.** `%rD = old` (zero-extended, as `ld.ub`, `ld.uh` and `ld.w`
+   load it). N, Z, V and C are copied from `%rS` into PSR (the final
+   `ld.w %psr,%rS` restores them) and U = 1, IE = 1, IL = 0 as in section
+   9.2. The PC resumes after the final instruction.
+
+**Signal rule.** Every signal raised by an emulated operation (misaligned
+address, failed address check, unresolvable fault on the load or on the
+store) reports the start of the sequence: the saved PC is the `psrclr 4`,
+every register and PSR flag is as it was when the `psrclr 4` trapped,
+and the failed attempt does not commit a store. Other cores may change memory
+in the meantime. `%rS` already holds the PSR saved by the preceding
+`ld.w %rS,%psr`, and `%rD` and the flags are not yet changed. Only
+`si_addr` and `si_code` identify the failing access. If the handler
+repairs the mapping and returns, the `psrclr 4` traps again and the whole
+operation is emulated again, atomically.
+
+This rule is the one visible difference from the original sequence on
+an MMU: the original reports the LD or ST with `%rD` loaded and, for a
+store fault after a matching compare, the flags set by `cmp`, but a
+return to that ST would store without the atomic retry.
+
+Every emulated operation is sequentially consistent (the two fences),
+which covers the `__ATOMIC_SEQ_CST` operations that musl requests. The
+result is exact on any number of cores, user code never runs with
+interrupts masked, and each emulated operation costs a trap.
+
+Required tests: byte, halfword and word compare-and-swap and exchange,
+successful and failed, against the original instruction sequence on a PE;
+a misaligned halfword; an operation whose first access faults on an
+untouched page and on a copy-on-write page; a matching compare-and-swap
+on a read-only page whose `SIGSEGV` handler checks the reported state
+(PC at the `psrclr 4`, `%rD` and the flags unchanged), makes the page
+writable and returns, after which the operation completes atomically; a
+non-matching compare-and-swap on a read-only page, which completes without
+a signal; an address at or above `TASK_SIZE`; and a contention test
+across cores. Threads of one FDPIC process all run on one core (section
+9.3), so the contention test uses separate processes: two FDPIC
+processes, pinned with `sched_setaffinity()` to different cores, update
+adjacent bytes of one word in a `MAP_SHARED` mapping with emulated byte
+operations, while a third FDPIC process on a third core checks, through
+an emulated atomic flag in the same mapping, that every published update
+is visible.
+
+A `psrclr 4` that does not begin one of these sequences raises `SIGILL`.
+The Go runtime (`go/gc/files/src/internal/runtime/atomic/atomic_c33.s`)
+masks interrupts around longer operations, so existing Go binaries are
+rebuilt for the extended core and run with `ll.w`/`sc.w`.
+
+### 9.5 Toolchains
+
+binutils gains the new mnemonics and register names under a separate
+architecture variant, and assembling them for a PE is an error. For the
+extended core, GCC, LLVM and Go use `ll.w`/`sc.w` for atomics, and the
+`c33-linux-gnu` ABI uses `%tp` for the thread pointer.
+
+## 10. Implementation notes (not architectural)
+
+- Translate in the address stage with small fully associative micro-TLBs
+  (fetch and data), backed by a shared TLB and a walker that reads the L2,
+  so the L1 stays physically indexed.
+- A same-cycle TLB hit is a performance goal, not a requirement. The
+  current scalar design routes at 160.039 MHz with +0.665 ns setup slack.
+  A same-cycle lookup and a pipelined lookup are compared on routed clock,
+  Linux boot time and a native compile, and the faster system is kept.
+- A walk is two L2 reads (one for a megapage).
+- The walker reads through the L2, which is the point of coherence for the
+  write-through L1, so page table stores are visible to walks once they
+  leave the write-combining buffer; `tlbi` and `fence` drain that buffer.
+- Paired fetch (`WIDE_FETCH=1`) reads two halfwords from one aligned word,
+  which always lies in one page.
+- In the multicore design, `tlbi` acts on the local core only and
+  shootdowns use inter-processor interrupts. Each core has a separate USP,
+  SSP, PTBR, FAR, FSR, MMUCR and `%tp`. Write-through to the L2 alone
+  leaves stale copies in other cores' L1s, so a store from one core also
+  invalidates the line in every other core's L1.
+
+## 11. Verification
+
+### 11.1 Directed tests
+
+1. `wremu-kv260` implements both personalities. In PE mode the existing
+   tests (`make -C emulator check`) pass unchanged, and Grifo boot-test
+   passes on the WikiReader machine.
+2. New directed tests in `emulator/tools/` for extended mode: each
+   privileged operation from user mode; frame placement on SSP, including
+   a frame that straddles a page; `reti` to both modes; every row of the
+   section 5.4 table (fault, fix the entry, restart, compare state);
+   faults on prefetched instructions that never execute; A/D faults and
+   retry; megapages; the PPN range check; ASID isolation; each `tlbi`;
+   `ll.w`/`sc.w` success and failure; each double-fault stage (frame
+   translation, vector read, handler fetch translation) and the latched
+   record.
+3. The RTL runs the same directed tests in Verilator with retire traces
+   compared against wremu.
+
+### 11.2 Same-binaries acceptance test
+
+One frozen set of PE and FDPIC executables and libraries, identified by
+hash:
+
+1. The unchanged WikiReader image boots in PE mode on wremu-kv260 and on
+   the KV260.
+2. The MMU kernel runs the same Linux binaries in extended mode and
+   exercises TLS (threads), signals, the emulated atomics under
+   contention, and a multi-file compile.
+3. Separately, on the extended system: demand paging, copy-on-write after
+   `fork()`, and recovery from faults during system calls (section 9.2).
+
+## 12. Open questions for review
+
+1. Hardware-set A and D bits instead of faults: fewer faults per page,
+   but the walker must write PTEs atomically.
+2. Whether `ld.w %psr,%rs` in user mode should trap on an IE/IL change
+   (as specified) or ignore those bits.
+3. Supervisor access to user pages without a SUM-style enable bit.
+4. Reservation granularity: the 16-byte L1 line, or one word.
+5. `%tp` in special register 9 for the new ABI, or a general register.
