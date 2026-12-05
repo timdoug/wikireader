@@ -1,0 +1,592 @@
+// The C33 Linux machine's fabric (kv260/rtl/kv260_c33_linux.sv) in
+// Verilator, with the board's ARM side played here over the simulated
+// AXI ports and the PS DDR modelled behind the HP port.
+//
+// The command line and console are those of wremu-kv260, so the same
+// tools drive both:
+//
+//   linux-test -k VMLINUX -d DTB [-b DISK] [-r] [-x] [-c] [-m MIB] [-n CLOCKS]
+//     -k  kernel ELF, each segment loaded at the segment's physical address
+//     -d  flattened device tree; the tree's memory node is set to the guest RAM
+//         size, and it is placed 4 MiB below the top of guest RAM
+//     -m  guest RAM in MiB, 16-2048 (2048)
+//     -b  disk image for the virtio block device
+//     -r  open the disk read-only
+//     -x  extended personality (kv260/MMU.md)
+//     -c  accepted for wremu-kv260's command line: the fabric's timers
+//         always count fabric clocks
+//     -n  stop after this many CPU clocks
+//   The console is stdin and stdout. LINUX_TEST_PROGRESS=N prints the
+//   clock count and the last retired PC every N clocks on stderr.
+//
+// The loader is the ARM's: the kernel and the tree go into guest RAM
+// through the window port while the core is held in reset, then the entry
+// point and tree address are written and run is set. The virtio devices of
+// kv260/virtio serve the forwarded accesses, and the copies to and from
+// guest RAM go through the window port too. The core runs on while the
+// ARM's transactions are in flight.
+#include "Vkv260_c33_linux.h"
+#include "verilated.h"
+
+#include <algorithm>
+#include <cerrno>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <deque>
+#include <memory>
+#include <fcntl.h>
+#include <poll.h>
+#include <sys/mman.h>
+#include <unistd.h>
+#include <vector>
+
+#include "c33linux.h"
+extern "C" {
+#include "virtio.h"
+}
+
+namespace {
+constexpr uint64_t ram_physical = 0x0000'0008'0000'0000ull;
+// The DDR model's size: the largest guest RAM.
+constexpr uint64_t ram_size = 2ull << 30;
+constexpr uint32_t guest_base = C33_GUEST_BASE;
+// The DDR model's read latency, 240 ns at 140 MHz.
+constexpr unsigned ddr_latency = 34;
+
+struct Sim {
+    Vkv260_c33_linux top;
+    uint64_t clocks = 0;
+    uint8_t *ram = nullptr;
+    struct Read { uint64_t due; uint64_t addr; unsigned beats; };
+    std::deque<Read> reads;
+    std::deque<uint64_t> write_addr;
+    unsigned write_beat = 0;
+    struct WriteData { uint32_t data[4]; uint32_t strb; bool last; };
+    std::deque<WriteData> write_data;
+    std::deque<uint64_t> responses;
+
+    explicit Sim(VerilatedContext *context) : top(context)
+    {
+        void *p = mmap(nullptr, ram_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+        if (p == MAP_FAILED) {
+            std::perror("mmap");
+            std::exit(1);
+        }
+        ram = static_cast<uint8_t *>(p);
+    }
+
+    uint8_t *ddr(uint64_t addr)
+    {
+        if (addr < ram_physical || addr + 16 > ram_physical + ram_size || (addr & 15)) {
+            std::fprintf(stderr, "linux-test: AXI access outside guest RAM: %llx\n",
+                         (unsigned long long)addr);
+            std::exit(1);
+        }
+        return ram + (addr - ram_physical);
+    }
+
+    // The HP port's slave side. Transfers are taken from the signals
+    // before a rising edge, and the slave's outputs for the next cycle are
+    // set after it.
+    void ddr_before_edge()
+    {
+        auto &t = top;
+        if (t.m_axi_awvalid && t.m_axi_awready)
+            write_addr.push_back(t.m_axi_awaddr);
+        if (t.m_axi_wvalid && t.m_axi_wready) {
+            WriteData d;
+            for (unsigned i = 0; i < 4; ++i)
+                d.data[i] = t.m_axi_wdata[i];
+            d.strb = t.m_axi_wstrb;
+            d.last = t.m_axi_wlast;
+            write_data.push_back(d);
+        }
+        if (t.m_axi_arvalid && t.m_axi_arready)
+            reads.push_back({clocks + ddr_latency, uint64_t(t.m_axi_araddr), unsigned(t.m_axi_arlen) + 1});
+        if (t.m_axi_bvalid && t.m_axi_bready)
+            responses.pop_front();
+        if (t.m_axi_rvalid && t.m_axi_rready) {
+            Read &r = reads.front();
+            r.addr += 16;
+            r.due = clocks + 1;
+            if (--r.beats == 0)
+                reads.pop_front();
+        }
+    }
+
+    void ddr_after_edge()
+    {
+        auto &t = top;
+        while (!write_addr.empty() && !write_data.empty()) {
+            uint8_t *p = ddr(write_addr.front() + 16 * write_beat);
+            const auto &d = write_data.front();
+            for (unsigned i = 0; i < 16; ++i)
+                if (d.strb & (1u << i))
+                    p[i] = uint8_t(d.data[i / 4] >> (8 * (i % 4)));
+            ++write_beat;
+            if (d.last) {
+                responses.push_back(clocks + 4);
+                write_addr.pop_front();
+                write_beat = 0;
+            }
+            write_data.pop_front();
+        }
+        // Ready signals stall now and then.
+        t.m_axi_awready = clocks % 7 != 3;
+        t.m_axi_wready = clocks % 5 != 1;
+        t.m_axi_arready = clocks % 3 != 0;
+        t.m_axi_bvalid = !responses.empty() && responses.front() <= clocks;
+        t.m_axi_bresp = 0;
+        t.m_axi_rvalid = !reads.empty() && reads.front().due <= clocks;
+        t.m_axi_rresp = 0;
+        t.m_axi_rlast = !reads.empty() && reads.front().beats == 1;
+        if (t.m_axi_rvalid) {
+            const uint8_t *p = ddr(reads.front().addr);
+            for (unsigned i = 0; i < 4; ++i) {
+                uint32_t v;
+                std::memcpy(&v, p + 4 * i, 4);
+                t.m_axi_rdata[i] = v;
+            }
+        }
+    }
+
+    void clock()
+    {
+        ddr_before_edge();
+        top.clk = 1;
+        top.eval();
+        ++clocks;
+        ddr_after_edge();
+        top.eval();
+        top.clk = 0;
+        top.eval();
+    }
+
+    // AXI-Lite transactions, one at a time.
+    uint32_t lite_read(uint32_t offset)
+    {
+        top.s_axi_araddr = offset;
+        top.s_axi_arvalid = 1;
+        top.s_axi_rready = 1;
+        for (unsigned i = 0; i < 64; ++i) {
+            bool accepted = top.s_axi_arready;
+            clock();
+            if (accepted)
+                top.s_axi_arvalid = 0;
+            if (top.s_axi_rvalid) {
+                uint32_t v = top.s_axi_rdata;
+                clock();
+                top.s_axi_rready = 0;
+                return v;
+            }
+        }
+        std::fprintf(stderr, "linux-test: AXI-Lite read %04x timed out\n", offset);
+        std::exit(1);
+    }
+
+    void lite_write(uint32_t offset, uint32_t value)
+    {
+        top.s_axi_awaddr = offset;
+        top.s_axi_awvalid = 1;
+        top.s_axi_wdata = value;
+        top.s_axi_wstrb = 15;
+        top.s_axi_wvalid = 1;
+        top.s_axi_bready = 1;
+        for (unsigned i = 0; i < 64; ++i) {
+            bool aw = top.s_axi_awready, w = top.s_axi_wready;
+            clock();
+            if (aw)
+                top.s_axi_awvalid = 0;
+            if (w)
+                top.s_axi_wvalid = 0;
+            if (top.s_axi_bvalid) {
+                clock();
+                top.s_axi_bready = 0;
+                return;
+            }
+        }
+        std::fprintf(stderr, "linux-test: AXI-Lite write %04x timed out\n", offset);
+        std::exit(1);
+    }
+
+    // The guest RAM window: INCR bursts of whole words, at most 256 beats
+    // and inside one 4 KiB page.
+    static constexpr unsigned WINDOW_TIMEOUT = 1u << 20;
+
+    void window_wait(const char *what, unsigned &spent)
+    {
+        clock();
+        if (++spent > WINDOW_TIMEOUT) {
+            std::fprintf(stderr, "linux-test: window %s timed out\n", what);
+            std::exit(1);
+        }
+    }
+
+    void window_write_burst(uint32_t offset, const uint32_t *words, const uint8_t *strobes, unsigned n)
+    {
+        unsigned spent = 0;
+        top.g_axi_awaddr = offset;
+        top.g_axi_awlen = n - 1;
+        top.g_axi_awsize = 2;
+        top.g_axi_awburst = 1;
+        top.g_axi_awvalid = 1;
+        for (bool accepted = false; !accepted;) {
+            accepted = top.g_axi_awready;
+            window_wait("address", spent);
+        }
+        top.g_axi_awvalid = 0;
+        for (unsigned beat = 0; beat < n; ++beat) {
+            top.g_axi_wdata = words[beat];
+            top.g_axi_wstrb = strobes[beat];
+            top.g_axi_wlast = beat == n - 1;
+            top.g_axi_wvalid = 1;
+            for (bool accepted = false; !accepted;) {
+                accepted = top.g_axi_wready;
+                window_wait("write data", spent);
+            }
+            top.g_axi_wvalid = 0;
+        }
+        top.g_axi_bready = 1;
+        while (!top.g_axi_bvalid)
+            window_wait("write response", spent);
+        clock();
+        top.g_axi_bready = 0;
+    }
+
+    void window_read_burst(uint32_t offset, uint32_t *words, unsigned n)
+    {
+        unsigned spent = 0;
+        top.g_axi_araddr = offset;
+        top.g_axi_arlen = n - 1;
+        top.g_axi_arsize = 2;
+        top.g_axi_arburst = 1;
+        top.g_axi_arvalid = 1;
+        for (bool accepted = false; !accepted;) {
+            accepted = top.g_axi_arready;
+            window_wait("read address", spent);
+        }
+        top.g_axi_arvalid = 0;
+        top.g_axi_rready = 1;
+        for (unsigned beat = 0; beat < n; ++beat) {
+            while (!top.g_axi_rvalid)
+                window_wait("read data", spent);
+            words[beat] = top.g_axi_rdata;
+            if (top.g_axi_rlast != (beat == n - 1)) {
+                std::fprintf(stderr, "linux-test: window RLAST wrong on beat %u of %u\n", beat, n);
+                std::exit(1);
+            }
+            clock();
+        }
+        top.g_axi_rready = 0;
+    }
+
+    // Splits a byte range into bursts: the words it touches, at most 256
+    // to a burst and none across a 4 KiB boundary.
+    template <typename Burst>
+    void bursts(uint32_t offset, uint32_t len, Burst burst)
+    {
+        uint32_t first = offset & ~3u, end = (offset + len + 3) & ~3u;
+        while (first < end) {
+            uint32_t page_end = (first | 0xfff) + 1;
+            uint32_t stop = std::min<uint64_t>({end, page_end, uint64_t(first) + 1024});
+            burst(first, (stop - first) / 4);
+            first = stop;
+        }
+    }
+
+    void window_write(uint32_t offset, const void *src, uint32_t len)
+    {
+        const uint8_t *bytes = static_cast<const uint8_t *>(src);
+        bursts(offset, len, [&](uint32_t at, unsigned n) {
+            uint32_t words[256] = {};
+            uint8_t strobes[256] = {};
+            for (unsigned i = 0; i < 4 * n; ++i) {
+                uint32_t a = at + i;
+                if (a < offset || a >= offset + len)
+                    continue;
+                words[i / 4] |= uint32_t(bytes[a - offset]) << (8 * (i % 4));
+                strobes[i / 4] |= 1u << (i % 4);
+            }
+            window_write_burst(at, words, strobes, n);
+        });
+    }
+
+    void window_read(uint32_t offset, void *dst, uint32_t len)
+    {
+        uint8_t *bytes = static_cast<uint8_t *>(dst);
+        bursts(offset, len, [&](uint32_t at, unsigned n) {
+            uint32_t words[256];
+            window_read_burst(at, words, n);
+            for (unsigned i = 0; i < 4 * n; ++i) {
+                uint32_t a = at + i;
+                if (a >= offset && a < offset + len)
+                    bytes[a - offset] = uint8_t(words[i / 4] >> (8 * (i % 4)));
+            }
+        });
+    }
+};
+
+Sim *sim;
+
+// The guest RAM the fabric was given, at most the DDR model's size.
+uint64_t guest_ram = ram_size;
+
+bool in_window(uint64_t addr, uint32_t len)
+{
+    return addr >= guest_base && addr - guest_base <= guest_ram && len <= guest_ram - (addr - guest_base);
+}
+
+bool guest_read(void *, uint64_t addr, void *dst, uint32_t len)
+{
+    if (!in_window(addr, len))
+        return false;
+    sim->window_read(uint32_t(addr - guest_base), dst, len);
+    return true;
+}
+
+bool guest_write(void *, uint64_t addr, const void *src, uint32_t len)
+{
+    if (!in_window(addr, len))
+        return false;
+    sim->window_write(uint32_t(addr - guest_base), src, len);
+    return true;
+}
+
+// The virtio lines into the fabric's interrupt controller: port inputs 0-2
+// and key input 1, vectors 16, 17, 18 and 21. A device's line is set in
+// lines_wanted and written to the fabric after the access that changed it.
+uint32_t lines_wanted, lines_written;
+
+struct Slot {
+    virtio_dev *dev;
+    uint32_t bit;
+};
+Slot slots[4];
+
+void slot_irq(void *ctx, bool level)
+{
+    Slot *s = static_cast<Slot *>(ctx);
+    lines_wanted = level ? lines_wanted | s->bit : lines_wanted & ~s->bit;
+}
+
+void attach(unsigned index, virtio_dev *d, uint32_t bit)
+{
+    slots[index] = {d, bit};
+    d->read = guest_read;
+    d->write = guest_write;
+    d->set_irq = slot_irq;
+    d->ctx = &slots[index];
+}
+
+// The ARM's loader: hold the core, copy the kernel and tree through the
+// window, give the boot ROM the entry point and tree, release the core.
+void boot(const c33_image &image, uint32_t control)
+{
+    sim->lite_write(C33_REG_CONTROL, 0);
+    uint64_t start = sim->clocks;
+    for (unsigned i = 0; i < image.nsegments; ++i) {
+        const c33_segment &s = image.segments[i];
+        sim->window_write(s.paddr - guest_base, s.bytes, s.memsz);
+    }
+    sim->window_write(image.tree_address - guest_base, image.tree, uint32_t(image.tree_len));
+    sim->lite_write(C33_REG_ENTRY, image.entry);
+    sim->lite_write(C33_REG_TREE, image.tree_address);
+    lines_written = 0;
+    sim->lite_write(C33_REG_LINES, 0);
+    sim->lite_write(C33_REG_CONTROL, control);
+    std::fprintf(stderr, "linux-test: entry 0x%08x, device tree at 0x%08x (%zu bytes), loaded in %llu clocks\n",
+                 image.entry, image.tree_address, image.tree_len,
+                 (unsigned long long)(sim->clocks - start));
+}
+
+// One forwarded access: a virtio register or the power register.
+int forward()
+{
+    uint32_t request = sim->lite_read(C33_REG_FORWARD);
+    bool store = request & (1u << 30);
+    unsigned size = 1u << ((request >> 28) & 3);
+    uint32_t offset = request & 0xfffff;
+    uint32_t value = store ? sim->lite_read(C33_REG_FORWARD_DATA) : 0;
+    int power = 0;
+    if (offset < 4 * C33_VIRTIO_STRIDE) {
+        Slot &s = slots[offset >> 12];
+        uint32_t off = offset & 0xfff;
+        if (off < VIRTIO_MMIO_SIZE) {
+            if (store)
+                virtio_mmio_write(s.dev, off, size, value);
+            else
+                value = virtio_mmio_read(s.dev, off, size);
+        } else {
+            value = 0;
+        }
+    } else if (offset == C33_POWER_OFFSET) {
+        if (store && (value == C33_POWER_OFF || value == C33_POWER_RESTART))
+            power = int(value);
+        value = 0;
+    } else {
+        value = 0;
+    }
+    sim->lite_write(C33_REG_FORWARD_DONE, value);
+    return power;
+}
+
+void usage(const char *argv0)
+{
+    std::fprintf(stderr, "usage: %s -k VMLINUX -d DTB [-b DISK] [-r] [-x] [-c] [-m MIB] [-n CLOCKS]\n", argv0);
+    std::exit(2);
+}
+} // namespace
+
+int main(int argc, char **argv)
+{
+    const char *kernel = nullptr, *dtb_path = nullptr, *disk = nullptr;
+    bool readonly = false, extended = false;
+    unsigned long long limit = 0;
+    unsigned ram_mib = 2048;
+    int opt;
+    while ((opt = getopt(argc, argv, "k:d:b:rxcm:n:")) != -1) {
+        switch (opt) {
+        case 'k': kernel = optarg; break;
+        case 'd': dtb_path = optarg; break;
+        case 'b': disk = optarg; break;
+        case 'r': readonly = true; break;
+        case 'x': extended = true; break;
+        case 'c': break;
+        case 'm': ram_mib = unsigned(std::strtoul(optarg, nullptr, 0)); break;
+        case 'n': limit = std::strtoull(optarg, nullptr, 0); break;
+        default: usage(argv[0]);
+        }
+    }
+    if (!kernel || !dtb_path)
+        usage(argv[0]);
+    static c33_image image;
+    char err[256];
+    if (!c33_image_load(&image, kernel, dtb_path, uint64_t(ram_mib) << 20, err, sizeof err)) {
+        std::fprintf(stderr, "linux-test: %s\n", err);
+        return 1;
+    }
+
+    static virtio_blk blk;
+    static virtio_net net;
+    static virtio_input keyboard, mouse;
+    static const uint8_t mac[6] = {0x52, 0x54, 0x00, 0xc3, 0x30, 0x01};
+    int fd = disk ? open(disk, readonly ? O_RDONLY : O_RDWR) : open("/dev/null", O_RDONLY);
+    if (fd < 0 || !virtio_blk_init(&blk, fd, readonly || !disk)) {
+        std::perror(disk ? disk : "/dev/null");
+        return 1;
+    }
+    virtio_net_init(&net, mac);
+    net.send = [](void *, const void *, size_t) {};
+    virtio_input_init(&keyboard, VIRTIO_INPUT_KEYBOARD);
+    virtio_input_init(&mouse, VIRTIO_INPUT_MOUSE);
+    attach(0, &blk.dev, 1);
+    attach(1, &net.dev, 2);
+    attach(2, &keyboard.dev, 4);
+    attach(3, &mouse.dev, 16);
+
+    auto context = std::make_unique<VerilatedContext>();
+    sim = new Sim(context.get());
+    Sim &s = *sim;
+    s.top.resetn = 0;
+    for (unsigned i = 0; i < 8; ++i)
+        s.clock();
+    s.top.resetn = 1;
+    for (unsigned i = 0; i < 8; ++i)
+        s.clock();
+    if (s.lite_read(C33_REG_ID) != C33_ID) {
+        std::fprintf(stderr, "linux-test: the register block's ID is wrong\n");
+        return 1;
+    }
+    s.lite_write(C33_REG_RAM_LOW, uint32_t(ram_physical));
+    s.lite_write(C33_REG_RAM_HIGH, uint32_t(ram_physical >> 32));
+    s.lite_write(C33_REG_RAM_MIB, ram_mib);
+    guest_ram = uint64_t(ram_mib) << 20;
+    const uint32_t control = C33_CONTROL_RUN | (extended ? C33_CONTROL_EXTENDED : 0) | C33_CONTROL_FORWARD_IRQ |
+                             C33_CONTROL_CONSOLE_IRQ | C33_CONTROL_STOP_IRQ;
+    boot(image, control);
+
+    fcntl(STDIN_FILENO, F_SETFL, fcntl(STDIN_FILENO, F_GETFL) | O_NONBLOCK);
+    std::deque<uint8_t> input;
+    bool input_open = true;
+    const char *stop = nullptr;
+    int status = 1;
+    uint64_t next_input = 0, progress = 0, next_progress = UINT64_MAX;
+    uint32_t last_pc = 0;
+    if (const char *every = std::getenv("LINUX_TEST_PROGRESS")) {
+        progress = std::strtoull(every, nullptr, 0);
+        next_progress = progress ? s.clocks + progress : UINT64_MAX;
+    }
+    while (!stop) {
+        s.clock();
+        if (s.top.retire_valid)
+            last_pc = s.top.retire_pc;
+        if (s.clocks >= next_progress) {
+            std::fprintf(stderr, "linux-test: %llu clocks, pc 0x%08x\n", (unsigned long long)s.clocks, last_pc);
+            next_progress += progress;
+        }
+        if (limit && s.clocks >= limit) {
+            stop = "clock limit";
+            break;
+        }
+        if ((s.clocks & 0xfff) == 0 && input_open) {
+            uint8_t buf[256];
+            ssize_t n = read(STDIN_FILENO, buf, sizeof buf);
+            if (n > 0)
+                input.insert(input.end(), buf, buf + n);
+            else if (n == 0 || (errno != EAGAIN && errno != EINTR))
+                input_open = false;
+        }
+        // One input byte at a time, no faster than the line takes them.
+        if (!input.empty() && s.clocks >= next_input) {
+            if (!(s.lite_read(C33_REG_STATUS) & C33_STATUS_CONSOLE_FULL)) {
+                s.lite_write(C33_REG_CONSOLE_IN, input.front());
+                input.pop_front();
+            }
+            next_input = s.clocks + 12500;
+        }
+        if (!s.top.irq && lines_wanted == lines_written)
+            continue;
+        uint32_t st = s.lite_read(C33_REG_STATUS);
+        if (st & C33_STATUS_CONSOLE) {
+            for (;;) {
+                uint32_t v = s.lite_read(C33_REG_CONSOLE_OUT);
+                if (!(v & 0x100))
+                    break;
+                std::fputc(int(v & 0xff), stdout);
+            }
+            std::fflush(stdout);
+        }
+        if (st & C33_STATUS_OVERFLOW)
+            std::fprintf(stderr, "linux-test: console output overflowed\n");
+        if (st & (C33_STATUS_FAULT | C33_STATUS_DOUBLE_FAULT)) {
+            if (st & C33_STATUS_DOUBLE_FAULT)
+                std::fprintf(stderr, "linux-test: double fault: pc 0x%08x psr 0x%08x address 0x%08x "
+                             "cause 0x%03x\n", s.lite_read(C33_REG_DF_PC), s.lite_read(C33_REG_DF_PSR),
+                             s.lite_read(C33_REG_DF_ADDRESS), s.lite_read(C33_REG_DF_CAUSE));
+            else
+                std::fprintf(stderr, "linux-test: the core stopped on an unsupported instruction\n");
+            stop = "core halted";
+            break;
+        }
+        if (st & C33_STATUS_FORWARD) {
+            int power = forward();
+            if (power == int(C33_POWER_OFF)) {
+                stop = "power off";
+                status = 0;
+            } else if (power == int(C33_POWER_RESTART)) {
+                std::fprintf(stderr, "linux-test: restart\n");
+                boot(image, control);
+            }
+        }
+        if (lines_wanted != lines_written) {
+            lines_written = lines_wanted;
+            s.lite_write(C33_REG_LINES, lines_written);
+        }
+    }
+    std::fflush(stdout);
+    std::fprintf(stderr, "\nlinux-test: stopped (%s) after %llu clocks, %u AXI errors\n", stop,
+                 (unsigned long long)s.clocks, s.lite_read(C33_REG_AXI_ERRORS));
+    return status;
+}

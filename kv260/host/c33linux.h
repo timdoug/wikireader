@@ -1,0 +1,93 @@
+/*
+ * The C33 Linux machine's loader, shared by the ARM-side daemon
+ * (kv260/arm/c33-linuxd.c) and the fabric testbench
+ * (kv260/sim/linux_test.cpp): the kernel's segments, and the device tree
+ * with the memory node set to the guest RAM.
+ */
+#ifndef KV260_C33LINUX_H
+#define KV260_C33LINUX_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define C33_GUEST_BASE		0x10000000u
+#define C33_SEGMENTS_MAX	16
+
+/* The machine's register block (kv260/rtl/kv260_c33_linux.sv). */
+#define C33_REG_SIZE		0x10000u
+#define C33_REG_ID		0x00
+#define C33_REG_CONTROL		0x04
+#define C33_REG_STATUS		0x08
+#define C33_REG_ENTRY		0x0c
+#define C33_REG_TREE		0x10
+#define C33_REG_RAM_LOW		0x14
+#define C33_REG_RAM_HIGH	0x18
+#define C33_REG_LINES		0x1c
+#define C33_REG_CONSOLE_OUT	0x20
+#define C33_REG_CONSOLE_IN	0x24
+#define C33_REG_FORWARD		0x28
+#define C33_REG_FORWARD_DATA	0x2c
+#define C33_REG_FORWARD_DONE	0x30
+#define C33_REG_DF_PC		0x34
+#define C33_REG_DF_PSR		0x38
+#define C33_REG_DF_ADDRESS	0x3c
+#define C33_REG_DF_CAUSE	0x40
+#define C33_REG_RUN_CLOCKS	0x44
+#define C33_REG_CLOCK_HZ	0x48
+#define C33_REG_AXI_ERRORS	0x4c
+#define C33_REG_RAM_MIB		0x50
+
+#define C33_ID			0x4c333343u
+
+#define C33_CONTROL_RUN		1u
+#define C33_CONTROL_EXTENDED	2u
+#define C33_CONTROL_FORWARD_IRQ	4u
+#define C33_CONTROL_CONSOLE_IRQ	8u
+#define C33_CONTROL_STOP_IRQ	16u
+
+#define C33_STATUS_SLEEPING	1u
+#define C33_STATUS_FAULT	2u
+#define C33_STATUS_DOUBLE_FAULT	4u
+#define C33_STATUS_CONSOLE	8u
+#define C33_STATUS_FORWARD	16u
+#define C33_STATUS_CONSOLE_FULL	32u
+#define C33_STATUS_OVERFLOW	64u
+
+/* Forwarded offsets from 0x00400000: four virtio-mmio slots and power. */
+#define C33_VIRTIO_STRIDE	0x1000u
+#define C33_POWER_OFFSET	0x10000u
+#define C33_POWER_OFF		0x5555u
+#define C33_POWER_RESTART	0x7777u
+
+struct c33_segment {
+	uint32_t paddr, memsz;
+	uint8_t *bytes;		/* memsz bytes, zero past the file's part */
+};
+
+struct c33_image {
+	uint32_t entry;
+	unsigned nsegments;
+	struct c33_segment segments[C33_SEGMENTS_MAX];
+	uint8_t *tree;
+	size_t tree_len;
+	uint32_t tree_address;
+};
+
+/*
+ * Reads the kernel ELF and the device tree for ram_size bytes of guest RAM:
+ * every segment must lie in it, the tree's memory node is set to it, and
+ * the tree goes 4 MiB below the top of it. On failure, err holds the reason.
+ */
+bool c33_image_load(struct c33_image *image, const char *kernel, const char *tree,
+		    uint64_t ram_size, char *err, size_t errlen);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

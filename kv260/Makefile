@@ -2,7 +2,9 @@
 #
 #   make -C kv260 fabric-test CARD=card.img     boot a card in Verilator
 #   make -C kv260 rtl-cpu                       wremu-kv260 on the RTL core
+#   make -C kv260 linux-test                    the C33 Linux machine in Verilator
 #   make -C kv260 fpga                          Vivado build in the VM
+#   make -C kv260 fpga-linux                    the C33 Linux machine's build
 #
 # FLASH is the boot flash image built into the fabric, by default the repo's
 # MBR flash from samo-lib/mbr/make-flash.py.
@@ -18,6 +20,11 @@ PIPE_RAM_WRITE ?= 1
 SAME_CLOCK ?= 1
 CLOCK_HZ ?= 140000000
 FPGA_OUT ?= /tmp/kv260-vivado/build
+FPGA_LINUX_OUT ?= /tmp/kv260-vivado/c33-linux
+# The Linux machine's clock for the Vivado build. Its critical path, the
+# data translation feeding the core's issue decision and the block RAM
+# addresses, takes about 10.6 ns.
+LINUX_CLOCK_HZ ?= 90000000
 POST_ROUTE_GUARD_NS ?= 0
 
 RTL_DIR := ../rtl
@@ -38,7 +45,7 @@ EMU_OBJS := $(addprefix build/sim/,$(addsuffix .o,c33 frontend mem elf uart sdca
 SDL_LIBS = $(shell pkg-config --libs sdl2)
 FABRIC_TEST := $(BUILD)/fabric-test
 
-.PHONY: all generated fabric-test rtl-cpu fpga clean FORCE
+.PHONY: all generated fabric-test rtl-cpu linux-test fpga fpga-linux clean FORCE
 all: $(FABRIC_TEST)
 
 $(BUILD):
@@ -99,6 +106,33 @@ $(RTL_CPU): $(addprefix $(RTL_DIR)/,$(RTL_CPU_RTL)) $(RTL_CPU_OBJS) sim/rtl_cpu.
 		-LDFLAGS "$(abspath $(RTL_CPU_OBJS)) $(SLIRP_LIBS)" \
 		-o $(abspath $@) $(RTL_CPU_RTL) $(abspath sim/rtl_cpu.cpp)
 
+# The C33 Linux machine's fabric with the ARM side played by
+# sim/linux_test.cpp, which takes wremu-kv260's command line.
+LINUX_TEST := $(BUILD)/linux-test
+LINUX_RTL := c33_core.sv c33_mmu.sv wikireader_console.sv wikireader_timer16.sv \
+	wikireader_itc.sv wikireader_reg_ram.sv boards/tang_primer_20k/ddr3_cache.sv
+LINUX_KV260_RTL := rtl/kv260_l2.sv rtl/kv260_uart.sv rtl/kv260_linux_io.sv rtl/kv260_c33_linux.sv
+LINUX_C_OBJS := $(addprefix $(RTL_CPU_OBJ)/virtio-,$(addsuffix .o,virtio blk net input)) \
+	$(RTL_CPU_OBJ)/c33linux.o
+
+$(RTL_CPU_OBJ)/c33linux.o: host/c33linux.c host/c33linux.h Makefile | $(RTL_CPU_OBJ)
+	$(CC) -O2 -g -Wall -Wextra -c $< -o $@
+
+linux-test: $(LINUX_TEST)
+
+$(LINUX_TEST): $(addprefix $(RTL_DIR)/,$(LINUX_RTL)) $(LINUX_KV260_RTL) $(LINUX_C_OBJS) \
+		sim/linux_test.cpp host/c33linux.h Makefile | $(BUILD)
+	$(MAKE) -C $(RTL_DIR) build/c33_decode.svh
+	rm -f $@
+	cd $(RTL_DIR) && $(VERILATOR) --cc --exe --build -j $(VERILATOR_JOBS) \
+		--Mdir $(abspath $(BUILD))/verilated-linux --top-module kv260_c33_linux \
+		-GCACHE_INDEX_BITS=$(CACHE_INDEX_BITS) -GCLOCK_HZ=$(CLOCK_HZ) \
+		-Ibuild -O3 -Wno-fatal -Wno-lint -Wno-style \
+		-CFLAGS "-I$(abspath virtio) -I$(abspath host)" \
+		-LDFLAGS "$(abspath $(LINUX_C_OBJS))" \
+		-o $(abspath $@) $(LINUX_RTL) $(addprefix $(abspath .)/,$(LINUX_KV260_RTL)) \
+		$(abspath sim/linux_test.cpp)
+
 # Runs from rtl/, where the RTL's memory images are found.
 fabric-test: $(FABRIC_TEST)
 	@test -n "$(CARD)" || { echo "Set CARD to a card image" >&2; exit 2; }
@@ -108,6 +142,11 @@ fpga: generated
 	cd $(RTL_DIR) && ../kv260/vm/run.sh vivado -mode batch -nojournal -source ../kv260/fpga/build.tcl \
 		-tclargs "$(abspath $(FPGA_OUT))" $(shell awk 'BEGIN {print $(CLOCK_HZ)/1000000}') \
 		$(POST_ROUTE_GUARD_NS) $(WIDE_FETCH) $(PIPE_RAM_WRITE)
+
+fpga-linux:
+	$(MAKE) -C $(RTL_DIR) build/c33_decode.svh
+	cd $(RTL_DIR) && ../kv260/vm/run.sh vivado -mode batch -nojournal -source ../kv260/fpga/linux.tcl \
+		-tclargs "$(abspath $(FPGA_LINUX_OUT))" $(shell awk 'BEGIN {print $(LINUX_CLOCK_HZ)/1000000}')
 
 clean:
 	rm -rf $(BUILD)

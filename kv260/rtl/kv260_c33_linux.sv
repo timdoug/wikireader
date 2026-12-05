@@ -1,0 +1,750 @@
+// The C33 Linux machine on the KV260's fabric (kv260/README.md, "The C33
+// Linux machine"; kv260/MMU.md).
+//
+// The extended C33 core and the translation unit, with:
+//
+// - A0 RAM and the internal video RAM joined to area 0 at 0x00000000-
+//   0x00004fff, and DSTRAM at 0x00084000-0x000847ff, in block RAM;
+// - the S1C33E07 register blocks at 0x00300000 (kv260_linux_io.sv);
+// - 0x00400000-0x004fffff forwarded to the ARM: the virtio-mmio devices and
+//   the power register are served by the ARM-side daemon;
+// - the boot ROM at 0x00c00000 (linux_boot.S);
+// - up to 2 GiB of guest RAM at 0x10000000, through the first-level cache
+//   (primer_ddr3_cache.sv) and the second-level cache (kv260_l2.sv) to the
+//   PS DDR at ram_base. The size register sets how much: an access above
+//   it reads as zero and a store there is dropped, so the core reaches only
+//   the DDR the ARM set aside.
+//
+// The ARM reaches guest RAM through the window port, an AXI4 slave whose
+// offset 0 is guest address 0x10000000. Window accesses take the
+// first-level cache's data port between the core's, so the ARM reads and
+// writes the same copy of guest RAM as the core.
+//
+// A forwarded access waits in a one-entry slot for the ARM. A store is
+// answered at once and a load when the ARM writes the result; a later
+// forwarded access waits for the slot to empty.
+//
+// The ARM's AXI-Lite register block, in the CPU clock domain:
+//
+//   0x0000  ID, "C33L"
+//   0x0004  control: 0 run (core out of reset), 1 extended personality,
+//           2 forward interrupt enable, 3 console interrupt enable,
+//           4 stop interrupt enable
+//   0x0008  status: 0 sleeping, 1 unsupported instruction, 2 double fault,
+//           3 console byte waiting, 4 forwarded access waiting, 5 console
+//           input full, 6 console overflow
+//   0x000c  entry point, read by the boot ROM
+//   0x0010  device tree address, read by the boot ROM
+//   0x0014  guest RAM physical address in the PS DDR, low word
+//   0x0018  guest RAM physical address, high word
+//   0x001c  interrupt lines: 0-3 port inputs 0-3, 4 key input 1
+//   0x0020  console output: a read pops a byte, bit 8 set when one was waiting
+//   0x0024  console input: a write sends a byte
+//   0x0028  forwarded access: 31 waiting, 30 store, 29:28 size, 19:0
+//           offset from 0x00400000
+//   0x002c  forwarded store data
+//   0x0030  forwarded access done: a write completes the access, and the
+//           value written is the load result
+//   0x0034  double fault record: return PC
+//   0x0038  double fault record: PSR
+//   0x003c  double fault record: address
+//   0x0040  double fault record: 9:8 stage, 7:0 vector
+//   0x0044  CPU clocks since run, low word
+//   0x0048  nominal fabric frequency in Hz
+//   0x004c  AXI error responses from the PS DDR
+//   0x0050  guest RAM size in MiB, 1-2048 (2048 after reset)
+module kv260_c33_linux #(
+    parameter integer CLOCK_HZ = 140000000,
+    // The guest's MCLK, the 16-bit timers' rate.
+    parameter integer TIMER_HZ = 60000000,
+    parameter integer CACHE_INDEX_BITS = 12,
+    parameter integer ADDR_BITS = 49
+) (
+    input  wire                 clk,
+    input  wire                 resetn,
+    output wire                 irq,
+
+    input  wire [15:0]          s_axi_awaddr,
+    input  wire                 s_axi_awvalid,
+    output reg                  s_axi_awready,
+    input  wire [31:0]          s_axi_wdata,
+    input  wire [3:0]           s_axi_wstrb,
+    input  wire                 s_axi_wvalid,
+    output reg                  s_axi_wready,
+    output wire [1:0]           s_axi_bresp,
+    output reg                  s_axi_bvalid,
+    input  wire                 s_axi_bready,
+    input  wire [15:0]          s_axi_araddr,
+    input  wire                 s_axi_arvalid,
+    output reg                  s_axi_arready,
+    output reg  [31:0]          s_axi_rdata,
+    output wire [1:0]           s_axi_rresp,
+    output reg                  s_axi_rvalid,
+    input  wire                 s_axi_rready,
+
+    // The guest RAM window, AXI4 with 32-bit data and INCR bursts.
+    input  wire [30:0]          g_axi_awaddr,
+    input  wire [7:0]           g_axi_awlen,
+    input  wire [2:0]           g_axi_awsize,
+    input  wire [1:0]           g_axi_awburst,
+    input  wire                 g_axi_awvalid,
+    output reg                  g_axi_awready,
+    input  wire [31:0]          g_axi_wdata,
+    input  wire [3:0]           g_axi_wstrb,
+    input  wire                 g_axi_wlast,
+    input  wire                 g_axi_wvalid,
+    output reg                  g_axi_wready,
+    output wire [1:0]           g_axi_bresp,
+    output reg                  g_axi_bvalid,
+    input  wire                 g_axi_bready,
+    input  wire [30:0]          g_axi_araddr,
+    input  wire [7:0]           g_axi_arlen,
+    input  wire [2:0]           g_axi_arsize,
+    input  wire [1:0]           g_axi_arburst,
+    input  wire                 g_axi_arvalid,
+    output reg                  g_axi_arready,
+    output reg  [31:0]          g_axi_rdata,
+    output wire [1:0]           g_axi_rresp,
+    output reg                  g_axi_rlast,
+    output reg                  g_axi_rvalid,
+    input  wire                 g_axi_rready,
+
+    output wire [ADDR_BITS-1:0] m_axi_awaddr,
+    output wire [7:0]           m_axi_awlen,
+    output wire [2:0]           m_axi_awsize,
+    output wire [1:0]           m_axi_awburst,
+    output wire [3:0]           m_axi_awcache,
+    output wire [2:0]           m_axi_awprot,
+    output wire                 m_axi_awvalid,
+    input  wire                 m_axi_awready,
+    output wire [127:0]         m_axi_wdata,
+    output wire [15:0]          m_axi_wstrb,
+    output wire                 m_axi_wlast,
+    output wire                 m_axi_wvalid,
+    input  wire                 m_axi_wready,
+    input  wire [1:0]           m_axi_bresp,
+    input  wire                 m_axi_bvalid,
+    output wire                 m_axi_bready,
+    output wire [ADDR_BITS-1:0] m_axi_araddr,
+    output wire [7:0]           m_axi_arlen,
+    output wire [2:0]           m_axi_arsize,
+    output wire [1:0]           m_axi_arburst,
+    output wire [3:0]           m_axi_arcache,
+    output wire [2:0]           m_axi_arprot,
+    output wire                 m_axi_arvalid,
+    input  wire                 m_axi_arready,
+    input  wire [127:0]         m_axi_rdata,
+    input  wire [1:0]           m_axi_rresp,
+    input  wire                 m_axi_rlast,
+    input  wire                 m_axi_rvalid,
+    output wire                 m_axi_rready,
+
+    output wire                 retire_valid,
+    output wire [31:0]          retire_pc
+);
+    localparam [31:0] RAM_BASE = 32'h1000_0000;
+    // 2 GiB of 16-byte lines.
+    localparam integer LINE_BITS = 27;
+
+    reg fabric_reset = 1;
+    always @(posedge clk)
+        fabric_reset <= !resetn;
+
+    // ------------------------------------------------------------------
+    // Registers written by the ARM
+    // ------------------------------------------------------------------
+    reg run, extended, forward_irq_enable, console_irq_enable, stop_irq_enable;
+    reg [31:0] entry, device_tree, run_clocks;
+    reg [63:0] ram_base;
+    reg [11:0] ram_mib;
+    reg [4:0] input_lines;
+    // The core and the devices are held in reset while run is clear. The
+    // caches and the data port stay out of reset, so the ARM loads the
+    // kernel through the window before it sets run, and an answer to a
+    // request from before a reset is taken and dropped.
+    reg reset = 1;
+    always @(posedge clk)
+        reset <= fabric_reset || !run;
+
+    // ------------------------------------------------------------------
+    // Core and translation unit
+    // ------------------------------------------------------------------
+    wire c_i_req, c_i_ready, c_i_fault, c_i_user;
+    wire [31:0] c_i_addr;
+    wire [15:0] c_i_rdata, c_i_upper;
+    wire [3:0] c_i_cause;
+    wire c_d_req, c_d_write, c_d_busy, c_d_ready, c_d_user, c_d_probe, c_d_phys;
+    wire c_d_fault, c_d_xlat_ok;
+    wire [31:0] c_d_addr, c_d_wdata, c_d_rdata, c_d_paddr;
+    wire [1:0] c_d_size, c_d_access;
+    wire [3:0] c_d_cause;
+    wire xlat_on, tlb_flush, walk_abort, fault_clear, fetch_restart;
+    wire [31:0] ptbr;
+    wire irq_valid, wake, irq_ack, sleeping, fault, double_fault;
+    wire [7:0] irq_vector;
+    wire [3:0] irq_level;
+    wire [31:0] df_pc, df_psr, df_address;
+    wire [7:0] df_vector;
+    wire [1:0] df_stage;
+
+    c33_core #(.RESET_TTBR(32'h00c0_0000)) core (
+        .clk(clk), .reset(reset),
+        .i_req(c_i_req), .i_addr(c_i_addr), .i_ready(c_i_ready), .i_rdata(c_i_rdata),
+        .i_upper(c_i_upper),
+        .d_req(c_d_req), .d_write(c_d_write), .d_addr(c_d_addr), .d_size(c_d_size),
+        .d_wdata(c_d_wdata), .d_busy(c_d_busy), .d_ready(c_d_ready), .d_rdata(c_d_rdata),
+        .irq_valid(irq_valid), .irq_vector(irq_vector), .irq_level(irq_level), .irq_ack(irq_ack),
+        .nmi(1'b0), .wake(wake), .sleeping(sleeping), .fault(fault),
+        .retire_valid(retire_valid), .retire_pc(retire_pc), .retire_pair(), .retire_prefix(),
+        .retire_insn(),
+        .extended(extended), .i_fault(c_i_fault), .i_cause(c_i_cause), .i_user(c_i_user),
+        .d_access(c_d_access), .d_user(c_d_user), .d_probe(c_d_probe), .d_phys(c_d_phys),
+        .d_fault(c_d_fault), .d_cause(c_d_cause), .d_xlat_ok(c_d_xlat_ok), .d_paddr(c_d_paddr),
+        .mem_idle(1'b1), .xlat_on(xlat_on), .ptbr_value(ptbr), .tlb_flush(tlb_flush),
+        .walk_abort(walk_abort), .fault_clear(fault_clear), .fetch_restart(fetch_restart),
+        .double_fault(double_fault), .df_pc(df_pc), .df_psr(df_psr), .df_address(df_address),
+        .df_vector(df_vector), .df_stage(df_stage)
+    );
+
+    // Physical ports after translation.
+    wire i_req, i_ready;
+    wire [31:0] i_addr;
+    wire [15:0] i_rdata;
+    wire d_req, d_write, d_busy, d_ready;
+    wire [31:0] d_addr, d_wdata, d_rdata;
+    wire [1:0] d_size;
+    c33_mmu mmu (
+        .clk(clk), .reset(reset),
+        .xlat_on(xlat_on), .ptbr(ptbr), .tlb_flush(tlb_flush), .walk_abort(walk_abort),
+        .fault_clear(fault_clear), .fetch_restart(fetch_restart),
+        .i_req(c_i_req), .i_addr(c_i_addr), .i_user(c_i_user), .i_ready(c_i_ready),
+        .i_rdata(c_i_rdata), .i_upper(c_i_upper), .i_fault(c_i_fault), .i_cause(c_i_cause),
+        .d_req(c_d_req), .d_write(c_d_write), .d_addr(c_d_addr), .d_size(c_d_size),
+        .d_wdata(c_d_wdata), .d_access(c_d_access), .d_user(c_d_user), .d_probe(c_d_probe),
+        .d_phys(c_d_phys), .d_busy(c_d_busy), .d_ready(c_d_ready), .d_rdata(c_d_rdata),
+        .d_fault(c_d_fault), .d_cause(c_d_cause), .d_xlat_ok(c_d_xlat_ok), .d_paddr(c_d_paddr),
+        .m_i_req(i_req), .m_i_addr(i_addr), .m_i_ready(i_ready), .m_i_rdata(i_rdata),
+        .m_i_upper(16'h0000),
+        .m_d_req(d_req), .m_d_write(d_write), .m_d_addr(d_addr), .m_d_size(d_size),
+        .m_d_wdata(d_wdata), .m_d_busy(d_busy), .m_d_ready(d_ready), .m_d_rdata(d_rdata)
+    );
+
+    // ------------------------------------------------------------------
+    // Address map
+    // ------------------------------------------------------------------
+    // Internal RAM: 0x0000-0x4fff are words 0-0x13ff, and DSTRAM's 2 KiB
+    // at 0x84000 are words 0x1400-0x15ff. The result holds a mapped flag
+    // and the word.
+    function automatic [13:0] ram_slot(input [31:0] a);
+        reg low, ds;
+        begin
+            low = a[31:12] < 20'h00005;
+            ds = a[31:11] == 21'h000108;
+            ram_slot = {low || ds, ds ? {4'b1010, a[10:2]} : a[14:2]};
+        end
+    endfunction
+    function automatic is_external(input [31:0] a);
+        reg [31:0] offset;
+        begin
+            offset = a - RAM_BASE;
+            is_external = a[31:28] != 0 && !offset[31] && {1'b0, offset[30:20]} < ram_mib;
+        end
+    endfunction
+    function automatic is_forwarded(input [31:0] a);
+        is_forwarded = a[31:20] == 12'h004;
+    endfunction
+    function automatic is_rom(input [31:0] a);
+        is_rom = a[31:6] == 26'h0030000;
+    endfunction
+    // The boot ROM: the reset vector, the entry point and device tree
+    // registers, and the code of linux_boot.S.
+    function automatic [31:0] rom_word(input [3:0] index);
+        case (index)
+            4'd0: rom_word = 32'h00c00010;
+            4'd1: rom_word = entry;
+            4'd2: rom_word = device_tree;
+            4'd4: rom_word = 32'hd7fbda01;  // xld.w %r6, 0xd00dfeed
+            4'd5: rom_word = 32'hc0186ed6;  //   xld.w %r4, 0x00c00000
+            4'd6: rom_word = 32'h6c04c000;
+            4'd7: rom_word = 32'h3047c008;  // xld.w %r7, [%r4 + 8]
+            4'd8: rom_word = 32'h3045c004;  // xld.w %r5, [%r4 + 4]
+            4'd9: rom_word = 32'h00000685;  // jp %r5
+            default: rom_word = 0;
+        endcase
+    endfunction
+
+    // ------------------------------------------------------------------
+    // First- and second-level caches
+    // ------------------------------------------------------------------
+    wire ext_i_req, ext_i_ready, ext_d_valid, ext_d_busy, ext_d_store_busy, ext_d_ready;
+    wire [30:0] ext_i_addr, ext_d_addr;
+    wire [15:0] ext_i_rdata, ext_i_upper;
+    wire [31:0] ext_d_rdata;
+    wire app_cmd_ready, app_wr_ready, app_rd_valid, app_cmd_en, app_wr_en;
+    wire [2:0] app_cmd;
+    wire [LINE_BITS-1:0] app_line;
+    wire [127:0] app_wdata, app_rdata;
+    wire [15:0] app_mask;
+    reg p_write;
+    reg [31:0] p_addr, p_wdata;
+    reg [1:0] p_size;
+    primer_ddr3_cache #(.INDEX_BITS(CACHE_INDEX_BITS), .SAME_CLOCK(1), .LINE_BITS(LINE_BITS)) l1 (
+        .reset_n(!fabric_reset), .cpu_clk(clk),
+        .i_req(ext_i_req), .i_addr(ext_i_addr), .i_ready(ext_i_ready), .i_rdata(ext_i_rdata),
+        .i_upper(ext_i_upper),
+        .d_valid(ext_d_valid), .d_write(p_write), .d_addr(ext_d_addr), .d_size(p_size),
+        .d_wdata(p_wdata), .d_busy(ext_d_busy), .d_store_busy(ext_d_store_busy),
+        .d_ready(ext_d_ready), .d_rdata(ext_d_rdata),
+        .v_req(1'b0), .v_line({LINE_BITS{1'b0}}), .v_base(), .v_valid(), .v_index(3'b0), .v_word(),
+        .app_clk(clk), .app_calibrated(1'b1),
+        .app_cmd_ready(app_cmd_ready), .app_wr_ready(app_wr_ready), .app_cmd_en(app_cmd_en),
+        .app_wr_en(app_wr_en), .app_cmd(app_cmd), .app_addr(), .app_line(app_line),
+        .app_wdata(app_wdata), .app_mask(app_mask), .app_rd_valid(app_rd_valid),
+        .app_rdata(app_rdata)
+    );
+
+    wire [31:0] axi_errors;
+    kv260_l2 #(.ADDR_BITS(ADDR_BITS), .LINE_BITS(LINE_BITS)) l2 (
+        .clk(clk), .reset(fabric_reset), .ram_base(ram_base),
+        .app_cmd_ready(app_cmd_ready), .app_wr_ready(app_wr_ready),
+        .app_cmd_en(app_cmd_en), .app_wr_en(app_wr_en), .app_cmd(app_cmd),
+        .app_line(app_line), .app_wdata(app_wdata), .app_mask(app_mask),
+        .app_rd_valid(app_rd_valid), .app_rdata(app_rdata),
+        .m_axi_awaddr(m_axi_awaddr), .m_axi_awlen(m_axi_awlen), .m_axi_awsize(m_axi_awsize),
+        .m_axi_awburst(m_axi_awburst), .m_axi_awcache(m_axi_awcache), .m_axi_awprot(m_axi_awprot),
+        .m_axi_awvalid(m_axi_awvalid), .m_axi_awready(m_axi_awready),
+        .m_axi_wdata(m_axi_wdata), .m_axi_wstrb(m_axi_wstrb), .m_axi_wlast(m_axi_wlast),
+        .m_axi_wvalid(m_axi_wvalid), .m_axi_wready(m_axi_wready),
+        .m_axi_bresp(m_axi_bresp), .m_axi_bvalid(m_axi_bvalid), .m_axi_bready(m_axi_bready),
+        .m_axi_araddr(m_axi_araddr), .m_axi_arlen(m_axi_arlen), .m_axi_arsize(m_axi_arsize),
+        .m_axi_arburst(m_axi_arburst), .m_axi_arcache(m_axi_arcache), .m_axi_arprot(m_axi_arprot),
+        .m_axi_arvalid(m_axi_arvalid), .m_axi_arready(m_axi_arready),
+        .m_axi_rdata(m_axi_rdata), .m_axi_rresp(m_axi_rresp), .m_axi_rlast(m_axi_rlast),
+        .m_axi_rvalid(m_axi_rvalid), .m_axi_rready(m_axi_rready),
+        .errors(axi_errors), .misses(), .writebacks(), .reads(), .writes()
+    );
+
+    // ------------------------------------------------------------------
+    // Data port
+    // ------------------------------------------------------------------
+    // The window takes the port ahead of the core. One request is
+    // outstanding at a time, and each is answered by exactly one of the
+    // ready strobes.
+    wire w_valid, w_write;
+    wire [31:0] w_addr, w_wdata;
+    wire [1:0] w_size;
+    reg pend, pend_window, ram_ready, io_strobe, io_ready, fwd_store_ready;
+    reg fwd_busy, fwd_store, fwd_load_ready;
+    reg [1:0] fwd_size;
+    reg [19:0] fwd_offset;
+    reg [31:0] fwd_wdata, fwd_rdata;
+    wire any_ready = ram_ready || io_ready || ext_d_ready || fwd_store_ready || fwd_load_ready;
+    wire window_outstanding = pend && pend_window;
+    wire w_grant = w_valid && !window_outstanding;
+    wire p_req = w_grant || (d_req && !window_outstanding);
+    always @* begin
+        p_write = w_grant ? w_write : d_write;
+        p_addr = w_grant ? w_addr : d_addr;
+        p_size = w_grant ? w_size : d_size;
+        p_wdata = w_grant ? w_wdata : d_wdata;
+    end
+    wire [13:0] p_slot = ram_slot(p_addr);
+    wire p_ram = p_slot[13];
+    wire p_external = is_external(p_addr);
+    wire p_forwarded = is_forwarded(p_addr);
+    wire p_held = (p_external && (p_write ? ext_d_store_busy : ext_d_busy)) ||
+                  (p_forwarded && fwd_busy);
+    wire p_accept = p_req && !p_held && (!pend || any_ready);
+    assign d_busy = (d_write ? ext_d_store_busy : ext_d_busy) || (is_forwarded(d_addr) && fwd_busy) ||
+                    w_grant || window_outstanding;
+    assign d_ready = any_ready && !pend_window;
+    wire window_ready = any_ready && pend_window;
+    assign ext_d_valid = p_accept && p_external;
+    assign ext_d_addr = p_addr[30:0] - RAM_BASE[30:0];
+
+    // The I/O blocks take a registered request in the cycle after it is
+    // accepted and their answer is registered again.
+    reg io_write;
+    reg [31:0] io_addr, io_wdata, io_data;
+    reg [1:0] io_size, ram_byte;
+    wire [31:0] io_rdata, b_word;
+    wire io_selected = io_addr[31:16] == 16'h0030;
+    assign d_rdata = ram_ready ? b_word >> {ram_byte, 3'b0} : io_ready ? io_data :
+                     fwd_load_ready ? fwd_rdata : ext_d_rdata;
+    wire fwd_done;
+    wire [31:0] fwd_result;
+    always @(posedge clk) begin
+        io_write <= p_write;
+        io_addr <= p_addr;
+        io_size <= p_size;
+        io_wdata <= p_wdata;
+        ram_byte <= p_addr[1:0];
+        // The register blocks return the addressed byte or halfword in the
+        // low bits; a ROM word is shifted to the addressed byte.
+        io_data <= io_selected ? io_rdata :
+                   is_rom(io_addr) ? rom_word(io_addr[5:2]) >> {io_addr[1:0], 3'b0} : 32'b0;
+        fwd_load_ready <= 0;
+        if (fabric_reset) begin
+            pend <= 0;
+            pend_window <= 0;
+            ram_ready <= 0;
+            io_strobe <= 0;
+            io_ready <= 0;
+            fwd_busy <= 0;
+            fwd_store_ready <= 0;
+        end else begin
+            if (any_ready)
+                pend <= 0;
+            if (p_accept) begin
+                pend <= 1;
+                pend_window <= w_grant;
+            end
+            ram_ready <= p_accept && p_ram;
+            io_strobe <= p_accept && !p_ram && !p_external && !p_forwarded;
+            io_ready <= io_strobe;
+            fwd_store_ready <= p_accept && p_forwarded && p_write;
+            if (p_accept && p_forwarded) begin
+                fwd_busy <= 1;
+                fwd_store <= p_write;
+                fwd_size <= p_size;
+                fwd_offset <= p_addr[19:0];
+                fwd_wdata <= p_wdata;
+            end
+            if (fwd_done && fwd_busy) begin
+                fwd_busy <= 0;
+                fwd_load_ready <= !fwd_store;
+                fwd_rdata <= fwd_result;
+            end
+        end
+    end
+
+    wire [4:0] input_events;
+    wire console_tx, console_rx, console_hold;
+    kv260_linux_io #(.CLOCK_HZ(CLOCK_HZ), .TIMER_HZ(TIMER_HZ)) io (
+        .clk(clk), .reset(reset), .access(io_strobe && io_selected), .write(io_write),
+        .addr(io_addr[15:0]), .size(io_size), .wdata(io_wdata), .rdata(io_rdata),
+        .console_rx(console_rx), .console_tx(console_tx), .console_hold(console_hold),
+        .input_events(input_events),
+        .irq_valid(irq_valid), .wake(wake), .irq_vector(irq_vector), .irq_level(irq_level)
+    );
+
+    // ------------------------------------------------------------------
+    // Fetch port
+    // ------------------------------------------------------------------
+    wire [13:0] i_slot = ram_slot(i_addr);
+    wire [31:0] a_word;
+    reg i_ram, i_ext, i_rom, i_none, i_half;
+    reg [3:0] i_rom_index;
+    assign ext_i_req = i_req && is_external(i_addr);
+    assign ext_i_addr = i_addr[30:0] - RAM_BASE[30:0];
+    assign i_ready = i_ram || ext_i_ready || i_rom || i_none;
+    wire [31:0] i_rom_word = rom_word(i_rom_index);
+    assign i_rdata = i_ram ? (i_half ? a_word[31:16] : a_word[15:0]) :
+                     i_ext ? ext_i_rdata :
+                     i_rom ? (i_half ? i_rom_word[31:16] : i_rom_word[15:0]) : 16'b0;
+    always @(posedge clk) begin
+        i_half <= i_addr[1];
+        i_rom_index <= i_addr[5:2];
+        i_ram <= i_req && i_slot[13];
+        i_ext <= is_external(i_addr);
+        i_rom <= i_req && is_rom(i_addr);
+        i_none <= i_req && !i_slot[13] && !is_external(i_addr) && !is_rom(i_addr);
+        if (reset) begin
+            i_ram <= 0;
+            i_rom <= 0;
+            i_none <= 0;
+        end
+    end
+
+    // ------------------------------------------------------------------
+    // Internal RAM: a fetch port and a data port
+    // ------------------------------------------------------------------
+    wire b_write = p_accept && p_write && p_ram;
+    wire [3:0] b_lanes = (p_size == 0 ? 4'b0001 : p_size == 1 ? 4'b0011 : 4'b1111) << p_addr[1:0];
+    wire [31:0] b_wdata = p_wdata << {p_addr[1:0], 3'b0};
+    reg [31:0] ram [0:5631];
+    reg [31:0] a_q, b_q;
+    integer lane;
+    always @(posedge clk) begin
+        a_q <= ram[i_slot[12:0]];
+        b_q <= ram[p_slot[12:0]];
+        for (lane = 0; lane < 4; lane = lane + 1)
+            if (b_write && b_lanes[lane])
+                ram[p_slot[12:0]][8*lane +: 8] <= b_wdata[8*lane +: 8];
+    end
+    assign a_word = a_q;
+    assign b_word = b_q;
+
+    // ------------------------------------------------------------------
+    // Guest RAM window
+    // ------------------------------------------------------------------
+    // One burst at a time, write or read. Each beat is one access, or a
+    // byte access for each lane of a partial write.
+    localparam [2:0] G_IDLE = 0, G_WRITE = 1, G_WRITE_WAIT = 2, G_RESP = 3,
+                     G_READ = 4, G_READ_WAIT = 5, G_READ_SEND = 6;
+    reg [2:0] g_state;
+    reg [30:0] g_addr;
+    reg [7:0] g_left;
+    reg [31:0] g_wdata;
+    reg [3:0] g_strb;
+    reg [1:0] g_lane;
+    reg g_issue;
+    wire g_full = g_strb == 4'hf;
+    assign g_axi_bresp = 2'b00;
+    assign g_axi_rresp = 2'b00;
+    assign w_valid = g_issue;
+    assign w_write = g_state == G_WRITE_WAIT;
+    assign w_addr = RAM_BASE + {1'b0, g_addr[30:2], g_full || !w_write ? 2'b00 : g_lane};
+    assign w_size = g_full || !w_write ? 2'd2 : 2'd0;
+    assign w_wdata = g_full ? g_wdata : {24'b0, g_wdata[8*g_lane +: 8]};
+    // The lowest set lane at or above a lane, for a partial write.
+    function automatic [2:0] next_lane(input [3:0] strb, input [1:0] from);
+        integer n;
+        begin
+            next_lane = 3'd4;
+            for (n = 3; n >= 0; n = n - 1)
+                if (strb[n] && n >= from)
+                    next_lane = n[2:0];
+        end
+    endfunction
+    always @(posedge clk) begin
+        g_axi_awready <= 0;
+        g_axi_arready <= 0;
+        g_axi_wready <= 0;
+        if (fabric_reset) begin
+            g_state <= G_IDLE;
+            g_issue <= 0;
+            g_axi_bvalid <= 0;
+            g_axi_rvalid <= 0;
+            g_axi_rlast <= 0;
+        end else begin
+            if (p_accept && w_grant)
+                g_issue <= 0;
+            case (g_state)
+                G_IDLE: if (g_axi_awvalid && !g_axi_awready) begin
+                    g_axi_awready <= 1;
+                    g_addr <= g_axi_awaddr;
+                    g_left <= g_axi_awlen;
+                    g_state <= G_WRITE;
+                end else if (g_axi_arvalid && !g_axi_arready) begin
+                    g_axi_arready <= 1;
+                    g_addr <= g_axi_araddr;
+                    g_left <= g_axi_arlen;
+                    g_state <= G_READ;
+                end
+                G_WRITE: if (g_axi_wvalid && !g_axi_wready) begin
+                    g_axi_wready <= 1;
+                    g_wdata <= g_axi_wdata;
+                    g_strb <= g_axi_wstrb;
+                    g_lane <= next_lane(g_axi_wstrb, 2'd0) == 3'd4 ? 2'd0 :
+                              next_lane(g_axi_wstrb, 2'd0)[1:0];
+                    if (g_axi_wstrb == 0) begin
+                        if (g_left == 0)
+                            g_state <= G_RESP;
+                        else begin
+                            g_left <= g_left - 1'b1;
+                            g_addr <= g_addr + 31'd4;
+                        end
+                    end else begin
+                        g_issue <= 1;
+                        g_state <= G_WRITE_WAIT;
+                    end
+                end
+                G_WRITE_WAIT: if (window_ready) begin
+                    if (!g_full && next_lane(g_strb, g_lane + 2'd1) != 3'd4 && g_lane != 2'd3) begin
+                        g_lane <= next_lane(g_strb, g_lane + 2'd1)[1:0];
+                        g_issue <= 1;
+                    end else if (g_left == 0) begin
+                        g_state <= G_RESP;
+                    end else begin
+                        g_left <= g_left - 1'b1;
+                        g_addr <= g_addr + 31'd4;
+                        g_state <= G_WRITE;
+                    end
+                end
+                G_RESP: begin
+                    if (!g_axi_bvalid)
+                        g_axi_bvalid <= 1;
+                    else if (g_axi_bready) begin
+                        g_axi_bvalid <= 0;
+                        g_state <= G_IDLE;
+                    end
+                end
+                G_READ: begin
+                    g_issue <= 1;
+                    g_state <= G_READ_WAIT;
+                end
+                G_READ_WAIT: if (window_ready) begin
+                    g_axi_rdata <= d_rdata;
+                    g_axi_rvalid <= 1;
+                    g_axi_rlast <= g_left == 0;
+                    g_state <= G_READ_SEND;
+                end
+                G_READ_SEND: if (g_axi_rready) begin
+                    g_axi_rvalid <= 0;
+                    g_axi_rlast <= 0;
+                    if (g_left == 0)
+                        g_state <= G_IDLE;
+                    else begin
+                        g_left <= g_left - 1'b1;
+                        g_addr <= g_addr + 31'd4;
+                        g_state <= G_READ;
+                    end
+                end
+                default: g_state <= G_IDLE;
+            endcase
+        end
+    end
+
+    // ------------------------------------------------------------------
+    // Console
+    // ------------------------------------------------------------------
+    reg console_pop, console_push;
+    reg [7:0] push_data;
+    wire console_valid, console_overflow, console_full;
+    wire [7:0] console_data;
+    kv260_uart_rx #(.CLOCK_HZ(CLOCK_HZ), .BAUD(115200)) console_out (
+        .clk(clk), .reset(reset), .rx(console_tx), .pop(console_pop),
+        .valid(console_valid), .data(console_data), .overflow(console_overflow)
+    );
+    kv260_uart_tx #(.CLOCK_HZ(CLOCK_HZ), .BAUD(115200)) console_in (
+        .clk(clk), .reset(reset), .push(console_push), .data(push_data),
+        .full(console_full), .tx(console_rx), .hold(console_hold)
+    );
+
+    // ------------------------------------------------------------------
+    // Interrupt lines from the ARM: a cause flag is set on a rising edge.
+    // ------------------------------------------------------------------
+    reg [4:0] last_lines;
+    always @(posedge clk)
+        last_lines <= reset ? 5'b0 : input_lines;
+    assign input_events = input_lines & ~last_lines;
+
+    // ------------------------------------------------------------------
+    // AXI-Lite register block
+    // ------------------------------------------------------------------
+    reg stopped_fault, stopped_double;
+    always @(posedge clk) begin
+        if (reset) begin
+            stopped_fault <= 0;
+            stopped_double <= 0;
+        end else begin
+            if (fault)
+                stopped_fault <= 1;
+            if (double_fault)
+                stopped_double <= 1;
+        end
+    end
+    wire [31:0] status = {25'b0, console_overflow, console_full, fwd_busy, console_valid,
+                          stopped_double, stopped_fault, sleeping};
+    assign irq = (forward_irq_enable && fwd_busy) || (console_irq_enable && console_valid) ||
+                 (stop_irq_enable && (stopped_fault || stopped_double));
+    assign s_axi_bresp = 2'b00;
+    assign s_axi_rresp = 2'b00;
+
+    reg [15:0] aw_addr;
+    reg aw_have, w_have;
+    reg [31:0] w_data;
+    reg fwd_done_q;
+    reg [31:0] fwd_result_q;
+    assign fwd_done = fwd_done_q;
+    assign fwd_result = fwd_result_q;
+    always @(posedge clk) begin
+        s_axi_awready <= 0;
+        s_axi_wready <= 0;
+        s_axi_arready <= 0;
+        console_pop <= 0;
+        console_push <= 0;
+        fwd_done_q <= 0;
+        if (reset)
+            run_clocks <= 0;
+        else
+            run_clocks <= run_clocks + 1'b1;
+        if (fabric_reset) begin
+            run <= 0;
+            extended <= 0;
+            forward_irq_enable <= 0;
+            console_irq_enable <= 0;
+            stop_irq_enable <= 0;
+            entry <= 0;
+            device_tree <= 0;
+            ram_base <= 0;
+            ram_mib <= 12'd2048;
+            input_lines <= 0;
+            aw_have <= 0;
+            w_have <= 0;
+            s_axi_bvalid <= 0;
+            s_axi_rvalid <= 0;
+        end else begin
+            if (s_axi_awvalid && !aw_have && !s_axi_awready) begin
+                s_axi_awready <= 1;
+                aw_have <= 1;
+                aw_addr <= s_axi_awaddr;
+            end
+            if (s_axi_wvalid && !w_have && !s_axi_wready) begin
+                s_axi_wready <= 1;
+                w_have <= 1;
+                w_data <= s_axi_wdata;
+            end
+            if (aw_have && w_have && !s_axi_bvalid) begin
+                aw_have <= 0;
+                w_have <= 0;
+                s_axi_bvalid <= 1;
+                case (aw_addr[15:2])
+                    14'h0001: {stop_irq_enable, console_irq_enable, forward_irq_enable,
+                               extended, run} <= w_data[4:0];
+                    14'h0003: entry <= w_data;
+                    14'h0004: device_tree <= w_data;
+                    14'h0005: ram_base[31:0] <= w_data;
+                    14'h0006: ram_base[63:32] <= w_data;
+                    14'h0014: ram_mib <= w_data[11:0];
+                    14'h0007: input_lines <= w_data[4:0];
+                    14'h0009: begin
+                        push_data <= w_data[7:0];
+                        console_push <= 1;
+                    end
+                    14'h000c: begin
+                        fwd_done_q <= 1;
+                        fwd_result_q <= w_data;
+                    end
+                    default: begin end
+                endcase
+            end
+            if (s_axi_bvalid && s_axi_bready)
+                s_axi_bvalid <= 0;
+
+            if (s_axi_arvalid && !s_axi_rvalid && !s_axi_arready) begin
+                s_axi_arready <= 1;
+                s_axi_rvalid <= 1;
+                case (s_axi_araddr[15:2])
+                    14'h0000: s_axi_rdata <= 32'h4c333343;  // "C33L"
+                    14'h0001: s_axi_rdata <= {27'b0, stop_irq_enable, console_irq_enable,
+                                              forward_irq_enable, extended, run};
+                    14'h0002: s_axi_rdata <= status;
+                    14'h0003: s_axi_rdata <= entry;
+                    14'h0004: s_axi_rdata <= device_tree;
+                    14'h0005: s_axi_rdata <= ram_base[31:0];
+                    14'h0006: s_axi_rdata <= ram_base[63:32];
+                    14'h0007: s_axi_rdata <= {27'b0, input_lines};
+                    14'h0008: begin
+                        s_axi_rdata <= {23'b0, console_valid, console_data};
+                        console_pop <= console_valid;
+                    end
+                    14'h000a: s_axi_rdata <= {fwd_busy, fwd_store, fwd_size, 8'b0, fwd_offset};
+                    14'h000b: s_axi_rdata <= fwd_wdata;
+                    14'h000d: s_axi_rdata <= df_pc;
+                    14'h000e: s_axi_rdata <= df_psr;
+                    14'h000f: s_axi_rdata <= df_address;
+                    14'h0010: s_axi_rdata <= {22'b0, df_stage, df_vector};
+                    14'h0011: s_axi_rdata <= run_clocks;
+                    14'h0012: s_axi_rdata <= CLOCK_HZ;
+                    14'h0013: s_axi_rdata <= axi_errors;
+                    14'h0014: s_axi_rdata <= {20'b0, ram_mib};
+                    default: s_axi_rdata <= 0;
+                endcase
+            end
+            if (s_axi_rvalid && s_axi_rready)
+                s_axi_rvalid <= 0;
+        end
+    end
+endmodule

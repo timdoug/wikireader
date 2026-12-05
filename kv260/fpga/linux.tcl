@@ -1,0 +1,133 @@
+# Vivado build of the C33 Linux machine (kv260/rtl/kv260_c33_linux.sv):
+# block design, synthesis, implementation, and a bitstream for loading from
+# Linux.
+#
+# Run from rtl/:
+#   vivado -mode batch -source ../kv260/fpga/linux.tcl -tclargs OUTPUT_DIR [MHZ]
+#
+# MHZ, 90 by default, is the machine's clock. The 16-bit timers count at
+# the guest's 60 MHz MCLK whatever the clock.
+#
+# The PS configuration matters only for the PL interfaces it enables: the
+# board's boot firmware has already set up the PS, and Linux loads this
+# bitstream with the FPGA manager. HPM0 FPD reaches the machine's registers
+# at 0xa0000000 and the guest RAM window at 0x400000000; the machine reaches
+# the DDR through HP0 FPD; the interrupt is pl_ps_irq0[0], GIC SPI 89.
+
+set out [lindex $argv 0]
+set mhz [expr {$argc > 1 ? [lindex $argv 1] : 90}]
+set here [file dirname [file normalize [info script]]]
+set kv [file dirname $here]
+set rtl [pwd]
+set part xck26-sfvc784-2LV-c
+file mkdir $out
+set_param general.maxThreads 6
+
+create_project -force kv260-c33-linux [file join $out project] -part $part
+set_property target_language Verilog [current_project]
+set_property board_part xilinx.com:kv260_som:part0:1.4 [current_project]
+
+set sources {}
+foreach f {
+    c33_core.sv c33_mmu.sv wikireader_console.sv wikireader_timer16.sv wikireader_itc.sv
+    wikireader_reg_ram.sv
+    boards/tang_primer_20k/ddr3_cache.sv
+} {
+    lappend sources [file join $rtl $f]
+}
+foreach f {kv260_l2.sv kv260_uart.sv kv260_linux_io.sv kv260_c33_linux.sv} {
+    lappend sources [file join $kv rtl $f]
+}
+add_files -norecurse $sources
+add_files -norecurse [file join $kv rtl kv260_c33_linux_bd.v]
+add_files -norecurse [file join $rtl build c33_decode.svh]
+set_property file_type {Verilog Header} [get_files c33_decode.svh]
+set_property include_dirs [list [file join $rtl build]] [current_fileset]
+update_compile_order -fileset sources_1
+
+create_bd_design c33
+set ps [create_bd_cell -type ip -vlnv xilinx.com:ip:zynq_ultra_ps_e ps]
+apply_bd_automation -rule xilinx.com:bd_rule:zynq_ultra_ps_e -config {apply_board_preset 1} $ps
+set_property -dict [list \
+    CONFIG.PSU__USE__M_AXI_GP0 1 \
+    CONFIG.PSU__USE__M_AXI_GP1 0 \
+    CONFIG.PSU__USE__M_AXI_GP2 0 \
+    CONFIG.PSU__USE__S_AXI_GP2 1 \
+    CONFIG.PSU__MAXIGP0__DATA_WIDTH 128 \
+    CONFIG.PSU__SAXIGP2__DATA_WIDTH 128 \
+    CONFIG.PSU__USE__IRQ0 1 \
+    CONFIG.PSU__FPGA_PL0_ENABLE 1 \
+    CONFIG.PSU__CRL_APB__PL0_REF_CTRL__FREQMHZ 100 \
+] $ps
+
+set clk [create_bd_cell -type ip -vlnv xilinx.com:ip:clk_wiz clk]
+set_property -dict [list \
+    CONFIG.CLKOUT1_REQUESTED_OUT_FREQ $mhz \
+    CONFIG.USE_LOCKED true \
+    CONFIG.USE_RESET true \
+    CONFIG.RESET_TYPE ACTIVE_LOW \
+] $clk
+
+set cpu_reset [create_bd_cell -type ip -vlnv xilinx.com:ip:proc_sys_reset cpu_reset]
+# HPM0 FPD fans out to the register block and the guest RAM window.
+set sc [create_bd_cell -type ip -vlnv xilinx.com:ip:smartconnect ports]
+set_property -dict [list CONFIG.NUM_SI 1 CONFIG.NUM_MI 2 CONFIG.NUM_CLKS 1] $sc
+set machine [create_bd_cell -type module -reference kv260_c33_linux_bd machine]
+set_property CONFIG.CLOCK_HZ [expr {round($mhz * 1000000)}] $machine
+
+# One clock: the PS's 100 MHz pl_clk0 feeds the clocking wizard, and the
+# wizard's MHZ output runs the machine and every port. The PS crosses each port's
+# clock itself.
+connect_bd_net [get_bd_pins ps/pl_clk0] [get_bd_pins clk/clk_in1]
+connect_bd_net [get_bd_pins clk/clk_out1] [get_bd_pins ps/maxihpm0_fpd_aclk] \
+    [get_bd_pins ps/saxihp0_fpd_aclk] [get_bd_pins ports/aclk] \
+    [get_bd_pins cpu_reset/slowest_sync_clk] [get_bd_pins machine/clk]
+connect_bd_net [get_bd_pins ps/pl_resetn0] [get_bd_pins clk/resetn] \
+    [get_bd_pins cpu_reset/ext_reset_in]
+connect_bd_net [get_bd_pins clk/locked] [get_bd_pins cpu_reset/dcm_locked]
+connect_bd_net [get_bd_pins cpu_reset/peripheral_aresetn] [get_bd_pins machine/resetn]
+connect_bd_net [get_bd_pins cpu_reset/interconnect_aresetn] [get_bd_pins ports/aresetn]
+connect_bd_net [get_bd_pins machine/irq] [get_bd_pins ps/pl_ps_irq0]
+
+connect_bd_intf_net [get_bd_intf_pins ps/M_AXI_HPM0_FPD] [get_bd_intf_pins ports/S00_AXI]
+connect_bd_intf_net [get_bd_intf_pins ports/M00_AXI] [get_bd_intf_pins machine/s_axi]
+connect_bd_intf_net [get_bd_intf_pins ports/M01_AXI] [get_bd_intf_pins machine/g_axi]
+connect_bd_intf_net [get_bd_intf_pins machine/m_axi] [get_bd_intf_pins ps/S_AXI_HP0_FPD]
+
+assign_bd_address -target_address_space /ps/Data -offset 0xA0000000 -range 64K \
+    [get_bd_addr_segs machine/s_axi/reg0]
+assign_bd_address -target_address_space /ps/Data -offset 0x400000000 -range 2G \
+    [get_bd_addr_segs machine/g_axi/reg0]
+assign_bd_address -target_address_space /machine/m_axi [get_bd_addr_segs ps/SAXIGP2/*]
+validate_bd_design
+save_bd_design
+
+set bd [get_files c33.bd]
+set_property synth_checkpoint_mode None $bd
+generate_target all $bd
+make_wrapper -files $bd -top -import
+update_compile_order -fileset sources_1
+set_property top c33_wrapper [current_fileset]
+set_property STEPS.SYNTH_DESIGN.ARGS.FLATTEN_HIERARCHY rebuilt [get_runs synth_1]
+set_property STEPS.PHYS_OPT_DESIGN.IS_ENABLED true [get_runs impl_1]
+launch_runs synth_1 -jobs 6
+wait_on_run synth_1
+if {[get_property PROGRESS [get_runs synth_1]] != "100%"} { error "synthesis failed" }
+launch_runs impl_1 -jobs 6
+wait_on_run impl_1
+if {[get_property PROGRESS [get_runs impl_1]] != "100%"} { error "implementation failed" }
+open_run impl_1
+report_route_status -file [file join $out route.rpt]
+report_utilization -file [file join $out utilization.rpt]
+report_timing_summary -max_paths 20 -file [file join $out timing.rpt]
+set wns [get_property SLACK [get_timing_paths -setup -max_paths 1]]
+set whs [get_property SLACK [get_timing_paths -hold -max_paths 1]]
+puts "TIMING setup slack $wns ns, hold slack $whs ns"
+if {$wns < 0 || $whs < 0} {error "Timing failed; see $out/timing.rpt"}
+write_bitstream -force [file join $out kv260-c33-linux.bit]
+# The FPGA manager loads the bitstream in bootgen's byte order.
+set bif [open [file join $out kv260-c33-linux.bif] w]
+puts $bif "all: { [file join $out kv260-c33-linux.bit] }"
+close $bif
+exec bootgen -arch zynqmp -image [file join $out kv260-c33-linux.bif] -process_bitstream bin -w
+puts "BUILD DONE"
