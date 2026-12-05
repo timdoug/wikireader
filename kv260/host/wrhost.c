@@ -168,7 +168,36 @@ bool wrhost_service_sd(struct wrhost *w)
 		w->fills++;
 	}
 	wr(w, WR_SD_DONE, 1);
+	if (w->timing_hz) {
+		uint32_t cycles = rd(w, WR_SD_LAST_CYCLES);
+		struct wrhost_sd_latency *latency = request & 0x40000000u ?
+			&w->write_latency : &w->read_latency;
+		latency->count++;
+		latency->cycles += cycles;
+		if (cycles > latency->maximum)
+			latency->maximum = cycles;
+	}
 	return true;
+}
+
+bool wrhost_enable_sd_timing(struct wrhost *w)
+{
+	w->timing_hz = rd(w, WR_FABRIC_HZ);
+	return w->timing_hz != 0;
+}
+
+void wrhost_report_sd_timing(const struct wrhost *w)
+{
+	if (!w->timing_hz)
+		return;
+	double us = 1e6 / w->timing_hz;
+	for (unsigned i = 0; i < 2; i++) {
+		const struct wrhost_sd_latency *l = i ? &w->write_latency : &w->read_latency;
+		if (l->count)
+			fprintf(stderr, "SD %s: %llu blocks, mean %.2f us, max %.2f us\n",
+				i ? "write" : "read", (unsigned long long)l->count,
+				(double)l->cycles / l->count * us, l->maximum * us);
+	}
 }
 
 int wrhost_console_read(struct wrhost *w)

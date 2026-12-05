@@ -3,6 +3,8 @@ module wikireader_primer20k_stock_soc #(
     parameter GOWIN_RAM = 0,
     parameter SD_DMA = 1,
     parameter SD_LINK = 0,
+    parameter WIDE_FETCH = 0,
+    parameter PIPE_RAM_WRITE = 0,
     // app_clk is the same clock as clk.
     parameter SAME_CLOCK = 0,
     parameter integer CACHE_INDEX_BITS = 10,
@@ -58,7 +60,7 @@ module wikireader_primer20k_stock_soc #(
 `endif
     wire i_req, i_ready, d_valid, d_write, d_busy, d_store_busy, d_ready;
     wire [24:0] i_addr, d_addr;
-    wire [15:0] i_rdata;
+    wire [15:0] i_rdata, i_upper;
     wire [1:0] d_size;
     wire [31:0] d_wdata, d_rdata;
     wire v_req;
@@ -87,7 +89,7 @@ module wikireader_primer20k_stock_soc #(
         .panel_reset_n(touch_reset_n), .int_low(touch_int_low), .guest_rx(guest_touch_rx)
     );
     wikireader_primer20k_soc #(
-        .STOCK_BOOT(1), .GOWIN_RAM(GOWIN_RAM), .SD_DMA(SD_DMA), .SD_LINK(SD_LINK),
+        .WIDE_FETCH(WIDE_FETCH), .PIPE_RAM_WRITE(PIPE_RAM_WRITE), .STOCK_BOOT(1), .GOWIN_RAM(GOWIN_RAM), .SD_DMA(SD_DMA), .SD_LINK(SD_LINK),
         .CLOCK_HZ(CLOCK_HZ), .TIMER_HZ(TIMER_HZ), .PANEL_DIV(PANEL_DIV)
     ) soc (
         .clk(clk), .reset_n(reset_n), .led_n(led_n),
@@ -97,7 +99,7 @@ module wikireader_primer20k_stock_soc #(
         .sd_miso(sd_miso), .sd_clk(sd_clk), .sd_mosi(sd_mosi), .sd_cs_n(sd_cs_n),
         .sd_link_strobe(sd_link_strobe), .sd_link_tx(sd_link_tx),
         .sd_link_ready(sd_link_ready), .sd_link_rx(sd_link_rx),
-        .ext_i_req(i_req), .ext_i_addr(i_addr), .ext_i_ready(i_ready), .ext_i_rdata(i_rdata),
+        .ext_i_req(i_req), .ext_i_addr(i_addr), .ext_i_ready(i_ready), .ext_i_rdata(i_rdata), .ext_i_upper(i_upper),
         .ext_d_valid(d_valid), .ext_d_write(d_write), .ext_d_addr(d_addr), .ext_d_size(d_size),
         .ext_d_wdata(d_wdata), .ext_d_busy(d_busy), .ext_d_store_busy(d_store_busy), .ext_d_ready(d_ready), .ext_d_rdata(d_rdata),
         .ext_v_req(v_req), .ext_v_line(v_line), .ext_v_base(v_base), .ext_v_valid(v_valid), .ext_v_index(v_index), .ext_v_word(v_word),
@@ -106,7 +108,7 @@ module wikireader_primer20k_stock_soc #(
     primer_ddr3_cache #(.INDEX_BITS(CACHE_INDEX_BITS), .GOWIN_RAM(GOWIN_RAM),
                         .SAME_CLOCK(SAME_CLOCK)) cache (
         .reset_n(reset_n), .cpu_clk(clk),
-        .i_req(i_req), .i_addr(i_addr), .i_ready(i_ready), .i_rdata(i_rdata),
+        .i_req(i_req), .i_addr(i_addr), .i_ready(i_ready), .i_rdata(i_rdata), .i_upper(i_upper),
         .d_valid(d_valid), .d_write(d_write), .d_addr(d_addr), .d_size(d_size),
         .d_wdata(d_wdata), .d_busy(d_busy), .d_store_busy(d_store_busy), .d_ready(d_ready), .d_rdata(d_rdata),
         .v_req(v_req), .v_line(v_line), .v_base(v_base), .v_valid(v_valid), .v_index(v_index), .v_word(v_word),

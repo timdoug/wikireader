@@ -2,7 +2,9 @@
 // design's module reference must be a Verilog or VHDL module. The attributes name
 // the AXI interfaces, their clocks and resets, and the interrupt.
 module kv260_wikireader_bd #(
-    parameter integer CLOCK_HZ = 140000000
+    parameter integer CLOCK_HZ = 140000000,
+    parameter integer WIDE_FETCH = 0,
+    parameter integer PIPE_RAM_WRITE = 1
 ) (
     (* X_INTERFACE_INFO = "xilinx.com:signal:clock:1.0 clk CLK" *)
     (* X_INTERFACE_PARAMETER = "ASSOCIATED_BUSIF s_axi, ASSOCIATED_RESET resetn" *)
@@ -72,7 +74,7 @@ module kv260_wikireader_bd #(
     (* X_INTERFACE_INFO = "xilinx.com:interface:aximm:1.0 m_axi RVALID" *)  input  wire m_axi_rvalid,
     (* X_INTERFACE_INFO = "xilinx.com:interface:aximm:1.0 m_axi RREADY" *)  output wire m_axi_rready
 );
-    kv260_wikireader #(.CLOCK_HZ(CLOCK_HZ)) core (
+    kv260_wikireader #(.CLOCK_HZ(CLOCK_HZ), .WIDE_FETCH(WIDE_FETCH), .PIPE_RAM_WRITE(PIPE_RAM_WRITE)) core (
         .clk(clk), .resetn(resetn), .axi_clk(axi_clk), .axi_resetn(axi_resetn), .irq(irq),
         .s_axi_awaddr(s_axi_awaddr), .s_axi_awvalid(s_axi_awvalid), .s_axi_awready(s_axi_awready),
         .s_axi_wdata(s_axi_wdata), .s_axi_wstrb(s_axi_wstrb), .s_axi_wvalid(s_axi_wvalid),

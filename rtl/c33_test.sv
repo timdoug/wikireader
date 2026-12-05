@@ -1,5 +1,5 @@
 // Compare the core with the emulator's trace, one retired word at a time.
-module c33_test;
+module c33_test #(parameter WIDE_FETCH = 0);
     localparam integer RAM_SIZE = 8192;
 
     reg clk = 0;
@@ -43,9 +43,10 @@ module c33_test;
                           {byte3, byte2, byte1, byte0};
     wire d_accept = d_req && !d_busy && (!d_pending || d_ready);
 
-    c33_core dut (
+    c33_core #(.WIDE_FETCH(WIDE_FETCH)) dut (
         .clk(clk), .reset(reset),
         .i_req(i_req), .i_addr(i_addr), .i_ready(i_ready), .i_rdata(i_rdata),
+        .i_upper({ram[ram_index(i_address | 3)], ram[ram_index(i_address | 2)]}),
         .d_req(d_req), .d_write(d_write), .d_addr(d_addr), .d_size(d_size), .d_wdata(d_wdata),
         .d_busy(d_busy), .d_ready(d_ready), .d_rdata(d_rdata),
         .irq_valid(irq_valid), .irq_vector(irq_vector), .irq_level(irq_level),
@@ -55,7 +56,7 @@ module c33_test;
 
     integer image, trace;
     reg [7:0] event_type;
-    integer retired = 0, writes = 0, stalls = 0, irq_count = 0;
+    integer retired = 0, writes = 0, stalls = 0, irq_count = 0, pairs = 0;
 
     task automatic next_event;
         if ($fscanf(trace, "%s", event_type) != 1)
@@ -116,7 +117,7 @@ module c33_test;
     integer r;
     initial for (r = 0; r < 16; r = r + 1) shadow[r] = 0;
 
-    task automatic check_retirement;
+    task automatic check_retirement(input bit prefix);
         reg [31:0] at, expected_word, pc, psr, sp, alr, ahr, ttbr, idir, asleep, value;
         integer i, expected_irqs;
         begin
@@ -125,27 +126,39 @@ module c33_test;
                         at, expected_word, pc, psr, sp, alr, ahr, ttbr, idir, asleep) != 10)
                 $fatal(1, "unexpected retirement at %08x after word %0d", retire_pc, retired);
             retired = retired + 1;
-            check32("retired PC", retire_pc, at);
-            check32("instruction", {16'b0, retire_insn}, expected_word);
-            check32("next PC", dut.pc, pc);
-            check32("PSR", dut.psr, psr);
-            check32("SP", dut.sp, sp);
-            check32("ALR", dut.alr, alr);
-            check32("AHR", dut.ahr, ahr);
-            check32("TTBR", dut.ttbr, ttbr);
-            check32("IDIR", dut.idir, idir);
-            check32("sleeping", {31'b0, sleeping}, asleep);
-            if (awaited)
-                $fatal(1, "load into r%0d is still outstanding after word %0d", awaited_reg, retired);
-            for (i = 0; i < 16; i = i + 1) begin
-                if ($fscanf(trace, "%h", value) != 1)
-                    $fatal(1, "incomplete register state");
-                if (load_issued && load_reg == i[3:0]) begin
-                    awaited = 1;
-                    awaited_reg = i[3:0];
-                    awaited_value = value;
-                end else begin
-                    check32($sformatf("r%0d", i), shadow[i], value);
+            if (prefix) begin
+                pairs = pairs + 1;
+                check32("paired prefix PC", retire_pc - 2, at);
+                check32("paired prefix", {16'b0, 3'b110, dut.retire_prefix}, expected_word);
+                check32("prefix successor", retire_pc, pc);
+                // The consumer commits on this edge too. Its oracle record
+                // checks the architectural registers after both words.
+                for (i = 0; i < 16; i = i + 1)
+                    if ($fscanf(trace, "%h", value) != 1)
+                        $fatal(1, "incomplete prefix register state");
+            end else begin
+                check32("retired PC", retire_pc, at);
+                check32("instruction", {16'b0, retire_insn}, expected_word);
+                check32("next PC", dut.pc, pc);
+                check32("PSR", dut.psr, psr);
+                check32("SP", dut.sp, sp);
+                check32("ALR", dut.alr, alr);
+                check32("AHR", dut.ahr, ahr);
+                check32("TTBR", dut.ttbr, ttbr);
+                check32("IDIR", dut.idir, idir);
+                check32("sleeping", {31'b0, sleeping}, asleep);
+                if (awaited)
+                    $fatal(1, "load into r%0d is still outstanding after word %0d", awaited_reg, retired);
+                for (i = 0; i < 16; i = i + 1) begin
+                    if ($fscanf(trace, "%h", value) != 1)
+                        $fatal(1, "incomplete register state");
+                    if (load_issued && load_reg == i[3:0]) begin
+                        awaited = 1;
+                        awaited_reg = i[3:0];
+                        awaited_value = value;
+                    end else begin
+                        check32($sformatf("r%0d", i), shadow[i], value);
+                    end
                 end
             end
             next_event();
@@ -170,8 +183,10 @@ module c33_test;
                 "E": begin
                     if (!sleeping || irq_count != expected_irqs_at_end() || (!no_wait && stalls == 0))
                         $fatal(1, "missing sleep, interrupt acknowledgement or bus stall");
-                    $display("C33 RTL matched %0d retirements and %0d writes (%0d cycles, %0d stalled)",
-                             retired, writes, cycle, stalls);
+                    if (WIDE_FETCH && image_path == "build/ram.bin" && pairs == 0)
+                        $fatal(1, "directed fixture did not exercise prefix pairing");
+                    $display("C33 RTL matched %0d retirements and %0d writes (%0d cycles, %0d stalled, %0d pairs)",
+                             retired, writes, cycle, stalls, pairs);
                     $fclose(trace);
                     $finish;
                 end
@@ -232,8 +247,11 @@ module c33_test;
                 irq_valid = 0;
                 irq_count = irq_count + 1;
             end
-            if (retire_valid)
-                check_retirement();
+            if (retire_valid) begin
+                if (dut.retire_pair)
+                    check_retirement(1);
+                check_retirement(0);
+            end
             if (cycle == 2000000)
                 $fatal(1, "timeout after %0d words (PC %08x)", retired, dut.pc);
         end

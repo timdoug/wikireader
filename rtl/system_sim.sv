@@ -36,7 +36,7 @@ module wikireader_sim (
     output wire [2:0]  pixel_bit
 );
     c33_core core (
-        .clk, .reset, .i_req, .i_addr, .i_ready, .i_rdata,
+        .clk, .reset, .i_req, .i_addr, .i_ready, .i_rdata, .i_upper(16'b0),
         .d_req, .d_write, .d_addr, .d_size, .d_wdata, .d_busy(1'b0), .d_ready, .d_rdata,
         .irq_valid, .irq_vector, .irq_level, .irq_ack, .nmi, .wake,
         .sleeping, .fault, .retire_valid, .retire_pc, .retire_insn

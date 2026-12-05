@@ -37,6 +37,7 @@ module primer_ddr3_cache #(
     input  wire [24:0]  i_addr,
     output wire         i_ready,
     output wire [15:0]  i_rdata,
+    output wire [15:0]  i_upper,
 
     // Data port. d_valid marks a request accepted on this edge. d_busy
     // reports that the port can't take a load and d_store_busy that it
@@ -187,6 +188,9 @@ module primer_ddr3_cache #(
     assign i_rdata = fill_forward ? fill_data[{i_addr_q[3:1], 4'b0} +: 16] :
                      victim_hit ? victim_data[{i_addr_q[3:1], 4'b0} +: 16] :
                                   a_line[{i_addr_q[3:1], 4'b0} +: 16];
+    wire [6:0] upper_bit = {i_addr_q[3:2], 5'b10000};
+    assign i_upper = fill_forward ? fill_data[upper_bit +: 16] :
+                     victim_hit ? victim_data[upper_bit +: 16] : a_line[upper_bit +: 16];
     wire a_miss = i_req_q && !a_hit && !a_filling && !victim_hit;
 
     wire b_filling = fill_pending && b_addr[INDEX_BITS+3:4] == fill_index;

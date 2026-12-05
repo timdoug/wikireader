@@ -12,8 +12,12 @@ VERILATOR_JOBS ?= 4
 CROSS_COMPILE ?= $(abspath ../host-tools/toolchain-c33/work/install/bin)/c33-epson-elf-
 FLASH ?= $(abspath ../samo-lib/mbr/flash.rom)
 CACHE_INDEX_BITS ?= 12
+WIDE_FETCH ?= 0
+PIPE_RAM_WRITE ?= 1
 SAME_CLOCK ?= 1
 CLOCK_HZ ?= 140000000
+FPGA_OUT ?= /tmp/kv260-vivado/build
+POST_ROUTE_GUARD_NS ?= 0
 
 RTL_DIR := ../rtl
 PRIMER := $(RTL_DIR)/boards/tang_primer_20k
@@ -48,6 +52,7 @@ $(FABRIC_TEST): generated $(KV260_RTL) sim/fabric_test.cpp host/wrhost.c host/wr
 	rm -f $@
 	cd $(RTL_DIR) && $(VERILATOR) --cc --exe --build -j $(VERILATOR_JOBS) \
 		--Mdir $(abspath $(BUILD))/verilated --top-module kv260_wikireader \
+		-GWIDE_FETCH=$(WIDE_FETCH) -GPIPE_RAM_WRITE=$(PIPE_RAM_WRITE) \
 		-GCACHE_INDEX_BITS=$(CACHE_INDEX_BITS) -GSAME_CLOCK=$(SAME_CLOCK) -GCLOCK_HZ=$(CLOCK_HZ) \
 		-Ibuild -O3 -Wno-fatal -Wno-lint -Wno-style \
 		-CFLAGS "-I$(abspath host) -I$(abspath ../emulator/src) -DKV260_SAME_CLOCK=$(SAME_CLOCK) -DKV260_CLOCK_HZ=$(CLOCK_HZ)" \
@@ -59,6 +64,11 @@ $(FABRIC_TEST): generated $(KV260_RTL) sim/fabric_test.cpp host/wrhost.c host/wr
 fabric-test: $(FABRIC_TEST)
 	@test -n "$(CARD)" || { echo "Set CARD to a card image" >&2; exit 2; }
 	cd $(RTL_DIR) && $(abspath $(FABRIC_TEST)) $(FABRIC_ARGS) "$(CARD)" $(abspath $(BUILD))/fabric.pgm $(FRAMES)
+
+fpga: generated
+	cd $(RTL_DIR) && ../kv260/vm/run.sh vivado -mode batch -nojournal -source ../kv260/fpga/build.tcl \
+		-tclargs "$(abspath $(FPGA_OUT))" $(shell awk 'BEGIN {print $(CLOCK_HZ)/1000000}') \
+		$(POST_ROUTE_GUARD_NS) $(WIDE_FETCH) $(PIPE_RAM_WRITE)
 
 clean:
 	rm -rf $(BUILD)

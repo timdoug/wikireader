@@ -2,7 +2,7 @@
 # implementation, and a bitstream for loading from Linux.
 #
 # Run from rtl/ (the RTL reads its memory images from rtl/build):
-#   vivado -mode batch -source ../kv260/fpga/build.tcl -tclargs OUTPUT_DIR [MHZ]
+#   vivado -mode batch -source ../kv260/fpga/build.tcl -tclargs OUTPUT_DIR [MHZ [POST_ROUTE_GUARD_NS [WIDE_FETCH [PIPE_RAM_WRITE]]]]
 #
 # MHZ, 140 by default, is the WikiReader clock. The 16-bit timers count at
 # the guest's 60 MHz MCLK whatever the clock.
@@ -76,7 +76,9 @@ set cpu_reset [create_bd_cell -type ip -vlnv xilinx.com:ip:proc_sys_reset cpu_re
 set sc [create_bd_cell -type ip -vlnv xilinx.com:ip:smartconnect registers]
 set_property -dict [list CONFIG.NUM_SI 1 CONFIG.NUM_MI 1 CONFIG.NUM_CLKS 1] $sc
 set wr [create_bd_cell -type module -reference kv260_wikireader_bd wikireader]
-set_property CONFIG.CLOCK_HZ [expr {$mhz * 1000000}] $wr
+set_property CONFIG.CLOCK_HZ [expr {round($mhz * 1000000)}] $wr
+if {$argc > 3} { set_property CONFIG.WIDE_FETCH [lindex $argv 3] $wr }
+if {$argc > 4} { set_property CONFIG.PIPE_RAM_WRITE [lindex $argv 4] $wr }
 
 # Clocks: the PS's 100 MHz pl_clk0 feeds the clocking wizard, and its
 # MHZ output runs the WikiReader, its registers and the DDR port, so the
@@ -128,11 +130,22 @@ launch_runs impl_1 -jobs 6
 wait_on_run impl_1
 if {[get_property PROGRESS [get_runs impl_1]] != "100%"} { error "implementation failed" }
 open_run impl_1
+# Add a temporary setup guard band so post-route optimization also works on
+# paths that meet the nominal clock. Restore nominal sign-off constraints.
+if {$argc > 2 && [lindex $argv 2] > 0} {
+    set wr_clock [get_clocks clk_out1_wr_clk_0]
+    set_clock_uncertainty -setup [lindex $argv 2] $wr_clock
+    phys_opt_design -directive AggressiveExplore
+    set_clock_uncertainty -setup 0.0 $wr_clock
+    write_checkpoint -force [file join $out optimized.dcp]
+}
+report_route_status -file [file join $out route.rpt]
 report_utilization -file [file join $out utilization.rpt]
 report_timing_summary -max_paths 20 -file [file join $out timing.rpt]
 set wns [get_property SLACK [get_timing_paths -setup -max_paths 1]]
 set whs [get_property SLACK [get_timing_paths -hold -max_paths 1]]
 puts "TIMING setup slack $wns ns, hold slack $whs ns"
+if {$wns < 0 || $whs < 0} {error "Timing failed; see $out/timing.rpt"}
 write_bitstream -force [file join $out kv260-wikireader.bit]
 # The FPGA manager loads the bitstream in bootgen's byte order.
 set bif [open [file join $out kv260-wikireader.bif] w]

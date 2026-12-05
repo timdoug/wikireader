@@ -8,7 +8,8 @@
 module c33_core #(
     parameter [31:0] RESET_TTBR = 32'h00c0_0000,
     // Register the barrel shifter output and write it in a second cycle.
-    parameter SHIFT_REGISTERED = 0
+    parameter SHIFT_REGISTERED = 0,
+    parameter WIDE_FETCH = 0
 ) (
     input  wire        clk,
     input  wire        reset,
@@ -20,6 +21,7 @@ module c33_core #(
     output wire [31:0] i_addr,
     input  wire        i_ready,
     input  wire [15:0] i_rdata,
+    input  wire [15:0] i_upper,  // upper half of the same aligned word
 
     // Data port. A request is accepted on a clock edge with d_req high and
     // d_busy low while the previous request is absent or completing. The
@@ -45,6 +47,8 @@ module c33_core #(
 
     output reg         retire_valid,
     output reg  [31:0] retire_pc,
+    output reg         retire_pair /* verilator public_flat_rd */,  // EXT at retire_pc - 2 also retired on this edge
+    output reg  [12:0] retire_prefix,
     output reg  [15:0] retire_insn
 );
 
@@ -116,6 +120,11 @@ module c33_core #(
     reg [31:0] q_pc [0:2];
     // Each queued word carries two predecoded bits: call and return.
     reg [17:0] q_insn [0:2];
+    reg [17:0] q_upper [0:2];
+    reg [2:0] q_two;
+    // A delay slot fetched ahead of a nonsequential target contributes only
+    // its first halfword, including when the cache asks us to retry it.
+    reg a_single, retry_single;
     reg q0_done, q0_pred;
 
     wire x_redir, x_redir_keep, take_exc, d_advance;
@@ -128,35 +137,51 @@ module c33_core #(
     reg [25:0] d_ext_bits;
     reg d_slot;
     wire d_valid = q_valid[0];
-    wire [15:0] d_insn = q_insn[0][15:0];
+    // Fused consumers cannot trap. A pending interrupt before the first
+    // prefix saves that prefix's PC. Delay slots always issue one word.
+    wire [15:0] upper = q_upper[0][15:0];
+    wire upper_alu = upper[15:13] == 3'b011 ||
+                     (upper[15:13] == 3'b001 && upper[9:8] == 2'b10);
+    wire upper_ext = upper[15:13] == 3'b110;
+    wire d_pair = WIDE_FETCH && q_two[0] && !d_slot && q_insn[0][15:13] == 3'b110 &&
+                  ((upper_alu && !d_ext_count[1]) || (upper_ext && d_ext_count == 0));
+    wire [15:0] d_insn = d_pair ? upper : q_insn[0][15:0];
+    wire [1:0] immediate_count = d_pair ? d_ext_count + 2'd1 : d_ext_count;
+    wire [25:0] immediate_bits = d_pair ? {d_ext_count[0] ? d_ext_bits[12:0] : 13'b0,
+                                          q_insn[0][12:0]} : d_ext_bits;
+    reg x_pair;
+    reg [12:0] x_prefix;
     wire [31:0] d_pc = q_pc[0];
     wire [OP_BITS-1:0] d_op;
     wire [FORM_BITS-1:0] d_form;
     assign {d_op, d_form} = decode_instruction(d_insn);
 
-    wire [31:0] d_ext_offset = d_ext_count == 0 ? 32'b0 : {6'b0, d_ext_bits};
+    wire [31:0] d_ext_offset = immediate_count == 0 ? 32'b0 : {6'b0, immediate_bits};
     // With one prefix, d_ext_bits[12:0] is the entire prefix.
     wire [31:0] d_imm6_unsigned = {d_ext_offset[25:0], d_insn[9:4]};
+    // Neither member of a fused pair can branch. The predictor can use
+    // the first halfword directly, bypassing the fusion select.
+    wire [15:0] branch_word = q_insn[0][15:0];
     reg [31:0] d_imm6_signed, d_branch_offset;
     always @* begin
-        case (d_ext_count)
+        case (immediate_count)
             0: d_imm6_signed = {{26{d_insn[9]}}, d_insn[9:4]};
-            1: d_imm6_signed = {{13{d_ext_bits[12]}}, d_ext_bits[12:0], d_insn[9:4]};
+            1: d_imm6_signed = {{13{immediate_bits[12]}}, immediate_bits[12:0], d_insn[9:4]};
             default: d_imm6_signed = d_imm6_unsigned;
         endcase
         case (d_ext_count)
-            0: d_branch_offset = {{23{d_insn[7]}}, d_insn[7:0], 1'b0};
-            1: d_branch_offset = {{10{d_ext_bits[12]}}, d_ext_bits[12:0], d_insn[7:0], 1'b0};
+            0: d_branch_offset = {{23{branch_word[7]}}, branch_word[7:0], 1'b0};
+            1: d_branch_offset = {{10{d_ext_bits[12]}}, d_ext_bits[12:0], branch_word[7:0], 1'b0};
             // Long branches discard the low three bits of the first prefix.
-            default: d_branch_offset = {d_ext_bits[25:16], d_ext_bits[12:0], d_insn[7:0], 1'b0};
+            default: d_branch_offset = {d_ext_bits[25:16], d_ext_bits[12:0], branch_word[7:0], 1'b0};
         endcase
     end
     wire [31:0] d_target = d_pc + d_branch_offset;
 
     // PC-relative branches and calls occupy one block of the encoding.
-    wire d_direct = d_insn[15:13] == 3'b000 && d_insn[12:11] != 2'b00;
-    wire d_unconditional = d_insn[12:10] == 3'b111;
-    wire d_delayed = d_insn[8];
+    wire d_direct = branch_word[15:13] == 3'b000 && branch_word[12:11] != 2'b00;
+    wire d_unconditional = branch_word[12:10] == 3'b111;
+    wire d_delayed = branch_word[8];
     // Predict backward conditional branches taken.
     // A return is predicted from a stack of the return addresses of the
     // calls decode has seen. Execute compares the prediction with the
@@ -185,7 +210,7 @@ module c33_core #(
     reg [1:0] d_flag, d_logic, d_width, d_exc;
     reg d_wr1, d_rhs_imm, d_lhs_b, d_sub, d_carry, d_store, d_postinc, d_sprel, d_signed;
     reg [31:0] d_imm;
-    wire d_extended_register = d_form == F_R_R && d_ext_count != 0;
+    wire d_extended_register = d_form == F_R_R && immediate_count != 0;
     always @* begin
         d_cls = C_SIMPLE;
         d_res = R_ARITH;
@@ -490,9 +515,12 @@ module c33_core #(
     wire run_redir = x_exec && need_redir && !x_redir_done && (!delayed || q_valid[0]);
     wire redir_ok = !need_redir || x_redir_done || run_redir;
     wire jump_redir = xs == X_JUMP && !m_valid && !ret_hit && (!jump_keep || q_valid[0]);
-    assign x_redir = run_redir || jump_redir;
-    assign x_redir_keep = jump_redir ? jump_keep : delayed;
-    assign x_redir_target = jump_redir ? tmp_pc : branch_taken ? transfer_target : fall_through;
+    // A prefix in a delayed branch's slot extends the slot through its
+    // consumer. Fetch that word first, then resume the saved branch target.
+    wire slot_prefix_redirect = x_exec && x_slot && x_op == OP_EXT && !x_redir_done;
+    assign x_redir = run_redir || jump_redir || slot_prefix_redirect;
+    assign x_redir_keep = !slot_prefix_redirect && (jump_redir ? jump_keep : delayed);
+    assign x_redir_target = slot_prefix_redirect ? x_pc + 32'd2 : jump_redir ? tmp_pc : branch_taken ? transfer_target : fall_through;
 
     reg req, req_write, req_signed, step_ok, finish;
     reg [1:0] req_size;
@@ -802,7 +830,13 @@ module c33_core #(
     wire loads_register = xs == X_RUN ? (x_cls == C_MEM && !x_store && !(x_postinc && rd == rs)) ||
                                         (x_cls == C_STACK && !push && !special_stack) :
                           xs == X_STACK && !push && !special_stack;
-    wire load_use = x_valid && loads_register && (rd == d_insn[3:0] || rd == d_insn[7:4]);
+    // Prefixes and PC-relative branches read neither GPR port. Immediate
+    // ALU operations use the low register field only (LD immediate writes it).
+    wire no_gpr_read = WIDE_FETCH && (d_insn[15:13] == 3'b110 || d_direct);
+    wire imm_alu = WIDE_FETCH && d_insn[15:13] == 3'b011;
+    wire load_use = x_valid && loads_register && !no_gpr_read &&
+                    ((rd == d_insn[3:0] && !(imm_alu && d_res == R_IMM)) ||
+                     (rd == d_insn[7:4] && !imm_alu));
     wire x_free = (xs == X_RUN && !x_valid) || x_finish;
     wire d_kill = take_exc || (x_redir && !x_redir_keep);
     assign d_advance = d_valid && x_free && advance && !load_use && !d_kill;
@@ -837,7 +871,7 @@ module c33_core #(
     // ------------------------------------------------------------------
     wire d_act = d_valid && !q0_done && !take_exc && !x_redir;
     wire d_take = d_act && d_pred_taken;
-    wire slot_queued = q_valid[1];
+    wire slot_queued = q_valid[1] || (WIDE_FETCH && q_two[0]);
     // The target follows the delay slot. Issue it once the slot is queued
     // or in flight, and otherwise make it the successor of the slot.
     wire d_issue_target = d_take && (!d_delayed || slot_queued || a_valid);
@@ -860,6 +894,14 @@ module c33_core #(
     wire fetched_return = i_rdata[15:9] == 7'b0000011 && i_rdata[7:0] == 8'h40;
     wire fetched_call = i_rdata[15:9] == 7'b0001110 || (i_rdata[15:9] == 7'b0000011 && i_rdata[7:4] == 4'h0);
     wire [17:0] fetched_word = {fetched_call, fetched_return, i_rdata};
+    wire upper_return = i_upper[15:9] == 7'b0000011 && i_upper[7:0] == 8'h40;
+    wire upper_call = i_upper[15:9] == 7'b0001110 ||
+                      (i_upper[15:9] == 7'b0000011 && i_upper[7:4] == 4'h0);
+    wire [17:0] fetched_upper = {upper_call, upper_return, i_upper};
+    wire two = WIDE_FETCH && !pc_a[1] && !a_single && !(d_take && d_delayed);
+    wire [31:0] sequential_pc = WIDE_FETCH ? {i_addr[31:2] + 30'd1, 2'b00} : i_addr + 32'd2;
+    reg [2:0] halves;
+    reg [17:0] e_upper [0:2];
     integer i;
     always @(posedge clk) begin
         if (reset) begin
@@ -870,6 +912,9 @@ module c33_core #(
             pc_n <= 0;
             pc_nn <= 0;
             q_valid <= 0;
+            q_two <= 0;
+            a_single <= 0;
+            retry_single <= 0;
             q0_done <= 0;
             q0_pred <= 0;
             ras_top <= 0;
@@ -882,6 +927,7 @@ module c33_core #(
             end else if (response_failed) begin
                 a_valid <= 0;
                 pc_n <= pc_a;
+                retry_single <= a_single || (d_take && d_delayed);
                 pc_nn <= i_addr;
                 nn_valid <= 1;
             end else begin
@@ -890,29 +936,44 @@ module c33_core #(
                 a_valid <= i_req;
                 if (i_req) begin
                     pc_a <= i_addr;
-                    pc_n <= x_redir || d_issue_target ? i_addr + 32'd2 :
-                            d_defer_target ? d_goal : nn_valid ? pc_nn : pc_n + 32'd2;
+                    a_single <= slot_prefix_redirect ||
+                                (!(x_redir || d_issue_target) && (d_defer_target || (nn_valid && retry_single)));
+                    pc_n <= slot_prefix_redirect ? delay_target : x_redir || d_issue_target ? sequential_pc :
+                            d_defer_target ? d_goal : nn_valid ? pc_nn : sequential_pc;
                     nn_valid <= 0;
                 end else if (d_defer_target) begin
                     pc_nn <= d_goal;
+                    retry_single <= 1;
                     nn_valid <= 1;
                 end
             end
 
             v = q_valid;
+            halves = q_two;
             for (i = 0; i < 3; i = i + 1) begin
                 e_pc[i] = q_pc[i];
+                e_upper[i] = q_upper[i];
                 e_insn[i] = q_insn[i];
             end
             if (take_exc)
                 v = 0;
-            else if (x_redir)
-                v = x_redir_keep ? {2'b0, v[0]} : 3'b0;
-            else if (d_stop || (d_take && !d_delayed))
-                v[2:1] = 0;
-            else if (d_take && slot_queued)
+            else if (x_redir || d_stop || (d_take && !d_delayed)) begin
+                v = !x_redir || x_redir_keep ? {2'b0, v[0]} : 3'b0;
+                halves = 0;
+            end else if (d_take && slot_queued) begin
                 v[2] = 0;
-            if (d_advance) begin
+                if (WIDE_FETCH && halves[0])
+                    v[1] = 0;
+                halves[1] = 0;
+            end
+            if (d_advance && WIDE_FETCH && halves[0] && !d_pair) begin
+                e_pc[0][1] = 1;
+                e_insn[0] = e_upper[0];
+                halves[0] = 0;
+            end else if (d_advance) begin
+                halves = {1'b0, halves[2:1]};
+                e_upper[0] = e_upper[1];
+                e_upper[1] = e_upper[2];
                 e_pc[0] = e_pc[1];
                 e_insn[0] = e_insn[1];
                 e_pc[1] = e_pc[2];
@@ -923,20 +984,28 @@ module c33_core #(
                 if (!v[0]) begin
                     e_pc[0] = pc_a;
                     e_insn[0] = fetched_word;
+                    e_upper[0] = fetched_upper;
+                    halves[0] = two;
                     v[0] = 1;
                 end else if (!v[1]) begin
                     e_pc[1] = pc_a;
                     e_insn[1] = fetched_word;
+                    e_upper[1] = fetched_upper;
+                    halves[1] = two;
                     v[1] = 1;
                 end else begin
                     e_pc[2] = pc_a;
                     e_insn[2] = fetched_word;
+                    e_upper[2] = fetched_upper;
+                    halves[2] = two;
                     v[2] = 1;
                 end
             end
             q_valid <= v;
+            q_two <= halves & v;
             for (i = 0; i < 3; i = i + 1) begin
                 q_pc[i] <= e_pc[i];
+                q_upper[i] <= e_upper[i];
                 q_insn[i] <= e_insn[i];
             end
 
@@ -1016,10 +1085,14 @@ module c33_core #(
             fault <= 0;
             irq_ack <= 0;
             retire_valid <= 0;
+            retire_pair <= 0;
             retire_pc <= 0;
             retire_insn <= 0;
+            retire_prefix <= 0;
+            x_pair <= 0;
         end else begin
             retire_valid <= 0;
+            retire_pair <= 0;
             irq_ack <= 0;
             irq_above <= irq_valid && irq_level > psr[11:8];
             irq_vector_q <= irq_vector;
@@ -1059,7 +1132,7 @@ module c33_core #(
             end
 
             // Execute
-            if (run_redir)
+            if (run_redir || slot_prefix_redirect)
                 x_redir_done <= 1;
             if (take_exc) begin
                 xs <= X_EXC0;
@@ -1074,11 +1147,11 @@ module c33_core #(
                 if (take_nmi) begin
                     nmi_pending <= 0;
                     nmi_active <= 1;
-                    exc_return <= x_pc;
+                    exc_return <= x_pair ? {x_pc[31:2], 2'b00} : x_pc;
                     x_valid <= 0;
                 end else if (take_irq) begin
                     irq_ack <= 1;
-                    exc_return <= x_pc;
+                    exc_return <= x_pair ? {x_pc[31:2], 2'b00} : x_pc;
                     x_valid <= 0;
                 end else if (misaligned) begin
                     exc_return <= x_pc;
@@ -1193,16 +1266,19 @@ module c33_core #(
                 if (finish && x_valid) begin
                     retire_valid <= 1;
                     retire_pc <= x_pc;
+                    retire_pair <= x_pair;
+                    retire_prefix <= x_prefix;
                     retire_insn <= x_insn;
                     if (xs == X_JUMP) begin
                         if (!in_exception)
                             trace_finish(tmp_pc, jump_keep);
                     end else if (x_cls == C_BRANCH || x_cls == C_CALL) begin
                         trace_finish(branch_taken ? transfer_target : fall_through, delayed);
+                    end else if (x_op == OP_EXT) begin
+                        pc <= x_pc + 32'd2;
+                        ext_count <= x_pair ? 2'd2 : x_ext_count + 2'd1;
                     end else begin
                         trace_finish(x_pc + 32'd2, 1'b0);
-                        if (x_op == OP_EXT)
-                            ext_count <= x_ext_count + 2'd1;
                     end
                 end
             end
@@ -1213,7 +1289,9 @@ module c33_core #(
                 stack_final <= d_stack_first == d_stack_last;
                 ag_base <= d_base;
                 ag_offset <= d_offset;
-                x_pc <= d_pc;
+                x_pc <= d_pair ? {d_pc[31:2], 2'b10} : d_pc;
+                x_pair <= d_pair;
+                x_prefix <= q_insn[0][12:0];
                 x_insn <= d_insn;
                 x_op <= d_op;
                 x_form <= d_form;
@@ -1242,8 +1320,8 @@ module c33_core #(
                 x_signed <= d_signed;
                 d_slot <= d_delayed_transfer;
                 if (d_op == OP_EXT && d_ext_count != 2) begin
-                    d_ext_count <= d_ext_count + 2'd1;
-                    d_ext_bits <= {d_ext_count == 0 ? 13'b0 : d_ext_bits[12:0], d_insn[12:0]};
+                    d_ext_count <= d_pair ? 2'd2 : d_ext_count + 2'd1;
+                    d_ext_bits <= {d_pair ? q_insn[0][12:0] : d_ext_count == 0 ? 13'b0 : d_ext_bits[12:0], d_insn[12:0]};
                 end else begin
                     d_ext_count <= 0;
                 end
@@ -1252,7 +1330,9 @@ module c33_core #(
             end
             // Words behind a discarded instruction take their prefixes and
             // slot marking with them.
-            if (d_kill) begin
+            if (slot_prefix_redirect) begin
+                d_slot <= 1;
+            end else if (d_kill) begin
                 d_ext_count <= 0;
                 d_slot <= 0;
             end

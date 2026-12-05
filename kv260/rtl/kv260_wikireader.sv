@@ -40,6 +40,8 @@
 //   0x0040  SD done: write to complete the request
 //   0x0044  SD blocks queued for reading
 //   0x0048  SD blocks written
+//   0x004c  last completed SD request duration in fabric clocks
+//   0x0050  nominal fabric frequency in Hz
 //   0x0800-0x0dff  SD buffers: read 0, read 1, write, 512 bytes each
 //   0x2000-0x3fff  panel image: 208 rows of eight words, bit x of word
 //                  x/32 set for a black pixel
@@ -47,6 +49,8 @@ module kv260_wikireader #(
     parameter integer CLOCK_HZ = 140000000,
     // The guest's MCLK, the 16-bit timers' rate.
     parameter integer TIMER_HZ = 60000000,
+    parameter WIDE_FETCH = 0,
+    parameter PIPE_RAM_WRITE = 1,
     parameter integer CACHE_INDEX_BITS = 12,
     // The second-level cache and the AXI master run on clk, and axi_clk
     // and axi_resetn are unused. The block design then clocks the HP port
@@ -151,7 +155,7 @@ module kv260_wikireader #(
     wire [4:0] profile_activity /* verilator public_flat_rd */;
 `endif
     wikireader_primer20k_stock_soc #(
-        .GOWIN_RAM(0), .SD_DMA(1), .SD_LINK(1), .SAME_CLOCK(SAME_CLOCK),
+        .WIDE_FETCH(WIDE_FETCH), .PIPE_RAM_WRITE(PIPE_RAM_WRITE), .GOWIN_RAM(0), .SD_DMA(1), .SD_LINK(1), .SAME_CLOCK(SAME_CLOCK),
         .CACHE_INDEX_BITS(CACHE_INDEX_BITS),
         .CLOCK_HZ(CLOCK_HZ), .TIMER_HZ(TIMER_HZ), .PANEL_DIV(CLOCK_HZ / 9500000)
     ) soc (
@@ -228,6 +232,23 @@ module kv260_wikireader #(
     wire [1:0] sd_request_buffer;
     wire [31:0] sd_request_block, sd_buffer_rdata, sd_blocks_read, sd_blocks_written;
     reg sd_done, sd_buffer_write;
+    // Count from request assertion through the edge that accepts DONE. The
+    // interval includes interrupt delivery, host I/O and the AXI-Lite copy.
+    reg [31:0] sd_age, sd_last_cycles;
+    always @(posedge clk) begin
+        if (!resetn || !run) begin
+            sd_age <= 0;
+            sd_last_cycles <= 0;
+        end else if (sd_request) begin
+            if (sd_done)
+                sd_last_cycles <= (&sd_age) ? sd_age : sd_age + 1'b1;
+            if (!(&sd_age))
+                sd_age <= sd_age + 1'b1;
+        end else begin
+            sd_age <= 0;
+        end
+    end
+
     reg [8:0] sd_buffer_word;
     reg [31:0] sd_buffer_wdata;
     kv260_sd_card card (
@@ -424,6 +445,8 @@ module kv260_wikireader #(
                     10'h00f: reg_data <= sd_request_block;
                     10'h011: reg_data <= sd_blocks_read;
                     10'h012: reg_data <= sd_blocks_written;
+                    10'h013: reg_data <= sd_last_cycles;
+                    10'h014: reg_data <= CLOCK_HZ;
                     default: reg_data <= 0;
                 endcase
             end else if (read_stage == 1) begin

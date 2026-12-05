@@ -2,10 +2,11 @@
  * The KV260 WikiReader's ARM side: serves the card image to the fabric,
  * shows the panel in a window, and turns the mouse into the touch panel.
  *
- *   wikireaderd [-r | -w] [-s SCALE] [-n] card.img
+ *   wikireaderd [-r | -w] [-s SCALE] [-n] [-p] card.img
  *
  *   -r  read-only card: guest writes fail (default: kept in memory)
  *   -w  write guest writes to the image
+ *   -p  report SD request latency on exit
  *   -s  window scale, 3 by default
  *   -n  no window: console only, for a board without a display
  *
@@ -220,20 +221,21 @@ int main(int argc, char **argv)
 {
 	enum wrhost_card_mode mode = WR_CARD_VOLATILE;
 	int scale = 3, opt;
-	bool window = true;
+	bool window = true, profile = false;
 
-	while ((opt = getopt(argc, argv, "rws:n")) != -1) {
+	while ((opt = getopt(argc, argv, "rws:np")) != -1) {
 		switch (opt) {
 		case 'r': mode = WR_CARD_READ_ONLY; break;
 		case 'w': mode = WR_CARD_WRITE; break;
 		case 's': scale = atoi(optarg) > 0 ? atoi(optarg) : 3; break;
 		case 'n': window = false; break;
+		case 'p': profile = true; break;
 		default: goto usage;
 		}
 	}
 	if (optind != argc - 1) {
 usage:
-		fprintf(stderr, "usage: wikireaderd [-r | -w] [-s SCALE] [-n] card.img\n");
+		fprintf(stderr, "usage: wikireaderd [-r | -w] [-s SCALE] [-n] [-p] card.img\n");
 		return 2;
 	}
 
@@ -271,6 +273,8 @@ usage:
 	signal(SIGINT, stop);
 	signal(SIGTERM, stop);
 
+	if (profile && !wrhost_enable_sd_timing(&host))
+		fprintf(stderr, "This bitstream lacks SD timing counters\n");
 	wrhost_start(&host, ram, true);
 	pthread_t service_thread, keyboard_thread;
 	pthread_create(&service_thread, NULL, service, &host);
@@ -282,6 +286,7 @@ usage:
 		usleep(100000);
 	pthread_join(service_thread, NULL);
 	pthread_join(keyboard_thread, NULL);
+	wrhost_report_sd_timing(&host);
 	wrhost_stop(&host);
 	wrhost_close_card(&host);
 	return result;

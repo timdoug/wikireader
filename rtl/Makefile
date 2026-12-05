@@ -35,7 +35,9 @@ PRIMER_RUN ?= build/primer-display
 PRIMER_CACHE_INDEX_BITS ?= 10
 PRIMER_SD_DMA ?= 1
 PRIMER_STOCK_VARIANT := $(if $(filter-out 10,$(PRIMER_CACHE_INDEX_BITS)),-cache$(PRIMER_CACHE_INDEX_BITS))$(if $(filter 0,$(PRIMER_SD_DMA)),-no-sd-dma)
-C33_TEST_VVP := build/c33_test.vvp
+CORE_WIDE_FETCH ?= 0
+C33_TEST_VVP := build/c33_test$(if $(filter 1,$(CORE_WIDE_FETCH)),-wide,).vvp
+PRIMER_PERF_VVP := build/primer-perf$(if $(filter 1,$(CORE_WIDE_FETCH)),-wide,).vvp
 PRIMER_PERF_MHZ ?= 60
 PRIMER_PERF_DDR_READ_CLOCKS ?= 5
 UBENCH_ASM := ../nuttx/overlay/apps/system/bench/ubench.S
@@ -61,7 +63,7 @@ build/reference: reference.c $(ORACLE) $(ORACLE_HEADERS) | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ reference.c $(ORACLE) $(LDFLAGS)
 
 $(C33_TEST_VVP): $(RTL) c33_test.sv $(DECODE)
-	$(IVERILOG) -g2012 -Wall -Ibuild -s c33_test -o $@ $(RTL) c33_test.sv
+	$(IVERILOG) -g2012 -Wall -Ibuild -s c33_test -Pc33_test.WIDE_FETCH=$(CORE_WIDE_FETCH) -o $@ $(RTL) c33_test.sv
 
 test: build/reference $(C33_TEST_VVP)
 	build/reference build/ram.bin > build/trace.txt
@@ -257,8 +259,8 @@ $(PRIMER_CACHE_TEST): $(PRIMER)/ddr3_cache.sv $(PRIMER)/ddr3_test.sv | build
 primer-ddr3-test: $(PRIMER_CACHE_TEST)
 	$(VVP) $<
 
-build/primer-perf.vvp: $(RTL) $(DECODE) $(PRIMER)/ddr3_cache.sv $(PRIMER)/perf_test.sv
-	$(IVERILOG) -g2012 -Ibuild -s primer_perf_test -o $@ $(filter %.sv,$^)
+$(PRIMER_PERF_VVP): $(RTL) $(DECODE) $(PRIMER)/ddr3_cache.sv $(PRIMER)/perf_test.sv
+	$(IVERILOG) -g2012 -Ibuild -s primer_perf_test -Pprimer_perf_test.WIDE_FETCH=$(CORE_WIDE_FETCH) -o $@ $(filter %.sv,$^)
 
 build/primer-perf.o: $(UBENCH_ASM) | build
 	$(CROSS_COMPILE)gcc -mc33pe -c -o $@ $<
@@ -266,7 +268,7 @@ build/primer-perf.o: $(UBENCH_ASM) | build
 build/primer-perf.bin: build/primer-perf.o
 	$(CROSS_COMPILE)objcopy -O binary -j .text $< $@
 
-primer-perf: build/primer-perf.vvp build/primer-perf.o build/primer-perf.bin
+primer-perf: $(PRIMER_PERF_VVP) build/primer-perf.o build/primer-perf.bin
 	$(PYTHON) $(PRIMER)/perf.py --cpu-mhz $(PRIMER_PERF_MHZ) --ddr-read-clocks $(PRIMER_PERF_DDR_READ_CLOCKS) \
 		--nm "$(CROSS_COMPILE)nm" --vvp "$(VVP)" $^ $(UBENCH_DEVICE)
 

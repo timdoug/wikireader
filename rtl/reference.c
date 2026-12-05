@@ -73,7 +73,7 @@ static void handler(unsigned vector, uint32_t address, const uint16_t *code, siz
     handler(vector, address, code, sizeof(code) / sizeof(code[0])); \
 } while (0)
 
-static void build_fixture(uint32_t *irq_pc, uint32_t *nmi_pc, uint32_t *wake_pc)
+static void build_fixture(uint32_t *irq_pc, uint32_t *nmi_pc, uint32_t *wake_pc, uint32_t *pair_pc)
 {
     write_ram(NULL, 0, 4, ENTRY | 1);    /* The reset vector is rounded down. */
     write_ram(NULL, 0x60000, 4, 0x14a1);
@@ -96,6 +96,31 @@ static void build_fixture(uint32_t *irq_pc, uint32_t *nmi_pc, uint32_t *wake_pc)
     emit(0xa001);                     /* ld.w %sp,%r0, clears low SP bits */
     for (unsigned reg = 0; reg < 16; reg++)
         move_immediate(reg, next_random());
+
+    /* Aligned EXT/immediate pairs, including a negative extended immediate,
+       and a prefix in a delay slot whose consumer must run before the target. */
+    if (cursor & 2)
+        emit(0);
+    *pair_pc = cursor;                /* NMI must resume at the prefix. */
+    emit(0xdfff);
+    emit(0x6ff1);
+    emit(0xc001);
+    emit(0x6041);
+    emit(0);
+    emit(0x1f03);                     /* jp.d past the extended slot */
+    emit(0xc000);                     /* first word of the slot */
+    emit(0x6001);
+    emit(0);                          /* branch target */
+    if (cursor & 2)
+        emit(0);
+    emit(0x1f04);                     /* both prefixes extend the delay slot */
+    emit(0xc001);
+    emit(0xc002);
+    emit(0x6021);
+    emit(0);                          /* target, then two prefixes across a word boundary */
+    emit(0xc123);
+    emit(0xc457);
+    emit(0x2231);                     /* extended add with a register source */
 
     static const uint16_t alu[] = {
         0x2200, 0x2600, 0x2a00, 0x3200, 0x3600, 0x3a00, 0x3e00,
@@ -433,14 +458,14 @@ int main(int argc, char **argv)
 
     bool compiled = argc == 3, random = argc == 4;
     uint32_t irq_pc = UINT32_MAX, nmi_pc = UINT32_MAX, wake_pc = UINT32_MAX;
-    uint32_t quiet_pc = UINT32_MAX;
+    uint32_t quiet_pc = UINT32_MAX, pair_pc = UINT32_MAX;
     if (compiled) {
         if (!load_smoke(argv[2]))
             return 1;
     } else if (random) {
         quiet_pc = build_random((uint32_t)strtoul(argv[3], NULL, 0));
     } else {
-        build_fixture(&irq_pc, &nmi_pc, &wake_pc);
+        build_fixture(&irq_pc, &nmi_pc, &wake_pc, &pair_pc);
     }
     FILE *image = fopen(argv[1], "wb");
     if (!image) {
@@ -464,11 +489,13 @@ int main(int argc, char **argv)
             c33_raise_irq(&cpu, 20, 3);
             irq_pc = UINT32_MAX;
         }
-        if (cpu.pc == nmi_pc || (was_sleeping && cpu.pc == wake_pc)) {
+        if (cpu.pc == nmi_pc || cpu.pc == pair_pc || (was_sleeping && cpu.pc == wake_pc)) {
             puts("N");
             c33_raise_nmi(&cpu);
             if (was_sleeping)
                 wake_pc = UINT32_MAX;
+            else if (cpu.pc == pair_pc)
+                pair_pc = UINT32_MAX;
             else
                 nmi_pc = UINT32_MAX;
         }

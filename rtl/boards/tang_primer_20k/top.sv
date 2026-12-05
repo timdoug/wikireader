@@ -9,6 +9,8 @@ module wikireader_primer20k_soc #(
     parameter GOWIN_RAM = 0,
     parameter SD_DMA = 0,
     parameter SD_LINK = 0,
+    parameter WIDE_FETCH = 0,
+    parameter PIPE_RAM_WRITE = 0,
     parameter integer CLOCK_HZ = 27000000,
     parameter integer PANEL_DIV = 3,
     parameter integer TIMER_HZ = CLOCK_HZ
@@ -39,7 +41,7 @@ module wikireader_primer20k_soc #(
     output wire        ext_i_req,
     output wire [24:0] ext_i_addr,
     input  wire        ext_i_ready,
-    input  wire [15:0] ext_i_rdata,
+    input  wire [15:0] ext_i_rdata, ext_i_upper,
     output wire        ext_d_valid, ext_d_write,
     output wire [24:0] ext_d_addr,
     output wire [1:0]  ext_d_size,
@@ -77,7 +79,7 @@ module wikireader_primer20k_soc #(
 
     wire c_i_req, c_i_ready, c_d_req, c_d_write, c_d_busy, c_d_ready;
     wire [31:0] c_i_addr, c_d_addr, c_d_wdata, d_rdata;
-    wire [15:0] c_i_rdata;
+    wire [15:0] c_i_rdata, c_i_upper;
     wire [1:0] c_d_size;
     wire dma_valid, dma_write;
     wire [31:0] dma_addr, dma_wdata;
@@ -103,9 +105,9 @@ module wikireader_primer20k_soc #(
     assign core_i_ready = c_i_ready;
     assign core_d_ready = c_d_ready;
 `endif
-    c33_core core (
+    c33_core #(.WIDE_FETCH(WIDE_FETCH)) core (
         .clk(clk), .reset(reset),
-        .i_req(c_i_req), .i_addr(c_i_addr), .i_ready(core_i_ready), .i_rdata(c_i_rdata),
+        .i_req(c_i_req), .i_addr(c_i_addr), .i_ready(core_i_ready), .i_rdata(c_i_rdata), .i_upper(c_i_upper),
         .d_req(c_d_req), .d_write(c_d_write), .d_addr(c_d_addr), .d_size(c_d_size),
         .d_wdata(c_d_wdata), .d_busy(c_d_busy), .d_ready(core_d_ready), .d_rdata(d_rdata),
         .irq_valid(irq_valid), .irq_vector(irq_vector), .irq_level(irq_level), .irq_ack(),
@@ -233,6 +235,7 @@ module wikireader_primer20k_soc #(
     assign c_i_rdata = i_ram ? (i_half ? a_word[31:16] : a_word[15:0]) :
                        i_ext ? ext_i_rdata :
                        i_rom ? (i_half ? rom_word[31:16] : rom_word[15:0]) : 16'b0;
+    assign c_i_upper = i_ram ? a_word[31:16] : i_ext ? ext_i_upper : i_rom ? rom_word[31:16] : 16'b0;
     wire i_rom_selected = STOCK_BOOT != 0 && c_i_addr[31:10] == 22'h003001;
     always @(posedge clk) begin
         a_bank <= video_take ? video_slot[12:11] : i_slot[12:11];
@@ -336,17 +339,41 @@ module wikireader_primer20k_soc #(
         end else begin : display_init
             initial $readmemh("build/primer-display.hex", ram);
         end
-        for (lane = 0; lane < 4; lane = lane + 1) begin : write_lane
-            always @(posedge clk)
-                if (b_write && b_lanes[lane])
-                    ram[p_slot[12:0]][lane*8 +: 8] <= b_wdata[lane*8 +: 8];
+        if (PIPE_RAM_WRITE) begin : posted
+            // Replicate the two read ports on BRAM. Both copies take the
+            // previous cycle's registered write. Forward its enabled bytes
+            // on an address collision, including instruction and LCD reads.
+            reg [12:0] write_slot;
+            reg [31:0] write_data, forward_data;
+            reg [3:0] enables, forward_a, forward_b;
+            always @(posedge clk) begin
+                write_slot <= p_slot[12:0];
+                write_data <= b_wdata;
+                enables <= !reset && b_write ? b_lanes : 4'b0;
+                forward_data <= write_data;
+                forward_a <= a_slot == write_slot ? enables : 4'b0;
+                forward_b <= p_slot[12:0] == write_slot ? enables : 4'b0;
+            end
+            for (lane = 0; lane < 4; lane = lane + 1) begin : write_lane
+                always @(posedge clk)
+                    if (enables[lane])
+                        ram[write_slot][lane*8 +: 8] <= write_data[lane*8 +: 8];
+                assign a_word[lane*8 +: 8] = forward_a[lane] ? forward_data[lane*8 +: 8] : a_q[lane*8 +: 8];
+                assign b_word[lane*8 +: 8] = forward_b[lane] ? forward_data[lane*8 +: 8] : b_q[lane*8 +: 8];
+            end
+        end else begin : direct
+            for (lane = 0; lane < 4; lane = lane + 1) begin : write_lane
+                always @(posedge clk)
+                    if (b_write && b_lanes[lane])
+                        ram[p_slot[12:0]][lane*8 +: 8] <= b_wdata[lane*8 +: 8];
+            end
+            assign a_word = a_q;
+            assign b_word = b_q;
         end
         always @(posedge clk) begin
             a_q <= ram[a_slot];
             b_q <= ram[p_slot[12:0]];
         end
-        assign a_word = a_q;
-        assign b_word = b_q;
     end endgenerate
 
     // ------------------------------------------------------------------
@@ -438,7 +465,7 @@ module wikireader_primer20k #(
         .buttons(~button_n), .uart_rx(uart_rx), .touch_rx(1'b1), .uart_tx(uart_tx),
         .sd_miso(sd_miso), .sd_clk(sd_clk), .sd_mosi(sd_mosi), .sd_cs_n(sd_cs_n),
         .sd_link_strobe(), .sd_link_tx(), .sd_link_ready(1'b0), .sd_link_rx(8'h00),
-        .ext_i_req(), .ext_i_addr(), .ext_i_ready(1'b0), .ext_i_rdata(16'b0),
+        .ext_i_req(), .ext_i_addr(), .ext_i_ready(1'b0), .ext_i_rdata(16'b0), .ext_i_upper(16'b0),
         .ext_d_valid(ext_valid), .ext_d_write(), .ext_d_addr(), .ext_d_size(), .ext_d_wdata(),
         .ext_d_busy(1'b0), .ext_d_store_busy(1'b0), .ext_d_ready(1'b0), .ext_d_rdata(32'b0),
         .ext_v_req(), .ext_v_line(), .ext_v_base(21'b0), .ext_v_valid(2'b0), .ext_v_index(), .ext_v_word(32'b0),

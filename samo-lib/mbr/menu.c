@@ -230,7 +230,12 @@ ProcessReturnType process(int block, int status)
 
 		static const char spinner[4] = "-\\|/";
 		unsigned int i;
-		for (i = 0; i <	4 * sizeof(spinner); ++i) {
+#ifdef SHORT_BOOT_MENU
+		const unsigned polls = 1;  // Sample held buttons and the serial console once.
+#else
+		const unsigned polls = 4 * sizeof(spinner);
+#endif
+		for (i = 0; i < polls; ++i) {
 			unsigned int k;
 			for (k = 0; k < sizeof(spinner); ++k) {
 				delay_us(5000);

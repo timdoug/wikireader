@@ -20,6 +20,7 @@
 //     --taps-after MARKER "X,Y X,Y"
 //                        tap the panel at each point, one a second, from one
 //                        second after the console shows MARKER
+//     --sd-profile       check the SD service counter and print read/write latency
 //     --profile-at TEXT  print the cycle profile since the previous mark
 //                        when the console shows TEXT
 //     --until-frame REF  stop when the captured panel matches REF
@@ -89,7 +90,7 @@ bool save_frame(const char *path, const Pixels &pixels)
 // waiting on DDR, a data access waiting on DDR, one waiting on a peripheral
 // or DMA, sleep, or other. The execute steps are the core's profile_step.
 struct Profile {
-    uint64_t cycles = 0, retired = 0, spi = 0, fetch_wait = 0, data_wait = 0;
+    uint64_t cycles = 0, paired = 0, retired = 0, spi = 0, fetch_wait = 0, data_wait = 0;
     uint64_t local_wait = 0, sleeping = 0, ddr_reads = 0, ddr_writes = 0, sd_blocks = 0;
     uint64_t l2_misses = 0, l2_writebacks = 0, l2_reads = 0, l2_writes = 0;
     std::array<uint64_t, 16> steps{};
@@ -132,6 +133,9 @@ struct Profile {
                     (unsigned long long)(l2_writes - start.l2_writes),
                     (unsigned long long)(l2_misses - start.l2_misses),
                     (unsigned long long)(l2_writebacks - start.l2_writebacks));
+        std::printf("[retired words %s: %llu, including %llu paired prefixes]\n", phase,
+                    (unsigned long long)(retired - start.retired + paired - start.paired),
+                    (unsigned long long)(paired - start.paired));
         static const char *const names[] = {"run", "stack", "jump", "mul_shift", "sequence", "memory",
                                             "port_busy", "redirect_wait", "after_load", "after_redirect",
                                             "starved", "asleep"};
@@ -159,6 +163,9 @@ struct Sim {
     std::deque<uint64_t> responses;
     unsigned ddr_reads = 0, ddr_writes = 0;
     Profile profile;
+    bool check_sd_timing = false;
+    bool sd_active = false;
+    uint64_t sd_start = 0, sd_elapsed = 0;
     std::string console;
     uint32_t last_pc = 0;
 
@@ -280,8 +287,17 @@ struct Sim {
             }
             if (top.clk) {
                 ++cpu_clocks;
+                if (check_sd_timing) {
+                    bool requested = top.rootp->kv260_wikireader__DOT__card__DOT__request;
+                    if (requested && !sd_active)
+                        sd_start = cpu_clocks;
+                    if (!requested && sd_active)
+                        sd_elapsed = cpu_clocks - sd_start;
+                    sd_active = requested;
+                }
                 if (top.retire_valid)
                     last_pc = top.retire_pc;
+                profile.paired += top.rootp->kv260_wikireader__DOT__soc__DOT__soc__DOT__core__DOT__retire_pair;
                 profile.count(activity, top.retire_valid, step);
             }
         }
@@ -307,6 +323,12 @@ struct Sim {
                 top.s_axi_arvalid = 0;
             if (top.s_axi_rvalid) {
                 uint32_t v = top.s_axi_rdata;
+                if (check_sd_timing && offset == WR_SD_LAST_CYCLES &&
+                    v != std::min<uint64_t>(UINT32_MAX, sd_elapsed)) {
+                    std::fprintf(stderr, "SD service counter %u, observed %llu clocks\n",
+                                 v, (unsigned long long)sd_elapsed);
+                    std::exit(1);
+                }
                 cpu_clock();
                 top.s_axi_rready = 0;
                 return v;
@@ -392,8 +414,15 @@ int main(int argc, char **argv)
     std::vector<Mark> marks;
     const char *until_frame = nullptr;
     unsigned profile_every = 0;
+    bool profile_sd = false;
     while (argc > 2 && argv[1][0] == '-' && argv[1][1] == '-') {
         std::string option = argv[1];
+        if (option == "--sd-profile") {
+            profile_sd = true;
+            --argc;
+            ++argv;
+            continue;
+        }
         if ((option == "--type-after" || option == "--taps-after") && argc > 3) {
             Step step;
             step.marker = argv[2];
@@ -431,7 +460,7 @@ int main(int argc, char **argv)
     }
     if (argc < 3 || argc > 6 || result_row < 1 || result_row > 5) {
         std::fputs("usage: fabric-test [--query TEXT] [--result-row N] [--clocks N] [--until TEXT] "
-                   "[--ddr-latency N] [--type-after MARKER TEXT] [--taps-after MARKER \"X,Y ...\"] "
+                   "[--sd-profile] [--ddr-latency N] [--type-after MARKER TEXT] [--taps-after MARKER \"X,Y ...\"] "
                    "[--profile-at TEXT] [--until-frame REF] [--profile-every MS] "
                    "card.img output.pgm [keyboard.pgm [search.pgm [article.pgm]]]\n", stderr);
         return 2;
@@ -481,6 +510,9 @@ int main(int argc, char **argv)
         std::fputs("The fabric's ID register doesn't read WRKV\n", stderr);
         return 1;
     }
+    sim.check_sd_timing = profile_sd;
+    if (profile_sd && !wrhost_enable_sd_timing(&host))
+        return 1;
     wrhost_start(&host, ram_physical, true);
 
     Pixels image{}, last{};
@@ -658,6 +690,7 @@ int main(int argc, char **argv)
                 double(last_change) / (clock_hz / 1000));
     std::printf("AXI errors %u, SD blocks queued %u, written %u\n", sim.lite_read(WR_AXI_ERRORS),
                 sim.lite_read(WR_SD_READS), sim.lite_read(WR_SD_WRITES));
+    wrhost_report_sd_timing(&host);
     wrhost_close_card(&host);
     sim.top.final();
     return result;

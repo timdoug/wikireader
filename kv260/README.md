@@ -175,9 +175,9 @@ The first-level cache is write-through: on Paris it sends 4.6 million
 writes to the second-level cache against 0.32 million line reads, and the
 stores cost about 1 to 3% of the time. X startup is CPU-bound; replacing
 `startx`'s one-second socket poll with a ready signal leaves the desktop
-time unchanged. Part of the X startup sleeps on card blocks. The simulated
-ARM serves a block in a few AXI-Lite accesses without interrupt latency,
-so the board's card service is slower than the simulation's.
+time unchanged. Part of X startup sleeps on card blocks. The simulator serves each
+512-byte block through 128 AXI-Lite data transfers plus control accesses.
+A board run also includes ARM interrupt delivery, scheduling and file I/O.
 
 ## Build the bitstream
 
@@ -194,11 +194,12 @@ cd rtl && ../kv260/vm/run.sh vivado -mode batch -source ../kv260/fpga/build.tcl 
     -tclargs /tmp/kv260-vivado/build [MHZ]
 ```
 
-MHZ is the WikiReader clock, 140 by default. The output directory receives
+MHZ is the requested WikiReader clock. The output directory receives
 `kv260-wikireader.bit.bin` for the FPGA manager, the timing and utilization
-reports, and the checkpoints. The build runs for about 15 minutes in the VM.
+reports, and the checkpoints. Set `VIVADO_CPUS=0.7` in the build environment
+to cap the container at 70% of one core while it runs.
 
-| Vivado 2026.2, xck26-sfvc784-2LV-c | Result |
+| Earlier scalar build, Vivado 2026.2, xck26-sfvc784-2LV-c | Result |
 | --- | ---: |
 | WikiReader clock | 140.028 MHz, setup slack 0.452 ns |
 | Worst hold slack | 0.011 ns |
@@ -208,9 +209,100 @@ reports, and the checkpoints. The build runs for about 15 minutes in the VM.
 | UltraRAM blocks | 33 (52%) |
 | DSP slices | 5 |
 
-The slowest paths run from the second-level cache's state to the UltraRAM
-write data, 82% of it routing. The same RTL meets timing at 120 MHz with
+In that build the slowest paths ran from the second-level cache's state to the UltraRAM
+write data, 82% of it routing. The same RTL met timing at 120 MHz with
 1.39 ns of slack.
+
+## Linux boot and CPU performance
+
+For Linux, use scalar fetch with the short menu. At 160 MHz it reached
+the simulated shell 77 ms earlier (8.5%) and the X desktop 90 ms earlier
+(1.9%) than the previous scalar image. Paired fetch is an option for
+WikiReader workloads. It cut 19 ms (3.3%) from opening the Paris article,
+but took 39 ms longer to reach the shell than scalar fetch with the same
+menu. Its 1 MiB MD5 time was within 0.3% of the previous image.
+
+The Linux flash option shortens the menu to one group of four spinner ticks.
+Held buttons and received serial input still select the menu or an alternate
+loader. The reset ROM, MBR, serial-number field and file loader retain their
+stock bytes. To build the short-menu flash and a 160 MHz FPGA image from
+the repository root, with the C33 toolchain and firmware libraries built:
+
+```sh
+mkdir -p kv260/build
+python3 samo-lib/mbr/make-flash.py --short-menu kv260/build/linux-fast.rom
+make -C kv260 fpga FLASH="$PWD/kv260/build/linux-fast.rom" CLOCK_HZ=160000000 \
+    POST_ROUTE_GUARD_NS=0.75 FPGA_OUT=/tmp/kv260-vivado/linux-fast
+```
+
+`PIPE_RAM_WRITE=1` registers the write into internal RAM. Byte forwarding
+preserves the data seen by the next instruction fetch, display read or CPU
+load when addresses overlap. `WIDE_FETCH=1` fetches two halfwords from the
+same aligned word. When the low halfword is EXT, it can retire with an
+immediate or register ALU instruction in the high halfword, or with a
+second EXT. Longer prefix chains still take the architectural exception.
+Fetching at a high-halfword target discards the preceding halfword.
+Delay slots consume prefixes and their extended instruction in order.
+Both switches also work with the Verilator build for comparisons at the
+same clock and cache sizes. The default is scalar fetch with registered RAM
+writes. Add `WIDE_FETCH=1` and choose a separate `FPGA_OUT` to build the
+paired core.
+
+| 160 MHz fabric simulation | Previous scalar, stock menu | Scalar, short menu | Paired, short menu |
+| --- | ---: | ---: | ---: |
+| Reset to BusyBox shell | 900.1 ms | 823.2 ms | 861.9 ms |
+| Reset to matching X desktop frame | 4.818 s | 4.728 s | 4.758 s |
+| Reset to Paris keyboard | 277 ms | 202 ms | 192 ms |
+| Paris tap to matching article | 575 ms | 575 ms | 556 ms |
+| BusyBox 1 MiB MD5 pipeline | 195.38 ms | 199.12 ms | 194.88 ms |
+
+Changing only the menu on the previous scalar simulator also produced
+823.2 ms to the shell, exactly the cycle count with registered RAM writes.
+The paired core with the stock menu took 938.8 ms. Across both CPU modes,
+the menu cut about 77 ms from boot.
+
+The DDR model uses 240 ns read latency. The shell benchmark stops at the
+BusyBox ready banner. The MD5 interval uses the exact console marker
+clocks around `dd if=/dev/zero bs=4096 count=256 | md5sum`. All three
+hashes matched. The desktop and Paris runs checked the captured panel
+against the same reference images. All runs finished with zero AXI errors.
+
+The C33 retirement traces also matched the reference emulator on directed,
+compiled and randomized programs, with and without memory stalls. The
+directed tests cover interrupts at a paired prefix and a delayed branch
+whose slot contains an extended instruction. To repeat the core checks,
+run `make -C rtl test test-compiled test-random CORE_WIDE_FETCH=0`, then
+repeat with `CORE_WIDE_FETCH=1`.
+
+Both 160 MHz bitstreams meet setup and hold timing. The optional post-route
+pass works under extra setup uncertainty and restores the nominal clock
+constraints before packaging. These builds used a 0.75 ns guard.
+
+| Routed design at 160.039 MHz | Previous scalar | Scalar, short menu | Paired, short menu |
+| --- | ---: | ---: | ---: |
+| Worst setup slack | +0.652 ns | +0.665 ns | +0.613 ns |
+| Worst hold slack | +0.015 ns | +0.004 ns | +0.004 ns |
+| CLB LUTs | 10,770 (9.20%) | 10,955 (9.35%) | 11,154 (9.52%) |
+| Block RAM tiles | 37.5 / 144 | 45.5 / 144 | 45.5 / 144 |
+| UltraRAM blocks | 33 / 64 | 33 / 64 | 33 / 64 |
+| DSP slices | 5 / 1,248 | 5 / 1,248 | 5 / 1,248 |
+
+Registering RAM writes moved the old stack-pointer-to-RAM-write critical
+path. The slowest scalar path now runs from internal RAM to the SD DMA
+state register. With paired fetch it runs from the cache tag RAM to the
+upper-instruction queue enable. Compared with the previous scalar image,
+the new scalar image gained 0.013 ns of setup slack and gave up 0.011 ns
+of hold slack. Rechecking each routed image using the PS clock as the
+sole 100 MHz reference gave the same margins, with every internal timing
+endpoint constrained. Both retain the previous build's Vivado warning
+about a LUT driving an asynchronous reset and its MMCM placement advisory.
+Timing at a higher clock hasn't been verified.
+
+In the CPU microbenchmarks at 60 MHz, `ext2` took 20 cycles per pass
+with wide fetch and 28 with scalar fetch in both cached external and
+internal RAM. The ALU loop took 12 cycles in both modes. Run
+`make -C rtl primer-perf CORE_WIDE_FETCH=1` and repeat with
+`CORE_WIDE_FETCH=0` to compare them using the Primer memory model.
 
 ## Run on the board
 
@@ -225,6 +317,18 @@ sudo xmutil unloadapp
 sudo xmutil loadapp kv260-wikireader
 wikireaderd card.img
 ```
+
+For SD service timing, run `wikireaderd -n -p card.img`, boot to the desired
+milestone, then press Ctrl-]. The daemon reports separate read and write
+counts, means and maxima. The fabric latches the number of clocks from
+request assertion through completion at `0x4c` and reports its configured
+frequency at `0x50`. Durations saturate at `0xffffffff` clocks (26.84 s at
+160 MHz). The measurement includes ARM wakeup, file access and
+the transfer through the AXI-Lite buffer. In the simulator, `--sd-profile`
+checks the counter against the observed request duration on each completion.
+During the scalar boot it checked 13,511 reads and 77 writes, averaging
+3.30 µs per block in the host model. Actual ARM service latency requires a
+board run.
 
 The card image is a WikiReader card, such as one made by
 [the ZIM card instructions](../zim/README.md#create-a-card-image).

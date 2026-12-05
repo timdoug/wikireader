@@ -36,6 +36,8 @@ extern "C" {
 #define WR_SD_DONE        0x0040
 #define WR_SD_READS       0x0044
 #define WR_SD_WRITES      0x0048
+#define WR_SD_LAST_CYCLES 0x004c
+#define WR_FABRIC_HZ      0x0050
 #define WR_SD_BUFFERS     0x0800
 #define WR_IMAGE          0x2000
 
@@ -74,6 +76,10 @@ enum wrhost_card_mode {
 };
 
 struct wrhost_overlay;
+struct wrhost_sd_latency {
+	uint64_t count, cycles;
+	uint32_t maximum;
+};
 
 struct wrhost {
 	const struct wrhost_ops *ops;
@@ -83,6 +89,8 @@ struct wrhost {
 	enum wrhost_card_mode mode;
 	struct wrhost_overlay *overlay;
 	uint64_t fills, stores;
+	uint32_t timing_hz;
+	struct wrhost_sd_latency read_latency, write_latency;
 };
 
 void wrhost_init(struct wrhost *w, const struct wrhost_ops *ops, void *ctx);
@@ -95,6 +103,8 @@ void wrhost_start(struct wrhost *w, uint64_t ram_physical, bool interrupts);
 void wrhost_stop(struct wrhost *w);
 /* Serves a waiting SD request. Returns true if one was served. */
 bool wrhost_service_sd(struct wrhost *w);
+bool wrhost_enable_sd_timing(struct wrhost *w);
+void wrhost_report_sd_timing(const struct wrhost *w);
 /* A console byte from the guest, or -1. */
 int wrhost_console_read(struct wrhost *w);
 bool wrhost_console_write(struct wrhost *w, uint8_t byte);

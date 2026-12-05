@@ -39,7 +39,7 @@ module primer_ddr3_test #(parameter integer INDEX_BITS = 10);
     reg [1:0] d_size = 0;
     reg [31:0] d_wdata = 0;
     wire i_ready, d_busy, d_store_busy, d_ready;
-    wire [15:0] i_rdata;
+    wire [15:0] i_rdata, i_upper;
     wire [31:0] d_rdata;
     reg d_pending = 0;
     wire d_valid = d_req && !(d_write ? d_store_busy : d_busy) && (!d_pending || d_ready);
@@ -69,7 +69,7 @@ module primer_ddr3_test #(parameter integer INDEX_BITS = 10);
 
     primer_ddr3_cache #(.INDEX_BITS(INDEX_BITS)) dut (
         .reset_n(reset_n), .cpu_clk(clk),
-        .i_req(i_req), .i_addr(i_addr), .i_ready(i_ready), .i_rdata(i_rdata),
+        .i_req(i_req), .i_addr(i_addr), .i_ready(i_ready), .i_rdata(i_rdata), .i_upper(i_upper),
         .d_valid(d_valid), .d_write(d_write), .d_addr(d_addr), .d_size(d_size),
         .d_wdata(d_wdata), .d_busy(d_busy), .d_store_busy(d_store_busy), .d_ready(d_ready), .d_rdata(d_rdata),
         .v_req(v_req), .v_line(v_line), .v_base(v_base), .v_valid(v_valid), .v_index(3'b0), .v_word(),
@@ -120,7 +120,7 @@ module primer_ddr3_test #(parameter integer INDEX_BITS = 10);
     reg f_pending = 0;
     reg [24:0] f_addr, stored_addr = 0;
     integer stored_cycle = -10, f_cycle = 0, cycle = 0, fetches = 0, loads = 0, stores = 0, done = 0;
-    reg [15:0] f_expected;
+    reg [15:0] f_expected, f_upper;
 
     // Data port
     reg p_write;
@@ -164,9 +164,11 @@ module primer_ddr3_test #(parameter integer INDEX_BITS = 10);
         cycle <= cycle + 1;
         if (f_pending && i_ready) begin
             f_expected = {model[model_index(f_addr) + 1], model[model_index(f_addr)]};
+            f_upper = {model[model_index(f_addr | 25'd3)], model[model_index(f_addr | 25'd2)]};
             if (!(stored_addr[24:2] == f_addr[24:2] && f_cycle == stored_cycle) &&
-                i_rdata !== f_expected)
-                $fatal(1, "Fetched %h at %h, expected %h (cycle %0d)", i_rdata, f_addr, f_expected, cycle);
+                {i_upper, i_rdata} !== {f_upper, f_expected})
+                $fatal(1, "Fetch at %h: got %h/%h, expected %h/%h (cycle %0d)",
+                       f_addr, i_upper, i_rdata, f_upper, f_expected, cycle);
             fetches <= fetches + 1;
         end
         f_pending <= i_req;

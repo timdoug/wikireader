@@ -1,5 +1,5 @@
 `timescale 1ps/1ps
-module primer_perf_test;
+module primer_perf_test #(parameter WIDE_FETCH = 0);
     localparam [31:0] DDR_BASE = 32'h10000000, IVRAM_BASE = 32'h00080000;
     localparam [31:0] DDR_DATA = 32'h10c00000, DDR_COPY = DDR_DATA + 32'h80000;
     localparam integer PASSES = 64;
@@ -38,7 +38,7 @@ module primer_perf_test;
     // Internal RAM and the reset vector answer in the cycle after a
     // request, the way the board's block RAM does.
     wire ext_i_ready, ext_d_busy, ext_d_store_busy, ext_d_ready;
-    wire [15:0] ext_i_rdata;
+    wire [15:0] ext_i_rdata, ext_i_upper;
     wire [31:0] ext_d_rdata;
     reg i_local, d_local, pend;
     reg [31:0] i_addr_q, d_addr_q;
@@ -67,10 +67,11 @@ module primer_perf_test;
         end
     end
 
-    c33_core core (
+    c33_core #(.WIDE_FETCH(WIDE_FETCH)) core (
         .clk(clk), .reset(reset),
         .i_req(i_req), .i_addr(i_addr), .i_ready(i_local || ext_i_ready),
         .i_rdata(i_local ? image[i_addr_q[11:4]][{i_addr_q[3:1], 4'b0} +: 16] : ext_i_rdata),
+        .i_upper(i_local ? image[i_addr_q[11:4]][{i_addr_q[3:2], 5'b10000} +: 16] : ext_i_upper),
         .d_req(d_req), .d_write(d_write), .d_addr(d_addr), .d_size(d_size), .d_wdata(d_wdata),
         .d_busy(d_busy), .d_ready(d_ready), .d_rdata(d_local ? local_data : ext_d_rdata),
         .irq_valid(1'b0), .irq_vector(8'b0),
@@ -80,7 +81,7 @@ module primer_perf_test;
 
     primer_ddr3_cache cache (
         .reset_n(!reset), .cpu_clk(clk),
-        .i_req(i_req && i_ddr), .i_addr(i_addr[24:0]), .i_ready(ext_i_ready), .i_rdata(ext_i_rdata),
+        .i_req(i_req && i_ddr), .i_addr(i_addr[24:0]), .i_ready(ext_i_ready), .i_rdata(ext_i_rdata), .i_upper(ext_i_upper),
         .d_valid(d_accept && d_ddr), .d_write(d_write), .d_addr(d_addr[24:0]), .d_size(d_size),
         .d_wdata(d_wdata), .d_busy(ext_d_busy), .d_store_busy(ext_d_store_busy),
         .d_ready(ext_d_ready), .d_rdata(ext_d_rdata),
