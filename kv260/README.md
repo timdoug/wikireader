@@ -144,6 +144,41 @@ second the test waits before typing. While X starts, about 70% of the
 cycles retire an instruction, and the rest go to cache misses, branch and
 load bubbles, and waits for card blocks.
 
+## Compared with the Primer and the original hardware
+
+All three run the same flash, Grifo, firmware and card images. The
+original hardware figures come from the repository's emulator, whose
+timing model is fitted to the device.
+
+| | Original WikiReader | Primer | KV260 |
+| --- | --- | --- | --- |
+| CPU | Epson S1C33E07 | Pipelined C33 core | The Primer's core |
+| CPU clock | 60 MHz | 60 MHz | 140 MHz |
+| Guest RAM | 32 MiB SDRAM | 32 MiB of the DDR3 | 32 MiB of the PS DDR4, over AXI |
+| First-level cache | None: code runs from SDRAM through a 16-byte instruction queue, and software places hot code and data in on-chip RAM | 16 KiB, direct-mapped, write-through, 16-byte lines | 64 KiB, same organization |
+| Second-level cache | None | None | 1 MiB, 4-way, write-back, 64-byte lines |
+| Clock domains | One | CPU and DDR3 controller | One |
+| SD card | SPI, one bit per SCK | SPI, one bit per SCK | Byte link, one byte every three clocks |
+| 16-bit timers | 60 MHz | 60 MHz | 60 MHz, from a tick enable |
+| Reset to BusyBox shell | 8.01 s | 5.62 s | 1.00 s |
+
+On the original hardware about 70% of the cycles are SDRAM wait states. The
+Primer's 16 KiB cache is bounded by block RAM, all 46 blocks of which are
+in use, and its clock by the cache tag path at about 60 MHz. The KV260
+build uses 9% of the LUTs and half of the UltraRAM, almost all of it the
+second-level cache.
+
+With the second-level cache, the DDR latency barely moves the totals:
+raising the modeled read latency from 14 to 24 clocks adds 2.4% to the
+clocks to the shell, so the cycle counts stay flat as the clock rises.
+The first-level cache is write-through: on Paris it sends 4.6 million
+writes to the second-level cache against 0.32 million line reads, and the
+stores cost about 1 to 3% of the time. X startup is CPU-bound; replacing
+`startx`'s one-second socket poll with a ready signal leaves the desktop
+time unchanged. Part of the X startup sleeps on card blocks. The simulated
+ARM serves a block in a few AXI-Lite accesses without interrupt latency,
+so the board's card service is slower than the simulation's.
+
 ## Build the bitstream
 
 Vivado runs on x86-64 Linux. On an Apple silicon Mac, `vm/` makes a Lima
