@@ -1,0 +1,1 @@
+obj-m := wikireader-kv260.o
