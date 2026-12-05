@@ -607,6 +607,16 @@ bank changes row on every access and a copy between two banks does not,
 which is what the device's copies measure. See
 [the memory-copy benchmark](tools/mem_dma_bench/README.md).
 
+`WREMU_CACHESIM=MS` feeds every SDRAM access, the CPU's and the DMA's, to
+a set of candidate caches for the FPGA boards and prints each one's fetch,
+load and store misses and line reads and writes every MS milliseconds of
+guest time and at exit. The first candidate is the Primer's 16 KiB
+direct-mapped write-through cache; the others are write-back,
+write-allocate LRU caches from 16 KiB to 2 MiB with 16- to 64-byte lines
+(`src/cachesim.c`). The emulator's timing is unchanged, so a boot of the X
+desktop card replays in about a minute. These runs sized the KV260's
+first- and second-level caches.
+
 ZIM reader article load, Simple English `Cat`, retrieval to render entry,
 run from the repository root with a card from `zim/make-card-image`:
 
