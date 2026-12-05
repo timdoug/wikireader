@@ -2,7 +2,9 @@
 
 This enclosure fits the custom 106 × 74 mm WikiReader carrier, its socketed Tang Primer 20K, and the Adafruit #1591 resistive display. USB-C power and all four buttons are accessible with the case closed. The enclosure measures 118 × 123 × 27 mm, plus the button and screw heads. Remove the front bezel for microSD and JTAG access.
 
-![Assembled enclosure on the left and empty PCB tray on the right](preview.png)
+![Closed enclosure, populated tray with the Primer 20K installed, and a top view with the display outline in yellow](preview.png)
+
+The populated views use the KiCad assembly at its mounting height. The 106 mm carrier and 105.5 mm display account for most of the 118 mm case width. Front to back, the carrier ends 74 mm from its USB edge and the display extends to 99.2 mm. Moving the screen toward the buttons could shorten the enclosure if the flex clears the button guides and still reaches J2. The rendering omits the flexible ribbon and the SO-DIMM socket body. The PCB underside sits 4.5 mm above the tray floor.
 
 ## Order one enclosure
 
