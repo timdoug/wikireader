@@ -1,0 +1,39 @@
+# Lima VM for Vivado (x86-64 Linux only) on an Apple Silicon Mac.
+#
+# The VM is arm64 Ubuntu under Apple's Virtualization framework with Rosetta
+# registered in binfmt_misc. Vivado runs in an amd64 Ubuntu 22.04 container
+# (kv260/vm/Containerfile), so every process in it, shell scripts included,
+# reports x86_64 from uname.
+#
+#   limactl create --name=kv260-vivado kv260/vm/vivado.yaml
+#   limactl start kv260-vivado
+#   kv260/vm/setup.sh
+#
+# Installers go in /tmp/kv260-vivado on the Mac. The installed tools live
+# on the VM disk in /opt/Xilinx (about 50 GB for Zynq UltraScale+ only).
+
+minimumLimaVersion: 2.0.0
+
+base:
+- template:_images/ubuntu-24.04
+
+vmType: vz
+cpus: 6
+memory: 12GiB
+disk: 150GiB
+
+vmOpts:
+  vz:
+    rosetta:
+      enabled: true
+      binfmt: true
+
+containerd:
+  system: true
+  user: false
+
+mounts:
+- location: "~/wikireader/.claude/worktrees/kv260"
+  writable: true
+- location: "/tmp/kv260-vivado"
+  writable: true
