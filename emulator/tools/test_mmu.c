@@ -300,9 +300,11 @@ static void test_privilege(void)
 	put16(UPA(PG_CODE) + 6, LD_R_SREG(4, SR_PSR));
 	put16(UPA(PG_CODE) + 8, LD_SREG_R(SR_PSR, 2));
 	put16(UPA(PG_CODE) + 10, FENCE);
+	put16(UPA(PG_CODE) + 12, 0x2e45);	/* ld.w %r5,%r4; 4 is %ptbr's number */
 	to_user(UPA(PG_CODE), UPA(PG_STACK) + 0x100, PSR_IE);
-	step(6);
-	check("six user instructions complete", c.pc, UPA(PG_CODE) + 12);
+	step(7);
+	check("seven user instructions complete", c.pc, UPA(PG_CODE) + 14);
+	check("ld.w %rd,%rs is not a special-register access", c.r[5], PSR_U | PSR_IE | PSR_Z);
 	check("%tp written and read in user mode", c.r[3], 0xabcd0000);
 	check("PSR readable in user mode", c.r[4], PSR_U | PSR_IE | PSR_Z);
 	check("ld.w %psr changes only the flags", c.sr[SR_PSR], PSR_U | PSR_IE | PSR_Z | PSR_C);

@@ -785,7 +785,11 @@ static bool privileged(const struct c33 *c, uint8_t op,
 	case OP_SLP:
 		return true;
 	case OP_LD_W:
-		if (f->sreg == 1) {
+		/*
+		 * Only the special-register encodings: the form table also
+		 * marks ld.w %rd,%rs as a source-register form.
+		 */
+		if ((insn & 0xff00u) == 0xa000u) {
 			unsigned reg = insn & 0xfu;
 
 			if (reg == SR_PSR)
@@ -793,7 +797,7 @@ static bool privileged(const struct c33 *c, uint8_t op,
 					(PSR_IE | PSR_IL_MASK)) != 0;
 			return sreg_privileged(reg);
 		}
-		if (f->sreg == 2)
+		if ((insn & 0xff00u) == 0xa400u)
 			return sreg_privileged((insn >> 4) & 0xfu);
 		return false;
 	default:
