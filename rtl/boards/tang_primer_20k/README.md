@@ -641,20 +641,16 @@ taps the first result.
 | Paris workload | Original hardware model | Primer at 60 MHz | Primer with 16-clock DDR3 reads |
 | --- | ---: | ---: | ---: |
 | Reset to matching keyboard | 1,476 ms | 882 ms | 886 ms |
-| Last key to matching search results | 269 ms | 264 ms | 264 ms |
 | Tap to matching article frame with photo | 3,262 ms | 1,568 ms | 1,622 ms |
 
 Both columns sample the guest frame buffer every millisecond and report
 the first match. The Primer's final frame is byte-identical to the
 reference photo frame, and the run read 525 SD blocks from the tap. The
-search interval is paced by the guest's timers: the Primer spends 21% of it
-asleep, and it takes 15,845,984 CPU clocks in every variant measured. The
 last column triples the modeled DDR3 read latency.
 
 | Interval | Cycles | Retired | DDR3 fetch wait | DDR3 data wait | Local wait | Sleep | Other | SD SPI active |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | Boot to keyboard | 54,054,016 | 77.0% | 0.3% | 0.5% | 5.7% | 0.0% | 16.4% | 42.0% |
-| Last key to results | 17,144,100 | 53.2% | 5.0% | 0.6% | 0.8% | 21.1% | 19.3% | 0.4% |
 | Tap to article with photo | 96,099,000 | 74.9% | 0.6% | 5.2% | 4.2% | 3.8% | 11.3% | 8.8% |
 
 The cycle counts in this table run to the complete matching panel scan.
@@ -671,12 +667,12 @@ article. All three frames matched the reference emulator in each run.
 Reset to the search keyboard takes 643 ms on the Primer and 1,364 ms on the
 original hardware model.
 
-| Query | Result row | Final key to results, original | Primer | Tap to first article screen, original | Primer |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Apple | 2 | 406 ms | 183 ms | 872 ms | 271 ms |
-| Earth | 2 | 548 ms | 183 ms | 1,079 ms | 316 ms |
-| Alan Turing | 1 | 651 ms | 187 ms | 821 ms | 252 ms |
-| Quokka | 1 | 646 ms | 181 ms | 401 ms | 166 ms |
+| Article | Result row | Tap to first article screen, original model | Primer |
+| --- | ---: | ---: | ---: |
+| Apple | 2 | 872 ms | 271 ms |
+| Earth | 2 | 1,079 ms | 316 ms |
+| Alan Turing | 1 | 821 ms | 252 ms |
+| Quokka | 1 | 401 ms | 166 ms |
 
 ### Linux
 

@@ -114,9 +114,8 @@ userspace tests and displays an interactive xeyes window.
 
 The Gowin EDA build runs the CPU at 60 MHz, the clock of the original
 S1C33E07, and passes Gowin's setup and hold checks at that clock. In the
-board simulation it reaches the keyboard, the search results, and an
-article with a photo sooner than the reference model of the original
-hardware. The
+board simulation it reaches the keyboard and renders an article photo
+sooner than the reference model of the original hardware. The
 [performance section](boards/tang_primer_20k/README.md#performance)
 records the timings and the reproduction commands. Physical boot and touch still need
 bench verification. The
