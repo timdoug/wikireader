@@ -29,4 +29,11 @@
 		(_regs)->r[8] = (_dynamic_addr);			\
 	} while (0)
 #define SET_PERSONALITY(ex) set_personality(PER_LINUX)
+
+#ifdef CONFIG_MMU
+/* The legacy thread-pointer page (kv260/MMU.md 9.3). */
+#define ARCH_HAS_SETUP_ADDITIONAL_PAGES 1
+struct linux_binprm;
+int arch_setup_additional_pages(struct linux_binprm *bprm, int uses_interp);
+#endif
 #endif

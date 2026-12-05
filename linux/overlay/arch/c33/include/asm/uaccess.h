@@ -2,6 +2,138 @@
 #ifndef _ASM_C33_UACCESS_H
 #define _ASM_C33_UACCESS_H
 
+#ifdef CONFIG_MMU
+/*
+ * The extended core: user memory is reached through the current page
+ * tables, and every instruction that touches it has an exception-table
+ * entry. A fault that handle_mm_fault() does not resolve continues at the
+ * fixup, which returns -EFAULT or the bytes left (kv260/MMU.md, section
+ * 9.2). Supervisor access to user pages is always enabled, so
+ * user_access_begin() is access_ok() alone.
+ */
+#include <linux/align.h>
+#include <linux/compiler.h>
+#include <linux/errno.h>
+
+unsigned long __c33_copy_user(void *to, const void *from, unsigned long n);
+unsigned long __c33_clear_user(void __user *to, unsigned long n);
+
+static __always_inline unsigned long
+raw_copy_from_user(void *to, const void __user *from, unsigned long n)
+{
+	return __c33_copy_user(to, (const void __force *)from, n);
+}
+
+static __always_inline unsigned long
+raw_copy_to_user(void __user *to, const void *from, unsigned long n)
+{
+	return __c33_copy_user((void __force *)to, from, n);
+}
+
+#define __c33_get_user_asm(insn, x, ptr, err)				\
+	__asm__ volatile (						\
+		"1:	" insn "	%1,[%2]\n"			\
+		"2:\n"							\
+		"	.pushsection .text.fixup,\"ax\"\n"		\
+		"	.balign	2\n"					\
+		"3:	ld.w	%0,%3\n"				\
+		"	ld.w	%1,0\n"					\
+		"	xjp	2b\n"					\
+		"	.popsection\n"					\
+		"	.pushsection __ex_table,\"a\"\n"		\
+		"	.balign	4\n"					\
+		"	.long	1b,3b\n"				\
+		"	.popsection\n"					\
+		: "+r" (err), "=&r" (x)					\
+		: "r" (ptr), "i" (-EFAULT)				\
+		: "memory")
+
+#define __c33_put_user_asm(insn, x, ptr, err)				\
+	__asm__ volatile (						\
+		"1:	" insn "	[%1],%2\n"			\
+		"2:\n"							\
+		"	.pushsection .text.fixup,\"ax\"\n"		\
+		"	.balign	2\n"					\
+		"3:	ld.w	%0,%3\n"				\
+		"	xjp	2b\n"					\
+		"	.popsection\n"					\
+		"	.pushsection __ex_table,\"a\"\n"		\
+		"	.balign	4\n"					\
+		"	.long	1b,3b\n"				\
+		"	.popsection\n"					\
+		: "+r" (err)						\
+		: "r" (ptr), "r" (x), "i" (-EFAULT)			\
+		: "memory")
+
+/*
+ * An aligned 1, 2 or 4-byte value moves in one access; the core traps a
+ * misaligned halfword or word, so anything else goes through the copy loop.
+ */
+static __always_inline int
+__get_user_fn(size_t size, const void __user *from, void *to)
+{
+	unsigned long v;
+	int err = 0;
+
+	if (size == 1) {
+		__c33_get_user_asm("ld.ub", v, from, err);
+		*(u8 *)to = v;
+	} else if (size == 2 && IS_ALIGNED((unsigned long)from, 2)) {
+		__c33_get_user_asm("ld.uh", v, from, err);
+		*(u16 *)to = v;
+	} else if (size == 4 && IS_ALIGNED((unsigned long)from, 4)) {
+		__c33_get_user_asm("ld.w", v, from, err);
+		*(u32 *)to = v;
+	} else if (raw_copy_from_user(to, from, size)) {
+		memset(to, 0, size);
+		err = -EFAULT;
+	}
+	return err;
+}
+#define __get_user_fn(sz, u, k)	__get_user_fn(sz, u, k)
+
+static __always_inline int
+__put_user_fn(size_t size, void __user *to, void *from)
+{
+	int err = 0;
+
+	if (size == 1)
+		__c33_put_user_asm("ld.b", *(u8 *)from, to, err);
+	else if (size == 2 && IS_ALIGNED((unsigned long)to, 2))
+		__c33_put_user_asm("ld.h", *(u16 *)from, to, err);
+	else if (size == 4 && IS_ALIGNED((unsigned long)to, 4))
+		__c33_put_user_asm("ld.w", *(u32 *)from, to, err);
+	else if (raw_copy_to_user(to, from, size))
+		err = -EFAULT;
+	return err;
+}
+#define __put_user_fn(sz, u, k)	__put_user_fn(sz, u, k)
+
+static inline __must_check unsigned long
+__clear_user(void __user *to, unsigned long n)
+{
+	return __c33_clear_user(to, n);
+}
+#define __clear_user __clear_user
+
+#define __get_kernel_nofault(dst, src, type, err_label)			\
+do {									\
+	if (__get_user_fn(sizeof(type),					\
+			  (__force const void __user *)(src), (dst)))	\
+		goto err_label;						\
+} while (0)
+
+#define __put_kernel_nofault(dst, src, type, err_label)			\
+do {									\
+	if (__put_user_fn(sizeof(type), (__force void __user *)(dst),	\
+			  (void *)(src)))				\
+		goto err_label;						\
+} while (0)
+
+#include <asm-generic/uaccess.h>
+
+#else /* !CONFIG_MMU */
+
 /*
  * No MMU: user memory is ordinary memory.  This is asm-generic's
  * UACCESS_MEMCPY with one difference.  The generic version reaches every
@@ -120,5 +252,7 @@ do {									\
 } while (0)
 
 #include <asm-generic/uaccess.h>
+
+#endif /* CONFIG_MMU */
 
 #endif

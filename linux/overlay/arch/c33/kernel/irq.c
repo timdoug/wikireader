@@ -17,6 +17,7 @@
 #include <asm/syscall.h>
 #include <asm/traps.h>
 #include <asm/wikireader.h>
+#include <asm/c33-mmu.h>
 
 #define C33_SYSCALL_VECTOR    12	/* int 0; int N is vector 12 + N */
 #define C33_BREAKPOINT_VECTOR 15	/* int 3 */
@@ -39,7 +40,8 @@ void __init init_IRQ(void)
 	/* The controller quiets every cause before the vector table goes live. */
 	irqchip_init();
 
-	__asm__ volatile ("ld.w %%ttbr,%0" : : "r" (c33_vector_table)
+	/* The core reads the table at its physical address. */
+	__asm__ volatile ("ld.w %%ttbr,%0" : : "r" (__pa(c33_vector_table))
 			  : "memory");
 }
 
@@ -61,10 +63,34 @@ static void c33_fault_where(const char *what, unsigned long addr)
 	mmap_read_unlock(mm);
 }
 
+/*
+ * A program's fault becomes a signal. One the program does not handle is
+ * reported, with the mappings its registers point into.
+ */
+void c33_user_signal(int sig, int code, unsigned long addr,
+		     struct pt_regs *regs)
+{
+	unsigned long ret;
+
+	if (show_unhandled_signals && unhandled_signal(current, sig) &&
+	    printk_ratelimit()) {
+		pr_info("%s[%d]: C33 exception %lu (%s): unhandled signal %d code %d\n",
+			current->comm, task_pid_nr(current), regs->vector,
+			c33_vector_name(regs->vector), sig, code);
+		c33_show_regs(regs, KERN_INFO);
+		if (addr != regs->pc)
+			pr_info("  address %08lx\n", addr);
+		c33_fault_where("pc", regs->pc);
+		c33_fault_where("r4", regs->r[4]);
+		c33_fault_where("r15", regs->r[15]);
+		if (!get_user(ret, (unsigned long __user *)regs->sp))
+			c33_fault_where("[sp]", ret);
+	}
+	force_sig_fault(sig, code, (void __user *)addr);
+}
+
 static void c33_user_fault(unsigned int vector, struct pt_regs *regs)
 {
-	void __user *pc = (void __user *)regs->pc;
-	unsigned long ret;
 	int sig, code;
 
 	/*
@@ -99,20 +125,7 @@ static void c33_user_fault(unsigned int vector, struct pt_regs *regs)
 		break;
 	}
 
-	/* A fault the program handles itself is not reported. */
-	if (show_unhandled_signals && unhandled_signal(current, sig) &&
-	    printk_ratelimit()) {
-		pr_info("%s[%d]: C33 exception %u (%s): unhandled signal %d code %d\n",
-			current->comm, task_pid_nr(current), vector,
-			c33_vector_name(vector), sig, code);
-		c33_show_regs(regs, KERN_INFO);
-		c33_fault_where("pc", regs->pc);
-		c33_fault_where("r4", regs->r[4]);
-		c33_fault_where("r15", regs->r[15]);
-		if (!get_user(ret, (unsigned long __user *)regs->sp))
-			c33_fault_where("[sp]", ret);
-	}
-	force_sig_fault(sig, code, pc);
+	c33_user_signal(sig, code, regs->pc, regs);
 }
 
 asmlinkage void __noreturn c33_bad_user_stack(struct pt_regs *regs,
@@ -185,6 +198,27 @@ asmlinkage struct pt_regs *c33_handle_irq(unsigned int vector,
 	 */
 	if (user_mode(regs))
 		current->thread.regs = regs;
+
+#ifdef CONFIG_MMU
+	if (vector == C33_VECTOR_PAGE_FAULT || vector == C33_VECTOR_PRIVILEGE) {
+		/* Read before anything else can fault and replace them. */
+		unsigned long far = c33_read_sreg(C33_SREG_FAR);
+		unsigned long fsr = c33_read_sreg(C33_SREG_FSR);
+
+		state = irqentry_enter(regs);
+		if (vector == C33_VECTOR_PAGE_FAULT)
+			c33_do_page_fault(regs, far, fsr);
+		else if (!user_mode(regs))
+			c33_die(vector, regs);
+		else if (!c33_emulate_legacy_atomic(regs))
+			c33_user_signal(SIGILL, ILL_PRVOPC, regs->pc, regs);
+		local_irq_disable();
+		irqentry_exit(regs, state);
+		current->thread.regs = saved_task_regs;
+		set_irq_regs(old_regs);
+		return regs;
+	}
+#endif
 
 	if (vector < C33_FIRST_IRQ_VECTOR && user_mode(regs)) {
 		/* A program's fault is the program's: it gets a signal. */

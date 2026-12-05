@@ -18,6 +18,8 @@ static const char *const c33_vector_names[16] = {
 	[0] = "reset",
 	[2] = "ext exception",
 	[3] = "undefined instruction",
+	[4] = "page fault",
+	[5] = "privilege violation",
 	[6] = "misaligned access",
 	[7] = "NMI",
 	[11] = "illegal interrupt",
@@ -95,9 +97,9 @@ void show_stack(struct task_struct *task, unsigned long *sp,
 }
 
 /*
- * An exception in the kernel's own code.  Without an MMU nothing bounds
- * what the faulting code may already have overwritten, so the report is
- * followed by a panic rather than by killing the task.
+ * An exception in the kernel's own code. The report is followed by a panic
+ * rather than by killing the task: on the no-MMU core the faulting code
+ * may already have overwritten any memory.
  */
 void __noreturn c33_die(unsigned int vector, struct pt_regs *regs)
 {

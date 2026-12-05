@@ -1,8 +1,8 @@
 From: Tim Douglas <me@timdoug.com>
 Subject: [PATCH] binfmt_elf_fdpic: allow the C33
 
-The C33 runs no-MMU Linux with FDPIC ELF, as m68k, RISC-V, SuperH and
-Xtensa can without an MMU.
+The C33 runs FDPIC ELF programs on its no-MMU port and, on the KV260's
+extended core, on its MMU port, where they keep running unchanged.
 
 Signed-off-by: Tim Douglas <me@timdoug.com>
 
@@ -15,7 +15,7 @@ index e36cd9451..5804907ac 100644
  	bool "Kernel support for FDPIC ELF binaries"
  	default y if !BINFMT_ELF
 -	depends on ARM || ((M68K || RISCV || SUPERH || UML || XTENSA) && !MMU)
-+	depends on ARM || ((C33 || M68K || RISCV || SUPERH || UML || XTENSA) && !MMU)
++	depends on ARM || C33 || ((M68K || RISCV || SUPERH || UML || XTENSA) && !MMU)
  	select ELFCORE
  	help
  	  ELF FDPIC binaries are based on ELF, but allow the individual load

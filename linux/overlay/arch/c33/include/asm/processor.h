@@ -5,8 +5,14 @@
 #include <asm/ptrace.h>
 #include <asm/page.h>
 
+#ifdef CONFIG_MMU
+/* User space lies below the kernel's direct map (kv260/MMU.md 9.1). */
+#define TASK_SIZE PAGE_OFFSET
+#define TASK_UNMAPPED_BASE PAGE_ALIGN(TASK_SIZE / 3)
+#else
 #define TASK_SIZE 0xffffffffUL
 #define TASK_UNMAPPED_BASE 0
+#endif
 #define STACK_TOP TASK_SIZE
 #define STACK_TOP_MAX STACK_TOP
 
@@ -34,6 +40,8 @@ extern void start_thread(struct pt_regs *regs, unsigned long pc,
 			 unsigned long sp);
 extern unsigned long __get_wchan(struct task_struct *p);
 extern unsigned long c33_current_tls;
+/* xld.w %r4,__NR_rt_sigreturn; int 0: kernel/signal.c. */
+extern const unsigned short c33_sigreturn_code[4];
 
 #define task_pt_regs(task) ((struct pt_regs *)(THREAD_SIZE + task_stack_page(task)) - 1)
 #define KSTK_EIP(task) ((task)->thread.regs ? (task)->thread.regs->pc : 0)

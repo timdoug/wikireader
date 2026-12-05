@@ -5,4 +5,5 @@ always-$(KBUILD_BUILTIN) += vmlinux.lds
 CFLAGS_syscall_table.o += $(call cc-disable-warning, override-init)
 
 obj-y += head.o setup.o process.o switch.o irq-entry.o irq.o syscall_table.o signal.o time.o traps.o ptrace.o cpuinfo.o iram.o
+obj-$(CONFIG_MMU) += legacy-atomic.o
 obj-$(CONFIG_C33_IRAM_BENCH) += iram_bench.o iram_bench_loops.o

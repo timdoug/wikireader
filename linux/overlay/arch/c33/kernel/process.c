@@ -39,7 +39,11 @@ SYSCALL_DEFINE1(c33_set_tls, unsigned long, tls)
 
 	local_irq_save(flags);
 	current->thread.tls = tls;
+#ifdef CONFIG_MMU
+	c33_publish_tls(current);
+#else
 	WRITE_ONCE(c33_current_tls, tls);
+#endif
 	local_irq_restore(flags);
 	return 0;
 }
@@ -47,7 +51,7 @@ SYSCALL_DEFINE1(c33_set_tls, unsigned long, tls)
 asmlinkage struct pt_regs *c33_exception_enter(struct pt_regs *regs);
 asmlinkage struct pt_regs *c33_exception_exit(struct pt_regs *regs);
 
-static bool c33_user_stack_overflow(unsigned long sp, unsigned long stack_lo,
+static bool __maybe_unused c33_user_stack_overflow(unsigned long sp, unsigned long stack_lo,
 				    bool on_altstack)
 {
 	struct mm_struct *mm = current->mm;
@@ -73,6 +77,21 @@ static bool c33_user_stack_overflow(unsigned long sp, unsigned long stack_lo,
 	return overflow;
 }
 
+#ifdef CONFIG_MMU
+/*
+ * The extended core saves the frame on the supervisor stack, which is empty
+ * while a program runs, so a frame from user mode is already the task's.
+ */
+asmlinkage struct pt_regs *c33_exception_enter(struct pt_regs *regs)
+{
+	if (!user_mode(regs))
+		return regs;
+	BUG_ON(regs != task_pt_regs(current));
+	current->thread.in_kernel = 1;
+	current->thread.regs = regs;
+	return regs;
+}
+#else
 asmlinkage struct pt_regs *c33_exception_enter(struct pt_regs *regs)
 {
 	struct pt_regs *kernel_regs;
@@ -114,6 +133,7 @@ asmlinkage struct pt_regs *c33_exception_enter(struct pt_regs *regs)
 	current->thread.regs = kernel_regs;
 	return kernel_regs;
 }
+#endif
 
 asmlinkage struct pt_regs *c33_exception_exit(struct pt_regs *regs)
 {
@@ -203,7 +223,11 @@ void flush_thread(void)
 
 	local_irq_save(flags);
 	current->thread.tls = 0;
+#ifdef CONFIG_MMU
+	c33_publish_tls(current);
+#else
 	WRITE_ONCE(c33_current_tls, 0);
+#endif
 	local_irq_restore(flags);
 }
 
@@ -224,7 +248,7 @@ void start_thread(struct pt_regs *regs, unsigned long pc, unsigned long sp)
 	regs->r[6] = r6;
 	regs->r[7] = r7;
 	regs->r[8] = r8;
-	regs->psr = C33_PSR_IE;
+	regs->psr = C33_PSR_USER_MODE;
 	/*
 	 * Still execve's: its PTRACE_EVENT_EXEC and syscall-exit stops report
 	 * it, as on other architectures.  The syscall path clears it after the

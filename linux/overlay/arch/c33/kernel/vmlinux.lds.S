@@ -3,19 +3,34 @@
 #include <asm/thread_info.h>
 #include <uapi/asm/tls.h>
 #include <asm/iram.h>
+#ifdef CONFIG_MMU
+/*
+ * The kernel runs at PAGE_OFFSET and is loaded at its physical address;
+ * the loader enters _start there, with translation off.
+ */
+#define LOAD_OFFSET (PAGE_OFFSET - PHYS_OFFSET)
+#endif
 #include <asm-generic/vmlinux.lds.h>
 
 OUTPUT_FORMAT("elf32-c33")
 OUTPUT_ARCH(c33)
+#ifdef CONFIG_MMU
+ENTRY(c33_physical_start)
+#else
 ENTRY(_start)
+#endif
 
 jiffies = jiffies_64;
+#ifdef CONFIG_MMU
+c33_physical_start = _start - LOAD_OFFSET;
+#else
 c33_current_tls = C33_TLS_SLOT_ADDRESS;
+#endif
 
 SECTIONS
 {
-	. = CONFIG_C33_KERNEL_START;
-	__dp = CONFIG_PHYSICAL_START;
+	. = CONFIG_C33_KERNEL_START + LOAD_OFFSET;
+	__dp = PAGE_OFFSET;
 
 	_text = .;
 	_stext = .;
@@ -29,6 +44,31 @@ SECTIONS
 	 * with a word of its own so that it has contents to copy even when
 	 * everything listed is zero-initialised.
 	 */
+#ifdef CONFIG_MMU
+	/*
+	 * A0 RAM lies in user space on the extended core: what is listed for
+	 * it stays in place in the image.
+	 */
+	. = ALIGN(4);
+	.a0.text : AT(ADDR(.a0.text) - LOAD_OFFSET) {
+		__a0_text_start = .;
+		__iram_text_start = .;
+		*(.iram.text)
+		__iram_text_end = .;
+#include "a0-text.lds"
+		. = ALIGN(4);
+		__a0_text_end = .;
+	}
+	.a0.data : AT(ADDR(.a0.data) - LOAD_OFFSET) {
+		__a0_data_start = .;
+#include "a0-data.lds"
+		LONG(0)
+		. = ALIGN(4);
+		__a0_data_end = .;
+	}
+	__a0_text_load = __a0_text_start;
+	__a0_data_load = __a0_data_start;
+#else
 	. = ALIGN(4);
 	__a0_text_load = .;
 	.a0.text C33_A0_CODE_START : AT(__a0_text_load) {
@@ -51,9 +91,10 @@ SECTIONS
 	. = __a0_data_load + SIZEOF(.a0.data);
 	ASSERT(__a0_text_end <= C33_A0_CODE_END, "A0 RAM's code is too big")
 	ASSERT(__a0_data_end <= C33_A0_DATA_END, "A0 RAM's data is too big")
+#endif
 
 	/* Loaded where it runs again, as everything after it is. */
-	.text : AT(ADDR(.text)) {
+	.text : AT(ADDR(.text) - LOAD_OFFSET) {
 		/*
 		 * S1C33 scall has a finite PC-relative range.  Keep cold text
 		 * between ordinary text and init text instead of at the start of
@@ -79,7 +120,7 @@ SECTIONS
 
 	EXCEPTION_TABLE(4)
 	. = ALIGN(1024);
-	.vectors : { KEEP(*(.vectors)) }
+	.vectors : AT(ADDR(.vectors) - LOAD_OFFSET) { KEEP(*(.vectors)) }
 
 	. = ALIGN(PAGE_SIZE);
 	__init_begin = .;

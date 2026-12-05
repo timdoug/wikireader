@@ -5,6 +5,7 @@
 
 #define C33_PSR_FLAGS	0x0f		/* N, Z, V, C */
 #define C33_PSR_IE	(1 << 4)
+#define C33_PSR_U	(1 << 12)	/* the extended core's user mode */
 
 #ifndef __ASSEMBLY__
 /*
@@ -27,16 +28,26 @@ struct pt_regs {
 #define instruction_pointer(regs) ((regs)->pc)
 #define user_stack_pointer(regs) ((regs)->sp)
 #define profile_pc(regs) instruction_pointer(regs)
+#ifdef CONFIG_MMU
+#define user_mode(regs) (((regs)->psr & C33_PSR_U) != 0)
+#else
 #define user_mode(regs) ((regs)->from_user != 0)
+#endif
 #define interrupts_enabled(regs) ((regs)->psr & C33_PSR_IE)
 #define regs_irqs_disabled(regs) (!interrupts_enabled(regs))
 #define current_pt_regs() (current->thread.regs)
 
 /*
  * A user frame's PSR, from a value userspace or a tracer supplied: its
- * condition flags, interrupts enabled, interrupt level 0.
+ * condition flags, interrupts enabled, interrupt level 0, and on the
+ * extended core user mode.
  */
-#define c33_user_psr(psr) (((psr) & C33_PSR_FLAGS) | C33_PSR_IE)
+#ifdef CONFIG_MMU
+#define C33_PSR_USER_MODE (C33_PSR_IE | C33_PSR_U)
+#else
+#define C33_PSR_USER_MODE C33_PSR_IE
+#endif
+#define c33_user_psr(psr) (((psr) & C33_PSR_FLAGS) | C33_PSR_USER_MODE)
 
 /*
  * Syscall emulation is a generic-entry feature, but its two requests have no

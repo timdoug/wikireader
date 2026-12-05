@@ -17,8 +17,10 @@
 
 /*
  * The handler returns to retcode, in the frame, which calls rt_sigreturn:
- * xld.w %r4,__NR_rt_sigreturn; int 0.  On the user's stack, as on other
- * no-MMU ports, a debugger can read it and find the frame from it.
+ * xld.w %r4,__NR_rt_sigreturn; int 0. On the user's stack a debugger can
+ * read it and find the frame from it. With an MMU the stack is not
+ * executable, so the handler returns to the same code in the process's
+ * sigreturn page (mm/mmu.c), and retcode is a copy for debuggers.
  */
 struct c33_rt_sigframe {
 	unsigned long return_address;
@@ -27,7 +29,7 @@ struct c33_rt_sigframe {
 	unsigned short retcode[4];
 };
 
-static const unsigned short c33_sigreturn_code[4] = {
+const unsigned short c33_sigreturn_code[4] = {
 	0xc002,		/* ext 2 */
 	0x6cb4,		/* ld.w %r4,0xb: %r4 = 139, __NR_rt_sigreturn */
 	0x0480,		/* int 0 */
@@ -94,7 +96,7 @@ static int c33_save_sigcontext(struct sigcontext __user *context,
 }
 
 /* RAM the page allocator manages and has not reserved for the kernel. */
-static bool c33_user_ram(unsigned long addr)
+static bool __maybe_unused c33_user_ram(unsigned long addr)
 {
 	return virt_addr_valid(addr) && !PageReserved(virt_to_page(addr));
 }
@@ -122,7 +124,7 @@ static int c33_setup_rt_frame(struct ksignal *ksig, sigset_t *set,
 	if (!access_ok(frame, sizeof(*frame)))
 		return -EFAULT;
 	/*
-	 * Nothing stops a wild stack pointer without an MMU, and access_ok()
+	 * Without an MMU a wild stack pointer is not stopped, and access_ok()
 	 * passes any address: a frame written there lands on whatever the
 	 * kernel keeps at it, its own internal-RAM code included.  A user
 	 * stack is in SDRAM pages the allocator handed out, which may be the
@@ -130,14 +132,21 @@ static int c33_setup_rt_frame(struct ksignal *ksig, sigset_t *set,
 	 * image is reserved.  Otherwise the process dies without a frame.
 	 * The frame is smaller than a page, so its two ends cover it.
 	 */
+#ifndef CONFIG_MMU
 	if (!c33_user_ram((unsigned long)frame) ||
 	    !c33_user_ram((unsigned long)frame + sizeof(*frame) - 1))
 		return -EFAULT;
+#endif
 
 	error |= __copy_to_user(frame->retcode, c33_sigreturn_code,
 				sizeof(frame->retcode));
+#ifdef CONFIG_MMU
+	error |= __put_user(current->mm->context.sigreturn,
+			    &frame->return_address);
+#else
 	error |= __put_user((unsigned long)frame->retcode,
 			    &frame->return_address);
+#endif
 	if (ksig->ka.sa.sa_flags & SA_SIGINFO)
 		error |= copy_siginfo_to_user(&frame->info, &ksig->info);
 	error |= __put_user(0, &frame->uc.uc_flags);

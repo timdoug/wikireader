@@ -8,6 +8,17 @@
 #include <asm/iram.h>
 #include <asm/sections.h>
 
+#ifdef CONFIG_MMU
+/* A0 RAM lies in user space on the extended core and is not used. */
+void __init c33_iram_init(void)
+{
+}
+
+void *c33_iram_alloc(size_t size)
+{
+	return NULL;
+}
+#else
 static unsigned long c33_iram_next;
 static DEFINE_SPINLOCK(c33_iram_lock);
 
@@ -35,3 +46,4 @@ void *c33_iram_alloc(size_t size)
 	spin_unlock(&c33_iram_lock);
 	return mem;
 }
+#endif

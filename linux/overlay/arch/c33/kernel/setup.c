@@ -15,9 +15,17 @@
 #include <asm/setup.h>
 #include <asm/wikireader.h>
 
-#define C33_WATCHDOG_WRITE_PROTECT ((volatile u16 *)0x00300660UL)
-#define C33_WATCHDOG_ENABLE        ((volatile u16 *)0x00300662UL)
-#define C33_SDRAMC_CTL             ((volatile u32 *)0x00301604UL)
+#ifdef CONFIG_MMU
+#include <asm/c33-mmu.h>
+/* Registers reached before ioremap(), through head.S's I/O window. */
+#define C33_REG(pa)                C33_IO(pa)
+#else
+#define C33_REG(pa)                (pa)
+#endif
+
+#define C33_WATCHDOG_WRITE_PROTECT ((volatile u16 *)C33_REG(0x00300660UL))
+#define C33_WATCHDOG_ENABLE        ((volatile u16 *)C33_REG(0x00300662UL))
+#define C33_SDRAMC_CTL             ((volatile u32 *)C33_REG(0x00301604UL))
 #define C33_SDRAMC_ADDRC_MASK      7
 #define C33_SDRAMC_WREMU_256M      0x57520000U
 #define C33_SDRAMC_WREMU_1G        0x57540000U
@@ -42,11 +50,12 @@ static bool c33_launched __initdata;
  */
 #define C33_BOOT_FDT_MAGIC 0xd00dfeedUL
 static void *c33_boot_fdt __initdata;
+static unsigned long c33_boot_fdt_pa __initdata;
 
 static void early_uart_putc(char c)
 {
-	volatile unsigned char *tx = (void *)0x00300b00;
-	volatile unsigned char *status = (void *)0x00300b02;
+	volatile unsigned char *tx = (void *)C33_REG(0x00300b00UL);
+	volatile unsigned char *status = (void *)C33_REG(0x00300b02UL);
 
 	while (!(*status & 2))
 		;
@@ -105,14 +114,26 @@ static void __init c33_save_launcher_args(int argc, char **argv)
  */
 static void __init c33_save_boot_fdt(unsigned long magic, unsigned long addr)
 {
+	void *fdt = (void *)addr;
+
 	if (magic != C33_BOOT_FDT_MAGIC)
 		return;
-	if ((addr & 7) || addr < (unsigned long)_end ||
-	    fdt_check_header((void *)addr)) {
+#ifdef CONFIG_MMU
+	/* head.S mapped the 8 MiB from the tree's megapage at C33_FDT_VIRT. */
+	fdt = (void *)(C33_FDT_VIRT + (addr & (SZ_4M - 1)));
+#endif
+	if ((addr & 7) || addr < __pa(_end) || fdt_check_header(fdt)) {
 		early_uart_puts("\r\nC33 Linux: bad boot device tree\r\n");
 		return;
 	}
-	c33_boot_fdt = (void *)addr;
+#ifdef CONFIG_MMU
+	if ((addr & (SZ_4M - 1)) + fdt_totalsize(fdt) > C33_FDT_SIZE) {
+		early_uart_puts("\r\nC33 Linux: boot device tree too large\r\n");
+		return;
+	}
+#endif
+	c33_boot_fdt = fdt;
+	c33_boot_fdt_pa = addr;
 }
 
 asmlinkage __visible void __init c33_start(unsigned long arg0,
@@ -179,7 +200,7 @@ void __init setup_arch(char **cmdline_p)
 
 	c33_iram_init();
 
-	if (!early_init_dt_scan(fdt, __pa(fdt)))
+	if (!early_init_dt_scan(fdt, c33_boot_fdt ? c33_boot_fdt_pa : __pa(fdt)))
 		early_uart_puts("\r\nC33 Linux: no device tree\r\n");
 
 	/*
@@ -187,12 +208,19 @@ void __init setup_arch(char **cmdline_p)
 	 * added it to memblock. The built-in WikiReader tree omits /memory:
 	 * the address configuration in the SDRAM controller gives the size.
 	 */
+#ifdef CONFIG_MMU
+	/*
+	 * Lowmem is what the direct map from PAGE_OFFSET reaches below the
+	 * vmalloc area; memory above it is not used.
+	 */
+	memblock_remove(__pa(VMALLOC_START), -__pa(VMALLOC_START));
+#endif
 	if (memblock_phys_mem_size())
 		size = memblock_end_of_DRAM() - CONFIG_PHYSICAL_START;
 	else
 		size = c33_ram_size();
 
-	memory_start = PAGE_ALIGN((unsigned long)_end);
+	memory_start = PAGE_ALIGN(__pa(_end));
 	if (memory_start - CONFIG_PHYSICAL_START > size) {
 		/* The kernel itself does not fit: say so before faulting. */
 		early_uart_puts("\r\nC33 Linux: SDRAM too small for kernel\r\n");
@@ -205,7 +233,12 @@ void __init setup_arch(char **cmdline_p)
 		memblock_add(CONFIG_PHYSICAL_START, size);
 	memblock_reserve(CONFIG_PHYSICAL_START,
 			 memory_start - CONFIG_PHYSICAL_START);
+#ifdef CONFIG_MMU
+	if (c33_boot_fdt)
+		memblock_reserve(c33_boot_fdt_pa, fdt_totalsize(c33_boot_fdt));
+#else
 	early_init_fdt_reserve_self();
+#endif
 	early_init_fdt_scan_reserved_mem();
 	pr_info("C33 memory: %lu MiB of SDRAM at %08x\n",
 		size >> 20, CONFIG_PHYSICAL_START);
@@ -241,11 +274,20 @@ void __init setup_arch(char **cmdline_p)
 	*cmdline_p = boot_command_line;
 	parse_early_param();
 
+#ifdef CONFIG_MMU
+	/* Lowmem is mapped before anything is allocated from it. */
+	min_low_pfn = PFN_DOWN(CONFIG_PHYSICAL_START);
+	max_pfn = max_low_pfn = PFN_DOWN(memory_end);
+	paging_init();
+#endif
+
 	/* The built-in blob is init data, so the tree is copied out of it. */
 	unflatten_and_copy_device_tree();
 
+#ifndef CONFIG_MMU
 	/* The lowest RAM page: freed init memory lies below memory_start. */
 	min_low_pfn = PFN_DOWN(CONFIG_PHYSICAL_START);
 	max_pfn = max_low_pfn = PFN_DOWN(memory_end);
 	paging_init();
+#endif
 }

@@ -1,0 +1,481 @@
+/*
+ * mmutest: the guest side of kv260/tools/mmu-test.py, for the MMU kernel on
+ * the extended core (kv260/MMU.md, sections 9.2 to 9.4).
+ *
+ *   mmutest [SCRATCH-FILE]
+ *
+ * Each check prints a line; the last line holds the totals. The exit status is
+ * 0 when every check passed. The program is an ordinary FDPIC binary, so
+ * it also runs on the no-MMU kernel, where the MMU checks fail.
+ */
+#define _GNU_SOURCE
+#include <elf.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <linux/futex.h>
+#include <setjmp.h>
+#include <signal.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/ptrace.h>
+#include <sys/syscall.h>
+#include <sys/uio.h>
+#include <sys/wait.h>
+#include <ucontext.h>
+#include <unistd.h>
+
+#define PSR_IE		(1u << 4)
+#define PSR_IL		(0xfu << 8)
+#define PSR_U		(1u << 12)
+#define PAGE		4096
+#define TLS_SLOT	((volatile unsigned long *)0x1fbc)
+#define NR_C33_SET_TLS	244
+#define PSRCLR_IE	0xbf84
+#define KERNEL_ADDRESS	0x80001000UL
+
+#ifndef SYS_futex
+#define SYS_futex SYS_futex_time64
+#endif
+
+static int passed, failed;
+
+static void check(const char *what, int ok)
+{
+	printf("mmutest: %-60s %s\n", what, ok ? "ok" : "FAIL");
+	fflush(stdout);
+	if (ok)
+		passed++;
+	else
+		failed++;
+}
+
+static unsigned long read_psr(void)
+{
+	unsigned long psr;
+
+	__asm__ volatile ("ld.w %0,%%psr" : "=r" (psr));
+	return psr;
+}
+
+static int user_psr(unsigned long psr)
+{
+	return (psr & PSR_U) && (psr & PSR_IE) && !(psr & PSR_IL);
+}
+
+/* A process without libc's fork(): the child only makes system calls. */
+static pid_t child(void)
+{
+	return syscall(SYS_clone, SIGCHLD, 0, 0, 0, 0);
+}
+
+static int child_status(pid_t pid)
+{
+	int status;
+
+	if (waitpid(pid, &status, 0) != pid)
+		return -1;
+	return WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
+}
+
+static void *map(size_t len, int prot)
+{
+	void *p = mmap(NULL, len, prot, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+
+	if (p == MAP_FAILED) {
+		perror("mmutest: mmap");
+		exit(2);
+	}
+	return p;
+}
+
+/* ---- signals ---------------------------------------------------------- */
+
+static sigjmp_buf recover;
+static volatile int signals, sig_code;
+static volatile unsigned long sig_addr, sig_pc, sig_psr, sig_r[16];
+static volatile int fix_on_signal;
+static void *volatile fix_page;
+
+static void on_fault(int sig, siginfo_t *si, void *ucv)
+{
+	ucontext_t *uc = ucv;
+
+	signals++;
+	sig_code = si->si_code;
+	sig_addr = (unsigned long)si->si_addr;
+	sig_pc = uc->uc_mcontext.pc;
+	sig_psr = uc->uc_mcontext.psr;
+	memcpy((void *)sig_r, uc->uc_mcontext.r, sizeof sig_r);
+	if (fix_on_signal) {
+		mprotect(fix_page, PAGE, PROT_READ | PROT_WRITE);
+		return;
+	}
+	siglongjmp(recover, sig);
+}
+
+static void catch(int sig)
+{
+	struct sigaction sa;
+
+	memset(&sa, 0, sizeof sa);
+	sa.sa_sigaction = on_fault;
+	sa.sa_flags = SA_SIGINFO | SA_NODEFER;
+	sigaction(sig, &sa, NULL);
+}
+
+/* ---- 9.2: kernel state, user copies ----------------------------------- */
+
+static void forge_psr(int sig, siginfo_t *si, void *ucv)
+{
+	ucontext_t *uc = ucv;
+
+	(void)sig;
+	(void)si;
+	uc->uc_mcontext.psr = 0;	/* U = 0, IE = 0 */
+}
+
+static void test_sigreturn_psr(void)
+{
+	struct sigaction sa;
+
+	memset(&sa, 0, sizeof sa);
+	sa.sa_sigaction = forge_psr;
+	sa.sa_flags = SA_SIGINFO;
+	sigaction(SIGUSR1, &sa, NULL);
+	raise(SIGUSR1);
+	check("signal return with a forged PSR stays in user mode, IE on",
+	      user_psr(read_psr()));
+}
+
+static void test_ptrace_psr(void)
+{
+	unsigned long regs[24];
+	struct iovec iov = { regs, sizeof regs };
+	pid_t pid = child();
+	int status;
+
+	if (pid == 0) {
+		syscall(SYS_ptrace, PTRACE_TRACEME, 0, 0, 0);
+		syscall(SYS_kill, syscall(SYS_getpid), SIGSTOP);
+		syscall(SYS_exit, user_psr(read_psr()) ? 0 : 1);
+	}
+	waitpid(pid, &status, 0);
+	ptrace(PTRACE_GETREGSET, pid, (void *)NT_PRSTATUS, &iov);
+	regs[22] = 0;			/* psr: U = 0, IE = 0 */
+	ptrace(PTRACE_SETREGSET, pid, (void *)NT_PRSTATUS, &iov);
+	ptrace(PTRACE_CONT, pid, 0, 0);
+	check("ptrace writing PSR leaves the tracee in user mode, IE on",
+	      child_status(pid) == 0);
+}
+
+static unsigned char pattern(size_t i)
+{
+	return (unsigned char)(i * 7 + 3);
+}
+
+static int is_pattern(const unsigned char *p, size_t len, size_t from)
+{
+	for (size_t i = 0; i < len; i++)
+		if (p[i] != pattern(from + i))
+			return 0;
+	return 1;
+}
+
+static void test_user_copies(int fd)
+{
+	unsigned char *fresh, *cow, *edge;
+	pid_t pid;
+
+	fresh = map(2 * PAGE, PROT_READ | PROT_WRITE);
+	check("read() into an untouched anonymous mapping",
+	      pread(fd, fresh, 2 * PAGE, 0) == 2 * PAGE &&
+	      is_pattern(fresh, 2 * PAGE, 0));
+
+	cow = map(PAGE, PROT_READ | PROT_WRITE);
+	memset(cow, 0xaa, PAGE);
+	pid = child();
+	if (pid == 0) {
+		ssize_t n = syscall(SYS_pread64, fd, cow, PAGE, 0, 0);
+
+		syscall(SYS_exit, n == PAGE && is_pattern(cow, PAGE, 0) ? 0 : 1);
+	}
+	check("read() after fork into a copy-on-write page",
+	      child_status(pid) == 0);
+	check("the parent's copy of that page is unchanged",
+	      cow[0] == 0xaa && cow[PAGE - 1] == 0xaa);
+
+	edge = map(2 * PAGE, PROT_READ | PROT_WRITE);
+	munmap(edge + PAGE, PAGE);
+	memset(edge, 0x55, PAGE);
+	check("read() running into an unmapped page returns the part copied",
+	      pread(fd, edge + PAGE - 100, 300, 0) == 100 &&
+	      is_pattern(edge + PAGE - 100, 100, 0));
+	memcpy(edge + PAGE - 100, fresh + PAGE, 100);
+	check("write() running into an unmapped page returns the part copied",
+	      pwrite(fd, edge + PAGE - 100, 300, PAGE) == 100);
+	errno = 0;
+	check("read() into an unmapped page fails with EFAULT",
+	      pread(fd, edge + PAGE, 100, 0) == -1 && errno == EFAULT);
+	errno = 0;
+	check("futex() on an unmapped address fails with EFAULT",
+	      syscall(SYS_futex, edge + PAGE, FUTEX_WAIT, 0, NULL, NULL, 0) == -1 &&
+	      errno == EFAULT);
+	munmap(edge, PAGE);
+	munmap(cow, PAGE);
+	munmap(fresh, 2 * PAGE);
+}
+
+static void test_protection(void)
+{
+	volatile int *ro = map(PAGE, PROT_READ);
+	volatile int *gone = map(PAGE, PROT_READ | PROT_WRITE);
+
+	munmap((void *)gone, PAGE);
+	catch(SIGSEGV);
+	catch(SIGILL);
+
+	signals = 0;
+	if (!sigsetjmp(recover, 1))
+		*ro = 1;
+	check("a store to a read-only page raises SIGSEGV, SEGV_ACCERR",
+	      signals == 1 && sig_code == SEGV_ACCERR &&
+	      sig_addr == (unsigned long)ro);
+
+	signals = 0;
+	if (!sigsetjmp(recover, 1))
+		(void)*gone;
+	check("a load from an unmapped page raises SIGSEGV, SEGV_MAPERR",
+	      signals == 1 && sig_code == SEGV_MAPERR &&
+	      sig_addr == (unsigned long)gone);
+
+	signals = 0;
+	if (!sigsetjmp(recover, 1))
+		(void)*(volatile int *)KERNEL_ADDRESS;
+	check("a load from the kernel's half raises SIGSEGV",
+	      signals == 1 && sig_addr == KERNEL_ADDRESS);
+
+	signals = 0;
+	if (!sigsetjmp(recover, 1))
+		__asm__ volatile ("psrset 4");
+	check("psrset 4 in user mode raises SIGILL, ILL_PRVOPC",
+	      signals == 1 && sig_code == ILL_PRVOPC);
+
+	signals = 0;
+	if (!sigsetjmp(recover, 1))
+		__asm__ volatile ("psrclr 4\n\tnop\n\tnop");
+	check("psrclr 4 outside an atomic sequence raises SIGILL",
+	      signals == 1 && sig_code == ILL_PRVOPC);
+	munmap((void *)ro, PAGE);
+}
+
+static void test_demand_paging(void)
+{
+	size_t pages = 512;
+	unsigned char *p = map(pages * PAGE, PROT_READ | PROT_WRITE);
+	unsigned long sum = 0;
+	pid_t pid;
+
+	for (size_t i = 0; i < pages; i++)
+		p[i * PAGE + i % PAGE] = (unsigned char)i;
+	for (size_t i = 0; i < pages; i++)
+		sum += p[i * PAGE + i % PAGE];
+	check("2 MiB of anonymous memory is paged in on demand",
+	      sum == (pages / 256) * (255 * 256 / 2));
+
+	pid = child();
+	if (pid == 0) {
+		for (size_t i = 0; i < pages; i++)
+			p[i * PAGE + i % PAGE] = 0;
+		syscall(SYS_exit, 0);
+	}
+	check("a child's stores to inherited pages leave the parent's alone",
+	      child_status(pid) == 0 && p[PAGE + 1] == 1 &&
+	      p[300 * PAGE + 300] == (unsigned char)300);
+	munmap(p, pages * PAGE);
+}
+
+/* ---- 9.3: the legacy thread pointer ----------------------------------- */
+
+static void test_tls(void)
+{
+	unsigned long old = *TLS_SLOT, seen, kept;
+	pid_t pid;
+
+	/* libc's own pointer is in the slot: put it back before libc runs. */
+	syscall(NR_C33_SET_TLS, 0x12345678UL);
+	seen = *TLS_SLOT;
+	syscall(NR_C33_SET_TLS, old);
+	check("c33_set_tls shows at 0x1fbc before the call returns",
+	      seen == 0x12345678UL);
+
+	pid = child();
+	if (pid == 0) {
+		syscall(NR_C33_SET_TLS, 0xabcdef00UL);
+		seen = *TLS_SLOT;
+		syscall(NR_C33_SET_TLS, old);
+		syscall(SYS_exit, seen == 0xabcdef00UL ? 0 : 1);
+	}
+	check("a child sets its own pointer", child_status(pid) == 0);
+	kept = *TLS_SLOT;
+	check("the parent's pointer is unchanged by the child's",
+	      kept == old && old != 0);
+}
+
+/* ---- 9.4: legacy atomics ---------------------------------------------- */
+
+#define CAS(p, e, n) __atomic_compare_exchange_n((p), (e), (n), 0, \
+		__ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)
+#define XCHG(p, v) __atomic_exchange_n((p), (v), __ATOMIC_SEQ_CST)
+
+static void test_atomic_sizes(void)
+{
+	static volatile uint8_t b[4] = { 1, 2, 3, 4 };
+	static volatile uint16_t h[2] = { 0x1111, 0x2222 };
+	static volatile uint32_t w = 0x11111111;
+	uint8_t eb;
+	uint16_t eh;
+	uint32_t ew;
+	int ok;
+
+	eb = 3;
+	ok = CAS(&b[2], &eb, 0x99);
+	check("byte compare-and-swap, matching",
+	      ok && b[0] == 1 && b[1] == 2 && b[2] == 0x99 && b[3] == 4);
+	eb = 7;
+	ok = CAS(&b[1], &eb, 0x55);
+	check("byte compare-and-swap, not matching",
+	      !ok && eb == 2 && b[1] == 2);
+	check("byte exchange", XCHG(&b[3], 0x44) == 4 && b[3] == 0x44 &&
+	      b[2] == 0x99);
+
+	eh = 0x2222;
+	ok = CAS(&h[1], &eh, 0xbeef);
+	check("halfword compare-and-swap, matching",
+	      ok && h[1] == 0xbeef && h[0] == 0x1111);
+	eh = 0x1234;
+	ok = CAS(&h[0], &eh, 0xbeef);
+	check("halfword compare-and-swap, not matching",
+	      !ok && eh == 0x1111 && h[0] == 0x1111);
+	check("halfword exchange", XCHG(&h[0], 0xf00d) == 0x1111 &&
+	      h[0] == 0xf00d && h[1] == 0xbeef);
+
+	ew = 0x11111111;
+	ok = CAS(&w, &ew, 0xcafef00d);
+	check("word compare-and-swap, matching", ok && w == 0xcafef00d);
+	ew = 0;
+	ok = CAS(&w, &ew, 1);
+	check("word compare-and-swap, not matching",
+	      !ok && ew == 0xcafef00d && w == 0xcafef00d);
+	check("word exchange", XCHG(&w, 5) == 0xcafef00d && w == 5);
+}
+
+static int psrclr_at(unsigned long pc)
+{
+	return *(volatile uint16_t *)pc == PSRCLR_IE;
+}
+
+static void test_atomic_faults(void)
+{
+	static uint8_t buf[8] __attribute__((aligned(4)));
+	uint32_t *fresh = map(PAGE, PROT_READ | PROT_WRITE);
+	uint32_t *cow = map(PAGE, PROT_READ | PROT_WRITE);
+	uint32_t *ro = map(PAGE, PROT_READ | PROT_WRITE);
+	volatile uint16_t *odd = (volatile uint16_t *)(buf + 1);
+	uint32_t e;
+	int ok;
+	pid_t pid;
+
+	catch(SIGSEGV);
+	catch(SIGBUS);
+
+	check("exchange on an untouched page",
+	      XCHG(fresh, 7) == 0 && *fresh == 7);
+
+	*cow = 10;
+	pid = child();
+	if (pid == 0) {
+		uint32_t was = XCHG(cow, 20);
+
+		syscall(SYS_exit, was == 10 && *cow == 20 ? 0 : 1);
+	}
+	check("exchange on a copy-on-write page after fork",
+	      child_status(pid) == 0 && *cow == 10);
+
+	signals = 0;
+	if (!sigsetjmp(recover, 1))
+		XCHG(odd, 1);
+	check("misaligned halfword exchange raises SIGBUS at the psrclr 4",
+	      signals == 1 && sig_code == BUS_ADRALN && psrclr_at(sig_pc));
+
+	signals = 0;
+	if (!sigsetjmp(recover, 1)) {
+		e = 0;
+		CAS((uint32_t *)KERNEL_ADDRESS, &e, 1);
+	}
+	check("compare-and-swap at a kernel address raises SIGSEGV",
+	      signals == 1 && sig_addr == KERNEL_ADDRESS && psrclr_at(sig_pc));
+
+	*ro = 7;
+	mprotect(ro, PAGE, PROT_READ);
+	signals = 0;
+	e = 5;
+	ok = CAS(ro, &e, 8);
+	check("non-matching compare-and-swap on a read-only page: no signal",
+	      !ok && e == 7 && signals == 0);
+
+	signals = 0;
+	fix_on_signal = 1;
+	fix_page = ro;
+	e = 7;
+	ok = CAS(ro, &e, 8);
+	fix_on_signal = 0;
+	check("matching compare-and-swap on a read-only page: one SIGSEGV",
+	      signals == 1 && sig_code == SEGV_ACCERR &&
+	      sig_addr == (unsigned long)ro);
+	check("  reported at the psrclr 4, in user mode, IE on",
+	      psrclr_at(sig_pc) && user_psr(sig_psr));
+	check("  and completed after the handler made the page writable",
+	      ok && *ro == 8);
+
+	munmap(ro, PAGE);
+	munmap(cow, PAGE);
+	munmap(fresh, PAGE);
+}
+
+int main(int argc, char **argv)
+{
+	const char *scratch = argc > 1 ? argv[1] : "/tmp/mmutest.dat";
+	unsigned char block[2 * PAGE];
+	int fd;
+
+	setvbuf(stdout, NULL, _IOLBF, 0);
+	fd = open(scratch, O_RDWR | O_CREAT | O_TRUNC, 0600);
+	if (fd < 0) {
+		perror(scratch);
+		return 2;
+	}
+	for (size_t i = 0; i < sizeof block; i++)
+		block[i] = pattern(i);
+	if (write(fd, block, sizeof block) != sizeof block) {
+		perror("mmutest: write");
+		return 2;
+	}
+
+	check("running in user mode with interrupts on", user_psr(read_psr()));
+	test_tls();
+	test_sigreturn_psr();
+	test_ptrace_psr();
+	test_user_copies(fd);
+	test_protection();
+	test_demand_paging();
+	test_atomic_sizes();
+	test_atomic_faults();
+
+	close(fd);
+	unlink(scratch);
+	printf("mmutest: %d passed, %d failed\n", passed, failed);
+	return failed ? 1 : 0;
+}

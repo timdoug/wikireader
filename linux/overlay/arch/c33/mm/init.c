@@ -4,10 +4,12 @@
 #include <linux/memblock.h>
 #include <linux/mm.h>
 
+#ifndef CONFIG_MMU
 void __init paging_init(void)
 {
 	high_memory = (void *)(memory_end & PAGE_MASK);
 }
+#endif
 
 void __init arch_zone_limits_init(unsigned long *max_zone_pfn)
 {
