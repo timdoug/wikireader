@@ -1,0 +1,40 @@
+// Overlay applied with the C33 Linux machine's bitstream by xmutil/dfx-mgr
+// on the KV260. pl_clk0 runs at 100 MHz, and the fabric makes from it the
+// clock of the machine and the machine's three AXI ports. The AFI widths match the
+// 128-bit HPM0 FPD and HP0 FPD ports. The machine's registers sit at
+// 0xa0000000, the guest RAM window at 0x400000000, and the interrupt is
+// pl_ps_irq0[0], GIC SPI 89.
+/dts-v1/;
+/plugin/;
+
+&fpga_full {
+	#address-cells = <2>;
+	#size-cells = <2>;
+	firmware-name = "kv260-c33-linux.bit.bin";
+	resets = <&zynqmp_reset 116>;
+
+	clocking0: clocking0 {
+		compatible = "xlnx,fclk";
+		#clock-cells = <0>;
+		clocks = <&zynqmp_clk 71>;
+		assigned-clocks = <&zynqmp_clk 71>;
+		assigned-clock-rates = <99999001>;
+		clock-output-names = "fabric_clk";
+	};
+
+	afi0: afi0 {
+		compatible = "xlnx,afi-fpga";
+		config-afi = <0 0>, <1 0>, <2 0>, <3 0>, <4 0>, <5 0>, <6 0>, <7 0>,
+			     <8 0>, <9 0>, <10 0>, <11 0>, <12 0>, <13 0>, <14 0xa00>,
+			     <15 0x000>;
+	};
+
+	c33-linux@a0000000 {
+		compatible = "wikireader,kv260-c33-linux";
+		reg = <0x0 0xa0000000 0x0 0x10000>,
+		      <0x4 0x00000000 0x0 0x80000000>;
+		interrupt-parent = <&gic>;
+		interrupts = <0 89 4>;
+		clocks = <&clocking0>;
+	};
+};

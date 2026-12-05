@@ -1,28 +1,38 @@
-# The KV260 WikiReader's ARM side, built on the board (Ubuntu for Kria):
+# The ARM side of the KV260 fabrics, built on the board (Ubuntu for Kria):
+# wikireaderd for the WikiReader and c33-linuxd for the C33 Linux machine.
 #
 #   sudo apt install build-essential libsdl2-dev device-tree-compiler \
 #       linux-headers-$(uname -r)
 #   make && sudo make install
 #
 # install puts the bitstream, overlay and shell.json in xmutil's directory for
-# the kv260-wikireader app, the driver under /lib/modules, and wikireaderd in
-# /usr/local/bin. BITSTREAM is kv260-wikireader.bit.bin from the Vivado
-# build (kv260/fpga/build.tcl).
+# the kv260-wikireader app, the driver under /lib/modules, and wikireaderd and
+# c33-linuxd in /usr/local/bin. BITSTREAM is kv260-wikireader.bit.bin from
+# the Vivado build (kv260/fpga/build.tcl). install-c33-linux does the same
+# for the kv260-c33-linux app with C33_BITSTREAM, kv260-c33-linux.bit.bin
+# from kv260/fpga/linux.tcl.
 
 CFLAGS ?= -O2 -Wall -Wextra
 SDL_CFLAGS = $(shell pkg-config --cflags sdl2)
 SDL_LIBS = $(shell pkg-config --libs sdl2)
 KDIR ?= /lib/modules/$(shell uname -r)/build
 BITSTREAM ?= kv260-wikireader.bit.bin
+C33_BITSTREAM ?= kv260-c33-linux.bit.bin
 FIRMWARE := /lib/firmware/xilinx/kv260-wikireader
+C33_FIRMWARE := /lib/firmware/xilinx/kv260-c33-linux
+VIRTIO := ../virtio/virtio.c ../virtio/blk.c ../virtio/net.c ../virtio/input.c
 
-.PHONY: all module install clean
-all: wikireaderd kv260-wikireader.dtbo module
+.PHONY: all module install install-c33-linux clean
+all: wikireaderd c33-linuxd kv260-wikireader.dtbo kv260-c33-linux.dtbo module
 
 wikireaderd: wikireaderd.c ../host/wrhost.c ../host/wrhost.h
 	$(CC) $(CFLAGS) -I../host $(SDL_CFLAGS) -o $@ wikireaderd.c ../host/wrhost.c $(SDL_LIBS) -lpthread
 
-kv260-wikireader.dtbo: kv260-wikireader.dtso
+c33-linuxd: c33-linuxd.c ../host/c33linux.c ../host/c33linux.h $(VIRTIO) ../virtio/virtio.h
+	$(CC) $(CFLAGS) -Wno-unused-parameter -I../virtio -I../host -o $@ c33-linuxd.c \
+		../host/c33linux.c $(VIRTIO)
+
+%.dtbo: %.dtso
 	dtc -@ -I dts -O dtb -o $@ $<
 
 module:
@@ -34,8 +44,17 @@ install: all
 	install -m 644 kv260-wikireader.dtbo shell.json $(FIRMWARE)/
 	$(MAKE) -C $(KDIR) M=$(CURDIR)/driver modules_install
 	depmod -a
-	install -m 755 wikireaderd /usr/local/bin/
+	install -m 755 wikireaderd c33-linuxd /usr/local/bin/
+
+install-c33-linux: all
+	install -d $(C33_FIRMWARE)
+	install -m 644 $(C33_BITSTREAM) $(C33_FIRMWARE)/kv260-c33-linux.bit.bin
+	install -m 644 kv260-c33-linux.dtbo $(C33_FIRMWARE)/
+	install -m 644 shell.json $(C33_FIRMWARE)/
+	$(MAKE) -C $(KDIR) M=$(CURDIR)/driver modules_install
+	depmod -a
+	install -m 755 c33-linuxd /usr/local/bin/
 
 clean:
-	rm -f wikireaderd kv260-wikireader.dtbo
+	rm -f wikireaderd c33-linuxd kv260-wikireader.dtbo kv260-c33-linux.dtbo
 	$(MAKE) -C $(KDIR) M=$(CURDIR)/driver clean

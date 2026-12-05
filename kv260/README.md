@@ -374,6 +374,10 @@ the `root=` device from the tree's command line, `/dev/vda`.
   the same code.
 - `../emulator/src/kv260.c`: `wremu-kv260`, the machine in the emulator,
   with libslirp for the network (`make -C emulator wremu-kv260`).
+- `rtl/kv260_c33_linux.sv`, `sim/linux_test.cpp`: the machine in the
+  fabric and the Verilator testbench (see "The fabric" below).
+- `host/c33linux.c`: the loader shared by the testbench and the daemon.
+- `arm/c33-linuxd.c`: the ARM-side daemon on the board.
 - `tools/nettest.c`: brings `eth0` up on slirp's network and fetches a page
   over HTTP, for images without network tools.
 - `tools/net-test.py`: boots `wremu-kv260` with slirp and checks that a page
@@ -457,3 +461,57 @@ The whole test, mmutest and the compiler tests, takes about 17 minutes.
 `RTL_TRACE=N` lists each instruction retired from cycle N on, with the
 registers, on stderr. `make -C rtl test-mmu` runs `rtl/mmu_test.S` on the
 RTL in lockstep with the emulator's core.
+
+## The fabric
+
+`rtl/kv260_c33_linux.sv` is the machine in the fabric: the extended core
+and the translation unit, the S1C33E07 blocks of `rtl/kv260_linux_io.sv`,
+the internal RAM in block RAM, a boot ROM (`rtl/linux_boot.S`), and the
+guest RAM in the PS DDR through the first-level cache of the Primer build
+and the second-level cache of the WikiReader build. Accesses to
+`0x00400000-0x004fffff` wait in a one-entry slot for the ARM, which serves
+the virtio devices and the power register with the code of `virtio/`. The
+ARM reaches guest RAM through a window port whose accesses pass through
+both caches, so the virtio copies read and write the data the core uses.
+A console byte from the ARM is sent only after the guest has read the
+previous one from the serial channel's receive buffer, so console input is
+never overrun.
+
+The ARM's loader writes the kernel and the device tree through the window
+while the core is held in reset, then the tree's address and the entry
+point, which the boot ROM loads into `%r7` and jumps to. The register
+block is listed at the top of `rtl/kv260_c33_linux.sv`;
+`host/c33linux.c` is the loader, shared by the testbench and the daemon,
+and sets the tree's memory node to the guest RAM given to the machine.
+
+`make -C kv260 linux-test` builds `kv260/build/linux-test`, the fabric in
+Verilator with the ARM side played over the AXI ports and the PS DDR
+modelled behind the HP port. It takes wremu-kv260's command line and
+`-m MIB` for the guest RAM, so `tools/mmu-test.py` drives it:
+
+```sh
+make -C kv260 linux-test
+kv260/tools/mmu-test.py --disk root.img --emulator kv260/build/linux-test \
+	--ram 256 --timeout 10800
+```
+
+`LINUX_TEST_PROGRESS=N` prints the clock count and the last retired PC
+every N clocks.
+
+### On the board
+
+`make -C kv260 fpga-linux` builds `kv260-c33-linux.bit.bin` in the Vivado
+VM (`fpga/linux.tcl`). On the board, the driver allocates the guest RAM
+from CMA (`ram_mib`, 256 MiB by default) and the daemon `c33-linuxd`
+loads the kernel, serves the devices and makes the terminal the C33's
+console:
+
+```sh
+cd arm && make && sudo make install-c33-linux C33_BITSTREAM=../kv260-c33-linux.bit.bin
+sudo xmutil unloadapp
+sudo xmutil loadapp kv260-c33-linux
+sudo c33-linuxd -x -k vmlinux -d kv260.dtb -b root.img
+```
+
+`-t TAP` connects the network device to an existing TAP interface. For
+more guest RAM, load the module with `ram_mib=N`; CMA must hold it.
