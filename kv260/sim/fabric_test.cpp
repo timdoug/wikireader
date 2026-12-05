@@ -12,14 +12,21 @@
 //     --result-row N     result row tapped after the search, 1-5 (2)
 //     --clocks N         CPU clocks before giving up
 //     --until TEXT       stop when the console shows TEXT
-//     --ddr-latency N    AXI clocks from a read address to its data (24)
+//     --ddr-latency N    AXI clocks from a read address to its data (240 ns:
+//                        24 at 100 MHz, 34 on a 140 MHz CPU clock)
 //     --type-after MARKER TEXT
 //                        type TEXT and Enter on the serial console one
 //                        second after the console shows MARKER
 //     --taps-after MARKER "X,Y X,Y"
 //                        tap the panel at each point, one a second, from one
 //                        second after the console shows MARKER
-//   The two step options repeat, and each step runs once.
+//     --profile-at TEXT  print the cycle profile since the previous mark
+//                        when the console shows TEXT
+//     --until-frame REF  stop when the captured panel matches REF
+//     --profile-every MS print the cycle profile of each MS of guest time
+//   The step and profile options repeat, and each runs once. The run ends
+//   with the clock of the panel's last change and the profile since the
+//   last mark.
 #include "Vkv260_wikireader.h"
 #include "Vkv260_wikireader___024root.h"
 #include "verilated.h"
@@ -38,9 +45,20 @@
 extern "C" bool touch_key_pos(char ch, int *x, int *y);
 
 namespace {
-constexpr unsigned clock_hz = 60'000'000;
-// Picoseconds per half period: the CPU at 60 MHz, the AXI side at 100 MHz.
-constexpr uint64_t cpu_half = 8333, axi_half = 5000;
+#ifndef KV260_CLOCK_HZ
+#define KV260_CLOCK_HZ 140000000
+#endif
+#ifndef KV260_SAME_CLOCK
+#define KV260_SAME_CLOCK 0
+#endif
+constexpr unsigned clock_hz = KV260_CLOCK_HZ;
+// Picoseconds per half period of the WikiReader clock and of the 100 MHz
+// AXI clock. With KV260_SAME_CLOCK the fabric's AXI master runs on the
+// WikiReader clock and the DDR model steps on its edges.
+constexpr uint64_t cpu_half = 500'000'000'000ull / clock_hz;
+constexpr uint64_t axi_half = KV260_SAME_CLOCK ? ~0ull / 4 : 5000;
+// The DDR model's read latency, 240 ns, in AXI clocks.
+constexpr unsigned default_latency = KV260_SAME_CLOCK ? (240 * (clock_hz / 1000) + 500'000) / 1'000'000 : 24;
 constexpr uint64_t ram_physical = 0x0000'0008'7c00'0000ull;
 using Pixels = std::array<uint8_t, WR_WIDTH * WR_HEIGHT>;
 
@@ -67,20 +85,80 @@ bool save_frame(const char *path, const Pixels &pixels)
     return std::fclose(file) == 0 && ok;
 }
 
+// Each CPU clock is counted once: a retired instruction, the fetch port
+// waiting on DDR, a data access waiting on DDR, one waiting on a peripheral
+// or DMA, sleep, or other. The execute steps are the core's profile_step.
+struct Profile {
+    uint64_t cycles = 0, retired = 0, spi = 0, fetch_wait = 0, data_wait = 0;
+    uint64_t local_wait = 0, sleeping = 0, ddr_reads = 0, ddr_writes = 0, sd_blocks = 0;
+    uint64_t l2_misses = 0, l2_writebacks = 0, l2_reads = 0, l2_writes = 0;
+    std::array<uint64_t, 16> steps{};
+
+    void count(unsigned activity, bool retire, unsigned step)
+    {
+        ++cycles;
+        ++steps[step & 15];
+        spi += (activity & 16) != 0;
+        if (retire)
+            ++retired;
+        else if (activity & 1)
+            ++fetch_wait;
+        else if (activity & 2)
+            ++data_wait;
+        else if (activity & 4)
+            ++local_wait;
+        else if (activity & 8)
+            ++sleeping;
+    }
+
+    uint64_t other() const { return cycles - retired - fetch_wait - data_wait - local_wait - sleeping; }
+
+    void report(const char *phase, const Profile &start) const
+    {
+        uint64_t n = cycles - start.cycles;
+        auto pct = [n](uint64_t v) { return n ? 100.0 * double(v) / double(n) : 0.0; };
+        std::printf("\n[profile %s: %.1f ms, %llu cycles; retired %.1f%%, ddr_fetch_wait %.1f%%, "
+                    "ddr_data_wait %.1f%%, local_wait %.1f%%, sleep %.1f%%, other %.1f%%; "
+                    "sd_spi_active %.1f%%; %llu DDR reads, %llu writes, %llu SD blocks; "
+                    "L2 %llu reads, %llu writes, %llu misses, %llu writebacks]\n",
+                    phase, double(n) / (clock_hz / 1000), (unsigned long long)n,
+                    pct(retired - start.retired), pct(fetch_wait - start.fetch_wait),
+                    pct(data_wait - start.data_wait), pct(local_wait - start.local_wait),
+                    pct(sleeping - start.sleeping), pct(other() - start.other()), pct(spi - start.spi),
+                    (unsigned long long)(ddr_reads - start.ddr_reads),
+                    (unsigned long long)(ddr_writes - start.ddr_writes),
+                    (unsigned long long)(sd_blocks - start.sd_blocks),
+                    (unsigned long long)(l2_reads - start.l2_reads),
+                    (unsigned long long)(l2_writes - start.l2_writes),
+                    (unsigned long long)(l2_misses - start.l2_misses),
+                    (unsigned long long)(l2_writebacks - start.l2_writebacks));
+        static const char *const names[] = {"run", "stack", "jump", "mul_shift", "sequence", "memory",
+                                            "port_busy", "redirect_wait", "after_load", "after_redirect",
+                                            "starved", "asleep"};
+        std::printf("[execute %s:", phase);
+        for (unsigned i = 0; i < 12; ++i)
+            std::printf(" %s %.1f%%", names[i], pct(steps[i] - start.steps[i]));
+        std::printf("]\n");
+        std::fflush(stdout);
+    }
+};
+
 struct Sim {
     Vkv260_wikireader top;
     uint64_t now = 0, next_cpu = cpu_half, next_axi = axi_half;
     uint64_t cpu_clocks = 0;
     std::vector<uint8_t> ram = std::vector<uint8_t>(WR_RAM_SIZE);
-    unsigned latency = 24;
+    unsigned latency = default_latency;
     uint64_t axi_clocks = 0;
-    struct Read { uint64_t due; uint64_t addr; };
+    struct Read { uint64_t due; uint64_t addr; unsigned beats; };
     std::deque<Read> reads;
     std::deque<uint64_t> write_addr;
-    struct WriteData { std::array<uint32_t, 4> data; uint32_t strb; };
+    unsigned write_beat = 0;
+    struct WriteData { std::array<uint32_t, 4> data; uint32_t strb; bool last; };
     std::deque<WriteData> write_data;
     std::deque<uint64_t> responses;
     unsigned ddr_reads = 0, ddr_writes = 0;
+    Profile profile;
     std::string console;
     uint32_t last_pc = 0;
 
@@ -101,22 +179,33 @@ struct Sim {
     void axi_before_edge()
     {
         auto &t = top;
-        if (t.m_axi_awvalid && t.m_axi_awready)
+        if (t.m_axi_awvalid && t.m_axi_awready) {
             write_addr.push_back(t.m_axi_awaddr);
+            ++ddr_writes;
+            ++profile.ddr_writes;
+        }
         if (t.m_axi_wvalid && t.m_axi_wready) {
             WriteData d;
             for (unsigned i = 0; i < 4; ++i)
                 d.data[i] = t.m_axi_wdata[i];
             d.strb = t.m_axi_wstrb;
+            d.last = t.m_axi_wlast;
             write_data.push_back(d);
         }
-        if (t.m_axi_arvalid && t.m_axi_arready)
-            reads.push_back({axi_clocks + latency, uint64_t(t.m_axi_araddr)});
+        if (t.m_axi_arvalid && t.m_axi_arready) {
+            reads.push_back({axi_clocks + latency, uint64_t(t.m_axi_araddr), unsigned(t.m_axi_arlen) + 1});
+            ++ddr_reads;
+            ++profile.ddr_reads;
+        }
         if (t.m_axi_bvalid && t.m_axi_bready)
             responses.pop_front();
         if (t.m_axi_rvalid && t.m_axi_rready) {
-            reads.pop_front();
-            ++ddr_reads;
+            Read &r = reads.front();
+            r.addr += 16;
+            // The beats of a burst follow each other.
+            r.due = axi_clocks + 1;
+            if (--r.beats == 0)
+                reads.pop_front();
         }
     }
 
@@ -125,15 +214,18 @@ struct Sim {
         auto &t = top;
         ++axi_clocks;
         while (!write_addr.empty() && !write_data.empty()) {
-            uint8_t *p = guest(write_addr.front(), 16);
+            uint8_t *p = guest(write_addr.front() + 16 * write_beat, 16);
             const auto &d = write_data.front();
             for (unsigned i = 0; i < 16; ++i)
                 if (d.strb & (1u << i))
                     p[i] = uint8_t(d.data[i / 4] >> (8 * (i % 4)));
-            responses.push_back(axi_clocks + 4);
-            write_addr.pop_front();
+            ++write_beat;
+            if (d.last) {
+                responses.push_back(axi_clocks + 4);
+                write_addr.pop_front();
+                write_beat = 0;
+            }
             write_data.pop_front();
-            ++ddr_writes;
         }
         // Ready signals stall now and then.
         t.m_axi_awready = axi_clocks % 7 != 3;
@@ -143,7 +235,7 @@ struct Sim {
         t.m_axi_bresp = 0;
         t.m_axi_rvalid = !reads.empty() && reads.front().due <= axi_clocks;
         t.m_axi_rresp = 0;
-        t.m_axi_rlast = 1;
+        t.m_axi_rlast = !reads.empty() && reads.front().beats == 1;
         if (t.m_axi_rvalid) {
             const uint8_t *p = guest(reads.front().addr, 16);
             for (unsigned i = 0; i < 4; ++i) {
@@ -172,12 +264,25 @@ struct Sim {
         } else {
             now = next_cpu;
             next_cpu += cpu_half;
+            bool rising = !top.clk;
+            unsigned activity = 0, step = 0;
+            if (rising) {
+                activity = top.rootp->kv260_wikireader__DOT__profile_activity;
+                step = top.rootp->kv260_wikireader__DOT__soc__DOT__soc__DOT__core__DOT__profile_step;
+            }
+            if (KV260_SAME_CLOCK && rising)
+                axi_before_edge();
             top.clk = !top.clk;
             top.eval();
+            if (KV260_SAME_CLOCK && rising) {
+                axi_after_edge();
+                top.eval();
+            }
             if (top.clk) {
                 ++cpu_clocks;
                 if (top.retire_valid)
                     last_pc = top.retire_pc;
+                profile.count(activity, top.retire_valid, step);
             }
         }
     }
@@ -280,9 +385,13 @@ bool parse_taps(const char *list, std::vector<Tap> &taps)
 int main(int argc, char **argv)
 {
     const char *query = "apple", *until = nullptr;
-    unsigned result_row = 2, latency = 24;
+    unsigned result_row = 2, latency = default_latency;
     uint64_t limit = 0;
     std::vector<Step> steps;
+    struct Mark { std::string text; size_t from = 0; bool done = false; };
+    std::vector<Mark> marks;
+    const char *until_frame = nullptr;
+    unsigned profile_every = 0;
     while (argc > 2 && argv[1][0] == '-' && argv[1][1] == '-') {
         std::string option = argv[1];
         if ((option == "--type-after" || option == "--taps-after") && argc > 3) {
@@ -301,6 +410,12 @@ int main(int argc, char **argv)
         }
         if (option == "--query")
             query = argv[2];
+        else if (option == "--profile-at")
+            marks.push_back({argv[2]});
+        else if (option == "--until-frame")
+            until_frame = argv[2];
+        else if (option == "--profile-every")
+            profile_every = unsigned(std::strtoul(argv[2], nullptr, 10));
         else if (option == "--result-row")
             result_row = unsigned(std::strtoul(argv[2], nullptr, 10));
         else if (option == "--clocks")
@@ -317,6 +432,7 @@ int main(int argc, char **argv)
     if (argc < 3 || argc > 6 || result_row < 1 || result_row > 5) {
         std::fputs("usage: fabric-test [--query TEXT] [--result-row N] [--clocks N] [--until TEXT] "
                    "[--ddr-latency N] [--type-after MARKER TEXT] [--taps-after MARKER \"X,Y ...\"] "
+                   "[--profile-at TEXT] [--until-frame REF] [--profile-every MS] "
                    "card.img output.pgm [keyboard.pgm [search.pgm [article.pgm]]]\n", stderr);
         return 2;
     }
@@ -327,6 +443,11 @@ int main(int argc, char **argv)
             std::fprintf(stderr, "%s: expected a 240x208 binary PGM\n", argv[3 + i]);
             return 2;
         }
+    Pixels final_frame{};
+    if (until_frame && !load_frame(until_frame, final_frame)) {
+        std::fprintf(stderr, "%s: expected a 240x208 binary PGM\n", until_frame);
+        return 2;
+    }
     std::vector<Tap> taps;
     for (const char *ch = query; *ch; ++ch) {
         int x, y;
@@ -373,7 +494,9 @@ int main(int argc, char **argv)
     int result = 1;
     size_t until_from = 0;
     std::string typing;
-    uint64_t typing_at = 0;
+    uint64_t typing_at = 0, last_change = 0, next_ms = 0;
+    uint64_t next_slice = uint64_t(profile_every) * (clock_hz / 1000);
+    Profile mark_profile, slice_profile;
     while (sim.cpu_clocks < limit) {
         sim.cpu_clock();
         if (t.irq) {
@@ -402,8 +525,39 @@ int main(int argc, char **argv)
             }
             until_from = sim.console.size();
         }
-        if (sim.cpu_clocks % (clock_hz / 1000))
+        // AXI-Lite accesses advance the clock by several cycles at a time,
+        // so each check runs at the first clock past its deadline.
+        if (sim.cpu_clocks < next_ms)
             continue;
+        next_ms = (sim.cpu_clocks / (clock_hz / 1000) + 1) * (clock_hz / 1000);
+        if (profile_every && sim.cpu_clocks >= next_slice) {
+            next_slice += uint64_t(profile_every) * (clock_hz / 1000);
+            char name[32];
+            std::snprintf(name, sizeof name, "to %.0f ms", double(sim.cpu_clocks) / (clock_hz / 1000));
+            sim.profile.sd_blocks = host.fills;
+            sim.profile.l2_misses = sim.top.rootp->kv260_wikireader__DOT__l2_misses;
+            sim.profile.l2_writebacks = sim.top.rootp->kv260_wikireader__DOT__l2_writebacks;
+            sim.profile.l2_reads = sim.top.rootp->kv260_wikireader__DOT__l2_reads;
+            sim.profile.l2_writes = sim.top.rootp->kv260_wikireader__DOT__l2_writes;
+            sim.profile.report(name, slice_profile);
+            slice_profile = sim.profile;
+        }
+        for (Mark &mark : marks) {
+            if (mark.done)
+                continue;
+            if (sim.console.find(mark.text, mark.from) == std::string::npos) {
+                mark.from = sim.console.size() > mark.text.size() ? sim.console.size() - mark.text.size() : 0;
+                continue;
+            }
+            mark.done = true;
+            sim.profile.sd_blocks = host.fills;
+            sim.profile.l2_misses = sim.top.rootp->kv260_wikireader__DOT__l2_misses;
+            sim.profile.l2_writebacks = sim.top.rootp->kv260_wikireader__DOT__l2_writebacks;
+            sim.profile.l2_reads = sim.top.rootp->kv260_wikireader__DOT__l2_reads;
+            sim.profile.l2_writes = sim.top.rootp->kv260_wikireader__DOT__l2_writes;
+            sim.profile.report(mark.text.c_str(), mark_profile);
+            mark_profile = sim.profile;
+        }
         for (Step &step : steps) {
             if (step.done)
                 continue;
@@ -428,15 +582,23 @@ int main(int argc, char **argv)
         // emulator's X11 runner.
         if (!typing.empty() && sim.cpu_clocks >= typing_at && wrhost_console_write(&host, uint8_t(typing[0]))) {
             typing.erase(0, 1);
-            typing_at = sim.cpu_clocks + 200'000;
+            typing_at = sim.cpu_clocks + clock_hz / 300;
         }
         if (wrhost_status(&host) & WR_STATUS_FAULT) {
             std::fprintf(stderr, "CPU fault after PC %08x\n", sim.last_pc);
             break;
         }
         sim.image(image);
-        if (image != last)
+        if (image != last) {
             last = image;
+            last_change = sim.cpu_clocks;
+        }
+        if (until_frame && image == final_frame) {
+            std::printf("\nThe panel matched %s after %llu clocks, %.1f ms\n", until_frame,
+                        (unsigned long long)sim.cpu_clocks, double(sim.cpu_clocks) / (clock_hz / 1000));
+            result = 0;
+            break;
+        }
         if (stage >= stages)
             continue;
         if (image != expected[stage])
@@ -484,6 +646,14 @@ int main(int argc, char **argv)
                      sim.last_pc, (unsigned long long)sim.cpu_clocks, stage, (unsigned long long)host.fills);
     if (!save_frame(argv[2], last))
         result = 1;
+    sim.profile.sd_blocks = host.fills;
+            sim.profile.l2_misses = sim.top.rootp->kv260_wikireader__DOT__l2_misses;
+            sim.profile.l2_writebacks = sim.top.rootp->kv260_wikireader__DOT__l2_writebacks;
+            sim.profile.l2_reads = sim.top.rootp->kv260_wikireader__DOT__l2_reads;
+            sim.profile.l2_writes = sim.top.rootp->kv260_wikireader__DOT__l2_writes;
+    sim.profile.report("end", mark_profile);
+    std::printf("The panel last changed after %llu clocks, %.1f ms\n", (unsigned long long)last_change,
+                double(last_change) / (clock_hz / 1000));
     std::printf("AXI errors %u, SD blocks queued %u, written %u\n", sim.lite_read(WR_AXI_ERRORS),
                 sim.lite_read(WR_SD_READS), sim.lite_read(WR_SD_WRITES));
     wrhost_close_card(&host);

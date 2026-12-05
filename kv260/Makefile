@@ -11,7 +11,9 @@ VERILATOR ?= verilator
 VERILATOR_JOBS ?= 4
 CROSS_COMPILE ?= $(abspath ../host-tools/toolchain-c33/work/install/bin)/c33-epson-elf-
 FLASH ?= $(abspath ../samo-lib/mbr/flash.rom)
-CACHE_INDEX_BITS ?= 10
+CACHE_INDEX_BITS ?= 12
+SAME_CLOCK ?= 1
+CLOCK_HZ ?= 140000000
 
 RTL_DIR := ../rtl
 PRIMER := $(RTL_DIR)/boards/tang_primer_20k
@@ -23,7 +25,7 @@ SOC_RTL := c33_core.sv wikireader_boot_io.sv wikireader_console.sv wikireader_gp
 	build/primer-stock/flash_payload.sv boards/tang_primer_20k/i2c_byte.sv \
 	boards/tang_primer_20k/gt911.sv boards/tang_primer_20k/touch_input.sv \
 	boards/tang_primer_20k/ddr3_cache.sv boards/tang_primer_20k/stock_soc.sv
-KV260_RTL := rtl/kv260_sd_card.sv rtl/kv260_app_axi.sv rtl/kv260_uart.sv rtl/kv260_wikireader.sv
+KV260_RTL := rtl/kv260_sd_card.sv rtl/kv260_l2.sv rtl/kv260_uart.sv rtl/kv260_wikireader.sv
 GENERATED := build/c33_decode.svh build/primer-stock/boot.hex build/primer-stock/ram.hex \
 	build/primer-stock/flash.stamp
 EMU_OBJS := $(addprefix build/sim/,$(addsuffix .o,c33 frontend mem elf uart sdcard periph lcd \
@@ -46,8 +48,9 @@ $(FABRIC_TEST): generated $(KV260_RTL) sim/fabric_test.cpp host/wrhost.c host/wr
 	rm -f $@
 	cd $(RTL_DIR) && $(VERILATOR) --cc --exe --build -j $(VERILATOR_JOBS) \
 		--Mdir $(abspath $(BUILD))/verilated --top-module kv260_wikireader \
-		-GCACHE_INDEX_BITS=$(CACHE_INDEX_BITS) -Ibuild -O3 -Wno-fatal -Wno-lint -Wno-style \
-		-CFLAGS "-I$(abspath host) -I$(abspath ../emulator/src)" \
+		-GCACHE_INDEX_BITS=$(CACHE_INDEX_BITS) -GSAME_CLOCK=$(SAME_CLOCK) -GCLOCK_HZ=$(CLOCK_HZ) \
+		-Ibuild -O3 -Wno-fatal -Wno-lint -Wno-style \
+		-CFLAGS "-I$(abspath host) -I$(abspath ../emulator/src) -DKV260_SAME_CLOCK=$(SAME_CLOCK) -DKV260_CLOCK_HZ=$(CLOCK_HZ)" \
 		-LDFLAGS "$(addprefix $(abspath $(RTL_DIR))/,$(EMU_OBJS)) $(SDL_LIBS)" \
 		-o $(abspath $@) $(SOC_RTL) $(addprefix $(abspath .)/,$(KV260_RTL)) \
 		$(abspath sim/fabric_test.cpp) $(abspath host/wrhost.c)

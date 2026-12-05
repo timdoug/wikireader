@@ -1,7 +1,9 @@
 // Verilog shell around kv260_wikireader for a Vivado block design. A block
 // design's module reference must be a Verilog or VHDL module. The attributes name
 // the AXI interfaces, their clocks and resets, and the interrupt.
-module kv260_wikireader_bd (
+module kv260_wikireader_bd #(
+    parameter integer CLOCK_HZ = 140000000
+) (
     (* X_INTERFACE_INFO = "xilinx.com:signal:clock:1.0 clk CLK" *)
     (* X_INTERFACE_PARAMETER = "ASSOCIATED_BUSIF s_axi, ASSOCIATED_RESET resetn" *)
     input  wire         clk,
@@ -39,7 +41,7 @@ module kv260_wikireader_bd (
     (* X_INTERFACE_INFO = "xilinx.com:interface:aximm:1.0 s_axi RREADY" *)  input  wire s_axi_rready,
 
     (* X_INTERFACE_INFO = "xilinx.com:interface:aximm:1.0 m_axi AWADDR" *)
-    (* X_INTERFACE_PARAMETER = "PROTOCOL AXI4, DATA_WIDTH 128, ADDR_WIDTH 49, ID_WIDTH 0, MAX_BURST_LENGTH 1, NUM_READ_OUTSTANDING 1, NUM_WRITE_OUTSTANDING 8, SUPPORTS_NARROW_BURST 0" *)
+    (* X_INTERFACE_PARAMETER = "PROTOCOL AXI4, DATA_WIDTH 128, ADDR_WIDTH 49, ID_WIDTH 0, MAX_BURST_LENGTH 4, NUM_READ_OUTSTANDING 1, NUM_WRITE_OUTSTANDING 8, SUPPORTS_NARROW_BURST 0" *)
     output wire [48:0]  m_axi_awaddr,
     (* X_INTERFACE_INFO = "xilinx.com:interface:aximm:1.0 m_axi AWLEN" *)   output wire [7:0] m_axi_awlen,
     (* X_INTERFACE_INFO = "xilinx.com:interface:aximm:1.0 m_axi AWSIZE" *)  output wire [2:0] m_axi_awsize,
@@ -70,7 +72,7 @@ module kv260_wikireader_bd (
     (* X_INTERFACE_INFO = "xilinx.com:interface:aximm:1.0 m_axi RVALID" *)  input  wire m_axi_rvalid,
     (* X_INTERFACE_INFO = "xilinx.com:interface:aximm:1.0 m_axi RREADY" *)  output wire m_axi_rready
 );
-    kv260_wikireader core (
+    kv260_wikireader #(.CLOCK_HZ(CLOCK_HZ)) core (
         .clk(clk), .resetn(resetn), .axi_clk(axi_clk), .axi_resetn(axi_resetn), .irq(irq),
         .s_axi_awaddr(s_axi_awaddr), .s_axi_awvalid(s_axi_awvalid), .s_axi_awready(s_axi_awready),
         .s_axi_wdata(s_axi_wdata), .s_axi_wstrb(s_axi_wstrb), .s_axi_wvalid(s_axi_wvalid),

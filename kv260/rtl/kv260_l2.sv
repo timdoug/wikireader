@@ -1,0 +1,327 @@
+// Second-level cache between the WikiReader cache's DDR3 application port
+// and an AXI4 master on a Zynq UltraScale+ S_AXI_HP port into the PS DDR.
+//
+// 1 MiB, four ways of 4096 sets of 64-byte lines, write-back and
+// write-allocate with tree pseudo-LRU replacement. The data lives in
+// UltraRAM as 128-bit words, the size of the first-level cache's lines,
+// and the tags in block RAM, one word a set. Requests are taken one at a
+// time, which matches the first-level cache's single mailbox. The tags and
+// all four ways are read together, so a read hit is answered in the clock
+// after its request and a write hit takes two. A miss writes a dirty victim back as
+// a four-beat burst, then reads the line as a four-beat burst once every
+// write has its response, because AXI orders reads and writes
+// independently. The display's row reads and the SD DMA's writes reach
+// memory through the first-level cache's port, so they see this cache's
+// contents.
+//
+// The guest RAM is a physically contiguous buffer at ram_base, set by the
+// ARM before the CPU runs. The cache keeps its contents across a guest
+// reset, which leaves the guest's memory as it was, and clears its tags on
+// this clock domain's reset.
+module kv260_l2 #(
+    parameter integer ADDR_BITS = 49
+) (
+    input  wire                 clk, reset,
+    input  wire [63:0]          ram_base,
+
+    // Application port from primer_ddr3_cache.
+    output wire                 app_cmd_ready, app_wr_ready,
+    input  wire                 app_cmd_en, app_wr_en,
+    input  wire [2:0]           app_cmd,
+    input  wire [27:0]          app_addr,
+    input  wire [127:0]         app_wdata,
+    input  wire [15:0]          app_mask,
+    output wire                 app_rd_valid,
+    output wire [127:0]         app_rdata,
+
+    output reg  [ADDR_BITS-1:0] m_axi_awaddr,
+    output wire [7:0]           m_axi_awlen,
+    output wire [2:0]           m_axi_awsize,
+    output wire [1:0]           m_axi_awburst,
+    output wire [3:0]           m_axi_awcache,
+    output wire [2:0]           m_axi_awprot,
+    output reg                  m_axi_awvalid,
+    input  wire                 m_axi_awready,
+    output wire [127:0]         m_axi_wdata,
+    output wire [15:0]          m_axi_wstrb,
+    output wire                 m_axi_wlast,
+    output reg                  m_axi_wvalid,
+    input  wire                 m_axi_wready,
+    input  wire [1:0]           m_axi_bresp,
+    input  wire                 m_axi_bvalid,
+    output wire                 m_axi_bready,
+    output reg  [ADDR_BITS-1:0] m_axi_araddr,
+    output wire [7:0]           m_axi_arlen,
+    output wire [2:0]           m_axi_arsize,
+    output wire [1:0]           m_axi_arburst,
+    output wire [3:0]           m_axi_arcache,
+    output wire [2:0]           m_axi_arprot,
+    output reg                  m_axi_arvalid,
+    input  wire                 m_axi_arready,
+    input  wire [127:0]         m_axi_rdata,
+    input  wire [1:0]           m_axi_rresp,
+    input  wire                 m_axi_rlast,
+    input  wire                 m_axi_rvalid,
+    output wire                 m_axi_rready,
+
+    output reg  [31:0]          errors,
+    output reg  [31:0]          misses, writebacks, reads, writes
+);
+    assign m_axi_awlen = 8'd3;
+    assign m_axi_arlen = 8'd3;
+    assign m_axi_awsize = 3'd4;
+    assign m_axi_arsize = 3'd4;
+    assign m_axi_awburst = 2'b01;
+    assign m_axi_arburst = 2'b01;
+    assign m_axi_awcache = 4'b0011;
+    assign m_axi_arcache = 4'b0011;
+    assign m_axi_awprot = 3'b010;
+    assign m_axi_arprot = 3'b010;
+    assign m_axi_wstrb = 16'hffff;
+    assign m_axi_bready = 1'b1;
+    assign m_axi_rready = 1'b1;
+
+    localparam [3:0] S_CLEAR = 0, S_IDLE = 1, S_LOOKUP = 2, S_WB_READ = 4,
+                     S_WB_SEND = 5, S_FILL_ADDR = 6, S_FILL_DATA = 7, S_FILL_DONE = 8,
+                     S_RELOOK = 9;
+    reg [3:0] state;
+
+    // The first-level cache addresses x16 DDR3 columns: its 16-byte line
+    // number sits above three column bits, with the 16 MiB half in a bank
+    // bit.
+    wire [20:0] app_line = {app_addr[24], app_addr[22:3]};
+    reg req_write;
+    reg [20:0] req_line;
+    reg [127:0] req_wdata;
+    reg [15:0] req_strb;
+    wire [11:0] req_set = req_line[13:2];
+    wire [6:0] req_tag = req_line[20:14];
+    wire [1:0] req_word = req_line[1:0];
+
+    // ------------------------------------------------------------------
+    // Tags: a word a set, {lru[2:0], way 3 .. way 0}, each way
+    // {valid, dirty, tag[6:0]}.
+    // ------------------------------------------------------------------
+    reg [11:0] clear_set;
+    reg [11:0] tag_addr;
+    reg tag_we;
+    reg [38:0] tag_din;
+    reg [38:0] tag_q;
+    reg [38:0] tag_mem [0:4095];
+    always @(posedge clk) begin
+        if (tag_we)
+            tag_mem[tag_addr] <= tag_din;
+        tag_q <= tag_mem[tag_addr];
+    end
+
+    wire [8:0] ways [0:3];
+    genvar wi;
+    generate for (wi = 0; wi < 4; wi = wi + 1) begin : way_fields
+        assign ways[wi] = tag_q[9*wi +: 9];
+    end endgenerate
+
+    // Tree pseudo-LRU: bit 0 points away from the pair used last, bits 1
+    // and 2 away from the way used last within pairs 0-1 and 2-3.
+    function automatic [2:0] touch(input [2:0] lru, input [1:0] way);
+        touch = way[1] ? {way == 2'd2, lru[1], 1'b0} : {lru[2], way == 2'd0, 1'b1};
+    endfunction
+
+    reg [1:0] hit_way, victim;
+    reg hit;
+    always @* begin
+        hit = 0;
+        hit_way = 0;
+        victim = tag_q[36] ? (tag_q[38] ? 2'd3 : 2'd2) : (tag_q[37] ? 2'd1 : 2'd0);
+        for (int w = 3; w >= 0; w--) begin
+            if (ways[w][8] && ways[w][6:0] == req_tag) begin
+                hit = 1;
+                hit_way = w[1:0];
+            end
+        end
+        for (int w = 3; w >= 0; w--)
+            if (!ways[w][8])
+                victim = w[1:0];
+    end
+
+    // ------------------------------------------------------------------
+    // Data: a memory a way, {set, word} addressing 128-bit words.
+    // ------------------------------------------------------------------
+    reg [1:0] fill_way;
+    reg [38:0] tag_saved;
+    reg [6:0] victim_tag;
+    reg [2:0] beat;
+    reg [127:0] writeback [0:3];
+    reg [13:0] d_addr;
+    reg [3:0] d_we;
+    reg [15:0] d_strb;
+    reg [127:0] d_din;
+    wire [127:0] d_q [0:3];
+    generate for (wi = 0; wi < 4; wi = wi + 1) begin : way_data
+        kv260_l2_data data (
+            .clk(clk), .addr(d_addr), .we(d_we[wi]), .strb(d_strb), .din(d_din), .dout(d_q[wi])
+        );
+    end endgenerate
+    assign app_rd_valid = state == S_LOOKUP && hit && !req_write;
+    assign app_rdata = d_q[hit_way];
+
+    always @* begin
+        tag_addr = state == S_CLEAR ? clear_set : state == S_IDLE ? app_line[13:2] : req_set;
+        tag_we = 0;
+        tag_din = 0;
+        d_addr = state == S_IDLE ? app_line[13:0] : {req_set, req_word};
+        d_we = 0;
+        d_strb = req_strb;
+        d_din = req_wdata;
+        case (state)
+            S_CLEAR: tag_we = 1;
+            S_LOOKUP: if (hit) begin
+                tag_we = 1;
+                tag_din = tag_q;
+                tag_din[38:36] = touch(tag_q[38:36], hit_way);
+                if (req_write) begin
+                    tag_din[9*hit_way + 7] = 1'b1;
+                    d_we[hit_way] = 1;
+                end
+            end
+            S_WB_READ: d_addr = {req_set, beat[1:0]};
+            S_FILL_DATA: begin
+                d_addr = {req_set, beat[1:0]};
+                d_we[fill_way] = m_axi_rvalid;
+                d_strb = 16'hffff;
+                d_din = m_axi_rdata;
+            end
+            S_FILL_DONE: begin
+                tag_we = 1;
+                tag_din = tag_saved;
+                tag_din[9*fill_way +: 9] = {2'b10, req_tag};
+            end
+            default: begin end
+        endcase
+    end
+
+    // ------------------------------------------------------------------
+    // Control
+    // ------------------------------------------------------------------
+    assign app_cmd_ready = state == S_IDLE;
+    assign app_wr_ready = state == S_IDLE;
+    reg [1:0] send_beat;
+    assign m_axi_wdata = writeback[send_beat];
+    assign m_axi_wlast = send_beat == 2'd3;
+    reg [7:0] writes_out;
+    wire [63:0] fill_address = ram_base + {39'b0, req_tag, req_set, 6'b0};
+    wire [63:0] victim_address = ram_base + {39'b0, victim_tag, req_set, 6'b0};
+
+    always @(posedge clk) begin
+        if (reset) begin
+            state <= S_CLEAR;
+            clear_set <= 0;
+            m_axi_awvalid <= 0;
+            m_axi_wvalid <= 0;
+            m_axi_arvalid <= 0;
+            writes_out <= 0;
+            errors <= 0;
+            misses <= 0;
+            writebacks <= 0;
+            reads <= 0;
+            writes <= 0;
+        end else begin
+            writes_out <= writes_out + (m_axi_awvalid && m_axi_awready) - m_axi_bvalid;
+            if ((m_axi_bvalid && m_axi_bresp[1]) || (m_axi_rvalid && m_axi_rresp[1]))
+                errors <= errors + 1'b1;
+            case (state)
+                S_CLEAR: begin
+                    clear_set <= clear_set + 1'b1;
+                    if (&clear_set)
+                        state <= S_IDLE;
+                end
+                S_IDLE: if (app_cmd_en) begin
+                    req_write <= app_cmd == 3'b000;
+                    if (app_cmd == 3'b000)
+                        writes <= writes + 1'b1;
+                    else
+                        reads <= reads + 1'b1;
+                    req_line <= app_line;
+                    req_wdata <= app_wdata;
+                    req_strb <= ~app_mask;
+                    state <= S_LOOKUP;
+                end
+                S_LOOKUP: begin
+                    if (hit) begin
+                        state <= S_IDLE;
+                    end else begin
+                        misses <= misses + 1'b1;
+                        fill_way <= victim;
+                        tag_saved <= tag_q;
+                        victim_tag <= ways[victim][6:0];
+                        beat <= 0;
+                        state <= ways[victim][8:7] == 2'b11 ? S_WB_READ : S_FILL_ADDR;
+                    end
+                end
+                // The victim's words come out of the data memory a clock
+                // after their addresses.
+                S_WB_READ: begin
+                    beat <= beat + 1'b1;
+                    if (beat != 0)
+                        writeback[beat[1:0] - 2'd1] <= d_q[fill_way];
+                    if (beat == 4) begin
+                        writebacks <= writebacks + 1'b1;
+                        m_axi_awaddr <= victim_address[ADDR_BITS-1:0];
+                        m_axi_awvalid <= 1;
+                        m_axi_wvalid <= 1;
+                        send_beat <= 0;
+                        state <= S_WB_SEND;
+                    end
+                end
+                S_WB_SEND: begin
+                    if (m_axi_awvalid && m_axi_awready)
+                        m_axi_awvalid <= 0;
+                    if (m_axi_wvalid && m_axi_wready) begin
+                        send_beat <= send_beat + 1'b1;
+                        if (m_axi_wlast)
+                            m_axi_wvalid <= 0;
+                    end
+                    if (!(m_axi_awvalid && !m_axi_awready) &&
+                        !(m_axi_wvalid && !(m_axi_wready && m_axi_wlast)))
+                        state <= S_FILL_ADDR;
+                end
+                S_FILL_ADDR: begin
+                    if (m_axi_arvalid && m_axi_arready) begin
+                        m_axi_arvalid <= 0;
+                        beat <= 0;
+                        state <= S_FILL_DATA;
+                    end else if (!m_axi_arvalid && writes_out == 0 && !m_axi_bvalid) begin
+                        m_axi_araddr <= fill_address[ADDR_BITS-1:0];
+                        m_axi_arvalid <= 1;
+                    end
+                end
+                S_FILL_DATA: if (m_axi_rvalid) begin
+                    beat <= beat + 1'b1;
+                    if (m_axi_rlast)
+                        state <= S_FILL_DONE;
+                end
+                S_FILL_DONE: state <= S_RELOOK;
+                S_RELOOK: state <= S_LOOKUP;
+                default: state <= S_CLEAR;
+            endcase
+        end
+    end
+endmodule
+
+// The data memory: one port, a write enable for each byte, and the old
+// word on the output after a write.
+module kv260_l2_data (
+    input  wire         clk,
+    input  wire [13:0]  addr,
+    input  wire         we,
+    input  wire [15:0]  strb,
+    input  wire [127:0] din,
+    output reg  [127:0] dout
+);
+    (* ram_style = "ultra" *) reg [127:0] mem [0:16383];
+    always @(posedge clk) begin
+        for (int i = 0; i < 16; i++)
+            if (we && strb[i])
+                mem[addr][8*i +: 8] <= din[8*i +: 8];
+        dout <= mem[addr];
+    end
+endmodule

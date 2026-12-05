@@ -1,8 +1,8 @@
 // Overlay applied with the bitstream by xmutil/dfx-mgr on the KV260.
-// pl_clk0 runs the AXI ports at 100 MHz (the fabric makes its 60 MHz from
-// it), the AFI widths match the 128-bit HPM0 FPD and HP0 FPD ports, and
-// the fabric's registers sit at 0xa0000000 with its interrupt on
-// pl_ps_irq0[0], GIC SPI 89.
+// pl_clk0 runs at 100 MHz, and the fabric makes from it the 140 MHz that
+// clocks the WikiReader and both AXI ports. The AFI widths match the
+// 128-bit HPM0 FPD and HP0 FPD ports, and the fabric's registers sit at
+// 0xa0000000 with its interrupt on pl_ps_irq0[0], GIC SPI 89.
 /dts-v1/;
 /plugin/;
 

@@ -2,7 +2,10 @@
 # implementation, and a bitstream for loading from Linux.
 #
 # Run from rtl/ (the RTL reads its memory images from rtl/build):
-#   vivado -mode batch -source ../kv260/fpga/build.tcl -tclargs OUTPUT_DIR
+#   vivado -mode batch -source ../kv260/fpga/build.tcl -tclargs OUTPUT_DIR [MHZ]
+#
+# MHZ, 140 by default, is the WikiReader clock. The 16-bit timers count at
+# the guest's 60 MHz MCLK whatever the clock.
 #
 # The PS configuration matters only for the PL interfaces it enables: the
 # board's boot firmware has already set up the PS, and Linux loads this
@@ -11,6 +14,7 @@
 # interrupt is pl_ps_irq0[0], GIC SPI 89.
 
 set out [lindex $argv 0]
+set mhz [expr {$argc > 1 ? [lindex $argv 1] : 140}]
 set here [file dirname [file normalize [info script]]]
 set kv [file dirname $here]
 set rtl [pwd]
@@ -35,7 +39,7 @@ set soc_files {
 }
 set sources {}
 foreach f $soc_files { lappend sources [file join $rtl $f] }
-foreach f {kv260_sd_card.sv kv260_app_axi.sv kv260_uart.sv kv260_wikireader.sv} {
+foreach f {kv260_sd_card.sv kv260_l2.sv kv260_uart.sv kv260_wikireader.sv} {
     lappend sources [file join $kv rtl $f]
 }
 add_files -norecurse $sources
@@ -44,7 +48,6 @@ add_files -norecurse [file join $rtl build c33_decode.svh]
 set_property file_type {Verilog Header} [get_files c33_decode.svh]
 set_property include_dirs [list [file join $rtl build]] [current_fileset]
 update_compile_order -fileset sources_1
-add_files -fileset constrs_1 -norecurse [file join $kv fpga kv260.xdc]
 
 create_bd_design wr
 set ps [create_bd_cell -type ip -vlnv xilinx.com:ip:zynq_ultra_ps_e ps]
@@ -63,32 +66,31 @@ set_property -dict [list \
 
 set clk [create_bd_cell -type ip -vlnv xilinx.com:ip:clk_wiz clk]
 set_property -dict [list \
-    CONFIG.CLKOUT1_REQUESTED_OUT_FREQ 60 \
+    CONFIG.CLKOUT1_REQUESTED_OUT_FREQ $mhz \
     CONFIG.USE_LOCKED true \
     CONFIG.USE_RESET true \
     CONFIG.RESET_TYPE ACTIVE_LOW \
 ] $clk
 
 set cpu_reset [create_bd_cell -type ip -vlnv xilinx.com:ip:proc_sys_reset cpu_reset]
-set axi_reset [create_bd_cell -type ip -vlnv xilinx.com:ip:proc_sys_reset axi_reset]
 set sc [create_bd_cell -type ip -vlnv xilinx.com:ip:smartconnect registers]
 set_property -dict [list CONFIG.NUM_SI 1 CONFIG.NUM_MI 1 CONFIG.NUM_CLKS 1] $sc
 set wr [create_bd_cell -type module -reference kv260_wikireader_bd wikireader]
+set_property CONFIG.CLOCK_HZ [expr {$mhz * 1000000}] $wr
 
-# Clocks: the PS's 100 MHz for the DDR port, 60 MHz for the WikiReader
-# and its registers. The PS crosses each port's clock itself.
-connect_bd_net [get_bd_pins ps/pl_clk0] [get_bd_pins clk/clk_in1] \
-    [get_bd_pins ps/saxihp0_fpd_aclk] [get_bd_pins axi_reset/slowest_sync_clk] \
-    [get_bd_pins wikireader/axi_clk]
+# Clocks: the PS's 100 MHz pl_clk0 feeds the clocking wizard, and its
+# MHZ output runs the WikiReader, its registers and the DDR port, so the
+# fabric has one clock domain. The PS crosses each port's clock itself.
+connect_bd_net [get_bd_pins ps/pl_clk0] [get_bd_pins clk/clk_in1]
 connect_bd_net [get_bd_pins clk/clk_out1] [get_bd_pins ps/maxihpm0_fpd_aclk] \
-    [get_bd_pins registers/aclk] [get_bd_pins cpu_reset/slowest_sync_clk] \
-    [get_bd_pins wikireader/clk]
+    [get_bd_pins ps/saxihp0_fpd_aclk] [get_bd_pins registers/aclk] \
+    [get_bd_pins cpu_reset/slowest_sync_clk] [get_bd_pins wikireader/clk] \
+    [get_bd_pins wikireader/axi_clk]
 connect_bd_net [get_bd_pins ps/pl_resetn0] [get_bd_pins clk/resetn] \
-    [get_bd_pins axi_reset/ext_reset_in] [get_bd_pins cpu_reset/ext_reset_in]
-connect_bd_net [get_bd_pins clk/locked] [get_bd_pins cpu_reset/dcm_locked] \
-    [get_bd_pins axi_reset/dcm_locked]
-connect_bd_net [get_bd_pins cpu_reset/peripheral_aresetn] [get_bd_pins wikireader/resetn]
-connect_bd_net [get_bd_pins axi_reset/peripheral_aresetn] [get_bd_pins wikireader/axi_resetn]
+    [get_bd_pins cpu_reset/ext_reset_in]
+connect_bd_net [get_bd_pins clk/locked] [get_bd_pins cpu_reset/dcm_locked]
+connect_bd_net [get_bd_pins cpu_reset/peripheral_aresetn] [get_bd_pins wikireader/resetn] \
+    [get_bd_pins wikireader/axi_resetn]
 connect_bd_net [get_bd_pins cpu_reset/interconnect_aresetn] [get_bd_pins registers/aresetn]
 connect_bd_net [get_bd_pins wikireader/irq] [get_bd_pins ps/pl_ps_irq0]
 

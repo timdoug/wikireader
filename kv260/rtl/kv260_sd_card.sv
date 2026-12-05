@@ -19,6 +19,12 @@ module kv260_sd_card (
     // SPI from the WikiReader's SPI controller, mode 0, MSB first.
     input  wire        sck, mosi, cs_n,
     output reg         miso,
+    // The byte link: link_strobe exchanges link_tx for link_rx in place of
+    // eight SCK cycles, whenever link_ready is high.
+    input  wire        link_strobe,
+    input  wire [7:0]  link_tx,
+    output wire        link_ready,
+    output wire [7:0]  link_rx,
 
     // Card description from the ARM: size in 512-byte blocks, and whether
     // writes are kept.
@@ -137,7 +143,8 @@ module kv260_sd_card (
     end
 
     // The data byte after the current one is read ahead. The queue
-    // position moves at most once a byte, which is at least 16 clocks.
+    // position moves at most once a byte, which is at least three clocks
+    // on the byte link and 32 on SCK.
     wire [9:0] next_rel = rel + 10'd1;
     wire [8:0] next_index = next_rel[8:0] - 9'd3;
     reg [1:0] prefetch_lane;
@@ -206,6 +213,11 @@ module kv260_sd_card (
     reg [7:0] in_byte;
     wire rising = !cs_n && sck && !last_sck;
     wire falling = !cs_n && !sck && last_sck;
+    // A strobe stands for a byte's eighth rising edge. The byte after it is
+    // chosen two clocks later, so exchanges come at most every third clock,
+    // and the read ahead of the next data byte keeps up.
+    assign link_rx = out;
+    assign link_ready = !cs_n && selected && !exchange && !load_out && !link_strobe;
 
     // ------------------------------------------------------------------
     // Requests to the ARM
@@ -415,7 +427,10 @@ module kv260_sd_card (
                     selected <= 1;
                     load_out <= 1;
                 end
-                if (rising) begin
+                if (link_strobe) begin
+                    in_byte <= link_tx;
+                    exchange <= 1;
+                end else if (rising) begin
                     shift <= {shift[6:0], mosi};
                     bits <= bits + 1'b1;
                     if (bits == 7) begin

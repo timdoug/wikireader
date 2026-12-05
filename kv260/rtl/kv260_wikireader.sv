@@ -2,11 +2,15 @@
 //
 // The Primer's stock board fabric (C33 core, S1C33E07 peripherals, LCD
 // controller, boot ROM and flash, and the external memory cache) runs at
-// the WikiReader's 60 MHz. Around it:
+// CLOCK_HZ, 140 MHz, with the 16-bit timers counting at the WikiReader's
+// 60 MHz. Around it:
 //
-// - the cache's DDR3 application port goes to the PS DDR through an AXI
-//   HP port (kv260_app_axi.sv), at the ARM's guest RAM buffer;
-// - the SD card is kv260_sd_card.sv, its blocks served by the ARM;
+// - the cache's DDR3 application port goes to a 1 MiB second-level cache
+//   (kv260_l2.sv) and on to the PS DDR through an AXI HP port, at the
+//   ARM's guest RAM buffer;
+// - the SD card is kv260_sd_card.sv, its blocks served by the ARM, and
+//   bytes reach it over the SPI controller's parallel link, a byte every
+//   three clocks, instead of on SCK;
 // - the console and the touch panel's serial line come from ARM FIFOs;
 // - the LCD's 240x208 image is captured from the panel signals into a
 //   bitmap for the ARM to show.
@@ -40,8 +44,14 @@
 //   0x2000-0x3fff  panel image: 208 rows of eight words, bit x of word
 //                  x/32 set for a black pixel
 module kv260_wikireader #(
-    parameter integer CLOCK_HZ = 60000000,
-    parameter integer CACHE_INDEX_BITS = 10,
+    parameter integer CLOCK_HZ = 140000000,
+    // The guest's MCLK, the 16-bit timers' rate.
+    parameter integer TIMER_HZ = 60000000,
+    parameter integer CACHE_INDEX_BITS = 12,
+    // The second-level cache and the AXI master run on clk, and axi_clk
+    // and axi_resetn are unused. The block design then clocks the HP port
+    // with the WikiReader clock.
+    parameter SAME_CLOCK = 1,
     parameter integer ADDR_BITS = 49
 ) (
     input  wire                 clk,
@@ -130,11 +140,22 @@ module kv260_wikireader #(
     wire [127:0] app_wdata, app_rdata;
     wire [15:0] app_mask;
 
+    wire mem_clk = SAME_CLOCK ? clk : axi_clk;
+    wire mem_resetn = SAME_CLOCK ? resetn : axi_resetn;
+    wire sd_link_strobe, sd_link_ready;
+    wire [7:0] sd_link_tx, sd_link_rx;
+`ifdef VERILATOR
+    // The simulation's cycle profile: an SD transfer, sleep, a data access
+    // waiting on a peripheral or DMA, a data access waiting on DDR, and an
+    // empty decode stage during a line fill for the fetch port.
+    wire [4:0] profile_activity /* verilator public_flat_rd */;
+`endif
     wikireader_primer20k_stock_soc #(
-        .GOWIN_RAM(0), .SD_DMA(1), .CACHE_INDEX_BITS(CACHE_INDEX_BITS),
-        .CLOCK_HZ(CLOCK_HZ), .PANEL_DIV(CLOCK_HZ / 9500000)
+        .GOWIN_RAM(0), .SD_DMA(1), .SD_LINK(1), .SAME_CLOCK(SAME_CLOCK),
+        .CACHE_INDEX_BITS(CACHE_INDEX_BITS),
+        .CLOCK_HZ(CLOCK_HZ), .TIMER_HZ(TIMER_HZ), .PANEL_DIV(CLOCK_HZ / 9500000)
     ) soc (
-        .clk(clk), .app_clk(axi_clk), .reset_n(resetn && run),
+        .clk(clk), .app_clk(mem_clk), .reset_n(resetn && run),
         .buttons(buttons), .uart_rx(uart_rx), .touch_rx(touch_rx),
         // The touch bridge's GT911 probe on I2C fails, so touches arrive
         // in the serial protocol.
@@ -143,11 +164,13 @@ module kv260_wikireader #(
         .touch_reset_n(), .touch_int_low(),
         .sd_miso(sd_miso), .uart_tx(uart_tx),
         .sd_clk(sd_clk), .sd_mosi(sd_mosi), .sd_cs_n(sd_cs_n),
+        .sd_link_strobe(sd_link_strobe), .sd_link_tx(sd_link_tx),
+        .sd_link_ready(sd_link_ready), .sd_link_rx(sd_link_rx),
         .led_n({fault_n, sleeping_n}), .lcd_dclk(lcd_dclk), .lcd_de(lcd_de),
         .lcd_hs(lcd_hs), .lcd_vs(lcd_vs), .lcd_bl(), .lcd_r(), .lcd_g(lcd_g), .lcd_b(),
         .retire_valid(retire_valid), .retire_pc(retire_pc),
 `ifdef VERILATOR
-        .profile_activity(),
+        .profile_activity(profile_activity),
 `endif
         .app_calibrated(1'b1), .app_cmd_ready(app_cmd_ready),
         .app_wr_ready(app_wr_ready), .app_rd_valid(app_rd_valid),
@@ -163,12 +186,16 @@ module kv260_wikireader #(
     (* async_reg = "true" *) reg [63:0] base_meta, base_axi;
     (* async_reg = "true" *) reg [1:0] axi_errors_sync;
     wire [31:0] axi_errors;
-    always @(posedge axi_clk) begin
+    always @(posedge mem_clk) begin
         base_meta <= ram_base;
         base_axi <= base_meta;
     end
-    kv260_app_axi #(.ADDR_BITS(ADDR_BITS)) ddr (
-        .clk(axi_clk), .reset(!axi_resetn), .ram_base(base_axi),
+    wire [31:0] l2_misses /* verilator public_flat_rd */;
+    wire [31:0] l2_writebacks /* verilator public_flat_rd */;
+    wire [31:0] l2_reads /* verilator public_flat_rd */;
+    wire [31:0] l2_writes /* verilator public_flat_rd */;
+    kv260_l2 #(.ADDR_BITS(ADDR_BITS)) ddr (
+        .clk(mem_clk), .reset(!mem_resetn), .ram_base(base_axi),
         .app_cmd_ready(app_cmd_ready), .app_wr_ready(app_wr_ready),
         .app_cmd_en(app_cmd_en), .app_wr_en(app_wr_en), .app_cmd(app_cmd),
         .app_addr(app_addr), .app_wdata(app_wdata), .app_mask(app_mask),
@@ -184,7 +211,8 @@ module kv260_wikireader #(
         .m_axi_arvalid(m_axi_arvalid), .m_axi_arready(m_axi_arready),
         .m_axi_rdata(m_axi_rdata), .m_axi_rresp(m_axi_rresp), .m_axi_rlast(m_axi_rlast),
         .m_axi_rvalid(m_axi_rvalid), .m_axi_rready(m_axi_rready),
-        .errors(axi_errors)
+        .errors(axi_errors), .misses(l2_misses), .writebacks(l2_writebacks),
+        .reads(l2_reads), .writes(l2_writes)
     );
     // The error count is read for diagnosis only; a torn value is harmless.
     (* async_reg = "true" *) reg [31:0] errors_meta, errors_cpu;
@@ -204,6 +232,8 @@ module kv260_wikireader #(
     reg [31:0] sd_buffer_wdata;
     kv260_sd_card card (
         .clk(clk), .reset(reset || !run), .sck(sd_clk), .mosi(sd_mosi), .cs_n(sd_cs_n),
+        .link_strobe(sd_link_strobe), .link_tx(sd_link_tx),
+        .link_ready(sd_link_ready), .link_rx(sd_link_rx),
         .miso(sd_miso), .blocks(sd_blocks), .writable(sd_writable),
         .request(sd_request), .request_write(sd_request_write),
         .request_buffer(sd_request_buffer), .request_block(sd_request_block), .done(sd_done),
