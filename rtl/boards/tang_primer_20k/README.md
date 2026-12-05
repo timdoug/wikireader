@@ -22,6 +22,20 @@ backlight rating, and timing against these specs.
 [Sipeed RGB examples](https://github.com/sipeed/TangPrimer-20K-example#rgb_lcd),
 [Dock schematic](https://dl.sipeed.com/TANG/Primer_20K/02_Schematic/).
 
+The Adafruit #1591's 40-pin ribbon fits J7 on the 3713 Dock. The power,
+backlight, RGB and sync pins match. The current WikiReader bitstream drives
+parallel RGB on J7. Its horizontal front porch is two pixel clocks, and
+the #1591 specifies at least four. A picture on this combination still
+needs a bench test. [Panel pinout and timing, pp. 5–8](https://cdn-shop.adafruit.com/product-files/1591/Datasheet.pdf#page=5)
+· [Display timing in RTL](panel_480x272.sv)
+
+The Dock doesn't connect the panel's four analog touch contacts on J7
+(pins 37–40) to a resistive touch controller. Its separate J4 touch
+interface supports a digital GT911. The custom WikiReader carrier routes
+those four contacts to a TSC2007 and needs its own bitstream to read it.
+[Dock schematic, sheet 6](https://www.scribd.com/document/755071776/Tang-Primer-20K-Dock-3713-Schematics)
+· [Carrier connections and bring-up](../../../Circuits/primer20k-adafruit1591/README.md)
+
 ## Program the display test
 
 Install Yosys, nextpnr-himbaechel with the Gowin database, Apicula
