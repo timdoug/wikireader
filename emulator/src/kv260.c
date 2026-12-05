@@ -94,14 +94,38 @@ static uint64_t mono_ns(void)
 	return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
 }
 
-static void *translate(void *ctx, uint64_t addr, uint32_t len)
+/* Guest memory for the virtio devices: the DDR region, by copies. */
+static uint8_t *guest(struct line *l, uint64_t addr, uint32_t len)
 {
-	struct line *l = ctx;
-
 	if (addr < SDRAM_BASE || addr - SDRAM_BASE > l->mem->sdram_size ||
 	    len > l->mem->sdram_size - (addr - SDRAM_BASE))
 		return NULL;
 	return l->mem->sdram + (addr - SDRAM_BASE);
+}
+
+static bool guest_read(void *ctx, uint64_t addr, void *dst, uint32_t len)
+{
+	uint8_t *p = guest(ctx, addr, len);
+
+	if (p)
+		memcpy(dst, p, len);
+	return p != NULL;
+}
+
+static bool guest_write(void *ctx, uint64_t addr, const void *src,
+			uint32_t len)
+{
+	struct line *l = ctx;
+	uint8_t *p = guest(l, addr, len);
+
+	if (!p)
+		return false;
+	memcpy(p, src, len);
+	/* The write hook of the memory is called for the copy too. */
+	if (l->mem->ram_written)
+		l->mem->ram_written(l->mem->ram_written_ctx,
+				    (uint32_t)addr, len);
+	return true;
 }
 
 /*
@@ -146,7 +170,8 @@ static void attach_virtio(unsigned slot, struct virtio_dev *d, unsigned vector)
 	struct line *l = &lines[slot];
 
 	*l = (struct line){ &mem, &itc, vector, false };
-	d->translate = translate;
+	d->read = guest_read;
+	d->write = guest_write;
 	d->set_irq = set_irq;
 	d->ctx = l;
 	mem_add_ext_mmio(&mem, "virtio", KV_VIRTIO + slot * KV_VIRTIO_STRIDE,
@@ -437,7 +462,7 @@ static uint8_t *read_file(const char *path, size_t *len, size_t max)
 static void usage(const char *argv0)
 {
 	fprintf(stderr,
-		"usage: %s -k VMLINUX -d DTB [-b DISK] [-r] [-N] [-x] [-n INSNS]\n"
+		"usage: %s -k VMLINUX -d DTB [-b DISK] [-r] [-N] [-x] [-c] [-n INSNS]\n"
 		"  -k  kernel ELF\n"
 		"  -d  flattened device tree\n"
 		"  -b  disk image for the virtio block device\n"
@@ -445,6 +470,8 @@ static void usage(const char *argv0)
 		"  -N  user-mode network through slirp (10.0.2.0/24)\n"
 		"  -x  extended personality: MMU, privilege, ll.w/sc.w\n"
 		"      (kv260/MMU.md); the default is the C33 PE\n"
+		"  -c  timers count core clocks, not wall time, and an idle\n"
+		"      core skips to the next timer deadline\n"
 		"  -n  stop after this many instructions\n"
 		"The console is stdin and stdout; Ctrl-] ends the run.\n",
 		argv0);
@@ -455,6 +482,7 @@ int main(int argc, char **argv)
 {
 	const char *kernel = NULL, *dtb_path = NULL, *disk = NULL;
 	bool readonly = false, network = false, extended = false;
+	bool core_time = false;
 	unsigned long long limit = 0;
 	uint8_t *dtb;
 	size_t dtb_len;
@@ -469,7 +497,7 @@ int main(int argc, char **argv)
 	bool stdin_ready = false;
 	uint64_t uart_due = 0;
 
-	while ((opt = getopt(argc, argv, "k:d:b:rNxn:")) != -1) {
+	while ((opt = getopt(argc, argv, "k:d:b:rNxcn:")) != -1) {
 		switch (opt) {
 		case 'k': kernel = optarg; break;
 		case 'd': dtb_path = optarg; break;
@@ -477,6 +505,7 @@ int main(int argc, char **argv)
 		case 'r': readonly = true; break;
 		case 'N': network = true; break;
 		case 'x': extended = true; break;
+		case 'c': core_time = true; break;
 		case 'n': limit = strtoull(optarg, NULL, 0); break;
 		default: usage(argv[0]);
 		}
@@ -517,7 +546,8 @@ int main(int argc, char **argv)
 
 	wdt_attach(&mem, &wdt, &cmu, &cpu.clk);
 	timer_attach(&mem, &timer, &cpu.clk, &itc, &cmu);
-	timer_use_wallclock(&timer);
+	if (!core_time)
+		timer_use_wallclock(&timer);
 	uart_set_cmu(&uart, &cmu);
 	uart_set_clock(&uart, &cpu.clk);
 
@@ -603,10 +633,18 @@ int main(int argc, char **argv)
 		if (idle || (++iterations & 0xfff) == 0) {
 			uint32_t timeout = 0;
 			int wait_ms = 0;
-			uint64_t t0 = 0;
+			uint64_t t0 = 0, skip = 0;
+			bool skipping = idle && core_time &&
+					timer.deadline_valid;
 
-			/* Sleep to the next timer deadline, at most 10 ms. */
-			if (idle) {
+			/*
+			 * Sleep to the next timer deadline, at most 10 ms. With
+			 * -c the clock moves to the deadline at once.
+			 */
+			if (skipping) {
+				skip = timer.next_deadline > cpu.clk ?
+				       timer.next_deadline - cpu.clk : 0;
+			} else if (idle) {
 				wait_ms = 10;
 				if (timer.deadline_valid) {
 					uint64_t now = (mono_ns() - timer.t0_ns) /
@@ -641,7 +679,8 @@ int main(int argc, char **argv)
 				rx_drain();
 			}
 			if (idle) {
-				uint64_t elapsed = (mono_ns() - t0) / 1000u * 60u;
+				uint64_t elapsed = skipping ? skip :
+					(mono_ns() - t0) / 1000u * 60u;
 
 				cpu.cycles += elapsed;
 				cpu.clk += elapsed;

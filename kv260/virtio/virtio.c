@@ -108,12 +108,14 @@ static void reset(struct virtio_dev *d)
 void virtio_init(struct virtio_dev *d, uint32_t device_id, uint64_t features,
 		 unsigned nqueues, const struct virtio_ops *ops)
 {
-	void *(*translate)(void *, uint64_t, uint32_t) = d->translate;
+	bool (*read)(void *, uint64_t, void *, uint32_t) = d->read;
+	bool (*write)(void *, uint64_t, const void *, uint32_t) = d->write;
 	void (*set_irq)(void *, bool) = d->set_irq;
 	void *ctx = d->ctx;
 
 	memset(d, 0, sizeof *d);
-	d->translate = translate;
+	d->read = read;
+	d->write = write;
 	d->set_irq = set_irq;
 	d->ctx = ctx;
 	d->device_id = device_id;
@@ -247,9 +249,15 @@ bool virtio_queue_ready(const struct virtio_dev *d, unsigned q)
 	       !(d->status & STATUS_NEEDS_RESET);
 }
 
-static void *ring(struct virtio_dev *d, uint64_t addr, uint32_t len)
+static bool get(struct virtio_dev *d, uint64_t addr, void *dst, uint32_t len)
 {
-	return d->translate(d->ctx, addr, len);
+	return d->read(d->ctx, addr, dst, len);
+}
+
+static bool put(struct virtio_dev *d, uint64_t addr, const void *src,
+		uint32_t len)
+{
+	return d->write(d->ctx, addr, src, len);
 }
 
 static bool broken(struct virtio_dev *d)
@@ -266,16 +274,15 @@ static bool add_segment(struct virtio_dev *d, struct virtio_chain *c,
 	uint64_t addr = ld64(desc);
 	uint32_t len = ld32(desc + 8);
 	bool write = ld16(desc + 12) & DESC_F_WRITE;
-	void *p;
 
-	/* Device-readable buffers come before device-writable ones (2.7.4.2). */
+	/*
+	 * Device-readable buffers come before device-writable ones (2.7.4.2).
+	 * A buffer outside guest memory shows as a short copy.
+	 */
 	if (c->n == VIRTIO_CHAIN_MAX || (*seen_write && !write))
 		return false;
-	p = len ? ring(d, addr, len) : NULL;
-	if (len && !p)
-		return false;
 	*seen_write |= write;
-	c->seg[c->n].p = p;
+	c->seg[c->n].addr = addr;
 	c->seg[c->n].len = len;
 	c->seg[c->n].write = write;
 	c->n++;
@@ -285,47 +292,47 @@ static bool add_segment(struct virtio_dev *d, struct virtio_chain *c,
 bool virtio_pop(struct virtio_dev *d, unsigned qi, struct virtio_chain *c)
 {
 	struct virtio_queue *q = &d->q[qi];
-	uint8_t *avail, *table;
+	uint8_t idx_bytes[2], head_bytes[2], desc[16];
 	uint16_t idx, head, i;
 	bool seen_write = false;
 	unsigned steps = 0;
 
 	if (!virtio_queue_ready(d, qi))
 		return false;
-	avail = ring(d, q->avail, 4 + 2 * q->num);
-	table = ring(d, q->desc, 16 * q->num);
-	if (!avail || !table)
+	if (!get(d, q->avail + 2, idx_bytes, 2))
 		return broken(d);
-	idx = ld16(avail + 2);
+	idx = ld16(idx_bytes);
 	acquire();
 	if (idx == q->last_avail)
 		return false;
-	head = ld16(avail + 4 + 2 * (q->last_avail % q->num));
+	if (!get(d, q->avail + 4 + 2 * (q->last_avail % q->num), head_bytes, 2))
+		return broken(d);
+	head = ld16(head_bytes);
 	q->last_avail++;
 	if (head >= q->num)
 		return broken(d);
 
+	c->dev = d;
 	c->head = head;
 	c->n = 0;
-	for (i = head;; i = ld16(table + 16 * i + 14)) {
-		const uint8_t *desc;
+	for (i = head;; i = ld16(desc + 14)) {
 		uint16_t flags;
 
-		if (i >= q->num || ++steps > q->num)
+		if (i >= q->num || ++steps > q->num ||
+		    !get(d, q->desc + 16u * i, desc, sizeof desc))
 			return broken(d);
-		desc = table + 16 * i;
 		flags = ld16(desc + 12);
 		if (flags & DESC_F_INDIRECT) {
+			uint64_t table = ld64(desc);
 			uint32_t len = ld32(desc + 8), n = len / 16, k = 0;
 			uint32_t taken = 0;
-			const uint8_t *ind = ring(d, ld64(desc), len);
+			uint8_t e[16];
 
-			if (!ind || !n || len % 16 || (flags & DESC_F_NEXT))
+			if (!n || len % 16 || (flags & DESC_F_NEXT))
 				return broken(d);
 			for (;;) {
-				const uint8_t *e = ind + 16 * k;
-
-				if (!add_segment(d, c, e, &seen_write))
+				if (!get(d, table + 16u * k, e, sizeof e) ||
+				    !add_segment(d, c, e, &seen_write))
 					return broken(d);
 				if (!(ld16(e + 12) & DESC_F_NEXT))
 					break;
@@ -346,30 +353,35 @@ bool virtio_pop(struct virtio_dev *d, unsigned qi, struct virtio_chain *c)
 bool virtio_available(struct virtio_dev *d, unsigned qi)
 {
 	struct virtio_queue *q = &d->q[qi];
-	uint8_t *avail;
+	uint8_t idx[2];
 
 	if (!virtio_queue_ready(d, qi))
 		return false;
-	avail = ring(d, q->avail, 4);
-	return avail && ld16(avail + 2) != q->last_avail;
+	return get(d, q->avail + 2, idx, 2) && ld16(idx) != q->last_avail;
 }
 
 void virtio_push(struct virtio_dev *d, unsigned qi,
 		 const struct virtio_chain *c, uint32_t written)
 {
 	struct virtio_queue *q = &d->q[qi];
-	uint8_t *used = ring(d, q->used, 4 + 8 * q->num);
+	uint8_t idx_bytes[2], elem[8];
 	uint16_t idx;
 
-	if (!used) {
+	/* The device alone writes the used index, so it is read back. */
+	if (!get(d, q->used + 2, idx_bytes, 2)) {
 		broken(d);
 		return;
 	}
-	idx = ld16(used + 2);
-	st32(used + 4 + 8 * (idx % q->num), c->head);
-	st32(used + 8 + 8 * (idx % q->num), written);
+	idx = ld16(idx_bytes);
+	st32(elem, c->head);
+	st32(elem + 4, written);
+	if (!put(d, q->used + 4 + 8u * (idx % q->num), elem, sizeof elem)) {
+		broken(d);
+		return;
+	}
 	release();
-	st16(used + 2, idx + 1);
+	st16(idx_bytes, idx + 1);
+	put(d, q->used + 2, idx_bytes, 2);
 	release();
 	d->interrupt_status |= INT_USED_BUFFER;
 	update_irq(d);
@@ -399,12 +411,11 @@ static size_t chain_copy(const struct virtio_chain *c, bool write, size_t off,
 		n = c->seg[k].len - off;
 		if (n > len - done)
 			n = len - done;
-		if (to_chain)
-			memcpy((uint8_t *)c->seg[k].p + off,
-			       (const uint8_t *)buf + done, n);
-		else
-			memcpy((uint8_t *)buf + done,
-			       (const uint8_t *)c->seg[k].p + off, n);
+		if (to_chain ? !put(c->dev, c->seg[k].addr + off,
+				    (const uint8_t *)buf + done, (uint32_t)n) :
+			       !get(c->dev, c->seg[k].addr + off,
+				    (uint8_t *)buf + done, (uint32_t)n))
+			break;
 		done += n;
 		off = 0;
 	}

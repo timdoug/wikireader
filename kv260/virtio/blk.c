@@ -47,6 +47,34 @@ static bool full_io(int fd, void *buf, size_t len, off_t off, bool write)
 }
 
 /*
+ * Move n bytes between the file at off and guest memory at addr, through a
+ * bounce buffer: guest memory is reached by copies.
+ */
+static bool transfer(struct virtio_dev *d, int fd, uint64_t addr, size_t n,
+		     off_t off, bool to_file)
+{
+	static uint8_t bounce[64 * 1024];
+
+	while (n) {
+		uint32_t part = n > sizeof bounce ? sizeof bounce : (uint32_t)n;
+
+		if (to_file) {
+			if (!d->read(d->ctx, addr, bounce, part) ||
+			    !full_io(fd, bounce, part, off, true))
+				return false;
+		} else {
+			if (!full_io(fd, bounce, part, off, false) ||
+			    !d->write(d->ctx, addr, bounce, part))
+				return false;
+		}
+		addr += part;
+		off += (off_t)part;
+		n -= part;
+	}
+	return true;
+}
+
+/*
  * Data segments lie between the 16-byte header, read by the device, and
  * the status byte, written by the device: device-readable data for OUT,
  * device-writable for IN.
@@ -89,8 +117,8 @@ static uint8_t request(struct virtio_blk *b, const struct virtio_chain *c,
 			skip -= s;
 			if (n == s)
 				continue;
-			if (!full_io(b->fd, (uint8_t *)c->seg[k].p + s,
-				     n - s > left ? left : n - s, off, true))
+			if (!transfer(c->dev, b->fd, c->seg[k].addr + s,
+				      n - s > left ? left : n - s, off, true))
 				return BLK_S_IOERR;
 			off += (off_t)(n - s);
 			left -= n - s > left ? left : n - s;
@@ -98,7 +126,7 @@ static uint8_t request(struct virtio_blk *b, const struct virtio_chain *c,
 		}
 		if (n > left)
 			n = left;
-		if (!full_io(b->fd, c->seg[k].p, n, off, write))
+		if (!transfer(c->dev, b->fd, c->seg[k].addr, n, off, write))
 			return BLK_S_IOERR;
 		if (!write)
 			*written += (uint32_t)n;

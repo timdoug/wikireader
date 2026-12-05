@@ -1,8 +1,18 @@
-// The extended core and the translation unit, with the memory ports left
-// to the host: mmu_lockstep.cpp compares this against the C model.
+// The extended core and the translation unit, with the memory ports and the
+// interrupt lines left to the host: mmu_lockstep.cpp compares this against
+// the C model, and the kv260 co-simulation runs it in the wremu-kv260
+// machine. The personality is sampled at reset.
 module c33_mmu_sim (
     input  wire        clk,
     input  wire        reset,
+    input  wire        extended,
+
+    input  wire        irq_valid,
+    input  wire [7:0]  irq_vector,
+    input  wire [3:0]  irq_level,
+    output wire        irq_ack,
+    input  wire        nmi,
+    input  wire        wake,
 
     output wire        m_i_req,
     output wire [31:0] m_i_addr,
@@ -38,17 +48,17 @@ module c33_mmu_sim (
     wire [31:0] d_addr, d_wdata, d_rdata, d_paddr;
     wire [1:0] d_size, d_access;
     wire [3:0] d_cause;
-    wire xlat_on, tlb_flush, walk_abort, fault_clear, fetch_restart, irq_ack;
+    wire xlat_on, tlb_flush, walk_abort, fault_clear, fetch_restart;
     wire [31:0] ptbr;
 
     c33_core #(.RESET_TTBR(32'h0)) core (
         .clk, .reset,
         .i_req, .i_addr, .i_ready, .i_rdata, .i_upper,
         .d_req, .d_write, .d_addr, .d_size, .d_wdata, .d_busy, .d_ready, .d_rdata,
-        .irq_valid(1'b0), .irq_vector(8'd0), .irq_level(4'd0), .irq_ack, .nmi(1'b0), .wake(1'b0),
+        .irq_valid, .irq_vector, .irq_level, .irq_ack, .nmi, .wake,
         .sleeping, .fault, .retire_valid, .retire_pc, .retire_pair(), .retire_prefix(),
         .retire_insn,
-        .extended(1'b1), .i_fault, .i_cause, .i_user, .d_access, .d_user, .d_probe, .d_phys,
+        .extended, .i_fault, .i_cause, .i_user, .d_access, .d_user, .d_probe, .d_phys,
         .d_fault, .d_cause, .d_xlat_ok, .d_paddr, .mem_idle(1'b1),
         .xlat_on, .ptbr_value(ptbr), .tlb_flush, .walk_abort, .fault_clear, .fetch_restart,
         .double_fault, .df_pc, .df_psr, .df_address, .df_vector, .df_stage

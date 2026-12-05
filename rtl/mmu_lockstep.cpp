@@ -286,6 +286,10 @@ int main(int argc, char **argv)
 
     auto context = std::make_unique<VerilatedContext>();
     auto top = std::make_unique<Vc33MMU>(context.get());
+    // The first evaluation applies the port defaults of c33_core to the top
+    // inputs, so the inputs are set after it.
+    top->eval();
+    top->extended = 1;
     top->reset = 1;
     top->clk = 0;
     top->eval();

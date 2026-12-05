@@ -2,6 +2,7 @@
 """Boot the MMU kernel on wremu-kv260's extended core and run mmutest.
 
     mmu-test.py --disk IMAGE --mmutest BINARY [--kernel VMLINUX] [--dtb DTB]
+                [--emulator PROGRAM] [--core-time] [--timeout SECONDS]
 
 The disk is copied, mmutest and linux/cc-tests/ are written into the copy
 with debugfs, and the copy is booted with -x. The test passes when the
@@ -86,7 +87,13 @@ def main():
     ap.add_argument("--disk", required=True,
                     help="an ext4 system image; a copy is booted")
     ap.add_argument("--mmutest", default=ARTIFACTS / "mmutest")
-    ap.add_argument("--emulator", default=ROOT / "emulator/wremu-kv260")
+    ap.add_argument("--emulator", default=ROOT / "emulator/wremu-kv260",
+                    help="wremu-kv260, or kv260/build/wremu-kv260-rtl for "
+                    "the RTL core")
+    ap.add_argument("--core-time", action="store_true",
+                    help="pass -c: the timers count core clocks")
+    ap.add_argument("--timeout", type=int, default=TIMEOUT,
+                    help="seconds for the whole run")
     args = ap.parse_args()
 
     with tempfile.TemporaryDirectory() as work:
@@ -94,12 +101,13 @@ def main():
         shutil.copyfile(args.disk, disk)
         install(disk, args.mmutest)
         emu = subprocess.Popen(
-            [str(args.emulator), "-x", "-k", str(args.kernel),
+            [str(args.emulator), "-x"] + (["-c"] if args.core_time else []) +
+            ["-k", str(args.kernel),
              "-d", str(args.dtb), "-b", str(disk)],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT)
         out = b""
-        deadline = time.monotonic() + TIMEOUT
+        deadline = time.monotonic() + args.timeout
 
         def until(marker):
             nonlocal out

@@ -1,6 +1,7 @@
 # KV260 WikiReader: fabric simulation, FPGA build and ARM-side programs.
 #
 #   make -C kv260 fabric-test CARD=card.img     boot a card in Verilator
+#   make -C kv260 rtl-cpu                       wremu-kv260 on the RTL core
 #   make -C kv260 fpga                          Vivado build in the VM
 #
 # FLASH is the boot flash image built into the fabric, by default the repo's
@@ -37,7 +38,7 @@ EMU_OBJS := $(addprefix build/sim/,$(addsuffix .o,c33 frontend mem elf uart sdca
 SDL_LIBS = $(shell pkg-config --libs sdl2)
 FABRIC_TEST := $(BUILD)/fabric-test
 
-.PHONY: all generated fabric-test fpga clean FORCE
+.PHONY: all generated fabric-test rtl-cpu fpga clean FORCE
 all: $(FABRIC_TEST)
 
 $(BUILD):
@@ -59,6 +60,44 @@ $(FABRIC_TEST): generated $(KV260_RTL) sim/fabric_test.cpp host/wrhost.c host/wr
 		-LDFLAGS "$(addprefix $(abspath $(RTL_DIR))/,$(EMU_OBJS)) $(SDL_LIBS)" \
 		-o $(abspath $@) $(SOC_RTL) $(addprefix $(abspath .)/,$(KV260_RTL)) \
 		$(abspath sim/fabric_test.cpp) $(abspath host/wrhost.c)
+
+# wremu-kv260 with the Verilated extended core and translation unit as the
+# CPU: kv260.c with c33_step and c33_reset renamed to sim/rtl_cpu.cpp.
+CC ?= cc
+SLIRP_CFLAGS = $(shell pkg-config --cflags slirp)
+SLIRP_LIBS = $(shell pkg-config --libs slirp)
+RTL_CPU := $(BUILD)/wremu-kv260-rtl
+RTL_CPU_OBJ := $(BUILD)/rtl-cpu
+RTL_CPU_OBJS := $(addprefix $(RTL_CPU_OBJ)/,$(addsuffix .o,kv260 c33 frontend mem elf uart \
+	itc cmu timer wdt model virtio-virtio virtio-blk virtio-net virtio-input))
+RTL_CPU_RTL := c33_core.sv c33_mmu.sv mmu_sim.sv
+
+$(RTL_CPU_OBJ):
+	mkdir -p $@
+
+$(RTL_CPU_OBJ)/%.o: ../emulator/src/%.c Makefile | $(RTL_CPU_OBJ)
+	$(CC) -O2 -g -Wall -Wno-unused-parameter -MMD -MP -c $< -o $@
+
+$(RTL_CPU_OBJ)/kv260.o: ../emulator/src/kv260.c Makefile | $(RTL_CPU_OBJ)
+	$(CC) -O2 -g -Wall -Wno-unused-parameter $(SLIRP_CFLAGS) -MMD -MP \
+		-Dc33_step=c33_rtl_step -Dc33_reset=c33_rtl_reset -c $< -o $@
+
+$(RTL_CPU_OBJ)/virtio-%.o: virtio/%.c Makefile | $(RTL_CPU_OBJ)
+	$(CC) -O2 -g -Wall -Wno-unused-parameter -MMD -MP -c $< -o $@
+
+-include $(RTL_CPU_OBJS:.o=.d)
+
+rtl-cpu: $(RTL_CPU)
+
+$(RTL_CPU): $(addprefix $(RTL_DIR)/,$(RTL_CPU_RTL)) $(RTL_CPU_OBJS) sim/rtl_cpu.cpp Makefile | $(BUILD)
+	$(MAKE) -C $(RTL_DIR) build/c33_decode.svh
+	rm -f $@
+	cd $(RTL_DIR) && $(VERILATOR) --cc --exe --build -j $(VERILATOR_JOBS) \
+		--Mdir $(abspath $(BUILD))/verilated-rtl-cpu --top-module c33_mmu_sim --prefix Vc33KV \
+		-Ibuild -O3 \
+		-CFLAGS "-I$(abspath ../emulator/src)" \
+		-LDFLAGS "$(abspath $(RTL_CPU_OBJS)) $(SLIRP_LIBS)" \
+		-o $(abspath $@) $(RTL_CPU_RTL) $(abspath sim/rtl_cpu.cpp)
 
 # Runs from rtl/, where the RTL's memory images are found.
 fabric-test: $(FABRIC_TEST)

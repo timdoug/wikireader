@@ -3,9 +3,10 @@
  * model, the RTL testbench and the ARM-side daemon.
  *
  * The register block follows the virtio 1.2 MMIO transport, version 2, with
- * split virtqueues. Guest memory is reached through a translation callback,
- * so the same code runs against an emulator's RAM array and against a
- * daemon's mapping of the C33's DDR region. Both sides are little-endian.
+ * split virtqueues. Guest memory is reached through copy callbacks, so the
+ * same code runs against an emulator's RAM array, a testbench's bus model
+ * and the daemon's window into the fabric, which passes the copies through
+ * the C33's caches. Both sides are little-endian.
  */
 #ifndef KV260_VIRTIO_H
 #define KV260_VIRTIO_H
@@ -56,8 +57,12 @@ struct virtio_dev {
 	struct virtio_queue q[VIRTIO_MAX_QUEUES];
 	const struct virtio_ops *ops;
 
-	/* Guest-physical address to host pointer for len bytes, or NULL. */
-	void *(*translate)(void *ctx, uint64_t addr, uint32_t len);
+	/*
+	 * Copies between guest-physical memory and the host: false when the
+	 * len bytes at addr are outside guest memory.
+	 */
+	bool (*read)(void *ctx, uint64_t addr, void *dst, uint32_t len);
+	bool (*write)(void *ctx, uint64_t addr, const void *src, uint32_t len);
 	/* Interrupt line level: InterruptStatus != 0. */
 	void (*set_irq)(void *ctx, bool level);
 	void *ctx;
@@ -66,10 +71,11 @@ struct virtio_dev {
 /* A descriptor chain taken from a queue's available ring. */
 #define VIRTIO_CHAIN_MAX 64
 struct virtio_chain {
+	struct virtio_dev *dev;
 	uint16_t head;
 	unsigned n;
 	struct {
-		void *p;
+		uint64_t addr;		/* guest-physical */
 		uint32_t len;
 		bool write;		/* device writes this buffer */
 	} seg[VIRTIO_CHAIN_MAX];

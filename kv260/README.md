@@ -369,8 +369,9 @@ the `root=` device from the tree's command line, `/dev/vda`.
 ## Code
 
 - `virtio/`: the virtio-mmio transport, split virtqueues, and the block,
-  network and input devices. Guest memory is reached through a translation
-  callback, so the emulator and the ARM-side daemon run the same code.
+  network and input devices. Guest memory is reached through copy
+  callbacks, so the emulator, the RTL testbench and the ARM-side daemon run
+  the same code.
 - `../emulator/src/kv260.c`: `wremu-kv260`, the machine in the emulator,
   with libslirp for the network (`make -C emulator wremu-kv260`).
 - `tools/nettest.c`: brings `eth0` up on slirp's network and fetches a page
@@ -435,3 +436,24 @@ protection, demand paging, copy-on-write after `fork`, per-process TLS,
 every emulated atomic sequence, and four threads contending for a
 counter and a mutex. `make -C emulator test-mmu` tests the
 emulator's MMU alone.
+
+### On the RTL core
+
+`make -C kv260 rtl-cpu` builds `kv260/build/wremu-kv260-rtl`: `kv260.c`
+with the Verilated extended core and translation unit (`rtl/c33_core.sv`,
+`rtl/c33_mmu.sv`) in place of the emulator's CPU, so every instruction of
+the run executes on the RTL. Each memory request completes in the cycle it is
+made. The RTL runs about forty times slower than the emulator's core, so
+`-c` makes the timers count core clocks instead of wall time, and an idle
+core skips to the next timer deadline.
+
+```sh
+make -C kv260 rtl-cpu
+kv260/tools/mmu-test.py --disk root.img \
+	--emulator kv260/build/wremu-kv260-rtl --core-time --timeout 3600
+```
+
+The whole test, mmutest and the compiler tests, takes about 17 minutes.
+`RTL_TRACE=N` lists each instruction retired from cycle N on, with the
+registers, on stderr. `make -C rtl test-mmu` runs `rtl/mmu_test.S` on the
+RTL in lockstep with the emulator's core.
