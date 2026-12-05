@@ -146,15 +146,19 @@ on the device and in the emulator.
 
 - [`rtl`](rtl/README.md) implements the C33 PE integer core and LCD controller
   in SystemVerilog. The Tang Primer 20K Dock builds with an open DDR3
-  controller and PHY at 60 MHz CPU and 97.875 MHz memory. In RTL simulation,
-  the stock WikiReader opens articles from microSD. C33 Linux boots to
+  controller and PHY at 60 MHz CPU and 97.875 MHz memory. The shared 16 KiB
+  L1 meets that clock target and leaves 16 of the FPGA's 46 block RAMs free.
+  In RTL simulation, the stock WikiReader opens articles from microSD. C33 Linux boots to
   BusyBox and runs X11, where xeyes follows taps on the modeled GT911 panel.
   Physical DDR3 calibration and cold boot still need a board test.
   [Board build, measurements and X11 capture](rtl/boards/tang_primer_20k/README.md#full-wikireader-with-open-ddr3)
+  · [16 KiB and 32 KiB cache comparison](rtl/boards/tang_primer_20k/README.md#l1-cache-decision)
 - [`Circuits/primer20k-adafruit1591`](Circuits/primer20k-adafruit1591/README.md)
   contains the KiCad design for a handheld carrier that pairs the same FPGA
-  module with an Adafruit #1591 touchscreen. The project notes cover the
-  mechanical fit, carrier bitstream, and bench tests still ahead.
+  module with an Adafruit #1591 touchscreen and a TSC2007 resistive touch
+  controller. The printable enclosure stacks the display above the PCB.
+  Physical fit, a carrier-specific bitstream and bench tests are still pending.
+  [Case preview and printable parts](Circuits/primer20k-adafruit1591/case/README.md)
 - `romdump`: `romdump.app` copies the boot FLASH and the chip's 64 KB boot
   ROM to the card. We dumped three devices, and all three boot ROMs match.
   Most of the ROM is an MP3 decoder that Epson's manuals do not mention.

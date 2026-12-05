@@ -259,17 +259,6 @@ first three placements reached 57.33–59.52 MHz on the CPU. Both passing
 images use some general routing on the memory clock. The timing report
 doesn't measure the forwarded clock or read-strobe margin at the DDR pins.
 
-For a 32 KiB L1, run `make primer-stock-open-ddr3 PRIMER_CACHE_INDEX_BITS=11`
-from `rtl/` with the tool and boot flash paths set above. The 40.5 / 81 MHz
-image is `build/primer-open-ddr3-cache11/wikireader.fs`. It routed at
-57.31 MHz CPU and 119.52 MHz controller, used 39 of 46 block RAMs, and
-passed the packed-image pin and clock checks.
-
-Keep the 16 KiB build for 60 MHz on the Dock. The best of seven 32 KiB
-placements reached 59.02 MHz. An experimental layout using two 2,048 × 8
-RAMs side by side in place of two 1,024 × 16 banks reached 59.47 MHz
-across three placements. Neither layout met the 60 MHz CPU constraint.
-
 The memory test exercises 512 bursts across the 32 MiB address space and
 checks row, bank, column, byte enables and refresh under load. A separate
 pin-level test runs the actual PHY and the upstream SERDES simulation
@@ -286,6 +275,25 @@ It reads the simulated SD card through the board's SPI interface. On the
 Paris fixture, the keyboard, search results and article photo matched the
 emulator reference. The physical DDR capture margin still needs a board test.
 
+#### L1 cache decision
+
+The 60 MHz Dock build keeps the shared **16 KiB L1**. It meets timing and
+leaves 16 block RAMs free. Doubling the cache takes eight more blocks
+for data and one for tags. Both sizes use 16-byte lines and have
+the same one-cycle hit latency. The larger cache serves more requests
+without a DDR read.
+
+| L1 at the 60 MHz target | Whole-design block RAMs used / free | Best post-route CPU timing |
+| --- | ---: | ---: |
+| 16 KiB | 30 / 16 | 60.68 MHz |
+| 32 KiB | 39 / 7 | 59.02 MHz across seven placements |
+| 32 KiB with experimental 2,048 × 8 RAM banks | 39 / 7 | 59.47 MHz across three placements |
+
+The 32 KiB build passed routing and packed-image pin and clock checks
+at 40.5 MHz CPU / 81 MHz DDR. From `rtl/`, with the tool and flash
+paths set above, run `make primer-stock-open-ddr3 PRIMER_CACHE_INDEX_BITS=11`.
+The output is `build/primer-open-ddr3-cache11/wikireader.fs`.
+
 The 60 MHz stock firmware simulation used the same boot flash, Paris card
 and touch script to compare the two L1 sizes. The keyboard and photo
 times end when the guest framebuffer first matches the emulator, sampled
@@ -298,7 +306,8 @@ every millisecond.
 
 The photo matched byte for byte at both sizes. From the tap through the
 matching panel scan, DDR line reads fell from 376,874 to 322,509. Both
-runs fetched the same 510 SD blocks.
+runs fetched the same 510 SD blocks. Doubling the L1 saved 19 ms (1.2%)
+from the tap to the matching photo.
 
 Use the search framebuffer only to check correctness. Its repaint waits
 for the 200 ms keyboard bubble and the idle loop's 20 ms poll. Use the
@@ -310,7 +319,16 @@ On the same Linux self-test card, reset to the BusyBox shell took
 reads by 20.8%, from 6,662,139 to 5,274,255. Both runs passed the kernel,
 BusyBox and SD write checks before reaching the shell.
 
-The 60 MHz / 97.875 MHz configuration also booted C33 Linux 7.4-rc5
+The cache stress test passed at both sizes with 200,000 randomized data
+requests alongside instruction fetches and display reads. It stops issuing
+requests and drains the write-combining buffer before comparing the final
+DDR contents to its byte model. From `rtl/`, run `make primer-ddr3-test`
+and `make primer-ddr3-test PRIMER_CACHE_INDEX_BITS=11`.
+[Route results and workload counters](results/open-ddr3.txt)
+
+#### Linux and X11 on the 16 KiB build
+
+The 60 MHz / 97.875 MHz configuration booted C33 Linux 7.4-rc5
 from Grifo, mounted its ext4 root over simulated SD and reached the
 BusyBox serial shell in 354,538,405 CPU clocks (5.91 s at 60 MHz).
 With `wr.selftest` enabled, it passed the process, signal, ptrace, libc,
