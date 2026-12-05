@@ -5,7 +5,10 @@ module wikireader_boot_io #(
     // A board's own SD card can take bytes over the SPI controller's
     // parallel link while it alone is selected.
     parameter SD_LINK = 0,
-    parameter integer CLOCK_HZ = 27000000
+    parameter integer CLOCK_HZ = 27000000,
+    // The 16-bit timers count at TIMER_HZ, the guest's MCLK, when the
+    // clock runs faster than that.
+    parameter integer TIMER_HZ = CLOCK_HZ
 ) (
     input wire clk, reset,
     input wire access, write,
@@ -40,6 +43,30 @@ module wikireader_boot_io #(
     // Flip-flops hold the three whose bits act on the board.
     reg [31:0] gatedclk1, opt;
     assign slp_auto_wake = !opt[0];
+
+    // A fractional divider enables the timers on TIMER_HZ of every
+    // CLOCK_HZ clocks, counted in kHz.
+    localparam integer TIMER_KHZ = TIMER_HZ / 1000, CLOCK_KHZ = CLOCK_HZ / 1000;
+    wire timer_tick;
+    generate if (TIMER_HZ == CLOCK_HZ) begin : timer_at_clock
+        assign timer_tick = 1;
+    end else begin : timer_divided
+        reg [31:0] timer_phase;
+        reg tick;
+        always @(posedge clk) begin
+            if (reset) begin
+                timer_phase <= 0;
+                tick <= 0;
+            end else if (timer_phase + TIMER_KHZ >= CLOCK_KHZ) begin
+                timer_phase <= timer_phase + TIMER_KHZ - CLOCK_KHZ;
+                tick <= 1;
+            end else begin
+                timer_phase <= timer_phase + TIMER_KHZ;
+                tick <= 0;
+            end
+        end
+        assign timer_tick = tick;
+    end endgenerate
     reg [7:0] protect;
     wire [31:0] gpio_data, spi_data;
     wire [7:0] uart_data, touch_data;
@@ -111,7 +138,7 @@ module wikireader_boot_io #(
         );
         wikireader_timer16 timers (
             .clk(clk), .reset(reset), .write(access && write && timer_selected),
-            .clock_enable(gatedclk1[18:13]), .offset(addr[6:0]), .wdata(wdata[15:0]),
+            .clock_enable(gatedclk1[18:13] & {6{timer_tick}}), .offset(addr[6:0]), .wdata(wdata[15:0]),
             .rdata(timer_data), .compare_a(timer_a), .compare_b(timer_b)
         );
         wikireader_itc itc (

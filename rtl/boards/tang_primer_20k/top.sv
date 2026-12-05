@@ -10,7 +10,8 @@ module wikireader_primer20k_soc #(
     parameter SD_DMA = 0,
     parameter SD_LINK = 0,
     parameter integer CLOCK_HZ = 27000000,
-    parameter integer PANEL_DIV = 3
+    parameter integer PANEL_DIV = 3,
+    parameter integer TIMER_HZ = CLOCK_HZ
 ) (
     input  wire       clk,
     input  wire       reset_n,
@@ -358,7 +359,7 @@ module wikireader_primer20k_soc #(
         initial $readmemh("build/primer-stock/boot.hex", boot_rom);
         assign rom_word = boot_rom[io_strobe ? io_addr[9:2] : i_rom_index];
         wikireader_boot_io #(.RUNTIME_IO(RUNTIME_IO), .SD_DMA(SD_DMA), .SD_LINK(SD_LINK),
-                             .CLOCK_HZ(CLOCK_HZ)) boot_io (
+                             .CLOCK_HZ(CLOCK_HZ), .TIMER_HZ(TIMER_HZ)) boot_io (
             .clk(clk), .reset(reset), .access(io_strobe && io_addr[31:16] == 16'h0030),
             .write(io_write), .addr(io_addr[15:0]), .size(io_size), .wdata(io_wdata),
             .rdata(boot_io_data), .buttons(buttons), .sd_miso(sd_miso), .console_rx(uart_rx),

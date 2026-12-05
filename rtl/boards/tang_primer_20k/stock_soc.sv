@@ -7,7 +7,8 @@ module wikireader_primer20k_stock_soc #(
     parameter SAME_CLOCK = 0,
     parameter integer CACHE_INDEX_BITS = 10,
     parameter integer CLOCK_HZ = 60000000,
-    parameter integer PANEL_DIV = 6
+    parameter integer PANEL_DIV = 6,
+    parameter integer TIMER_HZ = CLOCK_HZ
 ) (
     input  wire         clk, app_clk, reset_n,
     input  wire [2:0]   buttons,
@@ -87,7 +88,7 @@ module wikireader_primer20k_stock_soc #(
     );
     wikireader_primer20k_soc #(
         .STOCK_BOOT(1), .GOWIN_RAM(GOWIN_RAM), .SD_DMA(SD_DMA), .SD_LINK(SD_LINK),
-        .CLOCK_HZ(CLOCK_HZ), .PANEL_DIV(PANEL_DIV)
+        .CLOCK_HZ(CLOCK_HZ), .TIMER_HZ(TIMER_HZ), .PANEL_DIV(PANEL_DIV)
     ) soc (
         .clk(clk), .reset_n(reset_n), .led_n(led_n),
         .lcd_dclk(lcd_dclk), .lcd_de(lcd_de), .lcd_hs(lcd_hs), .lcd_vs(lcd_vs),
