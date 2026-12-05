@@ -21,10 +21,11 @@ SAME_CLOCK ?= 1
 CLOCK_HZ ?= 140000000
 FPGA_OUT ?= /tmp/kv260-vivado/build
 FPGA_LINUX_OUT ?= /tmp/kv260-vivado/c33-linux
-# The Linux machine's clock for the Vivado build. Its critical path, the
-# data translation feeding the core's issue decision and the block RAM
-# addresses, takes about 10.6 ns.
-LINUX_CLOCK_HZ ?= 90000000
+# The Linux machine's clock for the Vivado build. Its critical path, from
+# the stack pointer through the address adder, the data micro-TLB's page
+# compare and the exception decision to the next fetch address, takes
+# about 7.4 ns, so 140 MHz misses by about 0.24 ns.
+LINUX_CLOCK_HZ ?= 130000000
 POST_ROUTE_GUARD_NS ?= 0
 
 RTL_DIR := ../rtl

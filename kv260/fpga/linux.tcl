@@ -5,7 +5,7 @@
 # Run from rtl/:
 #   vivado -mode batch -source ../kv260/fpga/linux.tcl -tclargs OUTPUT_DIR [MHZ]
 #
-# MHZ, 90 by default, is the machine's clock. The 16-bit timers count at
+# MHZ, 130 by default, is the machine's clock. The 16-bit timers count at
 # the guest's 60 MHz MCLK whatever the clock.
 #
 # The PS configuration matters only for the PL interfaces it enables: the
@@ -15,7 +15,7 @@
 # the DDR through HP0 FPD; the interrupt is pl_ps_irq0[0], GIC SPI 89.
 
 set out [lindex $argv 0]
-set mhz [expr {$argc > 1 ? [lindex $argv 1] : 90}]
+set mhz [expr {$argc > 1 ? [lindex $argv 1] : 130}]
 set here [file dirname [file normalize [info script]]]
 set kv [file dirname $here]
 set rtl [pwd]

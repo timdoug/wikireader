@@ -655,10 +655,14 @@ extended core, GCC, LLVM and Go use `ll.w`/`sc.w` for atomics, and the
 - Translate in the address stage with small fully associative micro-TLBs
   (fetch and data), backed by a shared TLB and a walker that reads the L2,
   so the L1 stays physically indexed.
-- A same-cycle TLB hit is a performance goal, not a requirement. The
-  current scalar design routes at 160.039 MHz with +0.665 ns setup slack.
-  A same-cycle lookup and a pipelined lookup are compared on routed clock,
-  Linux boot time and a native compile, and the faster system is kept.
+- Each port of `rtl/c33_mmu.sv` answers from a one-entry micro-TLB in
+  front of the 16-entry TLB. A same-cycle search of the 16-entry TLB sat
+  between the core's address adder and the next fetch address and held the
+  fabric machine to 90 MHz; with the micro-TLBs it routes at 130 MHz. A
+  data access to another page waits one cycle for the copy. A fetch miss
+  is searched for in the cycle the core spends before repeating the fetch,
+  so it costs no cycle. The fabric MMU suite runs in 0.5% fewer clocks
+  than with the same-cycle search.
 - A walk is two L2 reads (one for a megapage).
 - The walker reads through the L2, which is the point of coherence for the
   write-through L1, so page table stores are visible to walks once they
