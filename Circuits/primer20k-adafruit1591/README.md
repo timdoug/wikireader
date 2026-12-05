@@ -28,16 +28,13 @@ contacts on the same flex. The TPS61165 supplies the LCD backlight at about
 
 ## Mechanical stack
 
-The intended stack puts the 105.5 × 67.2 mm LCD above the carrier, with
-spacers clearing the Primer module and components. The LCD flex exits near
-the lower left and loops back into J2, a horizontal latch on the component
-side of the board. The panel drawing puts the free end of the flex about
-46 mm below the glass. The current latch sits near the lower edge of the
-carrier, so the panel and board need a fit check to see where the slack can
-lie. Moving J2 farther inboard could make that stack thinner.
-
-The KiCad 3D view includes the Primer module. The panel, its flex, the case,
-and a battery assembly still need mechanical design.
+The [printable USB-powered case](case/README.md) mounts the carrier in a
+tray and the 105.5 × 67.2 mm LCD in a removable front bezel above the
+Primer. The panel flex exits near the lower left and loops back into J2,
+a horizontal latch on the component side of the board. The guide includes
+the orderable STLs, fasteners, and assembly sequence. The KiCad 3D view
+includes the Primer module. Physical fit and flex routing still need a
+prototype check.
 
 ## FPGA connections
 
