@@ -490,7 +490,7 @@ int main(int argc, char **argv)
     struct Event { uint64_t at; unsigned x, y; bool down; };
     std::deque<Event> events;
     constexpr uint64_t spacing = clock_hz / 20;
-    uint64_t typed_clock = 0, tapped_clock = 0;
+    uint64_t tapped_clock = 0;
     int result = 1;
     size_t until_from = 0;
     std::string typing;
@@ -614,12 +614,15 @@ int main(int argc, char **argv)
         }
         stage_clock[stage] = sim.cpu_clocks;
         static const char *names[3] = {"keyboard", "search results", "article"};
-        uint64_t from = stage == 0 ? 0 : stage == 1 ? typed_clock : tapped_clock;
-        std::printf("\n[%s matches at %llu clocks, %.1f ms after %s; %u DDR reads, %u writes, %llu SD fills]\n",
-                    names[stage], (unsigned long long)sim.cpu_clocks,
-                    double(sim.cpu_clocks - from) / (clock_hz / 1000),
-                    stage == 0 ? "start" : stage == 1 ? "the last key" : "the tap",
-                    sim.ddr_reads, sim.ddr_writes, (unsigned long long)host.fills);
+        uint64_t from = stage == 0 ? 0 : tapped_clock;
+        if (stage == 1)
+            std::printf("\n[%s match]\n", names[stage]);
+        else
+            std::printf("\n[%s matches at %llu clocks, %.1f ms after %s; %u DDR reads, %u writes, %llu SD fills]\n",
+                        names[stage], (unsigned long long)sim.cpu_clocks,
+                        double(sim.cpu_clocks - from) / (clock_hz / 1000),
+                        stage == 0 ? "start" : "the tap",
+                        sim.ddr_reads, sim.ddr_writes, (unsigned long long)host.fills);
         ++stage;
         if (stage == stages) {
             result = 0;
@@ -632,7 +635,6 @@ int main(int argc, char **argv)
                 events.push_back({at + spacing, tap.x, tap.y, false});
                 at += 2 * spacing;
             }
-            typed_clock = at - 2 * spacing;
         } else if (stage == 2) {
             uint64_t at = sim.cpu_clocks + spacing;
             unsigned y = 23 + 19 * result_row;

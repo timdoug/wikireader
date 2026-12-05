@@ -103,10 +103,10 @@ GT911 panel on the I²C pins. Set `PRIMER_QUERY` to change the query and
 top. The defaults are `apple` and row 2. Set `PRIMER_UI_DIR` to save each
 query's reference images and final RTL frame in its own directory.
 
-The test reports total CPU clocks and the intervals from the final search
-key and the article tap to the matching frames. It checks the guest frame
+The test reports total CPU clocks and the interval from the article tap
+to the matching frame. It checks the guest frame
 buffer every millisecond and also waits for a complete matching panel scan.
-The `Frame buffer held` lines give the first interval and the `Stock` lines
+The `Frame buffer held` line gives the first interval and the `Stock` line
 the second, which ends up to one 15 ms panel frame later.
 The `Profile` lines break each interval down into instruction retirement,
 DDR3 fetch and data stalls, local RAM and MMIO stalls, sleep, and other CPU
@@ -836,6 +836,6 @@ workspace.
 
 Run `test test-random test-compiled primer-display-test primer-runtime-test
 primer-touch-test primer-ddr3-test primer-sd-dma-test primer-perf` before
-workload comparisons, and compare boot, search, and photo latency on the
+workload comparisons, and compare boot and photo latency on the
 full-board simulator after any change that routes. Keep route runs and
 full-board sims to two concurrent jobs at most.

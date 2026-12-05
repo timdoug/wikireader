@@ -99,11 +99,7 @@ responses is zero.
 | Paris workload | KV260 fabric | Primer | Original hardware model |
 | --- | ---: | ---: | ---: |
 | Reset to matching keyboard | 297 ms | 882 ms | 1,476 ms |
-| Last key to matching search results | 271 ms | 264 ms | 269 ms |
 | Tap to matching article frame with photo | 642 ms | 1,568 ms | 3,262 ms |
-
-The search step's time is set by the guest's timers, so it is the same at
-every clock.
 
 The repository's C33 Linux and its X desktop run on the fabric too. The card
 of `linux/x11/run.py` boots through Grifo and the launcher to the BusyBox
