@@ -1,5 +1,5 @@
 // Drive the Dock's 4.3-inch parallel RGB panel. DCLK is the system clock
-// divided by DIV, 9 to 10 MHz at either supported system clock.
+// divided by DIV, up to 16, 9 to 10 MHz at each supported system clock.
 //
 // The guest image is read 32 pixels at a time. fetch marks the first clock
 // of the dot eight dots ahead of the group that starts at fetch_x, and load
@@ -30,9 +30,9 @@ module panel_480x272 #(
     localparam [8:0] V_START = V_SYNC + V_BACK, V_END = V_START + V_ACTIVE;
     localparam [9:0] LEFT = H_START + 10'd120, RIGHT = LEFT + 10'd240;
     localparam [8:0] TOP = V_START + 9'd32, BOTTOM = TOP + 9'd208;
-    localparam [2:0] LAST = 3'(DIV - 1), HALF = 3'(DIV / 2);
+    localparam [3:0] LAST = 4'(DIV - 1), HALF = 4'(DIV / 2);
 
-    reg [2:0] phase;
+    reg [3:0] phase;
     reg dclk_pos, dclk_neg;
     reg [9:0] h;
     reg [8:0] v;
@@ -66,7 +66,7 @@ module panel_480x272 #(
             vs <= 1'b0;
             white <= 1'b0;
         end else begin
-            dclk_pos <= phase == LAST || phase + 3'd1 < HALF;
+            dclk_pos <= phase == LAST || phase + 4'd1 < HALF;
             if (phase == 1) begin
                 de <= h >= H_START && h < H_END && v >= V_START && v < V_END;
                 hs <= h >= H_SYNC;
@@ -82,7 +82,7 @@ module panel_480x272 #(
                     h <= h + 10'd1;
                 end
             end else begin
-                phase <= phase + 3'd1;
+                phase <= phase + 4'd1;
             end
         end
     end
