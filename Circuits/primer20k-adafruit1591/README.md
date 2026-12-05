@@ -36,6 +36,18 @@ the orderable STLs, fasteners, and assembly sequence. The KiCad 3D view
 includes the Primer module. Physical fit and flex routing still need a
 prototype check.
 
+## First prototype budget
+
+Allow about **$150 beyond the Primer 20K module** for one USB-powered prototype. The December 2026 planning range is **$100–$200 USD** for the first carrier order, one display and one enclosure, assuming U.S. delivery and a successful first board revision. The carrier is the largest uncertainty because its order includes a batch of four-layer PCBs, parts sourcing, assembly setup and shipping. The exact socket price and availability still need confirmation. [JLCPCB assembly fees](https://jlcpcb.com/help/article/pcb-assembly-price)
+
+| Item | Budget | Basis |
+| --- | --- | --- |
+| Adafruit #1591 touchscreen | $29.95 | Published single-unit price before shipping. [Adafruit #1591](https://www.adafruit.com/product/1591) |
+| Enclosure prints only | $10–$25 | Estimate for one grey-resin tray, one bezel and three plungers. The exported parts total 81.77 cm³. [Print files and quantities](case/README.md#order-one-enclosure) |
+| Enclosure delivered with hardware | $25–$50 | Includes the prints above, U.S. shipping, screws, nuts and panel tape. Around $40 is a reasonable allowance. [JLC3DP quotation](https://jlc3dp.com/3d-printing/stereolithography) |
+
+The full prototype estimate includes the delivered enclosure once. JLC3DP prices the actual STL files, and JLCPCB prices the board batch and its bill of materials separately. A firm total needs both quotes and shipping to the destination.
+
 ## FPGA connections
 
 The board uses the existing RGB565 signals for the upper bits of the panel's RGB

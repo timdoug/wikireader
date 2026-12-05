@@ -4,6 +4,8 @@ This enclosure fits the custom 106 × 74 mm WikiReader carrier, its socketed Tan
 
 ![Closed enclosure, populated tray with the Primer 20K installed, and a top view with the display outline in yellow and the ribbon clearance model in amber](preview.png)
 
+To see the assembly from a macOS terminal, run `open -a Preview Circuits/primer20k-adafruit1591/case/preview.png` from the repository root. To rotate a printable part, drop its STL into [ViewSTL](https://www.viewstl.com/).
+
 The display sits above the carrier, with its lower edge 16 mm in from the USB edge. It overhangs the opposite PCB edge by 9.2 mm. Removing the external Reset plunger lets the broad end of the ribbon pass over SW1 and beside Random. The populated views use the KiCad assembly at its mounting height. The socket body isn't modeled separately. The PCB underside sits 4.5 mm above the tray floor.
 
 ## Order one enclosure
