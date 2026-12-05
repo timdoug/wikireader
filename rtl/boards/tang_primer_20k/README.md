@@ -60,7 +60,11 @@ Supply a 64 KiB WikiReader boot flash dump and an image of the original
 microSD card. The build embeds a read-only copy of the flash in block RAM.
 It stores up to 128 distinct non-erased 256-byte pages. The replacement
 reset ROM reads the first boot sector from SPI flash offset 1 and jumps to
-the original code.
+the original code. The packer groups the payload into 2 KiB banks. The low
+address bits read one row across the banks, and the registered high bits select
+the byte for the SPI response. To check a dump, run
+`make -C rtl primer-flash-test FLASH=/path/to/flash.rom`. The test reads all
+64 KiB over SPI and checks the wrap back to address zero.
 
 ```sh
 make -C rtl primer-stock-test FLASH=/path/to/flash.rom CARD=/path/to/card.img \
@@ -132,9 +136,9 @@ A second PLL multiplies the 27 MHz board clock by 20/9, so the CPU, the
 peripherals, and the panel logic run at 60 MHz, the clock of the original
 S1C33E07. The panel's 10 MHz dot clock is the CPU clock divided by six. Gowin EDA
 1.9.11.03 routed the build with zero setup or hold violations. Its timing
-report estimates 60.226 MHz for the CPU clock and 101.2 MHz for the
-99.562 MHz DDR3 application clock. The design uses 72% of the logic and all
-46 block RAMs. Repeated routes of one design vary by about 1.5 MHz, so
+report estimates 60.157 MHz for the CPU clock and 101.538 MHz for the
+99.562 MHz DDR3 application clock. With `flash002.rom`, the design uses
+14,879 of 20,736 logic resources and 40 of 46 block RAMs. Repeated routes of one design vary by about 1.5 MHz, so
 route again after a source change and check the timing report.
 `ddr3.tcl` selects Gowin placement option 1, which routed the DDR3
 application clock 1.6 to 8.6 MHz above its constraint in three runs;
@@ -439,17 +443,15 @@ workspace.
 
 ### Where the remaining time goes
 
-- **Timing margin.** The routed CPU clock limit is 60.226 MHz against a
-  60 MHz constraint, and many unrelated paths lie within 0.2 ns of the
-  worst one. The critical loop runs from the cache tag memory
-  through the tag comparison and the data port's ready signal to the
-  core's advance and the fetch queue.
+- **Timing margin.** The worst CPU setup path has 0.043 ns of slack at
+  60 MHz. It runs from the fetch queue’s instruction bits through decode
+  and fetch-request logic to the queue’s program counter.
 - **Logic.** Reading peripheral registers back takes about 2,000 LUTs. The
   timer compare registers (about 400), the SD DMA registers, and the SPI
   registers are the largest remaining read paths.
-- **Block RAM.** All 46 block RAMs are in use: 17 hold the flash image, 21
-  the cache and internal RAM, and 8 are in the DDR3 controller. A larger
-  cache is possible only with a smaller flash store.
+- **Block RAM.** With `flash002.rom`, the design uses 11 blocks for flash,
+  21 for the cache and internal RAM, and 8 for the DDR3 controller. That
+  leaves 6 of the 46 blocks available. Flash usage depends on the dump.
 - **Boot.** The SD card's SPI engine shifts during 42% of the boot
   interval, and the stock loader reads the card through programmed I/O.
 - **Branches.** Conditional forward branches are predicted not taken and

@@ -45,7 +45,7 @@ ORACLE := $(EMU)/src/c33.c $(EMU)/src/frontend.c $(EMU)/src/model.c
 ORACLE_HEADERS := $(wildcard $(EMU)/src/*.h) $(TABLES) $(EMU)/c33_syscalls.h
 
 .DELETE_ON_ERROR:
-.PHONY: primer-perf primer-sd-dma-test
+.PHONY: primer-perf primer-sd-dma-test primer-flash-test
 .PHONY: all test test-random test-compiled system-sim test-stock primer-display primer-display-test primer-stock primer-stock-test primer-stock-ui-test primer-stock-ddr3 primer-ddr3-test primer-runtime-test primer-touch-test FORCE synth clean
 
 all: test
@@ -179,6 +179,12 @@ $(PRIMER_STOCK)/flash.stamp: FORCE pack_flash.py $(FLASH) | $(PRIMER_STOCK)
 	$(PYTHON) pack_flash.py "$(FLASH)" $(PRIMER_STOCK)
 	@p="$(PRIMER_STOCK)"; cksum "$$p/flash-map.hex" "$$p/flash-data.hex" "$(PRIMER_FLASH_RTL)" > "$$p/flash.tmp"; \
 		if ! cmp -s "$$p/flash.tmp" "$@"; then mv "$$p/flash.tmp" "$@"; else rm "$$p/flash.tmp"; fi
+
+build/primer-flash-test.vvp: $(PRIMER)/flash_test.sv wikireader_flash.sv $(PRIMER_STOCK)/flash.stamp
+	$(IVERILOG) -g2012 -Wall -s primer_flash_test -o $@ $(filter %.sv,$^) $(PRIMER_FLASH_RTL)
+
+primer-flash-test: build/primer-flash-test.vvp
+	$(VVP) $< "+flash=$(FLASH)"
 
 $(PRIMER_STOCK_OUTPUT).json: $(PRIMER_RTL) $(DECODE) $(PRIMER_STOCK)/boot.hex $(PRIMER_STOCK)/ram.hex $(PRIMER_STOCK)/flash.stamp
 	$(YOSYS) -Q -p 'read_verilog -sv -defer -Ibuild $(PRIMER_RTL) $(PRIMER_FLASH_RTL); hierarchy -top $(PRIMER_TOP) -chparam STOCK_BOOT 1; synth_gowin -top $(PRIMER_TOP) -family gw2a -json $@'

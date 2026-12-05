@@ -174,14 +174,15 @@ module primer_ddr3_cache #(
     wire a_miss = i_req_q && !a_hit && !a_filling && !victim_hit;
 
     wire b_filling = fill_pending && b_addr[INDEX_BITS+3:4] == fill_index;
-    // The tag output belongs to this request in its first check cycle.
-    reg b_first, b_hit_q;
-    wire b_hit = b_first ? b_tag[TAG_BITS] && b_tag[TAG_BITS-1:0] == b_addr[24:INDEX_BITS+4] : b_hit_q;
+    // A load gets one check per tag lookup. A miss issues another lookup
+    // after the fill. Only a store can stall in B_CHECK and need a saved hit.
+    reg load_lookup, b_first, store_hit_q;
+    wire tag_hit = b_tag[TAG_BITS] && b_tag[TAG_BITS-1:0] == b_addr[24:INDEX_BITS+4];
     wire b_checking = b_pending && b_state == B_CHECK;
     wire store_accept;
-    wire load_done = b_checking && !b_write && b_hit && !b_filling;
+    wire load_done = load_lookup && tag_hit && !b_filling;
     wire store_done = b_checking && b_write && !b_filling && store_accept;
-    assign store_commit = store_done && b_hit;
+    assign store_commit = store_done && (b_first ? tag_hit : store_hit_q);
     assign d_ready = load_done || store_done;
     wire [31:0] b_word = b_line_data[{b_addr[3:2], 5'b0} +: 32];
     assign d_rdata = b_word >> {b_addr[1:0], 3'b0};
@@ -242,6 +243,7 @@ module primer_ddr3_cache #(
         if (cpu_reset) begin
             i_req_q <= 0;
             b_pending <= 0;
+            load_lookup <= 0;
             b_state <= B_CHECK;
             // Clear every tag before the first lookup can hit.
             engine <= E_CLEAR;
@@ -265,8 +267,9 @@ module primer_ddr3_cache #(
 
             // Data port
             b_first <= d_valid || b_relook;
+            load_lookup <= d_valid ? !d_write : b_relook && !b_write;
             if (b_first)
-                b_hit_q <= b_hit;
+                store_hit_q <= tag_hit;
             if (d_valid) begin
                 b_pending <= 1;
                 b_state <= B_CHECK;
