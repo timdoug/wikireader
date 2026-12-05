@@ -145,9 +145,12 @@ on the device and in the emulator.
 ### Hardware research
 
 - [`rtl`](rtl/README.md) implements the C33 PE integer core and LCD controller
-  in SystemVerilog. In the Tang Primer 20K Dock simulation, the stock
-  firmware boots from microSD, draws to the RGB panel, and returns search
-  results for `apple` typed through a modeled GT911 touch panel.
+  in SystemVerilog. The Tang Primer 20K Dock builds with an open DDR3
+  controller and PHY at 60 MHz CPU and 97.875 MHz memory. In RTL simulation,
+  the stock WikiReader opens articles from microSD. C33 Linux boots to
+  BusyBox and runs X11, where xeyes follows taps on the modeled GT911 panel.
+  Physical DDR3 calibration and cold boot still need a board test.
+  [Board build, measurements and X11 capture](rtl/boards/tang_primer_20k/README.md#full-wikireader-with-open-ddr3)
 - [`Circuits/primer20k-adafruit1591`](Circuits/primer20k-adafruit1591/README.md)
   contains the KiCad design for a handheld carrier that pairs the same FPGA
   module with an Adafruit #1591 touchscreen. The project notes cover the

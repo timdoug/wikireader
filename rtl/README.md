@@ -104,9 +104,15 @@ and follows the original loader through the first kernel instruction with a
 simulated DDR3 application port. The full board simulation also matches the
 reference search keyboard and the result of typing `apple`. The DDR3 build
 translates a GT911 I²C touch panel on Dock J4 into the firmware's touch UART
-protocol. The onboard DDR3 requires the Gowin toolchain.
+protocol.
 
-The full board build runs the CPU at 60 MHz, the clock of the original
+The open DDR3 target builds the whole machine with Yosys, nextpnr and
+patched Apicula. Its 60 MHz CPU and 97.875 MHz DDR clocks pass post-route
+timing. The RTL simulation boots Linux from SD, passes the kernel and
+userspace tests and displays an interactive xeyes window.
+[Open DDR3 build and test results](boards/tang_primer_20k/README.md#full-wikireader-with-open-ddr3)
+
+The Gowin EDA build runs the CPU at 60 MHz, the clock of the original
 S1C33E07, and passes Gowin's setup and hold checks at that clock. In the
 board simulation it reaches the keyboard, the search results, and an
 article with a photo sooner than the reference model of the original

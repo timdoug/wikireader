@@ -1,0 +1,102 @@
+Tang Primer 20K Dock, open DDR3
+Post-route builds and RTL simulation, 2026-12-04
+
+SHA-256 of the tested images
+0b65580352291de0ecd3441b75cf64c1a62ea17606549d528ffcd5008d8b6989  Boot flash (OpenWikiReader)
+ee40471a4e22591f1f928ac00d5d5513943848af6e2ed7ffd84e1b98c5a542ec  40.5 / 81 MHz bitstream
+abeb23385fc4f77e67d297bc9b8c7ddf139f91b29477750e7441f9eca3cd6f3a  60 / 97.875 MHz bitstream
+073dcbd46594b9f517581e772eaf0d372b5436889defe2c0202089b9a13e7961  linux.app
+169796e6346f026faaad9040296a97fb522ac5059898a8c304e85611ecb4d03b  linux.img
+59252a9a26d4cf22a5274e74d89c1645805a48b719fab50ccec10a94599a1b9a  Stock Paris photo (PGM)
+
+primer-open-ddr3 final route
+Info: Max frequency for clock 'app_clk': 100.88 MHz (PASS at 81.00 MHz)
+Info: Max frequency for clock 'cpu_clk': 55.41 MHz (PASS at 40.50 MHz)
+
+primer-open-ddr3-fast final route
+Info: Max frequency for clock 'app_clk': 112.08 MHz (PASS at 97.88 MHz)
+Info: Max frequency for clock 'cpu_clk': 60.68 MHz (PASS at 60.00 MHz)
+
+60 MHz stock firmware, serial output excerpts
+Stock loader reached kernel entry 10000000 from SD (149 blocks, 25439654 cycles, 69495 DDR3 writes and 1 reads)
+Stock search keyboard matches the reference framebuffer (54954980 cycles, 30709 DDR3 reads)
+Stock search screen matches after typing paris on the GT911 panel (17144100 cycles from final key, 99099080 total, 202250 DDR3 reads)
+Stock article screen matches after tapping the result for paris (99702600 cycles from tap, 201801680 total, 579159 DDR3 reads)
+
+Linux boot with wr.selftest, serial output excerpts
+Linux version 7.4.0-rc5-dirty (wikireader@wikireader) (c33-epson-elf-gcc (GCC) 16.2.0, GNU ld (GNU Binutils) 2.47.20260726) #1 Wed Dec  2 18:06:18 UTC 2026
+C33 BusyBox init: PID 1 userspace started
+C33 process test: vfork -> execve -> wait4 passed
+C33 signal test: handler -> rt_sigreturn passed
+C33 trace test: PTRACE_SYSCALL stopped the child passed
+C33 libc test: crt -> stdio -> getpid -> longjmp passed
+C33 display: DRM 240x208 D1 buffer read/write, mode set, blank and unblank passed
+C33 BusyBox init: kernel self-test passed
+C33 input: /dev/input/event0 absolute touchscreen registered
+C33 sensors: battery 3083 mV, board 22 C
+C33 BusyBox recovery suite passed: hush + file/text/archive tools
+C33 BusyBox conveniences passed: arithmetic + filenames + archives + patch + diagnostics
+C33 BusyBox shared text: 10680000-106db000 and libc 10700000-1079d000 mapped once for every process
+C33 MMC/SPI: mounted /dev/mmcblk0p1 and persisted linux.ok
+*** HARDWARE PASS: BusyBox 1.38 is PID 1 on native C33 Linux ***
+Console showed "C33 BusyBox shell ready on ttyEP0" after 539280854 cycles
+Profile run cycles=539280854 retired=309807393 ddr_fetch_wait=72626099 ddr_data_wait=75138540 local_wait=16159069 sleep=2017618 other=63532135 sd_spi_active=211482752 sd_blocks=12684 ddr_reads=6662139
+
+Linux application and card runtime tests, serial output excerpts
+RELOCATION PASS
+ORIGIN PASS
+ORIGIN PASS
+EXEC STACK PASS
+DEVMEM PASS
+GLOB PASS
+TIME64 PASS
+MALLOC PASS: 3000 operations in 0.78 s
+BREAKPOINT PASS: handled 1, traced 1
+C33 syscall ABI test passed
+SIGNAL PASS: entry alignment, EINTR, SA_RESTART, nested alternate stack, siginfo, TLS, stopped deadlines
+C33 LINUX APP PASS
+NPTL PASS: native ELF TLS, dlopen, identity, signals, destructors, robust mutex, cancellation, mq_notify
+PTHREAD PASS: counter 16000, 0 failed
+PTHREAD PASS: counter 16000, 0 failed
+STATIC PTHREAD PASS
+ATOMIC PASS: 64-bit and aggregate operations, 4 threads, 0 failed
+IPC PASS: shared memory, semaphores, message queues and time64
+CXX PASS
+BENCH PASS
+BENCH PASS
+STRACE PASS
+Console showed "RUNTIME_SUITE_COMPLETE" after 1424248588 cycles
+Profile run cycles=1424248588 retired=681449219 ddr_fetch_wait=160822684 ddr_data_wait=183253516 local_wait=21848565 sleep=234359300 other=142515304 sd_spi_active=415040448 sd_blocks=24876 ddr_reads=15552495
+
+RTL X11 regression, serial output excerpts
+XTERM INTERACTIVE PTY PASS
+XTERM PTY PASS
+X11 UTF8 FONTSET PASS: missing=0 fonts=3 width=21
+XEyes xeyes: 64x48+173+19
+XTerm sh: 164x180+1+19
+XTERM SHELL PASS: command completed; same shell waiting for input
+X11 WINDOWS PASS
+XTERM CLEANUP PASS
+X11 UTF8 FONTSET PASS: missing=0 fonts=3 width=21
+XEyes xeyes: 64x48+173+19
+XTerm sh: 164x100+1+19
+X11 WINDOWS PASS
+XTERM DEMO PASS
+XKEYBOARD PASS
+XEyes xeyes: 64x48+173+19
+XTerm sh: 164x100+1+19
+XEYES IMAGE 0bbe3e1a
+XEyes xeyes: 64x48+173+19
+XTerm sh: 164x100+1+19
+XEYES IMAGE 0d08d933
+XEYES PASS
+Console showed "XEYES PASS" after 2820795085 cycles
+Profile run cycles=2820795085 retired=1002278970 ddr_fetch_wait=563527280 ddr_data_wait=472681434 local_wait=20509931 sleep=540367234 other=221430236 sd_spi_active=563951744 sd_blocks=33773 ddr_reads=49352001
+
+Reference emulator, serial output excerpts
+XEYES IMAGE 0bbe3e1a
+XEYES IMAGE 0d08d933
+XEYES PASS
+
+Whole-panel comparison
+4 differing pixels of 49920

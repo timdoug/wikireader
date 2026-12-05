@@ -118,6 +118,11 @@ Hardware operation has yet to be verified.
 
 ## Build with onboard DDR3
 
+For the full WikiReader with an open controller, PHY and FPGA toolchain,
+see [Full WikiReader with open DDR3](#full-wikireader-with-open-ddr3).
+
+### Gowin DDR3 IP
+
 The `primer-stock-ddr3` target uses Gowin EDA and the DDR3 IP and PLL from
 Sipeed's [Primer 20K board test](https://github.com/sipeed/TangPrimer-20K-example/tree/main/Lite-bottom_test_project/test_board).
 The installed nextpnr Gowin backend couldn't place the GW2A-18C `DQS`
@@ -167,6 +172,304 @@ The original loader prints `load: kernel.elf` and `EXEC: 268437504` before
 starting the kernel. The display should then reach the stock search keyboard.
 Type `apple` on the panel to check the touch input and card data together.
 Physical DDR3 calibration, boot, and touch still need verification.
+
+### Full WikiReader with open DDR3
+
+The `primer-stock-open-ddr3` target builds the C33 CPU, cache, SD DMA,
+RGB panel, touch interface and DDR3 controller with Yosys, nextpnr and
+patched Apicula. The PHY uses the GW2A's ordinary OSER4 and IDES4 blocks.
+The C33 is a SystemVerilog processor synthesized into FPGA logic. Its
+registers, ALU and instruction decoder execute the guest's instructions.
+The DDR3 scheduler, initialization logic and PHY come from Patrick Suggate's
+MIT-licensed Verilog, with the Dock changes in this repository.
+[Pinned controller source and license](https://github.com/psuggate/misc-verilog-cores/tree/de7e454a00e9e4a1b3c1a36abd75f550c6450fed)
+
+The cache presents one 16-byte line. The controller turns it into a BL8
+transfer on the x16 bus, carrying two byte masks on each memory edge. It
+exposes the WikiReader's 32 MiB of guest RAM.
+
+Build the boot flash from the repository's C sources with
+`make mbr SERIAL_NUMBER=OpenWikiReader` in
+the repository root. This generates `samo-lib/mbr/flash.rom`. A 64 KiB
+factory dump also works. The reset ROM comes from `boot.c`. The SD image
+supplies the guest kernel, applications and articles separately.
+
+From `rtl/`, put OSS CAD Suite on your path, then prepare the tool and
+controller checkouts. The build extracts the pinned controller revision
+and applies the Dock patch in its build directory.
+
+```sh
+mkdir -p build
+git clone https://github.com/YosysHQ/apicula build/open-ddr3-apicula
+git -C build/open-ddr3-apicula checkout --detach b3927737520d3afa1cef5d996858c82ca3bad292
+git -C build/open-ddr3-apicula apply "$PWD/boards/tang_primer_20k/apicula-sstl15.patch"
+PYTHONPATH= tabbypy3 -c 'from importlib.resources import files; from shutil import copy; copy(files("apycula") / "GW2A-18C.msgpack.xz", "build/open-ddr3-apicula/apycula/")'
+git clone https://github.com/psuggate/misc-verilog-cores build/ddr3-lite-src
+export OPEN_DDR3_SOURCE="$PWD/build/ddr3-lite-src"
+export PYTHONPATH="$PWD/build/open-ddr3-apicula"
+export CROSS_COMPILE=../host-tools/toolchain-c33/work/install/bin/c33-epson-elf-
+export FLASH=../samo-lib/mbr/flash.rom
+make primer-stock-open-ddr3
+make primer-open-ddr3-memory-test
+make primer-stock-open-ddr3-test CARD=/path/to/wikireader-card.img
+make primer-stock-open-ddr3-ui-test CARD=/path/to/wikireader-card.img PRIMER_QUERY=paris PRIMER_RESULT_ROW=1
+```
+
+The default image is `build/primer-open-ddr3/wikireader.fs` and runs the
+CPU at 40.5 MHz, memory at 81 MHz and SERDES at 162 MHz. Add
+`OPEN_DDR3_FAST=1` to each command for the 60 MHz CPU, 97.875 MHz memory
+and 195.75 MHz SERDES configuration in `build/primer-open-ddr3-fast/`.
+The CPU and memory each have a PLL driven from the Dock's 27 MHz oscillator.
+In the fast build the CPU clock is 27 × 20 / 9 MHz. The memory PLL produces
+27 × 29 / 4 MHz for the serializers and divides that by two for DDR CK.
+The 99.5625 MHz clock in the Gowin build is its DDR IP application clock.
+The build checks the clock parameters, both data-bank settings, the
+address/control bank, all 47 DDR pads and the three Dock button pads.
+It requires a successful nextpnr timing check before packing. Apicula's
+reverse-engineered GW2A-18C device database comes from OSS CAD Suite. Its
+database generation also uses vendor data files. The build doesn't invoke
+Gowin EDA or load its encrypted DDR core. The FPGA silicon remains
+proprietary. [Apicula source and database provenance](https://github.com/YosysHQ/apicula/tree/b3927737520d3afa1cef5d996858c82ca3bad292)
+
+Both configurations routed and packed with the source-built tools, the
+16 KiB cache, SD DMA and the boot flash built with `SERIAL_NUMBER=OpenWikiReader`.
+The table reports nextpnr's post-route timing estimates.
+
+| CPU / memory clock | CPU path maximum | Controller path maximum | LUT4s of 20,736 | Block RAMs of 46 |
+| --- | ---: | ---: | ---: | ---: |
+| 40.5 / 81 MHz | 55.41 MHz | 100.88 MHz | 16,407 | 30 |
+| 60 / 97.875 MHz | 60.68 MHz | 112.08 MHz | 16,088 | 30 |
+
+The fast target uses router1 with seed 4 and heap timing weight 25. The
+first three placements reached 57.33–59.52 MHz on the CPU. Both passing
+images use some general routing on the memory clock. The timing report
+doesn't measure the forwarded clock or read-strobe margin at the DDR pins.
+
+The memory test exercises 512 bursts across the 32 MiB address space and
+checks row, bank, column, byte enables and refresh under load. A separate
+pin-level test runs the actual PHY and the upstream SERDES simulation
+models against an x16 burst responder. It checks reset timing, the four
+mode-register writes, ZQ calibration, and the write preamble and postamble.
+These checks caught two PHY faults. The write strobe toggled a clock early,
+and the read calibration could adjust phase within a clock but miss an
+early strobe in the preceding clock. The Dock patch gates the write
+strobe with write-data enable and uses the high calibration bit to select
+the earlier read window. The test trains and reads back each byte lane at
+modeled read-strobe delays of 2, 6 and 9 ns. The full WikiReader simulation
+models RAM at the controller/PHY boundary so it can boot and run the guest.
+It reads the simulated SD card through the board's SPI interface. On the
+Paris fixture, the keyboard, search results and article photo matched the
+emulator reference. The physical DDR capture margin still needs a board test.
+
+The 60 MHz / 97.875 MHz configuration also booted C33 Linux 7.4-rc5
+from Grifo, mounted its ext4 root over simulated SD and reached the
+BusyBox serial shell in 354,538,405 CPU clocks (5.91 s at 60 MHz).
+With `wr.selftest` enabled, it passed the process, signal, ptrace, libc,
+DRM, BusyBox and SD write checks. It reached the shell after 539,280,854
+clocks with those checks enabled.
+The Linux application and card runtime tests also passed, including the
+C33 syscall ABI, signal delivery, native ELF TLS, dynamic and static
+pthreads, 64-bit atomics, cross-process IPC, C++ and strace. The runtime
+run completed after 1,424,248,588 CPU clocks and 15,552,495 DDR line reads.
+
+The X11 regression displayed twm, xterm and a 64×48 xeyes window. Taps
+on the simulated GT911 typed `touch /k` into xterm via xvkbd. The two
+xeyes image hashes, `0bbe3e1a` before the taps and `0d08d933` after,
+matched the reference emulator at both positions. The panel capture
+differed from the reference in 4 of 49,920 pixels. The RTL run reached
+`XEYES PASS` after 2,820,795,085 CPU clocks and 49,352,001 DDR line reads.
+[Recorded test output and image hashes](results/open-ddr3.txt)
+
+![240 × 208 panel capture from the open-DDR simulation after the touchscreen test](results/xeyes.png)
+
+To repeat the Linux runs, use a fresh FAT card image with `kernel.elf`
+(Grifo), `init.app`, `linux.app`, `linux.ico` and the ext4 `linux.img`.
+For the boot checks, put `linux.ico : linux.app loglevel=7 wr.selftest wr.blank=0`
+in `init.ini`. For X11, omit `wr.selftest` and include `xpty.bin`,
+`xwin.bin`, `xtest.sh` and `xrun.sh` from the X11 fixture. In the
+fresh fixture's `xrun.sh`, add `echo RTL_TOUCH_READY` immediately after the
+first `xwin.bin --eyes` capture writes `xeyes0.txt`. This starts the taps
+after the baseline image exists. Set `SELFTEST_CARD` and `X11_CARD` to
+the resulting image paths. The simulator keeps guest writes in memory.
+[Linux fixture builder](../../../linux/app-test.py) · [X11 fixture builder and UI test](../../../linux/x11/run.py)
+
+```sh
+# From rtl/, with the boot flash and tool paths set as above
+sim=build/primer-open-ddr3-fast/test
+make OPEN_DDR3_FAST=1 "$sim" build/primer-stock/boot.hex build/primer-stock/ram.hex
+"$sim" --run 4500000000 --until 'C33 BusyBox shell ready on ttyEP0' \
+    "$SELFTEST_CARD" build/primer-open-ddr3-fast/linux-selftest.pgm
+"$sim" --run 16000000000 --until 'XEYES PASS' \
+    --type-after 'C33 BusyBox shell ready on ttyEP0' --type 'sh /mnt/sd/xrun.sh
+' --taps-after RTL_TOUCH_READY --tap-spacing-ms 400 \
+    --taps '108,131 204,131 156,131 84,175 132,153 84,197 36,197 36,153 36,197 180,153 204,197' \
+    "$X11_CARD" build/primer-open-ddr3-fast/linux-xeyes.pgm
+```
+
+The literal newline in `--type` submits the command to the guest shell.
+For the runtime suite, the card also carries the programs in
+`linux/card/tests.list`. From the serial shell we ran the application
+checks in `linux/app-test.py`, then the card's `t` script and read back
+its `thread.txt`. [Card runtime tests](../../../linux/card/bin/t)
+
+To try an image on the Dock, use its JTAG port and load SRAM with
+`openFPGALoader -b tangprimer20k -m build/primer-open-ddr3/wikireader.fs`.
+Use the serial console, S0 reset, panel and SD card setup described for
+the vendor build above.
+
+**Building the FPGA tools from source.** The tested OSS CAD Suite release
+is 2026-12-04. Its synthesis and routing revisions are Yosys
+`ba4429026e6a623d46abfa23c54c9724ece99443` and nextpnr
+`2b232794234460b7190afea2f6b5ccc167692471`. Yosys pins its ABC
+submodule at `14559fdaa7edb46a0a5f9fd9f08ecf560e6145c1`.
+With those revisions checked out, initialize Yosys's submodules and build
+with CMake. The board uses the built-in Verilog frontend. On macOS use
+upstream Flex 2.6.4 for the lexer and its C++ header. Pass
+`-DFLEX_EXECUTABLE="$FLEX_PREFIX/bin/flex" -DFLEX_LEXER_INCLUDE_DIR="$FLEX_PREFIX/include"`
+to Yosys's CMake configuration. For nextpnr,
+install Eigen3 and Boost, and point `APYCULA_INSTALL_PREFIX` at a Python
+environment containing Apicula's dependencies. Keep `PYTHONPATH` pointing
+at the patched checkout containing the GW2A-18C database.
+
+```sh
+git -C "$YOSYS_SRC" submodule update --init --recursive
+cmake -S "$YOSYS_SRC" -B build/native-yosys -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$PWD/build/open-tools" \
+  -DYOSYS_USE_BUNDLED_LIBS=ON -DYOSYS_WITHOUT_SLANG=ON -DYOSYS_ENABLE_UNIT_TESTS=OFF
+cmake --build build/native-yosys && cmake --install build/native-yosys
+
+cmake -S "$NEXTPNR_SRC" -B build/native-nextpnr -G Ninja \
+  -DCMAKE_INSTALL_PREFIX="$PWD/build/open-tools" -DARCH=himbaechel \
+  -DHIMBAECHEL_UARCH=gowin -DHIMBAECHEL_GOWIN_DEVICES=GW2A-18C \
+  -DBUILD_PYTHON=OFF -DUSE_IPO=OFF -DAPYCULA_INSTALL_PREFIX="$VIRTUAL_ENV"
+cmake --build build/native-nextpnr && cmake --install build/native-nextpnr
+export PATH="$PWD/build/open-tools/bin:$PATH"
+export APICULA_PYTHON="$VIRTUAL_ENV/bin/python"
+export GOWIN_PACK="$APICULA_PYTHON -m apycula.gowin_pack"
+```
+
+The regenerated nextpnr routing database matched the suite's
+`chipdb-GW2A-18C.bin` byte for byte (SHA-256
+`7238dd6bd39c482cdbb32c22d2c66e0a49e8a53aaca4d59279819cd64aed07ef`).
+[Yosys source](https://github.com/YosysHQ/yosys/tree/ba4429026e6a623d46abfa23c54c9724ece99443)
+and [nextpnr source](https://github.com/YosysHQ/nextpnr/tree/2b232794234460b7190afea2f6b5ccc167692471).
+
+### Standalone open DDR3 toolchain experiments
+
+The [DLL-off DDR3 controller](https://github.com/psuggate/misc-verilog-cores/tree/de7e454a00e9e4a1b3c1a36abd75f550c6450fed/synth/gowin-ddr3-test)
+produces a standalone USB-to-DDR3 test image using Yosys, nextpnr and
+patched Apicula. It uses ordinary OSER4/IDES4 blocks for the 16 data lines
+and two strobes. We selected the upstream 97.875 MHz memory clock setting,
+with a 195.75 MHz serializer clock from the 27 MHz oscillator. nextpnr met
+the memory-domain and 60 MHz USB constraints. It routed part of the memory
+clock on general fabric. The reports don't establish DDR pin timing or the
+sampling margin at the RAM chip.
+
+The local packer patch selects the internal reference in the DDR banks,
+preserves their 1.5 V setting when the differential clock and strobes are
+present, and selects the serializer's output-enable signal on the
+bidirectional pins. We compared the packed BANK settings and all 47 DDR
+pads' IOB configuration bits to an independent Gowin 1.9.11.03 build of
+the same PHY. The checks matched, including both pins of each strobe. These
+checks don't cover every routing or IOLOGIC bit. Board calibration and USB
+write/readback still need verification.
+
+**DDR3-800 controller.** The [Apache-2.0 controller](https://github.com/nand2mario/ddr3-tang-primer-20k/tree/a6d866d2369eb27e99cedee6c0cb8a09f311fa57)
+builds for this board without the encrypted DDR3 controller. Gowin Education
+1.9.11.03 produced a standalone memory-test bitstream using 1,357 of
+20,736 logic units. Its timing report lists 101.323 MHz for the 100 MHz
+controller clock. We haven't run this image on a board. The full open build above uses the DLL-off controller. The DDR3-800
+core exposes a 16-bit write port and a refresh request.
+
+With OSS CAD Suite 2026-12-04, Yosys synthesized the same test including
+one DLL, two DQS blocks, 16 input deserializers and 20 memory output
+serializers. nextpnr `2b232794` stopped at DQS placement. The current
+device description needs the physical sites, their dedicated connections
+to the serializers, and support for programming them.
+
+**DDR input voltage.** Stock Apicula `b39277375` leaves out the bank's I50
+reference setting. The [packer patch](apicula-sstl15.patch) enables
+it for the Primer's data banks 4 and 5 and the SSTL15 control outputs
+in bank 6, with explicit `BANK_VCCIO=1.5` and
+single-ended `SSTL15` using the internal reference. It also honors the
+1.5 V setting on input-only DDR banks and retains the LVCMOS15 input
+settings for the Dock buttons in mixed banks. We compared the bits covered by the
+database's BANK table against Gowin on DQ0 and DQ15 together, then on all
+16 DQ pins, each as inputs, outputs and bidirectional pins. Both banks
+matched in all six designs. The vendor also selects I50 on output-only
+SSTL15 banks. Comparisons with LVCMOS15 keep I50 clear.
+
+**Strobe and delay blocks.** Starting with the routed open controller, we
+changed one primitive parameter per build. Each of five builds changed
+exactly one bit in the decoded configuration array. Coordinates below are
+zero-based (row, column) in Apicula's tile grid and within the tile.
+
+| Parameter changed | Primer pins or setting | Tile | Bit |
+| --- | --- | --- | --- |
+| DQS0 `HWL` | G2/G3, DQ[7:0] | (54, 10) | (27, 42) |
+| DQS1 `HWL` | J5/K6, DQ[15:8] | (54, 45) | (27, 42) |
+| DLL `CODESCAL[0]` | 101 → 100 | (54, 55) | (2, 67) |
+| DLL `CODESCAL[1]` | 101 → 111 | (54, 55) | (1, 67) |
+| DLL `CODESCAL[2]` | 101 → 001 | (54, 55) | (0, 67) |
+
+Both strobe tiles are type 73. Their HWL bit is already in Apicula's
+`longfuses[73]['unknown_58'][(29,)]`. These measurements locate configuration
+bits. Routing and hardware calibration still need verification.
+
+To reproduce from `rtl/`, put OSS CAD Suite's binaries on `PATH`.
+
+```sh
+git clone https://github.com/nand2mario/ddr3-tang-primer-20k build/open-ddr3-controller
+git -C build/open-ddr3-controller checkout --detach a6d866d2369eb27e99cedee6c0cb8a09f311fa57
+boards/tang_primer_20k/test-open-ddr3.sh controller build/open-ddr3-controller
+```
+
+The controller probe currently stops at DQS placement. With the patched
+Apicula checkout and device database prepared above, run the VREF probe.
+
+```sh
+PYTHONPATH="$PWD/build/open-ddr3-apicula" boards/tang_primer_20k/test-open-ddr3.sh vref
+```
+
+To build the DLL-off USB demo, use the same patched Apicula checkout. The
+probe extracts the pinned controller sources into its build directory and
+applies the Dock patch there.
+
+```sh
+PYTHONPATH="$PWD/build/open-ddr3-apicula" boards/tang_primer_20k/test-open-ddr3.sh lite build/ddr3-lite-src
+```
+
+The output is `build/open-ddr3-test/lite/probe.fs`. The probe checks the
+actual PLL dividers, all three DDR bank settings, and the configuration bits for the
+47 DDR pads in the packed file. To try it on the Dock, load it into SRAM with the following command.
+
+```sh
+openFPGALoader -b tangprimer20k -m build/open-ddr3-test/lite/probe.fs
+```
+
+S0 resets this experiment. L16 indicates memory configuration and N16
+indicates USB configuration (both active low). Select USB device mode on
+the Dock and connect its user USB-C port to the host for the data test.
+[Sipeed Dock USB interfaces](https://wiki.sipeed.com/hardware/en/tang/tang-primer-20k/primer-20k.html)
+
+The upstream Rust driver can write its
+32-byte pattern and read it back over USB. Check the returned payload against
+the pattern in each run. The driver logs the bytes and its exit status
+alone doesn't verify a match. [Driver source](https://github.com/psuggate/misc-verilog-cores/blob/de7e454a00e9e4a1b3c1a36abd75f550c6450fed/driver/src/main.rs)
+
+```sh
+cargo run --manifest-path build/ddr3-lite-src/driver/Cargo.toml -- --sdram --chunks 1 -v
+cargo run --manifest-path build/ddr3-lite-src/driver/Cargo.toml -- --sdram --chunks 1 -v --invert
+```
+
+The VREF probe decodes the packed image and checks both banks against the
+vendor reference. To regenerate the five single-bit comparisons, supply
+the absolute path to the installed Gowin shell. The script writes the
+baseline and five variants under `build/open-ddr3-test/reference/`.
+
+```sh
+GW_SH="$PWD/build/gowin-runtime/gw_sh" boards/tang_primer_20k/test-open-ddr3.sh reference build/open-ddr3-controller
+```
 
 ### Memory system
 
