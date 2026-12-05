@@ -113,7 +113,13 @@ module wikireader_itc (
         select_irq = tree[0];
     endfunction
 
-    wire [10:0] selected = select_irq(candidates);
+    // The winner is registered, which keeps the priority tree out of the
+    // core's level comparison. A request reaches the core one clock after
+    // its flag and enable are both set.
+    reg [10:0] selected;
+    always @(posedge clk)
+        if (reset) selected <= 0;
+        else selected <= select_irq(candidates);
     assign irq_vector = selected[7:0];
     assign irq_level = {1'b0, selected[10:8]};
     assign irq_valid = irq_level != 0;

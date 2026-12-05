@@ -19,15 +19,11 @@ extern "C" {
 namespace {
 constexpr unsigned panel_width = 480, panel_height = 272;
 constexpr unsigned guest_width = 240, guest_height = 208;
-#if defined(PRIMER_OPEN_DDR3_SIM) && !PRIMER_OPEN_DDR3_FAST
-constexpr unsigned clock_hz = 40'500'000;
-#else
 constexpr unsigned clock_hz = 60'000'000;
-#endif
 constexpr unsigned clocks_per_uart_bit = (clock_hz + 57600 / 2) / 57600;
 #ifdef PRIMER_OPEN_DDR3_SIM
-constexpr uint64_t cpu_half_period = PRIMER_OPEN_DDR3_FAST ? 261 : 4,
-                   app_half_period = PRIMER_OPEN_DDR3_FAST ? 160 : 2;
+// Half-period ratio for the 60 MHz CPU and 97.875 MHz DDR3 clocks.
+constexpr uint64_t cpu_half_period = 261, app_half_period = 160;
 #else
 // Half-period ratio for the 60 MHz CPU and 99.5625 MHz DDR3 app clocks.
 constexpr uint64_t cpu_half_period = 531, app_half_period = 320;

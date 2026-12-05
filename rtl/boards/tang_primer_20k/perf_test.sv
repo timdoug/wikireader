@@ -84,7 +84,7 @@ module primer_perf_test;
         .d_valid(d_accept && d_ddr), .d_write(d_write), .d_addr(d_addr[24:0]), .d_size(d_size),
         .d_wdata(d_wdata), .d_busy(ext_d_busy), .d_store_busy(ext_d_store_busy),
         .d_ready(ext_d_ready), .d_rdata(ext_d_rdata),
-        .v_req(1'b0), .v_line(21'b0), .v_base(), .v_valid(), .v_data(),
+        .v_req(1'b0), .v_line(21'b0), .v_base(), .v_valid(), .v_index(3'b0), .v_word(),
         .app_clk(app_clk), .app_calibrated(1'b1), .app_cmd_ready(1'b1), .app_wr_ready(1'b1),
         .app_cmd_en(cmd_en), .app_wr_en(wr_en), .app_cmd(cmd), .app_addr(app_addr),
         .app_wdata(app_wdata), .app_mask(app_mask), .app_rd_valid(rd_valid), .app_rdata(app_rdata)

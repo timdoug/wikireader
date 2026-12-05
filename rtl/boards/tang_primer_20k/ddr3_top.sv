@@ -2,9 +2,6 @@
 // MCLK, so guest timers and baud rates keep their stock values.
 module wikireader_primer20k_ddr3 #(
     parameter SD_DMA = 1,
-`ifdef PRIMER_OPEN_DDR3
-    parameter OPEN_DDR_FAST = 0,
-`endif
     parameter integer CACHE_INDEX_BITS = 10,
     // CPU clock = 27 MHz * CPU_MULTIPLY / CPU_DIVIDE.
     parameter integer CPU_MULTIPLY = 20,
@@ -87,7 +84,7 @@ module wikireader_primer20k_ddr3 #(
     );
 
 `ifdef PRIMER_OPEN_DDR3
-    primer_open_ddr3 #(.FAST(OPEN_DDR_FAST)) ddr (.*);
+    primer_open_ddr3 ddr (.*);
 `else
     // Use the PLL, DDR3 core and pinout from Sipeed's Primer 20K DDR3 example.
     Gowin_rPLL pll (.clkin(clk), .reset(!reset_n), .clkout(memory_clk), .lock(pll_lock));

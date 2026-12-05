@@ -44,12 +44,14 @@ module primer_ddr3_cache #(
     output wire [31:0]  d_rdata,
 
     // Display row buffer. v_req asks for line v_line and the one after it.
-    // v_base, v_valid and v_data describe what the buffer holds.
+    // v_base and v_valid describe what the buffer holds. v_word is the
+    // 32-bit word at v_index, whose high bit selects the second line.
     input  wire         v_req,
     input  wire [20:0]  v_line,
     output reg  [20:0]  v_base,
     output reg  [1:0]   v_valid,
-    output reg  [255:0] v_data,
+    input  wire [2:0]   v_index,
+    output wire [31:0]  v_word,
 
     input  wire         app_clk, app_calibrated,
     input  wire         app_cmd_ready, app_wr_ready,
@@ -109,6 +111,12 @@ module primer_ddr3_cache #(
     localparam [1:0] V_NONE = 0, V_WANTED = 1, V_FLIGHT = 2;
     reg [1:0] video_state;
     reg video_second, video_discard;
+    // The row buffer is distributed RAM, filled from the mailbox a word a
+    // clock. v_copy[2] marks a copy in progress and v_copy[1:0] its word.
+    reg [2:0] v_copy;
+    reg v_copy_second;
+    reg [31:0] v_store [0:7];
+    assign v_word = v_store[v_index];
 
     // ------------------------------------------------------------------
     // Memories
@@ -217,14 +225,17 @@ module primer_ddr3_cache #(
     // residence time.
     wire send_store = mailbox_available && store_pending &&
                       ((&store_age) || engine == E_REQUEST || (store_wanted && !same_store_line));
-    wire send_read = mailbox_available && !store_pending && engine == E_REQUEST && calibrated;
+    // A line for the display stays in the mailbox while it is copied to the
+    // row buffer, so the next read waits for the copy.
+    wire v_hold = v_copy[2] || (completed && mailbox_video);
+    wire send_read = mailbox_available && !store_pending && engine == E_REQUEST && calibrated && !v_hold;
     // A read ahead waits while the engine still holds the mailbox's last
     // line for its write.
     wire send_ahead = mailbox_available && !store_pending && ahead_state == P_WANTED &&
-                      (engine == E_IDLE || engine == E_AHEAD) && calibrated;
+                      (engine == E_IDLE || engine == E_AHEAD) && calibrated && !v_hold;
     // The display's reads go last, while the engine is idle.
     wire send_video = mailbox_available && !store_pending && video_state == V_WANTED &&
-                      engine == E_IDLE && ahead_state != P_WANTED && calibrated;
+                      engine == E_IDLE && ahead_state != P_WANTED && calibrated && !v_hold;
 
     // ------------------------------------------------------------------
     // Control
@@ -261,6 +272,7 @@ module primer_ddr3_cache #(
             video_second <= 0;
             video_discard <= 0;
             v_valid <= 0;
+            v_copy <= 0;
         end else begin
             response_sync <= {response_sync[0], response};
             calibrated_sync <= {calibrated_sync[0], app_calibrated};
@@ -381,18 +393,21 @@ module primer_ddr3_cache #(
                     video_second <= 0;
                     video_state <= V_WANTED;
                 end else begin
-                    v_valid[video_second] <= 1;
-                    if (video_second)
-                        v_data[255:128] <= mailbox_rdata;
-                    else
-                        v_data[127:0] <= mailbox_rdata;
+                    v_copy <= 3'b100;
+                    v_copy_second <= video_second;
                     video_second <= 1;
                     video_state <= video_second ? V_NONE : V_WANTED;
                 end
             end
+            if (v_copy[2]) begin
+                v_copy <= v_copy + 3'd1;
+                if (v_copy[1:0] == 2'd3)
+                    v_valid[v_copy_second] <= 1;
+            end
             if (v_req) begin
                 v_base <= v_line;
                 v_valid <= 0;
+                v_copy <= 0;
                 if (send_video || (video_state == V_FLIGHT && !(completed && mailbox_video))) begin
                     video_discard <= 1;
                 end else begin
@@ -432,6 +447,10 @@ module primer_ddr3_cache #(
             end
         end
     end
+
+    always @(posedge cpu_clk)
+        if (v_copy[2])
+            v_store[{v_copy_second, v_copy[1:0]}] <= mailbox_rdata[{v_copy[1:0], 5'b0} +: 32];
 
     genvar byte_lane;
     generate for (byte_lane = 0; byte_lane < 16; byte_lane = byte_lane + 1) begin : combine_bytes

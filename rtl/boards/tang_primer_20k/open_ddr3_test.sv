@@ -1,9 +1,9 @@
 // Check the real scheduler, initialization and DFI datapath, including the
 // addresses and individual byte enables that a guest boot rarely exercises.
 `timescale 1ns/1ps
-module primer_open_ddr3_test #(parameter FAST = 0);
+module primer_open_ddr3_test;
     reg app_clk = 0, reset = 1;
-    always #(FAST ? 5.10856 : 6.17284) app_clk = !app_clk;
+    always #5.10856 app_clk = !app_clk;
     reg app_cmd_en = 0, app_wr_en = 0;
     reg [2:0] app_cmd = 0;
     reg [27:0] app_addr = 0;
@@ -31,7 +31,7 @@ module primer_open_ddr3_test #(parameter FAST = 0);
     localparam [127:0] READ_PATTERN = 128'hfe43_12ca_d702_b136_9120_3824_abcd_5678;
     wire [31:0] rdata = READ_PATTERN[32*read_beat +: 32];
 
-    primer_open_ddr3_controller #(.REFRESH_CYCLES(FAST ? 760 : 628)) dut (.*);
+    primer_open_ddr3_controller #(.REFRESH_CYCLES(760)) dut (.*);
 
     always @(posedge app_clk) begin
         read_pipe <= {read_pipe[0], rden};

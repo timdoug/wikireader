@@ -62,7 +62,7 @@ def pad_digest(db, bits, pins):
 
 
 def check_lite(db, bits, mode):
-    wikireader = mode.startswith('wikireader')
+    wikireader = mode == 'wikireader'
     top = 'wikireader_primer20k_ddr3' if wikireader else 'usb_ddr3_top'
     cells = json.loads(Path('synth.json').read_text())['modules'][top]['cells']
     counts = Counter(cell['type'] for cell in cells.values())
@@ -78,10 +78,7 @@ def check_lite(db, bits, mode):
                               ('IDIV_SEL', 'FBDIV_SEL', 'ODIV_SEL', 'DYN_SDIV_SEL')))
     expected = [(3, 28, 4, 2)]
     if wikireader:
-        if mode == 'wikireader':
-            expected = [(3, 23, 4, 2), (1, 2, 16, 2)]
-        else:
-            expected.append((8, 19, 16, 2))
+        expected.append((8, 19, 16, 2))
     if sorted(plls) != sorted(expected):
         raise SystemExit(f"Unexpected PLL configuration: {plls}")
     constraints = Path('pins.cst').read_text().replace('"ddr_reset_n"', '"ddr_rst_n"')
@@ -155,10 +152,10 @@ if __name__ == '__main__':
     db = chipdb.load_chipdb(files('apycula').joinpath('GW2A-18C.msgpack.xz'))
     if sys.argv[1:] == ['reference']:
         check_reference(db)
-    elif len(sys.argv) == 3 and sys.argv[1] in ('vref', 'lite', 'wikireader', 'wikireader-fast'):
+    elif len(sys.argv) == 3 and sys.argv[1] in ('vref', 'lite', 'wikireader'):
         bits = bitmap(sys.argv[2])
         check_vref(db, bits, with_control_bank=sys.argv[1] != 'vref')
         if sys.argv[1] != 'vref':
             check_lite(db, bits, sys.argv[1])
     else:
-        raise SystemExit("Usage: ddr3_fuses.py reference | {vref,lite,wikireader,wikireader-fast} BITSTREAM")
+        raise SystemExit("Usage: ddr3_fuses.py reference | {vref,lite,wikireader} BITSTREAM")

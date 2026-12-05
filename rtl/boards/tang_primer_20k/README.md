@@ -229,12 +229,10 @@ make primer-stock-open-ddr3-test CARD=/path/to/wikireader-card.img
 make primer-stock-open-ddr3-ui-test CARD=/path/to/wikireader-card.img PRIMER_QUERY=paris PRIMER_RESULT_ROW=1
 ```
 
-The default image is `build/primer-open-ddr3/wikireader.fs` and runs the
-CPU at 40.5 MHz, memory at 81 MHz and SERDES at 162 MHz. Add
-`OPEN_DDR3_FAST=1` to each command for the 60 MHz CPU, 97.875 MHz memory
-and 195.75 MHz SERDES configuration in `build/primer-open-ddr3-fast/`.
+The image is `build/primer-open-ddr3/wikireader.fs`. It runs the CPU at
+60 MHz, memory at 97.875 MHz and SERDES at 195.75 MHz.
 The CPU and memory each have a PLL driven from the Dock's 27 MHz oscillator.
-In the fast build the CPU clock is 27 × 20 / 9 MHz. The memory PLL produces
+The CPU clock is 27 × 20 / 9 MHz. The memory PLL produces
 27 × 29 / 4 MHz for the serializers and divides that by two for DDR CK.
 The 99.5625 MHz clock in the Gowin build is its DDR IP application clock.
 The build checks the clock parameters, both data-bank settings, the
@@ -245,18 +243,32 @@ database generation also uses vendor data files. The build doesn't invoke
 Gowin EDA or load its encrypted DDR core. The FPGA silicon remains
 proprietary. [Apicula source and database provenance](https://github.com/YosysHQ/apicula/tree/b3927737520d3afa1cef5d996858c82ca3bad292)
 
-Both configurations routed and packed with the source-built tools, the
+The design routed and packed with the source-built tools, the
 16 KiB cache, SD DMA and the boot flash built with `SERIAL_NUMBER=OpenWikiReader`.
 The table reports nextpnr's post-route timing estimates.
 
 | CPU / memory clock | CPU path maximum | Controller path maximum | LUT4s of 20,736 | Block RAMs of 46 |
 | --- | ---: | ---: | ---: | ---: |
-| 40.5 / 81 MHz | 55.41 MHz | 100.88 MHz | 16,407 | 30 |
-| 60 / 97.875 MHz | 60.68 MHz | 112.08 MHz | 16,088 | 30 |
+| 60 / 97.875 MHz | 62.07 MHz | 130.46 MHz | 15,901 | 30 |
 
-The fast target uses router1 with seed 4 and heap timing weight 25. The
-first three placements reached 57.33–59.52 MHz on the CPU. Both passing
-images use some general routing on the memory clock. The timing report
+The build uses router1 with seed 4 and heap timing weight 25. Seed 1
+reached 61.73 MHz on the CPU. Placements of one netlist differ by about
+3 MHz, and the longest CPU paths run from branch resolution in the execute
+stage through the fetch queue into decode. The
+image uses some general routing on the memory clock.
+
+Yosys's Gowin library gives a block RAM output zero delay, so the mapper
+places the cache's tag compare and ready signals deep in the core's
+logic. The build marks the core's two ready inputs with `primer_late`, a
+3 ns delay box that abc9 keeps through LUT mapping, and replaces the
+boxes with wires before cell legalization.
+[Delay box](late_lib.v) · [Replacement](late_unmap.v)
+
+The interrupt controller registers its priority winner, so a request
+reaches the core one clock after its flag and enable are set. The display
+row buffer is an 8 × 32-bit distributed RAM that the cache fills a word
+a clock from the returned line. A distributed RAM cell occupies a whole
+logic tile for 16 × 4 bits, so shallower buffers stay in flip-flops. The timing report
 doesn't measure the forwarded clock or read-strobe margin at the DDR pins.
 
 The memory test exercises 512 bursts across the 32 MiB address space and
@@ -285,14 +297,9 @@ without a DDR read.
 
 | L1 at the 60 MHz target | Whole-design block RAMs used / free | Best post-route CPU timing |
 | --- | ---: | ---: |
-| 16 KiB | 30 / 16 | 60.68 MHz |
+| 16 KiB | 30 / 16 | 62.07 MHz |
 | 32 KiB | 39 / 7 | 59.02 MHz across seven placements |
 | 32 KiB with experimental 2,048 × 8 RAM banks | 39 / 7 | 59.47 MHz across three placements |
-
-The 32 KiB build passed routing and packed-image pin and clock checks
-at 40.5 MHz CPU / 81 MHz DDR. From `rtl/`, with the tool and flash
-paths set above, run `make primer-stock-open-ddr3 PRIMER_CACHE_INDEX_BITS=11`.
-The output is `build/primer-open-ddr3-cache11/wikireader.fs`.
 
 The 60 MHz stock firmware simulation used the same boot flash, Paris card
 and touch script to compare the two L1 sizes. The keyboard and photo
@@ -362,15 +369,15 @@ the resulting image paths. The simulator keeps guest writes in memory.
 
 ```sh
 # From rtl/, with the boot flash and tool paths set as above
-sim=build/primer-open-ddr3-fast/test
-make OPEN_DDR3_FAST=1 "$sim" build/primer-stock/boot.hex build/primer-stock/ram.hex
+sim=build/primer-open-ddr3/test
+make "$sim" build/primer-stock/boot.hex build/primer-stock/ram.hex
 "$sim" --run 4500000000 --until 'C33 BusyBox shell ready on ttyEP0' \
-    "$SELFTEST_CARD" build/primer-open-ddr3-fast/linux-selftest.pgm
+    "$SELFTEST_CARD" build/primer-open-ddr3/linux-selftest.pgm
 "$sim" --run 16000000000 --until 'XEYES PASS' \
     --type-after 'C33 BusyBox shell ready on ttyEP0' --type 'sh /mnt/sd/xrun.sh
 ' --taps-after RTL_TOUCH_READY --tap-spacing-ms 400 \
     --taps '108,131 204,131 156,131 84,175 132,153 84,197 36,197 36,153 36,197 180,153 204,197' \
-    "$X11_CARD" build/primer-open-ddr3-fast/linux-xeyes.pgm
+    "$X11_CARD" build/primer-open-ddr3/linux-xeyes.pgm
 ```
 
 The literal newline in `--type` submits the command to the guest shell.

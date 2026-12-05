@@ -45,7 +45,8 @@ module wikireader_primer20k_soc #(
     output reg  [20:0] ext_v_line,
     input  wire [20:0] ext_v_base,
     input  wire [1:0]  ext_v_valid,
-    input  wire [255:0] ext_v_data,
+    output wire [2:0]  ext_v_index,
+    input  wire [31:0] ext_v_word,
     output wire        retire_valid,
     output wire [31:0] retire_pc
 );
@@ -83,11 +84,23 @@ module wikireader_primer20k_soc #(
     // SLP in the E07's automatic wake mode resumes on the following edge.
     wire core_wake = wake || (retire_valid && retire_insn == 16'h0040 && slp_auto_wake);
 
+    // Both ready signals come from a block RAM's tag output through a
+    // compare, and the core gates most of its state with them. The markers
+    // make the mapper place them last in the logic they feed. They exist
+    // only during synthesis (late_lib.v).
+    wire core_i_ready, core_d_ready;
+`ifdef PRIMER_LATE_HINTS
+    primer_late ready_hint_i (.A(c_i_ready), .Y(core_i_ready));
+    primer_late ready_hint_d (.A(c_d_ready), .Y(core_d_ready));
+`else
+    assign core_i_ready = c_i_ready;
+    assign core_d_ready = c_d_ready;
+`endif
     c33_core core (
         .clk(clk), .reset(reset),
-        .i_req(c_i_req), .i_addr(c_i_addr), .i_ready(c_i_ready), .i_rdata(c_i_rdata),
+        .i_req(c_i_req), .i_addr(c_i_addr), .i_ready(core_i_ready), .i_rdata(c_i_rdata),
         .d_req(c_d_req), .d_write(c_d_write), .d_addr(c_d_addr), .d_size(c_d_size),
-        .d_wdata(c_d_wdata), .d_busy(c_d_busy), .d_ready(c_d_ready), .d_rdata(d_rdata),
+        .d_wdata(c_d_wdata), .d_busy(c_d_busy), .d_ready(core_d_ready), .d_rdata(d_rdata),
         .irq_valid(irq_valid), .irq_vector(irq_vector), .irq_level(irq_level), .irq_ack(),
         .nmi(1'b0), .wake(core_wake), .sleeping(sleeping), .fault(fault),
         .retire_valid(retire_valid), .retire_pc(retire_pc), .retire_insn(retire_insn)
@@ -198,7 +211,7 @@ module wikireader_primer20k_soc #(
     reg video_row_probe, video_ext, video_hit, video_second;
     reg [1:0] video_word;
     wire [20:0] ext_v_next = ext_v_base + 21'd1;
-    wire [127:0] video_line = video_second ? ext_v_data[255:128] : ext_v_data[127:0];
+    assign ext_v_index = {video_second, video_word};
 
     wire [13:0] i_slot = ram_slot(c_i_addr, ivram_area0);
     wire [10:0] a_index = video_take ? video_slot[10:0] : i_slot[10:0];
@@ -259,7 +272,7 @@ module wikireader_primer20k_soc #(
         ext_v_req <= video_stage[4] && video_row_probe && pixel_valid && external(pixel_address);
         ext_v_line <= pixel_address[24:4];
         if (video_stage[6] && !video_row_probe) begin
-            next_word <= video_ext ? video_line[{video_word, 5'b0} +: 32] : a_word;
+            next_word <= video_ext ? ext_v_word : a_word;
             next_valid <= pixel_valid && (video_ext ? video_hit : video_slot[13]);
         end
         if (video_load) begin
@@ -415,7 +428,7 @@ module wikireader_primer20k #(
         .ext_i_req(), .ext_i_addr(), .ext_i_ready(1'b0), .ext_i_rdata(16'b0),
         .ext_d_valid(ext_valid), .ext_d_write(), .ext_d_addr(), .ext_d_size(), .ext_d_wdata(),
         .ext_d_busy(1'b0), .ext_d_store_busy(1'b0), .ext_d_ready(1'b0), .ext_d_rdata(32'b0),
-        .ext_v_req(), .ext_v_line(), .ext_v_base(21'b0), .ext_v_valid(2'b0), .ext_v_data(256'b0),
+        .ext_v_req(), .ext_v_line(), .ext_v_base(21'b0), .ext_v_valid(2'b0), .ext_v_index(), .ext_v_word(32'b0),
         .retire_valid(), .retire_pc()
     );
 endmodule

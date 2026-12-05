@@ -67,7 +67,10 @@ module primer_runtime_test;
         itc_write = 0;
     endtask
 
+    // The controller registers its winning request, so a write shows on
+    // the interrupt outputs one clock after it lands.
     task automatic expect_irq(input [7:0] expected_vector, input [3:0] expected_level);
+        @(negedge clk);
         if (!irq || !wake || vector !== expected_vector || level !== expected_level)
             $fatal(1, "Expected IRQ vector %0d at level %0d, got %0d at level %0d",
                    expected_vector, expected_level, vector, level);
@@ -98,6 +101,7 @@ module primer_runtime_test;
         write_itc(6'h12, 8'h0c);        // timer 0 A and B enable
         write_itc(6'h09, 8'h70);        // UART0 priority
         write_itc(6'h16, 8'h02);        // UART0 RX enable
+        @(negedge clk);
         if (irq || wake)
             $fatal(1, "Paused timer raised an interrupt");
         write_timer(7'h5c, 0);
@@ -121,9 +125,11 @@ module primer_runtime_test;
         write_itc(6'h22, 8'h04);        // clear B without clearing A
         expect_irq(8'd31, 4'd3);
         write_itc(6'h06, 0);            // enabled flag can wake HALT at priority 0
+        @(negedge clk);
         if (irq || !wake)
             $fatal(1, "Enabled priority-zero cause didn't wake HALT");
         write_itc(6'h22, 8'h08);
+        @(negedge clk);
         if (irq || wake)
             $fatal(1, "Timer cause still pending after clear");
 

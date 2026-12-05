@@ -17,7 +17,7 @@ module ELVDS_IOBUF(input I, OEN, output O, inout IO, IOB);
     TLVDS_IOBUF pad(.*);
 endmodule
 
-module primer_open_ddr3_pins_test #(parameter FAST=0);
+module primer_open_ddr3_pins_test;
     GSR GSR(1'b1);
     reg clk=0, reset_n=0, app_cmd_en=0, app_wr_en=0;
     reg [2:0] app_cmd=0;
@@ -31,12 +31,12 @@ module primer_open_ddr3_pins_test #(parameter FAST=0);
     wire ddr_cs, ddr_ras, ddr_cas, ddr_we, ddr_ck, ddr_ck_n, ddr_cke, ddr_odt, ddr_reset_n;
     wire [1:0] ddr_dm, ddr_dqs, ddr_dqs_n;
     wire [15:0] ddr_dq;
-    primer_open_ddr3 #(.FAST(FAST)) dut(.*);
+    primer_open_ddr3 dut(.*);
     always #18.519 clk = !clk;
 
     // One x16 BL8 location, at the pins. Model DLL-off read latency of
     // five clocks plus the selected clock-to-strobe delay.
-    localparam real PERIOD = FAST ? 1000.0/97.875 : 1000.0/81.0;
+    localparam real PERIOD = 1000.0/97.875;
     real read_delay;
     initial if (!$value$plusargs("read_delay=%f", read_delay)) read_delay = 6.0;
     reg driving=0, strobe=0;

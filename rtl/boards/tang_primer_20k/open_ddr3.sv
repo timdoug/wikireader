@@ -1,5 +1,5 @@
 // Adapt the cache's single outstanding line request to a DDR3 BL8 burst.
-module primer_open_ddr3 #(parameter FAST = 0) (
+module primer_open_ddr3 (
     input wire clk, reset_n,
     output wire app_clk, memory_locked,
     output wire app_calibrated,
@@ -20,7 +20,7 @@ module primer_open_ddr3 #(parameter FAST = 0) (
     inout wire [1:0] ddr_dqs, ddr_dqs_n
 );
     wire clk_x2;
-    gw2a_rpll #(.FCLKIN("27"), .IDIV_SEL(3), .FBDIV_SEL(FAST ? 28 : 23),
+    gw2a_rpll #(.FCLKIN("27"), .IDIV_SEL(3), .FBDIV_SEL(28),
         .ODIV_SEL(4), .DYN_SDIV_SEL(2)) mem_pll (
         .clkin(clk), .reset(!reset_n), .clkout(clk_x2), .clockp(), .clockd(app_clk), .lock(memory_locked)
     );
@@ -38,7 +38,7 @@ module primer_open_ddr3 #(parameter FAST = 0) (
     wire wstb, wren, rden, valid, last;
     wire [3:0] enables;
     wire [31:0] wdata, rdata;
-    primer_open_ddr3_controller #(.REFRESH_CYCLES(FAST ? 760 : 628)) controller (.*);
+    primer_open_ddr3_controller #(.REFRESH_CYCLES(760)) controller (.*);
 
     gw2a_ddr3_phy #(.ADDR_BITS(13), .WR_PREFETCH(0), .WRITE_DELAY(2'b01),
         .CLOCK_SHIFT(2'b11)) phy (

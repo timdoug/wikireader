@@ -36,7 +36,7 @@ module wikireader_primer20k_stock_soc #(
     wire [27:0] app_addr;
     wire [15:0] app_mask;
     wire [127:0] app_rdata, app_wdata;
-    primer_open_ddr3_controller #(.REFRESH_CYCLES(`PRIMER_OPEN_DDR3_FAST ? 760 : 628)) memory (.reset(!reset_n), .rst_n(), .odt(), .wstb(), .*);
+    primer_open_ddr3_controller #(.REFRESH_CYCLES(760)) memory (.reset(!reset_n), .rst_n(), .odt(), .wstb(), .*);
 `else
     input  wire         app_calibrated, app_cmd_ready, app_wr_ready, app_rd_valid,
     output wire         app_cmd_en, app_wr_en,
@@ -55,7 +55,8 @@ module wikireader_primer20k_stock_soc #(
     wire v_req;
     wire [20:0] v_line, v_base;
     wire [1:0] v_valid;
-    wire [255:0] v_data;
+    wire [2:0] v_index;
+    wire [31:0] v_word;
     wire guest_touch_rx;
 `ifdef VERILATOR
     // SPI transfer, sleep, a data access waiting on a peripheral or DMA, a
@@ -88,7 +89,7 @@ module wikireader_primer20k_stock_soc #(
         .ext_i_req(i_req), .ext_i_addr(i_addr), .ext_i_ready(i_ready), .ext_i_rdata(i_rdata),
         .ext_d_valid(d_valid), .ext_d_write(d_write), .ext_d_addr(d_addr), .ext_d_size(d_size),
         .ext_d_wdata(d_wdata), .ext_d_busy(d_busy), .ext_d_store_busy(d_store_busy), .ext_d_ready(d_ready), .ext_d_rdata(d_rdata),
-        .ext_v_req(v_req), .ext_v_line(v_line), .ext_v_base(v_base), .ext_v_valid(v_valid), .ext_v_data(v_data),
+        .ext_v_req(v_req), .ext_v_line(v_line), .ext_v_base(v_base), .ext_v_valid(v_valid), .ext_v_index(v_index), .ext_v_word(v_word),
         .retire_valid(retire_valid), .retire_pc(retire_pc)
     );
     primer_ddr3_cache #(.INDEX_BITS(CACHE_INDEX_BITS), .GOWIN_RAM(GOWIN_RAM)) cache (
@@ -96,7 +97,7 @@ module wikireader_primer20k_stock_soc #(
         .i_req(i_req), .i_addr(i_addr), .i_ready(i_ready), .i_rdata(i_rdata),
         .d_valid(d_valid), .d_write(d_write), .d_addr(d_addr), .d_size(d_size),
         .d_wdata(d_wdata), .d_busy(d_busy), .d_store_busy(d_store_busy), .d_ready(d_ready), .d_rdata(d_rdata),
-        .v_req(v_req), .v_line(v_line), .v_base(v_base), .v_valid(v_valid), .v_data(v_data),
+        .v_req(v_req), .v_line(v_line), .v_base(v_base), .v_valid(v_valid), .v_index(v_index), .v_word(v_word),
         .app_clk(app_clk), .app_calibrated(app_calibrated),
         .app_cmd_ready(app_cmd_ready), .app_wr_ready(app_wr_ready), .app_cmd_en(app_cmd_en),
         .app_wr_en(app_wr_en), .app_cmd(app_cmd), .app_addr(app_addr),

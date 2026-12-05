@@ -3,19 +3,14 @@ Post-route builds and RTL simulation, 2026-12-04
 
 SHA-256 of the tested images
 0b65580352291de0ecd3441b75cf64c1a62ea17606549d528ffcd5008d8b6989  Boot flash (OpenWikiReader)
-ee40471a4e22591f1f928ac00d5d5513943848af6e2ed7ffd84e1b98c5a542ec  40.5 / 81 MHz bitstream
-abeb23385fc4f77e67d297bc9b8c7ddf139f91b29477750e7441f9eca3cd6f3a  60 / 97.875 MHz bitstream
+d98fb2cb0abcca61bd723142a45835b0dd9157c276396562388356486d798b79  60 / 97.875 MHz bitstream
 073dcbd46594b9f517581e772eaf0d372b5436889defe2c0202089b9a13e7961  linux.app
 169796e6346f026faaad9040296a97fb522ac5059898a8c304e85611ecb4d03b  linux.img
 59252a9a26d4cf22a5274e74d89c1645805a48b719fab50ccec10a94599a1b9a  Stock Paris photo (PGM)
 
 primer-open-ddr3 final route
-Info: Max frequency for clock 'app_clk': 100.88 MHz (PASS at 81.00 MHz)
-Info: Max frequency for clock 'cpu_clk': 55.41 MHz (PASS at 40.50 MHz)
-
-primer-open-ddr3-fast final route
-Info: Max frequency for clock 'app_clk': 112.08 MHz (PASS at 97.88 MHz)
-Info: Max frequency for clock 'cpu_clk': 60.68 MHz (PASS at 60.00 MHz)
+Info: Max frequency for clock 'app_clk': 130.46 MHz (PASS at 97.88 MHz)
+Info: Max frequency for clock 'cpu_clk': 62.07 MHz (PASS at 60.00 MHz)
 
 60 MHz stock firmware, serial output excerpts
 Stock loader reached kernel entry 10000000 from SD (149 blocks, 25439654 cycles, 69495 DDR3 writes and 1 reads)
@@ -116,10 +111,6 @@ C33 BusyBox conveniences passed: arithmetic + filenames + archives + patch + dia
 C33 MMC/SPI: mounted /dev/mmcblk0p1 and persisted linux.ok
 Console showed "C33 BusyBox shell ready on ttyEP0" after 510779924 cycles
 Profile run cycles=510779924 retired=308352398 ddr_fetch_wait=56000239 ddr_data_wait=65917237 local_wait=16137514 sleep=2016252 other=62356284 sd_spi_active=209406592 sd_blocks=12559 ddr_reads=5274255
-
-32 KiB L1, 40.5 / 81 MHz post-route build
-CPU 57.31 MHz, controller 119.52 MHz, 16129 LUT4s, 39 of 46 BSRAMs.
-d89876396d75a448d90979ae64369d599fe54ec82c66618a58135b7fd463817a  Bitstream
 
 32 KiB L1, 60 / 97.875 MHz target, router1, heap timing weight 25
 CPU maxima in MHz for seeds 1, 2, 3, 4, 7, 9, 12: 55.98, 59.02, 57.10, 58.02, 58.14, 57.54, 56.07

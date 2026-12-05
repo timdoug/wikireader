@@ -47,7 +47,12 @@ module primer_ddr3_test #(parameter integer INDEX_BITS = 10);
     reg [20:0] v_line = 0;
     wire [20:0] v_base;
     wire [1:0] v_valid;
+    // The row buffer's eight words, lowest first.
     wire [255:0] v_data;
+    genvar row_word;
+    generate for (row_word = 0; row_word < 8; row_word = row_word + 1) begin : row_words
+        assign v_data[32*row_word +: 32] = dut.v_store[row_word];
+    end endgenerate
 
     reg calibrated = 0, rd_valid = 0;
     integer tick = 0, writes = 0, reads = 0, read_delay = 0;
@@ -67,7 +72,7 @@ module primer_ddr3_test #(parameter integer INDEX_BITS = 10);
         .i_req(i_req), .i_addr(i_addr), .i_ready(i_ready), .i_rdata(i_rdata),
         .d_valid(d_valid), .d_write(d_write), .d_addr(d_addr), .d_size(d_size),
         .d_wdata(d_wdata), .d_busy(d_busy), .d_store_busy(d_store_busy), .d_ready(d_ready), .d_rdata(d_rdata),
-        .v_req(v_req), .v_line(v_line), .v_base(v_base), .v_valid(v_valid), .v_data(v_data),
+        .v_req(v_req), .v_line(v_line), .v_base(v_base), .v_valid(v_valid), .v_index(3'b0), .v_word(),
         .app_clk(app_clk), .app_calibrated(calibrated),
         .app_cmd_ready(cmd_ready), .app_wr_ready(wr_ready), .app_cmd_en(cmd_en),
         .app_wr_en(wr_en), .app_cmd(cmd), .app_addr(app_addr), .app_wdata(app_wdata),
@@ -97,7 +102,7 @@ module primer_ddr3_test #(parameter integer INDEX_BITS = 10);
                 3'b001: begin
                     if (read_delay != 0 || wr_en)
                         $fatal(1, "DDR3 read overlapped a pending transfer");
-                    app_rdata <= app_slot < 0 ? {4{11'h5a5, app_line}} : ddr[app_slot];
+                    app_rdata <= app_slot < 0 ? {9'h1a5, 2'd3, app_line, 9'h1a5, 2'd2, app_line, 9'h1a5, 2'd1, app_line, 9'h1a5, 2'd0, app_line} : ddr[app_slot];
                     read_delay <= 3 + tick % 5;
                     reads <= reads + 1;
                 end
@@ -209,7 +214,7 @@ module primer_ddr3_test #(parameter integer INDEX_BITS = 10);
     integer rows = 0, row_wait = 0;
     reg row_checked = 1, row_outside = 0;
     function automatic [127:0] pattern(input [20:0] line);
-        pattern = {4{11'h5a5, line}};
+        pattern = {9'h1a5, 2'd3, line, 9'h1a5, 2'd2, line, 9'h1a5, 2'd1, line, 9'h1a5, 2'd0, line};
     endfunction
     always @(posedge clk) if (reset_n && calibrated) begin
         v_req <= 0;

@@ -40,9 +40,11 @@ module wikireader_sd_dma (
     reg [31:0] payload;
 
     function automatic ram_address(input [31:0] address);
-        ram_address = address[31:25] == 7'h08 || address < 32'h2000 ||
-                      (address >= 32'h0008_0000 && address < 32'h0008_3000) ||
-                      (address >= 32'h0008_4000 && address < 32'h0008_4800);
+        // 0x10000000-0x11ffffff, 0x0000-0x1fff, 0x80000-0x82fff and
+        // 0x84000-0x847ff, as equalities on the high address bits.
+        ram_address = address[31:25] == 7'h08 || address[31:13] == 19'h0 ||
+                      (address[31:14] == 18'h20 && address[13:12] != 2'd3) ||
+                      address[31:11] == 21'h108;
     endfunction
 
     wire tx_active = advanced && tx_enabled && tx_dual && tx_count != 0 &&
@@ -110,15 +112,17 @@ module wikireader_sd_dma (
                 mem_size = tx_word ? WORD : BYTE;
             end
             IDMA_CONTROL: begin end
-            IDMA_COUNT: mem_addr = descriptor_addr + 32'd4;
-            IDMA_SOURCE: mem_addr = descriptor_addr + 32'd8;
-            IDMA_DESTINATION: mem_addr = descriptor_addr + 32'd12;
+            // A descriptor is 16-byte aligned, so its fields differ only in
+            // the low address bits.
+            IDMA_COUNT: mem_addr = {descriptor_addr[31:4], 4'd4};
+            IDMA_SOURCE: mem_addr = {descriptor_addr[31:4], 4'd8};
+            IDMA_DESTINATION: mem_addr = {descriptor_addr[31:4], 4'd12};
             IDMA_LOAD: begin
                 mem_addr = descriptor_source;
                 mem_size = descriptor_size;
             end
             IDMA_WRITEBACK: begin
-                mem_addr = descriptor_addr + 32'd4;
+                mem_addr = {descriptor_addr[31:4], 4'd4};
                 mem_wdata = descriptor_count - 32'd1;
                 mem_write = 1;
             end
@@ -235,7 +239,7 @@ module wikireader_sd_dma (
                         idma_pending <= 0;
                         descriptor_addr <= next_descriptor;
                         if (idma_base[3:0] == 0 && ram_address(next_descriptor) &&
-                            ram_address(next_descriptor + 32'd12))
+                            ram_address({next_descriptor[31:4], 4'd12}))
                             state <= IDMA_CONTROL;
                     end
                 end
@@ -280,15 +284,15 @@ module wikireader_sd_dma (
                     else
                         state <= IDLE;
                 end
+                // The source is checked from its register, a clock after
+                // it arrives, while the destination is read.
                 IDMA_SOURCE: if (mem_ready) begin
                     descriptor_source <= mem_rdata;
-                    if (ram_address(mem_rdata) && (descriptor_size == BYTE || mem_rdata[1:0] == 0))
-                        state <= IDMA_DESTINATION;
-                    else
-                        state <= IDLE;
+                    state <= IDMA_DESTINATION;
                 end
                 IDMA_DESTINATION: if (mem_ready) begin
-                    if (mem_rdata == SPI_TXD)
+                    if (mem_rdata == SPI_TXD && ram_address(descriptor_source) &&
+                        (descriptor_size == BYTE || descriptor_source[1:0] == 0))
                         state <= IDMA_LOAD;
                     else
                         state <= IDLE;
