@@ -21,7 +21,12 @@
 module primer_ddr3_cache #(
     parameter integer INDEX_BITS = 10,
     parameter GOWIN_RAM = 0,
-    parameter PREFETCH = 1
+    parameter PREFETCH = 1,
+    // With app_clk the same clock as cpu_clk, the mailbox's toggles are
+    // read without synchronizer stages, a line read ends in the clock its
+    // data returns, and a fetch from a line being filled is answered from
+    // the returned data before the line is written.
+    parameter SAME_CLOCK = 0
 ) (
     input  wire         reset_n,
     input  wire         cpu_clk,
@@ -176,8 +181,11 @@ module primer_ddr3_cache #(
     wire a_filling = fill_unsettled && i_addr_q[INDEX_BITS+3:4] == fill_index;
     wire a_hit = a_tag[TAG_BITS] && a_tag[TAG_BITS-1:0] == i_addr_q[24:INDEX_BITS+4] && !a_filling;
     wire victim_hit = victim_valid && victim_line == i_addr_q[24:4];
-    assign i_ready = i_req_q && (a_hit || victim_hit);
-    assign i_rdata = victim_hit ? victim_data[{i_addr_q[3:1], 4'b0} +: 16] :
+    wire fill_forward = SAME_CLOCK && !fill_for_data && fill_line == i_addr_q[24:4] &&
+                        (engine == E_CLAIM || engine == E_WRITE || engine == E_PROBE || engine == E_SETTLE);
+    assign i_ready = i_req_q && (a_hit || victim_hit || fill_forward);
+    assign i_rdata = fill_forward ? fill_data[{i_addr_q[3:1], 4'b0} +: 16] :
+                     victim_hit ? victim_data[{i_addr_q[3:1], 4'b0} +: 16] :
                                   a_line[{i_addr_q[3:1], 4'b0} +: 16];
     wire a_miss = i_req_q && !a_hit && !a_filling && !victim_hit;
 
@@ -209,9 +217,12 @@ module primer_ddr3_cache #(
     reg mailbox_write;
     reg [15:0] mailbox_bytes;
     reg [127:0] mailbox_wdata;
-    wire completed = cpu_busy && response_sync[1] == request;
+    wire response_seen = SAME_CLOCK ? response : response_sync[1];
+    wire completed = cpu_busy && response_seen == request;
     wire mailbox_available = !cpu_busy || completed;
-    wire calibrated = calibrated_sync[1];
+    wire calibrated = SAME_CLOCK ? app_calibrated : calibrated_sync[1];
+    // On one clock, high in the clock a line read's data returns.
+    wire read_returning;
 
     reg [20:0] store_line_addr;
     reg [15:0] store_bytes;
@@ -322,7 +333,7 @@ module primer_ddr3_cache #(
                     end
                 end
                 E_REQUEST: if (send_read) engine <= E_WAIT;
-                E_WAIT: if (completed) engine <= E_CLAIM;
+                E_WAIT: if (completed || read_returning) engine <= E_CLAIM;
                 // The line was requested ahead. A store to it in the
                 // meantime leaves an ordinary read.
                 E_AHEAD: begin
@@ -465,13 +476,17 @@ module primer_ddr3_cache #(
     // The source leaves each payload stable through the opposite domain's
     // two synchronizer stages and until the receiver consumes it.
     reg waiting_for_read, wanted;
+    wire request_seen = SAME_CLOCK ? request : request_sync[1];
+    assign read_returning = SAME_CLOCK && waiting_for_read && app_rd_valid;
 
     // The IP takes rank, bank, row, and x16 column fields. The 1 Gbit chip
     // has 13 row bits. Put each 16 MiB half in its own bank and keep A13 low.
     // The three low column bits align each BL8 burst.
     assign app_addr = {3'b0, mailbox_line[20], 1'b0, mailbox_line[19:0], 3'b0};
     assign app_cmd = mailbox_write ? 3'b000 : 3'b001;
-    assign app_cmd_en = wanted && app_cmd_ready && (!mailbox_write || app_wr_ready);
+    // On one clock a request goes out in the cycle after its toggle.
+    wire issue = SAME_CLOCK ? !waiting_for_read && request_seen != response && app_calibrated : wanted;
+    assign app_cmd_en = issue && app_cmd_ready && (!mailbox_write || app_wr_ready);
     assign app_wr_en = app_cmd_en && mailbox_write;
     assign app_wdata = mailbox_wdata;
     assign app_mask = ~mailbox_bytes;
@@ -486,17 +501,17 @@ module primer_ddr3_cache #(
             request_sync <= {request_sync[0], request};
             if (app_cmd_en)
                 wanted <= 0;
-            else if (!waiting_for_read && request_sync[1] != response && app_calibrated)
+            else if (!waiting_for_read && request_seen != response && app_calibrated)
                 wanted <= 1;
             if (app_cmd_en) begin
                 if (mailbox_write)
-                    response <= request_sync[1];
+                    response <= request_seen;
                 else
                     waiting_for_read <= 1;
             end
             if (waiting_for_read && app_rd_valid) begin
                 mailbox_rdata <= app_rdata;
-                response <= request_sync[1];
+                response <= request_seen;
                 waiting_for_read <= 0;
             end
         end
