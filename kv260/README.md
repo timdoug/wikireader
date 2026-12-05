@@ -398,3 +398,38 @@ it. On the console, Ctrl-] ends the run.
 
 The framebuffer has a node in the tree but has yet to get a driver:
 simpledrm depends on an MMU.
+
+## The extended core
+
+`wremu-kv260 -x` runs the extended C33 of `MMU.md`: user and supervisor
+modes, Sv32 page tables, page faults and `ll.w`/`sc.w`. A kernel built with
+`linux/kv260-mmu.config` on top of `linux/kv260.config` runs on it with an
+MMU and does not boot on a C33 PE. The kernel is linked at `0x80000000`
+and loaded at `0x10040000`, so the loader and the device tree are the same
+as for the no-MMU kernel. Existing FDPIC binaries run unchanged: the TLS
+word at `0xfbc`, the signal return trampoline and the `psrclr 4` atomic
+sequences are provided by the kernel (`MMU.md`, section 9).
+
+```sh
+# In the build VM: the kernel into linux/artifacts/kv260-mmu, in its own
+# build directory, and mmutest.
+WR_ARTIFACTS=$PWD/linux/artifacts/kv260-mmu \
+WR_LINUX_BUILD=$HOME/wr-linux/linux-build-mmu \
+WR_LINUX_CONFIG_FRAGMENT="$PWD/linux/kv260.config $PWD/linux/kv260-mmu.config" \
+	./linux/build.sh
+c33-linux-musl-gcc -O2 -Wall -Wextra -o linux/artifacts/kv260-mmu/mmutest \
+	kv260/tools/mmutest.c
+
+# On the host.
+emulator/wremu-kv260 -x -k linux/artifacts/kv260-mmu/vmlinux \
+	-d linux/artifacts/kv260-mmu/kv260.dtb -b root.img
+kv260/tools/mmu-test.py --disk root.img
+```
+
+`tools/mmu-test.py` installs `mmutest` in a copy of the image with
+`debugfs`, boots the copy with `-x`, and passes when all 37 checks pass
+and the guest powers off. The checks cover user mode and the interrupt
+flag after signal return and ptrace, user copies that fault part way, page
+protection, demand paging, copy-on-write after `fork`, per-process TLS
+and every emulated atomic sequence. `make -C emulator test-mmu` tests the
+emulator's MMU alone.
