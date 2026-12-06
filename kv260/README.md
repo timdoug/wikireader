@@ -506,6 +506,37 @@ and the last frame is saved as `linux/artifacts/kv260-mmu/x11-screen.ppm`.
 On this image, init restarts `wr-console` continuously: it opens the
 WikiReader's panel, which the KV260 lacks, and exits.
 
+### glibc
+
+`linux/toolchain-gnu.sh` builds the same ABI's toolchain with glibc 2.44
+as `c33mmu-linux-gnu-`, in `~/wr-linux/toolchain-gnu`: binutils, GCC's
+first pass without C library headers, the kernel's UAPI headers and
+glibc, then the final GCC with C++ and the shared runtimes. The port is
+`linux/glibc/`: `sysdeps/c33` and `sysdeps/unix/sysv/linux/c33` as an
+overlay on the release, and patches for the C33 relocations in `elf.h`
+and `c33_set_tls` in the system call list. It is soft-float, with `long
+double` as `double` and 64-bit `time_t` and `off_t`. The dynamic linker
+is `/lib/ld-linux-c33mmu.so.1`, which binds every PLT slot at load.
+
+```sh
+# In the build VM: the toolchain, then the test programs of
+# linux/glibc/tests/ and the stripped runtime in linux/artifacts/kv260-glibc.
+./linux/toolchain-gnu.sh
+./linux/glibc/tests.sh
+
+# On the host.
+kv260/tools/glibc-test.py
+```
+
+`tools/glibc-test.py` writes the runtime into a copy of the ELF image,
+`ld-linux-c33mmu.so.1` to `/lib` and libc, libm, libgcc_s and libstdc++
+to the multiarch directory `/lib/c33mmu-linux-gnu`, beside musl's, and
+runs each program dynamically linked and `-static`: start-up, soft-float
+`printf`, `setjmp`, threads with TLS, cancellation in a blocking `read`,
+signals with `ucontext`, `fork`, `vfork`, `posix_spawn`, `makecontext`
+and `swapcontext`, `dlopen`, and C++ exceptions, `std::thread` and
+`thread_local` destructors.
+
 ### On the RTL core
 
 `make -C kv260 rtl-cpu` builds `kv260/build/wremu-kv260-rtl`: `kv260.c`
