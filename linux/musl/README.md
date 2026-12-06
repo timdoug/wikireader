@@ -46,6 +46,16 @@ with a loop of its own for a program of two segments, and returns `%r15`.
 ld.so keeps the kernel's two load maps below the stack vector, where
 musl's SuperH FDPIC code expects them.
 
+The same `arch/c33` builds musl for the extended core of the KV260
+(`kv260/MMU.md`) when the compiler defines `__c33mmu__`:
+`C33_LINUX_TARGET=c33mmu-linux-musl build.sh` makes the `c33mmu` variant,
+whose ld.so is `/lib/ld-musl-c33mmu.so.1`. That is the C33 Linux ELF ABI
+(`host-tools/toolchain-c33/gcc/ABI.md`): ordinary ELF relocations,
+plain function pointers, `%tp` for the thread pointer and `ll.w`/`sc.w`
+atomics. Its start code passes only the stack vector, and ld.so's also the
+address of `_DYNAMIC`, reached PC-relative. Every FDPIC part of the port
+is under `#ifdef __FDPIC__`.
+
 `patches/` changes musl's shared code, in number order:
 
 - `arch/`: the target in `configure`.

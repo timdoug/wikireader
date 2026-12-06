@@ -121,15 +121,27 @@ void switch_mm(struct mm_struct *prev, struct mm_struct *next,
 #define C33_TLS_PAGE		(C33_TLS_SLOT_ADDRESS & PAGE_MASK)
 #define C33_TLS_OFFSET		(C33_TLS_SLOT_ADDRESS & ~PAGE_MASK)
 
+/*
+ * TSK is the thread about to run, or running.  The pointer of TSK is
+ * written into %tp, which C33 Linux ELF programs read, and into the TLS
+ * page.
+ */
 void c33_publish_tls(struct task_struct *tsk)
 {
 	struct mm_struct *mm = tsk->mm;
 	unsigned long *slot;
 
+	c33_write_sreg(C33_SREG_TP, tsk->thread.tls);
 	if (!mm || !mm->context.tls_page)
 		return;
 	slot = page_address(mm->context.tls_page) + C33_TLS_OFFSET;
 	WRITE_ONCE(*slot, tsk->thread.tls);
+}
+
+void c33_switch_tls(struct task_struct *prev, struct task_struct *next)
+{
+	prev->thread.tls = c33_read_sreg(C33_SREG_TP);
+	c33_publish_tls(next);
 }
 
 int init_new_context(struct task_struct *tsk, struct mm_struct *mm)

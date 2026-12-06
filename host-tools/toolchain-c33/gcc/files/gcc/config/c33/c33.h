@@ -57,7 +57,19 @@
 
 #define TARGET_C33_STD  (c33_selected_core == C33_CORE_STD)
 #define TARGET_C33_ADV  (c33_selected_core == C33_CORE_ADV)
-#define TARGET_C33_PE   (c33_selected_core == C33_CORE_PE)
+/* The extended core runs every PE instruction.  */
+#define TARGET_C33_PE   (c33_selected_core == C33_CORE_PE \
+			 || c33_selected_core == C33_CORE_MMU)
+#define TARGET_C33_MMU  (c33_selected_core == C33_CORE_MMU)
+
+/* The C33 Linux ELF ABI of the extended core (kv260/MMU.md): -msep-data
+   code in which every function that reaches %r15 computes it at entry,
+   PC-relative, and function pointers are plain entry addresses.  */
+#define TARGET_ENTRY_DP (TARGET_C33_MMU && TARGET_SEP_DATA && !TARGET_FDPIC)
+
+/* A call to another module returns with that module's %r15, so the caller
+   restores its own: FDPIC, and the C33 Linux ELF ABI.  */
+#define TARGET_MODULE_DP (TARGET_FDPIC || TARGET_ENTRY_DP)
 
 /* Pass the core through to the assembler, which needs it to pick the right
    opcode table -- the ADV and PE cores have instructions the base core does
@@ -67,6 +79,7 @@
    Both spellings are matched because -mc33pe is an Alias of -mcore=.  */
 #define ASM_SPEC \
   "%{mc33adv|mcore=c33adv:-mc33adv} %{mc33pe|mcore=c33pe:-mc33pe} " \
+  "%{mc33mmu|mcore=c33mmu:-mc33mmu} " \
   ASM_FDPIC_SPEC
 
 /* FDPIC or not, for the assembler; a Linux assembler makes FDPIC objects
@@ -87,6 +100,8 @@
 	builtin_define ("__c33adv__");		\
       if (TARGET_C33_PE)			\
 	builtin_define ("__c33pe__");		\
+      if (TARGET_C33_MMU)			\
+	builtin_define ("__c33mmu__");		\
       if (TARGET_EXT_32)			\
 	builtin_define ("__C33_EDDA32__");	\
       if (TARGET_SEP_DATA)			\
@@ -151,7 +166,9 @@
 /* Allocation boundary (in *bits*) for the code of a function.
    16 is the minimum boundary; 32 would give better performance.  */
 /* Instructions are 2-byte aligned (core manual 5.1).  */
-#define FUNCTION_BOUNDARY 	16
+/* Under the C33 Linux ELF ABI a function starts with a word that must be
+   aligned (c33_output_function_prologue).  */
+#define FUNCTION_BOUNDARY 	(TARGET_ENTRY_DP ? 32 : 16)
 
 /* No data type wants to be aligned rounder than this.  */
 #define BIGGEST_ALIGNMENT	32
@@ -800,10 +817,14 @@ typedef enum
    own in the data segment (DW.ref.<name>), which holds its address; for
    the personality routine that is its descriptor, as c33_assemble_integer
    writes for any function.  */
+/* The C33 Linux ELF ABI's tables are PC-relative, with a global datum's
+   word in the data segment, as on most PIC targets.  */
 #define ASM_PREFERRED_EH_DATA_FORMAT(CODE, GLOBAL)			\
   (TARGET_FDPIC								\
    ? (((GLOBAL) ? DW_EH_PE_indirect | DW_EH_PE_datarel : DW_EH_PE_pcrel) \
       | ((CODE) ? 0 : DW_EH_PE_sdata4))					\
+   : TARGET_ENTRY_DP							\
+   ? (((GLOBAL) ? DW_EH_PE_indirect : 0) | DW_EH_PE_pcrel | DW_EH_PE_sdata4) \
    : DW_EH_PE_absptr)
 
 /* dwarf2asm writes encoded pointers with .4byte itself, past

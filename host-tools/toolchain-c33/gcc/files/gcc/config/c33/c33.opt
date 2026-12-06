@@ -40,6 +40,9 @@ Enum(c33_core) String(c33adv) Value(C33_CORE_ADV)
 EnumValue
 Enum(c33_core) String(c33pe) Value(C33_CORE_PE)
 
+EnumValue
+Enum(c33_core) String(c33mmu) Value(C33_CORE_MMU)
+
 mc33
 Target RejectNegative Alias(mcore=, c33)
 Generate code for the standard C33 core.
@@ -51,6 +54,10 @@ Generate code for the C33 ADV core.
 mc33pe
 Target RejectNegative Alias(mcore=, c33pe)
 Generate code for the C33 PE core.
+
+mc33mmu
+Target RejectNegative Alias(mcore=, c33mmu)
+Generate code for the extended C33 core: the PE with an MMU, ll.w/sc.w and a thread pointer.
 
 mcore=
 Target RejectNegative Joined Enum(c33_core) Var(c33_selected_core) Init(C33_CORE_STD)

@@ -259,12 +259,15 @@ index dc25b62..024f50d 100644
  	for (p=head; p; p=p->next) {
  		if (DL_FDPIC && p->loadmap) {
  			for (i=0; i<p->loadmap->nsegs; i++) {
-@@ -2373,7 +2416,7 @@ static void *do_dlsym(struct dso *p, const char *s, void *ra)
+@@ -2373,7 +2416,9 @@ static void *do_dlsym(struct dso *p, const char *s, void *ra)
  	if ((def.sym->st_info&0xf) == STT_TLS)
  		return __tls_get_addr((tls_mod_off_t []){def.dso->tls_id, def.sym->st_value-DTP_OFFSET});
- 	if (DL_FDPIC && (def.sym->st_info&0xf) == STT_FUNC)
+-	if (DL_FDPIC && (def.sym->st_info&0xf) == STT_FUNC)
 -		return def.dso->funcdescs + (def.sym - def.dso->syms);
++#if DL_FDPIC
++	if ((def.sym->st_info&0xf) == STT_FUNC)
 +		return funcdesc(def.dso, def.sym - def.dso->syms);
++#endif
  	return laddr(def.dso, def.sym->st_value);
  }
  

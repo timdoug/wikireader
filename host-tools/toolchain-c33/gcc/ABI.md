@@ -342,6 +342,10 @@ scratch:
   every operation from the compare-and-swap and exchange patterns. Larger
   operations use the Linux toolchain's static `libatomic`, with pthread
   mutexes; they are not lock-free or process-shared.
+* On the extended core (`-mcore=c33mmu`, kv260/MMU.md) user code cannot mask
+  interrupts, so the same operations are `ll.w`/`sc.w` loops. A byte or a
+  halfword is updated inside the aligned word holding it: the loop compares
+  and replaces only the field's bits.
 
 ## Native Linux TLS
 
@@ -573,6 +577,62 @@ in `%r8`, and a signal handler with its descriptor's entry point and
 PC-relative data addressing: it hands `__self_reloc` the link-time bounds
 of its `.rofixup` list, which is translated through the load map, and the
 relocated `__dp` that returns is its `%r15`.
+
+### The C33 Linux ELF ABI: the extended core
+
+The extended core (kv260/MMU.md) has an MMU, so its Linux loads each module
+whole, text then data at fixed offsets from each other, and runs ordinary
+ELF programs. `c33mmu-linux-musl` builds them; `-mcore=c33mmu` is the
+default there and `-mfdpic` is refused. Objects carry `'M'` in the top byte
+of `e_flags` (`EF_C33_CORE_MMU`), and the linker's `elf32-c33linux` format
+takes only those. Code is `-msep-data` code, and the FDPIC rules for data
+and for calls between modules carry over, with these differences:
+
+- **`%r15` is computed at function entry**, in each function that reaches
+  it. A `%pc` read in the delay slot of `jp.d` gives the address of the word
+  after the slot, which holds `__dp - .` (`R_C33_REL32`):
+
+  ```
+  jp.d   .+8
+  ld.w   %r14,%pc
+  .long  __dp-.
+  ld.w   %r15,[%r14]
+  add    %r15,%r14
+  ```
+
+  Functions are 4-byte aligned, which aligns the word. A function reaches
+  `%r15` when one of its instructions loads a symbolic address or a call in
+  it restores `%r15`; jumps and direct calls are PC-relative.
+- **A function pointer is an entry address**, in the pool, in data and in
+  the unwind tables. An indirect call is `call %rP`, and the caller restores
+  `%r15` after it.
+- **The `.plt`** is 16-byte entries that reach their `.got` slot
+  PC-relative and jump through it, with `%r14` and `%r15` as scratch:
+
+  ```
+  jp.d   .+8
+  ld.w   %r14,%pc
+  .long  slot-.
+  ld.w   %r15,[%r14]
+  add    %r15,%r14
+  ld.w   %r14,[%r15]
+  jp     %r14
+  ```
+
+  Each slot is a word with an `R_C33_JMP_SLOT` (41) relocation. musl binds
+  them all at load, so binding is never lazy and the `.plt` starts with the
+  first entry.
+- **Executables are PIE** unless linked `-static`, which links an `ET_EXEC`
+  at 0x10000. Words holding addresses in the same module are
+  `R_C33_RELATIVE`, or plain words in a static executable, and `.rofixup`
+  is not used.
+- **The thread pointer is `%tp`**, special register 9, readable and
+  writable in user mode. The TLS layout is the PE core's.
+- **Exception tables are PC-relative** (`DW_EH_PE_pcrel | DW_EH_PE_sdata4`),
+  with a global datum's word in the data segment.
+
+The kernel starts a program with the stack vector at `%sp`, the only
+register the start code reads. musl's `ld.so` is `/lib/ld-musl-c33mmu.so.1`.
 
 ## The `ext` prefix mechanism
 

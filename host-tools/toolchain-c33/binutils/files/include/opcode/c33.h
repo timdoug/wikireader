@@ -80,6 +80,9 @@ extern const int c33_num_opcodes;
 /* add T.Tazaki 2003/11/18 >>> */
 extern int g_iPE;
 extern const struct c33_opcode c33_pe_opcodes[];
+/* The extended core's instructions, enabled by -mc33mmu.  */
+extern int g_iMmu;
+extern const struct c33_opcode c33_mmu_opcodes[];
 /* add T.Tazaki 2003/11/18 <<< */
 
 /* add T.Tazaki 2004/07/30 >>> */

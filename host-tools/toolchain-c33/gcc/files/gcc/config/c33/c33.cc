@@ -68,6 +68,10 @@ const char *
 c33_output_thread_pointer (rtx *operands)
 {
 #if C33_NATIVE_TLS
+  /* The extended core holds the thread pointer in %tp, which is readable
+     in user mode.  */
+  if (TARGET_C33_MMU)
+    return "ld.w %0,%%tp";
   rtx address_operands[2] = { operands[0], GEN_INT (C33_TLS_SLOT_ADDRESS) };
   output_asm_insn ("xld.w %0,%1", address_operands);
   return "ld.w %0,[%0]";
@@ -1516,6 +1520,52 @@ c33_expand_eh_return (rtx handler)
    the operation's own mode: a QImode -1 has to match the 255 that ld.ub
    loads.  */
 
+/* The extended core's ll.w and sc.w operate on words.  For a byte or a halfword
+   at ADDR, set *WORD to the address of the word holding it, *SHIFT to the
+   field's bit offset in that word (the C33 is little-endian) and *MASK to
+   the field's bits.  */
+
+static void
+c33_subword (machine_mode mode, rtx addr, rtx *word, rtx *shift, rtx *mask)
+{
+  *word = expand_simple_binop (SImode, AND, addr, GEN_INT (-4), NULL_RTX, 1,
+			       OPTAB_LIB_WIDEN);
+  *word = force_reg (SImode, *word);
+  *shift = expand_simple_binop (SImode, AND, addr, GEN_INT (3), NULL_RTX, 1,
+				OPTAB_LIB_WIDEN);
+  *shift = expand_simple_binop (SImode, ASHIFT, *shift, GEN_INT (3),
+				NULL_RTX, 1, OPTAB_LIB_WIDEN);
+  *shift = force_reg (SImode, *shift);
+  *mask = expand_simple_binop (SImode, ASHIFT,
+			       force_reg (SImode,
+					  GEN_INT (GET_MODE_MASK (mode))),
+			       *shift, NULL_RTX, 1, OPTAB_LIB_WIDEN);
+  *mask = force_reg (SImode, *mask);
+}
+
+/* VALUE, zero-extended, shifted into the field at SHIFT.  */
+
+static rtx
+c33_shift_in (rtx value, rtx shift)
+{
+  return force_reg (SImode, expand_simple_binop (SImode, ASHIFT, value, shift,
+						 NULL_RTX, 1,
+						 OPTAB_LIB_WIDEN));
+}
+
+/* Set OLD to the field of OLD_WORD at MASK and SHIFT, zero-extended.  */
+
+static void
+c33_shift_out (rtx old, rtx old_word, rtx mask, rtx shift)
+{
+  rtx field = expand_simple_binop (SImode, AND, old_word, mask, NULL_RTX, 1,
+				   OPTAB_LIB_WIDEN);
+  field = expand_simple_binop (SImode, LSHIFTRT, field, shift, old, 1,
+			       OPTAB_LIB_WIDEN);
+  if (field != old)
+    emit_move_insn (old, field);
+}
+
 void
 c33_expand_compare_and_swap (rtx operands[])
 {
@@ -1527,9 +1577,52 @@ c33_expand_compare_and_swap (rtx operands[])
 						  operands[4], 1));
   rtx old = gen_reg_rtx (SImode);
 
-  emit_insn (gen_c33_cas (mode, old, addr, expected, desired));
+  if (TARGET_C33_MMU && mode == SImode)
+    emit_insn (gen_c33_llsc_cas (old, addr, expected, desired));
+  else if (TARGET_C33_MMU)
+    {
+      rtx word, shift, mask;
+
+      c33_subword (mode, addr, &word, &shift, &mask);
+      rtx old_word = gen_reg_rtx (SImode);
+      emit_insn (gen_c33_llsc_cas_masked (old_word, word, mask,
+					  c33_shift_in (expected, shift),
+					  c33_shift_in (desired, shift)));
+      c33_shift_out (old, old_word, mask, shift);
+    }
+  else
+    emit_insn (gen_c33_cas (mode, old, addr, expected, desired));
   emit_move_insn (operands[1], gen_lowpart (mode, old));
   emit_store_flag_force (operands[0], EQ, old, expected, SImode, 1, 1);
+}
+
+/* Expand atomic_exchange<mode>: operand 0 is the old value, operand 1 the
+   memory and operand 2 the new value.  */
+
+void
+c33_expand_exchange (rtx operands[])
+{
+  machine_mode mode = GET_MODE (operands[1]);
+  rtx addr = force_reg (Pmode, XEXP (operands[1], 0));
+  rtx old = gen_reg_rtx (SImode);
+  rtx value = force_reg (SImode, convert_modes (SImode, mode,
+						operands[2], 1));
+
+  if (TARGET_C33_MMU && mode == SImode)
+    emit_insn (gen_c33_llsc_xchg (old, addr, value));
+  else if (TARGET_C33_MMU)
+    {
+      rtx word, shift, mask;
+
+      c33_subword (mode, addr, &word, &shift, &mask);
+      rtx old_word = gen_reg_rtx (SImode);
+      emit_insn (gen_c33_llsc_xchg_masked (old_word, word, mask,
+					   c33_shift_in (value, shift)));
+      c33_shift_out (old, old_word, mask, shift);
+    }
+  else
+    emit_insn (gen_c33_xchg (mode, old, addr, value));
+  emit_move_insn (operands[0], gen_lowpart (mode, old));
 }
 
 /* Typical stack layout should looks like this after the function's prologue:
@@ -2180,9 +2273,11 @@ c33_function_value (const_tree valtype,
 static bool
 c33_function_ok_for_sibcall (tree decl, tree)
 {
-  /* -mfdpic: a callee in another module returns with its own %r15, and
-     our caller, which may be in this module, would not restore it.  */
-  if (TARGET_FDPIC && (decl == NULL_TREE || !targetm.binds_local_p (decl)))
+  /* -mfdpic and the C33 Linux ELF ABI: a callee in another module returns
+     with its own %r15, and our caller, which may be in this module, would
+     not restore it.  */
+  if (TARGET_MODULE_DP
+      && (decl == NULL_TREE || !targetm.binds_local_p (decl)))
     return false;
   return !c33_interrupt_function_p (current_function_decl);
 }
@@ -2198,7 +2293,7 @@ static bool
 c33_can_output_mi_thunk (const_tree, HOST_WIDE_INT, HOST_WIDE_INT,
 			 const_tree function)
 {
-  return !(TARGET_FDPIC && !targetm.binds_local_p (function));
+  return !(TARGET_MODULE_DP && !targetm.binds_local_p (function));
 }
 
 static void
@@ -2363,7 +2458,8 @@ c33_asm_destructor (rtx symbol, int priority)
     C33_DEFAULT_DTOR (symbol, priority);
 }
 
-/* -mfdpic: expand a call that may reach another module, and return true;
+/* -mfdpic and the C33 Linux ELF ABI: expand a call that may reach another
+   module, and return true;
    return false for a call the ordinary patterns can make, to a function
    this module defines and nothing preempts.  RETVAL is the value's
    register, or null.  */
@@ -2385,15 +2481,22 @@ c33_fdpic_expand_call (rtx retval, rtx mem, rtx nargs)
   else
     {
       addr = force_reg (SImode, addr);
-      emit_call_insn (retval
-		      ? gen_call_value_fdpic_indirect (retval, addr, nargs,
-						       saved)
-		      : gen_call_fdpic_indirect (addr, nargs, saved));
+      if (TARGET_ENTRY_DP)
+	emit_call_insn (retval
+			? gen_call_value_entry_dp_indirect (retval, addr,
+							    nargs, saved)
+			: gen_call_entry_dp_indirect (addr, nargs, saved));
+      else
+	emit_call_insn (retval
+			? gen_call_value_fdpic_indirect (retval, addr, nargs,
+							 saved)
+			: gen_call_fdpic_indirect (addr, nargs, saved));
     }
   return true;
 }
 
-/* -mfdpic: set %r15 back to this function's, at a place control reaches
+/* -mfdpic and the C33 Linux ELF ABI: set %r15 back to this function's, at
+   a place control reaches
    from other code: a landing pad or a nonlocal goto's receiver.  */
 
 void
@@ -2404,6 +2507,68 @@ c33_fdpic_restore_r15 (void)
   emit_move_insn (r15, get_hard_reg_initial_val (SImode, 15));
   emit_use (r15);
   emit_insn (gen_blockage ());
+}
+
+/* The C33 Linux ELF ABI: whether the current function reaches %r15, which
+   is then computed at entry.  Under -msep-data every symbolic address an
+   instruction loads is reached through %r15, and a call that may enter
+   another module restores it.  The targets of jumps and direct calls are
+   PC-relative.  */
+
+static bool
+c33_function_uses_dp (void)
+{
+  for (rtx_insn *insn = get_insns (); insn; insn = NEXT_INSN (insn))
+    {
+      if (!NONDEBUG_INSN_P (insn))
+	continue;
+      rtx pat = PATTERN (insn);
+      if (JUMP_P (insn))
+	{
+	  if (reg_mentioned_p (gen_rtx_REG (SImode, C33_DP_REGNUM), pat))
+	    return true;
+	  continue;
+	}
+      subrtx_iterator::array_type array;
+      FOR_EACH_SUBRTX (iter, array, pat, ALL)
+	{
+	  const_rtx x = *iter;
+	  if (REG_P (x) && REGNO (x) == C33_DP_REGNUM)
+	    return true;
+	  if (GET_CODE (x) == CALL)
+	    {
+	      /* Only the call's address, whose symbol is reached
+		 PC-relative.  */
+	      iter.skip_subrtxes ();
+	      if (REG_P (XEXP (XEXP (x, 0), 0))
+		  && REGNO (XEXP (XEXP (x, 0), 0)) == C33_DP_REGNUM)
+		return true;
+	      continue;
+	    }
+	  if (GET_CODE (x) == SYMBOL_REF || GET_CODE (x) == LABEL_REF)
+	    return true;
+	}
+    }
+  return false;
+}
+
+/* Implement TARGET_ASM_FUNCTION_PROLOGUE.  Under the C33 Linux ELF ABI a
+   function that reaches %r15 starts by computing it.  A %pc read in the
+   delay slot of jp.d gives the address of the word after the slot, and the
+   word holds __dp's offset from there.  The function is aligned to 4 bytes
+   (FUNCTION_BOUNDARY), which aligns the word.  %r14 is call-clobbered and
+   is never an argument register.  */
+
+static void
+c33_output_function_prologue (FILE *file)
+{
+  if (!TARGET_ENTRY_DP || !c33_function_uses_dp ())
+    return;
+  fputs ("\tjp.d\t.+8\n"
+	 "\tld.w\t%r14,%pc\n"
+	 "\t.long\t__dp-.\n"
+	 "\tld.w\t%r15,[%r14]\n"
+	 "\tadd\t%r15,%r14\n", file);
 }
 
 /* Implement TARGET_LIBCALL_VALUE.  */
@@ -2481,6 +2646,9 @@ c33_trampoline_init (rtx m_tramp, tree fndecl, rtx chain_value)
 
   if (TARGET_FDPIC)
     sorry ("taking the address of a nested function with %<-mfdpic%>");
+  /* The stack is not executable.  */
+  if (TARGET_ENTRY_DP)
+    sorry ("taking the address of a nested function on the extended core");
 
   emit_block_move (m_tramp, assemble_trampoline_template (),
 		   GEN_INT (TRAMPOLINE_SIZE), BLOCK_OP_NORMAL);
@@ -2584,10 +2752,10 @@ c33_sep_data_symbol_p (rtx sym)
   if (CONSTANT_POOL_ADDRESS_P (sym))
     return true;
 
-  /* -mfdpic: %r15 is this module's.  A variable another module may define,
-     or preempt, is reached through a word in the pool holding its address,
-     which the dynamic linker fills in.  */
-  if (TARGET_FDPIC && !SYMBOL_REF_LOCAL_P (sym))
+  /* -mfdpic and the C33 Linux ELF ABI: %r15 is this module's.  A variable
+     another module may define, or preempt, is reached through a word in the
+     pool holding its address, which the dynamic linker fills in.  */
+  if (TARGET_MODULE_DP && !SYMBOL_REF_LOCAL_P (sym))
     return false;
 
   tree decl = SYMBOL_REF_DECL (sym);
@@ -2963,7 +3131,12 @@ c33_option_override (void)
      data area, so it turns that off unless it was asked for by name.  */
   /* FDPIC code is -msep-data code, with more rules for calls.  */
   if (TARGET_FDPIC)
-    target_flags |= MASK_SEP_DATA;
+    {
+      if (TARGET_C33_MMU)
+	error ("%<-mfdpic%> is for the PE core; the extended core runs the "
+	       "C33 Linux ELF ABI");
+      target_flags |= MASK_SEP_DATA;
+    }
   if (TARGET_SEP_DATA)
     {
       if (TARGET_EXT_32 && (global_options_set.x_target_flags & MASK_EXT_32))
@@ -3220,6 +3393,9 @@ c33_can_inline_p (tree caller, tree callee)
 
 #undef  TARGET_ASM_TRAMPOLINE_TEMPLATE
 #define TARGET_ASM_TRAMPOLINE_TEMPLATE c33_asm_trampoline_template
+
+#undef  TARGET_ASM_FUNCTION_PROLOGUE
+#define TARGET_ASM_FUNCTION_PROLOGUE c33_output_function_prologue
 #undef  TARGET_TRAMPOLINE_INIT
 #define TARGET_TRAMPOLINE_INIT c33_trampoline_init
 

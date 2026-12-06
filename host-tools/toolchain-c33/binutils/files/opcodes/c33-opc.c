@@ -2132,6 +2132,20 @@ const struct c33_opcode c33_pe_opcodes[] =
 
 } ;
 
+/* The extended core's additions to the PE set (kv260/MMU.md), assembled
+   with -mc33mmu.  Objects marked EF_C33_CORE_MMU are disassembled against
+   this table first and the PE table second.  */
+const struct c33_opcode c33_mmu_opcodes[] =
+{
+{ "ll.w",      0xaf00, 0xff00, {RD,RB},  0,  0},
+{ "sc.w",      0x0500, 0xff00, {RD,RB},  0,  0},
+{ "fence",     0x0330, 0xffff, {UNUSED}, 0,  0},
+{ "tlbi.va",   0x0300, 0xfff0, {RB0},    0,  0},
+{ "tlbi.asid", 0x0310, 0xfff0, {RB0},    0,  0},
+{ "tlbi.all",  0x0320, 0xffff, {UNUSED}, 0,  0},
+{ 0, 0, 0, {0}, 0, 0 },
+};
+
 /* è„Ç©ÇÁà⁄ìÆ  T.Tazaki 2004/07/30 */
 const int c33_num_opcodes =
   sizeof (c33_opcodes) / sizeof (c33_opcodes[0]);

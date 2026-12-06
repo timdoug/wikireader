@@ -1,8 +1,9 @@
-# __clone(fn, stack, flags, arg, ptid, tls, ctid): fn, stack and flags
-# arrive in %r6-%r8; as a variadic function's last named argument, arg is
-# on the stack, followed by ptid, tls and ctid.  The kernel takes flags,
-# stack, ptid, ctid and tls in %r6-%r10 and gives the child a copy of
-# every register, so fn, a descriptor, and arg cross in %r0 and %r1.
+/* __clone(fn, stack, flags, arg, ptid, tls, ctid): fn, stack and flags
+ * arrive in %r6-%r8; as a variadic function's last named argument, arg is
+ * on the stack, followed by ptid, tls and ctid.  The kernel takes flags,
+ * stack, ptid, ctid and tls in %r6-%r10 and gives the child a copy of
+ * every register, so fn, a descriptor under FDPIC, and arg cross in %r0
+ * and %r1. */
 	.cfi_sections .debug_frame
 	.text
 	.global __clone
@@ -35,12 +36,14 @@ __clone:
 	.cfi_restore %r1
 	ret
 
-	# The child, on its new stack: the outermost frame of its thread.
+	/* The child, on its new stack: the outermost frame of its thread. */
 	.cfi_restore_state
 1:	.cfi_undefined 22
 	ld.w	%r6,%r1
+#ifdef __FDPIC__
 	xld.w	%r15,[%r0+4]
 	ld.w	%r0,[%r0]
+#endif
 	call	%r0
 	ld.w	%r6,%r4
 	xld.w	%r4,93

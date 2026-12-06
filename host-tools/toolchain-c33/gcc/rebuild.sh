@@ -13,7 +13,8 @@
 #
 #   ./rebuild.sh [workdir [compiler|final]]
 #
-# C33_TARGET=c33-linux-musl builds the no-MMU Linux compiler instead, into
+# C33_TARGET=c33-linux-musl builds the no-MMU Linux compiler instead, and
+# C33_TARGET=c33mmu-linux-musl the extended core's, into
 # the same prefix, in the two passes a cross toolchain takes.  The first
 # ("compiler", in build-TARGET-stage1) is C only, without threads or shared
 # runtimes, against a sysroot holding the kernel's and musl's headers:
@@ -93,6 +94,10 @@ else
 	RUNTIMES="--disable-libatomic"
 	SHARED=--disable-shared
 fi
+# Linux on the extended core runs ordinary ELF programs, PIE by default.
+case "${TARGET}" in
+c33mmu-*) TARGET_CONFIG="${TARGET_CONFIG} --enable-default-pie" ;;
+esac
 CONFIG_ARGS="--target=${TARGET} --prefix=${PREFIX} ${TARGET_CONFIG} \
 	--enable-initfini-array \
 	--disable-libssp --disable-libquadmath ${RUNTIMES} \

@@ -7,10 +7,14 @@
 #define ELF_DATA ELFDATA2LSB
 #define ELF_ARCH EM_SE_C33
 #define ELF_EXEC_PAGESIZE PAGE_SIZE
+#ifdef CONFIG_MMU
+/* binfmt_elf places a PIE program two thirds of the way up. */
+#define ELF_ET_DYN_BASE (TASK_SIZE / 3 * 2)
+#else
 #define ELF_ET_DYN_BASE 0
+#endif
 #define ELF_HWCAP 0
 #define ELF_PLATFORM NULL
-#define elf_check_arch(x) ((x)->e_machine == ELF_ARCH)
 
 /*
  * FDPIC programs, whose segments go anywhere, say so in e_flags.  The kernel
@@ -29,6 +33,21 @@
 		(_regs)->r[8] = (_dynamic_addr);			\
 	} while (0)
 #define SET_PERSONALITY(ex) set_personality(PER_LINUX)
+
+/*
+ * The top byte of e_flags is the core an object is built for.  'M' is
+ * the extended core's C33 Linux ELF ABI (kv260/MMU.md), which binfmt_elf
+ * loads; binfmt_elf_fdpic loads FDPIC programs.
+ */
+#define EF_C33_CORE_SHIFT 24
+#define EF_C33_CORE_MMU 'M'
+#ifdef CONFIG_C33_MMU
+#define elf_check_arch(x) ((x)->e_machine == ELF_ARCH &&		\
+	(elf_check_fdpic(x) ||						\
+	 ((x)->e_flags >> EF_C33_CORE_SHIFT) == EF_C33_CORE_MMU))
+#else
+#define elf_check_arch(x) ((x)->e_machine == ELF_ARCH)
+#endif
 
 #ifdef CONFIG_MMU
 /* The legacy thread-pointer page (kv260/MMU.md 9.3). */

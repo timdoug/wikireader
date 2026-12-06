@@ -1,0 +1,29 @@
+# ELF for the C33 Linux ELF ABI of the extended core (kv260/MMU.md):
+# executables, position-independent executables and shared libraries, each
+# loaded as one block.  The generic ELF script with C33's one requirement:
+# code reaches data as an unsigned offset from %r15, which holds __dp, so
+# .got, where __dp is, opens the data segment.  A fixed executable starts
+# at 0x10000, above the unmapped page 0.
+SCRIPT_NAME=elf
+OUTPUT_FORMAT="elf32-c33linux"
+ARCH=c33
+MACHINE=
+TEXT_START_ADDR=0x10000
+MAXPAGESIZE="CONSTANT (MAXPAGESIZE)"
+COMMONPAGESIZE="CONSTANT (COMMONPAGESIZE)"
+ENTRY=_start
+TEMPLATE_NAME=elf
+GENERATE_SHLIB_SCRIPT=yes
+GENERATE_PIE_SCRIPT=yes
+ELF_INTERPRETER_NAME=\"/lib/ld-musl-c33mmu.so.1\"
+NO_SMALL_DATA=" "
+# .got is placed by INITIAL_DATA_SECTIONS, not where elf.sc puts a GOT.
+GOT=" "
+INITIAL_DATA_SECTIONS="
+  .got          ${RELOCATING-0} :
+  {
+    ${RELOCATING+HIDDEN (__dp = .);}
+    ${RELOCATING+HIDDEN (_GLOBAL_OFFSET_TABLE_ = .);}
+    *(.got.plt) *(.got)
+  }"
+DATA_START_SYMBOLS="PROVIDE (__data_start = .);"

@@ -2,7 +2,9 @@ From: Tim Douglas <me@timdoug.com>
 Subject: [PATCH] configure: the C33 target
 
 Recognise c33* targets as ARCH=c33, the Seiko Epson S1C33 (PE core)
-under no-MMU Linux with FDPIC.
+under no-MMU Linux with FDPIC, and the c33mmu variant, Linux on the
+extended core with ordinary ELF programs, where the compiler defines
+__c33mmu__.
 
 Signed-off-by: Tim Douglas <me@timdoug.com>
 
@@ -18,3 +20,14 @@ index bc9fbe4..597a488 100755
  or1k*) ARCH=or1k ;;
  powerpc64*|ppc64*) ARCH=powerpc64 ;;
  powerpc*|ppc*) ARCH=powerpc ;;
+@@ -755,6 +756,10 @@ fi
+ fi
+ fi
+ 
++if test "$ARCH" = "c33" ; then
++trycppif __c33mmu__ "$t" && SUBARCH=${SUBARCH}mmu
++fi
++
+ test "$SUBARCH" \
+ && printf "configured for %s variant: %s\n" "$ARCH" "$ARCH$SUBARCH"
+ 

@@ -1,6 +1,7 @@
-/* The kernel publishes the running thread's pointer in a word of on-chip
- * RAM at a fixed address (the kernel's asm/tls.h); the compiler reads it
- * from there. */
+/* The extended core holds the thread pointer in %tp.  Without an MMU the
+ * kernel publishes the running thread's pointer in a word of on-chip RAM
+ * at a fixed address (the kernel's asm/tls.h).  __builtin_thread_pointer
+ * compiles to a read of the one the target uses. */
 static inline uintptr_t __get_tp()
 {
 	return (uintptr_t)__builtin_thread_pointer();
@@ -14,9 +15,11 @@ static inline uintptr_t __get_tp()
 
 #define MC_PC pc
 
+#ifdef __FDPIC__
 /* Without an MMU nothing protects a guard page: it would only be memory
  * taken from every thread. */
 #define DEFAULT_GUARD_SIZE 0
 
 /* A thread's stack is taken whole from 32 MB of RAM. */
 #define DEFAULT_STACK_SIZE 65536
+#endif

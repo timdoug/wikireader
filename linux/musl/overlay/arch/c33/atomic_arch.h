@@ -1,5 +1,6 @@
-/* One core, and user code may mask interrupts: the compiler's atomics are
- * inline, a load and a store with interrupts masked around them. */
+/* The compiler's atomics are inline.  On the PE core, a single core where
+ * user code may mask interrupts, they are a load and a store with
+ * interrupts masked around them; on the extended core, ll.w/sc.w loops. */
 #define a_cas a_cas
 static inline int a_cas(volatile int *p, int t, int s)
 {

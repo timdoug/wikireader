@@ -1,0 +1,136 @@
+From: Tim Douglas <me@timdoug.com>
+Subject: [PATCH] c33mmu: add the C33 Linux ELF target
+
+The extended C33 core (an MMU, ll.w/sc.w and a thread pointer) runs
+Linux with ordinary ELF programs: position-independent code that
+computes its data pointer at function entry, plain function pointers, a
+PC-relative PLT and PIE executables.  A c33mmu-*-linux* target gets the
+elf32-c33linux vector and the c33linux emulation by default, with the
+base and FDPIC ones beside them.
+
+Signed-off-by: Tim Douglas <me@timdoug.com>
+
+diff --git a/bfd/config.bfd b/bfd/config.bfd
+index 37a0ba54..1db707ec 100644
+diff --git a/bfd/config.bfd b/bfd/config.bfd
+index 37a0ba54..f9583d9e 100644
+--- a/bfd/config.bfd
++++ b/bfd/config.bfd
+@@ -193,6 +193,7 @@ arm*)		 targ_archs=bfd_arm_arch ;;
+ amdgcn*)	 targ_archs=bfd_amdgcn_arch ;;
+ bfin*)		 targ_archs=bfd_bfin_arch ;;
+ c30*)		 targ_archs=bfd_tic30_arch ;;
++c33mmu*)	 targ_archs=bfd_c33_arch ;;
+ c4x*)		 targ_archs=bfd_tic4x_arch ;;
+ c54x*)		 targ_archs=bfd_tic54x_arch ;;
+ cr16*)		 targ_archs=bfd_cr16_arch ;;
+@@ -1299,9 +1300,14 @@ case "${targ}" in
+     targ_defvec=tilepro_elf32_vec
+     ;;
+ 
++  c33mmu-*-linux*)
++    targ_defvec=c33_elf32_linux_vec
++    targ_selvecs="c33_elf32_vec c33_elf32_fdpic_vec"
++    ;;
++
+   c33-*-*)
+     targ_defvec=c33_elf32_vec
+-    targ_selvecs=c33_elf32_fdpic_vec
++    targ_selvecs="c33_elf32_fdpic_vec c33_elf32_linux_vec"
+     ;;
+ 
+   v850*-*-*)
+diff --git a/bfd/configure b/bfd/configure
+index b858917d..323d3ddb 100755
+--- a/bfd/configure
++++ b/bfd/configure
+@@ -16104,6 +16104,7 @@ do
+     v800_elf32_vec)		 tb="$tb elf32-v850.lo elf32.lo $elf" ;;
+     c33_elf32_vec)		 tb="$tb elf32-c33.lo elf32.lo $elf" ;;
+     c33_elf32_fdpic_vec)	 tb="$tb elf32-c33.lo elf32.lo $elf" ;;
++    c33_elf32_linux_vec)	 tb="$tb elf32-c33.lo elf32.lo $elf" ;;
+     v850_elf32_vec)		 tb="$tb elf32-v850.lo elf32.lo $elf" ;;
+     vax_aout_1knbsd_vec)	 tb="$tb vax1knetbsd.lo aout32.lo" ;;
+     vax_aout_nbsd_vec)		 tb="$tb vaxnetbsd.lo aout32.lo" ;;
+diff --git a/bfd/configure.ac b/bfd/configure.ac
+index 4e19e359..ebe1dcad 100644
+--- a/bfd/configure.ac
++++ b/bfd/configure.ac
+@@ -645,6 +645,7 @@ do
+     v800_elf32_vec)		 tb="$tb elf32-v850.lo elf32.lo $elf" ;;
+     c33_elf32_vec)		 tb="$tb elf32-c33.lo elf32.lo $elf" ;;
+     c33_elf32_fdpic_vec)	 tb="$tb elf32-c33.lo elf32.lo $elf" ;;
++    c33_elf32_linux_vec)	 tb="$tb elf32-c33.lo elf32.lo $elf" ;;
+     v850_elf32_vec)		 tb="$tb elf32-v850.lo elf32.lo $elf" ;;
+     vax_aout_1knbsd_vec)	 tb="$tb vax1knetbsd.lo aout32.lo" ;;
+     vax_aout_nbsd_vec)		 tb="$tb vaxnetbsd.lo aout32.lo" ;;
+diff --git a/bfd/targets.c b/bfd/targets.c
+index 2bc6dd58..58c1ed29 100644
+--- a/bfd/targets.c
++++ b/bfd/targets.c
+@@ -925,6 +925,7 @@ extern const bfd_target v800_elf32_vec;
+ extern const bfd_target v850_elf32_vec;
+ extern const bfd_target c33_elf32_vec;
+ extern const bfd_target c33_elf32_fdpic_vec;
++extern const bfd_target c33_elf32_linux_vec;
+ extern const bfd_target ft32_elf32_vec;
+ extern const bfd_target vax_aout_1knbsd_vec;
+ extern const bfd_target vax_aout_nbsd_vec;
+@@ -1334,6 +1335,7 @@ static const bfd_target * const _bfd_target_vector[] =
+ 
+ 	&c33_elf32_vec,
+ 	&c33_elf32_fdpic_vec,
++	&c33_elf32_linux_vec,
+ 
+ 	&vax_aout_1knbsd_vec,
+ 	&vax_aout_nbsd_vec,
+diff --git a/gas/configure.tgt b/gas/configure.tgt
+index 536c628a..e33ef868 100644
+--- a/gas/configure.tgt
++++ b/gas/configure.tgt
+@@ -422,6 +422,7 @@ case ${generic_target} in
+ 
+   v850*-*-*)				fmt=elf ;;
+   c33-*-*linux*)			fmt=elf em=linux ;;
++  c33mmu-*-*linux*)			fmt=elf em=linux ;;
+   c33-*-*)				fmt=elf ;;
+ 
+   vax-*-netbsdaout)			fmt=aout em=nbsd ;;
+diff --git a/ld/Makefile.am b/ld/Makefile.am
+index f72ade41..f10dffff 100644
+--- a/ld/Makefile.am
++++ b/ld/Makefile.am
+@@ -363,6 +363,7 @@ ALL_EMULATION_SOURCES = \
+ 	etic54xcoff.c \
+ 	ec33.c \
+ 	ec33fdpic.c \
++	ec33linux.c \
+ 	ev850.c \
+ 	ev850_rh850.c \
+ 	evanilla.c \
+diff --git a/ld/Makefile.in b/ld/Makefile.in
+index 525295f3..d3a0535d 100644
+--- a/ld/Makefile.in
++++ b/ld/Makefile.in
+@@ -878,6 +878,7 @@ ALL_EMULATION_SOURCES = \
+ 	etic54xcoff.c \
+ 	ec33.c \
+ 	ec33fdpic.c \
++	ec33linux.c \
+ 	ev850.c \
+ 	ev850_rh850.c \
+ 	evanilla.c \
+diff --git a/ld/configure.tgt b/ld/configure.tgt
+index 975978d3..bd587b48 100644
+--- a/ld/configure.tgt
++++ b/ld/configure.tgt
+@@ -927,6 +927,9 @@ tilepro-*-*)		targ_emul=elf32tilepro
+ c33-*-linux*)		targ_emul=c33fdpic
+ 			targ_extra_emuls=c33
+ 			;;
++c33mmu-*-linux*)	targ_emul=c33linux
++			targ_extra_emuls="c33 c33fdpic"
++			;;
+ c33-*-*)		targ_emul=c33
+ 			;;
+ v850*-*-*)		targ_emul=v850_rh850

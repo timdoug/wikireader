@@ -1,3 +1,55 @@
+#ifndef __FDPIC__
+
+/* The C33 Linux ELF ABI: the kernel enters with the stack vector at %sp.
+ * %r15 is computed at the entry of each C function, so the start code
+ * passes only the vector, and for ld.so, the address of _DYNAMIC, reached
+ * PC-relative: a %pc read in the delay slot of jp.d gives the address of
+ * the word after the slot, which holds the offset of _DYNAMIC from there.
+ * The word must be aligned. */
+
+#ifndef SHARED
+
+__asm__(
+".text\n"
+".global " START "\n"
+".type " START ",@function\n"
+".align 2\n"
+START ":\n"
+"	ld.w	%r6,%sp\n"
+"	ld.w	%r4,%sp\n"
+"	and	%r4,-16\n"
+"	ld.w	%sp,%r4\n"
+"	xcall	" START "_c\n"
+"1:	jp	1b\n"
+".size " START ",.-" START "\n"
+);
+
+#else
+
+__asm__(
+".text\n"
+".global " START "\n"
+".type " START ",@function\n"
+".align 2\n"
+START ":\n"
+"	jp.d	1f\n"
+"	ld.w	%r14,%pc\n"
+"	.long	_DYNAMIC-.\n"
+"1:	ld.w	%r7,[%r14]\n"
+"	add	%r7,%r14\n"
+"	ld.w	%r6,%sp\n"
+"	ld.w	%r4,%sp\n"
+"	and	%r4,-16\n"
+"	ld.w	%sp,%r4\n"
+"	xcall	" START "_c\n"
+"2:	jp	2b\n"
+".size " START ",.-" START "\n"
+);
+
+#endif
+
+#else
+
 /* The kernel, or ld.so for a dynamic program, enters with the program's
  * load map in %r6, the interpreter's in %r7 (zero for a static program,
  * or for ld.so run as a program) and the interpreter's dynamic section in
@@ -175,5 +227,7 @@ START ":\n"
 "2:	jp	2b\n"
 ".size " START ",.-" START "\n"
 );
+
+#endif
 
 #endif

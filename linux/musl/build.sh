@@ -4,6 +4,9 @@
 #
 #   build.sh [headers]
 #
+# C33_LINUX_TARGET=c33mmu-linux-musl builds it for Linux on the extended
+# core instead, with that compiler, whose prefix C33_TOOLCHAIN_WORK names.
+#
 # "headers" installs only the headers, using the bare-metal compiler: the
 # step linux/toolchain.sh needs before it can build c33-linux-musl-gcc.
 set -eu
@@ -21,7 +24,11 @@ tool_dir=${C33_TOOLCHAIN_WORK:-$guest_root/toolchain}
 build_dir=${WR_MUSL_BUILD:-$guest_root/musl-build}
 headers_build=${WR_LINUX_HEADERS_BUILD:-$guest_root/linux-headers-build-musl}
 jobs=${JOBS:-$(getconf _NPROCESSORS_ONLN)}
-target=c33-linux-musl
+target=${C33_LINUX_TARGET:-c33-linux-musl}
+case $target in
+c33mmu-*) ldso=ld-musl-c33mmu.so.1 ;;
+*) ldso=ld-musl-c33.so.1 ;;
+esac
 sysroot=$tool_dir/install/$target/sysroot
 mode=${1:-all}
 
@@ -69,8 +76,8 @@ make install DESTDIR="$sysroot"
 test -f "$sysroot/usr/lib/libc.a"
 # ld.so is libc.so; musl links it by absolute path, which Buildroot cannot
 # follow inside a sysroot.
-ln -sf ../usr/lib/libc.so "$sysroot/lib/ld-musl-c33.so.1"
-test -e "$sysroot/lib/ld-musl-c33.so.1"
+ln -sf ../usr/lib/libc.so "$sysroot/lib/$ldso"
+test -e "$sysroot/lib/$ldso"
 
 if "${cross}readelf" -d "$sysroot/usr/lib/libc.so" | grep -q 'NEEDED'; then
 	echo "libc.so unexpectedly needs another library" >&2

@@ -25,11 +25,14 @@
 #ifndef C33_OPTS_H
 #define C33_OPTS_H
 
-/* The three C33 core variants.  The WikiReader is a PE.  */
+/* The three C33 core variants, and the extended core of kv260/MMU.md: the
+   PE with an MMU, ll.w/sc.w and a thread pointer.  The WikiReader is a
+   PE.  */
 enum c33_core {
   C33_CORE_STD,
   C33_CORE_ADV,
-  C33_CORE_PE
+  C33_CORE_PE,
+  C33_CORE_MMU
 };
 
 enum small_memory_type {

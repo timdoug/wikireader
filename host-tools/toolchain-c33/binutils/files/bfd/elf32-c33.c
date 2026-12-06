@@ -673,7 +673,12 @@ static reloc_howto_type c33_elf_howto_table[] =
   /* The target's offset from __dp.  */
   HOWTO (R_C33_DPREL32, 0, 4, 32, false, 0,
          complain_overflow_dont, bfd_elf_generic_reloc,
-         "R_C33_DPREL32", false, 0, 0xffffffff, false)
+         "R_C33_DPREL32", false, 0, 0xffffffff, false),
+
+  /* C33 Linux ELF: a .got word for a .plt entry, set by ld.so.  */
+  HOWTO (R_C33_JMP_SLOT, 0, 4, 32, false, 0,
+         complain_overflow_dont, bfd_elf_generic_reloc,
+         "R_C33_JMP_SLOT", false, 0, 0xffffffff, false)
 };
 
 /* Map BFD reloc types to c33 ELF reloc types.  */
@@ -1777,7 +1782,19 @@ c33_elf_reloc_name_lookup (bfd * abfd ATTRIBUTE_UNUSED,
 extern const bfd_target c33_elf32_fdpic_vec;
 #define IS_FDPIC(bfd) ((bfd)->xvec == &c33_elf32_fdpic_vec)
 
+/* The C33 Linux ELF ABI of the extended core (kv260/MMU.md) links with the
+   same code, less the parts for FDPIC's independently placed segments.  A
+   module is loaded as one block, so a word holding an address in the
+   module is an R_C33_RELATIVE in a position-independent module and a plain
+   word in a fixed executable.  A function pointer is an entry address, and
+   a .plt entry reaches the .got word PC-relative and jumps through it.  */
+extern const bfd_target c33_elf32_linux_vec;
+#define IS_LINUX(bfd) ((bfd)->xvec == &c33_elf32_linux_vec)
+#define IS_DYNAMIC_VEC(bfd) (IS_FDPIC (bfd) || IS_LINUX (bfd))
+
 #define ELF_DYNAMIC_INTERPRETER	"/lib/ld-musl-c33.so.1"
+#define C33LINUX_DYNAMIC_INTERPRETER "/lib/ld-musl-c33mmu.so.1"
+#define C33LINUX_PLT_ENTRY_SIZE	16
 /* A dynamic module's .got starts with words for ld.so, the first two its
    lazy resolver's descriptor.  Sixteen bytes keep the descriptors after
    it 8-byte aligned.  */
@@ -1936,6 +1953,9 @@ c33fdpic_create_sections (bfd *abfd, struct bfd_link_info *info)
 					  flags | SEC_READONLY);
   if (s == NULL || !bfd_set_section_alignment (s, 2))
     return false;
+  /* A C33 Linux ELF module is relocated through .rela.dyn only.  */
+  if (IS_LINUX (info->output_bfd))
+    s->flags |= SEC_EXCLUDE;
   htab->srofixup = s;
   return true;
 }
@@ -2125,6 +2145,12 @@ c33fdpic_word_kind (struct bfd_link_info *info, int r_type,
   enum c33fdpic_word own = (bfd_link_executable (info)
 			    ? C33FDPIC_WORD_ROFIXUP : C33FDPIC_WORD_RELATIVE);
 
+  /* A C33 Linux ELF module is moved as one block: a word holding an
+     address in the module is relocated by ld.so only in a
+     position-independent module.  */
+  if (IS_LINUX (info->output_bfd))
+    own = bfd_link_pic (info) ? C33FDPIC_WORD_RELATIVE : C33FDPIC_WORD_PLAIN;
+
   /* ld.so copies a dynamic executable's TLS image for its first thread
      before the executable's start code applies .rofixup: an address in
      that image must be relocated by ld.so.  */
@@ -2184,6 +2210,14 @@ c33fdpic_allocate_global (struct elf_link_hash_entry *h, void *inf)
       && h->dynindx != -1
       && !SYMBOL_CALLS_LOCAL (info, h))
     {
+      if (IS_LINUX (info->output_bfd))
+	{
+	  e->plt_offset = htab->elf.splt->size;
+	  htab->elf.splt->size += C33LINUX_PLT_ENTRY_SIZE;
+	  e->plt_got = htab->elf.sgot->size;
+	  htab->elf.sgot->size += 4;
+	  return true;
+	}
       if (htab->elf.splt->size == 0)
 	htab->elf.splt->size = C33FDPIC_PLT_HEADER_SIZE;
       e->plt_offset = htab->elf.splt->size;
@@ -2240,7 +2274,8 @@ static bool
 c33fdpic_size_fixups (struct bfd_link_info *info, bool *changed)
 {
   struct c33fdpic_link_hash_table *htab = c33fdpic_hash_table (info);
-  struct c33fdpic_counts n = { 1, 0 };	/* __dp is the last fixup.  */
+  /* __dp is an FDPIC executable's last fixup.  */
+  struct c33fdpic_counts n = { IS_FDPIC (info->output_bfd) ? 1 : 0, 0 };
   void *args[2] = { info, &n };
   bfd *ibfd;
   bfd_size_type size;
@@ -2416,12 +2451,23 @@ c33fdpic_late_size_sections (struct bfd_link_info *info)
     {
       s = bfd_get_linker_section (dynobj, ".interp");
       BFD_ASSERT (s != NULL);
-      s->size = sizeof ELF_DYNAMIC_INTERPRETER;
-      s->contents = (unsigned char *) ELF_DYNAMIC_INTERPRETER;
+      if (IS_LINUX (info->output_bfd))
+	{
+	  s->size = sizeof C33LINUX_DYNAMIC_INTERPRETER;
+	  s->contents = (unsigned char *) C33LINUX_DYNAMIC_INTERPRETER;
+	}
+      else
+	{
+	  s->size = sizeof ELF_DYNAMIC_INTERPRETER;
+	  s->contents = (unsigned char *) ELF_DYNAMIC_INTERPRETER;
+	}
       s->alloced = 1;
     }
 
+  /* ld.so resolves every C33 Linux ELF symbol at load time, so the .got
+     of such a module starts without a lazy resolver's header.  */
   htab->elf.sgot->size = (htab->elf.dynamic_sections_created
+			  && IS_FDPIC (info->output_bfd)
 			  ? C33FDPIC_GOT_HEADER_SIZE : 0);
   htab->elf.splt->size = 0;
   elf_link_hash_traverse (&htab->elf, c33fdpic_allocate_global, info);
@@ -2442,7 +2488,11 @@ c33fdpic_late_size_sections (struct bfd_link_info *info)
     }
 
   htab->elf.srelplt->size = 0;
-  if (htab->elf.splt->size != 0)
+  if (htab->elf.splt->size != 0 && IS_LINUX (info->output_bfd))
+    htab->elf.srelplt->size
+      = (htab->elf.splt->size / C33LINUX_PLT_ENTRY_SIZE
+	 * sizeof (Elf32_External_Rela));
+  else if (htab->elf.splt->size != 0)
     htab->elf.srelplt->size
       = ((htab->elf.splt->size - C33FDPIC_PLT_HEADER_SIZE)
 	 / C33FDPIC_PLT_ENTRY_SIZE * sizeof (Elf32_External_Rela));
@@ -2494,7 +2544,7 @@ c33fdpic_discard_info (bfd *ibfd ATTRIBUTE_UNUSED,
   struct c33fdpic_link_hash_table *htab = c33fdpic_hash_table (info);
   bool changed = false;
 
-  if (!IS_FDPIC (info->output_bfd)
+  if (!IS_DYNAMIC_VEC (info->output_bfd)
       || htab->elf.dynobj == NULL
       || htab->srofixup == NULL
       || htab->recounted)
@@ -2710,6 +2760,33 @@ c33fdpic_write_plt_header (bfd *output_bfd, bfd_byte *p)
   bfd_put_16 (output_bfd, 0x068e, p + 6);
 }
 
+/* A C33 Linux ELF .plt entry: a load of the entry's .got word, reached
+   PC-relative because the caller's %r15 may belong to another module, and
+   a jump to the address in the word.  %r14 and %r15 are never argument
+   registers, and the caller restores %r15 after a call that may enter
+   another module.  The %pc read in the delay slot gives the address after
+   the slot, where the distance to the word starts.
+
+	jp.d	1f
+	ld.w	%r14,%pc
+	.long	slot - .
+   1:	ld.w	%r15,[%r14]
+	add	%r15,%r14
+	ld.w	%r14,[%r15]
+	jp	%r14  */
+
+static void
+c33linux_write_plt (bfd *output_bfd, bfd_byte *p, bfd_vma plt, bfd_vma slot)
+{
+  bfd_put_16 (output_bfd, 0x1f04, p);
+  bfd_put_16 (output_bfd, 0xa4fe, p + 2);
+  bfd_put_32 (output_bfd, slot - (plt + 4), p + 4);
+  bfd_put_16 (output_bfd, 0x30ef, p + 8);
+  bfd_put_16 (output_bfd, 0x22ef, p + 10);
+  bfd_put_16 (output_bfd, 0x30fe, p + 12);
+  bfd_put_16 (output_bfd, 0x068e, p + 14);
+}
+
 static bool
 c33fdpic_finish_global (struct elf_link_hash_entry *h, void *inf)
 {
@@ -2721,7 +2798,21 @@ c33fdpic_finish_global (struct elf_link_hash_entry *h, void *inf)
   if (h->root.type == bfd_link_hash_indirect)
     return true;
 
-  if (e->plt_offset != C33FDPIC_NONE)
+  if (e->plt_offset != C33FDPIC_NONE && IS_LINUX (output_bfd))
+    {
+      bfd_vma slot = c33fdpic_got_vma (htab) + e->plt_got;
+      bfd_vma plt = (htab->elf.splt->output_section->vma
+		     + htab->elf.splt->output_offset + e->plt_offset);
+      bfd_vma relplt_index = e->plt_offset / C33LINUX_PLT_ENTRY_SIZE;
+
+      c33linux_write_plt (output_bfd, htab->elf.splt->contents + e->plt_offset,
+			  plt, slot);
+      bfd_put_32 (output_bfd, 0, htab->elf.sgot->contents + e->plt_got);
+      c33fdpic_add_rela_to (output_bfd, htab->elf.srelplt, &relplt_index,
+			    slot, R_C33_JMP_SLOT, h->dynindx, 0);
+      htab->relplt_count++;
+    }
+  else if (e->plt_offset != C33FDPIC_NONE)
     {
       bfd_vma slot = c33fdpic_got_vma (htab) + e->plt_got;
       bfd_vma plt = (htab->elf.splt->output_section->vma
@@ -2798,9 +2889,10 @@ c33fdpic_finish_dynamic_sections (struct bfd_link_info *info,
     }
 
   /* The last fixup: __self_reloc returns it, relocated, as %r15.  */
-  c33fdpic_add_rofixup (output_bfd, htab, c33fdpic_dp (info));
+  if (IS_FDPIC (output_bfd))
+    c33fdpic_add_rofixup (output_bfd, htab, c33fdpic_dp (info));
 
-  if (htab->elf.splt->size != 0)
+  if (htab->elf.splt->size != 0 && IS_FDPIC (output_bfd))
     c33fdpic_write_plt_header (output_bfd, htab->elf.splt->contents);
 
   if (htab->rofixup_count * 4 != htab->srofixup->size
@@ -3000,9 +3092,10 @@ c33fdpic_relocate (struct bfd_link_info *info, bfd *input_bfd,
   switch (r_type)
     {
     case R_C33_REL32:
-      /* Text and data load independently: a distance between them is
-	 not known until run time.  */
-      if (sec != NULL && sec->output_section != NULL
+      /* FDPIC text and data load independently: a distance between them
+	 is not known until run time.  */
+      if (IS_FDPIC (output_bfd)
+	  && sec != NULL && sec->output_section != NULL
 	  && !bfd_is_abs_section (sec)
 	  && (c33fdpic_osec_readonly_p (output_bfd, sec->output_section)
 	      != c33fdpic_osec_readonly_p (output_bfd,
@@ -3029,14 +3122,24 @@ c33fdpic_relocate (struct bfd_link_info *info, bfd *input_bfd,
 	{
 	  _bfd_error_handler
 	    (_("%pB(%pA+%#" PRIx64 "): %s is in another module, so %%r15"
-	       " cannot reach it; compile with -mfdpic"), input_bfd,
+	       " cannot reach it; compile with -fPIC"), input_bfd,
 	     input_section, (uint64_t) rel->r_offset, name);
 	  return -1;
 	}
       return 0;
 
-    case R_C33_32:
     case R_C33_FUNCDESC:
+      if (IS_LINUX (output_bfd))
+	{
+	  _bfd_error_handler
+	    (_("%pB(%pA+%#" PRIx64 "): a function descriptor, which only"
+	       " FDPIC has"), input_bfd, input_section,
+	     (uint64_t) rel->r_offset);
+	  return -1;
+	}
+      break;
+
+    case R_C33_32:
       break;
 
     default:
@@ -3117,13 +3220,19 @@ c33fdpic_relocate (struct bfd_link_info *info, bfd *input_bfd,
 }
 
 /* Objects built for FDPIC carry EF_C33_FDPIC, and only the FDPIC vector
-   takes them, so the two cannot be mixed by accident.  */
+   matches them.  Objects for the extended core's C33 Linux ELF ABI carry
+   the 'M' core variant, and only the C33 Linux vector matches them.  So
+   the three cannot be mixed by accident.  */
 
 static bool
 c33_elf_object_p (bfd *abfd)
 {
-  return (((elf_elfheader (abfd)->e_flags & EF_C33_FDPIC) != 0)
-	  == IS_FDPIC (abfd));
+  flagword flags = elf_elfheader (abfd)->e_flags;
+
+  if ((flags & EF_C33_FDPIC) != 0)
+    return IS_FDPIC (abfd);
+  return (!IS_FDPIC (abfd)
+	  && ((flags >> EF_C33_CORE_SHIFT) == EF_C33_CORE_MMU) == IS_LINUX (abfd));
 }
 
 static bool
@@ -3157,7 +3266,7 @@ c33_elf_relocate_section (struct bfd_link_info * info,
      and ld goes on to report every such error before stopping.  Its
      relocations have no FDPIC meaning, and no FDPIC input may have made
      the sections they would use, so stop here.  */
-  if (IS_FDPIC (output_bfd) && !IS_FDPIC (input_bfd))
+  if (IS_DYNAMIC_VEC (output_bfd) && input_bfd->xvec != output_bfd->xvec)
     {
       bfd_set_error (bfd_error_wrong_format);
       return false;
@@ -3315,7 +3424,7 @@ fprintf (stderr, "undefined: sec: %s, name: %s\n",
 	      if (howto->pc_relative)
 		unresolved_reloc = true;
 	    }
-	  else if (IS_FDPIC (output_bfd)
+	  else if (IS_DYNAMIC_VEC (output_bfd)
 		   && info->unresolved_syms_in_objects == RM_IGNORE
 		   && ELF_ST_VISIBILITY (h->other) == STV_DEFAULT)
 	    /* A shared library may leave it to the dynamic linker.  */
@@ -3345,7 +3454,7 @@ fprintf (stderr, "unknown: name: %s\n", h->root.root.string);
 					 rel, 1, relend, R_C33_NONE,
 					 howto, 0, contents);
 
-      if (IS_FDPIC (output_bfd))
+      if (IS_DYNAMIC_VEC (output_bfd))
 	{
 	  int done = c33fdpic_relocate (info, input_bfd, input_section,
 					contents, rel, r_type, h, sec,
@@ -3545,6 +3654,18 @@ c33_elf_merge_private_bfd_data (bfd * ibfd, struct bfd_link_info * info)
 		xexit(1);
 
 	}
+
+	if (IS_LINUX (obfd)
+	    && (ibfd->flags & DYNAMIC) == 0
+	    && (!IS_LINUX (ibfd)
+		|| (in_flags >> EF_C33_CORE_SHIFT) != EF_C33_CORE_MMU))
+	  {
+	    _bfd_error_handler
+	      (_("%pB: not built for the extended core's C33 Linux ELF ABI"
+		 " (-mcore=c33mmu); it cannot be linked into %pB"), ibfd, obfd);
+	    bfd_set_error (bfd_error_wrong_format);
+	    return false;
+	  }
 
 	if (IS_FDPIC (obfd)
 	    && (ibfd->flags & DYNAMIC) == 0
@@ -4269,5 +4390,54 @@ c33fdpic_plt_sym_val (bfd_vma i, const asection *plt,
 #undef elf_backend_can_make_relative_eh_frame
 #define elf_backend_can_make_relative_eh_frame \
   c33fdpic_can_make_relative_eh_frame
+
+#include "elf32-target.h"
+
+/* Linux core files from the kernel's ELF loader: NT_PRSTATUS is the generic
+   32-bit struct elf_prstatus, the common fields, then pr_reg (struct
+   pt_regs, 24 words) and pr_fpvalid.  */
+
+static bool
+c33linux_grok_prstatus (bfd *abfd, Elf_Internal_Note *note)
+{
+  if (note->descsz != 172)
+    return false;
+  elf_tdata (abfd)->core->signal = bfd_get_16 (abfd, note->descdata + 12);
+  elf_tdata (abfd)->core->lwpid = bfd_get_32 (abfd, note->descdata + 24);
+  return _bfd_elfcore_make_pseudosection (abfd, ".reg", 24 * 4,
+					  note->descpos + 72);
+}
+
+/* The .plt entries are made in the order of .rela.plt, without a
+   header.  */
+
+static bfd_vma
+c33linux_plt_sym_val (bfd_vma i, const asection *plt,
+		      const arelent *rel ATTRIBUTE_UNUSED)
+{
+  return plt->vma + i * C33LINUX_PLT_ENTRY_SIZE;
+}
+
+/* The extended core's C33 Linux ELF ABI: executables, position-independent
+   executables and shared libraries, each loaded as one block, for ld.so
+   and the kernel's ELF loader.  */
+
+#undef TARGET_LITTLE_SYM
+#define TARGET_LITTLE_SYM			c33_elf32_linux_vec
+#undef TARGET_LITTLE_NAME
+#define TARGET_LITTLE_NAME			"elf32-c33linux"
+#undef elf32_bed
+#define elf32_bed				elf32_c33linux_bed
+#undef ELF_COMMONPAGESIZE
+#define ELF_COMMONPAGESIZE			0x1000
+#undef elf_backend_grok_prstatus
+#define elf_backend_grok_prstatus		c33linux_grok_prstatus
+#undef elf_backend_plt_sym_val
+#define elf_backend_plt_sym_val			c33linux_plt_sym_val
+#undef elf_backend_final_write_processing
+#define elf_backend_final_write_processing	_bfd_elf_final_write_processing
+/* Text and data are moved together, so ld may make an absolute unwind
+   table pointer PC-relative.  */
+#undef elf_backend_can_make_relative_eh_frame
 
 #include "elf32-target.h"

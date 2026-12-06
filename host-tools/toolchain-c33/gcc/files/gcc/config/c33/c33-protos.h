@@ -40,6 +40,7 @@ extern const char *c33_output_thread_pointer (rtx *);
 extern rtx    c33_return_addr              (int);
 extern void   c33_expand_eh_return         (rtx);
 extern void   c33_expand_compare_and_swap  (rtx *);
+extern void   c33_expand_exchange  (rtx *);
 extern const char *output_move_single       (rtx *);
 extern const char *c33_output_extend    (rtx *, const char *);
 extern bool        c33_dp_relative_address_p (rtx);

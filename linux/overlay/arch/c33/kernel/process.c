@@ -12,6 +12,9 @@
 #include <linux/string.h>
 #include <linux/syscalls.h>
 
+#ifdef CONFIG_MMU
+#include <asm/c33-mmu.h>
+#endif
 #include <asm/iram.h>
 #include <asm/processor.h>
 #include <asm/switch_to.h>
@@ -240,9 +243,10 @@ void start_thread(struct pt_regs *regs, unsigned long pc, unsigned long sp)
 	regs->pc = pc;
 	regs->sp = sp;
 	/*
-	 * Every program is FDPIC ELF: binfmt_elf_fdpic allocates the stack
-	 * with an empty brk area at its bottom, at start_brk, and leaves the
-	 * load maps from ELF_FDPIC_PLAT_INIT in %r6-%r8.
+	 * For an FDPIC program, binfmt_elf_fdpic allocates the stack with an
+	 * empty brk area at its bottom, at start_brk, and leaves the load maps
+	 * from ELF_FDPIC_PLAT_INIT in %r6-%r8.  binfmt_elf programs, on the
+	 * extended core, use neither.
 	 */
 	current->thread.stack_lo = current->mm->start_brk;
 	regs->r[6] = r6;
@@ -276,6 +280,11 @@ int copy_thread(struct task_struct *p, const struct kernel_clone_args *args)
 	p->thread.psr = 0;
 	if (args->flags & CLONE_SETTLS)
 		p->thread.tls = args->tls;
+#ifdef CONFIG_MMU
+	/* User code may have written %tp since the last switch. */
+	else
+		p->thread.tls = c33_read_sreg(C33_SREG_TP);
+#endif
 	/* A thread's stack is wherever its creator put it. */
 	if (args->stack && (args->flags & CLONE_VM) && !(args->flags & CLONE_VFORK))
 		p->thread.stack_lo = 0;

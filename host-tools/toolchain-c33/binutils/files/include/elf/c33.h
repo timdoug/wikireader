@@ -49,6 +49,14 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA 02111-1307, USA.  */
    The core variant is in the top byte.  */
 #define EF_C33_FDPIC		0x00000001
 
+/* The core variant in the top byte of e_flags: 'P' the PE, 'A' the ADV,
+   zero the STD, and 'M' the extended core with the MMU (kv260/MMU.md),
+   whose Linux objects follow the C33 Linux ELF ABI: %r15 computed at each
+   function entry, plain function pointers, and executables and shared
+   libraries loaded as one block.  */
+#define EF_C33_CORE_SHIFT	24
+#define EF_C33_CORE_MMU		'M'
+
 /* Flags for the st_other field */
 #define C33_OTHER_SDA		0x01	/* symbol had SDA relocations */
 #define C33_OTHER_ZDA		0x02	/* symbol had ZDA relocations */
@@ -113,6 +121,9 @@ START_RELOC_NUMBERS (c33_reloc_type)
    to data, through the module's data segment).  */
      RELOC_NUMBER (R_C33_REL32, 39)
      RELOC_NUMBER (R_C33_DPREL32, 40)
+/* C33 Linux ELF: a .got word that a .plt entry jumps through, which ld.so
+   sets to its symbol's address.  Only ever dynamic.  */
+     RELOC_NUMBER (R_C33_JMP_SLOT, 41)
 END_RELOC_NUMBERS (R_C33_max)
 
 

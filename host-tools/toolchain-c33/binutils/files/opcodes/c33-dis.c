@@ -23,6 +23,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA 02111-1307, USA.  */
 #include "opcode/c33.h" 
 #include "dis-asm.h"
 #include "elf-bfd.h"
+#include "elf/c33.h"
 #include "opintl.h"
 
 static const char *const c33_reg_names[] =
@@ -32,6 +33,10 @@ static const char *const c33_reg_names[] =
 
 static const char *const c33_sreg_names[] =		/* add "idir,dbg__base" T.Tazaki 2003/11/18 */
 { "%psr","%sp", "%alr", "%ahr", "%lco", "%lsa", "%lea", "%sor", "%ttbr", "%dp","%idir","%dbbr","","%usp", "%ssp", "%pc" };
+
+/* The extended core's special registers (kv260/MMU.md).  */
+static const char *const c33_mmu_sreg_names[] =
+{ "%psr","%sp", "%alr", "%ahr", "%ptbr", "%far", "%fsr", "%mmucr", "%ttbr", "%tp","%idir","%dbbr","%cpuid","%usp", "%ssp", "%pc" };
 
 /* add tazaki 2001.09.12 >>>>> */
 
@@ -272,6 +277,8 @@ disassemble (bfd_vma memaddr,
              unsigned long insn)
 {
   const struct c33_opcode *op = c33_advance_opcodes;
+  const char *const *sreg_names = c33_sreg_names;
+  int mmu = 0;
 
   /*
    * Gas records the selected core as 'P' (PE), 'A' (ADV), or zero (STD)
@@ -287,6 +294,12 @@ disassemble (bfd_vma memaddr,
 
       if (mode == 'P')
         op = c33_pe_opcodes;
+      else if (mode == EF_C33_CORE_MMU)
+        {
+          op = c33_pe_opcodes;
+          sreg_names = c33_mmu_sreg_names;
+          mmu = 1;
+        }
       else if (mode == 0)
         op = c33_opcodes;
     }
@@ -318,6 +331,25 @@ disassemble (bfd_vma memaddr,
   
     bytes_read = 2;
     insn &= 0xffff;
+
+    if (mmu)
+      {
+        const struct c33_opcode *x;
+
+        for (x = c33_mmu_opcodes; x->name; x++)
+          if ((insn & x->mask) == x->opcode)
+            {
+              info->fprintf_func (info->stream, "  %-8s", x->name);
+              if (x->mask == 0xff00)
+                info->fprintf_func (info->stream, " %s,[%s]",
+                                    c33_reg_names[insn & 15],
+                                    c33_reg_names[(insn >> 4) & 15]);
+              else if (x->mask == 0xfff0)
+                info->fprintf_func (info->stream, " %s",
+                                    c33_reg_names[insn & 15]);
+              return bytes_read;
+            }
+      }
 
     szDisp[0] = 0;  /* add tazaki 2001.08.03 */
 
@@ -585,8 +617,8 @@ disassemble (bfd_vma memaddr,
                         break;
                         
                     case C33_OPERAND_SREG:
-                        info->fprintf_func (info->stream, "%s", c33_sreg_names[value]);
-                        sprintf( szBuf,"%s", c33_sreg_names[value] );
+                        info->fprintf_func (info->stream, "%s", sreg_names[value]);
+                        sprintf( szBuf,"%s", sreg_names[value] );
                         strcat( szDisp,szBuf );                     
                         break;
 

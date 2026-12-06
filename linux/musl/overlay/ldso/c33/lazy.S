@@ -1,9 +1,11 @@
-# __c33_lazy_resolve: entered by jump from a module's .plt head, which a
-# lazy stub calls with the relocation's offset in %r13, with %r15 ld.so's.
-# [%sp] is the return into the stub, which names the module; [%sp+4] the
-# return to the original caller, whose arguments are untouched in
-# %r6-%r12 and on the stack.  Bind the slot, then go where it points with
-# the stack as the caller left it.
+/* __c33_lazy_resolve: entered by jump from a module's .plt head, which a
+ * lazy stub calls with the relocation's offset in %r13, with %r15 ld.so's.
+ * [%sp] is the return into the stub, which names the module; [%sp+4] the
+ * return to the original caller, whose arguments are untouched in
+ * %r6-%r12 and on the stack.  Bind the slot, then go where it points with
+ * the stack as the caller left it.  Under the C33 Linux ELF ABI, binding
+ * happens at load. */
+#ifdef __FDPIC__
 	.cfi_sections .debug_frame
 	.text
 	.global __c33_lazy_resolve
@@ -28,8 +30,8 @@ __c33_lazy_resolve:
 	.cfi_rel_offset %r10, 40
 	.cfi_rel_offset %r11, 44
 	.cfi_rel_offset %r12, 48
-	# The call pushed two return addresses: 8 modulo 16, then 52 bytes
-	# here and 4 more leave the argument base aligned.
+	/* The call pushed two return addresses: 8 modulo 16, then 52 bytes
+	 * here and 4 more leave the argument base aligned. */
 	sub	%sp,1
 	.cfi_adjust_cfa_offset 4
 	xld.w	%r6,[%sp+56]
@@ -53,8 +55,8 @@ __c33_lazy_resolve:
 	.cfi_restore %r10
 	.cfi_restore %r11
 	.cfi_restore %r12
-	# The stub's return address.  From here the stub's frame is gone and
-	# [%sp] is the original caller's return: unwind straight to it.
+	/* The stub's return address.  From here the stub's frame is gone and
+	 * [%sp] is the original caller's return: unwind straight to it. */
 	add	%sp,1
 	.cfi_def_cfa_offset 4
 	xld.w	%r15,[%r13+4]
@@ -62,3 +64,4 @@ __c33_lazy_resolve:
 	jp	%r14
 	.cfi_endproc
 	.size __c33_lazy_resolve,.-__c33_lazy_resolve
+#endif

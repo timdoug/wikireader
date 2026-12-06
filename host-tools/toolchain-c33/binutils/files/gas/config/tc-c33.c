@@ -955,6 +955,35 @@ static const struct reg_name pe_pushs_system_registers[] =
 /* PE  add T.Tazaki 2003/11/18 >>> */
 #define PE_SYSREG_NAME_CNT         (sizeof (pe_system_registers) / sizeof (struct reg_name))
 #define PE_LOAD_SYSREG_NAME_CNT    (sizeof (pe_load_system_registers) / sizeof (struct reg_name))
+
+/* The extended core's special registers (kv260/MMU.md), searched before
+   the PE names under -mc33mmu.  Sorted by name for reg_name_search.  %tp
+   is the thread pointer and the only one of them open to user mode.  */
+static const struct reg_name mmu_system_registers[] =
+{
+    { "%cpuid", 12 },
+    { "%far",   5 },
+    { "%fsr",   6 },
+    { "%mmucr", 7 },
+    { "%ptbr",  4 },
+    { "%ssp",   14 },
+    { "%tp",    9 },
+    { "%usp",   13 },
+};
+
+static const struct reg_name mmu_load_system_registers[] =
+{
+    { "%far",   5 },
+    { "%fsr",   6 },
+    { "%mmucr", 7 },
+    { "%ptbr",  4 },
+    { "%ssp",   14 },
+    { "%tp",    9 },
+    { "%usp",   13 },
+};
+
+#define MMU_SYSREG_NAME_CNT      (sizeof (mmu_system_registers) / sizeof (struct reg_name))
+#define MMU_LOAD_SYSREG_NAME_CNT (sizeof (mmu_load_system_registers) / sizeof (struct reg_name))
 #define PE_PUSHS_SYSREG_NAME_CNT   (sizeof (pe_pushs_system_registers) / sizeof (struct reg_name))
 /* PE  add T.Tazaki 2003/11/18 <<< */
 
@@ -1129,8 +1158,13 @@ system_register_name (expressionS * expressionP,
 	    else
 	    {
 			/* PE */	/* add T.Tazaki 2003/11/18 */
-	        reg_number = reg_name_search (pe_system_registers, PE_SYSREG_NAME_CNT, name,
-	                accept_numbers);
+	        reg_number = -1;
+	        if (g_iMmu)
+	          reg_number = reg_name_search (mmu_system_registers,
+	                                        MMU_SYSREG_NAME_CNT, name, false);
+	        if (reg_number < 0)
+	          reg_number = reg_name_search (pe_system_registers, PE_SYSREG_NAME_CNT, name,
+	                                        accept_numbers);
 		}
     }else{
         /* add tazaki 2001.11.12 */
@@ -1202,14 +1236,36 @@ system_register_name (expressionS * expressionP,
 int g_iAdvance = 0;		/* 1 = C33 ADV (advanced) architecture.  */
 int g_iPE      = 0;		/* 1 = C33 PE architecture.  */
 int g_iMedda32 = 0;		/* 1 = do not use the default data area.  */
-/* 1 = FDPIC code, see bfd/elf32-c33.c.  Linux programs are FDPIC, so a
-   Linux target's assembler makes it unless told -mno-fdpic, as FRV's
-   does.  */
+/* 1 = the extended core (kv260/MMU.md): the PE set plus ll.w, sc.w,
+   fence, the TLB instructions and the MMU's special registers, for the
+   C33 Linux ELF ABI.  A c33mmu target assembles for it by default.  */
+int g_iMmu     = -1;
+/* 1 = FDPIC code, see bfd/elf32-c33.c.  On a c33 Linux target the default
+   is FDPIC, and -mno-fdpic turns it off.  On a c33mmu target the default
+   is the C33 Linux ELF ABI.  */
+int g_iFdpic   = -1;
+
+/* Settles the defaults of the options left unset on the command line.  */
+static void
+c33_default_options (void)
+{
+  if (g_iMmu < 0)
+    g_iMmu = strcmp (TARGET_CPU, "c33mmu") == 0 && !g_iAdvance && g_iFdpic <= 0;
+  if (g_iMmu)
+    g_iPE = 1;
+  if (g_iFdpic < 0)
+    {
 #ifdef TE_LINUX
-int g_iFdpic   = 1;
+      g_iFdpic = !g_iMmu;
 #else
-int g_iFdpic   = 0;
+      g_iFdpic = 0;
 #endif
+    }
+  if (g_iMmu && g_iFdpic)
+    as_fatal (_("-mc33mmu and -mfdpic are exclusive"));
+  if (g_iMmu && g_iAdvance)
+    as_fatal (_("-mc33mmu and -mc33adv are exclusive"));
+}
 
 const char md_shortopts[] = "m:";
 
@@ -1217,6 +1273,7 @@ enum c33_options
 {
   OPTION_C33ADV = OPTION_MD_BASE,
   OPTION_C33PE,
+  OPTION_C33MMU,
   OPTION_MEDDA32,
   OPTION_FDPIC,
   OPTION_NO_FDPIC
@@ -1226,6 +1283,7 @@ const struct option md_longopts[] =
 {
   {"mc33adv",  no_argument,       NULL, OPTION_C33ADV},
   {"mc33pe",   no_argument,       NULL, OPTION_C33PE},
+  {"mc33mmu",  no_argument,       NULL, OPTION_C33MMU},
   {"medda32",  no_argument,       NULL, OPTION_MEDDA32},
   {"mfdpic",   no_argument,       NULL, OPTION_FDPIC},
   {"mno-fdpic", no_argument,      NULL, OPTION_NO_FDPIC},
@@ -1270,8 +1328,13 @@ load_system_register_name (expressionS * expressionP,
 	    else
 	    {
 			/* PE 	add T.Tazaki 2003/11/18 */
-	        reg_number = reg_name_search (pe_load_system_registers, PE_LOAD_SYSREG_NAME_CNT, name,
-	                accept_numbers);
+	        reg_number = -1;
+	        if (g_iMmu)
+	          reg_number = reg_name_search (mmu_load_system_registers,
+	                                        MMU_LOAD_SYSREG_NAME_CNT, name, false);
+	        if (reg_number < 0)
+	          reg_number = reg_name_search (pe_load_system_registers, PE_LOAD_SYSREG_NAME_CNT, name,
+	                                        accept_numbers);
 	    }
     }else{
 		/* ADV */
@@ -1382,10 +1445,17 @@ md_show_usage (FILE * stream)
 C33 options:\n\
   -mc33adv                assemble for the C33 ADV architecture\n\
   -mc33pe                 assemble for the C33 PE architecture\n\
+  -mc33mmu                assemble for the extended core and the C33 Linux\n\
+                          ELF ABI%s\n\
   -medda32                do not use the default data area\n\
   -mfdpic                 assemble for the FDPIC ABI%s\n\
   -mno-fdpic              assemble without the FDPIC ABI\n"),
-	   g_iFdpic ? _(" (the default)") : "");
+	   strcmp (TARGET_CPU, "c33mmu") == 0 ? _(" (the default)") : "",
+#ifdef TE_LINUX
+	   strcmp (TARGET_CPU, "c33mmu") != 0 ? _(" (the default)") : "");
+#else
+	   "");
+#endif
 }
 
 /******************************************************************************
@@ -1405,6 +1475,12 @@ md_parse_option (int c, const char * arg)
 
     case OPTION_C33PE:
       g_iPE = 1;
+      if (g_iMmu < 0)
+	g_iMmu = 0;
+      return 1;
+
+    case OPTION_C33MMU:
+      g_iMmu = 1;
       return 1;
 
     case OPTION_MEDDA32:
@@ -1445,6 +1521,8 @@ c33_elf_final_processing (void)
 
   if (g_iAdvance)
     mode = 'A';
+  else if (g_iMmu)
+    mode = EF_C33_CORE_MMU;
   else if (g_iPE)
     mode = 'P';
 
@@ -1572,6 +1650,8 @@ md_begin ()
     /* Create hash table */
   c33_hash = str_htab_create ();
 
+  c33_default_options ();
+
   /* Insert unique names into hash table.  The C33 instruction set
      has many identical opcode names that have different opcodes based
      on the operands.  This hash table then provides a quick index to
@@ -1627,6 +1707,13 @@ md_begin ()
         }
         op++;
     }
+    if (g_iMmu)
+      for (op = c33_mmu_opcodes; op->name; op++)
+        if (strcmp (prev_name, op->name))
+          {
+            prev_name = (char *) op->name;
+            str_hash_insert (c33_hash, op->name, op, 0);
+          }
 #if 0   /* c33 */
   bfd_set_arch_mach (stdoutput, TARGET_ARCH, machine);
 #endif  /* c33 */
