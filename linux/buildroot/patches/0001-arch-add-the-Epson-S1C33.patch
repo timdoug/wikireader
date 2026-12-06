@@ -1,9 +1,10 @@
 From: Tim Douglas <me@timdoug.com>
 Subject: [PATCH] arch: add the Epson S1C33
 
-The S1C33 family's 32-bit little-endian core with no MMU or FPU, as
-found in the WikiReader, running FDPIC ELF.  GCC and binutils have no
-upstream port, so only an external toolchain.
+The S1C33 family's 32-bit little-endian core without an FPU, in two
+variants: the WikiReader's C33 PE, without an MMU, running FDPIC ELF, and
+the extended core of the KV260 system, with an MMU, running ordinary ELF.
+GCC and binutils have no upstream port, so only an external toolchain.
 
 Signed-off-by: Tim Douglas <me@timdoug.com>
 
@@ -18,12 +19,12 @@ index 0f169759..f552ff7f 100644
 +config BR2_c33
 +	bool "Epson S1C33"
 +	depends on !BR2_HIDE_SECONDARY_TARGET_OPTIONS
-+	select BR2_ARCH_HAS_FDPIC_SUPPORT
 +	# Only an external toolchain: GCC and binutils have no upstream port.
 +	select BR2_ARCH_HAS_NO_TOOLCHAIN_BUILDROOT
++	# MMU support is set by the variant, arch/Config.in.c33
 +	help
-+	  Seiko Epson S1C33 family, a 32-bit little-endian core with no
-+	  MMU or FPU, as found in the WikiReader.
++	  Seiko Epson S1C33 family, a 32-bit little-endian core without
++	  an FPU, as found in the WikiReader.
 +
  config BR2_hppa
  	bool "HPPA"
@@ -44,7 +45,30 @@ new file mode 100644
 index 00000000..077b7a8c
 --- /dev/null
 +++ b/arch/Config.in.c33
-@@ -0,0 +1,14 @@
+@@ -0,0 +1,37 @@
++choice
++	prompt "Target Architecture Variant"
++	default BR2_c33_pe
++	help
++	  The S1C33 core to build for.
++
++config BR2_c33_pe
++	bool "C33 PE"
++	select BR2_ARCH_HAS_FDPIC_SUPPORT
++	help
++	  The C33 PE core of the WikiReader's S1C33E07, without an MMU.
++	  Programs are FDPIC ELF.
++
++config BR2_c33_mmu
++	bool "C33 extended core with MMU"
++	select BR2_USE_MMU
++	help
++	  The extended core of the KV260 system: the C33 PE with user
++	  mode, an MMU and ll.w/sc.w. Programs are ordinary ELF, built
++	  by a c33mmu-linux-musl toolchain.
++
++endchoice
++
 +config BR2_ARCH
 +	default "c33"		if BR2_c33
 +

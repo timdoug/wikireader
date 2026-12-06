@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Check C33 FDPIC unwind tables before installing the dynamic runtime:
-the search table, PC-relative FDEs, and both in shared read-only text."""
+"""Check C33 Linux unwind tables before installing the dynamic runtime:
+the search table, PC-relative FDEs, and both in shared read-only text.
+The runtime is FDPIC, or ordinary ELF for the extended core."""
 from pathlib import Path
 import struct
 import sys
@@ -11,8 +12,9 @@ def check(path):
     if data[:7] != b"\x7fELF\x01\x01\x01":
         raise ValueError("expected little-endian ELF32")
     eh = struct.unpack_from("<HHIIIIIHHHHHH", data, 16)
-    if not eh[6] & 1:
-        raise ValueError("expected C33 FDPIC")
+    # EF_C33_FDPIC, or EF_C33_CORE_MMU in the core byte.
+    if not eh[6] & 1 and eh[6] >> 24 != ord("M"):
+        raise ValueError("expected C33 FDPIC or the extended core")
     loads = [struct.unpack_from("<8I", data, eh[4] + i * eh[8])
              for i in range(eh[9])]
     sections = [struct.unpack_from("<10I", data, eh[5] + i * eh[10])

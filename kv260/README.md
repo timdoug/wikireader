@@ -401,8 +401,9 @@ kv260/tools/net-test.py --disk root.img
 `/usr/bin/nettest` installed for the network test. The emulator writes to
 it. On the console, Ctrl-] ends the run.
 
-The framebuffer has a node in the tree but has yet to get a driver:
-simpledrm depends on an MMU.
+The framebuffer's driver is simpledrm, which depends on an MMU: the MMU
+kernel below includes it, and the no-MMU kernel runs without a display
+driver.
 
 ## The extended core
 
@@ -440,6 +441,48 @@ protection, demand paging, copy-on-write after `fork`, per-process TLS,
 every emulated atomic sequence, and four threads contending for a
 counter and a mutex. `make -C emulator test-mmu` tests the
 emulator's MMU alone.
+
+### The ELF system
+
+The MMU kernel also runs programs of the C33 Linux ELF ABI
+(`host-tools/toolchain-c33/gcc/ABI.md`): position-independent executables
+and shared libraries, `%tp` for the thread pointer and `ll.w`/`sc.w`
+atomics. `linux/toolchain-mmu.sh` builds that ABI's GCC, binutils and musl
+as `c33mmu-linux-musl-`. Buildroot builds a root image with it from the
+WikiReader defconfig and `linux/buildroot/kv260-mmu.fragment`. Every
+program is a PIE with full RELRO, loaded by `/lib/ld-musl-c33mmu.so.1`.
+TinyCC, PCC and gdbserver are left out: the two compilers generate FDPIC
+code only, and the toolchain script does not build gdbserver.
+
+```sh
+# In the build VM: the toolchain, the root image as
+# linux/artifacts/kv260-mmu/linux.img, and the X test programs.
+./linux/toolchain-mmu.sh
+WR_BUILDROOT_SOURCE=$HOME/wr-linux/kv260/buildroot \
+WR_BUILDROOT_BUILD=$HOME/wr-linux/kv260/buildroot-build-mmu \
+C33_TOOLCHAIN_WORK=$HOME/wr-linux/toolchain-mmu \
+WR_BUILDROOT_FRAGMENT=$PWD/linux/buildroot/kv260-mmu.fragment \
+WR_ARTIFACTS=$PWD/linux/artifacts/kv260-mmu ./linux/buildroot/build.sh
+C33_LINUX_TARGET=c33mmu-linux-musl C33_TOOLCHAIN_WORK=$HOME/wr-linux/toolchain-mmu \
+WR_BUILDROOT_BUILD=$HOME/wr-linux/kv260/buildroot-build-mmu \
+WR_ARTIFACTS=$PWD/linux/artifacts/kv260-mmu ./linux/x11/build.sh
+
+# On the host.
+kv260/tools/x11-test.py
+```
+
+`tools/x11-test.py` runs the X test of `linux/x11/run.py` on that image
+with `-x`: Xorg's modesetting driver on simpledrm at 1024x768 and 16 bits
+a pixel, with libinput on the virtio keyboard and mouse. It passes when
+xterm runs on a PTY beside xeyes with the 5x8 glyphs drawn, the
+session's processes exit with it, the default desktop starts, "touch /k"
+typed on the virtio keyboard reaches the desktop's xterm, xeyes' pupils
+follow the virtio mouse, and the guest powers off. The input arrives
+through `wremu-kv260 -i`, a FIFO of input events and screenshot requests,
+and the last frame is saved as `linux/artifacts/kv260-mmu/x11-screen.ppm`.
+
+On this image, init restarts `wr-console` continuously: it opens the
+WikiReader's panel, which the KV260 lacks, and exits.
 
 ### On the RTL core
 

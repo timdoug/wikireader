@@ -210,6 +210,28 @@ int main(int argc, char **argv)
         XCloseDisplay(dpy);
         return !found;
     }
+    if (argc == 2 && !strcmp(argv[1], "--pointer")) {
+        /* The pointer and the class of the client with the keyboard focus. */
+        Window root, child, focus, parent, *children;
+        int x, y, wx, wy, revert;
+        unsigned int mask, count;
+        XClassHint klass = { 0 };
+        int found = XQueryPointer(dpy, DefaultRootWindow(dpy), &root, &child,
+                                  &x, &y, &wx, &wy, &mask);
+        XGetInputFocus(dpy, &focus, &revert);
+        while (focus > PointerRoot && focus != root && !XGetClassHint(dpy, focus, &klass)) {
+            if (!XQueryTree(dpy, focus, &root, &parent, &children, &count))
+                break;
+            if (children)
+                XFree(children);
+            focus = parent;
+        }
+        if (found)
+            printf("POINTER %d %d FOCUS %s\n", x, y,
+                   klass.res_class ? klass.res_class : "none");
+        XCloseDisplay(dpy);
+        return !found;
+    }
     if (argc == 2 && !strcmp(argv[1], "--fontset")) {
         int passed = unicode_fontset(dpy);
         XCloseDisplay(dpy);

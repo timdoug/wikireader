@@ -20,8 +20,14 @@ tool_dir=${C33_TOOLCHAIN_WORK:-$guest_root/toolchain}
 external=$root/linux/buildroot/external
 artifacts=${WR_ARTIFACTS:-$root/linux/artifacts}
 
-if [ ! -x "$tool_dir/install/bin/c33-linux-musl-gcc" ] &&
-   [ ! -x "$tool_dir/install/bin/c33-linux-musl-clang" ]; then
+# c33-linux-musl- for the WikiReader, c33mmu-linux-musl- for the KV260's
+# extended core (linux/toolchain-mmu.sh).
+found=
+for t in "$tool_dir"/install/bin/c33*-linux-musl-gcc \
+	 "$tool_dir"/install/bin/c33*-linux-musl-clang; do
+	[ -x "$t" ] && found=1
+done
+if [ -z "$found" ]; then
 	echo "c33-linux-musl-gcc or -clang not found under $tool_dir/install" >&2
 	echo "Run make -C linux toolchain libc first." >&2
 	exit 1
@@ -31,7 +37,7 @@ if [ ! -d "$source_dir/.git" ]; then
 	echo "Run make -C linux fetch first." >&2
 	exit 1
 fi
-"$root/linux/sync-trees.sh" buildroot tinycc pcc
+"$root/linux/sync-trees.sh" buildroot
 
 # Buildroot does not notice a rebuilt C library or edited local package
 # sources, so every target package is built afresh each time.  The host
@@ -59,6 +65,12 @@ if [ -n "${WR_BUILDROOT_FRAGMENT:-}" ]; then
 	cat "$WR_BUILDROOT_FRAGMENT" >> "$build_dir/.config"
 	make -C "$build_dir" olddefconfig
 fi
+# The trees of the local packages the configuration enables.
+for t in tinycc pcc; do
+	if grep -qi "^BR2_PACKAGE_$t=y" "$build_dir/.config"; then
+		"$root/linux/sync-trees.sh" $t
+	fi
+done
 # JOBS caps the parallel jobs, as it does for the kernel and the C library.
 make -C "$build_dir" ${JOBS:+BR2_JLEVEL=$JOBS}
 

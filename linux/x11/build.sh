@@ -1,10 +1,14 @@
 #!/bin/sh
 set -eu
+# The X test programs, for linux/x11/run.py, or with C33_LINUX_TARGET=
+# c33mmu-linux-musl for kv260/tools/x11-test.py; WR_ARTIFACTS moves the
+# results out of linux/artifacts.
 root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 work=${WR_LINUX_GUEST_ROOT:-/home/$USER.guest/wr-linux}
-tool=${C33_TOOLCHAIN_WORK:-$work/toolchain}/install/bin/c33-linux-musl-
+target=${C33_LINUX_TARGET:-c33-linux-musl}
+tool=${C33_TOOLCHAIN_WORK:-$work/toolchain}/install/bin/$target-
 staging=${WR_BUILDROOT_BUILD:-$work/buildroot-build}/staging
-out=$root/linux/artifacts/x11-tests
+out=${WR_ARTIFACTS:-$root/linux/artifacts}/x11-tests
 mkdir -p "$out"
 "${tool}gcc" -Os -g -Wall -Wextra -Werror "$root/linux/x11/pty-check.c" \
     -o "$out/pty-check"

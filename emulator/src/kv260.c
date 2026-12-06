@@ -50,6 +50,10 @@
 #define KV_POWER	0x00410000u
 #define KV_DTB		0x8fc00000u
 #define KV_DTB_MAX	0x00200000u
+#define KV_FB		0x8fe00000u
+#define KV_FB_WIDTH	1024
+#define KV_FB_HEIGHT	768
+#define KV_FB_STRIDE	2048
 
 #define POWER_OFF	0x5555u
 #define POWER_RESTART	0x7777u
@@ -441,6 +445,88 @@ static void cmu_reset_state(void)
 	mem_write(&mem, REG_BASE + 0x1b24, 4, 0);
 }
 
+/* The framebuffer as a binary PPM, each r5g6b5 channel widened to 8 bits. */
+static bool save_framebuffer(const char *path)
+{
+	const uint8_t *fb = mem.sdram + (KV_FB - SDRAM_BASE);
+	static uint8_t row[KV_FB_WIDTH * 3];
+	FILE *f = fopen(path, "wb");
+	bool ok;
+
+	if (!f)
+		return false;
+	fprintf(f, "P6\n%d %d\n255\n", KV_FB_WIDTH, KV_FB_HEIGHT);
+	for (int y = 0; y < KV_FB_HEIGHT; y++) {
+		for (int x = 0; x < KV_FB_WIDTH; x++) {
+			const uint8_t *q = fb + y * KV_FB_STRIDE + x * 2;
+			unsigned v = q[0] | q[1] << 8;
+			unsigned r = v >> 11, g = (v >> 5) & 63, b = v & 31;
+
+			row[x * 3] = (uint8_t)(r << 3 | r >> 2);
+			row[x * 3 + 1] = (uint8_t)(g << 2 | g >> 4);
+			row[x * 3 + 2] = (uint8_t)(b << 3 | b >> 2);
+		}
+		fwrite(row, 1, sizeof row, f);
+	}
+	ok = !ferror(f);
+	return fclose(f) == 0 && ok;
+}
+
+/*
+ * The control channel (-i), a FIFO of lines:
+ *
+ *   k TYPE CODE VALUE   an input event from the virtio keyboard
+ *   m TYPE CODE VALUE   an input event from the virtio mouse
+ *   s FILE              the framebuffer saved to FILE as a PPM
+ *
+ * TYPE, CODE and VALUE are Linux input event numbers in decimal; a report
+ * ends with the event 0 0 0 (EV_SYN). Each command is acknowledged on
+ * stderr.
+ */
+static void control_command(const char *line)
+{
+	unsigned type, code;
+	long value;
+	char device, path[256];
+
+	if (sscanf(line, "%c %u %u %ld", &device, &type, &code, &value) == 4 &&
+	    (device == 'k' || device == 'm')) {
+		virtio_input_event(device == 'k' ? &keyboard : &mouse,
+				   (uint16_t)type, (uint16_t)code,
+				   (uint32_t)value);
+		fprintf(stderr, "kv260: control: %s\n", line);
+	} else if (sscanf(line, "s %255s", path) == 1) {
+		if (save_framebuffer(path))
+			fprintf(stderr, "kv260: control: saved %s\n", path);
+		else
+			fprintf(stderr, "kv260: control: cannot save %s\n",
+				path);
+	} else {
+		fprintf(stderr, "kv260: control: unknown command: %s\n", line);
+	}
+}
+
+static void control_poll(int fd)
+{
+	static char line[300];
+	static size_t len;
+	char buf[512];
+	ssize_t n;
+
+	while ((n = read(fd, buf, sizeof buf)) > 0) {
+		for (ssize_t i = 0; i < n; i++) {
+			if (buf[i] == '\n') {
+				line[len] = 0;
+				if (len)
+					control_command(line);
+				len = 0;
+			} else if (len < sizeof line - 1) {
+				line[len++] = buf[i];
+			}
+		}
+	}
+}
+
 static uint8_t *read_file(const char *path, size_t *len, size_t max)
 {
 	FILE *f = fopen(path, "rb");
@@ -463,6 +549,7 @@ static void usage(const char *argv0)
 {
 	fprintf(stderr,
 		"usage: %s -k VMLINUX -d DTB [-b DISK] [-r] [-N] [-x] [-c] [-n INSNS]\n"
+		"       [-i FIFO]\n"
 		"  -k  kernel ELF\n"
 		"  -d  flattened device tree\n"
 		"  -b  disk image for the virtio block device\n"
@@ -473,6 +560,9 @@ static void usage(const char *argv0)
 		"  -c  timers count core clocks, not wall time, and an idle\n"
 		"      core skips to the next timer deadline\n"
 		"  -n  stop after this many instructions\n"
+		"  -i  control channel: a FIFO of lines \"k|m TYPE CODE VALUE\",\n"
+		"      a keyboard or mouse input event, and \"s FILE\", which\n"
+		"      saves the framebuffer as a PPM\n"
 		"The console is stdin and stdout; Ctrl-] ends the run.\n",
 		argv0);
 	exit(2);
@@ -481,6 +571,8 @@ static void usage(const char *argv0)
 int main(int argc, char **argv)
 {
 	const char *kernel = NULL, *dtb_path = NULL, *disk = NULL;
+	const char *control_path = NULL;
+	int control = -1, control_index = -1;
 	bool readonly = false, network = false, extended = false;
 	bool core_time = false;
 	unsigned long long limit = 0;
@@ -497,7 +589,7 @@ int main(int argc, char **argv)
 	bool stdin_ready = false;
 	uint64_t uart_due = 0;
 
-	while ((opt = getopt(argc, argv, "k:d:b:rNxcn:")) != -1) {
+	while ((opt = getopt(argc, argv, "k:d:b:rNxcn:i:")) != -1) {
 		switch (opt) {
 		case 'k': kernel = optarg; break;
 		case 'd': dtb_path = optarg; break;
@@ -507,6 +599,7 @@ int main(int argc, char **argv)
 		case 'x': extended = true; break;
 		case 'c': core_time = true; break;
 		case 'n': limit = strtoull(optarg, NULL, 0); break;
+		case 'i': control_path = optarg; break;
 		default: usage(argv[0]);
 		}
 	}
@@ -572,6 +665,14 @@ int main(int argc, char **argv)
 	mem_add_ext_mmio(&mem, "power", KV_POWER, 0x10, power_mmio, NULL);
 	if (network)
 		start_slirp();
+	/* Read and write, so the FIFO stays open between writers. */
+	if (control_path) {
+		control = open(control_path, O_RDWR | O_NONBLOCK);
+		if (control < 0) {
+			perror(control_path);
+			return 1;
+		}
+	}
 
 	signal(SIGTERM, note_signal);
 	signal(SIGINT, note_signal);
@@ -660,6 +761,11 @@ int main(int argc, char **argv)
 			npfd = 0;
 			pfd[npfd++] = (struct pollfd){ .fd = STDIN_FILENO,
 						       .events = POLLIN };
+			if (control >= 0) {
+				control_index = (int)npfd;
+				pfd[npfd++] = (struct pollfd){ .fd = control,
+							       .events = POLLIN };
+			}
 			if (slirp)
 				slirp_pollfds_fill_socket(slirp, &timeout,
 							  slirp_add_poll, NULL);
@@ -672,6 +778,9 @@ int main(int argc, char **argv)
 				npfd = 0;
 			if (npfd && (pfd[0].revents & (POLLIN | POLLHUP)))
 				stdin_ready = true;
+			if (npfd && control >= 0 &&
+			    (pfd[control_index].revents & POLLIN))
+				control_poll(control);
 			if (slirp) {
 				slirp_pollfds_poll(slirp, 0, slirp_get_revents,
 						   NULL);

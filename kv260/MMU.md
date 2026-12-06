@@ -466,8 +466,8 @@ one:
 - user space 0x00000000-0x7fffffff, page 0 unmapped
 - exception entry on SSP with the user SP read from `%usp`, replacing the
   stack checks and return shim in `irq-entry.S`
-- `binfmt_elf_fdpic` for the existing user space, then plain ELF once the
-  `c33-linux-gnu` ABI exists
+- `binfmt_elf_fdpic` for the existing user space, and plain ELF for the C33
+  Linux ELF ABI (`c33mmu-linux-musl`, `host-tools/toolchain-c33/gcc/ABI.md`)
 
 ### 9.2 Kernel requirements
 
@@ -647,8 +647,10 @@ rebuilt for the extended core and run with `ll.w`/`sc.w`.
 
 binutils gains the new mnemonics and register names under a separate
 architecture variant, and assembling them for a PE is an error. For the
-extended core, GCC, LLVM and Go use `ll.w`/`sc.w` for atomics, and the
-`c33-linux-gnu` ABI uses `%tp` for the thread pointer.
+extended core, the compilers use `ll.w`/`sc.w` for atomics, and the C33
+Linux ELF ABI uses `%tp` for the thread pointer. `linux/toolchain-mmu.sh`
+builds that ABI's GCC, binutils and musl as `c33mmu-linux-musl`
+(`host-tools/toolchain-c33/gcc/ABI.md`); the LLVM port targets FDPIC only.
 
 ## 10. Implementation notes (not architectural)
 

@@ -1,0 +1,15 @@
+# The KV260's extended core (kv260/MMU.md), applied over the defconfig by
+# build.sh's WR_BUILDROOT_FRAGMENT: ordinary ELF from the c33mmu-linux-musl
+# toolchain of linux/toolchain-mmu.sh, with C33_TOOLCHAIN_WORK pointing at
+# that toolchain's work directory.
+BR2_c33_mmu=y
+BR2_BINFMT_ELF=y
+BR2_TOOLCHAIN_EXTERNAL_PATH="$(HOME)/wr-linux/toolchain-mmu/install"
+BR2_TOOLCHAIN_EXTERNAL_CUSTOM_PREFIX="c33mmu-linux-musl"
+# Every symbol is bound at load, so the whole GOT is read-only after it.
+BR2_RELRO_FULL=y
+# linux/toolchain-mmu.sh does not build gdbserver.
+# BR2_TOOLCHAIN_EXTERNAL_GDB_SERVER_COPY is not set
+# TinyCC and PCC generate FDPIC code for the C33 PE only.
+# BR2_PACKAGE_TINYCC is not set
+# BR2_PACKAGE_PCC is not set

@@ -1,0 +1,282 @@
+#!/usr/bin/env python3
+"""Run linux/x11/run.py's X test on the extended core: Xorg through simpledrm
+with the virtio keyboard and mouse, in wremu-kv260 -x.
+
+    x11-test.py [--disk IMAGE] [--tests DIR] [--kernel VMLINUX] [--dtb DTB]
+                [--emulator PROGRAM] [--screenshot FILE] [--timeout SECONDS]
+
+IMAGE is the MMU world's root image (linux/buildroot/kv260-mmu.fragment),
+and DIR holds pty-check and window-check from linux/x11/build.sh, built with
+C33_LINUX_TARGET=c33mmu-linux-musl. The image is copied, the programs and
+the guest's test script are written into the copy with debugfs, and the copy
+is booted with -x and a control FIFO for input and the screenshot. The test
+passes when:
+
+- xterm runs pty-check on a PTY, and window-check finds xterm and xeyes
+  side by side, the 5x8 glyphs drawn and the shell waiting for input;
+- the session's processes exit with it;
+- the default desktop starts;
+- "touch /k" and Enter, typed on the virtio keyboard with the pointer on
+  the desktop's xterm, create /k;
+- xeyes' pupils move when the virtio mouse moves the pointer;
+- the guest powers off through the syscon register.
+"""
+import argparse
+import os
+import re
+import select
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+ARTIFACTS = ROOT / "linux/artifacts/kv260-mmu"
+PROMPT = b"/ # "
+TIMEOUT = 1800
+E2FSPROGS = ["", "/opt/homebrew/opt/e2fsprogs/sbin/"]
+
+# Linux input event numbers (linux/input-event-codes.h).
+EV_SYN, EV_KEY, EV_REL = 0, 1, 2
+REL_X, REL_Y = 0, 1
+KEYS = {"t": 20, "o": 24, "u": 22, "c": 46, "h": 35, " ": 57, "/": 53,
+        "k": 37, "\n": 28}
+
+# xterm and xeyes side by side, as in linux/x11/run.py.
+XTEST = """#!/bin/sh
+xeyes -geometry 64x48+172+0 &
+WR_XTERM_INITIAL_COMMAND=/mnt/sd/xpty.bin xterm -fn 5x8 -geometry 32x22+0+0 -T sh &
+exec twm -f /usr/share/X11/twm/wikireader.twmrc
+"""
+
+# The guest's side. Each wait polls for a condition, with a limit, and
+# tests it inside the loop: BusyBox's shell applies set -e to a failing
+# while condition. The host side moves the pointer onto the xterm after
+# "X READY FOR POINTER", types after "X READY FOR KEYS", which is printed
+# once the focus is on the xterm, and moves the pointer away after "X READY
+# FOR MOUSE".
+XRUN = """#!/bin/sh
+set -e
+startx sh /mnt/sd/xtest.sh >/mnt/sd/x11.log 2>&1 &
+session=$!
+n=0
+while :; do
+    if grep -q 'XTERM PTY PASS' /mnt/sd/xterm.txt 2>/dev/null; then
+        if DISPLAY=:0 /mnt/sd/xwin.bin --shell >/mnt/sd/xwin.txt 2>&1; then break; fi
+    fi
+    n=$((n + 1))
+    [ "$n" -lt 120 ] || { echo XTERM FAIL; cat /mnt/sd/xterm.txt /mnt/sd/xwin.txt /mnt/sd/x11.log /tmp/Xorg.log /tmp/Xorg.0.log; exit 1; }
+    sleep 1
+done
+echo XTERM INTERACTIVE PTY PASS
+cat /mnt/sd/xterm.txt /mnt/sd/xwin.txt
+killall twm
+wait "$session"
+n=0
+while :; do
+    pidof xterm xeyes Xorg >/dev/null || break
+    n=$((n + 1))
+    [ "$n" -lt 10 ] || { echo XTERM CLEANUP FAIL; ps; exit 1; }
+    sleep 1
+done
+echo XTERM CLEANUP PASS
+startx >/mnt/sd/xdemo.log 2>&1 &
+n=0
+while :; do
+    if DISPLAY=:0 /mnt/sd/xwin.bin >/mnt/sd/xdemo.txt 2>&1; then break; fi
+    n=$((n + 1))
+    [ "$n" -lt 120 ] || { echo XTERM DEMO FAIL; cat /mnt/sd/xdemo.txt /mnt/sd/xdemo.log /tmp/Xorg.log /tmp/Xorg.0.log; exit 1; }
+    sleep 1
+done
+cat /mnt/sd/xdemo.txt
+echo XTERM DEMO PASS
+echo X READY FOR POINTER
+n=0
+while :; do
+    DISPLAY=:0 /mnt/sd/xwin.bin --pointer >/mnt/sd/xpointer.txt
+    ! grep -q 'FOCUS XTerm' /mnt/sd/xpointer.txt || break
+    n=$((n + 1))
+    [ "$n" -lt 60 ] || { echo XKEYBOARD FAIL: the xterm did not get the focus; cat /mnt/sd/xpointer.txt; exit 1; }
+    sleep 1
+done
+cat /mnt/sd/xpointer.txt
+echo X READY FOR KEYS
+n=0
+while :; do
+    [ ! -e /k ] || break
+    n=$((n + 1))
+    [ "$n" -lt 120 ] || { echo XKEYBOARD FAIL: nothing typed; exit 1; }
+    sleep 1
+done
+rm /k
+echo XKEYBOARD PASS
+DISPLAY=:0 /mnt/sd/xwin.bin --eyes >/mnt/sd/xeyes0.txt
+echo X READY FOR MOUSE
+n=0
+while :; do
+    DISPLAY=:0 /mnt/sd/xwin.bin --eyes >/mnt/sd/xeyes1.txt
+    if grep -q 'XEYES IMAGE' /mnt/sd/xeyes1.txt && ! cmp -s /mnt/sd/xeyes0.txt /mnt/sd/xeyes1.txt; then break; fi
+    n=$((n + 1))
+    [ "$n" -lt 60 ] || { echo XEYES FAIL: the pupils did not follow the pointer; cat /mnt/sd/xeyes0.txt /mnt/sd/xeyes1.txt; exit 1; }
+    sleep 1
+done
+cat /mnt/sd/xeyes0.txt /mnt/sd/xeyes1.txt
+echo XEYES PASS
+"""
+
+MARKERS = ("XTERM INTERACTIVE PTY PASS", "XTERM SHELL PASS", "XTERM CLEANUP PASS",
+           "XTERM DEMO PASS", "XKEYBOARD PASS", "XEYES PASS")
+
+
+def e2fsprogs(tool):
+    for prefix in E2FSPROGS:
+        if shutil.which(prefix + tool):
+            return prefix + tool
+    sys.exit(f"x11-test: {tool} (e2fsprogs) is needed to install the test")
+
+
+def install(disk, tests, work):
+    fsck = subprocess.run([e2fsprogs("e2fsck"), "-fy", str(disk)],
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if fsck.returncode not in (0, 1, 2):
+        sys.exit(f"x11-test: e2fsck failed with status {fsck.returncode}")
+    Path(work, "xtest.sh").write_text(XTEST)
+    Path(work, "xrun.sh").write_text(XRUN)
+    files = {"xpty.bin": tests / "pty-check", "xwin.bin": tests / "window-check",
+             "xtest.sh": Path(work, "xtest.sh"), "xrun.sh": Path(work, "xrun.sh")}
+    commands = ""
+    for name, source in files.items():
+        if not source.is_file():
+            sys.exit(f"x11-test: {source} is missing; run linux/x11/build.sh")
+        guest = f"/mnt/sd/{name}"
+        commands += (f"rm {guest}\nwrite {source} {guest}\n"
+                     f"set_inode_field {guest} mode 0100755\n")
+    subprocess.run([e2fsprogs("debugfs"), "-w", "-f", "-", str(disk)],
+                   input=commands.encode(), check=True,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--disk", default=ARTIFACTS / "linux.img",
+                    help="the MMU world's ext4 image; a copy is booted")
+    ap.add_argument("--tests", type=Path, default=ARTIFACTS / "x11-tests")
+    ap.add_argument("--kernel", default=ARTIFACTS / "vmlinux")
+    ap.add_argument("--dtb", default=ARTIFACTS / "kv260.dtb")
+    ap.add_argument("--emulator", default=ROOT / "emulator/wremu-kv260")
+    ap.add_argument("--screenshot", type=Path, default=ARTIFACTS / "x11-screen.ppm",
+                    help="the framebuffer at the end of the test, as a PPM")
+    ap.add_argument("--timeout", type=int, default=TIMEOUT,
+                    help="seconds for the whole run")
+    args = ap.parse_args()
+
+    with tempfile.TemporaryDirectory() as work:
+        disk = Path(work, "root.img")
+        shutil.copyfile(args.disk, disk)
+        install(disk, args.tests, work)
+        fifo = Path(work, "control")
+        os.mkfifo(fifo)
+        emu = subprocess.Popen(
+            [str(args.emulator), "-x", "-k", str(args.kernel), "-d", str(args.dtb),
+             "-b", str(disk), "-i", str(fifo)],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        control = open(fifo, "w")
+        out = b""
+        deadline = time.monotonic() + args.timeout
+
+        def until(marker):
+            nonlocal out
+            pattern = re.compile(marker)
+            while not pattern.search(out):
+                left = deadline - time.monotonic()
+                if left <= 0 or emu.poll() is not None:
+                    return False
+                ready, _, _ = select.select([emu.stdout], [], [], left)
+                if ready:
+                    chunk = os.read(emu.stdout.fileno(), 65536)
+                    if not chunk:
+                        return False
+                    sys.stdout.buffer.write(chunk)
+                    sys.stdout.flush()
+                    out += chunk
+            return True
+
+        def send(line):
+            if emu.poll() is None:
+                emu.stdin.write(line.encode() + b"\n")
+                emu.stdin.flush()
+
+        def events(device, *triples):
+            control.write("".join(f"{device} {t} {c} {v}\n" for t, c, v in triples))
+            control.flush()
+
+        def move(dx, dy):
+            events("m", (EV_REL, REL_X, dx), (EV_REL, REL_Y, dy), (EV_SYN, 0, 0))
+
+        def acknowledged(command):
+            # wremu-kv260 acknowledges each control line on stderr.
+            return until(re.escape(f"kv260: control: {command}").encode())
+
+        def type_text(text):
+            for ch in text:
+                code = KEYS[ch]
+                events("k", (EV_KEY, code, 1), (EV_SYN, 0, 0))
+                events("k", (EV_KEY, code, 0), (EV_SYN, 0, 0))
+            return acknowledged(f"k {EV_SYN} 0 0")
+
+        ok = until(PROMPT)
+        if ok:
+            # The status, not the echoed command, has a digit after the "=".
+            send("sh /mnt/sd/xrun.sh; echo xrun-status=$?")
+            ok = until(rb"\nX READY FOR POINTER|xrun-status=\d")
+            ok = ok and not re.search(rb"xrun-status=\d", out)
+        if ok:
+            # The pointer into the corner, then onto the xterm's text below
+            # the title bar; twm sets the keyboard focus to the window under the
+            # pointer.
+            for _ in range(8):
+                move(-200, -200)
+            for _ in range(4):
+                move(10, 12)
+            ok = until(rb"\nX READY FOR KEYS|xrun-status=\d")
+            ok = ok and not re.search(rb"xrun-status=\d", out)
+            ok = ok and type_text("touch /k\n")
+            ok = ok and until(rb"\nX READY FOR MOUSE|xrun-status=\d")
+            ok = ok and b"X READY FOR MOUSE" in out
+        if ok:
+            for _ in range(6):
+                move(60, 40)
+            ok = until(rb"xrun-status=\d")
+            ok = ok and b"xrun-status=0" in out
+        if ok:
+            control.write(f"s {args.screenshot}\n")
+            control.flush()
+            ok = acknowledged(f"saved {args.screenshot}")
+        text = out.decode(errors="replace").replace("\r", "")
+        missing = [m for m in MARKERS if m not in text]
+        send("poweroff")
+        powered_off = until(rb"kv260: stopped \(power off\)")
+        try:
+            emu.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            emu.kill()
+            emu.wait()
+        control.close()
+        powered_off = powered_off and emu.returncode == 0
+
+    if ok and not missing and powered_off:
+        print("\nKV260 X test passed: xterm on a PTY with 5x8 glyphs beside xeyes, "
+              "session cleanup, the default desktop, the virtio keyboard typed "
+              "\"touch /k\" into the desktop's xterm, and xeyes followed the virtio mouse.")
+        print(f"Screenshot: {args.screenshot}")
+        return 0
+    if missing:
+        print(f"\nmissing: {', '.join(missing)}", file=sys.stderr)
+    print("\nKV260 X test FAILED", file=sys.stderr)
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

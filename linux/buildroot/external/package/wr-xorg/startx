@@ -1,7 +1,9 @@
 #!/bin/sh
 # startx [CLIENT [ARGS...]] [-- SERVER-ARGS...]: start the X server on the
-# panel, the touchscreen and the buttons, run CLIENT on it, and stop the
-# server when CLIENT exits, which gives the panel back to the console.  With
+# display and the input devices, run CLIENT on it, and stop the server when
+# CLIENT exits, which returns the display to the console. The devices are
+# the WikiReader's panel, touchscreen and buttons, or the KV260 system's
+# framebuffer and virtio mouse and keyboard. With
 # no CLIENT the session is twm, xeyes, and an interactive xterm with the
 # on-screen keyboard below it, typing into it; twm's Exit ends it.
 
@@ -27,10 +29,15 @@ for n in 0 1 2 3 4 5 6 7; do
 	# The error redirection goes first: hush applies them in order.
 	read -r name 2>/dev/null < /sys/class/input/event$n/device/name || continue
 	case $name in
-	"WikiReader touchscreen") touch=/dev/input/event$n ;;
-	"WikiReader buttons") buttons=/dev/input/event$n ;;
+	"WikiReader touchscreen"|"C33 virtio mouse") pointer=/dev/input/event$n ;;
+	"WikiReader buttons"|"C33 virtio keyboard") keyboard=/dev/input/event$n ;;
 	esac
 done
+# The panel's controller shows one bit a pixel; other displays, such as
+# simpledrm's framebuffer, run at the default depth of the DRM driver.
+depth=
+read -r driver 2>/dev/null < /sys/class/drm/card0/device/uevent
+[ "$driver" = DRIVER=s1c33-lcdc ] && depth=1
 # /tmp is on the card, so a session the power switch ended leaves these.
 rm -f /tmp/.X11-unix/X0 /tmp/.X0-lock
 # -noreset: the server lives exactly as long as this script wants it.
@@ -48,17 +55,17 @@ rm -f /tmp/.X11-unix/X0 /tmp/.X0-lock
 	echo '	Option "BlankTime" "0"'
 	echo 'EndSection'
 	echo 'Section "Device"'
-	echo '	Identifier "panel"'
+	echo '	Identifier "display"'
 	echo '	Driver "modesetting"'
 	echo '	Option "kmsdev" "/dev/dri/card0"'
 	echo '	Option "SWcursor" "true"'
 	echo 'EndSection'
 	echo 'Section "Screen"'
 	echo '	Identifier "screen"'
-	echo '	Device "panel"'
-	echo '	DefaultDepth 1'
+	echo '	Device "display"'
+	[ -n "$depth" ] && echo "	DefaultDepth $depth"
 	echo 'EndSection'
-	for d in ${touch:+touch:$touch} ${buttons:+buttons:$buttons}; do
+	for d in ${pointer:+pointer:$pointer} ${keyboard:+keyboard:$keyboard}; do
 		echo 'Section "InputDevice"'
 		echo "	Identifier \"${d%%:*}\""
 		echo '	Driver "libinput"'
@@ -68,8 +75,8 @@ rm -f /tmp/.X11-unix/X0 /tmp/.X0-lock
 	echo 'Section "ServerLayout"'
 	echo '	Identifier "layout"'
 	echo '	Screen "screen"'
-	[ -n "$touch" ] && echo '	InputDevice "touch" "CorePointer"'
-	[ -n "$buttons" ] && echo '	InputDevice "buttons" "CoreKeyboard"'
+	[ -n "$pointer" ] && echo '	InputDevice "pointer" "CorePointer"'
+	[ -n "$keyboard" ] && echo '	InputDevice "keyboard" "CoreKeyboard"'
 	echo 'EndSection'
 } > /tmp/xorg.conf
 Xorg :0 -config /tmp/xorg.conf -logfile /tmp/Xorg.0.log -noreset -retro \
