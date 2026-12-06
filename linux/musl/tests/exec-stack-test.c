@@ -3,7 +3,12 @@
  * Cover long argument strings, many argument pointers, and environment;
  * each child keeps three quarters of its stack. No-MMU copy_to_user cannot
  * catch an undersized allocation. Ordinary arguments come out of the
- * 32 KiB, so the stack mapping is exactly that size. */
+ * 32 KiB, so the stack mapping is exactly that size.
+ *
+ * A program of the C33 Linux ELF ABI runs under the MMU kernel, whose ELF
+ * loader reads PT_GNU_STACK only for the executable flag: the stack grows
+ * on demand up to RLIMIT_STACK, and the mapping covers at least the
+ * child's array. */
 #include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -45,7 +50,11 @@ static int child(int argc, char **argv)
 	if (check_stack())
 		return 1;
 	if (!strcmp(argv[1], "small"))
+#ifdef __FDPIC__
 		return stack_mapping() != 32768;
+#else
+		return stack_mapping() < 20000;
+#endif
 	if (!strcmp(argv[1], "words")) {
 		if (argc != WORDS + 2)
 			return 1;

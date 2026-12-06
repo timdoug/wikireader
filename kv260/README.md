@@ -467,9 +467,31 @@ C33_LINUX_TARGET=c33mmu-linux-musl C33_TOOLCHAIN_WORK=$HOME/wr-linux/toolchain-m
 WR_BUILDROOT_BUILD=$HOME/wr-linux/kv260/buildroot-build-mmu \
 WR_ARTIFACTS=$PWD/linux/artifacts/kv260-mmu ./linux/x11/build.sh
 
+# The musl regression programs and mmutest, for this ABI.
+C33_LINUX_TARGET=c33mmu-linux-musl C33_TOOLCHAIN_WORK=$HOME/wr-linux/toolchain-mmu \
+WR_MUSL_BUILD=$HOME/wr-linux/toolchain-mmu/musl-build \
+WR_ARTIFACTS=$PWD/linux/artifacts/kv260-mmu/musl-tests ./linux/musl/tests.sh
+c33mmu-linux-musl-gcc -O2 -Wall -Wextra -pthread \
+	-o linux/artifacts/kv260-mmu/mmutest-elf kv260/tools/mmutest.c
+
 # On the host.
+A=linux/artifacts/kv260-mmu
+kv260/tools/mmu-test.py --disk $A/linux.img --mmutest $A/mmutest-elf \
+	--musl-tests $A/musl-tests --no-compilers
 kv260/tools/x11-test.py
 ```
+
+With `--musl-tests`, `tools/mmu-test.py` also writes the programs of
+`linux/musl/tests.sh` and `linux/card/bin/t` to `/mnt/sd` and runs them
+in the order of `linux/app-test.py` on the WikiReader: relocations,
+`$ORIGIN`, large exec stacks, `/dev/mem`, `glob`, time64, malloc,
+breakpoints, the system call ABI, signals, then NPTL and native TLS,
+pthreads, atomics, IPC, C++ exceptions through shared libraries and
+strace. `--no-compilers` leaves out the TinyCC and PCC tests. Built
+without `__FDPIC__`, three programs check what the ELF ABI and the MMU
+provide instead: in mmutest, atomic faults at the `ll.w` or `sc.w`; in
+the exec-stack test, a stack that grows on demand; in the `/dev/mem`
+test, a second mapping of the page's frame from `/proc/self/pagemap`.
 
 `tools/x11-test.py` runs the X test of `linux/x11/run.py` on that image
 with `-x`: Xorg's modesetting driver on simpledrm at 1024x768 and 16 bits
@@ -501,6 +523,19 @@ kv260/tools/mmu-test.py --disk root.img \
 ```
 
 The whole test, mmutest and the compiler tests, takes about 17 minutes.
+The ELF system runs on the RTL core the same way:
+
+```sh
+A=linux/artifacts/kv260-mmu
+kv260/tools/mmu-test.py --disk $A/linux.img --mmutest $A/mmutest-elf \
+	--musl-tests $A/musl-tests --no-compilers \
+	--emulator kv260/build/wremu-kv260-rtl --core-time --timeout 3600
+kv260/tools/x11-test.py --emulator kv260/build/wremu-kv260-rtl --core-time \
+	--timeout 21600
+```
+
+mmutest and the musl regression programs take about 7.5 minutes, and the X
+test about 11.
 `RTL_TRACE=N` lists each instruction retired from cycle N on, with the
 registers, on stderr. `make -C rtl test-mmu` runs `rtl/mmu_test.S` on the
 RTL in lockstep with the emulator's core.

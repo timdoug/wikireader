@@ -54,7 +54,9 @@ whose ld.so is `/lib/ld-musl-c33mmu.so.1`. That is the C33 Linux ELF ABI
 plain function pointers, `%tp` for the thread pointer and `ll.w`/`sc.w`
 atomics. Its start code passes only the stack vector, and ld.so's also the
 address of `_DYNAMIC`, reached PC-relative. Every FDPIC part of the port
-is under `#ifdef __FDPIC__`.
+is under `#ifdef __FDPIC__`. `C33_LINUX_TARGET=c33mmu-linux-musl
+tests.sh` builds the regression programs for that ABI, and
+`kv260/tools/mmu-test.py --musl-tests` runs them under the MMU kernel.
 
 `patches/` changes musl's shared code, in number order:
 

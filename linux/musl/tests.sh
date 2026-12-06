@@ -4,6 +4,8 @@
 # libc runs musl/build.sh, toolchain.sh final, then this). app-test.py runs
 # those in linux/artifacts from the SD card. The compiler is the toolchain's
 # gcc, or its clang (linux/llvm-world.sh, with WR_ARTIFACTS for the output).
+# C33_LINUX_TARGET selects the target: c33-linux-musl by default, or
+# c33mmu-linux-musl for the KV260's MMU kernel (kv260/tools/mmu-test.py).
 set -eu
 
 if [ "$(uname -s)" != Linux ]; then
@@ -15,7 +17,7 @@ root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 guest_root=${WR_LINUX_GUEST_ROOT:-/home/$USER.guest/wr-linux}
 tool_dir=${C33_TOOLCHAIN_WORK:-$guest_root/toolchain}
 build_dir=${WR_MUSL_BUILD:-$guest_root/musl-build}/tests
-target=c33-linux-musl
+target=${C33_LINUX_TARGET:-c33-linux-musl}
 prefix=$tool_dir/install
 cross=$prefix/bin/$target-
 src=$root/linux/musl/tests
@@ -90,7 +92,7 @@ rm -f "$out/cxx-test"
 "$cxx" -Os -Wall -Werror $atomic_flags -pthread "$src/cxx-test.cc" \
 	-latomic -o "$out/cxx-test"
 if [ "$cc" = "${cross}gcc" ]; then
-	python3 "$root/host-tools/toolchain-c33/gcc/tools/check-runtime.py" "$prefix" "$out/cxx-test"
+	C33_TARGET=$target python3 "$root/host-tools/toolchain-c33/gcc/tools/check-runtime.py" "$prefix" "$out/cxx-test"
 else
 	unwind=$prefix/$target/sysroot/usr/lib/libunwind.so.1
 	"${cross}readelf" -d "$out/cxx-test" | grep -F '[libunwind.so.1]'

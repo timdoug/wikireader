@@ -186,7 +186,11 @@ static void traced(void)
 			CHECK(again.orig_r4 == SYS_getppid);
 			CHECK(again.vector == vector);
 			CHECK(again.reserved == reserved && reserved != 0);
-			CHECK(again.psr == ((psr & 0xf) | 0x10));
+			/* The flags are the tracer's; the mode bits are the
+			 * kernel's user mode: IE, with PSR.U under an MMU. */
+			unsigned long mode = psr & ~0xfUL;
+			CHECK(mode == 0x10 || mode == 0x1010);
+			CHECK(again.psr == ((psr & 0xf) | mode));
 		}
 	}
 	CHECK(entered);

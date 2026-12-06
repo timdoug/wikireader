@@ -23,9 +23,10 @@ strace_check() {
 	/mnt/sd/bench.bin --single &&
 	/mnt/sd/cxxtest.bin --bench &&
 	# strace: a program traced from its first call, a call decoded, a
-	# result injected, and the children of a pipeline followed.
+	# result injected, and the children of a pipeline followed. Under an
+	# MMU kernel the log opens with the execve itself.
 	strace_check run /tmp/st.log strace -o /tmp/st.log cat /etc/hostname >/dev/null &&
-	strace_check first-call /tmp/st.log sh -c "head -1 /tmp/st.log | grep -q '^c33_set_tls('" &&
+	strace_check first-call /tmp/st.log sh -c "grep -v '^execve(' /tmp/st.log | head -1 | grep -q '^c33_set_tls('" &&
 	strace_check decode /tmp/st.log grep -qF 'openat(AT_FDCWD, "/etc/hostname", O_RDONLY|O_LARGEFILE) = 3' /tmp/st.log &&
 	{ pid=$(strace -o /tmp/si.log -e trace=getpid -e inject=getpid:retval=4242 sh -c 'echo $$'); st=$?; } &&
 	strace_check "inject (exit $st, got $pid)" /tmp/si.log test "$st:$pid" = 0:4242 &&

@@ -5,8 +5,10 @@
  *   mmutest [SCRATCH-FILE]
  *
  * Each check prints a line; the last line holds the totals. The exit status is
- * 0 when every check passed. The program is an ordinary FDPIC binary, so
- * it also runs on the no-MMU kernel, where the MMU checks fail.
+ * 0 when every check passed. Built by c33-linux-musl-gcc, the program is an
+ * ordinary FDPIC binary, so it also runs on the no-MMU kernel, where the MMU
+ * checks fail. Built by c33mmu-linux-musl-gcc, it is a program of the C33
+ * Linux ELF ABI, and the atomic checks test for faults at ll.w and sc.w.
  */
 #define _GNU_SOURCE
 #include <elf.h>
@@ -438,10 +440,31 @@ static void test_threads(void)
 	printf("mmutest: %s\n", what);
 }
 
-static int psrclr_at(unsigned long pc)
+/*
+ * Where an atomic's fault is reported. FDPIC programs run the legacy
+ * sequences of section 9.4, which fault at their psrclr 4. Programs of the
+ * C33 Linux ELF ABI use ll.w and sc.w (section 8): a fault on the load is
+ * reported at the ll.w and a fault on the store at the sc.w.
+ */
+#define LL_W		0xaf00
+#define SC_W		0x0500
+
+static int insn_at(unsigned long pc, uint16_t insn, uint16_t mask)
 {
-	return *(volatile uint16_t *)pc == PSRCLR_IE;
+	return (*(volatile uint16_t *)pc & mask) == insn;
 }
+
+#ifdef __FDPIC__
+#define LOAD_FAULT_AT(pc)	insn_at(pc, PSRCLR_IE, 0xffff)
+#define STORE_FAULT_AT(pc)	insn_at(pc, PSRCLR_IE, 0xffff)
+#define LOAD_INSN		"the psrclr 4"
+#define STORE_INSN		"the psrclr 4"
+#else
+#define LOAD_FAULT_AT(pc)	insn_at(pc, LL_W, 0xff00)
+#define STORE_FAULT_AT(pc)	insn_at(pc, SC_W, 0xff00)
+#define LOAD_INSN		"the ll.w"
+#define STORE_INSN		"the sc.w"
+#endif
 
 static void test_atomic_faults(void)
 {
@@ -470,19 +493,32 @@ static void test_atomic_faults(void)
 	check("exchange on a copy-on-write page after fork",
 	      child_status(pid) == 0 && *cow == 10);
 
+	/*
+	 * The ELF ABI's halfword atomics run ll.w and sc.w on the aligned
+	 * word that holds the halfword, so a misaligned word is the access
+	 * that faults there.
+	 */
 	signals = 0;
+#ifdef __FDPIC__
 	if (!sigsetjmp(recover, 1))
 		XCHG(odd, 1);
 	check("misaligned halfword exchange raises SIGBUS at the psrclr 4",
-	      signals == 1 && sig_code == BUS_ADRALN && psrclr_at(sig_pc));
+	      signals == 1 && sig_code == BUS_ADRALN && LOAD_FAULT_AT(sig_pc));
+#else
+	if (!sigsetjmp(recover, 1))
+		XCHG((volatile uint32_t *)odd, 1);
+	check("misaligned word exchange raises SIGBUS at the ll.w",
+	      signals == 1 && sig_code == BUS_ADRALN && LOAD_FAULT_AT(sig_pc));
+#endif
 
 	signals = 0;
 	if (!sigsetjmp(recover, 1)) {
 		e = 0;
 		CAS((uint32_t *)KERNEL_ADDRESS, &e, 1);
 	}
-	check("compare-and-swap at a kernel address raises SIGSEGV",
-	      signals == 1 && sig_addr == KERNEL_ADDRESS && psrclr_at(sig_pc));
+	check("compare-and-swap at a kernel address raises SIGSEGV at "
+	      LOAD_INSN, signals == 1 && sig_addr == KERNEL_ADDRESS &&
+	      LOAD_FAULT_AT(sig_pc));
 
 	*ro = 7;
 	mprotect(ro, PAGE, PROT_READ);
@@ -501,8 +537,8 @@ static void test_atomic_faults(void)
 	check("matching compare-and-swap on a read-only page: one SIGSEGV",
 	      signals == 1 && sig_code == SEGV_ACCERR &&
 	      sig_addr == (unsigned long)ro);
-	check("  reported at the psrclr 4, in user mode, IE on",
-	      psrclr_at(sig_pc) && user_psr(sig_psr));
+	check("  reported at " STORE_INSN ", in user mode, IE on",
+	      STORE_FAULT_AT(sig_pc) && user_psr(sig_psr));
 	check("  and completed after the handler made the page writable",
 	      ok && *ro == 8);
 
