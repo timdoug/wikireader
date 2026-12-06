@@ -28,10 +28,15 @@
    (c33_output_function_prologue).  Function pointers are entry addresses,
    a call into another module goes through a PC-relative PLT entry, and
    the caller restores %r15 after it.  Executables are PIE unless linked
-   -static.  Atomics are ll.w/sc.w loops and the thread pointer is %tp.  */
+   -static. Atomics are ll.w/sc.w loops and the thread pointer is %tp.
+   The C library is glibc for c33mmu-*-linux-gnu and musl for
+   c33mmu-*-linux-musl, and the dynamic linker is that library's.  */
 
+#define GLIBC_DYNAMIC_LINKER "/lib/ld-linux-c33mmu.so.1"
+#undef MUSL_DYNAMIC_LINKER
+#define MUSL_DYNAMIC_LINKER "/lib/ld-musl-c33mmu.so.1"
 #undef C33_DYNAMIC_LINKER
-#define C33_DYNAMIC_LINKER "/lib/ld-musl-c33mmu.so.1"
+#define C33_DYNAMIC_LINKER GNU_USER_DYNAMIC_LINKER
 
 #undef DRIVER_SELF_SPECS
 #define DRIVER_SELF_SPECS				\

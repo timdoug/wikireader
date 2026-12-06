@@ -21,7 +21,9 @@
 # enough to build musl.  The final pass ("final", in build-TARGET), once
 # musl is installed, builds C and C++ and the runtimes with their shared
 # libraries: libgcc_s, libstdc++ and libatomic.  linux/toolchain.sh and
-# linux/Makefile run them in order.
+# linux/Makefile run them in order. C33_TARGET=c33mmu-linux-gnu is the
+# extended core's compiler with glibc (linux/toolchain-gnu.sh), whose first
+# pass is built without any C library headers.
 
 set -e
 
@@ -93,6 +95,12 @@ else
 		--disable-threads"
 	RUNTIMES="--disable-libatomic"
 	SHARED=--disable-shared
+	# glibc is built by a compiler that has none of its headers, as
+	# glibc's build-many-glibcs.py builds its first compiler.
+	case "${TARGET}" in
+	*-gnu) TARGET_CONFIG="${TARGET_CONFIG} --without-headers --with-newlib \
+		--with-glibc-version=2.44" ;;
+	esac
 fi
 # Linux on the extended core runs ordinary ELF programs, PIE by default.
 case "${TARGET}" in
