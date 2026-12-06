@@ -2903,6 +2903,53 @@ c33_sep_data_split_p (rtx x)
   return true;
 }
 
+/* The C33 Linux ELF ABI loads each module whole, text and data at fixed
+   offsets from each other, so a symbol bound within the module lies at a
+   link-time offset from %r15, which holds __dp. True if X, a symbol or a
+   label with an optional offset, is one: its address is %r15 plus that
+   offset (dp_address in c33.md), without a word in the constant pool or a
+   dynamic relocation. A weak symbol this unit does not define may be
+   undefined, and its address then zero, which an offset from %r15 cannot
+   give, so it stays in the pool. Thread-local symbols have forms of their
+   own.  */
+
+bool
+c33_dp_offset_address_p (rtx x)
+{
+  rtx base, offset;
+  tree decl;
+
+  if (!TARGET_ENTRY_DP)
+    return false;
+  split_const (x, &base, &offset);
+  if (GET_CODE (base) == LABEL_REF)
+    return true;
+  if (GET_CODE (base) != SYMBOL_REF
+      || !SYMBOL_REF_LOCAL_P (base)
+      || SYMBOL_REF_TLS_MODEL (base) != TLS_MODEL_NONE)
+    return false;
+  decl = SYMBOL_REF_DECL (base);
+  return !(decl && DECL_WEAK (decl) && DECL_EXTERNAL (decl));
+}
+
+/* Output dp_address: %r15 plus dpoff(X), whose three parts the two ext
+   prefixes and the add's immediate carry.  */
+
+const char *
+c33_output_dp_address (rtx *operands)
+{
+  const char *reg = reg_names[REGNO (operands[0])];
+
+  fprintf (asm_out_file, "\tld.w\t%s,%%r15\n\text\tdpoff_h(", reg);
+  output_addr_const (asm_out_file, operands[1]);
+  fputs (")\n\text\tdpoff_m(", asm_out_file);
+  output_addr_const (asm_out_file, operands[1]);
+  fprintf (asm_out_file, ")\n\tadd\t%s,dpoff_l(", reg);
+  output_addr_const (asm_out_file, operands[1]);
+  fputs (")\n", asm_out_file);
+  return "";
+}
+
 static bool
 c33_cannot_force_const_mem (machine_mode, rtx x)
 {

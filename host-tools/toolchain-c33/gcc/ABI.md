@@ -603,6 +603,23 @@ and for calls between modules carry over, with these differences:
   Functions are 4-byte aligned, which aligns the word. A function reaches
   `%r15` when one of its instructions loads a symbolic address or a call in
   it restores `%r15`; jumps and direct calls are PC-relative.
+- **The address of a symbol bound in the module is `%r15` plus its
+  offset**, a link-time constant, so it needs neither a pool word nor a
+  dynamic relocation. This covers labels, jump tables, static and hidden
+  data and functions, and `__ehdr_start`; preemptible and weak undefined
+  symbols stay in the pool, and TLS symbols have forms of their own:
+
+  ```
+  ld.w   %rd,%r15
+  ext    dpoff_h(sym)
+  ext    dpoff_m(sym)
+  add    %rd,dpoff_l(sym)
+  ```
+
+  The offset is 32 bits and may be negative (text precedes `__dp`). The
+  `add` writes the flags, so `dp_address` is an insn of its own. The
+  bootstrap of glibc's `ld.so` computes the load address and `_DYNAMIC`
+  this way, before any relocation is applied.
 - **A function pointer is an entry address**, in the pool, in data and in
   the unwind tables. An indirect call is `call %rP`, and the caller restores
   `%r15` after it.
@@ -619,8 +636,8 @@ and for calls between modules carry over, with these differences:
   jp     %r14
   ```
 
-  Each slot is a word with an `R_C33_JMP_SLOT` (41) relocation. musl binds
-  them all at load, so binding is never lazy and the `.plt` starts with the
+  Each slot is a word with an `R_C33_JMP_SLOT` (41) relocation. musl and
+  glibc bind them all at load, so binding is never lazy and the `.plt` starts with the
   first entry.
 - **Executables are PIE** unless linked `-static`, which links an `ET_EXEC`
   at 0x10000. Words holding addresses in the same module are
@@ -632,7 +649,9 @@ and for calls between modules carry over, with these differences:
   with a global datum's word in the data segment.
 
 The kernel starts a program with the stack vector at `%sp`, the only
-register the start code reads. musl's `ld.so` is `/lib/ld-musl-c33mmu.so.1`.
+register the start code reads. musl's `ld.so` is `/lib/ld-musl-c33mmu.so.1`
+(`c33mmu-linux-musl`) and glibc's `/lib/ld-linux-c33mmu.so.1`
+(`c33mmu-linux-gnu`, linux/glibc/).
 
 ## The `ext` prefix mechanism
 

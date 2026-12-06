@@ -1326,10 +1326,11 @@ c33_elf_perform_relocation (abfd, r_type, addend, address,gp)
 			/* Remember where this relocation took place.  */
 		    g_dpoff_h_address = address;
 
-			if (addend >= gp)
-				addend -= gp;
-			else
-				return c33_reloc_problem (_("Default Data area pointer value is larger than symbol address value."));
+			/* The high part makes the offset all 32 bits wide, so a
+			   symbol below %dp (the C33 Linux ELF ABI's text and
+			   read-only data) has its offset modulo 2^32, which
+			   adding to %dp undoes.  */
+			addend = (addend - gp) & 0xffffffff;
 
 			/* Get Instruction code */
 			insn = bfd_get_16(abfd, address);
@@ -1342,6 +1343,8 @@ c33_elf_perform_relocation (abfd, r_type, addend, address,gp)
 
 			if (addend >= gp)
 				addend -= gp;
+			else if (g_dpoff_h_address == (address - 2))
+				addend = (addend - gp) & 0xffffffff;
 			else
 				return c33_reloc_problem (_("Default Data area pointer value is larger than symbol address value."));
 
@@ -1360,6 +1363,9 @@ c33_elf_perform_relocation (abfd, r_type, addend, address,gp)
 		case R_C33_DPL:	/* (symbol+imm - %dp)@5:0 */
 			if (addend >= gp)
 				addend -= gp;
+			else if (g_dpoff_m_address == (address - 2)
+				 && g_dpoff_h_address == (address - 4))
+				addend = (addend - gp) & 0xffffffff;
 			else
 				return c33_reloc_problem (_("Default Data area pointer value is larger than symbol address value."));
 

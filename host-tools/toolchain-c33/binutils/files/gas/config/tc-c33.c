@@ -2548,6 +2548,22 @@ md_assemble (char * str)
                         }
                     }
                 }
+                /* dpoff_l(symbol) as an unsigned immediate: the low six
+                   bits of the symbol's 32-bit offset from __dp, whose
+                   higher bits ext dpoff_h(symbol) and ext dpoff_m(symbol)
+                   carry before the instruction. The C33 Linux ELF ABI
+                   computes a symbol's address as %r15 plus that offset,
+                   with add %rd,dpoff_l(symbol).  */
+                else if ((operand->flags & C33_OPERAND_IMM)
+                         && (strncmp (str, "dpoff_l(", 8) == 0
+                             || strncmp (str, "DPOFF_L(", 8) == 0))
+                {
+                    input_line_pointer = str;
+                    reloc = c33_reloc_prefix_offset ();
+                    expression (& ex);
+                    if (ex.X_op != O_symbol)
+                        errmsg = _("invalid operand");
+                }
                 /* ELSE IF Operand is immidiate ? */
                 else if ((operand->flags & C33_OPERAND_IMM) ||
                         (operand->flags & C33_OPERAND_SIGNED))
