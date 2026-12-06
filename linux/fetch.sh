@@ -1,5 +1,5 @@
 #!/bin/sh
-# Fetch the pinned upstream kernel, musl, Buildroot and TinyCC onto the VM's
+# Fetch the pinned upstream kernel, musl, glibc, Buildroot and TinyCC onto the VM's
 # native filesystem, and make each its revision plus this repository's work.
 set -eu
 
@@ -12,6 +12,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 work=${WR_LINUX_WORK:-${HOME}/wr-linux}
 src=${work}/linux-src
 musl_src=${work}/musl
+glibc_src=${work}/glibc
 buildroot_src=${work}/buildroot
 tinycc_src=${work}/tinycc
 pcc_src=${work}/pcc
@@ -41,6 +42,16 @@ fi
 git -C "${musl_src}" fetch --depth=1 origin "${musl_revision}"
 git -C "${musl_src}" checkout --force --detach FETCH_HEAD
 
+
+set -- $(sed -e 's/#.*//' "${here}/revisions" | awk '$1 == "glibc" { print $2, $3 }')
+glibc_url=$1
+glibc_revision=$2
+if [ ! -d "${glibc_src}/.git" ]; then
+	git clone --depth=1 --branch="${glibc_revision}" "${glibc_url}" "${glibc_src}"
+else
+	git -C "${glibc_src}" fetch --depth=1 origin "${glibc_revision}"
+	git -C "${glibc_src}" checkout --force --detach FETCH_HEAD
+fi
 
 set -- $(sed -e 's/#.*//' "${here}/revisions" | awk '$1 == "buildroot" { print $2, $3 }')
 buildroot_url=$1
@@ -83,4 +94,4 @@ git -C "${pcc_src}" checkout -q --force --detach "${pcc_revision}"
 
 # Each tree becomes exactly its revision plus this repository's patches and
 # overlay; builds do the same before they read a tree.
-"${here}/sync-trees.sh" linux musl buildroot tinycc pcc
+"${here}/sync-trees.sh" linux musl glibc buildroot tinycc pcc

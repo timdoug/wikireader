@@ -1,0 +1,19 @@
+From: Tim Douglas <me@timdoug.com>
+Subject: [PATCH] linux: add c33_set_tls to the system call list
+
+The C33 kernel's c33_set_tls (244) records the thread pointer for the
+calling thread.
+
+Signed-off-by: Tim Douglas <me@timdoug.com>
+
+diff --git a/sysdeps/unix/sysv/linux/syscall-names.list b/sysdeps/unix/sysv/linux/syscall-names.list
+--- a/sysdeps/unix/sysv/linux/syscall-names.list
++++ b/sysdeps/unix/sysv/linux/syscall-names.list
+@@ -56,6 +56,7 @@
+ break
+ breakpoint
+ brk
++c33_set_tls
+ cachectl
+ cacheflush
+ cachestat

@@ -1,5 +1,5 @@
 #!/bin/sh
-# sync-trees.sh [linux] [musl] [buildroot] [tinycc] [pcc]: make each pinned upstream tree
+# sync-trees.sh [linux] [musl] [glibc] [buildroot] [tinycc] [pcc]: make each pinned upstream tree
 # in the VM exactly its revision plus this repository's patches and overlay
 # (sync-tree.py), so that nothing in the VM is a source.  fetch.sh fetches
 # the revisions; every build syncs the trees it reads first.
@@ -8,6 +8,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 work=${WR_LINUX_GUEST_ROOT:-${WR_LINUX_WORK:-${HOME}/wr-linux}}
 linux_src=${WR_LINUX_SOURCE:-$work/linux-src}
 musl_src=${WR_MUSL_SOURCE:-$work/musl}
+glibc_src=${WR_GLIBC_SOURCE:-$work/glibc}
 buildroot_src=${WR_BUILDROOT_SOURCE:-$work/buildroot}
 tinycc_src=${WR_TINYCC_SOURCE:-$work/tinycc}
 pcc_src=${WR_PCC_SOURCE:-$work/pcc}
@@ -20,7 +21,7 @@ ordered() {
 	done | sort | cut -d' ' -f2
 }
 
-[ $# -gt 0 ] || set -- linux musl buildroot tinycc pcc
+[ $# -gt 0 ] || set -- linux musl glibc buildroot tinycc pcc
 for t in "$@"; do
 		case $t in
 		linux)
@@ -31,6 +32,10 @@ for t in "$@"; do
 			python3 "$here/sync-tree.py" "$musl_src" \
 				--overlay "$here/musl/overlay" \
 				$(ordered "$here"/musl/patches/*/*.patch) ;;
+		glibc)
+			python3 "$here/sync-tree.py" "$glibc_src" \
+				--overlay "$here/glibc/overlay" \
+				$(ordered "$here"/glibc/patches/*.patch) ;;
 		buildroot)
 			# Downloaded source tarballs in dl/ are kept.
 			python3 "$here/sync-tree.py" "$buildroot_src" --keep /dl \

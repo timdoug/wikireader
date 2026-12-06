@@ -1,0 +1,37 @@
+#include <inttypes.h>
+#include <signal.h>
+#include <stddef.h>
+#include <sys/ucontext.h>
+
+-- Constants used by the rt_sigprocmask call.
+
+SIG_BLOCK
+SIG_SETMASK
+
+_NSIG8				(_NSIG / 8)
+
+-- Offsets of the fields in the ucontext_t structure.
+#define ucontext(member)	offsetof (ucontext_t, member)
+#define mcontext(member)	ucontext (uc_mcontext.member)
+
+UCONTEXT_LINK			ucontext (uc_link)
+UCONTEXT_MCONTEXT		ucontext (uc_mcontext)
+UCONTEXT_SIGMASK		ucontext (uc_sigmask)
+
+MCONTEXT_R0			mcontext (r[0])
+MCONTEXT_R1			mcontext (r[1])
+MCONTEXT_R2			mcontext (r[2])
+MCONTEXT_R3			mcontext (r[3])
+MCONTEXT_R4			mcontext (r[4])
+MCONTEXT_R5			mcontext (r[5])
+MCONTEXT_R6			mcontext (r[6])
+MCONTEXT_R7			mcontext (r[7])
+MCONTEXT_R8			mcontext (r[8])
+MCONTEXT_R9			mcontext (r[9])
+MCONTEXT_R10			mcontext (r[10])
+MCONTEXT_R11			mcontext (r[11])
+MCONTEXT_R15			mcontext (r[15])
+MCONTEXT_SP			mcontext (sp)
+MCONTEXT_PC			mcontext (pc)
+
+UCONTEXT_SIZE			sizeof (ucontext_t)

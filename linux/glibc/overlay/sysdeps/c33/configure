@@ -1,0 +1,46 @@
+# This file is generated from configure.ac by Autoconf. DO NOT EDIT!
+ # Local configure fragment for sysdeps/c33.
+
+# The C33 assembler takes ; for a comment and ` between statements.
+libc_cv_asm_line_sep='`'
+printf "%s\n" "#define ASM_LINE_SEP $libc_cv_asm_line_sep" >>confdefs.h
+
+
+# glibc runs on the extended core, with its MMU and the C33 Linux ELF ABI.
+# Linux on the PE core lacks an MMU and runs FDPIC programs with musl.
+{ printf "%s\n" "$as_me:${as_lineno-$LINENO}: checking for the C33 Linux ELF ABI" >&5
+printf %s "checking for the C33 Linux ELF ABI... " >&6; }
+if test ${libc_cv_c33_elf_abi+y}
+then :
+  printf %s "(cached) " >&6
+else case e in #(
+  e) cat confdefs.h - <<_ACEOF >conftest.$ac_ext
+/* end confdefs.h.  */
+
+#if !defined __c33mmu__ || defined __FDPIC__
+# error not the C33 Linux ELF ABI
+#endif
+int
+main (void)
+{
+
+  ;
+  return 0;
+}
+_ACEOF
+if ac_fn_c_try_compile "$LINENO"
+then :
+  libc_cv_c33_elf_abi=yes
+else case e in #(
+  e) libc_cv_c33_elf_abi=no ;;
+esac
+fi
+rm -f core conftest.err conftest.$ac_objext conftest.beam conftest.$ac_ext ;;
+esac
+fi
+{ printf "%s\n" "$as_me:${as_lineno-$LINENO}: result: $libc_cv_c33_elf_abi" >&5
+printf "%s\n" "$libc_cv_c33_elf_abi" >&6; }
+if test $libc_cv_c33_elf_abi != yes; then
+  as_fn_error $? "glibc needs the extended core's ELF ABI, -mcore=c33mmu" "$LINENO" 5
+fi
+
