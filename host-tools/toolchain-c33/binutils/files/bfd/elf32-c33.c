@@ -3010,6 +3010,15 @@ c33fdpic_relocate (struct bfd_link_info *info, bfd *input_bfd,
       if (r_type == R_C33_TLS_DTPMOD32 && r_symndx == 0)
         /* The local-dynamic module base has no associated TLS symbol. */
         tls_offset = 0;
+      else if (!dynamic && h != NULL && h->root.type == bfd_link_hash_undefweak)
+        {
+          /* The word for an undefined weak TLS symbol is 0. The variable
+             is absent from the program, and each access is guarded by a
+             test of another symbol (glibc's static locale categories).  */
+          bfd_put_32 (output_bfd, rel->r_addend, contents + rel->r_offset);
+          *unresolved_reloc = false;
+          return 1;
+        }
       else if (local)
         {
           if (tls_sec == NULL || sec == NULL || !(sec->flags & SEC_THREAD_LOCAL))
