@@ -9,10 +9,11 @@
 // Fetch: a 256-byte direct-mapped cache of 16-byte lines in one block RAM
 // that holds each halfword with its address tag. A request registered on
 // one edge is answered in the following cycle. A miss reads the line
-// starting at the missed halfword, each halfword answering a request for it
-// as it arrives and once written, and the following line is then read. A
-// store marks its line index stale, and a complete fill that no store to
-// its line overlapped clears the mark.
+// starting at the missed halfword, from the clock of the miss when no other
+// access waits. Each halfword answers a request for it as it arrives and
+// once written, and the following line is then read. A store marks its line
+// index stale, and a complete fill that no store to its line overlapped
+// clears the mark.
 //
 // Data: a write-through cache of 32 16-byte lines, direct mapped, in two
 // M4K blocks. An access looks up its line in the clock after it is
@@ -259,6 +260,13 @@ module onechipbook12_sdram #(
     wire chain_open = open[w2_addr[11:10]] && open_row[w2_addr[11:10]] == w2_addr[24:12];
     assign beat_hit = state == S_DATA && op == OP_FETCH && beat_valid && !op_stale &&
                       i_addr_q[24:1] == {op_addr[24:4], fill_half};
+    // A fetch miss in this clock. S_IDLE starts its read at once when no
+    // other access waits.
+    wire fetch_miss = i_req_q && !i_ready && !(f_pending && f_line == i_line_q) &&
+                      !(op_busy && op == OP_FETCH && op_addr[24:4] == i_line_q && !op_stale) &&
+                      !(settle != 0 && settle_line == i_line_q);
+    wire [24:0] miss_addr = {i_addr_q[24:1], 1'b0};
+    wire miss_open = open[miss_addr[11:10]] && open_row[miss_addr[11:10]] == miss_addr[24:12];
     task automatic chain_store;
         if (w2_pending && chain_open && !refresh_due && v_pending == 0 && !v_req) begin
             op_addr <= w2_addr;
@@ -338,7 +346,8 @@ module onechipbook12_sdram #(
                 stale[d_addr[7:4]] <= 1;
                 if (settle != 0 && settle_line == d_addr[24:4])
                     settle_fresh <= 0;
-                if (state == S_IDLE ? f_pending && f_line == d_addr[24:4] :
+                if (state == S_IDLE ? (f_pending && f_line == d_addr[24:4]) ||
+                                      (fetch_miss && i_line_q == d_addr[24:4]) :
                     op == OP_FETCH && op_addr[24:4] == d_addr[24:4])
                     op_stale <= 1;
             end
@@ -360,9 +369,7 @@ module onechipbook12_sdram #(
         end
 
         // A fetch miss asks for its line, replacing a queued request.
-        if (i_req_q && !i_ready && !(f_pending && f_line == i_line_q) &&
-            !(op_busy && op == OP_FETCH && op_addr[24:4] == i_line_q && !op_stale) &&
-            !(settle != 0 && settle_line == i_line_q)) begin
+        if (fetch_miss) begin
             f_pending <= 1;
             f_prefetch <= 0;
             f_line <= i_line_q;
@@ -457,6 +464,13 @@ module onechipbook12_sdram #(
                 op_addr <= look_addr;
                 if (read_open)
                     issue(OP_READ, look_addr);
+                else
+                    state <= S_ACT;
+            end else if (fetch_miss) begin
+                op <= OP_FETCH;
+                op_addr <= miss_addr;
+                if (miss_open)
+                    issue(OP_FETCH, miss_addr);
                 else
                     state <= S_ACT;
             end else if (f_pending) begin
