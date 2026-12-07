@@ -537,6 +537,18 @@ signals with `ucontext`, `fork`, `vfork`, `posix_spawn`, `makecontext`
 and `swapcontext`, `dlopen`, and C++ exceptions, `std::thread` and
 `thread_local` destructors.
 
+`tools/guest-run.py` runs any commands on a copy of the ELF image, for
+test programs that qemu-c33 cannot run (robust futex lists, `mq_notify`,
+pidfds): `--install HOST:GUEST` writes files or a directory tree into the
+copy, `--grow MIB` enlarges its file system first, and each command's
+exit status is printed. glibc's own tests run there at their build-tree
+paths, with the build tree's `ld.so` and `--library-path`, and musl's
+libc-test programs with the toolchain's `libc.so` as the loader:
+
+```sh
+kv260/tools/guest-run.py --grow 128 --install DIR:/ "sh /run-tests.sh"
+```
+
 ### On the RTL core
 
 `make -C kv260 rtl-cpu` builds `kv260/build/wremu-kv260-rtl`: `kv260.c`
