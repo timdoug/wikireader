@@ -836,10 +836,25 @@ module c33_core #(
     // switch and its address depend on registers alone, and otherwise in
     // the next.
     // Targets from the register file or the adder wait for the next.
-    wire switch_now = switch_stream &&
-                      !(state == S_EXEC && !delay_pending && (adder_target || !direct)) &&
-                      (state == S_EXEC || state == S_JUMP || state == S_MUL ||
-                       state == S_SHIFT || state == S_RETI3);
+    // fin_now repeats fin for the five states whose switch can request at
+    // once, none of which waits on the data port, so the data port's busy
+    // signals stay off the fetch address path.
+    reg fin_now;
+    always @* begin
+        case (state)
+            S_EXEC: fin_now = exec_go && (d_cls == C_SIMPLE || d_cls == C_HALT ||
+                                          d_cls == C_BRANCH || d_cls == C_JPR ||
+                                          (d_cls == C_STACK && stack_noop));
+            S_JUMP: fin_now = !m_valid && !in_exception;
+            S_MUL: fin_now = count == 0;
+            S_SHIFT: fin_now = 1;
+            S_RETI3: fin_now = !m_valid;
+            default: fin_now = 0;
+        endcase
+    end
+    wire switch_now = ((fin_now && !sequential) || exc_jump ||
+                       (fin_now && fin_delay && !delay_pending && !fin_seq && sequential && avail)) &&
+                      !(state == S_EXEC && !delay_pending && (adder_target || !direct));
 
     // A response in the cycle of a switch, an exception or a failed
     // response is dropped.
