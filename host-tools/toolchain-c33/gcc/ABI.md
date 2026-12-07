@@ -193,7 +193,10 @@ soft-fp; 3.3.2 had no such type.  An argument is passed by reference, a
 pointer to a copy in the argument's slot; a result is returned in memory,
 through the hidden pointer in `%r6`.  A library call's arguments are
 aligned to at most a word, the alignment of the typed C parameters of its
-callee in libgcc.
+callee in libgcc. A complex quad (`TCmode`) argument is passed by
+reference too: by value, the eight words of the argument would reach
+`%r13` and `%r14`, the scratch registers of the `.plt` entries and the
+`__dp` prologue of the C33 Linux ABI.
 
 ### Status: implemented and verified
 
@@ -207,7 +210,7 @@ The whole convention is four hooks in `c33.cc`, and each one mirrors 3.3.2:
 
 | hook | rule |
 |---|---|
-| `c33_pass_by_reference` | false, except a quad (`TFmode`, which 3.3.2 lacks) - 3.3.2 has no such hook |
+| `c33_pass_by_reference` | false, except a quad or complex quad (`TFmode`, `TCmode`, which 3.3.2 lacks) - 3.3.2 has no such hook |
 | `c33_arg_partial_bytes` | always 0 - 3.3.2 has no `FUNCTION_ARG_PARTIAL_NREGS` |
 | `c33_function_arg` | BLKmode -> stack; align by `TYPE_ALIGN` (a no-op); `DFmode` past slot 3 -> stack; else `%r6 + nbytes/4` |
 | `c33_function_arg_advance` | BLKmode adds 0; `DFmode` past slot 3 adds 0; else the rounded mode size |

@@ -147,8 +147,13 @@ c33_pass_by_reference (cumulative_args_t, const function_arg_info &arg)
      library call's stack argument is not safe here: the const libcalls
      computing the other operand store their own arguments in the same
      outgoing area, which the register allocator can make the operand's
-     home.  */
-  return arg.mode == TFmode;
+     home.
+
+     A complex quad (TCmode) is passed by reference too. By value the
+     eight words of the argument would start at an argument register and
+     run into %r13 and %r14, the scratch registers of the .plt entries and
+     the __dp prologue of the C33 Linux ABI.  */
+  return arg.mode == TFmode || arg.mode == TCmode;
 }
 
 /* Return an RTX to represent where argument ARG will be passed to a function.
