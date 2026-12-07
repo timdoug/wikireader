@@ -1,0 +1,27 @@
+# amd64 userland for Quartus Prime Lite 17.0.2 (Ubuntu 18.04, a host of its
+# era). Built and run by setup.sh and run.sh inside the mister-quartus Lima
+# VM; Rosetta executes it.
+FROM --platform=linux/amd64 ubuntu:18.04
+
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        ca-certificates locales less file make perl python3 \
+        libc6 libstdc++6 libgcc1 zlib1g libncurses5 libtinfo5 \
+        libx11-6 libxext6 libxft2 libxrender1 libxtst6 libxi6 libsm6 libice6 \
+        libfreetype6 libfontconfig1 libglib2.0-0 libudev1 \
+    && sed -i 's/^# *en_US.UTF-8/en_US.UTF-8/' /etc/locale.gen && locale-gen \
+    && rm -rf /var/lib/apt/lists/*
+
+ENV LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8
+
+# Without the system libudev preloaded, quartus_map aborts at start under
+# Rosetta ("realloc(): invalid pointer" in udev_enumerate_scan_devices,
+# during the licence host-ID lookup).
+ENV LD_PRELOAD=/lib/x86_64-linux-gnu/libudev.so.1
+
+# Puts Quartus on PATH, then runs the command.
+RUN printf '%s\n' '#!/bin/bash' \
+        'export QUARTUS_ROOTDIR=/opt/intelFPGA_lite/17.0/quartus' \
+        'export PATH=$QUARTUS_ROOTDIR/bin:$PATH' \
+        'exec "$@"' > /usr/local/bin/quartus-env && chmod +x /usr/local/bin/quartus-env
+ENTRYPOINT ["/usr/local/bin/quartus-env"]

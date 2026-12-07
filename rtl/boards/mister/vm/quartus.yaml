@@ -1,0 +1,39 @@
+# Lima VM for Quartus Prime Lite 17.0.2 (x86-64 Linux only), the release
+# MiSTer cores are built with, on an Apple Silicon Mac.
+#
+# The VM is arm64 Ubuntu under Apple's Virtualization framework with Rosetta
+# registered in binfmt_misc. Quartus runs in an amd64 Ubuntu 18.04 container
+# (Containerfile), so every process in it reports x86_64 from uname.
+#
+#   limactl create --name=mister-quartus rtl/boards/mister/vm/quartus.yaml
+#   limactl start mister-quartus
+#   rtl/boards/mister/vm/setup.sh
+#
+# The installers go in /tmp/mister-quartus on the Mac. Quartus is
+# installed on the VM disk in /opt/intelFPGA_lite/17.0 (Cyclone V only).
+
+minimumLimaVersion: 2.0.0
+
+base:
+- template:_images/ubuntu-24.04
+
+vmType: vz
+cpus: 6
+memory: 8GiB
+disk: 40GiB
+
+vmOpts:
+  vz:
+    rosetta:
+      enabled: true
+      binfmt: true
+
+containerd:
+  system: true
+  user: false
+
+mounts:
+- location: "~/wikireader/.claude/worktrees/mister"
+  writable: true
+- location: "/tmp/mister-quartus"
+  writable: true

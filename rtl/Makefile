@@ -51,7 +51,7 @@ ORACLE := $(EMU)/src/c33.c $(EMU)/src/frontend.c $(EMU)/src/model.c
 ORACLE_HEADERS := $(wildcard $(EMU)/src/*.h) $(TABLES) $(EMU)/c33_syscalls.h
 
 .DELETE_ON_ERROR:
-.PHONY: primer-perf primer-sd-dma-test primer-flash-test onechipbook12-test onechipbook12-keyboard-test mister-test
+.PHONY: primer-perf primer-sd-dma-test primer-flash-test onechipbook12-test onechipbook12-keyboard-test mister-test mister-project mister-rbf
 .PHONY: all test test-random test-compiled test-mmu system-sim test-stock primer-display primer-display-test primer-stock primer-stock-test primer-stock-ui-test primer-stock-ddr3 primer-ddr3-test primer-runtime-test primer-touch-test FORCE synth clean
 
 all: test
@@ -376,6 +376,34 @@ $(MISTER_TEST): $(filter-out $(PRIMER_FLASH_RTL),$(MISTER_RTL)) $(MISTER)/sim/al
 
 mister-test: $(MISTER_TEST) $(PRIMER_STOCK)/boot.hex $(PRIMER_STOCK)/ram.hex $(PRIMER_STOCK)/flash.stamp
 	$(MISTER_TEST) $(MISTER_TEST_FLAGS) "$(CARD)" $(MISTER_BUILD)/guest.pgm
+
+# The Quartus project in build/mister/quartus: the framework's sys/, the
+# project files, files.qip listing the fabric, and the $readmemh images at
+# the paths the fabric names.
+MISTER_QUARTUS := $(MISTER_BUILD)/quartus
+MISTER_QUARTUS_SOURCES := $(shell find $(MISTER)/quartus -type f)
+
+mister-project: $(filter-out $(PRIMER_FLASH_RTL),$(MISTER_RTL)) $(MISTER_SYS)/sd_card.sv $(MISTER_QUARTUS_SOURCES) \
+		$(PRIMER_STOCK)/boot.hex $(PRIMER_STOCK)/ram.hex $(PRIMER_STOCK)/flash.stamp $(DECODE) Makefile
+	mkdir -p $(MISTER_QUARTUS)/build/primer-stock
+	rm -rf $(MISTER_QUARTUS)/sys $(MISTER_QUARTUS)/rtl
+	cp -R $(MISTER_SYS) $(MISTER)/quartus/rtl $(MISTER_QUARTUS)/
+	cp $(MISTER)/quartus/WikiReader.qpf $(MISTER)/quartus/WikiReader.qsf $(MISTER)/quartus/WikiReader.srf \
+		$(MISTER)/quartus/WikiReader.sv $(MISTER)/quartus/WikiReader.sdc $(MISTER_QUARTUS)/
+	cp $(PRIMER_STOCK)/boot.hex $(PRIMER_STOCK)/ram.hex $(PRIMER_STOCK)/flash-map.hex $(PRIMER_STOCK)/flash-data.hex \
+		$(MISTER_QUARTUS)/build/primer-stock/
+	{ printf 'set_global_assignment -name SEARCH_PATH "%s"\n' "$(abspath build)"; \
+	  for f in $(abspath $(MISTER_RTL)); do printf 'set_global_assignment -name SYSTEMVERILOG_FILE "%s"\n' "$$f"; done; \
+	  printf 'set_global_assignment -name SYSTEMVERILOG_FILE WikiReader.sv\n'; \
+	  printf 'set_global_assignment -name SDC_FILE WikiReader.sdc\n'; \
+	  printf 'set_global_assignment -name QIP_FILE rtl/pll.qip\n'; } > $(MISTER_QUARTUS)/files.qip
+
+# Compile the core in the Quartus VM (boards/mister/vm): output_files/WikiReader.rbf.
+# Quartus writes its messages to build.log in the project; the errors,
+# critical warnings and each step's result are printed.
+mister-rbf: mister-project
+	cd $(MISTER_QUARTUS) && $(abspath $(MISTER))/vm/run.sh sh -c \
+	    'quartus_sh --flow compile WikiReader > build.log 2>&1; s=$$?; grep -E "^(Error|Critical Warning)|was (un)?successful" build.log; exit $$s'
 
 synth: $(DECODE)
 	$(YOSYS) -Q -p 'read_verilog -sv -Ibuild $(RTL); synth -top c33_core -noabc; check -assert; stat'
