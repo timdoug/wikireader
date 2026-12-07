@@ -51,7 +51,7 @@ ORACLE := $(EMU)/src/c33.c $(EMU)/src/frontend.c $(EMU)/src/model.c
 ORACLE_HEADERS := $(wildcard $(EMU)/src/*.h) $(TABLES) $(EMU)/c33_syscalls.h
 
 .DELETE_ON_ERROR:
-.PHONY: primer-perf primer-sd-dma-test primer-flash-test onechipbook12-test onechipbook12-keyboard-test
+.PHONY: primer-perf primer-sd-dma-test primer-flash-test onechipbook12-test onechipbook12-keyboard-test mister-test
 .PHONY: all test test-random test-compiled test-mmu system-sim test-stock primer-display primer-display-test primer-stock primer-stock-test primer-stock-ui-test primer-stock-ddr3 primer-ddr3-test primer-runtime-test primer-touch-test FORCE synth clean
 
 all: test
@@ -350,6 +350,32 @@ build/onechipbook12-keyboard-test.vvp: $(OCB)/keyboard_test.sv $(OCB)/keyboard.s
 
 onechipbook12-keyboard-test: build/onechipbook12-keyboard-test.vvp
 	$(VVP) $<
+
+# MiSTer: the fabric with the SDRAM module, MiSTer's SPI-mode SD card on
+# hps_io's sector interface and 15 kHz video, booted from FLASH through
+# Grifo against CARD.
+MISTER := boards/mister
+MISTER_BUILD := build/mister
+MISTER_SYS := $(MISTER_BUILD)/Template_MiSTer/sys
+MISTER_RTL := $(RTL) $(BOOT_IO_RTL) $(PRIMER_FLASH_RTL) wikireader_lcdc.sv \
+	$(PRIMER)/top.sv $(PRIMER)/panel_480x272.sv $(OCB)/sdram.sv \
+	$(MISTER)/sd_card.sv $(MISTER)/lane_ram.sv $(MISTER)/input.sv $(MISTER)/video.sv $(MISTER)/system.sv
+MISTER_TEST := $(MISTER_BUILD)/test
+
+$(MISTER_SYS)/sd_card.sv: $(MISTER)/fetch-sys.sh | build
+	$(MISTER)/fetch-sys.sh
+	touch $@
+
+$(MISTER_TEST): $(filter-out $(PRIMER_FLASH_RTL),$(MISTER_RTL)) $(MISTER)/sim/altsyncram.sv $(MISTER)/system_test.cpp \
+		$(PRIMER_STOCK)/flash.stamp $(DECODE) Makefile
+	rm -f $@
+	$(VERILATOR) --cc --exe --build -j $(VERILATOR_JOBS) --Mdir $(MISTER_BUILD)/verilated \
+		--top-module mister_system -Ibuild -O3 -Wno-fatal -Wno-lint -Wno-style -Wno-MULTIDRIVEN \
+		-o $(abspath $@) $(MISTER_RTL) $(MISTER)/sim/altsyncram.sv \
+		$(abspath $(MISTER)/system_test.cpp)
+
+mister-test: $(MISTER_TEST) $(PRIMER_STOCK)/boot.hex $(PRIMER_STOCK)/ram.hex $(PRIMER_STOCK)/flash.stamp
+	$(MISTER_TEST) $(MISTER_TEST_FLAGS) "$(CARD)" $(MISTER_BUILD)/guest.pgm
 
 synth: $(DECODE)
 	$(YOSYS) -Q -p 'read_verilog -sv -Ibuild $(RTL); synth -top c33_core -noabc; check -assert; stat'
