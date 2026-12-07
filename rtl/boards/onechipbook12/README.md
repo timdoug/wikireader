@@ -33,15 +33,26 @@ that writes the EPCS.
 ### SDRAM
 
 The SDRAM runs on the CPU clock at CAS latency 2. Reads are bursts of
-eight, cut short with BURST TERMINATE for the data port's one- and
-two-beat reads, and writes go one column at a time. Each bank keeps its
-last row open. Address bits 9:1 select the column, 11:10 the bank and 24:12
-the row.
+eight and writes go one column at a time. Each bank keeps its last row
+open, an access to an open row goes straight to its READ or WRITE, and the
+write recovery time is waited out only before a PRECHARGE. Address bits
+9:1 select the column, 11:10 the bank and 24:12 the row.
 
-The fetch port reads through two 16-byte line buffers. A miss fills its
-line, and the following line is then read into the other buffer. The data
-port carries one access at a time. A store is answered on the clock after
-it is accepted, and the port stays busy until the store reaches the SDRAM.
+The fetch port reads through a 256-byte direct-mapped cache of 16-byte
+lines in one M4K block, each halfword stored with its address tag. A
+request is answered in the clock after it is registered. A miss reads its
+line starting at the missed halfword, each halfword answering requests as
+soon as it is written, and the following line is then read. A store marks
+its line index stale, and a fill that no store to its line overlapped
+clears the mark.
+
+The data port reads through a 512-byte write-through cache of 16-byte
+lines, direct mapped, with its tags and data in two M4K blocks. A read hit
+is answered two clocks after it is accepted. A read miss reads the line,
+its own halfwords first, and is answered once they arrive. A store updates
+a line it hits, is answered on the clock after it is accepted, and waits
+in a one-entry buffer for its WRITE while reads that hit go ahead.
+
 The display reads a guest row's two 16-byte lines at the start of each
 scan of that row into an 8×32 block RAM.
 
@@ -49,14 +60,15 @@ scan of that row into an 8×32 block RAM.
 
 The board builds `rtl/c33_core_mc.sv`, a multi-cycle C33 core, in place of
 the pipelined `c33_core.sv`. It executes one instruction at a time, in one
-or more steps sharing one 32-bit adder. A fetch unit keeps two halfwords
-queued ahead, and an instruction that continues in sequence enters execute
-on the last step of the one before, decoded into registers. Direct branch
-targets are added during decode, so a taken branch requests its target in
+or more steps. A fetch unit keeps up to three halfwords queued ahead,
+decode reads only the queue's head register, and an instruction that
+continues in sequence enters execute on the last step of the one before,
+decoded into registers. Direct branch targets are added during decode, so a taken branch requests its target in
 its own execute step, and a taken delayed branch switches the fetch stream
 to its target while the delay slot executes. The register file is two
-16×32 M4K blocks with a write bypass. Multiplies take 33 clocks and shifts
-move eight or one bits a clock. The core's tests run against it with
+16×32 M4K blocks with a write bypass. A barrel shifter does any shift or
+rotate in one clock, and a radix-4 Booth multiplier takes two multiplier
+bits a clock (17 clocks). The core's tests run against it with
 `make test test-compiled test-random C33_TEST_CORE=c33_core_mc.sv`.
 
 The fabric's `LANE_RAM` option builds the 22 KB internal RAM from four
@@ -70,7 +82,7 @@ The fabric's `SHARED_REG_RAM` option reads the LCD, GPIO, interrupt,
 clock and SDRAM registers back from one 128×32 M4K block. Its read
 address is registered from each request as it is accepted, and a write
 merges its byte lanes into the word read. `TIMER_CHANNELS` leaves out
-timer channel 4, which Grifo, Linux and NuttX leave unused.
+timer channels 3 and 4, which Grifo, Linux and NuttX leave unused.
 
 ### Boot flash
 
@@ -126,7 +138,15 @@ dots and black border. The test passes at Grifo's entry; with
 `OCB_TEST_FLAGS="--until TEXT"` it runs on until the console shows TEXT,
 and `--run CLOCKS` runs that many clocks past the entry. It writes the last
 frame's guest image to `build/onechipbook12/guest.pgm` and the whole screen
-to `screen.pgm`.
+to `screen.pgm`. Past Grifo's entry it prints the core's clocks by state,
+its memory steps by region and the data cache's read hits and misses.
+
+On the board model at 42.95 MHz, against wremu's model of the device:
+
+| Workload | Board model | wremu |
+| --- | --- | --- |
+| zim.app, Wikivoyage Paris, `screen_us` | 3.36 s | 3.41 s |
+| Linux, kernel start to shell prompt | 6.51 s | 5.65 s |
 
 ### Programming the EPCS
 
@@ -250,37 +270,37 @@ The board system fits the EP1C12Q240C8:
 
 | Quartus II 11.0, standard fit | Result |
 | --- | --- |
-| Logic elements | 10,265 of 12,060 (85%) |
-| M4K blocks | 50 of 52 |
+| Logic elements | 11,151 of 12,060 (92%) |
+| M4K blocks | 52 of 52 |
 | Pins | 86 of 173 |
-| CPU clock fmax | 32.92 MHz, against 42.95 MHz constrained |
+| CPU clock | meets 42.95 MHz, 0.257 ns setup slack (fmax 43.43 MHz) |
 | Pixel clock | meets 64.43 MHz |
 
-The slowest CPU paths run from the instruction register through decode
-and the adder into ALR, PSR, the prefix bits and the register file, all
-in the one execute clock. The full flow takes about 25 minutes under
-emulation.
+The slowest CPU paths run from the instruction register and PSR through
+a conditional branch's test into the fetch address and the internal RAM's
+block select. The full flow takes about 25 minutes under emulation.
 
 Synthesis by entity:
 
 | Entity | Logic elements |
 | --- | --- |
-| Whole design | 10,855 |
-| CPU core (`c33_core_mc.sv`) | 2,859 |
-| Peripherals (`wikireader_boot_io`) | 4,398 |
-| – 16-bit timers (five channels) | 1,388 |
-| – SD DMA | 1,120 |
-| – SPI | 522 |
-| – consoles | 396 |
-| – interrupt controller | 336 |
-| – GPIO | 210 |
-| Fabric glue, boot ROM and shared register RAM | 1,362 |
-| SDRAM controller | 1,004 |
-| LCD controller | 574 |
+| Whole design | 12,330 |
+| CPU core (`c33_core_mc.sv`) | 3,630 |
+| Peripherals (`wikireader_boot_io`) | 3,992 |
+| – 16-bit timers (four channels) | 1,151 |
+| – SD DMA | 961 |
+| – SPI | 523 |
+| – consoles | 398 |
+| – interrupt controller | 340 |
+| – GPIO | 209 |
+| Fabric glue, boot ROM and shared register RAM | 1,562 |
+| Internal RAM read multiplexers | 583 |
+| SDRAM controller | 1,368 |
+| LCD controller | 571 |
 | Keyboard and VGA | 623 |
 
 The M4K blocks hold the internal RAM (44), the register file (2), the
-shared register RAM, the SDRAM controller's fetch lines and display
-buffer, and the VGA row buffer. Cyclone I has no LUT RAM, so every
-register array either fills a whole M4K block or becomes flip-flops, and
-Quartus builds RAMs of eight words from logic.
+shared register RAM, the SDRAM controller's fetch cache, data cache tags,
+data cache and display buffer, and the VGA row buffer. Cyclone I has no
+LUT RAM, so every register array either fills a whole M4K block or becomes
+flip-flops, and Quartus builds RAMs of eight words from logic.
