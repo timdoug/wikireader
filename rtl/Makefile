@@ -36,7 +36,10 @@ PRIMER_CACHE_INDEX_BITS ?= 10
 PRIMER_SD_DMA ?= 1
 PRIMER_STOCK_VARIANT := $(if $(filter-out 10,$(PRIMER_CACHE_INDEX_BITS)),-cache$(PRIMER_CACHE_INDEX_BITS))$(if $(filter 0,$(PRIMER_SD_DMA)),-no-sd-dma)
 CORE_WIDE_FETCH ?= 0
-C33_TEST_VVP := build/c33_test$(if $(filter 1,$(CORE_WIDE_FETCH)),-wide,).vvp
+# The core the c33_test targets check: c33_core.sv (pipelined) or
+# c33_core_mc.sv (multi-cycle).
+C33_TEST_CORE ?= c33_core.sv
+C33_TEST_VVP := build/c33_test$(if $(filter-out c33_core.sv,$(C33_TEST_CORE)),-$(basename $(C33_TEST_CORE)))$(if $(filter 1,$(CORE_WIDE_FETCH)),-wide,).vvp
 PRIMER_PERF_VVP := build/primer-perf$(if $(filter 1,$(CORE_WIDE_FETCH)),-wide,).vvp
 PRIMER_PERF_MHZ ?= 60
 PRIMER_PERF_DDR_READ_CLOCKS ?= 5
@@ -62,8 +65,8 @@ $(DECODE): gen_decode.py $(TABLES) | build
 build/reference: reference.c $(ORACLE) $(ORACLE_HEADERS) | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ reference.c $(ORACLE) $(LDFLAGS)
 
-$(C33_TEST_VVP): $(RTL) c33_test.sv $(DECODE)
-	$(IVERILOG) -g2012 -Wall -Ibuild -s c33_test -Pc33_test.WIDE_FETCH=$(CORE_WIDE_FETCH) -o $@ $(RTL) c33_test.sv
+$(C33_TEST_VVP): $(C33_TEST_CORE) c33_test.sv $(DECODE)
+	$(IVERILOG) -g2012 -Wall -Ibuild -s c33_test -Pc33_test.WIDE_FETCH=$(CORE_WIDE_FETCH) -o $@ $(C33_TEST_CORE) c33_test.sv
 
 test: build/reference $(C33_TEST_VVP)
 	build/reference build/ram.bin > build/trace.txt
