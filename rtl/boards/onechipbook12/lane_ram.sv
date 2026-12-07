@@ -3,8 +3,8 @@
 // Quartus gets three explicit altsyncrams in eleven M4K blocks: the first
 // 4,096 bytes as eight 4096x1 blocks, the next 1,024 as two 1024x4 blocks
 // and the last 512 as one 512x8 block. Each port's output then passes a
-// three-way multiplexer, where eleven 512x8 blocks in depth need an
-// eleven-way one. Quartus 11 takes far longer to infer the RAM from an
+// three-way multiplexer. With eleven 512x8 blocks in depth the multiplexer
+// is eleven-way. Quartus 11 takes far longer to infer the RAM from an
 // array.
 // Simulation uses the array.
 module fabric_lane_ram (
