@@ -605,10 +605,15 @@ struct cum_arg
 
 #define EPILOGUE_USES(REGNO) 0
 
-/* Output assembler code to FILE to increment profiler label # LABELNO
-   for profiling a function entry.  */
+/* With -pg, each function calls _mcount (frompc) on entry, with the
+   function's return address as the argument. The call is emitted as RTL
+   at expand time (c33_profile_hook), after the incoming arguments are
+   copied to pseudos, so the arguments are kept across the call. The
+   function's own address is the return address of the call to _mcount.  */
 
+#define PROFILE_HOOK(LABEL) c33_profile_hook ()
 #define FUNCTION_PROFILER(FILE, LABELNO) ;
+#define NO_PROFILE_COUNTERS 1
 
 /* Length in units of the trampoline for entering a nested function.  */
 

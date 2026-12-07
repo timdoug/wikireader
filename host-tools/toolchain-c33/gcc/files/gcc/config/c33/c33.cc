@@ -2201,6 +2201,16 @@ c33_return_addr (int count)
      there is no register holding it -- it sits just above the frame.  */
   return gen_rtx_MEM (Pmode, plus_constant (Pmode, arg_pointer_rtx, -4));
 }
+
+/* Implement PROFILE_HOOK: call _mcount with the return address.  */
+
+void
+c33_profile_hook (void)
+{
+  rtx ra = copy_to_mode_reg (Pmode, c33_return_addr (0));
+  emit_library_call (gen_rtx_SYMBOL_REF (Pmode, "_mcount"), LCT_NORMAL,
+		     VOIDmode, ra, Pmode);
+}
 
 /* Implement TARGET_ASM_INIT_SECTIONS.  */
 

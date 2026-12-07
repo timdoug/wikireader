@@ -628,6 +628,9 @@ and for calls between modules carry over, with these differences:
 - **A function pointer is an entry address**, in the pool, in data and in
   the unwind tables. An indirect call is `call %rP`, and the caller restores
   `%r15` after it.
+- **`-pg`** makes each function call `_mcount` on entry, after the incoming
+  arguments are copied, with the function's return address as the argument.
+  The return address of that call identifies the function.
 - **The `.plt`** is 16-byte entries, each of which reaches a `.got.plt`
   slot PC-relative and jumps through it, with `%r14` and `%r15` as scratch:
 
