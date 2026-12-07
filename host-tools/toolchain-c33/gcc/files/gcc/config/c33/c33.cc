@@ -1566,10 +1566,44 @@ c33_shift_out (rtx old, rtx old_word, rtx mask, rtx shift)
     emit_move_insn (old, field);
 }
 
+/* Emit a memory barrier (c33_memory_barrier in c33.md).  */
+
+void
+c33_emit_memory_barrier (void)
+{
+  rtx mem = gen_rtx_MEM (BLKmode, gen_rtx_SCRATCH (Pmode));
+  MEM_VOLATILE_P (mem) = 1;
+  emit_insn (gen_c33_memory_barrier (mem));
+}
+
+/* The barrier before an atomic operation with memory model MODEL: release
+   semantics keep earlier accesses before it.  */
+
+static void
+c33_pre_atomic_barrier (enum memmodel model)
+{
+  if (is_mm_release (model) || is_mm_acq_rel (model) || is_mm_seq_cst (model))
+    c33_emit_memory_barrier ();
+}
+
+/* The barrier after it: acquire semantics keep later accesses after it.  */
+
+static void
+c33_post_atomic_barrier (enum memmodel model)
+{
+  if (is_mm_consume (model) || is_mm_acquire (model) || is_mm_acq_rel (model)
+      || is_mm_seq_cst (model))
+    c33_emit_memory_barrier ();
+}
+
+/* Expand atomic_compare_and_swap<mode>. The barriers follow the success
+   model, which is at least as strong as the failure model.  */
+
 void
 c33_expand_compare_and_swap (rtx operands[])
 {
   machine_mode mode = GET_MODE (operands[2]);
+  enum memmodel model = memmodel_from_int (INTVAL (operands[6]));
   rtx addr = force_reg (Pmode, XEXP (operands[2], 0));
   rtx expected = force_reg (SImode, convert_modes (SImode, mode,
 						   operands[3], 1));
@@ -1577,6 +1611,7 @@ c33_expand_compare_and_swap (rtx operands[])
 						  operands[4], 1));
   rtx old = gen_reg_rtx (SImode);
 
+  c33_pre_atomic_barrier (model);
   if (TARGET_C33_MMU && mode == SImode)
     emit_insn (gen_c33_llsc_cas (old, addr, expected, desired));
   else if (TARGET_C33_MMU)
@@ -1592,6 +1627,7 @@ c33_expand_compare_and_swap (rtx operands[])
     }
   else
     emit_insn (gen_c33_cas (mode, old, addr, expected, desired));
+  c33_post_atomic_barrier (model);
   emit_move_insn (operands[1], gen_lowpart (mode, old));
   emit_store_flag_force (operands[0], EQ, old, expected, SImode, 1, 1);
 }
@@ -1603,11 +1639,13 @@ void
 c33_expand_exchange (rtx operands[])
 {
   machine_mode mode = GET_MODE (operands[1]);
+  enum memmodel model = memmodel_from_int (INTVAL (operands[3]));
   rtx addr = force_reg (Pmode, XEXP (operands[1], 0));
   rtx old = gen_reg_rtx (SImode);
   rtx value = force_reg (SImode, convert_modes (SImode, mode,
 						operands[2], 1));
 
+  c33_pre_atomic_barrier (model);
   if (TARGET_C33_MMU && mode == SImode)
     emit_insn (gen_c33_llsc_xchg (old, addr, value));
   else if (TARGET_C33_MMU)
@@ -1622,6 +1660,7 @@ c33_expand_exchange (rtx operands[])
     }
   else
     emit_insn (gen_c33_xchg (mode, old, addr, value));
+  c33_post_atomic_barrier (model);
   emit_move_insn (operands[0], gen_lowpart (mode, old));
 }
 

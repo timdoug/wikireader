@@ -346,6 +346,11 @@ scratch:
   interrupts, so the same operations are `ll.w`/`sc.w` loops. A byte or a
   halfword is updated inside the aligned word holding it: the loop compares
   and replaces only the field's bits.
+* The memory model of each operation is kept. Release semantics put a barrier
+  before the sequence and acquire semantics one after it, and
+  `__atomic_thread_fence` is the same barrier. On the extended core the
+  barrier is `fence` (kv260/MMU.md section 7); on the PE core, a single core,
+  it is a compiler barrier and emits no instruction.
 
 ## Native Linux TLS
 
