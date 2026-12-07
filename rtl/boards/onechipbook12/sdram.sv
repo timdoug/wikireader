@@ -96,8 +96,9 @@ module onechipbook12_sdram #(
     // Display line buffer
     // ------------------------------------------------------------------
     // A word is written once its upper halfword arrives, so the buffer is
-    // one 8x32 block RAM.
-    reg [31:0] video_ram [0:7];
+    // one 32-bit block RAM. Quartus builds RAMs of eight words from logic,
+    // so it is declared with sixteen.
+    (* ramstyle = "M4K" *) reg [31:0] video_ram [0:15];
     reg video_we;
     reg [2:0] video_waddr;
     reg [31:0] video_wdata;
@@ -105,9 +106,9 @@ module onechipbook12_sdram #(
     reg [31:0] video_q;
     always @(posedge clk)
         if (video_we)
-            video_ram[video_waddr] <= video_wdata;
+            video_ram[{1'b0, video_waddr}] <= video_wdata;
     always @(negedge clk)
-        video_q <= video_ram[v_index];
+        video_q <= video_ram[{1'b0, v_index}];
     assign v_word = video_q;
 
     // ------------------------------------------------------------------

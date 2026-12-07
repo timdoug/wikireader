@@ -1,7 +1,8 @@
 // One byte lane of the fabric's internal RAM: 5,632 bytes, port A read
 // only, port B read and write, both read through an address register.
-// Quartus gets an explicit altsyncram, which takes eleven 512x8 M4K blocks;
-// Quartus 11 takes far longer to infer the same RAM from an array.
+// Quartus gets an explicit altsyncram of eleven 512x8 M4K blocks. Without
+// maximum_depth the fitter builds it from twelve. Quartus 11 takes far
+// longer to infer the same RAM from an array.
 // Simulation uses the array.
 module fabric_lane_ram (
     input  wire        clk,
@@ -28,7 +29,7 @@ module fabric_lane_ram (
 `else
     altsyncram #(
         .intended_device_family("Cyclone"), .lpm_type("altsyncram"),
-        .operation_mode("BIDIR_DUAL_PORT"), .ram_block_type("M4K"),
+        .operation_mode("BIDIR_DUAL_PORT"), .ram_block_type("M4K"), .maximum_depth(512),
         .width_a(8), .widthad_a(13), .numwords_a(5632),
         .width_b(8), .widthad_b(13), .numwords_b(5632),
         .outdata_reg_a("UNREGISTERED"), .outdata_reg_b("UNREGISTERED"),
