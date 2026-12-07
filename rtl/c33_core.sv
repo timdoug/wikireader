@@ -9,7 +9,11 @@ module c33_core #(
     parameter [31:0] RESET_TTBR = 32'h00c0_0000,
     // Register the barrel shifter output and write it in a second cycle.
     parameter SHIFT_REGISTERED = 0,
-    parameter WIDE_FETCH = 0
+    parameter WIDE_FETCH = 0,
+    // Multiply eight multiplier bits a clock in a 33x9 array instead of
+    // one 33x33 array: mlt.w takes six clocks and mlt.h four (silicon
+    // takes seven and five).
+    parameter ITERATIVE_MULTIPLY = 0
 ) (
     input  wire        clk,
     input  wire        reset,
@@ -459,6 +463,11 @@ module c33_core #(
     reg exc_irq;
     reg [3:0] exc_level;
     reg [63:0] mul_q;
+    reg signed [32:0] mul_lhs;
+    reg [32:0] mul_rhs;
+    reg signed [63:0] mul_acc;
+    reg [2:0] mul_steps;
+    reg mul_first;
     reg [31:0] shift_q;
 
     // Memory stage
@@ -551,6 +560,12 @@ module c33_core #(
     wire signed [32:0] multiply_rhs = half_multiply ?
         {{17{signed_half && x_b[15]}}, x_b[15:0]} : {signed_word && x_b[31], x_b};
     wire [63:0] product = multiply_lhs * multiply_rhs;
+    // The iterative multiplier starts at the multiplier's top byte, signed
+    // ({sign, bits 31:24} for mlt.w, {sign, bits 15:8} for mlt.h), and adds
+    // the lower bytes, unsigned, below it one clock at a time.
+    wire signed [9:0] mul_chunk = mul_first ? {mul_rhs[32], mul_rhs[32:24]} : {2'b0, mul_rhs[31:24]};
+    wire signed [42:0] mul_partial = mul_lhs * mul_chunk;
+    wire [63:0] mul_result = ITERATIVE_MULTIPLY ? mul_acc : mul_q;
 
     reg condition_met;
     always @* begin
@@ -805,7 +820,8 @@ module c33_core #(
                 end
                 finish = 1;
             end
-            X_MUL, X_SHIFT: finish = 1;
+            X_MUL: if (!ITERATIVE_MULTIPLY || mul_steps == 0) finish = 1;
+            X_SHIFT: finish = 1;
             X_RETI1: begin
                 req = 1;
                 req_dest = M_TMP;
@@ -1349,7 +1365,20 @@ module c33_core #(
                 nmi_pending <= 1;
             if (sleeping && (wake || irq_valid || nmi_pending))
                 sleeping <= 0;
-            mul_q <= product;
+            if (!ITERATIVE_MULTIPLY) begin
+                mul_q <= product;
+            end else if (xs == X_RUN) begin
+                mul_lhs <= multiply_lhs;
+                mul_rhs <= half_multiply ? multiply_rhs << 16 : multiply_rhs;
+                mul_acc <= 0;
+                mul_steps <= half_multiply ? 3'd2 : 3'd4;
+                mul_first <= 1;
+            end else if (xs == X_MUL && mul_steps != 0) begin
+                mul_acc <= (mul_acc <<< 8) + {{21{mul_partial[42]}}, mul_partial};
+                mul_rhs <= mul_rhs << 8;
+                mul_steps <= mul_steps - 3'd1;
+                mul_first <= 0;
+            end
             shift_q <= shift_result;
 
             // Memory stage
@@ -1535,10 +1564,10 @@ module c33_core #(
                     end
                     X_BIT: if (x_op == OP_BTST)
                         psr[Z] <= (tmp_d[7:0] & bit_mask) == 0;
-                    X_MUL: begin
-                        alr <= mul_q[31:0];
+                    X_MUL: if (!ITERATIVE_MULTIPLY || mul_steps == 0) begin
+                        alr <= mul_result[31:0];
                         if (!half_multiply)
-                            ahr <= mul_q[63:32];
+                            ahr <= mul_result[63:32];
                     end
                     X_SHIFT: begin
                         psr[N] <= shift_q[31];

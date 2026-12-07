@@ -23,6 +23,7 @@ that writes the EPCS.
 | `epcs_flash.sv` | The guest's boot flash in the EPCS4 |
 | `vga_1024x768.sv` | 1024×768 VGA with the guest image at three times its size |
 | `keyboard.sv` | PS/2 keyboard as the WikiReader's buttons and touch panel |
+| `lane_ram.sv` | One byte lane of the internal RAM, an explicit `altsyncram` |
 | `board.tcl`, `board.sdc`, `board.sh` | Quartus project, timing constraints and build script |
 | `system_test.cpp`, `sim/cyclone_asmiblock.sv` | Verilator boot test and EPCS model |
 | `keyboard_test.sv` | Keyboard testbench |
@@ -41,7 +42,19 @@ line, and the following line is then read into the other buffer. The data
 port carries one access at a time. A store is answered on the clock after
 it is accepted, and the port stays busy until the store reaches the SDRAM.
 The display reads a guest row's two 16-byte lines at the start of each
-scan of that row.
+scan of that row into an 8×32 block RAM.
+
+### Internal RAM and multiplier
+
+The fabric's `LANE_RAM` option builds the 22 KB internal RAM from four
+byte-lane modules, and this board's `lane_ram.sv` makes each lane an
+explicit `altsyncram` of eleven 512×8 M4K blocks. Quartus 11 maps the
+explicit RAM in under a minute. It ran for over ten minutes without
+finishing on the same RAM written as an array.
+
+The core's `ITERATIVE_MULTIPLY` option replaces the 33×33 multiplier array
+with a 33×9 array that takes eight multiplier bits a clock: mlt.w takes six
+clocks and mlt.h four, against seven and five on the S1C33E07.
 
 ### Boot flash
 
@@ -209,3 +222,35 @@ fetch address (`q_pc`, `q_insn`, `ag_offset`). Under emulation on an M-series Ma
 the whole compile takes about 11 minutes: synthesis 2.5, the fitter 8.5.
 
 The first board build runs the CPU at 42.95 MHz, twice the crystal.
+
+## Board synthesis
+
+`board.sh` runs the whole flow and ends with `onechipbook12.rpd`, the
+image `tools/ocb-epcs` writes. `board.sh map` stops after synthesis, about
+nine minutes under emulation, and prints the logic element and memory
+totals. Outputs go to `/private/tmp/q11/work/board`.
+
+The board system doesn't fit the EP1C12 yet. Synthesis with the explicit
+internal RAM and the single-cycle multiplier:
+
+| Entity | Logic elements |
+| --- | --- |
+| Whole design | 17,812 of 12,060 |
+| CPU core | 7,907 |
+| – register file (two banks of 16×32 flip-flops) | 2,412 |
+| – multiplier | 1,310 |
+| Peripherals (`wikireader_boot_io`) | 6,329 |
+| – 16-bit timers (six channels) | 1,647 |
+| – interrupt controller | 1,260 |
+| – SD DMA | 1,134 |
+| – register storage (`wikireader_reg_ram`, three instances) | 1,647 |
+| – SPI, consoles, GPIO | 1,219 |
+| Fabric glue | 1,316 |
+| SDRAM controller | 956 |
+| LCD controller | 646 |
+| Keyboard and VGA | 623 |
+
+That synthesis also used 57 M4K blocks, against the device's 52: 44 for
+the internal RAM, and one each for every byte lane of the GPIO and LCD
+register RAMs, which hold 32 and 64 bytes. Cyclone I has no LUT RAM, so
+every register array either fills a whole M4K block or becomes flip-flops.

@@ -60,7 +60,7 @@ module onechipbook12_system #(
     );
 
     wikireader_primer20k_soc #(
-        .STOCK_BOOT(1), .SD_DMA(1), .LANE_RAM(1), .CLOCK_HZ(CLOCK_HZ)
+        .STOCK_BOOT(1), .SD_DMA(1), .LANE_RAM(1), .ITERATIVE_MULTIPLY(1), .CLOCK_HZ(CLOCK_HZ)
     ) soc (
         .clk(clk), .reset_n(reset_n), .reset(reset), .led_n(led_n),
         .scan_fetch(fetch), .scan_load(load), .scan_row_start(row_start),

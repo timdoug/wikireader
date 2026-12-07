@@ -95,19 +95,20 @@ module onechipbook12_sdram #(
     // ------------------------------------------------------------------
     // Display line buffer
     // ------------------------------------------------------------------
-    reg [15:0] video_ram [0:15];
+    // A word is written once its upper halfword arrives, so the buffer is
+    // one 8x32 block RAM.
+    reg [31:0] video_ram [0:7];
     reg video_we;
-    reg [3:0] video_waddr;
-    reg [15:0] video_wdata;
-    reg [15:0] video_lo, video_hi;
+    reg [2:0] video_waddr;
+    reg [31:0] video_wdata;
+    reg [15:0] video_low_half;
+    reg [31:0] video_q;
     always @(posedge clk)
         if (video_we)
             video_ram[video_waddr] <= video_wdata;
-    always @(negedge clk) begin
-        video_lo <= video_ram[{v_index, 1'b0}];
-        video_hi <= video_ram[{v_index, 1'b1}];
-    end
-    assign v_word = {video_hi, video_lo};
+    always @(negedge clk)
+        video_q <= video_ram[v_index];
+    assign v_word = video_q;
 
     // ------------------------------------------------------------------
     // Requests
@@ -384,9 +385,10 @@ module onechipbook12_sdram #(
                         fill_wdata <= dq;
                     end
                     OP_VIDEO: begin
-                        video_we <= 1;
-                        video_waddr <= {op_second, beat_index[2:0]};
-                        video_wdata <= dq;
+                        video_low_half <= dq;
+                        video_we <= beat_index[0];
+                        video_waddr <= {op_second, beat_index[2:1]};
+                        video_wdata <= {dq, video_low_half};
                     end
                     default: begin
                         if (beat_index == 0)
