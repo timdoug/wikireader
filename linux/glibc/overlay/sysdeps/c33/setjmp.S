@@ -22,13 +22,13 @@
 /* int setjmp (jmp_buf env): __sigsetjmp (env, 1).  */
 ENTRY (setjmp)
 	ld.w	%r7,1
-	xjp	__sigsetjmp
+	xjp	HIDDEN_JUMPTARGET (__sigsetjmp)
 END (setjmp)
 
 /* int _setjmp (jmp_buf env): __sigsetjmp (env, 0).  */
 ENTRY (_setjmp)
 	ld.w	%r7,0
-	xjp	__sigsetjmp
+	xjp	HIDDEN_JUMPTARGET (__sigsetjmp)
 END (_setjmp)
 libc_hidden_def (_setjmp)
 
@@ -50,4 +50,4 @@ ENTRY (__sigsetjmp)
 	xld.w	[%r6+JB_PC*4],%r4
 	xjp	__sigjmp_save
 END (__sigsetjmp)
-libc_hidden_def (__sigsetjmp)
+hidden_def (__sigsetjmp)
