@@ -250,6 +250,9 @@ internal RAM and the single-cycle multiplier:
 | LCD controller | 646 |
 | Keyboard and VGA | 623 |
 
+With `ITERATIVE_MULTIPLY` the multiplier takes 355 logic elements and the
+whole design 17,050.
+
 That synthesis also used 57 M4K blocks, against the device's 52: 44 for
 the internal RAM, and one each for every byte lane of the GPIO and LCD
 register RAMs, which hold 32 and 64 bytes. Cyclone I has no LUT RAM, so
