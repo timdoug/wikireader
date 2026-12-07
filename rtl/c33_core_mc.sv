@@ -1379,7 +1379,7 @@ module c33_core #(
     // 30 repeats a failed request, 31 holds a request in flight. S_EXEC
     // held by load_hold is 18 for a multi-step instruction, 19 for the
     // pending write, 14 for a load to an operand and 20 for one that has
-    // been in flight for two clocks or more.
+    // been in flight for two clocks or more. 21 is a sleep.
     reg refetch;
     reg [3:0] load_age;
     always @(posedge clk)
@@ -1393,8 +1393,17 @@ module c33_core #(
         else if (fetch_failed)
             refetch <= 1;
     wire [4:0] profile_state /* verilator public_flat_rd */ =
+        sleeping ? 5'd21 :
         state == S_EXEC && load_hold ? (!one_step ? 5'd18 : !(m_idx == rd || m_idx == rs) ? 5'd19 : load_age >= 2 ? 5'd20 : 5'd14) :
         state != S_WAITI ? state : fetch_failed ? 5'd1 : fa_valid ? 5'd31 : refetch ? 5'd30 : 5'd0;
+    // Fetch stream switches by kind: 1 a taken conditional branch, 2 an
+    // unconditional direct one, 3 one through a register, 4 a call or
+    // return from a later step, 5 an exception; bit 3 a delayed one.
+    wire [3:0] profile_redirect /* verilator public_flat_rd */ =
+        !switch_stream ? 4'd0 :
+        {fin_delay && !exc_jump,
+         exc_jump ? 3'd5 : state != S_EXEC ? 3'd4 : !(d_cls == C_BRANCH && direct) ? 3'd3 :
+         ir[12:9] >= 4 && ir[12:9] <= 13 ? 3'd1 : 3'd2};
     // The data address, to divide memory steps by region.
     wire [31:0] profile_addr /* verilator public_flat_rd */ = mar;
     // Memory instructions entering execute: bit 2 one enters, bit 1 it is

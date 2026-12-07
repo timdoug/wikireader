@@ -405,6 +405,7 @@ int main(int argc, char **argv)
     // SDRAM data reads that miss (0) and hit (1) the data cache.
     uint64_t read_lookups[2] = {};
     uint64_t fetch_wait[16] = {};
+    uint64_t redirects[16] = {};
     // Memory instructions by SP-relative (bit 1) and store (bit 0).
     uint64_t memory_ops[4] = {};
     // Issue clocks of loads (0) and stores (1) by region.
@@ -454,6 +455,7 @@ int main(int argc, char **argv)
             }
             retired += sys.retire_valid;
             unsigned lookup = sys.rootp->onechipbook12_system__DOT__sdram__DOT__profile_lookup;
+            ++redirects[sys.rootp->onechipbook12_system__DOT__soc__DOT__core__DOT__profile_redirect & 15];
             if (step == 1 || step == 30 || step == 31)
                 ++fetch_wait[sys.rootp->onechipbook12_system__DOT__sdram__DOT__profile_sdram & 15];
             if (lookup & 2)
@@ -517,6 +519,11 @@ int main(int argc, char **argv)
         for (int i = 0; i < 32; ++i)
             if (state_clocks[i])
                 std::printf(" %d:%.1f%%", i, 100.0 * double(state_clocks[i]) / double(total));
+        std::printf("\n");
+        std::printf("Fetch stream switches per 100 words:");
+        for (int i = 1; i < 16; ++i)
+            if (redirects[i])
+                std::printf(" %x:%.2f", i, 100.0 * double(redirects[i]) / double(retired));
         std::printf("\n");
         std::printf("Fetch waits by SDRAM state:");
         for (int i = 0; i < 16; ++i)
