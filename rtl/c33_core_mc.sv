@@ -44,6 +44,7 @@ module c33_core #(
     output wire [31:0] d_wdata,
     input  wire        d_busy,
     input  wire        d_ready,
+    input  wire        d_early,
     input  wire [31:0] d_rdata,
 
     input  wire        irq_valid,
@@ -454,9 +455,12 @@ module c33_core #(
     wire m_done = m_valid && d_ready;
     // A request on d_req this cycle is accepted.
     wire can_issue = !reset && !d_busy && advance;
-    wire load_gpr = m_done && m_dest == M_GPR;
+    // m_early marks a load whose data arrived with d_early, ahead of its
+    // d_ready.
+    reg m_early;
+    wire load_gpr = m_done && m_dest == M_GPR && !m_early;
     // A load into a general register is in flight.
-    wire load_pending = m_valid && m_dest == M_GPR;
+    wire load_pending = m_valid && m_dest == M_GPR && !m_early;
 
     // ------------------------------------------------------------------
     // Adder and the other datapath units
@@ -960,6 +964,9 @@ module c33_core #(
     assign rf_en = w1_en || p_written;
     assign rf_idx = step_writes ? w1_idx : p_idx;
     assign rf_data = step_writes && late ? late_data : other_data;
+    // Load data that comes with d_early takes the pending write when the
+    // write is free, and d_ready then completes the access.
+    wire early_gpr = d_early && load_pending && !d_ready && !(p_valid && !p_written);
     // synthesis translate_off
     always @(posedge clk)
         if (!reset && load_gpr && p_valid && !p_written)
@@ -969,7 +976,7 @@ module c33_core #(
     // c33_test.sv watches these too: load data reaches the architectural
     // registers when it arrives, and the pending write holds it until the
     // RAM takes it.
-    wire w2_en = load_gpr;
+    wire w2_en = load_gpr || early_gpr;
     wire [3:0] w2_idx = m_idx;
     wire [31:0] m_data = load_data;
     wire [2:0] req_dest = rq_dest;
@@ -1024,6 +1031,7 @@ module c33_core #(
             irq_vector_q <= 0;
             irq_level_q <= 0;
             m_valid <= 0;
+            m_early <= 0;
             p_valid <= 0;
             m_dest <= M_NONE;
             m_idx <= 0;
@@ -1050,6 +1058,10 @@ module c33_core #(
                 sleeping <= 0;
 
             // Memory stage
+            if (issue)
+                m_early <= 0;
+            else if (early_gpr)
+                m_early <= 1;
             if (issue) begin
                 m_valid <= 1;
                 m_dest <= rq_dest;
@@ -1062,7 +1074,7 @@ module c33_core #(
             // A step's own write to the pending register supersedes the
             // load data. load_hold keeps a load in flight to the register
             // from arriving in that step.
-            if (load_gpr) begin
+            if (load_gpr || early_gpr) begin
                 p_valid <= 1;
                 p_idx <= m_idx;
                 p_data <= load_data;
@@ -1364,16 +1376,24 @@ module c33_core #(
 `ifdef VERILATOR
     // The state for the board model's profile. S_WAITI is split by fetch
     // activity: 0 requests a redirect target, 1 holds a failed response,
-    // 30 repeats a failed request, 31 holds a request in flight. 14 is
-    // S_EXEC held by load_hold.
+    // 30 repeats a failed request, 31 holds a request in flight. S_EXEC
+    // held by load_hold is 18 for a multi-step instruction, 19 for the
+    // pending write, 14 for a load to an operand and 20 for one that has
+    // been in flight for two clocks or more.
     reg refetch;
+    reg [3:0] load_age;
+    always @(posedge clk)
+        if (issue)
+            load_age <= 0;
+        else if (m_valid && load_age != 15)
+            load_age <= load_age + 1'b1;
     always @(posedge clk)
         if (reset || switch_stream || fetch_ok)
             refetch <= 0;
         else if (fetch_failed)
             refetch <= 1;
     wire [4:0] profile_state /* verilator public_flat_rd */ =
-        state == S_EXEC && load_hold ? 5'd14 :
+        state == S_EXEC && load_hold ? (!one_step ? 5'd18 : !(m_idx == rd || m_idx == rs) ? 5'd19 : load_age >= 2 ? 5'd20 : 5'd14) :
         state != S_WAITI ? state : fetch_failed ? 5'd1 : fa_valid ? 5'd31 : refetch ? 5'd30 : 5'd0;
     // The data address, to divide memory steps by region.
     wire [31:0] profile_addr /* verilator public_flat_rd */ = mar;

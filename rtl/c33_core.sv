@@ -30,7 +30,9 @@ module c33_core #(
     // Data port. A request is accepted on a clock edge with d_req high and
     // d_busy low while the previous request is absent or completing. The
     // response arrives with d_ready in a later cycle. Read data is
-    // right-justified.
+    // right-justified. d_early marks a cycle before d_ready in which
+    // d_rdata already holds a read's data in its low bytes; this core
+    // ignores it.
     output wire        d_req,
     output wire        d_write,
     output wire [31:0] d_addr,
@@ -38,6 +40,7 @@ module c33_core #(
     output wire [31:0] d_wdata,
     input  wire        d_busy,
     input  wire        d_ready,
+    input  wire        d_early,
     input  wire [31:0] d_rdata,
 
     input  wire        irq_valid,

@@ -15,18 +15,19 @@
 // index stale, and a complete fill that no store to its line overlapped
 // clears the mark.
 //
-// Data: a write-through cache of 32 16-byte lines, direct mapped, in two
-// M4K blocks. An access looks up its line in the clock after it is
-// accepted. A read hit is answered in the clock after that. A read miss
-// reads the line as a burst of eight, its own halfwords first, is answered
-// once they arrive and keeps the port busy until the line is in. A store
-// updates a line it hits, is answered in the clock after it is accepted and
-// waits in a two-entry buffer for its WRITE. Reads that hit go ahead of it;
-// d_store_busy holds back a store while both entries are full. Reads return
-// the value right-justified. An access to an open row has its READ or WRITE
-// issued in the clock it is chosen, a second store to an open row follows
-// the first one's last WRITE with its own, and the write recovery time is
-// waited out only before a PRECHARGE.
+// Data: a write-through cache of 32 16-byte lines, direct mapped, in two M4K
+// blocks. An access looks up its line in the clock after it is accepted. A
+// read hit's word goes out with d_early in that clock, and the hit is
+// answered in the clock after. A read miss reads the line as a burst of
+// eight, its own halfwords first, is answered once they arrive and keeps the
+// port busy until the line is in. A store updates a line it hits, is
+// answered in the clock after it is accepted and waits in a two-entry buffer
+// for its WRITE. Reads that hit go ahead of it; d_store_busy holds back a
+// store while both entries are full. Reads return the value right-justified.
+// An access to an open row has its READ or WRITE issued in the clock it is
+// chosen, a second store to an open row follows the first one's last WRITE
+// with its own, and the write recovery time is waited out only before a
+// PRECHARGE.
 //
 // Display: v_req reads lines v_line and v_line + 1 into a block RAM whose
 // read port is clocked on the falling edge, so v_word follows v_index within
@@ -52,7 +53,8 @@ module onechipbook12_sdram #(
     input  wire [31:0] d_wdata,
     output wire        d_busy, d_store_busy,
     output reg         d_ready,
-    output reg  [31:0] d_rdata,
+    output wire        d_early,
+    output wire [31:0] d_rdata,
 
     input  wire        v_req,
     input  wire [20:0] v_line,
@@ -193,13 +195,20 @@ module onechipbook12_sdram #(
         .raddr(d_addr[8:2]), .q(cache_q)
     );
     wire [31:0] look_word = cache_q >> {look_addr[1:0], 3'b0};
+    // A read hit's word goes out in its lookup clock with d_early, the
+    // clock before d_ready.
+    reg [31:0] d_rdata_q;
+    assign d_early = look_valid && !look_write && look_hit;
+    assign d_rdata = look_valid ? look_word : d_rdata_q;
 `ifdef VERILATOR
     // Read lookups for the board model's profile: bit 1 a lookup, bit 0 a hit.
     wire [1:0] profile_lookup /* verilator public_flat_rd */ =
         {look_valid && !look_write, look_hit};
+    wire [3:0] profile_sdram /* verilator public_flat_rd */ =
+        {op_busy, state == S_ACT || state == S_WAIT, op_busy ? op : {1'b0, state == S_REFRESH}};
 `endif
 
-    // Fetch line wanted: the missed line, then the following one.
+    // Fetch line to read: the missed line, then the following one.
     reg f_pending, f_prefetch;
     reg [20:0] f_line;
     reg [2:0] f_start;
@@ -370,7 +379,7 @@ module onechipbook12_sdram #(
         if (look_valid && !look_write) begin
             if (look_hit) begin
                 d_ready <= 1;
-                d_rdata <= look_size == 0 ? {24'b0, look_word[7:0]} :
+                d_rdata_q <= look_size == 0 ? {24'b0, look_word[7:0]} :
                            look_size == 1 ? {16'b0, look_word[15:0]} : look_word;
             end else begin
                 r_pending <= 1;
@@ -549,10 +558,10 @@ module onechipbook12_sdram #(
                         cache_waddr <= fill_half[2:1];
                         cache_lanes <= fill_half[0] ? 4'b1100 : 4'b0011;
                         if (beat_index == 0)
-                            d_rdata <= look_size == 0 ? {24'b0, op_addr[0] ? dq[15:8] : dq[7:0]} :
+                            d_rdata_q <= look_size == 0 ? {24'b0, op_addr[0] ? dq[15:8] : dq[7:0]} :
                                        {16'b0, dq};
                         else if (beat_index == 1)
-                            d_rdata[31:16] <= dq;
+                            d_rdata_q[31:16] <= dq;
                         if (beat_index == (look_size == 2 ? 4'd1 : 4'd0))
                             d_ready <= 1;
                     end

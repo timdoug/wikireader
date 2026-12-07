@@ -32,12 +32,14 @@ module c33_test #(parameter WIDE_FETCH = 0);
     wire i_ready = i_pending && (no_wait || cycle % 5 != 3);
     wire [15:0] i_rdata = i_ready ? {ram[ram_index(i_address + 32'd1)], ram[ram_index(i_address)]} : 16'hdead;
     wire d_ready = d_pending && (no_wait || cycle % 7 == 3 || cycle % 7 == 5 || cycle % 7 == 6);
+    // Some reads show their data with d_early in a cycle before d_ready.
+    wire d_early = d_pending && !d_pending_write && !d_ready && cycle % 3 != 0;
     wire d_busy = !no_wait && cycle % 11 == 4;
     wire [7:0] byte0 = ram[ram_index(d_address)];
     wire [7:0] byte1 = ram[ram_index(d_address + 32'd1)];
     wire [7:0] byte2 = ram[ram_index(d_address + 32'd2)];
     wire [7:0] byte3 = ram[ram_index(d_address + 32'd3)];
-    wire [31:0] d_rdata = !d_ready || d_pending_write ? 32'hbadbadba :
+    wire [31:0] d_rdata = !(d_ready || d_early) || d_pending_write ? 32'hbadbadba :
                           d_pending_size == 0 ? {24'hbadbad, byte0} :
                           d_pending_size == 1 ? {16'hdead, byte1, byte0} :
                           {byte3, byte2, byte1, byte0};
@@ -48,7 +50,7 @@ module c33_test #(parameter WIDE_FETCH = 0);
         .i_req(i_req), .i_addr(i_addr), .i_ready(i_ready), .i_rdata(i_rdata),
         .i_upper({ram[ram_index(i_address | 3)], ram[ram_index(i_address | 2)]}),
         .d_req(d_req), .d_write(d_write), .d_addr(d_addr), .d_size(d_size), .d_wdata(d_wdata),
-        .d_busy(d_busy), .d_ready(d_ready), .d_rdata(d_rdata),
+        .d_busy(d_busy), .d_ready(d_ready), .d_early(d_early), .d_rdata(d_rdata),
         .irq_valid(irq_valid), .irq_vector(irq_vector), .irq_level(irq_level),
         .irq_ack(irq_ack), .nmi(nmi), .wake(1'b0), .sleeping(sleeping), .fault(fault),
         .retire_valid(retire_valid), .retire_pc(retire_pc), .retire_insn(retire_insn)

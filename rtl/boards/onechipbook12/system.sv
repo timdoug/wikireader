@@ -27,7 +27,7 @@ module onechipbook12_system #(
     output wire        retire_valid,
     output wire [31:0] retire_pc
 );
-    wire i_req, i_ready, d_valid, d_write, d_busy, d_store_busy, d_ready;
+    wire i_req, i_ready, d_valid, d_write, d_busy, d_store_busy, d_ready, d_early;
     wire [24:0] i_addr, d_addr;
     wire [15:0] i_rdata;
     wire [1:0] d_size;
@@ -73,7 +73,7 @@ module onechipbook12_system #(
         .ext_i_req(i_req), .ext_i_addr(i_addr), .ext_i_ready(i_ready), .ext_i_rdata(i_rdata),
         .ext_d_valid(d_valid), .ext_d_write(d_write), .ext_d_addr(d_addr), .ext_d_size(d_size),
         .ext_d_wdata(d_wdata), .ext_d_busy(d_busy), .ext_d_store_busy(d_store_busy),
-        .ext_d_ready(d_ready), .ext_d_rdata(d_rdata),
+        .ext_d_ready(d_ready), .ext_d_early(d_early), .ext_d_rdata(d_rdata),
         .ext_v_req(v_req), .ext_v_line(v_line), .ext_v_base(v_base), .ext_v_valid(v_valid),
         .ext_v_index(v_index), .ext_v_word(v_word),
         .retire_valid(retire_valid), .retire_pc(retire_pc)
@@ -83,7 +83,7 @@ module onechipbook12_system #(
         .clk(clk), .reset(reset),
         .i_req(i_req), .i_addr(i_addr), .i_ready(i_ready), .i_rdata(i_rdata),
         .d_valid(d_valid), .d_write(d_write), .d_addr(d_addr), .d_size(d_size),
-        .d_wdata(d_wdata), .d_busy(d_busy), .d_store_busy(d_store_busy), .d_ready(d_ready), .d_rdata(d_rdata),
+        .d_wdata(d_wdata), .d_busy(d_busy), .d_store_busy(d_store_busy), .d_ready(d_ready), .d_early(d_early), .d_rdata(d_rdata),
         .v_req(v_req), .v_line(v_line), .v_base(v_base), .v_valid(v_valid),
         .v_index(v_index), .v_word(v_word),
         .sd_cke(sd_cke), .sd_cs_n(sd_cs_n_ram), .sd_ras_n(sd_ras_n), .sd_cas_n(sd_cas_n),

@@ -404,6 +404,7 @@ int main(int argc, char **argv)
     uint64_t memory_clocks[2][3] = {};
     // SDRAM data reads that miss (0) and hit (1) the data cache.
     uint64_t read_lookups[2] = {};
+    uint64_t fetch_wait[16] = {};
     // Memory instructions by SP-relative (bit 1) and store (bit 0).
     uint64_t memory_ops[4] = {};
     // Issue clocks of loads (0) and stores (1) by region.
@@ -453,6 +454,8 @@ int main(int argc, char **argv)
             }
             retired += sys.retire_valid;
             unsigned lookup = sys.rootp->onechipbook12_system__DOT__sdram__DOT__profile_lookup;
+            if (step == 1 || step == 30 || step == 31)
+                ++fetch_wait[sys.rootp->onechipbook12_system__DOT__sdram__DOT__profile_sdram & 15];
             if (lookup & 2)
                 ++read_lookups[lookup & 1];
             unsigned mem = sys.rootp->onechipbook12_system__DOT__soc__DOT__core__DOT__profile_mem;
@@ -514,6 +517,11 @@ int main(int argc, char **argv)
         for (int i = 0; i < 32; ++i)
             if (state_clocks[i])
                 std::printf(" %d:%.1f%%", i, 100.0 * double(state_clocks[i]) / double(total));
+        std::printf("\n");
+        std::printf("Fetch waits by SDRAM state:");
+        for (int i = 0; i < 16; ++i)
+            if (fetch_wait[i])
+                std::printf(" %x:%.1f%%", i, 100.0 * double(fetch_wait[i]) / double(total));
         std::printf("\n");
         std::printf("Memory steps (issue/await clocks): internal %.1f%%/%.1f%%, I/O %.1f%%/%.1f%%, "
                     "SDRAM %.1f%%/%.1f%%\n",

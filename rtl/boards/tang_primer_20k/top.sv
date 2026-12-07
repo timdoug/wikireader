@@ -49,7 +49,8 @@ module wikireader_primer20k_soc #(
 
     // External memory. The fetch port follows the core's instruction port.
     // ext_d_valid marks a data request accepted on this clock edge, and
-    // ext_d_busy holds every data request off.
+    // ext_d_busy holds every data request off, and ext_d_early marks a
+    // read's data on ext_d_rdata a cycle ahead of its ext_d_ready.
     output wire        ext_i_req,
     output wire [24:0] ext_i_addr,
     input  wire        ext_i_ready,
@@ -58,7 +59,7 @@ module wikireader_primer20k_soc #(
     output wire [24:0] ext_d_addr,
     output wire [1:0]  ext_d_size,
     output wire [31:0] ext_d_wdata,
-    input  wire        ext_d_busy, ext_d_store_busy, ext_d_ready,
+    input  wire        ext_d_busy, ext_d_store_busy, ext_d_ready, ext_d_early,
     input  wire [31:0] ext_d_rdata,
     // The external memory's display row buffer: a request for two lines,
     // and the lines it holds.
@@ -91,7 +92,7 @@ module wikireader_primer20k_soc #(
     end
     wire sleeping, fault;
 
-    wire c_i_req, c_i_ready, c_d_req, c_d_write, c_d_busy, c_d_ready;
+    wire c_i_req, c_i_ready, c_d_req, c_d_write, c_d_busy, c_d_ready, c_d_early;
     wire [31:0] c_i_addr, c_d_addr, c_d_wdata, d_rdata;
     wire [15:0] c_i_rdata, c_i_upper;
     wire [1:0] c_d_size;
@@ -123,7 +124,8 @@ module wikireader_primer20k_soc #(
         .clk(clk), .reset(reset),
         .i_req(c_i_req), .i_addr(c_i_addr), .i_ready(core_i_ready), .i_rdata(c_i_rdata), .i_upper(c_i_upper),
         .d_req(c_d_req), .d_write(c_d_write), .d_addr(c_d_addr), .d_size(c_d_size),
-        .d_wdata(c_d_wdata), .d_busy(c_d_busy), .d_ready(core_d_ready), .d_rdata(d_rdata),
+        .d_wdata(c_d_wdata), .d_busy(c_d_busy), .d_ready(core_d_ready), .d_early(c_d_early),
+        .d_rdata(d_rdata),
         .irq_valid(irq_valid), .irq_vector(irq_vector), .irq_level(irq_level), .irq_ack(),
         .nmi(1'b0), .wake(core_wake), .sleeping(sleeping), .fault(fault),
         .retire_valid(retire_valid), .retire_pc(retire_pc), .retire_insn(retire_insn)
@@ -174,6 +176,7 @@ module wikireader_primer20k_soc #(
     wire p_external = external(p_addr);
     assign c_d_busy = (c_d_write ? ext_d_store_busy : ext_d_busy) || dma_grant || dma_outstanding;
     assign c_d_ready = any_ready && !pend_dma;
+    assign c_d_early = ext_d_early && !pend_dma;
     wire dma_ready = any_ready && pend_dma;
     assign ext_d_valid = p_accept && p_external;
     assign ext_d_write = p_write;
@@ -554,7 +557,8 @@ module wikireader_primer20k #(
         .sd_link_strobe(), .sd_link_tx(), .sd_link_ready(1'b0), .sd_link_rx(8'h00),
         .ext_i_req(), .ext_i_addr(), .ext_i_ready(1'b0), .ext_i_rdata(16'b0), .ext_i_upper(16'b0),
         .ext_d_valid(ext_valid), .ext_d_write(), .ext_d_addr(), .ext_d_size(), .ext_d_wdata(),
-        .ext_d_busy(1'b0), .ext_d_store_busy(1'b0), .ext_d_ready(1'b0), .ext_d_rdata(32'b0),
+        .ext_d_busy(1'b0), .ext_d_store_busy(1'b0), .ext_d_ready(1'b0), .ext_d_early(1'b0),
+        .ext_d_rdata(32'b0),
         .ext_v_req(), .ext_v_line(), .ext_v_base(21'b0), .ext_v_valid(2'b0), .ext_v_index(), .ext_v_word(32'b0),
         .retire_valid(), .retire_pc()
     );
