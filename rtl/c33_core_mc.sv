@@ -1293,6 +1293,12 @@ module c33_core #(
         state != S_WAITI ? state : fetch_failed ? 5'd1 : fa_valid ? 5'd31 : refetch ? 5'd30 : 5'd0;
     // The data address, to divide memory steps by region.
     wire [31:0] profile_addr /* verilator public_flat_rd */ = mar;
+    // Memory instructions entering execute: bit 2 one enters, bit 1 it is
+    // relative to SP, bit 0 it stores.
+    wire [2:0] profile_mem /* verilator public_flat_rd */ =
+        {exec_go && d_cls == C_MEM, d_sprel, d_store};
+    // An ext prefix in its execute step.
+    wire profile_ext /* verilator public_flat_rd */ = exec_go && d_op == OP_EXT;
 
     // The register file's current contents for the full-system simulator.
     reg [31:0] gpr [0:15] /* verilator public_flat_rd */;

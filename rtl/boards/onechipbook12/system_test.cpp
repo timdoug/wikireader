@@ -404,6 +404,12 @@ int main(int argc, char **argv)
     uint64_t memory_clocks[2][3] = {};
     // SDRAM data reads that miss (0) and hit (1) the data cache.
     uint64_t read_lookups[2] = {};
+    // Memory instructions by SP-relative (bit 1) and store (bit 0).
+    uint64_t memory_ops[4] = {};
+    // Issue clocks of loads (0) and stores (1) by region.
+    uint64_t issue_clocks[2][3] = {};
+    // Execute steps of ext prefixes.
+    uint64_t ext_steps = 0;
     bool kernel_started = false;
     size_t until_seen = 0;
     int result = 1;
@@ -442,11 +448,17 @@ int main(int argc, char **argv)
                 uint32_t address = sys.rootp->onechipbook12_system__DOT__soc__DOT__core__DOT__profile_addr;
                 int region = address >= 0x10000000 ? 2 : (address >> 20) == 3 ? 1 : 0;
                 ++memory_clocks[step - 3][region];
+                if (step == 3)
+                    ++issue_clocks[sys.rootp->onechipbook12_system__DOT__soc__DOT__core__DOT__profile_mem & 1][region];
             }
             retired += sys.retire_valid;
             unsigned lookup = sys.rootp->onechipbook12_system__DOT__sdram__DOT__profile_lookup;
             if (lookup & 2)
                 ++read_lookups[lookup & 1];
+            unsigned mem = sys.rootp->onechipbook12_system__DOT__soc__DOT__core__DOT__profile_mem;
+            if (mem & 4)
+                ++memory_ops[mem & 3];
+            ext_steps += sys.rootp->onechipbook12_system__DOT__soc__DOT__core__DOT__profile_ext;
         }
         if (sys.retire_valid) {
             last_pc = sys.retire_pc;
@@ -510,6 +522,15 @@ int main(int argc, char **argv)
                     100.0 * memory_clocks[0][2] / total, 100.0 * memory_clocks[1][2] / total);
         std::printf("SDRAM data reads: %llu hits, %llu misses\n",
                     (unsigned long long)read_lookups[1], (unsigned long long)read_lookups[0]);
+        std::printf("Issue clocks: loads %llu/%llu/%llu, stores %llu/%llu/%llu (internal/I/O/SDRAM)\n",
+                    (unsigned long long)issue_clocks[0][0], (unsigned long long)issue_clocks[0][1],
+                    (unsigned long long)issue_clocks[0][2], (unsigned long long)issue_clocks[1][0],
+                    (unsigned long long)issue_clocks[1][1], (unsigned long long)issue_clocks[1][2]);
+        std::printf("ext prefixes: %llu execute steps\n", (unsigned long long)ext_steps);
+        std::printf("Memory instructions: %llu loads and %llu stores by register, "
+                    "%llu loads and %llu stores relative to SP\n",
+                    (unsigned long long)memory_ops[0], (unsigned long long)memory_ops[1],
+                    (unsigned long long)memory_ops[2], (unsigned long long)memory_ops[3]);
     }
     std::printf("SDRAM: %u reads, %u writes, %u refreshes, longest refresh gap %llu clocks\n",
                 sdram.reads, sdram.writes, sdram.refreshes, (unsigned long long)sdram.longest_refresh_gap);
