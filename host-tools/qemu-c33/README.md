@@ -90,6 +90,34 @@ runs `make check` in the toolchain's glibc build tree with
 run through binfmt_misc; `QEMU_C33_OPTIONS="-plugin ..."` runs each test
 program under the plugin-loading qemu instead.
 
+A full run takes 100 minutes with four jobs and gives 6,040 passes, 154
+unsupported tests, 16 expected failures, 2 unexpected passes
+(`elf/tst-protected1a` and `tst-protected1b`, upstream XFAILs) and 63
+failures. The failures are qemu-user's limits, and the tests were run on
+the kernel in wremu-kv260 (`kv260/tools/guest-run.py`):
+
+| Tests | Under qemu-user | On the kernel |
+|---|---|---|
+| 18 `nptl/tst-robust*` | `set_robust_list` is not implemented: a dead owner's lock is never released | pass |
+| `rt/tst-mqueue3`, `5`, `6`, `tst-bz28213` | `mq_notify` returns `ENOSYS` | pass |
+| 3 `nptl/*-exited` | qemu's own threads stay in `/proc/self/task` | pass |
+| 30 others: `clone2`, `clone3`, pidfd, `posix_spawn`, `getpid`, `nice`, `close_range`, `epoll`, `scm_rights`, `mremap`, `errno`, `glob`, `nftw`, `dynarray`, `asprintf`, `setgetname`, `tunables` | `clone` flags, `clone3`, pidfds, `/proc` entries and large allocations emulated in part | pass |
+| 3 setuid and sgid tests, `tst-secure-getenv` | setuid programs | unsupported, as root |
+| `misc/tst-pidfd` | pidfd `/proc` entries | fails at `pidfd_send_signal` with a `siginfo_t` |
+| `socket/tst-socket-timestamp` | | the image leaves `lo` down |
+| `stdlib/test-bz22786` | | maps more than the 2 GB of user address space and writes through the null result |
+
+`malloc/tst-dynarray-fail-mem` checks the `mtrace` output of
+`tst-dynarray-fail` and was not run on the kernel.
+
+The tests found one bug in the port: `prctl` was a stub of
+`syscalls.list`, which takes every argument from a register, but
+`prctl` is variadic, and the C33 passes the anonymous arguments of a
+variadic call on the stack. `sysdeps/unix/sysv/linux/c33/prctl.c` reads
+them with `va_arg`, and `tst-prctl` passes under qemu and on the kernel.
+`fcntl`, `ioctl`, `open` and `ptrace`, the other variadic system calls,
+are C functions that use `va_arg` already.
+
 ## GCC's testsuites
 
     linux/gcc-test/qemu/run.sh [MAKE-TARGET]...
