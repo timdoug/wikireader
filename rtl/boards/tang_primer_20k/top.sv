@@ -14,6 +14,9 @@ module wikireader_primer20k_soc #(
     parameter STOCK_BOOT = 0,
     parameter RUNTIME_IO = 1,
     parameter GOWIN_RAM = 0,
+    // Internal RAM as four byte lanes of fabric_lane_ram, a module the
+    // board supplies (the OneChipBook-12's maps each lane to M4K blocks).
+    parameter LANE_RAM = 0,
     parameter SD_DMA = 0,
     parameter SD_LINK = 0,
     parameter WIDE_FETCH = 0,
@@ -325,6 +328,15 @@ module wikireader_primer20k_soc #(
         end
         assign a_word = a_q[a_bank];
         assign b_word = b_q[b_bank];
+    end else if (LANE_RAM) begin : lane_ram
+        wire [12:0] a_slot = {video_take ? video_slot[12:11] : i_slot[12:11], a_index};
+        for (lane = 0; lane < 4; lane = lane + 1) begin : lane_block
+            fabric_lane_ram ram (
+                .clk(clk), .a_addr(a_slot), .a_dout(a_word[lane*8 +: 8]),
+                .b_we(b_write && b_lanes[lane]), .b_addr(p_slot[12:0]),
+                .b_din(b_wdata[lane*8 +: 8]), .b_dout(b_word[lane*8 +: 8])
+            );
+        end
     end else begin : inferred_ram
         reg [31:0] ram [0:5631] /* verilator public_flat_rd */;
         reg [31:0] a_q, b_q;

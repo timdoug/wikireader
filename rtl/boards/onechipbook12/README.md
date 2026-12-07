@@ -8,8 +8,115 @@ microSD slot and an EPCS4 configuration flash. The board's SDRAM matches
 the S1C33E07's memory interface, so this target is the original machine
 without a cache.
 
-This directory holds the toolchain setup and a fit of the C33 core. The
-board top level comes next.
+This directory holds the board build: the shared fabric from
+`../tang_primer_20k/top.sv` with this board's SDRAM controller, boot flash,
+VGA output and keyboard, its simulation, the Quartus project, and a tool
+that writes the EPCS.
+
+## Board build
+
+| File | Contents |
+| --- | --- |
+| `top.sv` | Pins and PLL1: the CPU and the SDRAM clock pin at 42.95 MHz (crystal × 2), the VGA pixel clock at 64.43 MHz (× 3) |
+| `system.sv` | The fabric, SDRAM controller, VGA output and keyboard, up to the pins |
+| `sdram.sv` | SDRAM controller behind the fabric's fetch, data and display ports |
+| `epcs_flash.sv` | The guest's boot flash in the EPCS4 |
+| `vga_1024x768.sv` | 1024×768 VGA with the guest image at three times its size |
+| `keyboard.sv` | PS/2 keyboard as the WikiReader's buttons and touch panel |
+| `board.tcl`, `board.sdc`, `board.sh` | Quartus project, timing constraints and build script |
+| `system_test.cpp`, `sim/cyclone_asmiblock.sv` | Verilator boot test and EPCS model |
+| `keyboard_test.sv` | Keyboard testbench |
+| `tools/ocb-epcs.c` | EPCS reader and writer for a USB-Blaster on the AS header |
+
+### SDRAM
+
+The SDRAM runs on the CPU clock at CAS latency 2. Reads are bursts of
+eight, cut short with BURST TERMINATE for the data port's one- and
+two-beat reads, and writes go one column at a time. Each bank keeps its
+last row open. Address bits 9:1 select the column, 11:10 the bank and 24:12
+the row.
+
+The fetch port reads through two 16-byte line buffers. A miss fills its
+line, and the following line is then read into the other buffer. The data
+port carries one access at a time. A store is answered on the clock after
+it is accepted, and the port stays busy until the store reaches the SDRAM.
+The display reads a guest row's two 16-byte lines at the start of each
+scan of that row.
+
+### Boot flash
+
+The guest's 64 KB EN25F05 image sits at offset 0x70000 of the EPCS4, above
+the bitstream. `epcs_flash.sv` passes the guest's READ (03) and FAST READ
+(0B) to the EPCS through the `cyclone_asmiblock` primitive and forces the
+address's bits 18:16 to one. READ STATUS (05) and READ ID (9F) are answered
+in the FPGA with the EN25F05's values. The EPCS's chip select rises before
+the eighth bit of every other command, so a guest's erase or program
+command never reaches the EPCS.
+
+### Display
+
+The VGA output uses the VESA 1024×768 timing at 64.43 MHz (59.5 Hz). The
+240×208 guest image fills 720×624 pixels in the middle of the screen, each
+dot drawn as three by three pixels, on a black border. While a guest row is
+on screen, the pixel side asks the CPU side for the next row. The CPU side
+then walks the row through the fabric's scan inputs at two clocks a dot and
+stores each dot in a two-row buffer, a dual-clock block RAM.
+
+### Keyboard
+
+| Key | WikiReader input |
+| --- | --- |
+| F1, F2, F3 | Search, history and random buttons |
+| A–Z, Space, Backspace | A tap on that key of the reader's on-screen keyboard |
+| Arrow keys | Move a pointer over the guest image, four dots a step |
+| Enter | A touch at the pointer while Enter is held; arrow keys drag it |
+| Esc | Hide the pointer until the next arrow key |
+
+Touches reach the guest as the touch controller's 9600-baud reports. The
+on-screen key positions are the reader keyboard's (`wiki.app`, `zim.app`),
+also in `emulator/src/touch.c`.
+
+### Console
+
+The guest console is on DB9 #1: pin 2 receives and pin 3 transmits, at
+3.3 V LVTTL.
+
+### Simulation
+
+```sh
+make -C rtl onechipbook12-test FLASH=samo-lib/mbr/flash.rom CARD=/path/to/card.img
+make -C rtl onechipbook12-keyboard-test
+```
+
+`onechipbook12-test` boots the board system in Verilator: the MBR flash
+from the EPCS model, Grifo from the card into the SDRAM model, and the
+display through a VGA monitor. The SDRAM model checks the command timing
+at CAS latency 2 (tRCD, tRP, tRAS and tWR of two clocks, the refresh
+interval and bus turnaround), and the monitor checks every frame's 3×3
+dots and black border. The test passes at Grifo's entry; with
+`OCB_TEST_FLAGS="--until TEXT"` it runs on until the console shows TEXT,
+and `--run CLOCKS` runs that many clocks past the entry. It writes the last
+frame's guest image to `build/onechipbook12/guest.pgm` and the whole screen
+to `screen.pgm`.
+
+### Programming the EPCS
+
+`tools/ocb-epcs.c` drives a USB-Blaster (USB ID 09fb:6001, clones
+included) on the board's active serial header through libftdi:
+
+```sh
+cc -O2 -o ocb-epcs rtl/boards/onechipbook12/tools/ocb-epcs.c $(pkg-config --cflags --libs libftdi1)
+./ocb-epcs read stock-epcs.bin      # keep the board's original contents
+./ocb-epcs program /private/tmp/q11/work/board/onechipbook12.rpd samo-lib/mbr/flash.rom
+```
+
+`program` writes the bitstream at offset 0 and the boot flash image at
+0x70000, verifies both, and releases nCONFIG so the FPGA configures from
+them. `write FILE OFFSET` writes any sector-aligned range. Every command
+first reads the EPCS silicon ID and stops unless it reads 0x12 (EPCS4).
+The tool holds nCONFIG low while it runs. The answer bit used for DATAOUT
+(bit 1) comes from the USB-Blaster's documented AS-mode protocol and is
+unverified on this board.
 
 ## Board
 

@@ -48,7 +48,7 @@ ORACLE := $(EMU)/src/c33.c $(EMU)/src/frontend.c $(EMU)/src/model.c
 ORACLE_HEADERS := $(wildcard $(EMU)/src/*.h) $(TABLES) $(EMU)/c33_syscalls.h
 
 .DELETE_ON_ERROR:
-.PHONY: primer-perf primer-sd-dma-test primer-flash-test
+.PHONY: primer-perf primer-sd-dma-test primer-flash-test onechipbook12-test onechipbook12-keyboard-test
 .PHONY: all test test-random test-compiled test-mmu system-sim test-stock primer-display primer-display-test primer-stock primer-stock-test primer-stock-ui-test primer-stock-ddr3 primer-ddr3-test primer-runtime-test primer-touch-test FORCE synth clean
 
 all: test
@@ -314,6 +314,38 @@ build/primer-sd-dma-test.vvp: $(PRIMER)/sd_dma_test.sv wikireader_sd_dma.sv | bu
 	$(IVERILOG) -g2012 -Wall -s primer_sd_dma_test -o $@ $^
 
 primer-sd-dma-test: build/primer-sd-dma-test.vvp
+	$(VVP) $<
+
+# OneChipBook-12: the fabric with the board's SDRAM controller, EPCS boot
+# flash bridge and VGA output, booted from FLASH through Grifo against CARD.
+OCB := boards/onechipbook12
+OCB_BUILD := build/onechipbook12
+OCB_RTL := $(RTL) $(filter-out wikireader_flash.sv,$(BOOT_IO_RTL)) wikireader_lcdc.sv \
+	$(PRIMER)/top.sv $(PRIMER)/panel_480x272.sv \
+	$(OCB)/epcs_flash.sv $(OCB)/sdram.sv $(OCB)/vga_1024x768.sv $(OCB)/keyboard.sv $(OCB)/lane_ram.sv $(OCB)/system.sv
+OCB_TEST := $(OCB_BUILD)/test
+
+$(OCB_BUILD): | build
+	mkdir -p $@
+
+$(OCB_BUILD)/epcs-boot.hex: FORCE | $(OCB_BUILD)
+	$(PYTHON) -c 'import sys; d = open(sys.argv[1], "rb").read(); assert len(d) == 65536; print("\n".join(f"{b:02x}" for b in d))' "$(FLASH)" > $@.tmp
+	@if ! cmp -s $@.tmp $@; then mv $@.tmp $@; else rm $@.tmp; fi
+
+$(OCB_TEST): $(OCB_RTL) $(OCB)/sim/cyclone_asmiblock.sv $(OCB)/system_test.cpp $(DECODE) $(EMU_OBJS) Makefile | $(OCB_BUILD)
+	rm -f $@
+	$(VERILATOR) --cc --exe --build -j $(VERILATOR_JOBS) --Mdir $(OCB_BUILD)/verilated \
+		--top-module onechipbook12_system -Ibuild -O3 \
+		-CFLAGS "-I$(abspath $(EMU)/src)" -LDFLAGS "$(abspath $(EMU_OBJS)) $(SDL_LIBS) $(LDFLAGS)" \
+		-o $(abspath $@) $(OCB_RTL) $(OCB)/sim/cyclone_asmiblock.sv $(abspath $(OCB)/system_test.cpp)
+
+onechipbook12-test: $(OCB_TEST) $(PRIMER_STOCK)/boot.hex $(PRIMER_STOCK)/ram.hex $(OCB_BUILD)/epcs-boot.hex
+	$(OCB_TEST) $(OCB_TEST_FLAGS) "$(CARD)" $(OCB_BUILD)/guest.pgm $(OCB_BUILD)/screen.pgm
+
+build/onechipbook12-keyboard-test.vvp: $(OCB)/keyboard_test.sv $(OCB)/keyboard.sv | build
+	$(IVERILOG) -g2012 -Wall -Wno-timescale -s onechipbook12_keyboard_test -o $@ $^
+
+onechipbook12-keyboard-test: build/onechipbook12-keyboard-test.vvp
 	$(VVP) $<
 
 synth: $(DECODE)
