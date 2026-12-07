@@ -2791,16 +2791,15 @@ c33_conditional_register_usage (void)
    following address makes the pair a position-independent PC read without
    touching the caller's stack.
 
-   %r12 is scratch: call-clobbered, not an argument register, and not the
-   register the caller used to reach here (that one is dead by now).  The
-   static chain goes in %r9, which the 3.3.2 ABI shares with the fourth
-   argument -- see ABI.md; that is inherited, not chosen here.
+   %r14 is scratch: call-clobbered, never an argument register, and
+   overwritten by the callee's __dp prologue in any case. The static chain
+   goes in %r13.
 
 	 0  jp.d  .+4
-	 2  ld.w  %r12,%pc	 %r12 = trampoline + 4
-	 4  xld.w %r9,[%r12+12]	 = trampoline + 16, the static chain
-	 8  xld.w %r12,[%r12+16] = trampoline + 20, the function
-	12  jp    %r12
+	 2  ld.w  %r14,%pc	 %r14 = trampoline + 4
+	 4  xld.w %r13,[%r14+12] = trampoline + 16, the static chain
+	 8  xld.w %r14,[%r14+16] = trampoline + 20, the function
+	12  jp    %r14
 	14  .short 0		 alignment padding
 	16  .long 0		 patched by c33_trampoline_init
 	20  .long 0
@@ -2811,27 +2810,27 @@ static void
 c33_asm_trampoline_template (FILE *f)
 {
   fprintf (f, "\tjp.d\t.+4\n");
-  fprintf (f, "\tld.w\t%%r12,%%pc\n");
-  fprintf (f, "\txld.w\t%%r%d,[%%r12+12]\n", STATIC_CHAIN_REGNUM);
-  fprintf (f, "\txld.w\t%%r12,[%%r12+16]\n");
-  fprintf (f, "\tjp\t%%r12\n");
+  fprintf (f, "\tld.w\t%%r14,%%pc\n");
+  fprintf (f, "\txld.w\t%%r%d,[%%r14+12]\n", STATIC_CHAIN_REGNUM);
+  fprintf (f, "\txld.w\t%%r14,[%%r14+16]\n");
+  fprintf (f, "\tjp\t%%r14\n");
   fprintf (f, "\t.short\t0\n");
   fprintf (f, "\t.long\t0\n");
   fprintf (f, "\t.long\t0\n");
 }
 
-/* Worker function for TARGET_TRAMPOLINE_INIT.  */
+/* Worker function for TARGET_TRAMPOLINE_INIT. On the extended core the
+   trampoline is on an executable stack: GCC marks the object's
+   .note.GNU-stack executable, and the linker sets PF_X on PT_GNU_STACK.  */
 
 static void
 c33_trampoline_init (rtx m_tramp, tree fndecl, rtx chain_value)
 {
   rtx mem, fnaddr = XEXP (DECL_RTL (fndecl), 0);
+  rtx addr = XEXP (m_tramp, 0);
 
   if (TARGET_FDPIC)
     sorry ("taking the address of a nested function with %<-mfdpic%>");
-  /* The stack is not executable.  */
-  if (TARGET_ENTRY_DP)
-    sorry ("taking the address of a nested function on the extended core");
 
   emit_block_move (m_tramp, assemble_trampoline_template (),
 		   GEN_INT (TRAMPOLINE_SIZE), BLOCK_OP_NORMAL);
@@ -2840,6 +2839,10 @@ c33_trampoline_init (rtx m_tramp, tree fndecl, rtx chain_value)
   emit_move_insn (mem, chain_value);
   mem = adjust_address (m_tramp, SImode, 20);
   emit_move_insn (mem, fnaddr);
+
+  maybe_emit_call_builtin___clear_cache (addr,
+					 plus_constant (Pmode, addr,
+							TRAMPOLINE_SIZE));
 }
 
 static int

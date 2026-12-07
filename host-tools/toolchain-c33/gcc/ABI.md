@@ -60,7 +60,10 @@ The 3.3.2 backend declares `FIRST_PSEUDO_REGISTER 19`: 0-15 are `%r0`-`%r15`,
 | `%r15` | **default data area pointer** (`__dp`) | - |
 | `%sp` | stack pointer | - |
 
-`%r9` doubles as the static chain register.
+`%r13` is the static chain register: arguments reach `%r12` at most, and
+the callee's `__dp` prologue writes only `%r14` and `%r15`. The `.plt` head
+writes `%r13`, so a call with a static chain does not go through the
+`.plt`; GCC's nested functions are local and never do.
 
 `%r15` being the data pointer is the single most important fact about this
 target - see *Data areas* below.
@@ -688,6 +691,11 @@ and for calls between modules carry over, with these differences:
   `DT_TEXTREL`; `-z text` makes that an error and `--warn-textrel` a
   warning. glibc's and musl's `ld.so` make the segment writable while
   relocating a library; musl does not relocate the text of the program.
+- **Nested functions use trampolines on the stack.** The trampoline loads
+  the static chain into `%r13` and jumps through `%r14`; GCC marks the
+  object's stack executable, and the program's `PT_GNU_STACK` gets `PF_X`.
+  After writing one, GCC emits `fence`, the extended core's
+  `__clear_cache`, which discards instructions already fetched.
 - **The thread pointer is `%tp`**, special register 9, readable and
   writable in user mode. The TLS layout is the PE core's.
 - **Exception tables are PC-relative** (`DW_EH_PE_pcrel | DW_EH_PE_sdata4`),

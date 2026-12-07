@@ -234,8 +234,8 @@
 
      %r0-%r3    callee-saved
      %r4-%r5    return value (%r4 low, %r5 high)
-     %r6-%r9    first four arguments; %r9 doubles as the static chain
-     %r10-%r14  call-clobbered scratch
+     %r6-%r9    first four arguments
+     %r10-%r14  call-clobbered scratch; %r13 is the static chain
      %r15       default data area pointer (__dp)  */
 
 #define FIRST_PSEUDO_REGISTER 22
@@ -481,7 +481,16 @@ enum reg_class
 
 /* Register in which static-chain is passed to a function.
    This must be a call used register.  */
-#define STATIC_CHAIN_REGNUM 9
+/* The static chain is in %r13: arguments reach %r12 at most (a 16-byte
+   complex value based at %r9), and the callee's __dp prologue writes only
+   %r14 and %r15.  */
+#define STATIC_CHAIN_REGNUM 13
+
+/* libgcc's __clear_cache: fence on the extended core (the clear_cache
+   pattern in c33.md).  */
+#if defined (IN_LIBGCC2) && defined (__c33mmu__)
+#define CLEAR_INSN_CACHE(BEG, END) __asm__ __volatile__ ("fence" ::: "memory")
+#endif
 
 /* If defined, this macro specifies a table of register pairs used to
    eliminate unneeded registers that point into the stack frame.  If
