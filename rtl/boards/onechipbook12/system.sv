@@ -61,8 +61,8 @@ module onechipbook12_system #(
 
     wikireader_primer20k_soc #(
         .STOCK_BOOT(1), .SD_DMA(1), .LANE_RAM(1), .SHARED_REG_RAM(1),
-        // Channel 4 is unused by Grifo, Linux and NuttX.
-        .TIMER_CHANNELS(6'b101111), .CLOCK_HZ(CLOCK_HZ)
+        // Grifo, Linux and NuttX leave channels 3 and 4 unused.
+        .TIMER_CHANNELS(6'b100111), .CLOCK_HZ(CLOCK_HZ)
     ) soc (
         .clk(clk), .reset_n(reset_n), .reset(reset), .led_n(led_n),
         .scan_fetch(fetch), .scan_load(load), .scan_row_start(row_start),

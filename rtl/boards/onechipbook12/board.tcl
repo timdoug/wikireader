@@ -16,7 +16,6 @@ foreach f {c33_core_mc.sv wikireader_boot_io.sv wikireader_console.sv wikireader
 set_global_assignment -name SEARCH_PATH .
 set_global_assignment -name SDC_FILE board.sdc
 set_global_assignment -name USE_TIMEQUEST_TIMING_ANALYZER ON
-set_global_assignment -name OPTIMIZATION_TECHNIQUE SPEED
 set_global_assignment -name FITTER_EFFORT "STANDARD FIT"
 set_global_assignment -name NUM_PARALLEL_PROCESSORS ALL
 
