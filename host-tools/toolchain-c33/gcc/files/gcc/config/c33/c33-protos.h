@@ -73,8 +73,8 @@ extern machine_mode  c33_select_cc_mode (RTX_CODE, rtx, rtx);
 #ifdef TREE_CODE
 extern int    c33_interrupt_function_p     (tree);
 extern void   c33_output_aligned_bss       (FILE *, tree, const char *, unsigned HOST_WIDE_INT, int);
-extern void   c33_output_common            (FILE *, tree, const char *, int, int);
-extern void   c33_output_local             (FILE *, tree, const char *, int, int);
+extern void   c33_output_common            (FILE *, tree, const char *, unsigned HOST_WIDE_INT, int);
+extern void   c33_output_local             (FILE *, tree, const char *, unsigned HOST_WIDE_INT, int);
 extern c33_data_area c33_get_data_area    (tree);
 #endif
 

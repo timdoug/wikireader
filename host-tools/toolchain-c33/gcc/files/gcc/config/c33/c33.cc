@@ -1995,6 +1995,56 @@ c33_encode_section_info (tree decl, rtx rtl, int first)
    some stack space as well.  The code has already verified that the RTL
    matches these requirements.  */
 
+/* True if DECL is large data on the extended core: a writable variable
+   of more than -mlarge-data-threshold bytes, or of a size not known here,
+   or one in .ldata or .lbss. The direct form [%r15 + doff(X)] reaches
+   64 MB past __dp, so large data is placed in .ldata and .lbss, after the
+   other data (LARGE_SECTIONS in the linker script), and is reached with
+   the 32-bit offset of dp_address. The scheme and the section names are
+   x86-64's medium code model.  */
+
+static bool
+c33_large_data_p (const_tree decl)
+{
+  if (!TARGET_ENTRY_DP
+      || decl == NULL_TREE
+      || !VAR_P (decl)
+      || !is_global_var (decl)
+      || TREE_READONLY (decl)
+      || DECL_THREAD_LOCAL_P (decl))
+    return false;
+
+  if (DECL_SECTION_NAME (decl))
+    {
+      const char *name = DECL_SECTION_NAME (decl);
+      return (streq (name, ".ldata")
+	      || startswith (name, ".ldata.")
+	      || streq (name, ".lbss")
+	      || startswith (name, ".lbss."));
+    }
+
+  HOST_WIDE_INT size = int_size_in_bytes (TREE_TYPE (decl));
+  return size <= 0 || size > c33_large_data_threshold;
+}
+
+/* Output a label for DECL, NAME, followed by SIZE bytes of zeros aligned
+   to ALIGN bits, in the current section.  */
+
+static void
+c33_output_zeros (FILE *file, tree decl, const char *name,
+		  unsigned HOST_WIDE_INT size, int align)
+{
+  ASM_OUTPUT_ALIGN (file, floor_log2 (align / BITS_PER_UNIT));
+#ifdef ASM_DECLARE_OBJECT_NAME
+  last_assemble_variable_decl = decl;
+  ASM_DECLARE_OBJECT_NAME (file, name, decl);
+#else
+  /* Standard thing is just output label for the object.  */
+  ASM_OUTPUT_LABEL (file, name);
+#endif /* ASM_DECLARE_OBJECT_NAME */
+  ASM_OUTPUT_SKIP (file, size ? size : 1);
+}
+
 /* A version of asm_output_aligned_bss() that copes with the special
    data areas of the c33.  */
 void
@@ -2004,6 +2054,13 @@ c33_output_aligned_bss (FILE * file,
                          unsigned HOST_WIDE_INT size,
                          int align)
 {
+  if (c33_large_data_p (decl))
+    {
+      switch_to_section (get_named_section (decl, ".lbss", 0));
+      c33_output_zeros (file, decl, name, size, align);
+      return;
+    }
+
   switch (c33_get_data_area (decl))
     {
     case DATA_AREA_ZDA:
@@ -2023,15 +2080,7 @@ c33_output_aligned_bss (FILE * file,
       break;
     }
 
-  ASM_OUTPUT_ALIGN (file, floor_log2 (align / BITS_PER_UNIT));
-#ifdef ASM_DECLARE_OBJECT_NAME
-  last_assemble_variable_decl = decl;
-  ASM_DECLARE_OBJECT_NAME (file, name, decl);
-#else
-  /* Standard thing is just output label for the object.  */
-  ASM_OUTPUT_LABEL (file, name);
-#endif /* ASM_DECLARE_OBJECT_NAME */
-  ASM_OUTPUT_SKIP (file, size ? size : 1);
+  c33_output_zeros (file, decl, name, size, align);
 }
 
 /* Called via the macro ASM_OUTPUT_DECL_COMMON */
@@ -2039,7 +2088,7 @@ void
 c33_output_common (FILE * file,
                     tree decl,
                     const char * name,
-                    int size,
+                    unsigned HOST_WIDE_INT size,
                     int align)
 {
   if (decl == NULL_TREE)
@@ -2069,7 +2118,8 @@ c33_output_common (FILE * file,
     }
 
   assemble_name (file, name);
-  fprintf (file, ",%u,%u\n", size, align / BITS_PER_UNIT);
+  fprintf (file, "," HOST_WIDE_INT_PRINT_UNSIGNED ",%u\n", size,
+	   align / BITS_PER_UNIT);
 }
 
 /* Called via the macro ASM_OUTPUT_DECL_LOCAL */
@@ -2077,9 +2127,16 @@ void
 c33_output_local (FILE * file,
                    tree decl,
                    const char * name,
-                   int size,
+                   unsigned HOST_WIDE_INT size,
                    int align)
 {
+  if (c33_large_data_p (decl))
+    {
+      switch_to_section (get_named_section (decl, ".lbss", 0));
+      c33_output_zeros (file, decl, name, size, align);
+      return;
+    }
+
   fprintf (file, "%s", LOCAL_ASM_OP);
   assemble_name (file, name);
   fprintf (file, "\n");
@@ -2247,11 +2304,42 @@ c33_asm_init_sections (void)
 			   "\t.section .zbss,\"aw\"");
 }
 
+/* The large data section for DECL, a variable c33_large_data_p accepts:
+   .ldata, .ldata.rel, .ldata.rel.local or .lbss, followed by SUFFIX.  */
+
+static const char *
+c33_large_data_section_name (tree decl, int reloc, const char *suffix)
+{
+  const char *prefix;
+
+  switch (categorize_decl_for_section (decl, reloc))
+    {
+    case SECCAT_BSS:
+      prefix = ".lbss";
+      break;
+    case SECCAT_DATA_REL:
+      prefix = ".ldata.rel";
+      break;
+    case SECCAT_DATA_REL_LOCAL:
+      prefix = ".ldata.rel.local";
+      break;
+    default:
+      prefix = ".ldata";
+      break;
+    }
+  return ggc_strdup (ACONCAT ((prefix, suffix, NULL)));
+}
+
 static section *
 c33_select_section (tree exp,
                      int reloc,
                      unsigned HOST_WIDE_INT align)
 {
+  if (c33_large_data_p (exp))
+    return get_named_section (exp,
+			      c33_large_data_section_name (exp, reloc, ""),
+			      reloc);
+
   if (TREE_CODE (exp) == VAR_DECL)
     {
       int is_const;
@@ -2282,6 +2370,40 @@ c33_select_section (tree exp,
         }
     }
   return default_elf_select_section (exp, reloc, align);
+}
+
+/* Implement TARGET_ASM_UNIQUE_SECTION: -fdata-sections puts each large
+   variable in a separate section, .ldata.NAME or .lbss.NAME.  */
+
+static void
+c33_unique_section (tree decl, int reloc)
+{
+  if (c33_large_data_p (decl))
+    {
+      const char *name = IDENTIFIER_POINTER (DECL_ASSEMBLER_NAME (decl));
+      name = targetm.strip_name_encoding (name);
+      set_decl_section_name (decl,
+			     c33_large_data_section_name
+			       (decl, reloc, ACONCAT ((".", name, NULL))));
+      return;
+    }
+  default_unique_section (decl, reloc);
+}
+
+/* Implement TARGET_SECTION_TYPE_FLAGS: .lbss is zero-initialized, so it
+   is @nobits.  */
+
+static unsigned int
+c33_section_type_flags (tree decl, const char *name, int reloc)
+{
+  unsigned int flags = default_section_type_flags (decl, name, reloc);
+
+  if (streq (name, ".lbss") || startswith (name, ".lbss."))
+    {
+      flags |= SECTION_BSS;
+      flags &= ~SECTION_NOTYPE;
+    }
+  return flags;
 }
 
 /* Worker function for TARGET_FUNCTION_VALUE_REGNO_P.  */
@@ -2819,11 +2941,15 @@ c33_sep_data_symbol_p (rtx sym)
   if (TARGET_MODULE_DP && !SYMBOL_REF_LOCAL_P (sym))
     return false;
 
+  /* A static variable defined by top-level asm (a ":" operand) is
+     DECL_EXTERNAL, in a section not known here.  */
   tree decl = SYMBOL_REF_DECL (sym);
   if (decl == NULL_TREE
       || !VAR_P (decl)
       || TREE_READONLY (decl)
-      || DECL_THREAD_LOCAL_P (decl))
+      || DECL_THREAD_LOCAL_P (decl)
+      || (DECL_EXTERNAL (decl) && !TREE_PUBLIC (decl))
+      || c33_large_data_p (decl))
     return false;
 
   if (DECL_SECTION_NAME (decl))
@@ -3449,6 +3575,12 @@ c33_can_inline_p (tree caller, tree callee)
 
 #undef  TARGET_ASM_SELECT_SECTION
 #define TARGET_ASM_SELECT_SECTION  c33_select_section
+
+#undef  TARGET_ASM_UNIQUE_SECTION
+#define TARGET_ASM_UNIQUE_SECTION  c33_unique_section
+
+#undef  TARGET_SECTION_TYPE_FLAGS
+#define TARGET_SECTION_TYPE_FLAGS  c33_section_type_flags
 
 #undef  TARGET_ASM_SELECT_RTX_SECTION
 #define TARGET_ASM_SELECT_RTX_SECTION  c33_select_rtx_section

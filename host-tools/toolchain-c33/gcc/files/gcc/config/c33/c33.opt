@@ -95,6 +95,10 @@ mdebug
 Target Undocumented Mask(DEBUG)
 Enable backend debugging.
 
+mlarge-data-threshold=
+Target RejectNegative Joined UInteger Var(c33_large_data_threshold) Init(65536)
+On the extended core, put writable data of more than this many bytes in .ldata and .lbss, after the other data, and address it with a 32-bit offset.
+
 ; Data area sizes.  The C33 has one data area, addressed through %r15;
 ; msda= is what selects it, and the tda/zda spellings are accepted and
 ; ignored so existing makefiles keep working.

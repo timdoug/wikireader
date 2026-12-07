@@ -628,6 +628,15 @@ and for calls between modules carry over, with these differences:
   `add` writes the flags, so `dp_address` is an insn of its own. The
   bootstrap of glibc's `ld.so` computes the load address and `_DYNAMIC`
   this way, before any relocation is applied.
+- **Large data is out of the direct form's reach.** `[%r15]` with two
+  `ext` prefixes reaches 64 MB past `__dp`. A writable variable of more
+  than `-mlarge-data-threshold` bytes (65536 by default), or of a size not
+  known at compile time, goes in `.ldata` or `.lbss` and is reached with
+  `dp_address`, the 32-bit offset. The linker script puts `.lbss` after
+  `.bss`, and `.ldata` in a separate segment after that. The section
+  names and the threshold are those of x86-64's medium code model. A
+  variable defined by top-level asm (a `":"` operand) is in a section not
+  known at compile time, and is reached the same way.
 - **A function pointer is an entry address**, in the pool, in data and in
   the unwind tables. An indirect call is `call %rP`, and the caller restores
   `%r15` after it.

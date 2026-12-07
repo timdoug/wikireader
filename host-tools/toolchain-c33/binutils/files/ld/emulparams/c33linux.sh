@@ -34,3 +34,8 @@ INITIAL_DATA_SECTIONS="
     *(.got)
   }"
 DATA_START_SYMBOLS="PROVIDE (__data_start = .);"
+# Large data, more than 64 MB past __dp in all, is out of the reach of the
+# direct form: GCC puts it in .ldata and .lbss (-mlarge-data-threshold),
+# which follow the other data. The names are x86-64's.
+LARGE_SECTIONS=yes
+LARGE_BSS_AFTER_BSS=

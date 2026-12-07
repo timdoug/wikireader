@@ -5158,6 +5158,34 @@ c33linux_plt_sym_val (bfd_vma i, const asection *plt,
   return plt->vma + C33LINUX_PLT_HEADER_SIZE + i * C33LINUX_PLT_ENTRY_SIZE;
 }
 
+/* .lrodata and .ldata follow the other data (LARGE_SECTIONS in
+   c33linux.sh), each in a separate segment. .lbss follows .bss in the
+   data segment.  */
+
+static int
+c33linux_additional_program_headers (bfd *abfd,
+				     struct bfd_link_info *info ATTRIBUTE_UNUSED)
+{
+  static const char *const names[] = { ".lrodata", ".ldata" };
+  int count = 0;
+
+  for (size_t i = 0; i < ARRAY_SIZE (names); i++)
+    {
+      asection *s = bfd_get_section_by_name (abfd, names[i]);
+      if (s != NULL && (s->flags & SEC_LOAD) != 0)
+	count++;
+    }
+  return count;
+}
+
+static const struct bfd_elf_special_section c33linux_special_sections[] =
+{
+  { STRING_COMMA_LEN (".lbss"),	   -2, SHT_NOBITS,   SHF_ALLOC + SHF_WRITE },
+  { STRING_COMMA_LEN (".ldata"),   -2, SHT_PROGBITS, SHF_ALLOC + SHF_WRITE },
+  { STRING_COMMA_LEN (".lrodata"), -2, SHT_PROGBITS, SHF_ALLOC },
+  { NULL,		0,	    0, 0,	     0 }
+};
+
 /* The extended core's C33 Linux ELF ABI: executables, position-independent
    executables and shared libraries, each loaded as one block, for ld.so
    and the kernel's ELF loader.  */
@@ -5176,6 +5204,10 @@ c33linux_plt_sym_val (bfd_vma i, const asection *plt,
 #define elf_backend_plt_sym_val			c33linux_plt_sym_val
 #undef elf_backend_final_write_processing
 #define elf_backend_final_write_processing	_bfd_elf_final_write_processing
+#undef elf_backend_additional_program_headers
+#define elf_backend_additional_program_headers	c33linux_additional_program_headers
+#undef elf_backend_special_sections
+#define elf_backend_special_sections		c33linux_special_sections
 /* Text and data are moved together, so ld may make an absolute unwind
    table pointer PC-relative.  */
 #undef elf_backend_can_make_relative_eh_frame
