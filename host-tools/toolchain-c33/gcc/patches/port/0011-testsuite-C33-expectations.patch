@@ -4,13 +4,20 @@ Subject: [PATCH] testsuite: C33 expectations
 The per-target expectations upstream gives other ports:
 
 - The PE core has no divide instructions; libgcc divides, and a zero
-  divisor does not trap (20101011-1.c, as for csky and or1k).
+  divisor does not trap (20101011-1.c; csky and or1k are marked too).
 - No MMU: a store through a null pointer does not fault, and mprotect
   cannot make a guard page.
-- musl has no _FORTIFY_SOURCE functions, and its libm reports errors by
-  exception only (math_errhandling 2).
+- musl lacks _FORTIFY_SOURCE functions, and musl's libm reports errors
+  by exception only (math_errhandling 2).
 - FDPIC code is always PIC (ARM's FDPIC too), and -msep-data keeps the constant
-  pool in .data.
+  pool in .data. C33 Linux code is always -msep-data, so read-only data
+  holding an address and a TLS reference temporary's tlsle constant are
+  in .data.rel.ro or .data on the ELF target (c33mmu) as well.
+- Expectations of the CPU match every C33 target (c33*-*-*), those of
+  C33 Linux both cores (c33*-*-linux*), and those of musl or of no MMU
+  only the FDPIC target (c33-*-*linux*). The cdce3.C skip is placed at
+  the end of the file: the line numbers in the scan-tree-dump directives
+  would shift otherwise.
 - No conditional moves; the frame adds the 16-byte %r0-%r3 save block;
   the widening multiply is dumped as " w* "; a binary64 long double
   overflows at 1e4000L.
@@ -19,27 +26,29 @@ The per-target expectations upstream gives other ports:
   1 MB.
 - Anonymous arguments are passed on the stack and named ones in
   registers, so __builtin_apply cannot forward a variadic call; the
-  test is skipped on avr and nds32 for the same reason.  An unaligned
+  test is skipped on avr and nds32 for the same reason. An unaligned
   word access faults.
+- ';' starts an assembler comment, and ';' is missing from the
+  excluded characters of the DIE pattern in inline5.c; hppa is marked
+  for the same reason.
 - The kernel's struct sigcontext, in <bits/signal.h>, has a member r,
-  which names.cc exempts as it does for AIX's and HP-UX's headers.
+  which names.cc exempts; AIX's and HP-UX's headers are exempt too.
 - 8-byte atomics are libatomic calls, so libstdc++'s tests that ask for
-  libatomic link it, as on 32-bit PowerPC and SPARC and on RISC-V.
+  libatomic link it, the same expectation as for 32-bit PowerPC, SPARC
+  and RISC-V.
 
 Signed-off-by: Tim Douglas <me@timdoug.com>
 
 diff --git a/gcc/testsuite/g++.dg/cdce3.C b/gcc/testsuite/g++.dg/cdce3.C
-index 9aecf58..11c9bb1 100644
 --- a/gcc/testsuite/g++.dg/cdce3.C
 +++ b/gcc/testsuite/g++.dg/cdce3.C
-@@ -5,6 +5,7 @@
- /* { dg-additional-options "-DGNU_EXTENSION" { target pow10 } } */
- /* { dg-add-options ieee } */
- /* { dg-skip-if "requires hosted libstdc++ for cmath" { ! hostedlib } } */
+@@ -233,3 +233,6 @@
+    if (errcnt) abort();
+    return 0;
+ }
++/* At the end of the file: the scan-tree-dump directives name lines of
++   the test.  */
 +/* { dg-skip-if "musl libm does not set errno" { c33-*-*linux* } } */
- /* { dg-final { scan-tree-dump  "cdce3.C:92: .* function call is shrink-wrapped into error conditions\." "cdce" { target pow10 } } } */
- /* { dg-final { scan-tree-dump  "cdce3.C:93: .* function call is shrink-wrapped into error conditions\." "cdce" { target pow10 } } } */
- /* { dg-final { scan-tree-dump  "cdce3.C:95: .* function call is shrink-wrapped into error conditions\." "cdce" } } */
 diff --git a/gcc/testsuite/g++.dg/cpp0x/initlist-const1.C b/gcc/testsuite/g++.dg/cpp0x/initlist-const1.C
 index 260448a..ac9b526 100644
 --- a/gcc/testsuite/g++.dg/cpp0x/initlist-const1.C
@@ -49,7 +58,7 @@ index 260448a..ac9b526 100644
  const auto x = { 1, 2 };
  
 -// { dg-final { scan-assembler-not {\.data} { xfail hppa*-*-hpux* powerpc-ibm-aix* } } }
-+// { dg-final { scan-assembler-not {\.data} { xfail hppa*-*-hpux* powerpc-ibm-aix* c33-*-*linux* } } }
++// { dg-final { scan-assembler-not {\.data} { xfail hppa*-*-hpux* powerpc-ibm-aix* c33*-*-linux* } } }
 diff --git a/gcc/testsuite/g++.dg/ext/cleanup-10.C b/gcc/testsuite/g++.dg/ext/cleanup-10.C
 index 0d535e4..bd34489 100644
 --- a/gcc/testsuite/g++.dg/ext/cleanup-10.C
@@ -90,6 +99,17 @@ index 282df75..95f67ad 100644
  /* { dg-options "-fexceptions -fnon-call-exceptions -O2" } */
  /* { dg-skip-if "requires hosted libstdc++ for stdlib malloc" { ! hostedlib } } */
  /* Verify that cleanups work with exception handling through realtime
+diff --git a/gcc/testsuite/g++.dg/gomp/tls-5.C b/gcc/testsuite/g++.dg/gomp/tls-5.C
+--- a/gcc/testsuite/g++.dg/gomp/tls-5.C
++++ b/gcc/testsuite/g++.dg/gomp/tls-5.C
+@@ -1,6 +1,6 @@
+ // The reference temp should be TLS, not normal data.
+ // { dg-require-effective-target c++11 }
+-// { dg-final { scan-assembler-not "\\.data" { target tls_native xfail powerpc-*-aix* } } }
++// { dg-final { scan-assembler-not "\\.data" { target tls_native xfail powerpc-*-aix* c33*-*-linux* } } }
+ // { dg-final { scan-assembler-symbol-section {^_?ir$} {^\.tbss} { target tls_native xfail powerpc-*-aix* } } }
+ // { dg-final { scan-assembler-symbol-section {^_?_ZGR2ir_$} {^\.tdata|\[TL\]} { target tls_native } } }
+ 
 diff --git a/gcc/testsuite/g++.dg/init/array15.C b/gcc/testsuite/g++.dg/init/array15.C
 index 024d93e..bddeaaf 100644
 --- a/gcc/testsuite/g++.dg/init/array15.C
@@ -112,6 +132,30 @@ index 2f6c63d..c37e18a 100644
  
  // Copyright (C) 2004 Free Software Foundation, Inc.
  // Contributed by Nathan Sidwell 8 Dec 2004 <nathan@codesourcery.com>
+diff --git a/gcc/testsuite/g++.dg/tls/thread_local7.C b/gcc/testsuite/g++.dg/tls/thread_local7.C
+--- a/gcc/testsuite/g++.dg/tls/thread_local7.C
++++ b/gcc/testsuite/g++.dg/tls/thread_local7.C
+@@ -2,7 +2,7 @@
+ // { dg-require-effective-target tls }
+ 
+ // The reference temp should be TLS, not normal data.
+-// { dg-final { scan-assembler-not "\\.data" { target tls_native xfail powerpc-*-aix* } } }
++// { dg-final { scan-assembler-not "\\.data" { target tls_native xfail powerpc-*-aix* c33*-*-linux* } } }
+ 
+ void f()
+ {
+diff --git a/gcc/testsuite/g++.dg/tls/thread_local7g.C b/gcc/testsuite/g++.dg/tls/thread_local7g.C
+--- a/gcc/testsuite/g++.dg/tls/thread_local7g.C
++++ b/gcc/testsuite/g++.dg/tls/thread_local7g.C
+@@ -2,7 +2,7 @@
+ // { dg-require-effective-target tls }
+ 
+ // The reference temp should be TLS, not normal data.
+-// { dg-final { scan-assembler-not "\\.data" { target tls_native xfail powerpc-*-aix* } } }
++// { dg-final { scan-assembler-not "\\.data" { target tls_native xfail powerpc-*-aix* c33*-*-linux* } } }
+ 
+ thread_local int&& ir = 42;
+ 
 diff --git a/gcc/testsuite/gcc.c-torture/execute/20101011-1.c b/gcc/testsuite/gcc.c-torture/execute/20101011-1.c
 index 9fdfb52..61f8605 100644
 --- a/gcc/testsuite/gcc.c-torture/execute/20101011-1.c
@@ -127,7 +171,6 @@ index 9fdfb52..61f8605 100644
  /* There isn't even a signal function.  */
  # define DO_TEST 0
 diff --git a/gcc/testsuite/gcc.dg/20020312-2.c b/gcc/testsuite/gcc.dg/20020312-2.c
-index 16a04c1..4d64318 100644
 --- a/gcc/testsuite/gcc.dg/20020312-2.c
 +++ b/gcc/testsuite/gcc.dg/20020312-2.c
 @@ -9,7 +9,7 @@
@@ -139,6 +182,16 @@ index 16a04c1..4d64318 100644
  
  extern void abort (void);
  
+@@ -21,6 +21,9 @@
+ # define PIC_REG  "9"
+ #elif defined(AVR)
+ /* No pic register.  */
++#elif defined(__c33__)
++/* No pic register. In C33 Linux code, data is addressed through %r15
++   even without -fpic.  */
+ #elif defined(__cris__)
+ # define PIC_REG  "0"
+ #elif defined(__epiphany__)
 diff --git a/gcc/testsuite/gcc.dg/builtin-apply2.c b/gcc/testsuite/gcc.dg/builtin-apply2.c
 index 0f350f4..76e9f9c 100644
 --- a/gcc/testsuite/gcc.dg/builtin-apply2.c
@@ -147,7 +200,7 @@ index 0f350f4..76e9f9c 100644
  /* { dg-do run } */
  /* { dg-require-effective-target untyped_assembly } */
 -/* { dg-skip-if "Variadic funcs have all args on stack. Normal funcs have args in registers." { "avr-*-* nds32*-*-* amdgcn-*-*" } } */
-+/* { dg-skip-if "Variadic funcs have all args on stack. Normal funcs have args in registers." { "avr-*-* nds32*-*-* amdgcn-*-* c33-*-*" } } */
++/* { dg-skip-if "Variadic funcs have all args on stack. Normal funcs have args in registers." { "avr-*-* nds32*-*-* amdgcn-*-* c33*-*-*" } } */
  /* { dg-skip-if "Variadic funcs use different argument passing from normal funcs." { "csky*-*-* riscv*-*-* or1k*-*-* msp430-*-* pru-*-* loongarch*-*-*" } } */
  /* { dg-skip-if "Variadic funcs use Base AAPCS.  Normal funcs use VFP variant." { arm*-*-* && arm_hf_eabi } } */
  
@@ -191,6 +244,18 @@ index d34ce12..70838c3 100644
  /* { dg-options "-fexceptions -fnon-call-exceptions -O2" } */
  /* { dg-require-effective-target exceptions } */
  /* Verify that cleanups work with exception handling through realtime
+diff --git a/gcc/testsuite/gcc.dg/debug/dwarf2/inline5.c b/gcc/testsuite/gcc.dg/debug/dwarf2/inline5.c
+--- a/gcc/testsuite/gcc.dg/debug/dwarf2/inline5.c
++++ b/gcc/testsuite/gcc.dg/debug/dwarf2/inline5.c
+@@ -5,7 +5,7 @@
+ /* { dg-do compile } */
+ /* { dg-final { scan-assembler-times "DW_TAG_inlined_subroutine" 2 } } */
+ /* { dg-final { scan-assembler-times "DW_TAG_lexical_block\\)\[^#/!@;\\|\]*\[#/!@;\\|\]+ +DW_AT_abstract_origin" 2 } } */
+-/* { dg-final { scan-assembler-times "DW_TAG_lexical_block\\)\[^#/!@;\\|\]*\[#/!@;\\|\]+ +\[^#/!@\\|\]*\\(DIE \\(0x\[0-9a-f\]*\\) DW_TAG_variable" 1 { xfail hppa*-*-* } } } */
++/* { dg-final { scan-assembler-times "DW_TAG_lexical_block\\)\[^#/!@;\\|\]*\[#/!@;\\|\]+ +\[^#/!@\\|\]*\\(DIE \\(0x\[0-9a-f\]*\\) DW_TAG_variable" 1 { xfail hppa*-*-* c33*-*-* } } } */
+ /* We do not know which is output first so look for both invalid abstract
+    origins on the lexical blocks (knowing that the abstract instance has
+    no attribute following the DW_TAG_lexical_block.  */
 diff --git a/gcc/testsuite/gcc.dg/errno-2.c b/gcc/testsuite/gcc.dg/errno-2.c
 index b7e7917..9cd0e2a 100644
 --- a/gcc/testsuite/gcc.dg/errno-2.c
@@ -233,7 +298,7 @@ index 485352d..3804fcd 100644
  /* { dg-additional-options "-march=z196" { target { s390x-*-* } } } */
  /* { dg-additional-options "-mtune-ctrl=^one_if_conv_insn" { target { i?86-*-* x86_64-*-* } } } */
 -/* { dg-skip-if "Multiple set if-conversion not guaranteed on all subtargets" { "arm*-*-* avr-*-* cris-*-* hppa*64*-*-* visium-*-*" riscv*-*-* msp430-*-* pru-*-* loongarch32-*-* } }  */
-+/* { dg-skip-if "Multiple set if-conversion not guaranteed on all subtargets" { "arm*-*-* avr-*-* cris-*-* hppa*64*-*-* visium-*-*" riscv*-*-* msp430-*-* pru-*-* loongarch32-*-* c33-*-* } }  */
++/* { dg-skip-if "Multiple set if-conversion not guaranteed on all subtargets" { "arm*-*-* avr-*-* cris-*-* hppa*64*-*-* visium-*-*" riscv*-*-* msp430-*-* pru-*-* loongarch32-*-* c33*-*-* } }  */
  /* { dg-skip-if "" { { sparc*-*-* } && { ! sparc_v9 } } }  */
  /* { dg-skip-if "" { "s390x-*-*" } { "-m31" } }  */
  
@@ -302,7 +367,7 @@ index 51c38f8..90bb242 100644
  /* { dg-do run } */
  /* { dg-options "-fno-strict-aliasing" } */
 -/* { dg-skip-if "unaligned access" { arc*-*-* epiphany-*-* nds32*-*-* sparc*-*-* sh*-*-* tic6x-*-* } } */
-+/* { dg-skip-if "unaligned access" { arc*-*-* epiphany-*-* nds32*-*-* sparc*-*-* sh*-*-* tic6x-*-* c33-*-* } } */
++/* { dg-skip-if "unaligned access" { arc*-*-* epiphany-*-* nds32*-*-* sparc*-*-* sh*-*-* tic6x-*-* c33*-*-* } } */
  
  extern void abort (void);
  #if (__SIZEOF_INT__ <= 2)
@@ -327,7 +392,7 @@ index 552ca14..9adcee1 100644
     avr: Variadic funcs don't pass arguments in registers, while normal funcs
          do.  */
 -/* { dg-skip-if "Variadic funcs use different argument passing from normal funcs" { arm_hf_eabi || { csky*-*-* avr-*-* riscv*-*-* or1k*-*-* msp430-*-* amdgcn-*-* pru-*-* loongarch*-*-* } } } */
-+/* { dg-skip-if "Variadic funcs use different argument passing from normal funcs" { arm_hf_eabi || { csky*-*-* avr-*-* riscv*-*-* or1k*-*-* msp430-*-* amdgcn-*-* pru-*-* loongarch*-*-* c33-*-* } } } */
++/* { dg-skip-if "Variadic funcs use different argument passing from normal funcs" { arm_hf_eabi || { csky*-*-* avr-*-* riscv*-*-* or1k*-*-* msp430-*-* amdgcn-*-* pru-*-* loongarch*-*-* c33*-*-* } } } */
  /* { dg-skip-if "Variadic funcs have all args on stack. Normal funcs have args in registers." { nds32*-*-* } { v850*-*-* } } */
  /* { dg-require-effective-target untyped_assembly } */
     
@@ -392,7 +457,7 @@ diff --git a/libstdc++-v3/testsuite/lib/dg-options.exp b/libstdc++-v3/testsuite/
  	 || ([istarget powerpc*-*-*] && [check_effective_target_ilp32])
  	 || [istarget riscv*-*-*]
  	 || ([istarget sparc*-*-linux-gnu] && [check_effective_target_ilp32])
-+	 || [istarget c33-*-*linux*]
++	 || [istarget c33*-*-linux*]
         } {
  	global TOOL_OPTIONS
  
