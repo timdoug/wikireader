@@ -4,15 +4,15 @@
 // a build lists one file or the other.
 //
 // One instruction executes at a time, in one or more steps. A fetch unit
-// keeps two halfwords queued ahead of it, and an instruction that continues
-// in sequence takes the next one into execute on its last step. Decode
-// happens on that step, into registers. One 32-bit adder computes arithmetic results, addresses, branch targets,
+// keeps up to three halfwords queued ahead of it, and an instruction that
+// continues in sequence takes the next one from the queue into execute on
+// its last step. Decode happens on that step, from the queue's head into
+// registers. One 32-bit adder computes arithmetic results, addresses, branch targets,
 // exception return addresses and multiplier partial sums. The register file
 // is two block RAMs with registered read addresses, and a write bypass
 // covers a read registered on the edge of a write to the same register.
-// Multiplies add one
-// multiplier bit a clock (33 clocks), and shifts move one or eight bits a
-// clock.
+// Multiplies take two multiplier bits a clock (17 clocks), and a barrel
+// shifter shifts in one step.
 module c33_core #(
     parameter [31:0] RESET_TTBR = 32'h00c0_0000,
     // Accepted for compatibility with the pipelined core. Shifts and
@@ -121,10 +121,11 @@ module c33_core #(
 
     // Fetch unit. fpc is the address of the request in flight while
     // fa_valid is set, and otherwise of the next request. The queue holds
-    // the halfwords after the executing instruction, oldest in q0.
+    // the halfwords after the executing instruction, oldest in q0. Every
+    // response enters the queue, so decode starts from a register.
     reg fetch_on, fa_valid;
     reg [31:0] fpc;
-    reg [15:0] q0, q1;
+    reg [15:0] q0, q1, q2;
     reg [1:0] q_count;
 
     reg [4:0] state /* verilator public_flat_rd */;
@@ -148,8 +149,8 @@ module c33_core #(
     // ------------------------------------------------------------------
     wire fetch_ok = fa_valid && i_ready;
     wire fetch_failed = fa_valid && !i_ready;
-    wire avail = q_count != 0 || fetch_ok;
-    wire [15:0] n_insn = q_count != 0 ? q0 : i_rdata;
+    wire avail = q_count != 0;
+    wire [15:0] n_insn = q0;
     // On its last step, the executing instruction's prefix state is applied
     // here ahead of the registers.
     reg [OP_BITS-1:0] d_op;
@@ -477,7 +478,23 @@ module c33_core #(
     wire [31:0] target = {sum[31:1], 1'b0};
     wire [31:0] pc_plus = pc + 32'd2;
     // One multiply step: the upper word shifted right with the sum's sign.
-    wire [31:0] mul_high = {signed_multiply ? lhs[31] ^ rhs_add[31] ^ sum[32] : sum[32], sum[31:1]};
+    // Radix-4 Booth multiply. ALR starts as the multiplier and collects the
+    // product's low word two bits a step from the 35-bit accumulator macc;
+    // booth_prev is the multiplier bit below the pair. Sixteen steps cover
+    // the multiplier, and a seventeenth adds the multiplicand once more
+    // when an unsigned multiplier's top bit, worth +2^31 instead of -2^31
+    // to the Booth digits, is set.
+    reg [34:0] macc;
+    reg booth_prev;
+    wire [34:0] mcand = {{3{signed_multiply && a_ext[31]}}, a_ext};
+    wire last_step = count == 0;
+    wire [2:0] booth_digit = last_step ? {2'b00, !signed_multiply && booth_prev} :
+                                         {alr[1:0], booth_prev};
+    wire booth_negative = booth_digit[2] && booth_digit[1:0] != 2'b11;
+    wire booth_zero = booth_digit == 3'b000 || booth_digit == 3'b111;
+    wire booth_double = booth_digit == 3'b011 || booth_digit == 3'b100;
+    wire [34:0] booth_term = booth_zero ? 35'b0 : booth_double ? mcand << 1 : mcand;
+    wire [34:0] booth_sum = macc + (booth_term ^ {35{booth_negative}}) + {34'b0, booth_negative};
 
     reg [31:0] special_value;
     always @* begin
@@ -496,10 +513,17 @@ module c33_core #(
     wire shift_left = d_op == OP_SLL || d_op == OP_SLA || d_op == OP_RL;
     wire rotate = d_op == OP_RL || d_op == OP_RR;
     wire fill = d_op == OP_SRA && t[31];
-    wire shift_eight = count[4:3] != 0;
-    wire [31:0] shift_step =
-        shift_left ? (shift_eight ? {t[23:0], rotate ? t[31:24] : 8'b0} : {t[30:0], rotate && t[31]}) :
-                     (shift_eight ? {rotate ? t[7:0] : {8{fill}}, t[31:8]} : {rotate ? t[0] : fill, t[31:1]});
+    // A barrel shifter: the value in T, the amount in count. One 64-bit
+    // funnel shifts right; a left shift or rotate reverses the bits on the
+    // way in and on the way out.
+    function automatic [31:0] reverse_bits(input [31:0] value);
+        integer k;
+        for (k = 0; k < 32; k = k + 1)
+            reverse_bits[k] = value[31 - k];
+    endfunction
+    wire [31:0] shift_in = shift_left ? reverse_bits(t) : t;
+    wire [63:0] funnel = {rotate ? shift_in : {32{fill}}, shift_in} >> count;
+    wire [31:0] shift_result = shift_left ? reverse_bits(funnel[31:0]) : funnel[31:0];
 
     wire [7:0] bit_mask = 8'b1 << ir[2:0];
     reg [7:0] bit_result;
@@ -681,14 +705,6 @@ module c33_core #(
                 req_size = BYTE;
                 wdata = {24'b0, bit_result};
             end
-            S_MUL: begin
-                l_sel = count == 5'd31 ? L_ZERO : L_MAR;
-                if (alr[0]) begin
-                    r_sel = RS_A;
-                    // The multiplier's sign bit weighs -2^31.
-                    sub = count == 0 && signed_multiply;
-                end
-            end
             S_SHIFT: w_sel = W_T;
             S_RETI1: begin
                 req = 1;
@@ -762,7 +778,9 @@ module c33_core #(
         fin_seq = 1;
         fin_sel = P_PLUS;
         case (state)
-            S_EXEC: if (exec_go && !sync_exception) case (d_cls)
+            // Synchronous exceptions come from classes that never retire
+            // here.
+            S_EXEC: if (exec_go) case (d_cls)
                 C_SIMPLE, C_HALT: fin = 1;
                 C_BRANCH, C_JPR: begin
                     fin = 1;
@@ -789,7 +807,8 @@ module c33_core #(
             end
             S_PUSH: fin = issue && stack_final;
             S_BIT2: fin = !m_valid && (d_op == OP_BTST || issue);
-            S_MUL, S_SHIFT: fin = count == 0;
+            S_MUL: fin = count == 0;
+            S_SHIFT: fin = 1;
             S_RETI3: begin
                 fin = !m_valid;
                 fin_seq = 0;
@@ -816,15 +835,21 @@ module c33_core #(
     // The new stream's first request goes out in the same cycle when the
     // switch and its address depend on registers alone, and otherwise in
     // the next.
-    wire switch_now = switch_stream && !(state == S_EXEC && adder_target) &&
+    // Targets from the register file or the adder wait for the next.
+    wire switch_now = switch_stream &&
+                      !(state == S_EXEC && !delay_pending && (adder_target || !direct)) &&
                       (state == S_EXEC || state == S_JUMP || state == S_MUL ||
                        state == S_SHIFT || state == S_RETI3);
 
     // A response in the cycle of a switch, an exception or a failed
     // response is dropped.
-    wire [1:0] q_room = q_count + {1'b0, fa_valid};
-    assign i_req = !reset && (switch_now || (fetch_on && q_room <= 2'd1));
-    assign i_addr = switch_now ? stream_pc : fa_valid ? fpc + 32'd2 : fpc;
+    wire [2:0] q_room = {1'b0, q_count} + {2'b0, fa_valid};
+    assign i_req = !reset && (switch_now || (fetch_on && q_room <= 3'd2));
+    // The same-clock request's address comes from registers only: the
+    // decoded target, T or the delay slot's target.
+    wire [31:0] now_pc = exc_jump ? t_target : delay_pending ? delay_target :
+                         state == S_EXEC ? d_target : t_target;
+    assign i_addr = switch_now ? now_pc : fa_valid ? fpc + 32'd2 : fpc;
 
     // Register file writes: load data, results, base updates.
     wire [31:0] extended = load_gpr ? extend_load(d_rdata, m_size, m_signed) :
@@ -843,7 +868,7 @@ module c33_core #(
                 W_SWAP: w1_data = d_op == OP_SWAP ?
                     {b_value[7:0], b_value[15:8], b_value[23:16], b_value[31:24]} :
                     {b_value[23:16], b_value[31:24], b_value[7:0], b_value[15:8]};
-                W_T: w1_data = t;
+                W_T: w1_data = shift_result;
                 default: w1_data = alu_out;
             endcase
             case (state)
@@ -852,7 +877,7 @@ module c33_core #(
                     w1_en = 1;
                     w1_idx = rs;
                 end
-                S_SHIFT: w1_en = count == 0;
+                S_SHIFT: w1_en = 1;
                 default: begin end
             endcase
         end
@@ -887,11 +912,14 @@ module c33_core #(
             q_count <= 0;
             q0 <= 0;
             q1 <= 0;
+            q2 <= 0;
             state <= S_RESET;
             ir <= 0;
             mar <= 0;
             t <= 0;
             count <= 0;
+            macc <= 0;
+            booth_prev <= 0;
             stack_reg <= 0;
             in_exception <= 0;
             exc_retire <= 0;
@@ -1040,7 +1068,9 @@ module c33_core #(
                         end
                         C_MUL: begin
                             alr <= sum[31:0];
-                            count <= 5'd31;
+                            macc <= 0;
+                            booth_prev <= 0;
+                            count <= 5'd16;
                             state <= S_MUL;
                         end
                         C_SHIFT: begin
@@ -1104,18 +1134,18 @@ module c33_core #(
                 S_BIT2: if (!m_valid && d_op == OP_BTST)
                     psr[Z] <= (t[7:0] & bit_mask) == 0;
                 S_MUL: begin
-                    mar <= mul_high;
-                    alr <= {sum[0], alr[31:1]};
                     count <= count - 5'd1;
-                    if (count == 0 && !half_multiply)
-                        ahr <= mul_high;
+                    if (!last_step) begin
+                        macc <= {{2{booth_sum[34]}}, booth_sum[34:2]};
+                        alr <= {booth_sum[1:0], alr[31:2]};
+                        booth_prev <= alr[1];
+                    end else if (!half_multiply) begin
+                        ahr <= booth_sum[31:0];
+                    end
                 end
-                S_SHIFT: if (count == 0) begin
-                    psr[N] <= t[31];
-                    psr[Z] <= t == 0;
-                end else begin
-                    t <= shift_step;
-                    count <= count - (shift_eight ? 5'd8 : 5'd1);
+                S_SHIFT: begin
+                    psr[N] <= shift_result[31];
+                    psr[Z] <= shift_result == 0;
                 end
                 S_RETI1: if (issue) begin
                     mar <= sum[31:0];
@@ -1213,17 +1243,21 @@ module c33_core #(
                 fa_valid <= i_req && !fetch_failed;
                 if (fetch_ok)
                     fpc <= fpc + 32'd2;
-                if (consume && q_count != 0) begin
-                    // Pop q0, and append a response behind what remains.
-                    q0 <= q_count == 2 ? q1 : i_rdata;
-                    if (q_count == 2 && fetch_ok)
-                        q1 <= i_rdata;
+                // Pop q0 on consume, and append a response behind what
+                // remains.
+                if (consume) begin
+                    q0 <= q_count == 1 ? i_rdata : q1;
+                    q1 <= q_count == 2 ? i_rdata : q2;
+                    if (q_count == 3)
+                        q2 <= i_rdata;
                     q_count <= q_count - 2'd1 + {1'b0, fetch_ok};
-                end else if (fetch_ok && !consume) begin
+                end else if (fetch_ok) begin
                     if (q_count == 0)
                         q0 <= i_rdata;
-                    else
+                    if (q_count == 1)
                         q1 <= i_rdata;
+                    if (q_count == 2)
+                        q2 <= i_rdata;
                     q_count <= q_count + 2'd1;
                 end
             end
@@ -1242,6 +1276,8 @@ module c33_core #(
             refetch <= 1;
     wire [4:0] profile_state /* verilator public_flat_rd */ =
         state != S_WAITI ? state : fetch_failed ? 5'd1 : fa_valid ? 5'd31 : refetch ? 5'd30 : 5'd0;
+    // The data address, to divide memory steps by region.
+    wire [31:0] profile_addr /* verilator public_flat_rd */ = mar;
 
     // The register file's current contents for the full-system simulator.
     reg [31:0] gpr [0:15] /* verilator public_flat_rd */;
