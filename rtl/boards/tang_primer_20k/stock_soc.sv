@@ -88,13 +88,22 @@ module wikireader_primer20k_stock_soc #(
         .scl_low(touch_scl_low), .sda_low(touch_sda_low),
         .panel_reset_n(touch_reset_n), .int_low(touch_int_low), .guest_rx(guest_touch_rx)
     );
+    wire fabric_reset, white, black, fetch, load, row_start;
+    wire [7:0] x, y, fetch_x;
+    panel_480x272 #(.DIV(PANEL_DIV)) panel (
+        .clk(clk), .reset(fabric_reset), .dclk(lcd_dclk), .de(lcd_de), .hs(lcd_hs), .vs(lcd_vs),
+        .white(white), .guest_x(x), .guest_y(y), .guest_black(black),
+        .fetch(fetch), .fetch_x(fetch_x), .load(load), .row_start(row_start)
+    );
+    assign lcd_bl = !fabric_reset;
+    assign {lcd_r, lcd_g, lcd_b} = {16{white}};
     wikireader_primer20k_soc #(
         .WIDE_FETCH(WIDE_FETCH), .PIPE_RAM_WRITE(PIPE_RAM_WRITE), .STOCK_BOOT(1), .GOWIN_RAM(GOWIN_RAM), .SD_DMA(SD_DMA), .SD_LINK(SD_LINK),
-        .CLOCK_HZ(CLOCK_HZ), .TIMER_HZ(TIMER_HZ), .PANEL_DIV(PANEL_DIV)
+        .CLOCK_HZ(CLOCK_HZ), .TIMER_HZ(TIMER_HZ)
     ) soc (
-        .clk(clk), .reset_n(reset_n), .led_n(led_n),
-        .lcd_dclk(lcd_dclk), .lcd_de(lcd_de), .lcd_hs(lcd_hs), .lcd_vs(lcd_vs),
-        .lcd_bl(lcd_bl), .lcd_r(lcd_r), .lcd_g(lcd_g), .lcd_b(lcd_b),
+        .clk(clk), .reset_n(reset_n), .reset(fabric_reset), .led_n(led_n),
+        .scan_fetch(fetch), .scan_load(load), .scan_row_start(row_start),
+        .scan_fetch_x(fetch_x), .scan_x(x), .scan_y(y), .scan_black(black),
         .buttons(buttons), .uart_rx(uart_rx), .touch_rx(guest_touch_rx), .uart_tx(uart_tx),
         .sd_miso(sd_miso), .sd_clk(sd_clk), .sd_mosi(sd_mosi), .sd_cs_n(sd_cs_n),
         .sd_link_strobe(sd_link_strobe), .sd_link_tx(sd_link_tx),

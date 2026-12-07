@@ -3,6 +3,13 @@
 // The core's fetch port reads internal RAM, the boot ROM and the external
 // memory cache. The data port is shared with the SD card DMA controller
 // and reaches internal RAM, external memory and the peripherals.
+//
+// The display scanner sits outside the fabric. It walks the 240x208 guest
+// image (scan_x, scan_y) and gets each dot's colour on scan_black. scan_fetch
+// marks the clock eight dots ahead of the 32-dot group at scan_fetch_x,
+// scan_load the first clock of a group's first dot, and scan_row_start the
+// first clock of each line that shows a guest row, with scan_y holding the
+// row (see panel_480x272.sv).
 module wikireader_primer20k_soc #(
     parameter STOCK_BOOT = 0,
     parameter RUNTIME_IO = 1,
@@ -12,20 +19,15 @@ module wikireader_primer20k_soc #(
     parameter WIDE_FETCH = 0,
     parameter PIPE_RAM_WRITE = 0,
     parameter integer CLOCK_HZ = 27000000,
-    parameter integer PANEL_DIV = 3,
     parameter integer TIMER_HZ = CLOCK_HZ
 ) (
     input  wire       clk,
     input  wire       reset_n,
+    output reg        reset,
     output wire [1:0] led_n,
-    output wire       lcd_dclk,
-    output wire       lcd_de,
-    output wire       lcd_hs,
-    output wire       lcd_vs,
-    output wire       lcd_bl,
-    output wire [4:0] lcd_r,
-    output wire [5:0] lcd_g,
-    output wire [4:0] lcd_b,
+    input  wire       scan_fetch, scan_load, scan_row_start,
+    input  wire [7:0] scan_fetch_x, scan_x, scan_y,
+    output wire       scan_black,
     input  wire [2:0] buttons,
     input  wire       uart_rx, touch_rx, sd_miso,
     output wire       uart_tx, sd_clk, sd_mosi, sd_cs_n,
@@ -63,7 +65,7 @@ module wikireader_primer20k_soc #(
     // by the peripherals' register RAMs to return to their reset values.
     reg [2:0] reset_sync = 3'b111;
     reg [5:0] reset_count = 0;
-    reg reset = 1;
+    initial reset = 1;
     always @(posedge clk) begin
         reset_sync <= {reset_sync[1:0], !reset_n};
         if (reset_sync[2]) begin
@@ -205,8 +207,9 @@ module wikireader_primer20k_soc #(
     // Fetch port and the video reads that share its RAM port
     // ------------------------------------------------------------------
     wire [31:0] pixel_address, lcd_read;
-    wire [7:0] x, y, fetch_x;
-    wire pixel_valid, video_fetch, video_load, video_row_start;
+    wire [7:0] x = scan_x, y = scan_y, fetch_x = scan_fetch_x;
+    wire pixel_valid;
+    wire video_fetch = scan_fetch, video_load = scan_load, video_row_start = scan_row_start;
     reg [2:0] video_column;
     reg [7:0] video_row;
     reg [6:0] video_stage;
@@ -297,15 +300,7 @@ module wikireader_primer20k_soc #(
         end
     end
 
-    wire white;
-    panel_480x272 #(.DIV(PANEL_DIV)) video (
-        .clk(clk), .reset(reset), .dclk(lcd_dclk), .de(lcd_de), .hs(lcd_hs), .vs(lcd_vs),
-        .white(white), .guest_x(x), .guest_y(y),
-        .guest_black(shown_valid && shown_word[{x[4:3], ~x[2:0]}]),
-        .fetch(video_fetch), .fetch_x(fetch_x), .load(video_load), .row_start(video_row_start)
-    );
-    assign lcd_bl = !reset;
-    assign {lcd_r, lcd_g, lcd_b} = {16{white}};
+    assign scan_black = shown_valid && shown_word[{x[4:3], ~x[2:0]}];
 
     // ------------------------------------------------------------------
     // Internal RAM
@@ -454,14 +449,22 @@ module wikireader_primer20k #(
     output wire       uart_tx, sd_clk, sd_mosi, sd_cs_n
 );
     wire [1:0] core_led_n;
-    wire ext_valid;
+    wire ext_valid, reset, white, black, fetch, load, row_start;
+    wire [7:0] x, y, fetch_x;
     assign led_n = {core_led_n[1] && !ext_valid, core_led_n[0]};
+    panel_480x272 #(.DIV(3)) panel (
+        .clk(clk), .reset(reset), .dclk(lcd_dclk), .de(lcd_de), .hs(lcd_hs), .vs(lcd_vs),
+        .white(white), .guest_x(x), .guest_y(y), .guest_black(black),
+        .fetch(fetch), .fetch_x(fetch_x), .load(load), .row_start(row_start)
+    );
+    assign lcd_bl = !reset;
+    assign {lcd_r, lcd_g, lcd_b} = {16{white}};
     // The splash build stops at the first external RAM access. The DDR3
     // top includes the runtime I/O that runs after the loader.
     wikireader_primer20k_soc #(.STOCK_BOOT(STOCK_BOOT), .RUNTIME_IO(0)) soc (
-        .clk(clk), .reset_n(reset_n), .led_n(core_led_n),
-        .lcd_dclk(lcd_dclk), .lcd_de(lcd_de), .lcd_hs(lcd_hs), .lcd_vs(lcd_vs),
-        .lcd_bl(lcd_bl), .lcd_r(lcd_r), .lcd_g(lcd_g), .lcd_b(lcd_b),
+        .clk(clk), .reset_n(reset_n), .reset(reset), .led_n(core_led_n),
+        .scan_fetch(fetch), .scan_load(load), .scan_row_start(row_start),
+        .scan_fetch_x(fetch_x), .scan_x(x), .scan_y(y), .scan_black(black),
         .buttons(~button_n), .uart_rx(uart_rx), .touch_rx(1'b1), .uart_tx(uart_tx),
         .sd_miso(sd_miso), .sd_clk(sd_clk), .sd_mosi(sd_mosi), .sd_cs_n(sd_cs_n),
         .sd_link_strobe(), .sd_link_tx(), .sd_link_ready(1'b0), .sd_link_rx(8'h00),
