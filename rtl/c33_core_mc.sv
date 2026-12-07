@@ -11,12 +11,13 @@
 // targets and exception return addresses. The register file is two block
 // RAMs with registered read addresses, and a write bypass covers a read
 // registered on the edge of a write to the same register. A memory access
-// addressed by its base register alone is requested in its execute step, and
-// one with an offset in the step after. A load retires when it issues, and
-// the instructions behind it execute while it is in flight unless they name
-// its register. Its data then waits in a pending write until a step leaves
-// the register file's write port free. Multiplies take four multiplier bits
-// a clock (9 clocks), and a barrel shifter shifts in one step.
+// addressed by its base register alone, or by SP and an offset added in
+// decode, is requested in its execute step, and one with another offset in
+// the step after. A load retires when it issues, and the instructions behind
+// it execute while it is in flight unless they name its register. Its data
+// then waits in a pending write until a step leaves the register file's
+// write port free. Multiplies take four multiplier bits a clock (9 clocks),
+// and a barrel shifter shifts in one step.
 module c33_core #(
     parameter [31:0] RESET_TTBR = 32'h00c0_0000,
     // Accepted for compatibility with the pipelined core. Shifts take one
@@ -329,10 +330,20 @@ module c33_core #(
     reg [2:0] d_res;
     reg [1:0] d_flag, d_logic, d_width, d_exc;
     reg d_wr1, d_rhs_imm, d_lhs_b, d_sub, d_carry, d_store, d_postinc, d_sprel, d_signed;
-    // A memory access whose address is its base register's value.
-    reg d_reg_addr;
+    // A memory access whose address is its base register's value, and one
+    // relative to SP whose address d_sp_addr holds.
+    reg d_reg_addr, d_sp_early;
+    reg [31:0] d_sp_addr;
     reg [31:0] d_imm, d_target;
     wire d_delayed = ir[8];
+    // SP plus an SP-relative offset is added in decode, from SP as it
+    // stands. It holds the access's address unless the instruction that
+    // finishes in that clock writes SP.
+    wire [31:0] n_sp_offset = n_ext_count == 0 ? n_imm6_unsigned << n_width : n_imm6_unsigned;
+    wire sp_settled = state == S_WAITI ||
+                      (d_cls == C_SIMPLE && d_form != F_SP_I && d_form != F_TO_SPECIAL) ||
+                      d_cls == C_SHIFT || d_cls == C_BRANCH || d_cls == C_JPR || d_cls == C_MEM ||
+                      d_cls == C_BIT || d_cls == C_MUL || d_cls == C_HALT;
     // Loaded on the edge that takes the next instruction into execute.
     reg consume;
     always @(posedge clk) begin
@@ -354,6 +365,8 @@ module c33_core #(
             d_postinc <= n_postinc;
             d_sprel <= n_sprel;
             d_reg_addr <= n_cls == C_MEM && !n_sprel && (n_postinc || n_ext_count == 0);
+            d_sp_early <= n_cls == C_MEM && n_sprel && sp_settled;
+            d_sp_addr <= sp + n_sp_offset;
             d_signed <= n_signed;
             d_imm <= n_imm;
             d_target <= n_target;
@@ -587,6 +600,7 @@ module c33_core #(
     wire load_hold = load_pending && !(d_cls == C_BRANCH && direct) &&
                      (!one_step || m_idx == rd || m_idx == rs || (p_valid && exec_writes));
     wire exec_go = state == S_EXEC && !sleeping && !take_nmi && !take_irq && !load_hold;
+    wire exec_issue = d_cls == C_MEM && (d_reg_addr || d_sp_early);
     wire misaligned = d_cls == C_MEM && ((d_width != BYTE && sum[0]) || (d_width == WORD && sum[1]));
     wire sync_exception = d_cls == C_EXC || misaligned;
 
@@ -640,16 +654,19 @@ module c33_core #(
                 C_MEM, C_BIT: begin
                     l_sel = d_sprel ? L_SP : L_B;
                     imm_sel = I_DECODE;
-                    // An address from the register is requested in this
-                    // step, which repeats until the request is accepted,
-                    // and the adder computes the base update.
-                    if (d_cls == C_MEM && d_reg_addr) begin
+                    // An address from the register or from decode is
+                    // requested in this step, which repeats until the
+                    // request is accepted. The adder checks the alignment
+                    // and computes a base update.
+                    if (exec_issue) begin
                         req = exec_go && !misaligned;
                         req_write = d_store;
                         req_size = d_width;
                         req_signed = d_signed;
                         if (!d_store && !(d_postinc && rd == rs))
                             rq_dest = M_GPR;
+                    end
+                    if (d_cls == C_MEM && d_reg_addr) begin
                         imm_sel = I_K;
                         kval = 4'd1 << d_width;
                     end
@@ -811,7 +828,7 @@ module c33_core #(
 
     assign d_req = !reset && req;
     assign d_write = req_write;
-    assign d_addr = state == S_EXEC ? b_value : mar;
+    assign d_addr = state != S_EXEC ? mar : d_sprel ? d_sp_addr : b_value;
     assign d_size = req_size;
     assign d_wdata = wdata;
     wire issue = req && can_issue;
@@ -1127,7 +1144,7 @@ module c33_core #(
                                 psr[ir[4:0]] <= d_op == OP_PSRSET;
                         end
                         C_HALT: sleeping <= 1;
-                        C_MEM: if (!d_reg_addr) begin
+                        C_MEM: if (!exec_issue) begin
                             mar <= sum[31:0];
                             state <= S_MEM;
                         end
