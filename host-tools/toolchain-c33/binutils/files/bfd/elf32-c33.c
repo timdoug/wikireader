@@ -4272,9 +4272,9 @@ fprintf (stderr, "unknown: name: %s\n", h->root.root.string);
 	      /* fall through */
 
 	    common_error:
-	      (*info->callbacks->warning)
-		(info, msg, name, input_bfd, input_section,
-		 rel->r_offset);
+	      /* The relocation was not applied, so the link fails.  */
+	      info->callbacks->einfo (_("%X%H: %s (symbol `%s')\n"), input_bfd,
+				      input_section, rel->r_offset, msg, name);
 	      break;
 	    }
 	}
