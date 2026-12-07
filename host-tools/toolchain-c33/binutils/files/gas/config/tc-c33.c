@@ -4755,7 +4755,13 @@ c33_force_relocation (struct fix * fixP)
     return 1;
   if (fixP->fx_addsy && S_IS_WEAK (fixP->fx_addsy))
     return 1;
-  
+  /* A PC-relative reference to a global symbol keeps the relocation, even
+     in the same section: in a shared object, an earlier module's
+     definition of the symbol takes precedence (ELF symbol interposition),
+     and ld sends the call through the PLT.  */
+  if (fixP->fx_addsy && fixP->fx_pcrel && S_IS_EXTERNAL (fixP->fx_addsy))
+    return 1;
+
   return 0;
 }
 
