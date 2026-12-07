@@ -8,7 +8,10 @@ module wikireader_boot_io #(
     parameter integer CLOCK_HZ = 27000000,
     // The 16-bit timers count at TIMER_HZ, the guest's MCLK, when the
     // clock runs faster than that.
-    parameter integer TIMER_HZ = CLOCK_HZ
+    parameter integer TIMER_HZ = CLOCK_HZ,
+    // Read the GPIO, interrupt, clock and SDRAM registers back from a RAM
+    // outside the block, as in wikireader_lcdc.
+    parameter SHARED_STORAGE = 0
 ) (
     input wire clk, reset,
     input wire access, write,
@@ -16,6 +19,9 @@ module wikireader_boot_io #(
     input wire [1:0] size,
     input wire [31:0] wdata,
     output reg [31:0] rdata,
+    output wire [3:0] storage_lanes,
+    output wire [31:0] storage_wdata,
+    input wire [31:0] storage_word,
     input wire [2:0] buttons,
     input wire sd_miso, console_rx, touch_rx,
     output wire sd_clk, sd_mosi, sd_cs_n, console_tx,
@@ -82,9 +88,18 @@ module wikireader_boot_io #(
     assign sd_clk = spi_clk && sd_buffer;
     assign sd_mosi = spi_mosi || !sd_buffer;
 
-    wikireader_gpio gpio (
+    wire [3:0] gpio_lanes, itc_lanes, own_lanes;
+    wire [31:0] gpio_storage_data, itc_storage_data, own_storage_data;
+    // One block at a time is accessed.
+    assign storage_lanes = gpio_lanes | itc_lanes | own_lanes;
+    assign storage_wdata = gpio_selected ? gpio_storage_data : itc_selected ? itc_storage_data :
+                           own_storage_data;
+
+    wikireader_gpio #(.SHARED_STORAGE(SHARED_STORAGE)) gpio (
         .clk(clk), .reset(reset), .write(access && write && gpio_selected),
-        .addr(addr[6:0]), .size(size), .wdata(wdata), .rdata(gpio_data), .buttons(buttons),
+        .addr(addr[6:0]), .size(size), .wdata(wdata), .rdata(gpio_data),
+        .storage_lanes(gpio_lanes), .storage_wdata(gpio_storage_data), .storage_word(storage_word),
+        .buttons(buttons),
         .flash_cs_n(flash_cs_n), .sd_cs_n(sd_select_n), .sd_buffer(sd_buffer), .key_event(key_event)
     );
     wikireader_spi #(.FAST_LINK(SD_LINK)) spi (
@@ -142,9 +157,10 @@ module wikireader_boot_io #(
             .clock_enable(gatedclk1[18:13] & {6{timer_tick}}), .offset(addr[6:0]), .wdata(wdata[15:0]),
             .rdata(timer_data), .compare_a(timer_a), .compare_b(timer_b)
         );
-        wikireader_itc itc (
+        wikireader_itc #(.SHARED_STORAGE(SHARED_STORAGE)) itc (
             .clk(clk), .reset(reset), .write(access && write && itc_selected),
             .offset(addr[5:0] ^ 6'h20), .size(size), .wdata(wdata), .rdata(itc_data),
+            .storage_lanes(itc_lanes), .storage_wdata(itc_storage_data), .storage_word(storage_word),
             .timer_a(timer_a), .timer_b(timer_b), .serial_flags({touch_events, console_events}),
             .key_event(key_event), .input_events(5'b0),
             .irq_valid(irq_valid), .wake(wake), .irq_vector(irq_vector), .irq_level(irq_level)
@@ -153,6 +169,8 @@ module wikireader_boot_io #(
         assign timer_data = 0;
         assign touch_data = 0;
         assign itc_data = 0;
+        assign itc_lanes = 0;
+        assign itc_storage_data = 0;
         assign irq_valid = 0;
         assign wake = 0;
         assign irq_vector = 0;
@@ -168,13 +186,20 @@ module wikireader_boot_io #(
     wire clock_selected = addr[15:5] == 11'h0d8 && addr[4:2] <= 3'd5 && addr[1:0] == 0;
     wire sdram_selected = addr == 16'h1604 || addr == 16'h1608 || addr == 16'h1610;
     wire [31:0] stored_word;
-    wikireader_reg_ram #(.ADDR_BITS(4), .INITIAL({352'b0, 32'h0000f000, 32'h00101804,
-                                                  32'h00770003, 32'h3f0fffff, 32'h00000008})) storage (
-        .clk(clk), .reset(reset),
-        .lanes({4{access && write && (sdram_selected || (clock_selected && protect == 8'h96))}}),
-        .waddr({sdram_selected, addr[4:2]}), .raddr({sdram_selected, addr[4:2]}),
-        .wdata(addr == 16'h1608 ? wdata & 32'h01ff0fff : wdata), .rdata(stored_word)
-    );
+    wire [3:0] stored_lanes = {4{access && write && (sdram_selected || (clock_selected && protect == 8'h96))}};
+    wire [31:0] stored_data = addr == 16'h1608 ? wdata & 32'h01ff0fff : wdata;
+    assign own_lanes = SHARED_STORAGE ? stored_lanes : 4'b0;
+    assign own_storage_data = stored_data;
+    generate if (SHARED_STORAGE) begin : shared
+        assign stored_word = storage_word;
+    end else begin : local_ram
+        wikireader_reg_ram #(.ADDR_BITS(4), .INITIAL({352'b0, 32'h0000f000, 32'h00101804,
+                                                      32'h00770003, 32'h3f0fffff, 32'h00000008})) storage (
+            .clk(clk), .reset(reset), .lanes(stored_lanes),
+            .waddr({sdram_selected, addr[4:2]}), .raddr({sdram_selected, addr[4:2]}),
+            .wdata(stored_data), .rdata(stored_word)
+        );
+    end endgenerate
 
     // USB power and the RGB panel have no corresponding battery, thermistor
     // or contrast rail. Publish nominal inputs for the firmware's ADC sweep.

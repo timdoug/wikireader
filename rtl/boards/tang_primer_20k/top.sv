@@ -22,6 +22,10 @@ module wikireader_primer20k_soc #(
     parameter SD_LINK = 0,
     parameter WIDE_FETCH = 0,
     parameter PIPE_RAM_WRITE = 0,
+    // Read the LCD, GPIO, interrupt, clock and SDRAM registers back from
+    // one 128-word RAM with a registered read address, a single block RAM,
+    // instead of each block's own distributed RAM.
+    parameter SHARED_REG_RAM = 0,
     parameter integer CLOCK_HZ = 27000000,
     parameter integer TIMER_HZ = CLOCK_HZ
 ) (
@@ -65,10 +69,12 @@ module wikireader_primer20k_soc #(
     output wire        retire_valid,
     output wire [31:0] retire_pc
 );
-    // A reset lasts 64 clocks past the button's release, the time taken
-    // by the peripherals' register RAMs to return to their reset values.
+    // A reset lasts 64 clocks past the button's release (128 with the
+    // shared register RAM), the time taken by the peripherals' register RAMs
+    // to return to their reset values.
+    localparam integer RESET_BITS = SHARED_REG_RAM ? 7 : 6;
     reg [2:0] reset_sync = 3'b111;
-    reg [5:0] reset_count = 0;
+    reg [RESET_BITS-1:0] reset_count = 0;
     initial reset = 1;
     always @(posedge clk) begin
         reset_sync <= {reset_sync[1:0], !reset_n};
@@ -76,7 +82,7 @@ module wikireader_primer20k_soc #(
             reset_count <= 0;
             reset <= 1;
         end else begin
-            reset_count <= reset_count + 6'd1;
+            reset_count <= reset_count + 1'b1;
             if (&reset_count)
                 reset <= 0;
         end
@@ -211,6 +217,8 @@ module wikireader_primer20k_soc #(
     // Fetch port and the video reads that share its RAM port
     // ------------------------------------------------------------------
     wire [31:0] pixel_address, lcd_read;
+    wire [3:0] lcd_storage_lanes, boot_storage_lanes;
+    wire [31:0] lcd_storage_wdata, boot_storage_wdata, storage_word;
     wire [7:0] x = scan_x, y = scan_y, fetch_x = scan_fetch_x;
     wire pixel_valid;
     wire video_fetch = scan_fetch, video_load = scan_load, video_row_start = scan_row_start;
@@ -261,10 +269,12 @@ module wikireader_primer20k_soc #(
 
     // A group's word address leaves the LCD controller three clocks after
     // the coordinates are held, and the word is read two clocks later.
-    wikireader_lcdc #(.REGISTERED(1)) lcd (
+    wikireader_lcdc #(.REGISTERED(1), .SHARED_STORAGE(SHARED_REG_RAM)) lcd (
         .clk(clk), .reset(reset),
         .write(io_strobe && io_write && io_addr[31:8] == 24'h00301a),
         .size(io_size), .offset(io_addr[7:0]), .wdata(io_wdata), .rdata(lcd_read),
+        .storage_lanes(lcd_storage_lanes), .storage_wdata(lcd_storage_wdata),
+        .storage_word(storage_word),
         .x({video_column, 5'b0}), .y(video_row), .pixel_valid(pixel_valid),
         .pixel_address(pixel_address), .pixel_bit(), .ivram_area0(ivram_area0)
     );
@@ -394,10 +404,13 @@ module wikireader_primer20k_soc #(
         initial $readmemh("build/primer-stock/boot.hex", boot_rom);
         assign rom_word = boot_rom[io_strobe ? io_addr[9:2] : i_rom_index];
         wikireader_boot_io #(.RUNTIME_IO(RUNTIME_IO), .SD_DMA(SD_DMA), .SD_LINK(SD_LINK),
-                             .CLOCK_HZ(CLOCK_HZ), .TIMER_HZ(TIMER_HZ)) boot_io (
+                             .CLOCK_HZ(CLOCK_HZ), .TIMER_HZ(TIMER_HZ),
+                             .SHARED_STORAGE(SHARED_REG_RAM)) boot_io (
             .clk(clk), .reset(reset), .access(io_strobe && io_addr[31:16] == 16'h0030),
             .write(io_write), .addr(io_addr[15:0]), .size(io_size), .wdata(io_wdata),
-            .rdata(boot_io_data), .buttons(buttons), .sd_miso(sd_miso), .console_rx(uart_rx),
+            .rdata(boot_io_data), .storage_lanes(boot_storage_lanes),
+            .storage_wdata(boot_storage_wdata), .storage_word(storage_word),
+            .buttons(buttons), .sd_miso(sd_miso), .console_rx(uart_rx),
             .touch_rx(touch_rx),
             .sd_clk(sd_clk), .sd_mosi(sd_mosi), .sd_cs_n(sd_cs_n), .console_tx(uart_tx),
             .sdram_command(sdram_command), .irq_valid(irq_valid), .wake(wake),
@@ -413,6 +426,8 @@ module wikireader_primer20k_soc #(
         assign sd_link_tx = 0;
         assign rom_word = 0;
         assign boot_io_data = 0;
+        assign boot_storage_lanes = 0;
+        assign boot_storage_wdata = 0;
         assign sd_clk = 0;
         assign sd_mosi = 1;
         assign sd_cs_n = 1;
@@ -428,6 +443,60 @@ module wikireader_primer20k_soc #(
         assign dma_addr = 0;
         assign dma_size = 0;
         assign dma_wdata = 0;
+    end endgenerate
+
+    // The shared register RAM. The read address is registered from the
+    // request as it is accepted, so the accessed word is at the output while
+    // the peripherals see the request, and a write merges its byte lanes
+    // into that word. While reset is asserted the words are rewritten with
+    // their reset values, one a clock.
+    function automatic [6:0] storage_index(input [31:0] address);
+        if (address[31:8] == 24'h00301a)
+            storage_index = {1'b0, address[7:2]};
+        else if (address[15:8] == 8'h03)
+            storage_index = {2'b10, address[6:2]};
+        else if (address[15:8] == 8'h02)
+            storage_index = {3'b110, !address[5], address[4:2]};
+        else
+            storage_index = {3'b111, address[15:8] == 8'h16, address[4:2]};
+    endfunction
+    // Words 0-63 are the LCD registers, 64-95 the GPIO, 96-111 the
+    // interrupt registers, 112-119 the clock registers and 120-127 the
+    // SDRAM registers. The reset values are those of the blocks' own
+    // register RAMs.
+    function automatic [31:0] storage_reset(input [6:0] index);
+        case (index)
+            7'd66: storage_reset = 32'h0005_0000;
+            7'd67: storage_reset = 32'h0000_0038;
+            7'd74: storage_reset = 32'h0080_0000;
+            7'd80, 7'd81: storage_reset = 32'hffff_0000;
+            7'd111: storage_reset = 32'h0100_0000;
+            7'd112: storage_reset = 32'h0000_0008;
+            7'd113: storage_reset = 32'h3f0f_ffff;
+            7'd114: storage_reset = 32'h0077_0003;
+            7'd115: storage_reset = 32'h0010_1804;
+            7'd116: storage_reset = 32'h0000_f000;
+            default: storage_reset = 32'h0;
+        endcase
+    endfunction
+    generate if (SHARED_REG_RAM) begin : shared_reg_ram
+        reg [31:0] storage [0:127];
+        reg [31:0] storage_q;
+        reg [6:0] sweep = 0;
+        wire [3:0] lanes = lcd_storage_lanes | boot_storage_lanes;
+        wire [31:0] mask = {{8{lanes[3]}}, {8{lanes[2]}}, {8{lanes[1]}}, {8{lanes[0]}}};
+        wire [31:0] data = lcd_storage_lanes != 0 ? lcd_storage_wdata : boot_storage_wdata;
+        always @(posedge clk) begin
+            sweep <= reset ? sweep + 7'd1 : 7'd0;
+            if (reset)
+                storage[sweep] <= storage_reset(sweep);
+            else if (lanes != 0)
+                storage[storage_index(io_addr)] <= (storage_q & ~mask) | (data & mask);
+            storage_q <= storage[storage_index(p_addr)];
+        end
+        assign storage_word = storage_q;
+    end else begin : local_reg_rams
+        assign storage_word = 0;
     end endgenerate
 
     always @(posedge clk) begin

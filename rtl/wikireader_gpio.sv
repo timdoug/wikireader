@@ -1,12 +1,18 @@
 // S1C33E07 port register file and board pins used by flash, SD and the menu.
 module wikireader_gpio #(
-    parameter integer BUTTON_SAMPLE_BITS = 17
+    parameter integer BUTTON_SAMPLE_BITS = 17,
+    // Read registers back from a RAM outside the block, as in
+    // wikireader_lcdc.
+    parameter SHARED_STORAGE = 0
 ) (
     input wire clk, reset, write,
     input wire [6:0] addr,
     input wire [1:0] size,
     input wire [31:0] wdata,
     output wire [31:0] rdata,
+    output wire [3:0] storage_lanes,
+    output wire [31:0] storage_wdata,
+    input wire [31:0] storage_word,
     input wire [2:0] buttons,
     output wire flash_cs_n, sd_cs_n, sd_buffer,
     output wire key_event
@@ -91,10 +97,16 @@ module wikireader_gpio #(
     wire [31:0] data = (wdata << {addr[1:0], 3'b0}) &
                        {mask(base + 7'd3), mask(base + 7'd2), mask(base + 7'd1), mask(base)};
     wire [31:0] stored_word;
-    wikireader_reg_ram #(.ADDR_BITS(5), .INITIAL(initial_bytes(0))) storage (
-        .clk(clk), .reset(reset), .lanes({4{write}} & lanes),
-        .waddr(addr[6:2]), .raddr(addr[6:2]), .wdata(data), .rdata(stored_word)
-    );
+    assign storage_lanes = SHARED_STORAGE ? {4{write}} & lanes : 4'b0;
+    assign storage_wdata = data;
+    generate if (SHARED_STORAGE) begin : shared
+        assign stored_word = storage_word;
+    end else begin : local_ram
+        wikireader_reg_ram #(.ADDR_BITS(5), .INITIAL(initial_bytes(0))) storage (
+            .clk(clk), .reset(reset), .lanes({4{write}} & lanes),
+            .waddr(addr[6:2]), .raddr(addr[6:2]), .wdata(data), .rdata(stored_word)
+        );
+    end endgenerate
     wire [31:0] word = {stored_word[31:8], base == 7'h0c ? port6 : stored_word[7:0]};
     assign rdata = word >> {addr[1:0], 3'b0};
     assign flash_cs_n = port_regs[10][2];

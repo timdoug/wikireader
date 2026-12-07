@@ -1,11 +1,18 @@
 // S1C33 interrupt registers for the board's timers, serial interfaces and
 // port and key inputs.
-module wikireader_itc (
+module wikireader_itc #(
+    // Read registers back from a RAM outside the block, as in
+    // wikireader_lcdc.
+    parameter SHARED_STORAGE = 0
+) (
     input wire clk, reset, write,
     input wire [5:0] offset,
     input wire [1:0] size,
     input wire [31:0] wdata,
     output wire [31:0] rdata,
+    output wire [3:0] storage_lanes,
+    output wire [31:0] storage_wdata,
+    input wire [31:0] storage_word,
     input wire [5:0] timer_a, timer_b, serial_flags,
     // Key input 0, and port inputs 0-3 and key input 1 (vectors 16-19, 21).
     input wire key_event,
@@ -28,13 +35,18 @@ module wikireader_itc (
     assign rdata = word >> {offset[1:0], 3'b0};
 
     // Byte 58 is read-only zero.
-    wikireader_reg_ram #(.ADDR_BITS(4), .INITIAL(512'h01 << 8*63)) storage (
-        .clk(clk), .reset(reset),
-        .lanes({4{write}} & lanes & ~{1'b0, base[5:2] == 4'd14, 2'b0}),
-        .waddr(base[5:2]), .raddr(base[5:2]),
-        .wdata(base[5:4] == 2'b10 && w1c ? stored_word & ~write_data : write_data),
-        .rdata(stored_word)
-    );
+    wire [3:0] stored_lanes = {4{write}} & lanes & ~{1'b0, base[5:2] == 4'd14, 2'b0};
+    wire [31:0] stored_data = base[5:4] == 2'b10 && w1c ? stored_word & ~write_data : write_data;
+    assign storage_lanes = SHARED_STORAGE ? stored_lanes : 4'b0;
+    assign storage_wdata = stored_data;
+    generate if (SHARED_STORAGE) begin : shared
+        assign stored_word = storage_word;
+    end else begin : local_ram
+        wikireader_reg_ram #(.ADDR_BITS(4), .INITIAL(512'h01 << 8*63)) storage (
+            .clk(clk), .reset(reset), .lanes(stored_lanes),
+            .waddr(base[5:2]), .raddr(base[5:2]), .wdata(stored_data), .rdata(stored_word)
+        );
+    end endgenerate
 
     function automatic in_logic(input integer n);
         in_logic = n <= 2 || (n >= 6 && n <= 10) || n == 16 || (n >= 18 && n <= 20) ||

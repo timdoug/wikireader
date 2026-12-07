@@ -3,7 +3,11 @@
 // With REGISTERED set, pixel_valid and pixel_address follow x and y by three
 // clocks.
 module wikireader_lcdc #(
-    parameter REGISTERED = 0
+    parameter REGISTERED = 0,
+    // Read registers back from a RAM outside the controller: storage_word
+    // holds the accessed word in the cycle of a write, and storage_lanes
+    // and storage_wdata carry the write.
+    parameter SHARED_STORAGE = 0
 ) (
     input  wire        clk,
     input  wire        reset,
@@ -12,6 +16,9 @@ module wikireader_lcdc #(
     input  wire [1:0]  size,
     input  wire [31:0] wdata,
     output wire [31:0] rdata,
+    output wire [3:0]  storage_lanes,
+    output wire [31:0] storage_wdata,
+    input  wire [31:0] storage_word,
 
     input  wire [7:0]  x,
     input  wire [7:0]  y,
@@ -38,15 +45,23 @@ module wikireader_lcdc #(
     assign rdata = word >> shift;
     assign ivram_area0 = iram[0];
 
+    assign storage_lanes = SHARED_STORAGE && write ? write_lanes : 4'b0;
+    assign storage_wdata = aligned_data;
+
     genvar lane;
     generate for (lane = 0; lane < 4; lane = lane + 1) begin : register_byte
-        reg [7:0] readback [0:63];
-        integer i;
-        initial for (i = 0; i < 64; i = i + 1) readback[i] = 0;
-        assign word[lane*8 +: 8] = readback[index];
+        if (SHARED_STORAGE) begin : shared
+            assign word[lane*8 +: 8] = storage_word[lane*8 +: 8];
+        end else begin : local_ram
+            reg [7:0] readback [0:63];
+            integer i;
+            initial for (i = 0; i < 64; i = i + 1) readback[i] = 0;
+            assign word[lane*8 +: 8] = readback[index];
+            always @(posedge clk)
+                if (write && write_lanes[lane])
+                    readback[index] <= aligned_data[lane*8 +: 8];
+        end
         always @(posedge clk) begin
-            if (write && write_lanes[lane])
-                readback[index] <= aligned_data[lane*8 +: 8];
             if (reset) begin
                 ps[lane*8 +: 8] <= 0;
                 iram[lane*8 +: 8] <= 0;
