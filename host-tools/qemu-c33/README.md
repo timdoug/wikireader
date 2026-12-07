@@ -137,6 +137,30 @@ at C++17, 17,619 in libstdc++'s and 44 in libatomic's. The one other
 result, in `expected/gcc.txt`, is `infoleak-vfio_iommu_type1.c`, which
 passes, and which upstream marks as an expected failure.
 
+The musl toolchain gives 159,301 passes in the C suite, 89,271 in the C++
+suite, 17,548 in libstdc++'s at C++20 and 44 in libatomic's, a 35-minute
+run. `expected-musl/` lists the 23 other results by cause, each a
+property of musl or of the test:
+
+- musl lacks `__memcpy_chk` and `__cxa_thread_atexit_impl`, and
+  `pthread_exit` in musl does not unwind, so the two `forced_unwind` tests
+  time out.
+- The musl headers redefine `NULL` in C++ (an excess warning in three
+  tests), define `wchar_t` as `long` whatever `-fshort-wchar` sets, and
+  define `O_ACCMODE` with `O_SEARCH`, a value the analyzer does not
+  evaluate.
+- `ext/mt_allocator/deallocate_global_thread-1.cc` and `-3.cc` write into
+  the pool after the static destructor of the pool has freed it. glibc
+  malloc keeps the memory mapped; mallocng unmaps it and the write
+  faults.
+- The strings of `20_util/hash/chi2_q_bit_flip_set.cc` come from
+  `rand()`. With the musl sequence and a 32-bit hash, chi² is 336 against
+  a limit of 330, and a glibc build with the musl `rand()` formula gives
+  the same 336.
+- In `30_threads/async/async.cc` the elapsed time is measured from a
+  point taken after the deadline, so a delay between the two under load
+  fails the check. The program passes alone.
+
 What the suites found, all fixed: the linker counted the dynamic
 relocations of a symbol defined in LTO IR and referenced from a regular
 object as discarded, and stopped with "38 of 37 dynamic relocations

@@ -1,0 +1,2 @@
+# libatomic under qemu-c33 (c33mmu-linux-musl): every result other than a
+# pass. A full run gives none.

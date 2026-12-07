@@ -1,0 +1,10 @@
+# g++ under qemu-c33 (c33mmu-linux-musl): every result other than a pass,
+# by cause, explained in host-tools/qemu-c33/README.md, "GCC's testsuites".
+
+# musl's <locale.h> redefines NULL as nullptr or 0L, a warning with
+# -Wsystem-headers (1)
+FAIL: g++.dg/warn/Wstringop-overflow-6.C  -std=gnu++17 (test for excess errors)
+
+# musl lacks __cxa_thread_atexit_impl, so thread_local destructors run
+# after the static ones (1)
+FAIL: g++.dg/tls/thread_local-order2.C  -std=c++17 execution test

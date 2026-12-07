@@ -1,0 +1,24 @@
+# gcc under qemu-c33 (c33mmu-linux-musl): every result other than a pass,
+# by cause, explained in host-tools/qemu-c33/README.md, "GCC's testsuites".
+# ../../check-expected.py SUM expected-musl/gcc.txt compares a run with it.
+
+# An upstream XFAIL that passes here (1)
+XPASS: gcc.dg/plugin/infoleak-vfio_iommu_type1.c -fplugin=./analyzer_kernel_plugin.so  (test for bogus messages, line 42)
+
+# musl defines O_ACCMODE with O_SEARCH, which the analyzer does not evaluate (6)
+FAIL: gcc.dg/analyzer/fd-access-mode-target-headers.c  (test for warnings, line 20)
+FAIL: gcc.dg/analyzer/fd-access-mode-target-headers.c  (test for warnings, line 28)
+FAIL: gcc.dg/analyzer/fd-access-mode-target-headers.c  (test for warnings, line 33)
+FAIL: gcc.dg/analyzer/fd-access-mode-target-headers.c  (test for warnings, line 40)
+FAIL: gcc.dg/analyzer/fd-access-mode-target-headers.c  (test for warnings, line 56)
+FAIL: gcc.dg/analyzer/fd-access-mode-target-headers.c (test for excess errors)
+
+# musl lacks __memcpy_chk; the test's skip covers only the FDPIC triple (2)
+FAIL: gcc.dg/strlenopt-2f.c (test for excess errors)
+UNRESOLVED: gcc.dg/strlenopt-2f.c compilation failed to produce executable
+
+# musl's <wchar.h> defines wchar_t as long whatever -fshort-wchar sets (4)
+FAIL: gcc.dg/utf-array-short-wchar.c  (test for errors, line 42)
+FAIL: gcc.dg/utf-array-short-wchar.c  (test for errors, line 44)
+FAIL: gcc.dg/utf-array-short-wchar.c  (test for errors, line 46)
+FAIL: gcc.dg/utf-array-short-wchar.c (test for excess errors)
