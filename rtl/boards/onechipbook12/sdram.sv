@@ -93,8 +93,13 @@ module onechipbook12_sdram #(
     // ------------------------------------------------------------------
     // Fetch line buffers
     // ------------------------------------------------------------------
-    // stale has a bit for each line index.
+    // stale has a bit for each line index, and ftag a hash of the line
+    // address of each index's last fill.
     reg [15:0] stale;
+    reg [3:0] ftag [0:15];
+    function automatic [3:0] ftag_of(input [24:0] a);
+        ftag_of = a[11:8] ^ a[15:12] ^ a[19:16] ^ a[23:20] ^ {3'b0, a[24]};
+    endfunction
     reg i_req_q;
     reg [24:0] i_addr_q;
     wire [20:0] i_line_q = i_addr_q[24:4];
@@ -359,9 +364,8 @@ module onechipbook12_sdram #(
             look_wdata <= d_size == 0 ? {4{d_wdata[7:0]}} : d_size == 1 ? {2{d_wdata[15:0]}} : d_wdata;
             d_ready <= d_write;
             if (d_write) begin
-                // A store marks its fetch line index stale, and spoils a
-                // fill of its line in progress or settling.
-                stale[d_addr[7:4]] <= 1;
+                // A store spoils a fill of its line in progress or
+                // settling.
                 if (settle != 0 && settle_line == d_addr[24:4])
                     settle_fresh <= 0;
                 if (state == S_IDLE ? (f_pending && f_line == d_addr[24:4]) ||
@@ -372,7 +376,14 @@ module onechipbook12_sdram #(
         end
 
         // Lookup: a store updates the line it hits, a read hit is answered
-        // and a read miss waits for its line.
+        // and a read miss waits for its line. A store marks its fetch line
+        // index stale when the index's last fill has the same hash, or a
+        // fill of the index is in progress or settling.
+        if (look_valid && look_write &&
+            (ftag[look_addr[7:4]] == ftag_of(look_addr) ||
+             (op_busy && op == OP_FETCH && op_addr[7:4] == look_addr[7:4]) ||
+             (settle != 0 && settle_line[3:0] == look_addr[7:4])))
+            stale[look_addr[7:4]] <= 1;
         if (sweeping)
             tag_sweep <= tag_sweep + 1'b1;
 
@@ -572,6 +583,7 @@ module onechipbook12_sdram #(
                         OP_FETCH: begin
                             settle <= 2'b01;
                             settle_line <= op_addr[24:4];
+                            ftag[op_addr[7:4]] <= ftag_of(op_addr);
                             settle_fresh <= !op_stale && !(d_valid && d_write &&
                                                            d_addr[24:4] == op_addr[24:4]);
                             // Read the following line ahead unless a miss
