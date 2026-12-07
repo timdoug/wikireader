@@ -103,9 +103,19 @@ the kernel in wremu-kv260 (`kv260/tools/guest-run.py`):
 | 3 `nptl/*-exited` | qemu's own threads stay in `/proc/self/task` | pass |
 | 30 others: `clone2`, `clone3`, pidfd, `posix_spawn`, `getpid`, `nice`, `close_range`, `epoll`, `scm_rights`, `mremap`, `errno`, `glob`, `nftw`, `dynarray`, `asprintf`, `setgetname`, `tunables` | `clone` flags, `clone3`, pidfds, `/proc` entries and large allocations emulated in part | pass |
 | 3 setuid and sgid tests, `tst-secure-getenv` | setuid programs | unsupported, as root |
-| `misc/tst-pidfd` | pidfd `/proc` entries | fails at `pidfd_send_signal` with a `siginfo_t` |
+| `misc/tst-pidfd` | pidfd `/proc` entries | `pidfd_send_signal` with a `siginfo_t` fails with `E2BIG`, a test bug (below) |
 | `socket/tst-socket-timestamp` | | the image leaves `lo` down |
 | `stdlib/test-bz22786` | | maps more than the 2 GB of user address space and writes through the null result |
+
+In `tst-pidfd` the `siginfo_t` is a designated initializer that sets
+five fields. Since GCC 15 the rest of a union is not cleared by such an
+initializer, so 108 bytes of `_sifields` hold whatever was on the stack.
+An `si_code` of -10 is outside the layouts of the kernel's
+`known_siginfo_layout()`, and for such a code `copy_siginfo_from_user()`
+returns `E2BIG` unless those bytes are zero. The same
+initializer compiled with `-fzero-init-padding-bits=unions` is sent and
+received on the kernel. glibc does not set that option, so the test
+fails on any target where those stack bytes are not zero.
 
 `malloc/tst-dynarray-fail-mem` checks the `mtrace` output of
 `tst-dynarray-fail` and was not run on the kernel.
