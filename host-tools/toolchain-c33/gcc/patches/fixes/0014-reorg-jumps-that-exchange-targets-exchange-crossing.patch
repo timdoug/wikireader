@@ -1,0 +1,35 @@
+From: Tim Douglas <me@timdoug.com>
+Subject: [PATCH] reorg: jumps that exchange targets exchange CROSSING_JUMP_P
+
+relax_delay_slots inverts a conditional jump that precedes an
+unconditional one and swaps their targets. The flags that mark a jump
+into the other partition stayed with the jumps, so with
+-freorder-blocks-and-partition the unconditional jump could take the
+conditional one's target in the other partition and keep the short form
+of a jump within one. On C33 (gcc.dg/tree-prof/comp-goto-1.c with
+-fprofile-use) the link then failed: "relocation truncated to fit:
+R_C33_JP against `.text.unlikely'".
+
+Both jumps are in the same partition, so the flags are swapped with the
+targets.
+
+diff --git a/gcc/reorg.cc b/gcc/reorg.cc
+--- a/gcc/reorg.cc
++++ b/gcc/reorg.cc
+@@ -3189,7 +3189,15 @@
+ 	  target_label = JUMP_LABEL (insn);
+ 
+ 	  if (invert_jump (as_a <rtx_jump_insn *> (other), target_label, 0))
+-	    reorg_redirect_jump (as_a <rtx_jump_insn *> (insn), other_target);
++	    {
++	      bool other_crossing = CROSSING_JUMP_P (other);
++
++	      reorg_redirect_jump (as_a <rtx_jump_insn *> (insn), other_target);
++	      /* The two jumps are in one partition and exchange targets, so
++		 they exchange whether they cross into the other one.  */
++	      CROSSING_JUMP_P (other) = CROSSING_JUMP_P (insn);
++	      CROSSING_JUMP_P (insn) = other_crossing;
++	    }
+ 	}
+ 
+       /* Now look only at cases where we have a filled delay slot.  */

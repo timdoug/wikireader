@@ -770,14 +770,17 @@ c33_output_addr_const_extra (FILE * file, rtx x)
 }
 
 /* reorg redirects a branch to the target of the jump it leads to, and
-   marks the result crossing only if the branch already was.  A branch
-   carried through a jump into the other partition would keep its short
-   form, which cannot reach there; it is not followed.  */
+   marks the result crossing only if the branch already was. A branch
+   carried through a jump into the other partition would keep the short
+   form, which is out of range there. reorg also inverts a branch around a
+   jump and deletes the jump: the old target of the branch becomes the
+   fall through, which leaves a partition without a jump when the branch
+   crossed. Neither is done for a crossing jump.  */
 
 static bool
 c33_can_follow_jump (const rtx_insn *follower, const rtx_insn *followee)
 {
-  return !CROSSING_JUMP_P (followee) || CROSSING_JUMP_P (follower);
+  return !CROSSING_JUMP_P (followee) && !CROSSING_JUMP_P (follower);
 }
 
 /* -msep-data promises text with no absolute addresses in it, and
