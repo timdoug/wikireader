@@ -1,0 +1,3 @@
+# Site configuration for GCC's testsuite on c33mmu-linux-gnu under
+# qemu-c33: this directory's board.
+lappend boards_dir [file normalize [file dirname [info script]]]

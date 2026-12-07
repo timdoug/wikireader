@@ -1,0 +1,7 @@
+# gcc under qemu-c33 (c33mmu-linux-gnu): every result other than a pass,
+# by cause, explained in host-tools/qemu-c33/README.md, "GCC's testsuites".
+# ../../check-expected.py SUM expected/gcc.txt compares a run with it.
+
+# An upstream XFAIL that passes here (1)
+XPASS: gcc.dg/plugin/infoleak-vfio_iommu_type1.c -fplugin=./analyzer_kernel_plugin.so  (test for bogus messages, line 42)
+

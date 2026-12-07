@@ -1,0 +1,21 @@
+# DejaGnu board for c33mmu-linux-gnu: GCC's tests compiled for the
+# extended core with glibc, executed by qemu-c33 in user mode
+# (host-tools/qemu-c33) in the build VM, through qemu.sh beside this
+# file. run.sh sets C33Q_QEMU.
+
+global env
+
+if {![info exists env(C33Q_QEMU)] || $env(C33Q_QEMU) eq ""} {
+    perror "c33mmu-qemu: run.sh did not set C33Q_QEMU"
+    return
+}
+
+load_generic_config "sim"
+
+set_board_info sim [file join [file dirname [file normalize [info script]]] qemu.sh]
+set_board_info is_simulator 1
+set_board_info obj_format elf
+set_board_info mathlib "-lm"
+# Same as gcc-test/c33-linux.exp, so the profile tests find their data.
+set_board_info cflags " -frandom-seed=0"
+set_board_info gcc,timeout 600

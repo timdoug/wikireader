@@ -1,0 +1,2 @@
+# g++ under qemu-c33 (c33mmu-linux-gnu): every result other than a pass.
+# A full run gives none.
