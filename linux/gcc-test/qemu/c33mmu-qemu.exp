@@ -1,5 +1,5 @@
-# DejaGnu board for c33mmu-linux-gnu: GCC's tests compiled for the
-# extended core with glibc, executed by qemu-c33 in user mode
+# DejaGnu board for c33mmu-linux-gnu and c33mmu-linux-musl: GCC's tests
+# compiled for the extended core, executed by qemu-c33 in user mode
 # (host-tools/qemu-c33) in the build VM, through qemu.sh beside this
 # file. run.sh sets C33Q_QEMU.
 

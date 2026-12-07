@@ -123,7 +123,8 @@ are C functions that use `va_arg` already.
     linux/gcc-test/qemu/run.sh [MAKE-TARGET]...
 
 runs GCC's C and C++ testsuites, libstdc++'s and libatomic's in the VM's
-c33mmu-linux-gnu build tree with the DejaGnu board
+c33mmu-linux-gnu build tree, or with `C33Q_TARGET=c33mmu-linux-musl` the
+c33mmu-linux-musl tree of `linux/toolchain-mmu.sh`, with the DejaGnu board
 `linux/gcc-test/qemu/c33mmu-qemu.exp`. The test programs run under the
 static qemu-c33 through `qemu.sh`, which ignores SIGHUP: DejaGnu runs a
 program on a pty, and a child forked by the program was killed when the
