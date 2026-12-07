@@ -1,0 +1,55 @@
+From: Tim Douglas <me@timdoug.com>
+Subject: [PATCH] elf: end the first line of the tst-unique asm with a newline
+
+The modules of tst-unique1 and tst-unique2 start their asm with
+".data;", with ';' as a statement separator. On a target where ';'
+starts a comment, such as C33, the .globl that follows is discarded, so
+var is a local symbol and the assembler resolves the references to it
+within the module. The references in each module then reach a separate
+copy of var, and the tests fail. The other lines of the asm already end
+with "\n".
+
+diff --git a/elf/tst-unique1mod1.c b/elf/tst-unique1mod1.c
+--- a/elf/tst-unique1mod1.c
++++ b/elf/tst-unique1mod1.c
+@@ -1,6 +1,6 @@
+ #include <config.h>
+ 
+-asm (".data;"
++asm (".data\n"
+      ".globl var\n"
+      ".type var, %gnu_unique_object\n"
+      ".size var, 4\n"
+diff --git a/elf/tst-unique1mod2.c b/elf/tst-unique1mod2.c
+--- a/elf/tst-unique1mod2.c
++++ b/elf/tst-unique1mod2.c
+@@ -1,6 +1,6 @@
+ #include <config.h>
+ 
+-asm (".data;"
++asm (".data\n"
+      ".globl var\n"
+      ".type var, %gnu_unique_object\n"
+      ".size var, 4\n"
+diff --git a/elf/tst-unique2mod1.c b/elf/tst-unique2mod1.c
+--- a/elf/tst-unique2mod1.c
++++ b/elf/tst-unique2mod1.c
+@@ -1,6 +1,6 @@
+ #include <config.h>
+ 
+-asm (".data;"
++asm (".data\n"
+      ".globl var\n"
+      ".type var, %gnu_unique_object\n"
+      ".size var, 4\n"
+diff --git a/elf/tst-unique2mod2.c b/elf/tst-unique2mod2.c
+--- a/elf/tst-unique2mod2.c
++++ b/elf/tst-unique2mod2.c
+@@ -1,6 +1,6 @@
+ #include <config.h>
+ 
+-asm (".data;"
++asm (".data\n"
+      ".globl var\n"
+      ".type var, %gnu_unique_object\n"
+      ".size var, 4\n"

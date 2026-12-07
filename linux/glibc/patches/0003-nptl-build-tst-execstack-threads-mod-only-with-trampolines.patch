@@ -1,0 +1,21 @@
+From: Tim Douglas <me@timdoug.com>
+Subject: [PATCH] nptl: build tst-execstack-threads-mod only with trampolines
+
+tst-execstack-threads-mod takes the address of a nested function. The
+module is loaded only by tst-execstack-threads, a test only when
+have-test-cc-trampoline is yes, but the module is built whenever the test compiler is not clang.
+On a target without trampolines in GCC, make check stops at a compile
+error. Build the module under the same condition as elf/tst-execstack-mod.
+
+diff --git a/nptl/Makefile b/nptl/Makefile
+--- a/nptl/Makefile
++++ b/nptl/Makefile
+@@ -506,7 +506,7 @@ test-extras += \
+   tst-cleanupx4aux \
+   # test-extras
+
+-ifneq ($(have-test-clang),yes)
++ifeq ($(have-test-cc-trampoline),yes)
+ modules-names += \
+   tst-execstack-threads-mod \
+   # modules-names
