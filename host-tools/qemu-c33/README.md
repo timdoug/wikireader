@@ -159,9 +159,12 @@ property of musl or of the test:
   tests), define `wchar_t` as `long` whatever `-fshort-wchar` sets, and
   define `O_ACCMODE` with `O_SEARCH`, a value the analyzer does not
   evaluate.
-- `ext/mt_allocator/deallocate_global_thread-1.cc` and `-3.cc` write into
-  the pool after the static destructor of the pool has freed it. glibc
-  malloc keeps the memory mapped; mallocng unmaps it and the write
+- In `ext/mt_allocator/deallocate_global_thread-1.cc` and `-3.cc` the
+  global list is constructed before the function-local static
+  `__freelist` of `mt_allocator.cc`, so at exit the destructor of
+  `__freelist` deletes the thread key and frees the array of thread
+  records first, and the destructor of the list then reads that array.
+  glibc malloc keeps the memory mapped; mallocng unmaps it and the read
   faults.
 - The strings of `20_util/hash/chi2_q_bit_flip_set.cc` come from
   `rand()`. With the musl sequence and a 32-bit hash, chi² is 336 against

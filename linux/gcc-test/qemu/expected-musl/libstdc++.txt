@@ -12,9 +12,10 @@ FAIL: 30_threads/packaged_task/cons/dangling_ref.cc  -std=gnu++20 (test for exce
 FAIL: 30_threads/async/forced_unwind.cc  -std=gnu++20 execution test
 FAIL: 30_threads/packaged_task/forced_unwind.cc  -std=gnu++20 execution test
 
-# The pool, a function-local static, is destroyed before the global list,
-# whose destructor then writes into the freed pool. mallocng unmaps the
-# memory and the write faults; glibc's malloc keeps it mapped (2)
+# The function-local static __freelist of mt_allocator.cc is destroyed
+# before the global list and frees the thread records, which the
+# destructor of the list then reads. mallocng unmaps the memory and the
+# read faults; glibc malloc keeps it mapped (2)
 FAIL: ext/mt_allocator/deallocate_global_thread-1.cc  -std=gnu++20 execution test
 FAIL: ext/mt_allocator/deallocate_global_thread-3.cc  -std=gnu++20 execution test
 
