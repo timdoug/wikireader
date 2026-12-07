@@ -24,6 +24,7 @@ that writes the EPCS.
 | `vga_1024x768.sv` | 1024×768 VGA with the guest image at three times its size |
 | `keyboard.sv` | PS/2 keyboard as the WikiReader's buttons and touch panel |
 | `lane_ram.sv` | One byte lane of the internal RAM, an explicit `altsyncram` |
+| `rtl/c33_core_mc.sv` | The multi-cycle CPU core this board builds |
 | `board.tcl`, `board.sdc`, `board.sh` | Quartus project, timing constraints and build script |
 | `system_test.cpp`, `sim/cyclone_asmiblock.sv` | Verilator boot test and EPCS model |
 | `keyboard_test.sv` | Keyboard testbench |
@@ -44,17 +45,27 @@ it is accepted, and the port stays busy until the store reaches the SDRAM.
 The display reads a guest row's two 16-byte lines at the start of each
 scan of that row into an 8×32 block RAM.
 
-### Internal RAM and multiplier
+### CPU core and internal RAM
+
+The board builds `rtl/c33_core_mc.sv`, a multi-cycle C33 core, in place of
+the pipelined `c33_core.sv`. It runs one instruction at a time: a fetch,
+then one or more execute steps sharing one 32-bit adder. The register file
+is two 16×32 M4K blocks. Multiplies take 33 clocks and shifts move eight or
+one bits a clock. The core's tests run against it with
+`make test test-compiled test-random C33_TEST_CORE=c33_core_mc.sv`.
 
 The fabric's `LANE_RAM` option builds the 22 KB internal RAM from four
 byte-lane modules, and this board's `lane_ram.sv` makes each lane an
-explicit `altsyncram` of eleven 512×8 M4K blocks. Quartus 11 maps the
-explicit RAM in under a minute. It ran for over ten minutes without
-finishing on the same RAM written as an array.
+explicit `altsyncram` of eleven 512×8 M4K blocks (`maximum_depth` 512;
+the fitter otherwise takes twelve). Quartus 11 maps the explicit RAM in
+under a minute. It ran for over ten minutes without finishing on the same
+RAM written as an array.
 
-The core's `ITERATIVE_MULTIPLY` option replaces the 33×33 multiplier array
-with a 33×9 array that takes eight multiplier bits a clock: mlt.w takes six
-clocks and mlt.h four, against seven and five on the S1C33E07.
+The fabric's `SHARED_REG_RAM` option reads the LCD, GPIO, interrupt,
+clock and SDRAM registers back from one 128×32 M4K block. Its read
+address is registered from each request as it is accepted, and a write
+merges its byte lanes into the word read. `TIMER_CHANNELS` leaves out
+timer channel 4, which Grifo, Linux and NuttX leave unused.
 
 ### Boot flash
 
@@ -230,30 +241,41 @@ image `tools/ocb-epcs` writes. `board.sh map` stops after synthesis, about
 nine minutes under emulation, and prints the logic element and memory
 totals. Outputs go to `/private/tmp/q11/work/board`.
 
-The board system doesn't fit the EP1C12 yet. Synthesis with the explicit
-internal RAM and the single-cycle multiplier:
+The board system fits the EP1C12Q240C8:
+
+| Quartus II 11.0, standard fit | Result |
+| --- | --- |
+| Logic elements | 10,265 of 12,060 (85%) |
+| M4K blocks | 50 of 52 |
+| Pins | 86 of 173 |
+| CPU clock fmax | 32.92 MHz, against 42.95 MHz constrained |
+| Pixel clock | meets 64.43 MHz |
+
+The slowest CPU paths run from the instruction register through decode
+and the adder into ALR, PSR, the prefix bits and the register file, all
+in the one execute clock. The full flow takes about 25 minutes under
+emulation.
+
+Synthesis by entity:
 
 | Entity | Logic elements |
 | --- | --- |
-| Whole design | 17,812 of 12,060 |
-| CPU core | 7,907 |
-| – register file (two banks of 16×32 flip-flops) | 2,412 |
-| – multiplier | 1,310 |
-| Peripherals (`wikireader_boot_io`) | 6,329 |
-| – 16-bit timers (six channels) | 1,647 |
-| – interrupt controller | 1,260 |
-| – SD DMA | 1,134 |
-| – register storage (`wikireader_reg_ram`, three instances) | 1,647 |
-| – SPI, consoles, GPIO | 1,219 |
-| Fabric glue | 1,316 |
-| SDRAM controller | 956 |
-| LCD controller | 646 |
+| Whole design | 10,855 |
+| CPU core (`c33_core_mc.sv`) | 2,859 |
+| Peripherals (`wikireader_boot_io`) | 4,398 |
+| – 16-bit timers (five channels) | 1,388 |
+| – SD DMA | 1,120 |
+| – SPI | 522 |
+| – consoles | 396 |
+| – interrupt controller | 336 |
+| – GPIO | 210 |
+| Fabric glue, boot ROM and shared register RAM | 1,362 |
+| SDRAM controller | 1,004 |
+| LCD controller | 574 |
 | Keyboard and VGA | 623 |
 
-With `ITERATIVE_MULTIPLY` the multiplier takes 355 logic elements and the
-whole design 17,050.
-
-That synthesis also used 57 M4K blocks, against the device's 52: 44 for
-the internal RAM, and one each for every byte lane of the GPIO and LCD
-register RAMs, which hold 32 and 64 bytes. Cyclone I has no LUT RAM, so
-every register array either fills a whole M4K block or becomes flip-flops.
+The M4K blocks hold the internal RAM (44), the register file (2), the
+shared register RAM, the SDRAM controller's fetch lines and display
+buffer, and the VGA row buffer. Cyclone I has no LUT RAM, so every
+register array either fills a whole M4K block or becomes flip-flops, and
+Quartus builds RAMs of eight words from logic.
