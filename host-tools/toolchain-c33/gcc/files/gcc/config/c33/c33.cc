@@ -2369,6 +2369,9 @@ c33_output_mi_thunk (FILE *file, tree thunk, HOST_WIDE_INT delta,
 				   function) ? 7 : 6];
 
   assemble_start_function (thunk, name);
+  /* final_start_function and final_end_function emit the thunk's line
+     number and CFI. The thunk leaves %sp as it was on entry.  */
+  final_start_function (emit_barrier (), file, 1);
   c33_add_constant (file, self, delta);
   if (vcall_offset)
     {
@@ -2380,6 +2383,7 @@ c33_output_mi_thunk (FILE *file, tree thunk, HOST_WIDE_INT delta,
   fputs ("\txjp\t", file);
   assemble_name (file, XSTR (XEXP (DECL_RTL (function), 0), 0));
   fputc ('\n', file);
+  final_end_function ();
   assemble_end_function (thunk, name);
 }
 
