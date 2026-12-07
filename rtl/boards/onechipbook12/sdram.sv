@@ -6,16 +6,24 @@
 // Byte address bits 9:1 select the column, 11:10 the bank and 24:12 the
 // row, so neighbouring kilobytes sit in different banks.
 //
-// Fetch: two 16-byte line buffers in one block RAM, the line's address bit 4
-// selecting the buffer. A request registered on one edge is answered in the
-// following cycle. A miss reads the line, and the following line is then
-// read into the other buffer. A store to a buffered line drops that buffer.
+// Fetch: a 256-byte direct-mapped cache of 16-byte lines in one block RAM
+// that holds each halfword with its address tag. A request registered on
+// one edge is answered in the following cycle. A miss reads the line
+// starting at the missed halfword, each halfword answering requests once
+// written, and the following line is then read. A store marks its line
+// index stale, and a complete fill that no store to its line overlapped
+// clears the mark.
 //
-// Data: one access at a time. A byte or halfword read is one beat and a word
-// read two, with the burst cut short by BURST TERMINATE. Reads return the
-// value right-justified. A store is answered on the clock after it is
-// accepted and goes to the SDRAM afterwards, and the port stays busy until
-// it has.
+// Data: a write-through cache of 32 16-byte lines, direct mapped, in two
+// M4K blocks. An access looks up its line in the clock after it is
+// accepted. A read hit is answered in the clock after that. A read miss
+// reads the line as a burst of eight, its own halfwords first, is answered
+// once they arrive and keeps the port busy until the line is in. A store
+// updates a line it hits, is answered in the clock after it is accepted and
+// waits in a one-entry buffer for its WRITE. Reads that hit go ahead of it;
+// d_store_busy holds back the next store. Reads return the value
+// right-justified. An access to an open row skips ACTIVE, and the write
+// recovery time is waited out only before a PRECHARGE.
 //
 // Display: v_req reads lines v_line and v_line + 1 into a block RAM whose
 // read port is clocked on the falling edge, so v_word follows v_index within
@@ -39,7 +47,7 @@ module onechipbook12_sdram #(
     input  wire [24:0] d_addr,
     input  wire [1:0]  d_size,
     input  wire [31:0] d_wdata,
-    output wire        d_busy,
+    output wire        d_busy, d_store_busy,
     output reg         d_ready,
     output reg  [31:0] d_rdata,
 
@@ -69,28 +77,34 @@ module onechipbook12_sdram #(
     reg [15:0] dq;
     always @(posedge clk)
         dq <= sd_dq_in;
+    // Each beat a clock later, and the beat before it, for the block RAM
+    // writes.
+    reg [15:0] beat_data, beat_prev;
+    always @(posedge clk) begin
+        beat_data <= dq;
+        beat_prev <= beat_data;
+    end
 
     // ------------------------------------------------------------------
     // Fetch line buffers
     // ------------------------------------------------------------------
-    reg [19:0] i_tag [0:1];
-    reg [1:0] i_valid;
+    // stale has a bit for each line index.
+    reg [15:0] stale;
     reg i_req_q;
     reg [24:0] i_addr_q;
     wire [20:0] i_line_q = i_addr_q[24:4];
-    assign i_ready = i_req_q && i_valid[i_line_q[0]] && i_tag[i_line_q[0]] == i_line_q[20:1];
-
-    reg [15:0] fetch_ram [0:15];
-    reg [15:0] fetch_q;
     reg fill_we;
-    reg [3:0] fill_waddr;
-    reg [15:0] fill_wdata;
-    always @(posedge clk) begin
-        if (fill_we)
-            fetch_ram[fill_waddr] <= fill_wdata;
-        fetch_q <= fetch_ram[i_addr[4:1]];
-    end
-    assign i_rdata = fetch_q;
+    reg [2:0] fill_waddr;
+    wire [32:0] fetch_q;
+    // A fill's writes take the line from op_addr, which holds until the
+    // clock after the last beat.
+    onechipbook12_fetch_ram fetch_ram (
+        .clk(clk), .we(fill_we), .waddr({op_addr[7:4], fill_waddr}),
+        .wdata({op_addr[24:8], beat_data}),
+        .raddr(i_addr[7:1]), .q(fetch_q)
+    );
+    assign i_ready = i_req_q && !stale[i_addr_q[7:4]] && fetch_q[32:16] == i_addr_q[24:8];
+    assign i_rdata = fetch_q[15:0];
 
     // ------------------------------------------------------------------
     // Display line buffer
@@ -101,12 +115,10 @@ module onechipbook12_sdram #(
     (* ramstyle = "M4K" *) reg [31:0] video_ram [0:15];
     reg video_we;
     reg [2:0] video_waddr;
-    reg [31:0] video_wdata;
-    reg [15:0] video_low_half;
     reg [31:0] video_q;
     always @(posedge clk)
         if (video_we)
-            video_ram[{1'b0, video_waddr}] <= video_wdata;
+            video_ram[{1'b0, video_waddr}] <= {beat_data, beat_prev};
     always @(negedge clk)
         video_q <= video_ram[{1'b0, v_index}];
     assign v_word = video_q;
@@ -114,16 +126,62 @@ module onechipbook12_sdram #(
     // ------------------------------------------------------------------
     // Requests
     // ------------------------------------------------------------------
-    // Data access held from acceptance until it has been carried out.
-    reg d_pending, d_write_q;
-    reg [24:0] d_addr_q;
-    reg [1:0] d_size_q;
-    reg [31:0] d_wdata_q;
-    assign d_busy = d_pending;
+    // An accepted access in its lookup clock, a read miss until its line is
+    // in, and a store until its WRITE is issued.
+    reg look_valid, look_write;
+    reg [24:0] look_addr;
+    reg [1:0] look_size;
+    reg [31:0] look_wdata;
+    // A read miss keeps look_addr and look_size: the port takes no access
+    // until its line is in.
+    reg r_pending;
+    reg w_pending;
+    reg [24:0] w_addr;
+    reg [1:0] w_size;
+    reg [31:0] w_wdata;
+    // cache_we and tag_we cover a fill's last writes, which a lookup on the
+    // same edge would miss.
+    reg cache_we, tag_we;
+    wire sweeping;
+    assign d_busy = look_valid || r_pending || cache_we || tag_we || sweeping;
+    assign d_store_busy = d_busy || w_pending;
+
+    // Cache tags {valid, address bits 24:9} by address bits 8:4, and data
+    // words by address bits 8:2. Reads are registered from the request's
+    // address.
+    (* ramstyle = "M4K" *) reg [16:0] tag_ram [0:31];
+    // After reset the tags are cleared, during the SDRAM's start-up, and a
+    // fill's tag is written from op_addr in the clock after its last beat.
+    reg [16:0] tag_q;
+    reg [5:0] tag_sweep;
+    assign sweeping = !tag_sweep[5];
+    always @(posedge clk) begin
+        if (tag_we || sweeping)
+            tag_ram[sweeping ? tag_sweep[4:0] : op_addr[8:4]] <= {!sweeping, op_addr[24:9]};
+        tag_q <= tag_ram[d_addr[8:4]];
+    end
+    // A fill's beats are written from registers, and a store's update in
+    // its lookup clock.
+    reg [1:0] cache_waddr;
+    reg [3:0] cache_lanes;
+    wire [31:0] cache_q;
+    wire look_hit = tag_q == {1'b1, look_addr[24:9]};
+    wire store_update = look_valid && look_write && look_hit;
+    wire [3:0] store_lanes = (look_size == 0 ? 4'b0001 : look_size == 1 ? 4'b0011 : 4'b1111)
+                             << look_addr[1:0];
+    onechipbook12_cache_ram cache_ram (
+        .clk(clk), .we(store_update || cache_we),
+        .waddr(store_update ? look_addr[8:2] : {op_addr[8:4], cache_waddr}),
+        .lanes(store_update ? store_lanes : cache_lanes),
+        .wdata(store_update ? look_wdata : {beat_data, beat_data}),
+        .raddr(d_addr[8:2]), .q(cache_q)
+    );
+    wire [31:0] look_word = cache_q >> {look_addr[1:0], 3'b0};
 
     // Fetch line wanted: the missed line, then the following one.
     reg f_pending, f_prefetch;
     reg [20:0] f_line;
+    reg [2:0] f_start;
     // Display lines wanted. A request that arrives during a display read
     // makes that read's data stale.
     reg [1:0] v_pending;
@@ -142,86 +200,118 @@ module onechipbook12_sdram #(
     reg refresh_due;
     reg [3:0] open;
     reg [12:0] open_row [0:3];
+    // Clocks until a WRITE's recovery time allows a PRECHARGE.
+    reg [1:0] write_recovery;
+    // Whether the row of each waiting access is open.
+    wire [24:0] video_addr = {v_base + {20'b0, !v_pending[0]}, 4'b0};
+    wire [24:0] fetch_addr = {f_line, f_start, 1'b0};
+    wire video_open = open[video_addr[11:10]] && open_row[video_addr[11:10]] == video_addr[24:12];
+    wire store_open = open[w_addr[11:10]] && open_row[w_addr[11:10]] == w_addr[24:12];
+    wire read_open = open[look_addr[11:10]] && open_row[look_addr[11:10]] == look_addr[24:12];
+    wire fetch_open = open[fetch_addr[11:10]] && open_row[fetch_addr[11:10]] == fetch_addr[24:12];
 
     reg [1:0] op;
     reg [24:0] op_addr;
-    reg op_second, op_stale, write_high;
-    reg [3:0] beat_index, beats;
+    reg op_second, op_stale;
+    reg [3:0] beat_index;
     reg [READ_LATENCY:0] read_pipe;
 
     wire [1:0] op_bank = op_addr[11:10];
     wire [12:0] op_row = op_addr[24:12];
     wire [8:0] op_column = op_addr[9:1];
     wire beat_valid = read_pipe[READ_LATENCY] || beat_index != 0;
+    // The halfword of the line that this beat of a burst carries.
+    wire [2:0] fill_half = op_column[2:0] + beat_index[2:0];
     wire op_busy = state == S_ACT || state == S_ISSUE || state == S_DATA ||
                    (state == S_WAIT && after_wait != S_IDLE && after_wait != S_REFRESH);
 
-    // A filled line becomes valid two clocks after its last beat, once the
-    // block RAM returns the beat to a read of the same word.
+    // settle covers a filled line for the two clocks after its last beat,
+    // until a read of the block RAM returns the beat. A fresh fill, one
+    // that no store to its line overlapped, then clears the line index's
+    // stale mark.
     reg [1:0] settle;
     reg [20:0] settle_line;
+    reg settle_fresh;
 
     task automatic command(input [3:0] c);
         {sd_cs_n, sd_ras_n, sd_cas_n, sd_we_n} <= c;
     endtask
 
-    integer n;
     always @(posedge clk) begin
         command(CMD_NOP);
         sd_dq_oe <= 0;
         sd_dqm <= 2'b11;
         fill_we <= 0;
         video_we <= 0;
+        tag_we <= 0;
+        cache_we <= 0;
+        look_valid <= 0;
         d_ready <= 0;
         read_pipe <= {read_pipe[READ_LATENCY-1:0], 1'b0};
         i_req_q <= i_req;
         i_addr_q <= i_addr;
         settle <= {settle[0], 1'b0};
-        if (settle[1]) begin
-            i_valid[settle_line[0]] <= 1;
-            i_tag[settle_line[0]] <= settle_line[20:1];
-        end
+        if (settle[1] && settle_fresh)
+            stale[settle_line[3:0]] <= 0;
         if (state == S_IDLE) begin
             op_stale <= 0;
             v_stale <= 0;
         end
 
+        if (write_recovery != 0)
+            write_recovery <= write_recovery - 1'b1;
         if (refresh_count != 0)
             refresh_count <= refresh_count - 1'b1;
         else
             refresh_due <= 1;
 
         // Accept a data access. A store is answered at once.
-        if (d_valid && !d_pending) begin
-            d_pending <= 1;
-            d_write_q <= d_write;
-            d_addr_q <= d_addr;
-            d_size_q <= d_size;
-            d_wdata_q <= d_wdata;
+        if (d_valid) begin
+            look_valid <= 1;
+            look_write <= d_write;
+            look_addr <= d_addr;
+            look_size <= d_size;
+            look_wdata <= d_size == 0 ? {4{d_wdata[7:0]}} : d_size == 1 ? {2{d_wdata[15:0]}} : d_wdata;
             d_ready <= d_write;
             if (d_write) begin
-                // A store into a buffered or arriving fetch line drops it.
-                for (n = 0; n < 2; n = n + 1)
-                    if (i_tag[n] == d_addr[24:5] && d_addr[4] == n[0])
-                        i_valid[n] <= 0;
-                if (settle != 0 && settle_line == d_addr[24:4]) begin
-                    settle <= 0;
-                    if (settle[1])
-                        i_valid[settle_line[0]] <= 0;
-                end
+                w_pending <= 1;
+                w_addr <= d_addr;
+                w_size <= d_size;
+                w_wdata <= d_size == 0 ? {4{d_wdata[7:0]}} : d_size == 1 ? {2{d_wdata[15:0]}} : d_wdata;
+                // A store marks its fetch line index stale, and spoils a
+                // fill of its line in progress or settling.
+                stale[d_addr[7:4]] <= 1;
+                if (settle != 0 && settle_line == d_addr[24:4])
+                    settle_fresh <= 0;
                 if (state == S_IDLE ? f_pending && f_line == d_addr[24:4] :
                     op == OP_FETCH && op_addr[24:4] == d_addr[24:4])
                     op_stale <= 1;
             end
         end
 
+        // Lookup: a store updates the line it hits, a read hit is answered
+        // and a read miss waits for its line.
+        if (sweeping)
+            tag_sweep <= tag_sweep + 1'b1;
+
+        if (look_valid && !look_write) begin
+            if (look_hit) begin
+                d_ready <= 1;
+                d_rdata <= look_size == 0 ? {24'b0, look_word[7:0]} :
+                           look_size == 1 ? {16'b0, look_word[15:0]} : look_word;
+            end else begin
+                r_pending <= 1;
+            end
+        end
+
         // A fetch miss asks for its line, replacing a queued request.
         if (i_req_q && !i_ready && !(f_pending && f_line == i_line_q) &&
-            !(op_busy && op == OP_FETCH && op_addr[24:4] == i_line_q) &&
+            !(op_busy && op == OP_FETCH && op_addr[24:4] == i_line_q && !op_stale) &&
             !(settle != 0 && settle_line == i_line_q)) begin
             f_pending <= 1;
             f_prefetch <= 0;
             f_line <= i_line_q;
+            f_start <= i_addr_q[3:1];
         end
 
         if (v_req) begin
@@ -280,30 +370,35 @@ module onechipbook12_sdram #(
             state <= S_WAIT;
         end
         S_IDLE: begin
+            // An access to an open row goes straight to its command.
             if (refresh_due) begin
-                if (open != 0) begin
+                if (open != 0 && write_recovery == 0) begin
                     command(CMD_PRE);
                     sd_a[10] <= 1;
                     open <= 0;
                     wait_count <= T_RP - 1;
                     after_wait <= S_REFRESH;
                     state <= S_WAIT;
-                end else begin
+                end else if (open == 0) begin
                     state <= S_REFRESH;
                 end
             end else if (v_pending != 0 && !v_req) begin
                 op <= OP_VIDEO;
                 op_second <= !v_pending[0];
-                op_addr <= {v_base + {20'b0, !v_pending[0]}, 4'b0};
-                state <= S_ACT;
-            end else if (d_pending) begin
-                op <= d_write_q ? OP_WRITE : OP_READ;
-                op_addr <= d_addr_q;
-                state <= S_ACT;
+                op_addr <= video_addr;
+                state <= video_open ? S_ISSUE : S_ACT;
+            end else if (w_pending) begin
+                op <= OP_WRITE;
+                op_addr <= w_addr;
+                state <= store_open ? S_ISSUE : S_ACT;
+            end else if (r_pending) begin
+                op <= OP_READ;
+                op_addr <= look_addr;
+                state <= read_open ? S_ISSUE : S_ACT;
             end else if (f_pending) begin
                 op <= OP_FETCH;
-                op_addr <= {f_line, 4'b0};
-                state <= S_ACT;
+                op_addr <= fetch_addr;
+                state <= fetch_open ? S_ISSUE : S_ACT;
             end
         end
         S_ACT: begin
@@ -311,13 +406,15 @@ module onechipbook12_sdram #(
             if (open[op_bank] && open_row[op_bank] == op_row) begin
                 state <= S_ISSUE;
             end else if (open[op_bank]) begin
-                command(CMD_PRE);
-                sd_ba <= op_bank;
-                sd_a[10] <= 0;
-                open[op_bank] <= 0;
-                wait_count <= T_RP - 1;
-                after_wait <= S_ACT;
-                state <= S_WAIT;
+                if (write_recovery == 0) begin
+                    command(CMD_PRE);
+                    sd_ba <= op_bank;
+                    sd_a[10] <= 0;
+                    open[op_bank] <= 0;
+                    wait_count <= T_RP - 1;
+                    after_wait <= S_ACT;
+                    state <= S_WAIT;
+                end
             end else begin
                 command(CMD_ACT);
                 sd_ba <= op_bank;
@@ -336,86 +433,75 @@ module onechipbook12_sdram #(
             if (op == OP_WRITE) begin
                 command(CMD_WRITE);
                 sd_dq_oe <= 1;
-                if (d_size_q == 0) begin
-                    sd_dq_out <= {d_wdata_q[7:0], d_wdata_q[7:0]};
-                    sd_dqm <= op_addr[0] ? 2'b01 : 2'b10;
-                end else begin
-                    sd_dq_out <= d_wdata_q[15:0];
-                    sd_dqm <= 2'b00;
-                end
-                write_high <= d_size_q == 2;
+                // A byte or halfword is replicated across the word.
+                sd_dq_out <= w_wdata[15:0];
+                sd_dqm <= w_size != 0 ? 2'b00 : op_addr[0] ? 2'b01 : 2'b10;
+                write_recovery <= 2'(T_WR - 1);
+                // A byte or halfword store is done with its command.
+                if (w_size != 2)
+                    w_pending <= 0;
             end else begin
                 command(CMD_READ);
                 sd_dqm <= 2'b00;
                 read_pipe[0] <= 1;
-                beats <= op == OP_READ ? (d_size_q == 2 ? 4'd2 : 4'd1) : 4'd8;
             end
-            if (op == OP_FETCH)
-                i_valid[op_addr[4]] <= 0;
-            state <= S_DATA;
+            state <= op == OP_WRITE && w_size != 2 ? S_IDLE : S_DATA;
         end
         S_DATA: begin
             if (op == OP_WRITE) begin
-                if (write_high) begin
-                    // A word's upper half goes to the following column.
-                    command(CMD_WRITE);
-                    sd_ba <= op_bank;
-                    sd_a <= {4'b0000, op_column + 9'd1};
-                    sd_dq_oe <= 1;
-                    sd_dqm <= 2'b00;
-                    sd_dq_out <= d_wdata_q[31:16];
-                    write_high <= 0;
-                end else begin
-                    d_pending <= 0;
-                    wait_count <= T_WR - 1;
-                    after_wait <= S_IDLE;
-                    state <= S_WAIT;
-                end
+                // A word's upper half goes to the following column.
+                command(CMD_WRITE);
+                sd_ba <= op_bank;
+                sd_a <= {4'b0000, op_column + 9'd1};
+                sd_dq_oe <= 1;
+                sd_dqm <= 2'b00;
+                sd_dq_out <= w_wdata[31:16];
+                write_recovery <= 2'(T_WR - 1);
+                w_pending <= 0;
+                state <= S_IDLE;
             end else begin
                 sd_dqm <= 2'b00;
-                // BURST TERMINATE one clock before the last wanted beat
-                // leaves the SDRAM (CAS latency less one).
-                if (op == OP_READ && read_pipe[beats == 2 ? 1 : 0])
-                    command(CMD_BST);
                 if (beat_valid) begin
                     beat_index <= beat_index + 1'b1;
                     case (op)
                     OP_FETCH: begin
                         fill_we <= 1;
-                        fill_waddr <= {op_addr[4], beat_index[2:0]};
-                        fill_wdata <= dq;
+                        fill_waddr <= fill_half;
                     end
                     OP_VIDEO: begin
-                        video_low_half <= dq;
                         video_we <= beat_index[0];
                         video_waddr <= {op_second, beat_index[2:1]};
-                        video_wdata <= {dq, video_low_half};
                     end
                     default: begin
+                        // The burst starts at the read's own halfword and
+                        // wraps within the line.
+                        cache_we <= 1;
+                        cache_waddr <= fill_half[2:1];
+                        cache_lanes <= fill_half[0] ? 4'b1100 : 4'b0011;
                         if (beat_index == 0)
-                            d_rdata <= d_size_q == 0 ? {24'b0, op_addr[0] ? dq[15:8] : dq[7:0]} :
+                            d_rdata <= look_size == 0 ? {24'b0, op_addr[0] ? dq[15:8] : dq[7:0]} :
                                        {16'b0, dq};
-                        else
+                        else if (beat_index == 1)
                             d_rdata[31:16] <= dq;
+                        if (beat_index == (look_size == 2 ? 4'd1 : 4'd0))
+                            d_ready <= 1;
                     end
                     endcase
-                    if (beat_index + 1'b1 == beats) begin
+                    if (beat_index == 4'd7) begin
                         state <= S_IDLE;
                         case (op)
                         OP_FETCH: begin
-                            if (!op_stale && !(d_valid && !d_pending && d_write &&
-                                               d_addr[24:4] == op_addr[24:4])) begin
-                                settle <= 2'b01;
-                                settle_line <= op_addr[24:4];
-                            end
+                            settle <= 2'b01;
+                            settle_line <= op_addr[24:4];
+                            settle_fresh <= !op_stale && !(d_valid && d_write &&
+                                                           d_addr[24:4] == op_addr[24:4]);
                             // Read the following line ahead unless a miss
                             // replaced the request meanwhile.
                             if (f_pending && f_line == op_addr[24:4]) begin
                                 f_line <= op_addr[24:4] + 1'b1;
+                                f_start <= 0;
                                 f_prefetch <= 1;
-                                f_pending <= !f_prefetch &&
-                                    !(i_valid[!op_addr[4]] && i_tag[!op_addr[4]] ==
-                                      op_addr[24:5] + {19'b0, op_addr[4]});
+                                f_pending <= !f_prefetch;
                             end
                         end
                         OP_VIDEO: begin
@@ -425,8 +511,8 @@ module onechipbook12_sdram #(
                             end
                         end
                         default: begin
-                            d_pending <= 0;
-                            d_ready <= 1;
+                            r_pending <= 0;
+                            tag_we <= 1;
                         end
                         endcase
                     end
@@ -443,11 +529,17 @@ module onechipbook12_sdram #(
             refresh_count <= 10'(REFRESH_CLOCKS - 1);
             refresh_due <= 0;
             open <= 0;
-            i_valid <= 0;
+            write_recovery <= 0;
+            stale <= 16'hffff;
             i_req_q <= 0;
             settle <= 0;
-            d_pending <= 0;
+            look_valid <= 0;
+            r_pending <= 0;
+            w_pending <= 0;
             d_ready <= 0;
+            tag_sweep <= 0;
+            tag_we <= 0;
+            cache_we <= 0;
             f_pending <= 0;
             f_prefetch <= 0;
             v_pending <= 0;
@@ -457,4 +549,83 @@ module onechipbook12_sdram #(
             command(CMD_NOP);
         end
     end
+endmodule
+
+// The data cache's 128 words, with a byte-enabled write port and a read
+// port registered from its address. Quartus gets an explicit altsyncram.
+module onechipbook12_cache_ram (
+    input  wire        clk,
+    input  wire        we,
+    input  wire [6:0]  waddr,
+    input  wire [3:0]  lanes,
+    input  wire [31:0] wdata,
+    input  wire [6:0]  raddr,
+    output wire [31:0] q
+);
+`ifdef VERILATOR
+    reg [31:0] ram [0:127];
+    reg [31:0] q_r;
+    integer i, lane;
+    initial for (i = 0; i < 128; i = i + 1) ram[i] = 0;
+    always @(posedge clk) begin
+        for (lane = 0; lane < 4; lane = lane + 1)
+            if (we && lanes[lane])
+                ram[waddr][lane*8 +: 8] <= wdata[lane*8 +: 8];
+        q_r <= ram[raddr];
+    end
+    assign q = q_r;
+`else
+    altsyncram #(
+        .intended_device_family("Cyclone"), .lpm_type("altsyncram"),
+        .operation_mode("DUAL_PORT"), .ram_block_type("M4K"),
+        .width_a(32), .widthad_a(7), .numwords_a(128), .width_byteena_a(4),
+        .width_b(32), .widthad_b(7), .numwords_b(128),
+        .outdata_reg_b("UNREGISTERED"), .address_reg_b("CLOCK0"),
+        .read_during_write_mode_mixed_ports("DONT_CARE"),
+        .power_up_uninitialized("FALSE")
+    ) ram (
+        .clock0(clk),
+        .address_a(waddr), .wren_a(we), .byteena_a(lanes), .data_a(wdata),
+        .address_b(raddr), .q_b(q)
+    );
+`endif
+endmodule
+
+// The fetch cache's 128 halfwords, each with address bits 24:8, in one
+// block RAM of 36-bit words. The read port is registered from its address
+// and returns the old word when the write port writes it on the same edge.
+module onechipbook12_fetch_ram (
+    input  wire        clk,
+    input  wire        we,
+    input  wire [6:0]  waddr,
+    input  wire [32:0] wdata,
+    input  wire [6:0]  raddr,
+    output wire [32:0] q
+);
+`ifdef VERILATOR
+    reg [32:0] ram [0:127];
+    reg [32:0] q_r;
+    integer i;
+    initial for (i = 0; i < 128; i = i + 1) ram[i] = 0;
+    always @(posedge clk) begin
+        if (we)
+            ram[waddr] <= wdata;
+        q_r <= ram[raddr];
+    end
+    assign q = q_r;
+`else
+    altsyncram #(
+        .intended_device_family("Cyclone"), .lpm_type("altsyncram"),
+        .operation_mode("DUAL_PORT"), .ram_block_type("M4K"),
+        .width_a(33), .widthad_a(7), .numwords_a(128),
+        .width_b(33), .widthad_b(7), .numwords_b(128),
+        .outdata_reg_b("UNREGISTERED"), .address_reg_b("CLOCK0"),
+        .read_during_write_mode_mixed_ports("OLD_DATA"),
+        .power_up_uninitialized("FALSE")
+    ) ram (
+        .clock0(clk),
+        .address_a(waddr), .wren_a(we), .data_a(wdata),
+        .address_b(raddr), .q_b(q)
+    );
+`endif
 endmodule
