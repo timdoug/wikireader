@@ -147,8 +147,8 @@ module c33_test #(parameter WIDE_FETCH = 0);
                 check32("TTBR", dut.ttbr, ttbr);
                 check32("IDIR", dut.idir, idir);
                 check32("sleeping", {31'b0, sleeping}, asleep);
-                if (awaited)
-                    $fatal(1, "load into r%0d is still outstanding after word %0d", awaited_reg, retired);
+                // Instructions that retire while a load is in flight leave its
+                // register alone, so the trace still shows the loaded value.
                 for (i = 0; i < 16; i = i + 1) begin
                     if ($fscanf(trace, "%h", value) != 1)
                         $fatal(1, "incomplete register state");
@@ -156,6 +156,8 @@ module c33_test #(parameter WIDE_FETCH = 0);
                         awaited = 1;
                         awaited_reg = i[3:0];
                         awaited_value = value;
+                    end else if (awaited && awaited_reg == i[3:0]) begin
+                        check32($sformatf("awaited r%0d", i), awaited_value, value);
                     end else begin
                         check32($sformatf("r%0d", i), shadow[i], value);
                     end

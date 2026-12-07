@@ -7,16 +7,19 @@
 // keeps up to three halfwords queued ahead of it, and an instruction that
 // continues in sequence takes the next one from the queue into execute on
 // its last step. Decode happens on that step, from the queue's head into
-// registers. One 32-bit adder computes arithmetic results, addresses, branch targets,
-// exception return addresses and multiplier partial sums. The register file
-// is two block RAMs with registered read addresses, and a write bypass
-// covers a read registered on the edge of a write to the same register.
-// Multiplies take two multiplier bits a clock (17 clocks), and a barrel
+// registers. One 32-bit adder computes arithmetic results, addresses,
+// branch targets and exception return addresses. The register file is two
+// block RAMs with registered read addresses, and a write bypass covers a
+// read registered on the edge of a write to the same register. A load
+// retires when it issues, and the instructions behind it execute while it
+// is in flight unless they name its register. Its data then waits in a
+// pending write until a step leaves the register file's write port free.
+// Multiplies take four multiplier bits a clock (9 clocks), and a barrel
 // shifter shifts in one step.
 module c33_core #(
     parameter [31:0] RESET_TTBR = 32'h00c0_0000,
-    // Accepted for compatibility with the pipelined core. Shifts and
-    // multiplies always iterate here, and fetch reads one halfword.
+    // Accepted for compatibility with the pipelined core. Shifts take one
+    // step, multiplies iterate and fetch reads one halfword here.
     parameter SHIFT_REGISTERED = 0,
     parameter WIDE_FETCH = 0,
     parameter ITERATIVE_MULTIPLY = 0
@@ -70,7 +73,7 @@ module c33_core #(
 
     localparam [4:0] S_WAITI = 0, S_EXEC = 2, S_MEM = 3, S_LDWAIT = 4,
                      S_CALL1 = 5, S_CALL2 = 6, S_RET = 7, S_JUMP = 8, S_PUSH = 9, S_POP = 10,
-                     S_BIT1 = 11, S_BIT2 = 12, S_MUL = 13, S_SHIFT = 14, S_RETI1 = 15,
+                     S_BIT1 = 11, S_BIT2 = 12, S_MUL = 13, S_RETI1 = 15,
                      S_RETI2 = 16, S_RETI3 = 17, S_BRK1 = 18, S_BRK2 = 19, S_BRK3 = 20,
                      S_RETD1 = 21, S_RETD2 = 22, S_EXC1 = 23, S_EXC2 = 24, S_EXC3 = 25,
                      S_EXC4 = 26, S_EXC5 = 27, S_RESET = 28, S_STOP = 29;
@@ -130,11 +133,9 @@ module c33_core #(
 
     reg [4:0] state /* verilator public_flat_rd */;
     reg [15:0] ir;
-    // MAR addresses every data transfer. The multiplier accumulates the
-    // product's upper word in it.
+    // MAR addresses every data transfer.
     reg [31:0] mar;
-    // T holds jump targets, loaded bytes, exception return addresses and
-    // the value being shifted.
+    // T holds jump targets, loaded bytes and exception return addresses.
     reg [31:0] t;
     reg [4:0] count;
     reg [3:0] stack_reg;
@@ -393,24 +394,37 @@ module c33_core #(
     // ------------------------------------------------------------------
     reg [3:0] a_idx, b_idx;
     wire [31:0] a_ram, b_ram;
-    reg w1_en;
-    reg [3:0] w1_idx;
-    reg [31:0] w1_data;
+    wire rf_en;
+    wire [3:0] rf_idx;
+    wire [31:0] rf_data;
     c33_mc_regfile regfile (
-        .clk(clk), .we(w1_en), .w_idx(w1_idx), .w_data(w1_data),
+        .clk(clk), .we(rf_en), .w_idx(rf_idx), .w_data(rf_data),
         .a_idx(a_idx), .b_idx(b_idx), .a_data(a_ram), .b_data(b_ram)
     );
     // A read registered on the edge of a write to the same register gets the
     // RAM's old data, and these registers supply the new.
     reg a_bypass, b_bypass;
     reg [31:0] bypass_data;
+    reg [3:0] a_read, b_read;
     always @(posedge clk) begin
-        a_bypass <= w1_en && w1_idx == a_idx;
-        b_bypass <= w1_en && w1_idx == b_idx;
-        bypass_data <= w1_data;
+        a_bypass <= rf_en && rf_idx == a_idx;
+        b_bypass <= rf_en && rf_idx == b_idx;
+        bypass_data <= rf_data;
+        a_read <= a_idx;
+        b_read <= b_idx;
     end
-    wire [31:0] a_value = a_bypass ? bypass_data : a_ram;
-    wire [31:0] b_value = b_bypass ? bypass_data : b_ram;
+    // Load data waits in the pending write until the port is free, and a
+    // read of its register takes it from there. Both selects come from
+    // registers, so the RAM data passes one multiplexer.
+    reg p_valid;
+    reg [3:0] p_idx;
+    reg [31:0] p_data;
+    wire a_pending = p_valid && p_idx == a_read;
+    wire b_pending = p_valid && p_idx == b_read;
+    wire [31:0] a_held = a_pending ? p_data : bypass_data;
+    wire [31:0] b_held = b_pending ? p_data : bypass_data;
+    wire [31:0] a_value = a_pending || a_bypass ? a_held : a_ram;
+    wire [31:0] b_value = b_pending || b_bypass ? b_held : b_ram;
     wire [31:0] a_ext = half_multiply ? {{16{signed_multiply && a_value[15]}}, a_value[15:0]} : a_value;
     wire [31:0] b_ext = half_multiply ? {{16{signed_multiply && b_value[15]}}, b_value[15:0]} : b_value;
 
@@ -424,14 +438,8 @@ module c33_core #(
     // A request on d_req this cycle is accepted.
     wire can_issue = !reset && !d_busy && advance;
     wire load_gpr = m_done && m_dest == M_GPR;
-
-    // c33_test.sv watches these. Every register write, load data included,
-    // goes through the w1 port before the instruction retires.
-    wire w2_en = 1'b0;
-    wire [3:0] w2_idx = 4'd0;
-    wire [31:0] m_data = 32'd0;
-    wire [2:0] req_dest = M_NONE;
-    wire [3:0] req_idx = 4'd0;
+    // A load into a general register is in flight.
+    wire load_pending = m_valid && m_dest == M_GPR;
 
     // ------------------------------------------------------------------
     // Adder and the other datapath units
@@ -477,24 +485,35 @@ module c33_core #(
     wire [31:0] alu_out = d_res == R_LOGIC ? logic_result : sum[31:0];
     wire [31:0] target = {sum[31:1], 1'b0};
     wire [31:0] pc_plus = pc + 32'd2;
-    // One multiply step: the upper word shifted right with the sum's sign.
-    // Radix-4 Booth multiply. ALR starts as the multiplier and collects the
-    // product's low word two bits a step from the 35-bit accumulator macc;
-    // booth_prev is the multiplier bit below the pair. Sixteen steps cover
-    // the multiplier, and a seventeenth adds the multiplicand once more
-    // when an unsigned multiplier's top bit, worth +2^31 instead of -2^31
-    // to the Booth digits, is set.
+    // Radix-4 Booth multiply, two digits a step. ALR starts as the
+    // multiplier and collects the product's low word four bits a step from
+    // the 35-bit accumulator macc; booth_prev is the multiplier bit below
+    // the next digit. Eight steps cover the multiplier, and a ninth adds the
+    // multiplicand once more when an unsigned multiplier's top bit, worth
+    // +2^31 instead of -2^31 to the Booth digits, is set.
     reg [34:0] macc;
     reg booth_prev;
     wire [34:0] mcand = {{3{signed_multiply && a_ext[31]}}, a_ext};
     wire last_step = count == 0;
+    // A digit's term, inverted when negative, with the carry that completes
+    // the negation in bit 35.
+    function automatic [35:0] booth_term(input [2:0] digit, input [34:0] multiplicand);
+        reg negative;
+        reg [34:0] magnitude;
+        begin
+            negative = digit[2] && digit[1:0] != 2'b11;
+            magnitude = digit == 3'b000 || digit == 3'b111 ? 35'b0 :
+                        digit == 3'b011 || digit == 3'b100 ? multiplicand << 1 : multiplicand;
+            booth_term = {negative, magnitude ^ {35{negative}}};
+        end
+    endfunction
     wire [2:0] booth_digit = last_step ? {2'b00, !signed_multiply && booth_prev} :
                                          {alr[1:0], booth_prev};
-    wire booth_negative = booth_digit[2] && booth_digit[1:0] != 2'b11;
-    wire booth_zero = booth_digit == 3'b000 || booth_digit == 3'b111;
-    wire booth_double = booth_digit == 3'b011 || booth_digit == 3'b100;
-    wire [34:0] booth_term = booth_zero ? 35'b0 : booth_double ? mcand << 1 : mcand;
-    wire [34:0] booth_sum = macc + (booth_term ^ {35{booth_negative}}) + {34'b0, booth_negative};
+    wire [35:0] booth_term1 = booth_term(booth_digit, mcand);
+    wire [35:0] booth_term2 = booth_term(alr[3:1], mcand);
+    wire [34:0] booth_sum = macc + booth_term1[34:0] + {34'b0, booth_term1[35]};
+    wire [34:0] booth_mid = {{2{booth_sum[34]}}, booth_sum[34:2]};
+    wire [34:0] booth_sum2 = booth_mid + booth_term2[34:0] + {34'b0, booth_term2[35]};
 
     reg [31:0] special_value;
     always @* begin
@@ -512,17 +531,18 @@ module c33_core #(
 
     wire shift_left = d_op == OP_SLL || d_op == OP_SLA || d_op == OP_RL;
     wire rotate = d_op == OP_RL || d_op == OP_RR;
-    wire fill = d_op == OP_SRA && t[31];
-    // A barrel shifter: the value in T, the amount in count. One 64-bit
-    // funnel shifts right; a left shift or rotate reverses the bits on the
-    // way in and on the way out.
+    // A barrel shifter on the execute step's operands: rd, and the amount
+    // from rs or the immediate. One 64-bit funnel shifts right; a left
+    // shift or rotate reverses the bits on the way in and on the way out.
+    wire [4:0] shift_count = d_form == F_R_R ? b_value[4:0] : ir[8:4];
+    wire fill = d_op == OP_SRA && a_value[31];
     function automatic [31:0] reverse_bits(input [31:0] value);
         integer k;
         for (k = 0; k < 32; k = k + 1)
             reverse_bits[k] = value[31 - k];
     endfunction
-    wire [31:0] shift_in = shift_left ? reverse_bits(t) : t;
-    wire [63:0] funnel = {rotate ? shift_in : {32{fill}}, shift_in} >> count;
+    wire [31:0] shift_in = shift_left ? reverse_bits(a_value) : a_value;
+    wire [63:0] funnel = {rotate ? shift_in : {32{fill}}, shift_in} >> shift_count;
     wire [31:0] shift_result = shift_left ? reverse_bits(funnel[31:0]) : funnel[31:0];
 
     wire [7:0] bit_mask = 8'b1 << ir[2:0];
@@ -550,7 +570,18 @@ module c33_core #(
     reg [7:0] irq_vector_q;
     reg [3:0] irq_level_q;
     wire take_irq = boundary && !take_nmi && irq_above && !irq_hold && psr[IE];
-    wire exec_go = state == S_EXEC && !sleeping && !take_nmi && !take_irq;
+    // A load retires when it issues. An instruction behind it waits while
+    // the load is in flight if it names the load's register, writes the
+    // register file with load data already pending, or is not a one-step
+    // operation, branch or memory access. The fields name registers in
+    // these classes, and an immediate that matches costs a clock. A direct
+    // branch reads only PSR.
+    wire one_step = d_cls == C_SIMPLE || d_cls == C_SHIFT || d_cls == C_BRANCH ||
+                    d_cls == C_JPR || d_cls == C_MEM;
+    wire exec_writes = (d_cls == C_SIMPLE && d_wr1) || d_cls == C_SHIFT;
+    wire load_hold = load_pending && !(d_cls == C_BRANCH && direct) &&
+                     (!one_step || m_idx == rd || m_idx == rs || (p_valid && exec_writes));
+    wire exec_go = state == S_EXEC && !sleeping && !take_nmi && !take_irq && !load_hold;
     wire misaligned = d_cls == C_MEM && ((d_width != BYTE && sum[0]) || (d_width == WORD && sum[1]));
     wire sync_exception = d_cls == C_EXC || misaligned;
 
@@ -636,7 +667,7 @@ module c33_core #(
                     kval = 4;
                 end
                 C_MUL: l_sel = L_B;
-                C_SHIFT: l_sel = L_A;
+                C_SHIFT: w_sel = W_T;
                 C_BRK: a_idx = 0;
                 default: begin end
             endcase
@@ -705,7 +736,6 @@ module c33_core #(
                 req_size = BYTE;
                 wdata = {24'b0, bit_result};
             end
-            S_SHIFT: w_sel = W_T;
             S_RETI1: begin
                 req = 1;
                 rq_dest = M_T;
@@ -781,7 +811,7 @@ module c33_core #(
             // Synchronous exceptions come from classes that never retire
             // here.
             S_EXEC: if (exec_go) case (d_cls)
-                C_SIMPLE, C_HALT: fin = 1;
+                C_SIMPLE, C_HALT, C_SHIFT: fin = 1;
                 C_BRANCH, C_JPR: begin
                     fin = 1;
                     fin_delay = d_delayed;
@@ -791,7 +821,7 @@ module c33_core #(
                 C_STACK: fin = stack_noop;
                 default: begin end
             endcase
-            S_MEM: fin = issue && rq_dest != M_GPR;
+            S_MEM: fin = issue;
             S_LDWAIT: fin = advance;
             S_CALL2: begin
                 fin = issue;
@@ -808,7 +838,6 @@ module c33_core #(
             S_PUSH: fin = issue && stack_final;
             S_BIT2: fin = !m_valid && (d_op == OP_BTST || issue);
             S_MUL: fin = count == 0;
-            S_SHIFT: fin = 1;
             S_RETI3: begin
                 fin = !m_valid;
                 fin_seq = 0;
@@ -836,18 +865,17 @@ module c33_core #(
     // switch and its address depend on registers alone, and otherwise in
     // the next.
     // Targets from the register file or the adder wait for the next.
-    // fin_now repeats fin for the five states whose switch can request at
+    // fin_now repeats fin for the four states whose switch can request at
     // once, none of which waits on the data port, so the data port's busy
     // signals stay off the fetch address path.
     reg fin_now;
     always @* begin
         case (state)
-            S_EXEC: fin_now = exec_go && (d_cls == C_SIMPLE || d_cls == C_HALT ||
+            S_EXEC: fin_now = exec_go && (d_cls == C_SIMPLE || d_cls == C_HALT || d_cls == C_SHIFT ||
                                           d_cls == C_BRANCH || d_cls == C_JPR ||
                                           (d_cls == C_STACK && stack_noop));
             S_JUMP: fin_now = !m_valid && !in_exception;
             S_MUL: fin_now = count == 0;
-            S_SHIFT: fin_now = 1;
             S_RETI3: fin_now = !m_valid;
             default: fin_now = 0;
         endcase
@@ -866,37 +894,50 @@ module c33_core #(
                          state == S_EXEC ? d_target : t_target;
     assign i_addr = switch_now ? now_pc : fa_valid ? fpc + 32'd2 : fpc;
 
-    // Register file writes: load data, results, base updates.
-    wire [31:0] extended = load_gpr ? extend_load(d_rdata, m_size, m_signed) :
-                                      extend_load(b_value, d_width, d_signed);
-    always @* begin
-        w1_en = 0;
-        w1_idx = rd;
-        if (load_gpr) begin
-            w1_en = 1;
-            w1_idx = m_idx;
-            w1_data = extended;
-        end else begin
-            case (w_sel)
-                W_EXT: w1_data = extended;
-                W_SPECIAL: w1_data = special_value;
-                W_SWAP: w1_data = d_op == OP_SWAP ?
-                    {b_value[7:0], b_value[15:8], b_value[23:16], b_value[31:24]} :
-                    {b_value[23:16], b_value[31:24], b_value[7:0], b_value[15:8]};
-                W_T: w1_data = shift_result;
-                default: w1_data = alu_out;
-            endcase
-            case (state)
-                S_EXEC: w1_en = exec_go && d_cls == C_SIMPLE && d_wr1;
-                S_MEM: if (issue && d_postinc) begin
-                    w1_en = 1;
-                    w1_idx = rs;
-                end
-                S_SHIFT: w1_en = 1;
-                default: begin end
-            endcase
-        end
-    end
+    // Register file writes. Results and base updates take the port in
+    // their own step, and load data goes to the pending write, which takes
+    // the port in a step that leaves it free. The step's own write selects
+    // the port from registers and load_hold, so a stalled base update or an
+    // interrupted execute step leaves it idle for a clock.
+    wire [31:0] load_data = extend_load(d_rdata, m_size, m_signed);
+    wire [31:0] extended = extend_load(b_value, d_width, d_signed);
+    wire step_writes = (state == S_EXEC && exec_writes && !load_hold) ||
+                       (state == S_MEM && d_postinc);
+    // The adder and the shifter settle last, so their results enter the
+    // port's last multiplexer, and the other sources are selected first.
+    wire late = w_sel == W_ALU || w_sel == W_T;
+    wire [31:0] late_data = w_sel == W_T ? shift_result : alu_out;
+    reg [31:0] early_data;
+    always @* case (w_sel)
+        W_EXT: early_data = extended;
+        W_SPECIAL: early_data = special_value;
+        default: early_data = d_op == OP_SWAP ?
+            {b_value[7:0], b_value[15:8], b_value[23:16], b_value[31:24]} :
+            {b_value[23:16], b_value[31:24], b_value[7:0], b_value[15:8]};
+    endcase
+    // The step's own write. c33_test.sv watches these.
+    wire w1_en = step_writes && (state == S_EXEC ? exec_go : issue);
+    wire [3:0] w1_idx = state == S_MEM ? rs : rd;
+    wire [31:0] w1_data = late ? late_data : early_data;
+    wire p_written = p_valid && !step_writes;
+    wire [31:0] other_data = step_writes ? early_data : p_data;
+    assign rf_en = w1_en || p_written;
+    assign rf_idx = step_writes ? w1_idx : p_idx;
+    assign rf_data = step_writes && late ? late_data : other_data;
+    // synthesis translate_off
+    always @(posedge clk)
+        if (!reset && load_gpr && p_valid && !p_written)
+            $fatal(1, "load data arrived with the pending write full");
+    // synthesis translate_on
+
+    // c33_test.sv watches these too: load data reaches the architectural
+    // registers when it arrives, and the pending write holds it until the
+    // RAM takes it.
+    wire w2_en = load_gpr;
+    wire [3:0] w2_idx = m_idx;
+    wire [31:0] m_data = load_data;
+    wire [2:0] req_dest = state == S_MEM ? rq_dest : M_NONE;
+    wire [3:0] req_idx = rq_idx;
 
     // ------------------------------------------------------------------
     // State
@@ -947,6 +988,7 @@ module c33_core #(
             irq_vector_q <= 0;
             irq_level_q <= 0;
             m_valid <= 0;
+            p_valid <= 0;
             m_dest <= M_NONE;
             m_idx <= 0;
             m_size <= 0;
@@ -981,6 +1023,16 @@ module c33_core #(
             end else if (advance) begin
                 m_valid <= 0;
             end
+            // A step's own write to the pending register supersedes the
+            // load data. load_hold keeps a load in flight to the register
+            // from arriving in that step.
+            if (load_gpr) begin
+                p_valid <= 1;
+                p_idx <= m_idx;
+                p_data <= load_data;
+            end else if (p_written || (w1_en && w1_idx == p_idx)) begin
+                p_valid <= 0;
+            end
             if (m_done) begin
                 case (m_dest)
                     M_ALR: alr <= d_rdata;
@@ -1007,7 +1059,7 @@ module c33_core #(
                         irq_ack <= 1;
                     end
                     state <= S_EXC1;
-                end else if (sleeping) begin
+                end else if (sleeping || load_hold) begin
                 end else if (sync_exception) begin
                     in_exception <= 1;
                     exc_retire <= 1;
@@ -1085,13 +1137,12 @@ module c33_core #(
                             alr <= sum[31:0];
                             macc <= 0;
                             booth_prev <= 0;
-                            count <= 5'd16;
+                            count <= 5'd8;
                             state <= S_MUL;
                         end
                         C_SHIFT: begin
-                            t <= sum[31:0];
-                            count <= d_form == F_R_R ? b_value[4:0] : ir[8:4];
-                            state <= S_SHIFT;
+                            psr[N] <= shift_result[31];
+                            psr[Z] <= shift_result == 0;
                         end
                         C_RETI: begin
                             mar <= sum[31:0];
@@ -1111,7 +1162,6 @@ module c33_core #(
                         end
                     endcase
                 end
-                S_MEM: if (issue && rq_dest == M_GPR) state <= S_LDWAIT;
                 S_CALL1: begin
                     t <= sum[31:0];
                     state <= S_CALL2;
@@ -1151,16 +1201,12 @@ module c33_core #(
                 S_MUL: begin
                     count <= count - 5'd1;
                     if (!last_step) begin
-                        macc <= {{2{booth_sum[34]}}, booth_sum[34:2]};
-                        alr <= {booth_sum[1:0], alr[31:2]};
-                        booth_prev <= alr[1];
+                        macc <= {{2{booth_sum2[34]}}, booth_sum2[34:2]};
+                        alr <= {booth_sum2[1:0], booth_sum[1:0], alr[31:4]};
+                        booth_prev <= alr[3];
                     end else if (!half_multiply) begin
                         ahr <= booth_sum[31:0];
                     end
-                end
-                S_SHIFT: begin
-                    psr[N] <= shift_result[31];
-                    psr[Z] <= shift_result == 0;
                 end
                 S_RETI1: if (issue) begin
                     mar <= sum[31:0];
@@ -1280,9 +1326,10 @@ module c33_core #(
     end
 
 `ifdef VERILATOR
-    // The state for the board model's profile, with S_WAITI split by what
-    // the fetch unit does: 0 requests a redirect target, 1 holds a failed
-    // response, 30 repeats a failed request, 31 holds a request in flight.
+    // The state for the board model's profile. S_WAITI is split by fetch
+    // activity: 0 requests a redirect target, 1 holds a failed response,
+    // 30 repeats a failed request, 31 holds a request in flight. 14 is
+    // S_EXEC held by load_hold.
     reg refetch;
     always @(posedge clk)
         if (reset || switch_stream || fetch_ok)
@@ -1290,6 +1337,7 @@ module c33_core #(
         else if (fetch_failed)
             refetch <= 1;
     wire [4:0] profile_state /* verilator public_flat_rd */ =
+        state == S_EXEC && load_hold ? 5'd14 :
         state != S_WAITI ? state : fetch_failed ? 5'd1 : fa_valid ? 5'd31 : refetch ? 5'd30 : 5'd0;
     // The data address, to divide memory steps by region.
     wire [31:0] profile_addr /* verilator public_flat_rd */ = mar;
@@ -1302,9 +1350,12 @@ module c33_core #(
 
     // The register file's current contents for the full-system simulator.
     reg [31:0] gpr [0:15] /* verilator public_flat_rd */;
-    always @(posedge clk)
+    always @(posedge clk) begin
+        if (w2_en)
+            gpr[w2_idx] <= m_data;
         if (w1_en)
             gpr[w1_idx] <= w1_data;
+    end
 `endif
 endmodule
 

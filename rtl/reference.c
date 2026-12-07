@@ -377,6 +377,19 @@ static void random_block(void)
             if (pick(3) == 0)
                 random_simple();
         }
+    } else if (choice < 44) {
+        /* An indirect jump through a register loaded just before it. */
+        unsigned delayed = pick(2), skip = pick(3);
+        uint32_t target = cursor + 2 * (7 + delayed + skip);
+        move_immediate(12, target);
+        emit(0x3cfc);                                   /* ld.w [%r15],%r12 */
+        emit(0x6c0c);                                   /* ld.w %r12,0 */
+        emit(0x30fc);                                   /* ld.w %r12,[%r15] */
+        emit((delayed ? 0x0780 : 0x0680) | 12);         /* jp %r12 */
+        if (delayed)
+            emit(0x6c00 | (pick(64) << 4) | pick(12));  /* slot: ld.w %rd,imm */
+        while (skip--)
+            emit(0x6c00 | (pick(64) << 4) | pick(12));  /* jumped over */
     } else {
         random_simple();
     }
