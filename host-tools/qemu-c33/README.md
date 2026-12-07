@@ -1,0 +1,127 @@
+# qemu-c33
+
+QEMU's user-mode emulator for Linux programs of the C33's extended core,
+the KV260 system's (`kv260/MMU.md`): ELF programs of `c33mmu-linux-gnu`
+and `c33mmu-linux-musl`, with `M` in the top byte of `e_flags`. It runs
+them on the build machine at translated speed, for large test suites and
+builds, and a plugin compares it with wremu's core instruction by
+instruction.
+
+    host-tools/qemu-c33/build.sh            # in the Linux VM
+    host-tools/qemu-c33/binfmt.sh           # register with binfmt_misc
+
+`build.sh` makes QEMU 11.1.4 from the release tarball, this directory's
+`files/` (`target/c33`, `linux-user/c33`, the gdb features) and
+`patches/` (the target's entries in QEMU's own files), in
+`~/wr-linux/qemu-c33-work`:
+
+- `qemu-11.1.4/build/qemu-c33` loads plugins.
+- `qemu-11.1.4/build-static/qemu-c33` is linked statically, for
+  binfmt_misc and glibc's tests.
+- `libc33-lockstep.so` is the lockstep plugin.
+
+Absolute paths in the guest resolve first under the sysroot of
+`linux/toolchain-gnu.sh` (`QEMU_C33_SYSROOT` at build time,
+`QEMU_LD_PREFIX` or `-L` at run time), where
+`/lib/ld-linux-c33mmu.so.1` is.
+
+## The target
+
+`target/c33` decodes with wremu's tables, `emulator/c33_forms.h` and
+`c33_pe_valid.h`, which `build.sh` copies in, and `translate.c` follows
+the executor in `emulator/src/c33.c` case by case. One TCG instruction is
+one unit: up to two ext prefixes, the instruction, and for a delayed
+branch the slot instruction with the slot's own prefixes. A fault in the slot of
+`call.d` or `ret.d` restores the stack pointer from the start of the unit,
+so a unit restarts whole, which is what the kernel does. A misaligned
+halfword or word access raises `SIGBUS`; `ll.w`/`sc.w` are a
+compare-and-swap against the value `ll.w` read, the reservation being the
+16-byte line.
+
+User mode raises what the kernel turns into signals: `int 0` is the
+system call (number in `%r4`, arguments `%r6`-`%r11`), `int 3` is
+`SIGTRAP`, `int 1` and `int 2` are `SIGSEGV`, an undefined instruction or
+a third ext is `SIGILL`, and a privileged one (`psrset 4`, `reti`, the MMU
+registers) is `SIGILL ILL_PRVOPC`, except for the interrupt-masking
+atomics of PE-core code, which `cpu_loop.c` performs the way
+`linux/arch/c33/kernel/legacy-atomic.c` does. `ld.w %rd,%pc` outside a
+delay slot is `SIGILL`.
+
+`linux-user/c33` has the kernel's signal frame, `c33_set_tls` (244), the
+generic syscall table with the `c33` ABI, and the address space of
+`TASK_SIZE` 2 GiB. vfork is fork, so the stores of a vfork child are not
+seen by the parent; the C33 kernel shares them.
+
+## Lockstep with wremu
+
+    qemu-c33 -plugin libc33-lockstep.so[,fatal=on][,max=N] PROGRAM ...
+
+`lockstep/c33-lockstep.c` links `emulator/src/c33.c` in, as the extended
+core in user mode, with wremu's loads served from the guest's memory and
+wremu's stores held back. Before each unit qemu runs, the registers and flags
+wremu reached after the previous unit are compared with qemu's, and each
+held store with the bytes in memory; then wremu runs the unit. At `int 0`,
+a signal frame and any exception wremu takes, the kernel's part, wremu's
+state is set to qemu's. With other threads running, `ll.w` and `sc.w`
+units are not compared, since the word can change between the two. The
+summary at exit counts units and differences; `fatal=on` exits with status
+3 at the first difference.
+
+The programs of `linux/glibc/tests.sh` run without a difference, and a
+wrong borrow flag injected into `sub` is reported at the 90th unit.
+
+    lockstep/fuzz.py --seed N --count N emulator/c33_forms.h \
+        emulator/c33_pe_valid.h > fuzz.S
+    c33mmu-linux-gnu-gcc -static -o fuzz fuzz.S lockstep/fuzz-main.c
+
+builds a program of random instructions, drawn from every valid encoding
+of wremu's tables: ext prefixes, register and immediate arithmetic, loads
+and stores on a buffer and the stack, bit operations, special registers,
+flag writes, pushes and pops, delayed and undelayed branches with their
+slots, `ll.w`, `sc.w` and `fence`. Under the plugin, each unit is
+compared.
+
+## glibc's testsuite
+
+    linux/glibc/check.sh [MAKE-ARGUMENT]...
+
+runs `make check` in the toolchain's glibc build tree with
+`linux/glibc/qemu-test-wrapper.sh` as the test wrapper. The C33 programs
+run through binfmt_misc; `QEMU_C33_OPTIONS="-plugin ..."` runs each test
+program under the plugin-loading qemu instead.
+
+## GCC's testsuites
+
+    linux/gcc-test/qemu/run.sh [MAKE-TARGET]...
+
+runs GCC's C and C++ testsuites, libstdc++'s and libatomic's in the VM's
+c33mmu-linux-gnu build tree with the DejaGnu board
+`linux/gcc-test/qemu/c33mmu-qemu.exp`. The test programs run under the
+static qemu-c33 through `qemu.sh`, which ignores SIGHUP: DejaGnu runs a
+program on a pty, and a child forked by the program was killed when the
+parent's exit hung up the pty, before the child wrote the profile data
+(`gcov-pr86536.c`, `time-profiler-2.c`). A run without
+`C33Q_RUNTESTFLAGS` is compared with `linux/gcc-test/qemu/expected`.
+
+A full run gives 159,207 passes in the C suite, 89,487 in the C++ suite
+at C++17, 17,619 in libstdc++'s and 44 in libatomic's. The one other
+result, in `expected/gcc.txt`, is `infoleak-vfio_iommu_type1.c`, which
+passes, and which upstream marks as an expected failure.
+
+What the suites found, all fixed: the linker counted the dynamic
+relocations of a symbol defined in LTO IR and referenced from a regular
+object as discarded, and stopped with "38 of 37 dynamic relocations
+written" (`pr64076`); a data-area offset out of range was a warning and
+the instruction was left unrelocated, so the program linked and read the
+wrong address; complex `_Float64x` and `_Float128` values (TCmode) took 8
+argument words up to `%r13`/`%r14`, which the PLT and the `__dp`
+prologue overwrite, so they are passed by reference; C++ thunks had no
+line information or CFI; reorg made a short jump into `.text.unlikely`
+when two jumps exchanged targets (GCC `fixes/0014`) and deleted a
+crossing fall-through jump (`comp-goto-1.c`); and `%r15` plus `dpoff`
+reached debug information undelegitimized (`-fcompare-debug`). A nested
+function with four arguments received the static chain and the fourth
+argument both in `%r9`; the chain is now in `%r13`. Text relocations,
+nested-function trampolines and data more than 64 MB past `__dp` failed
+to compile or to link; they now link and run
+(`host-tools/toolchain-c33/gcc/ABI.md`, the extended core).

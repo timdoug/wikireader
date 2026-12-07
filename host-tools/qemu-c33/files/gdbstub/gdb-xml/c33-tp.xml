@@ -1,0 +1,10 @@
+<?xml version="1.0"?>
+<!-- Copying and distribution of this file, with or without modification,
+     are permitted in any medium without royalty provided the copyright
+     notice and this notice are preserved.  -->
+
+<!DOCTYPE feature SYSTEM "gdb-target.dtd">
+<!-- The C33 thread pointer, %dp in the PE core.  -->
+<feature name="org.qemu.c33.tp">
+  <reg name="tp" bitsize="32" type="data_ptr" group="system"/>
+</feature>

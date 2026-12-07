@@ -1,0 +1,164 @@
+From: Tim Douglas <me@timdoug.com>
+Subject: [PATCH] Add the Epson C33 user-mode target
+
+Register target/c33 and linux-user/c33, the port's own files, with
+the build, the target list, the ELF machine number 107 and the
+binfmt_misc magic, and give the C33 the generic Linux ioctl and stat
+layouts and 4-byte alignment of 64-bit integers.
+
+diff --git a/include/elf.h b/include/elf.h
+index bbfac05..a958a97 100644
+--- a/include/elf.h
++++ b/include/elf.h
+@@ -174,6 +174,8 @@ typedef struct mips_elf_abiflags_v0 {
+ 
+ #define EM_AVR              83  /* AVR 8-bit microcontroller */
+ 
++#define EM_SE_C33           107 /* Seiko Epson C33 */
++
+ #define EM_V850             87  /* NEC v850 */
+ 
+ #define EM_H8_300H          47  /* Hitachi H8/300H */
+diff --git a/include/exec/poison.h b/include/exec/poison.h
+index 21eed4c..c26382e 100644
+--- a/include/exec/poison.h
++++ b/include/exec/poison.h
+@@ -11,6 +11,7 @@
+ #pragma GCC poison TARGET_AARCH64
+ #pragma GCC poison TARGET_ALPHA
+ #pragma GCC poison TARGET_ARM
++#pragma GCC poison TARGET_C33
+ #pragma GCC poison TARGET_HEXAGON
+ #pragma GCC poison TARGET_HPPA
+ #pragma GCC poison TARGET_LOONGARCH64
+diff --git a/include/qemu/base-arch-defs.h b/include/qemu/base-arch-defs.h
+index f334657..9b38f34 100644
+--- a/include/qemu/base-arch-defs.h
++++ b/include/qemu/base-arch-defs.h
+@@ -39,6 +39,7 @@ enum {
+     QEMU_ARCH_AVR =         (1UL << SYS_EMU_TARGET_AVR),
+     QEMU_ARCH_HEXAGON =     (1UL << SYS_EMU_TARGET_HEXAGON),
+     QEMU_ARCH_LOONGARCH =   (1UL << SYS_EMU_TARGET_LOONGARCH64),
++    QEMU_ARCH_C33 =         (1UL << SYS_EMU_TARGET_C33),
+     QEMU_ARCH_ALL =         UINT32_MAX,
+ };
+ 
+diff --git a/include/user/abitypes.h b/include/user/abitypes.h
+index 534a29b..30e3238 100644
+--- a/include/user/abitypes.h
++++ b/include/user/abitypes.h
+@@ -23,6 +23,7 @@
+ #if (defined(TARGET_I386) && !defined(TARGET_X86_64)) \
+     || defined(TARGET_SH4) \
+     || defined(TARGET_OR1K) \
++    || defined(TARGET_C33) \
+     || defined(TARGET_MICROBLAZE)
+ #define ABI_LLONG_ALIGNMENT 4
+ #endif
+diff --git a/linux-user/meson.build b/linux-user/meson.build
+index 332847a..361f8ec 100644
+--- a/linux-user/meson.build
++++ b/linux-user/meson.build
+@@ -42,6 +42,7 @@ gen_vdso = generator(gen_vdso_exe, output: '@BASENAME@.c.inc',
+ subdir('aarch64')
+ subdir('alpha')
+ subdir('arm')
++subdir('c33')
+ subdir('hexagon')
+ subdir('hppa')
+ subdir('i386')
+diff --git a/linux-user/syscall_defs.h b/linux-user/syscall_defs.h
+index f5831a6..1014f6d 100644
+--- a/linux-user/syscall_defs.h
++++ b/linux-user/syscall_defs.h
+@@ -74,7 +74,8 @@
+     || defined(TARGET_M68K)                                             \
+     || defined(TARGET_S390X) || defined(TARGET_OR1K)                    \
+     || defined(TARGET_RISCV)                                            \
+-    || defined(TARGET_XTENSA) || defined(TARGET_LOONGARCH64)
++    || defined(TARGET_XTENSA) || defined(TARGET_LOONGARCH64)            \
++    || defined(TARGET_C33)
+ 
+ #define TARGET_IOC_SIZEBITS     14
+ #define TARGET_IOC_DIRBITS      2
+@@ -1977,7 +1978,8 @@ struct target_stat64  {
+ };
+ 
+ #elif defined(TARGET_OR1K) \
+-    || defined(TARGET_RISCV) || defined(TARGET_HEXAGON) || defined(TARGET_LOONGARCH)
++    || defined(TARGET_RISCV) || defined(TARGET_HEXAGON) || defined(TARGET_LOONGARCH) \
++    || defined(TARGET_C33)
+ 
+ /* These are the asm-generic versions of the stat and stat64 structures */
+ 
+diff --git a/qapi/machine.json b/qapi/machine.json
+index 9b22480..0689379 100644
+--- a/qapi/machine.json
++++ b/qapi/machine.json
+@@ -30,6 +30,8 @@
+ #
+ # @hexagon: since 11.0
+ #
++# @c33: Epson C33, the extended core of the WikiReader KV260 system
++#
+ # .. note:: The resulting QMP strings can be appended to the
+ #    "qemu-system-" prefix to produce the corresponding QEMU
+ #    executable name.  This is true even for "qemu-system-x86_64".
+@@ -37,7 +39,8 @@
+ # Since: 3.0
+ ##
+ { 'enum' : 'SysEmuTarget',
+-  'data' : [ 'aarch64', 'alpha', 'arm', 'avr', 'hexagon', 'hppa', 'i386',
++  'data' : [ 'aarch64', 'alpha', 'arm', 'avr', 'c33', 'hexagon', 'hppa',
++             'i386',
+              'loongarch64', 'm68k', 'microblaze', 'mips', 'mips64',
+              'mips64el', 'mipsel', 'or1k', 'ppc',
+              'ppc64', 'riscv32', 'riscv64', 'rx', 's390x', 'sh4',
+diff --git a/scripts/qemu-binfmt-conf.sh b/scripts/qemu-binfmt-conf.sh
+index 5fd462b..c338cbf 100755
+--- a/scripts/qemu-binfmt-conf.sh
++++ b/scripts/qemu-binfmt-conf.sh
+@@ -4,7 +4,7 @@
+ qemu_target_list="i386 i486 alpha arm armeb sparc sparc32plus sparc64 \
+ ppc ppc64 ppc64le m68k mips mipsel mipsn32 mipsn32el mips64 mips64el \
+ sh4 sh4eb s390x aarch64 aarch64_be hppa riscv32 riscv64 xtensa xtensaeb \
+-microblaze microblazeel or1k x86_64 hexagon loongarch64"
++microblaze microblazeel or1k x86_64 hexagon loongarch64 c33"
+ 
+ i386_magic='\x7fELF\x01\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x02\x00\x03\x00'
+ i386_mask='\xff\xff\xff\xff\xff\xfe\xfe\x00\xff\xff\xff\xff\xff\xff\xff\xff\xfe\xff\xff\xff'
+@@ -144,6 +144,10 @@ loongarch64_magic='\x7fELF\x02\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x02\x
+ loongarch64_mask='\xff\xff\xff\xff\xff\xff\xff\xfc\x00\xff\xff\xff\xff\xff\xff\xff\xfe\xff\xff\xff'
+ loongarch64_family=loongarch
+ 
++c33_magic='\x7fELF\x01\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x02\x00\x6b\x00'
++c33_mask='\xff\xff\xff\xff\xff\xff\xff\x00\xff\xff\xff\xff\xff\xff\xff\xff\xfe\xff\xff\xff'
++c33_family=c33
++
+ # Converts the name of a host CPU architecture to the corresponding QEMU
+ # target.
+ #
+diff --git a/target/Kconfig b/target/Kconfig
+index 0288a3f..a08495c 100644
+--- a/target/Kconfig
++++ b/target/Kconfig
+@@ -1,6 +1,7 @@
+ source alpha/Kconfig
+ source arm/Kconfig
+ source avr/Kconfig
++source c33/Kconfig
+ source hppa/Kconfig
+ source i386/Kconfig
+ source loongarch/Kconfig
+diff --git a/target/meson.build b/target/meson.build
+index d891ef9..9dd6336 100644
+--- a/target/meson.build
++++ b/target/meson.build
+@@ -1,6 +1,7 @@
+ subdir('alpha')
+ subdir('arm')
+ subdir('avr')
++subdir('c33')
+ subdir('hexagon')
+ subdir('hppa')
+ subdir('i386')
