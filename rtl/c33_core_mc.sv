@@ -7,15 +7,16 @@
 // keeps up to three halfwords queued ahead of it, and an instruction that
 // continues in sequence takes the next one from the queue into execute on
 // its last step. Decode happens on that step, from the queue's head into
-// registers. One 32-bit adder computes arithmetic results, addresses,
-// branch targets and exception return addresses. The register file is two
-// block RAMs with registered read addresses, and a write bypass covers a
-// read registered on the edge of a write to the same register. A load
-// retires when it issues, and the instructions behind it execute while it
-// is in flight unless they name its register. Its data then waits in a
-// pending write until a step leaves the register file's write port free.
-// Multiplies take four multiplier bits a clock (9 clocks), and a barrel
-// shifter shifts in one step.
+// registers. One 32-bit adder computes arithmetic results, addresses, branch
+// targets and exception return addresses. The register file is two block
+// RAMs with registered read addresses, and a write bypass covers a read
+// registered on the edge of a write to the same register. A memory access
+// addressed by its base register alone is requested in its execute step, and
+// one with an offset in the step after. A load retires when it issues, and
+// the instructions behind it execute while it is in flight unless they name
+// its register. Its data then waits in a pending write until a step leaves
+// the register file's write port free. Multiplies take four multiplier bits
+// a clock (9 clocks), and a barrel shifter shifts in one step.
 module c33_core #(
     parameter [31:0] RESET_TTBR = 32'h00c0_0000,
     // Accepted for compatibility with the pipelined core. Shifts take one
@@ -328,6 +329,8 @@ module c33_core #(
     reg [2:0] d_res;
     reg [1:0] d_flag, d_logic, d_width, d_exc;
     reg d_wr1, d_rhs_imm, d_lhs_b, d_sub, d_carry, d_store, d_postinc, d_sprel, d_signed;
+    // A memory access whose address is its base register's value.
+    reg d_reg_addr;
     reg [31:0] d_imm, d_target;
     wire d_delayed = ir[8];
     // Loaded on the edge that takes the next instruction into execute.
@@ -350,6 +353,7 @@ module c33_core #(
             d_store <= n_store;
             d_postinc <= n_postinc;
             d_sprel <= n_sprel;
+            d_reg_addr <= n_cls == C_MEM && !n_sprel && (n_postinc || n_ext_count == 0);
             d_signed <= n_signed;
             d_imm <= n_imm;
             d_target <= n_target;
@@ -578,7 +582,8 @@ module c33_core #(
     // branch reads only PSR.
     wire one_step = d_cls == C_SIMPLE || d_cls == C_SHIFT || d_cls == C_BRANCH ||
                     d_cls == C_JPR || d_cls == C_MEM;
-    wire exec_writes = (d_cls == C_SIMPLE && d_wr1) || d_cls == C_SHIFT;
+    wire exec_writes = (d_cls == C_SIMPLE && d_wr1) || d_cls == C_SHIFT ||
+                       (d_cls == C_MEM && d_reg_addr && d_postinc);
     wire load_hold = load_pending && !(d_cls == C_BRANCH && direct) &&
                      (!one_step || m_idx == rd || m_idx == rs || (p_valid && exec_writes));
     wire exec_go = state == S_EXEC && !sleeping && !take_nmi && !take_irq && !load_hold;
@@ -635,6 +640,19 @@ module c33_core #(
                 C_MEM, C_BIT: begin
                     l_sel = d_sprel ? L_SP : L_B;
                     imm_sel = I_DECODE;
+                    // An address from the register is requested in this
+                    // step, which repeats until the request is accepted,
+                    // and the adder computes the base update.
+                    if (d_cls == C_MEM && d_reg_addr) begin
+                        req = exec_go && !misaligned;
+                        req_write = d_store;
+                        req_size = d_width;
+                        req_signed = d_signed;
+                        if (!d_store && !(d_postinc && rd == rs))
+                            rq_dest = M_GPR;
+                        imm_sel = I_K;
+                        kval = 4'd1 << d_width;
+                    end
                 end
                 C_BRANCH: begin
                     if (!branch_taken) begin
@@ -793,7 +811,7 @@ module c33_core #(
 
     assign d_req = !reset && req;
     assign d_write = req_write;
-    assign d_addr = mar;
+    assign d_addr = state == S_EXEC ? b_value : mar;
     assign d_size = req_size;
     assign d_wdata = wdata;
     wire issue = req && can_issue;
@@ -819,6 +837,7 @@ module c33_core #(
                     fin_sel = P_TARGET;
                 end
                 C_STACK: fin = stack_noop;
+                C_MEM: fin = issue;
                 default: begin end
             endcase
             S_MEM: fin = issue;
@@ -916,8 +935,8 @@ module c33_core #(
             {b_value[23:16], b_value[31:24], b_value[7:0], b_value[15:8]};
     endcase
     // The step's own write. c33_test.sv watches these.
-    wire w1_en = step_writes && (state == S_EXEC ? exec_go : issue);
-    wire [3:0] w1_idx = state == S_MEM ? rs : rd;
+    wire w1_en = step_writes && (state == S_EXEC && d_cls != C_MEM ? exec_go : issue);
+    wire [3:0] w1_idx = d_cls == C_MEM ? rs : rd;
     wire [31:0] w1_data = late ? late_data : early_data;
     wire p_written = p_valid && !step_writes;
     wire [31:0] other_data = step_writes ? early_data : p_data;
@@ -936,7 +955,7 @@ module c33_core #(
     wire w2_en = load_gpr;
     wire [3:0] w2_idx = m_idx;
     wire [31:0] m_data = load_data;
-    wire [2:0] req_dest = state == S_MEM ? rq_dest : M_NONE;
+    wire [2:0] req_dest = rq_dest;
     wire [3:0] req_idx = rq_idx;
 
     // ------------------------------------------------------------------
@@ -1108,7 +1127,7 @@ module c33_core #(
                                 psr[ir[4:0]] <= d_op == OP_PSRSET;
                         end
                         C_HALT: sleeping <= 1;
-                        C_MEM: begin
+                        C_MEM: if (!d_reg_addr) begin
                             mar <= sum[31:0];
                             state <= S_MEM;
                         end
