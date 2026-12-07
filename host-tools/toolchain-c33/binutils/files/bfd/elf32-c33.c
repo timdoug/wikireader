@@ -2523,6 +2523,22 @@ c33fdpic_size_fixups (struct bfd_link_info *info, bool *changed)
 		case C33FDPIC_WORD_RELATIVE:
 		case C33FDPIC_WORD_SYMBOLIC:
 		  n.relas++;
+		  /* The C33 Linux ELF ABI: a relocation of read-only
+		     contents is a text relocation, which ld.so applies with
+		     the segment made writable for the time (DT_TEXTREL).  */
+		  if (IS_LINUX (info->output_bfd)
+		      && (s->output_section->flags & SEC_READONLY) != 0
+		      && (info->flags & DF_TEXTREL) == 0)
+		    {
+		      info->flags |= DF_TEXTREL;
+		      info->callbacks->minfo
+			(_("%pB: dynamic relocation in read-only section"
+			   " `%pA'\n"), ibfd, s);
+		      if (bfd_link_textrel_check (info))
+			info->callbacks->einfo
+			  (_("%P: %pB: warning: relocation in read-only"
+			     " section `%pA'\n"), ibfd, s);
+		    }
 		  break;
 		}
 	    }
@@ -2667,6 +2683,9 @@ c33fdpic_late_size_sections (struct bfd_link_info *info)
 	  && (!_bfd_elf_add_dynamic_entry (info, DT_JMPREL, 0)
 	      || !_bfd_elf_add_dynamic_entry (info, DT_PLTRELSZ, 0)
 	      || !_bfd_elf_add_dynamic_entry (info, DT_PLTREL, DT_RELA)))
+	return false;
+      if ((info->flags & DF_TEXTREL) != 0
+	  && !_bfd_elf_add_dynamic_entry (info, DT_TEXTREL, 0))
 	return false;
     }
   return true;
@@ -3399,6 +3418,7 @@ c33fdpic_relocate (struct bfd_link_info *info, bfd *input_bfd,
     }
 
   if (kind != C33FDPIC_WORD_PLAIN
+      && !IS_LINUX (output_bfd)
       && c33fdpic_osec_readonly_p (output_bfd, input_section->output_section))
     {
       _bfd_error_handler

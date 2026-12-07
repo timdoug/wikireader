@@ -683,6 +683,11 @@ and for calls between modules carry over, with these differences:
   at 0x10000. Words holding addresses in the same module are
   `R_C33_RELATIVE`, or plain words in a static executable, and `.rofixup`
   is not used.
+- **Text relocations are allowed.** A word holding an address in a
+  read-only segment gets a dynamic relocation, and the module
+  `DT_TEXTREL`; `-z text` makes that an error and `--warn-textrel` a
+  warning. glibc's and musl's `ld.so` make the segment writable while
+  relocating a library; musl does not relocate the text of the program.
 - **The thread pointer is `%tp`**, special register 9, readable and
   writable in user mode. The TLS layout is the PE core's.
 - **Exception tables are PC-relative** (`DW_EH_PE_pcrel | DW_EH_PE_sdata4`),
