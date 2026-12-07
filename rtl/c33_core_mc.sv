@@ -111,7 +111,7 @@ module c33_core #(
     // The next instruction sits in a delay slot.
     reg slot;
 
-    reg [4:0] state;
+    reg [4:0] state /* verilator public_flat_rd */;
     reg [15:0] ir;
     // MAR addresses every data transfer. The multiplier accumulates the
     // product's upper word in it.

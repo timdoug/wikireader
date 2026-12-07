@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "Vonechipbook12_system.h"
+#include "Vonechipbook12_system___024root.h"
 extern "C" {
 #include "mem.h"
 #include "sdcard.h"
@@ -397,6 +398,8 @@ int main(int argc, char **argv)
     uint64_t cpu_edge = 0, pixel_edge = 1, ticks = 0, entered = 0;
     uint64_t limit = 400'000'000;
     uint32_t last_pc = 0;
+    // Clocks in each core state and words retired after Grifo's entry.
+    uint64_t state_clocks[32] = {}, retired = 0;
     bool kernel_started = false;
     size_t until_seen = 0;
     int result = 1;
@@ -427,6 +430,10 @@ int main(int argc, char **argv)
         if (!(sys.led_n & 2)) {
             std::fprintf(stderr, "CPU fault after PC %08x\n", last_pc);
             break;
+        }
+        if (kernel_started) {
+            ++state_clocks[sys.rootp->onechipbook12_system__DOT__soc__DOT__core__DOT__state & 31];
+            retired += sys.retire_valid;
         }
         if (sys.retire_valid) {
             last_pc = sys.retire_pc;
@@ -473,6 +480,17 @@ int main(int argc, char **argv)
     }
     if (result && ticks >= limit)
         std::fprintf(stderr, "Timed out at PC %08x after %lu SD commands\n", last_pc, card.device.commands);
+    if (retired) {
+        uint64_t total = 0;
+        for (uint64_t c : state_clocks)
+            total += c;
+        std::printf("Core after Grifo's entry: %llu words in %llu clocks (%.2f a word); clocks by state:",
+                    (unsigned long long)retired, (unsigned long long)total, double(total) / double(retired));
+        for (int i = 0; i < 32; ++i)
+            if (state_clocks[i])
+                std::printf(" %d:%.1f%%", i, 100.0 * double(state_clocks[i]) / double(total));
+        std::printf("\n");
+    }
     std::printf("SDRAM: %u reads, %u writes, %u refreshes, longest refresh gap %llu clocks\n",
                 sdram.reads, sdram.writes, sdram.refreshes, (unsigned long long)sdram.longest_refresh_gap);
     if (!monitor.frame.empty()) {
