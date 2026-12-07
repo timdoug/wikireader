@@ -22,9 +22,10 @@
 // updates a line it hits, is answered in the clock after it is accepted and
 // waits in a two-entry buffer for its WRITE. Reads that hit go ahead of it;
 // d_store_busy holds back a store while both entries are full. Reads return
-// the value right-justified. An access to an open row skips ACTIVE, a
-// second store to an open row follows the first one's last WRITE with its
-// own, and the write recovery time is waited out only before a PRECHARGE.
+// the value right-justified. An access to an open row has its READ or WRITE
+// issued in the clock it is chosen, a second store to an open row follows
+// the first one's last WRITE with its own, and the write recovery time is
+// waited out only before a PRECHARGE.
 //
 // Display: v_req reads lines v_line and v_line + 1 into a block RAM whose
 // read port is clocked on the falling edge, so v_word follows v_index within
@@ -105,7 +106,9 @@ module onechipbook12_sdram #(
         .raddr(i_addr[7:1]), .q(fetch_q)
     );
     // A fill's beat also answers the request for its halfword in the clock
-    // it arrives, unless a store to the line came first or comes now.
+    // it arrives, unless a store to the line came first. A store in that
+    // clock spoils the rest of the fill. The beat then counts as a halfword
+    // already in the core's fetch queue, which stores leave alone.
     wire beat_hit;
     assign i_ready = i_req_q && ((!stale[i_addr_q[7:4]] && fetch_q[32:16] == i_addr_q[24:8]) ||
                                  beat_hit);
@@ -224,7 +227,11 @@ module onechipbook12_sdram #(
 
     reg [1:0] op;
     // The clock in which the first store issues its last WRITE.
-    wire w_done = op == OP_WRITE && ((state == S_ISSUE && w_size != 2) || state == S_DATA);
+    // A byte or halfword store to an open row is issued from S_IDLE.
+    wire idle_store = state == S_IDLE && !refresh_due && !(v_pending != 0 && !v_req) &&
+                      w_pending && store_open && w_size != 2;
+    wire w_done = (op == OP_WRITE && ((state == S_ISSUE && w_size != 2) || state == S_DATA)) ||
+                  idle_store;
     reg [24:0] op_addr;
     reg op_second, op_stale;
     reg [3:0] beat_index;
@@ -251,8 +258,7 @@ module onechipbook12_sdram #(
     // straight to its own, unless a refresh or a display read waits.
     wire chain_open = open[w2_addr[11:10]] && open_row[w2_addr[11:10]] == w2_addr[24:12];
     assign beat_hit = state == S_DATA && op == OP_FETCH && beat_valid && !op_stale &&
-                      i_addr_q[24:1] == {op_addr[24:4], fill_half} &&
-                      !(d_valid && d_write && d_addr[24:4] == op_addr[24:4]);
+                      i_addr_q[24:1] == {op_addr[24:4], fill_half};
     task automatic chain_store;
         if (w2_pending && chain_open && !refresh_due && v_pending == 0 && !v_req) begin
             op_addr <= w2_addr;
@@ -262,6 +268,32 @@ module onechipbook12_sdram #(
 
     task automatic command(input [3:0] c);
         {sd_cs_n, sd_ras_n, sd_cas_n, sd_we_n} <= c;
+    endtask
+
+    // The READ or WRITE of an access to an open row.
+    task automatic issue(input [1:0] o, input [24:0] a);
+        sd_ba <= a[11:10];
+        sd_a <= {4'b0000, a[9:1]};
+        beat_index <= 0;
+        if (o == OP_WRITE) begin
+            command(CMD_WRITE);
+            sd_dq_oe <= 1;
+            // A byte or halfword is replicated across the word.
+            sd_dq_out <= w_wdata[15:0];
+            sd_dqm <= w_size != 0 ? 2'b00 : a[0] ? 2'b01 : 2'b10;
+            write_recovery <= 2'(T_WR - 1);
+        end else begin
+            command(CMD_READ);
+            sd_dqm <= 2'b00;
+            read_pipe[0] <= 1;
+        end
+        // A byte or halfword store is done with its command.
+        if (o == OP_WRITE && w_size != 2) begin
+            state <= S_IDLE;
+            chain_store();
+        end else begin
+            state <= S_DATA;
+        end
     endtask
 
     always @(posedge clk) begin
@@ -409,19 +441,31 @@ module onechipbook12_sdram #(
                 op <= OP_VIDEO;
                 op_second <= !v_pending[0];
                 op_addr <= video_addr;
-                state <= video_open ? S_ISSUE : S_ACT;
+                if (video_open)
+                    issue(OP_VIDEO, video_addr);
+                else
+                    state <= S_ACT;
             end else if (w_pending) begin
                 op <= OP_WRITE;
                 op_addr <= w_addr;
-                state <= store_open ? S_ISSUE : S_ACT;
+                if (store_open)
+                    issue(OP_WRITE, w_addr);
+                else
+                    state <= S_ACT;
             end else if (r_pending) begin
                 op <= OP_READ;
                 op_addr <= look_addr;
-                state <= read_open ? S_ISSUE : S_ACT;
+                if (read_open)
+                    issue(OP_READ, look_addr);
+                else
+                    state <= S_ACT;
             end else if (f_pending) begin
                 op <= OP_FETCH;
                 op_addr <= fetch_addr;
-                state <= fetch_open ? S_ISSUE : S_ACT;
+                if (fetch_open)
+                    issue(OP_FETCH, fetch_addr);
+                else
+                    state <= S_ACT;
             end
         end
         S_ACT: begin
@@ -449,30 +493,7 @@ module onechipbook12_sdram #(
                 state <= S_WAIT;
             end
         end
-        S_ISSUE: begin
-            sd_ba <= op_bank;
-            sd_a <= {4'b0000, op_column};
-            beat_index <= 0;
-            if (op == OP_WRITE) begin
-                command(CMD_WRITE);
-                sd_dq_oe <= 1;
-                // A byte or halfword is replicated across the word.
-                sd_dq_out <= w_wdata[15:0];
-                sd_dqm <= w_size != 0 ? 2'b00 : op_addr[0] ? 2'b01 : 2'b10;
-                write_recovery <= 2'(T_WR - 1);
-            end else begin
-                command(CMD_READ);
-                sd_dqm <= 2'b00;
-                read_pipe[0] <= 1;
-            end
-            // A byte or halfword store is done with its command.
-            if (op == OP_WRITE && w_size != 2) begin
-                state <= S_IDLE;
-                chain_store();
-            end else begin
-                state <= S_DATA;
-            end
-        end
+        S_ISSUE: issue(op, op_addr);
         S_DATA: begin
             if (op == OP_WRITE) begin
                 // A word's upper half goes to the following column.
