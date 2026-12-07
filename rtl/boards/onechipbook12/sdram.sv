@@ -177,6 +177,11 @@ module onechipbook12_sdram #(
         .raddr(d_addr[8:2]), .q(cache_q)
     );
     wire [31:0] look_word = cache_q >> {look_addr[1:0], 3'b0};
+`ifdef VERILATOR
+    // Read lookups for the board model's profile: bit 1 a lookup, bit 0 a hit.
+    wire [1:0] profile_lookup /* verilator public_flat_rd */ =
+        {look_valid && !look_write, look_hit};
+`endif
 
     // Fetch line wanted: the missed line, then the following one.
     reg f_pending, f_prefetch;

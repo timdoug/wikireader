@@ -402,6 +402,8 @@ int main(int argc, char **argv)
     uint64_t state_clocks[32] = {}, retired = 0;
     // Clocks issuing (3) and awaiting (4) data, by internal RAM, I/O and SDRAM.
     uint64_t memory_clocks[2][3] = {};
+    // SDRAM data reads that miss (0) and hit (1) the data cache.
+    uint64_t read_lookups[2] = {};
     bool kernel_started = false;
     size_t until_seen = 0;
     int result = 1;
@@ -442,6 +444,9 @@ int main(int argc, char **argv)
                 ++memory_clocks[step - 3][region];
             }
             retired += sys.retire_valid;
+            unsigned lookup = sys.rootp->onechipbook12_system__DOT__sdram__DOT__profile_lookup;
+            if (lookup & 2)
+                ++read_lookups[lookup & 1];
         }
         if (sys.retire_valid) {
             last_pc = sys.retire_pc;
@@ -503,6 +508,8 @@ int main(int argc, char **argv)
                     100.0 * memory_clocks[0][0] / total, 100.0 * memory_clocks[1][0] / total,
                     100.0 * memory_clocks[0][1] / total, 100.0 * memory_clocks[1][1] / total,
                     100.0 * memory_clocks[0][2] / total, 100.0 * memory_clocks[1][2] / total);
+        std::printf("SDRAM data reads: %llu hits, %llu misses\n",
+                    (unsigned long long)read_lookups[1], (unsigned long long)read_lookups[0]);
     }
     std::printf("SDRAM: %u reads, %u writes, %u refreshes, longest refresh gap %llu clocks\n",
                 sdram.reads, sdram.writes, sdram.refreshes, (unsigned long long)sdram.longest_refresh_gap);
