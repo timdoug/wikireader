@@ -26,6 +26,8 @@ module wikireader_primer20k_soc #(
     // one 128-word RAM with a registered read address, a single block RAM,
     // instead of each block's own distributed RAM.
     parameter SHARED_REG_RAM = 0,
+    // The timer channels built (wikireader_timer16).
+    parameter [5:0] TIMER_CHANNELS = 6'h3f,
     parameter integer CLOCK_HZ = 27000000,
     parameter integer TIMER_HZ = CLOCK_HZ
 ) (
@@ -405,7 +407,7 @@ module wikireader_primer20k_soc #(
         assign rom_word = boot_rom[io_strobe ? io_addr[9:2] : i_rom_index];
         wikireader_boot_io #(.RUNTIME_IO(RUNTIME_IO), .SD_DMA(SD_DMA), .SD_LINK(SD_LINK),
                              .CLOCK_HZ(CLOCK_HZ), .TIMER_HZ(TIMER_HZ),
-                             .SHARED_STORAGE(SHARED_REG_RAM)) boot_io (
+                             .SHARED_STORAGE(SHARED_REG_RAM), .TIMER_CHANNELS(TIMER_CHANNELS)) boot_io (
             .clk(clk), .reset(reset), .access(io_strobe && io_addr[31:16] == 16'h0030),
             .write(io_write), .addr(io_addr[15:0]), .size(io_size), .wdata(io_wdata),
             .rdata(boot_io_data), .storage_lanes(boot_storage_lanes),

@@ -11,7 +11,9 @@ module wikireader_boot_io #(
     parameter integer TIMER_HZ = CLOCK_HZ,
     // Read the GPIO, interrupt, clock and SDRAM registers back from a RAM
     // outside the block, as in wikireader_lcdc.
-    parameter SHARED_STORAGE = 0
+    parameter SHARED_STORAGE = 0,
+    // The timer channels built (wikireader_timer16).
+    parameter [5:0] TIMER_CHANNELS = 6'h3f
 ) (
     input wire clk, reset,
     input wire access, write,
@@ -152,7 +154,7 @@ module wikireader_boot_io #(
             .access(access && touch_selected), .write(write), .addr(addr[3:0]), .wdata(wdata[7:0]),
             .rdata(touch_data), .rx(touch_rx), .tx(), .events(touch_events), .rx_busy()
         );
-        wikireader_timer16 timers (
+        wikireader_timer16 #(.CHANNELS(TIMER_CHANNELS)) timers (
             .clk(clk), .reset(reset), .write(access && write && timer_selected),
             .clock_enable(gatedclk1[18:13] & {6{timer_tick}}), .offset(addr[6:0]), .wdata(wdata[15:0]),
             .rdata(timer_data), .compare_a(timer_a), .compare_b(timer_b)
