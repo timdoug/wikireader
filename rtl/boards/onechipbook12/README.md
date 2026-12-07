@@ -48,10 +48,15 @@ scan of that row into an 8×32 block RAM.
 ### CPU core and internal RAM
 
 The board builds `rtl/c33_core_mc.sv`, a multi-cycle C33 core, in place of
-the pipelined `c33_core.sv`. It runs one instruction at a time: a fetch,
-then one or more execute steps sharing one 32-bit adder. The register file
-is two 16×32 M4K blocks. Multiplies take 33 clocks and shifts move eight or
-one bits a clock. The core's tests run against it with
+the pipelined `c33_core.sv`. It executes one instruction at a time, in one
+or more steps sharing one 32-bit adder. A fetch unit keeps two halfwords
+queued ahead, and an instruction that continues in sequence enters execute
+on the last step of the one before, decoded into registers. Direct branch
+targets are added during decode, so a taken branch requests its target in
+its own execute step, and a taken delayed branch switches the fetch stream
+to its target while the delay slot executes. The register file is two
+16×32 M4K blocks with a write bypass. Multiplies take 33 clocks and shifts
+move eight or one bits a clock. The core's tests run against it with
 `make test test-compiled test-random C33_TEST_CORE=c33_core_mc.sv`.
 
 The fabric's `LANE_RAM` option builds the 22 KB internal RAM from four

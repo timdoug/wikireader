@@ -3,10 +3,14 @@
 // retirement trace of the pipelined c33_core.sv, and the module name too, so
 // a build lists one file or the other.
 //
-// One instruction runs at a time: a fetch, then one or more execute steps.
-// One 32-bit adder computes arithmetic results, addresses, branch targets,
+// One instruction executes at a time, in one or more steps. A fetch unit
+// keeps two halfwords queued ahead of it, and an instruction that continues
+// in sequence takes the next one into execute on its last step. Decode
+// happens on that step, into registers. One 32-bit adder computes arithmetic results, addresses, branch targets,
 // exception return addresses and multiplier partial sums. The register file
-// is two block RAMs with registered read addresses. Multiplies add one
+// is two block RAMs with registered read addresses, and a write bypass
+// covers a read registered on the edge of a write to the same register.
+// Multiplies add one
 // multiplier bit a clock (33 clocks), and shifts move one or eight bits a
 // clock.
 module c33_core #(
@@ -64,7 +68,7 @@ module c33_core #(
     localparam [1:0] FL_NONE = 0, FL_ARITH = 1, FL_LOGIC = 2;
     localparam [1:0] E_INVALID = 1, E_PREFIX = 2, E_INT = 3;
 
-    localparam [4:0] S_FETCH = 0, S_IWAIT = 1, S_EXEC = 2, S_MEM = 3, S_LDWAIT = 4,
+    localparam [4:0] S_WAITI = 0, S_EXEC = 2, S_MEM = 3, S_LDWAIT = 4,
                      S_CALL1 = 5, S_CALL2 = 6, S_RET = 7, S_JUMP = 8, S_PUSH = 9, S_POP = 10,
                      S_BIT1 = 11, S_BIT2 = 12, S_MUL = 13, S_SHIFT = 14, S_RETI1 = 15,
                      S_RETI2 = 16, S_RETI3 = 17, S_BRK1 = 18, S_BRK2 = 19, S_BRK3 = 20,
@@ -75,7 +79,9 @@ module c33_core #(
     // Adder operands.
     localparam [2:0] L_A = 0, L_B = 1, L_SP = 2, L_PC = 3, L_MAR = 4, L_ZERO = 5;
     localparam [1:0] RS_B = 0, RS_A = 1, RS_IMM = 2;
-    localparam [1:0] I_K = 0, I_DECODE = 1, I_BRANCH = 2;
+    localparam [1:0] I_K = 0, I_DECODE = 1;
+    // Next PC sources at retirement.
+    localparam [1:0] P_PLUS = 0, P_TARGET = 1, P_T = 2;
     // Register file write data.
     localparam [2:0] W_ALU = 0, W_EXT = 1, W_SPECIAL = 2, W_SWAP = 3, W_T = 4;
 
@@ -110,6 +116,16 @@ module c33_core #(
     reg [25:0] ext_bits;
     // The next instruction sits in a delay slot.
     reg slot;
+    // The pending delay target is the next instruction in sequence.
+    reg delay_seq;
+
+    // Fetch unit. fpc is the address of the request in flight while
+    // fa_valid is set, and otherwise of the next request. The queue holds
+    // the halfwords after the executing instruction, oldest in q0.
+    reg fetch_on, fa_valid;
+    reg [31:0] fpc;
+    reg [15:0] q0, q1;
+    reg [1:0] q_count;
 
     reg [4:0] state /* verilator public_flat_rd */;
     reg [15:0] ir;
@@ -127,161 +143,216 @@ module c33_core #(
     reg [3:0] exc_level;
 
     // ------------------------------------------------------------------
-    // Decode, as in c33_core.sv, from the instruction register.
+    // Decode, as in c33_core.sv, of the next instruction with the prefix
+    // state that applies to it. Execute reads the results from registers.
     // ------------------------------------------------------------------
-    wire [15:0] d_insn = ir;
-    wire [1:0] d_ext_count = ext_count;
-    wire [25:0] d_ext_bits = ext_bits;
-    wire d_slot = slot;
-    wire [OP_BITS-1:0] d_op;
-    wire [FORM_BITS-1:0] d_form;
-    assign {d_op, d_form} = decode_instruction(d_insn);
+    wire fetch_ok = fa_valid && i_ready;
+    wire fetch_failed = fa_valid && !i_ready;
+    wire avail = q_count != 0 || fetch_ok;
+    wire [15:0] n_insn = q_count != 0 ? q0 : i_rdata;
+    // On its last step, the executing instruction's prefix state is applied
+    // here ahead of the registers.
+    reg [OP_BITS-1:0] d_op;
+    wire after_ext = state != S_WAITI && d_op == OP_EXT;
+    wire [1:0] n_ext_count = state == S_WAITI ? ext_count : after_ext ? ext_count + 2'd1 : 2'd0;
+    wire [25:0] n_ext_bits = after_ext ? {ext_count == 0 ? 13'b0 : ext_bits[12:0], ir[12:0]} : ext_bits;
+    reg d_delayed_transfer;
+    wire n_slot = state == S_WAITI ? slot : d_delayed_transfer;
+    wire [OP_BITS-1:0] n_op;
+    wire [FORM_BITS-1:0] n_form;
+    assign {n_op, n_form} = decode_instruction(n_insn);
 
-    wire [31:0] d_ext_offset = d_ext_count == 0 ? 32'b0 : {6'b0, d_ext_bits};
-    wire [31:0] d_imm6_unsigned = {d_ext_offset[25:0], d_insn[9:4]};
-    reg [31:0] d_imm6_signed, d_branch_offset;
+    wire [31:0] n_ext_offset = n_ext_count == 0 ? 32'b0 : {6'b0, n_ext_bits};
+    wire [31:0] n_imm6_unsigned = {n_ext_offset[25:0], n_insn[9:4]};
+    reg [31:0] n_imm6_signed, n_branch_offset;
     always @* begin
-        case (d_ext_count)
-            0: d_imm6_signed = {{26{d_insn[9]}}, d_insn[9:4]};
-            1: d_imm6_signed = {{13{d_ext_bits[12]}}, d_ext_bits[12:0], d_insn[9:4]};
-            default: d_imm6_signed = d_imm6_unsigned;
+        case (n_ext_count)
+            0: n_imm6_signed = {{26{n_insn[9]}}, n_insn[9:4]};
+            1: n_imm6_signed = {{13{n_ext_bits[12]}}, n_ext_bits[12:0], n_insn[9:4]};
+            default: n_imm6_signed = n_imm6_unsigned;
         endcase
-        case (d_ext_count)
-            0: d_branch_offset = {{23{d_insn[7]}}, d_insn[7:0], 1'b0};
-            1: d_branch_offset = {{10{d_ext_bits[12]}}, d_ext_bits[12:0], d_insn[7:0], 1'b0};
-            default: d_branch_offset = {d_ext_bits[25:16], d_ext_bits[12:0], d_insn[7:0], 1'b0};
+        case (n_ext_count)
+            0: n_branch_offset = {{23{n_insn[7]}}, n_insn[7:0], 1'b0};
+            1: n_branch_offset = {{10{n_ext_bits[12]}}, n_ext_bits[12:0], n_insn[7:0], 1'b0};
+            default: n_branch_offset = {n_ext_bits[25:16], n_ext_bits[12:0], n_insn[7:0], 1'b0};
         endcase
     end
 
-    wire d_direct = d_insn[15:13] == 3'b000 && d_insn[12:11] != 2'b00;
-    wire d_delayed = d_insn[8];
-    wire d_delayed_transfer = (d_direct && d_delayed) || d_op == OP_JPR_D || d_op == OP_RET_D ||
-                              ((d_op == OP_JP_D || d_op == OP_CALL_D) && d_form == F_R);
+    // The next instruction's address, and its direct branch target.
+    wire [31:0] n_pc = state == S_WAITI ? pc : delay_pending ? delay_target : pc + 32'd2;
+    wire [31:0] n_target = n_pc + n_branch_offset;
 
-    reg [3:0] d_cls;
-    reg [2:0] d_res;
-    reg [1:0] d_flag, d_logic, d_width, d_exc;
-    reg d_wr1, d_rhs_imm, d_lhs_b, d_sub, d_carry, d_store, d_postinc, d_sprel, d_signed;
-    reg [31:0] d_imm;
-    wire d_extended_register = d_form == F_R_R && d_ext_count != 0;
+    wire n_direct = n_insn[15:13] == 3'b000 && n_insn[12:11] != 2'b00;
+    wire n_delayed = n_insn[8];
+    wire n_delayed_transfer = (n_direct && n_delayed) || n_op == OP_JPR_D || n_op == OP_RET_D ||
+                              ((n_op == OP_JP_D || n_op == OP_CALL_D) && n_form == F_R);
+
+    reg [3:0] n_cls;
+    reg [2:0] n_res;
+    reg [1:0] n_flag, n_logic, n_width, n_exc;
+    reg n_wr1, n_rhs_imm, n_lhs_b, n_sub, n_carry, n_store, n_postinc, n_sprel, n_signed;
+    reg [31:0] n_imm;
+    wire n_extended_register = n_form == F_R_R && n_ext_count != 0;
     always @* begin
-        d_cls = C_SIMPLE;
-        d_res = R_ARITH;
-        d_flag = FL_NONE;
-        d_logic = 0;
-        d_exc = 0;
-        d_wr1 = 0;
-        d_rhs_imm = 0;
-        d_lhs_b = 0;
-        d_sub = 0;
-        d_carry = 0;
-        d_store = 0;
-        d_postinc = 0;
-        d_sprel = 0;
-        d_signed = d_op == OP_LD_B || d_op == OP_LD_H;
-        d_width = d_op == OP_LD_W ? WORD : d_op == OP_LD_H || d_op == OP_LD_UH ? HALF : BYTE;
-        d_imm = d_ext_offset;
-        case (d_op)
+        n_cls = C_SIMPLE;
+        n_res = R_ARITH;
+        n_flag = FL_NONE;
+        n_logic = 0;
+        n_exc = 0;
+        n_wr1 = 0;
+        n_rhs_imm = 0;
+        n_lhs_b = 0;
+        n_sub = 0;
+        n_carry = 0;
+        n_store = 0;
+        n_postinc = 0;
+        n_sprel = 0;
+        n_signed = n_op == OP_LD_B || n_op == OP_LD_H;
+        n_width = n_op == OP_LD_W ? WORD : n_op == OP_LD_H || n_op == OP_LD_UH ? HALF : BYTE;
+        n_imm = n_ext_offset;
+        case (n_op)
             OP_NOP: begin end
-            OP_EXT: if (d_ext_count == 2) begin
-                d_cls = C_EXC;
-                d_exc = E_PREFIX;
+            OP_EXT: if (n_ext_count == 2) begin
+                n_cls = C_EXC;
+                n_exc = E_PREFIX;
             end
-            OP_HALT, OP_SLP: d_cls = C_HALT;
+            OP_HALT, OP_SLP: n_cls = C_HALT;
             OP_LD_B, OP_LD_UB, OP_LD_H, OP_LD_UH, OP_LD_W: begin
-                case (d_form)
+                case (n_form)
                     F_R_I: begin
-                        d_res = R_IMM;
-                        d_wr1 = 1;
-                        d_imm = d_imm6_signed;
+                        n_res = R_IMM;
+                        n_wr1 = 1;
+                        n_imm = n_imm6_signed;
                     end
                     F_R_R: begin
-                        d_res = R_EXTEND;
-                        d_wr1 = 1;
+                        n_res = R_EXTEND;
+                        n_wr1 = 1;
                     end
                     F_TO_SPECIAL: begin end
                     F_FROM_SPECIAL: begin
-                        d_res = R_SPECIAL;
-                        case (d_insn[7:4])
-                            0, 1, 2, 3, 8, 10, 11: d_wr1 = 1;
+                        n_res = R_SPECIAL;
+                        case (n_insn[7:4])
+                            0, 1, 2, 3, 8, 10, 11: n_wr1 = 1;
                             // The silicon returns a stale PC outside a delay slot.
-                            15: if (d_slot) d_wr1 = 1; else d_cls = C_FAULT;
+                            15: if (n_slot) n_wr1 = 1; else n_cls = C_FAULT;
                             default: begin end
                         endcase
                     end
                     default: begin
-                        d_cls = C_MEM;
-                        d_store = d_form == F_LRB_R || d_form == F_LRBP_R || d_form == F_LSPPIB_R;
-                        d_postinc = d_form == F_R_LRBP || d_form == F_LRBP_R;
-                        d_sprel = d_form == F_R_LSPPIB || d_form == F_LSPPIB_R;
-                        if (d_sprel)
-                            d_imm = d_ext_count == 0 ? d_imm6_unsigned << d_width : d_imm6_unsigned;
-                        else if (d_postinc)
-                            d_imm = 0;
+                        n_cls = C_MEM;
+                        n_store = n_form == F_LRB_R || n_form == F_LRBP_R || n_form == F_LSPPIB_R;
+                        n_postinc = n_form == F_R_LRBP || n_form == F_LRBP_R;
+                        n_sprel = n_form == F_R_LSPPIB || n_form == F_LSPPIB_R;
+                        if (n_sprel)
+                            n_imm = n_ext_count == 0 ? n_imm6_unsigned << n_width : n_imm6_unsigned;
+                        else if (n_postinc)
+                            n_imm = 0;
                     end
                 endcase
             end
             OP_ADD, OP_SUB, OP_ADC, OP_SBC, OP_CMP: begin
-                if (d_form == F_SP_I) begin
-                    d_imm = {20'b0, d_insn[9:0], 2'b0};
+                if (n_form == F_SP_I) begin
+                    n_imm = {20'b0, n_insn[9:0], 2'b0};
                 end else begin
-                    d_wr1 = d_op != OP_CMP;
-                    d_flag = FL_ARITH;
-                    d_sub = d_op == OP_SUB || d_op == OP_SBC || d_op == OP_CMP;
-                    d_carry = d_op == OP_ADC || d_op == OP_SBC;
-                    if (d_form == F_R_I) begin
-                        d_rhs_imm = 1;
-                        d_imm = d_op == OP_CMP ? d_imm6_signed : d_imm6_unsigned;
-                    end else if (d_extended_register && !d_carry) begin
-                        d_rhs_imm = 1;
-                        d_lhs_b = 1;
+                    n_wr1 = n_op != OP_CMP;
+                    n_flag = FL_ARITH;
+                    n_sub = n_op == OP_SUB || n_op == OP_SBC || n_op == OP_CMP;
+                    n_carry = n_op == OP_ADC || n_op == OP_SBC;
+                    if (n_form == F_R_I) begin
+                        n_rhs_imm = 1;
+                        n_imm = n_op == OP_CMP ? n_imm6_signed : n_imm6_unsigned;
+                    end else if (n_extended_register && !n_carry) begin
+                        n_rhs_imm = 1;
+                        n_lhs_b = 1;
                     end
                 end
             end
             OP_AND, OP_OR, OP_XOR, OP_NOT: begin
-                d_res = R_LOGIC;
-                d_wr1 = 1;
-                d_flag = FL_LOGIC;
-                d_logic = d_op == OP_AND ? 2'd0 : d_op == OP_OR ? 2'd1 : d_op == OP_XOR ? 2'd2 : 2'd3;
-                if (d_form == F_R_I) begin
-                    d_rhs_imm = 1;
-                    d_imm = d_imm6_signed;
-                end else if (d_extended_register && d_op != OP_NOT) begin
-                    d_rhs_imm = 1;
-                    d_lhs_b = 1;
+                n_res = R_LOGIC;
+                n_wr1 = 1;
+                n_flag = FL_LOGIC;
+                n_logic = n_op == OP_AND ? 2'd0 : n_op == OP_OR ? 2'd1 : n_op == OP_XOR ? 2'd2 : 2'd3;
+                if (n_form == F_R_I) begin
+                    n_rhs_imm = 1;
+                    n_imm = n_imm6_signed;
+                end else if (n_extended_register && n_op != OP_NOT) begin
+                    n_rhs_imm = 1;
+                    n_lhs_b = 1;
                 end
             end
-            OP_SLL, OP_SLA, OP_SRL, OP_SRA, OP_RL, OP_RR: d_cls = C_SHIFT;
-            OP_MLT_W, OP_MLTU_W, OP_MLT_H, OP_MLTU_H: d_cls = C_MUL;
+            OP_SLL, OP_SLA, OP_SRL, OP_SRA, OP_RL, OP_RR: n_cls = C_SHIFT;
+            OP_MLT_W, OP_MLTU_W, OP_MLT_H, OP_MLTU_H: n_cls = C_MUL;
             OP_SWAP, OP_SWAPH: begin
-                d_res = R_SWAP;
-                d_wr1 = 1;
+                n_res = R_SWAP;
+                n_wr1 = 1;
             end
             OP_JP, OP_JP_D,
             OP_JREQ, OP_JREQ_D, OP_JRNE, OP_JRNE_D, OP_JRGT, OP_JRGT_D,
             OP_JRGE, OP_JRGE_D, OP_JRLT, OP_JRLT_D, OP_JRLE, OP_JRLE_D,
             OP_JRUGT, OP_JRUGT_D, OP_JRUGE, OP_JRUGE_D,
-            OP_JRULT, OP_JRULT_D, OP_JRULE, OP_JRULE_D: d_cls = C_BRANCH;
-            OP_JPR, OP_JPR_D: d_cls = C_JPR;
-            OP_CALL, OP_CALL_D: d_cls = C_CALL;
-            OP_RET, OP_RET_D: d_cls = C_RET;
-            OP_PUSH, OP_POP, OP_PUSHN, OP_POPN, OP_PUSHS, OP_POPS: d_cls = C_STACK;
-            OP_BTST, OP_BSET, OP_BCLR, OP_BNOT: d_cls = C_BIT;
+            OP_JRULT, OP_JRULT_D, OP_JRULE, OP_JRULE_D: begin
+                n_cls = C_BRANCH;
+                if (n_form != F_R)
+                    n_imm = n_branch_offset;
+            end
+            OP_JPR, OP_JPR_D: n_cls = C_JPR;
+            OP_CALL, OP_CALL_D: begin
+                n_cls = C_CALL;
+                if (n_form != F_R)
+                    n_imm = n_branch_offset;
+            end
+            OP_RET, OP_RET_D: n_cls = C_RET;
+            OP_PUSH, OP_POP, OP_PUSHN, OP_POPN, OP_PUSHS, OP_POPS: n_cls = C_STACK;
+            OP_BTST, OP_BSET, OP_BCLR, OP_BNOT: n_cls = C_BIT;
             OP_PSRSET, OP_PSRCLR: begin end
             OP_INT: begin
-                d_cls = C_EXC;
-                d_exc = E_INT;
+                n_cls = C_EXC;
+                n_exc = E_INT;
             end
-            OP_RETI: d_cls = C_RETI;
-            OP_BRK: d_cls = C_BRK;
-            OP_RETD: d_cls = C_RETD;
+            OP_RETI: n_cls = C_RETI;
+            OP_BRK: n_cls = C_BRK;
+            OP_RETD: n_cls = C_RETD;
             OP_INVALID: begin
-                d_cls = C_EXC;
-                d_exc = E_INVALID;
+                n_cls = C_EXC;
+                n_exc = E_INVALID;
             end
             // The PE decodes coprocessor instructions. This core has no coprocessor port.
-            default: d_cls = C_FAULT;
+            default: n_cls = C_FAULT;
         endcase
+    end
+
+    reg [FORM_BITS-1:0] d_form;
+    reg [3:0] d_cls;
+    reg [2:0] d_res;
+    reg [1:0] d_flag, d_logic, d_width, d_exc;
+    reg d_wr1, d_rhs_imm, d_lhs_b, d_sub, d_carry, d_store, d_postinc, d_sprel, d_signed;
+    reg [31:0] d_imm, d_target;
+    wire d_delayed = ir[8];
+    // Loaded on the edge that takes the next instruction into execute.
+    reg consume;
+    always @(posedge clk) begin
+        if (consume) begin
+            d_op <= n_op;
+            d_form <= n_form;
+            d_cls <= n_cls;
+            d_res <= n_res;
+            d_flag <= n_flag;
+            d_logic <= n_logic;
+            d_width <= n_width;
+            d_exc <= n_exc;
+            d_wr1 <= n_wr1;
+            d_rhs_imm <= n_rhs_imm;
+            d_lhs_b <= n_lhs_b;
+            d_sub <= n_sub;
+            d_carry <= n_carry;
+            d_store <= n_store;
+            d_postinc <= n_postinc;
+            d_sprel <= n_sprel;
+            d_signed <= n_signed;
+            d_imm <= n_imm;
+            d_target <= n_target;
+            d_delayed_transfer <= n_delayed_transfer;
+        end
     end
 
     wire [3:0] rd = ir[3:0], rs = ir[7:4];
@@ -320,14 +391,25 @@ module c33_core #(
     // Register file and memory stage
     // ------------------------------------------------------------------
     reg [3:0] a_idx, b_idx;
-    wire [31:0] a_value, b_value;
+    wire [31:0] a_ram, b_ram;
     reg w1_en;
     reg [3:0] w1_idx;
     reg [31:0] w1_data;
     c33_mc_regfile regfile (
         .clk(clk), .we(w1_en), .w_idx(w1_idx), .w_data(w1_data),
-        .a_idx(a_idx), .b_idx(b_idx), .a_data(a_value), .b_data(b_value)
+        .a_idx(a_idx), .b_idx(b_idx), .a_data(a_ram), .b_data(b_ram)
     );
+    // A read registered on the edge of a write to the same register gets the
+    // RAM's old data, and these registers supply the new.
+    reg a_bypass, b_bypass;
+    reg [31:0] bypass_data;
+    always @(posedge clk) begin
+        a_bypass <= w1_en && w1_idx == a_idx;
+        b_bypass <= w1_en && w1_idx == b_idx;
+        bypass_data <= w1_data;
+    end
+    wire [31:0] a_value = a_bypass ? bypass_data : a_ram;
+    wire [31:0] b_value = b_bypass ? bypass_data : b_ram;
     wire [31:0] a_ext = half_multiply ? {{16{signed_multiply && a_value[15]}}, a_value[15:0]} : a_value;
     wire [31:0] b_ext = half_multiply ? {{16{signed_multiply && b_value[15]}}, b_value[15:0]} : b_value;
 
@@ -361,7 +443,6 @@ module c33_core #(
     always @* begin
         case (imm_sel)
             I_DECODE: imm = d_imm;
-            I_BRANCH: imm = d_branch_offset;
             default: imm = {28'b0, kval};
         endcase
         case (l_sel)
@@ -434,7 +515,9 @@ module c33_core #(
     // Control
     // ------------------------------------------------------------------
     wire nmi_arrived = nmi && !nmi_previous && sp_initialized && !nmi_active && !debug_mode;
-    wire boundary = state == S_FETCH && !sleeping && !debug_mode && !slot && ext_count == 0;
+    // Interrupts are taken in place of the instruction in execute, before
+    // its first step.
+    wire boundary = state == S_EXEC && !sleeping && !debug_mode && !slot && ext_count == 0;
     wire take_nmi = boundary && (nmi_pending || nmi_arrived);
     // The request is compared with the interrupt level one cycle ahead.
     // irq_hold covers the cycle after a write to PSR, when that comparison
@@ -443,6 +526,7 @@ module c33_core #(
     reg [7:0] irq_vector_q;
     reg [3:0] irq_level_q;
     wire take_irq = boundary && !take_nmi && irq_above && !irq_hold && psr[IE];
+    wire exec_go = state == S_EXEC && !sleeping && !take_nmi && !take_irq;
     wire misaligned = d_cls == C_MEM && ((d_width != BYTE && sum[0]) || (d_width == WORD && sum[1]));
     wire sync_exception = d_cls == C_EXC || misaligned;
 
@@ -470,10 +554,6 @@ module c33_core #(
         wdata = a_value;
         w_sel = W_ALU;
         case (state)
-            S_IWAIT: begin
-                a_idx = i_rdata[3:0];
-                b_idx = i_rdata[7:4];
-            end
             S_EXEC: case (d_cls)
                 C_SIMPLE: begin
                     l_sel = d_lhs_b ? L_B : L_A;
@@ -507,7 +587,7 @@ module c33_core #(
                         kval = d_delayed ? 4'd4 : 4'd2;
                     end else if (direct) begin
                         l_sel = L_PC;
-                        imm_sel = I_BRANCH;
+                        imm_sel = I_DECODE;
                     end else begin
                         l_sel = L_A;
                     end
@@ -557,7 +637,7 @@ module c33_core #(
                 wdata = t;
                 if (direct) begin
                     l_sel = L_PC;
-                    imm_sel = I_BRANCH;
+                    imm_sel = I_DECODE;
                 end else begin
                     l_sel = L_A;
                 end
@@ -658,6 +738,11 @@ module c33_core #(
             end
             default: begin end
         endcase
+        // The next instruction's registers, for its first execute step.
+        if (consume) begin
+            a_idx = n_insn[3:0];
+            b_idx = n_insn[7:4];
+        end
     end
 
     assign d_req = !reset && req;
@@ -667,9 +752,79 @@ module c33_core #(
     assign d_wdata = wdata;
     wire issue = req && can_issue;
 
-    assign i_addr = pc;
-    assign i_req = !reset && ((state == S_FETCH && !sleeping && !take_nmi && !take_irq) ||
-                              (state == S_IWAIT && !i_ready));
+    // Retirement: fin marks an instruction's last step. A next PC in
+    // sequence continues the fetch stream, and any other redirects it.
+    reg fin, fin_delay, fin_seq;
+    reg [1:0] fin_sel;
+    always @* begin
+        fin = 0;
+        fin_delay = 0;
+        fin_seq = 1;
+        fin_sel = P_PLUS;
+        case (state)
+            S_EXEC: if (exec_go && !sync_exception) case (d_cls)
+                C_SIMPLE, C_HALT: fin = 1;
+                C_BRANCH, C_JPR: begin
+                    fin = 1;
+                    fin_delay = d_delayed;
+                    fin_seq = d_cls == C_BRANCH && !branch_taken;
+                    fin_sel = P_TARGET;
+                end
+                C_STACK: fin = stack_noop;
+                default: begin end
+            endcase
+            S_MEM: fin = issue && rq_dest != M_GPR;
+            S_LDWAIT: fin = advance;
+            S_CALL2: begin
+                fin = issue;
+                fin_delay = d_delayed;
+                fin_seq = 0;
+                fin_sel = P_TARGET;
+            end
+            S_JUMP: begin
+                fin = !m_valid && !in_exception;
+                fin_delay = d_delayed;
+                fin_seq = 0;
+                fin_sel = P_T;
+            end
+            S_PUSH: fin = issue && stack_final;
+            S_BIT2: fin = !m_valid && (d_op == OP_BTST || issue);
+            S_MUL, S_SHIFT: fin = count == 0;
+            S_RETI3: begin
+                fin = !m_valid;
+                fin_seq = 0;
+                fin_sel = P_T;
+            end
+            default: begin end
+        endcase
+    end
+    wire [31:0] t_target = {t[31:1], 1'b0};
+    // The adder computes a not-taken branch's successor and jpr's target.
+    wire adder_target = d_cls == C_JPR || (d_cls == C_BRANCH && !branch_taken);
+    wire [31:0] jump_target = adder_target ? target : direct ? d_target : {a_value[31:1], 1'b0};
+    wire [31:0] fin_next = fin_sel == P_TARGET ? jump_target : fin_sel == P_T ? t_target : pc_plus;
+    wire [31:0] pc_new = delay_pending ? delay_target : fin_delay ? pc_plus : fin_next;
+    wire sequential = delay_pending ? delay_seq : fin_delay || fin_seq;
+    wire exc_jump = state == S_JUMP && !m_valid && in_exception;
+    wire redirect = (fin && !sequential) || exc_jump;
+    always @* consume = (state == S_WAITI || (fin && sequential)) && avail;
+    // A taken delayed transfer whose slot enters execute switches the fetch
+    // stream to its target at once, and the slot then retires in sequence.
+    wire early = fin && fin_delay && !delay_pending && !fin_seq && consume;
+    wire switch_stream = redirect || early;
+    wire [31:0] stream_pc = exc_jump ? t_target : early ? fin_next : pc_new;
+    // The new stream's first request goes out in the same cycle when the
+    // switch and its address depend on registers alone, and otherwise in
+    // the next.
+    wire switch_now = switch_stream && !(state == S_EXEC && adder_target) &&
+                      (state == S_EXEC || state == S_JUMP || state == S_MUL ||
+                       state == S_SHIFT || state == S_RETI3);
+
+    // A response in the cycle of a switch, an exception or a failed
+    // response is dropped.
+    wire [1:0] q_room = q_count + {1'b0, fa_valid};
+    assign i_req = !reset && (switch_now || (fetch_on && q_room <= 2'd1));
+    assign i_addr = switch_now ? stream_pc : fa_valid ? fpc + 32'd2 : fpc;
 
     // Register file writes: load data, results, base updates.
     wire [31:0] extended = load_gpr ? extend_load(d_rdata, m_size, m_signed) :
@@ -692,7 +847,7 @@ module c33_core #(
                 default: w1_data = alu_out;
             endcase
             case (state)
-                S_EXEC: w1_en = d_cls == C_SIMPLE && d_wr1;
+                S_EXEC: w1_en = exec_go && d_cls == C_SIMPLE && d_wr1;
                 S_MEM: if (issue && d_postinc) begin
                     w1_en = 1;
                     w1_idx = rs;
@@ -706,26 +861,6 @@ module c33_core #(
     // ------------------------------------------------------------------
     // State
     // ------------------------------------------------------------------
-    task automatic finish(input [31:0] next_pc, input use_delay_slot);
-        begin
-            retire_valid <= 1;
-            retire_pc <= pc;
-            retire_insn <= ir;
-            pc <= delay_pending ? delay_target : use_delay_slot ? pc_plus : next_pc;
-            if (use_delay_slot)
-                delay_target <= next_pc;
-            delay_pending <= !delay_pending && use_delay_slot;
-            slot <= d_delayed_transfer;
-            if (d_op == OP_EXT) begin
-                ext_count <= ext_count + 2'd1;
-                ext_bits <= {ext_count == 0 ? 13'b0 : ext_bits[12:0], ir[12:0]};
-            end else begin
-                ext_count <= 0;
-            end
-            state <= S_FETCH;
-        end
-    endtask
-
     always @(posedge clk) begin
         if (reset) begin
             psr <= 0;
@@ -745,6 +880,13 @@ module c33_core #(
             ext_count <= 0;
             ext_bits <= 0;
             slot <= 0;
+            delay_seq <= 0;
+            fetch_on <= 0;
+            fa_valid <= 0;
+            fpc <= 0;
+            q_count <= 0;
+            q0 <= 0;
+            q1 <= 0;
             state <= S_RESET;
             ir <= 0;
             mar <= 0;
@@ -778,7 +920,7 @@ module c33_core #(
             irq_above <= irq_valid && irq_level > psr[11:8];
             irq_vector_q <= irq_vector;
             irq_level_q <= irq_level;
-            irq_hold <= (state == S_EXEC && d_cls == C_SIMPLE && d_form == F_TO_SPECIAL) ||
+            irq_hold <= (exec_go && d_cls == C_SIMPLE && d_form == F_TO_SPECIAL) ||
                         (m_done && m_dest == M_PSR) || (state == S_EXC4 && issue);
             nmi_previous <= nmi;
             if (nmi_arrived)
@@ -807,7 +949,8 @@ module c33_core #(
             end
 
             case (state)
-                S_FETCH: if (take_nmi || take_irq) begin
+                S_WAITI: if (consume) state <= S_EXEC;
+                S_EXEC: if (take_nmi || take_irq) begin
                     in_exception <= 1;
                     exc_retire <= 0;
                     exc_return <= 0;
@@ -821,14 +964,8 @@ module c33_core #(
                         irq_ack <= 1;
                     end
                     state <= S_EXC1;
-                end else if (!sleeping) begin
-                    state <= S_IWAIT;
-                end
-                S_IWAIT: if (i_ready) begin
-                    ir <= i_rdata;
-                    state <= S_EXEC;
-                end
-                S_EXEC: if (sync_exception) begin
+                end else if (sleeping) begin
+                end else if (sync_exception) begin
                     in_exception <= 1;
                     exc_retire <= 1;
                     exc_irq <= 0;
@@ -874,12 +1011,8 @@ module c33_core #(
                                 sp <= sum[31:0];
                             if ((d_op == OP_PSRSET || d_op == OP_PSRCLR) && ir[4:0] <= 5'd4)
                                 psr[ir[4:0]] <= d_op == OP_PSRSET;
-                            finish(pc_plus, 1'b0);
                         end
-                        C_HALT: begin
-                            sleeping <= 1;
-                            finish(pc_plus, 1'b0);
-                        end
+                        C_HALT: sleeping <= 1;
                         C_MEM: begin
                             mar <= sum[31:0];
                             state <= S_MEM;
@@ -888,7 +1021,7 @@ module c33_core #(
                             mar <= sum[31:0];
                             state <= S_BIT1;
                         end
-                        C_BRANCH, C_JPR: finish(target, d_delayed);
+                        C_BRANCH, C_JPR: begin end
                         C_CALL: begin
                             mar <= sum[31:0];
                             sp <= sum[31:0];
@@ -898,9 +1031,7 @@ module c33_core #(
                             mar <= sum[31:0];
                             state <= S_RET;
                         end
-                        C_STACK: if (stack_noop) begin
-                            finish(pc_plus, 1'b0);
-                        end else begin
+                        C_STACK: if (!stack_noop) begin
                             mar <= sum[31:0];
                             if (push)
                                 sp <= sum[31:0];
@@ -935,47 +1066,32 @@ module c33_core #(
                         end
                     endcase
                 end
-                S_MEM: if (issue) begin
-                    if (rq_dest == M_GPR)
-                        state <= S_LDWAIT;
-                    else
-                        finish(pc_plus, 1'b0);
-                end
-                S_LDWAIT: if (advance) finish(pc_plus, 1'b0);
+                S_MEM: if (issue && rq_dest == M_GPR) state <= S_LDWAIT;
                 S_CALL1: begin
                     t <= sum[31:0];
                     state <= S_CALL2;
                 end
-                S_CALL2: if (issue) finish(target, d_delayed);
                 S_RET: if (issue) begin
                     sp <= sum[31:0];
                     state <= S_JUMP;
                 end
-                S_JUMP: if (!m_valid) begin
-                    if (in_exception) begin
-                        in_exception <= 0;
-                        pc <= {t[31:1], 1'b0};
-                        delay_pending <= 0;
-                        ext_count <= 0;
-                        slot <= 0;
-                        state <= S_FETCH;
-                        if (exc_retire) begin
-                            retire_valid <= 1;
-                            retire_pc <= pc;
-                            retire_insn <= ir;
-                        end
-                    end else begin
-                        finish({t[31:1], 1'b0}, d_delayed);
+                S_JUMP: if (exc_jump) begin
+                    in_exception <= 0;
+                    pc <= t_target;
+                    delay_pending <= 0;
+                    ext_count <= 0;
+                    slot <= 0;
+                    state <= S_WAITI;
+                    if (exc_retire) begin
+                        retire_valid <= 1;
+                        retire_pc <= pc;
+                        retire_insn <= ir;
                     end
                 end
-                S_PUSH: if (issue) begin
-                    if (stack_final) begin
-                        finish(pc_plus, 1'b0);
-                    end else begin
-                        mar <= sum[31:0];
-                        sp <= sum[31:0];
-                        stack_reg <= stack_next;
-                    end
+                S_PUSH: if (issue && !stack_final) begin
+                    mar <= sum[31:0];
+                    sp <= sum[31:0];
+                    stack_reg <= stack_next;
                 end
                 S_POP: if (issue) begin
                     mar <= sum[31:0];
@@ -985,28 +1101,18 @@ module c33_core #(
                         state <= S_LDWAIT;
                 end
                 S_BIT1: if (issue) state <= S_BIT2;
-                S_BIT2: if (!m_valid) begin
-                    if (d_op == OP_BTST) begin
-                        psr[Z] <= (t[7:0] & bit_mask) == 0;
-                        finish(pc_plus, 1'b0);
-                    end else if (issue) begin
-                        finish(pc_plus, 1'b0);
-                    end
-                end
+                S_BIT2: if (!m_valid && d_op == OP_BTST)
+                    psr[Z] <= (t[7:0] & bit_mask) == 0;
                 S_MUL: begin
                     mar <= mul_high;
                     alr <= {sum[0], alr[31:1]};
                     count <= count - 5'd1;
-                    if (count == 0) begin
-                        if (!half_multiply)
-                            ahr <= mul_high;
-                        finish(pc_plus, 1'b0);
-                    end
+                    if (count == 0 && !half_multiply)
+                        ahr <= mul_high;
                 end
                 S_SHIFT: if (count == 0) begin
                     psr[N] <= t[31];
                     psr[Z] <= t == 0;
-                    finish(pc_plus, 1'b0);
                 end else begin
                     t <= shift_step;
                     count <= count - (shift_eight ? 5'd8 : 5'd1);
@@ -1019,7 +1125,6 @@ module c33_core #(
                 S_RETI3: if (!m_valid) begin
                     sp <= sum[31:0];
                     nmi_active <= 0;
-                    finish({t[31:1], 1'b0}, 1'b0);
                 end
                 S_BRK1: if (issue) begin
                     mar <= DBBR + 32'd12;
@@ -1070,10 +1175,74 @@ module c33_core #(
                 end
                 default: begin end
             endcase
+
+            if (fin) begin
+                retire_valid <= 1;
+                retire_pc <= pc;
+                retire_insn <= ir;
+                pc <= pc_new;
+                if (fin_delay) begin
+                    delay_target <= fin_next;
+                    delay_seq <= fin_seq || early;
+                end
+                delay_pending <= !delay_pending && fin_delay;
+                slot <= d_delayed_transfer;
+                if (d_op == OP_EXT) begin
+                    ext_count <= ext_count + 2'd1;
+                    ext_bits <= {ext_count == 0 ? 13'b0 : ext_bits[12:0], ir[12:0]};
+                end else begin
+                    ext_count <= 0;
+                end
+                state <= consume ? S_EXEC : S_WAITI;
+            end
+            if (consume)
+                ir <= n_insn;
+
+            // Fetch unit
+            if (state == S_EXEC && (take_nmi || take_irq || (exec_go && (sync_exception ||
+                                                                         d_cls == C_FAULT)))) begin
+                fetch_on <= 0;
+                fa_valid <= 0;
+                q_count <= 0;
+            end else if (switch_stream) begin
+                fetch_on <= 1;
+                fa_valid <= switch_now;
+                fpc <= stream_pc;
+                q_count <= 0;
+            end else begin
+                fa_valid <= i_req && !fetch_failed;
+                if (fetch_ok)
+                    fpc <= fpc + 32'd2;
+                if (consume && q_count != 0) begin
+                    // Pop q0, and append a response behind what remains.
+                    q0 <= q_count == 2 ? q1 : i_rdata;
+                    if (q_count == 2 && fetch_ok)
+                        q1 <= i_rdata;
+                    q_count <= q_count - 2'd1 + {1'b0, fetch_ok};
+                end else if (fetch_ok && !consume) begin
+                    if (q_count == 0)
+                        q0 <= i_rdata;
+                    else
+                        q1 <= i_rdata;
+                    q_count <= q_count + 2'd1;
+                end
+            end
         end
     end
 
 `ifdef VERILATOR
+    // The state for the board model's profile, with S_WAITI split by what
+    // the fetch unit does: 0 requests a redirect target, 1 holds a failed
+    // response, 30 repeats a failed request, 31 holds a request in flight.
+    reg refetch;
+    always @(posedge clk)
+        if (reset || switch_stream || fetch_ok)
+            refetch <= 0;
+        else if (fetch_failed)
+            refetch <= 1;
+    wire [4:0] profile_state /* verilator public_flat_rd */ =
+        state != S_WAITI ? state : fetch_failed ? 5'd1 : fa_valid ? 5'd31 : refetch ? 5'd30 : 5'd0;
+
     // The register file's current contents for the full-system simulator.
     reg [31:0] gpr [0:15] /* verilator public_flat_rd */;
     always @(posedge clk)
