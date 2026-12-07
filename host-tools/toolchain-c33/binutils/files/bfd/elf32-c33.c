@@ -2382,6 +2382,24 @@ c33fdpic_count_global (struct elf_link_hash_entry *h, void *inf)
   return true;
 }
 
+/* Whether H is defined only by an LTO IR object and referenced from a
+   regular one. Before relocating, elf_link_input_bfd makes such a symbol
+   undefined, so the words for the symbol are written even when the IR
+   object's section is discarded (a COMDAT group kept from a non-LTO
+   object), and they are counted the same way. The condition is
+   elf_link_input_bfd's.  */
+
+static bool
+c33fdpic_plugin_def_p (struct elf_link_hash_entry *h)
+{
+  return ((h->root.non_ir_ref_regular || h->root.non_ir_ref_dynamic)
+	  && (h->root.type == bfd_link_hash_defined
+	      || h->root.type == bfd_link_hash_defweak)
+	  && (h->root.u.def.section->flags & SEC_LINKER_CREATED) == 0
+	  && h->root.u.def.section->owner != NULL
+	  && (h->root.u.def.section->owner->flags & BFD_PLUGIN) != 0);
+}
+
 /* Count the load-time work: the descriptors in .got, and every data word
    that holds an address.  Set the sizes of .rofixup and .rela.dyn from it,
    and say whether they changed.  */
@@ -2468,7 +2486,8 @@ c33fdpic_size_fixups (struct bfd_link_info *info, bool *changed)
 		    h = (struct elf_link_hash_entry *) h->root.u.i.link;
 		  if ((h->root.type == bfd_link_hash_defined
 		       || h->root.type == bfd_link_hash_defweak)
-		      && discarded_section (h->root.u.def.section))
+		      && discarded_section (h->root.u.def.section)
+		      && !c33fdpic_plugin_def_p (h))
 		    continue;
 		}
 	      else
