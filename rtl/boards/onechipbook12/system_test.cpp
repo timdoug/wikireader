@@ -432,7 +432,7 @@ int main(int argc, char **argv)
             break;
         }
         if (kernel_started) {
-            ++state_clocks[sys.rootp->onechipbook12_system__DOT__soc__DOT__core__DOT__state & 31];
+            ++state_clocks[sys.rootp->onechipbook12_system__DOT__soc__DOT__core__DOT__profile_state & 31];
             retired += sys.retire_valid;
         }
         if (sys.retire_valid) {
