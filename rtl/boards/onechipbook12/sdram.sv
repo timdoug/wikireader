@@ -10,8 +10,8 @@
 // that holds each halfword with its address tag. A request registered on
 // one edge is answered in the following cycle. A miss reads the line
 // starting at the missed halfword, from the clock of the miss when no other
-// access waits. Each halfword answers a request for it as it arrives and
-// once written, and the following line is then read. A store marks its line
+// access waits. Each halfword answers a request for it from the clock it
+// arrives, and the following line is then read. A store marks its line
 // index stale, and a complete fill that no store to its line overlapped
 // clears the mark.
 //
@@ -110,10 +110,16 @@ module onechipbook12_sdram #(
     // it arrives, unless a store to the line came first. A store in that
     // clock spoils the rest of the fill. The beat then counts as a halfword
     // already in the core's fetch queue, which stores leave alone.
+    // The beats of the two clocks before also answer requests until a read
+    // of the block RAM returns them, unless a store to the line came before.
     wire beat_hit;
+    reg prev2_valid;
+    reg [23:0] prev2_addr;
+    wire prev1_hit = fill_we && !op_stale && i_addr_q[24:1] == {op_addr[24:4], fill_waddr};
+    wire prev2_hit = prev2_valid && i_addr_q[24:1] == prev2_addr;
     assign i_ready = i_req_q && ((!stale[i_addr_q[7:4]] && fetch_q[32:16] == i_addr_q[24:8]) ||
-                                 beat_hit);
-    assign i_rdata = beat_hit ? dq : fetch_q[15:0];
+                                 beat_hit || prev1_hit || prev2_hit);
+    assign i_rdata = beat_hit ? dq : prev1_hit ? beat_data : prev2_hit ? beat_prev : fetch_q[15:0];
 
     // ------------------------------------------------------------------
     // Display line buffer
@@ -317,6 +323,9 @@ module onechipbook12_sdram #(
         read_pipe <= {read_pipe[READ_LATENCY-1:0], 1'b0};
         i_req_q <= i_req;
         i_addr_q <= i_addr;
+        prev2_valid <= fill_we && !op_stale &&
+                       !(d_valid && d_write && d_addr[24:4] == op_addr[24:4]);
+        prev2_addr <= {op_addr[24:4], fill_waddr};
         settle <= {settle[0], 1'b0};
         if (settle[1] && settle_fresh)
             stale[settle_line[3:0]] <= 0;
@@ -615,6 +624,7 @@ module onechipbook12_sdram #(
             open <= 0;
             write_recovery <= 0;
             stale <= 16'hffff;
+            prev2_valid <= 0;
             i_req_q <= 0;
             settle <= 0;
             look_valid <= 0;
