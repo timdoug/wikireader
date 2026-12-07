@@ -36,20 +36,25 @@ The SDRAM runs on the CPU clock at CAS latency 2. Reads are bursts of
 eight and writes go one column at a time. Each bank keeps its last row
 open, an access to an open row has its READ or WRITE issued in the clock
 it is selected, and the write recovery time is waited out only before a
-PRECHARGE. Address bits
-9:1 select the column, 11:10 the bank and 24:12 the row.
+PRECHARGE. Address bits 9:1 select the column, 11:10 the bank and 24:12
+the row.
 
 The fetch port reads through a 256-byte direct-mapped cache of 16-byte
 lines in one M4K block, each halfword stored with its address tag. A
 request is answered in the clock after it is registered. A miss reads its
-line starting at the missed halfword, each halfword answering a request
-for it in the clock it arrives, and the following line is then read. A store marks
-its line index stale, and a fill that no store to its line overlapped
-clears the mark.
+line starting at the missed halfword, from the clock of the miss when the
+controller is idle. Each halfword answers a request for it from the clock
+it arrives: the beat itself, then the two beats before, then the block
+RAM. The following line is then read. Each line index keeps a 4-bit hash
+of its last fill's address in logic elements. A store whose address hashes
+the same, or that lands on an index with a fill in progress, marks the
+index stale, and a fill that no store to its line overlapped clears the
+mark.
 
 The data port reads through a 512-byte write-through cache of 16-byte
-lines, direct mapped, with its tags and data in two M4K blocks. A read hit
-is answered two clocks after it is accepted. A read miss reads the line,
+lines, direct mapped, with its tags and data in two M4K blocks. A read
+hit's word goes to the core with `d_early` in the clock after the access
+is accepted, and `d_ready` follows a clock later. A read miss reads the line,
 its own halfwords first, and is answered once they arrive. A store updates
 a line it hits, is answered on the clock after it is accepted, and waits
 in a two-entry buffer for its WRITE while reads that hit go ahead. A
@@ -69,8 +74,13 @@ continues in sequence enters execute on the last step of the one before,
 decoded into registers. Direct branch targets are added during decode, so
 a taken branch requests its target in its own execute step, and a taken
 delayed branch switches the fetch stream to its target while the delay
-slot executes. The register file is two 16×32 M4K blocks with a write
-bypass.
+slot executes. A two-entry branch target buffer keeps the first halfword
+fetched after a switch to a direct branch's target. A later switch to the
+same address puts it in the queue and requests the following halfword at
+once, so the target executes a clock sooner. A store to an entry's word
+empties the entry, and an exception or any switch other than a direct
+branch empties both. The register file is two 16×32 M4K blocks with a
+write bypass.
 
 A load or store addressed by its base register alone, or by SP and an
 offset added during decode, is requested in its execute step. Any other
@@ -78,6 +88,10 @@ access has its address formed there and is requested in the step after. A load
 retires when it issues, and the instructions behind it execute while it is
 in flight unless they name its register. The data waits in a one-entry
 pending write until a step leaves the register file's write port free. A
+read hit's data enters the pending write with `d_early`, a clock before
+the access completes, so an instruction that names the register waits one
+clock. The fabric passes `d_early` only for the core's own accesses; the
+Primer's controllers tie it low and the pipelined core leaves it unused. A
 barrel shifter does any shift or rotate in its execute step, and a
 radix-16 Booth multiplier takes four multiplier bits a clock (9 clocks).
 The core's tests run against it with
@@ -152,15 +166,22 @@ dots and black border. The test passes at Grifo's entry; with
 `OCB_TEST_FLAGS="--until TEXT"` it runs on until the console shows TEXT,
 and `--run CLOCKS` runs that many clocks past the entry. It writes the last
 frame's guest image to `build/onechipbook12/guest.pgm` and the whole screen
-to `screen.pgm`. Past Grifo's entry it prints the core's clocks by state,
-its memory steps by region and the data cache's read hits and misses.
+to `screen.pgm`. Past Grifo's entry it prints the core's clocks by state
+(load holds split by cause, 21 a sleep), fetch stream switches per 100
+words by kind, fetch waits by the SDRAM controller's state, its memory
+steps by region and the data cache's read hits and misses. The model
+counts in 60 MHz units; multiply by 60/42.95 for the board's time.
 
 On the board model at 42.95 MHz, against wremu's model of the device:
 
 | Workload | Board model | wremu |
 | --- | --- | --- |
-| zim.app, Wikivoyage Paris, `screen_us` | 2.75 s | 3.41 s |
-| Linux, kernel start to shell prompt | 5.81 s | 5.65 s |
+| zim.app, Wikivoyage Paris, `screen_us` | 2.58 s | 3.41 s |
+| Linux, kernel start to shell prompt | 5.6 s | 5.65 s |
+
+The Linux boot sleeps for about 1% of its clocks and spends most of the
+rest in delay and polling loops, so its prompt time now follows the card
+and timer waits more than the CPU, and it moves in 10 ms steps.
 
 ### Programming the EPCS
 
@@ -284,18 +305,21 @@ The board system fits the EP1C12Q240C8:
 
 | Quartus II 11.0, standard fit | Result |
 | --- | --- |
-| Logic elements | 11,253 of 12,060 (93%) |
+| Logic elements | 11,340 of 12,060 (94%) |
 | M4K blocks | 52 of 52 |
 | Pins | 86 of 173 |
-| CPU clock | meets 42.95 MHz, 0.479 ns setup slack (fmax 43.86 MHz) |
+| CPU clock | meets 42.95 MHz, 0.131 ns setup slack (fmax 43.19 MHz) |
 | Pixel clock | meets 64.43 MHz |
 
-The slowest CPU paths run from the decoded instruction's registers
-through the fetch stream switch into the fetch address and the internal
-RAM's region select. The full flow takes about 20 minutes under
-emulation.
+That fit is of commit 07497a41. The hashed fetch invalidation and the
+branch target buffer after it add roughly 300 logic elements and have not
+been fitted; a one-entry buffer keeps most of the buffer's gain if the
+two entries miss timing. The slowest CPU paths run from the decoded
+instruction's registers through the fetch stream switch into the fetch
+address and the internal RAM's region select. The full flow takes 20 to
+30 minutes under emulation, and longer with simulations beside it.
 
-Synthesis by entity:
+Synthesis by entity, from the 11,253-element fit:
 
 | Entity | Logic elements |
 | --- | --- |
