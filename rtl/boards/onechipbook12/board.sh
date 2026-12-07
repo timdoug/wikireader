@@ -12,7 +12,7 @@ make -s -C "$rtl" build/c33_decode.svh build/primer-stock/boot.hex build/primer-
 rm -rf "$out"
 mkdir -p "$out/build/primer-stock"
 cd "$rtl"
-cp c33_core.sv wikireader_boot_io.sv wikireader_console.sv wikireader_gpio.sv \
+cp c33_core_mc.sv wikireader_boot_io.sv wikireader_console.sv wikireader_gpio.sv \
     wikireader_spi.sv wikireader_timer16.sv wikireader_itc.sv wikireader_sd_dma.sv \
     wikireader_reg_ram.sv wikireader_lcdc.sv build/c33_decode.svh "$out/"
 cp boards/tang_primer_20k/top.sv "$out/primer_top.sv"

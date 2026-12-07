@@ -323,7 +323,7 @@ primer-sd-dma-test: build/primer-sd-dma-test.vvp
 # flash bridge and VGA output, booted from FLASH through Grifo against CARD.
 OCB := boards/onechipbook12
 OCB_BUILD := build/onechipbook12
-OCB_RTL := $(RTL) $(filter-out wikireader_flash.sv,$(BOOT_IO_RTL)) wikireader_lcdc.sv \
+OCB_RTL := c33_core_mc.sv $(filter-out wikireader_flash.sv,$(BOOT_IO_RTL)) wikireader_lcdc.sv \
 	$(PRIMER)/top.sv $(PRIMER)/panel_480x272.sv \
 	$(OCB)/epcs_flash.sv $(OCB)/sdram.sv $(OCB)/vga_1024x768.sv $(OCB)/keyboard.sv $(OCB)/lane_ram.sv $(OCB)/system.sv
 OCB_TEST := $(OCB_BUILD)/test
