@@ -29,6 +29,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA 02111-1307, USA.  */
 #include "libbfd.h"
 #include "elf-bfd.h"
 #include "elf/c33.h"
+#include "elf32-c33.h"
 #include "libiberty.h"		// ADDED D.Fujimoto 2007/10/02
 
 /* sign-extend a 24-bit number */
@@ -1845,6 +1846,30 @@ struct c33fdpic_link_hash_table
   bfd_vma relplt_count;
   /* The fixups were counted again after .eh_frame was edited.  */
   bool recounted;
+
+  /* Long-branch stubs for short calls out of range, by name
+     (c33_stub_name); see elf32_c33_size_stubs.  */
+  struct bfd_hash_table stubs;
+  /* By input section id: the first section of the section's group, and
+     the stub section for the calls in the group.  */
+  struct c33_stub_group
+  {
+    asection *link_sec;
+    asection *stub_sec;
+  } *stub_group;
+  /* By output section index, while groups are formed: the last input
+     section, each one linking to the one before through link_sec.  */
+  asection **input_list;
+  unsigned int top_index;
+  unsigned int top_id;
+  bfd *stub_bfd;
+  asection *(*add_stub_section) (const char *, asection *);
+  void (*layout_sections_again) (void);
+  /* The ext of a short call sent to a stub, while the call is relocated:
+     the section and offset of the ext, and the address of the stub.  */
+  asection *stub_rm_section;
+  bfd_vma stub_rm_offset;
+  bfd_vma stub_rm_address;
 };
 
 #define c33fdpic_hash_table(info) \
@@ -1886,6 +1911,62 @@ c33fdpic_link_hash_newfunc (struct bfd_hash_entry *entry,
   return entry;
 }
 
+/* A stub: a short call's target, reached from the stub section of the
+   caller's group by ext, ext, jp, which spans the address space.  */
+
+struct c33_stub_entry
+{
+  struct bfd_hash_entry root;
+  asection *stub_sec;
+  bfd_vma stub_offset;
+  /* The target: a section and an offset in it.  */
+  asection *target_section;
+  bfd_vma target_value;
+};
+
+#define C33_STUB_SIZE 6
+#define C33_STUB_SUFFIX ".stub"
+/* A short call, ext and call, reaches -0x200000 to +0x1ffffe bytes from
+   the call. A group of input sections shares a stub section, the group
+   spanning less than this, so that every call in it reaches the stubs.  */
+#define C33_SHORT_CALL_MIN (-(bfd_signed_vma) 0x200000)
+#define C33_SHORT_CALL_MAX ((bfd_signed_vma) 0x1ffffe)
+#define C33_STUB_GROUP_SIZE 0x1c0000
+
+static struct bfd_hash_entry *
+c33_stub_newfunc (struct bfd_hash_entry *entry, struct bfd_hash_table *table,
+		  const char *string)
+{
+  if (entry == NULL)
+    {
+      entry = bfd_hash_allocate (table, sizeof (struct c33_stub_entry));
+      if (entry == NULL)
+	return NULL;
+    }
+  entry = bfd_hash_newfunc (entry, table, string);
+  if (entry != NULL)
+    {
+      struct c33_stub_entry *e = (struct c33_stub_entry *) entry;
+
+      e->stub_sec = NULL;
+      e->stub_offset = 0;
+      e->target_section = NULL;
+      e->target_value = 0;
+    }
+  return entry;
+}
+
+static void
+c33fdpic_link_hash_table_free (bfd *obfd)
+{
+  struct c33fdpic_link_hash_table *htab
+    = (struct c33fdpic_link_hash_table *) obfd->link.hash;
+
+  bfd_hash_table_free (&htab->stubs);
+  free (htab->stub_group);
+  _bfd_elf_link_hash_table_free (obfd);
+}
+
 static struct bfd_link_hash_table *
 c33fdpic_link_hash_table_create (bfd *abfd)
 {
@@ -1901,6 +1982,13 @@ c33fdpic_link_hash_table_create (bfd *abfd)
       free (ret);
       return NULL;
     }
+  if (!bfd_hash_table_init (&ret->stubs, c33_stub_newfunc,
+			    sizeof (struct c33_stub_entry)))
+    {
+      _bfd_elf_link_hash_table_free (abfd);
+      return NULL;
+    }
+  ret->elf.root.hash_table_free = c33fdpic_link_hash_table_free;
   return &ret->elf.root;
 }
 
@@ -3239,6 +3327,530 @@ c33fdpic_relocate (struct bfd_link_info *info, bfd *input_bfd,
    the 'M' core variant, and only the C33 Linux vector matches them.  So
    the three cannot be mixed by accident.  */
 
+/* Long-branch stubs.
+
+   A short call, "ext; call" with R_C33_S_RM and R_C33_S_RL, reaches 2 MiB
+   either way. When the target is further, ld points the call at a stub,
+   "ext; ext; jp", in a stub section placed before the group of input
+   sections the call is in; ld's emulation (emultempl/c33elf.em) calls the
+   functions below. Every register keeps the same value through the stub,
+   so calls, jumps and conditional branches all go through stubs, and
+   FDPIC's %r15 is unchanged.  */
+
+bool
+elf32_c33_stubs_p (bfd *output_bfd)
+{
+  return IS_DYNAMIC_VEC (output_bfd);
+}
+
+/* The name of the stub from LINK_SEC's group to the target of REL, which
+   names H or a local symbol in SYM_SEC. The caller frees it.  */
+
+static char *
+c33_stub_name (const asection *link_sec, const asection *sym_sec,
+	       const struct elf_link_hash_entry *h,
+	       const Elf_Internal_Rela *rel)
+{
+  char *name;
+
+  if (h != NULL)
+    {
+      name = bfd_malloc (8 + 1 + strlen (h->root.root.string) + 1 + 8 + 1);
+      if (name != NULL)
+	sprintf (name, "%08x_%s+%x", link_sec->id & 0xffffffff,
+		 h->root.root.string, (unsigned) rel->r_addend & 0xffffffff);
+    }
+  else
+    {
+      name = bfd_malloc (4 * (8 + 1));
+      if (name != NULL)
+	sprintf (name, "%08x_%x:%x+%x", link_sec->id & 0xffffffff,
+		 sym_sec->id & 0xffffffff,
+		 (unsigned) ELF32_R_SYM (rel->r_info) & 0xffffffff,
+		 (unsigned) rel->r_addend & 0xffffffff);
+    }
+  return name;
+}
+
+/* Prepare the lists of input sections by output section. Returns -1 on
+   error and 1 otherwise.  */
+
+int
+elf32_c33_setup_section_lists (bfd *output_bfd, struct bfd_link_info *info)
+{
+  struct c33fdpic_link_hash_table *htab = c33fdpic_hash_table (info);
+  unsigned int top_id, top_index;
+  asection *section, **list;
+  bfd *ibfd;
+
+  for (ibfd = info->input_bfds, top_id = 0; ibfd != NULL;
+       ibfd = ibfd->link.next)
+    for (section = ibfd->sections; section != NULL; section = section->next)
+      if (top_id < section->id)
+	top_id = section->id;
+  htab->top_id = top_id;
+  htab->stub_group = bfd_zmalloc (sizeof (*htab->stub_group) * (top_id + 1));
+  if (htab->stub_group == NULL)
+    return -1;
+
+  /* Sections removed from the output keep their indices.  */
+  for (section = output_bfd->sections, top_index = 0; section != NULL;
+       section = section->next)
+    if (top_index < section->index)
+      top_index = section->index;
+  htab->top_index = top_index;
+  htab->input_list = bfd_malloc (sizeof (asection *) * (top_index + 1));
+  if (htab->input_list == NULL)
+    return -1;
+
+  /* Only code sections are grouped; the others are marked.  */
+  list = htab->input_list + top_index;
+  do
+    *list = bfd_abs_section_ptr;
+  while (list-- != htab->input_list);
+  for (section = output_bfd->sections; section != NULL;
+       section = section->next)
+    if ((section->flags & SEC_CODE) != 0)
+      htab->input_list[section->index] = NULL;
+  return 1;
+}
+
+/* ld calls this for each input section, in output order.  */
+
+#define C33_PREV_SEC(sec) (htab->stub_group[(sec)->id].link_sec)
+
+void
+elf32_c33_next_input_section (struct bfd_link_info *info, asection *isec)
+{
+  struct c33fdpic_link_hash_table *htab = c33fdpic_hash_table (info);
+
+  if (htab->input_list != NULL
+      && isec->id <= htab->top_id
+      && isec->output_section->index <= htab->top_index)
+    {
+      asection **list = htab->input_list + isec->output_section->index;
+
+      if (*list != bfd_abs_section_ptr)
+	{
+	  /* The list is built in reverse, through link_sec.  */
+	  C33_PREV_SEC (isec) = *list;
+	  *list = isec;
+	}
+    }
+}
+
+/* Divide each output section's input sections into groups of less than
+   GROUP_SIZE bytes, each with link_sec set to the first section of the
+   group, before which the stub section of the group goes. The sections up
+   to GROUP_SIZE bytes before the stub section share the stub section
+   too.  */
+
+static void
+c33_group_sections (struct c33fdpic_link_hash_table *htab,
+		    bfd_size_type group_size)
+{
+  asection **list = htab->input_list + htab->top_index;
+
+  do
+    {
+      asection *tail = *list;
+
+      if (tail == bfd_abs_section_ptr)
+	continue;
+      while (tail != NULL)
+	{
+	  asection *curr, *prev;
+	  bfd_size_type total;
+	  bool big_sec;
+
+	  curr = tail;
+	  total = tail->size;
+	  big_sec = total >= group_size;
+	  while ((prev = C33_PREV_SEC (curr)) != NULL
+		 && ((total += curr->output_offset - prev->output_offset)
+		     < group_size))
+	    curr = prev;
+
+	  do
+	    {
+	      prev = C33_PREV_SEC (tail);
+	      htab->stub_group[tail->id].link_sec = curr;
+	    }
+	  while (tail != curr && (tail = prev) != NULL);
+
+	  if (!big_sec)
+	    {
+	      total = 0;
+	      while (prev != NULL
+		     && ((total += tail->output_offset - prev->output_offset)
+			 < group_size))
+		{
+		  tail = prev;
+		  prev = C33_PREV_SEC (tail);
+		  htab->stub_group[tail->id].link_sec = curr;
+		}
+	    }
+	  tail = prev;
+	}
+    }
+  while (list-- != htab->input_list);
+  free (htab->input_list);
+  htab->input_list = NULL;
+}
+
+#undef C33_PREV_SEC
+
+/* The target of the short call whose R_C33_S_RM is REL in IBFD: the
+   section and the offset in the section, the addend included, and the
+   symbol when global. False when a stub is unusable for the call.  */
+
+static bool
+c33_call_target (struct bfd_link_info *info, bfd *ibfd,
+		 Elf_Internal_Sym *local_syms, const Elf_Internal_Rela *rel,
+		 struct elf_link_hash_entry **hp, asection **secp,
+		 bfd_vma *valuep)
+{
+  struct c33fdpic_link_hash_table *htab = c33fdpic_hash_table (info);
+  Elf_Internal_Shdr *symtab_hdr = &elf_symtab_hdr (ibfd);
+  unsigned long r_symndx = ELF32_R_SYM (rel->r_info);
+  struct elf_link_hash_entry *h = NULL;
+  asection *sec;
+  bfd_vma value;
+
+  if (r_symndx < symtab_hdr->sh_info)
+    {
+      Elf_Internal_Sym *sym;
+
+      if (local_syms == NULL)
+	return false;
+      sym = local_syms + r_symndx;
+      sec = bfd_section_from_elf_index (ibfd, sym->st_shndx);
+      value = sym->st_value;
+    }
+  else
+    {
+      h = elf_sym_hashes (ibfd)[r_symndx - symtab_hdr->sh_info];
+      while (h->root.type == bfd_link_hash_indirect
+	     || h->root.type == bfd_link_hash_warning)
+	h = (struct elf_link_hash_entry *) h->root.u.i.link;
+      if (c33fdpic_entry (h)->plt_offset != C33FDPIC_NONE)
+	{
+	  sec = htab->elf.splt;
+	  value = c33fdpic_entry (h)->plt_offset;
+	}
+      else if (h->root.type == bfd_link_hash_defined
+	       || h->root.type == bfd_link_hash_defweak)
+	{
+	  sec = h->root.u.def.section;
+	  value = h->root.u.def.value;
+	}
+      else
+	return false;
+    }
+  if (sec == NULL
+      || sec->output_section == NULL
+      || sec->output_section->owner != info->output_bfd
+      || discarded_section (sec))
+    return false;
+  *hp = h;
+  *secp = sec;
+  *valuep = value + rel->r_addend;
+  return true;
+}
+
+/* Add the stub NAME for a call in SECTION, and make the stub section of
+   the group of SECTION for the group's first stub.  */
+
+static struct c33_stub_entry *
+c33_add_stub (const char *name, asection *section,
+	      struct c33fdpic_link_hash_table *htab)
+{
+  asection *link_sec = htab->stub_group[section->id].link_sec;
+  asection *stub_sec = htab->stub_group[link_sec->id].stub_sec;
+  struct c33_stub_entry *e;
+
+  if (stub_sec == NULL)
+    {
+      size_t len = strlen (link_sec->name);
+      char *s_name = bfd_alloc (htab->stub_bfd,
+				len + sizeof (C33_STUB_SUFFIX));
+
+      if (s_name == NULL)
+	return NULL;
+      memcpy (s_name, link_sec->name, len);
+      memcpy (s_name + len, C33_STUB_SUFFIX, sizeof (C33_STUB_SUFFIX));
+      stub_sec = htab->add_stub_section (s_name, link_sec);
+      if (stub_sec == NULL)
+	return NULL;
+      htab->stub_group[link_sec->id].stub_sec = stub_sec;
+    }
+
+  e = (struct c33_stub_entry *) bfd_hash_lookup (&htab->stubs, name,
+						 true, true);
+  if (e == NULL)
+    {
+      /* xgettext:c-format */
+      _bfd_error_handler (_("%pB: cannot create stub entry %s"),
+			  section->owner, name);
+      return NULL;
+    }
+  e->stub_sec = stub_sec;
+  return e;
+}
+
+static bool
+c33_size_one_stub (struct bfd_hash_entry *gen, void *in_arg ATTRIBUTE_UNUSED)
+{
+  struct c33_stub_entry *e = (struct c33_stub_entry *) gen;
+
+  e->stub_sec->size += C33_STUB_SIZE;
+  return true;
+}
+
+/* Find the short calls whose targets are out of their reach and give
+   each a stub, laying the sections out again until every call reaches.
+   GROUP_SIZE of 1 or less selects the default.  */
+
+bool
+elf32_c33_size_stubs (bfd *output_bfd, bfd *stub_bfd,
+		      struct bfd_link_info *info, bfd_signed_vma group_size,
+		      asection *(*add_stub_section) (const char *, asection *),
+		      void (*layout_sections_again) (void))
+{
+  struct c33fdpic_link_hash_table *htab = c33fdpic_hash_table (info);
+
+  htab->stub_bfd = stub_bfd;
+  htab->add_stub_section = add_stub_section;
+  htab->layout_sections_again = layout_sections_again;
+  if (group_size < 0)
+    group_size = -group_size;
+  if (group_size <= 1 || group_size > C33_STUB_GROUP_SIZE)
+    group_size = C33_STUB_GROUP_SIZE;
+  c33_group_sections (htab, group_size);
+
+  for (;;)
+    {
+      bool changed = false;
+      asection *stub_sec;
+      bfd *ibfd;
+
+      for (ibfd = info->input_bfds; ibfd != NULL; ibfd = ibfd->link.next)
+	{
+	  Elf_Internal_Shdr *symtab_hdr;
+	  Elf_Internal_Sym *local_syms;
+	  asection *section;
+
+	  if (ibfd->xvec != output_bfd->xvec
+	      || (ibfd->flags & (DYNAMIC | BFD_LINKER_CREATED)) != 0
+	      || elf_tdata (ibfd) == NULL)
+	    continue;
+	  symtab_hdr = &elf_symtab_hdr (ibfd);
+	  local_syms = (Elf_Internal_Sym *) symtab_hdr->contents;
+	  if (local_syms == NULL && symtab_hdr->sh_info != 0)
+	    {
+	      local_syms = bfd_elf_get_elf_syms (ibfd, symtab_hdr,
+						 symtab_hdr->sh_info, 0,
+						 NULL, NULL, NULL);
+	      if (local_syms == NULL)
+		return false;
+	      /* Kept for elf_link_input_bfd.  */
+	      symtab_hdr->contents = (unsigned char *) local_syms;
+	    }
+
+	  for (section = ibfd->sections; section != NULL;
+	       section = section->next)
+	    {
+	      Elf_Internal_Rela *relocs, *irela, *irelaend;
+
+	      if ((section->flags & SEC_RELOC) == 0
+		  || (section->flags & SEC_CODE) == 0
+		  || section->reloc_count == 0
+		  || section->id > htab->top_id
+		  || htab->stub_group[section->id].link_sec == NULL
+		  || section->output_section == NULL
+		  || section->output_section->owner != output_bfd
+		  || discarded_section (section))
+		continue;
+
+	      relocs = _bfd_elf_link_read_relocs (ibfd, section, NULL, NULL,
+						  info->keep_memory);
+	      if (relocs == NULL)
+		return false;
+	      irelaend = relocs + section->reloc_count;
+	      for (irela = relocs; irela + 1 < irelaend; irela++)
+		{
+		  struct elf_link_hash_entry *h;
+		  struct c33_stub_entry *e;
+		  asection *sym_sec;
+		  bfd_vma value, call;
+		  bfd_signed_vma reach;
+		  char *name;
+
+		  /* An R_C33_S_RH before the pair makes the call reach
+		     everywhere.  */
+		  if (ELF32_R_TYPE (irela->r_info) != R_C33_S_RM
+		      || ELF32_R_TYPE (irela[1].r_info) != R_C33_S_RL
+		      || irela[1].r_offset != irela->r_offset + 2
+		      || (irela > relocs
+			  && ELF32_R_TYPE (irela[-1].r_info) == R_C33_S_RH
+			  && irela[-1].r_offset + 2 == irela->r_offset)
+		      || !c33_call_target (info, ibfd, local_syms, irela,
+					   &h, &sym_sec, &value))
+		    continue;
+
+		  call = (section->output_section->vma
+			  + section->output_offset + irela->r_offset + 2);
+		  reach = (bfd_signed_vma) (sym_sec->output_section->vma
+					    + sym_sec->output_offset
+					    + value - call);
+		  if (reach >= C33_SHORT_CALL_MIN
+		      && reach <= C33_SHORT_CALL_MAX)
+		    continue;
+
+		  name = c33_stub_name (htab->stub_group[section->id].link_sec,
+					sym_sec, h, irela);
+		  if (name == NULL)
+		    {
+		      if (elf_section_data (section)->relocs != relocs)
+			free (relocs);
+		      return false;
+		    }
+		  e = (struct c33_stub_entry *)
+		    bfd_hash_lookup (&htab->stubs, name, false, false);
+		  if (e == NULL)
+		    {
+		      e = c33_add_stub (name, section, htab);
+		      if (e == NULL)
+			{
+			  free (name);
+			  if (elf_section_data (section)->relocs != relocs)
+			    free (relocs);
+			  return false;
+			}
+		      e->target_section = sym_sec;
+		      e->target_value = value;
+		      changed = true;
+		    }
+		  free (name);
+		}
+	      if (elf_section_data (section)->relocs != relocs)
+		free (relocs);
+	    }
+	}
+
+      if (!changed)
+	break;
+      for (stub_sec = htab->stub_bfd->sections; stub_sec != NULL;
+	   stub_sec = stub_sec->next)
+	stub_sec->size = 0;
+      bfd_hash_traverse (&htab->stubs, c33_size_one_stub, htab);
+      htab->layout_sections_again ();
+    }
+  return true;
+}
+
+/* Write a stub: ext, ext and jp, whose 31-bit halfword displacement is
+   relative to the jp.  */
+
+static bool
+c33_build_one_stub (struct bfd_hash_entry *gen, void *in_arg ATTRIBUTE_UNUSED)
+{
+  struct c33_stub_entry *e = (struct c33_stub_entry *) gen;
+  asection *stub_sec = e->stub_sec;
+  bfd *stub_bfd = stub_sec->owner;
+  bfd_byte *loc;
+  bfd_vma jp, v;
+
+  e->stub_offset = stub_sec->size;
+  loc = stub_sec->contents + e->stub_offset;
+  jp = (stub_sec->output_section->vma + stub_sec->output_offset
+	+ e->stub_offset + 4);
+  v = (e->target_section->output_section->vma
+       + e->target_section->output_offset + e->target_value - jp);
+  bfd_put_16 (stub_bfd, 0xc000 | ((v >> 19) & 0x1ff8), loc);
+  bfd_put_16 (stub_bfd, 0xc000 | ((v >> 9) & 0x1fff), loc + 2);
+  bfd_put_16 (stub_bfd, 0x1e00 | ((v >> 1) & 0xff), loc + 4);
+  stub_sec->size += C33_STUB_SIZE;
+  return true;
+}
+
+/* Fill the stub sections, after the last layout.  */
+
+bool
+elf32_c33_build_stubs (struct bfd_link_info *info)
+{
+  struct c33fdpic_link_hash_table *htab = c33fdpic_hash_table (info);
+  asection *stub_sec;
+
+  for (stub_sec = htab->stub_bfd->sections; stub_sec != NULL;
+       stub_sec = stub_sec->next)
+    {
+      stub_sec->contents = bfd_zalloc (htab->stub_bfd, stub_sec->size);
+      if (stub_sec->contents == NULL && stub_sec->size != 0)
+	return false;
+      stub_sec->alloced = 1;
+      stub_sec->size = 0;
+    }
+  bfd_hash_traverse (&htab->stubs, c33_build_one_stub, info);
+  return true;
+}
+
+/* While INPUT_SECTION is relocated: point the short call of REL, an
+   R_C33_S_RM or the R_C33_S_RL after it, at the stub for the call when the
+   target, RELOCATION plus the addend, is out of the call's reach. LONG_CALL is set for
+   an R_C33_S_RM after an R_C33_S_RH, whose call reaches everywhere.  */
+
+static void
+c33_redirect_to_stub (struct bfd_link_info *info, asection *input_section,
+		      const Elf_Internal_Rela *rel, bool long_call,
+		      struct elf_link_hash_entry *h, asection *sec,
+		      bfd_vma *relocation)
+{
+  struct c33fdpic_link_hash_table *htab = c33fdpic_hash_table (info);
+  struct c33_stub_entry *e;
+  bfd_signed_vma reach;
+  bfd_vma call;
+  char *name;
+
+  if (ELF32_R_TYPE (rel->r_info) == R_C33_S_RL)
+    {
+      if (htab->stub_rm_section == input_section
+	  && htab->stub_rm_offset + 2 == rel->r_offset)
+	*relocation = htab->stub_rm_address - rel->r_addend;
+      htab->stub_rm_section = NULL;
+      return;
+    }
+
+  htab->stub_rm_section = NULL;
+  if (long_call
+      || htab->stub_group == NULL
+      || input_section->id > htab->top_id
+      || htab->stub_group[input_section->id].link_sec == NULL
+      || (h == NULL && sec == NULL))
+    return;
+  call = (input_section->output_section->vma + input_section->output_offset
+	  + rel->r_offset + 2);
+  reach = (bfd_signed_vma) (*relocation + rel->r_addend - call);
+  if (reach >= C33_SHORT_CALL_MIN && reach <= C33_SHORT_CALL_MAX)
+    return;
+
+  name = c33_stub_name (htab->stub_group[input_section->id].link_sec, sec,
+			h, rel);
+  if (name == NULL)
+    return;
+  e = (struct c33_stub_entry *) bfd_hash_lookup (&htab->stubs, name,
+						 false, false);
+  free (name);
+  if (e == NULL)
+    return;
+  htab->stub_rm_section = input_section;
+  htab->stub_rm_offset = rel->r_offset;
+  htab->stub_rm_address = (e->stub_sec->output_section->vma
+			   + e->stub_sec->output_offset + e->stub_offset);
+  *relocation = htab->stub_rm_address - rel->r_addend;
+}
+
+
 static bool
 c33_elf_object_p (bfd *abfd)
 {
@@ -3483,6 +4095,14 @@ fprintf (stderr, "unknown: name: %s\n", h->root.root.string);
 
       if (unresolved_reloc)
 	continue;
+
+      if ((r_type == R_C33_S_RM || r_type == R_C33_S_RL)
+	  && IS_DYNAMIC_VEC (output_bfd))
+	c33_redirect_to_stub (info, input_section, rel,
+			      (rel > relocs
+			       && ELF32_R_TYPE (rel[-1].r_info) == R_C33_S_RH
+			       && rel[-1].r_offset + 2 == rel->r_offset),
+			      h, sec, &relocation);
 
       /* FIXME: We should use the addend, but the COFF relocations
          don't.  */

@@ -722,6 +722,12 @@ Consequences:
 
 `samo-lib` builds with `-mlong-calls`, so `xcall` is the common case.
 
+A short call reaches 2 MiB either way. In a Linux or FDPIC link, ld points
+a short call or jump whose target is further at a stub, `ext; ext; jp`, in
+a stub section placed before the caller's group of input sections (each
+group spans less than 1.75 MiB, `--stub-group-size`). Every register
+keeps the same value through the stub.
+
 ## Delay slots
 
 Branches and calls have **one non-annulling delay slot**, selected by the `.d`
