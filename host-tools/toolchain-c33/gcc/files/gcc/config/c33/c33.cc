@@ -2993,6 +2993,32 @@ c33_dp_offset_address_p (rtx x)
   return !(decl && DECL_WEAK (decl) && DECL_EXTERNAL (decl));
 }
 
+/* Implement TARGET_DELEGITIMIZE_ADDRESS. The address dp_address computes,
+   %r15 plus dpoff(X), is X, and is written as X in debug information.
+   dpoff is only ever added to %r15, so the base is not checked: in
+   var-tracking, cselib has replaced %r15 with a VALUE. The UNSPEC is
+   in either operand, and is the first in the canonical order of
+   call-site parameter values.  */
+
+static rtx
+c33_delegitimize_address (rtx orig_x)
+{
+  rtx x = delegitimize_mem_from_attrs (orig_x);
+  rtx y = MEM_P (x) ? XEXP (x, 0) : x;
+
+  if (GET_CODE (y) == PLUS)
+    for (int i = 0; i < 2; i++)
+      {
+	rtx u = XEXP (y, i);
+	if (GET_CODE (u) == UNSPEC && XINT (u, 1) == UNSPEC_DPOFF)
+	  {
+	    rtx addr = XVECEXP (u, 0, 0);
+	    return MEM_P (x) ? replace_equiv_address_nv (x, addr) : addr;
+	  }
+      }
+  return x;
+}
+
 /* Output dp_address: %r15 plus dpoff(X), whose three parts the two ext
    prefixes and the add's immediate carry.  */
 
@@ -3521,6 +3547,8 @@ c33_can_inline_p (tree caller, tree callee)
 #define TARGET_CANNOT_FORCE_CONST_MEM c33_cannot_force_const_mem
 #undef TARGET_LEGITIMIZE_ADDRESS
 #define TARGET_LEGITIMIZE_ADDRESS c33_legitimize_address
+#undef TARGET_DELEGITIMIZE_ADDRESS
+#define TARGET_DELEGITIMIZE_ADDRESS c33_delegitimize_address
 
 #undef  TARGET_ADDR_SPACE_LEGITIMATE_ADDRESS_P
 #define TARGET_ADDR_SPACE_LEGITIMATE_ADDRESS_P c33_legitimate_address_p
