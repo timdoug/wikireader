@@ -400,6 +400,8 @@ int main(int argc, char **argv)
     uint32_t last_pc = 0;
     // Clocks in each core state and words retired after Grifo's entry.
     uint64_t state_clocks[32] = {}, retired = 0;
+    // Clocks issuing (3) and awaiting (4) data, by internal RAM, I/O and SDRAM.
+    uint64_t memory_clocks[2][3] = {};
     bool kernel_started = false;
     size_t until_seen = 0;
     int result = 1;
@@ -432,7 +434,13 @@ int main(int argc, char **argv)
             break;
         }
         if (kernel_started) {
-            ++state_clocks[sys.rootp->onechipbook12_system__DOT__soc__DOT__core__DOT__profile_state & 31];
+            unsigned step = sys.rootp->onechipbook12_system__DOT__soc__DOT__core__DOT__profile_state & 31;
+            ++state_clocks[step];
+            if (step == 3 || step == 4) {
+                uint32_t address = sys.rootp->onechipbook12_system__DOT__soc__DOT__core__DOT__profile_addr;
+                int region = address >= 0x10000000 ? 2 : (address >> 20) == 3 ? 1 : 0;
+                ++memory_clocks[step - 3][region];
+            }
             retired += sys.retire_valid;
         }
         if (sys.retire_valid) {
@@ -490,6 +498,11 @@ int main(int argc, char **argv)
             if (state_clocks[i])
                 std::printf(" %d:%.1f%%", i, 100.0 * double(state_clocks[i]) / double(total));
         std::printf("\n");
+        std::printf("Memory steps (issue/await clocks): internal %.1f%%/%.1f%%, I/O %.1f%%/%.1f%%, "
+                    "SDRAM %.1f%%/%.1f%%\n",
+                    100.0 * memory_clocks[0][0] / total, 100.0 * memory_clocks[1][0] / total,
+                    100.0 * memory_clocks[0][1] / total, 100.0 * memory_clocks[1][1] / total,
+                    100.0 * memory_clocks[0][2] / total, 100.0 * memory_clocks[1][2] / total);
     }
     std::printf("SDRAM: %u reads, %u writes, %u refreshes, longest refresh gap %llu clocks\n",
                 sdram.reads, sdram.writes, sdram.refreshes, (unsigned long long)sdram.longest_refresh_gap);
