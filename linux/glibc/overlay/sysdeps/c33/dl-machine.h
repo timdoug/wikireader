@@ -56,14 +56,36 @@ elf_machine_dynamic (void)
   return (ElfW(Addr)) _DYNAMIC - elf_machine_load_address ();
 }
 
-/* A .plt entry reaches its .got slot PC-relative and jumps through it;
-   the slot holds the function's address from the start, and binding is
-   never lazy.  */
+/* A .plt entry reaches a .got.plt word PC-relative and jumps through it.
+   Until the word is resolved it holds the address of the head of .plt,
+   which enters the resolver named by the third word of .got.plt with the
+   module's link map in the second (dl-trampoline.S).  */
 static inline int __attribute__ ((unused, always_inline))
 elf_machine_runtime_setup (struct link_map *l, struct r_scope_elem *scope[],
 			   int lazy, int profile)
 {
-  return 0;
+#ifndef RTLD_BOOTSTRAP
+  if (l->l_info[DT_JMPREL] != NULL && lazy)
+    {
+      extern void _dl_runtime_resolve (void) attribute_hidden;
+      extern void _dl_runtime_profile (void) attribute_hidden;
+      ElfW(Addr) *got = (ElfW(Addr) *) D_PTR (l, l_info[DT_PLTGOT]);
+
+      got[1] = (ElfW(Addr)) l;
+# ifdef SHARED
+      if (__glibc_unlikely (profile))
+	{
+	  got[2] = (ElfW(Addr)) &_dl_runtime_profile;
+	  if (GLRO(dl_profile) != NULL
+	      && _dl_name_match_p (GLRO(dl_profile), l))
+	    GL(dl_profile_map) = l;
+	}
+      else
+# endif
+	got[2] = (ElfW(Addr)) &_dl_runtime_resolve;
+    }
+#endif
+  return lazy;
 }
 
 /* ld.so's entry: the kernel enters with the stack holding argc and the
@@ -213,14 +235,20 @@ elf_machine_rela_relative (ElfW(Addr) l_addr, const ElfW(Rela) *reloc,
   *reloc_addr = l_addr + reloc->r_addend;
 }
 
-/* elf_machine_runtime_setup turns lazy binding off, so a PLT relocation
-   is never left for later.  */
+/* A PLT relocation left for later: the .got.plt word holds the link-time
+   address of the head of .plt.  */
 static inline void __attribute__ ((always_inline))
 elf_machine_lazy_rel (struct link_map *map, struct r_scope_elem *scope[],
 		      ElfW(Addr) l_addr, const ElfW(Rela) *reloc,
 		      int skip_ifunc)
 {
-  _dl_reloc_bad_type (map, ELFW (R_TYPE) (reloc->r_info), 1);
+  ElfW(Addr) *const reloc_addr = (void *) (l_addr + reloc->r_offset);
+  const unsigned int r_type = ELFW (R_TYPE) (reloc->r_info);
+
+  if (__glibc_likely (r_type == R_C33_JMP_SLOT))
+    *reloc_addr += l_addr;
+  else if (r_type != R_C33_NONE)
+    _dl_reloc_bad_type (map, r_type, 1);
 }
 
 #endif /* RESOLVE_MAP */

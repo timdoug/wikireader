@@ -676,7 +676,7 @@ static reloc_howto_type c33_elf_howto_table[] =
          complain_overflow_dont, bfd_elf_generic_reloc,
          "R_C33_DPREL32", false, 0, 0xffffffff, false),
 
-  /* C33 Linux ELF: a .got word for a .plt entry, set by ld.so.  */
+  /* C33 Linux ELF: a .got.plt word for a .plt entry, set by ld.so.  */
   HOWTO (R_C33_JMP_SLOT, 0, 4, 32, false, 0,
          complain_overflow_dont, bfd_elf_generic_reloc,
          "R_C33_JMP_SLOT", false, 0, 0xffffffff, false)
@@ -1794,7 +1794,8 @@ extern const bfd_target c33_elf32_fdpic_vec;
    module is loaded as one block, so a word holding an address in the
    module is an R_C33_RELATIVE in a position-independent module and a plain
    word in a fixed executable.  A function pointer is an entry address, and
-   a .plt entry reaches the .got word PC-relative and jumps through it.  */
+   a .plt entry reaches the .got.plt word PC-relative and jumps through
+   it.  */
 extern const bfd_target c33_elf32_linux_vec;
 #define IS_LINUX(bfd) ((bfd)->xvec == &c33_elf32_linux_vec)
 #define IS_DYNAMIC_VEC(bfd) (IS_FDPIC (bfd) || IS_LINUX (bfd))
@@ -1802,6 +1803,15 @@ extern const bfd_target c33_elf32_linux_vec;
 #define ELF_DYNAMIC_INTERPRETER	"/lib/ld-musl-c33.so.1"
 #define C33LINUX_DYNAMIC_INTERPRETER "/lib/ld-musl-c33mmu.so.1"
 #define C33LINUX_PLT_ENTRY_SIZE	16
+/* A C33 Linux ELF module's .got.plt starts with three words for lazy
+   binding: one unused, then ld.so's link map of the module and the address
+   of the resolver, which ld.so writes. The words of the .plt entries
+   follow, in the order of the entries, each holding the address of the
+   head of .plt until the resolver fills it in. The words are written
+   after relocation, so .got.plt is outside RELRO (SEPARATE_GOTPLT in
+   ld/emulparams/c33linux.sh) unless -z now binds them at load.  */
+#define C33LINUX_GOTPLT_HEADER_SIZE 12
+#define C33LINUX_PLT_HEADER_SIZE 20
 /* A dynamic module's .got starts with words for ld.so, the first two its
    lazy resolver's descriptor.  Sixteen bytes keep the descriptors after
    it 8-byte aligned.  */
@@ -2051,6 +2061,14 @@ c33fdpic_create_sections (bfd *abfd, struct bfd_link_info *info)
   if (IS_LINUX (info->output_bfd))
     s->flags |= SEC_EXCLUDE;
   htab->srofixup = s;
+
+  if (IS_LINUX (info->output_bfd))
+    {
+      s = bfd_make_section_anyway_with_flags (dynobj, ".got.plt", flags);
+      if (s == NULL || !bfd_set_section_alignment (s, 2))
+	return false;
+      htab->elf.sgotplt = s;
+    }
   return true;
 }
 
@@ -2306,10 +2324,14 @@ c33fdpic_allocate_global (struct elf_link_hash_entry *h, void *inf)
     {
       if (IS_LINUX (info->output_bfd))
 	{
+	  if (htab->elf.splt->size == 0)
+	    htab->elf.splt->size = C33LINUX_PLT_HEADER_SIZE;
+	  if (htab->elf.sgotplt->size == 0)
+	    htab->elf.sgotplt->size = C33LINUX_GOTPLT_HEADER_SIZE;
 	  e->plt_offset = htab->elf.splt->size;
 	  htab->elf.splt->size += C33LINUX_PLT_ENTRY_SIZE;
-	  e->plt_got = htab->elf.sgot->size;
-	  htab->elf.sgot->size += 4;
+	  e->plt_got = htab->elf.sgotplt->size;
+	  htab->elf.sgotplt->size += 4;
 	  return true;
 	}
       if (htab->elf.splt->size == 0)
@@ -2558,11 +2580,13 @@ c33fdpic_late_size_sections (struct bfd_link_info *info)
       s->alloced = 1;
     }
 
-  /* ld.so resolves every C33 Linux ELF symbol at load time, so the .got
-     of such a module starts without a lazy resolver's header.  */
+  /* A dynamic FDPIC module's .got starts with the words ld.so's lazy
+     resolver uses.  */
   htab->elf.sgot->size = (htab->elf.dynamic_sections_created
 			  && IS_FDPIC (info->output_bfd)
 			  ? C33FDPIC_GOT_HEADER_SIZE : 0);
+  if (htab->elf.sgotplt != NULL)
+    htab->elf.sgotplt->size = 0;
   htab->elf.splt->size = 0;
   elf_link_hash_traverse (&htab->elf, c33fdpic_allocate_global, info);
   for (ibfd = info->input_bfds; ibfd != NULL; ibfd = ibfd->link.next)
@@ -2584,8 +2608,8 @@ c33fdpic_late_size_sections (struct bfd_link_info *info)
   htab->elf.srelplt->size = 0;
   if (htab->elf.splt->size != 0 && IS_LINUX (info->output_bfd))
     htab->elf.srelplt->size
-      = (htab->elf.splt->size / C33LINUX_PLT_ENTRY_SIZE
-	 * sizeof (Elf32_External_Rela));
+      = ((htab->elf.splt->size - C33LINUX_PLT_HEADER_SIZE)
+	 / C33LINUX_PLT_ENTRY_SIZE * sizeof (Elf32_External_Rela));
   else if (htab->elf.splt->size != 0)
     htab->elf.srelplt->size
       = ((htab->elf.splt->size - C33FDPIC_PLT_HEADER_SIZE)
@@ -2593,7 +2617,8 @@ c33fdpic_late_size_sections (struct bfd_link_info *info)
 
   for (s = htab->elf.sgot; s != NULL;
        s = (s == htab->elf.sgot ? htab->elf.splt
-	    : s == htab->elf.splt ? htab->elf.srelplt : NULL))
+	    : s == htab->elf.splt ? htab->elf.srelplt
+	    : s == htab->elf.srelplt ? htab->elf.sgotplt : NULL))
     if (s->size != 0)
       {
 	s->contents = bfd_zalloc (dynobj, s->size);
@@ -2767,6 +2792,13 @@ c33fdpic_got_vma (struct c33fdpic_link_hash_table *htab)
   return htab->elf.sgot->output_section->vma + htab->elf.sgot->output_offset;
 }
 
+static bfd_vma
+c33linux_gotplt_vma (struct c33fdpic_link_hash_table *htab)
+{
+  return (htab->elf.sgotplt->output_section->vma
+	  + htab->elf.sgotplt->output_offset);
+}
+
 /* Write a descriptor for ENTRY at OFFSET in .got, and what loads it.  */
 
 static void
@@ -2854,7 +2886,7 @@ c33fdpic_write_plt_header (bfd *output_bfd, bfd_byte *p)
   bfd_put_16 (output_bfd, 0x068e, p + 6);
 }
 
-/* A C33 Linux ELF .plt entry: a load of the entry's .got word, reached
+/* A C33 Linux ELF .plt entry: a load of the entry's .got.plt word, reached
    PC-relative because the caller's %r15 may belong to another module, and
    a jump to the address in the word.  %r14 and %r15 are never argument
    registers, and the caller restores %r15 after a call that may enter
@@ -2881,6 +2913,37 @@ c33linux_write_plt (bfd *output_bfd, bfd_byte *p, bfd_vma plt, bfd_vma slot)
   bfd_put_16 (output_bfd, 0x068e, p + 14);
 }
 
+/* The head of a C33 Linux ELF .plt, where an entry jumps through the
+   entry's .got.plt word until ld.so has resolved it, with that word's address in
+   %r15. ld.so's resolver is entered with the address of .got.plt in %r13
+   and the word's offset in it in %r15, which gives the entry's relocation
+   (the words and the relocations are in the same order). %r13 is never
+   an argument register.
+
+	jp.d	1f
+	ld.w	%r14,%pc
+	.long	.got.plt - .
+   1:	ld.w	%r13,[%r14]
+	add	%r13,%r14
+	sub	%r15,%r13
+	xld.w	%r14,[%r13+8]
+	jp	%r14  */
+
+static void
+c33linux_write_plt_header (bfd *output_bfd, bfd_byte *p, bfd_vma plt,
+			   bfd_vma got)
+{
+  bfd_put_16 (output_bfd, 0x1f04, p);
+  bfd_put_16 (output_bfd, 0xa4fe, p + 2);
+  bfd_put_32 (output_bfd, got - (plt + 4), p + 4);
+  bfd_put_16 (output_bfd, 0x30ed, p + 8);
+  bfd_put_16 (output_bfd, 0x22ed, p + 10);
+  bfd_put_16 (output_bfd, 0x26df, p + 12);
+  bfd_put_16 (output_bfd, 0xc008, p + 14);
+  bfd_put_16 (output_bfd, 0x30de, p + 16);
+  bfd_put_16 (output_bfd, 0x068e, p + 18);
+}
+
 static bool
 c33fdpic_finish_global (struct elf_link_hash_entry *h, void *inf)
 {
@@ -2894,14 +2957,28 @@ c33fdpic_finish_global (struct elf_link_hash_entry *h, void *inf)
 
   if (e->plt_offset != C33FDPIC_NONE && IS_LINUX (output_bfd))
     {
-      bfd_vma slot = c33fdpic_got_vma (htab) + e->plt_got;
+      bfd_vma slot = c33linux_gotplt_vma (htab) + e->plt_got;
       bfd_vma plt = (htab->elf.splt->output_section->vma
 		     + htab->elf.splt->output_offset + e->plt_offset);
-      bfd_vma relplt_index = e->plt_offset / C33LINUX_PLT_ENTRY_SIZE;
+      bfd_vma relplt_index = ((e->plt_offset - C33LINUX_PLT_HEADER_SIZE)
+			       / C33LINUX_PLT_ENTRY_SIZE);
 
+      /* The resolver finds the relocation by the word's place.  */
+      if (e->plt_got != C33LINUX_GOTPLT_HEADER_SIZE + relplt_index * 4)
+	{
+	  info->callbacks->einfo
+	    (_("%X%P: internal error: the .got.plt word of the .plt entry for %s"
+	       " is out of order\n"), h->root.root.string);
+	  return false;
+	}
       c33linux_write_plt (output_bfd, htab->elf.splt->contents + e->plt_offset,
 			  plt, slot);
-      bfd_put_32 (output_bfd, 0, htab->elf.sgot->contents + e->plt_got);
+      /* Until ld.so resolves it, the word sends a call to the head of
+	 .plt; ld.so adds the load address in a position-independent
+	 module.  */
+      bfd_put_32 (output_bfd, (htab->elf.splt->output_section->vma
+			       + htab->elf.splt->output_offset),
+		  htab->elf.sgotplt->contents + e->plt_got);
       c33fdpic_add_rela_to (output_bfd, htab->elf.srelplt, &relplt_index,
 			    slot, R_C33_JMP_SLOT, h->dynindx, 0);
       htab->relplt_count++;
@@ -2988,6 +3065,11 @@ c33fdpic_finish_dynamic_sections (struct bfd_link_info *info,
 
   if (htab->elf.splt->size != 0 && IS_FDPIC (output_bfd))
     c33fdpic_write_plt_header (output_bfd, htab->elf.splt->contents);
+  else if (htab->elf.splt->size != 0 && IS_LINUX (output_bfd))
+    c33linux_write_plt_header (output_bfd, htab->elf.splt->contents,
+			       (htab->elf.splt->output_section->vma
+				+ htab->elf.splt->output_offset),
+			       c33linux_gotplt_vma (htab));
 
   if (htab->rofixup_count * 4 != htab->srofixup->size
       || htab->rela_count * sizeof (Elf32_External_Rela)
@@ -3027,7 +3109,11 @@ c33fdpic_finish_dynamic_sections (struct bfd_link_info *info,
 	  switch (dyn.d_tag)
 	    {
 	    case DT_PLTGOT:
-	      dyn.d_un.d_ptr = c33fdpic_dp (info);
+	      /* A C33 Linux ELF module's lazy-binding words are .got.plt.  */
+	      dyn.d_un.d_ptr = (!IS_LINUX (output_bfd) ? c33fdpic_dp (info)
+				: htab->elf.sgotplt->size != 0
+				? c33linux_gotplt_vma (htab)
+				: c33fdpic_got_vma (htab));
 	      break;
 	    case DT_RELACOUNT:
 	      dyn.d_un.d_val = (c33fdpic_discarded_p (htab->elf.srelgot)
@@ -5050,7 +5136,7 @@ static bfd_vma
 c33linux_plt_sym_val (bfd_vma i, const asection *plt,
 		      const arelent *rel ATTRIBUTE_UNUSED)
 {
-  return plt->vma + i * C33LINUX_PLT_ENTRY_SIZE;
+  return plt->vma + C33LINUX_PLT_HEADER_SIZE + i * C33LINUX_PLT_ENTRY_SIZE;
 }
 
 /* The extended core's C33 Linux ELF ABI: executables, position-independent

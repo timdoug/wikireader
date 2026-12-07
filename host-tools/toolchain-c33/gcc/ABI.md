@@ -623,8 +623,8 @@ and for calls between modules carry over, with these differences:
 - **A function pointer is an entry address**, in the pool, in data and in
   the unwind tables. An indirect call is `call %rP`, and the caller restores
   `%r15` after it.
-- **The `.plt`** is 16-byte entries that reach their `.got` slot
-  PC-relative and jump through it, with `%r14` and `%r15` as scratch:
+- **The `.plt`** is 16-byte entries, each of which reaches a `.got.plt`
+  slot PC-relative and jumps through it, with `%r14` and `%r15` as scratch:
 
   ```
   jp.d   .+8
@@ -636,9 +636,29 @@ and for calls between modules carry over, with these differences:
   jp     %r14
   ```
 
-  Each slot is a word with an `R_C33_JMP_SLOT` (41) relocation. musl and
-  glibc bind them all at load, so binding is never lazy and the `.plt` starts with the
-  first entry.
+  Each slot is a word with an `R_C33_JMP_SLOT` (41) relocation.
+  `.got.plt` starts with three words, the second and third written by glibc's
+  `ld.so` (the module's link map and the resolver's address), and the
+  slots follow in the order of their relocations. A slot holds the address
+  of the head of `.plt` until it is bound, so the head runs with the
+  slot's address in `%r15`:
+
+  ```
+  jp.d   .+8
+  ld.w   %r14,%pc
+  .long  .got.plt-.
+  ld.w   %r13,[%r14]
+  add    %r13,%r14        ; .got.plt
+  sub    %r15,%r13        ; the slot's offset in .got.plt
+  xld.w  %r14,[%r13+8]
+  jp     %r14             ; the resolver
+  ```
+
+  glibc binds lazily: a slot's relocation is `(%r15 - 12) / 4` times 12
+  bytes into `.rela.plt`, and the resolver saves and restores `%r6`-`%r12`.
+  musl binds every slot at load. `DT_PLTGOT` is the start of `.got.plt`,
+  which follows the end of RELRO, so the slots stay writable after
+  relocation; `-z now` places it inside RELRO.
 - **Executables are PIE** unless linked `-static`, which links an `ET_EXEC`
   at 0x10000. Words holding addresses in the same module are
   `R_C33_RELATIVE`, or plain words in a static executable, and `.rofixup`

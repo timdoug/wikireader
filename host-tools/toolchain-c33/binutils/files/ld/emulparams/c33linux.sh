@@ -20,12 +20,17 @@ GENERATE_PIE_SCRIPT=yes
 ELF_INTERPRETER_NAME=\"/lib/ld-musl-c33mmu.so.1\"
 NO_SMALL_DATA=" "
 # .got is placed by INITIAL_DATA_SECTIONS, not where elf.sc puts a GOT.
+# .got.plt, the words of the .plt entries, which glibc's ld.so writes when
+# it binds a call lazily, follows the end of RELRO, past __dp; with -z now
+# it is inside RELRO.
 GOT=" "
+SEPARATE_GOTPLT="SIZEOF (.got.plt) >= 12 ? 12 : 0"
+GOTPLT=".got.plt      ${RELOCATING-0} : { *(.got.plt) }"
 INITIAL_DATA_SECTIONS="
   .got          ${RELOCATING-0} :
   {
     ${RELOCATING+HIDDEN (__dp = .);}
     ${RELOCATING+HIDDEN (_GLOBAL_OFFSET_TABLE_ = .);}
-    *(.got.plt) *(.got)
+    *(.got)
   }"
 DATA_START_SYMBOLS="PROVIDE (__data_start = .);"
