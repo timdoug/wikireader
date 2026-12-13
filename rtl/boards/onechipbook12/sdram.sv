@@ -38,7 +38,10 @@ module onechipbook12_sdram #(
     // after the command is driven.
     parameter integer READ_LATENCY = 3,
     parameter integer INIT_CLOCKS = 10000,
-    parameter integer REFRESH_CLOCKS = 320
+    parameter integer REFRESH_CLOCKS = 320,
+    // The cache RAMs' altsyncram family and block type (EP1C12: M4K).
+    parameter DEVICE_FAMILY = "Cyclone",
+    parameter RAM_BLOCK_TYPE = "M4K"
 ) (
     input  wire        clk, reset,
 
@@ -108,7 +111,7 @@ module onechipbook12_sdram #(
     wire [32:0] fetch_q;
     // A fill's writes take the line from op_addr, which holds until the
     // clock after the last beat.
-    onechipbook12_fetch_ram fetch_ram (
+    onechipbook12_fetch_ram #(.DEVICE_FAMILY(DEVICE_FAMILY), .RAM_BLOCK_TYPE(RAM_BLOCK_TYPE)) fetch_ram (
         .clk(clk), .we(fill_we), .waddr({op_addr[7:4], fill_waddr}),
         .wdata({op_addr[24:8], beat_data}),
         .raddr(i_addr[7:1]), .q(fetch_q)
@@ -192,7 +195,7 @@ module onechipbook12_sdram #(
     wire store_update = look_valid && look_write && look_hit;
     wire [3:0] store_lanes = (look_size == 0 ? 4'b0001 : look_size == 1 ? 4'b0011 : 4'b1111)
                              << look_addr[1:0];
-    onechipbook12_cache_ram cache_ram (
+    onechipbook12_cache_ram #(.DEVICE_FAMILY(DEVICE_FAMILY), .RAM_BLOCK_TYPE(RAM_BLOCK_TYPE)) cache_ram (
         .clk(clk), .we(store_update || cache_we),
         .waddr(store_update ? look_addr[8:2] : {op_addr[8:4], cache_waddr}),
         .lanes(store_update ? store_lanes : cache_lanes),
@@ -669,7 +672,10 @@ endmodule
 
 // The data cache's 128 words, with a byte-enabled write port and a read
 // port registered from its address. Quartus gets an explicit altsyncram.
-module onechipbook12_cache_ram (
+module onechipbook12_cache_ram #(
+    parameter DEVICE_FAMILY = "Cyclone",
+    parameter RAM_BLOCK_TYPE = "M4K"
+) (
     input  wire        clk,
     input  wire        we,
     input  wire [6:0]  waddr,
@@ -692,8 +698,8 @@ module onechipbook12_cache_ram (
     assign q = q_r;
 `else
     altsyncram #(
-        .intended_device_family("Cyclone"), .lpm_type("altsyncram"),
-        .operation_mode("DUAL_PORT"), .ram_block_type("M4K"),
+        .intended_device_family(DEVICE_FAMILY), .lpm_type("altsyncram"),
+        .operation_mode("DUAL_PORT"), .ram_block_type(RAM_BLOCK_TYPE),
         .width_a(32), .widthad_a(7), .numwords_a(128), .width_byteena_a(4),
         .width_b(32), .widthad_b(7), .numwords_b(128),
         .outdata_reg_b("UNREGISTERED"), .address_reg_b("CLOCK0"),
@@ -710,7 +716,10 @@ endmodule
 // The fetch cache's 128 halfwords, each with address bits 24:8, in one
 // block RAM of 36-bit words. The read port is registered from its address
 // and returns the old word when the write port writes it on the same edge.
-module onechipbook12_fetch_ram (
+module onechipbook12_fetch_ram #(
+    parameter DEVICE_FAMILY = "Cyclone",
+    parameter RAM_BLOCK_TYPE = "M4K"
+) (
     input  wire        clk,
     input  wire        we,
     input  wire [6:0]  waddr,
@@ -731,8 +740,8 @@ module onechipbook12_fetch_ram (
     assign q = q_r;
 `else
     altsyncram #(
-        .intended_device_family("Cyclone"), .lpm_type("altsyncram"),
-        .operation_mode("DUAL_PORT"), .ram_block_type("M4K"),
+        .intended_device_family(DEVICE_FAMILY), .lpm_type("altsyncram"),
+        .operation_mode("DUAL_PORT"), .ram_block_type(RAM_BLOCK_TYPE),
         .width_a(33), .widthad_a(7), .numwords_a(128),
         .width_b(33), .widthad_b(7), .numwords_b(128),
         .outdata_reg_b("UNREGISTERED"), .address_reg_b("CLOCK0"),
