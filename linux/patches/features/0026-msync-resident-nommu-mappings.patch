@@ -5,7 +5,6 @@ Build msync for NOMMU as well as MMU kernels. Validate ranges and flags and
 sync shared file data through the existing implementation. Since NOMMU has
 no write faults, conservatively update writable shared mapping timestamps
 on explicit MS_SYNC/MS_ASYNC; private and read-only mappings do not do so.
-Also reject length-rounding overflow before it can become a zero-length sync.
 
 Signed-off-by: Tim Douglas <me@timdoug.com>
 
@@ -33,16 +32,7 @@ diff --git a/mm/Makefile b/mm/Makefile
 diff --git a/mm/msync.c b/mm/msync.c
 --- a/mm/msync.c
 +++ b/mm/msync.c
-@@ -46,6 +46,8 @@
- 	if ((flags & MS_ASYNC) && (flags & MS_SYNC))
- 		goto out;
- 	error = -ENOMEM;
-+	if (len > ULONG_MAX - (PAGE_SIZE - 1))
-+		goto out;
- 	len = (len + ~PAGE_MASK) & PAGE_MASK;
- 	end = start + len;
- 	if (end < start)
-@@ -64,6 +66,7 @@
+@@ -63,6 +63,7 @@
  	for (;;) {
  		struct file *file;
  		loff_t fstart, fend;
@@ -50,7 +40,7 @@ diff --git a/mm/msync.c b/mm/msync.c
  
  		/* Still start < end. */
  		error = -ENOMEM;
-@@ -89,11 +92,22 @@
+@@ -87,11 +88,22 @@
  		fstart = (loff_t)linear_page_index(vma, start) << PAGE_SHIFT;
  		fend = fstart + (min(end, vma->vm_end) - start) - 1;
  		start = vma->vm_end;

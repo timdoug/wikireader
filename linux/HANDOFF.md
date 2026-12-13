@@ -11,7 +11,7 @@ right.
 
 ## State
 
-The port runs Linux 7.4-rc5 (`revisions`, from the mainline tree). It boots
+The port runs Linux 7.4-rc6 (`revisions`, from the mainline tree). It boots
 the production path and the Grifo launcher path, mounts the card, runs BusyBox
 as PID 1, draws a userspace terminal on the panel, takes touch input, blanks
 the display when idle, suspends to idle, and wakes on a touch. Battery and
@@ -22,11 +22,16 @@ the SD card's HSDMA through DMAengine (`drivers/dma/s1c33-hsdma.c`).
 `boot-test.sh` and `app-test.py` both pass, both through Grifo. It also runs
 X11 (Xorg 21.1, twm, xeyes and xterm): see "X11: where it stands".
 
-Validated 2026-11-30 in wremu on Linux 7.4-rc5: full-chain `boot-test.sh`,
+Validated 2026-12-13 in wremu on Linux 7.4-rc6: full-chain `boot-test.sh`,
 `app-test.py` (including launcher reboot and suspend with live-thread TLS),
-`debug/core-test.py`, `x11/run.py`, `cc-test.py` (tcc and pcc) and all 25
-local LTP port regressions pass with a root image built from Buildroot
-2026.11-rc3. All 40 kernel patches apply in order to pristine v7.4-rc5. One
+`debug/core-test.py`, `x11/run.py`, `cc-test.py` (tcc and pcc), the Go
+smoke test and 24 of the 25 local LTP port regressions pass with a root
+image built from Buildroot 2026.11. All 40 kernel patches apply in order to
+pristine v7.4-rc6. In rc6, msync() returns -ENOMEM for a length that
+wraps when rounded up, so 0026's own check for it is removed.
+`c33_nommu_warnings` fails: its expected MAX_PAGE_ORDER is hard-coded as
+10, and its 8 MiB anonymous mmap() (order 11) succeeds since
+ARCH_FORCE_MAX_ORDER was raised to 12 for the Go port (8b15050e). One
 `app-test.py` run on rc5 with an older root image ended in `terminate called
 after throwing an instance of 'Thrown'` from the C++ test; five later runs
 (rc4 and rc5, old and new image) passed, and the cause is not known. The root image and the musl sysroot
@@ -53,8 +58,8 @@ The series keeps upstream's deferred NOMMU region registration and error
 cleanup, and drops our duplicate mapping-count check. C33 uses the generic
 syscall-entry API and exposes its existing register set to ptrace;
 the syscall-entry regression checks number rewriting and preservation
-of a tracer-supplied return value. Logs are `artifacts/kernel-7.4-rc5-*` and
-`artifacts/buildroot-2026.11-rc3-*`.
+of a tracer-supplied return value. Logs are `artifacts/kernel-7.4-rc6-*` and
+`artifacts/buildroot-2026.11-*`.
 Linux 7.3 and 7.4 have not yet been checked on physical hardware; the device
 results below describe earlier kernels.
 
