@@ -44,7 +44,7 @@ module c33_core #(
     output wire [31:0] d_wdata,
     input  wire        d_busy,
     input  wire        d_ready,
-    input  wire        d_early,
+    input  wire        d_early = 1'b0,
     input  wire [31:0] d_rdata,
 
     input  wire        irq_valid,
