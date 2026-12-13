@@ -64,20 +64,40 @@ module c33_core #(
     output wire [12:0] retire_prefix,
     output reg  [15:0] retire_insn,
 
-    // The pipelined core's extended-personality inputs. This core is a PE
-    // only, and the inputs are unused.
+    // The pipelined core's extended-personality ports. This core is a PE
+    // only: the inputs are unused and the outputs are zero.
     input  wire        extended,
     input  wire        i_fault,
     input  wire [3:0]  i_cause,
+    output wire        i_user,
+    output wire [1:0]  d_access,
+    output wire        d_user,
+    output wire        d_probe,
+    output wire        d_phys,
     input  wire        d_fault,
     input  wire [3:0]  d_cause,
     input  wire        d_xlat_ok,
     input  wire [31:0] d_paddr,
-    input  wire        mem_idle
+    input  wire        mem_idle,
+    output wire        xlat_on,
+    output wire [31:0] ptbr_value,
+    output wire        tlb_flush,
+    output wire        walk_abort,
+    output wire        fault_clear,
+    output wire        fetch_restart,
+    output wire        double_fault,
+    output wire [31:0] df_pc,
+    output wire [31:0] df_psr,
+    output wire [31:0] df_address,
+    output wire [7:0]  df_vector,
+    output wire [1:0]  df_stage
 );
 
     assign retire_pair = 0;
     assign retire_prefix = 0;
+    assign {i_user, d_access, d_user, d_probe, d_phys} = 0;
+    assign {xlat_on, ptbr_value, tlb_flush, walk_abort, fault_clear, fetch_restart} = 0;
+    assign {double_fault, df_pc, df_psr, df_address, df_vector, df_stage} = 0;
 
     localparam [1:0] BYTE = 0, HALF = 1, WORD = 2;
     localparam [31:0] PSR_MASK = 32'h0000_0f1f, DBBR = 32'h0006_0000;
