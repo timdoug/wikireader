@@ -11,8 +11,8 @@
 
 #include "Vwikireader_primer20k_stock_soc.h"
 #include "Vwikireader_primer20k_stock_soc___024root.h"
+#include "../board_test.h"
 extern "C" {
-#include "sdcard.h"
 #include "touch.h"
 }
 
@@ -91,88 +91,6 @@ bool load_frame(const char *path, Pixels &pixels)
         std::fgetc(file) == EOF;
     return std::fclose(file) == 0 && ok;
 }
-
-struct Card {
-    sdcard device{};
-    unsigned bits = 0;
-    uint8_t input = 0, output = 0xff;
-    bool previous_clock = false, previous_select_n = true;
-
-    // The byte the card sends during the coming exchange. The card model
-    // returns it together with the exchange, so it is taken from a copy of
-    // the model first. The model's answer depends on the host's byte only
-    // while it collects a command or a data block, and it answers all-ones
-    // then.
-    uint8_t coming()
-    {
-        if (device.receiving || device.collecting)
-            return 0xff;
-        sdcard copy = device;
-        return sd_spi_exchange(&copy, 0xff);
-    }
-
-    void step(Vwikireader_primer20k_stock_soc &soc)
-    {
-        if (soc.sd_cs_n) {
-            if (!previous_select_n)
-                sd_spi_deselect(&device);
-            bits = 0;
-            input = 0;
-            output = 0xff;
-            soc.sd_miso = 1;
-        } else {
-            if (previous_select_n)
-                output = coming();
-            if (soc.sd_clk && !previous_clock) {
-                input = uint8_t((input << 1) | soc.sd_mosi);
-                if (++bits == 8) {
-                    sd_spi_exchange(&device, input);
-                    output = coming();
-                    bits = 0;
-                }
-            } else if ((!soc.sd_clk && previous_clock) || previous_select_n) {
-                soc.sd_miso = (output >> (7 - bits)) & 1;
-            }
-        }
-        previous_clock = soc.sd_clk;
-        previous_select_n = soc.sd_cs_n;
-    }
-};
-
-struct Console {
-    std::string text;
-    unsigned elapsed = 0, bits = 0;
-    uint8_t byte = 0;
-    bool receiving = false, previous_tx = true;
-
-    void step(bool tx)
-    {
-        if (!receiving) {
-            if (previous_tx && !tx) {
-                receiving = true;
-                elapsed = clocks_per_uart_bit + clocks_per_uart_bit / 2;
-                bits = 0;
-                byte = 0;
-            }
-        } else if (--elapsed == 0) {
-            if (bits < 8) {
-                byte |= uint8_t(tx << bits++);
-                elapsed = clocks_per_uart_bit;
-            } else {
-                if (!tx) {
-                    std::fputs("UART stop bit missing\n", stderr);
-                    std::exit(1);
-                }
-                text += char(byte);
-                std::fputc(byte, stdout);
-                if (byte == '\n')
-                    std::fflush(stdout);
-                receiving = false;
-            }
-        }
-        previous_tx = tx;
-    }
-};
 
 struct Panel {
     Pixels pixels{}, frame{};
@@ -621,7 +539,7 @@ int main(int argc, char **argv)
         return 2;
     }
     mem memory{};
-    Card card;
+    SpiCard<Vwikireader_primer20k_stock_soc> card;
     if (!mem_init(&memory) || !sd_attach(&memory, &card.device, argv[1], nullptr, nullptr, true))
         return 2;
     // The image stays untouched: guest writes are kept in memory.
@@ -630,7 +548,7 @@ int main(int argc, char **argv)
     VerilatedContext context;
     Vwikireader_primer20k_stock_soc soc(&context);
     Ddr3 ddr{memory};
-    Console console;
+    Console console{clocks_per_uart_bit};
     Panel panel;
     CycleProfile profile, from_tap;
     soc.app_clk = 0;

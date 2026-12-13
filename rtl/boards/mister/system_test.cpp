@@ -28,6 +28,7 @@
 #include <unistd.h>
 
 #include "Vmister_system.h"
+#include "../board_test.h"
 
 namespace {
 constexpr unsigned clock_hz = 60'000'000;
@@ -35,150 +36,6 @@ constexpr unsigned clocks_per_uart_bit = (clock_hz + 57600 / 2) / 57600;
 constexpr unsigned guest_width = 240, guest_height = 208;
 constexpr uint32_t sdram_base = 0x10000000u, sdram_size = 32u << 20;
 using System = Vmister_system;
-
-[[noreturn]] void fail(const char *what, uint64_t edge)
-{
-    std::fprintf(stderr, "SDRAM model: %s at clock %llu\n", what, (unsigned long long)edge);
-    std::exit(1);
-}
-
-// 256 Mbit x16 SDR SDRAM (4 banks, 8192 rows, 512 columns) at CAS latency
-// 2, sampled on each rising CPU clock edge. Each read beat is on the pins
-// from just before the rising edge that CAS latency 2 alone puts it at
-// until just before the next, so the falling edge between them captures it
-// (system.sv). On the board, the SDRAM clock's phase moves that window
-// later, keeping the falling edge inside it. The model checks
-// the command timing for 60 MHz (tRCD and tRP of two clocks, tRAS of
-// three, tRC of four, tWR of two), the refresh interval, and bus
-// turnaround.
-struct Sdram {
-    std::vector<uint16_t> cells = std::vector<uint16_t>(size_t(1) << 24, 0x5a5a);
-    struct Beat { uint64_t edge; uint32_t cell; };
-    std::deque<Beat> beats;
-    int open_row[4] = {-1, -1, -1, -1};
-    uint64_t activated[4]{}, precharged[4]{}, written[4]{};
-    uint64_t edge = 0, last_refresh = 0, longest_refresh_gap = 0;
-    unsigned dqm[3]{3, 3, 3};
-    unsigned refreshes = 0, reads = 0, writes = 0;
-    bool configured = false;
-
-    uint32_t cell(unsigned bank, unsigned column) const
-    {
-        return (uint32_t(bank) * 8192 + uint32_t(open_row[bank])) * 512 + column;
-    }
-
-    void drop_beats_from(uint64_t first)
-    {
-        while (!beats.empty() && beats.back().edge >= first)
-            beats.pop_back();
-    }
-
-    void close(unsigned bank)
-    {
-        if (open_row[bank] >= 0) {
-            if (edge - activated[bank] < 3) fail("tRAS violated", edge);
-            if (edge - written[bank] < 2) fail("tWR violated", edge);
-        }
-        open_row[bank] = -1;
-        precharged[bank] = edge;
-    }
-
-    // Called before each rising edge with the pins as the FPGA drives them.
-    void step(System &sys)
-    {
-        ++edge;
-        dqm[2] = dqm[1];
-        dqm[1] = dqm[0];
-        dqm[0] = sys.sd_dqm;
-        bool driving = !beats.empty() && beats.front().edge == edge;
-        if (driving && sys.sd_dq_oe) fail("both ends drive the data bus", edge);
-
-        unsigned command = (sys.sd_cs_n_ram << 3) | (sys.sd_ras_n << 2) | (sys.sd_cas_n << 1) | sys.sd_we_n;
-        unsigned bank = sys.sd_ba, a = sys.sd_a;
-        // SDRAM inputs are ignored while CKE is low.
-        if (!sys.sd_cke) {
-            if (configured) fail("CKE low after initialization", edge);
-            command = 0b0111;
-        }
-        switch (command) {
-        case 0b0011: // ACTIVE
-            if (!configured) fail("ACTIVE before the mode register is set", edge);
-            if (open_row[bank] >= 0) fail("ACTIVE on an open bank", edge);
-            if (edge - precharged[bank] < 2) fail("tRP violated", edge);
-            if (edge - activated[bank] < 4) fail("tRC violated", edge);
-            if (edge - last_refresh < 4) fail("tRC after REFRESH violated", edge);
-            open_row[bank] = int(a & 0x1fff);
-            activated[bank] = edge;
-            break;
-        case 0b0101: { // READ
-            if (open_row[bank] < 0) fail("READ on a closed bank", edge);
-            if (edge - activated[bank] < 2) fail("tRCD violated", edge);
-            drop_beats_from(edge + 2);
-            unsigned column = a & 0x1ff;
-            for (unsigned k = 0; k < 8; ++k)
-                beats.push_back({edge + 2 + k, cell(bank, (column & ~7u) | ((column + k) & 7))});
-            ++reads;
-            break;
-        }
-        case 0b0100: { // WRITE, single location
-            if (open_row[bank] < 0) fail("WRITE on a closed bank", edge);
-            if (edge - activated[bank] < 2) fail("tRCD violated", edge);
-            if (!sys.sd_dq_oe) fail("WRITE without data", edge);
-            drop_beats_from(edge);
-            uint16_t &c = cells[cell(bank, a & 0x1ff)];
-            uint16_t keep = (sys.sd_dqm & 1 ? 0x00ff : 0) | (sys.sd_dqm & 2 ? 0xff00 : 0);
-            c = uint16_t((c & keep) | (sys.sd_dq_out & ~keep));
-            written[bank] = edge;
-            ++writes;
-            break;
-        }
-        case 0b0110: // BURST TERMINATE: the beat after this edge is the last.
-            drop_beats_from(edge + 2);
-            break;
-        case 0b0010: // PRECHARGE
-            if (a & 0x400) {
-                for (unsigned b = 0; b < 4; ++b)
-                    close(b);
-            } else {
-                close(bank);
-            }
-            drop_beats_from(edge + 2);
-            break;
-        case 0b0001: // AUTO REFRESH
-            for (unsigned b = 0; b < 4; ++b)
-                if (open_row[b] >= 0) fail("REFRESH with an open bank", edge);
-            if (edge - last_refresh < 4) fail("tRC between refreshes violated", edge);
-            if (configured) {
-                if (edge - last_refresh > longest_refresh_gap)
-                    longest_refresh_gap = edge - last_refresh;
-                // 8192 refreshes every 64 ms, on average.
-                if (edge - last_refresh > clock_hz / 1000 * 64 / 8192 * 2)
-                    fail("refresh interval too long", edge);
-            }
-            last_refresh = edge;
-            ++refreshes;
-            break;
-        case 0b0000: // LOAD MODE REGISTER
-            if (refreshes < 2) fail("mode set before two refreshes", edge);
-            if (a != 0x223) fail("unexpected mode register value", edge);
-            configured = true;
-            break;
-        default:
-            break;
-        }
-
-        uint16_t value = 0xdead;
-        if (driving) {
-            value = cells[beats.front().cell];
-            beats.pop_front();
-            // DQM masks read data two clocks later.
-            if (dqm[2] & 1) value = uint16_t((value & 0xff00) | 0xee);
-            if (dqm[2] & 2) value = uint16_t((value & 0x00ff) | 0xee00);
-        }
-        sys.sd_dq_in = value;
-        if (!beats.empty() && beats.front().edge <= edge) fail("lost read beat", edge);
-    }
-};
 
 // The HPS side of a mounted image: hps_io's sector interface. A request
 // (sd_rd or sd_wr) is acknowledged after a fixed latency, then the 512
@@ -296,41 +153,6 @@ struct Hps {
             }
             break;
         }
-    }
-};
-
-struct Console {
-    std::string text;
-    unsigned elapsed = 0, bits = 0;
-    uint8_t byte = 0;
-    bool receiving = false, previous_tx = true;
-
-    void step(bool tx)
-    {
-        if (!receiving) {
-            if (previous_tx && !tx) {
-                receiving = true;
-                elapsed = clocks_per_uart_bit + clocks_per_uart_bit / 2;
-                bits = 0;
-                byte = 0;
-            }
-        } else if (--elapsed == 0) {
-            if (bits < 8) {
-                byte |= uint8_t(tx << bits++);
-                elapsed = clocks_per_uart_bit;
-            } else {
-                if (!tx) {
-                    std::fputs("UART stop bit missing\n", stderr);
-                    std::exit(1);
-                }
-                text += char(byte);
-                std::fputc(byte, stdout);
-                if (byte == '\n')
-                    std::fflush(stdout);
-                receiving = false;
-            }
-        }
-        previous_tx = tx;
     }
 };
 
@@ -572,7 +394,7 @@ int main(int argc, char **argv)
     Keyboard keyboard;
     Serial serial;
     Mouse mouse;
-    Console console;
+    Console console{clocks_per_uart_bit};
     // Start each requested input once the marker shows, searching the
     // console from where the last search stopped.
     auto fire = [&](Trigger &trigger, bool wanted, size_t from, uint64_t ticks, auto &&start) {
@@ -613,7 +435,8 @@ int main(int argc, char **argv)
 
     VerilatedContext context;
     System sys(&context);
-    Sdram sdram;
+    // tRAS and tRC at 60 MHz: 42 ns and 60 ns.
+    Sdram<System> sdram{clock_hz, 3, 4};
     Monitor monitor;
     sys.clk = 0;
     sys.reset_n = 0;
@@ -666,13 +489,9 @@ int main(int argc, char **argv)
         if (sys.retire_valid) {
             last_pc = sys.retire_pc;
             if (!kernel_started && last_pc >= sdram_base && last_pc < sdram_base + sdram_size) {
-                auto entry = console.text.find("EXEC: ");
-                unsigned printed = entry == std::string::npos ? 0 :
-                    unsigned(std::strtoul(console.text.c_str() + entry + 6, nullptr, 10));
-                if (console.text.find("load: kernel.elf") == std::string::npos ||
-                    printed != last_pc || hps.reads == 0 || sdram.writes == 0 || sdram.reads == 0) {
+                if (!console.loaded_kernel_at(last_pc) || hps.reads == 0 || sdram.writes == 0 || sdram.reads == 0) {
                     std::fprintf(stderr, "Boot didn't verify at %08x (announced %08x, %lu SD blocks)\n",
-                                 last_pc, printed, hps.reads);
+                                 last_pc, console.announced_entry(), hps.reads);
                     break;
                 }
                 std::printf("\nMBR loader reached Grifo's entry %08x from SD (%lu blocks, %llu clocks, "
@@ -696,15 +515,11 @@ int main(int argc, char **argv)
             fire(taps_after, !taps.empty(), trigger_seen, ticks, start_taps);
             trigger_seen = console.text.size();
         }
-        if (kernel_started && until && console.text.size() != until_seen) {
-            size_t from = until_seen > std::strlen(until) ? until_seen - std::strlen(until) : 0;
-            until_seen = console.text.size();
-            if (console.text.find(until, from) != std::string::npos) {
-                std::printf("\nConsole showed \"%s\" %llu clocks after Grifo's entry\n",
-                            until, (unsigned long long)(ticks - entered));
-                result = 0;
-                break;
-            }
+        if (kernel_started && until && console.shows_since(until, until_seen)) {
+            std::printf("\nConsole showed \"%s\" %llu clocks after Grifo's entry\n",
+                        until, (unsigned long long)(ticks - entered));
+            result = 0;
+            break;
         }
         if (kernel_started && run_limit && ticks == limit) {
             std::printf("\nRan %llu clocks past Grifo's entry\n", (unsigned long long)run_limit);

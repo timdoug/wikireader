@@ -250,7 +250,8 @@ primer-stock-ddr3: $(DECODE) $(PRIMER_STOCK)/boot.hex $(PRIMER_STOCK)/ram.hex $(
 		"$(GW_SH)" "$(CURDIR)/$(PRIMER)/ddr3.tcl"
 	install -m 644 "$(PRIMER_GOWIN_RUN)/impl/pnr/primer-stock-ddr3.fs" "$(PRIMER_DDR3_FS)"
 
-$(PRIMER_STOCK_TEST): $(filter-out $(PRIMER_FLASH_RTL),$(PRIMER_STOCK_RTL)) $(PRIMER_STOCK)/flash.stamp $(DECODE) $(PRIMER)/stock_test.cpp $(EMU_OBJS) Makefile | $(PRIMER_STOCK)
+$(PRIMER_STOCK_TEST): $(filter-out $(PRIMER_FLASH_RTL),$(PRIMER_STOCK_RTL)) $(PRIMER_STOCK)/flash.stamp $(DECODE) $(PRIMER)/stock_test.cpp \
+		boards/board_test.h $(EMU_OBJS) Makefile | $(PRIMER_STOCK)
 	rm -f $@
 	$(VERILATOR) --cc --exe --build -j $(VERILATOR_JOBS) --Mdir $(PRIMER_STOCK)/verilated$(PRIMER_STOCK_VARIANT) \
 		--top-module wikireader_primer20k_stock_soc \
@@ -341,7 +342,7 @@ $(OCB_BUILD)/epcs-boot.hex: FORCE | $(OCB_BUILD)
 	$(PYTHON) -c 'import sys; d = open(sys.argv[1], "rb").read(); assert len(d) == 65536; print("\n".join(f"{b:02x}" for b in d))' "$(FLASH)" > $@.tmp
 	@if ! cmp -s $@.tmp $@; then mv $@.tmp $@; else rm $@.tmp; fi
 
-$(OCB_TEST): $(OCB_RTL) $(OCB)/sim/cyclone_asmiblock.sv $(OCB)/system_test.cpp $(DECODE) $(EMU_OBJS) Makefile | $(OCB_BUILD)
+$(OCB_TEST): $(OCB_RTL) $(OCB)/sim/cyclone_asmiblock.sv $(OCB)/system_test.cpp boards/board_test.h $(DECODE) $(EMU_OBJS) Makefile | $(OCB_BUILD)
 	rm -f $@
 	$(VERILATOR) --cc --exe --build -j $(VERILATOR_JOBS) --Mdir $(OCB_BUILD)/verilated \
 		--top-module onechipbook12_system -Ibuild -O3 \
@@ -373,10 +374,12 @@ $(MISTER_SYS)/sd_card.sv: $(MISTER)/fetch-sys.sh | build
 	touch $@
 
 $(MISTER_TEST): $(filter-out $(PRIMER_FLASH_RTL),$(MISTER_RTL)) $(MISTER)/sim/altsyncram.sv $(MISTER)/system_test.cpp \
+		boards/board_test.h \
 		$(PRIMER_STOCK)/flash.stamp $(DECODE) Makefile
 	rm -f $@
 	$(VERILATOR) --cc --exe --build -j $(VERILATOR_JOBS) --Mdir $(MISTER_BUILD)/verilated \
 		--top-module mister_system -Ibuild -O3 -Wno-fatal -Wno-lint -Wno-style -Wno-MULTIDRIVEN \
+		-CFLAGS "-I$(abspath $(EMU)/src)" \
 		-o $(abspath $@) $(MISTER_RTL) $(MISTER)/sim/altsyncram.sv \
 		$(abspath $(MISTER)/system_test.cpp)
 

@@ -36,7 +36,7 @@ $(OPEN_DDR3_BUILD)/wikireader.fs: $(OPEN_DDR3_BUILD)/routed.json $(PRIMER)/ddr3_
 .PHONY: primer-stock-open-ddr3
 primer-stock-open-ddr3: $(OPEN_DDR3_BUILD)/wikireader.fs
 
-$(OPEN_DDR3_BUILD)/test: $(OPEN_DDR3_SRC)/.prepared $(filter-out $(PRIMER_FLASH_RTL),$(PRIMER_STOCK_RTL)) $(PRIMER_STOCK)/flash.stamp $(DECODE) $(PRIMER)/open_ddr3.sv $(PRIMER)/stock_test.cpp $(EMU_OBJS) Makefile $(PRIMER)/open_ddr3.mk | $(OPEN_DDR3_BUILD)
+$(OPEN_DDR3_BUILD)/test: $(OPEN_DDR3_SRC)/.prepared $(filter-out $(PRIMER_FLASH_RTL),$(PRIMER_STOCK_RTL)) $(PRIMER_STOCK)/flash.stamp $(DECODE) $(PRIMER)/open_ddr3.sv $(PRIMER)/stock_test.cpp boards/board_test.h $(EMU_OBJS) Makefile $(PRIMER)/open_ddr3.mk | $(OPEN_DDR3_BUILD)
 	$(VERILATOR) --cc --exe --build -j $(VERILATOR_JOBS) --Mdir $(OPEN_DDR3_BUILD)/verilated \
 		--top-module wikireader_primer20k_stock_soc -DPRIMER_OPEN_DDR3_SIM -DSYNTHESIS --timescale 1ns/100ps -Wno-fatal \
 		-GCACHE_INDEX_BITS=$(PRIMER_CACHE_INDEX_BITS) -GSD_DMA=$(PRIMER_SD_DMA) -Ibuild -I$(OPEN_DDR3_SRC)/rtl/ddr3 -O3 \

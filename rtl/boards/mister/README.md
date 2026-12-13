@@ -38,7 +38,7 @@ in reset until an image is mounted, and mounting another image restarts it.
 | `lane_ram.sv` | One byte lane of the fabric's internal RAM, inferred as M10K |
 | `quartus/` | The MiSTer project: `emu` (`WikiReader.sv`), project files, constraints and the PLL |
 | `fetch-sys.sh` | Fetches the MiSTer framework (`Template_MiSTer`) at a pinned commit |
-| `system_test.cpp`, `sim/altsyncram.sv` | Verilator boot test with SDRAM, HPS sector service and monitor models |
+| `system_test.cpp`, `sim/altsyncram.sv` | Verilator boot test with SDRAM (`../board_test.h`), HPS sector service and monitor models |
 | `vm/` | Lima VM and amd64 container for Quartus Prime Lite 17.0.2 under Rosetta |
 
 ### Video

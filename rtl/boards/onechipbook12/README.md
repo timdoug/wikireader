@@ -29,7 +29,7 @@ EPCS.
 | `rtl/wikireader_sdram.sv` | SDRAM controller behind the fabric's fetch, data and display ports |
 | `rtl/wikireader_ctp.sv`, `rtl/wikireader_row_scanner.sv` | The keyboard's touch reports and the VGA output's row scanner, shared with the MiSTer target |
 | `board.tcl`, `board.sdc`, `board.sh` | Quartus project, timing constraints and build script |
-| `system_test.cpp`, `sim/cyclone_asmiblock.sv` | Verilator boot test and EPCS model |
+| `system_test.cpp`, `../board_test.h`, `sim/cyclone_asmiblock.sv` | Verilator boot test, its shared SDRAM, card and console models, and the EPCS model |
 | `keyboard_test.sv` | Keyboard testbench |
 | `tools/ocb-epcs.c` | EPCS reader and writer for a USB-Blaster on the AS header |
 
