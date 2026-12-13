@@ -33,7 +33,7 @@ containerd:
   user: false
 
 mounts:
-- location: "~/wikireader/.claude/worktrees/mister"
+- location: "~/wikireader"
   writable: true
 - location: "/tmp/mister-quartus"
   writable: true

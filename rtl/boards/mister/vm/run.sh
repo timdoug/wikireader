@@ -2,7 +2,7 @@
 # Run a command in the amd64 Quartus container from the Mac:
 #   rtl/boards/mister/vm/run.sh quartus_sh --flow compile WikiReader
 #   rtl/boards/mister/vm/run.sh            (interactive shell)
-# The worktree and the current directory keep their Mac paths inside the
+# The repository and the current directory keep their Mac paths inside the
 # container.
 set -e
 vm=mister-quartus
