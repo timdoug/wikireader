@@ -48,6 +48,25 @@ static int kmsg_warnings(int kmsg)
     return warnings;
 }
 
+/* The largest order of the page allocator, MAX_PAGE_ORDER: /proc/buddyinfo
+ * has one free-block count for each order from 0 to it, after "Node 0, zone
+ * <name>". ARCH_FORCE_MAX_ORDER sets it, so it differs between kernels. */
+static int max_page_order(void)
+{
+    char line[512], *token;
+    int fields = 0;
+    FILE *f = fopen("/proc/buddyinfo", "r");
+
+    if (!f)
+        return -1;
+    if (!fgets(line, sizeof(line), f))
+        line[0] = '\0';
+    fclose(f);
+    for (token = strtok(line, " \t\n"); token; token = strtok(NULL, " \t\n"))
+        ++fields;
+    return fields > 4 ? fields - 5 : -1;
+}
+
 /* The traced child: map the ramfs file read-only and private. */
 static int child(void)
 {
@@ -72,7 +91,8 @@ int main(int argc, char **argv)
     extern char **environ;
     char data[4096];
     char *child_argv[] = {argv[0], "child", NULL};
-    size_t big = (size_t)sysconf(_SC_PAGESIZE) << 11;   /* MAX_PAGE_ORDER is 10 */
+    int order = max_page_order();
+    size_t big = (size_t)sysconf(_SC_PAGESIZE) << (order + 1);
     int kmsg, fd, status;
     pid_t pid;
     void *map;
@@ -84,6 +104,7 @@ int main(int argc, char **argv)
     CHECK(kmsg >= 0 && lseek(kmsg, 0, SEEK_END) >= 0);
 
     /* fixes/0045: twice the largest block fails with ENOMEM. */
+    CHECK(order >= 0);
     map = mmap(NULL, big, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     CHECK(map == MAP_FAILED && errno == ENOMEM);
     if (map != MAP_FAILED)

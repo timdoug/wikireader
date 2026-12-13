@@ -659,8 +659,9 @@ binary fails on the previous kernel, where the first intermediate unmap
 makes the older mapping disappear.
 
 `c33_nommu_warnings/1-1` covers two mmap paths whose only symptom is a
-kernel warning, read back from `/dev/kmsg`: an 8 MiB private mapping, twice
-the largest block of the page allocator (`fixes/0045`), and a ptraced
+kernel warning, read back from `/dev/kmsg`: a private mapping twice the
+largest block of the page allocator, whose order is read from
+`/proc/buddyinfo` (`fixes/0045`), and a ptraced
 child's read-only private mapping of a file in `/tmp`, which is ramfs
 without `CONFIG_SHMEM` (`fixes/0042`). Both mappings get the right result
 either way. On a kernel built without those two patches the test fails with
