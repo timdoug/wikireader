@@ -1,5 +1,5 @@
-// External memory for the OneChipBook-12: 32 MB of 16-bit SDR SDRAM on the
-// CPU clock, behind the fabric's fetch, data and display ports.
+// External memory for the OneChipBook-12 and MiSTer systems: 32 MB of 16-bit
+// SDR SDRAM on the CPU clock, behind the fabric's fetch, data and display ports.
 //
 // The SDRAM runs CAS latency 2 with sequential bursts of eight reads and
 // single-location writes. Each of the four banks keeps its last row open.
@@ -15,8 +15,8 @@
 // index stale, and a complete fill that no store to its line overlapped
 // clears the mark.
 //
-// Data: a write-through cache of 32 16-byte lines, direct mapped, in two M4K
-// blocks. An access looks up its line in the clock after it is accepted. A
+// Data: a write-through cache of 32 16-byte lines, direct mapped, in two block
+// RAMs. An access looks up its line in the clock after it is accepted. A
 // read hit's word goes out with d_early in that clock, and the hit is
 // answered in the clock after. A read miss reads the line as a burst of
 // eight, its own halfwords first, is answered once they arrive and keeps the
@@ -32,7 +32,7 @@
 // Display: v_req reads lines v_line and v_line + 1 into a block RAM whose
 // read port is clocked on the falling edge, so v_word follows v_index within
 // the cycle.
-module onechipbook12_sdram #(
+module wikireader_sdram #(
     // Clocks from a READ command leaving its register to its first beat in
     // the input register. CAS latency 2 puts the beat on the third edge
     // after the command is driven.
@@ -111,7 +111,7 @@ module onechipbook12_sdram #(
     wire [32:0] fetch_q;
     // A fill's writes take the line from op_addr, which holds until the
     // clock after the last beat.
-    onechipbook12_fetch_ram #(.DEVICE_FAMILY(DEVICE_FAMILY), .RAM_BLOCK_TYPE(RAM_BLOCK_TYPE)) fetch_ram (
+    wikireader_sdram_fetch_ram #(.DEVICE_FAMILY(DEVICE_FAMILY), .RAM_BLOCK_TYPE(RAM_BLOCK_TYPE)) fetch_ram (
         .clk(clk), .we(fill_we), .waddr({op_addr[7:4], fill_waddr}),
         .wdata({op_addr[24:8], beat_data}),
         .raddr(i_addr[7:1]), .q(fetch_q)
@@ -195,7 +195,7 @@ module onechipbook12_sdram #(
     wire store_update = look_valid && look_write && look_hit;
     wire [3:0] store_lanes = (look_size == 0 ? 4'b0001 : look_size == 1 ? 4'b0011 : 4'b1111)
                              << look_addr[1:0];
-    onechipbook12_cache_ram #(.DEVICE_FAMILY(DEVICE_FAMILY), .RAM_BLOCK_TYPE(RAM_BLOCK_TYPE)) cache_ram (
+    wikireader_sdram_cache_ram #(.DEVICE_FAMILY(DEVICE_FAMILY), .RAM_BLOCK_TYPE(RAM_BLOCK_TYPE)) cache_ram (
         .clk(clk), .we(store_update || cache_we),
         .waddr(store_update ? look_addr[8:2] : {op_addr[8:4], cache_waddr}),
         .lanes(store_update ? store_lanes : cache_lanes),
@@ -672,7 +672,7 @@ endmodule
 
 // The data cache's 128 words, with a byte-enabled write port and a read
 // port registered from its address. Quartus gets an explicit altsyncram.
-module onechipbook12_cache_ram #(
+module wikireader_sdram_cache_ram #(
     parameter DEVICE_FAMILY = "Cyclone",
     parameter RAM_BLOCK_TYPE = "M4K"
 ) (
@@ -716,7 +716,7 @@ endmodule
 // The fetch cache's 128 halfwords, each with address bits 24:8, in one
 // block RAM of 36-bit words. The read port is registered from its address
 // and returns the old word when the write port writes it on the same edge.
-module onechipbook12_fetch_ram #(
+module wikireader_sdram_fetch_ram #(
     parameter DEVICE_FAMILY = "Cyclone",
     parameter RAM_BLOCK_TYPE = "M4K"
 ) (

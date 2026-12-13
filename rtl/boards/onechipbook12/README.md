@@ -8,23 +8,26 @@ microSD slot and an EPCS4 configuration flash. The board's SDRAM matches
 the S1C33E07's memory interface, so this target is the original machine
 without a cache.
 
-This directory holds the board build: the shared fabric from
-`../tang_primer_20k/top.sv` with this board's SDRAM controller, boot flash,
-VGA output and keyboard, its simulation, the Quartus project, and a tool
-that writes the EPCS.
+This directory holds the board build: the SDRAM system it shares with the
+MiSTer target (`rtl/wikireader_sdram_system.sv`, the fabric of
+`rtl/wikireader_fabric.sv` with the SDRAM controller of
+`rtl/wikireader_sdram.sv`) and this board's boot flash, VGA output and
+keyboard, its simulation, the Quartus project, and a tool that writes the
+EPCS.
 
 ## Board build
 
 | File | Contents |
 | --- | --- |
 | `top.sv` | Pins and PLL1: the CPU and the SDRAM clock pin at 42.95 MHz (crystal × 2), the VGA pixel clock at 64.43 MHz (× 3) |
-| `system.sv` | The fabric, SDRAM controller, VGA output and keyboard, up to the pins |
-| `sdram.sv` | SDRAM controller behind the fabric's fetch, data and display ports |
+| `system.sv` | The SDRAM system, VGA output and keyboard, up to the pins |
 | `epcs_flash.sv` | The guest's boot flash in the EPCS4 |
 | `vga_1024x768.sv` | 1024×768 VGA with the guest image at three times its size |
 | `keyboard.sv` | PS/2 keyboard as the WikiReader's buttons and touch panel |
 | `lane_ram.sv` | One byte lane of the internal RAM, an explicit `altsyncram` |
 | `rtl/c33_core_mc.sv` | The multi-cycle CPU core this board builds |
+| `rtl/wikireader_sdram.sv` | SDRAM controller behind the fabric's fetch, data and display ports |
+| `rtl/wikireader_ctp.sv`, `rtl/wikireader_row_scanner.sv` | The keyboard's touch reports and the VGA output's row scanner, shared with the MiSTer target |
 | `board.tcl`, `board.sdc`, `board.sh` | Quartus project, timing constraints and build script |
 | `system_test.cpp`, `sim/cyclone_asmiblock.sv` | Verilator boot test and EPCS model |
 | `keyboard_test.sv` | Keyboard testbench |

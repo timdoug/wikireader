@@ -1,4 +1,6 @@
-// Tang Primer 20K Dock and the shared fabric behind its pins.
+// The WikiReader fabric of every FPGA board: the C33 core, internal RAM,
+// the boot ROM, the I/O block, the LCD controller, and ports for a board's
+// external memory, display scanner, SD card and console.
 //
 // The core's fetch port reads internal RAM, the boot ROM and the external
 // memory cache. The data port is shared with the SD card DMA controller
@@ -10,7 +12,7 @@
 // scan_load the first clock of a group's first dot, and scan_row_start the
 // first clock of each line that shows a guest row, with scan_y holding the
 // row (see panel_480x272.sv).
-module wikireader_primer20k_soc #(
+module wikireader_fabric #(
     parameter STOCK_BOOT = 0,
     parameter RUNTIME_IO = 1,
     parameter GOWIN_RAM = 0,
@@ -131,7 +133,10 @@ module wikireader_primer20k_soc #(
         .retire_valid(retire_valid), .retire_pc(retire_pc), .retire_pair(), .retire_prefix(),
         .retire_insn(retire_insn),
         .extended(1'b0), .i_fault(1'b0), .i_cause(4'd0), .d_fault(1'b0), .d_cause(4'd0),
-        .d_xlat_ok(1'b1), .d_paddr(32'd0), .mem_idle(1'b1)
+        .d_xlat_ok(1'b1), .d_paddr(32'd0), .mem_idle(1'b1),
+        .i_user(), .d_access(), .d_user(), .d_probe(), .d_phys(), .xlat_on(), .ptbr_value(),
+        .tlb_flush(), .walk_abort(), .fault_clear(), .fetch_restart(), .double_fault(),
+        .df_pc(), .df_psr(), .df_address(), .df_vector(), .df_stage()
     );
     assign led_n = {~fault, ~sleeping};
 
@@ -523,46 +528,4 @@ module wikireader_primer20k_soc #(
                 io_data <= 0;
         end
     end
-endmodule
-
-module wikireader_primer20k #(
-    parameter STOCK_BOOT = 0
-) (
-    input  wire       clk, reset_n,
-    output wire [1:0] led_n,
-    output wire       lcd_dclk, lcd_de, lcd_hs, lcd_vs, lcd_bl,
-    output wire [4:0] lcd_r,
-    output wire [5:0] lcd_g,
-    output wire [4:0] lcd_b,
-    input  wire [2:0] button_n,
-    input  wire       uart_rx, sd_miso,
-    output wire       uart_tx, sd_clk, sd_mosi, sd_cs_n
-);
-    wire [1:0] core_led_n;
-    wire ext_valid, reset, white, black, fetch, load, row_start;
-    wire [7:0] x, y, fetch_x;
-    assign led_n = {core_led_n[1] && !ext_valid, core_led_n[0]};
-    panel_480x272 #(.DIV(3)) panel (
-        .clk(clk), .reset(reset), .dclk(lcd_dclk), .de(lcd_de), .hs(lcd_hs), .vs(lcd_vs),
-        .white(white), .guest_x(x), .guest_y(y), .guest_black(black),
-        .fetch(fetch), .fetch_x(fetch_x), .load(load), .row_start(row_start)
-    );
-    assign lcd_bl = !reset;
-    assign {lcd_r, lcd_g, lcd_b} = {16{white}};
-    // The splash build stops at the first external RAM access. The DDR3
-    // top includes the runtime I/O that runs after the loader.
-    wikireader_primer20k_soc #(.STOCK_BOOT(STOCK_BOOT), .RUNTIME_IO(0)) soc (
-        .clk(clk), .reset_n(reset_n), .reset(reset), .led_n(core_led_n),
-        .scan_fetch(fetch), .scan_load(load), .scan_row_start(row_start),
-        .scan_fetch_x(fetch_x), .scan_x(x), .scan_y(y), .scan_black(black),
-        .buttons(~button_n), .uart_rx(uart_rx), .touch_rx(1'b1), .uart_tx(uart_tx),
-        .sd_miso(sd_miso), .sd_clk(sd_clk), .sd_mosi(sd_mosi), .sd_cs_n(sd_cs_n),
-        .sd_link_strobe(), .sd_link_tx(), .sd_link_ready(1'b0), .sd_link_rx(8'h00),
-        .ext_i_req(), .ext_i_addr(), .ext_i_ready(1'b0), .ext_i_rdata(16'b0), .ext_i_upper(16'b0),
-        .ext_d_valid(ext_valid), .ext_d_write(), .ext_d_addr(), .ext_d_size(), .ext_d_wdata(),
-        .ext_d_busy(1'b0), .ext_d_store_busy(1'b0), .ext_d_ready(1'b0), .ext_d_early(1'b0),
-        .ext_d_rdata(32'b0),
-        .ext_v_req(), .ext_v_line(), .ext_v_base(21'b0), .ext_v_valid(2'b0), .ext_v_index(), .ext_v_word(32'b0),
-        .retire_valid(), .retire_pc()
-    );
 endmodule

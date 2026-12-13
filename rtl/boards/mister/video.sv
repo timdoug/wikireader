@@ -9,10 +9,10 @@
 // rows; the vertical sync spans lines 227-229.
 //
 // One row of a two-row buffer is filled during the line before it shows:
-// at pixel 240 of that line, the scanner drives the fabric's scan inputs
-// with two clocks per dot, scan_row_start, LEAD clocks for the display's
-// external-memory read, then the 240 dots. That takes 2 * 240 + LEAD
-// clocks of the 1,440 clocks left in the line.
+// at pixel 240 of that line, wikireader_row_scanner drives the fabric's
+// scan inputs with two clocks per dot, scan_row_start, LEAD clocks for the
+// display's external-memory read, then the 240 dots. That takes 2 * 240 +
+// LEAD clocks of the 1,440 clocks left in the line.
 module mister_video #(
     parameter integer LEAD = 128,
     parameter integer PIXEL_CLOCKS = 10
@@ -20,7 +20,7 @@ module mister_video #(
     input  wire       clk, reset,
     output wire       scan_fetch, scan_load, scan_row_start,
     output wire [7:0] scan_fetch_x, scan_x,
-    output reg  [7:0] scan_y,
+    output wire [7:0] scan_y,
     input  wire       scan_black,
     // The input pointer, drawn inverted as a cross seven dots wide.
     input  wire [7:0] pointer_x, pointer_y,
@@ -97,39 +97,13 @@ module mister_video #(
     // ------------------------------------------------------------------
     // Fabric scanner
     // ------------------------------------------------------------------
-    reg scanning;
-    reg [9:0] count;
-
-    // count runs from scan_row_start. The fetch dot runs eight dots ahead
-    // of the stored dot, and a dot lasts two clocks.
-    wire [9:0] from_fetch = count - 10'(LEAD - 16);
-    wire [9:0] from_dot = count - 10'(LEAD);
-    wire fetching = scanning && count >= 10'(LEAD - 16);
-    wire showing = scanning && count >= 10'(LEAD);
-    assign scan_fetch_x = from_fetch[8:1];
-    assign scan_x = from_dot[8:1];
-    assign scan_row_start = scanning && count == 0;
-    assign scan_fetch = fetching && !from_fetch[0] && from_fetch[8:1] < 240 &&
-                        from_fetch[5:1] == 0;
-    assign scan_load = showing && !from_dot[0] && from_dot[5:1] == 0;
-    wire store = showing && from_dot[0];
-
-    always @(posedge clk) begin
+    wire store;
+    wikireader_row_scanner #(.LEAD(LEAD)) scanner (
+        .clk(clk), .reset(reset), .start(request), .row(request_row),
+        .scan_fetch(scan_fetch), .scan_load(scan_load), .scan_row_start(scan_row_start),
+        .scan_fetch_x(scan_fetch_x), .scan_x(scan_x), .scan_y(scan_y), .store(store)
+    );
+    always @(posedge clk)
         if (store)
             row_buffer[{scan_y[0], scan_x}] <= scan_black;
-        if (scanning) begin
-            count <= count + 10'd1;
-            if (store && scan_x == 239)
-                scanning <= 0;
-        end
-        if (request) begin
-            scanning <= 1;
-            count <= 0;
-            scan_y <= request_row;
-        end
-        if (reset) begin
-            scanning <= 0;
-            count <= 0;
-        end
-    end
 endmodule

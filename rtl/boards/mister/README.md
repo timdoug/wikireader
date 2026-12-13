@@ -5,9 +5,10 @@ DE10-Nano (Intel Cyclone V **5CSEBA6U23I7**: 41,910 ALMs, 553 M10K
 blocks, a dual-core ARM HPS running Linux) with add-on boards. The SDRAM
 module is required for this target. Its 16-bit SDR SDRAM has the same 13 row bits, 4
 banks and 512 (or more) columns as the 32 MB on the WikiReader's own
-board, so the OneChipBook-12's SDRAM controller drives it unchanged.
+board, so the SDRAM controller written for the OneChipBook-12 (`rtl/wikireader_sdram.sv`)
+drives it unchanged.
 
-The core is the shared fabric from `../tang_primer_20k/top.sv` with the full
+The core is the shared fabric (`rtl/wikireader_fabric.sv`) with the full
 pipelined C33 core at 60 MHz, the S1C33E07's own clock under Grifo. The
 fabric's peripherals reach the MiSTer framework as follows.
 
@@ -30,10 +31,10 @@ in reset until an image is mounted, and mounting another image restarts it.
 
 | File | Contents |
 | --- | --- |
-| `system.sv` | The fabric, SDRAM controller, SD card, video and input, up to the framework's ports |
-| `video.sv` | 15 kHz video timing and the scanner that reads guest rows from the fabric |
+| `system.sv` | The SDRAM system shared with the OneChipBook-12 (`rtl/wikireader_sdram_system.sv`), SD card, video and input, up to the framework's ports |
+| `video.sv` | 15 kHz video timing, with guest rows read from the fabric by `rtl/wikireader_row_scanner.sv` |
 | `sd_card.sv`, `make-sd-card.py` | MiSTer's SPI-mode SD card brought to the SD specification for Linux, and the script that derives it |
-| `input.sv` | Keyboard, mouse and joystick events as buttons and touch-panel reports |
+| `input.sv` | Keyboard, mouse and joystick events as buttons and touch-panel reports (`rtl/wikireader_ctp.sv`) |
 | `lane_ram.sv` | One byte lane of the fabric's internal RAM, inferred as M10K |
 | `quartus/` | The MiSTer project: `emu` (`WikiReader.sv`), project files, constraints and the PLL |
 | `fetch-sys.sh` | Fetches the MiSTer framework (`Template_MiSTer`) at a pinned commit |

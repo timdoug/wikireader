@@ -58,29 +58,10 @@ module kv260_linux_io #(
         end
     end
 
-    // A fractional divider enables the timers on TIMER_HZ of every
-    // CLOCK_HZ clocks, counted in kHz.
-    localparam integer TIMER_KHZ = TIMER_HZ / 1000, CLOCK_KHZ = CLOCK_HZ / 1000;
     wire timer_tick;
-    generate if (TIMER_HZ == CLOCK_HZ) begin : timer_at_clock
-        assign timer_tick = 1;
-    end else begin : timer_divided
-        reg [31:0] timer_phase;
-        reg tick;
-        always @(posedge clk) begin
-            if (reset) begin
-                timer_phase <= 0;
-                tick <= 0;
-            end else if (timer_phase + TIMER_KHZ >= CLOCK_KHZ) begin
-                timer_phase <= timer_phase + TIMER_KHZ - CLOCK_KHZ;
-                tick <= 1;
-            end else begin
-                timer_phase <= timer_phase + TIMER_KHZ;
-                tick <= 0;
-            end
-        end
-        assign timer_tick = tick;
-    end endgenerate
+    wikireader_timer_tick #(.CLOCK_HZ(CLOCK_HZ), .TIMER_HZ(TIMER_HZ)) timer_divider (
+        .clk(clk), .reset(reset), .tick(timer_tick)
+    );
 
     // ------------------------------------------------------------------
     // Serial channel 0, timers and interrupt controller

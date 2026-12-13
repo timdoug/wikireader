@@ -34,8 +34,8 @@ BUILD := build
 SOC_RTL := c33_core.sv wikireader_boot_io.sv wikireader_console.sv wikireader_gpio.sv \
 	wikireader_spi.sv wikireader_flash.sv wikireader_timer16.sv wikireader_itc.sv \
 	wikireader_sd_dma.sv wikireader_reg_ram.sv wikireader_lcdc.sv \
-	boards/tang_primer_20k/top.sv boards/tang_primer_20k/panel_480x272.sv \
-	build/primer-stock/flash_payload.sv boards/tang_primer_20k/i2c_byte.sv \
+	wikireader_fabric.sv boards/tang_primer_20k/panel_480x272.sv \
+	build/primer-stock/flash_payload.sv wikireader_ctp.sv boards/tang_primer_20k/i2c_byte.sv \
 	boards/tang_primer_20k/gt911.sv boards/tang_primer_20k/touch_input.sv \
 	boards/tang_primer_20k/ddr3_cache.sv boards/tang_primer_20k/stock_soc.sv
 KV260_RTL := rtl/kv260_sd_card.sv rtl/kv260_l2.sv rtl/kv260_uart.sv rtl/kv260_wikireader.sv

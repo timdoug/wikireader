@@ -97,7 +97,7 @@ module wikireader_primer20k_stock_soc #(
     );
     assign lcd_bl = !fabric_reset;
     assign {lcd_r, lcd_g, lcd_b} = {16{white}};
-    wikireader_primer20k_soc #(
+    wikireader_fabric #(
         .WIDE_FETCH(WIDE_FETCH), .PIPE_RAM_WRITE(PIPE_RAM_WRITE), .STOCK_BOOT(1), .GOWIN_RAM(GOWIN_RAM), .SD_DMA(SD_DMA), .SD_LINK(SD_LINK),
         .CLOCK_HZ(CLOCK_HZ), .TIMER_HZ(TIMER_HZ)
     ) soc (
@@ -123,7 +123,7 @@ module wikireader_primer20k_stock_soc #(
         .v_req(v_req), .v_line(v_line), .v_base(v_base), .v_valid(v_valid), .v_index(v_index), .v_word(v_word),
         .app_clk(app_clk), .app_calibrated(app_calibrated),
         .app_cmd_ready(app_cmd_ready), .app_wr_ready(app_wr_ready), .app_cmd_en(app_cmd_en),
-        .app_wr_en(app_wr_en), .app_cmd(app_cmd), .app_addr(app_addr),
+        .app_wr_en(app_wr_en), .app_cmd(app_cmd), .app_addr(app_addr), .app_line(),
         .app_wdata(app_wdata), .app_mask(app_mask), .app_rd_valid(app_rd_valid),
         .app_rdata(app_rdata)
     );

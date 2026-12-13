@@ -9,8 +9,9 @@ set_global_assignment -name DEVICE EP1C12Q240C8
 set_global_assignment -name TOP_LEVEL_ENTITY onechipbook12_top
 foreach f {c33_core_mc.sv wikireader_boot_io.sv wikireader_console.sv wikireader_gpio.sv
            wikireader_spi.sv wikireader_timer16.sv wikireader_itc.sv wikireader_sd_dma.sv
-           wikireader_reg_ram.sv wikireader_lcdc.sv primer_top.sv panel_480x272.sv
-           epcs_flash.sv sdram.sv vga_1024x768.sv keyboard.sv lane_ram.sv system.sv top.sv} {
+           wikireader_reg_ram.sv wikireader_lcdc.sv wikireader_fabric.sv wikireader_sdram.sv
+           wikireader_sdram_system.sv wikireader_ctp.sv wikireader_row_scanner.sv epcs_flash.sv
+           vga_1024x768.sv keyboard.sv lane_ram.sv system.sv top.sv} {
     set_global_assignment -name SYSTEMVERILOG_FILE $f
 }
 set_global_assignment -name SEARCH_PATH .

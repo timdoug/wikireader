@@ -1,0 +1,86 @@
+// The fabric (wikireader_fabric.sv) with SDR SDRAM as its external memory
+// (wikireader_sdram.sv): the system of the OneChipBook-12 and MiSTer
+// boards. The fabric is built with the stock boot path from the MBR flash
+// image, SD DMA on its SPI pins, and internal RAM in the board's
+// fabric_lane_ram. The display scanner, the input devices and the SD card
+// sit on the board's side of the ports.
+module wikireader_sdram_system #(
+    parameter integer CLOCK_HZ = 60000000,
+    parameter SHARED_REG_RAM = 0,
+    parameter [5:0] TIMER_CHANNELS = 6'h3f,
+    parameter integer READ_LATENCY = 3,
+    parameter integer INIT_CLOCKS = 10000,
+    parameter integer REFRESH_CLOCKS = 320,
+    parameter DEVICE_FAMILY = "Cyclone",
+    parameter RAM_BLOCK_TYPE = "M4K"
+) (
+    input  wire        clk, reset_n,
+    output wire        reset,
+    output wire [1:0]  led_n,
+
+    input  wire        scan_fetch, scan_load, scan_row_start,
+    input  wire [7:0]  scan_fetch_x, scan_x, scan_y,
+    output wire        scan_black,
+
+    input  wire [2:0]  buttons,
+    input  wire        uart_rx, touch_rx, sd_miso,
+    output wire        uart_tx, sd_clk, sd_mosi, sd_cs_n,
+
+    output wire        sd_cke, sd_cs_n_ram, sd_ras_n, sd_cas_n, sd_we_n,
+    output wire [1:0]  sd_ba,
+    output wire [12:0] sd_a,
+    output wire [1:0]  sd_dqm,
+    output wire [15:0] sd_dq_out,
+    output wire        sd_dq_oe,
+    input  wire [15:0] sd_dq_in,
+
+    output wire        retire_valid,
+    output wire [31:0] retire_pc
+);
+    wire i_req, i_ready, d_valid, d_write, d_busy, d_store_busy, d_ready, d_early;
+    wire [24:0] i_addr, d_addr;
+    wire [15:0] i_rdata;
+    wire [1:0] d_size;
+    wire [31:0] d_wdata, d_rdata;
+    wire v_req;
+    wire [20:0] v_line, v_base;
+    wire [1:0] v_valid;
+    wire [2:0] v_index;
+    wire [31:0] v_word;
+
+    wikireader_fabric #(
+        .STOCK_BOOT(1), .SD_DMA(1), .LANE_RAM(1), .SHARED_REG_RAM(SHARED_REG_RAM),
+        .TIMER_CHANNELS(TIMER_CHANNELS), .CLOCK_HZ(CLOCK_HZ)
+    ) fabric (
+        .clk(clk), .reset_n(reset_n), .reset(reset), .led_n(led_n),
+        .scan_fetch(scan_fetch), .scan_load(scan_load), .scan_row_start(scan_row_start),
+        .scan_fetch_x(scan_fetch_x), .scan_x(scan_x), .scan_y(scan_y), .scan_black(scan_black),
+        .buttons(buttons), .uart_rx(uart_rx), .touch_rx(touch_rx), .uart_tx(uart_tx),
+        .sd_miso(sd_miso), .sd_clk(sd_clk), .sd_mosi(sd_mosi), .sd_cs_n(sd_cs_n),
+        .sd_link_strobe(), .sd_link_tx(), .sd_link_ready(1'b0), .sd_link_rx(8'h00),
+        .ext_i_req(i_req), .ext_i_addr(i_addr), .ext_i_ready(i_ready), .ext_i_rdata(i_rdata),
+        .ext_i_upper(16'b0),
+        .ext_d_valid(d_valid), .ext_d_write(d_write), .ext_d_addr(d_addr), .ext_d_size(d_size),
+        .ext_d_wdata(d_wdata), .ext_d_busy(d_busy), .ext_d_store_busy(d_store_busy),
+        .ext_d_ready(d_ready), .ext_d_early(d_early), .ext_d_rdata(d_rdata),
+        .ext_v_req(v_req), .ext_v_line(v_line), .ext_v_base(v_base), .ext_v_valid(v_valid),
+        .ext_v_index(v_index), .ext_v_word(v_word),
+        .retire_valid(retire_valid), .retire_pc(retire_pc)
+    );
+
+    wikireader_sdram #(
+        .READ_LATENCY(READ_LATENCY), .INIT_CLOCKS(INIT_CLOCKS), .REFRESH_CLOCKS(REFRESH_CLOCKS),
+        .DEVICE_FAMILY(DEVICE_FAMILY), .RAM_BLOCK_TYPE(RAM_BLOCK_TYPE)
+    ) sdram (
+        .clk(clk), .reset(reset),
+        .i_req(i_req), .i_addr(i_addr), .i_ready(i_ready), .i_rdata(i_rdata),
+        .d_valid(d_valid), .d_write(d_write), .d_addr(d_addr), .d_size(d_size),
+        .d_wdata(d_wdata), .d_busy(d_busy), .d_store_busy(d_store_busy), .d_ready(d_ready),
+        .d_early(d_early), .d_rdata(d_rdata),
+        .v_req(v_req), .v_line(v_line), .v_base(v_base), .v_valid(v_valid),
+        .v_index(v_index), .v_word(v_word),
+        .sd_cke(sd_cke), .sd_cs_n(sd_cs_n_ram), .sd_ras_n(sd_ras_n), .sd_cas_n(sd_cas_n),
+        .sd_we_n(sd_we_n), .sd_ba(sd_ba), .sd_a(sd_a), .sd_dqm(sd_dqm),
+        .sd_dq_out(sd_dq_out), .sd_dq_oe(sd_dq_oe), .sd_dq_in(sd_dq_in)
+    );
+endmodule

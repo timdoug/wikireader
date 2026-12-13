@@ -25,8 +25,9 @@ PRIMER_TOP := wikireader_primer20k
 BOOT_IO_RTL := wikireader_boot_io.sv wikireader_console.sv wikireader_gpio.sv \
 	wikireader_spi.sv wikireader_flash.sv wikireader_timer16.sv wikireader_itc.sv wikireader_sd_dma.sv \
 	wikireader_reg_ram.sv
-PRIMER_RTL := $(RTL) $(BOOT_IO_RTL) wikireader_lcdc.sv $(PRIMER)/top.sv $(PRIMER)/panel_480x272.sv
-PRIMER_TOUCH_RTL := $(PRIMER)/i2c_byte.sv $(PRIMER)/gt911.sv $(PRIMER)/touch_input.sv
+PRIMER_RTL := $(RTL) $(BOOT_IO_RTL) wikireader_lcdc.sv wikireader_fabric.sv $(PRIMER)/top.sv \
+	$(PRIMER)/panel_480x272.sv
+PRIMER_TOUCH_RTL := wikireader_ctp.sv $(PRIMER)/i2c_byte.sv $(PRIMER)/gt911.sv $(PRIMER)/touch_input.sv
 PRIMER_STOCK_RTL = $(PRIMER_RTL) $(PRIMER_FLASH_RTL) $(PRIMER_TOUCH_RTL) $(PRIMER)/ddr3_cache.sv $(PRIMER)/stock_soc.sv
 PRIMER_PART := GW2A-LV18PG256C8/I7
 PRIMER_FAMILY := GW2A-18C
@@ -319,13 +320,18 @@ build/primer-sd-dma-test.vvp: $(PRIMER)/sd_dma_test.sv wikireader_sd_dma.sv | bu
 primer-sd-dma-test: build/primer-sd-dma-test.vvp
 	$(VVP) $<
 
-# OneChipBook-12: the fabric with the board's SDRAM controller, EPCS boot
-# flash bridge and VGA output, booted from FLASH through Grifo against CARD.
+# The fabric with SDR SDRAM, the system of the OneChipBook-12 and MiSTer,
+# with their keyboards' touch reports and their displays' row scanner.
+SDRAM_SYSTEM_RTL := wikireader_fabric.sv wikireader_sdram.sv wikireader_sdram_system.sv wikireader_ctp.sv \
+	wikireader_row_scanner.sv
+
+# OneChipBook-12: the SDRAM system with the board's EPCS boot flash bridge,
+# PS/2 keyboard and VGA output, booted from FLASH through Grifo against CARD.
 OCB := boards/onechipbook12
 OCB_BUILD := build/onechipbook12
 OCB_RTL := c33_core_mc.sv $(filter-out wikireader_flash.sv,$(BOOT_IO_RTL)) wikireader_lcdc.sv \
-	$(PRIMER)/top.sv $(PRIMER)/panel_480x272.sv \
-	$(OCB)/epcs_flash.sv $(OCB)/sdram.sv $(OCB)/vga_1024x768.sv $(OCB)/keyboard.sv $(OCB)/lane_ram.sv $(OCB)/system.sv
+	$(SDRAM_SYSTEM_RTL) \
+	$(OCB)/epcs_flash.sv $(OCB)/vga_1024x768.sv $(OCB)/keyboard.sv $(OCB)/lane_ram.sv $(OCB)/system.sv
 OCB_TEST := $(OCB_BUILD)/test
 
 $(OCB_BUILD): | build
@@ -345,7 +351,7 @@ $(OCB_TEST): $(OCB_RTL) $(OCB)/sim/cyclone_asmiblock.sv $(OCB)/system_test.cpp $
 onechipbook12-test: $(OCB_TEST) $(PRIMER_STOCK)/boot.hex $(PRIMER_STOCK)/ram.hex $(OCB_BUILD)/epcs-boot.hex
 	$(OCB_TEST) $(OCB_TEST_FLAGS) "$(CARD)" $(OCB_BUILD)/guest.pgm $(OCB_BUILD)/screen.pgm
 
-build/onechipbook12-keyboard-test.vvp: $(OCB)/keyboard_test.sv $(OCB)/keyboard.sv | build
+build/onechipbook12-keyboard-test.vvp: $(OCB)/keyboard_test.sv $(OCB)/keyboard.sv wikireader_ctp.sv | build
 	$(IVERILOG) -g2012 -Wall -Wno-timescale -s onechipbook12_keyboard_test -o $@ $^
 
 onechipbook12-keyboard-test: build/onechipbook12-keyboard-test.vvp
@@ -358,7 +364,7 @@ MISTER := boards/mister
 MISTER_BUILD := build/mister
 MISTER_SYS := $(MISTER_BUILD)/Template_MiSTer/sys
 MISTER_RTL := $(RTL) $(BOOT_IO_RTL) $(PRIMER_FLASH_RTL) wikireader_lcdc.sv \
-	$(PRIMER)/top.sv $(PRIMER)/panel_480x272.sv $(OCB)/sdram.sv \
+	$(SDRAM_SYSTEM_RTL) \
 	$(MISTER)/sd_card.sv $(MISTER)/lane_ram.sv $(MISTER)/input.sv $(MISTER)/video.sv $(MISTER)/system.sv
 MISTER_TEST := $(MISTER_BUILD)/test
 

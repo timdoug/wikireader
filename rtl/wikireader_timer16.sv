@@ -161,3 +161,34 @@ module wikireader_timer16 #(
         end
     end endgenerate
 endmodule
+
+// The timers' clock enable: high on TIMER_HZ of every CLOCK_HZ clocks, from
+// a fractional divider counted in kHz, and always high when the two match.
+module wikireader_timer_tick #(
+    parameter integer CLOCK_HZ = 60000000,
+    parameter integer TIMER_HZ = CLOCK_HZ
+) (
+    input  wire clk, reset,
+    output wire tick
+);
+    localparam integer TIMER_KHZ = TIMER_HZ / 1000, CLOCK_KHZ = CLOCK_HZ / 1000;
+    generate if (TIMER_HZ == CLOCK_HZ) begin : timer_at_clock
+        assign tick = 1;
+    end else begin : timer_divided
+        reg [31:0] timer_phase;
+        reg divided;
+        always @(posedge clk) begin
+            if (reset) begin
+                timer_phase <= 0;
+                divided <= 0;
+            end else if (timer_phase + TIMER_KHZ >= CLOCK_KHZ) begin
+                timer_phase <= timer_phase + TIMER_KHZ - CLOCK_KHZ;
+                divided <= 1;
+            end else begin
+                timer_phase <= timer_phase + TIMER_KHZ;
+                divided <= 0;
+            end
+        end
+        assign tick = divided;
+    end endgenerate
+endmodule

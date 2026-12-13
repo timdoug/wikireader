@@ -444,26 +444,26 @@ int main(int argc, char **argv)
             break;
         }
         if (kernel_started) {
-            unsigned step = sys.rootp->onechipbook12_system__DOT__soc__DOT__core__DOT__profile_state & 31;
+            unsigned step = sys.rootp->onechipbook12_system__DOT__soc__DOT__fabric__DOT__core__DOT__profile_state & 31;
             ++state_clocks[step];
             if (step == 3 || step == 4) {
-                uint32_t address = sys.rootp->onechipbook12_system__DOT__soc__DOT__core__DOT__profile_addr;
+                uint32_t address = sys.rootp->onechipbook12_system__DOT__soc__DOT__fabric__DOT__core__DOT__profile_addr;
                 int region = address >= 0x10000000 ? 2 : (address >> 20) == 3 ? 1 : 0;
                 ++memory_clocks[step - 3][region];
                 if (step == 3)
-                    ++issue_clocks[sys.rootp->onechipbook12_system__DOT__soc__DOT__core__DOT__profile_mem & 1][region];
+                    ++issue_clocks[sys.rootp->onechipbook12_system__DOT__soc__DOT__fabric__DOT__core__DOT__profile_mem & 1][region];
             }
             retired += sys.retire_valid;
-            unsigned lookup = sys.rootp->onechipbook12_system__DOT__sdram__DOT__profile_lookup;
-            ++redirects[sys.rootp->onechipbook12_system__DOT__soc__DOT__core__DOT__profile_redirect & 15];
+            unsigned lookup = sys.rootp->onechipbook12_system__DOT__soc__DOT__sdram__DOT__profile_lookup;
+            ++redirects[sys.rootp->onechipbook12_system__DOT__soc__DOT__fabric__DOT__core__DOT__profile_redirect & 15];
             if (step == 1 || step == 30 || step == 31)
-                ++fetch_wait[sys.rootp->onechipbook12_system__DOT__sdram__DOT__profile_sdram & 15];
+                ++fetch_wait[sys.rootp->onechipbook12_system__DOT__soc__DOT__sdram__DOT__profile_sdram & 15];
             if (lookup & 2)
                 ++read_lookups[lookup & 1];
-            unsigned mem = sys.rootp->onechipbook12_system__DOT__soc__DOT__core__DOT__profile_mem;
+            unsigned mem = sys.rootp->onechipbook12_system__DOT__soc__DOT__fabric__DOT__core__DOT__profile_mem;
             if (mem & 4)
                 ++memory_ops[mem & 3];
-            ext_steps += sys.rootp->onechipbook12_system__DOT__soc__DOT__core__DOT__profile_ext;
+            ext_steps += sys.rootp->onechipbook12_system__DOT__soc__DOT__fabric__DOT__core__DOT__profile_ext;
         }
         if (sys.retire_valid) {
             last_pc = sys.retire_pc;

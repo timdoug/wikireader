@@ -120,6 +120,16 @@ both at boot and after typing `apple`. For the live SDL2 panel, run
 
 ## FPGA board
 
+The fabric of every FPGA target is `wikireader_fabric.sv`: the core,
+internal RAM, the boot ROM, the I/O block and the LCD controller, with ports
+for the board's external memory, display scanner, SD card and console.
+`wikireader_sdram_system.sv` (the fabric with SDR SDRAM),
+`wikireader_ctp.sv` (touch reports from a keyboard) and
+`wikireader_row_scanner.sv` (guest rows for a display) are common to the
+[OneChipBook-12](boards/onechipbook12/README.md) and
+[MiSTer](boards/mister/README.md) targets. The
+[KV260](../kv260/README.md) WikiReader design wraps the Primer's stock SoC.
+
 The [Tang Primer 20K Dock target](boards/tang_primer_20k/README.md) drives a
 4.3-inch RGB panel. Its C33 display test writes the same LCD controller
 addresses and 1-bit framebuffer format as Grifo. A separate stock-loader

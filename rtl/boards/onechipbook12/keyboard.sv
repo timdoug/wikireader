@@ -9,7 +9,7 @@
 //                  arrow keys pressed meanwhile drag the touch
 //   Esc            hides the pointer until the next arrow key
 //
-// Touches go to the guest as the CTP's 9600-baud reports (touch_input.sv
+// Touches go to the guest as the CTP's 9600-baud reports (wikireader_ctp.sv
 // has the format). A touch is reported at its start and its end, and at
 // each move while it lasts.
 module onechipbook12_keyboard #(
@@ -75,46 +75,6 @@ module onechipbook12_keyboard #(
     // ------------------------------------------------------------------
     // Scan code set 2
     // ------------------------------------------------------------------
-    // Reader keyboard keys: ten columns on a 24-dot pitch centred at
-    // x = 12 + 24 * column, rows centred at y = 139, 168 and 195.
-    function automatic [16:0] key_tap(input [7:0] c);
-        reg [3:0] column;
-        reg [1:0] row;
-        reg found;
-        begin
-            found = 1;
-            row = 0;
-            column = 0;
-            case (c)
-                8'h15: column = 0; 8'h1d: column = 1; 8'h24: column = 2; 8'h2d: column = 3;
-                8'h2c: column = 4; 8'h35: column = 5; 8'h3c: column = 6; 8'h43: column = 7;
-                8'h44: column = 8; 8'h4d: column = 9;
-                8'h1c: begin row = 1; column = 0; end
-                8'h1b: begin row = 1; column = 1; end
-                8'h23: begin row = 1; column = 2; end
-                8'h2b: begin row = 1; column = 3; end
-                8'h34: begin row = 1; column = 4; end
-                8'h33: begin row = 1; column = 5; end
-                8'h3b: begin row = 1; column = 6; end
-                8'h42: begin row = 1; column = 7; end
-                8'h4b: begin row = 1; column = 8; end
-                8'h66: begin row = 1; column = 9; end
-                8'h1a: begin row = 2; column = 0; end
-                8'h22: begin row = 2; column = 1; end
-                8'h21: begin row = 2; column = 2; end
-                8'h2a: begin row = 2; column = 3; end
-                8'h32: begin row = 2; column = 6; end
-                8'h31: begin row = 2; column = 7; end
-                8'h3a: begin row = 2; column = 8; end
-                8'h29: begin row = 2; column = 4; end
-                default: found = 0;
-            endcase
-            key_tap = {found,
-                       c == 8'h29 ? 8'd120 : 8'd12 + 8'd24 * {4'b0, column},
-                       row == 0 ? 8'd139 : row == 1 ? 8'd168 : 8'd195};
-        end
-    endfunction
-
     reg extended, release_code;
     reg [8:0] held_key;
     reg enter_held;
@@ -123,23 +83,18 @@ module onechipbook12_keyboard #(
     reg want_down, press_pending, release_pending;
     reg [7:0] want_x, want_y;
 
-    // CTP report sender state (see below).
-    localparam integer BIT_CLOCKS = (CLOCK_HZ + 4800) / 9600;
-    localparam integer BAUD_BITS = $clog2(BIT_CLOCKS);
-    reg [BAUD_BITS-1:0] baud_count;
-    reg [5:0] bits_left;
-    reg [59:0] serial_bits;
-    reg sent_down;
-    reg [7:0] sent_x, sent_y;
-    wire sending = bits_left != 0;
+    // The CTP report sender's state.
+    wire sending, sent_down;
+    wire [7:0] sent_x, sent_y;
     wire changed = want_down != sent_down || (want_down && (want_x != sent_x || want_y != sent_y));
     wire packet_start = !sending && !reset && (release_pending || press_pending || changed);
     wire next_down = release_pending ? 1'b0 : press_pending ? 1'b1 : want_down;
     wire [7:0] next_x = release_pending ? sent_x : want_x;
     wire [7:0] next_y = release_pending ? sent_y : want_y;
-    assign touch_rx = !sending || serial_bits[0];
 
-    wire [16:0] tap = key_tap(code);
+    wire tap_found;
+    wire [7:0] tap_x, tap_y;
+    wikireader_key_tap key_tap (.code(code), .found(tap_found), .x(tap_x), .y(tap_y));
     wire [8:0] key = {extended, code};
     always @(posedge clk) begin
         if (byte_valid) begin
@@ -155,7 +110,7 @@ module onechipbook12_keyboard #(
                     if (code == 8'h05) buttons[1] <= !release_code;
                     if (code == 8'h06) buttons[2] <= !release_code;
                     if (code == 8'h04) buttons[0] <= !release_code;
-                end else if (!extended && tap[16]) begin
+                end else if (!extended && tap_found) begin
                     if (release_code) begin
                         if (held_key == key) begin
                             held_key <= 0;
@@ -168,8 +123,8 @@ module onechipbook12_keyboard #(
                         held_key <= key;
                         want_down <= 1;
                         press_pending <= 1;
-                        want_x <= tap[15:8];
-                        want_y <= tap[7:0];
+                        want_x <= tap_x;
+                        want_y <= tap_y;
                     end
                 end else if (code == 8'h5a) begin
                     if (release_code) begin
@@ -227,37 +182,8 @@ module onechipbook12_keyboard #(
     // ------------------------------------------------------------------
     // CTP reports
     // ------------------------------------------------------------------
-
-    function automatic [9:0] uart_byte(input [7:0] data);
-        uart_byte = {1'b1, data, 1'b0};
-    endfunction
-
-    always @(posedge clk) begin
-        if (sending) begin
-            if (baud_count != 0) begin
-                baud_count <= baud_count - 1'b1;
-            end else begin
-                serial_bits <= {1'b1, serial_bits[59:1]};
-                bits_left <= bits_left - 1'b1;
-                baud_count <= BAUD_BITS'(BIT_CLOCKS - 1);
-            end
-        end else if (packet_start) begin
-            serial_bits <= {uart_byte({7'b0, next_down}), uart_byte({1'b0, next_y[5:0], 1'b0}),
-                            uart_byte({6'b0, next_y[7:6]}), uart_byte({1'b0, next_x[5:0], 1'b0}),
-                            uart_byte({6'b0, next_x[7:6]}), uart_byte(8'haa)};
-            bits_left <= 6'd60;
-            baud_count <= BAUD_BITS'(BIT_CLOCKS - 1);
-            sent_down <= next_down;
-            sent_x <= next_x;
-            sent_y <= next_y;
-        end
-        if (reset) begin
-            bits_left <= 0;
-            baud_count <= 0;
-            serial_bits <= '1;
-            sent_down <= 0;
-            sent_x <= 0;
-            sent_y <= 0;
-        end
-    end
+    wikireader_ctp_sender #(.CLOCK_HZ(CLOCK_HZ)) ctp (
+        .clk(clk), .reset(reset), .start(packet_start), .down(next_down), .x(next_x), .y(next_y),
+        .tx(touch_rx), .sending(sending), .sent_down(sent_down), .sent_x(sent_x), .sent_y(sent_y)
+    );
 endmodule
