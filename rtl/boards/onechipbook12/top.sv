@@ -1,5 +1,8 @@
 // OneChipBook-12 pins. PLL1 multiplies the 21.47727 MHz crystal by two for
 // the CPU and the SDRAM clock pin, and by three for the VGA pixel clock.
+// The SDRAM clock runs 20.38 ns behind the CPU clock, 2.9 ns ahead of the
+// next CPU edge, which centres the command hold and read hold margins
+// (board.sdc).
 module onechipbook12_top (
     input  wire        clk21,
     input  wire        reset_n,
@@ -40,7 +43,7 @@ module onechipbook12_top (
         .clk0_multiply_by(2), .clk0_divide_by(1), .clk0_duty_cycle(50), .clk0_phase_shift("0"),
         .clk1_multiply_by(3), .clk1_divide_by(1), .clk1_duty_cycle(50), .clk1_phase_shift("0"),
         .extclk0_multiply_by(2), .extclk0_divide_by(1), .extclk0_duty_cycle(50),
-        .extclk0_phase_shift("0"),
+        .extclk0_phase_shift("20380"),
         .port_clk0("PORT_USED"), .port_clk1("PORT_USED"), .port_extclk0("PORT_USED"),
         .port_locked("PORT_USED"), .port_inclk0("PORT_USED"),
         .port_clk2("PORT_UNUSED"), .port_clk3("PORT_UNUSED"), .port_clk4("PORT_UNUSED"),
