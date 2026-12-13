@@ -23,7 +23,9 @@ with their commands and logs. Each upstream case links its unchanged
 `lib/common.c` bootstrap using C99, the suite's POSIX/XSI feature macros,
 `-O2`, pthreads, and librt.
 
-The sweep (`make -C linux ltp-all-test`, 32 MiB, every trial through Grifo):
+The sweep (`make -C linux ltp-all-test`, 32 MiB, every trial through Grifo;
+last run 2026-12-13 on Linux 7.4-rc6, with the result of 2026-11-07 for every
+case):
 
 | Status | Cases |
 |---|---:|
@@ -86,6 +88,15 @@ from the sweep's results and stops at a case with no reason:
   allowing comparisons across the prologue. LTP's `sigaltstack/9-1` took
   the wrong branch before reaching `execl`. Declaring the flag clobber fixes
   the unchanged test, including against the old rootfs.
+* **Frames larger than the stack (build):** `test_main` of `aio_read/9-1`
+  and `aio_write/7-1` holds 1,024 `struct aiocb`, a 152,108-byte frame,
+  and the default stack is 32 KB. The calls in it before the `UNSUPPORTED`
+  return write about 120 KB below the stack, into memory allocated to
+  others, the kernel included: on Linux 7.4-rc5 and rc6 the batch with
+  either case ended in a `do_exit()` WARNING and a misaligned access in
+  `mutex_lock()` on a corrupt `task_struct`. The two are linked with a
+  256 KB stack (`build.py`). The largest frame of every other case is
+  under 16 KB (`-fstack-usage`).
 
 The local regressions are accounted separately from upstream passes.
 `c33_syscall_entry/1-1` checks the Linux 7.3 generic entry API: an unknown

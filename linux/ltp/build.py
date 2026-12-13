@@ -125,6 +125,13 @@ def main():
         command += ["-c", "-o", str(binary.with_suffix(".o"))] if compile_only else ["-lrt", "-o", str(binary)]
         if name == "c33_rwlock_static/1-1":
             command.append("-static")
+        # test_main of these two holds 1,024 aiocbs, a 152,108-byte frame
+        # (-fstack-usage; the largest frame of every other case is under
+        # 16 KB). With the default 32 KB stack, the calls in test_main write
+        # into the memory below the stack, which without an MMU is sometimes
+        # kernel memory.
+        if name in ("aio_read/9-1", "aio_write/7-1"):
+            command.append("-Wl,-z,stack-size=262144")
         result = subprocess.run(command, capture_output=True, text=True)
         log = f"build-logs/p{index:03d}.txt"
         (args.output / log).write_text(result.stdout + result.stderr)
