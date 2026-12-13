@@ -27,7 +27,10 @@ module core_fit (
         .irq_valid(in_q[51]), .irq_vector(in_q[59:52]), .irq_level(in_q[63:60]),
         .irq_ack(irq_ack), .nmi(in_q[64]), .wake(in_q[65]),
         .sleeping(sleeping), .fault(fault),
-        .retire_valid(retire_valid), .retire_pc(retire_pc), .retire_insn(retire_insn)
+        .retire_valid(retire_valid), .retire_pc(retire_pc), .retire_insn(retire_insn),
+        .d_early(1'b0),
+        .extended(1'b0), .i_fault(1'b0), .i_cause(4'd0), .d_fault(1'b0), .d_cause(4'd0),
+        .d_xlat_ok(1'b1), .d_paddr(32'd0), .mem_idle(1'b1)
     );
 
     reg [103:0] out_q;

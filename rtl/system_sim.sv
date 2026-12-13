@@ -44,7 +44,10 @@ module wikireader_sim (
         // The extended personality is off: kv260/MMU.md.
         .i_user(), .d_access(), .d_user(), .d_probe(), .d_phys(), .xlat_on(), .ptbr_value(),
         .tlb_flush(), .walk_abort(), .fault_clear(), .fetch_restart(), .double_fault(),
-        .df_pc(), .df_psr(), .df_address(), .df_vector(), .df_stage()
+        .df_pc(), .df_psr(), .df_address(), .df_vector(), .df_stage(),
+        .d_early(1'b0),
+        .extended(1'b0), .i_fault(1'b0), .i_cause(4'd0), .d_fault(1'b0), .d_cause(4'd0),
+        .d_xlat_ok(1'b1), .d_paddr(32'd0), .mem_idle(1'b1)
     );
     // With an answer every cycle, each request is accepted as it is made.
     assign lcd_selected = d_addr[31:8] == 24'h00301a;

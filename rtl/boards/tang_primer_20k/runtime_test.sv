@@ -28,7 +28,8 @@ module primer_runtime_test;
         .clk(clk), .reset(reset), .write(itc_write), .offset(itc_addr),
         .size(2'd0), .wdata({16'b0, data}), .rdata(itc_read), .timer_a(a), .timer_b(b),
         .serial_flags({3'b0, uart_events}), .key_event(key_event), .irq_valid(irq), .wake(wake),
-        .irq_vector(vector), .irq_level(level)
+        .irq_vector(vector), .irq_level(level),
+        .input_events(5'b0)
     );
     wikireader_console #(.CLOCK_HZ(80), .BAUD(10)) console (
         .clk(clk), .reset(reset), .enable(1'b1), .access(uart_write), .write(uart_write),

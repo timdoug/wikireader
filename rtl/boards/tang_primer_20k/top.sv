@@ -129,7 +129,9 @@ module wikireader_primer20k_soc #(
         .irq_valid(irq_valid), .irq_vector(irq_vector), .irq_level(irq_level), .irq_ack(),
         .nmi(1'b0), .wake(core_wake), .sleeping(sleeping), .fault(fault),
         .retire_valid(retire_valid), .retire_pc(retire_pc), .retire_pair(), .retire_prefix(),
-        .retire_insn(retire_insn)
+        .retire_insn(retire_insn),
+        .extended(1'b0), .i_fault(1'b0), .i_cause(4'd0), .d_fault(1'b0), .d_cause(4'd0),
+        .d_xlat_ok(1'b1), .d_paddr(32'd0), .mem_idle(1'b1)
     );
     assign led_n = {~fault, ~sleeping};
 

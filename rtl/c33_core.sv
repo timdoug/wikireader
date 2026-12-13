@@ -40,7 +40,7 @@ module c33_core #(
     output wire [31:0] d_wdata,
     input  wire        d_busy,
     input  wire        d_ready,
-    input  wire        d_early = 1'b0,
+    input  wire        d_early,
     input  wire [31:0] d_rdata,
 
     input  wire        irq_valid,
@@ -59,20 +59,22 @@ module c33_core #(
     output reg  [15:0] retire_insn,
 
     // The extended personality of kv260/MMU.md, selected by `extended` at
-    // reset and connected to c33_mmu. With the defaults the core is a PE.
-    input  wire        extended = 1'b0,
-    input  wire        i_fault = 1'b0,        // with i_ready: the fetch faulted
-    input  wire [3:0]  i_cause = 4'd0,
+    // reset and connected to c33_mmu. With extended, i_fault and d_fault
+    // low, d_xlat_ok and mem_idle high and the causes and d_paddr zero,
+    // the core is a PE. Input defaults are left out for Quartus.
+    input  wire        extended,
+    input  wire        i_fault,               // with i_ready: the fetch faulted
+    input  wire [3:0]  i_cause,
     output wire        i_user,
     output wire [1:0]  d_access,              // 0 fetch, 1 load, 2 store, 3 read-modify-write
     output wire        d_user,
     output wire        d_probe,               // translate and check without an access
     output wire        d_phys,
-    input  wire        d_fault = 1'b0,
-    input  wire [3:0]  d_cause = 4'd0,
-    input  wire        d_xlat_ok = 1'b1,
-    input  wire [31:0] d_paddr = 32'd0,
-    input  wire        mem_idle = 1'b1,       // earlier stores have reached the L2
+    input  wire        d_fault,
+    input  wire [3:0]  d_cause,
+    input  wire        d_xlat_ok,
+    input  wire [31:0] d_paddr,
+    input  wire        mem_idle,              // earlier stores have reached the L2
     output wire        xlat_on,
     output wire [31:0] ptbr_value,
     output wire        tlb_flush,

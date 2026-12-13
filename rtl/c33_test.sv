@@ -53,7 +53,10 @@ module c33_test #(parameter WIDE_FETCH = 0);
         .d_busy(d_busy), .d_ready(d_ready), .d_early(d_early), .d_rdata(d_rdata),
         .irq_valid(irq_valid), .irq_vector(irq_vector), .irq_level(irq_level),
         .irq_ack(irq_ack), .nmi(nmi), .wake(1'b0), .sleeping(sleeping), .fault(fault),
-        .retire_valid(retire_valid), .retire_pc(retire_pc), .retire_insn(retire_insn)
+        .retire_valid(retire_valid), .retire_pc(retire_pc), .retire_insn(retire_insn),
+        // A PE: the extended personality's inputs at their idle values.
+        .extended(1'b0), .i_fault(1'b0), .i_cause(4'd0), .d_fault(1'b0), .d_cause(4'd0),
+        .d_xlat_ok(1'b1), .d_paddr(32'd0), .mem_idle(1'b1)
     );
 
     integer image, trace;

@@ -44,7 +44,7 @@ module c33_core #(
     output wire [31:0] d_wdata,
     input  wire        d_busy,
     input  wire        d_ready,
-    input  wire        d_early = 1'b0,
+    input  wire        d_early,
     input  wire [31:0] d_rdata,
 
     input  wire        irq_valid,
@@ -62,7 +62,18 @@ module c33_core #(
     // with the next word.
     output wire        retire_pair,
     output wire [12:0] retire_prefix,
-    output reg  [15:0] retire_insn
+    output reg  [15:0] retire_insn,
+
+    // The pipelined core's extended-personality inputs. This core is a PE
+    // only, and the inputs are unused.
+    input  wire        extended,
+    input  wire        i_fault,
+    input  wire [3:0]  i_cause,
+    input  wire        d_fault,
+    input  wire [3:0]  d_cause,
+    input  wire        d_xlat_ok,
+    input  wire [31:0] d_paddr,
+    input  wire        mem_idle
 );
 
     assign retire_pair = 0;
@@ -998,7 +1009,7 @@ module c33_core #(
     // the port from registers and load_hold, so a stalled base update or an
     // interrupted execute step leaves it idle for a clock.
     wire [31:0] load_data = extend_load(d_rdata, m_size, m_signed);
-    wire [31:0] extended = extend_load(b_value, d_width, d_signed);
+    wire [31:0] ext_loaded = extend_load(b_value, d_width, d_signed);
     wire step_writes = (state == S_EXEC && exec_writes && !load_hold) ||
                        (state == S_MEM && d_postinc);
     // The adder and the shifter settle last, so their results enter the
@@ -1007,7 +1018,7 @@ module c33_core #(
     wire [31:0] late_data = w_sel == W_T ? shift_result : alu_out;
     reg [31:0] early_data;
     always @* case (w_sel)
-        W_EXT: early_data = extended;
+        W_EXT: early_data = ext_loaded;
         W_SPECIAL: early_data = special_value;
         default: early_data = d_op == OP_SWAP ?
             {b_value[7:0], b_value[15:8], b_value[23:16], b_value[31:24]} :

@@ -203,7 +203,8 @@ module kv260_c33_linux #(
         .mem_idle(1'b1), .xlat_on(xlat_on), .ptbr_value(ptbr), .tlb_flush(tlb_flush),
         .walk_abort(walk_abort), .fault_clear(fault_clear), .fetch_restart(fetch_restart),
         .double_fault(double_fault), .df_pc(df_pc), .df_psr(df_psr), .df_address(df_address),
-        .df_vector(df_vector), .df_stage(df_stage)
+        .df_vector(df_vector), .df_stage(df_stage),
+        .d_early(1'b0)
     );
 
     // Physical ports after translation.

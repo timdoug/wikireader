@@ -61,7 +61,8 @@ module c33_mmu_sim (
         .extended, .i_fault, .i_cause, .i_user, .d_access, .d_user, .d_probe, .d_phys,
         .d_fault, .d_cause, .d_xlat_ok, .d_paddr, .mem_idle(1'b1),
         .xlat_on, .ptbr_value(ptbr), .tlb_flush, .walk_abort, .fault_clear, .fetch_restart,
-        .double_fault, .df_pc, .df_psr, .df_address, .df_vector, .df_stage
+        .double_fault, .df_pc, .df_psr, .df_address, .df_vector, .df_stage,
+        .d_early(1'b0)
     );
 
     c33_mmu mmu (

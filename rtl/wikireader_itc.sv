@@ -16,7 +16,7 @@ module wikireader_itc #(
     input wire [5:0] timer_a, timer_b, serial_flags,
     // Key input 0, and port inputs 0-3 and key input 1 (vectors 16-19, 21).
     input wire key_event,
-    input wire [4:0] input_events = 5'b0,
+    input wire [4:0] input_events,
     output wire irq_valid, wake,
     output wire [7:0] irq_vector,
     output wire [3:0] irq_level

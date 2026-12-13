@@ -77,7 +77,9 @@ module primer_perf_test #(parameter WIDE_FETCH = 0);
         .d_rdata(d_local ? local_data : ext_d_rdata),
         .irq_valid(1'b0), .irq_vector(8'b0),
         .irq_level(4'b0), .irq_ack(), .nmi(1'b0), .wake(1'b0), .sleeping(), .fault(fault),
-        .retire_valid(retire_valid), .retire_pc(retire_pc), .retire_insn()
+        .retire_valid(retire_valid), .retire_pc(retire_pc), .retire_insn(),
+        .extended(1'b0), .i_fault(1'b0), .i_cause(4'd0), .d_fault(1'b0), .d_cause(4'd0),
+        .d_xlat_ok(1'b1), .d_paddr(32'd0), .mem_idle(1'b1)
     );
 
     primer_ddr3_cache cache (
