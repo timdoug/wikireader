@@ -1,9 +1,9 @@
 # Go on the WikiReader
 
-The standard Go 1.27.4 toolchain targets `linux/c33`. It builds the pure-Go
+The standard Go 1.27.5 toolchain targets `linux/c33`. It builds the pure-Go
 standard library and statically linked FDPIC executables. The Grifo tests
 exercise the Go runtime, file I/O, reflection, subprocesses, and Unix
-sockets. [Build and test Go 1.27.4 for C33](gc/README.md)
+sockets. [Build and test Go 1.27.5 for C33](gc/README.md)
 
 ## GCC Go
 

@@ -1,4 +1,4 @@
-# Go 1.27.4 on C33
+# Go 1.27.5 on C33
 
 This port of the standard Go distribution recognizes `linux/c33` and builds
 native FDPIC Linux executables. The `gc` backend uses Go's stack ABI0, and
@@ -7,7 +7,7 @@ The link separates read-only data from code to reduce the size of each
 segment the no-MMU loader must allocate contiguously. The runtime reserves
 physically backed regions for the heap.
 
-Build with a Go 1.27.4 installation and the repository's C33 LLVM and
+Build with a Go 1.27.5 installation and the repository's C33 LLVM and
 musl SDK. Use a kernel built from the current Linux overlay so it can
 recognize a Go stack in an anonymous mapping below the exec stack. The
 build defaults to three jobs and keeps its toolchain and cache under
