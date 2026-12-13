@@ -58,8 +58,15 @@ module c33_core #(
 
     output reg         retire_valid,
     output reg  [31:0] retire_pc,
+    // One instruction retires at a time, so an EXT prefix is never paired
+    // with the next word.
+    output wire        retire_pair,
+    output wire [12:0] retire_prefix,
     output reg  [15:0] retire_insn
 );
+
+    assign retire_pair = 0;
+    assign retire_prefix = 0;
 
     localparam [1:0] BYTE = 0, HALF = 1, WORD = 2;
     localparam [31:0] PSR_MASK = 32'h0000_0f1f, DBBR = 32'h0006_0000;
