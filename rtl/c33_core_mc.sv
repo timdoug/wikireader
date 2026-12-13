@@ -131,6 +131,9 @@ module c33_core #(
     reg slot;
     // The pending delay target is the next instruction in sequence.
     reg delay_seq;
+    // The fetch stream switched to the pending delay target when its slot
+    // entered execute.
+    reg delay_switched;
 
     // Fetch unit. fpc is the address of the request in flight while
     // fa_valid is set, and otherwise of the next request. The queue holds
@@ -168,6 +171,12 @@ module c33_core #(
     // here ahead of the registers.
     reg [OP_BITS-1:0] d_op;
     wire after_ext = state != S_WAITI && d_op == OP_EXT;
+    // A prefix in a taken delayed branch's slot extends the slot to its
+    // consumer: the delay stays pending and the consumer follows in
+    // sequence, then the target. Outside the manual (slot instructions
+    // take no prefix); the reference model and c33_core.sv do this. A
+    // not-taken branch's target is the consumer, so its delay ends here.
+    wire keep_delay = after_ext && delay_pending && (!delay_seq || delay_switched);
     wire [1:0] n_ext_count = state == S_WAITI ? ext_count : after_ext ? ext_count + 2'd1 : 2'd0;
     wire [25:0] n_ext_bits = after_ext ? {ext_count == 0 ? 13'b0 : ext_bits[12:0], ir[12:0]} : ext_bits;
     reg d_delayed_transfer;
@@ -193,7 +202,7 @@ module c33_core #(
     end
 
     // The next instruction's address, and its direct branch target.
-    wire [31:0] n_pc = state == S_WAITI ? pc : delay_pending ? delay_target : pc + 32'd2;
+    wire [31:0] n_pc = state == S_WAITI ? pc : delay_pending && !keep_delay ? delay_target : pc + 32'd2;
     wire [31:0] n_target = n_pc + n_branch_offset;
 
     wire n_direct = n_insn[15:13] == 3'b000 && n_insn[12:11] != 2'b00;
@@ -900,8 +909,8 @@ module c33_core #(
     wire adder_target = d_cls == C_JPR || (d_cls == C_BRANCH && !branch_taken);
     wire [31:0] jump_target = adder_target ? target : direct ? d_target : {a_value[31:1], 1'b0};
     wire [31:0] fin_next = fin_sel == P_TARGET ? jump_target : fin_sel == P_T ? t_target : pc_plus;
-    wire [31:0] pc_new = delay_pending ? delay_target : fin_delay ? pc_plus : fin_next;
-    wire sequential = delay_pending ? delay_seq : fin_delay || fin_seq;
+    wire [31:0] pc_new = delay_pending && !keep_delay ? delay_target : fin_delay ? pc_plus : fin_next;
+    wire sequential = keep_delay ? !delay_seq : delay_pending ? delay_seq : fin_delay || fin_seq;
     wire exc_jump = state == S_JUMP && !m_valid && in_exception;
     wire redirect = (fin && !sequential) || exc_jump;
     always @* consume = (state == S_WAITI || (fin && sequential)) && avail;
@@ -933,7 +942,7 @@ module c33_core #(
                                            (exec_go && (sync_exception || d_cls == C_FAULT)));
     wire switch_now = ((fin_now && !sequential) || exc_jump ||
                        (fin_now && fin_delay && !delay_pending && !fin_seq && sequential && avail)) &&
-                      !(state == S_EXEC && !delay_pending && (adder_target || !direct));
+                      !(state == S_EXEC && !delay_pending && (adder_target || !direct)) && !keep_delay;
 
     // A response in the cycle of a switch, an exception or a failed
     // response is dropped.
@@ -1059,6 +1068,7 @@ module c33_core #(
             ext_bits <= 0;
             slot <= 0;
             delay_seq <= 0;
+            delay_switched <= 0;
             fetch_on <= 0;
             fa_valid <= 0;
             fpc <= 0;
@@ -1378,8 +1388,11 @@ module c33_core #(
                     delay_target <= fin_next;
                     delay_direct <= state == S_EXEC && d_cls == C_BRANCH && direct;
                     delay_seq <= fin_seq || early;
+                    delay_switched <= early;
                 end
-                delay_pending <= !delay_pending && fin_delay;
+                if (keep_delay)
+                    delay_seq <= 0;
+                delay_pending <= keep_delay || (!delay_pending && fin_delay);
                 slot <= d_delayed_transfer;
                 if (d_op == OP_EXT) begin
                     ext_count <= ext_count + 2'd1;
