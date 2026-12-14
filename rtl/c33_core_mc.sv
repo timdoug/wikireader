@@ -985,43 +985,48 @@ module c33_core #(
     // the same address puts it in q0 and requests the following halfword
     // in the same cycle. A store to its word empties an entry, and an
     // exception or any other switch empties them all, so code that DMA or
-    // a loader writes is reached with the buffer empty.
-    localparam integer TB_N = 2;
-    reg [TB_N-1:0] tb_valid;
-    reg [31:0] tb_addr [0:TB_N-1];
-    reg [31:0] tb_next [0:TB_N-1];
-    reg [15:0] tb_data [0:TB_N-1];
+    // a loader writes is reached with the buffer empty. Only targets at
+    // the start of a word are kept, so the following halfword's address
+    // differs from the target's in bit 1 alone, and a hit sets that bit:
+    // the lookup stays off the address bits that select the memory. TB_N
+    // is the number of entries; with 0, every switch fetches its target.
+    localparam integer TB_N = 0;
+    localparam integer TB_SIZE = TB_N > 0 ? TB_N : 1;
+    localparam integer TB_W = TB_N > 1 ? $clog2(TB_N) : 1;
+    reg [TB_SIZE-1:0] tb_valid;
+    reg [29:0] tb_addr [0:TB_SIZE-1];
+    reg [15:0] tb_data [0:TB_SIZE-1];
     reg tb_cap, st_valid;
-    reg [$clog2(TB_N > 1 ? TB_N : 2)-1:0] tb_slot, tb_victim;
+    reg [TB_W-1:0] tb_slot, tb_victim;
     reg [29:0] st_addr;
     wire tb_eligible = !exc_jump && (delay_pending ? delay_direct : state == S_EXEC);
     wire [31:0] direct_pc = delay_pending ? delay_target : d_target;
-    reg [TB_N-1:0] tb_match;
-    reg [31:0] tb_hit_next;
+    reg [TB_SIZE-1:0] tb_match;
     reg [15:0] tb_hit_data;
-    reg [$clog2(TB_N > 1 ? TB_N : 2)-1:0] tb_hit_slot;
+    reg [TB_W-1:0] tb_hit_slot;
+    wire [TB_W-1:0] tb_after_hit = TB_N > 1 ? tb_hit_slot + 1'b1 : {TB_W{1'b0}};
+    wire [TB_W-1:0] tb_after_victim = TB_N > 1 ? tb_victim + 1'b1 : {TB_W{1'b0}};
     integer tbi;
     always @* begin
-        tb_hit_next = 0;
         tb_hit_data = 0;
         tb_hit_slot = 0;
-        for (tbi = 0; tbi < TB_N; tbi = tbi + 1) begin
-            tb_match[tbi] = tb_valid[tbi] && tb_addr[tbi] == direct_pc;
+        for (tbi = 0; tbi < TB_SIZE; tbi = tbi + 1) begin
+            tb_match[tbi] = tb_valid[tbi] && !direct_pc[1] && tb_addr[tbi] == direct_pc[31:2];
             if (tb_match[tbi]) begin
-                tb_hit_next = tb_hit_next | tb_next[tbi];
                 tb_hit_data = tb_hit_data | tb_data[tbi];
-                tb_hit_slot = tbi[$clog2(TB_N > 1 ? TB_N : 2)-1:0];
+                tb_hit_slot = tbi[TB_W-1:0];
             end
         end
     end
-    wire tb_hit = tb_eligible && tb_match != 0;
+    wire tb_hit = TB_N > 0 && tb_eligible && tb_match != 0;
     wire tb_use = switch_now && tb_hit;
-    wire st_cap = st_valid && st_addr == tb_addr[tb_slot][31:2];
+    wire st_cap = st_valid && st_addr == tb_addr[tb_slot];
     // The same-clock request's address comes from registers only: the
     // decoded target, T or the delay slot's target.
     wire [31:0] now_pc = exc_jump ? t_target : delay_pending ? delay_target :
                          state == S_EXEC ? d_target : t_target;
-    assign i_addr = switch_now ? (tb_hit ? tb_hit_next : now_pc) : fa_valid ? fpc + 32'd2 : fpc;
+    assign i_addr = switch_now ? {now_pc[31:2], now_pc[1] | tb_hit, now_pc[0]} :
+                    fa_valid ? fpc + 32'd2 : fpc;
 
     // Register file writes. Results and base updates take the port in
     // their own step, and load data goes to the pending write, which takes
@@ -1439,8 +1444,8 @@ module c33_core #(
             // Branch target buffer
             st_valid <= issue && req_write;
             st_addr <= d_addr[31:2];
-            for (tbi = 0; tbi < TB_N; tbi = tbi + 1)
-                if (st_valid && st_addr == tb_addr[tbi][31:2])
+            for (tbi = 0; tbi < TB_SIZE; tbi = tbi + 1)
+                if (st_valid && st_addr == tb_addr[tbi])
                     tb_valid[tbi] <= 0;
             if (st_cap)
                 tb_cap <= 0;
@@ -1449,14 +1454,15 @@ module c33_core #(
                 tb_cap <= 0;
             end else if (tb_use) begin
                 tb_cap <= 0;
-                tb_victim <= tb_hit_slot + 1'b1;
+                tb_victim <= tb_after_hit;
+            end else if (switch_stream && direct_pc[1]) begin
+                tb_cap <= 0;
             end else if (switch_stream) begin
                 tb_cap <= 1;
                 tb_slot <= tb_victim;
-                tb_victim <= tb_victim + 1'b1;
+                tb_victim <= tb_after_victim;
                 tb_valid[tb_victim] <= 0;
-                tb_addr[tb_victim] <= direct_pc;
-                tb_next[tb_victim] <= direct_pc + 32'd2;
+                tb_addr[tb_victim] <= direct_pc[31:2];
             end else if (tb_cap && fetch_ok && !st_cap) begin
                 tb_cap <= 0;
                 tb_valid[tb_slot] <= 1;
@@ -1473,7 +1479,7 @@ module c33_core #(
                 q0 <= tb_hit_data;
                 q_count <= 1;
                 fa_valid <= 1;
-                fpc <= tb_hit_next;
+                fpc <= {direct_pc[31:2], 2'b10};
             end else if (switch_stream) begin
                 fetch_on <= 1;
                 fa_valid <= switch_now;

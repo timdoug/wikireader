@@ -48,11 +48,12 @@ request is answered in the clock after it is registered. A miss reads its
 line starting at the missed halfword, from the clock of the miss when the
 controller is idle. Each halfword answers a request for it from the clock
 it arrives: the beat itself, then the two beats before, then the block
-RAM. The following line is then read. Each line index keeps a 4-bit hash
-of its last fill's address in logic elements. A store whose address hashes
-the same, or that lands on an index with a fill in progress, marks the
-index stale, and a fill that no store to its line overlapped clears the
-mark.
+RAM. The following line is then read. A store marks its line index
+stale, and a fill that no store to its line overlapped clears the mark.
+With `FETCH_TAG_HASH` set (the MiSTer build; this build clears it to fit),
+each line index keeps a 4-bit hash of its last fill's address in logic
+elements, and only a store whose address hashes the same, or that lands
+on an index with a fill in progress, marks the index stale.
 
 The data port reads through a 512-byte write-through cache of 16-byte
 lines, direct mapped, with its tags and data in two M4K blocks. A read
@@ -77,12 +78,13 @@ continues in sequence enters execute on the last step of the one before,
 decoded into registers. Direct branch targets are added during decode, so
 a taken branch requests its target in its own execute step, and a taken
 delayed branch switches the fetch stream to its target while the delay
-slot executes. A two-entry branch target buffer keeps the first halfword
-fetched after a switch to a direct branch's target. A later switch to the
+slot executes. The core has a branch target buffer of `TB_N` entries,
+0 in this build to fit. Each entry keeps the first halfword fetched after
+a switch to a word-aligned direct branch target. A later switch to the
 same address puts it in the queue and requests the following halfword at
 once, so the target executes a clock sooner. A store to an entry's word
 empties the entry, and an exception or any switch other than a direct
-branch empties both. The register file is two 16×32 M4K blocks with a
+branch empties them all. The register file is two 16×32 M4K blocks with a
 write bypass.
 
 A load or store addressed by its base register alone, or by SP and an
@@ -308,19 +310,20 @@ The board system fits the EP1C12Q240C8:
 
 | Quartus II 11.0, standard fit | Result |
 | --- | --- |
-| Logic elements | 11,340 of 12,060 (94%) |
+| Logic elements | 11,407 of 12,060 (95%) |
 | M4K blocks | 52 of 52 |
 | Pins | 86 of 173 |
-| CPU clock | meets 42.95 MHz, 0.131 ns setup slack (fmax 43.19 MHz) |
+| CPU clock | meets 42.95 MHz: setup slack 0.986, 0.401 and 0.427 ns with seeds 1, 2 and 4 |
 | Pixel clock | meets 64.43 MHz |
+| SDRAM pins | command hold 3.22 ns slow model, 1.96 ns fast; read hold 1.93 ns fast |
 
-That fit is of commit 07497a41. The hashed fetch invalidation and the
-branch target buffer after it add roughly 300 logic elements and have not
-been fitted; a one-entry buffer keeps most of the buffer's gain if the
-two entries miss timing. The slowest CPU paths run from the decoded
-instruction's registers through the fetch stream switch into the fetch
-address and the internal RAM's region select. The full flow takes 20 to
-30 minutes under emulation, and longer with simulations beside it.
+The CPU clock's slack swings by several nanoseconds between placement
+seeds once the device is 97% full: with the branch target buffer and the
+hashed fetch invalidation in (about 350 more logic elements), six seeds
+gave -8.7 to -0.2 ns. The slowest CPU paths at that size run from the
+register file through the store address into the internal RAM's write
+enable. The full flow takes 20 to 30 minutes under emulation, and longer
+with simulations beside it.
 
 Synthesis by entity, from the 11,253-element fit:
 

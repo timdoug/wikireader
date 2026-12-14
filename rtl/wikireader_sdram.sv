@@ -39,6 +39,10 @@ module wikireader_sdram #(
     parameter integer READ_LATENCY = 3,
     parameter integer INIT_CLOCKS = 10000,
     parameter integer REFRESH_CLOCKS = 320,
+    // 1: a store marks a fetch line index stale only when a 4-bit hash of
+    // its line address matches that of the index's last fill. 0: every
+    // store marks its index stale.
+    parameter FETCH_TAG_HASH = 1,
     // The cache RAMs' altsyncram family and block type (EP1C12: M4K).
     parameter DEVICE_FAMILY = "Cyclone",
     parameter RAM_BLOCK_TYPE = "M4K"
@@ -383,7 +387,7 @@ module wikireader_sdram #(
         // index stale when the index's last fill has the same hash, or a
         // fill of the index is in progress or settling.
         if (look_valid && look_write &&
-            (ftag[look_addr[7:4]] == ftag_of(look_addr) ||
+            (!FETCH_TAG_HASH || ftag[look_addr[7:4]] == ftag_of(look_addr) ||
              (op_busy && op == OP_FETCH && op_addr[7:4] == look_addr[7:4]) ||
              (settle != 0 && settle_line[3:0] == look_addr[7:4])))
             stale[look_addr[7:4]] <= 1;
