@@ -51,7 +51,10 @@ module onechipbook12_system #(
     wikireader_sdram_system #(
         // Grifo, Linux and NuttX leave channels 3 and 4 unused.
         .SHARED_REG_RAM(1), .TIMER_CHANNELS(6'b100111), .CLOCK_HZ(CLOCK_HZ),
-        .INIT_CLOCKS(SDRAM_INIT_CLOCKS), .FETCH_TAG_HASH(0)
+        .INIT_CLOCKS(SDRAM_INIT_CLOCKS),
+        // With 16 fetch lines rather than 32 the fit uses 96% of the logic
+        // elements.
+        .DOUBLE_RATE(1), .READ_LATENCY(2), .FETCH_LINE_BITS(4), .FAST_SCK(1)
     ) soc (
         .clk(clk), .reset_n(reset_n), .reset(reset), .led_n(led_n),
         .scan_fetch(fetch), .scan_load(load), .scan_row_start(row_start),

@@ -18,6 +18,11 @@ set_global_assignment -name SEARCH_PATH .
 set_global_assignment -name SDC_FILE board.sdc
 set_global_assignment -name USE_TIMEQUEST_TIMING_ANALYZER ON
 set_global_assignment -name FITTER_EFFORT "STANDARD FIT"
+# At 96% of the logic elements the CPU clock's slack swings between
+# placement seeds. The extra placement and routing effort narrows the swing,
+# and the fitter then runs for about 37 minutes under emulation.
+set_global_assignment -name PLACEMENT_EFFORT_MULTIPLIER 4.0
+set_global_assignment -name ROUTER_TIMING_OPTIMIZATION_LEVEL MAXIMUM
 set_global_assignment -name NUM_PARALLEL_PROCESSORS ALL
 
 # Configuration from the EPCS4 in active serial mode. Unused pins float:
@@ -70,8 +75,9 @@ pins dip {53 54 55 56 57 58 59 60}
 set_instance_assignment -name WEAK_PULL_UP_RESISTOR ON -to sd_dat0
 set_instance_assignment -name WEAK_PULL_UP_RESISTOR ON -to uart_rx
 
-# SDRAM pins come straight from I/O registers.
-foreach p {sdram_a sdram_ba sdram_ras_n sdram_cas_n sdram_we_n sdram_cs_n sdram_ldqm
+# SDRAM pins come straight from I/O registers, except the chip select,
+# which the CPU clock gates.
+foreach p {sdram_a sdram_ba sdram_ras_n sdram_cas_n sdram_we_n sdram_ldqm
            sdram_udqm sdram_cke sdram_dq} {
     set_instance_assignment -name FAST_OUTPUT_REGISTER ON -to $p
 }

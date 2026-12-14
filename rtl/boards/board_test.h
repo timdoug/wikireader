@@ -69,8 +69,10 @@ struct Sdram {
         precharged[bank] = edge;
     }
 
-    // Called before each rising edge with the pins as the FPGA drives them.
-    void step(Model &sys)
+    // Called before each SDRAM clock edge with the pins as the FPGA drives
+    // them. With deselect, sd_cs_n is taken as high: a board whose SDRAM
+    // clock runs at twice its own gates the chip select to one edge.
+    void step(Model &sys, bool deselect = false)
     {
         ++edge;
         dqm[2] = dqm[1];
@@ -79,7 +81,8 @@ struct Sdram {
         bool driving = !beats.empty() && beats.front().edge == edge;
         if (driving && sys.sd_dq_oe) sdram_fail("both ends drive the data bus", edge);
 
-        unsigned command = (sys.sd_cs_n_ram << 3) | (sys.sd_ras_n << 2) | (sys.sd_cas_n << 1) | sys.sd_we_n;
+        unsigned command = ((deselect || sys.sd_cs_n_ram) << 3) | (sys.sd_ras_n << 2) |
+                           (sys.sd_cas_n << 1) | sys.sd_we_n;
         unsigned bank = sys.sd_ba, a = sys.sd_a;
         // SDRAM inputs are ignored while CKE is low.
         if (!sys.sd_cke) {

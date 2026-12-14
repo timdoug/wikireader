@@ -11,7 +11,9 @@ module wikireader_sdram_system #(
     parameter integer READ_LATENCY = 3,
     parameter integer INIT_CLOCKS = 10000,
     parameter integer REFRESH_CLOCKS = 320,
-    parameter FETCH_TAG_HASH = 1,
+    parameter DOUBLE_RATE = 0,
+    parameter integer FETCH_LINE_BITS = 5,
+    parameter FAST_SCK = 0,
     parameter DEVICE_FAMILY = "Cyclone",
     parameter RAM_BLOCK_TYPE = "M4K"
 ) (
@@ -50,7 +52,7 @@ module wikireader_sdram_system #(
     wire [31:0] v_word;
 
     wikireader_fabric #(
-        .STOCK_BOOT(1), .SD_DMA(1), .LANE_RAM(1), .SHARED_REG_RAM(SHARED_REG_RAM),
+        .STOCK_BOOT(1), .SD_DMA(1), .LANE_RAM(1), .SHARED_REG_RAM(SHARED_REG_RAM), .FAST_SCK(FAST_SCK),
         .TIMER_CHANNELS(TIMER_CHANNELS), .CLOCK_HZ(CLOCK_HZ)
     ) fabric (
         .clk(clk), .reset_n(reset_n), .reset(reset), .led_n(led_n),
@@ -71,7 +73,7 @@ module wikireader_sdram_system #(
 
     wikireader_sdram #(
         .READ_LATENCY(READ_LATENCY), .INIT_CLOCKS(INIT_CLOCKS), .REFRESH_CLOCKS(REFRESH_CLOCKS),
-        .FETCH_TAG_HASH(FETCH_TAG_HASH), .DEVICE_FAMILY(DEVICE_FAMILY), .RAM_BLOCK_TYPE(RAM_BLOCK_TYPE)
+        .DOUBLE_RATE(DOUBLE_RATE), .FETCH_LINE_BITS(FETCH_LINE_BITS), .DEVICE_FAMILY(DEVICE_FAMILY), .RAM_BLOCK_TYPE(RAM_BLOCK_TYPE)
     ) sdram (
         .clk(clk), .reset(reset),
         .i_req(i_req), .i_addr(i_addr), .i_ready(i_ready), .i_rdata(i_rdata),

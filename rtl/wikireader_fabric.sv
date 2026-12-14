@@ -22,6 +22,8 @@ module wikireader_fabric #(
     parameter ITERATIVE_MULTIPLY = 0,
     parameter SD_DMA = 0,
     parameter SD_LINK = 0,
+    // The SPI controller's SCK at twice the selected rate (wikireader_spi).
+    parameter FAST_SCK = 0,
     parameter WIDE_FETCH = 0,
     parameter PIPE_RAM_WRITE = 0,
     // Read the LCD, GPIO, interrupt, clock and SDRAM registers back from
@@ -420,7 +422,7 @@ module wikireader_fabric #(
         reg [31:0] boot_rom [0:255];
         initial $readmemh("build/primer-stock/boot.hex", boot_rom);
         assign rom_word = boot_rom[io_strobe ? io_addr[9:2] : i_rom_index];
-        wikireader_boot_io #(.RUNTIME_IO(RUNTIME_IO), .SD_DMA(SD_DMA), .SD_LINK(SD_LINK),
+        wikireader_boot_io #(.RUNTIME_IO(RUNTIME_IO), .SD_DMA(SD_DMA), .SD_LINK(SD_LINK), .FAST_SCK(FAST_SCK),
                              .CLOCK_HZ(CLOCK_HZ), .TIMER_HZ(TIMER_HZ),
                              .SHARED_STORAGE(SHARED_REG_RAM), .TIMER_CHANNELS(TIMER_CHANNELS)) boot_io (
             .clk(clk), .reset(reset), .access(io_strobe && io_addr[31:16] == 16'h0030),

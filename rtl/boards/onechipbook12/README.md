@@ -19,7 +19,7 @@ EPCS.
 
 | File | Contents |
 | --- | --- |
-| `top.sv` | Pins and PLL1: the CPU and the SDRAM clock pin at 42.95 MHz (crystal × 2), the VGA pixel clock at 64.43 MHz (× 3) |
+| `top.sv` | Pins and PLL1: the CPU at 42.95 MHz (crystal × 2), the VGA pixel clock at 64.43 MHz (× 3) and the SDRAM clock pin at 85.91 MHz (× 4) |
 | `system.sv` | The SDRAM system, VGA output and keyboard, up to the pins |
 | `epcs_flash.sv` | The guest's boot flash in the EPCS4 |
 | `vga_1024x768.sv` | 1024×768 VGA with the guest image at three times its size |
@@ -35,31 +35,37 @@ EPCS.
 
 ### SDRAM
 
-The SDRAM runs on the CPU clock at CAS latency 2. Reads are bursts of
-eight and writes go one column at a time. Each bank keeps its last row
-open, an access to an open row has its READ or WRITE issued in the clock
-it is selected, and the write recovery time is waited out only before a
-PRECHARGE. Address bits 9:1 select the column, 11:10 the bank and 24:12
-the row.
+The SDRAM clock pin runs at twice the CPU clock (`DOUBLE_RATE`), its
+first edge in each CPU cycle 10 ns after the CPU clock's rising edge. A
+command goes out once a CPU cycle, on that first edge: the chip select is
+gated high for the second (`top.sv`). The SDRAM runs at CAS latency 2 of
+its own clocks. Reads are bursts of eight beats that start at a word, and
+the beats arrive two a CPU cycle, the first captured on the CPU clock's
+falling edge and the second on the rising edge after it: one 32-bit word
+a cycle. Writes go one column a CPU cycle. ACTIVE to READ or WRITE is
+one CPU clock, PRECHARGE to ACTIVE one, and a refresh three. Each bank
+keeps its last row open, an access to an open row has its READ or WRITE
+issued in the clock it is selected, and the write recovery time is waited
+out only before a PRECHARGE. Address bits 9:1 select the column, 11:10 the
+bank and 24:12 the row.
 
-The fetch port reads through a 256-byte direct-mapped cache of 16-byte
-lines in one M4K block, each halfword stored with its address tag. A
-request is answered in the clock after it is registered. A miss reads its
-line starting at the missed halfword, from the clock of the miss when the
-controller is idle. Each halfword answers a request for it from the clock
-it arrives: the beat itself, then the two beats before, then the block
-RAM. The following line is then read. A store marks its line index
-stale, and a fill that no store to its line overlapped clears the mark.
-With `FETCH_TAG_HASH` set (the MiSTer build; this build clears it to fit),
-each line index keeps a 4-bit hash of its last fill's address in logic
-elements, and only a store whose address hashes the same, or that lands
-on an index with a fill in progress, marks the index stale.
+The fetch port reads through a direct-mapped cache of 16-byte lines, 16 of
+them on this board and 32 on MiSTer (`FETCH_LINE_BITS`). The words are in
+one M4K block and the line tags in the second port of the data cache's tag
+block. A request is answered in the clock after it is registered. A miss
+reads its line starting at the missed word, from the clock of the miss
+when the controller is idle. Each halfword answers a request for it from
+the clock it arrives: the beats themselves, then those of the two clocks
+before, then the block RAM once the fill is complete. The following line
+is then read. A line index is marked stale when a fill starts on it and
+when a store lands on it, and a fill that no store to its line overlapped
+clears the mark.
 
 The data port reads through a 512-byte write-through cache of 16-byte
 lines, direct mapped, with its tags and data in two M4K blocks. A read
 hit's word goes to the core with `d_early` in the clock after the access
 is accepted, and `d_ready` follows a clock later. A read miss reads the line,
-its own halfwords first, and is answered once they arrive. A store updates
+its own word first, and is answered once it arrives. A store updates
 a line it hits, is answered on the clock after it is accepted, and waits
 in a two-entry buffer for its WRITE while reads that hit go ahead. A
 second store to an open row follows the first one's last WRITE with its
@@ -67,6 +73,12 @@ own.
 
 The display reads a guest row's two 16-byte lines at the start of each
 scan of that row into an 8×32 block RAM.
+
+### SD card
+
+The SPI block runs the card's clock at twice the rate its registers
+select (`FAST_SCK`), so the fastest setting gives 21.5 MHz, half the CPU
+clock. The SD specification allows up to 25 MHz in SPI mode.
 
 ### CPU core and internal RAM
 
@@ -164,9 +176,10 @@ make -C rtl onechipbook12-keyboard-test
 
 `onechipbook12-test` boots the board system in Verilator: the MBR flash
 from the EPCS model, Grifo from the card into the SDRAM model, and the
-display through a VGA monitor. The SDRAM model checks the command timing
-at CAS latency 2 (tRCD, tRP, tRAS and tWR of two clocks, the refresh
-interval and bus turnaround), and the monitor checks every frame's 3×3
+display through a VGA monitor. The SDRAM model runs at the SDRAM clock
+and checks the command timing at CAS latency 2 (tRCD, tRP and tWR of two
+clocks, tRAS of 42 ns and tRC of 60 ns, the refresh interval and bus
+turnaround), and the monitor checks every frame's 3×3
 dots and black border. The test passes at Grifo's entry; with
 `OCB_TEST_FLAGS="--until TEXT"` it runs on until the console shows TEXT,
 and `--run CLOCKS` runs that many clocks past the entry. It writes the last
@@ -174,19 +187,22 @@ frame's guest image to `build/onechipbook12/guest.pgm` and the whole screen
 to `screen.pgm`. Past Grifo's entry it prints the core's clocks by state
 (load holds split by cause, 21 a sleep), fetch stream switches per 100
 words by kind, fetch waits by the SDRAM controller's state, its memory
-steps by region and the data cache's read hits and misses. The model
-counts in 60 MHz units; multiply by 60/42.95 for the board's time.
+steps by region and the data cache's read hits and misses. With
+`OCB_LINE_CLOCKS` set in the environment, each console line is followed by
+the clocks since Grifo's entry and the SD blocks read so far. Grifo's
+timers count in 60 MHz units; multiply by 60/42.95 for the board's time.
 
 On the board model at 42.95 MHz, against wremu's model of the device:
 
 | Workload | Board model | wremu |
 | --- | --- | --- |
-| zim.app, Wikivoyage Paris, `screen_us` | 2.58 s | 3.41 s |
-| Linux, kernel start to shell prompt | 5.6 s | 5.65 s |
+| zim.app, Wikivoyage Paris, `screen_us` | 2.40 s | 3.41 s |
+| Linux, kernel start to shell prompt | 3.05 s | 5.65 s |
 
-The Linux boot sleeps for about 1% of its clocks and spends most of the
-rest in delay and polling loops, so its prompt time now follows the card
-and timer waits more than the CPU, and it moves in 10 ms steps.
+From Grifo's entry the Linux boot reaches the prompt in 4.59 s, and more
+than half of that is card reads: 12,830 blocks of 512 bytes at about 8,770
+clocks each, 8,192 of them for the bits on the wire. Loading `linux.app`
+is 7,015 of those blocks. Under 2% of the blocks are read twice.
 
 ### Programming the EPCS
 
@@ -308,22 +324,22 @@ totals. Outputs go to `/private/tmp/q11/work/board`.
 
 The board system fits the EP1C12Q240C8:
 
-| Quartus II 11.0, standard fit | Result |
+| Quartus II 11.0, standard fit, placement effort ×4, maximum router timing optimization | Result |
 | --- | --- |
-| Logic elements | 11,407 of 12,060 (95%) |
+| Logic elements | 11,538 of 12,060 (96%) |
 | M4K blocks | 52 of 52 |
 | Pins | 86 of 173 |
-| CPU clock | meets 42.95 MHz: setup slack 0.986, 0.401 and 0.427 ns with seeds 1, 2 and 4 |
+| CPU clock | meets 42.95 MHz: setup slack 1.227, 0.656 and 1.070 ns with seeds 1, 2 and 3 |
 | Pixel clock | meets 64.43 MHz |
-| SDRAM pins | command hold 3.22 ns slow model, 1.96 ns fast; read hold 1.93 ns fast |
+| SDRAM outputs | setup 4.56 ns; hold 2.01 ns slow model, 0.75 ns fast |
+| SDRAM reads | setup 3.06 ns slow model; hold 1.48 ns fast |
 
-The CPU clock's slack swings by several nanoseconds between placement
-seeds once the device is 97% full: with the branch target buffer and the
-hashed fetch invalidation in (about 350 more logic elements), six seeds
-gave -8.7 to -0.2 ns. The slowest CPU paths at that size run from the
-register file through the store address into the internal RAM's write
-enable. The full flow takes 20 to 30 minutes under emulation, and longer
-with simulations beside it.
+The fast-model figures come from TimeQuest with
+`create_timing_netlist -model fast`. The CPU clock's slack swings by
+several nanoseconds between placement seeds once the device is 96 to 98%
+full. The slowest CPU paths run from decode and the register file into
+the internal RAM's address and write enable inputs. The full flow takes
+about 45 minutes under emulation, and longer with simulations beside it.
 
 Synthesis by entity, from the 11,253-element fit:
 

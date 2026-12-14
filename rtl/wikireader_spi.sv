@@ -6,7 +6,10 @@
 // clock, whenever link_ready is high. The registers, DMA requests and
 // inter-character wait are unchanged.
 module wikireader_spi #(
-    parameter FAST_LINK = 0
+    parameter FAST_LINK = 0,
+    // 1: SCK runs at twice the rate the control register selects, clk / 2
+    // at its fastest.
+    parameter FAST_SCK = 0
 ) (
     input wire clk, reset, clock_enable,
     input wire access, write,
@@ -114,8 +117,8 @@ module wikireader_spi #(
                 rx_shift <= 0;
                 last_bit <= ctl[14:10];
                 bit_index <= 0;
-                half_period <= (8'd2 << ctl[6:4]) - 1'b1;
-                half_count <= (8'd2 << ctl[6:4]) - 1'b1;
+                half_period <= ((FAST_SCK ? 8'd1 : 8'd2) << ctl[6:4]) - 1'b1;
+                half_count <= ((FAST_SCK ? 8'd1 : 8'd2) << ctl[6:4]) - 1'b1;
                 shifting <= 1;
                 trailing <= 0;
                 fast <= use_link;

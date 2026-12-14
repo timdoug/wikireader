@@ -5,6 +5,8 @@ module wikireader_boot_io #(
     // A board's own SD card can take bytes over the SPI controller's
     // parallel link while it alone is selected.
     parameter SD_LINK = 0,
+    // The SPI controller's SCK at twice the selected rate (wikireader_spi).
+    parameter FAST_SCK = 0,
     parameter integer CLOCK_HZ = 27000000,
     // The 16-bit timers count at TIMER_HZ, the guest's MCLK, when the
     // clock runs faster than that.
@@ -85,7 +87,7 @@ module wikireader_boot_io #(
         .buttons(buttons),
         .flash_cs_n(flash_cs_n), .sd_cs_n(sd_select_n), .sd_buffer(sd_buffer), .key_event(key_event)
     );
-    wikireader_spi #(.FAST_LINK(SD_LINK)) spi (
+    wikireader_spi #(.FAST_LINK(SD_LINK), .FAST_SCK(FAST_SCK)) spi (
         .clk(clk), .reset(reset), .access(access && spi_selected), .write(write),
         .clock_enable(gatedclk1[6]), .word_addr(addr[4:2]), .wdata(wdata), .rdata(spi_data),
         .dma_tx_request(spi_dma_tx_request), .dma_tx_ready(spi_dma_tx_ready),

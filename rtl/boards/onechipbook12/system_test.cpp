@@ -165,8 +165,9 @@ int main(int argc, char **argv)
 
     VerilatedContext context;
     System sys(&context);
-    // tRAS and tRC at 42.95 MHz: 42 ns and 60 ns.
-    Sdram<System> sdram{clock_hz, 2, 3};
+    // The SDRAM clock runs at twice the CPU clock: tRAS and tRC at 85.9
+    // MHz, 42 ns and 60 ns.
+    Sdram<System> sdram{2 * clock_hz, 4, 6};
     Console console{clocks_per_uart_bit};
     Monitor monitor;
     sys.clk = 0;
@@ -200,6 +201,8 @@ int main(int argc, char **argv)
     // Execute steps of ext prefixes.
     uint64_t ext_steps = 0;
     bool kernel_started = false;
+    const bool line_clocks = std::getenv("OCB_LINE_CLOCKS") != nullptr;
+    size_t line_seen = 0;
     size_t until_seen = 0;
     int result = 1;
     while (ticks < limit) {
@@ -211,10 +214,16 @@ int main(int argc, char **argv)
             pixel_edge += 4;
             continue;
         }
-        if (!sys.clk) {
+        // The command is sampled on the SDRAM's first clock edge in a CPU
+        // cycle, which also drives the beat for the falling-edge capture;
+        // the second edge, with the chip select high, drives the beat for
+        // the rising-edge capture.
+        if (sys.clk) {
+            sdram.step(sys);
+        } else {
             if (ticks == 8)
                 sys.reset_n = 1;
-            sdram.step(sys);
+            sdram.step(sys, true);
         }
         sys.clk = !sys.clk;
         sys.eval();
@@ -224,6 +233,14 @@ int main(int argc, char **argv)
         ++ticks;
         card.step(sys);
         console.step(sys.uart_tx);
+        // OCB_LINE_CLOCKS: each console line is followed by the clocks since
+        // Grifo's entry and the SD blocks read so far.
+        if (line_clocks && kernel_started && console.text.size() != line_seen) {
+            line_seen = console.text.size();
+            if (console.text.back() == '\n')
+                std::printf("@%llu blocks=%lu\n", (unsigned long long)(ticks - entered),
+                            (unsigned long)card.device.blocks_read);
+        }
         if (ticks < 16)
             continue;
         if (!(sys.led_n & 2)) {
