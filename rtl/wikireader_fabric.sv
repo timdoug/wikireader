@@ -143,7 +143,11 @@ module wikireader_fabric #(
     // The three internal RAM windows occupy three banks of 2048 words:
     // A0RAM, then IVRAM across the second bank and half of the third, then
     // DSTRAM in the third bank's upper half. The result holds a mapped flag,
-    // the bank and the word within it.
+    // the bank and the word within it. The bank and word are correct only
+    // for a mapped address, which bits 19, 14 and 13 place: an access to
+    // any other address is discarded. The region compares on the upper
+    // address bits then feed only the mapped flag and stay off the RAMs'
+    // address inputs.
     function automatic [13:0] ram_slot(input [31:0] a, input area0);
         reg low, a0, moved, iv, ds;
         begin
@@ -153,7 +157,7 @@ module wikireader_fabric #(
             iv = !area0 && a[31:14] == 18'h00020 && !(a[13] && a[12]);
             ds = a[31:11] == 21'h000108;
             ram_slot = {a0 || moved || iv || ds,
-                        a0 ? 2'd0 : ds ? 2'd2 : moved ? a[14:13] : {a[13], !a[13]},
+                        a[19] ? (a[14] ? 2'd2 : {a[13], !a[13]}) : a[14:13],
                         a[12] || (a[19] && a[14]), a[11:2]};
         end
     endfunction
