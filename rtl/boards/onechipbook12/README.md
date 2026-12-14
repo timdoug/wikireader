@@ -56,8 +56,8 @@ block. A request is answered in the clock after it is registered. A miss
 reads its line starting at the missed word, from the clock of the miss
 when the controller is idle. Each halfword answers a request for it from
 the clock it arrives: the beats themselves, then those of the two clocks
-before, then the block RAM once the fill is complete. The following line
-is then read. A line index is marked stale when a fill starts on it and
+before, then the block RAM, from the line in progress as soon as a read of
+the block RAM returns them. The following line is then read. A line index is marked stale when a fill starts on it and
 when a store lands on it, and a fill that no store to its line overlapped
 clears the mark.
 
@@ -196,10 +196,10 @@ On the board model at 42.95 MHz, against wremu's model of the device:
 
 | Workload | Board model | wremu |
 | --- | --- | --- |
-| zim.app, Wikivoyage Paris, `screen_us` | 2.40 s | 3.41 s |
-| Linux, kernel start to shell prompt | 3.05 s | 5.65 s |
+| zim.app, Wikivoyage Paris, `screen_us` | 2.38 s | 3.41 s |
+| Linux, kernel start to shell prompt | 2.95 s | 5.65 s |
 
-From Grifo's entry the Linux boot reaches the prompt in 4.59 s, and more
+From Grifo's entry the Linux boot reaches the prompt in 4.50 s, and more
 than half of that is card reads: 12,830 blocks of 512 bytes at about 8,770
 clocks each, 8,192 of them for the bits on the wire. Loading `linux.app`
 is 7,015 of those blocks. Under 2% of the blocks are read twice.
@@ -326,13 +326,13 @@ The board system fits the EP1C12Q240C8:
 
 | Quartus II 11.0, standard fit, placement effort ×4, maximum router timing optimization | Result |
 | --- | --- |
-| Logic elements | 11,538 of 12,060 (96%) |
+| Logic elements | 11,602 of 12,060 (96%) |
 | M4K blocks | 52 of 52 |
 | Pins | 86 of 173 |
-| CPU clock | meets 42.95 MHz: setup slack 1.227, 0.656 and 1.070 ns with seeds 1, 2 and 3 |
+| CPU clock | meets 42.95 MHz: setup slack 1.065, 1.301 and 1.075 ns with seeds 1, 2 and 3 |
 | Pixel clock | meets 64.43 MHz |
 | SDRAM outputs | setup 4.56 ns; hold 2.01 ns slow model, 0.75 ns fast |
-| SDRAM reads | setup 3.06 ns slow model; hold 1.48 ns fast |
+| SDRAM reads | setup 3.31 ns slow model; hold 1.48 ns fast |
 
 The fast-model figures come from TimeQuest with
 `create_timing_netlist -model fast`. The CPU clock's slack swings by

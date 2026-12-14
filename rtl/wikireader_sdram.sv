@@ -122,7 +122,8 @@ module wikireader_sdram #(
     // ------------------------------------------------------------------
     // Fetch line buffers
     // ------------------------------------------------------------------
-    // stale has a bit for each line.
+    // stale has a bit for each line. A fill's line is ready halfword by
+    // halfword in fill_ready, from when a read of the block RAM returns it.
     localparam integer FL = FETCH_LINE_BITS;
     reg [(1 << FL) - 1:0] stale;
     // A line's index, and its tag {address bits 24:4 + FETCH_LINE_BITS}.
@@ -137,6 +138,8 @@ module wikireader_sdram #(
     wire [20:0] i_line_q = i_addr_q[24:4];
     reg fill_we;
     reg [2:0] fill_waddr;
+    reg [20:0] fill_line;
+    reg [7:0] fill_ready;
     wire [31:0] fetch_q;
     // A fill's writes take the line from op_addr, which holds until the
     // clock after the last beat.
@@ -161,7 +164,8 @@ module wikireader_sdram #(
     wire prev1_hit = fill_we && !op_stale && beats_cover(i_addr_q[24:1], op_addr[24:4], fill_waddr);
     wire prev2_hit = prev2_valid && beats_cover(i_addr_q[24:1], prev2_addr[23:3], prev2_addr[2:0]);
     wire ram_hit = !stale[i_addr_q[FL + 3:4]] && !ftag_bad && ftag_q == ftag(i_addr_q);
-    assign i_ready = i_req_q && (ram_hit || beat_hit || prev1_hit || prev2_hit);
+    wire fill_hit = i_line_q == fill_line && fill_ready[i_addr_q[3:1]];
+    assign i_ready = i_req_q && (ram_hit || fill_hit || beat_hit || prev1_hit || prev2_hit);
     wire [31:0] hit_word = beat_hit ? in_pair : prev1_hit ? beat_data : prev2_hit ? beat_prev : fetch_q;
     assign i_rdata = i_addr_q[1] ? hit_word[31:16] : hit_word[15:0];
 
@@ -405,6 +409,11 @@ module wikireader_sdram #(
             stale[settle_line[FL - 1:0]] <= 0;
         if (ftag_we)
             stale[op_addr[FL + 3:4]] <= 1;
+        if (prev2_valid && prev2_addr[23:3] == fill_line) begin
+            fill_ready[prev2_addr[2:0]] <= 1;
+            if (DOUBLE_RATE)
+                fill_ready[prev2_addr[2:0] | 3'd1] <= 1;
+        end
         if (state == S_IDLE) begin
             op_stale <= 0;
             v_stale <= 0;
@@ -440,8 +449,11 @@ module wikireader_sdram #(
         // Lookup: a store updates the line it hits, a read hit is answered
         // and a read miss waits for its line. A store marks its fetch line
         // stale.
-        if (look_valid && look_write)
+        if (look_valid && look_write) begin
             stale[look_addr[FL + 3:4]] <= 1;
+            if (look_addr[24:4] == fill_line)
+                fill_ready <= 0;
+        end
         if (sweeping)
             tag_sweep <= tag_sweep + 1'b1;
 
@@ -607,6 +619,10 @@ module wikireader_sdram #(
                     OP_FETCH: begin
                         fill_we <= 1;
                         fill_waddr <= fill_half;
+                        if (beat_index == 0) begin
+                            fill_line <= op_addr[24:4];
+                            fill_ready <= 0;
+                        end
                     end
                     OP_VIDEO: begin
                         video_we <= DOUBLE_RATE || beat_index[0];
@@ -704,6 +720,7 @@ module wikireader_sdram #(
             open <= 0;
             write_recovery <= 0;
             stale <= '1;
+            fill_ready <= 0;
             ftag_we <= 0;
             prev2_valid <= 0;
             i_req_q <= 0;
