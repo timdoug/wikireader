@@ -1,0 +1,35 @@
+From: Tim Douglas <me@timdoug.com>
+Subject: [PATCH] package/x11r7/xlib_libXfont2: bump to version 2.0.10
+
+COPYING gives the XFree86 Project notice its full permission text.
+
+Release notes:
+https://lists.x.org/archives/xorg-announce/2026-November/003767.html
+
+Signed-off-by: Tim Douglas <me@timdoug.com>
+
+diff --git a/package/x11r7/xlib_libXfont2/xlib_libXfont2.hash b/package/x11r7/xlib_libXfont2/xlib_libXfont2.hash
+--- a/package/x11r7/xlib_libXfont2/xlib_libXfont2.hash
++++ b/package/x11r7/xlib_libXfont2/xlib_libXfont2.hash
+@@ -1,5 +1,5 @@
+-# From https://lists.x.org/archives/xorg-announce/2026-August/003735.html
+-sha256  f042a370666815e7b941e9b7019024755bd1c6c2954afbfa515af378251799e2  libXfont2-2.0.9.tar.xz
+-sha512  ccd6d6abf6aa814a940d137813dba638f8259c3672abf00808d82df033c1026ae29d40c9068da4f112637338ad0d0fc15818a4afa9369a626c8f17e466b4fa72  libXfont2-2.0.9.tar.xz
++# From https://lists.x.org/archives/xorg-announce/2026-November/003767.html
++sha256  cef1f4ad9cd69f439bb1ac484bdc8f9d7f8e70215b92d8ca86b96e31513e5f9c  libXfont2-2.0.10.tar.xz
++sha512  46ee0d4859cafd691b69936ad416d83e3867ea93aee05419fec15cbdabab42f3c9eccef12eb150cfcd8ced78a65f3dcd81532fae755d16e8b43ea82266f8a058  libXfont2-2.0.10.tar.xz
+ # Locally calculated
+-sha256  3b1047f0d45584973866a40e3eedc74aea4c6ac636960d650ae05af603e6d1a8  COPYING
++sha256  f9f1eee9a051133b1b0f1c71085ef5df09dd52e0d9c5dea6054ade99459d764d  COPYING
+diff --git a/package/x11r7/xlib_libXfont2/xlib_libXfont2.mk b/package/x11r7/xlib_libXfont2/xlib_libXfont2.mk
+--- a/package/x11r7/xlib_libXfont2/xlib_libXfont2.mk
++++ b/package/x11r7/xlib_libXfont2/xlib_libXfont2.mk
+@@ -4,7 +4,7 @@
+ #
+ ################################################################################
+ 
+-XLIB_LIBXFONT2_VERSION = 2.0.9
++XLIB_LIBXFONT2_VERSION = 2.0.10
+ XLIB_LIBXFONT2_SOURCE = libXfont2-$(XLIB_LIBXFONT2_VERSION).tar.xz
+ XLIB_LIBXFONT2_SITE = https://xorg.freedesktop.org/archive/individual/lib
+ XLIB_LIBXFONT2_LICENSE = MIT

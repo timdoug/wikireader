@@ -20,7 +20,7 @@ board temperature come through IIO, `generic-adc-battery` and
 pinctrl driver (`drivers/pinctrl/pinctrl-s1c33.c`, which also owns the GPIOs);
 the SD card's HSDMA through DMAengine (`drivers/dma/s1c33-hsdma.c`).
 `boot-test.sh` and `app-test.py` both pass, both through Grifo. It also runs
-X11 (Xorg 21.1, twm, xeyes and xterm): see "X11: where it stands".
+X11 (Xorg 26.1, twm, xeyes and xterm): see "X11: where it stands".
 
 Validated 2026-12-13 in wremu on Linux 7.4-rc6: full-chain `boot-test.sh`,
 `app-test.py` (including launcher reboot and suspend with live-thread TLS),
@@ -344,7 +344,7 @@ The launcher enters `uname -a; cat /proc/cpuinfo` through the PTY
 once the shell's line editor is ready, leaving the real echoed command,
 output and next prompt visible. Ctrl-L clears the banner first; the command
 is retained in shell history. The root menu's Xterm entry opens another shell.
-Xterm 410 is an ordinary FDPIC
+Xterm 414 is an ordinary FDPIC
 X client. The `wr-xterm` launcher supplies its PTY through the supported
 `-S` option, using `posix_spawn` and a separate controlling-terminal helper
 instead of xterm's unavailable `fork` path. The upstream binary lives at
@@ -366,9 +366,12 @@ unmount/remount, and the card ejected. The prior image is in
 twm, xeyes, an xterm and the on-screen keyboard; dragging on the background
 moves the pointer and the eyes follow, holding still for 0.6 s opens twm's
 menu, and its Exit gives the panel back to the console. `startx CLIENT --
-SERVER-ARGS` works as usual. The server is Xorg 21.1.24, proven in wremu
+SERVER-ARGS` works as usual. The server is Xorg 26.1.0, proven in wremu
 through Grifo (`make -C linux x11-test`); the device ran this session under
 xorg-server 1.19's kdrive `Xfbdev` (2026-09-28), which Xorg replaced.
+Buildroot patches 0013 to 0036 move the server, the X libraries,
+xorgproto, xkeyboard-config, the fonts, xterm, libinput, libevdev and
+FreeType to the newest releases.
 `README.md` has the design; this is what exists and what it measured.
 
 The pieces:
@@ -390,11 +393,12 @@ The pieces:
   the server without an MMU and its input drivers with libudev-zero.
   `patches/xserver_xorg-server`: vfork, the precompiled keymap, clip-band
   bisection in `fbFillSpans`, event lists of ten, no motion history,
-  modprobe through vfork, a link fix without the input thread, and
+  modprobe through vfork, and
   modesetting at one bit a pixel: a `D1` dumb buffer, which the LCD
   controller scans in place, filled from the shadow through a table that
-  reverses each byte and inverts it, bitmaps in fb's own order. 21.1 cannot
-  drop Present or pciaccess, and builds modesetting only with DRI2. X talks
+  reverses each byte and inverts it, bitmaps in the bit order of fb. Present and
+  pciaccess stay in the server, DRI2 is off, and meson always builds
+  Composite, Record and DBE. X talks
   to DRM directly, as the console does; the kernel has no fbdev.
 - `buildroot/external/patches`: twm opens the root menu only after a still
   hold; xeyes asks for XInput 2.2, drops stale raw motion and moves its
@@ -426,8 +430,8 @@ sizes several buffers on the assumption that untouched zero pages cost
 nothing, which without an MMU they do not, so the port cuts them: twm's
 binding table holds three buttons (`patches/xapp_twm/0002`, 410 KB), the
 server's event lists hold ten events (`patches/xserver_xorg-server/0004`,
-460 KB) and it keeps no motion history (`0005`, 110 KB); the server builds
-no Composite, XRes, Record, Xv, ScreenSaver, DBE, DPMS, DGA or XACE. To
+460 KB) and the motion history is off (`0005`, 110 KB); the server is built
+without XRes, Xv, ScreenSaver, DPMS, DGA, XACE or DRI2. To
 find more: `ask-app.py` with `-- -D
 0x10000000 -L 0x2000000 -O ram.bin` saves all of RAM after the commands,
 and `/proc/PID/maps` addresses index it directly (no MMU); all-zero pages

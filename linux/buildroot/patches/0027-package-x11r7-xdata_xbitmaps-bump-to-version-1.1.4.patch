@@ -1,0 +1,35 @@
+From: Tim Douglas <me@timdoug.com>
+Subject: [PATCH] package/x11r7/xdata_xbitmaps: bump to version 1.1.4
+
+COPYING loses trailing whitespace.
+
+Release notes:
+https://lists.x.org/archives/xorg-announce/2026-April/003693.html
+
+Signed-off-by: Tim Douglas <me@timdoug.com>
+
+diff --git a/package/x11r7/xdata_xbitmaps/xdata_xbitmaps.hash b/package/x11r7/xdata_xbitmaps/xdata_xbitmaps.hash
+--- a/package/x11r7/xdata_xbitmaps/xdata_xbitmaps.hash
++++ b/package/x11r7/xdata_xbitmaps/xdata_xbitmaps.hash
+@@ -1,5 +1,5 @@
+-# From https://lists.x.org/archives/xorg-announce/2023-February/003333.html
+-sha256  ad6cad54887832a17d86c2ccfc5e52a1dfab090f8307b152c78b0e1529cd0f7a  xbitmaps-1.1.3.tar.xz
+-sha512  b9a7340385fcce2dcd0204f14a462685b14b72ff58f3ec53cd76695bef2b02af902bdac809622dcb27fd4075d5ba13587b5d059530aff502cd5288d161352814  xbitmaps-1.1.3.tar.xz
++# From https://lists.x.org/archives/xorg-announce/2026-April/003693.html
++sha256  895722f136e21e728c52f2d99fd2dae95018b9ddad1bac1f29d61bcd6593721d  xbitmaps-1.1.4.tar.xz
++sha512  7da5e506effdfcf7344fc8209f47c1ec4c2e9f639e677f8701c36e1e5728037357478af3dd030ca93f3e36a3e1eaad1bb97596aba85868f01b52b420b825a10f  xbitmaps-1.1.4.tar.xz
+ # Locally computed
+-sha256  e121ec6605558ee021674d33b1ab9306e16b9ea7d30453df42286556247be17a  COPYING
++sha256  75b4ee46cb3b734cef8555bb7429f0d36f3e7a30d472f2c82d083141b303fed4  COPYING
+diff --git a/package/x11r7/xdata_xbitmaps/xdata_xbitmaps.mk b/package/x11r7/xdata_xbitmaps/xdata_xbitmaps.mk
+--- a/package/x11r7/xdata_xbitmaps/xdata_xbitmaps.mk
++++ b/package/x11r7/xdata_xbitmaps/xdata_xbitmaps.mk
+@@ -4,7 +4,7 @@
+ #
+ ################################################################################
+ 
+-XDATA_XBITMAPS_VERSION = 1.1.3
++XDATA_XBITMAPS_VERSION = 1.1.4
+ XDATA_XBITMAPS_SOURCE = xbitmaps-$(XDATA_XBITMAPS_VERSION).tar.xz
+ XDATA_XBITMAPS_SITE = https://xorg.freedesktop.org/archive/individual/data
+ XDATA_XBITMAPS_LICENSE = MIT

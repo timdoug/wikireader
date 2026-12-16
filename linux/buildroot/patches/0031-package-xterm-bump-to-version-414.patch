@@ -1,0 +1,29 @@
+From: Tim Douglas <me@timdoug.com>
+Subject: [PATCH] package/xterm: bump to version 414
+
+Changelog:
+https://invisible-island.net/xterm/xterm.log.html#xterm_414
+
+Signed-off-by: Tim Douglas <me@timdoug.com>
+
+diff --git a/package/xterm/xterm.hash b/package/xterm/xterm.hash
+--- a/package/xterm/xterm.hash
++++ b/package/xterm/xterm.hash
+@@ -1,4 +1,4 @@
+ # Locally calculated after checking pgp signature
+-sha256  b48bc780c1cbc14f6d89269f7e593712af6095876960d650be28b55e5dad65a6  xterm-412.tgz
++sha256  1c51b31fa05e07cc4d9f18d72b1ceb5cb7bebb6575118f99e6fe2539467ad2b4  xterm-414.tgz
+ # Locally calculated
+ sha256  f272fa007de2cffdb22b4df09e9a3aaec3555d5a6913229b70006ee137ab22b5  COPYING
+diff --git a/package/xterm/xterm.mk b/package/xterm/xterm.mk
+--- a/package/xterm/xterm.mk
++++ b/package/xterm/xterm.mk
+@@ -4,7 +4,7 @@
+ #
+ ################################################################################
+ 
+-XTERM_VERSION = 412
++XTERM_VERSION = 414
+ XTERM_SOURCE = xterm-$(XTERM_VERSION).tgz
+ XTERM_SITE = https://invisible-mirror.net/archives/xterm
+ XTERM_DEPENDENCIES = ncurses xlib_libXaw host-pkgconf

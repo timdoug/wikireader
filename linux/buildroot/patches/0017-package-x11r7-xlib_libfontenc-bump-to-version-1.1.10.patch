@@ -1,0 +1,32 @@
+From: Tim Douglas <me@timdoug.com>
+Subject: [PATCH] package/x11r7/xlib_libfontenc: bump to version 1.1.10
+
+Release notes:
+https://lists.x.org/archives/xorg-announce/2026-November/003766.html
+
+Signed-off-by: Tim Douglas <me@timdoug.com>
+
+diff --git a/package/x11r7/xlib_libfontenc/xlib_libfontenc.hash b/package/x11r7/xlib_libfontenc/xlib_libfontenc.hash
+--- a/package/x11r7/xlib_libfontenc/xlib_libfontenc.hash
++++ b/package/x11r7/xlib_libfontenc/xlib_libfontenc.hash
+@@ -1,5 +1,5 @@
+-# From https://lists.x.org/archives/xorg-announce/2024-March/003462.html
+-sha256  7b02c3d405236e0d86806b1de9d6868fe60c313628b38350b032914aa4fd14c6  libfontenc-1.1.8.tar.xz
+-sha512  c9ddea9c0c6c6f4933b5b8ed2044e3dc259a9edbb3070a32f0335a6ad4d47b1858cefc01fa2dff9f29808bee311e9c677b05861200d2f2c4552c92b33fe027e2  libfontenc-1.1.8.tar.xz
++# From https://lists.x.org/archives/xorg-announce/2026-November/003766.html
++sha256  daa186a49e3cc2b6fc585ca09971351e6f010f618abc6a164eda82e42e4aa4d6  libfontenc-1.1.10.tar.xz
++sha512  5908e6a68cdf2af2078454086f408ccff82d08ca7b9a49213d7a1fd6fbd5682742bd000b354e961d1be0654ab73fd59707bdcb4f1b9e19743e2e8fd1b9806e71  libfontenc-1.1.10.tar.xz
+ # Locally computed
+ sha256  a4dda7a643b517794bfa23dc9605da030055df38ac8a5b9e1905e690975a59c4  COPYING
+diff --git a/package/x11r7/xlib_libfontenc/xlib_libfontenc.mk b/package/x11r7/xlib_libfontenc/xlib_libfontenc.mk
+--- a/package/x11r7/xlib_libfontenc/xlib_libfontenc.mk
++++ b/package/x11r7/xlib_libfontenc/xlib_libfontenc.mk
+@@ -4,7 +4,7 @@
+ #
+ ################################################################################
+ 
+-XLIB_LIBFONTENC_VERSION = 1.1.8
++XLIB_LIBFONTENC_VERSION = 1.1.10
+ XLIB_LIBFONTENC_SOURCE = libfontenc-$(XLIB_LIBFONTENC_VERSION).tar.xz
+ XLIB_LIBFONTENC_SITE = https://xorg.freedesktop.org/archive/individual/lib
+ XLIB_LIBFONTENC_LICENSE = MIT

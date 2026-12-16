@@ -1,0 +1,274 @@
+From: Tim Douglas <me@timdoug.com>
+Subject: [PATCH] package/x11r7/xserver_xorg-server: bump to version 26.1.0
+
+xorg-server 26.1.0 builds with meson only, so the package moves from
+autotools to meson and its configure options become meson options.
+record, composite, DBE and the config-dbus backend have no options
+under meson: the first three are always built, and dbus serves only
+systemd-logind. util-macros is no longer needed. The uClibc patch is
+refreshed.
+
+COPYING is reorganized, with the notices of the code added since 21.1.
+
+Release notes:
+https://lists.x.org/archives/xorg-announce/2026-December/003775.html
+
+Signed-off-by: Tim Douglas <me@timdoug.com>
+
+diff --git a/package/x11r7/xserver_xorg-server/0001-include-misc.h-fix-uClibc-build.patch b/package/x11r7/xserver_xorg-server/0001-include-misc.h-fix-uClibc-build.patch
+--- a/package/x11r7/xserver_xorg-server/0001-include-misc.h-fix-uClibc-build.patch
++++ b/package/x11r7/xserver_xorg-server/0001-include-misc.h-fix-uClibc-build.patch
+@@ -12,11 +12,10 @@ Signed-off-by: Bernd Kuhls <bernd.kuhls@t-online.de>
+  1 file changed, 4 insertions(+)
+ 
+ diff --git a/include/misc.h b/include/misc.h
+-index 14920c3c3..390e52b60 100644
+ --- a/include/misc.h
+ +++ b/include/misc.h
+-@@ -185,6 +185,10 @@ typedef struct _xReq *xReqPtr;
+- #endif
++@@ -181,6 +181,10 @@
++ #define SSIZE_MIN (-SSIZE_MAX - 1)
+  #endif
+  
+ +#undef bswap_16
+@@ -26,6 +25,3 @@ index 14920c3c3..390e52b60 100644
+  /**
+   * Calculate the number of bytes needed to hold bits.
+   * @param bits The minimum number of bits needed.
+--- 
+-2.17.1
+-
+diff --git a/package/x11r7/xserver_xorg-server/Config.in b/package/x11r7/xserver_xorg-server/Config.in
+--- a/package/x11r7/xserver_xorg-server/Config.in
++++ b/package/x11r7/xserver_xorg-server/Config.in
+@@ -29,7 +29,6 @@ config BR2_PACKAGE_XSERVER_XORG_SERVER
+ 	select BR2_PACKAGE_XLIB_XTRANS
+ 	select BR2_PACKAGE_XDATA_XBITMAPS
+ 	select BR2_PACKAGE_XORGPROTO
+-	select BR2_PACKAGE_XUTIL_UTIL_MACROS
+ 	select BR2_PACKAGE_XKEYBOARD_CONFIG
+ 	help
+ 	  X.Org X server
+diff --git a/package/x11r7/xserver_xorg-server/xserver_xorg-server.hash b/package/x11r7/xserver_xorg-server/xserver_xorg-server.hash
+--- a/package/x11r7/xserver_xorg-server/xserver_xorg-server.hash
++++ b/package/x11r7/xserver_xorg-server/xserver_xorg-server.hash
+@@ -1,5 +1,5 @@
+-# From https://lists.x.org/archives/xorg-announce/2026-July/003718.html
+-sha256  1a4eb36ca65cc3b1b936566d677a9786e13c11cd5806e951ac55f3f5ce3984af  xorg-server-21.1.24.tar.xz
+-sha512  f51372b04fe21632fc778ff240705161ed2dccc0114dbe3ee25156d8ac85ec945e2ac05d8638bc7d8d54bad4dfc89cb26b6bd2058b7804d54ab7179e1ac2eb13  xorg-server-21.1.24.tar.xz
++# From https://lists.x.org/archives/xorg-announce/2026-December/003775.html
++sha256  c6733ccc95bef576112c8df23ad76284352e339fefbdf60758376522db835f1c  xorg-server-26.1.0.tar.xz
++sha512  e78e6c3a149c0bddc000f7b00a7c06289fb7e6cf490ca422e4fff4362d823be05f8216eb12ad8e3f125daca02508e4ede307ee1245b239d96db7f9179ef43337  xorg-server-26.1.0.tar.xz
+ # Locally calculated
+-sha256  c9f90a6669109aad6c9a7c3b46cc2c574221a73b792afa419336816b49da5c11  COPYING
++sha256  d01f1382433426aff5b9fe31bd1aee50aee1011423d2a2f0ae660a0230bb4473  COPYING
+diff --git a/package/x11r7/xserver_xorg-server/xserver_xorg-server.mk b/package/x11r7/xserver_xorg-server/xserver_xorg-server.mk
+--- a/package/x11r7/xserver_xorg-server/xserver_xorg-server.mk
++++ b/package/x11r7/xserver_xorg-server/xserver_xorg-server.mk
+@@ -4,7 +4,7 @@
+ #
+ ################################################################################
+ 
+-XSERVER_XORG_SERVER_VERSION = 21.1.24
++XSERVER_XORG_SERVER_VERSION = 26.1.0
+ XSERVER_XORG_SERVER_SOURCE = xorg-server-$(XSERVER_XORG_SERVER_VERSION).tar.xz
+ XSERVER_XORG_SERVER_SITE = https://xorg.freedesktop.org/archive/individual/xserver
+ XSERVER_XORG_SERVER_LICENSE = MIT
+@@ -15,7 +15,6 @@ XSERVER_XORG_SERVER_SELINUX_MODULES = xdg xserver
+ XSERVER_XORG_SERVER_INSTALL_STAGING = YES
+ 
+ XSERVER_XORG_SERVER_DEPENDENCIES = \
+-	xutil_util-macros \
+ 	xlib_libX11 \
+ 	xlib_libXau \
+ 	xlib_libXdmcp \
+@@ -44,47 +43,50 @@ XSERVER_XORG_SERVER_DEPENDENCIES = \
+ # We force -O2 regardless of the optimization level chosen by the
+ # user, as the X.org server is known to trigger some compiler bugs at
+ # -Os on several architectures.
++XSERVER_XORG_SERVER_CFLAGS = $(TARGET_CFLAGS) -O2
++
+ XSERVER_XORG_SERVER_CONF_OPTS = \
+-	--disable-config-hal \
+-	--enable-record \
+-	--disable-xnest \
+-	--disable-unit-tests \
+-	--with-builder-addr=buildroot@buildroot.org \
+-	CFLAGS="$(TARGET_CFLAGS) -I$(STAGING_DIR)/usr/include/pixman-1 -O2" \
+-	--with-fontrootdir=/usr/share/fonts/X11/ \
+-	--$(if $(BR2_PACKAGE_XSERVER_XORG_SERVER_XEPHYR),en,dis)able-xephyr \
+-	--$(if $(BR2_PACKAGE_XSERVER_XORG_SERVER_XVFB),en,dis)able-xvfb
++	-Dhal=false \
++	-Dxnest=false \
++	-Dxwin=false \
++	-Dxquartz=false \
++	-Dbuilder_addr=buildroot@buildroot.org \
++	-Dfontrootdir=/usr/share/fonts/X11/ \
++	-Ddocs=false \
++	-Ddevel-docs=false \
++	-Ddocs-pdf=false \
++	-Dxephyr=$(if $(BR2_PACKAGE_XSERVER_XORG_SERVER_XEPHYR),true,false) \
++	-Dxvfb=$(if $(BR2_PACKAGE_XSERVER_XORG_SERVER_XVFB),true,false)
+ 
+ ifeq ($(BR2_PACKAGE_SYSTEMD),y)
+ XSERVER_XORG_SERVER_CONF_OPTS += \
+-	--with-systemd-daemon \
+-	--enable-systemd-logind
++	-Dsystemd_notify=true \
++	-Dsystemd_logind=true
+ XSERVER_XORG_SERVER_DEPENDENCIES += \
+ 	systemd
+ else
+ XSERVER_XORG_SERVER_CONF_OPTS += \
+-	--without-systemd-daemon \
+-	--disable-systemd-logind
++	-Dsystemd_notify=false \
++	-Dsystemd_logind=false
+ endif
+ 
+ ifeq ($(BR2_PACKAGE_XSERVER_XORG_SERVER_MODULAR),y)
+-XSERVER_XORG_SERVER_CONF_OPTS += --enable-xorg
++XSERVER_XORG_SERVER_CONF_OPTS += -Dxorg=true -Dpciaccess=true
+ XSERVER_XORG_SERVER_DEPENDENCIES += libpciaccess
+ ifeq ($(BR2_PACKAGE_LIBDRM),y)
+ XSERVER_XORG_SERVER_DEPENDENCIES += libdrm
+-XSERVER_XORG_SERVER_CONF_OPTS += --enable-libdrm
++XSERVER_XORG_SERVER_CONF_OPTS += -Ddrm=true
+ else
+-XSERVER_XORG_SERVER_CONF_OPTS += --disable-libdrm
++XSERVER_XORG_SERVER_CONF_OPTS += -Ddrm=false
+ endif
+ else
+-XSERVER_XORG_SERVER_CONF_OPTS += --disable-xorg
++XSERVER_XORG_SERVER_CONF_OPTS += -Dxorg=false
+ endif
+ 
+ ifeq ($(BR2_PACKAGE_XSERVER_XORG_SERVER_KDRIVE),y)
+ XSERVER_XORG_SERVER_CONF_OPTS += \
+-	--enable-kdrive \
+-	--disable-glx \
+-	--disable-dri
++	-Dglx=false \
++	-Ddri1=false
+ 
+ ifeq ($(BR2_PACKAGE_XSERVER_XORG_SERVER_XEPHYR),y)
+ XSERVER_XORG_SERVER_DEPENDENCIES += \
+@@ -93,32 +95,31 @@ XSERVER_XORG_SERVER_DEPENDENCIES += \
+ 	xcb-util-renderutil \
+ 	xcb-util-wm
+ endif
+-else # modular
+-XSERVER_XORG_SERVER_CONF_OPTS += --disable-kdrive
+ endif
+ 
+ ifeq ($(BR2_PACKAGE_HAS_LIBGL),y)
+-XSERVER_XORG_SERVER_CONF_OPTS += --enable-dri --enable-glx
++XSERVER_XORG_SERVER_CONF_OPTS += -Ddri1=true -Dglx=true
+ XSERVER_XORG_SERVER_DEPENDENCIES += libgl
+ else
+-XSERVER_XORG_SERVER_CONF_OPTS += --disable-dri --disable-glx
++XSERVER_XORG_SERVER_CONF_OPTS += -Ddri1=false -Dglx=false
+ endif
+ 
+ # Optional packages
+ ifeq ($(BR2_PACKAGE_HAS_UDEV),y)
+ XSERVER_XORG_SERVER_DEPENDENCIES += udev
+-XSERVER_XORG_SERVER_CONF_OPTS += --enable-config-udev
++XSERVER_XORG_SERVER_CONF_OPTS += -Dudev=true
+ # udev kms support depends on libdrm and dri2
+ ifeq ($(BR2_PACKAGE_LIBDRM),y)
+-XSERVER_XORG_SERVER_CONF_OPTS += --enable-config-udev-kms
++XSERVER_XORG_SERVER_CONF_OPTS += -Dudev_kms=true
+ else
+-XSERVER_XORG_SERVER_CONF_OPTS += --disable-config-udev-kms
++XSERVER_XORG_SERVER_CONF_OPTS += -Dudev_kms=false
+ endif
++else
++XSERVER_XORG_SERVER_CONF_OPTS += -Dudev=false -Dudev_kms=false
+ endif
+ 
+ ifeq ($(BR2_PACKAGE_DBUS),y)
+ XSERVER_XORG_SERVER_DEPENDENCIES += dbus
+-XSERVER_XORG_SERVER_CONF_OPTS += --enable-config-dbus
+ endif
+ 
+ ifeq ($(BR2_PACKAGE_FREETYPE),y)
+@@ -127,54 +128,54 @@ endif
+ 
+ ifeq ($(BR2_PACKAGE_LIBUNWIND),y)
+ XSERVER_XORG_SERVER_DEPENDENCIES += libunwind
+-XSERVER_XORG_SERVER_CONF_OPTS += --enable-libunwind
++XSERVER_XORG_SERVER_CONF_OPTS += -Dlibunwind=true
+ else
+-XSERVER_XORG_SERVER_CONF_OPTS += --disable-libunwind
++XSERVER_XORG_SERVER_CONF_OPTS += -Dlibunwind=false
+ endif
+ 
+-ifneq ($(BR2_PACKAGE_XLIB_LIBXVMC),y)
+-XSERVER_XORG_SERVER_CONF_OPTS += --disable-xvmc
++ifeq ($(BR2_PACKAGE_XLIB_LIBXVMC),y)
++XSERVER_XORG_SERVER_CONF_OPTS += -Dxvmc=true
++else
++XSERVER_XORG_SERVER_CONF_OPTS += -Dxvmc=false
+ endif
+ 
+ ifeq ($(BR2_PACKAGE_XLIB_LIBXCOMPOSITE),y)
+ XSERVER_XORG_SERVER_DEPENDENCIES += xlib_libXcomposite
+-else
+-XSERVER_XORG_SERVER_CONF_OPTS += --disable-composite
+ endif
+ 
+ ifeq ($(BR2_PACKAGE_XSERVER_XORG_SERVER_MODULAR),y)
+-XSERVER_XORG_SERVER_CONF_OPTS += --enable-dri2
++XSERVER_XORG_SERVER_CONF_OPTS += -Ddri2=true
+ ifeq ($(BR2_PACKAGE_XLIB_LIBXSHMFENCE),y)
+ XSERVER_XORG_SERVER_DEPENDENCIES += xlib_libxshmfence
+-XSERVER_XORG_SERVER_CONF_OPTS += --enable-dri3
++XSERVER_XORG_SERVER_CONF_OPTS += -Ddri3=true
+ ifeq ($(BR2_PACKAGE_HAS_LIBEGL)$(BR2_PACKAGE_HAS_LIBGL)$(BR2_PACKAGE_LIBEPOXY),yyy)
+ XSERVER_XORG_SERVER_DEPENDENCIES += libepoxy
+-XSERVER_XORG_SERVER_CONF_OPTS += --enable-glamor
++XSERVER_XORG_SERVER_CONF_OPTS += -Dglamor=true
+ else
+-XSERVER_XORG_SERVER_CONF_OPTS += --disable-glamor
++XSERVER_XORG_SERVER_CONF_OPTS += -Dglamor=false
+ endif
+ else
+-XSERVER_XORG_SERVER_CONF_OPTS += --disable-dri3 --disable-glamor
++XSERVER_XORG_SERVER_CONF_OPTS += -Ddri3=false -Dglamor=false
+ endif
+ else
+-XSERVER_XORG_SERVER_CONF_OPTS += --disable-dri2 --disable-dri3 --disable-glamor
++XSERVER_XORG_SERVER_CONF_OPTS += -Ddri2=false -Ddri3=false -Dglamor=false
+ endif
+ 
+ ifeq ($(BR2_PACKAGE_XLIB_LIBXSCRNSAVER),y)
+ XSERVER_XORG_SERVER_DEPENDENCIES += xlib_libXScrnSaver
+-XSERVER_XORG_SERVER_CONF_OPTS += --enable-screensaver
++XSERVER_XORG_SERVER_CONF_OPTS += -Dscreensaver=true
+ else
+-XSERVER_XORG_SERVER_CONF_OPTS += --disable-screensaver
++XSERVER_XORG_SERVER_CONF_OPTS += -Dscreensaver=false
+ endif
+ 
+ ifeq ($(BR2_PACKAGE_OPENSSL),y)
+-XSERVER_XORG_SERVER_CONF_OPTS += --with-sha1=libcrypto
++XSERVER_XORG_SERVER_CONF_OPTS += -Dsha1=libcrypto
+ XSERVER_XORG_SERVER_DEPENDENCIES += openssl
+ else ifeq ($(BR2_PACKAGE_LIBGCRYPT),y)
+-XSERVER_XORG_SERVER_CONF_OPTS += --with-sha1=libgcrypt
++XSERVER_XORG_SERVER_CONF_OPTS += -Dsha1=libgcrypt
+ XSERVER_XORG_SERVER_DEPENDENCIES += libgcrypt
+ else
+-XSERVER_XORG_SERVER_CONF_OPTS += --with-sha1=libsha1
++XSERVER_XORG_SERVER_CONF_OPTS += -Dsha1=libsha1
+ XSERVER_XORG_SERVER_DEPENDENCIES += libsha1
+ endif
+ 
+@@ -196,4 +197,4 @@ define XSERVER_XORG_SERVER_INSTALL_INIT_SYSV
+ endef
+ endif
+ 
+-$(eval $(autotools-package))
++$(eval $(meson-package))

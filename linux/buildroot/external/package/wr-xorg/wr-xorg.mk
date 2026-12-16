@@ -21,34 +21,34 @@ WR_XORG_DEPENDENCIES = host-xapp_xkbcomp xkeyboard-config xserver_xorg-server \
 
 WR_XORG_KEYMAP = /usr/share/X11/xkb/wikireader.xkm
 
-# Extensions off as nothing here uses them, but Present, which 21.1's
-# os/utils.c cannot build without, and DRI2, without which its autotools
-# build leaves out the modesetting driver; pciaccess kept, as without it drivers
-# take a branch the server's API no longer has.  The keymap is compiled at
-# build time, and the stack is the size the server's recursion needs: a
-# program's stack without an MMU is what its link asks for.
+# The extensions are off because the programs on the desktop never call
+# them. DRI2 is off too: in the modesetting driver of 26.1, the DRI2 code
+# compiles only with glamor, which needs OpenGL. pciaccess stays on:
+# without it, drivers are compiled with a branch for a server API that was
+# removed. Composite, record, DBE, client IDs and XFree86-VidMode are always
+# built, since meson lacks a switch for them. The keymap is compiled at
+# build time. Without an MMU, the stack of a program is the size set at
+# link time, so the link sets the size the recursion in the server uses.
+# The later -D options override the ones from Buildroot, and the CFLAGS
+# replace the -O2 from Buildroot with -Os from TARGET_CFLAGS.
 ifeq ($(BR2_PACKAGE_WR_XORG),y)
 XSERVER_XORG_SERVER_CONF_OPTS += \
-	--disable-composite --disable-xres --disable-clientids \
-	--disable-record --disable-xv --disable-xvmc --disable-screensaver \
-	--disable-dbe --disable-dpms --disable-xace --disable-mitshm \
-	--disable-xdmcp --disable-xdm-auth-1 --disable-secure-rpc \
-	--disable-xselinux --disable-xcsecurity --disable-xinerama \
-	--disable-xf86vidmode --disable-dga \
-	--disable-dri --disable-dri3 --disable-glamor \
-	--disable-glx \
-	--disable-config-udev --disable-config-udev-kms --disable-vgahw \
-	--disable-int10-module --disable-linux-acpi --disable-linux-apm \
-	--disable-xfree86-utils --disable-suid-wrapper \
-	--disable-input-thread --disable-libunwind --disable-ipv6 \
-	--disable-listen-tcp --enable-listen-unix --disable-listen-local \
-	--disable-docs --disable-devel-docs --disable-xvfb --disable-xephyr \
-	--disable-xf86-input-inputtest \
-	--with-default-font-path=built-ins --with-xkb-output=/tmp \
-	CFLAGS="$(TARGET_CFLAGS) -I$(STAGING_DIR)/usr/include/pixman-1 \
-		-DXKB_COMPILED_KEYMAP=$(WR_XORG_KEYMAP)"
-XSERVER_XORG_SERVER_CONF_ENV += \
-	LDFLAGS="$(TARGET_LDFLAGS) -Wl,-z,stack-size=131072"
+	-Dxres=false -Dxv=false -Dxvmc=false -Dscreensaver=false \
+	-Ddpms=false -Dxace=false -Dmitshm=false \
+	-Dxdmcp=false -Dxdm-auth-1=false \
+	-Dxselinux=false -Dxcsecurity=false -Dxinerama=false -Ddga=false \
+	-Ddri1=false -Ddri2=false -Ddri3=false -Dglamor=false -Dglx=false \
+	-Dudev=false -Dudev_kms=false -Dvgahw=false \
+	-Dint10=false -Dlinux_acpi=false -Dlinux_apm=false -Dagp=false \
+	-Dsuid_wrapper=false \
+	-Dinput_thread=false -Dlibunwind=false -Dipv6=false \
+	-Dlisten_tcp=false -Dlisten_unix=true -Dlisten_local=false \
+	-Ddocs=false -Ddevel-docs=false -Dxvfb=false -Dxephyr=false \
+	-Dxf86-input-inputtest=false \
+	-Ddefault_font_path=built-ins -Dxkb_output_dir=/tmp
+XSERVER_XORG_SERVER_CFLAGS = $(TARGET_CFLAGS) \
+	-DXKB_COMPILED_KEYMAP=$(WR_XORG_KEYMAP)
+XSERVER_XORG_SERVER_LDFLAGS = $(TARGET_LDFLAGS) -Wl,-z,stack-size=131072
 endif
 
 # A US keyboard, compiled here from xkeyboard-config's sources: the target

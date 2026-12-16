@@ -15,7 +15,6 @@ Upstream: N/A a WikiReader without an MMU
  1 file changed, 28 insertions(+), 14 deletions(-)
 
 diff --git a/fb/fbfillsp.c b/fb/fbfillsp.c
-index 4debe1e..0f68f0b 100644
 --- a/fb/fbfillsp.c
 +++ b/fb/fbfillsp.c
 @@ -66,21 +66,35 @@ fbFillSpans(DrawablePtr pDrawable,

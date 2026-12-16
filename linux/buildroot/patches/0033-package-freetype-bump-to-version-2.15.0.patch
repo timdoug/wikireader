@@ -1,0 +1,32 @@
+From: Tim Douglas <me@timdoug.com>
+Subject: [PATCH] package/freetype: bump to version 2.15.0
+
+Release notes:
+https://sourceforge.net/projects/freetype/files/freetype2/2.15.0/
+
+Signed-off-by: Tim Douglas <me@timdoug.com>
+
+diff --git a/package/freetype/freetype.hash b/package/freetype/freetype.hash
+--- a/package/freetype/freetype.hash
++++ b/package/freetype/freetype.hash
+@@ -1,6 +1,5 @@
+-# From https://sourceforge.net/projects/freetype/files/freetype2/2.14.3/
+-sha1  62e26b89a057ad4f1e28af977945d5c1975a8e67  freetype-2.14.3.tar.xz
+-sha256  36bc4f1cc413335368ee656c42afca65c5a3987e8768cc28cf11ba775e785a5f  freetype-2.14.3.tar.xz
++# Locally calculated after checking pgp signature
++sha256  93cd47eb719c325107f2d3cf087d06299e944c3b48a40b55537302304dea1dd5  freetype-2.15.0.tar.xz
+ 
+ # Locally calculated
+ sha256  bd36c8b474855fa294c2ec5c184544478ef3720aad37d65a6296a4f264fd2d3b  LICENSE.TXT
+diff --git a/package/freetype/freetype.mk b/package/freetype/freetype.mk
+--- a/package/freetype/freetype.mk
++++ b/package/freetype/freetype.mk
+@@ -4,7 +4,7 @@
+ #
+ ################################################################################
+ 
+-FREETYPE_VERSION = 2.14.3
++FREETYPE_VERSION = 2.15.0
+ FREETYPE_SOURCE = freetype-$(FREETYPE_VERSION).tar.xz
+ FREETYPE_SITE = https://download.savannah.gnu.org/releases/freetype
+ FREETYPE_INSTALL_STAGING = YES

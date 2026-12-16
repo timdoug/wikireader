@@ -1,0 +1,35 @@
+From: Tim Douglas <me@timdoug.com>
+Subject: [PATCH] package/x11r7/xlib_libX11: bump to version 1.8.14
+
+COPYING drops the notice of Sebastien Marineau and Holger Veit.
+
+Release notes:
+https://lists.x.org/archives/xorg-announce/2026-October/003753.html
+
+Signed-off-by: Tim Douglas <me@timdoug.com>
+
+diff --git a/package/x11r7/xlib_libX11/xlib_libX11.hash b/package/x11r7/xlib_libX11/xlib_libX11.hash
+--- a/package/x11r7/xlib_libX11/xlib_libX11.hash
++++ b/package/x11r7/xlib_libX11/xlib_libX11.hash
+@@ -1,5 +1,5 @@
+-# From https://lists.x.org/archives/xorg-announce/2025-March/003587.html
+-sha256  fa026f9bb0124f4d6c808f9aef4057aad65e7b35d8ff43951cef0abe06bb9a9a  libX11-1.8.12.tar.xz
+-sha512  cb7a284d9081a8b67f7d8568d56dc403a4b787e46ac497b07768d236084c01f80f4ea2ebd814f950ac9738adc3baea3912932fc333858195c4f8217744b6f730  libX11-1.8.12.tar.xz
++# From https://lists.x.org/archives/xorg-announce/2026-October/003753.html
++sha256  bbc78c46217174655c2b32b138ad119f3ac15f50808b4d0b3a2677a4b1afc950  libX11-1.8.14.tar.xz
++sha512  4d61596d06235791d6afab823d0457dc42d2769717eb80d4c7e5bc825bb08db6fae46a75561547c679b5f892f24ebd0e1129b60bd4a574f7d1edb3cbfc91df0c  libX11-1.8.14.tar.xz
+ # Locally computed
+-sha256  2e7012a140f000735a7172674a2d314398d79622444fba65d108b029b29ab283  COPYING
++sha256  eda0c2ed1cae0280c7fe79762eaad8ad31c044afc64e71e92ef2c6f3cd7bc395  COPYING
+diff --git a/package/x11r7/xlib_libX11/xlib_libX11.mk b/package/x11r7/xlib_libX11/xlib_libX11.mk
+--- a/package/x11r7/xlib_libX11/xlib_libX11.mk
++++ b/package/x11r7/xlib_libX11/xlib_libX11.mk
+@@ -4,7 +4,7 @@
+ #
+ ################################################################################
+ 
+-XLIB_LIBX11_VERSION = 1.8.12
++XLIB_LIBX11_VERSION = 1.8.14
+ XLIB_LIBX11_SOURCE = libX11-$(XLIB_LIBX11_VERSION).tar.xz
+ XLIB_LIBX11_SITE = https://xorg.freedesktop.org/archive/individual/lib
+ XLIB_LIBX11_LICENSE = MIT

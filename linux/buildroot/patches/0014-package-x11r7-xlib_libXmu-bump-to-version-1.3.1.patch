@@ -1,0 +1,32 @@
+From: Tim Douglas <me@timdoug.com>
+Subject: [PATCH] package/x11r7/xlib_libXmu: bump to version 1.3.1
+
+Release notes:
+https://lists.x.org/archives/xorg-announce/2026-January/003668.html
+
+Signed-off-by: Tim Douglas <me@timdoug.com>
+
+diff --git a/package/x11r7/xlib_libXmu/xlib_libXmu.hash b/package/x11r7/xlib_libXmu/xlib_libXmu.hash
+--- a/package/x11r7/xlib_libXmu/xlib_libXmu.hash
++++ b/package/x11r7/xlib_libXmu/xlib_libXmu.hash
+@@ -1,5 +1,5 @@
+-# From https://lists.x.org/archives/xorg-announce/2024-April/003508.html
+-sha256  fcb27793248a39e5fcc5b9c4aec40cc0734b3ca76aac3d7d1c264e7f7e14e8b2  libXmu-1.2.1.tar.xz
+-sha512  05a30e5961e00e940ad7ec4eb94ec482b5cbe808585972bf70c849333af3fddf4ae4bd87895d706507fb3a94ed0fb73ea161e0e27dc2840323a1a1af49c0e8a3  libXmu-1.2.1.tar.xz
++# From https://lists.x.org/archives/xorg-announce/2026-January/003668.html
++sha256  81a99e94c4501e81c427cbaa4a11748b584933e94b7a156830c3621256857bc4  libXmu-1.3.1.tar.xz
++sha512  5210acad4ec19d93a2ac906fbb062e69853c8ced8e6d3428586cb737a3485280489f238a54676a286aa0b6698af6406504274ffd08d9b5803cad57cf9476c802  libXmu-1.3.1.tar.xz
+ # Locally computed
+ sha256  8f0f2ca7a05cfd10bf9e307a272182de7cb52d7a603feaf17b9943c2c9a4838e  COPYING
+diff --git a/package/x11r7/xlib_libXmu/xlib_libXmu.mk b/package/x11r7/xlib_libXmu/xlib_libXmu.mk
+--- a/package/x11r7/xlib_libXmu/xlib_libXmu.mk
++++ b/package/x11r7/xlib_libXmu/xlib_libXmu.mk
+@@ -4,7 +4,7 @@
+ #
+ ################################################################################
+ 
+-XLIB_LIBXMU_VERSION = 1.2.1
++XLIB_LIBXMU_VERSION = 1.3.1
+ XLIB_LIBXMU_SOURCE = libXmu-$(XLIB_LIBXMU_VERSION).tar.xz
+ XLIB_LIBXMU_SITE = https://xorg.freedesktop.org/archive/individual/lib
+ XLIB_LIBXMU_LICENSE = MIT

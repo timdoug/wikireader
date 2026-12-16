@@ -18,9 +18,10 @@ has none, updates cost no ioctl.
 Signed-off-by: Tim Douglas <me@timdoug.com>
 Upstream: N/A a one-bit panel
 ---
+diff --git a/hw/xfree86/drivers/modesetting/driver.c b/hw/xfree86/drivers/modesetting/driver.c
 --- a/hw/xfree86/drivers/modesetting/driver.c
 +++ b/hw/xfree86/drivers/modesetting/driver.c
-@@ -1166,6 +1166,13 @@
+@@ -1337,6 +1337,13 @@ PreInit(ScrnInfoPtr pScrn, int flags)
          return FALSE;
  
      switch (pScrn->depth) {
@@ -34,7 +35,7 @@ Upstream: N/A a one-bit panel
      case 15:
      case 16:
      case 24:
-@@ -1227,13 +1234,19 @@
+@@ -1421,13 +1428,19 @@ PreInit(ScrnInfoPtr pScrn, int flags)
                                       prefer_shadow);
          }
  
@@ -54,8 +55,8 @@ Upstream: N/A a one-bit panel
 +            msShouldDoubleShadow(pScrn, ms);
      } else {
          if (!pScrn->is_gpu) {
-             MessageType from = xf86GetOptValBool(ms->drmmode.Options, OPTION_VARIABLE_REFRESH,
-@@ -1384,6 +1397,61 @@
+             from = xf86GetOptValBool(ms->drmmode.Options, OPTION_VARIABLE_REFRESH,
+@@ -1603,6 +1616,61 @@ msUpdateIntersect(modesettingPtr ms, shadowBufPtr pBuf, BoxPtr box,
      return dirty;
  }
  
@@ -117,7 +118,7 @@ Upstream: N/A a one-bit panel
  static void
  msUpdatePacked(ScreenPtr pScreen, shadowBufPtr pBuf)
  {
-@@ -1621,8 +1689,9 @@
+@@ -1839,8 +1907,9 @@ CreateScreenResources(ScreenPtr pScreen)
          FatalError("Couldn't adjust screen pixmap\n");
  
      if (ms->drmmode.shadow_enable) {
@@ -129,7 +130,7 @@ Upstream: N/A a one-bit panel
              return FALSE;
      }
  
-@@ -1828,10 +1897,11 @@
+@@ -2046,10 +2115,11 @@ ScreenInit(ScreenPtr pScreen, int argc, char **argv)
          return FALSE;
  
      if (ms->drmmode.shadow_enable) {
@@ -144,21 +145,23 @@ Upstream: N/A a one-bit panel
          if (!ms->drmmode.shadow_fb)
              ms->drmmode.shadow_enable = FALSE;
      }
+diff --git a/hw/xfree86/drivers/modesetting/driver.h b/hw/xfree86/drivers/modesetting/driver.h
 --- a/hw/xfree86/drivers/modesetting/driver.h
 +++ b/hw/xfree86/drivers/modesetting/driver.h
-@@ -125,6 +125,9 @@
+@@ -130,6 +130,9 @@ typedef struct _modesettingRec {
      DamagePtr damage;
      Bool dirty_enabled;
  
 +    /* One bit a pixel: each shadow byte's value in the front buffer */
 +    CARD8 mono[256];
 +
-     uint32_t cursor_width, cursor_height;
- 
-     Bool has_queue_sequence;
+     Bool allow_cursor_size_optim;
+     uint32_t min_cursor_width, min_cursor_height;
+     uint32_t max_cursor_width, max_cursor_height;
+diff --git a/hw/xfree86/drivers/modesetting/drmmode_display.c b/hw/xfree86/drivers/modesetting/drmmode_display.c
 --- a/hw/xfree86/drivers/modesetting/drmmode_display.c
 +++ b/hw/xfree86/drivers/modesetting/drmmode_display.c
-@@ -1068,6 +1068,17 @@
+@@ -1106,6 +1106,17 @@ drmmode_bo_import(drmmode_ptr drmmode, drmmode_bo *bo,
          }
      }
  #endif
@@ -176,7 +179,7 @@ Upstream: N/A a one-bit panel
      return drmModeAddFB(drmmode->fd, bo->width, bo->height,
                          drmmode->scrn->depth, drmmode->kbpp,
                          drmmode_bo_get_pitch(bo),
-@@ -3429,7 +3440,6 @@
+@@ -3668,7 +3679,6 @@ drmmode_xf86crtc_resize(ScrnInfoPtr scrn, int width, int height)
      uint32_t old_fb_id;
      int i, pitch, old_width, old_height, old_pitch;
      int cpp = (scrn->bitsPerPixel + 7) / 8;
@@ -184,7 +187,7 @@ Upstream: N/A a one-bit panel
      PixmapPtr ppix = screen->GetScreenPixmap(screen);
      void *new_pixels = NULL;
  
-@@ -3454,7 +3464,7 @@
+@@ -3698,7 +3708,7 @@ drmmode_xf86crtc_resize(ScrnInfoPtr scrn, int width, int height)
  
      scrn->virtualX = width;
      scrn->virtualY = height;
@@ -193,7 +196,7 @@ Upstream: N/A a one-bit panel
  
      if (!drmmode->gbm) {
          new_pixels = drmmode_map_front_bo(drmmode);
-@@ -3463,7 +3473,8 @@
+@@ -3707,7 +3717,8 @@ drmmode_xf86crtc_resize(ScrnInfoPtr scrn, int width, int height)
      }
  
      if (drmmode->shadow_enable) {
@@ -203,7 +206,7 @@ Upstream: N/A a one-bit panel
          new_pixels = calloc(1, size);
          if (new_pixels == NULL)
              goto fail;
-@@ -3479,7 +3490,8 @@
+@@ -3723,7 +3734,8 @@ drmmode_xf86crtc_resize(ScrnInfoPtr scrn, int width, int height)
      }
  
      screen->ModifyPixmapHeader(ppix, width, height, -1, -1,
@@ -213,7 +216,7 @@ Upstream: N/A a one-bit panel
  
      if (!drmmode_glamor_handle_new_screen_pixmap(drmmode))
          goto fail;
-@@ -3508,7 +3520,7 @@
+@@ -3752,7 +3764,7 @@ drmmode_xf86crtc_resize(ScrnInfoPtr scrn, int width, int height)
      drmmode->front_bo = old_front;
      scrn->virtualX = old_width;
      scrn->virtualY = old_height;
@@ -222,7 +225,7 @@ Upstream: N/A a one-bit panel
      drmmode->fb_id = old_fb_id;
  
      return FALSE;
-@@ -3943,6 +3955,10 @@
+@@ -4193,6 +4205,10 @@ drmmode_setup_colormap(ScreenPtr pScreen, ScrnInfoPtr pScrn)
      if (!miCreateDefColormap(pScreen))
          return FALSE;
  
@@ -233,7 +236,7 @@ Upstream: N/A a one-bit panel
      /* If the GAMMA_LUT property is available, replace the server's default
       * gamma ramps with ones of the appropriate size. */
      for (i = 0; i < xf86_config->num_crtc; i++)
-@@ -4164,14 +4180,13 @@
+@@ -4471,7 +4487,6 @@ drmmode_create_initial_bos(ScrnInfoPtr pScrn, drmmode_ptr drmmode)
      int height;
      int bpp = ms->drmmode.kbpp;
      int i;
@@ -241,15 +244,16 @@ Upstream: N/A a one-bit panel
  
      width = pScrn->virtualX;
      height = pScrn->virtualY;
- 
-     if (!drmmode_create_bo(drmmode, &drmmode->front_bo, width, height, bpp))
+@@ -4483,7 +4498,7 @@ drmmode_create_initial_bos(ScrnInfoPtr pScrn, drmmode_ptr drmmode)
+                            0))
+ #endif
          return FALSE;
 -    pScrn->displayWidth = drmmode_bo_get_pitch(&drmmode->front_bo) / cpp;
 +    pScrn->displayWidth = drmmode_bo_get_pitch(&drmmode->front_bo) * 8 / bpp;
  
-     width = ms->cursor_width;
-     height = ms->cursor_height;
-@@ -4258,7 +4273,7 @@
+     width = ms->max_cursor_width;
+     height = ms->max_cursor_height;
+@@ -4579,7 +4594,7 @@ drmmode_get_default_bpp(ScrnInfoPtr pScrn, drmmode_ptr drmmode, int *depth,
  
      /* 16 is fine */
      ret = drmGetCap(drmmode->fd, DRM_CAP_DUMB_PREFERRED_DEPTH, &value);

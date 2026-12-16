@@ -17,7 +17,6 @@ Upstream: N/A a WikiReader without an MMU
  1 file changed, 27 insertions(+)
 
 diff --git a/xkb/ddxLoad.c b/xkb/ddxLoad.c
-index bbe3952..7585a2f 100644
 --- a/xkb/ddxLoad.c
 +++ b/xkb/ddxLoad.c
 @@ -473,6 +473,33 @@ XkbCompileKeymapForDevice(DeviceIntPtr dev, XkbRMLVOSet * rmlvo, int need)

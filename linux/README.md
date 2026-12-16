@@ -1183,7 +1183,7 @@ queued behind the event it is drawing, since drawing asks where the pointer
 is now. It moves the pupils along (dx, dy) over its length instead of
 through `atan2`, `cos` and `sin`, which were most of its arithmetic.
 
-Xterm 410 uses its supported `-S` mode with an externally supplied PTY.
+Xterm 414 uses its supported `-S` mode with an externally supplied PTY.
 Its 5x8 built-in font uses 1,422 glyphs from the upstream ISO10646-1 bitmap,
 bounded to U+28FF with the replacement bitmap as its default glyph.
 Three high ligatures and an explicitly encoded U+FFFD would expand X's dense
@@ -1253,7 +1253,7 @@ leaves it out), xeyes about a seventh, and the kernel over a third: each
 frame is about 57 system calls (xeyes' Xt and xcb make 37, most of them
 reads that find nothing), 14 context switches and 10 timer ticks, and the
 scheduler's load tracking, 64-bit arithmetic run 39 times a frame, is a
-third of the kernel's share. The server is Xorg 21.1.24, Buildroot's
+third of the kernel's share. The server is Xorg 26.1.0, Buildroot's
 `xorg-server` with its `modesetting` driver, which talks to DRM directly, and
 `libinput` (`buildroot/external/package/wr-xorg`, which also installs `startx`, the twm
 configuration and the keymap, and leaves out libinput's quirk files for
@@ -1264,7 +1264,7 @@ it `vfork` where it would `fork`, load a keymap `xkbcomp` compiled at build
 time instead of running `xkbcomp` (the image carries no XKB rules or
 sources), keep ten events a list instead of a hundred and no motion
 history (both were zeroed RAM it never touched), and let modesetting, which
-took depths 15 to 30, draw one bit a pixel (patch 0008): into a shadow
+took depths 15 to 30, draw one bit a pixel (patch 0007): into a shadow
 copied to a `D1` dumb buffer through a table, bit-reversed (X keeps the
 leftmost pixel in a byte's low bit, `D1` in the high one) and inverted
 (`D1`'s 1 is dark, StaticGray's white), with bitmaps in fb's own order,

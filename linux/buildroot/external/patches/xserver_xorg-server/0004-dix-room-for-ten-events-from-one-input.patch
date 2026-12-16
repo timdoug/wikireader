@@ -15,9 +15,10 @@ Upstream: N/A sized for a machine without an MMU
  dix/getevents.c | 6 +++---
  1 file changed, 3 insertions(+), 3 deletions(-)
 
+diff --git a/dix/getevents.c b/dix/getevents.c
 --- a/dix/getevents.c
 +++ b/dix/getevents.c
-@@ -647,10 +647,10 @@
+@@ -624,10 +624,10 @@ GetMaximumEventsNum(void)
      /* One raw event
       * One device event
       * One possible device changed event

@@ -1,0 +1,33 @@
+From: Tim Douglas <me@timdoug.com>
+Subject: [PATCH] package/libevdev: bump to version 1.14.0
+
+Release notes:
+https://lists.freedesktop.org/archives/input-tools/2026-October/001596.html
+
+Signed-off-by: Tim Douglas <me@timdoug.com>
+
+diff --git a/package/libevdev/libevdev.hash b/package/libevdev/libevdev.hash
+--- a/package/libevdev/libevdev.hash
++++ b/package/libevdev/libevdev.hash
+@@ -1,6 +1,6 @@
+-# From https://lists.freedesktop.org/archives/input-tools/2025-October/001593.html
+-sha256  89918ae7b7c13936e6482604a77a2bfbbb74544c5d039fde01c3fa1bdf639987  libevdev-1.13.5.tar.xz
+-sha512  2ca066235c9d6729e965e2df1df192285b3d41a20aeb2bc4eb21d14dc469198d5270d1cd900dee0b6cf1bdf9efd3c47ec310bfbd9e4965b3bcc3ef440efba604  libevdev-1.13.5.tar.xz
++# From https://lists.freedesktop.org/archives/input-tools/2026-October/001596.html
++sha256  5a0966c7110648665983848bad696c7acba614a2160d2865d535397101007332  libevdev-1.14.0.tar.xz
++sha512  527a643ec805618f04967c88105347966fc54726edbd884631255eb8f71cd4fdcb661b2051cd724a979372dbc5a7e47c8ab68098fa8cd3fcdd9a5413db7e062c  libevdev-1.14.0.tar.xz
+ 
+ # Hash for license files:
+ sha256  6f13de7ce28e4948ba95170e0723ee1254c1978ce1f127af82aeca597b567cb9  COPYING
+diff --git a/package/libevdev/libevdev.mk b/package/libevdev/libevdev.mk
+--- a/package/libevdev/libevdev.mk
++++ b/package/libevdev/libevdev.mk
+@@ -4,7 +4,7 @@
+ #
+ ################################################################################
+ 
+-LIBEVDEV_VERSION = 1.13.5
++LIBEVDEV_VERSION = 1.14.0
+ LIBEVDEV_SITE = http://www.freedesktop.org/software/libevdev
+ LIBEVDEV_SOURCE = libevdev-$(LIBEVDEV_VERSION).tar.xz
+ LIBEVDEV_LICENSE = MIT

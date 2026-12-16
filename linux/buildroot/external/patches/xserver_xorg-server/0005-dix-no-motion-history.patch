@@ -15,6 +15,7 @@ Upstream: N/A sized for a machine without an MMU
  dix/getevents.c | 2 +-
  1 file changed, 1 insertion(+), 1 deletion(-)
 
+diff --git a/dix/getevents.c b/dix/getevents.c
 --- a/dix/getevents.c
 +++ b/dix/getevents.c
 @@ -71,7 +71,7 @@

@@ -10,9 +10,10 @@ which would change the parent's.
 Signed-off-by: Tim Douglas <me@timdoug.com>
 Upstream: N/A no-MMU C33
 ---
+diff --git a/hw/xfree86/os-support/linux/lnx_kmod.c b/hw/xfree86/os-support/linux/lnx_kmod.c
 --- a/hw/xfree86/os-support/linux/lnx_kmod.c
 +++ b/hw/xfree86/os-support/linux/lnx_kmod.c
-@@ -66,20 +66,25 @@
+@@ -66,20 +66,25 @@ xf86LoadKernelModule(const char *modName)
       * to the log file.  modprobe errors currently are missing from the log
       * file.
       */
