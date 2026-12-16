@@ -44,6 +44,8 @@
   .text
   .global memmove
   .type memmove, @function
+  .balign 32                        /* the loops' offsets in the 32-byte
+                                       fetch line do not depend on the link */
 
 memmove:
   cmp     %r6,%r7

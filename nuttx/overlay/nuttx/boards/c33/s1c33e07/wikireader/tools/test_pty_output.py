@@ -23,17 +23,13 @@ STUB = r"""
 #define OCRNL 2
 #define ONLCR 4
 #define ONLRET 8
-#define ISIG 1
-#define INTR_CHAR 3
-#define SUSP_CHAR 26
-#undef _POSIX_VDISABLE
-#define _POSIX_VDISABLE '\0'
-typedef unsigned char cc_t;
+#define CONFIG_TTY_SIGINT_CHAR 3
+#define CONFIG_TTY_SIGTSTP_CHAR 26
 typedef unsigned int tcflag_t;
 """
 
-# The driver's own pieces, extracted from the tree below STUB: the termios
-# structure and helpers from serial.h and serial_termios.c, then pty_write().
+# The driver's surroundings: the device structures pty_write() reads, a sink
+# pipe and a signal sink.
 PIPE = r"""
 struct inode { void *i_private; };
 struct file { struct inode *f_inode; };
@@ -43,7 +39,7 @@ struct pty_dev_s {
   struct file pd_sink;
   bool pd_master;
   pid_t pd_pid;
-  struct uart_termios_s pd_termios;
+  tcflag_t pd_oflag;
 };
 struct pty_devpair_s {
   struct pty_dev_s pp_master, pp_slave;
@@ -65,7 +61,7 @@ static ssize_t file_write(struct file *file, const void *data, size_t len)
   return len;
 }
 #if defined(CONFIG_TTY_SIGINT) || defined(CONFIG_TTY_SIGTSTP)
-static int nxsig_kill_foreground(pid_t pid, int signo)
+static int nxsig_kill(pid_t pid, int signo)
 {
   assert(got_signal == 0);
   got_signal = signo;
@@ -99,18 +95,6 @@ int main(void)
   char input[512];
   unsigned char expected[1024];
 
-  /* The pair's terminal settings live in the slave: ISIG and the INTR and
-   * SUSP characters are read from there for both ends.
-   */
-
-  pair.pp_slave.pd_termios.lflag = ISIG;
-#ifdef CONFIG_TTY_SIGINT
-  pair.pp_slave.pd_termios.vintr = INTR_CHAR;
-#endif
-#ifdef CONFIG_TTY_SIGTSTP
-  pair.pp_slave.pd_termios.vsusp = SUSP_CHAR;
-#endif
-
   /* With no foreground PID, every byte is text.  CR is inserted before NL
    * under ONLCR only, ONLRET is not acted on, and a CR turned into NL by
    * OCRNL is not given a CR of its own.
@@ -133,14 +117,14 @@ int main(void)
               }
             expected[count++] = c;
           }
-        reset(); dev.pd_termios.oflag = flags;
+        reset(); dev.pd_oflag = flags;
         assert(pty_write(&file, input, len) == (ssize_t)len);
         assert(used == count && memcmp(output, expected, count) == 0);
         assert(got_signal == 0);
       }
 
   /* Untranslated output must reach the pipe in a single write. */
-  reset(); dev.pd_termios.oflag = OPOST | ONLCR;
+  reset(); dev.pd_oflag = OPOST | ONLCR;
   memset(input, 'a', sizeof(input));
   assert(pty_write(&file, input, sizeof(input)) == sizeof(input));
   assert(calls == 1 && used == sizeof(input));
@@ -171,11 +155,11 @@ int main(void)
   assert(pty_write(&file, "abc", 3) == 3);
   assert(used == 5 && memcmp(output, "\r\nabc", 5) == 0);
 
-  /* A closed master is EIO on the slave and stays EPIPE on the master. */
+  /* A pipe error before any byte is written is the result of the write. */
   for (int master = 0; master < 2; master++)
     {
       reset(); fail_at = 1; fail_errno = -EPIPE; dev.pd_master = master;
-      assert(pty_write(&file, "abc", 3) == (master ? -EPIPE : -EIO));
+      assert(pty_write(&file, "abc", 3) == -EPIPE);
     }
 
   /* Control bytes stop their text span, are consumed, and signal the
@@ -201,18 +185,7 @@ int main(void)
 #endif
     }
 
-  /* Without ISIG, or with the character disabled, a control byte is text. */
-  reset(); pair.pp_slave.pd_termios.lflag = 0;
-  assert(pty_write(&file, "ab\003\032tail", 8) == 8);
-  assert(got_signal == 0 && used == 8 && memcmp(output, "ab\003\032tail", 8) == 0);
-  pair.pp_slave.pd_termios.lflag = ISIG;
-#ifdef CONFIG_TTY_SIGINT
-  reset(); pair.pp_slave.pd_termios.vintr = _POSIX_VDISABLE;
-  assert(pty_write(&file, "ab\003tail", 7) == 7);
-  assert(got_signal == 0 && used == 7);
-  pair.pp_slave.pd_termios.vintr = INTR_CHAR;
-#endif
-  puts("PASS: 3200 translation cases, bulk writes, partial/error retries, EIO and signals");
+  puts("PASS: 3200 translation cases, bulk writes, partial/error retries, pipe errors and signals");
 }
 """
 
@@ -231,20 +204,11 @@ def main():
     args = parser.parse_args()
     root = args.source_root
     pty = (root / "drivers/serial/pty.c").read_text()
-    serial_h = (root / "include/nuttx/serial/serial.h").read_text()
-    termios_c = (root / "drivers/serial/serial_termios.c").read_text()
-    # Compile the actual function and the termios helpers it calls,
-    # replacing only the surrounding driver infrastructure with a
-    # controllable pipe and signal sink.
-    driver = (extract(serial_h, "struct uart_termios_s\n{", "\n};\n") +
-              extract(serial_h, "static inline_function size_t\n"
-                                "uart_termios_out_char(") +
-              extract(termios_c, "FAR const char *\n"
-                                 "uart_termios_isig_find(") +
-              PIPE +
-              extract(pty, "static ssize_t pty_write(FAR struct file *filep,\n"
-                           "                         FAR const char *buffer, "
-                           "size_t len)\n"))
+    # Compile the actual function, replacing only the surrounding driver
+    # infrastructure with a controllable pipe and signal sink.
+    driver = PIPE + extract(pty, "static ssize_t pty_write(FAR struct file *filep,\n"
+                                 "                         FAR const char *buffer, "
+                                 "size_t len)\n")
     with tempfile.TemporaryDirectory(prefix="wr-pty-output-") as tmp:
         out = Path(tmp)
         (out / "test.c").write_text(STUB + driver + TEST)

@@ -125,10 +125,10 @@ index 904eb9f81..997a54189 100644
  #include "luamod_list.h"
    {NULL, NULL},
 diff --git a/nshlib/Kconfig b/nshlib/Kconfig
-index 1890a734d..21c1d4acd 100644
+index 8f1740a18..3416eab69 100644
 --- a/nshlib/Kconfig
 +++ b/nshlib/Kconfig
-@@ -247,6 +247,29 @@ config NSH_DISABLEBG
+@@ -225,6 +225,29 @@ config NSH_DISABLEBG
  		where a minimal footprint is a necessity and background command
  		execution is not.
  
@@ -159,10 +159,23 @@ index 1890a734d..21c1d4acd 100644
  	bool "Enable alias support"
  	default !DEFAULT_SMALL
 diff --git a/nshlib/nsh.h b/nshlib/nsh.h
-index aabe78396..249dd1a3a 100644
+index 9ac148b94..adb963317 100644
 --- a/nshlib/nsh.h
 +++ b/nshlib/nsh.h
-@@ -838,6 +838,9 @@ int nsh_dropbearstart(void);
+@@ -652,10 +652,11 @@ struct nsh_parser_s
+   bool     np_redir_out; /* true: Output from the last command was re-directed */
+   bool     np_redir_in;  /* true: Input from the last command was re-directed */
+   bool     np_redir_err; /* true: Error from the last command was re-directed */
+-  bool     np_fail;      /* true: The last command failed */
++  int      np_status;    /* Exit status of the last command */
+   pid_t    np_lastpid;   /* Pid of the last command executed */
+ #ifdef NSH_HAVE_VARS
+   char     np_pids[32];  /* String representation of the last pid */
++  char     np_rcstr[4];  /* String representation of the exit status */
+ #endif
+ 
+ #ifndef CONFIG_NSH_DISABLESCRIPT
+@@ -848,6 +849,9 @@ int nsh_dropbearstart(void);
  /* Application interface */
  
  int nsh_command(FAR struct nsh_vtbl_s *vtbl, int argc, FAR char *argv[]);
@@ -172,11 +185,48 @@ index aabe78396..249dd1a3a 100644
  
  #ifdef CONFIG_NSH_BUILTIN_APPS
  int nsh_builtin(FAR struct nsh_vtbl_s *vtbl, FAR const char *cmd,
+diff --git a/nshlib/nsh_builtin.c b/nshlib/nsh_builtin.c
+index 76f542f8f..2d525b25e 100644
+--- a/nshlib/nsh_builtin.c
++++ b/nshlib/nsh_builtin.c
+@@ -64,9 +64,9 @@
+  *               and successfully started.  If CONFIG_SCHED_WAITPID is
+  *               defined, this return value also indicates that the
+  *               application returned successful status (EXIT_SUCCESS)
+- *    1          If CONFIG_SCHED_WAITPID is defined, then this return value
+- *               indicates that the application task was spawned successfully
+- *               but returned failure exit status.
++ *   >0          If CONFIG_SCHED_WAITPID is defined, the application task
++ *               was spawned successfully and returned this non-zero exit
++ *               status.
+  *
+  ****************************************************************************/
+ 
+@@ -199,17 +199,9 @@ int nsh_builtin(FAR struct nsh_vtbl_s *vtbl, FAR const char *cmd,
+ 
+           else
+             {
+-              /* We can't return the exact status (nsh has nowhere to put it)
+-               * so just pass back zero/nonzero in a fashion that doesn't
+-               * look like an error.
+-               */
+-
+-              ret = (rc == 0) ? OK : 1;
++              /* Return the exit status of the application */
+ 
+-              /* TODO:  Set the environment variable '?' to a string
+-               * corresponding to WEXITSTATUS(rc) so that $? will expand to
+-               * the exit status of the most recently executed task.
+-               */
++              ret = WIFEXITED(rc) ? WEXITSTATUS(rc) : 1;
+             }
+ 
+           if (vtbl->isctty && tc == 0)
 diff --git a/nshlib/nsh_command.c b/nshlib/nsh_command.c
-index e24d0ab7f..59f69d62c 100644
+index 14a375ebc..b2a304d87 100644
 --- a/nshlib/nsh_command.c
 +++ b/nshlib/nsh_command.c
-@@ -1285,6 +1285,34 @@ static int cmd_expr(FAR struct nsh_vtbl_s *vtbl, int argc, FAR char **argv)
+@@ -1253,6 +1253,34 @@ static int cmd_expr(FAR struct nsh_vtbl_s *vtbl, int argc, FAR char **argv)
   *
   ****************************************************************************/
  
@@ -211,11 +261,63 @@ index e24d0ab7f..59f69d62c 100644
  int nsh_command(FAR struct nsh_vtbl_s *vtbl, int argc, FAR char *argv[])
  {
    const struct cmdmap_s  *cmdmap;
+diff --git a/nshlib/nsh_fileapps.c b/nshlib/nsh_fileapps.c
+index 1d6cfe69d..a6c3ad2a6 100644
+--- a/nshlib/nsh_fileapps.c
++++ b/nshlib/nsh_fileapps.c
+@@ -65,9 +65,9 @@
+  *               and successfully started.  If CONFIG_SCHED_WAITPID is
+  *               defined, this return value also indicates that the
+  *               application returned successful status (EXIT_SUCCESS)
+- *    1          If CONFIG_SCHED_WAITPID is defined, then this return value
+- *               indicates that the application task was spawned successfully
+- *               but returned failure exit status.
++ *   >0          If CONFIG_SCHED_WAITPID is defined, the application task
++ *               was spawned successfully and returned this non-zero exit
++ *               status.
+  *
+  ****************************************************************************/
+ 
+@@ -340,14 +340,10 @@ int nsh_fileapp(FAR struct nsh_vtbl_s *vtbl, FAR const char *cmd,
+ 
+           else
+             {
+-              /* Ignore the returned child pid */
++              /* Keep the exit status of the application */
+ 
+               ret = OK;
+-
+-              /* TODO:  Set the environment variable '?' to a string
+-               * corresponding to WEXITSTATUS(rc) so that $? will expand
+-               * to the exit status of the most recently executed task.
+-               */
++              rc  = WIFEXITED(rc) ? WEXITSTATUS(rc) : 1;
+             }
+ 
+           if (vtbl->isctty && tc == 0)
+@@ -416,14 +412,11 @@ errout:
+ 
+       ret = ERROR;
+     }
+-  else if (rc != 0)
++  else
+     {
+-      /* We can't return the exact status (nsh has nowhere to put it)
+-       * so just pass back zero/nonzero in a fashion that doesn't look
+-       * like an error.
+-       */
++      /* Return the exit status of the application */
+ 
+-      ret = 1;
++      ret = rc;
+     }
+ 
+   return ret;
 diff --git a/nshlib/nsh_parse.c b/nshlib/nsh_parse.c
-index ec8251357..7eee473e7 100644
+index 9de45b887..a297e5639 100644
 --- a/nshlib/nsh_parse.c
 +++ b/nshlib/nsh_parse.c
-@@ -40,6 +40,10 @@
+@@ -39,6 +39,10 @@
  #  include <sys/stat.h>
  #endif
  
@@ -225,8 +327,140 @@ index ec8251357..7eee473e7 100644
 +
  #include <nuttx/version.h>
  #include <nuttx/sched_note.h>
- #include <nuttx/lib/lib.h>
-@@ -755,8 +759,49 @@ static int nsh_execute(FAR struct nsh_vtbl_s *vtbl,
+ 
+@@ -162,7 +166,7 @@ static void nsh_alist_free(FAR struct nsh_vtbl_s *vtbl,
+                            FAR struct nsh_alist_s *alist);
+ #endif
+ 
+-static int nsh_saveresult(FAR struct nsh_vtbl_s *vtbl, bool result);
++static int nsh_saveresult(FAR struct nsh_vtbl_s *vtbl, int status);
+ static int nsh_execute(FAR struct nsh_vtbl_s *vtbl,
+                int argc, FAR char *argv[],
+                FAR const struct nsh_param_s *param);
+@@ -277,8 +281,6 @@ static const size_t g_pipeline1_len     = sizeof(g_pipeline1) - 1;
+ #ifdef NSH_HAVE_VARS
+ static const char   g_exitstatus[]      = "?";
+ static const char   g_lastpid[]         = "!";
+-static const char   g_success[]         = "0";
+-static const char   g_failure[]         = "1";
+ #endif
+ #ifdef NEED_NULLSTRING
+ static const char   g_nullstring[]      = "";
+@@ -442,9 +444,10 @@ static void nsh_alist_free(FAR struct nsh_vtbl_s *vtbl,
+  * Name: nsh_saveresult
+  ****************************************************************************/
+ 
+-static int nsh_saveresult(FAR struct nsh_vtbl_s *vtbl, bool result)
++static int nsh_saveresult(FAR struct nsh_vtbl_s *vtbl, int status)
+ {
+   struct nsh_parser_s *np = &vtbl->np;
++  bool result = status != 0;
+ 
+ #ifndef CONFIG_NSH_DISABLESCRIPT
+ #ifndef CONFIG_NSH_DISABLE_LOOPS
+@@ -459,7 +462,7 @@ static int nsh_saveresult(FAR struct nsh_vtbl_s *vtbl, bool result)
+ 
+   if (np->np_lpstate[np->np_lpndx].lp_state == NSH_LOOP_WHILE)
+     {
+-      np->np_fail = false;
++      np->np_status = 0;
+       np->np_lpstate[np->np_lpndx].lp_enable = (result == OK);
+       return OK;
+     }
+@@ -475,7 +478,7 @@ static int nsh_saveresult(FAR struct nsh_vtbl_s *vtbl, bool result)
+ 
+   else if (np->np_lpstate[np->np_lpndx].lp_state == NSH_LOOP_UNTIL)
+     {
+-      np->np_fail = false;
++      np->np_status = 0;
+       np->np_lpstate[np->np_lpndx].lp_enable = (result != OK);
+       return OK;
+     }
+@@ -487,7 +490,7 @@ static int nsh_saveresult(FAR struct nsh_vtbl_s *vtbl, bool result)
+ 
+   if (np->np_iestate[np->np_iendx].ie_state == NSH_ITEF_IF)
+     {
+-      np->np_fail = false;
++      np->np_status = 0;
+       np->np_iestate[np->np_iendx].ie_ifcond =
+         np->np_iestate[np->np_iendx].ie_inverted ^ result;
+       return OK;
+@@ -496,7 +499,7 @@ static int nsh_saveresult(FAR struct nsh_vtbl_s *vtbl, bool result)
+ #endif
+ #endif
+     {
+-      np->np_fail = result;
++      np->np_status = status;
+       return result ? ERROR : OK;
+     }
+ }
+@@ -541,9 +544,9 @@ static int nsh_execute(FAR struct nsh_vtbl_s *vtbl,
+    *               and successfully started.  If CONFIG_SCHED_WAITPID is
+    *               defined, this return value also indicates that the
+    *               application returned successful status (EXIT_SUCCESS)
+-   *    1          If CONFIG_SCHED_WAITPID is defined, then this return value
+-   *               indicates that the application task was spawned
+-   *               successfully but returned failure exit status.
++   *   >0          If CONFIG_SCHED_WAITPID is defined, the application
++   *               task was spawned successfully and returned this non-zero
++   *               exit status.
+    *
+    * Note the priority is not effected by nice-ness.
+    */
+@@ -552,14 +555,14 @@ static int nsh_execute(FAR struct nsh_vtbl_s *vtbl,
+   ret = nsh_builtin(vtbl, argv[0], argv, param);
+   if (ret >= 0)
+     {
+-      /* nsh_builtin() returned 0 or 1.  This means that the built-in
+-       * command was successfully started (although it may not have ran
+-       * successfully).  So certainly it is not an NSH command.
++      /* nsh_builtin() returned 0 or an exit status.  This means that the
++       * built-in command was successfully started (although it may not
++       * have ran successfully).  So certainly it is not an NSH command.
+        */
+ 
+-      /* Save the result:  success if 0; failure if 1 */
++      /* Save the exit status:  success if 0 */
+ 
+-      return nsh_saveresult(vtbl, ret != OK);
++      return nsh_saveresult(vtbl, ret);
+     }
+ 
+   /* No, not a built in command (or, at least, we were unable to start a
+@@ -578,9 +581,9 @@ static int nsh_execute(FAR struct nsh_vtbl_s *vtbl,
+    *               and successfully started.  If CONFIG_SCHED_WAITPID is
+    *               defined, this return value also indicates that the
+    *               application returned successful status (EXIT_SUCCESS)
+-   *    1          If CONFIG_SCHED_WAITPID is defined, then this return value
+-   *               indicates that the application task was spawned
+-   *               successfully but returned failure exit status.
++   *   >0          If CONFIG_SCHED_WAITPID is defined, the application
++   *               task was spawned successfully and returned this non-zero
++   *               exit status.
+    *
+    * Note the priority is not effected by nice-ness.
+    */
+@@ -589,14 +592,14 @@ static int nsh_execute(FAR struct nsh_vtbl_s *vtbl,
+   ret = nsh_fileapp(vtbl, argv[0], argv, param);
+   if (ret >= 0)
+     {
+-      /* nsh_fileapp() returned 0 or 1.  This means that the built-in
+-       * command was successfully started (although it may not have ran
+-       * successfully).  So certainly it is not an NSH command.
++      /* nsh_fileapp() returned 0 or an exit status.  This means that the
++       * built-in command was successfully started (although it may not
++       * have ran successfully).  So certainly it is not an NSH command.
+        */
+ 
+-      /* Save the result:  success if 0; failure if 1 */
++      /* Save the exit status:  success if 0 */
+ 
+-      return nsh_saveresult(vtbl, ret != OK);
++      return nsh_saveresult(vtbl, ret);
+     }
+ 
+   /* No, not a file name command (or, at least, we were unable to start a
+@@ -750,8 +753,49 @@ static int nsh_execute(FAR struct nsh_vtbl_s *vtbl,
         *  0 (OK)     if the command was successful
         */
  
@@ -274,8 +508,95 @@ index ec8251357..7eee473e7 100644
 +#endif
 +
        /* Restore the original output.  Undirect will close the redirection
-        * file descriptor.  Do not test the np_redir_* flags again: a script
-        * ("source") parses its lines with this vtbl, which clears them.
+        * file descriptor.
+        */
+@@ -1138,14 +1182,8 @@ static FAR char *nsh_envexpand(FAR struct nsh_vtbl_s *vtbl,
+ 
+   if (strcmp(varname, g_exitstatus) == 0)
+     {
+-      if (vtbl->np.np_fail)
+-        {
+-          return (FAR char *)g_failure;
+-        }
+-      else
+-        {
+-          return (FAR char *)g_success;
+-        }
++      itoa(vtbl->np.np_status, vtbl->np.np_rcstr, 10);
++      return vtbl->np.np_rcstr;
+     }
+   else if (strcmp(varname, g_lastpid) == 0)
+     {
+diff --git a/nshlib/nsh_session.c b/nshlib/nsh_session.c
+index 8d9d7a9f4..46ac1d1cf 100644
+--- a/nshlib/nsh_session.c
++++ b/nshlib/nsh_session.c
+@@ -158,7 +158,17 @@ int nsh_session(FAR struct console_stdio_s *pstate,
+ 
+           if (argc > 2)
+             {
+-              return nsh_parse(vtbl, argv[2]);
++              /* Return the exit status of the last command, or a failure
++               * if the command line could not be run.
++               */
++
++              ret = nsh_parse(vtbl, argv[2]);
++              if (vtbl->np.np_status != 0)
++                {
++                  return vtbl->np.np_status;
++                }
++
++              return ret < 0 ? EXIT_FAILURE : EXIT_SUCCESS;
+             }
+           else
+             {
+diff --git a/system/popen/popen.c b/system/popen/popen.c
+index f4fdfab94..8351a5f6a 100644
+--- a/system/popen/popen.c
++++ b/system/popen/popen.c
+@@ -91,9 +91,9 @@ static int popen_file_close(FAR void *cookie)
+   FAR struct popen_file_s *filep = (FAR struct popen_file_s *)cookie;
+   int ret;
+ 
+-  ret = dpclose(filep->fd, filep->shell);
++  ret = close(filep->fd);
+   free(filep);
+-  return ret < 0 ? ERROR : OK;
++  return ret;
+ }
+ 
+ /****************************************************************************
+@@ -250,12 +250,27 @@ FILE *popen(FAR const char *command, FAR const char *mode)
+  *   stream - The stream reference returned by a previous call to popen()
+  *
+  * Returned Value:
+- *   Zero (OK) is returned on success; otherwise -1 (ERROR) is returned and
+- *   errno is set appropriately.
++ *   The termination status of the command is returned on success;
++ *   otherwise -1 (ERROR) is returned and errno is set appropriately.
+  *
+  ****************************************************************************/
+ 
+ int pclose(FILE *stream)
+ {
+-  return fclose(stream);
++  FAR struct popen_file_s *filep;
++  pid_t shell;
++
++  if (stream == NULL || stream->fs_iofunc.close != popen_file_close)
++    {
++      set_errno(EINVAL);
++      return ERROR;
++    }
++
++  /* fclose() frees the cookie, so keep the process ID */
++
++  filep = stream->fs_cookie;
++  shell = filep->shell;
++  fclose(stream);
++
++  return dpclose(-1, shell);
+ }
 diff --git a/system/toybox/Kconfig.commands b/system/toybox/Kconfig.commands
 index 6cc64eb0f..631a1a19a 100644
 --- a/system/toybox/Kconfig.commands

@@ -43,6 +43,8 @@
   .text
   .global memcmp
   .type memcmp, @function
+  .balign 32                        /* the loops' offsets in the 32-byte
+                                       fetch line do not depend on the link */
 
 memcmp:
   ld.w    %r9,%r6

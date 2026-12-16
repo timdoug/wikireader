@@ -744,6 +744,28 @@ small change to existing upstream files:
 registering the architecture in Kconfig, NXTerm's VT100 parsing and batched
 rendering, and the packed-framebuffer fixes.
 
+The port builds against the NuttX 13.1.1 release, and the patches also carry
+these changes from NuttX master, which the port's tests depend on:
+
+| Upstream commit | Change | Test that fails without it |
+|---|---|---|
+| nuttx `05095b6960` | batched `pty_write()` output, with 13.1.1's fixed signal characters and master's CR/NL rule (a CR is added only before a newline the caller wrote, under `ONLCR`) | `test_scrolling`, `test_ps_output`, `test_pty_output` |
+| nuttx `1ebffe4cdf` | `TIOCGWINSZ` and `TIOCSWINSZ` on serial and pseudo-terminals | `test_vi` |
+| nuttx `a73ae1c472` | `getdelim()` returns a last line that has no delimiter | |
+| apps `a06183157` | NSH keeps the exit status of the last command | `test_tinycc` |
+| apps `412cfd8a6` | `pclose()` returns the termination status | |
+
+On 13.1.1, `popen()` is the `system/popen` application, so the `app`
+configuration enables `CONFIG_SYSTEM_POPEN`; master moved it into the C
+library. `test_pty_output` compiles 13.1.1's `pty_write()`. Master's version
+of the test also checks EIO after a hang-up and the `ISIG` and `c_cc`
+signal settings, which 13.1.1 does not implement.
+
+Terminal output on 13.1.1 is 14-17% slower in the emulator than on the
+master revision before it (`test_scrolling` 1.83 s against 1.61 s), mostly
+because master inlines the atomic operations under the semaphores. That
+change is a series that does not apply to the release.
+
 ## Building
 
 ```sh

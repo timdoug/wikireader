@@ -33,6 +33,14 @@ endif
 # .rodata, which moves everything after it and changes most of the file.
 ARCHOPTIMIZATION += -ffile-prefix-map=$(TOPDIR)=nuttx
 ARCHINCLUDES = -I$(TOPDIR)/include
+
+# The glyph cache search runs for every character drawn on the terminal. GCC
+# places loops without regard to the C33 fetch window, and a loop stays
+# resident in the fetch queue only when it ends within its 32-byte line;
+# otherwise it is fetched from SDRAM on every iteration, which doubled the
+# function's cycles on one layout.
+nxfonts/nxfonts_cache.c_CFLAGS = -falign-loops=32
+
 CFLAGS = $(ARCHCPUFLAGS) $(ARCHOPTIMIZATION) $(ARCHINCLUDES) \
          $(ARCHCSTANDARD) -ffreestanding -Wall -Wstrict-prototypes -Wshadow \
          -Wundef -ffunction-sections -fdata-sections $(EXTRAFLAGS)

@@ -44,6 +44,8 @@
   .text
   .global strlen
   .type strlen, @function
+  .balign 32                        /* the loops' offsets in the 32-byte
+                                       fetch line do not depend on the link */
 
 strlen:
   ld.w    %r4,%r6                   /* remember where the string starts */

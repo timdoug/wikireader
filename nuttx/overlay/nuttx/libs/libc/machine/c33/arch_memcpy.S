@@ -54,6 +54,8 @@
   .text
   .global memcpy
   .type memcpy, @function
+  .balign 32                        /* the loops' offsets in the 32-byte
+                                       fetch line do not depend on the link */
 
 memcpy:
   ld.w    %r4,%r6                   /* the return value is the destination */

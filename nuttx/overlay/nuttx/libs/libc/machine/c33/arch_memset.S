@@ -41,6 +41,8 @@
   .text
   .global memset
   .type memset, @function
+  .balign 32                        /* the loops' offsets in the 32-byte
+                                       fetch line do not depend on the link */
 
 memset:
   ld.w    %r4,%r6                   /* the return value is the destination */
