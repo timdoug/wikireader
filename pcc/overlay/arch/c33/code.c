@@ -372,7 +372,7 @@ fldty(struct symtab *p)
 int
 mygenswitch(int num, TWORD type, struct swents **p, int n)
 {
-	return 0;
+	return SW_SIMPLE;
 }
 
 /*

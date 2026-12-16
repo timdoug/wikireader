@@ -12,7 +12,7 @@ index 1dc7da3a..dcd3848b 100644
  
  all install clean:
 diff --git a/cc/cc/cc.c b/cc/cc/cc.c
-index 0670142a..f890d2ea 100644
+index d3f4be18..73be4652 100644
 --- a/cc/cc/cc.c
 +++ b/cc/cc/cc.c
 @@ -81,6 +81,10 @@
@@ -26,28 +26,7 @@ index 0670142a..f890d2ea 100644
  #endif
  
  #include <ctype.h>
-@@ -370,6 +374,7 @@ struct Wflags {
- #define	USHORT		5
- #define	INT		6
- #define	UNSIGNED	7
-+#define	LONG		8
- #endif
- 
- /*
-@@ -393,6 +398,12 @@ struct Wflags {
- #if WCHAR_SIZE != 4
- #error WCHAR_TYPE vs. WCHAR_SIZE mismatch
- #endif
-+#elif WCHAR_TYPE == LONG
-+#define WCT "long int"
-+#define WCM "2147483647L"
-+#if WCHAR_SIZE != 4
-+#error WCHAR_TYPE vs. WCHAR_SIZE mismatch
-+#endif
- #else
- #error WCHAR_TYPE not defined or invalid
- #endif
-@@ -1588,10 +1599,9 @@ static int
+@@ -1560,10 +1564,9 @@ static int
  strlist_exec(struct strlist *l)
  {
  	sig_atomic_t exit_now = 0;
@@ -59,7 +38,7 @@ index 0670142a..f890d2ea 100644
  	int rv;
  
  	strlist_make_array(l, &argv, &argc);
-@@ -1603,27 +1613,17 @@ strlist_exec(struct strlist *l)
+@@ -1575,27 +1578,17 @@ strlist_exec(struct strlist *l)
  	if (noexec)
  		return 0;
  
@@ -139,10 +118,10 @@ index 9754374b..8f0a3d86 100644
   * Extract the important parts of arguments and put away them for 
   * prototype checking.
 diff --git a/cc/ccom/pass1.h b/cc/ccom/pass1.h
-index 52221c0c..d56c30e2 100644
+index bf0b8df7..1f899d4d 100644
 --- a/cc/ccom/pass1.h
 +++ b/cc/ccom/pass1.h
-@@ -485,6 +485,7 @@ int pr_ckproto(int usym, int udef, int old);
+@@ -491,6 +491,7 @@ int pr_ckproto(int usym, int udef, int old);
  void pr_callchk(struct symtab *sp, P1ND *f, P1ND *a);
  void pr_oldstyle(struct symtab **as, int nparams);
  int pr_hasell(int);
@@ -215,7 +194,7 @@ index 01951421..3bc61685 100644
  			voct(*(unsigned char *)new++);
  		} else {
 diff --git a/cc/ccom/trees.c b/cc/ccom/trees.c
-index f53ecbec..f10c611e 100644
+index 019d9af7..45cfc5af 100644
 --- a/cc/ccom/trees.c
 +++ b/cc/ccom/trees.c
 @@ -317,6 +317,11 @@ buildtree(int o, P1ND *l, P1ND *r)
@@ -230,6 +209,23 @@ index f53ecbec..f10c611e 100644
  			p1nfree(r);
  			return(l);
  		case EQ:
+diff --git a/cc/cpp/cpp.c b/cc/cpp/cpp.c
+index 61d999d5..d13cfc88 100644
+--- a/cc/cpp/cpp.c
++++ b/cc/cpp/cpp.c
+@@ -2661,6 +2661,12 @@ ndef(char *name, int num)
+ #if WCHAR_SIZE != 4
+ #error WCHAR_TYPE vs. WCHAR_SIZE mismatch
+ #endif
++#elif WCHAR_TYPE == LONG
++#define WCT "long int"
++#define WCM 2147483647L
++#if WCHAR_SIZE != 4
++#error WCHAR_TYPE vs. WCHAR_SIZE mismatch
++#endif
+ #else
+ #error WCHAR_TYPE not defined or invalid
+ #endif
 diff --git a/cc/cpp/token.c b/cc/cpp/token.c
 index 1dcf52b3..a52d7139 100644
 --- a/cc/cpp/token.c
@@ -396,7 +392,7 @@ index 24e2cd8b..7e27c910 100644
  	fprintf(fh, "#define BIT2BYTE(bits) "
  	     "((((bits)+NUMBITS-1)/NUMBITS)*(NUMBITS/8))\n");
 diff --git a/os/linux/ccconfig.h b/os/linux/ccconfig.h
-index f81d690b..b99c995c 100644
+index f81d690b..a39a8a27 100644
 --- a/os/linux/ccconfig.h
 +++ b/os/linux/ccconfig.h
 @@ -69,6 +69,32 @@
