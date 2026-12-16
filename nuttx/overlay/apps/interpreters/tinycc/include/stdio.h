@@ -20,6 +20,8 @@ int fclose(FILE *);
 size_t fread(void *, size_t, size_t, FILE *);
 size_t fwrite(const void *, size_t, size_t, FILE *);
 char *fgets(char *, int, FILE *);
+int getc(FILE *);
+int ungetc(int, FILE *);
 int fprintf(FILE *, const char *, ...);
 int fflush(FILE *);
 FILE *fdopen(int, const char *);

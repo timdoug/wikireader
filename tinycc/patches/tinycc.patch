@@ -125,7 +125,7 @@ index 2655c1dd..7caa31a0 100644
      #define __uint128_t struct __uint128__
  
 diff --git a/lib/Makefile b/lib/Makefile
-index 99e8b58d..ccfc338c 100644
+index 99e8b58d..ab34a7dd 100644
 --- a/lib/Makefile
 +++ b/lib/Makefile
 @@ -74,6 +74,8 @@ OBJ-arm-eabi = $(OBJ-arm)
@@ -188,7 +188,7 @@ index ed089c87..f79fe96b 100644
  
  static void *rt_exitfunc[32];
 diff --git a/libtcc.c b/libtcc.c
-index 44ea25fa..30fa71e9 100644
+index f48f203b..7cbc8556 100644
 --- a/libtcc.c
 +++ b/libtcc.c
 @@ -28,7 +28,11 @@
@@ -213,7 +213,7 @@ index 44ea25fa..30fa71e9 100644
  #else
  #error unknown target
  #endif
-@@ -885,6 +892,9 @@ LIBTCCAPI TCCState *tcc_new(void)
+@@ -888,6 +895,9 @@ LIBTCCAPI TCCState *tcc_new(void)
      s->warn_discarded_qualifiers = 1;
      s->ms_extensions = 1;
      s->unwind_tables = 1;
@@ -223,20 +223,21 @@ index 44ea25fa..30fa71e9 100644
  
  #ifdef CHAR_IS_UNSIGNED
      s->char_is_unsigned = 1;
-@@ -1519,6 +1529,12 @@ static int tcc_set_linker(TCCState *s, const char *optarg)
-         } else if (link_option(&o, "O")) {
-             ignoring = 1;
-         } else if (link_option(&o, "z=")) {
+@@ -1531,6 +1541,13 @@ static int tcc_set_linker(TCCState *s, const char *optarg)
+                 s->noexecstack = 1;
+                 ignoring = 0;
+             }
++#endif
 +#ifdef TCC_C33_FDPIC
 +            /* without an MMU, the stack's size comes from PT_GNU_STACK */
-+            if (0 == strncmp(o.arg, "stack-size=", 11))
++            if (0 == strncmp(o.arg, "stack-size=", 11)) {
 +                s->c33_stack_size = strtoul(o.arg + 11, NULL, 0);
-+            else
-+#endif
-             ignoring = 1;
++                ignoring = 0;
++            }
+ #endif
          } else if (link_option(&o, "L:")) {
              tcc_add_library_path(s, o.arg);
-@@ -1777,6 +1793,8 @@ static const char dumpmachine_str[] =
+@@ -1789,6 +1806,8 @@ static const char dumpmachine_str[] =
      "i386-pc"
  #elif defined TCC_TARGET_X86_64
      "x86_64-pc"
@@ -245,7 +246,7 @@ index 44ea25fa..30fa71e9 100644
  #elif defined TCC_TARGET_C67
      "c67"
  #elif defined TCC_TARGET_ARM
-@@ -1787,7 +1805,9 @@ static const char dumpmachine_str[] =
+@@ -1799,7 +1818,9 @@ static const char dumpmachine_str[] =
      "riscv64"
  #endif
      "-"
@@ -256,7 +257,7 @@ index 44ea25fa..30fa71e9 100644
      "mingw32"
  #elif defined(TCC_TARGET_MACHO)
      "apple-darwin"
-@@ -1797,7 +1817,7 @@ static const char dumpmachine_str[] =
+@@ -1809,7 +1830,7 @@ static const char dumpmachine_str[] =
      "openbsd"
  #elif TARGETOS_NetBSD
      "netbsd"
@@ -266,7 +267,7 @@ index 44ea25fa..30fa71e9 100644
  #else
      "linux-gnu"
 diff --git a/tcc.h b/tcc.h
-index d5b54a33..a05ce1f5 100644
+index bbaa8bb7..3a130fe5 100644
 --- a/tcc.h
 +++ b/tcc.h
 @@ -41,6 +41,11 @@
@@ -299,30 +300,28 @@ index d5b54a33..a05ce1f5 100644
  # else
  #  define TCC_TARGET_I386
  # endif
-@@ -198,9 +205,23 @@ extern long double strtold (const char *__nptr, char **__endptr);
+@@ -198,7 +205,21 @@ extern long double strtold (const char *__nptr, char **__endptr);
  #  define TCC_IS_NATIVE
  # elif defined __riscv && defined __LP64__ && defined TCC_TARGET_RISCV64
  #  define TCC_IS_NATIVE
 +# elif defined __c33__ && defined TCC_TARGET_C33
 +#  define TCC_IS_NATIVE
- # endif
- #endif
- 
++# endif
++#endif
++
 +#ifdef TCC_TARGET_C33
 +/* A compiler that runs on NuttX generates code for it; any other C33
 +   compiler generates FDPIC code for Linux. */
 +# if defined CONFIG_TCC_NUTTX && !defined TARGETOS_NuttX
 +#  define TARGETOS_NuttX 1
-+# endif
+ # endif
 +# undef CONFIG_TCC_BACKTRACE
 +# define CONFIG_TCC_BACKTRACE 0
 +# undef CONFIG_TCC_BCHECK
 +# define CONFIG_TCC_BCHECK 0
-+#endif
-+
+ #endif
+ 
  #if defined CONFIG_TCC_BACKTRACE && CONFIG_TCC_BACKTRACE==0
- # undef CONFIG_TCC_BACKTRACE
- #else
 @@ -224,7 +245,7 @@ extern long double strtold (const char *__nptr, char **__endptr);
      || defined TARGETOS_NetBSD \
      || defined TARGETOS_FreeBSD_kernel
@@ -388,7 +387,7 @@ index d5b54a33..a05ce1f5 100644
  #endif
  /* target address type */
  #define addr_t ElfW(Addr)
-@@ -937,6 +980,16 @@ struct TCCState {
+@@ -940,6 +983,16 @@ struct TCCState {
      addr_t tls_start, tls_end;
      int seen_execstack;
  
@@ -405,7 +404,7 @@ index d5b54a33..a05ce1f5 100644
  #ifdef TCC_TARGET_RISCV64
      struct pcrel_hi { addr_t addr, val; } **pcrel_hi_entries;
      int nb_pcrel_hi_entries;
-@@ -1623,6 +1676,14 @@ ST_FUNC void build_got_entries(TCCState *s1, int got_sym); /* in tccelf.c */
+@@ -1629,6 +1682,14 @@ ST_FUNC void build_got_entries(TCCState *s1, int got_sym); /* in tccelf.c */
  #endif
  
  ST_FUNC void relocate(TCCState *s1, ElfW_Rel *rel, int type, unsigned char *ptr, addr_t addr, addr_t val);
@@ -421,10 +420,10 @@ index d5b54a33..a05ce1f5 100644
  /* ------------ xxx-gen.c ------------ */
  ST_DATA const char * const target_machine_defs;
 diff --git a/tccelf.c b/tccelf.c
-index f63327a5..012c5239 100644
+index 2f143288..d4b9eead 100644
 --- a/tccelf.c
 +++ b/tccelf.c
-@@ -1150,6 +1150,9 @@ static void relocate_section(TCCState *s1, Section *s, Section *sr)
+@@ -1366,6 +1366,9 @@ static void relocate_section(TCCState *s1, Section *s, Section *sr)
      int is_dwarf = s->sh_num >= s1->dwlo && s->sh_num < s1->dwhi;
  
      qrel = (ElfW_Rel *)sr->data;
@@ -434,7 +433,7 @@ index f63327a5..012c5239 100644
      for_each_elem(sr, 0, rel, ElfW_Rel) {
  	if (s->data == NULL) /* bss */
  	    continue;
-@@ -1175,7 +1178,11 @@ static void relocate_section(TCCState *s1, Section *s, Section *sr)
+@@ -1391,7 +1394,11 @@ static void relocate_section(TCCState *s1, Section *s, Section *sr)
      /* if the relocation is allocated, we change its symbol table */
      if (sr->sh_flags & SHF_ALLOC) {
          sr->link = s1->dynsym;
@@ -447,7 +446,7 @@ index f63327a5..012c5239 100644
              size_t r = (uint8_t*)qrel - sr->data;
              if (sizeof ((Stab_Sym*)0)->n_value < PTR_SIZE
                  && 0 == strcmp(s->name, ".stab"))
-@@ -1427,6 +1434,10 @@ ST_FUNC void build_got_entries(TCCState *s1, int got_sym)
+@@ -1673,6 +1680,10 @@ ST_FUNC void build_got_entries(TCCState *s1, int got_sym)
      int i, type, gotplt_entry, reloc_type, sym_index;
      struct sym_attr *attr;
      int pass = 0;
@@ -458,7 +457,7 @@ index f63327a5..012c5239 100644
  redo:
      for(i = 1; i < s1->nb_sections; i++) {
          s = s1->sections[i];
-@@ -1965,6 +1976,9 @@ static void tcc_add_linker_symbols(TCCState *s1)
+@@ -2216,6 +2227,9 @@ static void tcc_add_linker_symbols(TCCState *s1)
          }
      next_sec: ;
      }
@@ -468,7 +467,7 @@ index f63327a5..012c5239 100644
  }
  
  ST_FUNC void resolve_common_syms(TCCState *s1)
-@@ -2082,6 +2096,17 @@ static void bind_exe_dynsyms(TCCState *s1, int is_PIE)
+@@ -2342,6 +2356,17 @@ static void bind_exe_dynsyms(TCCState *s1, int is_PIE)
                  if (is_PIE)
                      continue;
                  type = ELFW(ST_TYPE)(esym->st_info);
@@ -486,7 +485,7 @@ index f63327a5..012c5239 100644
                  if ((type == STT_FUNC) || (type == STT_GNU_IFUNC)) {
                      /* Indirect functions shall have STT_FUNC type in executable
                       * dynsym section. Indeed, a dlsym call following a lazy
-@@ -2208,6 +2233,16 @@ static int set_sec_sizes(TCCState *s1)
+@@ -2505,6 +2530,16 @@ static int set_sec_sizes(TCCState *s1)
          if (s->sh_type == SHT_RELX && !(s->sh_flags & SHF_ALLOC)) {
              /* when generating a DLL, we include relocations but
                 we may patch them */
@@ -503,7 +502,7 @@ index f63327a5..012c5239 100644
              if ((file_type & TCC_OUTPUT_DYN)
                  && (s1->sections[s->sh_info]->sh_flags & SHF_ALLOC)) {
                  int count = prepare_dynamic_rel(s1, s);
-@@ -2319,7 +2354,9 @@ static int sort_sections(TCCState *s1, int *sec_order, struct dyn_inf *d)
+@@ -2616,7 +2651,9 @@ static int sort_sections(TCCState *s1, int *sec_order, struct dyn_inf *d)
              k = 0x45; /* +1 for data.ro */
          /* <-- */
          } else if (s->sh_type == SHT_NOTE) {
@@ -514,7 +513,7 @@ index f63327a5..012c5239 100644
          } else if (s->sh_type == SHT_NOBITS) {
              k = 0x70; /* bss */
          } else if (s == d->interp) {
-@@ -2355,8 +2392,9 @@ static int sort_sections(TCCState *s1, int *sec_order, struct dyn_inf *d)
+@@ -2652,8 +2689,9 @@ static int sort_sections(TCCState *s1, int *sec_order, struct dyn_inf *d)
              ++d->shnum;
          if (k < 0x700) {
              f = s->sh_flags & (SHF_ALLOC|SHF_WRITE|SHF_EXECINSTR);
@@ -525,21 +524,21 @@ index f63327a5..012c5239 100644
  	       See: https://blog.netbsd.org/tnf/entry/the_first_report_on_lld */
  	    if ((f & SHF_WRITE) == 0)
                  f |= SHF_EXECINSTR;
-@@ -2431,6 +2469,11 @@ static int layout_sections(TCCState *s1, int *sec_order, struct dyn_inf *d)
+@@ -2730,6 +2768,11 @@ static int layout_sections(TCCState *s1, int *sec_order, struct dyn_inf *d)
          d->ehfr = phnum++;
      if (d->relro)
          d->relro = phnum++;
 +#ifdef TCC_C33_FDPIC
 +    /* The FDPIC loader takes the stack size from PT_GNU_STACK */
 +    if (s1->output_type == TCC_OUTPUT_EXE)
-+        s1->seen_execstack |= SHF_ALLOC;
++        stack_flags |= SHF_ALLOC;
 +#endif
-     if (s1->seen_execstack)
+     if (stack_flags)
          execstack = phnum++;
      d->phnum = phnum;
-@@ -2553,6 +2596,11 @@ static int layout_sections(TCCState *s1, int *sec_order, struct dyn_inf *d)
+@@ -2852,6 +2895,11 @@ static int layout_sections(TCCState *s1, int *sec_order, struct dyn_inf *d)
          ph = fill_phdr(&d->phdr[execstack], PT_GNU_STACK, NULL);
-         ph->p_flags = PF_R | PF_W | (s1->seen_execstack & SHF_EXECINSTR ? PF_X : 0);
+         ph->p_flags = PF_R | PF_W | (stack_flags & SHF_EXECINSTR ? PF_X : 0);
          ph->p_align = 16;
 +#ifdef TCC_C33_FDPIC
 +        /* GCC's default */
@@ -549,7 +548,7 @@ index f63327a5..012c5239 100644
      }
      if (phfill) {
          ph = &d->phdr[0];
-@@ -2588,16 +2636,22 @@ static void fill_dynamic(TCCState *s1, struct dyn_inf *dyninf)
+@@ -2887,16 +2935,22 @@ static void fill_dynamic(TCCState *s1, struct dyn_inf *dyninf)
      put_dt(dynamic, DT_SYMTAB, s1->dynsym->sh_addr);
      put_dt(dynamic, DT_STRSZ, dyninf->dynstr->data_offset);
      put_dt(dynamic, DT_SYMENT, sizeof(ElfW(Sym)));
@@ -573,7 +572,7 @@ index f63327a5..012c5239 100644
      put_dt(dynamic, DT_RELACOUNT, 0);
  #else
      put_dt(dynamic, DT_REL, dyninf->rel_addr);
-@@ -2717,6 +2771,12 @@ static int tcc_output_elf(TCCState *s1, FILE *f, int phnum, ElfW(Phdr) *phdr)
+@@ -3022,6 +3076,12 @@ static int tcc_output_elf(TCCState *s1, FILE *f, int phnum, ElfW(Phdr) *phdr)
          ? EF_ARM_VFP_FLOAT : EF_ARM_SOFT_FLOAT;
  #elif defined TCC_TARGET_ARM
      ehdr.e_ident[EI_OSABI] = ELFOSABI_ARM;
@@ -586,7 +585,7 @@ index f63327a5..012c5239 100644
  #elif defined TCC_TARGET_RISCV64
      /* XXX should be configurable */
      ehdr.e_flags = EF_RISCV_FLOAT_ABI_DOUBLE;
-@@ -3157,6 +3217,9 @@ static int elf_output_file(TCCState *s1, const char *filename)
+@@ -3462,6 +3522,9 @@ static int elf_output_file(TCCState *s1, const char *filename)
          if (s1->nb_errors != 0)
              goto the_end;
          relocate_sections(s1);
@@ -597,10 +596,10 @@ index f63327a5..012c5239 100644
  	    update_reloc_sections (s1, &dyninf);
              dynamic->data_offset = dyninf.data_offset;
 diff --git a/tccgen.c b/tccgen.c
-index 7ddf911a..5d09cab9 100644
+index 4ce8e577..8f23ce84 100644
 --- a/tccgen.c
 +++ b/tccgen.c
-@@ -3205,7 +3205,7 @@ op_err:
+@@ -3203,7 +3203,7 @@ op_err:
          gv(RC_TYPE(vtop->type.t));
  }
  
@@ -609,7 +608,7 @@ index 7ddf911a..5d09cab9 100644
  #define gen_cvt_itof1 gen_cvt_itof
  #else
  /* generic itof for unsigned long long case */
-@@ -3232,7 +3232,7 @@ static void gen_cvt_itof1(int t)
+@@ -3230,7 +3230,7 @@ static void gen_cvt_itof1(int t)
  }
  #endif
  
@@ -618,7 +617,7 @@ index 7ddf911a..5d09cab9 100644
  #define gen_cvt_ftoi1 gen_cvt_ftoi
  #else
  /* generic ftoi for unsigned long long case */
-@@ -3552,7 +3552,7 @@ ST_FUNC int type_size(CType *type, int *a)
+@@ -3550,7 +3550,7 @@ ST_FUNC int type_size(CType *type, int *a)
          return LDOUBLE_SIZE;
      } else if (bt == VT_DOUBLE || bt == VT_LLONG) {
  #if (defined TCC_TARGET_I386 && !defined TCC_TARGET_PE) \
@@ -627,7 +626,7 @@ index 7ddf911a..5d09cab9 100644
          *a = 4;
  #else
          *a = 8;
-@@ -4079,12 +4079,19 @@ redo:
+@@ -4077,12 +4077,19 @@ redo:
              } else {
                  n = MAX_ALIGN;
              }
@@ -647,7 +646,7 @@ index 7ddf911a..5d09cab9 100644
              ad->a.packed = 1;
              break;
          case TOK_WEAK1:
-@@ -4858,7 +4865,11 @@ static int parse_btype(CType *type, AttributeDef *ad, int ignore_label)
+@@ -4856,7 +4863,11 @@ static int parse_btype(CType *type, AttributeDef *ad, int ignore_label)
                      tcc_error("alignment must be a positive power of two");
                }
                skip(')');
@@ -660,7 +659,7 @@ index 7ddf911a..5d09cab9 100644
              }
              continue;
          case TOK_LONG:
-@@ -5752,6 +5763,8 @@ ST_FUNC void unary(void)
+@@ -5750,6 +5761,8 @@ ST_FUNC void unary(void)
      case TOK_LSTR:
  #ifdef TCC_TARGET_PE
          t = VT_SHORT | VT_UNSIGNED;
@@ -669,7 +668,7 @@ index 7ddf911a..5d09cab9 100644
  #else
          t = VT_INT;
  #endif
-@@ -5962,6 +5975,10 @@ ST_FUNC void unary(void)
+@@ -5960,6 +5973,10 @@ ST_FUNC void unary(void)
              mk_pointer(&type);
              vset(&type, VT_LOCAL, 0);       /* local frame */
              while (level--) {
@@ -680,7 +679,7 @@ index 7ddf911a..5d09cab9 100644
  #ifdef TCC_TARGET_RISCV64
                  vpushi(2*PTR_SIZE);
                  gen_op('-');
-@@ -5974,6 +5991,9 @@ ST_FUNC void unary(void)
+@@ -5972,6 +5989,9 @@ ST_FUNC void unary(void)
  #ifdef TCC_TARGET_ARM
                  vpushi(2*PTR_SIZE);
                  gen_op('+');
@@ -690,7 +689,7 @@ index 7ddf911a..5d09cab9 100644
  #elif defined TCC_TARGET_RISCV64
                  vpushi(PTR_SIZE);
                  gen_op('-');
-@@ -8091,8 +8111,15 @@ static void init_putv(init_params *p, CType *type, unsigned long c)
+@@ -8089,8 +8109,15 @@ static void init_putv(init_params *p, CType *type, unsigned long c)
                  break;
              case VT_PTR:
              case VT_INT:
@@ -733,7 +732,7 @@ index 538fa052..85599be7 100644
  # elif TARGETOS_FreeBSD
      "__FreeBSD__ 12\0"
 diff --git a/tccrun.c b/tccrun.c
-index 1003ea5d..66c126af 100644
+index b390cf70..4d100a6e 100644
 --- a/tccrun.c
 +++ b/tccrun.c
 @@ -244,6 +244,14 @@ LIBTCCAPI int tcc_run(TCCState *s1, int argc, char **argv)

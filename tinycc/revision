@@ -2,4 +2,4 @@
 # (nuttx/fetch.sh) and Linux (linux/fetch.sh).
 #
 # name  url  revision
-tinycc  https://repo.or.cz/tinycc.git  79ba990875c3c316f8cd06672896063e38f40887
+tinycc  https://repo.or.cz/tinycc.git  6b8bc7fc03fc49d4bbf85bf675b17a3eba4ff634
