@@ -1,13 +1,14 @@
 libgccjit: the rust-lang fork's changes, for rustc_codegen_gcc
 
-rust-lang/gcc e1c6e07b095d (rustc_codegen_gcc's libgccjit.version)
-against its merge base 1b961bf9d7e7, the gcc/jit, diagnostics, EH
-personality and option-bit parts.  Left out: CI, the m68k fixes, the
-aarch64/i386 target-info hooks (C33 has none), and the LTO
-streamer reset (rustc_codegen_gcc's LTO is not used).
+rust-lang/gcc 2cf7d513d9b0 (rustc_codegen_gcc's libgccjit.version)
+against its merge base dee6d6cf2c2a, the gcc/jit, diagnostics, EH
+personality, option-bit and jit target hook parts. Left out: CI, the
+m68k fixes, the aarch64/i386 target-info hooks and builtins (C33 has
+none), label quoting for x86, aarch64 and m68k, and the LTO streamer
+reset (rustc_codegen_gcc's LTO is not used).
 
 diff --git a/gcc/diagnostic-core.h b/gcc/diagnostic-core.h
-index 670a4ba..7e01538 100644
+index 670a4ba68..7e01538fa 100644
 --- a/gcc/diagnostic-core.h
 +++ b/gcc/diagnostic-core.h
 @@ -112,8 +112,7 @@ extern void error_at (rich_location *, const char *, ...)
@@ -21,7 +22,7 @@ index 670a4ba..7e01538 100644
  extern bool pedwarn (location_t,
  		     diagnostics::option_id,
 diff --git a/gcc/diagnostic-global-context.cc b/gcc/diagnostic-global-context.cc
-index 8323ac2..df767ea 100644
+index 8323ac200..df767ea81 100644
 --- a/gcc/diagnostic-global-context.cc
 +++ b/gcc/diagnostic-global-context.cc
 @@ -767,7 +767,8 @@ fatal_error (location_t loc, const char *gmsgid, ...)
@@ -35,7 +36,7 @@ index 8323ac2..df767ea 100644
  
  /* An internal consistency check has failed.  We make no attempt to
 diff --git a/gcc/diagnostics/context.cc b/gcc/diagnostics/context.cc
-index 2cab1c4..593a99a 100644
+index 2cab1c45f..593a99af4 100644
 --- a/gcc/diagnostics/context.cc
 +++ b/gcc/diagnostics/context.cc
 @@ -1048,8 +1048,12 @@ context::action_after_output (enum kind diag_kind)
@@ -54,7 +55,7 @@ index 2cab1c4..593a99a 100644
      default:
        gcc_unreachable ();
 diff --git a/gcc/diagnostics/context.h b/gcc/diagnostics/context.h
-index dcfb807..5740b79 100644
+index dcfb80760..5740b79de 100644
 --- a/gcc/diagnostics/context.h
 +++ b/gcc/diagnostics/context.h
 @@ -572,6 +572,18 @@ public:
@@ -86,8 +87,38 @@ index dcfb807..5740b79 100644
  public:
    /* True if we should show the column number on diagnostics.  */
    bool m_show_column;
+diff --git a/gcc/doc/tm.texi b/gcc/doc/tm.texi
+index 2832a447e..41479340c 100644
+--- a/gcc/doc/tm.texi
++++ b/gcc/doc/tm.texi
+@@ -11454,6 +11454,12 @@ keys added by this hook are made available at compile time by calling
+ get_target_info.
+ @end deftypefn
+ 
++@deftypefn {JIT Target Hook} void TARGET_JIT_INIT_BUILTINS (void)
++Register the target-specific builtin functions that need to be registered
++manually, like arm_neon.h intrinsics. The builtins added by this hook are
++made available by calling gcc_jit_context_get_target_builtin_function.
++@end deftypefn
++
+ @node Named Address Spaces
+ @section Adding support for named address spaces
+ @cindex named address spaces
+diff --git a/gcc/doc/tm.texi.in b/gcc/doc/tm.texi.in
+index 274bb899d..dfc168f45 100644
+--- a/gcc/doc/tm.texi.in
++++ b/gcc/doc/tm.texi.in
+@@ -7336,6 +7336,8 @@ floating-point support; they are not included in this mechanism.
+ 
+ @hook TARGET_JIT_REGISTER_CPU_TARGET_INFO
+ 
++@hook TARGET_JIT_INIT_BUILTINS
++
+ @node Named Address Spaces
+ @section Adding support for named address spaces
+ @cindex named address spaces
 diff --git a/gcc/dwarf2asm.cc b/gcc/dwarf2asm.cc
-index bfd05e6..a1e895b 100644
+index bfd05e6be..a1e895b48 100644
 --- a/gcc/dwarf2asm.cc
 +++ b/gcc/dwarf2asm.cc
 @@ -1174,4 +1174,14 @@ dw2_asm_output_encoded_addr_rtx (int encoding, rtx addr, bool is_public,
@@ -106,7 +137,7 @@ index bfd05e6..a1e895b 100644
 +
  #include "gt-dwarf2asm.h"
 diff --git a/gcc/dwarf2asm.h b/gcc/dwarf2asm.h
-index fa61b4d..7901f94 100644
+index fa61b4db6..7901f9475 100644
 --- a/gcc/dwarf2asm.h
 +++ b/gcc/dwarf2asm.h
 @@ -86,6 +86,8 @@ extern const char *eh_data_format_name (int);
@@ -119,7 +150,7 @@ index fa61b4d..7901f94 100644
  
  #if 0
 diff --git a/gcc/dwarf2out.cc b/gcc/dwarf2out.cc
-index bf342e4..e7e6de2 100644
+index bf342e468..e7e6de2a5 100644
 --- a/gcc/dwarf2out.cc
 +++ b/gcc/dwarf2out.cc
 @@ -1007,6 +1007,9 @@ dwarf2out_do_cfi_startproc (bool second)
@@ -133,7 +164,7 @@ index bf342e4..e7e6de2 100644
  	}
  
 diff --git a/gcc/expr.cc b/gcc/expr.cc
-index 7ca5dd8..6e5c0ae 100644
+index 7ca5dd84c..6e5c0ae6b 100644
 --- a/gcc/expr.cc
 +++ b/gcc/expr.cc
 @@ -14299,6 +14299,7 @@ const_vector_from_tree (tree exp)
@@ -174,10 +205,10 @@ index 7ca5dd8..6e5c0ae 100644
     libfunc.  */
  
 diff --git a/gcc/jit/Make-lang.in b/gcc/jit/Make-lang.in
-index 3c13448..2bee6bb 100644
+index 532e7c5b4..2e60b5de9 100644
 --- a/gcc/jit/Make-lang.in
 +++ b/gcc/jit/Make-lang.in
-@@ -130,6 +130,10 @@ jit.serial = $(LIBGCCJIT_FILENAME)
+@@ -135,6 +135,10 @@ jit.serial = $(LIBGCCJIT_FILENAME)
  # Tell GNU make to ignore these if they exist.
  .PHONY: jit
  
@@ -189,13 +220,13 @@ index 3c13448..2bee6bb 100644
  	attr-handlers.o \
  	jit/dummy-frontend.o \
 diff --git a/gcc/jit/docs/topics/compatibility.rst b/gcc/jit/docs/topics/compatibility.rst
-index e4a231e..2fcd874 100644
+index ca1a428f3..86832cb4a 100644
 --- a/gcc/jit/docs/topics/compatibility.rst
 +++ b/gcc/jit/docs/topics/compatibility.rst
-@@ -489,3 +489,19 @@ information:
- ``LIBGCCJIT_ABI_38`` covers the addition of
- 
-  * :func:`gcc_jit_type_is_floating_point`
+@@ -497,3 +497,19 @@ information:
+ ``LIBGCCJIT_ABI_39`` covers the addition of API entrypoints
+  * :func:`gcc_jit_block_get_address` 
+  * :func:`gcc_jit_block_end_with_indirect_jump`
 +
 +.. _LIBGCCJIT_ABI_44:
 +
@@ -213,7 +244,7 @@ index e4a231e..2fcd874 100644
 +
 + * :func:`gcc_jit_lvalue_set_name`
 diff --git a/gcc/jit/docs/topics/expressions.rst b/gcc/jit/docs/topics/expressions.rst
-index 680ea1d..4d07244 100644
+index 680ea1d86..4d072447e 100644
 --- a/gcc/jit/docs/topics/expressions.rst
 +++ b/gcc/jit/docs/topics/expressions.rst
 @@ -923,6 +923,27 @@ where the rvalue is computed by reading from the storage area.
@@ -245,7 +276,7 @@ index 680ea1d..4d07244 100644
  ****************
  
 diff --git a/gcc/jit/dummy-frontend.cc b/gcc/jit/dummy-frontend.cc
-index 14f8135..a2e28d8 100644
+index 0b221306f..1d25faa86 100644
 --- a/gcc/jit/dummy-frontend.cc
 +++ b/gcc/jit/dummy-frontend.cc
 @@ -35,6 +35,7 @@ along with GCC; see the file COPYING3.  If not see
@@ -273,12 +304,12 @@ index 14f8135..a2e28d8 100644
 +static tree handle_packed_attribute (tree *, tree, tree, int, bool *);
 +static tree handle_aligned_attribute (tree *node, tree name, tree args,
 +				      int flags, bool *no_add_attrs);
- static tree handle_cold_attribute (tree *, tree, tree, int, bool *);
+ static tree jit_handle_cold_attribute (tree *, tree, tree, int, bool *);
 +static tree handle_common_attribute (tree *, tree, tree, int, bool *);
- static tree handle_format_arg_attribute (tree *, tree, tree, int, bool *);
- static tree handle_format_attribute (tree *, tree, tree, int, bool *);
- static tree handle_nonnull_attribute (tree *, tree, tree, int, bool *);
-@@ -58,6 +73,23 @@ static tree handle_transaction_pure_attribute (tree *, tree, tree, int, bool *);
+ static tree jit_handle_format_arg_attribute (tree *, tree, tree, int, bool *);
+ static tree jit_handle_format_attribute (tree *, tree, tree, int, bool *);
+ static tree jit_handle_nonnull_attribute (tree *, tree, tree, int, bool *);
+@@ -59,6 +74,23 @@ static tree jit_handle_transaction_pure_attribute (tree *, tree, tree, int,
  #define ATTR_EXCL(name, function, type, variable)	\
    { name, function, type, variable }
  
@@ -302,7 +333,7 @@ index 14f8135..a2e28d8 100644
  /* These variables act as a cache for the target builtins. This is needed in
     order to be able to type-check the calls since we can only get those types
     in the playback phase while we need them in the recording phase.  */
-@@ -73,12 +105,18 @@ static const attribute_spec jit_gnu_attributes[] =
+@@ -74,12 +106,18 @@ static const attribute_spec jit_gnu_attributes[] =
         affects_type_identity, handler, exclude } */
    { "alias",		      1, 1, true,  false, false, false,
  			      handle_alias_attribute, NULL },
@@ -313,7 +344,7 @@ index 14f8135..a2e28d8 100644
  			      handle_always_inline_attribute,
  			      attr_always_inline_exclusions },
    { "cold",		      0, 0, true,  false, false, false,
- 			      handle_cold_attribute,
+ 			      jit_handle_cold_attribute,
  			      attr_cold_hot_exclusions },
 +  { "common",                 0, 0, true,  false, false, false,
 +			      handle_common_attribute,
@@ -321,23 +352,23 @@ index 14f8135..a2e28d8 100644
    /* The same comments as for noreturn attributes apply to const ones.  */
    { "const",		      0, 0, true,  false, false, false,
  			      handle_const_attribute,
-@@ -90,6 +128,7 @@ static const attribute_spec jit_gnu_attributes[] =
+@@ -91,6 +129,7 @@ static const attribute_spec jit_gnu_attributes[] =
  			      handle_leaf_attribute, NULL },
    { "malloc",		      0, 0, true,  false, false, false,
  			      handle_malloc_common, attr_alloc_exclusions },
 +  { "may_alias",	      0, 0, false, true, false, false, NULL, NULL },
    { "noreturn",		      0, 0, true,  false, false, false,
- 			      handle_noreturn_attribute,
+ 			      jit_handle_noreturn_attribute,
  			      attr_noreturn_exclusions },
-@@ -102,15 +141,22 @@ static const attribute_spec jit_gnu_attributes[] =
- 			      handle_nonnull_attribute, NULL },
+@@ -103,15 +142,22 @@ static const attribute_spec jit_gnu_attributes[] =
+ 			      jit_handle_nonnull_attribute, NULL },
    { "nothrow",		      0, 0, true,  false, false, false,
  			      handle_nothrow_attribute, NULL },
 +  { "packed",                 0, 0, false, false, false, false,
 +			      handle_packed_attribute,
 +	                      attr_aligned_exclusions },
    { "patchable_function_entry", 1, 2, true, false, false, false,
- 			      handle_patchable_function_entry_attribute,
+ 			      jit_handle_patchable_function_entry_attribute,
  			      NULL },
    { "pure",		      0, 0, true,  false, false, false,
  			      handle_pure_attribute,
@@ -350,12 +381,12 @@ index 14f8135..a2e28d8 100644
 +  { "section",                1, 1, true,  false, false, false,
 +			      handle_section_attribute, attr_section_exclusions },
    { "sentinel",		      0, 1, false, true, true, false,
- 			      handle_sentinel_attribute, NULL },
+ 			      jit_handle_sentinel_attribute, NULL },
    { "target",		      1, -1, true, false, false, false,
-@@ -119,15 +165,15 @@ static const attribute_spec jit_gnu_attributes[] =
+@@ -120,15 +166,15 @@ static const attribute_spec jit_gnu_attributes[] =
  			      handle_type_generic_attribute, NULL },
    { "transaction_pure",	      0, 0, false, true, true, false,
- 			      handle_transaction_pure_attribute, NULL },
+ 			      jit_handle_transaction_pure_attribute, NULL },
 -  { "used",         0, 0, true,  false, false, false,
 -            handle_used_attribute, NULL },
 -  { "visibility",       1, 1, false, false, false, false,
@@ -375,7 +406,7 @@ index 14f8135..a2e28d8 100644
  			      ignore_attribute, NULL },
  };
  
-@@ -160,6 +206,21 @@ static const scoped_attribute_specs *const jit_attribute_table[] =
+@@ -161,6 +207,21 @@ static const scoped_attribute_specs *const jit_attribute_table[] =
    &jit_format_attribute_table
  };
  
@@ -397,7 +428,7 @@ index 14f8135..a2e28d8 100644
  /* Attribute handlers.  */
  
  /* Attribute handlers specific to libgccjit.  If the attribute handler code
-@@ -311,6 +372,24 @@ handle_cold_attribute (tree *node, tree name, tree ARG_UNUSED (args),
+@@ -312,6 +373,24 @@ jit_handle_cold_attribute (tree *node, tree name, tree ARG_UNUSED (args),
    return NULL_TREE;
  }
  
@@ -420,9 +451,9 @@ index 14f8135..a2e28d8 100644
 +}
 +
  static tree
- handle_patchable_function_entry_attribute (tree *, tree, tree, int, bool *)
+ jit_handle_patchable_function_entry_attribute (tree *, tree, tree, int, bool *)
  {
-@@ -343,6 +422,290 @@ handle_format_arg_attribute (tree * ARG_UNUSED (node), tree ARG_UNUSED (name),
+@@ -344,6 +423,290 @@ jit_handle_format_arg_attribute (tree * ARG_UNUSED (node),
    return NULL_TREE;
  }
  
@@ -713,7 +744,7 @@ index 14f8135..a2e28d8 100644
  /* (end of attribute-handling).  */
  
  /* Language-dependent contents of a type.  */
-@@ -420,6 +783,7 @@ public:
+@@ -421,6 +784,7 @@ public:
    : diagnostics::text_sink (dc),
      m_playback_ctxt (playback_ctxt)
    {
@@ -721,7 +752,7 @@ index 14f8135..a2e28d8 100644
    }
  
    void dump (FILE *out, int indent) const final override
-@@ -485,6 +849,11 @@ jit_end_diagnostic (diagnostics::text_sink &,
+@@ -486,6 +850,11 @@ jit_end_diagnostic (diagnostics::text_sink &,
  static bool
  jit_langhook_init (void)
  {
@@ -733,7 +764,7 @@ index 14f8135..a2e28d8 100644
    gcc_assert (gcc::jit::active_playback_ctxt);
    JIT_LOG_SCOPE (gcc::jit::active_playback_ctxt->get_logger ());
  
-@@ -506,9 +875,16 @@ jit_langhook_init (void)
+@@ -507,15 +876,23 @@ jit_langhook_init (void)
  
    build_common_tree_nodes (flag_signed_char);
  
@@ -750,7 +781,14 @@ index 14f8135..a2e28d8 100644
    /* The default precision for floating point numbers.  This is used
       for floating point constants with abstract type.  This may
       eventually be controllable by a command line option.  */
-@@ -855,6 +1231,69 @@ jit_langhook_getdecls (void)
+   mpfr_set_default_prec (256);
+ 
+   targetm.init_builtins ();
++  targetjitm.jit_init_builtins ();
+ 
+   return true;
+ }
+@@ -856,6 +1233,69 @@ jit_langhook_getdecls (void)
    return NULL;
  }
  
@@ -821,7 +859,7 @@ index 14f8135..a2e28d8 100644
  #define LANG_HOOKS_NAME		"libgccjit"
  
 diff --git a/gcc/jit/jit-builtins.cc b/gcc/jit/jit-builtins.cc
-index 539ee13..837f242 100644
+index 539ee1323..837f24200 100644
 --- a/gcc/jit/jit-builtins.cc
 +++ b/gcc/jit/jit-builtins.cc
 @@ -539,7 +539,8 @@ builtins_manager::make_primitive_type (enum jit_builtin_type type_id)
@@ -835,7 +873,7 @@ index 539ee13..837f242 100644
      case BT_I1: return m_ctxt->get_int_type (1, true);
      case BT_I2: return m_ctxt->get_int_type (2, true);
 diff --git a/gcc/jit/jit-common.h b/gcc/jit/jit-common.h
-index 37b6192..dbc249f 100644
+index 37b619255..b829de1fc 100644
 --- a/gcc/jit/jit-common.h
 +++ b/gcc/jit/jit-common.h
 @@ -36,7 +36,7 @@ along with GCC; see the file COPYING3.  If not see
@@ -847,16 +885,8 @@ index 37b6192..dbc249f 100644
  
  /* This comment is included by the docs.
  
-@@ -151,6 +151,7 @@ namespace recording {
-     class case_;
-     class memento_of_get_aligned;
-   class top_level_asm;
-+  class block_cloner;
- 
-   /* End of recording types. */
- }
 diff --git a/gcc/jit/jit-playback.cc b/gcc/jit/jit-playback.cc
-index 56c9413..080926a 100644
+index c4c1ec8fd..c8349b5bd 100644
 --- a/gcc/jit/jit-playback.cc
 +++ b/gcc/jit/jit-playback.cc
 @@ -44,6 +44,7 @@ along with GCC; see the file COPYING3.  If not see
@@ -993,16 +1023,18 @@ index 56c9413..080926a 100644
      case GCC_JIT_FN_ATTRIBUTE_VISIBILITY:
        return "visibility";
      case GCC_JIT_FN_ATTRIBUTE_COLD:
-@@ -612,6 +678,8 @@ const char* fn_attribute_to_string (gcc_jit_fn_attribute attr)
+@@ -612,6 +678,10 @@ const char* fn_attribute_to_string (gcc_jit_fn_attribute attr)
        return "sysv_abi";
      case GCC_JIT_FN_ATTRIBUTE_X86_THIS_CALL:
        return "thiscall";
 +    case GCC_JIT_FN_ATTRIBUTE_SECTION:
 +      return "section";
++    case GCC_JIT_FN_ATTRIBUTE_NORETURN:
++      return "noreturn";
      case GCC_JIT_FN_ATTRIBUTE_MAX:
        return NULL;
    }
-@@ -622,8 +690,20 @@ const char* variable_attribute_to_string (gcc_jit_variable_attribute attr)
+@@ -622,8 +692,20 @@ const char* variable_attribute_to_string (gcc_jit_variable_attribute attr)
  {
    switch (attr)
    {
@@ -1023,7 +1055,7 @@ index 56c9413..080926a 100644
      case GCC_JIT_VARIABLE_ATTRIBUTE_MAX:
        return NULL;
    }
-@@ -647,7 +727,8 @@ new_function (location *loc,
+@@ -647,7 +729,8 @@ new_function (location *loc,
  	      const std::vector<std::pair<gcc_jit_fn_attribute,
  					  std::vector<int>>>
  					  &int_array_attributes,
@@ -1033,7 +1065,7 @@ index 56c9413..080926a 100644
  {
    int i;
    param *param;
-@@ -668,8 +749,16 @@ new_function (location *loc,
+@@ -668,8 +751,16 @@ new_function (location *loc,
  					 params->length (), arg_types);
    free (arg_types);
  
@@ -1050,7 +1082,7 @@ index 56c9413..080926a 100644
  
    if (loc)
      set_tree_location (fndecl, loc);
-@@ -808,7 +897,8 @@ global_new_decl (location *loc,
+@@ -808,7 +899,8 @@ global_new_decl (location *loc,
  		 const char *name,
  		 enum global_var_flags flags,
  		 const std::vector<std::pair<gcc_jit_variable_attribute,
@@ -1060,7 +1092,7 @@ index 56c9413..080926a 100644
  		 bool readonly)
  {
    gcc_assert (type);
-@@ -851,10 +941,29 @@ global_new_decl (location *loc,
+@@ -851,10 +943,29 @@ global_new_decl (location *loc,
    if (TYPE_READONLY (type_tree) || readonly)
      TREE_READONLY (inner) = 1;
  
@@ -1091,7 +1123,7 @@ index 56c9413..080926a 100644
  
    return inner;
  }
-@@ -901,11 +1010,13 @@ new_global (location *loc,
+@@ -901,11 +1012,13 @@ new_global (location *loc,
  	    const char *name,
  	    enum global_var_flags flags,
  	    const std::vector<std::pair<gcc_jit_variable_attribute,
@@ -1107,7 +1139,7 @@ index 56c9413..080926a 100644
  
    return global_finalize_lvalue (inner);
  }
-@@ -1052,10 +1163,13 @@ new_global_initialized (location *loc,
+@@ -1052,10 +1165,13 @@ new_global_initialized (location *loc,
  			const char *name,
  			enum global_var_flags flags,
  			const std::vector<std::pair<gcc_jit_variable_attribute,
@@ -1123,7 +1155,7 @@ index 56c9413..080926a 100644
  
    vec<constructor_elt, va_gc> *constructor_elements = NULL;
  
-@@ -1241,6 +1355,25 @@ new_string_literal (const char *value)
+@@ -1241,6 +1357,25 @@ new_string_literal (const char *value)
    return new rvalue (this, t_addr);
  }
  
@@ -1149,7 +1181,7 @@ index 56c9413..080926a 100644
  /* Construct a playback::rvalue instance (wrapping a tree) for a
     vector.  */
  
-@@ -1556,7 +1689,8 @@ playback::context::
+@@ -1556,7 +1691,8 @@ playback::context::
  build_call (location *loc,
  	    tree fn_ptr,
  	    const auto_vec<rvalue *> *args,
@@ -1159,7 +1191,7 @@ index 56c9413..080926a 100644
  {
    vec<tree, va_gc> *tree_args;
    vec_alloc (tree_args, args->length ());
-@@ -1576,6 +1710,10 @@ build_call (location *loc,
+@@ -1576,6 +1712,10 @@ build_call (location *loc,
    if (require_tail_call)
      CALL_EXPR_MUST_TAIL_CALL (call) = 1;
  
@@ -1170,7 +1202,7 @@ index 56c9413..080926a 100644
    return new rvalue (this, call);
  
    /* see c-typeck.cc: build_function_call
-@@ -1597,7 +1735,8 @@ playback::context::
+@@ -1597,7 +1737,8 @@ playback::context::
  new_call (location *loc,
  	  function *func,
  	  const auto_vec<rvalue *> *args,
@@ -1180,7 +1212,7 @@ index 56c9413..080926a 100644
  {
    tree fndecl;
  
-@@ -1609,7 +1748,8 @@ new_call (location *loc,
+@@ -1609,7 +1750,8 @@ new_call (location *loc,
  
    tree fn = build1 (ADDR_EXPR, build_pointer_type (fntype), fndecl);
  
@@ -1190,7 +1222,7 @@ index 56c9413..080926a 100644
  }
  
  /* Construct a playback::rvalue instance (wrapping a tree) for a
-@@ -1620,12 +1760,14 @@ playback::context::
+@@ -1620,12 +1762,14 @@ playback::context::
  new_call_through_ptr (location *loc,
  		      rvalue *fn_ptr,
  		      const auto_vec<rvalue *> *args,
@@ -1207,7 +1239,7 @@ index 56c9413..080926a 100644
  }
  
  /* Construct a tree for a cast.  */
-@@ -1735,6 +1877,22 @@ new_bitcast (location *loc,
+@@ -1735,6 +1879,22 @@ new_bitcast (location *loc,
    return new rvalue (this, t_bitcast);
  }
  
@@ -1230,7 +1262,7 @@ index 56c9413..080926a 100644
  /* Construct a playback::lvalue instance (wrapping a tree) for an
     array access.  */
  
-@@ -1969,8 +2127,16 @@ new_field_access (location *loc,
+@@ -1969,8 +2129,16 @@ new_field_access (location *loc,
    gcc_assert (TREE_CODE (type) != POINTER_TYPE);
  
   tree t_field = field->as_tree ();
@@ -1248,7 +1280,7 @@ index 56c9413..080926a 100644
    if (loc)
      set_tree_location (ref, loc);
    return ref;
-@@ -1989,6 +2155,11 @@ new_dereference (tree ptr,
+@@ -1989,6 +2157,11 @@ new_dereference (tree ptr,
    tree datum = fold_build1 (INDIRECT_REF, type, ptr);
    if (loc)
      set_tree_location (datum, loc);
@@ -1260,7 +1292,7 @@ index 56c9413..080926a 100644
    return datum;
  }
  
-@@ -2190,6 +2361,7 @@ function (context *ctxt,
+@@ -2190,6 +2363,7 @@ function (context *ctxt,
        m_stmt_list = alloc_stmt_list ();
        m_stmt_iter = tsi_start (m_stmt_list);
        m_inner_block = make_node (BLOCK);
@@ -1268,7 +1300,7 @@ index 56c9413..080926a 100644
        m_inner_bind_expr =
  	build3 (BIND_EXPR, void_type_node, NULL, m_stmt_list, m_inner_block);
      }
-@@ -2257,6 +2429,12 @@ new_local (location *loc,
+@@ -2257,6 +2431,12 @@ new_local (location *loc,
    }
    DECL_CONTEXT (inner) = this->m_inner_fndecl;
  
@@ -1281,7 +1313,7 @@ index 56c9413..080926a 100644
    /* Prepend to BIND_EXPR_VARS: */
    DECL_CHAIN (inner) = BIND_EXPR_VARS (m_inner_bind_expr);
    BIND_EXPR_VARS (m_inner_bind_expr) = inner;
-@@ -2268,6 +2446,21 @@ new_local (location *loc,
+@@ -2268,6 +2448,21 @@ new_local (location *loc,
    return new lvalue (m_ctxt, inner);
  }
  
@@ -1303,7 +1335,7 @@ index 56c9413..080926a 100644
  /* Construct a new block within this playback::function.  */
  
  playback::block *
-@@ -2295,6 +2488,69 @@ playback::function::get_address (location *loc)
+@@ -2295,6 +2490,69 @@ playback::function::get_address (location *loc)
    return new rvalue (m_ctxt, t_fnptr);
  }
  
@@ -1373,7 +1405,7 @@ index 56c9413..080926a 100644
  /* Build a statement list for the function as a whole out of the
     lists of statements for the individual blocks, building labels
     for each block.  */
-@@ -2313,6 +2569,11 @@ build_stmt_list ()
+@@ -2313,6 +2571,11 @@ build_stmt_list ()
        int j;
        tree stmt;
  
@@ -1385,7 +1417,7 @@ index 56c9413..080926a 100644
        b->m_label_expr = build1 (LABEL_EXPR,
  				void_type_node,
  				b->as_label_decl ());
-@@ -2414,6 +2675,53 @@ add_eval (location *loc,
+@@ -2414,6 +2677,53 @@ add_eval (location *loc,
    add_stmt (rvalue->as_tree ());
  }
  
@@ -1439,7 +1471,7 @@ index 56c9413..080926a 100644
  /* Add an assignment to the function's statement list.  */
  
  void
-@@ -2560,14 +2868,23 @@ add_return (location *loc,
+@@ -2603,14 +2913,23 @@ add_return (location *loc,
      {
        tree t_lvalue = DECL_RESULT (m_func->as_fndecl ());
        tree t_rvalue = rvalue->as_tree ();
@@ -1468,7 +1500,7 @@ index 56c9413..080926a 100644
      }
    tree return_stmt = build1 (RETURN_EXPR, return_type,
  			     modify_retval);
-@@ -2577,6 +2894,78 @@ add_return (location *loc,
+@@ -2620,6 +2939,78 @@ add_return (location *loc,
    add_stmt (return_stmt);
  }
  
@@ -1547,7 +1579,7 @@ index 56c9413..080926a 100644
  /* Helper function for playback::block::add_switch.
     Construct a case label for the given range, followed by a goto stmt
     to the given block, appending them to stmt list *ptr_t_switch_body.  */
-@@ -3189,6 +3578,11 @@ make_fake_args (vec <char *> *argvec,
+@@ -3232,6 +3623,11 @@ make_fake_args (vec <char *> *argvec,
    ADD_ARG (get_path_c_file ());
    ADD_ARG ("-fPIC");
  
@@ -1559,7 +1591,7 @@ index 56c9413..080926a 100644
    /* Handle int options: */
    switch (get_int_option (GCC_JIT_INT_OPTION_OPTIMIZATION_LEVEL))
      {
-@@ -3683,6 +4077,14 @@ replay ()
+@@ -3726,6 +4122,14 @@ replay ()
  
    m_recording_ctxt->replay_into (this);
  
@@ -1574,7 +1606,7 @@ index 56c9413..080926a 100644
    /* Clean away the temporary references from recording objects
       to playback objects.  We have to do this now since the
       latter are GC-allocated, but the former don't mark these
-@@ -3756,6 +4158,10 @@ const char *
+@@ -3799,6 +4203,10 @@ const char *
  playback::context::
  get_path_c_file () const
  {
@@ -1586,7 +1618,7 @@ index 56c9413..080926a 100644
  }
  
 diff --git a/gcc/jit/jit-playback.h b/gcc/jit/jit-playback.h
-index ad3e41f..895bd71 100644
+index d32ed4d49..b05e59708 100644
 --- a/gcc/jit/jit-playback.h
 +++ b/gcc/jit/jit-playback.h
 @@ -104,12 +104,16 @@ public:
@@ -1767,7 +1799,7 @@ index ad3e41f..895bd71 100644
    void
    add_assignment (location *loc,
  		  lvalue *lvalue,
-@@ -696,6 +756,9 @@ public:
+@@ -703,6 +763,9 @@ public:
    add_return (location *loc,
  	      rvalue *rvalue);
  
@@ -1777,7 +1809,7 @@ index ad3e41f..895bd71 100644
    void
    add_switch (location *loc,
  	      rvalue *expr,
-@@ -732,6 +795,8 @@ private:
+@@ -739,6 +802,8 @@ private:
  
  public: // for now
    tree m_label_expr;
@@ -1787,7 +1819,7 @@ index ad3e41f..895bd71 100644
    friend class function;
  };
 diff --git a/gcc/jit/jit-recording.cc b/gcc/jit/jit-recording.cc
-index e28e5f6..7dc87e0 100644
+index b6c88fd62..5380e7897 100644
 --- a/gcc/jit/jit-recording.cc
 +++ b/gcc/jit/jit-recording.cc
 @@ -565,6 +565,7 @@ recording::context::context (context *parent_ctxt)
@@ -2346,7 +2378,7 @@ index e28e5f6..7dc87e0 100644
  /* Create a recording::dereference_field_rvalue instance and add it to
     the rvalue's context's list of mementos.
  
-@@ -4352,6 +4542,12 @@ void recording::lvalue::add_string_attribute (
+@@ -4420,6 +4610,12 @@ void recording::lvalue::add_string_attribute (
    m_string_attributes.push_back (std::make_pair (attribute, std::string (value)));
  }
  
@@ -2359,7 +2391,7 @@ index e28e5f6..7dc87e0 100644
  /* The implementation of class gcc::jit::recording::param.  */
  
  /* Implementation of pure virtual hook recording::memento::replay_into
-@@ -4433,7 +4629,9 @@ recording::function::function (context *ctxt,
+@@ -4501,7 +4697,9 @@ recording::function::function (context *ctxt,
    m_attributes (),
    m_string_attributes (),
    m_int_array_attributes (),
@@ -2370,7 +2402,7 @@ index e28e5f6..7dc87e0 100644
  {
    for (int i = 0; i< num_params; i++)
      {
-@@ -4496,7 +4694,38 @@ recording::function::replay_into (replayer *r)
+@@ -4564,7 +4762,38 @@ recording::function::replay_into (replayer *r)
  				     m_attributes,
  				     m_string_attributes,
  				     m_int_array_attributes,
@@ -2410,7 +2442,7 @@ index e28e5f6..7dc87e0 100644
  }
  
  /* Create a recording::local instance and add it to
-@@ -4553,6 +4782,204 @@ recording::function::new_block (const char *name)
+@@ -4621,6 +4850,69 @@ recording::function::new_block (const char *name)
    return result;
  }
  
@@ -2428,17 +2460,6 @@ index e28e5f6..7dc87e0 100644
 +  recording::region *result = new recording::region (this, loc);
 +  m_ctxt->record (result);
 +  return result;
-+}
-+
-+/* Clone the src blocks into this function and write the new blocks in dst  */
-+
-+void
-+recording::function::clone_blocks (int num_blocks, block **src, block **dst)
-+{
-+  block_cloner cloner (this);
-+  cloner.run (num_blocks, src);
-+  for (int i = 0; i < num_blocks; i++)
-+    dst[i] = cloner.remap (src[i]);
 +}
 +
 +/* The implementation of class gcc::jit::recording::region.  */
@@ -2466,130 +2487,6 @@ index e28e5f6..7dc87e0 100644
 +  return result;
 +}
 +
-+/* Adopt an existing block into this region.  */
-+
-+void
-+recording::region::add_block (recording::block *b)
-+{
-+  b->m_region = this;
-+  b->m_is_reachable = true;
-+  m_blocks.safe_push (b);
-+}
-+
-+/* The implementation of class gcc::jit::recording::block_cloner.  */
-+
-+/* Return the clone of orig or create an empty block, making sure the clone
-+   exists.  */
-+
-+recording::block *
-+recording::block_cloner::get_clone (block *orig)
-+{
-+  if (block **existing = m_map.get (orig))
-+    return *existing;
-+  block *clone
-+    = m_func->new_block (orig->m_name ? orig->m_name->c_str () : NULL);
-+  clone->m_is_reachable = orig->m_is_reachable;
-+  m_map.put (orig, clone);
-+  m_all.safe_push (orig);
-+  m_worklist.safe_push (orig);
-+  return clone;
-+}
-+
-+/* Return the clone of B, or B itself if it is outside the cloned set.  */
-+
-+recording::block *
-+recording::block_cloner::remap (block *b)
-+{
-+  if (block **existing = m_map.get (b))
-+    return *existing;
-+  return b;
-+}
-+
-+/* Do a deep copy of a region.  */
-+
-+recording::region *
-+recording::block_cloner::clone_region (region *orig)
-+{
-+  region *r = m_func->new_region (NULL);
-+  unsigned i;
-+  block *b;
-+  FOR_EACH_VEC_ELT (orig->get_blocks (), i, b)
-+    r->add_block (remap (b));
-+  return r;
-+}
-+
-+/* Run the block cloning process.  */
-+
-+void
-+recording::block_cloner::run (int num_roots, block **roots)
-+{
-+  for (int i = 0; i < num_roots; i++)
-+    get_clone (roots[i]);
-+  discover ();
-+  copy_statements ();
-+}
-+
-+/* Create the (empty) clone blocks transitively.  */
-+
-+void
-+recording::block_cloner::discover ()
-+{
-+  while (!m_worklist.is_empty ())
-+    {
-+      block *orig = m_worklist.pop ();
-+      unsigned i;
-+      statement *stmt;
-+      FOR_EACH_VEC_ELT (orig->m_statements, i, stmt)
-+	{
-+	  auto_vec<block *> inlined_blocks;
-+	  stmt->get_inlined_blocks (inlined_blocks);
-+	  unsigned j;
-+	  block *current_block;
-+	  FOR_EACH_VEC_ELT (inlined_blocks, j, current_block)
-+	    get_clone (current_block);
-+	}
-+    }
-+}
-+
-+/* Copy the block statements into their clone.  */
-+
-+void
-+recording::block_cloner::copy_statements ()
-+{
-+  unsigned i;
-+  block *orig;
-+  FOR_EACH_VEC_ELT_REVERSE (m_all, i, orig)
-+    {
-+      block *clone = *m_map.get (orig);
-+      unsigned j;
-+      statement *stmt;
-+      FOR_EACH_VEC_ELT (orig->m_statements, j, stmt)
-+	stmt->clone_into (*this, clone);
-+    }
-+}
-+
-+/* Clone an rvalue expression.  */
-+
-+recording::rvalue *
-+recording::block_cloner::clone_rvalue (rvalue *r)
-+{
-+  if (!r)
-+    return NULL;
-+  if (rvalue **existing = m_expr_map.get (r))
-+    return *existing;
-+  rvalue *clone = r->clone_rvalue (*this);
-+  m_expr_map.put (r, clone);
-+  return clone;
-+}
-+
-+/* Clone an lvalue.  */
-+
-+recording::lvalue *
-+recording::block_cloner::clone_lvalue (lvalue *l)
-+{
-+  return static_cast <lvalue *> (clone_rvalue (l));
-+}
-+
 +/* Implementation of recording::memento::make_debug_string for regions.  */
 +
 +recording::string *
@@ -2615,7 +2512,7 @@ index e28e5f6..7dc87e0 100644
  /* Override the default implementation of
     recording::memento::write_to_dump by dumping a C-like
     representation of the function; either like a prototype
-@@ -4692,6 +5119,13 @@ recording::function::validate ()
+@@ -4760,6 +5052,13 @@ recording::function::validate ()
        /* Iteratively walk the graph of blocks, marking their "m_is_reachable"
  	 flag, starting at the initial block.  */
        auto_vec<block *> worklist (m_blocks.length ());
@@ -2629,7 +2526,7 @@ index e28e5f6..7dc87e0 100644
        worklist.safe_push (m_blocks[0]);
        while (worklist.length () > 0)
  	{
-@@ -4782,6 +5216,8 @@ recording::function::get_address (recording::location *loc)
+@@ -4850,6 +5149,8 @@ recording::function::get_address (recording::location *loc)
  				     param_types.address (),
  				     m_is_variadic,
  				     m_is_target_builtin);
@@ -2638,16 +2535,17 @@ index e28e5f6..7dc87e0 100644
        m_fn_ptr_type = fn_type->get_pointer ();
      }
    gcc_assert (m_fn_ptr_type);
-@@ -4868,6 +5304,8 @@ static const char * const fn_attribute_reproducer_strings[] =
+@@ -4936,6 +5237,9 @@ static const char * const fn_attribute_reproducer_strings[] =
    "GCC_JIT_FN_ATTRIBUTE_X86_STDCALL",
    "GCC_JIT_FN_ATTRIBUTE_X86_SYSV_ABI",
    "GCC_JIT_FN_ATTRIBUTE_X86_THIS_CALL",
 +  "GCC_JIT_FN_ATTRIBUTE_SECTION",
 +  "GCC_JIT_FN_ATTRIBUTE_RETAIN",
++  "GCC_JIT_FN_ATTRIBUTE_NORETURN",
  };
  
  std::string
-@@ -4968,6 +5406,25 @@ recording::block::add_eval (recording::location *loc,
+@@ -5036,6 +5340,25 @@ recording::block::add_eval (recording::location *loc,
    return result;
  }
  
@@ -2673,7 +2571,7 @@ index e28e5f6..7dc87e0 100644
  /* Create a recording::assignment instance and add it to
     the block's context's list of mementos, and to the block's
     list of statements.
-@@ -5094,6 +5551,39 @@ recording::block::end_with_return (recording::location *loc,
+@@ -5182,6 +5505,39 @@ recording::block::end_with_return (recording::location *loc,
    return result;
  }
  
@@ -2713,7 +2611,7 @@ index e28e5f6..7dc87e0 100644
  /* Create a recording::switch_ instance and add it to
     the block's context's list of mementos, and to the block's
     list of statements.
-@@ -5361,6 +5851,7 @@ recording::global::replay_into (replayer *r)
+@@ -5463,6 +5819,7 @@ recording::global::replay_into (replayer *r)
  				 playback_string (m_name),
  				 m_flags,
  				 m_string_attributes,
@@ -2721,7 +2619,7 @@ index e28e5f6..7dc87e0 100644
  				 m_readonly)
      : r->new_global (playback_location (r, m_loc),
  		     m_kind,
-@@ -5368,6 +5859,7 @@ recording::global::replay_into (replayer *r)
+@@ -5470,6 +5827,7 @@ recording::global::replay_into (replayer *r)
  		     playback_string (m_name),
  		     m_flags,
  		     m_string_attributes,
@@ -2729,7 +2627,7 @@ index e28e5f6..7dc87e0 100644
  		     m_readonly);
  
    if (m_tls_model != GCC_JIT_TLS_MODEL_NONE)
-@@ -5436,6 +5928,7 @@ recording::global::write_to_dump (dump &d)
+@@ -5538,6 +5896,7 @@ recording::global::write_to_dump (dump &d)
      if (attribute)
        d.write ("__attribute(%s(\"%s\"))__\n", attribute, value.c_str());
    }
@@ -2737,7 +2635,7 @@ index e28e5f6..7dc87e0 100644
    d.write ("%s %s",
  	   m_type->get_debug_string (),
  	   get_debug_string ());
-@@ -5508,6 +6001,12 @@ static const char * const tls_model_enum_strings[] = {
+@@ -5610,6 +5969,12 @@ static const char * const tls_model_enum_strings[] = {
  
  static const char * const gcc_jit_variable_attribute_enum_strings[] = {
    "GCC_JIT_VARIABLE_ATTRIBUTE_VISIBILITY",
@@ -2750,7 +2648,7 @@ index e28e5f6..7dc87e0 100644
  };
  
  void
-@@ -5544,6 +6043,7 @@ recording::global::write_reproducer (reproducer &r)
+@@ -5646,6 +6011,7 @@ recording::global::write_reproducer (reproducer &r)
  	    id,
  	    gcc_jit_variable_attribute_enum_strings[std::get<0>(attribute)],
  	    std::get<1>(attribute).c_str());
@@ -2758,7 +2656,7 @@ index e28e5f6..7dc87e0 100644
  
    if (m_readonly)
      r.write ("  gcc_jit_global_set_readonly (%s /* gcc_jit_lvalue *lvalue */);\n",
-@@ -5921,6 +6421,105 @@ recording::memento_of_new_string_literal::write_reproducer (reproducer &r)
+@@ -6023,6 +6389,105 @@ recording::memento_of_new_string_literal::write_reproducer (reproducer &r)
      m_value->get_debug_string ());
  }
  
@@ -2864,7 +2762,7 @@ index e28e5f6..7dc87e0 100644
  /* The implementation of class
     gcc::jit::recording::memento_of_new_rvalue_from_vector.  */
  
-@@ -6674,6 +7273,57 @@ recording::bitcast::write_reproducer (reproducer &r)
+@@ -6777,6 +7242,57 @@ recording::bitcast::write_reproducer (reproducer &r)
  	   r.get_identifier_as_type (get_type ()));
  }
  
@@ -2922,7 +2820,7 @@ index e28e5f6..7dc87e0 100644
  /* The implementation of class gcc::jit::recording::base_call.  */
  
  /* The constructor for gcc::jit::recording::base_call.  */
-@@ -6685,7 +7335,8 @@ recording::base_call::base_call (context *ctxt,
+@@ -6788,7 +7304,8 @@ recording::base_call::base_call (context *ctxt,
  				 rvalue **args)
  : rvalue (ctxt, loc, type_),
    m_args (),
@@ -2932,7 +2830,7 @@ index e28e5f6..7dc87e0 100644
  {
    for (int i = 0; i< numargs; i++)
      m_args.safe_push (args[i]);
-@@ -6705,6 +7356,13 @@ recording::base_call::write_reproducer_tail_call (reproducer &r,
+@@ -6808,6 +7325,13 @@ recording::base_call::write_reproducer_tail_call (reproducer &r,
  	       id,
  	       1);
      }
@@ -2946,7 +2844,7 @@ index e28e5f6..7dc87e0 100644
  }
  
  /* The implementation of class gcc::jit::recording::call.  */
-@@ -6735,7 +7393,8 @@ recording::call::replay_into (replayer *r)
+@@ -6838,7 +7362,8 @@ recording::call::replay_into (replayer *r)
    set_playback_obj (r->new_call (playback_location (r, m_loc),
  				 m_func->playback_function (),
  				 &playback_args,
@@ -2956,7 +2854,7 @@ index e28e5f6..7dc87e0 100644
  }
  
  /* Implementation of pure virtual hook recording::rvalue::visit_children
-@@ -6823,7 +7482,8 @@ recording::call_through_ptr::replay_into (replayer *r)
+@@ -6926,7 +7451,8 @@ recording::call_through_ptr::replay_into (replayer *r)
    set_playback_obj (r->new_call_through_ptr (playback_location (r, m_loc),
  					     m_fn_ptr->playback_rvalue (),
  					     &playback_args,
@@ -2966,7 +2864,7 @@ index e28e5f6..7dc87e0 100644
  }
  
  /* Implementation of pure virtual hook recording::rvalue::visit_children
-@@ -7397,6 +8057,9 @@ recording::local::replay_into (replayer *r)
+@@ -7539,6 +8065,9 @@ recording::local::replay_into (replayer *r)
    if (m_alignment != 0)
      obj->set_alignment (m_alignment);
  
@@ -2976,171 +2874,10 @@ index e28e5f6..7dc87e0 100644
    set_playback_obj (obj);
  }
  
-@@ -7473,6 +8136,178 @@ recording::statement::write_to_dump (dump &d)
+@@ -7615,6 +8144,17 @@ recording::statement::write_to_dump (dump &d)
      m_loc = d.make_location ();
  }
  
-+void
-+recording::eval::clone_into (block_cloner &cloner, block *dest) const
-+{
-+  dest->add_eval (get_loc (), cloner.clone_rvalue (m_rvalue));
-+}
-+
-+void
-+recording::assignment::clone_into (block_cloner &cloner, block *dest) const
-+{
-+  dest->add_assignment (get_loc (), cloner.clone_lvalue (m_lvalue),
-+			cloner.clone_rvalue (m_rvalue));
-+}
-+
-+void
-+recording::assignment_op::clone_into (block_cloner &cloner, block *dest) const
-+{
-+  dest->add_assignment_op (get_loc (), cloner.clone_lvalue (m_lvalue), m_op,
-+			   cloner.clone_rvalue (m_rvalue));
-+}
-+
-+void
-+recording::comment::clone_into (block_cloner &, block *dest) const
-+{
-+  dest->add_comment (get_loc (), m_text->c_str ());
-+}
-+
-+void
-+recording::conditional::clone_into (block_cloner &cloner, block *dest) const
-+{
-+  dest->end_with_conditional (get_loc (), cloner.clone_rvalue (m_boolval),
-+			      cloner.remap (m_on_true),
-+			      cloner.remap (m_on_false));
-+}
-+
-+void
-+recording::jump::clone_into (block_cloner &cloner, block *dest) const
-+{
-+  dest->end_with_jump (get_loc (), cloner.remap (m_target));
-+}
-+
-+void
-+recording::return_::clone_into (block_cloner &cloner, block *dest) const
-+{
-+  dest->end_with_return (get_loc (), cloner.clone_rvalue (m_rvalue));
-+}
-+
-+void
-+recording::fallthrough::clone_into (block_cloner &, block *dest) const
-+{
-+  dest->end_with_fallthrough (get_loc ());
-+}
-+
-+void
-+recording::switch_::clone_into (block_cloner &cloner, block *dest) const
-+{
-+  auto_vec<case_ *> cases;
-+  unsigned i;
-+  case_ *c;
-+  FOR_EACH_VEC_ELT (m_cases, i, c)
-+    cases.safe_push (m_ctxt->new_case (cloner.clone_rvalue (c->get_min_value ()),
-+				       cloner.clone_rvalue (c->get_max_value ()),
-+				       cloner.remap (c->get_dest_block ())));
-+  dest->end_with_switch (get_loc (), cloner.clone_rvalue (m_expr),
-+			 cloner.remap (m_default_block),
-+			 cases.length (), cases.address ());
-+}
-+
-+void
-+recording::try_catch::clone_into (block_cloner &cloner, block *dest) const
-+{
-+  dest->add_try_catch (get_loc (),
-+		       cloner.clone_region (m_try_region),
-+		       cloner.clone_region (m_catch_region),
-+		       m_is_finally);
-+}
-+
-+void
-+recording::try_catch::get_inlined_blocks (auto_vec<block *> &out) const
-+{
-+  unsigned i;
-+  block *b;
-+  FOR_EACH_VEC_ELT (m_try_region->get_blocks (), i, b)
-+    out.safe_push (b);
-+  FOR_EACH_VEC_ELT (m_catch_region->get_blocks (), i, b)
-+    out.safe_push (b);
-+}
-+
-+void
-+recording::cleanup::get_inlined_blocks (auto_vec<block *> &out) const
-+{
-+  unsigned i;
-+  block *b;
-+  FOR_EACH_VEC_ELT (m_try_region->get_blocks (), i, b)
-+    out.safe_push (b);
-+  FOR_EACH_VEC_ELT (m_cleanup_region->get_blocks (), i, b)
-+    out.safe_push (b);
-+}
-+
-+void
-+recording::cleanup::clone_into (block_cloner &cloner, block *dest) const
-+{
-+  dest->add_cleanup (get_loc (),
-+                     cloner.clone_region (m_try_region),
-+                     cloner.clone_region (m_cleanup_region));
-+}
-+
-+void
-+recording::extended_asm::clone_contents_into (block_cloner &cloner,
-+					      extended_asm *dest) const
-+{
-+  dest->set_volatile_flag (m_is_volatile);
-+  dest->set_inline_flag (m_is_inline);
-+
-+  unsigned i;
-+  output_asm_operand *output_op;
-+  FOR_EACH_VEC_ELT (m_output_ops, i, output_op)
-+    dest->add_output_operand (output_op->get_symbolic_name (),
-+			      output_op->get_constraint (),
-+			      cloner.clone_lvalue (output_op->get_lvalue ()));
-+
-+  input_asm_operand *input_op;
-+  FOR_EACH_VEC_ELT (m_input_ops, i, input_op)
-+    dest->add_input_operand (input_op->get_symbolic_name (),
-+			     input_op->get_constraint (),
-+			     cloner.clone_rvalue (input_op->get_rvalue ()));
-+
-+  string *clobber;
-+  FOR_EACH_VEC_ELT (m_clobbers, i, clobber)
-+    dest->add_clobber (clobber->c_str ());
-+}
-+
-+void
-+recording::extended_asm_simple::clone_into (block_cloner &cloner,
-+					    block *dest) const
-+{
-+  extended_asm *clone
-+    = dest->add_extended_asm (get_loc (), m_asm_template->c_str ());
-+  clone_contents_into (cloner, clone);
-+}
-+
-+void
-+recording::extended_asm_goto::clone_into (block_cloner &cloner,
-+					  block *dest) const
-+{
-+  auto_vec<block *> goto_blocks (m_goto_blocks.length ());
-+  unsigned i;
-+  block *b;
-+  FOR_EACH_VEC_ELT (m_goto_blocks, i, b)
-+    goto_blocks.quick_push (cloner.remap (b));
-+
-+  extended_asm *clone
-+    = dest->end_with_extended_asm_goto (get_loc (),
-+					m_asm_template->c_str (),
-+					goto_blocks.length (),
-+					goto_blocks.address (),
-+					(m_fallthrough_block
-+					 ? cloner.remap (m_fallthrough_block)
-+					 : NULL));
-+  clone_contents_into (cloner, clone);
-+}
-+
 +/* The implementation of class gcc::jit::recording::memento_of_set_personality_function.  */
 +
 +/* Implementation of pure virtual hook recording::memento::replay_into
@@ -3155,7 +2892,7 @@ index e28e5f6..7dc87e0 100644
  /* The implementation of class gcc::jit::recording::eval.  */
  
  /* Implementation of pure virtual hook recording::memento::replay_into
-@@ -7511,6 +8346,99 @@ recording::eval::write_reproducer (reproducer &r)
+@@ -7653,6 +8193,99 @@ recording::eval::write_reproducer (reproducer &r)
  	   r.get_identifier_as_rvalue (m_rvalue));
  }
  
@@ -3255,7 +2992,7 @@ index e28e5f6..7dc87e0 100644
  /* The implementation of class gcc::jit::recording::assignment.  */
  
  /* Implementation of pure virtual hook recording::memento::replay_into
-@@ -7826,6 +8754,52 @@ recording::return_::write_reproducer (reproducer &r)
+@@ -8052,6 +8685,52 @@ recording::return_::write_reproducer (reproducer &r)
  	     r.get_identifier (get_loc ()));
  }
  
@@ -3309,7 +3046,7 @@ index e28e5f6..7dc87e0 100644
  
  void
 diff --git a/gcc/jit/jit-recording.h b/gcc/jit/jit-recording.h
-index 2a5f23a..c32028e 100644
+index cbcbdf216..38c1ef776 100644
 --- a/gcc/jit/jit-recording.h
 +++ b/gcc/jit/jit-recording.h
 @@ -85,6 +85,7 @@ public:
@@ -3403,16 +3140,7 @@ index 2a5f23a..c32028e 100644
    virtual memento_of_get_aligned *dyn_cast_aligned_type () { return NULL; }
  
    /* Is it typesafe to copy to this type from rtype?  */
-@@ -705,6 +740,8 @@ protected:
-     m_pointer_to_this_type (NULL)
-   {}
- 
-+public:
-+
- private:
-   type *m_pointer_to_this_type;
- };
-@@ -742,6 +779,21 @@ public:
+@@ -742,6 +777,21 @@ public:
      return type::accepts_writes_from (rtype);
    }
  
@@ -3434,7 +3162,7 @@ index 2a5f23a..c32028e 100644
    bool is_int () const final override;
    bool is_float () const final override;
    bool is_bool () const final override;
-@@ -774,7 +826,7 @@ public:
+@@ -774,7 +824,7 @@ public:
    type* copy (context* ctxt) final override
    {
      type* result = new memento_of_get_pointer (m_other_type->copy (ctxt));
@@ -3443,7 +3171,7 @@ index 2a5f23a..c32028e 100644
      return result;
    }
  
-@@ -822,6 +874,7 @@ public:
+@@ -822,6 +872,7 @@ public:
    type *is_pointer () final override { return m_other_type->is_pointer (); }
    type *is_array () final override { return m_other_type->is_array (); }
    struct_ *is_struct () final override { return m_other_type->is_struct (); }
@@ -3451,7 +3179,7 @@ index 2a5f23a..c32028e 100644
    bool is_signed () const final override { return m_other_type->is_signed (); }
  
  protected:
-@@ -835,16 +888,10 @@ public:
+@@ -835,16 +886,10 @@ public:
    memento_of_get_const (type *other_type)
    : decorated_type (other_type) {}
  
@@ -3469,7 +3197,7 @@ index 2a5f23a..c32028e 100644
      return result;
    }
  
-@@ -884,7 +931,7 @@ public:
+@@ -884,7 +929,7 @@ public:
    type* copy (context* ctxt) final override
    {
      type* result = new memento_of_get_volatile (m_other_type->copy (ctxt));
@@ -3478,7 +3206,7 @@ index 2a5f23a..c32028e 100644
      return result;
    }
  
-@@ -917,7 +964,7 @@ public:
+@@ -917,7 +962,7 @@ public:
    type* copy (context* ctxt) final override
    {
      type* result = new memento_of_get_restrict (m_other_type->copy (ctxt));
@@ -3487,7 +3215,7 @@ index 2a5f23a..c32028e 100644
      return result;
    }
  
-@@ -958,7 +1005,7 @@ public:
+@@ -958,7 +1003,7 @@ public:
    {
      type* result = new memento_of_get_aligned (m_other_type->copy (ctxt),
  					       m_alignment_in_bytes);
@@ -3496,7 +3224,7 @@ index 2a5f23a..c32028e 100644
      return result;
    }
  
-@@ -976,6 +1023,10 @@ public:
+@@ -976,6 +1021,10 @@ public:
      return m_other_type->dyn_cast_array_type ();
    }
  
@@ -3507,7 +3235,7 @@ index 2a5f23a..c32028e 100644
    vector_type *dyn_cast_vector_type () final override {
      return m_other_type->dyn_cast_vector_type ();
    }
-@@ -1007,7 +1058,7 @@ public:
+@@ -1007,7 +1056,7 @@ public:
    type* copy (context* ctxt) final override
    {
      type* result = new vector_type (m_other_type->copy (ctxt), m_num_units);
@@ -3516,7 +3244,7 @@ index 2a5f23a..c32028e 100644
      return result;
    }
  
-@@ -1069,7 +1120,7 @@ class array_type : public type
+@@ -1069,7 +1118,7 @@ class array_type : public type
    {
      type* result = new array_type (ctxt, m_loc, m_element_type->copy (ctxt),
  				   m_num_elements);
@@ -3525,7 +3253,7 @@ index 2a5f23a..c32028e 100644
      return result;
    }
  
-@@ -1082,6 +1133,7 @@ class array_type : public type
+@@ -1082,6 +1131,7 @@ class array_type : public type
    bool is_signed () const final override { return false; }
  
    void replay_into (replayer *) final override;
@@ -3533,7 +3261,7 @@ index 2a5f23a..c32028e 100644
  
   private:
    string * make_debug_string () final override;
-@@ -1119,7 +1171,7 @@ public:
+@@ -1119,7 +1169,7 @@ public:
  				      m_param_types.length (),
  				      new_params.address (),
  				      m_is_variadic, m_is_target_builtin);
@@ -3542,7 +3270,7 @@ index 2a5f23a..c32028e 100644
      return result;
    }
  
-@@ -1136,6 +1188,9 @@ public:
+@@ -1136,6 +1186,9 @@ public:
    const vec<type *> &get_param_types () const { return m_param_types; }
    int is_variadic () const { return m_is_variadic; }
  
@@ -3552,7 +3280,7 @@ index 2a5f23a..c32028e 100644
    string * make_debug_string_with_ptr ();
  
    void
-@@ -1152,6 +1207,7 @@ private:
+@@ -1152,6 +1205,7 @@ private:
    auto_vec<type *> m_param_types;
    int m_is_variadic;
    bool m_is_target_builtin;
@@ -3560,7 +3288,7 @@ index 2a5f23a..c32028e 100644
  };
  
  class field : public memento
-@@ -1172,6 +1228,7 @@ public:
+@@ -1172,6 +1226,7 @@ public:
  
    compound_type * get_container () const { return m_container; }
    void set_container (compound_type *c) { m_container = c; }
@@ -3568,7 +3296,7 @@ index 2a5f23a..c32028e 100644
  
    void replay_into (replayer *) override;
  
-@@ -1245,7 +1302,18 @@ public:
+@@ -1245,7 +1300,18 @@ public:
    type *is_array () final override { return NULL; }
    bool is_signed () const final override { return false; }
  
@@ -3587,7 +3315,7 @@ index 2a5f23a..c32028e 100644
  
    playback::compound_type *
    playback_compound_type ()
-@@ -1256,6 +1324,8 @@ public:
+@@ -1256,6 +1322,8 @@ public:
  protected:
    location *m_loc;
    string *m_name;
@@ -3596,7 +3324,7 @@ index 2a5f23a..c32028e 100644
  
  private:
    fields *m_fields;
-@@ -1273,7 +1343,7 @@ public:
+@@ -1273,7 +1341,7 @@ public:
    type* copy (context* ctxt) final override
    {
      type* result = new struct_ (ctxt, m_loc, m_name);
@@ -3605,7 +3333,7 @@ index 2a5f23a..c32028e 100644
      return result;
    }
  
-@@ -1327,7 +1397,7 @@ public:
+@@ -1327,7 +1395,7 @@ public:
    type* copy (context* ctxt) final override
    {
      type* result = new union_ (ctxt, m_loc, m_name);
@@ -3614,7 +3342,7 @@ index 2a5f23a..c32028e 100644
      return result;
    }
  
-@@ -1387,12 +1457,14 @@ public:
+@@ -1387,12 +1455,14 @@ public:
    }
  
    location * get_loc () const { return m_loc; }
@@ -3629,16 +3357,7 @@ index 2a5f23a..c32028e 100644
  
    playback::rvalue *
    playback_rvalue () const
-@@ -1431,6 +1503,8 @@ public:
-   virtual bool is_constant () const { return false; }
-   virtual bool get_wide_int (wide_int *) const { return false; }
- 
-+  virtual rvalue *clone_rvalue (block_cloner &cloner) = 0;
-+
- private:
-   virtual enum precedence get_precedence () const = 0;
- 
-@@ -1454,7 +1528,8 @@ public:
+@@ -1457,7 +1527,8 @@ public:
      m_reg_name (NULL),
      m_tls_model (GCC_JIT_TLS_MODEL_NONE),
      m_alignment (0),
@@ -3648,7 +3367,7 @@ index 2a5f23a..c32028e 100644
    {}
  
    playback::lvalue *
-@@ -1476,6 +1551,7 @@ public:
+@@ -1479,6 +1550,7 @@ public:
    const char *access_as_rvalue (reproducer &r) override;
  
    void add_string_attribute (gcc_jit_variable_attribute attribute, const char* value);
@@ -3656,7 +3375,7 @@ index 2a5f23a..c32028e 100644
  
    bool get_readonly () const
    {
-@@ -1495,6 +1571,8 @@ public:
+@@ -1498,6 +1570,8 @@ public:
    void set_register_name (const char *reg_name);
    void set_alignment (unsigned bytes);
    unsigned get_alignment () const { return m_alignment; }
@@ -3665,7 +3384,7 @@ index 2a5f23a..c32028e 100644
  
  protected:
    string *m_link_section;
-@@ -1503,6 +1581,7 @@ protected:
+@@ -1506,6 +1580,7 @@ protected:
    unsigned m_alignment;
    std::vector<std::pair<gcc_jit_variable_attribute,
  	      std::string>> m_string_attributes;
@@ -3673,17 +3392,7 @@ index 2a5f23a..c32028e 100644
    bool m_readonly = false;
  };
  
-@@ -1523,6 +1602,9 @@ public:
- 
-   void visit_children (rvalue_visitor *) final override {}
- 
-+  /* A parameter should not be cloned.  */
-+  rvalue *clone_rvalue (block_cloner &) final override { return this; }
-+
-   playback::param *
-   playback_param () const
-   {
-@@ -1534,6 +1616,11 @@ public:
+@@ -1537,6 +1612,11 @@ public:
    const char *access_as_rvalue (reproducer &r) final override;
    const char *access_as_lvalue (reproducer &r) final override;
  
@@ -3695,32 +3404,28 @@ index 2a5f23a..c32028e 100644
  private:
    string * make_debug_string () final override { return m_name; }
    void write_reproducer (reproducer &r) final override;
-@@ -1546,6 +1633,9 @@ private:
+@@ -1549,6 +1629,8 @@ private:
    string *m_name;
  };
  
 +class region;
-+class block_cloner;
 +
  class function : public memento
  {
  public:
-@@ -1582,7 +1672,14 @@ public:
+@@ -1585,7 +1667,11 @@ public:
    block*
    new_block (const char *name);
  
 +  region *
 +  new_region (location *loc);
 +
-+  void
-+  clone_blocks (int num_blocks, block **src, block **dst);
-+
    location *get_loc () const { return m_loc; }
 +  void set_loc (location * loc) { m_loc = loc; }
    type *get_return_type () const { return m_return_type; }
    string * get_name () const { return m_name; }
    const vec<param *> &get_params () const { return m_params; }
-@@ -1594,6 +1691,20 @@ public:
+@@ -1597,6 +1683,20 @@ public:
  
    bool is_variadic () const { return m_is_variadic; }
  
@@ -3741,7 +3446,7 @@ index 2a5f23a..c32028e 100644
    void write_to_dump (dump &d) final override;
  
    void validate ();
-@@ -1601,6 +1712,7 @@ public:
+@@ -1604,6 +1704,7 @@ public:
    void dump_to_dot (const char *path);
  
    rvalue *get_address (location *loc);
@@ -3749,7 +3454,7 @@ index 2a5f23a..c32028e 100644
  
    void add_attribute (gcc_jit_fn_attribute attribute);
    void add_string_attribute (gcc_jit_fn_attribute attribute, const char* value);
-@@ -1625,6 +1737,10 @@ private:
+@@ -1628,6 +1729,10 @@ private:
    std::vector<std::pair<gcc_jit_fn_attribute, std::string>> m_string_attributes;
    std::vector<std::pair<gcc_jit_fn_attribute, std::vector<int>>> m_int_array_attributes;
    bool m_is_target_builtin;
@@ -3760,7 +3465,7 @@ index 2a5f23a..c32028e 100644
  };
  
  class block : public memento
-@@ -1653,6 +1769,12 @@ public:
+@@ -1656,6 +1761,12 @@ public:
    add_eval (location *loc,
  	    rvalue *rvalue);
  
@@ -3773,7 +3478,7 @@ index 2a5f23a..c32028e 100644
    statement *
    add_assignment (location *loc,
  		  lvalue *lvalue,
-@@ -1686,6 +1808,14 @@ public:
+@@ -1696,6 +1807,14 @@ public:
    end_with_return (location *loc,
  		   rvalue *rvalue);
  
@@ -3788,7 +3493,7 @@ index 2a5f23a..c32028e 100644
    statement *
    end_with_switch (location *loc,
  		   rvalue *expr,
-@@ -1711,12 +1841,15 @@ public:
+@@ -1721,12 +1840,15 @@ public:
    bool validate ();
  
    location *get_loc () const;
@@ -3804,7 +3509,7 @@ index 2a5f23a..c32028e 100644
  private:
    string * make_debug_string () final override;
    void write_reproducer (reproducer &r) final override;
-@@ -1733,8 +1866,71 @@ private:
+@@ -1743,8 +1865,37 @@ private:
    auto_vec<statement *> m_statements;
    bool m_has_been_terminated;
    bool m_is_reachable;
@@ -3812,7 +3517,6 @@ index 2a5f23a..c32028e 100644
  
    friend class function;
 +  friend class region;
-+  friend class block_cloner;
 +};
 +
 +class region : public memento
@@ -3828,8 +3532,6 @@ index 2a5f23a..c32028e 100644
 +
 +  block *new_block (const char *name);
 +
-+  void add_block (block *b);
-+
 +  const auto_vec<block *> &get_blocks () const { return m_blocks; }
 +
 +  void replay_into (replayer *) final override {}
@@ -3842,51 +3544,10 @@ index 2a5f23a..c32028e 100644
 +  function *m_func;
 +  location *m_loc;
 +  auto_vec<block *> m_blocks;
-+};
-+
-+class block_cloner
-+{
-+public:
-+  block_cloner (function *func) : m_func (func) {}
-+
-+  block *get_clone (block *orig);
-+
-+  block *remap (block *b);
-+
-+  rvalue *clone_rvalue (rvalue *r);
-+  lvalue *clone_lvalue (lvalue *l);
-+
-+  region *clone_region (region *orig);
-+
-+  function *get_function () const { return m_func; }
-+
-+  void run (int num_roots, block **roots);
-+
-+private:
-+  void discover ();
-+  void copy_statements ();
-+
-+  function *m_func;
-+  /* Map from original block to clones.  */
-+  hash_map<block *, block *> m_map;
-+  auto_vec<block *> m_worklist;
-+  auto_vec<block *> m_all;
-+  /* Map from original rvalue to clones.  */
-+  hash_map<rvalue *, rvalue *> m_expr_map;
  };
  
  class global : public lvalue
-@@ -1761,6 +1957,9 @@ public:
- 
-   void visit_children (rvalue_visitor *) final override {}
- 
-+  /* A global should not be cloned.  */
-+  rvalue *clone_rvalue (block_cloner &) final override { return this; }
-+
-   void write_to_dump (dump &d) final override;
- 
-   bool is_global () const final override { return true; }
-@@ -1793,6 +1992,11 @@ public:
+@@ -1803,6 +1954,11 @@ public:
  
    void set_rvalue_init (rvalue *val) { m_rvalue_init = val; }
  
@@ -3898,36 +3559,7 @@ index 2a5f23a..c32028e 100644
  private:
    string * make_debug_string () final override { return m_name; }
    template <typename T>
-@@ -1829,6 +2033,9 @@ public:
- 
-   bool is_constant () const final override { return true; }
- 
-+  /* A constant should not be cloned.  */
-+  rvalue *clone_rvalue (block_cloner &) final override { return this; }
-+
-   bool get_wide_int (wide_int *out) const final override;
- 
- private:
-@@ -1866,6 +2073,10 @@ private:
-     return PRECEDENCE_PRIMARY;
-   }
- 
-+public:
-+  /* A typeinfo should not be cloned.  */
-+  rvalue *clone_rvalue (block_cloner &) final override { return this; }
-+
- private:
-   type *m_type;
-   type_info_type m_info_type;
-@@ -1892,10 +2103,66 @@ private:
-     return PRECEDENCE_PRIMARY;
-   }
- 
-+public:
-+  /* A string should not be cloned.  */
-+  rvalue *clone_rvalue (block_cloner &) final override { return this; }
-+
- private:
+@@ -1906,6 +2062,54 @@ private:
    string *m_value;
  };
  
@@ -3975,10 +3607,6 @@ index 2a5f23a..c32028e 100644
 +    return PRECEDENCE_PRIMARY;
 +  }
 +
-+public:
-+  /* A constant should not be cloned.  */
-+  rvalue *clone_rvalue (block_cloner &) final override { return this; }
-+
 +private:
 +  auto_vec<unsigned char> m_bytes;
 +};
@@ -3986,100 +3614,7 @@ index 2a5f23a..c32028e 100644
  class memento_of_new_rvalue_from_vector : public rvalue
  {
  public:
-@@ -1916,6 +2183,21 @@ private:
-     return PRECEDENCE_PRIMARY;
-   }
- 
-+public:
-+  rvalue *clone_rvalue (block_cloner &cloner) final override
-+  {
-+    auto_vec<rvalue *> elements (m_elements.length ());
-+    unsigned i;
-+    rvalue *e;
-+    FOR_EACH_VEC_ELT (m_elements, i, e)
-+      elements.quick_push (cloner.clone_rvalue (e));
-+    rvalue *c = new memento_of_new_rvalue_from_vector (m_ctxt, m_loc,
-+						       m_vector_type,
-+						       elements.address ());
-+    m_ctxt->record (c);
-+    return c;
-+  }
-+
- private:
-   vector_type *m_vector_type;
-   auto_vec<rvalue *> m_elements;
-@@ -1942,6 +2224,18 @@ private:
-     return PRECEDENCE_PRIMARY;
-   }
- 
-+public:
-+  rvalue *clone_rvalue (block_cloner &cloner) final override
-+  {
-+    rvalue *c = new memento_of_new_rvalue_vector_perm (
-+      m_ctxt, m_loc,
-+      cloner.clone_rvalue (m_elements1),
-+      cloner.clone_rvalue (m_elements2),
-+      cloner.clone_rvalue (m_mask));
-+    m_ctxt->record (c);
-+    return c;
-+  }
-+
- private:
-   rvalue *m_elements1;
-   rvalue *m_elements2;
-@@ -1970,6 +2264,18 @@ private:
-   }
- 
- public:
-+  rvalue *clone_rvalue (block_cloner &cloner) final override
-+  {
-+    ctor *c = new ctor (m_ctxt, m_loc, get_type ());
-+    c->m_fields.safe_splice (m_fields);
-+    unsigned i;
-+    rvalue *v;
-+    FOR_EACH_VEC_ELT (m_values, i, v)
-+      c->m_values.safe_push (cloner.clone_rvalue (v));
-+    m_ctxt->record (c);
-+    return c;
-+  }
-+
-   auto_vec<field *> m_fields;
-   auto_vec<rvalue *> m_values;
- };
-@@ -1999,6 +2305,15 @@ private:
-     return PRECEDENCE_UNARY;
-   }
- 
-+public:
-+  rvalue *clone_rvalue (block_cloner &cloner) final override
-+  {
-+    rvalue *c = new unary_op (m_ctxt, m_loc, m_op, get_type (),
-+			      cloner.clone_rvalue (m_a));
-+    m_ctxt->record (c);
-+    return c;
-+  }
-+
- private:
-   enum gcc_jit_unary_op m_op;
-   rvalue *m_a;
-@@ -2026,6 +2341,16 @@ private:
-   void write_reproducer (reproducer &r) final override;
-   enum precedence get_precedence () const final override;
- 
-+public:
-+  rvalue *clone_rvalue (block_cloner &cloner) final override
-+  {
-+    rvalue *c = new binary_op (m_ctxt, m_loc, m_op, get_type (),
-+			       cloner.clone_rvalue (m_a),
-+			       cloner.clone_rvalue (m_b));
-+    m_ctxt->record (c);
-+    return c;
-+  }
-+
- private:
-   enum gcc_jit_binary_op m_op;
-   rvalue *m_a;
-@@ -2057,7 +2382,7 @@ public:
+@@ -2067,7 +2271,7 @@ public:
        else
  	inner_type = element_type;
        m_type = new vector_type (inner_type, vec_type->get_num_units ());
@@ -4088,54 +3623,7 @@ index 2a5f23a..c32028e 100644
      }
    }
  
-@@ -2070,6 +2395,16 @@ private:
-   void write_reproducer (reproducer &r) final override;
-   enum precedence get_precedence () const final override;
- 
-+public:
-+  rvalue *clone_rvalue (block_cloner &cloner) final override
-+  {
-+    rvalue *c = new comparison (m_ctxt, m_loc, m_op,
-+			       cloner.clone_rvalue (m_a),
-+			       cloner.clone_rvalue (m_b));
-+    m_ctxt->record (c);
-+    return c;
-+  }
-+
- private:
-   enum gcc_jit_comparison m_op;
-   rvalue *m_a;
-@@ -2087,6 +2422,14 @@ public:
-     m_rvalue (a)
-   {}
- 
-+  rvalue *clone_rvalue (block_cloner &cloner) final override
-+  {
-+    rvalue *c = new cast (m_ctxt, m_loc, cloner.clone_rvalue (m_rvalue),
-+			  get_type ());
-+    m_ctxt->record (c);
-+    return c;
-+  }
-+
-   void replay_into (replayer *r) final override;
- 
-   void visit_children (rvalue_visitor *v) final override;
-@@ -2114,6 +2457,14 @@ public:
-     m_rvalue (a)
-   {}
- 
-+  rvalue *clone_rvalue (block_cloner &cloner) final override
-+  {
-+    rvalue *c = new bitcast (m_ctxt, m_loc, cloner.clone_rvalue (m_rvalue),
-+			     get_type ());
-+    m_ctxt->record (c);
-+    return c;
-+  }
-+
-   void replay_into (replayer *r) final override;
- 
-   void visit_children (rvalue_visitor *v) final override;
-@@ -2130,6 +2481,42 @@ private:
+@@ -2140,6 +2344,33 @@ private:
    rvalue *m_rvalue;
  };
  
@@ -4162,15 +3650,6 @@ index 2a5f23a..c32028e 100644
 +    return PRECEDENCE_POSTFIX;
 +  }
 +
-+public:
-+  rvalue *clone_rvalue (block_cloner &cloner) final override
-+  {
-+    rvalue *c = new va_arg_expr (m_ctxt, m_loc, cloner.clone_rvalue (m_ap),
-+				 get_type ());
-+    m_ctxt->record (c);
-+    return c;
-+  }
-+
 +private:
 +  rvalue *m_ap;
 +};
@@ -4178,7 +3657,7 @@ index 2a5f23a..c32028e 100644
  class base_call : public rvalue
  {
   public:
-@@ -2151,12 +2538,18 @@ class base_call : public rvalue
+@@ -2161,12 +2392,18 @@ class base_call : public rvalue
      m_require_tail_call = require_tail_call;
    }
  
@@ -4197,55 +3676,7 @@ index 2a5f23a..c32028e 100644
  };
  
  class call : public base_call
-@@ -2176,6 +2569,22 @@ private:
-   string * make_debug_string () final override;
-   void write_reproducer (reproducer &r) final override;
- 
-+public:
-+  rvalue *clone_rvalue (block_cloner &cloner) final override
-+  {
-+    auto_vec<rvalue *> args (m_args.length ());
-+    unsigned i;
-+    rvalue *a;
-+    FOR_EACH_VEC_ELT (m_args, i, a)
-+      args.quick_push (cloner.clone_rvalue (a));
-+    call *c = new call (m_ctxt, m_loc, m_func, args.length (),
-+			args.address ());
-+    c->set_require_tail_call (m_require_tail_call);
-+    c->set_return_slot_optimization (m_return_slot_optimization);
-+    m_ctxt->record (c);
-+    return c;
-+  }
-+
- private:
-   function *m_func;
- };
-@@ -2197,6 +2606,24 @@ private:
-   string * make_debug_string () final override;
-   void write_reproducer (reproducer &r) final override;
- 
-+public:
-+  rvalue *clone_rvalue (block_cloner &cloner) final override
-+  {
-+    auto_vec<rvalue *> args (m_args.length ());
-+    unsigned i;
-+    rvalue *arg;
-+    FOR_EACH_VEC_ELT (m_args, i, arg)
-+      args.quick_push (cloner.clone_rvalue (arg));
-+    call_through_ptr *c
-+      = new call_through_ptr (m_ctxt, m_loc,
-+			      cloner.clone_rvalue (m_fn_ptr),
-+			      args.length (), args.address ());
-+    c->set_require_tail_call (m_require_tail_call);
-+    c->set_return_slot_optimization (m_return_slot_optimization);
-+    m_ctxt->record (c);
-+    return c;
-+  }
-+
- private:
-   rvalue *m_fn_ptr;
- };
-@@ -2215,6 +2642,10 @@ public:
+@@ -2225,6 +2462,10 @@ public:
  
    void replay_into (replayer *r) final override;
  
@@ -4256,40 +3687,7 @@ index 2a5f23a..c32028e 100644
    void visit_children (rvalue_visitor *v) final override;
  
  private:
-@@ -2225,6 +2656,16 @@ private:
-     return PRECEDENCE_POSTFIX;
-   }
- 
-+public:
-+  rvalue *clone_rvalue (block_cloner &cloner) final override
-+  {
-+    lvalue *c = new array_access (m_ctxt, m_loc,
-+				  cloner.clone_rvalue (m_ptr),
-+				  cloner.clone_rvalue (m_index));
-+    m_ctxt->record (c);
-+    return c;
-+  }
-+
- private:
-   rvalue *m_ptr;
-   rvalue *m_index;
-@@ -2254,6 +2695,15 @@ private:
-     return PRECEDENCE_POSTFIX;
-   }
- 
-+public:
-+  rvalue *clone_rvalue (block_cloner &cloner) final override
-+  {
-+    rvalue *c = new convert_vector (m_ctxt, m_loc,
-+				    cloner.clone_rvalue (m_vector), m_type);
-+    m_ctxt->record (c);
-+    return c;
-+  }
-+
- private:
-   rvalue *m_vector;
-   type *m_type;
-@@ -2276,6 +2726,10 @@ public:
+@@ -2286,6 +2527,10 @@ public:
  
    void visit_children (rvalue_visitor *v) final override;
  
@@ -4300,24 +3698,7 @@ index 2a5f23a..c32028e 100644
  private:
    string * make_debug_string () final override;
    void write_reproducer (reproducer &r) final override;
-@@ -2284,6 +2738,16 @@ private:
-     return PRECEDENCE_POSTFIX;
-   }
- 
-+public:
-+  rvalue *clone_rvalue (block_cloner &cloner) final override
-+  {
-+    lvalue *c = new vector_access (m_ctxt, m_loc,
-+				   cloner.clone_rvalue (m_vector),
-+				   cloner.clone_rvalue (m_index));
-+    m_ctxt->record (c);
-+    return c;
-+  }
-+
- private:
-   rvalue *m_vector;
-   rvalue *m_index;
-@@ -2305,6 +2769,11 @@ public:
+@@ -2315,6 +2560,11 @@ public:
  
    void visit_children (rvalue_visitor *v) final override;
  
@@ -4329,53 +3710,7 @@ index 2a5f23a..c32028e 100644
  private:
    string * make_debug_string () final override;
    void write_reproducer (reproducer &r) final override;
-@@ -2313,6 +2782,16 @@ private:
-     return PRECEDENCE_POSTFIX;
-   }
- 
-+public:
-+  rvalue *clone_rvalue (block_cloner &cloner) final override
-+  {
-+    lvalue *c = new access_field_of_lvalue (m_ctxt, m_loc,
-+					    cloner.clone_lvalue (m_lvalue),
-+					    m_field);
-+    m_ctxt->record (c);
-+    return c;
-+  }
-+
- private:
-   lvalue *m_lvalue;
-   field *m_field;
-@@ -2330,6 +2809,15 @@ public:
-     m_field (field)
-   {}
- 
-+  rvalue *clone_rvalue (block_cloner &cloner) final override
-+  {
-+    rvalue *c = new access_field_rvalue (m_ctxt, m_loc,
-+					 cloner.clone_rvalue (m_rvalue),
-+					 m_field);
-+    m_ctxt->record (c);
-+    return c;
-+  }
-+
-   void replay_into (replayer *r) final override;
- 
-   void visit_children (rvalue_visitor *v) final override;
-@@ -2359,10 +2847,24 @@ public:
-     m_field (field)
-   {}
- 
-+  rvalue *clone_rvalue (block_cloner &cloner) final override
-+  {
-+    lvalue *c = new dereference_field_rvalue (m_ctxt, m_loc,
-+					      cloner.clone_rvalue (m_rvalue),
-+					      m_field);
-+    m_ctxt->record (c);
-+    return c;
-+  }
-+
-   void replay_into (replayer *r) final override;
+@@ -2373,6 +2623,11 @@ public:
  
    void visit_children (rvalue_visitor *v) final override;
  
@@ -4387,19 +3722,7 @@ index 2a5f23a..c32028e 100644
  private:
    string * make_debug_string () final override;
    void write_reproducer (reproducer &r) final override;
-@@ -2385,10 +2887,23 @@ public:
-   : lvalue (ctxt, loc, val->get_type ()->dereference ()),
-     m_rvalue (val) {}
- 
-+  rvalue *clone_rvalue (block_cloner &cloner) final override
-+  {
-+    lvalue *c = new dereference_rvalue (m_ctxt, m_loc,
-+					cloner.clone_rvalue (m_rvalue));
-+    m_ctxt->record (c);
-+    return c;
-+  }
-+
-   void replay_into (replayer *r) final override;
+@@ -2399,6 +2654,11 @@ public:
  
    void visit_children (rvalue_visitor *v) final override;
  
@@ -4411,45 +3734,7 @@ index 2a5f23a..c32028e 100644
  private:
    string * make_debug_string () final override;
    void write_reproducer (reproducer &r) final override;
-@@ -2411,6 +2926,14 @@ public:
-     m_lvalue (val)
-   {}
- 
-+  rvalue *clone_rvalue (block_cloner &cloner) final override
-+  {
-+    rvalue *c = new get_address_of_lvalue (m_ctxt, m_loc,
-+					   cloner.clone_lvalue (m_lvalue));
-+    m_ctxt->record (c);
-+    return c;
-+  }
-+
-   void replay_into (replayer *r) final override;
- 
-   void visit_children (rvalue_visitor *v) final override;
-@@ -2449,6 +2972,15 @@ private:
-     return PRECEDENCE_UNARY;
-   }
- 
-+public:
-+  rvalue *clone_rvalue (block_cloner &cloner) final override
-+  {
-+    (void) cloner;
-+    rvalue *c = new function_pointer (m_ctxt, m_loc, m_fn, get_type ());
-+    m_ctxt->record (c);
-+    return c;
-+  }
-+
- private:
-   function *m_fn;
- };
-@@ -2468,10 +3000,18 @@ public:
- 
-   void visit_children (rvalue_visitor *) final override {}
- 
-+  /* A local variable should not be cloned.  */
-+  rvalue *clone_rvalue (block_cloner &) final override { return this; }
-+
-   bool is_local () const final override { return true; }
+@@ -2510,6 +2770,11 @@ public:
  
    void write_to_dump (dump &d) final override;
  
@@ -4461,30 +3746,15 @@ index 2a5f23a..c32028e 100644
  private:
    string * make_debug_string () final override {
      if (m_name)
-@@ -2497,8 +3037,13 @@ public:
+@@ -2537,6 +2802,7 @@ public:
  
-   void write_to_dump (dump &d) final override;
- 
-+  virtual void clone_into (block_cloner &cloner, block *dest) const = 0;
-+
-+  virtual void get_inlined_blocks (auto_vec<block *> &out) const { (void) out; }
-+
    block *get_block () const { return m_block; }
    location *get_loc () const { return m_loc; }
 +  void set_loc (location * loc) { m_loc = loc; }
  
  protected:
    statement (block *b, location *loc)
-@@ -2528,6 +3073,8 @@ public:
- 
-   void replay_into (replayer *r) final override;
- 
-+  void clone_into (block_cloner &cloner, block *dest) const final override;
-+
- private:
-   string * make_debug_string () final override;
-   void write_reproducer (reproducer &r) final override;
-@@ -2536,6 +3083,59 @@ private:
+@@ -2574,6 +2840,53 @@ private:
    rvalue *m_rvalue;
  };
  
@@ -4502,9 +3772,6 @@ index 2a5f23a..c32028e 100644
 +    m_is_finally (is_finally) {}
 +
 +  void replay_into (replayer *r) final override;
-+
-+  void clone_into (block_cloner &cloner, block *dest) const final override;
-+  void get_inlined_blocks (auto_vec<block *> &out) const final override;
 +
 +private:
 +  string * make_debug_string () final override;
@@ -4529,9 +3796,6 @@ index 2a5f23a..c32028e 100644
 +
 +  void replay_into (replayer *r) final override;
 +
-+  void clone_into (block_cloner &cloner, block *dest) const final override;
-+  void get_inlined_blocks (auto_vec<block *> &out) const final override;
-+
 +private:
 +  string * make_debug_string () final override;
 +  void write_reproducer (reproducer &r) final override;
@@ -4544,61 +3808,7 @@ index 2a5f23a..c32028e 100644
  class assignment : public statement
  {
  public:
-@@ -2549,6 +3149,8 @@ public:
- 
-   void replay_into (replayer *r) final override;
- 
-+  void clone_into (block_cloner &cloner, block *dest) const final override;
-+
- private:
-   string * make_debug_string () final override;
-   void write_reproducer (reproducer &r) final override;
-@@ -2573,6 +3175,8 @@ public:
- 
-   void replay_into (replayer *r) final override;
- 
-+  void clone_into (block_cloner &cloner, block *dest) const final override;
-+
- private:
-   string * make_debug_string () final override;
-   void write_reproducer (reproducer &r) final override;
-@@ -2594,6 +3198,8 @@ public:
- 
-   void replay_into (replayer *r) final override;
- 
-+  void clone_into (block_cloner &cloner, block *dest) const final override;
-+
- private:
-   string * make_debug_string () final override;
-   void write_reproducer (reproducer &r) final override;
-@@ -2619,6 +3225,8 @@ public:
- 
-   vec <block *> get_successor_blocks () const final override;
- 
-+  void clone_into (block_cloner &cloner, block *dest) const final override;
-+
- private:
-   string * make_debug_string () final override;
-   void write_reproducer (reproducer &r) final override;
-@@ -2642,6 +3250,8 @@ public:
- 
-   vec <block *> get_successor_blocks () const final override;
- 
-+  void clone_into (block_cloner &cloner, block *dest) const final override;
-+
- private:
-   string * make_debug_string () final override;
-   void write_reproducer (reproducer &r) final override;
-@@ -2663,6 +3273,8 @@ public:
- 
-   vec <block *> get_successor_blocks () const final override;
- 
-+  void clone_into (block_cloner &cloner, block *dest) const final override;
-+
- private:
-   string * make_debug_string () final override;
-   void write_reproducer (reproducer &r) final override;
-@@ -2671,6 +3283,24 @@ private:
+@@ -2731,6 +3044,22 @@ private:
    rvalue *m_rvalue;
  };
  
@@ -4613,8 +3823,6 @@ index 2a5f23a..c32028e 100644
 +
 +  vec <block *> get_successor_blocks () const final override;
 +
-+  void clone_into (block_cloner &cloner, block *dest) const final override;
-+
 +private:
 +  string * make_debug_string () final override;
 +  void write_reproducer (reproducer &r) final override;
@@ -4623,44 +3831,8 @@ index 2a5f23a..c32028e 100644
  class case_ : public memento
  {
   public:
-@@ -2715,6 +3345,8 @@ public:
- 
-   vec <block *> get_successor_blocks () const final override;
- 
-+  void clone_into (block_cloner &cloner, block *dest) const final override;
-+
- private:
-   string * make_debug_string () final override;
-   void write_reproducer (reproducer &r) final override;
-@@ -2840,6 +3472,8 @@ protected:
-   void write_flags (reproducer &r);
-   void write_clobbers (reproducer &r);
- 
-+  void clone_contents_into (block_cloner &cloner, extended_asm *dest) const;
-+
- private:
-   string * make_debug_string () final override;
-   virtual void maybe_populate_playback_blocks
-@@ -2870,6 +3504,8 @@ public:
-   bool is_goto () const final override { return false; }
-   void maybe_print_gotos (pretty_printer *) const final override {}
- 
-+  void clone_into (block_cloner &cloner, block *dest) const final override;
-+
- private:
-   void maybe_populate_playback_blocks
-     (auto_vec <playback::block *> *) final override
-@@ -2897,6 +3533,8 @@ public:
-   bool is_goto () const final override { return true; }
-   void maybe_print_gotos (pretty_printer *) const final override;
- 
-+  void clone_into (block_cloner &cloner, block *dest) const final override;
-+
- private:
-   void maybe_populate_playback_blocks
-     (auto_vec <playback::block *> *out) final override;
 diff --git a/gcc/jit/jit-target.cc b/gcc/jit/jit-target.cc
-index 7eef10f..4aaa464 100644
+index 7eef10fe6..7b0dc2bcf 100644
 --- a/gcc/jit/jit-target.cc
 +++ b/gcc/jit/jit-target.cc
 @@ -15,6 +15,7 @@ You should have received a copy of the GNU General Public License
@@ -4671,7 +3843,7 @@ index 7eef10f..4aaa464 100644
  #define INCLUDE_STRING
  #define INCLUDE_ALGORITHM
  #include "config.h"
-@@ -30,18 +31,42 @@ along with GCC; see the file COPYING3.  If not see
+@@ -30,18 +31,45 @@ along with GCC; see the file COPYING3.  If not see
  #include "tm_p.h"
  #include "target.h"
  #include "calls.h"
@@ -4694,6 +3866,9 @@ index 7eef10f..4aaa464 100644
 +  if (float16_type_node != NULL && TYPE_PRECISION (float16_type_node) == 16)
 +    jit_target_add_supported_target_dependent_type (GCC_JIT_TYPE_FLOAT16);
 +
++  if (bfloat16_type_node != NULL && TYPE_PRECISION (bfloat16_type_node) == 16)
++    jit_target_add_supported_target_dependent_type (GCC_JIT_TYPE_BFLOAT16);
++
 +  if (float32_type_node != NULL && TYPE_PRECISION (float32_type_node) == 32)
 +    jit_target_add_supported_target_dependent_type (GCC_JIT_TYPE_FLOAT32);
 +
@@ -4714,7 +3889,7 @@ index 7eef10f..4aaa464 100644
  }
  
  /* Add a target info key:value to JIT_TARGET_INFO for use by
-@@ -59,6 +84,28 @@ jit_add_target_info (const char *key, const char *value)
+@@ -59,6 +87,28 @@ jit_add_target_info (const char *key, const char *value)
      jit_target_info->m_info[key].insert (value);
  }
  
@@ -4743,8 +3918,26 @@ index 7eef10f..4aaa464 100644
  void
  jit_target_set_arch (std::string const& arch)
  {
+diff --git a/gcc/jit/jit-target.def b/gcc/jit/jit-target.def
+index 4d3eb54ee..7d91e8ef9 100644
+--- a/gcc/jit/jit-target.def
++++ b/gcc/jit/jit-target.def
+@@ -38,5 +38,13 @@ get_target_info.",
+  void, (void),
+  hook_void_void)
+ 
++DEFHOOK
++(jit_init_builtins,
++ "Register the target-specific builtin functions that need to be registered\n\
++manually, like arm_neon.h intrinsics. The builtins added by this hook are\n\
++made available by calling gcc_jit_context_get_target_builtin_function.",
++ void, (void),
++ hook_void_void)
++
+ /* Close the 'struct gcc_targetdm' definition.  */
+ HOOK_VECTOR_END (C90_EMPTY_HACK)
 diff --git a/gcc/jit/jit-target.h b/gcc/jit/jit-target.h
-index 19659c1..7ca4685 100644
+index 19659c194..7ca468505 100644
 --- a/gcc/jit/jit-target.h
 +++ b/gcc/jit/jit-target.h
 @@ -55,7 +55,7 @@ struct target_info {
@@ -4767,7 +3960,7 @@ index 19659c1..7ca4685 100644
  #endif /* GCC_JIT_TARGET_H  */
 diff --git a/gcc/jit/lang.opt b/gcc/jit/lang.opt
 new file mode 100644
-index 0000000..2c88d93
+index 000000000..2c88d93fa
 --- /dev/null
 +++ b/gcc/jit/lang.opt
 @@ -0,0 +1,53 @@
@@ -4826,7 +4019,7 @@ index 0000000..2c88d93
 +; Documented in C
 diff --git a/gcc/jit/lang.opt.urls b/gcc/jit/lang.opt.urls
 new file mode 100644
-index 0000000..2969957
+index 000000000..296995738
 --- /dev/null
 +++ b/gcc/jit/lang.opt.urls
 @@ -0,0 +1,22 @@
@@ -4853,7 +4046,7 @@ index 0000000..2969957
 +Wunused-result
 +UrlSuffix(gcc/Warning-Options.html#index-Wno-unused-result)
 diff --git a/gcc/jit/libgccjit++.h b/gcc/jit/libgccjit++.h
-index 4fca2f8..d4b4413 100644
+index 4fca2f8f4..d4b441338 100644
 --- a/gcc/jit/libgccjit++.h
 +++ b/gcc/jit/libgccjit++.h
 @@ -485,6 +485,7 @@ namespace gccjit
@@ -4878,7 +4071,7 @@ index 4fca2f8..d4b4413 100644
  rvalue::access_field (field field,
  		      location loc)
 diff --git a/gcc/jit/libgccjit.cc b/gcc/jit/libgccjit.cc
-index 5a874fc..f4efd2d 100644
+index b38f8961e..83f72e895 100644
 --- a/gcc/jit/libgccjit.cc
 +++ b/gcc/jit/libgccjit.cc
 @@ -90,6 +90,10 @@ struct gcc_jit_block : public gcc::jit::recording::block
@@ -5025,7 +4218,7 @@ index 5a874fc..f4efd2d 100644
        size_t n_el = arr_type->num_elements ();
  
        RETURN_NULL_IF_FAIL_PRINTF2 (
-@@ -2005,6 +2094,20 @@ gcc_jit_rvalue_get_type (gcc_jit_rvalue *rvalue)
+@@ -2008,6 +2097,20 @@ gcc_jit_rvalue_get_type (gcc_jit_rvalue *rvalue)
    return static_cast <gcc_jit_type *> (rvalue->get_type ());
  }
  
@@ -5046,7 +4239,7 @@ index 5a874fc..f4efd2d 100644
  /* Verify that NUMERIC_TYPE is non-NULL, and that it is a "numeric"
     type i.e. it satisfies gcc::jit::type::is_numeric (), such as the
     result of gcc_jit_context_get_type (GCC_JIT_TYPE_INT).  */
-@@ -2592,6 +2695,31 @@ gcc_jit_context_new_bitcast (gcc_jit_context *ctxt,
+@@ -2595,6 +2698,31 @@ gcc_jit_context_new_bitcast (gcc_jit_context *ctxt,
    return static_cast <gcc_jit_rvalue *> (ctxt->new_bitcast (loc, rvalue, type));
  }
  
@@ -5078,7 +4271,7 @@ index 5a874fc..f4efd2d 100644
  /* Public entrypoint.  See description in libgccjit.h.
  
     After error-checking, the real work is done by the
-@@ -3038,6 +3166,260 @@ gcc_jit_block_add_eval (gcc_jit_block *block,
+@@ -3058,6 +3186,205 @@ gcc_jit_block_add_eval (gcc_jit_block *block,
    rvalue->verify_valid_within_stmt (__func__, stmt);
  }
  
@@ -5180,27 +4373,6 @@ index 5a874fc..f4efd2d 100644
 +
 +/* Public entrypoint.  See description in libgccjit.h.
 +
-+   After error-checking, the real work is done by the
-+   gcc::jit::recording::region::add_block method in jit-recording.cc.  */
-+
-+void
-+gcc_jit_region_add_block (gcc_jit_region *region, gcc_jit_block *block)
-+{
-+  RETURN_IF_FAIL (region, NULL, NULL, "NULL region");
-+  gcc::jit::recording::context *ctxt = region->m_ctxt;
-+  JIT_LOG_FUNC (ctxt->get_logger ());
-+  RETURN_IF_FAIL (block, ctxt, NULL, "NULL block");
-+  RETURN_IF_FAIL_PRINTF1 (
-+    region->get_function () == block->get_function (),
-+    ctxt, NULL,
-+    "block %s is not in the same function as the region",
-+    block->get_debug_string ());
-+
-+  region->add_block (block);
-+}
-+
-+/* Public entrypoint.  See description in libgccjit.h.
-+
 +   After error-checking, this calls the trivial
 +   gcc::jit::recording::memento::as_object method (a region is a
 +   memento), in jit-recording.h.  */
@@ -5242,40 +4414,6 @@ index 5a874fc..f4efd2d 100644
 +    block->get_debug_string ());
 +
 +  block->add_cleanup (loc, try_region, cleanup_region);
-+}
-+
-+/* Public entrypoint.  See description in libgccjit.h.
-+
-+   After error-checking, the real work is done by the
-+   gcc::jit::recording::function::clone_blocks method in jit-recording.cc.  */
-+
-+void
-+gcc_jit_blocks_clone (int num_blocks,
-+		      gcc_jit_block **blocks,
-+		      gcc_jit_block **out_clones)
-+{
-+  RETURN_IF_FAIL (num_blocks > 0, NULL, NULL, "num_blocks must be positive");
-+  RETURN_IF_FAIL (blocks, NULL, NULL, "NULL blocks");
-+  RETURN_IF_FAIL (out_clones, NULL, NULL, "NULL out_clones");
-+  RETURN_IF_FAIL (blocks[0], NULL, NULL, "NULL block at index 0");
-+  gcc::jit::recording::function *func = blocks[0]->get_function ();
-+  gcc::jit::recording::context *ctxt = func->m_ctxt;
-+  JIT_LOG_FUNC (ctxt->get_logger ());
-+  for (int i = 0; i < num_blocks; i++)
-+    {
-+      RETURN_IF_FAIL_PRINTF1 (blocks[i], ctxt, NULL,
-+			      "NULL block at index %i", i);
-+      RETURN_IF_FAIL_PRINTF1 (
-+	blocks[i]->get_function () == func,
-+	ctxt, NULL,
-+	"block %s is not in the same function as block 0",
-+	blocks[i]->get_debug_string ());
-+    }
-+
-+  func->clone_blocks (
-+    num_blocks,
-+    reinterpret_cast<gcc::jit::recording::block **> (blocks),
-+    reinterpret_cast<gcc::jit::recording::block **> (out_clones));
 +}
 +
 +/* Public entrypoint.  See description in libgccjit.h.
@@ -5339,7 +4477,7 @@ index 5a874fc..f4efd2d 100644
  /* Public entrypoint.  See description in libgccjit.h.
  
     After error-checking, the real work is done by the
-@@ -3323,6 +3705,24 @@ gcc_jit_block_end_with_void_return (gcc_jit_block *block,
+@@ -3394,6 +3721,24 @@ gcc_jit_block_end_with_void_return (gcc_jit_block *block,
    block->end_with_return (loc, NULL);
  }
  
@@ -5364,7 +4502,7 @@ index 5a874fc..f4efd2d 100644
  /* Public entrypoint.  See description in libgccjit.h.
  
     After error-checking, the real work is done by the
-@@ -3828,6 +4228,27 @@ gcc_jit_context_add_command_line_option (gcc_jit_context *ctxt,
+@@ -3899,6 +4244,27 @@ gcc_jit_context_add_command_line_option (gcc_jit_context *ctxt,
    ctxt->add_command_line_option (optname);
  }
  
@@ -5392,7 +4530,7 @@ index 5a874fc..f4efd2d 100644
  /* Public entrypoint.  See description in libgccjit.h.
  
     The real work is done by the
-@@ -3934,6 +4355,16 @@ gcc_jit_context_set_output_ident (gcc_jit_context *ctxt,
+@@ -4005,6 +4371,16 @@ gcc_jit_context_set_output_ident (gcc_jit_context *ctxt,
    ctxt->set_output_ident (output_ident);
  }
  
@@ -5409,7 +4547,7 @@ index 5a874fc..f4efd2d 100644
  gcc_jit_target_info *
  gcc_jit_context_get_target_info (gcc_jit_context *ctxt)
  {
-@@ -4247,6 +4678,27 @@ gcc_jit_rvalue_set_bool_require_tail_call (gcc_jit_rvalue *rvalue,
+@@ -4318,6 +4694,27 @@ gcc_jit_rvalue_set_bool_require_tail_call (gcc_jit_rvalue *rvalue,
    call->set_require_tail_call (require_tail_call);
  }
  
@@ -5437,7 +4575,7 @@ index 5a874fc..f4efd2d 100644
  /* Public entrypoint.  See description in libgccjit.h.
  
     After error-checking, the real work is done by the
-@@ -4339,6 +4791,58 @@ gcc_jit_lvalue_add_string_attribute (gcc_jit_lvalue *variable,
+@@ -4410,6 +4807,58 @@ gcc_jit_lvalue_add_string_attribute (gcc_jit_lvalue *variable,
    variable->add_string_attribute (attribute, value);
  }
  
@@ -5496,7 +4634,7 @@ index 5a874fc..f4efd2d 100644
  /* Public entrypoint.  See description in libgccjit.h.
  
     After error-checking, the real work is done by the
-@@ -4387,6 +4891,66 @@ gcc_jit_function_get_address (gcc_jit_function *fn,
+@@ -4458,6 +4907,66 @@ gcc_jit_function_get_address (gcc_jit_function *fn,
    return (gcc_jit_rvalue *)fn->get_address (loc);
  }
  
@@ -5563,7 +4701,7 @@ index 5a874fc..f4efd2d 100644
  /* Public entrypoint.  See description in libgccjit.h.
  
     After error-checking, the real work is done by the
-@@ -4680,8 +5244,6 @@ gcc_jit_extended_asm_add_output_operand (gcc_jit_extended_asm *ext_asm,
+@@ -4751,8 +5260,6 @@ gcc_jit_extended_asm_add_output_operand (gcc_jit_extended_asm *ext_asm,
    /* asm_symbolic_name can be NULL.  */
    RETURN_IF_FAIL (constraint, ctxt, loc, "NULL constraint");
    RETURN_IF_FAIL (dest, ctxt, loc, "NULL dest");
@@ -5572,7 +4710,7 @@ index 5a874fc..f4efd2d 100644
    ext_asm->add_output_operand (asm_symbolic_name, constraint, dest);
  }
  
-@@ -4742,3 +5304,103 @@ gcc_jit_context_add_top_level_asm (gcc_jit_context *ctxt,
+@@ -4813,3 +5320,103 @@ gcc_jit_context_add_top_level_asm (gcc_jit_context *ctxt,
    RETURN_IF_FAIL (asm_stmts, ctxt, NULL, "NULL asm_stmts");
    ctxt->add_top_level_asm (loc, asm_stmts);
  }
@@ -5677,7 +4815,7 @@ index 5a874fc..f4efd2d 100644
 +  jit_lang_name = lang_name;
 +}
 diff --git a/gcc/jit/libgccjit.h b/gcc/jit/libgccjit.h
-index 2247c99..369a6b2 100644
+index 272085986..09cc6b103 100644
 --- a/gcc/jit/libgccjit.h
 +++ b/gcc/jit/libgccjit.h
 @@ -162,6 +162,10 @@ typedef struct gcc_jit_case gcc_jit_case;
@@ -5733,7 +4871,7 @@ index 2247c99..369a6b2 100644
  #define LIBGCCJIT_HAVE_ALIGNMENT
  
  /* Set the alignment of a variable.
-@@ -1521,6 +1546,128 @@ gcc_jit_block_add_eval (gcc_jit_block *block,
+@@ -1536,6 +1561,105 @@ gcc_jit_block_add_eval (gcc_jit_block *block,
  			gcc_jit_location *loc,
  			gcc_jit_rvalue *rvalue);
  
@@ -5790,17 +4928,6 @@ index 2247c99..369a6b2 100644
 +gcc_jit_region_new_block (gcc_jit_region *region,
 +			  const char *name);
 +
-+/* Adopt an existing block (created via gcc_jit_function_new_block) into
-+   region.
-+
-+   This API entrypoint was added in LIBGCCJIT_ABI_52; you can test for its
-+   presence using
-+     #ifdef LIBGCCJIT_HAVE_REGION
-+*/
-+extern void
-+gcc_jit_region_add_block (gcc_jit_region *region,
-+			  gcc_jit_block *block);
-+
 +/* Upcasting from gcc_jit_region to object.
 +
 +   This API entrypoint was added in LIBGCCJIT_ABI_55.
@@ -5810,18 +4937,6 @@ index 2247c99..369a6b2 100644
 +gcc_jit_region_as_object (gcc_jit_region *region);
 +
 +#define LIBGCCJIT_HAVE_REGION
-+
-+/* Clone blocks into out_clones.
-+   References to the original blocks are ajusted to the cloned blocks.
-+
-+   This API entrypoint was added in LIBGCCJIT_ABI_53; you can test for its
-+   presence using
-+     #ifdef LIBGCCJIT_HAVE_gcc_jit_region
-+*/
-+extern void
-+gcc_jit_blocks_clone (int num_blocks,
-+		      gcc_jit_block **blocks,
-+		      gcc_jit_block **out_clones);
 +
 +/* Add a cleanup: the cleanup_region runs only on the unwind path out of
 +   try_region.
@@ -5862,7 +4977,7 @@ index 2247c99..369a6b2 100644
  /* Add evaluation of an rvalue, assigning the result to the given
     lvalue.
  
-@@ -1614,6 +1761,19 @@ extern void
+@@ -1655,6 +1779,19 @@ extern void
  gcc_jit_block_end_with_void_return (gcc_jit_block *block,
  				    gcc_jit_location *loc);
  
@@ -5882,7 +4997,7 @@ index 2247c99..369a6b2 100644
  /* Create a new gcc_jit_case instance for use in a switch statement.
     min_value and max_value must be constants of integer type.
  
-@@ -1918,6 +2078,12 @@ extern gcc_jit_rvalue *
+@@ -1959,6 +2096,12 @@ extern gcc_jit_rvalue *
  gcc_jit_function_get_address (gcc_jit_function *fn,
  			      gcc_jit_location *loc);
  
@@ -5895,7 +5010,7 @@ index 2247c99..369a6b2 100644
  
  #define LIBGCCJIT_HAVE_gcc_jit_context_new_rvalue_from_vector
  
-@@ -2090,6 +2256,24 @@ extern gcc_jit_type *
+@@ -2131,6 +2274,24 @@ extern gcc_jit_type *
  gcc_jit_function_type_get_param_type (gcc_jit_function_type *function_type,
  				size_t index);
  
@@ -5920,7 +5035,7 @@ index 2247c99..369a6b2 100644
  /* Return non-zero if the type is an integral.  */
  extern int
  gcc_jit_type_is_integral (gcc_jit_type *type);
-@@ -2121,11 +2305,41 @@ gcc_jit_vector_type_get_num_units (gcc_jit_vector_type *vector_type);
+@@ -2162,11 +2323,41 @@ gcc_jit_vector_type_get_num_units (gcc_jit_vector_type *vector_type);
  extern gcc_jit_type *
  gcc_jit_vector_type_get_element_type (gcc_jit_vector_type *vector_type);
  
@@ -5962,17 +5077,18 @@ index 2247c99..369a6b2 100644
  #define LIBGCCJIT_HAVE_ATTRIBUTES
  
  /* Function attributes.  */
-@@ -2175,6 +2389,9 @@ enum gcc_jit_fn_attribute
+@@ -2216,6 +2407,10 @@ enum gcc_jit_fn_attribute
    GCC_JIT_FN_ATTRIBUTE_X86_SYSV_ABI,
    GCC_JIT_FN_ATTRIBUTE_X86_THIS_CALL,
  
 +  GCC_JIT_FN_ATTRIBUTE_SECTION,
 +  GCC_JIT_FN_ATTRIBUTE_RETAIN,
++  GCC_JIT_FN_ATTRIBUTE_NORETURN,
 +
    /* Maximum value of this enum, should always be last. */
    GCC_JIT_FN_ATTRIBUTE_MAX,
  };
-@@ -2254,6 +2471,12 @@ gcc_jit_function_add_integer_array_attribute (
+@@ -2295,6 +2490,12 @@ gcc_jit_function_add_integer_array_attribute (
  enum gcc_jit_variable_attribute
  {
    GCC_JIT_VARIABLE_ATTRIBUTE_VISIBILITY,
@@ -5985,7 +5101,7 @@ index 2247c99..369a6b2 100644
  
    /* Maximum value of this enum, should always be last. */
    GCC_JIT_VARIABLE_ATTRIBUTE_MAX,
-@@ -2265,6 +2488,18 @@ gcc_jit_lvalue_add_string_attribute (gcc_jit_lvalue *variable,
+@@ -2306,6 +2507,18 @@ gcc_jit_lvalue_add_string_attribute (gcc_jit_lvalue *variable,
  				     enum gcc_jit_variable_attribute attribute,
  				     const char* value);
  
@@ -6004,7 +5120,7 @@ index 2247c99..369a6b2 100644
  extern void
  gcc_jit_context_set_output_ident (gcc_jit_context *ctxt,
  				  const char* output_ident);
-@@ -2276,6 +2511,71 @@ gcc_jit_context_set_abort_on_unsupported_target_builtin (gcc_jit_context *ctxt);
+@@ -2317,6 +2530,71 @@ gcc_jit_context_set_abort_on_unsupported_target_builtin (gcc_jit_context *ctxt);
  
  #define LIBGCCJIT_HAVE_gcc_jit_context_set_abort_on_unsupported_target_builtin
  
@@ -6077,20 +5193,13 @@ index 2247c99..369a6b2 100644
  }
  #endif /* __cplusplus */
 diff --git a/gcc/jit/libgccjit.map b/gcc/jit/libgccjit.map
-index 78b6be9..df4d2c8 100644
+index 9412700a2..d658506ff 100644
 --- a/gcc/jit/libgccjit.map
 +++ b/gcc/jit/libgccjit.map
-@@ -349,3 +349,131 @@ LIBGCCJIT_ABI_38 {
-   global:
-     gcc_jit_type_is_floating_point;
- } LIBGCCJIT_ABI_37;
-+
-+LIBGCCJIT_ABI_39 {
-+/* Replaced by `gcc_jit_type_add_attribute(GCC_JIT_TYPE_ATTRIBUTE_PACKED)`
-+  global:
-+    gcc_jit_type_set_packed;
-+*/
-+} LIBGCCJIT_ABI_38;
+@@ -355,3 +355,119 @@ LIBGCCJIT_ABI_39 {
+     gcc_jit_block_get_address;
+     gcc_jit_block_end_with_indirect_jump;
+ } LIBGCCJIT_ABI_38;
 +
 +LIBGCCJIT_ABI_40 {
 +  global:
@@ -6156,16 +5265,11 @@ index 78b6be9..df4d2c8 100644
 +  global:
 +    gcc_jit_function_new_region;
 +    gcc_jit_region_new_block;
-+    gcc_jit_region_add_block;
 +} LIBGCCJIT_ABI_50;
-+
-+LIBGCCJIT_ABI_52 {
-+    gcc_jit_blocks_clone;
-+} LIBGCCJIT_ABI_51;
 +
 +LIBGCCJIT_ABI_53 {
 +    gcc_jit_block_add_cleanup;
-+} LIBGCCJIT_ABI_52;
++} LIBGCCJIT_ABI_51;
 +
 +LIBGCCJIT_ABI_54 {
 +  global:
@@ -6213,7 +5317,7 @@ index 78b6be9..df4d2c8 100644
 +    gcc_jit_context_new_array_from_bytes;
 +} LIBGCCJIT_ABI_60;
 diff --git a/gcc/opts.h b/gcc/opts.h
-index 2d28620..30f98a3 100644
+index 2d28620ed..30f98a382 100644
 --- a/gcc/opts.h
 +++ b/gcc/opts.h
 @@ -164,12 +164,12 @@ extern const struct cl_var cl_vars[];
@@ -6253,7 +5357,7 @@ index 2d28620..30f98a3 100644
  /* Flags for an enumerated option argument.  */
  #define CL_ENUM_CANONICAL	(1 << 0) /* Canonical for this value.  */
 diff --git a/gcc/sort.cc b/gcc/sort.cc
-index 058e8bd..fd952aa 100644
+index 058e8bda9..fd952aa87 100644
 --- a/gcc/sort.cc
 +++ b/gcc/sort.cc
 @@ -293,7 +293,8 @@ gcc_sort_r (void *vbase, size_t n, size_t size, sort_r_cmp_fn *cmp, void *data)
@@ -6267,7 +5371,7 @@ index 058e8bd..fd952aa 100644
  }
  
 diff --git a/gcc/testsuite/jit.dg/all-non-failing-tests.h b/gcc/testsuite/jit.dg/all-non-failing-tests.h
-index e8f8463..e72f58a 100644
+index f8202635e..e8fc17eb3 100644
 --- a/gcc/testsuite/jit.dg/all-non-failing-tests.h
 +++ b/gcc/testsuite/jit.dg/all-non-failing-tests.h
 @@ -69,6 +69,13 @@
@@ -6298,7 +5402,7 @@ index e8f8463..e72f58a 100644
  /* test-debug-strings.c */
  #define create_code create_code_debug_strings
  #define verify_code verify_code_debug_strings
-@@ -451,6 +465,9 @@
+@@ -458,6 +472,9 @@
  /* test-target-info.c: This can't be in the testcases array as it
     is target-specific.  */
  
@@ -6308,7 +5412,7 @@ index e8f8463..e72f58a 100644
  /* test-types.c */
  #define create_code create_code_types
  #define verify_code verify_code_types
-@@ -458,6 +475,12 @@
+@@ -465,6 +482,12 @@
  #undef create_code
  #undef verify_code
  
@@ -6321,7 +5425,7 @@ index e8f8463..e72f58a 100644
  /* test-used-attribute.c: This can't be in the testcases array as it needs
     the `-O2` flag.  */
  
-@@ -538,6 +561,9 @@ const struct testcase testcases[] = {
+@@ -545,6 +568,9 @@ const struct testcase testcases[] = {
    {"array_as_pointer",
     create_code_array_as_pointer,
     verify_code_array_as_pointer},
@@ -6331,7 +5435,7 @@ index e8f8463..e72f58a 100644
    {"arrays",
     create_code_arrays,
     verify_code_arrays},
-@@ -577,6 +603,9 @@ const struct testcase testcases[] = {
+@@ -584,6 +610,9 @@ const struct testcase testcases[] = {
    {"convert_vector",
     create_code_convert_vector,
     verify_code_convert_vector},
@@ -6343,7 +5447,7 @@ index e8f8463..e72f58a 100644
     verify_code_debug_strings},
 diff --git a/gcc/testsuite/jit.dg/test-array-from-bytes-asm.c b/gcc/testsuite/jit.dg/test-array-from-bytes-asm.c
 new file mode 100644
-index 0000000..131c5e9
+index 000000000..131c5e91f
 --- /dev/null
 +++ b/gcc/testsuite/jit.dg/test-array-from-bytes-asm.c
 @@ -0,0 +1,99 @@
@@ -6448,7 +5552,7 @@ index 0000000..131c5e9
 +/* { dg-final { jit-verify-assembler-output "array_from_bytes_struct:\\s+\\.long\\s+42\\s+\\.string\\s+\"hey!\"\\s+\\.zero\\s+3\\s" } } */
 diff --git a/gcc/testsuite/jit.dg/test-array-from-bytes.c b/gcc/testsuite/jit.dg/test-array-from-bytes.c
 new file mode 100644
-index 0000000..7c58864
+index 000000000..7c588645a
 --- /dev/null
 +++ b/gcc/testsuite/jit.dg/test-array-from-bytes.c
 @@ -0,0 +1,267 @@
@@ -6721,7 +5825,7 @@ index 0000000..7c58864
 +}
 diff --git a/gcc/testsuite/jit.dg/test-const-pointer-argument.c b/gcc/testsuite/jit.dg/test-const-pointer-argument.c
 new file mode 100644
-index 0000000..1c4231d
+index 000000000..1c4231d73
 --- /dev/null
 +++ b/gcc/testsuite/jit.dg/test-const-pointer-argument.c
 @@ -0,0 +1,75 @@
@@ -6801,7 +5905,7 @@ index 0000000..1c4231d
 +  CHECK_NON_NULL (result);
 +}
 diff --git a/gcc/testsuite/jit.dg/test-link-section-assembler.c b/gcc/testsuite/jit.dg/test-link-section-assembler.c
-index a78e9fd..113740f 100644
+index a78e9fd26..113740fc9 100644
 --- a/gcc/testsuite/jit.dg/test-link-section-assembler.c
 +++ b/gcc/testsuite/jit.dg/test-link-section-assembler.c
 @@ -12,7 +12,9 @@ void
@@ -6861,7 +5965,7 @@ index a78e9fd..113740f 100644
 +/* { dg-final { jit-verify-assembler-output ".section\\s.last_section" } } */
 diff --git a/gcc/testsuite/jit.dg/test-name.c b/gcc/testsuite/jit.dg/test-name.c
 new file mode 100644
-index 0000000..3e1705c
+index 000000000..3e1705c6f
 --- /dev/null
 +++ b/gcc/testsuite/jit.dg/test-name.c
 @@ -0,0 +1,81 @@
@@ -6948,7 +6052,7 @@ index 0000000..3e1705c
 +/* { dg-final { jit-verify-assembler-output ".string\\s+\"confiture\"" } } */
 diff --git a/gcc/testsuite/jit.dg/test-retain-attribute.c b/gcc/testsuite/jit.dg/test-retain-attribute.c
 new file mode 100644
-index 0000000..e281bc2
+index 000000000..e281bc297
 --- /dev/null
 +++ b/gcc/testsuite/jit.dg/test-retain-attribute.c
 @@ -0,0 +1,66 @@
@@ -7018,8 +6122,24 @@ index 0000000..e281bc2
 +/* We check that the retained attribute worked as expected and added the `R` in the section info. */
 +/* { dg-final { jit-verify-assembler-output ".section\\s+.text.not_removed,\"axR\"" } } */
 +/* { dg-final { jit-verify-assembler-output ".section\\s+.rodata.blabla,\"aR\"" } } */
+diff --git a/gcc/testsuite/jit.dg/test-target-info.c b/gcc/testsuite/jit.dg/test-target-info.c
+index edae18aa1..697f602f4 100644
+--- a/gcc/testsuite/jit.dg/test-target-info.c
++++ b/gcc/testsuite/jit.dg/test-target-info.c
+@@ -38,6 +38,11 @@ main (int argc, char **argv)
+     gcc_jit_target_info_supports_target_dependent_type (info,
+ 							GCC_JIT_TYPE_INT128_T);
+   CHECK_VALUE (supports_128bit_int, 1);
++
++  int supports_bfloat16 =
++    gcc_jit_target_info_supports_target_dependent_type (info,
++							GCC_JIT_TYPE_BFLOAT16);
++  CHECK_VALUE (supports_bfloat16, 1);
+   gcc_jit_target_info_release (info);
+   gcc_jit_context_release (ctxt);
+ 
 diff --git a/gcc/testsuite/jit.dg/test-tls.c b/gcc/testsuite/jit.dg/test-tls.c
-index 3b20182..a6a967e 100644
+index 3b20182ac..a6a967eac 100644
 --- a/gcc/testsuite/jit.dg/test-tls.c
 +++ b/gcc/testsuite/jit.dg/test-tls.c
 @@ -28,6 +28,8 @@ create_code (gcc_jit_context *ctxt, void *user_data)
@@ -7033,7 +6153,7 @@ index 3b20182..a6a967e 100644
      gcc_jit_context_new_function (ctxt, NULL,
 diff --git a/gcc/testsuite/jit.dg/test-type-aligned-attribute.c b/gcc/testsuite/jit.dg/test-type-aligned-attribute.c
 new file mode 100644
-index 0000000..d685972
+index 000000000..d68597214
 --- /dev/null
 +++ b/gcc/testsuite/jit.dg/test-type-aligned-attribute.c
 @@ -0,0 +1,129 @@
@@ -7168,7 +6288,7 @@ index 0000000..d685972
 +/* { dg-final { jit-verify-assembler-output "movzbl\\s+1\\\(%rdi,%rsi,8\\\),\\s+%eax" } } */
 diff --git a/gcc/testsuite/jit.dg/test-type-packed-attribute.c b/gcc/testsuite/jit.dg/test-type-packed-attribute.c
 new file mode 100644
-index 0000000..12c7e8b
+index 000000000..12c7e8b80
 --- /dev/null
 +++ b/gcc/testsuite/jit.dg/test-type-packed-attribute.c
 @@ -0,0 +1,119 @@
@@ -7292,7 +6412,7 @@ index 0000000..12c7e8b
 +/* { dg-final { jit-verify-assembler-output "movl\\s+\\\$5, %eax" } } */
 +/* { dg-final { jit-verify-assembler-output "movl\\s+\\\$8, %eax" } } */
 diff --git a/gcc/testsuite/jit.dg/test-using-global.c b/gcc/testsuite/jit.dg/test-using-global.c
-index 8ac9780..9c6da9f 100644
+index 8ac9780d2..9c6da9f02 100644
 --- a/gcc/testsuite/jit.dg/test-using-global.c
 +++ b/gcc/testsuite/jit.dg/test-using-global.c
 @@ -35,13 +35,22 @@ create_code (gcc_jit_context *ctxt, void *user_data)
@@ -7320,7 +6440,7 @@ index 8ac9780..9c6da9f 100644
      gcc_jit_context_new_global (ctxt,
  				NULL,
 diff --git a/gcc/toplev.cc b/gcc/toplev.cc
-index 6824592..17ee71f 100644
+index 682459220..17ee71f55 100644
 --- a/gcc/toplev.cc
 +++ b/gcc/toplev.cc
 @@ -2448,6 +2448,7 @@ toplev::finalize (void)
@@ -7332,7 +6452,7 @@ index 6824592..17ee71f 100644
    ipa_cp_cc_finalize ();
    ira_costs_cc_finalize ();
 diff --git a/gcc/tree.cc b/gcc/tree.cc
-index 2868cb0..40c8677 100644
+index 2868cb086..40c86771c 100644
 --- a/gcc/tree.cc
 +++ b/gcc/tree.cc
 @@ -15852,6 +15852,7 @@ tree_cc_finalize (void)
@@ -7344,7 +6464,7 @@ index 2868cb0..40c8677 100644
  
  void
 diff --git a/gcc/tree.h b/gcc/tree.h
-index f8b2d71..b10a7bc 100644
+index f8b2d718b..b10a7bc72 100644
 --- a/gcc/tree.h
 +++ b/gcc/tree.h
 @@ -6913,6 +6913,7 @@ extern tree get_inner_reference (tree, poly_int64 *, poly_int64 *,

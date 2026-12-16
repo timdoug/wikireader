@@ -7,7 +7,6 @@ stack), the callee's va_arg read the wrong words.  The type now lists the
 named arguments only.
 
 diff --git a/src/abi.rs b/src/abi.rs
-index 4e910b69..ea89d3be 100644
 --- a/src/abi.rs
 +++ b/src/abi.rs
 @@ -183,9 +183,16 @@ impl<'gcc, 'tcx> FnAbiGccExt<'gcc, 'tcx> for FnAbi<'tcx, Ty<'tcx>> {
@@ -36,4 +35,4 @@ index 4e910b69..ea89d3be 100644
 +        }
  
          #[cfg(feature = "master")]
-         let fn_attrs = if non_null_args.is_empty() {
+         let mut fn_attrs = if non_null_args.is_empty() {

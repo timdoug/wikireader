@@ -7,7 +7,7 @@ target uses the C33 clang driver and the FDPIC musl sysroot.
 diff --git a/compiler/rustc_target/src/spec/mod.rs b/compiler/rustc_target/src/spec/mod.rs
 --- a/compiler/rustc_target/src/spec/mod.rs
 +++ b/compiler/rustc_target/src/spec/mod.rs
-@@ -1337,6 +1337,9 @@
+@@ -1331,6 +1331,9 @@ fn $module() {
      ("s390x-unknown-linux-gnu", s390x_unknown_linux_gnu),
      ("s390x-unknown-none-softfloat", s390x_unknown_none_softfloat),
      ("s390x-unknown-linux-musl", s390x_unknown_linux_musl),
@@ -21,10 +21,10 @@ diff --git a/compiler/rustc_target/src/spec/targets/c33_epson_none_llvm.rs b/com
 new file mode 100644
 --- /dev/null
 +++ b/compiler/rustc_target/src/spec/targets/c33_epson_none_llvm.rs
-@@ -0,0 +1,34 @@
+@@ -0,0 +1,35 @@
 +use crate::spec::{
-+    Arch, Cc, LinkerFlavor, Lld, PanicStrategy, RelocModel, Target, TargetMetadata, TargetOptions,
-+    Os,
++    Arch, Cc, LinkerFlavor, Lld, Os, PanicStrategy, RelocModel, StdCrate, StdSupport, Target,
++    TargetMetadata, TargetOptions,
 +};
 +
 +pub(crate) fn target() -> Target {
@@ -35,6 +35,7 @@ new file mode 100644
 +            tier: Some(3),
 +            host_tools: Some(false),
 +            std: Some(false),
++            standard_library_support: StdSupport::from_crate(StdCrate::Alloc),
 +        },
 +        pointer_width: 32,
 +        data_layout: "e-m:e-p:32:32-i64:32-f64:32-n32-S128".into(),
@@ -52,19 +53,18 @@ new file mode 100644
 +            singlethread: true,
 +            emit_debug_gdb_scripts: false,
 +            eh_frame_header: false,
-+            ..Default::default()
++            ..
 +        },
 +    }
 +}
 diff --git a/compiler/rustc_target/src/spec/targets/c33_unknown_linux_musl.rs b/compiler/rustc_target/src/spec/targets/c33_unknown_linux_musl.rs
 new file mode 100644
-index 000000000..b001e5dfe
 --- /dev/null
 +++ b/compiler/rustc_target/src/spec/targets/c33_unknown_linux_musl.rs
-@@ -0,0 +1,47 @@
+@@ -0,0 +1,48 @@
 +use crate::spec::{
-+    Arch, Cc, Env, LinkerFlavor, Lld, RelocModel, RelroLevel, Target, TargetMetadata,
-+    TargetOptions, base, cvs,
++    Arch, Cc, Env, LinkerFlavor, Lld, RelocModel, RelroLevel, StdCrate, StdSupport, Target,
++    TargetMetadata, TargetOptions, base, cvs,
 +};
 +
 +/// The Seiko Epson C33 (the WikiReader's S1C33E07) under no-MMU Linux with musl.  Programs are
@@ -102,6 +102,7 @@ index 000000000..b001e5dfe
 +            tier: Some(3),
 +            host_tools: Some(false),
 +            std: Some(true),
++            standard_library_support: StdSupport::from_crate(StdCrate::Std),
 +        },
 +        pointer_width: 32,
 +        data_layout: "e-m:e-p:32:32-i64:32-f64:32-i128:32-n32-S128".into(),

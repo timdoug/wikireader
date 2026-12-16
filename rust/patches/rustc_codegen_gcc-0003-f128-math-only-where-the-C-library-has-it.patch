@@ -7,19 +7,18 @@ and anything that used it failed to link.  The cfg is now set on glibc
 targets only.
 
 diff --git a/src/lib.rs b/src/lib.rs
-index 17034d0c..e42fd586 100644
 --- a/src/lib.rs
 +++ b/src/lib.rs
-@@ -96,7 +96,7 @@ use rustc_session::{
-     BorrowedIncrCompSession, CodegenBackendInit, EarlySession, IncrCompSession, Session,
- };
+@@ -96,7 +96,7 @@ use rustc_middle::ty::TyCtxt;
+ use rustc_session::config::OptLevel;
+ use rustc_session::{CodegenBackendInit, EarlySession, Session};
  use rustc_span::{Symbol, sym};
 -use rustc_target::spec::{RelocModel, TargetTuple};
 +use rustc_target::spec::{Env, RelocModel, TargetTuple};
  use tempfile::TempDir;
  
  use crate::back::lto::ModuleBuffer;
-@@ -528,6 +528,8 @@ fn target_config(sess: &EarlySession, target_info: &SharedTargetInfo) -> TargetC
+@@ -547,6 +547,8 @@ fn target_config(sess: &EarlySession, target_info: &SharedTargetInfo) -> TargetC
          has_reliable_f16_math: has_reliable_f16,
          has_reliable_f16b,
          has_reliable_f128,

@@ -10,7 +10,7 @@
 # remade too.
 set -e
 
-REVISION=85dcbb2972ffb730bcc35ee33fa3d9dc26b5e730
+REVISION=cbf8a1b8413653ecb095c95246d3a73c5087fe87
 URL=https://github.com/rust-lang/rustc_codegen_gcc.git
 
 HERE=$(cd "$(dirname "$0")" && pwd)

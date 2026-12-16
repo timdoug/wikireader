@@ -5,10 +5,31 @@ GCC gives a scalar mode travel in registers, and the other records
 return through a hidden pointer and pass by value on the stack.
 Initialize the LLVM target when llvm-config reports C33 support.
 
+diff --git a/compiler/rustc_codegen_llvm/src/abi.rs b/compiler/rustc_codegen_llvm/src/abi.rs
+--- a/compiler/rustc_codegen_llvm/src/abi.rs
++++ b/compiler/rustc_codegen_llvm/src/abi.rs
+@@ -184,6 +184,17 @@ fn llvm_type<'ll>(&self, cx: &CodegenCx<'ll, '_>) -> Type<'ll> {
+         if self.pass_via_x87_floating_point_stack {
+             return cx.type_x87_f80();
+         }
++
++        if cx.sess().target.arch == Arch::C33
++            && self.prefix.is_empty()
++            && self.rest.unit == Reg::i32()
++            && self.rest.total == Size::from_bytes(8)
++        {
++            // Match Clang's aggregate coercion so both words stay in registers
++            // when the argument starts in the last argument register.
++            return cx.type_ix(64);
++        }
++
+         let rest_ll_unit = self.rest.unit.llvm_type(cx);
+         let rest_count = if self.rest.total == Size::ZERO {
+             0
 diff --git a/compiler/rustc_codegen_llvm/src/va_arg.rs b/compiler/rustc_codegen_llvm/src/va_arg.rs
 --- a/compiler/rustc_codegen_llvm/src/va_arg.rs
 +++ b/compiler/rustc_codegen_llvm/src/va_arg.rs
-@@ -1295,6 +1295,15 @@
+@@ -1350,6 +1350,15 @@ pub(super) fn emit_va_arg<'ll, 'tcx>(
  
          Arch::Bpf => bug!("bpf does not support c-variadic functions"),
          Arch::SpirV => bug!("spirv does not support c-variadic functions"),
@@ -22,7 +43,7 @@ diff --git a/compiler/rustc_codegen_llvm/src/va_arg.rs b/compiler/rustc_codegen_
 +            ForceRightAdjust::No,
 +        ),
  
-         Arch::Avr | Arch::M68k | Arch::Msp430 => {
+         Arch::Other(ref arch) => {
              std::assert_matches!(stability, CVariadicStatus::Unstable { .. });
 diff --git a/compiler/rustc_llvm/build.rs b/compiler/rustc_llvm/build.rs
 --- a/compiler/rustc_llvm/build.rs
@@ -38,10 +59,11 @@ diff --git a/compiler/rustc_llvm/build.rs b/compiler/rustc_llvm/build.rs
 diff --git a/compiler/rustc_llvm/src/lib.rs b/compiler/rustc_llvm/src/lib.rs
 --- a/compiler/rustc_llvm/src/lib.rs
 +++ b/compiler/rustc_llvm/src/lib.rs
-@@ -128,6 +128,14 @@
+@@ -127,6 +127,14 @@ fn init() { }
+         LLVMInitializeAVRAsmPrinter,
          LLVMInitializeAVRAsmParser
      );
-     init_target!(
++    init_target!(
 +        llvm_component = "c33",
 +        LLVMInitializeC33TargetInfo,
 +        LLVMInitializeC33Target,
@@ -49,24 +71,21 @@ diff --git a/compiler/rustc_llvm/src/lib.rs b/compiler/rustc_llvm/src/lib.rs
 +        LLVMInitializeC33AsmPrinter,
 +        LLVMInitializeC33AsmParser
 +    );
-+    init_target!(
+     init_target!(
          llvm_component = "m68k",
          LLVMInitializeM68kTargetInfo,
-         LLVMInitializeM68kTarget,
 diff --git a/compiler/rustc_span/src/symbol.rs b/compiler/rustc_span/src/symbol.rs
-index 95197e6c9..325c9dff6 100644
 --- a/compiler/rustc_span/src/symbol.rs
 +++ b/compiler/rustc_span/src/symbol.rs
-@@ -582,6 +582,7 @@
+@@ -595,6 +595,7 @@
+         bswap,
          built,
-         builtin_syntax,
          bundle,
 +        c33,
+         c_buffer_length,
          c_dash_variadic,
          c_str_literals,
-         c_unwind,
 diff --git a/compiler/rustc_target/src/asm/mod.rs b/compiler/rustc_target/src/asm/mod.rs
-index 6f9751e80..3fb1f8a54 100644
 --- a/compiler/rustc_target/src/asm/mod.rs
 +++ b/compiler/rustc_target/src/asm/mod.rs
 @@ -281,7 +281,7 @@ pub fn from_arch(arch: &Arch) -> Option<Self> {
@@ -80,10 +99,9 @@ index 6f9751e80..3fb1f8a54 100644
  }
 diff --git a/compiler/rustc_target/src/callconv/c33.rs b/compiler/rustc_target/src/callconv/c33.rs
 new file mode 100644
-index 000000000..856a35930
 --- /dev/null
 +++ b/compiler/rustc_target/src/callconv/c33.rs
-@@ -0,0 +1,99 @@
+@@ -0,0 +1,103 @@
 +// Reference: the Seiko Epson C33 GCC port's calling convention, which follows
 +// Epson's original C33 compiler (gcc 3.3.2): c33_function_arg,
 +// c33_function_arg_advance and c33_return_in_memory in config/c33/c33.cc.
@@ -100,9 +118,9 @@ index 000000000..856a35930
 +// would start in the last register slot goes wholly on the stack.  It is
 +// passed as an f64 for GCC to place.
 +
-+use rustc_abi::{HasDataLayout, Size, TyAbiInterface};
++use rustc_abi::{CanonAbi, HasDataLayout, Size, TyAbiInterface};
 +
-+use crate::callconv::{ArgAbi, FnAbi, Reg, Uniform};
++use crate::callconv::{ArgAbi, ComputeCallConv, Reg, Uniform};
 +
 +/// The registers an aggregate of this layout travels in, if GCC gives it a
 +/// scalar mode.
@@ -118,7 +136,7 @@ index 000000000..856a35930
 +    {
 +        return Some(Uniform::new(unit, size));
 +    }
-+    let align = arg.layout.align.abi.bytes();
++    let align = arg.layout.align.bytes();
 +    match size.bytes() {
 +        1 => Some(Uniform::new(Reg::i8(), size)),
 +        2 if align >= 2 => Some(Uniform::new(Reg::i16(), size)),
@@ -168,23 +186,26 @@ index 000000000..856a35930
 +    }
 +}
 +
-+pub(crate) fn compute_abi_info<'a, Ty, C>(cx: &C, fn_abi: &mut FnAbi<'a, Ty>)
++pub(crate) struct C33CallConv;
++
++impl<'a, Ty, C> ComputeCallConv<'a, Ty, C> for C33CallConv
 +where
 +    Ty: TyAbiInterface<'a, C> + Copy,
 +    C: HasDataLayout,
 +{
-+    if !fn_abi.ret.is_ignore() {
-+        classify_ret(cx, &mut fn_abi.ret);
++    fn new(_cx: &C, _conv: CanonAbi, _c_variadic: bool) -> Self {
++        Self
 +    }
-+    for arg in fn_abi.args.iter_mut() {
-+        if arg.is_ignore() {
-+            continue;
-+        }
++
++    fn compute_ret_abi(&mut self, cx: &C, ret: &mut ArgAbi<'a, Ty>) {
++        classify_ret(cx, ret);
++    }
++
++    fn compute_arg_abi(&mut self, cx: &C, arg: &mut ArgAbi<'a, Ty>, _is_vararg: bool) {
 +        classify_arg(cx, arg);
 +    }
 +}
 diff --git a/compiler/rustc_target/src/callconv/mod.rs b/compiler/rustc_target/src/callconv/mod.rs
-index bb9dd8496..579ab98ee 100644
 --- a/compiler/rustc_target/src/callconv/mod.rs
 +++ b/compiler/rustc_target/src/callconv/mod.rs
 @@ -15,6 +15,7 @@
@@ -195,19 +216,18 @@ index bb9dd8496..579ab98ee 100644
  mod csky;
  mod hexagon;
  mod loongarch;
-@@ -752,6 +753,7 @@ pub fn adjust_for_foreign_abi<C>(&mut self, cx: &C, abi: ExternAbi)
-             Arch::AmdGpu => amdgpu::compute_abi_info(cx, self),
-             Arch::Arm => arm::compute_abi_info(cx, self),
-             Arch::Avr => avr::compute_abi_info(cx, self),
-+            Arch::C33 => c33::compute_abi_info(cx, self),
-             Arch::LoongArch32 | Arch::LoongArch64 => loongarch::compute_abi_info(cx, self),
-             Arch::M68k => m68k::compute_abi_info(cx, self),
-             Arch::CSky => csky::compute_abi_info(cx, self),
+@@ -787,6 +788,7 @@ pub fn adjust_for_foreign_abi<C>(&mut self, cx: &C)
+             Arch::AmdGpu => compute_abi::<amdgpu::AmdGpuCallConv, _, _>(cx, self),
+             Arch::Arm => compute_abi::<arm::ArmCallConv, _, _>(cx, self),
+             Arch::Avr => compute_abi::<avr::AvrCallConv, _, _>(cx, self),
++            Arch::C33 => compute_abi::<c33::C33CallConv, _, _>(cx, self),
+             Arch::LoongArch32 | Arch::LoongArch64 => {
+                 compute_abi::<loongarch::LoongArchCallConv, _, _>(cx, self)
+             }
 diff --git a/compiler/rustc_target/src/spec/mod.rs b/compiler/rustc_target/src/spec/mod.rs
-index ae17e37e2..db70e81ec 100644
 --- a/compiler/rustc_target/src/spec/mod.rs
 +++ b/compiler/rustc_target/src/spec/mod.rs
-@@ -1767,6 +1767,7 @@ pub enum Arch {
+@@ -1773,6 +1773,7 @@ pub enum Arch {
          Arm64EC = "arm64ec",
          Avr = "avr",
          Bpf = "bpf",
@@ -215,7 +235,7 @@ index ae17e37e2..db70e81ec 100644
          CSky = "csky",
          Hexagon = "hexagon",
          LoongArch32 = "loongarch32",
-@@ -1804,6 +1805,7 @@ pub fn desc_symbol(&self) -> Symbol {
+@@ -1810,6 +1811,7 @@ pub fn desc_symbol(&self) -> Symbol {
              Self::Arm64EC => sym::arm64ec,
              Self::Avr => sym::avr,
              Self::Bpf => sym::bpf,
@@ -223,7 +243,7 @@ index ae17e37e2..db70e81ec 100644
              Self::CSky => sym::csky,
              Self::Hexagon => sym::hexagon,
              Self::LoongArch32 => sym::loongarch32,
-@@ -1838,7 +1840,7 @@ pub fn supports_scalable_vectors(&self) -> bool {
+@@ -1844,7 +1846,7 @@ pub fn supports_scalable_vectors(&self) -> bool {
  
          match self {
              AArch64 | RiscV32 | RiscV64 => true,
@@ -232,7 +252,7 @@ index ae17e37e2..db70e81ec 100644
              | M68k | Mips | Mips32r6 | Mips64 | Mips64r6 | Msp430 | Nvptx64 | PowerPC
              | PowerPC64 | S390x | Sparc | Sparc64 | SpirV | Wasm32 | Wasm64 | X86 | X86_64
              | Xtensa | Other(_) => false,
-@@ -2124,7 +2126,7 @@ pub fn supports_c_variadic_definitions(&self) -> CVariadicStatus {
+@@ -2183,7 +2185,7 @@ pub fn supports_c_variadic_definitions(&self) -> CVariadicStatus {
              // - Check that calling c-variadic functions defined in Rust can be called from C.
              // For most targets `tests/run-make/c-link-to-rust-va-list-fn` can be used here.
              // For no_std targets a manual setup may be needed.
@@ -241,7 +261,7 @@ index ae17e37e2..db70e81ec 100644
                  CVariadicStatus::Unstable { feature: sym::c_variadic_experimental_arch }
              }
  
-@@ -3090,6 +3092,7 @@ pub fn object_architecture(
+@@ -3025,6 +3027,7 @@ pub fn object_architecture(
              Arch::CSky => (Architecture::Csky, None),
              Arch::Arm64EC => (Architecture::Aarch64, Some(object::SubArchitecture::Arm64EC)),
              Arch::AmdGpu
@@ -250,10 +270,9 @@ index ae17e37e2..db70e81ec 100644
              | Arch::SpirV
              | Arch::Wasm32
 diff --git a/compiler/rustc_target/src/target_features.rs b/compiler/rustc_target/src/target_features.rs
-index b209fe188..c9787c4e6 100644
 --- a/compiler/rustc_target/src/target_features.rs
 +++ b/compiler/rustc_target/src/target_features.rs
-@@ -1200,7 +1200,7 @@ pub fn rust_target_features(&self) -> &'static [(&'static str, Stability, Implie
+@@ -1304,7 +1304,7 @@ pub fn existing_rust_target_features(
              Arch::M68k => M68K_FEATURES,
              Arch::Avr => AVR_FEATURES,
              Arch::Xtensa => XTENSA_FEATURES,
@@ -262,7 +281,7 @@ index b209fe188..c9787c4e6 100644
          }
      }
  
-@@ -1236,7 +1236,7 @@ pub fn features_for_correct_fixed_length_vector_abi(&self) -> &'static [(u64, &'
+@@ -1340,7 +1340,7 @@ pub fn features_for_correct_fixed_length_vector_abi(&self) -> &'static [(u64, &'
              Arch::CSky => CSKY_FEATURES_FOR_CORRECT_FIXED_LENGTH_VECTOR_ABI,
              // FIXME: for some tier3 targets, we are overly cautious and always give warnings
              // when passing args in vector registers.
@@ -271,24 +290,3 @@ index b209fe188..c9787c4e6 100644
          }
      }
  
-diff --git a/compiler/rustc_codegen_llvm/src/abi.rs b/compiler/rustc_codegen_llvm/src/abi.rs
-index e50fc4bea..1defcd97f 100644
---- a/compiler/rustc_codegen_llvm/src/abi.rs
-+++ b/compiler/rustc_codegen_llvm/src/abi.rs
-@@ -181,6 +181,16 @@ fn llvm_type<'ll>(&self, cx: &CodegenCx<'ll, '_>) -> &'ll Type {
-
- impl LlvmType for CastTarget {
-     fn llvm_type<'ll>(&self, cx: &CodegenCx<'ll, '_>) -> &'ll Type {
-+        if cx.sess().target.arch == Arch::C33
-+            && self.prefix.is_empty()
-+            && self.rest.unit == Reg::i32()
-+            && self.rest.total == Size::from_bytes(8)
-+        {
-+            // Match Clang's aggregate coercion so both words stay in registers
-+            // when the argument starts in the last argument register.
-+            return cx.type_ix(64);
-+        }
-+
-         let rest_ll_unit = self.rest.unit.llvm_type(cx);
-         let rest_count = if self.rest.total == Size::ZERO {
-             0

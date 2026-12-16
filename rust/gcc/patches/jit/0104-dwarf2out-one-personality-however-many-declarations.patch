@@ -8,7 +8,7 @@ for each function -- were refused as different personalities, and the
 unit compiled to nothing.  rtx_equal_p compares the symbol's name.
 
 diff --git a/gcc/dwarf2out.cc b/gcc/dwarf2out.cc
-index e7e6de2..a0378ac 100644
+index e7e6de2a5..a0378ac41 100644
 --- a/gcc/dwarf2out.cc
 +++ b/gcc/dwarf2out.cc
 @@ -1143,7 +1143,9 @@ dwarf2out_begin_prologue (unsigned int line ATTRIBUTE_UNUSED,

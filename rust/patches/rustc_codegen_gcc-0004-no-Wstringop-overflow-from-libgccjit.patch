@@ -9,7 +9,7 @@ The warning has no location in the Rust source and nothing to fix there.
 diff --git a/src/gcc_util.rs b/src/gcc_util.rs
 --- a/src/gcc_util.rs
 +++ b/src/gcc_util.rs
-@@ -294,6 +294,11 @@
+@@ -304,6 +304,11 @@ pub fn new_context<'gcc>(sess: &Session) -> Context<'gcc> {
      context.add_command_line_option("-fwrapv");
      // NOTE: This is needed to hide a warning caused by the alignment fix on byval arguments.
      context.add_command_line_option("-Wno-psabi");

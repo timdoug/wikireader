@@ -1,13 +1,14 @@
 libgccjit: GCC trunk's jit changes since GCC 16
 
 Upstream gcc-mirror/gcc commits 85a58be7b6 8307743868 88a676869a
-3eb88989cf 32cd422ee5 d45e81a30a 123b6a2397, the jit part of
-2f5ed17008, and 54df3a3d98 (attribute handlers shared with c-family;
+3eb88989cf 32cd422ee5 d45e81a30a 123b6a2397 2577be489a 9d3338579f
+fbbe6708ef 5417ceaa41 5e2b7642a2, the jit parts of 2f5ed17008 and
+eb135f1be1, and 54df3a3d98 (attribute handlers shared with c-family;
 c-attribs.cc's declarations of handle_callback_only_attribute, which
-16.2 lacks, left out).  The base the rust-lang fork is built on.
+16.2 lacks, left out). The base the rust-lang fork is built on.
 
 diff --git a/gcc/Makefile.in b/gcc/Makefile.in
-index 8ecef4c..665d821 100644
+index 8ecef4ccd..665d821c2 100644
 --- a/gcc/Makefile.in
 +++ b/gcc/Makefile.in
 @@ -1329,7 +1329,7 @@ C_COMMON_OBJS = c-family/c-common.o c-family/c-cppbuiltin.o c-family/c-dump.o \
@@ -21,7 +22,7 @@ index 8ecef4c..665d821 100644
  ANALYZER_OBJS = \
 diff --git a/gcc/attr-handlers.cc b/gcc/attr-handlers.cc
 new file mode 100644
-index 0000000..103f2aa
+index 000000000..103f2aab6
 --- /dev/null
 +++ b/gcc/attr-handlers.cc
 @@ -0,0 +1,882 @@
@@ -909,7 +910,7 @@ index 0000000..103f2aa
 +}
 diff --git a/gcc/attr-handlers.h b/gcc/attr-handlers.h
 new file mode 100644
-index 0000000..5e0dc2f
+index 000000000..5e0dc2f6b
 --- /dev/null
 +++ b/gcc/attr-handlers.h
 @@ -0,0 +1,60 @@
@@ -974,7 +975,7 @@ index 0000000..5e0dc2f
 +
 +#endif // GCC_ATTR_HANDLERS_H
 diff --git a/gcc/c-family/c-attribs.cc b/gcc/c-family/c-attribs.cc
-index d437c55..cfd71d7 100644
+index d437c5528..cfd71d7b1 100644
 --- a/gcc/c-family/c-attribs.cc
 +++ b/gcc/c-family/c-attribs.cc
 @@ -35,6 +35,7 @@ along with GCC; see the file COPYING3.  If not see
@@ -2071,10 +2072,26 @@ index d437c55..cfd71d7 100644
  
  static tree
 diff --git a/gcc/jit/Make-lang.in b/gcc/jit/Make-lang.in
-index eb1c996..3c13448 100644
+index eb1c99660..532e7c5b4 100644
 --- a/gcc/jit/Make-lang.in
 +++ b/gcc/jit/Make-lang.in
-@@ -131,6 +131,7 @@ jit.serial = $(LIBGCCJIT_FILENAME)
+@@ -44,8 +44,13 @@
+ LIBGCCJIT_MINOR_NUM = 0
+ LIBGCCJIT_RELEASE_NUM = 1
+ 
+-ifneq (,$(findstring mingw,$(target)))
+-LIBGCCJIT_FILENAME = libgccjit-$(LIBGCCJIT_VERSION_NUM).dll
++SHARED_PFX=lib
++ifneq (,$(filter %cygwin,$(target)))
++SHARED_PFX=cyg
++endif
++
++ifneq (,$(or $(findstring mingw,$(target)),$(filter %-cygwin,$(target))))
++LIBGCCJIT_FILENAME = $(SHARED_PFX)gccjit-$(LIBGCCJIT_VERSION_NUM).dll
+ LIBGCCJIT_IMPORT_LIB = libgccjit.dll.a
+ 
+ jit: $(LIBGCCJIT_FILENAME) \
+@@ -131,6 +136,7 @@ jit.serial = $(LIBGCCJIT_FILENAME)
  .PHONY: jit
  
  JIT_OBJS = attribs.o \
@@ -2082,8 +2099,87 @@ index eb1c996..3c13448 100644
  	jit/dummy-frontend.o \
  	jit/libgccjit.o \
  	jit/jit-logging.o \
+@@ -153,15 +159,7 @@ jit_OBJS = $(JIT_OBJS) $(JIT_TARGET_OBJS)
+ # Use strict warnings for this front end.
+ jit-warn = $(STRICT_WARN)
+ 
+-ifneq (,$(findstring mingw,$(target)))
+-# Create import library
+-LIBGCCJIT_EXTRA_OPTS = -Wl,--out-implib,$(LIBGCCJIT_IMPORT_LIB)
+-else
+ ifneq (,$(findstring darwin,$(host)))
+-LIBGCCJIT_VERS = $(LIBGCCJIT_CURRENT).$(LIBGCCJIT_REVISION).$(LIBGCCJIT_AGE)
+-LIBGCCJIT_EXTRA_OPTS = -Wl,-current_version,$(LIBGCCJIT_VERS) \
+- -Wl,-compatibility_version,$(LIBGCCJIT_COMPAT) \
+-  $(LIBGCCJIT_VERSION_SCRIPT_OPTION) $(LIBGCCJIT_SONAME_OPTION)
+ # Use the default (shared) libgcc.
+ JIT_LDFLAGS = $(filter-out -static-libgcc, $(LDFLAGS))
+ ifeq (,$(findstring darwin8,$(host)))
+@@ -169,6 +167,26 @@ JIT_LDFLAGS += -Wl,-rpath,@loader_path
+ endif
+ else
+ JIT_LDFLAGS = $(LDFLAGS)
++endif
++
++ifneq (,$(or $(findstring mingw,$(target)),$(filter %-cygwin,$(target))))
++LIBGCCJIT_DEF_FILE = libgccjit.def
++
++# Create import library
++LIBGCCJIT_EXTRA_OPTS = $(LIBGCCJIT_DEF_FILE) -Wl,--exclude-all-symbols \
++ -Wl,--out-implib,$(LIBGCCJIT_IMPORT_LIB)
++
++$(LIBGCCJIT_DEF_FILE): $(srcdir)/jit/libgccjit.exports
++	echo EXPORTS > $@.tmp
++	$(AWK) '/^_/ { sub(/^_/, ""); print }' $< >> $@.tmp
++	$(SHELL) $(srcdir)/../move-if-change $@.tmp $@
++else
++ifneq (,$(findstring darwin,$(host)))
++LIBGCCJIT_VERS = $(LIBGCCJIT_CURRENT).$(LIBGCCJIT_REVISION).$(LIBGCCJIT_AGE)
++LIBGCCJIT_EXTRA_OPTS = -Wl,-current_version,$(LIBGCCJIT_VERS) \
++ -Wl,-compatibility_version,$(LIBGCCJIT_COMPAT) \
++  $(LIBGCCJIT_VERSION_SCRIPT_OPTION) $(LIBGCCJIT_SONAME_OPTION)
++else
+ LIBGCCJIT_EXTRA_OPTS = $(LIBGCCJIT_VERSION_SCRIPT_OPTION) \
+ 	$(LIBGCCJIT_SONAME_OPTION)
+ endif
+@@ -184,7 +202,7 @@ EXTRA_GCC_OBJS_EXCLUSIVE = $(foreach _obj1, $(EXTRA_GCC_OBJS), \
+ $(LIBGCCJIT_FILENAME): $(jit_OBJS) \
+ 	libbackend.a libcommon-target.a libcommon.a \
+ 	$(CPPLIB) $(LIBDECNUMBER) \
+-	$(LIBDEPS) $(srcdir)/jit/libgccjit.map \
++	$(LIBDEPS) $(srcdir)/jit/libgccjit.map $(LIBGCCJIT_DEF_FILE) \
+ 	$(EXTRA_GCC_OBJS_EXCLUSIVE) $(jit.prev)
+ 	@$(call LINK_PROGRESS,$(INDEX.jit),start)
+ 	+$(LLINKER) $(ALL_LINKERFLAGS) $(JIT_LDFLAGS) -o $@ -shared \
+@@ -195,7 +213,7 @@ $(LIBGCCJIT_FILENAME): $(jit_OBJS) \
+ 	@$(call LINK_PROGRESS,$(INDEX.jit),end)
+ 
+ # Create symlinks when not building for Windows
+-ifeq (,$(findstring mingw,$(target)))
++ifeq (,$(or $(findstring mingw,$(target)),$(filter %-cygwin,$(target))))
+ 
+ ifeq (,$(findstring darwin,$(host)))
+ # but only one level for Darwin, version info is embedded.
+@@ -381,7 +399,7 @@ jit.install-headers: installdirs
+ 	$(INSTALL_DATA) $(srcdir)/jit/libgccjit++.h \
+ 	  $(DESTDIR)$(includedir)/libgccjit++.h
+ 
+-ifneq (,$(findstring mingw,$(target)))
++ifneq (,$(or $(findstring mingw,$(target)),$(filter %-cygwin,$(target))))
+ jit.install-common: installdirs jit.install-headers
+ # Install import library
+ 	$(INSTALL_PROGRAM) $(LIBGCCJIT_IMPORT_LIB) \
+@@ -428,7 +446,7 @@ jit.uninstall:
+ jit.mostlyclean:
+ 	-rm -f $(LIBGCCJIT_FILENAME) $(LIBGCCJIT_SYMLINK)
+ 	-rm -f $(LIBGCCJIT_LINKER_NAME_SYMLINK) $(FULL_DRIVER_NAME)
+-	-rm -f $(LIBGCCJIT_SONAME)
++	-rm -f $(LIBGCCJIT_SONAME) $(LIBGCCJIT_DEF_FILE) $(LIBGCCJIT_DEF_FILE).tmp
+ 	-rm -f $(jit_OBJS)
+ 
+ jit.clean:
 diff --git a/gcc/jit/TODO.rst b/gcc/jit/TODO.rst
-index ca0ddbb..12befc1 100644
+index ca0ddbb82..12befc12f 100644
 --- a/gcc/jit/TODO.rst
 +++ b/gcc/jit/TODO.rst
 @@ -29,7 +29,7 @@ API
@@ -2096,7 +2192,7 @@ index ca0ddbb..12befc1 100644
      extern gcc_jit_rvalue *
      gcc_jit_rvalue_likely (gcc_jit_rvalue *rvalue,
 diff --git a/gcc/jit/docs/cp/intro/tutorial03.rst b/gcc/jit/docs/cp/intro/tutorial03.rst
-index e1fe399..57ba32c 100644
+index e1fe3991d..57ba32cb9 100644
 --- a/gcc/jit/docs/cp/intro/tutorial03.rst
 +++ b/gcc/jit/docs/cp/intro/tutorial03.rst
 @@ -111,7 +111,7 @@ an assignment: a value that can be computed somehow, and assigned
@@ -2109,7 +2205,7 @@ index e1fe399..57ba32c 100644
  side of an assignment: a storage area (such as a variable).
  
 diff --git a/gcc/jit/docs/cp/topics/functions.rst b/gcc/jit/docs/cp/topics/functions.rst
-index 5e05ffb..196063e 100644
+index 5e05ffb62..196063e68 100644
 --- a/gcc/jit/docs/cp/topics/functions.rst
 +++ b/gcc/jit/docs/cp/topics/functions.rst
 @@ -272,7 +272,7 @@ Statements
@@ -2122,7 +2218,7 @@ index 5e05ffb..196063e 100644
  
     This is roughly equivalent to this C code:
 diff --git a/gcc/jit/docs/cp/topics/types.rst b/gcc/jit/docs/cp/topics/types.rst
-index 8e75aff..67742ee 100644
+index 8e75aff3a..67742eef5 100644
 --- a/gcc/jit/docs/cp/topics/types.rst
 +++ b/gcc/jit/docs/cp/topics/types.rst
 @@ -128,7 +128,7 @@ Structures and unions
@@ -2135,7 +2231,7 @@ index 8e75aff..67742ee 100644
  :class:`gccjit::struct_` is a subclass of :class:`gccjit::type` (and thus
  of :class:`gccjit::object` in turn).
 diff --git a/gcc/jit/docs/internals/index.rst b/gcc/jit/docs/internals/index.rst
-index ce8c94f..e0e5833 100644
+index ce8c94f22..e0e5833f9 100644
 --- a/gcc/jit/docs/internals/index.rst
 +++ b/gcc/jit/docs/internals/index.rst
 @@ -229,7 +229,7 @@ environment variables need to be set up:
@@ -2148,7 +2244,7 @@ index ce8c94f..e0e5833 100644
  
  .. code-block:: console
 diff --git a/gcc/jit/docs/intro/tutorial02.rst b/gcc/jit/docs/intro/tutorial02.rst
-index 562fad4..0535aa0 100644
+index 562fad463..0535aa092 100644
 --- a/gcc/jit/docs/intro/tutorial02.rst
 +++ b/gcc/jit/docs/intro/tutorial02.rst
 @@ -260,7 +260,7 @@ away with having a single error-handling check in your code:
@@ -2161,7 +2257,7 @@ index 562fad4..0535aa0 100644
  
  Options
 diff --git a/gcc/jit/docs/intro/tutorial03.rst b/gcc/jit/docs/intro/tutorial03.rst
-index af771ce..15e68f7 100644
+index af771ce55..15e68f77a 100644
 --- a/gcc/jit/docs/intro/tutorial03.rst
 +++ b/gcc/jit/docs/intro/tutorial03.rst
 @@ -104,7 +104,7 @@ an assignment: a value that can be computed somehow, and assigned
@@ -2174,7 +2270,7 @@ index af771ce..15e68f7 100644
  side of an assignment: a storage area (such as a variable).
  
 diff --git a/gcc/jit/docs/topics/compatibility.rst b/gcc/jit/docs/topics/compatibility.rst
-index 44410a7..e4a231e 100644
+index 44410a738..ca1a428f3 100644
 --- a/gcc/jit/docs/topics/compatibility.rst
 +++ b/gcc/jit/docs/topics/compatibility.rst
 @@ -30,7 +30,7 @@ libgccjit.h.
@@ -2186,7 +2282,7 @@ index 44410a7..e4a231e 100644
  symbol versioning to tag each symbol, so that a binary linked against
  libgccjit.so is tagged according to the symbols that it uses.
  
-@@ -481,3 +481,11 @@ information:
+@@ -481,3 +481,19 @@ information:
  --------------------
  ``LIBGCCJIT_ABI_37`` covers the addition of
  :func:`gcc_jit_context_new_array_type_u64`
@@ -2198,8 +2294,16 @@ index 44410a7..e4a231e 100644
 +``LIBGCCJIT_ABI_38`` covers the addition of
 +
 + * :func:`gcc_jit_type_is_floating_point`
++
++   .. _LIBGCCJIT_ABI_39:
++
++``LIBGCCJIT_ABI_39``
++-----------------------
++``LIBGCCJIT_ABI_39`` covers the addition of API entrypoints
++ * :func:`gcc_jit_block_get_address` 
++ * :func:`gcc_jit_block_end_with_indirect_jump`
 diff --git a/gcc/jit/docs/topics/contexts.rst b/gcc/jit/docs/topics/contexts.rst
-index 6792f7b..4bfe9ed 100644
+index 6792f7b04..4bfe9ed8b 100644
 --- a/gcc/jit/docs/topics/contexts.rst
 +++ b/gcc/jit/docs/topics/contexts.rst
 @@ -216,7 +216,7 @@ Debugging
@@ -2239,10 +2343,57 @@ index 6792f7b..4bfe9ed 100644
     Options from parent contexts are inherited by child contexts; options
     from the parent are applied *before* those from the child.
 diff --git a/gcc/jit/docs/topics/functions.rst b/gcc/jit/docs/topics/functions.rst
-index d2b528a..66d4b6b 100644
+index d2b528ad3..67818881d 100644
 --- a/gcc/jit/docs/topics/functions.rst
 +++ b/gcc/jit/docs/topics/functions.rst
-@@ -502,7 +502,7 @@ Statements
+@@ -466,6 +466,46 @@ Statements
+ 
+       goto target;
+ 
++.. function:: gcc_jit_rvalue *\
++              gcc_jit_block_get_address (gcc_jit_block *block,\
++                                         gcc_jit_location *loc)
++
++   Get the address of a block as a ``void *`` rvalue, equivalent to GNU C's
++   ``&&label`` extension.
++
++   ``block`` must be non-NULL.
++
++   This API entrypoint was added in :ref:`LIBGCCJIT_ABI_39`; you can test
++   for its presence using
++
++   .. code-block:: c
++
++      #ifdef LIBGCCJIT_HAVE_gcc_jit_block_get_address
++
++.. function:: void\
++	      gcc_jit_block_end_with_indirect_jump (\
++	      gcc_jit_block *block,\
++	      gcc_jit_location *loc,\
++	      gcc_jit_rvalue *target_address,\
++	      int num_destinations,\
++	      gcc_jit_block **destinations)
++
++   Terminate a basic block by adding an indirect jump to ``target_address``,
++   analogous to GNU C's ``goto *target_address;``.
++
++   Here, ``target_address`` must be a pointer rvalue, and ``destinations``
++   must be an array of ``num_destinations`` candidate target blocks within
++   the same function.  Listing the candidate destination blocks is required
++   so that ``libgccjit`` can validate block reachability when checking the
++   function.
++
++   This API entrypoint was added in ``LIBGCCJIT_ABI_39``; you can test for its
++   presence using:
++
++   .. code-block:: c
++
++      #ifdef LIBGCCJIT_HAVE_gcc_jit_block_end_with_indirect_jump
++
+ .. function:: void\
+               gcc_jit_block_end_with_return (gcc_jit_block *block,\
+                                              gcc_jit_location *loc,\
+@@ -502,7 +542,7 @@ Statements
                                               int num_cases,\
                                               gcc_jit_case **cases)
  
@@ -2252,7 +2403,7 @@ index d2b528a..66d4b6b 100644
  
     This is roughly equivalent to this C code:
 diff --git a/gcc/jit/docs/topics/performance.rst b/gcc/jit/docs/topics/performance.rst
-index f31e771..827580b 100644
+index f31e77142..827580ba1 100644
 --- a/gcc/jit/docs/topics/performance.rst
 +++ b/gcc/jit/docs/topics/performance.rst
 @@ -32,7 +32,7 @@ of "timer items": as control flow moves through your code, you can push
@@ -2265,7 +2416,7 @@ index f31e771..827580b 100644
  
  For example, the following code uses a timer, recording client items
 diff --git a/gcc/jit/docs/topics/types.rst b/gcc/jit/docs/topics/types.rst
-index d9f7e7b..f3e937c 100644
+index d9f7e7bf2..f3e937c68 100644
 --- a/gcc/jit/docs/topics/types.rst
 +++ b/gcc/jit/docs/topics/types.rst
 @@ -257,7 +257,7 @@ Structures and unions
@@ -2297,7 +2448,7 @@ index d9f7e7b..f3e937c 100644
                 gcc_jit_type_is_pointer (gcc_jit_type *type)
  
 diff --git a/gcc/jit/dummy-frontend.cc b/gcc/jit/dummy-frontend.cc
-index a92a326..14f8135 100644
+index a92a326f3..0b221306f 100644
 --- a/gcc/jit/dummy-frontend.cc
 +++ b/gcc/jit/dummy-frontend.cc
 @@ -30,6 +30,7 @@ along with GCC; see the file COPYING3.  If not see
@@ -2308,36 +2459,34 @@ index a92a326..14f8135 100644
  #include "cgraph.h"
  #include "target.h"
  #include "diagnostics/text-sink.h"
-@@ -40,109 +41,23 @@ along with GCC; see the file COPYING3.  If not see
+@@ -40,109 +41,24 @@ along with GCC; see the file COPYING3.  If not see
  
  using namespace gcc::jit;
  
 -/* Attribute handling.  */
-+/* Attribute handling.  These are the libgccjit-specific attribute handlers;
-+   the handlers shared with the C family live in gcc/attr-handlers.cc.  */
- 
+-
 -static tree handle_alias_attribute (tree *, tree, tree, int, bool *);
 -static tree handle_always_inline_attribute (tree *, tree, tree, int,
 -					    bool *);
- static tree handle_cold_attribute (tree *, tree, tree, int, bool *);
+-static tree handle_cold_attribute (tree *, tree, tree, int, bool *);
 -static tree handle_const_attribute (tree *, tree, tree, int, bool *);
 -static tree handle_fnspec_attribute (tree *, tree, tree, int, bool *);
- static tree handle_format_arg_attribute (tree *, tree, tree, int, bool *);
- static tree handle_format_attribute (tree *, tree, tree, int, bool *);
+-static tree handle_format_arg_attribute (tree *, tree, tree, int, bool *);
+-static tree handle_format_attribute (tree *, tree, tree, int, bool *);
 -static tree handle_leaf_attribute (tree *, tree, tree, int, bool *);
 -static tree handle_malloc_attribute (tree *, tree, tree, int, bool *);
 -static tree handle_noinline_attribute (tree *, tree, tree, int, bool *);
- static tree handle_nonnull_attribute (tree *, tree, tree, int, bool *);
- static tree handle_noreturn_attribute (tree *, tree, tree, int, bool *);
+-static tree handle_nonnull_attribute (tree *, tree, tree, int, bool *);
+-static tree handle_noreturn_attribute (tree *, tree, tree, int, bool *);
 -static tree handle_nothrow_attribute (tree *, tree, tree, int, bool *);
 -static tree handle_novops_attribute (tree *, tree, tree, int, bool *);
- static tree handle_patchable_function_entry_attribute (tree *, tree, tree,
- 						       int, bool *);
+-static tree handle_patchable_function_entry_attribute (tree *, tree, tree,
+-						       int, bool *);
 -static tree handle_pure_attribute (tree *, tree, tree, int, bool *);
 -static tree handle_returns_twice_attribute (tree *, tree, tree, int, bool *);
- static tree handle_sentinel_attribute (tree *, tree, tree, int, bool *);
+-static tree handle_sentinel_attribute (tree *, tree, tree, int, bool *);
 -static tree handle_target_attribute (tree *, tree, tree, int, bool *);
- static tree handle_transaction_pure_attribute (tree *, tree, tree, int, bool *);
+-static tree handle_transaction_pure_attribute (tree *, tree, tree, int, bool *);
 -static tree handle_type_generic_attribute (tree *, tree, tree, int, bool *);
 -static tree handle_used_attribute (tree *, tree, tree, int, bool *);
 -static tree handle_visibility_attribute (tree *, tree, tree, int,
@@ -2345,6 +2494,19 @@ index a92a326..14f8135 100644
 -static tree handle_weak_attribute (tree *, tree, tree, int, bool *) ;
 -
 -static tree ignore_attribute (tree *, tree, tree, int, bool *);
++/* Attribute handling.  These are the libgccjit-specific attribute handlers;
++   the handlers shared with the C family live in gcc/attr-handlers.cc.  */
++
++static tree jit_handle_cold_attribute (tree *, tree, tree, int, bool *);
++static tree jit_handle_format_arg_attribute (tree *, tree, tree, int, bool *);
++static tree jit_handle_format_attribute (tree *, tree, tree, int, bool *);
++static tree jit_handle_nonnull_attribute (tree *, tree, tree, int, bool *);
++static tree jit_handle_noreturn_attribute (tree *, tree, tree, int, bool *);
++static tree jit_handle_patchable_function_entry_attribute (tree *, tree, tree,
++							   int, bool *);
++static tree jit_handle_sentinel_attribute (tree *, tree, tree, int, bool *);
++static tree jit_handle_transaction_pure_attribute (tree *, tree, tree, int,
++						   bool *);
  
  /* Helper to define attribute exclusions.  */
  #define ATTR_EXCL(name, function, type, variable)	\
@@ -2420,16 +2582,70 @@ index a92a326..14f8135 100644
  /* These variables act as a cache for the target builtins. This is needed in
     order to be able to type-check the calls since we can only get those types
     in the playback phase while we need them in the recording phase.  */
-@@ -174,7 +89,7 @@ static const attribute_spec jit_gnu_attributes[] =
+@@ -162,7 +78,7 @@ static const attribute_spec jit_gnu_attributes[] =
+ 			      handle_always_inline_attribute,
+ 			      attr_always_inline_exclusions },
+   { "cold",		      0, 0, true,  false, false, false,
+-			      handle_cold_attribute,
++			      jit_handle_cold_attribute,
+ 			      attr_cold_hot_exclusions },
+   /* The same comments as for noreturn attributes apply to const ones.  */
+   { "const",		      0, 0, true,  false, false, false,
+@@ -174,9 +90,9 @@ static const attribute_spec jit_gnu_attributes[] =
    { "leaf",		      0, 0, true,  false, false, false,
  			      handle_leaf_attribute, NULL },
    { "malloc",		      0, 0, true,  false, false, false,
 -			      handle_malloc_attribute, attr_alloc_exclusions },
 +			      handle_malloc_common, attr_alloc_exclusions },
    { "noreturn",		      0, 0, true,  false, false, false,
- 			      handle_noreturn_attribute,
+-			      handle_noreturn_attribute,
++			      jit_handle_noreturn_attribute,
  			      attr_noreturn_exclusions },
-@@ -247,6 +162,11 @@ static const scoped_attribute_specs *const jit_attribute_table[] =
+   { "no vops",		      0, 0, true,  false, false, false,
+ 			      handle_novops_attribute, NULL },
+@@ -184,11 +100,11 @@ static const attribute_spec jit_gnu_attributes[] =
+ 			      handle_noinline_attribute,
+ 			      attr_noinline_exclusions },
+   { "nonnull",		      0, -1, false, true, true, false,
+-			      handle_nonnull_attribute, NULL },
++			      jit_handle_nonnull_attribute, NULL },
+   { "nothrow",		      0, 0, true,  false, false, false,
+ 			      handle_nothrow_attribute, NULL },
+   { "patchable_function_entry", 1, 2, true, false, false, false,
+-			      handle_patchable_function_entry_attribute,
++			      jit_handle_patchable_function_entry_attribute,
+ 			      NULL },
+   { "pure",		      0, 0, true,  false, false, false,
+ 			      handle_pure_attribute,
+@@ -197,13 +113,13 @@ static const attribute_spec jit_gnu_attributes[] =
+ 			      handle_returns_twice_attribute,
+ 			      attr_returns_twice_exclusions },
+   { "sentinel",		      0, 1, false, true, true, false,
+-			      handle_sentinel_attribute, NULL },
++			      jit_handle_sentinel_attribute, NULL },
+   { "target",		      1, -1, true, false, false, false,
+ 			      handle_target_attribute, attr_target_exclusions },
+   { "type generic",	      0, 0, false, true, true, false,
+ 			      handle_type_generic_attribute, NULL },
+   { "transaction_pure",	      0, 0, false, true, true, false,
+-			      handle_transaction_pure_attribute, NULL },
++			      jit_handle_transaction_pure_attribute, NULL },
+   { "used",         0, 0, true,  false, false, false,
+             handle_used_attribute, NULL },
+   { "visibility",       1, 1, false, false, false, false,
+@@ -229,9 +145,9 @@ static const attribute_spec jit_format_attributes[] =
+   /* { name, min_len, max_len, decl_req, type_req, fn_type_req,
+        affects_type_identity, handler, exclude } */
+   { "format",		      3, 3, false, true,  true, false,
+-			      handle_format_attribute, NULL },
++			      jit_handle_format_attribute, NULL },
+   { "format_arg",             1, 1, false, true,  true, false,
+-			      handle_format_arg_attribute, NULL }
++			      jit_handle_format_arg_attribute, NULL }
+ };
+ 
+ static const scoped_attribute_specs jit_format_attribute_table =
+@@ -247,13 +163,18 @@ static const scoped_attribute_specs *const jit_attribute_table[] =
  
  /* Attribute handlers.  */
  
@@ -2441,7 +2657,17 @@ index a92a326..14f8135 100644
  /* Handle a "noreturn" attribute; arguments as in
     struct attribute_spec.handler.  */
  
-@@ -271,107 +191,6 @@ handle_noreturn_attribute (tree *node, tree ARG_UNUSED (name),
+ static tree
+-handle_noreturn_attribute (tree *node, tree ARG_UNUSED (name),
+-			   tree ARG_UNUSED (args), int ARG_UNUSED (flags),
+-			   bool * ARG_UNUSED (no_add_attrs))
++jit_handle_noreturn_attribute (tree *node, tree ARG_UNUSED (name),
++			       tree ARG_UNUSED (args), int ARG_UNUSED (flags),
++			       bool * ARG_UNUSED (no_add_attrs))
+ {
+   tree type = TREE_TYPE (*node);
+ 
+@@ -271,107 +192,6 @@ handle_noreturn_attribute (tree *node, tree ARG_UNUSED (name),
    return NULL_TREE;
  }
  
@@ -2549,7 +2775,20 @@ index a92a326..14f8135 100644
  /* Helper for nonnull attribute handling; fetch the operand number
     from the attribute argument list.  */
  
-@@ -437,24 +256,6 @@ handle_nonnull_attribute (tree *node, tree ARG_UNUSED (name),
+@@ -389,9 +209,9 @@ get_nonnull_operand (tree arg_num_expr, unsigned HOST_WIDE_INT *valp)
+ /* Handle the "nonnull" attribute.  */
+ 
+ static tree
+-handle_nonnull_attribute (tree *node, tree ARG_UNUSED (name),
+-			  tree args, int ARG_UNUSED (flags),
+-			  bool * ARG_UNUSED (no_add_attrs))
++jit_handle_nonnull_attribute (tree *node, tree ARG_UNUSED (name), tree args,
++			      int ARG_UNUSED (flags),
++			      bool * ARG_UNUSED (no_add_attrs))
+ {
+   tree type = *node;
+ 
+@@ -437,30 +257,12 @@ handle_nonnull_attribute (tree *node, tree ARG_UNUSED (name),
    return NULL_TREE;
  }
  
@@ -2574,7 +2813,16 @@ index a92a326..14f8135 100644
  /* Handle a "sentinel" attribute.  */
  
  static tree
-@@ -475,22 +276,6 @@ handle_sentinel_attribute (tree *node, tree ARG_UNUSED (name), tree args,
+-handle_sentinel_attribute (tree *node, tree ARG_UNUSED (name), tree args,
+-			   int ARG_UNUSED (flags),
+-			   bool * ARG_UNUSED (no_add_attrs))
++jit_handle_sentinel_attribute (tree *node, tree ARG_UNUSED (name), tree args,
++			       int ARG_UNUSED (flags),
++			       bool * ARG_UNUSED (no_add_attrs))
+ {
+   gcc_assert (stdarg_p (*node));
+ 
+@@ -475,29 +277,13 @@ handle_sentinel_attribute (tree *node, tree ARG_UNUSED (name), tree args,
    return NULL_TREE;
  }
  
@@ -2597,7 +2845,18 @@ index a92a326..14f8135 100644
  /* Handle a "transaction_pure" attribute.  */
  
  static tree
-@@ -505,203 +290,6 @@ handle_transaction_pure_attribute (tree *node, tree ARG_UNUSED (name),
+-handle_transaction_pure_attribute (tree *node, tree ARG_UNUSED (name),
+-				   tree ARG_UNUSED (args),
+-				   int ARG_UNUSED (flags),
+-				   bool * ARG_UNUSED (no_add_attrs))
++jit_handle_transaction_pure_attribute (tree *node, tree ARG_UNUSED (name),
++				       tree ARG_UNUSED (args),
++				       int ARG_UNUSED (flags),
++				       bool * ARG_UNUSED (no_add_attrs))
+ {
+   /* Ensure we have a function type.  */
+   gcc_assert (TREE_CODE (*node) == FUNCTION_TYPE);
+@@ -505,209 +291,12 @@ handle_transaction_pure_attribute (tree *node, tree ARG_UNUSED (name),
    return NULL_TREE;
  }
  
@@ -2801,7 +3060,15 @@ index a92a326..14f8135 100644
  /* Handle a "cold" and attribute; arguments as in
     struct attribute_spec.handler.  */
  
-@@ -723,211 +311,36 @@ handle_cold_attribute (tree *node, tree name, tree ARG_UNUSED (args),
+ static tree
+-handle_cold_attribute (tree *node, tree name, tree ARG_UNUSED (args),
+-		       int ARG_UNUSED (flags), bool *no_add_attrs)
++jit_handle_cold_attribute (tree *node, tree name, tree ARG_UNUSED (args),
++			   int ARG_UNUSED (flags), bool *no_add_attrs)
+ {
+   if (TREE_CODE (*node) == FUNCTION_DECL
+       || TREE_CODE (*node) == LABEL_DECL)
+@@ -723,213 +312,38 @@ handle_cold_attribute (tree *node, tree name, tree ARG_UNUSED (args),
    return NULL_TREE;
  }
  
@@ -2812,7 +3079,7 @@ index a92a326..14f8135 100644
 -handle_noinline_attribute (tree *node, tree name,
 -			   tree ARG_UNUSED (args),
 -			   int ARG_UNUSED (flags), bool *no_add_attrs)
-+handle_patchable_function_entry_attribute (tree *, tree, tree, int, bool *)
++jit_handle_patchable_function_entry_attribute (tree *, tree, tree, int, bool *)
  {
 -  if (TREE_CODE (*node) == FUNCTION_DECL)
 -    DECL_UNINLINABLE (*node) = 1;
@@ -2835,7 +3102,10 @@ index a92a326..14f8135 100644
 -		       tree ARG_UNUSED (args),
 -		       int ARG_UNUSED (flags),
 -		       bool * ARG_UNUSED (no_add_attrs))
--{
++jit_handle_format_attribute (tree * ARG_UNUSED (node), tree ARG_UNUSED (name),
++			     tree ARG_UNUSED (args), int ARG_UNUSED (flags),
++			     bool *no_add_attrs)
+ {
 -  if (TREE_CODE (*node) == FUNCTION_DECL
 -      && DECL_DECLARED_INLINE_P (*node))
 -    {
@@ -2853,17 +3123,16 @@ index a92a326..14f8135 100644
 -  else
 -    warning (OPT_Wattributes, "%qE attribute ignored", name);
 -
--  return NULL_TREE;
--}
--
++  *no_add_attrs = true;
+   return NULL_TREE;
+ }
+ 
 -/* Handle a "target" attribute.  */
--
+ 
 -static tree
 -handle_target_attribute (tree *node, tree name, tree args, int flags,
-+handle_format_attribute (tree * ARG_UNUSED (node), tree ARG_UNUSED (name),
-+			 tree ARG_UNUSED (args), int ARG_UNUSED (flags),
- 			 bool *no_add_attrs)
- {
+-			 bool *no_add_attrs)
+-{
 -  /* Ensure we have a function declaration.  */
 -  if (TREE_CODE (*node) != FUNCTION_DECL)
 -    {
@@ -2891,8 +3160,9 @@ index a92a326..14f8135 100644
 -}
 -
 -/* Handle a "used" attribute; arguments as in
--   struct attribute_spec.handler.  */
--
++/* Handle a "format_arg" attribute; arguments as in
+    struct attribute_spec.handler.  */
+ 
 -static tree
 -handle_used_attribute (tree *pnode, tree name, tree ARG_UNUSED (args),
 -		       int ARG_UNUSED (flags), bool *no_add_attrs)
@@ -2914,18 +3184,21 @@ index a92a326..14f8135 100644
 -      *no_add_attrs = true;
 -    }
 -
-+  *no_add_attrs = true;
-   return NULL_TREE;
- }
- 
+-  return NULL_TREE;
+-}
+-
 -/* Handle an "alias" or "ifunc" attribute; arguments as in
 -   struct attribute_spec.handler, except that IS_ALIAS tells us
 -   whether this is an alias as opposed to ifunc attribute.  */
- 
+-
 -static tree
 -handle_alias_ifunc_attribute (bool is_alias, tree *node, tree name, tree args,
 -			      bool *no_add_attrs)
--{
++tree
++jit_handle_format_arg_attribute (tree * ARG_UNUSED (node),
++				 tree ARG_UNUSED (name), tree ARG_UNUSED (args),
++				 int ARG_UNUSED (flags), bool *no_add_attrs)
+ {
 -  tree decl = *node;
 -
 -  if (TREE_CODE (decl) != FUNCTION_DECL
@@ -3005,28 +3278,24 @@ index a92a326..14f8135 100644
 -    }
 -
 -
--  return NULL_TREE;
--}
--
--/* Handle an "alias" or "ifunc" attribute; arguments as in
-+/* Handle a "format_arg" attribute; arguments as in
-    struct attribute_spec.handler.  */
++  *no_add_attrs = true;
+   return NULL_TREE;
+ }
  
+-/* Handle an "alias" or "ifunc" attribute; arguments as in
+-   struct attribute_spec.handler.  */
+-
 -static tree
 -handle_alias_attribute (tree *node, tree name, tree args,
 -			int ARG_UNUSED (flags), bool *no_add_attrs)
-+tree
-+handle_format_arg_attribute (tree * ARG_UNUSED (node), tree ARG_UNUSED (name),
-+			     tree ARG_UNUSED (args), int ARG_UNUSED (flags),
-+			     bool *no_add_attrs)
- {
+-{
 -  return handle_alias_ifunc_attribute (true, node, name, args, no_add_attrs);
-+  *no_add_attrs = true;
-+  return NULL_TREE;
- }
- 
+-}
+-
  /* (end of attribute-handling).  */
-@@ -1166,6 +579,10 @@ jit_langhook_type_for_mode (machine_mode mode, int unsignedp)
+ 
+ /* Language-dependent contents of a type.  */
+@@ -1166,6 +580,10 @@ jit_langhook_type_for_mode (machine_mode mode, int unsignedp)
  	return complex_integer_type_node;
      }
  
@@ -3037,8 +3306,17 @@ index a92a326..14f8135 100644
    /* gcc_unreachable */
    return NULL;
  }
+@@ -1340,7 +758,7 @@ recording::type* tree_type_to_jit_type (tree type)
+     tree tp = TYPE_MAIN_VARIANT (type);
+     for ( ; tp != NULL ; tp = TYPE_NEXT_VARIANT (tp))
+     {
+-      if (TYPE_QUALS (tp) == 0 && type != tp)
++      if (!TYPE_QUALS (tp) && type != tp)
+       {
+ 	recording::type* result = tree_type_to_jit_type (tp);
+ 	if (result != NULL)
 diff --git a/gcc/jit/jit-builtins.cc b/gcc/jit/jit-builtins.cc
-index 53407b7..539ee13 100644
+index 53407b744..539ee1323 100644
 --- a/gcc/jit/jit-builtins.cc
 +++ b/gcc/jit/jit-builtins.cc
 @@ -347,7 +347,7 @@ builtins_manager::make_type (enum jit_builtin_type type_id)
@@ -3051,10 +3329,60 @@ index 53407b7..539ee13 100644
    switch (type_id)
      {
 diff --git a/gcc/jit/jit-playback.cc b/gcc/jit/jit-playback.cc
-index 62aa5c2..56c9413 100644
+index 62aa5c2c0..c4c1ec8fd 100644
 --- a/gcc/jit/jit-playback.cc
 +++ b/gcc/jit/jit-playback.cc
-@@ -3262,7 +3262,7 @@ make_fake_args (vec <char *> *argvec,
+@@ -2547,6 +2547,49 @@ c_finish_goto_label (location_t loc, tree label)
+ 
+ }
+ 
++/* Take the address of a block as a void * rvalue (&&block).  */
++
++playback::rvalue *
++playback::block::
++get_address (location *loc)
++{
++  tree label = as_label_decl ();
++  TREE_USED (label) = 1;
++  /* Also set during gimplification by gimplify_addr_expr, but marked
++     explicitly here when constructing the ADDR_EXPR.  */
++  FORCED_LABEL (label) = 1;
++
++  tree addr = build1 (ADDR_EXPR, ptr_type_node, label);
++  if (loc)
++    set_tree_location (addr, loc);
++
++  return new rvalue (m_func->m_ctxt, addr);
++}
++
++/* Add an indirect jump statement (goto *target_address;).  */
++
++void
++playback::block::add_indirect_jump (location *loc,
++				    rvalue *target_address,
++				    auto_vec <block *> *destinations)
++{
++  unsigned i;
++  block *dest;
++  FOR_EACH_VEC_ELT (*destinations, i, dest)
++    {
++      tree label = dest->as_label_decl ();
++      TREE_USED (label) = 1;
++      FORCED_LABEL (label) = 1;
++    }
++
++  tree target = target_address->as_tree ();
++  target = fold_convert (ptr_type_node, target);
++  tree stmt = build1 (GOTO_EXPR, void_type_node, target);
++  if (loc)
++    set_tree_location (stmt, loc);
++  add_stmt (stmt);
++}
++
+ /* Add a return statement to the function's statement list.  */
+ 
+ void
+@@ -3262,7 +3305,7 @@ make_fake_args (vec <char *> *argvec,
       driver to expand ().
  
       For cc1 etc, the driver processes OPTION_DEFAULT_SPECS and,
@@ -3063,7 +3391,7 @@ index 62aa5c2..56c9413 100644
       cc1 etc.
       For the jit case, we need to add these arguments here.  The
       input format (using the specs language) means that we have to run
-@@ -4024,7 +4024,7 @@ playback::context::
+@@ -4024,7 +4067,7 @@ playback::context::
  get_source_file (const char *filename)
  {
    /* Locate the file.
@@ -3072,7 +3400,7 @@ index 62aa5c2..56c9413 100644
       Replace with a hash if this shows up in the profile.  */
    int i;
    source_file *file;
-@@ -4065,7 +4065,7 @@ playback::source_file::
+@@ -4065,7 +4108,7 @@ playback::source_file::
  get_source_line (int line_num)
  {
    /* Locate the line.
@@ -3081,8 +3409,26 @@ index 62aa5c2..56c9413 100644
       Replace with a hash if this shows up in the profile.  */
    int i;
    source_line *line;
+diff --git a/gcc/jit/jit-playback.h b/gcc/jit/jit-playback.h
+index ad3e41f3d..d32ed4d49 100644
+--- a/gcc/jit/jit-playback.h
++++ b/gcc/jit/jit-playback.h
+@@ -692,6 +692,13 @@ public:
+   add_jump (location *loc,
+ 	    block *target);
+ 
++  rvalue *get_address (location *loc);
++
++  void
++  add_indirect_jump (location *loc,
++		     rvalue *target_address,
++		     auto_vec <block *> *destinations);
++
+   void
+   add_return (location *loc,
+ 	      rvalue *rvalue);
 diff --git a/gcc/jit/jit-recording.cc b/gcc/jit/jit-recording.cc
-index 07c82cc..e28e5f6 100644
+index 07c82cc1b..b6c88fd62 100644
 --- a/gcc/jit/jit-recording.cc
 +++ b/gcc/jit/jit-recording.cc
 @@ -1546,7 +1546,7 @@ recording::context::set_bool_option (enum gcc_jit_bool_option opt,
@@ -3103,8 +3449,391 @@ index 07c82cc..e28e5f6 100644
    log_inner_bool_option (inner_opt);
  }
  
+@@ -4103,25 +4103,36 @@ class rvalue_usage_validator : public recording::rvalue_visitor
+  public:
+   rvalue_usage_validator (const char *api_funcname,
+ 			  recording::context *ctxt,
+-			  recording::statement *stmt);
+-
++			  recording::statement *stmt,
++			  recording::lvalue *global = NULL);
+   void
+   visit (recording::rvalue *rvalue) final override;
+ 
++  bool
++  has_errors () const
++  {
++    return m_has_errors;
++  }
++
+  private:
+   const char *m_api_funcname;
+   recording::context *m_ctxt;
+   recording::statement *m_stmt;
++  recording::lvalue *m_global;
++  bool m_has_errors;
+ };
+ 
+ /* The trivial constructor for rvalue_usage_validator.  */
+ 
+ rvalue_usage_validator::rvalue_usage_validator (const char *api_funcname,
+ 						recording::context *ctxt,
+-						recording::statement *stmt)
++						recording::statement *stmt,
++						recording::lvalue *global)
+   : m_api_funcname (api_funcname),
+     m_ctxt (ctxt),
+-    m_stmt (stmt)
++    m_stmt (stmt),
++    m_global (global),
++    m_has_errors (false)
+ {
+ }
+ 
+@@ -4130,43 +4141,88 @@ rvalue_usage_validator::rvalue_usage_validator (const char *api_funcname,
+ void
+ rvalue_usage_validator::visit (recording::rvalue *rvalue)
+ {
+-  gcc_assert (m_stmt->get_block ());
+-  recording::function *stmt_scope = m_stmt->get_block ()->get_function ();
+-
+-  /* Most rvalues don't have a scope (only locals and params).  */
+-  if (rvalue->get_scope ())
++  if (!m_stmt)
+     {
+-      if (rvalue->get_scope () != stmt_scope)
+-	m_ctxt->add_error
+-	  (rvalue->get_loc (),
+-	   "%s:"
+-	   " rvalue %s (type: %s)"
+-	   " has scope limited to function %s"
+-	   " but was used within function %s"
+-	   " (in statement: %s)",
+-	   m_api_funcname,
+-	   rvalue->get_debug_string (),
+-	   rvalue->get_type ()->get_debug_string (),
+-	   rvalue->get_scope ()->get_debug_string (),
+-	   stmt_scope->get_debug_string (),
+-	   m_stmt->get_debug_string ());
++      gcc_assert (m_global);
++      if (rvalue->get_scope ())
++	{
++	  m_ctxt->add_error
++	    (rvalue->get_loc (),
++	     "%s:"
++	     " rvalue %s (type: %s)"
++	     " has scope limited to function %s"
++	     " but was used in initializer for global %s",
++	     m_api_funcname,
++	     rvalue->get_debug_string (),
++	     rvalue->get_type ()->get_debug_string (),
++	     rvalue->get_scope ()->get_debug_string (),
++	     m_global->get_debug_string ());
++	  m_has_errors = true;
++	}
++      else if (rvalue->dyn_cast_param ())
++	{
++	  m_ctxt->add_error
++	    (rvalue->get_loc (),
++	     "%s:"
++	     " param %s (type: %s)"
++	     " was used in initializer for global %s"
++	     " but is not associated with any function",
++	     m_api_funcname,
++	     rvalue->get_debug_string (),
++	     rvalue->get_type ()->get_debug_string (),
++	     m_global->get_debug_string ());
++	  m_has_errors = true;
++	}
+     }
+   else
+     {
+-      if (rvalue->dyn_cast_param ())
+-	m_ctxt->add_error
+-	  (rvalue->get_loc (),
+-	   "%s:"
+-	   " param %s (type: %s)"
+-	   " was used within function %s"
+-	   " (in statement: %s)"
+-	   " but is not associated with any function",
+-	   m_api_funcname,
+-	   rvalue->get_debug_string (),
+-	   rvalue->get_type ()->get_debug_string (),
+-	   stmt_scope->get_debug_string (),
+-	   m_stmt->get_debug_string ());
++      gcc_assert (m_stmt->get_block ());
++      recording::function *stmt_scope = m_stmt->get_block ()->get_function ();
++
++      /* Most rvalues don't have a scope (only locals, params, and
++	 block addresses).  */
++      if (rvalue->get_scope ())
++	{
++	  if (rvalue->get_scope () != stmt_scope)
++	    {
++	      m_ctxt->add_error
++		(rvalue->get_loc (),
++		 "%s:"
++		 " rvalue %s (type: %s)"
++		 " has scope limited to function %s"
++		 " but was used within function %s"
++		 " (in statement: %s)",
++		 m_api_funcname,
++		 rvalue->get_debug_string (),
++		 rvalue->get_type ()->get_debug_string (),
++		 rvalue->get_scope ()->get_debug_string (),
++		 stmt_scope->get_debug_string (),
++		 m_stmt->get_debug_string ());
++	      m_has_errors = true;
++	    }
++	}
++      else
++	{
++	  if (rvalue->dyn_cast_param ())
++	    {
++	      m_ctxt->add_error
++		(rvalue->get_loc (),
++		 "%s:"
++		 " param %s (type: %s)"
++		 " was used within function %s"
++		 " (in statement: %s)"
++		 " but is not associated with any function",
++		 m_api_funcname,
++		 rvalue->get_debug_string (),
++		 rvalue->get_type ()->get_debug_string (),
++		 stmt_scope->get_debug_string (),
++		 m_stmt->get_debug_string ());
++	      m_has_errors = true;
++	    }
++	}
+     }
++
++  rvalue->visit_children (this);
+ }
+ 
+ /* Verify that it's valid to use this rvalue (and all expressions
+@@ -4185,10 +4241,22 @@ recording::rvalue::verify_valid_within_stmt (const char *api_funcname, statement
+ 
+   /* Verify that it's OK to use this rvalue within s.  */
+   v.visit (this);
++}
++
++/* Verify that it's valid to use this rvalue (and all expressions
++   in the tree below it) as the initializer for GLOBAL.  */
+ 
+-  /* Traverse the expression tree below "this", verifying all rvalues
+-     within it.  */
+-  visit_children (&v);
++bool
++recording::rvalue::verify_valid_within_global_init (const char *api_funcname,
++						    lvalue *global)
++{
++  rvalue_usage_validator v (api_funcname,
++			    global->get_context (),
++			    NULL,
++			    global);
++
++  v.visit (this);
++  return !v.has_errors ();
+ }
+ 
+ /* Set the scope of this rvalue to be the given function.  This can only
+@@ -5072,6 +5140,26 @@ recording::block::end_with_jump (recording::location *loc,
+   return result;
+ }
+ 
++/* Create a recording::end_with_indirect_jump instance and add
++   it to the block's context's list of mementos, and to the
++   block's list of statements.
++
++   Implements the heart of gcc_jit_block_end_with_indirect_jump.  */
++
++recording::statement *
++recording::block::end_with_indirect_jump (location *loc,
++					  rvalue *target_address,
++					  int num_destinations,
++					  block **destinations)
++{
++  statement *result = new indirect_jump (this, loc, target_address,
++					 num_destinations, destinations);
++  m_ctxt->record (result);
++  m_statements.safe_push (result);
++  m_has_been_terminated = true;
++  return result;
++}
++
+ /* Create a recording::end_with_return instance and add it to
+    the block's context's list of mementos, and to the block's
+    list of statements.
+@@ -5197,6 +5285,20 @@ recording::block::get_loc () const
+     return NULL;
+ }
+ 
++/* Create a recording::get_address instance and add it to
++   the block's context's list of mementos, and to the block's
++   list of statements.
++
++   Implements the heart of gcc_jit_block_get_address.  */
++
++recording::rvalue *
++recording::block::get_address (location *loc)
++{
++  recording::rvalue *result = new get_block_address (m_ctxt, loc, this);
++  m_ctxt->record (result);
++  return result;
++}
++
+ /* Get the first statement within a block, if any.  */
+ 
+ recording::statement *
+@@ -6099,7 +6201,8 @@ void
+ recording::ctor::visit_children (rvalue_visitor *v)
+ {
+   for (unsigned int i = 0; i < m_values.length (); i++)
+-    v->visit (m_values[i]);
++    if (m_values[i])
++      v->visit (m_values[i]);
+ }
+ 
+ recording::string *
+@@ -7332,6 +7435,45 @@ recording::get_address_of_lvalue::write_reproducer (reproducer &r)
+ 	   r.get_identifier (m_loc));
+ }
+ 
++/* The implementation of class gcc::jit::recording::get_block_address.  */
++
++/* Implementation of pure virtual hook recording::memento::replay_into
++   for recording::get_block_address.  */
++
++void
++recording::get_block_address::replay_into (replayer *r)
++{
++  set_playback_obj (
++    m_block->playback_block ()->
++      get_address (playback_location (r, m_loc)));
++}
++
++/* Implementation of recording::memento::make_debug_string for
++   getting the address of a block.  */
++
++recording::string *
++recording::get_block_address::make_debug_string ()
++{
++  return string::from_printf (m_ctxt,
++			      "&&%s",
++			      m_block->get_debug_string ());
++}
++
++/* Implementation of recording::memento::write_reproducer for
++   get_block_address.  */
++
++void
++recording::get_block_address::write_reproducer (reproducer &r)
++{
++  const char *id = r.make_identifier (this, "address_of");
++  r.write ("  gcc_jit_rvalue *%s =\n"
++	   "    gcc_jit_block_get_address (%s,\n"
++	   "				   %s);\n",
++	   id,
++	   r.get_identifier (m_block),
++	   r.get_identifier (m_loc));
++}
++
+ /* The implementation of class gcc::jit::recording::function_pointer.  */
+ 
+ /* Implementation of pure virtual hook recording::memento::replay_into
+@@ -7765,6 +7907,90 @@ recording::jump::write_reproducer (reproducer &r)
+ 	   r.get_identifier (m_target));
+ }
+ 
++/* The implementation of class gcc::jit::recording::indirect_jump.  */
++
++/* gcc::jit::recording::indirect_jump's constructor.  */
++
++recording::indirect_jump::indirect_jump (block *b,
++					 location *loc,
++					 rvalue *target_address,
++					 int num_destinations,
++					 block **destinations)
++: statement (b, loc),
++  m_target_address (target_address)
++{
++  m_destinations.reserve_exact (num_destinations);
++  for (int i = 0; i < num_destinations; i++)
++    m_destinations.quick_push (destinations[i]);
++}
++
++/* Implementation of pure virtual hook recording::memento::replay_into
++   for recording::indirect_jump.  */
++
++void
++recording::indirect_jump::replay_into (replayer *r)
++{
++  auto_vec <playback::block *> pb_dests;
++  pb_dests.reserve_exact (m_destinations.length ());
++  for (unsigned i = 0; i < m_destinations.length (); i++)
++    pb_dests.quick_push (m_destinations[i]->playback_block ());
++
++  playback_block (get_block ())
++    ->add_indirect_jump (playback_location (r),
++			 m_target_address->playback_rvalue (),
++			 &pb_dests);
++}
++
++/* Override the poisoned default implementation of
++   gcc::jit::recording::statement::get_successor_blocks.  */
++
++vec <recording::block *>
++recording::indirect_jump::get_successor_blocks () const
++{
++  vec <block *> result;
++  result.create (m_destinations.length ());
++  for (unsigned i = 0; i < m_destinations.length (); i++)
++    result.quick_push (m_destinations[i]);
++  return result;
++}
++
++/* Implementation of recording::memento::make_debug_string for
++   an indirect jump statement.  */
++
++recording::string *
++recording::indirect_jump::make_debug_string ()
++{
++  return string::from_printf (m_ctxt,
++			      "goto *%s;",
++			      m_target_address->get_debug_string_parens (PRECEDENCE_UNARY));
++}
++
++/* Implementation of recording::memento::write_reproducer for
++   indirect_jump statements.  */
++
++void
++recording::indirect_jump::write_reproducer (reproducer &r)
++{
++  r.make_identifier (this, "indirect_jump");
++  const char *dests_id = r.make_tmp_identifier ("destinations_for", this);
++  r.write ("  gcc_jit_block *%s[%i] = {\n",
++	   dests_id,
++	   m_destinations.length ());
++  for (unsigned i = 0; i < m_destinations.length (); i++)
++    r.write ("    %s,\n", r.get_identifier (m_destinations[i]));
++  r.write ("  };\n");
++  r.write ("  gcc_jit_block_end_with_indirect_jump (%s,\n"
++	   "					    %s,\n"
++	   "					    %s,\n"
++	   "					    %i,\n"
++	   "					    %s);\n",
++	   r.get_identifier (get_block ()),
++	   r.get_identifier (get_loc ()),
++	   r.get_identifier_as_rvalue (m_target_address),
++	   m_destinations.length (),
++	   dests_id);
++}
++
+ /* The implementation of class gcc::jit::recording::return_.  */
+ 
+ /* Implementation of pure virtual hook recording::memento::replay_into
 diff --git a/gcc/jit/jit-recording.h b/gcc/jit/jit-recording.h
-index ee12067..2a5f23a 100644
+index ee1206731..cbcbdf216 100644
 --- a/gcc/jit/jit-recording.h
 +++ b/gcc/jit/jit-recording.h
 @@ -653,8 +653,7 @@ public:
@@ -3117,6 +3846,15 @@ index ee12067..2a5f23a 100644
  		 && get_size () == other->get_size ()
  		 && is_signed () == other->is_signed ())
      {
+@@ -967,7 +966,7 @@ public:
+   type *unqualified () final override { return m_other_type; }
+ 
+   void replay_into (replayer *) final override;
+-  memento_of_get_aligned *dyn_cast_aligned_type () final override 
++  memento_of_get_aligned *dyn_cast_aligned_type () final override
+   {
+     return this;
+   }
 @@ -1026,7 +1025,8 @@ public:
      if (other_vec_type == NULL)
        return false;
@@ -3127,7 +3865,95 @@ index ee12067..2a5f23a 100644
    }
  
    vector_type *is_vector () final override { return this; }
-@@ -2972,7 +2972,7 @@ types_kinda_same_internal (recording::type *a,
+@@ -1413,6 +1413,9 @@ public:
+   void
+   verify_valid_within_stmt (const char *api_funcname, statement *s);
+ 
++  bool verify_valid_within_global_init (const char *api_funcname,
++					lvalue *global);
++
+   virtual void visit_children (rvalue_visitor *v) = 0;
+ 
+   void set_scope (function *scope);
+@@ -1682,6 +1685,13 @@ public:
+   end_with_jump (location *loc,
+ 		 block *target);
+ 
++  rvalue * get_address (location *loc);
++
++  statement * end_with_indirect_jump (location *loc,
++				     rvalue *target_address,
++				     int num_destinations,
++				     block **destinations);
++
+   statement *
+   end_with_return (location *loc,
+ 		   rvalue *rvalue);
+@@ -2427,6 +2437,34 @@ private:
+   lvalue *m_lvalue;
+ };
+ 
++class get_block_address : public rvalue
++{
++public:
++  get_block_address (context *ctxt,
++		 location *loc,
++		 block *b)
++  : rvalue (ctxt, loc, ctxt->get_type (GCC_JIT_TYPE_VOID_PTR)),
++    m_block (b)
++  {
++    set_scope (b->get_function ());
++  }
++
++  void replay_into (replayer *r) final override;
++
++  void visit_children (rvalue_visitor *) final override {}
++
++private:
++  string * make_debug_string () final override;
++  void write_reproducer (reproducer &r) final override;
++  enum precedence get_precedence () const final override
++  {
++    return PRECEDENCE_UNARY;
++  }
++
++private:
++  block *m_block;
++};
++
+ class function_pointer : public rvalue
+ {
+ public:
+@@ -2650,6 +2688,28 @@ private:
+   block *m_target;
+ };
+ 
++class indirect_jump : public statement
++{
++public:
++  indirect_jump (block *b,
++		 location *loc,
++		 rvalue *target_address,
++		 int num_destinations,
++		 block **destinations);
++
++  void replay_into (replayer *r) final override;
++
++  vec <block *> get_successor_blocks () const final override;
++
++private:
++  string * make_debug_string () final override;
++  void write_reproducer (reproducer &r) final override;
++
++private:
++  rvalue *m_target_address;
++  auto_vec <block *> m_destinations;
++};
++
+ class return_ : public statement
+ {
+ public:
+@@ -2972,7 +3032,7 @@ types_kinda_same_internal (recording::type *a,
     if the types and pointer depth are the same, otherwise false.
  
     For array and vector types the number of element also
@@ -3137,7 +3963,7 @@ index ee12067..2a5f23a 100644
  types_kinda_same (recording::type *a, recording::type *b)
  {
 diff --git a/gcc/jit/libgccjit.cc b/gcc/jit/libgccjit.cc
-index 98a5b56..5a874fc 100644
+index 98a5b56d7..b38f8961e 100644
 --- a/gcc/jit/libgccjit.cc
 +++ b/gcc/jit/libgccjit.cc
 @@ -637,6 +637,23 @@ gcc_jit_type_is_integral (gcc_jit_type *type)
@@ -3173,7 +3999,17 @@ index 98a5b56..5a874fc 100644
       but there has to be a values array.  */
    RETURN_NULL_IF_FAIL (values,
  		       ctxt, loc,
-@@ -2306,7 +2323,8 @@ gcc_jit_context_new_comparison (gcc_jit_context *ctxt,
+@@ -1854,6 +1871,9 @@ gcc_jit_global_set_initializer_rvalue (gcc_jit_lvalue *global,
+ 			       "global variable already initialized: %s",
+ 			       global->get_debug_string ());
+ 
++  if (!init_rvalue->verify_valid_within_global_init (__func__, global))
++    return NULL;
++
+   /* The global need to know during playback that it will be
+      initialized.  */
+   gbl->set_flags (gcc::jit::GLOBAL_VAR_FLAGS_WILL_BE_RVAL_INIT);
+@@ -2306,7 +2326,8 @@ gcc_jit_context_new_comparison (gcc_jit_context *ctxt,
    RETURN_NULL_IF_FAIL (a, ctxt, loc, "NULL a");
    RETURN_NULL_IF_FAIL (b, ctxt, loc, "NULL b");
    RETURN_NULL_IF_FAIL_PRINTF4 (
@@ -3183,7 +4019,7 @@ index 98a5b56..5a874fc 100644
      ctxt, loc,
      "mismatching types for comparison:"
      " a: %s (type: %s) b: %s (type: %s)",
-@@ -2513,10 +2531,10 @@ is_valid_cast (gcc::jit::recording::type *src_type,
+@@ -2513,10 +2534,10 @@ is_valid_cast (gcc::jit::recording::type *src_type,
      if (dst_is_int || dst_is_bool)
        return true;
  
@@ -3196,22 +4032,175 @@ index 98a5b56..5a874fc 100644
      return true;
  
    return false;
+@@ -2856,6 +2877,23 @@ gcc_jit_lvalue_get_address (gcc_jit_lvalue *lvalue,
+   return (gcc_jit_rvalue *)lvalue->get_address (loc);
+ }
+ 
++/* Public entrypoint.  See description in libgccjit.h.
++
++   After error-checking, the real work is done by the
++   gcc::jit::recording::block::get_address method in
++   jit-recording.cc.  */
++
++gcc_jit_rvalue *
++gcc_jit_block_get_address (gcc_jit_block *block,
++			   gcc_jit_location *loc)
++{
++  RETURN_NULL_IF_FAIL (block, NULL, loc, "NULL block");
++  JIT_LOG_FUNC (block->get_context ()->get_logger ());
++  /* LOC can be NULL.  */
++
++  return (gcc_jit_rvalue *)block->get_address (loc);
++}
++
+ /* Public entrypoint.  See description in libgccjit.h.
+ 
+    After error-checking, the real work is done by the
+@@ -3240,6 +3278,57 @@ gcc_jit_block_end_with_jump (gcc_jit_block *block,
+   block->end_with_jump (loc, target);
+ }
+ 
++/* Public entrypoint.  See description in libgccjit.h.
++
++   After error-checking, the real work is done by the
++   gcc::jit::recording::block::end_with_indirect_jump method in
++   jit-recording.cc.  */
++
++void
++gcc_jit_block_end_with_indirect_jump (gcc_jit_block *block,
++				      gcc_jit_location *loc,
++				      gcc_jit_rvalue *target_address,
++				      int num_destinations,
++				      gcc_jit_block **destinations)
++{
++  RETURN_IF_NOT_VALID_BLOCK (block, loc);
++  gcc::jit::recording::context *ctxt = block->get_context ();
++  JIT_LOG_FUNC (ctxt->get_logger ());
++  /* LOC can be NULL.  */
++  RETURN_IF_FAIL (target_address, ctxt, loc, "NULL target_address");
++  RETURN_IF_FAIL_PRINTF1 (
++    target_address->get_type ()->is_pointer (),
++    ctxt, loc,
++    "target_address: %s is not of a pointer type",
++    target_address->get_debug_string ());
++  RETURN_IF_FAIL (num_destinations >= 0, ctxt, loc, "num_destinations < 0");
++  if (num_destinations > 0)
++    RETURN_IF_FAIL (destinations, ctxt, loc, "NULL destinations");
++
++  for (int i = 0; i < num_destinations; i++)
++    {
++      RETURN_IF_FAIL_PRINTF1 (destinations[i], ctxt, loc,
++			      "NULL destination block at index %d", i);
++      RETURN_IF_FAIL_PRINTF4 (
++	block->get_function () == destinations[i]->get_function (),
++	ctxt, loc,
++	"destination block %d (%s) is not in the same function"
++	" (function %s) as source block %s",
++	i,
++	destinations[i]->get_debug_string (),
++	destinations[i]->get_function ()->get_debug_string (),
++	block->get_debug_string ());
++    }
++
++  gcc::jit::recording::statement *stmt =
++    block->end_with_indirect_jump (loc, target_address,
++				   num_destinations,
++				   (gcc::jit::recording::block **)destinations);
++
++  /* target_address must be valid to use within STMT.  */
++  target_address->verify_valid_within_stmt (__func__, stmt);
++}
++
+ /* Public entrypoint.  See description in libgccjit.h.
+ 
+    After error-checking, the real work is done by the
 diff --git a/gcc/jit/libgccjit.exports b/gcc/jit/libgccjit.exports
-index 17864c7..fae0951 100644
+index 17864c701..751918c45 100644
 --- a/gcc/jit/libgccjit.exports
 +++ b/gcc/jit/libgccjit.exports
-@@ -264,3 +264,6 @@ _gcc_jit_context_set_abort_on_unsupported_target_builtin
+@@ -264,3 +264,10 @@ _gcc_jit_context_set_abort_on_unsupported_target_builtin
  
  # LIBGCCJIT_ABI_37
  _gcc_jit_context_new_array_type_u64
 +
 +# LIBGCCJIT_ABI_38
 +_gcc_jit_type_is_floating_point
++
++# LIBGCCJIT_ABI_39
++_gcc_jit_block_get_address
++_gcc_jit_block_end_with_indirect_jump
 diff --git a/gcc/jit/libgccjit.h b/gcc/jit/libgccjit.h
-index 08ba5f6..2247c99 100644
+index 08ba5f666..272085986 100644
 --- a/gcc/jit/libgccjit.h
 +++ b/gcc/jit/libgccjit.h
-@@ -1637,7 +1637,7 @@ gcc_jit_context_new_case (gcc_jit_context *ctxt,
+@@ -1455,16 +1455,31 @@ extern gcc_jit_rvalue *
+ gcc_jit_lvalue_get_address (gcc_jit_lvalue *lvalue,
+ 			    gcc_jit_location *loc);
+ 
++#define LIBGCCJIT_HAVE_gcc_jit_block_get_address
++
++/* Taking the address of a block; analogous to:
++     &&block
++   in C.
++
++   This API entrypoint was added in LIBGCCJIT_ABI_39; you can test for its
++   presence using
++      #ifdef LIBGCCJIT_HAVE_gcc_jit_block_get_address
++*/
++extern gcc_jit_rvalue *
++gcc_jit_block_get_address (gcc_jit_block *block,
++			   gcc_jit_location *loc);
++
+ #define LIBGCCJIT_HAVE_gcc_jit_lvalue_set_tls_model
+ 
+ /* Set the thread-local storage model of a global variable
+ 
+    This API entrypoint was added in LIBGCCJIT_ABI_17; you can test for its
+    presence using
+-     #ifdef LIBGCCJIT_HAVE_gcc_jit_lvalue_set_tls_model  */
++     #ifdef LIBGCCJIT_HAVE_gcc_jit_lvalue_set_tls_model
++*/
+ extern void
+ gcc_jit_lvalue_set_tls_model (gcc_jit_lvalue *lvalue,
+-			    enum gcc_jit_tls_model model);
++			      enum gcc_jit_tls_model model);
+ 
+ #define LIBGCCJIT_HAVE_gcc_jit_lvalue_set_link_section
+ 
+@@ -1592,6 +1607,32 @@ gcc_jit_block_end_with_jump (gcc_jit_block *block,
+ 			     gcc_jit_location *loc,
+ 			     gcc_jit_block *target);
+ 
++#define LIBGCCJIT_HAVE_gcc_jit_block_end_with_indirect_jump
++
++/* Terminate a block by adding an indirect jump to target_address.
++
++   All possible indirect jump targets must be constrained to a fixed array.
++
++   The candidate destination blocks must be listed in DESTINATIONS
++
++   (of length NUM_DESTINATIONS) so that libgccjit can validate block
++
++   reachability within the function.
++
++   This is roughly equivalent to this C code:
++
++      goto *target_address;
++
++   This API entrypoint was added in LIBGCCJIT_ABI_39; you can test for its
++   presence using
++      #ifdef LIBGCCJIT_HAVE_gcc_jit_block_end_with_indirect_jump.  */
++extern void
++gcc_jit_block_end_with_indirect_jump (gcc_jit_block *block,
++				      gcc_jit_location *loc,
++				      gcc_jit_rvalue *target_address,
++				      int num_destinations,
++				      gcc_jit_block **destinations);
++
+ /* Terminate a block by adding evaluation of an rvalue, returning the value.
+ 
+    This is roughly equivalent to this C code:
+@@ -1637,7 +1678,7 @@ gcc_jit_context_new_case (gcc_jit_context *ctxt,
  extern gcc_jit_object *
  gcc_jit_case_as_object (gcc_jit_case *case_);
  
@@ -3220,7 +4209,7 @@ index 08ba5f6..2247c99 100644
     a multiway branch.
  
     This is roughly equivalent to this C code:
-@@ -2094,6 +2094,12 @@ gcc_jit_function_type_get_param_type (gcc_jit_function_type *function_type,
+@@ -2094,6 +2135,12 @@ gcc_jit_function_type_get_param_type (gcc_jit_function_type *function_type,
  extern int
  gcc_jit_type_is_integral (gcc_jit_type *type);
  
@@ -3234,10 +4223,10 @@ index 08ba5f6..2247c99 100644
   * pointer.  */
  extern gcc_jit_type *
 diff --git a/gcc/jit/libgccjit.map b/gcc/jit/libgccjit.map
-index d4cb50d..78b6be9 100644
+index d4cb50d94..9412700a2 100644
 --- a/gcc/jit/libgccjit.map
 +++ b/gcc/jit/libgccjit.map
-@@ -344,3 +344,8 @@ LIBGCCJIT_ABI_37 {
+@@ -344,3 +344,14 @@ LIBGCCJIT_ABI_37 {
    global:
      gcc_jit_context_new_array_type_u64;
  } LIBGCCJIT_ABI_36;
@@ -3246,8 +4235,14 @@ index d4cb50d..78b6be9 100644
 +  global:
 +    gcc_jit_type_is_floating_point;
 +} LIBGCCJIT_ABI_37;
++
++LIBGCCJIT_ABI_39 {
++  global:
++    gcc_jit_block_get_address;
++    gcc_jit_block_end_with_indirect_jump;
++} LIBGCCJIT_ABI_38;
 diff --git a/gcc/testsuite/jit.dg/all-non-failing-tests.h b/gcc/testsuite/jit.dg/all-non-failing-tests.h
-index 1b4dbec..e8f8463 100644
+index 1b4dbec3f..f8202635e 100644
 --- a/gcc/testsuite/jit.dg/all-non-failing-tests.h
 +++ b/gcc/testsuite/jit.dg/all-non-failing-tests.h
 @@ -138,6 +138,13 @@
@@ -3264,7 +4259,21 @@ index 1b4dbec..e8f8463 100644
  /* test-compound-assignment.c */
  #define create_code create_code_compound_assignment
  #define verify_code verify_code_compound_assignment
-@@ -558,6 +565,9 @@ const struct testcase testcases[] = {
+@@ -262,6 +269,13 @@
+ #undef create_code
+ #undef verify_code
+ 
++/* test-indirect-jump.c */
++#define create_code create_code_indirect_jump
++#define verify_code verify_code_indirect_jump
++#include "test-indirect-jump.c"
++#undef create_code
++#undef verify_code
++
+ /* test-link-section-assembler.c: This can't be in the testcases array as it
+    doesn't have a verify_code implementation.  */
+ 
+@@ -558,6 +572,9 @@ const struct testcase testcases[] = {
    {"cast",
     create_code_cast,
     verify_code_cast},
@@ -3274,8 +4283,129 @@ index 1b4dbec..e8f8463 100644
    {"compound_assignment",
     create_code_compound_assignment,
     verify_code_compound_assignment},
+@@ -678,6 +695,9 @@ const struct testcase testcases[] = {
+   {"vector_perm",
+    create_code_vector_perm,
+    verify_code_vector_perm},
++  {"indirect_jump",
++   create_code_indirect_jump,
++   verify_code_indirect_jump},
+ };
+ 
+ const int num_testcases = (sizeof (testcases) / sizeof (testcases[0]));
+diff --git a/gcc/testsuite/jit.dg/jit.exp b/gcc/testsuite/jit.dg/jit.exp
+index 57b133b6d..2ef36559e 100644
+--- a/gcc/testsuite/jit.dg/jit.exp
++++ b/gcc/testsuite/jit.dg/jit.exp
+@@ -97,7 +97,7 @@ proc verify_exit_status { executable wres } {
+ #  @@ -113,8 +113,6 @@ proc host_execute {args} {
+ #       set timetol 0
+ #       set arguments ""
+-#   
++#
+ #  -    expect_before buffer_full { perror "Buffer full" }
+ #  -
+ #       if { [llength $args] == 0} {
+@@ -204,7 +204,7 @@ proc fixed_host_execute {args} {
+     if { [istarget *-*-darwin*] } {
+         set endline "\r(\r)*\n"
+     }
+-    
++
+     # Note that the logic here assumes that we cannot (validly) get single
+     # carriage return or line feed characters in the stream.  If those occur,
+     # it will stop any further matching.  We arange for the matching to be
+@@ -283,7 +283,7 @@ proc fixed_host_execute {args} {
+         verbose "wres: $wres" 2
+         verify_exit_status $executable $wres
+     }
+- 
++
+     if $run_under_valgrind {
+ 	upvar 2 name name
+ 	# Use xfail to report leaks, as libgccjit isn't yet clean of
+@@ -395,6 +395,14 @@ proc dg-jit-set-exe-params { args } {
+ proc jit-check-debug-info { obj_file cmds match } {
+     verbose "Checking debug info for $obj_file with match: $match"
+ 
++    if { [istarget *-*-darwin*] } {
++        # Most Darwin versions have no GDB installed, and the ones that do
++        # have a version that is too old for these tests.
++	set what [string trim [string map [list "\n" ""] [join $cmds "; "]]]
++	unsupported "[testname-for-summary]: debug info ($what): needs GDB:"
++	return
++    }
++
+     if { [catch {exec gdb -v} fid] } {
+         verbose "No gdb seems to be in path. Can't check debug info. Reporting 'unsupported'."
+         unsupported "No gdb seems to be in path. Can't check debug info"
+@@ -683,7 +691,7 @@ proc jit-dg-test { prog do_what extra_tool_flags } {
+     if $preserve_executables {
+ 	set output_file ""
+     }
+-    
++
+     return [list $comp_output $output_file]
+ }
+ 
+diff --git a/gcc/testsuite/jit.dg/test-alpha-reloc-sequence.c b/gcc/testsuite/jit.dg/test-alpha-reloc-sequence.c
+new file mode 100644
+index 000000000..871c94590
+--- /dev/null
++++ b/gcc/testsuite/jit.dg/test-alpha-reloc-sequence.c
+@@ -0,0 +1,37 @@
++/* { dg-do compile { target alpha*-*-linux* } } */
++
++#include <stdlib.h>
++#include <stdio.h>
++#include "libgccjit.h"
++
++#define TEST_COMPILING_TO_FILE
++#define OUTPUT_KIND GCC_JIT_OUTPUT_KIND_OBJECT_FILE
++#define OUTPUT_FILENAME "output-of-test-alpha-reloc-sequence.o"
++#include "harness.h"
++
++void
++create_code (gcc_jit_context *ctxt, void *user_data)
++{
++  gcc_jit_context_add_command_line_option (ctxt, "-fPIC");
++  gcc_jit_context_add_command_line_option (ctxt, "--param=ggc-min-expand=0");
++  gcc_jit_context_add_command_line_option (ctxt, "--param=ggc-min-heapsize=0");
++
++  gcc_jit_type *type = gcc_jit_context_get_type (ctxt, GCC_JIT_TYPE_LONG);
++  gcc_jit_param *param = gcc_jit_context_new_param (ctxt, NULL, type, "x");
++  gcc_jit_function *callee = gcc_jit_context_new_function (
++    ctxt, NULL, GCC_JIT_FUNCTION_IMPORTED, type, "callee", 1, &param, 0);
++  gcc_jit_lvalue *global = gcc_jit_context_new_global (
++    ctxt, NULL, GCC_JIT_GLOBAL_IMPORTED, type, "global");
++  param = gcc_jit_context_new_param (ctxt, NULL, type, "x");
++  gcc_jit_function *func = gcc_jit_context_new_function (
++    ctxt, NULL, GCC_JIT_FUNCTION_EXPORTED, type, "test_reloc", 1, &param, 0);
++  gcc_jit_rvalue *arg = gcc_jit_param_as_rvalue (param);
++  gcc_jit_rvalue *call = gcc_jit_context_new_call (ctxt, NULL, callee, 1, &arg);
++  gcc_jit_rvalue *sum = gcc_jit_context_new_binary_op (
++    ctxt, NULL, GCC_JIT_BINARY_OP_PLUS, type, call,
++    gcc_jit_lvalue_as_rvalue (global));
++  gcc_jit_block *block = gcc_jit_function_new_block (func, "entry");
++  gcc_jit_block_end_with_return (block, NULL, sum);
++}
++
++/* { dg-final { jit-verify-output-file-was-created "" } } */
+diff --git a/gcc/testsuite/jit.dg/test-bfloat16.c b/gcc/testsuite/jit.dg/test-bfloat16.c
+index 6aed39203..83553bc26 100644
+--- a/gcc/testsuite/jit.dg/test-bfloat16.c
++++ b/gcc/testsuite/jit.dg/test-bfloat16.c
+@@ -33,5 +33,6 @@ create_code (gcc_jit_context *ctxt, void *user_data)
+ }
+ 
+ /* { dg-final { jit-verify-output-file-was-created "" } } */
+-/* { dg-final { jit-verify-assembler-output ".value	16457" } } */
+-/* { dg-final { jit-verify-assembler-output ".size	foo, 2" } } */
++/* { dg-final { jit-verify-assembler-output ".value	16457" { target { ! *-*-darwin* } } } } */
++/* { dg-final { jit-verify-assembler-output ".size	foo, 2" { target { ! *-*-darwin* } } } } */
++/* { dg-final { jit-verify-assembler-output "\\.word\\s+16457" { target *-*-darwin* } } } */
 diff --git a/gcc/testsuite/jit.dg/test-cast.c b/gcc/testsuite/jit.dg/test-cast.c
-index 2b1e385..9492d14 100644
+index 2b1e385ae..9492d147a 100644
 --- a/gcc/testsuite/jit.dg/test-cast.c
 +++ b/gcc/testsuite/jit.dg/test-cast.c
 @@ -15,9 +15,17 @@ my_casts (int x)
@@ -3350,7 +4480,7 @@ index 2b1e385..9492d14 100644
  }
 diff --git a/gcc/testsuite/jit.dg/test-comparison.c b/gcc/testsuite/jit.dg/test-comparison.c
 new file mode 100644
-index 0000000..a7c4182
+index 000000000..a7c41826a
 --- /dev/null
 +++ b/gcc/testsuite/jit.dg/test-comparison.c
 @@ -0,0 +1,79 @@
@@ -3433,8 +4563,337 @@ index 0000000..a7c4182
 +{
 +  CHECK_NON_NULL (result);
 +}
+diff --git a/gcc/testsuite/jit.dg/test-error-block-address-global-init.c b/gcc/testsuite/jit.dg/test-error-block-address-global-init.c
+new file mode 100644
+index 000000000..1df8988ff
+--- /dev/null
++++ b/gcc/testsuite/jit.dg/test-error-block-address-global-init.c
+@@ -0,0 +1,79 @@
++#include <stdlib.h>
++#include <stdio.h>
++
++#include "libgccjit.h"
++#include "harness.h"
++
++void
++create_code (gcc_jit_context *ctxt, void *user_data)
++{
++  gcc_jit_type *void_type =
++    gcc_jit_context_get_type (ctxt, GCC_JIT_TYPE_VOID);
++  gcc_jit_type *void_ptr_type =
++    gcc_jit_context_get_type (ctxt, GCC_JIT_TYPE_VOID_PTR);
++
++  gcc_jit_function *fn =
++    gcc_jit_context_new_function (ctxt, NULL,
++				  GCC_JIT_FUNCTION_EXPORTED,
++				  void_type,
++				  "my_fn",
++				  0, NULL,
++				  0);
++  gcc_jit_block *block =
++    gcc_jit_function_new_block (fn, "target_block");
++
++  gcc_jit_rvalue *block_addr =
++    gcc_jit_block_get_address (block, NULL);
++
++  /* 1. Direct global initializer (should fail validation).  */
++  gcc_jit_lvalue *global_ptr =
++    gcc_jit_context_new_global (ctxt, NULL,
++				GCC_JIT_GLOBAL_EXPORTED,
++				void_ptr_type,
++				"global_ptr");
++  CHECK_VALUE (
++    gcc_jit_global_set_initializer_rvalue (global_ptr, block_addr),
++    NULL);
++
++  /* 2. Nested inside an array constructor (should fail validation).  */
++  gcc_jit_type *array_type =
++    gcc_jit_context_new_array_type (ctxt, NULL, void_ptr_type, 1);
++  gcc_jit_lvalue *global_table =
++    gcc_jit_context_new_global (ctxt, NULL,
++				GCC_JIT_GLOBAL_EXPORTED,
++				array_type,
++				"global_table");
++  gcc_jit_rvalue *ctor =
++    gcc_jit_context_new_array_constructor (ctxt, NULL,
++					   array_type,
++					   1, &block_addr);
++  CHECK_VALUE (
++    gcc_jit_global_set_initializer_rvalue (global_table, ctor),
++    NULL);
++
++  /* Consume ctor (and transitively block_addr) within my_fn so the
++     generated reproducer reads the variables and avoids
++     -Werror=unused-but-set-variable.  */
++  gcc_jit_block_add_eval (block, NULL, ctor);
++  gcc_jit_block_end_with_void_return (block, NULL);
++}
++
++void
++verify_code (gcc_jit_context *ctxt, gcc_jit_result *result)
++{
++  CHECK_VALUE (result, NULL);
++
++  CHECK_STRING_VALUE (
++    gcc_jit_context_get_first_error (ctxt),
++    "gcc_jit_global_set_initializer_rvalue:"
++    " rvalue &&target_block (type: void *)"
++    " has scope limited to function my_fn"
++    " but was used in initializer for global global_ptr");
++
++  CHECK_STRING_VALUE (
++    gcc_jit_context_get_last_error (ctxt),
++    "gcc_jit_global_set_initializer_rvalue:"
++    " rvalue &&target_block (type: void *)"
++    " has scope limited to function my_fn"
++    " but was used in initializer for global global_table");
++}
+diff --git a/gcc/testsuite/jit.dg/test-error-indirect-jump.c b/gcc/testsuite/jit.dg/test-error-indirect-jump.c
+new file mode 100644
+index 000000000..8f40a3738
+--- /dev/null
++++ b/gcc/testsuite/jit.dg/test-error-indirect-jump.c
+@@ -0,0 +1,112 @@
++#include <stdlib.h>
++#include <stdio.h>
++
++#include "libgccjit.h"
++#include "harness.h"
++
++void
++create_code (gcc_jit_context *ctxt, void *user_data)
++{
++  /* Let's try to trigger every validation error on
++     gcc_jit_block_get_address and gcc_jit_block_end_with_indirect_jump.  */
++  gcc_jit_type *void_type =
++    gcc_jit_context_get_type (ctxt, GCC_JIT_TYPE_VOID);
++  gcc_jit_type *int_type =
++    gcc_jit_context_get_type (ctxt, GCC_JIT_TYPE_INT);
++
++  gcc_jit_function *fn1 =
++    gcc_jit_context_new_function (ctxt, NULL,
++				  GCC_JIT_FUNCTION_EXPORTED,
++				  void_type,
++				  "fn1",
++				  0, NULL,
++				  0);
++  gcc_jit_block *b_fn1 =
++    gcc_jit_function_new_block (fn1, "b_fn1");
++
++  gcc_jit_function *fn2 =
++    gcc_jit_context_new_function (ctxt, NULL,
++				  GCC_JIT_FUNCTION_EXPORTED,
++				  void_type,
++				  "fn2",
++				  0, NULL,
++				  0);
++  gcc_jit_block *b_fn2 =
++    gcc_jit_function_new_block (fn2, "b_fn2");
++
++  /* 1. Non-pointer target_address.  */
++  gcc_jit_rvalue * non_ptr =
++    gcc_jit_context_new_rvalue_from_int (ctxt, int_type, 42);
++  gcc_jit_block_end_with_indirect_jump (b_fn1, NULL, non_ptr, 0, NULL);
++  CHECK_STRING_VALUE (
++    gcc_jit_context_get_last_error (ctxt),
++    "gcc_jit_block_end_with_indirect_jump:"
++    " target_address: (int)42 is not of a pointer type");
++
++  /* 2. Negative num_destinations.  */
++  gcc_jit_rvalue *addr_fn1 = gcc_jit_block_get_address (b_fn1, NULL);
++  gcc_jit_block_end_with_indirect_jump (b_fn1, NULL, addr_fn1, -1, NULL);
++  CHECK_STRING_VALUE (
++    gcc_jit_context_get_last_error (ctxt),
++    "gcc_jit_block_end_with_indirect_jump: num_destinations < 0");
++
++  /* 3. NULL destinations array when num_destinations > 0.  */
++  gcc_jit_block_end_with_indirect_jump (b_fn1, NULL, addr_fn1, 1, NULL);
++  CHECK_STRING_VALUE (
++    gcc_jit_context_get_last_error (ctxt),
++    "gcc_jit_block_end_with_indirect_jump: NULL destinations");
++
++  /* 4. NULL element in destinations array.  */
++  gcc_jit_block *null_dests[1] = { NULL };
++  gcc_jit_block_end_with_indirect_jump (b_fn1, NULL, addr_fn1, 1, null_dests);
++  CHECK_STRING_VALUE (
++    gcc_jit_context_get_last_error (ctxt),
++    "gcc_jit_block_end_with_indirect_jump:"
++    " NULL destination block at index 0");
++
++  /* 5. Destination block in wrong function.  */
++  gcc_jit_block *wrong_fn_dests[1] = { b_fn2 };
++  gcc_jit_block_end_with_indirect_jump (b_fn1, NULL, addr_fn1, 1,
++					wrong_fn_dests);
++  CHECK_STRING_VALUE (
++    gcc_jit_context_get_last_error (ctxt),
++    "gcc_jit_block_end_with_indirect_jump:"
++    " destination block 0 (b_fn2) is not in the same function"
++    " (function fn2) as source block b_fn1");
++
++  /* Terminate b_fn1 cleanly so function validation doesn't overwrite
++     last_error with an "unterminated block" error during compile.  */
++  gcc_jit_block_end_with_void_return (b_fn1, NULL);
++
++  /* 6. Cross-function block address (addr_fn1 used inside fn2).  */
++  gcc_jit_block *fn2_dests[1] = { b_fn2 };
++  gcc_jit_block_end_with_indirect_jump (b_fn2, NULL, addr_fn1, 1,
++					fn2_dests);
++
++  CHECK_STRING_VALUE (
++    gcc_jit_context_get_last_error (ctxt),
++    "gcc_jit_block_end_with_indirect_jump:"
++    " rvalue &&b_fn1 (type: void *) has scope limited to function fn1"
++    " but was used within function fn2"
++    " (in statement: goto *&&b_fn1;)");
++}
++
++void
++verify_code (gcc_jit_context *ctxt, gcc_jit_result *result)
++{
++  CHECK_VALUE (result, NULL);
++
++  CHECK_STRING_VALUE (
++    gcc_jit_context_get_first_error (ctxt),
++    "gcc_jit_block_end_with_indirect_jump:"
++    " target_address: (int)42 is not of a pointer type");
++
++  /* Verify that using a block address from fn1 inside fn2 was caught
++     by verify_valid_within_stmt.  */
++  CHECK_STRING_VALUE (
++    gcc_jit_context_get_last_error (ctxt),
++    "gcc_jit_block_end_with_indirect_jump:"
++    " rvalue &&b_fn1 (type: void *) has scope limited to function fn1"
++    " but was used within function fn2"
++    " (in statement: goto *&&b_fn1;)");
++}
+diff --git a/gcc/testsuite/jit.dg/test-indirect-jump.c b/gcc/testsuite/jit.dg/test-indirect-jump.c
+new file mode 100644
+index 000000000..f464a6edb
+--- /dev/null
++++ b/gcc/testsuite/jit.dg/test-indirect-jump.c
+@@ -0,0 +1,109 @@
++#include <stdlib.h>
++#include <stdio.h>
++
++#include "libgccjit.h"
++#include "harness.h"
++
++void
++create_code (gcc_jit_context *ctxt, void *user_data)
++{
++  /* Let's try to inject the equivalent of:
++     int
++     test_indirect_jump (int idx)
++     {
++       void *targets[3];
++       targets[0] = &&b_zero;
++       targets[1] = &&b_one;
++       targets[2] = &&b_two;
++       goto *targets[idx];
++
++     b_zero:
++       return 10;
++     b_one:
++       return 20;
++     b_two:
++       return 30;
++     }
++  */
++  gcc_jit_type *int_type =
++    gcc_jit_context_get_type (ctxt, GCC_JIT_TYPE_INT);
++  gcc_jit_type *void_ptr_type =
++    gcc_jit_context_get_type (ctxt, GCC_JIT_TYPE_VOID_PTR);
++  gcc_jit_type *array_type =
++    gcc_jit_context_new_array_type (ctxt, NULL, void_ptr_type, 3);
++
++  gcc_jit_param *param_idx =
++    gcc_jit_context_new_param (ctxt, NULL, int_type, "idx");
++  gcc_jit_function *func =
++    gcc_jit_context_new_function (ctxt, NULL,
++				  GCC_JIT_FUNCTION_EXPORTED,
++				  int_type,
++				  "test_indirect_jump",
++				  1, &param_idx,
++				  0);
++
++  gcc_jit_block *b_entry = gcc_jit_function_new_block (func, "entry");
++  gcc_jit_block *b_zero = gcc_jit_function_new_block (func, "b_zero");
++  gcc_jit_block *b_one = gcc_jit_function_new_block (func, "b_one");
++  gcc_jit_block *b_two = gcc_jit_function_new_block (func, "b_two");
++
++  gcc_jit_lvalue *targets =
++    gcc_jit_function_new_local (func, NULL, array_type, "targets");
++
++  gcc_jit_block *blocks[3] = { b_zero, b_one, b_two };
++  for (int i = 0; i < 3; i++)
++    {
++      gcc_jit_rvalue *idx_val =
++	gcc_jit_context_new_rvalue_from_int (ctxt, int_type, i);
++      gcc_jit_lvalue *elem =
++	gcc_jit_context_new_array_access (ctxt, NULL,
++					  gcc_jit_lvalue_as_rvalue (targets),
++					  idx_val);
++      gcc_jit_rvalue *blk_addr =
++	gcc_jit_block_get_address (blocks[i], NULL);
++      gcc_jit_block_add_assignment (b_entry, NULL, elem, blk_addr);
++    }
++
++  /* void *target_addr = targets[idx]; */
++  gcc_jit_lvalue *selected_elem =
++    gcc_jit_context_new_array_access (ctxt, NULL,
++				      gcc_jit_lvalue_as_rvalue (targets),
++				      gcc_jit_param_as_rvalue (param_idx));
++
++  /* goto *targets[idx]; */
++  gcc_jit_block_end_with_indirect_jump (
++    b_entry, NULL,
++    gcc_jit_lvalue_as_rvalue (selected_elem),
++    3, blocks);
++
++  /* b_zero: return 10; */
++  gcc_jit_block_end_with_return (
++    b_zero, NULL,
++    gcc_jit_context_new_rvalue_from_int (ctxt, int_type, 10));
++
++  /* b_one: return 20; */
++  gcc_jit_block_end_with_return (
++    b_one, NULL,
++    gcc_jit_context_new_rvalue_from_int (ctxt, int_type, 20));
++
++  /* b_two: return 30; */
++  gcc_jit_block_end_with_return (
++    b_two, NULL,
++    gcc_jit_context_new_rvalue_from_int (ctxt, int_type, 30));
++}
++
++void
++verify_code (gcc_jit_context *ctxt, gcc_jit_result *result)
++
++{
++  typedef int (*fn_type) (int);
++  CHECK_NON_NULL (result);
++
++  fn_type test_indirect_jump =
++    (fn_type)gcc_jit_result_get_code (result, "test_indirect_jump");
++  CHECK_NON_NULL (test_indirect_jump);
++
++  CHECK_VALUE (test_indirect_jump (0), 10);
++  CHECK_VALUE (test_indirect_jump (1), 20);
++  CHECK_VALUE (test_indirect_jump (2), 30);
++}
+diff --git a/gcc/testsuite/jit.dg/test-readonly.c b/gcc/testsuite/jit.dg/test-readonly.c
+index 554fa0bad..8dfa58361 100644
+--- a/gcc/testsuite/jit.dg/test-readonly.c
++++ b/gcc/testsuite/jit.dg/test-readonly.c
+@@ -35,4 +35,5 @@ create_code (gcc_jit_context *ctxt, void *user_data)
+ }
+ 
+ /* { dg-final { jit-verify-output-file-was-created "" } } */
+-/* { dg-final { jit-verify-assembler-output ".section\t.rodata" } } */
++/* { dg-final { jit-verify-assembler-output ".section\t.rodata" { target { ! *-*-darwin* } } } } */
++/* { dg-final { jit-verify-assembler-output "\\.const" { target *-*-darwin* } } } */
 diff --git a/gcc/testsuite/jit.dg/test-reflection.c b/gcc/testsuite/jit.dg/test-reflection.c
-index afa76ff..a8c5dea 100644
+index afa76ff81..a8c5dea81 100644
 --- a/gcc/testsuite/jit.dg/test-reflection.c
 +++ b/gcc/testsuite/jit.dg/test-reflection.c
 @@ -24,15 +24,68 @@ verify_code (gcc_jit_context *ctxt, gcc_jit_result *result)
@@ -3530,7 +4989,7 @@ index afa76ff..a8c5dea 100644
    CHECK (!gcc_jit_type_dyncast_vector(double_type));
    gcc_jit_type *vec_type = gcc_jit_type_get_vector (double_type, 4);
 diff --git a/gcc/testsuite/jit.dg/test-types.c b/gcc/testsuite/jit.dg/test-types.c
-index 8573711..e5c2b77 100644
+index 8573711cf..e5c2b7711 100644
 --- a/gcc/testsuite/jit.dg/test-types.c
 +++ b/gcc/testsuite/jit.dg/test-types.c
 @@ -9,6 +9,8 @@
