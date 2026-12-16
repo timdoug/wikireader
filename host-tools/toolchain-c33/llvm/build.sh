@@ -1,6 +1,6 @@
 #!/bin/sh
 # Build the C33 LLVM toolchain -- clang, lld, llvm-mc, llvm-objdump and the
-# binary tools -- from the llvm-project 23.1.7 tarball, files/ (the C33
+# binary tools -- from the llvm-project 23.1.8 tarball, files/ (the C33
 # target and its clang and lld parts) and patches/ (its changes to
 # upstream's files):
 #
@@ -18,7 +18,7 @@ set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 mkdir -p "${1:-$here/../work}"
 work=$(cd "${1:-$here/../work}" && pwd)
-version=23.1.7
+version=23.1.8
 tarball=llvm-project-$version.src.tar.xz
 src=$work/llvm-src
 build=$work/llvm-build
@@ -29,7 +29,7 @@ link_jobs=${LINK_JOBS:-2}
 "$here/../../fetch-verified.sh" \
 	"https://github.com/llvm/llvm-project/releases/download/llvmorg-$version/$tarball" \
 	"$work/$tarball" \
-	dad1251bcc0b96000c6dc68097b571b7de9794cb77c30c0adbd35d297de6923c
+	3c29e3e3f31b01df916fabbbf3590bb1901e6e88f96daa1891f9722a33916433
 
 PREPARE_SOURCE_MEMBERS="llvm clang lld compiler-rt runtimes libunwind libcxxabi libcxx cmake third-party libc" \
 	"$here/../tools/prepare-source.sh" "$src" "$work/$tarball" \

@@ -1,6 +1,6 @@
 # LLVM for the C33
 
-An LLVM 23.1.7 back end for the Seiko Epson S1C33 PE core, with clang, the
+An LLVM 23.1.8 back end for the Seiko Epson S1C33 PE core, with clang, the
 integrated assembler, lld and compiler-rt's builtins. On Linux the
 toolchain also builds C++ with libc++, libc++abi and libunwind. It uses
 GCC's C33 ABI (`../gcc/ABI.md`).

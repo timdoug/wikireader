@@ -21,7 +21,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../../.." && pwd)
 work=$(cd "${1:-$here/../work}" && pwd)
 bin=${LLVM_BIN:-$work/llvm-build/bin}
-src=$work/llvm-project-23.1.7
+src=$work/llvm-project-23.1.8
 [ -d "$src" ] || src=$work/llvm-src
 out=$work/llvm-runtimes
 target=--target=c33-unknown-elf
