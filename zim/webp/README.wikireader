@@ -3,7 +3,7 @@ Portable libwebp decoder for the WikiReader
 
 This directory contains the decoder-only subset of libwebp from
 https://chromium.googlesource.com/webm/libwebp at main, commit
-`5eddebf239648449cbf97dc73ede61e4eddf58ae` (2026-11-23), with the reader's
+`e90d9837b42f6c50c988edf0f85c24328fd1703a` (2026-12-16), with the reader's
 C33 changes applied: luma-only output, the IVRAM overlay sections, the
 three-byte bit-reader refill, no gamma-compressed chroma (it needs pow()),
 rescaler row loops that keep the scaling fields in registers, and irow/frow
