@@ -3,3 +3,6 @@ CONFIG_ROMAPI=n
 # Not needed in the flasher; keeps the RAM image small (see main.c).
 CONFIG_COREDUMP=n
 CONFIG_DEBUG=n
+CONFIG_CHERRYUSB=y
+CONFIG_CHERRYUSB_DEVICE=y
+CONFIG_CHERRYUSB_DEVICE_CDC_ACM=y

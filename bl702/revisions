@@ -5,5 +5,6 @@
 # fetch.sh clones each of these into the work tree, checks the revision out,
 # applies patches/<name>.patch and copies overlay/<name>/ over the result.
 
-bouffalo_sdk     https://github.com/bouffalolab/bouffalo_sdk.git    6ebf1d053287e0417bb37e2322dfda9665febf86  # v2.3.16
+bouffalo_sdk     https://github.com/bouffalolab/bouffalo_sdk.git    c789267800a3bf9dd4a5d1514791a9a9562c002b  # v2.3.41
 bl616_dirtyjtag  https://github.com/pepijndevos/bl616_dirtyjtag.git  a90cc4c43b2d704b49e2897aac2b2711b6867435
+picolibc         https://github.com/picolibc/picolibc.git           f7edb0869e64b9d687f46961adeef7154921fe92  # 1.8.11

@@ -1,9 +1,5 @@
 cmake_minimum_required(VERSION 3.15)
 
-set(CONFIG_CHERRYUSB 1)
-set(CONFIG_CHERRYUSB_DEVICE 1)
-set(CONFIG_CHERRYUSB_DEVICE_CDC_ACM 1)
-
 find_package(bouffalo_sdk REQUIRED HINTS $ENV{BL_SDK_BASE})
 
 # The USB device driver and CherryUSB configuration come from the patched

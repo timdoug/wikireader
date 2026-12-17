@@ -1,29 +1,59 @@
-diff --git a/cmake/toolchain.cmake b/cmake/toolchain.cmake
-index 43ddbb1f..06213951 100644
---- a/cmake/toolchain.cmake
-+++ b/cmake/toolchain.cmake
-@@ -12,6 +12,9 @@ if(CCACHE_PROGRAM)
-   message(STATUS "Enable ccache")
- endif()
+diff --git a/bsp/board/bl702dk/bl702_ram.ld b/bsp/board/bl702dk/bl702_ram.ld
+index 7d42f177..2bf5e080 100644
+--- a/bsp/board/bl702dk/bl702_ram.ld
++++ b/bsp/board/bl702dk/bl702_ram.ld
+@@ -30,6 +30,8 @@ MEMORY
+ SECTIONS
+ {
+     PROVIDE(__metal_chicken_bit = 0);
++    /* RAM images do not reserve BLE exchange memory (EM). */
++    PROVIDE(__LD_CONFIG_EM_SEL = 0);
  
-+# Bare-metal target; without this a macOS host adds Darwin linker flags
-+set(CMAKE_SYSTEM_NAME Generic)
+     .fw_header :
+     {
+@@ -77,7 +79,7 @@ SECTIONS
+         __sysinit_array_start = .;
+         KEEP(*(SORT_BY_NAME(.sysinit.*)))
+         __sysinit_array_stop = .;
+-    } > ram_memory
++    } > code_memory
+ 
+     . = ALIGN(4);
+     __itcm_load_addr = .;
+@@ -138,7 +140,20 @@ SECTIONS
+     ASSERT(__StackLimit >= __tcm_data_end__, "region RAM overflowed with stack")
+     /*************************************************************************/
+ 
+-    __ram_load_addr = __dtcm_load_addr + SIZEOF(.dtcm_region);
++    __system_ram_load_addr = __dtcm_load_addr + SIZEOF(.dtcm_region);
 +
- # specify cross compilers and tools
- SET(CMAKE_C_COMPILER ${CROSS_COMPILE}gcc${TOOLCHAIN_SUFFIX} CACHE INTERNAL "")
- SET(CMAKE_CXX_COMPILER ${CROSS_COMPILE}g++${TOOLCHAIN_SUFFIX} CACHE INTERNAL "")
++    .system_ram_data_region : AT (__system_ram_load_addr)
++    {
++        . = ALIGN(4);
++        __system_ram_data_start__ = .;
++
++        *(.system_ram)
++
++        . = ALIGN(4);
++        __system_ram_data_end__ = .;
++    } > ram_memory
++
++    __ram_load_addr = __system_ram_load_addr + SIZEOF(.system_ram_data_region);
+ 
+     /* Data section */
+     RAM_DATA : AT (__ram_load_addr)
 diff --git a/drivers/lhal/CMakeLists.txt b/drivers/lhal/CMakeLists.txt
-index 9ab293b4..79481e86 100644
+index a2ca4a21..35b53f03 100644
 --- a/drivers/lhal/CMakeLists.txt
 +++ b/drivers/lhal/CMakeLists.txt
-@@ -245,7 +245,7 @@ if(CPU_ID)
+@@ -194,7 +194,7 @@ if(CPU_ID)
      sdk_add_compile_definitions(-DCPU_${CPU_ID_NAME})
  endif()
  
--if((NOT ("${CPU_ID}" STREQUAL "d0")) AND (NOT ("${CPU_ID}" STREQUAL "lp")))
-+if(CONFIG_BFLB_PKA_BLOB AND (NOT ("${CPU_ID}" STREQUAL "d0")) AND (NOT ("${CPU_ID}" STREQUAL "lp")))
-     if("${CPU_MODEL}" STREQUAL "a1")
-         sdk_add_static_library(src/pka/libpka_${CHIP}_a1.a)
+-if((NOT ("${CPU_ID}" STREQUAL "d0")) AND (NOT ("${CPU_ID}" STREQUAL "lp")) AND (NOT ("${CHIP}" STREQUAL "bl602p")))
++if(CONFIG_BFLB_PKA_BLOB AND (NOT ("${CPU_ID}" STREQUAL "d0")) AND (NOT ("${CPU_ID}" STREQUAL "lp")) AND (NOT ("${CHIP}" STREQUAL "bl602p")))
+     if("${CPU_MODEL}" STREQUAL "b0")
+         sdk_add_static_library(src/pka/libpka_${CHIP}_b0.a)
      else()
 diff --git a/drivers/soc/bl702/std/src/bl702_glb.c b/drivers/soc/bl702/std/src/bl702_glb.c
 index 1336436c..8ecf16f1 100644
@@ -123,16 +153,3 @@ index eda63e1b..6eda704f 100644
              tmpVal = BL_SET_REG_BIT(tmpVal, PDS_RC32M_EXT_CODE_EN);
              BL_WR_REG(PDS_BASE, PDS_RC32M_CTRL0, tmpVal);
              BL702_Delay_US(2);
-diff --git a/drivers/soc/bl702/std/startup/start.S b/drivers/soc/bl702/std/startup/start.S
-index fd95ddbc..6c7b17d9 100644
---- a/drivers/soc/bl702/std/startup/start.S
-+++ b/drivers/soc/bl702/std/startup/start.S
-@@ -52,7 +52,7 @@ __start:
-     /* Intial the mtvt, MUST BE 64 bytes aligned*/
-     .weak __Vectors
-     la t0, __Vectors
--    csrw mtvt, t0
-+    csrw 0x307, t0  /* mtvt (CLIC); upstream binutils lacks the name */
- 
- #ifdef __riscv_float_abi_single
-     /* deal with FP */

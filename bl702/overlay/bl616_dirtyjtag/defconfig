@@ -1,2 +1,8 @@
 # Build the SDK drivers from source instead of jumping into the mask ROM.
 CONFIG_ROMAPI=n
+# Kconfig symbols of the SDK; the set() calls in CMakeLists.txt apply only
+# to SDK releases before the Kconfig build.
+CONFIG_FREERTOS=y
+CONFIG_CHERRYUSB=y
+CONFIG_CHERRYUSB_DEVICE=y
+CONFIG_CHERRYUSB_DEVICE_CDC_ACM=y

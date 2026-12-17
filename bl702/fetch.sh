@@ -11,6 +11,7 @@
 #     bl616_dirtyjtag   pepijndevos/bl616_dirtyjtag
 #                                 + patches/bl616_dirtyjtag.patch
 #                                 + overlay/bl616_dirtyjtag
+#     picolibc          picolibc/picolibc (the C library of the SDK)
 #
 # Re-running is safe: an applied patch is detected and skipped. A tree with
 # local edits is left alone unless --force is given.
