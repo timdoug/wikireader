@@ -1,0 +1,5 @@
+# From https://lists.freedesktop.org/archives/mesa-announce/2011-November/000027.html
+md5  0837c52698fe3252369c3fdb5195afcc  MesaLib-7.11.2.tar.bz2
+# Locally computed
+sha256  57746aa8c60bc6f5596ec6c6c7274de40fa12edce5ec33fe899e704fa00b5357  MesaLib-7.11.2.tar.bz2
+sha256  0748c5da40bbebce82ef257a8042f12597394acd7f701cd58dab763899cd2eb2  docs/license.html

@@ -1157,6 +1157,16 @@ in the server's built-in 5x8 font, with the on-screen keyboard below it,
 typing into it. The root menu's Xterm entry opens another 22-row interactive
 shell, and its Keyboard entry another keyboard.
 
+OpenGL comes from Mesa 7.11 (`buildroot/external/package/mesa7`), the last
+release with an xlib driver that dithers to a one-bit display: libGL draws
+with the software rasterizer into an XImage, so the server is built without
+GLX. `startx /usr/bin/glxgears -geometry 240x208+0+0` runs the gears at
+2.5 to 3.5 s a frame in wremu. The patches in `patches/mesa7` port the
+generators of the GLSL builtins to Python 3, run a builtin compiler built for
+the build machine, and let the build cap textures at 256 pixels and vertex
+runs at 256 vertices, so the buffers fit in the RAM. libstdc++ is linked
+into libGL, which keeps the 2.2 MB shared library out of RAM.
+
 The keyboard is xvkbd, Buildroot's package, started by `xkeyboard [WINDOW]`
 with its own layout (`XVkbd-wikireader`, an app-defaults customization): the
 console keyboard's four rows of ten across the bottom 88 rows, in the

@@ -1,0 +1,7 @@
+config BR2_PACKAGE_GLXGEARS
+	bool "glxgears"
+	depends on BR2_PACKAGE_MESA7
+	help
+	  glxgears from the Mesa demos.
+
+	  https://gitlab.freedesktop.org/mesa/demos

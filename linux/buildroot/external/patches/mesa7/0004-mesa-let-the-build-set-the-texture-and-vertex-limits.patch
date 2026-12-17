@@ -1,0 +1,52 @@
+From: Tim Douglas <me@timdoug.com>
+Subject: [PATCH] mesa: let the build set the texture and vertex limits
+
+--with-max-width and --with-max-height set MAX_WIDTH and MAX_HEIGHT, but
+the texture limits stay at 16384 pixels, and check_context_limits()
+asserts that the largest texture fits in MAX_WIDTH. MAX_TEXTURE_LEVELS,
+MAX_3D_TEXTURE_LEVELS, MAX_CUBE_TEXTURE_LEVELS and MAX_TEXTURE_RECT_SIZE
+are now defined only where the build leaves them undefined, and so is
+MAX_ARRAY_LOCK_SIZE, which sizes the vertex buffers of the software
+pipeline: 3000 vertices make one 1.4 MB block for swrast_setup.
+
+Signed-off-by: Tim Douglas <me@timdoug.com>
+Upstream: N/A, Mesa 7.11 is long unmaintained
+---
+diff --git a/src/mesa/main/config.h b/src/mesa/main/config.h
+--- a/src/mesa/main/config.h
++++ b/src/mesa/main/config.h
+@@ -101,16 +101,24 @@
+ #define MAX_TEXTURE_MBYTES 1024
+ 
+ /** Number of 1D/2D texture mipmap levels */
++#ifndef MAX_TEXTURE_LEVELS
+ #define MAX_TEXTURE_LEVELS 15
++#endif
+ 
+ /** Number of 3D texture mipmap levels */
++#ifndef MAX_3D_TEXTURE_LEVELS
+ #define MAX_3D_TEXTURE_LEVELS 15
++#endif
+ 
+ /** Number of cube texture mipmap levels - GL_ARB_texture_cube_map */
++#ifndef MAX_CUBE_TEXTURE_LEVELS
+ #define MAX_CUBE_TEXTURE_LEVELS 15
++#endif
+ 
+ /** Maximum rectangular texture size - GL_NV_texture_rectangle */
++#ifndef MAX_TEXTURE_RECT_SIZE
+ #define MAX_TEXTURE_RECT_SIZE 16384
++#endif
+ 
+ /** Maximum number of layers in a 1D or 2D array texture - GL_MESA_texture_array */
+ #define MAX_ARRAY_TEXTURE_LAYERS 64
+@@ -168,7 +176,9 @@
+ #endif
+ 
+ /** Maxmimum size for CVA.  May be overridden by the drivers.  */
++#ifndef MAX_ARRAY_LOCK_SIZE
+ #define MAX_ARRAY_LOCK_SIZE 3000
++#endif
+ 
+ /** Subpixel precision for antialiasing, window coordinate snapping */
+ #define SUB_PIXEL_BITS 4

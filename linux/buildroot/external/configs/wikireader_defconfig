@@ -80,6 +80,10 @@ BR2_PACKAGE_XAPP_TWM=y
 BR2_PACKAGE_WR_XTERM=y
 # An on-screen keyboard for X, laid out as the console's (xkeyboard).
 BR2_PACKAGE_XVKBD=y
+# OpenGL: the xlib driver of Mesa 7.11, dithered to the one-bit display, and
+# glxgears.
+BR2_PACKAGE_MESA7=y
+BR2_PACKAGE_GLXGEARS=y
 # C compilers on the device: TinyCC, and PCC with GNU as and ld, with
 # musl's headers and start files.
 BR2_PACKAGE_TINYCC=y

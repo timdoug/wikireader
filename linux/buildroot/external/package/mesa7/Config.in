@@ -1,0 +1,15 @@
+config BR2_PACKAGE_MESA7
+	bool "mesa7"
+	depends on BR2_PACKAGE_XORG7
+	depends on BR2_INSTALL_LIBSTDCPP
+	depends on BR2_TOOLCHAIN_HAS_THREADS
+	depends on !BR2_PACKAGE_MESA3D
+	select BR2_PACKAGE_XLIB_LIBX11
+	select BR2_PACKAGE_XLIB_LIBXEXT
+	help
+	  Mesa 7.11, the last release with an xlib driver that dithers
+	  to a one-bit display: libGL draws with the software rasterizer
+	  into an XImage and emulates GLX in the client, so the X server
+	  is built without GLX.
+
+	  https://archive.mesa3d.org/older-versions/7.x/
