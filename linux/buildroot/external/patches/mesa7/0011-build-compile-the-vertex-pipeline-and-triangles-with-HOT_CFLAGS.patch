@@ -1,0 +1,45 @@
+From: Tim Douglas <me@timdoug.com>
+Subject: [PATCH] build: compile the vertex pipeline and triangles with HOT_CFLAGS
+
+A build for a small machine optimizes for size, but the vertex transform,
+lighting, clip test, vertex emit and triangle setup run for every vertex
+and triangle, and on the Epson C33 -O2 runs them about a fifth faster
+than -Os. HOT_CFLAGS, empty by default, is added to the flags of those
+objects, so a build can take -O2 for them and keep -Os for the rest of
+libGL.
+
+Signed-off-by: Tim Douglas <me@timdoug.com>
+Upstream: N/A, Mesa 7.11 is long unmaintained
+---
+diff --git a/src/mesa/Makefile b/src/mesa/Makefile
+--- a/src/mesa/Makefile
++++ b/src/mesa/Makefile
+@@ -36,6 +36,14 @@ DRICORE_CFLAGS := $(LLVM_CFLAGS) $(DRI_CFLAGS)
+ MESA_CXXFLAGS := $(LLVM_CFLAGS) $(CXXFLAGS)
+ DRICORE_CXXFLAGS := $(LLVM_CFLAGS) $(DRI_CXXFLAGS)
+ 
++# The vertex pipeline and the triangle setup, which a build optimized for
++# size can compile with HOT_CFLAGS, such as -O2.
++MESA_HOT_OBJECTS := math/m_xform.o tnl/t_vb_light.o tnl/t_vertex.o \
++	tnl/t_vertex_generic.o tnl/t_vb_render.o tnl/t_draw.o \
++	tnl/t_pipeline.o swrast_setup/ss_triangle.o swrast/s_triangle.o \
++	vbo/vbo_save_draw.o
++$(MESA_HOT_OBJECTS): MESA_CFLAGS += $(HOT_CFLAGS)
++
+ define mesa-cc-c
+ 	@mkdir -p $(dir $@)
+ 	$(CC) -c -o $@ $< $($(1)_CPPFLAGS) $($(1)_CFLAGS)
+diff --git a/src/mesa/drivers/x11/Makefile b/src/mesa/drivers/x11/Makefile
+--- a/src/mesa/drivers/x11/Makefile
++++ b/src/mesa/drivers/x11/Makefile
+@@ -55,6 +55,10 @@ endif
+ .c.o:
+ 	$(CC) -c $(INCLUDE_DIRS) $(CFLAGS) $< -o $@
+ 
++# The triangles and spans, which a build optimized for size can compile
++# with HOT_CFLAGS, such as -O2.
++xm_tri.o xm_span.o: CFLAGS += $(HOT_CFLAGS)
++
+ 
+ default: $(TOP)/$(LIB_DIR)/$(GL_LIB_NAME)
+ 

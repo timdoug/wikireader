@@ -1,0 +1,86 @@
+From: Tim Douglas <me@timdoug.com>
+Subject: [PATCH] tnl: reuse the results for a repeated normal
+
+Flat-shaded faces repeat one normal over all of their vertices, and a
+quad strip of a smooth surface repeats each normal twice. When the bits
+of a normal match the normal of the vertex before, normalize_normals
+copies the previous normalized vector and light_fast_rgba_single copies
+the previous colors, so the results are identical. In glxgears four
+normals in five repeat, so on a CPU without an FPU this removes most of
+the float work of both stages.
+
+Signed-off-by: Tim Douglas <me@timdoug.com>
+Upstream: N/A, Mesa 7.11 is long unmaintained
+---
+diff --git a/src/mesa/main/macros.h b/src/mesa/main/macros.h
+--- a/src/mesa/main/macros.h
++++ b/src/mesa/main/macros.h
+@@ -403,6 +403,14 @@ do {                                    \
+     (a)[2] == (b)[2])
+ 
+ /** Copy a 3-element vector */
++/** Whether two 3-element float vectors hold the same bits */
++static INLINE GLboolean
++SAME_BITS_3V(const GLfloat *a, const GLfloat *b)
++{
++   const fi_type *x = (const fi_type *) a, *y = (const fi_type *) b;
++   return ((x[0].i ^ y[0].i) | (x[1].i ^ y[1].i) | (x[2].i ^ y[2].i)) == 0;
++}
++
+ #define COPY_3V( DST, SRC )         \
+ do {                                \
+    (DST)[0] = (SRC)[0];             \
+diff --git a/src/mesa/math/m_norm_tmp.h b/src/mesa/math/m_norm_tmp.h
+--- a/src/mesa/math/m_norm_tmp.h
++++ b/src/mesa/math/m_norm_tmp.h
+@@ -318,9 +318,17 @@ TAG(normalize_normals)( const GLmatrix *mat,
+       }
+    }
+    else {
++      const GLfloat *prev = NULL;
+       STRIDE_LOOP {
+ 	 const GLfloat x = from[0], y = from[1], z = from[2];
+-	 GLdouble len = x * x + y * y + z * z;
++	 GLdouble len;
++	 /* A normal equal to the one before gets the same result. */
++	 if (i > 0 && SAME_BITS_3V(from, prev)) {
++	    COPY_3V(out[i], out[i - 1]);
++	    continue;
++	 }
++	 prev = from;
++	 len = x * x + y * y + z * z;
+ 	 if (len > 1e-50) {
+ 	    len = INV_SQRTF(len);
+ 	    out[i][0] = (GLfloat)(x * len);
+diff --git a/src/mesa/tnl/t_vb_lighttmp.h b/src/mesa/tnl/t_vb_lighttmp.h
+--- a/src/mesa/tnl/t_vb_lighttmp.h
++++ b/src/mesa/tnl/t_vb_lighttmp.h
+@@ -442,6 +442,9 @@ static void TAG(light_fast_rgba_single)( struct gl_context *ctx,
+ #else
+    const GLuint nr = VB->AttribPtr[_TNL_ATTRIB_NORMAL]->count;
+ #endif
++#if !(IDX & LIGHT_MATERIAL)
++   const GLfloat *prev_normal = NULL;
++#endif
+ 
+ #ifdef TRACE
+    fprintf(stderr, "%s\n", __FUNCTION__ );
+@@ -470,6 +473,18 @@ static void TAG(light_fast_rgba_single)( struct gl_context *ctx,
+ #if IDX & LIGHT_MATERIAL
+       update_materials( ctx, store );
+ #endif
++#if !(IDX & LIGHT_MATERIAL)
++      /* A vertex with the normal of the vertex before gets the same colors.
++       */
++      if (j > 0 && SAME_BITS_3V(normal, prev_normal)) {
++	 COPY_4FV(Fcolor[j], Fcolor[j - 1]);
++#if IDX & LIGHT_TWOSIDE
++	 COPY_4FV(Bcolor[j], Bcolor[j - 1]);
++#endif
++	 continue;
++      }
++      prev_normal = normal;
++#endif
+ 
+       /* No attenuation, so incoporate _MatAmbient into base color.
+        */

@@ -1,0 +1,66 @@
+From: Tim Douglas <me@timdoug.com>
+Subject: [PATCH] mesa: convert floats to bytes with integer arithmetic on the C33
+
+The C33 has no FPU, and UNCLAMPED_FLOAT_TO_UBYTE() makes six calls into
+the soft-float routines of libgcc: two compares for the clamp, then a
+multiply, and a compare, an add and a conversion for the rounding. The
+colours of every vertex go through it, so it was a sixth of the
+soft-float calls in glxgears. On the C33 the byte is computed from the
+bits of the float: round(f * 255) is the mantissa times 255, shifted by
+the exponent and rounded to nearest even. All floats from 0 to 1 give
+the same byte as rint(f * 255).
+
+Signed-off-by: Tim Douglas <me@timdoug.com>
+Upstream: N/A, Mesa 7.11 is long unmaintained
+---
+diff --git a/src/mesa/main/macros.h b/src/mesa/main/macros.h
+--- a/src/mesa/main/macros.h
++++ b/src/mesa/main/macros.h
+@@ -133,7 +133,46 @@ extern GLfloat _mesa_ubyte_to_float_color_tab[256];
+  *** UNCLAMPED_FLOAT_TO_UBYTE: clamp float to [0,1] and map to ubyte in [0,255]
+  *** CLAMPED_FLOAT_TO_UBYTE: map float known to be in [0,1] to ubyte in [0,255]
+  ***/
+-#if defined(USE_IEEE) && !defined(DEBUG)
++#if defined(__c33__) && !defined(DEBUG)
++/* The C33 has no FPU, so a float multiply or add is a call into libgcc of
++ * a few hundred cycles. The byte is round(f * 255) computed from the bits:
++ * f = m * 2^(e - 150) with the implicit bit in m, so f * 255 is m * 255,
++ * shifted right by 150 - e and rounded to nearest even.
++ */
++static INLINE GLubyte
++_mesa_float_bits_to_ubyte(GLint i)
++{
++   GLuint v, q, r, half;
++   GLint s;
++   if (i <= 0)
++      return 0;
++   if (i >= 0x3f800000)
++      return 255;
++   s = 150 - (i >> 23);
++   if (s > 32)
++      return 0;
++   v = ((GLuint) (i & 0x7fffff) | 0x800000) * 255;
++   half = 1u << (s - 1);
++   if (s == 32) {
++      q = 0;
++      r = v;
++   }
++   else {
++      q = v >> s;
++      r = v & ((half << 1) - 1);
++   }
++   if (r > half || (r == half && (q & 1)))
++      q++;
++   return (GLubyte) q;
++}
++#define UNCLAMPED_FLOAT_TO_UBYTE(UB, F)					\
++        do {								\
++           fi_type __tmp;						\
++           __tmp.f = (F);						\
++           UB = _mesa_float_bits_to_ubyte(__tmp.i);			\
++        } while (0)
++#define CLAMPED_FLOAT_TO_UBYTE(UB, F)  UNCLAMPED_FLOAT_TO_UBYTE(UB, F)
++#elif defined(USE_IEEE) && !defined(DEBUG)
+ #define IEEE_0996 0x3f7f0000	/* 0.996 or so */
+ /* This function/macro is sensitive to precision.  Test very carefully
+  * if you change it!

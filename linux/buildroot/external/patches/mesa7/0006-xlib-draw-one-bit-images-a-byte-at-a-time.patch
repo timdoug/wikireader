@@ -1,0 +1,257 @@
+From: Tim Douglas <me@timdoug.com>
+Subject: [PATCH] xlib: draw one-bit images a byte at a time
+
+The xlib driver has triangle functions for each pixel format except
+PF_1Bit, so a one-bit visual goes through the generic span code, and
+every pixel, the ones of a clear included, is written with XPutPixel().
+Where the pixels of the image lie in bytes, the bitmap unit being a byte
+or the bytes of a unit being in the order of its bits, the pixels are
+now set in the data of the image directly: by flat and smooth
+depth-buffered triangles, by the row writers and by a clear that fills
+whole bytes with memset().
+
+Signed-off-by: Tim Douglas <me@timdoug.com>
+Upstream: N/A, Mesa 7.11 is long unmaintained
+---
+diff --git a/src/mesa/drivers/x11/xm_dd.c b/src/mesa/drivers/x11/xm_dd.c
+--- a/src/mesa/drivers/x11/xm_dd.c
++++ b/src/mesa/drivers/x11/xm_dd.c
+@@ -341,6 +341,39 @@ clear_nbit_ximage(struct gl_context *ctx, struct xmesa_renderbuffer *xrb,
+ 
+ 
+ 
++/*
++ * Clear a one-bit XImage a byte at a time where its pixels lie in bytes.
++ */
++static void
++clear_1bit_ximage(struct gl_context *ctx, struct xmesa_renderbuffer *xrb,
++                  GLint x, GLint y, GLint width, GLint height)
++{
++   const XMesaContext xmesa = XMESA_CONTEXT(ctx);
++   XMesaImage *img = xrb->ximage;
++   const int lsb = XM1_LSB(img);
++   const GLubyte fill = xmesa->clearpixel ? 0xff : 0;
++   GLint j;
++
++   if (!XM1_BYTEWISE(img)) {
++      clear_nbit_ximage(ctx, xrb, x, y, width, height);
++      return;
++   }
++   y = YFLIP(xrb, y);
++   for (j = 0; j < height; j++) {
++      GLubyte *row = XM1_ROW(img, y - j);
++      GLint i = x, end = x + width;
++      for (; i < end && (i & 7); i++)
++         XM1_PUT(row, lsb, i, fill);
++      if (end - i >= 8) {
++         memset(row + (i >> 3), fill, (end - i) >> 3);
++         i += (end - i) & ~7;
++      }
++      for (; i < end; i++)
++         XM1_PUT(row, lsb, i, fill);
++   }
++}
++
++
+ static void
+ clear_buffers(struct gl_context *ctx, GLbitfield buffers)
+ {
+@@ -890,6 +923,9 @@ xmesa_update_state( struct gl_context *ctx, GLbitfield new_state )
+          }
+          else {
+             switch (xmesa->xm_visual->BitsPerPixel) {
++            case 1:
++               back_xrb->clearFunc = clear_1bit_ximage;
++               break;
+             case 8:
+                if (xmesa->xm_visual->hpcr_clear_flag) {
+                   back_xrb->clearFunc = clear_HPCR_ximage;
+diff --git a/src/mesa/drivers/x11/xm_span.c b/src/mesa/drivers/x11/xm_span.c
+--- a/src/mesa/drivers/x11/xm_span.c
++++ b/src/mesa/drivers/x11/xm_span.c
+@@ -1927,6 +1927,16 @@ static void put_row_1BIT_ximage( PUT_ROW_ARGS )
+    register GLuint i;
+    SETUP_1BIT;
+    y = YFLIP(xrb, y);
++   if (XM1_BYTEWISE(img)) {
++      GLubyte *row = XM1_ROW(img, y);
++      const int lsb = XM1_LSB(img);
++      for (i=0;i<n;i++,x++) {
++         if (!mask || mask[i]) {
++            XM1_PUT(row, lsb, x, DITHER_1BIT(x, y, rgba[i][RCOMP], rgba[i][GCOMP], rgba[i][BCOMP]));
++         }
++      }
++      return;
++   }
+    if (mask) {
+       for (i=0;i<n;i++,x++) {
+          if (mask[i]) {
+@@ -1954,6 +1964,16 @@ static void put_row_rgb_1BIT_ximage( RGB_SPAN_ARGS )
+    register GLuint i;
+    SETUP_1BIT;
+    y = YFLIP(xrb, y);
++   if (XM1_BYTEWISE(img)) {
++      GLubyte *row = XM1_ROW(img, y);
++      const int lsb = XM1_LSB(img);
++      for (i=0;i<n;i++,x++) {
++         if (!mask || mask[i]) {
++            XM1_PUT(row, lsb, x, DITHER_1BIT(x, y, rgb[i][RCOMP], rgb[i][GCOMP], rgb[i][BCOMP]));
++         }
++      }
++      return;
++   }
+    if (mask) {
+       for (i=0;i<n;i++,x++) {
+          if (mask[i]) {
+@@ -3189,6 +3209,16 @@ static void put_mono_row_1BIT_ximage( PUT_MONO_ROW_ARGS )
+    register GLuint i;
+    SETUP_1BIT;
+    y = YFLIP(xrb, y);
++   if (XM1_BYTEWISE(img)) {
++      GLubyte *row = XM1_ROW(img, y);
++      const int lsb = XM1_LSB(img);
++      for (i=0;i<n;i++,x++) {
++         if (!mask || mask[i]) {
++            XM1_PUT(row, lsb, x, DITHER_1BIT(x, y, r, g, b));
++         }
++      }
++      return;
++   }
+    for (i=0;i<n;i++,x++) {
+       if (!mask || mask[i]) {
+ 	 XMesaPutPixel( img, x, y, DITHER_1BIT( x, y, r, g, b ) );
+diff --git a/src/mesa/drivers/x11/xm_tri.c b/src/mesa/drivers/x11/xm_tri.c
+--- a/src/mesa/drivers/x11/xm_tri.c
++++ b/src/mesa/drivers/x11/xm_tri.c
+@@ -378,6 +378,74 @@
+ 
+ 
+ 
++/*
++ * XImage, smooth, depth-buffered, PF_1BIT triangle, for an image whose
++ * pixels lie in bytes.
++ */
++#define NAME smooth_1BIT_z_triangle
++#define INTERP_Z 1
++#define DEPTH_TYPE DEFAULT_SOFTWARE_DEPTH_TYPE
++#define INTERP_RGB 1
++#define SETUP_CODE						\
++   XMesaContext xmesa = XMESA_CONTEXT(ctx);			\
++   GET_XRB(xrb);						\
++   XMesaImage *img = xrb->ximage;				\
++   const int lsb = XM1_LSB(img);				\
++   SETUP_1BIT;
++#define RENDER_SPAN( span ) {					\
++   GLuint i;							\
++   GLint x = span.x, y = YFLIP(xrb, span.y);			\
++   GLubyte *row = XM1_ROW(img, y);				\
++   const int *kernel = xmesa_kernel1 + ((y & 3) << 2);		\
++   for (i = 0; i < span.end; i++, x++) {			\
++      const DEPTH_TYPE z = FixedToDepth(span.z);		\
++      if (z < zRow[i]) {					\
++         const int sum = FixedToInt(span.red)			\
++            + FixedToInt(span.green) + FixedToInt(span.blue);	\
++         XM1_PUT(row, lsb, x, (sum > kernel[x & 3]) ^ bitFlip);	\
++         zRow[i] = z;						\
++      }								\
++      span.red += span.redStep;					\
++      span.green += span.greenStep;				\
++      span.blue += span.blueStep;				\
++      span.z += span.zStep;					\
++   } }
++#include "swrast/s_tritemp.h"
++
++
++
++/*
++ * XImage, flat, depth-buffered, PF_1BIT triangle, for an image whose
++ * pixels lie in bytes.
++ */
++#define NAME flat_1BIT_z_triangle
++#define INTERP_Z 1
++#define DEPTH_TYPE DEFAULT_SOFTWARE_DEPTH_TYPE
++#define SETUP_CODE						\
++   XMesaContext xmesa = XMESA_CONTEXT(ctx);			\
++   GET_XRB(xrb);						\
++   XMesaImage *img = xrb->ximage;				\
++   const int lsb = XM1_LSB(img);				\
++   const int sum = v2->color[RCOMP] + v2->color[GCOMP]		\
++      + v2->color[BCOMP];					\
++   SETUP_1BIT;
++#define RENDER_SPAN( span ) {					\
++   GLuint i;							\
++   GLint x = span.x, y = YFLIP(xrb, span.y);			\
++   GLubyte *row = XM1_ROW(img, y);				\
++   const int *kernel = xmesa_kernel1 + ((y & 3) << 2);		\
++   for (i = 0; i < span.end; i++, x++) {			\
++      const DEPTH_TYPE z = FixedToDepth(span.z);		\
++      if (z < zRow[i]) {					\
++         XM1_PUT(row, lsb, x, (sum > kernel[x & 3]) ^ bitFlip);	\
++         zRow[i] = z;						\
++      }								\
++      span.z += span.zStep;					\
++   } }
++#include "swrast/s_tritemp.h"
++
++
++
+ /*
+  * XImage, smooth, depth-buffered, 8-bit PF_LOOKUP triangle.
+  */
+@@ -1512,6 +1580,11 @@ get_triangle_func(struct gl_context *ctx)
+                   USE(smooth_DITHER8_z_triangle);
+                else
+                   USE(smooth_DITHER_z_triangle);
++            case PF_1Bit:
++               if (XM1_BYTEWISE(xrb->ximage))
++                  USE(smooth_1BIT_z_triangle);
++               else
++                  return (swrast_tri_func) NULL;
+             case PF_Lookup:
+                if (depth == 8)
+                   USE(smooth_LOOKUP8_z_triangle);
+@@ -1551,6 +1624,11 @@ get_triangle_func(struct gl_context *ctx)
+                   USE(flat_DITHER8_z_triangle);
+                else
+                   USE(flat_DITHER_z_triangle);
++            case PF_1Bit:
++               if (XM1_BYTEWISE(xrb->ximage))
++                  USE(flat_1BIT_z_triangle);
++               else
++                  return (swrast_tri_func) NULL;
+             case PF_Lookup:
+                if (depth == 8)
+                   USE(flat_LOOKUP8_z_triangle);
+diff --git a/src/mesa/drivers/x11/xmesaP.h b/src/mesa/drivers/x11/xmesaP.h
+--- a/src/mesa/drivers/x11/xmesaP.h
++++ b/src/mesa/drivers/x11/xmesaP.h
+@@ -446,6 +446,29 @@ extern const int xmesa_kernel1[16];
+ #define DITHER_1BIT( X, Y, R, G, B )	\
+ 	(( ((int)(R)+(int)(G)+(int)(B)) > xmesa_kernel1[(((Y)&3) << 2) | ((X)&3)] ) ^ bitFlip)
+ 
++/*
++ * A one-bit XImage whose pixels lie in bytes: pixel x of a row is bit
++ * x & 7 of byte x >> 3, counted from the least significant end for
++ * LSBFirst and from the most significant end for MSBFirst. That holds when
++ * the bitmap unit is a byte, or when the bytes of a unit are in the order
++ * of its bits, which is the case XPutPixel() handles with _XPutPixel1().
++ */
++#define XM1_BYTEWISE(IMG)						\
++	((IMG)->bits_per_pixel == 1 && (IMG)->xoffset == 0 &&		\
++	 ((IMG)->bitmap_unit == 8 || (IMG)->byte_order == (IMG)->bitmap_bit_order))
++#define XM1_LSB(IMG)	((IMG)->bitmap_bit_order == LSBFirst)
++#define XM1_ROW(IMG, Y)	((GLubyte *) (IMG)->data + (Y) * (IMG)->bytes_per_line)
++#define XM1_MASK(LSB, X)						\
++	((GLubyte) ((LSB) ? 1 << ((X) & 7) : 0x80 >> ((X) & 7)))
++#define XM1_PUT(ROW, LSB, X, P)						\
++	do {								\
++	   const GLubyte xm1_m = XM1_MASK(LSB, X);			\
++	   if (P)							\
++	      (ROW)[(X) >> 3] |= xm1_m;					\
++	   else								\
++	      (ROW)[(X) >> 3] &= ~xm1_m;				\
++	} while (0)
++
+ 
+ 
+ /**

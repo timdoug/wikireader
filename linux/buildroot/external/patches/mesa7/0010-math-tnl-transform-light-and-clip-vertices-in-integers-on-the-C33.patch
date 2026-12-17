@@ -1,0 +1,502 @@
+From: Tim Douglas <me@timdoug.com>
+Subject: [PATCH] math, tnl: transform, light and clip vertices in integers on
+ the C33
+
+The C33 lacks an FPU, and every float operation is a call into the
+soft-float routines of libgcc, a few hundred cycles each. A general 3D
+point transform alone is twelve multiplies and twelve adds a vertex.
+
+math/m_c33.h unpacks a float into a signed mantissa and an exponent. A dot
+product takes each product from mlt.w, aligns the terms to the largest
+exponent, sums them and rounds the sum to float once. The error is below 2
+units of 2^-24 of the sum of the magnitudes of the terms, half the bound
+for the float sequence of multiplies and adds. Inf, NaN and results
+outside the normal range go through the float code.
+
+On the C33 transform_points3_general unpacks the matrix once and forms
+each output component as one dot product. The 4D clip test compares cw
+with cx, cy and cz as integer keys of the float bits: -cx + cw < 0
+exactly when cw < cx, so the clip masks are unchanged. The products,
+sums and dot products of the projection, the viewport, the normalization
+of normals and the single infinite light come from the same helpers.
+
+Signed-off-by: Tim Douglas <me@timdoug.com>
+Upstream: N/A, Mesa 7.11 is long unmaintained
+---
+diff --git a/src/mesa/math/m_c33.h b/src/mesa/math/m_c33.h
+new file mode 100644
+--- /dev/null
++++ b/src/mesa/math/m_c33.h
+@@ -0,0 +1,213 @@
++/*
++ * Integer helpers for the vertex transform on the Epson C33.
++ *
++ * The C33 lacks a floating-point unit, so every float operation is a call
++ * into the soft-float routines in libgcc, a few hundred cycles each. The
++ * helpers below do the common vertex work on the bits of the floats.
++ *
++ * A dot product unpacks each float into a signed mantissa, shifted left by
++ * 6 so that the magnitude stays below 2^30, and an exponent. mlt.w forms
++ * each 64-bit product and the high word is kept: below 2^28 in magnitude,
++ * and at least 2^26 for normal numbers. The terms are aligned to the
++ * largest exponent, summed and rounded to float once. The error is below
++ * 2 units of 2^-24 of the sum of the magnitudes of the terms, half the
++ * bound for the float sequence of multiplies and adds.
++ */
++
++#ifndef M_C33_H
++#define M_C33_H
++
++#if defined(__c33__) && !defined(DEBUG)
++
++#define XM_INT_XFORM 1
++
++#include <stdint.h>
++
++struct xm_unpacked {
++   int32_t m;   /* signed mantissa << 6, or << 4 for a translation */
++   int32_t e;   /* biased exponent, or XM_ZERO_EXP for zero */
++};
++
++#define XM_ZERO_EXP (-4096)
++
++/* -Os leaves these out of line, with a call for each use. */
++#define XM_INLINE INLINE __attribute__((always_inline))
++
++static XM_INLINE uint32_t xm_bits(GLfloat f)
++{
++   union { GLfloat f; uint32_t u; } v;
++   v.f = f;
++   return v.u;
++}
++
++static XM_INLINE GLfloat xm_float(uint32_t u)
++{
++   union { GLfloat f; uint32_t u; } v;
++   v.u = u;
++   return v.f;
++}
++
++/* Returns 0 for Inf and NaN, which are left to the float code. */
++static XM_INLINE int xm_unpack(GLfloat f, struct xm_unpacked *out)
++{
++   uint32_t b = xm_bits(f);
++   int32_t e = (b >> 23) & 255;
++   int32_t m = b & 0x7fffff;
++   int32_t s = (int32_t) b >> 31;
++   if (e == 255)
++      return 0;
++   if (e)
++      m |= 0x800000;
++   else if (m)
++      e = 1;
++   else
++      e = XM_ZERO_EXP;
++   out->m = ((m ^ s) - s) << 6;
++   out->e = e;
++   return 1;
++}
++
++/* A translation term is stored as the mantissa << 4 with the exponent
++ * raised by 126, which lines it up with the products below. */
++static XM_INLINE int xm_unpack_translation(GLfloat f, struct xm_unpacked *out)
++{
++   if (!xm_unpack(f, out))
++      return 0;
++   out->m >>= 2;
++   if (out->e != XM_ZERO_EXP)
++      out->e += 126;
++   return 1;
++}
++
++static XM_INLINE int32_t xm_mulhi(int32_t a, int32_t b)
++{
++   return (int32_t) (((int64_t) a * b) >> 32);
++}
++
++static XM_INLINE int32_t xm_shift(int32_t v, int32_t d)
++{
++   return d > 31 ? (v >> 31) : (v >> d);
++}
++
++/* Rounds sum * 2^(e-280) to the nearest float, ties to even. Returns 0
++ * when the result falls outside the normal range. */
++static XM_INLINE int xm_pack(int32_t sum, int32_t e, GLfloat *out)
++{
++   const uint32_t s = (uint32_t) (sum >> 31);
++   const uint32_t v = ((uint32_t) sum ^ s) - s;   /* below 2^30 */
++   uint32_t sh, m, inc, eb;
++   if (v < (1u << 23)) {
++      uint32_t b;
++      if (v == 0) {
++         *out = 0.0F;
++         return 1;
++      }
++      b = xm_bits((GLfloat) sum);
++      if ((uint32_t) (((b >> 23) & 255) + e - 281) > 253)
++         return 0;
++      *out = xm_float(b + ((uint32_t) (e - 280) << 23));
++      return 1;
++   }
++   /* The number of bits above the 24 of the mantissa, 0 to 6. */
++   sh = (((1u << 24) - 1 - v) >> 31) + (((1u << 25) - 1 - v) >> 31) +
++        (((1u << 26) - 1 - v) >> 31) + (((1u << 27) - 1 - v) >> 31) +
++        (((1u << 28) - 1 - v) >> 31) + (((1u << 29) - 1 - v) >> 31);
++   m = v >> sh;
++   inc = ((1u << sh) - (((v << 1) & ((2u << sh) - 1)) + (m & 1))) >> 31;
++   eb = sh + e - 130;
++   if (eb - 1 > 253)
++      return 0;
++   *out = xm_float((s << 31) + ((eb - 1) << 23) + m + inc);
++   return 1;
++}
++
++/* v[0]*r[0] + v[1]*r[1] + v[2]*r[2] + r[3], where r[3] is a translation.
++ * The product of values with exponents ea and eb has the value
++ * hi * 2^(ea+eb-280). Returns 0 when the result falls outside the
++ * normal range, which is left to the float code. */
++static XM_INLINE int xm_dot3t(const struct xm_unpacked *v,
++                           const struct xm_unpacked *r, GLfloat *out)
++{
++   int32_t s0 = v[0].e + r[0].e;
++   int32_t s1 = v[1].e + r[1].e;
++   int32_t s2 = v[2].e + r[2].e;
++   int32_t s3 = r[3].e;
++   int32_t e = s0;
++   if (s1 > e) e = s1;
++   if (s2 > e) e = s2;
++   if (s3 > e) e = s3;
++   return xm_pack(xm_shift(xm_mulhi(v[0].m, r[0].m), e - s0)
++                  + xm_shift(xm_mulhi(v[1].m, r[1].m), e - s1)
++                  + xm_shift(xm_mulhi(v[2].m, r[2].m), e - s2)
++                  + xm_shift(r[3].m, e - s3), e, out);
++}
++
++/* a * b + t, rounded once. Returns 0 for Inf, NaN and results outside
++ * the normal range, which are left to the float code. */
++static XM_INLINE int xm_madd(GLfloat a, GLfloat b, GLfloat t, GLfloat *out)
++{
++   struct xm_unpacked ua, ub, ut;
++   int32_t s0, e;
++   if (!xm_unpack(a, &ua) || !xm_unpack(b, &ub) ||
++       !xm_unpack_translation(t, &ut))
++      return 0;
++   s0 = ua.e + ub.e;
++   e = s0 > ut.e ? s0 : ut.e;
++   return xm_pack(xm_shift(xm_mulhi(ua.m, ub.m), e - s0)
++                  + xm_shift(ut.m, e - ut.e), e, out);
++}
++
++/* a * b and a * b + t, rounded once, with the float code for Inf, NaN
++ * and results outside the normal range. A zero result is +0. */
++static XM_INLINE GLfloat xm_mul(GLfloat a, GLfloat b)
++{
++   struct xm_unpacked ua, ub;
++   GLfloat r;
++   if (xm_unpack(a, &ua) && xm_unpack(b, &ub) &&
++       xm_pack(xm_mulhi(ua.m, ub.m), ua.e + ub.e, &r))
++      return r;
++   return a * b;
++}
++
++static XM_INLINE GLfloat xm_mul_add(GLfloat a, GLfloat b, GLfloat t)
++{
++   GLfloat r;
++   if (xm_madd(a, b, t, &r))
++      return r;
++   return a * b + t;
++}
++
++/* a[0]*b[0] + a[1]*b[1] + a[2]*b[2], rounded once. */
++static XM_INLINE GLfloat xm_dot3(const GLfloat *a, const GLfloat *b)
++{
++   struct xm_unpacked v[3], r[4];
++   GLfloat out;
++   if (xm_unpack(a[0], &v[0]) && xm_unpack(a[1], &v[1]) &&
++       xm_unpack(a[2], &v[2]) && xm_unpack(b[0], &r[0]) &&
++       xm_unpack(b[1], &r[1]) && xm_unpack(b[2], &r[2])) {
++      r[3].m = 0;
++      r[3].e = XM_ZERO_EXP;
++      if (xm_dot3t(v, r, &out))
++         return out;
++   }
++   return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
++}
++
++/* A key that orders floats under signed integer comparison, with -0 and
++ * +0 equal. The key of -f is the negated key of f. */
++static XM_INLINE int32_t xm_key(GLfloat f)
++{
++   int32_t b = (int32_t) xm_bits(f);
++   int32_t s = b >> 31;
++   return ((b & 0x7fffffff) ^ s) - s;
++}
++
++/* 1 when a < b, without a branch. */
++static XM_INLINE GLuint xm_less(int32_t a, int32_t b)
++{
++   return (GLuint) (((int64_t) a - b) >> 63) & 1;
++}
++
++#endif /* __c33__ && !DEBUG */
++
++#endif /* M_C33_H */
+diff --git a/src/mesa/math/m_clip_tmp.h b/src/mesa/math/m_clip_tmp.h
+--- a/src/mesa/math/m_clip_tmp.h
++++ b/src/mesa/math/m_clip_tmp.h
+@@ -60,7 +60,20 @@ static GLvector4f * _XFORMAPI TAG(cliptest_points4)( GLvector4f *clip_vec,
+       const GLfloat cy = from[1];
+       const GLfloat cz = from[2];
+       const GLfloat cw = from[3];
+-#if defined(macintosh) || defined(__powerpc__)
++#if defined(XM_INT_XFORM)
++      /* -cx + cw < 0 exactly when cw < cx, so compare integer keys. */
++      const int32_t kx = xm_key(cx), ky = xm_key(cy), kw = xm_key(cw);
++      GLuint mask;
++      mask = xm_less(kw, kx) << CLIP_RIGHT_SHIFT;
++      mask |= xm_less(kw, -kx) << CLIP_LEFT_SHIFT;
++      mask |= xm_less(kw, ky) << CLIP_TOP_SHIFT;
++      mask |= xm_less(kw, -ky) << CLIP_BOTTOM_SHIFT;
++      if (viewport_z_clip) {
++         const int32_t kz = xm_key(cz);
++         mask |= xm_less(kw, kz) << CLIP_FAR_SHIFT;
++         mask |= xm_less(kw, -kz) << CLIP_NEAR_SHIFT;
++      }
++#elif defined(macintosh) || defined(__powerpc__)
+       /* on powerpc cliptest is 17% faster in this way. */
+       GLuint mask;
+       mask = (((cw < cx) << CLIP_RIGHT_SHIFT));
+@@ -94,9 +107,15 @@ static GLvector4f * _XFORMAPI TAG(cliptest_points4)( GLvector4f *clip_vec,
+ 	 vProj[i][3] = 1;
+       } else {
+ 	 GLfloat oow = 1.0F / cw;
++#ifdef XM_INT_XFORM
++	 vProj[i][0] = xm_mul(cx, oow);
++	 vProj[i][1] = xm_mul(cy, oow);
++	 vProj[i][2] = xm_mul(cz, oow);
++#else
+ 	 vProj[i][0] = cx * oow;
+ 	 vProj[i][1] = cy * oow;
+ 	 vProj[i][2] = cz * oow;
++#endif
+ 	 vProj[i][3] = oow;
+       }
+    }
+@@ -140,7 +159,20 @@ static GLvector4f * _XFORMAPI TAG(cliptest_np_points4)( GLvector4f *clip_vec,
+       const GLfloat cy = from[1];
+       const GLfloat cz = from[2];
+       const GLfloat cw = from[3];
+-#if defined(macintosh) || defined(__powerpc__)
++#if defined(XM_INT_XFORM)
++      /* -cx + cw < 0 exactly when cw < cx, so compare integer keys. */
++      const int32_t kx = xm_key(cx), ky = xm_key(cy), kw = xm_key(cw);
++      GLuint mask;
++      mask = xm_less(kw, kx) << CLIP_RIGHT_SHIFT;
++      mask |= xm_less(kw, -kx) << CLIP_LEFT_SHIFT;
++      mask |= xm_less(kw, ky) << CLIP_TOP_SHIFT;
++      mask |= xm_less(kw, -ky) << CLIP_BOTTOM_SHIFT;
++      if (viewport_z_clip) {
++         const int32_t kz = xm_key(cz);
++         mask |= xm_less(kw, kz) << CLIP_FAR_SHIFT;
++         mask |= xm_less(kw, -kz) << CLIP_NEAR_SHIFT;
++      }
++#elif defined(macintosh) || defined(__powerpc__)
+       /* on powerpc cliptest is 17% faster in this way. */
+       GLuint mask;
+       mask = (((cw < cx) << CLIP_RIGHT_SHIFT));
+diff --git a/src/mesa/math/m_xform.c b/src/mesa/math/m_xform.c
+--- a/src/mesa/math/m_xform.c
++++ b/src/mesa/math/m_xform.c
+@@ -40,6 +40,7 @@
+ #include "m_matrix.h"
+ #include "m_translate.h"
+ #include "m_xform.h"
++#include "m_c33.h"
+ 
+ 
+ #ifdef DEBUG_MATH
+diff --git a/src/mesa/math/m_xform_tmp.h b/src/mesa/math/m_xform_tmp.h
+--- a/src/mesa/math/m_xform_tmp.h
++++ b/src/mesa/math/m_xform_tmp.h
+@@ -421,6 +421,37 @@ TAG(transform_points3_general)( GLvector4f *to_vec,
+    const GLfloat m2 = m[2],  m6 = m[6],  m10 = m[10],  m14 = m[14];
+    const GLfloat m3 = m[3],  m7 = m[7],  m11 = m[11],  m15 = m[15];
+    GLuint i;
++#ifdef XM_INT_XFORM
++   struct xm_unpacked rows[4][4];
++   GLboolean ok = GL_TRUE;
++   GLuint r;
++   for (r = 0; r < 4; r++) {
++      ok &= xm_unpack(m[r], &rows[r][0]);
++      ok &= xm_unpack(m[4 + r], &rows[r][1]);
++      ok &= xm_unpack(m[8 + r], &rows[r][2]);
++      ok &= xm_unpack_translation(m[12 + r], &rows[r][3]);
++   }
++   if (ok) {
++      STRIDE_LOOP {
++         struct xm_unpacked v[3];
++         if (xm_unpack(from[0], &v[0]) && xm_unpack(from[1], &v[1]) &&
++             xm_unpack(from[2], &v[2]) &&
++             xm_dot3t(v, rows[0], &to[i][0]) &&
++             xm_dot3t(v, rows[1], &to[i][1]) &&
++             xm_dot3t(v, rows[2], &to[i][2]) &&
++             xm_dot3t(v, rows[3], &to[i][3]))
++            continue;
++         {
++            const GLfloat ox = from[0], oy = from[1], oz = from[2];
++            to[i][0] = m0 * ox + m4 * oy + m8  * oz + m12;
++            to[i][1] = m1 * ox + m5 * oy + m9  * oz + m13;
++            to[i][2] = m2 * ox + m6 * oy + m10 * oz + m14;
++            to[i][3] = m3 * ox + m7 * oy + m11 * oz + m15;
++         }
++      }
++      goto done;
++   }
++#endif
+    STRIDE_LOOP {
+       const GLfloat ox = from[0], oy = from[1], oz = from[2];
+       to[i][0] = m0 * ox + m4 * oy + m8  * oz + m12;
+@@ -428,6 +459,9 @@ TAG(transform_points3_general)( GLvector4f *to_vec,
+       to[i][2] = m2 * ox + m6 * oy + m10 * oz + m14;
+       to[i][3] = m3 * ox + m7 * oy + m11 * oz + m15;
+    }
++#ifdef XM_INT_XFORM
++done:
++#endif
+    to_vec->size = 4;
+    to_vec->flags |= VEC_SIZE_4;
+    to_vec->count = from_vec->count;
+diff --git a/src/mesa/math/m_norm_tmp.h b/src/mesa/math/m_norm_tmp.h
+--- a/src/mesa/math/m_norm_tmp.h
++++ b/src/mesa/math/m_norm_tmp.h
+@@ -328,7 +328,22 @@ TAG(normalize_normals)( const GLmatrix *mat,
+ 	    continue;
+ 	 }
+ 	 prev = from;
++#ifdef XM_INT_XFORM
++	 {
++	    /* A float square sum is above 1e-50 exactly when positive. */
++	    const GLfloat len2 = xm_dot3(from, from);
++	    if ((GLint) xm_bits(len2) > 0) {
++	       const GLfloat inv = INV_SQRTF(len2);
++	       out[i][0] = xm_mul(x, inv);
++	       out[i][1] = xm_mul(y, inv);
++	       out[i][2] = xm_mul(z, inv);
++	       continue;
++	    }
++	    len = 0;
++	 }
++#else
+ 	 len = x * x + y * y + z * z;
++#endif
+ 	 if (len > 1e-50) {
+ 	    len = INV_SQRTF(len);
+ 	    out[i][0] = (GLfloat)(x * len);
+diff --git a/src/mesa/tnl/t_vb_light.c b/src/mesa/tnl/t_vb_light.c
+--- a/src/mesa/tnl/t_vb_light.c
++++ b/src/mesa/tnl/t_vb_light.c
+@@ -34,6 +34,7 @@
+ 
+ #include "math/m_translate.h"
+ 
++#include "math/m_c33.h"
+ #include "t_context.h"
+ #include "t_pipeline.h"
+ 
+@@ -162,6 +163,24 @@ static light_func _tnl_light_fast_single_tab[MAX_LIGHT_FUNC];
+ static light_func _tnl_light_spec_tab[MAX_LIGHT_FUNC];
+ 
+ #define TAG(x)           x
++
++/* The dot product and the scaled sums of the fast single-light path, in
++ * integers on the C33. */
++#ifdef XM_INT_XFORM
++#define LIGHT_DOT3(A, B)	xm_dot3(A, B)
++#define LIGHT_NEGATIVE(F)	(xm_key(F) < 0)
++#define LIGHT_ACC_SCALE_SCALAR_3V(DST, S, SRCB)			\
++do {								\
++   (DST)[0] = xm_mul_add(S, (SRCB)[0], (DST)[0]);		\
++   (DST)[1] = xm_mul_add(S, (SRCB)[1], (DST)[1]);		\
++   (DST)[2] = xm_mul_add(S, (SRCB)[2], (DST)[2]);		\
++} while (0)
++#else
++#define LIGHT_DOT3(A, B)	DOT3(A, B)
++#define LIGHT_NEGATIVE(F)	((F) < 0.0F)
++#define LIGHT_ACC_SCALE_SCALAR_3V(DST, S, SRCB) ACC_SCALE_SCALAR_3V(DST, S, SRCB)
++#endif
++
+ #define IDX              (0)
+ #include "t_vb_lighttmp.h"
+ 
+diff --git a/src/mesa/tnl/t_vb_lighttmp.h b/src/mesa/tnl/t_vb_lighttmp.h
+--- a/src/mesa/tnl/t_vb_lighttmp.h
++++ b/src/mesa/tnl/t_vb_lighttmp.h
+@@ -508,13 +508,13 @@ static void TAG(light_fast_rgba_single)( struct gl_context *ctx,
+ #endif
+       }
+ 
+-      n_dot_VP = DOT3(normal, light->_VP_inf_norm);
++      n_dot_VP = LIGHT_DOT3(normal, light->_VP_inf_norm);
+ 
+-      if (n_dot_VP < 0.0F) {
++      if (LIGHT_NEGATIVE(n_dot_VP)) {
+ #if IDX & LIGHT_TWOSIDE
+          GLfloat sum[3];
+          COPY_3V(sum, base[1]);
+-         ACC_SCALE_SCALAR_3V(sum, -n_dot_VP, light->_MatDiffuse[1]);
++         LIGHT_ACC_SCALE_SCALAR_3V(sum, -n_dot_VP, light->_MatDiffuse[1]);
+          if (spec_back) {
+             GLfloat n_dot_h = -DOT3(normal, light->_h_inf_norm);
+             if (n_dot_h > 0.0F) {
+@@ -531,7 +531,7 @@ static void TAG(light_fast_rgba_single)( struct gl_context *ctx,
+       else {
+ 	 GLfloat sum[3];
+ 	 COPY_3V(sum, base[0]);
+-	 ACC_SCALE_SCALAR_3V(sum, n_dot_VP, light->_MatDiffuse[0]);
++	 LIGHT_ACC_SCALE_SCALAR_3V(sum, n_dot_VP, light->_MatDiffuse[0]);
+ 	 if (spec_front) {
+ 	    GLfloat n_dot_h = DOT3(normal, light->_h_inf_norm);
+ 	    if (n_dot_h > 0.0F) {
+diff --git a/src/mesa/tnl/t_vertex_generic.c b/src/mesa/tnl/t_vertex_generic.c
+--- a/src/mesa/tnl/t_vertex_generic.c
++++ b/src/mesa/tnl/t_vertex_generic.c
+@@ -32,6 +32,7 @@
+ #include "main/simple_list.h"
+ #include "t_context.h"
+ #include "t_vertex.h"
++#include "math/m_c33.h"
+ 
+ 
+ #if 0
+@@ -52,9 +53,15 @@ static INLINE void insert_4f_viewport_4( const struct tnl_clipspace_attr *a, GLu
+    GLfloat *out = (GLfloat *)v;
+    const GLfloat * const vp = a->vp;
+    DEBUG_INSERT;
++#ifdef XM_INT_XFORM
++   out[0] = xm_mul_add(vp[0], in[0], vp[12]);
++   out[1] = xm_mul_add(vp[5], in[1], vp[13]);
++   out[2] = xm_mul_add(vp[10], in[2], vp[14]);
++#else
+    out[0] = vp[0] * in[0] + vp[12];
+    out[1] = vp[5] * in[1] + vp[13];
+    out[2] = vp[10] * in[2] + vp[14];
++#endif
+    out[3] = in[3];
+ }
+ 
+@@ -64,9 +71,15 @@ static INLINE void insert_4f_viewport_3( const struct tnl_clipspace_attr *a, GLu
+    GLfloat *out = (GLfloat *)v;
+    const GLfloat * const vp = a->vp;
+    DEBUG_INSERT;
++#ifdef XM_INT_XFORM
++   out[0] = xm_mul_add(vp[0], in[0], vp[12]);
++   out[1] = xm_mul_add(vp[5], in[1], vp[13]);
++   out[2] = xm_mul_add(vp[10], in[2], vp[14]);
++#else
+    out[0] = vp[0] * in[0] + vp[12];
+    out[1] = vp[5] * in[1] + vp[13];
+    out[2] = vp[10] * in[2] + vp[14];
++#endif
+    out[3] = 1;
+ }
+ 

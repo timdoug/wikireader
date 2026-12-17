@@ -1,0 +1,622 @@
+From: Tim Douglas <me@timdoug.com>
+Subject: [PATCH] xlib: set up one-bit triangles in integers
+
+On a CPU without an FPU, the triangle setup of swrast/s_tritemp.h makes
+some sixty calls into the soft-float routines a triangle, to snap the
+vertices, take the area, the edge slopes and the gradients of z and
+colour. glxgears in a small window draws about 1,300 triangles a frame,
+most of them a few pixels, and the setup was two fifths of the float
+calls of a frame. xm_trifixed.h is the same triangle for a depth buffer
+of 16 bits or less, Z and RGB only: the coordinates are snapped to a
+sixteenth of a pixel from the bits of the floats, so the deltas and the
+area are exact integers in sixteenths, and each gradient is a 64-bit
+product over the area. The C33 lacks a divide instruction, so the edges
+divide through a table of reciprocals of the edge heights, with the
+remainder correcting the quotient, and the gradients share one
+reciprocal of the area. The scan conversion is that of s_tritemp.h. The
+two one-bit triangles use it. Against s_tritemp.h on 100,000 random
+triangles, 6 of 322 million pixels differ in coverage, colours are within
+3, and depths are within 1 except on slivers, where the gradient is
+thousands a pixel and the float version rounds it.
+
+Signed-off-by: Tim Douglas <me@timdoug.com>
+Upstream: N/A, Mesa 7.11 is long unmaintained
+---
+diff --git a/src/mesa/drivers/x11/xm_tri.c b/src/mesa/drivers/x11/xm_tri.c
+--- a/src/mesa/drivers/x11/xm_tri.c
++++ b/src/mesa/drivers/x11/xm_tri.c
+@@ -378,6 +378,105 @@
+ 
+ 
+ 
++/*
++ * Integer helpers for xm_trifixed.h, which sets triangles up without
++ * floating-point arithmetic.
++ */
++
++/* f * 2^s, truncated toward zero, from the bits of f. */
++static INLINE __attribute__((always_inline)) GLint
++xm_float_scaled(GLfloat f, int s)
++{
++   fi_type u;
++   GLint e;
++   GLuint m;
++   u.f = f;
++   e = ((u.i >> 23) & 0xff) - 150 + s;
++   if (e < -24)
++      return 0;
++   if (e > 7)
++      return u.i < 0 ? -0x7fffffff : 0x7fffffff;
++   m = (u.i & 0x7fffff) | 0x800000;
++   m = e >= 0 ? m << e : m >> -e;
++   return u.i < 0 ? -(GLint) m : (GLint) m;
++}
++
++/* The C33 lacks a divide instruction, and a software division costs about
++ * 600 cycles. An edge divides by its height in sixteenths of a pixel,
++ * which fits a table of reciprocals filled on first use: the quotient
++ * from the reciprocal is at most 2 low, and the remainder corrects it. */
++#define XM_RECIP_MAX (MAX_HEIGHT * 16)
++
++static GLuint xm_recip_tab[XM_RECIP_MAX + 1];
++
++/* n / d, for d > 0, from r = 0xffffffff / d. */
++static INLINE GLuint
++xm_udiv_recip(GLuint n, GLuint d, GLuint r)
++{
++   GLuint q = (GLuint) (((GLuint64) n * r) >> 32);
++   n -= q * d;
++   while (n >= d) {
++      q++;
++      n -= d;
++   }
++   return q;
++}
++
++/* n / d, for d > 0. */
++static INLINE GLuint
++xm_udiv(GLuint n, GLuint d)
++{
++   GLuint r;
++   if (d > XM_RECIP_MAX)
++      return n / d;
++   r = xm_recip_tab[d];
++   if (!r)
++      r = xm_recip_tab[d] = 0xffffffffu / d;
++   return xm_udiv_recip(n, d, r);
++}
++
++/* n / d rounded half away from zero, for d > 0. */
++static INLINE GLint
++xm_div_round(GLint n, GLint d)
++{
++   return n >= 0 ? (GLint) xm_udiv(n + d / 2, d)
++                 : -(GLint) xm_udiv(-n + d / 2, d);
++}
++
++/* n / d truncated toward zero, for d > 0. */
++static INLINE GLint
++xm_div_trunc(GLint n, GLint d)
++{
++   return n >= 0 ? (GLint) xm_udiv(n, d) : -(GLint) xm_udiv(-n, d);
++}
++
++/* n / d rounded half away from zero, for d nonzero, where r is
++ * 0xffffffff / |d|; the reciprocal where the operands fit 32 bits. */
++static INLINE GLint
++xm_div64_round(GLint64 n, GLint d, GLuint r)
++{
++   const int negative = (n < 0) != (d < 0);
++   const GLuint64 un = n < 0 ? -(GLuint64) n : (GLuint64) n;
++   const GLuint ud = d < 0 ? -(GLuint) d : (GLuint) d;
++   GLuint64 q;
++   if (un < 0x80000000u)
++      q = xm_udiv_recip((GLuint) un + ud / 2, ud, r);
++   else
++      q = (un + ud / 2) / ud;
++   return negative ? -(GLint) q : (GLint) q;
++}
++
++#define XM_NEGATIVE(F)  (xm_float_bits(F) < 0)
++
++static INLINE __attribute__((always_inline)) GLint
++xm_float_bits(GLfloat f)
++{
++   fi_type u;
++   u.f = f;
++   return u.i;
++}
++
++
+ /*
+  * XImage, smooth, depth-buffered, PF_1BIT triangle, for an image whose
+  * pixels lie in bytes.
+@@ -410,7 +509,7 @@
+       span.blue += span.blueStep;				\
+       span.z += span.zStep;					\
+    } }
+-#include "swrast/s_tritemp.h"
++#include "xm_trifixed.h"
+ 
+ 
+ 
+@@ -442,7 +541,7 @@
+       }								\
+       span.z += span.zStep;					\
+    } }
+-#include "swrast/s_tritemp.h"
++#include "xm_trifixed.h"
+ 
+ 
+ 
+diff --git a/src/mesa/drivers/x11/xm_trifixed.h b/src/mesa/drivers/x11/xm_trifixed.h
+new file mode 100644
+--- /dev/null
++++ b/src/mesa/drivers/x11/xm_trifixed.h
+@@ -0,0 +1,466 @@
++/*
++ * Mesa 3-D graphics library
++ *
++ * Permission is hereby granted, free of charge, to any person obtaining a
++ * copy of this software and associated documentation files (the "Software"),
++ * to deal in the Software without restriction, including without limitation
++ * the rights to use, copy, modify, merge, publish, distribute, sublicense,
++ * and/or sell copies of the Software, and to permit persons to whom the
++ * Software is furnished to do so, subject to the following conditions:
++ *
++ * The above copyright notice and this permission notice shall be included
++ * in all copies or substantial portions of the Software.
++ *
++ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
++ * OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL
++ * BRIAN PAUL BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN
++ * AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
++ * CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
++ */
++
++/*
++ * The triangle of swrast/s_tritemp.h for a depth buffer of at most 16 bits,
++ * with Z and, optionally, RGB interpolated, set up in integers. The vertex
++ * coordinates are snapped to a sixteenth of a pixel, so the edge deltas and
++ * the area are exact integers in sixteenths, and the gradients are the
++ * quotients of 64-bit products. The scan conversion is that of
++ * s_tritemp.h, rule for rule. On a CPU without an FPU, the setup in floats
++ * made some sixty calls into the soft-float routines a triangle.
++ *
++ * The template takes NAME, INTERP_Z, DEPTH_TYPE, INTERP_RGB, SETUP_CODE and
++ * RENDER_SPAN, with the meanings from s_tritemp.h, and the helpers below
++ * must be defined:
++ *
++ *   xm_float_scaled(f, s)	f * 2^s, truncated toward zero
++ *   xm_div_round(n, d)		n / d rounded half away from zero, d > 0
++ *   xm_div_trunc(n, d)		n / d truncated toward zero, d > 0
++ *   xm_div64_round(n, d, r)	n / d rounded half away from zero, for a
++ *				64-bit n, a nonzero d and r = 0xffffffff / |d|
++ *   XM_NEGATIVE(f)		the sign bit of the float f
++ */
++
++static void NAME(struct gl_context *ctx, const SWvertex *v0,
++                                 const SWvertex *v1,
++                                 const SWvertex *v2 )
++{
++   typedef struct {
++      const SWvertex *v0, *v1;	/* Y(v0) < Y(v1) */
++      GLint dx;			/* X(v1) - X(v0), in sixteenths */
++      GLint dy;			/* Y(v1) - Y(v0), in sixteenths */
++      GLfixed fdxdy;		/* dx/dy in fixed-point */
++      GLfixed adjy;		/* adjust from v[0]->fy to fsy, scaled */
++      GLfixed fsx;		/* first sample point x coord */
++      GLfixed fsy;
++      GLfixed fx0;		/* fixed pt X of lower endpoint */
++      GLint lines;		/* number of lines to be sampled on this edge */
++   } EdgeT;
++
++   const SWcontext *swrast = SWRAST_CONTEXT(ctx);
++   const GLint fixedToDepthShift = FIXED_SHIFT;
++   const GLint64 maxDepth = ctx->DrawBuffer->_DepthMax;
++#define FixedToDepth(F)  ((F) >> fixedToDepthShift)
++   EdgeT eMaj, eTop, eBot;
++   GLint area;			/* twice the area, in 256ths of a pixel */
++   const SWvertex *vMin, *vMid, *vMax;  /* Y(vMin)<=Y(vMid)<=Y(vMax) */
++   GLint bfNegative = XM_NEGATIVE(SWRAST_CONTEXT(ctx)->_BackfaceSign);
++   const GLint snapMask = ~((FIXED_ONE / (1 << SUB_PIXEL_BITS)) - 1); /* for x/y coord snapping */
++   GLfixed vMin_fx, vMin_fy, vMid_fx, vMid_fy, vMax_fx, vMax_fy;
++   GLfixed zStepY;
++#ifdef INTERP_RGB
++   GLfixed redStepY = 0, greenStepY = 0, blueStepY = 0;
++#endif
++
++   SWspan span;
++
++   (void) swrast;
++
++   INIT_SPAN(span, GL_POLYGON);
++   span.y = 0; /* silence warnings */
++
++   /* Compute fixed point x,y coords w/ half-pixel offsets and snapping.
++    * And find the order of the 3 vertices along the Y axis.
++    * FloatToFixed(y - 0.5) is (y * 2^19 - 2^18 + 2^7) >> 8.
++    */
++   {
++      const GLfixed fy0 = ((xm_float_scaled(v0->attrib[FRAG_ATTRIB_WPOS][1], 19) - (1 << 18) + (1 << 7)) >> 8) & snapMask;
++      const GLfixed fy1 = ((xm_float_scaled(v1->attrib[FRAG_ATTRIB_WPOS][1], 19) - (1 << 18) + (1 << 7)) >> 8) & snapMask;
++      const GLfixed fy2 = ((xm_float_scaled(v2->attrib[FRAG_ATTRIB_WPOS][1], 19) - (1 << 18) + (1 << 7)) >> 8) & snapMask;
++      if (fy0 <= fy1) {
++         if (fy1 <= fy2) {
++            /* y0 <= y1 <= y2 */
++            vMin = v0;   vMid = v1;   vMax = v2;
++            vMin_fy = fy0;  vMid_fy = fy1;  vMax_fy = fy2;
++         }
++         else if (fy2 <= fy0) {
++            /* y2 <= y0 <= y1 */
++            vMin = v2;   vMid = v0;   vMax = v1;
++            vMin_fy = fy2;  vMid_fy = fy0;  vMax_fy = fy1;
++         }
++         else {
++            /* y0 <= y2 <= y1 */
++            vMin = v0;   vMid = v2;   vMax = v1;
++            vMin_fy = fy0;  vMid_fy = fy2;  vMax_fy = fy1;
++            bfNegative = !bfNegative;
++         }
++      }
++      else {
++         if (fy0 <= fy2) {
++            /* y1 <= y0 <= y2 */
++            vMin = v1;   vMid = v0;   vMax = v2;
++            vMin_fy = fy1;  vMid_fy = fy0;  vMax_fy = fy2;
++            bfNegative = !bfNegative;
++         }
++         else if (fy2 <= fy1) {
++            /* y2 <= y1 <= y0 */
++            vMin = v2;   vMid = v1;   vMax = v0;
++            vMin_fy = fy2;  vMid_fy = fy1;  vMax_fy = fy0;
++            bfNegative = !bfNegative;
++         }
++         else {
++            /* y1 <= y2 <= y0 */
++            vMin = v1;   vMid = v2;   vMax = v0;
++            vMin_fy = fy1;  vMid_fy = fy2;  vMax_fy = fy0;
++         }
++      }
++
++      /* fixed point X coords: FloatToFixed(x + 0.5) */
++      vMin_fx = ((xm_float_scaled(vMin->attrib[FRAG_ATTRIB_WPOS][0], 19) + (1 << 18) + (1 << 7)) >> 8) & snapMask;
++      vMid_fx = ((xm_float_scaled(vMid->attrib[FRAG_ATTRIB_WPOS][0], 19) + (1 << 18) + (1 << 7)) >> 8) & snapMask;
++      vMax_fx = ((xm_float_scaled(vMax->attrib[FRAG_ATTRIB_WPOS][0], 19) + (1 << 18) + (1 << 7)) >> 8) & snapMask;
++   }
++
++   /* vertex/edge relationship */
++   eMaj.v0 = vMin;   eMaj.v1 = vMax;
++   eTop.v0 = vMid;   eTop.v1 = vMax;
++   eBot.v0 = vMin;   eBot.v1 = vMid;
++
++   /* compute deltas for each edge, in sixteenths of a pixel, exactly */
++   eMaj.dx = (vMax_fx - vMin_fx) >> 7;
++   eMaj.dy = (vMax_fy - vMin_fy) >> 7;
++   eTop.dx = (vMax_fx - vMid_fx) >> 7;
++   eTop.dy = (vMax_fy - vMid_fy) >> 7;
++   eBot.dx = (vMid_fx - vMin_fx) >> 7;
++   eBot.dy = (vMid_fy - vMin_fy) >> 7;
++
++   /* compute area and perform backface culling */
++   area = eMaj.dx * eBot.dy - eBot.dx * eMaj.dy;
++   if (area == 0)
++      return;
++   {
++      const GLfloat cullSign = swrast->_BackfaceCullSign;
++      if ((xm_float_bits(cullSign) & 0x7fffffff) != 0 &&
++          ((area < 0) ^ bfNegative ^ XM_NEGATIVE(cullSign)))
++         return;
++   }
++   /* 0 = front, 1 = back */
++   span.facing = (area > 0) != bfNegative;
++   /* one division for the gradients over the area */
++   const GLuint areaRecip = 0xffffffffu / (GLuint) (area < 0 ? -area : area);
++
++   /* Edge setup. For a triangle strip these could be reused... */
++   {
++      eMaj.fsy = FixedCeil(vMin_fy);
++      eMaj.lines = FixedToInt(FixedCeil(vMax_fy - eMaj.fsy));
++      if (eMaj.lines > 0) {
++         eMaj.fdxdy = xm_div_round(eMaj.dx * FIXED_ONE, eMaj.dy);
++         eMaj.fx0 = vMin_fx;
++         eMaj.adjy = eMaj.fsy - vMin_fy;
++         eMaj.fsx = eMaj.fx0 + xm_div_trunc(eMaj.adjy * eMaj.dx, eMaj.dy);
++      }
++      else {
++         return;  /*CULLED*/
++      }
++
++      eTop.fsy = FixedCeil(vMid_fy);
++      eTop.lines = FixedToInt(FixedCeil(vMax_fy - eTop.fsy));
++      if (eTop.lines > 0) {
++         eTop.fdxdy = xm_div_round(eTop.dx * FIXED_ONE, eTop.dy);
++         eTop.fx0 = vMid_fx;
++         eTop.adjy = eTop.fsy - vMid_fy;
++         eTop.fsx = eTop.fx0 + xm_div_trunc(eTop.adjy * eTop.dx, eTop.dy);
++      }
++
++      eBot.fsy = FixedCeil(vMin_fy);
++      eBot.lines = FixedToInt(FixedCeil(vMid_fy - eBot.fsy));
++      if (eBot.lines > 0) {
++         eBot.fdxdy = xm_div_round(eBot.dx * FIXED_ONE, eBot.dy);
++         eBot.fx0 = vMin_fx;
++         eBot.adjy = eBot.fsy - vMin_fy;
++         eBot.fsx = eBot.fx0 + xm_div_trunc(eBot.adjy * eBot.dx, eBot.dy);
++      }
++   }
++
++   {
++      GLint scan_from_left_to_right;  /* true if scanning left-to-right */
++
++      /*
++       * Execute user-supplied setup code
++       */
++#ifdef SETUP_CODE
++      SETUP_CODE
++#endif
++
++      scan_from_left_to_right = (area < 0);
++
++      /* compute d?/dx and d?/dy derivatives, in fixed point, from the
++       * values in sixteenths: dz/dx is (dZmaj dYbot - dYmaj dZbot) / area,
++       * the sixteenths cancelling with those of the area.
++       */
++      {
++         const GLint zMin = xm_float_scaled(vMin->attrib[FRAG_ATTRIB_WPOS][2], 4);
++         const GLint eMaj_dz = xm_float_scaled(vMax->attrib[FRAG_ATTRIB_WPOS][2], 4) - zMin;
++         const GLint eBot_dz = xm_float_scaled(vMid->attrib[FRAG_ATTRIB_WPOS][2], 4) - zMin;
++         const GLint64 nx = (GLint64) eMaj_dz * eBot.dy - (GLint64) eMaj.dy * eBot_dz;
++         const GLint64 ny = (GLint64) eMaj.dx * eBot_dz - (GLint64) eMaj_dz * eBot.dx;
++         const GLint64 absArea = area < 0 ? -(GLint64) area : area;
++         /* more than maxDepth a pixel is probably a sliver triangle */
++         if ((nx < 0 ? -nx : nx) > maxDepth * absArea) {
++            span.zStep = 0;
++            zStepY = 0;
++         }
++         else {
++            span.zStep = xm_div64_round(nx * FIXED_ONE, area, areaRecip);
++            zStepY = xm_div64_round(ny * FIXED_ONE, area, areaRecip);
++         }
++      }
++#ifdef INTERP_RGB
++      if (ctx->Light.ShadeModel == GL_SMOOTH) {
++         /* the colours are in whole units, and the area in 256ths */
++         const GLint eMaj_dr = vMax->color[RCOMP] - vMin->color[RCOMP];
++         const GLint eBot_dr = vMid->color[RCOMP] - vMin->color[RCOMP];
++         const GLint eMaj_dg = vMax->color[GCOMP] - vMin->color[GCOMP];
++         const GLint eBot_dg = vMid->color[GCOMP] - vMin->color[GCOMP];
++         const GLint eMaj_db = vMax->color[BCOMP] - vMin->color[BCOMP];
++         const GLint eBot_db = vMid->color[BCOMP] - vMin->color[BCOMP];
++         span.redStep = xm_div64_round((GLint64) (eMaj_dr * eBot.dy - eMaj.dy * eBot_dr) * (16 * FIXED_ONE), area, areaRecip);
++         redStepY = xm_div64_round((GLint64) (eMaj.dx * eBot_dr - eMaj_dr * eBot.dx) * (16 * FIXED_ONE), area, areaRecip);
++         span.greenStep = xm_div64_round((GLint64) (eMaj_dg * eBot.dy - eMaj.dy * eBot_dg) * (16 * FIXED_ONE), area, areaRecip);
++         greenStepY = xm_div64_round((GLint64) (eMaj.dx * eBot_dg - eMaj_dg * eBot.dx) * (16 * FIXED_ONE), area, areaRecip);
++         span.blueStep = xm_div64_round((GLint64) (eMaj_db * eBot.dy - eMaj.dy * eBot_db) * (16 * FIXED_ONE), area, areaRecip);
++         blueStepY = xm_div64_round((GLint64) (eMaj.dx * eBot_db - eMaj_db * eBot.dx) * (16 * FIXED_ONE), area, areaRecip);
++      }
++      else {
++         ASSERT(ctx->Light.ShadeModel == GL_FLAT);
++         span.redStep   = 0;
++         span.greenStep = 0;
++         span.blueStep  = 0;
++      }
++#endif /* INTERP_RGB */
++
++      /*
++       * The scan conversion of s_tritemp.h: see the discussion there.
++       */
++      {
++         GLint subTriangle;
++         GLfixed fxLeftEdge = 0, fxRightEdge = 0;
++         GLfixed fdxLeftEdge = 0, fdxRightEdge = 0;
++         GLfixed fError = 0, fdError = 0;
++         struct gl_renderbuffer *zrb
++            = ctx->DrawBuffer->Attachment[BUFFER_DEPTH].Renderbuffer;
++         DEPTH_TYPE *zRow = NULL;
++         GLint dZRowOuter = 0, dZRowInner;  /* offset in bytes */
++         GLuint zLeft = 0;
++         GLfixed fdzOuter = 0, fdzInner;
++#ifdef INTERP_RGB
++         GLint rLeft = 0, fdrOuter = 0, fdrInner;
++         GLint gLeft = 0, fdgOuter = 0, fdgInner;
++         GLint bLeft = 0, fdbOuter = 0, fdbInner;
++#endif
++
++         for (subTriangle=0; subTriangle<=1; subTriangle++) {
++            EdgeT *eLeft, *eRight;
++            int setupLeft, setupRight;
++            int lines;
++
++            if (subTriangle==0) {
++               /* bottom half */
++               if (scan_from_left_to_right) {
++                  eLeft = &eMaj;
++                  eRight = &eBot;
++                  lines = eRight->lines;
++                  setupLeft = 1;
++                  setupRight = 1;
++               }
++               else {
++                  eLeft = &eBot;
++                  eRight = &eMaj;
++                  lines = eLeft->lines;
++                  setupLeft = 1;
++                  setupRight = 1;
++               }
++            }
++            else {
++               /* top half */
++               if (scan_from_left_to_right) {
++                  eLeft = &eMaj;
++                  eRight = &eTop;
++                  lines = eRight->lines;
++                  setupLeft = 0;
++                  setupRight = 1;
++               }
++               else {
++                  eLeft = &eTop;
++                  eRight = &eMaj;
++                  lines = eLeft->lines;
++                  setupLeft = 1;
++                  setupRight = 0;
++               }
++               if (lines == 0)
++                  return;
++            }
++
++            if (setupLeft && eLeft->lines > 0) {
++               const SWvertex *vLower = eLeft->v0;
++               const GLfixed fsy = eLeft->fsy;
++               const GLfixed fsx = eLeft->fsx;  /* no fractional part */
++               const GLfixed fx = FixedCeil(fsx);  /* no fractional part */
++               const GLfixed adjx = (GLfixed) (fx - eLeft->fx0); /* SCALED! */
++               const GLfixed adjy = eLeft->adjy; /* SCALED! */
++               GLint idxOuter;
++               GLfixed fdxOuter;
++
++               fError = fx - fsx - FIXED_ONE;
++               fxLeftEdge = fsx - FIXED_EPSILON;
++               fdxLeftEdge = eLeft->fdxdy;
++               fdxOuter = FixedFloor(fdxLeftEdge - FIXED_EPSILON);
++               fdError = fdxOuter - fdxLeftEdge + FIXED_ONE;
++               idxOuter = FixedToInt(fdxOuter);
++               span.y = FixedToInt(fsy);
++
++               {
++                  GLint64 tmp = ((GLint64) xm_float_scaled(vLower->attrib[FRAG_ATTRIB_WPOS][2], FIXED_SHIFT) << FIXED_SHIFT)
++                     + (GLint64) span.zStep * adjx + (GLint64) zStepY * adjy;
++                  tmp = (tmp >> FIXED_SHIFT) + FIXED_HALF;
++                  if (tmp < 0)
++                     zLeft = 0;
++                  else if (tmp < MAX_GLUINT / 2)
++                     zLeft = (GLuint) tmp;
++                  else
++                     zLeft = MAX_GLUINT / 2;
++                  fdzOuter = zStepY + idxOuter * span.zStep;
++                  zRow = (DEPTH_TYPE *)
++                    zrb->GetPointer(ctx, zrb, FixedToInt(fxLeftEdge), span.y);
++                  dZRowOuter = (ctx->DrawBuffer->Width + idxOuter) * sizeof(DEPTH_TYPE);
++               }
++#ifdef INTERP_RGB
++               if (ctx->Light.ShadeModel == GL_SMOOTH) {
++                  rLeft = (GLint) ((((GLint64) vLower->color[RCOMP] << (2 * FIXED_SHIFT))
++                                    + (GLint64) span.redStep * adjx
++                                    + (GLint64) redStepY * adjy) >> FIXED_SHIFT) + FIXED_HALF;
++                  gLeft = (GLint) ((((GLint64) vLower->color[GCOMP] << (2 * FIXED_SHIFT))
++                                    + (GLint64) span.greenStep * adjx
++                                    + (GLint64) greenStepY * adjy) >> FIXED_SHIFT) + FIXED_HALF;
++                  bLeft = (GLint) ((((GLint64) vLower->color[BCOMP] << (2 * FIXED_SHIFT))
++                                    + (GLint64) span.blueStep * adjx
++                                    + (GLint64) blueStepY * adjy) >> FIXED_SHIFT) + FIXED_HALF;
++                  fdrOuter = redStepY + idxOuter * span.redStep;
++                  fdgOuter = greenStepY + idxOuter * span.greenStep;
++                  fdbOuter = blueStepY + idxOuter * span.blueStep;
++               }
++               else {
++                  rLeft = ChanToFixed(v2->color[RCOMP]);
++                  gLeft = ChanToFixed(v2->color[GCOMP]);
++                  bLeft = ChanToFixed(v2->color[BCOMP]);
++                  fdrOuter = fdgOuter = fdbOuter = 0;
++               }
++#endif /* INTERP_RGB */
++            } /*if setupLeft*/
++
++
++            if (setupRight && eRight->lines>0) {
++               fxRightEdge = eRight->fsx - FIXED_EPSILON;
++               fdxRightEdge = eRight->fdxdy;
++            }
++
++            if (lines==0) {
++               continue;
++            }
++
++
++            /* Rasterize setup */
++            dZRowInner = dZRowOuter + sizeof(DEPTH_TYPE);
++            fdzInner = fdzOuter + span.zStep;
++#ifdef INTERP_RGB
++            fdrInner = fdrOuter + span.redStep;
++            fdgInner = fdgOuter + span.greenStep;
++            fdbInner = fdbOuter + span.blueStep;
++#endif
++
++            while (lines > 0) {
++               /* initialize the span interpolants to the leftmost value */
++               /* ff = fixed-pt fragment */
++               const GLint right = FixedToInt(fxRightEdge);
++               span.x = FixedToInt(fxLeftEdge);
++               if (right <= span.x)
++                  span.end = 0;
++               else
++                  span.end = right - span.x;
++
++               span.z = zLeft;
++#ifdef INTERP_RGB
++               span.red = rLeft;
++               span.green = gLeft;
++               span.blue = bLeft;
++#endif
++
++               if (span.end > 0 && span.y >= 0) {
++                  const GLint len = span.end - 1;
++                  (void) len;
++#ifdef INTERP_RGB
++                  CLAMP_INTERPOLANT(red, redStep, len);
++                  CLAMP_INTERPOLANT(green, greenStep, len);
++                  CLAMP_INTERPOLANT(blue, blueStep, len);
++#endif
++                  {
++                     RENDER_SPAN( span );
++                  }
++               }
++
++               /*
++                * Advance to the next scan line. Compute the
++                * new edge coordinates, and adjust the
++                * pixel-center x coordinate so that it stays
++                * on or inside the major edge.
++                */
++               span.y++;
++               lines--;
++
++               fxLeftEdge += fdxLeftEdge;
++               fxRightEdge += fdxRightEdge;
++
++               fError += fdError;
++               if (fError >= 0) {
++                  fError -= FIXED_ONE;
++                  zRow = (DEPTH_TYPE *) ((GLubyte *) zRow + dZRowOuter);
++                  zLeft += fdzOuter;
++#ifdef INTERP_RGB
++                  rLeft += fdrOuter;
++                  gLeft += fdgOuter;
++                  bLeft += fdbOuter;
++#endif
++               }
++               else {
++                  zRow = (DEPTH_TYPE *) ((GLubyte *) zRow + dZRowInner);
++                  zLeft += fdzInner;
++#ifdef INTERP_RGB
++                  rLeft += fdrInner;
++                  gLeft += fdgInner;
++                  bLeft += fdbInner;
++#endif
++               }
++            } /*while lines>0*/
++
++         } /* for subTriangle */
++
++      }
++   }
++}
++
++#undef SETUP_CODE
++#undef RENDER_SPAN
++#undef DEPTH_TYPE
++#undef INTERP_Z
++#undef INTERP_RGB
++#undef FixedToDepth
++#undef NAME

@@ -1155,17 +1155,29 @@ which gives VT 1 back to the console. With no client it runs twm, xeyes on
 the right, and a 32-column, 12-row xterm on the left running a login shell
 in the server's built-in 5x8 font, with the on-screen keyboard below it,
 typing into it. The root menu's Xterm entry opens another 22-row interactive
-shell, and its Keyboard entry another keyboard.
+shell, and its Keyboard entry another keyboard. glxgears runs at nice 19 in
+an 80x64 window between the terminal and the eyes, over the keyboard, at
+about 2.5 frames a second in wremu; the Gears entry opens another.
 
 OpenGL comes from Mesa 7.11 (`buildroot/external/package/mesa7`), the last
 release with an xlib driver that dithers to a one-bit display: libGL draws
 with the software rasterizer into an XImage, so the server is built without
-GLX. `startx /usr/bin/glxgears -geometry 240x208+0+0` runs the gears at
-2.5 to 3.5 s a frame in wremu. The patches in `patches/mesa7` port the
-generators of the GLSL builtins to Python 3, run a builtin compiler built for
-the build machine, and let the build cap textures at 256 pixels and vertex
-runs at 256 vertices, so the buffers fit in the RAM. libstdc++ is linked
-into libGL, which keeps the 2.2 MB shared library out of RAM.
+GLX. The patches in `patches/mesa7` port the generators of the GLSL
+builtins to Python 3, run a builtin compiler built for the build machine,
+and let the build cap textures at 256 pixels and vertex runs at 256
+vertices, so the buffers fit in the RAM. libstdc++ is linked into libGL,
+which keeps the 2.2 MB shared library out of RAM.
+
+The rest of the patches take floating point out of the hot paths, since
+every float operation on the C33 is a call into the soft-float routines of
+libgcc: colors become bytes from the bits of the floats, one-bit images
+are written a byte at a time, the one-bit triangles are set up in
+integers with a table of reciprocals for the edge divisions, the vertex
+transform, clip test, projection, viewport and single-light path use
+integer dot products from `mlt.w` rounded once, a repeated normal reuses
+the previous normalized vector and color, a black specular color skips
+the specular term, and the vertex pipeline and triangles are compiled at
+-O2 under the -Os of the rest of the library.
 
 The keyboard is xvkbd, Buildroot's package, started by `xkeyboard [WINDOW]`
 with its own layout (`XVkbd-wikireader`, an app-defaults customization): the

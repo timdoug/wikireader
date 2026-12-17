@@ -32,6 +32,7 @@ menu "session"
 "Xeyes"		f.exec "exec xeyes &"
 "Xterm"		f.exec "exec xterm -fn 5x8 -geometry 32x22+0+0 &"
 "Keyboard"	f.exec "exec xkeyboard &"
+"Gears"		f.exec "exec nice -n 19 glxgears -geometry 80x64+150+44 &"
 "Move"		f.move
 "Resize"	f.resize
 "Raise"		f.raise

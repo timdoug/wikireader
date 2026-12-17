@@ -4,8 +4,9 @@
 # CLIENT exits, which returns the display to the console. The devices are
 # the WikiReader's panel, touchscreen and buttons, or the KV260 system's
 # framebuffer and virtio mouse and keyboard. With
-# no CLIENT the session is twm, xeyes, and an interactive xterm with the
-# on-screen keyboard below it, typing into it; twm's Exit ends it.
+# no CLIENT the session is twm, xeyes, glxgears where it is installed, and
+# an interactive xterm with the on-screen keyboard below it, typing into it;
+# twm's Exit ends it.
 
 # Split at --: what follows goes to the server, what precedes is the client.
 server=
@@ -23,6 +24,8 @@ done
 [ $# -gt 0 ] ||
 	set -- sh -c 'xeyes -geometry 64x48+172+0 &
 		WR_XTERM_KEYBOARD=1 xterm -fn 5x8 -geometry 32x12+0+0 -T sh &
+		[ -x /usr/bin/glxgears ] &&
+			nice -n 19 glxgears -geometry 80x64+150+44 &
 		exec twm -f /usr/share/X11/twm/wikireader.twmrc'
 # Builtins only: every exec, and every $(...), costs a tenth of a second.
 for n in 0 1 2 3 4 5 6 7; do
