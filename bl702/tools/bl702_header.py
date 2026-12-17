@@ -15,6 +15,21 @@ import argparse, hashlib, struct, sys, zlib
 
 HDR = 176
 
+# Flash configurations for the FCFG field, 84 bytes of spi_flash_cfg_type.
+# mx25l4006e: the internal 512 KB flash of the BL702C-A0 on the Primer 20K
+# Dock (JEDEC ID 0x1320c2), byte-identical to the FCFG in the factory boot
+# header. It is flashcfg_mx_kh25 of the SDK flash table with
+# wr_enable_write_reg_len 2, c_read_mode 0 and time_ce 0xffff; those three
+# fields are unused for single line reads without continuous read
+# (io_mode 0x11, c_read_support 0). The FCFG compiled into fw_header.c is a
+# generic one with Winbond status register commands.
+FLASH_CFGS = {
+    'mx25l4006e': bytes.fromhex(
+        '110001016699ff039f009f0004c20001c72052d8060232000b010b013b01bb00'
+        '6b01eb02eb02025000010001010002010201ab01050000000100000038ff00ff'
+        '77030240770302f02c01b004b0040500ffff1400'),
+}
+
 def crc(b):
     return struct.pack('<I', zlib.crc32(b))
 
@@ -35,9 +50,11 @@ def describe(img):
     }
     return out
 
-def fill(img, check_all):
+def fill(img, check_all, flash_cfg=None):
     img = bytearray(img)
     assert img[0:4] == b'BFNP' and img[8:12] == b'FCFG' and img[0x64:0x68] == b'PCFG'
+    if flash_cfg:
+        img[0x0c:0x60] = FLASH_CFGS[flash_cfg]
     off = struct.unpack_from('<I', img, 0x80)[0]
     body = bytes(img[off:])
     body += bytes(-len(body) % 16)          # the vendor tool pads to 16 bytes
@@ -60,13 +77,15 @@ def main():
     p.add_argument('-o', '--output')
     p.add_argument('--check-all', action='store_true',
                    help='clear crc_ignore and hash_ignore so the ROM verifies both')
+    p.add_argument('--flash-cfg', choices=sorted(FLASH_CFGS),
+                   help='replace the FCFG flash configuration')
     a = p.parse_args()
     img = open(a.image, 'rb').read()
     if not a.output:
         for k, v in describe(img).items():
             print(f'{k:12} {v}')
         return
-    open(a.output, 'wb').write(fill(img, a.check_all))
+    open(a.output, 'wb').write(fill(img, a.check_all, a.flash_cfg))
 
 if __name__ == '__main__':
     main()

@@ -16,6 +16,7 @@
  *   0x32 flash_read         addr(4) len(4), len <= ISP_MAX_DATA
  *   0x36 flash_read_jedec   -> 4 bytes
  *   0x3d flash_sha256       addr(4) len(4) -> 32 bytes
+ *   0x70..0x7f              platform commands (isp_platform_command)
  *
  * The handler is portable C; the platform supplies the hooks below.
  */
@@ -45,6 +46,12 @@ uint32_t isp_flash_jedec_id(void);
 void isp_chip_id(uint8_t id[8]);
 void isp_send(const uint8_t *data, uint32_t len);       /* one response */
 void isp_reset(void);                                   /* after OK is sent */
+
+/* Commands 0x70..0x7f for bring-up and diagnostics: the reply data goes to
+ * out (at most max bytes). Returns the data length, or -1 for an unknown
+ * command. The weak default returns -1 for every command. */
+int isp_platform_command(uint8_t cmd, const uint8_t *payload, uint32_t len,
+                         uint8_t *out, uint32_t max);
 
 /* Feed received bytes; complete requests are executed as they arrive. */
 void isp_receive(const uint8_t *data, uint32_t len);

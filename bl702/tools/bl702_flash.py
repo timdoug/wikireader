@@ -104,13 +104,41 @@ class Port:
 
 # ---- mask ROM ----
 
+def read_until_idle(port, idle=0.1, limit=1.0):
+    data, end = b'', time.monotonic() + limit
+    while time.monotonic() < end:
+        chunk = port.read(4096, idle)
+        if not chunk:
+            break
+        data += chunk
+    return data
+
+
 def rom_handshake(port):
-    for _ in range(5):
+    """The USB handshake of Bouffalo Dev Cube (bflb_interface_uart.py
+    if_shakehand): reset string, 50 ms, drain, 600 'U' in one write, read
+    until idle, 30 ms, drain. The ROM returns OK, then parses the 'U' bytes
+    left after the handshake as a command frame with length 0x5555 and
+    returns FL 0x0102. On a BL702 a short run (128 'U', or 16 at a time up
+    to the OK) left fewer than four, which completed a bad header with the
+    first byte of the next command and turned the reply to get_boot_info
+    into FL 0x0102. With 600 the error arrives here and the parser is clean
+    afterwards. The reply to a reset string sent to a ROM already past the
+    handshake does not contain OK, so only a silent ROM (still enumerating)
+    gets a retry."""
+    for _ in range(3):
         port.write(b'BOUFFALOLAB5555RESET\0\0')
-        port.write(b'U' * 128)
-        if b'OK' in port.read(20, 0.2):
-            termios.tcflush(port.fd, termios.TCIFLUSH)
+        time.sleep(0.05)
+        read_until_idle(port)
+        port.write(b'U' * 600)
+        ack = read_until_idle(port)
+        if b'OK' in ack:
+            time.sleep(0.03)
+            read_until_idle(port)
             return
+        if ack:
+            raise SystemExit(f'boot ROM returned {ack.hex(" ")} without OK; '
+                             'hold 702-BOOT and replug, then retry')
     raise SystemExit('no OK from the boot ROM; is the board in 702-BOOT mode?')
 
 
@@ -175,7 +203,10 @@ def load(rom_path, flasher_bin, port_glob, wait):
                   (0x40000018, 0), (0x40000018, 2)]
         port.write(b''.join(bytes([0x50, 0, 8, 0]) + struct.pack('<II', a, v)
                             for a, v in writes))
-        port.read(8, 0.3)
+        try:
+            port.read(8, 0.3)
+        except OSError:          # the flasher detaches USB: the ROM port is gone
+            pass
     finally:
         port.close()
     deadline = time.monotonic() + wait

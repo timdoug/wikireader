@@ -1,2 +1,5 @@
 # Build the SDK drivers from source instead of jumping into the mask ROM.
 CONFIG_ROMAPI=n
+# Not needed in the flasher; keeps the RAM image small (see main.c).
+CONFIG_COREDUMP=n
+CONFIG_DEBUG=n

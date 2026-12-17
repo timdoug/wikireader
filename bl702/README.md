@@ -68,16 +68,29 @@ mask ROM loader enumerates as a CDC-ACM port. Then:
 
     tools/bl702_flash.py rom-info PORT              # read-only: secure boot, chip ID
     tools/bl702_flash.py load PORT $BL702_WORK/out/bl702_flasher_bl702.bin
-    tools/bl702_flash.py backup FPORT stock.bin     # whole 512 KB, SHA-256 checked
+    tools/bl702_flash.py backup FPORT stock/flash-512k.bin  # whole 512 KB, SHA-256 checked
     tools/bl702_flash.py write FPORT $BL702_WORK/out/dirtyjtag_bl702_flash.bin
     tools/bl702_flash.py reset FPORT
 
 `load` prints FPORT, the port the flasher enumerates on. `write` exits
 before erasing if the boot header of the image is bad. The ROM loader is in mask ROM,
 so a bad flash image is recovered the same way: SW1, replug, `write` the
-backup.
+backup. `stock/` is git-ignored and holds the factory flash of the Dock.
+
+The flash of the Dock is a Macronix 512 KB part (JEDEC ID 0x1320c2). The
+flasher identifies it at boot with the controller timing of the ROM (clock
+delay 0, clock and receive clock inverted) and sets single line mode, so
+the status register is never written. `build.sh` writes the boot header
+with `--flash-cfg mx25l4006e --check-all`: the flash configuration, clock
+configuration and boot flags are byte-identical to the factory header, and
+the ROM checks the CRCs and the SHA-256 of the image at every boot.
 
 After the switch the FPGA tools use `openFPGALoader -c dirtyJtag` instead of
 `-b tangprimer20k`, and the console is `/dev/cu.usbmodem*` instead of
 `/dev/cu.usbserial-*`. Gowin Programmer and GAO drive only FTDI devices, so
 they do not work with DirtyJTAG.
+
+On the Dock, `openFPGALoader -c dirtyJtag --detect` reads idcode 0x81b and
+the console carries the 57600 boot console of the stock SoC both ways. An
+SRAM load of `rtl/build/primer-display.fs` takes 8.6 s, against 3.9 s with
+the factory firmware.

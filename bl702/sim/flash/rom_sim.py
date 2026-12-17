@@ -99,23 +99,32 @@ def boot_ram():
     os.execv(isp_host, [isp_host, flash_file, flasher_link])
 
 
+SYNC_NEEDED = 94
+MAX_FRAME = 4096
+sync_seen = 0
 handshaken = False
 while True:
     if not need(1):
         continue
     # Handshake: optional "BOUFFALOLAB5555RESET\0\0" then a run of 'U'
+    # At a frame boundary the reset string re-arms the handshake (a second
+    # rom-info on the Dock without a replug works).
     if buf.startswith(b'BOUFFALOLAB5555RESET'):
         if not need(22):
             continue
         take(22)
+        handshaken, sync_seen = False, 0
         continue
-    if buf[0:1] == b'U':
-        while buf[0:1] == b'U':
+    # The BL702 ROM returns OK partway through the 'U' run (after 93 to 95 of
+    # them on the Dock) and parses the rest as command frames: a long rest
+    # draws FL 0x0102 at once, and fewer than four combine with the first
+    # bytes of the next command into a bad header.
+    if buf[0:1] == b'U' and not handshaken:
+        while need(1) and buf[0:1] == b'U' and sync_seen < SYNC_NEEDED:
             take(1)
-            if not buf:
-                r, _, _ = select.select([master], [], [], 0.05)
-                if r:
-                    buf += os.read(master, 4096)
+            sync_seen += 1
+        if sync_seen < SYNC_NEEDED:
+            continue
         send(b'OK')
         handshaken = True
         continue
@@ -125,6 +134,13 @@ while True:
     if not need(4):
         continue
     cmd, _, n = struct.unpack('<BBH', buf[:4])
+    if n > MAX_FRAME:
+        log(f'frame length 0x{n:04x}: FL 0x0102, input flushed')
+        buf = b''
+        while select.select([master], [], [], 0.02)[0]:
+            os.read(master, 4096)
+        fail(0x0102)
+        continue
     if not need(4 + n):
         log('short command')
         sys.exit(4)

@@ -105,10 +105,20 @@ static void execute(uint8_t cmd, const uint8_t *p, uint32_t n)
         ok_data(32);
         return;
     }
-    default:
-        fail(ISP_ERR_COMMAND);
+    default: {
+        int k = (cmd & 0xf0) == 0x70 ? isp_platform_command(cmd, p, n, resp + 4, ISP_MAX_DATA) : -1;
+        if (k < 0) { fail(ISP_ERR_COMMAND); return; }
+        ok_data((uint32_t)k);
         return;
     }
+    }
+}
+
+__attribute__((weak)) int isp_platform_command(uint8_t cmd, const uint8_t *payload, uint32_t len,
+                                               uint8_t *out, uint32_t max)
+{
+    (void)cmd; (void)payload; (void)len; (void)out; (void)max;
+    return -1;
 }
 
 void isp_receive(const uint8_t *data, uint32_t len)

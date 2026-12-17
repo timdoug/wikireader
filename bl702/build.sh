@@ -48,7 +48,8 @@ sdk_build "${work}/bl616_dirtyjtag" "${work}/build/dirtyjtag" CHIP=bl702 BOARD=b
 note "building the RAM flasher"
 sdk_build "${here}/flasher" "${work}/build/flasher" BL702_WORK="${work}"
 
-python3 -I "${here}/tools/bl702_header.py" -o "${work}/out/dirtyjtag_bl702_flash.bin" \
+python3 -I "${here}/tools/bl702_header.py" --flash-cfg mx25l4006e --check-all \
+	-o "${work}/out/dirtyjtag_bl702_flash.bin" \
 	"${work}/build/dirtyjtag/build_out/bl616_dirtyjtag_bl702.bin"
 cp "${work}/build/flasher/build_out/bl702_flasher_bl702.bin" "${work}/out/"
 
