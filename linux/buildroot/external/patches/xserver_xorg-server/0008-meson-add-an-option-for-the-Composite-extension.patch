@@ -1,0 +1,83 @@
+From: Tim Douglas <me@timdoug.com>
+Subject: [PATCH] meson: add an option for the Composite extension
+
+The autotools build had --disable-composite, and everything for Composite
+is still under #ifdef COMPOSITE, but the meson build always defines
+COMPOSITE and always links the extension. The option restores the
+switch. Composite adds a 32-bit ARGB visual, and a window on that visual
+is redirected into an off-screen pixmap of 32 bits a pixel. On a one-bit
+display with 32 MB of RAM and no MMU, the allocation of that pixmap
+fails, and the server exits.
+
+Signed-off-by: Tim Douglas <me@timdoug.com>
+Upstream: not sent
+---
+ include/meson.build | 2 +-
+ meson.build         | 9 +++++++--
+ meson_options.txt   | 2 ++
+ 3 files changed, 10 insertions(+), 3 deletions(-)
+
+diff --git a/include/meson.build b/include/meson.build
+--- a/include/meson.build
++++ b/include/meson.build
+@@ -221,7 +221,7 @@ conf_data.set('UNIXCONN', host_machine.system() != 'windows' ? '1' : false)
+ conf_data.set('LOCALCONN', host_machine.system() == 'sunos' ? '1' : false)
+ conf_data.set('IPv6', build_ipv6 ? '1' : false)
+ 
+-conf_data.set('COMPOSITE', '1')
++conf_data.set('COMPOSITE', build_composite ? '1' : false)
+ conf_data.set('DAMAGE', '1')
+ conf_data.set('DBE', '1')
+ conf_data.set('DGA', build_dga ? '1' : false)
+diff --git a/meson.build b/meson.build
+--- a/meson.build
++++ b/meson.build
+@@ -524,6 +524,7 @@ endif
+ 
+ build_xace = get_option('xace')
+ build_xinerama = get_option('xinerama')
++build_composite = get_option('composite')
+ 
+ build_xsecurity = get_option('xcsecurity')
+ if build_xsecurity
+@@ -731,7 +732,9 @@ subdir('fb')
+ subdir('mi')
+ subdir('os')
+ # X extensions
+-subdir('composite')
++if build_composite
++    subdir('composite')
++endif
+ subdir('damageext')
+ subdir('dbe')
+ subdir('miext/damage')
+@@ -765,7 +768,6 @@ libxserver = [
+     libxserver_mi,
+     libxserver_dix,
+ 
+-    libxserver_composite,
+     libxserver_damageext,
+     libxserver_dbe,
+     libxserver_randr,
+@@ -783,6 +785,9 @@ libxserver = [
+ ]
+ 
+ libxserver += libxserver_dri3
++if build_composite
++    libxserver += libxserver_composite
++endif
+ 
+ subdir('hw')
+ 
+diff --git a/meson_options.txt b/meson_options.txt
+--- a/meson_options.txt
++++ b/meson_options.txt
+@@ -91,6 +91,8 @@ option('xselinux', type: 'combo', choices: ['true', 'false', 'auto'], value: 'au
+        description: 'XSELINUX extension')
+ option('xinerama', type: 'boolean', value: true,
+        description: 'Xinerama extension')
++option('composite', type: 'boolean', value: true,
++       description: 'Composite extension')
+ option('xcsecurity', type: 'boolean', value: false,
+        description: 'Security extension')
+ option('xv', type: 'boolean', value: true,

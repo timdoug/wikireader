@@ -393,12 +393,13 @@ The pieces:
   the server without an MMU and its input drivers with libudev-zero.
   `patches/xserver_xorg-server`: vfork, the precompiled keymap, clip-band
   bisection in `fbFillSpans`, event lists of ten, no motion history,
-  modprobe through vfork, and
+  modprobe through vfork, a meson switch for Composite, and
   modesetting at one bit a pixel: a `D1` dumb buffer, which the LCD
   controller scans in place, filled from the shadow through a table that
   reverses each byte and inverts it, bitmaps in the bit order of fb. Present and
-  pciaccess stay in the server, DRI2 is off, and meson always builds
-  Composite, Record and DBE. X talks
+  pciaccess stay in the server, DRI2 and Composite are off (the 32-bit
+  visual of Composite puts each window on it in a 32-bit off-screen
+  pixmap), and meson always builds Record and DBE. X talks
   to DRM directly, as the console does; the kernel has no fbdev.
 - `buildroot/external/patches`: twm opens the root menu only after a still
   hold; xeyes asks for XInput 2.2, drops stale raw motion and moves its
