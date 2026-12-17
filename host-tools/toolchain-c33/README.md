@@ -208,6 +208,11 @@ Additional independent checks are:
   not link;
 - PE software division comes from generic C libgcc helpers because the PE core
   removes the older divide-step instructions.
+- on the Linux targets, single-precision add, subtract, multiply, divide,
+  compare and integer conversion come from `libgcc/config/c33/sfp-fast.c`:
+  fast paths for normal operands, `mltu.w` for the products and a Newton
+  reciprocal for the quotient, in front of the soft-fp routines for the
+  rest, with results bit-identical to soft-fp.
 
 `c33-linux-musl` is the same backend configured by `gcc/config/c33/linux.h`,
 building FDPIC ELF for no-MMU Linux with shared libraries: `-mcore=c33pe

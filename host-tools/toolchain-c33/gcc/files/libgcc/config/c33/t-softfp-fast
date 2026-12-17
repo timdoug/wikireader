@@ -1,0 +1,12 @@
+# The single-precision add, subtract, multiply, divide, compares and integer
+# conversions come from config/c33/sfp-fast.c, which does the case of
+# normal operands and a normal result on the bits and passes the others to
+# the soft-fp routines it compiles under other names. The soft-fp files of
+# those routines are left out of the build, and are included by that one.
+c33_sfp_fast := addsf3 subsf3 mulsf3 divsf3 eqsf2 lesf2 gesf2 fixsfsi floatsisf
+LIB2ADD := $(filter-out \
+	$(addsuffix .c,$(addprefix $(srcdir)/soft-fp/,$(c33_sfp_fast))), \
+	$(LIB2ADD)) $(srcdir)/config/c33/sfp-fast.c
+
+sfp-fast$(objext) sfp-fast_s$(objext): INTERNAL_CFLAGS += \
+	-Wno-missing-prototypes -Wno-type-limits $(softfp_cflags)

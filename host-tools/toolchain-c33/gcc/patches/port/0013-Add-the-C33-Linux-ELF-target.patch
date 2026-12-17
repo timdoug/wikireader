@@ -34,6 +34,6 @@ index f46dc3d..aae8452 100644
  	;;
 -c33-*-linux*)
 +c33-*-linux* | c33mmu-*-linux*)
- 	tmake_file="${tmake_file} c33/t-c33 t-softfp-sfdf c33/t-softfp-tf t-softfp t-crtstuff-pic"
+ 	tmake_file="${tmake_file} c33/t-c33 t-softfp-sfdf c33/t-softfp-tf t-softfp c33/t-softfp-fast t-crtstuff-pic"
  	extra_parts="crtbegin.o crtend.o crtbeginS.o crtendS.o crtbeginT.o"
  	md_unwind_header=c33/linux-unwind.h
