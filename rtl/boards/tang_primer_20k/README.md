@@ -217,7 +217,7 @@ mkdir -p build
 git clone https://github.com/YosysHQ/apicula build/open-ddr3-apicula
 git -C build/open-ddr3-apicula checkout --detach b3927737520d3afa1cef5d996858c82ca3bad292
 git -C build/open-ddr3-apicula apply "$PWD/boards/tang_primer_20k/apicula-sstl15.patch"
-PYTHONPATH= tabbypy3 -c 'from importlib.resources import files; from shutil import copy; copy(files("apycula") / "GW2A-18C.msgpack.xz", "build/open-ddr3-apicula/apycula/")'
+PYTHONPATH= tabbypy3 -c 'from importlib.resources import files; from shutil import copy; [copy(files("apycula") / f"{d}.msgpack.xz", "build/open-ddr3-apicula/apycula/") for d in ("GW2A-18", "GW2A-18C")]'
 git clone https://github.com/psuggate/misc-verilog-cores build/ddr3-lite-src
 export OPEN_DDR3_SOURCE="$PWD/build/ddr3-lite-src"
 export PYTHONPATH="$PWD/build/open-ddr3-apicula"
@@ -238,10 +238,19 @@ The 99.5625 MHz clock in the Gowin build is its DDR IP application clock.
 The build checks the clock parameters, both data-bank settings, the
 address/control bank, all 47 DDR pads and the three Dock button pads.
 It requires a successful nextpnr timing check before packing. Apicula's
-reverse-engineered GW2A-18C device database comes from OSS CAD Suite. Its
+reverse-engineered GW2A-18 device database comes from OSS CAD Suite. Its
 database generation also uses vendor data files. The build doesn't invoke
 Gowin EDA or load its encrypted DDR core. The FPGA silicon remains
 proprietary. [Apicula source and database provenance](https://github.com/YosysHQ/apicula/tree/b3927737520d3afa1cef5d996858c82ca3bad292)
+
+The Primer builds use Apicula's GW2A-18 family, the one in the Apicula
+Primer 20K examples. On the Dock, logic clocked straight from the 27 MHz
+pin ran incorrectly with the GW2A-18C database: a block RAM test printed
+garbled serial output and the C33 images faulted before the first boot
+message. PLL-clocked logic, such as the DDR3 bench, ran correctly with
+either database. The patch gives the GW2A-18 class the SSTL15 and OSER4
+handling of the GW2A-18C class. The fuse check reads the DDR pads with the
+GW2A-18C database, and the GW2A-18 builds match the vendor reference there.
 
 The design routed and packed with the source-built tools, the
 16 KiB cache, SD DMA and the boot flash built with `SERIAL_NUMBER=OpenWikiReader`.
@@ -439,7 +448,7 @@ upstream Flex 2.6.4 for the lexer and its C++ header. Pass
 to Yosys's CMake configuration. For nextpnr,
 install Eigen3 and Boost, and point `APYCULA_INSTALL_PREFIX` at a Python
 environment containing Apicula's dependencies. Keep `PYTHONPATH` pointing
-at the patched checkout containing the GW2A-18C database.
+at the patched checkout containing the GW2A-18 and GW2A-18C databases.
 
 ```sh
 git -C "$YOSYS_SRC" submodule update --init --recursive
@@ -450,7 +459,7 @@ cmake --build build/native-yosys && cmake --install build/native-yosys
 
 cmake -S "$NEXTPNR_SRC" -B build/native-nextpnr -G Ninja \
   -DCMAKE_INSTALL_PREFIX="$PWD/build/open-tools" -DARCH=himbaechel \
-  -DHIMBAECHEL_UARCH=gowin -DHIMBAECHEL_GOWIN_DEVICES=GW2A-18C \
+  -DHIMBAECHEL_UARCH=gowin -DHIMBAECHEL_GOWIN_DEVICES='GW2A-18;GW2A-18C' \
   -DBUILD_PYTHON=OFF -DUSE_IPO=OFF -DAPYCULA_INSTALL_PREFIX="$VIRTUAL_ENV"
 cmake --build build/native-nextpnr && cmake --install build/native-nextpnr
 export PATH="$PWD/build/open-tools/bin:$PATH"

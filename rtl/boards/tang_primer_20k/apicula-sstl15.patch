@@ -1,5 +1,5 @@
 diff --git a/apycula/gowin_pack.py b/apycula/gowin_pack.py
-index 82b5165..9101ef5 100644
+index 82b5165..5a10682 100644
 --- a/apycula/gowin_pack.py
 +++ b/apycula/gowin_pack.py
 @@ -933,7 +933,8 @@ class BankDesc:
@@ -82,7 +82,23 @@ index 82b5165..9101ef5 100644
          fuses = []
          io_type = bel.cell.attrs.get('IO_TYPE')
          if io_type:
-@@ -5390,6 +5407,68 @@ class GW2A_18C(GW2A):
+@@ -5374,22 +5391,74 @@ class GW2A(Device):
+     def __repr__(self):
+         return super().__repr__() + ""
+ 
+-################################################################
+-class GW2A_18(GW2A):
+-    """ GW2A-18 chip. TangPrimer20k board """
+-    def __init__(self, cli_args: CliArgs, pnr: Netlist):
+-        super().__init__(cli_args, pnr)
+-
+-    # debug
+-    def __repr__(self):
+-        return super().__repr__() + ""
+-
+ ################################################################
+ class GW2A_18C(GW2A):
+     """ GW2A-18C chip. Tangnano20k board """
      def __init__(self, cli_args: CliArgs, pnr: Netlist):
          super().__init__(cli_args, pnr)
  
@@ -151,3 +167,21 @@ index 82b5165..9101ef5 100644
      # as on GW1N
      get_RAM16SDP2_fuses = get_RAM16SDP1_fuses = Device.get_RAM16SDP4_fuses
  
+@@ -5412,6 +5481,17 @@ class GW2A_18C(GW2A):
+     def __repr__(self):
+         return super().__repr__() + ""
+ 
++################################################################
++class GW2A_18(GW2A_18C):
++    """ GW2A-18 chip. TangPrimer20k board. The SSTL15 and OSER4 handling
++    of GW2A_18C applies to it as well. """
++    def __init__(self, cli_args: CliArgs, pnr: Netlist):
++        super().__init__(cli_args, pnr)
++
++    # debug
++    def __repr__(self):
++        return super().__repr__() + ""
++
+ ################################################################
+ class GW5A(Device):
+     """ GW5A series """
