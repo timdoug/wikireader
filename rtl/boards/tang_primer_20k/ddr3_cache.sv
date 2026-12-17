@@ -552,6 +552,16 @@ module primer_dpram #(
         wire [13:0] a_ad = WIDTH <= 8 ? {a_addr[10:0], 3'b0} : {a_addr[9:0], 4'b0011};
         wire [13:0] b_ad = WIDTH <= 8 ? {b_addr[10:0], 3'b0} : {b_addr[9:0], 2'b00, b_we};
         wire b_write = WIDTH <= 8 ? b_we[0] : |b_we;
+        // On GW2A silicon, a port in normal or write-through mode that
+        // writes one address corrupts bits of the address it read last
+        // (yosys issue 6365). Port B reads and writes, so it runs in
+        // read-before-write mode, which Apicula packs. Gowin EDA stops with
+        // error PA2122 on that mode for DPB, so its builds keep normal mode.
+`ifdef YOSYS
+        localparam [1:0] B_WRITE_MODE = 2'b10;
+`else
+        localparam [1:0] B_WRITE_MODE = 2'b00;
+`endif
         genvar block;
         for (block = 0; block < BLOCKS; block = block + 1) begin : block_ram
             wire a_select, b_select;
@@ -564,7 +574,7 @@ module primer_dpram #(
             end
             DPB #(.BIT_WIDTH_0(BLOCK_WIDTH), .BIT_WIDTH_1(BLOCK_WIDTH),
                   .READ_MODE0(1'b0), .READ_MODE1(1'b0),
-                  .WRITE_MODE0(2'b00), .WRITE_MODE1(2'b00)) ram (
+                  .WRITE_MODE0(2'b00), .WRITE_MODE1(B_WRITE_MODE)) ram (
                 .CLKA(clk), .CEA(a_select), .OCEA(1'b1), .RESETA(1'b0), .WREA(1'b0),
                 .BLKSELA(3'b0), .ADA(a_ad), .DIA(16'b0), .DOA(a_q[block]),
                 .CLKB(clk), .CEB(b_select), .OCEB(1'b1), .RESETB(1'b0), .WREB(b_write),
@@ -578,8 +588,7 @@ module primer_dpram #(
             reg [ADDR_BITS-BLOCK_BITS-1:0] a_block, b_block;
             always @(posedge clk) begin
                 a_block <= a_addr[ADDR_BITS-1:BLOCK_BITS];
-                if (!b_write)
-                    b_block <= b_addr[ADDR_BITS-1:BLOCK_BITS];
+                b_block <= b_addr[ADDR_BITS-1:BLOCK_BITS];
             end
             assign a_dout = a_q[a_block][WIDTH-1:0];
             assign b_dout = b_q[b_block][WIDTH-1:0];
@@ -594,8 +603,8 @@ module primer_dpram #(
             a_q <= ram[a_addr];
             if (b_we[0])
                 ram[b_addr][LOW-1:0] <= b_din[LOW-1:0];
-            if (b_we == 0)
-                b_q <= ram[b_addr];
+            // Read-before-write: a write returns the old contents.
+            b_q <= ram[b_addr];
         end
         if (WIDTH > 8) begin : high_byte
             always @(posedge clk)

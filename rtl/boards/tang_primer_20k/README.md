@@ -642,6 +642,17 @@ one for data, so a load or store there takes one cycle beside the fetch.
 Peripheral registers answer in three cycles. The SD DMA engine shares the
 data port and has priority over the CPU.
 
+Port B of every block RAM runs in read-before-write mode. In normal mode,
+on the board, a store to internal RAM corrupted bits of the word that the
+data port read last ([yosys issue 6365](https://github.com/YosysHQ/yosys/issues/6365)):
+a Linux self-test found 83 bad words in 2 KiB and 20 bad SD CRC table
+entries, and the kernel panicked in internal-RAM code. The same placement
+and routing at 48 MHz gave the same errors, and repacked in
+read-before-write mode it gave none. The Verilator model returns the old
+contents on a write to match, and boots Linux in the same cycle count.
+Gowin EDA stops with error PA2122 on that mode for DPB, so its builds keep
+normal mode.
+
 Run `make -C rtl primer-ddr3-test` to drive both cache ports with 200,000
 random loads and stores and concurrent fetches over lines that displace
 each other, against a byte model, with stalled DDR3 commands and varying
