@@ -54,7 +54,7 @@ ORACLE := $(EMU)/src/c33.c $(EMU)/src/frontend.c $(EMU)/src/model.c
 ORACLE_HEADERS := $(wildcard $(EMU)/src/*.h) $(TABLES) $(EMU)/c33_syscalls.h
 
 .DELETE_ON_ERROR:
-.PHONY: primer-perf primer-sd-dma-test primer-flash-test onechipbook12-test onechipbook12-keyboard-test mister-test mister-project mister-rbf
+.PHONY: primer-perf primer-sd-dma-test primer-flash-test primer-bram-test onechipbook12-test onechipbook12-keyboard-test mister-test mister-project mister-rbf
 .PHONY: all test test-random test-compiled test-mmu system-sim test-stock primer-display primer-display-test primer-stock primer-stock-test primer-stock-ui-test primer-stock-ddr3 primer-ddr3-test primer-runtime-test primer-touch-test FORCE synth clean
 
 all: test
@@ -223,6 +223,27 @@ build/primer-flash-test.vvp: $(PRIMER)/flash_test.sv wikireader_flash.sv $(PRIME
 
 primer-flash-test: build/primer-flash-test.vvp
 	$(VVP) $< "+flash=$(FLASH)"
+
+# Board check of block RAM contents: see bram_test.sv and bram_check.py.
+PRIMER_BRAM := build/primer-bram-test
+
+$(PRIMER_BRAM): | build
+	mkdir -p $@
+
+$(PRIMER_BRAM)/synth.json: $(PRIMER)/bram_test.sv $(PRIMER_STOCK)/flash.stamp | $(PRIMER_BRAM)
+	$(YOSYS) -Q -p 'read_verilog -sv $< $(PRIMER_FLASH_RTL); synth_gowin -top primer_bram_test -family gw2a -json $@'
+
+$(PRIMER_BRAM)/pins.cst: $(PRIMER)/primer.cst | $(PRIMER_BRAM)
+	grep -E '"(clk|reset_n|led_n\[[01]\]|uart_tx)"' $< > $@
+
+$(PRIMER_BRAM)/routed.json: $(PRIMER_BRAM)/synth.json $(PRIMER_BRAM)/pins.cst
+	$(NEXTPNR) $(NEXTPNR_FLAGS) --device "$(PRIMER_PART)" --vopt family=$(PRIMER_FAMILY) --vopt cst=$(PRIMER_BRAM)/pins.cst \
+		--freq 27 --json $< --write $@
+
+$(PRIMER_BRAM)/bram-test.fs: $(PRIMER_BRAM)/routed.json
+	$(GOWIN_PACK) --sspi_as_gpio -d $(PRIMER_FAMILY) -o $@ $<
+
+primer-bram-test: $(PRIMER_BRAM)/bram-test.fs
 
 $(PRIMER_STOCK_OUTPUT).json: $(PRIMER_RTL) $(DECODE) $(PRIMER_STOCK)/boot.hex $(PRIMER_STOCK)/ram.hex $(PRIMER_STOCK)/flash.stamp
 	$(YOSYS) -Q -p 'read_verilog -sv -defer -Ibuild $(PRIMER_RTL) $(PRIMER_FLASH_RTL); hierarchy -top $(PRIMER_TOP) -chparam STOCK_BOOT 1; synth_gowin -top $(PRIMER_TOP) -family gw2a -json $@'

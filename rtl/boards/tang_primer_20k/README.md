@@ -332,6 +332,20 @@ injected DQ fault and a stalled read in simulation. On the Dock, the
 bench calibrated and ran 2,920 passes, about 93 GB written
 and read back, without an error.
 
+#### Block RAM test on the Dock
+
+`make primer-bram-test` builds `build/primer-bram-test/bram-test.fs`. It
+reads the 64 KiB boot flash image through the page map and payload ROM of
+the WikiReader build, from the 27 MHz pin clock, and prints a Fletcher-16
+checksum for each 256-byte page at 57600 baud. LED 0 lights when the dump
+is complete. Compare a capture of the serial output with the flash image:
+
+```sh
+python3 boards/tang_primer_20k/bram_check.py "$FLASH" serial.log
+```
+
+On the Dock, all 256 pages matched with the GW2A-18 family.
+
 #### L1 cache decision
 
 The 60 MHz Dock build keeps the shared **16 KiB L1**. It meets timing and
