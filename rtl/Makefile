@@ -5,7 +5,9 @@ YOSYS    ?= yosys
 VERILATOR ?= verilator
 VERILATOR_JOBS ?= 4
 NEXTPNR  ?= nextpnr-himbaechel
-NEXTPNR_FLAGS ?= --router router2 --threads 4
+# router2 in the 2026-12-04 nextpnr did not converge on primer-stock (6,000
+# iterations with a rising archfail count); router1 routes it in minutes.
+NEXTPNR_FLAGS ?= --router router1
 GOWIN_PACK ?= gowin_pack
 GW_SH ?= gw_sh
 CROSS_COMPILE ?= c33-epson-elf-
