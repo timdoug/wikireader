@@ -1,0 +1,183 @@
+diff --git a/src/jtag_gpio.c b/src/jtag_gpio.c
+index 27fd6d1..93fb78e 100644
+--- a/src/jtag_gpio.c
++++ b/src/jtag_gpio.c
+@@ -30,8 +30,14 @@
+ #define reg_tdi (1u << PIN_TDI)
+ #define reg_tdo (1u << PIN_TDO)
+ 
+-#define PIN_SET(p)      (GPIO_OUT |= (p))
+-#define PIN_CLR(p)      (GPIO_OUT &= ~(p))
++/* The BL702 has an output-value register but no set/clear registers, so a
++ * read-modify-write costs a peripheral-bus read per edge. Outputs are kept
++ * in a copy instead and each edge is a single store. Every GPIO output on
++ * this firmware is a JTAG pin; anything else that drives a GPIO after
++ * jtag_gpio_init() must go through gpio_out_shadow too. */
++static uint32_t gpio_out_shadow;
++#define PIN_SET(p)      (GPIO_OUT = (gpio_out_shadow |= (p)))
++#define PIN_CLR(p)      (GPIO_OUT = (gpio_out_shadow &= ~(p)))
+ #define PIN_WRITE(p, v) ((v) ? PIN_SET(p) : PIN_CLR(p))
+ #define PIN_READ(p)     ((GPIO_IN & (p)) != 0)
+ 
+@@ -65,8 +71,10 @@ static volatile uint32_t *reg_tdo = (volatile uint32_t *)0x200008fc;  /* GPIO14
+ 
+ static volatile uint32_t jtag_delay = 0;
+ 
+-static inline void delay_loop(void)
++static inline __attribute__((always_inline)) void delay_loop(void)
+ {
++    if (jtag_delay == 0)
++        return;
+     volatile uint32_t n = jtag_delay;
+     while (n--) {
+         __asm__ volatile("nop");
+@@ -81,6 +89,9 @@ void jtag_gpio_init(void)
+     bflb_gpio_init(gpio, PIN_TCK, GPIO_OUTPUT | GPIO_FLOAT | GPIO_SMT_EN | GPIO_DRV_3);
+     bflb_gpio_init(gpio, PIN_TDI, GPIO_OUTPUT | GPIO_FLOAT | GPIO_SMT_EN | GPIO_DRV_3);
+     bflb_gpio_init(gpio, PIN_TDO, GPIO_INPUT  | GPIO_FLOAT | GPIO_SMT_EN | GPIO_DRV_3);
++#if defined(BL702)
++    gpio_out_shadow = GPIO_OUT;
++#endif
+ 
+     /* Start with TCK and TMS low */
+     PIN_CLR(reg_tck);
+diff --git a/src/main.c b/src/main.c
+index bbed042..b68ff94 100644
+--- a/src/main.c
++++ b/src/main.c
+@@ -50,15 +50,17 @@ int main(void)
+ #endif
+     board_init();
+ 
++    /* board_init() for the BL702 dev kit makes GPIO15 the UART0 console
++     * input; on the Tang boards it is TCK. Take it back before anything
++     * else so TCK is not left as an input. */
++    jtag_gpio_init();
++
+     /* Init USB composite device */
+     usb_descriptors_init(0);
+     dirtyjtag_init(0);
+     uart_bridge_usb_init(0);
+     usbd_initialize(0, USBD_REG_BASE, usbd_event_handler);
+ 
+-    /* Init GPIO for JTAG */
+-    jtag_gpio_init();
+-
+     /* Init UART1 for CDC bridge */
+     uart_bridge_uart_init();
+ 
+diff --git a/src/uart_bridge.c b/src/uart_bridge.c
+index 4af53ff..9b141dc 100644
+--- a/src/uart_bridge.c
++++ b/src/uart_bridge.c
+@@ -29,7 +29,22 @@
+ 
+ static struct bflb_device_s *uart1_dev;
+ 
+-static USB_NOCACHE_RAM_SECTION USB_MEM_ALIGNX uint8_t cdc_rx_buf[512];
++/* One full-speed bulk packet per OUT transfer */
++#define CDC_OUT_PACKET 64
++static USB_NOCACHE_RAM_SECTION USB_MEM_ALIGNX uint8_t cdc_rx_buf[CDC_OUT_PACKET];
++
++/* Host -> UART ring: filled in the USB interrupt, drained by uart_task().
++ * The OUT endpoint is re-armed only while a whole packet fits, so a host
++ * that sends faster than the line rate is held off with NAKs. */
++#define TO_UART_SIZE 1024u
++static uint8_t to_uart[TO_UART_SIZE];
++static volatile uint32_t to_uart_head, to_uart_tail;   /* head: ISR, tail: task */
++static volatile bool cdc_out_held;
++
++static uint32_t to_uart_free(void)
++{
++    return TO_UART_SIZE - (to_uart_head - to_uart_tail);
++}
+ static USB_NOCACHE_RAM_SECTION USB_MEM_ALIGNX uint8_t cdc_tx_buf[2][512];
+ static uint8_t tx_fill_idx;  /* buffer being filled by task */
+ static uint32_t tx_fill_count; /* bytes in fill buffer */
+@@ -50,14 +65,17 @@ static void cdc_bulk_out_cb(uint8_t busid, uint8_t ep, uint32_t nbytes)
+     (void)busid;
+     (void)ep;
+ 
+-    /* Forward USB data to UART */
+-    for (uint32_t i = 0; i < nbytes; i++) {
+-        bflb_uart_putchar(uart1_dev, cdc_rx_buf[i]);
+-    }
++    /* Queue for uart_task(); the endpoint was armed only with room for this */
++    uint32_t head = to_uart_head;
++    for (uint32_t i = 0; i < nbytes; i++)
++        to_uart[(head + i) % TO_UART_SIZE] = cdc_rx_buf[i];
++    to_uart_head = head + nbytes;
+     debug_tx_bytes += nbytes;
+ 
+-    /* Re-arm for next transfer */
+-    usbd_ep_start_read(0, CDC_OUT_EP, cdc_rx_buf, sizeof(cdc_rx_buf));
++    if (to_uart_free() >= CDC_OUT_PACKET)
++        usbd_ep_start_read(0, CDC_OUT_EP, cdc_rx_buf, CDC_OUT_PACKET);
++    else
++        cdc_out_held = true;
+ }
+ 
+ static void cdc_bulk_in_cb(uint8_t busid, uint8_t ep, uint32_t nbytes)
+@@ -112,12 +130,27 @@ void uart_bridge_uart_init(void)
+     bflb_uart_init(uart1_dev, &cfg);
+ }
+ 
+-/* Override CherryUSB weak callback — ignore reconfig for now */
++/* Line coding the host last set, reported back by GET_LINE_CODING */
++static struct cdc_line_coding current_line_coding = {
++    .dwDTERate = 115200, .bCharFormat = 0, .bParityType = 0, .bDataBits = 8,
++};
++
++/* SET_LINE_CODING arrives in the USB interrupt; the UART is reconfigured
++ * by uart_task() */
+ void usbd_cdc_acm_set_line_coding(uint8_t busid, uint8_t intf, struct cdc_line_coding *line_coding)
+ {
+     (void)busid;
+     (void)intf;
+-    (void)line_coding;
++    current_line_coding = *line_coding;
++    pending_line_coding = *line_coding;
++    uart_reconfig_pending = true;
++}
++
++void usbd_cdc_acm_get_line_coding(uint8_t busid, uint8_t intf, struct cdc_line_coding *line_coding)
++{
++    (void)busid;
++    (void)intf;
++    *line_coding = current_line_coding;
+ }
+ 
+ static void apply_line_coding(const struct cdc_line_coding *line_coding)
+@@ -174,7 +207,22 @@ void usbd_cdc_acm_set_dtr(uint8_t busid, uint8_t intf, bool dtr)
+ 
+ void uart_bridge_start(void)
+ {
+-    usbd_ep_start_read(0, CDC_OUT_EP, cdc_rx_buf, sizeof(cdc_rx_buf));
++    usbd_ep_start_read(0, CDC_OUT_EP, cdc_rx_buf, CDC_OUT_PACKET);
++}
++
++/* Move queued host bytes into the UART TX FIFO without waiting on it */
++static void drain_to_uart(void)
++{
++    uint32_t tail = to_uart_tail;
++    while (tail != to_uart_head && bflb_uart_txready(uart1_dev)) {
++        bflb_uart_putchar(uart1_dev, to_uart[tail % TO_UART_SIZE]);
++        tail++;
++    }
++    to_uart_tail = tail;
++    if (cdc_out_held && to_uart_free() >= CDC_OUT_PACKET) {
++        cdc_out_held = false;
++        usbd_ep_start_read(0, CDC_OUT_EP, cdc_rx_buf, CDC_OUT_PACKET);
++    }
+ }
+ 
+ /* FreeRTOS task: poll UART RX and send to USB CDC IN endpoint */
+@@ -196,6 +244,8 @@ void uart_task(void *param)
+             apply_line_coding(&pending_line_coding);
+         }
+ 
++        drain_to_uart();
++
+         /* Always drain UART FIFO into fill buffer */
+         while (tx_fill_count < sizeof(cdc_tx_buf[0])) {
+             int ch = bflb_uart_getchar(uart1_dev);

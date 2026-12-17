@@ -1,0 +1,9 @@
+# Upstream revisions the BL702 firmware is built against.
+#
+# name             url                                              revision
+#
+# fetch.sh clones each of these into the work tree, checks the revision out,
+# applies patches/<name>.patch and copies overlay/<name>/ over the result.
+
+bouffalo_sdk     https://github.com/bouffalolab/bouffalo_sdk.git    6ebf1d053287e0417bb37e2322dfda9665febf86  # v2.3.16
+bl616_dirtyjtag  https://github.com/pepijndevos/bl616_dirtyjtag.git  a90cc4c43b2d704b49e2897aac2b2711b6867435

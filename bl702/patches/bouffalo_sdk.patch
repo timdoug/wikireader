@@ -1,0 +1,138 @@
+diff --git a/cmake/toolchain.cmake b/cmake/toolchain.cmake
+index 43ddbb1f..06213951 100644
+--- a/cmake/toolchain.cmake
++++ b/cmake/toolchain.cmake
+@@ -12,6 +12,9 @@ if(CCACHE_PROGRAM)
+   message(STATUS "Enable ccache")
+ endif()
+ 
++# Bare-metal target; without this a macOS host adds Darwin linker flags
++set(CMAKE_SYSTEM_NAME Generic)
++
+ # specify cross compilers and tools
+ SET(CMAKE_C_COMPILER ${CROSS_COMPILE}gcc${TOOLCHAIN_SUFFIX} CACHE INTERNAL "")
+ SET(CMAKE_CXX_COMPILER ${CROSS_COMPILE}g++${TOOLCHAIN_SUFFIX} CACHE INTERNAL "")
+diff --git a/drivers/lhal/CMakeLists.txt b/drivers/lhal/CMakeLists.txt
+index 9ab293b4..79481e86 100644
+--- a/drivers/lhal/CMakeLists.txt
++++ b/drivers/lhal/CMakeLists.txt
+@@ -245,7 +245,7 @@ if(CPU_ID)
+     sdk_add_compile_definitions(-DCPU_${CPU_ID_NAME})
+ endif()
+ 
+-if((NOT ("${CPU_ID}" STREQUAL "d0")) AND (NOT ("${CPU_ID}" STREQUAL "lp")))
++if(CONFIG_BFLB_PKA_BLOB AND (NOT ("${CPU_ID}" STREQUAL "d0")) AND (NOT ("${CPU_ID}" STREQUAL "lp")))
+     if("${CPU_MODEL}" STREQUAL "a1")
+         sdk_add_static_library(src/pka/libpka_${CHIP}_a1.a)
+     else()
+diff --git a/drivers/soc/bl702/std/src/bl702_glb.c b/drivers/soc/bl702/std/src/bl702_glb.c
+index 1336436c..8ecf16f1 100644
+--- a/drivers/soc/bl702/std/src/bl702_glb.c
++++ b/drivers/soc/bl702/std/src/bl702_glb.c
+@@ -364,19 +364,19 @@ BL_Err_Type ATTR_CLOCK_SECTION GLB_Set_System_CLK(GLB_DLL_XTAL_Type xtalType, GL
+ __WEAK
+ BL_Err_Type ATTR_CLOCK_SECTION System_Core_Clock_Update_From_RC32M(void)
+ {
+-    SF_Ctrl_Cfg_Type sfCtrlCfg = {
++    struct sf_ctrl_cfg_type sfCtrlCfg = {
+         .owner = SF_CTRL_OWNER_IAHB,
+-        .clkDelay = 1,
+-        .clkInvert = 1,
+-        .rxClkInvert = 1,
+-        .doDelay = 0,
+-        .diDelay = 0,
+-        .oeDelay = 0,
++        .clk_delay = 1,
++        .clk_invert = 1,
++        .rx_clk_invert = 1,
++        .do_delay = 0,
++        .di_delay = 0,
++        .oe_delay = 0,
+     };
+     /* Use RC32M as DLL ref source to set up DLL to 144M */
+     GLB_Set_System_CLK(GLB_DLL_XTAL_RC32M, GLB_SYS_CLK_DLL144M);
+     /* Flash controller also need changes since system (bus) clock changed */
+-    SF_Ctrl_Enable(&sfCtrlCfg);
++    bflb_sf_ctrl_enable(&sfCtrlCfg);
+     __NOP();
+     __NOP();
+     __NOP();
+diff --git a/drivers/soc/bl702/std/src/bl702_hbn.c b/drivers/soc/bl702/std/src/bl702_hbn.c
+index 277d4be9..b371d3fe 100644
+--- a/drivers/soc/bl702/std/src/bl702_hbn.c
++++ b/drivers/soc/bl702/std/src/bl702_hbn.c
+@@ -38,6 +38,7 @@
+ #include "bflb_acomp.h"
+ #include "bl702_glb.h"
+ #include "bflb_xip_sflash.h"
++#include "bflb_ef_ctrl.h"
+ #include <risc-v/e24/clic.h>
+ 
+ /** @addtogroup  BL702_Peripheral_Driver
+@@ -1048,15 +1049,15 @@ BL_Err_Type ATTR_CLOCK_SECTION HBN_Power_Off_RC32K(void)
+ __WEAK
+ BL_Err_Type ATTR_CLOCK_SECTION HBN_Trim_RC32K(void)
+ {
+-    Efuse_Ana_RC32K_Trim_Type trim;
++    bflb_ef_ctrl_com_trim_t trim;
+     int32_t tmpVal = 0;
+ 
+-    EF_Ctrl_Read_RC32K_Trim(&trim);
++    bflb_ef_ctrl_read_common_trim(NULL, "rc32k", &trim, 0);
+ 
+-    if (trim.trimRc32kExtCodeEn) {
+-        if (trim.trimRc32kCodeFrExtParity == EF_Ctrl_Get_Trim_Parity(trim.trimRc32kCodeFrExt, 10)) {
++    if (trim.en) {
++        if (trim.parity == bflb_ef_ctrl_get_trim_parity(trim.value, trim.len)) {
+             tmpVal = BL_RD_REG(HBN_BASE, HBN_RC32K_CTRL0);
+-            tmpVal = BL_SET_REG_BITS_VAL(tmpVal, HBN_RC32K_CODE_FR_EXT, trim.trimRc32kCodeFrExt);
++            tmpVal = BL_SET_REG_BITS_VAL(tmpVal, HBN_RC32K_CODE_FR_EXT, trim.value);
+             tmpVal = BL_SET_REG_BIT(tmpVal, HBN_RC32K_EXT_CODE_EN);
+             BL_WR_REG(HBN_BASE, HBN_RC32K_CTRL0, tmpVal);
+             BL702_Delay_US(2);
+diff --git a/drivers/soc/bl702/std/src/bl702_pds.c b/drivers/soc/bl702/std/src/bl702_pds.c
+index eda63e1b..6eda704f 100644
+--- a/drivers/soc/bl702/std/src/bl702_pds.c
++++ b/drivers/soc/bl702/std/src/bl702_pds.c
+@@ -36,6 +36,7 @@
+ 
+ #include "bl702.h"
+ #include "bl702_pds.h"
++#include "bflb_ef_ctrl.h"
+ 
+ /** @addtogroup  BL702_Peripheral_Driver
+  *  @{
+@@ -701,15 +702,15 @@ BL_Err_Type PDS_Int_Callback_Install(PDS_INT_Type intType, intCallback_Type *cbF
+ __WEAK
+ BL_Err_Type ATTR_CLOCK_SECTION PDS_Trim_RC32M(void)
+ {
+-    Efuse_Ana_RC32M_Trim_Type trim;
++    bflb_ef_ctrl_com_trim_t trim;
+     int32_t tmpVal = 0;
+ 
+-    EF_Ctrl_Read_RC32M_Trim(&trim);
++    bflb_ef_ctrl_read_common_trim(NULL, "rc32m", &trim, 0);
+ 
+-    if (trim.trimRc32mExtCodeEn) {
+-        if (trim.trimRc32mCodeFrExtParity == EF_Ctrl_Get_Trim_Parity(trim.trimRc32mCodeFrExt, 8)) {
++    if (trim.en) {
++        if (trim.parity == bflb_ef_ctrl_get_trim_parity(trim.value, trim.len)) {
+             tmpVal = BL_RD_REG(PDS_BASE, PDS_RC32M_CTRL0);
+-            tmpVal = BL_SET_REG_BITS_VAL(tmpVal, PDS_RC32M_CODE_FR_EXT, trim.trimRc32mCodeFrExt);
++            tmpVal = BL_SET_REG_BITS_VAL(tmpVal, PDS_RC32M_CODE_FR_EXT, trim.value);
+             tmpVal = BL_SET_REG_BIT(tmpVal, PDS_RC32M_EXT_CODE_EN);
+             BL_WR_REG(PDS_BASE, PDS_RC32M_CTRL0, tmpVal);
+             BL702_Delay_US(2);
+diff --git a/drivers/soc/bl702/std/startup/start.S b/drivers/soc/bl702/std/startup/start.S
+index fd95ddbc..6c7b17d9 100644
+--- a/drivers/soc/bl702/std/startup/start.S
++++ b/drivers/soc/bl702/std/startup/start.S
+@@ -52,7 +52,7 @@ __start:
+     /* Intial the mtvt, MUST BE 64 bytes aligned*/
+     .weak __Vectors
+     la t0, __Vectors
+-    csrw mtvt, t0
++    csrw 0x307, t0  /* mtvt (CLIC); upstream binutils lacks the name */
+ 
+ #ifdef __riscv_float_abi_single
+     /* deal with FP */

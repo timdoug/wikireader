@@ -1,0 +1,83 @@
+# Open firmware for the Primer 20K Dock BL702
+
+The Tang Primer 20K Dock carries a Bouffalo BL702C-A0 (U1) as the USB
+JTAG and USB serial bridge to the FPGA. Sipeed ships it with closed firmware
+that emulates an FTDI FT2232. This directory builds open firmware for it and
+flashes it with open tools only:
+
+- **Firmware:** [bl616_dirtyjtag](https://github.com/pepijndevos/bl616_dirtyjtag)
+  (MIT): DirtyJTAG v2 for openFPGALoader plus a CDC-ACM serial port bridged
+  to UART1, the FPGA console. The Dock wiring matches the Tang Nano 9K table
+  in that project (schematic Tang_Primer_20K-Dock_3709, page 2).
+- **Flasher:** `flasher/`, a RAM program that the mask ROM loads. It
+  replaces the closed `eflash_loader` blob that blisp and the Bouffalo tools
+  upload, and implements the ROM command set over CDC-ACM.
+- **Host tools:** `tools/bl702_flash.py` (ROM query, flasher load, backup,
+  write, reset), `tools/bl702_header.py` (boot header, replacing the closed
+  `bflb_fw_post_proc`), `tools/rom_refs.py` (lists calls into the mask ROM).
+
+Both images build with `CONFIG_ROMAPI=n`, so every instruction after the
+boot ROM jumps to the image comes from source compiled here; `build.sh` fails if an
+image references the ROM.
+
+## Layout
+
+| Path | Contents |
+|---|---|
+| `revisions` | pinned upstream revisions (Bouffalo SDK v2.3.16, bl616_dirtyjtag) |
+| `fetch.sh` | clones them into the work tree, applies `patches/`, copies `overlay/` |
+| `patches/bouffalo_sdk.patch` | `mtvt` as CSR 0x307 for upstream binutils, CMake `Generic` system on macOS, PKA blob made optional, the stale non-ROM BL702 code ported to the current flash and eFuse drivers |
+| `patches/bl616_dirtyjtag.patch` | CDC line coding honoured (the console runs at 57600), host-to-UART ring drained by the UART task with the endpoint NAKed when full, shadow register for the JTAG pins, TCK claimed right after `board_init()` |
+| `overlay/bl616_dirtyjtag/defconfig` | `CONFIG_ROMAPI=n` |
+| `flasher/` | the RAM flasher |
+| `tools/` | host tools |
+| `sim/` | simulations that run without a board |
+
+Generated files stay out of the repository: the work tree defaults to
+`/tmp/bl702-fw` (set `BL702_WORK` to move it).
+
+## Build
+
+Needs `riscv64-unknown-elf-gcc` (Homebrew `riscv-gnu-toolchain`) and CMake.
+
+    bl702/fetch.sh          # BL702_GIT_MIRROR_DIR=DIR copies DIR/<name> clones instead
+    bl702/build.sh          # -> $BL702_WORK/out/dirtyjtag_bl702_flash.bin
+                            #    $BL702_WORK/out/bl702_flasher_bl702.bin
+
+`SOURCE_DATE_EPOCH` defaults to the last commit, so a clean rebuild is
+byte-identical.
+
+## Simulate
+
+    bl702/sim/build.sh
+    bl702/sim/test.sh
+
+`test.sh` checks the flasher SHA-256 against hashlib, runs the CDC bridge
+against a 57600 8N1 console model (upstream fails, the patched code
+passes), runs the real openFPGALoader from `rtl/build/tools` through a
+libusb interposer into `dirtyjtag.c` and `jtag_gpio.c` against a GW2A-18 TAP
+model (`--detect`, then a bit-exact SRAM load of `rtl/build/primer-display.fs`),
+and flashes through a ROM model into the real `isp.c` on a pseudo-terminal.
+The SDK drivers themselves (clocks, flash controller, USB) run only on
+silicon.
+
+## Flash
+
+Hold SW1 (702-BOOT, GPIO28) while plugging in the Dock debug USB port; the
+mask ROM loader enumerates as a CDC-ACM port. Then:
+
+    tools/bl702_flash.py rom-info PORT              # read-only: secure boot, chip ID
+    tools/bl702_flash.py load PORT $BL702_WORK/out/bl702_flasher_bl702.bin
+    tools/bl702_flash.py backup FPORT stock.bin     # whole 512 KB, SHA-256 checked
+    tools/bl702_flash.py write FPORT $BL702_WORK/out/dirtyjtag_bl702_flash.bin
+    tools/bl702_flash.py reset FPORT
+
+`load` prints FPORT, the port the flasher enumerates on. `write` exits
+before erasing if the boot header of the image is bad. The ROM loader is in mask ROM,
+so a bad flash image is recovered the same way: SW1, replug, `write` the
+backup.
+
+After the switch the FPGA tools use `openFPGALoader -c dirtyJtag` instead of
+`-b tangprimer20k`, and the console is `/dev/cu.usbmodem*` instead of
+`/dev/cu.usbserial-*`. Gowin Programmer and GAO drive only FTDI devices, so
+they do not work with DirtyJTAG.

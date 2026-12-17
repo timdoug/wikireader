@@ -1,0 +1,2 @@
+# Build the SDK drivers from source instead of jumping into the mask ROM.
+CONFIG_ROMAPI=n
