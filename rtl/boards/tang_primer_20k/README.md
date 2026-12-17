@@ -260,8 +260,15 @@ bitstream into SRAM and records the serial output:
 
 ```sh
 python3 boards/tang_primer_20k/serial_run.py build/primer-open-ddr3/wikireader.fs \
-  --port /dev/cu.usbserial-1101 --seconds 30 --out serial.log
+  --seconds 30 --out serial.log
 ```
+
+The port and cable follow the BL702 firmware on the Dock: the open
+DirtyJTAG firmware in `bl702/` shows up as `/dev/cu.usbmodem*` and loads
+with `-c dirtyJtag`, and the factory firmware as `/dev/cu.usbserial-1101`
+with `-b tangprimer20k`. A design built for another CPU clock runs the
+console at a scaled rate, such as 46080 baud at 48 MHz, which `--speed`
+also sets.
 
 The design routed and packed with the source-built tools, the
 16 KiB cache, SD DMA and the boot flash built with `SERIAL_NUMBER=OpenWikiReader`.
