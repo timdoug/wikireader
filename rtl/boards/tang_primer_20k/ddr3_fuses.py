@@ -63,7 +63,8 @@ def pad_digest(db, bits, pins):
 
 def check_lite(db, bits, mode):
     wikireader = mode == 'wikireader'
-    top = 'wikireader_primer20k_ddr3' if wikireader else 'usb_ddr3_top'
+    top = {'wikireader': 'wikireader_primer20k_ddr3', 'bench': 'primer_ddr3_bench',
+           'lite': 'usb_ddr3_top'}[mode]
     cells = json.loads(Path('synth.json').read_text())['modules'][top]['cells']
     counts = Counter(cell['type'] for cell in cells.values())
     if (counts['OSER4'], counts['IDES4']) != (20, 18):
@@ -152,10 +153,10 @@ if __name__ == '__main__':
     db = chipdb.load_chipdb(files('apycula').joinpath('GW2A-18C.msgpack.xz'))
     if sys.argv[1:] == ['reference']:
         check_reference(db)
-    elif len(sys.argv) == 3 and sys.argv[1] in ('vref', 'lite', 'wikireader'):
+    elif len(sys.argv) == 3 and sys.argv[1] in ('vref', 'lite', 'wikireader', 'bench'):
         bits = bitmap(sys.argv[2])
         check_vref(db, bits, with_control_bank=sys.argv[1] != 'vref')
         if sys.argv[1] != 'vref':
             check_lite(db, bits, sys.argv[1])
     else:
-        raise SystemExit("Usage: ddr3_fuses.py reference | {vref,lite,wikireader} BITSTREAM")
+        raise SystemExit("Usage: ddr3_fuses.py reference | {vref,lite,wikireader,bench} BITSTREAM")

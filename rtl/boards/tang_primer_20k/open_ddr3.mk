@@ -68,3 +68,35 @@ primer-open-ddr3-memory-test: $(OPEN_DDR3_BUILD)/controller-test.vvp $(OPEN_DDR3
 	@for delay in 2 6 9; do \
 		$(VVP) $(OPEN_DDR3_BUILD)/pins-test.vvp +read_delay=$$delay || exit 1; \
 	done
+
+# Bench test of the DDR3 controller, PHY and pins on the Dock, reporting
+# over the USB serial port. See ddr3_bench.sv.
+OPEN_DDR3_BENCH := build/primer-ddr3-bench
+
+$(OPEN_DDR3_BENCH):
+	mkdir -p $@
+
+$(OPEN_DDR3_BENCH)/synth.json: $(OPEN_DDR3_SRC)/.prepared $(PRIMER)/open_ddr3.sv $(PRIMER)/ddr3_bench.sv Makefile $(PRIMER)/open_ddr3.mk | $(OPEN_DDR3_BENCH)
+	$(YOSYS) -Q -l $(OPEN_DDR3_BENCH)/synth.log -p 'read_verilog -sv -I$(OPEN_DDR3_SRC)/rtl/ddr3 $(OPEN_DDR3_RTL) $(PRIMER)/open_ddr3.sv $(PRIMER)/ddr3_bench.sv; synth_gowin -top primer_ddr3_bench -family gw2a -json $@'
+
+$(OPEN_DDR3_BENCH)/pins.cst: $(OPEN_DDR3_SRC)/.prepared $(PRIMER)/primer.cst | $(OPEN_DDR3_BENCH)
+	grep -E '"(clk|reset_n|led_n\[[01]\]|uart_tx)"' $(PRIMER)/primer.cst > $@
+	awk '/^IO_.*"ddr_/{gsub("ddr_rst_n", "ddr_reset_n"); print}' $(OPEN_DDR3_SRC)/synth/gowin-ddr3-test/gowin-ddr3-test.cst >> $@
+
+$(OPEN_DDR3_BENCH)/routed.json: $(OPEN_DDR3_BENCH)/synth.json $(OPEN_DDR3_BENCH)/pins.cst $(PRIMER)/ddr3_bench.sdc
+	$(NEXTPNR) $(OPEN_DDR3_PNR_FLAGS) --device "$(PRIMER_PART)" --vopt family=$(PRIMER_FAMILY) --vopt cst=$(OPEN_DDR3_BENCH)/pins.cst --sdc $(word 3,$^) --json $< --write $@ --log $(OPEN_DDR3_BENCH)/route.log --report $(OPEN_DDR3_BENCH)/timing.json
+
+$(OPEN_DDR3_BENCH)/ddr3-bench.fs: $(OPEN_DDR3_BENCH)/routed.json $(PRIMER)/ddr3_fuses.py $(PRIMER)/apicula-sstl15.patch
+	$(GOWIN_PACK) --sspi_as_gpio -d $(PRIMER_FAMILY) -o $@ $<
+	cd $(OPEN_DDR3_BENCH) && $(APICULA_PYTHON) $(abspath $(PRIMER)/ddr3_fuses.py) bench ddr3-bench.fs
+
+.PHONY: primer-ddr3-bench
+primer-ddr3-bench: $(OPEN_DDR3_BENCH)/ddr3-bench.fs
+
+$(OPEN_DDR3_BENCH)/test.vvp: $(PRIMER)/ddr3_bench.sv $(PRIMER)/ddr3_bench_test.sv | $(OPEN_DDR3_BENCH)
+	$(IVERILOG) -g2012 -DPRIMER_DDR3_BENCH_SIM -s primer_ddr3_bench_test -o $@ $^
+
+.PHONY: primer-ddr3-bench-test
+primer-ddr3-bench-test: $(OPEN_DDR3_BENCH)/test.vvp
+	$(VVP) -n $<
+	$(VVP) -n $< +stall

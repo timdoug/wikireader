@@ -287,6 +287,42 @@ It reads the simulated SD card through the board's SPI interface. On the
 Paris fixture, the keyboard, search results and article photo matched the
 emulator reference. The physical DDR capture margin still needs a board test.
 
+#### DDR3 bench test on the Dock
+
+`make primer-ddr3-bench` builds `build/primer-ddr3-bench/ddr3-bench.fs`
+from the same memory PLL, controller, PHY and pin settings as the full
+image, with a test pattern generator in place of the CPU. Run it on the
+Dock before the full image to check DDR3 calibration and read capture on
+the board, with the serial console open at 57600 baud, 8N1.
+
+```sh
+openFPGALoader -b tangprimer20k -m build/primer-ddr3-bench/ddr3-bench.fs
+```
+
+Each pass writes every 16-byte line of the 32 MiB guest window with
+pseudo-random data, inverts a random set of bytes in each line with a
+masked write, then reads every line back. A pass takes about a second,
+longer than the 64 ms refresh interval. The console shows:
+
+```text
+DDR3 bench: memory PLL locked
+DDR3 bench: calibrated
+pass 00000000 errors 00000000 dq 0000 first 000000 xor 00000000000000000000000000000000
+```
+
+`errors` counts the lines that read back wrong. `dq` has bit i set for a
+failure on DQ line i, `first` is the first wrong line and `xor` the
+difference read there. A blank console means the memory PLL is not
+locked. `waiting for calibration` repeats once a second while read
+training is incomplete. `stall at line L phase P` appears when a
+write (phase 1), masked write (2) or read (3) is still unfinished after a
+second. LED 0 changes state after each pass and
+LED 1 stays lit after the first error. S0 restarts the test.
+`make primer-ddr3-bench-test` checks the patterns, the report, an
+injected DQ fault and a stalled read in simulation. On the Dock, the
+bench calibrated and ran 2,920 passes, about 93 GB written
+and read back, without an error.
+
 #### L1 cache decision
 
 The 60 MHz Dock build keeps the shared **16 KiB L1**. It meets timing and
