@@ -13,7 +13,11 @@ module c33_core #(
     // Multiply eight multiplier bits a clock in a 33x9 array instead of
     // one 33x33 array: mlt.w takes six clocks and mlt.h four (silicon
     // takes seven and five).
-    parameter ITERATIVE_MULTIPLY = 0
+    parameter ITERATIVE_MULTIPLY = 0,
+    // 0 leaves the extended personality out, whatever the extended input.
+    // Synthesis cannot drop it on a constant input alone: the input is
+    // held in a register loaded at reset.
+    parameter EXTENDED = 1
 ) (
     input  wire        clk,
     input  wire        reset,
@@ -176,7 +180,8 @@ module c33_core #(
 
     // Extended personality. sp is the bank selected by PSR.U and sp_other
     // the other one.
-    reg ext_mode /* verilator public_flat_rd */;
+    reg ext_mode_q;
+    wire ext_mode /* verilator public_flat_rd */ = EXTENDED != 0 && ext_mode_q;
     reg [31:0] sp_other /* verilator public_flat_rd */;
     reg [31:0] ptbr /* verilator public_flat_rd */;
     reg [31:0] far /* verilator public_flat_rd */;
@@ -1330,7 +1335,7 @@ module c33_core #(
             exc_return <= 0;
             exc_irq <= 0;
             exc_level <= 0;
-            ext_mode <= extended;
+            ext_mode_q <= extended;
             sp_other <= 0;
             ptbr <= 0;
             far <= 0;

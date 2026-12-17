@@ -1,7 +1,7 @@
 # DLL-off DDR3 build using the source controller and Apicula packer.
 # The CPU runs at 60 MHz and the memory at 97.875 MHz.
 OPEN_DDR3_BUILD := build/primer-open-ddr3$(PRIMER_STOCK_VARIANT)
-OPEN_DDR3_PNR_FLAGS ?= --router router1 --seed 4 --placer-heap-timingweight 25
+OPEN_DDR3_PNR_FLAGS ?= --router router1 --seed 1 --placer-heap-timingweight 25
 OPEN_DDR3_SRC := build/open-ddr3-src
 OPEN_DDR3_CTRL := $(addprefix $(OPEN_DDR3_SRC)/rtl/,ddr3/ddr3_cfg.v ddr3/ddr3_fsm.v ddr3/ddr3_ddl.v misc/shift_register.v)
 OPEN_DDR3_PHY := $(addprefix $(OPEN_DDR3_SRC)/rtl/arch/,gw2a_ddr3_phy.v gw2a_ddr_iob.v)

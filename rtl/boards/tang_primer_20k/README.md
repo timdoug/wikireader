@@ -276,13 +276,24 @@ The table reports nextpnr's post-route timing estimates.
 
 | CPU / memory clock | CPU path maximum | Controller path maximum | LUT4s of 20,736 | Block RAMs of 46 |
 | --- | ---: | ---: | ---: | ---: |
-| 60 / 97.875 MHz | 62.07 MHz | 130.46 MHz | 15,901 | 30 |
+| 60 / 97.875 MHz | 61.60 MHz | 138.41 MHz | 17,216 | 30 |
 
-The build uses router1 with seed 4 and heap timing weight 25. Seed 1
-reached 61.73 MHz on the CPU. Placements of one netlist differ by about
-3 MHz, and the longest CPU paths run from branch resolution in the execute
-stage through the fetch queue into decode. The
-image uses some general routing on the memory clock.
+The build uses router1 with seed 1 and heap timing weight 25. Seeds 1 to
+6 routed the CPU at 61.60, 61.79, 62.96, 60.33, 60.15 and 59.60 MHz. The
+longest CPU paths run from the cache tag compare through the data ready
+signal into the execute stage of the core. The image uses some general
+routing on the memory clock.
+
+Check a new placement on the Dock before relying on it. The seed 1 and
+2 images boot Linux, and the seed 3, 4 and 5 images stop at the first
+DDR3 access: the boot loader prints `load: kernel.elf` and stops, and
+the boot flash memory test (menu item H) stalls in its first pass. Two
+reroutes of an earlier design stopped the same way. The timing report
+doesn't cover the path at fault.
+
+The extended personality of the core, which only the KV260 uses, is left out
+with `EXTENDED(0)`. It is chosen by an input held in a register loaded at
+reset, so synthesis kept it on a constant input.
 
 Yosys's Gowin library gives a block RAM output zero delay, so the mapper
 places the cache's tag compare and ready signals deep in the core's
