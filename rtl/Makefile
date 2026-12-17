@@ -32,7 +32,7 @@ PRIMER_RTL := $(RTL) $(BOOT_IO_RTL) wikireader_lcdc.sv wikireader_fabric.sv $(PR
 PRIMER_TOUCH_RTL := wikireader_ctp.sv $(PRIMER)/i2c_byte.sv $(PRIMER)/gt911.sv $(PRIMER)/touch_input.sv
 PRIMER_STOCK_RTL = $(PRIMER_RTL) $(PRIMER_FLASH_RTL) $(PRIMER_TOUCH_RTL) $(PRIMER)/ddr3_cache.sv $(PRIMER)/stock_soc.sv
 PRIMER_PART := GW2A-LV18PG256C8/I7
-PRIMER_FAMILY := GW2A-18
+PRIMER_FAMILY := GW2A-18C
 PRIMER_RUN ?= build/primer-display
 # The cache holds 2^PRIMER_CACHE_INDEX_BITS lines of 16 bytes.
 PRIMER_CACHE_INDEX_BITS ?= 10

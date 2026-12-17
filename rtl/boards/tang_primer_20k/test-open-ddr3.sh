@@ -3,7 +3,7 @@
 set -eu
 
 device=GW2A-LV18PG256C8/I7
-family=GW2A-18
+family=GW2A-18C
 
 board_dir=$(cd "$(dirname "$0")" && pwd)
 mode=${1:-}

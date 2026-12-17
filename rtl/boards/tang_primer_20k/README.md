@@ -243,14 +243,25 @@ database generation also uses vendor data files. The build doesn't invoke
 Gowin EDA or load its encrypted DDR core. The FPGA silicon remains
 proprietary. [Apicula source and database provenance](https://github.com/YosysHQ/apicula/tree/b3927737520d3afa1cef5d996858c82ca3bad292)
 
-The Primer builds use Apicula's GW2A-18 family, the one in the Apicula
-Primer 20K examples. On the Dock, logic clocked straight from the 27 MHz
-pin ran incorrectly with the GW2A-18C database: a block RAM test printed
-garbled serial output and the C33 images faulted before the first boot
-message. PLL-clocked logic, such as the DDR3 bench, ran correctly with
-either database. The patch gives the GW2A-18 class the SSTL15 and OSER4
-handling of the GW2A-18C class. The fuse check reads the DDR pads with the
-GW2A-18C database, and the GW2A-18 builds match the vendor reference there.
+The Primer builds use Apicula's GW2A-18C family. The chip marking,
+GW2A-LV18PG256C8/I7, is the same for both die revisions, and the Apicula
+Primer 20K examples use GW2A-18. On the Dock, the block RAM test, the
+DDR3 bench and the C33 image at 27 MHz ran correctly with either database.
+At 60 MHz, the GW2A-18C image booted Grifo from the card, and the GW2A-18
+image misread the boot flash menu and failed to read `kernel.elf`. The
+patch gives the GW2A-18 class the SSTL15 and OSER4 handling of the
+GW2A-18C class, so either family builds. The fuse check reads the DDR pads
+with the GW2A-18C database.
+
+Set the serial port to 57600 baud before loading a bitstream, or the
+first lines are received at the wrong rate and look like corrupted
+output. `serial_run.py` sets and checks the port speed, loads the
+bitstream into SRAM and records the serial output:
+
+```sh
+python3 boards/tang_primer_20k/serial_run.py build/primer-open-ddr3/wikireader.fs \
+  --port /dev/cu.usbserial-1101 --seconds 30 --out serial.log
+```
 
 The design routed and packed with the source-built tools, the
 16 KiB cache, SD DMA and the boot flash built with `SERIAL_NUMBER=OpenWikiReader`.
@@ -344,7 +355,7 @@ is complete. Compare a capture of the serial output with the flash image:
 python3 boards/tang_primer_20k/bram_check.py "$FLASH" serial.log
 ```
 
-On the Dock, all 256 pages matched with the GW2A-18 family.
+On the Dock, all 256 pages matched with both the GW2A-18 and GW2A-18C families.
 
 #### L1 cache decision
 
