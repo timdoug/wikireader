@@ -6,9 +6,10 @@ that emulates an FTDI FT2232. This directory builds open firmware for it and
 flashes it with open tools only:
 
 - **Firmware:** [bl616_dirtyjtag](https://github.com/pepijndevos/bl616_dirtyjtag)
-  (MIT): DirtyJTAG v2 for openFPGALoader plus a CDC-ACM serial port bridged
-  to UART1, the FPGA console. The Dock wiring matches the Tang Nano 9K table
-  in that project (schematic Tang_Primer_20K-Dock_3709, page 2).
+  (MIT): DirtyJTAG protocol version 2 (openFPGALoader, UrJTAG) plus a
+  CDC-ACM serial port bridged to UART1, the FPGA console. The Dock wiring
+  matches the Tang Nano 9K table in that project (schematic
+  Tang_Primer_20K-Dock_3709, page 2).
 - **Flasher:** `flasher/`, a RAM program that the mask ROM loads. It
   replaces the closed `eflash_loader` blob that blisp and the Bouffalo tools
   upload, and implements the ROM command set over CDC-ACM.
@@ -27,7 +28,7 @@ image references the ROM.
 | `revisions` | pinned upstream revisions (Bouffalo SDK v2.3.16, bl616_dirtyjtag) |
 | `fetch.sh` | clones them into the work tree, applies `patches/`, copies `overlay/` |
 | `patches/bouffalo_sdk.patch` | `mtvt` as CSR 0x307 for upstream binutils, CMake `Generic` system on macOS, PKA blob made optional, the stale non-ROM BL702 code ported to the current flash and eFuse drivers |
-| `patches/bl616_dirtyjtag.patch` | CDC line coding honoured (the console runs at 57600), host-to-UART ring drained by the UART task with the endpoint NAKed when full, shadow register for the JTAG pins, TCK claimed right after `board_init()` |
+| `patches/bl616_dirtyjtag.patch` | packets queued by the USB interrupt and run by a task, so USB reception overlaps the JTAG shifting; an OUT endpoint left unarmed has its DONE interrupt masked (on the BL702 every NAKed packet sets DONE, which the driver completed again with stale data); TCK half periods timed with `mcycle` against the CPU clock from `Clock_System_Clock_Get()` (`bflb_clk_get_system_clock()` returns 0 on the BL702), so TCK stays at or below the requested frequency; bit loop in TCM, TDI set in the store that drops TCK, TDO read only when kept; CDC line coding honoured (the console runs at 57600), host-to-UART ring drained by the UART task with the endpoint NAKed when full, shadow register for the JTAG pins, TCK claimed right after `board_init()` |
 | `overlay/bl616_dirtyjtag/defconfig` | `CONFIG_ROMAPI=n` |
 | `flasher/` | the RAM flasher |
 | `tools/` | host tools |
@@ -58,6 +59,9 @@ passes), runs the real openFPGALoader from `rtl/build/tools` through a
 libusb interposer into `dirtyjtag.c` and `jtag_gpio.c` against a GW2A-18 TAP
 model (`--detect`, then a bit-exact SRAM load of `rtl/build/primer-display.fs`),
 and flashes through a ROM model into the real `isp.c` on a pseudo-terminal.
+The USB model includes a BL702 silicon behaviour: a packet that reaches an
+unarmed endpoint with DONE unmasked completes the OUT transfer again with
+the previous length.
 The SDK drivers themselves (clocks, flash controller, USB) run only on
 silicon.
 
@@ -92,5 +96,7 @@ they do not work with DirtyJTAG.
 
 On the Dock, `openFPGALoader -c dirtyJtag --detect` reads idcode 0x81b and
 the console carries the 57600 boot console of the stock SoC both ways. An
-SRAM load of `rtl/build/primer-display.fs` takes 8.6 s, against 3.9 s with
-the factory firmware.
+SRAM load of `rtl/build/primer-display.fs` (7.26 Mbit) takes 2.6 s at the
+default 6 MHz request, against 3.9 s with the factory firmware; 8.5 s at
+`--freq 1000000` and 1.8 s at `--freq 16000000`, where the bit loop sets
+the limit.

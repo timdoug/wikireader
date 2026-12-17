@@ -23,7 +23,7 @@ cd "${here}"
 
 python3 -I make_sim_jtag_gpio.py "${FW}/jtag_gpio.c" "${out}/jtag_gpio_sim.c"
 cc -O1 -g -Wall -Wextra -Wno-unused-parameter -Wno-int-to-pointer-cast -DBL702 \
-   -I stubs -I . -I "${FW}" -dynamiclib -o "${out}/libdjsim.dylib" \
+   -I stubs -I stubs_uart -I . -I "${FW}" -dynamiclib -o "${out}/libdjsim.dylib" \
    usb_sim.c tap.c "${out}/jtag_gpio_sim.c" "${FW}/dirtyjtag.c" "${OSS}/lib/libusb-1.0.0.dylib"
 
 git -C "${dj}" show HEAD:src/uart_bridge.c > "${out}/uart_bridge_orig.c"

@@ -1,8 +1,378 @@
+diff --git a/src/bflb_usb_v1.c b/src/bflb_usb_v1.c
+index fd61bd9..2f28e01 100644
+--- a/src/bflb_usb_v1.c
++++ b/src/bflb_usb_v1.c
+@@ -2,6 +2,7 @@
+ #include "bflb_gpio.h"
+ #include "usbd_core.h"
+ #include "hardware/usb_v1_reg.h"
++#include "bflb_irq.h"
+ 
+ #define BL702_USB_BASE ((uint32_t)0x4000D800)
+ #define BL702_GLB_BASE ((uint32_t)0x40000000)
+@@ -485,6 +486,38 @@ int usbd_ep_start_read(uint8_t busid, const uint8_t ep, uint8_t *data, uint32_t
+     return 0;
+ }
+ 
++/*
++ * OUT flow control while an OUT endpoint stays unarmed because the receive
++ * buffers are full. With RDY clear the controller NAKs the OUT packets, but
++ * every NAKed attempt still sets the endpoint DONE status, and the
++ * interrupt handler below then runs the completion path for it: the
++ * callback gets the length of the previous packet again, over stale data.
++ * usbd_ep_out_hold(), called from the OUT callback, masks the DONE
++ * interrupt of the endpoint. usbd_ep_out_resume() clears the DONE latched
++ * meanwhile, arms the endpoint and unmasks DONE, with interrupts off.
++ */
++void usbd_ep_out_hold(uint8_t ep)
++{
++    uint32_t bit = 1u << (9 + 2 * USB_EP_GET_IDX(ep));
++    uintptr_t flags = bflb_irq_save();
++
++    putreg32(getreg32(BL702_USB_BASE + USB_INT_MASK_OFFSET) | bit, BL702_USB_BASE + USB_INT_MASK_OFFSET);
++    bflb_irq_restore(flags);
++}
++
++int usbd_ep_out_resume(uint8_t ep, uint8_t *data, uint32_t data_len)
++{
++    uint32_t bit = 1u << (9 + 2 * USB_EP_GET_IDX(ep));
++    uintptr_t flags = bflb_irq_save();
++    int ret;
++
++    bflb_usb_int_clear(bit);
++    ret = usbd_ep_start_read(0, ep, data, data_len);
++    putreg32(getreg32(BL702_USB_BASE + USB_INT_MASK_OFFSET) & ~bit, BL702_USB_BASE + USB_INT_MASK_OFFSET);
++    bflb_irq_restore(flags);
++    return ret;
++}
++
+ void USBD_IRQHandler(uint8_t busid)
+ {
+     uint32_t regval;
+diff --git a/src/dirtyjtag.c b/src/dirtyjtag.c
+index 8e47eed..c39c65e 100644
+--- a/src/dirtyjtag.c
++++ b/src/dirtyjtag.c
+@@ -4,8 +4,9 @@
+  * Ported from DirtyJTAG/src/cmd.c (MIT license)
+  * Adapted for CherryUSB on BL616
+  *
+- * Processes DirtyJTAG v2 commands received on a vendor bulk endpoint
+- * and responds with JTAG data.
++ * Processes DirtyJTAG v2 commands received on a vendor bulk endpoint and
++ * responds with JTAG data. Each USB packet holds whole commands; the
++ * output of one packet goes back as one IN transfer.
+  */
+ #include <string.h>
+ #include "usbd_core.h"
+@@ -13,8 +14,10 @@
+ #include "jtag_gpio.h"
+ #include "uart_bridge.h"
+ #include "usb_eps.h"
++#include "FreeRTOS.h"
++#include "task.h"
+ 
+-/* DirtyJTAG v2 command IDs */
++/* DirtyJTAG command IDs */
+ enum {
+     CMD_STOP   = 0x00,
+     CMD_INFO   = 0x01,
+@@ -43,57 +46,101 @@ enum {
+     SIG_SRST = 1 << 6,
+ };
+ 
+-static USB_NOCACHE_RAM_SECTION USB_MEM_ALIGNX uint8_t rx_buf[64];
+-static USB_NOCACHE_RAM_SECTION USB_MEM_ALIGNX uint8_t tx_buf[64];
++/*
++ * Host -> probe packets: the USB interrupt stores each OUT packet in the
++ * next slot and re-arms the endpoint while a slot is free, so the host
++ * sends the next transfer while dirtyjtag_task() shifts the previous one.
++ * With every slot full the endpoint stays unarmed, with the DONE interrupt
++ * masked (usbd_ep_out_hold), and the host gets NAKs.
++ */
++#define PACKET 64
++#define SLOTS  16u
++static USB_NOCACHE_RAM_SECTION USB_MEM_ALIGNX uint8_t slot[SLOTS][PACKET];
++static uint8_t slot_len[SLOTS];
++static volatile uint32_t slot_head, slot_tail;      /* head: ISR, tail: task */
++static volatile bool out_held;
++static volatile bool restart;           /* set by dirtyjtag_start() */
++static TaskHandle_t jtag_task_handle;
++
++/* Probe -> host data, two buffers: one is filled while the other is sent.
++ * The commands of one packet produce at most a packet of output. */
++#define OUT_SIZE 64u
++static USB_NOCACHE_RAM_SECTION USB_MEM_ALIGNX uint8_t out_buf[2][OUT_SIZE];
++static uint8_t out_idx;
++static uint32_t out_len;
+ static volatile bool ep_tx_busy;
+ 
+-static void cmd_handle(const uint8_t *rxbuf, uint32_t count)
++static void out_flush(void)
++{
++    if (out_len == 0)
++        return;
++    while (ep_tx_busy && !restart)
++        ;
++    ep_tx_busy = true;
++    usbd_ep_start_write(0, JTAG_IN_EP, out_buf[out_idx], out_len);
++    out_idx ^= 1;
++    out_len = 0;
++}
++
++/* Room for n bytes of output, n <= OUT_SIZE */
++static uint8_t *out_reserve(uint32_t n)
+ {
+-    const uint8_t *commands = rxbuf;
+-    uint8_t *output_buffer = tx_buf;
++    if (out_len + n > OUT_SIZE)
++        out_flush();
++    uint8_t *p = out_buf[out_idx] + out_len;
++    out_len += n;
++    return p;
++}
+ 
+-    while ((commands < (rxbuf + count)) && (*commands != CMD_STOP)) {
++/* Runs the commands of one packet */
++static void cmd_packet(const uint8_t *buf, uint32_t count)
++{
++    const uint8_t *commands = buf, *end = buf + count;
++
++    while (commands < end && *commands != CMD_STOP) {
+         switch ((*commands) & 0x0F) {
+         case CMD_INFO: {
+-            char info_string[10] = "DJTAG2\n";
+-            memcpy(output_buffer, info_string, 10);
+-            output_buffer += 10;
++            static const char info_string[10] = "DJTAG2\n";
++            memcpy(out_reserve(10), info_string, 10);
+             /* Append debug state (14 bytes) after standard info */
+             struct uart_debug_state dbg;
+             uart_bridge_get_debug(&dbg);
+-            memcpy(output_buffer, &dbg, sizeof(dbg));
+-            output_buffer += sizeof(dbg);
++            memcpy(out_reserve(sizeof(dbg)), &dbg, sizeof(dbg));
+             break;
+         }
+ 
+         case CMD_FREQ:
++            if (end - commands < 3)
++                return;
+             jtag_set_frequency((commands[1] << 8) | commands[2]);
+             commands += 2;
+             break;
+ 
+         case CMD_XFER: {
++            if (end - commands < 2)
++                return;
+             bool no_read = *commands & NO_READ;
+-            uint16_t transferred_bits = commands[1];
++            uint32_t bits = commands[1];
+             if (*commands & EXTEND_LENGTH)
+-                transferred_bits += 256;
+-            /* Cap at 62*8 = 496 bits to avoid buffer overflow */
+-            if (transferred_bits > 62 * 8)
+-                transferred_bits = 62 * 8;
+-
+-            uint16_t trbytes = (transferred_bits + 7) / 8;
+-
++                bits += 256;
++            if (bits > 62 * 8)                  /* one packet of data */
++                bits = 62 * 8;
++            uint32_t bytes = (bits + 7) / 8;
++            if ((uint32_t)(end - commands) < 2 + bytes)
++                return;
++            uint8_t *tdo = NULL;
+             if (!no_read) {
+-                memset(output_buffer, 0, trbytes);
++                tdo = out_reserve(bytes);
++                memset(tdo, 0, bytes);
+             }
+-
+-            jtag_transfer(transferred_bits, commands + 2, no_read ? NULL : output_buffer);
+-
+-            commands += 1 + trbytes;
+-            output_buffer += (no_read ? 0 : trbytes);
++            jtag_transfer(bits, commands + 2, tdo);
++            commands += 1 + bytes;
+             break;
+         }
+ 
+         case CMD_SETSIG: {
++            if (end - commands < 3)
++                return;
+             uint8_t signal_mask = commands[1];
+             uint8_t signal_status = commands[2];
+ 
+@@ -111,25 +158,20 @@ static void cmd_handle(const uint8_t *rxbuf, uint32_t count)
+             break;
+         }
+ 
+-        case CMD_GETSIG: {
+-            uint8_t signal_status = 0;
+-            if (jtag_get_tdo())
+-                signal_status |= SIG_TDO;
+-            output_buffer[0] = signal_status;
+-            output_buffer += 1;
++        case CMD_GETSIG:
++            *out_reserve(1) = jtag_get_tdo() ? SIG_TDO : 0;
+             break;
+-        }
+ 
+         case CMD_CLK: {
++            if (end - commands < 3)
++                return;
+             bool readout = !!(*commands & READOUT);
+             uint8_t signals = commands[1];
+             uint8_t clk_pulses = commands[2];
+ 
+             bool readout_val = jtag_strobe(clk_pulses, signals & SIG_TMS, signals & SIG_TDI);
+-            if (readout) {
+-                output_buffer[0] = readout_val ? 0xFF : 0;
+-                output_buffer += 1;
+-            }
++            if (readout)
++                *out_reserve(1) = readout_val ? 0xFF : 0;
+             commands += 2;
+             break;
+         }
+@@ -141,8 +183,7 @@ static void cmd_handle(const uint8_t *rxbuf, uint32_t count)
+             static const uint32_t regs[] = { 0x40000184, 0x4000A120, 0x4000A184 };
+             for (unsigned i = 0; i < sizeof(regs) / sizeof(regs[0]); i++) {
+                 uint32_t v = *(volatile uint32_t *)regs[i];
+-                memcpy(output_buffer, &v, 4);
+-                output_buffer += 4;
++                memcpy(out_reserve(4), &v, 4);
+             }
+             uint32_t edges = 0, last = *(volatile uint32_t *)0x40000184 & (1u << 4);
+             for (int i = 0; i < 200000; i++) {
+@@ -150,29 +191,51 @@ static void cmd_handle(const uint8_t *rxbuf, uint32_t count)
+                 edges += (now != last);
+                 last = now;
+             }
+-            memcpy(output_buffer, &edges, 4);
+-            output_buffer += 4;
++            memcpy(out_reserve(4), &edges, 4);
+             uint32_t task[5];
+             uart_bridge_get_task_debug(task);
+-            memcpy(output_buffer, task, sizeof(task));
+-            output_buffer += sizeof(task);
++            memcpy(out_reserve(sizeof(task)), task, sizeof(task));
+             break;
+         }
+-
+ #endif
+ 
+         default:
+-            goto done;
++            return;                         /* unknown: drop the packet */
+         }
+ 
+         commands++;
+     }
++}
++
++/* Runs every queued packet; the output of each goes back as one IN
++ * transfer */
++void dirtyjtag_poll(void)
++{
++    uint32_t tail;
+ 
+-done:
+-    /* Send response if there's data */
+-    if (output_buffer != tx_buf) {
+-        ep_tx_busy = true;
+-        usbd_ep_start_write(0, JTAG_IN_EP, tx_buf, output_buffer - tx_buf);
++    if (restart) {
++        restart = false;
++        out_len = 0;
++    }
++    while ((tail = slot_tail) != slot_head) {
++        cmd_packet(slot[tail % SLOTS], slot_len[tail % SLOTS]);
++        out_flush();
++        slot_tail = tail + 1;
++        if (out_held) {
++            out_held = false;
++            usbd_ep_out_resume(JTAG_OUT_EP, slot[slot_head % SLOTS], PACKET);
++        }
++    }
++}
++
++void dirtyjtag_task(void *param)
++{
++    (void)param;
++    jtag_task_handle = xTaskGetCurrentTaskHandle();
++
++    for (;;) {
++        dirtyjtag_poll();
++        ulTaskNotifyTake(pdTRUE, 1);
+     }
+ }
+ 
+@@ -180,11 +243,21 @@ static void jtag_bulk_out_cb(uint8_t busid, uint8_t ep, uint32_t nbytes)
+ {
+     (void)busid;
+     (void)ep;
++    BaseType_t woken = pdFALSE;
++    uint32_t head = slot_head;
+ 
+-    cmd_handle(rx_buf, nbytes);
+-
+-    /* Re-arm OUT endpoint for next command */
+-    usbd_ep_start_read(0, JTAG_OUT_EP, rx_buf, sizeof(rx_buf));
++    slot_len[head % SLOTS] = nbytes;
++    slot_head = ++head;
++    if (head - slot_tail < SLOTS) {
++        usbd_ep_start_read(0, JTAG_OUT_EP, slot[head % SLOTS], PACKET);
++    } else {
++        usbd_ep_out_hold(JTAG_OUT_EP);
++        out_held = true;
++    }
++    if (jtag_task_handle) {
++        vTaskNotifyGiveFromISR(jtag_task_handle, &woken);
++        portYIELD_FROM_ISR(woken);
++    }
+ }
+ 
+ static void jtag_bulk_in_cb(uint8_t busid, uint8_t ep, uint32_t nbytes)
+@@ -216,5 +289,9 @@ void dirtyjtag_init(uint8_t busid)
+ 
+ void dirtyjtag_start(void)
+ {
+-    usbd_ep_start_read(0, JTAG_OUT_EP, rx_buf, sizeof(rx_buf));
++    slot_head = slot_tail = 0;
++    out_held = false;
++    ep_tx_busy = false;
++    restart = true;
++    usbd_ep_start_read(0, JTAG_OUT_EP, slot[0], PACKET);
+ }
+diff --git a/src/dirtyjtag.h b/src/dirtyjtag.h
+index fc8d379..ea588b3 100644
+--- a/src/dirtyjtag.h
++++ b/src/dirtyjtag.h
+@@ -5,5 +5,7 @@
+ 
+ void dirtyjtag_init(uint8_t busid);
+ void dirtyjtag_start(void);
++void dirtyjtag_poll(void);
++void dirtyjtag_task(void *param);
+ 
+ #endif
 diff --git a/src/jtag_gpio.c b/src/jtag_gpio.c
-index 27fd6d1..93fb78e 100644
+index 27fd6d1..23344b0 100644
 --- a/src/jtag_gpio.c
 +++ b/src/jtag_gpio.c
-@@ -30,8 +30,14 @@
+@@ -12,6 +12,9 @@
+  */
+ #include "jtag_gpio.h"
+ #include "bflb_gpio.h"
++#if defined(BL702)
++#include "bl702_clock.h"
++#endif
+ 
+ #if defined(BL702)
+ 
+@@ -30,10 +33,25 @@
  #define reg_tdi (1u << PIN_TDI)
  #define reg_tdo (1u << PIN_TDO)
  
@@ -18,9 +388,23 @@ index 27fd6d1..93fb78e 100644
 +#define PIN_CLR(p)      (GPIO_OUT = (gpio_out_shadow &= ~(p)))
  #define PIN_WRITE(p, v) ((v) ? PIN_SET(p) : PIN_CLR(p))
  #define PIN_READ(p)     ((GPIO_IN & (p)) != 0)
++#define GPIO_WRITE(v)   (GPIO_OUT = (v))
++
++/* Cycle counter of the E24 core, for TCK timing */
++static inline __attribute__((always_inline)) uint32_t cycles(void)
++{
++    uint32_t c;
++    __asm__ volatile("csrr %0, mcycle" : "=r"(c));
++    return c;
++}
  
-@@ -65,8 +71,10 @@ static volatile uint32_t *reg_tdo = (volatile uint32_t *)0x200008fc;  /* GPIO14
+ #define CPU_KHZ 144000
  
+@@ -63,16 +81,21 @@ static volatile uint32_t *reg_tdo = (volatile uint32_t *)0x200008fc;  /* GPIO14
+ 
+ #endif
+ 
++#if !defined(BL702)
  static volatile uint32_t jtag_delay = 0;
  
 -static inline void delay_loop(void)
@@ -31,7 +415,15 @@ index 27fd6d1..93fb78e 100644
      volatile uint32_t n = jtag_delay;
      while (n--) {
          __asm__ volatile("nop");
-@@ -81,6 +89,9 @@ void jtag_gpio_init(void)
+     }
+ }
+ 
++#endif
++
+ void jtag_gpio_init(void)
+ {
+     struct bflb_device_s *gpio = bflb_device_get_by_name("gpio");
+@@ -81,6 +104,9 @@ void jtag_gpio_init(void)
      bflb_gpio_init(gpio, PIN_TCK, GPIO_OUTPUT | GPIO_FLOAT | GPIO_SMT_EN | GPIO_DRV_3);
      bflb_gpio_init(gpio, PIN_TDI, GPIO_OUTPUT | GPIO_FLOAT | GPIO_SMT_EN | GPIO_DRV_3);
      bflb_gpio_init(gpio, PIN_TDO, GPIO_INPUT  | GPIO_FLOAT | GPIO_SMT_EN | GPIO_DRV_3);
@@ -41,11 +433,192 @@ index 27fd6d1..93fb78e 100644
  
      /* Start with TCK and TMS low */
      PIN_CLR(reg_tck);
+@@ -88,6 +114,103 @@ void jtag_gpio_init(void)
+     PIN_CLR(reg_tdi);
+ }
+ 
++#if defined(BL702)
++
++/*
++ * TCK timing: CPU cycles per half period, 0 for as fast as the loop runs.
++ * Each edge is delayed until at least half_cycles have passed since the
++ * previous edge, so an interrupt stretches a phase and the phase after it
++ * still lasts a full half period: TCK never runs above the requested
++ * frequency.
++ */
++static uint32_t half_cycles;
++
++#define WAIT_EDGE(t)                                \
++    do {                                            \
++        if (half) {                                 \
++            uint32_t now_;                          \
++            do                                      \
++                now_ = cycles();                    \
++            while (now_ - (t) < half);              \
++            (t) = now_;                             \
++        }                                           \
++    } while (0)
++
++/*
++ * Shifts bits on TDI, MSB of each byte first, with TMS held. TDI changes
++ * with the falling edge of TCK, in the same store, and TDO is read after
++ * the rising edge: the target drives TDO from the falling edge and samples
++ * TDI on the rising one. Runs from TCM, so XIP cache misses do not stretch
++ * the clock.
++ */
++ATTR_TCM_SECTION void jtag_transfer(uint16_t bits, const uint8_t *tdi, uint8_t *tdo)
++{
++    const uint32_t half = half_cycles;
++    const uint32_t lo = gpio_out_shadow & ~(reg_tck | reg_tdi);
++    uint32_t out = lo, t = cycles();
++
++    for (uint32_t i = 0; i < bits; i += 8) {
++        uint32_t byte = tdi[i >> 3], in = 0;
++        uint32_t n = bits - i < 8 ? bits - i : 8;
++
++        for (uint32_t b = 0; b < n; b++) {
++            out = lo | ((byte & 0x80) ? reg_tdi : 0);
++            byte <<= 1;
++            WAIT_EDGE(t);
++            GPIO_WRITE(out);                    /* TCK falls, TDI changes */
++            WAIT_EDGE(t);
++            GPIO_WRITE(out | reg_tck);          /* TCK rises */
++            if (tdo)                            /* a bus read: only when kept */
++                in = (in << 1) | PIN_READ(reg_tdo);
++        }
++        if (tdo)
++            tdo[i >> 3] = in << (8 - n);
++    }
++
++    WAIT_EDGE(t);
++    GPIO_WRITE(out);                            /* leave TCK low */
++    gpio_out_shadow = out;
++}
++
++/* Clock pulses with TMS and TDI held; returns TDO after the last one */
++ATTR_TCM_SECTION bool jtag_strobe(uint8_t pulses, bool tms, bool tdi)
++{
++    const uint32_t half = half_cycles;
++    uint32_t out = gpio_out_shadow & ~(reg_tck | reg_tms | reg_tdi);
++    uint32_t t = cycles();
++    bool last_tdo = false;
++
++    out |= (tms ? reg_tms : 0) | (tdi ? reg_tdi : 0);
++    for (uint8_t i = 0; i < pulses; i++) {
++        WAIT_EDGE(t);
++        GPIO_WRITE(out);
++        WAIT_EDGE(t);
++        GPIO_WRITE(out | reg_tck);
++        last_tdo = PIN_READ(reg_tdo);
++    }
++    WAIT_EDGE(t);
++    GPIO_WRITE(out);
++    gpio_out_shadow = out;
++    return last_tdo;
++}
++
++void jtag_set_frequency(uint16_t kHz)
++{
++    /* bflb_clk_get_system_clock() of the BL702 port returns 0 */
++    uint32_t cpu_hz = Clock_System_Clock_Get(BL_SYSTEM_CLOCK_FCLK);
++    uint32_t start = cycles();
++
++    __asm__ volatile("nop; nop; nop; nop");
++    if (kHz == 0 || cpu_hz == 0 || cycles() == start) { /* 0: fastest */
++        half_cycles = 0;
++        return;
++    }
++    /* Rounded up, so TCK stays at or below the requested frequency */
++    half_cycles = (cpu_hz + 2000u * kHz - 1) / (2000u * kHz);
++}
++
++#else
++
+ void jtag_transfer(uint16_t bits, const uint8_t *tdi, uint8_t *tdo)
+ {
+     for (uint16_t i = 0; i < bits; i++) {
+@@ -120,38 +243,6 @@ void jtag_transfer(uint16_t bits, const uint8_t *tdi, uint8_t *tdo)
+     PIN_CLR(reg_tck);
+ }
+ 
+-void jtag_set_tck(bool value)
+-{
+-    PIN_WRITE(reg_tck, value);
+-}
+-
+-void jtag_set_tdi(bool value)
+-{
+-    PIN_WRITE(reg_tdi, value);
+-}
+-
+-void jtag_set_tms(bool value)
+-{
+-    PIN_WRITE(reg_tms, value);
+-}
+-
+-void jtag_set_trst(bool value)
+-{
+-    /* TRST not connected on Tang Nano 20K / 9K — no-op */
+-    (void)value;
+-}
+-
+-void jtag_set_srst(bool value)
+-{
+-    /* SRST not connected on Tang Nano 20K / 9K — no-op */
+-    (void)value;
+-}
+-
+-bool jtag_get_tdo(void)
+-{
+-    return PIN_READ(reg_tdo);
+-}
+-
+ bool jtag_strobe(uint8_t pulses, bool tms, bool tdi)
+ {
+     PIN_WRITE(reg_tms, tms);
+@@ -184,3 +275,37 @@ void jtag_set_frequency(uint16_t kHz)
+     uint32_t target = CPU_KHZ / (2 * (uint32_t)kHz * 3);
+     jtag_delay = (target > 1) ? target : 0;
+ }
++
++#endif
++
++void jtag_set_tck(bool value)
++{
++    PIN_WRITE(reg_tck, value);
++}
++
++void jtag_set_tdi(bool value)
++{
++    PIN_WRITE(reg_tdi, value);
++}
++
++void jtag_set_tms(bool value)
++{
++    PIN_WRITE(reg_tms, value);
++}
++
++void jtag_set_trst(bool value)
++{
++    /* TRST not connected on Tang Nano 20K / 9K — no-op */
++    (void)value;
++}
++
++void jtag_set_srst(bool value)
++{
++    /* SRST not connected on Tang Nano 20K / 9K — no-op */
++    (void)value;
++}
++
++bool jtag_get_tdo(void)
++{
++    return PIN_READ(reg_tdo);
++}
 diff --git a/src/main.c b/src/main.c
-index bbed042..b68ff94 100644
+index bbed042..894d7c3 100644
 --- a/src/main.c
 +++ b/src/main.c
-@@ -50,15 +50,17 @@ int main(void)
+@@ -50,20 +50,24 @@ int main(void)
  #endif
      board_init();
  
@@ -66,8 +639,15 @@ index bbed042..b68ff94 100644
      /* Init UART1 for CDC bridge */
      uart_bridge_uart_init();
  
+     /* Create UART polling task */
+     xTaskCreate(uart_task, "uart", 1024, NULL, 2, NULL);
++    /* Below the UART task, which blocks for one tick when idle */
++    xTaskCreate(dirtyjtag_task, "jtag", 1024, NULL, 1, NULL);
+ 
+     vTaskStartScheduler();
+ 
 diff --git a/src/uart_bridge.c b/src/uart_bridge.c
-index 4af53ff..9b141dc 100644
+index 4af53ff..3d06b5d 100644
 --- a/src/uart_bridge.c
 +++ b/src/uart_bridge.c
 @@ -29,7 +29,22 @@
@@ -94,7 +674,7 @@ index 4af53ff..9b141dc 100644
  static USB_NOCACHE_RAM_SECTION USB_MEM_ALIGNX uint8_t cdc_tx_buf[2][512];
  static uint8_t tx_fill_idx;  /* buffer being filled by task */
  static uint32_t tx_fill_count; /* bytes in fill buffer */
-@@ -50,14 +65,17 @@ static void cdc_bulk_out_cb(uint8_t busid, uint8_t ep, uint32_t nbytes)
+@@ -50,14 +65,19 @@ static void cdc_bulk_out_cb(uint8_t busid, uint8_t ep, uint32_t nbytes)
      (void)busid;
      (void)ep;
  
@@ -111,14 +691,16 @@ index 4af53ff..9b141dc 100644
  
 -    /* Re-arm for next transfer */
 -    usbd_ep_start_read(0, CDC_OUT_EP, cdc_rx_buf, sizeof(cdc_rx_buf));
-+    if (to_uart_free() >= CDC_OUT_PACKET)
++    if (to_uart_free() >= CDC_OUT_PACKET) {
 +        usbd_ep_start_read(0, CDC_OUT_EP, cdc_rx_buf, CDC_OUT_PACKET);
-+    else
++    } else {
++        usbd_ep_out_hold(CDC_OUT_EP);
 +        cdc_out_held = true;
++    }
  }
  
  static void cdc_bulk_in_cb(uint8_t busid, uint8_t ep, uint32_t nbytes)
-@@ -112,12 +130,27 @@ void uart_bridge_uart_init(void)
+@@ -112,12 +132,27 @@ void uart_bridge_uart_init(void)
      bflb_uart_init(uart1_dev, &cfg);
  }
  
@@ -148,7 +730,7 @@ index 4af53ff..9b141dc 100644
  }
  
  static void apply_line_coding(const struct cdc_line_coding *line_coding)
-@@ -174,7 +207,22 @@ void usbd_cdc_acm_set_dtr(uint8_t busid, uint8_t intf, bool dtr)
+@@ -174,7 +209,22 @@ void usbd_cdc_acm_set_dtr(uint8_t busid, uint8_t intf, bool dtr)
  
  void uart_bridge_start(void)
  {
@@ -167,12 +749,12 @@ index 4af53ff..9b141dc 100644
 +    to_uart_tail = tail;
 +    if (cdc_out_held && to_uart_free() >= CDC_OUT_PACKET) {
 +        cdc_out_held = false;
-+        usbd_ep_start_read(0, CDC_OUT_EP, cdc_rx_buf, CDC_OUT_PACKET);
++        usbd_ep_out_resume(CDC_OUT_EP, cdc_rx_buf, CDC_OUT_PACKET);
 +    }
  }
  
  /* FreeRTOS task: poll UART RX and send to USB CDC IN endpoint */
-@@ -196,6 +244,8 @@ void uart_task(void *param)
+@@ -196,6 +246,8 @@ void uart_task(void *param)
              apply_line_coding(&pending_line_coding);
          }
  
@@ -181,3 +763,19 @@ index 4af53ff..9b141dc 100644
          /* Always drain UART FIFO into fill buffer */
          while (tx_fill_count < sizeof(cdc_tx_buf[0])) {
              int ch = bflb_uart_getchar(uart1_dev);
+diff --git a/src/usb_eps.h b/src/usb_eps.h
+index 354820a..37bc769 100644
+--- a/src/usb_eps.h
++++ b/src/usb_eps.h
+@@ -17,4 +17,11 @@
+ #define CDC_IN_EP    0x84
+ #endif
+ 
++#if defined(BL702)
++#include <stdint.h>
++/* bflb_usb_v1.c: OUT endpoint left unarmed while the receive buffers are full */
++void usbd_ep_out_hold(uint8_t ep);
++int usbd_ep_out_resume(uint8_t ep, uint8_t *data, uint32_t data_len);
++#endif
++
+ #endif

@@ -90,6 +90,8 @@ int usbd_ep_start_read(uint8_t b, uint8_t ep, uint8_t *d, uint32_t l)
     out_buf[ep & 15] = d; out_armed[ep & 15] = l;
     return 0;
 }
+void usbd_ep_out_hold(uint8_t ep) { (void)ep; }
+int usbd_ep_out_resume(uint8_t ep, uint8_t *d, uint32_t l) { return usbd_ep_start_read(0, ep, d, l); }
 int usbd_ep_start_write(uint8_t b, uint8_t ep, const uint8_t *d, uint32_t l)
 {
     (void)b;
