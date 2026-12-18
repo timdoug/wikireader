@@ -8,6 +8,8 @@
   backup    FPORT OUT.bin             flasher: read the whole flash, check SHA-256
   write     FPORT IMAGE.bin           flasher: erase, write at 0x0, check SHA-256
   reset     FPORT                     flasher: reset the chip
+  dump      FPORT OUT.bin             flasher: read memory twice (default: the
+            [--addr A] [--length N]   128 KB mask ROM at 0x21000000)
 
 PORT is the mask ROM loader (702-BOOT held at power-on, VID:PID ffff:ffff).
 FPORT is the flasher, which enumerates after `load` as a new CDC-ACM port.
@@ -246,6 +248,31 @@ def backup(port, out):
     print(f'{out}: {size} bytes, SHA-256 {hashlib.sha256(data).hexdigest()}')
 
 
+def dump(port, addr, length, out):
+    """Read memory with word loads (flasher command 0x70), twice; the two
+    reads must agree. The default range is the mask ROM. The low 92 KB of the
+    ROM reads back as 0xdeadbeef: it is read-protected for every bus master
+    (a copy by the ROM's own MemCpy returns the same), so only the driver
+    library above 0x21017000 comes out."""
+    flasher_info(port)
+    if addr % 4 or length % 4:
+        raise SystemExit('address and length must be multiples of 4')
+    if os.path.exists(out):
+        raise SystemExit(f'{out} exists; not overwriting it')
+    reads = []
+    for _ in range(2):
+        data = bytearray()
+        for a in range(addr, addr + length, FLASH_CHUNK):
+            n = min(FLASH_CHUNK, addr + length - a)
+            data += port.command(0x70, struct.pack('<II', a, n // 4), data=True)
+        reads.append(bytes(data))
+    if reads[0] != reads[1]:
+        raise SystemExit('two reads of the range differ')
+    with open(out, 'xb') as f:
+        f.write(reads[0])
+    print(f'{out}: {length} bytes from 0x{addr:08x}, SHA-256 {hashlib.sha256(reads[0]).hexdigest()}')
+
+
 def check_flash_image(image):
     if image[0:4] != b'BFNP' or image[8:12] != b'FCFG':
         raise SystemExit('image does not start with a BL702 boot header')
@@ -284,6 +311,9 @@ def main():
     s = sub.add_parser('backup'); s.add_argument('port'); s.add_argument('out')
     s = sub.add_parser('write'); s.add_argument('port'); s.add_argument('image')
     s = sub.add_parser('reset'); s.add_argument('port')
+    s = sub.add_parser('dump'); s.add_argument('port'); s.add_argument('out')
+    s.add_argument('--addr', type=lambda v: int(v, 0), default=0x21000000)
+    s.add_argument('--length', type=lambda v: int(v, 0), default=0x20000)
     a = p.parse_args()
 
     if a.cmd == 'load':
@@ -303,6 +333,8 @@ def main():
             backup(port, a.out)
         elif a.cmd == 'write':
             write(port, a.image)
+        elif a.cmd == 'dump':
+            dump(port, a.addr, a.length, a.out)
         elif a.cmd == 'reset':
             port.command(0x21)
     finally:
