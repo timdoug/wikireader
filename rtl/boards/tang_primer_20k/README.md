@@ -276,10 +276,10 @@ The table reports nextpnr's post-route timing estimates.
 
 | CPU / memory clock | CPU path maximum | Controller path maximum | LUT4s of 20,736 | Block RAMs of 46 |
 | --- | ---: | ---: | ---: | ---: |
-| 60 / 97.875 MHz | 62.98 MHz | 120.86 MHz | 16,572 | 30 |
+| 60 / 97.875 MHz | 61.06 MHz | 117.91 MHz | 15,779 | 31 |
 
 The build uses router1 with seed 1 and heap timing weight 25. Seeds 2
-and 3 routed the CPU at 64.58 and 64.28 MHz. The longest CPU paths run
+and 3 routed the CPU at 59.70 and 62.65 MHz. The longest CPU paths run
 inside the core, from the branch word to the next program counter. The
 image uses some general routing on the memory clock.
 
@@ -303,6 +303,13 @@ training reads in a row. With 8, a sample phase that later returned
 wrong data was sometimes chosen. The SoC leaves reset once calibration
 ends. The seed 1, 2 and 3 images pass the boot flash memory test (menu
 item H) and boot Linux to the shell on the Dock.
+
+The LCD, GPIO, interrupt, clock and SDRAM registers read back from one
+block RAM (`SHARED_REG_RAM`). Timer channels 3 and 4, which Grifo, Linux
+and NuttX leave unused, are left out (`TIMER_CHANNELS`). Together the
+two settings save 793 LUT4s, 538 flip-flops and 68 ALUs for one block
+RAM. The board model reached the Linux shell in 383,891,388 clocks, and
+the image boots Linux on the Dock.
 
 The extended personality of the core, which only the KV260 uses, is left out
 with `EXTENDED(0)`. It is chosen by an input held in a register loaded at
@@ -393,7 +400,7 @@ On the Dock, all 256 pages matched with both the GW2A-18 and GW2A-18C families.
 #### L1 cache decision
 
 The 60 MHz Dock build keeps the shared **16 KiB L1**. It meets timing and
-leaves 16 block RAMs free. Doubling the cache takes eight more blocks
+leaves 15 block RAMs free. Doubling the cache takes eight more blocks
 for data and one for tags. Both sizes use 16-byte lines and have
 the same hit latency. The larger cache serves more requests
 without a DDR read.
