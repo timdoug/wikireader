@@ -8,6 +8,10 @@ module wikireader_primer20k_stock_soc #(
     // app_clk is the same clock as clk.
     parameter SAME_CLOCK = 0,
     parameter integer CACHE_INDEX_BITS = 10,
+    // A data access through the cache completes from a register one cycle
+    // after the tag compare. The core advances its pipeline on d_ready, so
+    // a combinational answer puts the tag block RAM ahead of most core state.
+    parameter REGISTER_D_READY = 1,
     parameter integer CLOCK_HZ = 60000000,
     parameter integer PANEL_DIV = 6,
     parameter integer TIMER_HZ = CLOCK_HZ
@@ -58,11 +62,24 @@ module wikireader_primer20k_stock_soc #(
     input  wire [127:0] app_rdata
 );
 `endif
-    wire i_req, i_ready, d_valid, d_write, d_busy, d_store_busy, d_ready;
+    wire i_req, i_ready, d_valid, d_write, d_busy, d_store_busy, d_ready, cache_d_ready;
     wire [24:0] i_addr, d_addr;
     wire [15:0] i_rdata, i_upper;
     wire [1:0] d_size;
-    wire [31:0] d_wdata, d_rdata;
+    wire [31:0] d_wdata, d_rdata, cache_d_rdata;
+    generate if (REGISTER_D_READY) begin : d_answer
+        reg ready_q;
+        reg [31:0] rdata_q;
+        always @(posedge clk) begin
+            ready_q <= reset_n && cache_d_ready;
+            rdata_q <= cache_d_rdata;
+        end
+        assign d_ready = ready_q;
+        assign d_rdata = rdata_q;
+    end else begin : d_direct
+        assign d_ready = cache_d_ready;
+        assign d_rdata = cache_d_rdata;
+    end endgenerate
     wire v_req;
     wire [20:0] v_line, v_base;
     wire [1:0] v_valid;
@@ -78,7 +95,7 @@ module wikireader_primer20k_stock_soc #(
         !sd_cs_n && soc.stock.boot_io.spi.shifting && soc.stock.boot_io.spi.enabled,
         !led_n[0],
         (data_wait && !cache.b_pending) || (soc.c_d_req && soc.c_d_busy && !cache.b_pending),
-        cache.b_pending && !d_ready,
+        cache.b_pending && !cache_d_ready,
         !soc.core.q_valid[0] && cache.fill_pending && !cache.fill_for_data
     };
 `endif
@@ -119,7 +136,7 @@ module wikireader_primer20k_stock_soc #(
         .reset_n(reset_n), .cpu_clk(clk),
         .i_req(i_req), .i_addr(i_addr), .i_ready(i_ready), .i_rdata(i_rdata), .i_upper(i_upper),
         .d_valid(d_valid), .d_write(d_write), .d_addr(d_addr), .d_size(d_size),
-        .d_wdata(d_wdata), .d_busy(d_busy), .d_store_busy(d_store_busy), .d_ready(d_ready), .d_rdata(d_rdata),
+        .d_wdata(d_wdata), .d_busy(d_busy), .d_store_busy(d_store_busy), .d_ready(cache_d_ready), .d_rdata(cache_d_rdata),
         .v_req(v_req), .v_line(v_line), .v_base(v_base), .v_valid(v_valid), .v_index(v_index), .v_word(v_word),
         .app_clk(app_clk), .app_calibrated(app_calibrated),
         .app_cmd_ready(app_cmd_ready), .app_wr_ready(app_wr_ready), .app_cmd_en(app_cmd_en),
