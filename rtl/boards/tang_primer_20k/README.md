@@ -189,9 +189,11 @@ Physical DDR3 calibration, boot, and touch still need verification.
 
 ### Full WikiReader with open DDR3
 
-The `primer-stock-open-ddr3` target builds the C33 CPU, cache, SD DMA,
-RGB panel, touch interface and DDR3 controller with Yosys, nextpnr and
-patched Apicula. The PHY uses the GW2A's ordinary OSER4 and IDES4 blocks.
+The `primer-stock-open-ddr3` target builds the C33 CPU, cache, SD DMA
+and DDR3 controller with Yosys, nextpnr and patched Apicula. The board
+image leaves out the RGB panel and touch interface (`PANEL(0)` in
+`ddr3_top.sv`), and the guest console is the serial port. The
+simulations keep both. The PHY uses the GW2A's ordinary OSER4 and IDES4 blocks.
 The C33 is a SystemVerilog processor synthesized into FPGA logic. Its
 registers, ALU and instruction decoder execute the guest's instructions.
 The DDR3 scheduler, initialization logic and PHY come from Patrick Suggate's
@@ -276,10 +278,10 @@ The table reports nextpnr's post-route timing estimates.
 
 | CPU / memory clock | CPU path maximum | Controller path maximum | LUT4s of 20,736 | Block RAMs of 46 |
 | --- | ---: | ---: | ---: | ---: |
-| 60 / 97.875 MHz | 61.06 MHz | 117.91 MHz | 15,779 | 31 |
+| 60 / 97.875 MHz | 63.00 MHz | 118.02 MHz | 14,529 | 31 |
 
 The build uses router1 with seed 1 and heap timing weight 25. Seeds 2
-and 3 routed the CPU at 59.70 and 62.65 MHz. The longest CPU paths run
+and 3 routed the CPU at 59.11 and 65.01 MHz. The longest CPU paths run
 inside the core, from the branch word to the next program counter. The
 image uses some general routing on the memory clock.
 
@@ -310,6 +312,10 @@ and NuttX leave unused, are left out (`TIMER_CHANNELS`). Together the
 two settings save 793 LUT4s, 538 flip-flops and 68 ALUs for one block
 RAM. The board model reached the Linux shell in 383,891,388 clocks, and
 the image boots Linux on the Dock.
+
+Leaving out the panel and touch interface also idles the display scan,
+the row fetch in the fabric and the row buffer in the cache. That saves
+another 1,250 LUT4s, 720 flip-flops and 498 ALUs.
 
 The extended personality of the core, which only the KV260 uses, is left out
 with `EXTENDED(0)`. It is chosen by an input held in a register loaded at

@@ -53,7 +53,7 @@ module wikireader_primer20k_ddr3 #(
     assign touch_int = touch_int_low ? 1'b0 : 1'bz;
     wikireader_primer20k_stock_soc #(
         .GOWIN_RAM(1), .SD_DMA(SD_DMA), .CACHE_INDEX_BITS(CACHE_INDEX_BITS),
-        .CLOCK_HZ(CLOCK_HZ), .PANEL_DIV(CLOCK_HZ / 9500000)
+        .PANEL(0), .CLOCK_HZ(CLOCK_HZ), .PANEL_DIV(CLOCK_HZ / 9500000)
     ) soc (
         .clk(cpu_clk), .app_clk(app_clk), .reset_n(soc_reset_n),
         .buttons(~button_n), .uart_rx(uart_rx), .touch_rx(touch_rx),

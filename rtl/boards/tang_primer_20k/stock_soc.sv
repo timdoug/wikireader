@@ -12,6 +12,10 @@ module wikireader_primer20k_stock_soc #(
     // after the tag compare. The core advances its pipeline on d_ready, so
     // a combinational answer puts the tag block RAM ahead of most core state.
     parameter REGISTER_D_READY = 1,
+    // The 480x272 RGB panel and the GT911 touch controller. Without them the
+    // display scan stays idle, the guest touch serial line stays high, and
+    // the panel and touch pins are held low or released.
+    parameter PANEL = 1,
     parameter integer CLOCK_HZ = 60000000,
     parameter integer PANEL_DIV = 6,
     parameter integer TIMER_HZ = CLOCK_HZ
@@ -99,21 +103,28 @@ module wikireader_primer20k_stock_soc #(
         !soc.core.q_valid[0] && cache.fill_pending && !cache.fill_for_data
     };
 `endif
-    primer_touch_input #(.CLOCK_HZ(CLOCK_HZ)) touch (
-        .clk(clk), .reset(!reset_n), .external_rx(touch_rx),
-        .scl_in(touch_scl_in), .sda_in(touch_sda_in),
-        .scl_low(touch_scl_low), .sda_low(touch_sda_low),
-        .panel_reset_n(touch_reset_n), .int_low(touch_int_low), .guest_rx(guest_touch_rx)
-    );
     wire fabric_reset, white, black, fetch, load, row_start;
     wire [7:0] x, y, fetch_x;
-    panel_480x272 #(.DIV(PANEL_DIV)) panel (
-        .clk(clk), .reset(fabric_reset), .dclk(lcd_dclk), .de(lcd_de), .hs(lcd_hs), .vs(lcd_vs),
-        .white(white), .guest_x(x), .guest_y(y), .guest_black(black),
-        .fetch(fetch), .fetch_x(fetch_x), .load(load), .row_start(row_start)
-    );
-    assign lcd_bl = !fabric_reset;
-    assign {lcd_r, lcd_g, lcd_b} = {16{white}};
+    generate if (PANEL) begin : panel_io
+        primer_touch_input #(.CLOCK_HZ(CLOCK_HZ)) touch (
+            .clk(clk), .reset(!reset_n), .external_rx(touch_rx),
+            .scl_in(touch_scl_in), .sda_in(touch_sda_in),
+            .scl_low(touch_scl_low), .sda_low(touch_sda_low),
+            .panel_reset_n(touch_reset_n), .int_low(touch_int_low), .guest_rx(guest_touch_rx)
+        );
+        panel_480x272 #(.DIV(PANEL_DIV)) panel (
+            .clk(clk), .reset(fabric_reset), .dclk(lcd_dclk), .de(lcd_de), .hs(lcd_hs), .vs(lcd_vs),
+            .white(white), .guest_x(x), .guest_y(y), .guest_black(black),
+            .fetch(fetch), .fetch_x(fetch_x), .load(load), .row_start(row_start)
+        );
+        assign lcd_bl = !fabric_reset;
+        assign {lcd_r, lcd_g, lcd_b} = {16{white}};
+    end else begin : no_panel
+        assign guest_touch_rx = 1'b1;
+        assign {touch_scl_low, touch_sda_low, touch_int_low, touch_reset_n} = 4'b0000;
+        assign {fetch, load, row_start, x, y, fetch_x} = 0;
+        assign {lcd_dclk, lcd_de, lcd_hs, lcd_vs, lcd_bl, lcd_r, lcd_g, lcd_b} = 0;
+    end endgenerate
     // The LCD, GPIO, interrupt, clock and SDRAM registers read back from one
     // shared RAM, and timer channels 3 and 4, which Grifo, Linux and NuttX
     // leave unused, are left out.
@@ -140,7 +151,7 @@ module wikireader_primer20k_stock_soc #(
         .i_req(i_req), .i_addr(i_addr), .i_ready(i_ready), .i_rdata(i_rdata), .i_upper(i_upper),
         .d_valid(d_valid), .d_write(d_write), .d_addr(d_addr), .d_size(d_size),
         .d_wdata(d_wdata), .d_busy(d_busy), .d_store_busy(d_store_busy), .d_ready(cache_d_ready), .d_rdata(cache_d_rdata),
-        .v_req(v_req), .v_line(v_line), .v_base(v_base), .v_valid(v_valid), .v_index(v_index), .v_word(v_word),
+        .v_req(PANEL && v_req), .v_line(v_line), .v_base(v_base), .v_valid(v_valid), .v_index(v_index), .v_word(v_word),
         .app_clk(app_clk), .app_calibrated(app_calibrated),
         .app_cmd_ready(app_cmd_ready), .app_wr_ready(app_wr_ready), .app_cmd_en(app_cmd_en),
         .app_wr_en(app_wr_en), .app_cmd(app_cmd), .app_addr(app_addr), .app_line(),
