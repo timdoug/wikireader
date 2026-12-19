@@ -1,6 +1,7 @@
 // Simulation test of primer_dvi with a model of the fabric scan timing.
 // The TMDS words are decoded back to dots and compared with the guest image
 // for two frames, with the line and sync timing and the running disparity.
+// The pointer arrow sits across the bottom right corner of the guest image.
 `timescale 1ps/1ps
 module primer_dvi_test;
     reg clk = 0, pixel_clk = 0, reset = 1;
@@ -10,8 +11,12 @@ module primer_dvi_test;
     wire [7:0] fetch_x, x, y;
     wire black;
     wire [9:0] qb, qg, qr;
+    localparam integer POINTER_X = 473, POINTER_Y = 405;
+    // Outline and fill pixels in the arrow.
+    localparam integer ARROW_DOTS = 97;
     primer_dvi dut (.clk(clk), .reset(reset), .pixel_clk(pixel_clk), .fetch(fetch), .load(load),
         .row_start(row_start), .fetch_x(fetch_x), .guest_x(x), .guest_y(y), .guest_black(black),
+        .pointer_x(9'(POINTER_X)), .pointer_y(9'(POINTER_Y)), .pointer_shown(1'b1), .pointer_toggle(!reset),
         .tmds_blue(qb), .tmds_green(qg), .tmds_red(qr));
 
     function [31:0] pattern(input [7:0] gy, input [2:0] group);
@@ -23,6 +28,38 @@ module primer_dvi_test;
             w = pattern(gy[7:0], gx[7:5]);
             xx = gx[7:0];
             guest_black = w[{xx[4:3], ~xx[2:0]}];
+        end
+    endfunction
+
+    // The arrow: 0 outside, 1 outline (black), 2 fill (white).
+    reg [8*11-1:0] arrow [0:16];
+    initial begin
+        arrow[0] = "X          ";
+        arrow[1] = "XX         ";
+        arrow[2] = "X.X        ";
+        arrow[3] = "X..X       ";
+        arrow[4] = "X...X      ";
+        arrow[5] = "X....X     ";
+        arrow[6] = "X.....X    ";
+        arrow[7] = "X......X   ";
+        arrow[8] = "X.......X  ";
+        arrow[9] = "X........X ";
+        arrow[10] = "X.....XXXXX";
+        arrow[11] = "X..X..X    ";
+        arrow[12] = "X.X X..X   ";
+        arrow[13] = "XX  X..X   ";
+        arrow[14] = "X    X..X  ";
+        arrow[15] = "     X..X  ";
+        arrow[16] = "      XX   ";
+    end
+    function integer arrow_at(input integer ax, input integer ay);
+        reg [7:0] c;
+        begin
+            arrow_at = 0;
+            if (ax >= 0 && ax < 11 && ay >= 0 && ay < 17) begin
+                c = arrow[ay][8 * (10 - ax) +: 8];
+                arrow_at = c == "X" ? 1 : c == "." ? 2 : 0;
+            end
         end
     endfunction
 
@@ -60,7 +97,7 @@ module primer_dvi_test;
         integer i; begin ones = 0; for (i = 0; i < 10; i = i + 1) ones = ones + q[i]; end
     endfunction
 
-    integer col = 0, line = -1, frames = 0, errors = 0, checked = 0, white = 0;
+    integer col = 0, line = -1, frames = 0, errors = 0, checked = 0, white = 0, arrow_dots = 0;
     integer hs_len = 0, vs_lines = 0, line_len = 0, last_hs = -1, t = 0, de_len = 0;
     integer disp_b = 0, disp_g = 0, disp_r = 0, max_disp = 0, lines_in_frame = 0;
     reg prev_de = 0, prev_hs = 0, prev_vs = 0;
@@ -109,9 +146,14 @@ module primer_dvi_test;
                 (decode(qb) != 8'h00 && decode(qb) != 8'hff)) begin
                 errors = errors + 1; $display("data mismatch at %0d", t);
             end else if (frames >= 1) begin
-                integer gx, gy, want;
+                integer gx, gy, want, a;
                 gx = col - 160; gy = line - 92;
                 want = gx >= 0 && gx < 480 && gy >= 0 && gy < 416 && !guest_black(gx / 2, gy / 2);
+                a = arrow_at(gx - POINTER_X, gy - POINTER_Y);
+                if (a != 0) begin
+                    want = a == 2;
+                    arrow_dots = arrow_dots + 1;
+                end
                 if ((decode(qb) == 8'hff) != want) begin
                     errors = errors + 1;
                     if (errors < 20) $display("pixel %0d,%0d is %0h, want %0d", col, line, decode(qb), want);
@@ -126,9 +168,10 @@ module primer_dvi_test;
     initial begin
         #100000000 reset = 0;
         wait (frames == 3);
-        $display("%0d errors, %0d dots checked, %0d white, %0d rows scanned, max disparity %0d",
-                 errors, checked, white, row_starts, max_disp);
-        if (errors != 0 || checked != 960000 || row_starts != 3 * 208 || max_disp > 10)
+        $display("%0d errors, %0d dots checked, %0d white, %0d arrow dots, %0d rows scanned, max disparity %0d",
+                 errors, checked, white, arrow_dots, row_starts, max_disp);
+        if (errors != 0 || checked != 960000 || arrow_dots != 2 * ARROW_DOTS || row_starts != 3 * 208 ||
+            max_disp > 10)
             $fatal(1, "DVI test failed");
         $display("DVI test passed");
         $finish;

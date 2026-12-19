@@ -128,6 +128,12 @@ module primer_dvi #(
     output wire [7:0] guest_x,
     output wire [7:0] guest_y,
     input  wire       guest_black,
+    // The pointer from usb_pointer.sv in half guest dots, taken when
+    // pointer_toggle changes, and drawn as an arrow with the tip there.
+    input  wire [8:0] pointer_x,
+    input  wire [8:0] pointer_y,
+    input  wire       pointer_shown,
+    input  wire       pointer_toggle,
     output wire [9:0] tmds_blue,
     output wire [9:0] tmds_green,
     output wire [9:0] tmds_red
@@ -167,7 +173,44 @@ module primer_dvi #(
         hs <= (h >= 11'(H_ACTIVE + H_FRONT) && h < 11'(H_ACTIVE + H_FRONT + H_SYNC)) == SYNC_HIGH;
         vs <= (v >= 11'(V_ACTIVE + V_FRONT) && v < 11'(V_ACTIVE + V_FRONT + V_SYNC)) == SYNC_HIGH;
     end
-    wire [7:0] level = shown && dot ? 8'hff : 8'h00;
+
+    // The pointer arrow, eleven pixels by seventeen: outline black, fill
+    // white. One pixel is half a guest dot.
+    reg [2:0] pointer_sync = 0;
+    reg [8:0] arrow_x = 0, arrow_y = 0;
+    reg arrow_shown = 0, outline_dot, fill_dot;
+    reg [10:0] outline, fill;
+    wire [10:0] ax = gx - {2'b0, arrow_x}, ay = gy - {2'b0, arrow_y};
+    always @* begin
+        case (ay[4:0])
+            5'd0: {outline, fill} = {11'h001, 11'h000};  // X
+            5'd1: {outline, fill} = {11'h003, 11'h000};  // XX
+            5'd2: {outline, fill} = {11'h005, 11'h002};  // X.X
+            5'd3: {outline, fill} = {11'h009, 11'h006};  // X..X
+            5'd4: {outline, fill} = {11'h011, 11'h00e};  // X...X
+            5'd5: {outline, fill} = {11'h021, 11'h01e};  // X....X
+            5'd6: {outline, fill} = {11'h041, 11'h03e};  // X.....X
+            5'd7: {outline, fill} = {11'h081, 11'h07e};  // X......X
+            5'd8: {outline, fill} = {11'h101, 11'h0fe};  // X.......X
+            5'd9: {outline, fill} = {11'h201, 11'h1fe};  // X........X
+            5'd10: {outline, fill} = {11'h7c1, 11'h03e}; // X.....XXXXX
+            5'd11: {outline, fill} = {11'h049, 11'h036}; // X..X..X
+            5'd12: {outline, fill} = {11'h095, 11'h062}; // X.X X..X
+            5'd13: {outline, fill} = {11'h093, 11'h060}; // XX  X..X
+            5'd14: {outline, fill} = {11'h121, 11'h0c0}; // X    X..X
+            5'd15: {outline, fill} = {11'h120, 11'h0c0}; //      X..X
+            5'd16: {outline, fill} = {11'h0c0, 11'h000}; //       XX
+            default: {outline, fill} = 0;
+        endcase
+    end
+    always @(posedge pixel_clk) begin
+        pointer_sync <= {pointer_sync[1:0], pointer_toggle};
+        if (pointer_sync[2] != pointer_sync[1])
+            {arrow_x, arrow_y, arrow_shown} <= {pointer_x, pointer_y, pointer_shown};
+        outline_dot <= arrow_shown && ax < 11'd11 && ay < 11'd17 && outline[ax[3:0]];
+        fill_dot <= arrow_shown && ax < 11'd11 && ay < 11'd17 && fill[ax[3:0]];
+    end
+    wire [7:0] level = fill_dot || (!outline_dot && shown && dot) ? 8'hff : 8'h00;
 
     primer_dvi_scan scan (
         .clk(clk), .reset(reset), .request(request), .request_y(request_y),

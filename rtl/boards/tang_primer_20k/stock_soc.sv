@@ -13,17 +13,26 @@ module wikireader_primer20k_stock_soc #(
     // a combinational answer puts the tag block RAM ahead of most core state.
     parameter REGISTER_D_READY = 1,
     // The 480x272 RGB panel and the GT911 touch controller. Without them the
-    // guest touch serial line stays high, the panel and touch pins are held
-    // low or released, and the display scan stays idle unless HDMI is set.
+    // guest touch serial line stays high unless USB is set, the panel and
+    // touch pins are held low or released, and the display scan stays idle
+    // unless HDMI is set.
     parameter PANEL = 1,
     // DVI output on the Dock HDMI connector (dvi_output.sv), used without
     // PANEL. The board serializes tmds_* at five times pixel_clk.
     parameter HDMI = 0,
+    // A USB mouse on the Dock ULPI PHY as the touch panel and buttons, with
+    // the pointer drawn on the DVI output (usb_host.sv, usb_pointer.sv),
+    // used without PANEL. usb_clk is the inverted PHY clock.
+    parameter USB = 0,
     parameter integer CLOCK_HZ = 60000000,
     parameter integer PANEL_DIV = 6,
     parameter integer TIMER_HZ = CLOCK_HZ
 ) (
-    input  wire         clk, app_clk, reset_n, pixel_clk,
+    input  wire         clk, app_clk, reset_n, pixel_clk, usb_clk,
+    input  wire         ulpi_dir, ulpi_nxt,
+    input  wire [7:0]   ulpi_data_in,
+    output wire [7:0]   ulpi_data_out,
+    output wire         ulpi_stp,
     input  wire [2:0]   buttons,
     input  wire         uart_rx, touch_rx, sd_miso,
     input  wire         touch_scl_in, touch_sda_in,
@@ -94,6 +103,9 @@ module wikireader_primer20k_stock_soc #(
     wire [2:0] v_index;
     wire [31:0] v_word;
     wire guest_touch_rx;
+    wire [2:0] mouse_buttons;
+    wire [8:0] pointer_x, pointer_y;
+    wire pointer_shown, pointer_toggle;
 `ifdef VERILATOR
     // SPI transfer, sleep, a data access waiting on a peripheral or DMA, a
     // data access waiting on DDR3, and an empty decode stage during a line
@@ -124,8 +136,45 @@ module wikireader_primer20k_stock_soc #(
         assign lcd_bl = !fabric_reset;
         assign {lcd_r, lcd_g, lcd_b} = {16{white}};
         assign {tmds_blue, tmds_green, tmds_red} = 0;
+        assign mouse_buttons = 0;
+        assign {pointer_x, pointer_y, pointer_shown, pointer_toggle} = 0;
+        assign {ulpi_data_out, ulpi_stp} = 0;
     end else begin : no_panel
-        assign guest_touch_rx = 1'b1;
+        if (USB) begin : usb
+            // The host runs on the PHY clock from configuration on, so the
+            // mouse stays attached across guest resets.
+            reg [4:0] usb_reset_count = 0;
+            wire usb_reset = !usb_reset_count[4];
+            reg report_toggle = 0, attached = 0;
+            wire report;
+            wire [3:0] stage;
+            wire [2:0] report_buttons;
+            wire [7:0] dx, dy;
+            always @(posedge usb_clk) begin
+                if (usb_reset)
+                    usb_reset_count <= usb_reset_count + 5'd1;
+                if (report)
+                    report_toggle <= !report_toggle;
+                attached <= stage == 4'd7;
+            end
+            usb_mouse host (
+                .clk(usb_clk), .reset(usb_reset), .ulpi_dir(ulpi_dir), .ulpi_nxt(ulpi_nxt),
+                .ulpi_data_in(ulpi_data_in), .ulpi_data_out(ulpi_data_out), .ulpi_stp(ulpi_stp),
+                .report(report), .buttons(report_buttons), .dx(dx), .dy(dy), .stage(stage),
+                .low_speed(), .phy_id(), .last_result(), .failures(), .mouse_ep(), .max_packet()
+            );
+            primer_usb_pointer #(.CLOCK_HZ(CLOCK_HZ)) pointer (
+                .clk(clk), .reset(!reset_n), .report_toggle(report_toggle), .attached(attached),
+                .mouse_buttons(report_buttons), .dx(dx), .dy(dy), .touch_rx(guest_touch_rx),
+                .buttons(mouse_buttons), .half_x(pointer_x), .half_y(pointer_y),
+                .shown(pointer_shown), .pointer_toggle(pointer_toggle)
+            );
+        end else begin : no_usb
+            assign guest_touch_rx = 1'b1;
+            assign mouse_buttons = 0;
+            assign {pointer_x, pointer_y, pointer_shown, pointer_toggle} = 0;
+            assign {ulpi_data_out, ulpi_stp} = 0;
+        end
         assign {touch_scl_low, touch_sda_low, touch_int_low, touch_reset_n} = 4'b0000;
         assign {lcd_dclk, lcd_de, lcd_hs, lcd_vs, lcd_bl, lcd_r, lcd_g, lcd_b} = 0;
         if (HDMI) begin : dvi
@@ -133,6 +182,8 @@ module wikireader_primer20k_stock_soc #(
                 .clk(clk), .reset(fabric_reset), .pixel_clk(pixel_clk),
                 .fetch(fetch), .load(load), .row_start(row_start), .fetch_x(fetch_x),
                 .guest_x(x), .guest_y(y), .guest_black(black),
+                .pointer_x(pointer_x), .pointer_y(pointer_y), .pointer_shown(pointer_shown),
+                .pointer_toggle(pointer_toggle),
                 .tmds_blue(tmds_blue), .tmds_green(tmds_green), .tmds_red(tmds_red)
             );
         end else begin : no_video
@@ -150,7 +201,7 @@ module wikireader_primer20k_stock_soc #(
         .clk(clk), .reset_n(reset_n), .reset(fabric_reset), .led_n(led_n),
         .scan_fetch(fetch), .scan_load(load), .scan_row_start(row_start),
         .scan_fetch_x(fetch_x), .scan_x(x), .scan_y(y), .scan_black(black),
-        .buttons(buttons), .uart_rx(uart_rx), .touch_rx(guest_touch_rx), .uart_tx(uart_tx),
+        .buttons(buttons | mouse_buttons), .uart_rx(uart_rx), .touch_rx(guest_touch_rx), .uart_tx(uart_tx),
         .sd_miso(sd_miso), .sd_clk(sd_clk), .sd_mosi(sd_mosi), .sd_cs_n(sd_cs_n),
         .sd_link_strobe(sd_link_strobe), .sd_link_tx(sd_link_tx),
         .sd_link_ready(sd_link_ready), .sd_link_rx(sd_link_rx),

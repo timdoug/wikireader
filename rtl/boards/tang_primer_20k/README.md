@@ -284,10 +284,11 @@ The table reports nextpnr's post-route timing estimates.
 
 | CPU / memory clock | CPU path maximum | Controller path maximum | LUT4s of 20,736 | Block RAMs of 46 |
 | --- | ---: | ---: | ---: | ---: |
-| 60 / 97.875 MHz | 62.80 MHz | 125.60 MHz | 15,026 | 32 |
+| 60 / 97.875 MHz | 61.23 MHz | 128.67 MHz | 16,644 | 32 |
 
-The build uses router1 with seed 1 and heap timing weight 25. Seeds 2
-and 3 routed the CPU at 62.95 and 61.72 MHz. The longest CPU paths run
+The build uses router1 with seed 1 and heap timing weight 25. The USB
+clock routed at 118.27 MHz and the pixel clock at 143.14 MHz. The
+longest CPU paths run
 inside the core, from the branch word to the next program counter. The
 image uses some general routing on the memory clock.
 
@@ -336,6 +337,34 @@ output adds 497 LUT4s, 394 ALUs, 568 flip-flops and one block RAM. On the
 Dock, an HDMI display reported 800×600 at 56 Hz and showed the guest
 screen. `make primer-dvi-test` decodes two simulated frames against a
 model of the fabric scan timing.
+
+A USB mouse on the Dock USB port (switch set to host) replaces the touch
+panel. `usb_host.sv` is a hardware USB host on the Dock ULPI PHY (vendor
+0x0424, product 0x0006). The host switches on VBUS, resets the bus once a
+device attaches, enumerates a boot-protocol mouse at full or low speed,
+and polls it once a frame. `usb_pointer.sv` turns the mouse reports into
+the CTP serial reports of the original touch panel on the guest touch
+line, so Grifo, Grifo applications and Linux run unchanged. A mouse count moves the pointer
+half a guest dot. The left button touches at the pointer, the right
+button holds the history button and the middle button the search button.
+The HDMI output draws the pointer as an arrow from the first move. The
+host runs on the inverted 60 MHz PHY clock. The PHY clock pin isn't a
+global clock input, and on general routing the clock skew broke hold
+times, so the inverted clock enters the global network through a BUFG.
+The mouse adds 1,618 LUT4s, 374 ALUs, 645 flip-flops, eight RAM16SDP4s
+and the BUFG.
+
+`make primer-usb-test` runs the host against a cycle model of the ULPI
+PHY and a packet model of a mouse at full and low speed. The model mouse
+NAKs, corrupts a packet, loses an ACK, stalls SET_IDLE, and is unplugged
+and plugged in again. `make primer-usb-pointer-test` decodes the touch
+reports from clicks, drags and a detach. `make primer-usb-bench` builds
+a host-only image that prints the host state on the USB serial port at
+115200 baud. On the Dock it enumerated a full-speed mouse with a 64-byte
+control endpoint and decoded movement and all three buttons. With the
+full image, the mouse moved the arrow and typed `uname -a` on the Linux
+on-screen keyboard. Grifo applications haven't been tried with the
+mouse.
 
 The extended personality of the core, which only the KV260 uses, is left out
 with `EXTENDED(0)`. It is chosen by an input held in a register loaded at

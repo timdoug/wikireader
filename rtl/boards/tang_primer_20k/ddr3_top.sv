@@ -1,7 +1,8 @@
 // The CPU and the peripherals run at the WikiReader MCLK of 60 MHz, so
 // guest timers and baud rates keep their stock values. The PLL makes the
 // 180 MHz DVI serial clock, and the CPU clock is a third of it. The pixel
-// clock is a fifth of the serial clock, 36 MHz for 800x600 at 56 Hz.
+// clock is a fifth of the serial clock, 36 MHz for 800x600 at 56 Hz. The
+// USB host runs on the 60 MHz clock from the Dock ULPI PHY.
 module wikireader_primer20k_ddr3 #(
     parameter SD_DMA = 1,
     parameter integer CACHE_INDEX_BITS = 10,
@@ -17,6 +18,9 @@ module wikireader_primer20k_ddr3 #(
     output wire [5:0]  lcd_g,
     output wire        tmds_clk_p, tmds_clk_n,
     output wire [2:0]  tmds_d_p, tmds_d_n,
+    input  wire        ulpi_clk, ulpi_dir, ulpi_nxt,
+    output wire        ulpi_stp, ulpi_rst,
+    inout  wire [7:0]  ulpi_data,
     input  wire [2:0]  button_n,
     input  wire        uart_rx, touch_rx, sd_miso,
     output wire        uart_tx, sd_clk, sd_mosi, sd_cs_n,
@@ -57,11 +61,23 @@ module wikireader_primer20k_ddr3 #(
     assign touch_scl = touch_scl_low ? 1'b0 : 1'bz;
     assign touch_sda = touch_sda_low ? 1'b0 : 1'bz;
     assign touch_int = touch_int_low ? 1'b0 : 1'bz;
+    // The USB host runs on the falling edge of the PHY clock, half a cycle
+    // from the PHY outputs and inputs. The PHY clock pin is not a global
+    // clock input, so the inverted clock enters the global network through
+    // a BUFG; on general routing the clock skew breaks hold times.
+    wire usb_clk_n, usb_clk;
+    LUT1 #(.INIT(2'b01)) usb_clock_invert (.I0(ulpi_clk), .F(usb_clk_n));
+    BUFG usb_clock_buffer (.I(usb_clk_n), .O(usb_clk));
+    wire [7:0] ulpi_data_out;
+    assign ulpi_data = ulpi_dir ? 8'hzz : ulpi_data_out;
+    assign ulpi_rst = 1'b1;
     wikireader_primer20k_stock_soc #(
         .GOWIN_RAM(1), .SD_DMA(SD_DMA), .CACHE_INDEX_BITS(CACHE_INDEX_BITS),
-        .PANEL(0), .HDMI(1), .CLOCK_HZ(CLOCK_HZ), .PANEL_DIV(CLOCK_HZ / 9500000)
+        .PANEL(0), .HDMI(1), .USB(1), .CLOCK_HZ(CLOCK_HZ), .PANEL_DIV(CLOCK_HZ / 9500000)
     ) soc (
         .clk(cpu_clk), .app_clk(app_clk), .reset_n(soc_reset_n), .pixel_clk(pixel_clk),
+        .usb_clk(usb_clk), .ulpi_dir(ulpi_dir), .ulpi_nxt(ulpi_nxt), .ulpi_data_in(ulpi_data),
+        .ulpi_data_out(ulpi_data_out), .ulpi_stp(ulpi_stp),
         .buttons(~button_n), .uart_rx(uart_rx), .touch_rx(touch_rx),
         .touch_scl_in(touch_scl), .touch_sda_in(touch_sda), .touch_scl_low(touch_scl_low),
         .touch_sda_low(touch_sda_low), .touch_reset_n(touch_reset_n), .touch_int_low(touch_int_low),
