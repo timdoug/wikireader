@@ -162,33 +162,42 @@ module wikireader_timer16 #(
     end endgenerate
 endmodule
 
-// The timers' clock enable: high on TIMER_HZ of every CLOCK_HZ clocks, from
-// a fractional divider counted in kHz, and always high when the two match.
+// The timers' clock enable: high on the guest MCLK rate of every CLOCK_HZ
+// clocks, from a fractional divider counted in kHz. TIMER_HZ is MCLK with
+// the PLL selected. clock_setting holds the CLKCNTL fields that pick MCLK:
+// {MCLKDIV, OSC3DIV, OSCSEL}. OSC3 is the 48 MHz crystal, a fifth slower
+// than the 60 MHz PLL, and OSC1 the 32.768 kHz one. Grifo runs from OSC3
+// divided by 32 while it suspends, so the suspend timeout counts 40 times
+// slower than the PLL clock.
 module wikireader_timer_tick #(
     parameter integer CLOCK_HZ = 60000000,
     parameter integer TIMER_HZ = CLOCK_HZ
 ) (
-    input  wire clk, reset,
-    output wire tick
+    input  wire       clk, reset,
+    input  wire [5:0] clock_setting,
+    output reg        tick
 );
     localparam integer TIMER_KHZ = TIMER_HZ / 1000, CLOCK_KHZ = CLOCK_HZ / 1000;
-    generate if (TIMER_HZ == CLOCK_HZ) begin : timer_at_clock
-        assign tick = 1;
-    end else begin : timer_divided
-        reg [31:0] timer_phase;
-        reg divided;
-        always @(posedge clk) begin
-            if (reset) begin
-                timer_phase <= 0;
-                divided <= 0;
-            end else if (timer_phase + TIMER_KHZ >= CLOCK_KHZ) begin
-                timer_phase <= timer_phase + TIMER_KHZ - CLOCK_KHZ;
-                divided <= 1;
-            end else begin
-                timer_phase <= timer_phase + TIMER_KHZ;
-                divided <= 0;
-            end
+    localparam integer OSC3_KHZ = TIMER_KHZ * 4 / 5;
+    localparam integer OSC1_KHZ = (TIMER_KHZ * 32768 + 30000000) / 60000000;
+    localparam integer W = $clog2(2 * CLOCK_KHZ + 1);
+    wire [1:0] source = clock_setting[1:0];
+    wire [2:0] divide = clock_setting[4:2];
+    wire [W-1:0] osc3 = W'(OSC3_KHZ) >> (divide <= 3'd5 ? divide : 3'd0);
+    wire [W-1:0] mclk = source == 2'd3 ? W'(TIMER_KHZ) : source == 2'd1 ? W'(OSC1_KHZ) : osc3;
+    wire [W-1:0] rate = clock_setting[5] ? mclk >> 1 : mclk;
+    reg [W-1:0] phase;
+    wire [W-1:0] next_phase = phase + rate;
+    always @(posedge clk) begin
+        if (reset) begin
+            phase <= 0;
+            tick <= 0;
+        end else if (next_phase >= W'(CLOCK_KHZ)) begin
+            phase <= next_phase - W'(CLOCK_KHZ);
+            tick <= 1;
+        end else begin
+            phase <= next_phase;
+            tick <= 0;
         end
-        assign tick = divided;
-    end endgenerate
+    end
 endmodule

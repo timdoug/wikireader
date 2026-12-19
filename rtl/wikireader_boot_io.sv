@@ -8,8 +8,9 @@ module wikireader_boot_io #(
     // The SPI controller's SCK at twice the selected rate (wikireader_spi).
     parameter FAST_SCK = 0,
     parameter integer CLOCK_HZ = 27000000,
-    // The 16-bit timers count at TIMER_HZ, the guest's MCLK, when the
-    // clock runs faster than that.
+    // The 16-bit timers count at TIMER_HZ, the guest's MCLK from the PLL,
+    // when the clock runs faster than that, and slower when CLKCNTL selects
+    // a slower MCLK (wikireader_timer_tick).
     parameter integer TIMER_HZ = CLOCK_HZ,
     // Read the GPIO, interrupt, clock and SDRAM registers back from a RAM
     // outside the block, as in wikireader_lcdc.
@@ -50,13 +51,15 @@ module wikireader_boot_io #(
     wire timer_selected = addr[15:7] == 9'h00f;
     wire itc_selected = addr >= 16'h0260 && addr < 16'h02a0;
     // The clock and SDRAM registers are read back from the register RAM.
-    // Flip-flops hold the three whose bits act on the board.
+    // Flip-flops hold the four whose bits act on the board.
     reg [31:0] gatedclk1, opt;
     assign slp_auto_wake = !opt[0];
+    // CLKCNTL MCLKDIV, OSC3DIV and OSCSEL. The reset value selects OSC3.
+    reg [5:0] clock_setting;
 
     wire timer_tick;
     wikireader_timer_tick #(.CLOCK_HZ(CLOCK_HZ), .TIMER_HZ(TIMER_HZ)) timer_divider (
-        .clk(clk), .reset(reset), .tick(timer_tick)
+        .clk(clk), .reset(reset), .clock_setting(clock_setting), .tick(timer_tick)
     );
     reg [7:0] protect;
     wire [31:0] gpio_data, spi_data;
@@ -234,6 +237,7 @@ module wikireader_boot_io #(
         if (reset) begin
             protect <= 0;
             gatedclk1 <= 32'h3f0fffff;
+            clock_setting <= 0;
             opt <= 0;
             adc_clk <= 0;
             adc_channels <= 0;
@@ -261,6 +265,7 @@ module wikireader_boot_io #(
                     end
                     16'h1608: sdram_ref <= wdata & 32'h01ff0fff;
                     16'h1b04: if (protect == 8'h96) gatedclk1 <= wdata;
+                    16'h1b08: if (protect == 8'h96) clock_setting <= {wdata[12], wdata[10:8], wdata[3:2]};
                     16'h1b14: if (protect == 8'h96) opt <= wdata;
                     16'h1b24: protect <= wdata[7:0];
                     default: begin end

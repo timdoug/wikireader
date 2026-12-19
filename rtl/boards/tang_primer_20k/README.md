@@ -284,10 +284,11 @@ The table reports nextpnr's post-route timing estimates.
 
 | CPU / memory clock | CPU path maximum | Controller path maximum | LUT4s of 20,736 | Block RAMs of 46 |
 | --- | ---: | ---: | ---: | ---: |
-| 60 / 97.875 MHz | 61.23 MHz | 128.67 MHz | 16,644 | 32 |
+| 60 / 97.875 MHz | 62.81 MHz | 124.25 MHz | 16,946 | 32 |
 
-The build uses router1 with seed 1 and heap timing weight 25. The USB
-clock routed at 118.27 MHz and the pixel clock at 143.14 MHz. The
+The build uses router1 with seed 3 and heap timing weight 25. The USB
+clock routed at 112.93 MHz and the pixel clock at 140.63 MHz. Seed 1
+routed the CPU at 59.99 MHz, and seed 2 found no legal placement. The
 longest CPU paths run
 inside the core, from the branch word to the next program counter. The
 image uses some general routing on the memory clock.
@@ -362,9 +363,16 @@ reports from clicks, drags and a detach. `make primer-usb-bench` builds
 a host-only image that prints the host state on the USB serial port at
 115200 baud. On the Dock it enumerated a full-speed mouse with a 64-byte
 control endpoint and decoded movement and all three buttons. With the
-full image, the mouse moved the arrow and typed `uname -a` on the Linux
-on-screen keyboard. Grifo applications haven't been tried with the
-mouse.
+full image, the mouse moved the arrow, typed `uname -a` on the Linux
+on-screen keyboard, and in Grifo started the ZIM reader from the launcher
+and searched for an article.
+
+The 16-bit timers count at the MCLK that CLKCNTL selects
+(`wikireader_timer_tick`): the PLL rate, the 48 MHz OSC3 divided by up
+to 32, or OSC1. While idle, Grifo suspends from OSC3 divided by 32 and
+sets timer 2 to power off after 120 seconds at that clock. With the timers
+at the full clock, Grifo powered off after 3 seconds, and touches had
+no effect on the launcher.
 
 The extended personality of the core, which only the KV260 uses, is left out
 with `EXTENDED(0)`. It is chosen by an input held in a register loaded at
