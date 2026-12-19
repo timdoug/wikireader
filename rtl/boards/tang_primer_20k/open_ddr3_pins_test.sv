@@ -1,5 +1,7 @@
-// Digital models for the PLL and differential buffers. OSER4 and IDES4
-// come from the same upstream checkout as the synthesized PHY.
+// Digital models for the PLL, the differential buffers and IODELAY. OSER4
+// and IDES4 come from the same upstream checkout as the synthesized PHY.
+// The IODELAY model passes the signal through: the step delay is a
+// silicon property, set from board measurements.
 `timescale 1ns/1ps
 module gw2a_rpll #(parameter FCLKIN="27", IDIV_SEL=3, FBDIV_SEL=23, ODIV_SEL=4, DYN_SDIV_SEL=2)
     (input clkin, reset, output reg clkout=1, clockd=0, output clockp, lock);
@@ -15,6 +17,11 @@ endmodule
 
 module ELVDS_IOBUF(input I, OEN, output O, inout IO, IOB);
     TLVDS_IOBUF pad(.*);
+endmodule
+
+module IODELAY #(parameter [6:0] C_STATIC_DLY = 0)
+    (input DI, SDTAP, SETN, VALUE, output DO, DF);
+    assign DO = DI, DF = 1'b0;
 endmodule
 
 module primer_open_ddr3_pins_test;

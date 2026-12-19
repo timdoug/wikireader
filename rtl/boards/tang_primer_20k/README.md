@@ -276,20 +276,33 @@ The table reports nextpnr's post-route timing estimates.
 
 | CPU / memory clock | CPU path maximum | Controller path maximum | LUT4s of 20,736 | Block RAMs of 46 |
 | --- | ---: | ---: | ---: | ---: |
-| 60 / 97.875 MHz | 61.60 MHz | 138.41 MHz | 17,216 | 30 |
+| 60 / 97.875 MHz | 62.98 MHz | 120.86 MHz | 16,572 | 30 |
 
-The build uses router1 with seed 1 and heap timing weight 25. Seeds 1 to
-6 routed the CPU at 61.60, 61.79, 62.96, 60.33, 60.15 and 59.60 MHz. The
-longest CPU paths run from the cache tag compare through the data ready
-signal into the execute stage of the core. The image uses some general
-routing on the memory clock.
+The build uses router1 with seed 1 and heap timing weight 25. Seeds 2
+and 3 routed the CPU at 64.58 and 64.28 MHz. The longest CPU paths run
+inside the core, from the branch word to the next program counter. The
+image uses some general routing on the memory clock.
 
-Check a new placement on the Dock before relying on it. The seed 1 and
-2 images boot Linux, and the seed 3, 4 and 5 images stop at the first
-DDR3 access: the boot loader prints `load: kernel.elf` and stops, and
-the boot flash memory test (menu item H) stalls in its first pass. Two
-reroutes of an earlier design stopped the same way. The timing report
-doesn't cover the path at fault.
+A data access through the cache completes from a register one clock
+after the tag compare. The core advances its pipeline on the data ready
+signal, so a combinational answer put the tag block RAM ahead of most
+core state, and the same design without the register routed at 50 to
+58 MHz. In the board model, reset to the Linux shell took 386,388,704
+clocks with the register and 378,039,094 without it, 2.2% more.
+
+CK, the commands and the addresses leave through OSER4 blocks on the
+same PCLK and FCLK as DQ and DQS, so their pin timing is the same in
+every placement. Earlier builds made CK in a fabric LUT and registered
+the commands in fabric flip-flops. Their timing moved with the routing,
+and three of five placements stopped at the first DDR3 access. CK then
+passes through an IODELAY of 24 steps. On the Dock the memory test
+passes from 0 to 48 steps. Without the IODELAY, the last beats of write
+bursts are lost, mostly on the upper byte lane, and from 56 steps the
+read calibration doesn't finish. Read calibration ends after 256 clean
+training reads in a row. With 8, a sample phase that later returned
+wrong data was sometimes chosen. The SoC leaves reset once calibration
+ends. The seed 1, 2 and 3 images pass the boot flash memory test (menu
+item H) and boot Linux to the shell on the Dock.
 
 The extended personality of the core, which only the KV260 uses, is left out
 with `EXTENDED(0)`. It is chosen by an input held in a register loaded at
@@ -323,7 +336,9 @@ modeled read-strobe delays of 2, 6 and 9 ns. The full WikiReader simulation
 models RAM at the controller/PHY boundary so it can boot and run the guest.
 It reads the simulated SD card through the board's SPI interface. On the
 Paris fixture, the keyboard, search results and article photo matched the
-emulator reference. The physical DDR capture margin still needs a board test.
+emulator reference. The pin-level test models IODELAY as a wire, so the
+first write strobe edge arrives 6.000 clocks after WRITE, against 6.249
+with the fabric CK. The CK delay comes from the board sweep above.
 
 #### DDR3 bench test on the Dock
 
@@ -380,7 +395,7 @@ On the Dock, all 256 pages matched with both the GW2A-18 and GW2A-18C families.
 The 60 MHz Dock build keeps the shared **16 KiB L1**. It meets timing and
 leaves 16 block RAMs free. Doubling the cache takes eight more blocks
 for data and one for tags. Both sizes use 16-byte lines and have
-the same one-cycle hit latency. The larger cache serves more requests
+the same hit latency. The larger cache serves more requests
 without a DDR read.
 
 | L1 at the 60 MHz target | Whole-design block RAMs used / free | Best post-route CPU timing |

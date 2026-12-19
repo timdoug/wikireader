@@ -40,8 +40,12 @@ module primer_open_ddr3 (
     wire [31:0] wdata, rdata;
     primer_open_ddr3_controller #(.REFRESH_CYCLES(760)) controller (.*);
 
+    // CK leaves through an IODELAY of CK_DELAY steps. On the Dock the memory
+    // test passes from 0 to 48 steps. Without the IODELAY, the last write
+    // beats of a burst are lost, and from 56 steps the read calibration
+    // does not finish.
     gw2a_ddr3_phy #(.ADDR_BITS(13), .WR_PREFETCH(0), .WRITE_DELAY(2'b01),
-        .CLOCK_SHIFT(2'b11)) phy (
+        .CLOCK_SHIFT(2'b11), .CK_DELAY(7'd24)) phy (
         .clock(app_clk), .reset(reset), .clk_ddr(clk_x2),
         .dfi_rst_ni(rst_n), .dfi_cke_i(cke), .dfi_cs_ni(cs_n), .dfi_odt_i(odt),
         .dfi_ras_ni(ras_n), .dfi_cas_ni(cas_n), .dfi_we_ni(we_n),

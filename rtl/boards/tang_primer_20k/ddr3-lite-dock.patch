@@ -1,7 +1,17 @@
 diff --git a/rtl/arch/gw2a_ddr3_phy.v b/rtl/arch/gw2a_ddr3_phy.v
 --- a/rtl/arch/gw2a_ddr3_phy.v
 +++ b/rtl/arch/gw2a_ddr3_phy.v
-@@ -86,14 +86,6 @@
+@@ -36,7 +36,8 @@
+     parameter READ_CALIB  = 1,
+     parameter WR_PREFETCH = 1'b0,
+     parameter WRITE_DELAY = 2'b00,
+-    parameter CLOCK_SHIFT = 2'b10
++    parameter CLOCK_SHIFT = 2'b10,
++    parameter [6:0] CK_DELAY = 7'd0
+ ) (
+     input clock,
+     input reset,
+@@ -86,32 +87,41 @@
      inout [MSB:0] ddr_dq_io
  );
  
@@ -15,8 +25,69 @@ diff --git a/rtl/arch/gw2a_ddr3_phy.v b/rtl/arch/gw2a_ddr3_phy.v
 -
    // -- DDR3 PHY State & Signals -- //
  
-   reg cke_q, rst_nq, cs_nq;
-@@ -143,13 +135,15 @@
+-  reg cke_q, rst_nq, cs_nq;
+-  reg ras_nq, cas_nq, we_nq, odt_q;
+-  reg [2:0] ba_q;
++  reg cke_q, rst_nq;
+ 
+   reg delay_q, valid_q, last_q;
+-  reg  [ASB:0] addr_q;
+   wire [SSB:0] mask_w;
+   wire [DSB:0] data_w;
+ 
+   reg cyc_q, cal_q;
+-  reg [3:0] cnt_q;
++  reg [8:0] cnt_q;
+   reg [2:0] rdcal;
+ 
+-  assign dfi_calib_o = cnt_q[3];
++  // Calibration ends after 256 clean training reads in a row. Each read beat
++  // is sampled twice, half a beat apart; a sample that falls on a DQS edge
++  // passes a short run often enough to be chosen, then corrupts reads later.
++  assign dfi_calib_o = cnt_q[8];
+   assign dfi_shift_o = rdcal;
+ 
++  // -- Command-to-Data Alignment -- //
++
++  // Commands leave through OSER4, so they reach the pins one PCLK later than
++  // fabric registers would put them there. The write data, masks and strobes
++  // and the read-valid window are delayed by the same PCLK.
++  reg dfi_wstb_d, dfi_wren_d, dfi_rden_d;
++  reg [SSB:0] dfi_mask_d;
++  reg [DSB:0] dfi_data_d;
++
++  always @(posedge clock) begin
++    dfi_wstb_d <= dfi_wstb_i;
++    dfi_wren_d <= dfi_wren_i;
++    dfi_rden_d <= dfi_rden_i;
++    dfi_mask_d <= dfi_mask_i;
++    dfi_data_d <= dfi_data_i;
++  end
++
+   // -- Write-Data Prefetch and Registering -- //
+ 
+   generate
+@@ -127,39 +137,86 @@
+       assign data_w = data_q;
+ 
+       always @(posedge clock) begin
+-        mask_q <= ~dfi_mask_i;
+-        data_q <= dfi_data_i;
++        mask_q <= ~dfi_mask_d;
++        data_q <= dfi_data_d;
+       end
+ 
+     end else begin : gen_no_prefetch
+ 
+       // Connect the outputs of the FIFO's directly to the IOB's, even though
+       // this will result in quite a lot of routing and combinational delay.
+-      assign mask_w = ~dfi_mask_i;
+-      assign data_w = dfi_data_i;
++      assign mask_w = ~dfi_mask_d;
++      assign data_w = dfi_data_d;
+ 
+     end
+   endgenerate
  
    // -- DFI Read-Data Signal Assignments -- //
  
@@ -26,17 +97,143 @@ diff --git a/rtl/arch/gw2a_ddr3_phy.v b/rtl/arch/gw2a_ddr3_phy.v
 +  // bit moves the valid window one PCLK earlier for an early read strobe.
 +  wire early_read = READ_CALIB && rdcal[2];
 +  assign dfi_rvld_o = early_read ? delay_q : valid_q;
-+  assign dfi_last_o = early_read ? (delay_q & ~dfi_rden_i) : last_q;
++  assign dfi_last_o = early_read ? (delay_q & ~dfi_rden_d) : last_q;
  
    // -- DDR3 Signal Assignments -- //
  
 -  assign ddr_ck_po  = INVERT_MCLK ? clock : ~clock;
 -  assign ddr_ck_no  = INVERT_MCLK ? ~clock : clock;
-+  ELVDS_OBUF mem_clk (.I(INVERT_MCLK ? clock : ~clock), .O(ddr_ck_po), .OB(ddr_ck_no));
++  // CK, the commands and the addresses come from OSER4 blocks clocked
++  // with DQ and DQS, so their phases at the pins are the same in every
++  // placement. A CK made by a fabric LUT moves with the routing.
++  // CK rises one FCLK edge into each PCLK cycle, with the first DQS edge
++  // of a write burst, and a quarter cycle after the commands change.
++  // The IODELAY then delays CK by CK_DELAY steps, because the silicon
++  // timing differs from the simulation models.
++  wire ck_w, ck_dly;
++  wire [ADDR_BITS+7:0] cmd_w, cmd_pad;
++
++  OSER4 u_ck_oser4 (
++      .PCLK(clock),
++      .FCLK(INVERT_DCLK ? ~clk_ddr : clk_ddr),
++      .RESET(1'b0),
++      .TX0(1'b0),
++      .TX1(1'b0),
++      .D0(INVERT_MCLK),
++      .D1(~INVERT_MCLK),
++      .D2(~INVERT_MCLK),
++      .D3(INVERT_MCLK),
++      .Q0(ck_w),
++      .Q1()
++  );
++
++  IODELAY #(
++      .C_STATIC_DLY(CK_DELAY)
++  ) u_ck_dly (
++      .DI(ck_w),
++      .SDTAP(1'b0),
++      .SETN(1'b0),
++      .VALUE(1'b0),
++      .DO(ck_dly),
++      .DF()
++  );
++
++  ELVDS_OBUF mem_clk (.I(ck_dly), .O(ddr_ck_po), .OB(ddr_ck_no));
++
++  assign cmd_w = {dfi_cs_ni, dfi_ras_ni, dfi_cas_ni, dfi_we_ni, dfi_odt_i, dfi_bank_i, dfi_addr_i};
++
++  OSER4 u_cmd_oser4[ADDR_BITS+7:0] (
++      .PCLK(clock),
++      .FCLK(INVERT_DCLK ? ~clk_ddr : clk_ddr),
++      .RESET(1'b0),
++      .TX0(1'b0),
++      .TX1(1'b0),
++      .D0(cmd_w),
++      .D1(cmd_w),
++      .D2(cmd_w),
++      .D3(cmd_w),
++      .Q0(cmd_pad),
++      .Q1()
++  );
  
++  assign {ddr_cs_no, ddr_ras_no, ddr_cas_no, ddr_we_no, ddr_odt_o, ddr_ba_o, ddr_a_o} = cmd_pad;
    assign ddr_cke_o  = cke_q;
    assign ddr_rst_no = rst_nq;
-@@ -250,14 +244,15 @@
+-  assign ddr_cs_no  = cs_nq;
+-  assign ddr_ras_no = ras_nq;
+-  assign ddr_cas_no = cas_nq;
+-  assign ddr_we_no  = we_nq;
+-  assign ddr_odt_o  = odt_q;
+-  assign ddr_ba_o   = ba_q;
+-  assign ddr_a_o    = addr_q;
+ 
+   // -- DDR3 Command Signals -- //
+ 
+@@ -167,23 +224,9 @@
+     if (reset) begin
+       cke_q  <= 1'b0;
+       rst_nq <= 1'b0;
+-      cs_nq  <= 1'b1;
+-      ras_nq <= 1'b1;
+-      cas_nq <= 1'b1;
+-      we_nq  <= 1'b1;
+-      ba_q   <= 3'b0;
+-      addr_q <= {ADDR_BITS{1'b0}};
+-      odt_q  <= 1'b0;
+     end else begin
+       cke_q  <= dfi_cke_i;
+       rst_nq <= dfi_rst_ni;
+-      cs_nq  <= dfi_cs_ni;
+-      ras_nq <= dfi_ras_ni;
+-      cas_nq <= dfi_cas_ni;
+-      we_nq  <= dfi_we_ni;
+-      odt_q  <= dfi_odt_i;
+-      ba_q   <= dfi_bank_i;
+-      addr_q <= dfi_addr_i;
+     end
+   end
+ 
+@@ -195,8 +238,8 @@
+       valid_q <= 1'b0;
+       last_q  <= 1'b0;
+     end else begin
+-      {valid_q, delay_q} <= {delay_q, dfi_rden_i};
+-      last_q <= delay_q & ~dfi_rden_i;
++      {valid_q, delay_q} <= {delay_q, dfi_rden_d};
++      last_q <= delay_q & ~dfi_rden_d;
+     end
+   end
+ 
+@@ -211,7 +254,7 @@
+   assign {mask_hi_w, mask_lo_w} = mask_w;
+   assign dfi_data_o = {rdat_hi_w, rdat_lo_w};
+   assign {wdat_hi_w, wdat_lo_w} = data_w;
+-  assign dqs_en_nw = ~dfi_wstb_i & ~dfi_wren_i;
++  assign dqs_en_nw = ~dfi_wstb_d & ~dfi_wren_d;
+ 
+   // -- IOBs for the DDR3 WRITE Data -- //
+ 
+@@ -219,8 +262,8 @@
+       .PCLK(clock),
+       .FCLK(INVERT_DCLK ? ~clk_ddr : clk_ddr),
+       .RESET(reset),
+-      .TX0(~dfi_wren_i),
+-      .TX1(~dfi_wren_i),
++      .TX0(~dfi_wren_d),
++      .TX1(~dfi_wren_d),
+       .D0(mask_lo_w),
+       .D1(mask_lo_w),
+       .D2(mask_hi_w),
+@@ -237,7 +280,7 @@
+       .PCLK(clock),
+       .FCLK(INVERT_DCLK ? ~clk_ddr : clk_ddr),
+       .RESET(reset),
+-      .OEN(~dfi_wren_i),
++      .OEN(~dfi_wren_d),
+       .SHIFT(READ_CALIB ? rdcal[1:0] : CLOCK_SHIFT),
+       .D0(wdat_lo_w),
+       .D1(wdat_hi_w),
+@@ -250,14 +293,15 @@
  
    gw2a_ddr_iob #(
        .WRDLY(WRITE_DELAY),
@@ -50,11 +247,22 @@ diff --git a/rtl/arch/gw2a_ddr3_phy.v b/rtl/arch/gw2a_ddr3_phy.v
        .SHIFT(READ_CALIB ? rdcal[1:0] : CLOCK_SHIFT),
 -      .D0(1'b1),
 +      // Keep the BL8 write preamble and postamble low while DQS is driven.
-+      .D0(dfi_wren_i),
++      .D0(dfi_wren_d),
        .D1(1'b0),
        .Q0(dqs_pw),
        .Q1(dqs_nw),
-@@ -299,7 +294,7 @@
+@@ -289,8 +333,8 @@
+     end
+ 
+     if (reset || err_q) begin
+-      cnt_q <= 4'd0;
+-    end else if (rcv_q && !cyc_q && !cnt_q[3]) begin
++      cnt_q <= 9'd0;
++    end else if (rcv_q && !cyc_q && !cnt_q[8]) begin
+       cnt_q <= cnt_q + 1;
+     end
+ 
+@@ -299,7 +343,7 @@
        cal_q <= 1'b0;
        rdcal <= {1'b0, CLOCK_SHIFT};
      end else begin

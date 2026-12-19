@@ -67,8 +67,8 @@ def check_lite(db, bits, mode):
            'lite': 'usb_ddr3_top'}[mode]
     cells = json.loads(Path('synth.json').read_text())['modules'][top]['cells']
     counts = Counter(cell['type'] for cell in cells.values())
-    if (counts['OSER4'], counts['IDES4']) != (20, 18):
-        raise SystemExit("Expected 20 OSER4 and 18 IDES4 blocks")
+    if (counts['OSER4'], counts['IDES4']) != (42, 18):
+        raise SystemExit("Expected 42 OSER4 and 18 IDES4 blocks")
     plls = []
     for cell in cells.values():
         if cell['type'] == 'rPLL':

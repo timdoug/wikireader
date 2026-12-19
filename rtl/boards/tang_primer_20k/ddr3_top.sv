@@ -35,7 +35,8 @@ module wikireader_primer20k_ddr3 #(
     wire memory_clk, pll_lock, app_clk, app_calibrated, cpu_clk, cpu_lock;
 `ifdef PRIMER_OPEN_DDR3
     wire memory_locked;
-    wire soc_reset_n = reset_n && cpu_lock && memory_locked;
+    // The SoC starts once the DDR3 read calibration has finished.
+    wire soc_reset_n = reset_n && cpu_lock && memory_locked && app_calibrated;
 `else
     wire soc_reset_n = reset_n && cpu_lock;
 `endif
