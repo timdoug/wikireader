@@ -1,18 +1,22 @@
-// The CPU and the peripherals run from a PLL at the WikiReader's 60 MHz
-// MCLK, so guest timers and baud rates keep their stock values.
+// The CPU and the peripherals run at the WikiReader MCLK of 60 MHz, so
+// guest timers and baud rates keep their stock values. The PLL makes the
+// 180 MHz DVI serial clock, and the CPU clock is a third of it. The pixel
+// clock is a fifth of the serial clock, 36 MHz for 800x600 at 56 Hz.
 module wikireader_primer20k_ddr3 #(
     parameter SD_DMA = 1,
     parameter integer CACHE_INDEX_BITS = 10,
-    // CPU clock = 27 MHz * CPU_MULTIPLY / CPU_DIVIDE.
-    parameter integer CPU_MULTIPLY = 20,
-    parameter integer CPU_DIVIDE = 9,
-    parameter integer CPU_VCO_DIVIDE = 16
+    // Serial clock = 27 MHz * SERIAL_MULTIPLY / SERIAL_DIVIDE.
+    parameter integer SERIAL_MULTIPLY = 20,
+    parameter integer SERIAL_DIVIDE = 3,
+    parameter integer VCO_DIVIDE = 4
 ) (
     input  wire        clk, reset_n,
     output wire [1:0]  led_n,
     output wire        lcd_dclk, lcd_de, lcd_hs, lcd_vs, lcd_bl,
     output wire [4:0]  lcd_r, lcd_b,
     output wire [5:0]  lcd_g,
+    output wire        tmds_clk_p, tmds_clk_n,
+    output wire [2:0]  tmds_d_p, tmds_d_n,
     input  wire [2:0]  button_n,
     input  wire        uart_rx, touch_rx, sd_miso,
     output wire        uart_tx, sd_clk, sd_mosi, sd_cs_n,
@@ -31,8 +35,10 @@ module wikireader_primer20k_ddr3 #(
     inout  wire [15:0] ddr_dq,
     inout  wire [1:0]  ddr_dqs, ddr_dqs_n
 );
-    localparam integer CLOCK_HZ = 27000000 / CPU_DIVIDE * CPU_MULTIPLY;
+    localparam integer CLOCK_HZ = 27000000 / SERIAL_DIVIDE * SERIAL_MULTIPLY / 3;
     wire memory_clk, pll_lock, app_clk, app_calibrated, cpu_clk, cpu_lock;
+    wire serial_clk, pixel_clk;
+    wire [9:0] tmds_blue, tmds_green, tmds_red;
 `ifdef PRIMER_OPEN_DDR3
     wire memory_locked;
     // The SoC starts once the DDR3 read calibration has finished.
@@ -53,9 +59,9 @@ module wikireader_primer20k_ddr3 #(
     assign touch_int = touch_int_low ? 1'b0 : 1'bz;
     wikireader_primer20k_stock_soc #(
         .GOWIN_RAM(1), .SD_DMA(SD_DMA), .CACHE_INDEX_BITS(CACHE_INDEX_BITS),
-        .PANEL(0), .CLOCK_HZ(CLOCK_HZ), .PANEL_DIV(CLOCK_HZ / 9500000)
+        .PANEL(0), .HDMI(1), .CLOCK_HZ(CLOCK_HZ), .PANEL_DIV(CLOCK_HZ / 9500000)
     ) soc (
-        .clk(cpu_clk), .app_clk(app_clk), .reset_n(soc_reset_n),
+        .clk(cpu_clk), .app_clk(app_clk), .reset_n(soc_reset_n), .pixel_clk(pixel_clk),
         .buttons(~button_n), .uart_rx(uart_rx), .touch_rx(touch_rx),
         .touch_scl_in(touch_scl), .touch_sda_in(touch_sda), .touch_scl_low(touch_scl_low),
         .touch_sda_low(touch_sda_low), .touch_reset_n(touch_reset_n), .touch_int_low(touch_int_low),
@@ -64,6 +70,7 @@ module wikireader_primer20k_ddr3 #(
         .sd_link_strobe(), .sd_link_tx(), .sd_link_ready(1'b0), .sd_link_rx(8'h00),
         .led_n(led_n), .lcd_dclk(lcd_dclk), .lcd_de(lcd_de), .lcd_hs(lcd_hs),
         .lcd_vs(lcd_vs), .lcd_bl(lcd_bl), .lcd_r(lcd_r), .lcd_g(lcd_g), .lcd_b(lcd_b),
+        .tmds_blue(tmds_blue), .tmds_green(tmds_green), .tmds_red(tmds_red),
         .retire_valid(), .retire_pc(),
         .app_calibrated(app_calibrated), .app_cmd_ready(app_cmd_ready),
         .app_wr_ready(app_wr_ready), .app_rd_valid(app_rd_valid),
@@ -72,18 +79,43 @@ module wikireader_primer20k_ddr3 #(
     );
 
     rPLL #(
-        .FCLKIN("27"), .IDIV_SEL(CPU_DIVIDE - 1), .FBDIV_SEL(CPU_MULTIPLY - 1),
-        .ODIV_SEL(CPU_VCO_DIVIDE), .DYN_IDIV_SEL("false"), .DYN_FBDIV_SEL("false"),
+        .FCLKIN("27"), .IDIV_SEL(SERIAL_DIVIDE - 1), .FBDIV_SEL(SERIAL_MULTIPLY - 1),
+        .ODIV_SEL(VCO_DIVIDE), .DYN_IDIV_SEL("false"), .DYN_FBDIV_SEL("false"),
         .DYN_ODIV_SEL("false"), .PSDA_SEL("0000"), .DYN_DA_EN("false"), .DUTYDA_SEL("1000"),
         .CLKOUT_FT_DIR(1'b1), .CLKOUTP_FT_DIR(1'b1), .CLKOUT_DLY_STEP(0), .CLKOUTP_DLY_STEP(0),
         .CLKFB_SEL("internal"), .CLKOUT_BYPASS("false"), .CLKOUTP_BYPASS("false"),
         .CLKOUTD_BYPASS("false"), .DYN_SDIV_SEL(2), .CLKOUTD_SRC("CLKOUT"),
         .CLKOUTD3_SRC("CLKOUT"), .DEVICE("GW2A-18C")
     ) cpu_pll (
-        .CLKOUT(cpu_clk), .LOCK(cpu_lock), .CLKOUTP(), .CLKOUTD(), .CLKOUTD3(),
+        .CLKOUT(serial_clk), .LOCK(cpu_lock), .CLKOUTP(), .CLKOUTD(), .CLKOUTD3(cpu_clk),
         .RESET(!reset_n), .RESET_P(1'b0), .CLKIN(clk), .CLKFB(1'b0),
         .FBDSEL(6'b0), .IDSEL(6'b0), .ODSEL(6'b0), .PSDA(4'b0), .DUTYDA(4'b0), .FDLY(4'b0)
     );
+
+    CLKDIV #(.DIV_MODE("5")) pixel_div (
+        .HCLKIN(serial_clk), .RESETN(cpu_lock), .CALIB(1'b0), .CLKOUT(pixel_clk)
+    );
+    wire [9:0] tmds_word [0:3];
+    assign tmds_word[0] = tmds_blue, tmds_word[1] = tmds_green, tmds_word[2] = tmds_red;
+    assign tmds_word[3] = 10'b0000011111;
+    // TMDS lanes 0 to 2 and the clock lane, least significant bit first.
+    // The HDMI pins are true LVDS pairs.
+    genvar lane;
+    generate for (lane = 0; lane < 4; lane = lane + 1) begin : tmds
+        wire serial;
+        OSER10 ser (
+            .Q(serial), .D0(tmds_word[lane][0]), .D1(tmds_word[lane][1]),
+            .D2(tmds_word[lane][2]), .D3(tmds_word[lane][3]), .D4(tmds_word[lane][4]),
+            .D5(tmds_word[lane][5]), .D6(tmds_word[lane][6]), .D7(tmds_word[lane][7]),
+            .D8(tmds_word[lane][8]), .D9(tmds_word[lane][9]),
+            .PCLK(pixel_clk), .FCLK(serial_clk), .RESET(!cpu_lock)
+        );
+        if (lane == 3) begin : clock
+            TLVDS_OBUF pad (.I(serial), .O(tmds_clk_p), .OB(tmds_clk_n));
+        end else begin : data
+            TLVDS_OBUF pad (.I(serial), .O(tmds_d_p[lane]), .OB(tmds_d_n[lane]));
+        end
+    end endgenerate
 
 `ifdef PRIMER_OPEN_DDR3
     primer_open_ddr3 ddr (.*);

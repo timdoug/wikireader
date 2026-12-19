@@ -1,0 +1,182 @@
+// DVI output of the 240x208 guest image on the Dock HDMI connector. The
+// image is doubled to 480x416 and centred in the frame. The default timing
+// is the VESA 800x600 mode at 56 Hz, with a 36 MHz pixel clock.
+//
+// A row scanner on the CPU clock reads one guest row through the fabric
+// scan interface (see wikireader_fabric.sv), one dot a clock, into one half
+// of a two-row buffer. The pixel clock side shows each row on two lines from
+// the other half. The board serializes the three TMDS words and the clock.
+
+// Scan one guest row for each toggle of request. request_y holds the row
+// from the toggle until the next one.
+module primer_dvi_scan #(
+    // Clocks from row_start to the first dot. The cache reads the row from
+    // DDR3 in this time.
+    parameter integer FIRST_DOT = 1024
+) (
+    input  wire       clk,
+    input  wire       reset,
+    input  wire       request,
+    input  wire [7:0] request_y,
+    output wire       fetch,
+    output wire       load,
+    output wire       row_start,
+    output wire [7:0] fetch_x,
+    output wire [7:0] guest_x,
+    output wire [7:0] guest_y,
+    input  wire       guest_black,
+    output reg        write,
+    output reg  [8:0] write_addr,
+    output reg        write_bit
+);
+    reg [2:0] request_sync;
+    reg [7:0] y;
+    reg [10:0] h;
+    reg busy;
+    // A group of 32 dots is loaded on the clock numbered by its first dot,
+    // and each dot is sampled one clock after its number.
+    wire [10:0] dot = h - 11'(FIRST_DOT);
+    assign guest_x = dot[7:0] - 8'd1;
+    assign guest_y = y;
+    assign fetch_x = dot[7:0] + 8'd8;
+    assign fetch = busy && dot + 11'd8 < 11'd240 && fetch_x[4:0] == 5'd0;
+    assign load = busy && dot < 11'd240 && dot[4:0] == 5'd0;
+    assign row_start = busy && h == 0;
+    always @(posedge clk) begin
+        request_sync <= {request_sync[1:0], request};
+        write <= busy && dot >= 11'd1 && dot <= 11'd240;
+        write_addr <= {y[0], guest_x};
+        write_bit <= !guest_black;
+        if (reset) begin
+            busy <= 0;
+            h <= 0;
+        end else if (busy) begin
+            h <= h + 11'd1;
+            if (dot == 11'd240)
+                busy <= 0;
+        end else if (request_sync[2] != request_sync[1]) begin
+            busy <= 1;
+            h <= 0;
+            y <= request_y;
+        end
+    end
+endmodule
+
+// TMDS encoding of one channel (DVI 1.0, section 3.2). The running
+// disparity is kept in units of two bits.
+module primer_tmds_encoder (
+    input  wire       clk,
+    input  wire       de,
+    input  wire [1:0] ctrl,
+    input  wire [7:0] d,
+    output reg  [9:0] q
+);
+    wire [3:0] ones = d[0] + d[1] + d[2] + d[3] + d[4] + d[5] + d[6] + d[7];
+    wire use_xnor = ones > 4'd4 || (ones == 4'd4 && !d[0]);
+    wire [8:0] m;
+    assign m[0] = d[0];
+    genvar i;
+    generate for (i = 1; i < 8; i = i + 1) begin : chain
+        assign m[i] = use_xnor ? ~(m[i-1] ^ d[i]) : (m[i-1] ^ d[i]);
+    end endgenerate
+    assign m[8] = !use_xnor;
+    wire [3:0] n1 = m[0] + m[1] + m[2] + m[3] + m[4] + m[5] + m[6] + m[7];
+    // Half of the ones less the zeros in m[7:0].
+    wire signed [4:0] diff = $signed({1'b0, n1}) - 5'sd4;
+    reg signed [4:0] bias = 0;
+    always @(posedge clk) begin
+        if (!de) begin
+            bias <= 0;
+            case (ctrl)
+                2'b00: q <= 10'b1101010100;
+                2'b01: q <= 10'b0010101011;
+                2'b10: q <= 10'b0101010100;
+                default: q <= 10'b1010101011;
+            endcase
+        end else if (bias == 0 || diff == 0) begin
+            q <= {~m[8], m[8], m[8] ? m[7:0] : ~m[7:0]};
+            bias <= m[8] ? bias + diff : bias - diff;
+        end else if ((bias > 0 && diff > 0) || (bias < 0 && diff < 0)) begin
+            q <= {1'b1, m[8], ~m[7:0]};
+            bias <= bias + {4'b0, m[8]} - diff;
+        end else begin
+            q <= {1'b0, m[8], m[7:0]};
+            bias <= bias - {4'b0, ~m[8]} + diff;
+        end
+    end
+endmodule
+
+module primer_dvi #(
+    parameter integer H_ACTIVE = 800,
+    parameter integer H_FRONT = 24,
+    parameter integer H_SYNC = 72,
+    parameter integer H_TOTAL = 1024,
+    parameter integer V_ACTIVE = 600,
+    parameter integer V_FRONT = 1,
+    parameter integer V_SYNC = 2,
+    parameter integer V_TOTAL = 625,
+    // The sync pulses are high (VESA 800x600 at 56 Hz) or low.
+    parameter SYNC_HIGH = 1
+) (
+    input  wire       clk,
+    input  wire       reset,
+    input  wire       pixel_clk,
+    output wire       fetch,
+    output wire       load,
+    output wire       row_start,
+    output wire [7:0] fetch_x,
+    output wire [7:0] guest_x,
+    output wire [7:0] guest_y,
+    input  wire       guest_black,
+    output wire [9:0] tmds_blue,
+    output wire [9:0] tmds_green,
+    output wire [9:0] tmds_red
+);
+    localparam [10:0] LEFT = 11'((H_ACTIVE - 480) / 2), TOP = 11'((V_ACTIVE - 416) / 2);
+
+    // Two guest rows, written on the CPU clock and read on the pixel clock.
+    (* ram_style = "block" *) reg line [0:511];
+    wire write, write_bit;
+    wire [8:0] write_addr;
+    always @(posedge clk)
+        if (write)
+            line[write_addr] <= write_bit;
+
+    // The frame runs from configuration on, and the guest area is blank
+    // while the fabric is in reset.
+    reg [1:0] reset_sync = 2'b11;
+    reg [10:0] h = 0, v = 0;
+    reg request = 0;
+    reg [7:0] request_y = 0;
+    reg dot, de, hs, vs, shown;
+    wire [10:0] gx = h - LEFT, gy = v - TOP, next_row = v + 11'd1 - TOP;
+    always @(posedge pixel_clk) begin
+        reset_sync <= {reset_sync[0], reset};
+        h <= h == 11'(H_TOTAL - 1) ? 11'd0 : h + 11'd1;
+        if (h == 11'(H_TOTAL - 1))
+            v <= v == 11'(V_TOTAL - 1) ? 11'd0 : v + 11'd1;
+        // Each guest row is requested at the start of the line before the
+        // two lines that show it.
+        if (h == 0 && next_row < 11'd416 && !next_row[0]) begin
+            request <= !request;
+            request_y <= next_row[8:1];
+        end
+        dot <= line[{gy[1], gx[8:1]}];
+        shown <= gx < 11'd480 && gy < 11'd416 && !reset_sync[1];
+        de <= h < 11'(H_ACTIVE) && v < 11'(V_ACTIVE);
+        hs <= (h >= 11'(H_ACTIVE + H_FRONT) && h < 11'(H_ACTIVE + H_FRONT + H_SYNC)) == SYNC_HIGH;
+        vs <= (v >= 11'(V_ACTIVE + V_FRONT) && v < 11'(V_ACTIVE + V_FRONT + V_SYNC)) == SYNC_HIGH;
+    end
+    wire [7:0] level = shown && dot ? 8'hff : 8'h00;
+
+    primer_dvi_scan scan (
+        .clk(clk), .reset(reset), .request(request), .request_y(request_y),
+        .fetch(fetch), .load(load), .row_start(row_start), .fetch_x(fetch_x),
+        .guest_x(guest_x), .guest_y(guest_y), .guest_black(guest_black),
+        .write(write), .write_addr(write_addr), .write_bit(write_bit)
+    );
+
+    primer_tmds_encoder blue (.clk(pixel_clk), .de(de), .ctrl({vs, hs}), .d(level), .q(tmds_blue));
+    primer_tmds_encoder green (.clk(pixel_clk), .de(de), .ctrl(2'b00), .d(level), .q(tmds_green));
+    primer_tmds_encoder red (.clk(pixel_clk), .de(de), .ctrl(2'b00), .d(level), .q(tmds_red));
+endmodule

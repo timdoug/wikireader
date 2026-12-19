@@ -79,7 +79,7 @@ def check_lite(db, bits, mode):
                               ('IDIV_SEL', 'FBDIV_SEL', 'ODIV_SEL', 'DYN_SDIV_SEL')))
     expected = [(3, 28, 4, 2)]
     if wikireader:
-        expected.append((8, 19, 16, 2))
+        expected.append((2, 19, 4, 2))
     if sorted(plls) != sorted(expected):
         raise SystemExit(f"Unexpected PLL configuration: {plls}")
     constraints = Path('pins.cst').read_text().replace('"ddr_reset_n"', '"ddr_rst_n"')

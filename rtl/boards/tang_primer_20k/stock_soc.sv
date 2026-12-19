@@ -13,14 +13,17 @@ module wikireader_primer20k_stock_soc #(
     // a combinational answer puts the tag block RAM ahead of most core state.
     parameter REGISTER_D_READY = 1,
     // The 480x272 RGB panel and the GT911 touch controller. Without them the
-    // display scan stays idle, the guest touch serial line stays high, and
-    // the panel and touch pins are held low or released.
+    // guest touch serial line stays high, the panel and touch pins are held
+    // low or released, and the display scan stays idle unless HDMI is set.
     parameter PANEL = 1,
+    // DVI output on the Dock HDMI connector (dvi_output.sv), used without
+    // PANEL. The board serializes tmds_* at five times pixel_clk.
+    parameter HDMI = 0,
     parameter integer CLOCK_HZ = 60000000,
     parameter integer PANEL_DIV = 6,
     parameter integer TIMER_HZ = CLOCK_HZ
 ) (
-    input  wire         clk, app_clk, reset_n,
+    input  wire         clk, app_clk, reset_n, pixel_clk,
     input  wire [2:0]   buttons,
     input  wire         uart_rx, touch_rx, sd_miso,
     input  wire         touch_scl_in, touch_sda_in,
@@ -35,6 +38,7 @@ module wikireader_primer20k_stock_soc #(
     output wire         lcd_dclk, lcd_de, lcd_hs, lcd_vs, lcd_bl,
     output wire [4:0]   lcd_r, lcd_b,
     output wire [5:0]   lcd_g,
+    output wire [9:0]   tmds_blue, tmds_green, tmds_red,
     output wire         retire_valid,
     output wire [31:0]  retire_pc,
 `ifdef VERILATOR
@@ -119,11 +123,22 @@ module wikireader_primer20k_stock_soc #(
         );
         assign lcd_bl = !fabric_reset;
         assign {lcd_r, lcd_g, lcd_b} = {16{white}};
+        assign {tmds_blue, tmds_green, tmds_red} = 0;
     end else begin : no_panel
         assign guest_touch_rx = 1'b1;
         assign {touch_scl_low, touch_sda_low, touch_int_low, touch_reset_n} = 4'b0000;
-        assign {fetch, load, row_start, x, y, fetch_x} = 0;
         assign {lcd_dclk, lcd_de, lcd_hs, lcd_vs, lcd_bl, lcd_r, lcd_g, lcd_b} = 0;
+        if (HDMI) begin : dvi
+            primer_dvi video (
+                .clk(clk), .reset(fabric_reset), .pixel_clk(pixel_clk),
+                .fetch(fetch), .load(load), .row_start(row_start), .fetch_x(fetch_x),
+                .guest_x(x), .guest_y(y), .guest_black(black),
+                .tmds_blue(tmds_blue), .tmds_green(tmds_green), .tmds_red(tmds_red)
+            );
+        end else begin : no_video
+            assign {fetch, load, row_start, x, y, fetch_x} = 0;
+            assign {tmds_blue, tmds_green, tmds_red} = 0;
+        end
     end endgenerate
     // The LCD, GPIO, interrupt, clock and SDRAM registers read back from one
     // shared RAM, and timer channels 3 and 4, which Grifo, Linux and NuttX
@@ -151,7 +166,7 @@ module wikireader_primer20k_stock_soc #(
         .i_req(i_req), .i_addr(i_addr), .i_ready(i_ready), .i_rdata(i_rdata), .i_upper(i_upper),
         .d_valid(d_valid), .d_write(d_write), .d_addr(d_addr), .d_size(d_size),
         .d_wdata(d_wdata), .d_busy(d_busy), .d_store_busy(d_store_busy), .d_ready(cache_d_ready), .d_rdata(cache_d_rdata),
-        .v_req(PANEL && v_req), .v_line(v_line), .v_base(v_base), .v_valid(v_valid), .v_index(v_index), .v_word(v_word),
+        .v_req((PANEL || HDMI) && v_req), .v_line(v_line), .v_base(v_base), .v_valid(v_valid), .v_index(v_index), .v_word(v_word),
         .app_clk(app_clk), .app_calibrated(app_calibrated),
         .app_cmd_ready(app_cmd_ready), .app_wr_ready(app_wr_ready), .app_cmd_en(app_cmd_en),
         .app_wr_en(app_wr_en), .app_cmd(app_cmd), .app_addr(app_addr), .app_line(),

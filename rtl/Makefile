@@ -30,7 +30,7 @@ BOOT_IO_RTL := wikireader_boot_io.sv wikireader_console.sv wikireader_gpio.sv \
 PRIMER_RTL := $(RTL) $(BOOT_IO_RTL) wikireader_lcdc.sv wikireader_fabric.sv $(PRIMER)/top.sv \
 	$(PRIMER)/panel_480x272.sv
 PRIMER_TOUCH_RTL := wikireader_ctp.sv $(PRIMER)/i2c_byte.sv $(PRIMER)/gt911.sv $(PRIMER)/touch_input.sv
-PRIMER_STOCK_RTL = $(PRIMER_RTL) $(PRIMER_FLASH_RTL) $(PRIMER_TOUCH_RTL) $(PRIMER)/ddr3_cache.sv $(PRIMER)/stock_soc.sv
+PRIMER_STOCK_RTL = $(PRIMER_RTL) $(PRIMER_FLASH_RTL) $(PRIMER_TOUCH_RTL) $(PRIMER)/ddr3_cache.sv $(PRIMER)/dvi_output.sv $(PRIMER)/stock_soc.sv
 PRIMER_PART := GW2A-LV18PG256C8/I7
 PRIMER_FAMILY := GW2A-18C
 PRIMER_RUN ?= build/primer-display
@@ -55,7 +55,7 @@ ORACLE_HEADERS := $(wildcard $(EMU)/src/*.h) $(TABLES) $(EMU)/c33_syscalls.h
 
 .DELETE_ON_ERROR:
 .PHONY: primer-perf primer-sd-dma-test primer-flash-test primer-bram-test onechipbook12-test onechipbook12-keyboard-test mister-test mister-project mister-rbf
-.PHONY: all test test-random test-compiled test-mmu system-sim test-stock primer-display primer-display-test primer-stock primer-stock-test primer-stock-ui-test primer-stock-ddr3 primer-ddr3-test primer-runtime-test primer-touch-test FORCE synth clean
+.PHONY: all test test-random test-compiled test-mmu system-sim test-stock primer-display primer-display-test primer-stock primer-stock-test primer-stock-ui-test primer-stock-ddr3 primer-ddr3-test primer-runtime-test primer-dvi-test primer-touch-test FORCE synth clean
 
 all: test
 
@@ -261,7 +261,7 @@ primer-stock-ddr3: $(DECODE) $(PRIMER_STOCK)/boot.hex $(PRIMER_STOCK)/ram.hex $(
 	@test -n "$(GOWIN_DDR3_EXAMPLE)" || { printf '%s\n' 'Set GOWIN_DDR3_EXAMPLE to Sipeed’s Lite-bottom_test_project/test_board directory.' >&2; exit 2; }
 	@test -f "$(GOWIN_DDR3_EXAMPLE)/src/ddr3.cst" || { printf '%s\n' 'Sipeed DDR3 pinout is missing.' >&2; exit 2; }
 	mkdir -p "$(PRIMER_GOWIN_RUN)"
-	cat $(PRIMER)/primer.cst $(PRIMER)/touch.cst > "$(PRIMER_GOWIN_RUN)/primer-stock-ddr3.cst"
+	cat $(PRIMER)/primer.cst $(PRIMER)/touch.cst $(PRIMER)/hdmi.cst > "$(PRIMER_GOWIN_RUN)/primer-stock-ddr3.cst"
 	awk '/^IO_(LOC|PORT) "ddr_/' "$(GOWIN_DDR3_EXAMPLE)/src/ddr3.cst" >> "$(PRIMER_GOWIN_RUN)/primer-stock-ddr3.cst"
 	sed -e 's/parameter SD_DMA = 1/parameter SD_DMA = $(PRIMER_SD_DMA)/' \
 		-e 's/parameter integer CACHE_INDEX_BITS = 10/parameter integer CACHE_INDEX_BITS = $(PRIMER_CACHE_INDEX_BITS)/' \
@@ -331,6 +331,12 @@ build/primer-runtime-test.vvp: $(PRIMER)/runtime_test.sv wikireader_timer16.sv w
 
 primer-runtime-test: build/primer-runtime-test.vvp
 	$(VVP) $<
+
+build/primer-dvi-test.vvp: $(PRIMER)/dvi_test.sv $(PRIMER)/dvi_output.sv | build
+	$(IVERILOG) -g2012 -s primer_dvi_test -o $@ $^
+
+primer-dvi-test: build/primer-dvi-test.vvp
+	$(VVP) -n $<
 
 build/primer-touch-test.vvp: $(PRIMER)/touch_test.sv $(PRIMER_TOUCH_RTL) | build
 	$(IVERILOG) -g2012 -Wall -s primer_touch_test -o $@ $^
