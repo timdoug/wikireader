@@ -281,43 +281,54 @@ also sets.
 #### Measuring logic usage
 
 From `rtl/`, with the flash, toolchain and controller paths set as above,
-run `make primer-open-ddr3-util` to see nextpnr's packed resource counts.
+run `make primer-open-ddr3-util` for the packed resource counts from nextpnr.
 This skips placement and routing, so it doesn't check timing.
 
-The pipelined core decodes the five possible PSRSET and PSRCLR writes
-individually. With a variable write index into the full PSR, Yosys kept
-reserved bits and the second stack pointer in the PE build. Stack
-adjustments now share a word adder across immediate adds and subtracts,
-calls, returns, pushes, pops and exception frames.
+#### Logic and timing
 
-All three builds include the guest power switch, HDMI, USB, SD DMA,
-the 16 KiB cache and the boot flash built with `SERIAL_NUMBER=OpenWikiReader`.
+The build includes the guest power switch, HDMI, USB, SD DMA, the 16 KiB
+cache and the boot flash built with `SERIAL_NUMBER=OpenWikiReader`. It
+routes with router1, seed 3 and heap timing weight 25.
 
-| Pipelined core | LUT4s of 20,736 | Flip-flops | ALUs | Block RAMs |
-| --- | ---: | ---: | ---: | ---: |
-| Before | 17,008 | 5,771 | 2,276 | 32 |
-| PSR and stack changes | 15,953 | 5,715 | 2,072 | 32 |
-| PSR and stack changes with `-nowidelut` (default) | 15,062 | 5,715 | 2,080 | 32 |
-
-The open DDR3 build passes `-nowidelut` to Yosys. This avoids mapping
-functions to five- through eight-input LUTs built from multiple LUT4s and
-dedicated multiplexers. With router1, seed 3 and heap timing weight 25,
-the updated core reached 57.78 MHz with wide LUTs and 66.13 MHz with
-`-nowidelut`. The longest CPU path in the latter build runs from the
-address generator's base selection to the internal RAM write enable.
+| LUT4s of 20,736 | Flip-flops | ALUs | Block RAMs of 46 |
+| ---: | ---: | ---: | ---: |
+| 14,051 | 5,658 | 2,006 | 33 |
 
 | Clock | Target | Post-route maximum |
 | --- | ---: | ---: |
-| CPU | 60 MHz | 66.13 MHz |
-| DDR3 controller | 97.875 MHz | 125.02 MHz |
-| USB | 60 MHz | 90.37 MHz |
-| Pixel | 36 MHz | 139.20 MHz |
+| CPU | 60 MHz | 70.20 MHz |
+| DDR3 controller | 97.875 MHz | 123.72 MHz |
+| USB | 60 MHz | 112.20 MHz |
+| Pixel | 36 MHz | 116.25 MHz |
 
-These are nextpnr estimates for one placement. The Dock measurements
-below predate the PSR, stack and mapping changes. The earlier build
-without the guest power switch used 16,946 LUT4s and 32 block RAMs.
-Its CPU reached 62.81 MHz with seed 3 and 59.99 MHz with seed 1.
-Seed 2 couldn't place it.
+These are nextpnr estimates for one placement. Seed 1 routes the CPU at
+69.83 MHz. The longest CPU paths run inside execute, from the multiplier
+operand to the ALU operand select. The CPU runs at 60 MHz from the
+divide-by-three output of the HDMI PLL.
+
+These choices make the core small and its paths short:
+
+- The open DDR3 build passes `-nowidelut` to Yosys, so functions map to
+  LUT4s. Five- through eight-input LUTs built from several LUT4s and
+  dedicated multiplexers take more LUT4 sites and lengthen the CPU
+  paths.
+- The pipelined core decodes each instruction to one bit per operation
+  and one per operand form. `gen_decode.py` emits these masks from the
+  same patterns as the binary decoder of the multicycle core, so fetch
+  control and immediate selection test single bits. Synthesis drops the
+  bits that execute doesn't read.
+- PSRSET and PSRCLR decode the five writable PSR bits one by one. A
+  variable index into the whole PSR keeps the reserved bits and the
+  second stack pointer in the PE netlist.
+- Immediate SP adjustments, calls, returns, pushes, pops and exception
+  frames share one word adder, and post-increment loads and stores
+  write back through the ALU.
+- The PE build leaves out the paths of the extended personality, the
+  boot ROM is a registered block RAM read, and the SPI shifts each
+  character past a tap at its last bit.
+
+The Dock measurements below come from earlier builds of the design at
+the same clocks.
 
 #### Board timing and peripherals
 

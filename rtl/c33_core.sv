@@ -126,16 +126,16 @@ module c33_core #(
     // An instruction that raises a privilege violation in user mode. source
     // is the register an ld.w %psr,%rs writes; status the current PSR.
     function automatic privileged_insn(
-        input [OP_BITS-1:0] op, input [FORM_BITS-1:0] form, input [15:0] insn,
+        input [OP_COUNT-1:0] op, input [FORM_COUNT-1:0] form, input [15:0] insn,
         input [31:0] source, input [31:0] status, input tlbi
     );
-        case (op)
-            OP_PSRSET, OP_PSRCLR: privileged_insn = insn[4:0] == 5'd4;
-            OP_RETI, OP_RETD, OP_BRK, OP_HALT, OP_SLP: privileged_insn = 1;
-            OP_LD_W: privileged_insn =
-                form == F_TO_SPECIAL ? (insn[3:0] == 0 ? ((source ^ status) & 32'h0000_0f10) != 0 :
+        unique case (1'b1)
+            op[OP_PSRSET], op[OP_PSRCLR]: privileged_insn = insn[4:0] == 5'd4;
+            op[OP_RETI], op[OP_RETD], op[OP_BRK], op[OP_HALT], op[OP_SLP]: privileged_insn = 1;
+            op[OP_LD_W]: privileged_insn =
+                form[F_TO_SPECIAL] ? (insn[3:0] == 0 ? ((source ^ status) & 32'h0000_0f10) != 0 :
                                         sreg_privileged(insn[3:0])) :
-                form == F_FROM_SPECIAL && sreg_privileged(insn[7:4]);
+                form[F_FROM_SPECIAL] && sreg_privileged(insn[7:4]);
             default: privileged_insn = tlbi;
         endcase
     endfunction
@@ -243,20 +243,23 @@ module c33_core #(
     reg x_pair;
     reg [12:0] x_prefix;
     wire [31:0] d_pc = q_pc[0];
-    wire [OP_BITS-1:0] d_op;
-    wire [FORM_BITS-1:0] d_form;
-    assign {d_op, d_form} = decode_instruction(d_insn);
+    // Decode directly to one bit per operation and form. Fetch control and
+    // immediate selection can use those bits in parallel. Synthesis drops
+    // the bits that execute doesn't read from x_op and x_form.
+    wire [OP_COUNT-1:0] d_op;
+    wire [FORM_COUNT-1:0] d_form;
+    assign {d_op, d_form} = decode_onehot(d_insn);
 
     // The extended instructions sit in encodings the PE leaves undefined
     // (MMU.md 5.7, 7 and 8); a prefix before one leaves it undefined.
-    wire d_xvalid = ext_mode && d_op == OP_INVALID && immediate_count == 0;
+    wire d_xvalid = ext_mode && d_op[OP_INVALID] && immediate_count == 0;
     wire d_barrier = d_xvalid && d_insn[15:6] == 10'b0000_0011_00 && (!d_insn[5] || d_insn[3:0] == 0);
     wire d_tlbi = d_barrier && d_insn[5:4] != 2'b11;
     wire d_ll = d_xvalid && d_insn[15:8] == 8'haf;
     wire d_sc = d_xvalid && d_insn[15:8] == 8'h05;
     // Writing PTBR or MMUCR discards the instructions fetched after it, as
     // tlbi and fence do: they end with a jump to the next instruction.
-    wire d_serial = d_barrier || (ext_mode && d_op == OP_LD_W && d_form == F_TO_SPECIAL &&
+    wire d_serial = d_barrier || (ext_mode && d_op[OP_LD_W] && d_form[F_TO_SPECIAL] &&
                                   (d_insn[3:0] == 4'd4 || d_insn[3:0] == 4'd7));
 
     wire [31:0] d_ext_offset = immediate_count == 0 ? 32'b0 : {6'b0, immediate_bits};
@@ -302,18 +305,18 @@ module c33_core #(
     wire d_pred_taken = (d_direct && (d_unconditional || d_branch_offset[31])) || d_ret_pred;
     // These transfers resolve in execute. Without a delay slot the words
     // behind them are never executed, so fetch waits for the target.
-    wire d_register_transfer = (d_ret && !d_delayed && !d_ret_pred) || d_op == OP_RETI || d_op == OP_RETD || d_serial ||
-                               d_op == OP_BRK || d_op == OP_INT || d_op == OP_JPR ||
-                               ((d_op == OP_JP || d_op == OP_CALL) && d_form == F_R);
-    wire d_delayed_transfer = (d_direct && d_delayed) || d_op == OP_JPR_D || d_op == OP_RET_D ||
-                              ((d_op == OP_JP_D || d_op == OP_CALL_D) && d_form == F_R);
+    wire d_register_transfer = (d_ret && !d_delayed && !d_ret_pred) || d_serial ||
+                               d_op[OP_RETI] || d_op[OP_RETD] || d_op[OP_BRK] || d_op[OP_INT] || d_op[OP_JPR] ||
+                               ((d_op[OP_JP] || d_op[OP_CALL]) && d_form[F_R]);
+    wire d_delayed_transfer = (d_direct && d_delayed) || d_op[OP_JPR_D] || d_op[OP_RET_D] ||
+                              ((d_op[OP_JP_D] || d_op[OP_CALL_D]) && d_form[F_R]);
 
     reg [3:0] d_cls;
     reg [2:0] d_res;
     reg [1:0] d_flag, d_logic, d_width, d_exc;
     reg d_wr1, d_rhs_imm, d_lhs_b, d_sub, d_carry, d_store, d_postinc, d_sprel, d_signed;
     reg [31:0] d_imm;
-    wire d_extended_register = d_form == F_R_R && immediate_count != 0;
+    wire d_extended_register = d_form[F_R_R] && immediate_count != 0;
     always @* begin
         d_cls = C_SIMPLE;
         d_res = R_ARITH;
@@ -328,29 +331,29 @@ module c33_core #(
         d_store = 0;
         d_postinc = 0;
         d_sprel = 0;
-        d_signed = d_op == OP_LD_B || d_op == OP_LD_H;
-        d_width = d_op == OP_LD_W ? WORD : d_op == OP_LD_H || d_op == OP_LD_UH ? HALF : BYTE;
+        d_signed = d_op[OP_LD_B] || d_op[OP_LD_H];
+        d_width = d_op[OP_LD_W] ? WORD : d_op[OP_LD_H] || d_op[OP_LD_UH] ? HALF : BYTE;
         d_imm = d_ext_offset;
-        case (d_op)
-            OP_NOP: begin end
-            OP_EXT: if (d_ext_count == 2) begin
+        unique case (1'b1)
+            d_op[OP_NOP]: begin end
+            d_op[OP_EXT]: if (d_ext_count == 2) begin
                 d_cls = C_EXC;
                 d_exc = E_PREFIX;
             end
-            OP_HALT, OP_SLP: d_cls = C_HALT;
-            OP_LD_B, OP_LD_UB, OP_LD_H, OP_LD_UH, OP_LD_W: begin
-                case (d_form)
-                    F_R_I: begin
+            d_op[OP_HALT], d_op[OP_SLP]: d_cls = C_HALT;
+            d_op[OP_LD_B], d_op[OP_LD_UB], d_op[OP_LD_H], d_op[OP_LD_UH], d_op[OP_LD_W]: begin
+                unique case (1'b1)
+                    d_form[F_R_I]: begin
                         d_res = R_IMM;
                         d_wr1 = 1;
                         d_imm = d_imm6_signed;
                     end
-                    F_R_R: begin
+                    d_form[F_R_R]: begin
                         d_res = R_EXTEND;
                         d_wr1 = 1;
                     end
-                    F_TO_SPECIAL: begin end
-                    F_FROM_SPECIAL: begin
+                    d_form[F_TO_SPECIAL]: begin end
+                    d_form[F_FROM_SPECIAL]: begin
                         d_res = R_SPECIAL;
                         case (d_insn[7:4])
                             0, 1, 2, 3, 8, 10, 11: d_wr1 = 1;
@@ -362,9 +365,9 @@ module c33_core #(
                     end
                     default: begin
                         d_cls = C_MEM;
-                        d_store = d_form == F_LRB_R || d_form == F_LRBP_R || d_form == F_LSPPIB_R;
-                        d_postinc = d_form == F_R_LRBP || d_form == F_LRBP_R;
-                        d_sprel = d_form == F_R_LSPPIB || d_form == F_LSPPIB_R;
+                        d_store = d_form[F_LRB_R] || d_form[F_LRBP_R] || d_form[F_LSPPIB_R];
+                        d_postinc = d_form[F_R_LRBP] || d_form[F_LRBP_R];
+                        d_sprel = d_form[F_R_LSPPIB] || d_form[F_LSPPIB_R];
                         if (d_sprel)
                             d_imm = d_ext_count == 0 ? d_imm6_unsigned << d_width : d_imm6_unsigned;
                         else if (d_postinc) begin
@@ -377,61 +380,61 @@ module c33_core #(
                     end
                 endcase
             end
-            OP_ADD, OP_SUB, OP_ADC, OP_SBC, OP_CMP: begin
-                if (d_form == F_SP_I) begin
-                    d_sub = d_op == OP_SUB;
+            d_op[OP_ADD], d_op[OP_SUB], d_op[OP_ADC], d_op[OP_SBC], d_op[OP_CMP]: begin
+                if (d_form[F_SP_I]) begin
+                    d_sub = d_op[OP_SUB];
                 end else begin
-                    d_wr1 = d_op != OP_CMP;
+                    d_wr1 = !d_op[OP_CMP];
                     d_flag = FL_ARITH;
-                    d_sub = d_op == OP_SUB || d_op == OP_SBC || d_op == OP_CMP;
-                    d_carry = d_op == OP_ADC || d_op == OP_SBC;
-                    if (d_form == F_R_I) begin
+                    d_sub = d_op[OP_SUB] || d_op[OP_SBC] || d_op[OP_CMP];
+                    d_carry = d_op[OP_ADC] || d_op[OP_SBC];
+                    if (d_form[F_R_I]) begin
                         d_rhs_imm = 1;
-                        d_imm = d_op == OP_CMP ? d_imm6_signed : d_imm6_unsigned;
+                        d_imm = d_op[OP_CMP] ? d_imm6_signed : d_imm6_unsigned;
                     end else if (d_extended_register && !d_carry) begin
                         d_rhs_imm = 1;
                         d_lhs_b = 1;
                     end
                 end
             end
-            OP_AND, OP_OR, OP_XOR, OP_NOT: begin
+            d_op[OP_AND], d_op[OP_OR], d_op[OP_XOR], d_op[OP_NOT]: begin
                 d_res = R_LOGIC;
                 d_wr1 = 1;
                 d_flag = FL_LOGIC;
-                d_logic = d_op == OP_AND ? 2'd0 : d_op == OP_OR ? 2'd1 : d_op == OP_XOR ? 2'd2 : 2'd3;
-                if (d_form == F_R_I) begin
+                d_logic = d_op[OP_AND] ? 2'd0 : d_op[OP_OR] ? 2'd1 : d_op[OP_XOR] ? 2'd2 : 2'd3;
+                if (d_form[F_R_I]) begin
                     d_rhs_imm = 1;
                     d_imm = d_imm6_signed;
-                end else if (d_extended_register && d_op != OP_NOT) begin
+                end else if (d_extended_register && !d_op[OP_NOT]) begin
                     d_rhs_imm = 1;
                     d_lhs_b = 1;
                 end
             end
-            OP_SLL, OP_SLA, OP_SRL, OP_SRA, OP_RL, OP_RR: d_cls = C_SHIFT;
-            OP_MLT_W, OP_MLTU_W, OP_MLT_H, OP_MLTU_H: d_cls = C_MUL;
-            OP_SWAP, OP_SWAPH: begin
+            d_op[OP_SLL], d_op[OP_SLA], d_op[OP_SRL], d_op[OP_SRA], d_op[OP_RL], d_op[OP_RR]: d_cls = C_SHIFT;
+            d_op[OP_MLT_W], d_op[OP_MLTU_W], d_op[OP_MLT_H], d_op[OP_MLTU_H]: d_cls = C_MUL;
+            d_op[OP_SWAP], d_op[OP_SWAPH]: begin
                 d_res = R_SWAP;
                 d_wr1 = 1;
             end
-            OP_JP, OP_JP_D,
-            OP_JREQ, OP_JREQ_D, OP_JRNE, OP_JRNE_D, OP_JRGT, OP_JRGT_D,
-            OP_JRGE, OP_JRGE_D, OP_JRLT, OP_JRLT_D, OP_JRLE, OP_JRLE_D,
-            OP_JRUGT, OP_JRUGT_D, OP_JRUGE, OP_JRUGE_D,
-            OP_JRULT, OP_JRULT_D, OP_JRULE, OP_JRULE_D: d_cls = C_BRANCH;
-            OP_JPR, OP_JPR_D: d_cls = C_JPR;
-            OP_CALL, OP_CALL_D: d_cls = C_CALL;
-            OP_RET, OP_RET_D: d_cls = C_RET;
-            OP_PUSH, OP_POP, OP_PUSHN, OP_POPN, OP_PUSHS, OP_POPS: d_cls = C_STACK;
-            OP_BTST, OP_BSET, OP_BCLR, OP_BNOT: d_cls = C_BIT;
-            OP_PSRSET, OP_PSRCLR: begin end
-            OP_INT: begin
+            d_op[OP_JP], d_op[OP_JP_D],
+            d_op[OP_JREQ], d_op[OP_JREQ_D], d_op[OP_JRNE], d_op[OP_JRNE_D], d_op[OP_JRGT], d_op[OP_JRGT_D],
+            d_op[OP_JRGE], d_op[OP_JRGE_D], d_op[OP_JRLT], d_op[OP_JRLT_D], d_op[OP_JRLE], d_op[OP_JRLE_D],
+            d_op[OP_JRUGT], d_op[OP_JRUGT_D], d_op[OP_JRUGE], d_op[OP_JRUGE_D],
+            d_op[OP_JRULT], d_op[OP_JRULT_D], d_op[OP_JRULE], d_op[OP_JRULE_D]: d_cls = C_BRANCH;
+            d_op[OP_JPR], d_op[OP_JPR_D]: d_cls = C_JPR;
+            d_op[OP_CALL], d_op[OP_CALL_D]: d_cls = C_CALL;
+            d_op[OP_RET], d_op[OP_RET_D]: d_cls = C_RET;
+            d_op[OP_PUSH], d_op[OP_POP], d_op[OP_PUSHN], d_op[OP_POPN], d_op[OP_PUSHS], d_op[OP_POPS]: d_cls = C_STACK;
+            d_op[OP_BTST], d_op[OP_BSET], d_op[OP_BCLR], d_op[OP_BNOT]: d_cls = C_BIT;
+            d_op[OP_PSRSET], d_op[OP_PSRCLR]: begin end
+            d_op[OP_INT]: begin
                 d_cls = C_EXC;
                 d_exc = E_INT;
             end
-            OP_RETI: d_cls = C_RETI;
-            OP_BRK: d_cls = C_BRK;
-            OP_RETD: d_cls = C_RETD;
-            OP_INVALID: begin
+            d_op[OP_RETI]: d_cls = C_RETI;
+            d_op[OP_BRK]: d_cls = C_BRK;
+            d_op[OP_RETD]: d_cls = C_RETD;
+            d_op[OP_INVALID]: begin
                 d_cls = C_EXC;
                 d_exc = E_INVALID;
             end
@@ -458,8 +461,8 @@ module c33_core #(
     reg x_valid;
     reg [31:0] x_pc, x_a, x_b, x_imm, x_target;
     reg [15:0] x_insn;
-    reg [OP_BITS-1:0] x_op;
-    reg [FORM_BITS-1:0] x_form;
+    reg [OP_COUNT-1:0] x_op;
+    reg [FORM_COUNT-1:0] x_form;
     reg [1:0] x_ext_count;
     reg x_slot, x_pred, x_redir_done;
     reg [3:0] x_cls;
@@ -551,23 +554,23 @@ module c33_core #(
             R_IMM: x_result = x_imm;
             R_EXTEND: x_result = extend_load(x_b, x_size, x_signed);
             R_SPECIAL: x_result = special_value;
-            default: x_result = x_op == OP_SWAP ?
+            default: x_result = x_op[OP_SWAP] ?
                 {x_b[7:0], x_b[15:8], x_b[23:16], x_b[31:24]} :
                 {x_b[23:16], x_b[31:24], x_b[7:0], x_b[15:8]};
         endcase
     end
 
-    wire shift_left = x_op == OP_SLL || x_op == OP_SLA || x_op == OP_RL;
-    wire [4:0] shift_count = x_form == F_R_R ? x_b[4:0] : x_insn[8:4];
+    wire shift_left = x_op[OP_SLL] || x_op[OP_SLA] || x_op[OP_RL];
+    wire [4:0] shift_count = x_form[F_R_R] ? x_b[4:0] : x_insn[8:4];
     wire [31:0] shift_value = shift_left ? reverse_bits(x_a) : x_a;
-    wire [31:0] shift_fill = x_op == OP_RL || x_op == OP_RR ? shift_value :
-                             {32{x_op == OP_SRA && x_a[31]}};
+    wire [31:0] shift_fill = x_op[OP_RL] || x_op[OP_RR] ? shift_value :
+                             {32{x_op[OP_SRA] && x_a[31]}};
     wire [31:0] shifted = 32'({shift_fill, shift_value} >> shift_count);
     wire [31:0] shift_result = shift_left ? reverse_bits(shifted) : shifted;
     wire [31:0] shift_out = SHIFT_REGISTERED ? shift_q : shift_result;
 
-    wire half_multiply = x_op == OP_MLT_H || x_op == OP_MLTU_H;
-    wire signed_multiply = x_op == OP_MLT_H || x_op == OP_MLT_W;
+    wire half_multiply = x_op[OP_MLT_H] || x_op[OP_MLTU_H];
+    wire signed_multiply = x_op[OP_MLT_H] || x_op[OP_MLT_W];
     wire signed_half = signed_multiply && half_multiply;
     wire signed_word = signed_multiply && !half_multiply;
     wire signed [32:0] multiply_lhs = half_multiply ?
@@ -598,7 +601,7 @@ module c33_core #(
             default: condition_met = 1'b1;
         endcase
     end
-    wire x_direct = x_form != F_R;
+    wire x_direct = !x_form[F_R];
     wire branch_taken = !x_direct || condition_met;
     wire [31:0] fall_through = x_pc + (delayed ? 32'd4 : 32'd2);
     wire [31:0] transfer_target = x_direct ? x_target : aligned_pc(x_a);
@@ -606,18 +609,18 @@ module c33_core #(
     wire [7:0] bit_mask = 8'b1 << x_insn[2:0];
     reg [7:0] bit_result;
     always @* begin
-        case (x_op)
-            OP_BSET: bit_result = tmp_d[7:0] | bit_mask;
-            OP_BCLR: bit_result = tmp_d[7:0] & ~bit_mask;
+        unique case (1'b1)
+            x_op[OP_BSET]: bit_result = tmp_d[7:0] | bit_mask;
+            x_op[OP_BCLR]: bit_result = tmp_d[7:0] & ~bit_mask;
             default: bit_result = tmp_d[7:0] ^ bit_mask;
         endcase
     end
 
-    wire special_stack = x_op == OP_PUSHS || x_op == OP_POPS;
-    wire push = x_op == OP_PUSH || x_op == OP_PUSHN || x_op == OP_PUSHS;
+    wire special_stack = x_op[OP_PUSHS] || x_op[OP_POPS];
+    wire push = x_op[OP_PUSH] || x_op[OP_PUSHN] || x_op[OP_PUSHS];
     // stack_reg holds the register of the current step from decode on,
     // and stack_final marks the last one.
-    wire [3:0] stack_last = push && x_op != OP_PUSH ? (special_stack ? 4'd2 : 4'd0) : rd;
+    wire [3:0] stack_last = push && !x_op[OP_PUSH] ? (special_stack ? 4'd2 : 4'd0) : rd;
     wire [3:0] stack_current = stack_reg;
 
     // Stack addresses are word aligned. Share one carry chain across
@@ -639,10 +642,10 @@ module c33_core #(
     wire sp_carry = xs == X_RUN && x_cls == C_SIMPLE && x_sub;
     wire [31:0] adjusted_sp = {sp[31:2] + sp_delta + {29'b0, sp_carry}, sp[1:0]};
 
-    wire d_push = d_op == OP_PUSH || d_op == OP_PUSHN || d_op == OP_PUSHS;
-    wire d_special_stack = d_op == OP_PUSHS || d_op == OP_POPS;
-    wire [3:0] d_stack_first = d_push || d_op == OP_POP ? d_insn[3:0] : d_special_stack ? 4'd2 : 4'd0;
-    wire [3:0] d_stack_last = d_push && d_op != OP_PUSH ? (d_special_stack ? 4'd2 : 4'd0) : d_insn[3:0];
+    wire d_push = d_op[OP_PUSH] || d_op[OP_PUSHN] || d_op[OP_PUSHS];
+    wire d_special_stack = d_op[OP_PUSHS] || d_op[OP_POPS];
+    wire [3:0] d_stack_first = d_push || d_op[OP_POP] ? d_insn[3:0] : d_special_stack ? 4'd2 : 4'd0;
+    wire [3:0] d_stack_last = d_push && !d_op[OP_PUSH] ? (d_special_stack ? 4'd2 : 4'd0) : d_insn[3:0];
     // With translation on, a transfer of several words first checks the
     // last word, so the words move only if every word can (MMU.md 5.4).
     // The first word is checked by the first transfer.
@@ -691,7 +694,7 @@ module c33_core #(
     // before a multiple transfer and before bset, bclr and bnot cover the
     // others.
     wire late_fault = x_valid && d_fault &&
-                      (xs == X_RETI1 || xs == X_STACK || (xs == X_BIT && x_op != OP_BTST && !m_valid));
+                      (xs == X_RETI1 || xs == X_STACK || (xs == X_BIT && !x_op[OP_BTST] && !m_valid));
     // A fault while checking an exception frame or handler is a double fault.
     wire frame_fault = d_fault && (xs == X_EXCP1 || xs == X_EXCP2 || (xs == X_EXCPH && !m_valid));
     wire [2:0] unit_halves = {1'b0, x_ext_count} + {2'b0, x_pair};
@@ -712,7 +715,7 @@ module c33_core #(
     wire jump_redir = xs == X_JUMP && !m_valid && !ret_hit && (!jump_keep || q_valid[0]);
     // A prefix in a delayed branch's slot extends the slot through its
     // consumer. Fetch that word first, then resume the saved branch target.
-    wire slot_prefix_redirect = x_exec && x_slot && x_op == OP_EXT && !x_redir_done;
+    wire slot_prefix_redirect = x_exec && x_slot && x_op[OP_EXT] && !x_redir_done;
     assign x_redir = run_redir || jump_redir || slot_prefix_redirect;
     assign x_redir_keep = !slot_prefix_redirect && (jump_redir ? jump_keep : delayed);
     assign x_redir_target = slot_prefix_redirect ? x_pc + 32'd2 : jump_redir ? tmp_pc : branch_taken ? transfer_target : fall_through;
@@ -847,7 +850,7 @@ module c33_core #(
             end
             X_BIT: begin
                 step_ok = !m_valid;
-                if (x_op != OP_BTST) begin
+                if (!x_op[OP_BTST]) begin
                     req = 1;
                     req_write = 1;
                     req_size = BYTE;
@@ -944,13 +947,13 @@ module c33_core #(
     // access without making it.
     wire step_store = (xs == X_RUN && ((x_cls == C_MEM && x_store) || x_cls == C_CALL ||
                                        (x_cls == C_STACK && push) || x_cls == C_BRK)) ||
-                      (xs == X_STACK && push) || (xs == X_BIT && x_op != OP_BTST) || xs == X_BRK1 ||
+                      (xs == X_STACK && push) || (xs == X_BIT && !x_op[OP_BTST]) || xs == X_BRK1 ||
                       xs == X_EXC1 || xs == X_EXC2 || xs == X_EXCP1 || xs == X_EXCP2;
     wire exception_step = xs == X_EXC0 || xs == X_EXC1 || xs == X_EXC2 ||
                           xs == X_EXCP1 || xs == X_EXCP2 || xs == X_EXCPH;
     wire sc_held = resv_valid && resv_line == d_paddr[31:4];
     assign d_access = xs == X_EXCPH ? ACC_FETCH :
-                      xs == X_RUN && x_cls == C_BIT && x_op != OP_BTST ? ACC_RMW :
+                      xs == X_RUN && x_cls == C_BIT && !x_op[OP_BTST] ? ACC_RMW :
                       step_store ? ACC_STORE : ACC_LOAD;
     assign d_user = user && !exception_step;
     assign d_probe = (xs == X_RUN && ((x_cls == C_STACK && x_stack_probe) || (x_sc && !sc_held))) ||
@@ -1061,7 +1064,7 @@ module c33_core #(
     // Events the translation unit follows.
     wire run_commit = fire && xs == X_RUN;
     assign tlb_flush = run_commit && x_tlbi;
-    assign walk_abort = tlb_flush || (run_commit && x_serial && x_form == F_TO_SPECIAL);
+    assign walk_abort = tlb_flush || (run_commit && x_serial && x_form[F_TO_SPECIAL]);
     assign fault_clear = take_exc || (fire && xs == X_RETI2);
     assign fetch_restart = x_redir || take_exc;
 
@@ -1393,7 +1396,7 @@ module c33_core #(
             irq_above <= irq_valid && irq_level > psr[11:8];
             irq_vector_q <= irq_vector;
             irq_level_q <= irq_level;
-            irq_hold <= fire && ((xs == X_RUN && x_cls == C_SIMPLE && x_form == F_TO_SPECIAL) ||
+            irq_hold <= fire && ((xs == X_RUN && x_cls == C_SIMPLE && x_form[F_TO_SPECIAL]) ||
                                  xs == X_RETI2 || xs == X_EXC2);
             nmi_previous <= nmi;
             if (nmi_arrived)
@@ -1520,7 +1523,7 @@ module c33_core #(
                                 psr[Z] <= logic_result == 0;
                                 psr[V] <= 1'b0;
                             end
-                            if (x_form == F_TO_SPECIAL) begin
+                            if (x_form[F_TO_SPECIAL]) begin
                                 case (rd)
                                     // ld.w %psr leaves U alone (MMU.md 3.1).
                                     0: psr <= (x_b & PSR_MASK) | (psr & 32'h0000_1000);
@@ -1555,15 +1558,15 @@ module c33_core #(
                                 tmp_pc <= x_pc + 32'd2;
                                 jump_keep <= 0;
                             end
-                            if (x_form == F_SP_I)
+                            if (x_form[F_SP_I])
                                 sp <= adjusted_sp;
                             // Decode the five writable bits separately. A variable
                             // index into all 32 bits keeps the reserved bits and
                             // the user stack bank live even in the PE build.
-                            if (x_op == OP_PSRSET || x_op == OP_PSRCLR)
+                            if (x_op[OP_PSRSET] || x_op[OP_PSRCLR])
                                 for (integer bit_idx = 0; bit_idx <= IE; bit_idx = bit_idx + 1)
                                     if (x_insn[4:0] == bit_idx[4:0])
-                                        psr[bit_idx] <= x_op == OP_PSRSET;
+                                        psr[bit_idx] <= x_op[OP_PSRSET];
                         end
                         C_HALT: sleeping <= 1;
                         C_JPR: begin
@@ -1602,7 +1605,7 @@ module c33_core #(
                         stack_reg <= stack_next;
                         stack_final <= stack_next == stack_last;
                     end
-                    X_BIT: if (x_op == OP_BTST)
+                    X_BIT: if (x_op[OP_BTST])
                         psr[Z] <= (tmp_d[7:0] & bit_mask) == 0;
                     X_MUL: if (!ITERATIVE_MULTIPLY || mul_steps == 0) begin
                         alr <= mul_result[31:0];
@@ -1665,7 +1668,7 @@ module c33_core #(
                             trace_finish(tmp_pc, jump_keep);
                     end else if (x_cls == C_BRANCH || x_cls == C_CALL) begin
                         trace_finish(branch_taken ? transfer_target : fall_through, delayed);
-                    end else if (x_op == OP_EXT) begin
+                    end else if (x_op[OP_EXT]) begin
                         pc <= x_pc + 32'd2;
                         ext_count <= x_pair ? 2'd2 : x_ext_count + 2'd1;
                     end else begin
@@ -1717,7 +1720,7 @@ module c33_core #(
                 x_sc <= d_sc;
                 x_stack_probe <= d_stack_probe;
                 d_slot <= d_delayed_transfer;
-                if (d_op == OP_EXT && d_ext_count != 2) begin
+                if (d_op[OP_EXT] && d_ext_count != 2) begin
                     d_ext_count <= d_pair ? 2'd2 : d_ext_count + 2'd1;
                     d_ext_bits <= {d_pair ? q_insn[0][12:0] : d_ext_count == 0 ? 13'b0 : d_ext_bits[12:0], d_insn[12:0]};
                 end else begin
