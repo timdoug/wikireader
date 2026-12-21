@@ -32,6 +32,8 @@ module wikireader_boot_io #(
     output wire sd_clk, sd_mosi, sd_cs_n, console_tx,
     output wire sdram_command,
     output wire irq_valid, wake, slp_auto_wake,
+    // P63 driven high (wikireader_gpio).
+    output wire power_off,
     output wire [7:0] irq_vector,
     output wire [3:0] irq_level,
     output wire dma_valid, dma_write,
@@ -88,7 +90,8 @@ module wikireader_boot_io #(
         .addr(addr[6:0]), .size(size), .wdata(wdata), .rdata(gpio_data),
         .storage_lanes(gpio_lanes), .storage_wdata(gpio_storage_data), .storage_word(storage_word),
         .buttons(buttons),
-        .flash_cs_n(flash_cs_n), .sd_cs_n(sd_select_n), .sd_buffer(sd_buffer), .key_event(key_event)
+        .flash_cs_n(flash_cs_n), .sd_cs_n(sd_select_n), .sd_buffer(sd_buffer), .key_event(key_event),
+        .power_off(power_off)
     );
     wikireader_spi #(.FAST_LINK(SD_LINK), .FAST_SCK(FAST_SCK)) spi (
         .clk(clk), .reset(reset), .access(access && spi_selected), .write(write),

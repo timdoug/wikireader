@@ -55,7 +55,7 @@ module wikireader_sdram_system #(
         .STOCK_BOOT(1), .SD_DMA(1), .LANE_RAM(1), .SHARED_REG_RAM(SHARED_REG_RAM), .FAST_SCK(FAST_SCK),
         .TIMER_CHANNELS(TIMER_CHANNELS), .CLOCK_HZ(CLOCK_HZ)
     ) fabric (
-        .clk(clk), .reset_n(reset_n), .reset(reset), .led_n(led_n),
+        .clk(clk), .reset_n(reset_n), .reset(reset), .led_n(led_n), .power_off(),
         .scan_fetch(scan_fetch), .scan_load(scan_load), .scan_row_start(scan_row_start),
         .scan_fetch_x(scan_fetch_x), .scan_x(scan_x), .scan_y(scan_y), .scan_black(scan_black),
         .buttons(buttons), .uart_rx(uart_rx), .touch_rx(touch_rx), .uart_tx(uart_tx),

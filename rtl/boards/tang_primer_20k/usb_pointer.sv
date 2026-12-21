@@ -6,6 +6,8 @@
 // one at each move while it lasts. The pointer is shown from the first
 // move after the mouse attaches until it detaches.
 //
+// press is high for a clock when a report presses a button.
+//
 // report_toggle changes once a report on the USB clock, and buttons, dx and
 // dy hold from that change to the next report, at least a millisecond
 // later. pointer_toggle changes once each time half_x, half_y or shown
@@ -21,7 +23,8 @@ module primer_usb_pointer #(
     output wire [2:0] buttons,
     output reg  [8:0] half_x, half_y,
     output reg        shown,
-    output reg        pointer_toggle
+    output reg        pointer_toggle,
+    output reg        press
 );
     reg [2:0] report_sync;
     reg [1:0] attached_sync;
@@ -46,6 +49,7 @@ module primer_usb_pointer #(
     wire start = !sending && !reset && (press_pending || changed);
 
     always @(posedge clk) begin
+        press <= 0;
         report_sync <= {report_sync[1:0], report_toggle};
         attached_sync <= {attached_sync[0], attached};
         if (start)
@@ -57,6 +61,7 @@ module primer_usb_pointer #(
             shown <= 0;
         end else if (report) begin
             held <= mouse_buttons;
+            press <= (mouse_buttons & ~held) != 0;
             if (mouse_buttons[0] && !held[0])
                 press_pending <= 1;
             if (dx != 0 || dy != 0) begin
@@ -75,6 +80,7 @@ module primer_usb_pointer #(
             half_y <= 208;
             shown <= 0;
             pointer_toggle <= 0;
+            press <= 0;
         end
     end
 

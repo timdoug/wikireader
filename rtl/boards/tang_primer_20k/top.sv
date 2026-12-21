@@ -27,7 +27,7 @@ module wikireader_primer20k #(
     // The splash build stops at the first external RAM access. The DDR3
     // top includes the runtime I/O that runs after the loader.
     wikireader_fabric #(.STOCK_BOOT(STOCK_BOOT), .RUNTIME_IO(0)) soc (
-        .clk(clk), .reset_n(reset_n), .reset(reset), .led_n(core_led_n),
+        .clk(clk), .reset_n(reset_n), .reset(reset), .led_n(core_led_n), .power_off(),
         .scan_fetch(fetch), .scan_load(load), .scan_row_start(row_start),
         .scan_fetch_x(fetch_x), .scan_x(x), .scan_y(y), .scan_black(black),
         .buttons(~button_n), .uart_rx(uart_rx), .touch_rx(1'b1), .uart_tx(uart_tx),

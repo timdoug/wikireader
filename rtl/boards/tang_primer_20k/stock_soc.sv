@@ -84,11 +84,39 @@ module wikireader_primer20k_stock_soc #(
     wire [15:0] i_rdata, i_upper;
     wire [1:0] d_size;
     wire [31:0] d_wdata, d_rdata, cache_d_rdata;
+
+    // The WikiReader power switch. The guest powers off by driving P63
+    // high, which cuts the supply on the WikiReader board. Here the guest
+    // is then held in reset, with the guest image blank, until a mouse
+    // button is pressed, and boots again from the flash, as a WikiReader
+    // does when the power switch is pressed. The guest buttons leave out
+    // the mouse buttons until the ones that switched the power on are
+    // released, or the boot loader would read them as a menu choice.
+    wire power_off, mouse_press;
+    wire [2:0] mouse_buttons;
+    reg powered = 1, power_press_held = 0;
+    always @(posedge clk) begin
+        if (!reset_n) begin
+            powered <= 1;
+            power_press_held <= 0;
+        end else if (!powered && mouse_press) begin
+            powered <= 1;
+            power_press_held <= 1;
+        end else begin
+            if (power_off)
+                powered <= 0;
+            if (mouse_buttons == 0)
+                power_press_held <= 0;
+        end
+    end
+    wire guest_reset_n = reset_n && powered;
+    wire [2:0] guest_buttons = buttons | (power_press_held ? 3'b000 : mouse_buttons);
+
     generate if (REGISTER_D_READY) begin : d_answer
         reg ready_q;
         reg [31:0] rdata_q;
         always @(posedge clk) begin
-            ready_q <= reset_n && cache_d_ready;
+            ready_q <= guest_reset_n && cache_d_ready;
             rdata_q <= cache_d_rdata;
         end
         assign d_ready = ready_q;
@@ -103,7 +131,6 @@ module wikireader_primer20k_stock_soc #(
     wire [2:0] v_index;
     wire [31:0] v_word;
     wire guest_touch_rx;
-    wire [2:0] mouse_buttons;
     wire [8:0] pointer_x, pointer_y;
     wire pointer_shown, pointer_toggle;
 `ifdef VERILATOR
@@ -137,7 +164,7 @@ module wikireader_primer20k_stock_soc #(
         assign {lcd_r, lcd_g, lcd_b} = {16{white}};
         assign {tmds_blue, tmds_green, tmds_red} = 0;
         assign mouse_buttons = 0;
-        assign {pointer_x, pointer_y, pointer_shown, pointer_toggle} = 0;
+        assign {pointer_x, pointer_y, pointer_shown, pointer_toggle, mouse_press} = 0;
         assign {ulpi_data_out, ulpi_stp} = 0;
     end else begin : no_panel
         if (USB) begin : usb
@@ -167,12 +194,12 @@ module wikireader_primer20k_stock_soc #(
                 .clk(clk), .reset(!reset_n), .report_toggle(report_toggle), .attached(attached),
                 .mouse_buttons(report_buttons), .dx(dx), .dy(dy), .touch_rx(guest_touch_rx),
                 .buttons(mouse_buttons), .half_x(pointer_x), .half_y(pointer_y),
-                .shown(pointer_shown), .pointer_toggle(pointer_toggle)
+                .shown(pointer_shown), .pointer_toggle(pointer_toggle), .press(mouse_press)
             );
         end else begin : no_usb
             assign guest_touch_rx = 1'b1;
             assign mouse_buttons = 0;
-            assign {pointer_x, pointer_y, pointer_shown, pointer_toggle} = 0;
+            assign {pointer_x, pointer_y, pointer_shown, pointer_toggle, mouse_press} = 0;
             assign {ulpi_data_out, ulpi_stp} = 0;
         end
         assign {touch_scl_low, touch_sda_low, touch_int_low, touch_reset_n} = 4'b0000;
@@ -198,10 +225,10 @@ module wikireader_primer20k_stock_soc #(
         .WIDE_FETCH(WIDE_FETCH), .PIPE_RAM_WRITE(PIPE_RAM_WRITE), .STOCK_BOOT(1), .GOWIN_RAM(GOWIN_RAM), .SD_DMA(SD_DMA), .SD_LINK(SD_LINK),
         .SHARED_REG_RAM(1), .TIMER_CHANNELS(6'b100111), .CLOCK_HZ(CLOCK_HZ), .TIMER_HZ(TIMER_HZ)
     ) soc (
-        .clk(clk), .reset_n(reset_n), .reset(fabric_reset), .led_n(led_n),
+        .clk(clk), .reset_n(guest_reset_n), .reset(fabric_reset), .led_n(led_n), .power_off(power_off),
         .scan_fetch(fetch), .scan_load(load), .scan_row_start(row_start),
         .scan_fetch_x(fetch_x), .scan_x(x), .scan_y(y), .scan_black(black),
-        .buttons(buttons | mouse_buttons), .uart_rx(uart_rx), .touch_rx(guest_touch_rx), .uart_tx(uart_tx),
+        .buttons(guest_buttons), .uart_rx(uart_rx), .touch_rx(guest_touch_rx), .uart_tx(uart_tx),
         .sd_miso(sd_miso), .sd_clk(sd_clk), .sd_mosi(sd_mosi), .sd_cs_n(sd_cs_n),
         .sd_link_strobe(sd_link_strobe), .sd_link_tx(sd_link_tx),
         .sd_link_ready(sd_link_ready), .sd_link_rx(sd_link_rx),
@@ -213,7 +240,7 @@ module wikireader_primer20k_stock_soc #(
     );
     primer_ddr3_cache #(.INDEX_BITS(CACHE_INDEX_BITS), .GOWIN_RAM(GOWIN_RAM),
                         .SAME_CLOCK(SAME_CLOCK)) cache (
-        .reset_n(reset_n), .cpu_clk(clk),
+        .reset_n(guest_reset_n), .cpu_clk(clk),
         .i_req(i_req), .i_addr(i_addr), .i_ready(i_ready), .i_rdata(i_rdata), .i_upper(i_upper),
         .d_valid(d_valid), .d_write(d_write), .d_addr(d_addr), .d_size(d_size),
         .d_wdata(d_wdata), .d_busy(d_busy), .d_store_busy(d_store_busy), .d_ready(cache_d_ready), .d_rdata(cache_d_rdata),

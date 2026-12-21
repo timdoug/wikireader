@@ -39,6 +39,8 @@ module wikireader_fabric #(
     input  wire       reset_n,
     output reg        reset,
     output wire [1:0] led_n,
+    // P63 driven high, the guest power-off request (wikireader_gpio).
+    output wire       power_off,
     input  wire       scan_fetch, scan_load, scan_row_start,
     input  wire [7:0] scan_fetch_x, scan_x, scan_y,
     output wire       scan_black,
@@ -434,6 +436,7 @@ module wikireader_fabric #(
             .sd_clk(sd_clk), .sd_mosi(sd_mosi), .sd_cs_n(sd_cs_n), .console_tx(uart_tx),
             .sdram_command(sdram_command), .irq_valid(irq_valid), .wake(wake),
             .irq_vector(irq_vector), .irq_level(irq_level), .slp_auto_wake(slp_auto_wake),
+            .power_off(power_off),
             .dma_valid(dma_valid), .dma_write(dma_write), .dma_addr(dma_addr),
             .dma_size(dma_size), .dma_wdata(dma_wdata),
             .dma_ready(dma_ready), .dma_rdata(d_rdata),
@@ -457,6 +460,7 @@ module wikireader_fabric #(
         assign irq_vector = 0;
         assign irq_level = 0;
         assign slp_auto_wake = 0;
+        assign power_off = 0;
         assign dma_valid = 0;
         assign dma_write = 0;
         assign dma_addr = 0;

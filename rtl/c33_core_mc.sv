@@ -24,7 +24,9 @@ module c33_core #(
     // step, multiplies iterate and fetch reads one halfword here.
     parameter SHIFT_REGISTERED = 0,
     parameter WIDE_FETCH = 0,
-    parameter ITERATIVE_MULTIPLY = 0
+    parameter ITERATIVE_MULTIPLY = 0,
+    // Accepted for compatibility: this core implements the PE alone.
+    parameter EXTENDED = 0
 ) (
     input  wire        clk,
     input  wire        reset,
@@ -197,6 +199,9 @@ module c33_core #(
     wire fetch_ok = fa_valid && i_ready;
     wire fetch_failed = fa_valid && !i_ready;
     wire avail = q_count != 0;
+    // The queue head flag under the name in c33_core.sv, which the board
+    // stall profiles read.
+    wire [0:0] q_valid /* verilator public_flat_rd */ = avail;
     wire [15:0] n_insn = q0;
     // On its last step, the executing instruction's prefix state is applied
     // here ahead of the registers.
@@ -1533,6 +1538,11 @@ module c33_core #(
         sleeping ? 5'd21 :
         state == S_EXEC && load_hold ? (!one_step ? 5'd18 : !(m_idx == rd || m_idx == rs) ? 5'd19 : load_age >= 2 ? 5'd20 : 5'd14) :
         state != S_WAITI ? state : fetch_failed ? 5'd1 : fa_valid ? 5'd31 : refetch ? 5'd30 : 5'd0;
+    // The step classes of profile_step in c33_core.sv that apply here,
+    // for the board stall profiles: 11 asleep, 10 waiting for an
+    // instruction, 0 any other step.
+    wire [3:0] profile_step /* verilator public_flat_rd */ =
+        sleeping ? 4'd11 : state == S_WAITI ? 4'd10 : 4'd0;
     // Fetch stream switches by kind: 1 a taken conditional branch, 2 an
     // unconditional direct one, 3 one through a register, 4 a call or
     // return from a later step, 5 an exception; bit 3 a delayed one.

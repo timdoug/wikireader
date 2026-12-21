@@ -15,7 +15,10 @@ module wikireader_gpio #(
     input wire [31:0] storage_word,
     input wire [2:0] buttons,
     output wire flash_cs_n, sd_cs_n, sd_buffer,
-    output wire key_event
+    output wire key_event,
+    // P63 driven high: the power-off request of Grifo, Linux and NuttX,
+    // which cuts the supply on the WikiReader board.
+    output wire power_off
 );
     reg [7:0] port_regs [0:87];
     (* async_reg = "true" *) reg [2:0] buttons_meta, buttons_sync;
@@ -112,6 +115,7 @@ module wikireader_gpio #(
     assign flash_cs_n = port_regs[10][2];
     assign sd_cs_n = port_regs[10][0];
     assign sd_buffer = ~port_regs[6][2] & port_regs[6][3];
+    assign power_off = port_regs[13][3] && port_regs[12][3];
 
     genvar i;
     generate for (i = 0; i < 88; i = i + 1) begin : bytes
