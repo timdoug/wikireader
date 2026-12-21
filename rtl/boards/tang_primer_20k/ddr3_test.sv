@@ -213,7 +213,7 @@ module primer_ddr3_test #(parameter integer INDEX_BITS = 10);
     // memory answers with a pattern of the line number, so the two lines
     // can be checked whatever the stores do. The rest land on the lines the
     // other ports use.
-    integer rows = 0, row_wait = 0;
+    integer rows = 0, row_wait = 0, row_clocks = 0, row_worst = 0;
     reg row_checked = 1, row_outside = 0;
     function automatic [127:0] pattern(input [20:0] line);
         pattern = {9'h1a5, 2'd3, line, 9'h1a5, 2'd2, line, 9'h1a5, 2'd1, line, 9'h1a5, 2'd0, line};
@@ -222,9 +222,14 @@ module primer_ddr3_test #(parameter integer INDEX_BITS = 10);
         v_req <= 0;
         if (row_wait != 0)
             row_wait <= row_wait - 1;
+        if (!row_checked)
+            row_clocks <= row_clocks + 1;
         if (v_req) begin
             row_checked <= 0;
+            row_clocks <= 0;
         end else if (!row_checked && v_valid == 2'b11) begin
+            if (row_clocks > row_worst)
+                row_worst <= row_clocks;
             if (row_outside && (v_data[127:0] !== pattern(v_base) ||
                                 v_data[255:128] !== pattern(v_base + 21'd1)))
                 $fatal(1, "Display row at line %h holds %h", v_base, v_data);
@@ -275,11 +280,15 @@ module primer_ddr3_test #(parameter integer INDEX_BITS = 10);
                 $fatal(1, "DDR3 byte %0d holds %h, expected %h", i, ddr[i / 16][8 * (i % 16) +: 8], model[i]);
         if (rows < 100)
             $fatal(1, "Only %0d display rows were read", rows);
+        // The HDMI scanner shows a row 1024 clocks after it asks for it.
+        if (row_worst >= 1024)
+            $fatal(1, "A display row arrived %0d clocks after its request", row_worst);
         if (writes >= stores || reads == 0 || fetches < REQUESTS / 4)
             $fatal(1, "Unexpected traffic: %0d fetches, %0d loads, %0d stores, %0d reads, %0d writes",
                    fetches, loads, stores, reads, writes);
         $display("C33 DDR3 cache matched %0d fetches, %0d loads, %0d stores and %0d display rows through %0d line reads and %0d line writes",
                  fetches, loads, stores, rows, reads, writes);
+        $display("The slowest display row arrived %0d clocks after its request", row_worst);
         $finish;
     end
 

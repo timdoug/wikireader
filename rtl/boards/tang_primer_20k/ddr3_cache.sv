@@ -239,22 +239,30 @@ module primer_ddr3_cache #(
     wire store_pending = |store_bytes;
     wire same_store_line = store_line_addr == b_line;
     wire store_wanted = b_checking && b_write && !b_filling;
-    assign store_accept = calibrated && (!store_pending || same_store_line || mailbox_available);
-    // Drain before a line read, a store to another line, or after a bounded
-    // residence time.
-    wire send_store = mailbox_available && store_pending &&
-                      ((&store_age) || engine == E_REQUEST || (store_wanted && !same_store_line));
     // A line for the display stays in the mailbox while it is copied to the
     // row buffer, so the next read waits for the copy.
     wire v_hold = v_copy[2] || (completed && mailbox_video);
-    wire send_read = mailbox_available && !store_pending && engine == E_REQUEST && calibrated && !v_hold;
+    // The display's reads go first whenever the engine leaves the mailbox
+    // free: the scanner shows a row a fixed time after asking for it, and
+    // under a steady run of fills, read aheads and stores a display read
+    // that waited for an idle engine missed that time. A display read
+    // ahead of a store drain can show the old contents of the stored line
+    // for one frame.
+    wire send_video = mailbox_available && video_state == V_WANTED && calibrated && !v_hold &&
+                      (engine == E_IDLE || engine == E_REQUEST || engine == E_AHEAD);
+    // Drain before a line read, a store to another line, or after a bounded
+    // residence time.
+    wire send_store = mailbox_available && store_pending && !send_video &&
+                      ((&store_age) || engine == E_REQUEST || (store_wanted && !same_store_line));
+    // A store to another line is taken in the clock that drains the
+    // pending one.
+    assign store_accept = calibrated && (!store_pending || same_store_line || (mailbox_available && !send_video));
+    wire send_read = mailbox_available && !store_pending && engine == E_REQUEST && calibrated &&
+                     !v_hold && !send_video;
     // A read ahead waits while the engine still holds the mailbox's last
     // line for its write.
     wire send_ahead = mailbox_available && !store_pending && ahead_state == P_WANTED &&
-                      (engine == E_IDLE || engine == E_AHEAD) && calibrated && !v_hold;
-    // The display's reads go last, while the engine is idle.
-    wire send_video = mailbox_available && !store_pending && video_state == V_WANTED &&
-                      engine == E_IDLE && ahead_state != P_WANTED && calibrated && !v_hold;
+                      (engine == E_IDLE || engine == E_AHEAD) && calibrated && !v_hold && !send_video;
 
     // ------------------------------------------------------------------
     // Control
