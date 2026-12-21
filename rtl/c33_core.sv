@@ -374,7 +374,7 @@ module c33_core #(
             end
             OP_ADD, OP_SUB, OP_ADC, OP_SBC, OP_CMP: begin
                 if (d_form == F_SP_I) begin
-                    d_imm = {20'b0, d_insn[9:0], 2'b0};
+                    d_sub = d_op == OP_SUB;
                 end else begin
                     d_wr1 = d_op != OP_CMP;
                     d_flag = FL_ARITH;
@@ -614,6 +614,26 @@ module c33_core #(
     // and stack_final marks the last one.
     wire [3:0] stack_last = push && x_op != OP_PUSH ? (special_stack ? 4'd2 : 4'd0) : rd;
     wire [3:0] stack_current = stack_reg;
+
+    // Stack addresses are word aligned. Share one carry chain across
+    // immediate adjustments, calls, pushes, pops and exception frames.
+    // For sub %sp, complement the word count and add the carry below.
+    reg [29:0] sp_delta;
+    always @* begin
+        case (xs)
+            X_EXC2: sp_delta = -30'd2;
+            X_RETI2: sp_delta = 30'd2;
+            default: case (x_cls)
+                C_SIMPLE: sp_delta = {20'b0, x_insn[9:0]} ^ {30{x_sub}};
+                C_CALL: sp_delta = -30'd1;
+                C_RET: sp_delta = 30'd1;
+                default: sp_delta = push ? -30'd1 : 30'd1;
+            endcase
+        endcase
+    end
+    wire sp_carry = xs == X_RUN && x_cls == C_SIMPLE && x_sub;
+    wire [31:0] adjusted_sp = {sp[31:2] + sp_delta + {29'b0, sp_carry}, sp[1:0]};
+
     wire d_push = d_op == OP_PUSH || d_op == OP_PUSHN || d_op == OP_PUSHS;
     wire d_special_stack = d_op == OP_PUSHS || d_op == OP_POPS;
     wire [3:0] d_stack_first = d_push || d_op == OP_POP ? d_insn[3:0] : d_special_stack ? 4'd2 : 4'd0;
@@ -1531,18 +1551,23 @@ module c33_core #(
                                 jump_keep <= 0;
                             end
                             if (x_form == F_SP_I)
-                                sp <= x_op == OP_ADD ? sp + x_imm : sp - x_imm;
-                            if ((x_op == OP_PSRSET || x_op == OP_PSRCLR) && x_insn[4:0] <= 5'd4)
-                                psr[x_insn[4:0]] <= x_op == OP_PSRSET;
+                                sp <= adjusted_sp;
+                            // Decode the five writable bits separately. A variable
+                            // index into all 32 bits keeps the reserved bits and
+                            // the user stack bank live even in the PE build.
+                            if (x_op == OP_PSRSET || x_op == OP_PSRCLR)
+                                for (integer bit_idx = 0; bit_idx <= IE; bit_idx = bit_idx + 1)
+                                    if (x_insn[4:0] == bit_idx[4:0])
+                                        psr[bit_idx] <= x_op == OP_PSRSET;
                         end
                         C_HALT: sleeping <= 1;
                         C_JPR: begin
                             tmp_pc <= x_pc + aligned_pc(x_a);
                             jump_keep <= delayed;
                         end
-                        C_CALL: sp <= sp - 32'd4;
+                        C_CALL: sp <= adjusted_sp;
                         C_RET: begin
-                            sp <= sp + 32'd4;
+                            sp <= adjusted_sp;
                             jump_keep <= delayed;
                         end
                         C_MEM: begin
@@ -1556,7 +1581,7 @@ module c33_core #(
                             end
                         end
                         C_STACK: if (!stack_noop && !x_stack_probe) begin
-                            sp <= push ? sp - 32'd4 : sp + 32'd4;
+                            sp <= adjusted_sp;
                             stack_reg <= stack_next;
                             stack_final <= stack_next == stack_last;
                         end
@@ -1568,7 +1593,7 @@ module c33_core #(
                         default: begin end
                     endcase
                     X_STACK: begin
-                        sp <= push ? sp - 32'd4 : sp + 32'd4;
+                        sp <= adjusted_sp;
                         stack_reg <= stack_next;
                         stack_final <= stack_next == stack_last;
                     end
@@ -1589,9 +1614,9 @@ module c33_core #(
                         psr <= (tmp_d & PSR_MASK) | (ext_mode ? tmp_d & 32'h0000_1000 : 32'b0);
                         if (ext_mode && tmp_d[U]) begin
                             sp <= sp_other;
-                            sp_other <= sp + 32'd8;
+                            sp_other <= adjusted_sp;
                         end else begin
-                            sp <= sp + 32'd8;
+                            sp <= adjusted_sp;
                         end
                         nmi_active <= 0;
                         resv_valid <= 0;
@@ -1603,7 +1628,7 @@ module c33_core #(
                             sp_other <= sp;
                             sp <= sp_other - 32'd8;
                         end else begin
-                            sp <= sp - 32'd8;
+                            sp <= adjusted_sp;
                         end
                         psr[U] <= 1'b0;
                         resv_valid <= 0;

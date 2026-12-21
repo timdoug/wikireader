@@ -94,6 +94,15 @@ static void build_fixture(uint32_t *irq_pc, uint32_t *nmi_pc, uint32_t *wake_pc,
     cursor = ENTRY;
     move_immediate(0, RAM_SIZE | 3);
     emit(0xa001);                     /* ld.w %sp,%r0, clears low SP bits */
+    emit(0x8400);                     /* sub %sp,0 must preserve SP */
+    emit(0x87ff);                     /* largest unsigned word count */
+    emit(0x83ff);
+    /* Only bits 0 through 4 respond, even when the low bits of the
+       immediate name a flag. Check both directions against the model. */
+    for (unsigned bit = 32; bit-- > 0;)
+        emit(0xbf40 | bit);
+    for (unsigned bit = 32; bit-- > 0;)
+        emit(0xbf80 | bit);
     for (unsigned reg = 0; reg < 16; reg++)
         move_immediate(reg, next_random());
 

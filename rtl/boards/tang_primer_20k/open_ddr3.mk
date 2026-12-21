@@ -18,16 +18,26 @@ $(OPEN_DDR3_BUILD):
 
 # The primer_late cells mark signals that reach the mapper late. They stay
 # in the netlist through LUT mapping and are replaced with wires before
-# the cells are legalized.
+# the cells are legalized. Use native LUT4s for this design. Wider LUTs
+# cost more LUT4 sites and multiplexers even after packing.
 $(OPEN_DDR3_BUILD)/synth.json: $(OPEN_DDR3_SRC)/.prepared $(filter-out $(PRIMER_FLASH_RTL),$(PRIMER_STOCK_RTL)) $(PRIMER)/open_ddr3.sv $(PRIMER)/ddr3_top.sv $(PRIMER)/late_lib.v $(PRIMER)/late_unmap.v $(DECODE) $(PRIMER_STOCK)/boot.hex $(PRIMER_STOCK)/ram.hex $(PRIMER_STOCK)/flash.stamp Makefile $(PRIMER)/open_ddr3.mk | $(OPEN_DDR3_BUILD)
-	$(YOSYS) -Q -l $(OPEN_DDR3_BUILD)/synth.log -p 'read_verilog -sv -defer -DPRIMER_OPEN_DDR3 -DPRIMER_LATE_HINTS -Ibuild -I$(OPEN_DDR3_SRC)/rtl/ddr3 $(OPEN_DDR3_RTL) $(PRIMER_STOCK_RTL) $(PRIMER)/open_ddr3.sv $(PRIMER)/ddr3_top.sv; read_verilog -lib +/gowin/cells_sim.v; read_verilog -specify -lib $(PRIMER)/late_lib.v; hierarchy -top $(OPEN_DDR3_TOP) -chparam CACHE_INDEX_BITS $(PRIMER_CACHE_INDEX_BITS) -chparam SD_DMA $(PRIMER_SD_DMA); synth_gowin -top $(OPEN_DDR3_TOP) -family gw2a -run :map_cells; techmap -map $(PRIMER)/late_unmap.v t:primer_late; clean; synth_gowin -top $(OPEN_DDR3_TOP) -family gw2a -run map_cells: -json $@'
+	$(YOSYS) -Q -l $(OPEN_DDR3_BUILD)/synth.log -p 'read_verilog -sv -defer -DPRIMER_OPEN_DDR3 -DPRIMER_LATE_HINTS -Ibuild -I$(OPEN_DDR3_SRC)/rtl/ddr3 $(OPEN_DDR3_RTL) $(PRIMER_STOCK_RTL) $(PRIMER)/open_ddr3.sv $(PRIMER)/ddr3_top.sv; read_verilog -lib +/gowin/cells_sim.v; read_verilog -specify -lib $(PRIMER)/late_lib.v; hierarchy -top $(OPEN_DDR3_TOP) -chparam CACHE_INDEX_BITS $(PRIMER_CACHE_INDEX_BITS) -chparam SD_DMA $(PRIMER_SD_DMA); synth_gowin -top $(OPEN_DDR3_TOP) -family gw2a -nowidelut -run :map_cells; techmap -map $(PRIMER)/late_unmap.v t:primer_late; clean; synth_gowin -top $(OPEN_DDR3_TOP) -family gw2a -run map_cells: -json $@'
 
 $(OPEN_DDR3_BUILD)/pins.cst: $(OPEN_DDR3_SRC)/.prepared $(PRIMER)/primer.cst $(PRIMER)/touch.cst $(PRIMER)/hdmi.cst $(PRIMER)/usb.cst | $(OPEN_DDR3_BUILD)
 	cat $(PRIMER)/primer.cst $(PRIMER)/touch.cst $(PRIMER)/hdmi.cst $(PRIMER)/usb.cst > $@
 	awk '/^IO_.*"ddr_/{gsub("ddr_rst_n", "ddr_reset_n"); print}' $(OPEN_DDR3_SRC)/synth/gowin-ddr3-test/gowin-ddr3-test.cst >> $@
 
-$(OPEN_DDR3_BUILD)/routed.json: $(OPEN_DDR3_BUILD)/synth.json $(OPEN_DDR3_BUILD)/pins.cst $(PRIMER)/open_ddr3.sdc
-	$(NEXTPNR) $(OPEN_DDR3_PNR_FLAGS) --device "$(PRIMER_PART)" --vopt family=$(PRIMER_FAMILY) --vopt cst=$(OPEN_DDR3_BUILD)/pins.cst --sdc $(word 3,$^) --json $< --write $@ --log $(OPEN_DDR3_BUILD)/route.log --report $(OPEN_DDR3_BUILD)/timing.json
+OPEN_DDR3_PNR_INPUTS := $(OPEN_DDR3_BUILD)/synth.json $(OPEN_DDR3_BUILD)/pins.cst $(PRIMER)/open_ddr3.sdc
+OPEN_DDR3_PNR = $(NEXTPNR) $(OPEN_DDR3_PNR_FLAGS) --device "$(PRIMER_PART)" --vopt family=$(PRIMER_FAMILY) \
+	--vopt cst=$(OPEN_DDR3_BUILD)/pins.cst --sdc $(PRIMER)/open_ddr3.sdc --json $(OPEN_DDR3_BUILD)/synth.json
+
+# Count packed resources, including carry chains, without placing or routing.
+.PHONY: primer-open-ddr3-util
+primer-open-ddr3-util: $(OPEN_DDR3_PNR_INPUTS)
+	$(OPEN_DDR3_PNR) --pack-only
+
+$(OPEN_DDR3_BUILD)/routed.json: $(OPEN_DDR3_PNR_INPUTS)
+	$(OPEN_DDR3_PNR) --write $@ --log $(OPEN_DDR3_BUILD)/route.log --report $(OPEN_DDR3_BUILD)/timing.json
 
 $(OPEN_DDR3_BUILD)/wikireader.fs: $(OPEN_DDR3_BUILD)/routed.json $(PRIMER)/ddr3_fuses.py $(PRIMER)/apicula-sstl15.patch
 	$(GOWIN_PACK) --sspi_as_gpio -d $(PRIMER_FAMILY) -o $@ $<

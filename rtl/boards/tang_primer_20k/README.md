@@ -278,20 +278,48 @@ with `-b tangprimer20k`. A design built for another CPU clock runs the
 console at a scaled rate, such as 46080 baud at 48 MHz, which `--speed`
 also sets.
 
-The design routed and packed with the source-built tools, the
-16 KiB cache, SD DMA and the boot flash built with `SERIAL_NUMBER=OpenWikiReader`.
-The table reports nextpnr's post-route timing estimates.
+#### Measuring logic usage
 
-| CPU / memory clock | CPU path maximum | Controller path maximum | LUT4s of 20,736 | Block RAMs of 46 |
+From `rtl/`, with the flash, toolchain and controller paths set as above,
+run `make primer-open-ddr3-util` to see nextpnr's packed resource counts.
+This skips placement and routing, so it doesn't check timing.
+
+The pipelined core decodes the five possible PSRSET and PSRCLR writes
+individually. With a variable write index into the full PSR, Yosys kept
+reserved bits and the second stack pointer in the PE build. Stack
+adjustments now share a word adder across immediate adds and subtracts,
+calls, returns, pushes, pops and exception frames.
+
+All three builds include the guest power switch, HDMI, USB, SD DMA,
+the 16 KiB cache and the boot flash built with `SERIAL_NUMBER=OpenWikiReader`.
+
+| Pipelined core | LUT4s of 20,736 | Flip-flops | ALUs | Block RAMs |
 | --- | ---: | ---: | ---: | ---: |
-| 60 / 97.875 MHz | 62.81 MHz | 124.25 MHz | 16,946 | 32 |
+| Before | 17,008 | 5,771 | 2,276 | 32 |
+| PSR and stack changes | 15,953 | 5,715 | 2,072 | 32 |
+| PSR and stack changes with `-nowidelut` (default) | 15,062 | 5,715 | 2,080 | 32 |
 
-The build uses router1 with seed 3 and heap timing weight 25. The USB
-clock routed at 112.93 MHz and the pixel clock at 140.63 MHz. Seed 1
-routed the CPU at 59.99 MHz, and seed 2 found no legal placement. The
-longest CPU paths run
-inside the core, from the branch word to the next program counter. The
-image uses some general routing on the memory clock.
+The open DDR3 build passes `-nowidelut` to Yosys. This avoids mapping
+functions to five- through eight-input LUTs built from multiple LUT4s and
+dedicated multiplexers. With router1, seed 3 and heap timing weight 25,
+the updated core reached 57.78 MHz with wide LUTs and 66.13 MHz with
+`-nowidelut`. The longest CPU path in the latter build runs from the
+address generator's base selection to the internal RAM write enable.
+
+| Clock | Target | Post-route maximum |
+| --- | ---: | ---: |
+| CPU | 60 MHz | 66.13 MHz |
+| DDR3 controller | 97.875 MHz | 125.02 MHz |
+| USB | 60 MHz | 90.37 MHz |
+| Pixel | 36 MHz | 139.20 MHz |
+
+These are nextpnr estimates for one placement. The Dock measurements
+below predate the PSR, stack and mapping changes. The earlier build
+without the guest power switch used 16,946 LUT4s and 32 block RAMs.
+Its CPU reached 62.81 MHz with seed 3 and 59.99 MHz with seed 1.
+Seed 2 couldn't place it.
+
+#### Board timing and peripherals
 
 A data access through the cache completes from a register one clock
 after the tag compare. The core advances its pipeline on the data ready
