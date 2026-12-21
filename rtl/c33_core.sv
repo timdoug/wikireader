@@ -367,8 +367,13 @@ module c33_core #(
                         d_sprel = d_form == F_R_LSPPIB || d_form == F_LSPPIB_R;
                         if (d_sprel)
                             d_imm = d_ext_count == 0 ? d_imm6_unsigned << d_width : d_imm6_unsigned;
-                        else if (d_postinc)
-                            d_imm = 0;
+                        else if (d_postinc) begin
+                            // The ALU writes back base + width. The address
+                            // and alignment checks use the original base.
+                            d_imm = 32'd1 << d_width;
+                            d_lhs_b = 1;
+                            d_rhs_imm = 1;
+                        end
                     end
                 endcase
             end
@@ -533,7 +538,7 @@ module c33_core #(
             11: special_value = DBBR;
             12: special_value = 32'b0;
             13: special_value = user ? sp : sp_other;
-            14: special_value = user ? sp_other : sp;
+            14: special_value = EXTENDED ? (user ? sp_other : sp) : 32'b0;
             default: special_value = x_pc + 32'd2;
         endcase
     end
@@ -662,7 +667,7 @@ module c33_core #(
     reg [3:0] irq_level_q;
     wire take_irq = x_go && boundary && !take_nmi && irq_above && !irq_hold && psr[IE];
     wire [31:0] data_base = x_sprel ? sp : x_b;
-    wire [1:0] data_low = data_base[1:0] + x_imm[1:0];
+    wire [1:0] data_low = data_base[1:0] + (x_postinc ? 2'd0 : x_imm[1:0]);
     wire misaligned = x_cls == C_MEM && ((x_size != BYTE && data_low[0]) ||
                                          (x_size == WORD && data_low[1]));
 
@@ -963,7 +968,8 @@ module c33_core #(
             B_TTBR: ag_base_value = ttbr;
             // The exception frame is on the supervisor stack in either mode.
             B_SSP: ag_base_value = user ? sp_other : sp;
-            B_TMP: ag_base_value = tmp_pc;
+            // Only the MMU probes the exception handler before entry.
+            B_TMP: ag_base_value = EXTENDED ? tmp_pc : 32'b0;
             default: ag_base_value = DBBR;
         endcase
     end
@@ -989,11 +995,11 @@ module c33_core #(
                 step_offset = 32'd8;
             end
             X_EXCP1, X_EXC1: begin
-                step_base = B_SSP;
+                step_base = EXTENDED ? B_SSP : B_SP;
                 step_offset = -32'd4;
             end
             X_EXCP2, X_EXC2: begin
-                step_base = B_SSP;
+                step_base = EXTENDED ? B_SSP : B_SP;
                 step_offset = -32'd8;
             end
             X_EXCPH: step_base = B_TMP;
@@ -1004,7 +1010,7 @@ module c33_core #(
         case (d_cls)
             C_MEM, C_BIT: begin
                 d_base = d_sprel ? B_SP : B_XB;
-                d_offset = d_imm;
+                d_offset = d_postinc ? 32'b0 : d_imm;
             end
             C_CALL: d_offset = -32'd4;
             C_STACK: d_offset = !d_stack_probe ? (d_push ? -32'd4 : 32'd0) :
@@ -1066,8 +1072,7 @@ module c33_core #(
                                       (x_cls == C_SHIFT && !SHIFT_REGISTERED))) || xs == X_SHIFT;
     wire w1_en = fire && w1_select;
     wire [3:0] w1_idx = xs == X_RUN && x_cls == C_MEM ? rs : rd;
-    wire [31:0] w1_data = xs == X_SHIFT || x_cls == C_SHIFT ? shift_out :
-                          x_cls == C_MEM ? x_b + (32'd1 << x_size) : x_result;
+    wire [31:0] w1_data = xs == X_SHIFT || x_cls == C_SHIFT ? shift_out : x_result;
     wire w2_en /* verilator public_flat_rd */ = m_done && m_dest == M_GPR;
     wire [3:0] w2_idx = m_idx;
 
@@ -1457,8 +1462,8 @@ module c33_core #(
                     irq_ack <= 1;
                     exc_return <= x_pair ? {x_pc[31:2], 2'b00} : x_pc;
                     x_valid <= 0;
-                end else if (late_fault || x_ifault || x_privileged ||
-                             (x_cls != C_EXC && !misaligned)) begin
+                end else if (EXTENDED && (late_fault || x_ifault || x_privileged ||
+                                          (x_cls != C_EXC && !misaligned))) begin
                     // A page fault or privilege violation restarts the
                     // instruction from the first prefix, or a delayed
                     // transfer whose slot faults from the transfer.

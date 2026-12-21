@@ -190,6 +190,7 @@ module wikireader_fabric #(
     wire [13:0] p_slot = ram_slot(p_addr, ivram_area0);
     wire p_ram = p_slot[13];
     wire p_external = external(p_addr);
+    wire io_accept = p_accept && !p_ram && !p_external;
     assign c_d_busy = (c_d_write ? ext_d_store_busy : ext_d_busy) || dma_grant || dma_outstanding;
     assign c_d_ready = any_ready && !pend_dma;
     assign c_d_early = ext_d_early && !pend_dma;
@@ -229,7 +230,7 @@ module wikireader_fabric #(
                 pend_dma <= dma_grant;
             end
             ram_ready <= p_accept && p_ram;
-            io_strobe <= p_accept && !p_ram && !p_external;
+            io_strobe <= io_accept;
             io_ready <= io_strobe;
         end
     end
@@ -263,7 +264,6 @@ module wikireader_fabric #(
     wire [31:0] a_word;
     reg [1:0] a_bank;
     reg i_ram, i_ext, i_rom, i_none, i_half;
-    reg [7:0] i_rom_index;
     wire [31:0] rom_word;
     assign ext_i_req = c_i_req && external(c_i_addr);
     assign ext_i_addr = c_i_addr[24:0];
@@ -276,7 +276,6 @@ module wikireader_fabric #(
     always @(posedge clk) begin
         a_bank <= video_take ? video_slot[12:11] : i_slot[12:11];
         i_half <= c_i_addr[1];
-        i_rom_index <= c_i_addr[9:2];
         i_ram <= c_i_req && !video_take && i_slot[13];
         i_ext <= external(c_i_addr);
         i_rom <= c_i_req && i_rom_selected;
@@ -421,9 +420,14 @@ module wikireader_fabric #(
     wire [31:0] boot_io_data;
     wire [31:0] reset_entry = STOCK_BOOT ? 32'h00c00400 : 32'h00000400;
     generate if (STOCK_BOOT) begin : stock
-        reg [31:0] boot_rom [0:255];
+        // Select the single ROM port when the request is accepted. On
+        // the next clock io_strobe stalls a competing instruction fetch.
+        (* ram_style = "block" *) reg [31:0] boot_rom [0:255];
+        reg [31:0] rom_q;
         initial $readmemh("build/primer-stock/boot.hex", boot_rom);
-        assign rom_word = boot_rom[io_strobe ? io_addr[9:2] : i_rom_index];
+        always @(posedge clk)
+            rom_q <= boot_rom[io_accept ? p_addr[9:2] : c_i_addr[9:2]];
+        assign rom_word = rom_q;
         wikireader_boot_io #(.RUNTIME_IO(RUNTIME_IO), .SD_DMA(SD_DMA), .SD_LINK(SD_LINK), .FAST_SCK(FAST_SCK),
                              .CLOCK_HZ(CLOCK_HZ), .TIMER_HZ(TIMER_HZ),
                              .SHARED_STORAGE(SHARED_REG_RAM), .TIMER_CHANNELS(TIMER_CHANNELS)) boot_io (

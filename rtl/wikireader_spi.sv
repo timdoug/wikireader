@@ -56,7 +56,9 @@ module wikireader_spi #(
                            32'hffffffff >> (5'd31 - rx_mask[14:10]);
 
     assign sck = ctl[8] ^ (shifting && trailing);
-    assign mosi = shifting ? tx_shift[31] : 1'b1;
+    // Serial-only builds shift the unaligned word past a fixed tap for
+    // the whole character. The parallel link needs the top byte aligned.
+    assign mosi = shifting ? (FAST_LINK ? tx_shift[31] : tx_shift[last_bit]) : 1'b1;
     always @* begin
         rdata = 0;
         if (clock_enable) begin
@@ -113,7 +115,7 @@ module wikireader_spi #(
 
             if (launch) begin
                 queued <= 0;
-                tx_shift <= queued_data << (5'd31 - ctl[14:10]);
+                tx_shift <= FAST_LINK ? queued_data << (5'd31 - ctl[14:10]) : queued_data;
                 rx_shift <= 0;
                 last_bit <= ctl[14:10];
                 bit_index <= 0;
