@@ -265,8 +265,10 @@ module kv260_wikireader #(
 
     reg [8:0] sd_buffer_word;
     reg [31:0] sd_buffer_wdata;
+    // Power-off cuts the card supply on a WikiReader, so the card starts
+    // from power-up at the next boot.
     kv260_sd_card card (
-        .clk(clk), .reset(reset || !run), .sck(sd_clk), .mosi(sd_mosi), .cs_n(sd_cs_n),
+        .clk(clk), .reset(reset || !run || !guest_on), .sck(sd_clk), .mosi(sd_mosi), .cs_n(sd_cs_n),
         .link_strobe(sd_link_strobe), .link_tx(sd_link_tx),
         .link_ready(sd_link_ready), .link_rx(sd_link_rx),
         .miso(sd_miso), .blocks(sd_blocks), .writable(sd_writable),
