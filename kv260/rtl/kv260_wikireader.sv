@@ -214,6 +214,7 @@ module kv260_wikireader #(
     wire [20:0] app_line = {app_addr[24], app_addr[22:3]};
     kv260_l2 #(.ADDR_BITS(ADDR_BITS)) ddr (
         .clk(mem_clk), .reset(!mem_resetn), .ram_base(base_axi),
+        .wt_first(21'b0), .wt_end(21'b0),
         .app_cmd_ready(app_cmd_ready), .app_wr_ready(app_wr_ready),
         .app_cmd_en(app_cmd_en), .app_wr_en(app_wr_en), .app_cmd(app_cmd),
         .app_line(app_line), .app_wdata(app_wdata), .app_mask(app_mask),

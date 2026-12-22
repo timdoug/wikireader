@@ -58,6 +58,10 @@
 //   0x0048  nominal fabric frequency in Hz
 //   0x004c  AXI error responses from the PS DDR
 //   0x0050  guest RAM size in MiB, 1-2048 (2048 after reset)
+//   0x0054  write-through range: offset in guest RAM of the first byte,
+//           16-byte aligned (kv260_l2.sv)
+//   0x0058  write-through range: offset of the byte after the last; the
+//           range is empty after reset
 module kv260_c33_linux #(
     parameter integer CLOCK_HZ = 140000000,
     // The guest's MCLK, the 16-bit timers' rate.
@@ -150,6 +154,7 @@ module kv260_c33_linux #(
     localparam [31:0] RAM_BASE = 32'h1000_0000;
     // 2 GiB of 16-byte lines.
     localparam integer LINE_BITS = 27;
+    reg [LINE_BITS-1:0] wt_first, wt_end;
 
     reg fabric_reset = 1;
     always @(posedge clk)
@@ -312,6 +317,7 @@ module kv260_c33_linux #(
     wire [31:0] axi_errors;
     kv260_l2 #(.ADDR_BITS(ADDR_BITS), .LINE_BITS(LINE_BITS)) l2 (
         .clk(clk), .reset(fabric_reset), .ram_base(ram_base),
+        .wt_first(wt_first), .wt_end(wt_end),
         .app_cmd_ready(app_cmd_ready), .app_wr_ready(app_wr_ready),
         .app_cmd_en(app_cmd_en), .app_wr_en(app_wr_en), .app_cmd(app_cmd),
         .app_line(app_line), .app_wdata(app_wdata), .app_mask(app_mask),
@@ -682,6 +688,8 @@ module kv260_c33_linux #(
             device_tree <= 0;
             ram_base <= 0;
             ram_mib <= 12'd2048;
+            wt_first <= 0;
+            wt_end <= 0;
             input_lines <= 0;
             aw_have <= 0;
             w_have <= 0;
@@ -710,6 +718,8 @@ module kv260_c33_linux #(
                     14'h0005: ram_base[31:0] <= w_data;
                     14'h0006: ram_base[63:32] <= w_data;
                     14'h0014: ram_mib <= w_data[11:0];
+                    14'h0015: wt_first <= w_data[LINE_BITS+3:4];
+                    14'h0016: wt_end <= w_data[LINE_BITS+3:4];
                     14'h0007: input_lines <= w_data[4:0];
                     14'h0009: begin
                         push_data <= w_data[7:0];
@@ -753,6 +763,8 @@ module kv260_c33_linux #(
                     14'h0012: s_axi_rdata <= CLOCK_HZ;
                     14'h0013: s_axi_rdata <= axi_errors;
                     14'h0014: s_axi_rdata <= {20'b0, ram_mib};
+                    14'h0015: s_axi_rdata <= {1'b0, wt_first, 4'b0};
+                    14'h0016: s_axi_rdata <= {1'b0, wt_end, 4'b0};
                     default: s_axi_rdata <= 0;
                 endcase
             end

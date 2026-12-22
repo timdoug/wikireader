@@ -48,6 +48,8 @@ extern "C" {
 #define C33_REG_CLOCK_HZ	0x48
 #define C33_REG_AXI_ERRORS	0x4c
 #define C33_REG_RAM_MIB		0x50
+#define C33_REG_WT_FIRST	0x54
+#define C33_REG_WT_END		0x58
 
 #define C33_ID			0x4c333343u
 

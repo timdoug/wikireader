@@ -6,7 +6,7 @@
 // tools drive both:
 //
 //   linux-test -k VMLINUX -d DTB [-b DISK] [-r] [-x] [-c] [-m MIB] [-n CLOCKS]
-//              [-f CLOCKS [-F]]
+//              [-f CLOCKS [-F]] [-w]
 //     -k  kernel ELF, each segment loaded at the segment's physical address
 //     -d  flattened device tree; the tree's memory node is set to the guest RAM
 //         size, and it is placed 4 MiB below the top of guest RAM
@@ -22,6 +22,13 @@
 //         only while the forwarded access slot is empty
 //     -F  with -f, copy without the hold bit, which deadlocks once a
 //         forwarded load waits behind the copy
+//     -w  write the framebuffer through to the PS DDR (kv260_l2.sv), as
+//         c33-linuxd does for the display controller
+//   The framebuffer in the DDR model is compared with the framebuffer read
+//   through the window, which passes through the caches, when the guest
+//   prints FB-CHECK on the console, which ends the run, or at the end of
+//   the run. With -w the two match; without it, stores still in the
+//   second-level cache differ.
 //   The console is stdin and stdout. LINUX_TEST_PROGRESS=N prints the
 //   clock count and the last retired PC every N clocks on stderr.
 //
@@ -441,7 +448,7 @@ int forward()
 void usage(const char *argv0)
 {
     std::fprintf(stderr, "usage: %s -k VMLINUX -d DTB [-b DISK] [-r] [-x] [-c] [-m MIB] [-n CLOCKS] "
-                 "[-f CLOCKS [-F]]\n", argv0);
+                 "[-f CLOCKS [-F]] [-w]\n", argv0);
     std::exit(2);
 }
 } // namespace
@@ -449,11 +456,11 @@ void usage(const char *argv0)
 int main(int argc, char **argv)
 {
     const char *kernel = nullptr, *dtb_path = nullptr, *disk = nullptr;
-    bool readonly = false, extended = false, fb_hold = true;
+    bool readonly = false, extended = false, fb_hold = true, write_through = false;
     unsigned long long limit = 0, fb_every = 0;
     unsigned ram_mib = 2048;
     int opt;
-    while ((opt = getopt(argc, argv, "k:d:b:rxcm:n:f:F")) != -1) {
+    while ((opt = getopt(argc, argv, "k:d:b:rxcm:n:f:Fw")) != -1) {
         switch (opt) {
         case 'k': kernel = optarg; break;
         case 'd': dtb_path = optarg; break;
@@ -465,6 +472,7 @@ int main(int argc, char **argv)
         case 'n': limit = std::strtoull(optarg, nullptr, 0); break;
         case 'f': fb_every = std::strtoull(optarg, nullptr, 0); break;
         case 'F': fb_hold = false; break;
+        case 'w': write_through = true; break;
         default: usage(argv[0]);
         }
     }
@@ -511,6 +519,10 @@ int main(int argc, char **argv)
     s.lite_write(C33_REG_RAM_LOW, uint32_t(ram_physical));
     s.lite_write(C33_REG_RAM_HIGH, uint32_t(ram_physical >> 32));
     s.lite_write(C33_REG_RAM_MIB, ram_mib);
+    if (write_through) {
+        s.lite_write(C33_REG_WT_FIRST, image.framebuffer - guest_base);
+        s.lite_write(C33_REG_WT_END, image.framebuffer - guest_base + C33_FRAMEBUFFER_SIZE);
+    }
     guest_ram = uint64_t(ram_mib) << 20;
     const uint32_t control = C33_CONTROL_RUN | (extended ? C33_CONTROL_EXTENDED : 0) | C33_CONTROL_FORWARD_IRQ |
                              C33_CONTROL_CONSOLE_IRQ | C33_CONTROL_STOP_IRQ;
@@ -584,6 +596,12 @@ int main(int argc, char **argv)
                 if (!(v & 0x100))
                     break;
                 std::fputc(int(v & 0xff), stdout);
+                // FB-CHECK on the console: compare the framebuffer now.
+                static const char marker[] = "FB-CHECK";
+                static unsigned matched;
+                matched = char(v) == marker[matched] ? matched + 1 : char(v) == marker[0];
+                if (matched == sizeof marker - 1)
+                    stop = "FB-CHECK";
             }
             std::fflush(stdout);
         }
@@ -620,5 +638,19 @@ int main(int argc, char **argv)
     if (fb_every)
         std::fprintf(stderr, "linux-test: %u framebuffer slices copied, %u skipped for a forwarded access\n",
                      fb_slices, fb_skipped);
+    {
+        static uint8_t cached[C33_FB_HEIGHT * C33_FB_STRIDE];
+        const uint32_t fb = image.framebuffer - guest_base;
+        unsigned differ = 0, nonzero = 0;
+        s.window_read(fb, cached, sizeof cached);
+        for (size_t i = 0; i < sizeof cached; i += 16) {
+            const uint8_t *d = s.ddr(ram_physical + fb + i);
+            differ += std::memcmp(d, cached + i, 16) != 0;
+            for (unsigned j = 0; j < 16; ++j)
+                nonzero += cached[i + j] != 0;
+        }
+        std::fprintf(stderr, "linux-test: framebuffer: %u nonzero bytes, %u of %zu 16-byte words differ "
+                     "between the DDR and the caches\n", nonzero, differ, sizeof cached / 16);
+    }
     return status;
 }

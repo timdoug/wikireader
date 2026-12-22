@@ -14,6 +14,15 @@
 // memory through the first-level cache's port, so they see this cache's
 // contents.
 //
+// Stores to lines wt_first up to, not including, wt_end are written
+// through: each goes to memory as one AXI beat with its byte strobes, a
+// cached copy of the line is updated without being marked dirty, and a
+// miss allocates nothing. Memory then holds every store to the range, so
+// a reader of the PS DDR, such as the display controller scanning out a
+// framebuffer, sees the guest's stores without the cache. A store to the
+// range waits only for the address and data handshakes; a later fill
+// waits for every write response, as for a write-back.
+//
 // The guest RAM is a physically contiguous buffer at ram_base, set by the
 // ARM before the CPU runs. The cache keeps its contents across a guest
 // reset, which leaves the guest's memory as it was, and clears its tags on
@@ -25,6 +34,7 @@ module kv260_l2 #(
 ) (
     input  wire                 clk, reset,
     input  wire [63:0]          ram_base,
+    input  wire [LINE_BITS-1:0] wt_first, wt_end,
 
     // Application port from primer_ddr3_cache.
     output wire                 app_cmd_ready, app_wr_ready,
@@ -69,7 +79,8 @@ module kv260_l2 #(
     output reg  [31:0]          errors,
     output reg  [31:0]          misses, writebacks, reads, writes
 );
-    assign m_axi_awlen = 8'd3;
+    reg wt_send;
+    assign m_axi_awlen = wt_send ? 8'd0 : 8'd3;
     assign m_axi_arlen = 8'd3;
     assign m_axi_awsize = 3'd4;
     assign m_axi_arsize = 3'd4;
@@ -79,11 +90,11 @@ module kv260_l2 #(
     assign m_axi_arcache = 4'b0011;
     assign m_axi_awprot = 3'b010;
     assign m_axi_arprot = 3'b010;
-    assign m_axi_wstrb = 16'hffff;
+    assign m_axi_wstrb = wt_send ? req_strb : 16'hffff;
     assign m_axi_bready = 1'b1;
     assign m_axi_rready = 1'b1;
 
-    localparam [3:0] S_CLEAR = 0, S_IDLE = 1, S_LOOKUP = 2, S_WB_READ = 4,
+    localparam [3:0] S_CLEAR = 0, S_IDLE = 1, S_LOOKUP = 2, S_WT_SEND = 3, S_WB_READ = 4,
                      S_WB_SEND = 5, S_FILL_ADDR = 6, S_FILL_DATA = 7, S_FILL_DONE = 8,
                      S_RELOOK = 9;
     reg [3:0] state;
@@ -100,6 +111,7 @@ module kv260_l2 #(
     wire [11:0] req_set = req_line[13:2];
     wire [TAG_BITS-1:0] req_tag = req_line[LINE_BITS-1:14];
     wire [1:0] req_word = req_line[1:0];
+    reg req_wt;
 
     // ------------------------------------------------------------------
     // Tags: a word a set, {lru[2:0], way 3 .. way 0}, each way
@@ -183,7 +195,8 @@ module kv260_l2 #(
                 tag_din = tag_q;
                 tag_din[TAG_WORD-1 -: 3] = touch(tag_q[TAG_WORD-1 -: 3], hit_way);
                 if (req_write) begin
-                    tag_din[WAY_BITS*hit_way + TAG_BITS] = 1'b1;
+                    if (!req_wt)
+                        tag_din[WAY_BITS*hit_way + TAG_BITS] = 1'b1;
                     d_we[hit_way] = 1;
                 end
             end
@@ -209,11 +222,12 @@ module kv260_l2 #(
     assign app_cmd_ready = state == S_IDLE;
     assign app_wr_ready = state == S_IDLE;
     reg [1:0] send_beat;
-    assign m_axi_wdata = writeback[send_beat];
-    assign m_axi_wlast = send_beat == 2'd3;
+    assign m_axi_wdata = wt_send ? req_wdata : writeback[send_beat];
+    assign m_axi_wlast = wt_send || send_beat == 2'd3;
     reg [7:0] writes_out;
     wire [63:0] fill_address = ram_base + {{(60-LINE_BITS){1'b0}}, req_tag, req_set, 6'b0};
     wire [63:0] victim_address = ram_base + {{(60-LINE_BITS){1'b0}}, victim_tag, req_set, 6'b0};
+    wire [63:0] word_address = ram_base + {{(60-LINE_BITS){1'b0}}, req_line, 4'b0};
 
     always @(posedge clk) begin
         if (reset) begin
@@ -222,6 +236,7 @@ module kv260_l2 #(
             m_axi_awvalid <= 0;
             m_axi_wvalid <= 0;
             m_axi_arvalid <= 0;
+            wt_send <= 0;
             writes_out <= 0;
             errors <= 0;
             misses <= 0;
@@ -247,10 +262,17 @@ module kv260_l2 #(
                     req_line <= app_line;
                     req_wdata <= app_wdata;
                     req_strb <= ~app_mask;
+                    req_wt <= app_cmd == 3'b000 && app_line >= wt_first && app_line < wt_end;
                     state <= S_LOOKUP;
                 end
                 S_LOOKUP: begin
-                    if (hit) begin
+                    if (req_wt) begin
+                        m_axi_awaddr <= word_address[ADDR_BITS-1:0];
+                        m_axi_awvalid <= 1;
+                        m_axi_wvalid <= 1;
+                        wt_send <= 1;
+                        state <= S_WT_SEND;
+                    end else if (hit) begin
                         state <= S_IDLE;
                     end else begin
                         misses <= misses + 1'b1;
@@ -274,6 +296,16 @@ module kv260_l2 #(
                         m_axi_wvalid <= 1;
                         send_beat <= 0;
                         state <= S_WB_SEND;
+                    end
+                end
+                S_WT_SEND: begin
+                    if (m_axi_awvalid && m_axi_awready)
+                        m_axi_awvalid <= 0;
+                    if (m_axi_wvalid && m_axi_wready)
+                        m_axi_wvalid <= 0;
+                    if (!(m_axi_awvalid && !m_axi_awready) && !(m_axi_wvalid && !m_axi_wready)) begin
+                        wt_send <= 0;
+                        state <= S_IDLE;
                     end
                 end
                 S_WB_SEND: begin

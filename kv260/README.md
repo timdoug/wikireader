@@ -634,6 +634,14 @@ the slot holds the store and later forwarded accesses wait. Other window
 accesses set bit 5 of the control register first, which holds new
 forwarded accesses, and go ahead only while the slot is empty.
 
+The second-level cache writes back, so stores from the guest reach the PS
+DDR late. Registers `0x54` and `0x58` give a range of guest RAM that the
+cache writes through: each store goes to memory as one AXI beat with the
+byte strobes, a cached copy of the line is updated without being marked
+dirty, and a miss does not allocate a line. The first-level cache writes
+every store through already. With the framebuffer in the range, the PS DDR
+holds the current image for other readers, such as the display controller.
+
 The ARM's loader writes the kernel and the device tree through the window
 while the core is held in reset, then the tree's address and the entry
 point, which the boot ROM loads into `%r7` and jumps to. The register
@@ -656,13 +664,17 @@ kv260/tools/mmu-test.py --disk root.img --emulator kv260/build/linux-test \
 every N clocks. `-f N` copies 16 framebuffer rows through the window every
 N clocks under the hold bit, the way `c33-linuxd -w` does; with `-F` as
 well, the copies are made without the hold bit, and the window read times
-out at the first forwarded load of the boot.
+out at the first forwarded load of the boot. `-w` sets the write-through
+range to the framebuffer, the way `c33-linuxd -o` does. The framebuffer
+in the DDR model is compared with the framebuffer read through the window
+when the guest prints `FB-CHECK` on the console, which ends the run, or at
+the end of the run, and the count of 16-byte words that differ is printed.
 
 ### On the board
 
 `make -C kv260 fpga-linux` builds `kv260-c33-linux.bit.bin` in the Vivado
 VM (`fpga/linux.tcl`), with the machine at 130 MHz (`LINUX_CLOCK_HZ`):
-setup slack 0.159 ns, 12.9k LUTs, 26 block RAM tiles and 33 UltraRAMs.
+setup slack 0.004 ns, 13.0k LUTs, 26 block RAM tiles and 33 UltraRAMs.
 The translation unit answers each port from a one-entry micro-TLB, so the
 critical path is the core's own: stack pointer, address adder, one page
 compare, exception decision, next fetch address. On the board, the driver allocates the guest RAM
