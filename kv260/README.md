@@ -709,6 +709,28 @@ sudo c33-linuxd -x -k vmlinux -d kv260.dtb -b root.img
 `-t TAP` connects the network device to an existing TAP interface. For
 more guest RAM, load the module with `ram_mib=N`; CMA must hold it.
 
+NetworkManager on the board shares its connection with a TAP interface: it
+runs a DHCP and DNS server on the interface and translates the addresses of
+the guest. The connection is started by hand after a reboot of the board,
+and `nmcli con down c33` stops the sharing.
+
+```sh
+sudo nmcli con add type tun ifname c33tap0 con-name c33 mode tap \
+	ipv4.method shared ipv4.addresses 10.42.33.1/24 ipv6.method disabled autoconnect no
+sudo nmcli con up c33
+sudo c33-linuxd -x -t c33tap0 -k vmlinux -d kv260.dtb -b linux.img
+```
+
+The ELF image starts a DHCP client on `eth0` and has `ip`, `ifconfig`,
+`route`, `ping`, `nslookup` and `wget`. `wget` fetches `https` pages without
+verifying certificates. IPv6 is off in the kernel.
+`tools/board-net-test.py` checks the lease, pings and transfers in both
+directions against the board, and with `--internet` a name lookup and a page:
+
+```sh
+sudo kv260/tools/board-net-test.py --disk linux.img --internet example.com
+```
+
 `-w` shows the framebuffer in an SDL window, and keys and the pointer in
 the window go to the virtio keyboard and an absolute virtio pointer, so
 the pointer in the guest follows the pointer on the host. The framebuffer is copied through the
