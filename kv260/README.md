@@ -317,7 +317,7 @@ must have at least 32 MiB of it (`CmaTotal` in `/proc/meminfo`); Ubuntu
 `kv260-wikireader.bit.bin` to the board, then:
 
 ```sh
-sudo apt install build-essential libsdl2-dev device-tree-compiler linux-headers-$(uname -r)
+sudo apt install build-essential libsdl2-dev libdrm-dev device-tree-compiler linux-headers-$(uname -r)
 cd arm && make && sudo make install BITSTREAM=../kv260-wikireader.bit.bin
 sudo xmutil unloadapp
 sudo xmutil loadapp kv260-wikireader
@@ -692,13 +692,13 @@ sudo c33-linuxd -x -k vmlinux -d kv260.dtb -b root.img
 `-t TAP` connects the network device to an existing TAP interface. For
 more guest RAM, load the module with `ram_mib=N`; CMA must hold it.
 
-`-w` shows the framebuffer in an SDL window, and the window's keyboard and
-pointer become the virtio keyboard and an absolute virtio pointer, so the
-guest's pointer follows the host's. The framebuffer is copied through the
+`-w` shows the framebuffer in an SDL window, and keys and the pointer in
+the window go to the virtio keyboard and an absolute virtio pointer, so
+the pointer in the guest follows the pointer on the host. The framebuffer is copied through the
 window port 16 rows at a time between services of the machine, under the
 hold bit, once every 100 ms, and the window is redrawn when the copy has
 changed. A whole copy takes about 150 ms on the board and passes through
-the machine's caches. From a Mac, over ssh as for the WikiReader:
+the caches of the machine. From a Mac, over ssh as for the WikiReader:
 
 ```sh
 ssh -t -C -Y ubuntu@kv260 'cd c33-linux && sudo --preserve-env=DISPLAY \
@@ -707,7 +707,7 @@ ssh -t -C -Y ubuntu@kv260 'cd c33-linux && sudo --preserve-env=DISPLAY \
 	c33-linuxd -x -w -k vmlinux -d kv260.dtb -b root.img'
 ```
 
-`-o` shows the framebuffer on the board's display output instead: the
+`-o` shows the framebuffer on the display output of the board instead: the
 HDMI and DisplayPort connectors, both driven by the PS DisplayPort
 controller through the splitter on the carrier card. The daemon sets the
 write-through range to the framebuffer, exports that part of guest RAM
@@ -724,6 +724,21 @@ the output goes back to the console.
 ```sh
 sudo c33-linuxd -x -o -k vmlinux -d kv260.dtb -b root.img
 ```
+
+A deadlocked fabric stops the ARM cores as well, and both ssh and the
+serial console go dead. The hardware watchdog of the full-power domain,
+fed by systemd, then resets the board, and a kernel panic reboots it
+after 10 s:
+
+```sh
+sudo mkdir -p /etc/systemd/system.conf.d
+printf '[Manager]\nRuntimeWatchdogSec=30s\n' | sudo tee /etc/systemd/system.conf.d/watchdog.conf
+echo kernel.panic=10 | sudo tee /etc/sysctl.d/90-panic-reboot.conf
+sudo reboot
+```
+
+After a forced deadlock, the first-stage boot loader starts about 25 s
+later and ssh answers again after about 90 s.
 
 The MMU test runs on the board from a checkout holding
 `linux/artifacts/kv260-mmu/` and `linux/cc-tests/`, with e2fsprogs
