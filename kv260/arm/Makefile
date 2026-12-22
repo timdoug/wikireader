@@ -1,7 +1,7 @@
 # The ARM side of the KV260 fabrics, built on the board (Ubuntu for Kria):
 # wikireaderd for the WikiReader and c33-linuxd for the C33 Linux machine.
 #
-#   sudo apt install build-essential libsdl2-dev device-tree-compiler \
+#   sudo apt install build-essential libsdl2-dev libdrm-dev device-tree-compiler \
 #       linux-headers-$(uname -r)
 #   make && sudo make install
 #
@@ -16,6 +16,8 @@
 CFLAGS ?= -O2 -Wall -Wextra
 SDL_CFLAGS = $(shell pkg-config --cflags sdl2)
 SDL_LIBS = $(shell pkg-config --libs sdl2)
+DRM_CFLAGS = $(shell pkg-config --cflags libdrm)
+DRM_LIBS = $(shell pkg-config --libs libdrm)
 KDIR ?= /lib/modules/$(shell uname -r)/build
 BITSTREAM ?= kv260-wikireader.bit.bin
 C33_BITSTREAM ?= kv260-c33-linux.bit.bin
@@ -32,9 +34,11 @@ wikireaderd: wikireaderd.c ../host/wrhost.c ../host/wrhost.h
 wikireader-noshm.so: noshm.c
 	$(CC) $(CFLAGS) -shared -fPIC -o $@ noshm.c
 
-c33-linuxd: c33-linuxd.c ../host/c33linux.c ../host/c33linux.h $(VIRTIO) ../virtio/virtio.h
-	$(CC) $(CFLAGS) -Wno-unused-parameter -I../virtio -I../host $(SDL_CFLAGS) -o $@ \
-		c33-linuxd.c ../host/c33linux.c $(VIRTIO) $(SDL_LIBS)
+c33-linuxd: c33-linuxd.c c33-board.c c33-board.h driver/wikireader-kv260.h \
+		../host/c33linux.c ../host/c33linux.h $(VIRTIO) ../virtio/virtio.h
+	$(CC) $(CFLAGS) -Wno-unused-parameter -I../virtio -I../host -Idriver $(SDL_CFLAGS) \
+		$(DRM_CFLAGS) -o $@ c33-linuxd.c c33-board.c ../host/c33linux.c $(VIRTIO) \
+		$(SDL_LIBS) $(DRM_LIBS)
 
 %.dtbo: %.dtso
 	dtc -@ -I dts -O dtb -o $@ $<

@@ -1,0 +1,292 @@
+/*
+ * The board display and input of c33-linuxd -o.
+ *
+ * The guest framebuffer is exported from the machine device as a dma-buf
+ * (driver/wikireader-kv260.h) and imported into the DRM device of the PS
+ * display controller, which scans it out of guest RAM at the refresh rate
+ * of the output; the fabric writes the framebuffer through to memory, so
+ * the controller reads every store of the guest. The image is 1024x768
+ * r5g6b5 with a 2048-byte stride, the format of the graphics layer of the
+ * controller, so the ARM does no work for each frame.
+ *
+ * Every keyboard and mouse under /dev/input is grabbed, so the events
+ * reach only c33-linuxd, and passed to the virtio keyboard and the
+ * relative virtio mouse. Held keys are not passed on
+ * repeat: the guest repeats them itself.
+ */
+#define _GNU_SOURCE
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <linux/input.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <time.h>
+#include <unistd.h>
+
+#include <drm_fourcc.h>
+#include <xf86drm.h>
+#include <xf86drmMode.h>
+
+#include "c33-board.h"
+#include "c33linux.h"
+#include "wikireader-kv260.h"
+
+static int drm = -1;
+static uint32_t fb_id, connector_id;
+static drmModeCrtcPtr saved_crtc;
+
+/* The 1024x768 mode of a connector: preferred first, then 60 Hz. */
+static const drmModeModeInfo *find_mode(const drmModeConnector *c)
+{
+	const drmModeModeInfo *best = NULL;
+
+	for (int i = 0; i < c->count_modes; i++) {
+		const drmModeModeInfo *m = &c->modes[i];
+
+		if (m->hdisplay != C33_FB_WIDTH || m->vdisplay != C33_FB_HEIGHT)
+			continue;
+		if (m->type & DRM_MODE_TYPE_PREFERRED)
+			return m;
+		if (!best || (m->vrefresh == 60 && best->vrefresh != 60))
+			best = m;
+	}
+	return best;
+}
+
+/* The CRTC driving the connector now, or the first one that can. */
+static uint32_t find_crtc(const drmModeRes *res, const drmModeConnector *c)
+{
+	drmModeEncoderPtr e = c->encoder_id ? drmModeGetEncoder(drm, c->encoder_id) : NULL;
+	uint32_t crtc = 0;
+
+	if (e) {
+		crtc = e->crtc_id;
+		drmModeFreeEncoder(e);
+		if (crtc)
+			return crtc;
+	}
+	for (int i = 0; i < c->count_encoders && !crtc; i++) {
+		e = drmModeGetEncoder(drm, c->encoders[i]);
+		if (!e)
+			continue;
+		for (int j = 0; j < res->count_crtcs; j++)
+			if (e->possible_crtcs & (1u << j)) {
+				crtc = res->crtcs[j];
+				break;
+			}
+		drmModeFreeEncoder(e);
+	}
+	return crtc;
+}
+
+bool board_display_open(const char *path, int machine, uint32_t offset, uint32_t size,
+			char *err, size_t errlen)
+{
+	struct wikireader_dmabuf ex = { .offset = offset, .size = size };
+	uint32_t handle, handles[4] = { 0 }, pitches[4] = { C33_FB_STRIDE }, offsets[4] = { 0 };
+	drmModeModeInfo mode;
+	drmModeRes *res;
+	uint32_t crtc = 0;
+
+	drm = open(path, O_RDWR | O_CLOEXEC);
+	if (drm < 0) {
+		snprintf(err, errlen, "%s: %s", path, strerror(errno));
+		return false;
+	}
+	if (ioctl(machine, WIKIREADER_IOC_DMABUF, &ex) < 0) {
+		snprintf(err, errlen, "exporting the framebuffer: %s", strerror(errno));
+		return false;
+	}
+	if (drmPrimeFDToHandle(drm, ex.fd, &handle) < 0) {
+		snprintf(err, errlen, "importing the framebuffer into %s: %s", path, strerror(errno));
+		close(ex.fd);
+		return false;
+	}
+	close(ex.fd);
+	handles[0] = handle;
+	if (drmModeAddFB2(drm, C33_FB_WIDTH, C33_FB_HEIGHT, DRM_FORMAT_RGB565, handles, pitches,
+			  offsets, &fb_id, 0) < 0) {
+		snprintf(err, errlen, "adding the framebuffer: %s", strerror(errno));
+		return false;
+	}
+
+	res = drmModeGetResources(drm);
+	if (!res) {
+		snprintf(err, errlen, "%s: %s", path, strerror(errno));
+		return false;
+	}
+	for (int i = 0; i < res->count_connectors && !crtc; i++) {
+		drmModeConnectorPtr c = drmModeGetConnector(drm, res->connectors[i]);
+		const drmModeModeInfo *m;
+
+		if (!c)
+			continue;
+		if (c->connection == DRM_MODE_CONNECTED && (m = find_mode(c))) {
+			crtc = find_crtc(res, c);
+			connector_id = c->connector_id;
+			mode = *m;
+		}
+		drmModeFreeConnector(c);
+	}
+	drmModeFreeResources(res);
+	if (!crtc) {
+		snprintf(err, errlen, "a connected output offering %dx%d was not found on %s",
+			 C33_FB_WIDTH, C33_FB_HEIGHT, path);
+		return false;
+	}
+	saved_crtc = drmModeGetCrtc(drm, crtc);
+	if (drmModeSetCrtc(drm, crtc, fb_id, 0, 0, &connector_id, 1, &mode) < 0) {
+		snprintf(err, errlen, "setting %s: %s", mode.name, strerror(errno));
+		return false;
+	}
+	fprintf(stderr, "c33-linuxd: the framebuffer is on %s at %s, %u Hz\r\n", path, mode.name,
+		mode.vrefresh);
+	return true;
+}
+
+void board_display_close(void)
+{
+	if (drm < 0)
+		return;
+	if (saved_crtc && saved_crtc->mode_valid)
+		drmModeSetCrtc(drm, saved_crtc->crtc_id, saved_crtc->buffer_id, saved_crtc->x,
+			       saved_crtc->y, &connector_id, 1, &saved_crtc->mode);
+	if (fb_id)
+		drmModeRmFB(drm, fb_id);
+	close(drm);
+	drm = -1;
+}
+
+/* An open input device; both flags are set for a keyboard with a pointer. */
+struct input {
+	int fd;
+	char path[280];
+	bool keyboard, mouse;
+	bool key_events, mouse_events;	/* sent since the last EV_SYN */
+};
+static struct input inputs[BOARD_INPUTS];
+static unsigned ninputs;
+static time_t last_scan;
+
+#define BITS_LONG	(8 * sizeof(long))
+#define BIT_SET(bits, n)	((bits)[(n) / BITS_LONG] >> ((n) % BITS_LONG) & 1)
+
+static void open_input(const char *path)
+{
+	unsigned long keys[KEY_CNT / BITS_LONG + 1] = { 0 }, rel[REL_CNT / BITS_LONG + 1] = { 0 };
+	struct input *in = &inputs[ninputs];
+	int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+
+	if (fd < 0)
+		return;
+	ioctl(fd, EVIOCGBIT(EV_KEY, sizeof keys), keys);
+	ioctl(fd, EVIOCGBIT(EV_REL, sizeof rel), rel);
+	in->keyboard = BIT_SET(keys, KEY_A) && BIT_SET(keys, KEY_Z);
+	in->mouse = BIT_SET(rel, REL_X) && BIT_SET(rel, REL_Y) && BIT_SET(keys, BTN_LEFT);
+	if ((!in->keyboard && !in->mouse) || ioctl(fd, EVIOCGRAB, 1) < 0) {
+		close(fd);
+		return;
+	}
+	in->fd = fd;
+	in->key_events = in->mouse_events = false;
+	snprintf(in->path, sizeof in->path, "%s", path);
+	ninputs++;
+	char name[64] = "";
+
+	ioctl(fd, EVIOCGNAME(sizeof name), name);
+	fprintf(stderr, "c33-linuxd: %s, %s, is the virtio %s\r\n", path, name,
+		in->keyboard && in->mouse ? "keyboard and mouse" : in->keyboard ? "keyboard" : "mouse");
+}
+
+unsigned board_input_scan(void)
+{
+	time_t now = time(NULL);
+	struct dirent *d;
+	DIR *dir;
+
+	if (now == last_scan)
+		return ninputs;
+	last_scan = now;
+	dir = opendir("/dev/input");
+	if (!dir)
+		return ninputs;
+	while ((d = readdir(dir)) && ninputs < BOARD_INPUTS) {
+		char path[280];
+		bool open_already = false;
+
+		if (strncmp(d->d_name, "event", 5))
+			continue;
+		snprintf(path, sizeof path, "/dev/input/%s", d->d_name);
+		for (unsigned i = 0; i < ninputs; i++)
+			open_already |= !strcmp(inputs[i].path, path);
+		if (!open_already)
+			open_input(path);
+	}
+	closedir(dir);
+	return ninputs;
+}
+
+unsigned board_input_pollfds(struct pollfd *p)
+{
+	for (unsigned i = 0; i < ninputs; i++)
+		p[i] = (struct pollfd){ .fd = inputs[i].fd, .events = POLLIN };
+	return ninputs;
+}
+
+static void pass_event(struct input *in, const struct input_event *ev,
+		       struct virtio_input *keyboard, struct virtio_input *mouse)
+{
+	switch (ev->type) {
+	case EV_SYN:
+		if (ev->code != SYN_REPORT)
+			break;
+		if (in->key_events)
+			virtio_input_event(keyboard, EV_SYN, SYN_REPORT, 0);
+		if (in->mouse_events)
+			virtio_input_event(mouse, EV_SYN, SYN_REPORT, 0);
+		in->key_events = in->mouse_events = false;
+		break;
+	case EV_KEY:
+		if (ev->value == 2)
+			break;
+		if (ev->code >= BTN_MOUSE && ev->code < BTN_JOYSTICK) {
+			if (in->mouse) {
+				virtio_input_event(mouse, EV_KEY, ev->code, (uint32_t)ev->value);
+				in->mouse_events = true;
+			}
+		} else if (in->keyboard) {
+			virtio_input_event(keyboard, EV_KEY, ev->code, (uint32_t)ev->value);
+			in->key_events = true;
+		}
+		break;
+	case EV_REL:
+		if (in->mouse && (ev->code == REL_X || ev->code == REL_Y || ev->code == REL_WHEEL)) {
+			virtio_input_event(mouse, EV_REL, ev->code, (uint32_t)ev->value);
+			in->mouse_events = true;
+		}
+		break;
+	}
+}
+
+void board_input_service(const struct pollfd *p, unsigned n, struct virtio_input *keyboard,
+			 struct virtio_input *mouse)
+{
+	for (unsigned i = n; i-- > 0;) {
+		struct input *in = &inputs[i];
+		struct input_event ev[64];
+		ssize_t got;
+
+		if (!(p[i].revents & (POLLIN | POLLERR | POLLHUP)))
+			continue;
+		while ((got = read(in->fd, ev, sizeof ev)) > 0)
+			for (size_t k = 0; k < (size_t)got / sizeof ev[0]; k++)
+				pass_event(in, &ev[k], keyboard, mouse);
+		if (got < 0 && errno != EAGAIN && errno != EINTR) {
+			/* Unplugged: the last open device moves into the slot. */
+			close(in->fd);
+			*in = inputs[--ninputs];
+		}
+	}
+}

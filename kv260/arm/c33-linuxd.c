@@ -3,7 +3,7 @@
  * the kernel and the device tree, serves the virtio devices and the power
  * register, and makes the terminal the C33's serial console.
  *
- *   c33-linuxd [-x] [-r] [-w] [-t TAP] -k VMLINUX -d DTB [-b DISK]
+ *   c33-linuxd [-x] [-r] [-w | -o] [-t TAP] -k VMLINUX -d DTB [-b DISK]
  *
  *   -k  kernel ELF, each segment loaded at the segment's physical address
  *   -d  flattened device tree; the tree's memory node is set to the guest RAM
@@ -15,6 +15,9 @@
  *   -x  extended personality: the MMU kernel (kv260/MMU.md)
  *   -w  show the framebuffer in a window; the window's keyboard and pointer
  *       are the virtio keyboard and an absolute virtio pointer
+ *   -o  show the framebuffer on the board display output, scanned out of
+ *       guest RAM by the PS display controller, and make the USB keyboards
+ *       and mice on the board the virtio keyboard and mouse (c33-board.c)
  *
  * The fabric must be loaded (xmutil loadapp kv260-c33-linux) and the
  * wikireader-kv260 driver bound, which provides /dev/c33-linux. Its
@@ -32,11 +35,15 @@
  * last one shown. A whole copy is 1.5 MiB of word reads, about 150 ms on
  * the board, and passes through the machine's caches.
  *
+ * With -o, the fabric writes the framebuffer through to memory (the
+ * write-through range registers), so the display controller reads every
+ * store of the guest without the machine's caches.
+ *
  * A forwarded load holds the machine's data port until it is answered, so
  * a window access made while one waits never completes. The virtio code
  * uses the window while it handles a forwarded store, when the slot holds
- * the store. Every other window access, for window input events, TAP
- * frames and the framebuffer copy, is made with the hold bit of the
+ * the store. Every other window access, for window and board input events,
+ * TAP frames and the framebuffer copy, is made with the hold bit of the
  * control register set and only while the slot is empty.
  */
 #define _GNU_SOURCE
@@ -59,6 +66,7 @@
 
 #include <SDL.h>
 
+#include "c33-board.h"
 #include "c33linux.h"
 #include "virtio.h"
 
@@ -503,14 +511,14 @@ static void display_draw(struct display *d)
 
 static void usage(void)
 {
-	fprintf(stderr, "usage: c33-linuxd [-x] [-r] [-w] [-t TAP] -k VMLINUX -d DTB [-b DISK]\n");
+	fprintf(stderr, "usage: c33-linuxd [-x] [-r] [-w | -o] [-t TAP] -k VMLINUX -d DTB [-b DISK]\n");
 	exit(2);
 }
 
 int main(int argc, char **argv)
 {
 	const char *kernel = NULL, *dtb_path = NULL, *disk = NULL, *tap_name = NULL;
-	bool readonly = false, extended = false, show = false;
+	bool readonly = false, extended = false, show = false, output = false;
 	static struct virtio_blk blk;
 	static struct virtio_net net;
 	static struct virtio_input keyboard, mouse;
@@ -520,7 +528,7 @@ int main(int argc, char **argv)
 	char err[256];
 	int opt, fd;
 
-	while ((opt = getopt(argc, argv, "k:d:b:rt:wx")) != -1) {
+	while ((opt = getopt(argc, argv, "k:d:b:rt:wox")) != -1) {
 		switch (opt) {
 		case 'k': kernel = optarg; break;
 		case 'd': dtb_path = optarg; break;
@@ -528,11 +536,12 @@ int main(int argc, char **argv)
 		case 'r': readonly = true; break;
 		case 't': tap_name = optarg; break;
 		case 'w': show = true; break;
+		case 'o': output = true; break;
 		case 'x': extended = true; break;
 		default: usage();
 		}
 	}
-	if (!kernel || !dtb_path || optind != argc)
+	if (!kernel || !dtb_path || optind != argc || (show && output))
 		usage();
 
 	device = open("/dev/c33-linux", O_RDWR);
@@ -590,13 +599,39 @@ int main(int argc, char **argv)
 	}
 	if (show && !display_open(&display, image.framebuffer))
 		return 1;
+	if (output) {
+		const uint32_t first = image.framebuffer - C33_GUEST_BASE;
+		const uint32_t end = first + C33_FB_HEIGHT * C33_FB_STRIDE;
+
+		/* The range is written through before the framebuffer is cleared. */
+		reg_write(C33_REG_WT_FIRST, first);
+		reg_write(C33_REG_WT_END, end);
+		if (reg_read(C33_REG_WT_END) != end) {
+			fprintf(stderr, "c33-linuxd: -o needs the write-through range registers, "
+				"which this bitstream lacks\r\n");
+			return 1;
+		}
+		reg_write(C33_REG_CONTROL, 0);
+		static const uint8_t black[C33_FB_STRIDE];
+
+		for (uint32_t row = 0; row < C33_FB_HEIGHT; row++)
+			window_write(first + row * C33_FB_STRIDE, black, sizeof black);
+		if (!board_display_open("/dev/dri/card0", device, first, end - first, err,
+					sizeof err)) {
+			fprintf(stderr, "c33-linuxd: %s\r\n", err);
+			board_display_close();
+			return 1;
+		}
+		atexit(board_display_close);
+		board_input_scan();
+	}
 	signal(SIGINT, note_signal);
 	signal(SIGTERM, note_signal);
 	fprintf(stderr, "c33-linuxd: %llu MiB of guest RAM, %u MHz; Ctrl-] quits\r\n",
 		(unsigned long long)(ram_size >> 20), reg_read(C33_REG_CLOCK_HZ) / 1000000);
 
-	if ((show || tap >= 0) && !fabric_has_hold()) {
-		fprintf(stderr, "c33-linuxd: -w and -t need the hold bit of the control register, "
+	if ((show || output || tap >= 0) && !fabric_has_hold()) {
+		fprintf(stderr, "c33-linuxd: -w, -o and -t need the hold bit of the control register, "
 			"which this bitstream lacks\r\n");
 		return 1;
 	}
@@ -609,11 +644,13 @@ int main(int argc, char **argv)
 	bool rx_room = false;
 
 	while (!stop) {
-		struct pollfd p[3] = {
+		/* The TAP and the board inputs follow the device and the console. */
+		struct pollfd p[3 + BOARD_INPUTS] = {
 			{ .fd = device, .events = POLLIN },
 			{ .fd = STDIN_FILENO, .events = POLLIN },
-			{ .fd = tap, .events = POLLIN },
+			{ .fd = rx_room ? tap : -1, .events = POLLIN },
 		};
+		unsigned ninputs = output ? board_input_pollfds(p + 3) : 0;
 		uint32_t enable = 1, count;
 
 		if (signalled) {
@@ -622,7 +659,7 @@ int main(int argc, char **argv)
 		}
 		int timeout = show && display.row < C33_FB_HEIGHT ? 0 : 10;
 
-		if (poll(p, rx_room ? 3 : 2, timeout) < 0 && errno != EINTR)
+		if (poll(p, 3 + ninputs, timeout) < 0 && errno != EINTR)
 			break;
 		if ((p[0].revents & POLLIN) && read(device, &count, sizeof count) != sizeof count)
 			break;
@@ -647,11 +684,13 @@ int main(int argc, char **argv)
 		}
 
 		/*
-		 * Window events, the framebuffer copy, and frames from the TAP
-		 * while the guest has receive buffers: window accesses outside a
-		 * forwarded store, so the machine is held.
+		 * Window and board input events, the framebuffer copy, and frames
+		 * from the TAP while the guest has receive buffers: window
+		 * accesses outside a forwarded store, so the machine is held.
 		 */
-		if ((show || tap >= 0) && machine_hold()) {
+		if ((show || output || tap >= 0) && machine_hold()) {
+			if (output)
+				board_input_service(p + 3, ninputs, &keyboard, &mouse);
 			if (show && !display_input(&display, &keyboard, &mouse))
 				stop = "window closed";
 			if (show)
@@ -669,6 +708,8 @@ int main(int argc, char **argv)
 		}
 		if (show)
 			display_draw(&display);
+		if (output)
+			board_input_scan();
 		if (stop)
 			break;
 

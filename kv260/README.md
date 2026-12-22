@@ -707,6 +707,24 @@ ssh -t -C -Y ubuntu@kv260 'cd c33-linux && sudo --preserve-env=DISPLAY \
 	c33-linuxd -x -w -k vmlinux -d kv260.dtb -b root.img'
 ```
 
+`-o` shows the framebuffer on the board's display output instead: the
+HDMI and DisplayPort connectors, both driven by the PS DisplayPort
+controller through the splitter on the carrier card. The daemon sets the
+write-through range to the framebuffer, exports that part of guest RAM
+from the driver as a dma-buf (`WIKIREADER_IOC_DMABUF`,
+`arm/driver/wikireader-kv260.h`), imports it into `/dev/dri/card0` and
+sets 1024x768 on the first connected output, with the r5g6b5 format of the
+guest framebuffer on the graphics layer. The controller then scans the
+image out of guest RAM at the refresh rate, and the ARM does not copy any
+frames.
+Every USB keyboard and mouse on the board is grabbed and becomes the
+virtio keyboard and mouse, including devices plugged in later. On exit
+the output goes back to the console.
+
+```sh
+sudo c33-linuxd -x -o -k vmlinux -d kv260.dtb -b root.img
+```
+
 The MMU test runs on the board from a checkout holding
 `linux/artifacts/kv260-mmu/` and `linux/cc-tests/`, with e2fsprogs
 installed, and passes on the daemon's power-off line:
