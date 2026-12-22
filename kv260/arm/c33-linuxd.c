@@ -366,12 +366,17 @@ int main(int argc, char **argv)
 		if ((p[0].revents & POLLIN) && read(device, &count, sizeof count) != sizeof count)
 			break;
 
-		/* Console input while the fabric's input FIFO has room. */
+		/*
+		 * Console input while the fabric's input FIFO has room. Each read
+		 * follows a poll that reports a byte waiting, so a read from a
+		 * terminal returns at once.
+		 */
 		if (p[1].revents & (POLLIN | POLLHUP)) {
+			struct pollfd in = { .fd = STDIN_FILENO, .events = POLLIN };
 			uint8_t c;
 
 			while (!(reg_read(C33_REG_STATUS) & C33_STATUS_CONSOLE_FULL) &&
-			       read(STDIN_FILENO, &c, 1) == 1) {
+			       poll(&in, 1, 0) == 1 && read(STDIN_FILENO, &c, 1) == 1) {
 				if (c == CONSOLE_QUIT && tty_raw) {
 					stop = "console";
 					break;
