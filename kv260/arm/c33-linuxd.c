@@ -121,6 +121,22 @@ static void reg_write(uint32_t offset, uint32_t value)
 	regs[offset / 4] = value;
 }
 
+/*
+ * CPU clocks since the first boot. The register is 32 bits wide, wraps after
+ * 33 s at 130 MHz and is cleared while the core is in reset, so this is
+ * called on each pass of the main loop and before a stop or a restart.
+ */
+static uint64_t run_clocks;
+static uint32_t last_clocks;
+
+static void count_clocks(void)
+{
+	uint32_t now = reg_read(C33_REG_RUN_CLOCKS);
+
+	run_clocks += (uint32_t)(now - last_clocks);
+	last_clocks = now;
+}
+
 /* Guest RAM through the window: aligned words, and bytes at the edges. */
 static bool in_ram(uint64_t addr, uint32_t len)
 {
@@ -273,6 +289,7 @@ static struct c33_image image;
 static void boot(uint32_t control)
 {
 	reg_write(C33_REG_CONTROL, 0);
+	last_clocks = 0;
 	for (unsigned i = 0; i < image.nsegments; i++) {
 		const struct c33_segment *s = &image.segments[i];
 
@@ -661,6 +678,7 @@ int main(int argc, char **argv)
 
 		if (poll(p, 3 + ninputs, timeout) < 0 && errno != EINTR)
 			break;
+		count_clocks();
 		if ((p[0].revents & POLLIN) && read(device, &count, sizeof count) != sizeof count)
 			break;
 
@@ -743,8 +761,10 @@ int main(int argc, char **argv)
 
 				if (power == C33_POWER_OFF)
 					stop = "power off";
-				else if (power == C33_POWER_RESTART)
+				else if (power == C33_POWER_RESTART) {
+					count_clocks();
 					boot(control);
+				}
 			}
 			sync_lines();
 			if (stop || !(status & (C33_STATUS_CONSOLE | C33_STATUS_FORWARD)))
@@ -754,8 +774,9 @@ int main(int argc, char **argv)
 			break;
 	}
 
+	count_clocks();
 	reg_write(C33_REG_CONTROL, 0);
-	fprintf(stderr, "\r\nc33-linuxd: stopped (%s) after %u clocks, %u AXI errors\r\n",
-		stop ? stop : "error", reg_read(C33_REG_RUN_CLOCKS), reg_read(C33_REG_AXI_ERRORS));
+	fprintf(stderr, "\r\nc33-linuxd: stopped (%s) after %llu clocks, %u AXI errors\r\n",
+		stop ? stop : "error", (unsigned long long)run_clocks, reg_read(C33_REG_AXI_ERRORS));
 	return stop && !strcmp(stop, "power off") ? 0 : 1;
 }
