@@ -1,0 +1,11 @@
+# linux/initramfs/inittab without wr-keyboard and wr-console, which run on
+# the panel of the WikiReader, and with the network.
+::sysinit:/etc/init.d/rcS
+ttyEP0::respawn:-/bin/sh
+::respawn:/etc/init.d/network
+# seedrng, then the watchdog daemon.
+::respawn:/etc/init.d/late
+# Save a random seed for the next boot (see rootstart.c), then leave the
+# root clean.
+::shutdown:/bin/busybox seedrng
+::shutdown:/bin/umount -a -r
