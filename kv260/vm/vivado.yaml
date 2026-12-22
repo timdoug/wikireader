@@ -33,7 +33,7 @@ containerd:
   user: false
 
 mounts:
-- location: "~/wikireader/.claude/worktrees/kv260"
+- location: "~/wikireader"
   writable: true
 - location: "/tmp/kv260-vivado"
   writable: true
