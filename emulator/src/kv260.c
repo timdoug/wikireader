@@ -211,7 +211,9 @@ static void rx_drain(void)
 
 static void net_send(void *ctx, const void *frame, size_t len)
 {
-	slirp_input(slirp, frame, (int)len);
+	/* Without -N, frames are dropped. */
+	if (slirp)
+		slirp_input(slirp, frame, (int)len);
 }
 
 static void slirp_error(const char *msg, void *opaque)
