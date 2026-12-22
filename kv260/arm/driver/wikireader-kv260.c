@@ -18,20 +18,30 @@
  * second register range), whose accesses pass through the machine's
  * caches. The window is mapped as strongly ordered device memory, so each
  * store has completed in the fabric when the next access starts.
+ *
+ * WIKIREADER_IOC_DMABUF exports a range of guest RAM as a dma-buf
+ * (wikireader-kv260.h), which a display controller imports to scan out a
+ * framebuffer. The buffer stays allocated while the device is bound.
  */
+#include <linux/dma-buf.h>
 #include <linux/dma-mapping.h>
 #include <linux/fs.h>
 #include <linux/interrupt.h>
 #include <linux/io.h>
+#include <linux/iosys-map.h>
 #include <linux/miscdevice.h>
 #include <linux/mm.h>
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/poll.h>
+#include <linux/scatterlist.h>
+#include <linux/slab.h>
 #include <linux/sizes.h>
 #include <linux/uaccess.h>
 #include <linux/wait.h>
+
+#include "wikireader-kv260.h"
 
 #define WR_ID		0x0000
 #define WR_REG_SIZE	SZ_64K
@@ -173,12 +183,139 @@ static int wikireader_mmap(struct file *file, struct vm_area_struct *vma)
 	return -EINVAL;
 }
 
+/* An exported range of guest RAM. */
+struct wikireader_export {
+	struct wikireader *wr;
+	size_t offset, size;
+};
+
+static struct sg_table *wikireader_map_dma_buf(struct dma_buf_attachment *attach,
+					       enum dma_data_direction dir)
+{
+	struct wikireader_export *ex = attach->dmabuf->priv;
+	struct wikireader *wr = ex->wr;
+	struct sg_table *sgt;
+	int ret;
+
+	sgt = kzalloc(sizeof(*sgt), GFP_KERNEL);
+	if (!sgt)
+		return ERR_PTR(-ENOMEM);
+	ret = dma_get_sgtable(wr->dev, sgt, wr->ram + ex->offset, wr->ram_dma + ex->offset,
+			      ex->size);
+	if (ret)
+		goto free;
+	/*
+	 * The range is written by the fabric, never through the CPU caches,
+	 * so the mapping skips cache maintenance.
+	 */
+	ret = dma_map_sgtable(attach->dev, sgt, dir, DMA_ATTR_SKIP_CPU_SYNC);
+	if (ret)
+		goto table;
+	return sgt;
+table:
+	sg_free_table(sgt);
+free:
+	kfree(sgt);
+	return ERR_PTR(ret);
+}
+
+static void wikireader_unmap_dma_buf(struct dma_buf_attachment *attach, struct sg_table *sgt,
+				     enum dma_data_direction dir)
+{
+	dma_unmap_sgtable(attach->dev, sgt, dir, DMA_ATTR_SKIP_CPU_SYNC);
+	sg_free_table(sgt);
+	kfree(sgt);
+}
+
+/*
+ * The kernel mapping, which importers built on the DRM DMA helpers, such
+ * as the ZynqMP display driver, require: the range inside the coherent
+ * allocation.
+ */
+static int wikireader_vmap_dma_buf(struct dma_buf *dmabuf, struct iosys_map *map)
+{
+	struct wikireader_export *ex = dmabuf->priv;
+
+	iosys_map_set_vaddr(map, ex->wr->ram + ex->offset);
+	return 0;
+}
+
+static void wikireader_vunmap_dma_buf(struct dma_buf *dmabuf, struct iosys_map *map)
+{
+}
+
+static void wikireader_release_dma_buf(struct dma_buf *dmabuf)
+{
+	kfree(dmabuf->priv);
+}
+
+static const struct dma_buf_ops wikireader_dma_buf_ops = {
+	.map_dma_buf = wikireader_map_dma_buf,
+	.unmap_dma_buf = wikireader_unmap_dma_buf,
+	.vmap = wikireader_vmap_dma_buf,
+	.vunmap = wikireader_vunmap_dma_buf,
+	.release = wikireader_release_dma_buf,
+};
+
+static long wikireader_export(struct wikireader *wr, struct wikireader_dmabuf __user *uarg)
+{
+	DEFINE_DMA_BUF_EXPORT_INFO(info);
+	struct wikireader_dmabuf arg;
+	struct wikireader_export *ex;
+	struct dma_buf *dmabuf;
+	int fd;
+
+	if (copy_from_user(&arg, uarg, sizeof(arg)))
+		return -EFAULT;
+	if (arg.flags || !arg.size || !PAGE_ALIGNED(arg.offset) || !PAGE_ALIGNED(arg.size) ||
+	    arg.offset > wr->ram_size || arg.size > wr->ram_size - arg.offset)
+		return -EINVAL;
+	ex = kzalloc(sizeof(*ex), GFP_KERNEL);
+	if (!ex)
+		return -ENOMEM;
+	ex->wr = wr;
+	ex->offset = arg.offset;
+	ex->size = arg.size;
+
+	info.ops = &wikireader_dma_buf_ops;
+	info.size = arg.size;
+	info.flags = O_RDWR;
+	info.priv = ex;
+	dmabuf = dma_buf_export(&info);
+	if (IS_ERR(dmabuf)) {
+		kfree(ex);
+		return PTR_ERR(dmabuf);
+	}
+	fd = dma_buf_fd(dmabuf, O_CLOEXEC);
+	if (fd < 0) {
+		dma_buf_put(dmabuf);
+		return fd;
+	}
+	arg.fd = fd;
+	if (copy_to_user(uarg, &arg, sizeof(arg)))
+		return -EFAULT;
+	return 0;
+}
+
+static long wikireader_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
+{
+	struct wikireader *wr = file_wikireader(file);
+
+	switch (cmd) {
+	case WIKIREADER_IOC_DMABUF:
+		return wikireader_export(wr, (struct wikireader_dmabuf __user *)arg);
+	default:
+		return -ENOTTY;
+	}
+}
+
 static const struct file_operations wikireader_fops = {
 	.owner = THIS_MODULE,
 	.read = wikireader_read,
 	.write = wikireader_write,
 	.poll = wikireader_poll,
 	.mmap = wikireader_mmap,
+	.unlocked_ioctl = wikireader_ioctl,
 	.llseek = noop_llseek,
 };
 
@@ -283,3 +420,4 @@ module_platform_driver(wikireader_driver);
 
 MODULE_DESCRIPTION("KV260 WikiReader and C33 Linux fabrics");
 MODULE_LICENSE("GPL");
+MODULE_IMPORT_NS(DMA_BUF);
