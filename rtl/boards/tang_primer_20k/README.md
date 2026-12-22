@@ -284,6 +284,14 @@ From `rtl/`, with the flash, toolchain and controller paths set as above,
 run `make primer-open-ddr3-util` for the packed resource counts from nextpnr.
 This skips placement and routing, so it doesn't check timing.
 
+After `make primer-stock-open-ddr3`, run
+`python3 boards/tang_primer_20k/capacity.py` from `rtl/` to see placed
+resources and clock margins. Pass a different build directory as the
+argument to inspect another route. The report counts LUTs and carry cells
+by physical position. A LUT and an ALU with the same index in a tile
+share one position. Placement can also add pass-through LUTs and move
+flip-flops into I/O cells, so the counts differ from packing.
+
 #### Logic and timing
 
 The build includes the guest power switch, HDMI, USB, SD DMA, the 16 KiB
@@ -292,19 +300,26 @@ routes with router1, seed 3 and heap timing weight 25.
 
 | LUT4s of 20,736 | Flip-flops | ALUs | Block RAMs of 46 |
 | ---: | ---: | ---: | ---: |
-| 14,051 | 5,658 | 2,006 | 33 |
+| 13,932 | 5,658 | 2,006 | 32 |
 
 | Clock | Target | Post-route maximum |
 | --- | ---: | ---: |
-| CPU | 60 MHz | 70.20 MHz |
-| DDR3 controller | 97.875 MHz | 123.72 MHz |
-| USB | 60 MHz | 112.20 MHz |
-| Pixel | 36 MHz | 116.25 MHz |
+| CPU | 60 MHz | 65.05 MHz |
+| DDR3 controller | 97.875 MHz | 113.07 MHz |
+| USB | 60 MHz | 115.17 MHz |
+| Pixel | 36 MHz | 119.10 MHz |
 
-These are nextpnr estimates for one placement. Seed 1 routes the CPU at
-69.83 MHz. The longest CPU paths run inside execute, from the multiplier
-operand to the ALU operand select. The CPU runs at 60 MHz from the
-divide-by-three output of the HDMI PLL.
+These are nextpnr estimates for one placement. The longest CPU path
+runs from an internal RAM read through the descriptor size in the SD DMA
+controller to the controller state. The CPU result varies by several
+MHz between placements. In other routes the longest path runs from the
+head of the fetch queue through decode to the queue PC enables. The CPU
+runs at 60 MHz from the divide-by-three output of the HDMI PLL.
+
+The first table gives packed counts. After routing, 14,093 LUTs and
+2,006 carry cells occupy 16,099 of 20,736 positions (77.6%). The design
+uses both PLLs and 32 of 46 block RAMs. Placement and routing can limit
+a build before it uses every position.
 
 These choices make the core small and its paths short:
 
@@ -324,8 +339,15 @@ These choices make the core small and its paths short:
   frames share one word adder, and post-increment loads and stores
   write back through the ALU.
 - The PE build leaves out the paths of the extended personality, the
-  boot ROM is a registered block RAM read, and the SPI shifts each
-  character past a tap at its last bit.
+  SPI shifts each character past a tap at the last bit, and the boot
+  ROM shares a block with the peripheral registers.
+- The load-use interlock checks the operand form of the next
+  instruction before comparing register numbers. A load that doesn't
+  read the loaded register, such as an SP-relative load or a load to the
+  same destination, issues without a stall, and the repeated-load
+  benchmark takes 12 clocks a pass. On the Linux boot in the board model
+  the cache reads about 2% more DDR lines with this interlock, and the
+  boot takes 0.17% more clocks to the shell.
 
 The Dock measurements below come from earlier builds of the design at
 the same clocks.
@@ -354,11 +376,13 @@ ends. The seed 1, 2 and 3 images pass the boot flash memory test (menu
 item H) and boot Linux to the shell on the Dock.
 
 The LCD, GPIO, interrupt, clock and SDRAM registers read back from one
-block RAM (`SHARED_REG_RAM`). Timer channels 3 and 4, which Grifo, Linux
-and NuttX leave unused, are left out (`TIMER_CHANNELS`). Together the
-two settings save 793 LUT4s, 538 flip-flops and 68 ALUs for one block
-RAM. The board model reached the Linux shell in 383,891,388 clocks, and
-the image boots Linux on the Dock.
+block RAM (`SHARED_REG_RAM`). On the Primer, `PACK_BOOT_ROM` places the
+boot ROM in words 256–511 of that same block. The register writes and
+reset sweep address only words 0–127. A data read of the ROM window
+reads words 256–511. An accepted I/O request has priority on the read
+port, and a competing ROM fetch is retried. Timer channels 3 and 4,
+which Grifo, Linux and NuttX leave unused, are left out
+(`TIMER_CHANNELS`).
 
 Leaving out the panel and touch interface also idles the display scan,
 the row fetch in the fabric and the row buffer in the cache. That saves
@@ -501,11 +525,22 @@ On the Dock, all 256 pages matched with both the GW2A-18 and GW2A-18C families.
 
 #### L1 cache decision
 
-The 60 MHz Dock build keeps the shared **16 KiB L1**. It meets timing and
-leaves 14 block RAMs free. Doubling the cache takes eight more blocks
-for data and one for tags. Both sizes use 16-byte lines and have
-the same hit latency. The larger cache serves more requests
-without a DDR read.
+The 60 MHz Dock build keeps the shared **16 KiB L1**. It leaves 14 block
+RAMs free. Doubling the cache takes eight more blocks for data and one
+for tags, leaving five. Both sizes use 16-byte lines with the same hit
+latency.
+
+Measured at `b2c1b597`, both sizes met timing with seed 3, and the
+32 KiB cache reached the Linux shell prompt 3.1% sooner, 196 ms at
+60 MHz. With the boot ROM in the register block, the 32 KiB
+configuration packs into 41 block RAMs.
+
+| L1 | Block RAMs | Post-route CPU | Clocks to shell |
+| --- | ---: | ---: | ---: |
+| 16 KiB | 33 | 70.20 MHz | 384,574,090 |
+| 32 KiB | 42 | 67.63 MHz | 372,805,755 |
+
+The following measurements use an earlier core and memory controller.
 
 | L1 at the 60 MHz target | Whole-design block RAMs used / free | Best post-route CPU timing |
 | --- | ---: | ---: |
@@ -774,6 +809,8 @@ separate banks and the controller's extra row bit stays clear.
   leaves the cache unchanged.
 - After a fill for the fetch port, the following line is read ahead into a
   one-line buffer, and a fetch miss on that line is filled from the buffer.
+  A store to the same line cancels the read ahead, including when the
+  store enters the write buffer on the cycle the read launches.
 - A line displaced by a fill for the data port stays readable by the fetch
   port in a one-line buffer, so a loop and its data can share an index.
 - Requests and bursts cross between the CPU and application clocks through
@@ -795,7 +832,8 @@ contents on a write to match, and boots Linux in the same cycle count.
 Gowin EDA stops with error PA2122 on that mode for DPB, so its builds keep
 normal mode.
 
-Run `make -C rtl primer-ddr3-test` to drive both cache ports with 200,000
+Run `make -C rtl primer-ddr3-test` to check the simultaneous store and
+read ahead. The test then drives both cache ports with 200,000
 random loads and stores and concurrent fetches over lines that displace
 each other, against a byte model, with stalled DDR3 commands and varying
 read latency. Add `PRIMER_CACHE_INDEX_BITS=11` to run the same test
@@ -976,17 +1014,17 @@ The last column is the Primer's speed relative to the original hardware.
 | `alu` | Internal RAM | 12.00 | 21.15 | 176.3% |
 | `wide` | External RAM | 20.00 | 60.00 | 300.0% |
 | `wide` | Internal RAM | 20.00 | 33.30 | 166.5% |
-| `load` | External RAM | 19.00 | 23.10 | 121.6% |
-| `load` | Internal RAM | 19.00 | 28.35 | 149.2% |
+| `load` | External RAM | 12.00 | 23.10 | 192.5% |
+| `load` | Internal RAM | 12.00 | 28.35 | 236.3% |
 | `store` | External RAM | 12.00 | 35.70 | 297.5% |
 | `store` | Internal RAM | 12.00 | 45.15 | 376.3% |
 | `long` | External RAM | 68.00 | 181.50 | 266.9% |
 | `long` | Internal RAM | 68.00 | 106.50 | 156.6% |
 | `ext2` | External RAM | 28.00 | 84.15 | 300.5% |
 | `ext2` | Internal RAM | 28.00 | 49.50 | 176.8% |
-| `loadseq` | External RAM | 29.34 | 40.05 | 136.5% |
+| `loadseq` | External RAM | 25.34 | 40.05 | 158.1% |
 | `storeseq` | External RAM | 12.00 | 23.75 | 197.9% |
-| `loadseq8` | External RAM | 45.34 | 75.53 | 166.6% |
+| `loadseq8` | External RAM | 38.44 | 75.53 | 196.5% |
 | `copyw` | External RAM | 35.87 | 123.60 | 344.6% |
 | `copyloop` | External RAM | 11.53 | 27.47 | 238.2% |
 | `lddisp` | External RAM | 20.00 | 67.05 | 335.3% |
@@ -1042,15 +1080,12 @@ workspace.
 
 ### Where the remaining time goes
 
-- **Timing margin.** The worst CPU setup path has 0.043 ns of slack at
-  60 MHz. It runs from the fetch queue’s instruction bits through decode
-  and fetch-request logic to the queue’s program counter.
-- **Logic.** Reading peripheral registers back takes about 2,000 LUTs. The
-  timer compare registers (about 400), the SD DMA registers, and the SPI
-  registers are the largest remaining read paths.
-- **Block RAM.** With `flash002.rom`, the design uses 11 blocks for flash,
-  21 for the cache and internal RAM, and 8 for the DDR3 controller. That
-  leaves 6 of the 46 blocks available. Flash usage depends on the dump.
+- **Clocking.** Both PLLs are in use. One supplies the HDMI serializers,
+  pixel divider and CPU. The other clocks DDR3 and the DDR3 application port.
+- **Block RAM.** The 16 KiB open DDR3 build uses 12 blocks for internal RAM,
+  nine for the cache, nine for the OpenWikiReader flash, one for the HDMI
+  line buffer and one for the boot ROM and peripheral registers. Flash
+  usage depends on the dump.
 - **Boot.** The SD card's SPI engine shifts during 42% of the boot
   interval, and the stock loader reads the card through programmed I/O.
 - **Branches.** Conditional forward branches are predicted not taken and

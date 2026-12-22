@@ -128,6 +128,7 @@ module primer_ddr3_test #(parameter integer INDEX_BITS = 10);
     reg [1:0] p_size;
     reg [31:0] expected, mask, p_wdata;
     integer seed = 1;
+    reg prefetch_test;
 
     task automatic next_data;
         reg [4:0] slot;
@@ -218,7 +219,7 @@ module primer_ddr3_test #(parameter integer INDEX_BITS = 10);
     function automatic [127:0] pattern(input [20:0] line);
         pattern = {9'h1a5, 2'd3, line, 9'h1a5, 2'd2, line, 9'h1a5, 2'd1, line, 9'h1a5, 2'd0, line};
     endfunction
-    always @(posedge clk) if (reset_n && calibrated) begin
+    always @(posedge clk) if (reset_n && calibrated && !prefetch_test) begin
         v_req <= 0;
         if (row_wait != 0)
             row_wait <= row_wait - 1;
@@ -254,16 +255,51 @@ module primer_ddr3_test #(parameter integer INDEX_BITS = 10);
     reg d_pending_accept = 0;
     always @(posedge clk) d_pending_accept <= d_valid;
     // Present the next requests after the edge that sampled the last ones.
-    always @(negedge clk) if (reset_n && done < REQUESTS) begin
-        if (!d_req || d_pending_accept)
-            next_data();
-        next_fetch();
-    end else begin
-        d_req = 0;
-        i_req = 0;
+    always @(negedge clk) if (!prefetch_test) begin
+        if (reset_n && done < REQUESTS) begin
+            if (!d_req || d_pending_accept)
+                next_data();
+            next_fetch();
+        end else begin
+            d_req = 0;
+            i_req = 0;
+        end
     end
 
+    // Fetch line zero and time a store to line one so it enters the write
+    // buffer just as the next-line read leaves for DDR. After both finish,
+    // a fetch miss on line one must return the new word.
+    task automatic check_prefetch_store;
+        begin
+            wait (!d_store_busy);
+            @(negedge clk);
+            i_req = 1;
+            wait (dut.engine == dut.E_PROBED);
+            @(negedge clk);
+            i_req = 0;
+            d_req = 1;
+            d_write = 1;
+            d_addr = 25'd16;
+            d_size = 2;
+            d_wdata = ~ddr[1][31:0];
+            @(negedge clk);
+            d_req = 0;
+            if (!(dut.send_ahead && dut.store_done && dut.ahead_line == dut.b_line))
+                $fatal(1, "Store missed the read-ahead launch");
+            @(negedge clk);
+            wait (!dut.cpu_busy && !dut.store_pending);
+            @(negedge clk);
+            i_addr = d_addr;
+            i_req = 1;
+            do @(posedge clk); while (!(f_pending && i_ready));
+            @(negedge clk);
+            $display("Fetch after simultaneous store and read ahead matched");
+            $finish;
+        end
+    endtask
+
     initial begin
+        prefetch_test = $test$plusargs("prefetch_store");
         for (i = 0; i < LINES; i = i + 1) begin
             ddr[i] = {$urandom(seed), $urandom(seed), $urandom(seed), $urandom(seed)};
         end
@@ -272,6 +308,8 @@ module primer_ddr3_test #(parameter integer INDEX_BITS = 10);
         #1 reset_n = 0;
         #110 reset_n = 1;
         #400 calibrated = 1;
+        if (prefetch_test)
+            check_prefetch_store();
         wait (done >= REQUESTS);
         // The last stores leave the combining buffer by age.
         repeat (200) @(posedge clk);

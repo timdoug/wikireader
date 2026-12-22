@@ -402,9 +402,11 @@ module primer_ddr3_cache #(
                 ahead_state <= ahead_cancelled ? P_NONE : P_VALID;
                 ahead_cancelled <= 0;
             end
-            // A store makes a copy read before it stale.
+            // A read ahead launched on the store edge also sees old DDR
+            // data. Keep it in flight and discard its response, just like
+            // a read launched before the store entered the buffer.
             if (store_done && b_line == ahead_line) begin
-                if (ahead_state == P_FLIGHT && !(completed && mailbox_ahead))
+                if (send_ahead || (ahead_state == P_FLIGHT && !(completed && mailbox_ahead)))
                     ahead_cancelled <= 1;
                 else
                     ahead_state <= P_NONE;

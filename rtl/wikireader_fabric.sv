@@ -33,7 +33,9 @@ module wikireader_fabric #(
     // The timer channels built (wikireader_timer16).
     parameter [5:0] TIMER_CHANNELS = 6'h3f,
     parameter integer CLOCK_HZ = 27000000,
-    parameter integer TIMER_HZ = CLOCK_HZ
+    parameter integer TIMER_HZ = CLOCK_HZ,
+    // A 512 x 32 block can also hold the 256-word boot ROM.
+    parameter PACK_BOOT_ROM = 0
 ) (
     input  wire       clk,
     input  wire       reset_n,
@@ -419,15 +421,20 @@ module wikireader_fabric #(
     // ------------------------------------------------------------------
     wire [31:0] boot_io_data;
     wire [31:0] reset_entry = STOCK_BOOT ? 32'h00c00400 : 32'h00000400;
+    localparam PACKED_ROM = STOCK_BOOT && SHARED_REG_RAM && PACK_BOOT_ROM;
+    // On the next clock io_strobe stalls a competing instruction fetch.
+    wire [7:0] rom_index = io_accept ? p_addr[9:2] : c_i_addr[9:2];
     generate if (STOCK_BOOT) begin : stock
-        // Select the single ROM port when the request is accepted. On
-        // the next clock io_strobe stalls a competing instruction fetch.
-        (* ram_style = "block" *) reg [31:0] boot_rom [0:255];
-        reg [31:0] rom_q;
-        initial $readmemh("build/primer-stock/boot.hex", boot_rom);
-        always @(posedge clk)
-            rom_q <= boot_rom[io_accept ? p_addr[9:2] : c_i_addr[9:2]];
-        assign rom_word = rom_q;
+        if (PACKED_ROM) begin : packed_boot
+            assign rom_word = storage_word;
+        end else begin : separate_boot
+            (* ram_style = "block" *) reg [31:0] boot_rom [0:255];
+            reg [31:0] rom_q;
+            initial $readmemh("build/primer-stock/boot.hex", boot_rom);
+            always @(posedge clk)
+                rom_q <= boot_rom[rom_index];
+            assign rom_word = rom_q;
+        end
         wikireader_boot_io #(.RUNTIME_IO(RUNTIME_IO), .SD_DMA(SD_DMA), .SD_LINK(SD_LINK), .FAST_SCK(FAST_SCK),
                              .CLOCK_HZ(CLOCK_HZ), .TIMER_HZ(TIMER_HZ),
                              .SHARED_STORAGE(SHARED_REG_RAM), .TIMER_CHANNELS(TIMER_CHANNELS)) boot_io (
@@ -507,8 +514,20 @@ module wikireader_fabric #(
         endcase
     endfunction
     generate if (SHARED_REG_RAM) begin : shared_reg_ram
-        reg [31:0] storage [0:127];
+        localparam ADDR_BITS = PACKED_ROM ? 9 : 7;
+        reg [31:0] storage [0:(1 << ADDR_BITS)-1];
         reg [31:0] storage_q;
+        wire [ADDR_BITS-1:0] read_index;
+        if (PACKED_ROM) begin : with_boot
+            // Register writes and reset only address words 0..127. The
+            // upper half is read-only and uses the same synchronous port.
+            // A data read of the ROM window at 0x300400 reads the upper half.
+            initial $readmemh("build/primer-stock/boot.hex", storage, 256, 511);
+            wire read_regs = io_accept && p_addr[31:16] == 16'h0030 && p_addr[15:10] != 6'b000001;
+            assign read_index = read_regs ? {2'b00, storage_index(p_addr)} : {1'b1, rom_index};
+        end else begin : regs_only
+            assign read_index = storage_index(p_addr);
+        end
         reg [6:0] sweep = 0;
         wire [3:0] lanes = lcd_storage_lanes | boot_storage_lanes;
         wire [31:0] mask = {{8{lanes[3]}}, {8{lanes[2]}}, {8{lanes[1]}}, {8{lanes[0]}}};
@@ -516,10 +535,10 @@ module wikireader_fabric #(
         always @(posedge clk) begin
             sweep <= reset ? sweep + 7'd1 : 7'd0;
             if (reset)
-                storage[sweep] <= storage_reset(sweep);
+                storage[ADDR_BITS'(sweep)] <= storage_reset(sweep);
             else if (lanes != 0)
-                storage[storage_index(io_addr)] <= (storage_q & ~mask) | (data & mask);
-            storage_q <= storage[storage_index(p_addr)];
+                storage[ADDR_BITS'(storage_index(io_addr))] <= (storage_q & ~mask) | (data & mask);
+            storage_q <= storage[read_index];
         end
         assign storage_word = storage_q;
     end else begin : local_reg_rams

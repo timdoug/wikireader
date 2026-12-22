@@ -223,7 +223,7 @@ module wikireader_primer20k_stock_soc #(
     // leave unused, are left out.
     wikireader_fabric #(
         .WIDE_FETCH(WIDE_FETCH), .PIPE_RAM_WRITE(PIPE_RAM_WRITE), .STOCK_BOOT(1), .GOWIN_RAM(GOWIN_RAM), .SD_DMA(SD_DMA), .SD_LINK(SD_LINK),
-        .SHARED_REG_RAM(1), .TIMER_CHANNELS(6'b100111), .CLOCK_HZ(CLOCK_HZ), .TIMER_HZ(TIMER_HZ)
+        .SHARED_REG_RAM(1), .PACK_BOOT_ROM(1), .TIMER_CHANNELS(6'b100111), .CLOCK_HZ(CLOCK_HZ), .TIMER_HZ(TIMER_HZ)
     ) soc (
         .clk(clk), .reset_n(guest_reset_n), .reset(fabric_reset), .led_n(led_n), .power_off(power_off),
         .scan_fetch(fetch), .scan_load(load), .scan_row_start(row_start),

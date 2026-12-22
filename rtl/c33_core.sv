@@ -1111,13 +1111,18 @@ module c33_core #(
     wire loads_register = xs == X_RUN ? (x_cls == C_MEM && !x_store && !(x_postinc && rd == rs)) ||
                                         (x_cls == C_STACK && !push && !special_stack) :
                           xs == X_STACK && !push && !special_stack;
-    // Prefixes and PC-relative branches read neither GPR port. Immediate
-    // ALU operations use the low register field only (LD immediate writes it).
-    wire no_gpr_read = WIDE_FETCH && (d_insn[15:13] == 3'b110 || d_direct);
-    wire imm_alu = WIDE_FETCH && d_insn[15:13] == 3'b011;
-    wire load_use = x_valid && loads_register && !no_gpr_read &&
-                    ((rd == d_insn[3:0] && !(imm_alu && d_res == R_IMM)) ||
-                     (rd == d_insn[7:4] && !imm_alu));
+    // Only stall on fields that can be sources. For example, an SP-relative
+    // load reads neither GPR, and a register-relative load reads only the
+    // base register. Keep both checks on F_NONE, which also covers extended
+    // LL/SC.
+    wire reads_rd = d_form[F_R_R] || d_form[F_R] || d_form[F_NONE] ||
+                    (d_form[F_R_I] && !d_op[OP_LD_W]) ||
+                    d_form[F_LRB_R] || d_form[F_LRBP_R] || d_form[F_LSPPIB_R];
+    wire reads_rs = d_form[F_R_R] || d_form[F_TO_SPECIAL] || d_form[F_NONE] ||
+                    d_form[F_R_LRB] || d_form[F_R_LRBP] || d_form[F_LRB_I] ||
+                    d_form[F_LRB_R] || d_form[F_LRBP_R];
+    wire load_use = x_valid && loads_register &&
+                    ((reads_rd && rd == d_insn[3:0]) || (reads_rs && rd == d_insn[7:4]));
     wire x_free = (xs == X_RUN && !x_valid) || x_finish;
     wire d_kill = take_exc || (x_redir && !x_redir_keep);
     assign d_advance = d_valid && x_free && advance && !load_use && !d_kill;
