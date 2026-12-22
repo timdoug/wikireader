@@ -21,7 +21,10 @@ module kv260_uart_tx #(
     reg [9:0] frame;
     reg [3:0] left;
     reg [$clog2(BIT_CLOCKS)-1:0] count;
-    assign full = (head - tail) == (1 << DEPTH_BITS);
+    // The difference has the width of the pointers, so it stays correct after
+    // head wraps.
+    wire [DEPTH_BITS:0] used = head - tail;
+    assign full = used[DEPTH_BITS];
     assign tx = frame[0];
     always @(posedge clk) begin
         if (push && !full)
@@ -74,7 +77,8 @@ module kv260_uart_rx #(
     reg [3:0] bit_index;
     reg [7:0] shift;
     reg busy, line;
-    wire full = (head - tail) == (1 << DEPTH_BITS);
+    wire [DEPTH_BITS:0] used = head - tail;
+    wire full = used[DEPTH_BITS];
     assign valid = head != tail;
     assign data = fifo[tail[DEPTH_BITS-1:0]];
     always @(posedge clk) begin

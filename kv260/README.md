@@ -691,7 +691,7 @@ the end of the run, and the count of 16-byte words that differ is printed.
 
 `make -C kv260 fpga-linux` builds `kv260-c33-linux.bit.bin` in the Vivado
 VM (`fpga/linux.tcl`), with the machine at 130 MHz (`LINUX_CLOCK_HZ`):
-setup slack 0.004 ns, 13.0k LUTs, 26 block RAM tiles and 33 UltraRAMs.
+setup slack 0.129 ns, 13.0k LUTs, 26 block RAM tiles and 33 UltraRAMs.
 The translation unit answers each port from a one-entry micro-TLB, so the
 critical path is the core's own: stack pointer, address adder, one page
 compare, exception decision, next fetch address. On the board, the driver allocates the guest RAM
