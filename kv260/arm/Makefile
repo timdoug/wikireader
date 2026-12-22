@@ -28,8 +28,9 @@ VIRTIO := ../virtio/virtio.c ../virtio/blk.c ../virtio/net.c ../virtio/input.c
 .PHONY: all module install install-c33-linux clean
 all: wikireaderd wikireader-noshm.so c33-linuxd kv260-wikireader.dtbo kv260-c33-linux.dtbo module
 
-wikireaderd: wikireaderd.c ../host/wrhost.c ../host/wrhost.h
-	$(CC) $(CFLAGS) -I../host $(SDL_CFLAGS) -o $@ wikireaderd.c ../host/wrhost.c $(SDL_LIBS) -lpthread
+wikireaderd: wikireaderd.c wr-board.c wr-board.h ../host/wrhost.c ../host/wrhost.h
+	$(CC) $(CFLAGS) -I../host $(SDL_CFLAGS) $(DRM_CFLAGS) -o $@ wikireaderd.c wr-board.c \
+		../host/wrhost.c $(SDL_LIBS) $(DRM_LIBS) -lpthread
 
 wikireader-noshm.so: noshm.c
 	$(CC) $(CFLAGS) -shared -fPIC -o $@ noshm.c

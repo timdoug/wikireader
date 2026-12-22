@@ -324,6 +324,19 @@ sudo xmutil loadapp kv260-wikireader
 sudo wikireaderd card.img
 ```
 
+`-o` shows the panel on the display output of the board instead, the HDMI
+and DisplayPort connectors, in the mode the console uses. A USB mouse moves a
+pointer, with the left button as the finger on the panel, and the search,
+history and random buttons are drawn at the right of the panel. F1 or S, F2
+or H and F3 or R on a USB keyboard are the same buttons. The daemon grabs
+the USB mice and keyboards, including devices plugged in later, and puts
+the console back on the output on exit. The ARM draws the changed rows of
+the panel into a framebuffer of the PS display controller (`arm/wr-board.c`).
+
+```sh
+sudo wikireaderd -o card.img
+```
+
 `tools/serial-console.py` logs the serial console of the board to a file
 and sends text from a FIFO to it, for scripted access when the network is
 down.

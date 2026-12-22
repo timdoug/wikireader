@@ -2,13 +2,15 @@
  * The KV260 WikiReader's ARM side: serves the card image to the fabric,
  * shows the panel in a window, and turns the mouse into the touch panel.
  *
- *   wikireaderd [-r | -w] [-s SCALE] [-n] [-p] card.img
+ *   wikireaderd [-r | -w] [-s SCALE] [-n | -o] [-p] card.img
  *
  *   -r  read-only card: guest writes fail (default: kept in memory)
  *   -w  write guest writes to the image
  *   -p  report SD request latency on exit
  *   -s  window scale, 3 by default
  *   -n  no window: console only, for a board without a display
+ *   -o  show the panel on the board display output, with the USB mouse as the
+ *       finger (wr-board.c)
  *
  * Keys in the window: F1 or S is the search button, F2 or H history, F3 or
  * R random. The terminal is the WikiReader's serial console; Ctrl-] quits.
@@ -35,6 +37,7 @@
 
 #include <SDL.h>
 
+#include "wr-board.h"
 #include "wrhost.h"
 
 #define REG_SIZE 0x10000
@@ -44,6 +47,7 @@ static int device = -1;
 static atomic_bool quit;
 static struct termios saved_tty;
 static bool tty_raw;
+static bool console_only;
 
 static uint32_t reg_read(void *ctx, uint32_t offset)
 {
@@ -108,7 +112,12 @@ static void *keyboard(void *arg)
 
 		if (poll(&p, 1, 100) <= 0)
 			continue;
-		if (read(STDIN_FILENO, &c, 1) != 1 || c == 0x1d)
+		ssize_t got = read(STDIN_FILENO, &c, 1);
+		/* With a display, the end of the input leaves the reader running,
+		 * for a start from a service or a script. */
+		if (got == 0 && !console_only)
+			return NULL;
+		if (got != 1 || c == 0x1d)
 			break;
 		while (!wrhost_console_write(w, c) && !atomic_load(&quit))
 			usleep(1000);
@@ -239,21 +248,22 @@ int main(int argc, char **argv)
 {
 	enum wrhost_card_mode mode = WR_CARD_VOLATILE;
 	int scale = 3, opt;
-	bool window = true, profile = false;
+	bool window = true, output = false, profile = false;
 
-	while ((opt = getopt(argc, argv, "rws:np")) != -1) {
+	while ((opt = getopt(argc, argv, "rws:nop")) != -1) {
 		switch (opt) {
 		case 'r': mode = WR_CARD_READ_ONLY; break;
 		case 'w': mode = WR_CARD_WRITE; break;
 		case 's': scale = atoi(optarg) > 0 ? atoi(optarg) : 3; break;
 		case 'n': window = false; break;
+		case 'o': output = true; window = false; break;
 		case 'p': profile = true; break;
 		default: goto usage;
 		}
 	}
 	if (optind != argc - 1) {
 usage:
-		fprintf(stderr, "usage: wikireaderd [-r | -w] [-s SCALE] [-n] [-p] card.img\n");
+		fprintf(stderr, "usage: wikireaderd [-r | -w] [-s SCALE] [-n | -o] [-p] card.img\n");
 		return 2;
 	}
 
@@ -288,6 +298,7 @@ usage:
 		tty_raw = tcsetattr(STDIN_FILENO, TCSANOW, &raw) == 0;
 		atexit(restore_tty);
 	}
+	console_only = !window && !output;
 	signal(SIGINT, stop);
 	signal(SIGTERM, stop);
 
@@ -300,6 +311,10 @@ usage:
 	int result = 0;
 	if (window)
 		result = show(&host, scale);
+	if (output && !wr_board_run(&host, "/dev/dri/card0", &quit)) {
+		atomic_store(&quit, true);
+		result = 1;
+	}
 	while (!atomic_load(&quit))
 		usleep(100000);
 	pthread_join(service_thread, NULL);
