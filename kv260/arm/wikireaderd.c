@@ -144,11 +144,11 @@ static unsigned button_for(SDL_Keycode key)
 
 static int show(struct wrhost *w, int scale)
 {
-	static uint32_t words[WR_IMAGE_WORDS];
+	static uint32_t words[WR_IMAGE_WORDS], shown[WR_IMAGE_WORDS];
 	static uint8_t grey[WR_WIDTH * WR_HEIGHT];
 	static uint32_t argb[WR_WIDTH * WR_HEIGHT];
 	unsigned buttons = 0;
-	bool pressed = false;
+	bool pressed = false, repaint = true;
 	uint32_t last_frame = ~0u, last_off = ~0u;
 
 	if (SDL_Init(SDL_INIT_VIDEO) != 0) {
@@ -178,6 +178,11 @@ static int show(struct wrhost *w, int scale)
 			case SDL_QUIT:
 				atomic_store(&quit, true);
 				break;
+			case SDL_WINDOWEVENT:
+				if (e.window.event == SDL_WINDOWEVENT_EXPOSED ||
+				    e.window.event == SDL_WINDOWEVENT_SIZE_CHANGED)
+					repaint = true;
+				break;
 			case SDL_MOUSEBUTTONDOWN:
 			case SDL_MOUSEBUTTONUP:
 			case SDL_MOUSEMOTION:
@@ -201,14 +206,21 @@ static int show(struct wrhost *w, int scale)
 				break;
 			}
 		}
-		/* The frame count stops while the guest is powered off, and the
-		 * image reads blank. */
+		/* The panel refreshes about 70 times a second whether or not the
+		 * picture changes, and over ssh -X the whole window is sent for
+		 * every redraw, so only a changed picture is drawn. The frame count
+		 * stops while the guest is powered off, and the image reads
+		 * blank. */
 		uint32_t frame = reg_read(NULL, WR_FRAMES);
 		uint32_t off = wrhost_status(w) & WR_STATUS_POWERED_OFF;
-		if (frame != last_frame || off != last_off) {
+		if (frame != last_frame || off != last_off || repaint) {
 			last_frame = frame;
 			last_off = off;
 			wrhost_image(w, words);
+		}
+		if (repaint || memcmp(words, shown, sizeof words) != 0) {
+			repaint = false;
+			memcpy(shown, words, sizeof words);
 			wrhost_image_grey(words, grey);
 			for (unsigned i = 0; i < WR_WIDTH * WR_HEIGHT; i++)
 				argb[i] = 0xff000000u | grey[i] * 0x010101u;

@@ -68,6 +68,11 @@ The ARM side is in `arm/` and `host/`:
   console. F1 or S is the search button, F2 or H history, F3 or R random,
   and Ctrl-] quits. `-n` runs without a window, with `-r` guest writes fail,
   `-w` writes them to the image, and by default they are kept in memory.
+  The window is redrawn only when the panel image changes.
+- Grifo powers the WikiReader off after two idle minutes by driving P63
+  high. The fabric then holds the guest in reset and the window goes blank,
+  and a click in it boots the WikiReader from the flash again: a touch
+  written while the guest is off switches the power on and is dropped.
 - `arm/kv260-wikireader.dtso` is the overlay applied with the bitstream:
   the PL clock, the AFI port widths, and the fabric's node.
 
@@ -307,16 +312,33 @@ internal RAM. The ALU loop took 12 cycles in both modes. Run
 ## Run on the board
 
 The board runs Ubuntu for Kria. The guest RAM comes from CMA, so the kernel
-must have at least 32 MiB of it (`CmaTotal` in `/proc/meminfo`). Copy
-`arm/`, `host/` and `kv260-wikireader.bit.bin` to the board, then:
+must have at least 32 MiB of it (`CmaTotal` in `/proc/meminfo`); Ubuntu
+24.04 for Kria reserves 800 MiB. Copy `arm/`, `host/`, `virtio/` and
+`kv260-wikireader.bit.bin` to the board, then:
 
 ```sh
 sudo apt install build-essential libsdl2-dev device-tree-compiler linux-headers-$(uname -r)
 cd arm && make && sudo make install BITSTREAM=../kv260-wikireader.bit.bin
 sudo xmutil unloadapp
 sudo xmutil loadapp kv260-wikireader
-wikireaderd card.img
+sudo wikireaderd card.img
 ```
+
+`/dev/wikireader` is readable by root only, so the daemon runs under sudo.
+Ubuntu Server has no desktop; to show the window on another machine's X
+server, such as XQuartz on a Mac, run it over a compressed ssh:
+
+```sh
+ssh -C -Y ubuntu@kv260 'sudo --preserve-env=DISPLAY XAUTHORITY=$HOME/.Xauthority \
+    SDL_RENDER_DRIVER=software SDL_FRAMEBUFFER_ACCELERATION=0 \
+    LD_PRELOAD=/usr/local/lib/wikireader-noshm.so wikireaderd card.img'
+```
+
+The two SDL settings keep SDL off GLX, since creating a GLX context in
+XQuartz over ssh fails, and `wikireader-noshm.so` keeps it off MIT-SHM
+(see `arm/noshm.c`). The whole window, 1.8 MB at the default scale of 3,
+is sent for each redraw; with `-C` the boot to the ZIM reader passes
+44 KB instead of 1.8 MB.
 
 For SD service timing, run `wikireaderd -n -p card.img`, boot to the desired
 milestone, then press Ctrl-]. The daemon reports separate read and write
@@ -327,8 +349,12 @@ frequency at `0x50`. Durations saturate at `0xffffffff` clocks (26.84 s at
 the transfer through the AXI-Lite buffer. In the simulator, `--sd-profile`
 checks the counter against the observed request duration on each completion.
 During the scalar boot it checked 13,511 reads and 77 writes, averaging
-3.30 µs per block in the host model. Actual ARM service latency requires a
-board run.
+3.30 µs per block in the host model. On the board, under Ubuntu 24.04 with
+the card image on the SD card, the boot to the ZIM reader read 1,426
+blocks at 29.7 µs mean and 97 µs maximum.
+
+`0x54` holds the address of the last retired instruction and `0x58` the
+count of retired instructions, for finding where the CPU is on the board.
 
 The card image is a WikiReader card, such as one made by
 [the ZIM card instructions](../zim/README.md#create-a-card-image).

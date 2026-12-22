@@ -7,10 +7,11 @@
 #
 # install puts the bitstream, overlay and shell.json in xmutil's directory for
 # the kv260-wikireader app, the driver under /lib/modules, and wikireaderd and
-# c33-linuxd in /usr/local/bin. BITSTREAM is kv260-wikireader.bit.bin from
-# the Vivado build (kv260/fpga/build.tcl). install-c33-linux does the same
-# for the kv260-c33-linux app with C33_BITSTREAM, kv260-c33-linux.bit.bin
-# from kv260/fpga/linux.tcl.
+# c33-linuxd in /usr/local/bin, and wikireader-noshm.so (noshm.c), for a
+# window shown over ssh -X, in /usr/local/lib. BITSTREAM is
+# kv260-wikireader.bit.bin from the Vivado build (kv260/fpga/build.tcl).
+# install-c33-linux does the same for the kv260-c33-linux app with
+# C33_BITSTREAM, kv260-c33-linux.bit.bin from kv260/fpga/linux.tcl.
 
 CFLAGS ?= -O2 -Wall -Wextra
 SDL_CFLAGS = $(shell pkg-config --cflags sdl2)
@@ -23,10 +24,13 @@ C33_FIRMWARE := /lib/firmware/xilinx/kv260-c33-linux
 VIRTIO := ../virtio/virtio.c ../virtio/blk.c ../virtio/net.c ../virtio/input.c
 
 .PHONY: all module install install-c33-linux clean
-all: wikireaderd c33-linuxd kv260-wikireader.dtbo kv260-c33-linux.dtbo module
+all: wikireaderd wikireader-noshm.so c33-linuxd kv260-wikireader.dtbo kv260-c33-linux.dtbo module
 
 wikireaderd: wikireaderd.c ../host/wrhost.c ../host/wrhost.h
 	$(CC) $(CFLAGS) -I../host $(SDL_CFLAGS) -o $@ wikireaderd.c ../host/wrhost.c $(SDL_LIBS) -lpthread
+
+wikireader-noshm.so: noshm.c
+	$(CC) $(CFLAGS) -shared -fPIC -o $@ noshm.c
 
 c33-linuxd: c33-linuxd.c ../host/c33linux.c ../host/c33linux.h $(VIRTIO) ../virtio/virtio.h
 	$(CC) $(CFLAGS) -Wno-unused-parameter -I../virtio -I../host -o $@ c33-linuxd.c \
@@ -45,6 +49,7 @@ install: all
 	$(MAKE) -C $(KDIR) M=$(CURDIR)/driver modules_install
 	depmod -a
 	install -m 755 wikireaderd c33-linuxd /usr/local/bin/
+	install -m 644 wikireader-noshm.so /usr/local/lib/
 
 install-c33-linux: all
 	install -d $(C33_FIRMWARE)
@@ -56,5 +61,5 @@ install-c33-linux: all
 	install -m 755 c33-linuxd /usr/local/bin/
 
 clean:
-	rm -f wikireaderd c33-linuxd kv260-wikireader.dtbo kv260-c33-linux.dtbo
+	rm -f wikireaderd wikireader-noshm.so c33-linuxd kv260-wikireader.dtbo kv260-c33-linux.dtbo
 	$(MAKE) -C $(KDIR) M=$(CURDIR)/driver clean
