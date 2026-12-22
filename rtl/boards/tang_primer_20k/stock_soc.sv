@@ -24,6 +24,10 @@ module wikireader_primer20k_stock_soc #(
     // the pointer drawn on the DVI output (usb_host.sv, usb_pointer.sv),
     // used without PANEL. usb_clk is the inverted PHY clock.
     parameter USB = 0,
+    // The boot ROM in the upper half of the shared register RAM, which saves
+    // a block RAM on the Primer. In the Vivado build that half reads as
+    // zeros, so the KV260 keeps the boot ROM in a block RAM of its own.
+    parameter PACK_BOOT_ROM = 1,
     parameter integer CLOCK_HZ = 60000000,
     parameter integer PANEL_DIV = 6,
     parameter integer TIMER_HZ = CLOCK_HZ
@@ -36,6 +40,10 @@ module wikireader_primer20k_stock_soc #(
     input  wire [2:0]   buttons,
     input  wire         uart_rx, touch_rx, sd_miso,
     input  wire         touch_scl_in, touch_sda_in,
+    // A one-clock power_press switches a powered-off guest on. guest_on is
+    // low while the guest is off.
+    input  wire         power_press,
+    output wire         guest_on,
     // The SD card's byte link, used with SD_LINK.
     output wire         sd_link_strobe,
     output wire [7:0]   sd_link_tx,
@@ -88,7 +96,8 @@ module wikireader_primer20k_stock_soc #(
     // The WikiReader power switch. The guest powers off by driving P63
     // high, which cuts the supply on the WikiReader board. Here the guest
     // is then held in reset, with the guest image blank, until a mouse
-    // button is pressed, and boots again from the flash, as a WikiReader
+    // button is pressed or power_press is raised (on the KV260, by a touch
+    // from the ARM), and boots again from the flash, as a WikiReader
     // does when the power switch is pressed. The guest buttons leave out
     // the mouse buttons until the ones that switched the power on are
     // released, or the boot loader would read them as a menu choice.
@@ -99,7 +108,7 @@ module wikireader_primer20k_stock_soc #(
         if (!reset_n) begin
             powered <= 1;
             power_press_held <= 0;
-        end else if (!powered && mouse_press) begin
+        end else if (!powered && (mouse_press || power_press)) begin
             powered <= 1;
             power_press_held <= 1;
         end else begin
@@ -110,6 +119,7 @@ module wikireader_primer20k_stock_soc #(
         end
     end
     wire guest_reset_n = reset_n && powered;
+    assign guest_on = powered;
     wire [2:0] guest_buttons = buttons | (power_press_held ? 3'b000 : mouse_buttons);
 
     generate if (REGISTER_D_READY) begin : d_answer
@@ -223,7 +233,7 @@ module wikireader_primer20k_stock_soc #(
     // leave unused, are left out.
     wikireader_fabric #(
         .WIDE_FETCH(WIDE_FETCH), .PIPE_RAM_WRITE(PIPE_RAM_WRITE), .STOCK_BOOT(1), .GOWIN_RAM(GOWIN_RAM), .SD_DMA(SD_DMA), .SD_LINK(SD_LINK),
-        .SHARED_REG_RAM(1), .PACK_BOOT_ROM(1), .TIMER_CHANNELS(6'b100111), .CLOCK_HZ(CLOCK_HZ), .TIMER_HZ(TIMER_HZ)
+        .SHARED_REG_RAM(1), .PACK_BOOT_ROM(PACK_BOOT_ROM), .TIMER_CHANNELS(6'b100111), .CLOCK_HZ(CLOCK_HZ), .TIMER_HZ(TIMER_HZ)
     ) soc (
         .clk(clk), .reset_n(guest_reset_n), .reset(fabric_reset), .led_n(led_n), .power_off(power_off),
         .scan_fetch(fetch), .scan_load(load), .scan_row_start(row_start),

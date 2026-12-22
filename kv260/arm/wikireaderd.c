@@ -12,6 +12,8 @@
  *
  * Keys in the window: F1 or S is the search button, F2 or H history, F3 or
  * R random. The terminal is the WikiReader's serial console; Ctrl-] quits.
+ * Grifo powers the WikiReader off after two idle minutes; the window then
+ * goes blank, and a click in it is the power switch.
  * The fabric must be loaded (xmutil loadapp kv260-wikireader) and the
  * wikireader-kv260 driver bound, which provides /dev/wikireader.
  */
@@ -147,7 +149,7 @@ static int show(struct wrhost *w, int scale)
 	static uint32_t argb[WR_WIDTH * WR_HEIGHT];
 	unsigned buttons = 0;
 	bool pressed = false;
-	uint32_t last_frame = ~0u;
+	uint32_t last_frame = ~0u, last_off = ~0u;
 
 	if (SDL_Init(SDL_INIT_VIDEO) != 0) {
 		fprintf(stderr, "SDL: %s\n", SDL_GetError());
@@ -199,9 +201,13 @@ static int show(struct wrhost *w, int scale)
 				break;
 			}
 		}
+		/* The frame count stops while the guest is powered off, and the
+		 * image reads blank. */
 		uint32_t frame = reg_read(NULL, WR_FRAMES);
-		if (frame != last_frame) {
+		uint32_t off = wrhost_status(w) & WR_STATUS_POWERED_OFF;
+		if (frame != last_frame || off != last_off) {
 			last_frame = frame;
+			last_off = off;
 			wrhost_image(w, words);
 			wrhost_image_grey(words, grey);
 			for (unsigned i = 0; i < WR_WIDTH * WR_HEIGHT; i++)

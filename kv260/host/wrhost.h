@@ -53,6 +53,7 @@ extern "C" {
 #define WR_STATUS_SD          (1u << 3)
 #define WR_STATUS_TOUCH_FULL  (1u << 4)
 #define WR_STATUS_INPUT_FULL  (1u << 5)
+#define WR_STATUS_POWERED_OFF (1u << 7)
 
 #define WR_BUTTON_RANDOM  (1u << 0)
 #define WR_BUTTON_SEARCH  (1u << 1)

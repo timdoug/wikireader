@@ -23,7 +23,12 @@
 //           2 console interrupt enable
 //   0x0008  status: 0 sleeping, 1 CPU fault, 2 console byte waiting,
 //           3 SD request waiting, 4 touch FIFO full, 5 console input full,
-//           6 console overflow
+//           6 console overflow, 7 guest powered off
+//
+// Grifo powers the guest off by driving P63 high. The guest is then held in
+// reset and the panel image reads blank, until a touch byte written to
+// 0x0028 switches it on again; that byte is dropped. The image stays blank
+// until the first whole panel frame after power-on.
 //   0x000c  buttons: 0 random, 1 search, 2 history
 //   0x0010  guest RAM physical address, low word
 //   0x0014  guest RAM physical address, high word
@@ -42,6 +47,8 @@
 //   0x0048  SD blocks written
 //   0x004c  last completed SD request duration in fabric clocks
 //   0x0050  nominal fabric frequency in Hz
+//   0x0054  address of the last retired instruction
+//   0x0058  instructions retired since run, low word
 //   0x0800-0x0dff  SD buffers: read 0, read 1, write, 512 bytes each
 //   0x2000-0x3fff  panel image: 208 rows of eight words, bit x of word
 //                  x/32 set for a black pixel
@@ -127,12 +134,13 @@ module kv260_wikireader #(
     reg [63:0] ram_base;
     reg [31:0] sd_blocks;
     reg sd_writable;
-    reg [31:0] frames, run_clocks;
+    reg [31:0] frames, run_clocks, last_pc, retired;
 
     // ------------------------------------------------------------------
     // The board fabric
     // ------------------------------------------------------------------
     wire sleeping_n, fault_n;
+    wire guest_on, power_press;
     wire uart_tx, uart_rx, touch_rx;
     wire sd_clk, sd_mosi, sd_cs_n, sd_miso;
     wire touch_scl_low, touch_sda_low;
@@ -156,6 +164,7 @@ module kv260_wikireader #(
 `endif
     wikireader_primer20k_stock_soc #(
         .WIDE_FETCH(WIDE_FETCH), .PIPE_RAM_WRITE(PIPE_RAM_WRITE), .GOWIN_RAM(0), .SD_DMA(1), .SD_LINK(1), .SAME_CLOCK(SAME_CLOCK),
+        .PACK_BOOT_ROM(0),
         .CACHE_INDEX_BITS(CACHE_INDEX_BITS),
         .CLOCK_HZ(CLOCK_HZ), .TIMER_HZ(TIMER_HZ), .PANEL_DIV(CLOCK_HZ / 9500000)
     ) soc (
@@ -166,6 +175,7 @@ module kv260_wikireader #(
         .touch_scl_in(!touch_scl_low), .touch_sda_in(!touch_sda_low),
         .touch_scl_low(touch_scl_low), .touch_sda_low(touch_sda_low),
         .touch_reset_n(), .touch_int_low(),
+        .power_press(power_press), .guest_on(guest_on),
         .sd_miso(sd_miso), .uart_tx(uart_tx),
         .sd_clk(sd_clk), .sd_mosi(sd_mosi), .sd_cs_n(sd_cs_n),
         .sd_link_strobe(sd_link_strobe), .sd_link_tx(sd_link_tx),
@@ -278,8 +288,10 @@ module kv260_wikireader #(
         .clk(clk), .reset(reset), .push(console_push), .data(push_data),
         .full(console_full), .tx(uart_rx)
     );
+    // A touch while the guest is off is the power switch, not a touch.
+    assign power_press = touch_push && !guest_on;
     kv260_uart_tx #(.CLOCK_HZ(CLOCK_HZ), .BAUD(9600)) touch_in (
-        .clk(clk), .reset(reset), .push(touch_push), .data(push_data),
+        .clk(clk), .reset(reset), .push(touch_push && guest_on), .data(push_data),
         .full(touch_full), .tx(touch_rx)
     );
 
@@ -299,6 +311,8 @@ module kv260_wikireader #(
     reg [31:0] image [0:2047] /* verilator public_flat_rd */;
     reg [31:0] image_q;
     reg [10:0] image_read;
+    // Set by the first whole frame after power-on, cleared at power-off.
+    reg image_valid;
     wire [8:0] gx = px - 9'd120;
     wire [8:0] gy = py - 9'd32;
     wire in_guest = px >= 120 && px < 360 && py >= 32 && py < 240;
@@ -310,8 +324,10 @@ module kv260_wikireader #(
             if (last_vs && !lcd_vs) begin
                 px <= 0;
                 py <= 0;
-                if (py == 272)
+                if (py == 272) begin
                     frames <= frames + 1'b1;
+                    image_valid <= guest_on;
+                end
             end else if (lcd_de) begin
                 if (in_guest) begin
                     pixels <= {!lcd_g[0], pixels[31:1]};
@@ -330,8 +346,12 @@ module kv260_wikireader #(
                 end
             end
         end
-        if (reset)
+        if (!guest_on)
+            image_valid <= 0;
+        if (reset) begin
             frames <= 0;
+            image_valid <= 0;
+        end
     end
     always @(posedge clk) begin
         if (capture_write)
@@ -349,9 +369,20 @@ module kv260_wikireader #(
     reg [31:0] wdata;
     reg [1:0] read_stage;
     reg [31:0] reg_data;
-    wire [31:0] status = {25'b0, console_overflow, console_full, touch_full, sd_request,
+    wire [31:0] status = {24'b0, !guest_on, console_overflow, console_full, touch_full, sd_request,
                           console_valid, !fault_n, !sleeping_n};
     assign irq = (sd_irq_enable && sd_request) || (console_irq_enable && console_valid);
+
+    // Where the CPU is, for board debugging without a probe.
+    always @(posedge clk) begin
+        if (reset || !run) begin
+            last_pc <= 0;
+            retired <= 0;
+        end else if (retire_valid) begin
+            last_pc <= retire_pc;
+            retired <= retired + 1'b1;
+        end
+    end
 
     always @(posedge clk) begin
         sd_done <= 0;
@@ -451,6 +482,8 @@ module kv260_wikireader #(
                     10'h012: reg_data <= sd_blocks_written;
                     10'h013: reg_data <= sd_last_cycles;
                     10'h014: reg_data <= CLOCK_HZ;
+                    10'h015: reg_data <= last_pc;
+                    10'h016: reg_data <= retired;
                     default: reg_data <= 0;
                 endcase
             end else if (read_stage == 1) begin
@@ -458,7 +491,7 @@ module kv260_wikireader #(
             end else if (read_stage == 2) begin
                 read_stage <= 0;
                 s_axi_rvalid <= 1;
-                s_axi_rdata <= raddr[15:13] == 3'b001 ? image_q :
+                s_axi_rdata <= raddr[15:13] == 3'b001 ? (image_valid ? image_q : 32'b0) :
                                raddr[15:11] == 5'b00001 ? sd_buffer_rdata : reg_data;
             end
             if (s_axi_rvalid && s_axi_rready)
