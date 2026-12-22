@@ -324,6 +324,10 @@ sudo xmutil loadapp kv260-wikireader
 sudo wikireaderd card.img
 ```
 
+`tools/serial-console.py` logs the serial console of the board to a file
+and sends text from a FIFO to it, for scripted access when the network is
+down.
+
 `/dev/wikireader` is readable by root only, so the daemon runs under sudo.
 Ubuntu Server has no desktop; to show the window on another machine's X
 server, such as XQuartz on a Mac, run it over a compressed ssh:
