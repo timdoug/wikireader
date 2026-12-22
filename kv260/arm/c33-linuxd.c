@@ -3,7 +3,7 @@
  * the kernel and the device tree, serves the virtio devices and the power
  * register, and makes the terminal the C33's serial console.
  *
- *   c33-linuxd [-x] [-r] [-t TAP] -k VMLINUX -d DTB [-b DISK]
+ *   c33-linuxd [-x] [-r] [-w] [-t TAP] -k VMLINUX -d DTB [-b DISK]
  *
  *   -k  kernel ELF, each segment loaded at the segment's physical address
  *   -d  flattened device tree; the tree's memory node is set to the guest RAM
@@ -13,6 +13,8 @@
  *   -t  connect the virtio network device to this TAP interface, which must
  *       exist (ip tuntap add TAP mode tap); without it frames are dropped
  *   -x  extended personality: the MMU kernel (kv260/MMU.md)
+ *   -w  show the framebuffer in a window; the window's keyboard and pointer
+ *       are the virtio keyboard and an absolute virtio pointer
  *
  * The fabric must be loaded (xmutil loadapp kv260-c33-linux) and the
  * wikireader-kv260 driver bound, which provides /dev/c33-linux. Its
@@ -23,6 +25,19 @@
  * strongly ordered device memory: each access is a whole aligned word or a
  * byte, and a barrier separates the copies from the register write that
  * completes a forwarded access.
+ *
+ * With -w, the main loop copies the framebuffer out through the window
+ * once every FRAME_PERIOD_MS, FRAME_SLICE_ROWS rows between two services
+ * of the machine, and redraws the window when the copy differs from the
+ * last one shown. A whole copy is 1.5 MiB of word reads, about 150 ms on
+ * the board, and passes through the machine's caches.
+ *
+ * A forwarded load holds the machine's data port until it is answered, so
+ * a window access made while one waits never completes. The virtio code
+ * uses the window while it handles a forwarded store, when the slot holds
+ * the store. Every other window access, for window input events, TAP
+ * frames and the framebuffer copy, is made with the hold bit of the
+ * control register set and only while the slot is empty.
  */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -39,13 +54,33 @@
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <termios.h>
+#include <time.h>
 #include <unistd.h>
+
+#include <SDL.h>
 
 #include "c33linux.h"
 #include "virtio.h"
 
 /* Ctrl-] on the console ends the run. */
 #define CONSOLE_QUIT	0x1d
+
+/* The interval between the starts of two framebuffer copies. */
+#define FRAME_PERIOD_MS	100
+/* The rows copied between two services of the machine, 32 KiB. */
+#define FRAME_SLICE_ROWS	16
+
+/* <linux/input-event-codes.h> */
+#define EV_SYN		0x00
+#define EV_KEY		0x01
+#define EV_REL		0x02
+#define EV_ABS		0x03
+#define BTN_LEFT	0x110
+#define BTN_RIGHT	0x111
+#define BTN_MIDDLE	0x112
+#define REL_WHEEL	0x08
+#define ABS_X		0x00
+#define ABS_Y		0x01
 
 static volatile uint32_t *regs;
 static volatile uint8_t *window;
@@ -54,6 +89,8 @@ static int device = -1, tap = -1;
 static volatile sig_atomic_t signalled;
 static struct termios saved_tty;
 static bool tty_raw;
+/* The control register while the machine runs. */
+static uint32_t run_control;
 
 static void barrier(void)
 {
@@ -168,6 +205,37 @@ static void sync_lines(void)
 	}
 }
 
+/*
+ * Holds new forwarded accesses. Returns true when the slot is empty, so the
+ * window can be used until machine_release(); otherwise releases the hold
+ * and returns false.
+ */
+static bool machine_hold(void)
+{
+	reg_write(C33_REG_CONTROL, run_control | C33_CONTROL_HOLD);
+	if (reg_read(C33_REG_STATUS) & C33_STATUS_FORWARD) {
+		reg_write(C33_REG_CONTROL, run_control);
+		return false;
+	}
+	return true;
+}
+
+static void machine_release(void)
+{
+	reg_write(C33_REG_CONTROL, run_control);
+}
+
+/* Whether the fabric has the hold bit; the core is held in reset after. */
+static bool fabric_has_hold(void)
+{
+	bool has;
+
+	reg_write(C33_REG_CONTROL, C33_CONTROL_HOLD);
+	has = reg_read(C33_REG_CONTROL) & C33_CONTROL_HOLD;
+	reg_write(C33_REG_CONTROL, 0);
+	return has;
+}
+
 static void tap_send(void *ctx, const void *frame, size_t len)
 {
 	(void)ctx;
@@ -253,31 +321,213 @@ static void note_signal(int sig)
 	signalled = 1;
 }
 
+#define FB_PIXELS	(C33_FB_WIDTH * C33_FB_HEIGHT)
+
+static uint64_t now_ms(void)
+{
+	struct timespec t;
+
+	clock_gettime(CLOCK_MONOTONIC, &t);
+	return (uint64_t)t.tv_sec * 1000 + (uint64_t)t.tv_nsec / 1000000;
+}
+
+/*
+ * Linux key codes for the USB HID keyboard usages 0x00-0x67, which are
+ * SDL's scancodes (the table of drivers/hid/hid-input.c).
+ */
+static const uint8_t hid_keys[0x68] = {
+	  0,   0,   0,   0,  30,  48,  46,  32,  18,  33,  34,  35,  23,  36,  37,  38,
+	 50,  49,  24,  25,  16,  19,  31,  20,  22,  47,  17,  45,  21,  44,   2,   3,
+	  4,   5,   6,   7,   8,   9,  10,  11,  28,   1,  14,  15,  57,  12,  13,  26,
+	 27,  43,  43,  39,  40,  41,  51,  52,  53,  58,  59,  60,  61,  62,  63,  64,
+	 65,  66,  67,  68,  87,  88,  99,  70, 119, 110, 102, 104, 111, 107, 109, 106,
+	105, 108, 103,  69,  98,  55,  74,  78,  96,  79,  80,  81,  75,  76,  77,  71,
+	 72,  73,  82,  83,  86, 127, 116, 117,
+};
+
+/* The modifiers, usages 0xe0-0xe7. */
+static const uint8_t hid_modifiers[8] = { 29, 42, 56, 125, 97, 54, 100, 126 };
+
+static unsigned linux_key(SDL_Scancode sc)
+{
+	if ((unsigned)sc < sizeof hid_keys)
+		return hid_keys[sc];
+	if (sc >= SDL_SCANCODE_LCTRL && sc <= SDL_SCANCODE_RGUI)
+		return hid_modifiers[sc - SDL_SCANCODE_LCTRL];
+	return 0;
+}
+
+/*
+ * The window, and the framebuffer copy in progress: row is the next row
+ * to copy, or C33_FB_HEIGHT between copies, and changed is set when a row
+ * of the copy differs from frame, the copy shown last.
+ */
+struct display {
+	SDL_Window *win;
+	SDL_Renderer *ren;
+	SDL_Texture *tex;
+	uint32_t offset;
+	unsigned row;
+	uint64_t next_copy;
+	bool changed, repaint;
+	uint16_t frame[FB_PIXELS];
+};
+
+static bool display_open(struct display *d, uint32_t framebuffer)
+{
+	if (SDL_Init(SDL_INIT_VIDEO) != 0) {
+		fprintf(stderr, "SDL: %s\n", SDL_GetError());
+		return false;
+	}
+	d->win = SDL_CreateWindow("C33 Linux", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
+				  C33_FB_WIDTH, C33_FB_HEIGHT, SDL_WINDOW_RESIZABLE);
+	d->ren = d->win ? SDL_CreateRenderer(d->win, -1, 0) : NULL;
+	d->tex = d->ren ? SDL_CreateTexture(d->ren, SDL_PIXELFORMAT_RGB565,
+					    SDL_TEXTUREACCESS_STREAMING,
+					    C33_FB_WIDTH, C33_FB_HEIGHT) : NULL;
+	if (!d->tex) {
+		fprintf(stderr, "SDL: %s\n", SDL_GetError());
+		return false;
+	}
+	SDL_RenderSetLogicalSize(d->ren, C33_FB_WIDTH, C33_FB_HEIGHT);
+	d->offset = framebuffer - C33_GUEST_BASE;
+	d->row = C33_FB_HEIGHT;
+	d->repaint = true;
+	return true;
+}
+
+static void send_pointer(struct virtio_input *pointer, int x, int y)
+{
+	x = x < 0 ? 0 : x >= C33_FB_WIDTH ? C33_FB_WIDTH - 1 : x;
+	y = y < 0 ? 0 : y >= C33_FB_HEIGHT ? C33_FB_HEIGHT - 1 : y;
+	virtio_input_event(pointer, EV_ABS, ABS_X,
+			   (uint32_t)(x * VIRTIO_INPUT_ABS_MAX / (C33_FB_WIDTH - 1)));
+	virtio_input_event(pointer, EV_ABS, ABS_Y,
+			   (uint32_t)(y * VIRTIO_INPUT_ABS_MAX / (C33_FB_HEIGHT - 1)));
+}
+
+/* The next slice of the framebuffer copy, if one is due; the machine is held. */
+static void display_copy(struct display *d)
+{
+	static uint16_t slice[FRAME_SLICE_ROWS * C33_FB_WIDTH];
+
+	if (d->row == C33_FB_HEIGHT) {
+		if (now_ms() < d->next_copy)
+			return;
+		d->next_copy = now_ms() + FRAME_PERIOD_MS;
+		d->row = 0;
+		d->changed = false;
+	}
+
+	unsigned rows = C33_FB_HEIGHT - d->row < FRAME_SLICE_ROWS ?
+			C33_FB_HEIGHT - d->row : FRAME_SLICE_ROWS;
+	uint16_t *dst = d->frame + d->row * C33_FB_WIDTH;
+	size_t len = (size_t)rows * C33_FB_STRIDE;
+
+	window_read(d->offset + d->row * C33_FB_STRIDE, (uint8_t *)slice, (uint32_t)len);
+	if (memcmp(slice, dst, len)) {
+		memcpy(dst, slice, len);
+		d->changed = true;
+	}
+	d->row += rows;
+	if (d->row == C33_FB_HEIGHT && d->changed) {
+		SDL_UpdateTexture(d->tex, NULL, d->frame, C33_FB_STRIDE);
+		d->repaint = true;
+	}
+}
+
+/*
+ * The window's events to the keyboard and pointer; the machine is held.
+ * Returns false when the window is closed.
+ */
+static bool display_input(struct display *d, struct virtio_input *keyboard,
+			  struct virtio_input *pointer)
+{
+	SDL_Event e;
+	unsigned code;
+
+	while (SDL_PollEvent(&e)) {
+		switch (e.type) {
+		case SDL_QUIT:
+			return false;
+		case SDL_WINDOWEVENT:
+			if (e.window.event == SDL_WINDOWEVENT_EXPOSED ||
+			    e.window.event == SDL_WINDOWEVENT_SIZE_CHANGED)
+				d->repaint = true;
+			break;
+		case SDL_KEYDOWN:
+		case SDL_KEYUP:
+			/* The guest repeats held keys itself (EV_REP). */
+			if (e.key.repeat || !(code = linux_key(e.key.keysym.scancode)))
+				break;
+			virtio_input_event(keyboard, EV_KEY, (uint16_t)code, e.type == SDL_KEYDOWN);
+			virtio_input_event(keyboard, EV_SYN, 0, 0);
+			break;
+		case SDL_MOUSEMOTION:
+			send_pointer(pointer, e.motion.x, e.motion.y);
+			virtio_input_event(pointer, EV_SYN, 0, 0);
+			break;
+		case SDL_MOUSEBUTTONDOWN:
+		case SDL_MOUSEBUTTONUP:
+			code = e.button.button == SDL_BUTTON_LEFT ? BTN_LEFT :
+			       e.button.button == SDL_BUTTON_RIGHT ? BTN_RIGHT :
+			       e.button.button == SDL_BUTTON_MIDDLE ? BTN_MIDDLE : 0;
+			if (!code)
+				break;
+			send_pointer(pointer, e.button.x, e.button.y);
+			virtio_input_event(pointer, EV_KEY, (uint16_t)code,
+					   e.type == SDL_MOUSEBUTTONDOWN);
+			virtio_input_event(pointer, EV_SYN, 0, 0);
+			break;
+		case SDL_MOUSEWHEEL:
+			if (!e.wheel.y)
+				break;
+			virtio_input_event(pointer, EV_REL, REL_WHEEL, (uint32_t)e.wheel.y);
+			virtio_input_event(pointer, EV_SYN, 0, 0);
+			break;
+		}
+	}
+	return true;
+}
+
+/* A redraw when a copy has changed or the window was exposed. */
+static void display_draw(struct display *d)
+{
+	if (d->repaint) {
+		SDL_RenderClear(d->ren);
+		SDL_RenderCopy(d->ren, d->tex, NULL, NULL);
+		SDL_RenderPresent(d->ren);
+		d->repaint = false;
+	}
+}
+
 static void usage(void)
 {
-	fprintf(stderr, "usage: c33-linuxd [-x] [-r] [-t TAP] -k VMLINUX -d DTB [-b DISK]\n");
+	fprintf(stderr, "usage: c33-linuxd [-x] [-r] [-w] [-t TAP] -k VMLINUX -d DTB [-b DISK]\n");
 	exit(2);
 }
 
 int main(int argc, char **argv)
 {
 	const char *kernel = NULL, *dtb_path = NULL, *disk = NULL, *tap_name = NULL;
-	bool readonly = false, extended = false;
+	bool readonly = false, extended = false, show = false;
 	static struct virtio_blk blk;
 	static struct virtio_net net;
 	static struct virtio_input keyboard, mouse;
+	static struct display display;
 	static const uint8_t mac[6] = { 0x52, 0x54, 0x00, 0xc3, 0x30, 0x01 };
 	const char *stop = NULL;
 	char err[256];
 	int opt, fd;
 
-	while ((opt = getopt(argc, argv, "k:d:b:rt:x")) != -1) {
+	while ((opt = getopt(argc, argv, "k:d:b:rt:wx")) != -1) {
 		switch (opt) {
 		case 'k': kernel = optarg; break;
 		case 'd': dtb_path = optarg; break;
 		case 'b': disk = optarg; break;
 		case 'r': readonly = true; break;
 		case 't': tap_name = optarg; break;
+		case 'w': show = true; break;
 		case 'x': extended = true; break;
 		default: usage();
 		}
@@ -324,7 +574,7 @@ int main(int argc, char **argv)
 		return 1;
 	}
 	virtio_input_init(&keyboard, VIRTIO_INPUT_KEYBOARD);
-	virtio_input_init(&mouse, VIRTIO_INPUT_MOUSE);
+	virtio_input_init(&mouse, show ? VIRTIO_INPUT_TABLET : VIRTIO_INPUT_MOUSE);
 	attach(0, &blk.dev, 1);
 	attach(1, &net.dev, 2);
 	attach(2, &keyboard.dev, 4);
@@ -338,18 +588,27 @@ int main(int argc, char **argv)
 		tty_raw = tcsetattr(STDIN_FILENO, TCSANOW, &raw) == 0;
 		atexit(restore_tty);
 	}
+	if (show && !display_open(&display, image.framebuffer))
+		return 1;
 	signal(SIGINT, note_signal);
 	signal(SIGTERM, note_signal);
 	fprintf(stderr, "c33-linuxd: %llu MiB of guest RAM, %u MHz; Ctrl-] quits\r\n",
 		(unsigned long long)(ram_size >> 20), reg_read(C33_REG_CLOCK_HZ) / 1000000);
 
+	if ((show || tap >= 0) && !fabric_has_hold()) {
+		fprintf(stderr, "c33-linuxd: -w and -t need the hold bit of the control register, "
+			"which this bitstream lacks\r\n");
+		return 1;
+	}
 	const uint32_t control = C33_CONTROL_RUN | (extended ? C33_CONTROL_EXTENDED : 0) |
 				 C33_CONTROL_FORWARD_IRQ | C33_CONTROL_CONSOLE_IRQ | C33_CONTROL_STOP_IRQ;
+	run_control = control;
 	boot(control);
 
+	/* The TAP is watched only while the guest has receive buffers. */
+	bool rx_room = false;
+
 	while (!stop) {
-		/* The TAP is watched only while the guest has receive buffers. */
-		bool rx_room = tap >= 0 && virtio_net_can_receive(&net);
 		struct pollfd p[3] = {
 			{ .fd = device, .events = POLLIN },
 			{ .fd = STDIN_FILENO, .events = POLLIN },
@@ -361,7 +620,9 @@ int main(int argc, char **argv)
 			stop = "signal";
 			break;
 		}
-		if (poll(p, rx_room ? 3 : 2, 10) < 0 && errno != EINTR)
+		int timeout = show && display.row < C33_FB_HEIGHT ? 0 : 10;
+
+		if (poll(p, rx_room ? 3 : 2, timeout) < 0 && errno != EINTR)
 			break;
 		if ((p[0].revents & POLLIN) && read(device, &count, sizeof count) != sizeof count)
 			break;
@@ -385,15 +646,31 @@ int main(int argc, char **argv)
 			}
 		}
 
-		/* Frames from the TAP while the guest has receive buffers. */
-		if (rx_room && (p[2].revents & POLLIN)) {
-			uint8_t frame[1514];
-			ssize_t n;
+		/*
+		 * Window events, the framebuffer copy, and frames from the TAP
+		 * while the guest has receive buffers: window accesses outside a
+		 * forwarded store, so the machine is held.
+		 */
+		if ((show || tap >= 0) && machine_hold()) {
+			if (show && !display_input(&display, &keyboard, &mouse))
+				stop = "window closed";
+			if (show)
+				display_copy(&display);
+			if (rx_room && (p[2].revents & POLLIN)) {
+				uint8_t frame[1514];
+				ssize_t n;
 
-			while (virtio_net_can_receive(&net) &&
-			       (n = read(tap, frame, sizeof frame)) > 0)
-				virtio_net_receive(&net, frame, (size_t)n);
+				while (virtio_net_can_receive(&net) &&
+				       (n = read(tap, frame, sizeof frame)) > 0)
+					virtio_net_receive(&net, frame, (size_t)n);
+			}
+			rx_room = tap >= 0 && virtio_net_can_receive(&net);
+			machine_release();
 		}
+		if (show)
+			display_draw(&display);
+		if (stop)
+			break;
 
 		for (;;) {
 			uint32_t status = reg_read(C33_REG_STATUS);

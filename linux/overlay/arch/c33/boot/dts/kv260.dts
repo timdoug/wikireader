@@ -43,7 +43,12 @@
 		};
 	};
 
-	/* Scanned out by the fabric to the board's display connector. */
+	/*
+	 * The loader sets the memory node to the guest RAM given to the
+	 * machine and moves both framebuffer nodes to the top 2 MiB of it
+	 * (kv260/host/c33linux.c). The addresses here are those of a 2 GiB
+	 * guest.
+	 */
 	framebuffer@8fe00000 {
 		compatible = "simple-framebuffer";
 		reg = <0x8fe00000 0x180000>;

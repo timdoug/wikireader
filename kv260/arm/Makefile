@@ -33,8 +33,8 @@ wikireader-noshm.so: noshm.c
 	$(CC) $(CFLAGS) -shared -fPIC -o $@ noshm.c
 
 c33-linuxd: c33-linuxd.c ../host/c33linux.c ../host/c33linux.h $(VIRTIO) ../virtio/virtio.h
-	$(CC) $(CFLAGS) -Wno-unused-parameter -I../virtio -I../host -o $@ c33-linuxd.c \
-		../host/c33linux.c $(VIRTIO)
+	$(CC) $(CFLAGS) -Wno-unused-parameter -I../virtio -I../host $(SDL_CFLAGS) -o $@ \
+		c33-linuxd.c ../host/c33linux.c $(VIRTIO) $(SDL_LIBS)
 
 %.dtbo: %.dtso
 	dtc -@ -I dts -O dtb -o $@ $<

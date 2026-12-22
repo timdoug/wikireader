@@ -6,6 +6,7 @@
 // tools drive both:
 //
 //   linux-test -k VMLINUX -d DTB [-b DISK] [-r] [-x] [-c] [-m MIB] [-n CLOCKS]
+//              [-f CLOCKS [-F]]
 //     -k  kernel ELF, each segment loaded at the segment's physical address
 //     -d  flattened device tree; the tree's memory node is set to the guest RAM
 //         size, and it is placed 4 MiB below the top of guest RAM
@@ -16,6 +17,11 @@
 //     -c  accepted for wremu-kv260's command line: the fabric's timers
 //         always count fabric clocks
 //     -n  stop after this many CPU clocks
+//     -f  copy 16 rows of the framebuffer through the window every CLOCKS
+//         clocks, the way c33-linuxd -w does: with the hold bit set, and
+//         only while the forwarded access slot is empty
+//     -F  with -f, copy without the hold bit, which deadlocks once a
+//         forwarded load waits behind the copy
 //   The console is stdin and stdout. LINUX_TEST_PROGRESS=N prints the
 //   clock count and the last retired PC every N clocks on stderr.
 //
@@ -434,7 +440,8 @@ int forward()
 
 void usage(const char *argv0)
 {
-    std::fprintf(stderr, "usage: %s -k VMLINUX -d DTB [-b DISK] [-r] [-x] [-c] [-m MIB] [-n CLOCKS]\n", argv0);
+    std::fprintf(stderr, "usage: %s -k VMLINUX -d DTB [-b DISK] [-r] [-x] [-c] [-m MIB] [-n CLOCKS] "
+                 "[-f CLOCKS [-F]]\n", argv0);
     std::exit(2);
 }
 } // namespace
@@ -442,11 +449,11 @@ void usage(const char *argv0)
 int main(int argc, char **argv)
 {
     const char *kernel = nullptr, *dtb_path = nullptr, *disk = nullptr;
-    bool readonly = false, extended = false;
-    unsigned long long limit = 0;
+    bool readonly = false, extended = false, fb_hold = true;
+    unsigned long long limit = 0, fb_every = 0;
     unsigned ram_mib = 2048;
     int opt;
-    while ((opt = getopt(argc, argv, "k:d:b:rxcm:n:")) != -1) {
+    while ((opt = getopt(argc, argv, "k:d:b:rxcm:n:f:F")) != -1) {
         switch (opt) {
         case 'k': kernel = optarg; break;
         case 'd': dtb_path = optarg; break;
@@ -456,6 +463,8 @@ int main(int argc, char **argv)
         case 'c': break;
         case 'm': ram_mib = unsigned(std::strtoul(optarg, nullptr, 0)); break;
         case 'n': limit = std::strtoull(optarg, nullptr, 0); break;
+        case 'f': fb_every = std::strtoull(optarg, nullptr, 0); break;
+        case 'F': fb_hold = false; break;
         default: usage(argv[0]);
         }
     }
@@ -514,6 +523,8 @@ int main(int argc, char **argv)
     int status = 1;
     uint64_t next_input = 0, progress = 0, next_progress = UINT64_MAX;
     uint32_t last_pc = 0;
+    uint64_t next_fb = fb_every ? s.clocks + fb_every : UINT64_MAX;
+    unsigned fb_row = 0, fb_slices = 0, fb_skipped = 0;
     if (const char *every = std::getenv("LINUX_TEST_PROGRESS")) {
         progress = std::strtoull(every, nullptr, 0);
         next_progress = progress ? s.clocks + progress : UINT64_MAX;
@@ -545,6 +556,24 @@ int main(int argc, char **argv)
                 input.pop_front();
             }
             next_input = s.clocks + 12500;
+        }
+        if (s.clocks >= next_fb) {
+            static uint8_t slice[16 * C33_FB_STRIDE];
+            bool copy = true;
+            next_fb = s.clocks + fb_every;
+            if (fb_hold) {
+                s.lite_write(C33_REG_CONTROL, control | C33_CONTROL_HOLD);
+                copy = !(s.lite_read(C33_REG_STATUS) & C33_STATUS_FORWARD);
+            }
+            if (copy) {
+                s.window_read(image.framebuffer - guest_base + fb_row * C33_FB_STRIDE, slice, sizeof slice);
+                fb_row = (fb_row + 16) % C33_FB_HEIGHT;
+                fb_slices++;
+            } else {
+                fb_skipped++;
+            }
+            if (fb_hold)
+                s.lite_write(C33_REG_CONTROL, control);
         }
         if (!s.top.irq && lines_wanted == lines_written)
             continue;
@@ -588,5 +617,8 @@ int main(int argc, char **argv)
     std::fflush(stdout);
     std::fprintf(stderr, "\nlinux-test: stopped (%s) after %llu clocks, %u AXI errors\n", stop,
                  (unsigned long long)s.clocks, s.lite_read(C33_REG_AXI_ERRORS));
+    if (fb_every)
+        std::fprintf(stderr, "linux-test: %u framebuffer slices copied, %u skipped for a forwarded access\n",
+                     fb_slices, fb_skipped);
     return status;
 }

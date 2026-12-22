@@ -380,14 +380,16 @@ channel 0.
 | `0x00400000` | virtio-mmio block | port input 0, vector 16 |
 | `0x00401000` | virtio-mmio network | port input 1, vector 17 |
 | `0x00402000` | virtio-mmio keyboard | port input 2, vector 18 |
-| `0x00403000` | virtio-mmio mouse | key input 1, vector 21 |
+| `0x00403000` | virtio-mmio mouse or absolute pointer | key input 1, vector 21 |
 | `0x00410000` | power register: `0x5555` off, `0x7777` restart | |
-| `0x10000000` | DDR4, 2 GiB | |
-| `0x8fc00000` | device tree, placed by the loader | |
-| `0x8fe00000` | framebuffer, 1024x768 r5g6b5 | |
+| `0x10000000` | guest RAM in the DDR4, 16 MiB-2 GiB | |
+| top - 4 MiB | device tree, placed by the loader | |
+| top - 2 MiB | framebuffer, 1024x768 r5g6b5 | |
 
 The loader places the kernel's segments at their physical addresses and the
-device tree at `0x8fc00000`, then starts the core at the entry point with
+device tree 4 MiB below the top of guest RAM, sets the tree's memory node
+to the guest RAM and moves the framebuffer nodes to the top 2 MiB, then
+starts the core at the entry point with
 `0xd00dfeed` in `%r6` and the tree's address in `%r7`
 (`linux/overlay/Documentation/arch/c33/booting.rst`). The initramfs mounts
 the `root=` device from the tree's command line, `/dev/vda`.
@@ -624,6 +626,14 @@ A console byte from the ARM is sent only after the guest has read the
 previous one from the serial channel's receive buffer, so console input is
 never overrun.
 
+A forwarded load holds the data port until the ARM answers it, and a
+window access waits for the port, so an ARM that uses the window while a
+forwarded load waits never answers it, and the ARM core hangs. The
+virtio code uses the window only while it handles a forwarded store, when
+the slot holds the store and later forwarded accesses wait. Other window
+accesses set bit 5 of the control register first, which holds new
+forwarded accesses, and go ahead only while the slot is empty.
+
 The ARM's loader writes the kernel and the device tree through the window
 while the core is held in reset, then the tree's address and the entry
 point, which the boot ROM loads into `%r7` and jumps to. The register
@@ -643,13 +653,16 @@ kv260/tools/mmu-test.py --disk root.img --emulator kv260/build/linux-test \
 ```
 
 `LINUX_TEST_PROGRESS=N` prints the clock count and the last retired PC
-every N clocks.
+every N clocks. `-f N` copies 16 framebuffer rows through the window every
+N clocks under the hold bit, the way `c33-linuxd -w` does; with `-F` as
+well, the copies are made without the hold bit, and the window read times
+out at the first forwarded load of the boot.
 
 ### On the board
 
 `make -C kv260 fpga-linux` builds `kv260-c33-linux.bit.bin` in the Vivado
 VM (`fpga/linux.tcl`), with the machine at 130 MHz (`LINUX_CLOCK_HZ`):
-setup slack 0.102 ns, 13.2k LUTs, 26 block RAM tiles and 33 UltraRAMs.
+setup slack 0.159 ns, 12.9k LUTs, 26 block RAM tiles and 33 UltraRAMs.
 The translation unit answers each port from a one-entry micro-TLB, so the
 critical path is the core's own: stack pointer, address adder, one page
 compare, exception decision, next fetch address. On the board, the driver allocates the guest RAM
@@ -666,6 +679,21 @@ sudo c33-linuxd -x -k vmlinux -d kv260.dtb -b root.img
 
 `-t TAP` connects the network device to an existing TAP interface. For
 more guest RAM, load the module with `ram_mib=N`; CMA must hold it.
+
+`-w` shows the framebuffer in an SDL window, and the window's keyboard and
+pointer become the virtio keyboard and an absolute virtio pointer, so the
+guest's pointer follows the host's. The framebuffer is copied through the
+window port 16 rows at a time between services of the machine, under the
+hold bit, once every 100 ms, and the window is redrawn when the copy has
+changed. A whole copy takes about 150 ms on the board and passes through
+the machine's caches. From a Mac, over ssh as for the WikiReader:
+
+```sh
+ssh -t -C -Y ubuntu@kv260 'cd c33-linux && sudo --preserve-env=DISPLAY \
+	XAUTHORITY=$HOME/.Xauthority SDL_RENDER_DRIVER=software \
+	SDL_FRAMEBUFFER_ACCELERATION=0 LD_PRELOAD=/usr/local/lib/wikireader-noshm.so \
+	c33-linuxd -x -w -k vmlinux -d kv260.dtb -b root.img'
+```
 
 The MMU test runs on the board from a checkout holding
 `linux/artifacts/kv260-mmu/` and `linux/cc-tests/`, with e2fsprogs

@@ -2,7 +2,8 @@
  * The C33 Linux machine's loader, shared by the ARM-side daemon
  * (kv260/arm/c33-linuxd.c) and the fabric testbench
  * (kv260/sim/linux_test.cpp): the kernel's segments, and the device tree
- * with the memory node set to the guest RAM.
+ * with the memory node set to the guest RAM and the framebuffer at the top
+ * of it.
  */
 #ifndef KV260_C33LINUX_H
 #define KV260_C33LINUX_H
@@ -17,6 +18,12 @@ extern "C" {
 
 #define C33_GUEST_BASE		0x10000000u
 #define C33_SEGMENTS_MAX	16
+
+/* The framebuffer: 1024x768 r5g6b5, in the top 2 MiB of guest RAM. */
+#define C33_FRAMEBUFFER_SIZE	(2u << 20)
+#define C33_FB_WIDTH		1024
+#define C33_FB_HEIGHT		768
+#define C33_FB_STRIDE		2048
 
 /* The machine's register block (kv260/rtl/kv260_c33_linux.sv). */
 #define C33_REG_SIZE		0x10000u
@@ -49,6 +56,7 @@ extern "C" {
 #define C33_CONTROL_FORWARD_IRQ	4u
 #define C33_CONTROL_CONSOLE_IRQ	8u
 #define C33_CONTROL_STOP_IRQ	16u
+#define C33_CONTROL_HOLD	32u
 
 #define C33_STATUS_SLEEPING	1u
 #define C33_STATUS_FAULT	2u
@@ -76,12 +84,15 @@ struct c33_image {
 	uint8_t *tree;
 	size_t tree_len;
 	uint32_t tree_address;
+	uint32_t framebuffer;
 };
 
 /*
  * Reads the kernel ELF and the device tree for ram_size bytes of guest RAM:
- * every segment must lie in it, the tree's memory node is set to it, and
- * the tree goes 4 MiB below the top of it. On failure, err holds the reason.
+ * every segment must lie in it, the tree's memory node is set to it, the
+ * tree goes 4 MiB below the top of it, and the framebuffer nodes, the
+ * simple-framebuffer and the reserved-memory region, are moved to the top
+ * 2 MiB. On failure, err holds the reason.
  */
 bool c33_image_load(struct c33_image *image, const char *kernel, const char *tree,
 		    uint64_t ram_size, char *err, size_t errlen);

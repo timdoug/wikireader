@@ -3,7 +3,8 @@
 # display and the input devices, run CLIENT on it, and stop the server when
 # CLIENT exits, which returns the display to the console. The devices are
 # the WikiReader's panel, touchscreen and buttons, or the KV260 system's
-# framebuffer and virtio mouse and keyboard. With
+# framebuffer, virtio keyboard and virtio mouse or absolute pointer
+# (c33-linuxd -w). With
 # no CLIENT the session is twm, xeyes, glxgears where it is installed, and
 # an interactive xterm with the on-screen keyboard below it, typing into it;
 # twm's Exit ends it.
@@ -32,7 +33,8 @@ for n in 0 1 2 3 4 5 6 7; do
 	# The error redirection goes first: hush applies them in order.
 	read -r name 2>/dev/null < /sys/class/input/event$n/device/name || continue
 	case $name in
-	"WikiReader touchscreen"|"C33 virtio mouse") pointer=/dev/input/event$n ;;
+	"WikiReader touchscreen"|"C33 virtio mouse"|"C33 virtio tablet")
+		pointer=/dev/input/event$n ;;
 	"WikiReader buttons"|"C33 virtio keyboard") keyboard=/dev/input/event$n ;;
 	esac
 done

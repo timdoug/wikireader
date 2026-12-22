@@ -136,13 +136,17 @@ bool virtio_net_receive(struct virtio_net *n, const void *frame, size_t len);
 bool virtio_net_can_receive(struct virtio_net *n);
 
 /*
- * Input device: a keyboard or a relative pointer. Events are struct
- * input_event's type, code and value, followed by the caller's EV_SYN.
+ * Input device: a keyboard, a relative pointer, or an absolute pointer
+ * whose ABS_X and ABS_Y run from 0 to VIRTIO_INPUT_ABS_MAX across the
+ * screen. Events are the type, code and value of struct input_event,
+ * followed by an EV_SYN from the caller.
  */
 enum virtio_input_kind {
 	VIRTIO_INPUT_KEYBOARD,
 	VIRTIO_INPUT_MOUSE,
+	VIRTIO_INPUT_TABLET,
 };
+#define VIRTIO_INPUT_ABS_MAX	32767
 struct virtio_input {
 	struct virtio_dev dev;
 	enum virtio_input_kind kind;

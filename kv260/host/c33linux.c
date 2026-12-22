@@ -1,7 +1,7 @@
 /*
  * The C33 Linux machine's loader: the kernel's PT_LOAD segments at their
  * physical addresses, and the device tree with the memory node set to the
- * guest RAM.
+ * guest RAM and the framebuffer at the top of it.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -106,17 +106,28 @@ static bool load_elf(struct c33_image *image, const uint8_t *d, size_t len,
 	return true;
 }
 
+static void put_be32(uint8_t *p, uint32_t v)
+{
+	p[0] = v >> 24;
+	p[1] = v >> 16;
+	p[2] = v >> 8;
+	p[3] = v;
+}
+
 /*
  * Sets the size cell of the reg property of the root's memory node, the
- * first child named memory or memory@..., with one address and one size
- * cell.
+ * first child named memory or memory@..., and the address cell of the reg
+ * property of every node named framebuffer@... below the root or below
+ * /reserved-memory. Each reg property has one address and one size cell.
+ * Returns false if the tree is malformed or the memory node is missing.
  */
-static bool set_memory_size(uint8_t *fdt, size_t len, uint32_t size)
+static bool patch_tree(uint8_t *fdt, size_t len, uint32_t ram_size, uint32_t framebuffer)
 {
 	if (len < 40 || be32(fdt) != 0xd00dfeed || be32(fdt + 4) > len)
 		return false;
 	uint32_t off = be32(fdt + 8), strings = be32(fdt + 12);
-	int depth = 0, memory_depth = -1;
+	int depth = 0, memory_depth = -1, reserved_depth = -1;
+	bool memory_set = false, in_framebuffer[8] = { false };
 
 	while (off + 4 <= len) {
 		uint32_t token = be32(fdt + off);
@@ -126,15 +137,23 @@ static bool set_memory_size(uint8_t *fdt, size_t len, uint32_t size)
 			const char *name = (const char *)fdt + off;
 			size_t n = strnlen(name, len - off);
 
-			depth++;
+			if (++depth >= (int)(sizeof in_framebuffer / sizeof in_framebuffer[0]))
+				return false;
 			if (depth == 2 && memory_depth < 0 &&
 			    (!strcmp(name, "memory") || !strncmp(name, "memory@", 7)))
 				memory_depth = depth;
+			if (depth == 2 && !strcmp(name, "reserved-memory"))
+				reserved_depth = depth;
+			in_framebuffer[depth] = !strncmp(name, "framebuffer@", 12) &&
+				(depth == 2 || (depth == 3 && reserved_depth == 2));
 			off += (uint32_t)(n + 4) & ~3u;
 		} else if (token == 2) {	/* FDT_END_NODE */
 			if (depth == memory_depth)
+				memory_depth = -2;
+			if (depth == reserved_depth)
+				reserved_depth = -1;
+			if (depth-- == 0)
 				return false;
-			depth--;
 		} else if (token == 3) {	/* FDT_PROP */
 			if (off + 8 > len)
 				return false;
@@ -143,16 +162,14 @@ static bool set_memory_size(uint8_t *fdt, size_t len, uint32_t size)
 			off += 8;
 			if (off + plen > len || strings + nameoff >= len)
 				return false;
-			if (depth == memory_depth && plen == 8 &&
-			    !strcmp((const char *)fdt + strings + nameoff, "reg")) {
-				uint8_t *cell = fdt + off + 4;
+			bool reg = plen == 8 && !strcmp((const char *)fdt + strings + nameoff, "reg");
 
-				cell[0] = size >> 24;
-				cell[1] = size >> 16;
-				cell[2] = size >> 8;
-				cell[3] = size;
-				return true;
+			if (reg && depth == memory_depth) {
+				put_be32(fdt + off + 4, ram_size);
+				memory_set = true;
 			}
+			if (reg && in_framebuffer[depth])
+				put_be32(fdt + off, framebuffer);
 			off += (plen + 3) & ~3u;
 		} else if (token == 9) {	/* FDT_END */
 			break;
@@ -160,7 +177,7 @@ static bool set_memory_size(uint8_t *fdt, size_t len, uint32_t size)
 			return false;
 		}
 	}
-	return false;
+	return memory_set;
 }
 
 bool c33_image_load(struct c33_image *image, const char *kernel, const char *tree,
@@ -191,11 +208,12 @@ bool c33_image_load(struct c33_image *image, const char *kernel, const char *tre
 		snprintf(err, errlen, "cannot read %s (2 MiB at most)", tree);
 		return false;
 	}
-	if (!set_memory_size(image->tree, image->tree_len, (uint32_t)ram_size)) {
+	image->tree_address = C33_GUEST_BASE + (uint32_t)ram_size - (4u << 20);
+	image->framebuffer = C33_GUEST_BASE + (uint32_t)ram_size - C33_FRAMEBUFFER_SIZE;
+	if (!patch_tree(image->tree, image->tree_len, (uint32_t)ram_size, image->framebuffer)) {
 		snprintf(err, errlen, "%s has no memory node with one address and size cell", tree);
 		return false;
 	}
-	image->tree_address = C33_GUEST_BASE + (uint32_t)ram_size - (4u << 20);
 	for (unsigned i = 0; i < image->nsegments; i++) {
 		const struct c33_segment *s = &image->segments[i];
 

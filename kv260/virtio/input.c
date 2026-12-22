@@ -1,4 +1,7 @@
-/* Virtio input device (virtio 1.2, 5.8): a keyboard or a relative mouse. */
+/*
+ * Virtio input device (virtio 1.2, 5.8): a keyboard, a relative mouse or
+ * an absolute pointer.
+ */
 #include <string.h>
 
 #include "virtio.h"
@@ -9,11 +12,13 @@
 #define CFG_ID_NAME	0x01
 #define CFG_ID_DEVIDS	0x03
 #define CFG_EV_BITS	0x11
+#define CFG_ABS_INFO	0x12
 
 /* <linux/input-event-codes.h> */
 #define EV_SYN		0x00
 #define EV_KEY		0x01
 #define EV_REL		0x02
+#define EV_ABS		0x03
 #define EV_REP		0x14
 #define KEY_MAX_PC	0xff	/* the last code a PC keyboard sends */
 #define BTN_LEFT	0x110
@@ -22,6 +27,8 @@
 #define REL_X		0x00
 #define REL_Y		0x01
 #define REL_WHEEL	0x08
+#define ABS_X		0x00
+#define ABS_Y		0x01
 #define BUS_VIRTUAL	0x06
 
 static void set_bit(uint8_t *bits, unsigned n)
@@ -33,18 +40,19 @@ static void set_bit(uint8_t *bits, unsigned n)
 static unsigned config_data(const struct virtio_input *in, uint8_t data[128])
 {
 	bool kbd = in->kind == VIRTIO_INPUT_KEYBOARD;
+	bool tablet = in->kind == VIRTIO_INPUT_TABLET;
 
 	memset(data, 0, 128);
 	switch (in->select) {
 	case CFG_ID_NAME: {
 		const char *name = kbd ? "C33 virtio keyboard" :
-					 "C33 virtio mouse";
+				   tablet ? "C33 virtio tablet" : "C33 virtio mouse";
 
 		memcpy(data, name, strlen(name));
 		return (unsigned)strlen(name);
 	}
 	case CFG_ID_DEVIDS: {
-		uint16_t ids[4] = { BUS_VIRTUAL, 0x0c33, kbd ? 1 : 2, 1 };
+		uint16_t ids[4] = { BUS_VIRTUAL, 0x0c33, (uint16_t)(in->kind + 1), 1 };
 
 		memcpy(data, ids, sizeof ids);
 		return sizeof ids;
@@ -64,10 +72,26 @@ static unsigned config_data(const struct virtio_input *in, uint8_t data[128])
 		if (in->subsel == EV_REP && kbd)
 			return 1;
 		if (in->subsel == EV_REL && !kbd) {
-			set_bit(data, REL_X);
-			set_bit(data, REL_Y);
+			if (!tablet) {
+				set_bit(data, REL_X);
+				set_bit(data, REL_Y);
+			}
 			set_bit(data, REL_WHEEL);
 			return 2;
+		}
+		if (in->subsel == EV_ABS && tablet) {
+			set_bit(data, ABS_X);
+			set_bit(data, ABS_Y);
+			return 1;
+		}
+		return 0;
+	case CFG_ABS_INFO:
+		/* struct virtio_input_absinfo: min, max, fuzz, flat, res. */
+		if (tablet && (in->subsel == ABS_X || in->subsel == ABS_Y)) {
+			uint32_t info[5] = { 0, VIRTIO_INPUT_ABS_MAX, 0, 0, 0 };
+
+			memcpy(data, info, sizeof info);
+			return sizeof info;
 		}
 		return 0;
 	}

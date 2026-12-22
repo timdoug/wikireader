@@ -22,14 +22,19 @@
 //
 // A forwarded access waits in a one-entry slot for the ARM. A store is
 // answered at once and a load when the ARM writes the result; a later
-// forwarded access waits for the slot to empty.
+// forwarded access waits for the slot to empty. A forwarded load holds the
+// data port until the ARM answers it, so a window access made while one
+// waits never completes. The ARM sets the hold bit of the control register
+// before window accesses made outside the handling of a forwarded store:
+// while the bit is set, a new forwarded access waits, and the ARM answers
+// one already in the slot before it uses the window.
 //
 // The ARM's AXI-Lite register block, in the CPU clock domain:
 //
 //   0x0000  ID, "C33L"
 //   0x0004  control: 0 run (core out of reset), 1 extended personality,
 //           2 forward interrupt enable, 3 console interrupt enable,
-//           4 stop interrupt enable
+//           4 stop interrupt enable, 5 hold forwarded accesses
 //   0x0008  status: 0 sleeping, 1 unsupported instruction, 2 double fault,
 //           3 console byte waiting, 4 forwarded access waiting, 5 console
 //           input full, 6 console overflow
@@ -153,7 +158,7 @@ module kv260_c33_linux #(
     // ------------------------------------------------------------------
     // Registers written by the ARM
     // ------------------------------------------------------------------
-    reg run, extended, forward_irq_enable, console_irq_enable, stop_irq_enable;
+    reg run, extended, forward_irq_enable, console_irq_enable, stop_irq_enable, fwd_hold;
     reg [31:0] entry, device_tree, run_clocks;
     reg [63:0] ram_base;
     reg [11:0] ram_mib;
@@ -358,9 +363,10 @@ module kv260_c33_linux #(
     // busy flags hold every core access, not only external ones, which
     // keeps d_busy independent of the address.
     wire ext_held = p_write ? ext_d_store_busy : ext_d_busy;
-    wire p_held = ((p_external || !w_grant) && ext_held) || (p_forwarded && fwd_busy);
+    wire p_held = ((p_external || !w_grant) && ext_held) || (p_forwarded && (fwd_busy || fwd_hold));
     wire p_accept = p_req && !p_held && (!pend || any_ready);
-    assign d_busy = (d_write ? ext_d_store_busy : ext_d_busy) || (is_forwarded(d_addr) && fwd_busy) ||
+    assign d_busy = (d_write ? ext_d_store_busy : ext_d_busy) ||
+                    (is_forwarded(d_addr) && (fwd_busy || fwd_hold)) ||
                     w_grant || window_outstanding;
     assign d_ready = any_ready && !pend_window;
     wire window_ready = any_ready && pend_window;
@@ -671,6 +677,7 @@ module kv260_c33_linux #(
             forward_irq_enable <= 0;
             console_irq_enable <= 0;
             stop_irq_enable <= 0;
+            fwd_hold <= 0;
             entry <= 0;
             device_tree <= 0;
             ram_base <= 0;
@@ -696,8 +703,8 @@ module kv260_c33_linux #(
                 w_have <= 0;
                 s_axi_bvalid <= 1;
                 case (aw_addr[15:2])
-                    14'h0001: {stop_irq_enable, console_irq_enable, forward_irq_enable,
-                               extended, run} <= w_data[4:0];
+                    14'h0001: {fwd_hold, stop_irq_enable, console_irq_enable,
+                               forward_irq_enable, extended, run} <= w_data[5:0];
                     14'h0003: entry <= w_data;
                     14'h0004: device_tree <= w_data;
                     14'h0005: ram_base[31:0] <= w_data;
@@ -723,8 +730,9 @@ module kv260_c33_linux #(
                 s_axi_rvalid <= 1;
                 case (s_axi_araddr[15:2])
                     14'h0000: s_axi_rdata <= 32'h4c333343;  // "C33L"
-                    14'h0001: s_axi_rdata <= {27'b0, stop_irq_enable, console_irq_enable,
-                                              forward_irq_enable, extended, run};
+                    14'h0001: s_axi_rdata <= {26'b0, fwd_hold, stop_irq_enable,
+                                              console_irq_enable, forward_irq_enable,
+                                              extended, run};
                     14'h0002: s_axi_rdata <= status;
                     14'h0003: s_axi_rdata <= entry;
                     14'h0004: s_axi_rdata <= device_tree;
