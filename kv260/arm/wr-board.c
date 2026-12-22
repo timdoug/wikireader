@@ -36,7 +36,8 @@
 
 #define MAX_WIDTH	4096
 #define MAX_HEIGHT	2160
-/* Sizes at up to 1080 lines, multiplied by unit on a larger mode. */
+/* Sizes at up to 1080 lines. On a larger mode, these and the mouse motion are
+ * multiplied by unit. */
 #define BUTTON_COLUMN	(300 * unit)	/* kept free at the right of the panel */
 #define BUTTON_WIDTH	(240 * unit)
 #define BUTTON_HEIGHT	(110 * unit)
@@ -489,9 +490,9 @@ static void service_inputs(struct wrhost *w, const struct pollfd *p, unsigned n)
 		while ((got = read(inputs[i].fd, ev, sizeof ev)) > 0)
 			for (size_t k = 0; k < (size_t)got / sizeof ev[0]; k++) {
 				if (ev[k].type == EV_REL && ev[k].code == REL_X)
-					pointer_x = clamp(pointer_x + ev[k].value, width);
+					pointer_x = clamp(pointer_x + ev[k].value * unit, width);
 				else if (ev[k].type == EV_REL && ev[k].code == REL_Y)
-					pointer_y = clamp(pointer_y + ev[k].value, height);
+					pointer_y = clamp(pointer_y + ev[k].value * unit, height);
 				else if (ev[k].type == EV_KEY && ev[k].value != 2)
 					key_event(w, ev[k].code, ev[k].value);
 			}
