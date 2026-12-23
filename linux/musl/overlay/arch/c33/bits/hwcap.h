@@ -1,3 +1,4 @@
 #define HWCAP_C33_ALIGN 1
 #define HWCAP_C33_FILL 2
 #define HWCAP_C33_COPY 4
+#define HWCAP_C33_COPYU 8

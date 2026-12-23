@@ -46,7 +46,10 @@ memmove:
 	ld.w	%r5,%r6
 	xor	%r5,%r7
 	and	%r5,15
-	jreq	.Ltry_line
+	xjreq	.Ltry_line
+/* Different offsets need enough work to cover two source lines. */
+	xcmp	%r8,128
+	xjruge	.Ltry_u
 .Lscalar:
 #endif
 /* Step down in 64-byte groups, then in 16-byte blocks. */
@@ -106,9 +109,6 @@ memmove:
 	xjp	__c33_copy_forward
 
 #define BACKWARD
-#ifdef __c33mmu__
-#include "copy_line.h"
-#endif
 
 /* The source ends partway through an aligned word. Keep that word
  * until the next lower word arrives, then merge their adjacent bytes.
@@ -116,7 +116,6 @@ memmove:
 .Lshift:
 	cmp	%r8,8
 	jrult	.Lbytes
-	sub	%r7,%r5
 #include "copy_shift.h"
 	ld.w	%r11,%r5
 	xsll	%r11,3
@@ -182,5 +181,8 @@ memmove:
 	xsrl	%r5,3
 	add	%r7,%r5
 	xjp	.Lbytes
+#ifdef __c33mmu__
+#include "copy_line.h"
+#endif
 	.cfi_endproc
 	.size memmove,.-memmove

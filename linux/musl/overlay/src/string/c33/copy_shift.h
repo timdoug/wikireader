@@ -1,12 +1,22 @@
-/* Called inline with r6 word-aligned, r7 rounded down and the source
+/* Called inline with r6 word-aligned, r7 unchanged and the source
  * byte offset in r5. Keep using shifts on older CPUs and for short
  * copies. The loader can call memcpy before initializing __hwcap. Its
  * zero value at that point selects the baseline loop. */
 #ifdef __c33mmu__
 	xcmp	%r8,64
-	jrult	.Lbaseline
+	xjrult	.Lbaseline
+/* A word-aligned destination can still need up to twelve
+ * individual bytes before the first full line. */
+	xcmp	%r8,128
+	jruge	1f
+	ld.w	%r9,%r6
+	and	%r9,15
+	jrne	.Lalign_compat
+1:	xjp	.Ltry_u
+.Lalign_compat:
 	test_hwcap	HWCAP_C33_ALIGN
 	jreq	.Lbaseline
+	sub	%r7,%r5
 
 	ld.w	%r12,%r8
 	and	%r8,15
@@ -79,3 +89,4 @@
 	transfer 3,0x0700
 .Lbaseline:
 #endif
+	sub	%r7,%r5

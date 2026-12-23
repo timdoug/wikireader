@@ -84,6 +84,15 @@ int main(void)
 			check(p, 1024, 512 + a, a, n, 0);
 			check(p, 1024, a, 512 + a, n, 0);
 		}
+		/* Cross every source and destination line offset at the
+		 * unaligned dispatch and unroll thresholds. Vary the tail
+		 * independently of the destination peel. */
+		for (size_t b = 0; b < 16; b++) {
+			size_t n = 127 + b;
+			check(p, 320, a, 160 + b, n, 0);
+			check(p, 320, 16 + a, b, n + 128, 0);
+			check(p, 320, a, 16 + b, n + 128, 0);
+		}
 		check(p, page, a, page / 2 + a, page / 2 - a, 0);
 		check(p, page, page / 2 + a, a, page / 2 - a, 0);
 	}

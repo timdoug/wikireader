@@ -34,14 +34,6 @@ __c33_copy_forward:
 /* A single 16-byte copy falls through without starting a loop. */
 	copy_block
 	ret
-#ifdef __c33mmu__
-/* The feature check costs more than it saves on a single block. */
-.Lexact64:
-	.rept	4
-	copy_block
-	.endr
-	ret
-#endif
 .Lother:
 	jrult	.Lwords
 /* Amortize the loop branch over a whole 64-byte cache line. */
@@ -52,7 +44,10 @@ __c33_copy_forward:
 	ld.w	%r5,%r6
 	xor	%r5,%r7
 	and	%r5,15
-	jreq	.Ltry_line
+	xjreq	.Ltry_line
+/* Different offsets need enough work to cover two source lines. */
+	xcmp	%r8,128
+	xjruge	.Ltry_u
 .Lscalar:
 #endif
 /* Keep the tail in r8 and the source limit in r5. */
@@ -114,7 +109,12 @@ __c33_copy_forward:
 
 #ifdef __c33mmu__
 	jp	.Lshift
-#include "copy_line.h"
+/* For 64 bytes a straight copy beats the feature check. */
+.Lexact64:
+	.rept	4
+	copy_block
+	.endr
+	ret
 #endif
 
 /* Different word offsets. The two source words enclosing the next
@@ -123,7 +123,6 @@ __c33_copy_forward:
 .Lshift:
 	cmp	%r8,8
 	jrult	.Lbytes
-	sub	%r7,%r5
 #include "copy_shift.h"
 	ld.w	%r11,%r5
 	xsll	%r11,3
@@ -180,6 +179,9 @@ __c33_copy_forward:
 	xsrl	%r11,3
 	add	%r7,%r11
 	xjp	.Lbytes
+#ifdef __c33mmu__
+#include "copy_line.h"
+#endif
 	.cfi_endproc
 	.size memcpy,.-memcpy
 	.size __c33_copy_forward,.-__c33_copy_forward

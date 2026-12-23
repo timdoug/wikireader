@@ -169,6 +169,41 @@ without `copy.w`, the extra check and dispatch raised the 128-byte
 copy time from 707 to 824–879 microseconds across two runs with
 opposite loader order. The 4096-byte time rose from 434 to 437–439.
 
+## Different copy offsets
+
+The MMU routines check `HWCAP_C33_COPYU` before using `copyu.w` to
+copy a full line from an arbitrary source. A backward move reads both
+fragments before overwriting either one. For a byte-misaligned source
+the loop starts at 64 bytes if the destination is already line aligned.
+Otherwise it waits until 128 bytes to pay for the alignment work. Short
+copies and the dynamic loader before it reads `AT_HWCAP` retain the
+ordinary word, shift and byte paths.
+
+These are guest microseconds on the KV260 Verilator model at
+`0a429e6d`, with a 128 KiB L1 and a simulated 190 MHz clock. This
+configuration didn't meet FPGA timing. Both libraries ran in a single
+boot with the same kernel and benchmark binaries. The baseline library
+is from `2a1fcadc`. For `line-bench` the destination was page aligned
+and each row covers 32 calls of 4096 bytes. For `stream-bench` each
+row covers one 1 MiB call. The overlapping stream moves the destination
+one byte above the page-aligned source.
+
+| Test | Operation | Gap | Before | With copyu.w |
+| --- | --- | ---: | ---: | ---: |
+| Lines | memcpy | 0 | 152 | 153 |
+| Lines | memcpy | 4 | 424 | 197 |
+| Lines | memcpy | 1 | 666 | 200 |
+| Lines | memmove | 16 | 157 | 158 |
+| Lines | memmove | 4 | 521 | 202 |
+| Lines | memmove | 1 | 839 | 202 |
+| Stream | memcpy | 0 | 2540 | 2544 |
+| Stream | memcpy | 1 | 6264 | 2852 |
+| Stream | memmove | 1 | 10913 | 5635 |
+
+The extra dispatch can cost a few cycles near the cutoff. In a
+separate sweep, 128-byte forward copies with the destination four
+bytes into a line and a one-byte gap took about 7% longer.
+
 ## Repeated fills
 
 Build `fill-bench.c` with the same flags. Each size through 4096 bytes
