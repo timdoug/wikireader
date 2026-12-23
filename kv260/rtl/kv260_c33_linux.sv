@@ -502,6 +502,22 @@ module kv260_c33_linux #(
     reg [2:0] g_state;
     reg [30:0] g_addr;
     reg [7:0] g_left;
+    // The AXI downsizer can pass narrow bursts through. Only the word
+    // index selects RAM. WSTRB selects the written bytes and the reader
+    // picks its lanes from the returned word. A burst stays in one page.
+    reg [2:0] g_stride;
+    reg [11:0] g_mask;
+    wire [11:0] g_incremented = g_addr[11:0] + {9'b0, g_stride};
+    wire [11:0] g_next = (g_addr[11:0] & ~g_mask) | (g_incremented & g_mask);
+    // FIXED holds every bit, INCR advances the page offset, and WRAP
+    // changes only the beat index (length minus one, scaled by size).
+    function automatic [11:0] burst_mask(input [1:0] burst, input [7:0] len, input [2:0] size);
+        case (burst)
+            2'b01: burst_mask = 12'hfff;
+            2'b10: burst_mask = {4'b0, len} << size;
+            default: burst_mask = 0;
+        endcase
+    endfunction
     reg [31:0] g_wdata;
     reg [3:0] g_strb;
     reg [1:0] g_lane;
@@ -542,11 +558,15 @@ module kv260_c33_linux #(
                     g_axi_awready <= 1;
                     g_addr <= g_axi_awaddr;
                     g_left <= g_axi_awlen;
+                    g_stride <= 3'd1 << g_axi_awsize;
+                    g_mask <= burst_mask(g_axi_awburst, g_axi_awlen, g_axi_awsize);
                     g_state <= G_WRITE;
                 end else if (g_axi_arvalid && !g_axi_arready) begin
                     g_axi_arready <= 1;
                     g_addr <= g_axi_araddr;
                     g_left <= g_axi_arlen;
+                    g_stride <= 3'd1 << g_axi_arsize;
+                    g_mask <= burst_mask(g_axi_arburst, g_axi_arlen, g_axi_arsize);
                     g_state <= G_READ;
                 end
                 G_WRITE: if (g_axi_wvalid && !g_axi_wready) begin
@@ -560,7 +580,7 @@ module kv260_c33_linux #(
                             g_state <= G_RESP;
                         else begin
                             g_left <= g_left - 1'b1;
-                            g_addr <= g_addr + 31'd4;
+                            g_addr[11:0] <= g_next;
                         end
                     end else begin
                         g_issue <= 1;
@@ -575,7 +595,7 @@ module kv260_c33_linux #(
                         g_state <= G_RESP;
                     end else begin
                         g_left <= g_left - 1'b1;
-                        g_addr <= g_addr + 31'd4;
+                        g_addr[11:0] <= g_next;
                         g_state <= G_WRITE;
                     end
                 end
@@ -604,7 +624,7 @@ module kv260_c33_linux #(
                         g_state <= G_IDLE;
                     else begin
                         g_left <= g_left - 1'b1;
-                        g_addr <= g_addr + 31'd4;
+                        g_addr[11:0] <= g_next;
                         g_state <= G_READ;
                     end
                 end

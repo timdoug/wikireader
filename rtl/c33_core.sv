@@ -710,15 +710,19 @@ module c33_core #(
     // for its slot to reach decode.
     wire transfer = x_cls == C_BRANCH || x_cls == C_CALL;
     wire need_redir = transfer && (x_direct ? branch_taken != x_pred : 1'b1);
-    wire run_redir = x_exec && need_redir && !x_redir_done && (!delayed || q_valid[0]);
+    // Select the prospective fetch address before the data fault decision.
+    // An exception cancels the request and the redirect together.
+    wire run_select = x_go && need_redir && !x_redir_done && (!delayed || q_valid[0]);
+    wire run_redir = run_select && !take_exc;
     wire redir_ok = !need_redir || x_redir_done || run_redir;
     wire jump_redir = xs == X_JUMP && !m_valid && !ret_hit && (!jump_keep || q_valid[0]);
     // A prefix in a delayed branch's slot extends the slot through its
     // consumer. Fetch that word first, then resume the saved branch target.
-    wire slot_prefix_redirect = x_exec && x_slot && x_op[OP_EXT] && !x_redir_done;
+    wire slot_prefix_select = x_go && x_slot && x_op[OP_EXT] && !x_redir_done;
+    wire slot_prefix_redirect = slot_prefix_select && !take_exc;
     assign x_redir = run_redir || jump_redir || slot_prefix_redirect;
     assign x_redir_keep = !slot_prefix_redirect && (jump_redir ? jump_keep : delayed);
-    assign x_redir_target = slot_prefix_redirect ? x_pc + 32'd2 : jump_redir ? tmp_pc : branch_taken ? transfer_target : fall_through;
+    assign x_redir_target = slot_prefix_select ? x_pc + 32'd2 : jump_redir ? tmp_pc : branch_taken ? transfer_target : fall_through;
 
     reg req, req_write, req_signed, step_ok, finish;
     reg [1:0] req_size;
@@ -1045,16 +1049,14 @@ module c33_core #(
     end
     assign d_req = !reset && req && step_ok;
     assign d_write = req_write;
-    // The check before a multiple stack transfer: decode sets the address
-    // to the last word. The check is made on the first word the transfer
-    // would reach in the page of the last word, so FAR holds the word that
-    // sequential execution would fault on.
-    wire [31:0] step_address = ag_base_value + ag_offset;
-    wire [31:0] stack_first = push ? sp - 32'd4 : sp;
+    // A multiple stack transfer probes the last word's page. Only FAR
+    // needs the first word reached on that page. The transfer spans at
+    // most 64 bytes, so bit 12 alone distinguishes the two pages.
+    assign d_addr = ag_base_value + ag_offset;
+    wire [12:0] stack_first = push ? sp[12:0] - 13'd4 : sp[12:0];
     wire stack_probe_now = xs == X_RUN && x_cls == C_STACK && x_stack_probe;
-    wire [31:0] stack_probe_address = step_address[31:12] == stack_first[31:12] ? stack_first :
-                                      {step_address[31:12], push ? 12'hffc : 12'h000};
-    assign d_addr = stack_probe_now ? stack_probe_address : step_address;
+    wire [11:0] stack_fault_offset = d_addr[12] == stack_first[12] ? stack_first[11:0] :
+                                     push ? 12'hffc : 12'h000;
     assign d_size = req_size;
     assign d_wdata = req_wdata;
     wire issue = d_req && !d_busy && advance;
@@ -1170,7 +1172,8 @@ module c33_core #(
     wire fe_room = {1'b0, q_count} + {2'b0, a_valid} <= 3'd2;
     // The address is unused in a cycle that takes an exception.
     wire d_issue_select = d_valid && !q0_done && d_pred_taken && (!d_delayed || slot_queued || a_valid);
-    assign i_addr = x_redir ? x_redir_target : d_issue_select ? d_goal : pc_n;
+    assign i_addr = (run_select || jump_redir || slot_prefix_select) ? x_redir_target :
+                    d_issue_select ? d_goal : pc_n;
     assign i_req = !reset && !take_exc && !d_stop &&
                    (x_redir || d_issue_target || (!fe_wait && fe_room));
 
@@ -1477,7 +1480,7 @@ module c33_core #(
                     // transfer whose slot faults from the transfer.
                     exc_return <= unit_start;
                     if (late_fault || (!x_ifault && !x_privileged && run_fault)) begin
-                        far <= d_addr;
+                        far <= {d_addr[31:12], stack_probe_now ? stack_fault_offset : d_addr[11:0]};
                         fsr <= {d_user, d_access, d_cause};
                     end else if (x_ifault) begin
                         far <= x_pc;

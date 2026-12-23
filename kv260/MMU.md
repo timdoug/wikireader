@@ -660,11 +660,17 @@ builds that ABI's GCC, binutils and musl as `c33mmu-linux-musl`
 - Each port of `rtl/c33_mmu.sv` answers from a one-entry micro-TLB in
   front of the 16-entry TLB. A same-cycle search of the 16-entry TLB sat
   between the core's address adder and the next fetch address and held the
-  fabric machine to 90 MHz; with the micro-TLBs it routes at 130 MHz. A
+  fabric machine to 90 MHz. The first micro-TLB build reached 130 MHz. A
   data access to another page waits one cycle for the copy. A fetch miss
   is searched for in the cycle the core spends before repeating the fetch,
   so it costs no cycle. The fabric MMU suite runs in 0.5% fewer clocks
   than with the same-cycle search.
+- Both ports compare tags in parallel and select an index into the shared
+  array of page numbers and permissions. The global bit stays with the
+  tag for the ASID check. A multiple stack transfer probes the last
+  word's page. Only FAR needs the first address the transfer reaches on
+  that page. The transfer spans at most 64 bytes, so bit 12 distinguishes
+  the pages even when the address wraps at 4 GiB.
 - A walk is two L2 reads (one for a megapage).
 - The walker reads through the L2, which is the point of coherence for the
   write-through L1, so page table stores are visible to walks once they

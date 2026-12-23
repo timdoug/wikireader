@@ -124,7 +124,7 @@ static void reg_write(uint32_t offset, uint32_t value)
 
 /*
  * CPU clocks since the first boot. The register is 32 bits wide, wraps after
- * 33 s at 130 MHz and is cleared while the core is in reset, so this is
+ * about 31 s at 140 MHz and is cleared while the core is in reset, so this is
  * called on each pass of the main loop and before a stop or a restart.
  */
 static uint64_t run_clocks;

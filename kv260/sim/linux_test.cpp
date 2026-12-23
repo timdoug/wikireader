@@ -7,6 +7,7 @@
 //
 //   linux-test -k VMLINUX -d DTB [-b DISK] [-r] [-x] [-c] [-m MIB] [-n CLOCKS]
 //              [-f CLOCKS [-F]] [-w]
+//   linux-test --test-window   check AXI bursts with the core held in reset
 //     -k  kernel ELF, each segment loaded at the segment's physical address
 //     -d  flattened device tree; the tree's memory node is set to the guest RAM
 //         size, and it is placed 4 MiB below the top of guest RAM
@@ -65,12 +66,11 @@ constexpr uint64_t ram_physical = 0x0000'0008'0000'0000ull;
 // The DDR model's size: the largest guest RAM.
 constexpr uint64_t ram_size = 2ull << 30;
 constexpr uint32_t guest_base = C33_GUEST_BASE;
-// The DDR model's read latency, 240 ns at 140 MHz.
-constexpr unsigned ddr_latency = 34;
 
 struct Sim {
     Vkv260_c33_linux top;
     uint64_t clocks = 0;
+    unsigned ddr_latency = 0;
     uint8_t *ram = nullptr;
     struct Read { uint64_t due; uint64_t addr; unsigned beats; };
     std::deque<Read> reads;
@@ -224,8 +224,8 @@ struct Sim {
         std::exit(1);
     }
 
-    // The guest RAM window: INCR bursts of whole words, at most 256 beats
-    // and inside one 4 KiB page.
+    // The loader uses INCR bursts of whole words. The interconnect can
+    // also send narrow beats, with data in the addressed byte lanes.
     static constexpr unsigned WINDOW_TIMEOUT = 1u << 20;
 
     void window_wait(const char *what, unsigned &spent)
@@ -237,13 +237,14 @@ struct Sim {
         }
     }
 
-    void window_write_burst(uint32_t offset, const uint32_t *words, const uint8_t *strobes, unsigned n)
+    void window_write_burst(uint32_t offset, const uint32_t *words, const uint8_t *strobes,
+                            unsigned n, unsigned size = 2, unsigned burst = 1)
     {
         unsigned spent = 0;
         top.g_axi_awaddr = offset;
         top.g_axi_awlen = n - 1;
-        top.g_axi_awsize = 2;
-        top.g_axi_awburst = 1;
+        top.g_axi_awsize = size;
+        top.g_axi_awburst = burst;
         top.g_axi_awvalid = 1;
         for (bool accepted = false; !accepted;) {
             accepted = top.g_axi_awready;
@@ -268,13 +269,14 @@ struct Sim {
         top.g_axi_bready = 0;
     }
 
-    void window_read_burst(uint32_t offset, uint32_t *words, unsigned n)
+    void window_read_burst(uint32_t offset, uint32_t *words, unsigned n,
+                           unsigned size = 2, unsigned burst = 1)
     {
         unsigned spent = 0;
         top.g_axi_araddr = offset;
         top.g_axi_arlen = n - 1;
-        top.g_axi_arsize = 2;
-        top.g_axi_arburst = 1;
+        top.g_axi_arsize = size;
+        top.g_axi_arburst = burst;
         top.g_axi_arvalid = 1;
         for (bool accepted = false; !accepted;) {
             accepted = top.g_axi_arready;
@@ -338,6 +340,57 @@ struct Sim {
                     bytes[a - offset] = uint8_t(words[i / 4] >> (8 * (i % 4)));
             }
         });
+    }
+
+    // Check each direction against ordinary word transfers so matching
+    // errors in the two address sequences can't cancel each other out.
+    int test_window()
+    {
+        for (unsigned size = 0; size <= 2; ++size) {
+            for (unsigned burst = 0; burst <= 2; ++burst) {
+                const unsigned bytes = 1u << size, n = 8;
+                const unsigned start = 64 - bytes;
+                uint8_t expected[96], strobes[n];
+                uint32_t data[n], readback[n];
+                for (unsigned i = 0; i < sizeof expected; ++i)
+                    expected[i] = i;
+                window_write(0, expected, sizeof expected);
+                window_read_burst(start, readback, n, size, burst);
+                for (unsigned beat = 0; beat < n; ++beat) {
+                    unsigned at = start;
+                    if (burst == 1)
+                        at += beat * bytes;
+                    if (burst == 2 && beat)
+                        at = 64 - n * bytes + (beat - 1) * bytes;
+                    unsigned lane = at % 4;
+                    strobes[beat] = ((1u << bytes) - 1) << lane;
+                    data[beat] = 0;
+                    for (unsigned i = 0; i < bytes; ++i) {
+                        unsigned shift = 8 * (lane + i);
+                        if (uint8_t(readback[beat] >> shift) != at + i) {
+                            std::fprintf(stderr, "window read failed: size %u burst %u beat %u\n",
+                                         size, burst, beat);
+                            return 1;
+                        }
+                        expected[at + i] = 128 + beat * bytes + i;
+                        data[beat] |= uint32_t(expected[at + i]) << shift;
+                    }
+                }
+                window_write_burst(start, data, strobes, n, size, burst);
+                uint8_t actual[sizeof expected];
+                window_read(0, actual, sizeof actual);
+                if (std::memcmp(actual, expected, sizeof actual)) {
+                    std::fprintf(stderr, "window write failed: size %u burst %u\n", size, burst);
+                    return 1;
+                }
+            }
+        }
+        if (lite_read(C33_REG_AXI_ERRORS)) {
+            std::fprintf(stderr, "window test received AXI errors\n");
+            return 1;
+        }
+        std::puts("AXI window burst tests passed");
+        return 0;
     }
 };
 
@@ -448,7 +501,7 @@ int forward()
 void usage(const char *argv0)
 {
     std::fprintf(stderr, "usage: %s -k VMLINUX -d DTB [-b DISK] [-r] [-x] [-c] [-m MIB] [-n CLOCKS] "
-                 "[-f CLOCKS [-F]] [-w]\n", argv0);
+                 "[-f CLOCKS [-F]] [-w]\n       %s --test-window\n", argv0, argv0);
     std::exit(2);
 }
 } // namespace
@@ -459,8 +512,9 @@ int main(int argc, char **argv)
     bool readonly = false, extended = false, fb_hold = true, write_through = false;
     unsigned long long limit = 0, fb_every = 0;
     unsigned ram_mib = 2048;
+    bool test_window = argc == 2 && !std::strcmp(argv[1], "--test-window");
     int opt;
-    while ((opt = getopt(argc, argv, "k:d:b:rxcm:n:f:Fw")) != -1) {
+    while (!test_window && (opt = getopt(argc, argv, "k:d:b:rxcm:n:f:Fw")) != -1) {
         switch (opt) {
         case 'k': kernel = optarg; break;
         case 'd': dtb_path = optarg; break;
@@ -476,8 +530,30 @@ int main(int argc, char **argv)
         default: usage(argv[0]);
         }
     }
-    if (!kernel || !dtb_path)
+    if (!test_window && (!kernel || !dtb_path))
         usage(argv[0]);
+
+    auto context = std::make_unique<VerilatedContext>();
+    sim = new Sim(context.get());
+    Sim &s = *sim;
+    s.top.resetn = 0;
+    for (unsigned i = 0; i < 8; ++i)
+        s.clock();
+    s.top.resetn = 1;
+    for (unsigned i = 0; i < 8; ++i)
+        s.clock();
+    if (s.lite_read(C33_REG_ID) != C33_ID) {
+        std::fprintf(stderr, "linux-test: the register block's ID is wrong\n");
+        return 1;
+    }
+    // Model a 240 ns read at the machine's configured clock.
+    s.ddr_latency = (240ull * s.lite_read(C33_REG_CLOCK_HZ) + 500000000) / 1000000000;
+    s.lite_write(C33_REG_RAM_LOW, uint32_t(ram_physical));
+    s.lite_write(C33_REG_RAM_HIGH, uint32_t(ram_physical >> 32));
+    s.lite_write(C33_REG_RAM_MIB, ram_mib);
+    if (test_window)
+        return s.test_window();
+
     static c33_image image;
     char err[256];
     if (!c33_image_load(&image, kernel, dtb_path, uint64_t(ram_mib) << 20, err, sizeof err)) {
@@ -503,22 +579,6 @@ int main(int argc, char **argv)
     attach(2, &keyboard.dev, 4);
     attach(3, &mouse.dev, 16);
 
-    auto context = std::make_unique<VerilatedContext>();
-    sim = new Sim(context.get());
-    Sim &s = *sim;
-    s.top.resetn = 0;
-    for (unsigned i = 0; i < 8; ++i)
-        s.clock();
-    s.top.resetn = 1;
-    for (unsigned i = 0; i < 8; ++i)
-        s.clock();
-    if (s.lite_read(C33_REG_ID) != C33_ID) {
-        std::fprintf(stderr, "linux-test: the register block's ID is wrong\n");
-        return 1;
-    }
-    s.lite_write(C33_REG_RAM_LOW, uint32_t(ram_physical));
-    s.lite_write(C33_REG_RAM_HIGH, uint32_t(ram_physical >> 32));
-    s.lite_write(C33_REG_RAM_MIB, ram_mib);
     if (write_through) {
         s.lite_write(C33_REG_WT_FIRST, image.framebuffer - guest_base);
         s.lite_write(C33_REG_WT_END, image.framebuffer - guest_base + C33_FRAMEBUFFER_SIZE);

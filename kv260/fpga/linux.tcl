@@ -3,10 +3,11 @@
 # Linux.
 #
 # Run from rtl/:
-#   vivado -mode batch -source ../kv260/fpga/linux.tcl -tclargs OUTPUT_DIR [MHZ]
+#   vivado -mode batch -source ../kv260/fpga/linux.tcl -tclargs OUTPUT_DIR [MHZ [GUARD_NS]]
 #
-# MHZ, 130 by default, is the machine's clock. The 16-bit timers count at
-# the guest's 60 MHz MCLK whatever the clock.
+# MHZ, 140 by default, is the machine's clock. The 16-bit timers count at
+# the guest's 60 MHz MCLK whatever the clock. GUARD_NS adds temporary
+# setup uncertainty during post-route optimization. Zero skips the pass.
 #
 # The PS configuration matters only for the PL interfaces it enables: the
 # board's boot firmware has already set up the PS, and Linux loads this
@@ -15,10 +16,11 @@
 # the DDR through HP0 FPD; the interrupt is pl_ps_irq0[0], GIC SPI 89.
 
 set out [lindex $argv 0]
-set mhz [expr {$argc > 1 ? [lindex $argv 1] : 130}]
+set mhz [expr {$argc > 1 ? [lindex $argv 1] : 140}]
+set guard [expr {$argc > 2 ? [lindex $argv 2] : 0.5}]
 set here [file dirname [file normalize [info script]]]
 set kv [file dirname $here]
-set rtl [pwd]
+set rtl [file join [file dirname $kv] rtl]
 set part xck26-sfvc784-2LV-c
 file mkdir $out
 set_param general.maxThreads 6
@@ -61,17 +63,25 @@ set_property -dict [list \
 ] $ps
 
 set clk [create_bd_cell -type ip -vlnv xilinx.com:ip:clk_wiz clk]
+# pl_clk0 is already buffered and constrained by the PS. Tell the wizard
+# to inherit that clock and keep its 100 ps jitter at the source.
 set_property -dict [list \
+    CONFIG.PRIM_SOURCE No_buffer \
     CONFIG.CLKOUT1_REQUESTED_OUT_FREQ $mhz \
     CONFIG.USE_LOCKED true \
     CONFIG.USE_RESET true \
     CONFIG.RESET_TYPE ACTIVE_LOW \
 ] $clk
+add_files -fileset constrs_1 -norecurse [file join $here linux.xdc]
+set_property PROCESSING_ORDER LATE [get_files linux.xdc]
 
 set cpu_reset [create_bd_cell -type ip -vlnv xilinx.com:ip:proc_sys_reset cpu_reset]
-# HPM0 FPD fans out to the register block and the guest RAM window.
-set sc [create_bd_cell -type ip -vlnv xilinx.com:ip:smartconnect ports]
-set_property -dict [list CONFIG.NUM_SI 1 CONFIG.NUM_MI 2 CONFIG.NUM_CLKS 1] $sc
+# Both ARM targets are 32 bits wide and serve one transaction at a time.
+# Share the HPM0 width converter ahead of the crossbar. The L2's 128-bit
+# path to HP0 is independent of this interconnect.
+set ports [create_bd_cell -type ip -vlnv xilinx.com:ip:axi_interconnect:2.1 ports]
+set_property -dict [list CONFIG.NUM_SI 1 CONFIG.NUM_MI 2 CONFIG.STRATEGY 1 \
+    CONFIG.ENABLE_ADVANCED_OPTIONS 1 CONFIG.XBAR_DATA_WIDTH 32] $ports
 set machine [create_bd_cell -type module -reference kv260_c33_linux_bd machine]
 set_property CONFIG.CLOCK_HZ [expr {round($mhz * 1000000)}] $machine
 
@@ -80,13 +90,15 @@ set_property CONFIG.CLOCK_HZ [expr {round($mhz * 1000000)}] $machine
 # clock itself.
 connect_bd_net [get_bd_pins ps/pl_clk0] [get_bd_pins clk/clk_in1]
 connect_bd_net [get_bd_pins clk/clk_out1] [get_bd_pins ps/maxihpm0_fpd_aclk] \
-    [get_bd_pins ps/saxihp0_fpd_aclk] [get_bd_pins ports/aclk] \
+    [get_bd_pins ps/saxihp0_fpd_aclk] [get_bd_pins ports/ACLK] \
+    [get_bd_pins ports/S00_ACLK] [get_bd_pins ports/M00_ACLK] [get_bd_pins ports/M01_ACLK] \
     [get_bd_pins cpu_reset/slowest_sync_clk] [get_bd_pins machine/clk]
 connect_bd_net [get_bd_pins ps/pl_resetn0] [get_bd_pins clk/resetn] \
     [get_bd_pins cpu_reset/ext_reset_in]
 connect_bd_net [get_bd_pins clk/locked] [get_bd_pins cpu_reset/dcm_locked]
 connect_bd_net [get_bd_pins cpu_reset/peripheral_aresetn] [get_bd_pins machine/resetn]
-connect_bd_net [get_bd_pins cpu_reset/interconnect_aresetn] [get_bd_pins ports/aresetn]
+connect_bd_net [get_bd_pins cpu_reset/interconnect_aresetn] [get_bd_pins ports/ARESETN] \
+    [get_bd_pins ports/S00_ARESETN] [get_bd_pins ports/M00_ARESETN] [get_bd_pins ports/M01_ARESETN]
 connect_bd_net [get_bd_pins machine/irq] [get_bd_pins ps/pl_ps_irq0]
 
 connect_bd_intf_net [get_bd_intf_pins ps/M_AXI_HPM0_FPD] [get_bd_intf_pins ports/S00_AXI]
@@ -117,8 +129,21 @@ launch_runs impl_1 -jobs 6
 wait_on_run impl_1
 if {[get_property PROGRESS [get_runs impl_1]] != "100%"} { error "implementation failed" }
 open_run impl_1
+set cpu_clock [get_clocks -of_objects [get_pins c33_i/clk/inst/mmcme4_adv_inst/CLKOUT0]]
+if {[get_property MASTER_CLOCK $cpu_clock] ne "clk_pl_0"} {
+    error "Expected the PS clock to drive the C33 clock"
+}
+# As in build.tcl, use the extra setup uncertainty only during optimization.
+if {$guard > 0} {
+    set_clock_uncertainty -setup $guard $cpu_clock
+    phys_opt_design -directive AggressiveExplore
+    set_clock_uncertainty -setup 0.0 $cpu_clock
+    write_checkpoint -force [file join $out optimized.dcp]
+}
 report_route_status -file [file join $out route.rpt]
+report_clocks -file [file join $out clocks.rpt]
 report_utilization -file [file join $out utilization.rpt]
+report_utilization -hierarchical -file [file join $out hierarchy.rpt]
 report_timing_summary -max_paths 20 -file [file join $out timing.rpt]
 set wns [get_property SLACK [get_timing_paths -setup -max_paths 1]]
 set whs [get_property SLACK [get_timing_paths -hold -max_paths 1]]

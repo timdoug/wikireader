@@ -148,9 +148,10 @@ build/mmu-lockstep: $(MMU_RTL) $(DECODE) mmu_lockstep.cpp mmu_test.h $(MMU_ORACL
 
 test-mmu: build/mmu-lockstep build/mmu_test.elf
 	@set -e; for final in 0 1 2; do \
-		build/mmu-lockstep build/mmu_test.elf --final $$final | tail -1; \
-		for seed in $(MMU_STALL_SEEDS); do \
-			build/mmu-lockstep build/mmu_test.elf --final $$final --stall $$seed | tail -1; \
+		for seed in 0 $(MMU_STALL_SEEDS); do \
+			result=$$(build/mmu-lockstep build/mmu_test.elf --final $$final --stall $$seed) || \
+				{ printf '%s\n' "$$result" >&2; exit 1; }; \
+			printf '%s\n' "$$result" | tail -1; \
 		done; \
 	done
 

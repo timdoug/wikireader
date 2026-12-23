@@ -172,6 +172,11 @@ _start:
 	tlbi_all
 
 	/* ---- stack transfers ---- */
+	/* A probe within a hole faults at the first word, even when the
+	   push starts with %sp on the next page's boundary. */
+	user_run	u_pushn, UVA(PG_HOLE)+0x800
+	user_run	u_popn, UVA(PG_HOLE)+0x800
+	user_run	u_pushn, UVA(PG_STACK)
 	/* pushn across into a hole: memory and %sp are unchanged. */
 	user_run	u_pushn, UVA(PG_STACK)+8
 	/* pushs across into a hole. */

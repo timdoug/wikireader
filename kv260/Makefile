@@ -21,12 +21,10 @@ SAME_CLOCK ?= 1
 CLOCK_HZ ?= 140000000
 FPGA_OUT ?= /tmp/kv260-vivado/build
 FPGA_LINUX_OUT ?= /tmp/kv260-vivado/c33-linux
-# The Linux machine's clock for the Vivado build. Its critical path, from
-# the stack pointer through the address adder, the data micro-TLB's page
-# compare and the exception decision to the next fetch address, takes
-# about 7.4 ns, so 140 MHz misses by about 0.24 ns.
-LINUX_CLOCK_HZ ?= 130000000
-POST_ROUTE_GUARD_NS ?= 0
+# Use the same Linux clock in Verilator and Vivado.
+LINUX_CLOCK_HZ ?= $(CLOCK_HZ)
+fpga: POST_ROUTE_GUARD_NS ?= 0
+fpga-linux: POST_ROUTE_GUARD_NS ?= 0.5
 
 RTL_DIR := ../rtl
 PRIMER := $(RTL_DIR)/boards/tang_primer_20k
@@ -121,13 +119,17 @@ $(RTL_CPU_OBJ)/c33linux.o: host/c33linux.c host/c33linux.h Makefile | $(RTL_CPU_
 
 linux-test: $(LINUX_TEST)
 
+# A make variable change alone doesn't invalidate the Verilated machine.
+$(BUILD)/linux-clock: FORCE | $(BUILD)
+	@test -f $@ && test "$$(cat $@)" = "$(LINUX_CLOCK_HZ)" || echo "$(LINUX_CLOCK_HZ)" > $@
+
 $(LINUX_TEST): $(addprefix $(RTL_DIR)/,$(LINUX_RTL)) $(LINUX_KV260_RTL) $(LINUX_C_OBJS) \
-		sim/linux_test.cpp host/c33linux.h Makefile | $(BUILD)
+		sim/linux_test.cpp host/c33linux.h $(BUILD)/linux-clock Makefile | $(BUILD)
 	$(MAKE) -C $(RTL_DIR) build/c33_decode.svh
 	rm -f $@
 	cd $(RTL_DIR) && $(VERILATOR) --cc --exe --build -j $(VERILATOR_JOBS) \
 		--Mdir $(abspath $(BUILD))/verilated-linux --top-module kv260_c33_linux \
-		-GCACHE_INDEX_BITS=$(CACHE_INDEX_BITS) -GCLOCK_HZ=$(CLOCK_HZ) \
+		-GCACHE_INDEX_BITS=$(CACHE_INDEX_BITS) -GCLOCK_HZ=$(LINUX_CLOCK_HZ) \
 		-Ibuild -O3 -Wno-fatal -Wno-lint -Wno-style \
 		-CFLAGS "-I$(abspath virtio) -I$(abspath host)" \
 		-LDFLAGS "$(abspath $(LINUX_C_OBJS))" \
@@ -144,10 +146,11 @@ fpga: generated
 		-tclargs "$(abspath $(FPGA_OUT))" $(shell awk 'BEGIN {print $(CLOCK_HZ)/1000000}') \
 		$(POST_ROUTE_GUARD_NS) $(WIDE_FETCH) $(PIPE_RAM_WRITE)
 
-fpga-linux:
+fpga-linux: | $(BUILD)
 	$(MAKE) -C $(RTL_DIR) build/c33_decode.svh
-	cd $(RTL_DIR) && ../kv260/vm/run.sh vivado -mode batch -nojournal -source ../kv260/fpga/linux.tcl \
-		-tclargs "$(abspath $(FPGA_LINUX_OUT))" $(shell awk 'BEGIN {print $(LINUX_CLOCK_HZ)/1000000}')
+	cd $(BUILD) && $(abspath vm/run.sh) vivado -mode batch -nojournal -source $(abspath fpga/linux.tcl) \
+		-tclargs "$(abspath $(FPGA_LINUX_OUT))" $(shell awk 'BEGIN {print $(LINUX_CLOCK_HZ)/1000000}') \
+		$(POST_ROUTE_GUARD_NS)
 
 clean:
 	rm -rf $(BUILD)

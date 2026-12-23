@@ -103,8 +103,8 @@ module c33_mmu #(
 
     reg              tlb_valid [0:TLB_ENTRIES-1];
     reg [19:0]       tlb_vpn   [0:TLB_ENTRIES-1];
-    reg [19:0]       tlb_ppn   [0:TLB_ENTRIES-1];
-    reg [7:0]        tlb_flags [0:TLB_ENTRIES-1];
+    reg              tlb_global [0:TLB_ENTRIES-1];
+    reg [27:0]       tlb_entry [0:TLB_ENTRIES-1];
     reg [7:0]        tlb_asid  [0:TLB_ENTRIES-1];
     reg [IW-1:0]     tlb_next;
 
@@ -115,29 +115,27 @@ module c33_mmu #(
     reg if_pending;
     reg [19:0] if_vpn;
 
+    // Compare tags in parallel, but select only an index on each port.
+    // The page number and permissions can then live in dual-read LUT RAM
+    // instead of passing through two full-width priority muxes.
     reg i_hit, d_hit;
-    reg [19:0] i_ppn, d_ppn;
-    reg [7:0] i_flags, d_flags;
+    reg [IW-1:0] i_index, d_index;
     integer e;
     always @* begin
         i_hit = 0;
         d_hit = 0;
-        i_ppn = 0;
-        d_ppn = 0;
-        i_flags = 0;
-        d_flags = 0;
+        i_index = 0;
+        d_index = 0;
         for (e = 0; e < TLB_ENTRIES; e = e + 1) begin
-            if (tlb_valid[e] && tlb_vpn[e] == if_vpn &&
-                (tlb_flags[e][5] || tlb_asid[e] == asid)) begin
-                i_hit = 1;
-                i_ppn = tlb_ppn[e];
-                i_flags = tlb_flags[e];
-            end
-            if (tlb_valid[e] && tlb_vpn[e] == d_addr[31:12] &&
-                (tlb_flags[e][5] || tlb_asid[e] == asid)) begin
-                d_hit = 1;
-                d_ppn = tlb_ppn[e];
-                d_flags = tlb_flags[e];
+            if (tlb_valid[e] && (tlb_global[e] || tlb_asid[e] == asid)) begin
+                if (tlb_vpn[e] == if_vpn) begin
+                    i_hit = 1;
+                    i_index = e[IW-1:0];
+                end
+                if (tlb_vpn[e] == d_addr[31:12]) begin
+                    d_hit = 1;
+                    d_index = e[IW-1:0];
+                end
             end
         end
     end
@@ -250,35 +248,22 @@ module c33_mmu #(
             leaf_cause = pte[31:30] != 0 ? CAUSE_PHYSICAL : 4'd0;
     end
 
-    task automatic finish_walk(input [3:0] cause, input [19:0] ppn, input [7:0] flags);
-        begin
-            walk <= W_IDLE;
-            if (cause != 0) begin
-                if (walk_record_ok && walk_data) begin
-                    dfault_valid <= 1;
-                    dfault_vpn <= walk_va[31:12];
-                    dfault_cause <= cause;
-                end else if (walk_record_ok) begin
-                    ifault_valid <= 1;
-                    ifault_vpn <= walk_va[31:12];
-                    ifault_cause <= cause;
-                end
-            end else if (walk_fill_ok) begin
-                if (dfault_valid && dfault_vpn == walk_va[31:12])
-                    dfault_valid <= 0;
-                if (ifault_valid && ifault_vpn == walk_va[31:12])
-                    ifault_valid <= 0;
-                u_valid <= 0;
-                iu_valid <= 0;
-                tlb_valid[tlb_next] <= 1;
-                tlb_vpn[tlb_next] <= walk_va[31:12];
-                tlb_ppn[tlb_next] <= ppn;
-                tlb_flags[tlb_next] <= flags;
-                tlb_asid[tlb_next] <= asid;
-                tlb_next <= tlb_next + 1'b1;
-            end
-        end
-    endtask
+    // Both levels feed one synchronous write port. Keep the two reads
+    // asynchronous so the micro-TLBs capture the result on the lookup edge.
+    wire root_response = walk == W_ROOT_WAIT;
+    wire [3:0] walk_cause = root_response ? root_cause : leaf_cause;
+    wire [19:0] walk_ppn = {pte[29:20], root_response ? walk_va[21:12] : pte[19:10]};
+    wire [7:0] walk_flags = pte[7:0] | (!root_response && walk_global ? PTE_G : 8'h00);
+    wire walk_done = m_d_ready && (walk == W_LEAF_WAIT ||
+                                  (root_response && (root_cause != 0 || pte_leaf)));
+    wire tlb_fill = walk_done && walk_fill_ok && walk_cause == 0;
+
+    always @(posedge clk)
+        if (!reset && tlb_fill)
+            tlb_entry[tlb_next] <= {walk_ppn, walk_flags};
+
+    wire [27:0] i_entry = tlb_entry[i_index];
+    wire [27:0] d_entry = tlb_entry[d_index];
 
     integer k;
     always @(posedge clk) begin
@@ -325,14 +310,12 @@ module c33_mmu #(
             if (u_fill) begin
                 u_valid <= 1;
                 u_vpn <= d_addr[31:12];
-                u_ppn <= d_ppn;
-                u_flags <= d_flags;
+                {u_ppn, u_flags} <= d_entry;
             end
             if (iu_fill) begin
                 iu_valid <= 1;
                 iu_vpn <= if_vpn;
-                iu_ppn <= i_ppn;
-                iu_flags <= i_flags;
+                {iu_ppn, iu_flags} <= i_entry;
             end
 
             if (core_accepted)
@@ -352,21 +335,42 @@ module c33_mmu #(
                 end
                 W_ROOT: if (walk_send && !m_d_busy) walk <= W_ROOT_WAIT;
                 W_LEAF: if (walk_send && !m_d_busy) walk <= W_LEAF_WAIT;
-                W_ROOT_WAIT: if (m_d_ready) begin
-                    if (root_cause != 0)
-                        finish_walk(root_cause, 20'b0, 8'b0);
-                    else if (pte_leaf)
-                        finish_walk(0, {pte[29:20], walk_va[21:12]}, pte[7:0]);
+                W_ROOT_WAIT, W_LEAF_WAIT: if (m_d_ready) begin
+                    if (walk_done)
+                        walk <= W_IDLE;
                     else begin
                         walk <= W_LEAF;
                         walk_global <= pte[5];
                         walk_addr <= {pte[29:10], 12'b0} + {20'b0, walk_va[21:12], 2'b0};
                     end
                 end
-                W_LEAF_WAIT: if (m_d_ready)
-                    finish_walk(leaf_cause, pte[29:10], pte[7:0] | (walk_global ? PTE_G : 8'h00));
                 default: walk <= W_IDLE;
             endcase
+
+            if (walk_done && walk_cause != 0 && walk_record_ok) begin
+                if (walk_data) begin
+                    dfault_valid <= 1;
+                    dfault_vpn <= walk_va[31:12];
+                    dfault_cause <= walk_cause;
+                end else begin
+                    ifault_valid <= 1;
+                    ifault_vpn <= walk_va[31:12];
+                    ifault_cause <= walk_cause;
+                end
+            end
+            if (tlb_fill) begin
+                if (dfault_valid && dfault_vpn == walk_va[31:12])
+                    dfault_valid <= 0;
+                if (ifault_valid && ifault_vpn == walk_va[31:12])
+                    ifault_valid <= 0;
+                u_valid <= 0;
+                iu_valid <= 0;
+                tlb_valid[tlb_next] <= 1;
+                tlb_vpn[tlb_next] <= walk_va[31:12];
+                tlb_global[tlb_next] <= walk_flags[5];
+                tlb_asid[tlb_next] <= asid;
+                tlb_next <= tlb_next + 1'b1;
+            end
 
             // A tlbi or a new table abandons the walk: the reads finish, and
             // the result is dropped. Exception entry and reti keep the

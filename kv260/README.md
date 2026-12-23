@@ -676,9 +676,16 @@ modelled behind the HP port. It takes wremu-kv260's command line and
 
 ```sh
 make -C kv260 linux-test
+kv260/build/linux-test --test-window
 kv260/tools/mmu-test.py --disk root.img --emulator kv260/build/linux-test \
 	--ram 256 --timeout 10800
 ```
+
+`--test-window` holds the core in reset and checks byte, halfword and
+word bursts in FIXED, INCR and WRAP modes. It checks reads and writes
+separately against ordinary word transfers. The testbench drives the
+machine's AXI ports directly, so these checks cover the RAM window.
+The ARM interconnect is part of the Vivado block design.
 
 `LINUX_TEST_PROGRESS=N` prints the clock count and the last retired PC
 every N clocks. `-f N` copies 16 framebuffer rows through the window every
@@ -690,17 +697,69 @@ in the DDR model is compared with the framebuffer read through the window
 when the guest prints `FB-CHECK` on the console, which ends the run, or at
 the end of the run, and the count of 16-byte words that differ is printed.
 
+### Build and timing
+
+`make -C kv260 fpga-linux` runs Vivado in the VM. The default output
+directory is `/tmp/kv260-vivado/c33-linux` (`FPGA_LINUX_OUT`). It holds
+`kv260-c33-linux.bit.bin`, the checkpoints and the clock, timing, routing
+and utilization reports. `hierarchy.rpt` breaks utilization down by module.
+`LINUX_CLOCK_HZ` sets the frequency for both Vivado and Verilator. It
+defaults to `CLOCK_HZ` (140 MHz). The simulator rounds the DDR model's
+240 ns read latency to the nearest clock.
+
+The clock wizard takes the PS's buffered 100 MHz clock. The build checks
+that `clk_pl_0` is the master of the fabric clock and keeps 100 ps of
+input jitter on it. The post-route pass adds 0.5 ns of setup uncertainty
+for physical optimization, then restores nominal timing before checking
+setup and hold. `POST_ROUTE_GUARD_NS=0` skips the pass.
+
+| Routed Linux design, Vivado 2026.2 | Previous | Revised |
+| --- | ---: | ---: |
+| Requested fabric clock | 130 MHz | 140 MHz |
+| Worst setup slack | +0.002 ns | +0.504 ns |
+| Worst hold slack | +0.010 ns | +0.010 ns |
+| CLB LUTs | 13,047 | 9,365 |
+| CLB registers | 12,403 | 6,647 |
+| ARM interconnect LUTs | 4,619 | 1,344 |
+| MMU LUTs | 904 | 651 |
+| Block RAM tiles | 26 | 26 |
+| UltraRAM blocks | 33 | 33 |
+| DSP slices | 4 | 4 |
+
+The revised design met timing before the post-route pass with +0.209 ns
+setup and +0.010 ns hold slack. After optimization the slowest setup path
+runs from an L1 data RAM to the write enable for a TLB entry's ASID.
+All 25,344 internal timing endpoints are constrained. Vivado flags three
+LUT-driven asynchronous resets in the AXI width converter's FIFOs
+(`LUTAR-1`) and advises fixing the MMCM location (`CLKC-56`).
+
+In the 130 MHz build, a stack probe compared two page numbers before
+the MMU saw its address. The core now probes the last word directly and
+computes the precise fault address separately. It also selects the next
+fetch address while checking for faults. An exception cancels the request.
+
+The ARM's register and RAM window ports share a 128-to-32-bit converter
+and a 32-bit AXI Interconnect in area mode. This serializes transactions
+to the two targets. The L2 still has its own 128-bit port to DDR.
+
+With the ELF image, `mmutest-elf` and 256 MiB of RAM, the original and
+revised fabrics printed identical logs in Verilator at 140 MHz. Both
+passed 42 checks and powered off after 571,613,913 clocks with zero AXI
+errors. This comparison covers the core, MMU and caches. It doesn't
+measure ARM access latency through the interconnect.
+
+```sh
+A=linux/artifacts/kv260-mmu
+make -C kv260 linux-test
+kv260/tools/mmu-test.py --disk "$A/linux.img" --mmutest "$A/mmutest-elf" \
+    --no-compilers --emulator kv260/build/linux-test --ram 256 --timeout 5400
+```
+
 ### On the board
 
-`make -C kv260 fpga-linux` builds `kv260-c33-linux.bit.bin` in the Vivado
-VM (`fpga/linux.tcl`), with the machine at 130 MHz (`LINUX_CLOCK_HZ`):
-setup slack 0.002 ns, 13.0k LUTs, 26 block RAM tiles and 33 UltraRAMs.
-The translation unit answers each port from a one-entry micro-TLB, so the
-critical path is the core's own: stack pointer, address adder, one page
-compare, exception decision, next fetch address. On the board, the driver allocates the guest RAM
-from CMA (`ram_mib`, 256 MiB by default) and the daemon `c33-linuxd`
-loads the kernel, serves the devices and makes the terminal the C33's
-console:
+The driver allocates the guest RAM from CMA (`ram_mib`, 256 MiB by
+default) and the daemon `c33-linuxd` loads the kernel, serves the devices
+and makes the terminal the C33's console:
 
 ```sh
 cd arm && make && sudo make install-c33-linux C33_BITSTREAM=../kv260-c33-linux.bit.bin
