@@ -137,7 +137,11 @@ SYM_FUNC_START(memcpy)
 	ld.w	%r9,%r6
 	xor	%r9,%r7
 	and	%r9,3
-	jrne	.Lcpy_mismatch		/* the word offsets differ */
+#ifdef CONFIG_MMU
+	xjrne	.Lcpy_mismatch		/* the word offsets differ */
+#else
+	jrne	.Lcpy_mismatch
+#endif
 	cmp	%r8,8
 	jrult	.Lcpy_bytes
 .Lcpy_align:				/* bring both to a word */
@@ -153,19 +157,30 @@ SYM_FUNC_START(memcpy)
 	jrult	.Lcpy_blocks		/* too short to pay for the setup */
 #ifdef CONFIG_MMU
 	ld.w	%r9,%r6
-	or	%r9,%r7
+	xor	%r9,%r7
 	and	%r9,15
 	jrne	.Lcpy_scalar
 	c33_rsr	10, C33_SREG_CPUID
 	xand	%r10,C33_CPUID_COPY
 	jreq	.Lcpy_scalar
-/* For page copies, advance just the source and keep the displacement
- * in %r6. Restore both pointers only if there's a partial block. */
+/* Equal offsets within a line. Peel up to three words to line up
+ * both pointers, including a rectangle partway across a scanline. */
+	ld.w	%r9,%r6
+	and	%r9,15
+	jreq	.Lcpy_lines
+1:	ld.w	%r10,[%r7]+
+	sub	%r8,4
+	ld.w	[%r6]+,%r10
+	add	%r9,4
+	cmp	%r9,16
+	jrne	1b
+.Lcpy_lines:
 	ld.w	%r10,%r7
 	sub	%r6,%r7
 	ld.w	%r5,%r8
 	xand	%r8,63
 	sub	%r5,%r8
+	jreq	.Lcpy_single
 	add	%r5,%r7
 	.balign	4
 1:	.rept 4
@@ -174,11 +189,20 @@ SYM_FUNC_START(memcpy)
 	cmp	%r10,%r5
 	jrne	1b
 	cmp	%r8,0
-	jrne	1f
-	ret
-1:	ld.w	%r7,%r10
+	jreq	.Lcpy_done
+.Lcpy_single:
+	cmp	%r8,16
+	jrult	2f
+1:	c33_copy 10, 6
+	sub	%r8,16
+	jreq	.Lcpy_done
+	cmp	%r8,16
+	jruge	1b
+2:	ld.w	%r7,%r10
 	add	%r6,%r10
 	jp	.Lcpy_blocks
+.Lcpy_done:
+	ret
 .Lcpy_scalar:
 #endif
 	pushn	%r1			/* %r0 and %r1 hold what the loop cannot */
