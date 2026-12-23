@@ -25,15 +25,15 @@
  *
  * Every access to guest RAM goes through the fabric's window and the
  * machine's caches, so the daemon and the core use one copy. The window is
- * strongly ordered device memory: each access is a whole aligned word or a
- * byte, and a barrier separates the copies from the register write that
- * completes a forwarded access.
+ * strongly ordered device memory: each transfer is naturally aligned. A barrier
+ * separates the copies from the register write that completes a forwarded
+ * access.
  *
  * With -w, the main loop copies the framebuffer out through the window
  * once every FRAME_PERIOD_MS, FRAME_SLICE_ROWS rows between two services
  * of the machine, and redraws the window when the copy differs from the
- * last one shown. A whole copy is 1.5 MiB of word reads, about 150 ms on
- * the board, and passes through the machine's caches.
+ * last one shown. A whole copy is 1.5 MiB of doubleword reads
+ * through the machine's caches.
  *
  * With -o, the fabric writes the framebuffer through to memory (the
  * write-through range registers), so the display controller reads every
@@ -67,6 +67,7 @@
 #include <SDL.h>
 
 #include "c33-board.h"
+#include "c33-window.h"
 #include "c33linux.h"
 #include "goldfish-rtc.h"
 #include "virtio.h"
@@ -138,42 +139,11 @@ static void count_clocks(void)
 	last_clocks = now;
 }
 
-/* Guest RAM through the window: aligned words, and bytes at the edges. */
+/* Guest RAM through the window. */
 static bool in_ram(uint64_t addr, uint32_t len)
 {
 	return addr >= C33_GUEST_BASE && addr - C33_GUEST_BASE <= ram_size &&
 	       len <= ram_size - (addr - C33_GUEST_BASE);
-}
-
-static void window_read(uint32_t offset, uint8_t *dst, uint32_t len)
-{
-	while (len && (offset & 3)) {
-		*dst++ = window[offset++];
-		len--;
-	}
-	for (; len >= 4; len -= 4, offset += 4, dst += 4) {
-		uint32_t v = *(volatile uint32_t *)(window + offset);
-
-		memcpy(dst, &v, 4);
-	}
-	while (len--)
-		*dst++ = window[offset++];
-}
-
-static void window_write(uint32_t offset, const uint8_t *src, uint32_t len)
-{
-	while (len && (offset & 3)) {
-		window[offset++] = *src++;
-		len--;
-	}
-	for (; len >= 4; len -= 4, offset += 4, src += 4) {
-		uint32_t v;
-
-		memcpy(&v, src, 4);
-		*(volatile uint32_t *)(window + offset) = v;
-	}
-	while (len--)
-		window[offset++] = *src++;
 }
 
 static bool guest_read(void *ctx, uint64_t addr, void *dst, uint32_t len)
@@ -181,7 +151,7 @@ static bool guest_read(void *ctx, uint64_t addr, void *dst, uint32_t len)
 	(void)ctx;
 	if (!in_ram(addr, len))
 		return false;
-	window_read((uint32_t)(addr - C33_GUEST_BASE), dst, len);
+	window_read(window + (uint32_t)(addr - C33_GUEST_BASE), dst, len);
 	return true;
 }
 
@@ -190,7 +160,7 @@ static bool guest_write(void *ctx, uint64_t addr, const void *src, uint32_t len)
 	(void)ctx;
 	if (!in_ram(addr, len))
 		return false;
-	window_write((uint32_t)(addr - C33_GUEST_BASE), src, len);
+	window_write(window + (uint32_t)(addr - C33_GUEST_BASE), src, len);
 	return true;
 }
 
@@ -294,9 +264,9 @@ static void boot(uint32_t control)
 	for (unsigned i = 0; i < image.nsegments; i++) {
 		const struct c33_segment *s = &image.segments[i];
 
-		window_write(s->paddr - C33_GUEST_BASE, s->bytes, s->memsz);
+		window_write(window + (s->paddr - C33_GUEST_BASE), s->bytes, s->memsz);
 	}
-	window_write(image.tree_address - C33_GUEST_BASE, image.tree, (uint32_t)image.tree_len);
+	window_write(window + (image.tree_address - C33_GUEST_BASE), image.tree, (uint32_t)image.tree_len);
 	reg_write(C33_REG_ENTRY, image.entry);
 	reg_write(C33_REG_TREE, image.tree_address);
 	lines_written = 0;
@@ -452,7 +422,7 @@ static void display_copy(struct display *d)
 	uint16_t *dst = d->frame + d->row * C33_FB_WIDTH;
 	size_t len = (size_t)rows * C33_FB_STRIDE;
 
-	window_read(d->offset + d->row * C33_FB_STRIDE, (uint8_t *)slice, (uint32_t)len);
+	window_read(window + d->offset + d->row * C33_FB_STRIDE, (uint8_t *)slice, (uint32_t)len);
 	if (memcmp(slice, dst, len)) {
 		memcpy(dst, slice, len);
 		d->changed = true;
@@ -635,7 +605,7 @@ int main(int argc, char **argv)
 		static const uint8_t black[C33_FB_STRIDE];
 
 		for (uint32_t row = 0; row < C33_FB_HEIGHT; row++)
-			window_write(first + row * C33_FB_STRIDE, black, sizeof black);
+			window_write(window + first + row * C33_FB_STRIDE, black, sizeof black);
 		if (!board_display_open("/dev/dri/card0", device, first, end - first, err,
 					sizeof err)) {
 			fprintf(stderr, "c33-linuxd: %s\r\n", err);

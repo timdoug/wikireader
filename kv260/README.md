@@ -755,6 +755,25 @@ kv260/tools/mmu-test.py --disk "$A/linux.img" --mmutest "$A/mmutest-elf" \
     --no-compilers --emulator kv260/build/linux-test --ram 256 --timeout 5400
 ```
 
+### Copy performance
+
+At 140 MHz in Verilator, copying 128 KiB with aligned 4 KiB calls to
+musl memcpy took 0.842 ms, down from 1.665 ms. The kernel batches four
+words per user copy and counts completed stores on a fault. The BusyBox
+1 MiB dd and md5sum pipeline went from 311 ms to 258 ms. The
+[copy benchmark](../linux/musl/bench/README.md) includes the commands,
+alignment cases and exact guest timings.
+
+On the ARM side, `c33-linuxd` uses aligned 64-bit transfers for the
+RAM window and smaller accesses at the edges. A 16-bit ring index takes
+one transfer. The AXI-Lite register accesses remain 32 bits. In xsim,
+the generated HPM0 bridge took 544 clocks to write and read back 256
+bytes with 64-bit transfers, down from 960 with 32-bit transfers. This
+test used one outstanding request, three cycles of response backpressure
+and a memory model on the 32-bit side. It excludes the ARM core, the
+guest caches and DDR. Run `make -C kv260 test-window` to check the ARM
+copy helpers and the fabric window separately.
+
 ### On the board
 
 The driver allocates the guest RAM from CMA (`ram_mib`, 256 MiB by
@@ -827,8 +846,10 @@ the window go to the virtio keyboard and an absolute virtio pointer, so
 the pointer in the guest follows the pointer on the host. The framebuffer is copied through the
 window port 16 rows at a time between services of the machine, under the
 hold bit, once every 100 ms, and the window is redrawn when the copy has
-changed. A whole copy takes about 150 ms on the board and passes through
-the caches of the machine. From a Mac, over ssh as for the WikiReader:
+changed. A whole copy passes through the caches of the machine. The
+previous 32-bit read loop took about 150 ms on the board. The 64-bit
+loop hasn't been timed on the board yet. From a Mac, over ssh as for
+the WikiReader:
 
 ```sh
 ssh -t -C -Y ubuntu@kv260 'cd c33-linux && sudo --preserve-env=DISPLAY \

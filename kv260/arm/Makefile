@@ -35,7 +35,7 @@ wikireaderd: wikireaderd.c wr-board.c wr-board.h ../host/wrhost.c ../host/wrhost
 wikireader-noshm.so: noshm.c
 	$(CC) $(CFLAGS) -shared -fPIC -o $@ noshm.c
 
-c33-linuxd: c33-linuxd.c c33-board.c c33-board.h driver/wikireader-kv260.h \
+c33-linuxd: c33-linuxd.c c33-board.c c33-board.h c33-window.h driver/wikireader-kv260.h \
 		../host/c33linux.c ../host/c33linux.h $(VIRTIO) ../virtio/virtio.h
 	$(CC) $(CFLAGS) -Wno-unused-parameter -I../virtio -I../host -Idriver $(SDL_CFLAGS) \
 		$(DRM_CFLAGS) -o $@ c33-linuxd.c c33-board.c ../host/c33linux.c $(VIRTIO) \

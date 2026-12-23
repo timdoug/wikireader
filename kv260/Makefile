@@ -44,7 +44,7 @@ EMU_OBJS := $(addprefix build/sim/,$(addsuffix .o,c33 frontend mem elf uart sdca
 SDL_LIBS = $(shell pkg-config --libs sdl2)
 FABRIC_TEST := $(BUILD)/fabric-test
 
-.PHONY: all generated fabric-test rtl-cpu linux-test fpga fpga-linux clean FORCE
+.PHONY: all generated fabric-test rtl-cpu linux-test test-window fpga fpga-linux clean FORCE
 all: $(FABRIC_TEST)
 
 $(BUILD):
@@ -118,6 +118,13 @@ $(RTL_CPU_OBJ)/c33linux.o: host/c33linux.c host/c33linux.h Makefile | $(RTL_CPU_
 	$(CC) -O2 -g -Wall -Wextra -c $< -o $@
 
 linux-test: $(LINUX_TEST)
+
+test-window: $(LINUX_TEST) $(BUILD)/window-copy-test
+	$(BUILD)/window-copy-test
+	$(LINUX_TEST) --test-window
+
+$(BUILD)/window-copy-test: sim/window_copy_test.c arm/c33-window.h | $(BUILD)
+	$(CC) $(CFLAGS) -std=c11 -O2 -Wall -Wextra -o $@ $<
 
 # A make variable change alone doesn't invalidate the Verilated machine.
 $(BUILD)/linux-clock: FORCE | $(BUILD)
