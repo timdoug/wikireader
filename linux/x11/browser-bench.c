@@ -1,0 +1,274 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/* Time a local Dillo page on the running C33 desktop. XDamage tells
+ * us when drawing reached Xorg. Also measure the browser's own CPU
+ * time, including layout below the visible part of the page. */
+#define _POSIX_C_SOURCE 200809L
+#include <errno.h>
+#include <poll.h>
+#include <signal.h>
+#include <spawn.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+#include <X11/Xatom.h>
+#include <X11/Xlib.h>
+#include <X11/Xutil.h>
+#include <X11/extensions/Xdamage.h>
+#include <X11/extensions/XTest.h>
+#include <X11/keysym.h>
+
+extern char **environ;
+static Display *d;
+static Window client;
+static Damage damage;
+static int base;
+static pid_t browser;
+static clockid_t cpu, xcpu;
+static int64_t xstart;
+static Atom pid_atom;
+static Window root;
+static int orig_x, orig_y, moved;
+static volatile sig_atomic_t interrupted;
+
+static void interrupt(int sig)
+{
+    (void)sig;
+    interrupted = 1;
+}
+
+static void finish(void)
+{
+    /* Close the damage subscription while the drawable still exists. */
+    if (moved)
+        XWarpPointer(d, None, root, 0, 0, 0, 0, orig_x, orig_y);
+    XCloseDisplay(d);
+    if (browser > 0) {
+        kill(browser, SIGTERM);
+        while (waitpid(browser, NULL, 0) < 0 && errno == EINTR) {}
+    }
+}
+
+static int64_t micros(clockid_t clock)
+{
+    struct timespec t;
+    if (clock_gettime(clock, &t)) {
+        perror("clock_gettime");
+        exit(1);
+    }
+    return t.tv_sec * 1000000LL + t.tv_nsec / 1000;
+}
+
+static int64_t now(void)
+{
+    return micros(CLOCK_MONOTONIC);
+}
+
+/* FLTK sets _NET_WM_PID on each window. Only drive our own Dillo. */
+static int owned(Window w)
+{
+    unsigned long count, left;
+    Atom type;
+    int bits;
+    unsigned char *value = NULL;
+    int match = XGetWindowProperty(d, w, pid_atom, 0, 1, False, XA_CARDINAL,
+                                   &type, &bits, &count, &left, &value) == Success &&
+                type == XA_CARDINAL && bits == 32 && count == 1 &&
+                *(unsigned long *)value == (unsigned long)browser;
+    if (value) XFree(value);
+    return match;
+}
+
+static Window find_client(void)
+{
+    int revert;
+    Window w;
+    XGetInputFocus(d, &w, &revert);
+    while (w != None && w != PointerRoot && w != DefaultRootWindow(d)) {
+        XClassHint hint = {0};
+        if (XGetClassHint(d, w, &hint)) {
+            int match = hint.res_class && !strcmp(hint.res_class, "Dillo");
+            if (hint.res_class) XFree(hint.res_class);
+            if (hint.res_name) XFree(hint.res_name);
+            if (match && (!browser || owned(w))) return w;
+        }
+        Window root, parent, *children;
+        unsigned count;
+        if (!XQueryTree(d, w, &root, &parent, &children, &count))
+            break;
+        if (children) XFree(children);
+        w = parent;
+    }
+    return None;
+}
+
+/* Ignore the toolbar, progress indicator, scrollbar and frame. */
+static uint32_t pixels(void)
+{
+    XWindowAttributes a;
+    if (!XGetWindowAttributes(d, client, &a) || a.width < 320 || a.height < 240)
+        exit(2);
+    XImage *im = XGetImage(d, client, 6, 110, a.width - 36, a.height - 150,
+                           AllPlanes, ZPixmap);
+    if (!im || im->bits_per_pixel != 16) exit(2);
+    uint32_t hash = 2166136261u;
+    unsigned changes = 0;
+    for (int y = 0; y < im->height; ++y) {
+        const uint16_t *p = (uint16_t *)(im->data + im->bytes_per_line * y);
+        for (int x = 0; x < im->width; ++x) {
+            hash = (hash ^ p[x]) * 16777619;
+            changes += x && p[x] != p[x - 1];
+        }
+    }
+    XDestroyImage(im);
+    if (changes < 1000) {
+        fprintf(stderr, "Missing page content (%u transitions)\n", changes);
+        exit(2);
+    }
+    return hash;
+}
+
+static uint32_t measure(const char *op, int64_t start, int64_t before)
+{
+    struct pollfd fd = { .fd = ConnectionNumber(d), .events = POLLIN };
+    int64_t last = 0, work = before, active = start;
+    int quiet = before ? 170000 : 450000;
+    for (;;) {
+        if (interrupted) exit(1);
+        while (XPending(d)) {
+            XEvent event;
+            XNextEvent(d, &event);
+            if (event.type == base + XDamageNotify) {
+                /* NonEmpty reports the first mark in a batch. Round-trip
+                 * after clearing it, so subsequent drawing either finishes
+                 * before the timestamp or causes another notification. */
+                XDamageSubtract(d, damage, None, None);
+                XSync(d, False);
+                last = now();
+            }
+        }
+        int64_t t = now(), used = micros(cpu);
+        if (used - work > 5000) {
+            work = used;
+            active = t;
+        }
+        if (last && t - active > quiet && t - last > quiet)
+            break;
+        if (t - start > 75000000 || (before && t - start > 4000000)) {
+            fprintf(stderr, "%s didn't settle\n", op);
+            exit(3);
+        }
+        poll(&fd, 1, before ? 10 : 40);
+    }
+    int64_t elapsed = micros(cpu) - before;
+    int64_t server = micros(xcpu) - xstart;
+    uint32_t hash = pixels();
+    printf("%s paint=%lld us cpu=%lld us xorg=%lld us pixels=%08x\n", op,
+           (long long)(last - start), (long long)elapsed, (long long)server, hash);
+    fflush(stdout);
+    return hash;
+}
+
+static uint32_t action(KeySym sym, unsigned button, const char *op)
+{
+    if (interrupted || find_client() != client) {
+        fprintf(stderr, "Test browser lost focus or test was interrupted\n");
+        exit(1);
+    }
+    KeyCode code = button ? 0 : XKeysymToKeycode(d, sym);
+    XDamageSubtract(d, damage, None, None);
+    XSync(d, True);
+    xstart = micros(xcpu);
+    int64_t before = micros(cpu), start = now();
+    if (button) {
+        XTestFakeButtonEvent(d, button, True, 0);
+        XTestFakeButtonEvent(d, button, False, 0);
+    } else {
+        XTestFakeKeyEvent(d, code, True, 0);
+        XTestFakeKeyEvent(d, code, False, 0);
+    }
+    XFlush(d);
+    return measure(op, start, before);
+}
+
+int main(int argc, char **argv)
+{
+    int err, event, major, minor;
+    char *end;
+    if (argc != 4 || strncmp(argv[2], "file:///", 8)) {
+        fprintf(stderr, "usage: browser-bench /path/to/dillo file:///absolute/page.html Xorg-pid\n");
+        return 1;
+    }
+    errno = 0;
+    long pid = strtol(argv[3], &end, 10);
+    if (errno || *end || pid < 1 || pid > INT32_MAX || clock_getcpuclockid(pid, &xcpu)) {
+        fprintf(stderr, "Invalid Xorg pid (%s)\n", argv[3]);
+        return 1;
+    }
+    d = XOpenDisplay(NULL);
+    if (!d || !XDamageQueryExtension(d, &base, &err) ||
+        !XTestQueryExtension(d, &event, &err, &major, &minor) || find_client()) {
+        fprintf(stderr, "Start the KV260 desktop and close any focused browser first\n");
+        return 1;
+    }
+    signal(SIGINT, interrupt);
+    signal(SIGTERM, interrupt);
+    pid_atom = XInternAtom(d, "_NET_WM_PID", False);
+    root = DefaultRootWindow(d);
+    Window child;
+    int x, y;
+    unsigned int mask;
+    moved = XQueryPointer(d, root, &root, &child, &orig_x, &orig_y, &x, &y, &mask);
+    atexit(finish);
+    XTestFakeMotionEvent(d, DefaultScreen(d), 15, 15, 0);
+    XSync(d, False);
+    xstart = micros(xcpu);
+    int64_t start = now();
+    char *args[] = { "dillo", argv[2], NULL };
+    posix_spawn_file_actions_t files;
+    if (posix_spawn_file_actions_init(&files) ||
+        posix_spawn_file_actions_adddup2(&files, STDERR_FILENO, STDOUT_FILENO))
+        return 1;
+    pid_t child_pid;
+    err = posix_spawn(&child_pid, argv[1], &files, NULL, args, environ);
+    posix_spawn_file_actions_destroy(&files);
+    if (err) {
+        fprintf(stderr, "%s: %s\n", argv[1], strerror(err));
+        return 1;
+    }
+    browser = child_pid;
+    if (clock_getcpuclockid(browser, &cpu)) return 1;
+    while (!(client = find_client())) {
+        if (interrupted || now() - start > 15000000) {
+            fprintf(stderr, "Dillo didn't open\n");
+            return 1;
+        }
+        poll(NULL, 0, 40);
+    }
+    damage = XDamageCreate(d, client, XDamageReportNonEmpty);
+    XFlush(d);
+    uint32_t first = measure("load", start, 0), second = 0;
+    XWarpPointer(d, None, client, 0, 0, 0, 0, 10, 200);
+    XSync(d, False);
+    poll(NULL, 0, 100);
+    for (int i = 0; i < 3; i++) {
+        uint32_t down = action(XK_Page_Down, 0, "page-down");
+        if (down == first || (i && second != down) || action(XK_Home, 0, "home") != first) {
+            fprintf(stderr, "Scrolling didn't restore the same page\n");
+            return 2;
+        }
+        second = down;
+    }
+    for (int i = 0; i < 3; i++) {
+        uint32_t down = action(0, 5, "wheel-down");
+        if (down == first || (i && second != down) || action(0, 4, "wheel-up") != first) {
+            fprintf(stderr, "Mouse wheel didn't restore the same page\n");
+            return 2;
+        }
+        second = down;
+    }
+    return 0;
+}

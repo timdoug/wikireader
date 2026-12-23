@@ -25,6 +25,13 @@ if [ "$target" = c33mmu-linux-musl ]; then
         "$root/linux/x11/drag-bench.c" -L"$staging/usr/lib" \
         -Wl,-rpath-link,"$staging/usr/lib" -lXtst -lX11 -o "$out/drag-bench"
     "${tool}gcc" --sysroot="$staging" -O2 -Wall -Wextra -Werror \
+        "$root/linux/x11/browser-bench.c" -L"$staging/usr/lib" \
+        -Wl,-rpath-link,"$staging/usr/lib" -lXdamage -lXtst -lX11 -o "$out/browser-bench"
+    "${tool}gcc" --sysroot="$staging" -O2 -Wall -Wextra -Werror \
+        -I"$staging/usr/include/pixman-1" "$root/linux/x11/pix-bench.c" \
+        -L"$staging/usr/lib" -Wl,-rpath-link,"$staging/usr/lib" \
+        -lpixman-1 -o "$out/pix-bench"
+    "${tool}gcc" --sysroot="$staging" -O2 -Wall -Wextra -Werror \
         -I"$staging/usr/include/libdrm" "$root/linux/x11/drm-bench.c" \
         -L"$staging/usr/lib" -Wl,-rpath-link,"$staging/usr/lib" \
         -ldrm -o "$out/drm-bench"

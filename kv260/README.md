@@ -739,6 +739,43 @@ the general blit path for partial words, masked writes and other
 raster operations. The [board measurements](../linux/musl/bench/README.md#kv260-hardware)
 include the other changes since 140 MHz.
 
+To time Dillo on repeatable content, make a local discussion page on the
+build host and copy it and the two C33 MMU test binaries into `/tmp` on
+the guest. The page uses inline styles and local links. The argument is
+the number of comments.
+
+```sh
+python3 linux/x11/browser-page.py 160 > page.html
+```
+
+Run these on the guest with the normal desktop up, other browsers
+closed and the mouse and keyboard idle.
+
+```sh
+/tmp/pix-bench
+DISPLAY=:0 /tmp/browser-bench /usr/bin/dillo file:///tmp/page.html "$(pidof Xorg)"
+```
+
+`browser-bench` launches its own Dillo and uses XTEST for Page Down,
+Home and wheel events. It checks that scrolling changes the page and
+that repeated visits to each position give identical RGB565 pixels.
+The hash excludes the window frame, toolbar, progress bar and scrollbar.
+Compare the hashes across builds at the **same window size and fonts**.
+
+`paint` measures elapsed time to the last XSync after an XDamage
+notification on the client window. This includes the round trip to
+Xorg and excludes physical input and monitor scanout. The test waits
+for activity to settle before reading pixels. `cpu` and `xorg` are
+process CPU times through that wait, including any other work in Xorg.
+On load, Dillo can keep working below the viewport after the last
+visible change. The elapsed and CPU times can therefore diverge.
+
+`pix-bench` checks the solid source, A8 mask and RGB565 or BGR565
+destination used for antialiased text. It compares 3,801,600 pixels
+against a per-channel reference, including clipped and untouched
+pixels, then times the same mask over flat and varied backgrounds.
+The timed loop includes restoring the background before each draw.
+
 The same build produces `move-bench`. Run it with `DISPLAY=:0` on the
 desktop or as the only client with `startx /move-bench`. It moves a
 patterned child inside a fixed, unmanaged window. This isolates Xorg's
