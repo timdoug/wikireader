@@ -1,5 +1,6 @@
 [begin] (WikiReader)
 	[exec] (Terminal) {xterm -geometry 88x30}
+	[exec] (Web) {dillo}
 	[exec] (Eyes) {xeyes -geometry 150x100}
 	[exec] (Clock) {xclock -geometry 150x150}
 	[exec] (Calculator) {xcalc}

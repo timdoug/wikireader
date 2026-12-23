@@ -1,0 +1,18 @@
+# Settings of the Dillo browser; /etc/dillo/dillorc describes all of them.
+geometry=940x620+40+64
+home="https://news.ycombinator.com/"
+start_page="https://news.ycombinator.com/"
+# The image has the sans-serif and monospace DejaVu fonts.
+font_serif="DejaVu Sans"
+font_sans_serif="DejaVu Sans"
+font_cursive="DejaVu Sans"
+font_fantasy="DejaVu Sans"
+font_monospace="DejaVu Sans Mono"
+# The searches of /etc/dillo/dillorc, which this file replaces.
+search_url="dd DuckDuckGo https://duckduckgo.com/lite/?kp=-1&kd=-1&q=%s"
+search_url="wi Wikipedia https://www.wikipedia.org/w/index.php?search=%s&go=Go"
+search_url="di Free Dictionary https://www.thefreedictionary.com/%s"
+search_url="sp Startpage https://www.startpage.com/do/search?query=%s"
+search_url="mg Marginalia https://marginalia-search.com/search?query=%s"
+search_url="wb Wiby https://wiby.org/?q=%s"
+search_url="mj Mojeek https://www.mojeek.com/search?q=%s"

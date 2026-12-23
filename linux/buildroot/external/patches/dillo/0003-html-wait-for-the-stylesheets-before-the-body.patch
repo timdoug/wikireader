@@ -1,0 +1,114 @@
+From: Tim Douglas <me@timdoug.com>
+Subject: [PATCH] html: wait for the stylesheets before the body
+
+A page was laid out and drawn without its stylesheets first, and all over
+again when they had arrived. On a slow machine the first pass took more
+time than the download, and also delayed it. Stop the parser at the body
+while a stylesheet is on its way, for up to 5 seconds.
+
+Signed-off-by: Tim Douglas <me@timdoug.com>
+Upstream: not submitted
+
+--- a/src/bw.c
++++ b/src/bw.c
+@@ -20,6 +20,7 @@
+ #include "list.h"
+ #include "capi.h"
+ #include "uicmd.hh"
++#include "timeout.hh"
+ 
+ 
+ /*
+@@ -93,6 +94,7 @@
+    for (i = 0; i < num_bws; i++) {
+       if (bws[i] == bw) {
+          a_List_remove(bws, i, num_bws);
++         a_Timeout_actually_remove(a_Bw_style_wait_over, bw);
+ 
+          dList_free(bw->RootClients);
+          dList_free(bw->ImageClients);
+@@ -300,6 +302,20 @@
+ 
+    /* Zero stylesheet counter */
+    bw->NumPendingStyleSheets = 0;
++   a_Timeout_actually_remove(a_Bw_style_wait_over, bw);
++}
++
++/**
++ * The stylesheets of a page took too long: show it without them.
++ */
++void a_Bw_style_wait_over(void *data)
++{
++   BrowserWindow *bw = data;
++
++   if (bw->NumPendingStyleSheets > 0) {
++      bw->StyleWaitOver = TRUE;
++      a_UIcmd_repush(bw);
++   }
+ }
+ 
+ /*--------------------------------------------------------------------------*/
+--- a/src/bw.h
++++ b/src/bw.h
+@@ -46,6 +46,8 @@
+    int NumImagesGot;
+    /** Number of not yet arrived style sheets */
+    int NumPendingStyleSheets;
++   /** Show the page without waiting for its stylesheets any longer */
++   bool_t StyleWaitOver;
+    /** List of all Urls requested by this page (and its types) */
+    Dlist *PageUrls;
+ 
+@@ -84,6 +86,7 @@
+ BrowserWindow *a_Bw_new(void);
+ void a_Bw_free(BrowserWindow *bw);
+ BrowserWindow *a_Bw_get(int i);
++void a_Bw_style_wait_over(void *data);
+ int a_Bw_num(void);
+ 
+ void a_Bw_add_client(BrowserWindow *bw, int Key, int Root);
+--- a/src/html.cc
++++ b/src/html.cc
+@@ -32,6 +32,7 @@
+ 
+ #include "misc.h"
+ #include "uicmd.hh"
++#include "timeout.hh"
+ #include "history.h"
+ #include "menu.hh"
+ #include "prefs.h"
+@@ -3293,7 +3294,9 @@
+       DilloWeb *Web = a_Web_new(html->bw, url, html->page_url);
+       Web->flags |= WEB_Stylesheet;
+       if ((ClientKey = a_Capi_open_url(Web, Html_css_load_callback, NULL))) {
+-         ++html->bw->NumPendingStyleSheets;
++         if (++html->bw->NumPendingStyleSheets == 1 &&
++             !html->bw->StyleWaitOver)
++            a_Timeout_add(5.0, a_Bw_style_wait_over, html->bw);
+          a_Bw_add_client(html->bw, ClientKey, 0);
+          a_Bw_add_url(html->bw, url);
+          MSG("NumPendingStyleSheets=%d\n", html->bw->NumPendingStyleSheets);
+@@ -4350,6 +4353,12 @@
+    while ((buf_index < bufsize) && !html->stop_parser) {
+       /* invariant: buf_index == bufsize || token_start == buf_index */
+ 
++      /* The page is parsed again when the last stylesheet has arrived, so
++       * the body is left for then. */
++      if (html->bw->NumPendingStyleSheets > 0 && (html->InFlags & IN_BODY) &&
++          !html->bw->StyleWaitOver)
++         break;
++
+       if (S_TOP(html)->parse_mode ==
+           DILLO_HTML_PARSE_MODE_VERBATIM) {
+          /* Non HTML code here, let's skip until closing tag */
+--- a/src/nav.c
++++ b/src/nav.c
+@@ -228,6 +228,8 @@
+    if (MustLoad) {
+       a_Bw_stop_clients(bw, BW_Root + BW_Img);
+       a_Bw_cleanup(bw);
++      if (!(URL_FLAGS(url) & URL_ReloadFromCache))
++         bw->StyleWaitOver = FALSE;
+ 
+       // a_Menu_pagemarks_new(bw);
+ 

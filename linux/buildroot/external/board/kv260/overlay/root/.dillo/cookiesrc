@@ -1,0 +1,2 @@
+# Cookies are kept until the browser exits, so logins work.
+DEFAULT ACCEPT_SESSION

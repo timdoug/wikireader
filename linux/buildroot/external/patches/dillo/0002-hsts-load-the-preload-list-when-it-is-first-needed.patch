@@ -1,0 +1,146 @@
+From: Tim Douglas <me@timdoug.com>
+Subject: [PATCH] hsts: load the preload list when it is first needed
+
+The list of 10,000 hosts was read at every start, although only the
+addresses with http are looked up in it. Read it at the first of these.
+Compute the expiry date, the same for all of the hosts, once, and append a
+host that sorts after the last one without two binary searches.
+
+Signed-off-by: Tim Douglas <me@timdoug.com>
+Upstream: not submitted
+
+--- a/src/hsts.c
++++ b/src/hsts.c
+@@ -44,6 +44,8 @@
+  */
+ static time_t hsts_latest_representable_time;
+ static Dlist *domains;
++static FILE *preload_stream; /* read when it is first needed */
++static bool_t preloading;
+ 
+ static void Hsts_free_policy(HstsData_t *p)
+ {
+@@ -120,18 +122,33 @@
+    return dStrAsciiCasecmp(node1->host, node2->host);
+ }
+ 
+-static void Hsts_set_policy(const char *host, long max_age, bool_t subdomains)
++static void Hsts_set_policy(const char *host, time_t exp, bool_t subdomains)
+ {
+-   time_t exp = Hsts_future_time(max_age);
+-   HstsData_t *policy = Hsts_get_policy(host);
++   HstsData_t *policy = NULL, *last = NULL;
++   int n = dList_length(domains);
++
++   /* The preload file is sorted, so most of its hosts go to the end. */
++   if (n > 0)
++      last = dList_nth_data(domains, n - 1);
++   if (last && Domain_node_domain_str_cmp(last, host) >= 0) {
++      last = NULL;
++      policy = Hsts_get_policy(host);
++   }
+ 
+    _MSG("HSTS: %s %s%s: until %s", (policy ? "modify" : "add"), host,
+        (subdomains ? " and subdomains" : ""), ctime(&exp));
+ 
++   /* What a server has sent since the start replaces the preload entry. */
++   if (policy && preloading)
++      return;
++
+    if (policy == NULL) {
+       policy = dNew0(HstsData_t, 1);
+       policy->host = dStrdup(host);
+-      dList_insert_sorted(domains, policy, Domain_node_cmp);
++      if (last)
++         dList_append(domains, policy);
++      else
++         dList_insert_sorted(domains, policy, Domain_node_cmp);
+    }
+    policy->subdomains = subdomains;
+    policy->expires_at = exp;
+@@ -194,6 +211,8 @@
+       *str += strcspn(*str, ";");
+ }
+ 
++static void Hsts_need_preload(void);
++
+ /**
+  * The response for this url had an HSTS header, so let's take action.
+  */
+@@ -250,9 +269,29 @@
+    }
+    if (max_age_valid) {
+       if (max_age > 0)
+-         Hsts_set_policy(host, max_age, subdomains);
+-      else
++         Hsts_set_policy(host, Hsts_future_time(max_age), subdomains);
++      else {
++         Hsts_need_preload();
+          Hsts_remove_policy(Hsts_get_policy(host));
++      }
++   }
++}
++
++static void Hsts_preload(FILE *stream);
++
++/**
++ * Read the preload file, which takes a fraction of a second on a slow machine.
++ */
++static void Hsts_need_preload(void)
++{
++   FILE *stream = preload_stream;
++
++   if (stream) {
++      preload_stream = NULL;
++      preloading = TRUE;
++      Hsts_preload(stream);
++      preloading = FALSE;
++      fclose(stream);
+    }
+ }
+ 
+@@ -272,7 +311,10 @@
+    bool_t ret = FALSE;
+ 
+    if (host) {
+-      HstsData_t *policy = Hsts_get_policy(host);
++      HstsData_t *policy;
++
++      Hsts_need_preload();
++      policy = Hsts_get_policy(host);
+ 
+       if (policy) {
+          _MSG("HSTS: matched host %s\n", host);
+@@ -308,7 +350,7 @@
+ static void Hsts_preload(FILE *stream)
+ {
+    const int LINE_MAXLEN = 4096;
+-   const long ONE_YEAR = 60 * 60 * 24 * 365;
++   const time_t in_one_year = Hsts_future_time(60 * 60 * 24 * 365);
+ 
+    char *rc, *subdomains;
+    char line[LINE_MAXLEN];
+@@ -342,9 +384,9 @@
+          subdomains = line + i;
+ 
+          if (dStrAsciiCasecmp(subdomains, "true") == 0)
+-            Hsts_set_policy(domain, ONE_YEAR, TRUE);
++            Hsts_set_policy(domain, in_one_year, TRUE);
+          else if (dStrAsciiCasecmp(subdomains, "false") == 0)
+-            Hsts_set_policy(domain, ONE_YEAR, FALSE);
++            Hsts_set_policy(domain, in_one_year, FALSE);
+          else {
+             MSG_WARN("HSTS: format of line not recognized. Ignoring '%s'.\n",
+                      line);
+@@ -361,10 +403,7 @@
+       hsts_latest_representable_time = mktime(&future_tm);
+       domains = dList_new(32);
+ 
+-      if (preload_file) {
+-         Hsts_preload(preload_file);
+-         fclose(preload_file);
+-      }
++      preload_stream = preload_file;
+    }
+ }
+ 

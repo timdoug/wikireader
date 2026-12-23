@@ -26,3 +26,6 @@ FOOT_LDFLAGS += -Wl,-z,stack-size=65536
 
 # Fluxbox without translated messages.
 FLUXBOX_CONF_OPTS += --disable-nls
+
+# The public key operations of a TLS handshake take seconds with less.
+LIBOPENSSL_CFLAGS += -O3

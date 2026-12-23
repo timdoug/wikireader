@@ -1,0 +1,43 @@
+From: Tim Douglas <me@timdoug.com>
+Subject: [PATCH] fast-path: fill 16-bit pixels by words
+
+The fill wrote one pixel at a time. Write pairs of pixels as words, eight
+pixels an iteration.
+
+Signed-off-by: Tim Douglas <me@timdoug.com>
+Upstream: not submitted
+
+--- a/pixman/pixman-fast-path.c
++++ b/pixman/pixman-fast-path.c
+@@ -2088,14 +2088,29 @@
+ 	(stride * (int)sizeof (uint32_t)) / (int)sizeof (uint16_t);
+     uint16_t *dst = (uint16_t *)bits;
+     uint16_t v = filler & 0xffff;
++    uint32_t v32 = v | (uint32_t)v << 16;
+     int i;
+ 
+     dst = dst + y * short_stride + x;
+ 
+     while (height--)
+     {
+-	for (i = 0; i < width; ++i)
+-	    dst[i] = v;
++	uint16_t *p = dst;
++	uint32_t *w;
++
++	i = width;
++	if (((uintptr_t)p & 2) && i > 0)
++	{
++	    *p++ = v;
++	    i--;
++	}
++	w = (uint32_t *)p;
++	for (; i >= 8; i -= 8, w += 4)
++	    w[0] = w[1] = w[2] = w[3] = v32;
++	for (; i >= 2; i -= 2)
++	    *w++ = v32;
++	if (i)
++	    *(uint16_t *)w = v;
+ 
+ 	dst += short_stride;
+     }

@@ -754,6 +754,15 @@ click on the background opens the menu, which has a calculator, glxgears,
 the styles and Exit. The session is `/etc/X11/session` and the settings are
 in `/root/.fluxbox`, both from `linux/buildroot/external/board/kv260`.
 
+Web in the menu is the Dillo browser, with HTML, CSS, images and TLS 1.3 through
+OpenSSL, and certificates verified against the Mozilla list. Dillo does not
+run JavaScript. The home page is Hacker News, and cookies are kept until the
+browser exits (`/root/.dillo`). On the board, the front page is on the
+screen about 6 s after the start of the browser. The body of a page
+is held back for up to 5 s until the style sheets have arrived. Layout takes about 35 ms per KB of HTML, so
+a thread of 470 comments, 928 KB, takes about 35 s and is shown from the
+top while it loads.
+
 `-w` shows the framebuffer in an SDL window, and keys and the pointer in
 the window go to the virtio keyboard and an absolute virtio pointer, so
 the pointer in the guest follows the pointer on the host. The framebuffer is copied through the

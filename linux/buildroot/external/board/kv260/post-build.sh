@@ -11,3 +11,8 @@ rm -f "$1"/usr/share/fonts/dejavu/*Oblique.ttf \
 	"$1"/usr/share/fonts/dejavu/*ExtraLight.ttf
 # The session is /etc/X11/session.
 rm -f "$1/root/.xsession"
+# The interface designer of FLTK, the toolkit of Dillo.
+rm -f "$1/usr/bin/fluid"
+# OpenSSL finds a root certificate by the hash of the issuer in the directory.
+# Dillo also reads the bundle where it exists, all of it at each start.
+rm -f "$1/etc/ssl/certs/ca-certificates.crt"

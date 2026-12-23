@@ -1,0 +1,363 @@
+From: Tim Douglas <me@timdoug.com>
+Subject: [PATCH] bn, ec: add direct field arithmetic for P-384 on the S1C33
+
+A field multiplication of P-384 spent more time in the bignum layers around
+the 12-word multiplication than in the multiplication itself. Multiply and
+reduce in one function for operands of 12 words, and add, subtract and double
+modulo a prime of up to 12 words without a bignum temporary for operands of
+the full length.
+
+Signed-off-by: Tim Douglas <me@timdoug.com>
+Upstream: not submitted
+
+--- a/crypto/bn/bn_mod.c
++++ b/crypto/bn/bn_mod.c
+@@ -100,11 +100,48 @@
+     return 1;
+ }
+ 
++#ifdef BN_COMBA12
++/*
++ * r = a + b mod m, or a - b mod m for sub, for a and b below m and all three
++ * of the same length, up to the 12 words of P-384.
++ */
++#define FULL(a, b, m) ((m)->top <= 12 && (a)->top == (m)->top && (b)->top == (m)->top)
++static int mod_addsub_full(BIGNUM *r, const BIGNUM *a, const BIGNUM *b,
++    const BIGNUM *m, int sub)
++{
++    BN_ULONG t[12], u[12], mask;
++    int i, n = m->top;
++
++    if (bn_wexpand(r, n) == NULL)
++        return 0;
++    if (sub) {
++        mask = 0 - bn_sub_words(t, a->d, b->d, n);
++        for (i = 0; i < n; i++)
++            u[i] = m->d[i] & mask;
++        bn_add_words(r->d, t, u, n);
++    } else {
++        mask = bn_add_words(t, a->d, b->d, n);
++        mask -= bn_sub_words(u, t, m->d, n);
++        for (i = 0; i < n; i++)
++            r->d[i] = (t[i] & mask) | (u[i] & ~mask);
++    }
++    r->top = n;
++    r->neg = 0;
++    bn_correct_top(r);
++    return 1;
++}
++#endif
++
+ int BN_mod_add_quick(BIGNUM *r, const BIGNUM *a, const BIGNUM *b,
+     const BIGNUM *m)
+ {
+-    int ret = bn_mod_add_fixed_top(r, a, b, m);
++    int ret;
+ 
++#ifdef BN_COMBA12
++    if (FULL(a, b, m))
++        return mod_addsub_full(r, a, b, m, 0);
++#endif
++    ret = bn_mod_add_fixed_top(r, a, b, m);
+     if (ret)
+         bn_correct_top(r);
+ 
+@@ -195,6 +232,10 @@
+         return 0;
+     }
+ 
++#ifdef BN_COMBA12
++    if (FULL(a, b, m))
++        return mod_addsub_full(r, a, b, m, 1);
++#endif
+     if (!BN_sub(r, a, b))
+         return 0;
+     if (r->neg)
+@@ -254,6 +295,10 @@
+  */
+ int BN_mod_lshift1_quick(BIGNUM *r, const BIGNUM *a, const BIGNUM *m)
+ {
++#ifdef BN_COMBA12
++    if (FULL(a, a, m))
++        return mod_addsub_full(r, a, a, m, 0);
++#endif
+     if (!BN_lshift1(r, a))
+         return 0;
+     bn_check_top(r);
+@@ -299,6 +344,14 @@
+     while (n > 0) {
+         int max_shift;
+ 
++#ifdef BN_COMBA12
++        if (FULL(r, r, m)) {
++            if (!mod_addsub_full(r, r, r, m, 0))
++                return 0;
++            --n;
++            continue;
++        }
++#endif
+         /* 0 < r < m */
+         max_shift = BN_num_bits(m) - BN_num_bits(r);
+         /* max_shift >= 0 */
+--- a/crypto/bn/bn_nist.c
++++ b/crypto/bn/bn_nist.c
+@@ -1139,6 +1139,214 @@
+ #define BN_NIST_521_LSHIFT (BN_BITS2 - BN_NIST_521_RSHIFT)
+ #define BN_NIST_521_TOP_MASK ((BN_ULONG)BN_MASK2 >> BN_NIST_521_LSHIFT)
+ 
++#ifdef BN_COMBA12
++/*
++ * r = a * b mod p, or a * a for a == b, for p = 2^384 - 2^128 - 2^96 + 2^32 - 1
++ * and 12-word a and b.  The high half h of the product is folded in as
++ * h * (2^128 + 2^96 - 2^32 + 1), and so are the 5 words above that sum.
++ * The accumulator c is signed, with a carry or a borrow in the high word.
++ */
++int ossl_bn_mul_p384(BIGNUM *r, const BIGNUM *x, const BIGNUM *y)
++{
++    BN_ULONG a[24], t[17], mask;
++    int64_t c = 0;
++    int i;
++
++    if (bn_wexpand(r, 12) == NULL)
++        return 0;
++    if (x == y)
++        bn_sqr_comba12(a, x->d);
++    else
++        bn_mul_comba12(a, x->d, y->d);
++
++    c += a[0];
++    c += a[12];
++    t[0] = (BN_ULONG)c;
++    c >>= 32;
++    c += a[1];
++    c += a[13];
++    c -= a[12];
++    t[1] = (BN_ULONG)c;
++    c >>= 32;
++    c += a[2];
++    c += a[14];
++    c -= a[13];
++    t[2] = (BN_ULONG)c;
++    c >>= 32;
++    c += a[3];
++    c += a[15];
++    c += a[12];
++    c -= a[14];
++    t[3] = (BN_ULONG)c;
++    c >>= 32;
++    c += a[4];
++    c += a[16];
++    c += a[13];
++    c += a[12];
++    c -= a[15];
++    t[4] = (BN_ULONG)c;
++    c >>= 32;
++    c += a[5];
++    c += a[17];
++    c += a[14];
++    c += a[13];
++    c -= a[16];
++    t[5] = (BN_ULONG)c;
++    c >>= 32;
++    c += a[6];
++    c += a[18];
++    c += a[15];
++    c += a[14];
++    c -= a[17];
++    t[6] = (BN_ULONG)c;
++    c >>= 32;
++    c += a[7];
++    c += a[19];
++    c += a[16];
++    c += a[15];
++    c -= a[18];
++    t[7] = (BN_ULONG)c;
++    c >>= 32;
++    c += a[8];
++    c += a[20];
++    c += a[17];
++    c += a[16];
++    c -= a[19];
++    t[8] = (BN_ULONG)c;
++    c >>= 32;
++    c += a[9];
++    c += a[21];
++    c += a[18];
++    c += a[17];
++    c -= a[20];
++    t[9] = (BN_ULONG)c;
++    c >>= 32;
++    c += a[10];
++    c += a[22];
++    c += a[19];
++    c += a[18];
++    c -= a[21];
++    t[10] = (BN_ULONG)c;
++    c >>= 32;
++    c += a[11];
++    c += a[23];
++    c += a[20];
++    c += a[19];
++    c -= a[22];
++    t[11] = (BN_ULONG)c;
++    c >>= 32;
++    c += a[21];
++    c += a[20];
++    c -= a[23];
++    t[12] = (BN_ULONG)c;
++    c >>= 32;
++    c += a[22];
++    c += a[21];
++    t[13] = (BN_ULONG)c;
++    c >>= 32;
++    c += a[23];
++    c += a[22];
++    t[14] = (BN_ULONG)c;
++    c >>= 32;
++    c += a[23];
++    t[15] = (BN_ULONG)c;
++    c >>= 32;
++    t[16] = (BN_ULONG)c;
++
++    c = 0;
++    c += t[0];
++    c += t[12];
++    t[0] = (BN_ULONG)c;
++    c >>= 32;
++    c += t[1];
++    c += t[13];
++    c -= t[12];
++    t[1] = (BN_ULONG)c;
++    c >>= 32;
++    c += t[2];
++    c += t[14];
++    c -= t[13];
++    t[2] = (BN_ULONG)c;
++    c >>= 32;
++    c += t[3];
++    c += t[15];
++    c += t[12];
++    c -= t[14];
++    t[3] = (BN_ULONG)c;
++    c >>= 32;
++    c += t[4];
++    c += t[16];
++    c += t[13];
++    c += t[12];
++    c -= t[15];
++    t[4] = (BN_ULONG)c;
++    c >>= 32;
++    c += t[5];
++    c += t[14];
++    c += t[13];
++    c -= t[16];
++    t[5] = (BN_ULONG)c;
++    c >>= 32;
++    c += t[6];
++    c += t[15];
++    c += t[14];
++    t[6] = (BN_ULONG)c;
++    c >>= 32;
++    c += t[7];
++    c += t[16];
++    c += t[15];
++    t[7] = (BN_ULONG)c;
++    c >>= 32;
++    c += t[8];
++    c += t[16];
++    t[8] = (BN_ULONG)c;
++    c >>= 32;
++    c += t[9];
++    t[9] = (BN_ULONG)c;
++    c >>= 32;
++    c += t[10];
++    t[10] = (BN_ULONG)c;
++    c >>= 32;
++    c += t[11];
++    t[11] = (BN_ULONG)c;
++    c >>= 32;
++
++    /* c is 0 or 1, and for 1 the sum below cannot carry out. */
++    mask = (BN_ULONG)c;
++    c = (int64_t)t[0] + mask;
++    t[0] = (BN_ULONG)c;
++    c >>= 32;
++    c += t[1];
++    c -= mask;
++    t[1] = (BN_ULONG)c;
++    c >>= 32;
++    c += t[2];
++    t[2] = (BN_ULONG)c;
++    c >>= 32;
++    c += t[3];
++    c += mask;
++    t[3] = (BN_ULONG)c;
++    c >>= 32;
++    c += t[4];
++    c += mask;
++    t[4] = (BN_ULONG)c;
++    c >>= 32;
++    for (i = 5; i < 12; i++) {
++        c += t[i];
++        t[i] = (BN_ULONG)c;
++        c >>= 32;
++    }
++
++    mask = 0 - bn_sub_words(r->d, t, ossl_bignum_nist_p_384.d, 12);
++    for (i = 0; i < 12; i++)
++        r->d[i] = (t[i] & mask) | (r->d[i] & ~mask);
++    r->top = 12;
++    r->neg = 0;
++    bn_correct_top(r);
++    return 1;
++}
++#endif
++
+ int BN_nist_mod_521(BIGNUM *r, const BIGNUM *a, const BIGNUM *field,
+     BN_CTX *ctx)
+ {
+--- a/crypto/ec/ecp_nist.c
++++ b/crypto/ec/ecp_nist.c
+@@ -19,6 +19,7 @@
+ #include <openssl/err.h>
+ #include <openssl/obj_mac.h>
+ #include "ec_local.h"
++#include "crypto/bn.h"
+ 
+ const EC_METHOD *EC_GFp_nist_method(void)
+ {
+@@ -135,6 +136,11 @@
+         ERR_raise(ERR_LIB_EC, ERR_R_PASSED_NULL_PARAMETER);
+         goto err;
+     }
++#if defined(__c33__) && !defined(OPENSSL_SMALL_FOOTPRINT)
++    if (group->field_mod_func == BN_nist_mod_384
++        && bn_get_top(a) == 12 && bn_get_top(b) == 12)
++        return ossl_bn_mul_p384(r, a, b);
++#endif
+     if (!ctx)
+         if ((ctx_new = ctx = BN_CTX_new_ex(group->libctx)) == NULL)
+             goto err;
+@@ -160,6 +166,11 @@
+         ERR_raise(ERR_LIB_EC, EC_R_PASSED_NULL_PARAMETER);
+         goto err;
+     }
++#if defined(__c33__) && !defined(OPENSSL_SMALL_FOOTPRINT)
++    if (group->field_mod_func == BN_nist_mod_384
++        && bn_get_top(a) == 12)
++        return ossl_bn_mul_p384(r, a, a);
++#endif
+     if (!ctx)
+         if ((ctx_new = ctx = BN_CTX_new_ex(group->libctx)) == NULL)
+             goto err;
+--- a/include/crypto/bn.h
++++ b/include/crypto/bn.h
+@@ -144,4 +144,8 @@
+     const unsigned char *rr, size_t rrlen,
+     uint32_t nlo, uint32_t nhi);
+ 
++#ifdef __c33__
++int ossl_bn_mul_p384(BIGNUM *r, const BIGNUM *a, const BIGNUM *b);
++#endif
++
+ int ossl_bn_mont_ctx_eq(const BN_MONT_CTX *m1, const BN_MONT_CTX *m2);

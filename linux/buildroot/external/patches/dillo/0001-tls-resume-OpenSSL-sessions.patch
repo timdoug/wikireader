@@ -1,0 +1,98 @@
+From: Tim Douglas <me@timdoug.com>
+Subject: [PATCH] tls: resume OpenSSL sessions
+
+Each connection to a server made a full TLS handshake, with the
+verification of the certificate chain, and a page with a style sheet and
+images opens several.
+
+Keep the latest session of each server without certificate problems, and
+resume it on the next connection.
+
+Signed-off-by: Tim Douglas <me@timdoug.com>
+Upstream: not submitted
+
+diff -ru a/src/IO/tls_openssl.c b/src/IO/tls_openssl.c
+--- a/src/IO/tls_openssl.c
++++ b/src/IO/tls_openssl.c
+@@ -64,6 +64,7 @@
+    char *hostname;
+    int port;
+    int cert_status;
++   SSL_SESSION *session;   /* the latest one, for resumption */
+ } Server_t;
+ 
+ typedef struct {
+@@ -268,6 +269,24 @@
+ }
+ 
+ /*
++ * The server sent a session, after the handshake in TLS 1.3. The next
++ * connection to the same server resumes it, which leaves out the certificate
++ * chain and the public key operations on it.
++ * Return: 1 when the reference to the session is kept.
++ */
++static int Tls_new_session_cb(SSL *ssl, SSL_SESSION *session)
++{
++   Server_t *srv = SSL_get_app_data(ssl);
++
++   if (!srv)
++      return 0;
++   if (srv->session)
++      SSL_SESSION_free(srv->session);
++   srv->session = session;
++   return 1;
++}
++
++/*
+  * Initialize the OpenSSL library.
+  */
+ void a_Tls_openssl_init(void)
+@@ -309,6 +328,11 @@
+    /* This lets us deal with self-signed certificates */
+    SSL_CTX_set_verify(ssl_context, SSL_VERIFY_NONE, NULL);
+ 
++   SSL_CTX_set_session_cache_mode(ssl_context,
++                                  SSL_SESS_CACHE_CLIENT |
++                                  SSL_SESS_CACHE_NO_INTERNAL);
++   SSL_CTX_sess_set_new_cb(ssl_context, Tls_new_session_cb);
++
+    Tls_load_certificates();
+ 
+    fd_map = dList_new(20);
+@@ -412,7 +436,7 @@
+       if (s->cert_status == CERT_STATUS_NONE)
+          s->cert_status = CERT_STATUS_RECEIVING;
+    } else {
+-      s = dNew(Server_t, 1);
++      s = dNew0(Server_t, 1);
+ 
+       s->hostname = dStrdup(URL_HOST(url));
+       s->port = URL_PORT(url);
+@@ -1307,8 +1331,17 @@
+       success = FALSE;
+    }
+ 
+-   if (success)
++   if (success) {
++      Server_t *srv = dList_find_sorted(servers, url, Tls_servers_by_url_cmp);
++
+       connkey = Tls_conn_new(fd, url, ssl);
++      SSL_set_app_data(ssl, srv);
++      /* The result of the verification is part of the session. Sessions of
++       * servers with certificate problems are not resumed.
++       */
++      if (srv && srv->session && srv->cert_status == CERT_STATUS_CLEAN)
++         SSL_set_session(ssl, srv->session);
++   }
+ 
+ #ifdef SSL_CTRL_SET_TLSEXT_HOSTNAME
+    /* Server Name Indication. From the openssl changelog, it looks like this
+@@ -1408,6 +1441,8 @@
+ 
+       for (i = 0; i < n; i++) {
+          s = (Server_t *) dList_nth_data(servers, i);
++         if (s->session)
++            SSL_SESSION_free(s->session);
+          dFree(s->hostname);
+          dFree(s);
+       }

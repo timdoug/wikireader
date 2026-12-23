@@ -1,0 +1,572 @@
+From: Tim Douglas <me@timdoug.com>
+Subject: [PATCH] bn: add assembly for the S1C33
+
+Write the word loops and the sums of the comba multiplications with adc and
+sbc, and add a 12-word comba multiplication and square for the field of
+P-384, which most of the certificate chains of Let's Encrypt use.
+
+Signed-off-by: Tim Douglas <me@timdoug.com>
+Upstream: not submitted
+
+--- a/crypto/bn/bn_asm.c
++++ b/crypto/bn/bn_asm.c
+@@ -12,7 +12,128 @@
+ #include "internal/cryptlib.h"
+ #include "bn_local.h"
+ 
+-#if defined(BN_LLONG) || defined(BN_UMULT_HIGH)
++#if defined(__c33__) && !defined(OPENSSL_SMALL_FOOTPRINT)
++/*
++ * Epson S1C33. mltu.w leaves the 64-bit product in %ahr:%alr, and moves
++ * keep the carry of an addition for adc.
++ */
++#define C33_BN
++
++/* {c, *r++} = *a++ * w + *r + c */
++#define C33_MUL_ADD                  \
++    "ld.w  %[t], [%[a]]+\n\t"        \
++    "mltu.w %[t], %[w]\n\t"          \
++    "ld.w  %[l], %%alr\n\t"          \
++    "add   %[l], %[c]\n\t"           \
++    "ld.w  %[c], %%ahr\n\t"          \
++    "ld.w  %[t], [%[r]]\n\t"         \
++    "adc   %[c], %[z]\n\t"           \
++    "add   %[l], %[t]\n\t"           \
++    "adc   %[c], %[z]\n\t"           \
++    "ld.w  [%[r]]+, %[l]\n\t"
++
++/* {c, *r++} = *a++ * w + c */
++#define C33_MUL                      \
++    "ld.w  %[t], [%[a]]+\n\t"        \
++    "mltu.w %[t], %[w]\n\t"          \
++    "ld.w  %[l], %%alr\n\t"          \
++    "add   %[l], %[c]\n\t"           \
++    "ld.w  %[c], %%ahr\n\t"          \
++    "adc   %[c], %[z]\n\t"           \
++    "ld.w  [%[r]]+, %[l]\n\t"
++
++#define C33_SQR                      \
++    "ld.w  %[t], [%[a]]+\n\t"        \
++    "mltu.w %[t], %[t]\n\t"          \
++    "ld.w  %[l], %%alr\n\t"          \
++    "ld.w  [%[r]]+, %[l]\n\t"        \
++    "ld.w  %[l], %%ahr\n\t"          \
++    "ld.w  [%[r]]+, %[l]\n\t"
++
++#define C33_LOOPS(step)                                              \
++    for (; num >= 4; num -= 4)                                       \
++        __asm__ volatile(step step step step                                  \
++                : [r] "+&r"(rp), [a] "+&r"(ap), [c] "+&r"(c),           \
++                [t] "=&r"(t), [l] "=&r"(l)                           \
++                : [w] "r"(w), [z] "r"(0)                             \
++                : "alr", "ahr", "cc", "memory");                     \
++    for (; num > 0; num--)                                           \
++        __asm__ volatile(step                                                 \
++                : [r] "+&r"(rp), [a] "+&r"(ap), [c] "+&r"(c),           \
++                [t] "=&r"(t), [l] "=&r"(l)                           \
++                : [w] "r"(w), [z] "r"(0)                             \
++                : "alr", "ahr", "cc", "memory")
++
++BN_ULONG bn_mul_add_words(BN_ULONG *rp, const BN_ULONG *ap, int num,
++    BN_ULONG w)
++{
++    BN_ULONG c = 0, t, l;
++
++    C33_LOOPS(C33_MUL_ADD);
++    return c;
++}
++
++BN_ULONG bn_mul_words(BN_ULONG *rp, const BN_ULONG *ap, int num, BN_ULONG w)
++{
++    BN_ULONG c = 0, t, l;
++
++    C33_LOOPS(C33_MUL);
++    return c;
++}
++
++void bn_sqr_words(BN_ULONG *rp, const BN_ULONG *ap, int num)
++{
++    BN_ULONG c = 0, w = 0, t, l;
++
++    C33_LOOPS(C33_SQR);
++}
++
++/* *r++ = *a++ op *b++, with the carry flag in and out */
++#define C33_STEP(op)                 \
++    "ld.w  %[t], [%[a]]+\n\t"        \
++    "ld.w  %[u], [%[b]]+\n\t"        \
++    op "   %[t], %[u]\n\t"           \
++    "ld.w  [%[r]]+, %[t]\n\t"
++
++/* The carry is in c between the blocks. */
++#define C33_ADDSUB(op, restore, steps)                               \
++    __asm__ volatile(restore steps                                            \
++            "ld.w  %[c], 0\n\t"                                      \
++            "adc   %[c], %[c]\n\t"                                   \
++            : [r] "+&r"(r), [a] "+&r"(a), [b] "+&r"(b), [c] "+&r"(c),    \
++            [t] "=&r"(t), [u] "=&r"(u)                               \
++            : [z] "r"(0)                                             \
++            : "cc", "memory")
++
++#define C33_ADDSUB_WORDS(op, restore)                                \
++    for (; n >= 4; n -= 4)                                           \
++        C33_ADDSUB(op, restore, C33_STEP(op) C33_STEP(op)            \
++                   C33_STEP(op) C33_STEP(op));                       \
++    for (; n > 0; n--)                                               \
++        C33_ADDSUB(op, restore, C33_STEP(op))
++
++BN_ULONG bn_add_words(BN_ULONG *r, const BN_ULONG *a, const BN_ULONG *b,
++    int n)
++{
++    BN_ULONG c = 0, t, u;
++
++    C33_ADDSUB_WORDS("adc", "cmp %[z], %[c]\n\t");
++    return c;
++}
++
++BN_ULONG bn_sub_words(BN_ULONG *r, const BN_ULONG *a, const BN_ULONG *b,
++    int n)
++{
++    BN_ULONG c = 0, t, u;
++
++    C33_ADDSUB_WORDS("sbc", "cmp %[z], %[c]\n\t");
++    return c;
++}
++#endif /* __c33__ */
++
++#if defined(C33_BN)
++/* above */
++#elif defined(BN_LLONG) || defined(BN_UMULT_HIGH)
+ 
+ BN_ULONG bn_mul_add_words(BN_ULONG *rp, const BN_ULONG *ap, int num,
+     BN_ULONG w)
+@@ -267,6 +388,7 @@
+ }
+ #endif /* !defined(BN_LLONG) && defined(BN_DIV2W) */
+ 
++#ifndef C33_BN
+ #ifdef BN_LLONG
+ BN_ULONG bn_add_words(BN_ULONG *r, const BN_ULONG *a, const BN_ULONG *b,
+     int n)
+@@ -429,6 +551,8 @@
+     return c;
+ }
+ 
++#endif /* !C33_BN */
++
+ #if defined(BN_MUL_COMBA) && !defined(OPENSSL_SMALL_FOOTPRINT)
+ 
+ /* mul_add_c(a,b,c0,c1,c2)  -- c+=a*b for three word number c=(c2,c1,c0) */
+@@ -439,7 +563,30 @@
+  * c=(c2,c1,c0)
+  */
+ 
+-#ifdef BN_LLONG
++#if defined(C33_BN)
++#define C33_ADD3                     \
++    "add   %[c0], %[l]\n\t"          \
++    "adc   %[c1], %[h]\n\t"          \
++    "adc   %[c2], %[z]\n\t"
++#define C33_COMBA(a, b, c0_, c1_, c2_, sums)                         \
++    do {                                                             \
++        BN_ULONG l_, h_;                                             \
++        __asm__("mltu.w %[x], %[y]\n\t"                              \
++                "ld.w  %[l], %%alr\n\t"                              \
++                "ld.w  %[h], %%ahr\n\t" sums                         \
++                : [c0] "+&r"(c0_), [c1] "+&r"(c1_), [c2] "+&r"(c2_),    \
++                [l] "=&r"(l_), [h] "=&r"(h_)                         \
++                : [x] "r"(a), [y] "r"(b), [z] "r"(0)                 \
++                : "alr", "ahr", "cc");                               \
++    } while (0)
++#define mul_add_c(a, b, c0, c1, c2) C33_COMBA(a, b, c0, c1, c2, C33_ADD3)
++#define mul_add_c2(a, b, c0, c1, c2) \
++    C33_COMBA(a, b, c0, c1, c2, C33_ADD3 C33_ADD3)
++#define sqr_add_c(a, i, c0, c1, c2) mul_add_c((a)[i], (a)[i], c0, c1, c2)
++#define sqr_add_c2(a, i, j, c0, c1, c2) \
++    mul_add_c2((a)[i], (a)[j], c0, c1, c2)
++
++#elif defined(BN_LLONG)
+ /*
+  * Keep in mind that additions to multiplication result can not
+  * overflow, because its high half cannot be all-ones.
+@@ -622,6 +769,335 @@
+     mul_add_c2((a)[i], (a)[j], c0, c1, c2)
+ #endif /* !BN_LLONG */
+ 
++#ifdef BN_COMBA12
++/* 384 bits, for the field of P-384 */
++void bn_mul_comba12(BN_ULONG *r, const BN_ULONG *a, const BN_ULONG *b)
++{
++    BN_ULONG c1 = 0, c2 = 0, c3 = 0;
++
++    mul_add_c(a[0], b[0], c1, c2, c3);
++    r[0] = c1;
++    c1 = 0;
++    mul_add_c(a[0], b[1], c2, c3, c1);
++    mul_add_c(a[1], b[0], c2, c3, c1);
++    r[1] = c2;
++    c2 = 0;
++    mul_add_c(a[0], b[2], c3, c1, c2);
++    mul_add_c(a[1], b[1], c3, c1, c2);
++    mul_add_c(a[2], b[0], c3, c1, c2);
++    r[2] = c3;
++    c3 = 0;
++    mul_add_c(a[0], b[3], c1, c2, c3);
++    mul_add_c(a[1], b[2], c1, c2, c3);
++    mul_add_c(a[2], b[1], c1, c2, c3);
++    mul_add_c(a[3], b[0], c1, c2, c3);
++    r[3] = c1;
++    c1 = 0;
++    mul_add_c(a[0], b[4], c2, c3, c1);
++    mul_add_c(a[1], b[3], c2, c3, c1);
++    mul_add_c(a[2], b[2], c2, c3, c1);
++    mul_add_c(a[3], b[1], c2, c3, c1);
++    mul_add_c(a[4], b[0], c2, c3, c1);
++    r[4] = c2;
++    c2 = 0;
++    mul_add_c(a[0], b[5], c3, c1, c2);
++    mul_add_c(a[1], b[4], c3, c1, c2);
++    mul_add_c(a[2], b[3], c3, c1, c2);
++    mul_add_c(a[3], b[2], c3, c1, c2);
++    mul_add_c(a[4], b[1], c3, c1, c2);
++    mul_add_c(a[5], b[0], c3, c1, c2);
++    r[5] = c3;
++    c3 = 0;
++    mul_add_c(a[0], b[6], c1, c2, c3);
++    mul_add_c(a[1], b[5], c1, c2, c3);
++    mul_add_c(a[2], b[4], c1, c2, c3);
++    mul_add_c(a[3], b[3], c1, c2, c3);
++    mul_add_c(a[4], b[2], c1, c2, c3);
++    mul_add_c(a[5], b[1], c1, c2, c3);
++    mul_add_c(a[6], b[0], c1, c2, c3);
++    r[6] = c1;
++    c1 = 0;
++    mul_add_c(a[0], b[7], c2, c3, c1);
++    mul_add_c(a[1], b[6], c2, c3, c1);
++    mul_add_c(a[2], b[5], c2, c3, c1);
++    mul_add_c(a[3], b[4], c2, c3, c1);
++    mul_add_c(a[4], b[3], c2, c3, c1);
++    mul_add_c(a[5], b[2], c2, c3, c1);
++    mul_add_c(a[6], b[1], c2, c3, c1);
++    mul_add_c(a[7], b[0], c2, c3, c1);
++    r[7] = c2;
++    c2 = 0;
++    mul_add_c(a[0], b[8], c3, c1, c2);
++    mul_add_c(a[1], b[7], c3, c1, c2);
++    mul_add_c(a[2], b[6], c3, c1, c2);
++    mul_add_c(a[3], b[5], c3, c1, c2);
++    mul_add_c(a[4], b[4], c3, c1, c2);
++    mul_add_c(a[5], b[3], c3, c1, c2);
++    mul_add_c(a[6], b[2], c3, c1, c2);
++    mul_add_c(a[7], b[1], c3, c1, c2);
++    mul_add_c(a[8], b[0], c3, c1, c2);
++    r[8] = c3;
++    c3 = 0;
++    mul_add_c(a[0], b[9], c1, c2, c3);
++    mul_add_c(a[1], b[8], c1, c2, c3);
++    mul_add_c(a[2], b[7], c1, c2, c3);
++    mul_add_c(a[3], b[6], c1, c2, c3);
++    mul_add_c(a[4], b[5], c1, c2, c3);
++    mul_add_c(a[5], b[4], c1, c2, c3);
++    mul_add_c(a[6], b[3], c1, c2, c3);
++    mul_add_c(a[7], b[2], c1, c2, c3);
++    mul_add_c(a[8], b[1], c1, c2, c3);
++    mul_add_c(a[9], b[0], c1, c2, c3);
++    r[9] = c1;
++    c1 = 0;
++    mul_add_c(a[0], b[10], c2, c3, c1);
++    mul_add_c(a[1], b[9], c2, c3, c1);
++    mul_add_c(a[2], b[8], c2, c3, c1);
++    mul_add_c(a[3], b[7], c2, c3, c1);
++    mul_add_c(a[4], b[6], c2, c3, c1);
++    mul_add_c(a[5], b[5], c2, c3, c1);
++    mul_add_c(a[6], b[4], c2, c3, c1);
++    mul_add_c(a[7], b[3], c2, c3, c1);
++    mul_add_c(a[8], b[2], c2, c3, c1);
++    mul_add_c(a[9], b[1], c2, c3, c1);
++    mul_add_c(a[10], b[0], c2, c3, c1);
++    r[10] = c2;
++    c2 = 0;
++    mul_add_c(a[0], b[11], c3, c1, c2);
++    mul_add_c(a[1], b[10], c3, c1, c2);
++    mul_add_c(a[2], b[9], c3, c1, c2);
++    mul_add_c(a[3], b[8], c3, c1, c2);
++    mul_add_c(a[4], b[7], c3, c1, c2);
++    mul_add_c(a[5], b[6], c3, c1, c2);
++    mul_add_c(a[6], b[5], c3, c1, c2);
++    mul_add_c(a[7], b[4], c3, c1, c2);
++    mul_add_c(a[8], b[3], c3, c1, c2);
++    mul_add_c(a[9], b[2], c3, c1, c2);
++    mul_add_c(a[10], b[1], c3, c1, c2);
++    mul_add_c(a[11], b[0], c3, c1, c2);
++    r[11] = c3;
++    c3 = 0;
++    mul_add_c(a[1], b[11], c1, c2, c3);
++    mul_add_c(a[2], b[10], c1, c2, c3);
++    mul_add_c(a[3], b[9], c1, c2, c3);
++    mul_add_c(a[4], b[8], c1, c2, c3);
++    mul_add_c(a[5], b[7], c1, c2, c3);
++    mul_add_c(a[6], b[6], c1, c2, c3);
++    mul_add_c(a[7], b[5], c1, c2, c3);
++    mul_add_c(a[8], b[4], c1, c2, c3);
++    mul_add_c(a[9], b[3], c1, c2, c3);
++    mul_add_c(a[10], b[2], c1, c2, c3);
++    mul_add_c(a[11], b[1], c1, c2, c3);
++    r[12] = c1;
++    c1 = 0;
++    mul_add_c(a[2], b[11], c2, c3, c1);
++    mul_add_c(a[3], b[10], c2, c3, c1);
++    mul_add_c(a[4], b[9], c2, c3, c1);
++    mul_add_c(a[5], b[8], c2, c3, c1);
++    mul_add_c(a[6], b[7], c2, c3, c1);
++    mul_add_c(a[7], b[6], c2, c3, c1);
++    mul_add_c(a[8], b[5], c2, c3, c1);
++    mul_add_c(a[9], b[4], c2, c3, c1);
++    mul_add_c(a[10], b[3], c2, c3, c1);
++    mul_add_c(a[11], b[2], c2, c3, c1);
++    r[13] = c2;
++    c2 = 0;
++    mul_add_c(a[3], b[11], c3, c1, c2);
++    mul_add_c(a[4], b[10], c3, c1, c2);
++    mul_add_c(a[5], b[9], c3, c1, c2);
++    mul_add_c(a[6], b[8], c3, c1, c2);
++    mul_add_c(a[7], b[7], c3, c1, c2);
++    mul_add_c(a[8], b[6], c3, c1, c2);
++    mul_add_c(a[9], b[5], c3, c1, c2);
++    mul_add_c(a[10], b[4], c3, c1, c2);
++    mul_add_c(a[11], b[3], c3, c1, c2);
++    r[14] = c3;
++    c3 = 0;
++    mul_add_c(a[4], b[11], c1, c2, c3);
++    mul_add_c(a[5], b[10], c1, c2, c3);
++    mul_add_c(a[6], b[9], c1, c2, c3);
++    mul_add_c(a[7], b[8], c1, c2, c3);
++    mul_add_c(a[8], b[7], c1, c2, c3);
++    mul_add_c(a[9], b[6], c1, c2, c3);
++    mul_add_c(a[10], b[5], c1, c2, c3);
++    mul_add_c(a[11], b[4], c1, c2, c3);
++    r[15] = c1;
++    c1 = 0;
++    mul_add_c(a[5], b[11], c2, c3, c1);
++    mul_add_c(a[6], b[10], c2, c3, c1);
++    mul_add_c(a[7], b[9], c2, c3, c1);
++    mul_add_c(a[8], b[8], c2, c3, c1);
++    mul_add_c(a[9], b[7], c2, c3, c1);
++    mul_add_c(a[10], b[6], c2, c3, c1);
++    mul_add_c(a[11], b[5], c2, c3, c1);
++    r[16] = c2;
++    c2 = 0;
++    mul_add_c(a[6], b[11], c3, c1, c2);
++    mul_add_c(a[7], b[10], c3, c1, c2);
++    mul_add_c(a[8], b[9], c3, c1, c2);
++    mul_add_c(a[9], b[8], c3, c1, c2);
++    mul_add_c(a[10], b[7], c3, c1, c2);
++    mul_add_c(a[11], b[6], c3, c1, c2);
++    r[17] = c3;
++    c3 = 0;
++    mul_add_c(a[7], b[11], c1, c2, c3);
++    mul_add_c(a[8], b[10], c1, c2, c3);
++    mul_add_c(a[9], b[9], c1, c2, c3);
++    mul_add_c(a[10], b[8], c1, c2, c3);
++    mul_add_c(a[11], b[7], c1, c2, c3);
++    r[18] = c1;
++    c1 = 0;
++    mul_add_c(a[8], b[11], c2, c3, c1);
++    mul_add_c(a[9], b[10], c2, c3, c1);
++    mul_add_c(a[10], b[9], c2, c3, c1);
++    mul_add_c(a[11], b[8], c2, c3, c1);
++    r[19] = c2;
++    c2 = 0;
++    mul_add_c(a[9], b[11], c3, c1, c2);
++    mul_add_c(a[10], b[10], c3, c1, c2);
++    mul_add_c(a[11], b[9], c3, c1, c2);
++    r[20] = c3;
++    c3 = 0;
++    mul_add_c(a[10], b[11], c1, c2, c3);
++    mul_add_c(a[11], b[10], c1, c2, c3);
++    r[21] = c1;
++    c1 = 0;
++    mul_add_c(a[11], b[11], c2, c3, c1);
++    r[22] = c2;
++    r[23] = c3;
++}
++
++void bn_sqr_comba12(BN_ULONG *r, const BN_ULONG *a)
++{
++    BN_ULONG c1 = 0, c2 = 0, c3 = 0;
++
++    sqr_add_c(a, 0, c1, c2, c3);
++    r[0] = c1;
++    c1 = 0;
++    sqr_add_c2(a, 1, 0, c2, c3, c1);
++    r[1] = c2;
++    c2 = 0;
++    sqr_add_c(a, 1, c3, c1, c2);
++    sqr_add_c2(a, 2, 0, c3, c1, c2);
++    r[2] = c3;
++    c3 = 0;
++    sqr_add_c2(a, 2, 1, c1, c2, c3);
++    sqr_add_c2(a, 3, 0, c1, c2, c3);
++    r[3] = c1;
++    c1 = 0;
++    sqr_add_c(a, 2, c2, c3, c1);
++    sqr_add_c2(a, 3, 1, c2, c3, c1);
++    sqr_add_c2(a, 4, 0, c2, c3, c1);
++    r[4] = c2;
++    c2 = 0;
++    sqr_add_c2(a, 3, 2, c3, c1, c2);
++    sqr_add_c2(a, 4, 1, c3, c1, c2);
++    sqr_add_c2(a, 5, 0, c3, c1, c2);
++    r[5] = c3;
++    c3 = 0;
++    sqr_add_c(a, 3, c1, c2, c3);
++    sqr_add_c2(a, 4, 2, c1, c2, c3);
++    sqr_add_c2(a, 5, 1, c1, c2, c3);
++    sqr_add_c2(a, 6, 0, c1, c2, c3);
++    r[6] = c1;
++    c1 = 0;
++    sqr_add_c2(a, 4, 3, c2, c3, c1);
++    sqr_add_c2(a, 5, 2, c2, c3, c1);
++    sqr_add_c2(a, 6, 1, c2, c3, c1);
++    sqr_add_c2(a, 7, 0, c2, c3, c1);
++    r[7] = c2;
++    c2 = 0;
++    sqr_add_c(a, 4, c3, c1, c2);
++    sqr_add_c2(a, 5, 3, c3, c1, c2);
++    sqr_add_c2(a, 6, 2, c3, c1, c2);
++    sqr_add_c2(a, 7, 1, c3, c1, c2);
++    sqr_add_c2(a, 8, 0, c3, c1, c2);
++    r[8] = c3;
++    c3 = 0;
++    sqr_add_c2(a, 5, 4, c1, c2, c3);
++    sqr_add_c2(a, 6, 3, c1, c2, c3);
++    sqr_add_c2(a, 7, 2, c1, c2, c3);
++    sqr_add_c2(a, 8, 1, c1, c2, c3);
++    sqr_add_c2(a, 9, 0, c1, c2, c3);
++    r[9] = c1;
++    c1 = 0;
++    sqr_add_c(a, 5, c2, c3, c1);
++    sqr_add_c2(a, 6, 4, c2, c3, c1);
++    sqr_add_c2(a, 7, 3, c2, c3, c1);
++    sqr_add_c2(a, 8, 2, c2, c3, c1);
++    sqr_add_c2(a, 9, 1, c2, c3, c1);
++    sqr_add_c2(a, 10, 0, c2, c3, c1);
++    r[10] = c2;
++    c2 = 0;
++    sqr_add_c2(a, 6, 5, c3, c1, c2);
++    sqr_add_c2(a, 7, 4, c3, c1, c2);
++    sqr_add_c2(a, 8, 3, c3, c1, c2);
++    sqr_add_c2(a, 9, 2, c3, c1, c2);
++    sqr_add_c2(a, 10, 1, c3, c1, c2);
++    sqr_add_c2(a, 11, 0, c3, c1, c2);
++    r[11] = c3;
++    c3 = 0;
++    sqr_add_c(a, 6, c1, c2, c3);
++    sqr_add_c2(a, 7, 5, c1, c2, c3);
++    sqr_add_c2(a, 8, 4, c1, c2, c3);
++    sqr_add_c2(a, 9, 3, c1, c2, c3);
++    sqr_add_c2(a, 10, 2, c1, c2, c3);
++    sqr_add_c2(a, 11, 1, c1, c2, c3);
++    r[12] = c1;
++    c1 = 0;
++    sqr_add_c2(a, 7, 6, c2, c3, c1);
++    sqr_add_c2(a, 8, 5, c2, c3, c1);
++    sqr_add_c2(a, 9, 4, c2, c3, c1);
++    sqr_add_c2(a, 10, 3, c2, c3, c1);
++    sqr_add_c2(a, 11, 2, c2, c3, c1);
++    r[13] = c2;
++    c2 = 0;
++    sqr_add_c(a, 7, c3, c1, c2);
++    sqr_add_c2(a, 8, 6, c3, c1, c2);
++    sqr_add_c2(a, 9, 5, c3, c1, c2);
++    sqr_add_c2(a, 10, 4, c3, c1, c2);
++    sqr_add_c2(a, 11, 3, c3, c1, c2);
++    r[14] = c3;
++    c3 = 0;
++    sqr_add_c2(a, 8, 7, c1, c2, c3);
++    sqr_add_c2(a, 9, 6, c1, c2, c3);
++    sqr_add_c2(a, 10, 5, c1, c2, c3);
++    sqr_add_c2(a, 11, 4, c1, c2, c3);
++    r[15] = c1;
++    c1 = 0;
++    sqr_add_c(a, 8, c2, c3, c1);
++    sqr_add_c2(a, 9, 7, c2, c3, c1);
++    sqr_add_c2(a, 10, 6, c2, c3, c1);
++    sqr_add_c2(a, 11, 5, c2, c3, c1);
++    r[16] = c2;
++    c2 = 0;
++    sqr_add_c2(a, 9, 8, c3, c1, c2);
++    sqr_add_c2(a, 10, 7, c3, c1, c2);
++    sqr_add_c2(a, 11, 6, c3, c1, c2);
++    r[17] = c3;
++    c3 = 0;
++    sqr_add_c(a, 9, c1, c2, c3);
++    sqr_add_c2(a, 10, 8, c1, c2, c3);
++    sqr_add_c2(a, 11, 7, c1, c2, c3);
++    r[18] = c1;
++    c1 = 0;
++    sqr_add_c2(a, 10, 9, c2, c3, c1);
++    sqr_add_c2(a, 11, 8, c2, c3, c1);
++    r[19] = c2;
++    c2 = 0;
++    sqr_add_c(a, 10, c3, c1, c2);
++    sqr_add_c2(a, 11, 9, c3, c1, c2);
++    r[20] = c3;
++    c3 = 0;
++    sqr_add_c2(a, 11, 10, c1, c2, c3);
++    r[21] = c1;
++    c1 = 0;
++    sqr_add_c(a, 11, c2, c3, c1);
++    r[22] = c2;
++    r[23] = c3;
++}
++#endif /* BN_COMBA12 */
++
+ void bn_mul_comba8(BN_ULONG *r, BN_ULONG *a, BN_ULONG *b)
+ {
+     BN_ULONG c1, c2, c3;
+--- a/crypto/bn/bn_local.h
++++ b/crypto/bn/bn_local.h
+@@ -653,6 +653,11 @@
+ void bn_init(BIGNUM *a);
+ void bn_mul_normal(BN_ULONG *r, BN_ULONG *a, int na, BN_ULONG *b, int nb);
+ void bn_mul_comba8(BN_ULONG *r, BN_ULONG *a, BN_ULONG *b);
++#if defined(__c33__) && !defined(OPENSSL_SMALL_FOOTPRINT)
++#define BN_COMBA12
++void bn_mul_comba12(BN_ULONG *r, const BN_ULONG *a, const BN_ULONG *b);
++void bn_sqr_comba12(BN_ULONG *r, const BN_ULONG *a);
++#endif
+ void bn_mul_comba4(BN_ULONG *r, BN_ULONG *a, BN_ULONG *b);
+ void bn_sqr_normal(BN_ULONG *r, const BN_ULONG *a, int n, BN_ULONG *tmp);
+ void bn_sqr_comba8(BN_ULONG *r, const BN_ULONG *a);
+--- a/crypto/bn/bn_mul.c
++++ b/crypto/bn/bn_mul.c
+@@ -558,6 +558,15 @@
+             bn_mul_comba8(rr->d, a->d, b->d);
+             goto end;
+         }
++#ifdef BN_COMBA12
++        if (al == 12) {
++            if (bn_wexpand(rr, 24) == NULL)
++                goto err;
++            rr->top = 24;
++            bn_mul_comba12(rr->d, a->d, b->d);
++            goto end;
++        }
++#endif
+     }
+ #endif /* BN_MUL_COMBA */
+ #ifdef BN_RECURSION
+--- a/crypto/bn/bn_sqr.c
++++ b/crypto/bn/bn_sqr.c
+@@ -63,6 +63,10 @@
+ #else
+         bn_sqr_comba8(rr->d, a->d);
+ #endif
++#ifdef BN_COMBA12
++    } else if (al == 12) {
++        bn_sqr_comba12(rr->d, a->d);
++#endif
+     } else {
+ #if defined(BN_RECURSION)
+         if (al < BN_SQR_RECURSIVE_SIZE_NORMAL) {

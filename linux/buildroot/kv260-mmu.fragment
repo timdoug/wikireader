@@ -8,6 +8,8 @@ BR2_TOOLCHAIN_EXTERNAL_PATH="$(HOME)/wr-linux/toolchain-mmu/install"
 BR2_TOOLCHAIN_EXTERNAL_CUSTOM_PREFIX="c33mmu-linux-musl"
 # Every symbol is bound at load, so the whole GOT is read-only after it.
 BR2_RELRO_FULL=y
+# Speed over size: the machine has 256 MB of RAM.
+BR2_OPTIMIZE_2=y
 # linux/toolchain-mmu.sh does not build gdbserver.
 # BR2_TOOLCHAIN_EXTERNAL_GDB_SERVER_COPY is not set
 # TinyCC and PCC generate FDPIC code for the C33 PE only.
@@ -32,6 +34,10 @@ BR2_PACKAGE_DEJAVU_SANS=y
 # BR2_PACKAGE_DEJAVU_SERIF is not set
 # BR2_PACKAGE_DEJAVU_SANS_CONDENSED is not set
 # BR2_PACKAGE_DEJAVU_SERIF_CONDENSED is not set
+# The Dillo web browser, with OpenSSL and the certificates for https.
+BR2_PACKAGE_DILLO=y
+BR2_PACKAGE_OPENSSL=y
+BR2_PACKAGE_CA_CERTIFICATES=y
 # The image is a virtio disk here, not a file on the 64 MB boot partition of
 # the WikiReader.
 BR2_TARGET_ROOTFS_EXT2_SIZE="128M"
