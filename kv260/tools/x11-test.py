@@ -26,6 +26,7 @@ passes when:
 - "touch /k" and Enter, typed on the virtio keyboard with the pointer on
   the desktop's xterm, create /k;
 - xeyes' pupils move when the virtio mouse moves the pointer;
+- the scanout shows the default blue gradient beside the windows;
 - the guest powers off through the syscon register.
 """
 import argparse
@@ -169,8 +170,8 @@ def install(disk, tests, work, drm_bench):
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
-def check_scanout(path):
-    """Check the full frame and the two overlapping updates in drm-bench.c."""
+def check_scanout(path, *, drm_bench):
+    """Check the desktop background or the full frame from drm-bench.c."""
     width, height = 1024, 768
     header = b"P6\n1024 768\n255\n"
     try:
@@ -186,6 +187,21 @@ def check_scanout(path):
     def rgb(value):
         r, g, b = value >> 11, (value >> 5) & 63, value & 31
         return bytes((r << 3 | r >> 2, g << 2 | g >> 4, b << 3 | b >> 2))
+
+    if not drm_bench:
+        # The left margin stays clear of the default windows and the pointer.
+        # Sample the stock Fluxbox gradient above the toolbar. A failed
+        # fbsetroot leaves Xorg's grey weave even when all clients work.
+        samples = ((8, 0x1989), (192, 0x2a4c), (384, 0x3b0f),
+                   (576, 0x4bd3), (724, 0x5475))
+        for y, value in samples:
+            pos = len(header) + 3 * (width * y + 8)
+            pixel = data[pos:pos+3]
+            if pixel != rgb(value):
+                print(f"x11-test: desktop background at (8,{y}) is #{pixel.hex()}, "
+                      f"expected #{rgb(value).hex()}", file=sys.stderr)
+                return False
+        return True
 
     colors = [rgb(i) for i in range(65536)]
     for y in range(height):
@@ -291,14 +307,15 @@ def main():
         def screenshot():
             control.write(f"s {args.screenshot}\n")
             control.flush()
-            return acknowledged(f"saved {args.screenshot}")
+            return (acknowledged(f"saved {args.screenshot}") and
+                    check_scanout(args.screenshot, drm_bench=args.drm_bench))
 
         ok = until(PROMPT)
         if ok and args.drm_bench:
             send("/mnt/sd/drm-bench --wait; echo drm-status=$?")
             ok = until(rb"drm-bench ready|drm-status=\d") and b"drm-bench ready" in out
             if ok:
-                ok = screenshot() and check_scanout(args.screenshot)
+                ok = screenshot()
                 send("")  # Release getchar even if the screenshot failed.
                 ok = until(rb"drm-status=\d") and b"drm-status=0" in out and ok
         elif ok:
@@ -345,8 +362,9 @@ def main():
             print("\nKV260 simpledrm test passed: all 786432 pixels matched.")
             return 0
         print("\nKV260 X test passed: xterm on a PTY with 5x8 glyphs beside xeyes, "
-              "session cleanup, the default desktop, the virtio keyboard typed "
-              "\"touch /k\" into the desktop's xterm, and xeyes followed the virtio mouse.")
+              "session cleanup, the default desktop with its blue gradient, "
+              "the virtio keyboard typed \"touch /k\" into the desktop's xterm, "
+              "and xeyes followed the virtio mouse.")
         print(f"Screenshot: {args.screenshot}")
         return 0
     if missing:

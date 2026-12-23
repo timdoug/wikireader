@@ -628,7 +628,8 @@ a pixel, with libinput on the virtio keyboard and mouse. It passes when
 xterm runs on a PTY beside xeyes with the 5x8 glyphs drawn, the
 session's processes exit with it, the default desktop starts, "touch /k"
 typed on the virtio keyboard reaches the desktop's xterm, xeyes' pupils
-follow the virtio mouse, and the guest powers off. Both `wremu-kv260`
+follow the virtio mouse, the screenshot matches the blue gradient at
+five heights along the left edge, and the guest powers off. Both `wremu-kv260`
 and `linux-test` take input events and screenshot requests through a
 FIFO with `-i`. The last frame is saved as
 `linux/artifacts/kv260-mmu/x11-screen.ppm` by default.
@@ -720,6 +721,11 @@ This costs about 1.2 MiB for a 940×648 frame at 16 bits per pixel.
 The server handles composition itself. KV260 uses a 15 ms client slice
 so that the modesetting driver can publish changes between moves.
 The one-bit WikiReader still runs without Composite at a 100 ms slice.
+
+Composite also exposes a 32-bit ARGB visual. The root window stays
+at 16 bits, so Fluxbox's `fbsetroot` uses `DefaultDepth` for the background
+pixmap. Guessing 24 bits from the ARGB visual caused `XCopyArea` to fail
+with `BadMatch`, leaving Xorg's grey weave in place of the blue gradient.
 
 On the 190 MHz KV260, we moved Dillo with Hacker News loaded, starting
 at its default 940×620 client size. The 60 Hz pass went partly off the
