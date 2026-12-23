@@ -753,7 +753,7 @@ closed and the mouse and keyboard idle.
 
 ```sh
 /tmp/pix-bench
-DISPLAY=:0 /tmp/browser-bench /usr/bin/dillo file:///tmp/page.html "$(pidof Xorg)"
+DISPLAY=:0 /tmp/browser-bench /usr/bin/dillo file:///tmp/page.html "$(pidof Xorg)" --discussion
 ```
 
 `browser-bench` launches its own Dillo and uses XTEST for Page Down,
@@ -761,6 +761,17 @@ Home and wheel events. It checks that scrolling changes the page and
 that repeated visits to each position give identical RGB565 pixels.
 The hash excludes the window frame, toolbar, progress bar and scrollbar.
 Compare the hashes across builds at the **same window size and fonts**.
+
+With `--discussion` the test samples one column after each damage
+notification until it sees the page's blue header. `first-content`
+measures the time from launching Dillo through that readback. After
+scrolling it also jumps to End, checks for the green footer and returns
+Home. Use `--during-load` instead to send Page Down 100 ms after seeing
+the header. `early-page-down` measures how long it takes for the header
+to scroll out of view. The test checks that the resulting page matches
+Page Down after loading. Both options expect a long `browser-page.py`
+page and the KV260 desktop's default geometry. Omit the option for
+other local HTML files.
 
 `paint` measures elapsed time to the last XSync after an XDamage
 notification on the client window. This includes the round trip to

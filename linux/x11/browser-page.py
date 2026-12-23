@@ -21,6 +21,7 @@ print('''<!doctype html>
  a { color: #2b5899; text-decoration: none; }
  a:hover { text-decoration: underline; }
  .meta, .foot { color: #667; font-size: 11px; }
+ .foot { background-color: #298a62; color: white; padding: 4px; }
  .item { margin: 3px 0; }
  .text p { margin-top: 6px; margin-bottom: 4px; }
  .item a.reply { font-size: 10px; text-decoration: underline; }

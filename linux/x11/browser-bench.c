@@ -32,6 +32,7 @@ static int64_t xstart;
 static Atom pid_atom;
 static Window root;
 static int orig_x, orig_y, moved;
+static int discussion, during_load;
 static volatile sig_atomic_t interrupted;
 
 static void interrupt(int sig)
@@ -131,10 +132,39 @@ static uint32_t pixels(void)
     return hash;
 }
 
+/* The discussion fixture has a blue heading and a green footer. Look
+ * for a strip of the expected RGB565 color clear of the text. Allow the
+ * low bit of each channel to vary with rounding and dithering. */
+static int marker(int footer)
+{
+    XWindowAttributes a;
+    if (!XGetWindowAttributes(d, client, &a) || a.width < 420 || a.height < 240)
+        return 0;
+    XImage *im = XGetImage(d, client, a.width * 2 / 3, footer ? a.height - 130 : 55,
+                           1, 130, AllPlanes, ZPixmap);
+    if (!im || im->bits_per_pixel != 16) exit(2);
+    int run = 0;
+    unsigned color = footer ? 0x2c4c : 0x5c5c;
+    for (int y = 0; y < im->height; y++) {
+        run = ((XGetPixel(im, 0, y) ^ color) & 0xf7de) ? 0 : run + 1;
+        if (run >= 9) break;
+    }
+    XDestroyImage(im);
+    return run >= 9;
+}
+
+static void send_key(KeyCode code)
+{
+    if (!code) exit(2);
+    XTestFakeKeyEvent(d, code, True, 0);
+    XTestFakeKeyEvent(d, code, False, 0);
+}
+
 static uint32_t measure(const char *op, int64_t start, int64_t before)
 {
     struct pollfd fd = { .fd = ConnectionNumber(d), .events = POLLIN };
-    int64_t last = 0, work = before, active = start;
+    int64_t last = 0, work = before, active = start, banner = 0;
+    int64_t key = 0, scrolled = 0;
     int quiet = before ? 170000 : 450000;
     for (;;) {
         if (interrupted) exit(1);
@@ -148,6 +178,19 @@ static uint32_t measure(const char *op, int64_t start, int64_t before)
                 XDamageSubtract(d, damage, None, None);
                 XSync(d, False);
                 last = now();
+                if (discussion && !before && !banner && marker(0)) {
+                    banner = now();
+                    if (during_load) {
+                        poll(NULL, 0, 100);
+                        if (interrupted || find_client() != client) exit(2);
+                        KeyCode code = XKeysymToKeycode(d, XK_Page_Down);
+                        key = now();
+                        send_key(code);
+                        XFlush(d);
+                    }
+                } else if (key && !scrolled && !marker(0)) {
+                    scrolled = now();
+                }
             }
         }
         int64_t t = now(), used = micros(cpu);
@@ -166,6 +209,20 @@ static uint32_t measure(const char *op, int64_t start, int64_t before)
     int64_t elapsed = micros(cpu) - before;
     int64_t server = micros(xcpu) - xstart;
     uint32_t hash = pixels();
+    if (discussion && !before) {
+        if (!banner) {
+            fprintf(stderr, "Missing discussion header\n");
+            exit(2);
+        }
+        printf("first-content=%lld us\n", (long long)(banner - start));
+        if (during_load) {
+            if (!scrolled) {
+                fprintf(stderr, "Page Down didn't move the header\n");
+                exit(2);
+            }
+            printf("early-page-down=%lld us\n", (long long)(scrolled - key));
+        }
+    }
     printf("%s paint=%lld us cpu=%lld us xorg=%lld us pixels=%08x\n", op,
            (long long)(last - start), (long long)elapsed, (long long)server, hash);
     fflush(stdout);
@@ -187,8 +244,7 @@ static uint32_t action(KeySym sym, unsigned button, const char *op)
         XTestFakeButtonEvent(d, button, True, 0);
         XTestFakeButtonEvent(d, button, False, 0);
     } else {
-        XTestFakeKeyEvent(d, code, True, 0);
-        XTestFakeKeyEvent(d, code, False, 0);
+        send_key(code);
     }
     XFlush(d);
     return measure(op, start, before);
@@ -198,8 +254,11 @@ int main(int argc, char **argv)
 {
     int err, event, major, minor;
     char *end;
-    if (argc != 4 || strncmp(argv[2], "file:///", 8)) {
-        fprintf(stderr, "usage: browser-bench /path/to/dillo file:///absolute/page.html Xorg-pid\n");
+    during_load = argc == 5 && !strcmp(argv[4], "--during-load");
+    discussion = during_load || (argc == 5 && !strcmp(argv[4], "--discussion"));
+    if ((argc != 4 && !discussion) || strncmp(argv[2], "file:///", 8)) {
+        fprintf(stderr, "usage: browser-bench /path/to/dillo file:///absolute/page.html Xorg-pid "
+                        "[--discussion|--during-load]\n");
         return 1;
     }
     errno = 0;
@@ -254,9 +313,14 @@ int main(int argc, char **argv)
     XWarpPointer(d, None, client, 0, 0, 0, 0, 10, 200);
     XSync(d, False);
     poll(NULL, 0, 100);
+    if (during_load) {
+        second = first;
+        first = action(XK_Home, 0, "home");
+    }
     for (int i = 0; i < 3; i++) {
         uint32_t down = action(XK_Page_Down, 0, "page-down");
-        if (down == first || (i && second != down) || action(XK_Home, 0, "home") != first) {
+        if (down == first || ((i || during_load) && second != down) ||
+            action(XK_Home, 0, "home") != first) {
             fprintf(stderr, "Scrolling didn't restore the same page\n");
             return 2;
         }
@@ -269,6 +333,11 @@ int main(int argc, char **argv)
             return 2;
         }
         second = down;
+    }
+    if (discussion && (action(XK_End, 0, "end") == first || !marker(1) ||
+                       action(XK_Home, 0, "home") != first)) {
+        fprintf(stderr, "Missing discussion footer or incorrect return to top\n");
+        return 2;
     }
     return 0;
 }
