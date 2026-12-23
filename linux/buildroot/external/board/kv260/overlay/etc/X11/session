@@ -1,0 +1,11 @@
+#!/bin/sh
+# The desktop of the KV260 system, which startx runs where this file exists:
+# Fluxbox with its taskbar and menu, a terminal, xeyes and a clock. A right
+# click on the background opens the menu; Exit there ends the session.
+exec 2>/tmp/session.log
+export XENVIRONMENT=/etc/X11/Xresources
+cd "$HOME"
+xterm -geometry 88x30+36+44 &
+xeyes -geometry 150x100-36+44 &
+xclock -geometry 150x150-36+190 &
+exec fluxbox

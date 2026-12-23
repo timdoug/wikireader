@@ -1,0 +1,78 @@
+background: gradient vertical
+background.color: #17324d
+background.colorTo: #5f93b8
+
+*font: DejaVu Sans-9
+
+window.title.height: 22
+window.borderWidth: 1
+window.borderColor: #0f1c2a
+window.bevelWidth: 3
+window.handleWidth: 4
+window.justify: center
+window.title.focus: raised gradient vertical
+window.title.focus.color: #3f7fb8
+window.title.focus.colorTo: #28557f
+window.title.unfocus: flat solid
+window.title.unfocus.color: #8fa1b3
+window.label.focus: parentrelative
+window.label.focus.textColor: #ffffff
+window.label.focus.font: DejaVu Sans-9:bold
+window.label.unfocus: parentrelative
+window.label.unfocus.textColor: #e8edf2
+window.label.unfocus.font: DejaVu Sans-9
+window.button.focus: parentrelative
+window.button.focus.picColor: #ffffff
+window.button.unfocus: parentrelative
+window.button.unfocus.picColor: #e8edf2
+window.button.pressed: flat solid
+window.button.pressed.color: #17324d
+window.handle.focus: flat solid
+window.handle.focus.color: #28557f
+window.handle.unfocus: flat solid
+window.handle.unfocus.color: #8fa1b3
+window.grip.focus: flat solid
+window.grip.focus.color: #3f7fb8
+window.grip.unfocus: flat solid
+window.grip.unfocus.color: #8fa1b3
+
+menu.borderWidth: 1
+menu.borderColor: #0f1c2a
+menu.title: raised gradient vertical
+menu.title.color: #3f7fb8
+menu.title.colorTo: #28557f
+menu.title.textColor: #ffffff
+menu.title.font: DejaVu Sans-9:bold
+menu.title.justify: center
+menu.frame: flat solid
+menu.frame.color: #eef2f6
+menu.frame.textColor: #1b2430
+menu.frame.disableColor: #8fa1b3
+menu.frame.font: DejaVu Sans-9
+menu.hilite: flat solid
+menu.hilite.color: #3f7fb8
+menu.hilite.textColor: #ffffff
+menu.bullet: triangle
+menu.bullet.position: right
+menu.itemHeight: 20
+
+toolbar: flat gradient vertical
+toolbar.color: #2b3a4b
+toolbar.colorTo: #1b2430
+toolbar.borderWidth: 0
+toolbar.height: 26
+toolbar.clock: parentrelative
+toolbar.clock.textColor: #ffffff
+toolbar.clock.font: DejaVu Sans-9:bold
+toolbar.workspace: parentrelative
+toolbar.workspace.textColor: #ffcc66
+toolbar.workspace.font: DejaVu Sans-9:bold
+toolbar.button: parentrelative
+toolbar.button.picColor: #ffffff
+toolbar.iconbar.empty: parentrelative
+toolbar.iconbar.focused: flat solid
+toolbar.iconbar.focused.color: #3f7fb8
+toolbar.iconbar.focused.textColor: #ffffff
+toolbar.iconbar.unfocused: flat solid
+toolbar.iconbar.unfocused.color: #3b4d61
+toolbar.iconbar.unfocused.textColor: #dfe6ee

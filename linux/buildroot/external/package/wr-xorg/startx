@@ -5,9 +5,10 @@
 # the WikiReader's panel, touchscreen and buttons, or the KV260 system's
 # framebuffer, virtio keyboard and virtio mouse or absolute pointer
 # (c33-linuxd -w). With
-# no CLIENT the session is twm, xeyes, glxgears where it is installed, and
-# an interactive xterm with the on-screen keyboard below it, typing into it;
-# twm's Exit ends it.
+# no CLIENT the session is /etc/X11/session where the image has one, the
+# color desktop of the KV260 system (board/kv260/overlay). Elsewhere it is
+# twm, xeyes, glxgears where it is installed, and an interactive xterm with
+# the on-screen keyboard below it, typing into it; twm's Exit ends it.
 
 # Split at --: what follows goes to the server, what precedes is the client.
 server=
@@ -22,6 +23,7 @@ for arg; do
 		set -- "$@" "$arg"
 	fi
 done
+[ $# -gt 0 ] || [ ! -x /etc/X11/session ] || set -- /etc/X11/session
 [ $# -gt 0 ] ||
 	set -- sh -c 'xeyes -geometry 64x48+172+0 &
 		WR_XTERM_KEYBOARD=1 xterm -fn 5x8 -geometry 32x12+0+0 -T sh &

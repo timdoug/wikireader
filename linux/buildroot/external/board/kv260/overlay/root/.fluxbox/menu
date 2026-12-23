@@ -1,0 +1,16 @@
+[begin] (WikiReader)
+	[exec] (Terminal) {xterm -geometry 88x30}
+	[exec] (Eyes) {xeyes -geometry 150x100}
+	[exec] (Clock) {xclock -geometry 150x150}
+	[exec] (Calculator) {xcalc}
+	[exec] (Gears) {nice -n 19 glxgears -geometry 200x160}
+	[separator]
+	[submenu] (Styles)
+		[style] (WikiReader) {~/.fluxbox/style}
+		[stylesdir] (/usr/share/fluxbox/styles)
+	[end]
+	[workspaces] (Workspaces)
+	[config] (Settings)
+	[separator]
+	[exit] (Exit)
+[end]

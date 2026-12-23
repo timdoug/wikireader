@@ -1,0 +1,4 @@
+#!/bin/sh
+# Started by init. The clock device has set the time at boot.
+exec >/dev/null 2>&1
+exec ntpd -n -p pool.ntp.org

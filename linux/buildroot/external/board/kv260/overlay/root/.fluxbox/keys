@@ -1,0 +1,16 @@
+OnDesktop Mouse1 :HideMenus
+OnDesktop Mouse2 :WorkspaceMenu
+OnDesktop Mouse3 :RootMenu
+OnTitlebar Double Mouse1 :Maximize
+OnTitlebar Mouse1 :MacroCmd {Focus} {Raise} {ActivateTab}
+OnTitlebar Move1 :StartMoving
+OnTitlebar Mouse3 :WindowMenu
+OnLeftGrip Move1 :StartResizing bottomleft
+OnRightGrip Move1 :StartResizing bottomright
+OnWindow Mod1 Mouse1 :MacroCmd {Raise} {Focus} {StartMoving}
+OnWindow Mod1 Mouse3 :MacroCmd {Raise} {Focus} {StartResizing NearestCorner}
+Mod1 Tab :NextWindow {groups} (workspace=[current])
+Mod1 F4 :Close
+Mod1 F2 :Exec xterm -geometry 88x30
+Mod1 F9 :Minimize
+Mod1 F10 :Maximize

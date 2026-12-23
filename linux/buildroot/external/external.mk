@@ -23,3 +23,6 @@ GLOBAL_INSTRUMENTATION_HOOKS += WR_LIBTOOL_NO_RUN_PATH
 # a session (wremu, high-water mark of the zeroed stack).
 CAGE_LDFLAGS += -Wl,-z,stack-size=65536
 FOOT_LDFLAGS += -Wl,-z,stack-size=65536
+
+# Fluxbox without translated messages.
+FLUXBOX_CONF_OPTS += --disable-nls

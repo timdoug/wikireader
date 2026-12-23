@@ -399,6 +399,7 @@ channel 0.
 | `0x00402000` | virtio-mmio keyboard | port input 2, vector 18 |
 | `0x00403000` | virtio-mmio mouse or absolute pointer | key input 1, vector 21 |
 | `0x00410000` | power register: `0x5555` off, `0x7777` restart | |
+| `0x00411000` | Goldfish clock: the time of the ARM side in nanoseconds | |
 | `0x10000000` | guest RAM in the DDR4, 16 MiB-2 GiB | |
 | top - 4 MiB | device tree, placed by the loader | |
 | top - 2 MiB | framebuffer, 1024x768 r5g6b5 | |
@@ -422,6 +423,8 @@ the `root=` device from the tree's command line, `/dev/vda`.
 - `rtl/kv260_c33_linux.sv`, `sim/linux_test.cpp`: the machine in the
   fabric and the Verilator testbench (see "The fabric" below).
 - `host/c33linux.c`: the loader shared by the testbench and the daemon.
+- `host/goldfish-rtc.h`: the clock, shared by the emulator and the daemon.
+  The kernel sets the system time from it at boot.
 - `arm/c33-linuxd.c`: the ARM-side daemon on the board.
 - `tools/nettest.c`: brings `eth0` up on slirp's network and fetches a page
   over HTTP, for images without network tools.
@@ -691,7 +694,7 @@ the end of the run, and the count of 16-byte words that differ is printed.
 
 `make -C kv260 fpga-linux` builds `kv260-c33-linux.bit.bin` in the Vivado
 VM (`fpga/linux.tcl`), with the machine at 130 MHz (`LINUX_CLOCK_HZ`):
-setup slack 0.129 ns, 13.0k LUTs, 26 block RAM tiles and 33 UltraRAMs.
+setup slack 0.002 ns, 13.0k LUTs, 26 block RAM tiles and 33 UltraRAMs.
 The translation unit answers each port from a one-entry micro-TLB, so the
 critical path is the core's own: stack pointer, address adder, one page
 compare, exception decision, next fetch address. On the board, the driver allocates the guest RAM
@@ -709,27 +712,47 @@ sudo c33-linuxd -x -k vmlinux -d kv260.dtb -b root.img
 `-t TAP` connects the network device to an existing TAP interface. For
 more guest RAM, load the module with `ram_mib=N`; CMA must hold it.
 
-NetworkManager on the board shares its connection with a TAP interface: it
-runs a DHCP and DNS server on the interface and translates the addresses of
-the guest. The connection is started by hand after a reboot of the board,
-and `nmcli con down c33` stops the sharing.
+`tools/board-net-setup.sh` creates the network on the board: the TAP
+interface `c33tap0` of the NetworkManager connection `c33`, with a DHCP and
+DNS server, IPv6 router advertisements, and translation of the addresses of
+the guest for both protocols. IPv6 uses a private prefix, for routers that
+delegate none. The connection is started by hand after a reboot of the
+board, and `nmcli con down c33` stops it.
 
 ```sh
-sudo nmcli con add type tun ifname c33tap0 con-name c33 mode tap \
-	ipv4.method shared ipv4.addresses 10.42.33.1/24 ipv6.method disabled autoconnect no
+sudo kv260/tools/board-net-setup.sh
 sudo nmcli con up c33
 sudo c33-linuxd -x -t c33tap0 -k vmlinux -d kv260.dtb -b linux.img
 ```
 
 The ELF image starts a DHCP client on `eth0` and has `ip`, `ifconfig`,
-`route`, `ping`, `nslookup` and `wget`. `wget` fetches `https` pages without
-verifying certificates. IPv6 is off in the kernel.
-`tools/board-net-test.py` checks the lease, pings and transfers in both
-directions against the board, and with `--internet` a name lookup and a page:
+`route`, `ping`, `traceroute`, `nslookup` and `wget`, with IPv6. `wget`
+fetches `https` pages without verifying certificates. `ntpd` keeps the time
+while the network is up. The time zone is UTC unless a file in
+`/etc/profile.d` sets `TZ`.
+
+Dropbear serves ssh, scp and sftp. Only keys log in, and the image has none:
+put a public key in `/root/.ssh/authorized_keys`, on the console or in the
+image with debugfs. The host key is made at the first boot. The guest is
+reached through the board:
+
+```sh
+ssh -J ubuntu@kv260 root@10.42.33.122
+```
+
+`tools/board-net-test.py` checks the date, the rate of the clock, the lease,
+pings and transfers in both directions against the board, ssh, scp and IPv6,
+and with `--internet` a name lookup, a page and an IPv6 ping:
 
 ```sh
 sudo kv260/tools/board-net-test.py --disk linux.img --internet example.com
 ```
+
+`startx` on the ELF image starts a color desktop on the 1024x768 display:
+Fluxbox with a taskbar and a clock, a terminal, xeyes and xclock. A right
+click on the background opens the menu, which has a calculator, glxgears,
+the styles and Exit. The session is `/etc/X11/session` and the settings are
+in `/root/.fluxbox`, both from `linux/buildroot/external/board/kv260`.
 
 `-w` shows the framebuffer in an SDL window, and keys and the pointer in
 the window go to the virtio keyboard and an absolute virtio pointer, so

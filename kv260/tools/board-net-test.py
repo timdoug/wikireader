@@ -6,16 +6,23 @@
                       [--internet HOST] [--timeout SECONDS]
 
 TAP is an interface that is up, with an IPv4 address and a DHCP server, such
-as the shared NetworkManager connection of kv260/README.md. IMAGE is the
+as the one kv260/tools/board-net-setup.sh creates. IMAGE is the
 root image of linux/buildroot/kv260-mmu.fragment; a copy is booted. The
 test passes when:
 
+- the date of the guest is the date of the board, and the clock of the
+  guest runs at the rate of the clock of the board;
 - the guest gets a lease from the DHCP server;
+- ssh and scp log in with a key made for the test, which is written into
+  the copy of the image;
+- where TAP has a global IPv6 address, the guest gets an address and a
+  route from the router advertisements and pings the board;
 - the guest and the board ping each other without loss, the board with
   1400-byte packets as fast as the answers arrive;
 - wget fetches N MiB of random text from the board, and posts it back, with
   the same SHA-256;
-- with --internet, HOST is resolved and http://HOST/ is fetched;
+- with --internet, HOST is resolved and http://HOST/ is fetched, and with
+  IPv6, HOST answers an IPv6 ping;
 - the guest powers off.
 """
 import argparse
@@ -37,13 +44,29 @@ ROOT = Path(__file__).resolve().parents[2]
 ARTIFACTS = ROOT / "linux/artifacts/kv260-mmu"
 
 
-def tap_address(tap):
-    out = subprocess.run(["ip", "-4", "-o", "address", "show", "dev", tap],
+def tap_addresses(tap):
+    """The IPv4 address, and the global IPv6 address or None."""
+    out = subprocess.run(["ip", "-o", "address", "show", "dev", tap],
                          capture_output=True, text=True).stdout
     found = re.search(r"inet ([\d.]+)/", out)
     if not found:
         sys.exit(f"board-net-test: {tap} has no IPv4 address")
-    return found[1]
+    found6 = re.search(r"inet6 ([\da-f:]+)/\d+ scope global", out)
+    return found[1], found6 and found6[1]
+
+
+def add_key(disk, work):
+    """Make a key pair and authorize it in the image."""
+    key = Path(work, "key")
+    subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key],
+                   check=True)
+    subprocess.run(["debugfs", "-w", "-f", "-", disk], check=True,
+                   input=f"mkdir /root/.ssh\ncd /root/.ssh\n"
+                         f"rm authorized_keys\n"
+                         f"write {key}.pub authorized_keys\n",
+                   text=True, stdout=subprocess.DEVNULL,
+                   stderr=subprocess.DEVNULL)
+    return key
 
 
 def serve(address, data, posted):
@@ -123,7 +146,7 @@ def main():
     ap.add_argument("--timeout", type=int, default=120)
     args = ap.parse_args()
 
-    address = tap_address(args.tap)
+    address, address6 = tap_addresses(args.tap)
     # Text: the wget of BusyBox posts a file up to the first zero byte.
     data = base64.b64encode(os.urandom((args.mib << 20) // 4 * 3))
     digest = hashlib.sha256(data).hexdigest()
@@ -141,10 +164,16 @@ def main():
     with tempfile.TemporaryDirectory() as work:
         disk = Path(work, "root.img")
         shutil.copyfile(args.disk, disk)
+        key = add_key(disk, work)
         guest = Guest([str(args.daemon), "-x", "-t", args.tap,
                        "-k", str(args.kernel), "-d", str(args.dtb),
                        "-b", str(disk)], args.timeout)
         if check("boot to the shell", guest.until(rb"/ # ")):
+            status, out = guest.run("echo now=$(date +%s)")
+            now = re.search(r"now=(\d+)", out)
+            off = int(now[1]) - time.time() if now else 0
+            check("date", now and abs(off) < 3, f"{off:+.1f} s from the board")
+            clock_rate(guest, check)
             status, out = guest.run(
                 "n=0; until ip -4 addr show dev eth0 | grep inet; do "
                 "n=$((n+1)); [ $n -lt 30 ] || break; sleep 1; done; "
@@ -154,6 +183,9 @@ def main():
                      lease[1] if lease else out):
                 transfers(guest, check, address, url, digest, posted,
                           lease[1], args)
+                login(check, key, lease[1], work)
+                if address6:
+                    ipv6(guest, check, address6, args)
         guest.send("poweroff")
         check("power off", guest.until(rb"stopped \(power off\)"))
         try:
@@ -169,6 +201,62 @@ def main():
     print("\nKV260 board network test "
           + ("FAILED: " + ", ".join(failures) if failures else "passed"))
     return 1 if failures else 0
+
+
+def clock_rate(guest, check):
+    def sample():
+        status, out = guest.run("cat /proc/uptime")
+        return float(re.search(r"\n([\d.]+) ", out)[1]), time.monotonic()
+
+    first = sample()
+    time.sleep(5)
+    last = sample()
+    rate = (last[0] - first[0]) / (last[1] - first[1])
+    check("clock rate", abs(rate - 1) < 0.01, f"{rate:.3f}")
+
+
+def login(check, key, lease, work):
+    options = ["-i", key, "-o", "StrictHostKeyChecking=no",
+               "-o", "UserKnownHostsFile=/dev/null", "-o", "LogLevel=ERROR",
+               "-o", "BatchMode=yes", "-o", "ConnectTimeout=20"]
+    # The first boot makes the host key.
+    for _ in range(20):
+        run = subprocess.run(["ssh", *options, f"root@{lease}", "uname -m"],
+                             capture_output=True, text=True)
+        if "refused" not in run.stderr:
+            break
+        time.sleep(1)
+    start = time.monotonic()
+    run = subprocess.run(["ssh", *options, f"root@{lease}", "uname -m"],
+                         capture_output=True, text=True)
+    check("ssh", run.stdout.strip() == "c33",
+          f"{time.monotonic() - start:.1f} s a login" if run.returncode == 0
+          else run.stderr.strip())
+    sent, back = Path(work, "sent"), Path(work, "back")
+    sent.write_bytes(os.urandom(1 << 20))
+    start = time.monotonic()
+    for source, target in ((sent, f"root@{lease}:/tmp/copy"),
+                           (f"root@{lease}:/tmp/copy", back)):
+        run = subprocess.run(["scp", *options, source, target],
+                             capture_output=True, text=True)
+    check("scp", back.is_file() and back.read_bytes() == sent.read_bytes(),
+          f"1 MiB there and back in {time.monotonic() - start:.1f} s"
+          if run.returncode == 0 else run.stderr.strip())
+
+
+def ipv6(guest, check, address6, args):
+    status, out = guest.run(
+        "n=0; until ip -6 route | grep '^default'; do n=$((n+1)); "
+        "[ $n -lt 15 ] || break; sleep 1; done; ip -6 addr show dev eth0")
+    found = re.search(r"inet6 ([\da-f:]+)/64 scope global", out)
+    check("IPv6 address and route", found and "\ndefault" in out,
+          found[1] if found else out)
+    hosts = [address6] + ([args.internet] if args.internet else [])
+    for host in hosts:
+        status, out = guest.run(f"ping -6 -c 5 -i 0.2 {host}")
+        check(f"IPv6 ping of {host}",
+              status == 0 and " 0% packet loss" in out,
+              "".join(re.findall(r"round-trip.*", out)) or out)
 
 
 def transfers(guest, check, address, url, digest, posted, lease, args):

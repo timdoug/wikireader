@@ -17,3 +17,21 @@ BR2_RELRO_FULL=y
 # and nslookup.
 BR2_PACKAGE_BUSYBOX_CONFIG_FRAGMENT_FILES="$(BR2_EXTERNAL_WIKIREADER_PATH)/board/kv260/busybox.fragment"
 BR2_ROOTFS_OVERLAY="$(BR2_EXTERNAL_WIKIREADER_PATH)/board/kv260/overlay"
+BR2_ROOTFS_POST_BUILD_SCRIPT="$(BR2_EXTERNAL_WIKIREADER_PATH)/board/kv260/post-build.sh"
+# Remote login: ssh, scp and sftp.
+BR2_PACKAGE_DROPBEAR=y
+BR2_PACKAGE_GESFTPSERVER=y
+# The desktop on the 1024x768 color display: Fluxbox, with the session and
+# the style in the overlay, and outline fonts for it and for xterm.
+BR2_PACKAGE_FLUXBOX=y
+BR2_PACKAGE_XAPP_XCLOCK=y
+BR2_PACKAGE_XAPP_XCALC=y
+BR2_PACKAGE_DEJAVU=y
+BR2_PACKAGE_DEJAVU_MONO=y
+BR2_PACKAGE_DEJAVU_SANS=y
+# BR2_PACKAGE_DEJAVU_SERIF is not set
+# BR2_PACKAGE_DEJAVU_SANS_CONDENSED is not set
+# BR2_PACKAGE_DEJAVU_SERIF_CONDENSED is not set
+# The image is a virtio disk here, not a file on the 64 MB boot partition of
+# the WikiReader.
+BR2_TARGET_ROOTFS_EXT2_SIZE="128M"

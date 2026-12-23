@@ -17,7 +17,7 @@ passes when:
 - xterm runs pty-check on a PTY, and window-check finds xterm and xeyes
   side by side, the 5x8 glyphs drawn and the shell waiting for input;
 - the session's processes exit with it;
-- the default desktop starts;
+- the default session starts, the Fluxbox desktop in /etc/X11;
 - "touch /k" and Enter, typed on the virtio keyboard with the pointer on
   the desktop's xterm, create /k;
 - xeyes' pupils move when the virtio mouse moves the pointer;
@@ -43,6 +43,7 @@ E2FSPROGS = ["", "/opt/homebrew/opt/e2fsprogs/sbin/"]
 # Linux input event numbers (linux/input-event-codes.h).
 EV_SYN, EV_KEY, EV_REL = 0, 1, 2
 REL_X, REL_Y = 0, 1
+BTN_LEFT = 0x110
 KEYS = {"t": 20, "o": 24, "u": 22, "c": 46, "h": 35, " ": 57, "/": 53,
         "k": 37, "\n": 28}
 
@@ -87,7 +88,7 @@ echo XTERM CLEANUP PASS
 startx >/mnt/sd/xdemo.log 2>&1 &
 n=0
 while :; do
-    if DISPLAY=:0 /mnt/sd/xwin.bin >/mnt/sd/xdemo.txt 2>&1; then break; fi
+    if DISPLAY=:0 /mnt/sd/xwin.bin --desktop >/mnt/sd/xdemo.txt 2>&1; then break; fi
     n=$((n + 1))
     [ "$n" -lt 120 ] || { echo XTERM DEMO FAIL; cat /mnt/sd/xdemo.txt /mnt/sd/xdemo.log /tmp/Xorg.log /tmp/Xorg.0.log; exit 1; }
     sleep 1
@@ -241,12 +242,13 @@ def main():
             ok = ok and not re.search(rb"xrun-status=\d", out)
         if ok:
             # The pointer into the corner, then onto the xterm's text below
-            # the title bar; twm sets the keyboard focus to the window under the
-            # pointer.
+            # the title bar, and a click, which sets the keyboard focus.
             for _ in range(8):
                 move(-200, -200)
-            for _ in range(4):
+            for _ in range(8):
                 move(10, 12)
+            for value in (1, 0):
+                events("m", (EV_KEY, BTN_LEFT, value), (EV_SYN, 0, 0))
             ok = until(rb"\nX READY FOR KEYS|xrun-status=\d")
             ok = ok and not re.search(rb"xrun-status=\d", out)
             ok = ok and type_text("touch /k\n")

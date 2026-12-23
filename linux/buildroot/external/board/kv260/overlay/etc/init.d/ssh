@@ -1,0 +1,11 @@
+#!/bin/sh
+# Started by init. The host key is made at the first boot. Only keys log in:
+# root has an empty password, so passwords are off (-s).
+exec >/dev/null 2>&1
+key=/var/lib/dropbear/ed25519
+if [ ! -s $key ]; then
+	mkdir -p -m 0700 ${key%/*}
+	dropbearkey -t ed25519 -f $key
+	sync
+fi
+exec dropbear -F -s -r $key

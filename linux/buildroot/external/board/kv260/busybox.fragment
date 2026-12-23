@@ -30,3 +30,12 @@ CONFIG_UDHCPC=y
 CONFIG_UDHCPC_DEFAULT_SCRIPT="/usr/share/udhcpc/default.script"
 CONFIG_UDHCPC_DEFAULT_INTERFACE="eth0"
 CONFIG_UDHCPC_SLACK_FOR_BUGGY_SERVERS=80
+# IPv6. The kernel configures the address and the route from router
+# advertisements.
+CONFIG_FEATURE_IPV6=y
+CONFIG_PING6=y
+CONFIG_TRACEROUTE=y
+CONFIG_TRACEROUTE6=y
+# The time from the network, after the clock device has set it at boot.
+CONFIG_NTPD=y
+# CONFIG_FEATURE_NTPD_SERVER is not set

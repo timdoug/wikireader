@@ -1,0 +1,15 @@
+session.configVersion: 13
+session.menuFile: ~/.fluxbox/menu
+session.keyFile: ~/.fluxbox/keys
+session.styleFile: ~/.fluxbox/style
+session.appsFile: ~/.fluxbox/apps
+session.screen0.workspaces: 2
+session.screen0.workspaceNames: One,Two,
+session.screen0.focusModel: ClickFocus
+session.screen0.toolbar.visible: true
+session.screen0.toolbar.placement: BottomCenter
+session.screen0.toolbar.widthPercent: 100
+session.screen0.toolbar.height: 26
+session.screen0.toolbar.tools: workspacename, prevworkspace, nextworkspace, iconbar, systemtray, clock
+session.screen0.strftimeFormat: %a %b %e  %H:%M
+session.screen0.opaqueMove: true

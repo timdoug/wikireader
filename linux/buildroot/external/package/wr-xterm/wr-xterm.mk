@@ -10,10 +10,14 @@ WR_XTERM_SITE_METHOD = local
 WR_XTERM_DEPENDENCIES = xterm
 
 # Bitmap fonts from the server, no session manager, luit or Tektronix terminal.
-# No FreeType: xorg-server's libXft brings it into the build, and xterm would
-# load it and fontconfig, 680 KB of text and 280 KB of heap, to draw 5x8.
 XTERM_CONF_OPTS += --disable-session-mgt --disable-tek4014 --disable-luit \
-	--disable-setuid --disable-setgid --disable-freetype
+	--disable-setuid --disable-setgid
+# No FreeType on the WikiReader: xorg-server's libXft brings it into the build,
+# and xterm would load it and fontconfig, 680 KB of text and 280 KB of heap,
+# to draw 5x8. The desktop of the KV260 system has outline fonts.
+ifneq ($(BR2_c33_mmu),y)
+XTERM_CONF_OPTS += --disable-freetype
+endif
 # No run path to the sysroot: see external.mk.
 XTERM_CONF_OPTS += --disable-rpath-hack
 # UTF-8 bring-up overflowed 32 and 64 KiB fixed NOMMU stacks; give it
