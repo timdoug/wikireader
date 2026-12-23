@@ -160,6 +160,8 @@ k_far:
 	user_run	u_calld_end, UVA(PG_STACK)+0x800
 	user_run	u_retd_end, UVA(PG_STACK)+0x800
 	user_run	u_slot_privileged, UVA(PG_STACK)+0x800
+	user_run	u_slot_psr_ok, UVA(PG_STACK)+0x800
+	user_run	u_slot_psr_fault, UVA(PG_STACK)+0x800
 
 	/* ---- data faults, each skipped ---- */
 	set	ACTION, 2
@@ -453,6 +455,24 @@ u_jpd_end:
 u_slot_privileged:
 	jp.d	1f
 	psrset	4
+1:	int	0
+
+	/* The privilege check needs the load just before the transfer.
+	   The old and new register values imply opposite decisions. */
+u_slot_psr_ok:
+	xld.w	%r5,UVA(PG_DATA4)
+	ld.w	%r6,16
+	ld.ub	%r6,[%r5]		/* 0x44, IE stays clear */
+	jp.d	1f
+	ld.w	%psr,%r6
+1:	int	0
+
+u_slot_psr_fault:
+	xld.w	%r5,UVA(PG_DATA)
+	ld.w	%r6,0
+	ld.ub	%r6,[%r5]		/* 0x11, IE would be set */
+	jp.d	1f
+	ld.w	%psr,%r6
 1:	int	0
 
 u_data:

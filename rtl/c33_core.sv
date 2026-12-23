@@ -685,10 +685,15 @@ module c33_core #(
     wire run_fault = run_req && d_fault;
     wire slot_check = checked && delayed &&
                       (x_cls == C_BRANCH || x_cls == C_CALL || x_cls == C_JPR || x_cls == C_RET);
-    // The source register of the slot, assigned with the register file.
+    // Only a write to PSR needs a register value for the slot's privilege
+    // check. If an older load supplies it, let the register file take the
+    // write first. This keeps returned RAM data off the exception path.
     wire [31:0] slot_source;
+    wire slot_wait = user && m_valid && m_dest == M_GPR && d_form[F_TO_SPECIAL] &&
+                     d_insn[3:0] == 0 && m_idx == d_insn[7:4];
     wire slot_privileged = user && privileged_insn(d_op, d_form, d_insn, slot_source, psr, d_tlbi);
-    wire slot_fault = slot_check && q_valid[0] && advance && (q_insn[0][18] || slot_privileged) &&
+    wire slot_fault = slot_check && q_valid[0] && !slot_wait && advance &&
+                      (q_insn[0][18] || slot_privileged) &&
                       (!run_req || d_xlat_ok);
     // Later steps that can still fault: the second load of reti. The checks
     // before a multiple transfer and before bset, bclr and bnot cover the
@@ -932,7 +937,7 @@ module c33_core #(
         endcase
         if (xs == X_RUN) begin
             // A delayed transfer waits for the slot, which is checked with it.
-            if (slot_check && !q_valid[0])
+            if (slot_check && (!q_valid[0] || slot_wait))
                 step_ok = 0;
             // tlbi, fence and the PTBR and MMUCR writes wait for earlier
             // accesses to reach the L2, then jump to the next instruction.
@@ -1099,9 +1104,8 @@ module c33_core #(
     // advance, so the bypass selects can ignore the stall.
     wire w1_bypass = step_ok && w1_select;
     wire w2_bypass = m_valid && m_dest == M_GPR;
-    // The source of a delay slot is read without the execute bypass: the
-    // transfer in execute leaves the registers unchanged.
-    assign slot_source = w2_bypass && w2_idx == right_index ? m_data : right_port;
+    // The transfer in execute leaves the registers unchanged.
+    assign slot_source = right_port;
     wire [31:0] left_value = w1_bypass && w1_idx == left_index ? w1_data :
                              w2_bypass && w2_idx == left_index ? m_data : left_port;
     wire [31:0] right_value = w1_bypass && w1_idx == right_index ? w1_data :
