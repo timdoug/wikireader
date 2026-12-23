@@ -1,4 +1,4 @@
-# C33 memory benchmarks
+# C33 memory and startup benchmarks
 
 Build inside wr-linux with the Linux ELF toolchain. Use a dynamically
 linked executable and disable compiler builtins so the same binary can
@@ -21,6 +21,55 @@ python3 kv260/tools/guest-run.py --ram 256 --emulator kv260/build/linux-test \
 To substitute a library or kernel, add `--install path/to/libc.so:/usr/lib/libc.so`
 or `--kernel path/to/vmlinux` before the command. Use a C33 MMU musl
 library matching the image's ABI. The loader is a symlink to this file.
+
+## Process startup
+
+`startup-bench.c` runs the same six programs under each named musl
+loader. It times `posix_spawn` through `waitpid`, including relocation and
+exit. Each program gets one untimed warmup. BusyBox runs `true` and the
+others print their version to `/dev/null`. The test runs the XTerm binary
+directly so its wrapper can't select a different loader.
+
+Build the driver in wr-linux and save the two stripped C33 Linux ELF
+libraries as `old.so` and `new.so` in `kv260/build/copy`.
+
+```sh
+mkdir -p kv260/build/copy
+~/wr-linux/toolchain-mmu/install/bin/c33mmu-linux-musl-gcc -O2 \
+    linux/musl/bench/startup-bench.c -o kv260/build/copy/startup
+```
+
+On the host, use a KV260 MMU disk with the desktop and assembler installed.
+Run a second time with the loader names reversed.
+
+```sh
+D=kv260/build/copy
+make -C kv260 linux-test
+python3 kv260/tools/guest-run.py --ram 256 --emulator kv260/build/linux-test \
+    --install "$D/startup:/startup" --install "$D/old.so:/old" \
+    --install "$D/new.so:/new" "/startup 2 /old /new"
+```
+
+These are mean milliseconds per process in Verilator at 190 MHz with
+128 KiB of L1, two timed launches per order. The kernel, executable files
+and libraries on disk were the same in both runs. The two loaders differ
+by musl patch 0029.
+
+| Program | Before | After |
+| --- | ---: | ---: |
+| BusyBox | 5.21 | 5.11 |
+| GNU assembler | 6.26 | 6.29 |
+| fc-list | 10.53 | 10.23 |
+| XTerm | 59.42 | 52.31 |
+| Fluxbox | 90.75 | 70.92 |
+| Xorg | 30.63 | 30.22 |
+| Sum | 202.80 | 175.08 |
+
+The C33 ELF loader checks the GNU hash bloom filter in the loop over
+libraries. While processing a large relocation table at startup it caches
+up to 2,048 symbol resolutions in a temporary 24 KiB mapping. It frees
+that mapping before the next table. If allocation fails, the original
+32-entry cache still works.
 
 ## User and kernel copies
 

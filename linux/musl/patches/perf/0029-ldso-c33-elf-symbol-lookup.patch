@@ -1,0 +1,100 @@
+Subject: [PATCH] ldso: speed up C33 ELF symbol searches and large relocation tables
+
+Most DSOs fail the GNU bloom test. Inline that test in the DSO loop
+and hash two bytes per iteration, checking for the terminator before
+the second load.
+
+For a large non-PLT RELA table during startup, use a temporary 2048
+entry cache. Fluxbox revisits substantially more than 32 distinct
+symbols. An anonymous mapping provides zeroed entries and bounds
+peak additional memory to 24 KiB for one table. The cache still
+excludes copy and PLT relocations. Keep the 32 entry fallback for
+mapping failure, dlopen, ld.so itself and FDPIC.
+
+diff --git a/ldso/dynlink.c b/ldso/dynlink.c
+--- a/ldso/dynlink.c
++++ b/ldso/dynlink.c
+@@ -344,8 +344,21 @@
+ {
+ 	const unsigned char *s = (void *)s0;
+ 	uint_fast32_t h = 5381;
++#if GNU_HASH_RECIPROCAL
++	/* Check the first byte before fetching the second.  A name
++	 * can end at the last byte of a mapping. */
++	for (;;) {
++		unsigned a = *s++, b;
++		if (!a) break;
++		b = *s++;
++		h += h*32 + a;
++		if (!b) break;
++		h += h*32 + b;
++	}
++#else
+ 	for (; *s; s++)
+ 		h += h*32 + *s;
++#endif
+ 	return h;
+ }
+
+@@ -393,7 +406,14 @@
+ 	return 0;
+ }
+
+-static Sym *gnu_lookup_filtered(uint32_t h1, uint32_t *hashtab, struct dso *dso, const char *s, uint32_t fofs, size_t fmask)
++/* In the MMU build most DSOs fail the bloom test. Keep that
++ * path in the loop over DSOs even when building for size. */
++#if GNU_HASH_RECIPROCAL
++__attribute__((always_inline)) static inline
++#else
++static
++#endif
++Sym *gnu_lookup_filtered(uint32_t h1, uint32_t *hashtab, struct dso *dso, const char *s, uint32_t fofs, size_t fmask)
+ {
+ 	const size_t *bloomwords = (const void *)(hashtab+4);
+ 	size_t f = bloomwords[fofs & (hashtab[2]-1)];
+@@ -509,7 +529,25 @@
+ 	/* A table names the same few symbols again and again: an FDPIC
+ 	 * module's every function has its own word for __stack_chk_guard,
+ 	 * for one.  Keep what the last lookups of each slot found. */
+-	struct { size_t index; struct symdef def; } recent[32] = { 0 };
++	struct reloc_hit { size_t index; struct symdef def; } small[32] = { 0 };
++	struct reloc_hit *recent = small;
++	size_t mask = sizeof small / sizeof *small - 1;
++#if DL_C33_RELA
++	/* C++ DSOs can revisit hundreds of symbols in one table.
++	 * Grow this cache only for large non-PLT tables at startup.
++	 * Keep the small cache if mmap fails and during dlopen, which
++	 * can leave this function through longjmp. */
++	enum { LARGE_SLOTS = 2048 };
++	if (!runtime && dso != &ldso && stride == 3 &&
++	    rel_size >= 1024*3*sizeof *rel && R_TYPE(rel[1]) != REL_PLT) {
++		void *p = __mmap(0, LARGE_SLOTS*sizeof *recent,
++			PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS, -1, 0);
++		if (p != MAP_FAILED) {
++			recent = p;
++			mask = LARGE_SLOTS-1;
++		}
++	}
++#endif
+
+ 	if (dso == &ldso) {
+ 		/* Only ldso's REL table needs addend saving/reuse. */
+@@ -544,7 +582,7 @@
+ 			sym = syms + sym_index;
+ 			name = strings + sym->st_name;
+ 			ctx = type==REL_COPY ? head->syms_next : head;
+-			size_t slot = sym_index % (sizeof recent / sizeof *recent);
++			size_t slot = sym_index & mask;
+ 			int cacheable = type!=REL_COPY && type!=REL_PLT;
+ 			if (cacheable && recent[slot].index == sym_index) {
+ 				def = recent[slot].def;
+@@ -728,6 +766,9 @@
+ 			continue;
+ 		}
+ 	}
++#if DL_C33_RELA
++	if (recent != small) __munmap(recent, LARGE_SLOTS*sizeof *recent);
++#endif
+ }
+
+ static void do_relr_relocs(struct dso *dso, size_t *relr, size_t relr_size)
