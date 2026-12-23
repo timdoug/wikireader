@@ -3,11 +3,10 @@
  * The KV260 fabrics: the WikiReader (kv260/rtl/kv260_wikireader.sv) and
  * the C33 Linux machine (kv260/rtl/kv260_c33_linux.sv).
  *
- * The driver allocates the guest's RAM as one physically contiguous DMA
- * buffer, which the fabric reaches through an HP port, and writes the
- * buffer's address into the fabric: 32 MiB for the WikiReader, and ram_mib MiB for
- * the Linux machine, whose size is written into the fabric too. The device
- * node, /dev/wikireader or /dev/c33-linux, then gives the daemon the
+ * The fabric reaches the guest's RAM through an HP port. The WikiReader
+ * has a contiguous 32 MiB buffer. The C33 Linux machine has ram_mib MiB
+ * and can map scattered blocks in front of a contiguous scanout buffer.
+ * The device node, /dev/wikireader or /dev/c33-linux, gives the daemon the
  * register block at mmap offset 0, and the fabric's level interrupt in the
  * UIO style: read() blocks until the interrupt fires and returns the count
  * as a u32, the interrupt stays masked until a write() of a nonzero u32,
@@ -45,10 +44,22 @@
 
 #define WR_ID		0x0000
 #define WR_REG_SIZE	SZ_64K
+#define WR_MAP_CONTROL	0x005c
+#define WR_MAP_DATA	0x0060
+#define WR_MAP_ID	0x4d415000
+#define WR_BLOCK_SHIFT	18
+#define WR_BLOCK_SIZE	BIT(WR_BLOCK_SHIFT)
+#define WR_MAP_ENTRIES	BIT(32 - WR_BLOCK_SHIFT)
+#define WR_MAX_MIB	3072
 
 static unsigned int ram_mib = 256;
 module_param(ram_mib, uint, 0444);
-MODULE_PARM_DESC(ram_mib, "C33 Linux machine guest RAM in MiB, 16-2048 (256)");
+MODULE_PARM_DESC(ram_mib, "C33 Linux machine guest RAM in MiB, 16-3072 (256)");
+
+struct wikireader_block {
+	struct page *page;
+	dma_addr_t dma;
+};
 
 struct wikireader_variant {
 	const char *name;
@@ -88,6 +99,9 @@ struct wikireader {
 	void *ram;
 	dma_addr_t ram_dma;
 	size_t ram_size;
+	/* In block mode ram and ram_dma describe the contiguous tail. */
+	struct wikireader_block *blocks;
+	unsigned int nblocks;
 	int irq;
 	spinlock_t lock;
 	bool masked;
@@ -270,11 +284,13 @@ static long wikireader_export(struct wikireader *wr, struct wikireader_dmabuf __
 	if (arg.flags || !arg.size || !PAGE_ALIGNED(arg.offset) || !PAGE_ALIGNED(arg.size) ||
 	    arg.offset > wr->ram_size || arg.size > wr->ram_size - arg.offset)
 		return -EINVAL;
+	if (arg.offset < wr->nblocks * WR_BLOCK_SIZE)
+		return -EOPNOTSUPP;
 	ex = kzalloc(sizeof(*ex), GFP_KERNEL);
 	if (!ex)
 		return -ENOMEM;
 	ex->wr = wr;
-	ex->offset = arg.offset;
+	ex->offset = arg.offset - wr->nblocks * WR_BLOCK_SIZE;
 	ex->size = arg.size;
 
 	info.ops = &wikireader_dma_buf_ops;
@@ -327,6 +343,145 @@ static void wikireader_deregister(void *data)
 	misc_deregister(&wr->misc);
 }
 
+static void wikireader_free_blocks(void *data)
+{
+	struct wikireader *wr = data;
+
+	writel(0, wr->regs + WR_MAP_CONTROL);
+	readl(wr->regs + WR_MAP_CONTROL);
+	while (wr->nblocks) {
+		struct wikireader_block *b = &wr->blocks[--wr->nblocks];
+
+		dma_unmap_page(wr->dev, b->dma, WR_BLOCK_SIZE, DMA_BIDIRECTIONAL);
+		__free_pages(b->page, get_order(WR_BLOCK_SIZE));
+	}
+	kvfree(wr->blocks);
+}
+
+/* The ARM accesses this part of RAM exclusively through the fabric's
+ * window. Zero it before giving the HP port ownership for the lifetime
+ * of the device. Failed allocations unwind through the same devres path
+ * as unloading the application.
+ */
+static int wikireader_alloc_blocks(struct wikireader *wr, size_t bytes)
+{
+	const unsigned int order = get_order(WR_BLOCK_SIZE);
+	unsigned int count = bytes >> WR_BLOCK_SHIFT;
+	int ret;
+
+	wr->blocks = kvcalloc(count, sizeof(*wr->blocks), GFP_KERNEL);
+	if (!wr->blocks)
+		return -ENOMEM;
+	ret = devm_add_action_or_reset(wr->dev, wikireader_free_blocks, wr);
+	if (ret)
+		return ret;
+	while (wr->nblocks < count) {
+		struct wikireader_block *b = &wr->blocks[wr->nblocks];
+
+		/* These are costly allocations. Allow reclaim and compaction
+		 * of the host page cache, but give up before invoking the OOM
+		 * killer if the ARM can't spare another block.
+		 */
+		b->page = alloc_pages(GFP_KERNEL | __GFP_ZERO | __GFP_RETRY_MAYFAIL |
+				      __GFP_NOWARN, order);
+		if (!b->page)
+			return -ENOMEM;
+		b->dma = dma_map_page(wr->dev, b->page, 0, WR_BLOCK_SIZE, DMA_BIDIRECTIONAL);
+		if (dma_mapping_error(wr->dev, b->dma)) {
+			__free_pages(b->page, order);
+			return -EIO;
+		}
+		++wr->nblocks;
+		if (!IS_ALIGNED(b->dma, WR_BLOCK_SIZE))
+			return -EINVAL;
+		cond_resched();
+	}
+	return 0;
+}
+
+static int wikireader_program_map(struct wikireader *wr)
+{
+	unsigned int i, count = wr->ram_size >> WR_BLOCK_SHIFT;
+
+	writel(0, wr->regs + WR_MAP_CONTROL);
+	for (i = 0; i < WR_MAP_ENTRIES; i++) {
+		dma_addr_t dma;
+
+		/* Keep a speculative fetch beyond the last block inside
+		 * the allocation. The fabric checks the guest size too.
+		 */
+		if (i >= count)
+			dma = wr->blocks[0].dma;
+		else if (i < wr->nblocks)
+			dma = wr->blocks[i].dma;
+		else
+			dma = wr->ram_dma + (i - wr->nblocks) * WR_BLOCK_SIZE;
+		writel(dma >> WR_BLOCK_SHIFT, wr->regs + WR_MAP_DATA);
+	}
+	if (readl(wr->regs + WR_MAP_DATA) != WR_MAP_ENTRIES)
+		return -EIO;
+	writel(1, wr->regs + WR_MAP_CONTROL);
+	return readl(wr->regs + WR_MAP_CONTROL) == (WR_MAP_ID | 1) ? 0 : -EIO;
+}
+
+static int wikireader_alloc_ram(struct wikireader *wr)
+{
+	struct device *dev = wr->dev;
+	bool mapped = wr->variant->window &&
+		      (readl(wr->regs + WR_MAP_CONTROL) & ~1U) == WR_MAP_ID;
+	size_t tail_mib, tail, pad;
+	int ret;
+
+	if (mapped)
+		writel(0, wr->regs + WR_MAP_CONTROL);
+	if (!mapped && wr->ram_size > SZ_2G)
+		return dev_err_probe(dev, -EOPNOTSUPP, "over 2 GiB needs the block map fabric\n");
+	mapped = mapped && wr->ram_size > SZ_512M;
+	ret = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(mapped ? 36 : 40));
+	if (ret)
+		return dev_err_probe(dev, ret, "cannot set guest DMA mask\n");
+
+	if (!mapped) {
+		wr->ram = dmam_alloc_coherent(dev, wr->ram_size, &wr->ram_dma, GFP_KERNEL);
+		if (!wr->ram)
+			return dev_err_probe(dev, -ENOMEM,
+					     "%zu MiB contiguous RAM unavailable, check CMA\n",
+					     wr->ram_size / SZ_1M);
+		writel(lower_32_bits(wr->ram_dma), wr->regs + wr->variant->ram_low);
+		writel(upper_32_bits(wr->ram_dma), wr->regs + wr->variant->ram_high);
+		return 0;
+	}
+
+	/* Leave headroom for the ARM services and other DMA clients. Use
+	 * up to 704 MiB of the KV260's 800 MiB CMA area for large guests.
+	 * Only the framebuffer at the top of RAM requires a contiguous
+	 * allocation. Keep at least one block for the map's guard entries.
+	 */
+	if (si_mem_available() < (wr->ram_size + SZ_256M) / PAGE_SIZE)
+		return dev_err_probe(dev, -ENOMEM, "%u MiB leaves too little ARM memory\n", ram_mib);
+	tail_mib = min_t(size_t, wr->ram_size / SZ_1M - 1, 704);
+	for (; tail_mib >= 2; tail_mib >>= 1) {
+		tail = tail_mib * SZ_1M;
+		wr->ram = dmam_alloc_coherent(dev, tail + WR_BLOCK_SIZE - PAGE_SIZE,
+					      &wr->ram_dma, GFP_KERNEL | __GFP_NORETRY | __GFP_NOWARN);
+		if (wr->ram)
+			break;
+	}
+	if (!wr->ram)
+		return dev_err_probe(dev, -ENOMEM, "cannot allocate DMA scanout buffer\n");
+	pad = ALIGN(wr->ram_dma, WR_BLOCK_SIZE) - wr->ram_dma;
+	wr->ram += pad;
+	wr->ram_dma += pad;
+	ret = wikireader_alloc_blocks(wr, wr->ram_size - tail);
+	if (ret)
+		return dev_err_probe(dev, ret, "allocated %zu of %u MiB, try less guest RAM\n",
+				     (tail + wr->nblocks * WR_BLOCK_SIZE) / SZ_1M, ram_mib);
+	ret = wikireader_program_map(wr);
+	if (ret)
+		return dev_err_probe(dev, ret, "RAM block map failed readback\n");
+	return 0;
+}
+
 static int wikireader_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -343,8 +498,9 @@ static int wikireader_probe(struct platform_device *pdev)
 		return -ENODEV;
 	wr->ram_size = wr->variant->ram_size;
 	if (wr->variant->ram_mib) {
-		if (ram_mib < 16 || ram_mib > 2048)
-			return dev_err_probe(dev, -EINVAL, "ram_mib %u is outside 16-2048\n", ram_mib);
+		if (ram_mib < 16 || ram_mib > WR_MAX_MIB)
+			return dev_err_probe(dev, -EINVAL, "ram_mib %u is outside 16-%u\n",
+					     ram_mib, WR_MAX_MIB);
 		wr->ram_size = (size_t)ram_mib * SZ_1M;
 	}
 	spin_lock_init(&wr->lock);
@@ -367,16 +523,9 @@ static int wikireader_probe(struct platform_device *pdev)
 		wr->window_phys = res->start;
 	}
 
-	ret = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(40));
+	ret = wikireader_alloc_ram(wr);
 	if (ret)
-		return dev_err_probe(dev, ret, "no 40-bit DMA\n");
-	wr->ram = dmam_alloc_coherent(dev, wr->ram_size, &wr->ram_dma, GFP_KERNEL);
-	if (!wr->ram)
-		return dev_err_probe(dev, -ENOMEM,
-				     "%zu MiB contiguous allocation failed; is CMA large enough?\n",
-				     wr->ram_size / SZ_1M);
-	writel(lower_32_bits(wr->ram_dma), wr->regs + wr->variant->ram_low);
-	writel(upper_32_bits(wr->ram_dma), wr->regs + wr->variant->ram_high);
+		return ret;
 	if (wr->variant->ram_mib)
 		writel(wr->ram_size / SZ_1M, wr->regs + wr->variant->ram_mib);
 
@@ -397,8 +546,9 @@ static int wikireader_probe(struct platform_device *pdev)
 	ret = devm_add_action_or_reset(dev, wikireader_deregister, wr);
 	if (ret)
 		return ret;
-	dev_info(dev, "%zu MiB of RAM at %pad, interrupt %d\n", wr->ram_size / SZ_1M,
-		 &wr->ram_dma, wr->irq);
+	dev_info(dev, "%zu MiB of RAM, %u blocks + %zu MiB at %pad, interrupt %d\n",
+		 wr->ram_size / SZ_1M, wr->nblocks,
+		 (wr->ram_size - wr->nblocks * WR_BLOCK_SIZE) / SZ_1M, &wr->ram_dma, wr->irq);
 	return 0;
 }
 

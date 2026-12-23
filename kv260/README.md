@@ -314,10 +314,10 @@ internal RAM. The ALU loop took 12 cycles in both modes. Run
 
 ## Run on the board
 
-The board runs Ubuntu for Kria. The guest RAM comes from CMA, so the kernel
-must have at least 32 MiB of it (`CmaTotal` in `/proc/meminfo`); Ubuntu
-24.04 for Kria reserves 800 MiB. Copy `arm/`, `host/`, `virtio/` and
-`kv260-wikireader.bit.bin` to the board, then:
+The board runs Ubuntu for Kria. The WikiReader's RAM comes from CMA, so
+the kernel needs at least 32 MiB of it (`CmaTotal` in `/proc/meminfo`).
+Ubuntu 24.04 on our KV260 reserves 800 MiB. Copy `arm/`, `host/`,
+`virtio/` and `kv260-wikireader.bit.bin` to the board and run
 
 ```sh
 sudo apt install build-essential libsdl2-dev libdrm-dev device-tree-compiler linux-headers-$(uname -r)
@@ -1246,9 +1246,10 @@ sudo kv260/arm/window-bench
 
 ### On the board
 
-The driver allocates the guest RAM from CMA (`ram_mib`, 256 MiB by
-default) and the daemon `c33-linuxd` loads the kernel, serves the devices
-and makes the terminal the C33's console:
+The module parameter `ram_mib` sets the guest RAM in whole MiB, from 16
+to 3,072. It defaults to 256 for compatibility. The daemon `c33-linuxd`
+loads the kernel, serves the devices and makes the terminal the C33's
+console.
 
 ```sh
 cd arm && make && sudo make install-c33-linux C33_BITSTREAM=../kv260-c33-linux.bit.bin
@@ -1257,8 +1258,57 @@ sudo xmutil loadapp kv260-c33-linux
 sudo c33-linuxd -x -k vmlinux -d kv260.dtb -b root.img
 ```
 
-`-t TAP` connects the network device to an existing TAP interface. For
-more guest RAM, load the module with `ram_mib=N`; CMA must hold it.
+`-t TAP` connects the network device to an existing TAP interface.
+
+#### Giving the C33 Linux desktop 3 GiB
+
+Use the block map bitstream, its matching 4 GiB window overlay, the
+current driver and daemon, and the MMU kernel built with
+`linux/kv260-mmu.config` (`CONFIG_HIGHMEM=y`). The loader moves the
+device tree and framebuffer to the new top of RAM. The same root disk
+works at every size. The ARM boot partition and `cma=800M` stay as
+shipped.
+
+With these pieces installed and `kv260-machine` managing the C33, set a
+persistent size on Ubuntu. Close guest applications and end the X session
+first so the guest can unmount its disk. Stop the daemon before unloading
+the design to release the display and all mappings.
+
+~~~sh
+echo 'options wikireader_kv260 ram_mib=3072' | sudo tee /etc/modprobe.d/kv260-c33-ram.conf
+sudo systemctl stop kv260-machine
+sudo xmutil unloadapp
+sudo udevadm settle
+sudo modprobe -r wikireader_kv260
+sudo modprobe wikireader_kv260
+sudo xmutil loadapp kv260-c33-linux
+sudo udevadm settle
+sudo test -c /dev/c33-linux && sudo systemctl start kv260-machine
+sudo dmesg | grep wikireader-kv260 | tail
+grep -E 'MemAvailable|CmaFree' /proc/meminfo
+~~~
+
+A normal Ubuntu reboot also picks up the setting. Restarting the
+daemon alone keeps the existing allocation. To give more memory back to
+Ubuntu, repeat with a smaller value such as 2560. The driver checks for
+at least 256 MiB of estimated ARM headroom before a block allocation.
+If it can't meet the request it releases partial allocations, logs the
+failure and leaves the device unbound.
+
+On the 4 GiB board we tested, 3,072 MiB consisted of 9,472 DMA blocks
+of 256 KiB plus a contiguous 704 MiB tail. The driver takes the tail
+from coherent memory, trying smaller sizes down to 2 MiB if needed.
+Only this tail supports dma-buf export. The last 2 MiB always include
+the display, so the ARM still scans out directly. Up to 512 MiB and
+on older bitstreams the driver uses one contiguous allocation. Older
+bitstreams also have a 2 GiB window limit.
+
+After an Ubuntu reboot, Xorg, Fluxbox and xterm were running at 190 MHz.
+The guest reported `MemTotal: 3112412 kB` and `HighTotal: 1308664 kB`.
+Ubuntu reported 408 MiB available. On a disposable guest disk,
+`ram-test 3072 2944`, the MMU and musl suites and the X tile benchmark
+passed with zero AXI errors. The median 128-bit window times were
+3.684 ms to write and 21.778 ms to read 1.5 MiB.
 
 `tools/board-net-setup.sh` creates the network on the board: the TAP
 interface `c33tap0` of the NetworkManager connection `c33`, with a DHCP and
