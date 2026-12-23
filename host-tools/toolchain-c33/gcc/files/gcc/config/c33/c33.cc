@@ -403,7 +403,12 @@ c33_rtx_costs (rtx x, machine_mode mode, int outer_code,
     case DIV:
     case UMOD:
     case UDIV:
-      if (TARGET_C33E && !speed)
+      /* A word divide takes a call and a software loop.  Even a
+         ten-bit quotient costs dozens of instructions.  Let expmed
+         trade it for a multiply and shifts for constant divisors.  */
+      if (speed && mode == SImode)
+	*total = COSTS_N_INSNS (64);
+      else if (TARGET_C33E && !speed)
         *total = 6;
       else
 	*total = 60;
@@ -3665,6 +3670,34 @@ c33_can_inline_p (tree caller, tree callee)
 	  == (callee_opts->x_target_flags & ~safe_flags));
 }
 
+/* The PE can multiply but lacks a hardware divide.  When a block
+   needs both results, call the usual quotient helper once and recover
+   the remainder from the low word of the product.  This also works for
+   signed division, since the product and subtraction use word mode.  */
+static void
+c33_init_libfuncs (void)
+{
+  set_optab_libfunc (udivmod_optab, SImode, "__udivsi3");
+  set_optab_libfunc (sdivmod_optab, SImode, "__divsi3");
+}
+
+static void
+c33_expand_divmod_libfunc (rtx libfunc, machine_mode mode, rtx num, rtx den,
+			   rtx *quot_p, rtx *rem_p)
+{
+  gcc_assert (mode == SImode);
+  num = copy_to_mode_reg (mode, num);
+  den = copy_to_mode_reg (mode, den);
+  rtx quot = emit_library_call_value (libfunc, NULL_RTX, LCT_CONST,
+				      mode, num, mode, den, mode);
+  quot = copy_to_mode_reg (mode, quot);
+  rtx product = gen_reg_rtx (mode);
+  emit_insn (gen_mulsi3 (product, quot, den));
+  *quot_p = quot;
+  *rem_p = expand_simple_binop (mode, MINUS, num, product,
+				NULL_RTX, 1, OPTAB_DIRECT);
+}
+
 
 /* Initialize the GCC target structure.  */
 
@@ -3843,6 +3876,12 @@ c33_can_inline_p (tree caller, tree callee)
 
 #undef TARGET_CAN_INLINE_P
 #define TARGET_CAN_INLINE_P c33_can_inline_p
+
+#undef  TARGET_INIT_LIBFUNCS
+#define TARGET_INIT_LIBFUNCS c33_init_libfuncs
+
+#undef  TARGET_EXPAND_DIVMOD_LIBFUNC
+#define TARGET_EXPAND_DIVMOD_LIBFUNC c33_expand_divmod_libfunc
 
 #undef TARGET_DOCUMENTATION_NAME
 #define TARGET_DOCUMENTATION_NAME "C33"
