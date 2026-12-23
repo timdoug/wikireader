@@ -341,15 +341,21 @@ module primer_ddr3_cache #(
             next_word <= d_valid && forwarding && follow_hit;
             if (b_first)
                 store_hit_q <= tag_hit;
+            // A valid request arrives only when the previous one has
+            // completed. Sample the bus into an available slot without
+            // routing the late translation and exception decision to
+            // every address and data register's clock enable.
+            if (!b_pending || d_ready) begin
+                b_write <= d_write;
+                b_size <= d_size;
+                b_addr <= d_addr;
+                b_wdata <= d_wdata;
+            end
             if (d_valid) begin
                 b_pending <= 1;
                 // E_WRITE used the RAM port. Replay a different line
                 // through the RAM instead of checking the victim's tag.
                 b_state <= !forwarding ? B_CHECK : follow_hit ? B_FILL : B_RELOOK;
-                b_write <= d_write;
-                b_size <= d_size;
-                b_addr <= d_addr;
-                b_wdata <= d_wdata;
             end else if (d_ready) begin
                 b_pending <= 0;
             end else if (b_pending) begin
