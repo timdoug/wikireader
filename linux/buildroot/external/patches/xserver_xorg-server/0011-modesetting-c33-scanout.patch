@@ -1,0 +1,98 @@
+Subject: [PATCH] modesetting: opt into the KV260 simpledrm scanout buffer
+
+C33Scanout requests the write-through RGB565 surface for the first
+front buffer. Try it only with simpledrm and the matching software
+renderer. Keep ordinary dumb buffers for other allocations, earlier
+kernels and busy displays.
+
+diff --git a/hw/xfree86/drivers/modesetting/driver.h b/hw/xfree86/drivers/modesetting/driver.h
+--- a/hw/xfree86/drivers/modesetting/driver.h
++++ b/hw/xfree86/drivers/modesetting/driver.h
+@@ -53,6 +53,7 @@
+     OPTION_SW_CURSOR,
+     OPTION_DEVICE_PATH,
+     OPTION_SHADOW_FB,
++    OPTION_C33_SCANOUT,
+     OPTION_ACCEL_METHOD,
+     OPTION_PAGEFLIP,
+     OPTION_ZAPHOD_HEADS,
+diff --git a/hw/xfree86/drivers/modesetting/driver.c b/hw/xfree86/drivers/modesetting/driver.c
+--- a/hw/xfree86/drivers/modesetting/driver.c
++++ b/hw/xfree86/drivers/modesetting/driver.c
+@@ -147,6 +147,7 @@
+     {OPTION_CURSOR_SIZE_OPTIM, "CursorSizeOptimization", OPTV_BOOLEAN, {0}, FALSE},
+     {OPTION_DEVICE_PATH, "kmsdev", OPTV_STRING, {0}, FALSE},
+     {OPTION_SHADOW_FB, "ShadowFB", OPTV_BOOLEAN, {0}, FALSE},
++    {OPTION_C33_SCANOUT, "C33Scanout", OPTV_BOOLEAN, {0}, FALSE},
+     {OPTION_ACCEL_METHOD, "AccelMethod", OPTV_STRING, {0}, FALSE},
+     {OPTION_PAGEFLIP, "PageFlip", OPTV_BOOLEAN, {0}, FALSE},
+     {OPTION_ZAPHOD_HEADS, "ZaphodHeads", OPTV_STRING, {0}, FALSE},
+diff --git a/hw/xfree86/drivers/modesetting/drmmode_display.c b/hw/xfree86/drivers/modesetting/drmmode_display.c
+--- a/hw/xfree86/drivers/modesetting/drmmode_display.c
++++ b/hw/xfree86/drivers/modesetting/drmmode_display.c
+@@ -4475,6 +4475,55 @@
+     }
+ 
+     drmModeSetCursor2(drmmode->fd, drmmode_crtc->mode_crtc->crtc_id, 0, 0, 0, 0, 0);
++}
++
++/* Ask simpledrm for the KV260's single write-through RGB565 buffer.
++ * Only the initial front buffer can use it. A driver without this
++ * ioctl, or a busy surface, takes the regular shadow-copy path. */
++#define DRM_IOCTL_C33_SCANOUT DRM_IOWR(DRM_COMMAND_BASE, struct drm_mode_create_dumb)
++
++static Bool
++c33_scanout(ScrnInfoPtr scrn, drmmode_ptr drmmode)
++{
++    struct drm_mode_create_dumb arg = {
++        .width = scrn->virtualX, .height = scrn->virtualY, .bpp = 16
++    };
++    struct dumb_bo *bo;
++    drmVersionPtr version;
++    Bool supported;
++
++    if (!xf86ReturnOptValBool(drmmode->Options, OPTION_C33_SCANOUT, FALSE) ||
++        scrn->depth != 16 || drmmode->kbpp != 16 || drmmode->glamor ||
++        drmmode->shadow_enable || scrn->is_gpu)
++        return FALSE;
++    version = drmGetVersion(drmmode->fd);
++    if (!version)
++        return FALSE;
++    supported = version->name && !strcmp(version->name, "simpledrm");
++    drmFreeVersion(version);
++    if (!supported)
++        return FALSE;
++    bo = calloc(1, sizeof(*bo));
++    if (!bo)
++        return FALSE;
++    if (drmIoctl(drmmode->fd, DRM_IOCTL_C33_SCANOUT, &arg)) {
++        free(bo);
++        return FALSE;
++    }
++    bo->handle = arg.handle;
++    bo->size = arg.size;
++    bo->pitch = arg.pitch;
++    if (arg.pitch != arg.width * 2 || arg.size != (uint64_t)arg.pitch * arg.height ||
++        arg.size > UINT32_MAX || dumb_bo_map(drmmode->fd, bo)) {
++        dumb_bo_destroy(drmmode->fd, bo);
++        return FALSE;
++    }
++    drmmode->front_bo.width = arg.width;
++    drmmode->front_bo.height = arg.height;
++    drmmode->front_bo.dumb = bo;
++    xf86DrvMsg(scrn->scrnIndex, X_INFO, "C33 direct scanout %ux%u, pitch %u\n",
++               arg.width, arg.height, arg.pitch);
++    return TRUE;
+ }
+ 
+ /* create front and cursor BOs */
+@@ -4491,7 +4540,8 @@
+     width = pScrn->virtualX;
+     height = pScrn->virtualY;
+ 
+-    if (!drmmode_create_bo(drmmode, &drmmode->front_bo, width, height, bpp,
++    if (!c33_scanout(pScrn, drmmode) &&
++        !drmmode_create_bo(drmmode, &drmmode->front_bo, width, height, bpp,
+ #ifdef HAVE_GBM_BO_USE_FRONT_RENDERING
+                            GBM_BO_USE_FRONT_RENDERING))
+ #else

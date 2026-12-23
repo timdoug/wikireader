@@ -857,6 +857,46 @@ use the kernel's RAM copy routine.
 On this image, init restarts `wr-console` continuously: it opens the
 WikiReader's panel, which the KV260 lacks, and exits.
 
+#### Direct scanout
+
+On the MMU KV260, `startx` requests `C33Scanout` from the modesetting
+driver. With the software renderer, simpledrm and the native RGB565
+mode, Xorg can use the reserved display memory as its front buffer.
+Kernel patch 0054 gives the privileged DRM master one GEM object
+covering the visible pages. It can't be exported, mapped privately or
+reissued while a mapping still exists. Ordinary dumb buffers keep their
+own storage. A busy surface or an older driver or kernel automatically
+uses the ordinary path. The single live surface can tear during refresh.
+Composite still keeps the window contents in C33 RAM.
+
+Run `tools/x11-test.py --direct` to require the Xorg log entry
+`C33 direct scanout 1024x768, pitch 2048` during the desktop test.
+With `--drm-bench`, compare `--present` and `--direct` on a console image.
+Both time a row-by-row pixmap copy and the dirty ioctl, reporting the
+best of three after warmup. The direct test also checks ownership,
+geometry, mapping lifetime and pixels changed without a dirty ioctl.
+Both paths matched all 786,432 pixels in wremu with 3 GiB and in
+Verilator with 256 MiB and `--write-through`.
+
+On the 190 MHz board with 3 GiB and `c33-linuxd -o`, two runs per path
+on the same boot gave these times.
+
+| Pixmap area | Ordinary buffer | Direct scanout |
+| --- | ---: | ---: |
+| 1024×768 at (0,0) | 14.69–14.86 ms | 7.77 ms |
+| 940×620 at (40,64) | 11.54–11.63 ms | 5.68–5.71 ms |
+| 940×620 at (41,64) | 12.33–12.44 ms | 6.12–6.17 ms |
+
+With Dillo displaying Hacker News, three round trips per setting used
+the same Xorg module and changed only `C33Scanout`. During the 125 Hz
+return drag the client observed the final position 47–129 ms after
+release with the ordinary buffer and 13–15 ms with direct scanout.
+The corresponding traces contained 34–41 and 53–55 large damage calls.
+The latter measure Xorg progress even though the pixels are already
+visible to the display controller when Xorg calls `drmModeDirtyFB`.
+All six round trips preserved all 582,800 client pixels. These tests
+don't measure the monitor's refresh or physical input latency.
+
 ### glibc
 
 `linux/toolchain-gnu.sh` builds the same ABI's toolchain with glibc 2.44
@@ -1425,10 +1465,11 @@ write-through range to the framebuffer, exports that part of guest RAM
 from the driver as a dma-buf (`WIKIREADER_IOC_DMABUF`,
 `arm/driver/wikireader-kv260.h`), imports it into `/dev/dri/card0` and
 sets 1024x768 on the first connected output, with the r5g6b5 format of the
-guest framebuffer on the graphics layer. Xorg draws in software into
-a DRM buffer on the C33. The guest's simpledrm driver copies damaged
-regions to the framebuffer on `drmModeDirtyFB`. The controller scans that
-memory at the refresh rate. The ARM doesn't copy frames.
+guest framebuffer on the graphics layer. Xorg draws in software on
+the C33, normally [straight into the framebuffer](#direct-scanout).
+With an ordinary DRM buffer, the guest's simpledrm driver copies damaged
+regions on `drmModeDirtyFB`. The controller scans the framebuffer at the
+refresh rate. The ARM doesn't copy frames.
 
 Every USB keyboard and mouse on the board is grabbed and becomes the
 virtio keyboard and mouse, including devices plugged in later. On exit

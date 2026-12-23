@@ -6,11 +6,14 @@ to include the fabric's caches, PS DDR and AXI transactions.
 
     x11-test.py [--disk IMAGE] [--tests DIR] [--kernel VMLINUX] [--dtb DTB]
                 [--emulator PROGRAM] [--core-time] [--screenshot FILE]
-                [--ram MIB] [--write-through] [--drm-bench] [--fast-poweroff] [--timeout SECONDS]
+                [--ram MIB] [--write-through] [--drm-bench] [--present] [--direct]
+                [--fast-poweroff] [--timeout SECONDS]
 
 With --drm-bench, run DIR/drm-bench in a console-only guest. Capture
 the scanout before the guest closes the device and verify every RGB565
-pixel through the screenshot FIFO.
+pixel through the screenshot FIFO. Add --direct to test the KV260
+scanout object, or use --direct alone to require direct scanout in Xorg.
+Use --drm-bench --present for the matching shadow-buffer drawing times.
 
 IMAGE is the MMU world's root image (linux/buildroot/kv260-mmu.fragment),
 and DIR holds pty-check and window-check from linux/x11/build.sh, built with
@@ -146,7 +149,7 @@ def e2fsprogs(tool):
     sys.exit(f"x11-test: {tool} (e2fsprogs) is needed to install the test")
 
 
-def install(disk, tests, work, drm_bench):
+def install(disk, tests, work, drm_bench, direct):
     fsck = subprocess.run([e2fsprogs("e2fsck"), "-fy", str(disk)],
                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     if fsck.returncode not in (0, 1, 2):
@@ -155,7 +158,10 @@ def install(disk, tests, work, drm_bench):
         files = {"drm-bench": tests / "drm-bench"}
     else:
         Path(work, "xtest.sh").write_text(XTEST)
-        Path(work, "xrun.sh").write_text(XRUN)
+        script = XRUN
+        if direct:
+            script += "\ngrep 'C33 direct scanout 1024x768, pitch 2048' /tmp/Xorg.0.log\n"
+        Path(work, "xrun.sh").write_text(script)
         files = {"xpty.bin": tests / "pty-check", "xwin.bin": tests / "window-check",
                  "xtest.sh": Path(work, "xtest.sh"), "xrun.sh": Path(work, "xrun.sh")}
     commands = ""
@@ -233,6 +239,10 @@ def main():
                     help="use linux-test's write-through framebuffer")
     ap.add_argument("--drm-bench", action="store_true",
                     help="measure and verify full and partial simpledrm updates without X")
+    ap.add_argument("--direct", action="store_true",
+                    help="require the C33 direct scanout path in Xorg or drm-bench")
+    ap.add_argument("--present", action="store_true",
+                    help="include copying from a pixmap in the DRM timings")
     ap.add_argument("--fast-poweroff", action="store_true",
                     help="skip init shutdown in the temporary guest after the tests")
     ap.add_argument("--core-time", action="store_true",
@@ -242,11 +252,13 @@ def main():
     ap.add_argument("--timeout", type=int, default=TIMEOUT,
                     help="seconds for the whole run")
     args = ap.parse_args()
+    if args.present and not args.drm_bench:
+        ap.error("--present requires --drm-bench")
 
     with tempfile.TemporaryDirectory() as work:
         disk = Path(work, "root.img")
         shutil.copyfile(args.disk, disk)
-        install(disk, args.tests, work, args.drm_bench)
+        install(disk, args.tests, work, args.drm_bench, args.direct)
         fifo = Path(work, "control")
         os.mkfifo(fifo)
         emu = subprocess.Popen(
@@ -312,7 +324,8 @@ def main():
 
         ok = until(PROMPT)
         if ok and args.drm_bench:
-            send("/mnt/sd/drm-bench --wait; echo drm-status=$?")
+            mode = " --direct" if args.direct else (" --present" if args.present else "")
+            send(f"/mnt/sd/drm-bench --wait{mode}; echo drm-status=$?")
             ok = until(rb"drm-bench ready|drm-status=\d") and b"drm-bench ready" in out
             if ok:
                 ok = screenshot()

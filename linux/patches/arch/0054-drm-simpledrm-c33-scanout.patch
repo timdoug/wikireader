@@ -1,0 +1,203 @@
+Subject: [PATCH] drm/simpledrm: offer the reserved KV260 surface to the C33 display master
+
+On the MMU C33 the FPGA writes the reserved display range through to
+DDR. The PS scans those bytes directly. Allow the privileged display
+master to draw there and skip the extra dirty-rectangle copy. Require
+an explicit request for the exact native geometry and keep regular
+dumb buffers independent. Limit the mapping to one visible surface
+for the lifetime of the object, including outstanding VMAs.
+
+diff --git a/drivers/gpu/drm/sysfb/simpledrm.c b/drivers/gpu/drm/sysfb/simpledrm.c
+--- a/drivers/gpu/drm/sysfb/simpledrm.c
++++ b/drivers/gpu/drm/sysfb/simpledrm.c
+@@ -25,6 +25,7 @@
+ #include <drm/drm_gem_atomic_helper.h>
+ #include <drm/drm_gem_framebuffer_helper.h>
+ #include <drm/drm_gem_shmem_helper.h>
++#include <drm/drm_ioctl.h>
+ #include <drm/drm_managed.h>
+ #include <drm/drm_modeset_helper.h>
+ #include <drm/drm_modeset_helper_vtables.h>
+@@ -227,6 +228,10 @@
+ 
+ struct simpledrm_device {
+ 	struct drm_sysfb_device sysfb;
++#ifdef CONFIG_C33_MMU
++	unsigned long scanout_pfn;
++	atomic_t scanout_busy;
++#endif
+ 
+ 	/* clocks */
+ #if defined CONFIG_OF && defined CONFIG_COMMON_CLK
+@@ -570,10 +575,146 @@
+ 
+ static const u64 simpledrm_primary_plane_format_modifiers[] = {
+ 	DRM_SYSFB_PLANE_FORMAT_MODIFIERS,
++};
++
++#ifdef CONFIG_C33_MMU
++/*
++ * The KV260 keeps one write-through, page-aligned RGB565 surface in a
++ * no-map reservation. The PS scans it continuously. Let the display
++ * owner request that exact surface as its front buffer. Normal dumb
++ * buffers retain their independent storage and dirty-rectangle semantics.
++ */
++#define DRM_IOCTL_C33_SCANOUT DRM_IOWR(DRM_COMMAND_BASE, struct drm_mode_create_dumb)
++
++static struct simpledrm_device *scanout_device(struct drm_device *dev)
++{
++	return container_of(to_drm_sysfb_device(dev), struct simpledrm_device, sysfb);
++}
++
++static void scanout_free(struct drm_gem_object *obj)
++{
++	struct simpledrm_device *sdev = scanout_device(obj->dev);
++
++	drm_gem_object_release(obj);
++	atomic_set(&sdev->scanout_busy, 0);
++	kfree(obj);
++}
++
++static struct dma_buf *scanout_export(struct drm_gem_object *obj, int flags)
++{
++	return ERR_PTR(-EOPNOTSUPP);
++}
++
++static const struct vm_operations_struct scanout_vm_ops = {
++	.open = drm_gem_vm_open,
++	.close = drm_gem_vm_close,
++};
++
++static int scanout_mmap(struct drm_gem_object *obj, struct vm_area_struct *vma)
++{
++	struct simpledrm_device *sdev = scanout_device(obj->dev);
++
++	if (!capable(CAP_SYS_ADMIN))
++		return -EPERM;
++	if (!(vma->vm_flags & VM_SHARED) || (vma->vm_flags & VM_EXEC) ||
++	    vma->vm_end - vma->vm_start != obj->size)
++		return -EINVAL;
++
++	/* The DRM core has checked the GEM offset and taken a VMA reference. */
++	vm_flags_clear(vma, VM_MAYEXEC);
++	vma->vm_ops = &scanout_vm_ops;
++	vma->vm_page_prot = pgprot_writecombine(vma->vm_page_prot);
++	return remap_pfn_range(vma, vma->vm_start, sdev->scanout_pfn,
++			       obj->size, vma->vm_page_prot);
++}
++
++static int scanout_vmap(struct drm_gem_object *obj, struct iosys_map *map)
++{
++	*map = to_drm_sysfb_device(obj->dev)->fb_addr;
++	return 0;
++}
++
++static const struct drm_gem_object_funcs scanout_funcs = {
++	.free = scanout_free,
++	.export = scanout_export,
++	.mmap = scanout_mmap,
++	.vmap = scanout_vmap,
++};
++
++static int scanout_create(struct drm_device *dev, void *data, struct drm_file *file)
++{
++	struct drm_mode_create_dumb *arg = data;
++	struct simpledrm_device *sdev = scanout_device(dev);
++	struct drm_sysfb_device *sysfb = &sdev->sysfb;
++	struct drm_gem_object *obj;
++	int ret;
++
++	if (!sdev->scanout_pfn)
++		return -EOPNOTSUPP;
++	if (arg->flags || arg->width != sysfb->fb_mode.hdisplay ||
++	    arg->height != sysfb->fb_mode.vdisplay || arg->bpp != 16)
++		return -EINVAL;
++	if (atomic_cmpxchg(&sdev->scanout_busy, 0, 1))
++		return -EBUSY;
++
++	obj = kzalloc(sizeof(*obj), GFP_KERNEL);
++	if (!obj) {
++		atomic_set(&sdev->scanout_busy, 0);
++		return -ENOMEM;
++	}
++	arg->pitch = sysfb->fb_pitch;
++	arg->size = arg->pitch * arg->height;
++	obj->funcs = &scanout_funcs;
++	drm_gem_private_object_init(dev, obj, arg->size);
++	ret = drm_gem_create_mmap_offset(obj);
++	if (!ret)
++		ret = drm_gem_handle_create(file, obj, &arg->handle);
++	drm_gem_object_put(obj);
++	return ret;
++}
++
++static const struct drm_ioctl_desc scanout_ioctls[] = {
++	DRM_IOCTL_DEF_DRV(C33_SCANOUT, scanout_create, DRM_MASTER | DRM_ROOT_ONLY),
+ };
+ 
++static bool scanout_direct(struct drm_framebuffer *fb)
++{
++	return fb && drm_gem_fb_get_obj(fb, 0)->funcs == &scanout_funcs;
++}
++
++static int scanout_check(struct drm_plane *plane, struct drm_atomic_commit *state)
++{
++	struct drm_sysfb_device *sysfb = to_drm_sysfb_device(plane->dev);
++	struct drm_plane_state *next = drm_atomic_get_new_plane_state(state, plane);
++	struct drm_framebuffer *fb = next->fb;
++
++	/* A GEM handle can be reused in another framebuffer description. */
++	if (scanout_direct(fb) &&
++	    (fb->format->format != DRM_FORMAT_RGB565 || fb->offsets[0] ||
++	     fb->pitches[0] != sysfb->fb_pitch || fb->width != sysfb->fb_mode.hdisplay ||
++	     fb->height != sysfb->fb_mode.vdisplay || next->src_x || next->src_y))
++		return -EINVAL;
++	return drm_sysfb_plane_helper_atomic_check(plane, state);
++}
++
++static void scanout_update(struct drm_plane *plane, struct drm_atomic_commit *state)
++{
++	if (!scanout_direct(drm_atomic_get_new_plane_state(state, plane)->fb))
++		drm_sysfb_plane_helper_atomic_update(plane, state);
++}
++#endif
++
+ static const struct drm_plane_helper_funcs simpledrm_primary_plane_helper_funcs = {
++#ifdef CONFIG_C33_MMU
++	.begin_fb_access = drm_sysfb_plane_helper_begin_fb_access,
++	.end_fb_access = drm_gem_end_shadow_fb_access,
++	.atomic_check = scanout_check,
++	.atomic_update = scanout_update,
++	.atomic_disable = drm_sysfb_plane_helper_atomic_disable,
++	.get_scanout_buffer = drm_sysfb_plane_helper_get_scanout_buffer,
++#else
+ 	DRM_SYSFB_PLANE_HELPER_FUNCS,
++#endif
+ };
+ 
+ static const struct drm_plane_funcs simpledrm_primary_plane_funcs = {
+@@ -766,6 +907,13 @@
+ 			return screen_base;
+ 
+ 		iosys_map_set_vaddr(&sysfb->fb_addr, screen_base);
++#ifdef CONFIG_C33_MMU
++		/* Map only whole visible pages. Keep the rest of the reservation private. */
++		if (of_machine_is_compatible("xlnx,zynqmp-sk-kv260") &&
++		    format->format == DRM_FORMAT_RGB565 && stride == width * 2 &&
++		    PAGE_ALIGNED(mem->start) && PAGE_ALIGNED(size))
++			sdev->scanout_pfn = PHYS_PFN(mem->start);
++#endif
+ 	} else {
+ 		void __iomem *screen_base;
+ 
+@@ -886,6 +1034,10 @@
+ DEFINE_DRM_GEM_FOPS(simpledrm_fops);
+ 
+ static struct drm_driver simpledrm_driver = {
++#ifdef CONFIG_C33_MMU
++	.ioctls			= scanout_ioctls,
++	.num_ioctls		= ARRAY_SIZE(scanout_ioctls),
++#endif
+ 	DRM_GEM_SHMEM_DRIVER_OPS,
+ 	DRM_FBDEV_SHMEM_DRIVER_OPS,
+ 	.name			= DRIVER_NAME,

@@ -68,6 +68,7 @@ slice=100
 	echo '	Driver "modesetting"'
 	echo '	Option "kmsdev" "/dev/dri/card0"'
 	echo '	Option "SWcursor" "true"'
+	[ "$driver" != DRIVER=simple-framebuffer ] || echo '	Option "C33Scanout" "true"'
 	echo 'EndSection'
 	echo 'Section "Screen"'
 	echo '	Identifier "screen"'
