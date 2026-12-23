@@ -95,6 +95,13 @@
 			compatible = "syscon";
 			reg = <0x410000 0x10>;
 		};
+
+		/* The wall time of the ARM side. The alarm never fires. */
+		rtc@411000 {
+			compatible = "google,goldfish-rtc";
+			reg = <0x411000 0x20>;
+			interrupts = <19 3>;
+		};
 	};
 
 	poweroff {

@@ -42,12 +42,14 @@
 #include "timer.h"
 #include "uart.h"
 #include "wdt.h"
+#include "../../kv260/host/goldfish-rtc.h"
 #include "../../kv260/virtio/virtio.h"
 
 #define KV_RAM		(2u << 30)
 #define KV_VIRTIO	0x00400000u
 #define KV_VIRTIO_STRIDE 0x1000u
 #define KV_POWER	0x00410000u
+#define KV_RTC		0x00411000u
 #define KV_DTB		0x8fc00000u
 #define KV_DTB_MAX	0x00200000u
 #define KV_FB		0x8fe00000u
@@ -154,6 +156,14 @@ static bool virtio_mmio(void *ctx, uint32_t off, unsigned size, uint32_t *val,
 		virtio_mmio_write(d, off, size, *val);
 	else
 		*val = virtio_mmio_read(d, off, size);
+	return true;
+}
+
+static bool rtc_mmio(void *ctx, uint32_t off, unsigned size, uint32_t *val,
+		     bool is_write)
+{
+	if (!is_write)
+		*val = goldfish_rtc_read(off);
 	return true;
 }
 
@@ -665,6 +675,7 @@ int main(int argc, char **argv)
 	virtio_input_init(&mouse, VIRTIO_INPUT_MOUSE);
 	attach_virtio(3, &mouse.dev, 21);
 	mem_add_ext_mmio(&mem, "power", KV_POWER, 0x10, power_mmio, NULL);
+	mem_add_ext_mmio(&mem, "rtc", KV_RTC, GOLDFISH_RTC_SIZE, rtc_mmio, NULL);
 	if (network)
 		start_slirp();
 	/* Read and write, so the FIFO stays open between writers. */

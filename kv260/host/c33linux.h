@@ -68,11 +68,12 @@ extern "C" {
 #define C33_STATUS_CONSOLE_FULL	32u
 #define C33_STATUS_OVERFLOW	64u
 
-/* Forwarded offsets from 0x00400000: four virtio-mmio slots and power. */
+/* Forwarded offsets from 0x00400000: four virtio-mmio slots, power and clock. */
 #define C33_VIRTIO_STRIDE	0x1000u
 #define C33_POWER_OFFSET	0x10000u
 #define C33_POWER_OFF		0x5555u
 #define C33_POWER_RESTART	0x7777u
+#define C33_RTC_OFFSET		0x11000u
 
 struct c33_segment {
 	uint32_t paddr, memsz;

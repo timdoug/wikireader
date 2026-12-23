@@ -68,6 +68,7 @@
 
 #include "c33-board.h"
 #include "c33linux.h"
+#include "goldfish-rtc.h"
 #include "virtio.h"
 
 /* Ctrl-] on the console ends the run. */
@@ -324,6 +325,8 @@ static uint32_t forward(void)
 			virtio_mmio_write(s->dev, off, size, value);
 		else
 			value = virtio_mmio_read(s->dev, off, size);
+	} else if (offset - C33_RTC_OFFSET < GOLDFISH_RTC_SIZE) {
+		value = store ? 0 : goldfish_rtc_read(offset - C33_RTC_OFFSET);
 	} else {
 		if (offset == C33_POWER_OFFSET && store &&
 		    (value == C33_POWER_OFF || value == C33_POWER_RESTART))
