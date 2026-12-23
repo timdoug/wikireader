@@ -188,6 +188,37 @@ static int is_pattern(const unsigned char *p, size_t len, size_t from)
 	return 1;
 }
 
+/* Cross the guard page in each word of a batch, in the scalar tail
+ * and with misaligned addresses. Check both the count and the data. */
+static void test_short_copies(int fd, unsigned char *end)
+{
+	unsigned char data[64];
+	int zero = open("/dev/zero", O_RDONLY);
+	int reads = 1, writes = 1, clears = zero >= 0;
+
+	for (int n = 1; n <= 32; n++) {
+		unsigned char *p = end - n;
+		int count = n < 16 ? n + 4 : 64;
+
+		memset(p - 1, 0x55, n + 1);
+		reads &= pread(fd, p, count, 0) == n &&
+			 is_pattern(p, n, 0) && p[-1] == 0x55;
+		for (int i = 0; i < n; i++)
+			p[i] = pattern(n + i);
+		writes &= pwrite(fd, p, count, PAGE) == n &&
+			  pread(fd, data, n, PAGE) == n && is_pattern(data, n, n);
+		memset(p, 0xaa, n);
+		clears &= read(zero, p, count) == n && p[-1] == 0x55;
+		for (int i = 0; i < n; i++)
+			clears &= p[i] == 0;
+	}
+	check("short reads at each offset before an unmapped page", reads);
+	check("short writes at each offset before an unmapped page", writes);
+	check("short /dev/zero reads at each offset before an unmapped page", clears);
+	if (zero >= 0)
+		close(zero);
+}
+
 static void test_user_copies(int fd)
 {
 	unsigned char *fresh, *cow, *edge;
@@ -227,6 +258,7 @@ static void test_user_copies(int fd)
 	check("futex() on an unmapped address fails with EFAULT",
 	      syscall(SYS_futex, edge + PAGE, FUTEX_WAIT, 0, NULL, NULL, 0) == -1 &&
 	      errno == EFAULT);
+	test_short_copies(fd, edge + PAGE);
 	munmap(edge, PAGE);
 	munmap(cow, PAGE);
 	munmap(fresh, 2 * PAGE);
