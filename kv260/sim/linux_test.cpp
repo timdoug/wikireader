@@ -470,7 +470,7 @@ struct Sim {
         clock();
         if (!top.s_axi_arready || top.s_axi_rvalid) {
             std::fprintf(stderr, "linux-test: AXI-Lite read address handshake failed\n");
-            return 1;
+            return false;
         }
         clock();
         top.s_axi_arvalid = 0;
@@ -478,7 +478,7 @@ struct Sim {
         for (unsigned i = 0; i < 4; ++i) {
             if (!top.s_axi_rvalid || top.s_axi_rdata != C33_ID) {
                 std::fprintf(stderr, "linux-test: AXI-Lite response wasn't held\n");
-                return 1;
+                return false;
             }
             clock();
         }
@@ -491,7 +491,7 @@ struct Sim {
         clock();
         if (top.s_axi_arvalid || top.s_axi_rvalid || lite_read(C33_REG_ID) != C33_ID) {
             std::fprintf(stderr, "linux-test: unexpected AXI-Lite read after idle\n");
-            return 1;
+            return false;
         }
         constexpr unsigned tags = 12, bytes = 128;
         auto addr = [](unsigned tag) { return 0x8000u + (tag << 18); };
