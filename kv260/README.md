@@ -714,6 +714,15 @@ The 32-bit L2 counters include the loader's transfers in the boot row.
 `l2_misses` counts line fills. Stores that bypass the cache count only
 in `l2_writes`.
 
+`LINUX_TEST_PC=pcs.tsv` counts retired instruction words by virtual PC
+between the same console lines. Each row gives the ending clock, the PC
+in hex and the count for that interval. A paired EXT contributes one word
+at its own address and one at the following PC. The counts for an interval
+sum to the change in `retired` plus the change in `paired` in the profile
+above. Use the guest's `/proc/PID/maps` and the matching unstripped ELF
+files to identify hot functions. Processes sharing virtual addresses
+contribute to the same counts, so isolate the workload when profiling.
+
 ### Build and timing
 
 `make -C kv260 fpga-linux` runs Vivado in the VM. The default output

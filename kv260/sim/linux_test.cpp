@@ -34,6 +34,8 @@
 //   clock count and the last retired PC every N clocks on stderr.
 //   LINUX_TEST_PROFILE=FILE records cumulative CPU, TLB and L2 counters
 //   after each console line as tab-separated values.
+//   LINUX_TEST_PC=FILE counts retired instructions by virtual PC between
+//   the same consecutive console lines.
 //
 // The loader is the ARM's: the kernel and the tree go into guest RAM
 // through the window port while the core is held in reset, then the entry
@@ -53,6 +55,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <map>
 #include <memory>
 #include <string>
 #include <fcntl.h>
@@ -76,21 +79,35 @@ constexpr uint32_t guest_base = C33_GUEST_BASE;
 // loop would miss guest execution during a virtio transfer.
 struct Profile {
     using Count = unsigned long long;
-    FILE *file = nullptr;
+    FILE *file = nullptr, *pc_file = nullptr;
+    std::map<uint32_t, Count> pcs;
     Count clocks = 0, retired = 0, paired = 0, walks = 0, walking = 0, d_refills = 0, i_refills = 0;
     std::array<Count, 12> steps{};
     std::string line;
 
-    void start()
+    bool active() const { return file || pc_file; }
+
+    static FILE *open_log(const char *variable)
     {
-        const char *path = std::getenv("LINUX_TEST_PROFILE");
+        const char *path = std::getenv(variable);
         if (!path)
-            return;
-        file = std::fopen(path, "w");
-        if (!file) {
+            return nullptr;
+        FILE *f = std::fopen(path, "w");
+        if (!f) {
             std::perror(path);
             std::exit(1);
         }
+        return f;
+    }
+
+    void start()
+    {
+        pc_file = open_log("LINUX_TEST_PC");
+        if (pc_file)
+            std::fputs("through_clock\tpc\twords\n", pc_file);
+        file = open_log("LINUX_TEST_PROFILE");
+        if (!file)
+            return;
         std::fputs("clocks\tretired\tpaired\trun\tstack\tjump\tarithmetic\tsequence\tmemory\tport"
                    "\tredirect\tload_use\tredirect_empty\tfetch_empty\tsleep\twalks\twalking"
                    "\td_refills\ti_refills\tl2_reads\tl2_writes\tl2_misses\tl2_writebacks\tconsole\n", file);
@@ -109,6 +126,12 @@ struct Profile {
 
     void mark(const Vkv260_c33_linux___024root &r, const char *label)
     {
+        if (pc_file) {
+            for (const auto &it : pcs)
+                std::fprintf(pc_file, "%llu\t%08x\t%llu\n", clocks, it.first, it.second);
+            pcs.clear();
+            std::fflush(pc_file);
+        }
         if (!file)
             return;
         std::fprintf(file, "%llu\t%llu\t%llu", clocks, retired, paired);
@@ -234,13 +257,19 @@ struct Sim {
     void clock()
     {
         ddr_before_edge();
-        if (profile.file)
+        if (profile.active())
             profile.before(*top.rootp);
         top.clk = 1;
         top.eval();
-        if (profile.file && top.retire_valid) {
+        if (profile.active() && top.retire_valid) {
+            bool pair = top.rootp->kv260_c33_linux__DOT__core__DOT__retire_pair;
             ++profile.retired;
-            profile.paired += top.rootp->kv260_c33_linux__DOT__core__DOT__retire_pair;
+            profile.paired += pair;
+            if (profile.pc_file) {
+                ++profile.pcs[top.retire_pc];
+                if (pair)
+                    ++profile.pcs[top.retire_pc - 2];
+            }
         }
         ++clocks;
         ddr_after_edge();
@@ -783,7 +812,7 @@ int main(int argc, char **argv)
                 if (!(v & 0x100))
                     break;
                 std::fputc(int(v & 0xff), stdout);
-                if (s.profile.file)
+                if (s.profile.active())
                     s.profile.console(*s.top.rootp, v & 0xff);
                 // FB-CHECK on the console: compare the framebuffer now.
                 static const char marker[] = "FB-CHECK";
@@ -822,10 +851,13 @@ int main(int argc, char **argv)
         }
     }
     std::fflush(stdout);
-    if (s.profile.file) {
+    if (s.profile.active()) {
         s.profile.mark(*s.top.rootp, stop);
-        std::fclose(s.profile.file);
-        s.profile.file = nullptr;
+        if (s.profile.file)
+            std::fclose(s.profile.file);
+        if (s.profile.pc_file)
+            std::fclose(s.profile.pc_file);
+        s.profile.file = s.profile.pc_file = nullptr;
     }
     std::fprintf(stderr, "\nlinux-test: stopped (%s) after %llu clocks, %u AXI errors\n", stop,
                  (unsigned long long)s.clocks, s.lite_read(C33_REG_AXI_ERRORS));
