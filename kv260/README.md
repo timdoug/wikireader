@@ -822,6 +822,37 @@ instead of 5.88 ms, 32-bit fills 2.96 ms instead of 16.69 ms. The
 32-bit test is an offscreen surface. The desktop still uses RGB565.
 Forcing the capability bit off also passed all the pixel checks.
 
+The pixel build adds `blend565` for opaque text and `addsat.b` for A8
+masks. Pixman checks `AT_HWCAP` when it initializes its fast paths.
+Older systems keep the cached blends. For disjoint, left-to-right
+A8 glyphs with a solid source and matching coordinates, Pixman can
+draw straight into the 565 destination. Combining marks, overlapping
+boxes and runs clipped by the mask still use a temporary mask.
+
+On the 190 MHz board the installed package took 46 ns/pixel over
+both backgrounds. The same binary with hardware capabilities masked
+off took 114 and 284 ns/pixel. A row of 24 separated 8×12 glyphs took
+233 µs, down from 1,242 µs with the fallback. For overlapping glyphs
+the times were 503 and 1,602 µs. Both paths passed the pixel reference,
+405,504 A8 byte checks, narrow stems at widths 1 through 17, and
+clipped, overlapping and translated glyph tests.
+
+We switched only Xorg's Pixman library on the new bitstream and ran
+the local Dillo discussion benchmark above. These times include the
+browser, Xorg and the synchronization round trip. They exclude
+physical input and display scanout.
+
+| Comments | Page Down before → after (ms) | Wheel down before → after (ms) |
+| ---: | ---: | ---: |
+| 160 | 69.8–71.4 → 47.0–48.3 | 32.7–33.1 → 26.8–26.9 |
+| 480 | 69.7 → 49.0 | 32.9 → 29.0 |
+
+Each measurement is the median of three actions. Ranges cover two
+runs. The first Page Down during loading took 111 ms on the 160-comment
+page. The viewport hashes matched across all 12 page and scroll
+positions compared. The last visible update on the 480-comment
+page still took about ten seconds.
+
 The same build produces `move-bench`. Run it with `DISPLAY=:0` on the
 desktop or as the only client with `startx /move-bench`. It moves a
 patterned child inside a fixed, unmanaged window. This isolates Xorg's

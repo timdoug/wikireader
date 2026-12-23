@@ -1,0 +1,66 @@
+Subject: [PATCH] glyph: draw disjoint A8 glyphs directly on 565 destinations
+
+If every pixel can belong to at most one glyph, the intermediate A8
+mask has exactly that glyph's coverage. Draw it with Pixman's existing
+glyph compositor. Require a solid source, matching mask and destination
+origins and a left-to-right run that fits entirely inside the mask.
+Keep mask accumulation for overlapping, clipped or reordered runs.
+
+diff --git a/pixman/pixman-glyph.c b/pixman/pixman-glyph.c
+--- a/pixman/pixman-glyph.c
++++ b/pixman/pixman-glyph.c
+@@ -616,6 +616,33 @@
+ out:
+     if (white_img)
+ 	pixman_image_unref (white_img);
++}
++
++/* With OVER and disjoint A8 glyphs a temporary mask can only
++ * contain one glyph's coverage per pixel. Require the entire run
++ * inside the mask rectangle. The destination clip still applies.
++ */
++static pixman_bool_t
++disjoint_a8 (int32_t x, int32_t y, int32_t width, int32_t height,
++             int n_glyphs, const pixman_glyph_t *glyphs)
++{
++    int64_t right = x;
++    int i;
++
++    for (i = 0; i < n_glyphs; ++i)
++    {
++	const glyph_t *g = glyphs[i].glyph;
++	int64_t left = (int64_t)glyphs[i].x - g->origin_x;
++	int64_t top = (int64_t)glyphs[i].y - g->origin_y;
++
++	if (g->image->bits.format != PIXMAN_a8 || left < right || top < y)
++	    return FALSE;
++	right = left + g->image->bits.width;
++	if (right > (int64_t)x + width ||
++	    top + g->image->bits.height > (int64_t)y + height)
++	    return FALSE;
++    }
++    return TRUE;
+ }
+ 
+ /* Conceptually, for each glyph, (white IN glyph) is PIXMAN_OP_ADDed to an
+@@ -656,6 +683,20 @@
+ {
+     pixman_image_t *mask;
+ 
++    if (op == PIXMAN_OP_OVER && mask_format == PIXMAN_a8 &&
++	src->type == SOLID && !src->common.alpha_map && !src->common.have_clip_region &&
++	dest->type == BITS && !dest->common.alpha_map &&
++	(dest->bits.format == PIXMAN_r5g6b5 || dest->bits.format == PIXMAN_b5g6r5) &&
++	!dest->bits.read_func && !dest->bits.write_func && dest->bits.dither == PIXMAN_DITHER_NONE &&
++	mask_x == dest_x && mask_y == dest_y &&
++	width > 0 && height > 0 && n_glyphs > 0 &&
++	mask_x <= INT32_MAX - width && mask_y <= INT32_MAX - height &&
++	disjoint_a8 (mask_x, mask_y, width, height, n_glyphs, glyphs))
++    {
++	pixman_composite_glyphs_no_mask (op, src, dest, 0, 0, 0, 0, cache, n_glyphs, glyphs);
++	return;
++    }
++
+     if (!(mask = pixman_image_create_bits (mask_format, width, height, NULL, -1)))
+ 	return;
+ 

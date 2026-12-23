@@ -1,0 +1,223 @@
+Subject: [PATCH] fast-path: use packed pixels for C33 text and mask composition
+
+Use the optional C33 register operations for opaque solid OVER A8
+onto RGB565 and BGR565, plus saturating ADD on A8 masks. Load and
+store only the requested pixels, including on narrow stems. Keep
+the scalar and cached paths for older bitstreams and translucent
+pens. Query AT_HWCAP once when the fast paths are initialized.
+
+diff --git a/pixman/pixman-fast-path.c b/pixman/pixman-fast-path.c
+--- a/pixman/pixman-fast-path.c
++++ b/pixman/pixman-fast-path.c
+@@ -33,6 +33,10 @@
+ #ifndef HWCAP_C33_FILL
+ #define HWCAP_C33_FILL 2
+ #endif
++#ifndef HWCAP_C33_PIXEL
++#define HWCAP_C33_PIXEL 16
++#endif
++static unsigned long c33_caps;
+ #endif
+ #include "pixman-private.h"
+ #include "pixman-combine32.h"
+@@ -533,6 +537,90 @@
+     }
+ }
+ 
++#ifdef __c33mmu__
++typedef uint16_t c33_half __attribute__ ((__may_alias__));
++typedef uint32_t c33_word __attribute__ ((__may_alias__));
++
++/* A8 rows can start at any byte. Load only bytes inside the span. */
++static force_inline uint32_t
++c33_mask4 (const uint8_t *p)
++{
++    if (((uintptr_t)p & 3) == 0)
++	return *(const c33_word *)p;
++    if (((uintptr_t)p & 1) == 0)
++	return *(const c33_half *)p | ((uint32_t)*(const c33_half *)(p + 2) << 16);
++    return p[0] | (*(const c33_half *)(p + 1) << 8) | ((uint32_t)p[3] << 24);
++}
++
++/* Keep ALR setup and its uses together. Multiplication, including
++ * implicit address arithmetic, may otherwise overwrite the pen.
++ * Use .short for toolchains predating the two new mnemonics.
++ */
++static force_inline uint32_t
++c33_pair (uint32_t color, uint32_t dst, uint32_t mask)
++{
++    register uint32_t d __asm__ ("r6") = dst;
++    register uint32_t m __asm__ ("r8") = mask;
++    __asm__ ("ld.w %%alr,%2\n\t.short 0x0386" : "+r" (d) : "r" (m), "r" (color) : "alr");
++    return d;
++}
++
++static force_inline void
++c33_blend4 (uint32_t color, c33_word *dst, uint32_t masks)
++{
++    register uint32_t d0 __asm__ ("r6") = dst[0];
++    register uint32_t d1 __asm__ ("r7") = dst[1];
++    register uint32_t m0 __asm__ ("r8") = masks;
++    register uint32_t m1 __asm__ ("r9") = masks >> 16;
++    __asm__ ("ld.w %%alr,%4\n\t.short 0x0386\n\t.short 0x0397"
++	 : "+r" (d0), "+r" (d1) : "r" (m0), "r" (m1), "r" (color) : "alr");
++    dst[0] = d0;
++    dst[1] = d1;
++}
++
++static noinline void
++c33_over_565 (uint32_t color, const uint8_t *mask_line, int mask_stride,
++              uint16_t *dst_line, int dst_stride, int width, int height)
++{
++    while (height--)
++    {
++	uint16_t *dst = dst_line;
++	const uint8_t *mask = mask_line;
++	int w = width;
++
++	if ((uintptr_t)dst & 2)
++	{
++	    *dst = c33_pair (color, *dst, *mask);
++	    ++mask;
++	    ++dst;
++	    --w;
++	}
++	while (w >= 4)
++	{
++	    uint32_t masks = c33_mask4 (mask);
++
++	    if (masks)
++		c33_blend4 (color, (c33_word *)dst, masks);
++	    dst += 4;
++	    mask += 4;
++	    w -= 4;
++	}
++	if (w >= 2)
++	{
++	    c33_word *pair = (c33_word *)dst;
++	    *pair = c33_pair (color, *pair, mask[0] | (mask[1] << 8));
++	    mask += 2;
++	    dst += 2;
++	}
++	if (w & 1)
++	    *dst = c33_pair (color, *dst, *mask);
++
++	mask_line += mask_stride;
++	dst_line += dst_stride;
++    }
++}
++#endif
++
+ static void
+ fast_composite_over_n_8_0565 (pixman_implementation_t *imp,
+                               pixman_composite_info_t *info)
+@@ -553,6 +641,14 @@
+ 
+     PIXMAN_IMAGE_GET_LINE (dest_image, dest_x, dest_y, uint16_t, dst_stride, dst_line, 1);
+     PIXMAN_IMAGE_GET_LINE (mask_image, mask_x, mask_y, uint8_t, mask_stride, mask_line, 1);
++
++#ifdef __c33mmu__
++    if (srca == 0xff && width > 0 && (c33_caps & HWCAP_C33_PIXEL))
++    {
++	c33_over_565 (src, mask_line, mask_stride, dst_line, dst_stride, width, height);
++	return;
++    }
++#endif
+ 
+     /* A cheap sample avoids the lookup cost over most photographs.
+      * Every lookup still checks the actual destination pixel.
+@@ -821,6 +917,51 @@
+     }
+ }
+ 
++#ifdef __c33mmu__
++static force_inline uint32_t
++c33_add (uint32_t dst, uint32_t src)
++{
++    register uint32_t d __asm__ ("r6") = dst;
++    register uint32_t s __asm__ ("r13") = src;
++    __asm__ (".short 0x03d6" : "+r" (d) : "r" (s));
++    return d;
++}
++
++static noinline void
++c33_add_8 (const uint8_t *src_line, int src_stride, uint8_t *dst_line,
++           int dst_stride, int width, int height)
++{
++    while (height--)
++    {
++	const uint8_t *src = src_line;
++	uint8_t *dst = dst_line;
++	int w = width;
++
++	while ((uintptr_t)dst & 3)
++	{
++	    *dst = c33_add (*dst, *src++);
++	    ++dst;
++	    --w;
++	}
++	while (w >= 4)
++	{
++	    c33_word *word = (c33_word *)dst;
++	    *word = c33_add (*word, c33_mask4 (src));
++	    src += 4;
++	    dst += 4;
++	    w -= 4;
++	}
++	while (w--)
++	{
++	    *dst = c33_add (*dst, *src++);
++	    ++dst;
++	}
++	src_line += src_stride;
++	dst_line += dst_stride;
++    }
++}
++#endif
++
+ static void
+ fast_composite_add_8_8 (pixman_implementation_t *imp,
+ 			pixman_composite_info_t *info)
+@@ -835,6 +976,14 @@
+ 
+     PIXMAN_IMAGE_GET_LINE (src_image, src_x, src_y, uint8_t, src_stride, src_line, 1);
+     PIXMAN_IMAGE_GET_LINE (dest_image, dest_x, dest_y, uint8_t, dst_stride, dst_line, 1);
++
++#ifdef __c33mmu__
++    if (width >= 4 && (c33_caps & HWCAP_C33_PIXEL))
++    {
++	c33_add_8 (src_line, src_stride, dst_line, dst_stride, width, height);
++	return;
++    }
++#endif
+ 
+     while (height--)
+     {
+@@ -2204,7 +2353,7 @@
+     uint32_t v32 = v | (uint32_t)v << 16;
+     int i;
+ #ifdef __c33mmu__
+-    pixman_bool_t bulk = width >= 64 && (getauxval (AT_HWCAP) & HWCAP_C33_FILL);
++    pixman_bool_t bulk = width >= 64 && (c33_caps & HWCAP_C33_FILL);
+ #endif
+ 
+     dst = dst + y * short_stride + x;
+@@ -2252,7 +2401,7 @@
+ {
+     int i;
+ #ifdef __c33mmu__
+-    pixman_bool_t bulk = width >= 32 && (getauxval (AT_HWCAP) & HWCAP_C33_FILL);
++    pixman_bool_t bulk = width >= 32 && (c33_caps & HWCAP_C33_FILL);
+ #endif
+ 
+     bits = bits + y * stride + x;
+@@ -3437,6 +3586,9 @@
+ {
+     pixman_implementation_t *imp = _pixman_implementation_create (fallback, c_fast_paths);
+ 
++#ifdef __c33mmu__
++    c33_caps = getauxval (AT_HWCAP);
++#endif
+     imp->fill = fast_path_fill;
+     imp->iter_info = fast_iters;
+ 

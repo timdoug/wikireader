@@ -87,6 +87,48 @@ static int check(pixman_image_t *dst, pixman_image_t *m, int bgr)
     return 0;
 }
 
+/* Cover one- to three-pixel stems, the aligned body and every tail.
+ * The A8 mask and 565 pixels have independent starting alignments. */
+static int stems(void)
+{
+    enum { STRIDE = 20, ROWS = 4, SIZE = STRIDE * ROWS };
+    uint8_t coverage[SIZE] __attribute__((aligned(4)));
+    uint16_t dst[SIZE] __attribute__((aligned(4)));
+    pixman_image_t *src = solid(0xd1, 0x71, 0x1c, 255);
+    pixman_image_t *m = pixman_image_create_bits(PIXMAN_a8, STRIDE, ROWS,
+                                                  (uint32_t *)coverage, STRIDE);
+    pixman_image_t *d = pixman_image_create_bits(PIXMAN_r5g6b5, STRIDE, ROWS,
+                                                  (uint32_t *)dst, STRIDE * 2);
+    for (int i = 0; i < SIZE; ++i)
+        coverage[i] = i * 13;
+    for (int mx = 0; mx < 4; ++mx) {
+        for (int dx = 0; dx < 2; ++dx) {
+            for (int w = 1; w <= STRIDE - 3; ++w) {
+                for (int i = 0; i < SIZE; ++i)
+                    dst[i] = i * 731;
+                pixman_image_composite32(PIXMAN_OP_OVER, src, m, d, 0, 0,
+                                         mx, 0, dx, 0, w, ROWS);
+                for (int i = 0; i < SIZE; ++i) {
+                    int x = i % STRIDE;
+                    uint16_t expected = i * 731;
+                    if (x >= dx && x < dx + w)
+                        expected = reference(expected, coverage[i - dx + mx],
+                                             0xd1, 0x71, 0x1c, 255);
+                    if (dst[i] != expected) {
+                        fprintf(stderr, "stem mx=%d dx=%d w=%d at %d got %04x expected %04x\n",
+                                mx, dx, w, i, dst[i], expected);
+                        return 1;
+                    }
+                }
+            }
+        }
+    }
+    pixman_image_unref(src);
+    pixman_image_unref(m);
+    pixman_image_unref(d);
+    return 0;
+}
+
 static int64_t ns(void)
 {
     struct timespec t;
@@ -177,6 +219,80 @@ static int masks(void)
     return 0;
 }
 
+/* Render the same glyphs with separated, touching, overlapping,
+ * clipped, and translated mask boxes. Use an independent saturating
+ * mask and a single OVER for the reference, including at intersections. */
+static int glyphs(void)
+{
+    enum { GW = 8, GH = 12, COUNT = 24, RUNS = 100 };
+    uint8_t glyph[GW * GH] __attribute__((aligned(4)));
+    pixman_glyph_t run[COUNT];
+    pixman_glyph_cache_t *cache = pixman_glyph_cache_create();
+    pixman_glyph_cache_freeze(cache);
+    for (int i = 0; i < GW * GH; ++i)
+        glyph[i] = i % 3 == 0 ? 0 : random_word();
+    pixman_image_t *a = pixman_image_create_bits(PIXMAN_a8, GW, GH, (uint32_t *)glyph, GW);
+    const void *key = pixman_glyph_cache_insert(cache, a, glyph, 2, 3, a);
+    if (!key) return 1;
+    pixman_image_t *d = pixman_image_create_bits(PIXMAN_r5g6b5, W, H, (uint32_t *)pixels, W * 2);
+    pixman_image_t *ink = solid(13, 103, 70, 255);
+    pixman_region32_t region;
+    pixman_region32_init_rect(&region, 5, 2, W - 14, H - 4);
+    pixman_image_set_clip_region32(d, &region);
+    pixman_region32_fini(&region);
+    for (int test = 0; test < 10; ++test) {
+        int pitch = test == 0 ? 10 : test == 1 ? 8 : test == 2 ? 6 : 9;
+        int mx = test == 3 ? 6 : test == 4 ? -2 : 0;
+        int my = test == 5 ? 4 : 0;
+        int dx = mx + (test == 6 ? 7 : 0), dy = my + (test == 7 ? -1 : 0);
+        int w = test == 8 ? 125 : W, h = test == 9 ? 10 : H;
+        for (int i = 0; i < N; ++i) {
+            pixels[i] = want[i] = random_word();
+            mask[i] = 0;
+        }
+        for (int i = 0; i < COUNT; ++i) {
+            int left = 2 + i * pitch, top = 1 + i % 5;
+            run[i] = (pixman_glyph_t){left + 2, top + 3, key};
+            for (int y = 0; y < GH; ++y) {
+                for (int x = 0; x < GW; ++x) {
+                    int u = left + x - mx, v = top + y - my;
+                    int col = dx + u, row = dy + v;
+                    if (u < 0 || u >= w || v < 0 || v >= h ||
+                        col < 5 || col >= W - 9 || row < 2 || row >= H - 2)
+                        continue;
+                    int off = row * W + col;
+                    int sum = mask[off] + glyph[y * GW + x];
+                    mask[off] = sum > 255 ? 255 : sum;
+                }
+            }
+        }
+        pixman_composite_glyphs(PIXMAN_OP_OVER, ink, d, PIXMAN_a8, 0, 0,
+                                mx, my, dx, dy, w, h, cache, COUNT, run);
+        for (int i = 0; i < N; ++i) {
+            uint16_t value = reference(want[i], mask[i], 13, 103, 70, 255);
+            if (pixels[i] != value) {
+                fprintf(stderr, "glyph run %d at %d got %04x expected %04x\n",
+                        test, i, pixels[i], value);
+                return 1;
+            }
+        }
+        if (test < 3) {
+            int64_t start = ns();
+            for (int i = 0; i < RUNS; ++i)
+                pixman_composite_glyphs(PIXMAN_OP_OVER, ink, d, PIXMAN_a8, 0, 0,
+                                        mx, my, dx, dy, w, h, cache, COUNT, run);
+            printf("glyphs %d at pitch %d %lld us/run\n", COUNT, pitch,
+                   (long long)((ns() - start) / RUNS / 1000));
+        }
+    }
+    pixman_glyph_cache_thaw(cache);
+    pixman_glyph_cache_destroy(cache);
+    pixman_image_unref(a);
+    pixman_image_unref(d);
+    pixman_image_unref(ink);
+    return 0;
+}
+
 /* Check both sides of the short-fill threshold, all initial byte
  * alignments permitted by each format and a stride with shifting
  * line alignment. Also check the untouched padding and outer rows. */
@@ -237,5 +353,5 @@ int main(void)
         pixman_image_unref(dst);
     }
     pixman_image_unref(m);
-    return masks() || fills();
+    return stems() || masks() || glyphs() || fills();
 }
