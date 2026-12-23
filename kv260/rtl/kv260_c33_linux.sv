@@ -762,7 +762,6 @@ module kv260_c33_linux #(
 
             if (s_axi_arvalid && !s_axi_rvalid && !s_axi_arready) begin
                 s_axi_arready <= 1;
-                s_axi_rvalid <= 1;
                 case (s_axi_araddr[15:2])
                     14'h0000: s_axi_rdata <= 32'h4c333343;  // "C33L"
                     14'h0001: s_axi_rdata <= {26'b0, fwd_hold, stop_irq_enable,
@@ -793,7 +792,11 @@ module kv260_c33_linux #(
                     default: s_axi_rdata <= 0;
                 endcase
             end
-            if (s_axi_rvalid && s_axi_rready)
+            // ARREADY is registered. Present the response only after
+            // the address handshake, then hold it through backpressure.
+            if (s_axi_arready)
+                s_axi_rvalid <= 1;
+            else if (s_axi_rvalid && s_axi_rready)
                 s_axi_rvalid <= 0;
         end
     end

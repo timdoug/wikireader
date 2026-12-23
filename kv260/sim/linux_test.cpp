@@ -291,13 +291,16 @@ struct Sim {
         top.s_axi_arvalid = 1;
         top.s_axi_rready = 1;
         for (unsigned i = 0; i < 64; ++i) {
+            // Sample both handshakes on the same edge. Leaving ARVALID
+            // high across the return can issue another read during idle
+            // clocks and strand its response until the next transaction.
             bool accepted = top.s_axi_arready;
+            bool answered = top.s_axi_rvalid;
+            uint32_t v = top.s_axi_rdata;
             clock();
             if (accepted)
                 top.s_axi_arvalid = 0;
-            if (top.s_axi_rvalid) {
-                uint32_t v = top.s_axi_rdata;
-                clock();
+            if (answered) {
                 top.s_axi_rready = 0;
                 return v;
             }
@@ -456,6 +459,35 @@ struct Sim {
     // The last tag is write-through and must also be visible in DDR.
     bool test_evictions()
     {
+        // Exercise the registered address handshake and a delayed RREADY.
+        top.s_axi_araddr = C33_REG_ID;
+        top.s_axi_arvalid = 1;
+        clock();
+        if (!top.s_axi_arready || top.s_axi_rvalid) {
+            std::fprintf(stderr, "linux-test: AXI-Lite read address handshake failed\n");
+            return 1;
+        }
+        clock();
+        top.s_axi_arvalid = 0;
+        top.s_axi_araddr = C33_REG_STATUS;
+        for (unsigned i = 0; i < 4; ++i) {
+            if (!top.s_axi_rvalid || top.s_axi_rdata != C33_ID) {
+                std::fprintf(stderr, "linux-test: AXI-Lite response wasn't held\n");
+                return 1;
+            }
+            clock();
+        }
+        top.s_axi_rready = 1;
+        clock();
+        top.s_axi_rready = 0;
+        // Leave a gap after reading one register and then read a
+        // different one. Check for a spurious outstanding response.
+        lite_read(C33_REG_STATUS);
+        clock();
+        if (top.s_axi_arvalid || top.s_axi_rvalid || lite_read(C33_REG_ID) != C33_ID) {
+            std::fprintf(stderr, "linux-test: unexpected AXI-Lite read after idle\n");
+            return 1;
+        }
         constexpr unsigned tags = 12, bytes = 128;
         auto addr = [](unsigned tag) { return 0x8000u + (tag << 18); };
         uint8_t model[tags][bytes];
