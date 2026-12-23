@@ -14,6 +14,16 @@
 #include <asm/page.h>
 #include <asm/c33-mmu.h>
 
+/* A short, fixed-length sequence of stores lets GCC eliminate the
+ * words immediately overwritten in __init_single_page(). */
+#define mm_zero_struct_page(pp) do {					\
+	unsigned long *__p = (void *)(pp);				\
+	BUILD_BUG_ON(sizeof(struct page) % sizeof(*__p));		\
+	_Pragma("GCC unroll 16")					\
+	for (unsigned int __i = 0; __i < sizeof(struct page) / sizeof(*__p); __i++) \
+		__p[__i] = 0;						\
+} while (0)
+
 #define PGDIR_SHIFT		22
 #define PGDIR_SIZE		(_AC(1, UL) << PGDIR_SHIFT)
 #define PGDIR_MASK		(~(PGDIR_SIZE - 1))

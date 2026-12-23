@@ -1,0 +1,33 @@
+Subject: [PATCH] mm: let the architecture provide mm_zero_struct_page
+
+Honor the override described by the comment in mm.h. A C33 MMU kernel
+built for size calls memset for every page descriptor, then overwrites
+most of the words. The architecture can instead make those stores
+visible to the optimizer. Keep the defaults on other architectures.
+
+diff --git a/include/linux/mm.h b/include/linux/mm.h
+--- a/include/linux/mm.h
++++ b/include/linux/mm.h
+@@ -127,12 +127,8 @@
+ #define mm_forbids_zeropage(X)	(0)
+ #endif
+ 
+-/*
+- * On some architectures it is expensive to call memset() for small sizes.
+- * If an architecture decides to implement their own version of
+- * mm_zero_struct_page they should wrap the defines below in a #ifndef and
+- * define their own version of this macro in <asm/pgtable.h>
+- */
++/* Architectures can provide their own clear in <asm/pgtable.h>. */
++#ifndef mm_zero_struct_page
+ #if BITS_PER_LONG == 64
+ /* This function must be updated when the size of struct page grows above 96
+  * or reduces below 56. The idea that compiler optimizes out switch()
+@@ -179,6 +175,7 @@
+ #else
+ #define mm_zero_struct_page(pp)  ((void)memset((pp), 0, sizeof(struct page)))
+ #endif
++#endif /* mm_zero_struct_page */
+ 
+ /*
+  * Default maximum number of active map areas, this limits the number of vmas

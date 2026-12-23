@@ -12,6 +12,9 @@ patch may build on an earlier one. The directories say what each is:
 - `features/`: optional generic features: no-MMU memory locking, `msync`
   and `madvise` contracts, one-bit drawing for DRM's panic screen and log
   client.
-- `perf/`: performance choices for this board: lazy VT device
-  registration and the FAT cluster-chain walk, each measured in
-  `../README.md`.
+- `perf/` covers lazy VT device registration and the FAT cluster-chain
+  walk measured in `../README.md`. Patch 0051 also lets the C33 MMU port
+  clear page descriptors with inline word stores. GCC can remove stores
+  to fields that `__init_single_page` immediately assigns. With 256 MiB
+  of guest RAM, this reduced boot through the first shell command from
+  61.26 to 58.52 million clocks in the KV260 Verilator model at 140 MHz.
