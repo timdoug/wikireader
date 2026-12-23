@@ -363,6 +363,17 @@ module primer_ddr3_test #(parameter integer INDEX_BITS = 10, parameter SAME_CLOC
             wait (dut.ahead_state == dut.P_VALID);
             fill_pair({line_address(17), 4'd4}, {line_address(17), 4'd14}, 1);
             fill_pair({line_address(19), 4'd0}, 25'd51, 0);
+            // Train a descending stream with two misses. Both remaining
+            // sublines should be ready, then stop at the lower boundary.
+            data_word({line_address(11), 4'd12}, 0, 0);
+            data_word({line_address(10), 4'd8}, 0, 0);
+            wait (dut.ahead_state == dut.P_VALID);
+            data_word({line_address(9), 4'd4}, 0, 1);
+            data_word({line_address(8), 4'd0}, 0, 1);
+            repeat (30) @(posedge clk);
+            if (dut.ahead_state != dut.P_NONE)
+                $fatal(1, "Reverse read ahead crossed a 64-byte boundary");
+            $display("Descending read ahead and lower boundary matched");
             $display("Back-to-back loads during demand and prefetched fills matched");
             $display("Data read ahead, store cancellation and 64-byte boundary matched");
             $finish;

@@ -102,11 +102,18 @@ module primer_ddr3_cache #(
     reg [LINE_BITS-1:0] fill_line;
     reg fill_for_data, fill_from_ahead;
     reg [INDEX_BITS-1:0] clear_index;
+    reg [7:0] last_data;
+    reg last_valid;
     wire engine_owns_port = engine == E_WRITE || engine == E_PROBE || engine == E_CLEAR;
     wire fill_pending = engine != E_IDLE;
     wire [INDEX_BITS-1:0] fill_index = fill_line[INDEX_BITS-1:0];
     wire [LINE_BITS-1:0] next_line = fill_line + {{(LINE_BITS-1){1'b0}}, 1'b1};
 
+    // Page offsets suffice for a direction hint. Always construct
+    // the speculative address from the actual fill and check its tag.
+    wire backward = last_valid && last_data == next_line[7:0];
+    wire can_prefetch = backward ? (|fill_line[1:0]) : !(&fill_line[1:0]);
+    wire [1:0] next_subline = backward ? fill_line[1:0] - 2'd1 : next_line[1:0];
     reg b_pending, b_write;
     reg [1:0] b_state, b_size;
     reg [LINE_BITS+3:0] b_addr;
@@ -317,6 +324,8 @@ module primer_ddr3_cache #(
             ahead_state <= P_NONE;
             ahead_cancelled <= 0;
             victim_valid <= 0;
+            last_valid <= 0;
+            last_data <= 0;
             video_state <= V_NONE;
             video_second <= 0;
             video_discard <= 0;
@@ -436,10 +445,13 @@ module primer_ddr3_cache #(
             // An L2 hit can arrive while the core uses the current line.
             // Stay inside the line so a speculative read can't miss in
             // the next L2 set or cross the end of guest RAM.
-            if (DATA_PREFETCH && engine == E_WRITE && fill_for_data &&
-                ahead_state != P_FLIGHT && !(&fill_line[1:0])) begin
-                ahead_state <= P_WANTED;
-                ahead_line <= next_line;
+            if (DATA_PREFETCH && engine == E_WRITE && fill_for_data) begin
+                last_data <= fill_line[7:0];
+                last_valid <= 1;
+                if (ahead_state != P_FLIGHT && can_prefetch) begin
+                    ahead_state <= P_WANTED;
+                    ahead_line <= {fill_line[LINE_BITS-1:2], next_subline};
+                end
             end
             if (send_ahead)
                 ahead_state <= P_FLIGHT;

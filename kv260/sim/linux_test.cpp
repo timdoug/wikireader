@@ -161,6 +161,8 @@ struct Sim {
     uint64_t clocks = 0;
     unsigned ddr_latency = 0;
     bool stall_beats = false;
+    uint64_t read_commands = 0, last_read = 0;
+    unsigned last_beats = 0;
     uint8_t *ram = nullptr;
     struct Read { uint64_t due; uint64_t addr; unsigned beats; };
     std::deque<Read> reads;
@@ -211,6 +213,9 @@ struct Sim {
                 std::fprintf(stderr, "linux-test: AXI read across a 4 KiB boundary\n");
                 std::exit(1);
             }
+            ++read_commands;
+            last_read = t.m_axi_araddr;
+            last_beats = t.m_axi_arlen + 1;
             reads.push_back({clocks + ddr_latency, uint64_t(t.m_axi_araddr), unsigned(t.m_axi_arlen) + 1});
         }
         if (t.m_axi_bvalid && t.m_axi_bready)
@@ -534,6 +539,53 @@ struct Sim {
         return true;
     }
 
+    // Miss on an odd set after reading the next higher set. The even
+    // half of the returned burst must preserve resident lines and dirty
+    // victims. Vary both the requested beat and DDR backpressure.
+    bool test_descending(unsigned start)
+    {
+        constexpr unsigned tags = 12, bytes = 256;
+        auto base = [start](unsigned t) { return start + (t << 18); };
+        uint8_t model[tags][bytes];
+        for (unsigned tag = 0; tag < tags; ++tag) {
+            for (unsigned i = 0; i < bytes; ++i)
+                model[tag][i] = uint8_t(29 * tag + i);
+            std::memcpy(ram + base(tag), model[tag], bytes);
+        }
+        auto check = [&](unsigned tag, unsigned offset, unsigned size) {
+            uint8_t actual[bytes];
+            window_read(base(tag) + offset, actual, size);
+            if (!std::memcmp(actual, model[tag] + offset, size))
+                return true;
+            std::fprintf(stderr, "descending read failed at %#x\n", base(tag) + offset);
+            return false;
+        };
+        auto dirty = [&](unsigned tag, unsigned offset) {
+            model[tag][offset] ^= 0xff;
+            window_write(base(tag) + offset, model[tag] + offset, 1);
+        };
+        for (unsigned tag = 0; tag < tags; ++tag) {
+            if (tag < 5)
+                dirty(tag, tag + 1);
+            if (!check(tag, 128, 4))
+                return false;
+            const auto before = read_commands;
+            if (!check(tag, 64 + 16 * (tag % 4), 4))
+                return false;
+            if (read_commands != before + 1 || last_read != ram_physical + base(tag) || last_beats != 8) {
+                std::fprintf(stderr, "missing reverse pair at %#x\n", base(tag));
+                return false;
+            }
+            dirty(tag, 80 + tag);
+            if (tag == 0 && !check(tag, 0, 16))
+                return false;
+        }
+        for (unsigned tag = 0; tag < tags; ++tag)
+            if (!check(tag, 0, bytes))
+                return false;
+        return true;
+    }
+
     // Check each direction against ordinary word transfers so matching
     // errors in the two address sequences can't cancel each other out.
     int test_window()
@@ -577,8 +629,10 @@ struct Sim {
                 }
             }
         }
+        if (!test_descending(0x1000f80u))
+            return 1;
         stall_beats = true;
-        if (!test_evictions())
+        if (!test_evictions() || !test_descending(0x1803f00u))
             return 1;
         if (lite_read(C33_REG_AXI_ERRORS)) {
             std::fprintf(stderr, "window test received AXI errors\n");
