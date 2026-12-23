@@ -701,6 +701,23 @@ static void wr(struct c33 *c, uint32_t a, unsigned sz, uint32_t v)
 		c->frontend_code_dirty = true;
 }
 
+/* Expand the 565 background to eight bits per channel and round each
+ * weighted color before adding. The pen is opaque, in ALR[23:0]. */
+static unsigned blend565(unsigned dst, unsigned pen, unsigned a)
+{
+	unsigned out = 0;
+	for (unsigned c = 0; c < 3; c++) {
+		unsigned shift = c == 0 ? 0 : c == 1 ? 5 : 11;
+		unsigned bits = c == 1 ? 6 : 5;
+		unsigned d = (dst >> shift) & ((1u << bits) - 1);
+		unsigned bg = (d << (8 - bits)) | (d >> (2 * bits - 8));
+		unsigned fg = (pen >> (8 * c)) & 255;
+		unsigned mix = (fg * a + 127) / 255 + (bg * (255 - a) + 127) / 255;
+		out |= (mix >> (8 - bits)) << shift;
+	}
+	return out;
+}
+
 /*
  * The instructions of the extended personality (MMU.md 5.7, 7, 8). They sit
  * in encodings every C33 core leaves unassigned, so the decoder reports
@@ -733,6 +750,21 @@ static bool ext_insn(struct c33 *c, uint16_t insn)
 		unsigned shift = (n ? n : 1) * 8;
 
 		c->r[rx] = (c->r[rx] >> shift) | (c->r[ry] << (32 - shift));
+		return true;
+	}
+	if ((insn & 0xffe0u) == 0x0380u) {      /* blend565 %rx,%ry */
+		uint32_t dst = c->r[rx], mask = c->r[ry], pen = c->sr[SR_ALR];
+		c->r[rx] = blend565(dst, pen, mask & 255) |
+			   (blend565(dst >> 16, pen, (mask >> 8) & 255) << 16);
+		return true;
+	}
+	if ((insn & 0xffd0u) == 0x03d0u) {      /* addsat.b %rx,%ry */
+		v = 0;
+		for (unsigned i = 0; i < 32; i += 8) {
+			unsigned sum = ((c->r[rx] >> i) & 255) + ((c->r[ry] >> i) & 255);
+			v |= (sum > 255 ? 255 : sum) << i;
+		}
+		c->r[rx] = v;
 		return true;
 	}
 	if ((insn & 0xffe0u) == 0xbf60u) {      /* fill.w [%ry]+,%rx */
@@ -1407,7 +1439,7 @@ static bool read_sreg(const struct c33 *c, unsigned reg, uint32_t *value)
 			return true;
 		case SR_CPUID:
 			*value = C33_CPUID_ALIGN | C33_CPUID_FILL | C33_CPUID_COPY | C33_CPUID_COPYU |
-				 (c->sr[reg] & 0xffff);
+				 C33_CPUID_PIXEL | (c->sr[reg] & 0xffff);
 			return true;
 		case SR_USP:
 			*value = user ? c->sr[SR_SP] : c->sp_other;

@@ -604,7 +604,7 @@ static void test_align(void)
 	setup(true);
 	put16(KCODE, LD_R_SREG(1, SR_CPUID));
 	step(1);
-	check("CPUID reports alignment, fill.w, copy.w, copyu.w and core 0", c.r[1], 15u << 16);
+	check("CPUID reports alignment, fill, both copies, pixels and core 0", c.r[1], 31u << 16);
 
 	/* Include aliased operands, both ends of the register file and
 	 * nonzero flags. Use bytes as a reference, independent of shifts. */
@@ -801,6 +801,39 @@ static void test_copy_unaligned(void)
 	check("prefixed copyu.w is undefined", c.pc, handler(3));
 }
 
+static void test_pixels(void)
+{
+	static const unsigned sources[] = {8, 9, 13, 15};
+	unsigned mismatches = 0;
+
+	printf("\npacked pixel operations\n");
+	for (unsigned i = 0; i < 4; ++i) {
+		unsigned rs = sources[i];
+		for (unsigned rd = 0; rd < 16; ++rd) {
+			user_insn(0x0300 | rs << 4 | rd);
+			c.r[rd] = 0x0123a55a;
+			c.r[rs] = 0xdeadff00;
+			c.sr[SR_ALR] = 0x7bff0000;
+			c.sr[SR_PSR] |= PSR_Z | PSR_V;
+			c.resv_valid = true;
+			c.resv_line = 0x3000;
+			uint32_t psr = c.sr[SR_PSR];
+			uint32_t want = i < 2 ? (rs == rd ? 0xf800ff00 : 0xf800a55a)
+					      : (rs == rd ? 0xffffff00 : 0xdfd0ff5a);
+			step(1);
+			if (c.r[rd] != want || (rs != rd && c.r[rs] != 0xdeadff00) ||
+			    c.sr[SR_ALR] != 0x7bff0000 || c.sr[SR_PSR] != psr ||
+			    !c.resv_valid || c.resv_line != 0x3000 || c.pc != UVA(PG_CODE) + 2)
+				++mismatches;
+		}
+		user_insn(0xc000);
+		put16(UPA(PG_CODE) + 2, 0x0300 | rs << 4);
+		step(2);
+		check("prefixed pixel instruction is undefined", c.pc, handler(3));
+	}
+	check("all 64 pixel encodings in user mode", mismatches, 0);
+}
+
 static void test_misaligned(void)
 {
 	printf("\nmisaligned access keeps the PE rule\n");
@@ -826,6 +859,7 @@ int main(void)
 	test_fill();
 	test_copy();
 	test_copy_unaligned();
+	test_pixels();
 	test_double_fault();
 	test_misaligned();
 	printf("\n%s (%d failures)\n", fails ? "FAILED" : "all passed", fails);

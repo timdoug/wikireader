@@ -413,7 +413,7 @@ these fields.
 machine         : C33 on AMD Kria KV260
 cpu model       : C33 extended
 MMU             : Sv32
-features        : align1 align2 align3 fill.w copy.w copyu.w
+features        : align1 align2 align3 fill.w copy.w copyu.w blend565 addsat.b
 clock           : 190.00 MHz
 timer clock     : 60.00 MHz
 BogoMIPS        : 120.00
@@ -1346,6 +1346,21 @@ Boot through fast poweroff for the 20 commands took 520,651,611 and
 and running one iteration reduced empty cycles after redirects from
 7,194,639 to 2,461,071. Other stalls absorbed some of that gain.
 Total clocks fell from 114,420,724 to 111,175,330.
+
+The [packed pixel instructions](MMU.md#86-packed-pixels) add a pair of
+RGB565 blends and four saturating byte additions to the C33. Xorg runs
+both through normal C33 instructions. The pixels stay in C33 registers
+and memory. This path doesn't involve a virtqueue, a new buffer shared
+with the host, or an ARM request for each draw.
+
+The routed 190 MHz build with the pixel unit uses 11,997 LUTs (10.24%),
+6,163 registers, 68.5 block RAM tiles, 64 UltraRAMs and 28 DSPs. These
+are totals for the entire design. The net increase over the history
+build was 133 LUTs, 308 registers and 24 DSPs. We ran another physical
+optimization pass on the saved checkpoint with a temporary 0.16 ns
+guard after the first pass missed setup by 0.004 ns. At the original
+constraints all 37,118 endpoints met timing with +0.028 ns setup and
++0.003 ns hold. All 31,655 routable nets were routed.
 
 The 190 MHz board build at `920a4dd2` lets a load use the other L1
 RAM port while a copy writes its destination. A fetch can reuse the

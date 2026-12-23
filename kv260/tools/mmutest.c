@@ -622,6 +622,62 @@ static void test_align(void)
 	check("advertised byte alignment instructions", ok && lo == 0x77665566);
 }
 
+static unsigned over(unsigned dst, unsigned src, unsigned mask)
+{
+	return (src * mask + 127) / 255 + (dst * (255 - mask) + 127) / 255;
+}
+
+static unsigned over565(uint16_t dst, uint32_t pen, uint8_t mask)
+{
+	unsigned r = dst >> 11, g = (dst >> 5) & 63, b = dst & 31;
+	r = over((r << 3) | (r >> 2), (pen >> 16) & 255, mask);
+	g = over((g << 2) | (g >> 4), (pen >> 8) & 255, mask);
+	b = over((b << 3) | (b >> 2), pen & 255, mask);
+	return ((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3);
+}
+
+static void test_pixels(void)
+{
+	if (!(getauxval(AT_HWCAP) & 16))
+		return;
+
+	/* Every pair of byte values, with unrelated sums across lanes. */
+	int ok = 1;
+	for (unsigned i = 0; i < 65536; i += 4) {
+		uint32_t x = (i & 255) * 0x01010101 + 0x03020100;
+		uint32_t y = (i >> 8) * 0x01010101 ^ 0x5afe008f;
+		uint32_t expected = 0;
+		for (unsigned j = 0; j < 32; j += 8) {
+			unsigned v = ((x >> j) & 255) + ((y >> j) & 255);
+			expected |= (v < 255 ? v : 255) << j;
+		}
+		register uint32_t a __asm__("r6") = x;
+		register uint32_t b __asm__("r13") = y;
+		__asm__ volatile (".short 0x03d6" : "+r" (a) : "r" (b));
+		ok &= a == expected;
+	}
+	check("addsat.b saturates each byte independently", ok);
+
+	ok = 1;
+	uint32_t seed = 123;
+	for (unsigned i = 0; i < 4096; i++) {
+		seed = seed * 1664525 + 1013904223;
+		uint32_t pen = seed;
+		seed = seed * 1664525 + 1013904223;
+		uint32_t mask = i * 0x1337ed01;
+		/* Compute the reference before binding call-clobbered registers. */
+		uint32_t expected = over565(seed, pen, mask) |
+				    (over565(seed >> 16, pen, mask >> 8) << 16);
+		register uint32_t dst __asm__("r6") = seed;
+		register uint32_t src __asm__("r8") = mask;
+		uint32_t saved;
+		__asm__ volatile ("ld.w %%alr,%3\n\t.short 0x0386\n\tld.w %1,%%alr"
+				  : "+r" (dst), "=r" (saved) : "r" (src), "r" (pen) : "alr");
+		ok &= dst == expected && saved == pen;
+	}
+	check("blend565 rounds two independent masks and preserves ALR", ok);
+}
+
 static uint32_t *fill_line(uint32_t *base, uint32_t value)
 {
 	register uint32_t *dst __asm__("r6") = base;
@@ -850,6 +906,7 @@ int main(int argc, char **argv)
 
 	check("running in user mode with interrupts on", user_psr(read_psr()));
 	test_align();
+	test_pixels();
 	test_fill();
 	test_copy_line();
 	test_copy_unaligned();

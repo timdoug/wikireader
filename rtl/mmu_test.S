@@ -635,6 +635,29 @@ u_data:
 	jp.d	1f
 	.short	0x079b			/* align3 %r11,%r9 */
 1:
+	/* Pixel pairs and A8 masks. Check ALR forwarding, both register
+	   ports, a load-use hazard, aliasing, and a delayed slot. */
+	xld.w	%r5,UVA(PG_DATA)+0xda0
+	xld.w	%r6,0x594df98a
+	xld.w	%r8,0xadbe80e6
+	xld.w	%r4,0xaaa659ea
+	ld.w	%alr,%r4
+	.short	0x0386			/* blend565 %r6,%r8 */
+	.short	0x0388			/* blend565 %r8,%r8 */
+	ld.w	[%r5],%r8
+	ld.w	%r9,[%r5]
+	.short	0x0396			/* blend565 %r6,%r9 */
+	ld.w	%r13,%r6
+	.short	0x03dd			/* addsat.b %r13,%r13 */
+	.short	0x03d6			/* addsat.b %r6,%r13 */
+	ld.w	%r15,[%r5]
+	jp.d	1f
+	.short	0x03f6			/* addsat.b %r6,%r15 */
+1:	ld.w	[%r5],%r6
+	ld.w	%r6,%alr
+	.short	0xc000,0x0386		/* prefixed forms are undefined */
+	.short	0xc000,0x03d6
+
 	xld.w	%r5,UVA(PG_HOLE)
 	ld.w	%r4,[%r5]		/* cause 2 */
 	ld.w	%r4,[%r5]+		/* cause 2, %r5 unchanged */

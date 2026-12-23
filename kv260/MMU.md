@@ -71,8 +71,8 @@ to user programs through `AT_HWCAP`.
 - Every new instruction uses an encoding that's unassigned on all C33
   cores (PE, STD and ADV). The 546 original encodings were checked
   against `c33-epson-elf-objdump`. The binutils test in
-  `host-tools/toolchain-c33/tests/align.py` checks all 480 byte
-  alignment and line encodings with and without the MMU ELF flag.
+  `host-tools/toolchain-c33/tests/align.py` checks all 544 byte
+  alignment, line and pixel encodings with and without the MMU ELF flag.
 - The new special registers use numbers the PE does not implement. Numbers
   4-7 and 9 are the ADV core's LCO, LSA, LEA, SOR and DP; 12 is
   unassigned; 13 and 14 are already named `%usp` and `%ssp` in binutils.
@@ -535,8 +535,7 @@ the core copies in ascending word order. The transfer isn't atomic.
 ### 8.5 Line copy from an unaligned source
 
 Bit 19 of `%cpuid` advertises `copyu.w`. Linux exposes it as bit 3 of
-`AT_HWCAP` (`HWCAP_C33_COPYU`). With all four optional features, core
-zero reads `0x000f0000`.
+`AT_HWCAP` (`HWCAP_C33_COPYU`).
 
 | Instruction | Encoding | Effect |
 | --- | --- | --- |
@@ -556,6 +555,43 @@ saves the two source lines independently, so the pages can occupy
 unrelated frames. If any part lacks line support, the core checks
 both source fragments and probes the destination before copying
 individual bytes in the direction that preserves the source.
+
+### 8.6 Packed pixels
+
+Bit 20 of `%cpuid` advertises both pixel instructions. Linux exposes
+them as bit 4 of `AT_HWCAP` (`HWCAP_C33_PIXEL`). With all five optional
+features, core zero reads `0x001f0000`.
+
+| Instruction | Encoding | Allowed sources |
+| --- | --- | --- |
+| `blend565 %rd,%rs` | `0x0300 \| rs << 4 \| rd` | `%r8`, `%r9` |
+| `addsat.b %rd,%rs` | `0x0300 \| rs << 4 \| rd` | `%r13`, `%r15` |
+
+Both read the old values of the operands, including when the registers
+coincide. Only the destination GPR changes. They leave PSR, ALR, AHR
+and the load-linked reservation alone. They work in either privilege
+mode. An `ext` prefix makes them undefined.
+
+`addsat.b` adds corresponding unsigned bytes of the source and
+destination, clamping each sum to 255 independently.
+
+`blend565` composites an opaque pen through two 8-bit coverage masks.
+The low byte of the source applies to the low halfword of the
+destination and the next byte to the high halfword. The high half of
+the source is ignored. ALR holds the pen as `0xXXRRGGBB`. Each background
+halfword holds RGB565, with red in bits 15–11. Expand each background
+component to eight bits by repeating its most significant bits. For
+each component of each pixel, calculate
+
+```
+scale(c, a) = floor((c * a + 127) / 255)
+out = scale(pen, coverage) + scale(background, 255 - coverage)
+```
+
+Keep the high 5, 6 and 5 bits of the resulting components. The two
+roundings match Pixman's 8-bit OVER. For BGR565 swap red and blue in
+the pen. An ordinary multiply overwrites ALR, so load the pen after
+any address calculations that might use a multiply.
 
 ## 9. Software
 

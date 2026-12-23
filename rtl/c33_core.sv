@@ -112,9 +112,10 @@ module c33_core #(
     `include "c33_decode.svh"
 
     localparam [3:0] C_SIMPLE = 0, C_MEM = 1, C_BRANCH = 2, C_JPR = 3, C_CALL = 4, C_RET = 5,
-                     C_STACK = 6, C_BIT = 7, C_MUL = 8, C_SHIFT = 9, C_RETI = 10, C_BRK = 11,
+                     C_STACK = 6, C_BIT = 7, C_DSP = 8, C_SHIFT = 9, C_RETI = 10, C_BRK = 11,
                      C_RETD = 12, C_HALT = 13, C_EXC = 14, C_FAULT = 15;
-    localparam [2:0] R_ARITH = 0, R_LOGIC = 1, R_IMM = 2, R_EXTEND = 3, R_SPECIAL = 4, R_SWAP = 5, R_ALIGN = 6;
+    localparam [2:0] R_ARITH = 0, R_LOGIC = 1, R_IMM = 2, R_EXTEND = 3, R_SPECIAL = 4, R_SWAP = 5,
+                     R_ALIGN = 6, R_PIXEL = 7;
     localparam [1:0] FL_NONE = 0, FL_ARITH = 1, FL_LOGIC = 2;
     localparam [1:0] E_INVALID = 1, E_PREFIX = 2, E_INT = 3;
     // X_EXCP1, X_EXCP2 and X_EXCPH check an extended-mode exception frame
@@ -123,7 +124,8 @@ module c33_core #(
                      X_EXC0 = 6, X_EXC1 = 7, X_EXC2 = 8, X_RETI1 = 9, X_RETI2 = 10, X_BRK1 = 11,
                      X_BRK2 = 12, X_RETD1 = 13, X_RESET = 14, X_STOP = 15, X_WAIT = 16,
                      X_EXCP1 = 17, X_EXCP2 = 18, X_EXCPH = 19, X_FILL = 20,
-                     X_COPY_READ = 21, X_COPY_WRITE = 22, X_COPY_TAIL = 23;
+                     X_COPY_READ = 21, X_COPY_WRITE = 22, X_COPY_TAIL = 23,
+                     X_BLEND1 = 24, X_BLEND2 = 25, X_PIXEL = 26;
     localparam [2:0] M_NONE = 0, M_GPR = 1, M_ALR = 2, M_AHR = 3, M_PC = 4, M_TMP = 5;
     localparam [1:0] B_SP = 0, B_XB = 1, B_PHYS = 2, B_TMP = 3;
 
@@ -278,6 +280,10 @@ module c33_core #(
     wire d_copy_op = d_xvalid && d_insn[15:5] == 11'b1011_1111_101;
     // copyu.w has the same operands and allows an unaligned source.
     wire d_copyu_op = d_xvalid && d_insn[15:5] == 11'b0000_0011_101;
+    // blend565 reads two mask bytes from r8 or r9 and the pen from ALR.
+    // addsat.b reads four bytes from r13 or r15. Both update rd.
+    wire d_pixel = d_xvalid && (d_insn[15:5] == 11'b0000_0011_100 ||
+                                (d_insn & 16'hffd0) == 16'h03d0);
     wire d_ll = d_xvalid && d_insn[15:8] == 8'haf;
     wire d_sc = d_xvalid && d_insn[15:8] == 8'h05;
     // Writing PTBR or MMUCR discards the instructions fetched after it, as
@@ -442,7 +448,7 @@ module c33_core #(
                 end
             end
             d_op[OP_SLL], d_op[OP_SLA], d_op[OP_SRL], d_op[OP_SRA], d_op[OP_RL], d_op[OP_RR]: d_cls = C_SHIFT;
-            d_op[OP_MLT_W], d_op[OP_MLTU_W], d_op[OP_MLT_H], d_op[OP_MLTU_H]: d_cls = C_MUL;
+            d_op[OP_MLT_W], d_op[OP_MLTU_W], d_op[OP_MLT_H], d_op[OP_MLTU_H]: d_cls = C_DSP;
             d_op[OP_SWAP], d_op[OP_SWAPH]: begin
                 d_res = R_SWAP;
                 d_wr1 = 1;
@@ -481,6 +487,11 @@ module c33_core #(
             d_exc = 0;
             d_res = R_ALIGN;
             d_wr1 = 1;
+        end
+        if (d_pixel) begin
+            d_cls = C_DSP;
+            d_exc = 0;
+            d_res = R_PIXEL;
         end
         if (d_fill || d_copy_op || d_copyu_op) begin
             d_cls = C_MEM;
@@ -586,11 +597,19 @@ module c33_core #(
             9: special_value = tp;
             10: special_value = idir;
             11: special_value = DBBR;
-            12: special_value = 32'h000f_0000; // CPUID: byte alignment, fill.w, copy.w, copyu.w
+            12: special_value = 32'h001f_0000; // CPUID: align, fill, copy, copyu, pixel
             13: special_value = user ? sp : sp_other;
             14: special_value = EXTENDED ? (user ? sp_other : sp) : 32'b0;
             default: special_value = x_pc + 32'd2;
         endcase
+    end
+
+    wire [31:0] pixel_result;
+    if (EXTENDED) begin : pixels
+        c33_pixel pixel (.clk(clk), .active(x_res == R_PIXEL), .sat(x_insn[6]),
+                         .pen(alr[23:0]), .dst(x_a), .src(x_b), .result(pixel_result));
+    end else begin : no_pixels
+        assign pixel_result = 0;
     end
 
     reg [31:0] x_result;
@@ -601,6 +620,7 @@ module c33_core #(
             R_IMM: x_result = x_imm;
             R_EXTEND: x_result = extend_load(x_b, x_size, x_signed);
             R_SPECIAL: x_result = special_value;
+            R_PIXEL: x_result = pixel_result;
             R_ALIGN: x_result = x_insn[9:8] == 0 ? {x_b[7:0], x_a[31:8]} :
                                 x_insn[9:8] == 2 ? {x_b[15:0], x_a[31:16]} :
                                                    {x_b[23:0], x_a[31:24]};
@@ -910,7 +930,8 @@ module c33_core #(
                         req_dest = M_TMP;
                         xs_next = X_BIT;
                     end
-                    C_MUL: xs_next = X_MUL;
+                    C_DSP: xs_next = x_res != R_PIXEL ? X_MUL :
+                                     x_insn[6] ? X_PIXEL : X_BLEND1;
                     C_SHIFT: begin
                         if (SHIFT_REGISTERED)
                             xs_next = X_SHIFT;
@@ -971,6 +992,9 @@ module c33_core #(
                 finish = 1;
             end
             X_MUL: if (!ITERATIVE_MULTIPLY || mul_steps == 0) finish = 1;
+            X_BLEND1: xs_next = X_BLEND2;
+            X_BLEND2: xs_next = X_PIXEL;
+            X_PIXEL: finish = 1;
             X_SHIFT: finish = 1;
             X_RETI1: begin
                 req = 1;
@@ -1283,7 +1307,7 @@ module c33_core #(
     wire run_fire = fire && xs == X_RUN;
     wire w1_select = (xs == X_RUN && ((x_cls == C_SIMPLE && x_wr1) || (x_cls == C_MEM && x_postinc && !x_copy) ||
                                       (x_cls == C_SHIFT && !SHIFT_REGISTERED))) || xs == X_SHIFT ||
-                     (xs == X_COPY_WRITE && finish);
+                     xs == X_PIXEL || (xs == X_COPY_WRITE && finish);
     wire w1_en = fire && w1_select;
     wire [3:0] w1_idx = x_cls == C_MEM ? rs : rd;
     wire [31:0] w1_data = xs == X_SHIFT || x_cls == C_SHIFT ? shift_out : x_result;
@@ -1366,7 +1390,7 @@ module c33_core #(
         req && step_ok && d_busy ? 4'd6 :
         !step_ok ? (xs == X_JUMP ? 4'd2 : 4'd7) :
         xs == X_RUN ? 4'd0 : xs == X_STACK ? 4'd1 : xs == X_JUMP ? 4'd2 :
-        xs == X_MUL || xs == X_SHIFT ? 4'd3 : 4'd4;
+        xs == X_MUL || xs == X_SHIFT || xs == X_BLEND1 || xs == X_BLEND2 || xs == X_PIXEL ? 4'd3 : 4'd4;
 `endif
 
     // ------------------------------------------------------------------
@@ -2068,6 +2092,54 @@ module c33_core #(
             gpr[w1_idx] <= w1_data;
     end
 `endif
+endmodule
+
+// Register-only pixel operations for the extended core. Execute holds
+// the operands until writeback. A stall just repeats the calculation.
+module c33_pixel (
+    input  wire        clk, active, sat,
+    input  wire [23:0] pen,
+    input  wire [31:0] dst, src,
+    output reg  [31:0] result
+);
+    // Round each product separately, matching Pixman's 8-bit OVER.
+    function automatic [7:0] un8(input [15:0] product);
+        reg [15:0] biased, scaled;
+        begin
+            biased = product + 16'd128;
+            scaled = biased + {8'd0, biased[15:8]};
+            un8 = scaled[15:8];
+        end
+    endfunction
+
+    wire [31:0] blended, added;
+    for (genvar p = 0; p < 2; p = p + 1) begin : pair
+        wire [7:0] a = src[p*8+:8];
+        wire [7:0] inv = ~a;
+        wire [15:0] d = dst[p*16+:16];
+        wire [23:0] expanded = {d[15:11], d[15:13], d[10:5], d[10:9], d[4:0], d[4:2]};
+        wire [23:0] rgb;
+        for (genvar c = 0; c < 3; c = c + 1) begin : channel
+            (* use_dsp = "yes" *) reg [15:0] ink, paper;
+            reg [7:0] foreground, background;
+            always @(posedge clk) if (active && !sat) begin
+                ink <= pen[c*8+:8] * a;
+                paper <= expanded[c*8+:8] * inv;
+                foreground <= un8(ink);
+                background <= un8(paper);
+            end
+            // The weights sum to 255, so the rounded sum fits a byte.
+            assign rgb[c*8+:8] = foreground + background;
+        end
+        assign blended[p*16+:16] = {rgb[23:19], rgb[15:10], rgb[7:3]};
+    end
+
+    for (genvar i = 0; i < 4; i = i + 1) begin : masks
+        wire [8:0] sum = {1'b0, dst[i*8+:8]} + {1'b0, src[i*8+:8]};
+        assign added[i*8+:8] = sum[8] ? 8'hff : sum[7:0];
+    end
+    always @(posedge clk) if (active)
+        result <= sat ? added : blended;
 endmodule
 
 // Sixteen registers with a write port for execute and one for load data.
