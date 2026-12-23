@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Install files in a copy of the ELF image and run commands on it in
-wremu-kv260 or linux-test. This supports test programs that qemu-c33
+wremu-kv260, linux-test or c33-linuxd. This supports test programs that qemu-c33
 can't run, such as those that need robust futex lists or POSIX message
 queue notification.
 
@@ -15,7 +15,8 @@ the parent directories. The copy is booted with -x, each COMMAND runs in
 the shell in turn, and its exit status is printed as
 "guest-run: STATUS COMMAND". The guest powers off through the syscon
 register at the end. The exit status is 0 when every command exits with
-status 0 and the emulator powers off cleanly.
+status 0 and the machine powers off cleanly. For linux-test and c33-linuxd,
+the reported AXI error count must also be zero.
 """
 import argparse
 import os
@@ -136,7 +137,9 @@ def main():
                     break
                 statuses[n] = int(found.group(1))
         send("poweroff")
-        powered_off = until(re.compile(rb"(kv260|linux-test): stopped \(power off\)"))
+        powered_off = until(re.compile(
+            rb"(?:kv260: stopped \(power off\)|"
+            rb"(?:linux-test|c33-linuxd): stopped \(power off\) after \d+ clocks, (\d+) AXI errors)"))
         try:
             emu.wait(timeout=30)
         except subprocess.TimeoutExpired:
@@ -146,7 +149,8 @@ def main():
     print()
     for command, status in zip(args.command, statuses):
         print(f"guest-run: {'-' if status is None else status} {command}")
-    ok = powered_off and emu.returncode == 0 and all(s == 0 for s in statuses)
+    ok = (powered_off and powered_off.group(1) in (None, b"0")
+          and emu.returncode == 0 and all(s == 0 for s in statuses))
     return 0 if ok else 1
 
 

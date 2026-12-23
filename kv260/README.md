@@ -764,15 +764,40 @@ words per user copy and counts completed stores on a fault. The BusyBox
 [copy benchmark](../linux/musl/bench/README.md) includes the commands,
 alignment cases and exact guest timings.
 
-On the ARM side, `c33-linuxd` uses aligned 64-bit transfers for the
-RAM window and smaller accesses at the edges. A 16-bit ring index takes
-one transfer. The AXI-Lite register accesses remain 32 bits. In xsim,
-the generated HPM0 bridge took 544 clocks to write and read back 256
-bytes with 64-bit transfers, down from 960 with 32-bit transfers. This
-test used one outstanding request, three cycles of response backpressure
-and a memory model on the 32-bit side. It excludes the ARM core, the
-guest caches and DDR. Run `make -C kv260 test-window` to check the ARM
-copy helpers and the fabric window separately.
+On the KV260, the complete change from the 130 MHz system to the
+140 MHz system cut the same aligned copy from 1.792 ms to 0.839 ms.
+The MD5 pipeline took 256 ms, down from 328 ms, with a matching digest.
+The [board comparison](../linux/musl/bench/README.md#kv260-hardware)
+includes the kernel and library changes as well as the clock increase.
+
+The ARM daemon uses aligned 128-bit loads and stores for the guest RAM
+window. AArch64 LDR and STR on a Q register use the full HPM0 width.
+The bridge splits each transfer into four 32-bit beats. At the edges the
+daemon uses aligned 8, 4, 2 or 1 byte transfers. A 16-bit ring index takes
+one transfer. The AXI-Lite register accesses remain 32 bits.
+
+| ARM access width | Write 1.5 MiB | Read 1.5 MiB |
+| --- | ---: | ---: |
+| 32 bits | 23.91 ms | 76.67 ms |
+| 64 bits | 16.85 ms | 53.91 ms |
+| 128 bits | 14.16 ms | 41.32 ms |
+
+These are medians of three passes per width on the same board at
+140 MHz. With the guest stopped, `window-bench` snapshots the first
+1.5 MiB of guest RAM, writes back those bytes, reads them and checks
+the data and AXI error count. This measures a contiguous transfer
+through the caches. It excludes contention with a running guest and
+the cost of SDL rendering.
+
+Run `make -C kv260 test-window` to check the ARM helpers and the
+Verilated window separately. To repeat the hardware measurement, leave
+the C33 Linux design loaded and stop the guest before running these
+commands on the board. Keep the guest stopped until the test exits.
+
+```sh
+make -C kv260/arm window-bench
+sudo kv260/arm/window-bench
+```
 
 ### On the board
 
@@ -846,10 +871,8 @@ the window go to the virtio keyboard and an absolute virtio pointer, so
 the pointer in the guest follows the pointer on the host. The framebuffer is copied through the
 window port 16 rows at a time between services of the machine, under the
 hold bit, once every 100 ms, and the window is redrawn when the copy has
-changed. A whole copy passes through the caches of the machine. The
-previous 32-bit read loop took about 150 ms on the board. The 64-bit
-loop hasn't been timed on the board yet. From a Mac, over ssh as for
-the WikiReader:
+changed. A whole copy passes through the caches of the machine. From a
+Mac, over ssh as for the WikiReader:
 
 ```sh
 ssh -t -C -Y ubuntu@kv260 'cd c33-linux && sudo --preserve-env=DISPLAY \

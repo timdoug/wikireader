@@ -76,3 +76,44 @@ python3 kv260/tools/guest-run.py --ram 256 --emulator kv260/build/linux-test \
     --install "$D/inittab:/etc/inittab" --install "$D/bench:/bench" \
     /bench "/bench 'dd if=/dev/zero bs=4096 count=256 | md5sum'"
 ```
+
+## KV260 hardware
+
+Both runs used the board's 256 MiB guest configuration, the same
+dynamically linked benchmark and a temporary copy of the board's disk
+with the console-only inittab above. The 130 MHz column is the previous
+installed system. The 140 MHz column includes the new fabric, 128-bit
+ARM window copies, kernel user-copy loops and shared musl library.
+These numbers measure the combined effect. The Verilator comparison
+above holds the fabric and clock constant.
+
+| Guest work | 130 MHz (ms) | 140 MHz (ms) | Speedup |
+| --- | ---: | ---: | ---: |
+| memcpy, 16 bytes | 6.813 | 4.220 | 1.61× |
+| memcpy, 64 bytes | 3.032 | 1.674 | 1.81× |
+| memcpy, 4096 bytes | 1.792 | 0.839 | 2.13× |
+| memcpy, 4096 bytes, source offset by 1 | 2.512 | 2.072 | 1.21× |
+| memmove, 4096 bytes, destination 4 bytes above source | 2.298 | 0.957 | 2.40× |
+| memset, 4096 bytes | 0.636 | 0.342 | 1.86× |
+| /dev/zero, 4096 bytes | 2.028 | 0.706 | 2.87× |
+| Pipe round trip, 4096 bytes | 7.050 | 2.399 | 2.94× |
+| BusyBox dd and md5sum, 1 MiB | 328.319 | 255.769 | 1.28× |
+
+The first eight rows use the second invocation in each boot. The pipe
+took 7.076 ms and 2.643 ms on the first invocation. Both MD5 runs printed
+`b6d81b360a5672d80c27430f39153e2c` and both guests powered off with zero
+AXI errors. The optimized system also passed the guard-page copy test
+and all 45 MMU checks.
+
+To repeat on the board, stop the normal guest service first. Leave the
+fabric loaded. Set `A` to the directory containing vmlinux, kv260.dtb,
+linux.img, the console-only inittab and the benchmark executable.
+The board needs Python 3 and e2fsprogs. Restart the normal service
+after the benchmark exits.
+
+```sh
+sudo python3 kv260/tools/guest-run.py --emulator /usr/local/bin/c33-linuxd \
+    --kernel "$A/vmlinux" --dtb "$A/kv260.dtb" --disk "$A/linux.img" \
+    --install "$A/inittab:/etc/inittab" --install "$A/copy-bench:/bench" \
+    /bench /bench "/bench 'dd if=/dev/zero bs=4096 count=256 | md5sum'"
+```
