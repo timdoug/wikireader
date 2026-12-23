@@ -94,10 +94,49 @@ memmove:
 	xld.w	%r12,32
 	sub	%r12,%r11
 	ld.w	%r9,[%r7]
-	ld.w	%r14,%r8
-	and	%r8,7
-	sub	%r14,%r8
+# Move four words at a time. Read the complete group before overwriting
+# any source bytes. r9 carries the high word into the next lower group.
+# r4 can serve as a temporary because r6 - r8 is the return value.
+	cmp	%r8,16
+	jrult	.Lshift_tail
 	.balign 4
+1:	sub	%r7,16
+	sub	%r6,16
+	ld.w	%r10,[%r7]+
+	ld.w	%r13,[%r7]+
+	ld.w	%r14,[%r7]+
+	ld.w	%r5,[%r7]+
+	sll	%r9,%r12
+	ld.w	%r4,%r5
+	srl	%r4,%r11
+	or	%r9,%r4
+	sll	%r5,%r12
+	ld.w	%r4,%r14
+	srl	%r4,%r11
+	or	%r5,%r4
+	sll	%r14,%r12
+	ld.w	%r4,%r13
+	srl	%r4,%r11
+	or	%r14,%r4
+	sll	%r13,%r12
+	ld.w	%r4,%r10
+	srl	%r4,%r11
+	or	%r13,%r4
+	ld.w	[%r6]+,%r13
+	ld.w	[%r6]+,%r14
+	ld.w	[%r6]+,%r5
+	ld.w	[%r6]+,%r9
+	ld.w	%r9,%r10
+	sub	%r7,16
+	sub	%r6,16
+	sub	%r8,16
+	cmp	%r8,16
+	jruge	1b
+	ld.w	%r4,%r6
+	sub	%r4,%r8
+.Lshift_tail:
+	cmp	%r8,4
+	jrult	2f
 1:	sub	%r7,4
 	ld.w	%r10,[%r7]
 	sll	%r9,%r12
@@ -106,16 +145,12 @@ memmove:
 	or	%r9,%r13
 	sub	%r6,4
 	ld.w	[%r6],%r9
-	sub	%r7,4
-	ld.w	%r9,[%r7]
-	sll	%r10,%r12
-	ld.w	%r13,%r9
-	srl	%r13,%r11
-	or	%r10,%r13
-	sub	%r6,4
-	ld.w	[%r6],%r10
-	sub	%r14,8
-	jrne	1b
+	ld.w	%r9,%r10
+	sub	%r8,4
+	cmp	%r8,4
+	jruge	1b
+2:	ld.w	%r5,%r11
+	xsrl	%r5,3
 	add	%r7,%r5
 	jp	.Lbytes
 	.cfi_endproc
