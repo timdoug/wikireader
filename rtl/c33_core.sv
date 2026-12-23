@@ -17,7 +17,10 @@ module c33_core #(
     // 0 leaves the extended personality out, whatever the extended input.
     // Synthesis cannot drop it on a constant input alone: the input is
     // held in a register loaded at reset.
-    parameter EXTENDED = 1
+    parameter EXTENDED = 1,
+    // Physical 256 MiB regions accepting a 16-byte repeated word
+    // store (d_size = 3). Other regions receive four word stores.
+    parameter [15:0] LINE_STORE_BANKS = 0
 ) (
     input  wire        clk,
     input  wire        reset,
@@ -113,7 +116,7 @@ module c33_core #(
     localparam [4:0] X_RUN = 0, X_STACK = 1, X_JUMP = 2, X_BIT = 3, X_MUL = 4, X_SHIFT = 5,
                      X_EXC0 = 6, X_EXC1 = 7, X_EXC2 = 8, X_RETI1 = 9, X_RETI2 = 10, X_BRK1 = 11,
                      X_BRK2 = 12, X_RETD1 = 13, X_RESET = 14, X_STOP = 15, X_WAIT = 16,
-                     X_EXCP1 = 17, X_EXCP2 = 18, X_EXCPH = 19;
+                     X_EXCP1 = 17, X_EXCP2 = 18, X_EXCPH = 19, X_FILL = 20;
     localparam [2:0] M_NONE = 0, M_GPR = 1, M_ALR = 2, M_AHR = 3, M_PC = 4, M_TMP = 5;
     localparam [2:0] B_SP = 0, B_XB = 1, B_TTBR = 2, B_DBBR = 3, B_SSP = 4, B_TMP = 5;
 
@@ -259,6 +262,9 @@ module c33_core #(
     // The PE, STD and ADV leave these odd-source encodings open.
     wire d_align = d_xvalid && d_insn[15:10] == 6'b000001 && d_insn[4] &&
                    d_insn[9:8] != 2'b01;
+    // fill.w [%r6]+, %rd and fill.w [%r7]+, %rd use the existing
+    // postincrement path. The low nibble selects the word to repeat.
+    wire d_fill = d_xvalid && d_insn[15:5] == 11'b1011_1111_011;
     wire d_ll = d_xvalid && d_insn[15:8] == 8'haf;
     wire d_sc = d_xvalid && d_insn[15:8] == 8'h05;
     // Writing PTBR or MMUCR discards the instructions fetched after it, as
@@ -455,6 +461,16 @@ module c33_core #(
             d_res = R_ALIGN;
             d_wr1 = 1;
         end
+        if (d_fill) begin
+            d_cls = C_MEM;
+            d_exc = 0;
+            d_store = 1;
+            d_width = 2'd3;
+            d_postinc = 1;
+            d_imm = 32'd16;
+            d_lhs_b = 1;
+            d_rhs_imm = 1;
+        end
         if (d_ll || d_sc) begin
             d_cls = C_MEM;
             d_exc = 0;
@@ -549,7 +565,7 @@ module c33_core #(
             9: special_value = tp;
             10: special_value = idir;
             11: special_value = DBBR;
-            12: special_value = 32'h0001_0000; // CPUID: byte alignment, core 0
+            12: special_value = 32'h0003_0000; // CPUID: byte alignment, fill.w, core 0
             13: special_value = user ? sp : sp_other;
             14: special_value = EXTENDED ? (user ? sp_other : sp) : 32'b0;
             default: special_value = x_pc + 32'd2;
@@ -689,7 +705,8 @@ module c33_core #(
     wire [31:0] data_base = x_sprel ? sp : x_b;
     wire [1:0] data_low = data_base[1:0] + (x_postinc ? 2'd0 : x_imm[1:0]);
     wire misaligned = x_cls == C_MEM && ((x_size != BYTE && data_low[0]) ||
-                                         (x_size == WORD && data_low[1]));
+                                         (x_size == WORD && data_low[1]) ||
+                                         (x_size == 3 && |x_b[3:0]));
 
     // Extended-mode exceptions, in the order they are raised: the fetch of
     // the instruction, a privileged operation, the data access of the
@@ -760,6 +777,10 @@ module c33_core #(
     assign x_redir_keep = !slot_prefix_redirect && (jump_redir ? jump_keep : delayed);
     assign x_redir_target = slot_prefix_select ? x_pc + 32'd2 : jump_redir ? tmp_pc : branch_taken ? transfer_target : fall_through;
 
+    reg [31:0] ag_offset;
+    // An aligned fill fits within one translation. Once accepted,
+    // finish all four words before taking another interrupt.
+    wire split_fill = x_size == 3 && !LINE_STORE_BANKS[d_paddr[31:28]];
     reg req, req_write, req_signed, step_ok, finish;
     reg [1:0] req_size;
     reg [31:0] req_wdata;
@@ -784,12 +805,14 @@ module c33_core #(
                     C_MEM: begin
                         req = 1;
                         req_write = x_store;
-                        req_size = x_size;
+                        req_size = split_fill ? WORD : x_size;
                         req_signed = x_signed;
                         // The base update wins when it shares the load's register.
                         if (!x_store && !(x_postinc && rd == rs))
                             req_dest = M_GPR;
-                        finish = 1;
+                        finish = !split_fill;
+                        if (split_fill)
+                            xs_next = X_FILL;
                     end
                     C_BRANCH: begin
                         step_ok = x_exec && redir_ok;
@@ -960,6 +983,11 @@ module c33_core #(
                 req_dest = M_PC;
                 xs_next = X_JUMP;
             end
+            X_FILL: begin
+                req = 1;
+                req_write = 1;
+                finish = &ag_offset[3:2];
+            end
             X_JUMP: begin
                 step_ok = jump_redir || (!m_valid && ret_hit);
                 finish = 1;
@@ -987,7 +1015,7 @@ module c33_core #(
     // access without making it.
     wire step_store = (xs == X_RUN && ((x_cls == C_MEM && x_store) || x_cls == C_CALL ||
                                        (x_cls == C_STACK && push) || x_cls == C_BRK)) ||
-                      (xs == X_STACK && push) || (xs == X_BIT && !x_op[OP_BTST]) || xs == X_BRK1 ||
+                      xs == X_FILL || (xs == X_STACK && push) || (xs == X_BIT && !x_op[OP_BTST]) || xs == X_BRK1 ||
                       xs == X_EXC1 || xs == X_EXC2 || xs == X_EXCP1 || xs == X_EXCP2;
     wire exception_step = xs == X_EXC0 || xs == X_EXC1 || xs == X_EXC2 ||
                           xs == X_EXCP1 || xs == X_EXCP2 || xs == X_EXCPH;
@@ -1002,7 +1030,6 @@ module c33_core #(
     // The address of a step's transfer is a registered base choice plus a
     // registered offset, both set when the step is entered.
     reg [2:0] ag_base;
-    reg [31:0] ag_offset;
     reg [31:0] ag_base_value;
     always @* begin
         case (ag_base)
@@ -1027,6 +1054,10 @@ module c33_core #(
         // the next instruction supplies its own address on d_advance.
         case (xs)
             X_RUN: case (x_cls)
+                C_MEM: begin
+                    step_base = B_XB;
+                    step_offset = 32'd4;
+                end
                 C_STACK: step_offset = push ? -32'd4 : 32'd0;
                 C_BRK: begin
                     step_base = B_DBBR;
@@ -1038,6 +1069,10 @@ module c33_core #(
                 end
                 default: begin end
             endcase
+            X_FILL: begin
+                step_base = B_XB;
+                step_offset = {28'b0, ag_offset[3:2] + 2'd1, 2'b0};
+            end
             X_STACK: step_offset = push ? -32'd4 : 32'd0;
             X_BRK1: step_base = B_DBBR;
             X_EXC0, X_EXCPH: begin

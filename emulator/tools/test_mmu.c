@@ -604,7 +604,7 @@ static void test_align(void)
 	setup(true);
 	put16(KCODE, LD_R_SREG(1, SR_CPUID));
 	step(1);
-	check("CPUID reports byte alignment and core 0", c.r[1], 1u << 16);
+	check("CPUID reports byte alignment, fill.w and core 0", c.r[1], 3u << 16);
 
 	/* Include aliased operands, both ends of the register file and
 	 * nonzero flags. Use bytes as a reference, independent of shifts. */
@@ -635,6 +635,56 @@ static void test_align(void)
 	check("prefixed align1 is undefined", c.pc, handler(3));
 }
 
+static void test_fill(void)
+{
+	unsigned mismatches = 0;
+	uint32_t va = UVA(PG_DATA) + 0xff0, pa = UPA(PG_DATA) + 0xff0;
+
+	printf("\nreplicated word stores\n");
+	for (unsigned base = 6; base <= 7; ++base)
+		for (unsigned src = 0; src < 16; ++src) {
+			user_insn(0xbf00 | (base << 4) | src);
+			c.r[src] = 0x39a8f24e;
+			c.r[base] = va;
+			c.sr[SR_PSR] |= PSR_N | PSR_C | PSR_V;
+			uint32_t word = c.r[src], psr = c.sr[SR_PSR];
+			put32(pa - 4, 0x31415926);
+			put32(pa + 16, 0x27182818);
+			step(1);
+			if (c.r[base] != va + 16 || c.sr[SR_PSR] != psr ||
+			    c.pc != UVA(PG_CODE) + 2 || (src != base && c.r[src] != word) ||
+			    get32(pa - 4) != 0x31415926 || get32(pa + 16) != 0x27182818)
+				++mismatches;
+			for (unsigned off = 0; off < 16; off += 4)
+				if (get32(pa + off) != word)
+					++mismatches;
+		}
+	check("all 32 fill.w encodings at page end", mismatches, 0);
+	for (unsigned off = 1; off < 16; ++off) {
+		user_insn(0xbf67);
+		c.r[6] = va + off;
+		c.r[7] = 0x55aabbcc;
+		put32(pa + 12, 0x12345678);
+		step(1);
+		if (c.pc != handler(6) || get32(KSTACK - 4) != UVA(PG_CODE) ||
+		    c.r[6] != va + off || get32(pa + 12) != 0x12345678)
+			++mismatches;
+	}
+	check("misaligned fill.w traps before any store or update", mismatches, 0);
+	user_insn(0xbf67);
+	c.r[6] = UVA(PG_RO);
+	c.r[7] = 0x12345678;
+	put32(UPA(PG_RO), 0x76543210);
+	step(1);
+	expect_fault("read-only fill.w", UVA(PG_RO), C33_FAULT_PERMISSION, 2, UVA(PG_CODE));
+	check("faulting fill.w preserves memory", get32(UPA(PG_RO)), 0x76543210);
+	check("faulting fill.w preserves base", c.r[6], UVA(PG_RO));
+	user_insn(0xc000);
+	put16(UPA(PG_CODE) + 2, 0xbf67);
+	step(2);
+	check("prefixed fill.w is undefined", c.pc, handler(3));
+}
+
 static void test_misaligned(void)
 {
 	printf("\nmisaligned access keeps the PE rule\n");
@@ -657,6 +707,7 @@ int main(void)
 	test_asid();
 	test_llsc();
 	test_align();
+	test_fill();
 	test_double_fault();
 	test_misaligned();
 	printf("\n%s (%d failures)\n", fails ? "FAILED" : "all passed", fails);

@@ -109,6 +109,8 @@ void build_tables()
     put32(ROOT1 + 0x202 * 4, pte(0, URW) | 0x80000000u);   // past 32 bits: cause 9
     put32(ROOT1 + 0x203 * 4, pte(L2_P, V));
     put32(L2_P, pte(0, URW) | 0x80000000u);
+    // Mirror the test RAM in a region with 16-byte stores, as on KV260.
+    put32(ROOT1 + 0x204 * 4, pte(0x10000000, URW));
     const struct { unsigned page; uint32_t flags; } pages[] = {
         {PG_CODE, V | R | X | U | A}, {PG_DATA, URW}, {PG_STACK2, URW}, {PG_STACK, URW},
         {PG_NOA, URW & ~A}, {PG_NOD, URW & ~D}, {PG_DATA3, URW}, {PG_RO, V | R | U | A},
@@ -330,7 +332,14 @@ int main(int argc, char **argv)
         const bool completing = top->m_d_ready;
         if (top->m_d_req && !top->m_d_busy && (!d_out || completing)) {
             const unsigned size = 1u << top->m_d_size;
-            if (top->m_d_write)
+            if (top->m_d_size == 3) {
+                if (!top->m_d_write || (top->m_d_addr & 0xf000000f) != 0x10000000) {
+                    std::fprintf(stderr, "invalid line store at %08x\n", top->m_d_addr);
+                    return 1;
+                }
+                for (unsigned i = 0; i < 16; i += 4)
+                    ram_write(ram_r, top->m_d_addr + i, 4, top->m_d_wdata);
+            } else if (top->m_d_write)
                 ram_write(ram_r, top->m_d_addr, size, top->m_d_wdata);
             else
                 d_data = ram_read(ram_r, top->m_d_addr, size);

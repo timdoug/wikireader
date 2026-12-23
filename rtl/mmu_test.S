@@ -492,6 +492,29 @@ u_slot_psr_fault:
 1:	int	0
 
 u_data:
+	/* fill.w in a word-only region and its wide physical alias.
+	   Load to source, consecutive updates, aliased base, delayed
+	   execution, alignment and store permission faults. */
+	xld.w	%r6,UVA(PG_DATA)+0xfd0
+	xld.w	%r5,UVA(PG_DATA)
+	ld.w	%r8,[%r5]
+	.short	0xbf68
+	.short	0xbf68
+	jp.d	1f
+	.short	0xbf66
+1:	xld.w	%r7,0x81000000+UPA(PG_DATA)+0xfd0
+	xld.w	%r9,0x89abcdef
+	.short	0xbf79
+	.short	0xbf79
+	jp.d	1f
+	.short	0xbf77
+1:	xld.w	%r6,UVA(PG_DATA)+4
+	.short	0xbf68
+	xld.w	%r6,UVA(PG_RO)
+	.short	0xbf68
+	xld.w	%r6,UVA(PG_HOLE)
+	.short	0xbf68
+
 	/* Aligned byte windows. Exercise both bypass ports, the load
 	   interlock, an aliased source, and a delayed branch slot. */
 	xld.w	%r5,UVA(PG_DATA)

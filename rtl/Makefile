@@ -141,7 +141,7 @@ build/mmu_test.elf: mmu_test.S mmu_test.h mmu_test.ld | build
 build/mmu-lockstep: $(MMU_RTL) $(DECODE) mmu_lockstep.cpp mmu_test.h $(MMU_ORACLE_OBJS) Makefile
 	rm -f $@
 	$(VERILATOR) --cc --exe --build -j $(VERILATOR_JOBS) --Mdir build/verilated-mmu \
-		--top-module c33_mmu_sim --prefix Vc33MMU -Ibuild \
+		--top-module c33_mmu_sim --prefix Vc33MMU -Ibuild "-GLINE_STORE_BANKS=16'h01fe" \
 		-CFLAGS "-I$(abspath $(EMU)/src) -I$(abspath .)" \
 		-LDFLAGS "$(abspath $(MMU_ORACLE_OBJS)) $(LDFLAGS)" \
 		-o $(abspath $@) $(MMU_RTL) $(abspath mmu_lockstep.cpp)

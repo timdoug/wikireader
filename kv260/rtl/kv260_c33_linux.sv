@@ -197,7 +197,9 @@ module kv260_c33_linux #(
     wire [7:0] df_vector;
     wire [1:0] df_stage;
 
-    c33_core #(.RESET_TTBR(32'h00c0_0000)) core (
+    // External RAM spans up to 2 GiB starting at 0x10000000. Keep
+    // internal RAM and all peripherals on the ordinary word interface.
+    c33_core #(.RESET_TTBR(32'h00c0_0000), .LINE_STORE_BANKS(16'h01fe)) core (
         .clk(clk), .reset(reset),
         .i_req(c_i_req), .i_addr(c_i_addr), .i_ready(c_i_ready), .i_rdata(c_i_rdata),
         .i_upper(c_i_upper),

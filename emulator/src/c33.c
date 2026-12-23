@@ -735,6 +735,21 @@ static bool ext_insn(struct c33 *c, uint16_t insn)
 		c->r[rx] = (c->r[rx] >> shift) | (c->r[ry] << (32 - shift));
 		return true;
 	}
+	if ((insn & 0xffe0u) == 0xbf60u) {      /* fill.w [%ry]+,%rx */
+		/* The aligned line stays on one page. Check it once before
+		 * writing any words, and sample the value before writeback. */
+		va = c->r[ry];
+		v = c->r[rx];
+		if (misaligned(c, va, 16) || !mmu_access(c, va, ACC_STORE, &pa))
+			return true;
+		c->mmu_bypass = true;
+		for (unsigned off = 0; off < 16; off += 4)
+			wr(c, pa + off, 4, v);
+		c->mmu_bypass = false;
+		if (!c->unit_fault)
+			c->r[ry] = va + 16;
+		return true;
+	}
 	if ((insn & 0xff00u) == 0xaf00u) {      /* ll.w %rx,[%ry] */
 		va = c->r[ry];
 		if (misaligned(c, va, 4) || !mmu_access(c, va, ACC_LOAD, &pa))
@@ -1353,7 +1368,7 @@ static bool read_sreg(const struct c33 *c, unsigned reg, uint32_t *value)
 			*value = c->sr[reg];
 			return true;
 		case SR_CPUID:
-			*value = C33_CPUID_ALIGN | (c->sr[reg] & 0xffff);
+			*value = C33_CPUID_ALIGN | C33_CPUID_FILL | (c->sr[reg] & 0xffff);
 			return true;
 		case SR_USP:
 			*value = user ? c->sr[SR_SP] : c->sp_other;

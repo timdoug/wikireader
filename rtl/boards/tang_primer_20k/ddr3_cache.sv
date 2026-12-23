@@ -167,7 +167,10 @@ module primer_ddr3_cache #(
                                        b_relook ? b_addr[INDEX_BITS+3:4] : d_addr[INDEX_BITS+3:4];
     wire [3:0] store_lanes = (b_size == 0 ? 4'b0001 : b_size == 1 ? 4'b0011 : 4'b1111) << b_addr[1:0];
     wire [31:0] store_word = b_wdata << {b_addr[1:0], 3'b0};
-    wire [15:0] byte_enable = {12'b0, store_lanes} << {b_addr[3:2], 2'b0};
+    // The existing store data path broadcasts a word to all four
+    // banks. A line-aligned fill enables every copy of that word.
+    wire [15:0] byte_enable = b_size == 3 ? 16'hffff :
+                              {12'b0, store_lanes} << {b_addr[3:2], 2'b0};
     wire store_commit;
     wire fill_write = engine == E_WRITE;
     wire b_tag_we = fill_write || engine == E_CLEAR;

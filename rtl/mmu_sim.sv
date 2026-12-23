@@ -2,7 +2,9 @@
 // interrupt lines left to the host: mmu_lockstep.cpp compares this against
 // the C model, and the kv260 co-simulation runs it in the wremu-kv260
 // machine. The personality is sampled at reset.
-module c33_mmu_sim (
+module c33_mmu_sim #(
+    parameter [15:0] LINE_STORE_BANKS = 0
+) (
     input  wire        clk,
     input  wire        reset,
     input  wire        extended,
@@ -51,7 +53,7 @@ module c33_mmu_sim (
     wire xlat_on, tlb_flush, walk_abort, fault_clear, fetch_restart;
     wire [31:0] ptbr;
 
-    c33_core #(.RESET_TTBR(32'h0)) core (
+    c33_core #(.RESET_TTBR(32'h0), .LINE_STORE_BANKS(LINE_STORE_BANKS)) core (
         .clk, .reset,
         .i_req, .i_addr, .i_ready, .i_rdata, .i_upper,
         .d_req, .d_write, .d_addr, .d_size, .d_wdata, .d_busy, .d_ready, .d_rdata,

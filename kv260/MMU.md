@@ -458,8 +458,7 @@ Compare-and-swap:
 ### 8.2 Byte alignment
 
 Bit 16 of `%cpuid` advertises `align1`, `align2` and `align3`. The
-original core reads zero. The current single-core machine reads
-`0x00010000`. Linux maps this feature to bit 0 of `AT_HWCAP`
+original core reads zero. Linux maps this feature to bit 0 of `AT_HWCAP`
 (`HWCAP_C33_ALIGN`). Programs must test that bit before using these
 instructions on machines of unknown revision.
 
@@ -480,6 +479,29 @@ write, so using the same register twice rotates it right by 8, 16 or
 instructions preserve PSR and the load reservation. An `ext` prefix
 raises the undefined instruction exception. The existing alignment
 requirements on memory accesses are unchanged.
+
+### 8.3 Repeated word store
+
+Bit 17 of `%cpuid` advertises `fill.w`. Linux exposes this feature as
+bit 1 of `AT_HWCAP` (`HWCAP_C33_FILL`). The single-core implementation
+with both extensions reads `0x00030000`. Test each feature separately.
+
+| Instruction | Encoding | Effect |
+| --- | --- | --- |
+| `fill.w [%rb]+,%rs` | `0xbf00 \| rb << 4 \| rs` | Store the old value of `%rs` at offsets 0, 4, 8 and 12 from the old `%rb`, then add 16 to `%rb` |
+
+The base must be `%r6` or `%r7`. Any general register can supply the
+word, including the base itself. PSR and the reservation are preserved.
+An `ext` prefix raises the undefined instruction exception. The address
+must be 16-byte aligned or the core raises vector 6. The entire line fits
+in one page. A failed store translation or permission check raises vector
+4 with the base address in FAR, before any write or base update.
+
+The KV260 L1 can accept all four words as a single store in the external
+RAM region. Internal RAM and peripherals receive four word stores in
+address order. Other machines can select the wide interface for each
+256 MiB physical region with `LINE_STORE_BANKS`. It defaults to ordinary
+word stores everywhere. Software can't assume 16-byte atomicity.
 
 ## 9. Software
 

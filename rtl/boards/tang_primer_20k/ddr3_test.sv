@@ -121,6 +121,7 @@ module primer_ddr3_test #(parameter integer INDEX_BITS = 10, parameter SAME_CLOC
     // word may show either value and is skipped.
     reg f_pending = 0;
     reg [24:0] f_addr, stored_addr = 0;
+    reg stored_line = 0;
     integer stored_cycle = -10, f_cycle = 0, cycle = 0, fetches = 0, loads = 0, stores = 0, done = 0;
     reg [15:0] f_expected, f_upper;
 
@@ -138,11 +139,12 @@ module primer_ddr3_test #(parameter integer INDEX_BITS = 10, parameter SAME_CLOC
         begin
             d_req = $urandom(seed) % 4 != 0;
             d_write = $urandom(seed) % 3 == 0;
-            d_size = $urandom(seed) % 3;
+            d_size = $urandom(seed) % (d_write ? 4 : 3);
             slot = $urandom(seed);
             offset = $urandom(seed);
             if (d_size == 1) offset[0] = 0;
             if (d_size == 2) offset[1:0] = 0;
+            if (d_size == 3) offset = 0;
             d_addr = {line_address(slot), offset};
             d_wdata = $urandom(seed);
         end
@@ -168,7 +170,8 @@ module primer_ddr3_test #(parameter integer INDEX_BITS = 10, parameter SAME_CLOC
         if (f_pending && i_ready) begin
             f_expected = {model[model_index(f_addr) + 1], model[model_index(f_addr)]};
             f_upper = {model[model_index(f_addr | 25'd3)], model[model_index(f_addr | 25'd2)]};
-            if (!(stored_addr[24:2] == f_addr[24:2] && f_cycle == stored_cycle) &&
+            if (!(f_cycle == stored_cycle && stored_addr[24:4] == f_addr[24:4] &&
+                  (stored_line || stored_addr[3:2] == f_addr[3:2])) &&
                 {i_upper, i_rdata} !== {f_upper, f_expected})
                 $fatal(1, "Fetch at %h: got %h/%h, expected %h/%h (cycle %0d)",
                        f_addr, i_upper, i_rdata, f_upper, f_expected, cycle);
@@ -192,8 +195,9 @@ module primer_ddr3_test #(parameter integer INDEX_BITS = 10, parameter SAME_CLOC
                            d_rdata, p_addr, p_size, expected, cycle);
                 loads <= loads + 1;
             end else begin
-                for (i = 0; i < (1 << p_size); i = i + 1)
-                    model[model_index(p_addr) + i] <= p_wdata[8*i +: 8];
+                for (i = 0; i < (p_size == 3 ? 16 : 1 << p_size); i = i + 1)
+                    model[model_index(p_addr) + i] <= p_wdata[8*(i%4) +: 8];
+                stored_line <= p_size == 3;
                 stored_addr <= p_addr;
                 stored_cycle <= cycle;
                 stores <= stores + 1;
