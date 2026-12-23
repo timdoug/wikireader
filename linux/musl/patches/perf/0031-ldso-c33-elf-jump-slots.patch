@@ -1,0 +1,54 @@
+Subject: [PATCH] ldso: resolve ordinary C33 ELF jump slots in a tight loop
+
+PLT relocations use a single word on C33 Linux ELF. They bypass the
+recent-symbol cache, never need TLS checks and all carry explicit
+addends. Keep the ordinary lookup and lfs64 alias rules, then resume
+the generic loop at the first unresolved or exceptional slot. This
+also preserves dlopen's handling of deferred relocations.
+
+diff --git a/ldso/dynlink.c b/ldso/dynlink.c
+--- a/ldso/dynlink.c
++++ b/ldso/dynlink.c
+@@ -1687,6 +1687,31 @@
+ }
+ #endif
+ 
++#if DL_C33_RELA
++/* A C33 ELF jump slot holds a single function address. Resolve it
++ * eagerly using the same lookup order as do_relocs. Leave local,
++ * unresolved (including weak) and unusual entries to that loop. */
++static void do_plt_relocs(struct dso *p, size_t *rel, size_t size)
++{
++	size_t base = (size_t)p->base;
++	for (; size; rel+=3, size-=3*sizeof *rel) {
++		size_t i = R_SYM(rel[1]);
++		if (R_TYPE(rel[1]) != REL_PLT || !i) break;
++		Sym *sym = p->syms + i;
++		if (sym->st_info>>4 == STB_LOCAL) break;
++		const char *name = p->strings + sym->st_name;
++		struct symdef def = find_sym(head, name, 1);
++		if (!def.sym) {
++			def = get_lfs64(name);
++			if (!def.sym) break;
++		}
++		*(size_t *)(base + rel[0]) =
++			(size_t)laddr(def.dso, def.sym->st_value) + rel[2];
++	}
++	if (size) do_relocs(p, rel, size, 3);
++}
++#endif
++
+ static void reloc_all(struct dso *p)
+ {
+ 	size_t dyn[DYN_CNT];
+@@ -1707,6 +1732,10 @@
+ 		 * LD_BIND_NOW is set. */
+ 		if (!bind_now && p != &ldso && dyn[DT_PLTREL]==DT_RELA)
+ 			lazy_plt(p, laddr(p, dyn[DT_JMPREL]), dyn[DT_PLTRELSZ]);
++		else
++#elif DL_C33_RELA
++		if (p != &ldso && dyn[DT_PLTREL] == DT_RELA)
++			do_plt_relocs(p, laddr(p, dyn[DT_JMPREL]), dyn[DT_PLTRELSZ]);
+ 		else
+ #endif
+ 		do_relocs(p, laddr(p, dyn[DT_JMPREL]), dyn[DT_PLTRELSZ],

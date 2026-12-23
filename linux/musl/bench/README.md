@@ -106,6 +106,27 @@ launches, XTerm went from 49.75 to 47.76 ms and Fluxbox from 68.36 to
 67.16 ms. The other four programs each changed by less than 1%. The sum
 of all six mean times fell from 164.90 to 161.73 ms.
 
+Patch 0031 gives ordinary C33 ELF PLT entries a separate relocation
+loop. It still resolves functions eagerly. Local symbols, unresolved
+imports and other relocation types fall back to the general loop.
+The `origin` tests load a DSO with both a resolved function and an
+absent weak import under each form of the library search path.
+
+The following comparison used the same disk with grouped relocations,
+the adaptive kernel below and paired fetch at 190 MHz in Verilator.
+Each loader ran twice in each order, with a warmup per program.
+Times are mean milliseconds per process.
+
+| Program | Before | With patch 0031 |
+| --- | ---: | ---: |
+| BusyBox | 4.26 | 4.16 |
+| GNU assembler | 5.51 | 5.41 |
+| fc-list | 9.58 | 9.20 |
+| XTerm | 48.05 | 46.52 |
+| Fluxbox | 67.72 | 66.21 |
+| Xorg | 27.94 | 27.38 |
+| Sum before rounding | 163.07 | 158.88 |
+
 ## Mapping executable pages
 
 Build `map-bench.c` in wr-linux with the same compiler as the startup

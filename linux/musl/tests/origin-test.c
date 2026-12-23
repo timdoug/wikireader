@@ -3,6 +3,7 @@
  * executes this on the card from a different working directory. */
 #include <dlfcn.h>
 #include <stdio.h>
+#include <unistd.h>
 
 int main(void)
 {
@@ -12,6 +13,10 @@ int main(void)
 		return 1;
 	}
 	int (*value)(void) = dlsym(library, "origin_value");
+#ifdef __c33mmu__
+	int (*pid)(int) = dlsym(library, "origin_pid");
+	if (!pid || pid(0) != getpid()) return 1;
+#endif
 	if (!value || value() != 42 || dlclose(library))
 		return 1;
 	puts("ORIGIN PASS");
