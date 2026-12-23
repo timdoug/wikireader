@@ -19,8 +19,8 @@ The pipeline has four stages.
   each word as a call or a return on the way in.
 - **Decode** reads the queue head, the pending `ext` prefixes, and the
   register file, and registers the base and offset of a data address. It
-  redirects fetch for unconditional PC-relative transfers, backward
-  conditional branches, and predicted returns.
+  redirects fetch for unconditional PC-relative transfers, conditional
+  branches predicted taken, and predicted returns.
 - **Execute** commits every architectural change apart from a load result.
   ALU instructions, shifts, loads, and stores each take one execute cycle.
   A conditional branch that goes against the prediction and a transfer
@@ -36,6 +36,17 @@ return address is still being loaded, and the loaded value is compared with
 the prediction. Interrupt requests pass through one registered compare
 stage before execute, so the interrupt controller sits outside the
 instruction-address path.
+
+By default the core predicts backward conditional branches taken and
+forward branches untaken. The KV260 Linux build sets `BRANCH_HISTORY=1`.
+It remembers how often each branch disagrees with this rule using a
+two-bit saturating counter indexed by PC bits 13 through 1. The 8,192
+counters start at weak agreement when the FPGA is programmed and stay
+warm across CPU resets and address space changes. Separate even and odd
+banks supply both halfwords at fetch. The prediction travels through
+the queue, and only a resolved conditional branch trains the table.
+Aliasing and concurrent reads of an old value can cost a redirect.
+Execute still determines the outcome.
 
 ## Build and verify
 
@@ -83,6 +94,8 @@ fault. The Verilated core and translation unit run it in lockstep with
 the emulator's C model, and the harness compares the registers, special
 registers and stored words at every retirement. It runs both scalar and
 paired fetch, with and without random memory stalls (`MMU_STALL_SEEDS`).
+The scalar run uses static prediction and the wide run exercises the
+KV260 branch history table.
 
 The synthesis top is `c33_core`. For another synthesis tool, run
 `make -C rtl build/c33_decode.svh` and add `rtl/build` to the include path.

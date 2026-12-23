@@ -1292,6 +1292,30 @@ hold slack. All 30,899 routable nets were routed. The design uses
 full-screen copy from 3.51 to 3.52 ms and cut the four shell workloads
 by 0.9–1.9%, so the board keeps the 128 KiB L1.
 
+The Linux core also enables the [branch history table](../rtl/README.md).
+It adds 510 LUTs and 97 registers to the 2 MiB L2 build. At 190 MHz the
+result uses 11,864 LUTs (10.13%) and 5,855 registers, with the same RAM
+and DSP counts. All 31,080 routable nets were routed. Setup slack was
++0.037 ns and hold slack was +0.004 ns across 33,975 endpoints.
+
+On the 3 GiB board we booted the same console image on each bitstream
+and ran this sequence five times. The table gives medians in ms.
+The 13,054 lines in the input are the strings from the same BusyBox
+binary, 107,496 bytes before compression. The outputs matched on every run.
+
+| Command | Static | With history |
+| --- | ---: | ---: |
+| `gzip -dc test.gz \| cksum` | 68.547 | 65.755 |
+| `wc -l lines` | 19.133 | 18.281 |
+| `strings ref-busybox \| sort \| cksum` | 123.399 | 119.476 |
+| `dd if=/dev/zero bs=4096 count=256 \| md5sum` | 104.314 | 103.530 |
+
+Boot through fast poweroff for the 20 commands took 520,651,611 and
+503,638,395 clocks respectively. In Verilator, booting with 256 MiB
+and running one iteration reduced empty cycles after redirects from
+7,194,639 to 2,461,071. Other stalls absorbed some of that gain.
+Total clocks fell from 114,420,724 to 111,175,330.
+
 The 190 MHz board build at `920a4dd2` lets a load use the other L1
 RAM port while a copy writes its destination. A fetch can reuse the
 previously read instruction word if its index and tag still match.

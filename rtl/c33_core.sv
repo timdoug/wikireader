@@ -10,6 +10,8 @@ module c33_core #(
     // Register the barrel shifter output and write it in a second cycle.
     parameter SHIFT_REGISTERED = 0,
     parameter WIDE_FETCH = 0,
+    // Learn which conditional branches usually disagree with their sign.
+    parameter BRANCH_HISTORY = 0,
     // Multiply eight multiplier bits a clock in a 33x9 array instead of
     // one 33x33 array: mlt.w takes six clocks and mlt.h four (silicon
     // takes seven and five).
@@ -223,6 +225,7 @@ module c33_core #(
     reg [22:0] q_upper [0:2];
     reg [2:0] q_two;
     reg [2:0] q_branch [0:2];
+    reg [3:0] q_history [0:2];
     reg [1:0] q_eligible [0:2];
     reg [7:0] q_indices [0:2];
     // A delay slot fetched ahead of a nonsequential target contributes only
@@ -308,7 +311,10 @@ module c33_core #(
     wire d_direct = q_branch[0][2];
     wire d_unconditional = q_branch[0][1];
     wire d_delayed = q_branch[0][0];
-    // Predict backward conditional branches taken.
+    // Start with backward branches taken. The two counters travel
+    // with the fetched word, even when decode consumes it in halves.
+    wire [1:0] d_history = d_pc[1] ? q_history[0][3:2] : q_history[0][1:0];
+    wire d_cond_taken = d_branch_offset[31] ^ (BRANCH_HISTORY && d_history[1]);
     // A return is predicted from a stack of the return addresses of the
     // calls decode has seen. Execute compares the prediction with the
     // loaded address.
@@ -327,7 +333,7 @@ module c33_core #(
     wire d_ret_pred = d_ret && ras_count != 0;
     wire [31:0] ras_value = ras[ras_top];
     wire [31:0] d_goal = d_ret ? ras_value : d_target;
-    wire d_pred_taken = (d_direct && (d_unconditional || d_branch_offset[31])) || d_ret_pred;
+    wire d_pred_taken = (d_direct && (d_unconditional || d_cond_taken)) || d_ret_pred;
     // These transfers resolve in execute. Without a delay slot the words
     // behind them are never executed, so fetch waits for the target.
     wire d_register_transfer = (d_ret && !d_delayed && !d_ret_pred) || d_serial ||
@@ -1419,6 +1425,44 @@ module c33_core #(
                         word[12:10] == 3'b111, word[8]};
     endfunction
     wire [2:0] fetched_branch = predict_bits(fetched_word[15:0]);
+    wire [3:0] fetched_history;
+    if (BRANCH_HISTORY) begin : history
+        // Only the direction is predicted. The branch immediate still
+        // supplies the target. Use separate banks for the two instructions
+        // in a fetch, so an update writes one counter without disturbing
+        // its neighbor. Old values on a collision only cost a prediction.
+        (* ram_style = "distributed" *) reg [1:0] even [0:4095];
+        (* ram_style = "distributed" *) reg [1:0] odd [0:4095];
+        integer k;
+        initial for (k = 0; k < 4096; k = k + 1) begin
+            even[k] = 2'd1;
+            odd[k] = 2'd1;
+        end
+
+        assign fetched_history = {odd[pc_a[13:2]], even[pc_a[13:2]]};
+        reg [1:0] state_q;
+        reg backward;
+        reg update;
+        reg [13:1] index_q;
+        reg [1:0] next_q;
+        always @(posedge clk) begin
+            if (d_advance) begin
+                state_q <= d_history;
+                backward <= d_branch_offset[31];
+            end
+            update <= !reset && run_fire && x_cls == C_BRANCH && x_direct &&
+                      x_insn[12:10] != 3'b111;
+            index_q <= x_pc[13:1];
+            next_q <= branch_taken != backward ? (state_q == 3 ? 2'd3 : state_q + 2'd1) :
+                                               (state_q == 0 ? 2'd0 : state_q - 2'd1);
+            if (update && index_q[1])
+                odd[index_q[13:2]] <= next_q;
+            if (update && !index_q[1])
+                even[index_q[13:2]] <= next_q;
+        end
+    end else begin : static_history
+        assign fetched_history = 0;
+    end
     wire two = WIDE_FETCH && !pc_a[1] && !a_single && !(d_take && d_delayed);
     wire [31:0] sequential_pc = WIDE_FETCH ? {i_addr[31:2] + 30'd1, 2'b00} : i_addr + 32'd2;
     reg [2:0] halves;
@@ -1440,6 +1484,7 @@ module c33_core #(
         for (i = 0; i < 2; i = i + 1) begin
             if (shift_queue || !q_valid[i]) begin
                 q_branch[i] <= q_valid[i+1] ? q_branch[i+1] : fetched_branch;
+                q_history[i] <= q_valid[i+1] ? q_history[i+1] : fetched_history;
                 q_pc[i] <= q_valid[i+1] ? q_pc[i+1] : pc_a;
                 q_insn[i] <= q_valid[i+1] ? q_insn[i+1] : fetched_word;
                 q_indices[i] <= q_valid[i+1] ? q_indices[i+1] : indices;
@@ -1450,6 +1495,7 @@ module c33_core #(
         if (shift_queue || !q_valid[2]) begin
             q_pc[2] <= pc_a;
             q_branch[2] <= fetched_branch;
+            q_history[2] <= fetched_history;
             q_insn[2] <= fetched_word;
             q_upper[2] <= fetched_upper;
             q_indices[2] <= indices;
