@@ -47,8 +47,15 @@ static void run(const char *name, enum operation op, size_t n, unsigned offset)
 	printf("copy-bench %s %u B, %u calls, %llu ns\n", name, (unsigned)n, reps, best);
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
+	if (argc == 2) {
+		unsigned long long start = now();
+		int status = system(argv[1]);
+		printf("copy-bench command %llu ns\n", now() - start);
+		return status != 0;
+	}
+	if (argc != 1) return 1;
 	zero = open("/dev/zero", O_RDONLY);
 	if (zero < 0 || pipe(channel)) return 1;
 	for (unsigned i = 0; i < sizeof buf; i++) buf[i] = i;
