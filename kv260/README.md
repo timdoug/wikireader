@@ -728,7 +728,8 @@ The twelve columns from `run` through `sleep` classify each clock once.
 `retired` counts retirement events and `paired` counts the extra EXT
 instructions retired with them. `walks` counts page table walks started,
 `walking` counts clocks with the walker active, and `d_refills` and
-`i_refills` count copies from the shared TLB into the two micro-TLBs.
+`i_refills` count copies from the shared TLB into the data and instruction
+micro-TLBs.
 The 32-bit L2 counters include the loader's transfers in the boot row.
 `l2_misses` counts line fills. Stores that bypass the cache count only
 in `l2_writes`.
@@ -741,6 +742,24 @@ sum to the change in `retired` plus the change in `paired` in the profile
 above. Use the guest's `/proc/PID/maps` and the matching unstripped ELF
 files to identify hot functions. Processes sharing virtual addresses
 contribute to the same counts, so isolate the workload when profiling.
+
+Use `tools/profile-report.py` to subtract counters and check that the PC
+counts agree for each interval. The following example measures the first
+guest-run command between its echo and its completion marker. Substitute
+the load biases from the guest and the corresponding unstripped builds.
+Omit `--image` to rank individual PCs or omit `--pcs` as well for a counter
+report alone.
+
+```sh
+python3 kv260/tools/profile-report.py run.tsv --pcs pcs.tsv \
+    --start 'guest-run-0=$?' --end 'guest-run-0=0=' \
+    --image 0=vmlinux --image 0x2aaab000=libc.so \
+    --image 0x55555000=busybox_unstripped
+```
+
+The first table reports clocks, including stalls. The symbol percentages
+in the second table use retired words. A delay in a memory request can
+cost many clocks while its load contributes just one word.
 
 ### Build and timing
 
