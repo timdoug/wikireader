@@ -29,12 +29,13 @@ def main():
                 for rs in range(1, 16, 2):
                     lines.append(f"align{n} %r{rd},%r{rs}")
                     words.extend(struct.pack("<H", base | rs << 4 | rd))
-        line_ops = {"fill.w": (6, 7), "copy.w": (10, 11)}
+        line_ops = {"fill.w": (6, 7), "copy.w": (10, 11), "copyu.w": (10, 11)}
         for op, bases in line_ops.items():
+            group = 0x0300 if op == "copyu.w" else 0xbf00
             for rb in bases:
                 for rs in range(16):
                     lines.append(f"{op} [%r{rb}]+,%r{rs}")
-                    words.extend(struct.pack("<H", 0xbf00 | rb << 4 | rs))
+                    words.extend(struct.pack("<H", group | rb << 4 | rs))
 
         result = assemble("-mc33mmu", lines)
         if result.returncode:
@@ -44,9 +45,17 @@ def main():
         if raw.read_bytes() != words:
             raise SystemExit("Unexpected alignment or line encoding")
         dump = subprocess.check_output([prefix + "objdump", "-d", obj], text=True)
-        instructions = re.findall(r"\b(align[123]|fill\.w|copy\.w)\s+(\S+)", dump)
+        instructions = re.findall(r"\b(align[123]|fill\.w|copyu?\.w)\s+(\S+)", dump)
         if [" ".join(pair) for pair in instructions] != lines:
             raise SystemExit("Disassembly didn't recover the original operands")
+
+        # A bare binary lacks the MMU ELF flag. Check the ordinary
+        # disassembler too, to catch collisions with existing opcodes.
+        plain = subprocess.check_output(
+            [prefix + "objdump", "-D", "-b", "binary", "-m", "c33", raw], text=True)
+        unknown = [int(s, 16) for s in re.findall(r"\.short\s+0x([0-9a-f]+)", plain)]
+        if unknown != [w for w, in struct.iter_unpack("<H", words)]:
+            raise SystemExit("An extension overlaps an ordinary C33 instruction")
 
         rejected = 0
         for n in (1, 2, 3):
