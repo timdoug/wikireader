@@ -1,0 +1,57 @@
+#!/usr/bin/env python3
+"""Round-trip the optional C33 byte alignment instructions with GNU binutils."""
+import argparse
+from pathlib import Path
+import re
+import struct
+import subprocess
+import tempfile
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--prefix", default="c33mmu-linux-musl-",
+                        help="path and prefix of the tools, including the trailing dash")
+    prefix = parser.parse_args().prefix
+
+    with tempfile.TemporaryDirectory() as tmp:
+        obj = Path(tmp) / "align.o"
+        raw = Path(tmp) / "align.bin"
+
+        def assemble(mode, lines):
+            return subprocess.run([prefix + "as", mode, "-o", obj],
+                                  input="\n".join(lines) + "\n", text=True, capture_output=True)
+
+        lines = []
+        words = bytearray()
+        for n, base in enumerate((0x0400, 0x0600, 0x0700), 1):
+            for rd in range(16):
+                for rs in range(1, 16, 2):
+                    lines.append(f"align{n} %r{rd},%r{rs}")
+                    words.extend(struct.pack("<H", base | rs << 4 | rd))
+
+        result = assemble("-mc33mmu", lines)
+        if result.returncode:
+            raise SystemExit(result.stderr)
+        subprocess.run([prefix + "objcopy", "-O", "binary", "-j", ".text", obj, raw],
+                       check=True)
+        if raw.read_bytes() != words:
+            raise SystemExit("Unexpected alignment instruction encoding")
+        dump = subprocess.check_output([prefix + "objdump", "-d", obj], text=True)
+        instructions = re.findall(r"\b(align[123])\s+(%r\d+,%r\d+)", dump)
+        if [" ".join(pair) for pair in instructions] != lines:
+            raise SystemExit("Disassembly didn't recover the original operands")
+
+        for n in (1, 2, 3):
+            for rs in range(0, 16, 2):
+                line = f"align{n} %r1,%r{rs}"
+                if assemble("-mc33mmu", [line]).returncode == 0:
+                    raise SystemExit(f"Assembler accepted {line}")
+            for mode in ("-mc33pe", "-mc33adv"):
+                if assemble(mode, [f"align{n} %r2,%r1"]).returncode == 0:
+                    raise SystemExit(f"{mode} accepted align{n}")
+    print(f"All {len(lines)} encodings and 30 invalid operands or modes passed")
+
+
+if __name__ == "__main__":
+    main()
