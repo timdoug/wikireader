@@ -1,0 +1,205 @@
+Subject: [PATCH] sort: partition bytewise keys in place and batch the output
+
+Use three-way string quicksort on whole lines in C and POSIX locales.
+Skip equal prefixes iteratively and fall back to qsort after 24 levels.
+Keep the locale comparator elsewhere and the key parser for field,
+stable and transformed sorts. A reverse pass handles -r on whole lines.
+
+For -u keep input blocks alive through emission. Only -s needs to
+resize individual lines. Reuse the BusyBox common buffer for records
+and report short writes as well as flush failures.
+
+On 13,054 lines from the 140 MHz BusyBox binary, the 175 MHz C33
+Verilator model ran sort piped to cksum in 96 ms instead of 376 ms,
+and sort -u in 94 ms instead of 571 ms. The patch adds 770 bytes of
+text. All 25 BusyBox sort tests and 718 differential cases passed.
+
+diff --git a/coreutils/sort.c b/coreutils/sort.c
+--- a/coreutils/sort.c
++++ b/coreutils/sort.c
+@@ -90,6 +90,7 @@
+ //usage:       ""
+ 
+ #include "libbb.h"
++#include "common_bufsiz.h"
+ 
+ /* These are sort types */
+ enum {
+@@ -289,7 +290,82 @@
+ 		return r;
+ #endif
+ 	return strcmp(x, y);
++}
++
++/* Three-way string quicksort in the bytewise collation locale.
++ * Only an equal partition needs to inspect the next byte. Skip
++ * common prefixes iteratively and cap recursion on skewed inputs. */
++static void sort_bytes(char **v, unsigned n, unsigned off, unsigned depth)
++{
++	unsigned i;
++
++	while (n > 5) {
++		unsigned lo = 0, mid = 0, hi = n;
++		unsigned char a = v[0][off], b = v[n / 2][off], c = v[n - 1][off];
++		unsigned char pivot;
++
++		if (depth >= 24) {
++			qsort(v, n, sizeof(*v), compare_lines);
++			return;
++		}
++		/* Median of the first, middle and last bytes. */
++		if (a > b) {
++			pivot = a;
++			a = b;
++			b = pivot;
++		}
++		pivot = b < c ? b : (a < c ? c : a);
++		while (mid < hi) {
++			char *s = v[mid];
++			unsigned char x = s[off];
++			if (x < pivot) {
++				v[mid++] = v[lo];
++				v[lo++] = s;
++			} else if (x > pivot) {
++				v[mid] = v[--hi];
++				v[hi] = s;
++			} else {
++				mid++;
++			}
++		}
++		if (lo != 0 || hi != n) {
++			depth++;
++			if (lo > 1)
++				sort_bytes(v, lo, off, depth);
++			if (n - hi > 1)
++				sort_bytes(v + hi, n - hi, off, depth);
++			v += lo;
++			n = hi - lo;
++		}
++		if (pivot == 0)
++			return;
++		off++;
++	}
++
++	/* The bytes before off are equal in this subarray. */
++	for (i = 1; i < n; i++) {
++		char *s = v[i];
++		unsigned j = i;
++		while (j && strcmp(v[j - 1] + off, s + off) > 0) {
++			v[j] = v[j - 1];
++			j--;
++		}
++		v[j] = s;
++	}
+ }
++
++static bool sort_lines(char **lines, unsigned n)
++{
++#if ENABLE_LOCALE_SUPPORT
++	const char *collate = setlocale(LC_COLLATE, NULL);
++	if (!collate || (strcmp(collate, "C") && strcmp(collate, "POSIX"))) {
++		qsort(lines, n, sizeof(*lines), compare_lines);
++		return false;
++	}
++#endif
++	sort_bytes(lines, n, 0, 0);
++	return true;
++}
+ #endif
+ 
+ static int compare_keys(const void *xarg, const void *yarg)
+@@ -526,6 +602,8 @@
+ 	int i;
+ 	int linecount;
+ 	unsigned opts;
++	bool bytewise = false;
++	bool blocks;
+ #if ENABLE_FEATURE_SORT_OPTIMIZE_MEMORY
+ 	bool can_drop_dups;
+ 	size_t prev_len = 0;
+@@ -634,6 +712,9 @@
+ 	argv += optind;
+ 	if (!*argv)
+ 		*--argv = (char*)"-";
++	/* -s reallocates individual lines to record their positions. */
++	blocks = ENABLE_FEATURE_SORT_BIG && !ENABLE_FEATURE_SORT_OPTIMIZE_MEMORY
++		&& !(option_mask32 & FLAG_s);
+ 	linecount = 0;
+ 	lines = NULL;
+ 	do {
+@@ -641,8 +722,7 @@
+ 		 * do not continue to next file: */
+ 		FILE *fp = xfopen_stdin(*argv);
+ #if ENABLE_FEATURE_SORT_BIG && !ENABLE_FEATURE_SORT_OPTIMIZE_MEMORY
+-		/* -s reallocates lines and -u frees duplicates individually. */
+-		if (!(option_mask32 & (FLAG_s | FLAG_u))) {
++		if (blocks) {
+ 			lines = read_lines(fp, lines, &linecount);
+ 			fclose_if_not_stdin(fp);
+ 			continue;
+@@ -732,9 +812,16 @@
+ 
+ 	/* Perform the actual sort */
+ #if ENABLE_FEATURE_SORT_BIG
+-	if (!(option_mask32 & ~(FLAG_o | FLAG_u | FLAG_z)))
+-		qsort(lines, linecount, sizeof(lines[0]), compare_lines);
+-	else
++	if (!(option_mask32 & ~(FLAG_o | FLAG_u | FLAG_z | FLAG_r))) {
++		bytewise = sort_lines(lines, linecount);
++		if (option_mask32 & FLAG_r) {
++			for (i = 0; i < linecount / 2; i++) {
++				char *tmp = lines[i];
++				lines[i] = lines[linecount - i - 1];
++				lines[linecount - i - 1] = tmp;
++			}
++		}
++	} else
+ #endif
+ 		qsort(lines, linecount, sizeof(lines[0]), compare_keys);
+ 
+@@ -748,9 +835,12 @@
+ 		 */
+ 		option_mask32 = (option_mask32 | FLAG_no_tie_break) & (~FLAG_s);
+ 		for (i = 1; i < linecount; i++) {
+-			if (compare_keys(&lines[j], &lines[i]) == 0)
+-				free(lines[i]);
+-			else
++			if ((bytewise ? strcmp(lines[j], lines[i])
++			              : compare_keys(&lines[j], &lines[i])) == 0) {
++				/* A line in a read block isn't a separate allocation. */
++				if (!blocks)
++					free(lines[i]);
++			} else
+ 				lines[++j] = lines[i];
+ 		}
+ 		if (linecount)
+@@ -765,10 +855,27 @@
+ #endif
+ 	{
+ 		int ch = (option_mask32 & FLAG_z) ? '\0' : '\n';
++		char *buf = bb_common_bufsiz1;
++		unsigned used = 0;
++
++		setup_common_bufsiz();
++		/* Replace each NUL by the chosen record delimiter in one
++		 * pass, then send a block of records to stdio together. */
+ 		for (i = 0; i < linecount; i++) {
+-			fputs_stdout(lines[i]);
+-			bb_putchar(ch);
++			const char *s = lines[i];
++			char c;
++			do {
++				c = *s++;
++				buf[used++] = c ? c : ch;
++				if (used == COMMON_BUFSIZE) {
++					if (fwrite(buf, 1, used, stdout) != used)
++						bb_simple_perror_msg_and_die(bb_msg_standard_output);
++					used = 0;
++				}
++			} while (c);
+ 		}
++		if (used && fwrite(buf, 1, used, stdout) != used)
++			bb_simple_perror_msg_and_die(bb_msg_standard_output);
+ 	}
+ 
+ 	fflush_stdout_and_exit_SUCCESS();
