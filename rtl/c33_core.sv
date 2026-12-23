@@ -1366,7 +1366,8 @@ module c33_core #(
                     ((reads_rd && rd == d_indices[3:0]) || (reads_rs && rd == d_indices[7:4]));
     wire x_free = (xs == X_RUN && !x_valid) || x_finish;
     wire d_kill = take_exc || (x_redir && !x_redir_keep);
-    assign d_advance = d_valid && x_free && advance && !load_use && !d_kill;
+    wire d_consume = d_valid && x_free && advance && !load_use;
+    assign d_advance = d_consume && !d_kill;
 
 `ifdef VERILATOR
     // What execute did with this cycle, for the board model's profile:
@@ -1502,7 +1503,9 @@ module c33_core #(
                 d_insn[7:0] != d_indices)
             $fatal(1, "register selection mismatch");
 `endif
-    wire shift_queue = d_advance && !use_upper;
+    // A killed decode clears all valid bits and squashes the incoming
+    // response. Keep that late decision off the payload enables.
+    wire shift_queue = d_consume && !use_upper;
     integer i;
     always @(posedge clk) begin
         for (i = 0; i < 2; i = i + 1) begin
@@ -1525,7 +1528,7 @@ module c33_core #(
             q_indices[2] <= indices;
             q_eligible[2] <= eligible;
         end
-        if (d_advance && use_upper) begin
+        if (d_consume && use_upper) begin
             q_pc[0][1] <= 1;
             q_insn[0] <= q_upper[0];
             q_branch[0] <= predict_bits(q_upper[0][15:0]);
@@ -1540,7 +1543,6 @@ module c33_core #(
             fe_wait <= 1;
             pc_a <= 0;
             pc_n <= 0;
-            pc_nn <= 0;
             q_valid <= 0;
             q_two <= 0;
             a_single <= 0;
@@ -1550,6 +1552,13 @@ module c33_core #(
             ras_top <= 0;
             ras_count <= 0;
         end else begin
+            // A retry records i_addr. A deferred branch target always
+            // arrives with an empty request slot. Both leave a_valid
+            // clear while nn_valid holds the saved address for pc_n.
+            // Write speculative values while the slot is busy to keep
+            // the response and stop decisions off the wide enable.
+            if (a_valid || d_defer_target)
+                pc_nn <= a_valid ? i_addr : d_goal;
             if (take_exc || d_stop) begin
                 a_valid <= 0;
                 nn_valid <= 0;
@@ -1558,7 +1567,6 @@ module c33_core #(
                 a_valid <= 0;
                 pc_n <= pc_a;
                 retry_single <= a_single || (d_take && d_delayed);
-                pc_nn <= i_addr;
                 nn_valid <= 1;
             end else begin
                 if (x_redir)
@@ -1572,7 +1580,6 @@ module c33_core #(
                             d_defer_target ? d_goal : nn_valid ? pc_nn : sequential_pc;
                     nn_valid <= 0;
                 end else if (d_defer_target) begin
-                    pc_nn <= d_goal;
                     retry_single <= 1;
                     nn_valid <= 1;
                 end

@@ -1384,14 +1384,19 @@ both through normal C33 instructions. The pixels stay in C33 registers
 and memory. This path doesn't involve a virtqueue, a new buffer shared
 with the host, or an ARM request for each draw.
 
-The routed 190 MHz build with the pixel unit uses 11,997 LUTs (10.24%),
-6,163 registers, 68.5 block RAM tiles, 64 UltraRAMs and 28 DSPs. These
+The routed 190 MHz build with the pixel unit uses 11,951 LUTs (10.20%),
+6,151 registers, 68.5 block RAM tiles, 64 UltraRAMs and 28 DSPs. These
 are totals for the entire design. The net increase over the history
-build was 133 LUTs, 308 registers and 24 DSPs. We ran another physical
-optimization pass on the saved checkpoint with a temporary 0.16 ns
-guard after the first pass missed setup by 0.004 ns. At the original
-constraints all 37,118 endpoints met timing with +0.028 ns setup and
-+0.003 ns hold. All 31,655 routable nets were routed.
+build was 87 LUTs, 296 registers and 24 DSPs.
+
+The first route missed setup by 0.004 ns. An extra optimization pass
+on the checkpoint reached +0.028 ns. Simplifying the fetch queue's
+write enables lets the standard build meet timing with +0.118 ns setup
+and +0.008 ns hold across all 37,043 endpoints. All 31,598 routable
+nets were routed. On a flush the queue can still shift the payload
+because the same clock clears its valid bits. The saved retry address
+can also change speculatively while a fetch request is outstanding.
+The core only reads it when the saved address is valid.
 
 The 190 MHz board build at `920a4dd2` lets a load use the other L1
 RAM port while a copy writes its destination. A fetch can reuse the
