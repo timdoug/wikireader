@@ -13,6 +13,9 @@
 // After a line is filled for the fetch port, the following line is read
 // ahead into a buffer outside the cache when the cache doesn't hold it.
 // A fetch miss on that line is filled from the buffer.
+// KV260 Linux shares the buffer with data loads. After a data miss it
+// fetches the next 16 bytes within the same 64-byte L2 line. Stores
+// cancel a matching read-ahead from either port.
 //
 // The display reads a row of the guest image as two lines straight from
 // DDR3 into a buffer of its own, so scanning an image in external memory
@@ -22,6 +25,7 @@ module primer_ddr3_cache #(
     parameter integer INDEX_BITS = 10,
     parameter GOWIN_RAM = 0,
     parameter PREFETCH = 1,
+    parameter DATA_PREFETCH = 0,
     // With app_clk the same clock as cpu_clk, the mailbox's toggles are
     // read without synchronizer stages, a line read ends in the clock its
     // data returns, and a fetch from a line being filled is answered from
@@ -207,12 +211,13 @@ module primer_ddr3_cache #(
     wire load_done = load_lookup && tag_hit && !b_filling;
     wire store_done = b_checking && b_write && !b_filling && store_accept;
     assign store_commit = store_done && (b_first ? tag_hit : store_hit_q);
-    // On one clock the mailbox holds the response in E_CLAIM. A data
+    // On one clock the response is available in E_CLAIM. A data
     // fill owns the outstanding load until then, and E_CLAIM and E_WRITE
     // still block new requests while the line goes into the RAM.
+    wire [127:0] load_data = DATA_PREFETCH ? fill_data : mailbox_rdata;
     wire load_forward = SAME_CLOCK && engine == E_CLAIM && fill_for_data;
     assign d_ready = load_done || store_done || load_forward;
-    wire [31:0] b_word = load_forward ? mailbox_rdata[{b_addr[3:2], 5'b0} +: 32] :
+    wire [31:0] b_word = load_forward ? load_data[{b_addr[3:2], 5'b0} +: 32] :
                                        b_line_data[{b_addr[3:2], 5'b0} +: 32];
     assign d_rdata = b_word >> {b_addr[1:0], 3'b0};
     // A store writes its line on the edge after the lookup, when the data
@@ -258,7 +263,9 @@ module primer_ddr3_cache #(
     // Drain before a line read, a store to another line, or after a bounded
     // residence time.
     wire send_store = mailbox_available && store_pending && !send_video &&
-                      ((&store_age) || engine == E_REQUEST || (store_wanted && !same_store_line));
+                      ((&store_age) || engine == E_REQUEST ||
+                       (DATA_PREFETCH && engine == E_AHEAD && ahead_state == P_WANTED) ||
+                       (store_wanted && !same_store_line));
     // A store to another line is taken in the clock that drains the
     // pending one.
     assign store_accept = calibrated && (!store_pending || same_store_line || (mailbox_available && !send_video));
@@ -267,7 +274,8 @@ module primer_ddr3_cache #(
     // A read ahead waits while the engine still holds the mailbox's last
     // line for its write.
     wire send_ahead = mailbox_available && !store_pending && ahead_state == P_WANTED &&
-                      (engine == E_IDLE || engine == E_AHEAD) && calibrated && !v_hold && !send_video;
+                      (engine == E_IDLE || engine == E_AHEAD || (DATA_PREFETCH && engine == E_SETTLE)) &&
+                      calibrated && !v_hold && !send_video;
 
     // ------------------------------------------------------------------
     // Control
@@ -278,6 +286,7 @@ module primer_ddr3_cache #(
     wire b_start_fill = b_load_miss && !fill_pending;
     wire a_start_fill = a_miss && !fill_pending && !b_start_fill;
     wire ahead_match = ahead_state != P_NONE && !ahead_cancelled && ahead_line == i_addr_q[LINE_BITS+3:4];
+    wire data_ahead = DATA_PREFETCH && ahead_state != P_NONE && !ahead_cancelled && ahead_line == b_line;
     wire probe_hit = b_tag[TAG_BITS] && b_tag[TAG_BITS-1:0] == next_line[LINE_BITS-1:INDEX_BITS];
 
     always @(posedge cpu_clk) begin
@@ -344,7 +353,15 @@ module primer_ddr3_cache #(
                 E_IDLE: begin
                     fill_from_ahead <= 0;
                     if (b_start_fill) begin
-                        engine <= E_REQUEST;
+                        // A load miss and a store can't share this port.
+                        // Consume a buffered line immediately. A fetch
+                        // still waits in case a concurrent store cancels it.
+                        if (data_ahead && ahead_state == P_VALID) begin
+                            fill_from_ahead <= 1;
+                            engine <= E_CLAIM;
+                        end else begin
+                            engine <= data_ahead ? E_AHEAD : E_REQUEST;
+                        end
                         fill_line <= b_line;
                         fill_for_data <= 1;
                     end else if (a_start_fill) begin
@@ -360,7 +377,8 @@ module primer_ddr3_cache #(
                 E_AHEAD: begin
                     if (ahead_state == P_NONE) begin
                         engine <= E_REQUEST;
-                    end else if (ahead_state == P_VALID) begin
+                    end else if (ahead_state == P_VALID ||
+                                 (DATA_PREFETCH && fill_for_data && completed && mailbox_ahead && !ahead_cancelled)) begin
                         engine <= E_CLAIM;
                         fill_from_ahead <= 1;
                     end
@@ -398,6 +416,14 @@ module primer_ddr3_cache #(
             if (engine == E_WRITE && fill_from_ahead)
                 ahead_state <= P_NONE;
             if (engine == E_PROBED && !probe_hit && ahead_state != P_FLIGHT && fill_line != {LINE_BITS{1'b1}}) begin
+                ahead_state <= P_WANTED;
+                ahead_line <= next_line;
+            end
+            // An L2 hit can arrive while the core uses the current line.
+            // Stay inside the line so a speculative read can't miss in
+            // the next L2 set or cross the end of guest RAM.
+            if (DATA_PREFETCH && engine == E_WRITE && fill_for_data &&
+                ahead_state != P_FLIGHT && !(&fill_line[1:0])) begin
                 ahead_state <= P_WANTED;
                 ahead_line <= next_line;
             end

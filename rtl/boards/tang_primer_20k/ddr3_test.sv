@@ -1,6 +1,7 @@
 // Drive both cache ports with random requests over a few conflicting lines
 // and compare every answer with a byte model of the memory.
-module primer_ddr3_test #(parameter integer INDEX_BITS = 10, parameter SAME_CLOCK = 0);
+module primer_ddr3_test #(parameter integer INDEX_BITS = 10, parameter SAME_CLOCK = 0,
+                          parameter DATA_PREFETCH = 0);
     localparam integer LINES = 32, REQUESTS = 200000;
     reg clk = 0, async_clk = 0, reset_n = 1;
     wire app_clk = SAME_CLOCK ? clk : async_clk;
@@ -68,7 +69,7 @@ module primer_ddr3_test #(parameter integer INDEX_BITS = 10, parameter SAME_CLOC
     wire [20:0] app_line = {app_addr[24], app_addr[22:3]};
     integer app_slot;
 
-    primer_ddr3_cache #(.INDEX_BITS(INDEX_BITS), .SAME_CLOCK(SAME_CLOCK)) dut (
+    primer_ddr3_cache #(.INDEX_BITS(INDEX_BITS), .SAME_CLOCK(SAME_CLOCK), .DATA_PREFETCH(DATA_PREFETCH)) dut (
         .reset_n(reset_n), .cpu_clk(clk),
         .i_req(i_req), .i_addr(i_addr), .i_ready(i_ready), .i_rdata(i_rdata), .i_upper(i_upper),
         .d_valid(d_valid), .d_write(d_write), .d_addr(d_addr), .d_size(d_size),
@@ -299,8 +300,46 @@ module primer_ddr3_test #(parameter integer INDEX_BITS = 10, parameter SAME_CLOC
         end
     endtask
 
+    task automatic data_word(input [24:0] address, input writing, input prefetched);
+        begin
+            @(negedge clk);
+            d_req = 1;
+            d_write = writing;
+            d_addr = address;
+            d_size = 2;
+            d_wdata = ~ddr[2][31:0];
+            do @(posedge clk); while (!d_valid);
+            @(negedge clk);
+            d_req = 0;
+            do @(posedge clk); while (!d_ready);
+            if (!writing && dut.fill_from_ahead != prefetched)
+                $fatal(1, "Unexpected data prefetch status at %h", address);
+            if (writing && dut.ahead_state != dut.P_FLIGHT)
+                $fatal(1, "Store missed the in-flight read ahead");
+        end
+    endtask
+
+    task automatic check_data_prefetch;
+        begin
+            wait (!d_busy);
+            data_word(0, 0, 0);
+            wait (dut.ahead_state == dut.P_VALID);
+            data_word(16, 0, 1);
+            // Cancel the read of the next word with a store to it.
+            // The byte model checks the fresh value on the next load.
+            data_word(32, 1, 0);
+            data_word(32, 0, 0);
+            data_word(48, 0, 1);
+            repeat (30) @(posedge clk);
+            if (reads != 5 || dut.ahead_state != dut.P_NONE)
+                $fatal(1, "Data read ahead crossed a 64-byte boundary (%0d reads)", reads);
+            $display("Data read ahead, store cancellation and 64-byte boundary matched");
+            $finish;
+        end
+    endtask
+
     initial begin
-        prefetch_test = $test$plusargs("prefetch_store");
+        prefetch_test = $test$plusargs("prefetch_store") || $test$plusargs("data_prefetch");
         for (i = 0; i < LINES; i = i + 1) begin
             ddr[i] = {$urandom(seed), $urandom(seed), $urandom(seed), $urandom(seed)};
         end
@@ -309,7 +348,9 @@ module primer_ddr3_test #(parameter integer INDEX_BITS = 10, parameter SAME_CLOC
         #1 reset_n = 0;
         #110 reset_n = 1;
         #400 calibrated = 1;
-        if (prefetch_test)
+        if ($test$plusargs("data_prefetch"))
+            check_data_prefetch();
+        else if (prefetch_test)
             check_prefetch_store();
         wait (done >= REQUESTS);
         // The last stores leave the combining buffer by age.
