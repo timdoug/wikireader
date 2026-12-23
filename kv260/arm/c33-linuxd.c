@@ -68,6 +68,7 @@
 
 #include "c33-board.h"
 #include "c33-window.h"
+#include "wikireader-kv260.h"
 #include "c33linux.h"
 #include "goldfish-rtc.h"
 #include "virtio.h"
@@ -146,13 +147,36 @@ static bool in_ram(uint64_t addr, uint32_t len)
 	       len <= ram_size - (addr - C33_GUEST_BASE);
 }
 
+/* A DMA burst amortizes the interrupt and syscall for large disk
+ * buffers and SDL slices. Keep ring and packet accesses on the CPU.
+ */
+static bool read_window(uint32_t offset, void *dst, uint32_t len)
+{
+	static bool dma = true;
+
+	if (dma && len >= 16384 && len <= WIKIREADER_WINDOW_MAX && !((offset | len) & 15)) {
+		struct wikireader_read_window request = {
+			.user = (uintptr_t)dst, .offset = offset, .size = len,
+		};
+		barrier();
+		if (!ioctl(device, WIKIREADER_IOC_READ_WINDOW, &request))
+			return true;
+		if (errno != ENOTTY && errno != EOPNOTSUPP) {
+			perror("c33-linuxd: window DMA");
+			return false;
+		}
+		dma = false;
+	}
+	window_read(window + offset, dst, len);
+	return true;
+}
+
 static bool guest_read(void *ctx, uint64_t addr, void *dst, uint32_t len)
 {
 	(void)ctx;
 	if (!in_ram(addr, len))
 		return false;
-	window_read(window + (uint32_t)(addr - C33_GUEST_BASE), dst, len);
-	return true;
+	return read_window((uint32_t)(addr - C33_GUEST_BASE), dst, len);
 }
 
 static bool guest_write(void *ctx, uint64_t addr, const void *src, uint32_t len)
@@ -422,7 +446,8 @@ static void display_copy(struct display *d)
 	uint16_t *dst = d->frame + d->row * C33_FB_WIDTH;
 	size_t len = (size_t)rows * C33_FB_STRIDE;
 
-	window_read(window + d->offset + d->row * C33_FB_STRIDE, (uint8_t *)slice, (uint32_t)len);
+	if (!read_window(d->offset + d->row * C33_FB_STRIDE, slice, (uint32_t)len))
+		return;
 	if (memcmp(slice, dst, len)) {
 		memcpy(dst, slice, len);
 		d->changed = true;

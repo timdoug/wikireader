@@ -28,4 +28,20 @@ struct wikireader_dmabuf {
 
 #define WIKIREADER_IOC_DMABUF	_IOWR('W', 1, struct wikireader_dmabuf)
 
+/*
+ * Synchronous read through the C33 cache window. Offset is relative
+ * to the start of guest RAM. Both offset and size must be multiples
+ * of 16. The daemon must own the window throughout the call (reset,
+ * forwarding held with an empty slot, or handling a forwarded store).
+ * Drivers without a suitable DMA channel return EOPNOTSUPP.
+ */
+struct wikireader_read_window {
+	__aligned_u64 user;
+	__u32 offset;
+	__u32 size;
+};
+
+#define WIKIREADER_WINDOW_MAX	65536u
+#define WIKIREADER_IOC_READ_WINDOW _IOW('W', 2, struct wikireader_read_window)
+
 #endif

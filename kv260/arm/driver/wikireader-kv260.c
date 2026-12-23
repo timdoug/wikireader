@@ -21,9 +21,14 @@
  * WIKIREADER_IOC_DMABUF exports a range of guest RAM as a dma-buf
  * (wikireader-kv260.h), which a display controller imports to scan out a
  * framebuffer. The buffer stays allocated while the device is bound.
+ *
+ * WIKIREADER_IOC_READ_WINDOW uses a ZynqMP DMA channel for long reads
+ * through the same window as mmap, including data dirty in the C33 caches.
  */
+#include <linux/completion.h>
 #include <linux/dma-buf.h>
 #include <linux/dma-mapping.h>
+#include <linux/dmaengine.h>
 #include <linux/fs.h>
 #include <linux/interrupt.h>
 #include <linux/io.h>
@@ -31,6 +36,7 @@
 #include <linux/miscdevice.h>
 #include <linux/mm.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/poll.h>
@@ -44,6 +50,12 @@
 
 #define WR_ID		0x0000
 #define WR_REG_SIZE	SZ_64K
+#define WR_RUN		BIT(0)
+#define WR_HOLD		BIT(5)
+#define WR_FORWARD	0x0028
+#define WR_PENDING	BIT(31)
+#define WR_STORE	BIT(30)
+#define WR_AXI_ERRORS	0x004c
 #define WR_MAP_CONTROL	0x005c
 #define WR_MAP_DATA	0x0060
 #define WR_MAP_ID	0x4d415000
@@ -90,6 +102,16 @@ static const struct wikireader_variant c33_linux_fabric = {
 	.window = true,
 };
 
+struct wikireader_window {
+	struct dma_chan *chan;
+	struct mutex lock;
+	struct completion done;
+	dma_addr_t base, marker_dma;
+	u32 *marker;
+	void *buf;
+	bool failed;
+};
+
 struct wikireader {
 	struct device *dev;
 	const struct wikireader_variant *variant;
@@ -108,6 +130,7 @@ struct wikireader {
 	u32 count;
 	wait_queue_head_t wait;
 	struct miscdevice misc;
+	struct wikireader_window window;
 };
 
 static irqreturn_t wikireader_irq(int irq, void *data)
@@ -313,11 +336,171 @@ static long wikireader_export(struct wikireader *wr, struct wikireader_dmabuf __
 	return 0;
 }
 
+/* Only the 128-bit full-power domain engines can use this path. */
+static bool wikireader_fpd(struct dma_chan *chan, void *arg)
+{
+	struct device_node *node = dmaengine_get_dma_device(chan)->of_node;
+	u32 width;
+
+	return of_device_is_compatible(node, "xlnx,zynqmp-dma-1.0") &&
+	       !of_property_read_u32(node, "xlnx,bus-width", &width) && width == 128;
+}
+
+static void wikireader_release_window(void *data)
+{
+	struct wikireader *wr = data;
+	struct wikireader_window *w = &wr->window;
+	struct device *dev = dmaengine_get_dma_device(w->chan);
+
+	dmaengine_terminate_sync(w->chan);
+	dma_free_coherent(dev, 32, w->marker, w->marker_dma);
+	kfree(w->buf);
+	dma_unmap_resource(dev, w->base, wr->ram_size, DMA_TO_DEVICE, 0);
+	dma_release_channel(w->chan);
+	w->chan = NULL;
+}
+
+static int wikireader_setup_window(struct wikireader *wr)
+{
+	struct wikireader_window *w = &wr->window;
+	struct device *dev;
+	dma_cap_mask_t mask;
+
+	dma_cap_zero(mask);
+	dma_cap_set(DMA_MEMCPY, mask);
+	w->chan = dma_request_channel(mask, wikireader_fpd, NULL);
+	if (!w->chan)
+		return -ENODEV;
+	dev = dmaengine_get_dma_device(w->chan);
+	w->base = dma_map_resource(dev, wr->window_phys, wr->ram_size, DMA_TO_DEVICE, 0);
+	if (dma_mapping_error(dev, w->base))
+		goto release;
+	/* Streaming DMA lets copy_to_user read normal cached memory. */
+	w->buf = kzalloc(WIKIREADER_WINDOW_MAX, GFP_KERNEL);
+	if (!w->buf)
+		goto unmap;
+	w->marker = dma_alloc_coherent(dev, 32, &w->marker_dma, GFP_KERNEL);
+	if (!w->marker)
+		goto free_buf;
+	w->marker[0] = 1;
+	mutex_init(&w->lock);
+	init_completion(&w->done);
+	dev_info(wr->dev, "C33 window reads via %s\n", dma_chan_name(w->chan));
+	return devm_add_action_or_reset(wr->dev, wikireader_release_window, wr);
+
+free_buf:
+	kfree(w->buf);
+unmap:
+	dma_unmap_resource(dev, w->base, wr->ram_size, DMA_TO_DEVICE, 0);
+release:
+	dma_release_channel(w->chan);
+	w->chan = NULL;
+	return -ENOMEM;
+}
+
+static void wikireader_complete(void *arg)
+{
+	complete(arg);
+}
+
+static int wikireader_dma_read(struct wikireader *wr, dma_addr_t dst, u32 offset, u32 size)
+{
+	struct wikireader_window *w = &wr->window;
+	struct dma_async_tx_descriptor *tx;
+	dma_cookie_t cookie;
+
+	/* The ZynqMP error path can complete the active descriptor on
+	 * reset. Require a second descriptor to write a completion marker
+	 * after the payload. Both endpoints of the marker are private.
+	 */
+	reinit_completion(&w->done);
+	WRITE_ONCE(w->marker[4], 0);
+	dma_wmb();
+	tx = dmaengine_prep_dma_memcpy(w->chan, dst, w->base + offset, size, DMA_CTRL_ACK);
+	if (!tx)
+		goto fail;
+	tx->callback = NULL;
+	if (dma_submit_error(dmaengine_submit(tx)))
+		goto fail;
+	tx = dmaengine_prep_dma_memcpy(w->chan, w->marker_dma + 16, w->marker_dma, 16,
+				       DMA_CTRL_ACK | DMA_PREP_INTERRUPT);
+	if (!tx)
+		goto fail;
+	tx->callback = wikireader_complete;
+	tx->callback_param = &w->done;
+	cookie = dmaengine_submit(tx);
+	if (dma_submit_error(cookie))
+		goto fail;
+	dma_async_issue_pending(w->chan);
+	if (wait_for_completion_timeout(&w->done, HZ) &&
+	    dma_async_is_tx_complete(w->chan, cookie, NULL, NULL) == DMA_COMPLETE &&
+	    READ_ONCE(w->marker[4]) == 1 && !readl(wr->regs + WR_AXI_ERRORS))
+		return 0;
+fail:
+	dmaengine_terminate_sync(w->chan);
+	w->failed = true;
+	dev_err(wr->dev, "C33 window read failed, disabling DMA\n");
+	return -EIO;
+}
+
+static long wikireader_read_window(struct wikireader *wr, struct wikireader_read_window __user *uarg)
+{
+	struct wikireader_window *w = &wr->window;
+	struct wikireader_read_window arg;
+	struct device *dev;
+	void __user *user;
+	dma_addr_t dst;
+	u32 control, forward;
+	int ret;
+
+	if (!w->chan)
+		return -EOPNOTSUPP;
+	if (copy_from_user(&arg, uarg, sizeof(arg)))
+		return -EFAULT;
+	if (!arg.size || arg.size > WIKIREADER_WINDOW_MAX ||
+	    !IS_ALIGNED(arg.offset | arg.size, 16) || arg.offset > wr->ram_size - arg.size)
+		return -EINVAL;
+	user = u64_to_user_ptr(arg.user);
+	if (!access_ok(user, arg.size))
+		return -EFAULT;
+	if (mutex_lock_interruptible(&w->lock))
+		return -ERESTARTSYS;
+	if (w->failed) {
+		ret = -EOPNOTSUPP;
+		goto out;
+	}
+	/* A forwarded load would block the window waiting for the daemon. */
+	control = readl(wr->regs + wr->variant->control);
+	forward = readl(wr->regs + WR_FORWARD);
+	if ((control & WR_RUN) && ((forward & WR_PENDING) ?
+				   !(forward & WR_STORE) : !(control & WR_HOLD))) {
+		ret = -EBUSY;
+		goto out;
+	}
+	dev = dmaengine_get_dma_device(w->chan);
+	dst = dma_map_single(dev, w->buf, arg.size, DMA_FROM_DEVICE);
+	if (dma_mapping_error(dev, dst)) {
+		ret = -ENOMEM;
+		goto out;
+	}
+	ret = wikireader_dma_read(wr, dst, arg.offset, arg.size);
+	dma_unmap_single(dev, dst, arg.size, DMA_FROM_DEVICE);
+	if (!ret && copy_to_user(user, w->buf, arg.size))
+		ret = -EFAULT;
+out:
+	mutex_unlock(&w->lock);
+	return ret;
+}
+
 static long wikireader_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 {
 	struct wikireader *wr = file_wikireader(file);
 
 	switch (cmd) {
+	case WIKIREADER_IOC_READ_WINDOW:
+		if (!(file->f_mode & FMODE_READ))
+			return -EBADF;
+		return wikireader_read_window(wr, (struct wikireader_read_window __user *)arg);
 	case WIKIREADER_IOC_DMABUF:
 		return wikireader_export(wr, (struct wikireader_dmabuf __user *)arg);
 	default:
@@ -535,6 +718,9 @@ static int wikireader_probe(struct platform_device *pdev)
 	ret = devm_request_irq(dev, wr->irq, wikireader_irq, 0, wr->variant->name, wr);
 	if (ret)
 		return ret;
+
+	if (wr->variant->window && wikireader_setup_window(wr))
+		dev_info(dev, "Using CPU window reads\n");
 
 	wr->misc.minor = MISC_DYNAMIC_MINOR;
 	wr->misc.name = wr->variant->name;

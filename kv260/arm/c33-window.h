@@ -7,8 +7,8 @@
 /*
  * Only the window is Device memory. Use naturally aligned volatile
  * accesses there, and memcpy for the potentially unaligned host buffer.
- * AArch64 LDR/STR Q can issue a full 128-bit HPM0 transfer. The converter
- * splits it into four 32-bit beats on the fabric side.
+ * AArch64 LDR/STR Q can issue a full 128-bit HPM0 transfer, matching
+ * the width of the C33 window and first-level cache.
  * Keep narrower transfers within the caller's range, e.g. a ring index.
  */
 typedef uint8_t c33_window_vec __attribute__((vector_size(16), may_alias));

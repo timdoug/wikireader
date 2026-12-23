@@ -1324,6 +1324,29 @@ make -C kv260/arm window-bench
 sudo kv260/arm/window-bench
 ```
 
+#### Offloading reads from the C33
+
+The ARM module can request one 128-bit ZynqMP DMA channel for the
+Linux machine. `WIKIREADER_IOC_READ_WINDOW` reads through the fabric
+window so it sees the same cached bytes as the CPU. The ioctl accepts
+a guest RAM offset, a size up to 64 KiB and a user buffer. It checks the
+range, alignment and forwarding state. The engine writes to a private
+kernel buffer. The driver checks a second DMA descriptor's completion
+marker and the fabric's AXI error register before copying to userspace.
+
+`c33-linuxd` uses this path for aligned reads of 16–64 KiB, including
+large guest disk writes and the SDL display slices. A missing channel
+or older driver selects CPU copies. Short reads and writes into the
+guest use the ARM CPU. The board's `-o` scanout doesn't need a copy.
+
+With the same precautions as above, `sudo kv260/arm/window-bench --dma`
+also checks invalid requests, writes a test pattern, verifies DMA reads
+and restores the saved bytes. On the 190 MHz, 3 GiB board with a 1 MiB
+L2, a 1.5 MiB read in 64 KiB calls took 6.73–7.98 ms over three passes.
+The CPU's 128-bit loop took 21.77–21.85 ms. The [block I/O
+test](../linux/musl/bench/README.md#virtio-block-io) includes the running
+guest and disk backend.
+
 ### On the board
 
 The module parameter `ram_mib` sets the guest RAM in whole MiB, from 16

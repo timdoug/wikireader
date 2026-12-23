@@ -41,7 +41,7 @@ c33-linuxd: c33-linuxd.c c33-board.c c33-board.h c33-motion.h c33-window.h drive
 		$(DRM_CFLAGS) -o $@ c33-linuxd.c c33-board.c ../host/c33linux.c $(VIRTIO) \
 		$(SDL_LIBS) $(DRM_LIBS)
 
-window-bench: window-bench.c c33-window.h ../host/c33linux.h
+window-bench: window-bench.c c33-window.h driver/wikireader-kv260.h ../host/c33linux.h
 	$(CC) $(CFLAGS) -o $@ $<
 
 .PHONY: test-motion

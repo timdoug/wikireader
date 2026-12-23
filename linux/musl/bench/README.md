@@ -558,3 +558,21 @@ transfer logic changed. The model counts cycles for the guest and the
 window transfers. It doesn't charge the guest for time spent executing
 the host's virtio code or accessing physical storage. These results
 measure the simulated data path and don't predict SD card throughput.
+
+The board results below use the same guest test, a 190 MHz C33, a
+128 KiB L1, a 1 MiB L2, 3 GiB of guest RAM and the ARM display output.
+Each number is the median of six invocations over two boots. The new
+daemon uses a ZynqMP DMA channel to fetch aligned 16–64 KiB buffers
+from the fabric window. A guest disk write reads from this window.
+The 4 KiB calls and all disk reads still use the CPU loop.
+
+| Operation | Call size | ARM CPU | DMA for large reads from C33 |
+| --- | ---: | ---: | ---: |
+| Write | 64 KiB | 18.340 ms | 12.575 ms |
+| Read | 64 KiB | 6.915 ms | 6.940 ms |
+| Write | 4 KiB | 51.871 ms | 53.090 ms |
+| Read | 4 KiB | 35.658 ms | 35.522 ms |
+
+The guest uses direct I/O. The ARM kernel can cache the backing file.
+All readbacks matched, including a separate run with the new daemon
+and the previous driver.
