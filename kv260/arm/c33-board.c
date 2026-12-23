@@ -30,6 +30,7 @@
 #include <xf86drmMode.h>
 
 #include "c33-board.h"
+#include "c33-motion.h"
 #include "c33linux.h"
 #include "wikireader-kv260.h"
 
@@ -164,9 +165,11 @@ struct input {
 	int fd;
 	char path[280];
 	bool keyboard, mouse;
-	bool key_events, mouse_events;	/* sent since the last EV_SYN */
+	bool key_events;	/* sent since the last EV_SYN */
+	struct mouse_report report;
 };
 static struct input inputs[BOARD_INPUTS];
+static struct mouse_motion motion;
 static unsigned ninputs;
 static time_t last_scan;
 
@@ -190,7 +193,8 @@ static void open_input(const char *path)
 		return;
 	}
 	in->fd = fd;
-	in->key_events = in->mouse_events = false;
+	in->key_events = false;
+	in->report = (struct mouse_report){ 0 };
 	snprintf(in->path, sizeof in->path, "%s", path);
 	ninputs++;
 	char name[64] = "";
@@ -235,7 +239,12 @@ unsigned board_input_pollfds(struct pollfd *p)
 	return ninputs;
 }
 
-static void pass_event(struct input *in, const struct input_event *ev,
+int board_input_timeout(uint64_t now, int timeout)
+{
+	return motion_timeout(&motion, now, timeout);
+}
+
+static void pass_event(struct input *in, const struct input_event *ev, uint64_t now,
 		       struct virtio_input *keyboard, struct virtio_input *mouse)
 {
 	switch (ev->type) {
@@ -244,34 +253,31 @@ static void pass_event(struct input *in, const struct input_event *ev,
 			break;
 		if (in->key_events)
 			virtio_input_event(keyboard, EV_SYN, SYN_REPORT, 0);
-		if (in->mouse_events)
-			virtio_input_event(mouse, EV_SYN, SYN_REPORT, 0);
-		in->key_events = in->mouse_events = false;
+		if (in->mouse)
+			motion_event(&motion, &in->report, mouse, ev, now);
+		in->key_events = false;
 		break;
 	case EV_KEY:
 		if (ev->value == 2)
 			break;
 		if (ev->code >= BTN_MOUSE && ev->code < BTN_JOYSTICK) {
-			if (in->mouse) {
-				virtio_input_event(mouse, EV_KEY, ev->code, (uint32_t)ev->value);
-				in->mouse_events = true;
-			}
+			if (in->mouse)
+				motion_event(&motion, &in->report, mouse, ev, now);
 		} else if (in->keyboard) {
+			motion_flush(&motion, mouse, now);
 			virtio_input_event(keyboard, EV_KEY, ev->code, (uint32_t)ev->value);
 			in->key_events = true;
 		}
 		break;
 	case EV_REL:
-		if (in->mouse && (ev->code == REL_X || ev->code == REL_Y || ev->code == REL_WHEEL)) {
-			virtio_input_event(mouse, EV_REL, ev->code, (uint32_t)ev->value);
-			in->mouse_events = true;
-		}
+		if (in->mouse && (ev->code == REL_X || ev->code == REL_Y || ev->code == REL_WHEEL))
+			motion_event(&motion, &in->report, mouse, ev, now);
 		break;
 	}
 }
 
-void board_input_service(const struct pollfd *p, unsigned n, struct virtio_input *keyboard,
-			 struct virtio_input *mouse)
+void board_input_service(const struct pollfd *p, unsigned n, uint64_t now,
+			 struct virtio_input *keyboard, struct virtio_input *mouse)
 {
 	for (unsigned i = n; i-- > 0;) {
 		struct input *in = &inputs[i];
@@ -282,11 +288,13 @@ void board_input_service(const struct pollfd *p, unsigned n, struct virtio_input
 			continue;
 		while ((got = read(in->fd, ev, sizeof ev)) > 0)
 			for (size_t k = 0; k < (size_t)got / sizeof ev[0]; k++)
-				pass_event(in, &ev[k], keyboard, mouse);
+				pass_event(in, &ev[k], now, keyboard, mouse);
 		if (got < 0 && errno != EAGAIN && errno != EINTR) {
 			/* Unplugged: the last open device moves into the slot. */
 			close(in->fd);
 			*in = inputs[--ninputs];
 		}
 	}
+	if (now >= motion.next_ms)
+		motion_flush(&motion, mouse, now);
 }

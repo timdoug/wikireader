@@ -1194,12 +1194,29 @@ write-through range to the framebuffer, exports that part of guest RAM
 from the driver as a dma-buf (`WIKIREADER_IOC_DMABUF`,
 `arm/driver/wikireader-kv260.h`), imports it into `/dev/dri/card0` and
 sets 1024x768 on the first connected output, with the r5g6b5 format of the
-guest framebuffer on the graphics layer. The controller then scans the
-image out of guest RAM at the refresh rate, and the ARM does not copy any
-frames.
+guest framebuffer on the graphics layer. Xorg draws in software into
+a DRM buffer on the C33. The guest's simpledrm driver copies damaged
+regions to the framebuffer on `drmModeDirtyFB`. The controller scans that
+memory at the refresh rate. The ARM doesn't copy frames.
+
 Every USB keyboard and mouse on the board is grabbed and becomes the
 virtio keyboard and mouse, including devices plugged in later. On exit
 the output goes back to the console.
+
+For `-o`, the daemon forwards the first motion after idle immediately,
+then sums completed relative X/Y reports for up to 8 ms. A poll timeout
+delivers the last movement even if the mouse stops. Button, wheel and
+key events flush pending motion first. The SDL window uses an absolute
+pointer and doesn't go through this code. Run `make -C kv260/arm test-motion`
+on Linux to check the deltas, timing and event order.
+
+On the 190 MHz board, a virtual mouse on the ARM replayed 17 alternating
+100 ms strokes of 96 counts each at 1,000 reports/s into evdev. With a
+768×480 client on the Fluxbox desktop, the last window position reached
+the test client 1,083 and 1,291 ms after the replay ended. Changing
+only the daemon cut this to 66 and 163 ms in two runs. These are guest
+event times. Pointer acceleration varies with delivery time, and scanout
+can trail the events.
 
 ```sh
 sudo c33-linuxd -x -o -k vmlinux -d kv260.dtb -b root.img

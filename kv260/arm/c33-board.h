@@ -36,12 +36,15 @@ unsigned board_input_scan(void);
 /* Fills p with a pollfd for each open device and returns the count. */
 unsigned board_input_pollfds(struct pollfd *p);
 
+/* Wake poll for pending motion even when the mouse stops. Times in ms. */
+int board_input_timeout(uint64_t now, int timeout);
+
 /*
  * Passes the events waiting on the devices whose pollfds in p report input
  * to the keyboard and mouse, and closes devices that have gone. The machine
  * must be held: the events go into guest RAM.
  */
-void board_input_service(const struct pollfd *p, unsigned n, struct virtio_input *keyboard,
-			 struct virtio_input *mouse);
+void board_input_service(const struct pollfd *p, unsigned n, uint64_t now,
+			 struct virtio_input *keyboard, struct virtio_input *mouse);
 
 #endif

@@ -653,6 +653,8 @@ int main(int argc, char **argv)
 		}
 		int timeout = show && display.row < C33_FB_HEIGHT ? 0 : 10;
 
+		if (output)
+			timeout = board_input_timeout(now_ms(), timeout);
 		if (poll(p, 3 + ninputs, timeout) < 0 && errno != EINTR)
 			break;
 		count_clocks();
@@ -685,7 +687,7 @@ int main(int argc, char **argv)
 		 */
 		if ((show || output || tap >= 0) && machine_hold()) {
 			if (output)
-				board_input_service(p + 3, ninputs, &keyboard, &mouse);
+				board_input_service(p + 3, ninputs, now_ms(), &keyboard, &mouse);
 			if (show && !display_input(&display, &keyboard, &mouse))
 				stop = "window closed";
 			if (show)
