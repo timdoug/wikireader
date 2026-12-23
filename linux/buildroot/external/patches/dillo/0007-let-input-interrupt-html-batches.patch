@@ -1,0 +1,205 @@
+Subject: [PATCH] html: yield to layout and input between batches of complete tokens
+
+Bound the first two batches to about 8 KiB for early display, then
+amortize layout over 48 KiB. Check for input every KiB without removing
+events from the X queue. Schedule the next batch with FLTK's idle
+queue, which also services layout. Keep decoded cache data referenced
+while deferred and cancel the idle on navigation. Defer EOF until
+the parser catches up. The same path handles cached and compressed
+pages, without changing downloads, network reads or TLS.
+
+diff --git a/src/cache.c b/src/cache.c
+--- a/src/cache.c
++++ b/src/cache.c
+@@ -92,6 +92,9 @@
+  */
+ static CacheEntry_t *Cache_process_queue(CacheEntry_t *entry);
+ static void Cache_delayed_process_queue(CacheEntry_t *entry);
++static CacheEntry_t *Cache_entry_search(const DilloUrl *Url);
++static void Cache_unref_data(CacheEntry_t *entry);
++static void Cache_resume(void *ptr);
+ static void Cache_auth_entry(CacheEntry_t *entry, BrowserWindow *bw);
+ static Dstr *Cache_data(CacheEntry_t *entry);
+ static void Cache_entry_free(CacheEntry_t *entry, int deep);
+@@ -161,6 +164,7 @@
+    NewClient->Version = 0;
+    NewClient->Buf = NULL;
+    NewClient->BufSize = 0;
++   NewClient->Deferred = FALSE;
+    NewClient->Callback = Callback;
+    NewClient->CbData = CbData;
+    NewClient->Web    = Web;
+@@ -184,6 +188,10 @@
+ static void Cache_client_dequeue(CacheClient_t *Client)
+ {
+    if (Client) {
++      if (Client->Deferred) {
++         a_Idle_remove(Cache_resume, Client);
++         Cache_unref_data(Cache_entry_search(Client->Url));
++      }
+       dList_remove(ClientQueue, Client);
+       a_Web_free(Client->Web);
+       dFree(Client);
+@@ -1356,6 +1364,8 @@
+       if (Client->Url == entry->Url) {
+          ClientWeb = Client->Web;    /* It was a (void*) */
+          Client_bw = ClientWeb->bw;  /* 'bw' in a local var */
++         if (Client->Deferred)
++            continue;
+ 
+          if (ClientWeb->flags & WEB_RootUrl) {
+             /* Only parse Content-Disposition on root URLs */
+@@ -1444,6 +1454,13 @@
+          if ((Client->BufSize = data->len) > 0) {
+             Client->Buf = data->str;
+             (Client->Callback)(CA_Send, Client);
++            if (Client->Deferred) {
++               /* Keep decoded text alive across EOF. Reacquire its buffer
++                * on resume since a network read may have extended it. */
++               Cache_ref_data(entry);
++               a_Idle_add(Cache_resume, Client);
++               continue;
++            }
+             if (ClientWeb->flags & WEB_RootUrl) {
+                /* show size of page received */
+                a_UIcmd_set_page_prog(Client_bw, entry->Data->len, 1);
+@@ -1511,6 +1528,19 @@
+    return entry;
+ }
+ 
++/* A client can yield in CA_Send even for a cached or compressed page.
++ * Cache_client_dequeue cancels its idle callback if the user navigates away. */
++static void Cache_resume(void *ptr)
++{
++   CacheClient_t *client = ptr;
++   CacheEntry_t *entry = Cache_entry_search(client->Url);
++
++   a_Idle_remove(Cache_resume, client);
++   client->Deferred = FALSE;
++   if (entry && (entry = Cache_process_queue(entry)))
++      Cache_unref_data(entry);
++}
++
+ /**
+  * Callback function for Cache_delayed_process_queue.
+  */
+diff --git a/src/cache.h b/src/cache.h
+--- a/src/cache.h
++++ b/src/cache.h
+@@ -60,6 +60,7 @@
+ struct CacheClient {
+    int Key;                 /**< Primary Key for this client */
+    const DilloUrl *Url;     /**< Pointer to a cache entry Url */
++   bool_t Deferred;         /**< Resume CA_Send on the next event loop turn */
+    int Version;             /**< Dicache version of this Url (0 if not used) */
+    void *Buf;               /**< Pointer to cache-data */
+    uint_t BufSize;          /**< Valid size of cache-data */
+diff --git a/src/html.cc b/src/html.cc
+--- a/src/html.cc
++++ b/src/html.cc
+@@ -578,6 +578,7 @@
+  */
+ void DilloHtml::write(char *Buf, int BufSize, int Eof)
+ {
++   yield_parser = false;
+    int token_start;
+    char *buf = Buf + Start_Ofs;
+    int bufsize = BufSize - Start_Ofs;
+@@ -4334,6 +4335,7 @@
+       html->finishParsing(Client->Key);
+    } else {
+       html->write((char*)Client->Buf, Client->BufSize, 0);
++      Client->Deferred = html->yield_parser;
+    }
+ }
+ 
+@@ -4350,7 +4352,21 @@
+     * boundary. Iterate through tokens until end of buffer is reached. */
+    buf_index = 0;
+    token_start = buf_index;
++   // Show the top early. Then amortize layout over larger batches,
++   // checking periodically for pending input without dispatching it
++   // inside the parser. Stop only at complete token boundaries.
++   const int first = 8192;
++   const int budget = html->Start_Ofs < 2 * first ? first : 49152;
++   int check = (Eof || (html->InFlags & IN_META_HACK)) ? bufsize : 1024;
+    while ((buf_index < bufsize) && !html->stop_parser) {
++      if (buf_index >= check) {
++         if (buf_index >= budget ||
++             (html->Start_Ofs >= first && a_UI_input_pending())) {
++            html->yield_parser = true;
++            break;
++         }
++         check = buf_index + MIN(1024, bufsize - buf_index);
++      }
+       /* invariant: buf_index == bufsize || token_start == buf_index */
+ 
+       /* The page is parsed again when the last stylesheet has arrived, so
+diff --git a/src/html_common.hh b/src/html_common.hh
+--- a/src/html_common.hh
++++ b/src/html_common.hh
+@@ -169,6 +169,7 @@
+    int Start_Ofs;
+    char *content_type, *charset;
+    bool stop_parser;
++   bool yield_parser;
+ 
+    size_t CurrOfs, OldOfs, OldLine;
+ 
+diff --git a/src/timeout.cc b/src/timeout.cc
+--- a/src/timeout.cc
++++ b/src/timeout.cc
+@@ -15,6 +15,7 @@
+  */
+ 
+ #include <FL/Fl.H>
++#include <FL/x.H>
+ #include "timeout.hh"
+ 
+ // C++ functions with C linkage ----------------------------------------------
+@@ -50,3 +51,32 @@
+ {
+    Fl::remove_timeout(cb, data);
+ }
++
++// Look for input without removing or reordering events. FLTK also
++// reports network activity, timers and drawing requests as ready.
++static Bool has_input(Display *, XEvent *ev, XPointer arg)
++{
++   if (ev->type == KeyPress || ev->type == ButtonPress ||
++       ev->type == ButtonRelease || ev->type == ClientMessage)
++      *(int *)arg = 1;
++   return False;
++}
++
++int a_UI_input_pending(void)
++{
++   int pending = 0;
++   XEvent ev;
++   if (fl_display && XEventsQueued(fl_display, QueuedAfterReading))
++      XCheckIfEvent(fl_display, &ev, has_input, (XPointer)&pending);
++   return pending;
++}
++
++void a_Idle_add(TimeoutCb_t cb, void *data)
++{
++   Fl::add_idle(cb, data);
++}
++
++void a_Idle_remove(TimeoutCb_t cb, void *data)
++{
++   Fl::remove_idle(cb, data);
++}
+diff --git a/src/timeout.hh b/src/timeout.hh
+--- a/src/timeout.hh
++++ b/src/timeout.hh
+@@ -22,6 +22,9 @@
+ void a_Timeout_add(float t, TimeoutCb_t cb, void *cbdata);
+ void a_Timeout_repeat(float t, TimeoutCb_t cb, void *cbdata);
+ void a_Timeout_remove(void);
++int a_UI_input_pending(void);
++void a_Idle_add(TimeoutCb_t cb, void *data);
++void a_Idle_remove(TimeoutCb_t cb, void *data);
+ void a_Timeout_actually_remove(TimeoutCb_t cb, void *data);
+ 
+ 

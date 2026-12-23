@@ -781,6 +781,26 @@ process CPU times through that wait, including any other work in Xorg.
 On load, Dillo can keep working below the viewport after the last
 visible change. The elapsed and CPU times can therefore diverge.
 
+We ran the original and updated Dillo on the same 190 MHz board with
+branch history, the updated FLTK and Pixman libraries and direct scanout.
+Each cell gives the original and updated measurements, in that order.
+Scroll times are medians of three events after loading. The generated
+pages keep network and server latency out of this comparison.
+
+| Comments | First content (s) | Last visible update (s) | Page Down (ms) | Wheel down (ms) |
+| ---: | ---: | ---: | ---: | ---: |
+| 160 | 5.62 → 1.45 | 5.73 → 4.09 | 142 → 68 | 39 → 32 |
+| 480 | 9.47 → 1.46 | 12.09 → 10.00 | 195 → 69 | 51 → 33 |
+
+The new browser uses FLTK double buffering, combines runs of plain
+words, skips unnecessary break searches and uses link-time optimization.
+The parser gives FLTK a chance to draw after about 8 KiB of decoded
+HTML. After two short batches, it handles up to 48 KiB at a time,
+checking for input about every KiB between complete tokens. In separate
+`--during-load` runs the first Page Down took 141 and 153 ms. Its
+pixels matched the settled page in both cases. A long token or a layout
+pass can still keep the event loop busy.
+
 `pix-bench` checks the solid source, A8 mask and RGB565 or BGR565
 destination used for antialiased text. It compares 3,801,600 pixels
 against a per-channel reference, including clipped and untouched

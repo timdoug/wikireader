@@ -1,0 +1,48 @@
+Subject: [PATCH] dw: skip line-break search when the next word fits
+
+Preserve the forced and final breaks, delayed resize and widget
+parent references. Skip looking for the owner of a zero-width float
+border. The default stretch factor leaves the height unchanged.
+
+diff --git a/dw/textblock_linebreaking.cc b/dw/textblock_linebreaking.cc
+--- a/dw/textblock_linebreaking.cc
++++ b/dw/textblock_linebreaking.cc
+@@ -595,6 +595,16 @@
+ 
+    bool newLine;
+    do {
++      // When the word fits, only a forced break or the final word of
++      // a full wrap can end the line. Skip the border and break scans.
++      if (!word->badnessAndPenalty.lineTooTight () &&
++          !word->badnessAndPenalty.lineMustBeBroken (penaltyIndex) &&
++          !(wrapAll && wordIndex == words->size () - 1)) {
++         if (!wrapAll)
++            mustQueueResize = true;
++         break;
++      }
++
+       // This variable, thereWillBeMoreSpace, is set to true, if, due
+       // to floats, this line is smaller than following lines will be
+       // (and, at the end, there will be surely lines without
+@@ -1730,7 +1740,8 @@
+       lineBreakWidth -= line1OffsetEff;
+ 
+    int leftBorder, rightBorder;
+-   if (mustBorderBeRegarded (lineIndex)) {
++   if ((newLineLeftBorder || newLineRightBorder) &&
++       mustBorderBeRegarded (lineIndex)) {
+       leftBorder = newLineLeftBorder;
+       rightBorder = newLineRightBorder;
+    } else
+@@ -2294,8 +2305,9 @@
+       str = 0;
+       DBG_OBJ_MSG ("construct.word.accum", 1, "justified => 0");
+    } else {
+-      str = stretchabilityFactor * (lastWord->maxAscent
+-                                    + lastWord->maxDescent) / 100;
++      int height = lastWord->maxAscent + lastWord->maxDescent;
++      str = stretchabilityFactor == 100 ? height :
++            stretchabilityFactor * height / 100;
+       DBG_OBJ_MSGF ("construct.word.accum", 1,
+                     "not justified => %d * (%d + %d) / 100 = %d",
+                     stretchabilityFactor, lastWord->maxAscent,

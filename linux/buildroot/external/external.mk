@@ -27,5 +27,14 @@ FOOT_LDFLAGS += -Wl,-z,stack-size=65536
 # Fluxbox without translated messages.
 FLUXBOX_CONF_OPTS += --disable-nls
 
+# Let the C33 compiler inline across Dillo's parser and layout libraries.
+# The archives contain LTO objects, so build their indexes with GCC's tools.
+ifeq ($(BR2_c33_mmu),y)
+DILLO_CONF_ENV += \
+	CFLAGS="$(TARGET_CFLAGS) -flto=auto -fno-semantic-interposition" \
+	CXXFLAGS="$(TARGET_CXXFLAGS) -flto=auto -fno-semantic-interposition" \
+	AR="$(TARGET_CROSS)gcc-ar" RANLIB="$(TARGET_CROSS)gcc-ranlib"
+endif
+
 # The public key operations of a TLS handshake take seconds with less.
 LIBOPENSSL_CFLAGS += -O3

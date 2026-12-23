@@ -1,0 +1,31 @@
+Subject: [PATCH] dw: remember a float position only when it was found
+
+The previous test was inverted, so the text block copied undefined
+coordinates when the lookup failed and forgot valid coordinates on
+success. Also initialize the navigation position in case the browser
+window doesn't have a layout yet. Both issues surfaced under LTO.
+
+diff --git a/dw/textblock.cc b/dw/textblock.cc
+--- a/dw/textblock.cc
++++ b/dw/textblock.cc
+@@ -336,7 +336,7 @@
+       DBG_OBJ_SET_NUM ("lineBreakWidth", lineBreakWidth);
+       DBG_OBJ_SET_NUM ("wrapRefLines", wrapRefLines);
+ 
+-      if (!fcDefined) {
++      if (fcDefined) {
+          wrapRefLinesFCX = newFCX;
+          wrapRefLinesFCY = newFCY;
+          DBG_OBJ_SET_NUM ("wrapRefLinesFCX", wrapRefLinesFCX);
+diff --git a/src/nav.c b/src/nav.c
+--- a/src/nav.c
++++ b/src/nav.c
+@@ -195,7 +195,7 @@
+ {
+    const DilloUrl *old_url;
+    bool_t MustLoad, ForceReload, IgnoreScroll;
+-   int x, y, idx, ClientKey;
++   int x = 0, y = 0, idx, ClientKey;
+    DilloWeb *Web;
+ 
+    MSG("Nav_open_url: new url='%s'\n", URL_STR_(url));
