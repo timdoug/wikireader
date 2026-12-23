@@ -394,6 +394,14 @@ controller, the 16-bit timers with timer 0's output wired to timer 5's
 external clock, the watchdog, the clock management unit and serial
 channel 0.
 
+The Linux fabric builds timer channels 0 and 5 for the clocksource,
+2 for clock events and 3 for suspend wakeup. The KV260 device tree
+doesn't enable clients on 1 and 4. Their channel registers read zero
+and their compare outputs stay low. Set `TIMER_CHANNELS` in
+`rtl/kv260_linux_io.sv` to `6'h3f` for a design using all six. Vivado
+2026.2 synthesized this I/O block alone at 1,239 LUTs and 898 registers,
+down from 1,510 LUTs and 1,104 registers with all six channels.
+
 | Address | Device | Interrupt |
 | --- | --- | --- |
 | `0x00400000` | virtio-mmio block | port input 0, vector 16 |

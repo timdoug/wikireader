@@ -10,7 +10,11 @@
 // registers directly to the ARM byte queues.
 module kv260_linux_io #(
     parameter integer CLOCK_HZ = 140000000,
-    parameter integer TIMER_HZ = 60000000
+    parameter integer TIMER_HZ = 60000000,
+    // Timers 0 and 5 form the clocksource. Linux uses 2 for clock
+    // events and 3 for wakeup. The KV260 has neither PWM nor audio
+    // wired to channels 1 and 4.
+    parameter [5:0] TIMER_CHANNELS = 6'b101101
 ) (
     input  wire        clk, reset,
     input  wire        access, write,
@@ -79,7 +83,7 @@ module kv260_linux_io #(
         .host_rdata(console_rdata), .host_full(console_full), .host_valid(console_valid),
         .overflow(console_overflow)
     );
-    wikireader_timer16 timers (
+    wikireader_timer16 #(.CHANNELS(TIMER_CHANNELS)) timers (
         .clk(clk), .reset(reset), .write(access && write && timer_selected),
         .clock_enable(gatedclk1[18:13] & {6{timer_tick}}), .offset(addr[6:0]), .wdata(wdata[15:0]),
         .rdata(timer_data), .compare_a(timer_a), .compare_b(timer_b)
