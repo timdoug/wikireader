@@ -47,7 +47,7 @@ module c33_mmu_sim (
     wire d_req, d_write, d_busy, d_ready, d_user, d_probe, d_phys, d_fault, d_xlat_ok;
     wire [31:0] d_addr, d_wdata, d_rdata, d_paddr;
     wire [1:0] d_size, d_access;
-    wire [3:0] d_cause;
+    wire [3:0] d_cause, d_hint;
     wire xlat_on, tlb_flush, walk_abort, fault_clear, fetch_restart;
     wire [31:0] ptbr;
 
@@ -58,7 +58,7 @@ module c33_mmu_sim (
         .irq_valid, .irq_vector, .irq_level, .irq_ack, .nmi, .wake,
         .sleeping, .fault, .retire_valid, .retire_pc, .retire_pair(), .retire_prefix(),
         .retire_insn,
-        .extended, .i_fault, .i_cause, .i_user, .d_access, .d_user, .d_probe, .d_phys,
+        .extended, .i_fault, .i_cause, .i_user, .d_access, .d_hint, .d_user, .d_probe, .d_phys,
         .d_fault, .d_cause, .d_xlat_ok, .d_paddr, .mem_idle(1'b1),
         .xlat_on, .ptbr_value(ptbr), .tlb_flush, .walk_abort, .fault_clear, .fetch_restart,
         .double_fault, .df_pc, .df_psr, .df_address, .df_vector, .df_stage,
@@ -69,7 +69,7 @@ module c33_mmu_sim (
         .clk, .reset,
         .xlat_on, .ptbr, .tlb_flush, .walk_abort, .fault_clear, .fetch_restart,
         .i_req, .i_addr, .i_user, .i_ready, .i_rdata, .i_upper, .i_fault, .i_cause,
-        .d_req, .d_write, .d_addr, .d_size, .d_wdata, .d_access, .d_user, .d_probe, .d_phys,
+        .d_req, .d_write, .d_addr, .d_size, .d_wdata, .d_access, .d_hint, .d_user, .d_probe, .d_phys,
         .d_busy, .d_ready, .d_rdata, .d_fault, .d_cause, .d_xlat_ok, .d_paddr,
         .m_i_req, .m_i_addr, .m_i_ready, .m_i_rdata, .m_i_upper(16'h0000),
         .m_d_req, .m_d_write, .m_d_addr, .m_d_size, .m_d_wdata, .m_d_busy, .m_d_ready, .m_d_rdata

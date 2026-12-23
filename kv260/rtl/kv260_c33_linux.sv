@@ -187,7 +187,7 @@ module kv260_c33_linux #(
     wire c_d_fault, c_d_xlat_ok;
     wire [31:0] c_d_addr, c_d_wdata, c_d_rdata, c_d_paddr;
     wire [1:0] c_d_size, c_d_access;
-    wire [3:0] c_d_cause;
+    wire [3:0] c_d_cause, c_d_hint;
     wire xlat_on, tlb_flush, walk_abort, fault_clear, fetch_restart;
     wire [31:0] ptbr;
     wire irq_valid, wake, irq_ack, sleeping, fault, double_fault;
@@ -208,7 +208,7 @@ module kv260_c33_linux #(
         .retire_valid(retire_valid), .retire_pc(retire_pc), .retire_pair(), .retire_prefix(),
         .retire_insn(),
         .extended(extended), .i_fault(c_i_fault), .i_cause(c_i_cause), .i_user(c_i_user),
-        .d_access(c_d_access), .d_user(c_d_user), .d_probe(c_d_probe), .d_phys(c_d_phys),
+        .d_access(c_d_access), .d_hint(c_d_hint), .d_user(c_d_user), .d_probe(c_d_probe), .d_phys(c_d_phys),
         .d_fault(c_d_fault), .d_cause(c_d_cause), .d_xlat_ok(c_d_xlat_ok), .d_paddr(c_d_paddr),
         .mem_idle(1'b1), .xlat_on(xlat_on), .ptbr_value(ptbr), .tlb_flush(tlb_flush),
         .walk_abort(walk_abort), .fault_clear(fault_clear), .fetch_restart(fetch_restart),
@@ -231,7 +231,7 @@ module kv260_c33_linux #(
         .i_req(c_i_req), .i_addr(c_i_addr), .i_user(c_i_user), .i_ready(c_i_ready),
         .i_rdata(c_i_rdata), .i_upper(c_i_upper), .i_fault(c_i_fault), .i_cause(c_i_cause),
         .d_req(c_d_req), .d_write(c_d_write), .d_addr(c_d_addr), .d_size(c_d_size),
-        .d_wdata(c_d_wdata), .d_access(c_d_access), .d_user(c_d_user), .d_probe(c_d_probe),
+        .d_wdata(c_d_wdata), .d_access(c_d_access), .d_hint(c_d_hint), .d_user(c_d_user), .d_probe(c_d_probe),
         .d_phys(c_d_phys), .d_busy(c_d_busy), .d_ready(c_d_ready), .d_rdata(c_d_rdata),
         .d_fault(c_d_fault), .d_cause(c_d_cause), .d_xlat_ok(c_d_xlat_ok), .d_paddr(c_d_paddr),
         .m_i_req(i_req), .m_i_addr(i_addr), .m_i_ready(i_ready), .m_i_rdata(i_rdata),

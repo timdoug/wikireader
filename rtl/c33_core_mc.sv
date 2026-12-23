@@ -72,6 +72,7 @@ module c33_core #(
     input  wire        i_fault,
     input  wire [3:0]  i_cause,
     output wire        i_user,
+    output wire [3:0]  d_hint,
     output wire [1:0]  d_access,
     output wire        d_user,
     output wire        d_probe,
@@ -97,7 +98,7 @@ module c33_core #(
 
     assign retire_pair = 0;
     assign retire_prefix = 0;
-    assign {i_user, d_access, d_user, d_probe, d_phys} = 0;
+    assign {i_user, d_hint, d_access, d_user, d_probe, d_phys} = 0;
     assign {xlat_on, ptbr_value, tlb_flush, walk_abort, fault_clear, fetch_restart} = 0;
     assign {double_fault, df_pc, df_psr, df_address, df_vector, df_stage} = 0;
 

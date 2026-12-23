@@ -46,6 +46,7 @@ module c33_mmu #(
     input  wire [31:0] d_addr,
     input  wire [1:0]  d_size,
     input  wire [31:0] d_wdata,
+    input  wire [3:0]  d_hint,         // slot index, independent of d_req
     input  wire [1:0]  d_access,       // 0 fetch, 1 load, 2 store, 3 read-modify-write
     input  wire        d_user,
     input  wire        d_probe,        // translate and check without an access
@@ -172,12 +173,13 @@ module c33_mmu #(
     // of the recorded page clears the record. So a page is either in the
     // TLB or recorded, and on each port the micro-TLB and the record decide
     // alone.
-    // Give load and store streams separate slots for the same page
-    // index. A read-modify-write uses the store half.
+    // Give load and store streams separate slots. A read-modify-write
+    // uses the store half. The hint only selects a candidate. Check the
+    // complete VPN and remember the requesting slot across a walk.
     reg [31:0] u_live;
     reg [48:0] u_entry [0:31];
     wire u_store = d_access[1];
-    wire [4:0] u_index = {u_store, d_addr[15:12]};
+    wire [4:0] u_index = {u_store, d_hint};
     wire u_valid = u_live[u_index];
     wire [19:0] u_vpn, u_ppn;
     wire u_mega;
@@ -197,7 +199,8 @@ module c33_mmu #(
     localparam [2:0] W_IDLE = 0, W_ROOT = 1, W_ROOT_WAIT = 2, W_LEAF = 3, W_LEAF_WAIT = 4,
                      W_COMMIT = 5;
     reg [2:0] walk;
-    reg walk_data, walk_store, walk_fill_ok, walk_record_ok, walk_global;
+    reg walk_data, walk_fill_ok, walk_record_ok, walk_global;
+    reg [4:0] walk_slot;
     // Capture both possible miss addresses while idle. The match on
     // the data port then selects one registered bit, without driving
     // every bit of the page-table address on the same cycle.
@@ -331,7 +334,7 @@ module c33_mmu #(
     // commit cycle. Each port has one write, so a simultaneous shared
     // hit can retry while the walk result takes priority.
     wire u_put = tlb_fill ? walk_data : u_fill;
-    wire [4:0] u_slot = tlb_fill ? {walk_store, walk_vpn[3:0]} : u_index;
+    wire [4:0] u_slot = tlb_fill ? walk_slot : u_index;
     wire [48:0] u_new = tlb_fill ?
         {walk_vpn, root_response, walk_ppn, walk_flags} : {d_addr[31:12], d_entry};
     wire iu_put = tlb_fill ? !walk_data : iu_fill;
@@ -348,7 +351,7 @@ module c33_mmu #(
     always @(posedge clk) begin
         if (reset) begin
             u_live <= 0;
-            walk_store <= 0;
+            walk_slot <= 0;
             iu_live <= 0;
             walk <= W_IDLE;
             walk_data <= 0;
@@ -394,7 +397,7 @@ module c33_mmu #(
             case (walk)
                 W_IDLE: begin
                     walk_data <= d_wants_walk;
-                    walk_store <= u_store;
+                    walk_slot <= u_index;
                     walk_d_vpn <= d_addr[31:12];
                     walk_i_vpn <= if_vpn;
                     walk_table <= ptbr[31:12];

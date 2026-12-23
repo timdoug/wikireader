@@ -9,6 +9,9 @@ module mmu_tlb_test;
     reg i_req = 0, d_req = 0;
     reg [31:0] i_addr = 0, d_addr = 0;
     reg [1:0] d_access = 1;
+    // Use a different slot than the VPN bits would select, even on a
+    // miss. A walk must fill the slot that requested it.
+    reg [3:0] hint_xor = 4'h9;
     wire m_i_req, i_fault, d_fault, d_busy, d_xlat_ok, m_d_req, m_d_write;
     wire [31:0] m_i_addr, m_d_addr, d_paddr;
     reg [31:0] m_d_rdata;
@@ -21,6 +24,7 @@ module mmu_tlb_test;
         .m_i_req(m_i_req), .m_i_addr(m_i_addr), .m_i_ready(1'b1),
         .m_i_rdata(16'b0), .m_i_upper(16'b0),
         .d_req(d_req), .d_addr(d_addr), .d_probe(d_req), .d_access(d_access),
+        .d_hint(d_addr[15:12] ^ hint_xor),
         .d_user(1'b1), .d_phys(1'b0), .d_write(1'b0), .d_wdata(32'b0), .d_size(2'd2),
         .d_fault(d_fault), .d_xlat_ok(d_xlat_ok), .d_busy(d_busy), .d_paddr(d_paddr),
         .m_d_req(m_d_req), .m_d_addr(m_d_addr), .m_d_write(m_d_write),
@@ -98,6 +102,13 @@ module mmu_tlb_test;
         translate(STORE, 'h01008, 'h50001008, 0);
         translate(LOAD,  'h01004, 'h50001004, 2);
         translate(LOAD,  'h20000, 'h60002000, 0);
+
+        // Change the hint for VPN 1 so it collides with VPN 32.
+        // The two pages also share their main TLB slot.
+        hint_xor = 4'h8;
+        translate(LOAD,  'h01004, 'h50001004, 0); // Main TLB hit
+        hint_xor = 4'h9;
+        translate(LOAD,  'h20000, 'h60002000, 2);
 
         // Two megapages collide in their own bank. An offset in a
         // different 4 KiB page must still select the right physical page.
