@@ -47,6 +47,34 @@ Sorting 13,054 lines from `strings` on the 140 MHz system's BusyBox and
 piping the result into `cksum` took 1118 ms with generic comparisons and
 937 ms with the C33 code. Both printed `2477656013 107496`.
 
+## String searches
+
+Build `search-bench.c` and `../tests/search-test.c` with the same flags.
+Each benchmark row searches 32 KiB per sample, one byte past an aligned
+address. The target is the final character before NUL. The guard-page
+test covers early terminators, high bytes, repeated matches and lengths
+ending immediately before an inaccessible page.
+
+These times in milliseconds are the best of three samples after warmup
+on the same 175 MHz Verilator model with a 128 KiB L1. Both shared
+libraries use the same C33 copy and comparison routines. The search
+changes apply to older CPUs as well.
+
+| Function | Bytes per call | Generic | C33 |
+| --- | ---: | ---: | ---: |
+| strchrnul | 8 | 3.539 | 2.064 |
+| strchrnul | 4096 | 1.040 | 0.713 |
+| strchr | 8 | 3.890 | 2.158 |
+| strchr | 4096 | 1.041 | 0.713 |
+| memchr | 8 | 3.188 | 2.322 |
+| memchr | 4096 | 0.899 | 0.524 |
+| strlen | 8 | 2.462 | 2.205 |
+| strlen | 4096 | 0.618 | 0.384 |
+
+Invoking each loader directly on the same BusyBox, `grep -cF lib` over
+the 13,054-line input above went from 53.39 to 44.46 ms. Both printed
+`4`. The search for a newline or a NUL accounted for most of the savings.
+
 ## Copies
 
 Each row reports the shortest guest monotonic time of three 128 KiB
