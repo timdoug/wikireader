@@ -1,0 +1,99 @@
+Subject: [PATCH] strings: check candidates backwards and compact complete strings
+
+Start each new run by checking the last required byte. A nonprintable
+byte lets us skip all candidate starts up to that position. Scan the
+tail and continuations forward, including runs crossing read boundaries.
+Buffer unprefixed strings in the consumed input and check output errors.
+
+Under C33 Verilator at 175 MHz, scanning the original KV260 BusyBox
+binary and piping to cksum took 94 ms instead of 150 ms, and 44 ms
+instead of 121 ms for -n 12. This adds 492 bytes including the lookup
+table. All 335 differential cases passed in C33 QEMU.
+
+diff --git a/miscutils/strings.c b/miscutils/strings.c
+--- a/miscutils/strings.c
++++ b/miscutils/strings.c
+@@ -41,6 +41,9 @@
+ int strings_main(int argc UNUSED_PARAM, char **argv)
+ {
+ 	enum { CHUNK = 8192 };
++	static const unsigned char printable[256] ALIGN1 = {
++		['\t'] = 1, [' ' ... '~'] = 1
++	};
+ 	exitcode_t status = EXIT_SUCCESS;
+ 	size_t n;
+ 	unsigned char *buf;
+@@ -80,14 +83,33 @@
+ 		}
+ 		for (;;) {
+ 			ssize_t got = safe_read(fileno(file), buf + saved, CHUNK);
+-			size_t start = 0, pos = saved, end;
++			size_t start = 0, pos = saved, end, out = 0;
+ 
+ 			if (got <= 0)
+ 				break;
+ 			end = saved + got;
++			/* saved < n leaves space for a sentinel, even on a full read. */
++			buf[end] = 0;
+ 			saved = 0;
+ 			while (pos < end) {
+-				while (pos < end && (isprint_asciionly(buf[pos]) || buf[pos] == '\t'))
++				if (!printing && start == pos) {
++					/* A nonprintable byte rules out every start up to it.
++					 * Test the far end of each candidate first. */
++					while (end - pos >= n) {
++						size_t i = pos + n;
++						while (i > pos && printable[buf[i - 1]])
++							i--;
++						if (i == pos) {
++							start = pos;
++							pos += n;
++							goto scan;
++						}
++						pos = i;
++					}
++					start = pos;
++				}
++ scan:
++				while (printable[buf[pos]])
+ 					pos++;
+ 				if (printing || pos - start >= n) {
+ 					if (!printing) {
+@@ -101,22 +123,34 @@
+ 					printing = pos == end;
+ 					if (!printing)
+ 						buf[pos++] = '\n';
+-					fwrite(buf + start, 1, pos - start, stdout);
++					if (option_mask32 & (PRINT_NAME | PRINT_OFFSET | PRINT_RADIX)) {
++						if (fwrite(buf + start, 1, pos - start, stdout) != pos - start)
++							bb_simple_perror_msg_and_die(bb_msg_standard_output);
++					} else {
++						/* Compact the complete strings in the consumed input. */
++						if (out != start)
++							memmove(buf + out, buf + start, pos - start);
++						out += pos - start;
++					}
+ 				} else if (pos == end) {
+ 					/* Only an undecided suffix needs saving.
+ 					 * Resume the scan after it on the next read. */
+ 					saved = pos - start;
+-					if (start)
+-						memmove(buf, buf + start, saved);
+ 				} else {
+ 					pos++;
+ 				}
+ 				start = pos;
+ 			}
++			if (out && fwrite(buf, 1, out, stdout) != out)
++				bb_simple_perror_msg_and_die(bb_msg_standard_output);
++			if (saved && end != saved)
++				memmove(buf, buf + end - saved, saved);
+ 			offset += end - saved;
+ 		}
+ 		if (printing)
+ 			bb_putchar('\n');
++		if (ferror(stdout))
++			bb_simple_perror_msg_and_die(bb_msg_standard_output);
+ 		fclose_if_not_stdin(file);
+ 	} while (*++argv);
+ 
