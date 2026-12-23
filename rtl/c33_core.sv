@@ -1047,18 +1047,37 @@ module c33_core #(
             xs_next = X_RUN;
     end
 
-    // The kind of access in this step, for translation. A probe checks an
-    // access without making it.
-    wire step_store = (xs == X_RUN && ((x_cls == C_MEM && x_store) || x_cls == C_CALL ||
-                                       (x_cls == C_STACK && push) || x_cls == C_BRK)) ||
-                      xs == X_FILL || xs == X_COPY_WRITE || (xs == X_STACK && push) || (xs == X_BIT && !x_op[OP_BTST]) || xs == X_BRK1 ||
-                      xs == X_EXC1 || xs == X_EXC2 || xs == X_EXCP1 || xs == X_EXCP2;
+    // Select the permission and micro-TLB bank when entering a
+    // memory step, alongside its address. This keeps the decode of
+    // push, read-modify-write and exception steps off the tag path.
+    wire d_store_access = (d_cls == C_MEM && d_store) || d_cls == C_CALL ||
+                          (d_cls == C_STACK && d_push) || d_cls == C_BRK;
+    wire [1:0] d_first_access = d_cls == C_BIT && !d_op[OP_BTST] ? ACC_RMW :
+                                d_store_access ? ACC_STORE : ACC_LOAD;
+    reg [1:0] ag_access;
     wire exception_step = xs == X_EXC0 || xs == X_EXC1 || xs == X_EXC2 ||
                           xs == X_EXCP1 || xs == X_EXCP2 || xs == X_EXCPH;
     wire sc_held = resv_valid && resv_line == d_paddr[31:4];
-    assign d_access = xs == X_EXCPH ? ACC_FETCH :
-                      xs == X_RUN && x_cls == C_BIT && !x_op[OP_BTST] ? ACC_RMW :
-                      step_store ? ACC_STORE : ACC_LOAD;
+    assign d_access = ag_access;
+
+`ifdef VERILATOR
+    // Check permission selection for every request, including probes
+    // and stalls, against the current execution step.
+    wire step_store = (xs == X_RUN && ((x_cls == C_MEM && x_store) || x_cls == C_CALL ||
+                                       (x_cls == C_STACK && push) || x_cls == C_BRK)) ||
+                      xs == X_FILL || xs == X_COPY_WRITE || (xs == X_STACK && push) ||
+                      (xs == X_BIT && !x_op[OP_BTST]) || xs == X_BRK1 ||
+                      xs == X_EXC1 || xs == X_EXC2 || xs == X_EXCP1 || xs == X_EXCP2;
+    wire [1:0] checked_access = xs == X_EXCPH ? ACC_FETCH :
+                                xs == X_RUN && x_cls == C_BIT && !x_op[OP_BTST] ? ACC_RMW :
+                                step_store ? ACC_STORE : ACC_LOAD;
+    always @(posedge clk)
+        if (d_req && d_access !== checked_access)
+            $fatal(1, "access mismatch at pc %08x, step %d, got %d, expected %d",
+                   pc, xs, d_access, checked_access);
+`endif
+
+    // A probe checks an access without making it.
     assign d_user = user && !exception_step;
     assign d_probe = probe_slot || (xs == X_RUN && ((x_cls == C_STACK && x_stack_probe) || (x_sc && !sc_held))) ||
                      xs == X_EXCP1 || xs == X_EXCP2 || xs == X_EXCPH;
@@ -1482,6 +1501,7 @@ module c33_core #(
             irq_above <= 0;
             irq_hold <= 0;
             ag_base <= B_TTBR;
+            ag_access <= ACC_LOAD;
             ag_offset <= 0;
             exc_return <= 0;
             exc_irq <= 0;
@@ -1578,6 +1598,7 @@ module c33_core #(
                 xs <= X_EXC0;
                 ret_predicted <= 0;
                 ag_base <= B_TTBR;
+                ag_access <= ACC_LOAD;
                 ag_offset <= {22'b0, exc_vector_next, 2'b0};
                 exc_vector <= exc_vector_next;
                 in_exception <= 1;
@@ -1638,6 +1659,14 @@ module c33_core #(
                 xs <= X_STOP;
             end else if (fire) begin
                 xs <= xs_next;
+                case (xs_next)
+                    X_FILL, X_COPY_WRITE, X_BRK1, X_EXC1, X_EXC2,
+                    X_EXCP1, X_EXCP2: ag_access <= ACC_STORE;
+                    X_STACK: ag_access <= push ? ACC_STORE : ACC_LOAD;
+                    X_BIT: ag_access <= x_op[OP_BTST] ? ACC_LOAD : ACC_STORE;
+                    X_EXCPH: ag_access <= ACC_FETCH;
+                    default: ag_access <= ACC_LOAD;
+                endcase
                 // A bit operation writes the same byte it just read.
                 if (!(xs == X_RUN && x_cls == C_BIT)) begin
                     ag_base <= step_base;
@@ -1813,6 +1842,7 @@ module c33_core #(
                 stack_reg <= d_stack_first;
                 stack_final <= d_stack_first == d_stack_last;
                 ag_base <= d_base;
+                ag_access <= d_first_access;
                 ag_offset <= d_offset;
                 x_pc <= d_pair ? {d_pc[31:2], 2'b10} : d_pc;
                 x_pair <= d_pair;
