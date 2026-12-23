@@ -4,6 +4,7 @@ ENTRY(_start)
 SECTIONS
 {
 	.ktext 0x1000 : { *(.ktext) }
+	.kfar 0x3ff000 : { *(.kfar) }
 	.utext 0x40000000 : AT(0x200000) { *(.utext) }
 	.utext_end 0x40000ffe : AT(0x200ffe) { *(.utext_end) }
 	.utext2 0x40009000 : AT(0x209000) { *(.utext2) }

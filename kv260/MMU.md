@@ -667,7 +667,13 @@ builds that ABI's GCC, binutils and musl as `c33mmu-linux-musl`
   than with the same-cycle search.
 - Both ports compare tags in parallel and select an index into the shared
   array of page numbers and permissions. The global bit stays with the
-  tag for the ASID check. A multiple stack transfer probes the last
+  tag for the ASID check. A megapage occupies a single entry in both
+  levels. The low ten page bits come from the virtual address on every
+  access, including when the micro-TLB hits. The walker follows a table
+  pointer immediately but registers the final PTE before checking it
+  and updating the tags. It fills the requesting micro-TLB at the same
+  time as the shared entry.
+- A multiple stack transfer probes the last
   word's page. Only FAR needs the first address the transfer reaches on
   that page. The transfer spans at most 64 bytes, so bit 12 distinguishes
   the pages even when the address wraps at 4 GiB.

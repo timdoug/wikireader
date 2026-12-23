@@ -128,6 +128,16 @@ _start:
 	set	UPA(PG_DATA), 0x11111111
 	set	UPA(PG_DATA4), 0x44444444
 
+	/* Fetch from both ends of the same root leaf without a flush. */
+	xld.w	%r9,1f
+	xld.w	%r4,k_far
+	jp	%r4
+	.pushsection .kfar,"ax"
+k_far:
+	jp	%r9
+	.popsection
+1:
+
 	/* ---- reti to user mode and back with int 0 ---- */
 	user_run	u_basic, UVA(PG_STACK)+0x800
 
@@ -467,6 +477,16 @@ u_data:
 	ld.b	[%r5],%r4		/* cause 6 */
 	xld.w	%r5,0x80000000 + KDATA
 	ld.w	%r4,[%r5]		/* a user megapage: allowed */
+	/* Different offsets in that same mapping, then a 4 KiB leaf and
+	   another offset from the shared TLB. */
+	xld.w	%r5,0x80000000 + UPA(PG_DATA)
+	ld.w	%r4,[%r5]
+	xld.w	%r5,0x80000000 + UPA(PG_DATA4)
+	ld.w	%r4,[%r5]
+	xld.w	%r5,UVA(PG_DATA)
+	ld.w	%r4,[%r5]
+	xld.w	%r5,0x80000000 + UPA(PG_DATA4)
+	ld.w	%r4,[%r5]
 	xld.w	%r5,0x80400000
 	ld.w	%r4,[%r5]		/* cause 7 */
 	xld.w	%r5,0x80800000

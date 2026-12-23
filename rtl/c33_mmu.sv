@@ -3,7 +3,7 @@
 // The unit sits between the instruction and data ports of the core and the
 // first-level cache, and passes both through unchanged while translation is
 // off. With translation on, the address on each port is looked up in one
-// fully associative TLB of 4 KiB pages. A data access that misses holds
+// fully associative TLB of 4 KiB and 4 MiB pages. A data miss holds
 // d_busy while the walker reads the Sv32 tables through the data port, so
 // the core commits the step only after the translation is complete. A
 // fetch that misses is answered as not ready, and the core requests it
@@ -16,9 +16,9 @@
 // decisions and the physical address depend on one page compare and the
 // stored entry, not on the search of the TLB. An access to another page
 // holds d_busy, or answers the fetch as not ready, for a cycle while the
-// TLB entry for the page is copied into the port's micro-TLB. Both
-// micro-TLBs are emptied by tlbi, by a PTBR or MMUCR write and by every
-// TLB fill, so the ports use only translations the TLB holds.
+// TLB entry for the page is copied into the port's micro-TLB. A tlbi or
+// a PTBR or MMUCR write clears both. A successful walk replaces the
+// requesting port's entry and clears the other one.
 module c33_mmu #(
     parameter TLB_ENTRIES = 16
 ) (
@@ -104,7 +104,8 @@ module c33_mmu #(
     reg              tlb_valid [0:TLB_ENTRIES-1];
     reg [19:0]       tlb_vpn   [0:TLB_ENTRIES-1];
     reg              tlb_global [0:TLB_ENTRIES-1];
-    reg [27:0]       tlb_entry [0:TLB_ENTRIES-1];
+    reg              tlb_mega  [0:TLB_ENTRIES-1];
+    reg [28:0]       tlb_entry [0:TLB_ENTRIES-1];
     reg [7:0]        tlb_asid  [0:TLB_ENTRIES-1];
     reg [IW-1:0]     tlb_next;
 
@@ -114,6 +115,16 @@ module c33_mmu #(
     // the TLB is searched for it in the next cycle.
     reg if_pending;
     reg [19:0] if_vpn;
+
+    // A root leaf translates the whole 4 MiB region. The low ten
+    // bits of the physical page number then come from the request.
+    function automatic match_vpn(input [19:0] tag, input [19:0] vpn, input mega);
+        match_vpn = tag[19:10] == vpn[19:10] && (mega || tag[9:0] == vpn[9:0]);
+    endfunction
+
+    function automatic [31:0] translate(input [19:0] ppn, input [31:0] va, input mega);
+        translate = {ppn[19:10], mega ? va[21:12] : ppn[9:0], va[11:0]};
+    endfunction
 
     // Compare tags in parallel, but select only an index on each port.
     // The page number and permissions can then live in dual-read LUT RAM
@@ -128,11 +139,11 @@ module c33_mmu #(
         d_index = 0;
         for (e = 0; e < TLB_ENTRIES; e = e + 1) begin
             if (tlb_valid[e] && (tlb_global[e] || tlb_asid[e] == asid)) begin
-                if (tlb_vpn[e] == if_vpn) begin
+                if (match_vpn(tlb_vpn[e], if_vpn, tlb_mega[e])) begin
                     i_hit = 1;
                     i_index = e[IW-1:0];
                 end
-                if (tlb_vpn[e] == d_addr[31:12]) begin
+                if (match_vpn(tlb_vpn[e], d_addr[31:12], tlb_mega[e])) begin
                     d_hit = 1;
                     d_index = e[IW-1:0];
                 end
@@ -152,21 +163,22 @@ module c33_mmu #(
     // of the recorded page clears the record. So a page is either in the
     // TLB or recorded, and on each port the micro-TLB and the record decide
     // alone.
-    reg u_valid;
+    reg u_valid, u_mega;
     reg [19:0] u_vpn, u_ppn;
     reg [7:0] u_flags;
     wire d_translate = xlat_on && !d_phys;
-    wire u_hit = u_valid && u_vpn == d_addr[31:12];
+    wire u_hit = u_valid && match_vpn(u_vpn, d_addr[31:12], u_mega);
     wire [3:0] d_check = check(u_flags, d_access, d_user);
     wire d_recorded = dfault_valid && dfault_vpn == d_addr[31:12];
     assign d_xlat_ok = !d_translate || (u_hit && d_check == 0);
     assign d_fault = d_translate && (u_hit ? d_check != 0 : d_recorded);
     assign d_cause = u_hit ? d_check : dfault_cause;
-    assign d_paddr = d_translate ? {u_ppn, d_addr[11:0]} : d_addr;
+    assign d_paddr = d_translate ? translate(u_ppn, d_addr, u_mega) : d_addr;
     // The TLB entry for a requested page the micro-TLB lacks.
     wire u_fill = (d_req || d_probe) && d_translate && !u_hit && d_hit;
 
-    localparam [2:0] W_IDLE = 0, W_ROOT = 1, W_ROOT_WAIT = 2, W_LEAF = 3, W_LEAF_WAIT = 4;
+    localparam [2:0] W_IDLE = 0, W_ROOT = 1, W_ROOT_WAIT = 2, W_LEAF = 3, W_LEAF_WAIT = 4,
+                     W_COMMIT = 5;
     reg [2:0] walk;
     reg walk_data, walk_fill_ok, walk_record_ok, walk_global;
     reg [31:0] walk_va;
@@ -192,16 +204,16 @@ module c33_mmu #(
     // ------------------------------------------------------------------
     // Instruction port
     // ------------------------------------------------------------------
-    reg iu_valid;
+    reg iu_valid, iu_mega;
     reg [19:0] iu_vpn, iu_ppn;
     reg [7:0] iu_flags;
-    wire iu_hit = iu_valid && iu_vpn == i_addr[31:12];
+    wire iu_hit = iu_valid && match_vpn(iu_vpn, i_addr[31:12], iu_mega);
     wire [3:0] i_check = check(iu_flags, ACC_FETCH, i_user);
     wire i_recorded = ifault_valid && ifault_vpn == i_addr[31:12];
     wire i_pass = !xlat_on || (iu_hit && i_check == 0);
     wire i_bad = xlat_on && (iu_hit ? i_check != 0 : i_recorded);
     assign m_i_req = i_req && i_pass;
-    assign m_i_addr = xlat_on ? {iu_ppn, i_addr[11:0]} : i_addr;
+    assign m_i_addr = xlat_on ? translate(iu_ppn, i_addr, iu_mega) : i_addr;
     // The core drops the request it makes in a cycle that answers its
     // previous fetch as not ready, and requests the unanswered address
     // again in the cycle after. A miss is searched for in that middle
@@ -233,7 +245,13 @@ module c33_mmu #(
 
     // A root entry: a leaf (megapage), a pointer to a second-level table,
     // or a fault. A second-level entry: a leaf or a fault.
-    wire [31:0] pte = m_d_rdata;
+    // Only the decision to follow a table pointer needs to be made
+    // directly from the RAM output. Register the final response before
+    // checking it and driving the tag array's write enables.
+    wire root_table = m_d_rdata[31:30] == 0 && m_d_rdata[7:6] == 0 &&
+                      m_d_rdata[4:0] == 5'b00001;
+    reg [31:0] pte;
+    reg root_response;
     wire pte_leaf = pte[1] || pte[2] || pte[3];
     wire pte_wonly = pte[2] && !pte[1];
     reg [3:0] root_cause, leaf_cause;
@@ -257,20 +275,18 @@ module c33_mmu #(
 
     // Both levels feed one synchronous write port. Keep the two reads
     // asynchronous so the micro-TLBs capture the result on the lookup edge.
-    wire root_response = walk == W_ROOT_WAIT;
     wire [3:0] walk_cause = root_response ? root_cause : leaf_cause;
-    wire [19:0] walk_ppn = {pte[29:20], root_response ? walk_va[21:12] : pte[19:10]};
+    wire [19:0] walk_ppn = pte[29:10];
     wire [7:0] walk_flags = pte[7:0] | (!root_response && walk_global ? PTE_G : 8'h00);
-    wire walk_done = m_d_ready && (walk == W_LEAF_WAIT ||
-                                  (root_response && (root_cause != 0 || pte_leaf)));
+    wire walk_done = walk == W_COMMIT;
     wire tlb_fill = walk_done && walk_fill_ok && walk_cause == 0;
 
     always @(posedge clk)
         if (!reset && tlb_fill)
-            tlb_entry[tlb_next] <= {walk_ppn, walk_flags};
+            tlb_entry[tlb_next] <= {root_response, walk_ppn, walk_flags};
 
-    wire [27:0] i_entry = tlb_entry[i_index];
-    wire [27:0] d_entry = tlb_entry[d_index];
+    wire [28:0] i_entry = tlb_entry[i_index];
+    wire [28:0] d_entry = tlb_entry[d_index];
 
     integer k;
     always @(posedge clk) begin
@@ -280,10 +296,12 @@ module c33_mmu #(
             tlb_next <= 0;
             u_valid <= 0;
             u_vpn <= 0;
+            u_mega <= 0;
             u_ppn <= 0;
             u_flags <= 0;
             iu_valid <= 0;
             iu_vpn <= 0;
+            iu_mega <= 0;
             iu_ppn <= 0;
             iu_flags <= 0;
             walk <= W_IDLE;
@@ -291,6 +309,8 @@ module c33_mmu #(
             walk_fill_ok <= 0;
             walk_record_ok <= 0;
             walk_global <= 0;
+            pte <= 0;
+            root_response <= 0;
             walk_va <= 0;
             walk_addr <= 0;
             core_out <= 0;
@@ -317,12 +337,12 @@ module c33_mmu #(
             if (u_fill) begin
                 u_valid <= 1;
                 u_vpn <= d_addr[31:12];
-                {u_ppn, u_flags} <= d_entry;
+                {u_mega, u_ppn, u_flags} <= d_entry;
             end
             if (iu_fill) begin
                 iu_valid <= 1;
                 iu_vpn <= if_vpn;
-                {iu_ppn, iu_flags} <= i_entry;
+                {iu_mega, iu_ppn, iu_flags} <= i_entry;
             end
 
             if (core_accepted)
@@ -343,12 +363,14 @@ module c33_mmu #(
                 W_ROOT: if (walk_send && !m_d_busy) walk <= W_ROOT_WAIT;
                 W_LEAF: if (walk_send && !m_d_busy) walk <= W_LEAF_WAIT;
                 W_ROOT_WAIT, W_LEAF_WAIT: if (m_d_ready) begin
-                    if (walk_done)
-                        walk <= W_IDLE;
-                    else begin
+                    if (walk == W_ROOT_WAIT && root_table) begin
                         walk <= W_LEAF;
-                        walk_global <= pte[5];
-                        walk_addr <= {pte[29:10], 12'b0} + {20'b0, walk_va[21:12], 2'b0};
+                        walk_global <= m_d_rdata[5];
+                        walk_addr <= {m_d_rdata[29:10], walk_va[21:12], 2'b0};
+                    end else begin
+                        pte <= m_d_rdata;
+                        root_response <= walk == W_ROOT_WAIT;
+                        walk <= W_COMMIT;
                     end
                 end
                 default: walk <= W_IDLE;
@@ -366,14 +388,24 @@ module c33_mmu #(
                 end
             end
             if (tlb_fill) begin
-                if (dfault_valid && dfault_vpn == walk_va[31:12])
+                if (dfault_valid && match_vpn(dfault_vpn, walk_va[31:12], root_response))
                     dfault_valid <= 0;
-                if (ifault_valid && ifault_vpn == walk_va[31:12])
+                if (ifault_valid && match_vpn(ifault_vpn, walk_va[31:12], root_response))
                     ifault_valid <= 0;
-                u_valid <= 0;
-                iu_valid <= 0;
+                // Forward the entry to the requesting port. The commit
+                // cycle takes the place of its shared TLB lookup.
+                u_valid <= walk_data;
+                iu_valid <= !walk_data;
+                if (walk_data) begin
+                    u_vpn <= walk_va[31:12];
+                    {u_mega, u_ppn, u_flags} <= {root_response, walk_ppn, walk_flags};
+                end else begin
+                    iu_vpn <= walk_va[31:12];
+                    {iu_mega, iu_ppn, iu_flags} <= {root_response, walk_ppn, walk_flags};
+                end
                 tlb_valid[tlb_next] <= 1;
                 tlb_vpn[tlb_next] <= walk_va[31:12];
+                tlb_mega[tlb_next] <= root_response;
                 tlb_global[tlb_next] <= walk_flags[5];
                 tlb_asid[tlb_next] <= asid;
                 tlb_next <= tlb_next + 1'b1;
