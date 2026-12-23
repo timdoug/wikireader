@@ -134,6 +134,90 @@ EXPORT_SYMBOL(memset)
 /* void *memcpy(void *dest, const void *src, size_t n) */
 SYM_FUNC_START(memcpy)
 	ld.w	%r4,%r6
+#ifdef CONFIG_MMU
+/* Batch the loads so the first store needn't wait for its data. */
+	.macro	c33_copy_group
+	ld.w	%r9,[%r7]+
+	ld.w	%r10,[%r7]+
+	ld.w	%r11,[%r7]+
+	ld.w	%r12,[%r7]+
+	ld.w	[%r6]+,%r9
+	ld.w	[%r6]+,%r10
+	ld.w	[%r6]+,%r11
+	ld.w	[%r6]+,%r12
+	.endm
+	ld.w	%r9,%r6
+	or	%r9,%r7
+	and	%r9,3
+	jrne	.Lcpy_unaligned
+.Lcpy_aligned:
+	xcmp	%r8,64
+	xjruge	.Lcpy_large
+/* The scalar loop and line copies also leave at most 63 bytes. */
+.Lcpy_blocks:
+	xcmp	%r8,32
+	jrult	.Lcpy_small
+	.rept	2
+	c33_copy_group
+	.endr
+	xsub	%r8,32
+	jreq	.Lshort_done
+.Lcpy_small:
+	cmp	%r8,16
+	jrult	.Lcpy_pair
+	c33_copy_group
+	sub	%r8,16
+	jreq	.Lshort_done
+.Lcpy_pair:
+	cmp	%r8,8
+	jrult	.Lcpy_word
+	ld.w	%r9,[%r7]+
+	ld.w	%r10,[%r7]+
+	ld.w	[%r6]+,%r9
+	ld.w	[%r6]+,%r10
+	sub	%r8,8
+	jreq	.Lshort_done
+.Lcpy_word:
+	cmp	%r8,4
+	jrult	.Lcpy_few
+	ld.w	%r9,[%r7]+
+	sub	%r8,4
+	ld.w	[%r6]+,%r9
+	jreq	.Lshort_done
+/* At most 15 bytes. Only access bytes in the requested range. */
+.Lcpy_bytes:
+	cmp	%r8,4
+	jrult	.Lcpy_few
+1:
+	ld.ub	%r9,[%r7]+
+	ld.ub	%r10,[%r7]+
+	ld.ub	%r11,[%r7]+
+	ld.ub	%r12,[%r7]+
+	ld.b	[%r6]+,%r9
+	ld.b	[%r6]+,%r10
+	ld.b	[%r6]+,%r11
+	ld.b	[%r6]+,%r12
+	sub	%r8,4
+	cmp	%r8,4
+	jruge	1b
+.Lcpy_few:
+	cmp	%r8,0
+	jreq	.Lshort_done
+	cmp	%r8,2
+	jrult	1f
+	ld.ub	%r9,[%r7]+
+	ld.ub	%r10,[%r7]+
+	ld.b	[%r6]+,%r9
+	ld.b	[%r6]+,%r10
+	jreq	.Lshort_done
+1:	ld.ub	%r9,[%r7]
+	ld.b	[%r6],%r9
+.Lshort_done:
+	ret
+.Lcpy_unaligned:
+	cmp	%r8,16
+	jrult	.Lcpy_bytes
+#endif
 	ld.w	%r9,%r6
 	xor	%r9,%r7
 	and	%r9,3
@@ -141,9 +225,9 @@ SYM_FUNC_START(memcpy)
 	xjrne	.Lcpy_mismatch		/* the word offsets differ */
 #else
 	jrne	.Lcpy_mismatch
-#endif
 	cmp	%r8,8
 	jrult	.Lcpy_bytes
+#endif
 .Lcpy_align:				/* bring both to a word */
 	ld.w	%r9,%r6
 	and	%r9,3
@@ -152,10 +236,20 @@ SYM_FUNC_START(memcpy)
 	ld.b	[%r6]+,%r9
 	sub	%r8,1
 	jp	.Lcpy_align
+#ifndef CONFIG_MMU
 .Lcpy_aligned:				/* at least five bytes are left */
 	xcmp	%r8,64
 	jrult	.Lcpy_blocks		/* too short to pay for the setup */
-#ifdef CONFIG_MMU
+#else
+.Lcpy_large:
+/* The comparison at .Lcpy_aligned still holds. A single 64-byte
+ * copy can skip the feature test and the line alignment loop. */
+	jrne	1f
+	.rept 4
+	c33_copy_group
+	.endr
+	ret
+1:
 	ld.w	%r9,%r6
 	xor	%r9,%r7
 	and	%r9,15
@@ -200,7 +294,7 @@ SYM_FUNC_START(memcpy)
 	jruge	1b
 2:	ld.w	%r7,%r10
 	add	%r6,%r10
-	jp	.Lcpy_blocks
+	xjp	.Lcpy_blocks
 .Lcpy_done:
 	ret
 .Lcpy_scalar:
@@ -244,6 +338,9 @@ SYM_FUNC_START(memcpy)
 	ld.w	%r4,%r0
 	ld.w	%r8,%r1
 	popn	%r1
+#ifdef CONFIG_MMU
+	xjp	.Lcpy_blocks
+#else
 .Lcpy_blocks:				/* both aligned, %r8 bytes left */
 	ld.w	%r5,%r8
 	and	%r5,7			/* what the 8-byte blocks leave */
@@ -271,6 +368,7 @@ SYM_FUNC_START(memcpy)
 	sub	%r8,1
 	jrne	4b
 3:	ret
+#endif
 
 .Lcpy_mismatch:
 #ifdef CONFIG_MMU
@@ -285,12 +383,13 @@ SYM_FUNC_START(memcpy)
 	and	%r9,3
 	xjreq	.Lcpy_scalar
 .Lcpy_shift:
+#else
+	cmp	%r8,16
+	jrult	.Lcpy_bytes
 #endif
 /* Different word offsets. Align the destination and build each output
  * word from two neighbours. The final load touches the word holding
  * the last source byte needed for the final whole output word. */
-	cmp	%r8,16
-	jrult	.Lcpy_bytes		/* the byte loop is cheaper */
 5:	ld.w	%r9,%r6
 	and	%r9,3
 	jreq	6f
@@ -323,8 +422,10 @@ SYM_FUNC_START(memcpy)
 	sub	%r7,4			/* back to the word the tail starts in */
 	add	%r7,%r13		/* and to its byte */
 	ld.w	%r8,%r14
+#ifndef CONFIG_MMU
 	jp	.Lcpy_bytes
-#ifdef CONFIG_MMU
+#else
+	xjp	.Lcpy_few
 
 /* Different line offsets. Advance to an aligned destination, then
  * gather both fragments of each source line before storing it. */
@@ -332,6 +433,18 @@ SYM_FUNC_START(memcpy)
 	ld.w	%r9,%r6
 	and	%r9,15
 	jreq	2f
+	ld.w	%r11,%r7
+	or	%r11,%r6
+	and	%r11,3
+	jrne	1f
+/* Keep word-aligned streams on word accesses at both ends. */
+3:	ld.w	%r10,[%r7]+
+	sub	%r8,4
+	ld.w	[%r6]+,%r10
+	add	%r9,4
+	cmp	%r9,16
+	jrne	3b
+	jp	2f
 1:	ld.ub	%r10,[%r7]+
 	sub	%r8,1
 	ld.b	[%r6]+,%r10
@@ -358,6 +471,9 @@ SYM_FUNC_START(memcpy)
 	jruge	1b
 2:	ld.w	%r7,%r10
 	add	%r6,%r10
+	ld.w	%r11,%r7
+	and	%r11,3
+	xjreq	.Lcpy_pair
 	xjp	.Lcpy_bytes
 #endif
 SYM_FUNC_END(memcpy)
