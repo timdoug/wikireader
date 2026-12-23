@@ -775,6 +775,21 @@ destination used for antialiased text. It compares 3,801,600 pixels
 against a per-channel reference, including clipped and untouched
 pixels, then times the same mask over flat and varied backgrounds.
 The timed loop includes restoring the background before each draw.
+It also checks 16- and 32-bit solid fills at different starting offsets,
+widths and row alignments before timing a 1024×768 fill.
+
+At 190 MHz with the 2 MiB L2, Pixman drew the same RGB565 text mask
+in 117–118 ns/pixel on a flat background, down from 277. It saves the
+last pen, destination and exact blend for each mask value in a 2 KiB
+per-thread table. The varied-background test went from 282 to 284
+ns/pixel. Three samples decide whether to try the table. Each lookup
+still checks the actual destination pixel.
+
+For wide spans, Pixman checks `AT_HWCAP` and uses `fill.w` for aligned
+groups of 16 words, with scalar edges. Full 16-bit fills took 1.49 ms
+instead of 5.88 ms, 32-bit fills 2.96 ms instead of 16.69 ms. The
+32-bit test is an offscreen surface. The desktop still uses RGB565.
+Forcing the capability bit off also passed all the pixel checks.
 
 The same build produces `move-bench`. Run it with `DISPLAY=:0` on the
 desktop or as the only client with `startx /move-bench`. It moves a

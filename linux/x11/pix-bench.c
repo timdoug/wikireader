@@ -118,6 +118,51 @@ static void bench(pixman_image_t *dst, pixman_image_t *m, int varying)
     pixman_image_unref(src);
 }
 
+/* Check both sides of the short-fill threshold, all initial byte
+ * alignments permitted by each format and a stride with shifting
+ * line alignment. Also check the untouched padding and outer rows. */
+static int fills(void)
+{
+    enum { STRIDE = 117, ROWS = 6, WIDTH = 1024, HEIGHT = 768, RUNS = 48 };
+    uint32_t buf[ROWS * STRIDE], color = 0x932bc746;
+    for (int bpp = 16; bpp <= 32; bpp += 16) {
+        for (int x = 0; x < 8; ++x) {
+            for (int width = 1; width <= 109; ++width) {
+                for (int j = 0; j < ROWS * STRIDE; ++j)
+                    buf[j] = 0xfeedface;
+                if (!pixman_fill(buf, STRIDE, bpp, x, 1, width, ROWS - 2, color))
+                    return 1;
+                for (int j = 0; j < ROWS * STRIDE; ++j) {
+                    int row = j / STRIDE, col = (j % STRIDE) * (32 / bpp);
+                    uint32_t expected = 0xfeedface;
+                    if (row > 0 && row < ROWS - 1) {
+                        if (x <= col && col < x + width)
+                            expected = bpp == 32 ? color : (expected & 0xffff0000) | (color & 0xffff);
+                        if (bpp == 16 && x <= col + 1 && col + 1 < x + width)
+                            expected = (expected & 0xffff) | (color << 16);
+                    }
+                    if (buf[j] != expected) {
+                        fprintf(stderr, "fill bpp=%d x=%d width=%d at %d got %08x expected %08x\n",
+                                bpp, x, width, j, buf[j], expected);
+                        return 1;
+                    }
+                }
+            }
+        }
+        uint32_t *frame = calloc(WIDTH * HEIGHT, bpp / 8);
+        if (!frame) return 1;
+        int stride = WIDTH * bpp / 32;
+        pixman_fill(frame, stride, bpp, 0, 0, WIDTH, HEIGHT, color);
+        int64_t start = ns();
+        for (int i = 0; i < RUNS; ++i)
+            pixman_fill(frame, stride, bpp, 0, 0, WIDTH, HEIGHT, color + i);
+        int64_t elapsed = ns() - start;
+        printf("fill %d bpp %lld us\n", bpp, (long long)(elapsed / RUNS / 1000));
+        free(frame);
+    }
+    return 0;
+}
+
 int main(void)
 {
     pixman_image_t *m = pixman_image_create_bits(PIXMAN_a8, W, H, (uint32_t *)mask, W);
@@ -133,5 +178,5 @@ int main(void)
         pixman_image_unref(dst);
     }
     pixman_image_unref(m);
-    return 0;
+    return fills();
 }
