@@ -60,6 +60,8 @@ extern int         c33_bit_length (rtx_insn *);
 extern bool        c33_uses_sp_p (rtx_insn *);
 extern void        c33_expand_untyped_call (rtx, rtx);
 extern int         c33_alu_length (rtx_insn *, int);
+extern void        c33_expand_dword_addsub (rtx *, rtx (*) (rtx, rtx, rtx, rtx,
+							     rtx, rtx));
 extern int         c33_shift_length (rtx_insn *);
 #ifdef HAVE_MACHINE_MODES
 extern int    c33_adjust_insn_length       (rtx_insn *, int);

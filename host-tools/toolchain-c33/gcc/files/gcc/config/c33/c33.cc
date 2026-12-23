@@ -2692,6 +2692,31 @@ c33_fdpic_restore_r15 (void)
   emit_insn (gen_blockage ());
 }
 
+/* Expand a double-word add or subtract, OPERANDS, with GEN, whose operands
+   are the low and then the high words of the result and of both sources.  */
+
+void
+c33_expand_dword_addsub (rtx *operands,
+			 rtx (*gen) (rtx, rtx, rtx, rtx, rtx, rtx))
+{
+  rtx lo[3], hi[3];
+
+  for (int i = 1; i < 3; i++)
+    {
+      lo[i] = force_reg (SImode, simplify_gen_subreg (SImode, operands[i],
+						      DImode, 0));
+      hi[i] = force_reg (SImode, simplify_gen_subreg (SImode, operands[i],
+						      DImode, UNITS_PER_WORD));
+    }
+  lo[0] = gen_reg_rtx (SImode);
+  hi[0] = gen_reg_rtx (SImode);
+  emit_insn (gen (lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]));
+  /* With the clobber, both words count as written in the later passes.  */
+  emit_clobber (operands[0]);
+  emit_move_insn (gen_lowpart (SImode, operands[0]), lo[0]);
+  emit_move_insn (gen_highpart (SImode, operands[0]), hi[0]);
+}
+
 /* The C33 Linux ELF ABI: whether the current function reaches %r15, which
    is then computed at entry.  Under -msep-data every symbolic address an
    instruction loads is reached through %r15, and a call that may enter
@@ -2699,39 +2724,50 @@ c33_fdpic_restore_r15 (void)
    PC-relative.  */
 
 static bool
-c33_function_uses_dp (void)
+c33_insn_uses_dp (rtx_insn *insn)
 {
-  for (rtx_insn *insn = get_insns (); insn; insn = NEXT_INSN (insn))
+  if (!NONDEBUG_INSN_P (insn))
+    return false;
+  rtx pat = PATTERN (insn);
+  /* A branch or a call with the insn of its delay slot.  The label of the
+     branch is no reason to compute %r15, so each is examined alone.  */
+  if (rtx_sequence *seq = dyn_cast <rtx_sequence *> (pat))
     {
-      if (!NONDEBUG_INSN_P (insn))
-	continue;
-      rtx pat = PATTERN (insn);
-      if (JUMP_P (insn))
+      for (int i = 0; i < seq->len (); i++)
+	if (c33_insn_uses_dp (seq->insn (i)))
+	  return true;
+      return false;
+    }
+  if (JUMP_P (insn))
+    return reg_mentioned_p (gen_rtx_REG (SImode, C33_DP_REGNUM), pat);
+  subrtx_iterator::array_type array;
+  FOR_EACH_SUBRTX (iter, array, pat, ALL)
+    {
+      const_rtx x = *iter;
+      if (REG_P (x) && REGNO (x) == C33_DP_REGNUM)
+	return true;
+      if (GET_CODE (x) == CALL)
 	{
-	  if (reg_mentioned_p (gen_rtx_REG (SImode, C33_DP_REGNUM), pat))
+	  /* Only the call's address, whose symbol is reached
+	     PC-relative.  */
+	  iter.skip_subrtxes ();
+	  if (REG_P (XEXP (XEXP (x, 0), 0))
+	      && REGNO (XEXP (XEXP (x, 0), 0)) == C33_DP_REGNUM)
 	    return true;
 	  continue;
 	}
-      subrtx_iterator::array_type array;
-      FOR_EACH_SUBRTX (iter, array, pat, ALL)
-	{
-	  const_rtx x = *iter;
-	  if (REG_P (x) && REGNO (x) == C33_DP_REGNUM)
-	    return true;
-	  if (GET_CODE (x) == CALL)
-	    {
-	      /* Only the call's address, whose symbol is reached
-		 PC-relative.  */
-	      iter.skip_subrtxes ();
-	      if (REG_P (XEXP (XEXP (x, 0), 0))
-		  && REGNO (XEXP (XEXP (x, 0), 0)) == C33_DP_REGNUM)
-		return true;
-	      continue;
-	    }
-	  if (GET_CODE (x) == SYMBOL_REF || GET_CODE (x) == LABEL_REF)
-	    return true;
-	}
+      if (GET_CODE (x) == SYMBOL_REF || GET_CODE (x) == LABEL_REF)
+	return true;
     }
+  return false;
+}
+
+static bool
+c33_function_uses_dp (void)
+{
+  for (rtx_insn *insn = get_insns (); insn; insn = NEXT_INSN (insn))
+    if (c33_insn_uses_dp (insn))
+      return true;
   return false;
 }
 

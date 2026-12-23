@@ -89,7 +89,12 @@ c33_handle_option (struct gcc_options *opts,
 
 static const struct default_options c33_option_optimization_table[] =
   {
-    /* -mep and -mprolog-function were V850's; neither option exists here.  */
+    /* Scheduling before register allocation is off by default.  It hoists
+       the loads and multiplies of a large basic block and most of them are
+       then spilled: fe_mul in the OpenSSL curve25519.c is 1978 instructions
+       with it and 1116 without.  The pass after reload still separates a
+       load from the first use.  */
+    { OPT_LEVELS_ALL, OPT_fschedule_insns, NULL, 0 },
     { OPT_LEVELS_NONE, 0, NULL, 0 }
   };
 
