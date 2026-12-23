@@ -159,7 +159,7 @@ SYM_FUNC_START(memcpy)
 	ld.w	%r9,%r6
 	xor	%r9,%r7
 	and	%r9,15
-	jrne	.Lcpy_scalar
+	xjrne	.Lcpy_other_offset
 	c33_rsr	10, C33_SREG_CPUID
 	xand	%r10,C33_CPUID_COPY
 	jreq	.Lcpy_scalar
@@ -272,15 +272,23 @@ SYM_FUNC_START(memcpy)
 	jrne	4b
 3:	ret
 
-/*
- * The pointers sit at different offsets in their words.  Align the
- * destination, then read the source a whole word at a time and build each
- * output word from two neighbours: the source is read once and every store
- * is a word.  The last word read is the one holding the last source byte a
- * whole output word needs, so nothing past the source's last byte's word is
- * touched.
- */
 .Lcpy_mismatch:
+#ifdef CONFIG_MMU
+	xcmp	%r8,64
+	jrult	.Lcpy_shift
+/* The other entry has word-aligned pointers with different line
+ * offsets. Keep the fast word loop on machines without copyu.w. */
+.Lcpy_other_offset:
+	c33_rsr	10, C33_SREG_CPUID
+	xand	%r10,C33_CPUID_COPYU
+	jrne	.Lcpy_any
+	and	%r9,3
+	xjreq	.Lcpy_scalar
+.Lcpy_shift:
+#endif
+/* Different word offsets. Align the destination and build each output
+ * word from two neighbours. The final load touches the word holding
+ * the last source byte needed for the final whole output word. */
 	cmp	%r8,16
 	jrult	.Lcpy_bytes		/* the byte loop is cheaper */
 5:	ld.w	%r9,%r6
@@ -316,16 +324,51 @@ SYM_FUNC_START(memcpy)
 	add	%r7,%r13		/* and to its byte */
 	ld.w	%r8,%r14
 	jp	.Lcpy_bytes
+#ifdef CONFIG_MMU
+
+/* Different line offsets. Advance to an aligned destination, then
+ * gather both fragments of each source line before storing it. */
+.Lcpy_any:
+	ld.w	%r9,%r6
+	and	%r9,15
+	jreq	2f
+1:	ld.ub	%r10,[%r7]+
+	sub	%r8,1
+	ld.b	[%r6]+,%r10
+	add	%r9,1
+	cmp	%r9,16
+	jrne	1b
+2:	ld.w	%r10,%r7
+	sub	%r6,%r7
+	xcmp	%r8,64
+	jrult	.Lany_single
+	.balign	4
+1:	.rept 4
+	c33_copyu 10, 6
+	.endr
+	xsub	%r8,64
+	xcmp	%r8,64
+	jruge	1b
+.Lany_single:
+	cmp	%r8,16
+	jrult	2f
+1:	c33_copyu 10, 6
+	sub	%r8,16
+	cmp	%r8,16
+	jruge	1b
+2:	ld.w	%r7,%r10
+	add	%r6,%r10
+	xjp	.Lcpy_bytes
+#endif
 SYM_FUNC_END(memcpy)
 EXPORT_SYMBOL(memcpy)
 
 /*
  * void *memmove(void *dest, const void *src, size_t n)
  *
- * memcpy goes forwards and never writes a word before it has read every
- * source byte that word overlaps, so it serves whenever the destination is
- * below the source or clear of it.  Only an overlap from above copies here,
- * backwards: words when the alignments agree, bytes otherwise.
+ * memcpy goes forwards, reading the source bytes for each store before
+ * writing them. Only an overlap from above needs to go backwards. Use
+ * whole lines when available, then words or bytes.
  */
 SYM_FUNC_START(memmove)
 	cmp	%r6,%r7
@@ -338,6 +381,14 @@ SYM_FUNC_START(memmove)
 2:	ld.w	%r4,%r6
 	add	%r6,%r8			/* one past the end of each */
 	add	%r7,%r8
+#ifdef CONFIG_MMU
+	xcmp	%r8,64
+	jrult	.Lmove_scalar
+	c33_rsr	10, C33_SREG_CPUID
+	xand	%r10,C33_CPUID_COPYU
+	jrne	.Lmove_any
+.Lmove_scalar:
+#endif
 	ld.w	%r9,%r6
 	xor	%r9,%r7
 	and	%r9,3
@@ -375,5 +426,35 @@ SYM_FUNC_START(memmove)
 	sub	%r8,1
 	jrne	6b
 7:	ret
+#ifdef CONFIG_MMU
+
+/* Peel from the high end. Step back two lines after each increment,
+ * even for an overlap smaller than a single word. */
+.Lmove_any:
+	ld.w	%r9,%r6
+	and	%r9,15
+	jreq	2f
+1:	sub	%r7,1
+	ld.ub	%r10,[%r7]
+	sub	%r6,1
+	ld.b	[%r6],%r10
+	sub	%r8,1
+	sub	%r9,1
+	jrne	1b
+2:	ld.w	%r10,%r7
+	sub	%r6,%r7
+	sub	%r10,16
+	xld.w	%r14,32
+	.balign	4
+1:	c33_copyu 10, 6
+	sub	%r10,%r14
+	sub	%r8,16
+	cmp	%r8,16
+	jruge	1b
+	add	%r10,16
+	ld.w	%r7,%r10
+	add	%r6,%r10
+	jp	.Lmove_bytes
+#endif
 SYM_FUNC_END(memmove)
 EXPORT_SYMBOL(memmove)

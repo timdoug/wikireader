@@ -32,8 +32,17 @@ SYM_FUNC_START(__c33_copy_user)
 	ld.w	%r4,%r8
 	ld.w	%r9,%r6
 	or	%r9,%r7
+	and	%r9,15
+	jreq	.Lcopy_both
+	xcmp	%r4,64
+	jrult	.Lcopy_test_word
+	c33_rsr	10, C33_SREG_CPUID
+	xand	%r10,C33_CPUID_COPYU
+	xjrne	.Lcopy_any
+.Lcopy_test_word:
 	and	%r9,3
 	jrne	.Lcopy_unaligned
+.Lcopy_both:
 	cmp	%r4,4
 	jrult	.Lcopy_bytes
 .Lcopy_aligned:
@@ -222,6 +231,46 @@ SYM_FUNC_START(__c33_copy_user)
 .Lshift_rest:
 	add	%r4,19
 	xjp	.Lretry
+
+/* Align only the destination. A copyu.w can gather bytes from two
+ * different pages, including when the user pointer is the source. */
+.Lcopy_any:
+	ld.w	%r9,%r6
+	and	%r9,15
+	jreq	2f
+1:	USER	.Lcopy_done, ld.ub, %r10,[%r7]+
+	USER	.Lcopy_done, ld.b, [%r6]+,%r10
+	sub	%r4,1
+	add	%r9,1
+	cmp	%r9,16
+	jrne	1b
+2:	ld.w	%r10,%r7
+	ld.w	%r8,%r4
+	add	%r4,%r6
+	sub	%r6,%r7
+	xcmp	%r8,64
+	jrult	.Lany_single
+	.balign	4
+1:	.rept 4
+	USER	.Lany_rest, c33_copyu, 10, 6
+	.endr
+	xsub	%r8,64
+	xcmp	%r8,64
+	jruge	1b
+.Lany_single:
+	cmp	%r8,16
+	jrult	.Lany_rest
+1:	USER	.Lany_rest, c33_copyu, 10, 6
+	sub	%r8,16
+	cmp	%r8,16
+	jruge	1b
+/* The source base advances only for complete lines. If the second
+ * page was inaccessible, retry from the first byte of this line so
+ * the caller gets the whole accessible prefix and an exact residual. */
+.Lany_rest:
+	ld.w	%r7,%r10
+	add	%r6,%r10
+	xjp	.Lcopy_rest
 SYM_FUNC_END(__c33_copy_user)
 
 /* unsigned long __c33_clear_user(void __user *to, unsigned long n) */

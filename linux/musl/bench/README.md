@@ -22,6 +22,39 @@ To substitute a library or kernel, add `--install path/to/libc.so:/usr/lib/libc.
 or `--kernel path/to/vmlinux` before the command. Use a C33 MMU musl
 library matching the image's ABI. The loader is a symlink to this file.
 
+## User and kernel copies
+
+Pass `"/bench --usercopy"` as the guest command to time each direction
+of a copy through the page cache. The benchmark uses a temporary file
+in `/tmp`, varies the file and user buffer offsets independently and
+checks the data and both sides of the read buffer after each batch.
+Each result is the best of three batches after one warmup. A batch
+transfers 32 KiB in each direction. Run `/bench` for the pipe test,
+which measures 32 write/read pairs of 4096 bytes each.
+
+The same 190 MHz Verilated machine with a 128 KiB L1 ran the same ELF
+binary and musl library with two kernels. Both reported the same CPU
+features. Only the second kernel used `copyu.w` for its memory and
+user copies. Times below are guest microseconds per batch.
+
+| 4096-byte transfers | User offset | File offset | Before | With copyu.w |
+| --- | ---: | ---: | ---: | ---: |
+| pread | 0 | 0 | 128.1 | 128.1 |
+| pwrite | 0 | 0 | 152.5 | 152.4 |
+| pread | 1 | 0 | 267.9 | 152.1 |
+| pwrite | 1 | 0 | 290.7 | 171.3 |
+| pread | 0 | 1 | 300.5 | 183.8 |
+| pwrite | 0 | 1 | 331.3 | 217.1 |
+| pread | 15 | 7 | 226.9 | 183.9 |
+| pwrite | 15 | 7 | 260.4 | 216.6 |
+| pipe round trips | 0 | — | 743.0 | 753.8 |
+| pipe round trips | 1 | — | 1849.1 | 929.8 |
+
+The aligned pipe case was 1.5% slower in this comparison. The benefit
+also depends on size. With a one-byte user offset and 128-byte calls,
+pread took 2.81 ms before and 2.75 ms after, and pwrite took 3.86 ms
+before and 3.64 ms after.
+
 ## Comparisons
 
 Build `compare-bench.c` the same way. It compares equal buffers, totaling
