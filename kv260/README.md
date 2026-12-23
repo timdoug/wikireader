@@ -693,9 +693,10 @@ hidden. Resizing invalidates the contents of either pixmap.
 
 To include Fluxbox and the applications under the moving window,
 run `drag-bench` over SSH on a running desktop. Leave the mouse alone
-during the test. The optional `--dillo` moves the focused browser window
-instead of creating a 768×480 test client. Focus Dillo first and use
-its default, unmaximized geometry.
+during the test. By default it creates a 768×480 test client. With
+`--dillo` it moves the focused browser. Use the default, unmaximized
+geometry. Other layouts can put the target within Fluxbox's 10-pixel
+snap distance of a nearby window or screen edge.
 
 ```sh
 DISPLAY=:0 ./drag-bench 60
@@ -735,6 +736,17 @@ finishing. Ranges cover two original and three updated runs per rate.
 The 125 Hz runs finished 30–165 ms after release, down from 880–1,146 ms,
 as observed by the test client. In two separate round trips we also
 compared all 582,800 browser pixels before and after moving. Both matched.
+
+After rebooting without tracing, we also dragged the same browser via
+a virtual mouse on the ARM. Button and motion events went through
+evdev, virtio and libinput. Each run sent 17 alternating 100 ms strokes
+of 96 horizontal counts, adding 18 vertical counts per stroke for
+diagonals. We ran each path once at 125 Hz, once at 500 Hz and twice
+at 1,000 Hz. The longest interval between observed frame positions
+was 39 ms. The last update arrived 7.8–29.4 ms after the guest received
+the replay's release signal over UDP. This excludes the physical USB device
+and monitor. The XTEST path showed more variation, with 24–172 ms
+from release to the last update in four more 125 Hz runs.
 
 Run `tools/x11-test.py --drm-bench` to time the guest's simpledrm
 updates on a console image with X stopped. The ELF build of
