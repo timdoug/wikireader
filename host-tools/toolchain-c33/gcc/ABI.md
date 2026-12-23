@@ -631,6 +631,16 @@ and for calls between modules carry over, with these differences:
   `add` writes the flags, so `dp_address` is an insn of its own. The
   bootstrap of glibc's `ld.so` computes the load address and `_DYNAMIC`
   this way, before any relocation is applied.
+- **Loads of an imported address can share a pool word.** GCC puts
+  references to the same public symbol in one hidden COMDAT group per
+  module, in `.data.rel.ro`. Linkers that implement section garbage
+  collection can discard a group when they discard its last user.
+  The loader still resolves the original symbol with `R_C33_32`.
+  This doesn't change symbol interposition or require a new relocation.
+  Static weak references stay separate because their names are local
+  to a translation unit. Run
+  `python3 tools/check-imports.py PREFIX --qemu PATH_TO_QEMU_C33` from
+  this directory to test the linked result.
 - **Large data is out of the direct form's reach.** `[%r15]` with two
   `ext` prefixes reaches 64 MB past `__dp`. A writable variable of more
   than `-mlarge-data-threshold` bytes (65536 by default), or of a size not

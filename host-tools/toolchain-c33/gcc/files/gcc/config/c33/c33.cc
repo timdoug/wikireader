@@ -3562,6 +3562,59 @@ c33_reloc_rw_mask (void)
   return TARGET_SEP_DATA ? 3 : 0;
 }
 
+/* Give each imported address a single slot per link, just like a GOT
+   entry.  varasm shares a constant across functions and the linker
+   merges duplicates across translation units.  Leave local addresses,
+   explicit assembler names, TLS and expressions in the function pool.  */
+static bool
+c33_share_pool_entry_p (machine_mode mode, const_rtx x)
+{
+  if (!TARGET_ENTRY_DP || mode != Pmode || GET_CODE (x) != SYMBOL_REF
+      || SYMBOL_REF_LOCAL_P (x) || SYMBOL_REF_TLS_MODEL (x) != TLS_MODEL_NONE)
+    return false;
+
+  /* Two static weakrefs can have the same name and different targets.
+     Only public declarations have the same identity in every object.  */
+  tree decl = SYMBOL_REF_DECL (x);
+  if (!decl || !TREE_PUBLIC (decl)
+      || lookup_attribute ("weakref", DECL_ATTRIBUTES (decl)))
+    return false;
+
+  for (const char *p = XSTR (x, 0); *p; ++p)
+    if (!ISALNUM (*p) && *p != '_' && *p != '.' && *p != '$')
+      return false;
+  return true;
+}
+
+/* Use the hidden group symbol instead of a local .LC label.  When ld
+   discards a duplicate group, all references follow the retained copy.  */
+void
+c33_output_symbol_ref (FILE *file, rtx x)
+{
+  if (CONSTANT_POOL_ADDRESS_P (x)
+      && c33_share_pool_entry_p (get_pool_mode (x), get_pool_constant (x)))
+    fprintf (file, ".refptr.%s", XSTR (get_pool_constant (x), 0));
+  else
+    assemble_name (file, XSTR (x, 0));
+}
+
+bool
+c33_output_shared_address (FILE *file, rtx x, machine_mode mode)
+{
+  if (!c33_share_pool_entry_p (mode, x))
+    return false;
+
+  const char *name = XSTR (x, 0);
+  fprintf (file, "\t.pushsection\t.data.rel.ro.c33.%s,\"awG\",@progbits,"
+           ".refptr.%s,comdat\n", name, name);
+  fprintf (file, "\t.weak\t.refptr.%s\n\t.hidden\t.refptr.%s\n", name, name);
+  fprintf (file, "\t.type\t.refptr.%s,@object\n\t.size\t.refptr.%s,4\n", name, name);
+  fprintf (file, "\t.balign\t4\n.refptr.%s:\n", name);
+  assemble_integer (x, 4, 32, 1);
+  fputs ("\t.popsection\n", file);
+  return true;
+}
+
 /* Implement TARGET_ASM_SELECT_RTX_SECTION.  -msep-data reaches the
    constant pool through %r15 (c33_sep_data_symbol_p), so every entry must
    be in the data segment, not just those carrying an address.  A
@@ -3741,6 +3794,8 @@ c33_expand_divmod_libfunc (rtx libfunc, machine_mode mode, rtx num, rtx den,
 #undef  TARGET_SECTION_TYPE_FLAGS
 #define TARGET_SECTION_TYPE_FLAGS  c33_section_type_flags
 
+#undef  TARGET_USE_BLOCKS_FOR_CONSTANT_P
+#define TARGET_USE_BLOCKS_FOR_CONSTANT_P c33_share_pool_entry_p
 #undef  TARGET_ASM_SELECT_RTX_SECTION
 #define TARGET_ASM_SELECT_RTX_SECTION  c33_select_rtx_section
 

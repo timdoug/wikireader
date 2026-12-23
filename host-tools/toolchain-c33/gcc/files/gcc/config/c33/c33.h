@@ -715,6 +715,11 @@ typedef enum
 #define ZCOMMON_ASM_OP 	       "\t.zcomm\t"
 #define TCOMMON_ASM_OP 	       "\t.tcomm\t"
 
+/* Share imported addresses in the Linux ELF constant pool.  */
+#define ASM_OUTPUT_SYMBOL_REF(FILE, X) c33_output_symbol_ref (FILE, X)
+#define ASM_OUTPUT_SPECIAL_POOL_ENTRY(FILE, X, MODE, ALIGN, LABEL, DONE) \
+  do { if (c33_output_shared_address (FILE, X, MODE)) goto DONE; } while (0)
+
 /* The C33 assembler comments with ";", not "#".  */
 #define ASM_COMMENT_START ";"
 

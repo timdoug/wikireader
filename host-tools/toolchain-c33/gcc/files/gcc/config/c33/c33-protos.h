@@ -32,6 +32,8 @@ extern poly_int64 c33_frame_locals_size     (poly_int64);
 extern void   c33_init_expanders           (void);
 
 #ifdef RTX_CODE
+extern void c33_output_symbol_ref (FILE *, rtx);
+extern bool c33_output_shared_address (FILE *, rtx, machine_mode);
 extern bool c33_tls_operand_p (rtx);
 extern void c33_note_eh_function (rtx);
 extern rtx c33_tls_address (rtx);
