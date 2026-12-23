@@ -76,12 +76,11 @@ add_files -fileset constrs_1 -norecurse [file join $here linux.xdc]
 set_property PROCESSING_ORDER LATE [get_files linux.xdc]
 
 set cpu_reset [create_bd_cell -type ip -vlnv xilinx.com:ip:proc_sys_reset cpu_reset]
-# Both ARM targets are 32 bits wide and serve one transaction at a time.
-# Share the HPM0 width converter ahead of the crossbar. The L2's 128-bit
-# path to HP0 is independent of this interconnect.
+# Keep the full HPM0 width through the crossbar. Each guest window
+# beat matches one L1 line. The register block selects its own lanes.
 set ports [create_bd_cell -type ip -vlnv xilinx.com:ip:axi_interconnect:2.1 ports]
 set_property -dict [list CONFIG.NUM_SI 1 CONFIG.NUM_MI 2 CONFIG.STRATEGY 1 \
-    CONFIG.ENABLE_ADVANCED_OPTIONS 1 CONFIG.XBAR_DATA_WIDTH 32] $ports
+    CONFIG.ENABLE_ADVANCED_OPTIONS 1 CONFIG.XBAR_DATA_WIDTH 128] $ports
 set machine [create_bd_cell -type module -reference kv260_c33_linux_bd machine]
 set_property CONFIG.CLOCK_HZ [expr {round($mhz * 1000000)}] $machine
 

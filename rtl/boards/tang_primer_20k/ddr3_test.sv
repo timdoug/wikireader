@@ -72,6 +72,7 @@ module primer_ddr3_test #(parameter integer INDEX_BITS = 10, parameter SAME_CLOC
     primer_ddr3_cache #(.INDEX_BITS(INDEX_BITS), .SAME_CLOCK(SAME_CLOCK), .DATA_PREFETCH(DATA_PREFETCH)) dut (
         .reset_n(reset_n), .cpu_clk(clk),
         .i_req(i_req), .i_addr(i_addr), .i_ready(i_ready), .i_rdata(i_rdata), .i_upper(i_upper),
+        .d_window(1'b0), .window_data(128'b0), .window_lanes(16'b0), .window_result(),
         .d_copy(d_copy),
         .d_valid(d_valid), .d_write(d_write), .d_addr(d_addr), .d_size(d_size),
         .d_wdata(d_wdata), .d_busy(d_busy), .d_store_busy(d_store_busy), .d_ready(d_ready), .d_rdata(d_rdata),

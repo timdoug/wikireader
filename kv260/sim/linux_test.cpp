@@ -291,9 +291,12 @@ struct Sim {
         top.eval();
     }
 
-    // AXI-Lite transactions, one at a time.
-    uint32_t lite_read(uint32_t offset)
+    // Single-beat AXI register transactions.
+    uint32_t reg_read(uint32_t offset)
     {
+        top.s_axi_arlen = 0;
+        top.s_axi_arsize = 2;
+        top.s_axi_arburst = 1;
         top.s_axi_araddr = offset;
         top.s_axi_arvalid = 1;
         top.s_axi_rready = 1;
@@ -303,7 +306,11 @@ struct Sim {
             // clocks and strand its response until the next transaction.
             bool accepted = top.s_axi_arready;
             bool answered = top.s_axi_rvalid;
-            uint32_t v = top.s_axi_rdata;
+            if (answered && (top.s_axi_rresp || !top.s_axi_rlast)) {
+                std::fprintf(stderr, "linux-test: bad register read response at %04x\n", offset);
+                std::exit(1);
+            }
+            uint32_t v = top.s_axi_rdata[(offset >> 2) & 3];
             clock();
             if (accepted)
                 top.s_axi_arvalid = 0;
@@ -312,16 +319,20 @@ struct Sim {
                 return v;
             }
         }
-        std::fprintf(stderr, "linux-test: AXI-Lite read %04x timed out\n", offset);
+        std::fprintf(stderr, "linux-test: AXI register read %04x timed out\n", offset);
         std::exit(1);
     }
 
-    void lite_write(uint32_t offset, uint32_t value)
+    void reg_write(uint32_t offset, uint32_t value)
     {
+        top.s_axi_awlen = 0;
+        top.s_axi_awsize = 2;
+        top.s_axi_awburst = 1;
+        top.s_axi_wlast = 1;
         top.s_axi_awaddr = offset;
         top.s_axi_awvalid = 1;
-        top.s_axi_wdata = value;
-        top.s_axi_wstrb = 15;
+        top.s_axi_wdata[(offset >> 2) & 3] = value;
+        top.s_axi_wstrb = 15 << (offset & 12);
         top.s_axi_wvalid = 1;
         top.s_axi_bready = 1;
         for (unsigned i = 0; i < 64; ++i) {
@@ -332,16 +343,20 @@ struct Sim {
             if (w)
                 top.s_axi_wvalid = 0;
             if (top.s_axi_bvalid) {
+                if (top.s_axi_bresp) {
+                    std::fprintf(stderr, "linux-test: bad register write response at %04x\n", offset);
+                    std::exit(1);
+                }
                 clock();
                 top.s_axi_bready = 0;
                 return;
             }
         }
-        std::fprintf(stderr, "linux-test: AXI-Lite write %04x timed out\n", offset);
+        std::fprintf(stderr, "linux-test: AXI register write %04x timed out\n", offset);
         std::exit(1);
     }
 
-    // The loader uses INCR bursts of whole words. The interconnect can
+    // The loader uses INCR bursts of whole lines. The interconnect can
     // also send narrow beats, with data in the addressed byte lanes.
     static constexpr unsigned WINDOW_TIMEOUT = 1u << 20;
 
@@ -354,8 +369,24 @@ struct Sim {
         }
     }
 
-    void window_write_burst(uint32_t offset, const uint32_t *words, const uint8_t *strobes,
-                            unsigned n, unsigned size = 2, unsigned burst = 1)
+    struct Beat {
+        uint32_t word[4] = {};
+        uint16_t strobe = 0;
+
+        void put(unsigned lane, uint8_t b)
+        {
+            word[lane / 4] |= uint32_t(b) << (8 * (lane % 4));
+            strobe |= 1u << lane;
+        }
+
+        uint8_t get(unsigned lane) const
+        {
+            return uint8_t(word[lane / 4] >> (8 * (lane % 4)));
+        }
+    };
+
+    void window_write_burst(uint32_t offset, const Beat *data, unsigned n,
+                            unsigned size = 4, unsigned burst = 1, bool early_last = false)
     {
         unsigned spent = 0;
         top.g_axi_awaddr = offset;
@@ -369,9 +400,15 @@ struct Sim {
         }
         top.g_axi_awvalid = 0;
         for (unsigned beat = 0; beat < n; ++beat) {
-            top.g_axi_wdata = words[beat];
-            top.g_axi_wstrb = strobes[beat];
-            top.g_axi_wlast = beat == n - 1;
+            if (stall_beats && beat % 5 == 2) {
+                top.g_axi_wstrb = 0;
+                for (unsigned i = 0; i < 4; i++)
+                    window_wait("write bubble", spent);
+            }
+            for (unsigned j = 0; j < 4; ++j)
+                top.g_axi_wdata[j] = data[beat].word[j];
+            top.g_axi_wstrb = data[beat].strobe;
+            top.g_axi_wlast = beat == n - 1 || (early_last && beat == 0);
             top.g_axi_wvalid = 1;
             for (bool accepted = false; !accepted;) {
                 accepted = top.g_axi_wready;
@@ -379,15 +416,25 @@ struct Sim {
             }
             top.g_axi_wvalid = 0;
         }
-        top.g_axi_bready = 1;
+        top.g_axi_bready = !stall_beats;
         while (!top.g_axi_bvalid)
             window_wait("write response", spent);
+        for (unsigned i = 0; ; ++i) {
+            if (!top.g_axi_bvalid || top.g_axi_bresp != (early_last ? 2 : 0)) {
+                std::fprintf(stderr, "linux-test: wrong window write response at %#x\n", offset);
+                std::exit(1);
+            }
+            if (!stall_beats || i == 3)
+                break;
+            window_wait("stalled write response", spent);
+        }
+        top.g_axi_bready = 1;
         clock();
         top.g_axi_bready = 0;
     }
 
-    void window_read_burst(uint32_t offset, uint32_t *words, unsigned n,
-                           unsigned size = 2, unsigned burst = 1)
+    void window_read_burst(uint32_t offset, Beat *data, unsigned n,
+                           unsigned size = 4, unsigned burst = 1)
     {
         unsigned spent = 0;
         top.g_axi_araddr = offset;
@@ -400,30 +447,41 @@ struct Sim {
             window_wait("read address", spent);
         }
         top.g_axi_arvalid = 0;
-        top.g_axi_rready = 1;
+        top.g_axi_rready = !stall_beats;
         for (unsigned beat = 0; beat < n; ++beat) {
             while (!top.g_axi_rvalid)
                 window_wait("read data", spent);
-            words[beat] = top.g_axi_rdata;
-            if (top.g_axi_rlast != (beat == n - 1)) {
-                std::fprintf(stderr, "linux-test: window RLAST wrong on beat %u of %u\n", beat, n);
+            for (unsigned j = 0; j < 4; ++j)
+                data[beat].word[j] = top.g_axi_rdata[j];
+            if (top.g_axi_rresp || top.g_axi_rlast != (beat == n - 1)) {
+                std::fprintf(stderr, "linux-test: window read response wrong on beat %u of %u\n", beat, n);
                 std::exit(1);
             }
+            if (stall_beats) {
+                window_wait("stalled data", spent);
+                if (!top.g_axi_rvalid || top.g_axi_rresp || top.g_axi_rlast != (beat == n - 1))
+                    std::exit(1);
+                for (unsigned j = 0; j < 4; ++j)
+                    if (top.g_axi_rdata[j] != data[beat].word[j])
+                        std::exit(1);
+                top.g_axi_rready = 1;
+            }
             clock();
+            if (stall_beats)
+                top.g_axi_rready = 0;
         }
         top.g_axi_rready = 0;
     }
 
-    // Splits a byte range into bursts: the words it touches, at most 256
-    // to a burst and none across a 4 KiB boundary.
+    // Split a byte range into aligned 16-byte beats. Each 4 KiB
+    // page holds at most 256 beats, the INCR length limit.
     template <typename Burst>
     void bursts(uint32_t offset, uint32_t len, Burst burst)
     {
-        uint32_t first = offset & ~3u, end = (offset + len + 3) & ~3u;
+        uint32_t first = offset & ~15u, end = (offset + len + 15) & ~15u;
         while (first < end) {
-            uint32_t page_end = (first | 0xfff) + 1;
-            uint32_t stop = std::min<uint64_t>({end, page_end, uint64_t(first) + 1024});
-            burst(first, (stop - first) / 4);
+            uint32_t stop = std::min(end, (first | 0xfffu) + 1);
+            burst(first, (stop - first) / 16);
             first = stop;
         }
     }
@@ -432,16 +490,13 @@ struct Sim {
     {
         const uint8_t *bytes = static_cast<const uint8_t *>(src);
         bursts(offset, len, [&](uint32_t at, unsigned n) {
-            uint32_t words[256] = {};
-            uint8_t strobes[256] = {};
-            for (unsigned i = 0; i < 4 * n; ++i) {
+            Beat data[256];
+            for (unsigned i = 0; i < 16 * n; ++i) {
                 uint32_t a = at + i;
-                if (a < offset || a >= offset + len)
-                    continue;
-                words[i / 4] |= uint32_t(bytes[a - offset]) << (8 * (i % 4));
-                strobes[i / 4] |= 1u << (i % 4);
+                if (a >= offset && a < offset + len)
+                    data[i / 16].put(i % 16, bytes[a - offset]);
             }
-            window_write_burst(at, words, strobes, n);
+            window_write_burst(at, data, n);
         });
     }
 
@@ -449,14 +504,166 @@ struct Sim {
     {
         uint8_t *bytes = static_cast<uint8_t *>(dst);
         bursts(offset, len, [&](uint32_t at, unsigned n) {
-            uint32_t words[256];
-            window_read_burst(at, words, n);
-            for (unsigned i = 0; i < 4 * n; ++i) {
+            Beat data[256];
+            window_read_burst(at, data, n);
+            for (unsigned i = 0; i < 16 * n; ++i) {
                 uint32_t a = at + i;
                 if (a >= offset && a < offset + len)
-                    bytes[a - offset] = uint8_t(words[i / 4] >> (8 * (i % 4)));
+                    bytes[a - offset] = data[i / 16].get(i % 16);
             }
         });
+    }
+
+    // The first beat can be unaligned. INCR rounds down before
+    // adding the stride for later beats. WRAP starts aligned.
+    static unsigned beat_address(unsigned addr, unsigned size, unsigned burst,
+                                 unsigned n, unsigned beat)
+    {
+        if (beat == 0 || burst == 0) return addr;
+        unsigned mask = burst == 2 ? (n << size) - 1 : ~0u;
+        unsigned next = ((addr >> size) + beat) << size;
+        return (addr & ~mask) | (next & mask);
+    }
+
+    // Test both arrival orders on AW/W, idle write-data cycles and
+    // stalled responses. The reader checks every beat during the stall.
+    bool test_registers()
+    {
+        auto write = [&](unsigned addr, unsigned size, unsigned burst, unsigned n,
+                         const uint32_t *words, const unsigned *lanes, bool data_first,
+                         bool missing_last = false) {
+            top.s_axi_awaddr = addr;
+            top.s_axi_awsize = size;
+            top.s_axi_awburst = burst;
+            top.s_axi_awlen = n - 1;
+            unsigned sent = 0, index = 0;
+            bool addressed = false;
+            for (unsigned cycle = 0; cycle < 1024; ++cycle) {
+                if (!addressed && cycle >= (data_first ? 3u : 0u))
+                    top.s_axi_awvalid = 1;
+                if (sent < n && !top.s_axi_wvalid &&
+                    cycle >= (data_first ? 0u : 4u) && cycle % 5 != 2) {
+                    top.s_axi_wvalid = 1;
+                    top.s_axi_wlast = sent == n - 1 && !missing_last;
+                    unsigned at = beat_address(addr, size, burst, n, sent);
+                    unsigned last = ((at | ((1u << size) - 1)) / 4) % 4;
+                    top.s_axi_wstrb = 0;
+                    for (unsigned pos = (at / 4) % 4; pos <= last; ++pos) {
+                        top.s_axi_wstrb |= (lanes ? lanes[index] : 15) << (pos * 4);
+                        top.s_axi_wdata[pos] = words ? words[index] : index;
+                        ++index;
+                    }
+                }
+                bool a = top.s_axi_awvalid && top.s_axi_awready;
+                bool w = top.s_axi_wvalid && top.s_axi_wready;
+                clock();
+                if (a) {
+                    addressed = true;
+                    top.s_axi_awvalid = 0;
+                    top.s_axi_awaddr = 0;
+                }
+                if (w) {
+                    ++sent;
+                    top.s_axi_wvalid = 0;
+                    for (unsigned j = 0; j < 4; ++j)
+                        top.s_axi_wdata[j] = 0;
+                }
+                if (top.s_axi_bvalid) {
+                    if (!addressed || sent != n) return false;
+                    for (unsigned i = 0; i < 3; ++i) {
+                        if (!top.s_axi_bvalid || top.s_axi_bresp != (missing_last ? 2 : 0))
+                            return false;
+                        clock();
+                    }
+                    top.s_axi_bready = 1;
+                    clock();
+                    top.s_axi_bready = 0;
+                    return !top.s_axi_bvalid;
+                }
+            }
+            return false;
+        };
+        auto read = [&](unsigned addr, unsigned size, unsigned burst, unsigned n,
+                        const uint32_t *words) {
+            top.s_axi_araddr = addr;
+            top.s_axi_arsize = size;
+            top.s_axi_arburst = burst;
+            top.s_axi_arlen = n - 1;
+            top.s_axi_arvalid = 1;
+            unsigned received = 0, index = 0;
+            for (unsigned cycle = 0; cycle < 2048; ++cycle) {
+                bool a = top.s_axi_arvalid && top.s_axi_arready;
+                if (top.s_axi_rvalid) {
+                    if (top.s_axi_arvalid) return false;
+                    unsigned at = beat_address(addr, size, burst, n, received);
+                    unsigned first = (at / 4) % 4;
+                    unsigned last = ((at | ((1u << size) - 1)) / 4) % 4;
+                    for (unsigned i = 0; i < 4; ++i) {
+                        if (!top.s_axi_rvalid || top.s_axi_rresp ||
+                            top.s_axi_rlast != (received == n - 1)) return false;
+                        for (unsigned pos = first; pos <= last; ++pos)
+                            if (top.s_axi_rdata[pos] != (words ? words[index + pos - first] : 0))
+                                return false;
+                        clock();
+                    }
+                    index += last + 1 - first;
+                    top.s_axi_rready = 1;
+                    clock();
+                    top.s_axi_rready = 0;
+                    if (++received == n) return !top.s_axi_rvalid;
+                } else {
+                    clock();
+                }
+                if (a) {
+                    top.s_axi_arvalid = 0;
+                    top.s_axi_araddr = 0;
+                }
+            }
+            return false;
+        };
+        uint32_t lines = reg_read(C33_REG_LINES);
+        uint32_t saved[] = {reg_read(C33_REG_ENTRY), reg_read(C33_REG_TREE),
+                            reg_read(C33_REG_RAM_LOW), reg_read(C33_REG_RAM_HIGH)};
+        const uint32_t inc[] = {0x11553377, 0x23456789, 0xac120ff0, 0x33333333};
+        const uint32_t wrap[] = {0x55551234, 0x1e, 0x12345678, 0x654321ba};
+        const uint32_t fix[] = {0x00fe1234, 0x13572468, 0x33333333, 0};
+        const unsigned lanes[] = {6, 9, 0, 0};
+        const uint32_t fixed[] = {0x13fe1268, 0x13fe1268};
+        const unsigned narrow[] = {4, 8, 1, 2};
+        const uint32_t halves[] = {0x23551268, 0x654333f0};
+        const uint32_t group[] = {0x67d9aa12, 0x456780ab, 0xabbaca55, 0x1d};
+        const uint32_t mask_group[] = {0x67d93312, 0x236780ab, 0xabbacaf0, 0x1d};
+        const unsigned mask[] = {2, 8, 1, 0};
+        const uint32_t sub[] = {0xdefedc00, 0x80003127, 0x0d};
+        if (!write(C33_REG_TREE, 4, 1, 1, group, nullptr, true) ||
+            !read(C33_REG_TREE, 2, 1, 4, group) ||
+            !read(C33_REG_TREE, 3, 1, 2, group) ||
+            !write(C33_REG_TREE, 3, 1, 2, group, nullptr, false) ||
+            !read(C33_REG_TREE, 4, 1, 1, group) ||
+            !write(C33_REG_TREE, 4, 1, 1, inc, mask, true) ||
+            !read(C33_REG_TREE, 2, 1, 4, mask_group) ||
+            !write(C33_REG_RAM_LOW, 3, 1, 2, sub, nullptr, false) ||
+            !read(C33_REG_RAM_LOW, 2, 1, 3, sub) ||
+            !read(C33_REG_RAM_LOW, 3, 1, 2, sub) ||
+            !write(C33_REG_ENTRY, 2, 1, 4, inc, nullptr, false) ||
+            !read(C33_REG_ENTRY, 2, 1, 4, inc) ||
+            !write(C33_REG_RAM_HIGH, 2, 2, 4, wrap, nullptr, true) ||
+            !read(C33_REG_RAM_HIGH, 2, 2, 4, wrap) ||
+            !write(C33_REG_TREE, 2, 0, 4, fix, lanes, false) ||
+            !read(C33_REG_TREE, 2, 0, 2, fixed) ||
+            !write(C33_REG_TREE + 2, 0, 1, 4, inc, narrow, true) ||
+            !read(C33_REG_TREE, 2, 1, 2, halves) ||
+            !write(0x100, 2, 1, 1, nullptr, nullptr, false, true) ||
+            !write(0x100, 2, 1, 256, nullptr, nullptr, true) ||
+            !read(0x100, 2, 1, 256, nullptr)) {
+            std::fprintf(stderr, "linux-test: AXI register burst or handshake failed\n");
+            return false;
+        }
+        reg_write(C33_REG_LINES, lines);
+        if (!write(C33_REG_ENTRY, 2, 1, 4, saved, nullptr, false) ||
+            !read(C33_REG_ENTRY, 2, 1, 4, saved)) return false;
+        std::printf("AXI register burst tests passed\n");
+        return true;
     }
 
     // All these tags map to the same pair of neighboring L2 sets.
@@ -471,15 +678,15 @@ struct Sim {
         top.s_axi_arvalid = 1;
         clock();
         if (!top.s_axi_arready || top.s_axi_rvalid) {
-            std::fprintf(stderr, "linux-test: AXI-Lite read address handshake failed\n");
+            std::fprintf(stderr, "linux-test: AXI register read address handshake failed\n");
             return false;
         }
         clock();
         top.s_axi_arvalid = 0;
         top.s_axi_araddr = C33_REG_STATUS;
         for (unsigned i = 0; i < 4; ++i) {
-            if (!top.s_axi_rvalid || top.s_axi_rdata != C33_ID) {
-                std::fprintf(stderr, "linux-test: AXI-Lite response wasn't held\n");
+            if (!top.s_axi_rvalid || top.s_axi_rdata[0] != C33_ID) {
+                std::fprintf(stderr, "linux-test: AXI register response wasn't held\n");
                 return false;
             }
             clock();
@@ -489,10 +696,10 @@ struct Sim {
         top.s_axi_rready = 0;
         // Leave a gap after reading one register and then read a
         // different one. Check for a spurious outstanding response.
-        lite_read(C33_REG_STATUS);
+        reg_read(C33_REG_STATUS);
         clock();
-        if (top.s_axi_arvalid || top.s_axi_rvalid || lite_read(C33_REG_ID) != C33_ID) {
-            std::fprintf(stderr, "linux-test: unexpected AXI-Lite read after idle\n");
+        if (top.s_axi_arvalid || top.s_axi_rvalid || reg_read(C33_REG_ID) != C33_ID) {
+            std::fprintf(stderr, "linux-test: unexpected AXI register read after idle\n");
             return false;
         }
         constexpr unsigned tags = 12, bytes = 128;
@@ -503,8 +710,8 @@ struct Sim {
                 model[tag][i] = uint8_t(37 * tag + i);
             std::memcpy(ram + addr(tag), model[tag], bytes);
         }
-        lite_write(C33_REG_WT_FIRST, addr(tags - 1));
-        lite_write(C33_REG_WT_END, addr(tags - 1) + bytes);
+        reg_write(C33_REG_WT_FIRST, addr(tags - 1));
+        reg_write(C33_REG_WT_END, addr(tags - 1) + bytes);
         uint32_t seed = 123;
         auto next = [&]() {
             seed = seed * 1664525u + 1013904223u;
@@ -588,16 +795,57 @@ struct Sim {
         return true;
     }
 
-    // Check each direction against ordinary word transfers so matching
+    bool test_partial_lines()
+    {
+        uint8_t expected[4144], actual[sizeof expected];
+        for (unsigned i = 0; i < sizeof expected; ++i)
+            expected[i] = uint8_t((i >> 4) + i);
+        window_write(0x5ff1, expected, sizeof expected);
+        // All lanes, alternating strobes, a zero beat and a single
+        // byte in each outer lane while the cache is hot or cold.
+        const unsigned masks[] = {0xffff, 0xaaaa, 0x5555, 0, 1, 0x8000, 0x7093};
+        Beat changes[256];
+        for (unsigned i = 0; i < 256; ++i)
+            for (unsigned j = 0; j < 16; ++j)
+                if (masks[i % 7] & (1u << j)) {
+                    unsigned off = 15 + i * 16 + j;
+                    expected[off] ^= 0xfd;
+                    changes[i].put(j, expected[off]);
+                }
+        // Reject an early WLAST, consume through AWLEN, and recover.
+        window_write_burst(0x6000, changes, 4, 4, 1, true);
+        window_write_burst(0x6000, changes, 256);
+        window_read(0x5ff1, actual, sizeof actual);
+        if (std::memcmp(expected, actual, sizeof expected)) {
+            std::fprintf(stderr, "window byte strobes failed\n");
+            return false;
+        }
+        // The unaligned first beat uses the last two lanes. Later
+        // 8-byte beats start at a natural boundary on the next line.
+        Beat narrow[4], response[4];
+        for (unsigned i = 0; i < 26; ++i) {
+            expected[29 + i] ^= 0x82;
+            narrow[(i + 6) / 8].put((14 + i) % 16, expected[29 + i]);
+        }
+        window_write_burst(0x600e, narrow, 4, 3);
+        window_read_burst(0x600e, response, 4, 3);
+        for (unsigned i = 0; i < 26; ++i)
+            if (response[(i + 6) / 8].get((14 + i) % 16) != expected[29 + i])
+                return false;
+        window_read(0x5ff1, actual, sizeof actual);
+        return std::memcmp(expected, actual, sizeof expected) == 0;
+    }
+
+    // Check each direction against full-width transfers so matching
     // errors in the two address sequences can't cancel each other out.
     int test_window()
     {
-        for (unsigned size = 0; size <= 2; ++size) {
+        for (unsigned size = 0; size <= 4; ++size) {
             for (unsigned burst = 0; burst <= 2; ++burst) {
                 const unsigned bytes = 1u << size, n = 8;
-                const unsigned start = 64 - bytes;
-                uint8_t expected[96], strobes[n];
-                uint32_t data[n], readback[n];
+                const unsigned start = 256 - bytes;
+                uint8_t expected[400];
+                Beat data[n], readback[n];
                 for (unsigned i = 0; i < sizeof expected; ++i)
                     expected[i] = i;
                 window_write(0, expected, sizeof expected);
@@ -607,22 +855,19 @@ struct Sim {
                     if (burst == 1)
                         at += beat * bytes;
                     if (burst == 2 && beat)
-                        at = 64 - n * bytes + (beat - 1) * bytes;
-                    unsigned lane = at % 4;
-                    strobes[beat] = ((1u << bytes) - 1) << lane;
-                    data[beat] = 0;
+                        at = 256 - n * bytes + (beat - 1) * bytes;
+                    unsigned lane = at % 16;
                     for (unsigned i = 0; i < bytes; ++i) {
-                        unsigned shift = 8 * (lane + i);
-                        if (uint8_t(readback[beat] >> shift) != at + i) {
+                        if (readback[beat].get(lane + i) != uint8_t(at + i)) {
                             std::fprintf(stderr, "window read failed: size %u burst %u beat %u\n",
                                          size, burst, beat);
                             return 1;
                         }
                         expected[at + i] = 128 + beat * bytes + i;
-                        data[beat] |= uint32_t(expected[at + i]) << shift;
+                        data[beat].put(lane + i, expected[at + i]);
                     }
                 }
-                window_write_burst(start, data, strobes, n, size, burst);
+                window_write_burst(start, data, n, size, burst);
                 uint8_t actual[sizeof expected];
                 window_read(0, actual, sizeof actual);
                 if (std::memcmp(actual, expected, sizeof actual)) {
@@ -634,9 +879,9 @@ struct Sim {
         if (!test_descending(0x1000f80u))
             return 1;
         stall_beats = true;
-        if (!test_evictions() || !test_descending(0x1803f00u))
+        if (!test_evictions() || !test_partial_lines() || !test_registers() || !test_descending(0x1803f00u))
             return 1;
-        if (lite_read(C33_REG_AXI_ERRORS)) {
+        if (reg_read(C33_REG_AXI_ERRORS)) {
             std::fprintf(stderr, "window test received AXI errors\n");
             return 1;
         }
@@ -701,18 +946,18 @@ void attach(unsigned index, virtio_dev *d, uint32_t bit)
 // window, give the boot ROM the entry point and tree, release the core.
 void boot(const c33_image &image, uint32_t control)
 {
-    sim->lite_write(C33_REG_CONTROL, 0);
+    sim->reg_write(C33_REG_CONTROL, 0);
     uint64_t start = sim->clocks;
     for (unsigned i = 0; i < image.nsegments; ++i) {
         const c33_segment &s = image.segments[i];
         sim->window_write(s.paddr - guest_base, s.bytes, s.memsz);
     }
     sim->window_write(image.tree_address - guest_base, image.tree, uint32_t(image.tree_len));
-    sim->lite_write(C33_REG_ENTRY, image.entry);
-    sim->lite_write(C33_REG_TREE, image.tree_address);
+    sim->reg_write(C33_REG_ENTRY, image.entry);
+    sim->reg_write(C33_REG_TREE, image.tree_address);
     lines_written = 0;
-    sim->lite_write(C33_REG_LINES, 0);
-    sim->lite_write(C33_REG_CONTROL, control);
+    sim->reg_write(C33_REG_LINES, 0);
+    sim->reg_write(C33_REG_CONTROL, control);
     std::fprintf(stderr, "linux-test: entry 0x%08x, device tree at 0x%08x (%zu bytes), loaded in %llu clocks\n",
                  image.entry, image.tree_address, image.tree_len,
                  (unsigned long long)(sim->clocks - start));
@@ -721,11 +966,11 @@ void boot(const c33_image &image, uint32_t control)
 // One forwarded access: a virtio register or the power register.
 int forward()
 {
-    uint32_t request = sim->lite_read(C33_REG_FORWARD);
+    uint32_t request = sim->reg_read(C33_REG_FORWARD);
     bool store = request & (1u << 30);
     unsigned size = 1u << ((request >> 28) & 3);
     uint32_t offset = request & 0xfffff;
-    uint32_t value = store ? sim->lite_read(C33_REG_FORWARD_DATA) : 0;
+    uint32_t value = store ? sim->reg_read(C33_REG_FORWARD_DATA) : 0;
     int power = 0;
     if (offset < C33_VIRTIO_SLOTS * C33_VIRTIO_STRIDE) {
         Slot &s = slots[offset >> 12];
@@ -745,7 +990,7 @@ int forward()
     } else {
         value = 0;
     }
-    sim->lite_write(C33_REG_FORWARD_DONE, value);
+    sim->reg_write(C33_REG_FORWARD_DONE, value);
     return power;
 }
 
@@ -803,15 +1048,15 @@ int main(int argc, char **argv)
     s.top.resetn = 1;
     for (unsigned i = 0; i < 8; ++i)
         s.clock();
-    if (s.lite_read(C33_REG_ID) != C33_ID) {
+    if (s.reg_read(C33_REG_ID) != C33_ID) {
         std::fprintf(stderr, "linux-test: the register block's ID is wrong\n");
         return 1;
     }
     // Model a 240 ns read at the machine's configured clock.
-    s.ddr_latency = (240ull * s.lite_read(C33_REG_CLOCK_HZ) + 500000000) / 1000000000;
-    s.lite_write(C33_REG_RAM_LOW, uint32_t(ram_physical));
-    s.lite_write(C33_REG_RAM_HIGH, uint32_t(ram_physical >> 32));
-    s.lite_write(C33_REG_RAM_MIB, ram_mib);
+    s.ddr_latency = (240ull * s.reg_read(C33_REG_CLOCK_HZ) + 500000000) / 1000000000;
+    s.reg_write(C33_REG_RAM_LOW, uint32_t(ram_physical));
+    s.reg_write(C33_REG_RAM_HIGH, uint32_t(ram_physical >> 32));
+    s.reg_write(C33_REG_RAM_MIB, ram_mib);
     if (test_window)
         return s.test_window();
 
@@ -853,8 +1098,8 @@ int main(int argc, char **argv)
         }
     }
     if (write_through) {
-        s.lite_write(C33_REG_WT_FIRST, image.framebuffer - guest_base);
-        s.lite_write(C33_REG_WT_END, image.framebuffer - guest_base + C33_FRAMEBUFFER_SIZE);
+        s.reg_write(C33_REG_WT_FIRST, image.framebuffer - guest_base);
+        s.reg_write(C33_REG_WT_END, image.framebuffer - guest_base + C33_FRAMEBUFFER_SIZE);
     }
     guest_ram = uint64_t(ram_mib) << 20;
     const uint32_t control = C33_CONTROL_RUN | (extended ? C33_CONTROL_EXTENDED : 0) | C33_CONTROL_FORWARD_IRQ |
@@ -899,17 +1144,17 @@ int main(int argc, char **argv)
                 else if (n == 0 || (errno != EAGAIN && errno != EINTR))
                     input_open = false;
             }
-            while (!input.empty() && !(s.lite_read(C33_REG_STATUS) & C33_STATUS_CONSOLE_FULL)) {
-                s.lite_write(C33_REG_CONSOLE_IN, input.front());
+            while (!input.empty() && !(s.reg_read(C33_REG_STATUS) & C33_STATUS_CONSOLE_FULL)) {
+                s.reg_write(C33_REG_CONSOLE_IN, input.front());
                 input.pop_front();
             }
             // Input queues and screenshots both access the RAM window.
             // Leave commands in the FIFO while a forwarded load owns it.
             if (fifo.fd >= 0 && poll(&fifo, 1, 0) > 0 && (fifo.revents & POLLIN)) {
-                s.lite_write(C33_REG_CONTROL, control | C33_CONTROL_HOLD);
-                if (!(s.lite_read(C33_REG_STATUS) & C33_STATUS_FORWARD))
+                s.reg_write(C33_REG_CONTROL, control | C33_CONTROL_HOLD);
+                if (!(s.reg_read(C33_REG_STATUS) & C33_STATUS_FORWARD))
                     control_poll(&ctl, fifo.fd);
-                s.lite_write(C33_REG_CONTROL, control);
+                s.reg_write(C33_REG_CONTROL, control);
             }
             next_input = s.clocks + 4096;
         }
@@ -918,8 +1163,8 @@ int main(int argc, char **argv)
             bool copy = true;
             next_fb = s.clocks + fb_every;
             if (fb_hold) {
-                s.lite_write(C33_REG_CONTROL, control | C33_CONTROL_HOLD);
-                copy = !(s.lite_read(C33_REG_STATUS) & C33_STATUS_FORWARD);
+                s.reg_write(C33_REG_CONTROL, control | C33_CONTROL_HOLD);
+                copy = !(s.reg_read(C33_REG_STATUS) & C33_STATUS_FORWARD);
             }
             if (copy) {
                 s.window_read(image.framebuffer - guest_base + fb_row * C33_FB_STRIDE, slice, sizeof slice);
@@ -929,14 +1174,14 @@ int main(int argc, char **argv)
                 fb_skipped++;
             }
             if (fb_hold)
-                s.lite_write(C33_REG_CONTROL, control);
+                s.reg_write(C33_REG_CONTROL, control);
         }
         if (!s.top.irq && lines_wanted == lines_written)
             continue;
-        uint32_t st = s.lite_read(C33_REG_STATUS);
+        uint32_t st = s.reg_read(C33_REG_STATUS);
         if (st & C33_STATUS_CONSOLE) {
             for (;;) {
-                uint32_t v = s.lite_read(C33_REG_CONSOLE_OUT);
+                uint32_t v = s.reg_read(C33_REG_CONSOLE_OUT);
                 if (!(v & 0x100))
                     break;
                 std::fputc(int(v & 0xff), stdout);
@@ -956,8 +1201,8 @@ int main(int argc, char **argv)
         if (st & (C33_STATUS_FAULT | C33_STATUS_DOUBLE_FAULT)) {
             if (st & C33_STATUS_DOUBLE_FAULT)
                 std::fprintf(stderr, "linux-test: double fault: pc 0x%08x psr 0x%08x address 0x%08x "
-                             "cause 0x%03x\n", s.lite_read(C33_REG_DF_PC), s.lite_read(C33_REG_DF_PSR),
-                             s.lite_read(C33_REG_DF_ADDRESS), s.lite_read(C33_REG_DF_CAUSE));
+                             "cause 0x%03x\n", s.reg_read(C33_REG_DF_PC), s.reg_read(C33_REG_DF_PSR),
+                             s.reg_read(C33_REG_DF_ADDRESS), s.reg_read(C33_REG_DF_CAUSE));
             else
                 std::fprintf(stderr, "linux-test: the core stopped on an unsupported instruction\n");
             stop = "core halted";
@@ -975,7 +1220,7 @@ int main(int argc, char **argv)
         }
         if (lines_wanted != lines_written) {
             lines_written = lines_wanted;
-            s.lite_write(C33_REG_LINES, lines_written);
+            s.reg_write(C33_REG_LINES, lines_written);
         }
     }
     if (fifo.fd >= 0)
@@ -990,7 +1235,7 @@ int main(int argc, char **argv)
         s.profile.file = s.profile.pc_file = nullptr;
     }
     std::fprintf(stderr, "\nlinux-test: stopped (%s) after %llu clocks, %u AXI errors\n", stop,
-                 (unsigned long long)s.clocks, s.lite_read(C33_REG_AXI_ERRORS));
+                 (unsigned long long)s.clocks, s.reg_read(C33_REG_AXI_ERRORS));
     if (fb_every)
         std::fprintf(stderr, "linux-test: %u framebuffer slices copied, %u skipped for a forwarded access\n",
                      fb_slices, fb_skipped);

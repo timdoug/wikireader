@@ -52,6 +52,12 @@ module primer_ddr3_cache #(
     input  wire [LINE_BITS+3:0] d_addr,
     input  wire [1:0]   d_size,
     input  wire         d_copy,
+    // The KV260 Linux ARM window shares this port. Hold its data
+    // and byte lanes through d_ready. Its reads return a whole line.
+    input  wire         d_window,
+    input  wire [127:0] window_data,
+    input  wire [15:0]  window_lanes,
+    output wire [127:0] window_result,
     input  wire [31:0]  d_wdata,
     output wire         d_busy, d_store_busy, d_ready,
     output wire [31:0]  d_rdata,
@@ -115,7 +121,7 @@ module primer_ddr3_cache #(
     wire backward = last_valid && last_data == next_line[7:0];
     wire can_prefetch = backward ? (|fill_line[1:0]) : !(&fill_line[1:0]);
     wire [1:0] next_subline = backward ? fill_line[1:0] - 2'd1 : next_line[1:0];
-    reg b_pending, b_write, b_copy;
+    reg b_pending, b_write, b_copy, b_window;
     reg [1:0] b_state, b_size;
     reg [LINE_BITS+3:0] b_addr;
     reg [31:0] b_wdata;
@@ -169,9 +175,9 @@ module primer_ddr3_cache #(
     reg [127:0] copy_data;
     wire [3:0] store_lanes = (b_size == 0 ? 4'b0001 : b_size == 1 ? 4'b0011 : 4'b1111) << b_addr[1:0];
     wire [31:0] store_word = b_wdata << {b_addr[1:0], 3'b0};
-    wire [127:0] store_data = b_copy ? copy_data : {4{store_word}};
+    wire [127:0] store_data = b_window ? window_data : b_copy ? copy_data : {4{store_word}};
     // Enable all four banks for a saved line or a repeated word.
-    wire [15:0] byte_enable = b_size == 3 ? 16'hffff :
+    wire [15:0] byte_enable = b_window ? window_lanes : b_size == 3 ? 16'hffff :
                               {12'b0, store_lanes} << {b_addr[3:2], 2'b0};
     wire store_commit;
     wire fill_write = engine == E_WRITE;
@@ -236,10 +242,11 @@ module primer_ddr3_cache #(
                         SAME_CLOCK && engine == E_CLAIM && fill_for_data;
     assign d_ready = load_done || store_done || load_forward;
     // Keep the line through a destination page walk or a window access.
-    // These smaller reads must leave the saved data intact.
+    // A window read must leave the saved data intact.
+    assign window_result = load_forward ? load_data : b_line_data;
     always @(posedge cpu_clk)
-        if ((load_done || load_forward) && b_size == 3)
-            copy_data <= load_forward ? load_data : b_line_data;
+        if ((load_done || load_forward) && b_size == 3 && !b_window)
+            copy_data <= window_result;
     wire [31:0] b_word = load_forward ? load_data[{b_addr[3:2], 5'b0} +: 32] :
                                        b_line_data[{b_addr[3:2], 5'b0} +: 32];
     assign d_rdata = b_word >> {b_addr[1:0], 3'b0};
@@ -370,6 +377,7 @@ module primer_ddr3_cache #(
             if (!b_pending || d_ready) begin
                 b_write <= d_write;
                 b_size <= d_size;
+                b_window <= d_window;
                 b_copy <= d_copy && d_size == 3;
                 b_addr <= d_addr;
                 b_wdata <= d_wdata;

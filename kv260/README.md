@@ -725,13 +725,16 @@ kv260/tools/mmu-test.py --disk root.img --emulator kv260/build/linux-test \
 	--ram 256 --timeout 10800
 ```
 
-`--test-window` holds the core in reset and checks byte, halfword and
-word bursts in FIXED, INCR and WRAP modes. It checks reads and writes
-separately against ordinary word transfers. It then drives 4,096 writes
+`--test-window` holds the core in reset and checks 1, 2, 4, 8 and
+16-byte beats in FIXED, INCR and WRAP bursts. It checks reads and writes
+separately against full-width transfers. Both ports exercise byte strobes,
+unaligned starts, 256-beat bursts, stalls and incorrect WLAST signals.
+The register tests also send write data before the address and read
+back consecutive registers at several widths. The test drives 4,096 writes
 to twelve lines that share an L2 set, checks the data against a byte
 model across evictions, and checks the write-through line in DDR.
 The testbench drives the
-machine's AXI ports directly, so these checks cover the RAM window.
+machine's AXI ports directly, so these checks cover the window and registers.
 The ARM interconnect is part of the Vivado block design.
 
 `make -C kv260 test-ram` runs a short C33 program from DDR. It writes
@@ -838,9 +841,9 @@ the MMU saw its address. The core now probes the last word directly and
 computes the precise fault address separately. It also selects the next
 fetch address while checking for faults. An exception cancels the request.
 
-The ARM's register and RAM window ports share a 128-to-32-bit converter
-and a 32-bit AXI Interconnect in area mode. This serializes transactions
-to the two targets. The L2 still has its own 128-bit port to DDR.
+In the 140 MHz build the ARM's register and RAM window ports shared a
+128-to-32-bit converter and a 32-bit AXI Interconnect in area mode.
+The L2 had its own 128-bit port to DDR.
 
 With the ELF image, `mmutest-elf` and 256 MiB of RAM, the original and
 revised fabrics printed identical logs in Verilator at 140 MHz. Both
@@ -872,9 +875,29 @@ includes the kernel and library changes as well as the clock increase.
 
 The ARM daemon uses aligned 128-bit loads and stores for the guest RAM
 window. AArch64 LDR and STR on a Q register use the full HPM0 width.
-The bridge splits each transfer into four 32-bit beats. At the edges the
-daemon uses aligned 8, 4, 2 or 1 byte transfers. A 16-bit ring index takes
-one transfer. The AXI-Lite register accesses remain 32 bits.
+At the edges the daemon uses aligned 8, 4, 2 or 1 byte transfers.
+A 16-bit ring index takes one transfer.
+
+The current design keeps the 128-bit AXI4 path through the interconnect
+to both targets. Each RAM beat addresses one 16-byte L1 line. Partial
+writes select byte lanes in that line. The window leaves a pending
+`copy.w` source intact. The control block serializes the addressed
+32-bit registers within each beat, so the daemon can keep its existing
+32-bit register accesses. Each read side effect happens once even if
+the ARM stalls. The [virtio block test](../linux/musl/bench/README.md#virtio-block-io)
+measures the change in Verilator.
+
+With both AXI4 targets on the same crossbar and a 128 KiB L1, the two
+185 MHz Vivado builds gave these post-route results. The 32-bit version
+used a shared width converter. Both builds used the same C33 core and MMU.
+
+| Crossbar width | LUTs | Registers | Setup slack | Hold slack |
+| --- | ---: | ---: | ---: | ---: |
+| 32 bits | 9,442 | 5,728 | +0.230 ns | +0.002 ns |
+| 128 bits | 8,778 | 5,306 | +0.194 ns | +0.021 ns |
+
+The following board measurements used the earlier bridge that split
+each 128-bit transfer into four 32-bit beats.
 
 | ARM access width | Write 1.5 MiB | Read 1.5 MiB |
 | --- | ---: | ---: |

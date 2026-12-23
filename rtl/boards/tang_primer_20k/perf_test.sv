@@ -86,6 +86,7 @@ module primer_perf_test #(parameter WIDE_FETCH = 0);
     primer_ddr3_cache cache (
         .reset_n(!reset), .cpu_clk(clk),
         .i_req(i_req && i_ddr), .i_addr(i_addr[24:0]), .i_ready(ext_i_ready), .i_rdata(ext_i_rdata), .i_upper(ext_i_upper),
+        .d_window(1'b0), .window_data(128'b0), .window_lanes(16'b0), .window_result(),
         .d_copy(1'b0),
         .d_valid(d_accept && d_ddr), .d_write(d_write), .d_addr(d_addr[24:0]), .d_size(d_size),
         .d_wdata(d_wdata), .d_busy(ext_d_busy), .d_store_busy(ext_d_store_busy),

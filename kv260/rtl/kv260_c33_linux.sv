@@ -29,7 +29,7 @@
 // while the bit is set, a new forwarded access waits, and the ARM answers
 // one already in the slot before it uses the window.
 //
-// The ARM's AXI-Lite register block, in the CPU clock domain:
+// The ARM's AXI4 register block, in the CPU clock domain:
 //
 //   0x0000  ID, "C33L"
 //   0x0004  control: 0 run (core out of reset), 1 extended personality,
@@ -73,38 +73,47 @@ module kv260_c33_linux #(
     input  wire                 resetn,
     output wire                 irq,
 
+    // The 32-bit control registers on the 128-bit ARM port.
     input  wire [15:0]          s_axi_awaddr,
+    input  wire [7:0]           s_axi_awlen,
+    input  wire [2:0]           s_axi_awsize,
+    input  wire [1:0]           s_axi_awburst,
     input  wire                 s_axi_awvalid,
     output reg                  s_axi_awready,
-    input  wire [31:0]          s_axi_wdata,
-    input  wire [3:0]           s_axi_wstrb,
+    input  wire [127:0]         s_axi_wdata,
+    input  wire [15:0]          s_axi_wstrb,
+    input  wire                 s_axi_wlast,
     input  wire                 s_axi_wvalid,
-    output reg                  s_axi_wready,
+    output wire                 s_axi_wready,
     output wire [1:0]           s_axi_bresp,
-    output reg                  s_axi_bvalid,
+    output wire                 s_axi_bvalid,
     input  wire                 s_axi_bready,
     input  wire [15:0]          s_axi_araddr,
+    input  wire [7:0]           s_axi_arlen,
+    input  wire [2:0]           s_axi_arsize,
+    input  wire [1:0]           s_axi_arburst,
     input  wire                 s_axi_arvalid,
     output reg                  s_axi_arready,
-    output reg  [31:0]          s_axi_rdata,
+    output reg  [127:0]         s_axi_rdata,
     output wire [1:0]           s_axi_rresp,
-    output reg                  s_axi_rvalid,
+    output wire                 s_axi_rlast,
+    output wire                 s_axi_rvalid,
     input  wire                 s_axi_rready,
 
-    // The guest RAM window, AXI4 with 32-bit data and INCR bursts.
+    // The guest RAM window, one 128-bit cache access per AXI beat.
     input  wire [30:0]          g_axi_awaddr,
     input  wire [7:0]           g_axi_awlen,
     input  wire [2:0]           g_axi_awsize,
     input  wire [1:0]           g_axi_awburst,
     input  wire                 g_axi_awvalid,
     output reg                  g_axi_awready,
-    input  wire [31:0]          g_axi_wdata,
-    input  wire [3:0]           g_axi_wstrb,
+    input  wire [127:0]         g_axi_wdata,
+    input  wire [15:0]          g_axi_wstrb,
     input  wire                 g_axi_wlast,
     input  wire                 g_axi_wvalid,
-    output reg                  g_axi_wready,
+    output wire                 g_axi_wready,
     output wire [1:0]           g_axi_bresp,
-    output reg                  g_axi_bvalid,
+    output wire                 g_axi_bvalid,
     input  wire                 g_axi_bready,
     input  wire [30:0]          g_axi_araddr,
     input  wire [7:0]           g_axi_arlen,
@@ -112,10 +121,10 @@ module kv260_c33_linux #(
     input  wire [1:0]           g_axi_arburst,
     input  wire                 g_axi_arvalid,
     output reg                  g_axi_arready,
-    output reg  [31:0]          g_axi_rdata,
+    output reg  [127:0]         g_axi_rdata,
     output wire [1:0]           g_axi_rresp,
-    output reg                  g_axi_rlast,
-    output reg                  g_axi_rvalid,
+    output wire                 g_axi_rlast,
+    output wire                 g_axi_rvalid,
     input  wire                 g_axi_rready,
 
     output wire [ADDR_BITS-1:0] m_axi_awaddr,
@@ -297,6 +306,10 @@ module kv260_c33_linux #(
     wire [30:0] ext_i_addr, ext_d_addr;
     wire [15:0] ext_i_rdata, ext_i_upper;
     wire [31:0] ext_d_rdata;
+    reg [127:0] g_wdata;
+    reg [15:0] g_strb;
+    wire [127:0] window_result;
+    wire w_grant;
     wire app_cmd_ready, app_wr_ready, app_rd_valid, app_cmd_en, app_wr_en;
     wire [2:0] app_cmd;
     wire [LINE_BITS-1:0] app_line;
@@ -310,6 +323,8 @@ module kv260_c33_linux #(
         .i_req(ext_i_req), .i_addr(ext_i_addr), .i_ready(ext_i_ready), .i_rdata(ext_i_rdata),
         .i_upper(ext_i_upper),
         .d_valid(ext_d_valid), .d_write(p_write), .d_addr(ext_d_addr), .d_size(p_size),
+        .d_window(w_grant), .window_data(g_wdata), .window_lanes(g_strb),
+        .window_result(window_result),
         .d_copy(c_d_copy), .d_wdata(p_wdata), .d_busy(ext_d_busy), .d_store_busy(ext_d_store_busy),
         .d_ready(ext_d_ready), .d_rdata(ext_d_rdata),
         .v_req(1'b0), .v_line({LINE_BITS{1'b0}}), .v_base(), .v_valid(), .v_index(3'b0), .v_word(),
@@ -354,8 +369,7 @@ module kv260_c33_linux #(
     // outstanding at a time, and each is answered by exactly one of the
     // ready strobes.
     wire w_valid, w_write;
-    wire [31:0] w_addr, w_wdata;
-    wire [1:0] w_size;
+    wire [31:0] w_addr;
     reg pend, pend_window, ram_ready, io_strobe, io_ready, fwd_store_ready;
     reg fwd_busy, fwd_store, fwd_load_ready;
     reg [1:0] fwd_size;
@@ -363,13 +377,13 @@ module kv260_c33_linux #(
     reg [31:0] fwd_wdata, fwd_rdata;
     wire any_ready = ram_ready || io_ready || ext_d_ready || fwd_store_ready || fwd_load_ready;
     wire window_outstanding = pend && pend_window;
-    wire w_grant = w_valid && !window_outstanding;
+    assign w_grant = w_valid && !window_outstanding;
     wire p_req = w_grant || (d_req && !window_outstanding);
     always @* begin
         p_write = w_grant ? w_write : d_write;
         p_addr = w_grant ? w_addr : d_addr;
-        p_size = w_grant ? w_size : d_size;
-        p_wdata = w_grant ? w_wdata : d_wdata;
+        p_size = w_grant ? 2'd2 : d_size;
+        p_wdata = d_wdata;
     end
     wire [13:0] p_slot = ram_slot(p_addr);
     wire p_ram = p_slot[13];
@@ -516,19 +530,17 @@ module kv260_c33_linux #(
     // ------------------------------------------------------------------
     // Guest RAM window
     // ------------------------------------------------------------------
-    // One burst at a time, write or read. Each beat is one access, or a
-    // byte access for each lane of a partial write.
+    // One burst at a time. The bytes of each beat share a line, including
+    // partial stores. WSTRB selects the lanes and the reader extracts
+    // its own bytes from the full line. Hold data until the L1 reply.
     localparam [2:0] G_IDLE = 0, G_WRITE = 1, G_WRITE_WAIT = 2, G_RESP = 3,
-                     G_READ = 4, G_READ_WAIT = 5, G_READ_SEND = 6;
+                     G_READ_WAIT = 4, G_READ_SEND = 5;
     reg [2:0] g_state;
     reg [30:0] g_addr;
     reg [7:0] g_left;
-    // The AXI downsizer can pass narrow bursts through. Only the word
-    // index selects RAM. WSTRB selects the written bytes and the reader
-    // picks its lanes from the returned word. A burst stays in one page.
-    reg [2:0] g_stride;
+    reg [4:0] g_stride;
     reg [11:0] g_mask;
-    wire [11:0] g_incremented = g_addr[11:0] + {9'b0, g_stride};
+    wire [11:0] g_incremented = g_addr[11:0] + {7'b0, g_stride};
     wire [11:0] g_next = (g_addr[11:0] & ~g_mask) | (g_incremented & g_mask);
     // FIXED holds every bit, INCR advances the page offset, and WRAP
     // changes only the beat index (length minus one, scaled by size).
@@ -539,114 +551,77 @@ module kv260_c33_linux #(
             default: burst_mask = 0;
         endcase
     endfunction
-    reg [31:0] g_wdata;
-    reg [3:0] g_strb;
-    reg [1:0] g_lane;
-    reg g_issue;
-    wire g_full = g_strb == 4'hf;
-    assign g_axi_bresp = 2'b00;
+    reg g_issue, g_bad_last;
+    assign g_axi_bresp = {g_bad_last, 1'b0};
     assign g_axi_rresp = 2'b00;
+    assign g_axi_rvalid = g_state == G_READ_SEND;
+    assign g_axi_rlast = g_left == 0;
+    assign g_axi_bvalid = g_state == G_RESP;
+    // A write with every lane masked out finishes without a request.
+    // Sample the following beat on the edge completing the current one.
+    wire g_done = window_ready || !(|g_strb);
+    assign g_axi_wready = g_state == G_WRITE ||
+                          (g_state == G_WRITE_WAIT && g_done && g_left != 0);
     assign w_valid = g_issue;
     assign w_write = g_state == G_WRITE_WAIT;
-    assign w_addr = RAM_BASE + {1'b0, g_addr[30:2], g_full || !w_write ? 2'b00 : g_lane};
-    assign w_size = g_full || !w_write ? 2'd2 : 2'd0;
-    assign w_wdata = g_full ? g_wdata : {24'b0, g_wdata[8*g_lane +: 8]};
-    // The lowest set lane at or above a lane, for a partial write.
-    function automatic [2:0] next_lane(input [3:0] strb, input [1:0] from);
-        integer n;
-        begin
-            next_lane = 3'd4;
-            for (n = 3; n >= 0; n = n - 1)
-                if (strb[n] && n >= from)
-                    next_lane = n[2:0];
-        end
-    endfunction
+    assign w_addr = RAM_BASE + {1'b0, g_addr[30:4], 4'b0};
     always @(posedge clk) begin
         g_axi_awready <= 0;
         g_axi_arready <= 0;
-        g_axi_wready <= 0;
         if (fabric_reset) begin
             g_state <= G_IDLE;
             g_issue <= 0;
-            g_axi_bvalid <= 0;
-            g_axi_rvalid <= 0;
-            g_axi_rlast <= 0;
         end else begin
             if (p_accept && w_grant)
                 g_issue <= 0;
             case (g_state)
-                G_IDLE: if (g_axi_awvalid && !g_axi_awready) begin
+                G_IDLE: if (g_axi_awvalid) begin
                     g_axi_awready <= 1;
                     g_addr <= g_axi_awaddr;
+                    g_bad_last <= 0;
                     g_left <= g_axi_awlen;
-                    g_stride <= 3'd1 << g_axi_awsize;
+                    g_stride <= 5'd1 << g_axi_awsize;
                     g_mask <= burst_mask(g_axi_awburst, g_axi_awlen, g_axi_awsize);
                     g_state <= G_WRITE;
-                end else if (g_axi_arvalid && !g_axi_arready) begin
+                end else if (g_axi_arvalid) begin
                     g_axi_arready <= 1;
                     g_addr <= g_axi_araddr;
                     g_left <= g_axi_arlen;
-                    g_stride <= 3'd1 << g_axi_arsize;
+                    g_stride <= 5'd1 << g_axi_arsize;
                     g_mask <= burst_mask(g_axi_arburst, g_axi_arlen, g_axi_arsize);
-                    g_state <= G_READ;
+                    g_state <= G_READ_WAIT;
+                    g_issue <= 1;
                 end
-                G_WRITE: if (g_axi_wvalid && !g_axi_wready) begin
-                    g_axi_wready <= 1;
-                    g_wdata <= g_axi_wdata;
-                    g_strb <= g_axi_wstrb;
-                    g_lane <= next_lane(g_axi_wstrb, 2'd0) == 3'd4 ? 2'd0 :
-                              next_lane(g_axi_wstrb, 2'd0)[1:0];
-                    if (g_axi_wstrb == 0) begin
-                        if (g_left == 0)
-                            g_state <= G_RESP;
-                        else begin
+                G_WRITE, G_WRITE_WAIT: begin
+                    if (g_state == G_WRITE_WAIT && g_done) begin
+                        g_state <= g_left == 0 ? G_RESP : G_WRITE;
+                        if (g_left != 0) begin
                             g_left <= g_left - 1'b1;
                             g_addr[11:0] <= g_next;
                         end
-                    end else begin
-                        g_issue <= 1;
+                    end
+                    if (g_axi_wvalid && g_axi_wready) begin
+                        g_wdata <= g_axi_wdata;
+                        g_strb <= g_axi_wstrb;
+                        g_issue <= |g_axi_wstrb;
                         g_state <= G_WRITE_WAIT;
+                        if (g_axi_wlast != (g_left == (g_state == G_WRITE_WAIT ? 1 : 0)))
+                            g_bad_last <= 1;
                     end
                 end
-                G_WRITE_WAIT: if (window_ready) begin
-                    if (!g_full && next_lane(g_strb, g_lane + 2'd1) != 3'd4 && g_lane != 2'd3) begin
-                        g_lane <= next_lane(g_strb, g_lane + 2'd1)[1:0];
-                        g_issue <= 1;
-                    end else if (g_left == 0) begin
-                        g_state <= G_RESP;
-                    end else begin
-                        g_left <= g_left - 1'b1;
-                        g_addr[11:0] <= g_next;
-                        g_state <= G_WRITE;
-                    end
-                end
-                G_RESP: begin
-                    if (!g_axi_bvalid)
-                        g_axi_bvalid <= 1;
-                    else if (g_axi_bready) begin
-                        g_axi_bvalid <= 0;
-                        g_state <= G_IDLE;
-                    end
-                end
-                G_READ: begin
-                    g_issue <= 1;
-                    g_state <= G_READ_WAIT;
-                end
+                G_RESP: if (g_axi_bready) g_state <= G_IDLE;
                 G_READ_WAIT: if (window_ready) begin
-                    g_axi_rdata <= d_rdata;
-                    g_axi_rvalid <= 1;
-                    g_axi_rlast <= g_left == 0;
+                    g_axi_rdata <= ext_d_ready ? window_result : 0;
                     g_state <= G_READ_SEND;
                 end
                 G_READ_SEND: if (g_axi_rready) begin
-                    g_axi_rvalid <= 0;
-                    g_axi_rlast <= 0;
                     if (g_left == 0)
                         g_state <= G_IDLE;
                     else begin
                         g_left <= g_left - 1'b1;
                         g_addr[11:0] <= g_next;
-                        g_state <= G_READ;
+                        g_issue <= 1;
+                        g_state <= G_READ_WAIT;
                     end
                 end
                 default: g_state <= G_IDLE;
@@ -663,7 +638,7 @@ module kv260_c33_linux #(
     assign input_events = input_lines & ~last_lines;
 
     // ------------------------------------------------------------------
-    // AXI-Lite register block
+    // AXI4 register block
     // ------------------------------------------------------------------
     reg stopped_fault, stopped_double;
     always @(posedge clk) begin
@@ -681,19 +656,45 @@ module kv260_c33_linux #(
                           stopped_double, stopped_fault, sleeping};
     assign irq = (forward_irq_enable && fwd_busy) || (console_irq_enable && console_valid) ||
                  (stop_irq_enable && (stopped_fault || stopped_double));
-    assign s_axi_bresp = 2'b00;
-    assign s_axi_rresp = 2'b00;
 
-    reg [15:0] aw_addr;
-    reg aw_have, w_have;
-    reg [31:0] w_data;
+    // The ARM bus carries four registers per beat. Serve the addressed
+    // words in order, once each. Narrow accesses only touch their own
+    // word, so reading a status bit cannot pop the console beside it.
+    localparam [2:0] R_IDLE = 0, R_WRITE = 1, R_RESP = 2, R_READ = 3,
+                     R_SEND = 4, R_STORE = 5;
+    reg [2:0] r_state;
+    reg [15:0] r_addr;
+    reg [7:0] r_left;
+    reg [4:0] r_stride;
+    reg [11:0] r_mask;
+    reg [1:0] r_lane;
+    reg [127:0] r_data;
+    reg [15:0] r_strobes;
+    reg bad_last;
+    wire [4:0] r_bytes = r_stride - 1'b1;
+    wire [11:0] r_incremented = (r_addr[11:0] + {7'b0, r_stride}) & ~{7'b0, r_bytes};
+    wire [11:0] r_next = (r_addr[11:0] & ~r_mask) | (r_incremented & r_mask);
+    wire [13:0] r_index = {r_addr[15:4], r_lane};
+    wire word_last = r_lane == (r_addr[3:2] | r_bytes[3:2]);
+    wire r_last = r_left == 0;
+    assign s_axi_wready = r_state == R_WRITE;
+    assign s_axi_bresp = {bad_last, 1'b0};
+    assign s_axi_bvalid = r_state == R_RESP;
+    assign s_axi_rresp = 2'b00;
+    assign s_axi_rlast = r_last;
+    assign s_axi_rvalid = r_state == R_SEND;
+    wire [31:0] w_data = r_data[32*r_lane +: 32];
+    wire [3:0] w_strobe = r_strobes[4*r_lane +: 4];
+    function automatic [31:0] reg_write(input [31:0] old_value);
+        for (int lane = 0; lane < 4; lane++)
+            reg_write[8*lane +: 8] = w_strobe[lane] ? w_data[8*lane +: 8] : old_value[8*lane +: 8];
+    endfunction
     reg fwd_done_q;
     reg [31:0] fwd_result_q;
     assign fwd_done = fwd_done_q;
     assign fwd_result = fwd_result_q;
     always @(posedge clk) begin
         s_axi_awready <= 0;
-        s_axi_wready <= 0;
         s_axi_arready <= 0;
         console_pop <= 0;
         console_push <= 0;
@@ -716,88 +717,119 @@ module kv260_c33_linux #(
             wt_first <= 0;
             wt_end <= 0;
             input_lines <= 0;
-            aw_have <= 0;
-            w_have <= 0;
-            s_axi_bvalid <= 0;
-            s_axi_rvalid <= 0;
-        end else begin
-            if (s_axi_awvalid && !aw_have && !s_axi_awready) begin
-                s_axi_awready <= 1;
-                aw_have <= 1;
-                aw_addr <= s_axi_awaddr;
+            r_state <= R_IDLE;
+            bad_last <= 0;
+        end else case (r_state)
+            R_IDLE: begin
+                bad_last <= 0;
+                if (s_axi_awvalid) begin
+                    s_axi_awready <= 1;
+                    r_addr <= s_axi_awaddr;
+                    r_lane <= s_axi_awaddr[3:2];
+                    r_left <= s_axi_awlen;
+                    r_stride <= 5'd1 << s_axi_awsize;
+                    r_mask <= burst_mask(s_axi_awburst, s_axi_awlen, s_axi_awsize);
+                    r_state <= R_WRITE;
+                end else if (s_axi_arvalid) begin
+                    s_axi_arready <= 1;
+                    r_addr <= s_axi_araddr;
+                    r_lane <= s_axi_araddr[3:2];
+                    r_left <= s_axi_arlen;
+                    r_stride <= 5'd1 << s_axi_arsize;
+                    r_mask <= burst_mask(s_axi_arburst, s_axi_arlen, s_axi_arsize);
+                    r_state <= R_READ;
+                end
             end
-            if (s_axi_wvalid && !w_have && !s_axi_wready) begin
-                s_axi_wready <= 1;
-                w_have <= 1;
-                w_data <= s_axi_wdata;
+            R_WRITE: if (s_axi_wvalid) begin
+                if (s_axi_wlast != r_last)
+                    bad_last <= 1;
+                r_data <= s_axi_wdata;
+                r_strobes <= s_axi_wstrb;
+                r_state <= R_STORE;
             end
-            if (aw_have && w_have && !s_axi_bvalid) begin
-                aw_have <= 0;
-                w_have <= 0;
-                s_axi_bvalid <= 1;
-                case (aw_addr[15:2])
-                    14'h0001: {fwd_hold, stop_irq_enable, console_irq_enable,
-                               forward_irq_enable, extended, run} <= w_data[5:0];
-                    14'h0003: entry <= w_data;
-                    14'h0004: device_tree <= w_data;
-                    14'h0005: ram_base[31:0] <= w_data;
-                    14'h0006: ram_base[63:32] <= w_data;
-                    14'h0014: ram_mib <= w_data[11:0];
-                    14'h0015: wt_first <= w_data[LINE_BITS+3:4];
-                    14'h0016: wt_end <= w_data[LINE_BITS+3:4];
-                    14'h0007: input_lines <= w_data[4:0];
-                    14'h0009: begin
+            R_STORE: begin
+                if (!word_last)
+                    r_lane <= r_lane + 1'b1;
+                else if (r_last)
+                    r_state <= R_RESP;
+                else begin
+                    r_addr[11:0] <= r_next;
+                    r_lane <= r_next[3:2];
+                    r_left <= r_left - 1'b1;
+                    r_state <= R_WRITE;
+                end
+                case (r_index)
+                    14'h0001: if (w_strobe[0])
+                        {fwd_hold, stop_irq_enable, console_irq_enable,
+                         forward_irq_enable, extended, run} <= w_data[5:0];
+                    14'h0003: entry <= reg_write(entry);
+                    14'h0004: device_tree <= reg_write(device_tree);
+                    14'h0005: ram_base[31:0] <= reg_write(ram_base[31:0]);
+                    14'h0006: ram_base[63:32] <= reg_write(ram_base[63:32]);
+                    14'h0007: if (w_strobe[0]) input_lines <= w_data[4:0];
+                    14'h0009: if (w_strobe[0]) begin
                         push_data <= w_data[7:0];
                         console_push <= 1;
                     end
-                    14'h000c: begin
+                    14'h000c: if (|w_strobe) begin
                         fwd_done_q <= 1;
-                        fwd_result_q <= w_data;
+                        fwd_result_q <= reg_write(0);
                     end
+                    14'h0014: ram_mib <= 12'(reg_write({20'b0, ram_mib}));
+                    14'h0015: wt_first <= LINE_BITS'(reg_write({1'b0, wt_first, 4'b0}) >> 4);
+                    14'h0016: wt_end <= LINE_BITS'(reg_write({1'b0, wt_end, 4'b0}) >> 4);
                     default: begin end
                 endcase
             end
-            if (s_axi_bvalid && s_axi_bready)
-                s_axi_bvalid <= 0;
-
-            if (s_axi_arvalid && !s_axi_rvalid && !s_axi_arready) begin
-                s_axi_arready <= 1;
-                case (s_axi_araddr[15:2])
-                    14'h0000: s_axi_rdata <= 32'h4c333343;  // "C33L"
-                    14'h0001: s_axi_rdata <= {26'b0, fwd_hold, stop_irq_enable,
+            R_RESP: if (s_axi_bready) r_state <= R_IDLE;
+            // Sample each register and trigger its read side effect once
+            // per beat, even when RREADY stays low.
+            R_READ: begin
+                if (word_last)
+                    r_state <= R_SEND;
+                else
+                    r_lane <= r_lane + 1'b1;
+                case (r_index)
+                    14'h0000: s_axi_rdata[32*r_lane +: 32] <= 32'h4c333343;  // "C33L"
+                    14'h0001: s_axi_rdata[32*r_lane +: 32] <= {26'b0, fwd_hold, stop_irq_enable,
                                               console_irq_enable, forward_irq_enable,
                                               extended, run};
-                    14'h0002: s_axi_rdata <= status;
-                    14'h0003: s_axi_rdata <= entry;
-                    14'h0004: s_axi_rdata <= device_tree;
-                    14'h0005: s_axi_rdata <= ram_base[31:0];
-                    14'h0006: s_axi_rdata <= ram_base[63:32];
-                    14'h0007: s_axi_rdata <= {27'b0, input_lines};
+                    14'h0002: s_axi_rdata[32*r_lane +: 32] <= status;
+                    14'h0003: s_axi_rdata[32*r_lane +: 32] <= entry;
+                    14'h0004: s_axi_rdata[32*r_lane +: 32] <= device_tree;
+                    14'h0005: s_axi_rdata[32*r_lane +: 32] <= ram_base[31:0];
+                    14'h0006: s_axi_rdata[32*r_lane +: 32] <= ram_base[63:32];
+                    14'h0007: s_axi_rdata[32*r_lane +: 32] <= {27'b0, input_lines};
                     14'h0008: begin
-                        s_axi_rdata <= {23'b0, console_valid, console_data};
+                        s_axi_rdata[32*r_lane +: 32] <= {23'b0, console_valid, console_data};
                         console_pop <= console_valid;
                     end
-                    14'h000a: s_axi_rdata <= {fwd_busy, fwd_store, fwd_size, 8'b0, fwd_offset};
-                    14'h000b: s_axi_rdata <= fwd_wdata;
-                    14'h000d: s_axi_rdata <= df_pc;
-                    14'h000e: s_axi_rdata <= df_psr;
-                    14'h000f: s_axi_rdata <= df_address;
-                    14'h0010: s_axi_rdata <= {22'b0, df_stage, df_vector};
-                    14'h0011: s_axi_rdata <= run_clocks;
-                    14'h0012: s_axi_rdata <= CLOCK_HZ;
-                    14'h0013: s_axi_rdata <= axi_errors;
-                    14'h0014: s_axi_rdata <= {20'b0, ram_mib};
-                    14'h0015: s_axi_rdata <= {1'b0, wt_first, 4'b0};
-                    14'h0016: s_axi_rdata <= {1'b0, wt_end, 4'b0};
-                    default: s_axi_rdata <= 0;
+                    14'h000a: s_axi_rdata[32*r_lane +: 32] <= {fwd_busy, fwd_store, fwd_size, 8'b0, fwd_offset};
+                    14'h000b: s_axi_rdata[32*r_lane +: 32] <= fwd_wdata;
+                    14'h000d: s_axi_rdata[32*r_lane +: 32] <= df_pc;
+                    14'h000e: s_axi_rdata[32*r_lane +: 32] <= df_psr;
+                    14'h000f: s_axi_rdata[32*r_lane +: 32] <= df_address;
+                    14'h0010: s_axi_rdata[32*r_lane +: 32] <= {22'b0, df_stage, df_vector};
+                    14'h0011: s_axi_rdata[32*r_lane +: 32] <= run_clocks;
+                    14'h0012: s_axi_rdata[32*r_lane +: 32] <= CLOCK_HZ;
+                    14'h0013: s_axi_rdata[32*r_lane +: 32] <= axi_errors;
+                    14'h0014: s_axi_rdata[32*r_lane +: 32] <= {20'b0, ram_mib};
+                    14'h0015: s_axi_rdata[32*r_lane +: 32] <= {1'b0, wt_first, 4'b0};
+                    14'h0016: s_axi_rdata[32*r_lane +: 32] <= {1'b0, wt_end, 4'b0};
+                    default: s_axi_rdata[32*r_lane +: 32] <= 0;
                 endcase
             end
-            // ARREADY is registered. Present the response only after
-            // the address handshake, then hold it through backpressure.
-            if (s_axi_arready)
-                s_axi_rvalid <= 1;
-            else if (s_axi_rvalid && s_axi_rready)
-                s_axi_rvalid <= 0;
-        end
+            R_SEND: if (s_axi_rready) begin
+                if (r_last)
+                    r_state <= R_IDLE;
+                else begin
+                    r_addr[11:0] <= r_next;
+                    r_left <= r_left - 1'b1;
+                    r_lane <= r_next[3:2];
+                    r_state <= R_READ;
+                end
+            end
+            default: r_state <= R_IDLE;
+        endcase
     end
 endmodule

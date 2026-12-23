@@ -272,3 +272,26 @@ sudo python3 kv260/tools/guest-run.py --emulator /usr/local/bin/c33-linuxd \
     --install "$A/inittab:/etc/inittab" --install "$A/copy-bench:/bench" \
     /bench /bench "/bench 'dd if=/dev/zero bs=4096 count=256 | md5sum'"
 ```
+
+## Virtio block I/O
+
+Build `disk-bench.c` with the flags above. Run it from a writable ext4
+directory on a disposable guest disk with at least 1 MiB free. The test
+unlinks its temporary file as soon as it opens it. Each pass writes 1 MiB
+and reads it back with `O_DIRECT`, then compares all bytes outside the
+timed interval. The first pass warms the caches and allocates extents.
+The table gives the best of the next three passes in guest milliseconds.
+
+| Operation | Call size | 32-bit ARM window | 128-bit ARM window |
+| --- | ---: | ---: | ---: |
+| Read | 4 KiB | 33.651 | 18.642 |
+| Write | 4 KiB | 40.417 | 38.930 |
+| Read | 64 KiB | 8.172 | 3.863 |
+| Write | 64 KiB | 14.117 | 9.960 |
+
+Both runs used the same executable, Linux kernel at `47af81e8`, a 128 KiB
+L1 and the 185 MHz KV260 Verilator model. The window width and its AXI
+transfer logic changed. The model counts cycles for the guest and the
+window transfers. It doesn't charge the guest for time spent executing
+the host's virtio code or accessing physical storage. These results
+measure the simulated data path and don't predict SD card throughput.
