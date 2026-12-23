@@ -18,3 +18,6 @@ patch may build on an earlier one. The directories say what each is:
   to fields that `__init_single_page` immediately assigns. With 256 MiB
   of guest RAM, this reduced boot through the first shell command from
   61.26 to 58.52 million clocks in the KV260 Verilator model at 140 MHz.
+  Patch 0052 lets C33 map fewer neighbouring pages on sparse faults in
+  executable files. See the [mapping benchmarks](../musl/bench/README.md#mapping-executable-pages)
+  for the tradeoff between sparse accesses and sequential scans.

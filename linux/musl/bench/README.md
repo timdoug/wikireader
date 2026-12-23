@@ -482,6 +482,60 @@ sudo python3 kv260/tools/guest-run.py --emulator /usr/local/bin/c33-linuxd \
     /bench /bench "/bench 'dd if=/dev/zero bs=4096 count=256 | md5sum'"
 ```
 
+### From 140 to 190 MHz
+
+We reran the installed 140 MHz system immediately before upgrading the
+same KV260 to the 190 MHz fabric at `920a4dd2`. Each boot used 256 MiB
+of guest RAM, a console-only copy of the board's disk, the same benchmark
+executables and identical input files. The new system includes a 128 KiB
+L1, wider ARM transfers, kernel and musl changes, rebuilt programs and
+Xorg's tile optimization. The ratios measure the whole upgrade.
+
+| Guest work | 140 MHz (ms) | 190 MHz (ms) | Speedup |
+| --- | ---: | ---: | ---: |
+| memcpy, 32 × 4 KiB | 0.839 | 0.117 | 7.16× |
+| memcpy, 32 × 4 KiB, source +1 | 2.072 | 0.164 | 12.62× |
+| memcpy, 1 MiB | 22.602 | 2.447 | 9.24× |
+| memcpy, 1 MiB, source +1 | 32.164 | 2.590 | 12.42× |
+| memmove, 1 MiB, destination +1 | 59.463 | 5.141 | 11.57× |
+| memset, 1 MiB | 2.685 | 0.702 | 3.82× |
+| Direct write, 16 × 64 KiB | 36.290 | 17.725 | 2.05× |
+| Direct read, 16 × 64 KiB | 16.185 | 6.806 | 2.38× |
+| dd and md5sum, 1 MiB | 263.983 | 102.818 | 2.57× |
+| gzip -dc and cksum | 162.096 | 69.574 | 2.33× |
+| wc -l | 115.913 | 20.385 | 5.69× |
+| strings, sort and cksum | 2585.090 | 126.576 | 20.42× |
+| xterm version command | 134.771 | 45.919 | 2.93× |
+| fluxbox version command | 189.581 | 65.955 | 2.87× |
+| Xorg version command | 83.196 | 27.132 | 3.07× |
+| X11 tile fill, 1024×768 | 145.211 | 5.494 | 26.43× |
+
+The first two rows use the second invocation of the same `copy-bench`
+as the earlier board comparison. The 1 MiB memory rows time a single
+operation with `stream-bench`. Copy, disk and tile tests report the best
+of three measurements after warmup. The version commands use
+`startup-bench 2 /usr/lib/libc.so` and average two launches after warmup.
+They include process creation, relocation and exit. The X11 row times
+the fill and `XSync` inside `startx /tile`, excluding server startup and
+pixel verification.
+
+The four shell pipelines ran once per boot with the following arguments.
+`/ref-busybox` was a fixed executable on both images. We saved its
+printable strings as `/lines` and a compressed copy as `/test.gz`.
+
+```sh
+/bench 'dd if=/dev/zero bs=4096 count=256 | md5sum'
+/bench 'gzip -dc /test.gz | cksum'
+/bench 'wc -l /lines'
+/bench 'strings /ref-busybox | sort | cksum'
+```
+
+The MD5 matched the previous comparison. Both guests printed
+`652085617 107496` after decompression, counted 13,054 lines and printed
+`2477656013 107496` after sorting. Both powered off with zero AXI errors.
+Separate 190 MHz boots passed the guard-page copy test, all 65 MMU
+checks and the musl regression tests with `--no-compilers`.
+
 ## Virtio block I/O
 
 Build `disk-bench.c` with the flags above. Run it from a writable ext4

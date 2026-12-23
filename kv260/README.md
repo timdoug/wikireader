@@ -403,6 +403,12 @@ and their compare outputs stay low. Set `TIMER_CHANNELS` in
 2026.2 synthesized this I/O block alone at 1,239 LUTs and 898 registers,
 down from 1,510 LUTs and 1,104 registers with all six channels.
 
+The timers count at 60 MHz even when the core runs at 190 MHz.
+The guest's `/proc/cpuinfo` hardcodes the WikiReader's clock and MMU
+fields. To check the fabric frequency, use the `c33-linuxd` startup
+line on the ARM host. It reads the design's nominal clock from
+register `0x0048`.
+
 | Address | Device | Interrupt |
 | --- | --- | --- |
 | `0x00400000` | virtio-mmio block | port input 0, vector 16 |
@@ -877,7 +883,7 @@ An explicit `CLOCK_HZ` or `CACHE_INDEX_BITS` also applies to Linux unless
 the corresponding Linux variable is set. The WikiReader fabric still
 defaults to 140 MHz and 64 KiB.
 
-To use the clock and L1 capacity of the last board run with today's RTL,
+To use the clock and L1 capacity of the earlier 140 MHz board build,
 add `LINUX_CLOCK_HZ=140000000 LINUX_CACHE_INDEX_BITS=12` to either build.
 Keep a separate `FPGA_LINUX_OUT` for each bitstream.
 
@@ -887,19 +893,28 @@ input jitter on it. The post-route pass adds 0.5 ns of setup uncertainty
 for physical optimization, then restores nominal timing before checking
 setup and hold. `POST_ROUTE_GUARD_NS=0` skips the pass.
 
-| Routed Linux design, Vivado 2026.2 | Original | Last board run | Offline scalar | Offline paired |
-| --- | ---: | ---: | ---: | ---: |
-| Requested fabric clock | 130 MHz | 140 MHz | 190 MHz | 190 MHz |
-| L1 capacity | 64 KiB | 64 KiB | 128 KiB | 128 KiB |
-| Worst setup slack | +0.002 ns | +0.504 ns | +0.096 ns | +0.070 ns |
-| Worst hold slack | +0.010 ns | +0.010 ns | +0.011 ns | +0.022 ns |
-| CLB LUTs | 13,047 | 9,365 | 9,290 | 9,651 |
-| CLB registers | 12,403 | 6,647 | 5,354 | 5,454 |
-| ARM interconnect LUTs | 4,619 | 1,344 | 274 | 274 |
-| MMU LUTs | 904 | 651 | 868 | 920 |
-| Block RAM tiles | 26 | 26 | 48 | 48 |
-| UltraRAM blocks | 33 | 33 | 33 | 33 |
-| DSP slices | 4 | 4 | 4 | 4 |
+| Routed Linux design, Vivado 2026.2 | Original | 140 MHz board | Offline scalar | Offline paired | 190 MHz board |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Requested fabric clock | 130 MHz | 140 MHz | 190 MHz | 190 MHz | 190 MHz |
+| L1 capacity | 64 KiB | 64 KiB | 128 KiB | 128 KiB | 128 KiB |
+| Worst setup slack | +0.002 ns | +0.504 ns | +0.096 ns | +0.070 ns | +0.010 ns |
+| Worst hold slack | +0.010 ns | +0.010 ns | +0.011 ns | +0.022 ns | +0.017 ns |
+| CLB LUTs | 13,047 | 9,365 | 9,290 | 9,651 | 9,933 |
+| CLB registers | 12,403 | 6,647 | 5,354 | 5,454 | 5,508 |
+| ARM interconnect LUTs | 4,619 | 1,344 | 274 | 274 | 268 |
+| MMU LUTs | 904 | 651 | 868 | 920 | 901 |
+| Block RAM tiles | 26 | 26 | 48 | 48 | 48 |
+| UltraRAM blocks | 33 | 33 | 33 | 33 | 33 |
+| DSP slices | 4 | 4 | 4 | 4 | 4 |
+
+The 190 MHz board build at `920a4dd2` lets a load use the other L1
+RAM port while a copy writes its destination. A fetch can reuse the
+previously read instruction word if its index and tag still match.
+The cache retries a load that collides with the write. The ARM window
+uses a separate store completion signal to keep the load tag check off
+the AXI write handshake. Vivado met timing at all 23,577 setup and hold
+endpoints. The tightest setup path runs from the core's saved PC to
+the enable for the forwarding offset.
 
 The scalar 190 MHz build uses the RTL at `d3b08116` with the Linux defaults
 above. Vivado reports a 190.000 MHz clock and constrained all 23,380
@@ -958,6 +973,9 @@ alignment cases and exact guest timings.
 On the KV260, the complete change from the 130 MHz system to the
 140 MHz system cut the same aligned copy from 1.792 ms to 0.839 ms.
 The MD5 pipeline took 256 ms, down from 328 ms, with a matching digest.
+The 190 MHz board build took 0.117 ms for the aligned copy and 103 ms
+for that pipeline. Both the KV260 and Verilator passed all 65 MMU
+checks and the musl suite with zero AXI errors.
 The [board comparison](../linux/musl/bench/README.md#kv260-hardware)
 includes the kernel and library changes as well as the clock increase.
 
@@ -999,6 +1017,11 @@ These are medians of three passes per width on the same board at
 the data and AXI error count. This measures a contiguous transfer
 through the caches. It excludes contention with a running guest and
 the cost of SDL rendering.
+
+Running the same 128-bit test immediately before and after the
+190 MHz upgrade gave median write times of 14.247 and 3.669 ms and
+read times of 41.232 and 21.849 ms. The new design keeps all 128 bits
+through the crossbar.
 
 Run `make -C kv260 test-window` to check the ARM helpers and the
 Verilated window separately. To repeat the hardware measurement, leave
