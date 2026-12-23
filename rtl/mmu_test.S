@@ -160,6 +160,7 @@ k_far:
 	user_run	u_calld_end, UVA(PG_STACK)+0x800
 	user_run	u_retd_end, UVA(PG_STACK)+0x800
 	user_run	u_slot_privileged, UVA(PG_STACK)+0x800
+	user_run	u_slot_after_store, UVA(PG_STACK)+0x800
 	user_run	u_slot_psr_ok, UVA(PG_STACK)+0x800
 	user_run	u_slot_psr_fault, UVA(PG_STACK)+0x800
 
@@ -459,6 +460,15 @@ u_jpd_end:
 
 u_slot_privileged:
 	jp.d	1f
+	psrset	4
+1:	int	0
+
+	/* The first store can still be pending at the call. Its translation
+	   covers the return address too. Only the first store may issue. */
+u_slot_after_store:
+	xld.w	%r5,UVA(PG_STACK)+0x7f0
+	ld.w	[%r5],%r6
+	call.d	1f
 	psrset	4
 1:	int	0
 

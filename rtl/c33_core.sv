@@ -693,12 +693,15 @@ module c33_core #(
     // check. If an older load supplies it, let the register file take the
     // write first. This keeps returned RAM data off the exception path.
     wire [31:0] slot_source;
-    wire slot_wait = user && m_valid && m_dest == M_GPR && d_form[F_TO_SPECIAL] &&
-                     d_insn[3:0] == 0 && m_idx == d_insn[7:4];
     wire slot_privileged = user && privileged_insn(d_op, d_form, d_insn, slot_source, psr, d_tlbi);
-    wire slot_fault = slot_check && q_valid[0] && !slot_wait && advance &&
-                      (q_insn[0][18] || slot_privileged) &&
-                      (!run_req || d_xlat_ok);
+    wire slot_invalid = q_insn[0][18] || slot_privileged;
+    // A faulting slot waits for an older memory operation to leave the
+    // pipeline. Using m_valid keeps the L1 tag hit off the exception and
+    // queue flush paths. A legal slot can still issue on a load hit.
+    wire slot_wait = m_valid && (slot_invalid ||
+                     (user && m_dest == M_GPR && d_form[F_TO_SPECIAL] &&
+                      d_insn[3:0] == 0 && m_idx == d_insn[7:4]));
+    wire slot_fault = slot_check && q_valid[0] && !m_valid && slot_invalid && (!run_req || d_xlat_ok);
     // Later steps that can still fault: the second load of reti. The checks
     // before a multiple transfer and before bset, bclr and bnot cover the
     // others.
