@@ -734,6 +734,101 @@ static void test_copy_line(void)
 	munmap(p, 4 * PAGE);
 }
 
+static const unsigned char *copy_unaligned(unsigned char *dst, const unsigned char *src)
+{
+	register const unsigned char *base __asm__("r10") = src;
+	register unsigned long delta __asm__("r6") = (unsigned long)dst - (unsigned long)src;
+
+	__asm__ volatile (".short 0x03a6" : "+r" (base) : "r" (delta) : "memory");
+	return base;
+}
+
+static int copy_fault(unsigned char *dst, const unsigned char *src)
+{
+	signals = 0;
+	int sig = sigsetjmp(recover, 1);
+	if (!sig)
+		copy_unaligned(dst, src);
+	return sig;
+}
+
+static void test_copy_unaligned(void)
+{
+	if (!(getauxval(AT_HWCAP) & 8))
+		return;
+
+	unsigned char *p = map(4 * PAGE, PROT_READ | PROT_WRITE);
+	unsigned char *edge = p + PAGE;
+	unsigned char *dst = p + 3 * PAGE - 16;
+	int ok = 1;
+
+	catch(SIGBUS);
+	catch(SIGSEGV);
+	mprotect(dst + 16, PAGE, PROT_NONE);
+	dst[-1] = 0x55;
+	for (int i = -16; i < 16; i++)
+		edge[i] = pattern(i + 16);
+	for (int i = 0; i < 16; i++) {
+		unsigned char *src = edge - 16 + i;
+		ok &= copy_unaligned(dst, src) == src + 16 && dst[-1] == 0x55 &&
+		      is_pattern(dst, 16, i);
+	}
+	check("copyu.w handles every source offset at a page boundary", ok);
+
+	ok = 1;
+	for (int offset = -15; offset <= 15; offset++) {
+		for (int i = 0; i < 48; i++)
+			p[i] = pattern(i);
+		unsigned char *src = p + 16 + offset;
+		ok &= copy_unaligned(p + 16, src) == src + 16 &&
+		      is_pattern(p, 16, 0) && is_pattern(p + 16, 16, 16 + offset) &&
+		      is_pattern(p + 32, 16, 32);
+	}
+	check("copyu.w reads the entire source before an overlapping write", ok);
+
+	unsigned char *src = edge - 7;
+	mprotect(edge, PAGE, PROT_NONE);
+	memset(dst, 0xaa, 16);
+	unsigned char saved[16];
+	memset(saved, 0xaa, 16);
+	check("copyu.w faults on the last byte without a partial store",
+	      copy_fault(dst, src) == SIGSEGV && signals == 1 && sig_code == SEGV_ACCERR &&
+	      sig_addr == (unsigned long)(src + 15) && insn_at(sig_pc, 0x03a6, 0xffff) &&
+	      sig_r[10] == (unsigned long)src && sig_r[6] == (unsigned long)(dst - src) &&
+	      !memcmp(dst, saved, 16));
+	check("copyu.w checks both source pages before an inaccessible destination",
+	      copy_fault(dst + 16, src) == SIGSEGV && signals == 1 &&
+	      sig_addr == (unsigned long)(src + 15));
+	check("copyu.w reports the first source byte when its page is denied",
+	      copy_fault(dst, edge + 1) == SIGSEGV && signals == 1 &&
+	      sig_addr == (unsigned long)(edge + 1));
+	check("copyu.w checks destination alignment before reading the source",
+	      copy_fault(dst - 1, edge + 1) == SIGBUS && signals == 1 &&
+	      sig_code == BUS_ADRALN && dst[-1] == 0x55);
+
+	signals = 0;
+	fix_page = edge;
+	fix_on_signal = 1;
+	const unsigned char *end = copy_unaligned(dst, src);
+	fix_on_signal = 0;
+	check("copyu.w restarts after a second-page read fault",
+	      signals == 1 && sig_addr == (unsigned long)(src + 15) &&
+	      sig_r[10] == (unsigned long)src && end == src + 16 &&
+	      is_pattern(dst, 16, 9) && dst[-1] == 0x55);
+
+	mprotect(p + 2 * PAGE, PAGE, PROT_READ);
+	signals = 0;
+	fix_page = p + 2 * PAGE;
+	fix_on_signal = 1;
+	end = copy_unaligned(dst, src + 1);
+	fix_on_signal = 0;
+	check("copyu.w restarts after a destination write fault",
+	      signals == 1 && sig_code == SEGV_ACCERR && sig_addr == (unsigned long)dst &&
+	      sig_r[10] == (unsigned long)(src + 1) && end == src + 17 &&
+	      is_pattern(dst, 16, 10) && dst[-1] == 0x55);
+	munmap(p, 4 * PAGE);
+}
+
 int main(int argc, char **argv)
 {
 	const char *scratch = argc > 1 ? argv[1] : "/tmp/mmutest.dat";
@@ -757,6 +852,7 @@ int main(int argc, char **argv)
 	test_align();
 	test_fill();
 	test_copy_line();
+	test_copy_unaligned();
 	test_tls();
 	test_sigreturn_psr();
 	test_ptrace_psr();

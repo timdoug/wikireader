@@ -6,5 +6,6 @@
 #define HWCAP_C33_ALIGN	(1U << 0)
 #define HWCAP_C33_FILL	(1U << 1)
 #define HWCAP_C33_COPY	(1U << 2)
+#define HWCAP_C33_COPYU	(1U << 3)
 
 #endif

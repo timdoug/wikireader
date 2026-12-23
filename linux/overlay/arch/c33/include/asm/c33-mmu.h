@@ -28,6 +28,7 @@
 #define C33_CPUID_ALIGN		(1 << 16)
 #define C33_CPUID_FILL		(1 << 17)
 #define C33_CPUID_COPY		(1 << 18)
+#define C33_CPUID_COPYU		(1 << 19)
 
 /* FSR: the cause, the kind of access and the mode it came from. */
 #define C33_FSR_CAUSE(fsr)	((fsr) & 0xf)
@@ -84,6 +85,13 @@
 	.error "copy.w requires r10 or r11 as its base"
 	.endif
 	.short	0xbf00 | ((\rb) << 4) | (\rd)
+	.endm
+	/* copyu.w [%rb]+,%rd */
+	.macro	c33_copyu rb, rd
+	.if (\rb != 10) && (\rb != 11)
+	.error "copyu.w requires r10 or r11 as its base"
+	.endif
+	.short	0x0300 | ((\rb) << 4) | (\rd)
 	.endm
 #else
 #include <linux/stringify.h>
