@@ -29,53 +29,14 @@ import tempfile
 import time
 from pathlib import Path, PurePosixPath
 
+from guest_image import install_files
+
 ROOT = Path(__file__).resolve().parents[2]
 ARTIFACTS = ROOT / "linux/artifacts/kv260-mmu"
 PROMPT = b"/ # "
-E2FSPROGS = ["", "/opt/homebrew/opt/e2fsprogs/sbin/"]
 
 
-def e2fsprogs(tool):
-    for prefix in E2FSPROGS:
-        if shutil.which(prefix + tool):
-            return prefix + tool
-    sys.exit(f"guest-run: {tool} (e2fsprogs) is needed")
-
-
-def debugfs_path(path):
-    value = str(path)
-    if any(c in value for c in '"\n\r'):
-        sys.exit(f"guest-run: unsupported debugfs path {value!r}")
-    return f'"{value}"'
-
-
-def inode_types(disk, paths):
-    # One read-only pass for the entire tree. debugfs exits successfully
-    # even when a pathname lookup fails, and echoes each command on stdout.
-    batch = "".join(f"stat {debugfs_path(path)}\n" for path in paths)
-    stat = subprocess.run([e2fsprogs("debugfs"), "-f", "-", str(disk)],
-                          input=batch, capture_output=True, text=True,
-                          env=dict(os.environ, LC_ALL="C"), check=True)
-    blocks = re.split(r"^debugfs: stat .*\n", stat.stdout, flags=re.M)[1:]
-    if len(blocks) != len(paths):
-        sys.exit(f"guest-run: couldn't inspect {disk}: {stat.stderr.strip()}")
-    kinds = {}
-    for path, block in zip(paths, blocks):
-        match = re.search(r"^Inode: .*?Type: (\S+)", block)
-        if match:
-            kinds[path] = match.group(1)
-        elif block.strip():
-            sys.exit(f"guest-run: couldn't read inode type for {path}")
-    return kinds
-
-
-def install(disk, pairs):
-    # Replay a journal left by a guest that was not shut down cleanly, or
-    # the guest's own replay at mount overwrites the blocks written here.
-    fsck = subprocess.run([e2fsprogs("e2fsck"), "-fy", str(disk)],
-                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    if fsck.returncode not in (0, 1, 2):
-        sys.exit(f"guest-run: e2fsck failed with status {fsck.returncode}")
+def install(disk, pairs, grow=0):
     files = {}
     for pair in pairs:
         host, _, guest = pair.partition(":")
@@ -83,41 +44,11 @@ def install(disk, pairs):
             sys.exit(f"guest-run: expected HOST:GUEST, got {pair!r}")
         host, guest = Path(host), PurePosixPath("/") / guest
         if host.is_dir():
-            files.update((guest / p.relative_to(host).as_posix(), p)
+            files.update((guest / p.relative_to(host).as_posix(), (p, 0o755))
                          for p in sorted(host.rglob("*")) if p.is_file())
-        elif host.is_file():
-            files[guest] = host
         else:
-            sys.exit(f"guest-run: missing input {host}")
-    if not files:
-        return
-    dirs = sorted({d for g in files for d in g.parents if str(d) != "/"},
-                  key=lambda d: len(d.parts))
-    # debugfs mkdir on an existing directory can leave an unlinked inode
-    # and inconsistent allocation bitmaps (e2fsprogs 1.47.4).
-    kinds = inode_types(disk, [*dirs, *files])
-    commands = []
-    for directory in dirs:
-        if directory in files or kinds.get(directory) not in (None, "directory", "symlink"):
-            sys.exit(f"guest-run: {directory} must be a directory")
-        if directory not in kinds:
-            commands.append(f"mkdir {debugfs_path(directory)}")
-    for guest, host in files.items():
-        if kinds.get(guest) == "directory":
-            sys.exit(f"guest-run: {guest} is a directory, supply the guest filename")
-        target = debugfs_path(guest)
-        if guest in kinds:
-            commands.append(f"rm {target}")
-        commands.extend((f"write {debugfs_path(host)} {target}",
-                         f"set_inode_field {target} mode 0100755"))
-    result = subprocess.run([e2fsprogs("debugfs"), "-w", "-f", "-", str(disk)],
-                            input="\n".join(commands) + "\n", check=True, text=True,
-                            capture_output=True, env=dict(os.environ, LC_ALL="C"))
-    # A write can allocate its inode and then fail, e.g. on a full disk.
-    # Only the debugfs version banner belongs on stderr here.
-    errors = [line for line in result.stderr.splitlines() if not line.startswith("debugfs ")]
-    if errors or len(re.findall(r"^Allocated inode:", result.stdout, re.M)) != len(files):
-        sys.exit(f"guest-run: couldn't install all files: {result.stderr.strip()}")
+            files[guest] = (host, 0o755)
+    install_files(disk, files, grow)
 
 
 def main():
@@ -136,19 +67,14 @@ def main():
                     help="seconds for the whole run")
     ap.add_argument("command", nargs="+")
     args = ap.parse_args()
+    if args.grow is not None and args.grow < 0:
+        ap.error("--grow must be nonnegative")
 
     statuses = [None] * len(args.command)
     with tempfile.TemporaryDirectory() as work:
         disk = Path(work, "root.img")
         shutil.copyfile(args.disk, disk)
-        if args.grow:
-            with open(disk, "r+b") as f:
-                f.truncate(disk.stat().st_size + (args.grow << 20))
-            subprocess.run([e2fsprogs("e2fsck"), "-fy", str(disk)],
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            subprocess.run([e2fsprogs("resize2fs"), str(disk)], check=True,
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        install(disk, args.install)
+        install(disk, args.install, args.grow)
         emu = subprocess.Popen(
             [str(args.emulator), "-x"] + (["-m", str(args.ram)] if args.ram else []) +
             ["-k", str(args.kernel),

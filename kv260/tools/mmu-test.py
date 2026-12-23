@@ -30,6 +30,8 @@ import tempfile
 import time
 from pathlib import Path
 
+from guest_image import install_files
+
 ROOT = Path(__file__).resolve().parents[2]
 ARTIFACTS = ROOT / "linux/artifacts/kv260-mmu"
 CC_TESTS = ROOT / "linux/cc-tests"
@@ -51,42 +53,18 @@ THREAD_MARKERS = ["NPTL PASS", "PTHREAD PASS", "STATIC PTHREAD PASS",
 GUEST_CC_TESTS = "/usr/share/cc-tests"
 PROMPT = b"/ # "
 TIMEOUT = 1800
-E2FSPROGS = ["", "/opt/homebrew/opt/e2fsprogs/sbin/"]
 
 
-def e2fsprogs(tool):
-    for prefix in E2FSPROGS:
-        if shutil.which(prefix + tool):
-            return prefix + tool
-    sys.exit(f"mmu-test: {tool} (e2fsprogs) is needed to install mmutest")
-
-
-def install(disk, binary, musl_tests):
-    # A guest that was not shut down cleanly leaves its journal to replay;
-    # replay it first, or the guest's own replay at mount overwrites the
-    # blocks written here.
-    fsck = subprocess.run([e2fsprogs("e2fsck"), "-fy", str(disk)],
-                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    if fsck.returncode not in (0, 1, 2):
-        sys.exit(f"mmu-test: e2fsck failed with status {fsck.returncode}")
-    commands = (f"rm /usr/bin/mmutest\n"
-                f"write {binary} /usr/bin/mmutest\n"
-                f"set_inode_field /usr/bin/mmutest mode 0100755\n"
-                f"mkdir {GUEST_CC_TESTS}\n")
-    for source in sorted(CC_TESTS.glob("*.c")):
-        guest = f"{GUEST_CC_TESTS}/{source.name}"
-        commands += f"rm {guest}\nwrite {source} {guest}\n"
+def install(disk, binary, musl_tests, compilers=True):
+    files = {"/usr/bin/mmutest": (binary, 0o755)}
+    if compilers:
+        for source in sorted(CC_TESTS.glob("*.c")):
+            files[f"{GUEST_CC_TESTS}/{source.name}"] = (source, 0o644)
     if musl_tests:
         for name, built in musl_programs():
-            guest = f"/mnt/sd/{name}"
-            commands += (f"rm {guest}\nwrite {Path(musl_tests, built)} {guest}\n"
-                         f"set_inode_field {guest} mode 0100755\n")
-        commands += (f"mkdir /mnt/sd/bin\nrm /mnt/sd/bin/t\n"
-                     f"write {CARD / 'bin/t'} /mnt/sd/bin/t\n"
-                     f"set_inode_field /mnt/sd/bin/t mode 0100755\n")
-    subprocess.run([e2fsprogs("debugfs"), "-w", "-f", "-", str(disk)],
-                   input=commands.encode(), check=True,
-                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            files[f"/mnt/sd/{name}"] = (Path(musl_tests, built), 0o755)
+        files["/mnt/sd/bin/t"] = (CARD / "bin/t", 0o755)
+    install_files(disk, files)
 
 
 def musl_programs():
@@ -96,8 +74,7 @@ def musl_programs():
 
 
 def musl_tests(until, send, output):
-    # The echoed commands hold "status=$((...))", not the results.
-    send(MUSL_COMMANDS + "; echo musl-status=$((0))")
+    send(MUSL_COMMANDS + "; echo musl-status=$?")
     if not until(re.compile(rb"musl-status=\d")):
         return False
     send("/mnt/sd/bin/t; echo t-status=$?; cat /mnt/sd/thread.txt; "
@@ -108,7 +85,9 @@ def musl_tests(until, send, output):
     missing = [m for m in MUSL_MARKERS + THREAD_MARKERS if m not in log]
     for marker in missing:
         print(f"mmu-test: missing {marker!r}")
-    return not missing and "t-status=0" in log
+    # mmutest-status=0 also ends in t-status=0. Match whole output lines.
+    lines = log.splitlines()
+    return not missing and "musl-status=0" in lines and "t-status=0" in lines
 
 
 def compile_tests(until, send, output):
@@ -159,7 +138,7 @@ def main():
     with tempfile.TemporaryDirectory() as work:
         disk = Path(work, "root.img")
         shutil.copyfile(args.disk, disk)
-        install(disk, args.mmutest, args.musl_tests)
+        install(disk, args.mmutest, args.musl_tests, not args.no_compilers)
         emu = subprocess.Popen(
             [str(args.emulator), "-x"] + (["-c"] if args.core_time else []) +
             (["-m", str(args.ram)] if args.ram else []) +
