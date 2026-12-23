@@ -68,9 +68,11 @@ to user programs through `AT_HWCAP`.
 
 ### 2.3 Encoding and register choices
 
-- Every new instruction uses an encoding that is unassigned on all C33
-  cores (PE, STD and ADV). All 546 original encodings and the 384 byte
-  alignment encodings were checked against `c33-epson-elf-objdump`.
+- Every new instruction uses an encoding that's unassigned on all C33
+  cores (PE, STD and ADV). The 546 original encodings were checked
+  against `c33-epson-elf-objdump`. The binutils test in
+  `host-tools/toolchain-c33/tests/align.py` checks all 480 byte
+  alignment and line encodings with and without the MMU ELF flag.
 - The new special registers use numbers the PE does not implement. Numbers
   4-7 and 9 are the ADV core's LCO, LSA, LEA, SOR and DP; 12 is
   unassigned; 13 and 14 are already named `%usp` and `%ssp` in binutils.
@@ -505,8 +507,7 @@ word stores everywhere. Software can't assume 16-byte atomicity.
 ### 8.4 Aligned line copy
 
 Bit 18 of `%cpuid` advertises `copy.w`. Linux exposes it as bit 2 of
-`AT_HWCAP` (`HWCAP_C33_COPY`). The single-core implementation with all three
-extensions reads `0x00070000`.
+`AT_HWCAP` (`HWCAP_C33_COPY`).
 
 | Instruction | Encoding | Effect |
 | --- | --- | --- |
@@ -530,6 +531,31 @@ The KV260 L1 saves a whole source line and can accept the destination
 request as the read completes. Word accesses, including page walks,
 leave that line intact. If either physical region lacks line support,
 the core copies in ascending word order. The transfer isn't atomic.
+
+### 8.5 Line copy from an unaligned source
+
+Bit 19 of `%cpuid` advertises `copyu.w`. Linux exposes it as bit 3 of
+`AT_HWCAP` (`HWCAP_C33_COPYU`). With all four optional features, core
+zero reads `0x000f0000`.
+
+| Instruction | Encoding | Effect |
+| --- | --- | --- |
+| `copyu.w [%rb]+,%rd` | `0x0300 \| rb << 4 \| rd` | Copy 16 bytes from the old `%rb` to the old `%rb + %rd`, then add 16 to `%rb` |
+
+The register choices, wraparound, PSR, reservation and prefix rules
+match `copy.w`. The source can have any byte offset. The destination
+must still be 16-byte aligned. Check alignment before translation,
+then check the first source byte, the last source byte if the read
+spans two lines, and finally the destination. A fault reports the
+address checked in FAR, including `%rb + 15` on a second-page load
+fault. Neither the destination nor the base changes on a fault.
+
+Use ordinary RAM. Overlapping ranges give the same result as reading
+all 16 bytes before writing. The transfer isn't atomic. The KV260 L1
+saves the two source lines independently, so the pages can occupy
+unrelated frames. If any part lacks line support, the core checks
+both source fragments and probes the destination before copying
+individual bytes in the direction that preserves the source.
 
 ## 9. Software
 

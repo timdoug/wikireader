@@ -750,17 +750,33 @@ static bool ext_insn(struct c33 *c, uint16_t insn)
 			c->r[ry] = va + 16;
 		return true;
 	}
-	if ((insn & 0xffe0u) == 0xbfa0u) {      /* copy.w [%ry+%rx],[%ry]+ */
+	if ((insn & 0xffe0u) == 0xbfa0u || (insn & 0xffe0u) == 0x03a0u) {
+		/* copy.w and copyu.w: displacement from the original source.
+		 * For a split read the second translation uses the last byte.
+		 * Snapshot both parts before writing an overlapping line. */
 		uint32_t dst = c->r[ry] + c->r[rx];
-		uint32_t words[4];
+		uint32_t words[4] = {0}, last = 0;
+		bool unaligned = (insn & 0xffe0u) == 0x03a0u;
 
 		va = c->r[ry];
-		if (misaligned(c, va, 16) || misaligned(c, dst, 16) ||
+		if ((!unaligned && misaligned(c, va, 16)) || misaligned(c, dst, 16) ||
 		    !mmu_access(c, va, ACC_LOAD, &pa))
 			return true;
+		if ((va & 15) && !mmu_access(c, va + 15, ACC_LOAD, &last))
+			return true;
 		c->mmu_bypass = true;
-		for (unsigned i = 0; i < 4; i++)
-			words[i] = rd(c, pa + 4 * i, 4);
+		if (va & 15) {
+			unsigned head = 16 - (va & 15);
+			unsigned size = (va & 1) ? 1 : (va & 2) ? 2 : 4;
+
+			for (unsigned i = 0; i < 16; i += size) {
+				uint32_t addr = (i < head ? pa : last - 15) + i;
+				words[i / 4] |= rd(c, addr, size) << (8 * (i % 4));
+			}
+		} else {
+			for (unsigned i = 0; i < 4; i++)
+				words[i] = rd(c, pa + 4 * i, 4);
+		}
 		c->mmu_bypass = false;
 		if (!mmu_access(c, dst, ACC_STORE, &pa))
 			return true;
@@ -1390,7 +1406,7 @@ static bool read_sreg(const struct c33 *c, unsigned reg, uint32_t *value)
 			*value = c->sr[reg];
 			return true;
 		case SR_CPUID:
-			*value = C33_CPUID_ALIGN | C33_CPUID_FILL | C33_CPUID_COPY |
+			*value = C33_CPUID_ALIGN | C33_CPUID_FILL | C33_CPUID_COPY | C33_CPUID_COPYU |
 				 (c->sr[reg] & 0xffff);
 			return true;
 		case SR_USP:
