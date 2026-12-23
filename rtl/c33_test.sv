@@ -49,7 +49,7 @@ module c33_test #(parameter WIDE_FETCH = 0);
         .clk(clk), .reset(reset),
         .i_req(i_req), .i_addr(i_addr), .i_ready(i_ready), .i_rdata(i_rdata),
         .i_upper({ram[ram_index(i_address | 3)], ram[ram_index(i_address | 2)]}),
-        .d_copy(),
+        .d_copy(), .i_hint(),
         .d_req(d_req), .d_write(d_write), .d_addr(d_addr), .d_size(d_size), .d_wdata(d_wdata),
         .d_busy(d_busy), .d_ready(d_ready), .d_early(d_early), .d_rdata(d_rdata),
         .irq_valid(irq_valid), .irq_vector(irq_vector), .irq_level(irq_level),
@@ -96,18 +96,21 @@ module c33_test #(parameter WIDE_FETCH = 0);
                    name, retired, retire_pc, actual, expected);
     endtask
 
+    reg store_issued, store_pair;
+    reg [31:0] store_address, store_value;
+    reg [1:0] store_size;
     task automatic check_write;
         reg [31:0] address, value, mask;
         integer count, i;
         begin
             if (event_type != "W" || $fscanf(trace, "%h %h %h", address, count, value) != 3)
-                $fatal(1, "unexpected write at %08x after word %0d", d_addr, retired);
-            check32("write address", d_addr, address);
-            check32("write size", 32'd1 << d_size, count);
+                $fatal(1, "unexpected write at %08x after word %0d", store_address, retired);
+            check32("write address", store_address, address);
+            check32("write size", 32'd1 << store_size, count);
             mask = count == 1 ? 32'hff : count == 2 ? 32'hffff : 32'hffffffff;
-            check32("write data", d_wdata & mask, value);
+            check32("write data", store_value & mask, value);
             for (i = 0; i < count; i = i + 1)
-                ram[ram_index(d_addr + i)] <= d_wdata[8*i +: 8];
+                ram[ram_index(store_address + i)] <= store_value[8*i +: 8];
             writes = writes + 1;
             next_event();
         end
@@ -123,7 +126,13 @@ module c33_test #(parameter WIDE_FETCH = 0);
     integer r;
     initial for (r = 0; r < 16; r = r + 1) shadow[r] = 0;
 
-    task automatic check_retirement(input bit prefix);
+    // A paired store issues before the edge that reports its retirement.
+    // The trace records the prefix first, then the write and the consumer.
+    reg prefix_seen = 0;
+    reg [31:0] pair_pc;
+    reg [12:0] pair_prefix;
+    task automatic check_retirement(input bit prefix, input [31:0] consumer_pc,
+                                    input [12:0] prefix_bits);
         reg [31:0] at, expected_word, pc, psr, sp, alr, ahr, ttbr, idir, asleep, value;
         integer i, expected_irqs;
         begin
@@ -134,11 +143,11 @@ module c33_test #(parameter WIDE_FETCH = 0);
             retired = retired + 1;
             if (prefix) begin
                 pairs = pairs + 1;
-                check32("paired prefix PC", retire_pc - 2, at);
-                check32("paired prefix", {16'b0, 3'b110, dut.retire_prefix}, expected_word);
-                check32("prefix successor", retire_pc, pc);
-                // The consumer commits on this edge too. Its oracle record
-                // checks the architectural registers after both words.
+                check32("paired prefix PC", consumer_pc - 2, at);
+                check32("paired prefix", {16'b0, 3'b110, prefix_bits}, expected_word);
+                check32("prefix successor", consumer_pc, pc);
+                // The consumer's record checks the registers after both
+                // words, including exception entry for a faulting pair.
                 for (i = 0; i < 16; i = i + 1)
                     if ($fscanf(trace, "%h", value) != 1)
                         $fatal(1, "incomplete prefix register state");
@@ -232,8 +241,15 @@ module c33_test #(parameter WIDE_FETCH = 0);
                 $fatal(1, "core and memory disagree on an accepted request");
             if (d_pending && !d_ready)
                 stalls = stalls + 1;
-            if (d_accept && d_write)
-                check_write();
+            store_issued = d_accept && d_write;
+            store_pair = dut.x_valid && dut.x_pair;
+            store_address = d_addr;
+            store_value = d_wdata;
+            store_size = d_size;
+            if (store_issued && store_pair && !prefix_seen) begin
+                pair_pc = dut.x_pc;
+                pair_prefix = dut.x_prefix;
+            end
             if (d_ready || !d_pending)
                 d_pending <= d_accept;
             if (d_accept) begin
@@ -255,10 +271,21 @@ module c33_test #(parameter WIDE_FETCH = 0);
                 irq_valid = 0;
                 irq_count = irq_count + 1;
             end
+            if (store_issued) begin
+                if (store_pair && !prefix_seen) begin
+                    check_retirement(1, pair_pc, pair_prefix);
+                    prefix_seen = 1;
+                end
+                check_write();
+            end
             if (retire_valid) begin
-                if (dut.retire_pair)
-                    check_retirement(1);
-                check_retirement(0);
+                if (prefix_seen) begin
+                    if (!dut.retire_pair || retire_pc !== pair_pc || dut.retire_prefix !== pair_prefix)
+                        $fatal(1, "missing paired retirement after store at %08x", pair_pc);
+                    prefix_seen = 0;
+                end else if (dut.retire_pair)
+                    check_retirement(1, retire_pc, dut.retire_prefix);
+                check_retirement(0, 0, 0);
             end
             if (cycle == 2000000)
                 $fatal(1, "timeout after %0d words (PC %08x)", retired, dut.pc);

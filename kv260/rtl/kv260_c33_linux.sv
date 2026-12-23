@@ -190,6 +190,7 @@ module kv260_c33_linux #(
     // ------------------------------------------------------------------
     wire c_i_req, c_i_ready, c_i_fault, c_i_user;
     wire [31:0] c_i_addr;
+    wire [3:0] c_i_hint;
     wire [15:0] c_i_rdata, c_i_upper;
     wire [3:0] c_i_cause;
     wire c_d_req, c_d_write, c_d_busy, c_d_ready, c_d_user, c_d_probe, c_d_phys;
@@ -210,7 +211,7 @@ module kv260_c33_linux #(
 
     // External RAM spans up to 2 GiB starting at 0x10000000. Keep
     // internal RAM and all peripherals on the ordinary word interface.
-    c33_core #(.RESET_TTBR(32'h00c0_0000), .LINE_STORE_BANKS(16'h01fe)) core (
+    c33_core #(.WIDE_FETCH(1), .RESET_TTBR(32'h00c0_0000), .LINE_STORE_BANKS(16'h01fe)) core (
         .clk(clk), .reset(reset),
         .i_req(c_i_req), .i_addr(c_i_addr), .i_ready(c_i_ready), .i_rdata(c_i_rdata),
         .i_upper(c_i_upper),
@@ -220,7 +221,7 @@ module kv260_c33_linux #(
         .nmi(1'b0), .wake(wake), .sleeping(sleeping), .fault(fault),
         .retire_valid(retire_valid), .retire_pc(retire_pc), .retire_pair(), .retire_prefix(),
         .retire_insn(),
-        .extended(extended), .i_fault(c_i_fault), .i_cause(c_i_cause), .i_user(c_i_user),
+        .extended(extended), .i_fault(c_i_fault), .i_cause(c_i_cause), .i_user(c_i_user), .i_hint(c_i_hint),
         .d_access(c_d_access), .d_hint(c_d_hint), .d_user(c_d_user), .d_probe(c_d_probe), .d_phys(c_d_phys),
         .d_fault(c_d_fault), .d_cause(c_d_cause), .d_xlat_ok(c_d_xlat_ok), .d_paddr(c_d_paddr),
         .mem_idle(1'b1), .xlat_on(xlat_on), .ptbr_value(ptbr), .tlb_flush(tlb_flush),
@@ -233,7 +234,7 @@ module kv260_c33_linux #(
     // Physical ports after translation.
     wire i_req, i_ready;
     wire [31:0] i_addr;
-    wire [15:0] i_rdata;
+    wire [15:0] i_rdata, i_upper;
     wire d_req, d_write, d_busy, d_ready;
     wire [31:0] d_addr, d_wdata, d_rdata;
     wire [1:0] d_size;
@@ -241,14 +242,14 @@ module kv260_c33_linux #(
         .clk(clk), .reset(reset),
         .xlat_on(xlat_on), .ptbr(ptbr), .tlb_flush(tlb_flush), .walk_abort(walk_abort),
         .fault_clear(fault_clear), .fetch_restart(fetch_restart),
-        .i_req(c_i_req), .i_addr(c_i_addr), .i_user(c_i_user), .i_ready(c_i_ready),
+        .i_req(c_i_req), .i_addr(c_i_addr), .i_user(c_i_user), .i_hint(c_i_hint), .i_ready(c_i_ready),
         .i_rdata(c_i_rdata), .i_upper(c_i_upper), .i_fault(c_i_fault), .i_cause(c_i_cause),
         .d_req(c_d_req), .d_write(c_d_write), .d_addr(c_d_addr), .d_size(c_d_size),
         .d_wdata(c_d_wdata), .d_access(c_d_access), .d_hint(c_d_hint), .d_user(c_d_user), .d_probe(c_d_probe),
         .d_phys(c_d_phys), .d_busy(c_d_busy), .d_ready(c_d_ready), .d_rdata(c_d_rdata),
         .d_fault(c_d_fault), .d_cause(c_d_cause), .d_xlat_ok(c_d_xlat_ok), .d_paddr(c_d_paddr),
         .m_i_req(i_req), .m_i_addr(i_addr), .m_i_ready(i_ready), .m_i_rdata(i_rdata),
-        .m_i_upper(16'h0000),
+        .m_i_upper(i_upper),
         .m_d_req(d_req), .m_d_write(d_write), .m_d_addr(d_addr), .m_d_size(d_size),
         .m_d_wdata(d_wdata), .m_d_busy(d_busy), .m_d_ready(d_ready), .m_d_rdata(d_rdata)
     );
@@ -491,6 +492,9 @@ module kv260_c33_linux #(
     assign ext_i_addr = i_addr[30:0] - RAM_BASE[30:0];
     assign i_ready = i_ram || ext_i_ready || i_rom || i_none;
     wire [31:0] i_rom_word = rom_word(i_rom_index);
+    assign i_upper = i_ram ? a_word[31:16] :
+                     i_ext ? ext_i_upper :
+                     i_rom ? i_rom_word[31:16] : 16'b0;
     assign i_rdata = i_ram ? (i_half ? a_word[31:16] : a_word[15:0]) :
                      i_ext ? ext_i_rdata :
                      i_rom ? (i_half ? i_rom_word[31:16] : i_rom_word[15:0]) : 16'b0;

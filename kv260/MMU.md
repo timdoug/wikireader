@@ -762,7 +762,12 @@ builds that ABI's GCC, binutils and musl as `c33mmu-linux-musl`
 
 - The L1 is physically indexed. The translation unit in `rtl/c33_mmu.sv`
   compares one tag in the address stage. The fetch micro-TLB holds
-  16 entries indexed by VA bits 15–12. Loads and stores have separate
+  16 entries filled by VA bits 15–12. The core starts a branch lookup
+  before the target addition finishes. It predicts the current page for
+  a short branch and adds a page-rounded displacement for a longer one.
+  The MMU checks the tag and permissions against the actual target. On
+  a miss, the retry uses bits 15–12 of the complete target.
+  Loads and stores have separate
   banks of 32 entries each. Read-modify-write operations use the store
   bank. This keeps a copy's source and destination hot even when they
   have the same index.
@@ -798,8 +803,13 @@ builds that ABI's GCC, binutils and musl as `c33mmu-linux-musl`
 - The walker reads through the L2, which is the point of coherence for the
   write-through L1, so page table stores are visible to walks once they
   leave the write-combining buffer; `tlbi` and `fence` drain that buffer.
-- Paired fetch (`WIDE_FETCH=1`) reads two halfwords from one aligned word,
-  which always lies in one page.
+- The KV260 Linux core fetches two halfwords from one aligned word
+  (`WIDE_FETCH=1`), which always lies in one page. The queue records
+  the branch type, register indices and whether a low EXT can issue
+  with the high halfword. An eligible load or store uses the extended
+  byte displacement, including for SP-relative addressing. A memory
+  fault restarts at the first prefix. Delay slots issue one halfword
+  at a time.
 - In the multicore design, `tlbi` acts on the local core only and
   shootdowns use inter-processor interrupts. Each core has a separate USP,
   SSP, PTBR, FAR, FSR, MMUCR and `%tp`. Write-through to the L2 alone

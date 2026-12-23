@@ -133,14 +133,18 @@ build/wremu-rtl: $(SYSTEM_RTL) $(DECODE) system_sim.cpp build/sim/main.o $(EMU_O
 MMU_RTL := c33_core.sv c33_mmu.sv mmu_sim.sv
 MMU_ORACLE_OBJS := build/sim/c33.o build/sim/frontend.o build/sim/model.o
 MMU_STALL_SEEDS ?= 1 2 3 4
+MMU_LOCKSTEPS := build/mmu-lockstep build/mmu-lockstep-wide
 
 build/mmu_test.elf: mmu_test.S mmu_test.h mmu_test.ld | build
 	$(CROSS_COMPILE)gcc -mc33pe -c -o build/mmu_test.o mmu_test.S
 	$(CROSS_COMPILE)ld -T mmu_test.ld -o $@ build/mmu_test.o
 
-build/mmu-lockstep: $(MMU_RTL) $(DECODE) mmu_lockstep.cpp mmu_test.h $(MMU_ORACLE_OBJS) Makefile
+build/mmu-lockstep: MMU_WIDE = 0
+build/mmu-lockstep-wide: MMU_WIDE = 1
+$(MMU_LOCKSTEPS): $(MMU_RTL) $(DECODE) mmu_lockstep.cpp mmu_test.h $(MMU_ORACLE_OBJS) Makefile
 	rm -f $@
-	$(VERILATOR) --cc --exe --build -j $(VERILATOR_JOBS) --Mdir build/verilated-mmu \
+	$(VERILATOR) --cc --exe --build -j $(VERILATOR_JOBS) --Mdir build/verilated-mmu-$(MMU_WIDE) \
+		-GWIDE_FETCH=$(MMU_WIDE) \
 		--top-module c33_mmu_sim --prefix Vc33MMU -Ibuild "-GLINE_STORE_BANKS=16'h01fe" \
 		-CFLAGS "-I$(abspath $(EMU)/src) -I$(abspath .)" \
 		-LDFLAGS "$(abspath $(MMU_ORACLE_OBJS)) $(LDFLAGS)" \
@@ -149,13 +153,16 @@ build/mmu-lockstep: $(MMU_RTL) $(DECODE) mmu_lockstep.cpp mmu_test.h $(MMU_ORACL
 build/mmu-tlb.vvp: c33_mmu.sv mmu_tlb_test.sv | build
 	$(IVERILOG) -g2012 -s mmu_tlb_test -o $@ $^
 
-test-mmu: build/mmu-lockstep build/mmu_test.elf build/mmu-tlb.vvp
+test-mmu: $(MMU_LOCKSTEPS) build/mmu_test.elf build/mmu-tlb.vvp
 	$(VVP) build/mmu-tlb.vvp
-	@set -e; for final in 0 1 2; do \
-		for seed in 0 $(MMU_STALL_SEEDS); do \
-			result=$$(build/mmu-lockstep build/mmu_test.elf --final $$final --stall $$seed) || \
-				{ printf '%s\n' "$$result" >&2; exit 1; }; \
-			printf '%s\n' "$$result" | tail -1; \
+	@set -e; for model in $(MMU_LOCKSTEPS); do \
+		echo "$$model"; \
+		for final in 0 1 2; do \
+			for seed in 0 $(MMU_STALL_SEEDS); do \
+				result=$$($$model build/mmu_test.elf --final $$final --stall $$seed) || \
+					{ printf '%s\n' "$$result" >&2; exit 1; }; \
+				printf '%s\n' "$$result" | tail -1; \
+			done; \
 		done; \
 	done
 

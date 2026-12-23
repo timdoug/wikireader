@@ -3,6 +3,7 @@
 // the C model, and the kv260 co-simulation runs it in the wremu-kv260
 // machine. The personality is sampled at reset.
 module c33_mmu_sim #(
+    parameter WIDE_FETCH = 0,
     parameter [15:0] LINE_STORE_BANKS = 0
 ) (
     input  wire        clk,
@@ -19,7 +20,7 @@ module c33_mmu_sim #(
     output wire        m_i_req,
     output wire [31:0] m_i_addr,
     input  wire        m_i_ready,
-    input  wire [15:0] m_i_rdata,
+    input  wire [15:0] m_i_rdata, m_i_upper,
 
     output wire        m_d_req,
     output wire        m_d_write, m_d_copy,
@@ -44,6 +45,7 @@ module c33_mmu_sim #(
 );
     wire i_req, i_ready, i_fault, i_user;
     wire [31:0] i_addr;
+    wire [3:0] i_hint;
     wire [15:0] i_rdata, i_upper;
     wire [3:0] i_cause;
     wire d_req, d_write, d_busy, d_ready, d_user, d_probe, d_phys, d_fault, d_xlat_ok;
@@ -54,14 +56,14 @@ module c33_mmu_sim #(
     wire xlat_on, tlb_flush, walk_abort, fault_clear, fetch_restart;
     wire [31:0] ptbr;
 
-    c33_core #(.RESET_TTBR(32'h0), .LINE_STORE_BANKS(LINE_STORE_BANKS)) core (
+    c33_core #(.WIDE_FETCH(WIDE_FETCH), .RESET_TTBR(32'h0), .LINE_STORE_BANKS(LINE_STORE_BANKS)) core (
         .clk, .reset,
         .i_req, .i_addr, .i_ready, .i_rdata, .i_upper,
         .d_req, .d_write, .d_copy(m_d_copy), .d_addr, .d_size, .d_wdata, .d_busy, .d_ready, .d_rdata,
         .irq_valid, .irq_vector, .irq_level, .irq_ack, .nmi, .wake,
         .sleeping, .fault, .retire_valid, .retire_pc, .retire_pair(), .retire_prefix(),
         .retire_insn,
-        .extended, .i_fault, .i_cause, .i_user, .d_access, .d_hint, .d_user, .d_probe, .d_phys,
+        .extended, .i_fault, .i_cause, .i_user, .i_hint, .d_access, .d_hint, .d_user, .d_probe, .d_phys,
         .d_fault, .d_cause, .d_xlat_ok, .d_paddr, .mem_idle(1'b1),
         .xlat_on, .ptbr_value(ptbr), .tlb_flush, .walk_abort, .fault_clear, .fetch_restart,
         .double_fault, .df_pc, .df_psr, .df_address, .df_vector, .df_stage,
@@ -71,10 +73,10 @@ module c33_mmu_sim #(
     c33_mmu mmu (
         .clk, .reset,
         .xlat_on, .ptbr, .tlb_flush, .walk_abort, .fault_clear, .fetch_restart,
-        .i_req, .i_addr, .i_user, .i_ready, .i_rdata, .i_upper, .i_fault, .i_cause,
+        .i_req, .i_addr, .i_user, .i_hint, .i_ready, .i_rdata, .i_upper, .i_fault, .i_cause,
         .d_req, .d_write, .d_addr, .d_size, .d_wdata, .d_access, .d_hint, .d_user, .d_probe, .d_phys,
         .d_busy, .d_ready, .d_rdata, .d_fault, .d_cause, .d_xlat_ok, .d_paddr,
-        .m_i_req, .m_i_addr, .m_i_ready, .m_i_rdata, .m_i_upper(16'h0000),
+        .m_i_req, .m_i_addr, .m_i_ready, .m_i_rdata, .m_i_upper,
         .m_d_req, .m_d_write, .m_d_addr, .m_d_size, .m_d_wdata, .m_d_busy, .m_d_ready, .m_d_rdata
     );
 endmodule

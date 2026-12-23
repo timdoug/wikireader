@@ -309,7 +309,7 @@ int main(int argc, char **argv)
     uint32_t d_data = 0;
     uint32_t line[4] = {};
     unsigned head = 0;
-    uint16_t i_data = 0;
+    uint16_t i_data = 0, i_upper = 0;
     uint64_t cycles = 0, retired = 0, stepped = 0;
     int bad = 0;
     bool finished = false;
@@ -319,6 +319,7 @@ int main(int argc, char **argv)
         top->m_d_busy = stall(4);
         top->m_i_ready = i_ok;
         top->m_i_rdata = i_data;
+        top->m_i_upper = i_upper;
         top->eval();
 
         const auto &core = *top->rootp;
@@ -376,6 +377,7 @@ int main(int argc, char **argv)
         }
         i_ok = top->m_i_req && !stall(4);
         i_data = uint16_t(ram_read(ram_r, top->m_i_addr, 2));
+        i_upper = uint16_t(ram_read(ram_r, top->m_i_addr | 2u, 2));
 
         top->clk = 1;
         top->eval();

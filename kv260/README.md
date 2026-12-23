@@ -246,12 +246,13 @@ make -C kv260 fpga FLASH="$PWD/kv260/build/linux-fast.rom" CLOCK_HZ=160000000 \
 preserves the data seen by the next instruction fetch, display read or CPU
 load when addresses overlap. `WIDE_FETCH=1` fetches two halfwords from the
 same aligned word. When the low halfword is EXT, it can retire with an
-immediate or register ALU instruction in the high halfword, or with a
-second EXT. Longer prefix chains still take the architectural exception.
+immediate or register ALU instruction, an eligible load or store, or a
+second EXT in the high halfword. Longer prefix chains still take the
+architectural exception.
 Fetching at a high-halfword target discards the preceding halfword.
 Delay slots consume prefixes and their extended instruction in order.
 Both switches also work with the Verilator build for comparisons at the
-same clock and cache sizes. The default is scalar fetch with registered RAM
+same clock and cache sizes. The WikiReader default is scalar fetch with registered RAM
 writes. Add `WIDE_FETCH=1` and choose a separate `FPGA_OUT` to build the
 paired core.
 
@@ -872,25 +873,35 @@ input jitter on it. The post-route pass adds 0.5 ns of setup uncertainty
 for physical optimization, then restores nominal timing before checking
 setup and hold. `POST_ROUTE_GUARD_NS=0` skips the pass.
 
-| Routed Linux design, Vivado 2026.2 | Original | Last board run | Offline build |
-| --- | ---: | ---: | ---: |
-| Requested fabric clock | 130 MHz | 140 MHz | 190 MHz |
-| L1 capacity | 64 KiB | 64 KiB | 128 KiB |
-| Worst setup slack | +0.002 ns | +0.504 ns | +0.096 ns |
-| Worst hold slack | +0.010 ns | +0.010 ns | +0.011 ns |
-| CLB LUTs | 13,047 | 9,365 | 9,290 |
-| CLB registers | 12,403 | 6,647 | 5,354 |
-| ARM interconnect LUTs | 4,619 | 1,344 | 274 |
-| MMU LUTs | 904 | 651 | 868 |
-| Block RAM tiles | 26 | 26 | 48 |
-| UltraRAM blocks | 33 | 33 | 33 |
-| DSP slices | 4 | 4 | 4 |
+| Routed Linux design, Vivado 2026.2 | Original | Last board run | Offline scalar | Offline paired |
+| --- | ---: | ---: | ---: | ---: |
+| Requested fabric clock | 130 MHz | 140 MHz | 190 MHz | 190 MHz |
+| L1 capacity | 64 KiB | 64 KiB | 128 KiB | 128 KiB |
+| Worst setup slack | +0.002 ns | +0.504 ns | +0.096 ns | +0.070 ns |
+| Worst hold slack | +0.010 ns | +0.010 ns | +0.011 ns | +0.022 ns |
+| CLB LUTs | 13,047 | 9,365 | 9,290 | 9,651 |
+| CLB registers | 12,403 | 6,647 | 5,354 | 5,454 |
+| ARM interconnect LUTs | 4,619 | 1,344 | 274 | 274 |
+| MMU LUTs | 904 | 651 | 868 | 920 |
+| Block RAM tiles | 26 | 26 | 48 | 48 |
+| UltraRAM blocks | 33 | 33 | 33 | 33 |
+| DSP slices | 4 | 4 | 4 | 4 |
 
-The 190 MHz build uses the RTL at `d3b08116` with the Linux defaults
+The scalar 190 MHz build uses the RTL at `d3b08116` with the Linux defaults
 above. Vivado reports a 190.000 MHz clock and constrained all 23,380
 internal setup endpoints. The longest setup path runs from the L1 tag
 RAM to a data TLB valid bit. This build passed routing, bitstream
 generation and simulation. It hasn't run on the board.
+
+The paired build adds early L1 miss submission and uses both halves of
+each aligned fetch. Vivado constrained all 23,492 internal setup endpoints.
+The longest setup path runs from an L1 tag RAM to the fetch queue enable.
+This build also passed routing and bitstream generation and hasn't run
+on the board. In Verilator, booting Linux, running three BusyBox pipelines
+and powering off took 97,234,887 clocks. The scalar build took 100,780,404
+clocks with the same kernel, disk and inputs. The two runs produced the
+same gzip and sorted strings checksums and counted 13,054 lines. Both
+finished with zero AXI errors.
 
 The 140 MHz design met timing before the post-route pass with +0.209 ns
 setup and +0.010 ns hold slack. After optimization the slowest setup path

@@ -32,6 +32,7 @@ module c33_mmu #(
     // Core instruction port.
     input  wire        i_req,
     input  wire [31:0] i_addr,
+    input  wire [3:0]  i_hint,
     input  wire        i_user,
     output wire        i_ready,
     output wire [15:0] i_rdata,
@@ -238,7 +239,7 @@ module c33_mmu #(
     // ------------------------------------------------------------------
     reg [15:0] iu_live;
     reg [48:0] iu_entry [0:15];
-    wire [3:0] iu_index = i_addr[15:12];
+    wire [3:0] iu_index = i_hint;
     wire iu_valid = iu_live[iu_index];
     wire [19:0] iu_vpn, iu_ppn;
     wire [7:0] iu_flags;

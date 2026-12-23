@@ -76,6 +76,7 @@ module c33_core #(
     input  wire        i_fault,               // with i_ready: the fetch faulted
     input  wire [3:0]  i_cause,
     output wire        i_user,
+    output wire [3:0]  i_hint,
     output wire [4:0]  d_hint,                // data micro-TLB slot hint
     output wire [1:0]  d_access,              // 0 fetch, 1 load, 2 store, 3 read-modify-write
     output wire        d_user,
@@ -122,7 +123,7 @@ module c33_core #(
                      X_EXCP1 = 17, X_EXCP2 = 18, X_EXCPH = 19, X_FILL = 20,
                      X_COPY_READ = 21, X_COPY_WRITE = 22, X_COPY_TAIL = 23;
     localparam [2:0] M_NONE = 0, M_GPR = 1, M_ALR = 2, M_AHR = 3, M_PC = 4, M_TMP = 5;
-    localparam [2:0] B_SP = 0, B_XB = 1, B_TTBR = 2, B_DBBR = 3, B_SSP = 4, B_TMP = 5;
+    localparam [1:0] B_SP = 0, B_XB = 1, B_PHYS = 2, B_TMP = 3;
 
     // Special registers whose access from user mode raises a privilege
     // violation (MMU.md 3.2).
@@ -221,6 +222,9 @@ module c33_core #(
     reg [22:0] q_insn [0:2];
     reg [22:0] q_upper [0:2];
     reg [2:0] q_two;
+    reg [2:0] q_branch [0:2];
+    reg [1:0] q_eligible [0:2];
+    reg [7:0] q_indices [0:2];
     // A delay slot fetched ahead of a nonsequential target contributes only
     // its first halfword, including when the cache asks us to retry it.
     reg a_single, retry_single;
@@ -236,14 +240,12 @@ module c33_core #(
     reg [25:0] d_ext_bits;
     reg d_slot;
     wire d_valid = q_valid[0];
-    // Fused consumers cannot trap. A pending interrupt before the first
+    // A memory fault restarts at unit_start. An interrupt before the first
     // prefix saves that prefix's PC. Delay slots always issue one word.
     wire [15:0] upper = q_upper[0][15:0];
-    wire upper_alu = upper[15:13] == 3'b011 ||
-                     (upper[15:13] == 3'b001 && upper[9:8] == 2'b10);
-    wire upper_ext = upper[15:13] == 3'b110;
-    wire d_pair = WIDE_FETCH && q_two[0] && !d_slot && q_insn[0][15:13] == 3'b110 &&
-                  ((upper_alu && !d_ext_count[1]) || (upper_ext && d_ext_count == 0));
+    wire d_pair = WIDE_FETCH && q_two[0] && !d_slot &&
+                  ((q_eligible[0][1] && !d_ext_count[1]) ||
+                   (q_eligible[0][0] && d_ext_count == 0));
     wire [15:0] d_insn = d_pair ? upper : q_insn[0][15:0];
     wire [1:0] immediate_count = d_pair ? d_ext_count + 2'd1 : d_ext_count;
     wire [25:0] immediate_bits = d_pair ? {d_ext_count[0] ? d_ext_bits[12:0] : 13'b0,
@@ -303,9 +305,9 @@ module c33_core #(
     wire [31:0] d_target = d_pc + d_branch_offset;
 
     // PC-relative branches and calls occupy one block of the encoding.
-    wire d_direct = branch_word[15:13] == 3'b000 && branch_word[12:11] != 2'b00;
-    wire d_unconditional = branch_word[12:10] == 3'b111;
-    wire d_delayed = branch_word[8];
+    wire d_direct = q_branch[0][2];
+    wire d_unconditional = q_branch[0][1];
+    wire d_delayed = q_branch[0][0];
     // Predict backward conditional branches taken.
     // A return is predicted from a stack of the return addresses of the
     // calls decode has seen. Execute compares the prediction with the
@@ -392,7 +394,7 @@ module c33_core #(
                         d_postinc = d_form[F_R_LRBP] || d_form[F_LRBP_R];
                         d_sprel = d_form[F_R_LSPPIB] || d_form[F_LSPPIB_R];
                         if (d_sprel)
-                            d_imm = d_ext_count == 0 ? d_imm6_unsigned << d_width : d_imm6_unsigned;
+                            d_imm = immediate_count == 0 ? d_imm6_unsigned << d_width : d_imm6_unsigned;
                         else if (d_postinc) begin
                             // The ALU writes back base + width. The address
                             // and alignment checks use the original base.
@@ -645,7 +647,7 @@ module c33_core #(
     end
     wire x_direct = !x_form[F_R];
     wire branch_taken = !x_direct || condition_met;
-    wire [31:0] fall_through = x_pc + (delayed ? 32'd4 : 32'd2);
+    wire [31:0] fall_through = delayed ? x_pc + 32'd4 : x_pc + 32'd2;
     wire [31:0] transfer_target = x_direct ? x_target : aligned_pc(x_a);
 
     wire [7:0] bit_mask = 8'b1 << x_insn[2:0];
@@ -1114,6 +1116,13 @@ module c33_core #(
                    pc, xs, d_access, checked_access);
 `endif
 
+`ifdef VERILATOR
+    always @(posedge clk)
+        if (!reset && EXTENDED && (xs == X_EXC1 || xs == X_EXC2 ||
+            xs == X_EXCP1 || xs == X_EXCP2) && x_b !== (user ? sp_other : sp))
+            $fatal(1, "supervisor stack mismatch");
+`endif
+
     // A probe checks an access without making it.
     assign d_user = user && !exception_step;
     assign d_probe = copy_probe || probe_slot || (xs == X_RUN && ((x_cls == C_STACK && x_stack_probe) || (x_sc && !sc_held))) ||
@@ -1121,22 +1130,21 @@ module c33_core #(
 
     // The address of a step's transfer is a registered base choice plus a
     // registered offset, both set when the step is entered.
-    reg [2:0] ag_base;
+    reg [1:0] ag_base;
     reg [31:0] ag_base_value;
     always @* begin
         case (ag_base)
             B_SP: ag_base_value = sp;
             B_XB: ag_base_value = x_b;
-            B_TTBR: ag_base_value = ttbr;
-            // The exception frame is on the supervisor stack in either mode.
-            B_SSP: ag_base_value = user ? sp_other : sp;
+            // Form absolute physical addresses in the offset
+            // register so they don't need a separate adder input.
+            B_PHYS: ag_base_value = 0;
             // Only the MMU probes the exception handler before entry.
             B_TMP: ag_base_value = EXTENDED ? tmp_pc : 32'b0;
-            default: ag_base_value = DBBR;
         endcase
     end
-    assign d_phys = !xlat_on || ag_base == B_TTBR || ag_base == B_DBBR;
-    reg [2:0] step_base, d_base;
+    assign d_phys = !xlat_on || ag_base == B_PHYS;
+    reg [1:0] step_base, d_base;
     reg [31:0] step_offset, d_offset;
     always @* begin
         step_base = B_SP;
@@ -1152,12 +1160,12 @@ module c33_core #(
                 end
                 C_STACK: step_offset = push ? -32'd4 : 32'd0;
                 C_BRK: begin
-                    step_base = B_DBBR;
-                    step_offset = 32'd12;
+                    step_base = B_PHYS;
+                    step_offset = DBBR + 32'd12;
                 end
                 C_RETD: begin
-                    step_base = B_DBBR;
-                    step_offset = 32'd8;
+                    step_base = B_PHYS;
+                    step_offset = DBBR + 32'd8;
                 end
                 default: begin end
             endcase
@@ -1175,13 +1183,16 @@ module c33_core #(
                               {28'b0, ag_offset[3:2] + 2'd1, 2'b0};
             end
             X_STACK: step_offset = push ? -32'd4 : 32'd0;
-            X_BRK1: step_base = B_DBBR;
+            X_BRK1: begin
+                step_base = B_PHYS;
+                step_offset = DBBR;
+            end
             X_EXC0, X_EXCPH: begin
-                step_base = EXTENDED ? B_SSP : B_SP;
+                step_base = EXTENDED ? B_XB : B_SP;
                 step_offset = -32'd4;
             end
             X_EXCP1, X_EXC1: begin
-                step_base = EXTENDED ? B_SSP : B_SP;
+                step_base = EXTENDED ? B_XB : B_SP;
                 step_offset = -32'd8;
             end
             X_EXCP2: step_base = B_TMP;
@@ -1199,12 +1210,12 @@ module c33_core #(
                                 d_push ? -{25'b0, {1'b0, d_stack_span} + 5'd1, 2'b0} : {26'b0, d_stack_span, 2'b0};
             C_RETI: d_offset = 32'd4;
             C_BRK: begin
-                d_base = B_DBBR;
-                d_offset = 32'd8;
+                d_base = B_PHYS;
+                d_offset = DBBR + 32'd8;
             end
             C_RETD: begin
-                d_base = B_DBBR;
-                d_offset = 32'd12;
+                d_base = B_PHYS;
+                d_offset = DBBR + 32'd12;
             end
             default: begin end
         endcase
@@ -1247,9 +1258,17 @@ module c33_core #(
     wire x_finish = fire && finish;
 
     // Events the translation unit follows.
-    wire run_commit = fire && xs == X_RUN;
-    assign tlb_flush = run_commit && x_tlbi;
-    assign walk_abort = tlb_flush || (run_commit && x_serial && x_form[F_TO_SPECIAL]);
+    // A serial instruction in execute cannot itself issue a data
+    // request. It waits for the previous operation and the memory
+    // system instead. Keep the data address decoder off the TLB reset.
+    wire serial_commit = x_exec && x_serial && !m_valid && mem_idle;
+    assign tlb_flush = serial_commit && x_tlbi;
+    assign walk_abort = serial_commit && (x_tlbi || x_form[F_TO_SPECIAL]);
+`ifdef VERILATOR
+    always @(posedge clk)
+        if (!reset && serial_commit !== (fire && xs == X_RUN && x_serial))
+            $fatal(1, "serial retirement mismatch at %08x", x_pc);
+`endif
     assign fault_clear = take_exc || (fire && xs == X_RETI2);
     assign fetch_restart = x_redir || take_exc;
 
@@ -1271,8 +1290,11 @@ module c33_core #(
                                                 !x_stack_probe) ||
                                                x_cls == C_BRK)) ||
                               (xs == X_STACK && push && !special_stack && !stack_final));
-    wire [3:0] left_index = !borrow ? d_insn[3:0] : x_cls == C_BRK ? 4'd0 : stack_next;
-    wire [3:0] right_index = d_insn[7:4];
+    // Only a fused EXT can read a register. Look up the upper
+    // instruction speculatively on every prefix.
+    wire [7:0] d_indices = WIDE_FETCH ? q_indices[0] : d_insn[7:0];
+    wire [3:0] left_index = !borrow ? d_indices[3:0] : x_cls == C_BRK ? 4'd0 : stack_next;
+    wire [3:0] right_index = d_indices[7:4];
     wire [31:0] left_port, right_port;
     c33_regfile regfile (
         .clk(clk), .x_we(w1_en), .x_idx(w1_idx), .x_data(w1_data),
@@ -1311,7 +1333,7 @@ module c33_core #(
                     d_form[F_R_LRB] || d_form[F_R_LRBP] || d_form[F_LRB_I] ||
                     d_form[F_LRB_R] || d_form[F_LRBP_R];
     wire load_use = x_valid && loads_register &&
-                    ((reads_rd && rd == d_insn[3:0]) || (reads_rs && rd == d_insn[7:4]));
+                    ((reads_rd && rd == d_indices[3:0]) || (reads_rs && rd == d_indices[7:4]));
     wire x_free = (xs == X_RUN && !x_valid) || x_finish;
     wire d_kill = take_exc || (x_redir && !x_redir_keep);
     assign d_advance = d_valid && x_free && advance && !load_use && !d_kill;
@@ -1361,6 +1383,17 @@ module c33_core #(
     wire d_issue_select = d_valid && !q0_done && d_pred_taken && (!d_delayed || slot_queued || a_valid);
     assign i_addr = (run_select || jump_redir || slot_prefix_select) ? x_redir_target :
                     d_issue_select ? d_goal : pc_n;
+    // Index the fetch micro-TLB before a branch target has carried
+    // into its page number. Short branches usually stay on this page.
+    // A prefix supplies the high bits of a longer displacement. Round
+    // it to a page. The MMU still checks the full address and retries a
+    // missed prediction through pc_n with the exact page index.
+    wire [3:0] branch_page = d_ext_count == 0 ? d_pc[15:12] :
+                             d_pc[15:12] + d_ext_bits[6:3] + {3'b0, d_ext_bits[2]};
+    wire [3:0] run_page = !x_direct ? x_a[15:12] : x_pred ? x_pc[15:12] : x_target[15:12];
+    assign i_hint = slot_prefix_select ? x_pc[15:12] : jump_redir ? tmp_pc[15:12] :
+                    run_select ? run_page : d_issue_select ? (d_ret ? ras_value[15:12] : branch_page) :
+                    pc_n[15:12];
     assign i_req = !reset && !take_exc && !d_stop &&
                    (x_redir || d_issue_target || (!fe_wait && fe_room));
 
@@ -1375,6 +1408,17 @@ module c33_core #(
                       (i_upper[15:9] == 7'b0000011 && i_upper[7:4] == 4'h0);
     wire [22:0] fetched_upper = i_fault ? {i_cause, 1'b1, 18'b0} :
                                 {5'b0, upper_call, upper_return, i_upper};
+    wire prefix_lo = i_rdata[15:13] == 3'b110;
+    wire consumer_hi = i_upper[15:14] == 2'b01 ||
+                       (i_upper[15:13] == 3'b001 && !i_upper[8]);
+    wire prefix_hi = i_upper[15:13] == 3'b110;
+    wire [1:0] eligible = prefix_lo && !i_fault ? {consumer_hi, prefix_hi} : 2'b00;
+    wire [7:0] indices = prefix_lo ? i_upper[7:0] : i_rdata[7:0];
+    function automatic [2:0] predict_bits(input [15:0] word);
+        predict_bits = {word[15:13] == 3'b000 && word[12:11] != 2'b00,
+                        word[12:10] == 3'b111, word[8]};
+    endfunction
+    wire [2:0] fetched_branch = predict_bits(fetched_word[15:0]);
     wire two = WIDE_FETCH && !pc_a[1] && !a_single && !(d_take && d_delayed);
     wire [31:0] sequential_pc = WIDE_FETCH ? {i_addr[31:2] + 30'd1, 2'b00} : i_addr + 32'd2;
     reg [2:0] halves;
@@ -1384,24 +1428,38 @@ module c33_core #(
     // neighbor. An empty neighbor supplies the incoming fetch instead.
     // This keeps exceptions and tag hits off the wide queue enables.
     wire use_upper = WIDE_FETCH && q_two[0] && !d_pair;
+`ifdef VERILATOR
+    always @(posedge clk)
+        if (!reset && WIDE_FETCH && d_valid && !d_op[OP_EXT] && !q_insn[0][18] &&
+                d_insn[7:0] != d_indices)
+            $fatal(1, "register selection mismatch");
+`endif
     wire shift_queue = d_advance && !use_upper;
     integer i;
     always @(posedge clk) begin
         for (i = 0; i < 2; i = i + 1) begin
             if (shift_queue || !q_valid[i]) begin
+                q_branch[i] <= q_valid[i+1] ? q_branch[i+1] : fetched_branch;
                 q_pc[i] <= q_valid[i+1] ? q_pc[i+1] : pc_a;
                 q_insn[i] <= q_valid[i+1] ? q_insn[i+1] : fetched_word;
+                q_indices[i] <= q_valid[i+1] ? q_indices[i+1] : indices;
+                q_eligible[i] <= q_valid[i+1] ? q_eligible[i+1] : eligible;
                 q_upper[i] <= q_valid[i+1] ? q_upper[i+1] : fetched_upper;
             end
         end
         if (shift_queue || !q_valid[2]) begin
             q_pc[2] <= pc_a;
+            q_branch[2] <= fetched_branch;
             q_insn[2] <= fetched_word;
             q_upper[2] <= fetched_upper;
+            q_indices[2] <= indices;
+            q_eligible[2] <= eligible;
         end
         if (d_advance && use_upper) begin
             q_pc[0][1] <= 1;
             q_insn[0] <= q_upper[0];
+            q_branch[0] <= predict_bits(q_upper[0][15:0]);
+            q_indices[0] <= q_upper[0][7:0];
         end
     end
 
@@ -1546,9 +1604,9 @@ module c33_core #(
             ret_predicted <= 0;
             irq_above <= 0;
             irq_hold <= 0;
-            ag_base <= B_TTBR;
+            ag_base <= B_PHYS;
             ag_access <= ACC_LOAD;
-            ag_offset <= 0;
+            ag_offset <= {RESET_TTBR[31:10], 10'b0};
             exc_return <= 0;
             exc_irq <= 0;
             exc_level <= 0;
@@ -1648,10 +1706,15 @@ module c33_core #(
                 x_redir_done <= 1;
             if (take_exc) begin
                 xs <= X_EXC0;
+                // The interrupted instruction cannot use its operands
+                // again. Keep the supervisor stack base in x_b for
+                // both frame probes and both writes.
+                if (EXTENDED)
+                    x_b <= user ? sp_other : sp;
                 ret_predicted <= 0;
-                ag_base <= B_TTBR;
+                ag_base <= B_PHYS;
                 ag_access <= ACC_LOAD;
-                ag_offset <= {22'b0, exc_vector_next, 2'b0};
+                ag_offset <= {ttbr[31:10], exc_vector_next, 2'b0};
                 exc_vector <= exc_vector_next;
                 in_exception <= 1;
                 jump_keep <= 0;

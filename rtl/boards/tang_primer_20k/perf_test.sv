@@ -69,7 +69,7 @@ module primer_perf_test #(parameter WIDE_FETCH = 0);
 
     c33_core #(.WIDE_FETCH(WIDE_FETCH)) core (
         .clk(clk), .reset(reset),
-        .i_req(i_req), .i_addr(i_addr), .i_ready(i_local || ext_i_ready),
+        .i_req(i_req), .i_addr(i_addr), .i_hint(), .i_ready(i_local || ext_i_ready),
         .i_rdata(i_local ? image[i_addr_q[11:4]][{i_addr_q[3:1], 4'b0} +: 16] : ext_i_rdata),
         .i_upper(i_local ? image[i_addr_q[11:4]][{i_addr_q[3:2], 5'b10000} +: 16] : ext_i_upper),
         .d_copy(),

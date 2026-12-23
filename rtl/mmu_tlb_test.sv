@@ -12,6 +12,7 @@ module mmu_tlb_test;
     // Use a different slot than the VPN bits would select, even on a
     // miss. A walk must fill the slot that requested it.
     reg [4:0] hint_xor = 5'h19;
+    reg [3:0] fetch_hint_xor = 0;
     wire m_i_req, i_fault, d_fault, d_busy, d_xlat_ok, m_d_req, m_d_write;
     wire [31:0] m_i_addr, m_d_addr, d_paddr;
     reg [31:0] m_d_rdata;
@@ -21,6 +22,7 @@ module mmu_tlb_test;
         .tlb_flush(tlb_flush), .walk_abort(walk_abort),
         .fault_clear(1'b0), .fetch_restart(1'b0),
         .i_req(i_req), .i_addr(i_addr), .i_user(1'b1), .i_fault(i_fault),
+        .i_hint(i_addr[15:12] ^ fetch_hint_xor),
         .m_i_req(m_i_req), .m_i_addr(m_i_addr), .m_i_ready(1'b1),
         .m_i_rdata(16'b0), .m_i_upper(16'b0),
         .d_req(d_req), .d_addr(d_addr), .d_probe(d_req), .d_access(d_access),
@@ -94,6 +96,18 @@ module mmu_tlb_test;
         translate(STORE, 'h01008, 'h50001008, 0);
         translate(FETCH, 'h0100c, 'h5000100c, 0);
         translate(LOAD,  'h20000, 'h60002000, 2);
+        // Predict page 1 when fetching page 32. The old page 1 entry
+        // must miss, and the retry must find page 32 in the main TLB.
+        i_addr = 'h20004;
+        fetch_hint_xor = 1;
+        i_req = 1;
+        @(posedge clk);
+        if (m_i_req || i_fault) $fatal(1, "Fetch accepted the wrong page");
+        @(negedge clk);
+        i_req = 0;
+        fetch_hint_xor = 0;
+        @(negedge clk);
+        translate(FETCH, 'h20004, 'h60002004, 0);
         translate(LOAD,  'h01004, 'h50001004, 0);
         translate(STORE, 'h01008, 'h50001008, 0);
         translate(FETCH, 'h0100c, 'h5000100c, 0);

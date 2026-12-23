@@ -21,7 +21,7 @@ module core_fit (
 
     c33_core core (
         .clk(clk), .reset(reset),
-        .i_req(i_req), .i_addr(i_addr), .i_ready(in_q[0]), .i_rdata(in_q[16:1]),
+        .i_req(i_req), .i_addr(i_addr), .i_hint(), .i_ready(in_q[0]), .i_rdata(in_q[16:1]),
         .d_req(d_req), .d_write(d_write), .d_addr(d_addr), .d_size(d_size),
         .d_wdata(d_wdata), .d_busy(in_q[17]), .d_ready(in_q[18]), .d_rdata(in_q[50:19]),
         .irq_valid(in_q[51]), .irq_vector(in_q[59:52]), .irq_level(in_q[63:60]),

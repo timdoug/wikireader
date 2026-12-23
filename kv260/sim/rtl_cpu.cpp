@@ -74,6 +74,7 @@ void apply(const Answers &answers)
 {
     top->m_i_ready = answers.i_ready;
     top->m_i_rdata = answers.i_rdata;
+    top->m_i_upper = 0; // The emulator bus co-simulation fetches one halfword.
     top->m_d_busy = 0;
     top->m_d_ready = answers.d_ready;
     top->m_d_rdata = answers.d_rdata;

@@ -206,6 +206,13 @@ static void build_fixture(uint32_t *irq_pc, uint32_t *nmi_pc, uint32_t *wake_pc,
     emit(0xc000);
     emit(0xc000);                     /* prefix overflow */
     emit(0x30c5);                     /* misaligned word access, r12 is 0x1905 */
+    if (cursor & 2)
+        emit(0);
+    /* Exception frame writes can precede the paired retirement. */
+    emit(0xc000);
+    emit(0x30c5);                     /* prefixed misaligned load */
+    emit(0xc000);
+    emit(0x3cc5);                     /* prefixed misaligned store */
     emit(0x0400);                     /* brk */
     emit(0xbf44);                     /* psrset IE */
     emit(0xc200);

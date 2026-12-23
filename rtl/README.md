@@ -81,8 +81,8 @@ stack instructions across a page end, an exception frame that straddles a
 page, ASIDs, each `tlbi`, `ll.w` and `sc.w`, and both stages of a double
 fault. The Verilated core and translation unit run it in lockstep with
 the emulator's C model, and the harness compares the registers, special
-registers and stored words at every retirement. Each run is repeated with random
-memory stalls (`MMU_STALL_SEEDS`).
+registers and stored words at every retirement. It runs both scalar and
+paired fetch, with and without random memory stalls (`MMU_STALL_SEEDS`).
 
 The synthesis top is `c33_core`. For another synthesis tool, run
 `make -C rtl build/c33_decode.svh` and add `rtl/build` to the include path.
