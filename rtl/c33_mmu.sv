@@ -204,7 +204,11 @@ module c33_mmu #(
     // Capture both possible miss addresses while idle. The match on
     // the data port then selects one registered bit, without driving
     // every bit of the page-table address on the same cycle.
-    reg [19:0] walk_d_vpn, walk_i_vpn, walk_table;
+    reg [19:0] walk_d_vpn, walk_i_vpn;
+    // The walk reads the root first. A valid table entry supplies
+    // the base for the second read in exactly the same bit positions.
+    reg [31:0] pte;
+    wire [19:0] walk_table = pte[29:10];
     wire [19:0] walk_vpn = walk_data ? walk_d_vpn : walk_i_vpn;
     wire [9:0] walk_index = walk == W_ROOT ? walk_vpn[19:10] : walk_vpn[9:0];
     wire [31:0] walk_addr = {walk_table, walk_index, 2'b0};
@@ -280,7 +284,6 @@ module c33_mmu #(
     // checking it and driving the tag array's write enables.
     wire root_table = m_d_rdata[31:30] == 0 && m_d_rdata[7:6] == 0 &&
                       m_d_rdata[4:0] == 5'b00001;
-    reg [31:0] pte;
     reg root_response;
     wire pte_leaf = pte[1] || pte[2] || pte[3];
     wire pte_wonly = pte[2] && !pte[1];
@@ -362,7 +365,6 @@ module c33_mmu #(
             root_response <= 0;
             walk_d_vpn <= 0;
             walk_i_vpn <= 0;
-            walk_table <= 0;
             core_out <= 0;
             ifault_valid <= 0;
             dfault_valid <= 0;
@@ -400,7 +402,7 @@ module c33_mmu #(
                     walk_slot <= u_index;
                     walk_d_vpn <= d_addr[31:12];
                     walk_i_vpn <= if_vpn;
-                    walk_table <= ptbr[31:12];
+                    pte <= {2'b0, ptbr[31:12], 10'b0};
                     if (d_wants_walk || i_wants_walk) begin
                         walk <= W_ROOT;
                         walk_fill_ok <= 1;
@@ -410,15 +412,13 @@ module c33_mmu #(
                 W_ROOT: if (walk_send && !m_d_busy) walk <= W_ROOT_WAIT;
                 W_LEAF: if (walk_send && !m_d_busy) walk <= W_LEAF_WAIT;
                 W_ROOT_WAIT, W_LEAF_WAIT: if (m_d_ready) begin
-                    if (walk == W_ROOT_WAIT && root_table) begin
-                        walk <= W_LEAF;
+                    // Capture every response. Only the next state needs
+                    // the table-pointer test on the RAM output path.
+                    pte <= m_d_rdata;
+                    root_response <= walk == W_ROOT_WAIT;
+                    if (walk == W_ROOT_WAIT)
                         walk_global <= m_d_rdata[5];
-                        walk_table <= m_d_rdata[29:10];
-                    end else begin
-                        pte <= m_d_rdata;
-                        root_response <= walk == W_ROOT_WAIT;
-                        walk <= W_COMMIT;
-                    end
+                    walk <= walk == W_ROOT_WAIT && root_table ? W_LEAF : W_COMMIT;
                 end
                 default: walk <= W_IDLE;
             endcase
