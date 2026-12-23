@@ -27,6 +27,7 @@
 #define C33_MMUCR_E		1
 #define C33_CPUID_ALIGN		(1 << 16)
 #define C33_CPUID_FILL		(1 << 17)
+#define C33_CPUID_COPY		(1 << 18)
 
 /* FSR: the cause, the kind of access and the mode it came from. */
 #define C33_FSR_CAUSE(fsr)	((fsr) & 0xf)
@@ -76,6 +77,13 @@
 	.error "fill.w requires r6 or r7 as its base"
 	.endif
 	.short	0xbf00 | ((\rb) << 4) | (\rs)
+	.endm
+	/* copy.w [%rb]+,%rd */
+	.macro	c33_copy rb, rd
+	.if (\rb != 10) && (\rb != 11)
+	.error "copy.w requires r10 or r11 as its base"
+	.endif
+	.short	0xbf00 | ((\rb) << 4) | (\rd)
 	.endm
 #else
 #include <linux/stringify.h>

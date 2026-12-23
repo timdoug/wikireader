@@ -151,6 +151,36 @@ SYM_FUNC_START(memcpy)
 .Lcpy_aligned:				/* at least five bytes are left */
 	xcmp	%r8,64
 	jrult	.Lcpy_blocks		/* too short to pay for the setup */
+#ifdef CONFIG_MMU
+	ld.w	%r9,%r6
+	or	%r9,%r7
+	and	%r9,15
+	jrne	.Lcpy_scalar
+	c33_rsr	10, C33_SREG_CPUID
+	xand	%r10,C33_CPUID_COPY
+	jreq	.Lcpy_scalar
+/* For page copies, advance just the source and keep the displacement
+ * in %r6. Restore both pointers only if there's a partial block. */
+	ld.w	%r10,%r7
+	sub	%r6,%r7
+	ld.w	%r5,%r8
+	xand	%r8,63
+	sub	%r5,%r8
+	add	%r5,%r7
+	.balign	4
+1:	.rept 4
+	c33_copy 10, 6
+	.endr
+	cmp	%r10,%r5
+	jrne	1b
+	cmp	%r8,0
+	jrne	1f
+	ret
+1:	ld.w	%r7,%r10
+	add	%r6,%r10
+	jp	.Lcpy_blocks
+.Lcpy_scalar:
+#endif
 	pushn	%r1			/* %r0 and %r1 hold what the loop cannot */
 	ld.w	%r0,%r4			/* the result */
 	ld.w	%r1,%r8

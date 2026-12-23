@@ -45,6 +45,32 @@ SYM_FUNC_START(__c33_copy_user)
 	xsrl	%r8,6
 	cmp	%r8,0
 	jreq	.Lcopy_tail
+	ld.w	%r9,%r6
+	or	%r9,%r7
+	and	%r9,15
+	jrne	.Lcopy_bulk
+	c33_rsr	10, C33_SREG_CPUID
+	xand	%r10,C33_CPUID_COPY
+	jreq	.Lcopy_bulk
+	ld.w	%r10,%r7
+	sub	%r6,%r7
+	.balign	4
+.Lcopy_lines:
+	.rept 4
+	USER	.Lline_fault, c33_copy, 10, 6
+	.endr
+	sub	%r8,1
+	jrne	.Lcopy_lines
+	ld.w	%r7,%r10
+	add	%r6,%r10
+	jp	.Lcopy_tail
+/* Both addresses are line aligned. A fault can only stop a copy at
+ * the first byte of a line. %r10 still names that line and %r6 holds
+ * the displacement, so the uncopied count is exact. */
+.Lline_fault:
+	add	%r6,%r10
+	sub	%r4,%r6
+	ret
 	.balign	4
 .Lcopy_bulk:
 	.rept 4
