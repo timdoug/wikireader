@@ -403,11 +403,40 @@ and their compare outputs stay low. Set `TIMER_CHANNELS` in
 2026.2 synthesized this I/O block alone at 1,239 LUTs and 898 registers,
 down from 1,510 LUTs and 1,104 registers with all six channels.
 
-The timers count at 60 MHz even when the core runs at 190 MHz.
-The guest's `/proc/cpuinfo` hardcodes the WikiReader's clock and MMU
-fields. To check the fabric frequency, use the `c33-linuxd` startup
-line on the ARM host. It reads the design's nominal clock from
-register `0x0048`.
+### CPU and timer clocks
+
+In the C33 guest, `cat /proc/cpuinfo` shows the core and timer rates
+separately. With the 190 MHz bitstream and the MMU kernel it prints
+these fields.
+
+```text
+machine         : C33 on AMD Kria KV260
+cpu model       : C33 extended
+MMU             : Sv32
+features        : align1 align2 align3 fill.w copy.w copyu.w
+clock           : 190.00 MHz
+timer clock     : 60.00 MHz
+BogoMIPS        : 120.00
+```
+
+`clock` is the nominal core rate. The ARM daemon and Verilator read
+register `0x0048` and fill in `/cpus/cpu@0/clock-frequency` in the guest
+device tree before boot. With an older loader or tree the new kernel
+prints `unknown` for a missing or zero rate. The software emulator
+reports its modeled CPU rate from the clock management unit. The
+extended kernel reports the same optional instructions it advertises
+to programs through `AT_HWCAP`.
+
+`timer clock` comes from the Linux timer driver. The emulated S1C33E07
+clock management unit selects 48 MHz divided by eight and multiplied by
+ten. The FPGA enables the timers at that 60 MHz rate. At 190 MHz the
+fractional divider gives them six ticks per 19 core cycles. Channels 0
+and 5 form the 32-bit counter used for elapsed time and delays.
+Delay calibration counts those ticks, so `BogoMIPS` stays at 120.00
+when the core clock changes. The ARM real-time clock supplies the date
+and time at boot.
+
+### Device map
 
 | Address | Device | Interrupt |
 | --- | --- | --- |
@@ -751,8 +780,10 @@ The ARM's loader writes the kernel and the device tree through the window
 while the core is held in reset, then the tree's address and the entry
 point, which the boot ROM loads into `%r7` and jumps to. The register
 block is listed at the top of `rtl/kv260_c33_linux.sv`;
-`host/c33linux.c` is the loader, shared by the testbench and the daemon,
-and sets the tree's memory node to the guest RAM given to the machine.
+`host/c33linux.c` is the loader shared by the testbench and the daemon.
+It sets the guest RAM size, framebuffer location and CPU frequency in
+the tree. The software emulator uses the same code to set the CPU
+frequency and keeps the tree's memory layout.
 
 `make -C kv260 linux-test` builds `kv260/build/linux-test`, the fabric in
 Verilator with the ARM side played over the AXI ports and the PS DDR

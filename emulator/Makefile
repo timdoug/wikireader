@@ -46,7 +46,7 @@ SLIRP_CFLAGS := $(shell pkg-config --cflags slirp 2>/dev/null)
 SLIRP_LIBS   := $(shell pkg-config --libs slirp 2>/dev/null)
 VIRTIO_OBJS = src/virtio-virtio.o src/virtio-blk.o src/virtio-net.o \
 	src/virtio-input.o src/virtio-rng.o
-KV260_OBJS = src/kv260.o $(C33_OBJS) src/mem.o src/elf.o src/uart.o \
+KV260_OBJS = src/kv260.o src/c33linux.o $(C33_OBJS) src/mem.o src/elf.o src/uart.o \
 	src/itc.o src/cmu.o src/timer.o src/wdt.o src/model.o $(VIRTIO_OBJS)
 
 wremu-kv260: $(KV260_OBJS) .build-flags $(FLAGS_CHANGED)
@@ -54,6 +54,9 @@ wremu-kv260: $(KV260_OBJS) .build-flags $(FLAGS_CHANGED)
 
 src/kv260.o: src/kv260.c .build-flags $(FLAGS_CHANGED) $(PGO_USE)
 	$(CC) $(CFLAGS) $(SLIRP_CFLAGS) -MMD -MP -c -o $@ $<
+
+src/c33linux.o: ../kv260/host/c33linux.c .build-flags $(FLAGS_CHANGED) $(PGO_USE)
+	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
 
 src/virtio-%.o: ../kv260/virtio/%.c .build-flags $(FLAGS_CHANGED) $(PGO_USE)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<

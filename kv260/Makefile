@@ -86,7 +86,7 @@ SLIRP_CFLAGS = $(shell pkg-config --cflags slirp)
 SLIRP_LIBS = $(shell pkg-config --libs slirp)
 RTL_CPU := $(BUILD)/wremu-kv260-rtl
 RTL_CPU_OBJ := $(BUILD)/rtl-cpu
-RTL_CPU_OBJS := $(addprefix $(RTL_CPU_OBJ)/,$(addsuffix .o,kv260 c33 frontend mem elf uart \
+RTL_CPU_OBJS := $(addprefix $(RTL_CPU_OBJ)/,$(addsuffix .o,kv260 c33linux c33 frontend mem elf uart \
 	itc cmu timer wdt model virtio-virtio virtio-blk virtio-net virtio-input virtio-rng))
 RTL_CPU_RTL := c33_core.sv c33_mmu.sv mmu_sim.sv
 

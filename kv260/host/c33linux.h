@@ -2,8 +2,7 @@
  * The C33 Linux machine's loader, shared by the ARM-side daemon
  * (kv260/arm/c33-linuxd.c) and the fabric testbench
  * (kv260/sim/linux_test.cpp): the kernel's segments, and the device tree
- * with the memory node set to the guest RAM and the framebuffer at the top
- * of it.
+ * with the guest's RAM size, framebuffer location and CPU frequency.
  */
 #ifndef KV260_C33LINUX_H
 #define KV260_C33LINUX_H
@@ -91,6 +90,10 @@ struct c33_image {
 	uint32_t framebuffer;
 };
 
+/* Set /cpus/cpu@0/clock-frequency if present. A nonzero ram_size also
+ * resizes /memory and moves the framebuffer to the top of guest RAM. */
+bool c33_patch_tree(uint8_t *fdt, size_t len, uint32_t ram_size, uint32_t cpu_hz);
+
 /*
  * Reads the kernel ELF and the device tree for ram_size bytes of guest RAM:
  * every segment must lie in it, the tree's memory node is set to it, the
@@ -99,7 +102,7 @@ struct c33_image {
  * 2 MiB. On failure, err holds the reason.
  */
 bool c33_image_load(struct c33_image *image, const char *kernel, const char *tree,
-		    uint64_t ram_size, char *err, size_t errlen);
+		    uint64_t ram_size, uint32_t cpu_hz, char *err, size_t errlen);
 
 #ifdef __cplusplus
 }

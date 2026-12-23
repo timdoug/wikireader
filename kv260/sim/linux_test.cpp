@@ -1054,7 +1054,8 @@ int main(int argc, char **argv)
         return 1;
     }
     // Model a 240 ns read at the machine's configured clock.
-    s.ddr_latency = (240ull * s.reg_read(C33_REG_CLOCK_HZ) + 500000000) / 1000000000;
+    const uint32_t cpu_hz = s.reg_read(C33_REG_CLOCK_HZ);
+    s.ddr_latency = (240ull * cpu_hz + 500000000) / 1000000000;
     s.reg_write(C33_REG_RAM_LOW, uint32_t(ram_physical));
     s.reg_write(C33_REG_RAM_HIGH, uint32_t(ram_physical >> 32));
     s.reg_write(C33_REG_RAM_MIB, ram_mib);
@@ -1063,7 +1064,7 @@ int main(int argc, char **argv)
 
     static c33_image image;
     char err[256];
-    if (!c33_image_load(&image, kernel, dtb_path, uint64_t(ram_mib) << 20, err, sizeof err)) {
+    if (!c33_image_load(&image, kernel, dtb_path, uint64_t(ram_mib) << 20, cpu_hz, err, sizeof err)) {
         std::fprintf(stderr, "linux-test: %s\n", err);
         return 1;
     }

@@ -1,17 +1,65 @@
 // SPDX-License-Identifier: GPL-2.0
+#include <linux/clocksource/timer-s1c33.h>
 #include <linux/delay.h>
+#include <linux/of.h>
 #include <linux/seq_file.h>
 #include <linux/smp.h>
+#include <asm/elf.h>
+
+static void c33_show_rate(struct seq_file *m, unsigned long hz)
+{
+	if (hz)
+		seq_printf(m, "%lu.%02lu MHz\n", hz / 1000000, hz / 10000 % 100);
+	else
+		seq_puts(m, "unknown\n");
+}
 
 static int c33_cpuinfo_show(struct seq_file *m, void *v)
 {
-	seq_printf(m,
-		   "processor\t: 0\n"
-		   "cpu family\t: Epson S1C33\n"
-		   "cpu model\t: S1C33E07\n"
-		   "MMU\t\t: none\n"
-		   "clock\t\t: 60.00 MHz\n"
-		   "BogoMIPS\t: %lu.%02lu\n",
+#ifdef CONFIG_C33_MMU
+	unsigned long caps = ELF_HWCAP;
+#endif
+	bool wikireader = of_machine_is_compatible("openmoko,wikireader");
+	unsigned long mclk = s1c33_timer_rate();
+	struct device_node *cpu = of_get_cpu_node(0, NULL);
+	const char *model;
+	u32 hz = 0;
+
+	/* An older KV260 loader can leave the core rate unknown. */
+	if (cpu) {
+		of_property_read_u32(cpu, "clock-frequency", &hz);
+		of_node_put(cpu);
+	}
+	if (!hz && wikireader)
+		hz = mclk;
+
+	seq_puts(m, "processor\t: 0\n"
+		    "cpu family\t: Epson S1C33\n");
+	if (!of_property_read_string(of_root, "model", &model))
+		seq_printf(m, "machine\t\t: %s\n", model);
+#ifdef CONFIG_C33_MMU
+	seq_puts(m, "cpu model\t: C33 extended\n"
+		    "MMU\t\t: Sv32\n");
+	seq_puts(m, "features\t:");
+	if (caps & HWCAP_C33_ALIGN)
+		seq_puts(m, " align1 align2 align3");
+	if (caps & HWCAP_C33_FILL)
+		seq_puts(m, " fill.w");
+	if (caps & HWCAP_C33_COPY)
+		seq_puts(m, " copy.w");
+	if (caps & HWCAP_C33_COPYU)
+		seq_puts(m, " copyu.w");
+	seq_putc(m, '\n');
+#else
+	seq_printf(m, "cpu model\t: %s\n", wikireader ? "S1C33E07" : "C33 PE");
+	seq_puts(m, "MMU\t\t: none\n");
+#endif
+	seq_puts(m, "clock\t\t: ");
+	c33_show_rate(m, hz);
+	seq_puts(m, "timer clock\t: ");
+	c33_show_rate(m, mclk);
+	/* Delay calibration counts timer ticks, even on a faster core. */
+	seq_printf(m, "BogoMIPS\t: %lu.%02lu\n",
 		   (loops_per_jiffy * HZ) / 500000,
 		   ((loops_per_jiffy * HZ) / 5000) % 100);
 	return 0;

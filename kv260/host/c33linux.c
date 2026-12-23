@@ -1,7 +1,7 @@
 /*
  * The C33 Linux machine's loader: the kernel's PT_LOAD segments at their
- * physical addresses, and the device tree with the memory node set to the
- * guest RAM and the framebuffer at the top of it.
+ * physical addresses, and the device tree with the guest's RAM size,
+ * framebuffer location and CPU frequency.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -114,22 +114,24 @@ static void put_be32(uint8_t *p, uint32_t v)
 	p[3] = v;
 }
 
-/*
- * Sets the size cell of the reg property of the root's memory node, the
- * first child named memory or memory@..., and the address cell of the reg
- * property of every node named framebuffer@... below the root or below
- * /reserved-memory. Each reg property has one address and one size cell.
- * Returns false if the tree is malformed or the memory node is missing.
- */
-static bool patch_tree(uint8_t *fdt, size_t len, uint32_t ram_size, uint32_t framebuffer)
+static uint32_t framebuffer_address(uint32_t ram_size)
+{
+	return C33_GUEST_BASE + ram_size - C33_FRAMEBUFFER_SIZE;
+}
+
+/* Update existing cells in place. Older trees can lack the CPU node.
+ * The oscillators also have clock-frequency properties. Leave those alone. */
+bool c33_patch_tree(uint8_t *fdt, size_t len, uint32_t ram_size, uint32_t cpu_hz)
 {
 	if (len < 40 || be32(fdt) != 0xd00dfeed || be32(fdt + 4) > len)
 		return false;
-	uint32_t off = be32(fdt + 8), strings = be32(fdt + 12);
-	int depth = 0, memory_depth = -1, reserved_depth = -1;
-	bool memory_set = false, in_framebuffer[8] = { false };
+	len = be32(fdt + 4);
+	size_t off = be32(fdt + 8), strings = be32(fdt + 12);
+	int depth = 0, framebuffer_depth = -1;
+	bool memory = false, memory_set = false, reserved = false;
+	bool cpus = false, cpu = false;
 
-	while (off + 4 <= len) {
+	while (off <= len && len - off >= 4) {
 		uint32_t token = be32(fdt + off);
 
 		off += 4;
@@ -137,51 +139,60 @@ static bool patch_tree(uint8_t *fdt, size_t len, uint32_t ram_size, uint32_t fra
 			const char *name = (const char *)fdt + off;
 			size_t n = strnlen(name, len - off);
 
-			if (++depth >= (int)(sizeof in_framebuffer / sizeof in_framebuffer[0]))
+			if (n == len - off)
 				return false;
-			if (depth == 2 && memory_depth < 0 &&
-			    (!strcmp(name, "memory") || !strncmp(name, "memory@", 7)))
-				memory_depth = depth;
-			if (depth == 2 && !strcmp(name, "reserved-memory"))
-				reserved_depth = depth;
-			in_framebuffer[depth] = !strncmp(name, "framebuffer@", 12) &&
-				(depth == 2 || (depth == 3 && reserved_depth == 2));
-			off += (uint32_t)(n + 4) & ~3u;
+			++depth;
+			if (depth == 2) {
+				memory = !memory_set && (!strcmp(name, "memory") ||
+							 !strncmp(name, "memory@", 7));
+				reserved = !strcmp(name, "reserved-memory");
+				cpus = !strcmp(name, "cpus");
+			} else if (depth == 3) {
+				cpu = cpus && !strcmp(name, "cpu@0");
+			}
+			if ((depth == 2 || (depth == 3 && reserved)) &&
+			    !strncmp(name, "framebuffer@", 12))
+				framebuffer_depth = depth;
+			off += (n + 4) & ~(size_t)3;
 		} else if (token == 2) {	/* FDT_END_NODE */
-			if (depth == memory_depth)
-				memory_depth = -2;
-			if (depth == reserved_depth)
-				reserved_depth = -1;
+			if (depth == framebuffer_depth)
+				framebuffer_depth = -1;
 			if (depth-- == 0)
 				return false;
 		} else if (token == 3) {	/* FDT_PROP */
-			if (off + 8 > len)
+			if (len - off < 8)
 				return false;
 			uint32_t plen = be32(fdt + off), nameoff = be32(fdt + off + 4);
 
 			off += 8;
-			if (off + plen > len || strings + nameoff >= len)
+			if (plen > len - off || strings >= len || nameoff >= len - strings)
 				return false;
-			bool reg = plen == 8 && !strcmp((const char *)fdt + strings + nameoff, "reg");
+			const char *name = (const char *)fdt + strings + nameoff;
 
-			if (reg && depth == memory_depth) {
-				put_be32(fdt + off + 4, ram_size);
-				memory_set = true;
+			if (!memchr(name, 0, len - strings - nameoff))
+				return false;
+			if (depth == 3 && cpu && plen == 4 && !strcmp(name, "clock-frequency"))
+				put_be32(fdt + off, cpu_hz);
+			if (ram_size && plen == 8 && !strcmp(name, "reg")) {
+				if (depth == 2 && memory) {
+					put_be32(fdt + off + 4, ram_size);
+					memory_set = true;
+				}
+				if (depth == framebuffer_depth)
+					put_be32(fdt + off, framebuffer_address(ram_size));
 			}
-			if (reg && in_framebuffer[depth])
-				put_be32(fdt + off, framebuffer);
-			off += (plen + 3) & ~3u;
+			off += ((size_t)plen + 3) & ~(size_t)3;
 		} else if (token == 9) {	/* FDT_END */
-			break;
+			return !depth && (!ram_size || memory_set);
 		} else if (token != 4) {	/* FDT_NOP */
 			return false;
 		}
 	}
-	return memory_set;
+	return false;
 }
 
 bool c33_image_load(struct c33_image *image, const char *kernel, const char *tree,
-		    uint64_t ram_size, char *err, size_t errlen)
+		    uint64_t ram_size, uint32_t cpu_hz, char *err, size_t errlen)
 {
 	size_t len;
 	uint8_t *d;
@@ -209,9 +220,9 @@ bool c33_image_load(struct c33_image *image, const char *kernel, const char *tre
 		return false;
 	}
 	image->tree_address = C33_GUEST_BASE + (uint32_t)ram_size - (4u << 20);
-	image->framebuffer = C33_GUEST_BASE + (uint32_t)ram_size - C33_FRAMEBUFFER_SIZE;
-	if (!patch_tree(image->tree, image->tree_len, (uint32_t)ram_size, image->framebuffer)) {
-		snprintf(err, errlen, "%s has no memory node with one address and size cell", tree);
+	image->framebuffer = framebuffer_address((uint32_t)ram_size);
+	if (!c33_patch_tree(image->tree, image->tree_len, (uint32_t)ram_size, cpu_hz)) {
+		snprintf(err, errlen, "invalid device tree or missing memory range in %s", tree);
 		return false;
 	}
 	for (unsigned i = 0; i < image->nsegments; i++) {

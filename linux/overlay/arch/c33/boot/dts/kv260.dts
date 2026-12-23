@@ -27,6 +27,18 @@
 		stdout-path = "serial0:115200n8";
 	};
 
+	cpus {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		cpu@0 {
+			device_type = "cpu";
+			reg = <0>;
+			/* The loader supplies the core rate independently of MCLK. */
+			clock-frequency = <0>;
+		};
+	};
+
 	memory@10000000 {
 		device_type = "memory";
 		reg = <0x10000000 0x80000000>;

@@ -557,7 +557,8 @@ int main(int argc, char **argv)
 		return 1;
 	}
 
-	if (!c33_image_load(&image, kernel, dtb_path, ram_size, err, sizeof err)) {
+	const uint32_t cpu_hz = reg_read(C33_REG_CLOCK_HZ);
+	if (!c33_image_load(&image, kernel, dtb_path, ram_size, cpu_hz, err, sizeof err)) {
 		fprintf(stderr, "c33-linuxd: %s\n", err);
 		return 1;
 	}
@@ -621,7 +622,7 @@ int main(int argc, char **argv)
 	signal(SIGINT, note_signal);
 	signal(SIGTERM, note_signal);
 	fprintf(stderr, "c33-linuxd: %llu MiB of guest RAM, %u MHz; Ctrl-] quits\r\n",
-		(unsigned long long)(ram_size >> 20), reg_read(C33_REG_CLOCK_HZ) / 1000000);
+		(unsigned long long)(ram_size >> 20), cpu_hz / 1000000);
 
 	if ((show || output || tap >= 0) && !fabric_has_hold()) {
 		fprintf(stderr, "c33-linuxd: -w, -o and -t need the hold bit of the control register, "

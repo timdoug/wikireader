@@ -43,6 +43,7 @@
 #include "timer.h"
 #include "uart.h"
 #include "wdt.h"
+#include "../../kv260/host/c33linux.h"
 #include "../../kv260/host/goldfish-rtc.h"
 #include "../../kv260/host/test-control.h"
 #include "../../kv260/virtio/virtio.h"
@@ -557,6 +558,12 @@ int main(int argc, char **argv)
 	uart.itc = &itc;
 	cmu_attach(&mem, &cmu);
 	cmu_reset_state();
+	/* The software machine models a core running at MCLK. Keep the
+	   memory and framebuffer ranges supplied by its device tree. */
+	if (!c33_patch_tree(dtb, dtb_len, 0, cmu_mclk_hz(&cmu))) {
+		fprintf(stderr, "error: invalid device tree in %s\n", dtb_path);
+		return 1;
+	}
 
 	memset(&cpu, 0, sizeof cpu);
 	/* The personality input the ARM loader sets before releasing reset. */

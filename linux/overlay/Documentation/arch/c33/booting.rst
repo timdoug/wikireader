@@ -31,6 +31,12 @@ The tree supplies:
 A blob that fails these checks is reported on the S1C33 serial port, and the
 boot continues on the built-in tree.
 
+On the KV260 the loader sets the single 32-bit cell
+``/cpus/cpu@0/clock-frequency`` to the core frequency in Hz. A missing or
+zero value leaves the CPU clock unknown. The timer driver obtains MCLK
+from the clock management unit independently. On the WikiReader the
+processor and the timers share MCLK.
+
 Entry from Grifo
 ================
 
