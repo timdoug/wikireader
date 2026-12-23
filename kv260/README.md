@@ -622,6 +622,46 @@ provide instead: in mmutest, atomic faults at the `ll.w` or `sc.w`; in
 the exec-stack test, a stack that grows on demand; in the `/dev/mem`
 test, a second mapping of the page's frame from `/proc/self/pagemap`.
 
+### Testing guest RAM
+
+`wremu-kv260 -m MIB` sets the size of simulated DDR, the boot tree's
+memory range and location, and the framebuffer. Without `-m` it keeps
+the original 2 GiB machine and the memory ranges in the supplied tree.
+The test runners pass `--ram MIB` through to either simulator. The
+board driver sets the size on hardware.
+
+The MMU kernel uses the first 1,792 MiB for its direct map. With
+`CONFIG_HIGHMEM`, user pages and the page cache can also use the rest.
+Each process still has a 2 GiB virtual address space. The kernel,
+page metadata, framebuffer and boot tree account for the difference
+between assigned RAM and `MemTotal`.
+
+`tools/ram-test.c` takes the expected guest size and the amount to test
+in MiB. Run it as root on an idle guest. It checks the device tree and
+Linux memory totals, then keeps unique patterns resident in several
+processes at once. It checks physical frame numbers via pagemap and
+reads back the first and last word of each 4 KiB page. The test leaves
+space for the kernel and refuses to run if free memory is tight.
+
+```sh
+# Build with the ELF toolchain in the build VM.
+c33mmu-linux-musl-gcc -O2 -Wall -Wextra -o linux/artifacts/kv260-mmu/ram-test \
+    kv260/tools/ram-test.c
+
+# On the host, use a disposable copy of the console image.
+make -C emulator wremu-kv260
+A=linux/artifacts/kv260-mmu
+python3 kv260/tools/guest-run.py --disk "$A/linux.img" --ram 3072 \
+    --install "$A/ram-test:/ram-test" --fast-poweroff --timeout 1800 \
+    '/ram-test 3072 2944'
+```
+
+With the ELF image, the software emulator passed a 1,920 MiB test
+at 2 GiB and a 2,944 MiB test at 3 GiB. The latter held 753,664
+pages across eight processes. These are simulated guest results.
+
+### X11 tests
+
 `tools/x11-test.py` runs the X test of `linux/x11/run.py` on that image
 with `-x`: Xorg's modesetting driver on simpledrm at 1024x768 and 16 bits
 a pixel, with libinput on the virtio keyboard and mouse. It passes when
@@ -894,13 +934,13 @@ point, which the boot ROM loads into `%r7` and jumps to. The register
 block is listed at the top of `rtl/kv260_c33_linux.sv`;
 `host/c33linux.c` is the loader shared by the testbench and the daemon.
 It sets the guest RAM size, framebuffer location and CPU frequency in
-the tree. The software emulator uses the same code to set the CPU
-frequency and keeps the tree's memory layout.
+the tree. The software emulator shares the tree patcher and sets the
+memory layout when given `-m`.
 
 `make -C kv260 linux-test` builds `kv260/build/linux-test`, the fabric in
 Verilator with the ARM side played over the AXI ports and the PS DDR
-modelled behind the HP port. It takes wremu-kv260's command line and
-`-m MIB` for the guest RAM, so `tools/mmu-test.py` drives it:
+modelled behind the HP port. It takes wremu-kv260's command line,
+including `-m MIB` for the guest RAM.
 
 ```sh
 make -C kv260 linux-test

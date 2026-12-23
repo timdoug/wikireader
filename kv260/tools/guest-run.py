@@ -65,7 +65,7 @@ def main():
     ap.add_argument("--kernel", default=ARTIFACTS / "vmlinux")
     ap.add_argument("--dtb", default=ARTIFACTS / "kv260.dtb")
     ap.add_argument("--emulator", default=ROOT / "emulator/wremu-kv260")
-    ap.add_argument("--ram", type=int, metavar="MIB", help="guest RAM size for linux-test")
+    ap.add_argument("--ram", type=int, metavar="MIB", help="guest RAM size for wremu-kv260 or linux-test")
     ap.add_argument("--fast-poweroff", action="store_true",
                     help="skip init shutdown in the temporary guest after the commands")
     ap.add_argument("--timeout", type=int, default=1800,
@@ -81,7 +81,7 @@ def main():
         shutil.copyfile(args.disk, disk)
         install(disk, args.install, args.grow)
         emu = subprocess.Popen(
-            [str(args.emulator), "-x"] + (["-m", str(args.ram)] if args.ram else []) +
+            [str(args.emulator), "-x"] + (["-m", str(args.ram)] if args.ram is not None else []) +
             ["-k", str(args.kernel),
              "-d", str(args.dtb), "-b", str(disk)],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE,

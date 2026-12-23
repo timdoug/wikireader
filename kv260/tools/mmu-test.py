@@ -126,7 +126,7 @@ def main():
     ap.add_argument("--core-time", action="store_true",
                     help="pass -c: the timers count core clocks")
     ap.add_argument("--ram", type=int,
-                    help="pass -m: guest RAM in MiB (linux-test only)")
+                    help="guest RAM in MiB for wremu-kv260 or linux-test")
     ap.add_argument("--musl-tests", type=Path,
                     help="the output directory of linux/musl/tests.sh")
     ap.add_argument("--no-compilers", action="store_true",
@@ -143,7 +143,7 @@ def main():
         install(disk, args.mmutest, args.musl_tests, not args.no_compilers)
         emu = subprocess.Popen(
             [str(args.emulator), "-x"] + (["-c"] if args.core_time else []) +
-            (["-m", str(args.ram)] if args.ram else []) +
+            (["-m", str(args.ram)] if args.ram is not None else []) +
             ["-k", str(args.kernel),
              "-d", str(args.dtb), "-b", str(disk)],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE,

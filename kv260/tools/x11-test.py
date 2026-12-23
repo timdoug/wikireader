@@ -228,7 +228,7 @@ def main():
     ap.add_argument("--emulator", default=ROOT / "emulator/wremu-kv260",
                     help="wremu-kv260, kv260/build/wremu-kv260-rtl for the "
                     "RTL core or kv260/build/linux-test for the full fabric")
-    ap.add_argument("--ram", type=int, help="guest MiB for linux-test")
+    ap.add_argument("--ram", type=int, help="guest MiB for wremu-kv260 or linux-test")
     ap.add_argument("--write-through", action="store_true",
                     help="use linux-test's write-through framebuffer")
     ap.add_argument("--drm-bench", action="store_true",

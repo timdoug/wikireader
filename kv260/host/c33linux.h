@@ -17,6 +17,9 @@ extern "C" {
 
 #define C33_GUEST_BASE		0x10000000u
 #define C33_SEGMENTS_MAX	16
+#define C33_RAM_MIN_MIB		16u
+#define C33_RAM_MAX_MIB		3072u
+#define C33_RAM_DEFAULT_MIB	2048u
 
 /* The framebuffer: 1024x768 r5g6b5, in the top 2 MiB of guest RAM. */
 #define C33_FRAMEBUFFER_SIZE	(2u << 20)
@@ -24,6 +27,20 @@ extern "C" {
 #define C33_FB_HEIGHT		768
 #define C33_FB_STRIDE		2048
 #define C33_SCANOUT_SIZE	(C33_FB_HEIGHT * C33_FB_STRIDE)
+
+/* The guest DTB and framebuffer move with the top of RAM. */
+static inline uint32_t c33_tree_address(uint32_t ram_size)
+{
+	return C33_GUEST_BASE + ram_size - (4u << 20);
+}
+
+static inline uint32_t c33_framebuffer_address(uint32_t ram_size)
+{
+	return C33_GUEST_BASE + ram_size - C33_FRAMEBUFFER_SIZE;
+}
+
+/* Parse the simulated machine's -m argument. Zero indicates an error. */
+unsigned int c33_parse_ram_mib(const char *s);
 
 /* The machine's register block (kv260/rtl/kv260_c33_linux.sv). */
 #define C33_REG_SIZE		0x10000u

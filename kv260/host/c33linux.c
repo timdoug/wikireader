@@ -114,9 +114,14 @@ static void put_be32(uint8_t *p, uint32_t v)
 	p[3] = v;
 }
 
-static uint32_t framebuffer_address(uint32_t ram_size)
+unsigned int c33_parse_ram_mib(const char *s)
 {
-	return C33_GUEST_BASE + ram_size - C33_FRAMEBUFFER_SIZE;
+	char *end;
+	unsigned long mib = strtoul(s, &end, 0);
+
+	if (*s < '0' || *s > '9' || *end || mib < C33_RAM_MIN_MIB || mib > C33_RAM_MAX_MIB)
+		return 0;
+	return mib;
 }
 
 /* Update existing cells in place. Older trees can lack the CPU node.
@@ -179,7 +184,7 @@ bool c33_patch_tree(uint8_t *fdt, size_t len, uint32_t ram_size, uint32_t cpu_hz
 					memory_set = true;
 				}
 				if (depth == framebuffer_depth)
-					put_be32(fdt + off, framebuffer_address(ram_size));
+					put_be32(fdt + off, c33_framebuffer_address(ram_size));
 			}
 			off += ((size_t)plen + 3) & ~(size_t)3;
 		} else if (token == 9) {	/* FDT_END */
@@ -199,9 +204,10 @@ bool c33_image_load(struct c33_image *image, const char *kernel, const char *tre
 	bool ok;
 
 	memset(image, 0, sizeof *image);
-	if (ram_size < (16u << 20) || ram_size > (2ull << 30) || (ram_size & 0xfffff)) {
-		snprintf(err, errlen, "guest RAM of %llu bytes is not 16 MiB-2 GiB in whole MiB",
-			 (unsigned long long)ram_size);
+	if (ram_size < (C33_RAM_MIN_MIB << 20) || ram_size > (C33_RAM_MAX_MIB << 20) ||
+	    (ram_size & 0xfffff)) {
+		snprintf(err, errlen, "guest RAM of %llu bytes must be %u-%u whole MiB",
+			 (unsigned long long)ram_size, C33_RAM_MIN_MIB, C33_RAM_MAX_MIB);
 		return false;
 	}
 	d = read_file(kernel, &len);
@@ -219,8 +225,8 @@ bool c33_image_load(struct c33_image *image, const char *kernel, const char *tre
 		snprintf(err, errlen, "cannot read %s (2 MiB at most)", tree);
 		return false;
 	}
-	image->tree_address = C33_GUEST_BASE + (uint32_t)ram_size - (4u << 20);
-	image->framebuffer = framebuffer_address((uint32_t)ram_size);
+	image->tree_address = c33_tree_address((uint32_t)ram_size);
+	image->framebuffer = c33_framebuffer_address((uint32_t)ram_size);
 	if (!c33_patch_tree(image->tree, image->tree_len, (uint32_t)ram_size, cpu_hz)) {
 		snprintf(err, errlen, "invalid device tree or missing memory range in %s", tree);
 		return false;

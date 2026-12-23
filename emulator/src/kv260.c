@@ -4,7 +4,7 @@
  * The machine is the C33 core with the S1C33E07 blocks the kernel uses at
  * their S1C33E07 addresses (A0 RAM with IVRAM joined to area 0, the
  * interrupt controller, the 16-bit timers, the watchdog, the clock
- * management unit and serial channel 0), 2 GiB of DDR at 0x10000000, and
+ * management unit and serial channel 0), DDR at 0x10000000, and
  * virtio-mmio devices served by kv260/virtio, the code the ARM-side daemon
  * runs on the board. Booting follows the board's loader protocol: the
  * kernel's ELF segments and a device tree go into DDR, and the core starts at
@@ -18,8 +18,8 @@
  *   0x00403000  virtio-mmio mouse      key input 1,  vector 21
  *   0x00404000  virtio-mmio RNG        port input 3, vector 19
  *   0x00410000  power register: 0x5555 powers off, 0x7777 restarts
- *   0x8fc00000  device tree
- *   0x8fe00000  framebuffer, 2 MiB
+ *   top-4 MiB  device tree
+ *   top-2 MiB  framebuffer, 2 MiB
  */
 #include <arpa/inet.h>
 #include <errno.h>
@@ -48,14 +48,11 @@
 #include "../../kv260/host/test-control.h"
 #include "../../kv260/virtio/virtio.h"
 
-#define KV_RAM		(2u << 30)
 #define KV_VIRTIO	0x00400000u
 #define KV_VIRTIO_STRIDE 0x1000u
 #define KV_POWER	0x00410000u
 #define KV_RTC		0x00411000u
-#define KV_DTB		0x8fc00000u
 #define KV_DTB_MAX	0x00200000u
-#define KV_FB		0x8fe00000u
 
 #define POWER_OFF	0x5555u
 #define POWER_RESTART	0x7777u
@@ -430,6 +427,7 @@ static void boot(const char *kernel, const uint8_t *dtb, size_t dtb_len)
 {
 	char err[256];
 	uint32_t entry;
+	uint32_t tree = c33_tree_address(mem.sdram_size);
 
 	mem_clear_ram(&mem);
 	mem_set_ivram_area0(&mem, true);
@@ -438,12 +436,12 @@ static void boot(const char *kernel, const uint8_t *dtb, size_t dtb_len)
 		fprintf(stderr, "error: %s\n", err);
 		exit(1);
 	}
-	memcpy(mem.sdram + (KV_DTB - SDRAM_BASE), dtb, dtb_len);
+	memcpy(mem.sdram + (tree - SDRAM_BASE), dtb, dtb_len);
 	c33_reset(&cpu, entry);
 	cpu.r[6] = C33_BOOT_FDT_MAGIC;
-	cpu.r[7] = KV_DTB;
+	cpu.r[7] = tree;
 	fprintf(stderr, "kv260: entry 0x%08x, device tree at 0x%08x (%zu bytes)\n",
-		entry, KV_DTB, dtb_len);
+		entry, tree, dtb_len);
 }
 
 /*
@@ -485,9 +483,10 @@ static void usage(const char *argv0)
 {
 	fprintf(stderr,
 		"usage: %s -k VMLINUX -d DTB [-b DISK] [-r] [-N] [-x] [-c] [-n INSNS]\n"
-		"       [-i FIFO]\n"
+		"       [-i FIFO] [-m MIB]\n"
 		"  -k  kernel ELF\n"
 		"  -d  flattened device tree\n"
+		"  -m  set guest RAM and resize the device tree (%u-%u MiB)\n"
 		"  -b  disk image for the virtio block device\n"
 		"  -r  open the disk read-only\n"
 		"  -N  user-mode network through slirp (10.0.2.0/24)\n"
@@ -500,7 +499,7 @@ static void usage(const char *argv0)
 		"      a keyboard or mouse input event, and \"s FILE\", which\n"
 		"      saves the framebuffer as a PPM\n"
 		"The console is stdin and stdout; Ctrl-] ends the run.\n",
-		argv0);
+		argv0, C33_RAM_MIN_MIB, C33_RAM_MAX_MIB);
 	exit(2);
 }
 
@@ -509,7 +508,7 @@ int main(int argc, char **argv)
 	const char *kernel = NULL, *dtb_path = NULL, *disk = NULL;
 	const char *control_path = NULL;
 	int control = -1, control_index = -1;
-	const struct kv_control ctl = { &keyboard, &mouse, framebuffer, KV_FB - SDRAM_BASE };
+	unsigned int ram_mib = 0;
 	bool readonly = false, network = false, extended = false;
 	bool core_time = false;
 	unsigned long long limit = 0;
@@ -526,7 +525,7 @@ int main(int argc, char **argv)
 	bool stdin_ready = false;
 	uint64_t uart_due = 0;
 
-	while ((opt = getopt(argc, argv, "k:d:b:rNxcn:i:")) != -1) {
+	while ((opt = getopt(argc, argv, "k:d:b:rNxcn:i:m:")) != -1) {
 		switch (opt) {
 		case 'k': kernel = optarg; break;
 		case 'd': dtb_path = optarg; break;
@@ -537,6 +536,11 @@ int main(int argc, char **argv)
 		case 'c': core_time = true; break;
 		case 'n': limit = strtoull(optarg, NULL, 0); break;
 		case 'i': control_path = optarg; break;
+		case 'm':
+			ram_mib = c33_parse_ram_mib(optarg);
+			if (!ram_mib)
+				usage(argv[0]);
+			break;
 		default: usage(argv[0]);
 		}
 	}
@@ -548,8 +552,11 @@ int main(int argc, char **argv)
 		return 1;
 	}
 
+	uint32_t ram_size = (ram_mib ? ram_mib : C33_RAM_DEFAULT_MIB) << 20;
+	const struct kv_control ctl = { &keyboard, &mouse, framebuffer,
+					c33_framebuffer_address(ram_size) - SDRAM_BASE };
 	model_init();
-	if (!mem_init_with_sdram(&mem, KV_RAM)) {
+	if (!mem_init_with_sdram(&mem, ram_size)) {
 		fprintf(stderr, "error: cannot allocate guest memory\n");
 		return 1;
 	}
@@ -558,9 +565,8 @@ int main(int argc, char **argv)
 	uart.itc = &itc;
 	cmu_attach(&mem, &cmu);
 	cmu_reset_state();
-	/* The software machine models a core running at MCLK. Keep the
-	   memory and framebuffer ranges supplied by its device tree. */
-	if (!c33_patch_tree(dtb, dtb_len, 0, cmu_mclk_hz(&cmu))) {
+	/* Without -m keep the memory ranges supplied by the device tree. */
+	if (!c33_patch_tree(dtb, dtb_len, ram_mib << 20, cmu_mclk_hz(&cmu))) {
 		fprintf(stderr, "error: invalid device tree in %s\n", dtb_path);
 		return 1;
 	}
