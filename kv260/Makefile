@@ -32,6 +32,9 @@ CLOCK_HZ ?= 140000000
 FPGA_OUT ?= /tmp/kv260-vivado/build
 FPGA_LINUX_OUT ?= /tmp/kv260-vivado/c33-linux
 LINUX_DTB ?= ../linux/artifacts/kv260-mmu/kv260.dtb
+LINUX_KERNEL ?= ../linux/artifacts/kv260-mmu/vmlinux
+LLVM_PROFDATA ?= $(if $(filter Darwin,$(shell uname -s)),xcrun llvm-profdata,llvm-profdata)
+PGO_CXX ?= clang++
 fpga: POST_ROUTE_GUARD_NS ?= 0
 fpga-linux: POST_ROUTE_GUARD_NS ?= 0.5
 
@@ -117,6 +120,9 @@ $(RTL_CPU): $(addprefix $(RTL_DIR)/,$(RTL_CPU_RTL)) $(RTL_CPU_OBJS) sim/rtl_cpu.
 # The C33 Linux machine's fabric with the ARM side played by
 # sim/linux_test.cpp, which takes wremu-kv260's command line.
 LINUX_TEST := $(BUILD)/linux-test
+LINUX_TRAIN := $(BUILD)/linux-test-train
+LINUX_PGO := $(BUILD)/linux-test-pgo
+LINUX_PROFILE := $(BUILD)/linux.profdata
 LINUX_RTL := c33_core.sv c33_mmu.sv wikireader_timer16.sv \
 	wikireader_itc.sv wikireader_reg_ram.sv boards/tang_primer_20k/ddr3_cache.sv
 LINUX_KV260_RTL := rtl/kv260_l2.sv rtl/kv260_linux_console.sv rtl/kv260_linux_io.sv rtl/kv260_c33_linux.sv
@@ -127,6 +133,8 @@ $(RTL_CPU_OBJ)/c33linux.o: host/c33linux.c host/c33linux.h Makefile | $(RTL_CPU_
 	$(CC) -O2 -g -Wall -Wextra -c $< -o $@
 
 linux-test: $(LINUX_TEST)
+.PHONY: linux-test-pgo
+linux-test-pgo: $(LINUX_PGO)
 
 test-window: $(LINUX_TEST) $(BUILD)/window-copy-test
 	$(BUILD)/window-copy-test
@@ -167,16 +175,32 @@ $(BUILD)/linux-config: FORCE | $(BUILD)
 	@config="$(LINUX_CLOCK_HZ) $(LINUX_CACHE_INDEX_BITS)"; \
 		test -f $@ && test "$$(cat $@)" = "$$config" || echo "$$config" > $@
 
-$(LINUX_TEST): $(addprefix $(RTL_DIR)/,$(LINUX_RTL)) $(LINUX_KV260_RTL) $(LINUX_C_OBJS) \
+# Train on the AXI window and early Linux boot without a guest disk.
+# Hitting the simulator's clock limit normally exits with status 1.
+$(LINUX_PROFILE): $(LINUX_TRAIN) $(LINUX_KERNEL) $(LINUX_DTB)
+	LLVM_PROFILE_FILE=$(BUILD)/window.profraw $(LINUX_TRAIN) --test-window
+	@status=0; LLVM_PROFILE_FILE=$(BUILD)/boot.profraw $(LINUX_TRAIN) -x -m 256 \
+		-k $(LINUX_KERNEL) -d $(LINUX_DTB) -n 9500000 </dev/null >$(BUILD)/train.log 2>&1 || status=$$?; \
+		test $$status = 1 && grep -F 'stopped (clock limit) after 9500000 clocks, 0 AXI errors' $(BUILD)/train.log \
+		|| { cat $(BUILD)/train.log >&2; exit 1; }
+	$(LLVM_PROFDATA) merge $(BUILD)/window.profraw $(BUILD)/boot.profraw -o $@
+
+$(LINUX_TRAIN): PROFILE_FLAGS := -fprofile-instr-generate
+$(LINUX_PGO): PROFILE_FLAGS := -fprofile-instr-use=$(abspath $(LINUX_PROFILE))
+$(LINUX_PGO): $(LINUX_PROFILE)
+# A new profile changes the compiled objects even when the RTL is identical.
+$(LINUX_TRAIN) $(LINUX_PGO): PROFILE_MAKE := -B CXX=$(PGO_CXX) LINK=$(PGO_CXX)
+
+$(LINUX_TEST) $(LINUX_TRAIN) $(LINUX_PGO): $(addprefix $(RTL_DIR)/,$(LINUX_RTL)) $(LINUX_KV260_RTL) $(LINUX_C_OBJS) \
 		sim/linux_test.cpp host/c33linux.h host/test-control.h $(BUILD)/linux-config Makefile | $(BUILD)
 	$(MAKE) -C $(RTL_DIR) build/c33_decode.svh
 	rm -f $@
 	cd $(RTL_DIR) && $(VERILATOR) --cc --exe --build -j $(VERILATOR_JOBS) \
-		--Mdir $(abspath $(BUILD))/verilated-linux --top-module kv260_c33_linux \
+		--Mdir $(abspath $(BUILD))/$(patsubst linux-test%,verilated-linux%,$(@F)) --top-module kv260_c33_linux \
 		-GCACHE_INDEX_BITS=$(LINUX_CACHE_INDEX_BITS) -GCLOCK_HZ=$(LINUX_CLOCK_HZ) \
-		-Ibuild -O3 -MAKEFLAGS OPT_FAST=-O3 -Wno-fatal -Wno-lint -Wno-style \
-		-CFLAGS "-I$(abspath virtio) -I$(abspath host)" \
-		-LDFLAGS "$(abspath $(LINUX_C_OBJS))" \
+		-Ibuild -O3 -MAKEFLAGS "OPT_FAST=-O3 $(PROFILE_MAKE)" -Wno-fatal -Wno-lint -Wno-style \
+		-CFLAGS "$(PROFILE_FLAGS) -I$(abspath virtio) -I$(abspath host)" \
+		-LDFLAGS "$(PROFILE_FLAGS) $(abspath $(LINUX_C_OBJS))" \
 		-o $(abspath $@) $(LINUX_RTL) $(addprefix $(abspath .)/,$(LINUX_KV260_RTL)) \
 		$(abspath sim/linux_test.cpp)
 

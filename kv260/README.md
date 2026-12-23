@@ -745,6 +745,21 @@ kv260/tools/mmu-test.py --disk root.img --emulator kv260/build/linux-test \
 	--ram 256 --timeout 10800
 ```
 
+For longer runs, `make -C kv260 linux-test-pgo` builds a faster
+`kv260/build/linux-test-pgo` alongside the regular simulator. Pass that
+path to `--emulator`. It needs Clang and a matching `llvm-profdata`
+(`xcrun llvm-profdata` on macOS). Override `PGO_CXX` and `LLVM_PROFDATA`
+to select another installation. The build profiles the window test and
+the first 9.5 million clocks of a diskless 256 MiB boot, then recompiles
+with the merged profile. It uses `vmlinux` and `kv260.dtb` from
+`linux/artifacts/kv260-mmu` by default. Set `LINUX_KERNEL` and
+`LINUX_DTB` to train on another build.
+
+On an 83,054,451-clock Linux run with fixed disk and entropy inputs,
+`wc`, gzip decompression, checksums and the user copy test, the optimized
+build took 69 host CPU seconds compared with 93 for the regular build.
+The console log and both simulator profiles matched byte for byte.
+
 `--test-window` holds the core in reset and checks 1, 2, 4, 8 and
 16-byte beats in FIXED, INCR and WRAP bursts. It checks reads and writes
 separately against full-width transfers. Both ports exercise byte strobes,
