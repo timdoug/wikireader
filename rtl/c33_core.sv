@@ -718,10 +718,13 @@ module c33_core #(
     wire [31:0] data_base = x_sprel ? sp : x_b;
     wire [1:0] data_low = data_base[1:0] + (x_postinc ? 2'd0 : x_imm[1:0]);
     wire x_copy = x_size == 3 && !x_store;
-    wire x_copyu = EXTENDED && x_copy && !x_insn[15];
+    reg x_copyu;
     wire copy_tail = x_copyu && |x_b[3:0];
-    wire [3:0] copy_dst_low = x_b[3:0] + x_a[3:0];
-    wire bad_line = x_copyu ? |copy_dst_low : |x_b[3:0] || (!x_store && |x_a[3:0]);
+    // A zero sum needs the opposite low nibble. At each bit the
+    // required carry is the OR of all lower source bits. Compare
+    // within a LUT per bit instead of putting a carry chain on traps.
+    wire [3:0] neg_source = x_b[3:0] ^ {|x_b[2:0], |x_b[1:0], x_b[0], 1'b0};
+    wire bad_line = (!x_copyu && |x_b[3:0]) || (!x_store && x_a[3:0] != neg_source);
     wire misaligned = x_cls == C_MEM && (x_size == 3 ? bad_line :
                                          (x_size != BYTE && data_low[0]) ||
                                          (x_size == WORD && data_low[1]));
@@ -1078,6 +1081,16 @@ module c33_core #(
                           (d_cls == C_STACK && d_push) || d_cls == C_BRK;
     wire [1:0] d_first_access = d_cls == C_BIT && !d_op[OP_BTST] ? ACC_RMW :
                                 d_store_access ? ACC_STORE : ACC_LOAD;
+    // Select access for the following step from the current one.
+    // This keeps the physical line-width check out of the next TLB
+    // bank. On the final step d_advance supplies the new access type.
+    wire follow_store = (xs == X_RUN && ((x_cls == C_MEM && !copy_tail) ||
+                         (x_cls == C_STACK && push) || x_cls == C_BRK || x_cls == C_BIT)) ||
+                        (xs == X_STACK && push) || xs == X_COPY_READ ||
+                        xs == X_COPY_TAIL || xs == X_FILL || xs == X_EXC0 ||
+                        xs == X_EXCP1 || xs == X_EXCPH || xs == X_EXC1;
+    wire [1:0] follow_access = xs == X_EXCP2 ? ACC_FETCH :
+                               follow_store ? ACC_STORE : ACC_LOAD;
     reg [1:0] ag_access;
     wire exception_step = xs == X_EXC0 || xs == X_EXC1 || xs == X_EXC2 ||
                           xs == X_EXCP1 || xs == X_EXCP2 || xs == X_EXCPH;
@@ -1698,14 +1711,7 @@ module c33_core #(
                 xs <= X_STOP;
             end else if (fire) begin
                 xs <= xs_next;
-                case (xs_next)
-                    X_FILL, X_COPY_WRITE, X_BRK1, X_EXC1, X_EXC2,
-                    X_EXCP1, X_EXCP2: ag_access <= ACC_STORE;
-                    X_STACK: ag_access <= push ? ACC_STORE : ACC_LOAD;
-                    X_BIT: ag_access <= x_op[OP_BTST] ? ACC_LOAD : ACC_STORE;
-                    X_EXCPH: ag_access <= ACC_FETCH;
-                    default: ag_access <= ACC_LOAD;
-                endcase
+                ag_access <= follow_access;
                 // A bit operation writes the same byte it just read.
                 if (!(xs == X_RUN && x_cls == C_BIT)) begin
                     ag_base <= step_base;
@@ -1909,6 +1915,7 @@ module c33_core #(
                 x_sub <= d_sub;
                 x_carry <= d_carry;
                 x_store <= d_store;
+                x_copyu <= EXTENDED && d_copyu_op;
                 x_postinc <= d_postinc;
                 x_sprel <= d_sprel;
                 x_signed <= d_signed;

@@ -172,12 +172,13 @@ module primer_ddr3_cache #(
                                        engine == E_PROBE ? next_line[INDEX_BITS-1:0] :
                                        engine == E_WRITE || claim_read ? fill_index :
                                        b_relook ? b_addr[INDEX_BITS+3:4] : d_addr[INDEX_BITS+3:4];
-    // Save the lines containing the first and last source bytes. The
-    // second line may be in a different physical page. An aligned
-    // source only needs copy_data, regardless of the old tail.
-    reg [127:0] copy_data, copy_tail;
+    // Rotate by words when saving the source and by bytes at the
+    // store. Both source fragments use the first address's word index.
+    reg [127:0] copy_data;
     reg [3:0] copy_offset;
-    wire [127:0] copy_aligned = 128'({copy_tail, copy_data} >> {copy_offset, 3'b0});
+    wire [1:0] copy_word = b_copy ? copy_offset[3:2] : b_addr[3:2];
+    wire [127:0] rotated = 128'({window_result, window_result} >> {copy_word, 5'b0});
+    wire [127:0] copy_aligned = 128'({copy_data, copy_data} >> {copy_offset[1:0], 3'b0});
     wire [3:0] store_lanes = (b_size == 0 ? 4'b0001 : b_size == 1 ? 4'b0011 : 4'b1111) << b_addr[1:0];
     wire [31:0] store_word = b_wdata << {b_addr[1:0], 3'b0};
     wire [127:0] store_data = b_window ? window_data : b_copy ? copy_aligned : {4{store_word}};
@@ -249,15 +250,20 @@ module primer_ddr3_cache #(
     // Keep the line through a destination page walk or a window access.
     // A window read must leave the saved data intact.
     assign window_result = load_forward ? load_data : b_line_data;
+    wire capture_copy = (load_done || load_forward) && b_size == 3 && !b_window;
     always @(posedge cpu_clk)
-        if ((load_done || load_forward) && b_size == 3 && !b_window) begin
-            if (b_copy)
-                copy_tail <= window_result;
-            else begin
-                copy_data <= window_result;
-                copy_offset <= b_addr[3:0];
-            end
-        end
+        if (capture_copy && !b_copy)
+            copy_offset <= b_addr[3:0];
+
+    // On the second read, replace only the bytes preceding the first
+    // source byte in the original layout. The rest belong to the head.
+    genvar lane;
+    generate for (lane = 0; lane < 16; lane = lane + 1) begin : copy_lane
+        wire [3:0] original = lane[3:0] + {copy_offset[3:2], 2'b0};
+        always @(posedge cpu_clk)
+            if (capture_copy && (!b_copy || original < copy_offset))
+                copy_data[8*lane +: 8] <= rotated[8*lane +: 8];
+    end endgenerate
     wire [31:0] b_word = load_forward ? load_data[{b_addr[3:2], 5'b0} +: 32] :
                                        b_line_data[{b_addr[3:2], 5'b0} +: 32];
     assign d_rdata = b_word >> {b_addr[1:0], 3'b0};
