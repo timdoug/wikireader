@@ -6,7 +6,7 @@
 	.balign 4
 memmove:
 	.cfi_startproc
-# Only a destination inside the source and above it needs to go backwards.
+/* Only a destination inside the source and above it needs to go backwards. */
 	ld.w	%r4,%r6
 	ld.w	%r5,%r6
 	sub	%r5,%r7
@@ -24,8 +24,8 @@ memmove:
 	ld.w	%r5,%r7
 	and	%r5,3
 	jrne	.Lshift
-# Keep the tail in r8. Step back two blocks after each forward
-# transfer so the pointers land at the start of the preceding block.
+/* Keep the tail in r8. Step back two blocks after each forward
+ * transfer so the pointers land at the start of the preceding block. */
 	ld.w	%r5,%r8
 	and	%r8,15
 	sub	%r5,%r8
@@ -33,7 +33,7 @@ memmove:
 	sub	%r7,16
 	sub	%r6,16
 	xld.w	%r14,32
-# Load the whole group before any store, even for a one-word overlap.
+/* Load the whole group before any store, even for a one-word overlap. */
 	.balign 4
 1:	ld.w	%r9,[%r7]+
 	ld.w	%r10,[%r7]+
@@ -82,21 +82,23 @@ memmove:
 .Lforward:
 	xjp	__c33_copy_forward
 
-# The source ends partway through an aligned word. Keep that word
-# until the next lower word arrives, then merge their adjacent bytes.
-# Each aligned load touches the source range, even at a guard page.
+/* The source ends partway through an aligned word. Keep that word
+ * until the next lower word arrives, then merge their adjacent bytes.
+ * Each aligned load touches the source range, even at a guard page. */
 .Lshift:
 	cmp	%r8,8
 	jrult	.Lbytes
 	sub	%r7,%r5
+#define BACKWARD
+#include "copy_shift.h"
 	ld.w	%r11,%r5
 	xsll	%r11,3
 	xld.w	%r12,32
 	sub	%r12,%r11
 	ld.w	%r9,[%r7]
-# Move four words at a time. Read the complete group before overwriting
-# any source bytes. r9 carries the high word into the next lower group.
-# r4 can serve as a temporary because r6 - r8 is the return value.
+/* Move four words at a time. Read the complete group before overwriting
+ * any source bytes. r9 carries the high word into the next lower group.
+ * r4 can serve as a temporary because r6 - r8 is the return value. */
 	cmp	%r8,16
 	jrult	.Lshift_tail
 	.balign 4
@@ -152,6 +154,6 @@ memmove:
 2:	ld.w	%r5,%r11
 	xsrl	%r5,3
 	add	%r7,%r5
-	jp	.Lbytes
+	xjp	.Lbytes
 	.cfi_endproc
 	.size memmove,.-memmove

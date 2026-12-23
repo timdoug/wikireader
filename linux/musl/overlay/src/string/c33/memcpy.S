@@ -1,5 +1,5 @@
-# Forward copy, also used by memmove when the destination is lower.
-# Keep r4 (the result) and the callee-saved registers out of the loop.
+/* Forward copy, also used by memmove when the destination is lower.
+ * Keep r4 (the result) and the callee-saved registers out of the loop. */
 	.cfi_sections .debug_frame
 	.text
 	.global memcpy
@@ -12,7 +12,7 @@ memcpy:
 __c33_copy_forward:
 	.cfi_startproc
 	ld.w	%r4,%r6
-# Check both offsets at once on the aligned path.
+/* Check both offsets at once on the aligned path. */
 	ld.w	%r5,%r6
 	or	%r5,%r7
 	and	%r5,3
@@ -31,14 +31,14 @@ __c33_copy_forward:
 	ld.w	[%r6]+,%r11
 	ld.w	[%r6]+,%r12
 	.endm
-# A single 16-byte copy falls through without starting a loop.
+/* A single 16-byte copy falls through without starting a loop. */
 	copy_block
 	ret
 .Llarge:
-# Amortize the loop branch over a whole 64-byte cache line.
+/* Amortize the loop branch over a whole 64-byte cache line. */
 	xcmp	%r8,64
 	jrult	.Lsmall
-# Keep the tail in r8 and count the bulk transfer down to zero.
+/* Keep the tail in r8 and count the bulk transfer down to zero. */
 	ld.w	%r5,%r8
 	xand	%r8,63
 	sub	%r5,%r8
@@ -95,21 +95,22 @@ __c33_copy_forward:
 	and	%r5,3
 	jreq	.Laligned
 
-# Different word offsets. The two source words enclosing the next
-# four bytes are aligned, even at a page boundary. Carry the second
-# word into the next iteration in r9.
+/* Different word offsets. The two source words enclosing the next
+ * four bytes are aligned, even at a page boundary. Carry the second
+ * word into the next iteration in r9. */
 .Lshift:
 	cmp	%r8,8
 	jrult	.Lbytes
 	sub	%r7,%r5
+#include "copy_shift.h"
 	ld.w	%r11,%r5
 	xsll	%r11,3
 	xld.w	%r12,32
 	sub	%r12,%r11
 	ld.w	%r9,[%r7]+
-# Load all four words before the first store. Even a miss on the
-# next source line then leaves all four stores close enough together
-# for the write buffer to combine them on a line-aligned destination.
+/* Load all four words before the first store. Even a miss on the
+ * next source line then leaves all four stores close enough together
+ * for the write buffer to combine them on a line-aligned destination. */
 	cmp	%r8,16
 	jrult	.Lshift_tail
 	.balign 4
@@ -156,7 +157,7 @@ __c33_copy_forward:
 2:	sub	%r7,4
 	xsrl	%r11,3
 	add	%r7,%r11
-	jp	.Lbytes
+	xjp	.Lbytes
 	.cfi_endproc
 	.size memcpy,.-memcpy
 	.size __c33_copy_forward,.-__c33_copy_forward

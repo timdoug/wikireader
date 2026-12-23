@@ -1,0 +1,1 @@
+#define HWCAP_C33_ALIGN 1
