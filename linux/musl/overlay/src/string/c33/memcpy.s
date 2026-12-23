@@ -12,19 +12,16 @@ memcpy:
 __c33_copy_forward:
 	.cfi_startproc
 	ld.w	%r4,%r6
-	cmp	%r8,4
-	jrult	.Lbytes
+# Check both offsets at once on the aligned path.
 	ld.w	%r5,%r6
+	or	%r5,%r7
 	and	%r5,3
-	jrne	.Lalign
+	jrne	.Lunaligned
 .Laligned:
-	ld.w	%r5,%r7
-	and	%r5,3
-	jrne	.Lshift
 	cmp	%r8,16
 	jrult	.Lwords
-	.balign 4
-.Lblock:
+	jrugt	.Llarge
+	.macro	copy_block
 	ld.w	%r9,[%r7]+
 	ld.w	%r10,[%r7]+
 	ld.w	%r11,[%r7]+
@@ -33,9 +30,29 @@ __c33_copy_forward:
 	ld.w	[%r6]+,%r10
 	ld.w	[%r6]+,%r11
 	ld.w	[%r6]+,%r12
+	.endm
+# A single 16-byte copy falls through without starting a loop.
+	copy_block
+	ret
+.Llarge:
+# Amortize the loop branch over a whole 64-byte cache line.
+	xcmp	%r8,64
+	jrult	.Lsmall
+	.balign 4
+1:
+	.rept	4
+	copy_block
+	.endr
+	xsub	%r8,64
+	xcmp	%r8,64
+	jruge	1b
+.Lsmall:
+	cmp	%r8,16
+	jrult	.Lwords
+1:	copy_block
 	sub	%r8,16
 	cmp	%r8,16
-	jruge	.Lblock
+	jruge	1b
 .Lwords:
 	cmp	%r8,4
 	jrult	.Lbytes
@@ -53,6 +70,12 @@ __c33_copy_forward:
 	jrne	1b
 2:	ret
 
+.Lunaligned:
+	cmp	%r8,4
+	jrult	.Lbytes
+	ld.w	%r5,%r6
+	and	%r5,3
+	jreq	.Lsource
 .Lalign:
 	ld.ub	%r9,[%r7]+
 	sub	%r8,1
@@ -60,7 +83,10 @@ __c33_copy_forward:
 	add	%r5,1
 	cmp	%r5,4
 	jrne	.Lalign
-	jp	.Laligned
+.Lsource:
+	ld.w	%r5,%r7
+	and	%r5,3
+	jreq	.Laligned
 
 # Different word offsets. The two source words enclosing the next
 # four bytes are aligned, even at a page boundary. Carry the second

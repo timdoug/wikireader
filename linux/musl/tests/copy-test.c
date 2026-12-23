@@ -66,8 +66,16 @@ int main(void)
 		check(p, page, page - n, 0, n, 0);
 		check(p, page, page - n, 0, n, 0x1a5);
 	}
-	check(p, page, 4, 0, page - 4, 0);
-	check(p, page, 0, 1, page - 1, 0);
+	/* Put overlapping moves between two guards. Vary both the distance
+	 * and the end alignment, including an exact fit against each guard. */
+	for (size_t d = 1; d <= 17; d++) {
+		for (size_t a = 0; a < 4; a++) {
+			check(p, page, d, 0, page - d - a, 0);
+			check(p, page, 0, d, page - d - a, 0);
+			check(p, page, d + a, a, page - d - a, 0);
+			check(p, page, a, d + a, page - d - a, 0);
+		}
+	}
 	check(p, page, 0, 0, page, 0x100);
 	puts("COPY PASS");
 	return 0;
