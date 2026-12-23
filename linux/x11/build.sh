@@ -30,7 +30,7 @@ if [ "$target" = c33mmu-linux-musl ]; then
     "${tool}gcc" --sysroot="$staging" -O2 -Wall -Wextra -Werror \
         -I"$staging/usr/include/pixman-1" "$root/linux/x11/pix-bench.c" \
         -L"$staging/usr/lib" -Wl,-rpath-link,"$staging/usr/lib" \
-        -lpixman-1 -o "$out/pix-bench"
+        -pthread -lpixman-1 -o "$out/pix-bench"
     "${tool}gcc" --sysroot="$staging" -O2 -Wall -Wextra -Werror \
         -I"$staging/usr/include/libdrm" "$root/linux/x11/drm-bench.c" \
         -L"$staging/usr/lib" -Wl,-rpath-link,"$staging/usr/lib" \

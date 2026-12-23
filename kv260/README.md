@@ -853,6 +853,22 @@ page. The viewport hashes matched across all 12 page and scroll
 positions compared. The last visible update on the 480-comment
 page still took about ten seconds.
 
+In a fresh Xorg session even the small image descriptors around the
+source and destination Pictures could trigger a 4 KiB map and unmap
+per glyph run. On C33, Pixman keeps up to four finalized descriptors
+per thread. It still releases the pixels and runs the client's destroy
+callback at the last unref. The descriptors live on the heap so a live
+image can outlast its creator. `pix-bench` checks 576 such allocations,
+including a final unref on a different thread.
+
+With PC sampling enabled, two fresh sessions with the previous library
+spent 50.7 and 51.2 ms of Xorg CPU time per Page Down on the 32-comment
+fixture. The two intervening sessions with reuse enabled took 37.1 and
+36.9 ms. These are medians of 70 events per session. Mapping and
+unmapping 4 KiB pages accounted for 256 and 259 samples in the two
+original sessions after loading. Neither updated run hit those calls.
+Already warm sessions can see a much smaller difference.
+
 The same build produces `move-bench`. Run it with `DISPLAY=:0` on the
 desktop or as the only client with `startx /move-bench`. It moves a
 patterned child inside a fixed, unmanaged window. This isolates Xorg's

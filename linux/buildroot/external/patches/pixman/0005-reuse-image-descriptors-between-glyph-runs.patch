@@ -1,0 +1,117 @@
+Subject: [PATCH] pixman: reuse a few image descriptors per C33 thread
+
+Xorg wraps both Pictures for each glyph run. On the C33 desktop these
+short-lived allocations can repeatedly map and release the last page
+in their size class. Keep up to four fully finalized descriptors on
+each thread and release them at thread exit. Pixels, clip regions,
+references and client cleanup still follow the ordinary lifetime.
+
+diff --git a/pixman/pixman-image.c b/pixman/pixman-image.c
+--- a/pixman/pixman-image.c
++++ b/pixman/pixman-image.c
+@@ -28,6 +28,9 @@
+ #include <stdio.h>
+ #include <string.h>
+ #include <assert.h>
++#ifdef __c33mmu__
++#include <pthread.h>
++#endif
+ 
+ #include "pixman-private.h"
+ 
+@@ -178,10 +181,79 @@
+     return FALSE;
+ }
+ 
++#ifdef __c33mmu__
++/* Xorg creates and releases a pair of images per glyph run. If the
++ * allocator's last page empties on each pair, the mapping syscalls
++ * can cost more than the draw. Keep just the recycled descriptors.
++ * A live image may outlast its creator or be unref'd on another thread,
++ * so the descriptors themselves must remain ordinary heap objects.
++ */
++enum { POOL_CAPACITY = 4 };
++
++typedef struct
++{
++    unsigned count;
++    pixman_image_t *images[POOL_CAPACITY];
++} image_pool_t;
++
++static pthread_key_t pool_key;
++static pthread_once_t pool_once = PTHREAD_ONCE_INIT;
++static int pool_ready;
++
++static void
++destroy_pool (void *data)
++{
++    image_pool_t *pool = data;
++
++    while (pool->count)
++	free (pool->images[--pool->count]);
++    free (pool);
++}
++
++static void
++init_pool (void)
++{
++    pool_ready = (pthread_key_create (&pool_key, destroy_pool) == 0);
++}
++
++static image_pool_t *
++get_pool (void)
++{
++    image_pool_t *pool;
++
++    if (pthread_once (&pool_once, init_pool) || !pool_ready)
++	return NULL;
++
++    pool = pthread_getspecific (pool_key);
++    if (!pool)
++    {
++	pool = malloc (sizeof (*pool));
++	if (!pool)
++	    return NULL;
++	pool->count = 0;
++	if (pthread_setspecific (pool_key, pool))
++	{
++	    free (pool);
++	    return NULL;
++	}
++    }
++    return pool;
++}
++#endif
++
+ pixman_image_t *
+ _pixman_image_allocate (void)
+ {
+-    pixman_image_t *image = malloc (sizeof (pixman_image_t));
++    pixman_image_t *image;
++
++#ifdef __c33mmu__
++    image_pool_t *pool = get_pool ();
++
++    if (pool && pool->count)
++	image = pool->images[--pool->count];
++    else
++#endif
++	image = malloc (sizeof (pixman_image_t));
+ 
+     if (image)
+ 	_pixman_image_init (image);
+@@ -210,7 +282,13 @@
+ {
+     if (_pixman_image_fini (image))
+     {
+-	free (image);
++#ifdef __c33mmu__
++	image_pool_t *pool = get_pool ();
++	if (pool && pool->count < POOL_CAPACITY)
++	    pool->images[pool->count++] = image;
++	else
++#endif
++	    free (image);
+ 	return TRUE;
+     }
+ 

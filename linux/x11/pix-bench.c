@@ -3,6 +3,7 @@
  * including clipping, padding, partial opacity, repeated and changing pixels. */
 #define _POSIX_C_SOURCE 200809L
 #include <pixman.h>
+#include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -338,6 +339,50 @@ static int fills(void)
     return 0;
 }
 
+/* A descriptor may cross threads, including outliving the thread that
+ * allocated it. Client callbacks and pixel storage still belong to each
+ * individual image even when a later draw reuses its descriptor. */
+static void destroyed(pixman_image_t *image, void *data)
+{
+    int *count = data;
+    if (!pixman_image_get_data(image)) abort();
+    ++*count;
+}
+
+static void *make_images(void *data)
+{
+    pixman_image_t *images[9];
+    for (int round = 0; round < 8; ++round) {
+        for (int i = 0; i < 9; ++i) {
+            images[i] = pixman_image_create_bits(PIXMAN_a8r8g8b8, 1 + i, 2, NULL, 0);
+            if (!images[i] || pixman_image_get_destroy_data(images[i])) abort();
+            pixman_image_set_destroy_function(images[i], destroyed, data);
+            *pixman_image_get_data(images[i]) = 0xff765432 + i;
+        }
+        if (round == 7) pixman_image_ref(images[3]);
+        for (int i = 0; i < 9; ++i)
+            if (!!pixman_image_unref(images[i]) != (round != 7 || i != 3)) abort();
+    }
+    return images[3];
+}
+
+static int lifetimes(void)
+{
+    for (int i = 0; i < 8; ++i) {
+        pthread_t thread;
+        int count = 0;
+        void *result;
+        if (pthread_create(&thread, NULL, make_images, &count) ||
+            pthread_join(thread, &result)) return 1;
+        pixman_image_t *image = result;
+        if (count != 71 || pixman_image_get_width(image) != 4 ||
+            *pixman_image_get_data(image) != 0xff765435 ||
+            !pixman_image_unref(image) || count != 72) return 1;
+    }
+    puts("Checked 576 image lifetimes across threads");
+    return 0;
+}
+
 int main(void)
 {
     pixman_image_t *m = pixman_image_create_bits(PIXMAN_a8, W, H, (uint32_t *)mask, W);
@@ -353,5 +398,5 @@ int main(void)
         pixman_image_unref(dst);
     }
     pixman_image_unref(m);
-    return stems() || masks() || glyphs() || fills();
+    return stems() || masks() || glyphs() || fills() || lifetimes();
 }
