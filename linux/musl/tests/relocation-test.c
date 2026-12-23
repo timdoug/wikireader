@@ -7,6 +7,7 @@
  * .eh_frame holds PC-relative offsets there, and the dynamic linker stores
  * relocated words with word stores, so each pair is word-aligned. */
 #include <stdio.h>
+#include <stdint.h>
 #include <string.h>
 
 #ifdef __FDPIC__
@@ -15,6 +16,14 @@
 #else
 #define PAIR ".long puts,missing_function\n"
 #define STRIDE 8
+
+/* Consecutive R_C33_32 relocations can share a symbol resolution.
+ * Each destination still gets its own addend, even for a weak symbol. */
+extern const uintptr_t repeated[];
+__asm__(".weak missing_function\n.section .data\n.balign 4\n"
+        ".global repeated\nrepeated:\n"
+        ".long puts,puts+4,puts-8,puts+1\n"
+        ".long missing_function,missing_function+16\n.text\n");
 #endif
 
 extern void missing_function(void) __attribute__((weak));
@@ -25,6 +34,13 @@ __asm__(".weak missing_function\n.section .data\n.balign 4\n"
 
 int main(void)
 {
+#ifndef __FDPIC__
+        uintptr_t base = (uintptr_t)puts;
+        if (repeated[0] != base || repeated[1] != base + 4 ||
+            repeated[2] != base - 8 || repeated[3] != base + 1 ||
+            repeated[4] != 0 || repeated[5] != 16)
+                return 1;
+#endif
         for (unsigned i = 0; i < 4; i++) {
                 int (*function)(const char *);
                 void (*missing)(void);

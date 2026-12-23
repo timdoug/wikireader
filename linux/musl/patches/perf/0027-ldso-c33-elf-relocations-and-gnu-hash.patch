@@ -1,0 +1,110 @@
+Subject: [PATCH] ldso: shorten C33 MMU relocation and GNU hash lookup
+
+Apply the leading DT_RELACOUNT block with one load bias on C33 ELF.
+ld.so already applied its own block at startup. In the general pass
+reuse the result of one R_C33_32 lookup for consecutive relocations
+with the same r_info, keeping each offset and signed addend. GCC emits
+long runs of references to __stack_chk_guard.
+
+C33 lacks hardware division. For a GNU hash table with n buckets,
+precompute floor((2^32 - 1) / n) once per DSO. Its difference from
+2^32 / n is at most one, so the high word of the product with a
+32-bit hash underestimates the quotient by at most one. One compare
+and conditional subtraction yield the exact bucket even for n = 1.
+
+diff --git a/ldso/dynlink.c b/ldso/dynlink.c
+--- a/ldso/dynlink.c
++++ b/ldso/dynlink.c
+@@ -81,6 +81,9 @@
+ 	Sym *syms;
+ 	Elf_Symndx *hashtab;
+ 	uint32_t *ghashtab;
++#if GNU_HASH_RECIPROCAL
++	uint32_t bucket_recip;
++#endif
+ 	int16_t *versym;
+ 	char *strings;
+ 	struct dso *syms_next, *lazy_next;
+@@ -364,7 +367,16 @@
+ {
+ 	uint32_t nbuckets = hashtab[0];
+ 	uint32_t *buckets = hashtab + 4 + hashtab[2]*(sizeof(size_t)/4);
++#if GNU_HASH_RECIPROCAL
++	if (!nbuckets) return 0;
++	/* The high product is the quotient or one less, so the remainder
++	 * needs at most one subtraction. */
++	uint32_t q = (uint64_t)h1 * dso->bucket_recip >> 32;
++	uint32_t r = h1 - q * nbuckets;
++	uint32_t i = buckets[r < nbuckets ? r : r - nbuckets];
++#else
+ 	uint32_t i = buckets[h1 % nbuckets];
++#endif
+ 
+ 	if (!i) return 0;
+ 
+@@ -479,6 +491,7 @@
+ 
+ static void do_relocs(struct dso *dso, size_t *rel, size_t rel_size, size_t stride)
+ {
++	if (!rel_size) return;
+ 	unsigned char *base = dso->base;
+ 	Sym *syms = dso->syms;
+ 	char *strings = dso->strings;
+@@ -586,6 +599,17 @@
+ 			store_word(reloc_addr, sym_val + addend);
+ #else
+ 			*reloc_addr = sym_val + addend;
++#if DL_C33_RELA
++			/* Nearby functions often refer to the same extern. Each
++			 * reference has its own destination and addend. */
++			if (type == REL_SYMBOLIC && stride == 3) {
++				while (rel_size >= 6*sizeof(size_t) && rel[4] == rel[1]) {
++					rel += 3;
++					rel_size -= 3*sizeof(size_t);
++					*(size_t *)laddr(dso, rel[0]) = sym_val + rel[2];
++				}
++			}
++#endif
+ #endif
+ 			break;
+ 		case REL_USYMBOLIC:
+@@ -1149,8 +1173,13 @@
+ 		p->rpath_orig = p->strings + dyn[DT_RUNPATH];
+ 	if (dyn[0]&(1<<DT_PLTGOT))
+ 		p->got = laddr(p, dyn[DT_PLTGOT]);
+-	if (search_vec(p->dynv, dyn, DT_GNU_HASH))
++	if (search_vec(p->dynv, dyn, DT_GNU_HASH)) {
+ 		p->ghashtab = laddr(p, *dyn);
++#if GNU_HASH_RECIPROCAL
++		uint32_t n = p->ghashtab[0];
++		p->bucket_recip = n ? UINT32_MAX / n : 0;
++#endif
++	}
+ 	if (search_vec(p->dynv, dyn, DT_VERSYM))
+ 		p->versym = laddr(p, *dyn);
+ }
+@@ -1551,6 +1580,15 @@
+ 	for (; n; n--, rel+=3)
+ 		store_word(laddr(p, rel[0]), (size_t)laddr_held(p, rel[2]));
+ }
++#elif DL_C33_RELA
++/* Text and data share a load bias on C33 ELF. Each RELA entry carries
++ * both the destination offset and the addend. */
++static void do_relative_relocs(struct dso *p, size_t *rel, size_t n)
++{
++	size_t base = (size_t)p->base;
++	for (; n; n--, rel+=3)
++		*(size_t *)(base + rel[0]) = base + rel[2];
++}
+ #endif
+ 
+ #if FDPIC_LAZY_PLT
+@@ -1633,7 +1671,7 @@
+ 		do_relocs(p, laddr(p, dyn[DT_JMPREL]), dyn[DT_PLTRELSZ],
+ 			2+(dyn[DT_PLTREL]==DT_RELA));
+ 		do_relocs(p, laddr(p, dyn[DT_REL]), dyn[DT_RELSZ], 2);
+-#if FDPIC_ADDEND_RELATIVE
++#if FDPIC_ADDEND_RELATIVE || DL_C33_RELA
+ 		size_t *rela = laddr(p, dyn[DT_RELA]), relasz = dyn[DT_RELASZ];
+ 		size_t relcount = 0;
+ 		search_vec(p->dynv, &relcount, DT_RELACOUNT);

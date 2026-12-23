@@ -101,10 +101,23 @@ in wremu (`runtime-bench.py --argument "--single --spawn /usr/bin/xeyes"`):
 | all but lazy binding | +18% | +20% |
 | all four, `LD_BIND_NOW=1` | 65 ms | 802 ms |
 
-Two more were measured and dropped: GNU hash buckets by a reciprocal
-instead of a divide, and a two-segment module's addresses in one
-comparison.  Neither showed a gain, alone or in the set; the set without
-them is as fast.
+On FDPIC, computing GNU hash buckets by a reciprocal and translating
+two-segment addresses with one comparison didn't improve the timings.
+
+The KV260 MMU image uses ordinary ELF. Patch 0027 applies the initial
+`DT_RELACOUNT` entries with a single load bias and reuses a symbol lookup
+across consecutive `R_C33_32` entries with identical `r_info`. The offset
+and addend still come from each relocation. This image also benefits
+from precomputing a reciprocal once per GNU hash table. The C33 can then
+select the bucket with a multiply and one correction.
+
+In Verilator at 140 MHz, `runtime-bench` took 10.12 ms per
+spawn/exec/wait of BusyBox `/bin/true` before the patch and 8.57 ms with
+it installed as libc. Both runs used the same kernel, BusyBox, 256 MiB
+guest RAM and the string routines at `c7708fef`. In a separate boot that
+invoked each loader directly to run `/bin/busybox true`, one warmup and
+12 measured launches per loader took 10.08 ms originally, 9.47 ms with
+the relative pass alone and 9.21 ms with reciprocal lookup alone.
 
 The allocator is musl's default, `mallocng`. Without an MMU it has no
 `brk` and maps its memory, and it gives back what a process frees, which
