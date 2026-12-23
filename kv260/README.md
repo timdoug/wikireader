@@ -593,6 +593,20 @@ kv260/tools/x11-test.py --emulator kv260/build/linux-test --core-time \
     --ram 256 --write-through --timeout 12600
 ```
 
+The C33 MMU build of `linux/x11/build.sh` also produces `tile-bench`.
+Run it on a 16-bit display, or install it as `/tile` with
+`guest-run.py` on a console image and run `startx /tile`. It fills a
+1024×768 pixmap with a 4×4 tile, the size of Xorg's root weave.
+Each timed fill includes `XSync`. The program reports the best of three
+fills after a warmup, then checks pixels, rotated origins and untouched
+borders outside the timed interval.
+
+In the 190 MHz RTL model, changing Xorg to repeat two words per
+scanline cut this fill from 96.421 ms to 5.479 ms. Xorg still uses
+the general blit path for partial words, masked writes and other
+raster operations. The [board measurements](../linux/musl/bench/README.md#kv260-hardware)
+include the other changes since 140 MHz.
+
 Add `--drm-bench` to the command above to time the guest's simpledrm
 updates on a console image with X stopped. The ELF build of
 `linux/x11/build.sh` includes `drm-bench`. It sets a 1024×768 RGB565

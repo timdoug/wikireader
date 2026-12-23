@@ -17,6 +17,9 @@ mkdir -p "$out"
     -Wl,-rpath-link,"$staging/usr/lib" -lX11 -o "$out/window-check"
 if [ "$target" = c33mmu-linux-musl ]; then
     "${tool}gcc" --sysroot="$staging" -O2 -Wall -Wextra -Werror \
+        "$root/linux/x11/tile-bench.c" -L"$staging/usr/lib" \
+        -Wl,-rpath-link,"$staging/usr/lib" -lX11 -o "$out/tile-bench"
+    "${tool}gcc" --sysroot="$staging" -O2 -Wall -Wextra -Werror \
         -I"$staging/usr/include/libdrm" "$root/linux/x11/drm-bench.c" \
         -L"$staging/usr/lib" -Wl,-rpath-link,"$staging/usr/lib" \
         -ldrm -o "$out/drm-bench"

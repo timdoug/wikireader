@@ -1,0 +1,58 @@
+Subject: [PATCH] fb: repeat two-word tiles in scanline order
+
+The 4 by 4 background at 16 bpp takes 196608 separate eight-byte
+copies on a 1024 by 768 screen. For an opaque, word-aligned fill,
+read each pair once per scanline and stream the repeated pattern to
+the destination. Keep the existing fbBlt path for partial words,
+other tile widths, masks and raster operations.
+
+diff --git a/fb/fbtile.c b/fb/fbtile.c
+--- a/fb/fbtile.c
++++ b/fb/fbtile.c
+@@ -115,6 +115,46 @@
+     int x, y;
+ 
+     modulus(-yRot, tileHeight, tileY);
++    /*
++     * A 4 x 4 tile at 16 bpp repeats two words per row. Load them
++     * once instead of calling fbBlt for every copy of the tile.
++     */
++    if (tileWidth == 2 * FB_UNIT && width > tileWidth &&
++        alu == GXcopy && pm == FB_ALLONES && !((dstX | xRot | width) & FB_MASK)) {
++        modulus(dstX - xRot, tileWidth, tileX);
++        tileX >>= FB_SHIFT;
++        for (y = 0; y < height; y++) {
++            FbBits *row = tile + tileY * tileStride;
++            FbBits a = READ(row + tileX);
++            FbBits b = READ(row + (tileX ^ 1));
++            FbBits *out = dst + y * dstStride + (dstX >> FB_SHIFT);
++            int n = width >> FB_SHIFT;
++
++            while (n >= 8) {
++                WRITE(out + 0, a);
++                WRITE(out + 1, b);
++                WRITE(out + 2, a);
++                WRITE(out + 3, b);
++                WRITE(out + 4, a);
++                WRITE(out + 5, b);
++                WRITE(out + 6, a);
++                WRITE(out + 7, b);
++                out += 8;
++                n -= 8;
++            }
++            while (n >= 2) {
++                WRITE(out++, a);
++                WRITE(out++, b);
++                n -= 2;
++            }
++            if (n)
++                WRITE(out, a);
++            if (++tileY == tileHeight)
++                tileY = 0;
++        }
++        return;
++    }
++
+     y = 0;
+     while (height) {
+         h = tileHeight - tileY;
