@@ -6,6 +6,7 @@
 #include <sched.h>
 #include <semaphore.h>
 #include <stdio.h>
+#include <time.h>
 
 #define THREADS 4
 #define ROUNDS 4000
@@ -23,6 +24,39 @@ static void check(int ok, const char *what)
 		printf("PTHREAD FAIL %s\n", what);
 		fails++;
 	}
+}
+
+static void mutex_types(void)
+{
+	pthread_mutexattr_t attr;
+	pthread_mutex_t m;
+	struct timespec past = {0};
+
+	check(!pthread_mutexattr_init(&attr), "mutex attributes");
+	check(!pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_NORMAL), "normal type");
+	check(!pthread_mutex_init(&m, &attr), "normal init");
+	check(!pthread_mutex_lock(&m), "normal lock");
+	check(pthread_mutex_timedlock(&m, &past) == ETIMEDOUT, "normal timeout");
+	check(!pthread_mutex_unlock(&m), "unlock after timeout");
+	check(!pthread_mutex_trylock(&m), "relock after timeout");
+	check(!pthread_mutex_unlock(&m), "unlock after trylock");
+	check(!pthread_mutex_destroy(&m), "normal destroy");
+
+	check(!pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_ERRORCHECK), "errorcheck type");
+	check(!pthread_mutex_init(&m, &attr), "errorcheck init");
+	check(!pthread_mutex_lock(&m), "errorcheck lock");
+	check(pthread_mutex_lock(&m) == EDEADLK, "errorcheck relock");
+	check(!pthread_mutex_unlock(&m), "errorcheck unlock");
+	check(pthread_mutex_unlock(&m) == EPERM, "errorcheck double unlock");
+	check(!pthread_mutex_destroy(&m), "errorcheck destroy");
+
+	check(!pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_RECURSIVE), "recursive type");
+	check(!pthread_mutex_init(&m, &attr), "recursive init");
+	check(!pthread_mutex_lock(&m) && !pthread_mutex_lock(&m), "recursive lock");
+	check(!pthread_mutex_unlock(&m) && !pthread_mutex_unlock(&m), "recursive unlock");
+	check(pthread_mutex_unlock(&m) == EPERM, "recursive extra unlock");
+	check(!pthread_mutex_destroy(&m), "recursive destroy");
+	check(!pthread_mutexattr_destroy(&attr), "destroy mutex attributes");
 }
 
 static void *adder(void *arg)
@@ -91,6 +125,7 @@ int main(void)
 {
 	pthread_t t[THREADS];
 
+	mutex_types();
 	for (long i = 0; i < THREADS; i++)
 		check(pthread_create(&t[i], NULL, adder, (void *)i) == 0, "create");
 	errno = 7;

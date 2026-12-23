@@ -1,0 +1,68 @@
+Subject: [PATCH] thread: shorten the normal mutex paths on C33 MMU
+
+Use an acquire compare-exchange for normal locks and a release
+exchange for private normal unlocks. Each operation needs one fence
+on this core. The generic sequentially consistent atomics emit two,
+and each fence drains the instruction queue.
+
+Keep the common unlock out of the owner checks and robust list
+handling. Read the waiter count before releasing the lock, and wake
+on either a nonzero count or a negative previous lock word, as in
+the generic code. Keep spin limits and the shared unlock path intact.
+
+diff --git a/src/thread/pthread_mutex_lock.c b/src/thread/pthread_mutex_lock.c
+--- a/src/thread/pthread_mutex_lock.c
++++ b/src/thread/pthread_mutex_lock.c
+@@ -2,9 +2,19 @@
+ 
+ int __pthread_mutex_lock(pthread_mutex_t *m)
+ {
++#ifdef __c33mmu__
++	/* A failed strong CAS leaves the observed nonzero word in old. */
++	if ((m->_m_type&15) == PTHREAD_MUTEX_NORMAL) {
++		int old = 0;
++		__atomic_compare_exchange_n(&m->_m_lock, &old, EBUSY, 0,
++			__ATOMIC_ACQUIRE, __ATOMIC_RELAXED);
++		if (!old) return 0;
++	}
++#else
+ 	if ((m->_m_type&15) == PTHREAD_MUTEX_NORMAL
+ 	    && !a_cas(&m->_m_lock, 0, EBUSY))
+ 		return 0;
++#endif
+ 
+ 	return __pthread_mutex_timedlock(m, 0);
+ }
+diff --git a/src/thread/pthread_mutex_unlock.c b/src/thread/pthread_mutex_unlock.c
+--- a/src/thread/pthread_mutex_unlock.c
++++ b/src/thread/pthread_mutex_unlock.c
+@@ -1,6 +1,10 @@
+ #include "pthread_impl.h"
+ 
++#ifdef __c33mmu__
++static __attribute__((noinline)) int unlock_slow(pthread_mutex_t *m)
++#else
+ int __pthread_mutex_unlock(pthread_mutex_t *m)
++#endif
+ {
+ 	pthread_t self;
+ 	int waiters = m->_m_waiters;
+@@ -49,4 +53,18 @@
+ 	return 0;
+ }
+ 
++#ifdef __c33mmu__
++int __pthread_mutex_unlock(pthread_mutex_t *m)
++{
++	if (m->_m_type) return unlock_slow(m);
++	/* After release a new owner can destroy the mutex. */
++	int waiters = m->_m_waiters;
++	int cont = __atomic_exchange_n(&m->_m_lock, 0, __ATOMIC_RELEASE);
++	/* Fold the sign bit into the count for one branch. */
++	if ((unsigned)waiters | ((unsigned)cont >> 31))
++		__wake(&m->_m_lock, 1, FUTEX_PRIVATE);
++	return 0;
++}
++#endif
++
+ weak_alias(__pthread_mutex_unlock, pthread_mutex_unlock);

@@ -22,6 +22,27 @@ To substitute a library or kernel, add `--install path/to/libc.so:/usr/lib/libc.
 or `--kernel path/to/vmlinux` before the command. Use a C33 MMU musl
 library matching the image's ABI. The loader is a symlink to this file.
 
+## Uncontended mutexes
+
+Use the same dynamically linked `runtime-bench` from the MMU musl tests
+with two loaders. The default mode creates and joins a thread first.
+Run again with `--single` to measure a process that hasn't created a thread.
+
+```sh
+D=kv260/build/copy
+A=linux/artifacts/kv260-mmu
+python3 kv260/tools/guest-run.py --ram 256 --emulator kv260/build/linux-test \
+    --install "$A/musl-tests/runtime-bench:/rt" \
+    --install "$D/old.so:/old" --install "$D/new.so:/new" \
+    "/old /rt" "/new /rt" "/new /rt --single" "/old /rt --single"
+```
+
+At 190 MHz with 128 KiB of L1 in Verilator, musl patch 0030 cut the
+mean time per private normal lock and unlock from 602 to 479 ns after
+thread creation and from 595 to 488 ns in single-threaded mode. Each
+measurement covers 10,000 pairs. The C33 MMU path uses acquire on lock
+and release on unlock, saving a fence on each operation.
+
 ## Process startup
 
 `startup-bench.c` runs the same six programs under each named musl
