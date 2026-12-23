@@ -699,7 +699,11 @@ module c33_core #(
     wire x_privileged = ext_mode && user && privileged_insn(x_op, x_form, x_insn, x_b, psr, x_tlbi);
     wire run_req = x_cls == C_MEM || x_cls == C_CALL || x_cls == C_RET || x_cls == C_BIT ||
                    x_cls == C_RETI || (x_cls == C_STACK && !stack_noop);
-    wire run_fault = run_req && d_fault;
+    // A denied translation holds the request busy. Capture the fault
+    // and its cause on that edge, then redirect the held step. This
+    // removes the data micro-TLB from the same-cycle exception path.
+    reg run_fault, late_fault;
+    reg [3:0] fault_cause_q;
     wire slot_check = checked && delayed &&
                       (x_cls == C_BRANCH || x_cls == C_CALL || x_cls == C_JPR || x_cls == C_RET);
     // Only a write to PSR needs a register value for the slot's privilege
@@ -708,17 +712,18 @@ module c33_core #(
     wire [31:0] slot_source;
     wire slot_privileged = user && privileged_insn(d_op, d_form, d_insn, slot_source, psr, d_tlbi);
     wire slot_invalid = q_insn[0][18] || slot_privileged;
-    // A faulting slot waits for an older memory operation to leave the
-    // pipeline. Using m_valid keeps the L1 tag hit off the exception and
-    // queue flush paths. A legal slot can still issue on a load hit.
-    wire slot_wait = m_valid && (slot_invalid ||
-                     (user && m_dest == M_GPR && d_form[F_TO_SPECIAL] &&
-                      d_insn[3:0] == 0 && m_idx == d_insn[7:4]));
-    wire slot_fault = slot_check && q_valid[0] && !m_valid && slot_invalid && (!run_req || d_xlat_ok);
+    wire slot_wait = m_valid && user && m_dest == M_GPR &&
+                     d_form[F_TO_SPECIAL] && d_insn[3:0] == 0 && m_idx == d_insn[7:4];
+    // An invalid slot must not commit the transfer. Probe the call or
+    // return address once older memory operations have retired. A
+    // data fault takes priority over a slot fault.
+    wire slot_reject = slot_check && q_valid[0] && !m_valid && slot_invalid;
+    wire probe_slot = x_go && slot_reject && run_req && !take_exc;
+    reg slot_fault;
     // Later steps that can still fault: the second load of reti. The checks
     // before a multiple transfer and before bset, bclr and bnot cover the
     // others.
-    wire late_fault = x_valid && d_fault &&
+    wire late_denied = x_valid && d_fault &&
                       (xs == X_RETI1 || xs == X_STACK || (xs == X_BIT && !x_op[OP_BTST] && !m_valid));
     // A fault while checking an exception frame or handler is a double fault.
     wire frame_fault = d_fault && (xs == X_EXCP1 || xs == X_EXCP2 || (xs == X_EXCPH && !m_valid));
@@ -729,6 +734,12 @@ module c33_core #(
     wire interrupted = take_nmi || take_irq;
     assign take_exc = interrupted || (x_go && sync_exception) || late_fault;
     wire x_exec = x_go && !interrupted && !sync_exception;
+    always @(posedge clk) begin
+        run_fault <= !reset && !take_exc && x_go && run_req && d_fault;
+        late_fault <= !reset && !take_exc && late_denied;
+        slot_fault <= !reset && !take_exc && x_go && slot_reject && (!run_req || d_xlat_ok);
+        fault_cause_q <= d_cause;
+    end
 
     // A resolved transfer redirects fetch once, before the instruction
     // itself waits for the memory stage. A delayed transfer first waits
@@ -957,7 +968,7 @@ module c33_core #(
         endcase
         if (xs == X_RUN) begin
             // A delayed transfer waits for the slot, which is checked with it.
-            if (slot_check && (!q_valid[0] || slot_wait))
+            if (slot_check && (!q_valid[0] || slot_wait || slot_invalid))
                 step_ok = 0;
             // tlbi, fence and the PTBR and MMUCR writes wait for earlier
             // accesses to reach the L2, then jump to the next instruction.
@@ -985,7 +996,7 @@ module c33_core #(
                       xs == X_RUN && x_cls == C_BIT && !x_op[OP_BTST] ? ACC_RMW :
                       step_store ? ACC_STORE : ACC_LOAD;
     assign d_user = user && !exception_step;
-    assign d_probe = (xs == X_RUN && ((x_cls == C_STACK && x_stack_probe) || (x_sc && !sc_held))) ||
+    assign d_probe = probe_slot || (xs == X_RUN && ((x_cls == C_STACK && x_stack_probe) || (x_sc && !sc_held))) ||
                      xs == X_EXCP1 || xs == X_EXCP2 || xs == X_EXCPH;
 
     // The address of a step's transfer is a registered base choice plus a
@@ -1075,7 +1086,7 @@ module c33_core #(
         else if (run_fault) exc_vector_next = 8'd4;
         else exc_vector_next = q_insn[0][18] ? 8'd4 : 8'd5;
     end
-    assign d_req = !reset && req && step_ok;
+    assign d_req = !reset && req && (step_ok || probe_slot);
     assign d_write = req_write;
     // Start reading the data micro-TLB before the address adder
     // finishes. Ignore carries and use SP for uncommon bases. A
@@ -1505,7 +1516,7 @@ module c33_core #(
                     exc_return <= unit_start;
                     if (late_fault || (!x_ifault && !x_privileged && run_fault)) begin
                         far <= {d_addr[31:12], stack_probe_now ? stack_fault_offset : d_addr[11:0]};
-                        fsr <= {d_user, d_access, d_cause};
+                        fsr <= {d_user, d_access, fault_cause_q};
                     end else if (x_ifault) begin
                         far <= x_pc;
                         fsr <= {user, ACC_FETCH, x_icause};
