@@ -32,9 +32,10 @@ SYM_FUNC_START(__c33_copy_user)
 	ld.w	%r9,%r6
 	or	%r9,%r7
 	and	%r9,3
-	jrne	.Lcopy_bytes
+	jrne	.Lcopy_unaligned
 	cmp	%r4,4
 	jrult	.Lcopy_bytes
+.Lcopy_aligned:
 /* Keep the destination limit in %r4 and the source displacement in %r5.
  * The postincrement of %r6 counts exactly the bytes committed so far. */
 	add	%r4,%r6
@@ -84,6 +85,80 @@ SYM_FUNC_START(__c33_copy_user)
 	jrne	.Lcopy_byte
 .Lcopy_done:
 	ret
+
+/* Align the destination. If the source is then aligned too, reuse
+ * the ordinary word path. Leave small transfers to the byte loop. */
+.Lcopy_unaligned:
+	cmp	%r4,27
+	jrult	.Lcopy_bytes
+	ld.w	%r9,%r6
+	and	%r9,3
+	jreq	.Lcopy_source
+.Lcopy_align:
+	USER	.Lcopy_done, ld.ub, %r10,[%r7]+
+	USER	.Lcopy_done, ld.b, [%r6]+,%r10
+	sub	%r4,1
+	add	%r9,1
+	cmp	%r9,4
+	jrne	.Lcopy_align
+.Lcopy_source:
+	ld.w	%r8,%r4
+	ld.w	%r9,%r7
+	and	%r9,3
+	jreq	.Lcopy_aligned
+
+/* Different offsets. Peel four more bytes so rounding the source down
+ * can't read before the requested range. The initial 27 bytes cover at
+ * most three alignment bytes, this peel, and five aligned word loads.
+ * Preserve the original displacement in %r5 for the byte fixup. */
+	.rept 4
+	USER	.Lcopy_done, ld.ub, %r10,[%r7]+
+	USER	.Lcopy_done, ld.b, [%r6]+,%r10
+	sub	%r4,1
+	.endr
+	ld.w	%r5,%r7
+	sub	%r5,%r6
+	sub	%r7,%r9
+	ld.w	%r11,%r9
+	xsll	%r11,3
+	xld.w	%r12,32
+	sub	%r12,%r11
+/* Require at least 20 bytes left for a batch. Even the last aligned
+ * load then stays inside the range. %r4 holds the biased limit. */
+	add	%r4,%r6
+	sub	%r4,19
+	USER	.Lshift_rest, ld.w, %r9,[%r7]+
+	.balign	4
+.Lshift:
+	USER	.Lshift_rest, ld.w, %r10,[%r7]+
+	srl	%r9,%r11
+	ld.w	%r8,%r10
+	sll	%r8,%r12
+	or	%r9,%r8
+	USER	.Lshift_rest, ld.w, %r13,[%r7]+
+	srl	%r10,%r11
+	ld.w	%r8,%r13
+	sll	%r8,%r12
+	or	%r10,%r8
+	USER	.Lshift_rest, ld.w, %r14,[%r7]+
+	srl	%r13,%r11
+	ld.w	%r8,%r14
+	sll	%r8,%r12
+	or	%r13,%r8
+	USER	.Lshift_rest, ld.w, %r8,[%r7]+
+	USER	.Lshift_rest, ld.w, [%r6]+,%r9
+	USER	.Lshift_rest, ld.w, [%r6]+,%r10
+	USER	.Lshift_rest, ld.w, [%r6]+,%r13
+	srl	%r14,%r11
+	ld.w	%r9,%r8
+	sll	%r8,%r12
+	or	%r14,%r8
+	USER	.Lshift_rest, ld.w, [%r6]+,%r14
+	cmp	%r6,%r4
+	jrult	.Lshift
+.Lshift_rest:
+	add	%r4,19
+	jp	.Lretry
 SYM_FUNC_END(__c33_copy_user)
 
 /* unsigned long __c33_clear_user(void __user *to, unsigned long n) */

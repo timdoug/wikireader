@@ -218,6 +218,28 @@ static void test_short_copies(int fd, unsigned char *end)
 	check("short /dev/zero reads at each offset before an unmapped page", clears);
 	if (zero >= 0)
 		close(zero);
+
+	/* Vary the offset in the page cache independently of the user
+	 * pointer. Fault in the middle of a shifted batch and check both
+	 * sides of the completed prefix, including the file's next byte. */
+	reads = writes = 1;
+	for (int off = 0; off < 4; off++) {
+		for (int n = 51; n < 71; n++) {
+			unsigned char *p = end - n;
+
+			memset(p - 1, 0x55, n + 1);
+			reads &= pread(fd, p, n + 32, off) == n &&
+				 is_pattern(p, n, off) && p[-1] == 0x55;
+			memset(data, 0xaa, n + 2);
+			writes &= pwrite(fd, data, n + 2, PAGE + 3 + off) == n + 2 &&
+				  pwrite(fd, p, n + 32, PAGE + 4 + off) == n &&
+				  pread(fd, data, n + 2, PAGE + 3 + off) == n + 2 &&
+				  is_pattern(data + 1, n, off) &&
+				  data[0] == 0xaa && data[n + 1] == 0xaa;
+		}
+	}
+	check("short reads with independent file and user offsets", reads);
+	check("short writes with independent file and user offsets", writes);
 }
 
 static void test_user_copies(int fd)
