@@ -42,6 +42,33 @@ def e2fsprogs(tool):
     sys.exit(f"guest-run: {tool} (e2fsprogs) is needed")
 
 
+def debugfs_path(path):
+    value = str(path)
+    if any(c in value for c in '"\n\r'):
+        sys.exit(f"guest-run: unsupported debugfs path {value!r}")
+    return f'"{value}"'
+
+
+def inode_types(disk, paths):
+    # One read-only pass for the entire tree. debugfs exits successfully
+    # even when a pathname lookup fails, and echoes each command on stdout.
+    batch = "".join(f"stat {debugfs_path(path)}\n" for path in paths)
+    stat = subprocess.run([e2fsprogs("debugfs"), "-f", "-", str(disk)],
+                          input=batch, capture_output=True, text=True,
+                          env=dict(os.environ, LC_ALL="C"), check=True)
+    blocks = re.split(r"^debugfs: stat .*\n", stat.stdout, flags=re.M)[1:]
+    if len(blocks) != len(paths):
+        sys.exit(f"guest-run: couldn't inspect {disk}: {stat.stderr.strip()}")
+    kinds = {}
+    for path, block in zip(paths, blocks):
+        match = re.search(r"^Inode: .*?Type: (\S+)", block)
+        if match:
+            kinds[path] = match.group(1)
+        elif block.strip():
+            sys.exit(f"guest-run: couldn't read inode type for {path}")
+    return kinds
+
+
 def install(disk, pairs):
     # Replay a journal left by a guest that was not shut down cleanly, or
     # the guest's own replay at mount overwrites the blocks written here.
@@ -49,32 +76,48 @@ def install(disk, pairs):
                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     if fsck.returncode not in (0, 1, 2):
         sys.exit(f"guest-run: e2fsck failed with status {fsck.returncode}")
-    files = []
+    files = {}
     for pair in pairs:
         host, _, guest = pair.partition(":")
-        host, guest = Path(host), PurePosixPath(guest)
+        if not host or not guest:
+            sys.exit(f"guest-run: expected HOST:GUEST, got {pair!r}")
+        host, guest = Path(host), PurePosixPath("/") / guest
         if host.is_dir():
-            files += [(p, guest / p.relative_to(host).as_posix())
-                      for p in sorted(host.rglob("*")) if p.is_file()]
+            files.update((guest / p.relative_to(host).as_posix(), p)
+                         for p in sorted(host.rglob("*")) if p.is_file())
+        elif host.is_file():
+            files[guest] = host
         else:
-            files.append((host, guest))
-    dirs = sorted({d for _, g in files for d in g.parents if str(d) != "/"},
+            sys.exit(f"guest-run: missing input {host}")
+    if not files:
+        return
+    dirs = sorted({d for g in files for d in g.parents if str(d) != "/"},
                   key=lambda d: len(d.parts))
     # debugfs mkdir on an existing directory can leave an unlinked inode
-    # and inconsistent allocation bitmaps (e2fsprogs 1.47.4). A failed
-    # stat reports the missing path on stderr but still exits with zero.
-    commands = ""
+    # and inconsistent allocation bitmaps (e2fsprogs 1.47.4).
+    kinds = inode_types(disk, [*dirs, *files])
+    commands = []
     for directory in dirs:
-        stat = subprocess.run([e2fsprogs("debugfs"), "-R", f"stat {directory}", str(disk)],
-                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True)
-        if not stat.stdout:
-            commands += f"mkdir {directory}\n"
-    for host, guest in files:
-        commands += (f"rm {guest}\nwrite {host} {guest}\n"
-                     f"set_inode_field {guest} mode 0100755\n")
-    subprocess.run([e2fsprogs("debugfs"), "-w", "-f", "-", str(disk)],
-                   input=commands.encode(), check=True,
-                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if directory in files or kinds.get(directory) not in (None, "directory", "symlink"):
+            sys.exit(f"guest-run: {directory} must be a directory")
+        if directory not in kinds:
+            commands.append(f"mkdir {debugfs_path(directory)}")
+    for guest, host in files.items():
+        if kinds.get(guest) == "directory":
+            sys.exit(f"guest-run: {guest} is a directory, supply the guest filename")
+        target = debugfs_path(guest)
+        if guest in kinds:
+            commands.append(f"rm {target}")
+        commands.extend((f"write {debugfs_path(host)} {target}",
+                         f"set_inode_field {target} mode 0100755"))
+    result = subprocess.run([e2fsprogs("debugfs"), "-w", "-f", "-", str(disk)],
+                            input="\n".join(commands) + "\n", check=True, text=True,
+                            capture_output=True, env=dict(os.environ, LC_ALL="C"))
+    # A write can allocate its inode and then fail, e.g. on a full disk.
+    # Only the debugfs version banner belongs on stderr here.
+    errors = [line for line in result.stderr.splitlines() if not line.startswith("debugfs ")]
+    if errors or len(re.findall(r"^Allocated inode:", result.stdout, re.M)) != len(files):
+        sys.exit(f"guest-run: couldn't install all files: {result.stderr.strip()}")
 
 
 def main():
