@@ -348,6 +348,10 @@ disassemble (bfd_vma memaddr,
                 info->fprintf_func (info->stream, " %s,%s",
                                     c33_reg_names[insn & 15],
                                     c33_reg_names[(insn >> 4) & 15]);
+              else if (x->mask == 0xffe0)
+                info->fprintf_func (info->stream, " [%s]+,%s",
+                                    c33_reg_names[(insn >> 4) & 15],
+                                    c33_reg_names[insn & 15]);
               else if (x->mask == 0xfff0)
                 info->fprintf_func (info->stream, " %s",
                                     c33_reg_names[insn & 15]);

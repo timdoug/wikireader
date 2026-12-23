@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Round-trip the optional C33 byte alignment instructions with GNU binutils."""
+"""Round-trip the optional C33 alignment and fill instructions with GNU binutils."""
 import argparse
 from pathlib import Path
 import re
@@ -29,6 +29,10 @@ def main():
                 for rs in range(1, 16, 2):
                     lines.append(f"align{n} %r{rd},%r{rs}")
                     words.extend(struct.pack("<H", base | rs << 4 | rd))
+        for rb in (6, 7):
+            for rs in range(16):
+                lines.append(f"fill.w [%r{rb}]+,%r{rs}")
+                words.extend(struct.pack("<H", 0xbf00 | rb << 4 | rs))
 
         result = assemble("-mc33mmu", lines)
         if result.returncode:
@@ -36,9 +40,9 @@ def main():
         subprocess.run([prefix + "objcopy", "-O", "binary", "-j", ".text", obj, raw],
                        check=True)
         if raw.read_bytes() != words:
-            raise SystemExit("Unexpected alignment instruction encoding")
+            raise SystemExit("Unexpected alignment or fill encoding")
         dump = subprocess.check_output([prefix + "objdump", "-d", obj], text=True)
-        instructions = re.findall(r"\b(align[123])\s+(%r\d+,%r\d+)", dump)
+        instructions = re.findall(r"\b(align[123]|fill\.w)\s+(\S+)", dump)
         if [" ".join(pair) for pair in instructions] != lines:
             raise SystemExit("Disassembly didn't recover the original operands")
 
@@ -50,7 +54,15 @@ def main():
             for mode in ("-mc33pe", "-mc33adv"):
                 if assemble(mode, [f"align{n} %r2,%r1"]).returncode == 0:
                     raise SystemExit(f"{mode} accepted align{n}")
-    print(f"All {len(lines)} encodings and 30 invalid operands or modes passed")
+        invalid = [f"fill.w [%r{rb}]+,%r1" for rb in range(16) if rb not in (6, 7)]
+        invalid += ["fill.w [%r6],%r1", "fill.w %r6,%r1", "fill.w [%r7]+,1"]
+        for line in invalid:
+            if assemble("-mc33mmu", [line]).returncode == 0:
+                raise SystemExit(f"Assembler accepted {line}")
+        for mode in ("-mc33pe", "-mc33adv"):
+            if assemble(mode, ["fill.w [%r6]+,%r3"]).returncode == 0:
+                raise SystemExit(f"{mode} accepted fill.w")
+    print(f"All {len(lines)} encodings and {32 + len(invalid)} invalid operands or modes passed")
 
 
 if __name__ == "__main__":

@@ -1237,7 +1237,7 @@ int g_iAdvance = 0;		/* 1 = C33 ADV (advanced) architecture.  */
 int g_iPE      = 0;		/* 1 = C33 PE architecture.  */
 int g_iMedda32 = 0;		/* 1 = do not use the default data area.  */
 /* 1 = the extended core (kv260/MMU.md): the PE set plus ll.w, sc.w,
-   align1/2/3, fence, TLB operations and MMU special registers, for the
+   align1/2/3, fill.w, fence, TLB operations and MMU special registers, for the
    C33 Linux ELF ABI.  A c33mmu target assembles for it by default.  */
 int g_iMmu     = -1;
 /* 1 = FDPIC code, see bfd/elf32-c33.c.  On a c33 Linux target the default
@@ -3663,6 +3663,10 @@ md_assemble (char * str)
                         {
                             errmsg = _("invalid register name");
                         }
+                        /* Only r6 and r7 leave the opcode bits intact. */
+                        else if (g_iMmu && opcode->mask == 0xffe0
+                                 && ex.X_add_number != 6 && ex.X_add_number != 7)
+                          errmsg = _("fill.w base must be r6 or r7");
                         else {
                             str = input_line_pointer;
 

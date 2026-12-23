@@ -2141,6 +2141,7 @@ const struct c33_opcode c33_mmu_opcodes[] =
 { "align1",    0x0410, 0xff10, {RD,RS2}, 0,  0},
 { "align2",    0x0610, 0xff10, {RD,RS2}, 0,  0},
 { "align3",    0x0710, 0xff10, {RD,RS2}, 0,  0},
+{ "fill.w",    0xbf60, 0xffe0, {REGINC,RS}, 0, 0},
 { "ll.w",      0xaf00, 0xff00, {RD,RB},  0,  0},
 { "sc.w",      0x0500, 0xff00, {RD,RB},  0,  0},
 { "fence",     0x0330, 0xffff, {UNUSED}, 0,  0},
