@@ -17,7 +17,8 @@
 #include <asm/c33-mmu.h>
 #include <uapi/asm/hwcap.h>
 /* The upper half of CPUID reads as zero on the original core. */
-#define ELF_HWCAP ((c33_read_sreg(C33_SREG_CPUID) >> 16) & HWCAP_C33_ALIGN)
+#define ELF_HWCAP ((c33_read_sreg(C33_SREG_CPUID) >> 16) & \
+		   (HWCAP_C33_ALIGN | HWCAP_C33_FILL))
 #else
 #define ELF_HWCAP 0
 #endif

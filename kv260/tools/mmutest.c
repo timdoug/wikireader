@@ -622,6 +622,49 @@ static void test_align(void)
 	check("advertised byte alignment instructions", ok && lo == 0x77665566);
 }
 
+static uint32_t *fill_line(uint32_t *base, uint32_t value)
+{
+	register uint32_t *dst __asm__("r6") = base;
+	register uint32_t word __asm__("r7") = value;
+
+	__asm__ volatile (".short 0xbf67" : "+r" (dst) : "r" (word) : "memory");
+	return dst;
+}
+
+static void test_fill(void)
+{
+	if (!(getauxval(AT_HWCAP) & 2))
+		return;
+
+	uint32_t *p = map(2 * PAGE, PROT_READ | PROT_WRITE);
+	uint32_t *last = p + PAGE / 4 - 4;
+	const uint32_t word = 0x39a8f24e;
+	catch(SIGBUS);
+	catch(SIGSEGV);
+	mprotect(last + 4, PAGE, PROT_NONE);
+	last[-1] = 0xa55aa55a;
+	mprotect(p, PAGE, PROT_READ);
+	signals = 0;
+	fix_page = p;
+	fix_on_signal = 1;
+	uint32_t *end = fill_line(last, word);
+	fix_on_signal = 0;
+	check("fill.w faults before incrementing its base",
+	      signals == 1 && sig_code == SEGV_ACCERR && sig_addr == (unsigned long)last &&
+	      insn_at(sig_pc, 0xbf67, 0xffff) && sig_r[6] == (unsigned long)last);
+	check("fill.w restarts at page end and writes exactly four words",
+	      end == last + 4 && last[-1] == 0xa55aa55a &&
+	      last[0] == word && last[1] == word && last[2] == word && last[3] == word);
+	signals = 0;
+	int sig = sigsetjmp(recover, 1);
+	if (!sig)
+		fill_line(p + 1, word);
+	check("a word-aligned fill.w off a line boundary raises SIGBUS",
+	      sig == SIGBUS && signals == 1 && p[1] == 0 &&
+	      insn_at(sig_pc, 0xbf67, 0xffff) && sig_r[6] == (unsigned long)(p + 1));
+	munmap(p, 2 * PAGE);
+}
+
 int main(int argc, char **argv)
 {
 	const char *scratch = argc > 1 ? argv[1] : "/tmp/mmutest.dat";
@@ -643,6 +686,7 @@ int main(int argc, char **argv)
 
 	check("running in user mode with interrupts on", user_psr(read_psr()));
 	test_align();
+	test_fill();
 	test_tls();
 	test_sigreturn_psr();
 	test_ptrace_psr();
