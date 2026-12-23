@@ -584,7 +584,7 @@ static void do_read_sreg(DisasContext *dc, unsigned reg, TCGv_i32 rd)
 /* ---- the extended core's own instructions ------------------------------ */
 
 /*
- * fence, tlbi, ll.w, sc.w, align1/2/3, fill.w and copy.w in unused PE encodings
+ * fence, tlbi, ll.w, sc.w, align1/2/3, fill.w, copy.w and copyu.w
  * (kv260/MMU.md 5.7, 7, 8). Returns false for any other undefined word.
  */
 static bool do_ext_insn(DisasContext *dc)
@@ -626,24 +626,31 @@ static bool do_ext_insn(DisasContext *dc)
         tcg_gen_addi_i32(cpu_r[ry], cpu_r[ry], 16);
         return true;
     }
-    if ((insn & 0xffe0) == 0xbfa0) {                    /* copy.w [%ry]+,%rx */
+    if ((insn & 0xffe0) == 0xbfa0 || (insn & 0xffe0) == 0x03a0) {
+        bool copyu = (insn & 0xffe0) == 0x03a0;
         TCGv_i32 dst = tcg_temp_new_i32();
         TCGv_i32 low = tcg_temp_new_i32();
         TCGv_i32 words[4];
         TCGLabel *aligned = gen_new_label();
 
-        /* Either misalignment takes precedence over a source fault.
-         * Check the displacement first, then the source on its load. */
-        tcg_gen_andi_i32(low, cpu_r[rx], 15);
+        /* Both forms check destination alignment before any access. */
+        tcg_gen_add_i32(dst, cpu_r[ry], cpu_r[rx]);
+        tcg_gen_andi_i32(low, dst, 15);
         tcg_gen_brcondi_i32(TCG_COND_EQ, low, 0, aligned);
         gen_helper_raise_unit(tcg_env, tcg_constant_i32(C33_EXCP_ALIGNMENT));
         gen_set_label(aligned);
-        tcg_gen_add_i32(dst, cpu_r[ry], cpu_r[rx]);
-        words[0] = tcg_temp_new_i32();
-        tcg_gen_qemu_ld_i32(words[0], cpu_r[ry], MMU_USER_IDX,
-                            MO_LEUL | MO_ALIGN_16);
-        for (unsigned i = 1; i < 4; i++) {
-            words[i] = gen_load(gen_addr(cpu_r[ry], 4 * i), 4, false);
+        if (copyu) {
+            /* Probe in architectural order. Even if a word straddles
+             * pages, the second fault address is the last byte. */
+            gen_load(cpu_r[ry], 1, false);
+            gen_load(gen_addr(cpu_r[ry], 15), 1, false);
+        }
+        /* Read both fragments before storing any overlapping bytes. */
+        for (unsigned i = 0; i < 4; i++) {
+            words[i] = tcg_temp_new_i32();
+            tcg_gen_qemu_ld_i32(words[i], gen_addr(cpu_r[ry], 4 * i),
+                                MMU_USER_IDX, MO_LEUL |
+                                (!copyu && !i ? MO_ALIGN_16 : MO_UNALN));
         }
         for (unsigned i = 0; i < 4; i++) {
             gen_store(gen_addr(dst, 4 * i), words[i], 4);

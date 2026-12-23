@@ -252,14 +252,17 @@ class Generator:
 
     def copy_line(self):
         base = self.rng.choice((10, 11))
+        unaligned = self.rng.choice((False, True))
         delta = self.rng.choice([r for r in WRITABLE if r != base])
-        src = self.rng.randrange(0, BUFFER - 63, 16)
-        dst = self.rng.choice((src, 0, self.rng.randrange(0, BUFFER - 63, 16)))
+        src = self.rng.randrange(0, BUFFER - 63, 1 if unaligned else 16)
+        dst = self.rng.choice((src & ~15, min((src + 15) & ~15, BUFFER - 64),
+                               0, self.rng.randrange(0, BUFFER - 63, 16)))
         self.load_imm(base, src)
         self.emit(self.enc.one("ADD", "R_R", [base, BASE]))
         self.load_imm(delta, (dst - src) & 0xffffffff)
         for _ in range(self.rng.randint(1, 4)):
-            self.emit(0xbf00 | (base << 4) | delta, comment="copy.w")
+            self.emit((0x0300 if unaligned else 0xbf00) | (base << 4) | delta,
+                      comment="copyu.w" if unaligned else "copy.w")
 
     def atomic(self):
         r = self.rng.random()

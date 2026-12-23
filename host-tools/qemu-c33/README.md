@@ -37,11 +37,12 @@ so a unit restarts whole, which is what the kernel does. A misaligned
 halfword or word access raises `SIGBUS`; `ll.w`/`sc.w` are a
 compare-and-swap against the value `ll.w` read, the reservation being the
 16-byte line. The emulator advertises `HWCAP_C33_ALIGN`,
-`HWCAP_C33_FILL` and `HWCAP_C33_COPY` in `AT_HWCAP` for `align1`,
-`align2`, `align3`, `fill.w` and `copy.w` (sections 8.2 through 8.4
-of `kv260/MMU.md`). The line instructions check 16-byte alignment
-before accessing memory. The first word to fault leaves the base
-register unchanged for a retry.
+`HWCAP_C33_FILL`, `HWCAP_C33_COPY` and `HWCAP_C33_COPYU` in `AT_HWCAP`
+(sections 8.2 through 8.5 of `kv260/MMU.md`). The line instructions
+check destination alignment before accessing memory. Only `copyu.w`
+accepts an unaligned source. It probes the first and last byte in
+order, then snapshots the source before any overlapping store. A fault
+leaves the base register unchanged for a retry.
 
 User mode raises what the kernel turns into signals: `int 0` is the
 system call (number in `%r4`, arguments `%r6`-`%r11`), `int 3` is
@@ -83,7 +84,8 @@ builds a program of random instructions, drawn from every valid encoding
 of wremu's tables: ext prefixes, register and immediate arithmetic, loads
 and stores on a buffer and the stack, bit operations, special registers,
 flag writes, pushes and pops, delayed and undelayed branches with their
-slots, byte alignment, `fill.w`, `copy.w`, `ll.w`, `sc.w` and `fence`. Under the plugin, each unit is
+slots, byte alignment, `fill.w`, `copy.w`, `copyu.w`, `ll.w`, `sc.w` and
+`fence`. Under the plugin, each unit is
 compared.
 
 ## glibc's testsuite
