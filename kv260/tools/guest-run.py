@@ -6,7 +6,7 @@ queue notification.
 
     guest-run.py [--disk IMAGE] [--grow MIB] [--install HOST:GUEST]...
                  [--kernel VMLINUX] [--dtb DTB] [--emulator PROGRAM] [--ram MIB]
-                 [--fast-poweroff] [--timeout SECONDS] COMMAND...
+                 [--core-time] [--fast-poweroff] [--timeout SECONDS] COMMAND...
 
 --grow adds MIB mebibytes to the copy and its file system first. Each
 --install writes a file, or a directory with every file under it,
@@ -17,6 +17,9 @@ the shell in turn, and its exit status is printed as
 register at the end. The exit status is 0 when every command exits with
 status 0 and the machine powers off cleanly. For linux-test and c33-linuxd,
 the reported AXI error count must also be zero.
+
+--core-time passes -c to a simulator so the guest timers count simulated
+clocks. Use it for comparisons in wremu-kv260. The FPGA uses real time.
 
 --fast-poweroff uses BusyBox poweroff -f in the disposable guest. This
 skips init's shutdown scripts and delays after command completion.
@@ -66,6 +69,8 @@ def main():
     ap.add_argument("--dtb", default=ARTIFACTS / "kv260.dtb")
     ap.add_argument("--emulator", default=ROOT / "emulator/wremu-kv260")
     ap.add_argument("--ram", type=int, metavar="MIB", help="guest RAM size for wremu-kv260 or linux-test")
+    ap.add_argument("--core-time", action="store_true",
+                    help="count simulated clocks for guest time in wremu-kv260")
     ap.add_argument("--fast-poweroff", action="store_true",
                     help="skip init shutdown in the temporary guest after the commands")
     ap.add_argument("--timeout", type=int, default=1800,
@@ -81,7 +86,8 @@ def main():
         shutil.copyfile(args.disk, disk)
         install(disk, args.install, args.grow)
         emu = subprocess.Popen(
-            [str(args.emulator), "-x"] + (["-m", str(args.ram)] if args.ram is not None else []) +
+            [str(args.emulator), "-x"] + (["-c"] if args.core_time else []) +
+            (["-m", str(args.ram)] if args.ram is not None else []) +
             ["-k", str(args.kernel),
              "-d", str(args.dtb), "-b", str(disk)],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE,
