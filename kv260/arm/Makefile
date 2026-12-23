@@ -41,6 +41,9 @@ c33-linuxd: c33-linuxd.c c33-board.c c33-board.h c33-window.h driver/wikireader-
 		$(DRM_CFLAGS) -o $@ c33-linuxd.c c33-board.c ../host/c33linux.c $(VIRTIO) \
 		$(SDL_LIBS) $(DRM_LIBS)
 
+window-bench: window-bench.c c33-window.h ../host/c33linux.h
+	$(CC) $(CFLAGS) -o $@ $<
+
 %.dtbo: %.dtso
 	dtc -@ -I dts -O dtb -o $@ $<
 
@@ -74,5 +77,5 @@ install-machine:
 	systemctl daemon-reload
 
 clean:
-	rm -f wikireaderd wikireader-noshm.so c33-linuxd kv260-wikireader.dtbo kv260-c33-linux.dtbo
+	rm -f wikireaderd wikireader-noshm.so c33-linuxd window-bench kv260-wikireader.dtbo kv260-c33-linux.dtbo
 	$(MAKE) -C $(KDIR) M=$(CURDIR)/driver clean

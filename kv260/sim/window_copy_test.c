@@ -5,10 +5,10 @@
 
 int main(void)
 {
-	_Alignas(8) uint8_t guest[96], host[96], expected[96];
+	_Alignas(16) uint8_t guest[96], host[96], expected[96];
 
-	for (unsigned g = 0; g < 8; g++) {
-		for (unsigned h = 0; h < 8; h++) {
+	for (unsigned g = 0; g < 16; g++) {
+		for (unsigned h = 0; h < 16; h++) {
 			for (unsigned n = 0; n <= 80; n++) {
 				for (unsigned i = 0; i < sizeof guest; i++)
 					guest[i] = i * 3 + n;

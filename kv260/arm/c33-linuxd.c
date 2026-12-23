@@ -32,7 +32,7 @@
  * With -w, the main loop copies the framebuffer out through the window
  * once every FRAME_PERIOD_MS, FRAME_SLICE_ROWS rows between two services
  * of the machine, and redraws the window when the copy differs from the
- * last one shown. A whole copy is 1.5 MiB of doubleword reads
+ * last one shown. A whole copy is 1.5 MiB of 128-bit reads
  * through the machine's caches.
  *
  * With -o, the fabric writes the framebuffer through to memory (the
