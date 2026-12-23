@@ -104,7 +104,7 @@ module c33_core #(
     localparam [3:0] C_SIMPLE = 0, C_MEM = 1, C_BRANCH = 2, C_JPR = 3, C_CALL = 4, C_RET = 5,
                      C_STACK = 6, C_BIT = 7, C_MUL = 8, C_SHIFT = 9, C_RETI = 10, C_BRK = 11,
                      C_RETD = 12, C_HALT = 13, C_EXC = 14, C_FAULT = 15;
-    localparam [2:0] R_ARITH = 0, R_LOGIC = 1, R_IMM = 2, R_EXTEND = 3, R_SPECIAL = 4, R_SWAP = 5;
+    localparam [2:0] R_ARITH = 0, R_LOGIC = 1, R_IMM = 2, R_EXTEND = 3, R_SPECIAL = 4, R_SWAP = 5, R_ALIGN = 6;
     localparam [1:0] FL_NONE = 0, FL_ARITH = 1, FL_LOGIC = 2;
     localparam [1:0] E_INVALID = 1, E_PREFIX = 2, E_INT = 3;
     // X_EXCP1, X_EXCP2 and X_EXCPH check an extended-mode exception frame
@@ -251,10 +251,13 @@ module c33_core #(
     assign {d_op, d_form} = decode_onehot(d_insn);
 
     // The extended instructions sit in encodings the PE leaves undefined
-    // (MMU.md 5.7, 7 and 8); a prefix before one leaves it undefined.
+    // (MMU.md sections 5, 7 and 8). A prefix leaves them undefined.
     wire d_xvalid = ext_mode && d_op[OP_INVALID] && immediate_count == 0;
     wire d_barrier = d_xvalid && d_insn[15:6] == 10'b0000_0011_00 && (!d_insn[5] || d_insn[3:0] == 0);
     wire d_tlbi = d_barrier && d_insn[5:4] != 2'b11;
+    // The PE, STD and ADV leave these odd-source encodings open.
+    wire d_align = d_xvalid && d_insn[15:10] == 6'b000001 && d_insn[4] &&
+                   d_insn[9:8] != 2'b01;
     wire d_ll = d_xvalid && d_insn[15:8] == 8'haf;
     wire d_sc = d_xvalid && d_insn[15:8] == 8'h05;
     // Writing PTBR or MMUCR discards the instructions fetched after it, as
@@ -445,6 +448,12 @@ module c33_core #(
             d_cls = C_SIMPLE;
             d_exc = 0;
         end
+        if (d_align) begin
+            d_cls = C_SIMPLE;
+            d_exc = 0;
+            d_res = R_ALIGN;
+            d_wr1 = 1;
+        end
         if (d_ll || d_sc) begin
             d_cls = C_MEM;
             d_exc = 0;
@@ -539,7 +548,7 @@ module c33_core #(
             9: special_value = tp;
             10: special_value = idir;
             11: special_value = DBBR;
-            12: special_value = 32'b0;
+            12: special_value = 32'h0001_0000; // CPUID: byte alignment, core 0
             13: special_value = user ? sp : sp_other;
             14: special_value = EXTENDED ? (user ? sp_other : sp) : 32'b0;
             default: special_value = x_pc + 32'd2;
@@ -554,6 +563,9 @@ module c33_core #(
             R_IMM: x_result = x_imm;
             R_EXTEND: x_result = extend_load(x_b, x_size, x_signed);
             R_SPECIAL: x_result = special_value;
+            R_ALIGN: x_result = x_insn[9:8] == 0 ? {x_b[7:0], x_a[31:8]} :
+                                x_insn[9:8] == 2 ? {x_b[15:0], x_a[31:16]} :
+                                                   {x_b[23:0], x_a[31:24]};
             default: x_result = x_op[OP_SWAP] ?
                 {x_b[7:0], x_b[15:8], x_b[23:16], x_b[31:24]} :
                 {x_b[23:16], x_b[31:24], x_b[7:0], x_b[15:8]};

@@ -54,7 +54,8 @@ enum c33_sreg {
 #define SR_FSR       SR_LEA       /* fault status */
 #define SR_MMUCR     SR_SOR       /* bit 0: translation on */
 #define SR_TP        SR_DP        /* user thread pointer */
-#define SR_CPUID     SR_RSVD12    /* core number */
+#define SR_CPUID     SR_RSVD12    /* features above the low 16-bit core number */
+#define C33_CPUID_ALIGN (1u << 16)
 #define MMUCR_E      1u
 #define C33_VECTOR_PAGE_FAULT 4
 #define C33_VECTOR_PRIVILEGE  5

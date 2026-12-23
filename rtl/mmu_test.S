@@ -116,6 +116,7 @@ _start:
 
 	set	LOG_PTR, LOG
 	set	ACTION, 0
+	rsr	4, 12			/* CPUID and feature bits */
 
 	/* Translation on through the identity megapage. */
 	xld.w	%r4,ROOT1 + 1
@@ -491,6 +492,16 @@ u_slot_psr_fault:
 1:	int	0
 
 u_data:
+	/* Aligned byte windows. Exercise both bypass ports, the load
+	   interlock, an aliased source, and a delayed branch slot. */
+	xld.w	%r5,UVA(PG_DATA)
+	ld.w	%r9,[%r5]
+	.short	0x0499			/* align1 %r9,%r9 */
+	xld.w	%r11,0xfedcba98
+	.short	0x06b9			/* align2 %r9,%r11 */
+	jp.d	1f
+	.short	0x079b			/* align3 %r11,%r9 */
+1:
 	xld.w	%r5,UVA(PG_HOLE)
 	ld.w	%r4,[%r5]		/* cause 2 */
 	ld.w	%r4,[%r5]+		/* cause 2, %r5 unchanged */

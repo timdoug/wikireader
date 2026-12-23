@@ -62,14 +62,15 @@ until written. Extended mode is for software written for it; programs
 that write unimplemented PE special registers or put arbitrary values in
 reserved PSR bits behave differently there.
 
-Feature discovery is through the device tree
-(`compatible = "epson,c33pe-mmu"` on the CPU node), not a register.
+The extended personality is a property of the machine. The supervisor
+can read optional instruction features from `%cpuid`. Linux reports them
+to user programs through `AT_HWCAP`.
 
 ### 2.3 Encoding and register choices
 
 - Every new instruction uses an encoding that is unassigned on all C33
-  cores (PE, STD and ADV): all 546 were checked against
-  `c33-epson-elf-objdump`.
+  cores (PE, STD and ADV). All 546 original encodings and the 384 byte
+  alignment encodings were checked against `c33-epson-elf-objdump`.
 - The new special registers use numbers the PE does not implement. Numbers
   4-7 and 9 are the ADV core's LCO, LSA, LEA, SOR and DP; 12 is
   unassigned; 13 and 14 are already named `%usp` and `%ssp` in binutils.
@@ -97,7 +98,8 @@ FSR.CAUSE = 8) before any state changes:
 - `reti`, `retd`, `brk`, `halt`, `slp`
 - `tlbi.va`, `tlbi.asid`, `tlbi.all`
 
-`int 0` to `int 3`, `fence`, `ll.w`, `sc.w`, `ld.w %rd,%psr` and both
+`int 0` to `int 3`, `fence`, `ll.w`, `sc.w`, the byte alignment
+instructions when present, `ld.w %rd,%psr` and both
 directions of `%tp` are allowed in user mode. Linux uses `int 0` for
 system calls and `int 3` for breakpoints.
 
@@ -409,7 +411,7 @@ these are unimplemented (section 2.1).
 | 6 | `%fsr` | 0 | Supervisor, read only | Fault status |
 | 7 | `%mmucr` | 0 | Supervisor | Bit 0 E (translation on); other bits read as zero |
 | 9 | `%tp` | 0 | User and supervisor | Thread pointer for the `c33-linux-gnu` ABI |
-| 12 | `%cpuid` | 0 | Supervisor, read only | Core number, for the multicore design |
+| 12 | `%cpuid` | implementation | Supervisor, read only | Core number in bits 15–0, feature bits in 31–16 |
 | 13 | `%usp` | undefined | Supervisor | User stack pointer bank |
 | 14 | `%ssp` | undefined | Supervisor | Supervisor stack pointer bank |
 
@@ -426,7 +428,9 @@ data in one array, but the fetch buffers do not snoop stores), before
 releasing a lock, and between a page table store and a dependent access when no
 `tlbi` follows.
 
-## 8. `ll.w` and `sc.w`
+## 8. Extended integer instructions
+
+### 8.1 `ll.w` and `sc.w`
 
 | Instruction | Encoding | Effect |
 | --- | --- | --- |
@@ -450,6 +454,32 @@ Compare-and-swap:
     jrne  1b
 2:
 ```
+
+### 8.2 Byte alignment
+
+Bit 16 of `%cpuid` advertises `align1`, `align2` and `align3`. The
+original core reads zero. The current single-core machine reads
+`0x00010000`. Linux maps this feature to bit 0 of `AT_HWCAP`
+(`HWCAP_C33_ALIGN`). Programs must test that bit before using these
+instructions on machines of unknown revision.
+
+The two registers hold consecutive little-endian words, with the lower
+address in `%rd`. The result consists of the four bytes starting at
+offset 1, 2 or 3 in that eight-byte sequence.
+
+| Instruction | Encoding | New value of `%rd` |
+| --- | --- | --- |
+| `align1 %rd,%rs` | `0x0400 \| rs << 4 \| rd` | `(rd >> 8) \| (rs << 24)` |
+| `align2 %rd,%rs` | `0x0600 \| rs << 4 \| rd` | `(rd >> 16) \| (rs << 16)` |
+| `align3 %rd,%rs` | `0x0700 \| rs << 4 \| rd` | `(rd >> 24) \| (rs << 8)` |
+
+The source register number must be odd. The encodings with even
+sources already have PE meanings. Both operands are read before the
+write, so using the same register twice rotates it right by 8, 16 or
+24 bits. The shifts are logical and the result is 32 bits. The
+instructions preserve PSR and the load reservation. An `ext` prefix
+raises the undefined instruction exception. The existing alignment
+requirements on memory accesses are unchanged.
 
 ## 9. Software
 

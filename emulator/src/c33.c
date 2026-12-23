@@ -727,6 +727,14 @@ static bool ext_insn(struct c33 *c, uint16_t insn)
 			tlb_flush(c);           /* tlbi.va, tlbi.asid, tlbi.all */
 		return true;
 	}
+	/* align1/2/3 %rx,%ry. Only odd-numbered sources are encodable. */
+	if ((insn & 0xfc10u) == 0x0410u && (insn & 0xff00u) != 0x0500u) {
+		unsigned n = (insn >> 8) & 3;
+		unsigned shift = (n ? n : 1) * 8;
+
+		c->r[rx] = (c->r[rx] >> shift) | (c->r[ry] << (32 - shift));
+		return true;
+	}
 	if ((insn & 0xff00u) == 0xaf00u) {      /* ll.w %rx,[%ry] */
 		va = c->r[ry];
 		if (misaligned(c, va, 4) || !mmu_access(c, va, ACC_LOAD, &pa))
@@ -1341,8 +1349,11 @@ static bool read_sreg(const struct c33 *c, unsigned reg, uint32_t *value)
 	if (c->extended)
 		switch (reg) {
 		case SR_PTBR: case SR_FAR: case SR_FSR: case SR_MMUCR:
-		case SR_TP: case SR_CPUID:
+		case SR_TP:
 			*value = c->sr[reg];
+			return true;
+		case SR_CPUID:
+			*value = C33_CPUID_ALIGN | (c->sr[reg] & 0xffff);
 			return true;
 		case SR_USP:
 			*value = user ? c->sr[SR_SP] : c->sp_other;
