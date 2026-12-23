@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Round-trip the optional C33 alignment and fill instructions with GNU binutils."""
+"""Round-trip the optional C33 alignment and line instructions with GNU binutils."""
 import argparse
 from pathlib import Path
 import re
@@ -29,10 +29,12 @@ def main():
                 for rs in range(1, 16, 2):
                     lines.append(f"align{n} %r{rd},%r{rs}")
                     words.extend(struct.pack("<H", base | rs << 4 | rd))
-        for rb in (6, 7):
-            for rs in range(16):
-                lines.append(f"fill.w [%r{rb}]+,%r{rs}")
-                words.extend(struct.pack("<H", 0xbf00 | rb << 4 | rs))
+        line_ops = {"fill.w": (6, 7), "copy.w": (10, 11)}
+        for op, bases in line_ops.items():
+            for rb in bases:
+                for rs in range(16):
+                    lines.append(f"{op} [%r{rb}]+,%r{rs}")
+                    words.extend(struct.pack("<H", 0xbf00 | rb << 4 | rs))
 
         result = assemble("-mc33mmu", lines)
         if result.returncode:
@@ -40,29 +42,36 @@ def main():
         subprocess.run([prefix + "objcopy", "-O", "binary", "-j", ".text", obj, raw],
                        check=True)
         if raw.read_bytes() != words:
-            raise SystemExit("Unexpected alignment or fill encoding")
+            raise SystemExit("Unexpected alignment or line encoding")
         dump = subprocess.check_output([prefix + "objdump", "-d", obj], text=True)
-        instructions = re.findall(r"\b(align[123]|fill\.w)\s+(\S+)", dump)
+        instructions = re.findall(r"\b(align[123]|fill\.w|copy\.w)\s+(\S+)", dump)
         if [" ".join(pair) for pair in instructions] != lines:
             raise SystemExit("Disassembly didn't recover the original operands")
 
+        rejected = 0
         for n in (1, 2, 3):
             for rs in range(0, 16, 2):
                 line = f"align{n} %r1,%r{rs}"
                 if assemble("-mc33mmu", [line]).returncode == 0:
                     raise SystemExit(f"Assembler accepted {line}")
+                rejected += 1
             for mode in ("-mc33pe", "-mc33adv"):
                 if assemble(mode, [f"align{n} %r2,%r1"]).returncode == 0:
                     raise SystemExit(f"{mode} accepted align{n}")
-        invalid = [f"fill.w [%r{rb}]+,%r1" for rb in range(16) if rb not in (6, 7)]
-        invalid += ["fill.w [%r6],%r1", "fill.w %r6,%r1", "fill.w [%r7]+,1"]
-        for line in invalid:
-            if assemble("-mc33mmu", [line]).returncode == 0:
-                raise SystemExit(f"Assembler accepted {line}")
-        for mode in ("-mc33pe", "-mc33adv"):
-            if assemble(mode, ["fill.w [%r6]+,%r3"]).returncode == 0:
-                raise SystemExit(f"{mode} accepted fill.w")
-    print(f"All {len(lines)} encodings and {32 + len(invalid)} invalid operands or modes passed")
+                rejected += 1
+        for op, bases in line_ops.items():
+            invalid = [f"{op} [%r{rb}]+,%r1" for rb in range(16) if rb not in bases]
+            invalid += [f"{op} [%r{bases[0]}],%r1", f"{op} %r{bases[0]},%r1",
+                        f"{op} [%r{bases[1]}]+,1"]
+            for line in invalid:
+                if assemble("-mc33mmu", [line]).returncode == 0:
+                    raise SystemExit(f"Assembler accepted {line}")
+                rejected += 1
+            for mode in ("-mc33pe", "-mc33adv"):
+                if assemble(mode, [f"{op} [%r{bases[0]}]+,%r3"]).returncode == 0:
+                    raise SystemExit(f"{mode} accepted {op}")
+                rejected += 1
+    print(f"All {len(lines)} encodings and {rejected} invalid operands or modes passed")
 
 
 if __name__ == "__main__":
