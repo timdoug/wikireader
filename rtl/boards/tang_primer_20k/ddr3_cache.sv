@@ -267,9 +267,10 @@ module primer_ddr3_cache #(
     wire send_video = mailbox_available && video_state == V_WANTED && calibrated && !v_hold &&
                       (engine == E_IDLE || engine == E_REQUEST || engine == E_AHEAD);
     // Drain before a line read, a store to another line, or after a bounded
-    // residence time.
+    // residence time. A full line can't gather any more bytes. Send it
+    // immediately on the prefetching path to overlap the next lookup.
     wire send_store = mailbox_available && store_pending && !send_video &&
-                      ((&store_age) || engine == E_REQUEST ||
+                      ((DATA_PREFETCH && (&store_bytes)) || (&store_age) || engine == E_REQUEST ||
                        (DATA_PREFETCH && engine == E_AHEAD && ahead_state == P_WANTED) ||
                        (store_wanted && !same_store_line));
     // A store to another line is taken in the clock that drains the
