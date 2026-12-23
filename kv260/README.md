@@ -576,9 +576,21 @@ a pixel, with libinput on the virtio keyboard and mouse. It passes when
 xterm runs on a PTY beside xeyes with the 5x8 glyphs drawn, the
 session's processes exit with it, the default desktop starts, "touch /k"
 typed on the virtio keyboard reaches the desktop's xterm, xeyes' pupils
-follow the virtio mouse, and the guest powers off. The input arrives
-through `wremu-kv260 -i`, a FIFO of input events and screenshot requests,
-and the last frame is saved as `linux/artifacts/kv260-mmu/x11-screen.ppm`.
+follow the virtio mouse, and the guest powers off. Both `wremu-kv260`
+and `linux-test` take input events and screenshot requests through a
+FIFO with `-i`. The last frame is saved as
+`linux/artifacts/kv260-mmu/x11-screen.ppm` by default.
+
+To include the RTL caches and the ARM window, run the same test on
+the Verilated machine. The host reads the screenshot through the
+window, just as the display path does. `--write-through` also mirrors
+the framebuffer to the modelled PS DDR.
+
+```sh
+make -C kv260 linux-test
+kv260/tools/x11-test.py --emulator kv260/build/linux-test --core-time \
+    --ram 256 --write-through --timeout 12600
+```
 
 On this image, init restarts `wr-console` continuously: it opens the
 WikiReader's panel, which the KV260 lacks, and exits.

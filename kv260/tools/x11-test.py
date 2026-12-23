@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Run linux/x11/run.py's X test on the extended core: Xorg through simpledrm
 with the virtio keyboard and mouse, in wremu-kv260 -x, or on the RTL core in
-kv260/build/wremu-kv260-rtl with --core-time.
+kv260/build/wremu-kv260-rtl with --core-time. Use kv260/build/linux-test
+to include the fabric's caches, PS DDR and AXI transactions.
 
     x11-test.py [--disk IMAGE] [--tests DIR] [--kernel VMLINUX] [--dtb DTB]
                 [--emulator PROGRAM] [--core-time] [--screenshot FILE]
-                [--timeout SECONDS]
+                [--ram MIB] [--write-through] [--timeout SECONDS]
 
 IMAGE is the MMU world's root image (linux/buildroot/kv260-mmu.fragment),
 and DIR holds pty-check and window-check from linux/x11/build.sh, built with
@@ -169,8 +170,11 @@ def main():
     ap.add_argument("--kernel", default=ARTIFACTS / "vmlinux")
     ap.add_argument("--dtb", default=ARTIFACTS / "kv260.dtb")
     ap.add_argument("--emulator", default=ROOT / "emulator/wremu-kv260",
-                    help="wremu-kv260, or kv260/build/wremu-kv260-rtl for the "
-                    "RTL core")
+                    help="wremu-kv260, kv260/build/wremu-kv260-rtl for the "
+                    "RTL core or kv260/build/linux-test for the full fabric")
+    ap.add_argument("--ram", type=int, help="guest MiB for linux-test")
+    ap.add_argument("--write-through", action="store_true",
+                    help="use linux-test's write-through framebuffer")
     ap.add_argument("--core-time", action="store_true",
                     help="pass -c: the timers count core clocks")
     ap.add_argument("--screenshot", type=Path, default=ARTIFACTS / "x11-screen.ppm",
@@ -187,10 +191,14 @@ def main():
         os.mkfifo(fifo)
         emu = subprocess.Popen(
             [str(args.emulator), "-x"] + (["-c"] if args.core_time else []) +
+            (["-m", str(args.ram)] if args.ram is not None else []) +
+            (["-w"] if args.write_through else []) +
             ["-k", str(args.kernel), "-d", str(args.dtb),
              "-b", str(disk), "-i", str(fifo)],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        control = open(fifo, "w")
+        # A simulator that exits before opening the FIFO mustn't leave
+        # the test blocked here outside the timeout.
+        control = os.fdopen(os.open(fifo, os.O_RDWR), "w")
         out = b""
         deadline = time.monotonic() + args.timeout
 
@@ -199,7 +207,9 @@ def main():
             pattern = re.compile(marker)
             while not pattern.search(out):
                 left = deadline - time.monotonic()
-                if left <= 0 or emu.poll() is not None:
+                # Drain the last status line even if the simulator has
+                # already exited. EOF on its output pipe ends the wait.
+                if left <= 0:
                     return False
                 ready, _, _ = select.select([emu.stdout], [], [], left)
                 if ready:
@@ -224,7 +234,7 @@ def main():
             events("m", (EV_REL, REL_X, dx), (EV_REL, REL_Y, dy), (EV_SYN, 0, 0))
 
         def acknowledged(command):
-            # wremu-kv260 acknowledges each control line on stderr.
+            # Both machines acknowledge each control line on stderr.
             return until(re.escape(f"kv260: control: {command}").encode())
 
         def type_text(text):
@@ -266,7 +276,8 @@ def main():
         text = out.decode(errors="replace").replace("\r", "")
         missing = [m for m in MARKERS if m not in text]
         send("poweroff")
-        powered_off = until(rb"kv260: stopped \(power off\)")
+        powered_off = until(rb"kv260: stopped \(power off\)|"
+                            rb"linux-test: stopped \(power off\) after \d+ clocks, 0 AXI errors")
         try:
             emu.wait(timeout=30)
         except subprocess.TimeoutExpired:

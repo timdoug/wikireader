@@ -5,7 +5,7 @@
 // The command line and console are those of wremu-kv260, so the same
 // tools drive both:
 //
-//   linux-test -k VMLINUX -d DTB [-b DISK] [-r] [-x] [-c] [-m MIB] [-n CLOCKS]
+//   linux-test -k VMLINUX -d DTB [-b DISK] [-r] [-x] [-c] [-m MIB] [-i FIFO] [-n CLOCKS]
 //              [-f CLOCKS [-F]] [-w]
 //   linux-test --test-window   check AXI bursts with the core held in reset
 //     -k  kernel ELF, each segment loaded at the segment's physical address
@@ -17,6 +17,7 @@
 //     -x  extended personality (kv260/MMU.md)
 //     -c  accepted for wremu-kv260's command line: the fabric's timers
 //         always count fabric clocks
+//     -i  keyboard, mouse and screenshot FIFO shared with wremu-kv260
 //     -n  stop after this many CPU clocks
 //     -f  copy 16 rows of the framebuffer through the window every CLOCKS
 //         clocks, the way c33-linuxd -w does: with the hold bit set, and
@@ -67,6 +68,7 @@
 #include "c33linux.h"
 extern "C" {
 #include "virtio.h"
+#include "test-control.h"
 }
 
 namespace {
@@ -747,9 +749,17 @@ int forward()
     return power;
 }
 
+// Read the same coherent copy of RAM as the ARM display path.
+const uint8_t *framebuffer(uint32_t offset)
+{
+    static uint8_t fb[C33_FB_HEIGHT * C33_FB_STRIDE];
+    sim->window_read(offset, fb, sizeof fb);
+    return fb;
+}
+
 void usage(const char *argv0)
 {
-    std::fprintf(stderr, "usage: %s -k VMLINUX -d DTB [-b DISK] [-r] [-x] [-c] [-m MIB] [-n CLOCKS] "
+    std::fprintf(stderr, "usage: %s -k VMLINUX -d DTB [-b DISK] [-r] [-x] [-c] [-m MIB] [-i FIFO] [-n CLOCKS] "
                  "[-f CLOCKS [-F]] [-w]\n       %s --test-window\n", argv0, argv0);
     std::exit(2);
 }
@@ -758,12 +768,13 @@ void usage(const char *argv0)
 int main(int argc, char **argv)
 {
     const char *kernel = nullptr, *dtb_path = nullptr, *disk = nullptr;
+    const char *control_path = nullptr;
     bool readonly = false, extended = false, fb_hold = true, write_through = false;
     unsigned long long limit = 0, fb_every = 0;
     unsigned ram_mib = 2048;
     bool test_window = argc == 2 && !std::strcmp(argv[1], "--test-window");
     int opt;
-    while (!test_window && (opt = getopt(argc, argv, "k:d:b:rxcm:n:f:Fw")) != -1) {
+    while (!test_window && (opt = getopt(argc, argv, "k:d:b:rxci:m:n:f:Fw")) != -1) {
         switch (opt) {
         case 'k': kernel = optarg; break;
         case 'd': dtb_path = optarg; break;
@@ -771,6 +782,7 @@ int main(int argc, char **argv)
         case 'r': readonly = true; break;
         case 'x': extended = true; break;
         case 'c': break;
+        case 'i': control_path = optarg; break;
         case 'm': ram_mib = unsigned(std::strtoul(optarg, nullptr, 0)); break;
         case 'n': limit = std::strtoull(optarg, nullptr, 0); break;
         case 'f': fb_every = std::strtoull(optarg, nullptr, 0); break;
@@ -831,6 +843,15 @@ int main(int argc, char **argv)
     virtio_rng_init(&rng);
     attach(4, &rng, 8);
 
+    const kv_control ctl = {&keyboard, &mouse, framebuffer, image.framebuffer - guest_base};
+    pollfd fifo = {-1, POLLIN, 0};
+    if (control_path) {
+        fifo.fd = open(control_path, O_RDWR | O_NONBLOCK);
+        if (fifo.fd < 0) {
+            std::perror(control_path);
+            return 1;
+        }
+    }
     if (write_through) {
         s.lite_write(C33_REG_WT_FIRST, image.framebuffer - guest_base);
         s.lite_write(C33_REG_WT_END, image.framebuffer - guest_base + C33_FRAMEBUFFER_SIZE);
@@ -881,6 +902,14 @@ int main(int argc, char **argv)
             while (!input.empty() && !(s.lite_read(C33_REG_STATUS) & C33_STATUS_CONSOLE_FULL)) {
                 s.lite_write(C33_REG_CONSOLE_IN, input.front());
                 input.pop_front();
+            }
+            // Input queues and screenshots both access the RAM window.
+            // Leave commands in the FIFO while a forwarded load owns it.
+            if (fifo.fd >= 0 && poll(&fifo, 1, 0) > 0 && (fifo.revents & POLLIN)) {
+                s.lite_write(C33_REG_CONTROL, control | C33_CONTROL_HOLD);
+                if (!(s.lite_read(C33_REG_STATUS) & C33_STATUS_FORWARD))
+                    control_poll(&ctl, fifo.fd);
+                s.lite_write(C33_REG_CONTROL, control);
             }
             next_input = s.clocks + 4096;
         }
@@ -949,6 +978,8 @@ int main(int argc, char **argv)
             s.lite_write(C33_REG_LINES, lines_written);
         }
     }
+    if (fifo.fd >= 0)
+        close(fifo.fd);
     std::fflush(stdout);
     if (s.profile.active()) {
         s.profile.mark(*s.top.rootp, stop);
@@ -964,18 +995,18 @@ int main(int argc, char **argv)
         std::fprintf(stderr, "linux-test: %u framebuffer slices copied, %u skipped for a forwarded access\n",
                      fb_slices, fb_skipped);
     {
-        static uint8_t cached[C33_FB_HEIGHT * C33_FB_STRIDE];
+        constexpr size_t fb_size = C33_FB_HEIGHT * C33_FB_STRIDE;
         const uint32_t fb = image.framebuffer - guest_base;
         unsigned differ = 0, nonzero = 0;
-        s.window_read(fb, cached, sizeof cached);
-        for (size_t i = 0; i < sizeof cached; i += 16) {
+        const uint8_t *cached = framebuffer(fb);
+        for (size_t i = 0; i < fb_size; i += 16) {
             const uint8_t *d = s.ddr(ram_physical + fb + i);
             differ += std::memcmp(d, cached + i, 16) != 0;
             for (unsigned j = 0; j < 16; ++j)
                 nonzero += cached[i + j] != 0;
         }
         std::fprintf(stderr, "linux-test: framebuffer: %u nonzero bytes, %u of %zu 16-byte words differ "
-                     "between the DDR and the caches\n", nonzero, differ, sizeof cached / 16);
+                     "between the DDR and the caches\n", nonzero, differ, fb_size / 16);
     }
     return status;
 }

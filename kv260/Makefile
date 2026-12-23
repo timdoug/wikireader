@@ -161,7 +161,7 @@ $(BUILD)/linux-clock: FORCE | $(BUILD)
 	@test -f $@ && test "$$(cat $@)" = "$(LINUX_CLOCK_HZ)" || echo "$(LINUX_CLOCK_HZ)" > $@
 
 $(LINUX_TEST): $(addprefix $(RTL_DIR)/,$(LINUX_RTL)) $(LINUX_KV260_RTL) $(LINUX_C_OBJS) \
-		sim/linux_test.cpp host/c33linux.h $(BUILD)/linux-clock Makefile | $(BUILD)
+		sim/linux_test.cpp host/c33linux.h host/test-control.h $(BUILD)/linux-clock Makefile | $(BUILD)
 	$(MAKE) -C $(RTL_DIR) build/c33_decode.svh
 	rm -f $@
 	cd $(RTL_DIR) && $(VERILATOR) --cc --exe --build -j $(VERILATOR_JOBS) \
