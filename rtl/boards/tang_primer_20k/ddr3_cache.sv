@@ -105,7 +105,8 @@ module primer_ddr3_cache #(
                      E_WRITE = 5, E_SETTLE = 6, E_PROBE = 7, E_PROBED = 8, E_CLEAR = 9;
     localparam [1:0] B_CHECK = 0, B_RELOOK = 1, B_FILL = 2, B_BLOCKED = 3;
     localparam [1:0] P_NONE = 0, P_WANTED = 1, P_FLIGHT = 2, P_VALID = 3;
-    reg [3:0] engine;
+    // Keep the late L2 hit signal local to the wait state.
+    (* extract_enable = "no" *) reg [3:0] engine;
     reg [LINE_BITS-1:0] fill_line;
     reg fill_for_data, fill_from_ahead;
     reg [INDEX_BITS-1:0] clear_index;
@@ -343,6 +344,14 @@ module primer_ddr3_cache #(
     wire a_start_fill = a_miss && !fill_pending && !b_start_fill;
     wire ahead_match = ahead_state != P_NONE && !ahead_cancelled && ahead_line == i_addr_q[LINE_BITS+3:4];
     wire data_ahead = DATA_PREFETCH && ahead_state != P_NONE && !ahead_cancelled && ahead_line == b_line;
+    // When the mailbox is idle, enqueue a miss at the end of its
+    // lookup. Keep the normal arbiter for buffered lines and for a
+    // concurrent store, which must drain before a fetch can read it.
+    wire first_slot = FAST_FILL && mailbox_available && !store_pending && !store_wanted &&
+                      !send_video && !send_ahead && calibrated && !v_hold;
+    wire launch_miss = first_slot && ((b_start_fill && !data_ahead) ||
+                                      (a_start_fill && !ahead_match));
+    wire [LINE_BITS-1:0] miss_line = b_start_fill ? b_line : i_addr_q[LINE_BITS+3:4];
     // The incoming line is written to ahead_data on this edge and
     // consumed by E_WRITE on the next. A fetch still waits for P_VALID
     // since a concurrent store can cancel its speculative read.
@@ -434,19 +443,25 @@ module primer_ddr3_cache #(
                             fill_from_ahead <= 1;
                             engine <= FAST_FILL ? E_WRITE : E_CLAIM;
                         end else begin
-                            engine <= data_ahead ? E_AHEAD : E_REQUEST;
+                            engine <= data_ahead ? E_AHEAD : first_slot ? E_WAIT : E_REQUEST;
                         end
                         fill_line <= b_line;
                         fill_for_data <= 1;
                     end else if (a_start_fill) begin
-                        engine <= ahead_match ? E_AHEAD : E_REQUEST;
+                        engine <= ahead_match ? E_AHEAD : first_slot ? E_WAIT : E_REQUEST;
                         fill_line <= i_addr_q[LINE_BITS+3:4];
                         fill_for_data <= 0;
                     end
                 end
                 E_REQUEST: if (send_read) engine <= E_WAIT;
-                E_WAIT: if (completed || read_returning)
-                    engine <= FAST_FILL && fill_for_data ? E_WRITE : E_CLAIM;
+                E_WAIT: begin
+                    // In one clock domain response follows read_returning
+                    // by a cycle. The engine has already left E_WAIT then.
+                    if (SAME_CLOCK ? read_returning : completed)
+                        engine <= FAST_FILL && fill_for_data ? E_WRITE : E_CLAIM;
+                    else
+                        engine <= E_WAIT;
+                end
                 // The line was requested ahead. A store to it in the
                 // meantime leaves an ordinary read.
                 E_AHEAD: begin
@@ -560,9 +575,9 @@ module primer_ddr3_cache #(
             // Mailbox and store buffer
             if (completed)
                 cpu_busy <= 0;
-            if (send_store || send_read || send_ahead || launch_ahead || send_video) begin
+            if (send_store || send_read || send_ahead || launch_ahead || send_video || launch_miss) begin
                 mailbox_line <= send_store ? store_line_addr : send_read ? fill_line :
-                                launch_ahead ? data_next :
+                                launch_miss ? miss_line : launch_ahead ? data_next :
                                 send_ahead ? ahead_line : v_base + {{(LINE_BITS-1){1'b0}}, video_second};
                 mailbox_write <= send_store;
                 mailbox_ahead <= send_ahead || launch_ahead;

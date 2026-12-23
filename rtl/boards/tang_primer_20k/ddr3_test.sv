@@ -354,6 +354,13 @@ module primer_ddr3_test #(parameter integer INDEX_BITS = 10, parameter SAME_CLOC
             do @(posedge clk); while (!d_valid);
             @(negedge clk);
             d_req = 0;
+            // The first cold load has the mailbox to itself. Its tag
+            // lookup should enqueue the request on this next edge.
+            if (!writing && reads == 0) begin
+                @(posedge clk);
+                if (!dut.launch_miss || dut.miss_line !== address[24:4])
+                    $fatal(1, "Cold load at %h waited an extra cycle", address);
+            end
             do @(posedge clk); while (!d_ready);
             if (!writing && dut.fill_from_ahead != prefetched)
                 $fatal(1, "Unexpected data prefetch status at %h", address);
