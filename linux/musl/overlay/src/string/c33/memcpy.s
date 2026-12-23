@@ -97,7 +97,7 @@ __c33_copy_forward:
 
 # Different word offsets. The two source words enclosing the next
 # four bytes are aligned, even at a page boundary. Carry the second
-# word into the next iteration, alternating r9 and r10.
+# word into the next iteration in r9.
 .Lshift:
 	cmp	%r8,8
 	jrult	.Lbytes
@@ -107,36 +107,55 @@ __c33_copy_forward:
 	xld.w	%r12,32
 	sub	%r12,%r11
 	ld.w	%r9,[%r7]+
-# r14 is the destination limit for whole pairs. Start halfway
-# through the loop when there is an odd number of pairs.
-	ld.w	%r14,%r8
-	and	%r8,7
-	sub	%r14,%r8
-	ld.w	%r10,%r14
-	add	%r14,%r6
-	and	%r10,8
-	jrne	2f
-	.macro	copy_pair
-	ld.w	%r10,[%r7]+
-	srl	%r9,%r11
-	ld.w	%r13,%r10
-	sll	%r13,%r12
-	or	%r9,%r13
-	ld.w	[%r6]+,%r9
-	ld.w	%r9,[%r7]+
-	srl	%r10,%r11
-	ld.w	%r13,%r9
-	sll	%r13,%r12
-	or	%r10,%r13
-	ld.w	[%r6]+,%r10
-	.endm
+# Load all four words before the first store. Even a miss on the
+# next source line then leaves all four stores close enough together
+# for the write buffer to combine them on a line-aligned destination.
+	cmp	%r8,16
+	jrult	.Lshift_tail
 	.balign 4
-1:	copy_pair
-2:	copy_pair
-	cmp	%r6,%r14
-	jrne	1b
-	sub	%r7,4
-	add	%r7,%r5
+1:	ld.w	%r10,[%r7]+
+	srl	%r9,%r11
+	ld.w	%r5,%r10
+	sll	%r5,%r12
+	or	%r9,%r5
+	ld.w	%r13,[%r7]+
+	srl	%r10,%r11
+	ld.w	%r5,%r13
+	sll	%r5,%r12
+	or	%r10,%r5
+	ld.w	%r14,[%r7]+
+	srl	%r13,%r11
+	ld.w	%r5,%r14
+	sll	%r5,%r12
+	or	%r13,%r5
+	ld.w	%r5,[%r7]+
+	ld.w	[%r6]+,%r9
+	ld.w	[%r6]+,%r10
+	ld.w	[%r6]+,%r13
+	srl	%r14,%r11
+	ld.w	%r9,%r5
+	sll	%r5,%r12
+	or	%r14,%r5
+	ld.w	[%r6]+,%r14
+	sub	%r8,16
+	cmp	%r8,16
+	jruge	1b
+.Lshift_tail:
+	cmp	%r8,4
+	jrult	2f
+1:	ld.w	%r10,[%r7]+
+	srl	%r9,%r11
+	ld.w	%r5,%r10
+	sll	%r5,%r12
+	or	%r9,%r5
+	ld.w	[%r6]+,%r9
+	ld.w	%r9,%r10
+	sub	%r8,4
+	cmp	%r8,4
+	jruge	1b
+2:	sub	%r7,4
+	xsrl	%r11,3
+	add	%r7,%r11
 	jp	.Lbytes
 	.cfi_endproc
 	.size memcpy,.-memcpy
