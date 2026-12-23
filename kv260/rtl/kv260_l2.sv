@@ -10,9 +10,11 @@
 // after its request and a write hit takes two. On a miss, a full 16-byte
 // store goes straight to DDR in a single beat. Reads and partial stores
 // allocate a line. A fill writes a dirty victim back as a four-beat
-// burst, then reads the line as a four-beat burst once every
-// write has its response, because AXI orders reads and writes
-// independently. The display's row reads and the SD DMA's writes reach
+// burst, then reads four beats once every write has its response, because
+// AXI orders reads and writes independently. Read misses on the first
+// line of an aligned 128-byte pair fetch both lines in one burst. The
+// extra line can replace only an invalid or clean way, and an existing
+// copy takes precedence. The display's row reads and the SD DMA's writes reach
 // memory through the first-level cache's port, so they see this cache's
 // contents.
 //
@@ -83,7 +85,6 @@ module kv260_l2 #(
 );
     reg wt_send;
     assign m_axi_awlen = wt_send ? 8'd0 : 8'd3;
-    assign m_axi_arlen = 8'd3;
     assign m_axi_awsize = 3'd4;
     assign m_axi_arsize = 3'd4;
     assign m_axi_awburst = 2'b01;
@@ -113,6 +114,11 @@ module kv260_l2 #(
     wire [TAG_BITS-1:0] req_tag = req_line[LINE_BITS-1:14];
     wire [1:0] req_word = req_line[1:0];
     reg req_wt;
+    // Even lines can bring the next set along in the same AXI burst.
+    // Keep both within one 4 KiB page of the guest's RAM allocation.
+    wire pair_fill = !req_write && !req_set[0] && ram_base[11:0] == 0;
+    assign m_axi_arlen = pair_fill ? 8'd7 : 8'd3;
+    reg drop_tail;
 
     // ------------------------------------------------------------------
     // Tags: a word a set, {lru[2:0], way 3 .. way 0}, each way
@@ -179,8 +185,9 @@ module kv260_l2 #(
         );
     end endgenerate
     // Return a read miss on the requested beat. Keep the command port
-    // busy until all four beats and the replacement tag have landed.
-    wire fill_return = state == S_FILL_DATA && m_axi_rvalid && beat[1:0] == req_word;
+    // busy until the whole burst and its replacement tags have landed.
+    wire fill_return = state == S_FILL_DATA && !beat[2] && m_axi_rvalid && beat[1:0] == req_word;
+    wire next_set = state == S_FILL_DATA && m_axi_rvalid && beat == 3 && !m_axi_rlast;
     assign app_rd_valid = !req_write && ((state == S_LOOKUP && hit) || fill_return);
     assign app_rdata = state == S_FILL_DATA ? m_axi_rdata : d_q[hit_way];
 
@@ -207,22 +214,27 @@ module kv260_l2 #(
             S_WB_READ: d_addr = {req_set, beat[1:0]};
             S_FILL_DATA: begin
                 d_addr = {req_set, beat[1:0]};
-                d_we[fill_way] = m_axi_rvalid;
+                // Read the neighboring tags while the first three beats
+                // arrive. Keep this address until beat three is accepted:
+                // backpressure must not change the second victim.
+                if (pair_fill && !next_set)
+                    tag_addr[0] = 1;
+                d_we[fill_way] = m_axi_rvalid && !drop_tail;
                 d_strb = 16'hffff;
                 d_din = m_axi_rdata;
             end
-            S_FILL_DONE: begin
-                tag_we = 1;
-                tag_din = tag_saved;
-                tag_din[TAG_WORD-1 -: 3] = touch(tag_saved[TAG_WORD-1 -: 3], fill_way);
-                tag_din[WAY_BITS*fill_way +: WAY_BITS] = {1'b1, req_write, req_tag};
-                // The last fill beat reached RAM on the preceding edge.
-                // Merge a store now, using the ordinary byte enables.
-                if (req_write)
-                    d_we[fill_way] = 1;
-            end
+            // Merge a partial store after the final fill beat reaches RAM.
+            S_FILL_DONE: if (req_write) d_we[fill_way] = 1;
             default: begin end
         endcase
+        // Commit the requested line before reusing its fill registers.
+        // A redundant or dirty-victim second half drains without writes.
+        if (next_set || (state == S_FILL_DONE && !drop_tail)) begin
+            tag_we = 1;
+            tag_din = tag_saved;
+            tag_din[TAG_WORD-1 -: 3] = touch(tag_saved[TAG_WORD-1 -: 3], fill_way);
+            tag_din[WAY_BITS*fill_way +: WAY_BITS] = {1'b1, req_write, req_tag};
+        end
     end
 
     // ------------------------------------------------------------------
@@ -241,6 +253,7 @@ module kv260_l2 #(
     always @(posedge clk) begin
         if (reset) begin
             state <= S_CLEAR;
+            drop_tail <= 0;
             clear_set <= 0;
             m_axi_awvalid <= 0;
             m_axi_wvalid <= 0;
@@ -263,6 +276,7 @@ module kv260_l2 #(
                         state <= S_IDLE;
                 end
                 S_IDLE: if (app_cmd_en) begin
+                    drop_tail <= 0;
                     req_write <= app_cmd == 3'b000;
                     if (app_cmd == 3'b000)
                         writes <= writes + 1'b1;
@@ -343,6 +357,14 @@ module kv260_l2 #(
                 end
                 S_FILL_DATA: if (m_axi_rvalid) begin
                     beat <= beat + 1'b1;
+                    if (next_set) begin
+                        // Both halves share a tag. Protect resident copies
+                        // and never evict a dirty victim for read-ahead.
+                        drop_tail <= hit || ways[victim][WAY_BITS-1 -: 2] == 2'b11;
+                        req_line[2] <= 1;
+                        tag_saved <= tag_q;
+                        fill_way <= victim;
+                    end
                     if (m_axi_rlast)
                         state <= S_FILL_DONE;
                 end
