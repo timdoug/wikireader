@@ -28,8 +28,8 @@
 // range waits only for the address and data handshakes; a later fill
 // waits for every write response, as for a write-back.
 //
-// The guest RAM is a physically contiguous buffer at ram_base, set by the
-// ARM before the CPU runs. The cache keeps its contents across a guest
+// Guest RAM is contiguous at ram_base or, on the Linux machine, backed
+// by a table of 256 KiB DMA blocks. The cache keeps its contents across a guest
 // reset, which leaves the guest's memory as it was, and clears its tags on
 // this clock domain's reset.
 module kv260_l2 #(
@@ -39,6 +39,9 @@ module kv260_l2 #(
 ) (
     input  wire                 clk, reset,
     input  wire [63:0]          ram_base,
+    input  wire                 mapped, map_write,
+    input  wire [13:0]          map_index,
+    input  wire [17:0]          map_frame,
     input  wire [LINE_BITS-1:0] wt_first, wt_end,
 
     // Application port from primer_ddr3_cache.
@@ -265,9 +268,33 @@ module kv260_l2 #(
     assign m_axi_wdata = wt_send ? req_wdata : writeback[send_beat];
     assign m_axi_wlast = wt_send || send_beat == 2'd3;
     wire [11:0] first_set = {req_set[11:1], req_set[0] && !backward};
-    wire [63:0] fill_address = ram_base + {{(60-LINE_BITS){1'b0}}, req_tag, first_set, 6'b0};
-    wire [63:0] victim_address = ram_base + {{(60-LINE_BITS){1'b0}}, victim_tag, req_set, 6'b0};
-    wire [63:0] word_address = ram_base + {{(60-LINE_BITS){1'b0}}, req_line, 4'b0};
+    // Each block spans one way, so the L2 tag is also the block number.
+    // Read the map alongside the tags for a direct store. While gathering
+    // a dirty victim, look up its block instead. S_WB_SEND gives us time
+    // to switch back to the requested block before its refill.
+    wire [17:0] frame;
+    generate if (LINE_BITS == 28) begin : guest_map
+        (* ram_style = "block" *) reg [17:0] blocks [0:16383];
+        reg [17:0] q;
+        wire [13:0] index = can_probe ? app_line[27:14] :
+                            state == S_WB_READ ? victim_tag : req_tag;
+        always @(posedge clk) begin
+            if (map_write)
+                blocks[map_index] <= map_frame;
+            q <= blocks[index];
+        end
+        assign frame = q;
+    end else begin : linear
+        assign frame = 0;
+    end endgenerate
+
+    function automatic [63:0] ddr_address(input [LINE_BITS+3:0] offset);
+        ddr_address = mapped ? {28'b0, frame, offset[17:0]} :
+                               ram_base + {{(60-LINE_BITS){1'b0}}, offset};
+    endfunction
+    wire [63:0] fill_address = ddr_address({req_tag, first_set, 6'b0});
+    wire [63:0] victim_address = ddr_address({victim_tag, req_set, 6'b0});
+    wire [63:0] word_address = ddr_address({req_line, 4'b0});
 
     always @(posedge clk) begin
         if (reset) begin

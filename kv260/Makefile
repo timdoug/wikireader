@@ -139,6 +139,7 @@ linux-test-pgo: $(LINUX_PGO)
 test-window: $(LINUX_TEST) $(BUILD)/window-copy-test
 	$(BUILD)/window-copy-test
 	$(LINUX_TEST) --test-window
+	$(LINUX_TEST) --test-map
 
 .PHONY: test-l2
 test-l2: $(BUILD)/l2-writes

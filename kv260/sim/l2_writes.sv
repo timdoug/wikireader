@@ -19,6 +19,7 @@ module l2_writes;
 
     kv260_l2 dut (
         .clk(clk), .reset(reset), .ram_base(BASE), .wt_first(21'd0), .wt_end(21'd32),
+        .mapped(1'b0), .map_write(1'b0), .map_index(14'd0), .map_frame(18'd0),
         .app_cmd_ready(ready), .app_wr_ready(wr_ready),
         .app_cmd_en(offer && ready), .app_wr_en(offer && ready && write_cmd),
         .app_cmd(write_cmd ? 3'd0 : 3'd1), .app_line(line), .app_mask(mask),

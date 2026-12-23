@@ -11,7 +11,8 @@
 //     -k  kernel ELF, each segment loaded at the segment's physical address
 //     -d  flattened device tree; the tree's memory node is set to the guest RAM
 //         size, and it is placed 4 MiB below the top of guest RAM
-//     -m  guest RAM in MiB, 16-2048 (2048)
+//     -m  guest RAM in MiB, 16-3072 (2048)
+//     -M  use scattered 256 KiB blocks (automatic above 2048 MiB)
 //     -b  disk image for the virtio block device
 //     -r  open the disk read-only
 //     -x  extended personality (kv260/MMU.md)
@@ -73,8 +74,11 @@ extern "C" {
 
 namespace {
 constexpr uint64_t ram_physical = 0x0000'0008'0000'0000ull;
-// The DDR model's size: the largest guest RAM.
-constexpr uint64_t ram_size = 2ull << 30;
+constexpr uint64_t bank_size = 2ull << 30;
+constexpr unsigned block_shift = 18, blocks = 16384;
+constexpr unsigned block_size = 1u << block_shift;
+constexpr unsigned map_control = 0x5c, map_data = 0x60;
+constexpr uint32_t map_id = 0x4d415000;
 constexpr uint32_t guest_base = C33_GUEST_BASE;
 
 // Include clocks spent servicing the AXI ports. Sampling only in the main
@@ -166,6 +170,8 @@ struct Sim {
     uint64_t read_commands = 0, last_read = 0;
     unsigned last_beats = 0;
     uint8_t *ram = nullptr;
+    unsigned guest_blocks = 0;
+    std::array<int, blocks> slot_to_guest;
     struct Read { uint64_t due; uint64_t addr; unsigned beats; };
     std::deque<Read> reads;
     std::deque<uint64_t> write_addr;
@@ -176,7 +182,8 @@ struct Sim {
 
     explicit Sim(VerilatedContext *context) : top(context)
     {
-        void *p = mmap(nullptr, ram_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+        void *p = mmap(nullptr, C33_RAM_MAX_MIB << 20, PROT_READ | PROT_WRITE,
+                       MAP_PRIVATE | MAP_ANON, -1, 0);
         if (p == MAP_FAILED) {
             std::perror("mmap");
             std::exit(1);
@@ -184,14 +191,60 @@ struct Sim {
         ram = static_cast<uint8_t *>(p);
     }
 
+    // Spread consecutive guest blocks across the two PS DDR banks.
+    // The final 2 MiB stay contiguous for the display controller.
+    uint64_t physical(uint32_t offset) const
+    {
+        if (!guest_blocks)
+            return ram_physical + offset;
+        constexpr unsigned fb_blocks = C33_FRAMEBUFFER_SIZE / block_size;
+        unsigned block = offset >> block_shift;
+        unsigned slot = block >= guest_blocks - fb_blocks ? blocks - guest_blocks + block :
+                        (4051 * block + 123) % (blocks - fb_blocks);
+        uint64_t addr = (uint64_t(slot) << block_shift) + (offset & (block_size - 1));
+        return addr < bank_size ? addr : ram_physical + (addr - bank_size);
+    }
+
     uint8_t *ddr(uint64_t addr)
     {
-        if (addr < ram_physical || addr + 16 > ram_physical + ram_size || (addr & 15)) {
-            std::fprintf(stderr, "linux-test: AXI access outside guest RAM: %llx\n",
-                         (unsigned long long)addr);
-            std::exit(1);
+        if (!(addr & 15)) {
+            if (!guest_blocks && addr >= ram_physical && addr < ram_physical + bank_size)
+                return ram + (addr - ram_physical);
+            if (guest_blocks && (addr < bank_size ||
+                                (addr >= ram_physical && addr < ram_physical + bank_size))) {
+                uint64_t pos = addr < bank_size ? addr : addr - ram_physical + bank_size;
+                int block = slot_to_guest[pos >> block_shift];
+                if (block >= 0)
+                    return ram + (unsigned(block) << block_shift) + (pos & (block_size - 1));
+            }
         }
-        return ram + (addr - ram_physical);
+        std::fprintf(stderr, "linux-test: AXI access outside guest RAM: %llx\n",
+                     (unsigned long long)addr);
+        std::exit(1);
+    }
+
+    bool load_map(unsigned mib)
+    {
+        guest_blocks = (mib << 20) / block_size;
+        slot_to_guest.fill(-1);
+        reg_write(map_control, 0);
+        reg_write(map_control, 1);  // Must reject a partial map.
+        if (reg_read(map_control) != map_id || reg_read(map_data))
+            return false;
+        for (unsigned i = 0; i < blocks; ++i) {
+            uint64_t addr = physical((i < guest_blocks ? i : 0) << block_shift);
+            if (i < guest_blocks) {
+                uint64_t pos = addr < bank_size ? addr : addr - ram_physical + bank_size;
+                int &block = slot_to_guest.at(pos >> block_shift);
+                if (block != -1)
+                    return false;
+                block = i;
+            }
+            reg_write(map_data, addr >> block_shift);
+        }
+        reg_write(map_control, 1);
+        reg_write(map_data, 0);  // A full map must stay locked.
+        return reg_read(map_control) == (map_id | 1) && reg_read(map_data) == blocks;
     }
 
     // The HP port's slave side. Transfers are taken from the signals
@@ -782,7 +835,7 @@ struct Sim {
             const auto before = read_commands;
             if (!check(tag, 64 + 16 * (tag % 4), 4))
                 return false;
-            if (read_commands != before + 1 || last_read != ram_physical + base(tag) || last_beats != 8) {
+            if (read_commands != before + 1 || last_read != physical(base(tag)) || last_beats != 8) {
                 std::fprintf(stderr, "missing reverse pair at %#x\n", base(tag));
                 return false;
             }
@@ -875,6 +928,29 @@ struct Sim {
         return true;
     }
 
+    bool test_blocks()
+    {
+        // Dirty one word of every block in the same set. Later reads
+        // force even the final victims out before checking backing DDR.
+        for (unsigned pass = 0; pass < 2; ++pass) {
+            for (unsigned i = 0; i < guest_blocks; ++i) {
+                uint32_t at = i * block_size + 0xc040, pattern = 0x12340000u + i;
+                if (!pass) {
+                    window_write(at, &pattern, sizeof pattern);
+                } else {
+                    uint32_t actual;
+                    window_read(at, &actual, sizeof actual);
+                    if (actual != pattern || std::memcmp(ram + at, &pattern, sizeof pattern)) {
+                        std::fprintf(stderr, "linux-test: bad block %u at %#x\n", i, at);
+                        return false;
+                    }
+                }
+            }
+        }
+        std::printf("Checked %u scattered RAM blocks across both PS DDR banks\n", guest_blocks);
+        return true;
+    }
+
     // Check each direction against full-width transfers so matching
     // errors in the two address sequences can't cancel each other out.
     int test_window()
@@ -919,7 +995,7 @@ struct Sim {
             return 1;
         stall_beats = true;
         if (!test_evictions() || !test_partial_lines() || !test_registers() ||
-            !test_descending(0x1803f00u) || !test_scanout())
+            !test_descending(0x1803f00u) || (guest_blocks && !test_blocks()) || !test_scanout())
             return 1;
         if (reg_read(C33_REG_AXI_ERRORS)) {
             std::fprintf(stderr, "window test received AXI errors\n");
@@ -933,7 +1009,7 @@ struct Sim {
 Sim *sim;
 
 // The guest RAM the fabric was given, at most the DDR model's size.
-uint64_t guest_ram = ram_size;
+uint64_t guest_ram;
 
 bool in_window(uint64_t addr, uint32_t len)
 {
@@ -1044,8 +1120,8 @@ const uint8_t *framebuffer(uint32_t offset)
 
 void usage(const char *argv0)
 {
-    std::fprintf(stderr, "usage: %s -k VMLINUX -d DTB [-b DISK] [-r] [-x] [-c] [-m MIB] [-i FIFO] [-n CLOCKS] "
-                 "[-f CLOCKS [-F]] [-w]\n       %s --test-window\n", argv0, argv0);
+    std::fprintf(stderr, "usage: %s -k VMLINUX -d DTB [-b DISK] [-r] [-x] [-c] [-m MIB] [-M] [-i FIFO] [-n CLOCKS] "
+                 "[-f CLOCKS [-F]] [-w]\n       %s --test-window | --test-map\n", argv0, argv0);
     std::exit(2);
 }
 } // namespace
@@ -1056,10 +1132,11 @@ int main(int argc, char **argv)
     const char *control_path = nullptr;
     bool readonly = false, extended = false, fb_hold = true, write_through = false;
     unsigned long long limit = 0, fb_every = 0;
-    unsigned ram_mib = 2048;
-    bool test_window = argc == 2 && !std::strcmp(argv[1], "--test-window");
+    bool mapped = argc == 2 && !std::strcmp(argv[1], "--test-map");
+    unsigned ram_mib = mapped ? C33_RAM_MAX_MIB : C33_RAM_DEFAULT_MIB;
+    bool test_window = mapped || (argc == 2 && !std::strcmp(argv[1], "--test-window"));
     int opt;
-    while (!test_window && (opt = getopt(argc, argv, "k:d:b:rxci:m:n:f:Fw")) != -1) {
+    while (!test_window && (opt = getopt(argc, argv, "k:d:b:rxci:m:Mn:f:Fw")) != -1) {
         switch (opt) {
         case 'k': kernel = optarg; break;
         case 'd': dtb_path = optarg; break;
@@ -1068,7 +1145,12 @@ int main(int argc, char **argv)
         case 'x': extended = true; break;
         case 'c': break;
         case 'i': control_path = optarg; break;
-        case 'm': ram_mib = unsigned(std::strtoul(optarg, nullptr, 0)); break;
+        case 'm':
+            ram_mib = c33_parse_ram_mib(optarg);
+            if (!ram_mib)
+                usage(argv[0]);
+            break;
+        case 'M': mapped = true; break;
         case 'n': limit = std::strtoull(optarg, nullptr, 0); break;
         case 'f': fb_every = std::strtoull(optarg, nullptr, 0); break;
         case 'F': fb_hold = false; break;
@@ -1098,6 +1180,10 @@ int main(int argc, char **argv)
     s.reg_write(C33_REG_RAM_LOW, uint32_t(ram_physical));
     s.reg_write(C33_REG_RAM_HIGH, uint32_t(ram_physical >> 32));
     s.reg_write(C33_REG_RAM_MIB, ram_mib);
+    if ((mapped || ram_mib > bank_size >> 20) && !s.load_map(ram_mib)) {
+        std::fprintf(stderr, "linux-test: failed to configure the RAM block map\n");
+        return 1;
+    }
     if (test_window)
         return s.test_window();
 
@@ -1284,7 +1370,7 @@ int main(int argc, char **argv)
         unsigned differ = 0, nonzero = 0;
         const uint8_t *cached = framebuffer(fb);
         for (size_t i = 0; i < fb_size; i += 16) {
-            const uint8_t *d = s.ddr(ram_physical + fb + i);
+            const uint8_t *d = s.ddr(s.physical(fb + i));
             differ += std::memcmp(d, cached + i, 16) != 0;
             for (unsigned j = 0; j < 16; ++j)
                 nonzero += cached[i + j] != 0;

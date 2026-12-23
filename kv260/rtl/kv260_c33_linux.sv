@@ -9,9 +9,9 @@
 // - 0x00400000-0x004fffff forwarded to the ARM: the virtio-mmio devices and
 //   the power register are served by the ARM-side daemon;
 // - the boot ROM at 0x00c00000 (linux_boot.S);
-// - up to 2 GiB of guest RAM at 0x10000000, through the first-level cache
+// - up to 3 GiB of guest RAM at 0x10000000, through the first-level cache
 //   (primer_ddr3_cache.sv) and the second-level cache (kv260_l2.sv) to the
-//   PS DDR at ram_base. The size register sets how much: an access above
+//   PS DDR at ram_base or in mapped blocks. The size register sets how much: an access above
 //   it reads as zero and a store there is dropped, so the core reaches only
 //   the DDR the ARM set aside.
 //
@@ -57,11 +57,15 @@
 //   0x0044  CPU clocks since run, low word
 //   0x0048  nominal fabric frequency in Hz
 //   0x004c  AXI error responses from the PS DDR
-//   0x0050  guest RAM size in MiB, 1-2048 (2048 after reset)
+//   0x0050  guest RAM size in MiB, 16-3072 (2048 after reset)
 //   0x0054  write-through range: offset in guest RAM of the first byte,
 //           16-byte aligned (kv260_l2.sv)
 //   0x0058  write-through range: offset of the byte after the last; the
 //           range is empty after reset
+//   0x005c  "MAP" in bits 31:8, bit 0 enables the block map. While
+//           stopped, write 0 to start loading, 1 to enable a full map.
+//   0x0060  append a 256 KiB block's DMA address bits 35:18 to the map.
+//           A read returns the number of entries written (0-16384).
 module kv260_c33_linux #(
     parameter integer CLOCK_HZ = 190000000,
     // The guest's MCLK, the 16-bit timers' rate.
@@ -101,7 +105,7 @@ module kv260_c33_linux #(
     input  wire                 s_axi_rready,
 
     // The guest RAM window, one 128-bit cache access per AXI beat.
-    input  wire [30:0]          g_axi_awaddr,
+    input  wire [31:0]          g_axi_awaddr,
     input  wire [7:0]           g_axi_awlen,
     input  wire [2:0]           g_axi_awsize,
     input  wire [1:0]           g_axi_awburst,
@@ -115,7 +119,7 @@ module kv260_c33_linux #(
     output wire [1:0]           g_axi_bresp,
     output wire                 g_axi_bvalid,
     input  wire                 g_axi_bready,
-    input  wire [30:0]          g_axi_araddr,
+    input  wire [31:0]          g_axi_araddr,
     input  wire [7:0]           g_axi_arlen,
     input  wire [2:0]           g_axi_arsize,
     input  wire [1:0]           g_axi_arburst,
@@ -161,8 +165,8 @@ module kv260_c33_linux #(
     output wire [31:0]          retire_pc
 );
     localparam [31:0] RAM_BASE = 32'h1000_0000;
-    // 2 GiB of 16-byte lines.
-    localparam integer LINE_BITS = 27;
+    // Guest offsets can cross the 2 GiB boundary.
+    localparam integer LINE_BITS = 28;
     reg [LINE_BITS-1:0] wt_first, wt_end;
 
     reg fabric_reset = 1;
@@ -176,6 +180,10 @@ module kv260_c33_linux #(
     reg [31:0] entry, device_tree, run_clocks;
     reg [63:0] ram_base;
     reg [11:0] ram_mib;
+    reg mapped;
+    reg [14:0] map_count;
+    wire map_write;
+    wire [17:0] map_frame;
     reg [4:0] input_lines;
     // The core and the devices are held in reset while run is clear. The
     // caches and the data port stay out of reset, so the ARM loads the
@@ -209,9 +217,9 @@ module kv260_c33_linux #(
     wire [7:0] df_vector;
     wire [1:0] df_stage;
 
-    // External RAM spans up to 2 GiB starting at 0x10000000. Keep
+    // External RAM spans up to 3 GiB starting at 0x10000000. Keep
     // internal RAM and all peripherals on the ordinary word interface.
-    c33_core #(.WIDE_FETCH(1), .RESET_TTBR(32'h00c0_0000), .LINE_STORE_BANKS(16'h01fe)) core (
+    c33_core #(.WIDE_FETCH(1), .RESET_TTBR(32'h00c0_0000), .LINE_STORE_BANKS(16'h1ffe)) core (
         .clk(clk), .reset(reset),
         .i_req(c_i_req), .i_addr(c_i_addr), .i_ready(c_i_ready), .i_rdata(c_i_rdata),
         .i_upper(c_i_upper),
@@ -274,7 +282,7 @@ module kv260_c33_linux #(
         reg [31:0] offset;
         begin
             offset = a - RAM_BASE;
-            is_external = a[31:28] != 0 && !offset[31] && {1'b0, offset[30:20]} < ram_mib;
+            is_external = a[31:28] != 0 && offset[31:20] < ram_mib;
         end
     endfunction
     function automatic is_forwarded(input [31:0] a);
@@ -305,7 +313,7 @@ module kv260_c33_linux #(
     // ------------------------------------------------------------------
     wire ext_i_req, ext_i_ready, ext_d_valid, ext_d_busy, ext_d_store_busy, ext_d_ready;
     wire ext_store_ready;
-    wire [30:0] ext_i_addr, ext_d_addr;
+    wire [31:0] ext_i_addr, ext_d_addr;
     wire [15:0] ext_i_rdata, ext_i_upper;
     wire [31:0] ext_d_rdata;
     reg [127:0] g_wdata;
@@ -344,6 +352,7 @@ module kv260_c33_linux #(
     wire [31:0] l2_writes /* verilator public_flat_rd */;
     kv260_l2 #(.ADDR_BITS(ADDR_BITS), .LINE_BITS(LINE_BITS)) l2 (
         .clk(clk), .reset(fabric_reset), .ram_base(ram_base),
+        .mapped(mapped), .map_write(map_write), .map_index(map_count[13:0]), .map_frame(map_frame),
         .wt_first(wt_first), .wt_end(wt_end),
         .app_cmd_ready(app_cmd_ready), .app_wr_ready(app_wr_ready),
         .app_cmd_en(app_cmd_en), .app_wr_en(app_wr_en), .app_cmd(app_cmd),
@@ -408,7 +417,7 @@ module kv260_c33_linux #(
     assign d_ready = any_ready && !pend_window;
     wire window_ready = any_ready && pend_window;
     assign ext_d_valid = p_accept && p_external;
-    assign ext_d_addr = p_addr[30:0] - RAM_BASE[30:0];
+    assign ext_d_addr = p_addr - RAM_BASE;
 
     // The I/O blocks take a registered request in the cycle after it is
     // accepted and their answer is registered again.
@@ -490,7 +499,7 @@ module kv260_c33_linux #(
     reg i_ram, i_ext, i_rom, i_none, i_half;
     reg [3:0] i_rom_index;
     assign ext_i_req = i_req && is_external(i_addr);
-    assign ext_i_addr = i_addr[30:0] - RAM_BASE[30:0];
+    assign ext_i_addr = i_addr - RAM_BASE;
     assign i_ready = i_ram || ext_i_ready || i_rom || i_none;
     wire [31:0] i_rom_word = rom_word(i_rom_index);
     assign i_upper = i_ram ? a_word[31:16] :
@@ -541,7 +550,7 @@ module kv260_c33_linux #(
     localparam [2:0] G_IDLE = 0, G_WRITE = 1, G_WRITE_WAIT = 2, G_RESP = 3,
                      G_READ_WAIT = 4, G_READ_SEND = 5;
     reg [2:0] g_state;
-    reg [30:0] g_addr;
+    reg [31:0] g_addr;
     reg [7:0] g_left;
     reg [4:0] g_stride;
     reg [11:0] g_mask;
@@ -576,7 +585,7 @@ module kv260_c33_linux #(
                           (g_state == G_WRITE_WAIT && g_done && g_left != 0);
     assign w_valid = g_issue;
     assign w_write = g_state == G_WRITE_WAIT;
-    assign w_addr = RAM_BASE + {1'b0, g_addr[30:4], 4'b0};
+    assign w_addr = RAM_BASE + {g_addr[31:4], 4'b0};
     always @(posedge clk) begin
         g_axi_awready <= 0;
         g_axi_arready <= 0;
@@ -697,6 +706,9 @@ module kv260_c33_linux #(
     assign s_axi_rvalid = r_state == R_SEND;
     wire [31:0] w_data = r_data[32*r_lane +: 32];
     wire [3:0] w_strobe = r_strobes[4*r_lane +: 4];
+    assign map_write = r_state == R_STORE && r_index == 14'h0018 && &w_strobe &&
+                       !run && !mapped && !map_count[14];
+    assign map_frame = w_data[17:0];
     function automatic [31:0] reg_write(input [31:0] old_value);
         for (int lane = 0; lane < 4; lane++)
             reg_write[8*lane +: 8] = w_strobe[lane] ? w_data[8*lane +: 8] : old_value[8*lane +: 8];
@@ -726,6 +738,8 @@ module kv260_c33_linux #(
             device_tree <= 0;
             ram_base <= 0;
             ram_mib <= 12'd2048;
+            map_count <= 0;
+            mapped <= 0;
             wt_first <= 0;
             wt_end <= 0;
             input_lines <= 0;
@@ -788,8 +802,14 @@ module kv260_c33_linux #(
                         fwd_result_q <= reg_write(0);
                     end
                     14'h0014: ram_mib <= 12'(reg_write({20'b0, ram_mib}));
-                    14'h0015: wt_first <= LINE_BITS'(reg_write({1'b0, wt_first, 4'b0}) >> 4);
-                    14'h0016: wt_end <= LINE_BITS'(reg_write({1'b0, wt_end, 4'b0}) >> 4);
+                    14'h0015: wt_first <= LINE_BITS'(reg_write({wt_first, 4'b0}) >> 4);
+                    14'h0016: wt_end <= LINE_BITS'(reg_write({wt_end, 4'b0}) >> 4);
+                    14'h0017: if (!run && w_strobe[0]) begin
+                        mapped <= w_data[0] && map_count[14];
+                        if (!w_data[0])
+                            map_count <= 0;
+                    end
+                    14'h0018: if (map_write) map_count <= map_count + 1'b1;
                     default: begin end
                 endcase
             end
@@ -826,8 +846,10 @@ module kv260_c33_linux #(
                     14'h0012: s_axi_rdata[32*r_lane +: 32] <= CLOCK_HZ;
                     14'h0013: s_axi_rdata[32*r_lane +: 32] <= axi_errors;
                     14'h0014: s_axi_rdata[32*r_lane +: 32] <= {20'b0, ram_mib};
-                    14'h0015: s_axi_rdata[32*r_lane +: 32] <= {1'b0, wt_first, 4'b0};
-                    14'h0016: s_axi_rdata[32*r_lane +: 32] <= {1'b0, wt_end, 4'b0};
+                    14'h0015: s_axi_rdata[32*r_lane +: 32] <= {wt_first, 4'b0};
+                    14'h0016: s_axi_rdata[32*r_lane +: 32] <= {wt_end, 4'b0};
+                    14'h0017: s_axi_rdata[32*r_lane +: 32] <= {24'h4d4150, 7'b0, mapped};
+                    14'h0018: s_axi_rdata[32*r_lane +: 32] <= {17'b0, map_count};
                     default: s_axi_rdata[32*r_lane +: 32] <= 0;
                 endcase
             end

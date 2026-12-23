@@ -463,7 +463,7 @@ the CPU node. The test still expects the timer to run at 60 MHz.
 | `0x00404000` | virtio-mmio RNG | port input 3, vector 19 |
 | `0x00410000` | power register: `0x5555` off, `0x7777` restart | |
 | `0x00411000` | Goldfish clock | key input 0, vector 20 (alarm inactive) |
-| `0x10000000` | guest RAM in the DDR4, 16 MiB-2 GiB | |
+| `0x10000000` | guest RAM in the DDR4, 16 MiB to 3 GiB | |
 | top - 4 MiB | device tree, placed by the loader | |
 | top - 2 MiB | framebuffer, 1024x768 r5g6b5 | |
 
@@ -912,6 +912,21 @@ TX-ready and input-full stop either writer when its queue fills.
 `make -C kv260 test-console` checks the queues, interrupt events,
 clock gating and backpressure across pointer wraps.
 
+The ARM window at `0x400000000` spans 4 GiB. The driver maps only the
+assigned RAM. In linear mode the L2 adds the offset to a single DMA
+base. In block mode a table translates each 256 KiB guest block to
+an aligned 36-bit DMA address in either PS DDR bank. The block number
+is the L2 tag. The table lookup runs alongside a cache probe, or while
+reading a dirty victim for writeback. A cache hit still takes the same
+number of clocks.
+
+With the core stopped, write 0 at `0x5c`, append all 16,384 DMA frame
+numbers (address bits 35 through 18) at `0x60`, check the count there,
+then write 1 at `0x5c`. Its upper three bytes read as `MAP`. Bit zero
+stays clear until the table is complete. The driver points unused
+entries into its own allocation. The guest size in MiB at `0x50`
+independently bounds core accesses.
+
 A forwarded load holds the data port until the ARM answers it, and a
 window access waits for the port, so an ARM that uses the window while a
 forwarded load waits never answers it, and the ARM core hangs. The
@@ -941,6 +956,12 @@ memory layout when given `-m`.
 Verilator with the ARM side played over the AXI ports and the PS DDR
 modelled behind the HP port. It takes wremu-kv260's command line,
 including `-m MIB` for the guest RAM.
+
+`linux-test` scatters blocks across both DDR banks above 2 GiB. Use
+`-M` to exercise the same path at smaller sizes. `make -C kv260
+test-window` also runs `--test-map`, which checks transfers through all
+12,288 guest blocks at 3 GiB, evictions, the physical backing store
+and the write-through scanout boundaries.
 
 ```sh
 make -C kv260 linux-test
@@ -1089,6 +1110,13 @@ setup and hold. `POST_ROUTE_GUARD_NS=0` skips the pass.
 | Block RAM tiles | 26 | 26 | 48 | 48 | 48 |
 | UltraRAM blocks | 33 | 33 | 33 | 33 | 33 |
 | DSP slices | 4 | 4 | 4 | 4 | 4 |
+
+The 3 GiB version retains the 190 MHz clock and 128 KiB L1. With
+`POST_ROUTE_GUARD_NS=0.5`, Vivado reported +0.219 ns setup and +0.006 ns
+hold slack across 23,723 endpoints. It used 9,959 CLB LUTs, 5,532
+registers, 52.5 block RAM tiles, 33 UltraRAM blocks and four DSPs.
+The block map itself occupies eight RAMB36s. The design as a whole
+adds 26 LUTs and 4.5 block RAM tiles to the last column above.
 
 The 190 MHz board build at `920a4dd2` lets a load use the other L1
 RAM port while a copy writes its destination. A fetch can reuse the

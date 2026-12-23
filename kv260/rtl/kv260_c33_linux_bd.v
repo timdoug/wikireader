@@ -45,8 +45,8 @@ module kv260_c33_linux_bd #(
     (* X_INTERFACE_INFO = "xilinx.com:interface:aximm:1.0 s_axi RREADY" *) input  wire s_axi_rready,
 
     (* X_INTERFACE_INFO = "xilinx.com:interface:aximm:1.0 g_axi AWADDR" *)
-    (* X_INTERFACE_PARAMETER = "PROTOCOL AXI4, DATA_WIDTH 128, ADDR_WIDTH 31, ID_WIDTH 0, MAX_BURST_LENGTH 256, NUM_READ_OUTSTANDING 1, NUM_WRITE_OUTSTANDING 1, SUPPORTS_NARROW_BURST 1, HAS_LOCK 0, HAS_CACHE 0, HAS_PROT 0, HAS_QOS 0, HAS_REGION 0" *)
-    input  wire [30:0]  g_axi_awaddr,
+    (* X_INTERFACE_PARAMETER = "PROTOCOL AXI4, DATA_WIDTH 128, ADDR_WIDTH 32, ID_WIDTH 0, MAX_BURST_LENGTH 256, NUM_READ_OUTSTANDING 1, NUM_WRITE_OUTSTANDING 1, SUPPORTS_NARROW_BURST 1, HAS_LOCK 0, HAS_CACHE 0, HAS_PROT 0, HAS_QOS 0, HAS_REGION 0" *)
+    input  wire [31:0]  g_axi_awaddr,
     (* X_INTERFACE_INFO = "xilinx.com:interface:aximm:1.0 g_axi AWLEN" *) input  wire [7:0] g_axi_awlen,
     (* X_INTERFACE_INFO = "xilinx.com:interface:aximm:1.0 g_axi AWSIZE" *) input  wire [2:0] g_axi_awsize,
     (* X_INTERFACE_INFO = "xilinx.com:interface:aximm:1.0 g_axi AWBURST" *) input  wire [1:0] g_axi_awburst,
@@ -60,7 +60,7 @@ module kv260_c33_linux_bd #(
     (* X_INTERFACE_INFO = "xilinx.com:interface:aximm:1.0 g_axi BRESP" *) output wire [1:0] g_axi_bresp,
     (* X_INTERFACE_INFO = "xilinx.com:interface:aximm:1.0 g_axi BVALID" *) output wire g_axi_bvalid,
     (* X_INTERFACE_INFO = "xilinx.com:interface:aximm:1.0 g_axi BREADY" *) input  wire g_axi_bready,
-    (* X_INTERFACE_INFO = "xilinx.com:interface:aximm:1.0 g_axi ARADDR" *) input  wire [30:0] g_axi_araddr,
+    (* X_INTERFACE_INFO = "xilinx.com:interface:aximm:1.0 g_axi ARADDR" *) input  wire [31:0] g_axi_araddr,
     (* X_INTERFACE_INFO = "xilinx.com:interface:aximm:1.0 g_axi ARLEN" *) input  wire [7:0] g_axi_arlen,
     (* X_INTERFACE_INFO = "xilinx.com:interface:aximm:1.0 g_axi ARSIZE" *) input  wire [2:0] g_axi_arsize,
     (* X_INTERFACE_INFO = "xilinx.com:interface:aximm:1.0 g_axi ARBURST" *) input  wire [1:0] g_axi_arburst,

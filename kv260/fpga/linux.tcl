@@ -110,7 +110,7 @@ connect_bd_intf_net [get_bd_intf_pins machine/m_axi] [get_bd_intf_pins ps/S_AXI_
 
 assign_bd_address -target_address_space /ps/Data -offset 0xA0000000 -range 64K \
     [get_bd_addr_segs machine/s_axi/reg0]
-assign_bd_address -target_address_space /ps/Data -offset 0x400000000 -range 2G \
+assign_bd_address -target_address_space /ps/Data -offset 0x400000000 -range 4G \
     [get_bd_addr_segs machine/g_axi/reg0]
 assign_bd_address -target_address_space /machine/m_axi [get_bd_addr_segs ps/SAXIGP2/*]
 validate_bd_design
