@@ -23,6 +23,7 @@ FPGA_OUT ?= /tmp/kv260-vivado/build
 FPGA_LINUX_OUT ?= /tmp/kv260-vivado/c33-linux
 # Use the same Linux clock in Verilator and Vivado.
 LINUX_CLOCK_HZ ?= $(CLOCK_HZ)
+LINUX_DTB ?= ../linux/artifacts/kv260-mmu/kv260.dtb
 fpga: POST_ROUTE_GUARD_NS ?= 0
 fpga-linux: POST_ROUTE_GUARD_NS ?= 0.5
 
@@ -44,7 +45,7 @@ EMU_OBJS := $(addprefix build/sim/,$(addsuffix .o,c33 frontend mem elf uart sdca
 SDL_LIBS = $(shell pkg-config --libs sdl2)
 FABRIC_TEST := $(BUILD)/fabric-test
 
-.PHONY: all generated fabric-test rtl-cpu linux-test test-window test-rng test-console fpga fpga-linux clean FORCE
+.PHONY: all generated fabric-test rtl-cpu linux-test test-window test-ram test-rng test-console fpga fpga-linux clean FORCE
 all: $(FABRIC_TEST)
 
 $(BUILD):
@@ -122,6 +123,13 @@ linux-test: $(LINUX_TEST)
 test-window: $(LINUX_TEST) $(BUILD)/window-copy-test
 	$(BUILD)/window-copy-test
 	$(LINUX_TEST) --test-window
+
+$(BUILD)/internal-ram.elf: sim/internal_ram.s | $(BUILD)
+	$(CROSS_COMPILE)as -mc33pe -o $(BUILD)/internal-ram.o $<
+	$(CROSS_COMPILE)ld -Ttext=0x10040000 -o $@ $(BUILD)/internal-ram.o
+
+test-ram: $(LINUX_TEST) $(BUILD)/internal-ram.elf $(LINUX_DTB)
+	$(LINUX_TEST) -x -m 256 -k $(BUILD)/internal-ram.elf -d $(LINUX_DTB) -n 1000000
 
 $(BUILD)/window-copy-test: sim/window_copy_test.c arm/c33-window.h | $(BUILD)
 	$(CC) $(CFLAGS) -std=c11 -O2 -Wall -Wextra -o $@ $<

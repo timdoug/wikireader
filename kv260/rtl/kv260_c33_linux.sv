@@ -251,7 +251,9 @@ module kv260_c33_linux #(
         begin
             low = a[31:12] < 20'h00005;
             ds = a[31:11] == 21'h000108;
-            ram_slot = {low || ds, ds ? {4'b1010, a[10:2]} : a[14:2]};
+            // DSTRAM has 4'b1000 in bits 14:11. Set bit 12 to place
+            // it above A0. Only the enable needs the full decode.
+            ram_slot = {low || ds, a[14:13], a[12] | a[19], a[11:2]};
         end
     endfunction
     function automatic is_external(input [31:0] a);
@@ -373,10 +375,14 @@ module kv260_c33_linux #(
     // an access the core repeats was never performed. The external port's
     // busy flags hold every core access, not only external ones, which
     // keeps d_busy independent of the address.
-    wire ext_held = p_write ? ext_d_store_busy : ext_d_busy;
+    // A posted RAM store uses the data port on the reply edge.
+    // Keep loads off it then. A following store can still be queued.
+    reg io_write;
+    wire b_write = ram_ready && io_write;
+    wire ext_held = p_write ? ext_d_store_busy : ext_d_busy || b_write;
     wire p_held = ((p_external || !w_grant) && ext_held) || (p_forwarded && (fwd_busy || fwd_hold));
     wire p_accept = p_req && !p_held && (!pend || any_ready);
-    assign d_busy = (d_write ? ext_d_store_busy : ext_d_busy) ||
+    assign d_busy = (d_write ? ext_d_store_busy : ext_d_busy || b_write) ||
                     (is_forwarded(d_addr) && (fwd_busy || fwd_hold)) ||
                     w_grant || window_outstanding;
     assign d_ready = any_ready && !pend_window;
@@ -386,7 +392,6 @@ module kv260_c33_linux #(
 
     // The I/O blocks take a registered request in the cycle after it is
     // accepted and their answer is registered again.
-    reg io_write;
     reg [31:0] io_addr, io_wdata, io_data;
     reg [1:0] io_size, ram_byte;
     wire [31:0] io_rdata, b_word;
@@ -459,6 +464,8 @@ module kv260_c33_linux #(
     // Fetch port
     // ------------------------------------------------------------------
     wire [13:0] i_slot = ram_slot(i_addr);
+    wire [13:0] saved_slot = ram_slot(io_addr);
+    wire i_collision = b_write && i_slot[12:0] == saved_slot[12:0];
     wire [31:0] a_word;
     reg i_ram, i_ext, i_rom, i_none, i_half;
     reg [3:0] i_rom_index;
@@ -472,7 +479,7 @@ module kv260_c33_linux #(
     always @(posedge clk) begin
         i_half <= i_addr[1];
         i_rom_index <= i_addr[5:2];
-        i_ram <= i_req && i_slot[13];
+        i_ram <= i_req && i_slot[13] && !i_collision;
         i_ext <= is_external(i_addr);
         i_rom <= i_req && is_rom(i_addr);
         i_none <= i_req && !i_slot[13] && !is_external(i_addr) && !is_rom(i_addr);
@@ -486,18 +493,18 @@ module kv260_c33_linux #(
     // ------------------------------------------------------------------
     // Internal RAM: a fetch port and a data port
     // ------------------------------------------------------------------
-    wire b_write = p_accept && p_write && p_ram;
-    wire [3:0] b_lanes = (p_size == 0 ? 4'b0001 : p_size == 1 ? 4'b0011 : 4'b1111) << p_addr[1:0];
-    wire [31:0] b_wdata = p_wdata << {p_addr[1:0], 3'b0};
+    wire [12:0] b_slot = b_write ? saved_slot[12:0] : p_slot[12:0];
+    wire [3:0] b_lanes = (io_size == 0 ? 4'b0001 : io_size == 1 ? 4'b0011 : 4'b1111) << io_addr[1:0];
+    wire [31:0] b_wdata = io_wdata << {io_addr[1:0], 3'b0};
     reg [31:0] ram [0:5631];
     reg [31:0] a_q, b_q;
     integer lane;
     always @(posedge clk) begin
         a_q <= ram[i_slot[12:0]];
-        b_q <= ram[p_slot[12:0]];
+        b_q <= ram[b_slot];
         for (lane = 0; lane < 4; lane = lane + 1)
             if (b_write && b_lanes[lane])
-                ram[p_slot[12:0]][8*lane +: 8] <= b_wdata[8*lane +: 8];
+                ram[b_slot][8*lane +: 8] <= b_wdata[8*lane +: 8];
     end
     assign a_word = a_q;
     assign b_word = b_q;

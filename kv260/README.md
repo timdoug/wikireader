@@ -711,6 +711,19 @@ The testbench drives the
 machine's AXI ports directly, so these checks cover the RAM window.
 The ARM interconnect is part of the Vivado block design.
 
+`make -C kv260 test-ram` runs a short C33 program from DDR. It writes
+distinct patterns to all 5,632 words of A0 and DSTRAM, checks consecutive
+stores, byte and halfword updates, and runs code from both banks. The
+program powers down the guest on success. It uses the C33 binutils in
+`CROSS_COMPILE` and the loader's usual device tree, which defaults to
+`linux/artifacts/kv260-mmu/kv260.dtb` and can be set with `LINUX_DTB`.
+
+The internal data port uses the registered address, size and store data
+from the I/O path. Each accepted write goes to block RAM when its reply
+is consumed. Consecutive stores can issue every clock. A load immediately
+after a store to internal RAM waits one clock for the port, and a fetch
+that collides with the store retries. The normal read latency is unchanged.
+
 `LINUX_TEST_PROGRESS=N` prints the clock count and the last retired PC
 every N clocks. `-f N` copies 16 framebuffer rows through the window every
 N clocks under the hold bit, the way `c33-linuxd -w` does; with `-F` as

@@ -93,7 +93,6 @@ module kv260_l2 #(
     assign m_axi_arcache = 4'b0011;
     assign m_axi_awprot = 3'b010;
     assign m_axi_arprot = 3'b010;
-    assign m_axi_wstrb = wt_send ? req_strb : 16'hffff;
     assign m_axi_bready = 1'b1;
     assign m_axi_rready = 1'b1;
 
@@ -110,6 +109,7 @@ module kv260_l2 #(
     reg [LINE_BITS-1:0] req_line;
     reg [127:0] req_wdata;
     reg [15:0] req_strb;
+    assign m_axi_wstrb = wt_send ? req_strb : 16'hffff;
     wire [11:0] req_set = req_line[13:2];
     wire [TAG_BITS-1:0] req_tag = req_line[LINE_BITS-1:14];
     wire [1:0] req_word = req_line[1:0];
