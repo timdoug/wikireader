@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Install files in a copy of the ELF image and run commands on it in
-wremu-kv260: for test programs that qemu-c33 cannot run, such as those
-that need robust futex lists or POSIX message queue notification.
+wremu-kv260 or linux-test. This supports test programs that qemu-c33
+can't run, such as those that need robust futex lists or POSIX message
+queue notification.
 
     guest-run.py [--disk IMAGE] [--grow MIB] [--install HOST:GUEST]...
-                 [--kernel VMLINUX] [--dtb DTB] [--emulator PROGRAM]
+                 [--kernel VMLINUX] [--dtb DTB] [--emulator PROGRAM] [--ram MIB]
                  [--timeout SECONDS] COMMAND...
 
 --grow adds MIB mebibytes to the copy and its file system first. Each
@@ -14,7 +15,7 @@ the parent directories. The copy is booted with -x, each COMMAND runs in
 the shell in turn, and its exit status is printed as
 "guest-run: STATUS COMMAND". The guest powers off through the syscon
 register at the end. The exit status is 0 when every command exits with
-status 0.
+status 0 and the emulator powers off cleanly.
 """
 import argparse
 import os
@@ -78,6 +79,7 @@ def main():
     ap.add_argument("--kernel", default=ARTIFACTS / "vmlinux")
     ap.add_argument("--dtb", default=ARTIFACTS / "kv260.dtb")
     ap.add_argument("--emulator", default=ROOT / "emulator/wremu-kv260")
+    ap.add_argument("--ram", type=int, metavar="MIB", help="guest RAM size for linux-test")
     ap.add_argument("--timeout", type=int, default=1800,
                     help="seconds for the whole run")
     ap.add_argument("command", nargs="+")
@@ -96,7 +98,8 @@ def main():
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         install(disk, args.install)
         emu = subprocess.Popen(
-            [str(args.emulator), "-x", "-k", str(args.kernel),
+            [str(args.emulator), "-x"] + (["-m", str(args.ram)] if args.ram else []) +
+            ["-k", str(args.kernel),
              "-d", str(args.dtb), "-b", str(disk)],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT)
@@ -133,7 +136,7 @@ def main():
                     break
                 statuses[command] = int(found.group(1))
         send("poweroff")
-        until(re.compile(rb"kv260: stopped \(power off\)"))
+        powered_off = until(re.compile(rb"(kv260|linux-test): stopped \(power off\)"))
         try:
             emu.wait(timeout=30)
         except subprocess.TimeoutExpired:
@@ -144,7 +147,7 @@ def main():
     for command in args.command:
         status = statuses.get(command)
         print(f"guest-run: {'-' if status is None else status} {command}")
-    ok = (len(statuses) == len(args.command)
+    ok = (powered_off and emu.returncode == 0 and len(statuses) == len(args.command)
           and not any(statuses.values()))
     return 0 if ok else 1
 
