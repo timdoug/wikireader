@@ -51,6 +51,7 @@
 #include "builtins.h"
 #include "rtl-iter.h"
 #include "opts.h"
+#include "predict.h"
 #if C33_NATIVE_TLS
 #include "c33-linux-tls.h"
 #endif
@@ -794,6 +795,89 @@ c33_check_sep_data (rtx x, rtx operand)
 {
   if (TARGET_SEP_DATA && c33_symbolic_p (x))
     fatal_insn ("absolute address under -msep-data:", operand);
+}
+
+/* Each C33 indirect load or store can also advance its base register
+   by the size of the access.  Select uniform pieces that respect both
+   alignments.  Keep mixed widths and the smallest transfers on GCC's
+   normal by-pieces path.  */
+static unsigned int
+c33_copy_step (unsigned HOST_WIDE_INT size, unsigned int align)
+{
+  unsigned int step = align >= 4 ? 4 : align >= 2 ? 2 : 1;
+  if (size % step != 0 || size < 3 * step || size > 8 * step)
+    return 0;
+  return step;
+}
+
+static bool
+c33_use_by_pieces_infrastructure_p (unsigned HOST_WIDE_INT size,
+				    unsigned int align,
+				    enum by_pieces_operation op, bool speed_p)
+{
+  if (op == MOVE_BY_PIECES && optimize && !optimize_debug
+      && c33_copy_step (size, align / BITS_PER_UNIT))
+    return false;
+  return default_use_by_pieces_infrastructure_p (size, align, op, speed_p);
+}
+
+/* Make the update of the temporary base an explicit SET.  An early
+   POST_INC can lose the distinction between this cursor and a pointer
+   that remains live in the caller, e.g. across loop iterations.  */
+static void
+c33_block_piece (rtx mem, rtx base, rtx data, unsigned int offset,
+		 bool load, bool advance)
+{
+  machine_mode mode = GET_MODE (data);
+  mem = adjust_automodify_address (mem, mode, base, offset);
+  rtx dst = load ? data : mem;
+  rtx src = load ? mem : data;
+  if (!advance)
+    {
+      emit_move_insn (dst, src);
+      return;
+    }
+  rtx next = plus_constant (Pmode, base, GET_MODE_SIZE (mode));
+  emit_insn (gen_rtx_PARALLEL (VOIDmode,
+			       gen_rtvec (2, gen_rtx_SET (dst, src),
+					  gen_rtx_SET (base, next))));
+}
+
+/* Expand cpymemsi.  Interleave pairs of loads with pairs of stores to
+   hide load-use delays without keeping many data registers live.  */
+bool
+c33_expand_cpymem (rtx *ops)
+{
+  rtx dst = ops[0], src = ops[1];
+  if (!CONST_INT_P (ops[2]) || side_effects_p (dst) || side_effects_p (src))
+    return false;
+
+  unsigned int step = c33_copy_step (UINTVAL (ops[2]), UINTVAL (ops[3]));
+  if (!step)
+    return false;
+  unsigned int count = UINTVAL (ops[2]) / step;
+  /* At six pieces the inline copy can exceed the call sequence.
+     Keep the original five-piece bound when optimizing for size.  */
+  if (count > 5 && !optimize_insn_for_speed_p ())
+    return false;
+  machine_mode mode = step == 4 ? SImode : step == 2 ? HImode : QImode;
+  rtx d = copy_to_mode_reg (Pmode, XEXP (dst, 0));
+  rtx s = copy_to_mode_reg (Pmode, XEXP (src, 0));
+  for (unsigned int i = 0; i < count; i += 2)
+    {
+      rtx tmp[2];
+      unsigned int group = MIN (count - i, 2);
+      for (unsigned int k = 0; k < group; ++k)
+	{
+	  tmp[k] = gen_reg_rtx (mode);
+	  c33_block_piece (src, s, tmp[k], (i + k) * step, true,
+			   i + k + 1 < count);
+	}
+      for (unsigned int k = 0; k < group; ++k)
+	c33_block_piece (dst, d, tmp[k], (i + k) * step, false,
+			 i + k + 1 < count);
+    }
+  return true;
 }
 
 /* Return appropriate code to load up a 1, 2, or 4 integer/floating
@@ -3586,6 +3670,9 @@ c33_can_inline_p (tree caller, tree callee)
 
 #undef  TARGET_OPTION_OVERRIDE
 #define TARGET_OPTION_OVERRIDE		c33_option_override
+
+#undef TARGET_USE_BY_PIECES_INFRASTRUCTURE_P
+#define TARGET_USE_BY_PIECES_INFRASTRUCTURE_P c33_use_by_pieces_infrastructure_p
 
 #undef  TARGET_MEMORY_MOVE_COST
 #define TARGET_MEMORY_MOVE_COST 	c33_memory_move_cost

@@ -98,6 +98,22 @@ Boot stages use `-Os` and section garbage collection to fit A0. Runtime
 `-O2` was faster in the measured emulator article workflow; see the
 [emulator timing notes](../../../emulator/README.md#calibration) for scope.
 
+## Small copies
+
+For disjoint constant-size copies the backend can issue pairs of loads
+and stores that advance their own base registers. It chooses the widest
+piece allowed by both alignments, up to a word. The expansion handles
+three through eight equal pieces for speed, or up to five for size.
+Mixed-width tails and other sizes use GCC's ordinary expansion. A
+32-byte assignment between word-aligned structures fits the speed
+limit. A copy of 32 arbitrary bytes doesn't.
+
+The two base updates are explicit in the compiler's RTL. This matters
+when the caller uses a pointer again or repeats a copy in a loop.
+`gcc.target/c33/block-copy.c` checks the emitted instructions and
+`block-copy-run.c` exercises live pointers, halfword alignment and
+the return value and bounds of a byte copy.
+
 ## ABI validation
 
 The original GCC 3.3.2 compiler is an oracle for the binary interface, not for
