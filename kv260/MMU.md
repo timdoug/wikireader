@@ -657,8 +657,11 @@ builds that ABI's GCC, binutils and musl as `c33mmu-linux-musl`
 - Translate in the address stage with small fully associative micro-TLBs
   (fetch and data), backed by a shared TLB and a walker that reads the L2,
   so the L1 stays physically indexed.
-- Each port of `rtl/c33_mmu.sv` answers from a one-entry micro-TLB in
-  front of the 16-entry TLB. A same-cycle search of the 16-entry TLB sat
+- `rtl/c33_mmu.sv` keeps one micro-TLB entry each for fetches, loads
+  and stores in front of the 16-entry TLB. Read-modify-write operations
+  use the store entry. Selecting by access type lets copies keep both
+  pages hot with a single comparison on the address path.
+  A same-cycle search of the 16-entry TLB sat
   between the core's address adder and the next fetch address and held the
   fabric machine to 90 MHz. The first micro-TLB build reached 130 MHz. A
   data access to another page waits one cycle for the copy. A fetch miss

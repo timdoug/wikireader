@@ -12,13 +12,13 @@
 // page of the fetch record returns a faulting word, which raises a page
 // fault only in execute.
 //
-// Each port answers from a one-entry micro-TLB: the core's issue and fault
-// decisions and the physical address depend on one page compare and the
-// stored entry, not on the search of the TLB. An access to another page
-// holds d_busy, or answers the fetch as not ready, for a cycle while the
-// TLB entry for the page is copied into the port's micro-TLB. A tlbi or
-// a PTBR or MMUCR write clears both. A successful walk replaces the
-// requesting port's entry and clears the other one.
+// Fetches, loads and stores have one micro-TLB entry each. The core's
+// issue and fault decisions and the physical address depend on one page
+// compare and the selected entry. An access to another page holds d_busy,
+// or answers the fetch as not ready, for a cycle while the shared entry
+// is copied into the micro-TLB. A tlbi or a PTBR or MMUCR write clears
+// all three. A successful walk replaces the requesting entry and clears
+// the others.
 module c33_mmu #(
     parameter TLB_ENTRIES = 16
 ) (
@@ -163,9 +163,16 @@ module c33_mmu #(
     // of the recorded page clears the record. So a page is either in the
     // TLB or recorded, and on each port the micro-TLB and the record decide
     // alone.
-    reg u_valid, u_mega;
-    reg [19:0] u_vpn, u_ppn;
-    reg [7:0] u_flags;
+    // Loads and stores often follow different pages in lockstep. Pick
+    // the entry from the access type before the address adder finishes.
+    reg [1:0] u_live;
+    reg [48:0] u_entry [0:1];
+    wire u_store = d_access[1];
+    wire u_valid = u_live[u_store];
+    wire [19:0] u_vpn, u_ppn;
+    wire u_mega;
+    wire [7:0] u_flags;
+    assign {u_vpn, u_mega, u_ppn, u_flags} = u_entry[u_store];
     wire d_translate = xlat_on && !d_phys;
     wire u_hit = u_valid && match_vpn(u_vpn, d_addr[31:12], u_mega);
     wire [3:0] d_check = check(u_flags, d_access, d_user);
@@ -180,7 +187,7 @@ module c33_mmu #(
     localparam [2:0] W_IDLE = 0, W_ROOT = 1, W_ROOT_WAIT = 2, W_LEAF = 3, W_LEAF_WAIT = 4,
                      W_COMMIT = 5;
     reg [2:0] walk;
-    reg walk_data, walk_fill_ok, walk_record_ok, walk_global;
+    reg walk_data, walk_store, walk_fill_ok, walk_record_ok, walk_global;
     reg [31:0] walk_va;
     reg [31:0] walk_addr;
     wire walking = walk != W_IDLE;
@@ -294,11 +301,8 @@ module c33_mmu #(
             for (k = 0; k < TLB_ENTRIES; k = k + 1)
                 tlb_valid[k] <= 0;
             tlb_next <= 0;
-            u_valid <= 0;
-            u_vpn <= 0;
-            u_mega <= 0;
-            u_ppn <= 0;
-            u_flags <= 0;
+            u_live <= 0;
+            walk_store <= 0;
             iu_valid <= 0;
             iu_vpn <= 0;
             iu_mega <= 0;
@@ -335,9 +339,8 @@ module c33_mmu #(
             i_fault_cause <= iu_hit ? i_check : ifault_cause;
 
             if (u_fill) begin
-                u_valid <= 1;
-                u_vpn <= d_addr[31:12];
-                {u_mega, u_ppn, u_flags} <= d_entry;
+                u_live[u_store] <= 1;
+                u_entry[u_store] <= {d_addr[31:12], d_entry};
             end
             if (iu_fill) begin
                 iu_valid <= 1;
@@ -354,6 +357,7 @@ module c33_mmu #(
                 W_IDLE: if (d_wants_walk || i_wants_walk) begin
                     walk <= W_ROOT;
                     walk_data <= d_wants_walk;
+                    walk_store <= u_store;
                     walk_va <= d_wants_walk ? d_addr : {if_vpn, 12'b0};
                     walk_addr <= {ptbr[31:12], 12'b0} +
                                  {20'b0, d_wants_walk ? d_addr[31:22] : if_vpn[19:10], 2'b0};
@@ -394,11 +398,10 @@ module c33_mmu #(
                     ifault_valid <= 0;
                 // Forward the entry to the requesting port. The commit
                 // cycle takes the place of its shared TLB lookup.
-                u_valid <= walk_data;
+                u_live <= walk_data ? (walk_store ? 2'b10 : 2'b01) : 2'b00;
                 iu_valid <= !walk_data;
                 if (walk_data) begin
-                    u_vpn <= walk_va[31:12];
-                    {u_mega, u_ppn, u_flags} <= {root_response, walk_ppn, walk_flags};
+                    u_entry[walk_store] <= {walk_va[31:12], root_response, walk_ppn, walk_flags};
                 end else begin
                     iu_vpn <= walk_va[31:12];
                     {iu_mega, iu_ppn, iu_flags} <= {root_response, walk_ppn, walk_flags};
@@ -428,7 +431,7 @@ module c33_mmu #(
                 for (k = 0; k < TLB_ENTRIES; k = k + 1)
                     tlb_valid[k] <= 0;
             if (tlb_flush || walk_abort) begin
-                u_valid <= 0;
+                u_live <= 0;
                 iu_valid <= 0;
             end
             if (tlb_flush || walk_abort || fault_clear) begin
