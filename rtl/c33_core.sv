@@ -311,7 +311,12 @@ module c33_core #(
     reg [3:0] ras_top;
     reg [4:0] ras_count;
     reg [31:0] q0_goal;
-    reg ret_hit;
+    // Compare small groups on the returning memory path. Combine them
+    // with the prediction bit in X_JUMP, after the data is registered.
+    reg ret_predicted;
+    reg [3:0] ret_match;
+    wire ret_hit = ret_predicted && &ret_match;
+    wire [31:0] return_pc = aligned_pc(d_rdata);
     wire d_ret = q_insn[0][16];
     wire d_call = q_insn[0][17];
     wire d_ret_pred = d_ret && ras_count != 0;
@@ -1473,7 +1478,7 @@ module c33_core #(
             jump_keep <= 0;
             in_exception <= 0;
             exc_vector <= 0;
-            ret_hit <= 0;
+            ret_predicted <= 0;
             irq_above <= 0;
             irq_hold <= 0;
             ag_base <= B_TTBR;
@@ -1556,9 +1561,10 @@ module c33_core #(
                     M_ALR: alr <= d_rdata;
                     M_AHR: ahr <= d_rdata;
                     M_PC: begin
-                        tmp_pc <= aligned_pc(d_rdata);
-                        ret_hit <= x_valid && x_cls == C_RET && x_pred && !in_exception &&
-                                   aligned_pc(d_rdata) == x_target;
+                        tmp_pc <= return_pc;
+                        ret_predicted <= x_valid && x_cls == C_RET && x_pred && !in_exception;
+                        for (int i = 0; i < 4; i++)
+                            ret_match[i] <= return_pc[i*8 +: 8] == x_target[i*8 +: 8];
                     end
                     M_TMP: tmp_d <= d_rdata;
                     default: begin end
@@ -1570,7 +1576,7 @@ module c33_core #(
                 x_redir_done <= 1;
             if (take_exc) begin
                 xs <= X_EXC0;
-                ret_hit <= 0;
+                ret_predicted <= 0;
                 ag_base <= B_TTBR;
                 ag_offset <= {22'b0, exc_vector_next, 2'b0};
                 exc_vector <= exc_vector_next;
@@ -1770,7 +1776,7 @@ module c33_core #(
                             psr[11:8] <= exc_level;
                     end
                     X_JUMP: begin
-                        ret_hit <= 0;
+                        ret_predicted <= 0;
                         in_exception <= 0;
                         if (!x_valid || in_exception) begin
                             pc <= tmp_pc;
