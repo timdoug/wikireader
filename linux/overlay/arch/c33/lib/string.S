@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 /*
- * memset, memcpy and memmove, run from A0 RAM.
+ * memset, memcpy and memmove. With the MMU, the KV260 caches favor
+ * 16-byte groups of stores and a branch once per 64-byte line. Without
+ * the MMU the routines run from A0 RAM on the WikiReader.
  *
  * lib/string.c moves one byte per pass: four or five instructions a byte and
  * a separate SDRAM access for each.  Page clearing, copy_{to,from}_user and
@@ -29,9 +31,12 @@
 /* void *memset(void *s, int c, size_t n) */
 SYM_FUNC_START(memset)
 	ld.w	%r4,%r6
-	xand	%r7,0xff
 	cmp	%r8,8
-	jrult	.Lset_bytes		/* too short to pay for the setup */
+	jrult	.Lset_bytes		/* the byte store truncates c */
+	xand	%r7,0xff
+#ifdef CONFIG_MMU
+	jreq	.Lset_align		/* already a word of zeros */
+#endif
 	ld.w	%r9,%r7			/* c in every byte of a word */
 	xsll	%r9,8
 	or	%r7,%r9
@@ -46,6 +51,24 @@ SYM_FUNC_START(memset)
 	sub	%r8,1
 	jp	.Lset_align
 .Lset_aligned:				/* at least five bytes are left */
+#ifdef CONFIG_MMU
+	xcmp	%r8,64
+	jrult	.Lset_small
+	ld.w	%r5,%r8
+	xand	%r8,63
+	sub	%r5,%r8
+	xld.w	%r14,64
+	.balign	4
+1:
+	.rept 16
+	ld.w	[%r6]+,%r7
+	.endr
+	sub	%r5,%r14
+	jrne	1b
+	cmp	%r8,0
+	jreq	3f
+.Lset_small:
+#endif
 	ld.w	%r5,%r8
 	and	%r5,15			/* what the 16-byte blocks leave */
 	sub	%r8,%r5
@@ -81,7 +104,7 @@ SYM_FUNC_START(memcpy)
 	ld.w	%r9,%r6
 	xor	%r9,%r7
 	and	%r9,3
-	jrne	.Lcpy_mismatch		/* no number of bytes lines these up */
+	jrne	.Lcpy_mismatch		/* the word offsets differ */
 	cmp	%r8,8
 	jrult	.Lcpy_bytes
 .Lcpy_align:				/* bring both to a word */
@@ -98,11 +121,19 @@ SYM_FUNC_START(memcpy)
 	pushn	%r1			/* %r0 and %r1 hold what the loop cannot */
 	ld.w	%r0,%r4			/* the result */
 	ld.w	%r1,%r8
+#ifdef CONFIG_MMU
+	xand	%r1,63
+#else
 	and	%r1,31			/* what the batches leave */
+#endif
 	sub	%r8,%r1
 	add	%r8,%r7			/* source end of the batches */
 	.balign	4
-8:	ld.w	%r4,[%r7]+
+8:
+#ifdef CONFIG_MMU
+	.rept	2
+#endif
+	ld.w	%r4,[%r7]+
 	ld.w	%r5,[%r7]+
 	ld.w	%r9,[%r7]+
 	ld.w	%r10,[%r7]+
@@ -118,6 +149,9 @@ SYM_FUNC_START(memcpy)
 	ld.w	[%r6]+,%r12
 	ld.w	[%r6]+,%r13
 	ld.w	[%r6]+,%r14
+#ifdef CONFIG_MMU
+	.endr
+#endif
 	cmp	%r7,%r8
 	jrne	8b
 	ld.w	%r4,%r0
