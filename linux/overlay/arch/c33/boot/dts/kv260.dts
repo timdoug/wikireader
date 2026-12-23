@@ -37,21 +37,20 @@
 		#size-cells = <1>;
 		ranges;
 
-		framebuffer@8fe00000 {
+		fbmem: framebuffer@8fe00000 {
 			reg = <0x8fe00000 0x200000>;
 			no-map;
 		};
 	};
 
 	/*
-	 * The loader sets the memory node to the guest RAM given to the
-	 * machine and moves both framebuffer nodes to the top 2 MiB of it
-	 * (kv260/host/c33linux.c). The addresses here are those of a 2 GiB
-	 * guest.
+	 * The loader moves fbmem to the top 2 MiB of guest DDR. Describe
+	 * it as reserved RAM so simpledrm can use the normal memory copy
+	 * routines while keeping it out of the kernel's linear mapping.
 	 */
-	framebuffer@8fe00000 {
+	framebuffer {
 		compatible = "simple-framebuffer";
-		reg = <0x8fe00000 0x180000>;
+		memory-region = <&fbmem>;
 		width = <1024>;
 		height = <768>;
 		stride = <2048>;

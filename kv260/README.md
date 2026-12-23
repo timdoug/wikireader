@@ -417,7 +417,7 @@ down from 1,510 LUTs and 1,104 registers with all six channels.
 
 The loader places the kernel's segments at their physical addresses and the
 device tree 4 MiB below the top of guest RAM, sets the tree's memory node
-to the guest RAM and moves the framebuffer nodes to the top 2 MiB, then
+to the guest RAM and moves the framebuffer reservation to the top 2 MiB, then
 starts the core at the entry point with
 `0xd00dfeed` in `%r6` and the tree's address in `%r7`
 (`linux/overlay/Documentation/arch/c33/booting.rst`). The initramfs mounts
@@ -475,9 +475,12 @@ kv260/tools/net-test.py --disk root.img
 `/usr/bin/nettest` installed for the network test. The emulator writes to
 it. On the console, Ctrl-] ends the run.
 
-The framebuffer's driver is simpledrm, which depends on an MMU: the MMU
-kernel below includes it, and the no-MMU kernel runs without a display
-driver.
+The MMU kernel includes simpledrm. Its framebuffer node points at
+reserved DDR through `memory-region`, so the driver can use the kernel's
+RAM copy routines to update the display. The reservation keeps `no-map`
+to avoid a second linear mapping. The loader also accepts older trees
+with an explicit `reg` on the display node. The kernel without an MMU
+runs without a display driver.
 
 ## The extended core
 
