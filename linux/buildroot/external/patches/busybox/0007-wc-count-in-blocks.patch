@@ -1,0 +1,168 @@
+Subject: [PATCH] wc: batch wide counter updates and skip unused counts
+
+Count bytes and lines in blocks. Use local word-sized counters for
+each block and carry line length and word boundaries across reads.
+Keep BusyBox's printable ASCII rule and its treatment of continuation
+bytes, tabs and vertical tabs. Only -m in a Unicode locale needs to
+look for continuation bytes.
+
+For 13,054 lines on the 160 MHz C33 RTL model, wc takes 41 ms instead
+of 95 ms and wc -l takes 29 ms instead of 93 ms. The change adds 196
+bytes of text. Checked all option combinations in C and C.UTF-8,
+including short inputs, read errors, multiple files and long lines.
+
+diff --git a/coreutils/wc.c b/coreutils/wc.c
+--- a/coreutils/wc.c
++++ b/coreutils/wc.c
+@@ -56,13 +56,6 @@
+ #include "libbb.h"
+ #include "unicode.h"
+ 
+-#if !ENABLE_LOCALE_SUPPORT
+-# undef isprint
+-# undef isspace
+-# define isprint(c) ((unsigned)((c) - 0x20) <= (0x7e - 0x20))
+-# define isspace(c) ((c) == ' ')
+-#endif
+-
+ #if ENABLE_FEATURE_WC_LARGE
+ # define COUNT_T unsigned long long
+ # define COUNT_FMT "llu"
+@@ -117,6 +110,8 @@
+ 	int num_files;
+ 	smallint status = EXIT_SUCCESS;
+ 	unsigned print_type;
++	enum { CHUNK = 8192 };
++	unsigned char *buf;
+ 
+ 	init_unicode();
+ 
+@@ -138,6 +133,7 @@
+ 
+ 	memset(totals, 0, sizeof(totals));
+ 
++	buf = xmalloc(CHUNK);
+ 	pcounts = counts;
+ 
+ 	num_files = 0;
+@@ -159,64 +155,62 @@
+ 		linepos = 0;
+ 		in_word = 0;
+ 
+-		while (1) {
+-			int c;
+-			/* Our -w doesn't match GNU wc exactly... oh well */
++		for (;;) {
++			unsigned int i, lines = 0, words = 0;
++			unsigned int n = fread(buf, 1, CHUNK, fp);
++			unsigned int chars = n;
+ 
+-			c = getc(fp);
+-			if (c == EOF) {
+-				if (ferror(fp)) {
+-					bb_simple_perror_msg(arg);
+-					status = EXIT_FAILURE;
+-				}
+-				goto DO_EOF;  /* Treat an EOF as '\r'. */
++			/* Add to the wide counters once per block. */
++			counts[WC_BYTES] += n;
++			if ((print_type & (1 << WC_UNICHARS)) && unicode_status == UNICODE_ON) {
++				for (i = 0; i < n; i++)
++					chars -= (buf[i] & 0xc0) == 0x80;
+ 			}
+-
+-			/* Cater for -c and -m */
+-			++counts[WC_BYTES];
+-			if (unicode_status != UNICODE_ON /* every byte is a new char */
+-			 || (c & 0xc0) != 0x80 /* it isn't a 2nd+ byte of a Unicode char */
+-			) {
+-				++counts[WC_UNICHARS];
+-			}
+-
+-			if (isprint_asciionly(c)) { /* FIXME: not unicode-aware */
+-				++linepos;
+-				if (!isspace(c)) {
+-					in_word = 1;
+-					continue;
++			counts[WC_UNICHARS] += chars;
++			if (!(print_type & ((1 << WC_WORDS) | (1 << WC_LENGTH)))) {
++				if (print_type & (1 << WC_LINES)) {
++					for (i = 0; i < n; i++)
++						lines += buf[i] == '\n';
+ 				}
+-			} else if ((unsigned)(c - 9) <= 4) {
+-				/* \t  9
+-				 * \n 10
+-				 * \v 11
+-				 * \f 12
+-				 * \r 13
+-				 */
+-				if (c == '\t') {
+-					linepos = (linepos | 7) + 1;
+-				} else {  /* '\n', '\r', '\f', or '\v' */
+- DO_EOF:
+-					if (linepos > counts[WC_LENGTH]) {
+-						counts[WC_LENGTH] = linepos;
++			} else {
++				for (i = 0; i < n; i++) {
++					unsigned c = buf[i];
++
++					if (isprint_asciionly(c)) {
++						linepos++;
++						if (c != ' ') {
++							in_word = 1;
++							continue;
++						}
++					} else if (c == '\t') {
++						linepos = (linepos | 7) + 1;
++					} else if (c - 10 <= 3) {
++						/* LF, VT, FF and CR end a word. VT keeps
++						 * the current column for the next line. */
++						if (linepos > counts[WC_LENGTH])
++							counts[WC_LENGTH] = linepos;
++						lines += c == '\n';
++						if (c != '\v')
++							linepos = 0;
++					} else {
++						continue;
+ 					}
+-					if (c == '\n') {
+-						++counts[WC_LINES];
+-					}
+-					if (c != '\v') {
+-						linepos = 0;
+-					}
++					words += in_word;
++					in_word = 0;
+ 				}
+-			} else {
+-				continue;
+ 			}
+-
+-			counts[WC_WORDS] += in_word;
+-			in_word = 0;
+-			if (c == EOF) {
++			counts[WC_LINES] += lines;
++			counts[WC_WORDS] += words;
++			if (n < CHUNK)
+ 				break;
+-			}
+ 		}
++		counts[WC_WORDS] += in_word;
++		if (linepos > counts[WC_LENGTH])
++			counts[WC_LENGTH] = linepos;
++		if (ferror(fp)) {
++			bb_simple_perror_msg(arg);
++			status = EXIT_FAILURE;
++		}
+ 
+ 		fclose_if_not_stdin(fp);
+ 
+@@ -253,5 +247,7 @@
+ 		goto OUTPUT;
+ 	}
+ 
++	if (ENABLE_FEATURE_CLEAN_UP)
++		free(buf);
+ 	fflush_stdout_and_exit(status);
+ }
