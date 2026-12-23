@@ -146,7 +146,11 @@ build/mmu-lockstep: $(MMU_RTL) $(DECODE) mmu_lockstep.cpp mmu_test.h $(MMU_ORACL
 		-LDFLAGS "$(abspath $(MMU_ORACLE_OBJS)) $(LDFLAGS)" \
 		-o $(abspath $@) $(MMU_RTL) $(abspath mmu_lockstep.cpp)
 
-test-mmu: build/mmu-lockstep build/mmu_test.elf
+build/mmu-tlb.vvp: c33_mmu.sv mmu_tlb_test.sv | build
+	$(IVERILOG) -g2012 -s mmu_tlb_test -o $@ $^
+
+test-mmu: build/mmu-lockstep build/mmu_test.elf build/mmu-tlb.vvp
+	$(VVP) build/mmu-tlb.vvp
 	@set -e; for final in 0 1 2; do \
 		for seed in 0 $(MMU_STALL_SEEDS); do \
 			result=$$(build/mmu-lockstep build/mmu_test.elf --final $$final --stall $$seed) || \

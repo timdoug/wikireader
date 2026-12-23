@@ -2,25 +2,21 @@
 //
 // The unit sits between the instruction and data ports of the core and the
 // first-level cache, and passes both through unchanged while translation is
-// off. With translation on, the address on each port is looked up in one
-// fully associative TLB of 4 KiB and 4 MiB pages. A data miss holds
-// d_busy while the walker reads the Sv32 tables through the data port, so
-// the core commits the step only after the translation is complete. A
-// fetch that misses is answered as not ready, and the core requests it
-// again until the walk completes. A failed walk is recorded per port: an
-// access to the page of the data record sets d_fault, and a fetch from the
-// page of the fetch record returns a faulting word, which raises a page
-// fault only in execute.
+// off. Each port compares the tag and permissions from one micro-TLB
+// entry on the address path. A miss checks the shared TLB's 4 KiB and
+// 4 MiB banks in parallel. The walker reads the page tables through
+// the data port on a shared miss. A data miss holds d_busy until the
+// translation is complete. The core repeats a missed fetch until it
+// succeeds or the walker records a fault. A fetch fault only raises
+// an exception when the instruction reaches execute.
 //
-// Fetches, loads and stores have one micro-TLB entry each. The core's
-// issue and fault decisions and the physical address depend on one page
-// compare and the selected entry. An access to another page holds d_busy,
-// or answers the fetch as not ready, for a cycle while the shared entry
-// is copied into the micro-TLB. A tlbi or a PTBR or MMUCR write clears
-// all three. A successful walk replaces the requesting entry and clears
-// the others.
+// Fetches, loads and stores each have 16 direct-mapped micro-TLB
+// entries. They can outlive a shared eviction. PTBR and MMUCR writes
+// clear all three sets of valid bits. A tlbi also clears both shared
+// banks. TLB_ENTRIES is the size of each bank, a power of two from
+// 2 through 512.
 module c33_mmu #(
-    parameter TLB_ENTRIES = 16
+    parameter TLB_ENTRIES = 32
 ) (
     input  wire        clk,
     input  wire        reset,
@@ -101,14 +97,6 @@ module c33_mmu #(
             check = 0;
     endfunction
 
-    reg              tlb_valid [0:TLB_ENTRIES-1];
-    reg [19:0]       tlb_vpn   [0:TLB_ENTRIES-1];
-    reg              tlb_global [0:TLB_ENTRIES-1];
-    reg              tlb_mega  [0:TLB_ENTRIES-1];
-    reg [28:0]       tlb_entry [0:TLB_ENTRIES-1];
-    reg [7:0]        tlb_asid  [0:TLB_ENTRIES-1];
-    reg [IW-1:0]     tlb_next;
-
     wire [7:0] asid = ptbr[7:0];
 
     // A fetch that misses the fetch micro-TLB leaves its page here, and
@@ -126,30 +114,51 @@ module c33_mmu #(
         translate = {ppn[19:10], mega ? va[21:12] : ppn[9:0], va[11:0]};
     endfunction
 
-    // Compare tags in parallel, but select only an index on each port.
-    // The page number and permissions can then live in dual-read LUT RAM
-    // instead of passing through two full-width priority muxes.
-    reg i_hit, d_hit;
-    reg [IW-1:0] i_index, d_index;
-    integer e;
-    always @* begin
-        i_hit = 0;
-        d_hit = 0;
-        i_index = 0;
-        d_index = 0;
-        for (e = 0; e < TLB_ENTRIES; e = e + 1) begin
-            if (tlb_valid[e] && (tlb_global[e] || tlb_asid[e] == asid)) begin
-                if (match_vpn(tlb_vpn[e], if_vpn, tlb_mega[e])) begin
-                    i_hit = 1;
-                    i_index = e[IW-1:0];
-                end
-                if (match_vpn(tlb_vpn[e], d_addr[31:12], tlb_mega[e])) begin
-                    d_hit = 1;
-                    d_index = e[IW-1:0];
-                end
-            end
-        end
+    // Each bank indexes its own page size. Store tags, ASIDs, PPNs
+    // and permissions together in dual-read distributed RAM. Only
+    // the valid bits need a parallel clear on tlbi.
+    typedef struct packed {
+        logic [19:IW] tag;
+        logic [7:0] asid;
+        logic [19:0] ppn;
+        logic [7:0] flags;
+    } page_t;
+    typedef struct packed {
+        logic [19:10+IW] tag;
+        logic [7:0] asid;
+        logic [19:10] ppn;
+        logic [7:0] flags;
+    } mega_t;
+    if (TLB_ENTRIES != (1 << IW) || IW < 1 || IW > 9)
+        initial $error("TLB_ENTRIES must be a power of two from 2 to 512");
+    page_t pages [0:TLB_ENTRIES-1];
+    mega_t megas [0:TLB_ENTRIES-1];
+    reg [TLB_ENTRIES-1:0] page_live, mega_live;
+
+    // Fold in the next VPN bits so pages a bank's span apart needn't
+    // alias. The stored tag contains those bits, so a matching tag and
+    // index still identify every bit of the VPN.
+    function automatic [IW-1:0] page_index(input [19:0] vpn);
+        page_index = vpn[IW-1:0] ^ vpn[2*IW-1:IW];
+    endfunction
+
+    wire [1:0] hit;
+    wire [28:0] entries [0:1];
+    for (genvar port = 0; port < 2; port = port + 1) begin : lookup
+        wire [19:0] vpn = port == 0 ? if_vpn : d_addr[31:12];
+        wire [IW-1:0] pi = page_index(vpn);
+        wire [IW-1:0] mi = vpn[10+:IW];
+        wire page_t p = pages[pi];
+        wire mega_t m = megas[mi];
+        wire ph = page_live[pi] && p.tag == vpn[19:IW] && (p.flags[5] || p.asid == asid);
+        wire mh = mega_live[mi] && m.tag == vpn[19:10+IW] && (m.flags[5] || m.asid == asid);
+        assign hit[port] = ph || mh;
+        assign entries[port] = ph ? {1'b0, p.ppn, p.flags} : {1'b1, m.ppn, 10'b0, m.flags};
     end
+    wire i_hit = hit[0];
+    wire d_hit = hit[1];
+    wire [28:0] i_entry = entries[0];
+    wire [28:0] d_entry = entries[1];
 
     // A failed walk, kept for the port that asked for it.
     reg ifault_valid, dfault_valid;
@@ -163,16 +172,17 @@ module c33_mmu #(
     // of the recorded page clears the record. So a page is either in the
     // TLB or recorded, and on each port the micro-TLB and the record decide
     // alone.
-    // Loads and stores often follow different pages in lockstep. Pick
-    // the entry from the access type before the address adder finishes.
-    reg [1:0] u_live;
-    reg [48:0] u_entry [0:1];
+    // Give load and store streams separate slots for the same page
+    // index. A read-modify-write uses the store half.
+    reg [31:0] u_live;
+    reg [48:0] u_entry [0:31];
     wire u_store = d_access[1];
-    wire u_valid = u_live[u_store];
+    wire [4:0] u_index = {u_store, d_addr[15:12]};
+    wire u_valid = u_live[u_index];
     wire [19:0] u_vpn, u_ppn;
     wire u_mega;
     wire [7:0] u_flags;
-    assign {u_vpn, u_mega, u_ppn, u_flags} = u_entry[u_store];
+    assign {u_vpn, u_mega, u_ppn, u_flags} = u_entry[u_index];
     wire d_translate = xlat_on && !d_phys;
     wire u_hit = u_valid && match_vpn(u_vpn, d_addr[31:12], u_mega);
     wire [3:0] d_check = check(u_flags, d_access, d_user);
@@ -216,9 +226,14 @@ module c33_mmu #(
     // ------------------------------------------------------------------
     // Instruction port
     // ------------------------------------------------------------------
-    reg iu_valid, iu_mega;
-    reg [19:0] iu_vpn, iu_ppn;
-    reg [7:0] iu_flags;
+    reg [15:0] iu_live;
+    reg [48:0] iu_entry [0:15];
+    wire [3:0] iu_index = i_addr[15:12];
+    wire iu_valid = iu_live[iu_index];
+    wire [19:0] iu_vpn, iu_ppn;
+    wire [7:0] iu_flags;
+    wire iu_mega;
+    assign {iu_vpn, iu_mega, iu_ppn, iu_flags} = iu_entry[iu_index];
     wire iu_hit = iu_valid && match_vpn(iu_vpn, i_addr[31:12], iu_mega);
     wire [3:0] i_check = check(iu_flags, ACC_FETCH, i_user);
     wire i_recorded = ifault_valid && ifault_vpn == i_addr[31:12];
@@ -244,7 +259,7 @@ module c33_mmu #(
     assign i_fault = !i_sent && i_faulted;
     assign i_cause = i_fault_cause;
 
-    wire d_wants_walk = d_req && d_translate && !d_hit && !d_recorded;
+    wire d_wants_walk = d_req && d_translate && !u_hit && !d_hit && !d_recorded;
     wire i_wants_walk = if_pending && xlat_on && !i_hit &&
                         !(ifault_valid && ifault_vpn == if_vpn);
 
@@ -293,36 +308,48 @@ module c33_mmu #(
     wire walk_done = walk == W_COMMIT;
     wire tlb_fill = walk_done && walk_fill_ok && walk_cause == 0;
 
-    always @(posedge clk)
-        if (!reset && tlb_fill)
-            tlb_entry[tlb_next] <= {root_response, walk_ppn, walk_flags};
+    wire [IW-1:0] walk_pi = page_index(walk_vpn);
+    wire [IW-1:0] walk_mi = walk_vpn[10+:IW];
+    wire page_t walk_page = {walk_vpn[19:IW], asid, walk_ppn, walk_flags};
+    always @(posedge clk) begin
+        if (tlb_fill && root_response)
+            megas[walk_mi] <= {walk_vpn[19:10+IW], asid, walk_ppn[19:10], walk_flags};
+        if (tlb_fill && !root_response)
+            pages[walk_pi] <= walk_page;
+        if (reset || tlb_flush) begin
+            page_live <= 0;
+            mega_live <= 0;
+        end else if (tlb_fill) begin
+            if (root_response)
+                mega_live[walk_mi] <= 1;
+            else
+                page_live[walk_pi] <= 1;
+        end
+    end
 
-    wire [28:0] i_entry = tlb_entry[i_index];
-    wire [28:0] d_entry = tlb_entry[d_index];
-
-    // A walk result supersedes any shared hit. Give the two data
-    // entries one write port so they can share distributed RAM.
+    // Forward a successful walk to the requesting micro-TLB in the
+    // commit cycle. Each port has one write, so a simultaneous shared
+    // hit can retry while the walk result takes priority.
     wire u_put = tlb_fill ? walk_data : u_fill;
-    wire u_slot = tlb_fill ? walk_store : u_store;
+    wire [4:0] u_slot = tlb_fill ? {walk_store, walk_vpn[3:0]} : u_index;
     wire [48:0] u_new = tlb_fill ?
         {walk_vpn, root_response, walk_ppn, walk_flags} : {d_addr[31:12], d_entry};
+    wire iu_put = tlb_fill ? !walk_data : iu_fill;
+    wire [3:0] iu_slot = tlb_fill ? walk_vpn[3:0] : if_vpn[3:0];
+    wire [48:0] iu_new = tlb_fill ?
+        {walk_vpn, root_response, walk_ppn, walk_flags} : {if_vpn, i_entry};
+    always @(posedge clk)
+        if (!reset && iu_put)
+            iu_entry[iu_slot] <= iu_new;
     always @(posedge clk)
         if (!reset && u_put)
             u_entry[u_slot] <= u_new;
 
-    integer k;
     always @(posedge clk) begin
         if (reset) begin
-            for (k = 0; k < TLB_ENTRIES; k = k + 1)
-                tlb_valid[k] <= 0;
-            tlb_next <= 0;
             u_live <= 0;
             walk_store <= 0;
-            iu_valid <= 0;
-            iu_vpn <= 0;
-            iu_mega <= 0;
-            iu_ppn <= 0;
-            iu_flags <= 0;
+            iu_live <= 0;
             walk <= W_IDLE;
             walk_data <= 0;
             walk_fill_ok <= 0;
@@ -354,13 +381,10 @@ module c33_mmu #(
             i_faulted <= i_req && i_bad;
             i_fault_cause <= iu_hit ? i_check : ifault_cause;
 
-            if (u_fill)
-                u_live[u_store] <= 1;
-            if (iu_fill) begin
-                iu_valid <= 1;
-                iu_vpn <= if_vpn;
-                {iu_mega, iu_ppn, iu_flags} <= i_entry;
-            end
+            if (u_put)
+                u_live[u_slot] <= 1;
+            if (iu_put)
+                iu_live[iu_slot] <= 1;
 
             if (core_accepted)
                 core_out <= 1;
@@ -412,20 +436,6 @@ module c33_mmu #(
                     dfault_valid <= 0;
                 if (ifault_valid && match_vpn(ifault_vpn, walk_vpn, root_response))
                     ifault_valid <= 0;
-                // Forward the entry to the requesting port. The commit
-                // cycle takes the place of its shared TLB lookup.
-                u_live <= walk_data ? (walk_store ? 2'b10 : 2'b01) : 2'b00;
-                iu_valid <= !walk_data;
-                if (!walk_data) begin
-                    iu_vpn <= walk_vpn;
-                    {iu_mega, iu_ppn, iu_flags} <= {root_response, walk_ppn, walk_flags};
-                end
-                tlb_valid[tlb_next] <= 1;
-                tlb_vpn[tlb_next] <= walk_vpn;
-                tlb_mega[tlb_next] <= root_response;
-                tlb_global[tlb_next] <= walk_flags[5];
-                tlb_asid[tlb_next] <= asid;
-                tlb_next <= tlb_next + 1'b1;
             end
 
             // A tlbi or a new table abandons the walk: the reads finish, and
@@ -441,12 +451,9 @@ module c33_mmu #(
                 walk_record_ok <= 0;
             if (fetch_restart && walk != W_IDLE && !walk_data)
                 walk_record_ok <= 0;
-            if (tlb_flush)
-                for (k = 0; k < TLB_ENTRIES; k = k + 1)
-                    tlb_valid[k] <= 0;
             if (tlb_flush || walk_abort) begin
                 u_live <= 0;
-                iu_valid <= 0;
+                iu_live <= 0;
             end
             if (tlb_flush || walk_abort || fault_clear) begin
                 ifault_valid <= 0;

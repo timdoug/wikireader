@@ -654,28 +654,29 @@ builds that ABI's GCC, binutils and musl as `c33mmu-linux-musl`
 
 ## 10. Implementation notes (not architectural)
 
-- Translate in the address stage with small fully associative micro-TLBs
-  (fetch and data), backed by a shared TLB and a walker that reads the L2,
-  so the L1 stays physically indexed.
-- `rtl/c33_mmu.sv` keeps one micro-TLB entry each for fetches, loads
-  and stores in front of the 16-entry TLB. Read-modify-write operations
-  use the store entry. Selecting by access type lets copies keep both
-  pages hot with a single comparison on the address path.
-  A same-cycle search of the 16-entry TLB sat
-  between the core's address adder and the next fetch address and held the
-  fabric machine to 90 MHz. The first micro-TLB build reached 130 MHz. A
-  data access to another page waits one cycle for the copy. A fetch miss
-  is searched for in the cycle the core spends before repeating the fetch,
-  so it costs no cycle. The fabric MMU suite runs in 0.5% fewer clocks
-  than with the same-cycle search.
-- Both ports compare tags in parallel and select an index into the shared
-  array of page numbers and permissions. The global bit stays with the
-  tag for the ASID check. A megapage occupies a single entry in both
-  levels. The low ten page bits come from the virtual address on every
-  access, including when the micro-TLB hits. The walker follows a table
-  pointer immediately but registers the final PTE before checking it
-  and updating the tags. It fills the requesting micro-TLB at the same
-  time as the shared entry.
+- The L1 is physically indexed. The translation unit in `rtl/c33_mmu.sv`
+  compares one tag in the address stage. Fetches, loads and stores each
+  have a 16-entry direct-mapped micro-TLB indexed by VA bits 15–12.
+  Read-modify-write operations use the store bank. This keeps a copy's
+  source and destination hot even when they have the same index.
+- A data miss waits one cycle for a shared hit. The fetch path checks
+  the shared TLB in the cycle before the core repeats the request.
+  Both paths read the same two banks of distributed RAM. One holds
+  32 entries for 4 KiB pages and indexes by the XOR of the two low
+  five-bit groups of the virtual page number. The other holds 32 entries
+  for 4 MiB pages and indexes by VA bits 26–22. Each entry carries the
+  remaining tag, ASID, physical page number and permissions. Only the
+  valid bits need a parallel clear.
+- A megapage occupies one shared slot. It may populate several
+  micro-TLB slots, each of which takes the low ten physical page bits
+  from the current virtual address. A hit in a micro-TLB remains valid
+  after replacement in the shared bank. A PTBR or MMUCR write clears
+  all micro-TLBs. A `tlbi` also clears the shared banks.
+- The walker follows a table pointer immediately and registers the
+  final PTE before checking it. It fills the requesting micro-TLB at
+  the same time as the shared entry. The directed test in
+  `rtl/mmu_tlb_test.sv` counts physical table reads through collisions
+  in both banks, an ASID change and a flush.
 - A multiple stack transfer probes the last
   word's page. Only FAR needs the first address the transfer reaches on
   that page. The transfer spans at most 64 bytes, so bit 12 distinguishes

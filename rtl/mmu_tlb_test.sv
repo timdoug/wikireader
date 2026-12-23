@@ -1,0 +1,129 @@
+// Force collisions that are invisible to the architectural lockstep test.
+// Count physical table reads, including any spurious walk after a hit.
+module mmu_tlb_test;
+    reg clk = 0, reset = 1;
+    always #5 clk = !clk;
+
+    reg [31:0] ptbr = 32'h1001;
+    reg tlb_flush = 0, walk_abort = 0;
+    reg i_req = 0, d_req = 0;
+    reg [31:0] i_addr = 0, d_addr = 0;
+    reg [1:0] d_access = 1;
+    wire m_i_req, i_fault, d_fault, d_busy, d_xlat_ok, m_d_req, m_d_write;
+    wire [31:0] m_i_addr, m_d_addr, d_paddr;
+    reg [31:0] m_d_rdata;
+    reg m_d_ready = 0;
+    c33_mmu dut (
+        .clk(clk), .reset(reset), .ptbr(ptbr), .xlat_on(1'b1),
+        .tlb_flush(tlb_flush), .walk_abort(walk_abort),
+        .fault_clear(1'b0), .fetch_restart(1'b0),
+        .i_req(i_req), .i_addr(i_addr), .i_user(1'b1), .i_fault(i_fault),
+        .m_i_req(m_i_req), .m_i_addr(m_i_addr), .m_i_ready(1'b1),
+        .m_i_rdata(16'b0), .m_i_upper(16'b0),
+        .d_req(d_req), .d_addr(d_addr), .d_probe(d_req), .d_access(d_access),
+        .d_user(1'b1), .d_phys(1'b0), .d_write(1'b0), .d_wdata(32'b0), .d_size(2'd2),
+        .d_fault(d_fault), .d_xlat_ok(d_xlat_ok), .d_busy(d_busy), .d_paddr(d_paddr),
+        .m_d_req(m_d_req), .m_d_addr(m_d_addr), .m_d_write(m_d_write),
+        .m_d_busy(1'b0), .m_d_ready(m_d_ready), .m_d_rdata(m_d_rdata)
+    );
+
+    reg [31:0] ptes [1024:4095];
+    integer reads = 0;
+    always @(posedge clk) begin
+        m_d_ready <= m_d_req;
+        if (m_d_req) begin
+            if (m_d_write || m_d_addr < 'h1000 || m_d_addr >= 'h4000 || |m_d_addr[1:0])
+                $fatal(1, "Unexpected table access at %h", m_d_addr);
+            m_d_rdata <= ptes[m_d_addr[13:2]];
+            reads <= reads + 1;
+        end
+    end
+
+    localparam [1:0] FETCH = 0, LOAD = 1, STORE = 2;
+    task automatic translate(input [1:0] kind, input [31:0] va, pa, input integer expected);
+        integer initial_reads;
+        begin
+            initial_reads = reads;
+            if (kind == FETCH) begin
+                i_addr = va;
+                i_req = 1;
+                do @(posedge clk); while (!m_i_req && !i_fault);
+                if (i_fault || m_i_addr !== pa)
+                    $fatal(1, "Fetch at %h translated to %h, expected %h", va, m_i_addr, pa);
+                @(negedge clk);
+                i_req = 0;
+            end else begin
+                d_access = kind;
+                d_addr = va;
+                d_req = 1;
+                do @(posedge clk); while (d_busy && !d_fault);
+                if (d_fault || !d_xlat_ok || d_paddr !== pa)
+                    $fatal(1, "Probe at %h translated to %h, expected %h", va, d_paddr, pa);
+                @(negedge clk);
+                d_req = 0;
+            end
+            repeat (8) @(negedge clk);
+            if (reads - initial_reads != expected)
+                $fatal(1, "Access %d at %h took %0d table reads, expected %0d",
+                       kind, va, reads - initial_reads, expected);
+        end
+    endtask
+
+    initial begin
+        #10000 $fatal(1, "Translation timed out");
+    end
+    initial begin
+        ptes[1024] = (2 << 10) | 1;
+        ptes[1025] = (3 << 10) | 'h21; // Global table pointer
+        ptes[1026] = ('h10000 << 10) | 'hdf;
+        ptes[1058] = ('h20000 << 10) | 'hdf;
+        ptes[2049] = ('h50001 << 10) | 'hdf;
+        ptes[2080] = ('h60002 << 10) | 'hdf;
+        ptes[2081] = ('h70003 << 10) | 'hdf;
+        ptes[3075] = ('h80004 << 10) | 'hdf;
+        repeat (3) @(negedge clk);
+        reset = 0;
+
+        // VPNs 1 and 32 have the same XOR index, but distinct micro
+        // slots. All three ports can keep using an evicted translation.
+        translate(LOAD,  'h01004, 'h50001004, 2);
+        translate(STORE, 'h01008, 'h50001008, 0);
+        translate(FETCH, 'h0100c, 'h5000100c, 0);
+        translate(LOAD,  'h20000, 'h60002000, 2);
+        translate(LOAD,  'h01004, 'h50001004, 0);
+        translate(STORE, 'h01008, 'h50001008, 0);
+        translate(FETCH, 'h0100c, 'h5000100c, 0);
+        // VPN 33 displaces 1 only in the load micro-TLB.
+        translate(LOAD,  'h21000, 'h70003000, 2);
+        translate(STORE, 'h01008, 'h50001008, 0);
+        translate(LOAD,  'h01004, 'h50001004, 2);
+        translate(LOAD,  'h20000, 'h60002000, 0);
+
+        // Two megapages collide in their own bank. An offset in a
+        // different 4 KiB page must still select the right physical page.
+        translate(LOAD,  'h00800010, 'h10000010, 1);
+        translate(FETCH, 'h00bff00a, 'h103ff00a, 0);
+        translate(LOAD,  'h08803000, 'h20003000, 1);
+        translate(FETCH, 'h0080f00a, 'h1000f00a, 0);
+        translate(LOAD,  'h00403000, 'h80004000, 2);
+
+        // A new address space keeps global translations but mustn't
+        // hit the previous ASID's private page in either level.
+        walk_abort = 1;
+        @(negedge clk);
+        walk_abort = 0;
+        ptbr = 'h1002;
+        ptes[2049] = ('h90001 << 10) | 'hdf;
+        translate(LOAD,  'h00403000, 'h80004000, 0);
+        translate(FETCH, 'h0100c, 'h9000100c, 2);
+        translate(STORE, 'h01008, 'h90001008, 0);
+        tlb_flush = 1;
+        @(negedge clk);
+        tlb_flush = 0;
+        ptes[3075] = ('ha0004 << 10) | 'hdf;
+        translate(LOAD, 'h00403000, 'ha0004000, 2);
+        translate(LOAD, 'h08803000, 'h20003000, 1);
+        $display("TLB collisions, retained translations, ASIDs and invalidation matched");
+        $finish;
+    end
+endmodule
