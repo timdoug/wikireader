@@ -295,6 +295,14 @@ module primer_ddr3_cache #(
     assign store_accept = calibrated && (!store_pending || same_store_line || (mailbox_available && !send_video));
     wire send_read = mailbox_available && !store_pending && engine == E_REQUEST && calibrated &&
                      !v_hold && !send_video;
+    // A data fill owns the port through E_WRITE. With one clock the
+    // mailbox can start the next read as the current line enters RAM.
+    // Otherwise queue it for the normal arbitration in E_SETTLE.
+    wire [LINE_BITS-1:0] data_next = {fill_line[LINE_BITS-1:2], next_subline};
+    wire plan_ahead = DATA_PREFETCH && fill_write && fill_for_data &&
+                      ahead_state != P_FLIGHT && can_prefetch;
+    wire launch_ahead = SAME_CLOCK && plan_ahead && mailbox_available &&
+                        !store_pending && calibrated && !v_hold;
     // A read ahead waits while the engine still holds the mailbox's last
     // line for its write.
     wire send_ahead = mailbox_available && !store_pending && ahead_state == P_WANTED &&
@@ -311,6 +319,10 @@ module primer_ddr3_cache #(
     wire a_start_fill = a_miss && !fill_pending && !b_start_fill;
     wire ahead_match = ahead_state != P_NONE && !ahead_cancelled && ahead_line == i_addr_q[LINE_BITS+3:4];
     wire data_ahead = DATA_PREFETCH && ahead_state != P_NONE && !ahead_cancelled && ahead_line == b_line;
+    // The incoming line is written to ahead_data on this edge and
+    // consumed by E_WRITE on the next. A fetch still waits for P_VALID
+    // since a concurrent store can cancel its speculative read.
+    wire ahead_returning = DATA_PREFETCH && completed && mailbox_ahead && !ahead_cancelled;
     wire probe_hit = b_tag[TAG_BITS] && b_tag[TAG_BITS-1:0] == next_line[LINE_BITS-1:INDEX_BITS];
 
     always @(posedge cpu_clk) begin
@@ -393,7 +405,7 @@ module primer_ddr3_cache #(
                         // A load miss and a store can't share this port.
                         // Consume a buffered line immediately. A fetch
                         // still waits in case a concurrent store cancels it.
-                        if (data_ahead && ahead_state == P_VALID) begin
+                        if (data_ahead && (ahead_state == P_VALID || ahead_returning)) begin
                             fill_from_ahead <= 1;
                             engine <= FAST_FILL ? E_WRITE : E_CLAIM;
                         end else begin
@@ -415,8 +427,7 @@ module primer_ddr3_cache #(
                 E_AHEAD: begin
                     if (ahead_state == P_NONE) begin
                         engine <= E_REQUEST;
-                    end else if (ahead_state == P_VALID ||
-                                 (DATA_PREFETCH && fill_for_data && completed && mailbox_ahead && !ahead_cancelled)) begin
+                    end else if (ahead_state == P_VALID || (fill_for_data && ahead_returning)) begin
                         engine <= FAST_FILL && fill_for_data ? E_WRITE : E_CLAIM;
                         fill_from_ahead <= 1;
                     end
@@ -465,12 +476,12 @@ module primer_ddr3_cache #(
             if (DATA_PREFETCH && engine == E_WRITE && fill_for_data) begin
                 last_data <= fill_line[7:0];
                 last_valid <= 1;
-                if (ahead_state != P_FLIGHT && can_prefetch) begin
-                    ahead_state <= P_WANTED;
-                    ahead_line <= {fill_line[LINE_BITS-1:2], next_subline};
-                end
             end
-            if (send_ahead)
+            if (plan_ahead) begin
+                ahead_state <= P_WANTED;
+                ahead_line <= data_next;
+            end
+            if (send_ahead || launch_ahead)
                 ahead_state <= P_FLIGHT;
             if (completed && mailbox_ahead) begin
                 ahead_data <= mailbox_rdata;
@@ -524,11 +535,12 @@ module primer_ddr3_cache #(
             // Mailbox and store buffer
             if (completed)
                 cpu_busy <= 0;
-            if (send_store || send_read || send_ahead || send_video) begin
+            if (send_store || send_read || send_ahead || launch_ahead || send_video) begin
                 mailbox_line <= send_store ? store_line_addr : send_read ? fill_line :
+                                launch_ahead ? data_next :
                                 send_ahead ? ahead_line : v_base + {{(LINE_BITS-1){1'b0}}, video_second};
                 mailbox_write <= send_store;
-                mailbox_ahead <= send_ahead;
+                mailbox_ahead <= send_ahead || launch_ahead;
                 mailbox_video <= send_video;
                 request <= !request;
                 cpu_busy <= 1;

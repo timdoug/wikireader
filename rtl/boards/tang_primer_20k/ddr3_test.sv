@@ -366,8 +366,26 @@ module primer_ddr3_test #(parameter integer INDEX_BITS = 10, parameter SAME_CLOC
         begin
             wait (!d_busy);
             data_word(0, 0, 0);
-            wait (dut.ahead_state == dut.P_VALID);
-            data_word(16, 0, 1);
+            // The demand fill releases the mailbox on its write edge.
+            // Start a load when the next subline comes back from DDR.
+            // Its lookup should see the pending prefetch completion.
+            @(negedge clk);
+            if (dut.ahead_state != dut.P_FLIGHT || !dut.mailbox_ahead ||
+                dut.mailbox_line != 1)
+                $fatal(1, "Data fill missed the read-ahead launch");
+            while (!rd_valid) @(negedge clk);
+            d_req = 1;
+            d_addr = 16;
+            @(posedge clk);
+            if (!d_valid) $fatal(1, "Load stalled as prefetch returned");
+            @(negedge clk);
+            d_req = 0;
+            @(posedge clk);
+            if (!dut.b_start_fill || !dut.completed || !dut.mailbox_ahead)
+                $fatal(1, "Load miss and prefetch completion didn't coincide");
+            @(posedge clk);
+            if (!d_ready || !dut.fill_from_ahead)
+                $fatal(1, "Returning data prefetch missed the fill");
             // Cancel the read of the next word with a store to it.
             // The byte model checks the fresh value on the next load.
             data_word(32, 1, 0);
