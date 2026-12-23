@@ -4,7 +4,7 @@ in the fabric testbench, or on the board through c33-linuxd.
 
     mmu-test.py --disk IMAGE --mmutest BINARY [--kernel VMLINUX] [--dtb DTB]
                 [--emulator PROGRAM] [--core-time] [--ram MIB]
-                [--musl-tests DIR] [--no-compilers] [--timeout SECONDS]
+                [--musl-tests DIR] [--no-compilers] [--fast-poweroff] [--timeout SECONDS]
 
 The disk is copied, mmutest and linux/cc-tests/ are written into the copy
 with debugfs, and the copy is booted with -x. The test passes when the
@@ -131,6 +131,8 @@ def main():
                     help="the output directory of linux/musl/tests.sh")
     ap.add_argument("--no-compilers", action="store_true",
                     help="leave out the TinyCC and PCC tests")
+    ap.add_argument("--fast-poweroff", action="store_true",
+                    help="skip init shutdown in the temporary guest after the tests")
     ap.add_argument("--timeout", type=int, default=TIMEOUT,
                     help="seconds for the whole run")
     args = ap.parse_args()
@@ -155,7 +157,7 @@ def main():
                 else (lambda: marker in out)
             while not found():
                 left = deadline - time.monotonic()
-                if left <= 0 or emu.poll() is not None:
+                if left <= 0:
                     return False
                 ready, _, _ = select.select([emu.stdout], [], [], left)
                 if ready:
@@ -183,11 +185,10 @@ def main():
             ok = musl_tests(until, send, lambda: out)
         if ok and not args.no_compilers:
             ok = compile_tests(until, send, lambda: out)
-        send("poweroff")
-        # wremu-kv260 and wremu-kv260-rtl print "kv260: stopped (power
-        # off)", linux-test prints "linux-test: stopped (power off)" and
-        # c33-linuxd prints "c33-linuxd: stopped (power off)".
-        powered_off = until(re.compile(rb"(kv260|linux-test|c33-linuxd): stopped \(power off\)"))
+        send("poweroff -f" if args.fast_poweroff else "poweroff")
+        powered_off = until(re.compile(
+            rb"kv260: stopped \(power off\)|"
+            rb"(?:linux-test|c33-linuxd): stopped \(power off\) after \d+ clocks, 0 AXI errors"))
         try:
             emu.wait(timeout=30)
         except subprocess.TimeoutExpired:

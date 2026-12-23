@@ -760,6 +760,19 @@ On an 83,054,451-clock Linux run with fixed disk and entropy inputs,
 build took 69 host CPU seconds compared with 93 for the regular build.
 The console log and both simulator profiles matched byte for byte.
 
+For repeated benchmarks on disposable images, `tools/guest-run.py`,
+`tools/mmu-test.py` and `tools/x11-test.py` accept `--fast-poweroff`.
+After the tests they tell BusyBox to power off the guest directly with
+`poweroff -f`. This skips init's shutdown hooks and delays. Leave the
+option off when testing shutdown itself. The runners still check for
+guest poweroff and AXI errors on the fabric.
+
+At 190 MHz, a run of the mutex and process startup benchmarks, gzip
+decompression, `wc` and six desktop program launches took 576.6 million
+simulator clocks with normal shutdown and 192.0 million with
+`--fast-poweroff`. Two one-second waits during shutdown accounted for
+380 million clocks. The timings printed by the programs exclude shutdown.
+
 `--test-window` holds the core in reset and checks 1, 2, 4, 8 and
 16-byte beats in FIXED, INCR and WRAP bursts. It checks reads and writes
 separately against full-width transfers. Both ports exercise byte strobes,

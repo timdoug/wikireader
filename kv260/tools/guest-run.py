@@ -6,7 +6,7 @@ queue notification.
 
     guest-run.py [--disk IMAGE] [--grow MIB] [--install HOST:GUEST]...
                  [--kernel VMLINUX] [--dtb DTB] [--emulator PROGRAM] [--ram MIB]
-                 [--timeout SECONDS] COMMAND...
+                 [--fast-poweroff] [--timeout SECONDS] COMMAND...
 
 --grow adds MIB mebibytes to the copy and its file system first. Each
 --install writes a file, or a directory with every file under it,
@@ -17,6 +17,9 @@ the shell in turn, and its exit status is printed as
 register at the end. The exit status is 0 when every command exits with
 status 0 and the machine powers off cleanly. For linux-test and c33-linuxd,
 the reported AXI error count must also be zero.
+
+--fast-poweroff uses BusyBox poweroff -f in the disposable guest. This
+skips init's shutdown scripts and delays after command completion.
 """
 import argparse
 import os
@@ -63,6 +66,8 @@ def main():
     ap.add_argument("--dtb", default=ARTIFACTS / "kv260.dtb")
     ap.add_argument("--emulator", default=ROOT / "emulator/wremu-kv260")
     ap.add_argument("--ram", type=int, metavar="MIB", help="guest RAM size for linux-test")
+    ap.add_argument("--fast-poweroff", action="store_true",
+                    help="skip init shutdown in the temporary guest after the commands")
     ap.add_argument("--timeout", type=int, default=1800,
                     help="seconds for the whole run")
     ap.add_argument("command", nargs="+")
@@ -88,7 +93,9 @@ def main():
             nonlocal out
             while not marker.search(out):
                 left = deadline - time.monotonic()
-                if left <= 0 or emu.poll() is not None:
+                # A fast shutdown can leave the last status line in the pipe
+                # after the simulator exits. Drain it through EOF.
+                if left <= 0:
                     return None
                 ready, _, _ = select.select([emu.stdout], [], [], left)
                 if ready:
@@ -113,7 +120,7 @@ def main():
                 if not found:
                     break
                 statuses[n] = int(found.group(1))
-        send("poweroff")
+        send("poweroff -f" if args.fast_poweroff else "poweroff")
         powered_off = until(re.compile(
             rb"(?:kv260: stopped \(power off\)|"
             rb"(?:linux-test|c33-linuxd): stopped \(power off\) after \d+ clocks, (\d+) AXI errors)"))

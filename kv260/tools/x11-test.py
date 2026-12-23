@@ -6,7 +6,7 @@ to include the fabric's caches, PS DDR and AXI transactions.
 
     x11-test.py [--disk IMAGE] [--tests DIR] [--kernel VMLINUX] [--dtb DTB]
                 [--emulator PROGRAM] [--core-time] [--screenshot FILE]
-                [--ram MIB] [--write-through] [--drm-bench] [--timeout SECONDS]
+                [--ram MIB] [--write-through] [--drm-bench] [--fast-poweroff] [--timeout SECONDS]
 
 With --drm-bench, run DIR/drm-bench in a console-only guest. Capture
 the scanout before the guest closes the device and verify every RGB565
@@ -217,6 +217,8 @@ def main():
                     help="use linux-test's write-through framebuffer")
     ap.add_argument("--drm-bench", action="store_true",
                     help="measure and verify full and partial simpledrm updates without X")
+    ap.add_argument("--fast-poweroff", action="store_true",
+                    help="skip init shutdown in the temporary guest after the tests")
     ap.add_argument("--core-time", action="store_true",
                     help="pass -c: the timers count core clocks")
     ap.add_argument("--screenshot", type=Path, default=ARTIFACTS / "x11-screen.ppm",
@@ -327,7 +329,7 @@ def main():
                 ok = screenshot()
         text = out.decode(errors="replace").replace("\r", "")
         missing = [] if args.drm_bench else [m for m in MARKERS if m not in text]
-        send("poweroff")
+        send("poweroff -f" if args.fast_poweroff else "poweroff")
         powered_off = until(rb"kv260: stopped \(power off\)|"
                             rb"linux-test: stopped \(power off\) after \d+ clocks, 0 AXI errors")
         try:
