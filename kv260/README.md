@@ -826,9 +826,17 @@ cost many clocks while its load contributes just one word.
 directory is `/tmp/kv260-vivado/c33-linux` (`FPGA_LINUX_OUT`). It holds
 `kv260-c33-linux.bit.bin`, the checkpoints and the clock, timing, routing
 and utilization reports. `hierarchy.rpt` breaks utilization down by module.
-`LINUX_CLOCK_HZ` sets the frequency for both Vivado and Verilator. It
-defaults to `CLOCK_HZ` (140 MHz). The simulator rounds the DDR model's
-240 ns read latency to the nearest clock.
+`LINUX_CLOCK_HZ=190000000` and `LINUX_CACHE_INDEX_BITS=13` select the
+default 190 MHz clock and 8,192 lines of 16 bytes each (128 KiB) in both
+Vivado and Verilator. The simulator rounds the DDR model's 240 ns read
+latency to the nearest clock. Changing either setting rebuilds the model.
+An explicit `CLOCK_HZ` or `CACHE_INDEX_BITS` also applies to Linux unless
+the corresponding Linux variable is set. The WikiReader fabric still
+defaults to 140 MHz and 64 KiB.
+
+To use the clock and L1 capacity of the last board run with today's RTL,
+add `LINUX_CLOCK_HZ=140000000 LINUX_CACHE_INDEX_BITS=12` to either build.
+Keep a separate `FPGA_LINUX_OUT` for each bitstream.
 
 The clock wizard takes the PS's buffered 100 MHz clock. The build checks
 that `clk_pl_0` is the master of the fabric clock and keeps 100 ps of
@@ -836,20 +844,27 @@ input jitter on it. The post-route pass adds 0.5 ns of setup uncertainty
 for physical optimization, then restores nominal timing before checking
 setup and hold. `POST_ROUTE_GUARD_NS=0` skips the pass.
 
-| Routed Linux design, Vivado 2026.2 | Previous | Revised |
-| --- | ---: | ---: |
-| Requested fabric clock | 130 MHz | 140 MHz |
-| Worst setup slack | +0.002 ns | +0.504 ns |
-| Worst hold slack | +0.010 ns | +0.010 ns |
-| CLB LUTs | 13,047 | 9,365 |
-| CLB registers | 12,403 | 6,647 |
-| ARM interconnect LUTs | 4,619 | 1,344 |
-| MMU LUTs | 904 | 651 |
-| Block RAM tiles | 26 | 26 |
-| UltraRAM blocks | 33 | 33 |
-| DSP slices | 4 | 4 |
+| Routed Linux design, Vivado 2026.2 | Original | Last board run | Offline build |
+| --- | ---: | ---: | ---: |
+| Requested fabric clock | 130 MHz | 140 MHz | 190 MHz |
+| L1 capacity | 64 KiB | 64 KiB | 128 KiB |
+| Worst setup slack | +0.002 ns | +0.504 ns | +0.096 ns |
+| Worst hold slack | +0.010 ns | +0.010 ns | +0.011 ns |
+| CLB LUTs | 13,047 | 9,365 | 9,290 |
+| CLB registers | 12,403 | 6,647 | 5,354 |
+| ARM interconnect LUTs | 4,619 | 1,344 | 274 |
+| MMU LUTs | 904 | 651 | 868 |
+| Block RAM tiles | 26 | 26 | 48 |
+| UltraRAM blocks | 33 | 33 | 33 |
+| DSP slices | 4 | 4 | 4 |
 
-The revised design met timing before the post-route pass with +0.209 ns
+The 190 MHz build uses the RTL at `d3b08116` with the Linux defaults
+above. Vivado reports a 190.000 MHz clock and constrained all 23,380
+internal setup endpoints. The longest setup path runs from the L1 tag
+RAM to a data TLB valid bit. This build passed routing, bitstream
+generation and simulation. It hasn't run on the board.
+
+The 140 MHz design met timing before the post-route pass with +0.209 ns
 setup and +0.010 ns hold slack. After optimization the slowest setup path
 runs from an L1 data RAM to the write enable for a TLB entry's ASID.
 All 25,344 internal timing endpoints are constrained. Vivado flags three
@@ -866,7 +881,7 @@ In the 140 MHz build the ARM's register and RAM window ports shared a
 The L2 had its own 128-bit port to DDR.
 
 With the ELF image, `mmutest-elf` and 256 MiB of RAM, the original and
-revised fabrics printed identical logs in Verilator at 140 MHz. Both
+140 MHz designs printed identical logs in Verilator at 140 MHz. Both
 passed 42 checks and powered off after 571,613,913 clocks with zero AXI
 errors. This comparison covers the core, MMU and caches. It doesn't
 measure ARM access latency through the interconnect.

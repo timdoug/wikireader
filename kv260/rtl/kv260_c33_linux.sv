@@ -63,10 +63,10 @@
 //   0x0058  write-through range: offset of the byte after the last; the
 //           range is empty after reset
 module kv260_c33_linux #(
-    parameter integer CLOCK_HZ = 140000000,
+    parameter integer CLOCK_HZ = 190000000,
     // The guest's MCLK, the 16-bit timers' rate.
     parameter integer TIMER_HZ = 60000000,
-    parameter integer CACHE_INDEX_BITS = 12,
+    parameter integer CACHE_INDEX_BITS = 13,
     parameter integer ADDR_BITS = 49
 ) (
     input  wire                 clk,

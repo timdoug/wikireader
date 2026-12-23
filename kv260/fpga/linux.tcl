@@ -3,11 +3,12 @@
 # Linux.
 #
 # Run from rtl/:
-#   vivado -mode batch -source ../kv260/fpga/linux.tcl -tclargs OUTPUT_DIR [MHZ [GUARD_NS]]
+#   vivado -mode batch -source ../kv260/fpga/linux.tcl -tclargs OUTPUT_DIR [MHZ [GUARD_NS [INDEX_BITS]]]
 #
-# MHZ, 140 by default, is the machine's clock. The 16-bit timers count at
+# MHZ, 190 by default, is the machine's clock. The 16-bit timers count at
 # the guest's 60 MHz MCLK whatever the clock. GUARD_NS adds temporary
 # setup uncertainty during post-route optimization. Zero skips the pass.
+# INDEX_BITS selects the L1 size. 13 bits address 8192 16-byte lines.
 #
 # The PS configuration matters only for the PL interfaces it enables: the
 # board's boot firmware has already set up the PS, and Linux loads this
@@ -16,8 +17,9 @@
 # the DDR through HP0 FPD; the interrupt is pl_ps_irq0[0], GIC SPI 89.
 
 set out [lindex $argv 0]
-set mhz [expr {$argc > 1 ? [lindex $argv 1] : 140}]
+set mhz [expr {$argc > 1 ? [lindex $argv 1] : 190}]
 set guard [expr {$argc > 2 ? [lindex $argv 2] : 0.5}]
+set index_bits [expr {$argc > 3 ? [lindex $argv 3] : 13}]
 set here [file dirname [file normalize [info script]]]
 set kv [file dirname $here]
 set rtl [file join [file dirname $kv] rtl]
@@ -83,6 +85,7 @@ set_property -dict [list CONFIG.NUM_SI 1 CONFIG.NUM_MI 2 CONFIG.STRATEGY 1 \
     CONFIG.ENABLE_ADVANCED_OPTIONS 1 CONFIG.XBAR_DATA_WIDTH 128] $ports
 set machine [create_bd_cell -type module -reference kv260_c33_linux_bd machine]
 set_property CONFIG.CLOCK_HZ [expr {round($mhz * 1000000)}] $machine
+set_property CONFIG.CACHE_INDEX_BITS $index_bits $machine
 
 # One clock: the PS's 100 MHz pl_clk0 feeds the clocking wizard, and the
 # wizard's MHZ output runs the machine and every port. The PS crosses each port's

@@ -16,6 +16,14 @@ VVP ?= vvp
 VERILATOR_JOBS ?= 4
 CROSS_COMPILE ?= $(abspath ../host-tools/toolchain-c33/work/install/bin)/c33-epson-elf-
 FLASH ?= $(abspath ../samo-lib/mbr/flash.rom)
+# Keep explicit overrides of the common settings. The Linux machine
+# otherwise has its own matched Verilator and Vivado defaults.
+ifndef LINUX_CLOCK_HZ
+LINUX_CLOCK_HZ := $(if $(CLOCK_HZ),$(CLOCK_HZ),190000000)
+endif
+ifndef LINUX_CACHE_INDEX_BITS
+LINUX_CACHE_INDEX_BITS := $(if $(CACHE_INDEX_BITS),$(CACHE_INDEX_BITS),13)
+endif
 CACHE_INDEX_BITS ?= 12
 WIDE_FETCH ?= 0
 PIPE_RAM_WRITE ?= 1
@@ -23,8 +31,6 @@ SAME_CLOCK ?= 1
 CLOCK_HZ ?= 140000000
 FPGA_OUT ?= /tmp/kv260-vivado/build
 FPGA_LINUX_OUT ?= /tmp/kv260-vivado/c33-linux
-# Use the same Linux clock in Verilator and Vivado.
-LINUX_CLOCK_HZ ?= $(CLOCK_HZ)
 LINUX_DTB ?= ../linux/artifacts/kv260-mmu/kv260.dtb
 fpga: POST_ROUTE_GUARD_NS ?= 0
 fpga-linux: POST_ROUTE_GUARD_NS ?= 0.5
@@ -157,16 +163,17 @@ $(BUILD)/rng-test: sim/rng_test.c virtio/virtio.c virtio/rng.c virtio/virtio.h |
 	$(CC) $(CFLAGS) -O2 -Wall -Wextra -Ivirtio -o $@ $(filter %.c,$^)
 
 # A make variable change alone doesn't invalidate the Verilated machine.
-$(BUILD)/linux-clock: FORCE | $(BUILD)
-	@test -f $@ && test "$$(cat $@)" = "$(LINUX_CLOCK_HZ)" || echo "$(LINUX_CLOCK_HZ)" > $@
+$(BUILD)/linux-config: FORCE | $(BUILD)
+	@config="$(LINUX_CLOCK_HZ) $(LINUX_CACHE_INDEX_BITS)"; \
+		test -f $@ && test "$$(cat $@)" = "$$config" || echo "$$config" > $@
 
 $(LINUX_TEST): $(addprefix $(RTL_DIR)/,$(LINUX_RTL)) $(LINUX_KV260_RTL) $(LINUX_C_OBJS) \
-		sim/linux_test.cpp host/c33linux.h host/test-control.h $(BUILD)/linux-clock Makefile | $(BUILD)
+		sim/linux_test.cpp host/c33linux.h host/test-control.h $(BUILD)/linux-config Makefile | $(BUILD)
 	$(MAKE) -C $(RTL_DIR) build/c33_decode.svh
 	rm -f $@
 	cd $(RTL_DIR) && $(VERILATOR) --cc --exe --build -j $(VERILATOR_JOBS) \
 		--Mdir $(abspath $(BUILD))/verilated-linux --top-module kv260_c33_linux \
-		-GCACHE_INDEX_BITS=$(CACHE_INDEX_BITS) -GCLOCK_HZ=$(LINUX_CLOCK_HZ) \
+		-GCACHE_INDEX_BITS=$(LINUX_CACHE_INDEX_BITS) -GCLOCK_HZ=$(LINUX_CLOCK_HZ) \
 		-Ibuild -O3 -Wno-fatal -Wno-lint -Wno-style \
 		-CFLAGS "-I$(abspath virtio) -I$(abspath host)" \
 		-LDFLAGS "$(abspath $(LINUX_C_OBJS))" \
@@ -187,7 +194,7 @@ fpga-linux: | $(BUILD)
 	$(MAKE) -C $(RTL_DIR) build/c33_decode.svh
 	cd $(BUILD) && $(abspath vm/run.sh) vivado -mode batch -nojournal -source $(abspath fpga/linux.tcl) \
 		-tclargs "$(abspath $(FPGA_LINUX_OUT))" $(shell awk 'BEGIN {print $(LINUX_CLOCK_HZ)/1000000}') \
-		$(POST_ROUTE_GUARD_NS)
+		$(POST_ROUTE_GUARD_NS) $(LINUX_CACHE_INDEX_BITS)
 
 clean:
 	rm -rf $(BUILD)
