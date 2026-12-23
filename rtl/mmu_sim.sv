@@ -49,7 +49,8 @@ module c33_mmu_sim #(
     wire d_req, d_write, d_busy, d_ready, d_user, d_probe, d_phys, d_fault, d_xlat_ok;
     wire [31:0] d_addr, d_wdata, d_rdata, d_paddr;
     wire [1:0] d_size, d_access;
-    wire [3:0] d_cause, d_hint;
+    wire [3:0] d_cause;
+    wire [4:0] d_hint;
     wire xlat_on, tlb_flush, walk_abort, fault_clear, fetch_restart;
     wire [31:0] ptbr;
 

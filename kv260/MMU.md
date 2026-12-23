@@ -735,10 +735,17 @@ builds that ABI's GCC, binutils and musl as `c33mmu-linux-musl`
 ## 10. Implementation notes (not architectural)
 
 - The L1 is physically indexed. The translation unit in `rtl/c33_mmu.sv`
-  compares one tag in the address stage. Fetches, loads and stores each
-  have a 16-entry direct-mapped micro-TLB indexed by VA bits 15–12.
-  Read-modify-write operations use the store bank. This keeps a copy's
-  source and destination hot even when they have the same index.
+  compares one tag in the address stage. The fetch micro-TLB holds
+  16 entries indexed by VA bits 15–12. Loads and stores have separate
+  banks of 32 entries each. Read-modify-write operations use the store
+  bank. This keeps a copy's source and destination hot even when they
+  have the same index.
+- The core selects a data slot before the address addition finishes.
+  It XORs bits 16–12 and 24–20 from both the base and the displacement,
+  using SP for uncommon bases. This spreads pages from different
+  mappings across the slots. Carries can give two accesses to one page
+  different hints. The MMU always compares the full page tag and checks
+  permissions against the actual address.
 - A data miss waits one cycle for a shared hit. The fetch path checks
   the shared TLB in the cycle before the core repeats the request.
   Both paths read the same two banks of distributed RAM. One holds

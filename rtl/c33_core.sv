@@ -75,7 +75,7 @@ module c33_core #(
     input  wire        i_fault,               // with i_ready: the fetch faulted
     input  wire [3:0]  i_cause,
     output wire        i_user,
-    output wire [3:0]  d_hint,                // data micro-TLB slot hint
+    output wire [4:0]  d_hint,                // data micro-TLB slot hint
     output wire [1:0]  d_access,              // 0 fetch, 1 load, 2 store, 3 read-modify-write
     output wire        d_user,
     output wire        d_probe,               // translate and check without an access
@@ -1185,7 +1185,11 @@ module c33_core #(
     // Start reading the data micro-TLB before the address adder
     // finishes. Ignore carries and use SP for uncommon bases. A
     // different hint can miss, but the MMU still checks the full VPN.
-    assign d_hint = (ag_base == B_XB ? x_b[15:12] : sp[15:12]) ^ ag_offset[15:12];
+    // Mix in the megabyte index so pages with the same low VPN
+    // bits in different mappings can occupy different slots.
+    wire [31:0] hint_base = ag_base == B_XB ? x_b : sp;
+    assign d_hint = hint_base[16:12] ^ ag_offset[16:12] ^
+                    hint_base[24:20] ^ ag_offset[24:20];
     // A multiple stack transfer probes the last word's page. Only FAR
     // needs the first word reached on that page. The transfer spans at
     // most 64 bytes, so bit 12 alone distinguishes the two pages.

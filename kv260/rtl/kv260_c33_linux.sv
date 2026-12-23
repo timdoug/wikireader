@@ -188,7 +188,8 @@ module kv260_c33_linux #(
     wire [31:0] c_d_addr, c_d_wdata, c_d_rdata, c_d_paddr;
     wire [1:0] c_d_size, c_d_access;
     wire c_d_copy;
-    wire [3:0] c_d_cause, c_d_hint;
+    wire [3:0] c_d_cause;
+    wire [4:0] c_d_hint;
     wire xlat_on, tlb_flush, walk_abort, fault_clear, fetch_restart;
     wire [31:0] ptbr;
     wire irq_valid, wake, irq_ack, sleeping, fault, double_fault;
