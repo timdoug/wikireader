@@ -38,14 +38,20 @@ __c33_copy_forward:
 # Amortize the loop branch over a whole 64-byte cache line.
 	xcmp	%r8,64
 	jrult	.Lsmall
+# Keep the tail in r8 and count the bulk transfer down to zero.
+	ld.w	%r5,%r8
+	xand	%r8,63
+	sub	%r5,%r8
+	xld.w	%r14,64
 	.balign 4
 1:
 	.rept	4
 	copy_block
 	.endr
-	xsub	%r8,64
-	xcmp	%r8,64
-	jruge	1b
+	sub	%r5,%r14
+	jrne	1b
+	cmp	%r8,0
+	jreq	.Ldone
 .Lsmall:
 	cmp	%r8,16
 	jrult	.Lwords
@@ -63,12 +69,13 @@ __c33_copy_forward:
 	jruge	1b
 .Lbytes:
 	cmp	%r8,0
-	jreq	2f
+	jreq	.Ldone
 1:	ld.ub	%r9,[%r7]+
 	sub	%r8,1
 	ld.b	[%r6]+,%r9
 	jrne	1b
-2:	ret
+.Ldone:
+	ret
 
 .Lunaligned:
 	cmp	%r8,4

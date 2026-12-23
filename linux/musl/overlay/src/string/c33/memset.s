@@ -24,14 +24,20 @@ memset:
 .Lblocks:
 	xcmp	%r8,64
 	jrult	.Lwords
+# Keep the tail in r8 and count the bulk transfer down to zero.
+	ld.w	%r5,%r8
+	xand	%r8,63
+	sub	%r5,%r8
+	xld.w	%r14,64
 	.balign 4
 1:
 	.rept 16
 	ld.w	[%r6]+,%r7
 	.endr
-	xsub	%r8,64
-	xcmp	%r8,64
-	jruge	1b
+	sub	%r5,%r14
+	jrne	1b
+	cmp	%r8,0
+	jreq	.Ldone
 .Lwords:
 	cmp	%r8,4
 	jrult	.Lbytes
@@ -41,11 +47,12 @@ memset:
 	jruge	1b
 .Lbytes:
 	cmp	%r8,0
-	jreq	2f
+	jreq	.Ldone
 1:	ld.b	[%r6]+,%r7
 	sub	%r8,1
 	jrne	1b
-2:	ret
+.Ldone:
+	ret
 .Lalign:
 	ld.b	[%r6]+,%r7
 	sub	%r8,1
