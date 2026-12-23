@@ -1,0 +1,112 @@
+Subject: [PATCH] sort: keep short lines together and avoid formatting each output record
+
+Read blocks with fread. Keep pointers to terminated lines in those
+blocks, carry an unfinished line over to the next read and grow the
+pointer vector geometrically. Preserve the NUL and -z rules. Keep
+per-line allocations for -s and -u, which resize or free individual
+strings, and for FEATURE_SORT_OPTIMIZE_MEMORY. Use fputs and putchar
+for the line and its delimiter.
+
+For 13,054 lines on the C33 at 160 MHz in Verilator, sort piped into
+cksum takes 579 ms instead of 937 ms for 356 more bytes of text. All
+25 BusyBox sort.tests and 442 differential cases passed, including
+binary data, pipes, long lines, exact block boundaries and -o.
+
+diff --git a/coreutils/sort.c b/coreutils/sort.c
+--- a/coreutils/sort.c
++++ b/coreutils/sort.c
+@@ -457,7 +457,66 @@
+ 	return lu;
+ }
+ #endif
++
++#if ENABLE_FEATURE_SORT_BIG && !ENABLE_FEATURE_SORT_OPTIMIZE_MEMORY
++/* Keep lines in the input blocks. Only move the unfinished tail when
++ * completed lines already point into a block. Grow a single long line
++ * in place until it has a delimiter. */
++static char **read_lines(FILE *fp, char **lines, int *linecount)
++{
++	enum { CHUNK = 16384 };
++	int delim = (option_mask32 & FLAG_z) ? '\0' : '\n';
++	int count = *linecount;
++	size_t cap = CHUNK;
++	size_t saved = 0;
++	char *buf = xmalloc(cap + 1);
++
++	for (;;) {
++		size_t end = saved + fread(buf + saved, 1, cap - saved, fp);
++		bool last = end < cap;
++		size_t start = 0, pos = saved;
+ 
++		if (last) {
++			if (!end) {
++				free(buf);
++				break;
++			}
++			if (buf[end - 1] && buf[end - 1] != delim)
++				buf[end++] = '\0';
++			buf = xrealloc(buf, end);
++		}
++		while (pos < end) {
++			int c = buf[pos++];
++			if (c && c != delim)
++				continue;
++			buf[pos - 1] = '\0';
++			if (!(count & (count - 1))) {
++				if (count > INT_MAX / 2 || (size_t)count > SIZE_MAX / sizeof(*lines) / 2)
++					bb_die_memory_exhausted();
++				lines = xrealloc(lines, (count ? count * 2 : 1) * sizeof(*lines));
++			}
++			lines[count++] = buf + start;
++			start = pos;
++		}
++		if (last)
++			break;
++		saved = end - start;
++		if (saved > (SIZE_MAX - 1) / 2)
++			bb_die_memory_exhausted();
++		cap = MAX(CHUNK, 2 * saved);
++		if (!start) {
++			buf = xrealloc(buf, cap + 1);
++		} else {
++			char *next = xmalloc(cap + 1);
++			memcpy(next, buf + start, saved);
++			buf = next;
++		}
++	}
++	*linecount = count;
++	return lines;
++}
++#endif
++
+ int sort_main(int argc, char **argv) MAIN_EXTERNALLY_VISIBLE;
+ int sort_main(int argc UNUSED_PARAM, char **argv)
+ {
+@@ -581,6 +640,14 @@
+ 		/* coreutils 6.9 compat: abort on first open error,
+ 		 * do not continue to next file: */
+ 		FILE *fp = xfopen_stdin(*argv);
++#if ENABLE_FEATURE_SORT_BIG && !ENABLE_FEATURE_SORT_OPTIMIZE_MEMORY
++		/* -s reallocates lines and -u frees duplicates individually. */
++		if (!(option_mask32 & (FLAG_s | FLAG_u))) {
++			lines = read_lines(fp, lines, &linecount);
++			fclose_if_not_stdin(fp);
++			continue;
++		}
++#endif
+ 		for (;;) {
+ 			char *line = GET_LINE(fp);
+ 			if (!line)
+@@ -698,8 +765,10 @@
+ #endif
+ 	{
+ 		int ch = (option_mask32 & FLAG_z) ? '\0' : '\n';
+-		for (i = 0; i < linecount; i++)
+-			printf("%s%c", lines[i], ch);
++		for (i = 0; i < linecount; i++) {
++			fputs_stdout(lines[i]);
++			bb_putchar(ch);
++		}
+ 	}
+ 
+ 	fflush_stdout_and_exit_SUCCESS();
