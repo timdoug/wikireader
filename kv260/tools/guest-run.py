@@ -60,7 +60,15 @@ def install(disk, pairs):
             files.append((host, guest))
     dirs = sorted({d for _, g in files for d in g.parents if str(d) != "/"},
                   key=lambda d: len(d.parts))
-    commands = "".join(f"mkdir {d}\n" for d in dirs)
+    # debugfs mkdir on an existing directory can leave an unlinked inode
+    # and inconsistent allocation bitmaps (e2fsprogs 1.47.4). A failed
+    # stat reports the missing path on stderr but still exits with zero.
+    commands = ""
+    for directory in dirs:
+        stat = subprocess.run([e2fsprogs("debugfs"), "-R", f"stat {directory}", str(disk)],
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True)
+        if not stat.stdout:
+            commands += f"mkdir {directory}\n"
     for host, guest in files:
         commands += (f"rm {guest}\nwrite {host} {guest}\n"
                      f"set_inode_field {guest} mode 0100755\n")
