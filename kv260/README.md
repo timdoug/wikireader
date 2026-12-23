@@ -697,6 +697,16 @@ in the DDR model is compared with the framebuffer read through the window
 when the guest prints `FB-CHECK` on the console, which ends the run, or at
 the end of the run, and the count of 16-byte words that differ is printed.
 
+`LINUX_TEST_PROFILE=run.tsv` records cumulative counters at boot, at the
+newline of each console line and at exit. Subtract rows to measure a guest
+operation, including its console output and clocks spent serving virtio.
+The twelve columns from `run` through `sleep` classify each clock once.
+`retired` counts retirement events and `paired` counts the extra EXT
+instructions retired with them. `walks` counts page table walks started,
+`walking` counts clocks with the walker active, and `d_refills` and
+`i_refills` count copies from the shared TLB into the two micro-TLBs.
+The 32-bit L2 counters include the loader's transfers in the boot row.
+
 ### Build and timing
 
 `make -C kv260 fpga-linux` runs Vivado in the VM. The default output

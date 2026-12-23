@@ -224,6 +224,13 @@ module c33_mmu #(
     wire i_wants_walk = if_pending && xlat_on && !i_hit &&
                         !(ifault_valid && ifault_vpn == if_vpn);
 
+`ifdef VERILATOR
+    // Count a walk once, at dispatch. A stalled request can remain
+    // asserted throughout the walk.
+    wire [3:0] profile_tlb /* verilator public_flat_rd */ =
+        {iu_fill, u_fill, walking, !walking && (d_wants_walk || i_wants_walk)};
+`endif
+
     // A root entry: a leaf (megapage), a pointer to a second-level table,
     // or a fault. A second-level entry: a leaf or a fault.
     wire [31:0] pte = m_d_rdata;

@@ -32,6 +32,8 @@
 //   second-level cache differ.
 //   The console is stdin and stdout. LINUX_TEST_PROGRESS=N prints the
 //   clock count and the last retired PC every N clocks on stderr.
+//   LINUX_TEST_PROFILE=FILE records cumulative CPU, TLB and L2 counters
+//   after each console line as tab-separated values.
 //
 // The loader is the ARM's: the kernel and the tree go into guest RAM
 // through the window port while the core is held in reset, then the entry
@@ -40,9 +42,11 @@
 // guest RAM go through the window port too. The core runs on while the
 // ARM's transactions are in flight.
 #include "Vkv260_c33_linux.h"
+#include "Vkv260_c33_linux___024root.h"
 #include "verilated.h"
 
 #include <algorithm>
+#include <array>
 #include <cerrno>
 #include <cstdint>
 #include <cstdio>
@@ -50,6 +54,7 @@
 #include <cstring>
 #include <deque>
 #include <memory>
+#include <string>
 #include <fcntl.h>
 #include <poll.h>
 #include <sys/mman.h>
@@ -67,8 +72,69 @@ constexpr uint64_t ram_physical = 0x0000'0008'0000'0000ull;
 constexpr uint64_t ram_size = 2ull << 30;
 constexpr uint32_t guest_base = C33_GUEST_BASE;
 
+// Include clocks spent servicing the AXI ports. Sampling only in the main
+// loop would miss guest execution during a virtio transfer.
+struct Profile {
+    using Count = unsigned long long;
+    FILE *file = nullptr;
+    Count clocks = 0, retired = 0, paired = 0, walks = 0, walking = 0, d_refills = 0, i_refills = 0;
+    std::array<Count, 12> steps{};
+    std::string line;
+
+    void start()
+    {
+        const char *path = std::getenv("LINUX_TEST_PROFILE");
+        if (!path)
+            return;
+        file = std::fopen(path, "w");
+        if (!file) {
+            std::perror(path);
+            std::exit(1);
+        }
+        std::fputs("clocks\tretired\tpaired\trun\tstack\tjump\tarithmetic\tsequence\tmemory\tport"
+                   "\tredirect\tload_use\tredirect_empty\tfetch_empty\tsleep\twalks\twalking"
+                   "\td_refills\ti_refills\tl2_reads\tl2_writes\tl2_misses\tl2_writebacks\tconsole\n", file);
+    }
+
+    void before(const Vkv260_c33_linux___024root &r)
+    {
+        ++clocks;
+        ++steps[r.kv260_c33_linux__DOT__core__DOT__profile_step];
+        unsigned tlb = r.kv260_c33_linux__DOT__mmu__DOT__profile_tlb;
+        walks += tlb & 1;
+        walking += (tlb >> 1) & 1;
+        d_refills += (tlb >> 2) & 1;
+        i_refills += (tlb >> 3) & 1;
+    }
+
+    void mark(const Vkv260_c33_linux___024root &r, const char *label)
+    {
+        if (!file)
+            return;
+        std::fprintf(file, "%llu\t%llu\t%llu", clocks, retired, paired);
+        for (auto n : steps)
+            std::fprintf(file, "\t%llu", n);
+        std::fprintf(file, "\t%llu\t%llu\t%llu\t%llu\t%u\t%u\t%u\t%u\t%s\n",
+                     walks, walking, d_refills, i_refills,
+                     r.kv260_c33_linux__DOT__l2_reads, r.kv260_c33_linux__DOT__l2_writes,
+                     r.kv260_c33_linux__DOT__l2_misses, r.kv260_c33_linux__DOT__l2_writebacks, label);
+        std::fflush(file);
+    }
+
+    void console(const Vkv260_c33_linux___024root &r, unsigned c)
+    {
+        if (c == '\n') {
+            mark(r, line.c_str());
+            line.clear();
+        } else if (c >= 32 && c < 127 && line.size() < 256) {
+            line += char(c);
+        }
+    }
+};
+
 struct Sim {
     Vkv260_c33_linux top;
+    Profile profile;
     uint64_t clocks = 0;
     unsigned ddr_latency = 0;
     uint8_t *ram = nullptr;
@@ -168,8 +234,14 @@ struct Sim {
     void clock()
     {
         ddr_before_edge();
+        if (profile.file)
+            profile.before(*top.rootp);
         top.clk = 1;
         top.eval();
+        if (profile.file && top.retire_valid) {
+            ++profile.retired;
+            profile.paired += top.rootp->kv260_c33_linux__DOT__core__DOT__retire_pair;
+        }
         ++clocks;
         ddr_after_edge();
         top.eval();
@@ -587,6 +659,8 @@ int main(int argc, char **argv)
     const uint32_t control = C33_CONTROL_RUN | (extended ? C33_CONTROL_EXTENDED : 0) | C33_CONTROL_FORWARD_IRQ |
                              C33_CONTROL_CONSOLE_IRQ | C33_CONTROL_STOP_IRQ;
     boot(image, control);
+    s.profile.start();
+    s.profile.mark(*s.top.rootp, "boot");
 
     fcntl(STDIN_FILENO, F_SETFL, fcntl(STDIN_FILENO, F_GETFL) | O_NONBLOCK);
     std::deque<uint8_t> input;
@@ -656,6 +730,8 @@ int main(int argc, char **argv)
                 if (!(v & 0x100))
                     break;
                 std::fputc(int(v & 0xff), stdout);
+                if (s.profile.file)
+                    s.profile.console(*s.top.rootp, v & 0xff);
                 // FB-CHECK on the console: compare the framebuffer now.
                 static const char marker[] = "FB-CHECK";
                 static unsigned matched;
@@ -693,6 +769,11 @@ int main(int argc, char **argv)
         }
     }
     std::fflush(stdout);
+    if (s.profile.file) {
+        s.profile.mark(*s.top.rootp, stop);
+        std::fclose(s.profile.file);
+        s.profile.file = nullptr;
+    }
     std::fprintf(stderr, "\nlinux-test: stopped (%s) after %llu clocks, %u AXI errors\n", stop,
                  (unsigned long long)s.clocks, s.lite_read(C33_REG_AXI_ERRORS));
     if (fb_every)

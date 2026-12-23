@@ -315,6 +315,10 @@ module kv260_c33_linux #(
     );
 
     wire [31:0] axi_errors;
+    wire [31:0] l2_misses /* verilator public_flat_rd */;
+    wire [31:0] l2_writebacks /* verilator public_flat_rd */;
+    wire [31:0] l2_reads /* verilator public_flat_rd */;
+    wire [31:0] l2_writes /* verilator public_flat_rd */;
     kv260_l2 #(.ADDR_BITS(ADDR_BITS), .LINE_BITS(LINE_BITS)) l2 (
         .clk(clk), .reset(fabric_reset), .ram_base(ram_base),
         .wt_first(wt_first), .wt_end(wt_end),
@@ -333,7 +337,8 @@ module kv260_c33_linux #(
         .m_axi_arvalid(m_axi_arvalid), .m_axi_arready(m_axi_arready),
         .m_axi_rdata(m_axi_rdata), .m_axi_rresp(m_axi_rresp), .m_axi_rlast(m_axi_rlast),
         .m_axi_rvalid(m_axi_rvalid), .m_axi_rready(m_axi_rready),
-        .errors(axi_errors), .misses(), .writebacks(), .reads(), .writes()
+        .errors(axi_errors), .misses(l2_misses), .writebacks(l2_writebacks),
+        .reads(l2_reads), .writes(l2_writes)
     );
 
     // ------------------------------------------------------------------
