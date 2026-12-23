@@ -99,6 +99,43 @@ pointer and every byte of the buffer for lengths 0 through 131, including
 overlapping moves in both directions. It also moves nearly a page at
 distances of 1 through 17 bytes between guard pages, which need an MMU.
 
+## Matching copy offsets
+
+Build `line-bench.c` with the same flags. It checks the returned pointer,
+the result of all four samples and the surrounding bytes. Each sample
+copies 128 KiB in repeated calls or a single MiB in one call. For
+`memcpy`, gap is the extra source offset. For `memmove`, the destination
+is gap bytes above the source. Repeated moves reuse the shifted contents.
+
+These are the best of three guest times in microseconds after warmup
+on the 180 MHz Verilator model at `9cba76aa` with a 128 KiB L1 and
+the kernel at `21ddf670`. Only the musl shared object changed. The
+baseline uses the word loop at `14a0ecc1`.
+
+| Operation | Bytes per call | Destination offset | Gap | Before | With copy.w |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| memcpy | 16 | 0 | 0 | 2007 | 2007 |
+| memcpy | 64 | 0 | 0 | 1017 | 903 |
+| memcpy | 128 | 0 | 0 | 727 | 630 |
+| memcpy | 256 | 0 | 0 | 582 | 371 |
+| memcpy | 4096 | 0 | 0 | 446 | 161 |
+| memcpy | 4096 | 1 | 0 | 457 | 180 |
+| memcpy | 4096 | 0 | 4 | 446 | 447 |
+| memcpy | 4096 | 0 | 1 | 702 | 703 |
+| memcpy | 1048576 | 0 | 0 | 4229 | 2330 |
+| memmove | 256 | 0 | 16 | 772 | 411 |
+| memmove | 4096 | 0 | 16 | 607 | 166 |
+| memmove | 4096 | 0 | 4 | 607 | 549 |
+| memmove | 4096 | 0 | 1 | 885 | 886 |
+| memmove | 1048576 | 0 | 16 | 5881 | 2343 |
+
+The line instruction requires equal source and destination offsets
+modulo 16. The code peels the first or last few bytes to align them.
+Short forward copies skip the feature lookup. On a 185 MHz model
+without `copy.w`, the extra check and dispatch raised the 128-byte
+copy time from 707 to 824–879 microseconds across two runs with
+opposite loader order. The 4096-byte time rose from 434 to 437–439.
+
 ## Repeated fills
 
 Build `fill-bench.c` with the same flags. Each size through 4096 bytes

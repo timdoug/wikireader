@@ -1,3 +1,4 @@
+#include "hwcap_asm.h"
 	.cfi_sections .debug_frame
 	.text
 	.global memset
@@ -28,17 +29,7 @@ memset:
 	jreq	.Lexact
 
 #ifdef __c33mmu__
-#include <bits/hwcap.h>
-	.hidden __hwcap
-/* An older core and the early loader both see a clear feature bit. */
-	.balign 4
-	jp.d	1f
-	ld.w	%r12,%pc
-	.long	__hwcap-.
-1:	ld.w	%r14,[%r12]
-	add	%r12,%r14
-	ld.w	%r12,[%r12]
-	and	%r12,HWCAP_C33_FILL
+	test_hwcap	HWCAP_C33_FILL
 	jreq	.Lscalar
 
 /* The destination is word aligned. Peel up to three words. */

@@ -73,9 +73,19 @@ int main(void)
 			for (size_t n = block - 1; n <= block + 1; n++) {
 				check(p, block + 32, a, 0, n, 0x1a5);
 				check(p, block + 32, a, 0, n, 0x100);
+				check(p, block + 32, a + 16, a, n, 0);
+				check(p, block + 32, a, a + 16, n, 0);
 			}
 		}
 		check(p, page, a, 0, page - a, -37);
+		/* Match the source and destination offsets. Check large
+		 * copies in both directions with a partial final block. */
+		for (size_t n = 255; n <= 257; n++) {
+			check(p, 1024, 512 + a, a, n, 0);
+			check(p, 1024, a, 512 + a, n, 0);
+		}
+		check(p, page, a, page / 2 + a, page / 2 - a, 0);
+		check(p, page, page / 2 + a, a, page / 2 - a, 0);
 	}
 	/* Put overlapping moves between two guards. Vary both the distance
 	 * and the end alignment, including an exact fit against each guard. */

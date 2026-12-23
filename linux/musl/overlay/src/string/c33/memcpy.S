@@ -1,5 +1,6 @@
 /* Forward copy, also used by memmove when the destination is lower.
  * Keep r4 (the result) and the callee-saved registers out of the loop. */
+#include "hwcap_asm.h"
 	.cfi_sections .debug_frame
 	.text
 	.global memcpy
@@ -19,8 +20,7 @@ __c33_copy_forward:
 	jrne	.Lunaligned
 .Laligned:
 	cmp	%r8,16
-	jrult	.Lwords
-	jrugt	.Llarge
+	jrne	.Lother
 	.macro	copy_block
 	ld.w	%r9,[%r7]+
 	ld.w	%r10,[%r7]+
@@ -34,21 +34,38 @@ __c33_copy_forward:
 /* A single 16-byte copy falls through without starting a loop. */
 	copy_block
 	ret
-.Llarge:
+#ifdef __c33mmu__
+/* The feature check costs more than it saves on a single block. */
+.Lexact64:
+	.rept	4
+	copy_block
+	.endr
+	ret
+#endif
+.Lother:
+	jrult	.Lwords
 /* Amortize the loop branch over a whole 64-byte cache line. */
 	xcmp	%r8,64
 	jrult	.Lsmall
-/* Keep the tail in r8 and count the bulk transfer down to zero. */
+#ifdef __c33mmu__
+	jreq	.Lexact64
+	ld.w	%r5,%r6
+	xor	%r5,%r7
+	and	%r5,15
+	jreq	.Ltry_line
+.Lscalar:
+#endif
+/* Keep the tail in r8 and the source limit in r5. */
 	ld.w	%r5,%r8
 	xand	%r8,63
 	sub	%r5,%r8
-	xld.w	%r14,64
+	add	%r5,%r7
 	.balign 4
 1:
 	.rept	4
 	copy_block
 	.endr
-	sub	%r5,%r14
+	cmp	%r7,%r5
 	jrne	1b
 	cmp	%r8,0
 	jreq	.Ldone
@@ -93,7 +110,12 @@ __c33_copy_forward:
 .Lsource:
 	ld.w	%r5,%r7
 	and	%r5,3
-	jreq	.Laligned
+	xjreq	.Laligned
+
+#ifdef __c33mmu__
+	jp	.Lshift
+#include "copy_line.h"
+#endif
 
 /* Different word offsets. The two source words enclosing the next
  * four bytes are aligned, even at a page boundary. Carry the second

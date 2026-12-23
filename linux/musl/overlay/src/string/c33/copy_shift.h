@@ -3,18 +3,9 @@
  * copies. The loader can call memcpy before initializing __hwcap. Its
  * zero value at that point selects the baseline loop. */
 #ifdef __c33mmu__
-#include <bits/hwcap.h>
-	.hidden __hwcap
 	xcmp	%r8,64
 	jrult	.Lbaseline
-	.balign 4
-	jp.d	1f
-	ld.w	%r12,%pc
-	.long	__hwcap-.
-1:	ld.w	%r14,[%r12]
-	add	%r12,%r14
-	ld.w	%r12,[%r12]
-	and	%r12,HWCAP_C33_ALIGN
+	test_hwcap	HWCAP_C33_ALIGN
 	jreq	.Lbaseline
 
 	ld.w	%r12,%r8

@@ -1,5 +1,21 @@
+#include "hwcap_asm.h"
 	.cfi_sections .debug_frame
 	.text
+/* Read all four words before any store, even for one-word overlap.
+ * The two postincrements leave both pointers 32 bytes above the
+ * start of the preceding block. */
+	.macro	back_block
+	ld.w	%r9,[%r7]+
+	ld.w	%r10,[%r7]+
+	ld.w	%r11,[%r7]+
+	ld.w	%r12,[%r7]+
+	ld.w	[%r6]+,%r9
+	ld.w	[%r6]+,%r10
+	ld.w	[%r6]+,%r11
+	ld.w	[%r6]+,%r12
+	sub	%r7,%r14
+	sub	%r6,%r14
+	.endm
 	.global memmove
 	.hidden __c33_copy_forward
 	.type memmove,@function
@@ -23,30 +39,37 @@ memmove:
 .Laligned:
 	ld.w	%r5,%r7
 	and	%r5,3
-	jrne	.Lshift
-/* Keep the tail in r8. Step back two blocks after each forward
- * transfer so the pointers land at the start of the preceding block. */
-	ld.w	%r5,%r8
-	and	%r8,15
-	sub	%r5,%r8
-	jreq	.Lwords
+	xjrne	.Lshift
+#ifdef __c33mmu__
+	xcmp	%r8,64
+	jrule	.Lscalar
+	ld.w	%r5,%r6
+	xor	%r5,%r7
+	and	%r5,15
+	jreq	.Ltry_line
+.Lscalar:
+#endif
+/* Step down in 64-byte groups, then in 16-byte blocks. */
 	sub	%r7,16
 	sub	%r6,16
 	xld.w	%r14,32
-/* Load the whole group before any store, even for a one-word overlap. */
+	xcmp	%r8,64
+	jrult	2f
 	.balign 4
-1:	ld.w	%r9,[%r7]+
-	ld.w	%r10,[%r7]+
-	ld.w	%r11,[%r7]+
-	ld.w	%r12,[%r7]+
-	ld.w	[%r6]+,%r9
-	ld.w	[%r6]+,%r10
-	ld.w	[%r6]+,%r11
-	ld.w	[%r6]+,%r12
-	sub	%r7,%r14
-	sub	%r6,%r14
-	sub	%r5,16
-	jrne	1b
+1:	.rept	4
+	back_block
+	.endr
+	xsub	%r8,64
+	jreq	.Ldone
+	xcmp	%r8,64
+	jruge	1b
+2:	cmp	%r8,16
+	jrult	3f
+1:	back_block
+	sub	%r8,16
+	cmp	%r8,16
+	jruge	1b
+3:
 	add	%r7,16
 	add	%r6,16
 .Lwords:
@@ -82,6 +105,11 @@ memmove:
 .Lforward:
 	xjp	__c33_copy_forward
 
+#define BACKWARD
+#ifdef __c33mmu__
+#include "copy_line.h"
+#endif
+
 /* The source ends partway through an aligned word. Keep that word
  * until the next lower word arrives, then merge their adjacent bytes.
  * Each aligned load touches the source range, even at a guard page. */
@@ -89,7 +117,6 @@ memmove:
 	cmp	%r8,8
 	jrult	.Lbytes
 	sub	%r7,%r5
-#define BACKWARD
 #include "copy_shift.h"
 	ld.w	%r11,%r5
 	xsll	%r11,3
