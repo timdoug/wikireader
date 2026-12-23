@@ -28,3 +28,8 @@ writes 128 KiB and reads it back in 4 KiB chunks, including syscall time.
 The zero row reads /dev/zero. Times include loop and call overhead.
 The default wremu-kv260 is useful for checking execution, but its wall
 clock doesn't measure FPGA performance.
+
+For a correctness check, build `linux/musl/tests/copy-test.c` with the
+same flags and run it in place of the benchmark. It checks the returned
+pointer and every byte of the buffer for lengths 0 through 131, including
+overlapping moves in both directions. It needs an MMU for the guard pages.

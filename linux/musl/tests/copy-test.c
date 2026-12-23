@@ -1,0 +1,74 @@
+/* Build with -fno-builtin. Exercise the actual libc entry points, including
+ * overlapping moves and buffers ending just before an inaccessible page. */
+#define _GNU_SOURCE
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <unistd.h>
+
+static unsigned char pattern(size_t i)
+{
+	return i * 17 + i / 7;
+}
+
+static void check(unsigned char *base, size_t size, size_t dst, size_t src,
+		  size_t n, int fill)
+{
+	void *ret;
+	const char *name;
+
+	for (size_t i = 0; i < size; i++) base[i] = pattern(i);
+	if (fill) {
+		name = "memset";
+		ret = memset(base + dst, fill, n);
+	} else if (dst + n <= src || src + n <= dst) {
+		name = "memcpy";
+		ret = memcpy(base + dst, base + src, n);
+	} else {
+		name = "memmove";
+		ret = memmove(base + dst, base + src, n);
+	}
+	if (ret != base + dst) goto fail;
+	for (size_t i = 0; i < size; i++) {
+		unsigned char expected = pattern(i);
+		if (i >= dst && i < dst + n)
+			expected = fill ? fill : pattern(src + i - dst);
+		if (base[i] != expected) goto fail;
+	}
+	return;
+fail:
+	fprintf(stderr, "%s failed dst=%zu src=%zu n=%zu fill=%d\n",
+		name, dst, src, n, fill);
+	exit(1);
+}
+
+int main(void)
+{
+	unsigned char data[320] __attribute__((aligned(4)));
+	size_t page = sysconf(_SC_PAGESIZE);
+	unsigned char *p = mmap(NULL, 3 * page, PROT_NONE,
+				MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	if (p == MAP_FAILED || mprotect(p + page, page, PROT_READ | PROT_WRITE))
+		return 1;
+	p += page;
+
+	for (size_t n = 0; n <= 131; n++) {
+		for (size_t a = 0; a < 4; a++) {
+			for (size_t b = 0; b < 4; b++)
+				check(data, sizeof data, 160 + a, 4 + b, n, 0);
+			for (int d = -8; d <= 8; d++)
+				check(data, sizeof data, 32 + a + d, 32 + a, n, 0);
+			check(data, sizeof data, 4 + a, 0, n, 0x100);
+			check(data, sizeof data, 4 + a, 0, n, -37);
+		}
+		check(p, page, 0, page - n, n, 0);
+		check(p, page, page - n, 0, n, 0);
+		check(p, page, page - n, 0, n, 0x1a5);
+	}
+	check(p, page, 4, 0, page - 4, 0);
+	check(p, page, 0, 1, page - 1, 0);
+	check(p, page, 0, 0, page, 0x100);
+	puts("COPY PASS");
+	return 0;
+}
