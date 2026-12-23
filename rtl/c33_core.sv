@@ -729,18 +729,19 @@ module c33_core #(
     reg [3:0] fault_cause_q;
     wire slot_check = checked && delayed &&
                       (x_cls == C_BRANCH || x_cls == C_CALL || x_cls == C_JPR || x_cls == C_RET);
-    // Only a write to PSR needs a register value for the slot's privilege
-    // check. If an older load supplies it, let the register file take the
-    // write first. This keeps returned RAM data off the exception path.
-    wire [31:0] slot_source;
+    // Only a user write to PSR needs a register value to check its
+    // privilege. Give that rare slot a read cycle after older loads
+    // retire, keeping the register file off the transfer enable path.
+    reg [31:0] slot_source;
+    reg slot_sampled;
+    wire slot_psr = user && d_form[F_TO_SPECIAL] && d_insn[3:0] == 0;
+    wire slot_wait = slot_psr && !slot_sampled;
     wire slot_privileged = user && privileged_insn(d_op, d_form, d_insn, slot_source, psr, d_tlbi);
     wire slot_invalid = q_insn[0][18] || slot_privileged;
-    wire slot_wait = m_valid && user && m_dest == M_GPR &&
-                     d_form[F_TO_SPECIAL] && d_insn[3:0] == 0 && m_idx == d_insn[7:4];
     // An invalid slot must not commit the transfer. Probe the call or
     // return address once older memory operations have retired. A
     // data fault takes priority over a slot fault.
-    wire slot_reject = slot_check && q_valid[0] && !m_valid && slot_invalid;
+    wire slot_reject = slot_check && q_valid[0] && !m_valid && !slot_wait && slot_invalid;
     wire probe_slot = x_go && slot_reject && run_req && !take_exc;
     reg slot_fault;
     // copy.w translates the destination after reading the source.
@@ -1213,7 +1214,11 @@ module c33_core #(
     wire w1_bypass = step_ok && w1_select;
     wire w2_bypass = m_valid && m_dest == M_GPR;
     // The transfer in execute leaves the registers unchanged.
-    assign slot_source = right_port;
+    always @(posedge clk) begin
+        slot_source <= right_port;
+        slot_sampled <= !reset && !take_exc && x_go && slot_check && q_valid[0] &&
+                        !m_valid && slot_psr;
+    end
     wire [31:0] left_value = w1_bypass && w1_idx == left_index ? w1_data :
                              w2_bypass && w2_idx == left_index ? m_data : left_port;
     wire [31:0] right_value = w1_bypass && w1_idx == right_index ? w1_data :
