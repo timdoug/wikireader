@@ -1,0 +1,83 @@
+Subject: [PATCH] Xft: keep the destination Picture across consecutive text draws
+
+XftDrawChange frees the Render Picture and core GC even for the same
+drawable. A Dillo page used to pay for a new Picture for every word.
+
+Reuse the last target only when the drawable and draw object still
+match and there hasn't been an intervening X request. The latter
+also catches offscreen pixmaps freed and recreated with the same
+XID. Keep checking the clip and text color on each call.
+
+diff --git a/src/fl_font_xft.cxx b/src/fl_font_xft.cxx
+--- a/src/fl_font_xft.cxx
++++ b/src/fl_font_xft.cxx
+@@ -568,6 +568,17 @@
+ static Window draw_overlay_window;
+ #endif
+ 
++// Rebinding even to the same drawable frees the Render Picture. Keep
++// it across consecutive text requests. Check the serial as well as the
++// XID since a freed offscreen pixmap can have its ID reused.
++static XftDraw *last_draw;
++static unsigned long text_next_request;
++
++static bool consecutive_text(XftDraw *draw, Window window) {
++  return window == fl_window && draw == last_draw &&
++         NextRequest(fl_display) == text_next_request;
++}
++
+ void fl_destroy_xft_draw(Window id) {
+   if (id == draw_window)
+     XftDrawChange(draw_, draw_window = fl_message_window);
+@@ -587,14 +598,14 @@
+     if (!draw_)
+       draw_ = XftDrawCreate(fl_display, draw_overlay_window = fl_window,
+ 			   fl_overlay_visual->visual, fl_overlay_colormap);
+-    else //if (draw_overlay_window != fl_window)
++    else if (!consecutive_text(draw_, draw_overlay_window))
+       XftDrawChange(draw_, draw_overlay_window = fl_window);
+   } else
+ #endif
+   if (!draw_)
+     draw_ = XftDrawCreate(fl_display, draw_window = fl_window,
+ 			 fl_visual->visual, fl_colormap);
+-  else //if (draw_window != fl_window)
++  else if (!consecutive_text(draw_, draw_window))
+     XftDrawChange(draw_, draw_window = fl_window);
+ 
+   Region region = fl_clip_region();
+@@ -617,6 +628,8 @@
+ #else
+   XftDrawString32(draw_, &color, font_descriptor()->font, x, y, (XftChar32 *)buffer, n);
+ #endif
++  last_draw = draw_;
++  text_next_request = NextRequest(fl_display);
+ }
+ 
+ void Fl_Xlib_Graphics_Driver::draw(int angle, const char *str, int n, int x, int y) {
+@@ -632,14 +645,14 @@
+     if (!draw_)
+       draw_ = XftDrawCreate(fl_display, draw_overlay_window = fl_window,
+ 			   fl_overlay_visual->visual, fl_overlay_colormap);
+-    else //if (draw_overlay_window != fl_window)
++    else if (!consecutive_text(draw_, draw_overlay_window))
+       XftDrawChange(draw_, draw_overlay_window = fl_window);
+   } else
+ #endif
+   if (!draw_)
+     draw_ = XftDrawCreate(fl_display, draw_window = fl_window,
+ 			 fl_visual->visual, fl_colormap);
+-  else //if (draw_window != fl_window)
++  else if (!consecutive_text(draw_, draw_window))
+     XftDrawChange(draw_, draw_window = fl_window);
+ 
+   Region region = fl_clip_region();
+@@ -657,6 +670,8 @@
+   color.color.alpha = 0xffff;
+ 
+   XftDrawString32(draw_, &color, driver->font_descriptor()->font, x, y, (FcChar32 *)str, n);
++  last_draw = draw_;
++  text_next_request = NextRequest(fl_display);
+ }
+ 
+ 
