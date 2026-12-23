@@ -1,0 +1,26 @@
+Subject: [PATCH] Request backing store for mapped window frames
+
+Ask Xorg to keep a pixmap for each frame and its children while mapped.
+On the C33 this lets the server restore covered windows and slide a
+browser past the screen edge without asking clients to paint each
+uncovered strip. Leave the choice to the server when backing store
+is unavailable.
+
+diff --git a/src/FbWinFrame.cc b/src/FbWinFrame.cc
+--- a/src/FbWinFrame.cc
++++ b/src/FbWinFrame.cc
+@@ -148,6 +148,14 @@
+     m_button_size(1),
+     m_shape(m_window, theme->shapePlace()) {
+ 
++    // A single backing pixmap for the frame also covers its children.
++    // Xorg can restore these pixels when another window moves away.
++    Display *dpy = FbTk::App::instance()->display();
++    if (DoesBackingStore(ScreenOfDisplay(dpy, theme->screenNum())) != NotUseful) {
++        XSetWindowAttributes attr = {};
++        attr.backing_store = WhenMapped;
++        XChangeWindowAttributes(dpy, m_window.window(), CWBackingStore, &attr);
++    }
+     init();
+ }
+ 

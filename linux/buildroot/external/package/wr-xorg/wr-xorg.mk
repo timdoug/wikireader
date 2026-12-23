@@ -23,10 +23,10 @@ WR_XORG_KEYMAP = /usr/share/X11/xkb/wikireader.xkm
 
 # The extensions are off because the programs on the desktop never call
 # them. DRI2 is off too: in the modesetting driver of 26.1, the DRI2 code
-# compiles only with glamor, which needs OpenGL. Composite is off through
-# patch 0008: it adds a 32-bit visual, and a window on that visual is drawn
-# into an off-screen pixmap of 32 bits a pixel. pciaccess stays on: without
-# it, drivers are compiled with a branch for a server API that was removed.
+# compiles only with glamor, which needs OpenGL. On the KV260, Composite
+# supplies backing store for Fluxbox frames. Keep it off on the one-bit
+# panel through patch 0008. The additional 32-bit visual can exhaust the
+# WikiReader's RAM. Without pciaccess, drivers would call a removed API.
 # Record, DBE, client IDs and XFree86-VidMode are always built, since meson
 # lacks a switch for them. The keymap is compiled at build time. Without an
 # MMU, the stack of a program is the size set at link time, so the link sets
@@ -39,7 +39,7 @@ XSERVER_XORG_SERVER_CONF_OPTS += \
 	-Ddpms=false -Dxace=false -Dmitshm=false \
 	-Dxdmcp=false -Dxdm-auth-1=false \
 	-Dxselinux=false -Dxcsecurity=false -Dxinerama=false \
-	-Dcomposite=false -Ddga=false \
+	-Dcomposite=$(if $(BR2_c33_mmu),true,false) -Ddga=false \
 	-Ddri1=false -Ddri2=false -Ddri3=false -Dglamor=false -Dglx=false \
 	-Dudev=false -Dudev_kms=false -Dvgahw=false \
 	-Dint10=false -Dlinux_acpi=false -Dlinux_apm=false -Dagp=false \

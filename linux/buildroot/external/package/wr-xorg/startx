@@ -49,11 +49,13 @@ read -r driver 2>/dev/null < /sys/class/drm/card0/device/uevent
 rm -f /tmp/.X11-unix/X0 /tmp/.X0-lock
 # -noreset: the server lives exactly as long as this script wants it.
 # -retro: the classic grey weave and X-shaped cursor.
-# -dumbSched: no 20 ms SIGALRM timer to share the server between clients.
-# -schedInterval/-schedMax: a client's requests run for up to 100 ms before
-# the server turns to others.  The 5-15 ms default suits a fast machine;
-# here one arc takes milliseconds, the slice ran out partway through a
-# redraw, and the idle handler showed the half-drawn frame on the panel.
+# -dumbSched checks elapsed time after each request without a SIGALRM.
+# Keep the long client slice on the one-bit panel, where a single arc can
+# take several milliseconds. A short slice showed half-drawn frames there.
+# On KV260, yield within about one refresh so the modesetting driver can
+# push damage between moves even with more requests queued.
+slice=100
+[ "$driver" = DRIVER=simple-framebuffer ] && slice=15
 # Xorg, through the modesetting driver on DRM and libinput, configured here:
 # there is no udev to find the devices.
 {
@@ -87,7 +89,7 @@ rm -f /tmp/.X11-unix/X0 /tmp/.X0-lock
 	echo 'EndSection'
 } > /tmp/xorg.conf
 Xorg :0 -config /tmp/xorg.conf -logfile /tmp/Xorg.0.log -noreset -retro \
-	-dumbSched -schedInterval 100 -schedMax 100 $server 2>/tmp/Xorg.log &
+	-dumbSched -schedInterval "$slice" -schedMax "$slice" $server 2>/tmp/Xorg.log &
 server=$!
 while [ ! -S /tmp/.X11-unix/X0 ]; do
 	if ! kill -0 $server 2>/dev/null; then

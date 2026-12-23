@@ -712,6 +712,30 @@ Observations are quantized by the test loop and include the final
 `XSync`. A position event doesn't imply a distinct image reached the
 monitor. XTEST bypasses USB, virtio and mouse acceleration.
 
+On the MMU build, Fluxbox requests `WhenMapped` backing store for its
+frames. Xorg's Composite extension keeps the pixels for each frame
+and its children together and restores exposed regions in the server.
+This costs about 1.2 MiB for a 940×648 frame at 16 bits per pixel.
+The server handles composition itself. KV260 uses a 15 ms client slice
+so that the modesetting driver can publish changes between moves.
+The one-bit WikiReader still runs without Composite at a 100 ms slice.
+
+On the 190 MHz KV260, we moved Dillo with Hacker News loaded, starting
+at its default 940×620 client size. The 60 Hz pass went partly off the
+right edge, and the 125 Hz pass brought the window back. A trace of
+successful `drmModeDirtyFB` calls with more than 300,000 damaged pixels
+measured progress during each drag. The gap is the time between calls
+finishing. Ranges cover two original and three updated runs per rate.
+
+| Drag input | Large updates, original | Large updates, updated | Longest gap, original | Longest gap, updated |
+| --- | ---: | ---: | ---: | ---: |
+| 60 Hz | 17–18 | 80–81 | 193–212 ms | 41–45 ms |
+| 125 Hz | 13–15 | 33–44 | 182–217 ms | 44–45 ms |
+
+The 125 Hz runs finished 30–165 ms after release, down from 880–1,146 ms,
+as observed by the test client. In two separate round trips we also
+compared all 582,800 browser pixels before and after moving. Both matched.
+
 Run `tools/x11-test.py --drm-bench` to time the guest's simpledrm
 updates on a console image with X stopped. The ELF build of
 `linux/x11/build.sh` includes `drm-bench`. It sets a 1024×768 RGB565
@@ -1191,6 +1215,8 @@ Fluxbox with a taskbar and a clock, a terminal, xeyes and xclock. A right
 click on the background opens the menu, which has a calculator, glxgears,
 the styles and Exit. The session is `/etc/X11/session` and the settings are
 in `/root/.fluxbox`, both from `linux/buildroot/external/board/kv260`.
+For outline dragging, uncheck **Settings → Opaque Window Moving** in
+that menu. The default is to move the whole window.
 
 Web in the menu is the Dillo browser, with HTML, CSS, images and TLS 1.3 through
 OpenSSL, and certificates verified against the Mozilla list. Dillo does not
