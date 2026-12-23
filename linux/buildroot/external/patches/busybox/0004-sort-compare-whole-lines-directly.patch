@@ -1,0 +1,53 @@
+Subject: [PATCH] sort: bypass key extraction when sorting whole lines
+
+For the default comparison every key is the entire line. Select a
+comparator once for that case, including -o, -u and -z. Preserve the
+locale-aware comparison and strcmp tie-break. The separate -u pass
+still uses compare_keys without the tie-break. Options that affect
+ordering continue to use the full key comparator.
+
+On the C33, sorting the output of strings on the system BusyBox takes
+1.58 s instead of 2.52 s including strings and cksum, with 72 more bytes
+of text. Tested with BusyBox's sort.tests.
+
+diff --git a/coreutils/sort.c b/coreutils/sort.c
+--- a/coreutils/sort.c
++++ b/coreutils/sort.c
+@@ -275,6 +275,23 @@
+ #endif
+ 
+ /* Iterate through keys list and perform comparisons */
++#if ENABLE_FEATURE_SORT_BIG
++/* With a whole line as the only key, skip the field parser and key
++ * transformations on every comparison. Keep the usual byte tie-break
++ * when two different lines collate equally. */
++static int compare_lines(const void *xarg, const void *yarg)
++{
++	const char *x = *(char *const *)xarg;
++	const char *y = *(char *const *)yarg;
++#if ENABLE_LOCALE_SUPPORT
++	int r = strcoll(x, y);
++	if (r)
++		return r;
++#endif
++	return strcmp(x, y);
++}
++#endif
++
+ static int compare_keys(const void *xarg, const void *yarg)
+ {
+ 	int flags = option_mask32, retval = 0;
+@@ -647,7 +664,12 @@
+ 	}
+ 
+ 	/* Perform the actual sort */
+-	qsort(lines, linecount, sizeof(lines[0]), compare_keys);
++#if ENABLE_FEATURE_SORT_BIG
++	if (!(option_mask32 & ~(FLAG_o | FLAG_u | FLAG_z)))
++		qsort(lines, linecount, sizeof(lines[0]), compare_lines);
++	else
++#endif
++		qsort(lines, linecount, sizeof(lines[0]), compare_keys);
+ 
+ 	/* Handle -u */
+ 	if (option_mask32 & FLAG_u) {
