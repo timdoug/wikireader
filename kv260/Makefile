@@ -11,6 +11,8 @@
 
 PYTHON ?= python3
 VERILATOR ?= verilator
+IVERILOG ?= iverilog
+VVP ?= vvp
 VERILATOR_JOBS ?= 4
 CROSS_COMPILE ?= $(abspath ../host-tools/toolchain-c33/work/install/bin)/c33-epson-elf-
 FLASH ?= $(abspath ../samo-lib/mbr/flash.rom)
@@ -123,6 +125,13 @@ linux-test: $(LINUX_TEST)
 test-window: $(LINUX_TEST) $(BUILD)/window-copy-test
 	$(BUILD)/window-copy-test
 	$(LINUX_TEST) --test-window
+
+.PHONY: test-l2
+test-l2: $(BUILD)/l2-writes
+	$(VVP) $<
+
+$(BUILD)/l2-writes: rtl/kv260_l2.sv sim/l2_writes.sv | $(BUILD)
+	$(IVERILOG) -g2012 -s l2_writes -o $@ $^
 
 $(BUILD)/internal-ram.elf: sim/internal_ram.s | $(BUILD)
 	$(CROSS_COMPILE)as -mc33pe -o $(BUILD)/internal-ram.o $<

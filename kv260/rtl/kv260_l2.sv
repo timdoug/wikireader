@@ -197,11 +197,15 @@ module kv260_l2 #(
     assign app_rd_valid = !req_write && ((state == S_LOOKUP && hit) || fill_return);
     assign app_rdata = state == S_FILL_DATA ? m_axi_rdata : d_q[hit_way];
 
+    // The address and data RAMs are free while AXI drains one store.
+    // Read the offered command even under backpressure. Only the
+    // handshake below makes its tags and data visible to S_LOOKUP.
+    wire can_probe = state == S_IDLE || state == S_WT_SEND;
     always @* begin
-        tag_addr = state == S_CLEAR ? clear_set : state == S_IDLE ? app_line[13:2] : req_set;
+        tag_addr = state == S_CLEAR ? clear_set : can_probe ? app_line[13:2] : req_set;
         tag_we = 0;
         tag_din = 0;
-        d_addr = state == S_IDLE ? app_line[13:0] : {req_set, req_word};
+        d_addr = can_probe ? app_line[13:0] : {req_set, req_word};
         d_we = 0;
         d_strb = req_strb;
         d_din = req_wdata;
@@ -249,8 +253,9 @@ module kv260_l2 #(
     // ------------------------------------------------------------------
     // Control
     // ------------------------------------------------------------------
-    assign app_cmd_ready = state == S_IDLE;
-    assign app_wr_ready = state == S_IDLE;
+    wire wt_done = (!m_axi_awvalid || m_axi_awready) && (!m_axi_wvalid || m_axi_wready);
+    assign app_cmd_ready = state == S_IDLE || (state == S_WT_SEND && wt_done);
+    assign app_wr_ready = app_cmd_ready;
     reg [1:0] send_beat;
     assign m_axi_wdata = wt_send ? req_wdata : writeback[send_beat];
     assign m_axi_wlast = wt_send || send_beat == 2'd3;
@@ -287,22 +292,36 @@ module kv260_l2 #(
                     if (&clear_set)
                         state <= S_IDLE;
                 end
-                S_IDLE: if (app_cmd_en) begin
-                    skip_half <= 0;
-                    req_write <= app_cmd == 3'b000;
-                    backward <= app_cmd != 3'b000 && ram_base[11:0] == 0 && app_line[2] &&
-                                app_line[9:2] == preceding;
-                    if (app_cmd != 3'b000)
-                        preceding <= app_line[9:2] - 1'b1;
-                    if (app_cmd == 3'b000)
-                        writes <= writes + 1'b1;
-                    else
-                        reads <= reads + 1'b1;
-                    req_line <= app_line;
-                    req_wdata <= app_wdata;
-                    req_strb <= ~app_mask;
-                    req_wt <= app_cmd == 3'b000 && app_line >= wt_first && app_line < wt_end;
-                    state <= S_LOOKUP;
+                S_IDLE, S_WT_SEND: begin
+                    if (state == S_WT_SEND) begin
+                        if (m_axi_awready)
+                            m_axi_awvalid <= 0;
+                        if (m_axi_wready)
+                            m_axi_wvalid <= 0;
+                        if (wt_done) begin
+                            wt_send <= 0;
+                            state <= S_IDLE;
+                        end
+                    end
+                    // The outgoing write keeps its payload through the
+                    // last handshake. Latch the next command on that edge.
+                    if (app_cmd_en && app_cmd_ready) begin
+                        skip_half <= 0;
+                        req_write <= app_cmd == 3'b000;
+                        backward <= app_cmd != 3'b000 && ram_base[11:0] == 0 && app_line[2] &&
+                                    app_line[9:2] == preceding;
+                        if (app_cmd != 3'b000)
+                            preceding <= app_line[9:2] - 1'b1;
+                        if (app_cmd == 3'b000)
+                            writes <= writes + 1'b1;
+                        else
+                            reads <= reads + 1'b1;
+                        req_line <= app_line;
+                        req_wdata <= app_wdata;
+                        req_strb <= ~app_mask;
+                        req_wt <= app_cmd == 3'b000 && app_line >= wt_first && app_line < wt_end;
+                        state <= S_LOOKUP;
+                    end
                 end
                 S_LOOKUP: begin
                     // A full 16-byte store miss can use a single beat
@@ -337,16 +356,6 @@ module kv260_l2 #(
                         m_axi_wvalid <= 1;
                         send_beat <= 0;
                         state <= S_WB_SEND;
-                    end
-                end
-                S_WT_SEND: begin
-                    if (m_axi_awvalid && m_axi_awready)
-                        m_axi_awvalid <= 0;
-                    if (m_axi_wvalid && m_axi_wready)
-                        m_axi_wvalid <= 0;
-                    if (!(m_axi_awvalid && !m_axi_awready) && !(m_axi_wvalid && !m_axi_wready)) begin
-                        wt_send <= 0;
-                        state <= S_IDLE;
                     end
                 end
                 S_WB_SEND: begin
