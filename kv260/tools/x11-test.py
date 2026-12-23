@@ -6,7 +6,11 @@ to include the fabric's caches, PS DDR and AXI transactions.
 
     x11-test.py [--disk IMAGE] [--tests DIR] [--kernel VMLINUX] [--dtb DTB]
                 [--emulator PROGRAM] [--core-time] [--screenshot FILE]
-                [--ram MIB] [--write-through] [--timeout SECONDS]
+                [--ram MIB] [--write-through] [--drm-bench] [--timeout SECONDS]
+
+With --drm-bench, run DIR/drm-bench in a console-only guest. Capture
+the scanout before the guest closes the device and verify every RGB565
+pixel through the screenshot FIFO.
 
 IMAGE is the MMU world's root image (linux/buildroot/kv260-mmu.fragment),
 and DIR holds pty-check and window-check from linux/x11/build.sh, built with
@@ -141,15 +145,18 @@ def e2fsprogs(tool):
     sys.exit(f"x11-test: {tool} (e2fsprogs) is needed to install the test")
 
 
-def install(disk, tests, work):
+def install(disk, tests, work, drm_bench):
     fsck = subprocess.run([e2fsprogs("e2fsck"), "-fy", str(disk)],
                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     if fsck.returncode not in (0, 1, 2):
         sys.exit(f"x11-test: e2fsck failed with status {fsck.returncode}")
-    Path(work, "xtest.sh").write_text(XTEST)
-    Path(work, "xrun.sh").write_text(XRUN)
-    files = {"xpty.bin": tests / "pty-check", "xwin.bin": tests / "window-check",
-             "xtest.sh": Path(work, "xtest.sh"), "xrun.sh": Path(work, "xrun.sh")}
+    if drm_bench:
+        files = {"drm-bench": tests / "drm-bench"}
+    else:
+        Path(work, "xtest.sh").write_text(XTEST)
+        Path(work, "xrun.sh").write_text(XRUN)
+        files = {"xpty.bin": tests / "pty-check", "xwin.bin": tests / "window-check",
+                 "xtest.sh": Path(work, "xtest.sh"), "xrun.sh": Path(work, "xrun.sh")}
     commands = ""
     for name, source in files.items():
         if not source.is_file():
@@ -160,6 +167,39 @@ def install(disk, tests, work):
     subprocess.run([e2fsprogs("debugfs"), "-w", "-f", "-", str(disk)],
                    input=commands.encode(), check=True,
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def check_scanout(path):
+    """Check the full frame and the two overlapping updates in drm-bench.c."""
+    width, height = 1024, 768
+    header = b"P6\n1024 768\n255\n"
+    try:
+        data = path.read_bytes()
+    except OSError as e:
+        print(f"x11-test: {e}", file=sys.stderr)
+        return False
+    if not data.startswith(header) or len(data) != len(header) + 3 * width * height:
+        print("x11-test: invalid 1024x768 PPM", file=sys.stderr)
+        return False
+
+    # Convert the guest's RGB565 values to the screenshot's 8-bit channels.
+    def rgb(value):
+        r, g, b = value >> 11, (value >> 5) & 63, value & 31
+        return bytes((r << 3 | r >> 2, g << 2 | g >> 4, b << 3 | b >> 2))
+
+    colors = [rgb(i) for i in range(65536)]
+    for y in range(height):
+        for x in range(width):
+            # The second damage rectangle starts one pixel to the right.
+            value = (37 * x + 0x53f * y) & 65535
+            if 80 <= y < 176 and 64 <= x < 321:
+                value = 0xa5a5 if x == 64 else 0x5a5a
+            pos = len(header) + 3 * (width * y + x)
+            if data[pos:pos+3] != colors[value]:
+                print(f"x11-test: scanout mismatch at ({x},{y}), "
+                      f"expected RGB565 {value:#06x}", file=sys.stderr)
+                return False
+    return True
 
 
 def main():
@@ -175,6 +215,8 @@ def main():
     ap.add_argument("--ram", type=int, help="guest MiB for linux-test")
     ap.add_argument("--write-through", action="store_true",
                     help="use linux-test's write-through framebuffer")
+    ap.add_argument("--drm-bench", action="store_true",
+                    help="measure and verify full and partial simpledrm updates without X")
     ap.add_argument("--core-time", action="store_true",
                     help="pass -c: the timers count core clocks")
     ap.add_argument("--screenshot", type=Path, default=ARTIFACTS / "x11-screen.ppm",
@@ -186,7 +228,7 @@ def main():
     with tempfile.TemporaryDirectory() as work:
         disk = Path(work, "root.img")
         shutil.copyfile(args.disk, disk)
-        install(disk, args.tests, work)
+        install(disk, args.tests, work, args.drm_bench)
         fifo = Path(work, "control")
         os.mkfifo(fifo)
         emu = subprocess.Popen(
@@ -244,37 +286,47 @@ def main():
                 events("k", (EV_KEY, code, 0), (EV_SYN, 0, 0))
             return acknowledged(f"k {EV_SYN} 0 0")
 
+        def screenshot():
+            control.write(f"s {args.screenshot}\n")
+            control.flush()
+            return acknowledged(f"saved {args.screenshot}")
+
         ok = until(PROMPT)
-        if ok:
-            # The status, not the echoed command, has a digit after the "=".
+        if ok and args.drm_bench:
+            send("/mnt/sd/drm-bench --wait; echo drm-status=$?")
+            ok = until(rb"drm-bench ready|drm-status=\d") and b"drm-bench ready" in out
+            if ok:
+                ok = screenshot() and check_scanout(args.screenshot)
+                send("")  # Release getchar even if the screenshot failed.
+                ok = until(rb"drm-status=\d") and b"drm-status=0" in out and ok
+        elif ok:
+            # A digit after the equals sign distinguishes the result from its echo.
             send("sh /mnt/sd/xrun.sh; echo xrun-status=$?")
             ok = until(rb"\nX READY FOR POINTER|xrun-status=\d")
             ok = ok and not re.search(rb"xrun-status=\d", out)
-        if ok:
-            # The pointer into the corner, then onto the xterm's text below
-            # the title bar, and a click, which sets the keyboard focus.
-            for _ in range(8):
-                move(-200, -200)
-            for _ in range(8):
-                move(10, 12)
-            for value in (1, 0):
-                events("m", (EV_KEY, BTN_LEFT, value), (EV_SYN, 0, 0))
-            ok = until(rb"\nX READY FOR KEYS|xrun-status=\d")
-            ok = ok and not re.search(rb"xrun-status=\d", out)
-            ok = ok and type_text("touch /k\n")
-            ok = ok and until(rb"\nX READY FOR MOUSE|xrun-status=\d")
-            ok = ok and b"X READY FOR MOUSE" in out
-        if ok:
-            for _ in range(6):
-                move(60, 40)
-            ok = until(rb"xrun-status=\d")
-            ok = ok and b"xrun-status=0" in out
-        if ok:
-            control.write(f"s {args.screenshot}\n")
-            control.flush()
-            ok = acknowledged(f"saved {args.screenshot}")
+            if ok:
+                # The pointer into the corner, then onto the xterm's text below
+                # the title bar, and a click, which sets the keyboard focus.
+                for _ in range(8):
+                    move(-200, -200)
+                for _ in range(8):
+                    move(10, 12)
+                for value in (1, 0):
+                    events("m", (EV_KEY, BTN_LEFT, value), (EV_SYN, 0, 0))
+                ok = until(rb"\nX READY FOR KEYS|xrun-status=\d")
+                ok = ok and not re.search(rb"xrun-status=\d", out)
+                ok = ok and type_text("touch /k\n")
+                ok = ok and until(rb"\nX READY FOR MOUSE|xrun-status=\d")
+                ok = ok and b"X READY FOR MOUSE" in out
+            if ok:
+                for _ in range(6):
+                    move(60, 40)
+                ok = until(rb"xrun-status=\d")
+                ok = ok and b"xrun-status=0" in out
+            if ok:
+                ok = screenshot()
         text = out.decode(errors="replace").replace("\r", "")
-        missing = [m for m in MARKERS if m not in text]
+        missing = [] if args.drm_bench else [m for m in MARKERS if m not in text]
         send("poweroff")
         powered_off = until(rb"kv260: stopped \(power off\)|"
                             rb"linux-test: stopped \(power off\) after \d+ clocks, 0 AXI errors")
@@ -287,6 +339,9 @@ def main():
         powered_off = powered_off and emu.returncode == 0
 
     if ok and not missing and powered_off:
+        if args.drm_bench:
+            print("\nKV260 simpledrm test passed: all 786432 pixels matched.")
+            return 0
         print("\nKV260 X test passed: xterm on a PTY with 5x8 glyphs beside xeyes, "
               "session cleanup, the default desktop, the virtio keyboard typed "
               "\"touch /k\" into the desktop's xterm, and xeyes followed the virtio mouse.")
@@ -294,7 +349,8 @@ def main():
         return 0
     if missing:
         print(f"\nmissing: {', '.join(missing)}", file=sys.stderr)
-    print("\nKV260 X test FAILED", file=sys.stderr)
+    test = "simpledrm" if args.drm_bench else "X"
+    print(f"\nKV260 {test} test FAILED", file=sys.stderr)
     return 1
 
 

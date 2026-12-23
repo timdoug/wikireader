@@ -592,6 +592,26 @@ kv260/tools/x11-test.py --emulator kv260/build/linux-test --core-time \
     --ram 256 --write-through --timeout 12600
 ```
 
+Add `--drm-bench` to the command above to time the guest's simpledrm
+updates on a console image with X stopped. The ELF build of
+`linux/x11/build.sh` includes `drm-bench`. It sets a 1024×768 RGB565
+mode, paints a pattern, then reports the best of three timed batches
+of `drmModeDirtyFB` calls after one warmup batch. Drawing and screenshot
+readback are outside the timed interval. The host checks all 786,432
+pixels while the guest still owns the display. The second rectangle
+overlaps the first but leaves its first column exposed.
+
+In the 190 MHz Verilator model with a 128 KiB L1 and write-through
+scanout, changing only the framebuffer description in the device tree
+gave the following guest times. The `memory-region` path lets simpledrm
+use the kernel's RAM copy routine.
+
+| Damage per call | Calls per batch | `reg` | `memory-region` |
+| --- | ---: | ---: | ---: |
+| 1024×768 at (0,0) | 1 | 42.722 ms | 7.621 ms |
+| 256×96 at (64,80) | 4 | 5.519 ms | 1.004 ms |
+| 256×96 at (65,80) | 4 | 5.557 ms | 1.171 ms |
+
 On this image, init restarts `wr-console` continuously: it opens the
 WikiReader's panel, which the KV260 lacks, and exits.
 
