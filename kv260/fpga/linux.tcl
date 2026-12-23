@@ -156,5 +156,7 @@ write_bitstream -force [file join $out kv260-c33-linux.bit]
 set bif [open [file join $out kv260-c33-linux.bif] w]
 puts $bif "all: { [file join $out kv260-c33-linux.bit] }"
 close $bif
-exec bootgen -arch zynqmp -image [file join $out kv260-c33-linux.bif] -process_bitstream bin -w
+# The 2026.2 launcher can log a shell warning to stderr even on success.
+# Show both streams and let exec check the process exit status.
+puts [exec bootgen -arch zynqmp -image [file join $out kv260-c33-linux.bif] -process_bitstream bin -w 2>@1]
 puts "BUILD DONE"

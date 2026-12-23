@@ -151,5 +151,6 @@ write_bitstream -force [file join $out kv260-wikireader.bit]
 set bif [open [file join $out kv260-wikireader.bif] w]
 puts $bif "all: { [file join $out kv260-wikireader.bit] }"
 close $bif
-exec bootgen -arch zynqmp -image [file join $out kv260-wikireader.bif] -process_bitstream bin -w
+# Keep launcher diagnostics visible and check the process exit status.
+puts [exec bootgen -arch zynqmp -image [file join $out kv260-wikireader.bif] -process_bitstream bin -w 2>@1]
 puts "BUILD DONE"
