@@ -5,6 +5,7 @@
  * only on an unresolved fault, with the registers unchanged.
  */
 #include <linux/linkage.h>
+#include <asm/c33-mmu.h>
 
 	.text
 	.macro USER fixup, op, dst, src
@@ -119,14 +120,50 @@ SYM_FUNC_START(__c33_copy_user)
 	ld.w	%r5,%r7
 	sub	%r5,%r6
 	sub	%r7,%r9
-	ld.w	%r11,%r9
-	xsll	%r11,3
-	xld.w	%r12,32
-	sub	%r12,%r11
 /* Require at least 20 bytes left for a batch. Even the last aligned
  * load then stays inside the range. %r4 holds the biased limit. */
 	add	%r4,%r6
 	sub	%r4,19
+	c33_rsr	10, C33_SREG_CPUID
+	xand	%r10,0x10000
+	jreq	.Lshifts
+	USER	.Lshift_rest, ld.w, %r10,[%r7]+
+	cmp	%r9,2
+	jreq	.Lby2
+	jrugt	.Lby3
+
+/* align1..3 merge the low word with the next word in an odd register.
+ * Preserve %r5 for the fixup. As in the shift loop, issue all four
+ * reads before the first store, keeping the new carry in %r9. */
+	.macro	ALIGNED_BATCH offset, opcode
+	.balign	4
+.Lby\offset:
+	USER	.Lshift_rest, ld.w, %r9,[%r7]+
+	USER	.Lshift_rest, ld.w, %r11,[%r7]+
+	USER	.Lshift_rest, ld.w, %r13,[%r7]+
+	.short	\opcode | 0x9a	/* alignN %r10,%r9 */
+	ld.w	%r8,%r9
+	USER	.Lshift_rest, ld.w, %r9,[%r7]+
+	.short	\opcode | 0xb8	/* alignN %r8,%r11 */
+	.short	\opcode | 0xdb	/* alignN %r11,%r13 */
+	.short	\opcode | 0x9d	/* alignN %r13,%r9 */
+	USER	.Lshift_rest, ld.w, [%r6]+,%r10
+	USER	.Lshift_rest, ld.w, [%r6]+,%r8
+	USER	.Lshift_rest, ld.w, [%r6]+,%r11
+	USER	.Lshift_rest, ld.w, [%r6]+,%r13
+	cmp	%r6,%r4
+	jrult.d	.Lby\offset
+	ld.w	%r10,%r9
+	jp	.Lshift_rest
+	.endm
+	ALIGNED_BATCH 1, 0x0400
+	ALIGNED_BATCH 2, 0x0600
+	ALIGNED_BATCH 3, 0x0700
+.Lshifts:
+	ld.w	%r11,%r9
+	xsll	%r11,3
+	xld.w	%r12,32
+	sub	%r12,%r11
 	USER	.Lshift_rest, ld.w, %r9,[%r7]+
 	.balign	4
 .Lshift:
@@ -158,7 +195,7 @@ SYM_FUNC_START(__c33_copy_user)
 	jrult	.Lshift
 .Lshift_rest:
 	add	%r4,19
-	jp	.Lretry
+	xjp	.Lretry
 SYM_FUNC_END(__c33_copy_user)
 
 /* unsigned long __c33_clear_user(void __user *to, unsigned long n) */
