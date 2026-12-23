@@ -32,7 +32,33 @@ clock doesn't measure FPGA performance.
 For a correctness check, build `linux/musl/tests/copy-test.c` with the
 same flags and run it in place of the benchmark. It checks the returned
 pointer and every byte of the buffer for lengths 0 through 131, including
-overlapping moves in both directions. It needs an MMU for the guard pages.
+overlapping moves in both directions. It also moves nearly a page at
+distances of 1 through 17 bytes between guard pages, which need an MMU.
+
+## Streaming transfers
+
+Build `stream-bench.c` with the same compiler flags and run it as a
+separate command. The 128 KiB source and destination exceed the 64 KiB
+L1 but fit together in L2. Two 1 MiB buffers exceed both caches. Each row
+times a single call, taking the shortest of three samples after a warmup.
+The guest checks the result after timing. The backward move restores its
+source before each sample, so the most recently written end of the buffer
+can still be hot. Neither test flushes caches between samples.
+
+| Verilator at 140 MHz, 1 MiB per call | Original (ms) | Revised (ms) |
+| --- | ---: | ---: |
+| memcpy | 22.895 | 10.276 |
+| memcpy, source offset by 1 | 32.568 | 27.528 |
+| memmove, destination 1 byte above source | 59.488 | 26.029 |
+| memset, zero | 2.621 | 2.245 |
+
+The original system used the RTL and shared libc at `86856c4c`. The
+revision used RTL at `543175cc` and the `c7708fef` libc, with the original
+kernel and the same benchmark executable. Both used 256 MiB guest RAM,
+the console-only inittab below and 240 ns modeled DDR reads. These are
+guest monotonic times in simulation. The DDR model accepts independent
+write address and data beats with periodic stalls and acknowledges writes
+after four clocks. Actual PS DDR write throughput can differ.
 
 ## KV260 MMU results
 
