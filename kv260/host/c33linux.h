@@ -23,6 +23,7 @@ extern "C" {
 #define C33_FB_WIDTH		1024
 #define C33_FB_HEIGHT		768
 #define C33_FB_STRIDE		2048
+#define C33_SCANOUT_SIZE	(C33_FB_HEIGHT * C33_FB_STRIDE)
 
 /* The machine's register block (kv260/rtl/kv260_c33_linux.sv). */
 #define C33_REG_SIZE		0x10000u

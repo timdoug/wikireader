@@ -837,6 +837,44 @@ struct Sim {
         return std::memcmp(expected, actual, sizeof expected) == 0;
     }
 
+    // Match c33-linuxd -o. Only the visible pixels need write-through.
+    // The end of the full 2 MiB reservation would wrap to zero in the
+    // 31-bit offset register for a 2 GiB guest.
+    bool set_scanout(uint32_t first)
+    {
+        uint32_t end = first + C33_SCANOUT_SIZE;
+        reg_write(C33_REG_WT_FIRST, first);
+        reg_write(C33_REG_WT_END, end);
+        if (reg_read(C33_REG_WT_FIRST) != first || reg_read(C33_REG_WT_END) != end) {
+            std::fprintf(stderr, "linux-test: invalid scanout range %#x..%#x\n", first, end);
+            return false;
+        }
+        return true;
+    }
+
+    bool test_scanout()
+    {
+        uint32_t first = (reg_read(C33_REG_RAM_MIB) << 20) - C33_FRAMEBUFFER_SIZE;
+        if (!set_scanout(first))
+            return false;
+        // A partial write to a cached line can only reach DDR this
+        // quickly when the write-through range includes the pixel.
+        for (uint32_t offset : {first, first + C33_SCANOUT_SIZE - 2}) {
+            uint8_t pixel[2];
+            window_read(offset, pixel, sizeof pixel);
+            pixel[0] ^= 0x5a;
+            pixel[1] ^= 0xa5;
+            window_write(offset, pixel, sizeof pixel);
+            for (unsigned i = 0; i < 512 && std::memcmp(ram + offset, pixel, 2); ++i)
+                clock();
+            if (std::memcmp(ram + offset, pixel, 2)) {
+                std::fprintf(stderr, "scanout pixel at %#x differs in DDR\n", offset);
+                return false;
+            }
+        }
+        return true;
+    }
+
     // Check each direction against full-width transfers so matching
     // errors in the two address sequences can't cancel each other out.
     int test_window()
@@ -880,7 +918,8 @@ struct Sim {
         if (!test_descending(0x1000f80u))
             return 1;
         stall_beats = true;
-        if (!test_evictions() || !test_partial_lines() || !test_registers() || !test_descending(0x1803f00u))
+        if (!test_evictions() || !test_partial_lines() || !test_registers() ||
+            !test_descending(0x1803f00u) || !test_scanout())
             return 1;
         if (reg_read(C33_REG_AXI_ERRORS)) {
             std::fprintf(stderr, "window test received AXI errors\n");
@@ -1099,10 +1138,8 @@ int main(int argc, char **argv)
             return 1;
         }
     }
-    if (write_through) {
-        s.reg_write(C33_REG_WT_FIRST, image.framebuffer - guest_base);
-        s.reg_write(C33_REG_WT_END, image.framebuffer - guest_base + C33_FRAMEBUFFER_SIZE);
-    }
+    if (write_through && !s.set_scanout(image.framebuffer - guest_base))
+        return 1;
     guest_ram = uint64_t(ram_mib) << 20;
     const uint32_t control = C33_CONTROL_RUN | (extended ? C33_CONTROL_EXTENDED : 0) | C33_CONTROL_FORWARD_IRQ |
                              C33_CONTROL_CONSOLE_IRQ | C33_CONTROL_STOP_IRQ;
@@ -1242,7 +1279,7 @@ int main(int argc, char **argv)
         std::fprintf(stderr, "linux-test: %u framebuffer slices copied, %u skipped for a forwarded access\n",
                      fb_slices, fb_skipped);
     {
-        constexpr size_t fb_size = C33_FB_HEIGHT * C33_FB_STRIDE;
+        constexpr size_t fb_size = C33_SCANOUT_SIZE;
         const uint32_t fb = image.framebuffer - guest_base;
         unsigned differ = 0, nonzero = 0;
         const uint8_t *cached = framebuffer(fb);
@@ -1254,6 +1291,8 @@ int main(int argc, char **argv)
         }
         std::fprintf(stderr, "linux-test: framebuffer: %u nonzero bytes, %u of %zu 16-byte words differ "
                      "between the DDR and the caches\n", nonzero, differ, fb_size / 16);
+        if (write_through && differ)
+            return 1;
     }
     return status;
 }

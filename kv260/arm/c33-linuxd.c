@@ -595,7 +595,7 @@ int main(int argc, char **argv)
 		return 1;
 	if (output) {
 		const uint32_t first = image.framebuffer - C33_GUEST_BASE;
-		const uint32_t end = first + C33_FB_HEIGHT * C33_FB_STRIDE;
+		const uint32_t end = first + C33_SCANOUT_SIZE;
 
 		/* The range is written through before the framebuffer is cleared. */
 		reg_write(C33_REG_WT_FIRST, first);
