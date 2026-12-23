@@ -691,7 +691,28 @@ and uncovering part or all of either window restored the same pixels.
 The pupils and the hands of a clock with `-update 1` also changed while
 hidden. Resizing invalidates the contents of either pixmap.
 
-Add `--drm-bench` to the command above to time the guest's simpledrm
+To include Fluxbox and the applications under the moving window,
+run `drag-bench` over SSH on a running desktop. Leave the mouse alone
+during the test. The optional `--dillo` moves the focused browser window
+instead of creating a 768×480 test client. Focus Dillo first and use
+its default, unmaximized geometry.
+
+```sh
+DISPLAY=:0 ./drag-bench 60
+DISPLAY=:0 ./drag-bench 125
+DISPLAY=:0 ./drag-bench 60 --dillo
+DISPLAY=:0 ./drag-bench 125 --dillo
+```
+
+XTEST presses the title bar and sends 100 horizontal steps of seven
+pixels, reversing every 20 steps. The program checks where the frame
+ends up and reports when it received position changes, including the
+longest gap and the last update relative to sending button release.
+Observations are quantized by the test loop and include the final
+`XSync`. A position event doesn't imply a distinct image reached the
+monitor. XTEST bypasses USB, virtio and mouse acceleration.
+
+Run `tools/x11-test.py --drm-bench` to time the guest's simpledrm
 updates on a console image with X stopped. The ELF build of
 `linux/x11/build.sh` includes `drm-bench`. It sets a 1024×768 RGB565
 mode, paints a pattern, then reports the best of three timed batches
