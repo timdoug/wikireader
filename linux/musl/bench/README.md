@@ -99,6 +99,34 @@ pointer and every byte of the buffer for lengths 0 through 131, including
 overlapping moves in both directions. It also moves nearly a page at
 distances of 1 through 17 bytes between guard pages, which need an MMU.
 
+## Repeated fills
+
+Build `fill-bench.c` with the same flags. Each size through 4096 bytes
+totals 128 KiB of stores to the same buffer. The streaming test fills a
+whole MiB once per sample. The benchmark checks both neighboring bytes,
+the entire filled range and the return pointer. It reports the best of
+three samples after warmup. Use `../tests/copy-test.c` for guard pages,
+negative and truncated fill values, and each offset within a line.
+
+These are guest microseconds on the same 185 MHz Verilator configuration
+at `82201f27` with a 128 KiB L1. Only the musl shared object changed.
+The clock here is a simulation parameter.
+
+| Bytes per call | Destination offset | Word stores | With fill.w |
+| --- | --- | ---: | ---: |
+| 64 | 0 | 834 | 724 |
+| 128 | 0 | 524 | 497 |
+| 256 | 0 | 369 | 295 |
+| 4096 | 0 | 224 | 125 |
+| 4096 | 1 | 239 | 116 |
+| 1048576 | 0 | 1696 | 733 |
+
+The 64-byte case skips the feature lookup. Larger calls use the
+`AT_HWCAP` bit for `fill.w`. On the earlier core without this feature,
+the check costs about 12 clocks per call. The aligned 128-byte and
+256-byte samples took 591 and 403 microseconds on that model. The
+1 MiB time stayed at 1696 microseconds.
+
 ## Streaming transfers
 
 Build `stream-bench.c` with the same compiler flags and run it as a
