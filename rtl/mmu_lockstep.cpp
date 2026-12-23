@@ -111,6 +111,9 @@ void build_tables()
     put32(L2_P, pte(0, URW) | 0x80000000u);
     // Mirror the test RAM in a region with 16-byte stores, as on KV260.
     put32(ROOT1 + 0x204 * 4, pte(0x10000000, URW));
+    put32(L2_1 + PG_MIXED * 4, pte(UPA(PG_DATA), URW));
+    put32(L2_1 + (PG_MIXED + 1) * 4, pte(0x10000000 + UPA(PG_STACK2), URW));
+    put32(L2_1 + (PG_MIXED + 2) * 4, pte(UPA(PG_DATA4), URW));
     const struct { unsigned page; uint32_t flags; } pages[] = {
         {PG_CODE, V | R | X | U | A}, {PG_DATA, URW}, {PG_STACK2, URW}, {PG_STACK, URW},
         {PG_NOA, URW & ~A}, {PG_NOD, URW & ~D}, {PG_DATA3, URW}, {PG_RO, V | R | U | A},
@@ -305,6 +308,7 @@ int main(int argc, char **argv)
     unsigned d_wait = 0;
     uint32_t d_data = 0;
     uint32_t line[4] = {};
+    unsigned head = 0;
     uint16_t i_data = 0;
     uint64_t cycles = 0, retired = 0, stepped = 0;
     int bad = 0;
@@ -334,7 +338,7 @@ int main(int argc, char **argv)
         if (top->m_d_req && !top->m_d_busy && (!d_out || completing)) {
             const unsigned size = 1u << top->m_d_size;
             if (top->m_d_size == 3) {
-                if ((top->m_d_addr & 0xf000000f) != 0x10000000) {
+                if ((top->m_d_addr >> 28) != 1 || (top->m_d_write && (top->m_d_addr & 15))) {
                     std::fprintf(stderr, "invalid line transfer at %08x\n", top->m_d_addr);
                     return 1;
                 }
@@ -343,8 +347,20 @@ int main(int argc, char **argv)
                         ram_write(ram_r, top->m_d_addr + 4*i, 4,
                                   top->m_d_copy ? line[i] : top->m_d_wdata);
                 } else {
-                    for (unsigned i = 0; i < 4; ++i)
-                        line[i] = ram_read(ram_r, top->m_d_addr + 4*i, 4);
+                    const unsigned off = top->m_d_addr & 15;
+                    const bool tail = top->m_d_copy;
+                    if (!tail) {
+                        for (auto &v : line)
+                            v = 0;
+                        head = 16 - off;
+                    } else if (head + off != 15) {
+                        std::fprintf(stderr, "invalid tail at %08x (%u bytes saved)\n", top->m_d_addr, head);
+                        return 1;
+                    }
+                    for (unsigned i = tail ? head : 0; i < (tail ? 16 : head); ++i) {
+                        uint32_t addr = (tail ? top->m_d_addr - 15 : top->m_d_addr) + i;
+                        line[i / 4] |= ram_read(ram_r, addr, 1) << (8 * (i % 4));
+                    }
                     d_data = line[0];
                 }
             } else if (top->m_d_write)

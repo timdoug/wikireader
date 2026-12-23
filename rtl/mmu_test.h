@@ -44,6 +44,8 @@
 #define PG_HOLE3	17
 #define PG_CODE4	18
 #define PG_SUPERX	19
+/* Three consecutive mappings for a narrow / wide / narrow source. */
+#define PG_MIXED	20
 
 #define PSR_U		0x1000
 #define PSR_IE		0x10

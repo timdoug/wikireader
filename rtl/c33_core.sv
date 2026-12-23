@@ -19,9 +19,10 @@ module c33_core #(
     // held in a register loaded at reset.
     parameter EXTENDED = 1,
     // Physical 256 MiB regions supporting line transfers (d_size = 3).
-    // A line read saves 16 bytes and returns the first word. A line
-    // write uses those bytes for d_copy and repeats d_wdata otherwise.
-    // Other regions receive ordinary word accesses.
+    // A line read saves 16 bytes starting at the addressed line. If
+    // unaligned, a second line read marked d_copy supplies the tail.
+    // A line write uses the saved bytes for d_copy and repeats d_wdata
+    // otherwise. Other regions receive ordinary word or byte accesses.
     parameter [15:0] LINE_STORE_BANKS = 0
 ) (
     input  wire        clk,
@@ -119,7 +120,7 @@ module c33_core #(
                      X_EXC0 = 6, X_EXC1 = 7, X_EXC2 = 8, X_RETI1 = 9, X_RETI2 = 10, X_BRK1 = 11,
                      X_BRK2 = 12, X_RETD1 = 13, X_RESET = 14, X_STOP = 15, X_WAIT = 16,
                      X_EXCP1 = 17, X_EXCP2 = 18, X_EXCPH = 19, X_FILL = 20,
-                     X_COPY_READ = 21, X_COPY_WRITE = 22;
+                     X_COPY_READ = 21, X_COPY_WRITE = 22, X_COPY_TAIL = 23;
     localparam [2:0] M_NONE = 0, M_GPR = 1, M_ALR = 2, M_AHR = 3, M_PC = 4, M_TMP = 5;
     localparam [2:0] B_SP = 0, B_XB = 1, B_TTBR = 2, B_DBBR = 3, B_SSP = 4, B_TMP = 5;
 
@@ -268,8 +269,10 @@ module c33_core #(
     // fill.w [%r6]+, %rd and fill.w [%r7]+, %rd use the existing
     // postincrement path. The low nibble selects the word to repeat.
     wire d_fill = d_xvalid && d_insn[15:5] == 11'b1011_1111_011;
-    // copy.w [%rb+%rd],[%rb]+ uses r10 or r11 as the source.
+    // copy.w [%rb]+,%rd uses r10 or r11 as the source.
     wire d_copy_op = d_xvalid && d_insn[15:5] == 11'b1011_1111_101;
+    // copyu.w has the same operands and allows an unaligned source.
+    wire d_copyu_op = d_xvalid && d_insn[15:5] == 11'b0000_0011_101;
     wire d_ll = d_xvalid && d_insn[15:8] == 8'haf;
     wire d_sc = d_xvalid && d_insn[15:8] == 8'h05;
     // Writing PTBR or MMUCR discards the instructions fetched after it, as
@@ -471,7 +474,7 @@ module c33_core #(
             d_res = R_ALIGN;
             d_wr1 = 1;
         end
-        if (d_fill || d_copy_op) begin
+        if (d_fill || d_copy_op || d_copyu_op) begin
             d_cls = C_MEM;
             d_exc = 0;
             d_store = d_fill;
@@ -575,7 +578,7 @@ module c33_core #(
             9: special_value = tp;
             10: special_value = idir;
             11: special_value = DBBR;
-            12: special_value = 32'h0007_0000; // CPUID: byte alignment, fill.w, copy.w, core 0
+            12: special_value = 32'h000f_0000; // CPUID: byte alignment, fill.w, copy.w, copyu.w
             13: special_value = user ? sp : sp_other;
             14: special_value = EXTENDED ? (user ? sp_other : sp) : 32'b0;
             default: special_value = x_pc + 32'd2;
@@ -715,9 +718,13 @@ module c33_core #(
     wire [31:0] data_base = x_sprel ? sp : x_b;
     wire [1:0] data_low = data_base[1:0] + (x_postinc ? 2'd0 : x_imm[1:0]);
     wire x_copy = x_size == 3 && !x_store;
-    wire misaligned = x_cls == C_MEM && ((x_size != BYTE && data_low[0]) ||
-                                         (x_size == WORD && data_low[1]) ||
-                                         (x_size == 3 && (|x_b[3:0] || (!x_store && |x_a[3:0]))));
+    wire x_copyu = EXTENDED && x_copy && !x_insn[15];
+    wire copy_tail = x_copyu && |x_b[3:0];
+    wire [3:0] copy_dst_low = x_b[3:0] + x_a[3:0];
+    wire bad_line = x_copyu ? |copy_dst_low : |x_b[3:0] || (!x_store && |x_a[3:0]);
+    wire misaligned = x_cls == C_MEM && (x_size == 3 ? bad_line :
+                                         (x_size != BYTE && data_low[0]) ||
+                                         (x_size == WORD && data_low[1]));
 
     // Extended-mode exceptions, in the order they are raised: the fetch of
     // the instruction, a privileged operation, the data access of the
@@ -749,10 +756,11 @@ module c33_core #(
     wire slot_reject = slot_check && q_valid[0] && !m_valid && !slot_wait && slot_invalid;
     wire probe_slot = x_go && slot_reject && run_req && !take_exc;
     reg slot_fault;
-    // copy.w translates the destination after reading the source.
+    // Line copies translate the destination after reading the source.
     // Delay the base update until all the destination checks pass.
     wire late_denied = x_valid && d_fault &&
-                      (xs == X_RETI1 || xs == X_STACK || (xs == X_COPY_WRITE && !m_valid) ||
+                      (xs == X_RETI1 || xs == X_STACK ||
+                       ((xs == X_COPY_WRITE || xs == X_COPY_TAIL || xs == X_COPY_READ) && !m_valid) ||
                        (xs == X_BIT && !x_op[OP_BTST] && !m_valid));
     // A fault while checking an exception frame or handler is a double fault.
     wire frame_fault = d_fault && (xs == X_EXCP1 || xs == X_EXCP2 || (xs == X_EXCPH && !m_valid));
@@ -790,12 +798,22 @@ module c33_core #(
     assign x_redir_target = slot_prefix_select ? x_pc + 32'd2 : jump_redir ? tmp_pc : branch_taken ? transfer_target : fall_through;
 
     reg [31:0] ag_offset;
-    // Each aligned line fits within a single page. A copy needs both
-    // translations. A word-only source or destination takes four pairs.
+    // Each aligned line fits within a single page. An unaligned source
+    // can span two pages, so check its last byte in X_COPY_TAIL.
     wire split_line = x_size == 3 && !LINE_STORE_BANKS[d_paddr[31:28]];
     reg copy_line;
     wire wide_copy = copy_line && !split_line;
-    assign d_copy = xs == X_COPY_WRITE;
+    // On a line read d_copy marks the second part of a split source.
+    assign d_copy = xs == X_COPY_WRITE || xs == X_COPY_TAIL;
+    // For a narrow port, check the entire range before writing the
+    // first byte. Even through different virtual aliases, page offsets
+    // are preserved. For an overlap with a higher destination the
+    // displacement is 1..15 modulo 32, for a lower one it is 17..31.
+    // byte_pos counts completed reads, wrapping to zero on the last one.
+    reg copy_bytes;
+    reg [3:0] byte_pos;
+    wire copy_backward = !x_a[4];
+    wire copy_probe = xs == X_COPY_WRITE && x_copyu && !wide_copy && !copy_bytes;
     reg req, req_write, req_signed, step_ok, finish;
     reg [1:0] req_size;
     reg [31:0] req_wdata;
@@ -820,11 +838,11 @@ module c33_core #(
                     C_MEM: begin
                         req = 1;
                         req_write = x_store;
-                        req_size = split_line ? WORD : x_size;
+                        req_size = split_line ? (x_copyu ? BYTE : WORD) : x_size;
                         req_signed = x_signed;
                         if (x_copy) begin
-                            req_dest = M_TMP;
-                            xs_next = X_COPY_WRITE;
+                            req_dest = x_copyu ? M_NONE : M_TMP;
+                            xs_next = copy_tail ? X_COPY_TAIL : X_COPY_WRITE;
                         end else begin
                             // The base update wins when it shares the load's register.
                             if (!x_store && !(x_postinc && rd == rs))
@@ -1008,20 +1026,26 @@ module c33_core #(
                 req_write = 1;
                 finish = &ag_offset[3:2];
             end
+            X_COPY_TAIL: begin
+                req = 1;
+                req_size = wide_copy ? 2'd3 : BYTE;
+                xs_next = X_COPY_WRITE;
+            end
             X_COPY_READ: begin
                 req = 1;
+                req_size = x_copyu ? BYTE : WORD;
                 req_dest = M_TMP;
                 xs_next = X_COPY_WRITE;
             end
             X_COPY_WRITE: begin
                 req = 1;
                 req_write = 1;
-                req_size = wide_copy ? 2'd3 : WORD;
+                req_size = wide_copy ? 2'd3 : x_copyu ? BYTE : WORD;
                 req_wdata = tmp_d;
                 // L1 captures a line on the same edge that accepts
                 // its store. A word store needs tmp_d one cycle later.
                 step_ok = !m_valid || wide_copy;
-                finish = wide_copy || &ag_offset[3:2];
+                finish = wide_copy || (x_copyu ? copy_bytes && byte_pos == 0 : &ag_offset[3:2]);
                 xs_next = X_COPY_READ;
             end
             X_JUMP: begin
@@ -1079,7 +1103,7 @@ module c33_core #(
 
     // A probe checks an access without making it.
     assign d_user = user && !exception_step;
-    assign d_probe = probe_slot || (xs == X_RUN && ((x_cls == C_STACK && x_stack_probe) || (x_sc && !sc_held))) ||
+    assign d_probe = copy_probe || probe_slot || (xs == X_RUN && ((x_cls == C_STACK && x_stack_probe) || (x_sc && !sc_held))) ||
                      xs == X_EXCP1 || xs == X_EXCP2 || xs == X_EXCPH;
 
     // The address of a step's transfer is a registered base choice plus a
@@ -1111,7 +1135,7 @@ module c33_core #(
             X_RUN: case (x_cls)
                 C_MEM: begin
                     step_base = B_XB;
-                    step_offset = x_copy ? x_a : 32'd4;
+                    step_offset = copy_tail ? 32'd15 : x_copy ? x_a : 32'd4;
                 end
                 C_STACK: step_offset = push ? -32'd4 : 32'd0;
                 C_BRK: begin
@@ -1124,13 +1148,18 @@ module c33_core #(
                 end
                 default: begin end
             endcase
+            X_COPY_TAIL: begin
+                step_base = B_XB;
+                step_offset = x_a;
+            end
             X_COPY_READ: begin
                 step_base = B_XB;
-                step_offset = {x_a[31:4], ag_offset[3:0]};
+                step_offset = x_copyu ? x_a + {28'b0, ag_offset[3:0]} : {x_a[31:4], ag_offset[3:0]};
             end
             X_FILL, X_COPY_WRITE: begin
                 step_base = B_XB;
-                step_offset = {28'b0, ag_offset[3:2] + 2'd1, 2'b0};
+                step_offset = x_copyu ? {28'b0, byte_pos ^ {4{copy_backward}}} :
+                              {28'b0, ag_offset[3:2] + 2'd1, 2'b0};
             end
             X_STACK: step_offset = push ? -32'd4 : 32'd0;
             X_BRK1: step_base = B_DBBR;
@@ -1566,10 +1595,16 @@ module c33_core #(
             end
             shift_q <= shift_result;
 
-            // Only the initial source read can supply all sixteen bytes.
-            // Keep the decision until the first store is accepted.
-            if (fire)
-                copy_line <= xs == X_RUN && !split_line;
+            // Both source fragments and the destination must have a
+            // line interface. Byte fallback starts after a store probe.
+            if (fire) begin
+                copy_line <= !split_line && (xs == X_RUN || (xs == X_COPY_TAIL && copy_line));
+                copy_bytes <= xs == X_COPY_READ;
+                if (xs == X_RUN)
+                    byte_pos <= 0;
+                else if (xs == X_COPY_READ)
+                    byte_pos <= byte_pos + 1'b1;
+            end
             // Memory stage
             if (issue && !d_probe) begin
                 m_valid <= 1;

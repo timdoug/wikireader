@@ -554,6 +554,77 @@ u_data:
 	sub	%r6,%r10
 	.short	0xbfa6
 
+	/* copyu.w with every displacement in a line. Fill the source
+	   with distinct words and test overlap in both directions. */
+	xld.w	%r4,UVA(PG_DATA)+0xc00
+	xld.w	%r5,0x1234567
+	.rept	16
+	ld.w	[%r4]+,%r5
+	add	%r5,1
+	.endr
+	xld.w	%r10,UVA(PG_DATA)+0xc00
+	xld.w	%r6,0x100
+1:	.short	0x03a6
+	sub	%r10,15
+	sub	%r6,1
+	xcmp	%r6,0xf0
+	jrne	1b
+	xld.w	%r10,UVA(PG_DATA)+0xc09
+	ld.w	%r6,7
+	.short	0x03a6
+	xld.w	%r6,-9
+	.short	0x03a6
+	xld.w	%r10,0x81000000+UPA(PG_DATA)+0xc01
+	xld.w	%r6,0x10f
+	jp.d	1f
+	.short	0x03a6
+1:	xld.w	%r6,UVA(PG_DATA)+0xd40
+	sub	%r6,%r10
+	.short	0x03a6
+	xld.w	%r11,UVA(PG_DATA)+0xc04
+	xld.w	%r6,0x81000000+UPA(PG_DATA)+0xd50
+	sub	%r6,%r11
+	.short	0x03b6
+	/* Two aliases of the same narrow memory. The displacement's
+	   sign points in the wrong direction for both overlaps. */
+	xld.w	%r10,UVA(PG_DATA)+0xc05
+	xld.w	%r6,0x80000000+UPA(PG_DATA)+0xc00
+	sub	%r6,%r10
+	.short	0x03a6
+	xld.w	%r10,0x80000000+UPA(PG_DATA)+0xc09
+	xld.w	%r6,UVA(PG_DATA)+0xc10
+	sub	%r6,%r10
+	.short	0x03a6
+	/* Either source fragment can require the byte fallback. */
+	xld.w	%r4,UVA(PG_MIXED)+0xffc
+	xld.w	%r5,0xdeadcafe
+	ld.w	[%r4]+,%r5
+	add	%r5,1
+	ld.w	[%r4],%r5
+	xld.w	%r10,UVA(PG_MIXED)+0xffd
+	xld.w	%r6,0x81000000+UPA(PG_DATA)+0xd60
+	sub	%r6,%r10
+	.short	0x03a6
+	xld.w	%r4,UVA(PG_MIXED)+0x1ffc
+	ld.w	[%r4]+,%r5
+	add	%r5,1
+	ld.w	[%r4],%r5
+	xld.w	%r10,UVA(PG_MIXED)+0x1ff3
+	xld.w	%r6,0x81000000+UPA(PG_DATA)+0xd70
+	sub	%r6,%r10
+	.short	0x03a6
+	/* Two readable pages, followed by a denial on the last byte
+	   before the destination, and a misaligned destination. */
+	xld.w	%r10,UVA(PG_DATA)+0xffe
+	xld.w	%r6,-0x4e
+	.short	0x03a6
+	xld.w	%r10,UVA(PG_STACK2)+0xff1
+	xld.w	%r6,UVA(PG_RO)
+	sub	%r6,%r10
+	.short	0x03a6
+	ld.w	%r6,0
+	.short	0x03a6
+
 	/* Aligned byte windows. Exercise both bypass ports, the load
 	   interlock, an aliased source, and a delayed branch slot. */
 	xld.w	%r5,UVA(PG_DATA)
