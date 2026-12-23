@@ -43,6 +43,7 @@ enum {
     C33_EXCP_BREAK,         /* int 3: SIGTRAP */
     C33_EXCP_ILLEGAL,       /* undefined instruction or a third ext */
     C33_EXCP_PRIVILEGE,     /* privileged in user mode */
+    C33_EXCP_ALIGNMENT,     /* unaligned line displacement */
 };
 
 /* User mode has one address space and one MMU index. */

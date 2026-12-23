@@ -163,6 +163,9 @@ void cpu_loop(CPUC33State *env)
         case C33_EXCP_ILLEGAL:
             force_sig_fault(TARGET_SIGILL, TARGET_ILL_ILLOPC, env->pc);
             break;
+        case C33_EXCP_ALIGNMENT:
+            force_sig_fault(TARGET_SIGBUS, TARGET_BUS_ADRALN, env->pc);
+            break;
         case C33_EXCP_PRIVILEGE:
             env->lock_addr = -1;
             if (!emulate_legacy_atomic(env)) {
