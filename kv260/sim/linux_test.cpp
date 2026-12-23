@@ -160,6 +160,7 @@ struct Sim {
     Profile profile;
     uint64_t clocks = 0;
     unsigned ddr_latency = 0;
+    bool stall_beats = false;
     uint8_t *ram = nullptr;
     struct Read { uint64_t due; uint64_t addr; unsigned beats; };
     std::deque<Read> reads;
@@ -205,14 +206,19 @@ struct Sim {
             d.last = t.m_axi_wlast;
             write_data.push_back(d);
         }
-        if (t.m_axi_arvalid && t.m_axi_arready)
+        if (t.m_axi_arvalid && t.m_axi_arready) {
+            if ((t.m_axi_araddr & 4095) + 16 * (t.m_axi_arlen + 1) > 4096) {
+                std::fprintf(stderr, "linux-test: AXI read across a 4 KiB boundary\n");
+                std::exit(1);
+            }
             reads.push_back({clocks + ddr_latency, uint64_t(t.m_axi_araddr), unsigned(t.m_axi_arlen) + 1});
+        }
         if (t.m_axi_bvalid && t.m_axi_bready)
             responses.pop_front();
         if (t.m_axi_rvalid && t.m_axi_rready) {
             Read &r = reads.front();
             r.addr += 16;
-            r.due = clocks + 1;
+            r.due = clocks + 1 + (stall_beats ? (clocks % 5) : 0);
             if (--r.beats == 0)
                 reads.pop_front();
         }
@@ -443,12 +449,14 @@ struct Sim {
         });
     }
 
-    // All these tags map to one L2 set. Exercise write misses, partial
-    // stores, dirty eviction and refill through the window and the L1.
+    // All these tags map to the same pair of neighboring L2 sets.
+    // Exercise write misses, partial stores, dirty eviction and refill
+    // through the window and the L1. A burst fetching both sets must
+    // preserve dirty data in the neighbor, even across gaps in RVALID.
     // The last tag is write-through and must also be visible in DDR.
     bool test_evictions()
     {
-        constexpr unsigned tags = 12, bytes = 64;
+        constexpr unsigned tags = 12, bytes = 128;
         auto addr = [](unsigned tag) { return 0x8000u + (tag << 18); };
         uint8_t model[tags][bytes];
         for (unsigned tag = 0; tag < tags; ++tag) {
@@ -473,7 +481,7 @@ struct Sim {
         };
         for (unsigned i = 0; i < 4096; ++i) {
             unsigned tag = next() % tags;
-            unsigned start = (next() % 4) * 16, len = 16;
+            unsigned start = (next() % (bytes / 16)) * 16, len = 16;
             if (i % 3 == 0) {
                 start = next() % bytes;
                 len = 1 + next() % (bytes - start);
@@ -537,6 +545,7 @@ struct Sim {
                 }
             }
         }
+        stall_beats = true;
         if (!test_evictions())
             return 1;
         if (lite_read(C33_REG_AXI_ERRORS)) {
