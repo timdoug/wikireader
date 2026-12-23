@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
-/* Check Xft's solid OVER A8 mask onto RGB/BGR565, including clipping,
- * padding, partial opacity, repeated and changing pixels. */
+/* Check Xft's A8 mask assembly and solid OVER A8 mask onto RGB/BGR565,
+ * including clipping, padding, partial opacity, repeated and changing pixels. */
 #define _POSIX_C_SOURCE 200809L
 #include <pixman.h>
 #include <stdint.h>
@@ -118,6 +118,65 @@ static void bench(pixman_image_t *dst, pixman_image_t *m, int varying)
     pixman_image_unref(src);
 }
 
+/* Small glyphs start at arbitrary byte offsets. Check both alignment
+ * edges, short rows and an upside-down destination, including its guards. */
+static int masks(void)
+{
+    enum { STRIDE = 48, ROWS = 6, SIZE = STRIDE * ROWS, RUNS = 4000 };
+    uint8_t src[SIZE] __attribute__((aligned(4))), dst[SIZE] __attribute__((aligned(4)));
+    uint8_t ref[SIZE];
+    pixman_image_t *s = pixman_image_create_bits(PIXMAN_a8, STRIDE, ROWS,
+                                                  (uint32_t *)src, STRIDE);
+    for (int flip = 0; flip < 2; ++flip) {
+        int first = flip ? (ROWS - 1) * STRIDE : 0;
+        int step = flip ? -STRIDE : STRIDE;
+        pixman_image_t *d = pixman_image_create_bits(PIXMAN_a8, STRIDE, ROWS,
+                                                      (uint32_t *)(dst + first), step);
+        for (int sx = 0; sx < 4; ++sx) {
+            for (int dx = 0; dx < 4; ++dx) {
+                for (int w = 1; w <= STRIDE - 4; ++w) {
+                    for (int i = 0; i < SIZE; ++i) {
+                        src[i] = i % 5 ? random_word() : 0;
+                        dst[i] = ref[i] = random_word();
+                    }
+                    pixman_image_composite32(PIXMAN_OP_ADD, s, NULL, d, sx, 0, 0, 0,
+                                             dx, 1, w, ROWS - 2);
+                    for (int y = 0; y < ROWS - 2; ++y) {
+                        for (int x = 0; x < w; ++x) {
+                            int off = first + (y + 1) * step + dx + x;
+                            int sum = ref[off] + src[y * STRIDE + sx + x];
+                            ref[off] = sum < 255 ? sum : 255;
+                        }
+                    }
+                    for (int i = 0; i < SIZE; ++i) {
+                        if (dst[i] != ref[i]) {
+                            fprintf(stderr, "mask stride=%d sx=%d dx=%d w=%d at %d got %d expected %d\n",
+                                    step, sx, dx, w, i, dst[i], ref[i]);
+                            return 1;
+                        }
+                    }
+                }
+            }
+        }
+        if (!flip) {
+            for (int w = 8; w <= 32; w *= 4) {
+                int64_t start = ns();
+                for (int i = 0; i < RUNS; ++i) {
+                    __builtin_memset(dst, 0, sizeof(dst));
+                    pixman_image_composite32(PIXMAN_OP_ADD, s, NULL, d, 0, 0, 0, 0,
+                                             i % 4, 0, w, ROWS);
+                }
+                int64_t elapsed = ns() - start;
+                printf("add A8 %dx%d %lld ns/mask\n", w, ROWS, (long long)(elapsed / RUNS));
+            }
+        }
+        pixman_image_unref(d);
+    }
+    pixman_image_unref(s);
+    printf("Checked %u mask bytes\n", 2 * 4 * 4 * (STRIDE - 4) * SIZE);
+    return 0;
+}
+
 /* Check both sides of the short-fill threshold, all initial byte
  * alignments permitted by each format and a stride with shifting
  * line alignment. Also check the untouched padding and outer rows. */
@@ -178,5 +237,5 @@ int main(void)
         pixman_image_unref(dst);
     }
     pixman_image_unref(m);
-    return fills();
+    return masks() || fills();
 }
