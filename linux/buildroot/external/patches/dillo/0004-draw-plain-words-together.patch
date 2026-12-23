@@ -1,0 +1,114 @@
+Subject: [PATCH] dw: draw groups of plain words in a single text request
+
+The KV260 draws the desktop using Xft on the C33. Each word otherwise
+needs separate glyph and compositing work in Xorg. Join whole words
+with a common style and natural space widths in a bounded stack
+buffer. Preserve the original path for custom gaps, word fragments,
+highlights, decorations and text transformations.
+
+diff --git a/dw/textblock.cc b/dw/textblock.cc
+--- a/dw/textblock.cc
++++ b/dw/textblock.cc
+@@ -1482,6 +1482,55 @@
+    }
+ }
+ 
++// Send a run with ordinary spaces in one draw request. Leave custom
++// spacing, decorations, highlights and hyphenation to drawWord/drawSpace.
++int Textblock::drawTextRun (Line *line, int first, core::View *view,
++                            core::Rectangle *area, int x, int y, int *width)
++{
++   Word *word = words->getRef (first);
++   core::style::Style *style = word->style;
++   int space = style->font->spaceWidth;
++   if (first == line->lastWord || space <= 0 || word->effSpace != space ||
++       style->font->letterSpacing || style->font->fontVariant ||
++       style->hasBackground () || style->textDecoration ||
++       style->textTransform != core::style::TEXT_TRANSFORM_NONE)
++      return first;
++
++   for (int layer = 0; layer < core::HIGHLIGHT_NUM_LAYERS; layer++)
++      if (first <= hlEnd[layer].index && line->lastWord >= hlStart[layer].index)
++         return first;
++
++   char buffer[256];
++   int end = first, advance = 0;
++   size_t used = 0;
++   const int whole = Word::WORD_START | Word::WORD_END;
++   for (int i = first;
++        i <= line->lastWord && x + advance < area->x + area->width; i++) {
++      word = words->getRef (i);
++      if (word->content.type != core::Content::TEXT || word->size.width <= 0 ||
++          word->style != style || (word->flags & whole) != whole ||
++          (word->flags & (Word::DIV_CHAR_AT_EOL | Word::DRAW_AS_ONE_TEXT)))
++         break;
++      size_t len = strlen (word->content.text);
++      if (!len || len >= sizeof buffer - used - 1)
++         break;
++      if (used)
++         buffer[used++] = ' ';
++      memcpy (buffer + used, word->content.text, len);
++      used += len;
++      end = i;
++      advance += word->size.width + space;
++      if (word->spaceStyle != style || word->effSpace != space)
++         break;
++   }
++   if (end > first) {
++      buffer[used] = 0;
++      *width = advance - space;
++      drawWord0 (first, end, buffer, *width, false, style, view, area, x, y);
++   }
++   return end;
++}
++
+ /*
+  * Paint a line
+  * - x and y are toplevel dw coordinates (Question: what Dw? Changed. Test!)
+@@ -1526,18 +1575,22 @@
+                       child->intersects (this, area, &childArea))
+                      child->draw (view, &childArea, context);
+                } else {
+-                  int wordIndex2 = wordIndex;
+-                  while (wordIndex2 < line->lastWord &&
+-                         (words->getRef(wordIndex2)->flags
+-                          & Word::DRAW_AS_ONE_TEXT) &&
+-                         word->style == words->getRef(wordIndex2 + 1)->style)
+-                     wordIndex2++;
+-
+-                  drawWord(line, wordIndex, wordIndex2, view, area,
+-                           xWidget, yWidgetBase);
+-                  wordSize = 0;
+-                  for (int i = wordIndex; i <= wordIndex2; i++)
+-                     wordSize += words->getRef(i)->size.width;
++                  int wordIndex2 = drawTextRun (line, wordIndex, view,
++                                                area, xWidget, yWidgetBase,
++                                                &wordSize);
++                  if (wordIndex2 == wordIndex) {
++                     while (wordIndex2 < line->lastWord &&
++                            (words->getRef(wordIndex2)->flags
++                             & Word::DRAW_AS_ONE_TEXT) &&
++                            word->style == words->getRef(wordIndex2 + 1)->style)
++                        wordIndex2++;
++
++                     drawWord(line, wordIndex, wordIndex2, view, area,
++                              xWidget, yWidgetBase);
++                     wordSize = 0;
++                     for (int i = wordIndex; i <= wordIndex2; i++)
++                        wordSize += words->getRef(i)->size.width;
++                  }
+ 
+                   wordIndex = wordIndex2;
+                   word = words->getRef(wordIndex);
+diff --git a/dw/textblock.hh b/dw/textblock.hh
+--- a/dw/textblock.hh
++++ b/dw/textblock.hh
+@@ -641,6 +641,8 @@
+                   core::style::Color::Shading shading, int x, int y,
+                   const char *text, int start, int len, bool isStart,
+                   bool isEnd);
++   int drawTextRun (Line *line, int first, core::View *view,
++                    core::Rectangle *area, int x, int y, int *width);
+    void drawWord (Line *line, int wordIndex1, int wordIndex2, core::View *view,
+                   core::Rectangle *area, int xWidget, int yWidgetBase);
+    void drawWord0 (int wordIndex1, int wordIndex2,

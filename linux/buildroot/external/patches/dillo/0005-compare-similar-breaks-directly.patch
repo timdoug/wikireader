@@ -1,0 +1,23 @@
+Subject: [PATCH] dw: compare equally penalized breaks in the same category directly
+
+If both candidates have the same state and penalty, only the
+finite badness terms can differ. The other cases still walk the
+infinity levels in order. On a C33, this avoids a series of small
+function calls for most adjacent words while wrapping text.
+
+diff --git a/dw/textblock_linebreaking.cc b/dw/textblock_linebreaking.cc
+--- a/dw/textblock_linebreaking.cc
++++ b/dw/textblock_linebreaking.cc
+@@ -180,6 +180,12 @@
+ int Textblock::BadnessAndPenalty::compareTo (int penaltyIndex,
+                                              BadnessAndPenalty *other)
+ {
++   // Most adjacent break candidates have equal penalties and the
++   // same badness category. Only the finite badness can differ then.
++   if (badnessState == other->badnessState &&
++       penalty[penaltyIndex] == other->penalty[penaltyIndex])
++      return badnessState == BADNESS_VALUE ? badness - other->badness : 0;
++
+    for (int l = INF_MAX; l >= 0; l--) {
+       int thisValue = badnessValue (l) + penaltyValue (penaltyIndex, l);
+       int otherValue =

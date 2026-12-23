@@ -1,5 +1,7 @@
 # Settings of the Dillo browser; /etc/dillo/dillorc describes all of them.
 geometry=940x620+40+64
+# Draw into FLTK's offscreen window and publish each redraw together.
+buffered_drawing=2
 home="https://news.ycombinator.com/"
 start_page="https://news.ycombinator.com/"
 # The image has the sans-serif and monospace DejaVu fonts.
