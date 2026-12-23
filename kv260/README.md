@@ -658,6 +658,31 @@ the general blit path for partial words, masked writes and other
 raster operations. The [board measurements](../linux/musl/bench/README.md#kv260-hardware)
 include the other changes since 140 MHz.
 
+The same build produces `move-bench`. Run it with `DISPLAY=:0` on the
+desktop or as the only client with `startx /move-bench`. It moves a
+patterned child inside a fixed, unmanaged window. This isolates Xorg's
+`CopyWindow` path from the window manager, mouse and other applications.
+It checks pixels after moving out and back at widths of 768 and 767,
+including odd pixel offsets. Each time includes an `XSync` round trip.
+The display controller scans out independently.
+
+On the 190 MHz board, the table gives median microseconds per move
+for a 768×480 child at depth 16 over 11 samples per direction after
+warmup.
+
+| Pixels moved (x, y) | Original Xorg | Xorg with patch 0010 |
+| --- | ---: | ---: |
+| (+8, 0) | 12628 | 4922 |
+| (−8, 0) | 13539 | 4920 |
+| (+7, 0) | 17476 | 5661 |
+| (−7, 0) | 17188 | 5087 |
+| (0, +5) | 3037 | 3053 |
+| (+7, +5) | 3719 | 3646 |
+
+The horizontal moves overlap within each row. Xorg now calls `memmove`
+for byte-aligned opaque copies with equal strides on ordinary memory.
+With a vertical offset the rows are disjoint and already use `memcpy`.
+
 Add `--drm-bench` to the command above to time the guest's simpledrm
 updates on a console image with X stopped. The ELF build of
 `linux/x11/build.sh` includes `drm-bench`. It sets a 1024×768 RGB565

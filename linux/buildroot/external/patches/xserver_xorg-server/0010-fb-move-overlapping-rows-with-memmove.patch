@@ -1,0 +1,43 @@
+Subject: [PATCH] fb: move overlapping rows with memmove
+
+A horizontal move of a window can overlap the source on every
+scanline. For plain byte-aligned copies in normal memory, use the
+C library's overlap-safe copy instead of shifting and merging each
+word. Equal strides make the overlap the same on every row. Keep
+the row order chosen by miCopyRegion and preserve the accessors
+for wrapped framebuffers.
+
+diff --git a/fb/fbblt.c b/fb/fbblt.c
+--- a/fb/fbblt.c
++++ b/fb/fbblt.c
+@@ -68,10 +68,7 @@
+         FbStride        dst_byte_stride = dstStride << (FB_SHIFT - 3);
+         int             width_byte = (width >> 3);
+ 
+-        /* Make sure there's no overlap; we can't use memcpy in that
+-         * case as it's not well defined, so fall through to the
+-         * general code
+-         */
++        /* Use memcpy when the two spans are disjoint. */
+         if (src_byte + width_byte <= dst_byte ||
+             dst_byte + width_byte <= src_byte)
+         {
+@@ -90,6 +87,18 @@
+ 
+             return;
+         }
++#ifndef FB_ACCESS_WRAPPER
++        /* Overlapping spans on the same scanline, e.g. dragging a
++         * window sideways. memmove handles both directions. */
++        if (src_byte_stride == dst_byte_stride) {
++            for (int i = 0; i < height; i++) {
++                int row = upsidedown ? height - 1 - i : i;
++                memmove(dst_byte + row * dst_byte_stride,
++                        src_byte + row * src_byte_stride, width_byte);
++            }
++            return;
++        }
++#endif
+     }
+ 
+     FbInitializeMergeRop(alu, pm);
