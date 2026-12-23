@@ -5,5 +5,6 @@
 /* AT_HWCAP for the extended C33 instruction set. */
 #define HWCAP_C33_ALIGN	(1U << 0)
 #define HWCAP_C33_FILL	(1U << 1)
+#define HWCAP_C33_COPY	(1U << 2)
 
 #endif

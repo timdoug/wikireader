@@ -665,6 +665,75 @@ static void test_fill(void)
 	munmap(p, 2 * PAGE);
 }
 
+static const uint32_t *copy_line(uint32_t *dst, const uint32_t *src)
+{
+	register const uint32_t *base __asm__("r10") = src;
+	register unsigned long delta __asm__("r6") = (unsigned long)dst - (unsigned long)src;
+
+	__asm__ volatile (".short 0xbfa6" : "+r" (base) : "r" (delta) : "memory");
+	return base;
+}
+
+static void test_copy_line(void)
+{
+	if (!(getauxval(AT_HWCAP) & 4))
+		return;
+
+	uint32_t *p = map(4 * PAGE, PROT_READ | PROT_WRITE);
+	uint32_t *src = p + PAGE / 4 - 4;
+	uint32_t *dst = src + 2 * PAGE / 4;
+	catch(SIGBUS);
+	catch(SIGSEGV);
+	mprotect(src + 4, PAGE, PROT_NONE);
+	mprotect(dst + 4, PAGE, PROT_NONE);
+	dst[-1] = 0x98765432;
+	for (int i = 0; i < 4; i++)
+		src[i] = 0x125379bd + i;
+	mprotect(dst + 4 - PAGE / 4, PAGE, PROT_READ);
+	signals = 0;
+	fix_page = dst + 4 - PAGE / 4;
+	fix_on_signal = 1;
+	const uint32_t *end = copy_line(dst, src);
+	fix_on_signal = 0;
+	check("copy.w faults on the destination before advancing the source",
+	      signals == 1 && sig_code == SEGV_ACCERR && sig_addr == (unsigned long)dst &&
+	      insn_at(sig_pc, 0xbfa6, 0xffff) && sig_r[10] == (unsigned long)src &&
+	      sig_r[6] == 2 * PAGE);
+	check("copy.w restarts and copies exactly one line at both page ends",
+	      end == src + 4 && dst[-1] == 0x98765432 && !memcmp(src, dst, 16));
+
+	src[2] = 0x33334444;
+	mprotect(p, PAGE, PROT_NONE);
+	signals = 0;
+	fix_page = p;
+	fix_on_signal = 1;
+	end = copy_line(dst, src);
+	fix_on_signal = 0;
+	check("copy.w restarts from the original source after a load fault",
+	      signals == 1 && sig_addr == (unsigned long)src &&
+	      sig_r[10] == (unsigned long)src && end == src + 4 && dst[2] == 0x33334444);
+
+	signals = 0;
+	int sig = sigsetjmp(recover, 1);
+	if (!sig)
+		copy_line(dst + 4, src + 4);
+	check("copy.w reports the source first when both pages are inaccessible",
+	      sig == SIGSEGV && signals == 1 && sig_addr == (unsigned long)(src + 4));
+	signals = 0;
+	sig = sigsetjmp(recover, 1);
+	if (!sig)
+		copy_line(dst - 1, src + 4);
+	check("copy.w checks destination alignment before reading an inaccessible source",
+	      sig == SIGBUS && signals == 1 && dst[-1] == 0x98765432);
+	signals = 0;
+	sig = sigsetjmp(recover, 1);
+	if (!sig)
+		copy_line(dst - 1, src - 1);
+	check("copy.w rejects an unaligned source with an aligned displacement",
+	      sig == SIGBUS && signals == 1 && dst[-1] == 0x98765432);
+	munmap(p, 4 * PAGE);
+}
+
 int main(int argc, char **argv)
 {
 	const char *scratch = argc > 1 ? argv[1] : "/tmp/mmutest.dat";
@@ -687,6 +756,7 @@ int main(int argc, char **argv)
 	check("running in user mode with interrupts on", user_psr(read_psr()));
 	test_align();
 	test_fill();
+	test_copy_line();
 	test_tls();
 	test_sigreturn_psr();
 	test_ptrace_psr();

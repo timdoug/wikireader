@@ -504,8 +504,9 @@ word stores everywhere. Software can't assume 16-byte atomicity.
 
 ### 8.4 Aligned line copy
 
-Bit 18 of `%cpuid` advertises `copy.w`. The single-core implementation
-with all three extensions reads `0x00070000`.
+Bit 18 of `%cpuid` advertises `copy.w`. Linux exposes it as bit 2 of
+`AT_HWCAP` (`HWCAP_C33_COPY`). The single-core implementation with all three
+extensions reads `0x00070000`.
 
 | Instruction | Encoding | Effect |
 | --- | --- | --- |
