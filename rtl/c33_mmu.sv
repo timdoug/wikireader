@@ -225,7 +225,10 @@ module c33_mmu #(
     assign m_d_addr = walk_send ? walk_addr : d_paddr;
     assign m_d_size = walk_send ? 2'd2 : d_size;
     assign m_d_wdata = d_wdata;
-    assign d_busy = !d_xlat_ok || (!d_probe && (walking || m_d_busy));
+    // Probes share the port's backpressure even though core_send
+    // suppresses their memory access. This keeps the SC reservation
+    // comparison off the stall path to the register file.
+    assign d_busy = !d_xlat_ok || walking || m_d_busy;
     assign d_ready = m_d_ready && core_out;
     assign d_rdata = m_d_rdata;
     wire core_accepted = core_send && !m_d_busy && (!core_out || m_d_ready);
