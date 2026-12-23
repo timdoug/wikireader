@@ -6,6 +6,7 @@ if [istarget c33-*-*] {
 
 if [istarget c33mmu-*-linux*] {
     run_dump_test "far-call-stub"
+    run_dump_test "import-run"
 }
 
 if [istarget c33-*-linux*] {

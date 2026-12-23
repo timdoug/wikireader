@@ -92,6 +92,20 @@ up to 2,048 symbol resolutions in a temporary 24 KiB mapping. It frees
 that mapping before the next table. If allocation fails, the original
 32-entry cache still works.
 
+To measure the linker's effect, run the driver with the same loader on
+each disk. Relink both the applications and their shared libraries. The
+C33 Linux ELF linker now groups independent `R_C33_32` relocations by
+symbol. For example, libXt's 1,533 references went from 1,133 runs to
+104. The loader resolves the first entry of each run and applies the
+remaining addends directly.
+
+In a separate comparison with paired fetch at 190 MHz and 128 KiB of L1,
+the two disks differed only in relocation order. The kernel mapped up to
+four cached pages per executable fault. With one warmup and two timed
+launches, XTerm went from 49.75 to 47.76 ms and Fluxbox from 68.36 to
+67.16 ms. The other four programs each changed by less than 1%. The sum
+of all six mean times fell from 164.90 to 161.73 ms.
+
 ## User and kernel copies
 
 Pass `"/bench --usercopy"` as the guest command to time each direction

@@ -2756,8 +2756,68 @@ c33fdpic_add_rela (bfd *output_bfd, struct c33fdpic_link_hash_table *htab,
 			offset, r_type, dynindx, addend);
 }
 
+/* Linux ELF .rela.dyn can contain thousands of references to the same
+   few imports, each with a different addend.  Put them next to each
+   other so that ld.so can resolve a run with a single lookup.  C33
+   external relocations are little-endian.  */
+static int
+c33linux_by_offset (const void *a, const void *b)
+{
+  const Elf32_External_Rela *ra = a, *rb = b;
+  bfd_vma x = bfd_getl32 (ra->r_offset);
+  bfd_vma y = bfd_getl32 (rb->r_offset);
+
+  return x < y ? -1 : x > y;
+}
+
+static int
+c33linux_by_symbol (const void *a, const void *b)
+{
+  const Elf32_External_Rela *ra = a, *rb = b;
+  bfd_vma x = bfd_getl32 (ra->r_info);
+  bfd_vma y = bfd_getl32 (rb->r_info);
+
+  if (x == y)
+    return c33linux_by_offset (a, b);
+  return x < y ? -1 : 1;
+}
+
+/* Only reorder consecutive, independent word relocations.  Other kinds
+   (including TLS) stay in their original positions.  Use the temporary
+   buffer from the relative partition to check for overlapping writes
+   before changing the order of a run.  */
+static void
+c33linux_group_relas (Elf32_External_Rela *r, bfd_size_type n,
+		      Elf32_External_Rela *tmp)
+{
+  bfd_size_type i, start, j;
+
+  for (i = 0; i < n; )
+    {
+      if (ELF32_R_TYPE (bfd_getl32 (r[i].r_info)) != R_C33_32)
+	{
+	  i++;
+	  continue;
+	}
+      start = i++;
+      while (i < n && ELF32_R_TYPE (bfd_getl32 (r[i].r_info)) == R_C33_32)
+	i++;
+      /* A pair of relocations cannot have a split run.  */
+      if (i - start < 3)
+	continue;
+      memcpy (tmp, r + start, (i - start) * sizeof (*tmp));
+      qsort (tmp, i - start, sizeof (*tmp), c33linux_by_offset);
+      for (j = 1; j < i - start; j++)
+	if (bfd_getl32 (tmp[j].r_offset)
+	    - bfd_getl32 (tmp[j - 1].r_offset) < 4)
+	  break;
+      if (j == i - start)
+	qsort (r + start, i - start, sizeof (*r), c33linux_by_symbol);
+    }
+}
+
 /* Move the module-relative relocations, R_C33_RELATIVE, to
-   the front of .rela.dyn, keeping the order within each kind, and return
+   the front of .rela.dyn, preserving their order, and return
    how many there are: DT_RELACOUNT.  ld.so runs them through a loop of
    their own, and they are most of a shared library's.  */
 
@@ -2798,6 +2858,9 @@ c33fdpic_sort_relas (bfd *output_bfd, asection *s)
 	      sizeof (Elf32_External_Rela));
       ++*to;
     }
+  if (IS_LINUX (output_bfd))
+    c33linux_group_relas ((Elf32_External_Rela *) s->contents + relative,
+			  n - relative, (Elf32_External_Rela *) copy);
   free (copy);
   return relative;
 }

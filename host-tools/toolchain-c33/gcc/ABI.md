@@ -694,8 +694,15 @@ and for calls between modules carry over, with these differences:
   relocation; `-z now` places it inside RELRO.
 - **Executables are PIE** unless linked `-static`, which links an `ET_EXEC`
   at 0x10000. Words holding addresses in the same module are
-  `R_C33_RELATIVE`, or plain words in a static executable, and `.rofixup`
-  is not used.
+  `R_C33_RELATIVE`, or plain words in a static executable. Linux ELF
+  doesn't use `.rofixup`.
+- **The linker groups repeated imports.** The `DT_RELACOUNT` relative
+  relocations still come first in `.rela.dyn`. In each following run of
+  independent `R_C33_32` writes, GNU ld groups references to a symbol
+  and orders them by destination. The loader can look up the symbol once
+  and apply each word's addend. It also accepts ungrouped input. A run
+  with overlapping destinations keeps its original order. The linker
+  leaves TLS relocations in place and doesn't change `.rela.plt` order.
 - **Text relocations are allowed.** A word holding an address in a
   read-only segment gets a dynamic relocation, and the module
   `DT_TEXTREL`; `-z text` makes that an error and `--warn-textrel` a
