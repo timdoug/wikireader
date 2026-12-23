@@ -20,9 +20,11 @@ The board-specific parts are in `rtl/`:
 - `kv260_l2.sv` is a 1 MiB second-level cache between the first-level
   cache's DDR3 application port and the PS DDR, reached through
   S_AXI_HP0_FPD: four ways of 4096 sets of 64-byte lines in UltraRAM,
-  write-back and write-allocate, with tree pseudo-LRU replacement. The tags
+  write-back with tree pseudo-LRU replacement. The tags
   and the four ways are read together, so a read hit is answered in the
-  clock after its request. A miss moves whole lines as four-beat bursts. The
+  clock after its request. A full 16-byte store miss writes one beat to
+  DDR. Other misses move whole lines as four-beat bursts. A read returns
+  on the requested beat while the remaining beats fill the cache. The
   32 MiB of guest RAM is a contiguous buffer allocated by the driver. A line
   read waits for every earlier write's response, because AXI doesn't order
   reads behind writes.
@@ -709,6 +711,8 @@ instructions retired with them. `walks` counts page table walks started,
 `walking` counts clocks with the walker active, and `d_refills` and
 `i_refills` count copies from the shared TLB into the two micro-TLBs.
 The 32-bit L2 counters include the loader's transfers in the boot row.
+`l2_misses` counts line fills. Stores that bypass the cache count only
+in `l2_writes`.
 
 ### Build and timing
 

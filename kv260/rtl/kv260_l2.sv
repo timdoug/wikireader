@@ -1,14 +1,16 @@
 // Second-level cache between the WikiReader cache's DDR3 application port
 // and an AXI4 master on a Zynq UltraScale+ S_AXI_HP port into the PS DDR.
 //
-// 1 MiB, four ways of 4096 sets of 64-byte lines, write-back and
-// write-allocate with tree pseudo-LRU replacement. The data lives in
+// 1 MiB, four ways of 4096 sets of 64-byte lines, write-back with tree
+// pseudo-LRU replacement. The data lives in
 // UltraRAM as 128-bit words, the size of the first-level cache's lines,
 // and the tags in block RAM, one word a set. Requests are taken one at a
 // time, which matches the first-level cache's single mailbox. The tags and
 // all four ways are read together, so a read hit is answered in the clock
-// after its request and a write hit takes two. A miss writes a dirty victim back as
-// a four-beat burst, then reads the line as a four-beat burst once every
+// after its request and a write hit takes two. On a miss, a full 16-byte
+// store goes straight to DDR in a single beat. Reads and partial stores
+// allocate a line. A fill writes a dirty victim back as a four-beat
+// burst, then reads the line as a four-beat burst once every
 // write has its response, because AXI orders reads and writes
 // independently. The display's row reads and the SD DMA's writes reach
 // memory through the first-level cache's port, so they see this cache's
@@ -17,7 +19,7 @@
 // Stores to lines wt_first up to, not including, wt_end are written
 // through: each goes to memory as one AXI beat with its byte strobes, a
 // cached copy of the line is updated without being marked dirty, and a
-// miss allocates nothing. Memory then holds every store to the range, so
+// miss doesn't allocate a line. Memory then holds every store to the range, so
 // a reader of the PS DDR, such as the display controller scanning out a
 // framebuffer, sees the guest's stores without the cache. A store to the
 // range waits only for the address and data handshakes; a later fill
@@ -95,8 +97,7 @@ module kv260_l2 #(
     assign m_axi_rready = 1'b1;
 
     localparam [3:0] S_CLEAR = 0, S_IDLE = 1, S_LOOKUP = 2, S_WT_SEND = 3, S_WB_READ = 4,
-                     S_WB_SEND = 5, S_FILL_ADDR = 6, S_FILL_DATA = 7, S_FILL_DONE = 8,
-                     S_RELOOK = 9;
+                     S_WB_SEND = 5, S_FILL_ADDR = 6, S_FILL_DATA = 7, S_FILL_DONE = 8;
     reg [3:0] state;
 
     // A 64-byte set line holds four 16-byte lines, and 4096 sets leave
@@ -177,8 +178,11 @@ module kv260_l2 #(
             .clk(clk), .addr(d_addr), .we(d_we[wi]), .strb(d_strb), .din(d_din), .dout(d_q[wi])
         );
     end endgenerate
-    assign app_rd_valid = state == S_LOOKUP && hit && !req_write;
-    assign app_rdata = d_q[hit_way];
+    // Return a read miss on the requested beat. Keep the command port
+    // busy until all four beats and the replacement tag have landed.
+    wire fill_return = state == S_FILL_DATA && m_axi_rvalid && beat[1:0] == req_word;
+    assign app_rd_valid = !req_write && ((state == S_LOOKUP && hit) || fill_return);
+    assign app_rdata = state == S_FILL_DATA ? m_axi_rdata : d_q[hit_way];
 
     always @* begin
         tag_addr = state == S_CLEAR ? clear_set : state == S_IDLE ? app_line[13:2] : req_set;
@@ -210,7 +214,12 @@ module kv260_l2 #(
             S_FILL_DONE: begin
                 tag_we = 1;
                 tag_din = tag_saved;
-                tag_din[WAY_BITS*fill_way +: WAY_BITS] = {2'b10, req_tag};
+                tag_din[TAG_WORD-1 -: 3] = touch(tag_saved[TAG_WORD-1 -: 3], fill_way);
+                tag_din[WAY_BITS*fill_way +: WAY_BITS] = {1'b1, req_write, req_tag};
+                // The last fill beat reached RAM on the preceding edge.
+                // Merge a store now, using the ordinary byte enables.
+                if (req_write)
+                    d_we[fill_way] = 1;
             end
             default: begin end
         endcase
@@ -266,7 +275,9 @@ module kv260_l2 #(
                     state <= S_LOOKUP;
                 end
                 S_LOOKUP: begin
-                    if (req_wt) begin
+                    // A full 16-byte store miss can use a single beat
+                    // directly. Never bypass a dirty or resident line.
+                    if (req_wt || (req_write && &req_strb && !hit)) begin
                         m_axi_awaddr <= word_address[ADDR_BITS-1:0];
                         m_axi_awvalid <= 1;
                         m_axi_wvalid <= 1;
@@ -335,8 +346,7 @@ module kv260_l2 #(
                     if (m_axi_rlast)
                         state <= S_FILL_DONE;
                 end
-                S_FILL_DONE: state <= S_RELOOK;
-                S_RELOOK: state <= S_LOOKUP;
+                S_FILL_DONE: state <= S_IDLE;
                 default: state <= S_CLEAR;
             endcase
         end
