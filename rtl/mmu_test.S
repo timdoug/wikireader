@@ -191,6 +191,11 @@ k_far:
 	user_run	u_pushn, UVA(PG_STACK)
 	/* pushn across into a hole: memory and %sp are unchanged. */
 	user_run	u_pushn, UVA(PG_STACK)+8
+	/* Same fault after a write to %sp on the decode edge. */
+	user_run	u_setsp_pushn, UVA(PG_STACK)+0x800
+	user_run	u_subsp_pushn, UVA(PG_STACK)+0x108
+	/* A successful transfer in the middle of a page. */
+	user_run	u_pushn, UVA(PG_STACK)+0x800
 	/* pushs across into a hole. */
 	user_run	u_pushs, UVA(PG_STACK)+4
 	/* push into a hole. */
@@ -549,6 +554,15 @@ u_pushn:
 	pushn	%r3
 	ld.w	%r0,0
 	popn	%r3
+	int	0
+u_setsp_pushn:
+	xld.w	%r4,UVA(PG_STACK)+8
+	ld.w	%sp,%r4
+	pushn	%r3
+	int	0
+u_subsp_pushn:
+	sub	%sp,0x40
+	pushn	%r3
 	int	0
 u_pushs:
 	ld.w	%r4,9

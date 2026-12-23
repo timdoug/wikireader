@@ -616,8 +616,7 @@ module c33_core #(
         endcase
     end
 
-    wire special_stack = x_op[OP_PUSHS] || x_op[OP_POPS];
-    wire push = x_op[OP_PUSH] || x_op[OP_PUSHN] || x_op[OP_PUSHS];
+    reg special_stack, push;
     // stack_reg holds the register of the current step from decode on,
     // and stack_final marks the last one.
     wire [3:0] stack_last = push && !x_op[OP_PUSH] ? (special_stack ? 4'd2 : 4'd0) : rd;
@@ -646,12 +645,17 @@ module c33_core #(
     wire d_special_stack = d_op[OP_PUSHS] || d_op[OP_POPS];
     wire [3:0] d_stack_first = d_push || d_op[OP_POP] ? d_insn[3:0] : d_special_stack ? 4'd2 : 4'd0;
     wire [3:0] d_stack_last = d_push && !d_op[OP_PUSH] ? (d_special_stack ? 4'd2 : 4'd0) : d_insn[3:0];
-    // With translation on, a transfer of several words first checks the
-    // last word, so the words move only if every word can (MMU.md 5.4).
-    // The first word is checked by the first transfer.
+    // A single translation covers every word on the same page. Probe
+    // the last word first only if it could be on another page (MMU.md
+    // 5.4). The transfer spans at most 64 bytes. Looking at a 128-byte
+    // margin also covers an older push, pop, call or return changing SP
+    // on the decode edge. Be conservative for arbitrary writes to SP,
+    // immediate adjustments and changes of stack bank.
     wire [3:0] d_stack_span = d_push ? d_stack_first - d_stack_last : d_stack_last - d_stack_first;
     wire d_stack_noop = d_special_stack && d_insn[3:0] != 4'd2 && d_insn[3:0] != 4'd3;
-    wire d_stack_probe = xlat_on && d_cls == C_STACK && !d_stack_noop && d_stack_span != 0;
+    wire d_stack_edge = !(|sp[11:7]) || &sp[11:7];
+    wire d_stack_probe = xlat_on && d_cls == C_STACK && !d_stack_noop && d_stack_span != 0 &&
+                         (d_stack_edge || xs != X_RUN || x_form[F_SP_I] || x_form[F_TO_SPECIAL]);
     wire [3:0] stack_next = push ? stack_current - 4'd1 : stack_current + 4'd1;
     wire stack_noop = special_stack && rd != 4'd2 && rd != 4'd3;
 
@@ -991,30 +995,33 @@ module c33_core #(
     always @* begin
         step_base = B_SP;
         step_offset = 0;
-        case (xs_next)
+        // Set up the next memory step from the current one. Whether a
+        // stack transfer finishes needn't gate the address registers:
+        // the next instruction supplies its own address on d_advance.
+        case (xs)
+            X_RUN: case (x_cls)
+                C_STACK: step_offset = push ? -32'd4 : 32'd0;
+                C_BRK: begin
+                    step_base = B_DBBR;
+                    step_offset = 32'd12;
+                end
+                C_RETD: begin
+                    step_base = B_DBBR;
+                    step_offset = 32'd8;
+                end
+                default: begin end
+            endcase
             X_STACK: step_offset = push ? -32'd4 : 32'd0;
-            X_BIT: begin
-                step_base = B_XB;
-                step_offset = x_imm;
-            end
-            X_BRK1: begin
-                step_base = B_DBBR;
-                step_offset = 32'd12;
-            end
-            X_BRK2: step_base = B_DBBR;
-            X_RETD1: begin
-                step_base = B_DBBR;
-                step_offset = 32'd8;
-            end
-            X_EXCP1, X_EXC1: begin
+            X_BRK1: step_base = B_DBBR;
+            X_EXC0, X_EXCPH: begin
                 step_base = EXTENDED ? B_SSP : B_SP;
                 step_offset = -32'd4;
             end
-            X_EXCP2, X_EXC2: begin
+            X_EXCP1, X_EXC1: begin
                 step_base = EXTENDED ? B_SSP : B_SP;
                 step_offset = -32'd8;
             end
-            X_EXCPH: step_base = B_TMP;
+            X_EXCP2: step_base = B_TMP;
             default: begin end
         endcase
         d_base = B_SP;
@@ -1522,8 +1529,11 @@ module c33_core #(
                 xs <= X_STOP;
             end else if (fire) begin
                 xs <= xs_next;
-                ag_base <= step_base;
-                ag_offset <= step_offset;
+                // A bit operation writes the same byte it just read.
+                if (!(xs == X_RUN && x_cls == C_BIT)) begin
+                    ag_base <= step_base;
+                    ag_offset <= step_offset;
+                end
                 case (xs)
                     X_RUN: case (x_cls)
                         C_SIMPLE: begin
@@ -1731,6 +1741,8 @@ module c33_core #(
                 x_ll <= d_ll;
                 x_sc <= d_sc;
                 x_stack_probe <= d_stack_probe;
+                push <= d_push;
+                special_stack <= d_special_stack;
                 d_slot <= d_delayed_transfer;
                 if (d_op[OP_EXT] && d_ext_count != 2) begin
                     d_ext_count <= d_pair ? 2'd2 : d_ext_count + 2'd1;
