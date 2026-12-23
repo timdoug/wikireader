@@ -1,0 +1,4 @@
+# Images of kv260-machine: vmlinux, kv260.dtb and linux.img in C33_DIR, and
+# the WikiReader card.
+C33_DIR=/var/lib/kv260
+CARD=/var/lib/kv260/card.img

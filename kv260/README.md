@@ -787,6 +787,30 @@ the output goes back to the console.
 sudo c33-linuxd -x -o -k vmlinux -d kv260.dtb -b root.img
 ```
 
+### Start at power-on
+
+`arm/kv260-machine` starts one of the two machines at power-on, from a systemd
+unit, and switches between them. Install both designs first, set the paths
+of the images in `/etc/default/kv260-machine`, and select a machine:
+
+```sh
+cd arm && sudo make install-machine
+sudo kv260-machine c33          # or wikireader; now and at power-on
+sudo kv260-machine console      # the serial console; Ctrl-b d leaves it
+sudo kv260-machine stop         # until the next power-on
+```
+
+It loads the design, starts the network connection `c33`, and uses the
+display output when a display is connected at that time; a display connected
+later is used after the machine is started again. After some warm reboots the
+USB hub of the carrier card is absent, and the script then binds the USB
+host controller again. A stop, a switch or a reboot of the board
+shuts the C33 Linux machine down first, from the shell on its serial
+console. The console output is in the journal, under `kv260-console`.
+
+In the ELF image, the desktop starts at boot when `/etc/X11/autostart`
+exists.
+
 A deadlocked fabric stops the ARM cores as well, and both ssh and the
 serial console go dead. The hardware watchdog of the full-power domain,
 fed by systemd, then resets the board, and a kernel panic reboots it

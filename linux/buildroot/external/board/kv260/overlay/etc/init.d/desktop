@@ -1,0 +1,9 @@
+#!/bin/sh
+# Started by init. The font cache is made at the first boot, which takes
+# several seconds, and the desktop starts at boot where /etc/X11/autostart
+# exists.
+[ -s /var/lib/fontconfig/CACHEDIR.TAG ] || nice fc-cache
+[ -e /etc/X11/autostart ] || exit 0
+. /etc/profile
+cd
+exec startx >/tmp/startx.log 2>&1

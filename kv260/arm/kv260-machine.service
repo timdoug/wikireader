@@ -1,0 +1,16 @@
+[Unit]
+Description=C33 Linux machine or WikiReader in the FPGA
+After=dfx-mgr.service NetworkManager.service
+Requires=dfx-mgr.service
+Wants=NetworkManager.service
+
+[Service]
+Type=forking
+ExecStart=/usr/local/sbin/kv260-machine service-start
+ExecStop=/usr/local/sbin/kv260-machine service-stop
+ExecStopPost=-/usr/bin/nmcli con down c33
+TimeoutStartSec=90
+TimeoutStopSec=40
+
+[Install]
+WantedBy=multi-user.target

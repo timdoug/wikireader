@@ -1,4 +1,0 @@
-#!/bin/sh
-# Started by init. The font cache is made at the first boot, which takes
-# several seconds that the first desktop would otherwise wait for.
-[ -s /var/lib/fontconfig/CACHEDIR.TAG ] || exec nice fc-cache

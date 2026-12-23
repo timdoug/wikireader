@@ -25,7 +25,7 @@ FIRMWARE := /lib/firmware/xilinx/kv260-wikireader
 C33_FIRMWARE := /lib/firmware/xilinx/kv260-c33-linux
 VIRTIO := ../virtio/virtio.c ../virtio/blk.c ../virtio/net.c ../virtio/input.c
 
-.PHONY: all module install install-c33-linux clean
+.PHONY: all module install install-c33-linux install-machine clean
 all: wikireaderd wikireader-noshm.so c33-linuxd kv260-wikireader.dtbo kv260-c33-linux.dtbo module
 
 wikireaderd: wikireaderd.c wr-board.c wr-board.h ../host/wrhost.c ../host/wrhost.h
@@ -64,6 +64,14 @@ install-c33-linux: all
 	$(MAKE) -C $(KDIR) M=$(CURDIR)/driver modules_install
 	depmod -a
 	install -m 755 c33-linuxd /usr/local/bin/
+
+# Start a machine at power-on; "sudo kv260-machine c33" enables it.
+install-machine:
+	install -m 755 kv260-machine /usr/local/sbin/
+	install -m 644 kv260-machine.service /etc/systemd/system/
+	[ -e /etc/default/kv260-machine ] || \
+		install -m 644 kv260-machine.default /etc/default/kv260-machine
+	systemctl daemon-reload
 
 clean:
 	rm -f wikireaderd wikireader-noshm.so c33-linuxd kv260-wikireader.dtbo kv260-c33-linux.dtbo

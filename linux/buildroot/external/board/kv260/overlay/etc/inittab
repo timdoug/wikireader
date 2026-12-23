@@ -5,10 +5,10 @@ ttyEP0::respawn:-/bin/sh
 ::respawn:/etc/init.d/network
 ::respawn:/etc/init.d/ssh
 ::respawn:/etc/init.d/ntp
-::once:/etc/init.d/fonts
+::once:/etc/init.d/desktop
 # seedrng, then the watchdog daemon.
 ::respawn:/etc/init.d/late
-# Save a random seed for the next boot (see rootstart.c), then leave the
-# root clean.
+# Save a random seed for the next boot (see rootstart.c), then make the root
+# read-only, which leaves the disk image clean.
 ::shutdown:/bin/busybox seedrng
-::shutdown:/bin/umount -a -r
+::shutdown:/bin/umount -r /

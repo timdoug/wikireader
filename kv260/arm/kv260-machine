@@ -1,0 +1,135 @@
+#!/bin/sh
+# Start one of the two machines of the KV260 board, at power-on from
+# kv260-machine.service and by hand as root:
+#
+#   kv260-machine c33          the C33 Linux machine, now and at power-on
+#   kv260-machine wikireader   the WikiReader, now and at power-on
+#   kv260-machine stop         stop the machine until the next power-on
+#   kv260-machine console      the serial console; Ctrl-b d leaves it
+#   kv260-machine status
+#
+# /etc/default/kv260-machine sets the paths of the images. The selected
+# machine is kept in /var/lib/kv260-machine. The daemon runs in a tmux session
+# (socket name kv260), and the console output goes to the journal as well.
+set -u
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+
+C33_DIR=/var/lib/kv260
+CARD=/var/lib/kv260/card.img
+[ -r /etc/default/kv260-machine ] && . /etc/default/kv260-machine
+C33_KERNEL=${C33_KERNEL:-$C33_DIR/vmlinux}
+C33_DTB=${C33_DTB:-$C33_DIR/kv260.dtb}
+C33_DISK=${C33_DISK:-$C33_DIR/linux.img}
+state=/var/lib/kv260-machine
+
+error() { echo "kv260-machine: $*" >&2; }
+mux() { tmux -L kv260 "$@"; }
+selected() { cat $state 2>/dev/null || echo c33; }
+
+# wait_for SECONDS COMMAND...: poll COMMAND four times a second.
+wait_for() {
+	n=$(($1 * 4))
+	shift
+	until "$@" >/dev/null 2>&1; do
+		[ $n -gt 0 ] || return 1
+		n=$((n - 1))
+		sleep 0.25
+	done
+}
+
+# The USB hub soldered to the carrier card (USB5744).
+hub_present() { grep -qsx 2744 /sys/bus/usb/devices/*-*/idProduct; }
+
+# After some warm reboots the hub is absent. Binding the host controller
+# again, with the hub released from onboard-usb-dev, brings the hub back.
+usb_start() {
+	wait_for 3 hub_present && return
+	error "the USB hub is absent; binding the host controller again"
+	xhci=/sys/bus/platform/drivers/xhci-hcd
+	hubs=/sys/bus/platform/drivers/onboard-usb-dev
+	for path in $xhci/xhci-hcd.*; do
+		[ -e "$path" ] || continue
+		dev=${path##*/}
+		echo "$dev" >$xhci/unbind
+		for hub in $hubs/*hub@*; do
+			[ -e "$hub" ] && echo "${hub##*/}" >$hubs/unbind
+		done
+		echo "$dev" >$xhci/bind
+	done
+	wait_for 5 hub_present || error "the USB hub is still absent"
+}
+
+# load_design NAME DEVICE
+load_design() {
+	[ -e "$2" ] && return
+	xmutil unloadapp
+	xmutil loadapp "$1"
+	wait_for 10 test -e "$2" || { error "$2 did not appear"; return 1; }
+}
+
+display_connected() { grep -qsx connected /sys/class/drm/card*-*/status; }
+
+start() {
+	usb_start
+	mux kill-server 2>/dev/null
+	output=
+	wait_for 3 display_connected && output=-o
+	case $(selected) in
+	wikireader)
+		load_design kv260-wikireader /dev/wikireader || exit 1
+		set -- wikireaderd ${output:--n} "$CARD"
+		;;
+	*)
+		load_design kv260-c33-linux /dev/c33-linux || exit 1
+		nmcli con up c33 || error "the network connection c33 did not start"
+		tap=
+		[ -d /sys/class/net/c33tap0 ] && tap="-t c33tap0"
+		set -- c33-linuxd -x $output $tap -k "$C33_KERNEL" -d "$C33_DTB" -b "$C33_DISK"
+		;;
+	esac
+	echo "kv260-machine: $*"
+	# The delay puts the pipe to the journal in place before the first line.
+	mux new-session -d -s machine -x 100 -y 30 \
+		sh -c 'sleep 0.3; exec "$@"' sh "$@" \; \
+		pipe-pane -t machine 'exec systemd-cat -t kv260-console'
+}
+
+# The C33 Linux machine is shut down from the console, which leaves the disk
+# image clean. systemd stops a machine that is still running afterwards.
+stop() {
+	if pgrep -x c33-linuxd >/dev/null; then
+		mux send-keys -t machine C-c
+		sleep 0.2
+		mux send-keys -t machine poweroff Enter
+	else
+		mux send-keys -t machine 'C-]'
+	fi
+	wait_for 20 stopped || error "the machine did not stop; ending the daemon"
+}
+stopped() { ! mux has-session -t machine; }
+
+usage() {
+	sed -n '2,${/^#/!q;s/^# \{0,1\}//p;}' "$0" >&2
+	exit 2
+}
+
+[ "$(id -u)" = 0 ] || { error "run this as root"; exit 1; }
+case ${1:-} in
+c33 | wikireader)
+	# The machine that runs now is stopped before the selection changes.
+	systemctl stop kv260-machine
+	echo "$1" >$state
+	systemctl enable -q kv260-machine
+	systemctl start kv260-machine
+	;;
+stop) systemctl stop kv260-machine ;;
+console) mux attach -t machine ;;
+status)
+	echo "selected: $(selected)"
+	systemctl --no-pager -n 0 status kv260-machine
+	;;
+service-start) start ;;
+service-stop) stop ;;
+*) usage ;;
+esac
