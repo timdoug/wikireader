@@ -188,17 +188,18 @@ static int is_pattern(const unsigned char *p, size_t len, size_t from)
 	return 1;
 }
 
-/* Cross the guard page in each word of a batch, in the scalar tail
- * and with misaligned addresses. Check both the count and the data. */
+/* Cross the guard page in each word of a 64-byte batch, in later
+ * batches, in the scalar tail and with misaligned addresses. */
 static void test_short_copies(int fd, unsigned char *end)
 {
-	unsigned char data[64];
+	enum { MAX_PREFIX = 2 * 64 + 4 };
+	unsigned char data[MAX_PREFIX];
 	int zero = open("/dev/zero", O_RDONLY);
 	int reads = 1, writes = 1, clears = zero >= 0;
 
-	for (int n = 1; n <= 32; n++) {
+	for (int n = 1; n <= MAX_PREFIX; n += n < 32 ? 1 : 4) {
 		unsigned char *p = end - n;
-		int count = n < 16 ? n + 4 : 64;
+		int count = n < 16 ? n + 4 : n < 32 ? 64 : n + 64;
 
 		memset(p - 1, 0x55, n + 1);
 		reads &= pread(fd, p, count, 0) == n &&
