@@ -1,4 +1,4 @@
-# C33 copy benchmark
+# C33 memory benchmarks
 
 Build inside wr-linux with the Linux ELF toolchain. Use a dynamically
 linked executable and disable compiler builtins so the same binary can
@@ -21,6 +21,33 @@ python3 kv260/tools/guest-run.py --ram 256 --emulator kv260/build/linux-test \
 To substitute a library or kernel, add `--install path/to/libc.so:/usr/lib/libc.so`
 or `--kernel path/to/vmlinux` before the command. Use a C33 MMU musl
 library matching the image's ABI. The loader is a symlink to this file.
+
+## Comparisons
+
+Build `compare-bench.c` the same way. It compares equal buffers, totaling
+64 KiB per sample. The two string rows use different pointer alignments
+and also read the terminating NUL. Build `../tests/compare-test.c` with
+the same flags to check differences, short lengths, byte ordering,
+collation in C and C.UTF-8, and inaccessible pages at buffer ends.
+
+With the same 160 MHz KV260 RTL model at `76236a3c` and the same executable,
+switching from musl's generic C routines to the C33 routines gave these
+best guest times in milliseconds after warmup.
+
+| Comparison | Bytes per call | Generic | C33 |
+| --- | ---: | ---: | ---: |
+| memcmp | 4 | 9.284 | 5.535 |
+| memcmp | 4096 | 5.743 | 1.034 |
+| memcmp, second pointer +1 | 4096 | 5.743 | 3.695 |
+| strcmp | 4 | 9.078 | 7.378 |
+| strcoll | 4 | 13.789 | 7.992 |
+| strcmp | 4096 | 4.515 | 3.695 |
+
+Sorting 13,054 lines from `strings` on the 140 MHz system's BusyBox and
+piping the result into `cksum` took 1118 ms with generic comparisons and
+937 ms with the C33 code. Both printed `2477656013 107496`.
+
+## Copies
 
 Each row reports the shortest guest monotonic time of three 128 KiB
 samples after one warmup. The same buffers are reused. Each pipe row
