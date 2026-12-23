@@ -286,7 +286,8 @@ struct Sim {
         }
         ++clocks;
         ddr_after_edge();
-        top.eval();
+        // The AXI slave only drives inputs here. Settle them with the
+        // falling edge before sampling any handshake for the next cycle.
         top.clk = 0;
         top.eval();
     }

@@ -174,7 +174,7 @@ $(LINUX_TEST): $(addprefix $(RTL_DIR)/,$(LINUX_RTL)) $(LINUX_KV260_RTL) $(LINUX_
 	cd $(RTL_DIR) && $(VERILATOR) --cc --exe --build -j $(VERILATOR_JOBS) \
 		--Mdir $(abspath $(BUILD))/verilated-linux --top-module kv260_c33_linux \
 		-GCACHE_INDEX_BITS=$(LINUX_CACHE_INDEX_BITS) -GCLOCK_HZ=$(LINUX_CLOCK_HZ) \
-		-Ibuild -O3 -Wno-fatal -Wno-lint -Wno-style \
+		-Ibuild -O3 -MAKEFLAGS OPT_FAST=-O3 -Wno-fatal -Wno-lint -Wno-style \
 		-CFLAGS "-I$(abspath virtio) -I$(abspath host)" \
 		-LDFLAGS "$(abspath $(LINUX_C_OBJS))" \
 		-o $(abspath $@) $(LINUX_RTL) $(addprefix $(abspath .)/,$(LINUX_KV260_RTL)) \
