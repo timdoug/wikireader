@@ -660,9 +660,12 @@ and the second-level cache of the WikiReader build. Accesses to
 the virtio devices and the power register with the code of `virtio/`. The
 ARM reaches guest RAM through a window port whose accesses pass through
 both caches, so the virtio copies read and write the data the core uses.
-A console byte from the ARM is sent only after the guest has read the
-previous one from the serial channel's receive buffer, so console input is
-never overrun.
+The guest's serial registers and the ARM's console ports share byte
+queues. The baud registers still read back, but the link runs at the
+consumers' pace. Each new receive byte raises the guest interrupt.
+TX-ready and input-full stop either writer when its queue fills.
+`make -C kv260 test-console` checks the queues, interrupt events,
+clock gating and backpressure across pointer wraps.
 
 A forwarded load holds the data port until the ARM answers it, and a
 window access waits for the port, so an ARM that uses the window while a

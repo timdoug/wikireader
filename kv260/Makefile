@@ -44,7 +44,7 @@ EMU_OBJS := $(addprefix build/sim/,$(addsuffix .o,c33 frontend mem elf uart sdca
 SDL_LIBS = $(shell pkg-config --libs sdl2)
 FABRIC_TEST := $(BUILD)/fabric-test
 
-.PHONY: all generated fabric-test rtl-cpu linux-test test-window test-rng fpga fpga-linux clean FORCE
+.PHONY: all generated fabric-test rtl-cpu linux-test test-window test-rng test-console fpga fpga-linux clean FORCE
 all: $(FABRIC_TEST)
 
 $(BUILD):
@@ -108,9 +108,9 @@ $(RTL_CPU): $(addprefix $(RTL_DIR)/,$(RTL_CPU_RTL)) $(RTL_CPU_OBJS) sim/rtl_cpu.
 # The C33 Linux machine's fabric with the ARM side played by
 # sim/linux_test.cpp, which takes wremu-kv260's command line.
 LINUX_TEST := $(BUILD)/linux-test
-LINUX_RTL := c33_core.sv c33_mmu.sv wikireader_console.sv wikireader_timer16.sv \
+LINUX_RTL := c33_core.sv c33_mmu.sv wikireader_timer16.sv \
 	wikireader_itc.sv wikireader_reg_ram.sv boards/tang_primer_20k/ddr3_cache.sv
-LINUX_KV260_RTL := rtl/kv260_l2.sv rtl/kv260_uart.sv rtl/kv260_linux_io.sv rtl/kv260_c33_linux.sv
+LINUX_KV260_RTL := rtl/kv260_l2.sv rtl/kv260_linux_console.sv rtl/kv260_linux_io.sv rtl/kv260_c33_linux.sv
 LINUX_C_OBJS := $(addprefix $(RTL_CPU_OBJ)/virtio-,$(addsuffix .o,virtio blk net input rng)) \
 	$(RTL_CPU_OBJ)/c33linux.o
 
@@ -125,6 +125,13 @@ test-window: $(LINUX_TEST) $(BUILD)/window-copy-test
 
 $(BUILD)/window-copy-test: sim/window_copy_test.c arm/c33-window.h | $(BUILD)
 	$(CC) $(CFLAGS) -std=c11 -O2 -Wall -Wextra -o $@ $<
+
+test-console: $(BUILD)/linux-console-test
+	$<
+
+$(BUILD)/linux-console-test: rtl/kv260_linux_console.sv sim/linux_console_test.cpp Makefile | $(BUILD)
+	$(VERILATOR) --cc --exe --build -j $(VERILATOR_JOBS) --Mdir $(abspath $(BUILD))/verilated-console \
+		--top-module kv260_linux_console -o $(abspath $@) $< $(abspath sim/linux_console_test.cpp)
 
 test-rng: $(BUILD)/rng-test
 	$(BUILD)/rng-test

@@ -441,11 +441,16 @@ module kv260_c33_linux #(
     end
 
     wire [4:0] input_events;
-    wire console_tx, console_rx, console_hold;
+    reg console_pop, console_push;
+    reg [7:0] push_data;
+    wire console_valid, console_overflow, console_full;
+    wire [7:0] console_data;
     kv260_linux_io #(.CLOCK_HZ(CLOCK_HZ), .TIMER_HZ(TIMER_HZ)) io (
         .clk(clk), .reset(reset), .access(io_strobe && io_selected), .write(io_write),
         .addr(io_addr[15:0]), .size(io_size), .wdata(io_wdata), .rdata(io_rdata),
-        .console_rx(console_rx), .console_tx(console_tx), .console_hold(console_hold),
+        .console_push(console_push), .console_pop(console_pop), .console_wdata(push_data),
+        .console_rdata(console_data), .console_full(console_full), .console_valid(console_valid),
+        .console_overflow(console_overflow),
         .input_events(input_events),
         .irq_valid(irq_valid), .wake(wake), .irq_vector(irq_vector), .irq_level(irq_level)
     );
@@ -637,22 +642,6 @@ module kv260_c33_linux #(
             endcase
         end
     end
-
-    // ------------------------------------------------------------------
-    // Console
-    // ------------------------------------------------------------------
-    reg console_pop, console_push;
-    reg [7:0] push_data;
-    wire console_valid, console_overflow, console_full;
-    wire [7:0] console_data;
-    kv260_uart_rx #(.CLOCK_HZ(CLOCK_HZ), .BAUD(115200)) console_out (
-        .clk(clk), .reset(reset), .rx(console_tx), .pop(console_pop),
-        .valid(console_valid), .data(console_data), .overflow(console_overflow)
-    );
-    kv260_uart_tx #(.CLOCK_HZ(CLOCK_HZ), .BAUD(115200)) console_in (
-        .clk(clk), .reset(reset), .push(console_push), .data(push_data),
-        .full(console_full), .tx(console_rx), .hold(console_hold)
-    );
 
     // ------------------------------------------------------------------
     // Interrupt lines from the ARM: a cause flag is set on a rising edge.

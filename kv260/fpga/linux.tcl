@@ -31,13 +31,13 @@ set_property board_part xilinx.com:kv260_som:part0:1.4 [current_project]
 
 set sources {}
 foreach f {
-    c33_core.sv c33_mmu.sv wikireader_console.sv wikireader_timer16.sv wikireader_itc.sv
+    c33_core.sv c33_mmu.sv wikireader_timer16.sv wikireader_itc.sv
     wikireader_reg_ram.sv
     boards/tang_primer_20k/ddr3_cache.sv
 } {
     lappend sources [file join $rtl $f]
 }
-foreach f {kv260_l2.sv kv260_uart.sv kv260_linux_io.sv kv260_c33_linux.sv} {
+foreach f {kv260_l2.sv kv260_linux_console.sv kv260_linux_io.sv kv260_c33_linux.sv} {
     lappend sources [file join $kv rtl $f]
 }
 add_files -norecurse $sources

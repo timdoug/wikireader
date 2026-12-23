@@ -813,21 +813,22 @@ int main(int argc, char **argv)
             stop = "clock limit";
             break;
         }
-        if ((s.clocks & 0xfff) == 0 && input_open) {
-            uint8_t buf[256];
-            ssize_t n = read(STDIN_FILENO, buf, sizeof buf);
-            if (n > 0)
-                input.insert(input.end(), buf, buf + n);
-            else if (n == 0 || (errno != EAGAIN && errno != EINTR))
-                input_open = false;
-        }
-        // One input byte at a time, no faster than the line takes them.
-        if (!input.empty() && s.clocks >= next_input) {
-            if (!(s.lite_read(C33_REG_STATUS) & C33_STATUS_CONSOLE_FULL)) {
+        // Match the ARM daemon. Fill the byte queue until the fabric
+        // applies backpressure and poll again after the guest runs.
+        if (s.clocks >= next_input) {
+            if (input.empty() && input_open) {
+                uint8_t buf[256];
+                ssize_t n = read(STDIN_FILENO, buf, sizeof buf);
+                if (n > 0)
+                    input.insert(input.end(), buf, buf + n);
+                else if (n == 0 || (errno != EAGAIN && errno != EINTR))
+                    input_open = false;
+            }
+            while (!input.empty() && !(s.lite_read(C33_REG_STATUS) & C33_STATUS_CONSOLE_FULL)) {
                 s.lite_write(C33_REG_CONSOLE_IN, input.front());
                 input.pop_front();
             }
-            next_input = s.clocks + 12500;
+            next_input = s.clocks + 4096;
         }
         if (s.clocks >= next_fb) {
             static uint8_t slice[16 * C33_FB_STRIDE];

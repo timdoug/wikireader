@@ -6,12 +6,11 @@
 // multiplies OSC3's 48 MHz by ten and divides by eight, for the 60 MHz MCLK
 // the kernel derives the other clocks from. The timers count at TIMER_HZ, the
 // guest's MCLK, when the fabric clock runs faster. The watchdog's registers
-// read as zero and ignore writes. The serial line runs at BAUD whatever the
-// guest programs, because both ends are in the fabric.
+// read as zero and ignore writes. The console connects the serial
+// registers directly to the ARM byte queues.
 module kv260_linux_io #(
     parameter integer CLOCK_HZ = 140000000,
-    parameter integer TIMER_HZ = 60000000,
-    parameter integer BAUD = 115200
+    parameter integer TIMER_HZ = 60000000
 ) (
     input  wire        clk, reset,
     input  wire        access, write,
@@ -19,11 +18,10 @@ module kv260_linux_io #(
     input  wire [1:0]  size,
     input  wire [31:0] wdata,
     output reg  [31:0] rdata,
-    input  wire        console_rx,
-    output wire        console_tx,
-    // The serial channel holds a byte the guest hasn't read, or is
-    // receiving one: the console line's flow control.
-    output wire        console_hold,
+    input  wire        console_push, console_pop,
+    input  wire [7:0]  console_wdata,
+    output wire [7:0]  console_rdata,
+    output wire        console_full, console_valid, console_overflow,
     // Port inputs 0-3 and key input 1: cause flags set on a rising edge.
     input  wire [4:0]  input_events,
     output wire        irq_valid, wake,
@@ -73,11 +71,13 @@ module kv260_linux_io #(
     wire [31:0] itc_data;
     wire [2:0] console_events;
     wire [5:0] timer_a, timer_b;
-    wikireader_console #(.CLOCK_HZ(CLOCK_HZ), .BAUD(BAUD)) console (
+    kv260_linux_console console (
         .clk(clk), .reset(reset), .enable(gatedclk1[25] && gatedclk1[5]),
         .access(access && uart_selected), .write(write), .addr(addr[3:0]), .wdata(wdata[7:0]),
-        .rdata(uart_data), .rx(console_rx), .tx(console_tx), .events(console_events),
-        .rx_busy(console_hold)
+        .rdata(uart_data), .events(console_events),
+        .host_push(console_push), .host_pop(console_pop), .host_wdata(console_wdata),
+        .host_rdata(console_rdata), .host_full(console_full), .host_valid(console_valid),
+        .overflow(console_overflow)
     );
     wikireader_timer16 timers (
         .clk(clk), .reset(reset), .write(access && write && timer_selected),
