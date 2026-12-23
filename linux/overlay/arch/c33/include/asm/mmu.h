@@ -18,6 +18,8 @@ typedef struct {
 	struct page *tls_page;
 	/* Where the process's sigreturn page is mapped. */
 	unsigned long sigreturn;
+	/* First virtual page after the last executable fault window. */
+	unsigned long exec_fault_end;
 } mm_context_t;
 #endif
 #endif

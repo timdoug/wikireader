@@ -1,0 +1,21 @@
+Subject: [PATCH] mm: let architectures shrink the file fault-around window
+
+C33 spends a significant fraction of process startup installing and
+unmapping pages that the program never touches. Let the architecture
+choose a smaller power of two before the existing VMA and PTE bounds
+checks. Keep the configured window as the upper bound.
+
+diff --git a/mm/memory.c b/mm/memory.c
+--- a/mm/memory.c
++++ b/mm/memory.c
+@@ -6079,6 +6079,10 @@
+ 	pgoff_t from_pte, to_pte;
+ 	vm_fault_t ret;
+ 
++#ifdef arch_fault_around_pages
++	/* The architecture may select a smaller power-of-two window. */
++	nr_pages = arch_fault_around_pages(vmf, nr_pages);
++#endif
+ 	/* The PTE offset of the start address, clamped to the VMA. */
+ 	from_pte = max(ALIGN_DOWN(pte_off, nr_pages),
+ 		       pte_off - min(pte_off, vma_off));

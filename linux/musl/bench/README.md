@@ -106,6 +106,42 @@ launches, XTerm went from 49.75 to 47.76 ms and Fluxbox from 68.36 to
 67.16 ms. The other four programs each changed by less than 1%. The sum
 of all six mean times fell from 164.90 to 161.73 ms.
 
+## Mapping executable pages
+
+Build `map-bench.c` in wr-linux with the same compiler as the startup
+driver. The program reads one byte every 1, 4 or 16 pages in fresh
+readable and executable mappings of the same file. It checks that
+both mappings return the same data. Each row reports the fastest of
+three scans after a warmup and the minor faults during that scan.
+Mapping and unmapping are outside the timed region.
+
+```sh
+python3 kv260/tools/guest-run.py --ram 256 --emulator kv260/build/linux-test \
+    --kernel path/to/vmlinux --install kv260/build/copy/map-bench:/map \
+    "/map /usr/bin/Xorg"
+```
+
+Kernel patch 0052 lets C33 map up to four cached pages around a
+fault in an executable mapping. When the next fault follows that
+window, C33 goes back to the configured limit, normally 16 pages.
+An explicit sequential access hint keeps the full window.
+
+| Xorg scan, stride in pages | Before (ms) | Adaptive (ms) |
+| --- | ---: | ---: |
+| Readable, 1 | 1.603 | 1.607 |
+| Executable, 1 | 1.599 | 1.588 |
+| Readable, 4 | 1.489 | 1.494 |
+| Executable, 4 | 1.488 | 1.485 |
+| Readable, 16 | 1.462 | 1.466 |
+| Executable, 16 | 1.461 | 0.597 |
+
+Both kernels took 26 minor faults per scan. The sparse scan saved
+work by installing fewer unused page table entries. In this comparison
+with scalar fetch at 190 MHz and 128 KiB of L1 in Verilator, the mean
+time to spawn and wait for `/bin/true` over 32 launches fell from
+4.91 to 4.77 ms. The six warm startup times summed to 177.13 and
+173.23 ms respectively, with one timed launch per program.
+
 ## User and kernel copies
 
 Pass `"/bench --usercopy"` as the guest command to time each direction

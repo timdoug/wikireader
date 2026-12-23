@@ -146,6 +146,7 @@ void c33_switch_tls(struct task_struct *prev, struct task_struct *next)
 
 int init_new_context(struct task_struct *tsk, struct mm_struct *mm)
 {
+	mm->context.exec_fault_end = 0;
 	mm->context.tls_page = alloc_page(GFP_KERNEL | __GFP_ZERO);
 	return mm->context.tls_page ? 0 : -ENOMEM;
 }

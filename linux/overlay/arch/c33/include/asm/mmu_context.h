@@ -9,6 +9,7 @@
 
 struct mm_struct;
 struct task_struct;
+struct vm_fault;
 
 #define init_new_context init_new_context
 int init_new_context(struct task_struct *tsk, struct mm_struct *mm);
@@ -16,6 +17,9 @@ int init_new_context(struct task_struct *tsk, struct mm_struct *mm);
 void destroy_context(struct mm_struct *mm);
 void switch_mm(struct mm_struct *prev, struct mm_struct *next,
 	       struct task_struct *tsk);
+
+#define arch_fault_around_pages arch_fault_around_pages
+unsigned long arch_fault_around_pages(struct vm_fault *vmf, unsigned long pages);
 
 #include <asm-generic/mmu_context.h>
 #endif
