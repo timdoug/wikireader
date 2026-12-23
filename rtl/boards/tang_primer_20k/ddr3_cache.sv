@@ -59,7 +59,7 @@ module primer_ddr3_cache #(
     input  wire [15:0]  window_lanes,
     output wire [127:0] window_result,
     input  wire [31:0]  d_wdata,
-    output wire         d_busy, d_store_busy, d_ready,
+    output wire         d_busy, d_store_busy, d_ready, d_store_ready,
     output wire [31:0]  d_rdata,
 
     // Display row buffer. v_req asks for line v_line and the one after it.
@@ -154,7 +154,23 @@ module primer_ddr3_cache #(
     reg i_req_q;
     reg [LINE_BITS+3:0] i_addr_q;
     wire [TAG_BITS:0] a_tag, b_tag;
-    wire [127:0] a_line, b_line_data;
+    // When a copy writes through B, use A for the following load.
+    // Replay a load from the store index after the write on B.
+    wire borrow = DATA_PREFETCH && b_store_check && b_copy && !b_window;
+    wire collision = borrow && b_addr[INDEX_BITS+3:4] == d_addr[INDEX_BITS+3:4];
+    wire [INDEX_BITS-1:0] a_data_addr = borrow ? d_addr[INDEX_BITS+3:4] : i_addr[INDEX_BITS+3:4];
+    reg from_a;
+    wire [127:0] a_line, b_ram_data;
+    wire [127:0] b_line_data = from_a ? a_line : b_ram_data;
+
+    // The instruction tag still reads on A. Reuse the previous data
+    // when it came from the same index without an intervening write.
+    reg [INDEX_BITS-1:0] last_index;
+    // Select the requested word from the preceding read on the
+    // borrow edge. The index check and current tag validate it.
+    reg [31:0] last_i;
+    reg shadow_valid, last_write;
+    wire [31:0] i_port = from_a ? last_i : a_line[{i_addr_q[3:2], 5'b0} +: 32];
     reg [127:0] mailbox_rdata;
     wire [127:0] fill_data = fill_from_ahead ? ahead_data : mailbox_rdata;
 
@@ -195,11 +211,11 @@ module primer_ddr3_cache #(
     genvar half;
     generate for (half = 0; half < 8; half = half + 1) begin : data_half
         primer_dpram #(.ADDR_BITS(INDEX_BITS), .WIDTH(16), .GOWIN_RAM(GOWIN_RAM)) ram (
-            .clk(cpu_clk), .a_addr(i_addr[INDEX_BITS+3:4]), .a_dout(a_line[16*half +: 16]),
+            .clk(cpu_clk), .a_addr(a_data_addr), .a_dout(a_line[16*half +: 16]),
             .b_we(fill_write ? 2'b11 : store_commit ? byte_enable[2*half +: 2] : 2'b00),
             .b_addr(b_data_addr),
             .b_din(fill_write ? fill_data[16*half +: 16] : store_data[16*half +: 16]),
-            .b_dout(b_line_data[16*half +: 16])
+            .b_dout(b_ram_data[16*half +: 16])
         );
     end endgenerate
     primer_dpram #(.ADDR_BITS(INDEX_BITS), .WIDTH(TAG_BITS + 1), .GOWIN_RAM(GOWIN_RAM)) tags (
@@ -218,13 +234,14 @@ module primer_ddr3_cache #(
     wire victim_hit = victim_valid && victim_line == i_addr_q[LINE_BITS+3:4];
     wire fill_forward = SAME_CLOCK && !fill_for_data && fill_line == i_addr_q[LINE_BITS+3:4] &&
                         (engine == E_CLAIM || engine == E_WRITE || engine == E_PROBE || engine == E_SETTLE);
-    assign i_ready = i_req_q && (a_hit || victim_hit || fill_forward);
+    wire shadow_hit = shadow_valid && last_index == i_addr_q[INDEX_BITS+3:4];
+    assign i_ready = i_req_q && ((a_hit && (!from_a || shadow_hit)) || victim_hit || fill_forward);
     assign i_rdata = fill_forward ? fill_data[{i_addr_q[3:1], 4'b0} +: 16] :
                      victim_hit ? victim_data[{i_addr_q[3:1], 4'b0} +: 16] :
-                                  a_line[{i_addr_q[3:1], 4'b0} +: 16];
+                                  (i_addr_q[1] ? i_port[31:16] : i_port[15:0]);
     wire [6:0] upper_bit = {i_addr_q[3:2], 5'b10000};
     assign i_upper = fill_forward ? fill_data[upper_bit +: 16] :
-                     victim_hit ? victim_data[upper_bit +: 16] : a_line[upper_bit +: 16];
+                     victim_hit ? victim_data[upper_bit +: 16] : i_port[31:16];
     wire a_miss = i_req_q && !a_hit && !a_filling && !victim_hit;
 
     wire b_filling = fill_pending && b_addr[INDEX_BITS+3:4] == fill_index;
@@ -247,6 +264,7 @@ module primer_ddr3_cache #(
     reg next_word;
     wire load_forward = FAST_FILL ? forwarding || next_word :
                         SAME_CLOCK && engine == E_CLAIM && fill_for_data;
+    assign d_store_ready = store_done;
     assign d_ready = load_done || store_done || load_forward;
     // Keep the line through a destination page walk or a window access.
     // A window read must leave the saved data intact.
@@ -268,11 +286,10 @@ module primer_ddr3_cache #(
     wire [31:0] b_word = load_forward ? load_data[{b_addr[3:2], 5'b0} +: 32] :
                                        b_line_data[{b_addr[3:2], 5'b0} +: 32];
     assign d_rdata = b_word >> {b_addr[1:0], 3'b0};
-    // A store writes its line on the edge after the lookup, when the data
-    // memory can't read for a load. The engine takes the port in the cycle
-    // before it writes.
+    // A store writes its line on the edge after the lookup. Only
+    // a copy can free up the other port for a concurrent load.
     assign d_store_busy = cpu_reset || engine == E_CLAIM || engine_owns_port;
-    assign d_busy = cpu_reset || engine == E_CLAIM || (engine_owns_port && !forwarding) || b_store_check;
+    assign d_busy = cpu_reset || engine == E_CLAIM || (engine_owns_port && !forwarding) || (b_store_check && !borrow);
 
     // ------------------------------------------------------------------
     // DDR3 mailbox, shared by line reads and the store buffer
@@ -360,6 +377,11 @@ module primer_ddr3_cache #(
 
     always @(posedge cpu_clk) begin
         i_req_q <= i_req;
+        last_write <= store_commit || fill_write;
+        last_index <= i_addr_q[INDEX_BITS+3:4];
+        last_i <= a_line[{i_addr[3:2], 5'b0} +: 32];
+        shadow_valid <= !cpu_reset && !from_a && !last_write;
+        from_a <= borrow;
         i_addr_q <= i_addr;
         if (cpu_reset) begin
             i_req_q <= 0;
@@ -392,7 +414,7 @@ module primer_ddr3_cache #(
 
             // Data port
             b_first <= d_valid || b_relook;
-            load_lookup <= d_valid ? !d_write && !forwarding : b_relook && !b_write;
+            load_lookup <= d_valid ? !d_write && !forwarding && !collision : b_relook && !b_write;
             next_word <= d_valid && forwarding && follow_hit;
             if (b_first)
                 store_hit_q <= tag_hit;
@@ -411,8 +433,10 @@ module primer_ddr3_cache #(
             if (d_valid) begin
                 b_pending <= 1;
                 // E_WRITE used the RAM port. Replay a different line
-                // through the RAM instead of checking the victim's tag.
-                b_state <= !forwarding ? B_CHECK : follow_hit ? B_FILL : B_RELOOK;
+                // instead of checking the victim's tag. Also replay
+                // loads that would read the row being written on B.
+                b_state <= forwarding ? (follow_hit ? B_FILL : B_RELOOK) :
+                           collision && !d_write ? B_RELOOK : B_CHECK;
             end else if (d_ready) begin
                 b_pending <= 0;
             end else if (b_pending) begin

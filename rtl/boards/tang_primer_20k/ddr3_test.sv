@@ -40,7 +40,7 @@ module primer_ddr3_test #(parameter integer INDEX_BITS = 10, parameter SAME_CLOC
     reg [24:0] i_addr = 0, d_addr = 0;
     reg [1:0] d_size = 0;
     reg [31:0] d_wdata = 0;
-    wire i_ready, d_busy, d_store_busy, d_ready;
+    wire i_ready, d_busy, d_store_busy, d_ready, d_store_ready;
     wire [15:0] i_rdata, i_upper;
     wire [31:0] d_rdata;
     reg d_pending = 0;
@@ -73,7 +73,7 @@ module primer_ddr3_test #(parameter integer INDEX_BITS = 10, parameter SAME_CLOC
         .reset_n(reset_n), .cpu_clk(clk),
         .i_req(i_req), .i_addr(i_addr), .i_ready(i_ready), .i_rdata(i_rdata), .i_upper(i_upper),
         .d_window(1'b0), .window_data(128'b0), .window_lanes(16'b0), .window_result(),
-        .d_copy(d_copy),
+        .d_copy(d_copy), .d_store_ready(d_store_ready),
         .d_valid(d_valid), .d_write(d_write), .d_addr(d_addr), .d_size(d_size),
         .d_wdata(d_wdata), .d_busy(d_busy), .d_store_busy(d_store_busy), .d_ready(d_ready), .d_rdata(d_rdata),
         .v_req(v_req), .v_line(v_line), .v_base(v_base), .v_valid(v_valid), .v_index(3'b0), .v_word(),
@@ -198,6 +198,8 @@ module primer_ddr3_test #(parameter integer INDEX_BITS = 10, parameter SAME_CLOC
         f_addr <= i_addr;
         f_cycle <= cycle;
 
+        if (d_store_ready !== (d_ready && p_write))
+            $fatal(1, "Store completion mismatch at %h", p_addr);
         if (d_ready) begin
             if (!d_pending)
                 $fatal(1, "Data response without a request");
@@ -395,6 +397,52 @@ module primer_ddr3_test #(parameter integer INDEX_BITS = 10, parameter SAME_CLOC
         end
     endtask
 
+    // The descending stream above leaves lines 8 to 11 resident. Issue
+    // a load on the copy's write edge. The fetch can keep using line
+    // 11, but a change of index has to retry. A read of the destination
+    // also has to retry since both RAM ports addressed the same row.
+    task automatic copy_then_load(input bit same_index, input bit change_fetch);
+        begin
+            @(negedge clk);
+            i_req = 1;
+            i_addr = {line_address(11), 4'd0};
+            d_req = 1;
+            d_size = 3;
+            d_copy = 0;
+            d_write = 0;
+            d_addr = {line_address(8), 4'd0};
+            @(posedge clk);
+            if (!d_valid) $fatal(1, "Stalled starting copy");
+            @(negedge clk);
+            d_write = 1;
+            d_copy = 1;
+            d_addr = {line_address(9), 4'd0};
+            @(posedge clk);
+            if (!d_ready || !d_valid || !i_ready)
+                $fatal(1, "Expected hot copy source and fetch");
+            @(negedge clk);
+            d_copy = 0;
+            d_write = 0;
+            d_size = 2;
+            d_addr = {line_address(same_index ? 9 : 10), 4'd4};
+            i_addr = {line_address(change_fetch ? 8 : 11), 4'd8};
+            @(posedge clk);
+            if (!dut.store_commit || !d_valid || !i_ready)
+                $fatal(1, "Lost the load slot on a copy write");
+            @(negedge clk);
+            d_req = 0;
+            @(posedge clk);
+            if (d_ready !== !same_index || i_ready !== !change_fetch)
+                $fatal(1, "Wrong replay after copy at %h (load %b fetch %b)", d_addr, d_ready, i_ready);
+            @(posedge clk);
+            if (d_ready !== same_index || !i_ready)
+                $fatal(1, "Missed replay after copy at %h", d_addr);
+            @(negedge clk);
+            i_req = 0;
+            wait (!dut.cpu_busy && !dut.store_pending);
+        end
+    endtask
+
     task automatic check_data_prefetch;
         begin
             wait (!d_busy);
@@ -441,6 +489,9 @@ module primer_ddr3_test #(parameter integer INDEX_BITS = 10, parameter SAME_CLOC
             repeat (30) @(posedge clk);
             if (dut.ahead_state != dut.P_NONE)
                 $fatal(1, "Reverse read ahead crossed a 64-byte boundary");
+            copy_then_load(0, 0);
+            copy_then_load(1, 1);
+            $display("Concurrent copy, load and fetch and index collisions matched");
             $display("Descending read ahead and lower boundary matched");
             $display("Back-to-back loads during demand and prefetched fills matched");
             $display("Data read ahead, store cancellation and 64-byte boundary matched");

@@ -304,6 +304,7 @@ module kv260_c33_linux #(
     // First- and second-level caches
     // ------------------------------------------------------------------
     wire ext_i_req, ext_i_ready, ext_d_valid, ext_d_busy, ext_d_store_busy, ext_d_ready;
+    wire ext_store_ready;
     wire [30:0] ext_i_addr, ext_d_addr;
     wire [15:0] ext_i_rdata, ext_i_upper;
     wire [31:0] ext_d_rdata;
@@ -327,7 +328,7 @@ module kv260_c33_linux #(
         .d_window(w_grant), .window_data(g_wdata), .window_lanes(g_strb),
         .window_result(window_result),
         .d_copy(c_d_copy), .d_wdata(p_wdata), .d_busy(ext_d_busy), .d_store_busy(ext_d_store_busy),
-        .d_ready(ext_d_ready), .d_rdata(ext_d_rdata),
+        .d_store_ready(ext_store_ready), .d_ready(ext_d_ready), .d_rdata(ext_d_rdata),
         .v_req(1'b0), .v_line({LINE_BITS{1'b0}}), .v_base(), .v_valid(), .v_index(3'b0), .v_word(),
         .app_clk(clk), .app_calibrated(1'b1),
         .app_cmd_ready(app_cmd_ready), .app_wr_ready(app_wr_ready), .app_cmd_en(app_cmd_en),
@@ -563,7 +564,14 @@ module kv260_c33_linux #(
     assign g_axi_bvalid = g_state == G_RESP;
     // A write with every lane masked out finishes without a request.
     // Sample the following beat on the edge completing the current one.
-    wire g_done = window_ready || !(|g_strb);
+    // A window write either uses the external store port or takes
+    // the unmapped I/O response. Keep load tag comparison off WREADY.
+    wire g_done = (pend_window && (ext_store_ready || io_ready)) || !(|g_strb);
+`ifdef VERILATOR
+    always @(posedge clk)
+        if (!fabric_reset && g_state == G_WRITE_WAIT && |g_strb && g_done != window_ready)
+            $fatal(1, "window write completion mismatch at %08x", g_addr);
+`endif
     assign g_axi_wready = g_state == G_WRITE ||
                           (g_state == G_WRITE_WAIT && g_done && g_left != 0);
     assign w_valid = g_issue;
