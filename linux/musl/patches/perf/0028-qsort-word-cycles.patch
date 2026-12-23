@@ -1,0 +1,97 @@
+Subject: [PATCH] qsort: rotate aligned words and call two-argument comparators directly
+
+The common pointer array case pays for several memcpy calls per cycle,
+even though one word fits in a register. Keep the bytewise path for
+other widths and misaligned arrays. Pass qsort's comparator in the
+existing context slot with a null three-argument comparator. Dispatch
+with the correct C type inside smoothsort, saving an indirect call and
+a data-pointer restore per comparison on C33.
+
+With 13,054 lines from BusyBox strings, sort piped into cksum on the
+160 MHz RTL model took 579 ms originally, 519 ms after the cycle
+change and 472 ms after both. Tested with libc-test's qsort and
+musl/tests/qsort-test.c, including qsort_r and unaligned records.
+
+diff --git a/src/stdlib/qsort.c b/src/stdlib/qsort.c
+--- a/src/stdlib/qsort.c
++++ b/src/stdlib/qsort.c
+@@ -34,6 +34,15 @@
+ 
+ typedef int (*cmpfun)(const void *, const void *, void *);
+ 
++/* qsort passes the two-argument callback in arg. Call it with its
++ * declared type without a second indirect call and DP restore. */
++static inline int compare(cmpfun cmp, const void *a, const void *b, void *arg)
++{
++	typedef int (*cmp2)(const void *, const void *);
++	if (!cmp) return ((cmp2)arg)(a, b);
++	return cmp(a, b, arg);
++}
++
+ /* returns index of first bit set, excluding the low bit assumed to always
+  * be set, starting from low bit of p[0] up through high bit of p[1] */
+ static inline int pntz(size_t p[2]) {
+@@ -52,6 +61,17 @@
+ 		return;
+ 	}
+ 
++	/* Each address differs from ar[0] by a multiple of width.
++	 * Rotate aligned words directly, including pointer arrays. */
++	if (width == 4 && !((uintptr_t)ar[0] & 3)) {
++		typedef uint32_t word __attribute__((__may_alias__));
++		word first = *(word *)ar[0];
++		for (i = 1; i < n; i++)
++			*(word *)ar[i-1] = *(word *)ar[i];
++		*(word *)ar[n-1] = first;
++		return;
++	}
++
+ 	ar[n] = tmp;
+ 	while(width) {
+ 		l = sizeof(tmp) < width ? sizeof(tmp) : width;
+@@ -108,10 +128,10 @@
+ 		rt = head - width;
+ 		lf = head - width - lp[pshift - 2];
+ 
+-		if(cmp(ar[0], lf, arg) >= 0 && cmp(ar[0], rt, arg) >= 0) {
++		if(compare(cmp, ar[0], lf, arg) >= 0 && compare(cmp, ar[0], rt, arg) >= 0) {
+ 			break;
+ 		}
+-		if(cmp(lf, rt, arg) >= 0) {
++		if(compare(cmp, lf, rt, arg) >= 0) {
+ 			ar[i++ & AR_MASK] = lf;
+ 			head = lf;
+ 			pshift -= 1;
+@@ -139,13 +159,13 @@
+ 	ar[0] = head;
+ 	while(p[0] != 1 || p[1] != 0) {
+ 		stepson = head - lp[pshift];
+-		if(cmp(stepson, ar[0], arg) <= 0) {
++		if(compare(cmp, stepson, ar[0], arg) <= 0) {
+ 			break;
+ 		}
+ 		if(!trusty && pshift > 1) {
+ 			rt = head - width;
+ 			lf = head - width - lp[pshift - 2];
+-			if(cmp(rt, stepson, arg) >= 0 || cmp(lf, stepson, arg) >= 0) {
++			if(compare(cmp, rt, stepson, arg) >= 0 || compare(cmp, lf, stepson, arg) >= 0) {
+ 				break;
+ 			}
+ 		}
+diff --git a/src/stdlib/qsort_nr.c b/src/stdlib/qsort_nr.c
+--- a/src/stdlib/qsort_nr.c
++++ b/src/stdlib/qsort_nr.c
+@@ -3,12 +3,7 @@
+ 
+ typedef int (*cmpfun)(const void *, const void *);
+ 
+-static int wrapper_cmp(const void *v1, const void *v2, void *cmp)
+-{
+-	return ((cmpfun)cmp)(v1, v2);
+-}
+-
+ void qsort(void *base, size_t nel, size_t width, cmpfun cmp)
+ {
+-	__qsort_r(base, nel, width, wrapper_cmp, (void *)cmp);
++	__qsort_r(base, nel, width, NULL, (void *)cmp);
+ }
