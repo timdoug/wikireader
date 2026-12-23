@@ -33,11 +33,11 @@ static void run(const char *name, enum operation op, size_t n, unsigned offset)
 			case MOVE: memmove(src + 4, src, n); break;
 			case SET: memset(dst, i, n); break;
 			case ZERO:
-				if (read(zero, dst, n) != n) exit(1);
+				if (read(zero, dst, n) != (ssize_t)n) exit(1);
 				break;
 			case PIPE:
-				if (write(channel[1], src, n) != n ||
-				    read(channel[0], dst, n) != n) exit(1);
+				if (write(channel[1], src, n) != (ssize_t)n ||
+				    read(channel[0], dst, n) != (ssize_t)n) exit(1);
 				break;
 			}
 		}

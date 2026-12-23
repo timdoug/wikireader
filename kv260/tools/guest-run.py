@@ -85,7 +85,7 @@ def main():
     ap.add_argument("command", nargs="+")
     args = ap.parse_args()
 
-    statuses = {}
+    statuses = [None] * len(args.command)
     with tempfile.TemporaryDirectory() as work:
         disk = Path(work, "root.img")
         shutil.copyfile(args.disk, disk)
@@ -134,7 +134,7 @@ def main():
                 found = until(re.compile(rb"guest-run-%d=(\d+)=%d" % (n, n)))
                 if not found:
                     break
-                statuses[command] = int(found.group(1))
+                statuses[n] = int(found.group(1))
         send("poweroff")
         powered_off = until(re.compile(rb"(kv260|linux-test): stopped \(power off\)"))
         try:
@@ -144,11 +144,9 @@ def main():
             emu.wait()
 
     print()
-    for command in args.command:
-        status = statuses.get(command)
+    for command, status in zip(args.command, statuses):
         print(f"guest-run: {'-' if status is None else status} {command}")
-    ok = (powered_off and emu.returncode == 0 and len(statuses) == len(args.command)
-          and not any(statuses.values()))
+    ok = powered_off and emu.returncode == 0 and all(s == 0 for s in statuses)
     return 0 if ok else 1
 
 
