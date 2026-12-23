@@ -207,8 +207,13 @@ module primer_ddr3_cache #(
     wire load_done = load_lookup && tag_hit && !b_filling;
     wire store_done = b_checking && b_write && !b_filling && store_accept;
     assign store_commit = store_done && (b_first ? tag_hit : store_hit_q);
-    assign d_ready = load_done || store_done;
-    wire [31:0] b_word = b_line_data[{b_addr[3:2], 5'b0} +: 32];
+    // On one clock the mailbox holds the response in E_CLAIM. A data
+    // fill owns the outstanding load until then, and E_CLAIM and E_WRITE
+    // still block new requests while the line goes into the RAM.
+    wire load_forward = SAME_CLOCK && engine == E_CLAIM && fill_for_data;
+    assign d_ready = load_done || store_done || load_forward;
+    wire [31:0] b_word = load_forward ? mailbox_rdata[{b_addr[3:2], 5'b0} +: 32] :
+                                       b_line_data[{b_addr[3:2], 5'b0} +: 32];
     assign d_rdata = b_word >> {b_addr[1:0], 3'b0};
     // A store writes its line on the edge after the lookup, when the data
     // memory can't read for a load. The engine takes the port in the cycle
@@ -364,7 +369,8 @@ module primer_ddr3_cache #(
                 E_WRITE: begin
                     if (fill_for_data) begin
                         engine <= E_SETTLE;
-                        b_state <= B_RELOOK;
+                        if (!SAME_CLOCK)
+                            b_state <= B_RELOOK;
                     end else begin
                         engine <= PREFETCH ? E_PROBE : E_SETTLE;
                     end

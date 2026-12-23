@@ -1,10 +1,11 @@
 // Drive both cache ports with random requests over a few conflicting lines
 // and compare every answer with a byte model of the memory.
-module primer_ddr3_test #(parameter integer INDEX_BITS = 10);
+module primer_ddr3_test #(parameter integer INDEX_BITS = 10, parameter SAME_CLOCK = 0);
     localparam integer LINES = 32, REQUESTS = 200000;
-    reg clk = 0, app_clk = 0, reset_n = 1;
+    reg clk = 0, async_clk = 0, reset_n = 1;
+    wire app_clk = SAME_CLOCK ? clk : async_clk;
     always #8 clk = !clk;
-    always #5 app_clk = !app_clk;
+    always #5 async_clk = !async_clk;
 
     // At 16 KiB these addresses cover four tags over eight indexes.
     // At 32 KiB, line address bit 10 selects the upper half of the cache.
@@ -67,7 +68,7 @@ module primer_ddr3_test #(parameter integer INDEX_BITS = 10);
     wire [20:0] app_line = {app_addr[24], app_addr[22:3]};
     integer app_slot;
 
-    primer_ddr3_cache #(.INDEX_BITS(INDEX_BITS)) dut (
+    primer_ddr3_cache #(.INDEX_BITS(INDEX_BITS), .SAME_CLOCK(SAME_CLOCK)) dut (
         .reset_n(reset_n), .cpu_clk(clk),
         .i_req(i_req), .i_addr(i_addr), .i_ready(i_ready), .i_rdata(i_rdata), .i_upper(i_upper),
         .d_valid(d_valid), .d_write(d_write), .d_addr(d_addr), .d_size(d_size),
