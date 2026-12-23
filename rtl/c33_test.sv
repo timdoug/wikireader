@@ -49,6 +49,7 @@ module c33_test #(parameter WIDE_FETCH = 0);
         .clk(clk), .reset(reset),
         .i_req(i_req), .i_addr(i_addr), .i_ready(i_ready), .i_rdata(i_rdata),
         .i_upper({ram[ram_index(i_address | 3)], ram[ram_index(i_address | 2)]}),
+        .d_copy(),
         .d_req(d_req), .d_write(d_write), .d_addr(d_addr), .d_size(d_size), .d_wdata(d_wdata),
         .d_busy(d_busy), .d_ready(d_ready), .d_early(d_early), .d_rdata(d_rdata),
         .irq_valid(irq_valid), .irq_vector(irq_vector), .irq_level(irq_level),

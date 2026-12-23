@@ -40,7 +40,7 @@ module c33_core #(
 
     // Data port: see c33_core.sv.
     output wire        d_req,
-    output wire        d_write,
+    output wire        d_write, d_copy,
     output wire [31:0] d_addr,
     output wire [1:0]  d_size,
     output wire [31:0] d_wdata,
@@ -887,6 +887,7 @@ module c33_core #(
 
     assign d_req = !reset && req;
     assign d_write = req_write;
+    assign d_copy = 1'b0;
     assign d_addr = state != S_EXEC ? mar : d_sprel ? d_sp_addr : b_value;
     assign d_size = req_size;
     assign d_wdata = wdata;

@@ -483,8 +483,7 @@ requirements on memory accesses are unchanged.
 ### 8.3 Repeated word store
 
 Bit 17 of `%cpuid` advertises `fill.w`. Linux exposes this feature as
-bit 1 of `AT_HWCAP` (`HWCAP_C33_FILL`). The single-core implementation
-with both extensions reads `0x00030000`. Test each feature separately.
+bit 1 of `AT_HWCAP` (`HWCAP_C33_FILL`). Test each feature separately.
 
 | Instruction | Encoding | Effect |
 | --- | --- | --- |
@@ -502,6 +501,34 @@ RAM region. Internal RAM and peripherals receive four word stores in
 address order. Other machines can select the wide interface for each
 256 MiB physical region with `LINE_STORE_BANKS`. It defaults to ordinary
 word stores everywhere. Software can't assume 16-byte atomicity.
+
+### 8.4 Aligned line copy
+
+Bit 18 of `%cpuid` advertises `copy.w`. The single-core implementation
+with all three extensions reads `0x00070000`.
+
+| Instruction | Encoding | Effect |
+| --- | --- | --- |
+| `copy.w [%rb]+,%rd` | `0xbf00 \| rb << 4 \| rd` | Copy 16 bytes from the old `%rb` to the old `%rb + %rd`, then add 16 to `%rb` |
+
+The source base is `%r10` or `%r11`. Any general register can hold the
+destination displacement, including the base itself. For a forward copy
+loop, subtract the source from the destination once and keep the
+difference in `%rd`. Addition wraps modulo 2³². The instruction preserves
+PSR and the reservation. An `ext` prefix raises the undefined instruction
+exception.
+
+Both addresses must be 16-byte aligned. Misalignment raises vector 6
+before translation. A source load fault takes precedence over a
+destination store fault. Either raises vector 4 with the failing address
+in FAR and the corresponding access type in FSR. The destination and
+base are unchanged so execution can restart after resolving the fault.
+
+Use ordinary memory for both operands. Each line fits in a page.
+The KV260 L1 saves a whole source line and can accept the destination
+request as the read completes. Word accesses, including page walks,
+leave that line intact. If either physical region lacks line support,
+the core copies in ascending word order. The transfer isn't atomic.
 
 ## 9. Software
 

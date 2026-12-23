@@ -187,6 +187,7 @@ module kv260_c33_linux #(
     wire c_d_fault, c_d_xlat_ok;
     wire [31:0] c_d_addr, c_d_wdata, c_d_rdata, c_d_paddr;
     wire [1:0] c_d_size, c_d_access;
+    wire c_d_copy;
     wire [3:0] c_d_cause, c_d_hint;
     wire xlat_on, tlb_flush, walk_abort, fault_clear, fetch_restart;
     wire [31:0] ptbr;
@@ -204,7 +205,7 @@ module kv260_c33_linux #(
         .i_req(c_i_req), .i_addr(c_i_addr), .i_ready(c_i_ready), .i_rdata(c_i_rdata),
         .i_upper(c_i_upper),
         .d_req(c_d_req), .d_write(c_d_write), .d_addr(c_d_addr), .d_size(c_d_size),
-        .d_wdata(c_d_wdata), .d_busy(c_d_busy), .d_ready(c_d_ready), .d_rdata(c_d_rdata),
+        .d_copy(c_d_copy), .d_wdata(c_d_wdata), .d_busy(c_d_busy), .d_ready(c_d_ready), .d_rdata(c_d_rdata),
         .irq_valid(irq_valid), .irq_vector(irq_vector), .irq_level(irq_level), .irq_ack(irq_ack),
         .nmi(1'b0), .wake(wake), .sleeping(sleeping), .fault(fault),
         .retire_valid(retire_valid), .retire_pc(retire_pc), .retire_pair(), .retire_prefix(),
@@ -308,7 +309,7 @@ module kv260_c33_linux #(
         .i_req(ext_i_req), .i_addr(ext_i_addr), .i_ready(ext_i_ready), .i_rdata(ext_i_rdata),
         .i_upper(ext_i_upper),
         .d_valid(ext_d_valid), .d_write(p_write), .d_addr(ext_d_addr), .d_size(p_size),
-        .d_wdata(p_wdata), .d_busy(ext_d_busy), .d_store_busy(ext_d_store_busy),
+        .d_copy(c_d_copy), .d_wdata(p_wdata), .d_busy(ext_d_busy), .d_store_busy(ext_d_store_busy),
         .d_ready(ext_d_ready), .d_rdata(ext_d_rdata),
         .v_req(1'b0), .v_line({LINE_BITS{1'b0}}), .v_base(), .v_valid(), .v_index(3'b0), .v_word(),
         .app_clk(clk), .app_calibrated(1'b1),

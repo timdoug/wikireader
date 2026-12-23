@@ -750,6 +750,28 @@ static bool ext_insn(struct c33 *c, uint16_t insn)
 			c->r[ry] = va + 16;
 		return true;
 	}
+	if ((insn & 0xffe0u) == 0xbfa0u) {      /* copy.w [%ry+%rx],[%ry]+ */
+		uint32_t dst = c->r[ry] + c->r[rx];
+		uint32_t words[4];
+
+		va = c->r[ry];
+		if (misaligned(c, va, 16) || misaligned(c, dst, 16) ||
+		    !mmu_access(c, va, ACC_LOAD, &pa))
+			return true;
+		c->mmu_bypass = true;
+		for (unsigned i = 0; i < 4; i++)
+			words[i] = rd(c, pa + 4 * i, 4);
+		c->mmu_bypass = false;
+		if (!mmu_access(c, dst, ACC_STORE, &pa))
+			return true;
+		c->mmu_bypass = true;
+		for (unsigned i = 0; i < 4; i++)
+			wr(c, pa + 4 * i, 4, words[i]);
+		c->mmu_bypass = false;
+		if (!c->unit_fault)
+			c->r[ry] = va + 16;
+		return true;
+	}
 	if ((insn & 0xff00u) == 0xaf00u) {      /* ll.w %rx,[%ry] */
 		va = c->r[ry];
 		if (misaligned(c, va, 4) || !mmu_access(c, va, ACC_LOAD, &pa))
@@ -1368,7 +1390,8 @@ static bool read_sreg(const struct c33 *c, unsigned reg, uint32_t *value)
 			*value = c->sr[reg];
 			return true;
 		case SR_CPUID:
-			*value = C33_CPUID_ALIGN | C33_CPUID_FILL | (c->sr[reg] & 0xffff);
+			*value = C33_CPUID_ALIGN | C33_CPUID_FILL | C33_CPUID_COPY |
+				 (c->sr[reg] & 0xffff);
 			return true;
 		case SR_USP:
 			*value = user ? c->sr[SR_SP] : c->sp_other;

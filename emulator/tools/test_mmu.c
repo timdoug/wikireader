@@ -604,7 +604,7 @@ static void test_align(void)
 	setup(true);
 	put16(KCODE, LD_R_SREG(1, SR_CPUID));
 	step(1);
-	check("CPUID reports byte alignment, fill.w and core 0", c.r[1], 3u << 16);
+	check("CPUID reports byte alignment, fill.w, copy.w and core 0", c.r[1], 7u << 16);
 
 	/* Include aliased operands, both ends of the register file and
 	 * nonzero flags. Use bytes as a reference, independent of shifts. */
@@ -685,6 +685,67 @@ static void test_fill(void)
 	check("prefixed fill.w is undefined", c.pc, handler(3));
 }
 
+static void test_copy(void)
+{
+	unsigned mismatches = 0;
+	uint32_t va = UVA(PG_DATA) + 0xff0, pa = UPA(PG_DATA) + 0xff0;
+
+	printf("\naligned line copies\n");
+	for (unsigned base = 10; base <= 11; ++base)
+		for (unsigned delta = 0; delta < 16; ++delta) {
+			user_insn(0xbf00 | (base << 4) | delta);
+			/* Map 2*va as well, for the two aliased encodings. */
+			put32(ROOT1 + 0x200 * 4, pte(0, URW));
+			c.r[delta] = UVA(PG_STACK2) + 0xff0 - va;
+			c.r[base] = va;
+			c.sr[SR_PSR] |= PSR_N | PSR_Z | PSR_C | PSR_V;
+			uint32_t offset = c.r[delta], psr = c.sr[SR_PSR];
+			uint32_t dst = delta == base ? (va + va) & 0x3fffff : pa + offset;
+			put32(dst - 4, 0x31415926);
+			put32(dst + 16, 0x27182818);
+			for (unsigned i = 0; i < 4; ++i)
+				put32(pa + 4*i, 0x13579bdf + i);
+			step(1);
+			if (c.r[base] != va + 16 || c.sr[SR_PSR] != psr ||
+			    c.pc != UVA(PG_CODE) + 2 || (delta != base && c.r[delta] != offset) ||
+			    get32(dst - 4) != 0x31415926 || get32(dst + 16) != 0x27182818)
+				++mismatches;
+			for (unsigned i = 0; i < 4; ++i)
+				if (get32(dst + 4*i) != 0x13579bdf + i)
+					++mismatches;
+		}
+	check("all 32 copy.w encodings at page end", mismatches, 0);
+	for (unsigned off = 1; off < 16; ++off)
+		for (unsigned dst = 0; dst <= 1; ++dst) {
+			user_insn(0xbfa6);
+			c.r[10] = va + (dst ? 0 : off);
+			c.r[6] = UVA(PG_STACK2) + (dst ? off : 0) - c.r[10];
+			put32(UPA(PG_STACK2), 0xaabbccdd);
+			step(1);
+			if (c.pc != handler(6) || get32(KSTACK - 4) != UVA(PG_CODE) ||
+			    c.r[10] != va + (dst ? 0 : off) || get32(UPA(PG_STACK2)) != 0xaabbccdd)
+				++mismatches;
+		}
+	check("either misaligned address traps before access", mismatches, 0);
+	user_insn(0xbfa6);
+	c.r[10] = UVA(PG_HOLE);
+	c.r[6] = UVA(PG_RO) - c.r[10];
+	step(1);
+	expect_fault("copy.w source fault first", UVA(PG_HOLE), C33_FAULT_LEAF_INVALID, 1, UVA(PG_CODE));
+	user_insn(0xbfa6);
+	c.r[10] = va;
+	c.r[6] = UVA(PG_RO) - va;
+	put32(UPA(PG_RO), 0x76543210);
+	step(1);
+	expect_fault("copy.w store denied", UVA(PG_RO), C33_FAULT_PERMISSION, 2, UVA(PG_CODE));
+	check("copy.w fault preserves destination", get32(UPA(PG_RO)), 0x76543210);
+	check("copy.w fault preserves base", c.r[10], va);
+	user_insn(0xc000);
+	put16(UPA(PG_CODE) + 2, 0xbfa6);
+	step(2);
+	check("prefixed copy.w is undefined", c.pc, handler(3));
+}
+
 static void test_misaligned(void)
 {
 	printf("\nmisaligned access keeps the PE rule\n");
@@ -708,6 +769,7 @@ int main(void)
 	test_llsc();
 	test_align();
 	test_fill();
+	test_copy();
 	test_double_fault();
 	test_misaligned();
 	printf("\n%s (%d failures)\n", fails ? "FAILED" : "all passed", fails);

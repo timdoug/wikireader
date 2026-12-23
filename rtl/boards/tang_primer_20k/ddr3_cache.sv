@@ -51,6 +51,7 @@ module primer_ddr3_cache #(
     input  wire         d_valid, d_write,
     input  wire [LINE_BITS+3:0] d_addr,
     input  wire [1:0]   d_size,
+    input  wire         d_copy,
     input  wire [31:0]  d_wdata,
     output wire         d_busy, d_store_busy, d_ready,
     output wire [31:0]  d_rdata,
@@ -114,7 +115,7 @@ module primer_ddr3_cache #(
     wire backward = last_valid && last_data == next_line[7:0];
     wire can_prefetch = backward ? (|fill_line[1:0]) : !(&fill_line[1:0]);
     wire [1:0] next_subline = backward ? fill_line[1:0] - 2'd1 : next_line[1:0];
-    reg b_pending, b_write;
+    reg b_pending, b_write, b_copy;
     reg [1:0] b_state, b_size;
     reg [LINE_BITS+3:0] b_addr;
     reg [31:0] b_wdata;
@@ -165,10 +166,11 @@ module primer_ddr3_cache #(
                                        engine == E_PROBE ? next_line[INDEX_BITS-1:0] :
                                        engine == E_WRITE || claim_read ? fill_index :
                                        b_relook ? b_addr[INDEX_BITS+3:4] : d_addr[INDEX_BITS+3:4];
+    reg [127:0] copy_data;
     wire [3:0] store_lanes = (b_size == 0 ? 4'b0001 : b_size == 1 ? 4'b0011 : 4'b1111) << b_addr[1:0];
     wire [31:0] store_word = b_wdata << {b_addr[1:0], 3'b0};
-    // The existing store data path broadcasts a word to all four
-    // banks. A line-aligned fill enables every copy of that word.
+    wire [127:0] store_data = b_copy ? copy_data : {4{store_word}};
+    // Enable all four banks for a saved line or a repeated word.
     wire [15:0] byte_enable = b_size == 3 ? 16'hffff :
                               {12'b0, store_lanes} << {b_addr[3:2], 2'b0};
     wire store_commit;
@@ -183,7 +185,7 @@ module primer_ddr3_cache #(
             .clk(cpu_clk), .a_addr(i_addr[INDEX_BITS+3:4]), .a_dout(a_line[16*half +: 16]),
             .b_we(fill_write ? 2'b11 : store_commit ? byte_enable[2*half +: 2] : 2'b00),
             .b_addr(b_data_addr),
-            .b_din(fill_write ? fill_data[16*half +: 16] : store_word[16*(half%2) +: 16]),
+            .b_din(fill_write ? fill_data[16*half +: 16] : store_data[16*half +: 16]),
             .b_dout(b_line_data[16*half +: 16])
         );
     end endgenerate
@@ -233,6 +235,11 @@ module primer_ddr3_cache #(
     wire load_forward = FAST_FILL ? forwarding || next_word :
                         SAME_CLOCK && engine == E_CLAIM && fill_for_data;
     assign d_ready = load_done || store_done || load_forward;
+    // Keep the line through a destination page walk or a window access.
+    // These smaller reads must leave the saved data intact.
+    always @(posedge cpu_clk)
+        if ((load_done || load_forward) && b_size == 3)
+            copy_data <= load_forward ? load_data : b_line_data;
     wire [31:0] b_word = load_forward ? load_data[{b_addr[3:2], 5'b0} +: 32] :
                                        b_line_data[{b_addr[3:2], 5'b0} +: 32];
     assign d_rdata = b_word >> {b_addr[1:0], 3'b0};
@@ -351,6 +358,7 @@ module primer_ddr3_cache #(
             if (!b_pending || d_ready) begin
                 b_write <= d_write;
                 b_size <= d_size;
+                b_copy <= d_copy && d_size == 3;
                 b_addr <= d_addr;
                 b_wdata <= d_wdata;
             end
@@ -552,7 +560,7 @@ module primer_ddr3_cache #(
     generate for (byte_lane = 0; byte_lane < 16; byte_lane = byte_lane + 1) begin : combine_bytes
         always @(posedge cpu_clk)
             if (store_done && byte_enable[byte_lane])
-                store_line[byte_lane*8 +: 8] <= store_word[(byte_lane%4)*8 +: 8];
+                store_line[byte_lane*8 +: 8] <= store_data[byte_lane*8 +: 8];
     end endgenerate
 
     // ------------------------------------------------------------------

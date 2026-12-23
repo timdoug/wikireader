@@ -131,6 +131,7 @@ module wikireader_fabric #(
     c33_core #(.WIDE_FETCH(WIDE_FETCH), .ITERATIVE_MULTIPLY(ITERATIVE_MULTIPLY), .EXTENDED(0)) core (
         .clk(clk), .reset(reset),
         .i_req(c_i_req), .i_addr(c_i_addr), .i_ready(core_i_ready), .i_rdata(c_i_rdata), .i_upper(c_i_upper),
+        .d_copy(),
         .d_req(c_d_req), .d_write(c_d_write), .d_addr(c_d_addr), .d_size(c_d_size),
         .d_wdata(c_d_wdata), .d_busy(c_d_busy), .d_ready(core_d_ready), .d_early(c_d_early),
         .d_rdata(d_rdata),

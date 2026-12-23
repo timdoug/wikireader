@@ -36,7 +36,7 @@ module primer_ddr3_test #(parameter integer INDEX_BITS = 10, parameter SAME_CLOC
     reg [127:0] ddr [0:LINES-1];
     integer i;
 
-    reg i_req = 0, d_req = 0, d_write = 0;
+    reg i_req = 0, d_req = 0, d_write = 0, d_copy = 0;
     reg [24:0] i_addr = 0, d_addr = 0;
     reg [1:0] d_size = 0;
     reg [31:0] d_wdata = 0;
@@ -72,6 +72,7 @@ module primer_ddr3_test #(parameter integer INDEX_BITS = 10, parameter SAME_CLOC
     primer_ddr3_cache #(.INDEX_BITS(INDEX_BITS), .SAME_CLOCK(SAME_CLOCK), .DATA_PREFETCH(DATA_PREFETCH)) dut (
         .reset_n(reset_n), .cpu_clk(clk),
         .i_req(i_req), .i_addr(i_addr), .i_ready(i_ready), .i_rdata(i_rdata), .i_upper(i_upper),
+        .d_copy(d_copy),
         .d_valid(d_valid), .d_write(d_write), .d_addr(d_addr), .d_size(d_size),
         .d_wdata(d_wdata), .d_busy(d_busy), .d_store_busy(d_store_busy), .d_ready(d_ready), .d_rdata(d_rdata),
         .v_req(v_req), .v_line(v_line), .v_base(v_base), .v_valid(v_valid), .v_index(3'b0), .v_word(),
@@ -126,7 +127,9 @@ module primer_ddr3_test #(parameter integer INDEX_BITS = 10, parameter SAME_CLOC
     reg [15:0] f_expected, f_upper;
 
     // Data port
-    reg p_write;
+    reg p_write, p_copy, have_line = 0;
+    reg [127:0] saved_line;
+    integer copied = 0;
     reg [24:0] p_addr;
     reg [1:0] p_size;
     reg [31:0] expected, mask, p_wdata;
@@ -139,7 +142,9 @@ module primer_ddr3_test #(parameter integer INDEX_BITS = 10, parameter SAME_CLOC
         begin
             d_req = $urandom(seed) % 4 != 0;
             d_write = $urandom(seed) % 3 == 0;
-            d_size = $urandom(seed) % (d_write ? 4 : 3);
+            d_size = $urandom(seed) % 4;
+            d_copy = d_write && d_size == 3 && $urandom(seed) % 2 &&
+                     (have_line || (d_pending && !p_write && p_size == 3));
             slot = $urandom(seed);
             offset = $urandom(seed);
             if (d_size == 1) offset[0] = 0;
@@ -185,18 +190,25 @@ module primer_ddr3_test #(parameter integer INDEX_BITS = 10, parameter SAME_CLOC
             if (!d_pending)
                 $fatal(1, "Data response without a request");
             if (!p_write) begin
-                expected = {model[model_index(p_addr) + (p_size == 2 ? 3 : 0)],
-                            model[model_index(p_addr) + (p_size == 2 ? 2 : 0)],
+                expected = {model[model_index(p_addr) + (p_size >= 2 ? 3 : 0)],
+                            model[model_index(p_addr) + (p_size >= 2 ? 2 : 0)],
                             model[model_index(p_addr) + (p_size != 0 ? 1 : 0)],
                             model[model_index(p_addr)]};
                 mask = p_size == 0 ? 32'hff : p_size == 1 ? 32'hffff : 32'hffffffff;
                 if ((d_rdata & mask) !== (expected & mask))
                     $fatal(1, "Loaded %h at %h size %0d, expected %h (cycle %0d)",
                            d_rdata, p_addr, p_size, expected, cycle);
+                if (p_size == 3) begin
+                    for (i = 0; i < 16; i = i + 1)
+                        saved_line[8*i +: 8] <= model[model_index(p_addr) + i];
+                    have_line <= 1;
+                end
                 loads <= loads + 1;
             end else begin
                 for (i = 0; i < (p_size == 3 ? 16 : 1 << p_size); i = i + 1)
-                    model[model_index(p_addr) + i] <= p_wdata[8*(i%4) +: 8];
+                    model[model_index(p_addr) + i] <= p_copy ? saved_line[8*i +: 8] : p_wdata[8*(i%4) +: 8];
+                if (p_copy)
+                    copied <= copied + 1;
                 stored_line <= p_size == 3;
                 stored_addr <= p_addr;
                 stored_cycle <= cycle;
@@ -208,6 +220,7 @@ module primer_ddr3_test #(parameter integer INDEX_BITS = 10, parameter SAME_CLOC
         if (d_valid) begin
             d_pending <= 1;
             p_write <= d_write;
+            p_copy <= d_copy;
             p_addr <= d_addr;
             p_size <= d_size;
             p_wdata <= d_wdata;
@@ -404,6 +417,8 @@ module primer_ddr3_test #(parameter integer INDEX_BITS = 10, parameter SAME_CLOC
         for (i = 0; i < LINES * 16; i = i + 1)
             if (model[i] !== ddr[i / 16][8 * (i % 16) +: 8])
                 $fatal(1, "DDR3 byte %0d holds %h, expected %h", i, ddr[i / 16][8 * (i % 16) +: 8], model[i]);
+        if (copied < REQUESTS / 100)
+            $fatal(1, "Only %0d saved lines were copied", copied);
         if (rows < 100)
             $fatal(1, "Only %0d display rows were read", rows);
         // The HDMI scanner shows a row 1024 clocks after it asks for it.

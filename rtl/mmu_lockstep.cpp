@@ -304,6 +304,7 @@ int main(int argc, char **argv)
     bool d_out = false, i_ok = false;
     unsigned d_wait = 0;
     uint32_t d_data = 0;
+    uint32_t line[4] = {};
     uint16_t i_data = 0;
     uint64_t cycles = 0, retired = 0, stepped = 0;
     int bad = 0;
@@ -333,12 +334,19 @@ int main(int argc, char **argv)
         if (top->m_d_req && !top->m_d_busy && (!d_out || completing)) {
             const unsigned size = 1u << top->m_d_size;
             if (top->m_d_size == 3) {
-                if (!top->m_d_write || (top->m_d_addr & 0xf000000f) != 0x10000000) {
-                    std::fprintf(stderr, "invalid line store at %08x\n", top->m_d_addr);
+                if ((top->m_d_addr & 0xf000000f) != 0x10000000) {
+                    std::fprintf(stderr, "invalid line transfer at %08x\n", top->m_d_addr);
                     return 1;
                 }
-                for (unsigned i = 0; i < 16; i += 4)
-                    ram_write(ram_r, top->m_d_addr + i, 4, top->m_d_wdata);
+                if (top->m_d_write) {
+                    for (unsigned i = 0; i < 4; ++i)
+                        ram_write(ram_r, top->m_d_addr + 4*i, 4,
+                                  top->m_d_copy ? line[i] : top->m_d_wdata);
+                } else {
+                    for (unsigned i = 0; i < 4; ++i)
+                        line[i] = ram_read(ram_r, top->m_d_addr + 4*i, 4);
+                    d_data = line[0];
+                }
             } else if (top->m_d_write)
                 ram_write(ram_r, top->m_d_addr, size, top->m_d_wdata);
             else

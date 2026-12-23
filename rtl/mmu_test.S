@@ -515,6 +515,45 @@ u_data:
 	xld.w	%r6,UVA(PG_HOLE)
 	.short	0xbf68
 
+	/* copy.w at all four combinations of line and word interfaces.
+	   Alternate the physical aliases and check the postincrement in
+	   a delayed slot and in the following instruction. */
+	xld.w	%r10,UVA(PG_DATA)+0xfd0
+	xld.w	%r6,-0x80
+	.short	0xbfa6
+	.short	0xbfa6
+	ld.w	%r8,[%r10]
+	xld.w	%r11,0x81000000+UPA(PG_DATA)+0xfd0
+	xld.w	%r6,-0x100
+	.short	0xbfb6
+	jp.d	1f
+	.short	0xbfb6
+1:	xld.w	%r6,0x81000000+UPA(PG_DATA)+0xd00
+	sub	%r6,%r10
+	.short	0xbfa6
+	xld.w	%r6,UVA(PG_DATA)+0xd10
+	sub	%r6,%r11
+	.short	0xbfb6
+
+	/* Misaligned operands, a source fault with an inaccessible
+	   destination, then a store denial after a completed line read. */
+	xld.w	%r10,UVA(PG_DATA)+1
+	xld.w	%r6,0
+	.short	0xbfa6
+	xld.w	%r10,UVA(PG_DATA)
+	ld.w	%r6,1
+	.short	0xbfa6
+	xld.w	%r10,UVA(PG_HOLE)
+	xld.w	%r6,UVA(PG_RO)-UVA(PG_HOLE)
+	.short	0xbfa6
+	xld.w	%r10,0x81000000+UPA(PG_DATA)
+	xld.w	%r6,UVA(PG_RO)
+	sub	%r6,%r10
+	.short	0xbfa6
+	xld.w	%r6,UVA(PG_HOLE)
+	sub	%r6,%r10
+	.short	0xbfa6
+
 	/* Aligned byte windows. Exercise both bypass ports, the load
 	   interlock, an aliased source, and a delayed branch slot. */
 	xld.w	%r5,UVA(PG_DATA)
