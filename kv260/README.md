@@ -683,7 +683,10 @@ kv260/tools/mmu-test.py --disk root.img --emulator kv260/build/linux-test \
 
 `--test-window` holds the core in reset and checks byte, halfword and
 word bursts in FIXED, INCR and WRAP modes. It checks reads and writes
-separately against ordinary word transfers. The testbench drives the
+separately against ordinary word transfers. It then drives 4,096 writes
+to twelve lines that share an L2 set, checks the data against a byte
+model across evictions, and checks the write-through line in DDR.
+The testbench drives the
 machine's AXI ports directly, so these checks cover the RAM window.
 The ARM interconnect is part of the Vivado block design.
 

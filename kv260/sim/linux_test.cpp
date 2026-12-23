@@ -414,6 +414,57 @@ struct Sim {
         });
     }
 
+    // All these tags map to one L2 set. Exercise write misses, partial
+    // stores, dirty eviction and refill through the window and the L1.
+    // The last tag is write-through and must also be visible in DDR.
+    bool test_evictions()
+    {
+        constexpr unsigned tags = 12, bytes = 64;
+        auto addr = [](unsigned tag) { return 0x8000u + (tag << 18); };
+        uint8_t model[tags][bytes];
+        for (unsigned tag = 0; tag < tags; ++tag) {
+            for (unsigned i = 0; i < bytes; ++i)
+                model[tag][i] = uint8_t(37 * tag + i);
+            std::memcpy(ram + addr(tag), model[tag], bytes);
+        }
+        lite_write(C33_REG_WT_FIRST, addr(tags - 1));
+        lite_write(C33_REG_WT_END, addr(tags - 1) + bytes);
+        uint32_t seed = 123;
+        auto next = [&]() {
+            seed = seed * 1664525u + 1013904223u;
+            return seed >> 8;
+        };
+        auto check = [&](unsigned tag) {
+            uint8_t actual[bytes];
+            window_read(addr(tag), actual, bytes);
+            if (!std::memcmp(actual, model[tag], bytes))
+                return true;
+            std::fprintf(stderr, "cache conflict test failed at 0x%x\n", addr(tag));
+            return false;
+        };
+        for (unsigned i = 0; i < 4096; ++i) {
+            unsigned tag = next() % tags;
+            unsigned start = (next() % 4) * 16, len = 16;
+            if (i % 3 == 0) {
+                start = next() % bytes;
+                len = 1 + next() % (bytes - start);
+            }
+            for (unsigned j = start; j < start + len; ++j)
+                model[tag][j] = uint8_t(next());
+            window_write(addr(tag) + start, model[tag] + start, len);
+            if (!check(i % 2 ? tag : next() % tags))
+                return false;
+        }
+        for (unsigned tag = 0; tag < tags; ++tag)
+            if (!check(tag))
+                return false;
+        if (std::memcmp(ram + addr(tags - 1), model[tags - 1], bytes)) {
+            std::fprintf(stderr, "write-through data differs in DDR\n");
+            return false;
+        }
+        return true;
+    }
+
     // Check each direction against ordinary word transfers so matching
     // errors in the two address sequences can't cancel each other out.
     int test_window()
@@ -457,6 +508,8 @@ struct Sim {
                 }
             }
         }
+        if (!test_evictions())
+            return 1;
         if (lite_read(C33_REG_AXI_ERRORS)) {
             std::fprintf(stderr, "window test received AXI errors\n");
             return 1;
