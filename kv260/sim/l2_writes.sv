@@ -1,6 +1,7 @@
 // Back-to-back write-through and full-line store misses. The two AXI
 // channels can finish in either order, with the next request already
-// waiting. Hold back every write response until the final read misses.
+// waiting. Hold back write responses until the queue fills, then
+// release one slot at a time and drain the rest on a read miss.
 module l2_writes;
     reg clk = 0, reset = 1;
     wire ready, wr_ready, awvalid, wvalid, wlast, arvalid, rd_valid;
@@ -14,7 +15,7 @@ module l2_writes;
     reg [127:0] data;
     reg [15:0] mask;
     localparam [63:0] BASE = 64'h200000000;
-    localparam integer COUNT = 64;
+    localparam integer LIMIT = 64, COUNT = 384;
 
     kv260_l2 dut (
         .clk(clk), .reset(reset), .ram_base(BASE), .wt_first(21'd0), .wt_end(21'd32),
@@ -76,15 +77,28 @@ module l2_writes;
                     $fatal(1, "incorrect data on write %d", n);
                 aw = aw && !awready;
                 w = w && !wready;
-                if (ready !== !(aw || w) || wr_ready !== ready)
+                if (ready !== (!(aw || w) && n + 1 < LIMIT) || wr_ready !== ready)
                     $fatal(1, "incorrect command handshake on write %d", n);
+                tick();
+            end
+            if (n + 1 >= LIMIT) begin
+                repeat (3) begin
+                    if (ready || wr_ready || awvalid || wvalid)
+                        $fatal(1, "outstanding write limit exceeded at %d", n);
+                    tick();
+                end
+                bvalid = 1;
+                tick();
+                bvalid = 0;
+                if (!ready || !wr_ready)
+                    $fatal(1, "write response didn't release a slot at %d", n);
                 tick();
             end
         end
         offer = 0;
         repeat (5) tick();
         bvalid = 1;
-        repeat (COUNT) tick();
+        repeat (LIMIT - 1) tick();
         bvalid = 0;
         #5 clk = 1;
         #5 clk = 0;

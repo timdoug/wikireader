@@ -253,12 +253,17 @@ module kv260_l2 #(
     // Control
     // ------------------------------------------------------------------
     wire wt_done = (!m_axi_awvalid || m_axi_awready) && (!m_axi_wvalid || m_axi_wready);
-    assign app_cmd_ready = state == S_IDLE || (state == S_WT_SEND && wt_done);
+    // Count accepted addresses awaiting a response. Reserve the final
+    // slot for an AW handshake on the same edge as the next command.
+    // A late B channel must never wrap the count and let a refill pass
+    // writes that haven't reached memory.
+    reg [6:0] writes_out;
+    wire space = !writes_out[6] && !(m_axi_awvalid && &writes_out[5:0]);
+    assign app_cmd_ready = space && (state == S_IDLE || (state == S_WT_SEND && wt_done));
     assign app_wr_ready = app_cmd_ready;
     reg [1:0] send_beat;
     assign m_axi_wdata = wt_send ? req_wdata : writeback[send_beat];
     assign m_axi_wlast = wt_send || send_beat == 2'd3;
-    reg [7:0] writes_out;
     wire [11:0] first_set = {req_set[11:1], req_set[0] && !backward};
     wire [63:0] fill_address = ram_base + {{(60-LINE_BITS){1'b0}}, req_tag, first_set, 6'b0};
     wire [63:0] victim_address = ram_base + {{(60-LINE_BITS){1'b0}}, victim_tag, req_set, 6'b0};
