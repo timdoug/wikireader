@@ -25,6 +25,9 @@
  */
 #include <linux/export.h>
 #include <linux/linkage.h>
+#ifdef CONFIG_MMU
+#include <asm/c33-mmu.h>
+#endif
 
 	.section .iram.text,"ax"
 
@@ -54,6 +57,36 @@ SYM_FUNC_START(memset)
 #ifdef CONFIG_MMU
 	xcmp	%r8,64
 	jrult	.Lset_small
+	c33_rsr	10, C33_SREG_CPUID
+	xand	%r10,C33_CPUID_FILL
+	jreq	.Lset_scalar
+/* Reach a line boundary with at most three more word stores. */
+	ld.w	%r9,%r6
+	and	%r9,15
+	jreq	.Lset_lines
+1:	ld.w	[%r6]+,%r7
+	sub	%r8,4
+	add	%r9,4
+	cmp	%r9,16
+	jrne	1b
+	xcmp	%r8,64
+	jrult	.Lset_small
+.Lset_lines:
+	ld.w	%r5,%r8
+	xand	%r8,63
+	sub	%r5,%r8
+	add	%r5,%r6
+	.balign	4
+1:
+	.rept 4
+	c33_fill 6, 7
+	.endr
+	cmp	%r6,%r5
+	jrne	1b
+	cmp	%r8,0
+	jreq	3f
+	jp	.Lset_small
+.Lset_scalar:
 	ld.w	%r5,%r8
 	xand	%r8,63
 	sub	%r5,%r8

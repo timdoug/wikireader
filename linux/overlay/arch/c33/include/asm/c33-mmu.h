@@ -25,6 +25,8 @@
 #define C33_SREG_SSP		14
 
 #define C33_MMUCR_E		1
+#define C33_CPUID_ALIGN		(1 << 16)
+#define C33_CPUID_FILL		(1 << 17)
 
 /* FSR: the cause, the kind of access and the mode it came from. */
 #define C33_FSR_CAUSE(fsr)	((fsr) & 0xf)
@@ -67,6 +69,13 @@
 	.endm
 	.macro	c33_fence
 	.short	0x0330
+	.endm
+	/* fill.w [%rb]+,%rs */
+	.macro	c33_fill rb, rs
+	.if (\rb != 6) && (\rb != 7)
+	.error "fill.w requires r6 or r7 as its base"
+	.endif
+	.short	0xbf00 | ((\rb) << 4) | (\rs)
 	.endm
 #else
 #include <linux/stringify.h>

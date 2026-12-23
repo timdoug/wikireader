@@ -125,7 +125,7 @@ SYM_FUNC_START(__c33_copy_user)
 	add	%r4,%r6
 	sub	%r4,19
 	c33_rsr	10, C33_SREG_CPUID
-	xand	%r10,0x10000
+	xand	%r10,C33_CPUID_ALIGN
 	jreq	.Lshifts
 	USER	.Lshift_rest, ld.w, %r10,[%r7]+
 	cmp	%r9,2
@@ -219,6 +219,31 @@ SYM_FUNC_START(__c33_clear_user)
 	xsrl	%r7,6
 	cmp	%r7,0
 	jreq	.Lclear_tail
+	c33_rsr	10, C33_SREG_CPUID
+	xand	%r10,C33_CPUID_FILL
+	jreq	.Lclear_bulk
+	ld.w	%r10,%r6
+	and	%r10,15
+	jreq	.Lclear_lines
+1:	USER	.Lclear_rest, ld.w, [%r6]+,%r9
+	add	%r10,4
+	cmp	%r10,16
+	jrne	1b
+	ld.w	%r7,%r4
+	sub	%r7,%r6
+	xsrl	%r7,6
+	cmp	%r7,0
+	jreq	.Lclear_tail
+/* A line fits in one page. A failed fill leaves %r6 at the first
+ * uncleared byte for the same fixup as a failed word store. */
+	.balign	4
+.Lclear_lines:
+	.rept 4
+	USER	.Lclear_rest, c33_fill, 6, 9
+	.endr
+	sub	%r7,1
+	jrne	.Lclear_lines
+	jp	.Lclear_tail
 	.balign	4
 .Lclear_bulk:
 	.rept 16
