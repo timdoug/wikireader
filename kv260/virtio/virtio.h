@@ -22,6 +22,7 @@
 /* Device IDs. */
 #define VIRTIO_ID_NET		1
 #define VIRTIO_ID_BLOCK		2
+#define VIRTIO_ID_RNG		4
 #define VIRTIO_ID_INPUT		18
 
 struct virtio_dev;
@@ -100,6 +101,8 @@ bool virtio_available(struct virtio_dev *d, unsigned q);
 /* Return a chain to the used ring with written bytes, and interrupt. */
 void virtio_push(struct virtio_dev *d, unsigned q,
 		 const struct virtio_chain *c, uint32_t written);
+/* Set DEVICE_NEEDS_RESET and raise a configuration interrupt. */
+bool virtio_broken(struct virtio_dev *d);
 /* Raise a configuration-change interrupt. */
 void virtio_config_changed(struct virtio_dev *d);
 
@@ -110,6 +113,9 @@ size_t virtio_chain_write(const struct virtio_chain *c, size_t off,
 			  const void *src, size_t len);
 size_t virtio_chain_readable(const struct virtio_chain *c);
 size_t virtio_chain_writable(const struct virtio_chain *c);
+
+/* Entropy supplied by the host OS. */
+void virtio_rng_init(struct virtio_dev *d);
 
 /* Block device backed by a file descriptor. */
 struct virtio_blk {

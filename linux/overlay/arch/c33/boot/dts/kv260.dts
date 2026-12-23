@@ -5,7 +5,7 @@
  * RAM in area 0, the interrupt controller, the 16-bit timers with timer 0's
  * output wired to timer 5's external clock, the watchdog, the clock
  * management unit and serial channel 0. Memory is the C33's 2 GiB region of
- * the board's DDR4. Disk, network and input are virtio-mmio devices served
+ * the board's DDR4. Disk, network, input and RNG are virtio-mmio devices served
  * by the ARM side, each on a port or key input of the interrupt controller.
  * The kernel is loaded and this tree handed to it from the ARM side
  * (Documentation/arch/c33/booting.rst).
@@ -64,7 +64,7 @@
 		#size-cells = <1>;
 		ranges;
 
-		/* Block, network, keyboard and mouse. */
+		/* Block, network, keyboard, mouse and RNG. */
 		virtio@400000 {
 			compatible = "virtio,mmio";
 			reg = <0x400000 0x200>;
@@ -89,6 +89,12 @@
 			interrupts = <21 3>;
 		};
 
+		virtio@404000 {
+			compatible = "virtio,mmio";
+			reg = <0x404000 0x200>;
+			interrupts = <19 3>;
+		};
+
 		/* Writing 0x5555 to the power register powers the C33 off and
 		 * 0x7777 restarts it, through the ARM side. */
 		power: syscon@410000 {
@@ -100,7 +106,7 @@
 		rtc@411000 {
 			compatible = "google,goldfish-rtc";
 			reg = <0x411000 0x20>;
-			interrupts = <19 3>;
+			interrupts = <20 3>;
 		};
 	};
 

@@ -45,7 +45,7 @@ wremu: $(OBJS) .build-flags $(FLAGS_CHANGED)
 SLIRP_CFLAGS := $(shell pkg-config --cflags slirp 2>/dev/null)
 SLIRP_LIBS   := $(shell pkg-config --libs slirp 2>/dev/null)
 VIRTIO_OBJS = src/virtio-virtio.o src/virtio-blk.o src/virtio-net.o \
-	src/virtio-input.o
+	src/virtio-input.o src/virtio-rng.o
 KV260_OBJS = src/kv260.o $(C33_OBJS) src/mem.o src/elf.o src/uart.o \
 	src/itc.o src/cmu.o src/timer.o src/wdt.o src/model.o $(VIRTIO_OBJS)
 

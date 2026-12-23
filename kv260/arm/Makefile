@@ -23,7 +23,7 @@ BITSTREAM ?= kv260-wikireader.bit.bin
 C33_BITSTREAM ?= kv260-c33-linux.bit.bin
 FIRMWARE := /lib/firmware/xilinx/kv260-wikireader
 C33_FIRMWARE := /lib/firmware/xilinx/kv260-c33-linux
-VIRTIO := ../virtio/virtio.c ../virtio/blk.c ../virtio/net.c ../virtio/input.c
+VIRTIO := ../virtio/virtio.c ../virtio/blk.c ../virtio/net.c ../virtio/input.c ../virtio/rng.c
 
 .PHONY: all module install install-c33-linux install-machine clean
 all: wikireaderd wikireader-noshm.so c33-linuxd kv260-wikireader.dtbo kv260-c33-linux.dtbo module

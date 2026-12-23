@@ -44,7 +44,7 @@ EMU_OBJS := $(addprefix build/sim/,$(addsuffix .o,c33 frontend mem elf uart sdca
 SDL_LIBS = $(shell pkg-config --libs sdl2)
 FABRIC_TEST := $(BUILD)/fabric-test
 
-.PHONY: all generated fabric-test rtl-cpu linux-test test-window fpga fpga-linux clean FORCE
+.PHONY: all generated fabric-test rtl-cpu linux-test test-window test-rng fpga fpga-linux clean FORCE
 all: $(FABRIC_TEST)
 
 $(BUILD):
@@ -75,7 +75,7 @@ SLIRP_LIBS = $(shell pkg-config --libs slirp)
 RTL_CPU := $(BUILD)/wremu-kv260-rtl
 RTL_CPU_OBJ := $(BUILD)/rtl-cpu
 RTL_CPU_OBJS := $(addprefix $(RTL_CPU_OBJ)/,$(addsuffix .o,kv260 c33 frontend mem elf uart \
-	itc cmu timer wdt model virtio-virtio virtio-blk virtio-net virtio-input))
+	itc cmu timer wdt model virtio-virtio virtio-blk virtio-net virtio-input virtio-rng))
 RTL_CPU_RTL := c33_core.sv c33_mmu.sv mmu_sim.sv
 
 $(RTL_CPU_OBJ):
@@ -111,7 +111,7 @@ LINUX_TEST := $(BUILD)/linux-test
 LINUX_RTL := c33_core.sv c33_mmu.sv wikireader_console.sv wikireader_timer16.sv \
 	wikireader_itc.sv wikireader_reg_ram.sv boards/tang_primer_20k/ddr3_cache.sv
 LINUX_KV260_RTL := rtl/kv260_l2.sv rtl/kv260_uart.sv rtl/kv260_linux_io.sv rtl/kv260_c33_linux.sv
-LINUX_C_OBJS := $(addprefix $(RTL_CPU_OBJ)/virtio-,$(addsuffix .o,virtio blk net input)) \
+LINUX_C_OBJS := $(addprefix $(RTL_CPU_OBJ)/virtio-,$(addsuffix .o,virtio blk net input rng)) \
 	$(RTL_CPU_OBJ)/c33linux.o
 
 $(RTL_CPU_OBJ)/c33linux.o: host/c33linux.c host/c33linux.h Makefile | $(RTL_CPU_OBJ)
@@ -125,6 +125,12 @@ test-window: $(LINUX_TEST) $(BUILD)/window-copy-test
 
 $(BUILD)/window-copy-test: sim/window_copy_test.c arm/c33-window.h | $(BUILD)
 	$(CC) $(CFLAGS) -std=c11 -O2 -Wall -Wextra -o $@ $<
+
+test-rng: $(BUILD)/rng-test
+	$(BUILD)/rng-test
+
+$(BUILD)/rng-test: sim/rng_test.c virtio/virtio.c virtio/rng.c virtio/virtio.h | $(BUILD)
+	$(CC) $(CFLAGS) -O2 -Wall -Wextra -Ivirtio -o $@ $(filter %.c,$^)
 
 # A make variable change alone doesn't invalidate the Verilated machine.
 $(BUILD)/linux-clock: FORCE | $(BUILD)

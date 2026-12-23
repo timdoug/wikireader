@@ -400,8 +400,9 @@ channel 0.
 | `0x00401000` | virtio-mmio network | port input 1, vector 17 |
 | `0x00402000` | virtio-mmio keyboard | port input 2, vector 18 |
 | `0x00403000` | virtio-mmio mouse or absolute pointer | key input 1, vector 21 |
+| `0x00404000` | virtio-mmio RNG | port input 3, vector 19 |
 | `0x00410000` | power register: `0x5555` off, `0x7777` restart | |
-| `0x00411000` | Goldfish clock: the time of the ARM side in nanoseconds | |
+| `0x00411000` | Goldfish clock | key input 0, vector 20 (alarm inactive) |
 | `0x10000000` | guest RAM in the DDR4, 16 MiB-2 GiB | |
 | top - 4 MiB | device tree, placed by the loader | |
 | top - 2 MiB | framebuffer, 1024x768 r5g6b5 | |
@@ -414,10 +415,25 @@ starts the core at the entry point with
 (`linux/overlay/Documentation/arch/c33/booting.rst`). The initramfs mounts
 the `root=` device from the tree's command line, `/dev/vda`.
 
+The RNG returns fresh bytes from the host's
+[`getentropy`](https://man7.org/linux/man-pages/man3/getentropy.3.html)
+for each request. The kernel's virtio-rng driver supplies them to Linux.
+The host must be trusted to supply randomness. A failed request signals
+that the device needs a reset. The image doesn't contain a fixed seed.
+Use the matching device tree, kernel and daemon to enable this on the
+board. The existing FPGA interrupt register already carries port input 3.
+
+On an image without a saved seed, the first `fc-list | cksum` took
+2,846 ms with the old tree and 286 ms with the RNG in the tree. Both
+second calls took about 48 ms. These are guest times on the same kernel
+in Verilator at 140 MHz. All four results were `2151257720 280`.
+Systems with a seed saved by `seedrng` can already avoid the initial wait.
+`make -C kv260 test-rng` checks descriptor handling and device errors.
+
 ## Code
 
 - `virtio/`: the virtio-mmio transport, split virtqueues, and the block,
-  network and input devices. Guest memory is reached through copy
+  network, input and entropy devices. Guest memory is reached through copy
   callbacks, so the emulator, the RTL testbench and the ARM-side daemon run
   the same code.
 - `../emulator/src/kv260.c`: `wremu-kv260`, the machine in the emulator,

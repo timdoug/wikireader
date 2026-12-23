@@ -16,6 +16,7 @@
  *   0x00401000  virtio-mmio network    port input 1, vector 17
  *   0x00402000  virtio-mmio keyboard   port input 2, vector 18
  *   0x00403000  virtio-mmio mouse      key input 1,  vector 21
+ *   0x00404000  virtio-mmio RNG        port input 3, vector 19
  *   0x00410000  power register: 0x5555 powers off, 0x7777 restarts
  *   0x8fc00000  device tree
  *   0x8fe00000  framebuffer, 2 MiB
@@ -79,7 +80,8 @@ static struct c33 cpu;
 static struct virtio_blk blk;
 static struct virtio_net net;
 static struct virtio_input keyboard, mouse;
-static struct line lines[4];
+static struct virtio_dev rng;
+static struct line lines[5];
 static Slirp *slirp;
 static volatile sig_atomic_t signalled;
 static int power_request;
@@ -674,6 +676,8 @@ int main(int argc, char **argv)
 	attach_virtio(2, &keyboard.dev, 18);
 	virtio_input_init(&mouse, VIRTIO_INPUT_MOUSE);
 	attach_virtio(3, &mouse.dev, 21);
+	virtio_rng_init(&rng);
+	attach_virtio(4, &rng, 19);
 	mem_add_ext_mmio(&mem, "power", KV_POWER, 0x10, power_mmio, NULL);
 	mem_add_ext_mmio(&mem, "rtc", KV_RTC, GOLDFISH_RTC_SIZE, rtc_mmio, NULL);
 	if (network)

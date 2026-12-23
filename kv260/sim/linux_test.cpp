@@ -592,7 +592,7 @@ struct Slot {
     virtio_dev *dev;
     uint32_t bit;
 };
-Slot slots[4];
+Slot slots[C33_VIRTIO_SLOTS];
 
 void slot_irq(void *ctx, bool level)
 {
@@ -639,7 +639,7 @@ int forward()
     uint32_t offset = request & 0xfffff;
     uint32_t value = store ? sim->lite_read(C33_REG_FORWARD_DATA) : 0;
     int power = 0;
-    if (offset < 4 * C33_VIRTIO_STRIDE) {
+    if (offset < C33_VIRTIO_SLOTS * C33_VIRTIO_STRIDE) {
         Slot &s = slots[offset >> 12];
         uint32_t off = offset & 0xfff;
         if (off < VIRTIO_MMIO_SIZE) {
@@ -727,6 +727,7 @@ int main(int argc, char **argv)
     static virtio_blk blk;
     static virtio_net net;
     static virtio_input keyboard, mouse;
+    static virtio_dev rng;
     static const uint8_t mac[6] = {0x52, 0x54, 0x00, 0xc3, 0x30, 0x01};
     int fd = disk ? open(disk, readonly ? O_RDONLY : O_RDWR) : open("/dev/null", O_RDONLY);
     if (fd < 0 || !virtio_blk_init(&blk, fd, readonly || !disk)) {
@@ -741,6 +742,8 @@ int main(int argc, char **argv)
     attach(1, &net.dev, 2);
     attach(2, &keyboard.dev, 4);
     attach(3, &mouse.dev, 16);
+    virtio_rng_init(&rng);
+    attach(4, &rng, 8);
 
     if (write_through) {
         s.lite_write(C33_REG_WT_FIRST, image.framebuffer - guest_base);

@@ -166,14 +166,14 @@ static bool guest_write(void *ctx, uint64_t addr, const void *src, uint32_t len)
 
 /*
  * The virtio lines into the machine's interrupt controller: port inputs
- * 0-2 and key input 1, vectors 16, 17, 18 and 21. A device's level is
+ * 0-3 and key input 1, vectors 16-19 and 21. A device's level is
  * kept in lines_wanted and written after the access that changed it.
  */
 struct slot {
 	struct virtio_dev *dev;
 	uint32_t bit;
 };
-static struct slot slots[4];
+static struct slot slots[C33_VIRTIO_SLOTS];
 static uint32_t lines_wanted, lines_written;
 
 static void slot_irq(void *ctx, bool level)
@@ -285,7 +285,7 @@ static uint32_t forward(void)
 	uint32_t offset = request & 0xfffff;
 	uint32_t value = store ? reg_read(C33_REG_FORWARD_DATA) : 0, power = 0;
 
-	if (offset < 4 * C33_VIRTIO_STRIDE) {
+	if (offset < C33_VIRTIO_SLOTS * C33_VIRTIO_STRIDE) {
 		struct slot *s = &slots[offset >> 12];
 		uint32_t off = offset & 0xfff;
 
@@ -512,6 +512,7 @@ int main(int argc, char **argv)
 	static struct virtio_blk blk;
 	static struct virtio_net net;
 	static struct virtio_input keyboard, mouse;
+	static struct virtio_dev rng;
 	static struct display display;
 	static const uint8_t mac[6] = { 0x52, 0x54, 0x00, 0xc3, 0x30, 0x01 };
 	const char *stop = NULL;
@@ -578,6 +579,8 @@ int main(int argc, char **argv)
 	attach(1, &net.dev, 2);
 	attach(2, &keyboard.dev, 4);
 	attach(3, &mouse.dev, 16);
+	virtio_rng_init(&rng);
+	attach(4, &rng, 8);
 
 	if (isatty(STDIN_FILENO) && tcgetattr(STDIN_FILENO, &saved_tty) == 0) {
 		struct termios raw = saved_tty;

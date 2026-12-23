@@ -68,7 +68,8 @@ extern "C" {
 #define C33_STATUS_CONSOLE_FULL	32u
 #define C33_STATUS_OVERFLOW	64u
 
-/* Forwarded offsets from 0x00400000: four virtio-mmio slots, power and clock. */
+/* Forwarded offsets from 0x00400000: five virtio-mmio slots, power and clock. */
+#define C33_VIRTIO_SLOTS	5u
 #define C33_VIRTIO_STRIDE	0x1000u
 #define C33_POWER_OFFSET	0x10000u
 #define C33_POWER_OFF		0x5555u

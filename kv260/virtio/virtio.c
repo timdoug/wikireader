@@ -260,7 +260,7 @@ static bool put(struct virtio_dev *d, uint64_t addr, const void *src,
 	return d->write(d->ctx, addr, src, len);
 }
 
-static bool broken(struct virtio_dev *d)
+bool virtio_broken(struct virtio_dev *d)
 {
 	d->status |= STATUS_NEEDS_RESET;
 	d->interrupt_status |= INT_CONFIG_CHANGE;
@@ -268,7 +268,7 @@ static bool broken(struct virtio_dev *d)
 	return false;
 }
 
-static bool add_segment(struct virtio_dev *d, struct virtio_chain *c,
+static bool add_segment(struct virtio_chain *c,
 			const uint8_t *desc, bool *seen_write)
 {
 	uint64_t addr = ld64(desc);
@@ -300,17 +300,17 @@ bool virtio_pop(struct virtio_dev *d, unsigned qi, struct virtio_chain *c)
 	if (!virtio_queue_ready(d, qi))
 		return false;
 	if (!get(d, q->avail + 2, idx_bytes, 2))
-		return broken(d);
+		return virtio_broken(d);
 	idx = ld16(idx_bytes);
 	acquire();
 	if (idx == q->last_avail)
 		return false;
 	if (!get(d, q->avail + 4 + 2 * (q->last_avail % q->num), head_bytes, 2))
-		return broken(d);
+		return virtio_broken(d);
 	head = ld16(head_bytes);
 	q->last_avail++;
 	if (head >= q->num)
-		return broken(d);
+		return virtio_broken(d);
 
 	c->dev = d;
 	c->head = head;
@@ -320,7 +320,7 @@ bool virtio_pop(struct virtio_dev *d, unsigned qi, struct virtio_chain *c)
 
 		if (i >= q->num || ++steps > q->num ||
 		    !get(d, q->desc + 16u * i, desc, sizeof desc))
-			return broken(d);
+			return virtio_broken(d);
 		flags = ld16(desc + 12);
 		if (flags & DESC_F_INDIRECT) {
 			uint64_t table = ld64(desc);
@@ -329,21 +329,21 @@ bool virtio_pop(struct virtio_dev *d, unsigned qi, struct virtio_chain *c)
 			uint8_t e[16];
 
 			if (!n || len % 16 || (flags & DESC_F_NEXT))
-				return broken(d);
+				return virtio_broken(d);
 			for (;;) {
 				if (!get(d, table + 16u * k, e, sizeof e) ||
-				    !add_segment(d, c, e, &seen_write))
-					return broken(d);
+				    !add_segment(c, e, &seen_write))
+					return virtio_broken(d);
 				if (!(ld16(e + 12) & DESC_F_NEXT))
 					break;
 				k = ld16(e + 14);
 				if (k >= n || ++taken >= n)
-					return broken(d);
+					return virtio_broken(d);
 			}
 			break;
 		}
-		if (!add_segment(d, c, desc, &seen_write))
-			return broken(d);
+		if (!add_segment(c, desc, &seen_write))
+			return virtio_broken(d);
 		if (!(flags & DESC_F_NEXT))
 			break;
 	}
@@ -369,14 +369,14 @@ void virtio_push(struct virtio_dev *d, unsigned qi,
 
 	/* The device alone writes the used index, so it is read back. */
 	if (!get(d, q->used + 2, idx_bytes, 2)) {
-		broken(d);
+		virtio_broken(d);
 		return;
 	}
 	idx = ld16(idx_bytes);
 	st32(elem, c->head);
 	st32(elem + 4, written);
 	if (!put(d, q->used + 4 + 8u * (idx % q->num), elem, sizeof elem)) {
-		broken(d);
+		virtio_broken(d);
 		return;
 	}
 	release();
