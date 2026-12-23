@@ -78,6 +78,7 @@ module primer_ddr3_cache #(
     input  wire [127:0] app_rdata
 );
     localparam integer TAG_BITS = LINE_BITS - INDEX_BITS;
+    localparam FAST_FILL = SAME_CLOCK && DATA_PREFETCH;
 
     (* async_reg = "true" *) reg [1:0] cpu_reset_pipe, app_reset_pipe;
     wire cpu_reset = cpu_reset_pipe[1], app_reset = app_reset_pipe[1];
@@ -211,11 +212,16 @@ module primer_ddr3_cache #(
     wire load_done = load_lookup && tag_hit && !b_filling;
     wire store_done = b_checking && b_write && !b_filling && store_accept;
     assign store_commit = store_done && (b_first ? tag_hit : store_hit_q);
-    // On one clock the response is available in E_CLAIM. A data
-    // fill owns the outstanding load until then, and E_CLAIM and E_WRITE
-    // still block new requests while the line goes into the RAM.
+    // On one clock the load can use the response immediately. With
+    // FAST_FILL the victim was saved on the miss, so the same cycle
+    // writes the line and accepts a following load. A second load from
+    // this line can still use the fill data in E_SETTLE.
     wire [127:0] load_data = DATA_PREFETCH ? fill_data : mailbox_rdata;
-    wire load_forward = SAME_CLOCK && engine == E_CLAIM && fill_for_data;
+    wire forwarding = FAST_FILL && fill_write && fill_for_data;
+    wire follow_hit = d_addr[LINE_BITS+3:4] == fill_line;
+    reg next_word;
+    wire load_forward = FAST_FILL ? forwarding || next_word :
+                        SAME_CLOCK && engine == E_CLAIM && fill_for_data;
     assign d_ready = load_done || store_done || load_forward;
     wire [31:0] b_word = load_forward ? load_data[{b_addr[3:2], 5'b0} +: 32] :
                                        b_line_data[{b_addr[3:2], 5'b0} +: 32];
@@ -224,7 +230,7 @@ module primer_ddr3_cache #(
     // memory can't read for a load. The engine takes the port in the cycle
     // before it writes.
     assign d_store_busy = cpu_reset || engine == E_CLAIM || engine_owns_port;
-    assign d_busy = d_store_busy || b_store_check;
+    assign d_busy = cpu_reset || engine == E_CLAIM || (engine_owns_port && !forwarding) || b_store_check;
 
     // ------------------------------------------------------------------
     // DDR3 mailbox, shared by line reads and the store buffer
@@ -296,6 +302,7 @@ module primer_ddr3_cache #(
             i_req_q <= 0;
             b_pending <= 0;
             load_lookup <= 0;
+            next_word <= 0;
             b_state <= B_CHECK;
             // Clear every tag before the first lookup can hit.
             engine <= E_CLEAR;
@@ -320,12 +327,15 @@ module primer_ddr3_cache #(
 
             // Data port
             b_first <= d_valid || b_relook;
-            load_lookup <= d_valid ? !d_write : b_relook && !b_write;
+            load_lookup <= d_valid ? !d_write && !forwarding : b_relook && !b_write;
+            next_word <= d_valid && forwarding && follow_hit;
             if (b_first)
                 store_hit_q <= tag_hit;
             if (d_valid) begin
                 b_pending <= 1;
-                b_state <= B_CHECK;
+                // E_WRITE used the RAM port. Replay a different line
+                // through the RAM instead of checking the victim's tag.
+                b_state <= !forwarding ? B_CHECK : follow_hit ? B_FILL : B_RELOOK;
                 b_write <= d_write;
                 b_size <= d_size;
                 b_addr <= d_addr;
@@ -358,7 +368,7 @@ module primer_ddr3_cache #(
                         // still waits in case a concurrent store cancels it.
                         if (data_ahead && ahead_state == P_VALID) begin
                             fill_from_ahead <= 1;
-                            engine <= E_CLAIM;
+                            engine <= FAST_FILL ? E_WRITE : E_CLAIM;
                         end else begin
                             engine <= data_ahead ? E_AHEAD : E_REQUEST;
                         end
@@ -371,7 +381,8 @@ module primer_ddr3_cache #(
                     end
                 end
                 E_REQUEST: if (send_read) engine <= E_WAIT;
-                E_WAIT: if (completed || read_returning) engine <= E_CLAIM;
+                E_WAIT: if (completed || read_returning)
+                    engine <= FAST_FILL && fill_for_data ? E_WRITE : E_CLAIM;
                 // The line was requested ahead. A store to it in the
                 // meantime leaves an ordinary read.
                 E_AHEAD: begin
@@ -379,7 +390,7 @@ module primer_ddr3_cache #(
                         engine <= E_REQUEST;
                     end else if (ahead_state == P_VALID ||
                                  (DATA_PREFETCH && fill_for_data && completed && mailbox_ahead && !ahead_cancelled)) begin
-                        engine <= E_CLAIM;
+                        engine <= FAST_FILL && fill_for_data ? E_WRITE : E_CLAIM;
                         fill_from_ahead <= 1;
                     end
                 end
@@ -403,12 +414,14 @@ module primer_ddr3_cache #(
                 end
             endcase
 
-            // Displaced line. A store to it leaves the copy stale.
+            // The original miss already read the victim. Saving it
+            // here lets a fast data fill skip E_CLAIM. A store to the
+            // victim leaves the copy stale.
             if (store_done && b_line == victim_line)
                 victim_valid <= 0;
-            if (engine == E_WRITE && fill_for_data && b_tag[TAG_BITS]) begin
+            if ((FAST_FILL ? b_start_fill : engine == E_WRITE && fill_for_data) && b_tag[TAG_BITS]) begin
                 victim_valid <= 1;
-                victim_line <= {b_tag[TAG_BITS-1:0], fill_index};
+                victim_line <= {b_tag[TAG_BITS-1:0], FAST_FILL ? b_line[INDEX_BITS-1:0] : fill_index};
                 victim_data <= b_line_data;
             end
 

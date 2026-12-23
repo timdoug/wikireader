@@ -319,6 +319,32 @@ module primer_ddr3_test #(parameter integer INDEX_BITS = 10, parameter SAME_CLOC
         end
     endtask
 
+    // Present the second load before the first completes. The byte model
+    // checks both answers. A request for a different tag at the same
+    // index must read the RAM again after the fill.
+    task automatic fill_pair(input [24:0] first, input [24:0] second, input same_line);
+        begin
+            @(negedge clk);
+            d_req = 1;
+            d_addr = first;
+            d_size = 2;
+            d_write = 0;
+            do @(posedge clk); while (!d_valid);
+            @(negedge clk);
+            d_addr = second;
+            d_size = 0;
+            do @(posedge clk); while (!d_ready);
+            if (!dut.fill_write || !d_valid || !d_store_busy)
+                $fatal(1, "Expected load acceptance during fill at %h", first);
+            @(negedge clk);
+            d_req = 0;
+            @(posedge clk);
+            if (d_ready !== same_line)
+                $fatal(1, "Unexpected forwarding for %h after %h", second, first);
+            while (!d_ready) @(posedge clk);
+        end
+    endtask
+
     task automatic check_data_prefetch;
         begin
             wait (!d_busy);
@@ -333,6 +359,11 @@ module primer_ddr3_test #(parameter integer INDEX_BITS = 10, parameter SAME_CLOC
             repeat (30) @(posedge clk);
             if (reads != 5 || dut.ahead_state != dut.P_NONE)
                 $fatal(1, "Data read ahead crossed a 64-byte boundary (%0d reads)", reads);
+            fill_pair({line_address(16), 4'd0}, {line_address(16), 4'd7}, 1);
+            wait (dut.ahead_state == dut.P_VALID);
+            fill_pair({line_address(17), 4'd4}, {line_address(17), 4'd14}, 1);
+            fill_pair({line_address(19), 4'd0}, 25'd51, 0);
+            $display("Back-to-back loads during demand and prefetched fills matched");
             $display("Data read ahead, store cancellation and 64-byte boundary matched");
             $finish;
         end
