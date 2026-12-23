@@ -1,0 +1,83 @@
+Subject: [PATCH] Restore the buffered analog clock face on Expose
+
+Moving another window across the clock uncovers narrow strips of its
+face. Recomputing the polygons for each strip is expensive on the C33.
+Render the complete face on the first paint, even for a partial expose.
+While the timer keeps this pixmap current, copy the exposed area from
+it. Invalidate the saved face on resize and resource changes. Keep
+redrawing on demand when the timer or buffering is disabled.
+
+diff --git a/ClockP.h b/ClockP.h
+--- a/ClockP.h
++++ b/ClockP.h
+@@ -130,6 +130,7 @@
+ 	 Boolean    sharp;
+ 	 Boolean    can_polygon;
+ 	 Boolean    buffer;
++	 Boolean    pixmap_valid;
+ 	 XftDraw    *draw;
+ 	 Picture    picture;
+ 	 Picture    fill_picture;
+diff --git a/Clock.c b/Clock.c
+--- a/Clock.c
++++ b/Clock.c
+@@ -736,6 +736,7 @@
+             w->clock.can_polygon = False;
+     }
+     w->clock.pixmap = 0;
++    w->clock.pixmap_valid = False;
+     w->clock.draw = NULL;
+     w->clock.damage.x = 0;
+     w->clock.damage.y = 0;
+@@ -1210,6 +1211,7 @@
+         w->clock.centerY = w->core.height / 2;
+     }
+ #ifdef XRENDER
++    w->clock.pixmap_valid = False;
+     w->clock.x_scale = 0.45 * w->core.width;
+     w->clock.y_scale = 0.45 * w->core.height;
+     w->clock.x_off = 0.5 * w->core.width;
+@@ -1234,8 +1236,21 @@
+ 
+     if (w->clock.analog) {
+ #ifdef XRENDER
+-        if (w->clock.render && w->clock.can_polygon)
+-            XClipBox(region, &w->clock.damage);
++        if (w->clock.render && w->clock.can_polygon) {
++            if (w->clock.buffer && w->clock.update) {
++                /* Timer ticks keep the whole face current, including the
++                 * portions hidden by other windows. */
++                if (w->clock.pixmap_valid && event && event->type == Expose && region) {
++                    XClipBox(region, &w->clock.damage);
++                    RenderUpdate(w);
++                    RenderResetBounds(&w->clock.damage);
++                    return;
++                }
++                w->clock.damage = (XRectangle) { 0, 0, w->core.width, w->core.height };
++            } else {
++                XClipBox(region, &w->clock.damage);
++            }
++        }
+         else
+ #endif
+         {
+@@ -1252,6 +1267,10 @@
+         w->clock.prev_time_string[0] = '\0';
+     }
+     clock_tic((XtPointer) w, (XtIntervalId *) NULL);
++#ifdef XRENDER
++    w->clock.pixmap_valid = w->clock.analog && w->clock.render &&
++        w->clock.can_polygon && w->clock.buffer && w->clock.update && w->clock.pixmap;
++#endif
+ }
+ 
+ #define USEC_MILLIS(us)	((unsigned long) (us) / 1000)
+@@ -2099,6 +2118,8 @@
+         }
+         new->clock.picture = 0;
+     }
++    if (redisplay || !new->clock.pixmap || new->clock.update != current->clock.update)
++        new->clock.pixmap_valid = False;
+ #endif
+     return (redisplay);
+ 

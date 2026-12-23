@@ -1,0 +1,67 @@
+Subject: [PATCH] Restore exposed eyes from the existing Present pixmap
+
+The shaped eyes already have their outlines and pupils in the Present
+pixmap. Restore newly exposed strips from it until the size changes.
+The window shape clips the area outside the eyes. Keep the full repaint
+for the initial exposure, unshaped windows and direct rendering.
+
+diff --git a/EyesP.h b/EyesP.h
+--- a/EyesP.h
++++ b/EyesP.h
+@@ -63,6 +63,7 @@
+          xcb_damage_damage_t back_damage;
+          xcb_xfixes_region_t back_region;
+          Boolean        present;
++         Boolean        back_valid;
+ #endif
+ 	 Boolean    	distance;
+    } EyesPart;
+diff --git a/Eyes.c b/Eyes.c
+--- a/Eyes.c
++++ b/Eyes.c
+@@ -246,6 +246,7 @@
+         return;
+ 
+     if (!w->eyes.back_buffer) {
++        w->eyes.back_valid = False;
+         xcb_create_pixmap(xt_xcb(w),
+                           w->core.depth,
+                           w->eyes.back_buffer = xcb_generate_id(xt_xcb(w)),
+@@ -473,7 +474,8 @@
+ 
+     myXGCV.foreground = w->eyes.pixel[PART_CENTER];
+     myXGCV.background = w->eyes.pixel[PART_PUPIL];
+-    valuemask = GCForeground | GCBackground;
++    myXGCV.graphics_exposures = False;
++    valuemask = GCForeground | GCBackground | GCGraphicsExposures;
+     w->eyes.gc[PART_CENTER] = XtGetGC(gnew, valuemask, &myXGCV);
+ 
+     w->eyes.update = 0;
+@@ -742,6 +744,7 @@
+ 		}
+ #ifdef PRESENT
+                 UpdatePresent(w);
++                w->eyes.back_valid = w->eyes.back_buffer != None;
+ #endif
+ 	}
+ }
+@@ -948,6 +951,19 @@
+     EyesWidget	w;
+ 
+     w = (EyesWidget) gw;
++#ifdef PRESENT
++    /* The shaped window clips away the unpainted area outside the eyes.
++     * The Present pixmap already holds the current pupils and outlines. */
++    if (w->eyes.back_buffer && w->eyes.back_valid && w->eyes.shape_window &&
++        event && event->type == Expose && region) {
++        XRectangle box;
++        XClipBox(region, &box);
++        XCopyArea(XtDisplay(w), w->eyes.back_buffer, XtWindow(w),
++                  w->eyes.gc[PART_CENTER], box.x, box.y, box.width, box.height,
++                  box.x, box.y);
++        return;
++    }
++#endif
+     for (int i = 0; i < w->eyes.configuration->count; i++) {
+         w->eyes.pupils[i].x = TPOINT_NONE;
+         w->eyes.pupils[i].y = TPOINT_NONE;

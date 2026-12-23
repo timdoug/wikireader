@@ -683,6 +683,14 @@ The horizontal moves overlap within each row. Xorg now calls `memmove`
 for byte-aligned opaque copies with equal strides on ordinary memory.
 With a vertical offset the rows are disjoint and already use `memcpy`.
 
+Moving the window also exposes parts of the windows behind it. The
+buffered analog xclock and the shaped xeyes with Present reuse the
+pixmaps they already draw into. The clock's timer and the eyes' motion
+handler keep them up to date even while covered. On the board, covering
+and uncovering part or all of either window restored the same pixels.
+The pupils and the hands of a clock with `-update 1` also changed while
+hidden. Resizing invalidates the contents of either pixmap.
+
 Add `--drm-bench` to the command above to time the guest's simpledrm
 updates on a console image with X stopped. The ELF build of
 `linux/x11/build.sh` includes `drm-bench`. It sets a 1024×768 RGB565
