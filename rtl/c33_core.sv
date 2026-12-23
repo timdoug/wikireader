@@ -1192,8 +1192,6 @@ module c33_core #(
                    (x_redir || d_issue_target || (!fe_wait && fe_room));
 
     reg [2:0] v;
-    reg [31:0] e_pc [0:2];
-    reg [22:0] e_insn [0:2];
     wire fetched_return = i_rdata[15:9] == 7'b0000011 && i_rdata[7:0] == 8'h40;
     wire fetched_call = i_rdata[15:9] == 7'b0001110 || (i_rdata[15:9] == 7'b0000011 && i_rdata[7:4] == 4'h0);
     // A faulting fetch is queued as a nop that raises the fault in execute.
@@ -1207,8 +1205,33 @@ module c33_core #(
     wire two = WIDE_FETCH && !pc_a[1] && !a_single && !(d_take && d_delayed);
     wire [31:0] sequential_pc = WIDE_FETCH ? {i_addr[31:2] + 30'd1, 2'b00} : i_addr + 32'd2;
     reg [2:0] halves;
-    reg [22:0] e_upper [0:2];
+    // Redirects discard entries on the right. Move the payloads as if
+    // every fetch succeeded and apply squashes only to the valid bits.
+    // A surviving entry either stays put or comes from its right-hand
+    // neighbor. An empty neighbor supplies the incoming fetch instead.
+    // This keeps exceptions and tag hits off the wide queue enables.
+    wire use_upper = WIDE_FETCH && q_two[0] && !d_pair;
+    wire shift_queue = d_advance && !use_upper;
     integer i;
+    always @(posedge clk) begin
+        for (i = 0; i < 2; i = i + 1) begin
+            if (shift_queue || !q_valid[i]) begin
+                q_pc[i] <= q_valid[i+1] ? q_pc[i+1] : pc_a;
+                q_insn[i] <= q_valid[i+1] ? q_insn[i+1] : fetched_word;
+                q_upper[i] <= q_valid[i+1] ? q_upper[i+1] : fetched_upper;
+            end
+        end
+        if (shift_queue || !q_valid[2]) begin
+            q_pc[2] <= pc_a;
+            q_insn[2] <= fetched_word;
+            q_upper[2] <= fetched_upper;
+        end
+        if (d_advance && use_upper) begin
+            q_pc[0][1] <= 1;
+            q_insn[0] <= q_upper[0];
+        end
+    end
+
     always @(posedge clk) begin
         if (reset) begin
             a_valid <= 0;
@@ -1256,11 +1279,6 @@ module c33_core #(
 
             v = q_valid;
             halves = q_two;
-            for (i = 0; i < 3; i = i + 1) begin
-                e_pc[i] = q_pc[i];
-                e_upper[i] = q_upper[i];
-                e_insn[i] = q_insn[i];
-            end
             if (take_exc)
                 v = 0;
             else if (x_redir || d_stop || (d_take && !d_delayed)) begin
@@ -1273,47 +1291,22 @@ module c33_core #(
                 halves[1] = 0;
             end
             if (d_advance && WIDE_FETCH && halves[0] && !d_pair) begin
-                e_pc[0][1] = 1;
-                e_insn[0] = e_upper[0];
                 halves[0] = 0;
             end else if (d_advance) begin
                 halves = {1'b0, halves[2:1]};
-                e_upper[0] = e_upper[1];
-                e_upper[1] = e_upper[2];
-                e_pc[0] = e_pc[1];
-                e_insn[0] = e_insn[1];
-                e_pc[1] = e_pc[2];
-                e_insn[1] = e_insn[2];
                 v = {1'b0, v[2:1]};
             end
             if (response_ok) begin
-                if (!v[0]) begin
-                    e_pc[0] = pc_a;
-                    e_insn[0] = fetched_word;
-                    e_upper[0] = fetched_upper;
+                if (!v[0])
                     halves[0] = two;
-                    v[0] = 1;
-                end else if (!v[1]) begin
-                    e_pc[1] = pc_a;
-                    e_insn[1] = fetched_word;
-                    e_upper[1] = fetched_upper;
+                else if (!v[1])
                     halves[1] = two;
-                    v[1] = 1;
-                end else begin
-                    e_pc[2] = pc_a;
-                    e_insn[2] = fetched_word;
-                    e_upper[2] = fetched_upper;
+                else
                     halves[2] = two;
-                    v[2] = 1;
-                end
+                v = {v[1:0], 1'b1};
             end
             q_valid <= v;
             q_two <= halves & v;
-            for (i = 0; i < 3; i = i + 1) begin
-                q_pc[i] <= e_pc[i];
-                q_upper[i] <= e_upper[i];
-                q_insn[i] <= e_insn[i];
-            end
 
             if (d_advance || take_exc || (x_redir && !x_redir_keep))
                 q0_done <= 0;
