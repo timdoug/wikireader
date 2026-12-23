@@ -18,7 +18,9 @@
 		#clock-cells = <0>;
 		clocks = <&zynqmp_clk 71>;
 		assigned-clocks = <&zynqmp_clk 71>;
-		assigned-clock-rates = <99999001>;
+		// The rate is rounded down to 1.5 GHz / N. A little less than
+		// 100 MHz here selects 93.75 MHz.
+		assigned-clock-rates = <100000000>;
 		clock-output-names = "fabric_clk";
 	};
 

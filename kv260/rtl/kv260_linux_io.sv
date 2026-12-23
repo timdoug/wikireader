@@ -41,6 +41,8 @@ module kv260_linux_io #(
     reg [7:0] protect;
     reg [31:0] clock_regs [0:5];
     wire [31:0] gatedclk1 = clock_regs[1];
+    // CLKCNTL MCLKDIV, OSC3DIV and OSCSEL, which select MCLK.
+    wire [5:0] clock_setting = {clock_regs[2][12], clock_regs[2][10:8], clock_regs[2][3:2]};
     always @(posedge clk) begin
         if (reset) begin
             protect <= 0;
@@ -60,7 +62,7 @@ module kv260_linux_io #(
 
     wire timer_tick;
     wikireader_timer_tick #(.CLOCK_HZ(CLOCK_HZ), .TIMER_HZ(TIMER_HZ)) timer_divider (
-        .clk(clk), .reset(reset), .tick(timer_tick)
+        .clk(clk), .reset(reset), .clock_setting(clock_setting), .tick(timer_tick)
     );
 
     // ------------------------------------------------------------------
