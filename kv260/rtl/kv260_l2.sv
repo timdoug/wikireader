@@ -141,9 +141,11 @@ module kv260_l2 #(
     end
 
     wire [WAY_BITS-1:0] ways [0:3];
+    wire [3:0] match_way;
     genvar wi;
     generate for (wi = 0; wi < 4; wi = wi + 1) begin : way_fields
         assign ways[wi] = tag_q[WAY_BITS*wi +: WAY_BITS];
+        assign match_way[wi] = ways[wi][WAY_BITS-1] && ways[wi][TAG_BITS-1:0] == req_tag;
     end endgenerate
 
     // Tree pseudo-LRU: bit 0 points away from the pair used last, bits 1
@@ -153,18 +155,12 @@ module kv260_l2 #(
     endfunction
 
     reg [1:0] hit_way, victim;
-    reg hit;
+    wire hit = |match_way;
     always @* begin
-        hit = 0;
-        hit_way = 0;
         victim = tag_q[TAG_WORD-3] ? (tag_q[TAG_WORD-1] ? 2'd3 : 2'd2) :
                  (tag_q[TAG_WORD-2] ? 2'd1 : 2'd0);
-        for (int w = 3; w >= 0; w--) begin
-            if (ways[w][WAY_BITS-1] && ways[w][TAG_BITS-1:0] == req_tag) begin
-                hit = 1;
-                hit_way = w[1:0];
-            end
-        end
+        // A resident tag occurs in just one way.
+        hit_way = {match_way[3] || match_way[2], match_way[3] || match_way[1]};
         for (int w = 3; w >= 0; w--)
             if (!ways[w][WAY_BITS-1])
                 victim = w[1:0];
@@ -211,14 +207,17 @@ module kv260_l2 #(
         d_din = req_wdata;
         case (state)
             S_CLEAR: tag_we = 1;
-            S_LOOKUP: if (hit) begin
-                tag_we = 1;
+            S_LOOKUP: begin
+                tag_we = hit;
                 tag_din = tag_q;
                 tag_din[TAG_WORD-1 -: 3] = touch(tag_q[TAG_WORD-1 -: 3], hit_way);
+                // Drive each UltraRAM's enable from its own tag match.
+                // Avoid a priority encoder followed by a decoder.
                 if (req_write) begin
-                    if (!req_wt)
-                        tag_din[WAY_BITS*hit_way + TAG_BITS] = 1'b1;
-                    d_we[hit_way] = 1;
+                    d_we = match_way;
+                    for (int w = 0; w < 4; w++)
+                        if (!req_wt && match_way[w])
+                            tag_din[WAY_BITS*w + TAG_BITS] = 1'b1;
                 end
             end
             S_WB_READ: d_addr = {req_set, beat[1:0]};
