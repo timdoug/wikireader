@@ -436,6 +436,22 @@ Delay calibration counts those ticks, so `BogoMIPS` stays at 120.00
 when the core clock changes. The ARM real-time clock supplies the date
 and time at boot.
 
+To check both clocks, the active clocksource and the MMU mode, pass
+the expected CPU frequency in Hz to `tools/cpuinfo-test.py`. It accepts
+`guest-run.py` options and boots a temporary disk. Use a matching MMU
+kernel and device tree in `linux/artifacts/kv260-mmu`, or supply them
+with `--kernel` and `--dtb`.
+
+```sh
+make -C emulator wremu-kv260
+python3 kv260/tools/cpuinfo-test.py 60000000
+make -C kv260 linux-test LINUX_CLOCK_HZ=190000000
+python3 kv260/tools/cpuinfo-test.py 190000000 --emulator kv260/build/linux-test --ram 256
+```
+
+Pass `0` for the expected frequency when testing a legacy tree without
+the CPU node. The test still expects the timer to run at 60 MHz.
+
 ### Device map
 
 | Address | Device | Interrupt |
