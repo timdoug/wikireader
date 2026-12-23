@@ -83,7 +83,13 @@
 #define _PAGE_IOREMAP		_PAGE_KERNEL
 
 #define VMALLOC_START		_AC(0xf0000000, UL)
+#ifdef CONFIG_HIGHMEM
+/* One Sv32 page table each for permanent and local highmem mappings. */
+#define PKMAP_BASE		(C33_FDT_VIRT - 2 * PGDIR_SIZE)
+#define VMALLOC_END		PKMAP_BASE
+#else
 #define VMALLOC_END		C33_FDT_VIRT
+#endif
 
 #ifndef __ASSEMBLY__
 #include <linux/mm_types.h>

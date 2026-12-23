@@ -92,6 +92,14 @@ config C33_MMU
 	  at 0x80000000 and does not boot on a C33 PE, so a WikiReader kernel
 	  is built with this off. Existing FDPIC programs run unchanged.
 
+config HIGHMEM
+	bool "High memory support"
+	depends on C33_MMU
+	select KMAP_LOCAL
+	help
+	  Use RAM above the 1792 MiB linear mapping for user pages and
+	  the page cache. Each process keeps its 2 GiB user address space.
+
 config C33_WIKIREADER
 	bool "Openmoko WikiReader"
 	default y

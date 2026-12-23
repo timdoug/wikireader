@@ -208,11 +208,8 @@ void __init setup_arch(char **cmdline_p)
 	 * added it to memblock. The built-in WikiReader tree omits /memory:
 	 * the address configuration in the SDRAM controller gives the size.
 	 */
-#ifdef CONFIG_MMU
-	/*
-	 * Lowmem is what the direct map from PAGE_OFFSET reaches below the
-	 * vmalloc area; memory above it is not used.
-	 */
+#if defined(CONFIG_MMU) && !defined(CONFIG_HIGHMEM)
+	/* Without highmem only the linear map below vmalloc is usable. */
 	memblock_remove(__pa(VMALLOC_START), -__pa(VMALLOC_START));
 #endif
 	if (memblock_phys_mem_size())
@@ -234,6 +231,11 @@ void __init setup_arch(char **cmdline_p)
 	memblock_reserve(CONFIG_PHYSICAL_START,
 			 memory_start - CONFIG_PHYSICAL_START);
 #ifdef CONFIG_MMU
+	/* Early allocations need a permanent kernel mapping. */
+	min_low_pfn = PFN_DOWN(CONFIG_PHYSICAL_START);
+	max_pfn = PFN_DOWN(memory_end);
+	max_low_pfn = min(max_pfn, PFN_DOWN(__pa(VMALLOC_START)));
+	memblock_set_current_limit(PFN_PHYS(max_low_pfn));
 	if (c33_boot_fdt)
 		memblock_reserve(c33_boot_fdt_pa, fdt_totalsize(c33_boot_fdt));
 #else
@@ -275,9 +277,6 @@ void __init setup_arch(char **cmdline_p)
 	parse_early_param();
 
 #ifdef CONFIG_MMU
-	/* Lowmem is mapped before anything is allocated from it. */
-	min_low_pfn = PFN_DOWN(CONFIG_PHYSICAL_START);
-	max_pfn = max_low_pfn = PFN_DOWN(memory_end);
 	paging_init();
 #endif
 

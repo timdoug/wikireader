@@ -566,9 +566,17 @@ one:
 
 - page tables in the Sv32 format, the generic ASID allocator, and
   software A/D handling (section 5.6)
-- `PAGE_OFFSET = 0x80000000`: the KV260's physical DDR at 0x10000000 is
-  direct-mapped, lowmem only (about 1.75 GiB), vmalloc and fixmap above it.
-  HIGHMEM is deferred until a measured build is short of memory.
+- The linear map at `PAGE_OFFSET = 0x80000000` maps up to 1,792 MiB of
+  DDR starting at physical `0x10000000`. It ends at `VMALLOC_START`
+  (`0xf0000000`). The KV260 MMU configuration enables `CONFIG_HIGHMEM`
+  so Linux can allocate the rest to user pages and the page cache.
+  The physical split falls at `0x80000000`. Kernel allocations and
+  page tables stay in low memory.
+- Above vmalloc, two shared Sv32 tables cover permanent highmem mappings
+  at `0xfe000000` and local mappings below the boot tree at `0xfe800000`.
+  Local unmap invalidates the slot's TLB entry. The caches use physical
+  addresses, so aliases don't need a cache flush. Reads and writes through
+  `/dev/mem` map the current RAM page temporarily, including high pages.
 - user space 0x00000000-0x7fffffff, page 0 unmapped
 - exception entry on SSP with the user SP read from `%usp`, replacing the
   stack checks and return shim in `irq-entry.S`

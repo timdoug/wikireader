@@ -4,7 +4,9 @@
  * extended C33 core (kv260/MMU.md).
  */
 #include <linux/extable.h>
+#include <linux/highmem.h>
 #include <linux/init.h>
+#include <linux/io.h>
 #include <linux/memblock.h>
 #include <linux/mm.h>
 #include <linux/mman.h>
@@ -51,7 +53,7 @@ DECLARE_VM_GET_PAGE_PROT
  * head.S mapped the kernel image twice, at its physical address to turn
  * translation on and at PAGE_OFFSET, plus the I/O and device tree windows.
  * Here lowmem is mapped in megapages, the identity map is dropped, and
- * every second-level table of the vmalloc area is allocated, so that the
+ * the vmalloc and kmap page tables are allocated, so that the
  * kernel half of swapper_pg_dir never changes after boot and pgd_alloc()
  * copies it once.
  */
@@ -62,25 +64,46 @@ void __init paging_init(void)
 	u64 i;
 
 	for_each_mem_range(i, &start, &end)
-		for (pa = ALIGN_DOWN(start, PGDIR_SIZE); pa < end;
+		for (pa = ALIGN_DOWN(start, PGDIR_SIZE);
+		     pa < end && pa < PFN_PHYS(max_low_pfn);
 		     pa += PGDIR_SIZE)
 			swapper_pg_dir[pgd_index((unsigned long)__va(pa))] =
 				__pgd((PFN_DOWN(pa) << _PAGE_PFN_SHIFT) |
 				      _PAGE_KERNEL | _PAGE_EXEC);
 
-	high_memory = __va(memory_end);
+	high_memory = __va(PFN_PHYS(max_low_pfn));
 	memset(swapper_pg_dir, 0, USER_PTRS_PER_PGD * sizeof(pgd_t));
 	c33_tlbi_all();
 
-	for (va = VMALLOC_START; va < VMALLOC_END; va += PGDIR_SIZE) {
+	for (va = VMALLOC_START; va < C33_FDT_VIRT; va += PGDIR_SIZE) {
 		pte_t *pte = memblock_alloc_or_panic(PAGE_SIZE, PAGE_SIZE);
 
+#ifdef CONFIG_HIGHMEM
+		if (va == PKMAP_BASE)
+			pkmap_page_table = pte;
+#endif
 		swapper_pg_dir[pgd_index(va)] =
 			__pgd((virt_to_pfn(pte) << _PAGE_PFN_SHIFT) |
 			      _PAGE_KERNEL_TABLE);
 	}
 	c33_tlbi_all();
 }
+
+#ifdef CONFIG_HIGHMEM
+void *xlate_dev_mem_ptr(phys_addr_t addr)
+{
+	unsigned long pfn = PHYS_PFN(addr);
+
+	if (!pfn_valid(pfn))
+		return NULL;
+	return kmap_local_page(pfn_to_page(pfn)) + offset_in_page(addr);
+}
+
+void unxlate_dev_mem_ptr(phys_addr_t addr, void *ptr)
+{
+	kunmap_local(ptr);
+}
+#endif
 
 void local_flush_tlb_range(struct vm_area_struct *vma, unsigned long start,
 			   unsigned long end)
