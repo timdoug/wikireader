@@ -1,0 +1,43 @@
+Subject: [PATCH] mm: allow a lowmem fast path for file and tmpfs pages
+
+On a non-NUMA machine an architecture can prefer direct access to
+file data while the normal zone has plenty of free pages. Make the
+first attempt without reclaim or reserves. The ordinary allocation
+remains available with its original flags on every failure. Use the
+same policy for tmpfs, including its shared memory files.
+
+diff --git a/include/linux/pagemap.h b/include/linux/pagemap.h
+--- a/include/linux/pagemap.h
++++ b/include/linux/pagemap.h
+@@ -652,6 +652,17 @@ struct folio *filemap_alloc_folio_noprof(gfp_t gfp, unsigned int order,
+ static inline struct folio *filemap_alloc_folio_noprof(gfp_t gfp, unsigned int order,
+ 		struct mempolicy *policy)
+ {
++#ifdef arch_prefer_lowmem_cache
++	if (!order && (gfp & (__GFP_HIGHMEM | __GFP_NOFAIL)) == __GFP_HIGHMEM &&
++	    arch_prefer_lowmem_cache()) {
++		gfp_t fast = (gfp & ~(__GFP_HIGHMEM | __GFP_RECLAIM)) |
++			     __GFP_NOWARN | __GFP_NOMEMALLOC;
++		struct folio *folio = folio_alloc_noprof(fast, 0);
++
++		if (folio)
++			return folio;
++	}
++#endif
+ 	return folio_alloc_noprof(gfp, order);
+ }
+ #endif
+diff --git a/mm/shmem.c b/mm/shmem.c
+--- a/mm/shmem.c
++++ b/mm/shmem.c
+@@ -2203,6 +2203,10 @@ static struct folio *shmem_alloc_folio(gfp_t gfp, int order,
+ 	pgoff_t ilx;
+ 	struct folio *folio;
+ 
++#ifdef arch_prefer_lowmem_cache
++	if (!IS_ENABLED(CONFIG_NUMA))
++		return filemap_alloc_folio(gfp, order, NULL);
++#endif
+ 	mpol = shmem_get_pgoff_policy(info, index, order, &ilx);
+ 	folio = folio_alloc_mpol(gfp, order, mpol, ilx, numa_node_id());
+ 	mpol_cond_put(mpol);

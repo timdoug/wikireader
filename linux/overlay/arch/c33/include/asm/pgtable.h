@@ -84,6 +84,9 @@
 
 #define VMALLOC_START		_AC(0xf0000000, UL)
 #ifdef CONFIG_HIGHMEM
+#define arch_prefer_lowmem_cache arch_prefer_lowmem_cache
+bool arch_prefer_lowmem_cache(void);
+
 /* One Sv32 page table each for permanent and local highmem mappings. */
 #define PKMAP_BASE		(C33_FDT_VIRT - 2 * PGDIR_SIZE)
 #define VMALLOC_END		PKMAP_BASE

@@ -21,3 +21,7 @@ patch may build on an earlier one. The directories say what each is:
   Patch 0052 lets C33 map fewer neighbouring pages on sparse faults in
   executable files. See the [mapping benchmarks](../musl/bench/README.md#mapping-executable-pages)
   for the tradeoff between sparse accesses and sequential scans.
+  Patch 0053 lets a highmem C33 kernel try directly mapped RAM for file
+  and tmpfs pages while over half the normal zone is free. This first
+  attempt skips reclaim and reserves. The original allocation is the
+  fallback, and anonymous mappings still use high memory first.

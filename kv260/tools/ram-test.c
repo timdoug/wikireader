@@ -3,11 +3,14 @@
  * actually backs user pages with the top of the guest DDR window. */
 #include <arpa/inet.h>
 #include <fcntl.h>
+#include <linux/magic.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/mman.h>
 #include <sys/sysinfo.h>
+#include <sys/vfs.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -105,6 +108,71 @@ static unsigned int check(unsigned int mib, unsigned int remaining, unsigned int
 	return high;
 }
 
+/* Populate an unlinked tmpfs file through shared mappings. Its pages
+ * outlive each mapping. Verify both ends through new mappings and check
+ * that the file I/O path sees the same bytes in both zones.
+ */
+static void mixed_tmpfs(unsigned int mib, unsigned int size)
+{
+	char name[] = "/tmp/ram-test-XXXXXX";
+	struct statfs fs;
+	unsigned int high = 0;
+	int fd = mkstemp(name);
+
+	if (fd < 0 || unlink(name) || fstatfs(fd, &fs))
+		fail("open tmpfs file");
+	if (fs.f_type != TMPFS_MAGIC || (uint64_t)fs.f_bavail * fs.f_bsize / MIB < size + 8) {
+		fputs("Need a tmpfs at /tmp with enough free space\n", stderr);
+		exit(1);
+	}
+	if (ftruncate(fd, (off_t)size * MIB))
+		fail("ftruncate");
+	for (int pass = 0; pass < 2; pass++) {
+		for (unsigned int pos = 0; pos < size; ) {
+			unsigned int chunk = size - pos > 32 ? 32 : size - pos;
+			unsigned int pages = chunk * (MIB / PAGE);
+			off_t off = (off_t)pos * MIB;
+			page_t *p = mmap(NULL, chunk * MIB, PROT_READ | PROT_WRITE,
+					 MAP_SHARED, fd, off);
+			uint32_t tag = 0x43210000 + pos * (MIB / PAGE), word;
+
+			if (p == MAP_FAILED)
+				fail("mmap tmpfs");
+			for (unsigned int i = 0; i < pages; i++) {
+				if (!pass) {
+					p[i][0] = tag + i;
+					p[i][PAGE / 4 - 1] = ~(tag + i);
+				} else if (p[i][0] != tag + i || p[i][PAGE / 4 - 1] != ~(tag + i)) {
+					fprintf(stderr, "tmpfs mismatch at %u MiB + page %u\n", pos, i);
+					exit(1);
+				}
+			}
+			if (!pass) {
+				high += frames(p, pages, mib);
+				if (pwrite(fd, &tag, sizeof(tag), off + 4) != sizeof(tag))
+					fail("pwrite tmpfs");
+			} else {
+				if (pread(fd, &word, sizeof(word), off) != sizeof(word))
+					fail("pread tmpfs");
+				if (word != tag || p[0][1] != tag) {
+					fputs("tmpfs I/O mismatch\n", stderr);
+					exit(1);
+				}
+			}
+			if (munmap((void *)p, chunk * MIB))
+				fail("munmap tmpfs");
+			pos += chunk;
+		}
+	}
+	close(fd);
+	unsigned int total = size * (MIB / PAGE);
+	printf("tmpfs: %u low pages, %u high pages\n", total - high, high);
+	if (!high || high == total) {
+		fputs("The file didn't span both memory zones\n", stderr);
+		exit(1);
+	}
+}
+
 int main(int argc, char **argv)
 {
 	unsigned int mib = argc > 1 ? parse_mib(argv[1]) : 0;
@@ -113,8 +181,9 @@ int main(int argc, char **argv)
 	uint32_t reg[2];
 	int fd;
 
-	if (argc != 3 || mib < 64 || !size || size > mib - 48) {
-		fprintf(stderr, "usage: %s GUEST_MiB TEST_MiB\n", argv[0]);
+	if ((argc != 3 && (argc != 4 || strcmp(argv[3], "--mixed-tmpfs"))) ||
+	    mib < 64 || !size || size > mib - 48) {
+		fprintf(stderr, "usage: %s GUEST_MiB TEST_MiB [--mixed-tmpfs]\n", argv[0]);
 		return 2;
 	}
 	fd = open("/proc/device-tree/memory@10000000/reg", O_RDONLY);
@@ -139,7 +208,9 @@ int main(int argc, char **argv)
 		fputs("Insufficient free RAM for this test\n", stderr);
 		return 1;
 	}
-	if (!check(mib, size, 0) && info.freehigh) {
+	if (argc == 4) {
+		mixed_tmpfs(mib, size);
+	} else if (!check(mib, size, 0) && info.freehigh) {
 		fputs("First mapping didn't exercise available high memory\n", stderr);
 		return 1;
 	}

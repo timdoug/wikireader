@@ -627,8 +627,10 @@ test, a second mapping of the page's frame from `/proc/self/pagemap`.
 `wremu-kv260 -m MIB` sets the size of simulated DDR, the boot tree's
 memory range and location, and the framebuffer. Without `-m` it keeps
 the original 2 GiB machine and the memory ranges in the supplied tree.
-The test runners pass `--ram MIB` through to either simulator. The
-board driver sets the size on hardware.
+The test runners pass `--ram MIB` through to either simulator. Use
+`--core-time` with `guest-run.py` for timing comparisons in wremu so
+the guest's timers count simulated clocks. The board driver sets the
+size on hardware.
 
 The MMU kernel uses the first 1,792 MiB for its direct map. With
 `CONFIG_HIGHMEM`, user pages and the page cache can also use the rest.
@@ -643,22 +645,60 @@ processes at once. It checks physical frame numbers via pagemap and
 reads back the first and last word of each 4 KiB page. The test leaves
 space for the kernel and refuses to run if free memory is tight.
 
+`--mixed-tmpfs` checks a different path. It writes an unlinked file in
+32 MiB shared mappings, checks the location of every page, remaps the
+file and verifies the data. It also checks that `pread` and `pwrite`
+agree with the mappings. It requires a tmpfs on `/tmp` and fails if
+the file doesn't exercise both memory zones.
+
 ```sh
 # Build with the ELF toolchain in the build VM.
 c33mmu-linux-musl-gcc -O2 -Wall -Wextra -o linux/artifacts/kv260-mmu/ram-test \
     kv260/tools/ram-test.c
 
-# On the host, use a disposable copy of the console image.
+# On the host, use the HIGHMEM kernel and a copy of the console image.
 make -C emulator wremu-kv260
 A=linux/artifacts/kv260-mmu
 python3 kv260/tools/guest-run.py --disk "$A/linux.img" --ram 3072 \
+    --kernel "$A/vmlinux" --dtb "$A/kv260.dtb" \
     --install "$A/ram-test:/ram-test" --fast-poweroff --timeout 1800 \
+    '/ram-test 3072 1152 --mixed-tmpfs' \
     '/ram-test 3072 2944'
 ```
 
 With the ELF image, the software emulator passed a 1,920 MiB test
 at 2 GiB and a 2,944 MiB test at 3 GiB. The latter held 753,664
-pages across eight processes. These are simulated guest results.
+pages across eight processes. The KV260 passed the same 2,944 MiB
+test at 190 MHz.
+
+#### File copies with high memory
+
+Every access to a highmem file page from the kernel needs a temporary
+mapping. With patch 0053, file cache and tmpfs allocations of one page
+first try directly mapped memory while over half the normal zone is free.
+That attempt skips reclaim and emergency reserves. The usual allocator
+can still use high memory. Anonymous pages continue to prefer high
+memory. On the board the 1,152 MiB tmpfs test used 224,104 low pages
+and 70,808 high pages.
+
+For `linux/musl/bench/copy-bench.c --usercopy`, the 3 GiB fabric model
+counted 41,541 page-table walks before this change and 4,625 after.
+Clocks for the command fell from 10,691,711 to 10,056,906. On the
+190 MHz board we booted the original 3 GiB kernel, the revised kernel
+twice and the original kernel again on copies of the same disk. Each
+boot ran the benchmark three times. These are median batch times for
+`/tmp` on tmpfs, in microseconds.
+
+| Operation | Original 3 GiB | Revised 3 GiB |
+| --- | ---: | ---: |
+| 8 aligned writes of 4 KiB | 173.8 | 156.3 |
+| 8 aligned reads of 4 KiB | 142.3 | 119.1 |
+| 256 writes of 128 B from user offset 1 | 4,022 | 3,577 |
+| 256 reads of 128 B to user offset 1 | 3,213 | 2,829 |
+
+In the same runs, 32 aligned 4 KiB `memcpy` calls took 117.6 and
+117.2 microseconds. Direct disk I/O bypasses the page cache. Its batch
+times ranged from 0.2% to 2.2% higher over two runs of each kernel.
 
 ### X11 tests
 
