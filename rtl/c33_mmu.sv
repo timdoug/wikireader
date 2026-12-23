@@ -188,8 +188,13 @@ module c33_mmu #(
                      W_COMMIT = 5;
     reg [2:0] walk;
     reg walk_data, walk_store, walk_fill_ok, walk_record_ok, walk_global;
-    reg [31:0] walk_va;
-    reg [31:0] walk_addr;
+    // Capture both possible miss addresses while idle. The match on
+    // the data port then selects one registered bit, without driving
+    // every bit of the page-table address on the same cycle.
+    reg [19:0] walk_d_vpn, walk_i_vpn, walk_table;
+    wire [19:0] walk_vpn = walk_data ? walk_d_vpn : walk_i_vpn;
+    wire [9:0] walk_index = walk == W_ROOT ? walk_vpn[19:10] : walk_vpn[9:0];
+    wire [31:0] walk_addr = {walk_table, walk_index, 2'b0};
     wire walking = walk != W_IDLE;
 
     // Core requests go out while the walker is idle. The walker reads only
@@ -300,7 +305,7 @@ module c33_mmu #(
     wire u_put = tlb_fill ? walk_data : u_fill;
     wire u_slot = tlb_fill ? walk_store : u_store;
     wire [48:0] u_new = tlb_fill ?
-        {walk_va[31:12], root_response, walk_ppn, walk_flags} : {d_addr[31:12], d_entry};
+        {walk_vpn, root_response, walk_ppn, walk_flags} : {d_addr[31:12], d_entry};
     always @(posedge clk)
         if (!reset && u_put)
             u_entry[u_slot] <= u_new;
@@ -325,8 +330,9 @@ module c33_mmu #(
             walk_global <= 0;
             pte <= 0;
             root_response <= 0;
-            walk_va <= 0;
-            walk_addr <= 0;
+            walk_d_vpn <= 0;
+            walk_i_vpn <= 0;
+            walk_table <= 0;
             core_out <= 0;
             ifault_valid <= 0;
             dfault_valid <= 0;
@@ -362,15 +368,17 @@ module c33_mmu #(
                 core_out <= 0;
 
             case (walk)
-                W_IDLE: if (d_wants_walk || i_wants_walk) begin
-                    walk <= W_ROOT;
+                W_IDLE: begin
                     walk_data <= d_wants_walk;
                     walk_store <= u_store;
-                    walk_va <= d_wants_walk ? d_addr : {if_vpn, 12'b0};
-                    walk_addr <= {ptbr[31:12], 12'b0} +
-                                 {20'b0, d_wants_walk ? d_addr[31:22] : if_vpn[19:10], 2'b0};
-                    walk_fill_ok <= 1;
-                    walk_record_ok <= 1;
+                    walk_d_vpn <= d_addr[31:12];
+                    walk_i_vpn <= if_vpn;
+                    walk_table <= ptbr[31:12];
+                    if (d_wants_walk || i_wants_walk) begin
+                        walk <= W_ROOT;
+                        walk_fill_ok <= 1;
+                        walk_record_ok <= 1;
+                    end
                 end
                 W_ROOT: if (walk_send && !m_d_busy) walk <= W_ROOT_WAIT;
                 W_LEAF: if (walk_send && !m_d_busy) walk <= W_LEAF_WAIT;
@@ -378,7 +386,7 @@ module c33_mmu #(
                     if (walk == W_ROOT_WAIT && root_table) begin
                         walk <= W_LEAF;
                         walk_global <= m_d_rdata[5];
-                        walk_addr <= {m_d_rdata[29:10], walk_va[21:12], 2'b0};
+                        walk_table <= m_d_rdata[29:10];
                     end else begin
                         pte <= m_d_rdata;
                         root_response <= walk == W_ROOT_WAIT;
@@ -391,29 +399,29 @@ module c33_mmu #(
             if (walk_done && walk_cause != 0 && walk_record_ok) begin
                 if (walk_data) begin
                     dfault_valid <= 1;
-                    dfault_vpn <= walk_va[31:12];
+                    dfault_vpn <= walk_vpn;
                     dfault_cause <= walk_cause;
                 end else begin
                     ifault_valid <= 1;
-                    ifault_vpn <= walk_va[31:12];
+                    ifault_vpn <= walk_vpn;
                     ifault_cause <= walk_cause;
                 end
             end
             if (tlb_fill) begin
-                if (dfault_valid && match_vpn(dfault_vpn, walk_va[31:12], root_response))
+                if (dfault_valid && match_vpn(dfault_vpn, walk_vpn, root_response))
                     dfault_valid <= 0;
-                if (ifault_valid && match_vpn(ifault_vpn, walk_va[31:12], root_response))
+                if (ifault_valid && match_vpn(ifault_vpn, walk_vpn, root_response))
                     ifault_valid <= 0;
                 // Forward the entry to the requesting port. The commit
                 // cycle takes the place of its shared TLB lookup.
                 u_live <= walk_data ? (walk_store ? 2'b10 : 2'b01) : 2'b00;
                 iu_valid <= !walk_data;
                 if (!walk_data) begin
-                    iu_vpn <= walk_va[31:12];
+                    iu_vpn <= walk_vpn;
                     {iu_mega, iu_ppn, iu_flags} <= {root_response, walk_ppn, walk_flags};
                 end
                 tlb_valid[tlb_next] <= 1;
-                tlb_vpn[tlb_next] <= walk_va[31:12];
+                tlb_vpn[tlb_next] <= walk_vpn;
                 tlb_mega[tlb_next] <= root_response;
                 tlb_global[tlb_next] <= walk_flags[5];
                 tlb_asid[tlb_next] <= asid;
