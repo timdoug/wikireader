@@ -21,6 +21,7 @@
     (!((x) & EF_C33_FDPIC) && ((x) >> EF_C33_CORE_SHIFT) == EF_C33_CORE_MMU)
 
 #define HAVE_ELF_CORE_DUMP      1
+#define HAVE_ELF_HWCAP          1
 
 /* linux/arch/c33/include/uapi/asm/elf.h: one word of pt_regs each. */
 typedef struct target_elf_gregset_t {

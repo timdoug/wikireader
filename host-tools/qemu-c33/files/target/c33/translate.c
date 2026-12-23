@@ -584,7 +584,7 @@ static void do_read_sreg(DisasContext *dc, unsigned reg, TCGv_i32 rd)
 /* ---- the extended core's own instructions ------------------------------ */
 
 /*
- * fence, tlbi, ll.w and sc.w, in encodings the PE core leaves undefined
+ * fence, tlbi, ll.w, sc.w and align1/2/3, in encodings the PE leaves undefined
  * (kv260/MMU.md 5.7, 7, 8). Returns false for any other undefined word.
  */
 static bool do_ext_insn(DisasContext *dc)
@@ -606,6 +606,13 @@ static bool do_ext_insn(DisasContext *dc)
         } else {
             gen_privilege(dc);                          /* tlbi */
         }
+        return true;
+    }
+    if ((insn & 0xfc10) == 0x0410 && (insn & 0xff00) != 0x0500) {
+        unsigned n = (insn >> 8) & 3;
+
+        /* align1/2/3 %rx,%ry selects four consecutive bytes. */
+        tcg_gen_extract2_i32(cpu_r[rx], cpu_r[rx], cpu_r[ry], (n ? n : 1) * 8);
         return true;
     }
     if ((insn & 0xff00) == 0xaf00) {                    /* ll.w %rx,[%ry] */

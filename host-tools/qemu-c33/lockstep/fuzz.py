@@ -237,6 +237,12 @@ class Generator:
             self.emit(self.enc.one(cond + "_D", "I", [3]), slot,
                       self.simple())
 
+    def align(self):
+        opcode = self.rng.choice([0x0400, 0x0600, 0x0700])
+        rs = self.rng.randrange(1, 16, 2)
+        rd = self.rng.choice(WRITABLE)
+        self.emit(opcode | (rs << 4) | rd, comment="align")
+
     def atomic(self):
         r = self.rng.random()
         rx = self.rng.choice(WRITABLE)
@@ -253,7 +259,7 @@ class Generator:
         kinds = [(self.alu_rr, 30), (self.alu_ri, 20), (self.memory_base, 10),
                  (self.memory_sp, 8), (self.bit, 5), (self.sreg, 6),
                  (self.psr, 4), (self.stack, 4), (self.branch, 8),
-                 (self.atomic, 5)]
+                 (self.atomic, 5), (self.align, 4)]
         funcs = [k for k, _ in kinds]
         weights = [w for _, w in kinds]
         for _ in range(count):
