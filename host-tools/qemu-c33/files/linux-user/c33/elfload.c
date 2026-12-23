@@ -13,7 +13,7 @@ const char *get_elf_cpu_model(uint32_t eflags)
 
 abi_ulong get_elf_hwcap(CPUState *cs)
 {
-    return 1; /* HWCAP_C33_ALIGN */
+    return 3; /* HWCAP_C33_ALIGN | HWCAP_C33_FILL */
 }
 
 /* The layout of struct pt_regs, which a core dump copies whole. */

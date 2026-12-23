@@ -36,9 +36,10 @@ branch the slot instruction with the slot's own prefixes. A fault in the slot of
 so a unit restarts whole, which is what the kernel does. A misaligned
 halfword or word access raises `SIGBUS`; `ll.w`/`sc.w` are a
 compare-and-swap against the value `ll.w` read, the reservation being the
-16-byte line. The emulator advertises `HWCAP_C33_ALIGN` in `AT_HWCAP`
-and supports `align1`, `align2` and `align3` (section 8.2 of
-`kv260/MMU.md`).
+16-byte line. The emulator advertises `HWCAP_C33_ALIGN` and
+`HWCAP_C33_FILL` in `AT_HWCAP` for `align1`, `align2`, `align3`
+and `fill.w` (sections 8.2 and 8.3 of `kv260/MMU.md`). The first
+word of a fill checks the 16-byte alignment of the whole store.
 
 User mode raises what the kernel turns into signals: `int 0` is the
 system call (number in `%r4`, arguments `%r6`-`%r11`), `int 3` is
@@ -80,7 +81,7 @@ builds a program of random instructions, drawn from every valid encoding
 of wremu's tables: ext prefixes, register and immediate arithmetic, loads
 and stores on a buffer and the stack, bit operations, special registers,
 flag writes, pushes and pops, delayed and undelayed branches with their
-slots, byte alignment, `ll.w`, `sc.w` and `fence`. Under the plugin, each unit is
+slots, byte alignment, `fill.w`, `ll.w`, `sc.w` and `fence`. Under the plugin, each unit is
 compared.
 
 ## glibc's testsuite

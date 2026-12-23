@@ -584,7 +584,7 @@ static void do_read_sreg(DisasContext *dc, unsigned reg, TCGv_i32 rd)
 /* ---- the extended core's own instructions ------------------------------ */
 
 /*
- * fence, tlbi, ll.w, sc.w and align1/2/3, in encodings the PE leaves undefined
+ * fence, tlbi, ll.w, sc.w, align1/2/3 and fill.w in unused PE encodings
  * (kv260/MMU.md 5.7, 7, 8). Returns false for any other undefined word.
  */
 static bool do_ext_insn(DisasContext *dc)
@@ -613,6 +613,17 @@ static bool do_ext_insn(DisasContext *dc)
 
         /* align1/2/3 %rx,%ry selects four consecutive bytes. */
         tcg_gen_extract2_i32(cpu_r[rx], cpu_r[rx], cpu_r[ry], (n ? n : 1) * 8);
+        return true;
+    }
+    if ((insn & 0xffe0) == 0xbf60) {                    /* fill.w [%ry]+,%rx */
+        /* An aligned line fits in one target page. Check the stronger
+         * alignment on the first word and allow an aliased base. */
+        tcg_gen_qemu_st_i32(cpu_r[rx], cpu_r[ry], MMU_USER_IDX,
+                            MO_LEUL | MO_ALIGN_16);
+        for (unsigned off = 4; off < 16; off += 4) {
+            gen_store(gen_addr(cpu_r[ry], off), cpu_r[rx], 4);
+        }
+        tcg_gen_addi_i32(cpu_r[ry], cpu_r[ry], 16);
         return true;
     }
     if ((insn & 0xff00) == 0xaf00) {                    /* ll.w %rx,[%ry] */
