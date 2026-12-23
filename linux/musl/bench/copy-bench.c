@@ -25,6 +25,11 @@ static void run(const char *name, enum operation op, size_t n, unsigned offset)
 	unsigned long long best = ~0ULL;
 	const unsigned reps = 131072 / n;
 
+	if (op == PIPE) {
+		dst += offset;
+		for (size_t i = 0; i < n; i++) src[i] = i * 17 + (i >> 8);
+		memset(dst, 0, n);
+	}
 	for (unsigned sample = 0; sample < 4; sample++) {
 		unsigned long long start = now();
 		for (unsigned i = 0; i < reps; i++) {
@@ -44,6 +49,7 @@ static void run(const char *name, enum operation op, size_t n, unsigned offset)
 		unsigned long long elapsed = now() - start;
 		if (sample && elapsed < best) best = elapsed;
 	}
+	if (op == PIPE && memcmp(src, dst, n)) exit(1);
 	printf("copy-bench %s %u B, %u calls, %llu ns\n", name, (unsigned)n, reps, best);
 }
 
@@ -67,5 +73,6 @@ int main(int argc, char **argv)
 	run("memset", SET, 4096, 0);
 	run("zero", ZERO, 4096, 0);
 	run("pipe", PIPE, 4096, 0);
+	run("pipe+1", PIPE, 4096, 1);
 	return 0;
 }

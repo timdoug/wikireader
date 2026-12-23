@@ -23,11 +23,20 @@ or `--kernel path/to/vmlinux` before the command. Use a C33 MMU musl
 library matching the image's ABI. The loader is a symlink to this file.
 
 Each row reports the shortest guest monotonic time of three 128 KiB
-samples after one warmup. The same buffers are reused. The pipe row
+samples after one warmup. The same buffers are reused. Each pipe row
 writes 128 KiB and reads it back in 4 KiB chunks, including syscall time.
+The second uses buffers one byte past a word boundary for both syscalls.
+Each checks the final buffer outside the timed loop.
 The zero row reads /dev/zero. Times include loop and call overhead.
 The default wremu-kv260 is useful for checking execution, but its wall
 clock doesn't measure FPGA performance.
+
+Build `vm-bench.c` with the same flags to measure the MMU kernel's
+page clearing and copying. It writes one byte per page of a fresh 1 MiB
+anonymous mapping, then forks and times the child's first write to each
+shared page. The child checks that the other end of each page survived,
+and the parent verifies that its mapping stayed private. The times exclude
+the fork and checks and use the same warmup and sample counts.
 
 For a correctness check, build `linux/musl/tests/copy-test.c` with the
 same flags and run it in place of the benchmark. It checks the returned
