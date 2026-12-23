@@ -14,7 +14,7 @@
 // ahead into a buffer outside the cache when the cache doesn't hold it.
 // A fetch miss on that line is filled from the buffer.
 // KV260 Linux shares the buffer with data loads. After a data miss it
-// fetches the next 16 bytes within the same 64-byte L2 line. Stores
+// fetches the next 16 bytes within the same 128-byte L2 pair. Stores
 // cancel a matching read-ahead from either port.
 //
 // The display reads a row of the guest image as two lines straight from
@@ -120,8 +120,8 @@ module primer_ddr3_cache #(
     // Page offsets suffice for a direction hint. Always construct
     // the speculative address from the actual fill and check its tag.
     wire backward = last_valid && last_data == next_line[7:0];
-    wire can_prefetch = backward ? (|fill_line[1:0]) : !(&fill_line[1:0]);
-    wire [1:0] next_subline = backward ? fill_line[1:0] - 2'd1 : next_line[1:0];
+    wire can_prefetch = backward ? (|fill_line[2:0]) : !(&fill_line[2:0]);
+    wire [2:0] next_subline = backward ? fill_line[2:0] - 1'b1 : next_line[2:0];
     reg b_pending, b_write, b_copy, b_window;
     reg [1:0] b_state, b_size;
     reg [LINE_BITS+3:0] b_addr;
@@ -340,7 +340,7 @@ module primer_ddr3_cache #(
     // A data fill owns the port through E_WRITE. With one clock the
     // mailbox can start the next read as the current line enters RAM.
     // Otherwise queue it for the normal arbitration in E_SETTLE.
-    wire [LINE_BITS-1:0] data_next = {fill_line[LINE_BITS-1:2], next_subline};
+    wire [LINE_BITS-1:0] data_next = {fill_line[LINE_BITS-1:3], next_subline};
     wire plan_ahead = DATA_PREFETCH && fill_write && fill_for_data &&
                       ahead_state != P_FLIGHT && can_prefetch;
     wire launch_ahead = SAME_CLOCK && plan_ahead && mailbox_available &&
@@ -535,8 +535,8 @@ module primer_ddr3_cache #(
                 ahead_line <= next_line;
             end
             // An L2 hit can arrive while the core uses the current line.
-            // Stay inside the line so a speculative read can't miss in
-            // the next L2 set or cross the end of guest RAM.
+            // The KV260 fills aligned pairs of L2 lines. Stay within
+            // the pair so read ahead can't cross a page or RAM's end.
             if (DATA_PREFETCH && engine == E_WRITE && fill_for_data) begin
                 last_data <= fill_line[7:0];
                 last_valid <= 1;

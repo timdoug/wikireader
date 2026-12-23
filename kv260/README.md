@@ -897,6 +897,19 @@ visible to the display controller when Xorg calls `drmModeDirtyFB`.
 All six round trips preserved all 582,800 client pixels. These tests
 don't measure the monitor's refresh or physical input latency.
 
+On the same board, changing to the 2 MiB L2 and read ahead gave
+3.41–3.42 ms for the full-screen direct copy and 2.69 ms and 3.12–3.14 ms
+for the two browser-sized copies. These are two boots with the same C33
+kernel, X server and display mode as above. A 1.5 MiB DMA read through
+the ARM window took 3.87–3.94 ms with 64 KiB requests. The display
+controller still reads scanout memory independently.
+
+Three more Dillo round trips gave 71–72 large damage calls during each
+125 Hz return drag and a last position update 8.5–10.6 ms after release.
+The longest gap between position updates during those passes was 24.1 ms.
+All 582,800 client pixels matched on each return. The supplied drag test
+allows five pixels of frame offset for the title-bar grab and border.
+
 ### glibc
 
 `linux/toolchain-gnu.sh` builds the same ABI's toolchain with glibc 2.44
@@ -979,8 +992,8 @@ RTL in lockstep with the emulator's core.
 `rtl/kv260_c33_linux.sv` is the machine in the fabric: the extended core
 and the translation unit, the S1C33E07 blocks of `rtl/kv260_linux_io.sv`,
 the internal RAM in block RAM, a boot ROM (`rtl/linux_boot.S`), and the
-guest RAM in the PS DDR through the first-level cache of the Primer build
-and the second-level cache of the WikiReader build. Accesses to
+guest RAM in the PS DDR through the Primer's first-level cache and
+the KV260 second-level cache. Accesses to
 `0x00400000-0x004fffff` wait in a one-entry slot for the ARM, which serves
 the virtio devices and the power register with the code of `virtio/`. The
 ARM reaches guest RAM through a window port whose accesses pass through
@@ -992,11 +1005,27 @@ TX-ready and input-full stop either writer when its queue fills.
 `make -C kv260 test-console` checks the queues, interrupt events,
 clock gating and backpressure across pointer wraps.
 
+The Linux design uses a 128 KiB L1 and a 2 MiB L2 with four ways of
+8,192 sets. Each L2 line holds four 16-byte words. On sequential reads
+the L1 looks one word ahead within a 128-byte pair. The L2 recognizes
+forward and backward streams and reads the next 256 bytes into one of
+two alternating buffers in distributed RAM. It can issue this burst
+behind a demand read. Both requests have the same AXI ID and stay in
+one 4 KiB page. The WikiReader selects a 1 MiB L2 without these buffers.
+
+On a demand miss, a buffered pair can fill the cache while the other
+buffer receives the next burst. A resident copy wins and the extra line
+can't evict a dirty victim. Stores and writebacks invalidate matching
+pairs even if the read is still in flight. A registered write port and
+two-deep UltraRAM cascades keep the tag comparison off the RAM write
+enables. A new command targeting the word being written waits a clock.
+
 The ARM window at `0x400000000` spans 4 GiB. The driver maps only the
 assigned RAM. In linear mode the L2 adds the offset to a single DMA
 base. In block mode a table translates each 256 KiB guest block to
 an aligned 36-bit DMA address in either PS DDR bank. The block number
-is the L2 tag. The table lookup runs alongside a cache probe, or while
+includes the L2 tag and the upper set bit. The table lookup runs
+alongside a cache probe, or while
 reading a dirty victim for writeback. A cache hit still takes the same
 number of clocks.
 
@@ -1086,8 +1115,12 @@ The register tests also send write data before the address and read
 back consecutive registers at several widths. The test drives 4,096 writes
 to twelve lines that share an L2 set, checks the data against a byte
 model across evictions, and checks the write-through line in DDR.
-The testbench drives the
-machine's AXI ports directly, so these checks cover the window and registers.
+Both traversal directions must read a fresh page with 15 speculative
+bursts after the initial demand block. The test checks late replies,
+stores to prefetched data, dirty evictions, stalled addresses and the
+limit of two outstanding reads. `make -C kv260 test-l2` checks the AXI
+write queue and back-to-back masked writes and reads of the same word.
+The testbench drives the machine's AXI ports directly.
 The ARM interconnect is part of the Vivado block design.
 
 `make -C kv260 test-ram` runs a short C33 program from DDR. It writes
@@ -1197,6 +1230,15 @@ hold slack across 23,723 endpoints. It used 9,959 CLB LUTs, 5,532
 registers, 52.5 block RAM tiles, 33 UltraRAM blocks and four DSPs.
 The block map itself occupies eight RAMB36s. The design as a whole
 adds 26 LUTs and 4.5 block RAM tiles to the last column above.
+
+The 2 MiB L2 build kept the same clock, L1 and 3 GiB RAM map. It met
+timing at all 28,685 endpoints with +0.147 ns setup and +0.004 ns
+hold slack. All 30,899 routable nets were routed. The design uses
+11,354 CLB LUTs (9.69%), 5,758 registers, 68.5 block RAM tiles, all
+64 UltraRAMs and four DSPs. The L2 accounts for 2,642 LUTs, including
+164 used as memory. We also simulated a 256 KiB L1. It changed the
+full-screen copy from 3.51 to 3.52 ms and cut the four shell workloads
+by 0.9–1.9%, so the board keeps the 128 KiB L1.
 
 The 190 MHz board build at `920a4dd2` lets a load use the other L1
 RAM port while a copy writes its destination. A fetch can reuse the

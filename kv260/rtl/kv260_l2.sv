@@ -1,8 +1,8 @@
 // Second-level cache between the WikiReader cache's DDR3 application port
 // and an AXI4 master on a Zynq UltraScale+ S_AXI_HP port into the PS DDR.
 //
-// 1 MiB, four ways of 4096 sets of 64-byte lines, write-back with tree
-// pseudo-LRU replacement. The data lives in
+// Four ways of 64-byte lines, write-back with tree pseudo-LRU replacement.
+// 4096 sets give the WikiReader 1 MiB, 8192 give Linux 2 MiB. Data lives in
 // UltraRAM as 128-bit words, the size of the first-level cache's lines,
 // and the tags in block RAM, one word a set. Requests are taken one at a
 // time, which matches the first-level cache's single mailbox. The tags and
@@ -25,8 +25,8 @@
 // miss doesn't allocate a line. Memory then holds every store to the range, so
 // a reader of the PS DDR, such as the display controller scanning out a
 // framebuffer, sees the guest's stores without the cache. A store to the
-// range waits only for the address and data handshakes; a later fill
-// waits for every write response, as for a write-back.
+// range waits only for the address and data handshakes. Later DDR reads
+// wait for every write response, as for a write-back.
 //
 // Guest RAM is contiguous at ram_base or, on the Linux machine, backed
 // by a table of 256 KiB DMA blocks. The cache keeps its contents across a guest
@@ -35,7 +35,9 @@
 module kv260_l2 #(
     parameter integer ADDR_BITS = 49,
     // The cached range: 2^LINE_BITS lines of 16 bytes, 32 MiB by default.
-    parameter integer LINE_BITS = 21
+    parameter integer LINE_BITS = 21,
+    parameter integer SET_BITS = 12,
+    parameter bit READ_AHEAD = 0
 ) (
     input  wire                 clk, reset,
     input  wire [63:0]          ram_base,
@@ -104,9 +106,9 @@ module kv260_l2 #(
                      S_WB_SEND = 5, S_FILL_ADDR = 6, S_FILL_DATA = 7, S_FILL_DONE = 8;
     reg [3:0] state;
 
-    // A 64-byte set line holds four 16-byte lines, and 4096 sets leave
-    // LINE_BITS - 14 bits of tag.
-    localparam integer TAG_BITS = LINE_BITS - 14;
+    // Four 16-byte words per set in each way.
+    localparam integer WAY_INDEX = SET_BITS + 2;
+    localparam integer TAG_BITS = LINE_BITS - WAY_INDEX;
     localparam integer WAY_BITS = TAG_BITS + 2;
     localparam integer TAG_WORD = 3 + 4 * WAY_BITS;
     reg req_write;
@@ -114,8 +116,8 @@ module kv260_l2 #(
     reg [127:0] req_wdata;
     reg [15:0] req_strb;
     assign m_axi_wstrb = wt_send ? req_strb : 16'hffff;
-    wire [11:0] req_set = req_line[13:2];
-    wire [TAG_BITS-1:0] req_tag = req_line[LINE_BITS-1:14];
+    wire [SET_BITS-1:0] req_set = req_line[WAY_INDEX-1:2];
+    wire [TAG_BITS-1:0] req_tag = req_line[LINE_BITS-1:WAY_INDEX];
     wire [1:0] req_word = req_line[1:0];
     reg req_wt;
     // Consecutive descending offsets predict a backward stream. Even
@@ -124,19 +126,38 @@ module kv260_l2 #(
     reg backward;
     reg [7:0] preceding;
     wire pair_fill = !req_write && (!req_set[0] || backward) && ram_base[11:0] == 0;
-    assign m_axi_arlen = pair_fill ? 8'd7 : 8'd3;
     reg skip_half;
+
+    // Alternate two 256-byte stream buffers within the current 4 KiB
+    // page. Send the first read behind a demand pair and the next as
+    // we replay the first half of its predecessor. AXI responses share
+    // an ID, so the foreground always arrives before the speculation.
+    reg [7:0] following, previous;
+    reg ascending, repeated, trained;
+    reg ahead_busy, ahead_bank, replay;
+    reg [1:0] ahead_live [0:1];
+    reg [LINE_BITS-1:5] ahead_tag [0:1];
+    reg [3:0] ahead_beat;
+    (* ram_style = "distributed" *) reg [127:0] ahead_data [0:31];
+    wire [3:0] next_block = req_line[7:4] + (backward ? 4'hf : 4'd1);
+    wire same_page = backward ? (|req_line[7:4]) : !(&req_line[7:4]);
+    wire first_half = req_line[3] == backward;
+    wire predict = READ_AHEAD && pair_fill && same_page && (replay == first_half) &&
+                   (replay || (trained && (ascending || backward)));
+    wire use_ahead = READ_AHEAD && pair_fill && ahead_live[req_line[4]][req_line[3]] &&
+                     req_line[LINE_BITS-1:5] == ahead_tag[req_line[4]];
+    assign m_axi_arlen = ahead_busy ? 8'd15 : pair_fill ? 8'd7 : 8'd3;
 
     // ------------------------------------------------------------------
     // Tags: a word a set, {lru[2:0], way 3 .. way 0}, each way
     // {valid, dirty, tag}.
     // ------------------------------------------------------------------
-    reg [11:0] clear_set;
-    reg [11:0] tag_addr;
+    reg [SET_BITS-1:0] clear_set;
+    reg [SET_BITS-1:0] tag_addr;
     reg tag_we;
     reg [TAG_WORD-1:0] tag_din;
     reg [TAG_WORD-1:0] tag_q;
-    reg [TAG_WORD-1:0] tag_mem [0:4095];
+    (* ram_style = "block" *) reg [TAG_WORD-1:0] tag_mem [0:(1<<SET_BITS)-1];
     always @(posedge clk) begin
         if (tag_we)
             tag_mem[tag_addr] <= tag_din;
@@ -179,32 +200,53 @@ module kv260_l2 #(
     reg [TAG_BITS-1:0] victim_tag;
     reg [2:0] beat;
     reg [127:0] writeback [0:3];
-    reg [13:0] d_addr;
+    reg [WAY_INDEX-1:0] d_addr;
     reg [3:0] d_we;
     reg [15:0] d_strb;
     reg [127:0] d_din;
     wire [127:0] d_q [0:3];
+    // Register the write port on the larger cache. The tag comparison
+    // then ends at a flip-flop instead of driving a cascade of UltraRAMs.
+    // Back-to-back fill beats use distinct words. Only a fresh command
+    // on the clock after a store could read the address being updated.
+    reg [WAY_INDEX-1:0] wr_addr;
+    reg [3:0] wr_en;
+    reg [15:0] wr_strb;
+    reg [127:0] wr_data;
+    localparam PIPE_WRITE = SET_BITS > 12;
+    always @(posedge clk) begin
+        wr_addr <= d_addr;
+        wr_en <= reset ? 0 : d_we;
+        wr_strb <= d_strb;
+        wr_data <= d_din;
+    end
+    wire writing_word = PIPE_WRITE && |wr_en && wr_addr == app_line[WAY_INDEX-1:0];
     generate for (wi = 0; wi < 4; wi = wi + 1) begin : way_data
-        kv260_l2_data data (
-            .clk(clk), .addr(d_addr), .we(d_we[wi]), .strb(d_strb), .din(d_din), .dout(d_q[wi])
+        kv260_l2_data #(.ADDR_BITS(WAY_INDEX)) data (
+            .clk(clk), .addr(d_addr), .waddr(PIPE_WRITE ? wr_addr : d_addr),
+            .we(PIPE_WRITE ? wr_en[wi] : d_we[wi]), .strb(PIPE_WRITE ? wr_strb : d_strb),
+            .din(PIPE_WRITE ? wr_data : d_din), .dout(d_q[wi])
         );
     end endgenerate
     // Return a read miss on the requested beat. Keep the command port
     // busy until the whole burst and its replacement tags have landed.
-    wire fill_return = state == S_FILL_DATA && (beat[2] == backward) && m_axi_rvalid && beat[1:0] == req_word;
-    wire next_set = state == S_FILL_DATA && m_axi_rvalid && beat == 3 && !m_axi_rlast;
+    wire fill_valid = replay || m_axi_rvalid;
+    wire fill_last = replay ? beat == 7 : m_axi_rlast;
+    wire [127:0] fill_data = replay ? ahead_data[{req_line[4:3],beat}] : m_axi_rdata;
+    wire fill_return = state == S_FILL_DATA && (beat[2] == backward) && fill_valid && beat[1:0] == req_word;
+    wire next_set = state == S_FILL_DATA && fill_valid && beat == 3 && !fill_last;
     assign app_rd_valid = !req_write && ((state == S_LOOKUP && hit) || fill_return);
-    assign app_rdata = state == S_FILL_DATA ? m_axi_rdata : d_q[hit_way];
+    assign app_rdata = state == S_FILL_DATA ? fill_data : d_q[hit_way];
 
     // The address and data RAMs are free while AXI drains one store.
     // Read the offered command even under backpressure. Only the
     // handshake below makes its tags and data visible to S_LOOKUP.
     wire can_probe = state == S_IDLE || state == S_WT_SEND;
     always @* begin
-        tag_addr = state == S_CLEAR ? clear_set : can_probe ? app_line[13:2] : req_set;
+        tag_addr = state == S_CLEAR ? clear_set : can_probe ? app_line[WAY_INDEX-1:2] : req_set;
         tag_we = 0;
         tag_din = 0;
-        d_addr = can_probe ? app_line[13:0] : {req_set, req_word};
+        d_addr = can_probe ? app_line[WAY_INDEX-1:0] : {req_set, req_word};
         d_we = 0;
         d_strb = req_strb;
         d_din = req_wdata;
@@ -234,9 +276,9 @@ module kv260_l2 #(
                 // backpressure must not change the second victim.
                 if (pair_fill && !next_set)
                     tag_addr[0] = 1;
-                d_we[fill_way] = m_axi_rvalid && !skip_half;
+                d_we[fill_way] = fill_valid && !skip_half;
                 d_strb = 16'hffff;
-                d_din = m_axi_rdata;
+                d_din = fill_data;
             end
             // Merge a partial store after the final fill beat reaches RAM.
             S_FILL_DONE: if (req_write) d_we[fill_way] = 1;
@@ -262,13 +304,16 @@ module kv260_l2 #(
     // writes that haven't reached memory.
     reg [6:0] writes_out;
     wire space = !writes_out[6] && !(m_axi_awvalid && &writes_out[5:0]);
-    assign app_cmd_ready = space && (state == S_IDLE || (state == S_WT_SEND && wt_done));
+    assign app_cmd_ready = space && !writing_word &&
+                           (state == S_IDLE || (state == S_WT_SEND && wt_done));
     assign app_wr_ready = app_cmd_ready;
     reg [1:0] send_beat;
     assign m_axi_wdata = wt_send ? req_wdata : writeback[send_beat];
     assign m_axi_wlast = wt_send || send_beat == 2'd3;
-    wire [11:0] first_set = {req_set[11:1], req_set[0] && !backward};
-    // Each block spans one way, so the L2 tag is also the block number.
+    wire [SET_BITS-1:0] first_set = {req_set[SET_BITS-1:1], req_set[0] && !backward};
+    // A way may span multiple 256 KiB blocks. Include its upper set
+    // bits in the victim block number when looking up the DMA frame.
+    wire [LINE_BITS-1:0] victim_line = {victim_tag, req_set, 2'b0};
     // Read the map alongside the tags for a direct store. While gathering
     // a dirty victim, look up its block instead. S_WB_SEND gives us time
     // to switch back to the requested block before its refill.
@@ -277,7 +322,7 @@ module kv260_l2 #(
         (* ram_style = "block" *) reg [17:0] blocks [0:16383];
         reg [17:0] q;
         wire [13:0] index = can_probe ? app_line[27:14] :
-                            state == S_WB_READ ? victim_tag : req_tag;
+                            state == S_WB_READ ? victim_line[27:14] : req_line[27:14];
         always @(posedge clk) begin
             if (map_write)
                 blocks[map_index] <= map_frame;
@@ -293,14 +338,29 @@ module kv260_l2 #(
                                ram_base + {{(60-LINE_BITS){1'b0}}, offset};
     endfunction
     wire [63:0] fill_address = ddr_address({req_tag, first_set, 6'b0});
-    wire [63:0] victim_address = ddr_address({victim_tag, req_set, 6'b0});
+    wire [63:0] victim_address = ddr_address({victim_line, 4'b0});
     wire [63:0] word_address = ddr_address({req_line, 4'b0});
+
+    // The memory uses separate banks for a replay and its successor.
+    wire receive_ahead = ahead_busy && m_axi_rvalid && (state != S_FILL_DATA || replay);
+    always @(posedge clk)
+        if (receive_ahead)
+            ahead_data[{ahead_bank, ahead_beat}] <= m_axi_rdata;
 
     always @(posedge clk) begin
         if (reset) begin
             state <= S_CLEAR;
             preceding <= 0;
             backward <= 0;
+            following <= 0;
+            ascending <= 0;
+            previous <= 0;
+            repeated <= 0;
+            trained <= 0;
+            ahead_live[0] <= 0;
+            ahead_live[1] <= 0;
+            ahead_busy <= 0;
+            replay <= 0;
             skip_half <= 0;
             clear_set <= 0;
             m_axi_awvalid <= 0;
@@ -317,6 +377,29 @@ module kv260_l2 #(
             writes_out <= writes_out + (m_axi_awvalid && m_axi_awready) - m_axi_bvalid;
             if ((m_axi_bvalid && m_axi_bresp[1]) || (m_axi_rvalid && m_axi_rresp[1]))
                 errors <= errors + 1'b1;
+
+            if (ahead_busy && m_axi_arready)
+                m_axi_arvalid <= 0;
+            if (receive_ahead) begin
+                ahead_beat <= ahead_beat + 1'b1;
+                if (m_axi_rlast)
+                    ahead_busy <= 0;
+            end
+            // A write can hit an existing line, bypass the cache, or arrive
+            // before the speculative read returns. DDR can also lag an
+            // older dirty line until its eviction. Discard in all cases.
+            if (state == S_LOOKUP && req_write &&
+                req_line[LINE_BITS-1:5] == ahead_tag[req_line[4]])
+                ahead_live[req_line[4]][req_line[3]] <= 0;
+            if (state == S_WB_READ &&
+                victim_line[LINE_BITS-1:5] == ahead_tag[req_line[4]])
+                ahead_live[req_line[4]][req_line[3]] <= 0;
+            if (receive_ahead && m_axi_rresp[1])
+                ahead_live[ahead_bank] <= 0;
+            if (map_write) begin
+                ahead_live[0] <= 0;
+                ahead_live[1] <= 0;
+            end
             case (state)
                 S_CLEAR: begin
                     clear_set <= clear_set + 1'b1;
@@ -341,8 +424,14 @@ module kv260_l2 #(
                         req_write <= app_cmd == 3'b000;
                         backward <= app_cmd != 3'b000 && ram_base[11:0] == 0 && app_line[2] &&
                                     app_line[9:2] == preceding;
-                        if (app_cmd != 3'b000)
+                        trained <= repeated;
+                        ascending <= app_line[9:2] == following;
+                        if (app_cmd != 3'b000) begin
+                            previous <= app_line[9:2];
+                            repeated <= app_line[9:2] == previous;
                             preceding <= app_line[9:2] - 1'b1;
+                            following <= app_line[9:2] + 1'b1;
+                        end
                         if (app_cmd == 3'b000)
                             writes <= writes + 1'b1;
                         else
@@ -402,8 +491,17 @@ module kv260_l2 #(
                         state <= S_FILL_ADDR;
                 end
                 S_FILL_ADDR: begin
-                    if (m_axi_arvalid && m_axi_arready) begin
-                        m_axi_arvalid <= 0;
+                    if (replay || (!ahead_busy && m_axi_arvalid && m_axi_arready)) begin
+                        if (!ahead_busy)
+                            m_axi_arvalid <= predict;
+                        if (predict) begin
+                            m_axi_araddr[11:7] <= {next_block, 1'b0};
+                            ahead_tag[next_block[0]] <= {req_line[LINE_BITS-1:8], next_block[3:1]};
+                            ahead_beat <= 0;
+                            ahead_busy <= 1;
+                            ahead_bank <= next_block[0];
+                            ahead_live[next_block[0]] <= {2{!map_write}};
+                        end
                         beat <= 0;
                         if (backward) begin
                             skip_half <= skip_prefetch;
@@ -412,12 +510,20 @@ module kv260_l2 #(
                             fill_way <= victim;
                         end
                         state <= S_FILL_DATA;
-                    end else if (!m_axi_arvalid && writes_out == 0 && !m_axi_bvalid) begin
+                    end else if (!first_half && use_ahead &&
+                                 (!ahead_busy || ahead_bank != req_line[4])) begin
+                        // This half doesn't start another read. Serve it
+                        // while the other bank fills or unrelated stores
+                        // drain. A conflicting store cleared its live bit.
+                        replay <= 1;
+                    end else if (!ahead_busy && !m_axi_arvalid &&
+                                 writes_out == 0 && !m_axi_bvalid) begin
                         m_axi_araddr <= fill_address[ADDR_BITS-1:0];
-                        m_axi_arvalid <= 1;
+                        replay <= use_ahead;
+                        m_axi_arvalid <= !use_ahead;
                     end
                 end
-                S_FILL_DATA: if (m_axi_rvalid) begin
+                S_FILL_DATA: if (fill_valid) begin
                     beat <= beat + 1'b1;
                     if (next_set) begin
                         // For a reverse pair this is the demand half. We
@@ -427,8 +533,10 @@ module kv260_l2 #(
                         tag_saved <= tag_q;
                         fill_way <= victim;
                     end
-                    if (m_axi_rlast)
+                    if (fill_last) begin
+                        replay <= 0;
                         state <= S_FILL_DONE;
+                    end
                 end
                 S_FILL_DONE: state <= S_IDLE;
                 default: state <= S_CLEAR;
@@ -437,21 +545,24 @@ module kv260_l2 #(
     end
 endmodule
 
-// The data memory: one port, a write enable for each byte, and the old
-// word on the output after a write.
-module kv260_l2_data (
+// One read and one byte-masked write per cycle. The controller doesn't
+// consume the read result of a same-address write.
+module kv260_l2_data #(
+    parameter integer ADDR_BITS = 14
+) (
     input  wire         clk,
-    input  wire [13:0]  addr,
+    input  wire [ADDR_BITS-1:0] addr, waddr,
     input  wire         we,
     input  wire [15:0]  strb,
     input  wire [127:0] din,
     output reg  [127:0] dout
 );
-    (* ram_style = "ultra" *) reg [127:0] mem [0:16383];
+    (* ram_style = "ultra", cascade_height = 2 *)
+    reg [127:0] mem [0:(1<<ADDR_BITS)-1];
     always @(posedge clk) begin
         for (int i = 0; i < 16; i++)
             if (we && strb[i])
-                mem[addr][8*i +: 8] <= din[8*i +: 8];
+                mem[waddr][8*i +: 8] <= din[8*i +: 8];
         dout <= mem[addr];
     end
 endmodule

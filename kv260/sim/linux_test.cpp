@@ -165,9 +165,11 @@ struct Sim {
     Vkv260_c33_linux top;
     Profile profile;
     uint64_t clocks = 0;
-    unsigned ddr_latency = 0;
-    bool stall_beats = false;
-    uint64_t read_commands = 0, last_read = 0;
+    unsigned ddr_latency = 0, stream_delay = 0;
+    bool stall_beats = false, stall_addresses = false, ar_stalled = false;
+    uint64_t held_araddr = 0;
+    unsigned held_arlen = 0;
+    uint64_t read_commands = 0, last_read = 0, stream_commands = 0, last_stream = 0;
     unsigned last_beats = 0;
     uint8_t *ram = nullptr;
     unsigned guest_blocks = 0;
@@ -263,15 +265,31 @@ struct Sim {
             d.last = t.m_axi_wlast;
             write_data.push_back(d);
         }
+        if (ar_stalled && (!t.m_axi_arvalid || t.m_axi_araddr != held_araddr ||
+                           t.m_axi_arlen != held_arlen)) {
+            std::fprintf(stderr, "linux-test: AXI read changed under backpressure\n");
+            std::exit(1);
+        }
+        ar_stalled = t.m_axi_arvalid && !t.m_axi_arready;
+        if (ar_stalled) {
+            held_araddr = t.m_axi_araddr;
+            held_arlen = t.m_axi_arlen;
+        }
         if (t.m_axi_arvalid && t.m_axi_arready) {
             if ((t.m_axi_araddr & 4095) + 16 * (t.m_axi_arlen + 1) > 4096) {
                 std::fprintf(stderr, "linux-test: AXI read across a 4 KiB boundary\n");
                 std::exit(1);
             }
-            ++read_commands;
-            last_read = t.m_axi_araddr;
-            last_beats = t.m_axi_arlen + 1;
-            reads.push_back({clocks + ddr_latency, uint64_t(t.m_axi_araddr), unsigned(t.m_axi_arlen) + 1});
+            if (t.m_axi_arlen == 15) {
+                ++stream_commands;
+                last_stream = t.m_axi_araddr;
+            } else {
+                ++read_commands;
+                last_read = t.m_axi_araddr;
+                last_beats = t.m_axi_arlen + 1;
+            }
+            auto due = clocks + ddr_latency + (t.m_axi_arlen == 15 ? stream_delay : 0);
+            reads.push_back({due, uint64_t(t.m_axi_araddr), unsigned(t.m_axi_arlen) + 1});
         }
         if (t.m_axi_bvalid && t.m_axi_bready)
             responses.pop_front();
@@ -281,6 +299,10 @@ struct Sim {
             r.due = clocks + 1 + (stall_beats ? (clocks % 5) : 0);
             if (--r.beats == 0)
                 reads.pop_front();
+        }
+        if (reads.size() > 2) {
+            std::fprintf(stderr, "linux-test: more than two outstanding AXI reads\n");
+            std::exit(1);
         }
     }
 
@@ -304,7 +326,7 @@ struct Sim {
         // Ready signals stall now and then.
         t.m_axi_awready = clocks % 7 != 3;
         t.m_axi_wready = clocks % 5 != 1;
-        t.m_axi_arready = clocks % 3 != 0;
+        t.m_axi_arready = stall_addresses ? clocks % 137 == 0 : clocks % 3 != 0;
         t.m_axi_bvalid = !responses.empty() && responses.front() <= clocks;
         t.m_axi_bresp = 0;
         t.m_axi_rvalid = !reads.empty() && reads.front().due <= clocks;
@@ -757,7 +779,7 @@ struct Sim {
             return false;
         }
         constexpr unsigned tags = 12, bytes = 128;
-        auto addr = [](unsigned tag) { return 0x8000u + (tag << 18); };
+        auto addr = [](unsigned tag) { return 0x8000u + (tag << 19); };
         uint8_t model[tags][bytes];
         for (unsigned tag = 0; tag < tags; ++tag) {
             for (unsigned i = 0; i < bytes; ++i)
@@ -808,7 +830,7 @@ struct Sim {
     bool test_descending(unsigned start)
     {
         constexpr unsigned tags = 12, bytes = 256;
-        auto base = [start](unsigned t) { return start + (t << 18); };
+        auto base = [start](unsigned t) { return start + (t << 19); };
         uint8_t model[tags][bytes];
         for (unsigned tag = 0; tag < tags; ++tag) {
             for (unsigned i = 0; i < bytes; ++i)
@@ -846,6 +868,94 @@ struct Sim {
         for (unsigned tag = 0; tag < tags; ++tag)
             if (!check(tag, 0, bytes))
                 return false;
+        return true;
+    }
+
+    // Compare both traversal directions with a byte model. A complete
+    // page after the initial demand block should take 15 stream reads.
+    bool test_stream(unsigned start, bool reverse)
+    {
+        uint8_t page[4096], actual[4096];
+        for (unsigned i = 0; i < sizeof page; ++i)
+            page[i] = uint8_t(i * 37 + (i >> 7) + (i >> 9));
+        std::memcpy(ram + start, page, sizeof page);
+        auto before = stream_commands, regular = read_commands;
+        for (unsigned n = 0; n < sizeof page; n += 16) {
+            unsigned i = reverse ? sizeof page - 16 - n : n;
+            window_read(start + i, actual + i, 16);
+        }
+        unsigned end = start + (reverse ? 0 : 3840);
+        if (std::memcmp(page, actual, sizeof page) || last_stream != physical(end) ||
+            stream_commands - before != 15 || read_commands - regular > 3) {
+            std::fprintf(stderr, "stream at %#x direction %d: %llu speculative, %llu regular, "
+                         "last %#llx, data %s\n", start, reverse ? -1 : 1,
+                         (unsigned long long)(stream_commands - before),
+                         (unsigned long long)(read_commands - regular),
+                         (unsigned long long)last_stream,
+                         std::memcmp(page, actual, sizeof page) ? "mismatch" : "ok");
+            return false;
+        }
+        return true;
+    }
+
+    // A complete store can pass a speculative burst on its way back
+    // from DDR. A dirty line can be older than the read, in which case
+    // the stale reply must also be rejected after a later writeback.
+    bool test_stream_writes(unsigned start)
+    {
+        for (unsigned trial = 0; trial < 4; ++trial, start += 4096) {
+            // The previous trial may have issued a read past its end.
+            while (top.m_axi_arvalid || !reads.empty())
+                clock();
+            uint8_t pattern[512], actual[512];
+            for (unsigned i = 0; i < sizeof pattern; ++i)
+                pattern[i] = uint8_t(17 * i + trial + (i >> 6));
+            std::memcpy(ram + start, pattern, sizeof pattern);
+            unsigned off = trial & 1 ? 400 : 272;
+            if (trial == 3) {
+                pattern[off] ^= 0x5a;
+                window_write(start + off, pattern + off, 1);
+            }
+            if (trial == 1) {
+                reg_write(C33_REG_WT_FIRST, start + 256);
+                reg_write(C33_REG_WT_END, start + 512);
+            }
+            auto before = stream_commands;
+            stream_delay = trial == 2 ? 256 : 0;
+            window_read(start, actual, 256);
+            // The speculative address can still be waiting for ARREADY.
+            for (unsigned i = 0; i < 137 && top.m_axi_arvalid; ++i)
+                clock();
+            stream_delay = 0;
+            if (stream_commands != before + 1 || last_stream != physical(start + 256)) {
+                std::fprintf(stderr, "expected one read ahead at %#x, got %llu, last %#llx\n",
+                             start, (unsigned long long)(stream_commands - before),
+                             (unsigned long long)last_stream);
+                return false;
+            }
+            if (trial < 3) {
+                unsigned len = trial == 1 ? 3 : 16;
+                for (unsigned i = 0; i < len; ++i)
+                    pattern[off + i] ^= 0xa5;
+                window_write(start + off, pattern + off, len);
+                if (trial == 2 && reads.empty()) {
+                    std::fprintf(stderr, "late stream read already finished\n");
+                    return false;
+                }
+            } else {
+                for (unsigned i = 1; i <= 8; ++i)
+                    window_write(start + off + (i << 19), pattern, 1);
+                if (ram[start + off] != pattern[off]) {
+                    std::fprintf(stderr, "dirty stream line wasn't evicted\n");
+                    return false;
+                }
+            }
+            window_read(start + 256, actual + 256, 256);
+            if (std::memcmp(pattern, actual, sizeof pattern)) {
+                std::fprintf(stderr, "stale stream after store at %#x\n", start + off);
+                return false;
+            }
+        }
         return true;
     }
 
@@ -991,11 +1101,29 @@ struct Sim {
                 }
             }
         }
-        if (!test_descending(0x1000f80u))
+        if (!test_descending(0x1000f80u) || !test_stream(0x1210000, false) ||
+            !test_stream(0x1211000, true) || !test_stream_writes(0x1212000))
             return 1;
         stall_beats = true;
+        // In the upper half of an L2 way, the most significant set
+        // bit selects a second DMA block, including on writeback.
+        if (!test_stream(0x1640000, false) || !test_stream(0x1641000, true) ||
+            !test_stream_writes(0x1642000))
+            return 1;
+        // Let the demand burst finish long before the speculative
+        // address is accepted. Include a replay during that stall.
+        unsigned latency = ddr_latency;
+        ddr_latency = 0;
+        stall_beats = false;
+        stall_addresses = true;
+        if (!test_stream(0x1710000, false) || !test_stream(0x1711000, true) ||
+            !test_stream_writes(0x1712000))
+            return 1;
+        stall_addresses = false;
+        stall_beats = true;
+        ddr_latency = latency;
         if (!test_evictions() || !test_partial_lines() || !test_registers() ||
-            !test_descending(0x1803f00u) || (guest_blocks && !test_blocks()) || !test_scanout())
+            !test_descending(0x1843f00u) || (guest_blocks && !test_blocks()) || !test_scanout())
             return 1;
         if (reg_read(C33_REG_AXI_ERRORS)) {
             std::fprintf(stderr, "window test received AXI errors\n");

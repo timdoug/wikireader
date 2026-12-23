@@ -1,0 +1,89 @@
+// Offer a read of the same word immediately after a store. Exercise
+// write allocation, hits and the write-through command overlap with
+// both AXI write channels accepting on the first clock.
+module l2_forward;
+    reg clk = 0, reset = 1;
+    reg offer = 0, store = 1;
+    reg [27:0] line;
+    reg [15:0] strb;
+    reg [127:0] data, expected;
+    wire ready, valid, aw, w, ar;
+    wire [127:0] result;
+    wire [7:0] arlen;
+    reg [4:0] left = 0;
+    reg bvalid = 0;
+    localparam [127:0] INITIAL = 128'h00112233445566778899aabbccddeeff;
+
+    kv260_l2 #(.LINE_BITS(28), .SET_BITS(13), .READ_AHEAD(1)) dut (
+        .clk(clk), .reset(reset), .ram_base(64'd0),
+        .wt_first(28'd64), .wt_end(28'd128),
+        .mapped(1'b0), .map_write(1'b0), .map_index(14'd0), .map_frame(18'd0),
+        .app_cmd_ready(ready), .app_cmd_en(offer && ready),
+        .app_wr_en(offer && ready && store),
+        .app_cmd(store ? 3'd0 : 3'd1), .app_line(line),
+        .app_mask(~strb), .app_wdata(data),
+        .app_rd_valid(valid), .app_rdata(result),
+        .m_axi_awvalid(aw), .m_axi_awready(1'b1),
+        .m_axi_wvalid(w), .m_axi_wready(1'b1),
+        .m_axi_bvalid(bvalid), .m_axi_bresp(2'd0),
+        .m_axi_arready(1'b1), .m_axi_arvalid(ar), .m_axi_arlen(arlen),
+        .m_axi_rvalid(left != 0), .m_axi_rdata(INITIAL),
+        .m_axi_rlast(left == 1), .m_axi_rresp(2'd0)
+    );
+
+    always @(posedge clk) begin
+        bvalid <= !reset && aw;
+        if (aw !== w) $fatal(1, "unexpected write handshake");
+        if (ar) begin
+            if (left != 0 || arlen > 7) $fatal(1, "unexpected second read");
+            left <= arlen + 1'b1;
+        end else if (left != 0)
+            left <= left - 1'b1;
+    end
+
+    task automatic tick;
+        #5 clk = 1;
+        #5 clk = 0;
+    endtask
+
+    task automatic command(input bit writing);
+        offer = 1;
+        store = writing;
+        #1;
+        while (ready !== 1) tick();
+        tick();
+        offer = 0;
+    endtask
+
+    task automatic check;
+        command(0);
+        while (valid !== 1) tick();
+        if (result !== expected)
+            $fatal(1, "read of %h got %h, expected %h", line, result, expected);
+    endtask
+
+    initial begin
+        #200000 $fatal(1, "L2 timeout");
+    end
+
+    initial begin
+        tick();
+        reset = 0;
+        for (int n = 0; n < 8; n++) begin
+            line = 64 * (n / 4) + 8 * n + n % 4;
+            expected = INITIAL;
+            // A partial store miss allocates only in write-back RAM.
+            if (n >= 4) check();
+            for (int i = 0; i < 18; i++) begin
+                strb = i < 16 ? 16'h1 << i : i == 16 ? 16'h5555 : 16'hffff;
+                data = {16{8'hb0 + i[7:0]}};
+                for (int j = 0; j < 16; j++)
+                    if (strb[j]) expected[j*8 +: 8] = data[j*8 +: 8];
+                command(1);
+                check();
+            end
+        end
+        $display("L2 read-after-write tests passed");
+        $finish;
+    end
+endmodule

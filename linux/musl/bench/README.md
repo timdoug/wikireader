@@ -536,6 +536,28 @@ The MD5 matched the previous comparison. Both guests printed
 Separate 190 MHz boots passed the guard-page copy test, all 65 MMU
 checks and the musl regression tests with `--no-compilers`.
 
+### 2 MiB L2 and read ahead
+
+These are KV260 board times with the same 190 MHz clock, 128 KiB L1,
+3 GiB guest and ARM DMA driver on both builds. Each column uses one
+run of the same stream and direct scanout programs on a copy of the
+same console image. The final column repeats them after a fresh boot.
+
+| Operation | 1 MiB L2 | 2 MiB with read ahead | Repeat |
+| --- | ---: | ---: | ---: |
+| 1 MiB memcpy | 2.431 ms | 1.902 ms | 1.902 ms |
+| 1 MiB memcpy +1 | 2.556 ms | 1.989 ms | 1.989 ms |
+| 1 MiB memmove +1 | 5.090 ms | 2.326 ms | 2.330 ms |
+| 1 MiB memset | 0.702 ms | 0.702 ms | 0.702 ms |
+| Direct 1024×768 | 7.789 ms | 3.422 ms | 3.411 ms |
+| Direct 940×620, x=40 | 5.753 ms | 2.691 ms | 2.687 ms |
+| Direct 940×620, x=41 | 6.200 ms | 3.135 ms | 3.119 ms |
+
+The overlapping move and the 1.5 MiB source pixmap both fit the
+larger cache. The 1024×768 tile fill stayed near 5.36 ms. The board
+also passed the guard-page copy, MMU and musl tests, a 1,152 MiB tmpfs
+test spanning both memory zones and the 2,944 MiB page test.
+
 ## Virtio block I/O
 
 Build `disk-bench.c` with the flags above. Run it from a writable ext4
@@ -576,3 +598,7 @@ The 4 KiB calls and all disk reads still use the CPU loop.
 The guest uses direct I/O. The ARM kernel can cache the backing file.
 All readbacks matched, including a separate run with the new daemon
 and the previous driver.
+
+With the 2 MiB L2 bitstream, the same six-invocation comparison gave
+9.387 ms for 64 KiB writes and 6.963 ms for 64 KiB reads. The 4 KiB
+results were 49.692 ms and 36.251 ms respectively.

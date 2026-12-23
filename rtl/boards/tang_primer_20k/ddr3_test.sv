@@ -473,8 +473,16 @@ module primer_ddr3_test #(parameter integer INDEX_BITS = 10, parameter SAME_CLOC
             data_word(32, 0, 0);
             data_word(48, 0, 1);
             repeat (30) @(posedge clk);
-            if (reads != 5 || dut.ahead_state != dut.P_NONE)
-                $fatal(1, "Data read ahead crossed a 64-byte boundary (%0d reads)", reads);
+            if (reads != 6 || dut.ahead_state != dut.P_VALID || dut.ahead_line != 4)
+                $fatal(1, "Data read ahead stopped between paired L2 lines");
+            // Slots 4 through 7 are the last four lines of a page.
+            data_word({line_address(4), 4'd0}, 0, 0);
+            data_word({line_address(5), 4'd0}, 0, 1);
+            data_word({line_address(6), 4'd0}, 0, 1);
+            data_word({line_address(7), 4'd0}, 0, 1);
+            repeat (30) @(posedge clk);
+            if (reads != 10 || dut.ahead_state != dut.P_NONE)
+                $fatal(1, "Data read ahead crossed a 128-byte boundary (%0d reads)", reads);
             fill_pair({line_address(16), 4'd0}, {line_address(16), 4'd7}, 1);
             wait (dut.ahead_state == dut.P_VALID);
             fill_pair({line_address(17), 4'd4}, {line_address(17), 4'd14}, 1);
@@ -488,13 +496,13 @@ module primer_ddr3_test #(parameter integer INDEX_BITS = 10, parameter SAME_CLOC
             data_word({line_address(8), 4'd0}, 0, 1);
             repeat (30) @(posedge clk);
             if (dut.ahead_state != dut.P_NONE)
-                $fatal(1, "Reverse read ahead crossed a 64-byte boundary");
+                $fatal(1, "Reverse read ahead crossed a 128-byte boundary");
             copy_then_load(0, 0);
             copy_then_load(1, 1);
             $display("Concurrent copy, load and fetch and index collisions matched");
             $display("Descending read ahead and lower boundary matched");
             $display("Back-to-back loads during demand and prefetched fills matched");
-            $display("Data read ahead, store cancellation and 64-byte boundary matched");
+            $display("Data read ahead, store cancellation and 128-byte boundary matched");
             $finish;
         end
     endtask
