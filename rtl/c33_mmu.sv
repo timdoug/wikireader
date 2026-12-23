@@ -295,6 +295,16 @@ module c33_mmu #(
     wire [28:0] i_entry = tlb_entry[i_index];
     wire [28:0] d_entry = tlb_entry[d_index];
 
+    // A walk result supersedes any shared hit. Give the two data
+    // entries one write port so they can share distributed RAM.
+    wire u_put = tlb_fill ? walk_data : u_fill;
+    wire u_slot = tlb_fill ? walk_store : u_store;
+    wire [48:0] u_new = tlb_fill ?
+        {walk_va[31:12], root_response, walk_ppn, walk_flags} : {d_addr[31:12], d_entry};
+    always @(posedge clk)
+        if (!reset && u_put)
+            u_entry[u_slot] <= u_new;
+
     integer k;
     always @(posedge clk) begin
         if (reset) begin
@@ -338,10 +348,8 @@ module c33_mmu #(
             i_faulted <= i_req && i_bad;
             i_fault_cause <= iu_hit ? i_check : ifault_cause;
 
-            if (u_fill) begin
+            if (u_fill)
                 u_live[u_store] <= 1;
-                u_entry[u_store] <= {d_addr[31:12], d_entry};
-            end
             if (iu_fill) begin
                 iu_valid <= 1;
                 iu_vpn <= if_vpn;
@@ -400,9 +408,7 @@ module c33_mmu #(
                 // cycle takes the place of its shared TLB lookup.
                 u_live <= walk_data ? (walk_store ? 2'b10 : 2'b01) : 2'b00;
                 iu_valid <= !walk_data;
-                if (walk_data) begin
-                    u_entry[walk_store] <= {walk_va[31:12], root_response, walk_ppn, walk_flags};
-                end else begin
+                if (!walk_data) begin
                     iu_vpn <= walk_va[31:12];
                     {iu_mega, iu_ppn, iu_flags} <= {root_response, walk_ppn, walk_flags};
                 end
