@@ -1529,12 +1529,39 @@ a time instead, eight loads then eight stores, which the device measured at
 4.0; the loop is longer than the fetch queue, hence A0 RAM, and every short
 call gains from not fetching its code from SDRAM. A 512-byte copy to user space takes about 2,500 cycles in
 wremu against 3,700; a raw 4 MB card read 4.98 s against 5.17 in wremu, and
-5.29 s against 5.36 on the device. Division
-(`arch/c33/lib/div.S`) is there as well: the PE core has no divide
-instructions, and libgcc's `__udivsi3` and the generic `__div64_32` behind
-`do_div()`, which the scheduler's load tracking calls on every enqueue and
-tick, were 4.4% of the boot from SDRAM. The replacements shift and subtract
-once per quotient bit in registers, and take 2.3%. With
+5.29 s against 5.36 on the device.
+
+The PE divides in software. Together, libgcc's `__udivsi3` and the generic
+`__div64_32` behind `do_div()` took 4.4% of boot from SDRAM. Moving the
+shift-and-subtract loops to A0 RAM cut that to 2.3%. The current
+`arch/c33/lib/div.S` finds the top quotient bit by binary search, then
+generates four bits per pass. Remainders by powers of two take a mask.
+The scheduler also uses the 64-bit routine, which can skip the carry test
+for small divisors. The MMU kernel links these routines in kernel text.
+
+To check `div.S` in userspace, build the same instructions for the C33
+Linux ELF ABI with separate names. Run from the repository root in
+`wr-linux`. The two headers replace just the kernel's linkage directives.
+
+```sh
+D=kv260/build/div-test
+B=~/wr-linux/toolchain-mmu/install/bin/c33mmu-linux-musl
+mkdir -p "$D/linux"
+echo '#define EXPORT_SYMBOL(name) .globl name' > "$D/linux/export.h"
+printf '%s\n' '#define SYM_FUNC_START(name) name:' '#define SYM_FUNC_END(name)' > "$D/linux/linkage.h"
+"$B-gcc" -I"$D" -Wa,--noexecstack -D__udivsi3=kernel_div -D__umodsi3=kernel_mod \
+    -D__div64_32=kernel_div64 -c linux/overlay/arch/c33/lib/div.S -o "$D/div.o"
+"$B-gcc" -O2 linux/div-test.c "$D/div.o" -o "$D/check"
+```
+
+On the host, `python3 kv260/tools/guest-run.py --install
+kv260/build/div-test/check:/div-test /div-test` checks 174,672 inputs
+and prints `DIV PASS`. To compare with a kernel build, extract both
+`$D/div.o` and `$KBUILD_OUTPUT/arch/c33/lib/div.o` with
+`"$B-objcopy" -j .iram.text -O binary INPUT OUTPUT` and run `cmp` on the
+two outputs.
+
+With
 `CONFIG_C33_IRAM_BENCH`, off by default, `echo 1 >
 /sys/module/iram_bench/parameters/run` times the same loops from SDRAM and
 from A0 RAM and logs cycles per unit, to check wremu's model of both against

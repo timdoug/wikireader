@@ -1,18 +1,10 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 /*
- * Unsigned division, run from A0 RAM.
+ * The C33 PE divides in software. Keep these routines position-independent
+ * so the A0 RAM benchmark can also run copies from SDRAM (asm/iram.h).
+ * The MMU kernel links this section in ordinary kernel text.
  *
- * The C33 PE has no divide instructions, so every division is a routine:
- * libgcc's __udivsi3 and __umodsi3, and lib/math/div64.c's __div64_32 behind
- * do_div(), which the scheduler's load tracking calls on every enqueue,
- * dequeue and tick.  Those are C, run from SDRAM at several cycles an
- * instruction, and __div64_32 does 64-bit shifts and compares a bit at a
- * time; together they were 4.4% of the boot.  These replace them: the same
- * shift-and-subtract, in registers and from A0 RAM (asm/iram.h).  They are
- * position-independent, every branch PC-relative and calling nothing, for
- * the A0 RAM benchmark's SDRAM copies.
- *
- * C ABI: arguments in %r6-%r7, the result in %r4, %r4-%r14 free.
+ * C ABI arguments in %r6-%r7, result in %r4, %r4-%r14 free.
  */
 #include <linux/export.h>
 #include <linux/linkage.h>
@@ -20,87 +12,163 @@
 	.section .iram.text,"ax"
 
 /*
- * \n / \d, leaving the quotient in \q and the remainder in \n; \bit and
- * \t are scratch.  \d is doubled up to the largest multiple of it not past
- * \n, then taken off again a bit at a time, so the loops run once for each
- * bit of the quotient rather than 32 times.  \d is not zero, and is used
- * up.
+ * Append an inverted quotient bit. cmp sets carry when n < d, which is
+ * exactly the case where we skip the subtraction. The branch samples
+ * carry before the adc in its delay slot consumes it.
  */
-.macro	udiv32	n, d, q, bit, t
-	ld.w	\q,0
+.macro	div_bit	n, d, q
+	srl	\d,1
 	cmp	\n,\d
-	jrult	3f			/* quotient 0, remainder \n */
-	ld.w	\bit,1
-1:	cmp	\d,0
-	jrlt	2f			/* \d cannot double */
-	ld.w	\t,\d
-	add	\t,\t
-	cmp	\t,\n
-	jrugt	2f
-	ld.w	\d,\t
-	add	\bit,\bit
-	jp	1b
-2:	cmp	\n,\d
-	jrult	4f
+	jrult.d	1f
+	adc	\q,\q
 	sub	\n,\d
-	or	\q,\bit
-4:	srl	\d,1
-	srl	\bit,1
-	jrne	2b
-3:
+1:
 .endm
 
-/* u32 __udivsi3(u32 n, u32 d) */
+/* Take the leading one and enter the loop with shift bits left in
+ * this group. Compare n >> shift to d so the test can't overflow. */
+.macro	div_top	n, d, t, shift, target
+	srl	\t,\shift
+	cmp	\t,\d
+	jrult.d	1f
+	ld.w	\t,\n
+	sll	\d,\shift
+	jp.d	\target
+	sub	\n,\d
+1:
+.endm
+
+/*
+ * u32 __udivsi3(u32 n, u32 d)
+ *
+ * The other entry points call .Ldivide for both the quotient in %r4
+ * and the remainder in %r6. It restores the divisor in %r7 and uses
+ * only %r8 and %r9 as scratch. In particular %r10 holds the low word
+ * across the call from __div64_32.
+ *
+ * Find the largest multiple of four by which d can shift left and
+ * still fit in n, then handle the zero to three extra bits up front.
+ * Each pass through the loop restores four bits of the original d.
+ */
 SYM_FUNC_START(__udivsi3)
+.Ldivide:
 	cmp	%r7,0
-	jreq	9f
-	udiv32	%r6, %r7, %r4, %r9, %r10
+	jreq	.Lzero
+	ld.w	%r4,0
+	cmp	%r6,%r7
+	jrult.d	.Ldone
+	ld.w	%r9,%r7
+	ld.w	%r8,%r6
+	.irp	shift,16,8,4
+	srl	%r8,\shift
+	cmp	%r8,%r7
+	jrult.d	1f
+	ld.w	%r8,%r6
+	sll	%r7,\shift
+1:
+	.endr
+	ld.w	%r4,1
+	not	%r4,%r4			/* the top bit always fits */
+	div_top	%r6,%r7,%r8,3,.Lthree
+	div_top	%r6,%r7,%r8,2,.Ltwo
+	div_top	%r6,%r7,%r8,1,.Lone
+	jp.d	.Ltest
+	sub	%r6,%r7
+.Lfour:
+	div_bit	%r6,%r7,%r4
+.Lthree:
+	div_bit	%r6,%r7,%r4
+.Ltwo:
+	div_bit	%r6,%r7,%r4
+.Lone:
+	div_bit	%r6,%r7,%r4
+.Ltest:
+	cmp	%r7,%r9
+	jrne	.Lfour
+	not	%r4,%r4
+.Ldone:
 	ret
-9:	ld.w	%r4,0
+.Lzero:
+	ld.w	%r4,0
 	ret
 SYM_FUNC_END(__udivsi3)
 EXPORT_SYMBOL(__udivsi3)
 
 /* u32 __umodsi3(u32 n, u32 d) */
 SYM_FUNC_START(__umodsi3)
-	cmp	%r7,0
-	jreq	9f
-	udiv32	%r6, %r7, %r4, %r9, %r10
-9:	ld.w	%r4,%r6
-	ret
+	/* For powers of two the remainder is n & (d - 1). This also
+	 * preserves the old result n when d is zero. */
+	ld.w	%r9,%r7
+	sub	%r9,1
+	ld.w	%r10,%r9
+	and	%r10,%r7
+	jreq	.Lmask
+	call	.Ldivide
+	ret.d
+	ld.w	%r4,%r6
+.Lmask:
+	and	%r6,%r9
+	ret.d
+	ld.w	%r4,%r6
 SYM_FUNC_END(__umodsi3)
 EXPORT_SYMBOL(__umodsi3)
 
 /*
- * u32 __div64_32(u64 *n, u32 base): *n /= base, returning the remainder.
- * The high word goes first, a 32-bit division; what it leaves is below
- * @base, so the rest of the quotient fits in 32 bits and comes from 32
- * steps of shifting the 64-bit remainder left through the carry and taking
- * @base off whenever it fits.
+ * Shift one dividend bit into the remainder and replace it with a
+ * quotient bit. Only a divisor above 2^31 can let a remainder reach
+ * 2^31 before the shift. A carry then guarantees a subtraction.
  */
+.macro	div_low	check_carry
+	add	%r10,%r10
+	adc	%r11,%r11
+	.if	\check_carry
+	jrult	1f
+	.endif
+	cmp	%r11,%r7
+	jrult	2f
+1:	sub	%r11,%r7
+	or	%r10,1
+2:
+.endm
+
+/* u32 __div64_32(u64 *n, u32 base) updates *n and returns the remainder. */
 SYM_FUNC_START(__div64_32)
 	ld.w	%r10,[%r6]		/* low word */
 	xld.w	%r11,[%r6+4]		/* high word */
 	ld.w	%r12,0			/* high word of the quotient */
 	cmp	%r7,0
-	jreq	9f
+	jreq	.Lstore
 	cmp	%r11,%r7
-	jrult	5f
-	ld.w	%r14,%r7		/* udiv32 uses up its divisor */
-	udiv32	%r11, %r14, %r12, %r9, %r13
-5:	xld.w	%r13,32
-6:	add	%r10,%r10
-	adc	%r11,%r11
-	jrult	7f			/* a bit carried out: past base */
-	cmp	%r11,%r7
-	jrult	8f
-7:	sub	%r11,%r7
-	or	%r10,1
-8:	sub	%r13,1
-	jrne	6b
-9:	ld.w	[%r6],%r10
+	jrult	.Llow
+	ld.w	%r14,%r6		/* save the pointer */
+	ld.w	%r6,%r11
+	call	.Ldivide
+	ld.w	%r11,%r6
+	ld.w	%r6,%r14
+	ld.w	%r12,%r4
+.Llow:
+	cmp	%r7,0
+	jrlt	.Llarge
+	ld.w	%r13,4
+.Lsmall_loop:
+	.rept	8
+	div_low	0
+	.endr
+	sub	%r13,1
+	jrne	.Lsmall_loop
+	jp	.Lstore
+.Llarge:
+	xld.w	%r13,16
+.Llarge_loop:
+	.rept	2
+	div_low	1
+	.endr
+	sub	%r13,1
+	jrne	.Llarge_loop
+.Lstore:
+	ld.w	[%r6],%r10
 	xld.w	[%r6+4],%r12
+	ret.d
 	ld.w	%r4,%r11
-	ret
 SYM_FUNC_END(__div64_32)
 EXPORT_SYMBOL(__div64_32)
