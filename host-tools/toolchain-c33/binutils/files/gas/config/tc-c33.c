@@ -1237,8 +1237,9 @@ int g_iAdvance = 0;		/* 1 = C33 ADV (advanced) architecture.  */
 int g_iPE      = 0;		/* 1 = C33 PE architecture.  */
 int g_iMedda32 = 0;		/* 1 = do not use the default data area.  */
 /* 1 = the extended core (kv260/MMU.md): the PE set plus ll.w, sc.w,
-   align1/2/3, fill.w, copy.w, copyu.w, fence, TLB operations and MMU special registers, for the
-   C33 Linux ELF ABI.  A c33mmu target assembles for it by default.  */
+   align1/2/3, fill.w, copy.w, copyu.w, blend565, addsat.b, fence, TLB
+   operations and MMU special registers, for the C33 Linux ELF ABI.
+   A c33mmu target assembles for it by default.  */
 int g_iMmu     = -1;
 /* 1 = FDPIC code, see bfd/elf32-c33.c.  On a c33 Linux target the default
    is FDPIC, and -mno-fdpic turns it off.  On a c33mmu target the default
@@ -2523,6 +2524,12 @@ md_assemble (char * str)
                     else if (g_iMmu && opcode->mask == 0xff10
                              && operand->shift == 4 && !(ex.X_add_number & 1))
                       errmsg = _("align source must be an odd-numbered register");
+                    else if (g_iMmu && opcode->opcode == 0x0380 && operand->shift == 4
+                             && ex.X_add_number != 8 && ex.X_add_number != 9)
+                      errmsg = _("blend565 source must be r8 or r9");
+                    else if (g_iMmu && opcode->opcode == 0x03d0 && operand->shift == 4
+                             && ex.X_add_number != 13 && ex.X_add_number != 15)
+                      errmsg = _("addsat.b source must be r13 or r15");
                 }
                 else if ((operand->flags & C33_OPERAND_LD_SREG) != 0)   /* add 2002.06.19 error : ld.w %pc,%rs */
                 {

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Round-trip the optional C33 alignment and line instructions with GNU binutils."""
+"""Round-trip the optional C33 alignment, line and pixel instructions with GNU binutils."""
 import argparse
 from pathlib import Path
 import re
@@ -37,15 +37,22 @@ def main():
                     lines.append(f"{op} [%r{rb}]+,%r{rs}")
                     words.extend(struct.pack("<H", group | rb << 4 | rs))
 
+        pixel_ops = {"blend565": (8, 9), "addsat.b": (13, 15)}
+        for op, sources in pixel_ops.items():
+            for rs in sources:
+                for rd in range(16):
+                    lines.append(f"{op} %r{rd},%r{rs}")
+                    words.extend(struct.pack("<H", 0x0300 | rs << 4 | rd))
+
         result = assemble("-mc33mmu", lines)
         if result.returncode:
             raise SystemExit(result.stderr)
         subprocess.run([prefix + "objcopy", "-O", "binary", "-j", ".text", obj, raw],
                        check=True)
         if raw.read_bytes() != words:
-            raise SystemExit("Unexpected alignment or line encoding")
+            raise SystemExit("Unexpected alignment, line or pixel encoding")
         dump = subprocess.check_output([prefix + "objdump", "-d", obj], text=True)
-        instructions = re.findall(r"\b(align[123]|fill\.w|copyu?\.w)\s+(\S+)", dump)
+        instructions = re.findall(r"\b(align[123]|fill\.w|copyu?\.w|blend565|addsat\.b)\s+(\S+)", dump)
         if [" ".join(pair) for pair in instructions] != lines:
             raise SystemExit("Disassembly didn't recover the original operands")
 
@@ -67,6 +74,17 @@ def main():
             for mode in ("-mc33pe", "-mc33adv"):
                 if assemble(mode, [f"align{n} %r2,%r1"]).returncode == 0:
                     raise SystemExit(f"{mode} accepted align{n}")
+                rejected += 1
+        for op, sources in pixel_ops.items():
+            for rs in range(16):
+                if rs not in sources:
+                    line = f"{op} %r1,%r{rs}"
+                    if assemble("-mc33mmu", [line]).returncode == 0:
+                        raise SystemExit(f"Assembler accepted {line}")
+                    rejected += 1
+            for mode in ("-mc33pe", "-mc33adv"):
+                if assemble(mode, [f"{op} %r2,%r{sources[0]}"]).returncode == 0:
+                    raise SystemExit(f"{mode} accepted {op}")
                 rejected += 1
         for op, bases in line_ops.items():
             invalid = [f"{op} [%r{rb}]+,%r1" for rb in range(16) if rb not in bases]
