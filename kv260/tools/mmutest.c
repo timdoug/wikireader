@@ -23,6 +23,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/auxv.h>
 #include <sys/mman.h>
 #include <sys/ptrace.h>
 #include <sys/syscall.h>
@@ -602,6 +603,25 @@ static void test_atomic_faults(void)
 	munmap(fresh, PAGE);
 }
 
+/* Older toolchains can still build the probe. Keep the opcodes behind
+ * the same runtime check that a library uses on the original core. */
+static void test_align(void)
+{
+	register uint32_t lo __asm__("r4");
+	register uint32_t hi __asm__("r5");
+
+	if (!(getauxval(AT_HWCAP) & 1))
+		return;
+	lo = 0x44332211;
+	hi = 0x88776655;
+	__asm__ volatile (".short 0x0454" : "+r" (lo) : "r" (hi));
+	int ok = lo == 0x55443322;
+	__asm__ volatile (".short 0x0654" : "+r" (lo) : "r" (hi));
+	ok &= lo == 0x66555544;
+	__asm__ volatile (".short 0x0754" : "+r" (lo) : "r" (hi));
+	check("advertised byte alignment instructions", ok && lo == 0x77665566);
+}
+
 int main(int argc, char **argv)
 {
 	const char *scratch = argc > 1 ? argv[1] : "/tmp/mmutest.dat";
@@ -622,6 +642,7 @@ int main(int argc, char **argv)
 	}
 
 	check("running in user mode with interrupts on", user_psr(read_psr()));
+	test_align();
 	test_tls();
 	test_sigreturn_psr();
 	test_ptrace_psr();

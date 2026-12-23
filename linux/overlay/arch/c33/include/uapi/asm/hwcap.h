@@ -1,0 +1,8 @@
+/* SPDX-License-Identifier: GPL-2.0 WITH Linux-syscall-note */
+#ifndef _UAPI_ASM_C33_HWCAP_H
+#define _UAPI_ASM_C33_HWCAP_H
+
+/* AT_HWCAP for the extended C33 instruction set. */
+#define HWCAP_C33_ALIGN	(1U << 0)
+
+#endif

@@ -13,7 +13,14 @@
 #else
 #define ELF_ET_DYN_BASE 0
 #endif
+#ifdef CONFIG_C33_MMU
+#include <asm/c33-mmu.h>
+#include <uapi/asm/hwcap.h>
+/* The upper half of CPUID reads as zero on the original core. */
+#define ELF_HWCAP ((c33_read_sreg(C33_SREG_CPUID) >> 16) & HWCAP_C33_ALIGN)
+#else
 #define ELF_HWCAP 0
+#endif
 #define ELF_PLATFORM NULL
 
 /*
