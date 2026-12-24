@@ -1,0 +1,127 @@
+Subject: [PATCH] lout: look up a word with one check in the common case
+
+Keep the length of the contiguous prefix valid even when the
+whole vector fits there. One unsigned comparison then covers both
+bounds of most lookups in the text layout loops. Check the remaining
+indices against the split representation. Consolidate on a shrink
+into the inserted segment and skip empty insertions and moves.
+
+diff --git a/lout/misc.hh b/lout/misc.hh
+--- a/lout/misc.hh
++++ b/lout/misc.hh
+@@ -338,7 +338,10 @@
+ {
+ private:
+    T *arrayMain, *arrayExtra1, *arrayExtra2;
+-   int numMain, numExtra, numAllocMain, numAllocExtra, startExtra;
++   int numMain, numExtra, numAllocMain, numAllocExtra;
++   // Length of the contiguous prefix. For a flat vector this is
++   // numMain, so a single unsigned comparison checks bounds too.
++   int startExtra;
+ 
+    inline void resizeMain ()
+    {
+@@ -377,13 +380,13 @@
+ 
+    void consolidate ()
+    {
+-      if (startExtra != -1) {
++      if (numExtra != 0) {
+          numMain += numExtra;
+          resizeMain ();
+          memmove (arrayMain + startExtra + numExtra, arrayMain + startExtra,
+                   (numMain - (startExtra + numExtra)) * sizeof (T));
+          memmove (arrayMain + startExtra, arrayExtra1, numExtra * sizeof (T));
+-         startExtra = -1;
++         startExtra = numMain;
+          numExtra = 0;
+       }
+    }
+@@ -395,7 +398,7 @@
+       this->numAllocMain = initAlloc;
+       this->numAllocExtra = initAlloc;
+       this->arrayMain = this->arrayExtra1 = this->arrayExtra2 = NULL;
+-      this->startExtra = -1;
++      this->startExtra = 0;
+    }
+ 
+    inline ~NotSoSimpleVector ()
+@@ -417,13 +420,20 @@
+    inline void setSize(int newSize)
+    {
+       assert (newSize >= 0);
++      if (numExtra && newSize - numExtra < startExtra)
++         consolidate ();
+       this->numMain = newSize - numExtra;
++      if (!numExtra)
++         startExtra = numMain;
+       this->resizeMain ();
+    }
+ 
+    void insert (int index, int numInsert)
+    {
++      assert (index >= 0 && index <= size ());
+       assert (numInsert >= 0);
++      if (!numInsert)
++         return;
+ 
+       // The following lines are a simple (but inefficient) replacement.
+       //setSize (numMain + numInsert);
+@@ -431,7 +441,7 @@
+       //         (numMain - index - numInsert) * sizeof (T));
+       //return;
+ 
+-      if (this->startExtra == -1) {
++      if (this->numExtra == 0) {
+          // simple case
+          this->numExtra = numInsert;
+          this->startExtra = index;
+@@ -457,6 +467,10 @@
+             // Note: index refers to the *logical* address, not to the
+             // *physical* one.
+             int diff = index - this->startExtra - oldNumExtra;
++            // Appending to the extra array leaves its old entries
++            // in place. The main array may still be unallocated.
++            if (diff == 0)
++               return;
+             T *arrayMainI = arrayMain + this->startExtra;
+             for (int i = diff + oldNumExtra - 1; i >= 0; i--) {
+                T *src = i < oldNumExtra ?
+@@ -479,31 +493,12 @@
+     */
+    inline T* getRef (int i) const
+    {
+-      if (this->startExtra == -1) {
+-         assert (i >= 0 && i < this->numMain);
+-         return this->arrayMain + i;
+-      } else {
+-         if (i < this->startExtra) {
+-            assert (i >= 0);
+-            return this->arrayMain + i;
+-         } else if (i >= this->startExtra + this->numExtra) {
+-            // The original assertion
+-            ///
+-            //    "assert (i < this->numMain + this->numExtra)"
+-            //
+-            // causes this warnung in dw::Textblock::breakAdded:
+-            //
+-            //    "assuming signed overflow does not occur when assuming that
+-            //     (X - c) > X is always false [-Wstrict-overflow]"
+-            //
+-            // Subtracting numExtra from both sides solves this,
+-            // interrestingly.
+-
+-            assert (i - this->numExtra < this->numMain);
+-            return this->arrayMain + i - this->numExtra;
+-         } else
+-            return this->arrayExtra1 + i - this->startExtra;
+-      }
++      if ((unsigned)i < (unsigned)startExtra)
++         return arrayMain + i;
++      assert (i >= 0 && i < size ());
++      if (i - startExtra < numExtra)
++         return arrayExtra1 + (i - startExtra);
++      return arrayMain + (i - numExtra);
+    }
+ 
+    /**

@@ -902,6 +902,21 @@ reduced the 480-comment load from 7.71–7.79 to 7.32–7.37 s. The fresh
 Buildroot binary took 3.16 and 7.30 s on the 160- and 480-comment
 pages, with first content in 1.31 and 1.32 s.
 
+The text layout vector keeps inserted words in a second array. Patch
+0012 tracks the length of the contiguous prefix even when all words
+are in the main array. A single unsigned comparison handles most
+lookups. In a host test with ASan and UBSan, 640,000 mixed changes
+and 40,071,557 reads matched `std::vector`, including shrinking through
+the inserted words.
+
+On the KV260 with cross-fetch pairing at `82737fe0`, alternating the
+previous and updated browser in one session gave 3.10–3.11 s and
+3.00–3.05 s for the 160-comment page. At 480 comments the last
+visible update went from 7.19 to 6.94 s. The updated binary showed
+the first content in 1.27–1.28 s and responded to Page Down during
+load in 103–107 ms. All 92 viewport hashes matched across scrolling
+and the four resize fixtures.
+
 In a fresh Xorg session even the small image descriptors around the
 source and destination Pictures could trigger a 4 KiB map and unmap
 per glyph run. On C33, Pixman keeps up to four finalized descriptors
