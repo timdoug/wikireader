@@ -1001,6 +1001,20 @@ wrap Xft's signed 16-bit result. On the same pixel build, timing
 2.80 µs after. With the same Dillo binary the 480-comment load went
 from 8.07 to 7.71 s. All 84 layout and resize hashes matched.
 
+For resident glyphs with one-byte indices, Xft can fill a Render request
+in the same pass that checks the font cache. `startx /xft-bench` compares
+explicit glyph draws with draws of 8-, 16- and 32-bit strings. It checks
+an ordinary line, mixed scripts and a missing character before
+timing 240 draws. On the 190 MHz RTL model the 50-glyph line took
+23.65 µs of client CPU time per draw, down from 78.10 µs. Both pixel
+hashes were `a20198d5`. This timing excludes Xorg CPU time.
+
+In a separate 3 GiB wremu run with Dillo, the median browser CPU
+time over 70 Page Downs on the 32-comment page fell from 29.23 to
+20.37 ms. Xorg took 86.36 and 86.85 ms. Median time to paint fell
+from 141.00 to 130.89 ms. The 522 viewport samples across five pages
+matched between libraries. These emulator times aren't board timings.
+
 Dillo now scans for line breaks by testing the leading byte of each
 dividing character before comparing the rest. The table contains
 hyphen-minus, soft hyphen, hyphen and em dash. A UTF-8 continuation
