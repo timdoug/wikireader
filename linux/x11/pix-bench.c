@@ -240,16 +240,26 @@ static int glyphs(void)
     pixman_image_t *a = pixman_image_create_bits(PIXMAN_a8, GW, GH, (uint32_t *)glyph, GW);
     const void *key = pixman_glyph_cache_insert(cache, a, glyph, 2, 3, a);
     if (!key) return 1;
-    pixman_image_t *d = pixman_image_create_bits(PIXMAN_r5g6b5, W, H, (uint32_t *)pixels, W * 2);
-    pixman_image_t *ink = solid(13, 103, 70, 255);
-    pixman_region32_t region;
-    pixman_region32_init_rect(&region, 5, 2, W - 14, H - 4);
-    pixman_image_set_clip_region32(d, &region);
-    pixman_region32_fini(&region);
-    for (int test = 0; test < 10; ++test) {
+    for (int test = 0; test < 10 + 16; ++test) {
+        /* Also cross color order, stride direction, split clipping and
+         * pen opacity. The last 16 runs start outside the destination
+         * and include partial glyphs along both axes. */
+        int flags = test < 10 ? 0 : test - 10;
+        int bgr = flags & 1, flip = flags & 2, split = flags & 4;
+        unsigned alpha = flags & 8 ? 175 : 255;
+        pixman_image_t *d = pixman_image_create_bits(bgr ? PIXMAN_b5g6r5 : PIXMAN_r5g6b5,
+                              W, H, (uint32_t *)(pixels + (flip ? (H - 1) * W : 0)),
+                              flip ? -W * 2 : W * 2);
+        pixman_image_t *ink = solid(13, 103, 70, alpha);
+        pixman_region32_t region;
+        pixman_region32_init_rect(&region, 5, 2, split ? 63 : W - 14, H - 4);
+        if (split)
+            pixman_region32_union_rect(&region, &region, 97, 2, W - 106, H - 4);
+        if (!d || !ink || !pixman_image_set_clip_region32(d, &region)) return 1;
+        pixman_region32_fini(&region);
         int pitch = test == 0 ? 10 : test == 1 ? 8 : test == 2 ? 6 : 9;
-        int mx = test == 3 ? 6 : test == 4 ? -2 : 0;
-        int my = test == 5 ? 4 : 0;
+        int mx = test >= 10 ? -6 : test == 3 ? 6 : test == 4 ? -2 : 0;
+        int my = test >= 10 ? -3 : test == 5 ? 4 : 0;
         int dx = mx + (test == 6 ? 7 : 0), dy = my + (test == 7 ? -1 : 0);
         int w = test == 8 ? 125 : W, h = test == 9 ? 10 : H;
         for (int i = 0; i < N; ++i) {
@@ -257,7 +267,8 @@ static int glyphs(void)
             mask[i] = 0;
         }
         for (int i = 0; i < COUNT; ++i) {
-            int left = 2 + i * pitch, top = 1 + i % 5;
+            int left = (test >= 10 ? -5 : 2) + i * pitch;
+            int top = test >= 10 ? i % 9 - 3 : 1 + i % 5;
             run[i] = (pixman_glyph_t){left + 2, top + 3, key};
             for (int y = 0; y < GH; ++y) {
                 for (int x = 0; x < GW; ++x) {
@@ -266,7 +277,9 @@ static int glyphs(void)
                     if (u < 0 || u >= w || v < 0 || v >= h ||
                         col < 5 || col >= W - 9 || row < 2 || row >= H - 2)
                         continue;
-                    int off = row * W + col;
+                    if (split && col >= 68 && col < 97)
+                        continue;
+                    int off = (flip ? H - 1 - row : row) * W + col;
                     int sum = mask[off] + glyph[y * GW + x];
                     mask[off] = sum > 255 ? 255 : sum;
                 }
@@ -275,7 +288,8 @@ static int glyphs(void)
         pixman_composite_glyphs(PIXMAN_OP_OVER, ink, d, PIXMAN_a8, 0, 0,
                                 mx, my, dx, dy, w, h, cache, COUNT, run);
         for (int i = 0; i < N; ++i) {
-            uint16_t value = reference(want[i], mask[i], 13, 103, 70, 255);
+            uint16_t value = reference(want[i], mask[i], bgr ? 70 : 13, 103,
+                                        bgr ? 13 : 70, alpha);
             if (pixels[i] != value) {
                 fprintf(stderr, "glyph run %d at %d got %04x expected %04x\n",
                         test, i, pixels[i], value);
@@ -290,12 +304,13 @@ static int glyphs(void)
             printf("glyphs %d at pitch %d %lld us/run\n", COUNT, pitch,
                    (long long)((ns() - start) / RUNS / 1000));
         }
+        pixman_image_unref(d);
+        pixman_image_unref(ink);
     }
     pixman_glyph_cache_thaw(cache);
     pixman_glyph_cache_destroy(cache);
     pixman_image_unref(a);
-    pixman_image_unref(d);
-    pixman_image_unref(ink);
+    puts("Checked 26 glyph runs with clipping and offset masks");
     return 0;
 }
 
