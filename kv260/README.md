@@ -748,6 +748,7 @@ the number of comments.
 python3 linux/x11/browser-page.py 160 > page.html
 python3 linux/x11/browser-page.py 32 > short.html
 python3 linux/x11/browser-page.py --layout 48 > layout.html
+python3 linux/x11/browser-page.py --words 60 > words.html
 ```
 
 Run these on the guest with the normal desktop up, other browsers
@@ -759,6 +760,7 @@ DISPLAY=:0 /tmp/width-bench
 DISPLAY=:0 /tmp/browser-bench /usr/bin/dillo file:///tmp/page.html "$(pidof Xorg)" --discussion
 DISPLAY=:0 /tmp/browser-bench /usr/bin/dillo file:///tmp/short.html "$(pidof Xorg)" --scroll
 DISPLAY=:0 /tmp/browser-bench /usr/bin/dillo file:///tmp/layout.html "$(pidof Xorg)" --reflow
+DISPLAY=:0 /tmp/browser-bench /usr/bin/dillo file:///tmp/words.html "$(pidof Xorg)" --reflow
 ```
 
 `browser-bench` launches its own Dillo and uses XTEST for Page Down,
@@ -778,6 +780,12 @@ hyphens and different alignments. `--reflow` alternates widths of
 400, 703, 581 and 858 pixels at a height of 548. It checks the actual
 window size, pages down three times and verifies that Home restores
 each view. Use a page long enough for all three steps at every width.
+
+The words page mixes printable ASCII with HTML entities, literal
+less-than signs, inline tags, preformatted text and several scripts.
+Compare the pixel hashes across browser builds with the same fonts.
+The hashes test for rendering changes, including where the installed
+font lacks a glyph.
 
 With `--discussion` the test samples one column after each damage
 notification until it sees the page's blue header. `first-content`

@@ -36,8 +36,31 @@ Some words have op&shy;tion&shy;al hy&shy;phens.
     print("</body></html>")
 
 
+def words(n):
+    """Compare plain text with words that need the general HTML parser."""
+    print('''<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>C33 &amp; words</title>
+<style>
+ body { background: #fff; font: 15px sans-serif; margin: 6px; }
+ .tag { color: #276398; }
+ pre { margin: 4px; background: #eee; }
+ .hidden { display: none; }
+</style></head><body>''')
+    for i in range(n):
+        print(f'''<p>{i}. Read<b>bold</b>then<i>italic</i> and <!-- split -->plain text.
+<span CLASS="tag" id="note-{i}">A&lt;B</span> 1<2<3 x&lt;y &amp; z.
+Join a&nbsp;pair or split at a&#32;space, zero&#8203;width or op&shy;tion.
+Unicode café Ελληνικά 日本語 and hyphen-separated—words.
+<span class=hidden>invisible</span>End of line.<br>Next line.</p>
+<pre>  before\tand&#9;after   &amp;   &#60;
+   preserved spaces {i}</pre>''')
+    print("</body></html>")
+
+
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument("--layout", action="store_true", help="emit paragraphs with floats and soft hyphens")
+kind = parser.add_mutually_exclusive_group()
+kind.add_argument("--layout", action="store_true", help="emit paragraphs with floats and soft hyphens")
+kind.add_argument("--words", action="store_true", help="exercise HTML text runs and entities")
 parser.add_argument("comments", type=int, nargs="?", default=160, help="number of comments or paragraphs")
 args = parser.parse_args()
 n = args.comments
@@ -45,6 +68,9 @@ if n < 1:
     parser.error("Specify a positive number of comments or paragraphs")
 if args.layout:
     layout(n)
+    raise SystemExit
+if args.words:
+    words(n)
     raise SystemExit
 
 print('''<!doctype html>
