@@ -1015,6 +1015,21 @@ time over 70 Page Downs on the 32-comment page fell from 29.23 to
 from 141.00 to 130.89 ms. The 522 viewport samples across five pages
 matched between libraries. These emulator times aren't board timings.
 
+For one-byte Render glyph IDs, Xorg checks the first hash slot
+directly if the ID fits the table. An absent, deleted or colliding
+entry still goes through FindGlyph. From an X terminal, run
+`/tmp/render-glyphs "$(pidof Xorg)"` after copying the test there.
+Omit the PID to time the whole request instead of Xorg CPU time.
+The test encodes each glyph as eight pixels and checks them after
+collisions, deletion, replacement, switching sets and resizing the
+table. It also exercises 16- and 32-bit IDs.
+
+On the 190 MHz RTL model a string of 96 one-row glyphs cost Xorg
+276.65 µs, down from 335.88 µs. These are medians of seven batches
+of 64 requests. In the 3 GiB wremu browser test with the faster Xft
+library, median Page Down took 127.53 ms with the Xorg change and
+130.89 ms without it. The same 261 viewport samples matched.
+
 Dillo now scans for line breaks by testing the leading byte of each
 dividing character before comparing the rest. The table contains
 hyphen-minus, soft hyphen, hyphen and em dash. A UTF-8 continuation

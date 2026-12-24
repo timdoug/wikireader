@@ -35,6 +35,11 @@ if [ "$target" = c33mmu-linux-musl ]; then
             "$root/linux/x11/glx-shm.c" -L"$staging/usr/lib" \
             -Wl,-rpath-link,"$staging/usr/lib" -lGL -lX11 -o "$out/glx-shm"
     fi
+    if [ -f "$staging/usr/include/X11/extensions/Xrender.h" ]; then
+        "${tool}gcc" --sysroot="$staging" -O2 -Wall -Wextra -Werror \
+            "$root/linux/x11/render-glyphs.c" -L"$staging/usr/lib" \
+            -Wl,-rpath-link,"$staging/usr/lib" -lXrender -lX11 -o "$out/render-glyphs"
+    fi
     if [ -f "$staging/usr/include/X11/Xft/Xft.h" ]; then
         "${tool}gcc" --sysroot="$staging" -O2 -Wall -Wextra -Werror \
             -I"$staging/usr/include/freetype2" "$root/linux/x11/xft-bench.c" \

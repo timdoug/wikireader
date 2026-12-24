@@ -1,0 +1,82 @@
+Subject: [PATCH] render: Probe the first slot directly for short glyph IDs
+
+The first index in FindGlyphRef is the ID modulo the glyph set's
+table size. Reuse the entry directly when the ID is smaller than
+the table and the signature and live glyph both match. Most text
+from Xft on C33 takes this path. Leave collision handling,
+tombstones and larger IDs to FindGlyph. Check the whole element
+before loading bytes so a short request still takes the existing
+length checks.
+
+diff --git a/render/render.c b/render/render.c
+--- a/render/render.c
++++ b/render/render.c
+@@ -1354,26 +1354,50 @@
+             lists->format = glyphSet->format;
+             lists->len = 0;
+             n = elt->len;
+-            while (n--) {
+-                if (buffer + size <= end) {
+-                    switch (size) {
+-                    case 1:
+-                        glyph = *((CARD8 *) buffer);
+-                        break;
+-                    case 2:
+-                        glyph = *((CARD16 *) buffer);
+-                        break;
+-                    case 4:
+-                    default:
+-                        glyph = *((CARD32 *) buffer);
+-                        break;
++            if (size == 1 && end - buffer >= n) {
++                GlyphRefPtr table = glyphSet->hash.table;
++                CARD32 slots = glyphSet->hash.hashSet->size;
++                GlyphPtr *first = glyphs;
++
++                /* An ID below slots is its own first probe. Reuse only
++                 * an exact live hit. Keep FindGlyph for collisions and
++                 * deleted entries, including IDs inserted after a hole. */
++                while (n--) {
++                    CARD8 id = *buffer++;
++                    GlyphPtr g;
++
++                    if (id < slots && table[id].signature == id &&
++                        table[id].glyph && table[id].glyph != DeletedGlyph)
++                        g = table[id].glyph;
++                    else
++                        g = FindGlyph(glyphSet, id);
++                    if (g)
++                        *glyphs++ = g;
++                }
++                lists->len = glyphs - first;
++            }
++            else {
++                while (n--) {
++                    if (buffer + size <= end) {
++                        switch (size) {
++                        case 1:
++                            glyph = *((CARD8 *) buffer);
++                            break;
++                        case 2:
++                            glyph = *((CARD16 *) buffer);
++                            break;
++                        case 4:
++                        default:
++                            glyph = *((CARD32 *) buffer);
++                            break;
++                        }
++                        if ((*glyphs = FindGlyph(glyphSet, glyph))) {
++                            lists->len++;
++                            glyphs++;
++                        }
+                     }
+-                    if ((*glyphs = FindGlyph(glyphSet, glyph))) {
+-                        lists->len++;
+-                        glyphs++;
+-                    }
++                    buffer += size;
+                 }
+-                buffer += size;
+             }
+             space = size * elt->len;
+             if (space & 3)
