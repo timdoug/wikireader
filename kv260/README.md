@@ -1988,6 +1988,16 @@ unit in Verilator raised the 400×400 glxgears result from 35.86 to
 37.41 FPS over 12 frames. All four color and depth pairs matched.
 These measurements use the simulated FPGA clock.
 
+The next placement improves setup slack to 0.057 ns at the same
+190 MHz. The CPU selects signed byte and halfword lanes before a load
+returns. It also prepares a page hint while decoding a branch prefix.
+L2 puts the possible write address on AXI while looking up the tag.
+Only a store that needs the bus raises AWVALID. Vivado routed 35,641
+nets with 0.002 ns hold slack across 38,505 endpoints, using 15,228
+LUTs and 6,842 registers. RAM and DSP use stayed the same. Verilator
+checks the selected lanes against the original load extension on every
+completed access. The board measurements above predate this placement.
+
 The 190 MHz board build at `920a4dd2` lets a load use the other L1
 RAM port while a copy writes its destination. A fetch can reuse the
 previously read instruction word if its index and tag still match.

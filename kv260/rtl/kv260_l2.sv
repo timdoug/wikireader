@@ -548,10 +548,14 @@ module kv260_l2 #(
                     end
                 end
                 S_LOOKUP: begin
+                    // Set the possible direct-store address in parallel
+                    // with tag comparison. AWVALID stays low on a hit
+                    // unless the framebuffer forces a write through.
+                    if (req_write)
+                        m_axi_awaddr <= word_address[ADDR_BITS-1:0];
                     // A full 16-byte store miss can use a single beat
                     // directly. Never bypass a dirty or resident line.
                     if (req_wt || (req_write && &req_strb && !hit)) begin
-                        m_axi_awaddr <= word_address[ADDR_BITS-1:0];
                         m_axi_awvalid <= 1;
                         m_axi_wvalid <= 1;
                         wt_send <= 1;

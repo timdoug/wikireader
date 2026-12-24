@@ -608,11 +608,26 @@ module c33_core #(
     reg m_valid /* verilator public_flat_rd */;
     reg [2:0] m_dest /* verilator public_flat_rd */;
     reg [3:0] m_idx /* verilator public_flat_rd */;
+    // Select the byte lanes and sign bit at issue. On a cache hit
+    // each bit fits one six-input LUT before the register bypass,
+    // even on a signed byte or halfword.
+    reg m_whole, m_middle, m_sign_byte, m_sign_half;
+`ifdef VERILATOR
     reg [1:0] m_size;
     reg m_signed;
+`endif
     wire advance = !m_valid || d_ready;
     wire m_done = m_valid && d_ready;
-    wire [31:0] m_data /* verilator public_flat_rd */ = extend_load(d_rdata, m_size, m_signed);
+    wire m_extend_byte = m_sign_byte && d_rdata[7];
+    wire m_extend_high = m_extend_byte || (m_sign_half && d_rdata[15]);
+    wire [31:0] m_data /* verilator public_flat_rd */ =
+        {(d_rdata[31:16] & {16{m_whole}}) | {16{m_extend_high}},
+         (d_rdata[15:8] & {8{m_middle}}) | {8{m_extend_byte}}, d_rdata[7:0]};
+`ifdef VERILATOR
+    always @(posedge clk)
+        if (!reset && m_done && m_data !== extend_load(d_rdata, m_size, m_signed))
+            $fatal(1, "memory load extension mismatch at %08x", x_pc);
+`endif
 
     wire [3:0] rd = x_insn[3:0], rs = x_insn[7:4];
     wire delayed = x_insn[8];
@@ -1566,8 +1581,16 @@ module c33_core #(
     // A prefix supplies the high bits of a longer displacement. Round
     // it to a page. The MMU still checks the full address and retries a
     // missed prediction through pc_n with the exact page index.
-    wire [3:0] branch_page = d_ext_count == 0 ? d_pc[15:12] :
-                             d_pc[15:12] + d_ext_bits[6:3] + {3'b0, d_ext_bits[2]};
+    // Most short branches stay on pc_n's page. A prefix has the
+    // displacement bits for longer jumps one cycle earlier. Capture
+    // that estimate before the branch itself reaches decode so
+    // translation doesn't have to wait for the prediction or adder.
+    reg [3:0] prefix_page;
+    always @(posedge clk)
+        if (d_advance)
+            prefix_page <= issue_pc[15:12] + d_insn[6:3] + {3'b0, d_insn[2]};
+    wire hint_branch = d_valid && !q0_done && q_branch[0][2] && d_ext_count != 0;
+    wire hint_return = d_valid && !q0_done && d_ret;
     wire [3:0] run_page = !x_direct ? x_a[15:12] : x_pred ? x_pc[15:12] : x_target[15:12];
     // Don't wait for a full-width register comparison to address
     // the instruction TLB. On a fused compare use the same hint as
@@ -1576,8 +1599,8 @@ module c33_core #(
     wire hint_redirect = x_go && transfer && !x_cmp && !x_redir_done &&
                          (!delayed || q_valid[0]) && (!x_direct || condition_met != x_pred);
     assign i_hint = slot_prefix_select ? x_pc[15:12] : jump_redir ? tmp_pc[15:12] :
-                    hint_redirect ? run_page : d_issue_select ? (d_ret ? ras_value[15:12] : branch_page) :
-                    pc_n[15:12];
+                    hint_redirect ? run_page : hint_return ? ras_value[15:12] :
+                    hint_branch ? prefix_page : pc_n[15:12];
     assign i_req = !reset && !take_exc && !d_stop &&
                    (x_redir || d_issue_target || (!fe_wait && fe_room));
 
@@ -1982,8 +2005,14 @@ module c33_core #(
                 m_valid <= 1;
                 m_dest <= req_dest;
                 m_idx <= req_idx;
+                m_whole <= req_size != BYTE && req_size != HALF;
+                m_middle <= req_size != BYTE;
+                m_sign_byte <= req_signed && req_size == BYTE;
+                m_sign_half <= req_signed && req_size == HALF;
+`ifdef VERILATOR
                 m_size <= req_size;
                 m_signed <= req_signed;
+`endif
             end else if (advance) begin
                 m_valid <= 0;
             end
