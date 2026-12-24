@@ -1,0 +1,127 @@
+Subject: [PATCH] Batch C33 xterm print runs and copy scrollback by array
+
+On the KV260 the VT parser often sees a long row of printable ASCII.
+Once a narrow print run is in progress, copy its middle bytes directly
+out of the current PTY buffer. Restrict this to the ANSI ground table,
+where every byte from space to tilde prints. Keep the normal path for each
+run's first and last characters, state changes, UTF-8 decoding, printer
+control, deferred input and buffer growth. Leave a pending input
+character to the parser if the next byte might need decoding.
+
+Avoid copying a buffer onto itself when it already has space. Copy
+each scrollback array up to the smaller allocation, retaining columns
+saved for later terminal growth. Xft width queries still sum the cell
+widths and handle double-size characters, but don't build glyph lists
+that won't be drawn.
+
+diff --git a/charproc.c b/charproc.c
+--- a/charproc.c
++++ b/charproc.c
+@@ -1693,7 +1693,8 @@
+ 		} \
+ 		if (new_string != NULL) { \
+ 		    if (area != NULL && used != 0) { \
+-			memcpy(new_string, area, used * sizeof(type)); \
++			if (area != new_string) \
++			    memcpy(new_string, area, used * sizeof(type)); \
+ 		    } else { \
+ 			memset(new_string, 0, 3 * sizeof(type)); \
+ 		    } \
+@@ -6598,7 +6599,29 @@
+     init_parser(xw, &myState);
+ 
+     do {
+-	keep_running = doparsing(xw, doinput(xw), &myState);
++	IChar c = doinput(xw);
++
++#if defined(__c33mmu__) && OPT_WIDE_CHARS
++	/* In an existing ANSI print run, the printable ASCII bytes have
++	 * the same state transition. Leave the last character to doparsing
++	 * for repeat, lookahead, and flushing at the end of the PTY input. */
++	if (c >= 0x20 && c <= 0x7e && myState.print_used != 0 &&
++	    myState.parsestate == ansi_table && myState.nextstate == CASE_PRINT &&
++	    !myState.last_was_wide && !myState.check_recur && !myState.defer_used &&
++	    !VTbuffer->utf_size &&
++	    PrinterOf(TScreenOf(xw)).printer_controlmode != 2) {
++	    size_t used = myState.print_used;
++	    /* Keep room for the last character and the allocation guard. */
++	    while (used + 2 < myState.print_size &&
++		   VTbuffer->next < VTbuffer->last &&
++		   *VTbuffer->next >= 0x20 && *VTbuffer->next <= 0x7e) {
++		myState.print_area[used++] = c;
++		c = *VTbuffer->next++;
++	    }
++	    myState.print_used = used;
++	}
++#endif
++	keep_running = doparsing(xw, c, &myState);
+ 	if (myState.check_recur == 0 && myState.defer_used != 0) {
+ 	    while (myState.defer_used) {
+ 		Char *deferred = myState.defer_area;
+diff --git a/linedata.c b/linedata.c
+--- a/linedata.c
++++ b/linedata.c
+@@ -109,21 +109,24 @@
+     }
+     limit = (dstStorage < srcDataSize) ? dstStorage : srcDataSize;
+ 
+-    for (col = 0; col < limit; ++col) {
+-	dst->attribs[col] = src->attribs[col];
+-#if OPT_ISO_COLORS
+-	dst->color[col] = src->color[col];
+-#endif
+-	dst->charData[col] = src->charData[col];
+-#if OPT_DEC_RECTOPS
+-	dst->charSeen[col] = src->charSeen[col];
+-	dst->charSets[col] = src->charSets[col];
+-#endif
+-#if OPT_WIDE_CHARS
+-	for (comb = 0; comb < dst->combSize; ++comb) {
+-	    dst->combData[comb][col] = src->combData[comb][col];
+-	}
+-#endif
++    /* Copy each array up to the smaller storage width, including
++     * saved columns that will be exposed when the terminal grows. */
++    if (limit) {
++#define CopyPlane(field) memcpy(dst->field, src->field, limit * sizeof(dst->field[0]))
++	CopyPlane(attribs);
++#if OPT_ISO_COLORS
++	CopyPlane(color);
++#endif
++	CopyPlane(charData);
++#if OPT_DEC_RECTOPS
++	CopyPlane(charSeen);
++	CopyPlane(charSets);
++#endif
++#if OPT_WIDE_CHARS
++	for (comb = 0; comb < dst->combSize; ++comb)
++	    CopyPlane(combData[comb]);
++#endif
++#undef CopyPlane
+     }
+     for (col = limit; col < dstStorage; ++col) {
+ 	dst->attribs[col] = 0;
+diff --git a/util.c b/util.c
+--- a/util.c
++++ b/util.c
+@@ -3632,6 +3632,20 @@
+ 	Boolean forceDbl = False;
+ #endif
+ 
++#if defined(__c33mmu__)
++	/* A width pass doesn't need a list of positioned glyphs. */
++	if (!really) {
++	    for (src = 0; src < len; ++src) {
++		FcChar32 wc = text[src];
++
++		charWidth = XtermCellWidth(params->xw, (wchar_t) wc);
++		if (charWidth > 0)
++		    ncells += (forceDbl && charWidth == 1) ? 2 : charWidth;
++	    }
++	    xtermNeedSwap(params->xw, 1);
++	    return ncells;
++	}
++#endif
+ 	BumpTypedBuffer(XftCharSpec, 2 * len);
+ 	sbuf = BfBuf(XftCharSpec);
+ 

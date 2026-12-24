@@ -900,6 +900,19 @@ outside this interval. The test also measures Xorg CPU time. It uses
 the KV260 RGB565 palette and six-pixel terminal border in
 `/etc/X11/Xresources`.
 
+When xterm is already printing a narrow run, it copies the middle
+printable ASCII characters from the input buffer together. The parser
+still handles the ends, controls, UTF-8 and changes of character set.
+On scroll, xterm copies the saved line one array at a time, including
+any columns hidden by shrinking the window.
+
+In two passes on the 190 MHz RTL model, changing only xterm cut the
+300-line plain text test from 173–181 to 108–115 ms and the colored
+test from 206 to 144–146 ms. Waiting for each scroll reduced the
+benefit. The 48-line test went from 156–163 to 148–149 ms. All four
+pixel hashes matched across builds. These runs used the same Xft
+library, before its positioned glyph change.
+
 The C33 MMU build of `linux/x11/build.sh` also produces `tile-bench`.
 Run it on a 16-bit display, or install it as `/tile` with
 `guest-run.py` on a console image and run `startx /tile`. It fills a
