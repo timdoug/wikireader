@@ -77,7 +77,7 @@ With the `extended` input high at reset, `c33_core` is the extended C33 of
 pointers, the fault registers, `tlbi`, `fence`, `ll.w` and `sc.w`. The
 extended build also implements the optional alignment, line and pixel
 instructions. `blend565` uses twelve 8-bit products to blend two pixels
-in four execute cycles. `addsat.b` adds four mask bytes in two cycles.
+in three execute cycles. `addsat.b` adds four mask bytes in two cycles.
 `c33_mmu.sv` sits between the core and the memory ports. It holds a
 16-entry TLB and the Sv32 walker, and a fault is signalled before the
 access leaves the core, so every fault is precise. With `extended` low, the core

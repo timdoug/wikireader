@@ -27,6 +27,9 @@ module c33_pixel_test;
     integer i;
     reg [31:0] want;
     initial begin
+        for (i = 0; i <= 255 * 255; i = i + 1)
+            if ((i >> 8) + dut.correction(i[15:0]) != (i + 127) / 255)
+                $fatal(1, "incorrect rounding for product %0d", i);
         for (i = 0; i < 65536; i = i + 1) begin
             // Every pair of byte values, with different adjacent lanes.
             active = 1;
@@ -49,7 +52,7 @@ module c33_pixel_test;
             dst = {~i[15:0], i[15:0]};
             src = {i[15:0], ~i[7:0], i[7:0]};
             want = {blend(dst[31:16], src[15:8]), blend(dst[15:0], src[7:0])};
-            repeat (3) @(negedge clk);
+            repeat (2) @(negedge clk);
             if (result !== want)
                 $fatal(1, "blend565 %h %h pen %h got %h expected %h", dst, src, pen, result, want);
         end

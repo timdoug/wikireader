@@ -1609,6 +1609,20 @@ and hold by 0.010 ns across 38,509 endpoints. All 32,651 routable
 nets were routed. Full-screen RGB565 copies on the board took
 [2.86–2.88 ms](../linux/musl/bench/README.md#reusing-neighboring-l2-words).
 
+The next build reduces `blend565` from four execute cycles to three.
+For a product `256h + l`, rounding after division by 255 gives
+`h + floor((h + l + 127) / 255)`. Each correction is 0, 1 or 2.
+Compute both corrections alongside the sum of the high bytes. The
+datapath test checks all 65,026 possible integer inputs to the
+rounding step and 65,536 vectors per packed instruction.
+
+At 190 MHz this version used 12,910 LUTs and 6,111 registers with
+the same RAM and DSP counts. Vivado reported 0.030 ns setup and
+0.000 ns hold slack with all constraints met at 36,376 endpoints.
+All 32,581 routable nets were routed. In one boot of each bitstream
+with identical software, `pix-bench` went from 42 to 40 ns per
+pixel on both backgrounds. All pixel hashes matched.
+
 The 190 MHz board build at `920a4dd2` lets a load use the other L1
 RAM port while a copy writes its destination. A fetch can reuse the
 previously read instruction word if its index and tag still match.

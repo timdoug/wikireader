@@ -125,7 +125,7 @@ module c33_core #(
                      X_BRK2 = 12, X_RETD1 = 13, X_RESET = 14, X_STOP = 15, X_WAIT = 16,
                      X_EXCP1 = 17, X_EXCP2 = 18, X_EXCPH = 19, X_FILL = 20,
                      X_COPY_READ = 21, X_COPY_WRITE = 22, X_COPY_TAIL = 23,
-                     X_BLEND1 = 24, X_BLEND2 = 25, X_PIXEL = 26;
+                     X_BLEND = 24, X_PIXEL = 25;
     localparam [2:0] M_NONE = 0, M_GPR = 1, M_ALR = 2, M_AHR = 3, M_PC = 4, M_TMP = 5;
     localparam [1:0] B_SP = 0, B_XB = 1, B_PHYS = 2, B_TMP = 3;
 
@@ -630,7 +630,7 @@ module c33_core #(
         // cycle except while a pixel operation needs to keep them.
         reg [31:0] dst, src;
         wire hold_operands = x_valid && x_res == R_PIXEL &&
-                             (xs == X_RUN || xs == X_BLEND1 || xs == X_BLEND2 ||
+                             (xs == X_RUN || xs == X_BLEND ||
                               (xs == X_PIXEL && !advance));
         always @(posedge clk)
             if (!hold_operands) begin
@@ -971,7 +971,7 @@ module c33_core #(
                         xs_next = X_BIT;
                     end
                     C_DSP: xs_next = x_res != R_PIXEL ? X_MUL :
-                                     x_insn[6] ? X_PIXEL : X_BLEND1;
+                                     x_insn[6] ? X_PIXEL : X_BLEND;
                     C_SHIFT: begin
                         if (SHIFT_REGISTERED)
                             xs_next = X_SHIFT;
@@ -1032,8 +1032,7 @@ module c33_core #(
                 finish = 1;
             end
             X_MUL: if (!ITERATIVE_MULTIPLY || mul_steps == 0) finish = 1;
-            X_BLEND1: xs_next = X_BLEND2;
-            X_BLEND2: xs_next = X_PIXEL;
+            X_BLEND: xs_next = X_PIXEL;
             X_PIXEL: finish = 1;
             X_SHIFT: finish = 1;
             X_RETI1: begin
@@ -1431,7 +1430,7 @@ module c33_core #(
         req && step_ok && d_busy ? 4'd6 :
         !step_ok ? (xs == X_JUMP ? 4'd2 : 4'd7) :
         xs == X_RUN ? 4'd0 : xs == X_STACK ? 4'd1 : xs == X_JUMP ? 4'd2 :
-        xs == X_MUL || xs == X_SHIFT || xs == X_BLEND1 || xs == X_BLEND2 || xs == X_PIXEL ? 4'd3 : 4'd4;
+        xs == X_MUL || xs == X_SHIFT || xs == X_BLEND || xs == X_PIXEL ? 4'd3 : 4'd4;
 `endif
 
     // ------------------------------------------------------------------
@@ -2173,13 +2172,14 @@ module c33_pixel (
     input  wire [31:0] dst, src,
     output reg  [31:0] result
 );
-    // Round each product separately, matching Pixman's 8-bit OVER.
-    function automatic [7:0] un8(input [15:0] product);
-        reg [15:0] biased, scaled;
+    // Pixman rounds each product separately. If p = 256h + l then
+    // round(p / 255) = h + floor((h + l + 127) / 255). Compute the
+    // two small corrections in parallel with the high-byte sum.
+    function automatic [1:0] correction(input [15:0] product);
+        reg [8:0] sum;
         begin
-            biased = product + 16'd128;
-            scaled = biased + {8'd0, biased[15:8]};
-            un8 = scaled[15:8];
+            sum = {1'b0, product[7:0]} + {1'b0, product[15:8]};
+            correction = sum >= 383 ? 2'd2 : sum >= 128 ? 2'd1 : 2'd0;
         end
     endfunction
 
@@ -2192,15 +2192,14 @@ module c33_pixel (
         wire [23:0] rgb;
         for (genvar c = 0; c < 3; c = c + 1) begin : channel
             (* use_dsp = "yes" *) reg [15:0] ink, paper;
-            reg [7:0] foreground, background;
             always @(posedge clk) if (active && !sat) begin
                 ink <= pen[c*8+:8] * a;
                 paper <= expanded[c*8+:8] * inv;
-                foreground <= un8(ink);
-                background <= un8(paper);
             end
+            wire [7:0] high = ink[15:8] + paper[15:8];
+            wire [2:0] carry = {1'b0, correction(ink)} + {1'b0, correction(paper)};
             // The weights sum to 255, so the rounded sum fits a byte.
-            assign rgb[c*8+:8] = foreground + background;
+            assign rgb[c*8+:8] = high + {5'b0, carry};
         end
         assign blended[p*16+:16] = {rgb[23:19], rgb[15:10], rgb[7:3]};
     end
