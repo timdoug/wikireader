@@ -802,6 +802,56 @@ In the same runs, 32 aligned 4 KiB `memcpy` calls took 117.6 and
 117.2 microseconds. Direct disk I/O bypasses the page cache. Its batch
 times ranged from 0.2% to 2.2% higher over two runs of each kernel.
 
+### FR8 desktop on the KV260
+
+The 190 MHz bitstream from `2695f3ec` ran on the board with 3 GiB,
+the X11 image through `a4576e25`, the musl loader from `5ea091c1`
+and the ARM daemon built on the board from `0539383e`. The service
+used direct 1024×768 RGB565 scanout at 60 Hz. The X session selected
+`/usr/lib/c33-binary32` automatically. The display, CPU clock and RAM
+size were the same on the previous OC8 desktop.
+
+| Installed desktop | OC8 | FR8 |
+| --- | ---: | ---: |
+| Gears, 400×400, 48 frames | 10.471 FPS | 37.169 FPS |
+| Dillo first content, 480 comments | 1.211 s | 1.052 s |
+| Dillo last visible update | 5.995 s | 5.090 s |
+| Dillo Page Down | 36.94 ms | 33.41 ms |
+| Dillo wheel down | 20.89 ms | 19.58 ms |
+
+These compare whole systems. Gears matched the four reference color
+and depth pairs on both. Dillo used a warm launch with a local page
+from `linux/x11/browser-page.py 480`. Each scroll time is the median
+of three events. The FR8 first launch, which also started Dillo's file
+helper, took 1.506 s to first content and 5.499 s to the last visible
+update. The tests don't include network delay or panel refresh.
+
+The board also ran all nine workloads in `desktop-bench.py` on a
+temporary image with 32 comments and 48 Gears frames. The 125 Hz
+Dillo drag delivered 100 position updates in the XTEST run. The last
+arrived 4.78 ms after release and the viewport matched on return.
+The 300-line xterm test took 104–111 ms for plain text and 141–143 ms
+for colored text. Gears ran at 37.720 FPS before Fluxbox started.
+The separate MMU run passed all 71 checks and the musl suite. All
+three disposable boots, including the copy benchmarks, ended with
+zero AXI errors.
+
+With the new hardware and binaries fixed, swapping just the loader
+reduced the sum of the seven [startup tests](../linux/musl/bench/README.md#process-startup)
+from 204.49 to 185.56 ms. Each program ran once to warm up and four
+times for measurement per loader in old, new, new, old order. This
+measures process startup and exit. Dillo runs with `--version`.
+
+The median of three 1 MiB `memcpy` runs was 1.189 ms. A 1024×768
+pixmap took 2.291 ms to copy to scanout. The installed desktop also
+passed six 1 MiB round trips to the ARM over the private TAP. With
+`net-bench.py`'s handler and payload, the five runs after warmup took
+a median of 41.64 ms to download and 66.09 ms to upload, including
+BusyBox `wget` startup and tmpfs access. The server checked every byte.
+These times exclude Ethernet. During eight `fdatasync` calls on the
+guest root disk, `disk-wake` saw 35 timer wakeups, with a longest
+gap of 11.09 ms for a 10 ms timeout.
+
 ### X11 tests
 
 `tools/x11-test.py` runs the X test of `linux/x11/run.py` on that image
@@ -2295,7 +2345,8 @@ Only a store that needs the bus raises AWVALID. Vivado routed 35,641
 nets with 0.002 ns hold slack across 38,505 endpoints, using 15,228
 LUTs and 6,842 registers. RAM and DSP use stayed the same. Verilator
 checks the selected lanes against the original load extension on every
-completed access. The board measurements above predate this placement.
+completed access. The [FR8 desktop tests](#fr8-desktop-on-the-kv260)
+used this placement on the board.
 
 The 190 MHz board build at `920a4dd2` lets a load use the other L1
 RAM port while a copy writes its destination. A fetch can reuse the
