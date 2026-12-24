@@ -7,7 +7,7 @@
 //
 //   linux-test -k VMLINUX -d DTB [-b DISK] [-r] [-x] [-c] [-m MIB] [-i FIFO] [-n CLOCKS]
 //              [-f CLOCKS [-F]] [-w]
-//   linux-test --test-window   check AXI bursts with the core held in reset
+//   linux-test --test-window   check AXI bursts, then run the mailbox test
 //     -k  kernel ELF, each segment loaded at the segment's physical address
 //     -d  flattened device tree; the tree's memory node is set to the guest RAM
 //         size, and it is placed 4 MiB below the top of guest RAM
@@ -1119,6 +1119,73 @@ struct Sim {
         return true;
     }
 
+    // Run the boot ROM and a short PE program that posts two stores,
+    // echoes a word, byte and halfword read, then writes a marker.
+    // Keep each ARM request live long enough for the next to arrive.
+    // A hold must also let the ARM use the window between requests.
+    bool test_forwarding()
+    {
+        static const uint8_t code[] = {
+            0x08, 0xc0, 0x40, 0xc0, 0x84, 0x6d, // xld.w %r4,0x00401018
+            0x46, 0x3d, 0x47, 0x3d,             // store r6 and r7 with postincrement
+            0x42, 0x31, 0x42, 0x3d,             // ld.w  %r2,[%r4]+ and store
+            0x43, 0x25, 0x43, 0x35,             // ld.ub %r3,[%r4]+ and store
+            0x42, 0x2d, 0x42, 0x39,             // ld.uh %r2,[%r4]+ and store
+            0x42, 0x39, 0x46, 0x3c, 0x00, 0x1e  // repeat halfword, store r6, loop
+        };
+        struct Access { uint32_t request, value; };
+        // Request bits 31, 30 and 29:28 encode busy, write and log2(bytes).
+        static const Access accesses[] = {
+            {0xe0001018, 0xd00dfeed}, {0xe000101c, 0x12345678},
+            {0xa0001020, 0x98765432}, {0xe0001024, 0x98765432},
+            {0x80001028, 0xabcdef95}, {0xc0001029, 0x95},
+            {0x9000102a, 0xefababcd}, {0xd000102c, 0xabcd},
+            {0xd000102e, 0xabcd}, {0xe0001030, 0xd00dfeed},
+        };
+        constexpr uint32_t run = C33_CONTROL_RUN | C33_CONTROL_FORWARD_IRQ;
+        constexpr uint32_t hold = run | C33_CONTROL_HOLD;
+        reg_write(C33_REG_CONTROL, 0);
+        window_write(0x1000, code, sizeof code);
+        reg_write(C33_REG_ENTRY, guest_base + 0x1000);
+        reg_write(C33_REG_TREE, 0x12345678);
+        reg_write(C33_REG_CONTROL, hold);
+        for (unsigned i = 0; i < 1024; ++i)
+            clock();
+        for (const Access &a : accesses) {
+            uint32_t pattern = ~a.request, copy = 0;
+            window_write(0x2000, &pattern, sizeof pattern);
+            window_read(0x2000, &copy, sizeof copy);
+            if (copy != pattern || (reg_read(C33_REG_STATUS) & C33_STATUS_FORWARD)) {
+                std::fprintf(stderr, "window or hold failed before %#x\n", a.request);
+                return false;
+            }
+            reg_write(C33_REG_CONTROL, run);
+            for (unsigned i = 0; i < 1024 && !(reg_read(C33_REG_STATUS) & C33_STATUS_FORWARD); ++i)
+                clock();
+            for (unsigned i = 0; i < 64; ++i)
+                clock();
+            uint32_t request = reg_read(C33_REG_FORWARD);
+            uint32_t data = reg_read(C33_REG_FORWARD_DATA);
+            if (request != a.request || ((request >> 30) == 3 && data != a.value)) {
+                std::fprintf(stderr, "forwarded %#x data %#x, expected %#x data %#x\n",
+                             request, data, a.request, a.value);
+                return false;
+            }
+            reg_write(C33_REG_CONTROL, hold);
+            reg_write(C33_REG_FORWARD_DONE, a.value);
+        }
+        reg_write(C33_REG_CONTROL, run);
+        for (unsigned i = 0; i < 128; ++i)
+            clock();
+        if (reg_read(C33_REG_STATUS) & C33_STATUS_FORWARD) {
+            std::fprintf(stderr, "duplicate forwarded access\n");
+            return false;
+        }
+        reg_write(C33_REG_CONTROL, 0);
+        std::puts("Forwarded accesses and window holds passed");
+        return true;
+    }
+
     // Check each direction against full-width transfers so matching
     // errors in the two address sequences can't cancel each other out.
     int test_window()
@@ -1184,7 +1251,8 @@ struct Sim {
         stall_beats = true;
         ddr_latency = latency;
         if (!test_evictions() || !test_partial_lines() || !test_registers() ||
-            !test_descending(0x1843f00u) || (guest_blocks && !test_blocks()) || !test_scanout())
+            !test_descending(0x1843f00u) || (guest_blocks && !test_blocks()) ||
+            !test_scanout() || !test_forwarding())
             return 1;
         if (reg_read(C33_REG_AXI_ERRORS)) {
             std::fprintf(stderr, "window test received AXI errors\n");

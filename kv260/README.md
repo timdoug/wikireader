@@ -1542,7 +1542,7 @@ simulator clocks with normal shutdown and 192.0 million with
 `--fast-poweroff`. Two one-second waits during shutdown accounted for
 380 million clocks. The timings printed by the programs exclude shutdown.
 
-`--test-window` holds the core in reset and checks 1, 2, 4, 8 and
+`--test-window` first holds the core in reset and checks 1, 2, 4, 8 and
 16-byte beats in FIXED, INCR and WRAP bursts. It checks reads and writes
 separately against full-width transfers. Both ports exercise byte strobes,
 unaligned starts, 256-beat bursts, stalls and incorrect WLAST signals.
@@ -1562,6 +1562,13 @@ half of the buffer. `make -C rtl primer-ddr3-test` exercises the
 L1 with randomized hit and stall patterns, checking that requests
 stay stable until accepted by L2.
 The testbench drives the machine's AXI ports directly.
+
+Finally, both `--test-window` and `--test-map` release the core into
+a small PE program. It posts two stores to adjacent device registers
+and echoes word, byte and halfword loads. The simulated ARM delays
+each response and holds off the next request while writing and reading
+guest RAM through the window. The test checks request order, widths,
+offsets, payloads and the final marker.
 The ARM interconnect is part of the Vivado block design.
 
 `make -C kv260 test-ram` runs a short C33 program from DDR. It writes
