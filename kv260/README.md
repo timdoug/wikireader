@@ -759,14 +759,15 @@ closed and the mouse and keyboard idle.
 DISPLAY=:0 /tmp/width-bench
 DISPLAY=:0 /tmp/browser-bench /usr/bin/dillo file:///tmp/page.html "$(pidof Xorg)" --discussion
 DISPLAY=:0 /tmp/browser-bench /usr/bin/dillo file:///tmp/short.html "$(pidof Xorg)" --scroll
+DISPLAY=:0 /tmp/browser-bench /usr/bin/dillo file:///tmp/short.html "$(pidof Xorg)" --typing
 DISPLAY=:0 /tmp/browser-bench /usr/bin/dillo file:///tmp/layout.html "$(pidof Xorg)" --reflow
 DISPLAY=:0 /tmp/browser-bench /usr/bin/dillo file:///tmp/words.html "$(pidof Xorg)" --reflow
 ```
 
-`browser-bench` launches its own Dillo and uses XTEST for Page Down,
-Home and wheel events. It checks that scrolling changes the page and
-that repeated visits to each position give identical RGB565 pixels.
-The hash excludes the window frame, toolbar, progress bar and scrollbar.
+`browser-bench` launches its own Dillo and uses XTEST to drive it.
+The scrolling tests check that scrolling changes the page and that
+repeated visits to each position give identical RGB565 pixels. The page
+hash excludes the window frame, toolbar, progress bar and scrollbar.
 Compare the hashes across builds at the **same window size and fonts**.
 
 For repeated measurements `--scroll` sends 70 Page Down and Home
@@ -774,6 +775,11 @@ pairs and 24 wheel pairs. It waits for 13 ms of quiet after each
 action and hashes a 44-row strip at y = 110 to limit time spent
 reading pixels between events. Use the ordinary modes for a more
 thorough check of the entire viewport.
+
+`--typing` focuses the location field with Ctrl+L and replaces its
+contents with `n`. It types `x` and presses Backspace 32 times each.
+It checks the top 96 rows for repeatable changes and verifies that
+the page pixels match the original. It doesn't submit the text.
 
 The layout page uses floats, tables, changes in font size, soft
 hyphens and different alignments. `--reflow` alternates widths of
@@ -842,6 +848,19 @@ and 1.21 s. Median Page Down took 40.6 ms in both runs. The separate
 `--during-load` check on 160 comments scrolled the header out of view
 in 87 ms. Both browsers produced the same hashes on the discussion,
 layout and words pages.
+
+Xorg uses a full-window copy to implement the Double Buffer Extension's
+`XdbeCopied` swap. FLTK now keeps an offscreen pixmap on C33 MMU Linux
+so it can present only the damaged area. Dillo still draws into a back
+buffer. On the same board, switching only FLTK gave these median times
+per action in two runs of each mode and build with the 32-comment page.
+
+| Action | Full-window swap | Pixmap |
+| --- | ---: | ---: |
+| Type a character | 12.59–12.89 ms | 4.07–4.19 ms |
+| Backspace | 12.40–12.82 ms | 4.04–4.30 ms |
+| Page Down | 39.79–40.13 ms | 38.35–38.55 ms |
+| Wheel down | 23.21–23.69 ms | 22.24–22.30 ms |
 
 `pix-bench` checks the solid source, A8 mask and RGB565 or BGR565
 destination used for antialiased text. It compares 3,801,600 pixels

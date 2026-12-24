@@ -32,7 +32,7 @@ static int64_t xstart;
 static Atom pid_atom;
 static Window root;
 static int orig_x, orig_y, moved;
-static int discussion, during_load, scroll;
+static int discussion, during_load, scroll, typing;
 static volatile sig_atomic_t interrupted;
 
 static void interrupt(int sig)
@@ -106,14 +106,15 @@ static Window find_client(void)
     return None;
 }
 
-/* Ignore the toolbar, progress indicator, scrollbar and frame. */
-static uint32_t pixels(void)
+/* Read the toolbar while typing and the page below it otherwise. */
+static uint32_t pixels(int toolbar)
 {
     XWindowAttributes a;
     if (!XGetWindowAttributes(d, client, &a) || a.width < 320 || a.height < 240)
         exit(2);
     /* Keep readback between timed events short in the long scroll run. */
-    XImage *im = XGetImage(d, client, 6, 110, a.width - 36, scroll ? 44 : a.height - 150,
+    int height = toolbar ? 96 : scroll ? 44 : a.height - 150;
+    XImage *im = XGetImage(d, client, 6, toolbar ? 0 : 110, a.width - 36, height,
                            AllPlanes, ZPixmap);
     if (!im || im->bits_per_pixel != 16) exit(2);
     uint32_t hash = 2166136261u;
@@ -126,8 +127,8 @@ static uint32_t pixels(void)
         }
     }
     XDestroyImage(im);
-    if (changes < (scroll ? 40 : 1000)) {
-        fprintf(stderr, "Missing page content (%u transitions)\n", changes);
+    if (changes < (scroll || toolbar ? 40 : 1000)) {
+        fprintf(stderr, "Missing browser content (%u transitions)\n", changes);
         exit(2);
     }
     return hash;
@@ -166,7 +167,7 @@ static uint32_t measure(const char *op, int64_t start, int64_t before)
     struct pollfd fd = { .fd = ConnectionNumber(d), .events = POLLIN };
     int64_t last = 0, work = before, active = start, banner = 0;
     int64_t key = 0, scrolled = 0;
-    int quiet = before ? (scroll ? 13000 : 170000) : 450000;
+    int quiet = before ? (scroll || typing ? 13000 : 170000) : 450000;
     for (;;) {
         if (interrupted) exit(1);
         while (XPending(d)) {
@@ -205,11 +206,11 @@ static uint32_t measure(const char *op, int64_t start, int64_t before)
             fprintf(stderr, "%s didn't settle\n", op);
             exit(3);
         }
-        poll(&fd, 1, before ? (scroll ? 2 : 10) : 40);
+        poll(&fd, 1, before ? (scroll || typing ? 2 : 10) : 40);
     }
     int64_t elapsed = micros(cpu) - before;
     int64_t server = micros(xcpu) - xstart;
-    uint32_t hash = pixels();
+    uint32_t hash = pixels(typing && before);
     if (discussion && !before) {
         if (!banner) {
             fprintf(stderr, "Missing discussion header\n");
@@ -249,6 +250,36 @@ static uint32_t action(KeySym sym, unsigned button, const char *op)
     }
     XFlush(d);
     return measure(op, start, before);
+}
+
+/* Edit the location field without submitting it. Check both field states
+ * and ensure the page stays put during these small repaints. */
+static int type_location(uint32_t page)
+{
+    KeyCode ctrl = XKeysymToKeycode(d, XK_Control_L);
+    KeyCode l = XKeysymToKeycode(d, XK_l);
+    if (!ctrl || !l || interrupted || find_client() != client) return 2;
+    XTestFakeKeyEvent(d, ctrl, True, 0);
+    send_key(l);
+    XTestFakeKeyEvent(d, ctrl, False, 0);
+    XSync(d, False);
+    poll(NULL, 0, 150);
+    uint32_t short_text = action(XK_n, 0, "replace");
+    uint32_t long_text = 0;
+    for (int i = 0; i < 32; ++i) {
+        uint32_t typed = action(XK_x, 0, "type");
+        if (typed == short_text || (i && typed != long_text) ||
+            action(XK_BackSpace, 0, "erase") != short_text) {
+            fprintf(stderr, "Editing the location field changed unexpected pixels\n");
+            return 2;
+        }
+        long_text = typed;
+    }
+    if (pixels(0) != page) {
+        fprintf(stderr, "Editing the location field changed page pixels\n");
+        return 2;
+    }
+    return 0;
 }
 
 /* Alternate narrow and wide windows. Give each width distinct action
@@ -298,11 +329,13 @@ int main(int argc, char **argv)
     char *end;
     int resize = argc == 5 && !strcmp(argv[4], "--reflow");
     scroll = argc == 5 && !strcmp(argv[4], "--scroll");
+    typing = argc == 5 && !strcmp(argv[4], "--typing");
     during_load = argc == 5 && !strcmp(argv[4], "--during-load");
     discussion = during_load || (argc == 5 && !strcmp(argv[4], "--discussion"));
-    if ((argc != 4 && !discussion && !resize && !scroll) || strncmp(argv[2], "file:///", 8)) {
+    if ((argc != 4 && !discussion && !resize && !scroll && !typing) ||
+        strncmp(argv[2], "file:///", 8)) {
         fprintf(stderr, "usage: browser-bench /path/to/dillo file:///absolute/page.html Xorg-pid "
-                        "[--discussion|--during-load|--reflow|--scroll]\n");
+                        "[--discussion|--during-load|--reflow|--scroll|--typing]\n");
         return 1;
     }
     errno = 0;
@@ -354,6 +387,7 @@ int main(int argc, char **argv)
     damage = XDamageCreate(d, client, XDamageReportNonEmpty);
     XFlush(d);
     uint32_t first = measure("load", start, 0), second = 0;
+    if (typing) return type_location(first);
     XWarpPointer(d, None, client, 0, 0, 0, 0, 10, 200);
     XSync(d, False);
     poll(NULL, 0, 100);

@@ -1,0 +1,30 @@
+Subject: [PATCH] fltk: present only damaged parts of the window on C33 MMU Linux
+
+The Xorg software DBE backend copies the entire back buffer on each
+XdbeCopied swap, even for one new character in a text field. Use
+FLTK's existing pixmap path to preserve double buffering and copy
+through the damage clip. The one-bit target keeps its current choice.
+
+diff --git a/src/Fl_Double_Window.cxx b/src/Fl_Double_Window.cxx
+--- a/src/Fl_Double_Window.cxx
++++ b/src/Fl_Double_Window.cxx
+@@ -38,6 +38,11 @@
+ static int use_xdbe;
+ 
+ static int can_xdbe() {
++#ifdef __c33mmu__
++  // The KV260 software X server copies the whole window on a DBE
++  // swap. A pixmap lets FLTK present just the damaged rectangles.
++  return 0;
++#else
+   static int tried;
+   if (!tried) {
+     tried = 1;
+@@ -56,6 +61,7 @@
+     XdbeFreeVisualInfo(a);
+   }
+   return use_xdbe;
++#endif
+ }
+ #endif
+ 
