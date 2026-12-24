@@ -1,0 +1,78 @@
+Subject: [PATCH] fast-path: Convert redirected 32-bit windows directly to 565
+
+X Composite presents the Mesa window with SRC. Dispatch matching
+RGB and BGR channel orders directly. The top byte doesn't contribute
+to a 565 result, with or without source alpha.
+
+For masked and other general composites, select the destination
+iterator that skips the fetch whenever both channel groups are
+ignored. The earlier, less specific entry hid it completely.
+
+diff --git a/pixman/pixman-fast-path.c b/pixman/pixman-fast-path.c
+--- a/pixman/pixman-fast-path.c
++++ b/pixman/pixman-fast-path.c
+@@ -880,6 +880,30 @@
+ 		*dst = over (s, *dst);
+ 	    dst++;
+ 	}
++    }
++}
++
++/* Copy a redirected 32-bit window to a 16-bit screen. SRC replaces
++ * every destination channel, even for pixels with zero alpha. */
++static void
++fast_composite_src_8888_0565 (pixman_implementation_t *imp,
++                              pixman_composite_info_t *info)
++{
++    PIXMAN_COMPOSITE_ARGS (info);
++    uint16_t *dst;
++    uint32_t *src;
++    int dst_stride, src_stride;
++
++    PIXMAN_IMAGE_GET_LINE (dest_image, dest_x, dest_y, uint16_t, dst_stride, dst, 1);
++    PIXMAN_IMAGE_GET_LINE (src_image, src_x, src_y, uint32_t, src_stride, src, 1);
++
++    while (height--)
++    {
++        int32_t x;
++        for (x = 0; x < width; x++)
++            dst[x] = convert_8888_to_0565 (src[x]);
++        dst += dst_stride;
++        src += src_stride;
+     }
+ }
+ 
+@@ -2236,6 +2260,10 @@
+     PIXMAN_STD_FAST_PATH (SRC, solid, null, a1, fast_composite_solid_fill),
+     PIXMAN_STD_FAST_PATH (SRC, solid, null, a8, fast_composite_solid_fill),
+     PIXMAN_STD_FAST_PATH (SRC, solid, null, r5g6b5, fast_composite_solid_fill),
++    PIXMAN_STD_FAST_PATH (SRC, a8r8g8b8, null, r5g6b5, fast_composite_src_8888_0565),
++    PIXMAN_STD_FAST_PATH (SRC, x8r8g8b8, null, r5g6b5, fast_composite_src_8888_0565),
++    PIXMAN_STD_FAST_PATH (SRC, a8b8g8r8, null, b5g6r5, fast_composite_src_8888_0565),
++    PIXMAN_STD_FAST_PATH (SRC, x8b8g8r8, null, b5g6r5, fast_composite_src_8888_0565),
+     PIXMAN_STD_FAST_PATH (SRC, x8r8g8b8, null, a8r8g8b8, fast_composite_src_x888_8888),
+     PIXMAN_STD_FAST_PATH (SRC, x8b8g8r8, null, a8b8g8r8, fast_composite_src_x888_8888),
+     PIXMAN_STD_FAST_PATH (SRC, a8r8g8b8, null, x8r8g8b8, fast_composite_src_memcpy),
+@@ -3617,15 +3645,17 @@
+     { PIXMAN_r5g6b5, IMAGE_FLAGS, ITER_NARROW | ITER_SRC,
+       _pixman_iter_init_bits_stride, fast_fetch_r5g6b5, NULL },
+ 
++    /* The first matching subset of iterator flags wins. Test the
++     * overwrite case before the unconditional destination reader. */
++    { PIXMAN_r5g6b5, FAST_PATH_STD_DEST_FLAGS,
++      ITER_NARROW | ITER_DEST | ITER_IGNORE_RGB | ITER_IGNORE_ALPHA,
++      _pixman_iter_init_bits_stride,
++      fast_dest_fetch_noop, fast_write_back_r5g6b5 },
++
+     { PIXMAN_r5g6b5, FAST_PATH_STD_DEST_FLAGS,
+       ITER_NARROW | ITER_DEST,
+       _pixman_iter_init_bits_stride,
+       fast_fetch_r5g6b5, fast_write_back_r5g6b5 },
+-    
+-    { PIXMAN_r5g6b5, FAST_PATH_STD_DEST_FLAGS,
+-      ITER_NARROW | ITER_DEST | ITER_IGNORE_RGB | ITER_IGNORE_ALPHA,
+-      _pixman_iter_init_bits_stride,
+-      fast_dest_fetch_noop, fast_write_back_r5g6b5 },
+ 
+     { PIXMAN_a8r8g8b8,
+       (FAST_PATH_STANDARD_FLAGS			|

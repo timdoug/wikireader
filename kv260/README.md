@@ -893,6 +893,15 @@ It checks the pixels against the scalar reference before timing the
 repeated draws. Run the full program for mask alignment, image lifetime
 and fill coverage.
 
+`pix-bench --windows` exercises X Composite's copy from a redirected
+32-bit window to a 16-bit screen. Pixman can truncate the three channels
+directly when the operation is SRC and the channel orders agree. Even
+the general masked SRC path can skip loading and expanding the old
+destination when all its channels will be overwritten. The test checks
+RGB and BGR, both alpha formats, clipping, masks, alignment and reversed
+rows. It also times six 400×400 copies after a warmup and checks every
+pixel outside the timed loop.
+
 At 190 MHz with the 2 MiB L2, Pixman drew the same RGB565 text mask
 in 117–118 ns/pixel on a flat background, down from 277. It saves the
 last pen, destination and exact blend for each mask value in a 2 KiB

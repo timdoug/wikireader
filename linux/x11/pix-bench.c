@@ -403,14 +403,112 @@ static int lifetimes(void)
     return 0;
 }
 
+/* X Composite copies redirected 32-bit windows to a 16-bit screen.
+ * Exercise the SRC fast path and the masked iterator, both word
+ * alignments, both stride directions, clipped edges and row padding. */
+static uint16_t pack(uint32_t pixel, unsigned a)
+{
+    unsigned hi = mul((pixel >> 16) & 255, a);
+    unsigned mid = mul((pixel >> 8) & 255, a);
+    unsigned lo = mul(pixel & 255, a);
+    return (hi >> 3 << 11) | (mid >> 2 << 5) | (lo >> 3);
+}
+
+static int windows(void)
+{
+    enum { STRIDE = 80, ROWS = 5, SIZE = STRIDE * ROWS };
+    uint32_t src[SIZE];
+    uint8_t alpha[SIZE] __attribute__((aligned(4)));
+    uint16_t dst[SIZE] __attribute__((aligned(4)));
+    static const pixman_format_code_t fmt[] = {
+        PIXMAN_a8r8g8b8, PIXMAN_x8r8g8b8, PIXMAN_a8b8g8r8, PIXMAN_x8b8g8r8
+    };
+    for (int i = 0; i < SIZE; ++i) {
+        src[i] = random_word();
+        alpha[i] = random_word();
+    }
+    pixman_image_t *m = pixman_image_create_bits(PIXMAN_a8, STRIDE, ROWS,
+                                                  (uint32_t *)alpha, STRIDE);
+    if (!m) return 1;
+    for (int c = 0; c < 16; ++c) {
+        int s = c & 1 ? -STRIDE : STRIDE;
+        int d = c & 2 ? -STRIDE : STRIDE;
+        uint32_t *in = src + (s > 0 ? 0 : SIZE - STRIDE);
+        uint16_t *out = dst + (d > 0 ? 0 : SIZE - STRIDE);
+        pixman_image_t *from = pixman_image_create_bits(fmt[c >> 2], STRIDE - 1,
+                                                        ROWS, in, 4 * s);
+        pixman_image_t *to = pixman_image_create_bits(c & 8 ? PIXMAN_b5g6r5 : PIXMAN_r5g6b5,
+                                                      STRIDE - 1, ROWS, (uint32_t *)out, 2 * d);
+        if (!from || !to) return 1;
+        for (int w = 1; w <= STRIDE + 1; w++) {
+            int x0 = w % 4;
+            int masked = w % 5 == 0;
+            memset(dst, 0xa5, sizeof(dst));
+            pixman_image_composite32(PIXMAN_OP_SRC, from, masked ? m : NULL, to, 0, 0,
+                                     0, 0, x0, 1, w, ROWS - 2);
+            for (int y = 0; y < ROWS; y++) {
+                for (int x = 0; x < STRIDE; x++) {
+                    uint16_t want = 0xa5a5;
+                    if (y && y < ROWS - 1 && x >= x0 && x < x0 + w && x < STRIDE - 1) {
+                        unsigned a = masked ? alpha[(y - 1) * STRIDE + x - x0] : 255;
+                        want = pack(in[(y - 1) * s + x - x0], a);
+                    }
+                    if (out[y * d + x] != want) {
+                        fprintf(stderr, "SRC case %d w=%d at %d,%d got %04x expected %04x\n",
+                                c, w, x, y, out[y * d + x], want);
+                        return 1;
+                    }
+                }
+            }
+        }
+        pixman_image_unref(from);
+        pixman_image_unref(to);
+    }
+    pixman_image_unref(m);
+    puts("Checked clipped RGB and BGR window copies and masked SRC");
+    return 0;
+}
+
+static int window_bench(void)
+{
+    enum { SIDE = 400, SIZE = SIDE * SIDE, RUNS = 6 };
+    uint32_t *src = malloc(SIZE * sizeof(*src));
+    uint16_t *dst = calloc(SIZE, sizeof(*dst));
+    if (!src || !dst) return 1;
+    for (int i = 0; i < SIZE; i++)
+        src[i] = random_word();
+    pixman_image_t *from = pixman_image_create_bits(PIXMAN_x8r8g8b8, SIDE, SIDE, src, SIDE * 4);
+    pixman_image_t *to = pixman_image_create_bits(PIXMAN_r5g6b5, SIDE, SIDE, (uint32_t *)dst, SIDE * 2);
+    if (!from || !to) return 1;
+    pixman_image_composite32(PIXMAN_OP_SRC, from, NULL, to, 0, 0, 0, 0, 0, 0, SIDE, SIDE);
+    int64_t start = ns();
+    for (int i = 0; i < RUNS; ++i)
+        pixman_image_composite32(PIXMAN_OP_SRC, from, NULL, to, 0, 0, 0, 0, 0, 0, SIDE, SIDE);
+    int64_t elapsed = ns() - start;
+    for (int i = 0; i < SIZE; i++) {
+        if (dst[i] != pack(src[i], 255)) {
+            fprintf(stderr, "SRC pixel %d got %04x expected %04x\n", i, dst[i], pack(src[i], 255));
+            return 1;
+        }
+    }
+    printf("SRC 400x400 XRGB8888 to RGB565 %lld us\n", (long long)(elapsed / RUNS / 1000));
+    pixman_image_unref(from);
+    pixman_image_unref(to);
+    free(src);
+    free(dst);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     /* The full scalar reference takes much longer than drawing the
      * glyphs in RTL simulation. This subset has its own pixel checks. */
     if (argc == 2 && !strcmp(argv[1], "--glyphs"))
         return glyphs();
+    if (argc == 2 && !strcmp(argv[1], "--windows"))
+        return windows() || window_bench();
     if (argc != 1) {
-        fprintf(stderr, "usage: %s [--glyphs]\n", argv[0]);
+        fprintf(stderr, "usage: %s [--glyphs|--windows]\n", argv[0]);
         return 2;
     }
     pixman_image_t *m = pixman_image_create_bits(PIXMAN_a8, W, H, (uint32_t *)mask, W);
@@ -431,5 +529,5 @@ int main(int argc, char **argv)
             for (int dflip = 0; dflip < 2; ++dflip)
                 if (stems(bgr, mflip, dflip)) return 1;
     puts("Checked narrow glyphs in both formats and all four stride directions");
-    return masks() || glyphs() || fills() || lifetimes();
+    return masks() || glyphs() || fills() || lifetimes() || windows() || window_bench();
 }
