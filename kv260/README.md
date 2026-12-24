@@ -910,6 +910,14 @@ RGB and BGR, both alpha formats, clipping, masks, alignment and reversed
 rows. It also times six 400×400 copies after a warmup and checks every
 pixel outside the timed loop.
 
+For matching channel orders, Pixman selects `pack565` when Linux
+advertises it. Each instruction converts two pixels. Scalar operations
+handle the edges and the whole row on older cores. In the 190 MHz RTL
+model the same 400×400 copy took 39.34 ms through the original general
+path, 14.03 ms with the direct scalar conversion and 2.66 ms with
+`pack565`. This measures presentation into a 16-bit surface. It
+doesn't include the cost of rendering the 32-bit source.
+
 At 190 MHz with the 2 MiB L2, Pixman drew the same RGB565 text mask
 in 117–118 ns/pixel on a flat background, down from 277. It saves the
 last pen, destination and exact blend for each mask value in a 2 KiB

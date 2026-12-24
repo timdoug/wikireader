@@ -1,0 +1,74 @@
+Subject: [PATCH] fast-path: Pack two window pixels per C33 instruction
+
+Check the new Linux hardware capability once per rectangle and
+keep the ordinary 32-to-16 converter available to older cores.
+Align the destination, read only complete groups of eight pixels,
+and leave both edges to the scalar loop.
+
+diff --git a/pixman/pixman-fast-path.c b/pixman/pixman-fast-path.c
+--- a/pixman/pixman-fast-path.c
++++ b/pixman/pixman-fast-path.c
+@@ -883,6 +883,43 @@
+     }
+ }
+ 
++#ifdef __c33mmu__
++#ifndef HWCAP_C33_PACK565
++#define HWCAP_C33_PACK565 128
++#endif
++/* Two independent pack565 instructions take r6,r10 and r7,r11.
++ * Use their encodings for assemblers predating the extension. The
++ * earlier pair can run while the last color is still being loaded. */
++static force_inline void
++c33_pack_row (uint16_t *dst, const uint32_t *src, int32_t w)
++{
++    if ((uintptr_t)dst & 2)
++    {
++        *dst++ = convert_8888_to_0565 (*src++);
++        --w;
++    }
++
++    while (w >= 8)
++    {
++        __asm__ volatile (
++            ".rept 2\n\t"
++            "ld.w %%r6,[%1]+\n\t"
++            "ld.w %%r10,[%1]+\n\t"
++            "ld.w %%r7,[%1]+\n\t"
++            "ld.w %%r11,[%1]+\n\t"
++            ".short 0x01a6,0x01b7\n\t"
++            "ld.w [%0]+,%%r6\n\t"
++            "ld.w [%0]+,%%r7\n\t"
++            ".endr"
++            : "+&r" (dst), "+&r" (src)
++            : : "r6", "r7", "r10", "r11", "memory");
++        w -= 8;
++    }
++    while (w-- > 0)
++        *dst++ = convert_8888_to_0565 (*src++);
++}
++#endif
++
+ /* Copy a redirected 32-bit window to a 16-bit screen. SRC replaces
+  * every destination channel, even for pixels with zero alpha. */
+ static void
+@@ -896,6 +933,19 @@
+ 
+     PIXMAN_IMAGE_GET_LINE (dest_image, dest_x, dest_y, uint16_t, dst_stride, dst, 1);
+     PIXMAN_IMAGE_GET_LINE (src_image, src_x, src_y, uint32_t, src_stride, src, 1);
++
++#ifdef __c33mmu__
++    if (width >= 8 && (c33_caps & HWCAP_C33_PACK565))
++    {
++        while (height--)
++        {
++            c33_pack_row (dst, src, width);
++            dst += dst_stride;
++            src += src_stride;
++        }
++        return;
++    }
++#endif
+ 
+     while (height--)
+     {
