@@ -2546,6 +2546,30 @@ sudo c33-linuxd -x -k vmlinux -d kv260.dtb -b root.img
 `-t TAP` connects the network device to an existing TAP interface with
 [TCP segmentation](#tcp-segmentation-on-linux-tap) where available.
 
+#### Temperature and fan speed
+
+Ubuntu on the ARM monitors the K26 and runs `fancontrol`. From the
+project root, sample the sensors over SSH without changing the fan
+speed. A single reading is the default.
+
+```sh
+ssh ubuntu@kv260 python3 - --count 12 --interval 5 < kv260/tools/board-thermals.py
+ssh ubuntu@kv260 'systemctl is-active fancontrol && cat /etc/fancontrol'
+```
+
+The temperatures are the low-power and full-power domains of the
+processing system and the programmable logic, in °C. The last column
+is SOM power in watts. The [pwm-fan driver](https://docs.kernel.org/hwmon/pwm-fan.html)
+reports the **requested** speed on a scale of 0–255. The RPM column
+stays empty on our board because the driver doesn't expose a tachometer.
+`sudo xmutil xlnx_platformstats -p` on Ubuntu also shows temperatures
+and supply measurements.
+
+Our Ubuntu 24.04 image samples `ams/temp1_input` every five seconds
+and averages four samples. It requests 15 through 35 °C and ramps up
+to 255 at 45 °C. A low request can coexist with a loud fan if the
+loaded FPGA design doesn't route the PWM signal to the connector.
+
 #### Giving the C33 Linux desktop 3 GiB
 
 Use the block map bitstream, its matching 4 GiB window overlay, the
