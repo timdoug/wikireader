@@ -1253,9 +1253,12 @@ Xterm supplies an explicit position per glyph through
 `XftDrawCharSpec`. When each position matches the previous glyph's
 advance, Xft can pack the whole row as one Render element. A shift on
 either axis takes the general path. `xft-bench` checks both shifts
-independently against two separate string draws. In the 60 MHz emulator
-the positioned 50-glyph line took 330 µs of client CPU time before
-the change and 117 µs afterward. A separate test checked runs of 1 to
+independently against two separate string draws. In the 190 MHz RTL
+model the positioned 50-glyph line took 75.45 µs of client CPU time
+before the change and 25.01 µs afterward. The ordinary string took
+22.75 and 22.82 µs. Both libraries matched the reference draws and
+returned the hash `a20198d5`. In the 60 MHz emulator the positioned
+test went from 330 to 117 µs. A separate test checked runs of 1 to
 4,097 characters, including the ends of the local packing buffers.
 
 In a separate 3 GiB wremu run with Dillo, the median browser CPU
