@@ -2144,6 +2144,7 @@ const struct c33_opcode c33_mmu_opcodes[] =
 { "fill.w",    0xbf60, 0xffe0, {REGINC,RS}, 0, 0},
 { "copy.w",    0xbfa0, 0xffe0, {REGINC,RS}, 0, 0},
 { "copyu.w",   0x03a0, 0xffe0, {REGINC,RS}, 0, 0},
+{ "divremu.w", 0x07c0, 0xffd0, {RD,RS2}, 0,  0},
 { "blend565",  0x0380, 0xffe0, {RD,RS2}, 0,  0},
 { "addsat.b",  0x03d0, 0xffd0, {RD,RS2}, 0,  0},
 { "ll.w",      0xaf00, 0xff00, {RD,RB},  0,  0},

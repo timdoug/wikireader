@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Round-trip the optional C33 alignment, line and pixel instructions with GNU binutils."""
+"""Round-trip the optional C33 MMU instructions with GNU binutils."""
 import argparse
 from pathlib import Path
 import re
@@ -37,12 +37,13 @@ def main():
                     lines.append(f"{op} [%r{rb}]+,%r{rs}")
                     words.extend(struct.pack("<H", group | rb << 4 | rs))
 
-        pixel_ops = {"blend565": (8, 9), "addsat.b": (13, 15)}
-        for op, sources in pixel_ops.items():
+        register_ops = {"divremu.w": (12, 14), "blend565": (8, 9), "addsat.b": (13, 15)}
+        for op, sources in register_ops.items():
+            group = 0x0700 if op == "divremu.w" else 0x0300
             for rs in sources:
                 for rd in range(16):
                     lines.append(f"{op} %r{rd},%r{rs}")
-                    words.extend(struct.pack("<H", 0x0300 | rs << 4 | rd))
+                    words.extend(struct.pack("<H", group | rs << 4 | rd))
 
         result = assemble("-mc33mmu", lines)
         if result.returncode:
@@ -50,9 +51,10 @@ def main():
         subprocess.run([prefix + "objcopy", "-O", "binary", "-j", ".text", obj, raw],
                        check=True)
         if raw.read_bytes() != words:
-            raise SystemExit("Unexpected alignment, line or pixel encoding")
+            raise SystemExit("Unexpected C33 MMU instruction encoding")
         dump = subprocess.check_output([prefix + "objdump", "-d", obj], text=True)
-        instructions = re.findall(r"\b(align[123]|fill\.w|copyu?\.w|blend565|addsat\.b)\s+(\S+)", dump)
+        instructions = re.findall(
+            r"\b(align[123]|fill\.w|copyu?\.w|divremu\.w|blend565|addsat\.b)\s+(\S+)", dump)
         if [" ".join(pair) for pair in instructions] != lines:
             raise SystemExit("Disassembly didn't recover the original operands")
 
@@ -75,7 +77,7 @@ def main():
                 if assemble(mode, [f"align{n} %r2,%r1"]).returncode == 0:
                     raise SystemExit(f"{mode} accepted align{n}")
                 rejected += 1
-        for op, sources in pixel_ops.items():
+        for op, sources in register_ops.items():
             for rs in range(16):
                 if rs not in sources:
                     line = f"{op} %r1,%r{rs}"
