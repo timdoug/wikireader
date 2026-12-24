@@ -44,13 +44,13 @@ wremu: $(OBJS) .build-flags $(FLAGS_CHANGED)
 # board's ARM-side daemon (../kv260/virtio) and libslirp for its network.
 SLIRP_CFLAGS := $(shell pkg-config --cflags slirp 2>/dev/null)
 SLIRP_LIBS   := $(shell pkg-config --libs slirp 2>/dev/null)
-VIRTIO_OBJS = src/virtio-virtio.o src/virtio-blk.o src/virtio-net.o \
+VIRTIO_OBJS = src/virtio-virtio.o src/virtio-blk.o src/virtio-blk-worker.o src/virtio-net.o \
 	src/virtio-input.o src/virtio-rng.o
 KV260_OBJS = src/kv260.o src/c33linux.o $(C33_OBJS) src/mem.o src/elf.o src/uart.o \
 	src/itc.o src/cmu.o src/timer.o src/wdt.o src/model.o $(VIRTIO_OBJS)
 
 wremu-kv260: $(KV260_OBJS) .build-flags $(FLAGS_CHANGED)
-	$(CC) $(CFLAGS) -o $@ $(KV260_OBJS) $(SLIRP_LIBS)
+	$(CC) $(CFLAGS) -pthread -o $@ $(KV260_OBJS) $(SLIRP_LIBS)
 
 src/kv260.o: src/kv260.c .build-flags $(FLAGS_CHANGED) $(PGO_USE)
 	$(CC) $(CFLAGS) $(SLIRP_CFLAGS) -MMD -MP -c -o $@ $<

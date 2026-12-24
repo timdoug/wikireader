@@ -720,3 +720,50 @@ and the previous driver.
 With the 2 MiB L2 bitstream, the same six-invocation comparison gave
 9.387 ms for 64 KiB writes and 6.963 ms for 64 KiB reads. The 4 KiB
 results were 49.692 ms and 36.251 ms respectively.
+
+### Timer wakeups during flushes
+
+`disk-wake.c` tests whether one C33 thread can wake every 10 ms while
+another writes and flushes eight 4 KiB pages. It checks all eight pages
+after the writer finishes. Run it in the same writable directory as
+`disk-bench`. Use a disposable image for both tests.
+
+Build in wr-linux.
+
+```sh
+mkdir -p kv260/build/copy
+~/wr-linux/toolchain-mmu/install/bin/c33mmu-linux-musl-gcc -O2 -pthread \
+    -o kv260/build/copy/disk-wake linux/musl/bench/disk-wake.c
+```
+
+On the host, compare the [three disk modes](../../../kv260/README.md#keeping-the-desktop-responsive-during-disk-io)
+with wall-clock timers. The regular emulator uses the actual latency
+of the image file. A cached or RAM-backed disk can finish the writes
+before the first timer expires.
+
+```sh
+make -C emulator wremu-kv260
+for mode in inline flush worker; do
+    python3 kv260/tools/guest-run.py --disk-mode "$mode" --fast-poweroff \
+        --install kv260/build/copy/disk-wake:/wake 'cd /mnt/sd && /wake'
+done
+```
+
+For a controlled stall, a test build of `wremu-kv260` slept for 100 ms
+just before each real `fsync` in `virtio_blk_execute`. These are three
+runs per mode with the 3 GiB MMU image. Each row includes the range of
+the longest wakeup gap in each run. The delay applies to host flushes.
+One guest `fdatasync` can issue several requests.
+
+| Mode | Total time | Timer wakeups | Longest gap |
+| --- | ---: | ---: | ---: |
+| Inline | 2.02–2.04 s | 25–26 | 216–231 ms |
+| Flush | 1.96–1.99 s | 162–163 | 28–30 ms |
+| Worker | 1.98–2.02 s | 161–163 | 31–39 ms |
+
+The benefit here is progress during a flush. The times include host
+scheduling jitter and don't measure SD card throughput or display latency.
+Giving the worker every transfer also adds a handoff per chunk. Cached
+4 KiB direct I/O slowed down in the emulator, so the board daemon
+defaults to offloading flushes only. Use the full worker when testing
+delays on reads and writes too.

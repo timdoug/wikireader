@@ -92,8 +92,17 @@ static void update_irq(struct virtio_dev *d)
 		d->set_irq(d->ctx, d->interrupt_status != 0);
 }
 
-static void reset(struct virtio_dev *d)
+static void stop_queue(struct virtio_dev *d, unsigned i)
 {
+	if (d->q[i].ready && d->ops->stop_queue)
+		d->ops->stop_queue(d, i);
+	d->q[i].ready = false;
+}
+
+void virtio_reset(struct virtio_dev *d)
+{
+	for (unsigned i = 0; i < d->nqueues; i++)
+		stop_queue(d, i);
 	d->driver_features = 0;
 	d->features_sel = d->driver_features_sel = 0;
 	d->queue_sel = 0;
@@ -206,6 +215,7 @@ void virtio_mmio_write(struct virtio_dev *d, uint32_t off, unsigned size,
 		break;
 	case MMIO_QUEUE_READY:
 		if (q) {
+			stop_queue(d, d->queue_sel);
 			q->ready = val & 1;
 			if (q->ready)
 				q->last_avail = 0;
@@ -221,7 +231,7 @@ void virtio_mmio_write(struct virtio_dev *d, uint32_t off, unsigned size,
 		break;
 	case MMIO_STATUS:
 		if (!val)
-			reset(d);
+			virtio_reset(d);
 		else
 			d->status = val;
 		break;

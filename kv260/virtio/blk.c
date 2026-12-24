@@ -46,118 +46,150 @@ static bool full_io(int fd, void *buf, size_t len, off_t off, bool write)
 	return true;
 }
 
-/*
- * Move n bytes between the file at off and guest memory at addr, through a
- * bounce buffer: guest memory is reached by copies.
- */
-static bool transfer(struct virtio_dev *d, int fd, uint64_t addr, size_t n,
-		     off_t off, bool to_file)
+bool virtio_blk_execute(struct virtio_blk_io *io)
 {
-	static uint8_t bounce[64 * 1024];
+	if (io->op == BLK_FLUSH) {
+		int rc;
+		do {
+			rc = fsync(io->fd);
+		} while (rc && errno == EINTR);
+		return rc == 0;
+	}
+	return full_io(io->fd, io->data, io->len, (off_t)io->offset, io->op == BLK_WRITE);
+}
 
-	while (n) {
-		uint32_t part = n > sizeof bounce ? sizeof bounce : (uint32_t)n;
+static void finish(struct virtio_blk *b, uint8_t status, uint32_t written)
+{
+	if (virtio_chain_write(&b->chain, b->status_offset, &status, 1) == 1)
+		virtio_push(&b->dev, 0, &b->chain, written + 1);
+	else
+		virtio_broken(&b->dev);
+}
 
-		if (to_file) {
-			if (!d->read(d->ctx, addr, bounce, part) ||
-			    !full_io(fd, bounce, part, off, true))
-				return false;
-		} else {
-			if (!full_io(fd, bounce, part, off, false) ||
-			    !d->write(d->ctx, addr, bounce, part))
-				return false;
-		}
-		addr += part;
-		off += (off_t)part;
-		n -= part;
+/* Only the thread servicing the virtqueue accesses guest memory. In
+ * particular, the host worker never retains a guest pointer or uses the
+ * fabric's memory window. */
+static bool advance(struct virtio_blk *b, bool ok)
+{
+	struct virtio_blk_io *io = &b->io;
+	uint32_t written = io->op == BLK_READ ? b->done : 0;
+
+	if (!ok || (io->op == BLK_READ &&
+		    virtio_chain_write(&b->chain, b->done, io->data, io->len) != io->len)) {
+		finish(b, BLK_S_IOERR, written);
+		return false;
+	}
+	b->done += io->len;
+	io->offset += io->len;
+	if (b->done == b->total) {
+		finish(b, BLK_S_OK, io->op == BLK_READ ? b->done : 0);
+		return false;
 	}
 	return true;
 }
 
-/*
- * Data segments lie between the 16-byte header, read by the device, and
- * the status byte, written by the device: device-readable data for OUT,
- * device-writable for IN.
- */
-static uint8_t request(struct virtio_blk *b, const struct virtio_chain *c,
-		       uint32_t type, uint64_t sector, uint32_t *written)
+static void transfer(struct virtio_blk *b)
 {
-	size_t skip = 16, left;
-	off_t off = (off_t)(sector * SECTOR);
-	bool write = type == BLK_T_OUT;
+	struct virtio_blk_io *io = &b->io;
 
-	if (type == BLK_T_FLUSH)
-		return fsync(b->fd) ? BLK_S_IOERR : BLK_S_OK;
+	do {
+		io->len = b->total - b->done;
+		if (io->len > sizeof io->data)
+			io->len = sizeof io->data;
+		if (io->op == BLK_WRITE &&
+		    virtio_chain_read(&b->chain, 16u + b->done, io->data, io->len) != io->len) {
+			finish(b, BLK_S_IOERR, 0);
+			return;
+		}
+		if (b->submit && b->submit(b->submit_ctx, io)) {
+			b->pending = true;
+			return;
+		}
+	} while (advance(b, virtio_blk_execute(io)));
+}
+
+static void request(struct virtio_blk *b)
+{
+	struct virtio_chain *c = &b->chain;
+	size_t w = virtio_chain_writable(c);
+	uint8_t hdr[16];
+	uint32_t type;
+	uint64_t sector;
+	size_t len;
+
+	if (!w || virtio_chain_read(c, 0, hdr, sizeof hdr) != sizeof hdr) {
+		virtio_push(&b->dev, 0, c, 0);
+		return;
+	}
+	memcpy(&type, hdr, 4);
+	memcpy(&sector, hdr + 8, 8);
+	b->status_offset = w - 1;
 	if (type == BLK_T_GET_ID) {
 		static const char id[20] = "c33-virtio-blk";
+		size_t n = w - 1 < sizeof id ? w - 1 : sizeof id;
 
-		*written += (uint32_t)virtio_chain_write(c, 0, id, sizeof id);
-		return BLK_S_OK;
+		finish(b, BLK_S_OK, (uint32_t)virtio_chain_write(c, 0, id, n));
+		return;
 	}
-	if (type != BLK_T_IN && type != BLK_T_OUT)
-		return BLK_S_UNSUPP;
-	if (write && b->readonly)
-		return BLK_S_IOERR;
-
-	left = write ? virtio_chain_readable(c) - 16 :
-		       virtio_chain_writable(c) - 1;
-	if (left % SECTOR || sector > b->sectors ||
-	    left / SECTOR > b->sectors - sector)
-		return BLK_S_IOERR;
-
-	for (unsigned k = 0; k < c->n && left; k++) {
-		size_t n;
-
-		if (c->seg[k].write != !write)
-			continue;
-		n = c->seg[k].len;
-		if (write && skip) {
-			size_t s = n < skip ? n : skip;
-
-			skip -= s;
-			if (n == s)
-				continue;
-			if (!transfer(c->dev, b->fd, c->seg[k].addr + s,
-				      n - s > left ? left : n - s, off, true))
-				return BLK_S_IOERR;
-			off += (off_t)(n - s);
-			left -= n - s > left ? left : n - s;
-			continue;
-		}
-		if (n > left)
-			n = left;
-		if (!transfer(c->dev, b->fd, c->seg[k].addr, n, off, write))
-			return BLK_S_IOERR;
-		if (!write)
-			*written += (uint32_t)n;
-		off += (off_t)n;
-		left -= n;
+	b->done = 0;
+	b->io.fd = b->fd;
+	if (type == BLK_T_FLUSH) {
+		b->io.op = BLK_FLUSH;
+		b->io.offset = 0;
+		b->total = 0;
+		transfer(b);
+		return;
 	}
-	return BLK_S_OK;
+	if (type != BLK_T_IN && type != BLK_T_OUT) {
+		finish(b, BLK_S_UNSUPP, 0);
+		return;
+	}
+
+	/* Exclude the readable header and the final writable status byte,
+	 * even when either shares a descriptor with the data. */
+	len = type == BLK_T_OUT ? virtio_chain_readable(c) - sizeof hdr : w - 1;
+	if ((type == BLK_T_OUT && b->readonly) || len > UINT32_MAX - sizeof hdr ||
+	    len % SECTOR || sector > b->sectors || len / SECTOR > b->sectors - sector) {
+		finish(b, BLK_S_IOERR, 0);
+		return;
+	}
+	if (!len) {
+		finish(b, BLK_S_OK, 0);
+		return;
+	}
+	b->io.op = type == BLK_T_OUT ? BLK_WRITE : BLK_READ;
+	b->io.offset = sector * SECTOR;
+	b->total = (uint32_t)len;
+	transfer(b);
 }
 
 static void blk_notify(struct virtio_dev *d, unsigned q)
 {
 	struct virtio_blk *b = (struct virtio_blk *)d;
-	struct virtio_chain c;
 
-	while (virtio_pop(d, q, &c)) {
-		uint8_t hdr[16], status;
-		uint32_t type, written = 0;
-		uint64_t sector;
-		size_t w = virtio_chain_writable(&c);
+	while (!b->pending && virtio_pop(d, q, &b->chain))
+		request(b);
+}
 
-		if (virtio_chain_read(&c, 0, hdr, sizeof hdr) != sizeof hdr ||
-		    !w) {
-			virtio_push(d, q, &c, 0);
-			continue;
-		}
-		memcpy(&type, hdr, 4);
-		memcpy(&sector, hdr + 8, 8);
-		status = request(b, &c, type, sector, &written);
-		virtio_chain_write(&c, w - 1, &status, 1);
-		virtio_push(d, q, &c, written + 1);
-	}
+static void blk_stop_queue(struct virtio_dev *d, unsigned q)
+{
+	struct virtio_blk *b = (struct virtio_blk *)d;
+
+	(void)q;
+	/* After reset the driver can immediately reuse the descriptors.
+	 * Let any private file operation finish before starting new work. */
+	b->discarded = b->pending;
+}
+
+void virtio_blk_complete(struct virtio_blk *b, bool ok)
+{
+	if (!b->pending)
+		return;
+	b->pending = false;
+	if (!b->discarded && virtio_queue_ready(&b->dev, 0) && advance(b, ok))
+		transfer(b);
+	b->discarded = false;
+	blk_notify(&b->dev, 0);
 }
 
 static uint32_t blk_config_read(struct virtio_dev *d, uint32_t off,
@@ -177,6 +209,7 @@ static uint32_t blk_config_read(struct virtio_dev *d, uint32_t off,
 
 static const struct virtio_ops blk_ops = {
 	.notify = blk_notify,
+	.stop_queue = blk_stop_queue,
 	.config_read = blk_config_read,
 };
 
@@ -191,6 +224,9 @@ bool virtio_blk_init(struct virtio_blk *b, int fd, bool readonly)
 		    (readonly ? BLK_F_RO : 0), 1, &blk_ops);
 	b->fd = fd;
 	b->readonly = readonly;
+	b->submit = NULL;
+	b->submit_ctx = NULL;
+	b->pending = b->discarded = false;
 	b->sectors = (uint64_t)st.st_size / SECTOR;
 	return true;
 }

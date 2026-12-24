@@ -3,13 +3,14 @@
  * the kernel and the device tree, serves the virtio devices and the power
  * register, and makes the terminal the C33's serial console.
  *
- *   c33-linuxd [-x] [-r] [-w | -o] [-t TAP] -k VMLINUX -d DTB [-b DISK]
+ *   c33-linuxd [-x] [-r] [-B MODE] [-w | -o] [-t TAP] -k VMLINUX -d DTB [-b DISK]
  *
  *   -k  kernel ELF, each segment loaded at the segment's physical address
  *   -d  flattened device tree; the tree's memory node is set to the guest RAM
  *       size, and it is placed 4 MiB below the top of guest RAM
  *   -b  disk image for the virtio block device
  *   -r  open the disk read-only
+ *   -B  disk I/O mode: inline, flush (default) or worker
  *   -t  connect the virtio network device to this TAP interface, which must
  *       exist (ip tuntap add TAP mode tap); without it frames are dropped
  *   -x  extended personality: the MMU kernel (kv260/MMU.md)
@@ -42,9 +43,9 @@
  * A forwarded load holds the machine's data port until it is answered, so
  * a window access made while one waits never completes. The virtio code
  * uses the window while it handles a forwarded store, when the slot holds
- * the store. Every other window access, for window and board input events,
- * TAP frames and the framebuffer copy, is made with the hold bit of the
- * control register set and only while the slot is empty.
+ * the store. For input, TAP frames, disk completions and the framebuffer
+ * copy, set the hold bit and check for an empty slot before using the
+ * window.
  */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -67,6 +68,7 @@
 #include <SDL.h>
 
 #include "c33-board.h"
+#include "blk-worker.h"
 #include "c33-window.h"
 #include "wikireader-kv260.h"
 #include "c33linux.h"
@@ -526,7 +528,8 @@ static void display_draw(struct display *d)
 
 static void usage(void)
 {
-	fprintf(stderr, "usage: c33-linuxd [-x] [-r] [-w | -o] [-t TAP] -k VMLINUX -d DTB [-b DISK]\n");
+	fprintf(stderr, "usage: c33-linuxd [-x] [-r] [-B inline|flush|worker] [-w | -o] "
+			"[-t TAP] -k VMLINUX -d DTB [-b DISK]\n");
 	exit(2);
 }
 
@@ -535,6 +538,9 @@ int main(int argc, char **argv)
 	const char *kernel = NULL, *dtb_path = NULL, *disk = NULL, *tap_name = NULL;
 	bool readonly = false, extended = false, show = false, output = false;
 	static struct virtio_blk blk;
+	struct virtio_blk_worker worker;
+	int ready = -1;
+	enum virtio_blk_mode disk_mode = BLK_FLUSH_ONLY;
 	static struct virtio_net net;
 	static struct virtio_input keyboard, mouse;
 	static struct virtio_dev rng;
@@ -544,12 +550,13 @@ int main(int argc, char **argv)
 	char err[256];
 	int opt, fd;
 
-	while ((opt = getopt(argc, argv, "k:d:b:rt:wox")) != -1) {
+	while ((opt = getopt(argc, argv, "k:d:b:rB:t:wox")) != -1) {
 		switch (opt) {
 		case 'k': kernel = optarg; break;
 		case 'd': dtb_path = optarg; break;
 		case 'b': disk = optarg; break;
 		case 'r': readonly = true; break;
+		case 'B': disk_mode = virtio_blk_parse_mode(optarg); break;
 		case 't': tap_name = optarg; break;
 		case 'w': show = true; break;
 		case 'o': output = true; break;
@@ -557,7 +564,7 @@ int main(int argc, char **argv)
 		default: usage();
 		}
 	}
-	if (!kernel || !dtb_path || optind != argc || (show && output))
+	if (!kernel || !dtb_path || optind != argc || (show && output) || disk_mode == BLK_INVALID)
 		usage();
 
 	device = open("/dev/c33-linux", O_RDWR);
@@ -649,10 +656,16 @@ int main(int argc, char **argv)
 	fprintf(stderr, "c33-linuxd: %llu MiB of guest RAM, %u MHz; Ctrl-] quits\r\n",
 		(unsigned long long)(ram_size >> 20), cpu_hz / 1000000);
 
-	if ((show || output || tap >= 0) && !fabric_has_hold()) {
+	bool can_hold = fabric_has_hold();
+	if ((show || output || tap >= 0) && !can_hold) {
 		fprintf(stderr, "c33-linuxd: -w, -o and -t need the hold bit of the control register, "
 			"which this bitstream lacks\r\n");
 		return 1;
+	}
+	if (disk && can_hold && disk_mode != BLK_INLINE) {
+		ready = virtio_blk_worker_start(&worker, &blk, disk_mode);
+		if (ready < 0)
+			perror("c33-linuxd: falling back to synchronous disk I/O");
 	}
 	const uint32_t control = C33_CONTROL_RUN | (extended ? C33_CONTROL_EXTENDED : 0) |
 				 C33_CONTROL_FORWARD_IRQ | C33_CONTROL_CONSOLE_IRQ | C33_CONTROL_STOP_IRQ;
@@ -663,13 +676,13 @@ int main(int argc, char **argv)
 	bool rx_room = false;
 
 	while (!stop) {
-		/* The TAP and the board inputs follow the device and the console. */
-		struct pollfd p[3 + BOARD_INPUTS] = {
+		struct pollfd p[4 + BOARD_INPUTS] = {
 			{ .fd = device, .events = POLLIN },
 			{ .fd = STDIN_FILENO, .events = POLLIN },
 			{ .fd = rx_room ? tap : -1, .events = POLLIN },
+			{ .fd = ready, .events = POLLIN },
 		};
-		unsigned ninputs = output ? board_input_pollfds(p + 3) : 0;
+		unsigned ninputs = output ? board_input_pollfds(p + 4) : 0;
 		uint32_t enable = 1, count;
 
 		if (signalled) {
@@ -680,7 +693,7 @@ int main(int argc, char **argv)
 
 		if (output)
 			timeout = board_input_timeout(now_ms(), timeout);
-		if (poll(p, 3 + ninputs, timeout) < 0 && errno != EINTR)
+		if (poll(p, 4 + ninputs, timeout) < 0 && errno != EINTR)
 			break;
 		count_clocks();
 		if ((p[0].revents & POLLIN) && read(device, &count, sizeof count) != sizeof count)
@@ -706,13 +719,17 @@ int main(int argc, char **argv)
 		}
 
 		/*
-		 * Window and board input events, the framebuffer copy, and frames
-		 * from the TAP while the guest has receive buffers: window
-		 * accesses outside a forwarded store, so the machine is held.
+		 * If a forwarded access already occupies the slot, leave the
+		 * completion readable and service the slot first. Otherwise
+		 * prevent new forwarded accesses during the window copies.
 		 */
-		if ((show || output || tap >= 0) && machine_hold()) {
+		if (p[3].revents & (POLLERR | POLLHUP | POLLNVAL))
+			stop = "disk worker";
+		if ((show || output || tap >= 0 || (p[3].revents & POLLIN)) && machine_hold()) {
+			if ((p[3].revents & POLLIN) && !virtio_blk_worker_complete(&worker))
+				stop = "disk worker";
 			if (output)
-				board_input_service(p + 3, ninputs, now_ms(), &keyboard, &mouse);
+				board_input_service(p + 4, ninputs, now_ms(), &keyboard, &mouse);
 			if (show && !display_input(&display, &keyboard, &mouse))
 				stop = "window closed";
 			if (show)
@@ -767,6 +784,7 @@ int main(int argc, char **argv)
 					stop = "power off";
 				else if (power == C33_POWER_RESTART) {
 					count_clocks();
+					virtio_reset(&blk.dev);
 					boot(control);
 				}
 			}
@@ -780,6 +798,8 @@ int main(int argc, char **argv)
 
 	count_clocks();
 	reg_write(C33_REG_CONTROL, 0);
+	if (ready >= 0)
+		virtio_blk_worker_stop(&worker);
 	fprintf(stderr, "\r\nc33-linuxd: stopped (%s) after %llu clocks, %u AXI errors\r\n",
 		stop ? stop : "error", (unsigned long long)run_clocks, reg_read(C33_REG_AXI_ERRORS));
 	return stop && !strcmp(stop, "power off") ? 0 : 1;

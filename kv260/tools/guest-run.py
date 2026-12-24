@@ -6,7 +6,8 @@ queue notification.
 
     guest-run.py [--disk IMAGE] [--grow MIB] [--install HOST:GUEST]...
                  [--kernel VMLINUX] [--dtb DTB] [--emulator PROGRAM] [--ram MIB]
-                 [--core-time] [--fast-poweroff] [--timeout SECONDS] COMMAND...
+                 [--core-time] [--disk-mode inline|flush|worker]
+                 [--fast-poweroff] [--timeout SECONDS] COMMAND...
 
 --grow adds MIB mebibytes to the copy and its file system first. Each
 --install writes a file, or a directory with every file under it,
@@ -20,6 +21,9 @@ the reported AXI error count must also be zero.
 
 --core-time passes -c to a simulator so the guest timers count simulated
 clocks. Use it for comparisons in wremu-kv260. The FPGA uses real time.
+
+--disk-mode selects the block worker policy on wremu-kv260 or c33-linuxd.
+Use wall time to measure delays caused by the backing file.
 
 --fast-poweroff uses BusyBox poweroff -f in the disposable guest. This
 skips init's shutdown scripts and delays after command completion.
@@ -68,6 +72,8 @@ def main():
     ap.add_argument("--kernel", default=ARTIFACTS / "vmlinux")
     ap.add_argument("--dtb", default=ARTIFACTS / "kv260.dtb")
     ap.add_argument("--emulator", default=ROOT / "emulator/wremu-kv260")
+    ap.add_argument("--disk-mode", choices=("inline", "flush", "worker"),
+                    help="file I/O policy for wremu-kv260 or c33-linuxd")
     ap.add_argument("--ram", type=int, metavar="MIB", help="guest RAM size for wremu-kv260 or linux-test")
     ap.add_argument("--core-time", action="store_true",
                     help="count simulated clocks for guest time in wremu-kv260")
@@ -87,6 +93,7 @@ def main():
         install(disk, args.install, args.grow)
         emu = subprocess.Popen(
             [str(args.emulator), "-x"] + (["-c"] if args.core_time else []) +
+            (["-B", args.disk_mode] if args.disk_mode else []) +
             (["-m", str(args.ram)] if args.ram is not None else []) +
             ["-k", str(args.kernel),
              "-d", str(args.dtb), "-b", str(disk)],

@@ -47,6 +47,7 @@
 #include "../../kv260/host/goldfish-rtc.h"
 #include "../../kv260/host/test-control.h"
 #include "../../kv260/virtio/virtio.h"
+#include "../../kv260/virtio/blk-worker.h"
 
 #define KV_VIRTIO	0x00400000u
 #define KV_VIRTIO_STRIDE 0x1000u
@@ -482,13 +483,14 @@ static uint8_t *read_file(const char *path, size_t *len, size_t max)
 static void usage(const char *argv0)
 {
 	fprintf(stderr,
-		"usage: %s -k VMLINUX -d DTB [-b DISK] [-r] [-N] [-x] [-c] [-n INSNS]\n"
+		"usage: %s -k VMLINUX -d DTB [-b DISK] [-r] [-B MODE] [-N] [-x] [-c] [-n INSNS]\n"
 		"       [-i FIFO] [-m MIB]\n"
 		"  -k  kernel ELF\n"
 		"  -d  flattened device tree\n"
 		"  -m  set guest RAM and resize the device tree (%u-%u MiB)\n"
 		"  -b  disk image for the virtio block device\n"
 		"  -r  open the disk read-only\n"
+		"  -B  disk I/O mode: inline (default), flush or worker\n"
 		"  -N  user-mode network through slirp (10.0.2.0/24)\n"
 		"  -x  extended personality: MMU, privilege, ll.w/sc.w\n"
 		"      (kv260/MMU.md); the default is the C33 PE\n"
@@ -511,6 +513,9 @@ int main(int argc, char **argv)
 	unsigned int ram_mib = 0;
 	bool readonly = false, network = false, extended = false;
 	bool core_time = false;
+	enum virtio_blk_mode disk_mode = BLK_INLINE;
+	struct virtio_blk_worker worker;
+	int disk_ready = -1;
 	unsigned long long limit = 0;
 	uint8_t *dtb;
 	size_t dtb_len;
@@ -525,12 +530,17 @@ int main(int argc, char **argv)
 	bool stdin_ready = false;
 	uint64_t uart_due = 0;
 
-	while ((opt = getopt(argc, argv, "k:d:b:rNxcn:i:m:")) != -1) {
+	while ((opt = getopt(argc, argv, "k:d:b:rB:Nxcn:i:m:")) != -1) {
 		switch (opt) {
 		case 'k': kernel = optarg; break;
 		case 'd': dtb_path = optarg; break;
 		case 'b': disk = optarg; break;
 		case 'r': readonly = true; break;
+		case 'B':
+			disk_mode = virtio_blk_parse_mode(optarg);
+			if (disk_mode == BLK_INVALID)
+				usage(argv[0]);
+			break;
 		case 'N': network = true; break;
 		case 'x': extended = true; break;
 		case 'c': core_time = true; break;
@@ -630,6 +640,13 @@ int main(int argc, char **argv)
 	signal(SIGINT, note_signal);
 	fcntl(STDIN_FILENO, F_SETFL, fcntl(STDIN_FILENO, F_GETFL) | O_NONBLOCK);
 	raw_tty();
+	if (disk_mode != BLK_INLINE && disk) {
+		disk_ready = virtio_blk_worker_start(&worker, &blk, disk_mode);
+		if (disk_ready < 0) {
+			perror("kv260: disk worker");
+			return 1;
+		}
+	}
 	boot(kernel, dtb, dtb_len);
 
 	for (;;) {
@@ -654,6 +671,7 @@ int main(int argc, char **argv)
 		if (power_request == (int)POWER_RESTART) {
 			power_request = 0;
 			fprintf(stderr, "kv260: restart\n");
+			virtio_reset(&blk.dev);
 			itc_reset(&itc);
 			uart_reset(&uart);
 			timer_reset(&timer);
@@ -713,6 +731,8 @@ int main(int argc, char **argv)
 			npfd = 0;
 			pfd[npfd++] = (struct pollfd){ .fd = STDIN_FILENO,
 						       .events = POLLIN };
+			if (disk_ready >= 0)
+				pfd[npfd++] = (struct pollfd){ .fd = disk_ready, .events = POLLIN };
 			if (control >= 0) {
 				control_index = (int)npfd;
 				pfd[npfd++] = (struct pollfd){ .fd = control,
@@ -730,6 +750,11 @@ int main(int argc, char **argv)
 				npfd = 0;
 			if (npfd && (pfd[0].revents & (POLLIN | POLLHUP)))
 				stdin_ready = true;
+			if (npfd && disk_ready >= 0 && pfd[1].revents &&
+			    (!(pfd[1].revents & POLLIN) || !virtio_blk_worker_complete(&worker))) {
+				stop = "disk worker";
+				break;
+			}
 			if (npfd && control >= 0 &&
 			    (pfd[control_index].revents & POLLIN))
 				control_poll(&ctl, control);
@@ -770,6 +795,8 @@ int main(int argc, char **argv)
 		c33_step(&cpu);
 	}
 
+	if (disk_ready >= 0)
+		virtio_blk_worker_stop(&worker);
 	restore_tty();
 	fflush(stdout);
 	fprintf(stderr, "\nkv260: stopped (%s) after %llu cycles\n", stop,

@@ -1418,10 +1418,11 @@ independently bounds core accesses.
 A forwarded load holds the data port until the ARM answers it, and a
 window access waits for the port, so an ARM that uses the window while a
 forwarded load waits never answers it, and the ARM core hangs. The
-virtio code uses the window only while it handles a forwarded store, when
-the slot holds the store and later forwarded accesses wait. Other window
-accesses set bit 5 of the control register first, which holds new
-forwarded accesses, and go ahead only while the slot is empty.
+daemon can safely use the window while handling a forwarded store. The
+slot holds the store and later forwarded accesses wait. Other window
+accesses, including disk completions, set bit 5 of the control register
+first. This holds new forwarded accesses. If the slot is already occupied,
+the daemon releases the hold and answers the forwarded access first.
 
 The second-level cache writes back, so stores from the guest reach the PS
 DDR late. Registers `0x54` and `0x58` give a range of guest RAM that the
@@ -1908,6 +1909,38 @@ L2, a 1.5 MiB read in 64 KiB calls took 6.73–7.98 ms over three passes.
 The CPU's 128-bit loop took 21.77–21.85 ms. The [block I/O
 test](../linux/musl/bench/README.md#virtio-block-io) includes the running
 guest and disk backend.
+
+#### Keeping the desktop responsive during disk I/O
+
+On hardware with the hold bit, `c33-linuxd` gives disk flushes to an
+ARM worker. The main thread can keep servicing the console, keyboard,
+mouse, network and other MMIO requests while the SD card finishes the
+flush. C33 Linux owns the filesystem, block driver and queues.
+Only the daemon's main thread accesses the fabric window, including
+the DMA path for writes to the image.
+
+The worker handles one chunk of up to 64 KiB at a time. A flush waits
+for earlier writes and completes after the backing file's `fsync`.
+Disabling the queue or resetting the device discards any late response.
+The worker finishes its private file operation before new work starts.
+It can't write to descriptors the guest has reused.
+
+Both `c33-linuxd` and `wremu-kv260` accept these options. The daemon
+defaults to `flush`, which keeps cached 4 KiB transfers on the main
+thread. The emulator defaults to `inline`. The daemon falls back to
+`inline` if it can't start the worker or the fabric lacks the hold
+bit. Verilator keeps file operations inline for repeatable cycle counts.
+
+| Option | Main device thread | File worker |
+| --- | --- | --- |
+| `-B inline` | Reads, writes and flushes | Off |
+| `-B flush` | Reads and writes | Flushes |
+| `-B worker` | Guest buffer copies and completions | Reads, writes and flushes |
+
+`make -C kv260 test-blk` checks split descriptors, multiple chunks,
+flush ordering, queue reuse, readback and error handling. See the
+[timer wakeup benchmark](../linux/musl/bench/README.md#timer-wakeups-during-flushes)
+for measuring responsiveness separately from throughput.
 
 ### On the board
 

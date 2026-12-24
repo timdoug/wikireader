@@ -43,6 +43,8 @@ struct virtio_ops {
 			     uint32_t val);
 	/* The driver reset the device by writing 0 to Status. */
 	void (*reset)(struct virtio_dev *d);
+	/* The driver disabled a queue, including during device reset. */
+	void (*stop_queue)(struct virtio_dev *d, unsigned q);
 };
 
 struct virtio_dev {
@@ -84,6 +86,7 @@ struct virtio_chain {
 
 void virtio_init(struct virtio_dev *d, uint32_t device_id, uint64_t features,
 		 unsigned nqueues, const struct virtio_ops *ops);
+void virtio_reset(struct virtio_dev *d);
 /* A register access at offset off in the device's 0x200-byte window. */
 uint32_t virtio_mmio_read(struct virtio_dev *d, uint32_t off, unsigned size);
 void virtio_mmio_write(struct virtio_dev *d, uint32_t off, unsigned size,
@@ -117,14 +120,37 @@ size_t virtio_chain_writable(const struct virtio_chain *c);
 /* Entropy supplied by the host OS. */
 void virtio_rng_init(struct virtio_dev *d);
 
+/* The file operation is independent of the guest and its virtqueue.
+ * One chunk at a time keeps writes and flushes in submission order. */
+struct virtio_blk_io {
+	enum { BLK_READ, BLK_WRITE, BLK_FLUSH } op;
+	int fd;
+	uint64_t offset;
+	uint32_t len;
+	uint8_t data[64 * 1024];
+};
+bool virtio_blk_execute(struct virtio_blk_io *io);
+
 /* Block device backed by a file descriptor. */
 struct virtio_blk {
 	struct virtio_dev dev;
 	int fd;
 	uint64_t sectors;
 	bool readonly;
+
+	/* Optional host worker. If submit returns true, the caller must
+	 * eventually report the result on the virtio thread, even on reset.
+	 * Otherwise the access runs inline, as it does in simulation. */
+	bool (*submit)(void *ctx, struct virtio_blk_io *io);
+	void *submit_ctx;
+	struct virtio_blk_io io;
+	struct virtio_chain chain;
+	uint32_t total, done;
+	size_t status_offset;
+	bool pending, discarded;
 };
 bool virtio_blk_init(struct virtio_blk *b, int fd, bool readonly);
+void virtio_blk_complete(struct virtio_blk *b, bool ok);
 
 /*
  * Network device. Frames from the guest go to send(); frames for the
