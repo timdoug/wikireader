@@ -58,7 +58,7 @@ module c33_mmu_sim #(
 
     // Exercise the KV260 predictor in the wide model and static
     // prediction in the single-halfword model.
-    c33_core #(.WIDE_FETCH(WIDE_FETCH), .BRANCH_HISTORY(WIDE_FETCH),
+    c33_core #(.WIDE_FETCH(WIDE_FETCH), .BRANCH_HISTORY(WIDE_FETCH), .PAIR_COMPARE(WIDE_FETCH),
                .RESET_TTBR(32'h0), .LINE_STORE_BANKS(LINE_STORE_BANKS)) core (
         .clk, .reset,
         .i_req, .i_addr, .i_ready, .i_rdata, .i_upper,

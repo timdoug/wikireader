@@ -48,6 +48,18 @@ the queue, and only a resolved conditional branch trains the table.
 Aliasing and concurrent reads of an old value can cost a redirect.
 Execute still determines the outcome.
 
+With `PAIR_COMPARE=1`, the extended wide-fetch core can issue a
+register or signed six-bit immediate `cmp` together with an undelayed
+`jreq` or `jrne`. It tests equality alongside the subtract that updates
+all four arithmetic flags. The branch PC supplies the displacement
+base and history index. An interrupt before the pair resumes at the
+compare. Prefixes, delay slots and fetch faults prevent pairing.
+
+The KV260 Linux build enables this option. Within one aligned fetch
+it can predict either direction. Across two fetches it pairs only when
+the second fetch holds both halfwords and the branch is predicted to
+fall through. The other halfword stays at the head of the queue.
+
 ## Build and verify
 
 The differential test uses Python 3, a host C compiler, and Icarus Verilog.
@@ -207,7 +219,8 @@ describe the changes needed for a carrier-specific bitstream.
   `PSR.IL`. The request is registered once before the comparison. Drive `nmi` with a synchronous rising edge after software
   initializes SP. The core defers interrupt entry across prefixes and delay
   slots. A pending interrupt or `wake` can clear `sleeping`.
-- `retire_valid` pulses with `retire_pc` and `retire_insn` for each
-  completed instruction word, including prefix words and words that take
-  synchronous exceptions. External interrupt entry doesn't emit a
-  retirement.
+- `retire_valid` pulses with `retire_pc` and `retire_insn` for the last
+  instruction retired on an edge. When `retire_pair` is high, the word at
+  `retire_pc - 2` retired with it. The low 13 bits of that prefix or
+  compare are in `retire_prefix`. External interrupt entry doesn't emit
+  a retirement.

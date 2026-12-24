@@ -12,6 +12,8 @@ module c33_core #(
     parameter WIDE_FETCH = 0,
     // Learn which conditional branches usually disagree with their sign.
     parameter BRANCH_HISTORY = 0,
+    // Pair equality branches with their compare on the extended core.
+    parameter PAIR_COMPARE = 0,
     // Multiply eight multiplier bits a clock in a 33x9 array instead of
     // one 33x33 array: mlt.w takes six clocks and mlt.h four (silicon
     // takes seven and five).
@@ -66,8 +68,8 @@ module c33_core #(
 
     output reg         retire_valid,
     output reg  [31:0] retire_pc,
-    output reg         retire_pair /* verilator public_flat_rd */,  // EXT at retire_pc - 2 also retired on this edge
-    output reg  [12:0] retire_prefix,
+    output reg         retire_pair /* verilator public_flat_rd */,  // the instruction at retire_pc - 2 retired too
+    output reg  [12:0] retire_prefix, // low 13 bits of that instruction (EXT or cmp)
     output reg  [15:0] retire_insn,
 
     // The extended personality of kv260/MMU.md, selected by `extended` at
@@ -228,7 +230,7 @@ module c33_core #(
     reg [2:0] q_two;
     reg [2:0] q_branch [0:2];
     reg [3:0] q_history [0:2];
-    reg [1:0] q_eligible [0:2];
+    reg [4:0] q_eligible [0:2];
     reg q_high_prefix [0:2], q_low_consumer [0:2];
     reg [7:0] q_indices [0:2];
     // A delay slot fetched ahead of a nonsequential target contributes only
@@ -262,11 +264,24 @@ module c33_core #(
     wire d_cross = cross_prefix && !d_slot && !d_ext_count[1] &&
                    q_two[1] && q_low_consumer[1];
     wire d_pair = d_aligned || d_cross;
+    // Compare and an immediately following undelayed jreq/jrne in
+    // one fetch. Issue only in extended mode and outside delay slots.
+    wire d_cmp = PAIR_COMPARE && ext_mode && WIDE_FETCH && q_two[0] &&
+                 q_eligible[0][2] && !d_slot && d_ext_count == 0;
+    // Across a fetch boundary, restrict pairing to a not-taken
+    // prediction. Decode can leave the upper halfword of the second
+    // fetch at the head of the queue without redirecting.
+    wire d_ccross = PAIR_COMPARE && ext_mode && WIDE_FETCH && !q_two[0] && q_two[1] &&
+                    q_eligible[0][3] && q_eligible[1][4] && !d_slot && d_ext_count == 0;
+    wire [31:0] cross_goal = q_pc[1] + {{23{q_insn[1][7]}}, q_insn[1][7:0], 1'b0};
+    wire take_two = d_aligned || d_cmp;
+    wire take_next = d_cross || d_ccross;
+    wire take_cmp = d_cmp || d_ccross;
     wire [15:0] d_insn = d_aligned ? upper : d_cross ? q_insn[1][15:0] : q_insn[0][15:0];
     wire [1:0] immediate_count = d_pair ? d_ext_count + 2'd1 : d_ext_count;
     wire [25:0] immediate_bits = d_pair ? {d_ext_count[0] ? d_ext_bits[12:0] : 13'b0,
                                           q_insn[0][12:0]} : d_ext_bits;
-    reg x_pair;
+    reg x_pair, x_cmp;
     reg [12:0] x_prefix;
     wire [31:0] d_pc = q_pc[0];
     // Decode directly to one bit per operation and form. Fetch control and
@@ -314,9 +329,10 @@ module c33_core #(
     wire [31:0] d_ext_offset = immediate_count == 0 ? 32'b0 : {6'b0, immediate_bits};
     // With one prefix, d_ext_bits[12:0] is the entire prefix.
     wire [31:0] d_imm6_unsigned = {d_ext_offset[25:0], d_insn[9:4]};
-    // Neither member of a fused pair can branch. The predictor can use
-    // the first halfword directly, bypassing the fusion select.
-    wire [15:0] branch_word = q_insn[0][15:0];
+    // The compare uses the low half for operands and the high half
+    // for the branch displacement, history and instruction address.
+    wire [15:0] branch_word = d_cmp ? upper : first;
+    wire [31:0] branch_pc = {d_pc[31:2], d_pc[1] || d_cmp, 1'b0};
     reg [31:0] d_imm6_signed, d_branch_offset;
     always @* begin
         case (immediate_count)
@@ -331,15 +347,15 @@ module c33_core #(
             default: d_branch_offset = {d_ext_bits[25:16], d_ext_bits[12:0], branch_word[7:0], 1'b0};
         endcase
     end
-    wire [31:0] d_target = d_pc + d_branch_offset;
+    wire [31:0] d_target = branch_pc + d_branch_offset;
 
     // PC-relative branches and calls occupy one block of the encoding.
-    wire d_direct = q_branch[0][2];
+    wire d_direct = q_branch[0][2] || d_cmp;
     wire d_unconditional = q_branch[0][1];
-    wire d_delayed = q_branch[0][0];
+    wire d_delayed = q_branch[0][0] && !d_cmp;
     // Start with backward branches taken. The two counters travel
     // with the fetched word, even when decode consumes it in halves.
-    wire [1:0] d_history = d_pc[1] ? q_history[0][3:2] : q_history[0][1:0];
+    wire [1:0] d_history = branch_pc[1] ? q_history[0][3:2] : q_history[0][1:0];
     wire d_cond_taken = d_branch_offset[31] ^ (BRANCH_HISTORY && d_history[1]);
     // A return is predicted from a stack of the return addresses of the
     // calls decode has seen. Execute compares the prediction with the
@@ -508,6 +524,8 @@ module c33_core #(
             d_res = R_ALIGN;
             d_wr1 = 1;
         end
+        if (take_cmp)
+            d_cls = C_BRANCH;
         if (d_pixel || d_divrem) begin
             d_cls = C_DSP;
             d_exc = 0;
@@ -719,7 +737,12 @@ module c33_core #(
         endcase
     end
     wire x_direct = !x_form[F_R];
-    wire branch_taken = !x_direct || condition_met;
+    // Resolve equality in parallel with generating all four PSR
+    // bits. A nonzero bit 9 selects jrne.
+    wire cmp_registers = x_a == x_b;
+    wire cmp_constant = x_a[5:0] == x_imm[5:0] && (&x_a[31:5] || !(|x_a[31:5]));
+    wire cmp_taken = (x_rhs_imm ? cmp_constant : cmp_registers) ^ x_insn[9];
+    wire branch_taken = x_cmp ? cmp_taken : !x_direct || condition_met;
     wire [31:0] fall_through = delayed ? x_pc + 32'd4 : x_pc + 32'd2;
     wire [31:0] transfer_target = x_direct ? x_target : aligned_pc(x_a);
 
@@ -844,8 +867,9 @@ module c33_core #(
     wire frame_fault = d_fault && (xs == X_EXCP1 || xs == X_EXCP2 || (xs == X_EXCPH && !m_valid));
     wire [2:0] unit_halves = {1'b0, x_ext_count} + {2'b0, x_pair};
     wire [31:0] unit_start = x_pc - {28'b0, unit_halves, 1'b0};
-    // Interrupts are sampled only before the first prefix. A pair on
-    // the PE-only build always starts at the aligned fetch address.
+    // An interrupt before a paired cmp and branch restarts at cmp,
+    // just as an EXT pair restarts at its first prefix. A pair on the
+    // PE-only build always starts at the aligned fetch address.
     wire [31:0] interrupt_pc = EXTENDED ? unit_start :
                                x_pair ? {x_pc[31:2], 2'b00} : x_pc;
 
@@ -877,7 +901,10 @@ module c33_core #(
     wire slot_prefix_redirect = slot_prefix_select && !take_exc;
     assign x_redir = run_redir || jump_redir || slot_prefix_redirect;
     assign x_redir_keep = !slot_prefix_redirect && (jump_redir ? jump_keep : delayed);
-    assign x_redir_target = slot_prefix_select ? x_pc + 32'd2 : jump_redir ? tmp_pc : branch_taken ? transfer_target : fall_through;
+    // Only a misprediction uses the recovery PC. Form the alternative
+    // address without depending on the result of the compare.
+    assign x_redir_target = slot_prefix_select ? x_pc + 32'd2 : jump_redir ? tmp_pc :
+                            x_direct && x_pred ? fall_through : transfer_target;
 
     reg [31:0] ag_offset;
     // Each aligned line fits within a single page. An unaligned source
@@ -1495,14 +1522,23 @@ module c33_core #(
     wire prefix_hi = i_upper[15:13] == 3'b110;
     wire high_prefix = pc_a[1] && prefix_lo && !i_fault;
     wire low_consumer = ext_consumer(i_rdata) && !i_fault;
-    wire [1:0] eligible = prefix_lo && !i_fault ? {consumer_hi, prefix_hi} : 2'b00;
+    function automatic compare_op(input [15:0] word);
+        compare_op = word[15:8] == 8'h2a || word[15:10] == 6'b011010;
+    endfunction
+    wire cmp_lo = compare_op(i_rdata) && !i_fault;
+    wire test_hi = (i_upper[15:8] & 8'hfd) == 8'h18;
+    wire test_lo = (i_rdata[15:8] & 8'hfd) == 8'h18 && !i_fault;
+    wire [3:0] fetched_history;
+    wire [4:0] eligible = {PAIR_COMPARE && test_lo && fetched_history[1] == i_rdata[7],
+                           PAIR_COMPARE && cmp_lo && pc_a[1],
+                           PAIR_COMPARE && cmp_lo && test_hi,
+                           prefix_lo && !i_fault ? {consumer_hi, prefix_hi} : 2'b00};
     wire [7:0] indices = prefix_lo ? i_upper[7:0] : i_rdata[7:0];
     function automatic [2:0] predict_bits(input [15:0] word);
         predict_bits = {word[15:13] == 3'b000 && word[12:11] != 2'b00,
                         word[12:10] == 3'b111, word[8]};
     endfunction
     wire [2:0] fetched_branch = predict_bits(fetched_word[15:0]);
-    wire [3:0] fetched_history;
     if (BRANCH_HISTORY) begin : history
         // Only the direction is predicted. The branch immediate still
         // supplies the target. Use separate banks for the two instructions
@@ -1524,8 +1560,8 @@ module c33_core #(
         reg [1:0] next_q;
         always @(posedge clk) begin
             if (d_advance) begin
-                state_q <= d_history;
-                backward <= d_branch_offset[31];
+                state_q <= d_ccross ? q_history[1][1:0] : d_history;
+                backward <= d_ccross ? q_insn[1][7] : d_branch_offset[31];
             end
             update <= !reset && run_fire && x_cls == C_BRANCH && x_direct &&
                       x_insn[12:10] != 3'b111;
@@ -1548,18 +1584,28 @@ module c33_core #(
     // A surviving entry either stays put or comes from its right-hand
     // neighbor. An empty neighbor supplies the incoming fetch instead.
     // This keeps exceptions and tag hits off the wide queue enables.
-    wire use_upper = WIDE_FETCH && q_two[0] && !d_aligned;
+    wire use_upper = WIDE_FETCH && q_two[0] && !take_two;
 `ifdef VERILATOR
     always @(posedge clk) begin
         if (!reset && d_valid && d_xvalid != (ext_mode && d_op[OP_INVALID] && immediate_count == 0))
             $fatal(1, "prefix changed extension decode at %08x", d_pc);
-        if (!reset && x_go && slot_check && d_valid && d_pair)
+        if (!reset && x_go && slot_check && d_valid && (d_pair || take_cmp))
             $fatal(1, "paired delay slot at %08x", d_pc);
     end
     always @(posedge clk)
-        if (!reset && d_advance && d_cross &&
+        if (!reset && d_advance && take_next &&
             (!q_valid[1] || q_two[0] || q_pc[1] != d_pc + 2 || q_insn[1][18]))
-            $fatal(1, "nonsequential EXT pair");
+            $fatal(1, "nonsequential instruction pair");
+    always @(posedge clk) begin
+        if (!reset && d_advance && take_cmp &&
+            (!d_op[OP_CMP] || d_flag != FL_ARITH || d_wr1 || d_pair || d_slot ||
+             (d_ccross && d_pred_taken)))
+            $fatal(1, "invalid cmp pair at %08x", d_pc);
+        if (!reset && x_go && x_cmp &&
+            (!x_direct || delayed || (x_insn[15:8] & 8'hfd) != 8'h18 ||
+             cmp_taken != ((x_a == alu_rhs) ^ x_insn[9])))
+            $fatal(1, "bad cmp branch at %08x", x_pc);
+    end
     always @(posedge clk)
         if (!reset && WIDE_FETCH && d_valid && !d_op[OP_EXT] && !q_insn[0][18] &&
                 d_insn[7:0] != d_indices)
@@ -1600,12 +1646,14 @@ module c33_core #(
             q_branch[0] <= predict_bits(q_upper[0][15:0]);
             q_indices[0] <= q_upper[0][7:0];
             q_high_prefix[0] <= q_upper[0][15:13] == 3'b110;
-        end else if (d_consume && d_cross) begin
+            q_eligible[0][3] <= PAIR_COMPARE && compare_op(q_upper[0][15:0]);
+        end else if (d_consume && take_next) begin
             q_pc[0][1] <= 1;
             q_insn[0] <= q_upper[1];
             q_branch[0] <= predict_bits(q_upper[1][15:0]);
             q_indices[0] <= q_upper[1][7:0];
             q_high_prefix[0] <= q_upper[1][15:13] == 3'b110;
+            q_eligible[0][3] <= PAIR_COMPARE && compare_op(q_upper[1][15:0]);
         end
     end
 
@@ -1664,18 +1712,19 @@ module c33_core #(
                 v = 0;
             else if (x_redir || d_stop || (d_take && !d_delayed)) begin
                 v = !x_redir || x_redir_keep ? {2'b0, v[0]} : 3'b0;
-                halves = 0;
+                // Keep a stalled taken compare and its branch together.
+                halves = {2'b00, d_take && d_cmp};
             end else if (d_take && slot_queued) begin
                 v[2] = 0;
                 if (WIDE_FETCH && halves[0])
                     v[1] = 0;
                 halves[1] = 0;
             end
-            if (d_advance && WIDE_FETCH && halves[0] && !d_aligned) begin
+            if (d_advance && WIDE_FETCH && halves[0] && !take_two) begin
                 halves[0] = 0;
             end else if (d_advance) begin
                 halves = {1'b0, halves[2:1]};
-                if (d_cross)
+                if (take_next)
                     halves[0] = 0;
                 v = {1'b0, v[2:1]};
             end
@@ -1788,6 +1837,7 @@ module c33_core #(
             retire_insn <= 0;
             retire_prefix <= 0;
             x_pair <= 0;
+            x_cmp <= 0;
         end else begin
             retire_valid <= 0;
             retire_pair <= 0;
@@ -1934,7 +1984,7 @@ module c33_core #(
                 end
                 case (xs)
                     X_RUN: case (x_cls)
-                        C_SIMPLE: begin
+                        C_SIMPLE, C_BRANCH: begin
                             if (x_flag == FL_ARITH)
                                 psr[3:0] <= {arithmetic_carry, overflow,
                                             arithmetic_result[31:0] == 0, arithmetic_result[31]};
@@ -2106,10 +2156,11 @@ module c33_core #(
                 ag_base <= d_base;
                 ag_access <= d_first_access;
                 ag_offset <= d_offset;
-                x_pc <= d_aligned ? {d_pc[31:2], 2'b10} : d_cross ? q_pc[1] : d_pc;
-                x_pair <= d_pair;
+                x_pc <= take_two ? {d_pc[31:2], 2'b10} : take_next ? q_pc[1] : d_pc;
+                x_pair <= d_pair || take_cmp;
+                x_cmp <= take_cmp;
                 x_prefix <= q_insn[0][12:0];
-                x_insn <= d_insn;
+                x_insn <= d_ccross ? q_insn[1][15:0] : d_cmp ? upper : d_insn;
                 x_op <= d_op;
                 x_form <= d_form;
                 x_ext_count <= d_ext_count;
@@ -2119,7 +2170,7 @@ module c33_core #(
                 x_a <= left_value;
                 x_b <= right_value;
                 x_imm <= d_imm;
-                x_target <= !d_ret ? d_target : q0_done ? q0_goal : ras_value;
+                x_target <= d_ccross ? cross_goal : !d_ret ? d_target : q0_done ? q0_goal : ras_value;
                 x_cls <= d_cls;
                 x_res <= d_res;
                 x_flag <= d_flag;

@@ -1486,8 +1486,9 @@ the end of the run, and the count of 16-byte words that differ is printed.
 newline of each console line and at exit. Subtract rows to measure a guest
 operation, including its console output and clocks spent serving virtio.
 The twelve columns from `run` through `sleep` classify each clock once.
-`retired` counts retirement events and `paired` counts the extra EXT
-instructions retired with them. `walks` counts page table walks started,
+`retired` counts retirement events. Add `paired` to include the extra
+`ext` and `cmp` instructions retired with them. `walks` counts page
+table walks started,
 `walking` counts clocks with the walker active, and `d_refills` and
 `i_refills` count copies from the shared TLB into the data and instruction
 micro-TLBs.
