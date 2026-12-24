@@ -265,6 +265,29 @@ ranges from 1 to 256. The full-width test uses odd divisors.
 | 32-bit / small | 1,491 ns | 354 ns | 1,479 ns | 441 ns |
 | 32-bit / 32-bit | 383 ns | 226 ns | 424 ns | 316 ns |
 
+### Single precision on the extended Linux core
+
+Both the shared and the static MMU libgcc check `HWCAP_C33_BINARY32`
+during startup. They use the [six hardware operations](../../kv260/MMU.md#88-single-precision-arithmetic)
+for arithmetic and signed integer conversions when available. This
+also works for libraries that link their own copy of libgcc, including
+Mesa. These need a relink to pick up the change. Before startup, on
+older cores, or when the program doesn't provide `getauxval`, these
+routines still use the software implementation. Comparisons and
+double precision stay in software.
+
+Build both variants, then run each in C33 Linux. The default test
+compares 214,104 results per binary against the emulator's integer
+model, including subnormals, NaNs, infinities and conversion boundaries.
+`--bench` times normal inputs with a checksum for each operation.
+
+```sh
+for kind in static shared; do
+    c33mmu-linux-musl-gcc -O2 -Wall -Wextra -${kind}-libgcc \
+        -o sf-$kind host-tools/toolchain-c33/tests/binary32.c
+done
+```
+
 ## Layout
 
 ```text

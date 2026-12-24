@@ -21,7 +21,7 @@
 LIB2ADD += $(srcdir)/config/c33/udivmodsi4.c
 c33_div_wrappers := $(srcdir)/udivmod.c $(srcdir)/divmod.c
 
-# Only the MMU shared library has Linux auxiliary vector dispatch.
+# Only the MMU shared library dispatches integer division at startup.
 # Keep the ordinary wrappers in libgcc.a for kernels, static binaries
 # and early bootstrap.  Define the four shared entry points in the
 # same unit as the fallback so they can inline it.

@@ -199,9 +199,46 @@ sf_add (USItype ua, USItype ub)
   return (ua & 0x80000000u) + (((USItype) e - 1) << 23) + m + inc;
 }
 
+#ifdef C33_BINARY32_DISPATCH
+/* Linux advertises binary32 through AT_HWCAP.  Statically linked
+   soft-fp is also used in DSOs such as Mesa.  Keep the software
+   routines available before constructors and in early bootstrap.  */
+extern unsigned long getauxval (unsigned long) __attribute__ ((weak));
+static int have_binary32;
+
+static void __attribute__ ((constructor))
+c33_init_binary32 (void)
+{
+  if (getauxval)
+    {
+      /* The bootstrap headers can predate HWCAP_C33_BINARY32.  */
+      unsigned long caps = getauxval (16 /* AT_HWCAP */);
+      have_binary32 = (caps & (1UL << 6)) != 0;
+    }
+}
+
+/* rd is also the first argument and the result register.  The
+   binary operations read r7.  Use halfwords for older assemblers.  */
+#define SF_BINARY(INSN)                                         \
+  do                                                            \
+    {                                                           \
+      if (SF_LIKELY (have_binary32))                            \
+        {                                                       \
+          register SFtype x __asm__ ("r6") = a;                 \
+          register SFtype y __asm__ ("r7") = b;                 \
+          __asm__ (".short " #INSN : "+r" (x) : "r" (y));       \
+          return x;                                             \
+        }                                                       \
+    }                                                           \
+  while (0)
+#else
+#define SF_BINARY(INSN) ((void) 0)
+#endif
+
 SFtype
 __addsf3 (SFtype a, SFtype b)
 {
+  SF_BINARY (0x0076); /* fadd.s %r6,%r7 */
   USItype r = sf_add (sf_bits (a), sf_bits (b));
   if (SF_LIKELY (r != SF_SLOW))
     return sf_from (r);
@@ -211,6 +248,7 @@ __addsf3 (SFtype a, SFtype b)
 SFtype
 __subsf3 (SFtype a, SFtype b)
 {
+  SF_BINARY (0x0176); /* fsub.s %r6,%r7 */
   USItype r = sf_add (sf_bits (a), sf_bits (b) ^ 0x80000000u);
   if (SF_LIKELY (r != SF_SLOW))
     return sf_from (r);
@@ -220,6 +258,7 @@ __subsf3 (SFtype a, SFtype b)
 SFtype
 __mulsf3 (SFtype a, SFtype b)
 {
+  SF_BINARY (0x0276); /* fmul.s %r6,%r7 */
   USItype ua = sf_bits (a), ub = sf_bits (b);
   USItype ea = (ua >> 23) & 0xff, eb = (ub >> 23) & 0xff;
   USItype sign = (ua ^ ub) & 0x80000000u;
@@ -255,6 +294,7 @@ __mulsf3 (SFtype a, SFtype b)
 SFtype
 __divsf3 (SFtype a, SFtype b)
 {
+  SF_BINARY (0x0376); /* fdiv.s %r6,%r7 */
   USItype ua = sf_bits (a), ub = sf_bits (b);
   USItype ea = (ua >> 23) & 0xff, eb = (ub >> 23) & 0xff;
   USItype sign = (ua ^ ub) & 0x80000000u;
@@ -372,6 +412,14 @@ __gtsf2 (SFtype a, SFtype b)
 SItype
 __fixsfsi (SFtype a)
 {
+#ifdef C33_BINARY32_DISPATCH
+  if (SF_LIKELY (have_binary32))
+    {
+      register USItype x __asm__ ("r6") = sf_bits (a);
+      __asm__ (".short 0x0136" : "+r" (x)); /* ftoi.s %r6 */
+      return (SItype) x;
+    }
+#endif
   USItype ua = sf_bits (a);
   USItype ea = (ua >> 23) & 0xff;
   USItype m, r;
@@ -390,6 +438,14 @@ __fixsfsi (SFtype a)
 SFtype
 __floatsisf (SItype i)
 {
+#ifdef C33_BINARY32_DISPATCH
+  if (SF_LIKELY (have_binary32))
+    {
+      register USItype x __asm__ ("r6") = (USItype) i;
+      __asm__ (".short 0x0126" : "+r" (x)); /* itof.s %r6 */
+      return sf_from (x);
+    }
+#endif
   USItype sign, u, m, rem;
   SItype e;
 

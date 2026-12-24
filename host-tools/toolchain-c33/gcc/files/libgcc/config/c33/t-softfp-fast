@@ -10,3 +10,8 @@ LIB2ADD := $(filter-out \
 
 sfp-fast$(objext) sfp-fast_s$(objext): INTERNAL_CFLAGS += \
 	-Wno-missing-prototypes -Wno-type-limits $(softfp_cflags)
+
+# MMU Linux libraries can link static libgcc into a dynamic application.
+ifneq ($(filter c33mmu-%,$(target_noncanonical)),)
+sfp-fast$(objext) sfp-fast_s$(objext): INTERNAL_CFLAGS += -DC33_BINARY32_DISPATCH
+endif
