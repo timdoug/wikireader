@@ -1,0 +1,63 @@
+Subject: [PATCH] html: Skip unrelated quoted values and append ordinary bytes together
+
+Use a bounded memchr when skipping a quoted value. Preserve entity
+parsing, normalization, malformed tags and embedded NULs. The generic
+C++ ctype call also adds work to each lookup on musl. Inline the same
+six whitespace tests for the unsigned input byte.
+
+diff --git a/src/html.cc b/src/html.cc
+--- a/src/html.cc
++++ b/src/html.cc
+@@ -4250,8 +4250,15 @@
+          break;
+ 
+       case SKIP_VALUE:
+-         if ((delimiter == ' ' && dIsspace(tag[i])) || tag[i] == delimiter)
++         if (delimiter != ' ') {
++            // Quoted values end only at the matching quote. The input
++            // may contain NULs and doesn't need a terminator.
++            const char *end = (const char*)memchr(tag+i, delimiter, tagsize-i);
++            i = end ? end - tag : tagsize - 1;
+             state = SEEK_TOKEN_START;
++         } else if (dIsspace(tag[i])) {
++            state = SEEK_TOKEN_START;
++         }
+          break;
+       case GET_VALUE:
+          if ((delimiter == ' ' && (dIsspace(tag[i]) || tag[i] == '>')) ||
+@@ -4274,7 +4281,17 @@
+          } else if (tag[i] == '\n') {
+             /* ignore */
+          } else {
+-            dStr_append_c(Buf, tag[i]);
++            // Append a run of ordinary bytes at once. Stop before any
++            // delimiter, entity, or whitespace requiring normalization.
++            int start = i;
++            while (i + 1 < tagsize) {
++               unsigned char next = tag[i + 1];
++               if (next <= ' ' || next == delimiter || next == '&' ||
++                   (delimiter == ' ' && next == '>'))
++                  break;
++               ++i;
++            }
++            dStr_append_l(Buf, tag + start, i - start + 1);
+          }
+          break;
+ 
+diff --git a/dlib/dlib.h b/dlib/dlib.h
+--- a/dlib/dlib.h
++++ b/dlib/dlib.h
+@@ -50,7 +50,12 @@
+ static inline int dIsdigit(unsigned char c)  { return isdigit(c); }
+ static inline int dIsprint(unsigned char c)  { return isprint(c); }
+ static inline int dIspunct(unsigned char c)  { return ispunct(c); }
+-static inline int dIsspace(unsigned char c)  { return isspace(c); }
++/* musl tests these six bytes in every locale. Keep the same cheap
++ * test in C++, where the C library macro isn't available. */
++static inline int dIsspace(unsigned char c)
++{
++   return c == ' ' || (unsigned)c - '\t' < 5;
++}
+ static inline int dIsxdigit(unsigned char c) { return isxdigit(c); }
+ static inline int dTolower(unsigned char c)  { return tolower(c); }
+ /* Provide portable isascii */

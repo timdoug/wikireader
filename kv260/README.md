@@ -866,6 +866,14 @@ board timings above use the previous browser. The comparison
 covered 404 viewport samples, including early scrolling, reflow,
 floats and hyphenation. All hashes matched across builds.
 
+Dillo also skips unrelated quoted attribute values with a bounded
+search and appends ordinary value bytes in runs. In a separate wremu
+comparison, CPU time went from 7.88 to 7.48 simulated seconds on the
+160-comment page and from 18.69 to 18.15 on the 480-comment page.
+The 480-comment first paint stayed at 4.86–4.87 seconds. The changed
+parser matched the earlier viewport hashes on both discussion pages
+and all eight layout cases.
+
 Xorg uses a full-window copy to implement the Double Buffer Extension's
 `XdbeCopied` swap. FLTK now keeps an offscreen pixmap on C33 MMU Linux
 so it can present only the damaged area. Dillo still draws into a back
