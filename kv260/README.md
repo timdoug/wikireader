@@ -1017,6 +1017,15 @@ Observations are quantized by the test loop and include the final
 `XSync`. A position event doesn't imply a distinct image reached the
 monitor. XTEST bypasses USB, virtio and mouse acceleration.
 
+Add `--trace` to collect position changes between input deadlines.
+This mode waits on Xorg's connection while sending the same motion
+sequence. It flushes the release immediately and prints the arrival
+time and position of each change after the drag. It also reports the
+worst input lateness. The first gap starts at the beginning of the
+test. Use successive position changes for inter-update statistics.
+The default mode keeps the original sampling schedule for comparison
+with earlier tests.
+
 On the MMU build, Fluxbox requests `WhenMapped` backing store for its
 frames. Xorg's Composite extension keeps the pixels for each frame
 and its children together and restores exposed regions in the server.
@@ -1132,6 +1141,31 @@ Three more Dillo round trips gave 71–72 large damage calls during each
 The longest gap between position updates during those passes was 24.1 ms.
 All 582,800 client pixels matched on each return. The supplied drag test
 allows five pixels of frame offset for the title-bar grab and border.
+
+#### Edge snapping
+
+Fluxbox normally snaps the frame to nearby edges within 10 pixels.
+With seven-pixel mouse steps the frame could stay put for three
+successive inputs. The KV260 default now keeps a three-pixel snap
+distance. This also narrows the edge used for workspace warping.
+
+We ran `drag-bench 60 --dillo --trace` and the corresponding 125 Hz
+test with Dillo showing Hacker News on the
+190 MHz build at `64401297`. Four fresh desktop sessions used 10, 3,
+3 and 10 pixels in order. Each session ran three round trips. These
+are medians across the six runs per setting and direction.
+
+| Motion | Snap | Position changes | Longest gap between changes | Last change after release |
+| --- | ---: | ---: | ---: | ---: |
+| 60 Hz | 10 px | 85 | 49.91 ms | 2.67 ms |
+| 60 Hz | 3 px | 100 | 17.50 ms | 2.71 ms |
+| 125 Hz | 10 px | 85 | 23.33 ms | 3.75 ms |
+| 125 Hz | 3 px | 97 | 17.06 ms | 7.42 ms |
+
+The smaller threshold made movement more continuous. The last event
+at 125 Hz took longer to arrive. Every round trip restored all
+582,800 client pixels, and the exposed gradient matched the root
+pixmap. The timings describe X11 events, excluding physical scanout.
 
 ### glibc
 
