@@ -1,0 +1,117 @@
+Subject: [PATCH] Clip banded regions directly against one rectangle
+
+A window moving over a shaped sibling frequently intersects one
+rectangle with many bands. Visit each input box once in this case.
+Keep the existing handling of aliased inputs, coalescing after
+clipping and conversion of empty or single-box results.
+
+Likewise a subtraction band often cuts one horizontal interval from
+a list of disjoint spans. Account for at most one extra output span
+and append the surviving left and right portions directly.
+
+diff --git a/pixman/pixman-region.c b/pixman/pixman-region.c
+--- a/pixman/pixman-region.c
++++ b/pixman/pixman-region.c
+@@ -737,6 +737,44 @@
+ 	}								\
+     } while (0)
+ 
++/* Intersect a banded region with one rectangle. At most one clipped
++ * box survives for each input box, so pixman_op has already reserved
++ * enough space. Clipping can make neighboring bands identical. */
++static void
++pixman_intersect_box (region_type_t *region, const box_type_t *p,
++                      const box_type_t *end, const box_type_t *clip)
++{
++    box_type_t *out = PIXREGION_BOXPTR (region);
++    int n = 0, prev_band = 0;
++
++    while (p < end && p->y2 <= clip->y1)
++        ++p;
++    while (p < end && p->y1 < clip->y2)
++    {
++        primitive_t y = p->y1;
++        primitive_t top = MAX (y, clip->y1);
++        primitive_t bottom = MIN (p->y2, clip->y2);
++        int cur_band = n;
++
++        do
++        {
++            primitive_t left = MAX (p->x1, clip->x1);
++            primitive_t right = MIN (p->x2, clip->x2);
++
++            if (left < right)
++                out[n++] = (box_type_t){ left, top, right, bottom };
++            ++p;
++        } while (p != end && p->y1 == y);
++
++        if (cur_band != n)
++        {
++            region->data->numRects = n;
++            COALESCE (region, prev_band, cur_band);
++            n = region->data->numRects;
++        }
++    }
++}
++
+ /*-
+  *-----------------------------------------------------------------------
+  * pixman_op --
+@@ -862,6 +900,23 @@
+ 	}
+     }
+ 
++    /* Intersection is the only operation that drops both
++     * non-overlapping parts. Work on the saved input arrays, as
++     * the output region can also be either input. */
++    if (!append_non1 && !append_non2)
++    {
++        if (r1 + 1 == r1_end)
++        {
++            pixman_intersect_box (new_reg, r2, r2_end, r1);
++            goto done;
++        }
++        if (r2 + 1 == r2_end)
++        {
++            pixman_intersect_box (new_reg, r1, r1_end, r2);
++            goto done;
++        }
++    }
++
+     /*
+      * Initialize ybot.
+      * In the upcoming loop, ybot and ytop serve different functions depending
+@@ -1032,6 +1087,7 @@
+         APPEND_REGIONS (new_reg, r2_band_end, r2_end);
+     }
+ 
++done:
+     free (old_data);
+ 
+     if (!(numRects = new_reg->data->numRects))
+@@ -1913,6 +1969,25 @@
+ {
+     box_type_t *        next_rect;
+     primitive_t x1;
++
++    if (r2 + 1 == r2_end)
++    {
++        /* Removing one interval can split at most one span in this
++         * band. Reserve for that split once, then keep the portions
++         * to the left and right of the interval. */
++        RECTALLOC (region, r1_end - r1 + 1);
++        next_rect = PIXREGION_TOP (region);
++        do
++        {
++            if (r1->x1 < r2->x1)
++                ADDRECT (next_rect, r1->x1, y1, MIN (r1->x2, r2->x1), y2);
++            if (r1->x2 > r2->x2)
++                ADDRECT (next_rect, MAX (r1->x1, r2->x2), y1, r1->x2, y2);
++            ++r1;
++        } while (r1 != r1_end);
++        region->data->numRects = next_rect - PIXREGION_BOXPTR (region);
++        return TRUE;
++    }
+ 
+     x1 = r1->x1;
+ 

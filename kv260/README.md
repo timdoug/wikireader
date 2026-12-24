@@ -1271,6 +1271,20 @@ Moving underneath it went from 2.716 to 2.310 ms and from 1.549 to
 of the full test area. These times exclude the window manager, input
 delivery and display latency.
 
+In a second boot with the updated Xorg, Pixman patch 0013 clipped
+banded regions against a single rectangle and subtracted single
+intervals directly. The two Xorg sessions used the following CPU
+times, in ms per move. Each session checked 2,540,160 pixels.
+
+| Stack | Backing store requested | Original Pixman | Updated Pixman |
+| --- | --- | ---: | ---: |
+| Over a rectangle | Off | 0.787 | 0.777 |
+| Over the shape | Off | 2.469 | 2.298 |
+| Under the shape | Off | 2.297 | 2.097 |
+| Over a rectangle | On | 0.391 | 0.382 |
+| Over the shape | On | 1.893 | 1.629 |
+| Under the shape | On | 1.334 | 1.138 |
+
 The same build produces `move-bench`. Run it with `DISPLAY=:0` on the
 desktop or as the only client with `startx /move-bench`. It moves a
 patterned child inside a fixed, unmanaged window. This isolates Xorg's
