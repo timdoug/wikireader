@@ -1010,6 +1010,20 @@ The 480-comment first paint stayed at 4.86–4.87 seconds. The changed
 parser matched the earlier viewport hashes on both discussion pages
 and all eight layout cases.
 
+Patches 0018 and 0019 pass the current word through more of the
+layout code and use one scan of the tag to rule out absent common
+attributes. The full parser still checks possible matches. On a
+later desktop build in the 60 MHz emulator, two warm launches per
+browser gave these Dillo CPU times. The first header still appeared
+in 4.30–4.34 s. On the long page the last visible update moved from
+20.50–20.64 to 19.91–20.01 s. All viewport hashes matched on both
+pages, including scrolling and returning to the top.
+
+| Comments | Before (s) | With both patches (s) |
+| --- | ---: | ---: |
+| 160 | 7.281, 7.294 | 7.084, 7.080 |
+| 480 | 17.821, 17.794 | 17.205, 17.221 |
+
 Xorg uses a full-window copy to implement the Double Buffer Extension's
 `XdbeCopied` swap. FLTK now keeps an offscreen pixmap on C33 MMU Linux
 so it can present only the damaged area. Dillo still draws into a back

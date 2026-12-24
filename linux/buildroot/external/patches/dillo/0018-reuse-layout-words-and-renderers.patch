@@ -1,0 +1,268 @@
+Subject: [PATCH] dw: reuse the current word and skip redundant renderer updates
+
+Pass the word already looked up by the caller through initialization,
+line wrapping and trailing space handling. Reuse the previous paragraph's
+final word when it immediately precedes the new word.
+
+Most spaces retain the style installed for the preceding text. Leave
+the existing references alone when there isn't an image to register.
+Keep registration and removal for word fragments with background images.
+
+diff --git a/dw/textblock.cc b/dw/textblock.cc
+--- a/dw/textblock.cc
++++ b/dw/textblock.cc
+@@ -1854,23 +1854,24 @@
+    words->increase ();
+    DBG_OBJ_SET_NUM ("words.size", words->size ());
+    int wordNo = words->size () - 1;
+-   initWord (wordNo);
+-   fillWord (wordNo, width, ascent, descent, flags, style);
++   Word *word = initWord (wordNo);
++   fillWord (wordNo, word, width, ascent, descent, flags, style);
+ 
+    DBG_OBJ_LEAVE ();
+-   return words->getRef (wordNo);
++   return word;
+ }
+ 
+ /**
+  * Basic initialization, which is necessary before fillWord.
+  */
+-void Textblock::initWord (int wordNo)
++Textblock::Word *Textblock::initWord (int wordNo)
+ {
+    Word *word = words->getRef (wordNo);
+ 
+    word->style = word->spaceStyle = NULL;
+    word->wordImgRenderer = NULL;
+    word->spaceImgRenderer = NULL;
++   return word;
+ }
+ 
+ void Textblock::cleanupWord (int wordNo)
+@@ -1938,11 +1939,9 @@
+       word->spaceImgRenderer = NULL;
+ }
+ 
+-void Textblock::fillWord (int wordNo, int width, int ascent, int descent,
++void Textblock::fillWord (int wordNo, Word *word, int width, int ascent, int descent,
+                           short flags, core::style::Style *style)
+ {
+-   Word *word = words->getRef (wordNo);
+-
+    word->size.width = width;
+    word->size.ascent = ascent;
+    word->size.descent = descent;
+@@ -1953,14 +1952,20 @@
+    word->content.space = false;
+    word->flags = flags;
+ 
+-   removeWordImgRenderer (wordNo);
+-   removeSpaceImgRenderer (wordNo);
++   // A fresh word has neither renderer. A word reused after
++   // hyphenation can still own the renderers of the original word.
++   if (word->wordImgRenderer)
++      removeWordImgRenderer (wordNo);
++   if (word->spaceImgRenderer)
++      removeSpaceImgRenderer (wordNo);
+ 
+    word->style = style;
+    word->spaceStyle = style;
+ 
+-   setWordImgRenderer (wordNo);
+-   setSpaceImgRenderer (wordNo);
++   if (style->backgroundImage) {
++      setWordImgRenderer (wordNo);
++      setSpaceImgRenderer (wordNo);
++   }
+ 
+    style->ref ();
+    style->ref ();
+@@ -2673,11 +2678,11 @@
+                    !word->content.space && word->spaceStyle == style &&
+                    (lines->size () == 0 ||
+                     lines->getLastRef ()->lastWord < wordIndex);
+-      fillSpace (wordIndex, style);
++      fillSpace (wordIndex, word, style);
+       DBG_SET_WORD (wordIndex);
+       if (!reuse)
+-         accumulateWordData (wordIndex);
+-      correctLastWordExtremes ();
++         accumulateWordData (wordIndex, word);
++      correctLastWordExtremes (word);
+    }
+ 
+    DBG_OBJ_LEAVE ();
+@@ -2705,7 +2710,7 @@
+    DBG_OBJ_LEAVE ();
+ }
+ 
+-void Textblock::fillSpace (int wordNo, core::style::Style *style)
++void Textblock::fillSpace (int wordNo, Word *word, core::style::Style *style)
+ {
+    DBG_OBJ_ENTER ("construct.word", 0, "fillSpace", "%d, ...", wordNo);
+ 
+@@ -2733,10 +2738,6 @@
+    //
+    // TODO: Re-evaluate again.
+ 
+-   Word *word = words->getRef (wordNo);
+-
+-   // TODO: This line does not work: addBreakOption (word, style);
+-
+    if (// Do not override a previously set break penalty:
+        !word->content.space &&
+        // OOF references are considered specially, and must not have a space:
+@@ -2747,13 +2748,16 @@
+       word->origSpace = word->effSpace =
+          style->font->spaceWidth + style->wordSpacing;
+ 
+-      removeSpaceImgRenderer (wordNo);
+-
+-      word->spaceStyle->unref ();
+-      word->spaceStyle = style;
+-      style->ref ();
+-
+-      setSpaceImgRenderer (wordNo);
++      // fillWord has already installed the usual style. Keep the
++      // normal registration path for spaces with background images.
++      if (word->spaceStyle != style || style->backgroundImage ||
++          word->spaceImgRenderer) {
++         removeSpaceImgRenderer (wordNo);
++         word->spaceStyle->unref ();
++         word->spaceStyle = style;
++         style->ref ();
++         setSpaceImgRenderer (wordNo);
++      }
+    }
+ 
+    DBG_OBJ_LEAVE ();
+diff --git a/dw/textblock.hh b/dw/textblock.hh
+--- a/dw/textblock.hh
++++ b/dw/textblock.hh
+@@ -672,15 +672,15 @@
+    Word *addWord (int width, int ascent, int descent, short flags,
+                   core::style::Style *style);
+    void breakAdded ();
+-   void initWord (int wordNo);
++   Word *initWord (int wordNo);
+    void cleanupWord (int wordNo);
+    void removeWordImgRenderer (int wordNo);
+    void setWordImgRenderer (int wordNo);
+    void removeSpaceImgRenderer (int wordNo);
+    void setSpaceImgRenderer (int wordNo);
+-   void fillWord (int wordNo, int width, int ascent, int descent,
++   void fillWord (int wordNo, Word *word, int width, int ascent, int descent,
+                   short flags, core::style::Style *style);
+-   void fillSpace (int wordNo, core::style::Style *style);
++   void fillSpace (int wordNo, Word *word, core::style::Style *style);
+    void setBreakOption (Word *word, core::style::Style *style,
+                         int breakPenalty1, int breakPenalty2, bool forceBreak);
+    bool isBreakAllowedInWord (Word *word)
+@@ -783,7 +783,7 @@
+    
+    virtual int wordWrap (int wordIndex, bool wrapAll);
+ 
+-   int wrapWordInFlow (int wordIndex, bool wrapAll);
++   int wrapWordInFlow (int wordIndex, bool wrapAll, Word *word);
+    int wrapWordOofRef (int wordIndex, bool wrapAll);
+    void balanceBreakPosAndHeight (int wordIndex, int firstIndex,
+                                   int *searchUntil, bool tempNewLine,
+@@ -804,7 +804,7 @@
+    int calcLinePartHeight (int firstWord, int lastWord);
+ 
+    void handleWordExtremes (int wordIndex);
+-   void correctLastWordExtremes ();
++   void correctLastWordExtremes (Word *word = NULL);
+ 
+    static int getSpaceShrinkability(struct Word *word);
+    static int getSpaceStretchability(struct Word *word);
+diff --git a/dw/textblock_linebreaking.cc b/dw/textblock_linebreaking.cc
+--- a/dw/textblock_linebreaking.cc
++++ b/dw/textblock_linebreaking.cc
+@@ -601,7 +601,7 @@
+    } else if (word->content.type == core::Content::WIDGET_OOF_REF)
+       n = wrapWordOofRef (wordIndex, wrapAll);
+    else
+-      n = wrapWordInFlow (wordIndex, wrapAll);
++      n = wrapWordInFlow (wordIndex, wrapAll, word);
+ 
+    DBG_OBJ_MSGF ("construct.word", 1, "=> %d", n);
+    DBG_OBJ_LEAVE ();
+@@ -610,12 +610,11 @@
+ }
+ 
+ __attribute__((noinline))
+-int Textblock::wrapWordInFlow (int wordIndex, bool wrapAll)
++int Textblock::wrapWordInFlow (int wordIndex, bool wrapAll, Word *word)
+ {
+    DBG_OBJ_ENTER ("construct.word", 0, "wrapWordInFlow", "%d, %s",
+                  wordIndex, wrapAll ? "true" : "false");
+ 
+-   Word *word = words->getRef (wordIndex);
+    int diffWords = 0;
+ 
+    int penaltyIndex = calcPenaltyIndexForNewLine ();
+@@ -1332,9 +1331,9 @@
+       wordExtremes.maxWidthIntrinsic += line1OffsetEff;
+    }
+ 
+-   if (paragraphs->size() == 0 ||
+-       words->getRef(paragraphs->getLastRef()->lastWord)
+-       ->badnessAndPenalty.lineMustBeBroken (1)) {
++   Paragraph *lastPar = paragraphs->size() ? paragraphs->getLastRef() : NULL;
++   Word *lastWord = lastPar ? words->getRef (lastPar->lastWord) : NULL;
++   if (!lastWord || lastWord->badnessAndPenalty.lineMustBeBroken (1)) {
+       // Add a new paragraph.
+       paragraphs->increase ();
+       DBG_OBJ_SET_NUM ("paragraphs.size", paragraphs->size ());
+@@ -1365,13 +1364,13 @@
+                               par->maxParMax);
+       DBG_OBJ_ARRATTRSET_NUM ("paragraphs", paragraphs->size() - 1,
+                               "maxParMaxIntrinsic", par->maxParMaxIntrinsic);
+-   }
+-
+-   Paragraph *lastPar = paragraphs->getLastRef();
++      lastPar = par;
++   }
+ 
+    int corrDiffMin, corrDiffMax;
+    if (wordIndex - 1 >= lastPar->firstWord) {
+-      Word *lastWord = words->getRef (wordIndex - 1);
++      if (lastPar->lastWord != wordIndex - 1)
++         lastWord = words->getRef (wordIndex - 1);
+       if (lastWord->badnessAndPenalty.lineCanBeBroken (1) &&
+           (lastWord->flags & Word::UNBREAKABLE_FOR_MIN_WIDTH) == 0)
+          corrDiffMin = 0;
+@@ -1447,10 +1446,11 @@
+ /**
+  * Called when something changed for the last word (space, hyphens etc.).
+  */
+-void Textblock::correctLastWordExtremes ()
++void Textblock::correctLastWordExtremes (Word *word)
+ {
+    if (paragraphs->size() > 0) {
+-      Word *word = words->getLastRef ();
++      if (!word)
++         word = words->getLastRef ();
+       if (word->badnessAndPenalty.lineCanBeBroken (1) &&
+           (word->flags & Word::UNBREAKABLE_FOR_MIN_WIDTH) == 0) {
+          Paragraph *lastPar = paragraphs->getLastRef();
+@@ -1506,7 +1506,7 @@
+ 
+       for (int i = 0; i < numBreaks + 1; i++) {
+          Word *w = words->getRef (wordIndex + i);
+-         fillWord (wordIndex + i, wordSize[i].width, wordSize[i].ascent,
++         fillWord (wordIndex + i, w, wordSize[i].width, wordSize[i].ascent,
+                    wordSize[i].descent, false, origWord.style);
+ 
+          // TODO There should be a method fillText0.
+@@ -1542,7 +1542,7 @@
+                          Word::UNBREAKABLE_FOR_MIN_WIDTH);
+          } else {
+             if (origWord.content.space)
+-               fillSpace (wordIndex + i, origWord.spaceStyle);
++               fillSpace (wordIndex + i, w, origWord.spaceStyle);
+          }
+ 
+          DBG_SET_WORD (wordIndex + i);

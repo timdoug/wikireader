@@ -1,0 +1,68 @@
+Subject: [PATCH] html: rule out common attributes in a single pass
+
+Collect the possible initial characters of attribute names once
+per opening tag. Skip the full scan for each impossible lookup.
+Include names adjacent to a closing quote, as accepted by Dillo.
+Use the regular parser for all candidates, including collisions.
+
+diff --git a/src/html.cc b/src/html.cc
+--- a/src/html.cc
++++ b/src/html.cc
+@@ -3922,7 +3922,20 @@
+    const char *attrbuf;
+    char lang[3];
+ 
+-   if (tagsize >= 8 &&        /* length of "<t id=i>" */
++   /* Each name parsed by Html_get_attr2 starts after whitespace or
++    * the closing quote of a preceding value. Check all such positions
++    * once. The low five bits fold ASCII case. False positives (including
++    * names in quoted strings) just go through the usual parser. */
++   if (tagsize < 8)
++      return;
++   unsigned initials = 0;
++   for (int i = 1; i < tagsize - 1; ++i) {
++      unsigned char c = tag[i];
++      if (c <= ' ' || c == '"' || c == '\'')
++         initials |= 1u << (tag[i+1] & 31);
++   }
++
++   if ((initials & (1u << ('i' & 31))) &&
+        (attrbuf = a_Html_get_attr(html, tag, tagsize, "id"))) {
+       /* According to the SGML declaration of HTML 4, all NAME values
+        * occurring outside entities must be converted to uppercase
+@@ -3937,12 +3950,12 @@
+ 
+    if (tagsize >= 11 && (prefs.parse_embedded_css || prefs.load_stylesheets)) {
+       /* length of "<t class=i>" or "<t style=i>" */
+-      attrbuf = a_Html_get_attr(html, tag, tagsize, "class");
+-      if (attrbuf)
++      if ((initials & (1u << ('c' & 31))) &&
++          (attrbuf = a_Html_get_attr(html, tag, tagsize, "class")))
+          html->styleEngine->setClass (attrbuf);
+ 
+-      attrbuf = a_Html_get_attr(html, tag, tagsize, "style");
+-      if (attrbuf)
++      if ((initials & (1u << ('s' & 31))) &&
++          (attrbuf = a_Html_get_attr(html, tag, tagsize, "style")))
+          html->styleEngine->setStyle (attrbuf);
+    }
+ 
+@@ -3953,14 +3966,14 @@
+    memset(lang, 0, sizeof(lang));
+    if (tagsize >= 14) {
+       /* length of "<t xml:lang=i>" */
+-      attrbuf = a_Html_get_attr(html, tag, tagsize, "xml:lang");
+-      if (attrbuf)
++      if ((initials & (1u << ('x' & 31))) &&
++          (attrbuf = a_Html_get_attr(html, tag, tagsize, "xml:lang")))
+          strncpy(lang, attrbuf, 2);
+    }
+    if (!lang[0] && tagsize >= 10) { /* 'xml:lang' prevails over 'lang' */
+       /* length of "<t lang=i>" */
+-      attrbuf = a_Html_get_attr(html, tag, tagsize, "lang");
+-      if (attrbuf)
++      if ((initials & (1u << ('l' & 31))) &&
++          (attrbuf = a_Html_get_attr(html, tag, tagsize, "lang")))
+          strncpy(lang, attrbuf, 2);
+    }
+    if (lang[0])
