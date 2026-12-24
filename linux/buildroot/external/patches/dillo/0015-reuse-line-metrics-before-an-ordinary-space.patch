@@ -1,0 +1,54 @@
+Subject: [PATCH] dw: retain the current word metrics for ordinary spaces
+
+The totals at the end of an unfinished text word take the preceding
+space into account. Adding a trailing space of the same style adjusts
+the break penalty and the next word's inputs, so keep the current
+word's metrics. Remeasure after a style change, for previously laid
+out words and for non-text content as before.
+
+Keep the two large wrapping paths out of wordWrap so the C33 compiler
+can allocate registers separately in each path.
+
+diff --git a/dw/textblock.cc b/dw/textblock.cc
+--- a/dw/textblock.cc
++++ b/dw/textblock.cc
+@@ -2664,9 +2664,19 @@
+ 
+    int wordIndex = words->size () - 1;
+    if (wordIndex >= 0) {
++      // The current word's totals include the space *before* it.
++      // With the same style, adding an ordinary trailing space changes
++      // only its break penalty and the next word's input. The width
++      // and stretchability of a line ending here stay the same.
++      Word *word = words->getRef (wordIndex);
++      bool reuse = word->content.type == core::Content::TEXT &&
++                   !word->content.space && word->spaceStyle == style &&
++                   (lines->size () == 0 ||
++                    lines->getLastRef ()->lastWord < wordIndex);
+       fillSpace (wordIndex, style);
+       DBG_SET_WORD (wordIndex);
+-      accumulateWordData (wordIndex);
++      if (!reuse)
++         accumulateWordData (wordIndex);
+       correctLastWordExtremes ();
+    }
+ 
+diff --git a/dw/textblock_linebreaking.cc b/dw/textblock_linebreaking.cc
+--- a/dw/textblock_linebreaking.cc
++++ b/dw/textblock_linebreaking.cc
+@@ -608,6 +608,7 @@
+    return n;
+ }
+ 
++__attribute__((noinline))
+ int Textblock::wrapWordInFlow (int wordIndex, bool wrapAll)
+ {
+    DBG_OBJ_ENTER ("construct.word", 0, "wrapWordInFlow", "%d, %s",
+@@ -894,6 +895,7 @@
+    return diffWords;
+ }
+ 
++__attribute__((noinline))
+ int Textblock::wrapWordOofRef (int wordIndex, bool wrapAll)
+ {
+    DBG_OBJ_ENTER ("construct.word", 0, "wrapWordOofRef", "%d, %s",
