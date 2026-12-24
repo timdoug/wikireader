@@ -1,0 +1,65 @@
+Subject: [PATCH] Xft: measure printable ASCII from cached character advances
+
+Dillo measures each word while breaking lines. Xft already has the
+glyph metrics but fl_width goes through UTF-8 conversion, character
+lookup, glyph checks and bounding box calculations on every call.
+
+Use Xft's same sum of advances on the Xft backend, with the same
+short result and a 190-byte cache per private font descriptor.
+Ask Xft for each advance lazily and keep the original path for
+mixed or non-ASCII strings, rotated fonts and text extents.
+
+diff --git a/src/Fl_Font.H b/src/Fl_Font.H
+--- a/src/Fl_Font.H
++++ b/src/Fl_Font.H
+@@ -62,6 +62,7 @@
+   short ascent, descent, q_width;
+ #  elif USE_XFT
+   XftFont* font;
++  short ascii_advance[95];
+   //const char* encoding;
+   int angle;
+   FL_EXPORT Fl_Font_Descriptor(const char* xfontname, Fl_Fontsize size, int angle);
+diff --git a/src/fl_font_xft.cxx b/src/fl_font_xft.cxx
+--- a/src/fl_font_xft.cxx
++++ b/src/fl_font_xft.cxx
+@@ -334,6 +334,7 @@
+   listbase = 0;
+ #endif // HAVE_GL
+   font = fontopen(name, fsize, false, angle);
++  for (int j = 0; j < 95; ++j) ascii_advance[j] = -1;
+ }
+ 
+ Fl_Font_Descriptor::~Fl_Font_Descriptor() {
+@@ -386,9 +387,29 @@
+ }
+ 
+ double Fl_Xlib_Graphics_Driver::width(const char* str, int n) {
+-  if (!font_descriptor()) return -1.0;
++  Fl_Font_Descriptor *desc = font_descriptor();
++  if (!desc) return -1.0;
+   XGlyphInfo i;
+-  utf8extents(font_descriptor(), str, n, &i);
++  // XftGlyphExtents sums individual xOff values and returns a short.
++  // Cache just those advances per font instance. Keep the full UTF-8
++  // path for other characters and for callers needing ink bounds.
++  if (n > 0 && !desc->angle) {
++    unsigned sum = 0;
++    int j;
++    for (j = 0; j < n; ++j) {
++      unsigned c = (unsigned char)str[j];
++      if (c < 32 || c > 126) break;
++      short &advance = desc->ascii_advance[c - 32];
++      if (advance < 0) {
++        XftChar32 ch = c;
++        XftTextExtents32(fl_display, desc->font, &ch, 1, &i);
++        advance = i.xOff;
++      }
++      sum += advance;
++    }
++    if (j == n) return (short)sum;
++  }
++  utf8extents(desc, str, n, &i);
+   return i.xOff;
+ }
+ 

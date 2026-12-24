@@ -740,7 +740,7 @@ raster operations. The [board measurements](../linux/musl/bench/README.md#kv260-
 include the other changes since 140 MHz.
 
 To time Dillo on repeatable content, make a local discussion page on the
-build host and copy it and the two C33 MMU test binaries into `/tmp` on
+build host and copy it and the C33 MMU test binaries into `/tmp` on
 the guest. The page uses inline styles and local links. The argument is
 the number of comments.
 
@@ -754,6 +754,7 @@ closed and the mouse and keyboard idle.
 
 ```sh
 /tmp/pix-bench
+DISPLAY=:0 /tmp/width-bench
 DISPLAY=:0 /tmp/browser-bench /usr/bin/dillo file:///tmp/page.html "$(pidof Xorg)" --discussion
 DISPLAY=:0 /tmp/browser-bench /usr/bin/dillo file:///tmp/layout.html "$(pidof Xorg)" --reflow
 ```
@@ -881,6 +882,17 @@ across the four widths, down from 242–266 ms. All 21 viewport hashes
 matched. We also checked floats and soft hyphens with a test build
 that recalculated the proposed shortcuts. It confirmed the same line
 metrics, breaks and heights for over 21,000 decisions.
+
+The FLTK Xft backend also remembers advances for printable ASCII in
+each font descriptor. Measuring a word then takes a sum of short
+integers. Mixed text, rotated fonts and requests for ink bounds still
+use the full Xft path. `width-bench` checks 23,328 strings against
+`XftTextExtents32` across 12 font selections and three sizes. The
+checks include explicit lengths, UTF-8, embedded NULs and widths that
+wrap Xft's signed 16-bit result. On the same pixel build, timing
+100,000 words of 1–16 characters gave 14.99 µs per word before and
+2.80 µs after. With the same Dillo binary the 480-comment load went
+from 8.07 to 7.71 s. All 84 layout and resize hashes matched.
 
 In a fresh Xorg session even the small image descriptors around the
 source and destination Pictures could trigger a 4 KiB map and unmap
