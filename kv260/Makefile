@@ -87,7 +87,8 @@ SLIRP_LIBS = $(shell pkg-config --libs slirp)
 RTL_CPU := $(BUILD)/wremu-kv260-rtl
 RTL_CPU_OBJ := $(BUILD)/rtl-cpu
 RTL_CPU_OBJS := $(addprefix $(RTL_CPU_OBJ)/,$(addsuffix .o,kv260 c33linux c33 frontend mem elf uart \
-	itc cmu timer wdt model virtio-virtio virtio-blk virtio-net virtio-input virtio-rng))
+	itc cmu timer wdt model virtio-virtio virtio-blk virtio-blk-worker virtio-net \
+	virtio-input virtio-rng))
 RTL_CPU_RTL := c33_core.sv c33_float.sv c33_mmu.sv mmu_sim.sv
 
 $(RTL_CPU_OBJ):
@@ -114,7 +115,7 @@ $(RTL_CPU): $(addprefix $(RTL_DIR)/,$(RTL_CPU_RTL)) $(RTL_CPU_OBJS) sim/rtl_cpu.
 		--Mdir $(abspath $(BUILD))/verilated-rtl-cpu --top-module c33_mmu_sim --prefix Vc33KV \
 		-Ibuild -O3 \
 		-CFLAGS "-I$(abspath ../emulator/src)" \
-		-LDFLAGS "$(abspath $(RTL_CPU_OBJS)) $(SLIRP_LIBS)" \
+		-LDFLAGS "$(abspath $(RTL_CPU_OBJS)) $(SLIRP_LIBS) -pthread" \
 		-o $(abspath $@) $(RTL_CPU_RTL) $(abspath sim/rtl_cpu.cpp)
 
 # The C33 Linux machine's fabric with the ARM side played by
