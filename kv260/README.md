@@ -962,6 +962,19 @@ and 46.56 ms. Wheel down took 25.80, 25.19, 25.40 and 25.87 ms.
 Page Down, wheel and Home returned identical strip hashes in all four
 `--scroll` runs.
 
+With the three-cycle blend and the 64-entry micro-TLBs, reusing clip
+calculations across glyphs and batching the packed mask operations
+reduced a flat RGB565 blend from 39 to 29 ns/pixel. A 24-glyph run
+at an 8-pixel pitch took 91 µs, down from 127 µs. Overlapping glyphs
+at a 6-pixel pitch took 383 µs, down from 470–479 µs. The pixel check
+also covers 26 combinations of clipping and mask offsets.
+
+We measured the desktop separately on the three-cycle core before
+enlarging the micro-TLBs. Four fresh Xorg sessions with the old, new,
+new and old Pixman builds took 43.26, 40.46, 40.05 and 43.11 ms per
+Page Down on the same 32-comment page (medians of 70). The sampled
+strips matched for every Page Down, wheel and Home event.
+
 The same build produces `move-bench`. Run it with `DISPLAY=:0` on the
 desktop or as the only client with `startx /move-bench`. It moves a
 patterned child inside a fixed, unmanaged window. This isolates Xorg's
