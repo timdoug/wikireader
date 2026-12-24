@@ -2551,6 +2551,15 @@ In the 60 MHz emulator, 12 RGB565 resizes with a sync after each took
 requests afterwards. The matching mask test took 586 ms and 64 ms.
 These timings isolate resizing and exclude the large fallback case.
 
+The taskbar and title bar now scale from the original icon pixmap
+when the source and destination depths match. This also saves the
+geometry query and temporary server copy that previously preceded
+each resize. Fluxbox steps the source coordinates once per row and
+column, then writes the RGB565 and one-bit images in scanline order.
+The other layouts keep Xlib's pixel accessors. A second test compared
+15,257 output pixels per depth, checked the original pixmap after
+each resize and checked conversion from a mask to screen depth.
+
 Run `DISPLAY=:0 ./window-check --background` to hash all 786,432
 RGB565 pixels of the published root pixmap. Windows can cover it.
 The default blue gradient gives `pixels=2aa52dc5`. To reproduce it

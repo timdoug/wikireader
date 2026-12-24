@@ -1,0 +1,219 @@
+Subject: [PATCH] Read C33 icons from the original pixmap when scaling
+
+The taskbar and menu buttons already have the icon dimensions. For
+matching depths, scale from their drawable directly. The old copy()
+queried the dimensions, allocated a second server pixmap and GC, and
+copied the entire icon just to read it back. Keep that path for depth
+conversion and for unscaled icons. Always sample the current contents.
+
+Calculate the nearest-neighbor coordinates using the original floating
+point additions once per row and column. Write one row at a time,
+using the XImage layouts of the RGB565 desktop and its one-bit masks
+when possible. Keep the Xlib pixel accessors for other layouts.
+
+diff --git a/src/FbTk/FbPixmap.hh b/src/FbTk/FbPixmap.hh
+--- a/src/FbTk/FbPixmap.hh
++++ b/src/FbTk/FbPixmap.hh
+@@ -50,6 +50,9 @@
+     void rotate(FbTk::Orientation orient);
+     /// scales the pixmap to specified size
+     void scale(unsigned int width, unsigned int height);
++    /// Make a scaled copy of another pixmap with optional depth conversion.
++    void copyScaled(const FbPixmap &src, unsigned int depth, int screen,
++                    unsigned int width, unsigned int height);
+     void resize(unsigned int width, unsigned int height);
+     /// tiles the pixmap to specified size
+     void tile(unsigned int width, unsigned int height);
+@@ -77,6 +80,7 @@
+     void dontFree() { m_dont_free = true; }
+ 
+ private:
++    bool scaleTo(FbPixmap &out, unsigned int width, unsigned int height) const;
+     void free();
+ 
+     Pixmap m_pm;
+diff --git a/src/FbTk/FbPixmap.cc b/src/FbTk/FbPixmap.cc
+--- a/src/FbTk/FbPixmap.cc
++++ b/src/FbTk/FbPixmap.cc
+@@ -299,13 +299,31 @@
+         (dest_width == width() && dest_height == height()))
+         return;
+ 
++    scaleTo(*this, dest_width, dest_height);
++}
++
++void FbPixmap::copyScaled(const FbPixmap &src, unsigned int depth, int screen,
++                          unsigned int w, unsigned int h) {
++#ifdef __c33mmu__
++    // Scaling reads the original pixels anyway. Avoid copying the
++    // whole icon to a temporary server pixmap and querying its size.
++    if (src.drawable() && (!depth || depth == src.depth()) &&
++        (w != src.width() || h != src.height()) && src.scaleTo(*this, w, h))
++        return;
++#endif
++    copy(src.drawable(), depth, screen);
++    scale(w, h);
++}
++
++bool FbPixmap::scaleTo(FbPixmap &out, unsigned int dest_width,
++                       unsigned int dest_height) const {
+     XImage *src_image = XGetImage(display(), drawable(),
+                                   0, 0, // pos
+                                   width(), height(), // size
+                                   ~0, // plane mask
+                                   ZPixmap); // format
+     if (src_image == 0)
+-        return;
++        return false;
+ 
+     // create new pixmap with dest size
+     FbPixmap new_pm(drawable(), dest_width, dest_height, depth());
+@@ -315,13 +333,12 @@
+     float zoom_x = static_cast<float>(width())/static_cast<float>(dest_width);
+     float zoom_y = static_cast<float>(height())/static_cast<float>(dest_height);
+ 
+-    // Scaling taskbar icons and their masks previously sent a GC
+-    // change and a point request for each pixel. Use the server's
+-    // image format and retain the same nearest-neighbor sampling.
++    // Use the server's image format for a single upload when possible.
++    const unsigned int limit = 1024;
+     XImage *dest = 0;
+ #ifdef __c33mmu__
+     Display *dpy = display();
+-    if (dest_width && dest_height && dest_width <= 1024 && dest_height <= 1024) {
++    if (dest_width && dest_height && dest_width <= limit && dest_height <= limit) {
+         dest = XCreateImage(dpy, DefaultVisual(dpy, DefaultScreen(dpy)),
+                             depth(), ZPixmap, 0, 0, dest_width, dest_height,
+                             BitmapPad(dpy), 0);
+@@ -335,34 +352,63 @@
+     }
+ #endif
+     float src_x = 0, src_y = 0;
+-    for (unsigned int tx=0; tx < dest_width; ++tx, src_x += zoom_x) {
+-        src_y = 0;
+-        for (unsigned int ty=0; ty < dest_height; ++ty, src_y += zoom_y) {
+-            unsigned long pixel = XGetPixel(src_image, static_cast<int>(src_x),
+-                                            static_cast<int>(src_y));
+-            if (dest) {
+-                XPutPixel(dest, tx, ty, pixel);
++    if (dest) {
++        // Reproduce the original floating point steps once per column
++        // and once per row. Rounding x * zoom_x can select a different
++        // source pixel at exact integer boundaries.
++        unsigned int column[limit];
++        for (unsigned int x = 0; x < dest_width; ++x, src_x += zoom_x)
++            column[x] = static_cast<unsigned int>(src_x);
++        const bool same = !src_image->xoffset && !dest->xoffset &&
++            src_image->bits_per_pixel == dest->bits_per_pixel &&
++            src_image->byte_order == dest->byte_order;
++        const bool mask = same && dest->bits_per_pixel == 1 &&
++            dest->byte_order == LSBFirst && dest->bitmap_bit_order == LSBFirst &&
++            src_image->bitmap_bit_order == LSBFirst;
++        for (unsigned int y = 0; y < dest_height; ++y, src_y += zoom_y) {
++            unsigned int row = static_cast<unsigned int>(src_y);
++            const unsigned char *from = reinterpret_cast<const unsigned char *>(
++                src_image->data + row * src_image->bytes_per_line);
++            unsigned char *to = reinterpret_cast<unsigned char *>(
++                dest->data + y * dest->bytes_per_line);
++            if (same && dest->depth == 16 && dest->bits_per_pixel == 16) {
++                for (unsigned int x = 0; x < dest_width; ++x)
++                    memcpy(to + 2 * x, from + 2 * column[x], 2);
++            } else if (mask) {
++                // calloc has cleared both the bits and the row padding.
++                for (unsigned int x = 0; x < dest_width; ++x) {
++                    unsigned int sx = column[x];
++                    if (from[sx >> 3] & (1u << (sx & 7)))
++                        to[x >> 3] |= 1u << (x & 7);
++                }
+             } else {
+-                gc.setForeground(pixel);
+-                XDrawPoint(display(), new_pm.drawable(), gc.gc(), tx, ty);
+-            }
+-        }
+-    }
+-    if (dest) {
++                for (unsigned int x = 0; x < dest_width; ++x)
++                    XPutPixel(dest, x, y, XGetPixel(src_image, column[x], row));
++            }
++        }
+         XPutImage(display(), new_pm.drawable(), gc.gc(), dest, 0, 0, 0, 0,
+                   dest_width, dest_height);
+         XDestroyImage(dest);
++    } else {
++        for (unsigned int tx=0; tx < dest_width; ++tx, src_x += zoom_x) {
++            src_y = 0;
++            for (unsigned int ty=0; ty < dest_height; ++ty, src_y += zoom_y) {
++                unsigned long pixel = XGetPixel(src_image, static_cast<int>(src_x),
++                                                static_cast<int>(src_y));
++                gc.setForeground(pixel);
++                XDrawPoint(display(), new_pm.drawable(), gc.gc(), tx, ty);
++            }
++        }
+     }
+ 
+     XDestroyImage(src_image);
+ 
+-    // free old pixmap and set new from new_pm
+-    free();
+-
+-    m_width = new_pm.width();
+-    m_height = new_pm.height();
+-    m_depth = new_pm.depth();
+-    m_pm = new_pm.release();
++    out.free();
++    out.m_width = new_pm.width();
++    out.m_height = new_pm.height();
++    out.m_depth = new_pm.depth();
++    out.m_pm = new_pm.release();
++    return true;
+ }
+ 
+ void FbPixmap::tile(unsigned int dest_width, unsigned int dest_height) {
+diff --git a/src/IconButton.cc b/src/IconButton.cc
+--- a/src/IconButton.cc
++++ b/src/IconButton.cc
+@@ -193,9 +193,8 @@
+ 
+         m_icon_window.moveResize(iconx, icony, neww, newh);
+ 
+-        m_icon_pixmap.copy(m_win.icon().pixmap().drawable(),
+-                           DefaultDepth(display, screen), screen);
+-        m_icon_pixmap.scale(m_icon_window.width(), m_icon_window.height());
++        m_icon_pixmap.copyScaled(m_win.icon().pixmap(), DefaultDepth(display, screen),
++                                 screen, m_icon_window.width(), m_icon_window.height());
+ 
+         // rotate the icon or not?? lets go not for now, and see what they say...
+         // need to rotate mask too if we do do this
+@@ -210,8 +209,8 @@
+     }
+ 
+     if(m_icon_pixmap.drawable() && m_win.icon().mask().drawable() != None) {
+-        m_icon_mask.copy(m_win.icon().mask().drawable(), 0, 0);
+-        m_icon_mask.scale(m_icon_pixmap.width(), m_icon_pixmap.height());
++        m_icon_mask.copyScaled(m_win.icon().mask(), 0, 0,
++                               m_icon_pixmap.width(), m_icon_pixmap.height());
+         m_icon_mask.rotate(orientation());
+     } else
+         m_icon_mask = 0;
+diff --git a/src/WinButton.cc b/src/WinButton.cc
+--- a/src/WinButton.cc
++++ b/src/WinButton.cc
+@@ -284,15 +284,14 @@
+ 
+         Drawable d = m_listen_to.icon().pixmap().drawable();
+         if (d != None) {
+-             m_icon_pixmap.copy(d, DefaultDepth(display, screen), screen);
+-             m_icon_pixmap.scale(w, h);
++            m_icon_pixmap.copyScaled(m_listen_to.icon().pixmap(),
++                                     DefaultDepth(display, screen), screen, w, h);
+         } else
+             m_icon_pixmap.release();
+ 
+         d = m_listen_to.icon().mask().drawable();
+         if (d != None) {
+-            m_icon_mask.copy(d, 0, 0);
+-            m_icon_mask.scale(w, h);
++            m_icon_mask.copyScaled(m_listen_to.icon().mask(), 0, 0, w, h);
+         } else
+             m_icon_mask.release();
+ 
