@@ -32,7 +32,7 @@ static int64_t xstart;
 static Atom pid_atom;
 static Window root;
 static int orig_x, orig_y, moved;
-static int discussion, during_load;
+static int discussion, during_load, scroll;
 static volatile sig_atomic_t interrupted;
 
 static void interrupt(int sig)
@@ -112,7 +112,8 @@ static uint32_t pixels(void)
     XWindowAttributes a;
     if (!XGetWindowAttributes(d, client, &a) || a.width < 320 || a.height < 240)
         exit(2);
-    XImage *im = XGetImage(d, client, 6, 110, a.width - 36, a.height - 150,
+    /* Keep readback between timed events short in the long scroll run. */
+    XImage *im = XGetImage(d, client, 6, 110, a.width - 36, scroll ? 44 : a.height - 150,
                            AllPlanes, ZPixmap);
     if (!im || im->bits_per_pixel != 16) exit(2);
     uint32_t hash = 2166136261u;
@@ -125,7 +126,7 @@ static uint32_t pixels(void)
         }
     }
     XDestroyImage(im);
-    if (changes < 1000) {
+    if (changes < (scroll ? 40 : 1000)) {
         fprintf(stderr, "Missing page content (%u transitions)\n", changes);
         exit(2);
     }
@@ -165,7 +166,7 @@ static uint32_t measure(const char *op, int64_t start, int64_t before)
     struct pollfd fd = { .fd = ConnectionNumber(d), .events = POLLIN };
     int64_t last = 0, work = before, active = start, banner = 0;
     int64_t key = 0, scrolled = 0;
-    int quiet = before ? 170000 : 450000;
+    int quiet = before ? (scroll ? 13000 : 170000) : 450000;
     for (;;) {
         if (interrupted) exit(1);
         while (XPending(d)) {
@@ -204,7 +205,7 @@ static uint32_t measure(const char *op, int64_t start, int64_t before)
             fprintf(stderr, "%s didn't settle\n", op);
             exit(3);
         }
-        poll(&fd, 1, before ? 10 : 40);
+        poll(&fd, 1, before ? (scroll ? 2 : 10) : 40);
     }
     int64_t elapsed = micros(cpu) - before;
     int64_t server = micros(xcpu) - xstart;
@@ -296,11 +297,12 @@ int main(int argc, char **argv)
     int err, event, major, minor;
     char *end;
     int resize = argc == 5 && !strcmp(argv[4], "--reflow");
+    scroll = argc == 5 && !strcmp(argv[4], "--scroll");
     during_load = argc == 5 && !strcmp(argv[4], "--during-load");
     discussion = during_load || (argc == 5 && !strcmp(argv[4], "--discussion"));
-    if ((argc != 4 && !discussion && !resize) || strncmp(argv[2], "file:///", 8)) {
+    if ((argc != 4 && !discussion && !resize && !scroll) || strncmp(argv[2], "file:///", 8)) {
         fprintf(stderr, "usage: browser-bench /path/to/dillo file:///absolute/page.html Xorg-pid "
-                        "[--discussion|--during-load|--reflow]\n");
+                        "[--discussion|--during-load|--reflow|--scroll]\n");
         return 1;
     }
     errno = 0;
@@ -360,7 +362,7 @@ int main(int argc, char **argv)
         second = first;
         first = action(XK_Home, 0, "home");
     }
-    for (int i = 0; i < 3; i++) {
+    for (int i = 0; i < (scroll ? 70 : 3); i++) {
         uint32_t down = action(XK_Page_Down, 0, "page-down");
         if (down == first || ((i || during_load) && second != down) ||
             action(XK_Home, 0, "home") != first) {
@@ -369,7 +371,7 @@ int main(int argc, char **argv)
         }
         second = down;
     }
-    for (int i = 0; i < 3; i++) {
+    for (int i = 0; i < (scroll ? 24 : 3); i++) {
         uint32_t down = action(0, 5, "wheel-down");
         if (down == first || (i && second != down) || action(0, 4, "wheel-up") != first) {
             fprintf(stderr, "Mouse wheel didn't restore the same page\n");

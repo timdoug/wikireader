@@ -746,6 +746,7 @@ the number of comments.
 
 ```sh
 python3 linux/x11/browser-page.py 160 > page.html
+python3 linux/x11/browser-page.py 32 > short.html
 python3 linux/x11/browser-page.py --layout 48 > layout.html
 ```
 
@@ -756,6 +757,7 @@ closed and the mouse and keyboard idle.
 /tmp/pix-bench
 DISPLAY=:0 /tmp/width-bench
 DISPLAY=:0 /tmp/browser-bench /usr/bin/dillo file:///tmp/page.html "$(pidof Xorg)" --discussion
+DISPLAY=:0 /tmp/browser-bench /usr/bin/dillo file:///tmp/short.html "$(pidof Xorg)" --scroll
 DISPLAY=:0 /tmp/browser-bench /usr/bin/dillo file:///tmp/layout.html "$(pidof Xorg)" --reflow
 ```
 
@@ -765,7 +767,13 @@ that repeated visits to each position give identical RGB565 pixels.
 The hash excludes the window frame, toolbar, progress bar and scrollbar.
 Compare the hashes across builds at the **same window size and fonts**.
 
-The second page uses floats, tables, changes in font size, soft
+For repeated measurements `--scroll` sends 70 Page Down and Home
+pairs and 24 wheel pairs. It waits for 13 ms of quiet after each
+action and hashes a 44-row strip at y = 110 to limit time spent
+reading pixels between events. Use the ordinary modes for a more
+thorough check of the entire viewport.
+
+The layout page uses floats, tables, changes in font size, soft
 hyphens and different alignments. `--reflow` alternates widths of
 400, 703, 581 and 858 pixels at a height of 548. It checks the actual
 window size, pages down three times and verifies that Home restores
@@ -945,7 +953,8 @@ glyphs took 132–134 µs, down from 229 µs. The overlapping case took
 page with the old, new, new and old libraries, in that order. Median
 Page Down times over 70 events per session were 46.48, 44.48, 44.51
 and 46.56 ms. Wheel down took 25.80, 25.19, 25.40 and 25.87 ms.
-Page Down, wheel and Home returned identical pixels in all four runs.
+Page Down, wheel and Home returned identical strip hashes in all four
+`--scroll` runs.
 
 The same build produces `move-bench`. Run it with `DISPLAY=:0` on the
 desktop or as the only client with `startx /move-bench`. It moves a
