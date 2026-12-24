@@ -874,10 +874,13 @@ server CPU times alongside elapsed paint time. Keep tests in the same
 order when comparing runs. The font, page and filesystem caches
 survive between tests.
 
-In the 190 MHz RTL model with scattered RAM and write-through scanout,
-the paint and Gears run took 1,013,506,769 clocks including boot and
-shutdown. Xorg used 253 µs for the 96-glyph test and the Xft client used
-23 µs for 50 glyphs. The 400×400 renderer drew 12 frames in 325 ms.
+In the 190 MHz RTL model with 256 MiB of scattered RAM and write-through
+scanout, the rebuilt desktop image ran `--only paint --only clip --only gears`
+in 970,393,214 clocks including boot and shutdown. Xorg used 253 µs for
+the 96-glyph test and the Xft client used 23 µs for 50 glyphs. With
+backing store requested, Xorg used a median of 2.26 ms per move over
+a shaped sibling and 1.53 ms underneath it. The 400×400 renderer drew
+12 frames in 320 ms after all four poses matched.
 The emulator reports a 60 MHz CPU and has a different instruction and
 memory timing model. Keep its results separate from RTL and board runs.
 
