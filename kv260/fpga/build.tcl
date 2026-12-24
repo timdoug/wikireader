@@ -63,6 +63,8 @@ set_property -dict [list \
     CONFIG.PSU__FPGA_PL0_ENABLE 1 \
     CONFIG.PSU__CRL_APB__PL0_REF_CTRL__FREQMHZ 100 \
 ] $ps
+source [file join $here fan.tcl]
+kv260_connect_fan $ps
 
 set clk [create_bd_cell -type ip -vlnv xilinx.com:ip:clk_wiz clk]
 set_property -dict [list \
@@ -140,6 +142,8 @@ if {$argc > 2 && [lindex $argv 2] > 0} {
     write_checkpoint -force [file join $out optimized.dcp]
 }
 report_route_status -file [file join $out route.rpt]
+report_io -file [file join $out io.rpt]
+kv260_check_fan
 report_utilization -file [file join $out utilization.rpt]
 report_timing_summary -max_paths 20 -file [file join $out timing.rpt]
 set wns [get_property SLACK [get_timing_paths -setup -max_paths 1]]
