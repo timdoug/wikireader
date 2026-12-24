@@ -279,12 +279,13 @@ module kv260_c33_linux #(
             ram_slot = {low || ds, a[14:13], a[12] | a[19], a[11:2]};
         end
     endfunction
+    // Compare the address directly with the exclusive upper limit.
+    // Keep the addition on the rarely changing configuration path.
+    // The carry covers configurations that reach the end of 32-bit
+    // physical space.
+    (* keep = "true" *) wire [12:0] ram_limit = {1'b0, ram_mib} + {1'b0, RAM_BASE[31:20]};
     function automatic is_external(input [31:0] a);
-        reg [31:0] offset;
-        begin
-            offset = a - RAM_BASE;
-            is_external = a[31:28] != 0 && offset[31:20] < ram_mib;
-        end
+        is_external = a[31:28] != 0 && {1'b0, a[31:20]} < ram_limit;
     endfunction
     function automatic is_forwarded(input [31:0] a);
         is_forwarded = a[31:20] == 12'h004;
@@ -422,7 +423,14 @@ module kv260_c33_linux #(
                     w_grant || window_outstanding;
     assign d_ready = any_ready && !pend_window;
     wire window_ready = any_ready && pend_window;
-    assign ext_d_valid = p_accept && p_external;
+    // An external request can't be a forwarded I/O access. Its
+    // ready test always uses the cache, even for the ARM window.
+    assign ext_d_valid = p_req && !ext_held && (!pend || any_ready) && p_external;
+`ifdef VERILATOR
+    always @(posedge clk)
+        if (!fabric_reset && ext_d_valid !== (p_accept && p_external))
+            $fatal(1, "inconsistent external request at %x", p_addr);
+`endif
     assign ext_d_addr = p_addr - RAM_BASE;
 
     // The I/O blocks take a registered request in the cycle after it is

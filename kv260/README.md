@@ -1761,6 +1761,22 @@ routable nets were routed. On the KV260, three 1 MiB copy runs
 gave a median of 1.189 ms with aligned buffers and 1.176 ms
 with the source displaced by one byte.
 
+The [binary32 unit](MMU.md#88-single-precision-arithmetic) uses
+916 LUTs, 371 registers and two DSPs. The whole design with this
+unit routed at 190 MHz using 14,678 LUTs (12.53%), 6,780 registers,
+72.5 block RAMs, 64 UltraRAMs and 30 DSPs. Vivado 2026.2 reported
+0.042 ns setup and 0.002 ns hold slack across 38,433 endpoints,
+with all 34,692 routable nets routed. The tightest setup path
+runs from the execute instruction class to an L1 address input.
+
+To meet that clock, decode now prepares the branch recovery
+addresses and folds the data translation hint's offset before
+the address calculation. A paired compare uses the predicted
+instruction page for the hint even on a redirect. The MMU still
+checks the full address and can retry on a different page. The
+Verilator build checks recovery addresses, data hints and external
+request acceptance against their original expressions.
+
 The 190 MHz board build at `920a4dd2` lets a load use the other L1
 RAM port while a copy writes its destination. A fetch can reuse the
 previously read instruction word if its index and tag still match.

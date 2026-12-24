@@ -755,7 +755,22 @@ module c33_core #(
     wire cmp_constant = x_a[5:0] == x_imm[5:0] && (&x_a[31:5] || !(|x_a[31:5]));
     wire cmp_taken = (x_rhs_imm ? cmp_constant : cmp_registers) ^ x_insn[9];
     wire branch_taken = x_cmp ? cmp_taken : !x_direct || condition_met;
-    wire [31:0] fall_through = delayed ? x_pc + 32'd4 : x_pc + 32'd2;
+    // Prepare both recovery addresses in decode so that fetch can
+    // redirect straight to the instruction after a mispredicted branch.
+    wire [31:0] issue_pc = take_two ? {d_pc[31:2], 2'b10} : take_next ? q_pc[1] : d_pc;
+    wire [15:0] issue_insn = d_ccross ? q_insn[1][15:0] : d_cmp ? upper : d_insn;
+    reg [31:0] next_half, fall_through;
+    always @(posedge clk)
+        if (d_advance) begin
+            next_half <= issue_pc + 32'd2;
+            fall_through <= issue_pc + (issue_insn[8] ? 32'd4 : 32'd2);
+        end
+`ifdef VERILATOR
+    always @(posedge clk)
+        if (!reset && x_valid && (next_half !== x_pc + 32'd2 ||
+            fall_through !== x_pc + (delayed ? 32'd4 : 32'd2)))
+            $fatal(1, "branch recovery address at %08x", x_pc);
+`endif
     wire [31:0] transfer_target = x_direct ? x_target : aligned_pc(x_a);
 
     wire [7:0] bit_mask = 8'b1 << x_insn[2:0];
@@ -915,7 +930,7 @@ module c33_core #(
     assign x_redir_keep = !slot_prefix_redirect && (jump_redir ? jump_keep : delayed);
     // Only a misprediction uses the recovery PC. Form the alternative
     // address without depending on the result of the compare.
-    assign x_redir_target = slot_prefix_select ? x_pc + 32'd2 : jump_redir ? tmp_pc :
+    assign x_redir_target = slot_prefix_select ? next_half : jump_redir ? tmp_pc :
                             x_direct && x_pred ? fall_through : transfer_target;
 
     reg [31:0] ag_offset;
@@ -1360,9 +1375,20 @@ module c33_core #(
     // different hint can miss, but the MMU still checks the full VPN.
     // Mix in the megabyte index so pages with the same low VPN
     // bits in different mappings can occupy different slots.
-    wire [31:0] hint_base = ag_base == B_XB ? x_b : sp;
-    assign d_hint = hint_base[17:12] ^ ag_offset[17:12] ^
-                    hint_base[25:20] ^ ag_offset[25:20];
+    // Fold the offset and select the hint source when entering the
+    // step. Together with the two pairs of base bits this leaves six
+    // inputs per slot bit before the asynchronous micro-TLB read.
+    reg hint_xb;
+    reg [5:0] hint_offset;
+    wire [31:0] hint_base = hint_xb ? x_b : sp;
+    assign d_hint = hint_base[17:12] ^ hint_base[25:20] ^ hint_offset;
+`ifdef VERILATOR
+    wire [31:0] checked_base = ag_base == B_XB ? x_b : sp;
+    always @(posedge clk)
+        if (d_req && d_hint !== (checked_base[17:12] ^ checked_base[25:20] ^
+                                ag_offset[17:12] ^ ag_offset[25:20]))
+            $fatal(1, "micro-TLB hint mismatch at %08x", x_pc);
+`endif
     // A multiple stack transfer probes the last word's page. Only FAR
     // needs the first word reached on that page. The transfer spans at
     // most 64 bytes, so bit 12 alone distinguishes the two pages.
@@ -1376,6 +1402,14 @@ module c33_core #(
     wire issue = d_req && !d_busy && advance;
     wire fire = step_ok && advance && (!req || !d_busy);
     wire x_finish = fire && finish;
+    // Every exception-frame check requires the data port. A denied
+    // probe holds it busy, so the double fault can follow the fire
+    // case without feeding the fault path into all execution enables.
+`ifdef VERILATOR
+    always @(posedge clk)
+        if (!reset && frame_fault && fire)
+            $fatal(1, "denied exception probe advanced at %08x", x_pc);
+`endif
 
     // Events the translation unit follows.
     // A serial instruction in execute cannot itself issue a data
@@ -1512,8 +1546,14 @@ module c33_core #(
     wire [3:0] branch_page = d_ext_count == 0 ? d_pc[15:12] :
                              d_pc[15:12] + d_ext_bits[6:3] + {3'b0, d_ext_bits[2]};
     wire [3:0] run_page = !x_direct ? x_a[15:12] : x_pred ? x_pc[15:12] : x_target[15:12];
+    // Don't wait for a full-width register comparison to address
+    // the instruction TLB. On a fused compare use the same hint as
+    // for a correct prediction. Recovery across pages can retry with
+    // the exact index, just as for a short predicted branch.
+    wire hint_redirect = x_go && transfer && !x_cmp && !x_redir_done &&
+                         (!delayed || q_valid[0]) && (!x_direct || condition_met != x_pred);
     assign i_hint = slot_prefix_select ? x_pc[15:12] : jump_redir ? tmp_pc[15:12] :
-                    run_select ? run_page : d_issue_select ? (d_ret ? ras_value[15:12] : branch_page) :
+                    hint_redirect ? run_page : d_issue_select ? (d_ret ? ras_value[15:12] : branch_page) :
                     pc_n[15:12];
     assign i_req = !reset && !take_exc && !d_stop &&
                    (x_redir || d_issue_target || (!fe_wait && fe_room));
@@ -1818,6 +1858,8 @@ module c33_core #(
             irq_above <= 0;
             irq_hold <= 0;
             ag_base <= B_PHYS;
+            hint_xb <= 1'b0;
+            hint_offset <= RESET_TTBR[17:12] ^ RESET_TTBR[25:20];
             ag_access <= ACC_LOAD;
             ag_offset <= {RESET_TTBR[31:10], 10'b0};
             exc_return <= 0;
@@ -1927,6 +1969,8 @@ module c33_core #(
                     x_b <= user ? sp_other : sp;
                 ret_predicted <= 0;
                 ag_base <= B_PHYS;
+                hint_xb <= 1'b0;
+                hint_offset <= ttbr[17:12] ^ ttbr[25:20];
                 ag_access <= ACC_LOAD;
                 ag_offset <= {ttbr[31:10], exc_vector_next, 2'b0};
                 exc_vector <= exc_vector_next;
@@ -1976,22 +2020,14 @@ module c33_core #(
             end else if (x_exec && x_cls == C_FAULT) begin
                 fault <= 1;
                 xs <= X_STOP;
-            end else if (frame_fault) begin
-                // MMU.md 4.5: the core stops with every register, both stack
-                // pointers and memory as they were before the entry.
-                double_fault <= 1;
-                df_pc <= exc_return;
-                df_psr <= psr;
-                df_vector <= exc_vector;
-                df_stage <= xs == X_EXCPH ? 2'd3 : 2'd1;
-                df_address <= d_addr;
-                xs <= X_STOP;
             end else if (fire) begin
                 xs <= xs_next;
                 ag_access <= follow_access;
                 // A bit operation writes the same byte it just read.
                 if (!(xs == X_RUN && x_cls == C_BIT)) begin
                     ag_base <= step_base;
+                    hint_xb <= step_base == B_XB;
+                    hint_offset <= step_offset[17:12] ^ step_offset[25:20];
                     ag_offset <= step_offset;
                 end
                 case (xs)
@@ -2159,6 +2195,16 @@ module c33_core #(
                         trace_finish(x_pc + 32'd2, 1'b0);
                     end
                 end
+            end else if (frame_fault) begin
+                // MMU.md 4.5: the core stops with every register, both stack
+                // pointers and memory as they were before the entry.
+                double_fault <= 1;
+                df_pc <= exc_return;
+                df_psr <= psr;
+                df_vector <= exc_vector;
+                df_stage <= xs == X_EXCPH ? 2'd3 : 2'd1;
+                df_address <= d_addr;
+                xs <= X_STOP;
             end
 
             if (d_advance) begin
@@ -2166,13 +2212,15 @@ module c33_core #(
                 stack_reg <= d_stack_first;
                 stack_final <= d_stack_first == d_stack_last;
                 ag_base <= d_base;
+                hint_xb <= d_base == B_XB;
+                hint_offset <= d_offset[17:12] ^ d_offset[25:20];
                 ag_access <= d_first_access;
                 ag_offset <= d_offset;
-                x_pc <= take_two ? {d_pc[31:2], 2'b10} : take_next ? q_pc[1] : d_pc;
+                x_pc <= issue_pc;
                 x_pair <= d_pair || take_cmp;
                 x_cmp <= take_cmp;
                 x_prefix <= q_insn[0][12:0];
-                x_insn <= d_ccross ? q_insn[1][15:0] : d_cmp ? upper : d_insn;
+                x_insn <= issue_insn;
                 x_op <= d_op;
                 x_form <= d_form;
                 x_ext_count <= d_ext_count;

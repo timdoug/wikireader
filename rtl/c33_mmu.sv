@@ -195,7 +195,9 @@ module c33_mmu #(
     assign d_cause = u_hit ? d_check : dfault_cause;
     assign d_paddr = d_translate ? translate(u_ppn, d_addr, u_mega) : d_addr;
     // The TLB entry for a requested page the micro-TLB lacks.
-    wire u_fill = (d_req || d_probe) && d_translate && !u_hit && d_hit;
+    // Every access, including a translation-only probe, presents d_req.
+    // Keep the SC physical-address comparison off the RAM write enable.
+    wire u_fill = d_req && d_translate && !u_hit && d_hit;
 
     localparam [2:0] W_IDLE = 0, W_ROOT = 1, W_ROOT_WAIT = 2, W_LEAF = 3, W_LEAF_WAIT = 4,
                      W_COMMIT = 5;
