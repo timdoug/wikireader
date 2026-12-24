@@ -1268,11 +1268,22 @@ and uncovering part or all of either window restored the same pixels.
 The pupils and the hands of a clock with `-update 1` also changed while
 hidden. Resizing invalidates the contents of either pixmap.
 
+The XRender version of xeyes also keeps its pupil vertices between
+resizes. For the usual symmetric polygon it can submit trapezoids
+directly and keep subpixel motion. The general polygon path handles
+asymmetries after fixed-point rounding. In wremu, 32 pointer positions
+at each of five sizes, including a return to 150×100, gave identical
+RGB565 hashes before and after the change. With Present, xeyes used
+623 ms of process CPU time over the 160 moves, down from 1,212 ms.
+The same pixel checks passed with Present and shaping disabled and
+with `-distance`. Xorg CPU time changed little. The test didn't show
+a consistent reduction in end-to-end drag latency.
+
 To include Fluxbox and the applications under the moving window,
 run `drag-bench` over SSH on a running desktop. Leave the mouse alone
 during the test. By default it creates a 768×480 test client. With
 `--dillo` it moves the focused browser. Use the default, unmaximized
-geometry. Other layouts can put the target within Fluxbox's 10-pixel
+geometry. Other layouts can put the target within Fluxbox's three-pixel
 snap distance of a nearby window or screen edge.
 
 ```sh
