@@ -161,6 +161,8 @@ struct virtio_net {
 	struct virtio_dev dev;
 	uint8_t mac[6];
 	void (*send)(void *ctx, const void *frame, size_t len);
+	/* A TAP with virtio headers consumes the whole chain instead. */
+	void (*send_chain)(void *ctx, const struct virtio_chain *c);
 	void *send_ctx;
 };
 void virtio_net_init(struct virtio_net *n, const uint8_t mac[6]);

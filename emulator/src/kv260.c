@@ -46,6 +46,9 @@
 #include "../../kv260/host/c33linux.h"
 #include "../../kv260/host/goldfish-rtc.h"
 #include "../../kv260/host/test-control.h"
+#ifdef WREMU_TAP
+#include "../../kv260/host/c33tap.h"
+#endif
 #include "../../kv260/virtio/virtio.h"
 #include "../../kv260/virtio/blk-worker.h"
 
@@ -499,6 +502,9 @@ static void usage(const char *argv0)
 		"  -r  open the disk read-only\n"
 		"  -B  disk I/O mode: inline (default), flush or worker\n"
 		"  -N  user-mode network through slirp (10.0.2.0/24)\n"
+#ifdef WREMU_TAP
+		"  -t TAP  use a Linux TAP instead of slirp (-T TAP for plain frames)\n"
+#endif
 		"  -x  extended personality: MMU, privilege, ll.w/sc.w\n"
 		"      (kv260/MMU.md); the default is the C33 PE\n"
 		"  -c  timers count core clocks, not wall time, and an idle\n"
@@ -519,6 +525,11 @@ int main(int argc, char **argv)
 	int control = -1, control_index = -1;
 	unsigned int ram_mib = 0;
 	bool readonly = false, network = false, extended = false;
+#ifdef WREMU_TAP
+	static struct c33_tap tap;
+	const char *tap_name = NULL;
+	bool offload = true;
+#endif
 	bool core_time = false;
 	enum virtio_blk_mode disk_mode = BLK_INLINE;
 	struct virtio_blk_worker worker;
@@ -537,7 +548,7 @@ int main(int argc, char **argv)
 	bool stdin_ready = false;
 	uint64_t uart_due = 0;
 
-	while ((opt = getopt(argc, argv, "k:d:b:rB:Nxcn:i:m:")) != -1) {
+	while ((opt = getopt(argc, argv, "k:d:b:rB:Nxcn:i:m:t:T:")) != -1) {
 		switch (opt) {
 		case 'k': kernel = optarg; break;
 		case 'd': dtb_path = optarg; break;
@@ -549,6 +560,12 @@ int main(int argc, char **argv)
 				usage(argv[0]);
 			break;
 		case 'N': network = true; break;
+#ifdef WREMU_TAP
+		case 't': case 'T':
+			tap_name = optarg;
+			offload = opt == 't';
+			break;
+#endif
 		case 'x': extended = true; break;
 		case 'c': core_time = true; break;
 		case 'n': limit = strtoull(optarg, NULL, 0); break;
@@ -623,6 +640,14 @@ int main(int argc, char **argv)
 	attach_virtio(0, &blk.dev, 16);
 	virtio_net_init(&net, mac);
 	net.send = net_send;
+#ifdef WREMU_TAP
+	if (network && tap_name)
+		usage(argv[0]);
+	if (tap_name && c33_tap_open(&tap, &net, tap_name, offload) < 0) {
+		perror(tap_name);
+		return 1;
+	}
+#endif
 	attach_virtio(1, &net.dev, 17);
 	virtio_input_init(&keyboard, VIRTIO_INPUT_KEYBOARD);
 	attach_virtio(2, &keyboard.dev, 18);
@@ -679,6 +704,7 @@ int main(int argc, char **argv)
 			power_request = 0;
 			fprintf(stderr, "kv260: restart\n");
 			virtio_reset(&blk.dev);
+			virtio_reset(&net.dev);
 			itc_reset(&itc);
 			uart_reset(&uart);
 			timer_reset(&timer);
@@ -745,6 +771,13 @@ int main(int argc, char **argv)
 				pfd[npfd++] = (struct pollfd){ .fd = control,
 							       .events = POLLIN };
 			}
+#ifdef WREMU_TAP
+			int tap_index = -1;
+			if (tap_name && virtio_net_can_receive(&net)) {
+				tap_index = (int)npfd;
+				pfd[npfd++] = (struct pollfd){ .fd = tap.fd, .events = POLLIN };
+			}
+#endif
 			if (slirp) {
 #if SLIRP_CONFIG_VERSION_MAX >= 6
 				slirp_pollfds_fill_socket(slirp, &timeout,
@@ -770,6 +803,10 @@ int main(int argc, char **argv)
 			if (npfd && control >= 0 &&
 			    (pfd[control_index].revents & POLLIN))
 				control_poll(&ctl, control);
+#ifdef WREMU_TAP
+			if (npfd && tap_index >= 0 && (pfd[tap_index].revents & POLLIN))
+				c33_tap_drain(&tap);
+#endif
 			if (slirp) {
 				slirp_pollfds_poll(slirp, 0, slirp_get_revents,
 						   NULL);
@@ -809,6 +846,10 @@ int main(int argc, char **argv)
 
 	if (disk_ready >= 0)
 		virtio_blk_worker_stop(&worker);
+#ifdef WREMU_TAP
+	if (tap_name)
+		c33_tap_close(&tap);
+#endif
 	restore_tty();
 	fflush(stdout);
 	fprintf(stderr, "\nkv260: stopped (%s) after %llu cycles\n", stop,

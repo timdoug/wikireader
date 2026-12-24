@@ -124,9 +124,11 @@ static void net_notify(struct virtio_dev *d, unsigned q)
 		uint8_t frame[NET_HDR + FRAME_MAX];
 		size_t len = virtio_chain_readable(&c);
 
-		if (len > NET_HDR && len <= sizeof frame && n->send &&
-		    virtio_chain_read(&c, 0, frame, len) == len &&
-		    finish_tx(d, frame, frame + NET_HDR, len - NET_HDR))
+		if (n->send_chain)
+			n->send_chain(n->send_ctx, &c);
+		else if (len > NET_HDR && len <= sizeof frame && n->send &&
+			 virtio_chain_read(&c, 0, frame, len) == len &&
+			 finish_tx(d, frame, frame + NET_HDR, len - NET_HDR))
 			n->send(n->send_ctx, frame + NET_HDR, len - NET_HDR);
 		virtio_push(d, TXQ, &c, 0);
 	}

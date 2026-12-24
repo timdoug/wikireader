@@ -49,11 +49,19 @@ VIRTIO_OBJS = src/virtio-virtio.o src/virtio-blk.o src/virtio-blk-worker.o src/v
 KV260_OBJS = src/kv260.o src/c33linux.o $(C33_OBJS) src/mem.o src/elf.o src/uart.o \
 	src/itc.o src/cmu.o src/timer.o src/wdt.o src/model.o $(VIRTIO_OBJS)
 
+ifeq ($(shell uname -s),Linux)
+KV260_OBJS += src/c33tap.o
+KV260_TAP = -DWREMU_TAP
+
+src/c33tap.o: ../kv260/host/c33tap.c .build-flags $(FLAGS_CHANGED) $(PGO_USE)
+	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
+endif
+
 wremu-kv260: $(KV260_OBJS) .build-flags $(FLAGS_CHANGED)
 	$(CC) $(CFLAGS) -pthread -o $@ $(KV260_OBJS) $(SLIRP_LIBS)
 
 src/kv260.o: src/kv260.c .build-flags $(FLAGS_CHANGED) $(PGO_USE)
-	$(CC) $(CFLAGS) $(SLIRP_CFLAGS) -MMD -MP -c -o $@ $<
+	$(CC) $(CFLAGS) $(SLIRP_CFLAGS) $(KV260_TAP) -MMD -MP -c -o $@ $<
 
 src/c33linux.o: ../kv260/host/c33linux.c .build-flags $(FLAGS_CHANGED) $(PGO_USE)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<

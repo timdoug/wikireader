@@ -525,6 +525,56 @@ They measure C33 work in the emulator and exclude ARM and FPGA timing.
 | GET 1,048,579 bytes | 293.9 | 225.3 |
 | POST 1,048,579 bytes | 448.4 | 371.7 |
 
+### TCP segmentation on Linux TAP
+
+With `-t TAP`, `c33-linuxd` and the Linux build of `wremu-kv260` request
+the 12-byte virtio header on TAP. C33 Linux can send a group of TCP
+segments through one descriptor chain. The host kernel can also send
+an aggregate to the guest. The host and guest negotiate these features
+separately for IPv4 and IPv6. The network stack in C33 Linux still owns
+the connections, including retransmission and congestion control.
+
+Use `-T TAP` for ordinary Ethernet frames with the checksum support above.
+This is also the fallback if the interface can't use virtio headers. If
+the kernel declines receive offloads, transmitted packets can still use
+segmentation. On shutdown, both programs report packet counts and how
+many were larger than a standard Ethernet frame.
+
+To compare the two modes without touching the board network, build
+`wremu-kv260` and the timer on Linux. Run the following in a fresh private
+network namespace with `unshare -Urn sh` from the repository root.
+The namespace needs access to `/dev/net/tun`. The host side of the test
+binds only to the TAP's private address.
+
+```sh
+ip link set lo up
+ip tuntap add dev c33test mode tap
+ip addr add 10.0.2.2/24 dev c33test
+ip link set c33test up
+ip -6 addr add fd00:33::2/64 dev c33test nodad
+benchmark_c33_tap() {
+    python3 kv260/tools/net-bench.py --bench kv260/build/copy/bench "$@"
+}
+benchmark_c33_tap --plain-tap c33test --bytes 1048579
+benchmark_c33_tap --tap c33test --require-large --bytes 1048579
+benchmark_c33_tap --plain-tap c33test --ipv6 --runs 3
+benchmark_c33_tap --tap c33test --ipv6 --require-large --runs 3
+```
+
+The following medians use the same console image in the emulator on
+arm64 Linux. Times include wget and tmpfs. RX and TX count all packets
+seen by TAP during the run, including the warmup and acknowledgements.
+IPv4 ran five timed pairs of 1,048,579 bytes and IPv6 ran three of
+262,147 bytes. All bodies matched. These timings exclude the physical
+network, FPGA and the ARM's guest memory window.
+
+| Protocol | TAP | GET (ms) | POST (ms) | RX | TX |
+| --- | --- | ---: | ---: | ---: | ---: |
+| IPv4 | Plain | 219.6 | 323.4 | 6,170 | 5,101 |
+| IPv4 | Virtio headers | 151.3 | 231.2 | 498 | 546 |
+| IPv6 | Plain | 89.2 | 116.5 | 1,135 | 879 |
+| IPv6 | Virtio headers | 74.8 | 96.5 | 141 | 136 |
+
 ## Code
 
 - `virtio/`: the virtio-mmio transport, split virtqueues, and the block,
@@ -2113,7 +2163,8 @@ sudo xmutil loadapp kv260-c33-linux
 sudo c33-linuxd -x -k vmlinux -d kv260.dtb -b root.img
 ```
 
-`-t TAP` connects the network device to an existing TAP interface.
+`-t TAP` connects the network device to an existing TAP interface with
+[TCP segmentation](#tcp-segmentation-on-linux-tap) where available.
 
 #### Giving the C33 Linux desktop 3 GiB
 

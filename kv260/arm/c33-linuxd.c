@@ -3,7 +3,7 @@
  * the kernel and the device tree, serves the virtio devices and the power
  * register, and makes the terminal the C33's serial console.
  *
- *   c33-linuxd [-x] [-r] [-B MODE] [-w | -o] [-t TAP] -k VMLINUX -d DTB [-b DISK]
+ *   c33-linuxd [-x] [-r] [-B MODE] [-w | -o] [-t TAP | -T TAP] -k VMLINUX -d DTB [-b DISK]
  *
  *   -k  kernel ELF, each segment loaded at the segment's physical address
  *   -d  flattened device tree; the tree's memory node is set to the guest RAM
@@ -12,7 +12,8 @@
  *   -r  open the disk read-only
  *   -B  disk I/O mode: inline, flush (default) or worker
  *   -t  connect the virtio network device to this TAP interface, which must
- *       exist (ip tuntap add TAP mode tap); without it frames are dropped
+ *       exist (ip tuntap add TAP mode tap). Try TCP offload if available.
+ *   -T  use ordinary Ethernet frames on TAP, without TCP segmentation
  *   -x  extended personality: the MMU kernel (kv260/MMU.md)
  *   -w  show the framebuffer in a window; the window's keyboard and pointer
  *       are the virtio keyboard and an absolute virtio pointer
@@ -50,8 +51,6 @@
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
-#include <linux/if.h>
-#include <linux/if_tun.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdbool.h>
@@ -72,6 +71,7 @@
 #include "c33-window.h"
 #include "wikireader-kv260.h"
 #include "c33linux.h"
+#include "c33tap.h"
 #include "goldfish-rtc.h"
 #include "virtio.h"
 
@@ -98,7 +98,7 @@
 static volatile uint32_t *regs;
 static volatile uint8_t *window;
 static uint64_t ram_size;
-static int device = -1, tap = -1;
+static int device = -1;
 static volatile sig_atomic_t signalled;
 static struct termios saved_tty;
 static bool tty_raw;
@@ -255,28 +255,6 @@ static bool fabric_has_hold(void)
 	has = reg_read(C33_REG_CONTROL) & C33_CONTROL_HOLD;
 	reg_write(C33_REG_CONTROL, 0);
 	return has;
-}
-
-static void tap_send(void *ctx, const void *frame, size_t len)
-{
-	(void)ctx;
-	if (tap >= 0 && write(tap, frame, len) < 0 && errno != EAGAIN)
-		perror("tap");
-}
-
-static int open_tap(const char *name)
-{
-	struct ifreq ifr = { .ifr_flags = IFF_TAP | IFF_NO_PI };
-	int fd = open("/dev/net/tun", O_RDWR | O_NONBLOCK);
-
-	if (fd < 0)
-		return -1;
-	snprintf(ifr.ifr_name, sizeof ifr.ifr_name, "%s", name);
-	if (ioctl(fd, TUNSETIFF, &ifr) < 0) {
-		close(fd);
-		return -1;
-	}
-	return fd;
 }
 
 /* The kernel image and device tree, kept for restarts. */
@@ -529,7 +507,7 @@ static void display_draw(struct display *d)
 static void usage(void)
 {
 	fprintf(stderr, "usage: c33-linuxd [-x] [-r] [-B inline|flush|worker] [-w | -o] "
-			"[-t TAP] -k VMLINUX -d DTB [-b DISK]\n");
+			"[-t TAP | -T TAP] -k VMLINUX -d DTB [-b DISK]\n");
 	exit(2);
 }
 
@@ -542,6 +520,9 @@ int main(int argc, char **argv)
 	int ready = -1;
 	enum virtio_blk_mode disk_mode = BLK_FLUSH_ONLY;
 	static struct virtio_net net;
+	static struct c33_tap nic;
+	int tap = -1;
+	bool offload = true;
 	static struct virtio_input keyboard, mouse;
 	static struct virtio_dev rng;
 	static struct display display;
@@ -550,14 +531,17 @@ int main(int argc, char **argv)
 	char err[256];
 	int opt, fd;
 
-	while ((opt = getopt(argc, argv, "k:d:b:rB:t:wox")) != -1) {
+	while ((opt = getopt(argc, argv, "k:d:b:rB:t:T:wox")) != -1) {
 		switch (opt) {
 		case 'k': kernel = optarg; break;
 		case 'd': dtb_path = optarg; break;
 		case 'b': disk = optarg; break;
 		case 'r': readonly = true; break;
 		case 'B': disk_mode = virtio_blk_parse_mode(optarg); break;
-		case 't': tap_name = optarg; break;
+		case 't': case 'T':
+			tap_name = optarg;
+			offload = opt == 't';
+			break;
 		case 'w': show = true; break;
 		case 'o': output = true; break;
 		case 'x': extended = true; break;
@@ -601,8 +585,7 @@ int main(int argc, char **argv)
 		return 1;
 	}
 	virtio_net_init(&net, mac);
-	net.send = tap_send;
-	if (tap_name && (tap = open_tap(tap_name)) < 0) {
+	if (tap_name && (tap = c33_tap_open(&nic, &net, tap_name, offload)) < 0) {
 		perror(tap_name);
 		return 1;
 	}
@@ -734,14 +717,8 @@ int main(int argc, char **argv)
 				stop = "window closed";
 			if (show)
 				display_copy(&display);
-			if (rx_room && (p[2].revents & POLLIN)) {
-				uint8_t frame[1514];
-				ssize_t n;
-
-				while (virtio_net_can_receive(&net) &&
-				       (n = read(tap, frame, sizeof frame)) > 0)
-					virtio_net_receive(&net, frame, (size_t)n);
-			}
+			if (rx_room && (p[2].revents & POLLIN))
+				c33_tap_drain(&nic);
 			rx_room = tap >= 0 && virtio_net_can_receive(&net);
 			machine_release();
 		}
@@ -785,6 +762,7 @@ int main(int argc, char **argv)
 				else if (power == C33_POWER_RESTART) {
 					count_clocks();
 					virtio_reset(&blk.dev);
+					virtio_reset(&net.dev);
 					boot(control);
 				}
 			}
@@ -800,6 +778,8 @@ int main(int argc, char **argv)
 	reg_write(C33_REG_CONTROL, 0);
 	if (ready >= 0)
 		virtio_blk_worker_stop(&worker);
+	if (tap >= 0)
+		c33_tap_close(&nic);
 	fprintf(stderr, "\r\nc33-linuxd: stopped (%s) after %llu clocks, %u AXI errors\r\n",
 		stop ? stop : "error", (unsigned long long)run_clocks, reg_read(C33_REG_AXI_ERRORS));
 	return stop && !strcmp(stop, "power off") ? 0 : 1;
