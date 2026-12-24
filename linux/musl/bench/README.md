@@ -245,6 +245,38 @@ checking the equal prefix. The board passed the hardware path, the
 zero-capability fallback and the comparison loop built without the
 MMU extensions.
 
+### Conflicts between hot pages
+
+Build `tlb-bench.c` in place of `copy-bench.c` above. It aligns a base
+address to 32 MiB in an anonymous mapping and touches only the pages
+being compared. Each row times 16 equal 4 KiB comparisons, discards a
+warmup, takes the best of three and checks both orders of a mismatch at
+the last byte. The offsets select specific collisions in the translation
+caches. The program needs 64 MiB of virtual address space.
+
+These are guest microseconds in 190 MHz Verilator Linux with 256 MiB,
+scattered backing and write-through scanout. All three runs used the
+same kernel, musl and benchmark binary. The first two columns of times
+use direct-mapped shared page banks. The last uses two 4 KiB entries
+per set and keeps the original 32 large-page entries.
+
+| Offset | 32 sets | 64 sets | 32 sets × 2 ways |
+|---:|---:|---:|---:|
+| 0x00001000 | 352 | 353 | 352 |
+| 0x00040000 | 524 | 525 | 525 |
+| 0x00100000 | 355 | 352 | 352 |
+| 0x00108000 | 1387 | 524 | 525 |
+| 0x00210000 | 1391 | 525 | 525 |
+| 0x00318000 | 1387 | 524 | 525 |
+| 0x01000000 | 355 | 352 | 352 |
+| 0x01082000 | 525 | 1387 | 525 |
+
+At 0x40000 the loads alternate in one micro-TLB entry but hit the
+shared TLB. Colliding in both levels forces repeated page walks.
+Increasing the direct-mapped bank size moves the conflict to a different
+offset. Associativity lets both pages stay in the shared cache. This
+test isolates that case and doesn't predict an average desktop speedup.
+
 ## String searches
 
 Build `search-bench.c` and `../tests/search-test.c` with the same flags.

@@ -233,6 +233,31 @@ k_far:
 	xld.w	%r4,KSTACK
 	ld.w	%sp,%r4
 
+	/* In the 32-set TLB these three user pages have the same set
+	   and load hint. Alternate the first two, force a replacement,
+	   and remap the second page while its translation is cached. */
+	set	UPA(PG_DATA)+0x334, 0x11112222
+	set	UPA(PG_DATA3)+0x334, 0x33334444
+	set	UPA(PG_DATA4)+0x334, 0x55556666
+	set_pte	0x109, UPA(PG_DATA), 0xd7
+	set_pte	0x211, UPA(PG_DATA3), 0xd7
+	set_pte	0x319, UPA(PG_DATA4), 0xd7
+	tlbi_all
+	xld.w	%r4,UVA(0x109)+0x334
+	xld.w	%r5,UVA(0x211)+0x334
+	xld.w	%r6,UVA(0x319)+0x334
+	.rept	3
+	ld.w	%r7,[%r4]
+	ld.w	%r8,[%r5]
+	.endr
+	ld.w	%r9,[%r6]
+	ld.w	%r8,[%r5]
+	ld.w	%r9,[%r6]
+	set_pte	0x211, UPA(PG_DATA4), 0xd7
+	tlbi_va	5
+	ld.w	%r8,[%r5]
+	ld.w	%r7,[%r4]
+
 	/* ---- address spaces ---- */
 	xld.w	%r4,ROOT2 + 2
 	wsr	PTBR, 4
