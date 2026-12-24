@@ -1463,6 +1463,36 @@ because the same clock clears its valid bits. The saved retry address
 can also change speculatively while a fetch request is outstanding.
 The core only reads it when the saved address is valid.
 
+With wide fetch the extended core can now pair an EXT in the last
+halfword of a fetch with an eligible consumer at the start of the next
+queued fetch. Its other halfword stays in the queue. The first prefix
+remains the restart address. The core issues delay slots and faulting
+fetches separately. Decode checks the original first word for extended
+opcodes while choosing the pair. The pixel unit samples its operands
+separately to keep the load and store controls off the DSP inputs.
+
+The directed RTL test saw 68 pairs across fetch boundaries, or 56
+with memory stalls. The 190 MHz route used 12,251 LUTs and 6,241
+registers, with unchanged RAM and DSP counts. Vivado reported +0.169 ns
+setup and 0.000 ns hold across 37,287 endpoints, with all 31,987
+routable nets routed.
+
+On the board the same five repetitions of the four commands above
+took 510,613,173 clocks before and 483,123,956 after, including Linux
+startup and poweroff. The command medians in ms give a less noisy
+comparison than the two boot times.
+
+| Command | Within a fetch | Also across fetches |
+| --- | ---: | ---: |
+| gzip and checksum | 65.694 | 64.461 |
+| Line count | 18.275 | 18.013 |
+| Extract strings, sort and checksum | 119.795 | 118.786 |
+| MD5 of 1 MiB of zeros | 103.381 | 99.196 |
+
+In Verilator, booting with 256 MiB, running one iteration and powering
+off went from 109,671,366 to 106,794,810 clocks. Checksums and line
+counts matched on the board and in simulation.
+
 The 190 MHz board build at `920a4dd2` lets a load use the other L1
 RAM port while a copy writes its destination. A fetch can reuse the
 previously read instruction word if its index and tag still match.

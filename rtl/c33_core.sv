@@ -229,6 +229,7 @@ module c33_core #(
     reg [2:0] q_branch [0:2];
     reg [3:0] q_history [0:2];
     reg [1:0] q_eligible [0:2];
+    reg q_high_prefix [0:2], q_low_consumer [0:2];
     reg [7:0] q_indices [0:2];
     // A delay slot fetched ahead of a nonsequential target contributes only
     // its first halfword, including when the cache asks us to retry it.
@@ -247,11 +248,21 @@ module c33_core #(
     wire d_valid = q_valid[0];
     // A memory fault restarts at unit_start. An interrupt before the first
     // prefix saves that prefix's PC. Delay slots always issue one word.
+    function automatic ext_consumer(input [15:0] word);
+        ext_consumer = word[15:14] == 2'b01 ||
+                       (word[15:13] == 3'b001 && !word[8]);
+    endfunction
     wire [15:0] upper = q_upper[0][15:0];
-    wire d_pair = WIDE_FETCH && q_two[0] && !d_slot &&
+    wire d_aligned = WIDE_FETCH && q_two[0] && !d_slot &&
                   ((q_eligible[0][1] && !d_ext_count[1]) ||
                    (q_eligible[0][0] && d_ext_count == 0));
-    wire [15:0] d_insn = d_pair ? upper : q_insn[0][15:0];
+    // A prefix at the end of a fetch can consume the first halfword
+    // of an already queued pair. Leave its second halfword at the head.
+    wire cross_prefix = EXTENDED && WIDE_FETCH && q_high_prefix[0];
+    wire d_cross = cross_prefix && !d_slot && !d_ext_count[1] &&
+                   q_two[1] && q_low_consumer[1];
+    wire d_pair = d_aligned || d_cross;
+    wire [15:0] d_insn = d_aligned ? upper : d_cross ? q_insn[1][15:0] : q_insn[0][15:0];
     wire [1:0] immediate_count = d_pair ? d_ext_count + 2'd1 : d_ext_count;
     wire [25:0] immediate_bits = d_pair ? {d_ext_count[0] ? d_ext_bits[12:0] : 13'b0,
                                           q_insn[0][12:0]} : d_ext_bits;
@@ -267,25 +278,32 @@ module c33_core #(
 
     // The extended instructions sit in encodings the PE leaves undefined
     // (MMU.md sections 5, 7 and 8). A prefix leaves them undefined.
-    wire d_xvalid = ext_mode && d_op[OP_INVALID] && immediate_count == 0;
-    wire d_barrier = d_xvalid && d_insn[15:6] == 10'b0000_0011_00 && (!d_insn[5] || d_insn[3:0] == 0);
-    wire d_tlbi = d_barrier && d_insn[5:4] != 2'b11;
+    // The extended opcodes are all invalid in the base ISA and
+    // cannot take prefixes. Decode them and the delay-slot checks
+    // straight from the queue, in parallel with prefix selection.
+    wire [15:0] first = q_insn[0][15:0];
+    wire [OP_COUNT-1:0] first_op;
+    wire [FORM_COUNT-1:0] first_form;
+    assign {first_op, first_form} = decode_onehot(first);
+    wire d_xvalid = ext_mode && first_op[OP_INVALID] && d_ext_count == 0;
+    wire d_barrier = d_xvalid && first[15:6] == 10'b0000_0011_00 && (!first[5] || first[3:0] == 0);
+    wire d_tlbi = d_barrier && first[5:4] != 2'b11;
     // The PE, STD and ADV leave these odd-source encodings open.
-    wire d_align = d_xvalid && d_insn[15:10] == 6'b000001 && d_insn[4] &&
-                   d_insn[9:8] != 2'b01;
+    wire d_align = d_xvalid && first[15:10] == 6'b000001 && first[4] &&
+                   first[9:8] != 2'b01;
     // fill.w [%r6]+, %rd and fill.w [%r7]+, %rd use the existing
     // postincrement path. The low nibble selects the word to repeat.
-    wire d_fill = d_xvalid && d_insn[15:5] == 11'b1011_1111_011;
+    wire d_fill = d_xvalid && first[15:5] == 11'b1011_1111_011;
     // copy.w [%rb]+,%rd uses r10 or r11 as the source.
-    wire d_copy_op = d_xvalid && d_insn[15:5] == 11'b1011_1111_101;
+    wire d_copy_op = d_xvalid && first[15:5] == 11'b1011_1111_101;
     // copyu.w has the same operands and allows an unaligned source.
-    wire d_copyu_op = d_xvalid && d_insn[15:5] == 11'b0000_0011_101;
+    wire d_copyu_op = d_xvalid && first[15:5] == 11'b0000_0011_101;
     // blend565 reads two mask bytes from r8 or r9 and the pen from ALR.
     // addsat.b reads four bytes from r13 or r15. Both update rd.
-    wire d_pixel = d_xvalid && (d_insn[15:5] == 11'b0000_0011_100 ||
-                                (d_insn & 16'hffd0) == 16'h03d0);
-    wire d_ll = d_xvalid && d_insn[15:8] == 8'haf;
-    wire d_sc = d_xvalid && d_insn[15:8] == 8'h05;
+    wire d_pixel = d_xvalid && (first[15:5] == 11'b0000_0011_100 ||
+                                (first & 16'hffd0) == 16'h03d0);
+    wire d_ll = d_xvalid && first[15:8] == 8'haf;
+    wire d_sc = d_xvalid && first[15:8] == 8'h05;
     // Writing PTBR or MMUCR discards the instructions fetched after it, as
     // tlbi and fence do: they end with a jump to the next instruction.
     wire d_serial = d_barrier || (ext_mode && d_op[OP_LD_W] && d_form[F_TO_SPECIAL] &&
@@ -605,9 +623,27 @@ module c33_core #(
     end
 
     wire [31:0] pixel_result;
+    wire [31:0] left_value, right_value;
     if (EXTENDED) begin : pixels
+        // Keep the load/store issue and exception checks off the
+        // multiplier inputs. Sample both forwarded operands every
+        // cycle except while a pixel operation needs to keep them.
+        reg [31:0] dst, src;
+        wire hold_operands = x_valid && x_res == R_PIXEL &&
+                             (xs == X_RUN || xs == X_BLEND1 || xs == X_BLEND2 ||
+                              (xs == X_PIXEL && !advance));
+        always @(posedge clk)
+            if (!hold_operands) begin
+                dst <= left_value;
+                src <= right_value;
+            end
+`ifdef VERILATOR
+        always @(posedge clk)
+            if (!reset && hold_operands && (dst !== x_a || src !== x_b || d_advance))
+                $fatal(1, "pixel operand mismatch at %08x", x_pc);
+`endif
         c33_pixel pixel (.clk(clk), .active(x_res == R_PIXEL), .sat(x_insn[6]),
-                         .pen(alr[23:0]), .dst(x_a), .src(x_b), .result(pixel_result));
+                         .pen(alr[23:0]), .dst(dst), .src(src), .result(pixel_result));
     end else begin : no_pixels
         assign pixel_result = 0;
     end
@@ -777,9 +813,9 @@ module c33_core #(
     // retire, keeping the register file off the transfer enable path.
     reg [31:0] slot_source;
     reg slot_sampled;
-    wire slot_psr = user && d_form[F_TO_SPECIAL] && d_insn[3:0] == 0;
+    wire slot_psr = user && first_form[F_TO_SPECIAL] && first[3:0] == 0;
     wire slot_wait = slot_psr && !slot_sampled;
-    wire slot_privileged = user && privileged_insn(d_op, d_form, d_insn, slot_source, psr, d_tlbi);
+    wire slot_privileged = user && privileged_insn(first_op, first_form, first, slot_source, psr, d_tlbi);
     wire slot_invalid = q_insn[0][18] || slot_privileged;
     // An invalid slot must not commit the transfer. Probe the call or
     // return address once older memory operations have retired. A
@@ -797,6 +833,10 @@ module c33_core #(
     wire frame_fault = d_fault && (xs == X_EXCP1 || xs == X_EXCP2 || (xs == X_EXCPH && !m_valid));
     wire [2:0] unit_halves = {1'b0, x_ext_count} + {2'b0, x_pair};
     wire [31:0] unit_start = x_pc - {28'b0, unit_halves, 1'b0};
+    // Interrupts are sampled only before the first prefix. A pair on
+    // the PE-only build always starts at the aligned fetch address.
+    wire [31:0] interrupt_pc = EXTENDED ? unit_start :
+                               x_pair ? {x_pc[31:2], 2'b00} : x_pc;
 
     wire sync_exception = x_cls == C_EXC || misaligned || x_ifault || x_privileged || run_fault || slot_fault;
     wire interrupted = take_nmi || take_irq;
@@ -1322,7 +1362,7 @@ module c33_core #(
                               (xs == X_STACK && push && !special_stack && !stack_final));
     // Only a fused EXT can read a register. Look up the upper
     // instruction speculatively on every prefix.
-    wire [7:0] d_indices = WIDE_FETCH ? q_indices[0] : d_insn[7:0];
+    wire [7:0] d_indices = cross_prefix ? q_insn[1][7:0] : WIDE_FETCH ? q_indices[0] : d_insn[7:0];
     wire [3:0] left_index = !borrow ? d_indices[3:0] : x_cls == C_BRK ? 4'd0 : stack_next;
     wire [3:0] right_index = d_indices[7:4];
     wire [31:0] left_port, right_port;
@@ -1341,9 +1381,9 @@ module c33_core #(
         slot_sampled <= !reset && !take_exc && x_go && slot_check && q_valid[0] &&
                         !m_valid && slot_psr;
     end
-    wire [31:0] left_value = w1_bypass && w1_idx == left_index ? w1_data :
+    assign left_value = w1_bypass && w1_idx == left_index ? w1_data :
                              w2_bypass && w2_idx == left_index ? m_data : left_port;
-    wire [31:0] right_value = w1_bypass && w1_idx == right_index ? w1_data :
+    assign right_value = w1_bypass && w1_idx == right_index ? w1_data :
                               w2_bypass && w2_idx == right_index ? m_data : right_port;
 
     // An instruction can't read a register in the cycle its load is issued.
@@ -1440,9 +1480,10 @@ module c33_core #(
     wire [22:0] fetched_upper = i_fault ? {i_cause, 1'b1, 18'b0} :
                                 {5'b0, upper_call, upper_return, i_upper};
     wire prefix_lo = i_rdata[15:13] == 3'b110;
-    wire consumer_hi = i_upper[15:14] == 2'b01 ||
-                       (i_upper[15:13] == 3'b001 && !i_upper[8]);
+    wire consumer_hi = ext_consumer(i_upper);
     wire prefix_hi = i_upper[15:13] == 3'b110;
+    wire high_prefix = pc_a[1] && prefix_lo && !i_fault;
+    wire low_consumer = ext_consumer(i_rdata) && !i_fault;
     wire [1:0] eligible = prefix_lo && !i_fault ? {consumer_hi, prefix_hi} : 2'b00;
     wire [7:0] indices = prefix_lo ? i_upper[7:0] : i_rdata[7:0];
     function automatic [2:0] predict_bits(input [15:0] word);
@@ -1496,8 +1537,18 @@ module c33_core #(
     // A surviving entry either stays put or comes from its right-hand
     // neighbor. An empty neighbor supplies the incoming fetch instead.
     // This keeps exceptions and tag hits off the wide queue enables.
-    wire use_upper = WIDE_FETCH && q_two[0] && !d_pair;
+    wire use_upper = WIDE_FETCH && q_two[0] && !d_aligned;
 `ifdef VERILATOR
+    always @(posedge clk) begin
+        if (!reset && d_valid && d_xvalid != (ext_mode && d_op[OP_INVALID] && immediate_count == 0))
+            $fatal(1, "prefix changed extension decode at %08x", d_pc);
+        if (!reset && x_go && slot_check && d_valid && d_pair)
+            $fatal(1, "paired delay slot at %08x", d_pc);
+    end
+    always @(posedge clk)
+        if (!reset && d_advance && d_cross &&
+            (!q_valid[1] || q_two[0] || q_pc[1] != d_pc + 2 || q_insn[1][18]))
+            $fatal(1, "nonsequential EXT pair");
     always @(posedge clk)
         if (!reset && WIDE_FETCH && d_valid && !d_op[OP_EXT] && !q_insn[0][18] &&
                 d_insn[7:0] != d_indices)
@@ -1516,6 +1567,8 @@ module c33_core #(
                 q_insn[i] <= q_valid[i+1] ? q_insn[i+1] : fetched_word;
                 q_indices[i] <= q_valid[i+1] ? q_indices[i+1] : indices;
                 q_eligible[i] <= q_valid[i+1] ? q_eligible[i+1] : eligible;
+                q_high_prefix[i] <= q_valid[i+1] ? q_high_prefix[i+1] : high_prefix;
+                q_low_consumer[i] <= q_valid[i+1] ? q_low_consumer[i+1] : low_consumer;
                 q_upper[i] <= q_valid[i+1] ? q_upper[i+1] : fetched_upper;
             end
         end
@@ -1527,12 +1580,21 @@ module c33_core #(
             q_upper[2] <= fetched_upper;
             q_indices[2] <= indices;
             q_eligible[2] <= eligible;
+            q_high_prefix[2] <= high_prefix;
+            q_low_consumer[2] <= low_consumer;
         end
         if (d_consume && use_upper) begin
             q_pc[0][1] <= 1;
             q_insn[0] <= q_upper[0];
             q_branch[0] <= predict_bits(q_upper[0][15:0]);
             q_indices[0] <= q_upper[0][7:0];
+            q_high_prefix[0] <= q_upper[0][15:13] == 3'b110;
+        end else if (d_consume && d_cross) begin
+            q_pc[0][1] <= 1;
+            q_insn[0] <= q_upper[1];
+            q_branch[0] <= predict_bits(q_upper[1][15:0]);
+            q_indices[0] <= q_upper[1][7:0];
+            q_high_prefix[0] <= q_upper[1][15:13] == 3'b110;
         end
     end
 
@@ -1598,10 +1660,12 @@ module c33_core #(
                     v[1] = 0;
                 halves[1] = 0;
             end
-            if (d_advance && WIDE_FETCH && halves[0] && !d_pair) begin
+            if (d_advance && WIDE_FETCH && halves[0] && !d_aligned) begin
                 halves[0] = 0;
             end else if (d_advance) begin
                 halves = {1'b0, halves[2:1]};
+                if (d_cross)
+                    halves[0] = 0;
                 v = {1'b0, v[2:1]};
             end
             if (response_ok) begin
@@ -1800,11 +1864,11 @@ module c33_core #(
                 if (take_nmi) begin
                     nmi_pending <= 0;
                     nmi_active <= 1;
-                    exc_return <= x_pair ? {x_pc[31:2], 2'b00} : x_pc;
+                    exc_return <= interrupt_pc;
                     x_valid <= 0;
                 end else if (take_irq) begin
                     irq_ack <= 1;
-                    exc_return <= x_pair ? {x_pc[31:2], 2'b00} : x_pc;
+                    exc_return <= interrupt_pc;
                     x_valid <= 0;
                 end else if (EXTENDED && (late_fault || x_ifault || x_privileged ||
                                           (x_cls != C_EXC && !misaligned))) begin
@@ -2029,7 +2093,7 @@ module c33_core #(
                 ag_base <= d_base;
                 ag_access <= d_first_access;
                 ag_offset <= d_offset;
-                x_pc <= d_pair ? {d_pc[31:2], 2'b10} : d_pc;
+                x_pc <= d_aligned ? {d_pc[31:2], 2'b10} : d_cross ? q_pc[1] : d_pc;
                 x_pair <= d_pair;
                 x_prefix <= q_insn[0][12:0];
                 x_insn <= d_insn;
@@ -2059,7 +2123,7 @@ module c33_core #(
                 x_postinc <= d_postinc;
                 x_sprel <= d_sprel;
                 x_signed <= d_signed;
-                x_ifault <= q_insn[0][18] || (d_pair && q_upper[0][18]);
+                x_ifault <= q_insn[0][18] || (d_aligned && q_upper[0][18]);
                 x_icause <= q_insn[0][18] ? q_insn[0][22:19] : q_upper[0][22:19];
                 x_tlbi <= d_tlbi;
                 x_serial <= d_serial;

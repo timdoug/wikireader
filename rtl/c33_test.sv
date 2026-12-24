@@ -63,6 +63,7 @@ module c33_test #(parameter WIDE_FETCH = 0);
     integer image, trace;
     reg [7:0] event_type;
     integer retired = 0, writes = 0, stalls = 0, irq_count = 0, pairs = 0;
+    integer cross_pairs = 0;
 
     task automatic next_event;
         if ($fscanf(trace, "%s", event_type) != 1)
@@ -143,6 +144,8 @@ module c33_test #(parameter WIDE_FETCH = 0);
             retired = retired + 1;
             if (prefix) begin
                 pairs = pairs + 1;
+                if (!consumer_pc[1])
+                    cross_pairs = cross_pairs + 1;
                 check32("paired prefix PC", consumer_pc - 2, at);
                 check32("paired prefix", {16'b0, 3'b110, prefix_bits}, expected_word);
                 check32("prefix successor", consumer_pc, pc);
@@ -200,10 +203,11 @@ module c33_test #(parameter WIDE_FETCH = 0);
                 "E": begin
                     if (!sleeping || irq_count != expected_irqs_at_end() || (!no_wait && stalls == 0))
                         $fatal(1, "missing sleep, interrupt acknowledgement or bus stall");
-                    if (WIDE_FETCH && image_path == "build/ram.bin" && pairs == 0)
-                        $fatal(1, "directed fixture did not exercise prefix pairing");
-                    $display("C33 RTL matched %0d retirements and %0d writes (%0d cycles, %0d stalled, %0d pairs)",
-                             retired, writes, cycle, stalls, pairs);
+                    if (WIDE_FETCH && image_path == "build/ram.bin" &&
+                            (cross_pairs == 0 || pairs == cross_pairs))
+                        $fatal(1, "directed fixture must cover aligned and cross-fetch pairs");
+                    $display("C33 RTL matched %0d retirements and %0d writes (%0d cycles, %0d stalled, %0d pairs, %0d crossing)",
+                             retired, writes, cycle, stalls, pairs, cross_pairs);
                     $fclose(trace);
                     $finish;
                 end
