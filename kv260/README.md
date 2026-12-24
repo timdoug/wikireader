@@ -2576,6 +2576,12 @@ The other layouts keep Xlib's pixel accessors. A second test compared
 15,257 output pixels per depth, checked the original pixmap after
 each resize and checked conversion from a mask to screen depth.
 
+In a 190 MHz RTL run, timing the copy together with the same 12
+resizes and syncs reduced the X request count from 156 to 84 at
+each depth. The depth-one masks took 20.81 ms before the change
+and 11.70 ms afterward. The RGB565 icons took 23.84 and 13.24 ms.
+The 24-bit and 32-bit tests each went from about 27 to 19 ms.
+
 Run `DISPLAY=:0 ./window-check --background` to hash all 786,432
 RGB565 pixels of the published root pixmap. Windows can cover it.
 The default blue gradient gives `pixels=2aa52dc5`. To reproduce it
