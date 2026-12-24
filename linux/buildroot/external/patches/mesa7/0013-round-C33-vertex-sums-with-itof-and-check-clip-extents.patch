@@ -1,0 +1,165 @@
+Subject: [PATCH] math: Use native C33 rounding and test both clip planes together
+
+Keep the integer dot products and their single rounding. On binary32
+cores the signed conversion rounds the accumulator directly, leaving
+a power-of-two scale and the same normal-range test as the integer
+path. Multiply signed mantissas by 64 to avoid shifting a negative value.
+
+For vertices inside the frustum with nonnegative w, three magnitude
+comparisons can clear the entire clip mask. Keep the signed key test
+for the other vertices and use ordinary signed comparisons throughout.
+
+diff --git a/src/mesa/math/m_c33.h b/src/mesa/math/m_c33.h
+--- a/src/mesa/math/m_c33.h
++++ b/src/mesa/math/m_c33.h
+@@ -1,9 +1,9 @@
+ /*
+  * Integer helpers for the vertex transform on the Epson C33.
+  *
+- * The C33 lacks a floating-point unit, so every float operation is a call
+- * into the soft-float routines in libgcc, a few hundred cycles each. The
+- * helpers below do the common vertex work on the bits of the floats.
++ * On the original C33, float operations call libgcc. These helpers
++ * work on the bits of the floats. The binary32 build also uses a
++ * native conversion to round the final sum.
+  *
+  * A dot product unpacks each float into a signed mantissa, shifted left by
+  * 6 so that the magnitude stays below 2^30, and an exponent. mlt.w forms
+@@ -62,7 +62,7 @@
+       e = 1;
+    else
+       e = XM_ZERO_EXP;
+-   out->m = ((m ^ s) - s) << 6;
++   out->m = ((m ^ s) - s) * 64;
+    out->e = e;
+    return 1;
+ }
+@@ -93,6 +93,29 @@
+  * when the result falls outside the normal range. */
+ static XM_INLINE int xm_pack(int32_t sum, int32_t e, GLfloat *out)
+ {
++#ifdef __C33_BINARY32__
++   /* itof.s rounds the signed sum to nearest, ties to even. Scaling
++    * that result by a power of two only changes the exponent. */
++   uint32_t b, exp;
++   if (sum == 0) {
++      *out = 0.0F;
++      return 1;
++   }
++   b = xm_bits((GLfloat)sum);
++   exp = ((b >> 23) & 255) + e - 280;
++   if (exp - 2 > 252) {
++      /* The integer path tests the exponent *before* rounding.
++       * At a boundary undo a carry into the exponent for this test
++       * only. A carry rounds up beyond the highest input bit. */
++      uint32_t mag = sum < 0 ? 0u - (uint32_t)sum : (uint32_t)sum;
++      if ((mag >> (((b >> 23) & 255) - 127)) == 0)
++         --exp;
++      if (exp - 1 > 253)
++         return 0;
++   }
++   *out = xm_float(b + ((uint32_t)(e - 280) << 23));
++   return 1;
++#else
+    const uint32_t s = (uint32_t) (sum >> 31);
+    const uint32_t v = ((uint32_t) sum ^ s) - s;   /* below 2^30 */
+    uint32_t sh, m, inc, eb;
+@@ -119,6 +142,7 @@
+       return 0;
+    *out = xm_float((s << 31) + ((eb - 1) << 23) + m + inc);
+    return 1;
++#endif
+ }
+ 
+ /* v[0]*r[0] + v[1]*r[1] + v[2]*r[2] + r[3], where r[3] is a translation.
+@@ -202,10 +226,9 @@
+    return ((b & 0x7fffffff) ^ s) - s;
+ }
+ 
+-/* 1 when a < b, without a branch. */
+ static XM_INLINE GLuint xm_less(int32_t a, int32_t b)
+ {
+-   return (GLuint) (((int64_t) a - b) >> 63) & 1;
++   return a < b;
+ }
+ 
+ #endif /* __c33__ && !DEBUG */
+diff --git a/src/mesa/math/m_clip_tmp.h b/src/mesa/math/m_clip_tmp.h
+--- a/src/mesa/math/m_clip_tmp.h
++++ b/src/mesa/math/m_clip_tmp.h
+@@ -27,6 +27,35 @@
+  */
+ 
+ 
++#ifdef XM_INT_XFORM
++static XM_INLINE GLuint
++TAG(xm_clip_mask)(GLfloat cx, GLfloat cy, GLfloat cz, GLfloat cw,
++                  GLboolean viewport_z_clip)
++{
++   /* Most vertices lie inside the clip volume. When w is positive,
++    * testing unsigned magnitudes covers both planes of each axis. */
++   uint32_t w = xm_bits(cw);
++   if (!(w >> 31) && (xm_bits(cx) & 0x7fffffff) <= w &&
++       (xm_bits(cy) & 0x7fffffff) <= w &&
++       (!viewport_z_clip || (xm_bits(cz) & 0x7fffffff) <= w))
++      return 0;
++
++   /* -cx + cw < 0 exactly when cw < cx, so compare integer keys. */
++   const int32_t kx = xm_key(cx), ky = xm_key(cy), kw = xm_key(cw);
++   GLuint mask;
++   mask = xm_less(kw, kx) << CLIP_RIGHT_SHIFT;
++   mask |= xm_less(kw, -kx) << CLIP_LEFT_SHIFT;
++   mask |= xm_less(kw, ky) << CLIP_TOP_SHIFT;
++   mask |= xm_less(kw, -ky) << CLIP_BOTTOM_SHIFT;
++   if (viewport_z_clip) {
++      const int32_t kz = xm_key(cz);
++      mask |= xm_less(kw, kz) << CLIP_FAR_SHIFT;
++      mask |= xm_less(kw, -kz) << CLIP_NEAR_SHIFT;
++   }
++   return mask;
++}
++#endif
++
+ /* KW: a clever asm implementation would nestle integer versions
+  * of the outcode calculation underneath the division.  Gcc won't
+  * do this, strangely enough, so I only do the divide in
+@@ -61,18 +90,7 @@
+       const GLfloat cz = from[2];
+       const GLfloat cw = from[3];
+ #if defined(XM_INT_XFORM)
+-      /* -cx + cw < 0 exactly when cw < cx, so compare integer keys. */
+-      const int32_t kx = xm_key(cx), ky = xm_key(cy), kw = xm_key(cw);
+-      GLuint mask;
+-      mask = xm_less(kw, kx) << CLIP_RIGHT_SHIFT;
+-      mask |= xm_less(kw, -kx) << CLIP_LEFT_SHIFT;
+-      mask |= xm_less(kw, ky) << CLIP_TOP_SHIFT;
+-      mask |= xm_less(kw, -ky) << CLIP_BOTTOM_SHIFT;
+-      if (viewport_z_clip) {
+-         const int32_t kz = xm_key(cz);
+-         mask |= xm_less(kw, kz) << CLIP_FAR_SHIFT;
+-         mask |= xm_less(kw, -kz) << CLIP_NEAR_SHIFT;
+-      }
++      GLuint mask = TAG(xm_clip_mask)(cx, cy, cz, cw, viewport_z_clip);
+ #elif defined(macintosh) || defined(__powerpc__)
+       /* on powerpc cliptest is 17% faster in this way. */
+       GLuint mask;
+@@ -160,18 +178,7 @@
+       const GLfloat cz = from[2];
+       const GLfloat cw = from[3];
+ #if defined(XM_INT_XFORM)
+-      /* -cx + cw < 0 exactly when cw < cx, so compare integer keys. */
+-      const int32_t kx = xm_key(cx), ky = xm_key(cy), kw = xm_key(cw);
+-      GLuint mask;
+-      mask = xm_less(kw, kx) << CLIP_RIGHT_SHIFT;
+-      mask |= xm_less(kw, -kx) << CLIP_LEFT_SHIFT;
+-      mask |= xm_less(kw, ky) << CLIP_TOP_SHIFT;
+-      mask |= xm_less(kw, -ky) << CLIP_BOTTOM_SHIFT;
+-      if (viewport_z_clip) {
+-         const int32_t kz = xm_key(cz);
+-         mask |= xm_less(kw, kz) << CLIP_FAR_SHIFT;
+-         mask |= xm_less(kw, -kz) << CLIP_NEAR_SHIFT;
+-      }
++      GLuint mask = TAG(xm_clip_mask)(cx, cy, cz, cw, viewport_z_clip);
+ #elif defined(macintosh) || defined(__powerpc__)
+       /* on powerpc cliptest is 17% faster in this way. */
+       GLuint mask;
