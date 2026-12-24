@@ -323,6 +323,37 @@ static int reflow(void)
     return 0;
 }
 
+/* Start after the last damage and the same quiet period as a normal load.
+ * Don't keep a damage subscription open during the moves. */
+static int drag_window(char *program, uint32_t first)
+{
+    XDamageDestroy(d, damage);
+    XSync(d, False);
+    char *args[] = { program, "60", "--dillo", "--trace", NULL };
+    for (int i = 0; i < 2; ++i) {
+        if (interrupted || find_client() != client) return 2;
+        pid_t child;
+        int err = posix_spawn(&child, program, NULL, NULL, args, environ);
+        if (err) {
+            fprintf(stderr, "%s: %s\n", program, strerror(err));
+            return 1;
+        }
+        int status;
+        while (waitpid(child, &status, 0) < 0) {
+            if (errno != EINTR) return 1;
+            if (interrupted) kill(child, SIGTERM);
+        }
+        if (!WIFEXITED(status) || WEXITSTATUS(status)) return 2;
+        args[1] = "125";
+    }
+    if (interrupted || find_client() != client || pixels(0) != first) {
+        fprintf(stderr, "Dragging didn't preserve the Dillo viewport\n");
+        return 2;
+    }
+    puts("Dillo drag viewport matched");
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     int err, event, major, minor;
@@ -331,11 +362,12 @@ int main(int argc, char **argv)
     scroll = argc == 5 && !strcmp(argv[4], "--scroll");
     typing = argc == 5 && !strcmp(argv[4], "--typing");
     during_load = argc == 5 && !strcmp(argv[4], "--during-load");
-    discussion = during_load || (argc == 5 && !strcmp(argv[4], "--discussion"));
+    int drag = argc == 6 && !strcmp(argv[4], "--drag");
+    discussion = during_load || drag || (argc == 5 && !strcmp(argv[4], "--discussion"));
     if ((argc != 4 && !discussion && !resize && !scroll && !typing) ||
         strncmp(argv[2], "file:///", 8)) {
         fprintf(stderr, "usage: browser-bench /path/to/dillo file:///absolute/page.html Xorg-pid "
-                        "[--discussion|--during-load|--reflow|--scroll|--typing]\n");
+                        "[--discussion|--during-load|--reflow|--scroll|--typing|--drag /path/to/drag-bench]\n");
         return 1;
     }
     errno = 0;
@@ -387,6 +419,7 @@ int main(int argc, char **argv)
     damage = XDamageCreate(d, client, XDamageReportNonEmpty);
     XFlush(d);
     uint32_t first = measure("load", start, 0), second = 0;
+    if (drag) return drag_window(argv[5], first);
     if (typing) return type_location(first);
     XWarpPointer(d, None, client, 0, 0, 0, 0, 10, 200);
     XSync(d, False);

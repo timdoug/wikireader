@@ -7,6 +7,7 @@ queue notification.
     guest-run.py [--disk IMAGE] [--grow MIB] [--install HOST:GUEST]...
                  [--kernel VMLINUX] [--dtb DTB] [--emulator PROGRAM] [--ram MIB]
                  [--core-time] [--slirp | --tap TAP | --plain-tap TAP]
+                 [--mapped] [--write-through]
                  [--disk-mode inline|flush|worker]
                  [--fast-poweroff] [--timeout SECONDS] COMMAND...
 
@@ -22,6 +23,9 @@ the reported AXI error count must also be zero.
 
 --core-time passes -c to a simulator so the guest timers count simulated
 clocks. Use it for comparisons in wremu-kv260. The FPGA uses real time.
+
+Use --mapped and --write-through with linux-test to exercise scattered
+guest RAM and the visible framebuffer's write-through range.
 
 --slirp passes -N to wremu-kv260 to enable its user-mode network.
 --tap and --plain-tap use an existing Linux TAP with wremu or c33-linuxd.
@@ -79,6 +83,10 @@ def main():
     ap.add_argument("--disk-mode", choices=("inline", "flush", "worker"),
                     help="file I/O policy for wremu-kv260 or c33-linuxd")
     ap.add_argument("--ram", type=int, metavar="MIB", help="guest RAM size for wremu-kv260 or linux-test")
+    ap.add_argument("--mapped", action="store_true",
+                    help="use linux-test's scattered RAM blocks even at 2 GiB or less")
+    ap.add_argument("--write-through", action="store_true",
+                    help="use linux-test's write-through framebuffer")
     ap.add_argument("--core-time", action="store_true",
                     help="count simulated clocks for guest time in wremu-kv260")
     net = ap.add_mutually_exclusive_group()
@@ -102,6 +110,8 @@ def main():
         install(disk, args.install, args.grow)
         emu = subprocess.Popen(
             [str(args.emulator), "-x"] + (["-c"] if args.core_time else []) +
+            (["-M"] if args.mapped else []) +
+            (["-w"] if args.write_through else []) +
             (["-N"] if args.slirp else []) +
             (["-t", args.tap] if args.tap else []) +
             (["-T", args.plain_tap] if args.plain_tap else []) +

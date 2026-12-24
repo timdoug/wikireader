@@ -817,6 +817,37 @@ kv260/tools/x11-test.py --emulator kv260/build/linux-test --core-time \
     --ram 256 --write-through --timeout 12600
 ```
 
+To measure the installed applications together, build the X11 tests
+with `linux/x11/build.sh`. Run the following from the project root.
+The driver modifies a disposable copy of the system image. It requires
+direct scanout and passes `guest-run.py` options through to the machine.
+
+```sh
+kv260/tools/desktop-bench.py --core-time --ram 256
+kv260/tools/desktop-bench.py --emulator kv260/build/linux-test --core-time \
+    --ram 256 --mapped --write-through --timeout 32000 --only paint --only gears
+kv260/tools/desktop-bench.py --core-time --only browser-drag --comments 32
+```
+
+With `--only paint`, the client checks Pixman glyphs and window copies,
+Xorg Render, Xft and shared images. `--only gears` also checks four color
+and depth hashes before timing 12 frames by default. Both run before
+the window manager. The other tests wait for the normal desktop and
+check the blue RGB565 background. `drag` moves a test window, `browser`
+scrolls a local discussion, `typing` edits the address bar and
+`browser-drag` moves a loaded browser out and back. Omit `--only` to run
+all six. The report keeps the first load of each browser process
+separate. It includes client and server CPU times as well as the
+elapsed time to paint. Compare runs with the same tests in the same
+order, since font, page and filesystem caches survive between tests.
+
+In the 190 MHz RTL model with scattered RAM and write-through scanout,
+the paint and Gears run took 1,013,506,769 clocks including boot and
+shutdown. Xorg used 253 µs for the 96-glyph test and the Xft client used
+23 µs for 50 glyphs. The 400×400 renderer drew 12 frames in 325 ms.
+The emulator reports a 60 MHz CPU and has a different instruction and
+memory timing model. Keep its results separate from RTL and board runs.
+
 The C33 MMU build of `linux/x11/build.sh` also produces `tile-bench`.
 Run it on a 16-bit display, or install it as `/tile` with
 `guest-run.py` on a console image and run `startx /tile`. It fills a
@@ -852,6 +883,7 @@ DISPLAY=:0 /tmp/width-bench
 DISPLAY=:0 /tmp/browser-bench /usr/bin/dillo file:///tmp/page.html "$(pidof Xorg)" --discussion
 DISPLAY=:0 /tmp/browser-bench /usr/bin/dillo file:///tmp/short.html "$(pidof Xorg)" --scroll
 DISPLAY=:0 /tmp/browser-bench /usr/bin/dillo file:///tmp/short.html "$(pidof Xorg)" --typing
+DISPLAY=:0 /tmp/browser-bench /usr/bin/dillo file:///tmp/short.html "$(pidof Xorg)" --drag /tmp/drag-bench
 DISPLAY=:0 /tmp/browser-bench /usr/bin/dillo file:///tmp/layout.html "$(pidof Xorg)" --reflow
 DISPLAY=:0 /tmp/browser-bench /usr/bin/dillo file:///tmp/words.html "$(pidof Xorg)" --reflow
 ```
@@ -861,6 +893,12 @@ The scrolling tests check that scrolling changes the page and that
 repeated visits to each position give identical RGB565 pixels. The page
 hash excludes the window frame, toolbar, progress bar and scrollbar.
 Compare the hashes across builds at the **same window size and fonts**.
+
+`--drag` waits for the discussion header and the load's quiet period,
+then runs `drag-bench --dillo --trace` at 60 and 125 Hz. Both moves must
+reach their targets and the page pixels must match the original view
+after the return. Position notifications measure window manager progress.
+They don't count frames shown on the monitor.
 
 For repeated measurements `--scroll` sends 70 Page Down and Home
 pairs and 24 wheel pairs. It waits for 13 ms of quiet after each
