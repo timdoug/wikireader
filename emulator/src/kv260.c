@@ -306,7 +306,9 @@ static void slirp_run_timers(void)
 	}
 }
 
-static void slirp_poll_noop(slirp_os_socket fd, void *opaque)
+/* Both versions pass a POSIX file descriptor. libslirp added the
+ * socket callbacks in version 6 of the configuration structure. */
+static void slirp_poll_noop(int fd, void *opaque)
 {
 }
 
@@ -321,8 +323,13 @@ static const SlirpCb slirp_callbacks = {
 	.timer_new = slirp_timer_new,
 	.timer_free = slirp_timer_free,
 	.timer_mod = slirp_timer_mod,
+#if SLIRP_CONFIG_VERSION_MAX >= 6
 	.register_poll_socket = slirp_poll_noop,
 	.unregister_poll_socket = slirp_poll_noop,
+#else
+	.register_poll_fd = slirp_poll_noop,
+	.unregister_poll_fd = slirp_poll_noop,
+#endif
 	.notify = slirp_notify,
 	.timer_new_opaque = slirp_timer_new_opaque,
 };
@@ -331,7 +338,7 @@ static const SlirpCb slirp_callbacks = {
 static struct pollfd pfd[MAX_POLL];
 static unsigned npfd;
 
-static int slirp_add_poll(slirp_os_socket fd, int events, void *opaque)
+static int slirp_add_poll(int fd, int events, void *opaque)
 {
 	short e = 0;
 
@@ -373,7 +380,7 @@ static void start_slirp(void)
 	SlirpConfig cfg = { 0 };
 	static const char *dnssearch[] = { NULL };
 
-	cfg.version = 6;
+	cfg.version = SLIRP_CONFIG_VERSION_MAX < 6 ? SLIRP_CONFIG_VERSION_MAX : 6;
 	cfg.in_enabled = true;
 	inet_pton(AF_INET, "10.0.2.0", &cfg.vnetwork);
 	inet_pton(AF_INET, "255.255.255.0", &cfg.vnetmask);
@@ -738,9 +745,14 @@ int main(int argc, char **argv)
 				pfd[npfd++] = (struct pollfd){ .fd = control,
 							       .events = POLLIN };
 			}
-			if (slirp)
+			if (slirp) {
+#if SLIRP_CONFIG_VERSION_MAX >= 6
 				slirp_pollfds_fill_socket(slirp, &timeout,
 							  slirp_add_poll, NULL);
+#else
+				slirp_pollfds_fill(slirp, &timeout, slirp_add_poll, NULL);
+#endif
+			}
 			if (idle) {
 				if (timeout < (uint32_t)wait_ms)
 					wait_ms = (int)timeout;
