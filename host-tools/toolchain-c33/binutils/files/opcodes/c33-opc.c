@@ -2155,6 +2155,7 @@ const struct c33_opcode c33_mmu_opcodes[] =
 { "divremu.w", 0x07c0, 0xffd0, {RD,RS2}, 0,  0},
 { "blend565",  0x0380, 0xffe0, {RD,RS2}, 0,  0},
 { "addsat.b",  0x03d0, 0xffd0, {RD,RS2}, 0,  0},
+{ "pack565",   0x01a0, 0xffe0, {RD,RS2}, 0,  0},
 { "ll.w",      0xaf00, 0xff00, {RD,RB},  0,  0},
 { "sc.w",      0x0500, 0xff00, {RD,RB},  0,  0},
 { "fence",     0x0330, 0xffff, {UNUSED}, 0,  0},

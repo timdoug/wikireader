@@ -46,7 +46,7 @@ def main():
             "divremu.w": (0x0700, (12, 14)), "blend565": (0x0300, (8, 9)),
             "addsat.b": (0x0300, (13, 15)), "fadd.s": (0x0000, (6, 7)),
             "fsub.s": (0x0100, (6, 7)), "fmul.s": (0x0200, (6, 7)),
-            "fdiv.s": (0x0300, (6, 7)),
+            "fdiv.s": (0x0300, (6, 7)), "pack565": (0x0100, (10, 11)),
         }
         for op, (group, sources) in register_ops.items():
             for rs in sources:
@@ -63,7 +63,7 @@ def main():
             raise SystemExit("Unexpected C33 MMU instruction encoding")
         dump = subprocess.check_output([prefix + "objdump", "-d", obj], text=True)
         instructions = re.findall(
-            r"\b(align[123]|fill\.w|copyu?\.w|divremu\.w|blend565|addsat\.b|"
+            r"\b(align[123]|fill\.w|copyu?\.w|divremu\.w|blend565|pack565|addsat\.b|"
             r"f(?:add|sub|mul|div)\.s|[if]to[fi]\.s)\s+(\S+)", dump)
         if [" ".join(pair) for pair in instructions] != lines:
             raise SystemExit("Disassembly didn't recover the original operands")
