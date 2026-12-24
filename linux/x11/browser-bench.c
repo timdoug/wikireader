@@ -168,6 +168,8 @@ static uint32_t measure(const char *op, int64_t start, int64_t before)
     int64_t last = 0, work = before, active = start, banner = 0;
     int64_t key = 0, scrolled = 0;
     int quiet = before ? (scroll || typing ? 13000 : 170000) : 450000;
+    int resizing = !strncmp(op, "resize-", 7);
+    int64_t xwork = xstart;
     for (;;) {
         if (interrupted) exit(1);
         while (XPending(d)) {
@@ -199,6 +201,16 @@ static uint32_t measure(const char *op, int64_t start, int64_t before)
         if (used - work > 5000) {
             work = used;
             active = t;
+        }
+        /* Resizing damages the window before Dillo presents its new
+         * layout. Xorg can still be drawing the offscreen pixmap long
+         * after the browser has finished queuing its requests. */
+        if (resizing) {
+            int64_t xused = micros(xcpu);
+            if (xused - xwork > 5000) {
+                xwork = xused;
+                active = t;
+            }
         }
         if (last && t - active > quiet && t - last > quiet)
             break;
