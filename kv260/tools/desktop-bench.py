@@ -122,8 +122,8 @@ def summarize(text, selected, frames, virtio=False):
     if "clip" in selected and "CLIP PASS" not in lines:
         sys.exit("Missing clipping checks")
     if "gears" in selected:
-        if "GLX READ PASS" not in lines or "GLX COPY PASS" not in lines:
-            sys.exit("Missing GLX readback or copy checks")
+        if any(f"GLX {test} PASS" not in lines for test in ("READ", "COPY", "DEPTH")):
+            sys.exit("Missing GLX depth, readback or copy checks")
         poses = [s for s in lines if s.startswith("GEARS angle ")]
         if (poses != POSES or "GEARS 400x400 RGB 8/8/8 depth 16" not in lines
                 or not re.search(rf"^GEARS {frames} frames in ", text, re.M)):

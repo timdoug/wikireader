@@ -1527,6 +1527,14 @@ are the fastest of three uploads after warmup. They exclude readback,
 rendering and scanout. `glx-shm` overwrites the back buffer immediately
 after copying a rectangle and checks every pixel in the X window.
 
+It also draws two intersecting planes with opposite depth slopes
+and repeats one at the same depth in a third color. `GLX DEPTH PASS`
+checks the winning color and the 16-bit depth at all 8,192 pixels.
+For flat RGB888 triangles, Mesa moves a shift out of the inner loop
+and steps an unsigned depth accumulator. In a 190 MHz RTL comparison
+with 24 timed frames, Gears went from 36.842 to 37.665 FPS. The color
+and depth hashes agreed at all four poses.
+
 The same client draws a 137×103 color ramp into the back buffer and
 times three `glReadPixels` calls. It verifies every RGB and RGBA byte,
 the padding between rows, and the bytes skipped at the start and end

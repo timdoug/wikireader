@@ -19,6 +19,53 @@ static void clear(GLfloat r, GLfloat g, GLfloat b)
     glClear(GL_COLOR_BUFFER_BIT);
 }
 
+/* Two planes with opposite depth slopes cross between the center
+ * pixels. A third pass repeats the second plane at exactly equal Z. */
+static int triangles(void)
+{
+    enum { WIDTH = 128, HEIGHT = 64 };
+    static GLubyte color[HEIGHT][WIDTH][4];
+    static GLushort depth[HEIGHT][WIDTH];
+    glViewport(0, 0, WIDTH, HEIGHT);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_LESS);
+    glShadeModel(GL_FLAT);
+    glBegin(GL_TRIANGLES);
+    for (int i = 0; i < 3; i++) {
+        int z = i ? 1 : -1;
+        glColor3ub(i == 0 ? 255 : 0, i == 1 ? 255 : 0, i == 2 ? 255 : 0);
+        glVertex3i(-1, -1, z);
+        glVertex3i(1, -1, -z);
+        glVertex3i(1, 1, -z);
+        glVertex3i(-1, -1, z);
+        glVertex3i(1, 1, -z);
+        glVertex3i(-1, 1, z);
+    }
+    glEnd();
+    glReadBuffer(GL_BACK);
+    glReadPixels(0, 0, WIDTH, HEIGHT, GL_RGBA, GL_UNSIGNED_BYTE, color);
+    glReadPixels(0, 0, WIDTH, HEIGHT, GL_DEPTH_COMPONENT, GL_UNSIGNED_SHORT, depth);
+    glDisable(GL_DEPTH_TEST);
+    glViewport(0, 0, W, H);
+    if (glGetError() != GL_NO_ERROR)
+        return 1;
+    for (int y = 0; y < HEIGHT; y++)
+        for (int x = 0; x < WIDTH; x++) {
+            int right = x >= WIDTH / 2;
+            int dist = right ? WIDTH - x - 1 : x;
+            int want = (2 * dist + 1) * 65535 / (2 * WIDTH);
+            GLubyte *p = color[y][x];
+            if (p[right] != 255 || p[!right] || p[2] ||
+                depth[y][x] < want - 1 || depth[y][x] > want + 1) {
+                fprintf(stderr, "GLX triangle at %d,%d got %u,%u,%u depth %u expected %d\n",
+                        x, y, p[0], p[1], p[2], depth[y][x], want);
+                return 1;
+            }
+        }
+    return 0;
+}
+
 /* Exercise all byte values, row padding, an unaligned destination and
  * a real transfer operation that must still go through the pixel pipeline. */
 static int readback(void)
@@ -84,7 +131,7 @@ int main(void)
         return 1;
     int screen = DefaultScreen(d);
     int attrs[] = { GLX_RGBA, GLX_DOUBLEBUFFER, GLX_RED_SIZE, 8,
-                    GLX_GREEN_SIZE, 8, GLX_BLUE_SIZE, 8, None };
+                    GLX_GREEN_SIZE, 8, GLX_BLUE_SIZE, 8, GLX_DEPTH_SIZE, 16, None };
     XVisualInfo *vi = glXChooseVisual(d, screen, attrs);
     if (!vi)
         return 1;
@@ -128,6 +175,9 @@ int main(void)
         }
     }
     XDestroyImage(im);
+    if (triangles())
+        return 1;
+    puts("GLX DEPTH PASS");
     if (readback())
         return 1;
     puts("GLX READ PASS");

@@ -1,0 +1,49 @@
+Subject: [PATCH] xmesa: step flat triangle depth in the high half on C33
+
+Move the shift for the 16-bit depth format to the start of the span.
+Unsigned addition keeps the fractional carries for both signs of the
+slope. Iterating over the two pointers avoids scaled indexing on C33.
+s_tritemp.h only calls RENDER_SPAN on positive lengths and sets z for
+each new row. Leave other depth formats and renderers alone.
+
+diff --git a/src/mesa/drivers/x11/xm_tri.c b/src/mesa/drivers/x11/xm_tri.c
+--- a/src/mesa/drivers/x11/xm_tri.c
++++ b/src/mesa/drivers/x11/xm_tri.c
+@@ -701,6 +701,29 @@
+ #define SETUP_CODE					\
+    GET_XRB(xrb);					\
+    GLuint p = PACK_8R8G8B( v2->color[0], v2->color[1], v2->color[2] );
++#if defined(__c33mmu__) && DEFAULT_SOFTWARE_DEPTH_BITS == 16
++/* Keep exactly the 16 depth bits selected by FixedToDepth in the high
++ * half of an unsigned accumulator. Fractional carries still propagate,
++ * including with a negative increment. Each row starts at span.z. */
++#define RENDER_SPAN( span ) { \
++   const GLuint shift = 16 - fixedToDepthShift; \
++   GLuint z = (GLuint) span.z << shift; \
++   const GLuint dz = (GLuint) span.zStep << shift; \
++   GLuint n = span.end; \
++   GLushort *depth = zRow; \
++   GLuint *color = pRow; \
++   do { \
++      GLuint next = z >> 16; \
++      z += dz; \
++      if (next < *depth) { \
++         *color = p; \
++         *depth = next; \
++      } \
++      ++depth; \
++      ++color; \
++   } while (--n); \
++}
++#else
+ #define RENDER_SPAN( span ) {			\
+    GLuint i;					\
+    for (i = 0; i < span.end; i++) {		\
+@@ -711,6 +734,7 @@
+       }						\
+       span.z += span.zStep;			\
+    } }
++#endif
+ 
+ #include "swrast/s_tritemp.h"
+ 
