@@ -105,6 +105,19 @@ while [ ! -S /tmp/.X11-unix/X0 ]; do
 	fi
 	sleep 1
 done
+# The optional libGL contains C33 binary32 instructions. Keep caller
+# overrides first and use the regular library on older kernels or cores.
+if [ -r /usr/lib/c33-binary32/libGL.so.1 ] && [ -r /proc/cpuinfo ]; then
+	while read -r key colon flags; do
+		[ "$key" = features ] || continue
+		case " $flags " in
+		*" fadd.s "*)
+			export LD_LIBRARY_PATH="${LD_LIBRARY_PATH:+$LD_LIBRARY_PATH:}/usr/lib/c33-binary32"
+			;;
+		esac
+		break
+	done < /proc/cpuinfo
+fi
 DISPLAY=:0 "$@"
 status=$?
 kill $server

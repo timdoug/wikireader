@@ -14,19 +14,27 @@ MESA7_DEPENDENCIES = host-python3 host-xutil_makedepend xlib_libX11 \
 	xlib_libXext xorgproto
 
 # The classic xlib driver with the software rasterizer, and nothing else.
-# A span buffer holds MAX_WIDTH pixels of every fragment attribute, 16384
-# by default, so the limits are the panel rounded up to 256, and textures
-# are limited to the same 256 pixels (9 levels). The software vertex
-# pipeline holds MAX_ARRAY_LOCK_SIZE vertices, 488 bytes each in one
-# block for swrast_setup, so 256 instead of 3000; longer runs are split.
+# A span buffer holds MAX_WIDTH pixels of every fragment attribute.
+# Mesa also clamps glViewport to these limits. Round up to cover the
+# 1024x768 desktop on KV260 and the smaller WikiReader panel elsewhere.
+# The software vertex pipeline holds MAX_ARRAY_LOCK_SIZE vertices,
+# 488 bytes each in one block for swrast_setup. Use 256 instead of
+# 3000. Longer runs split.
+ifeq ($(BR2_c33_mmu),y)
+MESA7_SIZE = 1024
+MESA7_LEVELS = 11
+else
+MESA7_SIZE = 256
+MESA7_LEVELS = 9
+endif
 MESA7_CONF_OPTS = \
 	--with-driver=xlib --with-gallium-drivers= \
 	--disable-egl --disable-gles1 --disable-gles2 --disable-openvg \
 	--disable-glu --disable-glw --disable-glut --disable-gl-osmesa \
 	--disable-asm --disable-selinux --disable-xcb \
-	--with-max-width=256 --with-max-height=256
-MESA7_LIMITS = -DMAX_TEXTURE_LEVELS=9 -DMAX_3D_TEXTURE_LEVELS=9 \
-	-DMAX_CUBE_TEXTURE_LEVELS=9 -DMAX_TEXTURE_RECT_SIZE=256 \
+	--with-max-width=$(MESA7_SIZE) --with-max-height=$(MESA7_SIZE)
+MESA7_LIMITS = -DMAX_TEXTURE_LEVELS=$(MESA7_LEVELS) -DMAX_3D_TEXTURE_LEVELS=9 \
+	-DMAX_CUBE_TEXTURE_LEVELS=$(MESA7_LEVELS) -DMAX_TEXTURE_RECT_SIZE=$(MESA7_SIZE) \
 	-DMAX_ARRAY_LOCK_SIZE=256
 
 # libGL calls into libstdc++ for typeinfo, exception handling and new and
@@ -47,7 +55,7 @@ MESA7_CONF_ENV = \
 define MESA7_HOST_BUILTIN_COMPILER
 	rm -rf $(@D)/host-tree
 	mkdir $(@D)/host-tree
-	tar -C $(@D) --exclude=./host-tree -cf - . | tar -C $(@D)/host-tree -xf -
+	tar -C $(@D) --exclude=./host-tree --exclude=./binary32 -cf - . | tar -C $(@D)/host-tree -xf -
 	$(HOST_MAKE_ENV) $(MAKE) -C $(@D)/host-tree/src/glsl \
 		CC="$(HOSTCC)" CXX="$(HOSTCXX)" APP_CXX="$(HOSTCXX)" \
 		LDFLAGS="$(HOST_LDFLAGS)" builtin_compiler
@@ -62,5 +70,36 @@ MESA7_MAKE_OPTS = PYTHON2=$(HOST_DIR)/bin/python3 PYTHON_FLAGS= \
 	MESA_LIBS=libmesa.a HOT_CFLAGS=-O2
 MESA7_INSTALL_STAGING_OPTS = DESTDIR=$(STAGING_DIR) $(MESA7_MAKE_OPTS) install
 MESA7_INSTALL_TARGET_OPTS = DESTDIR=$(TARGET_DIR) $(MESA7_MAKE_OPTS) install
+
+# Keep the ordinary libGL usable on every MMU CPU. When the compiler
+# and assembler support binary32, build a second library from the same
+# configured sources. Both builds use the host GLSL compiler above.
+# startx enables the second library for clients on capable CPUs.
+ifeq ($(BR2_c33_mmu),y)
+define MESA7_BUILD_BINARY32
+	rm -rf $(@D)/binary32
+	if printf '%s\n' 'float add(float x, float y) { return x + y; }' | \
+		$(TARGET_CC) $(TARGET_CFLAGS) -mbinary32 -x c -c -o /dev/null - 2>/dev/null; then \
+		mkdir $(@D)/binary32 && \
+		tar -C $(@D) --exclude=./host-tree --exclude=./binary32 \
+			--exclude='*.o' --exclude='*.a' --exclude='*.so*' -cf - . | \
+			tar -C $(@D)/binary32 -xf - && \
+		$(SED) 's/^C\(XX\)\?FLAGS_NOVISIBILITY = /&-mbinary32 /' \
+			$(@D)/binary32/configs/autoconf && \
+		$(TARGET_MAKE_ENV) $(MAKE) -C $(@D)/binary32 $(MESA7_MAKE_OPTS); \
+	fi
+endef
+MESA7_POST_BUILD_HOOKS += MESA7_BUILD_BINARY32
+
+define MESA7_INSTALL_BINARY32
+	if test -f $(@D)/binary32/lib/libGL.so.1; then \
+		$(INSTALL) -D -m 0755 $(@D)/binary32/lib/libGL.so.1 \
+			$(TARGET_DIR)/usr/lib/c33-binary32/libGL.so.1; \
+	else \
+		rm -f $(TARGET_DIR)/usr/lib/c33-binary32/libGL.so.1; \
+	fi
+endef
+MESA7_POST_INSTALL_TARGET_HOOKS += MESA7_INSTALL_BINARY32
+endif
 
 $(eval $(autotools-package))

@@ -1153,6 +1153,40 @@ use the kernel's RAM copy routine.
 On this image, init restarts `wr-console` continuously: it opens the
 WikiReader's panel, which the KV260 lacks, and exits.
 
+#### OpenGL on the C33
+
+Mesa 7's Xlib driver runs inside the C33 application. It transforms
+vertices, rasterizes triangles and writes an X image on the C33. Xorg
+presents that image. The ARM display driver scans out the desktop.
+The MMU build supports 1024×1024 viewports and 1024-pixel 2D textures,
+enough for the full KV260 screen. The smaller panel build retains
+its 256-pixel limits.
+
+When the compiler and assembler accept
+[`-mbinary32`](../host-tools/toolchain-c33/README.md#compiling-for-a-known-binary32-core),
+Buildroot also installs `/usr/lib/c33-binary32/libGL.so.1`. The X
+session appends its directory to the client library search path if
+the kernel reports `fadd.s` in `/proc/cpuinfo`. This keeps explicit
+library overrides first. Older cores and kernels use the regular
+library. With the new libgcc, even that build can use binary32
+through the runtime capability check.
+
+From a desktop terminal, run the same fixed poses and timed frames
+with each build. The first command uses the session default. The
+second explicitly selects the regular library.
+
+```sh
+glxgears -geometry 400x400 -benchmark -frames 72
+LD_LIBRARY_PATH=/usr/lib glxgears -geometry 400x400 -benchmark -frames 72
+```
+
+Check the visual, all four color hashes and all four depth hashes
+before comparing times. The test rejects a clamped viewport. On the
+earlier panel-sized build a 400×400 X window silently got a 256×256
+viewport. Those scores aren't comparable to a full 400×400 render.
+The benchmark waits for X and GL to complete. Its time doesn't
+include physical display refresh.
+
 #### Direct scanout
 
 On the MMU KV260, `startx` requests `C33Scanout` from the modesetting
