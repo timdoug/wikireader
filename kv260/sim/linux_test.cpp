@@ -915,10 +915,41 @@ struct Sim {
         return true;
     }
 
+    // Start in the upper 64 bytes of successive pairs. Each odd set
+    // misses by itself and must use exactly four words of the right
+    // stream buffer. The first access in each 256-byte block also
+    // requests the next aligned block.
+    bool test_stream_odd(unsigned start)
+    {
+        while (top.m_axi_arvalid || !reads.empty())
+            clock();
+        uint8_t page[4096], actual[256];
+        for (unsigned i = 0; i < sizeof page; ++i)
+            page[i] = uint8_t(19 * i + (i >> 6) + (i >> 8));
+        std::memcpy(ram + start, page, sizeof page);
+        auto before = stream_commands;
+        window_read(start, actual, 256);
+        auto regular = read_commands;
+        for (unsigned i = 320; i < sizeof page; i += 128) {
+            window_read(start + i, actual, 64);
+            if (std::memcmp(actual, page + i, 64) || read_commands != regular) {
+                std::fprintf(stderr, "odd set at %#x: %llu extra reads, data %s\n", start + i,
+                             (unsigned long long)(read_commands - regular),
+                             std::memcmp(actual, page + i, 64) ? "mismatch" : "ok");
+                return false;
+            }
+        }
+        if (stream_commands != before + 15 || last_stream != physical(start + 3840)) {
+            std::fprintf(stderr, "incorrect read ahead from odd sets at %#x\n", start);
+            return false;
+        }
+        return true;
+    }
+
     // A complete store can pass a speculative burst on its way back
     // from DDR. A dirty line can be older than the read, in which case
     // the stale reply must also be rejected after a later writeback.
-    bool test_stream_writes(unsigned start)
+    bool test_stream_writes(unsigned start, bool odd = false)
     {
         for (unsigned trial = 0; trial < 4; ++trial, start += 4096) {
             // The previous trial may have issued a read past its end.
@@ -928,7 +959,7 @@ struct Sim {
             for (unsigned i = 0; i < sizeof pattern; ++i)
                 pattern[i] = uint8_t(17 * i + trial + (i >> 6));
             std::memcpy(ram + start, pattern, sizeof pattern);
-            unsigned off = trial & 1 ? 400 : 272;
+            unsigned off = (trial & 1 ? 400 : 272) + (odd ? 64 : 0);
             if (trial == 3) {
                 pattern[off] ^= 0x5a;
                 window_write(start + off, pattern + off, 1);
@@ -964,6 +995,16 @@ struct Sim {
                     window_write(start + off + (i << 19), pattern, 1);
                 if (ram[start + off] != pattern[off]) {
                     std::fprintf(stderr, "dirty stream line wasn't evicted\n");
+                    return false;
+                }
+            }
+            // Request the odd set by itself before its even neighbor
+            // has a chance to reinstall it with a normal pair fill.
+            if (odd) {
+                unsigned at = off & ~63u;
+                window_read(start + at, actual + at, 64);
+                if (std::memcmp(actual + at, pattern + at, 64)) {
+                    std::fprintf(stderr, "stale singleton after store at %#x\n", start + off);
                     return false;
                 }
             }
@@ -1119,13 +1160,15 @@ struct Sim {
             }
         }
         if (!test_descending(0x1000f80u) || !test_stream(0x1210000, false) ||
-            !test_stream(0x1211000, true) || !test_stream_writes(0x1212000))
+            !test_stream(0x1211000, true) || !test_stream_writes(0x1212000) ||
+            !test_stream_odd(0x1216000) || !test_stream_writes(0x1217000, true))
             return 1;
         stall_beats = true;
         // In the upper half of an L2 way, the most significant set
         // bit selects a second DMA block, including on writeback.
         if (!test_stream(0x1640000, false) || !test_stream(0x1641000, true) ||
-            !test_stream_writes(0x1642000))
+            !test_stream_writes(0x1642000) ||
+            !test_stream_odd(0x1646000) || !test_stream_writes(0x1647000, true))
             return 1;
         // Let the demand burst finish long before the speculative
         // address is accepted. Include a replay during that stall.
@@ -1134,7 +1177,8 @@ struct Sim {
         stall_beats = false;
         stall_addresses = true;
         if (!test_stream(0x1710000, false) || !test_stream(0x1711000, true) ||
-            !test_stream_writes(0x1712000))
+            !test_stream_writes(0x1712000) ||
+            !test_stream_odd(0x1716000) || !test_stream_writes(0x1717000, true))
             return 1;
         stall_addresses = false;
         stall_beats = true;

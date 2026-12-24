@@ -336,6 +336,7 @@ primer-stock-ui-test primer-stock-open-ddr3-ui-test: build/wremu-reference $(PRI
 PRIMER_CACHE_TEST := build/primer-ddr3-test$(if $(filter-out 10,$(PRIMER_CACHE_INDEX_BITS)),-cache$(PRIMER_CACHE_INDEX_BITS)).vvp
 SYNC_CACHE_TEST := $(PRIMER_CACHE_TEST:.vvp=-sync.vvp)
 DATA_CACHE_TEST := $(PRIMER_CACHE_TEST:.vvp=-data.vvp)
+STREAM_CACHE_TEST := $(PRIMER_CACHE_TEST:.vvp=-stream.vvp)
 $(PRIMER_CACHE_TEST): $(PRIMER)/ddr3_cache.sv $(PRIMER)/ddr3_test.sv | build
 	$(IVERILOG) -g2012 -Wall -s primer_ddr3_test -Pprimer_ddr3_test.INDEX_BITS=$(PRIMER_CACHE_INDEX_BITS) -o $@ $^
 
@@ -347,7 +348,13 @@ $(DATA_CACHE_TEST): $(PRIMER)/ddr3_cache.sv $(PRIMER)/ddr3_test.sv | build
 	$(IVERILOG) -g2012 -Wall -s primer_ddr3_test -Pprimer_ddr3_test.INDEX_BITS=$(PRIMER_CACHE_INDEX_BITS) \
 		-Pprimer_ddr3_test.SAME_CLOCK=1 -Pprimer_ddr3_test.DATA_PREFETCH=1 -o $@ $^
 
-primer-ddr3-test: $(PRIMER_CACHE_TEST) $(SYNC_CACHE_TEST) $(DATA_CACHE_TEST)
+$(STREAM_CACHE_TEST): $(PRIMER)/ddr3_cache.sv $(PRIMER)/ddr3_test.sv | build
+	$(IVERILOG) -g2012 -Wall -s primer_ddr3_test -Pprimer_ddr3_test.INDEX_BITS=$(PRIMER_CACHE_INDEX_BITS) \
+		-Pprimer_ddr3_test.SAME_CLOCK=1 -Pprimer_ddr3_test.DATA_PREFETCH=1 \
+		-Pprimer_ddr3_test.STREAM_BUFFER=1 -o $@ $^
+
+primer-ddr3-test: $(PRIMER_CACHE_TEST) $(SYNC_CACHE_TEST) $(DATA_CACHE_TEST) $(STREAM_CACHE_TEST)
+	$(VVP) $(STREAM_CACHE_TEST)
 	$(VVP) $(DATA_CACHE_TEST) +data_prefetch
 	$(VVP) $(DATA_CACHE_TEST)
 	$(VVP) $< +prefetch_store

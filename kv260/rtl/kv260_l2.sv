@@ -47,7 +47,8 @@ module kv260_l2 #(
     input  wire [17:0]          map_frame,
     input  wire [LINE_BITS-1:0] wt_first, wt_end,
 
-    // Application port from primer_ddr3_cache.
+    // Application port from primer_ddr3_cache. Both enables may
+    // precede ready. The request stays stable until accepted.
     output wire                 app_cmd_ready, app_wr_ready,
     input  wire                 app_cmd_en, app_wr_en,
     input  wire [2:0]           app_cmd,
@@ -147,9 +148,12 @@ module kv260_l2 #(
     wire [3:0] next_block = req_line[7:4] + (backward ? 4'hf : 4'd1);
     wire same_page = backward ? (|req_line[7:4]) : !(&req_line[7:4]);
     wire first_half = req_line[3] == backward;
-    wire predict = READ_AHEAD && pair_fill && same_page && (replay == first_half) &&
+    // A stream can also miss on an odd line by itself. Its even
+    // neighbor may have hit, or skipped this dirty set on a pair fill.
+    wire streamable = READ_AHEAD && !req_write && ram_base[11:0] == 0;
+    wire predict = streamable && same_page && (replay == first_half) &&
                    (replay || (trained && (ascending || backward)));
-    wire use_ahead = READ_AHEAD && pair_fill && ahead_live[req_line[4]][req_line[3]] &&
+    wire use_ahead = streamable && ahead_live[req_line[4]][req_line[3]] &&
                      req_line[LINE_BITS-1:5] == ahead_tag[req_line[4]];
     assign m_axi_arlen = ahead_busy ? 8'd15 : pair_fill ? 8'd7 : 8'd3;
 
@@ -161,12 +165,14 @@ module kv260_l2 #(
     reg [SET_BITS-1:0] tag_addr;
     reg tag_we;
     reg [TAG_WORD-1:0] tag_din;
-    reg [TAG_WORD-1:0] tag_q;
+    reg [TAG_WORD-1:0] tag_q, other_tags;
     (* ram_style = "block" *) reg [TAG_WORD-1:0] tag_mem [0:(1<<SET_BITS)-1];
     always @(posedge clk) begin
         if (tag_we)
             tag_mem[tag_addr] <= tag_din;
         tag_q <= tag_mem[tag_addr];
+        // Read the tags of the other set of this aligned pair in parallel.
+        other_tags <= tag_mem[{app_line[WAY_INDEX-1:3], !app_line[2]}];
     end
 
     wire [WAY_BITS-1:0] ways [0:3];
@@ -226,9 +232,12 @@ module kv260_l2 #(
         wr_data <= d_din;
     end
     wire writing_word = PIPE_WRITE && |wr_en && wr_addr == app_line[WAY_INDEX-1:0];
+    wire [WAY_INDEX-1:0] peek_addr;
+    wire peek;
+    wire [WAY_INDEX-1:0] ram_read = peek ? peek_addr : d_addr;
     generate for (wi = 0; wi < 4; wi = wi + 1) begin : way_data
         kv260_l2_data #(.ADDR_BITS(WAY_INDEX)) data (
-            .clk(clk), .addr(d_addr), .waddr(PIPE_WRITE ? wr_addr : d_addr),
+            .clk(clk), .addr(ram_read), .waddr(PIPE_WRITE ? wr_addr : d_addr),
             .we(PIPE_WRITE ? wr_en[wi] : d_we[wi]), .strb(PIPE_WRITE ? wr_strb : d_strb),
             .din(PIPE_WRITE ? wr_data : d_din), .dout(d_q[wi])
         );
@@ -236,8 +245,10 @@ module kv260_l2 #(
     // Return a read miss on the requested beat. Keep the command port
     // busy until the whole burst and its replacement tags have landed.
     wire fill_valid = replay || m_axi_rvalid;
-    wire fill_last = replay ? beat == 7 : m_axi_rlast;
-    wire [127:0] fill_data = replay ? ahead_data[{req_line[4:3],beat}] : m_axi_rdata;
+    // req_line follows the current set even on a reverse fill. An odd
+    // singleton starts at beat zero but reads the upper four words.
+    wire fill_last = replay ? req_line[2] && beat[1:0] == 3 : m_axi_rlast;
+    wire [127:0] fill_data = replay ? ahead_data[{req_line[4:2],beat[1:0]}] : m_axi_rdata;
     wire fill_return = state == S_FILL_DATA && (beat[2] == backward) && fill_valid && beat[1:0] == req_word;
     wire next_set = state == S_FILL_DATA && fill_valid && beat == 3 && !fill_last;
     assign app_rd_valid = !req_write && ((state == S_LOOKUP && hit) || fill_return);
@@ -251,6 +262,22 @@ module kv260_l2 #(
         reg sibling;
         reg [1:0] sib_way;
         reg [LINE_BITS-1:0] sib_line;
+        // After a hit use free UltraRAM reads for the rest of this
+        // line, followed by its neighbor when both lines hit.
+        wire [3:0] other_hits;
+        for (genvar z = 0; z < 4; z = z + 1) begin : peek_tags
+            assign other_hits[z] = other_tags[(z+1)*WAY_BITS-1] &&
+                                  other_tags[z*WAY_BITS +: TAG_BITS] == req_tag;
+        end
+        reg [1:0] first_way, other_way;
+        reg [LINE_BITS-1:0] base;
+        reg [2:0] phase;
+        reg available, paired;
+        wire [LINE_BITS-1:0] following_word = {base[LINE_BITS-1:3], base[2:0] ^ phase};
+        assign peek_addr = following_word[WAY_INDEX-1:0];
+        assign peek = available && ((state == S_IDLE && !app_cmd_en) ||
+                                    (state == S_WT_SEND && !app_cmd_en) ||
+                                    (state == S_LOOKUP && req_write));
         reg [15:0] valid;
         (* ram_style = "distributed" *) reg [127:0] words [0:15];
         (* ram_style = "distributed" *) reg [LINE_BITS-1:4] tags [0:15];
@@ -265,21 +292,44 @@ module kv260_l2 #(
         always @(posedge clk) begin
             if (reset || map_write) begin
                 sibling <= 0;
+                available <= 0;
                 valid <= 0;
             end else begin
-                sibling <= state == S_LOOKUP && hit && !req_write;
-                sib_way <= hit_way;
-                sib_line <= {req_line[LINE_BITS-1:1], !req_line[0]};
+                sibling <= peek;
+                if (state == S_LOOKUP && hit && !req_write) begin
+                    sibling <= 1;
+                    sib_way <= hit_way;
+                    sib_line <= {req_line[LINE_BITS-1:1], !req_line[0]};
+                    first_way <= hit_way;
+                    other_way <= {other_hits[3] || other_hits[2], other_hits[3] || other_hits[1]};
+                    base <= req_line;
+                    available <= 1;
+                    paired <= |other_hits;
+                    phase <= 2;
+                end else if (peek) begin
+                    sib_line <= following_word;
+                    sib_way <= phase[2] ? other_way : first_way;
+                    phase <= phase + 3'd1;
+                    if (phase == (paired ? 3'd7 : 3'd3))
+                        available <= 0;
+                end
+                // Only a full store elsewhere can neither replace these
+                // ways nor update their data. Cancel on all other requests.
+                if (app_cmd_en && app_cmd_ready &&
+                    (!app_wr_en || |app_mask || app_line[LINE_BITS-1:3] == base[LINE_BITS-1:3]))
+                    available <= 0;
                 if (save) begin
                     tags[line[3:0]] <= line[LINE_BITS-1:4];
                     words[line[3:0]] <= incoming;
                     valid[line[3:0]] <= 1;
                 end
-                if (app_wr_en)
+                if (app_wr_en && app_cmd_ready)
                     valid[app_line[3:0]] <= 0;
             end
         end
     end else begin : without_neighbors
+        assign peek = 0;
+        assign peek_addr = 0;
         assign stream_hit = 0;
         assign stream_data = 0;
     end
@@ -549,7 +599,7 @@ module kv260_l2 #(
                         if (!ahead_busy)
                             m_axi_arvalid <= predict;
                         if (predict) begin
-                            m_axi_araddr[11:7] <= {next_block, 1'b0};
+                            m_axi_araddr[11:6] <= {next_block, 2'b00};
                             ahead_tag[next_block[0]] <= {req_line[LINE_BITS-1:8], next_block[3:1]};
                             ahead_beat <= 0;
                             ahead_busy <= 1;

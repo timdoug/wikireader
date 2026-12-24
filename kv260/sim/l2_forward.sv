@@ -23,8 +23,8 @@ module l2_forward;
         .mapped(1'b0), .map_write(1'b0), .map_index(14'd0), .map_frame(18'd0),
         .stream_line(stream_line), .stream_taken(1'b0),
         .stream_hit(stream_hit), .stream_data(stream_data),
-        .app_cmd_ready(ready), .app_cmd_en(offer && ready),
-        .app_wr_en(offer && ready && store),
+        .app_cmd_ready(ready), .app_cmd_en(offer),
+        .app_wr_en(offer && store),
         .app_cmd(store ? 3'd0 : 3'd1), .app_line(line),
         .app_mask(~strb), .app_wdata(data),
         .app_rd_valid(valid), .app_rdata(result),
@@ -132,6 +132,55 @@ module l2_forward;
             command(1);
             neighbor(line, 0, 0);
             check();
+        end
+        // Give the two sets different replacement histories, then
+        // overwrite all eight words with unique data. Each store
+        // removes its old value from the stream buffer.
+        line = 32768 + 772;
+        expected = INITIAL;
+        check();
+        line = 768;
+        check();
+        strb = 16'hffff;
+        // A hit at each offset should expose the other seven words.
+        // Leave an unrelated whole-word write in the middle of the reads.
+        for (int n = 0; n < 8; n++) begin
+            for (int j = 0; j < 8; j++) begin
+                line = 768 + j;
+                data = {4{32'h12340000 + n * 32'd8 + j}};
+                command(1);
+                neighbor(line, 0, 0);
+            end
+            line = 768 + n;
+            expected = {4{32'h12340000 + n * 32'd8 + n}};
+            check();
+            tick();
+            line = 776;
+            command(1);
+            repeat (10) tick();
+            for (int j = 0; j < 8; j++) begin
+                if (j != n)
+                    neighbor(768 + j, 1, {4{32'h12340000 + n * 32'd8 + j}});
+            end
+        end
+        // A write accepted during this sequence must cancel any
+        // remaining reads of the matching line, including one in flight.
+        for (int j = 2; j < 8; j++) begin
+            for (int delay = 0; delay <= j; delay++) begin
+                line = 768;
+                expected = {4{32'h12340038}};
+                check();
+                tick();
+                repeat (delay) tick();
+                line = 768 + j;
+                data = {4{32'h67890000 + j * 32'd8 + delay}};
+                command(1);
+                repeat (10) tick();
+                neighbor(line, 0, 0);
+                expected = data;
+                check();
+                repeat (10) tick();
+            end
         end
         $display("L2 read-after-write and neighboring word tests passed");
         $finish;

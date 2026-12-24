@@ -1328,7 +1328,8 @@ clock gating and backpressure across pointer wraps.
 
 The Linux design uses a 128 KiB L1 and a 2 MiB L2 with four ways of
 8,192 sets. Each L2 line holds four 16-byte words. On sequential reads
-the L1 looks one word ahead within a 128-byte pair. The L2 recognizes
+L1 looks one word ahead. A copy stream can continue into the next
+128-byte pair within the same 4 KiB page. L2 recognizes
 forward and backward streams and reads the next 256 bytes into one of
 two alternating buffers in distributed RAM. It can issue this burst
 behind a demand read. Both requests have the same AXI ID and stay in
@@ -1337,13 +1338,21 @@ one 4 KiB page. The WikiReader selects a 1 MiB L2 without these buffers.
 On the Linux machine, a separate 16-entry buffer in distributed RAM
 lets L1 read ahead without another L2 command. On a read hit, L2 uses
 the data port during the tag check to fetch the other 16-byte word of
-the same 32-byte pair. On a miss it saves each word it installs,
-skipping any half that would replace a dirty or resident line. The
-buffer checks the full address. An accepted store invalidates the
-indexed slot even if the old data arrives on the same edge.
+the same 32-byte pair. It then uses spare UltraRAM reads for the
+rest of the line and, if resident, the other line in the 128-byte
+pair. New requests take priority. A full store to another pair
+can overlap these reads. An accepted store invalidates its indexed
+slot even if the old data arrives on the same edge. On a miss L2
+saves each word it installs, skipping a speculative line if it
+would replace a dirty or resident line.
 
-L1 checks this buffer after older stores drain. A simultaneous store
-to the requested word cancels the result. The stream predictor sees
+L1 checks the full address against both pending stores and the
+L2 buffer. It can take a word while stores to other addresses
+drain. A simultaneous store to the requested word cancels the
+result. An aligned copy or the tail of an unaligned one can use
+the word and install it in L1 on the same clock. The duplicate
+tag RAM can still look up a following store. Another load at
+that point retries its lookup. The stream predictor sees
 these reads too, so a forward or reverse scan still triggers the next
 256-byte burst. The window tests read 4 KiB in each direction in
 256 separate steps. They check every byte, require all 15 speculative
@@ -1455,7 +1464,13 @@ Both traversal directions must read a fresh page with 15 speculative
 bursts after the initial demand block. The test checks late replies,
 stores to prefetched data, dirty evictions, stalled addresses and the
 limit of two outstanding reads. `make -C kv260 test-l2` checks the AXI
-write queue and back-to-back masked writes and reads of the same word.
+write queue, back-to-back masked writes, neighbor reads in both
+lines of a pair and cancellation by a later store. The window test
+also requests just the upper 64 bytes of each pair, including after
+a store. These reads must return exactly four words from the right
+half of the buffer. `make -C rtl primer-ddr3-test` exercises the
+L1 with randomized hit and stall patterns, checking that requests
+stay stable until accepted by L2.
 The testbench drives the machine's AXI ports directly.
 The ARM interconnect is part of the Vivado block design.
 
@@ -1700,6 +1715,16 @@ shift, then each subtraction produces one quotient bit. The 190 MHz
 route uses 13,291 LUTs, 6,318 registers, 72.5 block RAMs, 64 UltraRAMs
 and 28 DSPs. Vivado reported 0.135 ns setup and 0.014 ns hold slack
 at 37,201 endpoints. All 33,056 routable nets were routed.
+
+The 190 MHz build with [paired compares](../rtl/README.md) and
+[longer L2 reads](../linux/musl/bench/README.md#reading-through-older-stores)
+used 13,751 LUTs, 6,335 registers, 72.5 block RAMs, 64 UltraRAMs
+and 28 DSPs. The board run used the CPU at `d6e43b8b` with the
+cache changes, before binary32. Vivado reported 0.110 ns setup
+and 0.003 ns hold slack across 37,470 endpoints. All 33,583
+routable nets were routed. On the KV260, three 1 MiB copy runs
+gave a median of 1.189 ms with aligned buffers and 1.176 ms
+with the source displaced by one byte.
 
 The 190 MHz board build at `920a4dd2` lets a load use the other L1
 RAM port while a copy writes its destination. A fetch can reuse the

@@ -331,7 +331,8 @@ module kv260_c33_linux #(
     reg p_write;
     reg [31:0] p_addr, p_wdata;
     reg [1:0] p_size;
-    primer_ddr3_cache #(.INDEX_BITS(CACHE_INDEX_BITS), .STREAM_BUFFER(1), .SAME_CLOCK(1), .DATA_PREFETCH(1), .LINE_BITS(LINE_BITS)) l1 (
+    primer_ddr3_cache #(.INDEX_BITS(CACHE_INDEX_BITS), .STREAM_BUFFER(1), .APP_READY_VALID(1),
+                            .SAME_CLOCK(1), .DATA_PREFETCH(1), .LINE_BITS(LINE_BITS)) l1 (
         .reset_n(!fabric_reset), .cpu_clk(clk),
         .i_req(ext_i_req), .i_addr(ext_i_addr), .i_ready(ext_i_ready), .i_rdata(ext_i_rdata),
         .i_upper(ext_i_upper),

@@ -27,6 +27,10 @@ module primer_ddr3_cache #(
     parameter PREFETCH = 1,
     parameter DATA_PREFETCH = 0,
     parameter STREAM_BUFFER = 0,
+    // The KV260 L2 accepts a held valid signal, so it can steer the
+    // RAM read address without waiting for its own ready signal.
+    // The Primer PHY requires a strobe only on an accepted command.
+    parameter APP_READY_VALID = 0,
     // With app_clk the same clock as cpu_clk, the mailbox's toggles are
     // read without synchronizer stages, a line read ends in the clock its
     // data returns, and a fetch from a line being filled is answered from
@@ -187,16 +191,17 @@ module primer_ddr3_cache #(
     // store's check cycle leaves the tag port to the next request.
     // The engine reads the line it is about to replace as it claims the
     // port.
+    wire quick_install, keep_source;
     wire b_relook = b_pending && b_state == B_RELOOK;
     wire b_released = !b_pending || b_state == B_BLOCKED || b_state == B_FILL;
     wire claim_read = engine == E_CLAIM && b_released;
     wire [INDEX_BITS-1:0] b_data_addr = engine_owns_port || claim_read ? fill_index :
-                                        b_store_check || b_relook ? b_addr[INDEX_BITS+3:4] :
+                                        b_store_check || b_relook || keep_source ? b_addr[INDEX_BITS+3:4] :
                                         d_addr[INDEX_BITS+3:4];
     wire [INDEX_BITS-1:0] b_tag_addr = engine == E_CLEAR ? clear_index :
                                        engine == E_PROBE ? next_line[INDEX_BITS-1:0] :
                                        engine == E_WRITE || claim_read ? fill_index :
-                                       b_relook ? b_addr[INDEX_BITS+3:4] : d_addr[INDEX_BITS+3:4];
+                                       FAST_FILL || b_relook ? b_addr[INDEX_BITS+3:4] : d_addr[INDEX_BITS+3:4];
     // Rotate by words when saving the source and by bytes at the
     // store. Both source fragments use the first address's word index.
     reg [127:0] copy_data;
@@ -212,17 +217,19 @@ module primer_ddr3_cache #(
                               {12'b0, store_lanes} << {b_addr[3:2], 2'b0};
     wire store_commit;
     wire fill_write = engine == E_WRITE;
-    wire b_tag_we = fill_write || engine == E_CLEAR;
+    wire b_tag_we = fill_write || quick_install || engine == E_CLEAR;
     wire [TAG_BITS:0] b_tag_din = engine == E_CLEAR ? {(TAG_BITS+1){1'b0}} :
-                                  {1'b1, fill_line[LINE_BITS-1:INDEX_BITS]};
+                                  {1'b1, engine == E_IDLE && FAST_FILL ? b_line[LINE_BITS-1:INDEX_BITS] :
+                                                         fill_line[LINE_BITS-1:INDEX_BITS]};
 
     genvar half;
     generate for (half = 0; half < 8; half = half + 1) begin : data_half
         primer_dpram #(.ADDR_BITS(INDEX_BITS), .WIDTH(16), .GOWIN_RAM(GOWIN_RAM)) ram (
             .clk(cpu_clk), .a_addr(a_data_addr), .a_dout(a_line[16*half +: 16]),
-            .b_we(fill_write ? 2'b11 : store_commit ? byte_enable[2*half +: 2] : 2'b00),
+            .b_we(fill_write || quick_install ? 2'b11 : store_commit ? byte_enable[2*half +: 2] : 2'b00),
             .b_addr(b_data_addr),
-            .b_din(fill_write ? fill_data[16*half +: 16] : store_data[16*half +: 16]),
+            .b_din(fill_write ? fill_data[16*half +: 16] :
+                   FAST_FILL && !b_write ? ahead_data[16*half +: 16] : store_data[16*half +: 16]),
             .b_dout(b_ram_data[16*half +: 16])
         );
     end endgenerate
@@ -278,14 +285,36 @@ module primer_ddr3_cache #(
     wire store_hit = after_fill && fill_index_match ? b_line == fill_line : tag_hit;
     wire b_checking = b_pending && b_state == B_CHECK;
     wire store_accept;
-    wire load_done = load_lookup && tag_hit && !b_filling;
+    // Complete a line copy or its tail from the read-ahead register.
+    // The store can look up its tag on the same edge. If a page walk
+    // or the host needs the data port instead, replay that read.
+    wire quick_line = STREAM_BUFFER && FAST_FILL && b_size == 3 && !b_window &&
+                      (b_copy || b_addr[3:0] == 0) && engine == E_IDLE &&
+                      ahead_state == P_VALID && !ahead_cancelled && ahead_line == b_line;
+    wire quick_done = quick_line && load_lookup && !tag_hit;
+    // Writing the same data on a tag hit keeps the tag comparison
+    // off the RAM write enable. Save a victim only for a real miss.
+    assign quick_install = quick_line && load_lookup;
+    // Keep the stream comparison off the data RAM addresses. The
+    // duplicated tag has a free port for the next store. A new
+    // load needs a fresh lookup after an aligned source or a tail.
+    assign keep_source = STREAM_BUFFER && FAST_FILL && load_lookup && b_size == 3 && !b_window &&
+                         (b_copy || b_addr[3:0] == 0);
+    wire retry_load = collision || keep_source;
+`ifdef VERILATOR
+    always @(posedge cpu_clk)
+        if (!cpu_reset && quick_install && tag_hit && ahead_data != b_line_data)
+            $fatal(1, "inconsistent copy source at %h", b_line);
+`endif
+    wire load_done = load_lookup && (tag_hit || quick_line) && !b_filling;
     wire store_done = b_checking && b_write && !b_filling && store_accept;
     assign store_commit = store_done && (b_first ? store_hit : store_hit_q);
     // On one clock the load can use the response immediately. With
     // FAST_FILL the victim was saved on the miss, so the same cycle
     // writes the line and accepts the next request. A second load from
     // this line can still use the fill data in E_SETTLE.
-    wire [127:0] load_data = DATA_PREFETCH ? fill_data : mailbox_rdata;
+    wire use_ahead = DATA_PREFETCH && (fill_from_ahead || (STREAM_BUFFER && engine == E_IDLE));
+    wire [127:0] load_data = use_ahead ? ahead_data : mailbox_rdata;
     wire forwarding = FAST_FILL && fill_write && fill_for_data;
     wire follow_hit = d_addr[LINE_BITS+3:4] == fill_line;
     reg next_word;
@@ -295,7 +324,8 @@ module primer_ddr3_cache #(
     assign d_ready = load_done || store_done || load_forward;
     // Keep the line through a destination page walk or a window access.
     // A window read must leave the saved data intact.
-    assign window_result = load_forward ? load_data : b_line_data;
+    wire bypass_load = load_forward || quick_line;
+    assign window_result = bypass_load ? load_data : b_line_data;
     wire capture_copy = (load_done || load_forward) && b_size == 3 && !b_window;
     always @(posedge cpu_clk)
         if (capture_copy && !b_copy)
@@ -310,8 +340,8 @@ module primer_ddr3_cache #(
             if (capture_copy && (!b_copy || original < copy_offset))
                 copy_data[8*lane +: 8] <= rotated[8*lane +: 8];
     end endgenerate
-    wire [31:0] b_word = load_forward ? load_data[{b_addr[3:2], 5'b0} +: 32] :
-                                       b_line_data[{b_addr[3:2], 5'b0} +: 32];
+    wire [31:0] b_word = bypass_load ? load_data[{b_addr[3:2], 5'b0} +: 32] :
+                                      b_line_data[{b_addr[3:2], 5'b0} +: 32];
     assign d_rdata = b_word >> {b_addr[1:0], 3'b0};
     // A store writes its line on the edge after the lookup. Only
     // a copy can free up the other port for a concurrent load.
@@ -375,10 +405,15 @@ module primer_ddr3_cache #(
     wire try_ahead = mailbox_available && !store_pending && ahead_state == P_WANTED &&
                      (engine == E_IDLE || engine == E_AHEAD || (DATA_PREFETCH && engine == E_SETTLE)) &&
                      calibrated && !v_hold && !send_video;
-    // Check the L2 read buffer after older stores have drained.
-    // A concurrent store to this address cancels the read as usual.
     assign stream_line = ahead_line;
-    wire read_local = STREAM_BUFFER && try_ahead && stream_hit;
+    // Forward the L2 word even when older stores to different
+    // addresses still occupy the write buffer or mailbox. A matching
+    // store on this edge cancels the result below.
+    wire behind_store = STREAM_BUFFER && FAST_FILL && ahead_state == P_WANTED &&
+                        (engine == E_IDLE || engine == E_AHEAD || engine == E_SETTLE) &&
+                        (!store_pending || store_line_addr != ahead_line) &&
+                        (!cpu_busy || (mailbox_write && mailbox_line != ahead_line));
+    wire read_local = STREAM_BUFFER && (try_ahead || behind_store) && stream_hit;
     wire send_ahead = try_ahead && !read_local;
     assign stream_taken = read_local;
 
@@ -392,7 +427,7 @@ module primer_ddr3_cache #(
     // while the instruction port waits for the prior write to settle.
     wire b_start_fill = b_load_miss && (!fill_pending ||
                           (FAST_FILL && engine == E_SETTLE && fill_for_data));
-    wire a_start_fill = a_miss && !fill_pending && !b_start_fill;
+    wire a_start_fill = a_miss && !fill_pending && !b_start_fill && !quick_install;
     wire ahead_match = ahead_state != P_NONE && !ahead_cancelled && ahead_line == i_addr_q[LINE_BITS+3:4];
     wire data_ahead = DATA_PREFETCH && ahead_state != P_NONE && !ahead_cancelled && ahead_line == b_line;
     // When the mailbox is idle, enqueue a miss at the end of its
@@ -406,12 +441,17 @@ module primer_ddr3_cache #(
     // The incoming line is written to ahead_data on this edge and
     // consumed by E_WRITE on the next. A fetch still waits for P_VALID
     // since a concurrent store can cancel its speculative read.
-    wire ahead_returning = DATA_PREFETCH && completed && mailbox_ahead && !ahead_cancelled;
+    wire ahead_returning = read_local || (DATA_PREFETCH && completed && mailbox_ahead && !ahead_cancelled);
+    wire quick_rev = last_valid && last_data == b_line[7:0] + 1'b1;
+    // An established copy stream can request the next L2 pair too,
+    // provided its physical address stays on the same page.
+    wire quick_more = quick_rev ? (|b_line[7:0]) : !(&b_line[7:0]);
+    wire [7:0] quick_next = b_line[7:0] + (quick_rev ? 8'hff : 8'd1);
     wire probe_hit = b_tag[TAG_BITS] && b_tag[TAG_BITS-1:0] == next_line[LINE_BITS-1:INDEX_BITS];
 
     always @(posedge cpu_clk) begin
         i_req_q <= i_req;
-        last_write <= store_commit || fill_write;
+        last_write <= store_commit || fill_write || quick_install;
         last_index <= i_addr_q[INDEX_BITS+3:4];
         last_i <= a_line[{i_addr[3:2], 5'b0} +: 32];
         shadow_valid <= !cpu_reset && !from_a && !last_write;
@@ -448,7 +488,7 @@ module primer_ddr3_cache #(
 
             // Data port
             b_first <= d_valid || b_relook;
-            load_lookup <= d_valid ? !d_write && !collision : b_relook && !b_write;
+            load_lookup <= d_valid ? !d_write && !retry_load : b_relook && !b_write;
             next_word <= d_valid && !d_write && forwarding && follow_hit;
             if (b_first)
                 store_hit_q <= store_hit;
@@ -470,7 +510,7 @@ module primer_ddr3_cache #(
                 // data again. Replay a load on A if it would read the
                 // same index that port B is updating.
                 b_state <= forwarding && follow_hit && !d_write ? B_FILL :
-                           collision && !d_write ? B_RELOOK : B_CHECK;
+                           retry_load && !d_write ? B_RELOOK : B_CHECK;
             end else if (d_ready) begin
                 b_pending <= 0;
             end else if (b_pending) begin
@@ -494,7 +534,11 @@ module primer_ddr3_cache #(
                 E_IDLE, E_SETTLE: begin
                     engine <= E_IDLE;
                     fill_from_ahead <= 0;
-                    if (b_start_fill) begin
+                    if (quick_install) begin
+                        fill_line <= b_line;
+                        fill_for_data <= 1;
+                        engine <= E_SETTLE;
+                    end else if (b_start_fill) begin
                         // A load miss and a store can't share this port.
                         // Consume a buffered line immediately. A fetch
                         // still waits in case a concurrent store cancels it.
@@ -555,7 +599,7 @@ module primer_ddr3_cache #(
             // victim leaves the copy stale.
             if (store_done && b_line == victim_line)
                 victim_valid <= 0;
-            if ((FAST_FILL ? b_start_fill : engine == E_WRITE && fill_for_data) && b_tag[TAG_BITS]) begin
+            if ((FAST_FILL ? b_start_fill || quick_done : engine == E_WRITE && fill_for_data) && b_tag[TAG_BITS]) begin
                 victim_valid <= 1;
                 victim_line <= {b_tag[TAG_BITS-1:0], FAST_FILL ? b_line[INDEX_BITS-1:0] : fill_index};
                 victim_data <= b_line_data;
@@ -574,6 +618,12 @@ module primer_ddr3_cache #(
             if (DATA_PREFETCH && engine == E_WRITE && fill_for_data) begin
                 last_data <= fill_line[7:0];
                 last_valid <= 1;
+            end
+            if (quick_done && !a_start_fill) begin
+                last_data <= b_line[7:0];
+                last_valid <= 1;
+                ahead_state <= quick_more ? P_WANTED : P_NONE;
+                ahead_line <= {b_line[LINE_BITS-1:8], quick_next};
             end
             if (plan_ahead) begin
                 ahead_state <= P_WANTED;
@@ -694,7 +744,8 @@ module primer_ddr3_cache #(
     assign app_cmd = mailbox_write ? 3'b000 : 3'b001;
     // On one clock a request goes out in the cycle after its toggle.
     wire issue = SAME_CLOCK ? !waiting_for_read && request_seen != response && app_calibrated : wanted;
-    assign app_cmd_en = issue && app_cmd_ready && (!mailbox_write || app_wr_ready);
+    wire accepted = issue && app_cmd_ready && (!mailbox_write || app_wr_ready);
+    assign app_cmd_en = APP_READY_VALID ? issue : accepted;
     assign app_wr_en = app_cmd_en && mailbox_write;
     assign app_wdata = mailbox_wdata;
     assign app_mask = ~mailbox_bytes;
@@ -707,11 +758,11 @@ module primer_ddr3_cache #(
             wanted <= 0;
         end else begin
             request_sync <= {request_sync[0], request};
-            if (app_cmd_en)
+            if (accepted)
                 wanted <= 0;
             else if (!waiting_for_read && request_seen != response && app_calibrated)
                 wanted <= 1;
-            if (app_cmd_en) begin
+            if (accepted) begin
                 if (mailbox_write)
                     response <= request_seen;
                 else

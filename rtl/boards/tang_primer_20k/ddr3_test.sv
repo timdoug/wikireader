@@ -1,7 +1,7 @@
 // Drive both cache ports with random requests over a few conflicting lines
 // and compare every answer with a byte model of the memory.
 module primer_ddr3_test #(parameter integer INDEX_BITS = 10, parameter SAME_CLOCK = 0,
-                          parameter DATA_PREFETCH = 0);
+                          parameter DATA_PREFETCH = 0, parameter STREAM_BUFFER = 0);
     localparam integer LINES = 32, REQUESTS = 200000;
     reg clk = 0, async_clk = 0, reset_n = 1;
     wire app_clk = SAME_CLOCK ? clk : async_clk;
@@ -68,8 +68,47 @@ module primer_ddr3_test #(parameter integer INDEX_BITS = 10, parameter SAME_CLOC
     reg [127:0] app_rdata;
     wire [20:0] app_line = {app_addr[24], app_addr[22:3]};
     integer app_slot;
+    wire accepted = cmd_en && cmd_ready && (!wr_en || wr_ready);
+    reg stalled = 0;
+    reg [31:0] held_cmd;
+    reg [143:0] held_write;
+    integer waits = 0;
+    always @(posedge app_clk) begin
+        if (stalled && (!cmd_en || {cmd, app_addr, wr_en} !== held_cmd ||
+                        (wr_en && {app_wdata, app_mask} !== held_write)))
+            $fatal(1, "Request changed while waiting for the L2");
+        if (cmd_en && !accepted) begin
+            if (!STREAM_BUFFER)
+                $fatal(1, "DDR3 strobe before ready");
+            waits <= waits + 1;
+        end
+        stalled <= cmd_en && !accepted;
+        held_cmd <= {cmd, app_addr, wr_en};
+        held_write <= {app_wdata, app_mask};
+    end
 
-    primer_ddr3_cache #(.INDEX_BITS(INDEX_BITS), .SAME_CLOCK(SAME_CLOCK), .DATA_PREFETCH(DATA_PREFETCH)) dut (
+    // Simulate a hit on a varying subset of the lines. A write takes
+    // effect on the accepted command edge, and the L2 excludes its
+    // slot from stream hits on that edge.
+    wire [20:0] stream_line;
+    wire stream_taken;
+    wire signed [31:0] stream_slot = line_slot(stream_line);
+    wire stream_hit = STREAM_BUFFER && stream_slot >= 0 && tick % 5 != 2 &&
+                      !(wr_en && app_line[3:0] == stream_line[3:0]);
+    wire [127:0] stream_data = stream_hit ? ddr[stream_slot] : 128'bx;
+    integer neighbors = 0, behind = 0, quick = 0, installs = 0;
+    always @(posedge clk) begin
+        if (stream_taken) begin
+            neighbors <= neighbors + 1;
+            if (dut.store_pending || (dut.cpu_busy && dut.mailbox_write))
+                behind <= behind + 1;
+        end
+        if (dut.quick_done) quick <= quick + 1;
+        if (dut.quick_install) installs <= installs + 1;
+    end
+
+    primer_ddr3_cache #(.INDEX_BITS(INDEX_BITS), .SAME_CLOCK(SAME_CLOCK), .DATA_PREFETCH(DATA_PREFETCH),
+                        .STREAM_BUFFER(STREAM_BUFFER), .APP_READY_VALID(STREAM_BUFFER)) dut (
         .reset_n(reset_n), .cpu_clk(clk),
         .i_req(i_req), .i_addr(i_addr), .i_ready(i_ready), .i_rdata(i_rdata), .i_upper(i_upper),
         .d_window(1'b0), .window_data(128'b0), .window_lanes(16'b0), .window_result(),
@@ -77,7 +116,7 @@ module primer_ddr3_test #(parameter integer INDEX_BITS = 10, parameter SAME_CLOC
         .d_valid(d_valid), .d_write(d_write), .d_addr(d_addr), .d_size(d_size),
         .d_wdata(d_wdata), .d_busy(d_busy), .d_store_busy(d_store_busy), .d_ready(d_ready), .d_rdata(d_rdata),
         .v_req(v_req), .v_line(v_line), .v_base(v_base), .v_valid(v_valid), .v_index(3'b0), .v_word(),
-        .stream_line(), .stream_hit(1'b0), .stream_data(128'b0), .stream_taken(),
+        .stream_line(stream_line), .stream_hit(stream_hit), .stream_data(stream_data), .stream_taken(stream_taken),
         .app_clk(app_clk), .app_calibrated(calibrated),
         .app_cmd_ready(cmd_ready), .app_wr_ready(wr_ready), .app_cmd_en(cmd_en),
         .app_wr_en(wr_en), .app_cmd(cmd), .app_addr(app_addr), .app_wdata(app_wdata),
@@ -89,7 +128,7 @@ module primer_ddr3_test #(parameter integer INDEX_BITS = 10, parameter SAME_CLOC
         rd_valid <= read_delay == 1;
         if (read_delay != 0)
             read_delay <= read_delay - 1;
-        if (cmd_en) begin
+        if (accepted) begin
             app_slot = line_slot(app_line);
             // Reads ahead of the fetch port reach lines outside the model.
             if (!calibrated || !cmd_ready || (app_slot < 0 && cmd != 3'b001) ||
@@ -163,6 +202,11 @@ module primer_ddr3_test #(parameter integer INDEX_BITS = 10, parameter SAME_CLOC
                 d_copy = 1;
                 offset = p_addr[3:0] - 1'b1;
             end
+            // Request the adjacent line often enough to exercise
+            // direct copy completions and their following stores.
+            if (STREAM_BUFFER && d_pending && !p_write && p_size == 3 &&
+                !p_copy && !(&p_addr[5:4]) && d_copy && !d_write)
+                slot = line_slot(p_addr[24:4]) + 1;
             d_addr = {line_address(slot), offset};
             d_wdata = $urandom(seed);
         end
@@ -579,6 +623,12 @@ module primer_ddr3_test #(parameter integer INDEX_BITS = 10, parameter SAME_CLOC
         for (i = 0; i < LINES * 16; i = i + 1)
             if (model[i] !== ddr[i / 16][8 * (i % 16) +: 8])
                 $fatal(1, "DDR3 byte %0d holds %h, expected %h", i, ddr[i / 16][8 * (i % 16) +: 8], model[i]);
+        if (STREAM_BUFFER) begin
+            $display("L2 neighbors %0d, behind stores %0d, direct copies %0d, installs %0d",
+                     neighbors, behind, quick, installs);
+            if (!neighbors || !behind || !quick || !installs || !waits)
+                $fatal(1, "Missed a stream buffer path");
+        end
         if (copied < REQUESTS / 100)
             $fatal(1, "Only %0d saved lines were copied", copied);
         if (!(&copied_offsets))

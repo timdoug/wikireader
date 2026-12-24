@@ -646,6 +646,36 @@ board build. In the 256 MiB Verilator comparison, that pair took
 6.80 ms before and 6.31 ms after. The stream, rows, gzip, wc, sort
 and MD5 boot took 206,211,374 and 203,971,159 clocks respectively.
 
+### Reading through older stores
+
+The KV260 can now fill the read buffer from both resident lines of
+a 128-byte pair. L1 can use a word from it while stores to other
+addresses drain, and install a copy source on the clock it uses it.
+See the [cache design](../../../kv260/README.md#the-fabric) for the
+ordering checks. The new board build also pairs compares and branches.
+
+The first five rows give medians of three runs per build, with
+identical software, 3 GiB RAM, 128 KiB L1, 2 MiB L2 and a 190 MHz
+clock. Each stream invocation drops the warmup and reports its best
+of three samples. Each row-copy invocation reports the median of
+seven samples. The direct rows give ranges from two runs on each build
+with the same DRM benchmark. They measure the pixmap copy into the
+scanout buffer and exclude the time until the panel displays it.
+
+| Operation | Divider build | With pairing and cache changes |
+| --- | ---: | ---: |
+| 1 MiB memcpy | 1.559 ms | 1.189 ms |
+| 1 MiB memcpy+1 | 1.773 ms | 1.176 ms |
+| 1 MiB memmove+1 | 1.965 ms | 1.993 ms |
+| 1 MiB memset | 0.702 ms | 0.700 ms |
+| Both 940×620 RAM copies | 6.334 ms | 5.366 ms |
+| Direct 1024×768 | 2.851–2.883 ms | 2.284–2.294 ms |
+| Direct 940×620, x=40 | 2.256–2.266 ms | 2.345–2.358 ms |
+| Direct 940×620, x=41 | 2.814–2.829 ms | 2.425–2.442 ms |
+
+Alignment matters. Both long forward copies improved, but the
+overlapping move and the aligned 940-pixel direct copy got slower.
+
 ## Virtio block I/O
 
 Build `disk-bench.c` with the flags above. Run it from a writable ext4
