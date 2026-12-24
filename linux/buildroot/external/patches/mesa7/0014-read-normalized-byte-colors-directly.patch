@@ -1,0 +1,29 @@
+Subject: [PATCH] swrast: Read normalized RGBA8 bytes without a float round trip
+
+read_rgba_pixels adds IMAGE_CLAMP_BIT for byte output even if the
+renderbuffer already supplies normalized bytes. Let the existing row
+reader handle RGB and RGBA in that case. Require eight-bit RGB channels
+to retain the low-precision correction for shallow visuals. Keep other
+transfer operations and packing checks intact.
+
+diff --git a/src/mesa/swrast/s_readpix.c b/src/mesa/swrast/s_readpix.c
+--- a/src/mesa/swrast/s_readpix.c
++++ b/src/mesa/swrast/s_readpix.c
+@@ -204,6 +204,17 @@
+    ASSERT(x + width <= (GLint) rb->Width);
+    ASSERT(y + height <= (GLint) rb->Height);
+ 
++   /* The byte renderbuffer already returns normalized RGBA8.
++    * Clamping these channels to [0,1] and converting back to bytes
++    * is an identity. Keep adjust_colors for shallow visuals. */
++   if (transferOps == IMAGE_CLAMP_BIT && type == GL_UNSIGNED_BYTE &&
++       rb->DataType == GL_UNSIGNED_BYTE &&
++       rb->Format == MESA_FORMAT_RGBA8888 && rb->_BaseFormat == GL_RGBA &&
++       ctx->ReadBuffer->Visual.redBits == 8 &&
++       ctx->ReadBuffer->Visual.greenBits == 8 &&
++       ctx->ReadBuffer->Visual.blueBits == 8)
++      transferOps = 0;
++
+    /* check for things we can't handle here */
+    if (transferOps ||
+        packing->SwapBytes ||

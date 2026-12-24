@@ -1511,6 +1511,14 @@ of the unaligned output. The third call sets the green scale to zero
 to exercise a real color transfer. Look for both `GLX READ PASS` and
 `GLX COPY PASS`. The read times exclude drawing and verification.
 
+For an RGBA8 buffer, Mesa can return normalized RGB or RGBA bytes
+without converting through float just to clamp them. On the 190 MHz
+RTL model the RGB read went from 22.67 to 2.30 ms, and RGBA went
+from 23.72 to 1.08 ms. The green scale test still used the general
+path (25.29 and 24.81 ms). All four Gears poses matched in color
+and depth. Readback happens outside its timed animation loop, which
+ran at 36.865 and 36.924 FPS respectively over 12 frames.
+
 #### Direct scanout
 
 On the MMU KV260, `startx` requests `C33Scanout` from the modesetting
