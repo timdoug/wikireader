@@ -20,7 +20,7 @@ EMU_OBJS := $(addprefix build/sim/,$(addsuffix .o,$(EMU_MODULES)))
 EMU_JIT_OBJS := build/sim/c33_jit.o build/sim/c33_jit_enter.o
 SDL_CFLAGS = $(shell pkg-config --cflags sdl2)
 SDL_LIBS = $(shell pkg-config --libs sdl2)
-RTL := c33_core.sv
+RTL := c33_core.sv c33_float.sv
 SYSTEM_RTL := $(RTL) wikireader_lcdc.sv system_sim.sv
 PRIMER := boards/tang_primer_20k
 PRIMER_TOP := wikireader_primer20k
@@ -68,8 +68,8 @@ $(DECODE): gen_decode.py $(TABLES) | build
 build/reference: reference.c $(ORACLE) $(ORACLE_HEADERS) | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ reference.c $(ORACLE) $(LDFLAGS)
 
-$(C33_TEST_VVP): $(C33_TEST_CORE) c33_test.sv $(DECODE)
-	$(IVERILOG) -g2012 -Wall -Ibuild -s c33_test -Pc33_test.WIDE_FETCH=$(CORE_WIDE_FETCH) -o $@ $(C33_TEST_CORE) c33_test.sv
+$(C33_TEST_VVP): $(C33_TEST_CORE) c33_float.sv c33_test.sv $(DECODE)
+	$(IVERILOG) -g2012 -Wall -Ibuild -s c33_test -Pc33_test.WIDE_FETCH=$(CORE_WIDE_FETCH) -o $@ $(filter %.sv,$^)
 
 test: build/reference $(C33_TEST_VVP)
 	build/reference build/ram.bin > build/trace.txt
@@ -130,7 +130,7 @@ build/wremu-rtl: $(SYSTEM_RTL) $(DECODE) system_sim.cpp build/sim/main.o $(EMU_O
 
 # The extended core and the translation unit against the C model, in
 # lockstep: kv260/MMU.md, section 11.1.
-MMU_RTL := c33_core.sv c33_mmu.sv mmu_sim.sv
+MMU_RTL := $(RTL) c33_mmu.sv mmu_sim.sv
 MMU_ORACLE_OBJS := build/sim/c33.o build/sim/frontend.o build/sim/model.o
 MMU_STALL_SEEDS ?= 1 2 3 4
 MMU_LOCKSTEPS := build/mmu-lockstep build/mmu-lockstep-wide
@@ -159,7 +159,14 @@ build/c33-pixel.vvp: c33_core.sv c33_pixel_test.sv $(DECODE)
 build/c33-divrem.vvp: c33_core.sv c33_divrem_test.sv $(DECODE)
 	$(IVERILOG) -g2012 -Ibuild -s c33_divrem_test -o $@ c33_core.sv c33_divrem_test.sv
 
-test-mmu: $(MMU_LOCKSTEPS) build/mmu_test.elf build/mmu-tlb.vvp build/c33-pixel.vvp build/c33-divrem.vvp
+build/c33-float: c33_float.sv c33_float_test.cpp $(EMU)/src/c33_float.h Makefile | build
+	$(VERILATOR) --cc --exe --build -j $(VERILATOR_JOBS) --Mdir build/verilated-float \
+		--top-module c33_float --prefix Vc33Float -CFLAGS "-I$(abspath $(EMU)/src)" \
+		-o $(abspath $@) c33_float.sv $(abspath c33_float_test.cpp)
+
+test-mmu: $(MMU_LOCKSTEPS) build/mmu_test.elf build/mmu-tlb.vvp \
+		build/c33-pixel.vvp build/c33-divrem.vvp build/c33-float
+	build/c33-float
 	$(VVP) build/mmu-tlb.vvp
 	$(VVP) build/c33-pixel.vvp
 	$(VVP) build/c33-divrem.vvp

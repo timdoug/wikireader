@@ -702,6 +702,60 @@ static void test_divrem(void)
 	check("divremu.w returns the unsigned quotient and the remainder in ALR", ok);
 }
 
+static void test_binary32(void)
+{
+	if (!(getauxval(AT_HWCAP) & 64))
+		return;
+
+	/* Compare the bits directly. A floating-point reference compiled
+	 * here might use the same instructions as the operation under test. */
+	static const struct {
+		uint32_t x, y, sum, diff, product, quotient;
+	} pairs[] = {
+		{0x40400000, 0x40000000, 0x40a00000, 0x3f800000, 0x40c00000, 0x3fc00000},
+		{0x3f800000, 0x40400000, 0x40800000, 0xc0000000, 0x40400000, 0x3eaaaaab},
+		{0x80000000, 0, 0, 0x80000000, 0x80000000, 0x7fffffff},
+		{0x800000, 0x40000000, 0x40000000, 0xc0000000, 0x1000000, 0x400000},
+		{1, 1, 2, 0, 0, 0x3f800000},
+		{0x3f800001, 0x33800000, 0x3f800002, 0x3f800000, 0x33800001, 0x4b800001},
+		{0x7fc00001, 0xff800002, 0xffc00002, 0xffc00002, 0xffc00002, 0xffc00002},
+	};
+#define BINARY32(word, field) do { \
+		register uint32_t a __asm__("r6") = pairs[i].x; \
+		register uint32_t b __asm__("r7") = pairs[i].y; \
+		__asm__ volatile (".short " #word : "+r" (a) : "r" (b)); \
+		ok &= a == pairs[i].field; \
+	} while (0)
+	int ok = 1;
+	for (unsigned i = 0; i < sizeof pairs / sizeof *pairs; ++i) {
+		BINARY32(0x0076, sum);
+		BINARY32(0x0176, diff);
+		BINARY32(0x0276, product);
+		BINARY32(0x0376, quotient);
+	}
+#undef BINARY32
+	check("binary32 arithmetic rounds, preserves subnormals and quiets NaNs", ok);
+
+	static const struct {
+		uint32_t integer, real, truncated;
+	} conversions[] = {
+		{0x01000001, 0x4b800000, 0x01000000},
+		{0x01000003, 0x4b800002, 0x01000004},
+		{0x80000000, 0xcf000000, 0x80000000},
+		{0x7fffffff, 0x4f000000, 0x7fffffff},
+		{-17u, 0xc1880000, -17u},
+	};
+	ok = 1;
+	for (unsigned i = 0; i < sizeof conversions / sizeof *conversions; ++i) {
+		register uint32_t a __asm__("r6") = conversions[i].integer;
+		__asm__ volatile (".short 0x0126" : "+r" (a));
+		ok &= a == conversions[i].real;
+		__asm__ volatile (".short 0x0136" : "+r" (a));
+		ok &= a == conversions[i].truncated;
+	}
+	check("binary32 signed integer conversions round and saturate", ok);
+}
+
 static uint32_t *fill_line(uint32_t *base, uint32_t value)
 {
 	register uint32_t *dst __asm__("r6") = base;
@@ -932,6 +986,7 @@ int main(int argc, char **argv)
 	test_align();
 	test_pixels();
 	test_divrem();
+	test_binary32();
 	test_fill();
 	test_copy_line();
 	test_copy_unaligned();

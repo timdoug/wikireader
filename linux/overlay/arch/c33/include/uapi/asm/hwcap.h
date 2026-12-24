@@ -9,5 +9,6 @@
 #define HWCAP_C33_COPYU	(1U << 3)
 #define HWCAP_C33_PIXEL	(1U << 4)
 #define HWCAP_C33_DIVREM	(1U << 5)
+#define HWCAP_C33_BINARY32	(1U << 6)
 
 #endif

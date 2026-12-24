@@ -88,7 +88,7 @@ RTL_CPU := $(BUILD)/wremu-kv260-rtl
 RTL_CPU_OBJ := $(BUILD)/rtl-cpu
 RTL_CPU_OBJS := $(addprefix $(RTL_CPU_OBJ)/,$(addsuffix .o,kv260 c33linux c33 frontend mem elf uart \
 	itc cmu timer wdt model virtio-virtio virtio-blk virtio-net virtio-input virtio-rng))
-RTL_CPU_RTL := c33_core.sv c33_mmu.sv mmu_sim.sv
+RTL_CPU_RTL := c33_core.sv c33_float.sv c33_mmu.sv mmu_sim.sv
 
 $(RTL_CPU_OBJ):
 	mkdir -p $@
@@ -123,7 +123,7 @@ LINUX_TEST := $(BUILD)/linux-test
 LINUX_TRAIN := $(BUILD)/linux-test-train
 LINUX_PGO := $(BUILD)/linux-test-pgo
 LINUX_PROFILE := $(BUILD)/linux.profdata
-LINUX_RTL := c33_core.sv c33_mmu.sv wikireader_timer16.sv \
+LINUX_RTL := c33_core.sv c33_float.sv c33_mmu.sv wikireader_timer16.sv \
 	wikireader_itc.sv wikireader_reg_ram.sv boards/tang_primer_20k/ddr3_cache.sv
 LINUX_KV260_RTL := rtl/kv260_l2.sv rtl/kv260_linux_console.sv rtl/kv260_linux_io.sv rtl/kv260_c33_linux.sv
 LINUX_C_OBJS := $(addprefix $(RTL_CPU_OBJ)/virtio-,$(addsuffix .o,virtio blk net input rng)) \

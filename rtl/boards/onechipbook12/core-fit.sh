@@ -12,7 +12,7 @@ out=/private/tmp/q11/work/core-fit
 make -s -C "$rtl" build/c33_decode.svh
 rm -rf "$out"
 mkdir -p "$out"
-cp "$rtl/c33_core.sv" "$rtl/build/c33_decode.svh" \
+cp "$rtl/c33_core.sv" "$rtl/c33_float.sv" "$rtl/build/c33_decode.svh" \
    "$here/core_fit.v" "$here/core_fit.sdc" "$here/core_fit.tcl" "$out/"
 
 limactl shell --workdir "$out" "$vm" -- sh -c \

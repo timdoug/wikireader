@@ -20,7 +20,7 @@
 #define ELF_HWCAP ((c33_read_sreg(C33_SREG_CPUID) >> 16) & \
 		   (HWCAP_C33_ALIGN | HWCAP_C33_FILL | \
 		    HWCAP_C33_COPY | HWCAP_C33_COPYU | HWCAP_C33_PIXEL | \
-		    HWCAP_C33_DIVREM))
+		    HWCAP_C33_DIVREM | HWCAP_C33_BINARY32))
 #else
 #define ELF_HWCAP 0
 #endif

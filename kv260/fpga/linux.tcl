@@ -33,7 +33,7 @@ set_property board_part xilinx.com:kv260_som:part0:1.4 [current_project]
 
 set sources {}
 foreach f {
-    c33_core.sv c33_mmu.sv wikireader_timer16.sv wikireader_itc.sv
+    c33_core.sv c33_float.sv c33_mmu.sv wikireader_timer16.sv wikireader_itc.sv
     wikireader_reg_ram.sv
     boards/tang_primer_20k/ddr3_cache.sv
 } {

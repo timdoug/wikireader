@@ -406,14 +406,14 @@ down from 1,510 LUTs and 1,104 registers with all six channels.
 ### CPU and timer clocks
 
 In the C33 guest, `cat /proc/cpuinfo` shows the core and timer rates
-separately. With the 190 MHz bitstream and the MMU kernel it prints
-these fields.
+separately. A 190 MHz core with all seven extensions and the MMU
+kernel reports the following fields.
 
 ```text
 machine         : C33 on AMD Kria KV260
 cpu model       : C33 extended
 MMU             : Sv32
-features        : align1 align2 align3 fill.w copy.w copyu.w blend565 addsat.b divremu.w
+features        : align1 align2 align3 fill.w copy.w copyu.w blend565 addsat.b divremu.w fadd.s fsub.s fmul.s fdiv.s itof.s ftoi.s
 clock           : 190.00 MHz
 timer clock     : 60.00 MHz
 BogoMIPS        : 120.00

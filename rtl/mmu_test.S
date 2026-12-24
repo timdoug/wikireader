@@ -680,6 +680,35 @@ u_data:
 1:	ld.w	%r6,%alr
 	.short	0xc000,0x07c6		/* prefixed form is undefined */
 
+	/* Binary32 operations use the ordinary GPR bypasses. Exercise
+	   dependencies on both load ports, exact cancellation, subnormal
+	   inputs and outputs, signed conversion and a delayed divide. */
+	xld.w	%r6,0x40400000
+	xld.w	%r7,0x40000000
+	.short	0x0076			/* fadd.s %r6,%r7 */
+	.short	0x0267			/* fmul.s %r7,%r6 */
+	.short	0x0166			/* fsub.s %r6,%r6 */
+	.short	0x0367			/* fdiv.s %r7,%r6 */
+	.short	0x0137			/* ftoi.s %r7 */
+	.short	0x0127			/* itof.s %r7 */
+	xld.w	%r6,0x00800000
+	ld.w	[%r5],%r6
+	ld.w	%r7,[%r5]
+	.short	0x0077
+	ld.w	%r6,[%r5]
+	.short	0x0167
+	xld.w	%r6,1
+	.short	0x0276
+	xld.w	%r4,-17
+	.short	0x0124
+	xld.w	%r6,3
+	jp.d	1f
+	.short	0x0364			/* fdiv.s %r4,%r6 */
+1:	.short	0x0134
+	ld.w	[%r5],%r4
+	.short	0xc000,0x0067
+	.short	0xc000,0x0137
+
 	/* Compare and branch together and across fetches. Keep the flags
 	   visible after the branch, including overflow, and use both
 	   register ports immediately after loads. */

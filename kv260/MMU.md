@@ -71,8 +71,9 @@ to user programs through `AT_HWCAP`.
 - Every new instruction uses an encoding that's unassigned on all C33
   cores (PE, STD and ADV). The 546 original encodings were checked
   against `c33-epson-elf-objdump`. The binutils test in
-  `host-tools/toolchain-c33/tests/align.py` checks all 576 alignment,
-  line, pixel and division encodings with and without the MMU ELF flag.
+  `host-tools/toolchain-c33/tests/align.py` checks all 736 alignment,
+  line, pixel, division and binary32 encodings with and without the
+  MMU ELF flag.
 - The new special registers use numbers the PE does not implement. Numbers
   4-7 and 9 are the ADV core's LCO, LSA, LEA, SOR and DP; 12 is
   unassigned; 13 and 14 are already named `%usp` and `%ssp` in binutils.
@@ -595,8 +596,7 @@ any address calculations that might use a multiply.
 ### 8.7 Unsigned division
 
 Bit 21 of `%cpuid` advertises `divremu.w`. Linux exposes it as bit 5 of
-`AT_HWCAP` (`HWCAP_C33_DIVREM`). With all six optional features, core
-zero reads `0x003f0000`.
+`AT_HWCAP` (`HWCAP_C33_DIVREM`).
 
 | Instruction | Encoding | Allowed divisors |
 | --- | --- | --- |
@@ -612,6 +612,40 @@ PSR, AHR and the load-linked reservation are preserved.
 The instruction works in both privilege modes. An `ext` prefix makes
 it undefined. It can occupy a delay slot. Read ALR before executing a
 multiply or another divide if the remainder is needed.
+
+### 8.8 Single-precision arithmetic
+
+Bit 22 of `%cpuid` advertises the six binary32 instructions together.
+Linux exposes them as bit 6 of `AT_HWCAP` (`HWCAP_C33_BINARY32`).
+Core zero with all seven optional features reads `0x007f0000`.
+
+| Instruction | Encoding | New value of `%rd` |
+| --- | --- | --- |
+| `fadd.s %rd,%rs` | `0x0000 \| rs << 4 \| rd` | `rd + rs` |
+| `fsub.s %rd,%rs` | `0x0100 \| rs << 4 \| rd` | `rd - rs` |
+| `fmul.s %rd,%rs` | `0x0200 \| rs << 4 \| rd` | `rd * rs` |
+| `fdiv.s %rd,%rs` | `0x0300 \| rs << 4 \| rd` | `rd / rs` |
+| `itof.s %rd` | `0x0120 \| rd` | Signed 32-bit integer to binary32 |
+| `ftoi.s %rd` | `0x0130 \| rd` | Binary32 to signed 32-bit integer |
+
+Any general register can be the destination. The second operand is
+`%r6` or `%r7`. Both operands are read before writeback, even if the
+registers coincide. The instructions work in both privilege modes
+and in delay slots. They preserve PSR, AHR, ALR and the load-linked
+reservation. A prefix makes them undefined. The operands and result
+use ordinary general registers, so context switches and signal frames
+don't need extra state.
+
+Arithmetic and integer-to-float conversion round to nearest with ties
+to even, including subnormal results. Overflow gives signed infinity.
+The first signaling NaN wins, otherwise the first quiet NaN wins.
+The result keeps its sign and payload with the quiet bit set. Subtraction
+doesn't negate a NaN. Other invalid operations, including zero divided
+by zero and infinity multiplied by zero, produce `0x7fffffff`.
+`ftoi.s` truncates toward zero. Results outside the signed range,
+infinities and NaNs saturate to `INT32_MIN` or `INT32_MAX` according
+to the input sign bit. These rules match the C33 libgcc helpers.
+The instructions don't generate floating-point traps or status flags.
 
 ## 9. Software
 

@@ -166,7 +166,8 @@ static void test_pe_mode(void)
 
 	static const uint16_t new_words[] = {
 		SCW(1, 2), TLBI_VA(1), TLBI_ALL, FENCE, 0x0310u,
-		0x0412u, 0x0674u, 0x07f3u, 0x07c6u, 0x07eeu
+		0x0412u, 0x0674u, 0x07f3u, 0x07c6u, 0x07eeu,
+		0x0066u, 0x0176u, 0x0266u, 0x0376u, 0x0126u, 0x0136u
 	};
 	for (unsigned i = 0; i < sizeof new_words / sizeof new_words[0]; i++) {
 		setup(false);
@@ -604,7 +605,7 @@ static void test_align(void)
 	setup(true);
 	put16(KCODE, LD_R_SREG(1, SR_CPUID));
 	step(1);
-	check("CPUID reports all six extensions and core 0", c.r[1], 63u << 16);
+	check("CPUID reports all seven extensions and core 0", c.r[1], 127u << 16);
 
 	/* Include aliased operands, both ends of the register file and
 	 * nonzero flags. Use bytes as a reference, independent of shifts. */
@@ -834,6 +835,52 @@ static void test_pixels(void)
 	check("all 64 pixel encodings in user mode", mismatches, 0);
 }
 
+static void test_binary32(void)
+{
+	static const struct {
+		uint16_t base;
+		uint32_t left, answer, same;
+	} cases[] = {
+		/* 3.0 op 2.0, or 2.0 op 2.0 if rd aliases rs */
+		{0x0060, 0x40400000, 0x40a00000, 0x40800000},
+		{0x0160, 0x40400000, 0x3f800000, 0},
+		{0x0260, 0x40400000, 0x40c00000, 0x40800000},
+		{0x0360, 0x40400000, 0x3fc00000, 0x3f800000},
+		{0x0120, -7u, 0xc0e00000, 0},
+		{0x0130, 0xc0f00000, -7u, 0},
+	};
+	unsigned mismatches = 0;
+	printf("\nbinary32 arithmetic\n");
+	for (unsigned i = 0; i < sizeof cases / sizeof *cases; ++i) {
+		for (unsigned j = 0; j < (i < 4 ? 32u : 16u); ++j) {
+			unsigned rd = j & 15, rs = 6 + (j >> 4);
+			user_insn(cases[i].base | j);
+			c.r[rs] = 0x40000000;
+			c.r[rd] = cases[i].left;
+			if (i < 4)
+				c.r[rs] = 0x40000000;
+			c.sr[SR_PSR] |= PSR_Z | PSR_V;
+			c.sr[SR_AHR] = 0xa55a1234;
+			c.sr[SR_ALR] = 0xabcd4321;
+			c.resv_valid = true;
+			c.resv_line = 0x3000;
+			uint32_t psr = c.sr[SR_PSR];
+			uint32_t answer = i < 4 && rs == rd ? cases[i].same : cases[i].answer;
+			step(1);
+			if (c.r[rd] != answer || (rd != rs && c.r[rs] != 0x40000000) ||
+			    c.sr[SR_ALR] != 0xabcd4321 || c.sr[SR_AHR] != 0xa55a1234 ||
+			    c.sr[SR_PSR] != psr || !c.resv_valid || c.resv_line != 0x3000 ||
+			    c.pc != UVA(PG_CODE) + 2)
+				++mismatches;
+		}
+		user_insn(0xc000);
+		put16(UPA(PG_CODE) + 2, cases[i].base);
+		step(2);
+		check("prefixed binary32 instruction is undefined", c.pc, handler(3));
+	}
+	check("all 160 binary32 encodings in user mode", mismatches, 0);
+}
+
 static void test_divrem(void)
 {
 	printf("\nunsigned division\n");
@@ -894,6 +941,7 @@ int main(void)
 	test_copy_unaligned();
 	test_pixels();
 	test_divrem();
+	test_binary32();
 	test_double_fault();
 	test_misaligned();
 	printf("\n%s (%d failures)\n", fails ? "FAILED" : "all passed", fails);
