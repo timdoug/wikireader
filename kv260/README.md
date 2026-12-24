@@ -1017,6 +1017,14 @@ Both new runs restored every view, with matching hashes for all
 21 samples including the initial load. Rebuild all of Dillo after
 applying this patch because the image buffer object has grown.
 
+In the 190 MHz RTL model, median paint time for three Page Downs
+fell from 42.89 to 12.93 ms at width 400, and from 50.04 to 17.74 ms
+at width 703. The old build failed the pixel check on Home at 703,
+so its run ended there. The cached build took 14.63 and 19.00 ms at
+widths 581 and 858. It restored the original pixels at all four widths
+and matched all 21 hashes from the emulator. The initial load changed
+little, from 2.03 to 1.99 s.
+
 A separate test in the 190 MHz RTL model drew the same 192×192 RGB
 image into an X drawable. The first draw including `XSync` rose from
 9.18 to 10.28 ms. The next 22 draws with one final `XSync` averaged
