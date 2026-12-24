@@ -372,9 +372,10 @@ module primer_ddr3_test #(parameter integer INDEX_BITS = 10, parameter SAME_CLOC
     endtask
 
     // Present the second load before the first completes. The byte model
-    // checks both answers. A request for a different tag at the same
+    // checks both answers. A resident line at another index can
+    // use the fetch port. A request for a different tag at the same
     // index must read the RAM again after the fill.
-    task automatic fill_pair(input [24:0] first, input [24:0] second, input same_line);
+    task automatic fill_pair(input [24:0] first, input [24:0] second, input immediate_reply);
         begin
             @(negedge clk);
             d_req = 1;
@@ -386,14 +387,58 @@ module primer_ddr3_test #(parameter integer INDEX_BITS = 10, parameter SAME_CLOC
             d_addr = second;
             d_size = 0;
             do @(posedge clk); while (!d_ready);
-            if (!dut.fill_write || !d_valid || !d_store_busy)
+            if (!dut.fill_write || !d_valid || d_store_busy)
                 $fatal(1, "Expected load acceptance during fill at %h", first);
             @(negedge clk);
             d_req = 0;
             @(posedge clk);
-            if (d_ready !== same_line)
+            if (d_ready !== immediate_reply)
                 $fatal(1, "Unexpected forwarding for %h after %h", second, first);
             while (!d_ready) @(posedge clk);
+        end
+    endtask
+
+    // Write a hot line, the newly filled line itself, or a different
+    // tag at its index. Check the two addresses against the byte model.
+    task automatic fill_store(input [4:0] src, input [4:0] dst, input hit);
+        begin
+            @(negedge clk);
+            d_req = 1;
+            d_addr = {line_address(src), 4'd0};
+            d_size = 3;
+            d_write = 0;
+            d_copy = 0;
+            do @(posedge clk); while (!d_valid);
+            @(negedge clk);
+            d_addr = {line_address(dst), 4'd0};
+            d_write = 1;
+            d_copy = src != dst;
+            if (!d_copy) begin
+                d_size = 2;
+                d_wdata = ~ddr[src][31:0];
+            end
+            do @(posedge clk); while (!d_ready);
+            if (!dut.fill_write || !d_valid)
+                $fatal(1, "Missed store on data fill from %d to %d", src, dst);
+            @(negedge clk);
+            d_req = 0;
+            d_write = 0;
+            d_copy = 0;
+            @(posedge clk);
+            if (!d_store_ready || dut.store_commit !== hit)
+                $fatal(1, "Wrong post-fill store from %d to %d", src, dst);
+            for (integer n = 0; n < 2; n++) begin
+                @(negedge clk);
+                d_req = 1;
+                d_size = 2;
+                d_addr = {line_address(n == 0 ? src : dst), 4'd0};
+                do @(posedge clk); while (!d_valid);
+                @(negedge clk);
+                d_req = 0;
+                do @(posedge clk); while (!d_ready);
+            end
+            @(negedge clk);
+            wait (!dut.cpu_busy && !dut.store_pending);
         end
     endtask
 
@@ -499,6 +544,12 @@ module primer_ddr3_test #(parameter integer INDEX_BITS = 10, parameter SAME_CLOC
                 $fatal(1, "Reverse read ahead crossed a 128-byte boundary");
             copy_then_load(0, 0);
             copy_then_load(1, 1);
+            fill_pair({line_address(26), 4'd0}, {line_address(11), 4'd5}, 1);
+            $display("Hot load after refill used the other RAM port");
+            fill_store(24, 9, 1);
+            fill_store(25, 25, 1);
+            fill_store(20, 4, 0);
+            $display("Stores during data fill matched on hits, misses and index collisions");
             $display("Concurrent copy, load and fetch and index collisions matched");
             $display("Descending read ahead and lower boundary matched");
             $display("Back-to-back loads during demand and prefetched fills matched");

@@ -1531,6 +1531,22 @@ In Verilator, booting with 256 MiB, running one iteration and powering
 off went from 109,671,366 to 106,794,810 clocks. Checksums and line
 counts matched on the board and in simulation.
 
+The single-clock KV260 cache can start the next data lookup while it
+installs a demand fill. For example, `copy.w` can submit its destination
+store on the same edge that returns its source. A second copy of the L1
+tags provides the extra read port. A load borrows the instruction data
+port, which can cost a fetch retry. If the indices match, the cache
+forwards data from the incoming line or retries a load of a different
+line. A store to that index checks the incoming tag directly. These
+paths avoid relying on the result of a block RAM read during a write
+to the same row. The dual-clock Primer builds keep the shared tags.
+
+The 190 MHz route used 12,249 LUTs, 6,236 registers, 72.5 block RAMs
+(four extra), 64 UltraRAMs and 28 DSPs. It met setup by 0.136 ns and
+hold by 0.014 ns across 37,412 endpoints with all 31,979 routable nets
+routed. On the board an overlapping 1 MiB move fell from 2.30–2.31 ms
+to 1.98–1.99 ms. See the [copy measurements](../linux/musl/bench/README.md#overlapping-l1-refills).
+
 The 190 MHz board build at `920a4dd2` lets a load use the other L1
 RAM port while a copy writes its destination. A fetch can reuse the
 previously read instruction word if its index and tag still match.

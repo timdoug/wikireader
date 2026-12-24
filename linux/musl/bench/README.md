@@ -578,6 +578,27 @@ larger cache. The 1024×768 tile fill stayed near 5.36 ms. The board
 also passed the guard-page copy, MMU and musl tests, a 1,152 MiB tmpfs
 test spanning both memory zones and the 2,944 MiB page test.
 
+### Overlapping L1 refills
+
+On the 190 MHz KV260, with the 2 MiB L2, paired prefixes across fetch
+boundaries and the same Linux image, these are the ranges from two
+runs of each board build. The direct presents use RGB565.
+
+| Operation | Before | With a data lookup during refill |
+| --- | ---: | ---: |
+| 1 MiB memcpy | 1.902 ms | 1.859 ms |
+| 1 MiB memcpy+1 | 1.989 ms | 1.881 ms |
+| 1 MiB memmove+1 | 2.303–2.315 ms | 1.983–1.989 ms |
+| 1 MiB memset | 0.702 ms | 0.702 ms |
+| Direct 1024×768 | 3.370–3.403 ms | 3.301–3.322 ms |
+| Direct 940×620, x=40 | 2.644–2.648 ms | 2.576–2.588 ms |
+| Direct 940×620, x=41 | 3.061–3.065 ms | 2.927–2.934 ms |
+
+In separate 256 MiB Verilator boots the same change took the three
+copies from 1.974, 1.990 and 2.329 ms to 1.927, 1.885 and 1.993 ms.
+The two ordinary RAM copies in `rows-bench` together took 6.881 ms
+before and 6.677 ms after. These exclude X11 and display latency.
+
 ## Virtio block I/O
 
 Build `disk-bench.c` with the flags above. Run it from a writable ext4

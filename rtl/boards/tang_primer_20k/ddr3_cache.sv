@@ -154,10 +154,13 @@ module primer_ddr3_cache #(
     reg i_req_q;
     reg [LINE_BITS+3:0] i_addr_q;
     wire [TAG_BITS:0] a_tag, b_tag;
-    // When a copy writes through B, use A for the following load.
-    // Replay a load from the store index after the write on B.
-    wire borrow = DATA_PREFETCH && b_store_check && b_copy && !b_window;
-    wire collision = borrow && b_addr[INDEX_BITS+3:4] == d_addr[INDEX_BITS+3:4];
+    // When a copy or data fill writes through B, use A for the next
+    // load. Replay an index collision unless the fill supplies the data.
+    wire fill_write = engine == E_WRITE;
+    wire forwarding = FAST_FILL && fill_write && fill_for_data;
+    wire borrow = (DATA_PREFETCH && b_store_check && b_copy && !b_window) || forwarding;
+    wire collision = borrow && (forwarding ? fill_index : b_addr[INDEX_BITS+3:4]) ==
+                              d_addr[INDEX_BITS+3:4];
     wire [INDEX_BITS-1:0] a_data_addr = borrow ? d_addr[INDEX_BITS+3:4] : i_addr[INDEX_BITS+3:4];
     reg from_a;
     wire [127:0] a_line, b_ram_data;
@@ -203,7 +206,6 @@ module primer_ddr3_cache #(
     wire [15:0] byte_enable = b_window ? window_lanes : b_size == 3 ? 16'hffff :
                               {12'b0, store_lanes} << {b_addr[3:2], 2'b0};
     wire store_commit;
-    wire fill_write = engine == E_WRITE;
     wire b_tag_we = fill_write || engine == E_CLEAR;
     wire [TAG_BITS:0] b_tag_din = engine == E_CLEAR ? {(TAG_BITS+1){1'b0}} :
                                   {1'b1, fill_line[LINE_BITS-1:INDEX_BITS]};
@@ -218,10 +220,24 @@ module primer_ddr3_cache #(
             .b_dout(b_ram_data[16*half +: 16])
         );
     end endgenerate
+    wire [TAG_BITS:0] tag_port;
     primer_dpram #(.ADDR_BITS(INDEX_BITS), .WIDTH(TAG_BITS + 1), .GOWIN_RAM(GOWIN_RAM)) tags (
         .clk(cpu_clk), .a_addr(i_addr[INDEX_BITS+3:4]), .a_dout(a_tag),
-        .b_we({2{b_tag_we}}), .b_addr(b_tag_addr), .b_din(b_tag_din), .b_dout(b_tag)
+        .b_we({2{b_tag_we}}), .b_addr(b_tag_addr), .b_din(b_tag_din), .b_dout(tag_port)
     );
+    // A copy can submit its store on the edge that returns its source.
+    // Both original tag ports are busy with fetch and refill then.
+    // A second tag RAM supplies a read port for the destination.
+    if (FAST_FILL) begin : data_tags
+        wire [INDEX_BITS-1:0] lookup = engine == E_PROBE ? next_line[INDEX_BITS-1:0] :
+                                       b_relook ? b_addr[INDEX_BITS+3:4] : d_addr[INDEX_BITS+3:4];
+        primer_dpram #(.ADDR_BITS(INDEX_BITS), .WIDTH(TAG_BITS + 1), .GOWIN_RAM(GOWIN_RAM)) tags_d (
+            .clk(cpu_clk), .a_addr(lookup), .a_dout(b_tag),
+            .b_we({2{b_tag_we}}), .b_addr(b_tag_addr), .b_din(b_tag_din), .b_dout()
+        );
+    end else begin : shared_tags
+        assign b_tag = tag_port;
+    end
 
     // ------------------------------------------------------------------
     // Lookups
@@ -244,22 +260,26 @@ module primer_ddr3_cache #(
                      victim_hit ? victim_data[upper_bit +: 16] : i_port[31:16];
     wire a_miss = i_req_q && !a_hit && !a_filling && !victim_hit;
 
-    wire b_filling = fill_pending && b_addr[INDEX_BITS+3:4] == fill_index;
+    reg load_lookup, b_first, store_hit_q;
+    // On a write immediately following a data fill, use the installed
+    // tag for the colliding index. The RAM output there is unspecified.
+    wire after_fill = FAST_FILL && engine == E_SETTLE && fill_for_data && b_write && b_first;
+    wire fill_index_match = b_addr[INDEX_BITS+3:4] == fill_index;
+    wire b_filling = fill_pending && fill_index_match && !after_fill;
     // A load gets one check per tag lookup. A miss issues another lookup
     // after the fill. Only a store can stall in B_CHECK and need a saved hit.
-    reg load_lookup, b_first, store_hit_q;
     wire tag_hit = b_tag[TAG_BITS] && b_tag[TAG_BITS-1:0] == b_addr[LINE_BITS+3:INDEX_BITS+4];
+    wire store_hit = after_fill && fill_index_match ? b_line == fill_line : tag_hit;
     wire b_checking = b_pending && b_state == B_CHECK;
     wire store_accept;
     wire load_done = load_lookup && tag_hit && !b_filling;
     wire store_done = b_checking && b_write && !b_filling && store_accept;
-    assign store_commit = store_done && (b_first ? tag_hit : store_hit_q);
+    assign store_commit = store_done && (b_first ? store_hit : store_hit_q);
     // On one clock the load can use the response immediately. With
     // FAST_FILL the victim was saved on the miss, so the same cycle
-    // writes the line and accepts a following load. A second load from
+    // writes the line and accepts the next request. A second load from
     // this line can still use the fill data in E_SETTLE.
     wire [127:0] load_data = DATA_PREFETCH ? fill_data : mailbox_rdata;
-    wire forwarding = FAST_FILL && fill_write && fill_for_data;
     wire follow_hit = d_addr[LINE_BITS+3:4] == fill_line;
     reg next_word;
     wire load_forward = FAST_FILL ? forwarding || next_word :
@@ -288,7 +308,7 @@ module primer_ddr3_cache #(
     assign d_rdata = b_word >> {b_addr[1:0], 3'b0};
     // A store writes its line on the edge after the lookup. Only
     // a copy can free up the other port for a concurrent load.
-    assign d_store_busy = cpu_reset || engine == E_CLAIM || engine_owns_port;
+    assign d_store_busy = cpu_reset || engine == E_CLAIM || (engine_owns_port && !forwarding);
     assign d_busy = cpu_reset || engine == E_CLAIM || (engine_owns_port && !forwarding) || (b_store_check && !borrow);
 
     // ------------------------------------------------------------------
@@ -357,7 +377,10 @@ module primer_ddr3_cache #(
     // The data port asks for a fill after a load misses. A request held
     // behind the engine releases the port and looks again afterwards.
     wire b_load_miss = b_checking && !b_write && !load_done;
-    wire b_start_fill = b_load_miss && !fill_pending;
+    // A load on A can miss during E_SETTLE. Start that fill directly
+    // while the instruction port waits for the prior write to settle.
+    wire b_start_fill = b_load_miss && (!fill_pending ||
+                          (FAST_FILL && engine == E_SETTLE && fill_for_data));
     wire a_start_fill = a_miss && !fill_pending && !b_start_fill;
     wire ahead_match = ahead_state != P_NONE && !ahead_cancelled && ahead_line == i_addr_q[LINE_BITS+3:4];
     wire data_ahead = DATA_PREFETCH && ahead_state != P_NONE && !ahead_cancelled && ahead_line == b_line;
@@ -414,10 +437,10 @@ module primer_ddr3_cache #(
 
             // Data port
             b_first <= d_valid || b_relook;
-            load_lookup <= d_valid ? !d_write && !forwarding && !collision : b_relook && !b_write;
-            next_word <= d_valid && forwarding && follow_hit;
+            load_lookup <= d_valid ? !d_write && !collision : b_relook && !b_write;
+            next_word <= d_valid && !d_write && forwarding && follow_hit;
             if (b_first)
-                store_hit_q <= tag_hit;
+                store_hit_q <= store_hit;
             // A valid request arrives only when the previous one has
             // completed. Sample the bus into an available slot without
             // routing the late translation and exception decision to
@@ -432,10 +455,10 @@ module primer_ddr3_cache #(
             end
             if (d_valid) begin
                 b_pending <= 1;
-                // E_WRITE used the RAM port. Replay a different line
-                // instead of checking the victim's tag. Also replay
-                // loads that would read the row being written on B.
-                b_state <= forwarding ? (follow_hit ? B_FILL : B_RELOOK) :
+                // A read from the returning line can use the buffered
+                // data again. Replay a load on A if it would read the
+                // same index that port B is updating.
+                b_state <= forwarding && follow_hit && !d_write ? B_FILL :
                            collision && !d_write ? B_RELOOK : B_CHECK;
             end else if (d_ready) begin
                 b_pending <= 0;
@@ -457,7 +480,8 @@ module primer_ddr3_cache #(
 
             // Fill engine
             case (engine)
-                E_IDLE: begin
+                E_IDLE, E_SETTLE: begin
+                    engine <= E_IDLE;
                     fill_from_ahead <= 0;
                     if (b_start_fill) begin
                         // A load miss and a store can't share this port.
@@ -506,7 +530,6 @@ module primer_ddr3_cache #(
                         engine <= PREFETCH ? E_PROBE : E_SETTLE;
                     end
                 end
-                E_SETTLE: engine <= E_IDLE;
                 E_PROBE: engine <= E_PROBED;
                 E_PROBED: engine <= E_IDLE;
                 default: begin
