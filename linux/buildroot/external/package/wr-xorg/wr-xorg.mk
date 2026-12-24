@@ -38,8 +38,9 @@ endif
 
 # The extensions are off because the programs on the desktop never call
 # them. DRI2 is off too: in the modesetting driver of 26.1, the DRI2 code
-# compiles only with glamor, which needs OpenGL. On the KV260, Composite
-# supplies backing store for Fluxbox frames. Keep it off on the one-bit
+# compiles only with glamor, which needs OpenGL. On the KV260, MIT-SHM
+# lets clients such as Mesa share an image with Xorg. Composite
+# supplies backing store for Fluxbox frames. Keep both off on the one-bit
 # panel through patch 0008. The additional 32-bit visual can exhaust the
 # WikiReader's RAM. Without pciaccess, drivers would call a removed API.
 # Record, DBE, client IDs and XFree86-VidMode are always built, since meson
@@ -51,7 +52,7 @@ endif
 ifeq ($(BR2_PACKAGE_WR_XORG),y)
 XSERVER_XORG_SERVER_CONF_OPTS += \
 	-Dxres=false -Dxv=false -Dxvmc=false -Dscreensaver=false \
-	-Ddpms=false -Dxace=false -Dmitshm=false \
+	-Ddpms=false -Dxace=false -Dmitshm=$(if $(BR2_c33_mmu),true,false) \
 	-Dxdmcp=false -Dxdm-auth-1=false \
 	-Dxselinux=false -Dxcsecurity=false -Dxinerama=false \
 	-Dcomposite=$(if $(BR2_c33_mmu),true,false) -Ddga=false \

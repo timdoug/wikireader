@@ -27,6 +27,14 @@ if [ "$target" = c33mmu-linux-musl ]; then
     "${tool}gcc" --sysroot="$staging" -O2 -Wall -Wextra -Werror \
         "$root/linux/x11/browser-bench.c" -L"$staging/usr/lib" \
         -Wl,-rpath-link,"$staging/usr/lib" -lXdamage -lXtst -lX11 -o "$out/browser-bench"
+    "${tool}gcc" --sysroot="$staging" -O2 -Wall -Wextra -Werror \
+        "$root/linux/x11/shm-bench.c" -L"$staging/usr/lib" \
+        -Wl,-rpath-link,"$staging/usr/lib" -lXext -lX11 -o "$out/shm-bench"
+    if [ -f "$staging/usr/include/GL/glx.h" ]; then
+        "${tool}gcc" --sysroot="$staging" -O2 -Wall -Wextra -Werror \
+            "$root/linux/x11/glx-shm.c" -L"$staging/usr/lib" \
+            -Wl,-rpath-link,"$staging/usr/lib" -lGL -lX11 -o "$out/glx-shm"
+    fi
     if [ -f "$staging/usr/include/FL/Fl.H" ]; then
         "${tool}g++" --sysroot="$staging" -O2 -Wall -Wextra -Werror \
             -I"$staging/usr/include/freetype2" "$root/linux/x11/width-bench.cc" \

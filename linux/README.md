@@ -904,8 +904,9 @@ card. Two independently executed processes perform 64 round trips of a
 exchange and System V semaphores the other. It also checks zeroed memory,
 close-on-exec, unlink/removal while mapped, IPC statistics and time64,
 three-argument and integer-argument `semctl`, message priority ordering,
-nonblocking and timed receive, and information-buffer bounds. X's MIT-SHM
-extension remains disabled; enabling and measuring it is separate work.
+nonblocking and timed receive, and information-buffer bounds. The
+one-bit X server keeps MIT-SHM disabled. The
+[KV260 MMU desktop](../kv260/README.md#shared-images) enables it.
 Two independently executed processes also perform 64 round trips using
 process-shared pthread mutexes, condition variables and POSIX semaphores.
 

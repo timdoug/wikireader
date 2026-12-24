@@ -1197,6 +1197,34 @@ viewport. Those scores aren't comparable to a full 400×400 render.
 The benchmark waits for X and GL to complete. Its time doesn't
 include physical display refresh.
 
+#### Shared images
+
+The MMU build enables MIT-SHM for local X11 clients. Mesa allocates a
+private System V segment with mode `0600`. The C33 application writes
+the back buffer and C33 Xorg maps it read-only. The client marks it for
+removal once both processes have attached. Xorg still clips and presents
+the image, but the pixel data skips the X socket. ARM doesn't map this
+segment as a graphics client. Mesa waits for the server to read the
+pixels before reusing the buffer on both full and partial swaps. A server
+without MIT-SHM or a failed attach leaves the ordinary XImage path in use.
+
+Copy `shm-bench` and `glx-shm` from the MMU X11 test directory into
+`/tmp`. With the desktop stopped, run
+
+```sh
+startx /tmp/shm-bench
+startx /tmp/glx-shm
+startx /tmp/glx-shm -- -extension MIT-SHM
+```
+
+`shm-bench` checks full and partial uploads including padding and the
+surrounding pixels. On the 190 MHz RTL model, uploading a 401×300 image
+to a pixmap and waiting for X took 3.96 ms with XPutImage and 0.76 ms
+with XShmPutImage at depth 16. Depth 32 took 3.61 and 1.03 ms. These
+are the fastest of three uploads after warmup. They exclude readback,
+rendering and scanout. `glx-shm` overwrites the back buffer immediately
+after copying a rectangle and checks every pixel in the X window.
+
 #### Direct scanout
 
 On the MMU KV260, `startx` requests `C33Scanout` from the modesetting
