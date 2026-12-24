@@ -387,6 +387,23 @@ side as virtio-mmio devices. The C33 runs the same Linux source as the
 WikiReader, with `linux/kv260.config` on top of `wikireader_defconfig`, and
 the board is described by `arch/c33/boot/dts/kv260.dts`.
 
+### Where the desktop runs
+
+Open Dillo, load a page and drag the window. Each step uses a different
+part of the board.
+
+| Work | C33 Linux and the FPGA | ARM Linux and the fixed-function hardware |
+| --- | --- | --- |
+| Boot | The boot ROM enters the C33 kernel. It mounts the root disk, starts Xorg and runs the applications. | `c33-linuxd` loads the kernel and device tree, sets up guest RAM and starts the core. |
+| Read a page | Dillo handles HTTP and layout. C33 Linux owns the filesystem, sockets and TCP/IP. | Virtio block serves `linux.img`. Virtio net uses TAP and can offload [checksums](#network-checksums) and [TCP segmentation](#tcp-segmentation-on-linux-tap). |
+| Paint | FLTK, Xft, Xorg and Pixman draw on the C33. [Mesa](#opengl-on-the-c33) also runs here. The core has pixel instructions and optional single-precision arithmetic. | ARM Linux sets up the display mode. The display controller [reads the RGB565 surface](#direct-scanout) in DDR4 for HDMI or DisplayPort. |
+| Move the window | Libinput, Xorg and Fluxbox handle input and move the saved window pixels. | The daemon reads USB input and sends virtio events. With `-o` it doesn't copy the frames. |
+| Execute and wait | The core, MMU, caches, interrupt controller and interval timers run in [the fabric](#the-fabric). | The memory controller serves DDR4. The daemon supplies the boot time, virtio entropy and serial console. |
+
+The [five virtio devices](#device-map) are block, network, keyboard,
+mouse and RNG. Graphics operations don't go through virtio. An application can
+redraw from memory without a round trip to an ARM process.
+
 ## Machine
 
 The fabric holds copies of the S1C33E07 blocks used by the kernel, at their
