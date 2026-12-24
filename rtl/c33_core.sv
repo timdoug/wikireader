@@ -115,7 +115,7 @@ module c33_core #(
                      C_STACK = 6, C_BIT = 7, C_DSP = 8, C_SHIFT = 9, C_RETI = 10, C_BRK = 11,
                      C_RETD = 12, C_HALT = 13, C_EXC = 14, C_FAULT = 15;
     localparam [2:0] R_ARITH = 0, R_LOGIC = 1, R_IMM = 2, R_EXTEND = 3, R_SPECIAL = 4, R_SWAP = 5,
-                     R_ALIGN = 6, R_PIXEL = 7;
+                     R_ALIGN = 6, R_DSP = 7;
     localparam [1:0] FL_NONE = 0, FL_ARITH = 1, FL_LOGIC = 2;
     localparam [1:0] E_INVALID = 1, E_PREFIX = 2, E_INT = 3;
     // X_EXCP1, X_EXCP2 and X_EXCPH check an extended-mode exception frame
@@ -125,7 +125,7 @@ module c33_core #(
                      X_BRK2 = 12, X_RETD1 = 13, X_RESET = 14, X_STOP = 15, X_WAIT = 16,
                      X_EXCP1 = 17, X_EXCP2 = 18, X_EXCPH = 19, X_FILL = 20,
                      X_COPY_READ = 21, X_COPY_WRITE = 22, X_COPY_TAIL = 23,
-                     X_BLEND = 24, X_PIXEL = 25;
+                     X_BLEND = 24, X_DSP = 25, X_DIV = 26;
     localparam [2:0] M_NONE = 0, M_GPR = 1, M_ALR = 2, M_AHR = 3, M_PC = 4, M_TMP = 5;
     localparam [1:0] B_SP = 0, B_XB = 1, B_PHYS = 2, B_TMP = 3;
 
@@ -302,6 +302,8 @@ module c33_core #(
     // addsat.b reads four bytes from r13 or r15. Both update rd.
     wire d_pixel = d_xvalid && (first[15:5] == 11'b0000_0011_100 ||
                                 (first & 16'hffd0) == 16'h03d0);
+    // divremu.w reads the dividend from rd and the divisor from r12 or r14.
+    wire d_divrem = d_xvalid && (first & 16'hffd0) == 16'h07c0;
     wire d_ll = d_xvalid && first[15:8] == 8'haf;
     wire d_sc = d_xvalid && first[15:8] == 8'h05;
     // Writing PTBR or MMUCR discards the instructions fetched after it, as
@@ -506,10 +508,10 @@ module c33_core #(
             d_res = R_ALIGN;
             d_wr1 = 1;
         end
-        if (d_pixel) begin
+        if (d_pixel || d_divrem) begin
             d_cls = C_DSP;
             d_exc = 0;
-            d_res = R_PIXEL;
+            d_res = R_DSP;
         end
         if (d_fill || d_copy_op || d_copyu_op) begin
             d_cls = C_MEM;
@@ -615,23 +617,24 @@ module c33_core #(
             9: special_value = tp;
             10: special_value = idir;
             11: special_value = DBBR;
-            12: special_value = 32'h001f_0000; // CPUID: align, fill, copy, copyu, pixel
+            12: special_value = 32'h003f_0000; // CPUID: align, fill, copy, copyu, pixel, divrem
             13: special_value = user ? sp : sp_other;
             14: special_value = EXTENDED ? (user ? sp_other : sp) : 32'b0;
             default: special_value = x_pc + 32'd2;
         endcase
     end
 
-    wire [31:0] pixel_result;
+    wire [31:0] dsp_result, div_remainder;
+    wire div_done;
     wire [31:0] left_value, right_value;
-    if (EXTENDED) begin : pixels
+    if (EXTENDED) begin : dsp
         // Keep the load/store issue and exception checks off the
-        // multiplier inputs. Sample both forwarded operands every
-        // cycle except while a pixel operation needs to keep them.
+        // arithmetic units. Sample both forwarded operands every
+        // cycle except while an operation needs to keep them.
         reg [31:0] dst, src;
-        wire hold_operands = x_valid && x_res == R_PIXEL &&
+        wire hold_operands = x_valid && x_res == R_DSP &&
                              (xs == X_RUN || xs == X_BLEND ||
-                              (xs == X_PIXEL && !advance));
+                              (xs == X_DSP && !x_insn[10] && !advance));
         always @(posedge clk)
             if (!hold_operands) begin
                 dst <= left_value;
@@ -640,12 +643,20 @@ module c33_core #(
 `ifdef VERILATOR
         always @(posedge clk)
             if (!reset && hold_operands && (dst !== x_a || src !== x_b || d_advance))
-                $fatal(1, "pixel operand mismatch at %08x", x_pc);
+                $fatal(1, "DSP operand mismatch at %08x", x_pc);
 `endif
-        c33_pixel pixel (.clk(clk), .active(x_res == R_PIXEL), .sat(x_insn[6]),
+        wire [31:0] pixel_result, quotient;
+        c33_divrem divrem (.clk(clk), .reset(reset),
+                           .start(xs == X_RUN && x_res == R_DSP && x_insn[10]),
+                           .num(dst), .den(src), .done(div_done),
+                           .quotient(quotient), .remainder(div_remainder));
+        assign dsp_result = x_insn[10] ? quotient : pixel_result;
+        c33_pixel pixel (.clk(clk), .active(x_res == R_DSP && !x_insn[10]), .sat(x_insn[6]),
                          .pen(alr[23:0]), .dst(dst), .src(src), .result(pixel_result));
-    end else begin : no_pixels
-        assign pixel_result = 0;
+    end else begin : no_extended_dsp
+        assign dsp_result = 0;
+        assign div_remainder = 0;
+        assign div_done = 1;
     end
 
     reg [31:0] x_result;
@@ -656,7 +667,7 @@ module c33_core #(
             R_IMM: x_result = x_imm;
             R_EXTEND: x_result = extend_load(x_b, x_size, x_signed);
             R_SPECIAL: x_result = special_value;
-            R_PIXEL: x_result = pixel_result;
+            R_DSP: x_result = dsp_result;
             R_ALIGN: x_result = x_insn[9:8] == 0 ? {x_b[7:0], x_a[31:8]} :
                                 x_insn[9:8] == 2 ? {x_b[15:0], x_a[31:16]} :
                                                    {x_b[23:0], x_a[31:24]};
@@ -970,8 +981,8 @@ module c33_core #(
                         req_dest = M_TMP;
                         xs_next = X_BIT;
                     end
-                    C_DSP: xs_next = x_res != R_PIXEL ? X_MUL :
-                                     x_insn[6] ? X_PIXEL : X_BLEND;
+                    C_DSP: xs_next = x_res != R_DSP ? X_MUL :
+                                     x_insn[10] ? X_DIV : x_insn[6] ? X_DSP : X_BLEND;
                     C_SHIFT: begin
                         if (SHIFT_REGISTERED)
                             xs_next = X_SHIFT;
@@ -1032,8 +1043,9 @@ module c33_core #(
                 finish = 1;
             end
             X_MUL: if (!ITERATIVE_MULTIPLY || mul_steps == 0) finish = 1;
-            X_BLEND: xs_next = X_PIXEL;
-            X_PIXEL: finish = 1;
+            X_DIV: if (div_done) xs_next = X_DSP;
+            X_BLEND: xs_next = X_DSP;
+            X_DSP: finish = 1;
             X_SHIFT: finish = 1;
             X_RETI1: begin
                 req = 1;
@@ -1346,7 +1358,7 @@ module c33_core #(
     wire run_fire = fire && xs == X_RUN;
     wire w1_select = (xs == X_RUN && ((x_cls == C_SIMPLE && x_wr1) || (x_cls == C_MEM && x_postinc && !x_copy) ||
                                       (x_cls == C_SHIFT && !SHIFT_REGISTERED))) || xs == X_SHIFT ||
-                     xs == X_PIXEL || (xs == X_COPY_WRITE && finish);
+                     xs == X_DSP || (xs == X_COPY_WRITE && finish);
     wire w1_en = fire && w1_select;
     wire [3:0] w1_idx = x_cls == C_MEM ? rs : rd;
     wire [31:0] w1_data = xs == X_SHIFT || x_cls == C_SHIFT ? shift_out : x_result;
@@ -1430,7 +1442,7 @@ module c33_core #(
         req && step_ok && d_busy ? 4'd6 :
         !step_ok ? (xs == X_JUMP ? 4'd2 : 4'd7) :
         xs == X_RUN ? 4'd0 : xs == X_STACK ? 4'd1 : xs == X_JUMP ? 4'd2 :
-        xs == X_MUL || xs == X_SHIFT || xs == X_BLEND || xs == X_PIXEL ? 4'd3 : 4'd4;
+        xs == X_MUL || xs == X_SHIFT || xs == X_BLEND || xs == X_DIV || xs == X_DSP ? 4'd3 : 4'd4;
 `endif
 
     // ------------------------------------------------------------------
@@ -2015,6 +2027,8 @@ module c33_core #(
                     end
                     X_BIT: if (x_op[OP_BTST])
                         psr[Z] <= (tmp_d[7:0] & bit_mask) == 0;
+                    X_DSP: if (x_insn[10])
+                        alr <= div_remainder;
                     X_MUL: if (!ITERATIVE_MULTIPLY || mul_steps == 0) begin
                         alr <= mul_result[31:0];
                         if (!half_multiply)
@@ -2245,4 +2259,63 @@ module c33_regfile (
     end
     assign a_data = newest_m[a_idx] ? bank_m[a_idx] : bank_x[a_idx];
     assign b_data = newest_m[b_idx] ? bank_m[b_idx] : bank_x[b_idx];
+endmodule
+
+// Unsigned C33 division. Align the divisor once, then emit one quotient
+// bit per clock. The comparison on entry handles zero divisors and small
+// numerators with the same result as the C33 libgcc routine.
+// The caller may repeat start while execute waits on an older access.
+// Once done, both outputs stay valid until the next start.
+module c33_divrem (
+    input  wire        clk,
+    input  wire        reset,
+    input  wire        start,
+    input  wire [31:0] num,
+    input  wire [31:0] den,
+    output wire        done,
+    output reg  [31:0] quotient,
+    output reg  [31:0] remainder
+);
+    // Only used for nonzero operands when num >= den.
+    function automatic [4:0] top_bit(input [31:0] v);
+        reg [15:0] h;
+        reg [7:0] b;
+        reg [3:0] n;
+        reg [1:0] p;
+        begin
+            h = |v[31:16] ? v[31:16] : v[15:0];
+            b = |h[15:8] ? h[15:8] : h[7:0];
+            n = |b[7:4] ? b[7:4] : b[3:0];
+            p = |n[3:2] ? n[3:2] : n[1:0];
+            top_bit = {|v[31:16], |h[15:8], |b[7:4], |n[3:2], p[1]};
+        end
+    endfunction
+
+    reg busy, aligning;
+    reg [4:0] shift;
+    reg [31:0] divisor;
+    wire [32:0] difference = {1'b0, remainder} - {1'b0, divisor};
+    assign done = !busy;
+    always @(posedge clk) begin
+        if (reset) begin
+            busy <= 0;
+        end else if (start) begin
+            busy <= den != 0 && num >= den;
+            aligning <= 1;
+            shift <= top_bit(num) - top_bit(den);
+            quotient <= 0;
+            remainder <= num;
+            divisor <= den;
+        end else if (busy && aligning) begin
+            aligning <= 0;
+            divisor <= divisor << shift;
+        end else if (busy) begin
+            if (!difference[32])
+                remainder <= difference[31:0];
+            quotient <= {quotient[30:0], !difference[32]};
+            divisor <= divisor >> 1;
+            shift <= shift - 1'b1;
+            busy <= shift != 0;
+        end
+    end
 endmodule

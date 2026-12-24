@@ -19,7 +19,8 @@
 /* The upper half of CPUID reads as zero on the original core. */
 #define ELF_HWCAP ((c33_read_sreg(C33_SREG_CPUID) >> 16) & \
 		   (HWCAP_C33_ALIGN | HWCAP_C33_FILL | \
-		    HWCAP_C33_COPY | HWCAP_C33_COPYU | HWCAP_C33_PIXEL))
+		    HWCAP_C33_COPY | HWCAP_C33_COPYU | HWCAP_C33_PIXEL | \
+		    HWCAP_C33_DIVREM))
 #else
 #define ELF_HWCAP 0
 #endif

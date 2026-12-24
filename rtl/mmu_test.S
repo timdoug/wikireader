@@ -658,6 +658,28 @@ u_data:
 	.short	0xc000,0x0386		/* prefixed forms are undefined */
 	.short	0xc000,0x03d6
 
+	/* Unsigned division. Follow the quotient and remainder immediately,
+	   alias operands and test a zero divisor in a delayed slot. */
+	xld.w	%r5,UVA(PG_DATA)+0xda0
+	xld.w	%r6,0xffffffff
+	xld.w	%r12,1
+	.short	0x07c6			/* divremu.w %r6,%r12 */
+	xld.w	%r14,73
+	.short	0x07e6			/* divremu.w %r6,%r14 */
+	.short	0x07e6
+	ld.w	%r4,%alr
+	ld.w	[%r5],%r4
+	ld.w	%r12,[%r5]
+	.short	0x07c6
+	ld.w	%r6,[%r5]
+	.short	0x07e6
+	.short	0x07ee			/* divremu.w %r14,%r14 */
+	xld.w	%r12,0
+	jp.d	1f
+	.short	0x07ce			/* divremu.w %r14,%r12 */
+1:	ld.w	%r6,%alr
+	.short	0xc000,0x07c6		/* prefixed form is undefined */
+
 	xld.w	%r5,UVA(PG_HOLE)
 	ld.w	%r4,[%r5]		/* cause 2 */
 	ld.w	%r4,[%r5]+		/* cause 2, %r5 unchanged */

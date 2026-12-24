@@ -166,7 +166,7 @@ static void test_pe_mode(void)
 
 	static const uint16_t new_words[] = {
 		SCW(1, 2), TLBI_VA(1), TLBI_ALL, FENCE, 0x0310u,
-		0x0412u, 0x0674u, 0x07f3u
+		0x0412u, 0x0674u, 0x07f3u, 0x07c6u, 0x07eeu
 	};
 	for (unsigned i = 0; i < sizeof new_words / sizeof new_words[0]; i++) {
 		setup(false);
@@ -604,7 +604,7 @@ static void test_align(void)
 	setup(true);
 	put16(KCODE, LD_R_SREG(1, SR_CPUID));
 	step(1);
-	check("CPUID reports alignment, fill, both copies, pixels and core 0", c.r[1], 31u << 16);
+	check("CPUID reports all six extensions and core 0", c.r[1], 63u << 16);
 
 	/* Include aliased operands, both ends of the register file and
 	 * nonzero flags. Use bytes as a reference, independent of shifts. */
@@ -834,6 +834,39 @@ static void test_pixels(void)
 	check("all 64 pixel encodings in user mode", mismatches, 0);
 }
 
+static void test_divrem(void)
+{
+	printf("\nunsigned division\n");
+	unsigned mismatches = 0;
+	for (unsigned rs = 12; rs <= 14; rs += 2) {
+		for (unsigned rd = 0; rd < 16; ++rd) {
+			static const uint32_t divisors[] = {0, 1, 3, 0x10001, 0xffffffff};
+			for (unsigned i = 0; i < sizeof divisors / sizeof *divisors; ++i) {
+				user_insn(0x0700 | rs << 4 | rd);
+				c.r[rd] = 0x87654321;
+				c.r[rs] = divisors[i];
+				c.sr[SR_PSR] |= PSR_Z | PSR_V;
+				c.sr[SR_AHR] = 0xa55a1234;
+				c.resv_valid = true;
+				c.resv_line = 0x3000;
+				uint32_t n = c.r[rd], d = c.r[rs], psr = c.sr[SR_PSR];
+				step(1);
+				if (c.r[rd] != (d ? n / d : 0) ||
+				    c.sr[SR_ALR] != (d ? n % d : n) ||
+				    (rs != rd && c.r[rs] != d) || c.sr[SR_AHR] != 0xa55a1234 ||
+				    c.sr[SR_PSR] != psr || !c.resv_valid ||
+				    c.resv_line != 0x3000 || c.pc != UVA(PG_CODE) + 2)
+					++mismatches;
+			}
+		}
+		user_insn(0xc000);
+		put16(UPA(PG_CODE) + 2, 0x0700 | rs << 4);
+		step(2);
+		check("prefixed divremu.w is undefined", c.pc, handler(3));
+	}
+	check("all 32 divremu.w encodings in user mode", mismatches, 0);
+}
+
 static void test_misaligned(void)
 {
 	printf("\nmisaligned access keeps the PE rule\n");
@@ -860,6 +893,7 @@ int main(void)
 	test_copy();
 	test_copy_unaligned();
 	test_pixels();
+	test_divrem();
 	test_double_fault();
 	test_misaligned();
 	printf("\n%s (%d failures)\n", fails ? "FAILED" : "all passed", fails);

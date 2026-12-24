@@ -752,6 +752,12 @@ static bool ext_insn(struct c33 *c, uint16_t insn)
 		c->r[rx] = (c->r[rx] >> shift) | (c->r[ry] << (32 - shift));
 		return true;
 	}
+	if ((insn & 0xffd0u) == 0x07c0u) {      /* divremu.w %rx,%ry */
+		uint32_t num = c->r[rx], den = c->r[ry];
+		c->r[rx] = den ? num / den : 0;
+		c->sr[SR_ALR] = den ? num % den : num;
+		return true;
+	}
 	if ((insn & 0xffe0u) == 0x0380u) {      /* blend565 %rx,%ry */
 		uint32_t dst = c->r[rx], mask = c->r[ry], pen = c->sr[SR_ALR];
 		c->r[rx] = blend565(dst, pen, mask & 255) |
@@ -1439,7 +1445,7 @@ static bool read_sreg(const struct c33 *c, unsigned reg, uint32_t *value)
 			return true;
 		case SR_CPUID:
 			*value = C33_CPUID_ALIGN | C33_CPUID_FILL | C33_CPUID_COPY | C33_CPUID_COPYU |
-				 C33_CPUID_PIXEL | (c->sr[reg] & 0xffff);
+				 C33_CPUID_PIXEL | C33_CPUID_DIVREM | (c->sr[reg] & 0xffff);
 			return true;
 		case SR_USP:
 			*value = user ? c->sr[SR_SP] : c->sp_other;

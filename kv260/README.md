@@ -413,7 +413,7 @@ these fields.
 machine         : C33 on AMD Kria KV260
 cpu model       : C33 extended
 MMU             : Sv32
-features        : align1 align2 align3 fill.w copy.w copyu.w blend565 addsat.b
+features        : align1 align2 align3 fill.w copy.w copyu.w blend565 addsat.b divremu.w
 clock           : 190.00 MHz
 timer clock     : 60.00 MHz
 BogoMIPS        : 120.00
@@ -1622,6 +1622,19 @@ the same RAM and DSP counts. Vivado reported 0.030 ns setup and
 All 32,581 routable nets were routed. In one boot of each bitstream
 with identical software, `pix-bench` went from 42 to 40 ns per
 pixel on both backgrounds. All pixel hashes matched.
+
+Doubling the load and store micro-TLBs to 64 entries each cost 157 LUTs
+and 96 registers. On the KV260 the 480-comment page's last visible
+update went from 6.82 to 6.73 seconds on warm launches. In a separate
+copy benchmark, the wider TLBs changed the aligned 1 MiB copy time by
+less than 1%.
+
+The [unsigned divider](MMU.md#87-unsigned-division) adds another 224
+LUTs and 111 registers. A leading-bit comparison selects the initial
+shift, then each subtraction produces one quotient bit. The 190 MHz
+route uses 13,291 LUTs, 6,318 registers, 72.5 block RAMs, 64 UltraRAMs
+and 28 DSPs. Vivado reported 0.135 ns setup and 0.014 ns hold slack
+at 37,201 endpoints. All 33,056 routable nets were routed.
 
 The 190 MHz board build at `920a4dd2` lets a load use the other L1
 RAM port while a copy writes its destination. A fetch can reuse the

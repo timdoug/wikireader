@@ -156,9 +156,13 @@ build/mmu-tlb.vvp: c33_mmu.sv mmu_tlb_test.sv | build
 build/c33-pixel.vvp: c33_core.sv c33_pixel_test.sv $(DECODE)
 	$(IVERILOG) -g2012 -Ibuild -s c33_pixel_test -o $@ c33_core.sv c33_pixel_test.sv
 
-test-mmu: $(MMU_LOCKSTEPS) build/mmu_test.elf build/mmu-tlb.vvp build/c33-pixel.vvp
+build/c33-divrem.vvp: c33_core.sv c33_divrem_test.sv $(DECODE)
+	$(IVERILOG) -g2012 -Ibuild -s c33_divrem_test -o $@ c33_core.sv c33_divrem_test.sv
+
+test-mmu: $(MMU_LOCKSTEPS) build/mmu_test.elf build/mmu-tlb.vvp build/c33-pixel.vvp build/c33-divrem.vvp
 	$(VVP) build/mmu-tlb.vvp
 	$(VVP) build/c33-pixel.vvp
+	$(VVP) build/c33-divrem.vvp
 	@set -e; for model in $(MMU_LOCKSTEPS); do \
 		echo "$$model"; \
 		for final in 0 1 2; do \

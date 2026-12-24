@@ -71,8 +71,8 @@ to user programs through `AT_HWCAP`.
 - Every new instruction uses an encoding that's unassigned on all C33
   cores (PE, STD and ADV). The 546 original encodings were checked
   against `c33-epson-elf-objdump`. The binutils test in
-  `host-tools/toolchain-c33/tests/align.py` checks all 544 byte
-  alignment, line and pixel encodings with and without the MMU ELF flag.
+  `host-tools/toolchain-c33/tests/align.py` checks all 576 alignment,
+  line, pixel and division encodings with and without the MMU ELF flag.
 - The new special registers use numbers the PE does not implement. Numbers
   4-7 and 9 are the ADV core's LCO, LSA, LEA, SOR and DP; 12 is
   unassigned; 13 and 14 are already named `%usp` and `%ssp` in binutils.
@@ -474,8 +474,8 @@ offset 1, 2 or 3 in that eight-byte sequence.
 | `align2 %rd,%rs` | `0x0600 \| rs << 4 \| rd` | `(rd >> 16) \| (rs << 16)` |
 | `align3 %rd,%rs` | `0x0700 \| rs << 4 \| rd` | `(rd >> 24) \| (rs << 8)` |
 
-The source register number must be odd. The encodings with even
-sources already have PE meanings. Both operands are read before the
+The source register number must be odd. Even sources can select other
+instructions, including `divremu.w`. Both operands are read before the
 write, so using the same register twice rotates it right by 8, 16 or
 24 bits. The shifts are logical and the result is 32 bits. The
 instructions preserve PSR and the load reservation. An `ext` prefix
@@ -559,8 +559,7 @@ individual bytes in the direction that preserves the source.
 ### 8.6 Packed pixels
 
 Bit 20 of `%cpuid` advertises both pixel instructions. Linux exposes
-them as bit 4 of `AT_HWCAP` (`HWCAP_C33_PIXEL`). With all five optional
-features, core zero reads `0x001f0000`.
+them as bit 4 of `AT_HWCAP` (`HWCAP_C33_PIXEL`).
 
 | Instruction | Encoding | Allowed sources |
 | --- | --- | --- |
@@ -592,6 +591,27 @@ Keep the high 5, 6 and 5 bits of the resulting components. The two
 roundings match Pixman's 8-bit OVER. For BGR565 swap red and blue in
 the pen. An ordinary multiply overwrites ALR, so load the pen after
 any address calculations that might use a multiply.
+
+### 8.7 Unsigned division
+
+Bit 21 of `%cpuid` advertises `divremu.w`. Linux exposes it as bit 5 of
+`AT_HWCAP` (`HWCAP_C33_DIVREM`). With all six optional features, core
+zero reads `0x003f0000`.
+
+| Instruction | Encoding | Allowed divisors |
+| --- | --- | --- |
+| `divremu.w %rd,%rs` | `0x0700 \| rs << 4 \| rd` | `%r12`, `%r14` |
+
+Divide the old unsigned 32-bit value of `%rd` by the old unsigned
+32-bit value of `%rs`. Write the quotient to `%rd` and the remainder
+to ALR. A zero divisor gives quotient zero and the original dividend
+as the remainder, matching the C33 libgcc helpers. Both operands are
+read before either write, including when the registers coincide.
+PSR, AHR and the load-linked reservation are preserved.
+
+The instruction works in both privilege modes. An `ext` prefix makes
+it undefined. It can occupy a delay slot. Read ALR before executing a
+multiply or another divide if the remainder is needed.
 
 ## 9. Software
 

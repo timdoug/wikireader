@@ -678,6 +678,30 @@ static void test_pixels(void)
 	check("blend565 rounds two independent masks and preserves ALR", ok);
 }
 
+static void test_divrem(void)
+{
+	if (!(getauxval(AT_HWCAP) & 32))
+		return;
+
+	/* Check the division identity without relying on a library divide.
+	 * Vary the operand sizes to cover long and short quotient paths. */
+	int ok = 1;
+	uint32_t seed = 0xfad821d5;
+	for (unsigned i = 0; i < 16384; ++i) {
+		seed = seed * 1664525 + 1013904223;
+		uint32_t n = i == 0 ? UINT32_MAX : seed;
+		seed = seed * 1664525 + 1013904223;
+		uint32_t d = i == 0 ? 1 : seed >> (i & 31);
+		register uint32_t q __asm__("r6") = n;
+		register uint32_t divisor __asm__("r12") = d;
+		uint32_t r;
+		__asm__ volatile (".short 0x07c6\n\tld.w %1,%%alr"
+				  : "+r" (q), "=r" (r) : "r" (divisor) : "alr");
+		ok &= d ? r < d && (uint64_t)q * d + r == n : q == 0 && r == n;
+	}
+	check("divremu.w returns the unsigned quotient and the remainder in ALR", ok);
+}
+
 static uint32_t *fill_line(uint32_t *base, uint32_t value)
 {
 	register uint32_t *dst __asm__("r6") = base;
@@ -907,6 +931,7 @@ int main(int argc, char **argv)
 	check("running in user mode with interrupts on", user_psr(read_psr()));
 	test_align();
 	test_pixels();
+	test_divrem();
 	test_fill();
 	test_copy_line();
 	test_copy_unaligned();

@@ -3,3 +3,4 @@
 #define HWCAP_C33_COPY 4
 #define HWCAP_C33_COPYU 8
 #define HWCAP_C33_PIXEL 16
+#define HWCAP_C33_DIVREM 32

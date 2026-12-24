@@ -60,6 +60,7 @@ enum c33_sreg {
 #define C33_CPUID_COPY  (1u << 18)
 #define C33_CPUID_COPYU (1u << 19)
 #define C33_CPUID_PIXEL (1u << 20)
+#define C33_CPUID_DIVREM (1u << 21)
 #define MMUCR_E      1u
 #define C33_VECTOR_PAGE_FAULT 4
 #define C33_VECTOR_PRIVILEGE  5

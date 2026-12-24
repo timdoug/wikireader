@@ -75,11 +75,14 @@ when it's installed elsewhere.
 With the `extended` input high at reset, `c33_core` is the extended C33 of
 [kv260/MMU.md](../kv260/MMU.md): user and supervisor modes, banked stack
 pointers, the fault registers, `tlbi`, `fence`, `ll.w` and `sc.w`. The
-extended build also implements the optional alignment, line and pixel
+extended build also implements the optional alignment, line, pixel and division
 instructions. `blend565` uses twelve 8-bit products to blend two pixels
 in three execute cycles. `addsat.b` adds four mask bytes in two cycles.
-`c33_mmu.sv` sits between the core and the memory ports. It holds a
-16-entry TLB and the Sv32 walker, and a fault is signalled before the
+`divremu.w` aligns the divisor by the highest set bits and tests one
+quotient bit per clock. It returns the remainder in ALR.
+`c33_mmu.sv` sits between the core and the memory ports. Its 16 fetch,
+64 load and 64 store entries are backed by a shared TLB and the Sv32
+walker. A fault is signalled before the
 access leaves the core, so every fault is precise. With `extended` low, the core
 is the C33 PE and the extra ports are idle.
 
@@ -99,7 +102,9 @@ registers and stored words at every retirement. It runs both scalar and
 paired fetch, with and without random memory stalls (`MMU_STALL_SEEDS`).
 The scalar run uses static prediction and the wide run exercises the
 KV260 branch history table. A separate Icarus test checks 65,536
-vectors per pixel instruction against integer arithmetic.
+vectors per pixel instruction against integer arithmetic. Another checks
+100,449 unsigned divisions, including zero divisors, powers of two and
+random full-width operands.
 
 The synthesis top is `c33_core`. For another synthesis tool, run
 `make -C rtl build/c33_decode.svh` and add `rtl/build` to the include path.
