@@ -1,0 +1,171 @@
+Subject: [PATCH] dw: keep small decoded images in FLTK's X11 pixmaps
+
+Fl_RGB_Image borrows our decoded bytes and draws partial rectangles
+from a cached pixmap. Convert an opaque image once so clipping and
+scrolling don't change the phase of its RGB565 dither. Limit the
+number of pixmaps to 256 and the total area to one megapixel.
+
+Wait for a scan's worth of input before creating the pixmap. Drop
+it before updating source, scaled or tiled pixels. Images with alpha
+and large images keep their existing path.
+
+For a background assembled out of a different image, copy each row
+contiguously. Preserve the original traversal order for self-copies.
+
+diff --git a/dw/fltkimgbuf.cc b/dw/fltkimgbuf.cc
+--- a/dw/fltkimgbuf.cc
++++ b/dw/fltkimgbuf.cc
+@@ -22,6 +22,7 @@
+ #include "../lout/misc.hh"
+ 
+ #include <FL/fl_draw.H>
++#include <FL/Fl_RGB_Image.H>
+ #include <math.h>
+ 
+ #define IMAGE_MAX_AREA (6000 * 6000)
+@@ -137,6 +138,8 @@
+       }
+       _MSG("FltkImgbuf::init this=%p width=%d height=%d bpp=%d gamma=%g\n",
+            this, width, height, bpp, gamma);
++      cached = NULL;
++      rowsToCache = height;
+       rawdata = new uchar[bpp * width * height];
+       // Set light-gray as interim background color.
+       memset(rawdata, 222, width*height*bpp);
+@@ -167,6 +170,20 @@
+    }
+ }
+ 
++// FLTK keeps a pixmap on the X server and borrows our raw bytes.
++// Limit both the number of pixmaps and the area held by the process.
++static int cachedImages, cachedPixels;
++
++void FltkImgbuf::invalidateImage ()
++{
++   if (cached) {
++      delete cached;
++      cached = NULL;
++      cachedImages--;
++      cachedPixels -= width * height;
++   }
++}
++
+ FltkImgbuf::~FltkImgbuf ()
+ {
+    _MSG ("FltkImgbuf::~FltkImgbuf\n");
+@@ -174,6 +191,7 @@
+    if (!isRoot())
+       root->detachScaledBuf (this);
+ 
++   invalidateImage ();
+    delete[] rawdata;
+    delete copiedRows;
+ 
+@@ -208,6 +226,7 @@
+ inline void FltkImgbuf::scaleRow (int row, const core::byte *data)
+ {
+    if (row < root->height) {
++      invalidateImage ();
+       if (scaleMode == SIMPLE)
+          scaleRowSimple (row, data);
+       else
+@@ -358,6 +377,9 @@
+    assert (isRoot());
+ 
+    if (row < height) {
++      invalidateImage ();
++      if (rowsToCache > 0)
++         rowsToCache--;
+       // Flag the row done and copy its data.
+       copiedRows->set (row, true);
+ 
+@@ -381,6 +403,7 @@
+ void FltkImgbuf::newScan ()
+ {
+    if (isRoot()) {
++      rowsToCache = height;
+       for (Iterator<FltkImgbuf> it = scaledBuffers->iterator(); it.hasNext();){
+          FltkImgbuf *sb = it.getNext ();
+          sb->copiedRows->clear();
+@@ -490,6 +513,9 @@
+ {
+    FltkImgbuf *fDest = (FltkImgbuf*)dest;
+    assert (bpp == fDest->bpp);
++   fDest->invalidateImage ();
++   // Tiled backgrounds are built from rectangles rather than copyRow.
++   fDest->rowsToCache = 0;
+ 
+    int xSrc2 = lout::misc::min (xSrc + widthSrc, fDest->width - xDestRoot);
+    int ySrc2 = lout::misc::min (ySrc + heightSrc, fDest->height - yDestRoot);
+@@ -498,6 +524,18 @@
+    //        "xSrc2 = %d, ySrc2 = %d\n",
+    //        xSrc, ySrc, widthSrc, heightSrc, xDestRoot, yDestRoot,
+    //        xSrc2, ySrc2);
++
++   if (this != fDest) {
++      if (xSrc2 <= xSrc)
++         return;
++      for (int y = ySrc; y < ySrc2; y++) {
++         int src = xSrc + width * y;
++         int dst = xDestRoot + xSrc + fDest->width * (yDestRoot + y);
++         memcpy (fDest->rawdata + bpp * dst, rawdata + bpp * src,
++                 bpp * (xSrc2 - xSrc));
++      }
++      return;
++   }
+ 
+    for (int x = xSrc; x < xSrc2; x++)
+       for (int y = ySrc; y < ySrc2; y++) {
+@@ -605,6 +643,30 @@
+       height = this->height - y;
+    }
+ 
++   if (width <= 0 || height <= 0)
++      return;
++
++   // Convert small opaque images once, including the parts clipped
++   // out of the first draw. Keep the same RGB565 dither on every tile.
++   // Avoid converting an entire pixmap for each incoming scanline.
++   // Count input rows as a hint, leaving one-row updates (even the
++   // last row) on the direct path. Every later write still invalidates.
++   if (!cached && (isRoot () ? this : root)->rowsToCache == 0 &&
++       (height > 1 || this->height == 1) && (bpp == 3 || bpp == 1) &&
++       this->width < 32768 && this->height < 32768) {
++      int area = this->width * this->height;
++      if (area <= 65536 && cachedImages < 256 &&
++          cachedPixels + area <= 1024 * 1024) {
++         cached = new Fl_RGB_Image (rawdata, this->width, this->height, bpp);
++         cachedImages++;
++         cachedPixels += area;
++      }
++   }
++   if (cached) {
++      cached->draw (xRoot + x, yRoot + y, width, height, x, y);
++      return;
++   }
++
+    fl_draw_image(rawdata+bpp*(y*this->width + x), xRoot + x, yRoot + y, width,
+                  height, bpp, this->width * bpp);
+ 
+diff --git a/dw/fltkimgbuf.hh b/dw/fltkimgbuf.hh
+--- a/dw/fltkimgbuf.hh
++++ b/dw/fltkimgbuf.hh
+@@ -4,6 +4,8 @@
+ #ifndef __INCLUDED_FROM_DW_FLTK_CORE_HH__
+ #   error Do not include this file directly, use "fltkcore.hh" instead.
+ #endif
++
++class Fl_RGB_Image;
+ 
+ namespace dw {
+ namespace fltk {
+@@ -31,6 +33,9 @@
+    int bpp;
+    uchar *rawdata;
+ //}
++   Fl_RGB_Image *cached;
++   int rowsToCache;
++   void invalidateImage ();
+ 
+    // This is just for testing drawing, it has to be replaced by
+    // the image buffer.

@@ -943,6 +943,21 @@ red and blue channels add up to 252. `--gallery` runs the reflow test
 and samples that sum with room for RGB565 dithering. This catches
 missing images even when the alternate text scrolls normally.
 
+Dillo keeps small opaque images in Xorg pixmaps through FLTK. The
+pixmaps hold up to 65,536 pixels each, with a combined limit of
+1,048,576 pixels and 256 images. A change to the source, scaled
+buffer or tiled background drops its cached copy. While decoding,
+the browser can keep drawing one row at a time. On the next redraw
+the pixmap saves both the RGB565 conversion and the upload to Xorg.
+
+In the 60 MHz emulator with clean builds on either side of Dillo
+patch 0020, the three Page Downs at width 703 took 208–221 ms
+before the change and 54–59 ms across two runs afterward. The
+earlier build changed its dither pattern on Home at that width.
+Both new runs restored every view, with matching hashes for all
+21 samples including the initial load. Rebuild all of Dillo after
+applying this patch because the image buffer object has grown.
+
 With `--discussion` the test samples one column after each damage
 notification until it sees the page's blue header. `first-content`
 measures the time from launching Dillo through that readback. After
