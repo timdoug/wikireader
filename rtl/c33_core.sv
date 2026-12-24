@@ -79,7 +79,7 @@ module c33_core #(
     input  wire [3:0]  i_cause,
     output wire        i_user,
     output wire [3:0]  i_hint,
-    output wire [4:0]  d_hint,                // data micro-TLB slot hint
+    output wire [5:0]  d_hint,                // data micro-TLB slot hint
     output wire [1:0]  d_access,              // 0 fetch, 1 load, 2 store, 3 read-modify-write
     output wire        d_user,
     output wire        d_probe,               // translate and check without an access
@@ -1310,8 +1310,8 @@ module c33_core #(
     // Mix in the megabyte index so pages with the same low VPN
     // bits in different mappings can occupy different slots.
     wire [31:0] hint_base = ag_base == B_XB ? x_b : sp;
-    assign d_hint = hint_base[16:12] ^ ag_offset[16:12] ^
-                    hint_base[24:20] ^ ag_offset[24:20];
+    assign d_hint = hint_base[17:12] ^ ag_offset[17:12] ^
+                    hint_base[25:20] ^ ag_offset[25:20];
     // A multiple stack transfer probes the last word's page. Only FAR
     // needs the first word reached on that page. The transfer spans at
     // most 64 bytes, so bit 12 alone distinguishes the two pages.

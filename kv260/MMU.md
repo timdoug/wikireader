@@ -812,11 +812,11 @@ builds that ABI's GCC, binutils and musl as `c33mmu-linux-musl`
   The MMU checks the tag and permissions against the actual target. On
   a miss, the retry uses bits 15–12 of the complete target.
   Loads and stores have separate
-  banks of 32 entries each. Read-modify-write operations use the store
+  banks of 64 entries each. Read-modify-write operations use the store
   bank. This keeps a copy's source and destination hot even when they
   have the same index.
 - The core selects a data slot before the address addition finishes.
-  It XORs bits 16–12 and 24–20 from both the base and the displacement,
+  It XORs bits 17–12 and 25–20 from both the base and the displacement,
   using SP for uncommon bases. This spreads pages from different
   mappings across the slots. Carries can give two accesses to one page
   different hints. The MMU always compares the full page tag and checks

@@ -10,7 +10,7 @@
 // succeeds or the walker records a fault. A fetch fault only raises
 // an exception when the instruction reaches execute.
 //
-// The direct-mapped micro-TLBs hold 16 fetch, 32 load and 32 store
+// The direct-mapped micro-TLBs hold 16 fetch, 64 load and 64 store
 // entries. They can outlive a shared eviction. PTBR and MMUCR writes
 // clear all three sets of valid bits. A tlbi also clears both shared
 // banks. TLB_ENTRIES is the size of each bank, a power of two from
@@ -47,7 +47,7 @@ module c33_mmu #(
     input  wire [31:0] d_addr,
     input  wire [1:0]  d_size,
     input  wire [31:0] d_wdata,
-    input  wire [4:0]  d_hint,         // slot index, independent of d_req
+    input  wire [5:0]  d_hint,         // slot index, independent of d_req
     input  wire [1:0]  d_access,       // 0 fetch, 1 load, 2 store, 3 read-modify-write
     input  wire        d_user,
     input  wire        d_probe,        // translate and check without an access
@@ -177,10 +177,10 @@ module c33_mmu #(
     // Give load and store streams separate slots. A read-modify-write
     // uses the store half. The hint only selects a candidate. Check the
     // complete VPN and remember the requesting slot across a walk.
-    reg [63:0] u_live;
-    reg [48:0] u_entry [0:63];
+    reg [127:0] u_live;
+    reg [48:0] u_entry [0:127];
     wire u_store = d_access[1];
-    wire [5:0] u_index = {u_store, d_hint};
+    wire [6:0] u_index = {u_store, d_hint};
     wire u_valid = u_live[u_index];
     wire [19:0] u_vpn, u_ppn;
     wire u_mega;
@@ -201,7 +201,7 @@ module c33_mmu #(
                      W_COMMIT = 5;
     reg [2:0] walk;
     reg walk_data, walk_fill_ok, walk_record_ok, walk_global;
-    reg [5:0] walk_slot;
+    reg [6:0] walk_slot;
     // Capture both possible miss addresses while idle. The match on
     // the data port then selects one registered bit, without driving
     // every bit of the page-table address on the same cycle.
@@ -341,7 +341,7 @@ module c33_mmu #(
     // commit cycle. Each port has one write, so a simultaneous shared
     // hit can retry while the walk result takes priority.
     wire u_put = tlb_fill ? walk_data : u_fill;
-    wire [5:0] u_slot = tlb_fill ? walk_slot : u_index;
+    wire [6:0] u_slot = tlb_fill ? walk_slot : u_index;
     wire [48:0] u_new = tlb_fill ?
         {walk_vpn, root_response, walk_ppn, walk_flags} : {d_addr[31:12], d_entry};
     wire iu_put = tlb_fill ? !walk_data : iu_fill;

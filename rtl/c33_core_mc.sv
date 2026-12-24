@@ -72,7 +72,7 @@ module c33_core #(
     input  wire        i_fault,
     input  wire [3:0]  i_cause,
     output wire        i_user,
-    output wire [4:0]  d_hint,
+    output wire [5:0]  d_hint,
     output wire [1:0]  d_access,
     output wire        d_user,
     output wire        d_probe,
