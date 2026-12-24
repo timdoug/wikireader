@@ -6,8 +6,10 @@ Pass guest-run.py options such as --disk, --ram, --emulator and --timeout.
 Use --core-time in simulation. Add --mapped --write-through for linux-test.
 Repeat --only to combine workloads in one boot. Xorg starts with direct
 scanout, then Fluxbox starts for the tests that need window management.
+Use --virtio-mouse to replay the drags through the guest input driver.
 """
 import argparse
+import os
 import re
 import statistics
 import subprocess
@@ -67,7 +69,7 @@ kill -0 "$wm"
 """
 
 
-def script(selected, frames):
+def script(selected, frames, virtio=False):
     lines = [START]
     if "paint" in selected:
         lines.append(PAINT)
@@ -82,13 +84,33 @@ def script(selected, frames):
             lines.append(f"echo DILLO {test}")
             lines.append(f'./browser-bench /usr/bin/dillo file:///desktop-tests/page.html "$x" {flag}')
     lines.append("echo DESKTOP PASS")
-    return "\n".join(lines) + "\n"
+    result = "\n".join(lines) + "\n"
+    return result.replace("./drag-bench", "./mouse-drag") if virtio else result
 
 
-def summarize(text, selected, frames):
+def drag_reports(hz, step):
+    """Replay the XTEST trajectory as relative mouse reports in machine time."""
+    def report(event, code, value):
+        return f"m {event} {code} {value}\nm 0 0 0\n"
+
+    commands = [report(1, 272, 1), "d 70000\n", report(2, 0, 3), "d 100000\n"]
+    at = 0
+    for i in range(100):
+        deadline = 1000000 * (i + 1) // hz
+        commands.extend([f"d {deadline - at}\n", report(2, 0, step if i % 40 < 20 else -step)])
+        at = deadline
+    commands.append(report(1, 272, 0))
+    return "".join(commands).encode()
+
+
+def summarize(text, selected, frames, virtio=False):
     lines = text.splitlines()
     if "DESKTOP PASS" not in lines:
         sys.exit("The guest didn't finish the desktop tests")
+    if virtio:
+        expected = int("drag" in selected) + 2 * int("browser-drag" in selected)
+        if sum(line.startswith("Virtio mouse 101 motions,") for line in lines) != expected:
+            sys.exit("Missing virtio mouse reports")
     if selected.intersection(MANAGED):
         if "X11 BACKGROUND 1024x768 depth 16 pixels=2aa52dc5" not in lines:
             sys.exit("The Fluxbox background didn't match the KV260 RGB565 gradient")
@@ -126,17 +148,21 @@ def main():
     ap.add_argument("--only", action="append", choices=WORKLOADS)
     ap.add_argument("--comments", type=int, default=32)
     ap.add_argument("--frames", type=int, default=12)
+    ap.add_argument("--virtio-mouse", action="store_true",
+                    help="replay drags through virtio-input and libinput")
     args, options = ap.parse_known_args()
     if args.comments < 1 or args.frames < 1:
         ap.error("--comments and --frames must be positive")
     selected = set(args.only or WORKLOADS)
+    if args.virtio_mouse and not selected.intersection(("drag", "browser-drag")):
+        ap.error("--virtio-mouse needs a drag test")
     runner = Path(__file__).with_name("guest-run.py")
     with tempfile.TemporaryDirectory() as work:
         tmp = Path(work)
         console = tmp / "inittab"
         console.write_text("::sysinit:/etc/init.d/rcS\nttyEP0::respawn:-/bin/sh\n")
         client = tmp / "client"
-        client.write_text(script(selected, args.frames))
+        client.write_text(script(selected, args.frames, args.virtio_mouse))
         install = [f"{console}:/etc/inittab", f"{args.tests}:/desktop-tests",
                    f"{client}:/desktop-tests/client"]
         if selected.intersection(BROWSER):
@@ -146,6 +172,13 @@ def main():
                                 str(args.comments)], stdout=output, check=True)
             install.append(f"{page}:/desktop-tests/page.html")
         command = [sys.executable, runner, *options, "--fast-poweroff"]
+        if args.virtio_mouse:
+            wrapper = tmp / "mouse-drag"
+            wrapper.write_text('#!/bin/sh\nexec ./drag-bench "$@" --virtio\n')
+            install.append(f"{wrapper}:/desktop-tests/mouse-drag")
+            fifo = tmp / "control"
+            os.mkfifo(fifo)
+            command.extend(["--control", fifo])
         for pair in install:
             command.extend(["--install", pair])
         command.extend(["cat /proc/cpuinfo", "ifconfig lo 127.0.0.1 up",
@@ -154,11 +187,25 @@ def main():
         proc = subprocess.Popen(command, stdout=subprocess.PIPE, text=True, errors="replace")
         lines = []
         for line in proc.stdout:
+            if args.virtio_mouse:
+                match = re.fullmatch(r"VIRTIO DRAG (60|125) (-?7)", line.strip())
+                if match:
+                    reports = drag_reports(*map(int, match.groups()))
+                    # Don't block the console reader if the simulator exits.
+                    try:
+                        fd = os.open(fifo, os.O_WRONLY | os.O_NONBLOCK)
+                        with os.fdopen(fd, "wb", buffering=0) as stream:
+                            if stream.write(reports) != len(reports):
+                                raise OSError("short write to control FIFO")
+                    except OSError as error:
+                        print(f"Mouse replay failed, {error}", file=sys.stderr)
+                if line.startswith("kv260: control: m "):
+                    continue
             print(line, end="", flush=True)
             lines.append(line)
         if proc.wait():
             return proc.returncode
-    summarize("".join(lines), selected, args.frames)
+    summarize("".join(lines), selected, args.frames, args.virtio_mouse)
     return 0
 
 

@@ -838,6 +838,7 @@ kv260/tools/desktop-bench.py --core-time --ram 256
 kv260/tools/desktop-bench.py --emulator kv260/build/linux-test --core-time \
     --ram 256 --mapped --write-through --timeout 32000 --only paint --only gears
 kv260/tools/desktop-bench.py --core-time --only browser-drag --comments 32
+kv260/tools/desktop-bench.py --core-time --virtio-mouse --only drag --only browser-drag
 ```
 
 With `--only paint`, the client checks Pixman glyphs and window copies,
@@ -1320,6 +1321,22 @@ worst input lateness. The first gap starts at the beginning of the
 test. Use successive position changes for inter-update statistics.
 The default mode keeps the original sampling schedule for comparison
 with earlier tests.
+
+With `desktop-bench.py --virtio-mouse`, XTEST positions the pointer on
+the title bar. The host then sends a left press, a three-count motion
+to start the grab, 100 seven-count motions and a release through the
+simulator's virtio mouse. The same reports go to libinput and a second,
+read-only evdev client in `drag-bench`. The test checks all 101 motions,
+the net displacement and the final frame position. It uses the kernel's
+monotonic release timestamp to include guest input and Xorg delays.
+This starts downstream of the ARM's USB handling and motion coalescing.
+It doesn't time the display controller or panel.
+
+Libinput converts counts to pixels according to speed. A run at 60 Hz
+turned 143 counts into 142 pixels, while 125 Hz turned 143 counts into
+205 pixels. Use the measured pointer displacement for each run. Compare
+XTEST runs separately because they send absolute pixel coordinates and
+their input can queue behind rendering requests in the X server.
 
 On the MMU build, Fluxbox requests `WhenMapped` backing store for its
 frames. Xorg's Composite extension keeps the pixels for each frame
