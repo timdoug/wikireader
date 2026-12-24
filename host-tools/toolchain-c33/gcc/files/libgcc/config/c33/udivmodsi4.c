@@ -45,11 +45,51 @@ see the files COPYING3 and COPYING.RUNTIME respectively.  If not, see
    C leaves undefined: a zero divisor yields a zero quotient and the
    dividend as remainder.  */
 
+extern unsigned long __udivmodsi4 (unsigned long, unsigned long, int);
+
+#ifdef C33_DIVREM_DISPATCH
+/* The dynamic library has to run on older bitstreams too.  Resolve the
+   Linux capability once at startup.  Keep the software path usable even
+   before the constructor runs or if libc lacks getauxval.  */
+extern unsigned long getauxval (unsigned long) __attribute__ ((weak));
+static int have_divrem;
+
+static void __attribute__ ((constructor))
+init_divrem (void)
+{
+  if (getauxval)
+    {
+      /* The bootstrap sysroot can predate HWCAP_C33_DIVREM.  */
+      const unsigned long hwcap_divrem = 1UL << 5;
+      have_divrem = (getauxval (16 /* AT_HWCAP */) & hwcap_divrem) != 0;
+    }
+}
+
+/* Specialize the shared library wrappers into leaf functions.  Folding
+   modwanted lets quotient-only callers skip the move from ALR.
+   GNU inline semantics keep the out-of-line libgcc entry point too.  */
+inline __attribute__ ((gnu_inline, always_inline))
+#endif
 unsigned long
 __udivmodsi4 (unsigned long num, unsigned long den, int modwanted)
 {
   unsigned long bit = 1;
   unsigned long quotient;
+
+#ifdef C33_DIVREM_DISPATCH
+  if (have_divrem)
+    {
+      register unsigned long q __asm__ ("r6") = num;
+      register unsigned long d __asm__ ("r12") = den;
+      /* divremu.w %r6,%r12.  Bootstrap with older assemblers too.  */
+      if (modwanted)
+        __asm__ (".short 0x07c6\n\tld.w %0,%%alr"
+                 : "+r" (q) : "r" (d) : "alr");
+      else
+        __asm__ (".short 0x07c6" : "+r" (q) : "r" (d) : "alr");
+      return q;
+    }
+#endif
 
   if (!den || num < den)
     return modwanted ? num : 0;
@@ -79,3 +119,43 @@ __udivmodsi4 (unsigned long num, unsigned long den, int modwanted)
 
   return modwanted ? num : quotient;
 }
+
+#ifdef C33_DIVREM_DISPATCH
+extern unsigned long __udivsi3 (unsigned long, unsigned long);
+extern unsigned long __umodsi3 (unsigned long, unsigned long);
+extern long __divsi3 (long, long);
+extern long __modsi3 (long, long);
+
+unsigned long
+__udivsi3 (unsigned long a, unsigned long b)
+{
+  return __udivmodsi4 (a, b, 0);
+}
+
+unsigned long
+__umodsi3 (unsigned long a, unsigned long b)
+{
+  return __udivmodsi4 (a, b, 1);
+}
+
+/* Negation in the unsigned domain also handles LONG_MIN.  */
+static inline unsigned long
+magnitude (long a)
+{
+  return a < 0 ? -(unsigned long) a : (unsigned long) a;
+}
+
+long
+__divsi3 (long a, long b)
+{
+  unsigned long q = __udivmodsi4 (magnitude (a), magnitude (b), 0);
+  return (a ^ b) < 0 ? -q : q;
+}
+
+long
+__modsi3 (long a, long b)
+{
+  unsigned long r = __udivmodsi4 (magnitude (a), magnitude (b), 1);
+  return a < 0 ? -r : r;
+}
+#endif

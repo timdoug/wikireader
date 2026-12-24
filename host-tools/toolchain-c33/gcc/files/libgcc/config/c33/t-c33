@@ -4,7 +4,7 @@
 # libgcc2.c only supplies the double-word routines
 # (__divdi3 and friends), so the single-word ones have to come from here.
 #
-# The sign handling and the two wrappers are GCC's own generic C, shipped in
+# The default sign handling and wrappers are GCC's generic C, shipped in
 # this tree.  The original toolchain reached the same conclusion: patch 0003
 # in host-tools/toolchain-patches replaced EPSON's hand-written divide-step
 # assembly with these files because those instructions do not exist on PE.
@@ -18,10 +18,19 @@
 # bits whatever the operands are, which costs about 1,600 cycles a divide on
 # this core.  See config/c33/udivmodsi4.c.
 
-LIB2ADD += \
-	$(srcdir)/config/c33/udivmodsi4.c \
-	$(srcdir)/udivmod.c \
-	$(srcdir)/divmod.c
+LIB2ADD += $(srcdir)/config/c33/udivmodsi4.c
+c33_div_wrappers := $(srcdir)/udivmod.c $(srcdir)/divmod.c
+
+# Only the MMU shared library has Linux auxiliary vector dispatch.
+# Keep the ordinary wrappers in libgcc.a for kernels, static binaries
+# and early bootstrap.  Define the four shared entry points in the
+# same unit as the fallback so they can inline it.
+ifneq ($(filter c33mmu-%,$(target_noncanonical)),)
+LIB2ADD_ST += $(c33_div_wrappers)
+udivmodsi4_s$(objext): INTERNAL_CFLAGS += -DC33_DIVREM_DISPATCH
+else
+LIB2ADD += $(c33_div_wrappers)
+endif
 
 # The four entry points are jumps into __udivmodsi4, and on this machine an
 # application may want that one routine somewhere the ordinary call cannot

@@ -195,8 +195,9 @@ Additional independent checks are:
 
 ## Supported target contract
 
-- target triplets: `c33-epson-elf` for bare metal, and `c33-linux-musl`
-  for no-MMU Linux userspace, FDPIC (below);
+- The target triplets include `c33-epson-elf` for bare metal,
+  `c33-linux-musl` for FDPIC on Linux without an MMU, and
+  `c33mmu-linux-musl` for the extended core's Linux ELF ABI.
 - cores: `-mc33`, `-mc33adv`, and `-mc33pe`;
 - PE is the WikiReader core and uses strict natural alignment;
 - `-mno-long-calls` selects direct short calls when range permits;
@@ -206,8 +207,8 @@ Additional independent checks are:
   `EM_SE_C33` (107);
 - core type is recorded in ELF `e_flags`, and incompatible core objects do
   not link;
-- PE software division comes from generic C libgcc helpers because the PE core
-  removes the older divide-step instructions.
+- PE software division uses the C33 libgcc helpers because the PE core
+  omits the older divide-step instructions.
 - on the Linux targets, single-precision add, subtract, multiply, divide,
   compare and integer conversion come from `libgcc/config/c33/sfp-fast.c`:
   fast paths for normal operands, `mltu.w` for the products and a Newton
@@ -231,6 +232,38 @@ and `gcc/rebuild.sh` build it with `C33_TARGET=c33-linux-musl`;
 
 See [`gcc/ABI.md`](gcc/ABI.md) for registers, frames, arguments, returns,
 variadic forwarding, relocations, instruction extension, and exception rules.
+
+### Integer division on the extended Linux core
+
+The MMU build of `libgcc_s.so.1` checks `HWCAP_C33_DIVREM` at startup.
+The four signed and unsigned 32-bit quotient and remainder helpers use
+[`divremu.w`](../../kv260/MMU.md#87-unsigned-division) when available.
+Existing applications that import these helpers can benefit without
+recompilation. Older kernels and bitstreams use the software loop. Static
+`libgcc.a` keeps the original routines and doesn't depend on libc startup.
+
+Build the runtime check with the cross-compiler and run it in C33 Linux.
+
+```sh
+c33mmu-linux-musl-gcc -O2 -Wall -Wextra -shared-libgcc \
+    -o divbench host-tools/toolchain-c33/tests/divrem.c
+```
+
+`./divbench` checks boundary values and 32,768 pseudorandom inputs, then
+times batches of signed and unsigned division. `./divbench --quick` shortens
+the batches for RTL simulation. To test another build without installing it,
+run `LD_LIBRARY_PATH=/path/to/library ./divbench` inside the guest.
+
+On the 190 MHz KV260 we ran the same executable with both libraries
+on a bitstream with the divider. These times include the call and
+benchmark loop, averaged over 32,768 operations. The small divisor
+ranges from 1 to 256. The full-width test uses odd divisors.
+
+| Input | Old unsigned | New unsigned | Old signed | New signed |
+|---|---:|---:|---:|---:|
+| 16-bit / small | 781 ns | 270 ns | 803 ns | 351 ns |
+| 32-bit / small | 1,491 ns | 354 ns | 1,479 ns | 441 ns |
+| 32-bit / 32-bit | 383 ns | 226 ns | 424 ns | 316 ns |
 
 ## Layout
 
