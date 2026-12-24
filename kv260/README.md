@@ -948,6 +948,13 @@ repeated visits to each position give identical RGB565 pixels. The page
 hash excludes the window frame, toolbar, progress bar and scrollbar.
 Compare the hashes across builds at the **same window size and fonts**.
 
+`paint` ends at the last X damage notification and the following
+`XSync`. The test waits for activity to settle before sampling the
+Dillo and Xorg CPU clocks. Their totals include that extra interval
+and can exceed `paint` even on a single core. The wait is at least
+450 ms on launch, 13 ms for repeated scrolls and typing, and 170 ms
+for the other actions. The pixel checks follow both measurements.
+
 `--drag` waits for the discussion header and the load's quiet period,
 then runs `drag-bench --dillo --trace` at 60 and 125 Hz. Both moves must
 reach their targets and the page pixels must match the original view
