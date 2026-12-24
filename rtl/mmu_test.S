@@ -680,6 +680,58 @@ u_data:
 1:	ld.w	%r6,%alr
 	.short	0xc000,0x07c6		/* prefixed form is undefined */
 
+	/* Compare and branch together and across fetches. Keep the flags
+	   visible after the branch, including overflow, and use both
+	   register ports immediately after loads. */
+	xld.w	%r4,-32
+	ld.w	[%r5],%r4
+	.balign	4
+	cmp	%r4,-32
+	jreq	1f
+	add	%r4,1
+1:	ld.w	%r10,%psr
+	.balign	4
+	nop
+	ld.w	%r6,[%r5]
+	cmp	%r4,%r6
+	jrne	1f
+	ld.w	%r10,%psr
+1:	xld.w	%r4,0x7fffffff
+	.balign	4
+	nop
+	ld.w	%r6,[%r5]
+	cmp	%r4,%r6
+	jrne	1f
+	add	%r4,1
+1:	ld.w	%r10,%psr
+	.balign	4
+	nop
+	cmp	%r4,-1
+	jreq	1f
+	ld.w	%r10,%psr
+1:	ld.w	%r7,9
+	.balign	4
+1:	nop
+	sub	%r7,1
+	cmp	%r7,0
+	jrne	1b
+	ld.w	%r10,%psr
+	/* These must stay separate. A delay slot has its own restart
+	   rules, and the prefix changes the immediate operand. */
+	.balign	4
+	nop
+	jp.d	1f
+	cmp	%r4,%r4
+1:	jrne	2f
+	ld.w	%r10,%psr
+2:	.balign	4
+	nop
+	.short	0xc001
+	cmp	%r7,0
+	jreq	1f
+	ld.w	%r10,%psr
+1:
+
 	xld.w	%r5,UVA(PG_HOLE)
 	ld.w	%r4,[%r5]		/* cause 2 */
 	ld.w	%r4,[%r5]+		/* cause 2, %r5 unchanged */
