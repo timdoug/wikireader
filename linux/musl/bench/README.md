@@ -398,6 +398,26 @@ guest monotonic times in simulation. The DDR model accepts independent
 write address and data beats with periodic stalls and acknowledges writes
 after four clocks. Actual PS DDR write throughput can differ.
 
+## Copying window rows
+
+Build `rows-bench.c` with the same `-O2 -fno-builtin` flags. It models
+two RGB565 transfers for a 940 × 620 window. Each row goes from a packed
+client into a frame with a one-pixel border on each side, then from the
+frame to x = 41 in a 1024-pixel row. The pitches are 1880, 1884 and
+2048 bytes. This changes the relative alignment on successive rows
+and exercises 1240 short `memcpy` calls per update.
+
+After a warmup it reports the median of seven samples for each pass
+and for the combined time. It changes a pixel before each sample and
+checks both copies, the border and the untouched margins at the end.
+All three buffers are ordinary RAM. The test isolates the copy cost
+from X requests, scanout and display refresh.
+
+With the 190 MHz pixel build at `4e3b168b` and the desktop running,
+three invocations on the KV260 took 8.030, 7.546 and 7.863 ms for both
+passes. The sums of the individual medians can differ from the median
+of the combined times.
+
 ## KV260 MMU results
 
 With the 140 MHz Verilator build at `9e8d8005`, 256 MiB of guest RAM
