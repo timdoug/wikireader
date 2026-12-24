@@ -623,6 +623,29 @@ copies from 1.974, 1.990 and 2.329 ms to 1.927, 1.885 and 1.993 ms.
 The two ordinary RAM copies in `rows-bench` together took 6.881 ms
 before and 6.677 ms after. These exclude X11 and display latency.
 
+### Reusing neighboring L2 words
+
+The next change keeps up to 16 recently read words for L1 read ahead.
+These are the ranges from two runs per build with the same C33
+software, 190 MHz clock, 3 GiB RAM and 2 MiB L2. The direct tests
+copy a pixmap into the RGB565 display surface.
+
+| Operation | Overlapping refills | With the read buffer |
+| --- | ---: | ---: |
+| 1 MiB memcpy | 1.859 ms | 1.558–1.559 ms |
+| 1 MiB memcpy+1 | 1.881 ms | 1.773–1.774 ms |
+| 1 MiB memmove+1 | 1.983–1.989 ms | 1.967–1.977 ms |
+| 1 MiB memset | 0.702 ms | 0.702 ms |
+| Direct 1024×768 | 3.301–3.322 ms | 2.857–2.884 ms |
+| Direct 940×620, x=40 | 2.576–2.588 ms | 2.258–2.267 ms |
+| Direct 940×620, x=41 | 2.927–2.934 ms | 2.816–2.828 ms |
+
+The two 940×620 RAM copies together took 6.78 ms before and 6.39 ms
+after, using the median of three `rows-bench` invocations on each
+board build. In the 256 MiB Verilator comparison, that pair took
+6.80 ms before and 6.31 ms after. The stream, rows, gzip, wc, sort
+and MD5 boot took 206,211,374 and 203,971,159 clocks respectively.
+
 ## Virtio block I/O
 
 Build `disk-bench.c` with the flags above. Run it from a writable ext4

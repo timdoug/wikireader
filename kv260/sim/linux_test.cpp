@@ -793,9 +793,17 @@ struct Sim {
             seed = seed * 1664525u + 1013904223u;
             return seed >> 8;
         };
+        unsigned checks = 0;
         auto check = [&](unsigned tag) {
             uint8_t actual[bytes];
-            window_read(addr(tag), actual, bytes);
+            // Alternate direction in groups of two so both the
+            // just-written tag and a different tag get both orders.
+            if (checks++ & 2) {
+                for (unsigned n = bytes; n; n -= 16)
+                    window_read(addr(tag) + n - 16, actual + n - 16, 16);
+            } else {
+                window_read(addr(tag), actual, bytes);
+            }
             if (!std::memcmp(actual, model[tag], bytes))
                 return true;
             std::fprintf(stderr, "cache conflict test failed at 0x%x\n", addr(tag));
@@ -880,11 +888,20 @@ struct Sim {
             page[i] = uint8_t(i * 37 + (i >> 7) + (i >> 9));
         std::memcpy(ram + start, page, sizeof page);
         auto before = stream_commands, regular = read_commands;
+        auto lookups = top.rootp->kv260_c33_linux__DOT__l2_reads;
         for (unsigned n = 0; n < sizeof page; n += 16) {
             unsigned i = reverse ? sizeof page - 16 - n : n;
             window_read(start + i, actual + i, 16);
         }
         unsigned end = start + (reverse ? 0 : 3840);
+        // Neighboring words should take most of the 256 lookups
+        // off the L2 command port, even with address and beat stalls.
+        lookups = top.rootp->kv260_c33_linux__DOT__l2_reads - lookups;
+        if (lookups > 64) {
+            std::fprintf(stderr, "stream at %#x direction %d used %u L2 reads\n",
+                         start, reverse ? -1 : 1, lookups);
+            return false;
+        }
         if (std::memcmp(page, actual, sizeof page) || last_stream != physical(end) ||
             stream_commands - before != 15 || read_commands - regular > 3) {
             std::fprintf(stderr, "stream at %#x direction %d: %llu speculative, %llu regular, "

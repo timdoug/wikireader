@@ -26,6 +26,7 @@ module primer_ddr3_cache #(
     parameter GOWIN_RAM = 0,
     parameter PREFETCH = 1,
     parameter DATA_PREFETCH = 0,
+    parameter STREAM_BUFFER = 0,
     // With app_clk the same clock as cpu_clk, the mailbox's toggles are
     // read without synchronizer stages, a line read ends in the clock its
     // data returns, and a fetch from a line being filled is answered from
@@ -71,6 +72,11 @@ module primer_ddr3_cache #(
     output reg  [1:0]   v_valid,
     input  wire [2:0]   v_index,
     output wire [31:0]  v_word,
+
+    output wire         stream_taken,
+    output wire [LINE_BITS-1:0] stream_line,
+    input  wire         stream_hit,
+    input  wire [127:0] stream_data,
 
     input  wire         app_clk, app_calibrated,
     input  wire         app_cmd_ready, app_wr_ready,
@@ -156,10 +162,9 @@ module primer_ddr3_cache #(
     wire [TAG_BITS:0] a_tag, b_tag;
     // When a copy or data fill writes through B, use A for the next
     // load. Replay an index collision unless the fill supplies the data.
-    wire fill_write = engine == E_WRITE;
-    wire forwarding = FAST_FILL && fill_write && fill_for_data;
-    wire borrow = (DATA_PREFETCH && b_store_check && b_copy && !b_window) || forwarding;
-    wire collision = borrow && (forwarding ? fill_index : b_addr[INDEX_BITS+3:4]) ==
+    wire refill_read = FAST_FILL && engine == E_WRITE && fill_for_data;
+    wire borrow = (DATA_PREFETCH && b_store_check && b_copy && !b_window) || refill_read;
+    wire collision = borrow && (refill_read ? fill_index : b_addr[INDEX_BITS+3:4]) ==
                               d_addr[INDEX_BITS+3:4];
     wire [INDEX_BITS-1:0] a_data_addr = borrow ? d_addr[INDEX_BITS+3:4] : i_addr[INDEX_BITS+3:4];
     reg from_a;
@@ -206,6 +211,7 @@ module primer_ddr3_cache #(
     wire [15:0] byte_enable = b_window ? window_lanes : b_size == 3 ? 16'hffff :
                               {12'b0, store_lanes} << {b_addr[3:2], 2'b0};
     wire store_commit;
+    wire fill_write = engine == E_WRITE;
     wire b_tag_we = fill_write || engine == E_CLEAR;
     wire [TAG_BITS:0] b_tag_din = engine == E_CLEAR ? {(TAG_BITS+1){1'b0}} :
                                   {1'b1, fill_line[LINE_BITS-1:INDEX_BITS]};
@@ -280,6 +286,7 @@ module primer_ddr3_cache #(
     // writes the line and accepts the next request. A second load from
     // this line can still use the fill data in E_SETTLE.
     wire [127:0] load_data = DATA_PREFETCH ? fill_data : mailbox_rdata;
+    wire forwarding = FAST_FILL && fill_write && fill_for_data;
     wire follow_hit = d_addr[LINE_BITS+3:4] == fill_line;
     reg next_word;
     wire load_forward = FAST_FILL ? forwarding || next_word :
@@ -357,19 +364,23 @@ module primer_ddr3_cache #(
     assign store_accept = calibrated && (!store_pending || same_store_line || (mailbox_available && !send_video));
     wire send_read = mailbox_available && !store_pending && engine == E_REQUEST && calibrated &&
                      !v_hold && !send_video;
-    // A data fill owns the port through E_WRITE. With one clock the
+    // A data fill owns the port through E_WRITE. The synchronous
     // mailbox can start the next read as the current line enters RAM.
-    // Otherwise queue it for the normal arbitration in E_SETTLE.
+    // With the L2 buffer enabled, queue it to check the neighbor in E_SETTLE.
     wire [LINE_BITS-1:0] data_next = {fill_line[LINE_BITS-1:3], next_subline};
     wire plan_ahead = DATA_PREFETCH && fill_write && fill_for_data &&
                       ahead_state != P_FLIGHT && can_prefetch;
-    wire launch_ahead = SAME_CLOCK && plan_ahead && mailbox_available &&
+    wire launch_ahead = SAME_CLOCK && !STREAM_BUFFER && plan_ahead && mailbox_available &&
                         !store_pending && calibrated && !v_hold;
-    // A read ahead waits while the engine still holds the mailbox's last
-    // line for its write.
-    wire send_ahead = mailbox_available && !store_pending && ahead_state == P_WANTED &&
-                      (engine == E_IDLE || engine == E_AHEAD || (DATA_PREFETCH && engine == E_SETTLE)) &&
-                      calibrated && !v_hold && !send_video;
+    wire try_ahead = mailbox_available && !store_pending && ahead_state == P_WANTED &&
+                     (engine == E_IDLE || engine == E_AHEAD || (DATA_PREFETCH && engine == E_SETTLE)) &&
+                     calibrated && !v_hold && !send_video;
+    // Check the L2 read buffer after older stores have drained.
+    // A concurrent store to this address cancels the read as usual.
+    assign stream_line = ahead_line;
+    wire read_local = STREAM_BUFFER && try_ahead && stream_hit;
+    wire send_ahead = try_ahead && !read_local;
+    assign stream_taken = read_local;
 
     // ------------------------------------------------------------------
     // Control
@@ -570,6 +581,10 @@ module primer_ddr3_cache #(
             end
             if (send_ahead || launch_ahead)
                 ahead_state <= P_FLIGHT;
+            if (read_local) begin
+                ahead_data <= stream_data;
+                ahead_state <= P_VALID;
+            end
             if (completed && mailbox_ahead) begin
                 ahead_data <= mailbox_rdata;
                 ahead_state <= ahead_cancelled ? P_NONE : P_VALID;

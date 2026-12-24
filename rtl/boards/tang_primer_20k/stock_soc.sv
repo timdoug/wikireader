@@ -257,6 +257,7 @@ module wikireader_primer20k_stock_soc #(
         .d_valid(d_valid), .d_write(d_write), .d_addr(d_addr), .d_size(d_size),
         .d_wdata(d_wdata), .d_busy(d_busy), .d_store_busy(d_store_busy), .d_ready(cache_d_ready), .d_rdata(cache_d_rdata),
         .v_req((PANEL || HDMI) && v_req), .v_line(v_line), .v_base(v_base), .v_valid(v_valid), .v_index(v_index), .v_word(v_word),
+        .stream_line(), .stream_hit(1'b0), .stream_data(128'b0), .stream_taken(),
         .app_clk(app_clk), .app_calibrated(app_calibrated),
         .app_cmd_ready(app_cmd_ready), .app_wr_ready(app_wr_ready), .app_cmd_en(app_cmd_en),
         .app_wr_en(app_wr_en), .app_cmd(app_cmd), .app_addr(app_addr), .app_line(),

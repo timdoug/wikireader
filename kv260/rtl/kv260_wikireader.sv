@@ -216,6 +216,7 @@ module kv260_wikireader #(
         .clk(mem_clk), .reset(!mem_resetn), .ram_base(base_axi),
         .mapped(1'b0), .map_write(1'b0), .map_index(14'd0), .map_frame(18'd0),
         .wt_first(21'b0), .wt_end(21'b0),
+        .stream_line(21'b0), .stream_taken(1'b0), .stream_hit(), .stream_data(),
         .app_cmd_ready(app_cmd_ready), .app_wr_ready(app_wr_ready),
         .app_cmd_en(app_cmd_en), .app_wr_en(app_wr_en), .app_cmd(app_cmd),
         .app_line(app_line), .app_wdata(app_wdata), .app_mask(app_mask),

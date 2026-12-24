@@ -324,12 +324,14 @@ module kv260_c33_linux #(
     wire app_cmd_ready, app_wr_ready, app_rd_valid, app_cmd_en, app_wr_en;
     wire [2:0] app_cmd;
     wire [LINE_BITS-1:0] app_line;
-    wire [127:0] app_wdata, app_rdata;
+    wire [127:0] app_wdata, app_rdata, stream_data;
+    wire [LINE_BITS-1:0] stream_line;
+    wire stream_hit, stream_taken;
     wire [15:0] app_mask;
     reg p_write;
     reg [31:0] p_addr, p_wdata;
     reg [1:0] p_size;
-    primer_ddr3_cache #(.INDEX_BITS(CACHE_INDEX_BITS), .SAME_CLOCK(1), .DATA_PREFETCH(1), .LINE_BITS(LINE_BITS)) l1 (
+    primer_ddr3_cache #(.INDEX_BITS(CACHE_INDEX_BITS), .STREAM_BUFFER(1), .SAME_CLOCK(1), .DATA_PREFETCH(1), .LINE_BITS(LINE_BITS)) l1 (
         .reset_n(!fabric_reset), .cpu_clk(clk),
         .i_req(ext_i_req), .i_addr(ext_i_addr), .i_ready(ext_i_ready), .i_rdata(ext_i_rdata),
         .i_upper(ext_i_upper),
@@ -340,6 +342,7 @@ module kv260_c33_linux #(
         .d_store_ready(ext_store_ready), .d_ready(ext_d_ready), .d_rdata(ext_d_rdata),
         .v_req(1'b0), .v_line({LINE_BITS{1'b0}}), .v_base(), .v_valid(), .v_index(3'b0), .v_word(),
         .app_clk(clk), .app_calibrated(1'b1),
+        .stream_taken(stream_taken), .stream_line(stream_line), .stream_hit(stream_hit), .stream_data(stream_data),
         .app_cmd_ready(app_cmd_ready), .app_wr_ready(app_wr_ready), .app_cmd_en(app_cmd_en),
         .app_wr_en(app_wr_en), .app_cmd(app_cmd), .app_addr(), .app_line(app_line),
         .app_wdata(app_wdata), .app_mask(app_mask), .app_rd_valid(app_rd_valid),
@@ -351,10 +354,11 @@ module kv260_c33_linux #(
     wire [31:0] l2_writebacks /* verilator public_flat_rd */;
     wire [31:0] l2_reads /* verilator public_flat_rd */;
     wire [31:0] l2_writes /* verilator public_flat_rd */;
-    kv260_l2 #(.ADDR_BITS(ADDR_BITS), .LINE_BITS(LINE_BITS), .SET_BITS(13), .READ_AHEAD(1)) l2 (
+    kv260_l2 #(.ADDR_BITS(ADDR_BITS), .LINE_BITS(LINE_BITS), .SET_BITS(13), .READ_AHEAD(1), .STREAM_BUFFER(1)) l2 (
         .clk(clk), .reset(fabric_reset), .ram_base(ram_base),
         .mapped(mapped), .map_write(map_write), .map_index(map_count[13:0]), .map_frame(map_frame),
         .wt_first(wt_first), .wt_end(wt_end),
+        .stream_taken(stream_taken), .stream_line(stream_line), .stream_hit(stream_hit), .stream_data(stream_data),
         .app_cmd_ready(app_cmd_ready), .app_wr_ready(app_wr_ready),
         .app_cmd_en(app_cmd_en), .app_wr_en(app_wr_en), .app_cmd(app_cmd),
         .app_line(app_line), .app_wdata(app_wdata), .app_mask(app_mask),

@@ -37,7 +37,8 @@ module kv260_l2 #(
     // The cached range: 2^LINE_BITS lines of 16 bytes, 32 MiB by default.
     parameter integer LINE_BITS = 21,
     parameter integer SET_BITS = 12,
-    parameter bit READ_AHEAD = 0
+    parameter bit READ_AHEAD = 0,
+    parameter bit STREAM_BUFFER = 0
 ) (
     input  wire                 clk, reset,
     input  wire [63:0]          ram_base,
@@ -55,6 +56,10 @@ module kv260_l2 #(
     input  wire [15:0]          app_mask,
     output wire                 app_rd_valid,
     output wire [127:0]         app_rdata,
+    input  wire                 stream_taken,
+    input  wire [LINE_BITS-1:0] stream_line,
+    output wire                 stream_hit,
+    output wire [127:0]         stream_data,
 
     output reg  [ADDR_BITS-1:0] m_axi_awaddr,
     output wire [7:0]           m_axi_awlen,
@@ -238,6 +243,47 @@ module kv260_l2 #(
     assign app_rd_valid = !req_write && ((state == S_LOOKUP && hit) || fill_return);
     assign app_rdata = state == S_FILL_DATA ? fill_data : d_q[hit_way];
 
+    // Return adjacent words without another lookup. Each demand
+    // hit has a spare data RAM read during the tag check. A fill
+    // supplies every word it installs, including the clean half
+    // of a speculative pair. Stores invalidate at acceptance.
+    if (STREAM_BUFFER) begin : neighbors
+        reg sibling;
+        reg [1:0] sib_way;
+        reg [LINE_BITS-1:0] sib_line;
+        reg [15:0] valid;
+        (* ram_style = "distributed" *) reg [127:0] words [0:15];
+        (* ram_style = "distributed" *) reg [LINE_BITS-1:4] tags [0:15];
+        wire save_fill = state == S_FILL_DATA && fill_valid && !skip_half && !req_write;
+        wire save = save_fill || sibling;
+        wire [LINE_BITS-1:0] line = sibling ? sib_line : {req_line[LINE_BITS-1:2], beat[1:0]};
+        wire [127:0] incoming = sibling ? d_q[sib_way] : fill_data;
+        wire [3:0] slot = stream_line[3:0];
+        assign stream_hit = valid[slot] && tags[slot] == stream_line[LINE_BITS-1:4] &&
+                            !(app_wr_en && app_line[3:0] == slot);
+        assign stream_data = words[slot];
+        always @(posedge clk) begin
+            if (reset || map_write) begin
+                sibling <= 0;
+                valid <= 0;
+            end else begin
+                sibling <= state == S_LOOKUP && hit && !req_write;
+                sib_way <= hit_way;
+                sib_line <= {req_line[LINE_BITS-1:1], !req_line[0]};
+                if (save) begin
+                    tags[line[3:0]] <= line[LINE_BITS-1:4];
+                    words[line[3:0]] <= incoming;
+                    valid[line[3:0]] <= 1;
+                end
+                if (app_wr_en)
+                    valid[app_line[3:0]] <= 0;
+            end
+        end
+    end else begin : without_neighbors
+        assign stream_hit = 0;
+        assign stream_data = 0;
+    end
+
     // The address and data RAMs are free while AXI drains one store.
     // Read the offered command even under backpressure. Only the
     // handshake below makes its tags and data visible to S_LOOKUP.
@@ -253,6 +299,8 @@ module kv260_l2 #(
         case (state)
             S_CLEAR: tag_we = 1;
             S_LOOKUP: begin
+                if (STREAM_BUFFER && !req_write)
+                    d_addr[0] = !req_line[0];
                 tag_we = hit;
                 tag_din = tag_q;
                 tag_din[TAG_WORD-1 -: 3] = touch(tag_q[TAG_WORD-1 -: 3], hit_way);
@@ -378,6 +426,12 @@ module kv260_l2 #(
             if ((m_axi_bvalid && m_axi_bresp[1]) || (m_axi_rvalid && m_axi_rresp[1]))
                 errors <= errors + 1'b1;
 
+            if (STREAM_BUFFER && stream_taken) begin
+                previous <= stream_line[9:2];
+                repeated <= stream_line[9:2] == previous;
+                preceding <= stream_line[9:2] - 1'b1;
+                following <= stream_line[9:2] + 1'b1;
+            end
             if (ahead_busy && m_axi_arready)
                 m_axi_arvalid <= 0;
             if (receive_ahead) begin

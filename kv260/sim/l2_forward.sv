@@ -8,16 +8,21 @@ module l2_forward;
     reg [15:0] strb;
     reg [127:0] data, expected;
     wire ready, valid, aw, w, ar;
+    reg [27:0] stream_line;
+    wire stream_hit;
+    wire [127:0] stream_data;
     wire [127:0] result;
     wire [7:0] arlen;
     reg [4:0] left = 0;
     reg bvalid = 0;
     localparam [127:0] INITIAL = 128'h00112233445566778899aabbccddeeff;
 
-    kv260_l2 #(.LINE_BITS(28), .SET_BITS(13), .READ_AHEAD(1)) dut (
+    kv260_l2 #(.LINE_BITS(28), .SET_BITS(13), .READ_AHEAD(1), .STREAM_BUFFER(1)) dut (
         .clk(clk), .reset(reset), .ram_base(64'd0),
         .wt_first(28'd64), .wt_end(28'd128),
         .mapped(1'b0), .map_write(1'b0), .map_index(14'd0), .map_frame(18'd0),
+        .stream_line(stream_line), .stream_taken(1'b0),
+        .stream_hit(stream_hit), .stream_data(stream_data),
         .app_cmd_ready(ready), .app_cmd_en(offer && ready),
         .app_wr_en(offer && ready && store),
         .app_cmd(store ? 3'd0 : 3'd1), .app_line(line),
@@ -62,6 +67,14 @@ module l2_forward;
             $fatal(1, "read of %h got %h, expected %h", line, result, expected);
     endtask
 
+    task automatic neighbor(input [27:0] at_line, input bit present, input [127:0] value);
+        stream_line = at_line;
+        #1;
+        if (stream_hit !== present || (present && stream_data !== value))
+            $fatal(1, "neighbor %h got %b %h, expected %b %h",
+                   at_line, stream_hit, stream_data, present, value);
+    endtask
+
     initial begin
         #200000 $fatal(1, "L2 timeout");
     end
@@ -83,7 +96,44 @@ module l2_forward;
                 check();
             end
         end
-        $display("L2 read-after-write tests passed");
+        // Capture every installed word of a two-line fill, including
+        // the speculative half. Don't accept the same slot in another tag.
+        line = 320;
+        expected = INITIAL;
+        check();
+        while (!ready) tick();
+        for (int n = 0; n < 8; n++) begin
+            neighbor(320 + n, 1, INITIAL);
+            neighbor(336 + n, 0, 0);
+        end
+        // Overwrite a byte in one word, then use the other word
+        // to request the pair again. Check both bank directions.
+        for (int n = 0; n < 2; n++) begin
+            line = 320 + n * 3;
+            data = 128'hfc0000000000000000000000000000ab;
+            strb = 16'h8001;
+            command(1);
+            neighbor(line, 0, 0);
+            line[0] = !line[0];
+            check();
+            tick();
+            tick();
+            line[0] = !line[0];
+            neighbor(line, 1, {8'hfc, INITIAL[119:8], 8'hab});
+
+            // A store accepted on the sibling capture edge must
+            // invalidate that word even if its old tag matches.
+            line[0] = !line[0];
+            check();
+            tick();
+            line[0] = !line[0];
+            data = INITIAL;
+            strb = 16'hffff;
+            command(1);
+            neighbor(line, 0, 0);
+            check();
+        end
+        $display("L2 read-after-write and neighboring word tests passed");
         $finish;
     end
 endmodule

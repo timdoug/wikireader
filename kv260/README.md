@@ -1236,6 +1236,21 @@ two alternating buffers in distributed RAM. It can issue this burst
 behind a demand read. Both requests have the same AXI ID and stay in
 one 4 KiB page. The WikiReader selects a 1 MiB L2 without these buffers.
 
+On the Linux machine, a separate 16-entry buffer in distributed RAM
+lets L1 read ahead without another L2 command. On a read hit, L2 uses
+the data port during the tag check to fetch the other 16-byte word of
+the same 32-byte pair. On a miss it saves each word it installs,
+skipping any half that would replace a dirty or resident line. The
+buffer checks the full address. An accepted store invalidates the
+indexed slot even if the old data arrives on the same edge.
+
+L1 checks this buffer after older stores drain. A simultaneous store
+to the requested word cancels the result. The stream predictor sees
+these reads too, so a forward or reverse scan still triggers the next
+256-byte burst. The window tests read 4 KiB in each direction in
+256 separate steps. They check every byte, require all 15 speculative
+bursts and allow at most 64 reads on the L2 command port.
+
 On a demand miss, a buffered pair can fill the cache while the other
 buffer receives the next burst. A resident copy wins and the extra line
 can't evict a dirty victim. Stores and writebacks invalidate matching
@@ -1552,6 +1567,13 @@ The 190 MHz route used 12,249 LUTs, 6,236 registers, 72.5 block RAMs
 hold by 0.014 ns across 37,412 endpoints with all 31,979 routable nets
 routed. On the board an overlapping 1 MiB move fell from 2.30–2.31 ms
 to 1.98–1.99 ms. See the [copy measurements](../linux/musl/bench/README.md#overlapping-l1-refills).
+
+Adding the 16-entry read buffer used 610 more LUTs and 21 more
+registers. The 190 MHz route used 12,859 LUTs, 6,257 registers,
+72.5 block RAMs, 64 UltraRAMs and 28 DSPs. It met setup by 0.051 ns
+and hold by 0.010 ns across 38,509 endpoints. All 32,651 routable
+nets were routed. Full-screen RGB565 copies on the board took
+[2.86–2.88 ms](../linux/musl/bench/README.md#reusing-neighboring-l2-words).
 
 The 190 MHz board build at `920a4dd2` lets a load use the other L1
 RAM port while a copy writes its destination. A fetch can reuse the
