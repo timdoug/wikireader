@@ -5,9 +5,8 @@
  * (driver/wikireader-kv260.h) and imported into the DRM device of the PS
  * display controller, which scans it out of guest RAM at the refresh rate
  * of the output; the fabric writes the framebuffer through to memory, so
- * the controller reads every store of the guest. The image is 1024x768
- * r5g6b5 with a 2048-byte stride, the format of the graphics layer of the
- * controller, so the ARM does no work for each frame.
+ * the controller reads every store of the guest. The controller's graphics
+ * layer accepts the guest's tightly packed RGB565 image directly.
  *
  * Every keyboard and mouse under /dev/input is grabbed, so the events
  * reach only c33-linuxd, and passed to the virtio keyboard and the
@@ -38,21 +37,32 @@ static int drm = -1;
 static uint32_t fb_id, connector_id;
 static drmModeCrtcPtr saved_crtc;
 
-/* The 1024x768 mode of a connector: preferred first, then 60 Hz. */
-static const drmModeModeInfo *find_mode(const drmModeConnector *c)
+/* CTA-861 VIC 16. The carrier can report a connected sink without an
+ * EDID, in which case DRM lists only low-resolution fallback modes. */
+static const drmModeModeInfo hd60 = {
+	.clock = 148500, .hdisplay = 1920, .hsync_start = 2008, .hsync_end = 2052, .htotal = 2200,
+	.vdisplay = 1080, .vsync_start = 1084, .vsync_end = 1089, .vtotal = 1125, .vrefresh = 60,
+	.flags = DRM_MODE_FLAG_PHSYNC | DRM_MODE_FLAG_PVSYNC,
+	.type = DRM_MODE_TYPE_USERDEF, .name = "1920x1080",
+};
+
+static const drmModeModeInfo *find_mode(const drmModeConnector *c, const struct c33_video *video)
 {
 	const drmModeModeInfo *best = NULL;
 
 	for (int i = 0; i < c->count_modes; i++) {
 		const drmModeModeInfo *m = &c->modes[i];
 
-		if (m->hdisplay != C33_FB_WIDTH || m->vdisplay != C33_FB_HEIGHT)
+		if (m->hdisplay != video->width || m->vdisplay != video->height ||
+		    (m->flags & DRM_MODE_FLAG_INTERLACE))
 			continue;
-		if (m->type & DRM_MODE_TYPE_PREFERRED)
+		if (m->vrefresh == 60)
 			return m;
-		if (!best || (m->vrefresh == 60 && best->vrefresh != 60))
+		if (!best || (m->type & DRM_MODE_TYPE_PREFERRED))
 			best = m;
 	}
+	if (!best && video->width == hd60.hdisplay && video->height == hd60.vdisplay)
+		return &hd60;
 	return best;
 }
 
@@ -82,11 +92,11 @@ static uint32_t find_crtc(const drmModeRes *res, const drmModeConnector *c)
 	return crtc;
 }
 
-bool board_display_open(const char *path, int machine, uint32_t offset, uint32_t size,
+bool board_display_open(const char *path, int machine, uint32_t offset, const struct c33_video *video,
 			char *err, size_t errlen)
 {
-	struct wikireader_dmabuf ex = { .offset = offset, .size = size };
-	uint32_t handle, handles[4] = { 0 }, pitches[4] = { C33_FB_STRIDE }, offsets[4] = { 0 };
+	struct wikireader_dmabuf ex = { .offset = offset, .size = video->reserved };
+	uint32_t handle, handles[4] = { 0 }, pitches[4] = { video->width * 2 }, offsets[4] = { 0 };
 	drmModeModeInfo mode;
 	drmModeRes *res;
 	uint32_t crtc = 0;
@@ -107,7 +117,7 @@ bool board_display_open(const char *path, int machine, uint32_t offset, uint32_t
 	}
 	close(ex.fd);
 	handles[0] = handle;
-	if (drmModeAddFB2(drm, C33_FB_WIDTH, C33_FB_HEIGHT, DRM_FORMAT_RGB565, handles, pitches,
+	if (drmModeAddFB2(drm, video->width, video->height, DRM_FORMAT_RGB565, handles, pitches,
 			  offsets, &fb_id, 0) < 0) {
 		snprintf(err, errlen, "adding the framebuffer: %s", strerror(errno));
 		return false;
@@ -124,7 +134,7 @@ bool board_display_open(const char *path, int machine, uint32_t offset, uint32_t
 
 		if (!c)
 			continue;
-		if (c->connection == DRM_MODE_CONNECTED && (m = find_mode(c))) {
+		if (c->connection == DRM_MODE_CONNECTED && (m = find_mode(c, video))) {
 			crtc = find_crtc(res, c);
 			connector_id = c->connector_id;
 			mode = *m;
@@ -133,8 +143,8 @@ bool board_display_open(const char *path, int machine, uint32_t offset, uint32_t
 	}
 	drmModeFreeResources(res);
 	if (!crtc) {
-		snprintf(err, errlen, "a connected output offering %dx%d was not found on %s",
-			 C33_FB_WIDTH, C33_FB_HEIGHT, path);
+		snprintf(err, errlen, "couldn't find a connected %ux%u output on %s",
+			 video->width, video->height, path);
 		return false;
 	}
 	saved_crtc = drmModeGetCrtc(drm, crtc);

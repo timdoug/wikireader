@@ -126,7 +126,8 @@ unsigned int c33_parse_ram_mib(const char *s)
 
 /* Update existing cells in place. Older trees can lack the CPU node.
  * The oscillators also have clock-frequency properties. Leave those alone. */
-bool c33_patch_tree(uint8_t *fdt, size_t len, uint32_t ram_size, uint32_t cpu_hz)
+static bool patch_tree(uint8_t *fdt, size_t len, uint32_t ram_size, uint32_t cpu_hz,
+		       const struct c33_video *video)
 {
 	if (len < 40 || be32(fdt) != 0xd00dfeed || be32(fdt + 4) > len)
 		return false;
@@ -155,8 +156,9 @@ bool c33_patch_tree(uint8_t *fdt, size_t len, uint32_t ram_size, uint32_t cpu_hz
 			} else if (depth == 3) {
 				cpu = cpus && !strcmp(name, "cpu@0");
 			}
-			if ((depth == 2 || (depth == 3 && reserved)) &&
-			    !strncmp(name, "framebuffer@", 12))
+			if ((depth == 2 && !strcmp(name, "framebuffer")) ||
+			    ((depth == 2 || (depth == 3 && reserved)) &&
+			     !strncmp(name, "framebuffer@", 12)))
 				framebuffer_depth = depth;
 			off += (n + 4) & ~(size_t)3;
 		} else if (token == 2) {	/* FDT_END_NODE */
@@ -178,13 +180,25 @@ bool c33_patch_tree(uint8_t *fdt, size_t len, uint32_t ram_size, uint32_t cpu_hz
 				return false;
 			if (depth == 3 && cpu && plen == 4 && !strcmp(name, "clock-frequency"))
 				put_be32(fdt + off, cpu_hz);
+			if (video && depth == 2 && depth == framebuffer_depth && plen == 4) {
+				if (!strcmp(name, "width"))
+					put_be32(fdt + off, video->width);
+				else if (!strcmp(name, "height"))
+					put_be32(fdt + off, video->height);
+				else if (!strcmp(name, "stride"))
+					put_be32(fdt + off, video->width * 2);
+			}
 			if (ram_size && plen == 8 && !strcmp(name, "reg")) {
 				if (depth == 2 && memory) {
 					put_be32(fdt + off + 4, ram_size);
 					memory_set = true;
 				}
-				if (depth == framebuffer_depth)
-					put_be32(fdt + off, c33_framebuffer_address(ram_size));
+				if (depth == framebuffer_depth) {
+					uint32_t size = video ? video->reserved : C33_FRAMEBUFFER_SIZE;
+					put_be32(fdt + off, C33_GUEST_BASE + ram_size - size);
+					if (video)
+						put_be32(fdt + off + 4, size);
+				}
 			}
 			off += ((size_t)plen + 3) & ~(size_t)3;
 		} else if (token == 9) {	/* FDT_END */
@@ -196,8 +210,14 @@ bool c33_patch_tree(uint8_t *fdt, size_t len, uint32_t ram_size, uint32_t cpu_hz
 	return false;
 }
 
+bool c33_patch_tree(uint8_t *fdt, size_t len, uint32_t ram_size, uint32_t cpu_hz)
+{
+	return patch_tree(fdt, len, ram_size, cpu_hz, NULL);
+}
+
 bool c33_image_load(struct c33_image *image, const char *kernel, const char *tree,
-		    uint64_t ram_size, uint32_t cpu_hz, char *err, size_t errlen)
+		    uint64_t ram_size, uint32_t cpu_hz, const struct c33_video *video,
+		    char *err, size_t errlen)
 {
 	size_t len;
 	uint8_t *d;
@@ -225,9 +245,10 @@ bool c33_image_load(struct c33_image *image, const char *kernel, const char *tre
 		snprintf(err, errlen, "cannot read %s (2 MiB at most)", tree);
 		return false;
 	}
-	image->tree_address = c33_tree_address((uint32_t)ram_size);
-	image->framebuffer = c33_framebuffer_address((uint32_t)ram_size);
-	if (!c33_patch_tree(image->tree, image->tree_len, (uint32_t)ram_size, cpu_hz)) {
+	image->framebuffer = C33_GUEST_BASE + ram_size -
+			     (video ? video->reserved : C33_FRAMEBUFFER_SIZE);
+	image->tree_address = image->framebuffer - (2u << 20);
+	if (!patch_tree(image->tree, image->tree_len, (uint32_t)ram_size, cpu_hz, video)) {
 		snprintf(err, errlen, "invalid device tree or missing memory range in %s", tree);
 		return false;
 	}

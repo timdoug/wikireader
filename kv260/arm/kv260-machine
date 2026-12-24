@@ -82,6 +82,9 @@ start() {
 		;;
 	*)
 		load_design kv260-c33-linux /dev/c33-linux || exit 1
+		if [ -n "$output" ] && [ "${C33_DISPLAY:-}" = 1080p ]; then
+			output=-H
+		fi
 		nmcli con up c33 || error "the network connection c33 did not start"
 		tap=
 		[ -d /sys/class/net/c33tap0 ] && tap="-t c33tap0"

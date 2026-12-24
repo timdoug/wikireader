@@ -2791,6 +2791,15 @@ With an ordinary DRM buffer, the guest's simpledrm driver copies damaged
 regions on `drmModeDirtyFB`. The controller scans the framebuffer at the
 refresh rate. The ARM doesn't copy frames.
 
+Use `-H` in place of `-o` for 1920×1080, or set `C33_DISPLAY=1080p`
+in `/etc/default/kv260-machine` for the next desktop start. Remove the
+setting to return to 1024×768. If the carrier doesn't report a 1080p
+mode, `-H` requests standard 1080p60 timings. The board and Xorg both
+ran at 1920×1080 with direct RGB565 scanout and a 3,840-byte stride.
+The loader reserves the top 4 MiB for the framebuffer and puts the
+device tree 6 MiB below the top of RAM. The MMU kernel maps the last
+partial page inside that reservation.
+
 Every USB keyboard and mouse on the board is grabbed and becomes the
 virtio keyboard and mouse, including devices plugged in later. On exit
 the output goes back to the console.

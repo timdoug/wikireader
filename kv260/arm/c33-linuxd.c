@@ -3,11 +3,11 @@
  * the kernel and the device tree, serves the virtio devices and the power
  * register, and makes the terminal the C33's serial console.
  *
- *   c33-linuxd [-x] [-r] [-B MODE] [-w | -o] [-t TAP | -T TAP] -k VMLINUX -d DTB [-b DISK]
+ *   c33-linuxd [-x] [-r] [-B MODE] [-w | -o | -H] [-t TAP | -T TAP] -k VMLINUX -d DTB [-b DISK]
  *
  *   -k  kernel ELF, each segment loaded at the segment's physical address
  *   -d  flattened device tree; the tree's memory node is set to the guest RAM
- *       size, and it is placed 4 MiB below the top of guest RAM
+ *       size, and it is placed 2 MiB below the framebuffer
  *   -b  disk image for the virtio block device
  *   -r  open the disk read-only
  *   -B  disk I/O mode: inline, flush (default) or worker
@@ -20,6 +20,7 @@
  *   -o  show the framebuffer on the board display output, scanned out of
  *       guest RAM by the PS display controller, and make the USB keyboards
  *       and mice on the board the virtio keyboard and mouse (c33-board.c)
+ *   -H  like -o, with a 1920x1080 desktop instead of 1024x768
  *
  * The fabric must be loaded (xmutil loadapp kv260-c33-linux) and the
  * wikireader-kv260 driver bound, which provides /dev/c33-linux. Its
@@ -506,7 +507,7 @@ static void display_draw(struct display *d)
 
 static void usage(void)
 {
-	fprintf(stderr, "usage: c33-linuxd [-x] [-r] [-B inline|flush|worker] [-w | -o] "
+	fprintf(stderr, "usage: c33-linuxd [-x] [-r] [-B inline|flush|worker] [-w | -o | -H] "
 			"[-t TAP | -T TAP] -k VMLINUX -d DTB [-b DISK]\n");
 	exit(2);
 }
@@ -514,7 +515,10 @@ static void usage(void)
 int main(int argc, char **argv)
 {
 	const char *kernel = NULL, *dtb_path = NULL, *disk = NULL, *tap_name = NULL;
-	bool readonly = false, extended = false, show = false, output = false;
+	bool readonly = false, extended = false, show = false;
+	static const struct c33_video xga = { C33_FB_WIDTH, C33_FB_HEIGHT, C33_FRAMEBUFFER_SIZE };
+	static const struct c33_video hd = { 1920, 1080, 4u << 20 };
+	const struct c33_video *output = NULL;
 	static struct virtio_blk blk;
 	struct virtio_blk_worker worker;
 	int ready = -1;
@@ -531,7 +535,7 @@ int main(int argc, char **argv)
 	char err[256];
 	int opt, fd;
 
-	while ((opt = getopt(argc, argv, "k:d:b:rB:t:T:wox")) != -1) {
+	while ((opt = getopt(argc, argv, "k:d:b:rB:t:T:woHx")) != -1) {
 		switch (opt) {
 		case 'k': kernel = optarg; break;
 		case 'd': dtb_path = optarg; break;
@@ -543,7 +547,8 @@ int main(int argc, char **argv)
 			offload = opt == 't';
 			break;
 		case 'w': show = true; break;
-		case 'o': output = true; break;
+		case 'o': output = &xga; break;
+		case 'H': output = &hd; break;
 		case 'x': extended = true; break;
 		default: usage();
 		}
@@ -574,7 +579,7 @@ int main(int argc, char **argv)
 	}
 
 	const uint32_t cpu_hz = reg_read(C33_REG_CLOCK_HZ);
-	if (!c33_image_load(&image, kernel, dtb_path, ram_size, cpu_hz, err, sizeof err)) {
+	if (!c33_image_load(&image, kernel, dtb_path, ram_size, cpu_hz, output, err, sizeof err)) {
 		fprintf(stderr, "c33-linuxd: %s\n", err);
 		return 1;
 	}
@@ -610,7 +615,7 @@ int main(int argc, char **argv)
 		return 1;
 	if (output) {
 		const uint32_t first = image.framebuffer - C33_GUEST_BASE;
-		const uint32_t end = first + C33_SCANOUT_SIZE;
+		const uint32_t end = first + output->reserved;
 
 		/* The range is written through before the framebuffer is cleared. */
 		reg_write(C33_REG_WT_FIRST, first);
@@ -621,11 +626,11 @@ int main(int argc, char **argv)
 			return 1;
 		}
 		reg_write(C33_REG_CONTROL, 0);
-		static const uint8_t black[C33_FB_STRIDE];
+		static const uint8_t black[4096];
 
-		for (uint32_t row = 0; row < C33_FB_HEIGHT; row++)
-			window_write(window + first + row * C33_FB_STRIDE, black, sizeof black);
-		if (!board_display_open("/dev/dri/card0", device, first, end - first, err,
+		for (uint32_t pos = first; pos < end; pos += sizeof black)
+			window_write(window + pos, black, sizeof black);
+		if (!board_display_open("/dev/dri/card0", device, first, output, err,
 					sizeof err)) {
 			fprintf(stderr, "c33-linuxd: %s\r\n", err);
 			board_display_close();

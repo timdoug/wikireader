@@ -123,7 +123,7 @@ diff --git a/drivers/gpu/drm/sysfb/simpledrm.c b/drivers/gpu/drm/sysfb/simpledrm
 +	arg->pitch = sysfb->fb_pitch;
 +	arg->size = arg->pitch * arg->height;
 +	obj->funcs = &scanout_funcs;
-+	drm_gem_private_object_init(dev, obj, arg->size);
++	drm_gem_private_object_init(dev, obj, PAGE_ALIGN(arg->size));
 +	ret = drm_gem_create_mmap_offset(obj);
 +	if (!ret)
 +		ret = drm_gem_handle_create(file, obj, &arg->handle);
@@ -181,10 +181,10 @@ diff --git a/drivers/gpu/drm/sysfb/simpledrm.c b/drivers/gpu/drm/sysfb/simpledrm
  
  		iosys_map_set_vaddr(&sysfb->fb_addr, screen_base);
 +#ifdef CONFIG_C33_MMU
-+		/* Map only whole visible pages. Keep the rest of the reservation private. */
++		/* At 1080p the last page is half full. Keep its padding inside fbmem. */
 +		if (of_machine_is_compatible("xlnx,zynqmp-sk-kv260") &&
 +		    format->format == DRM_FORMAT_RGB565 && stride == width * 2 &&
-+		    PAGE_ALIGNED(mem->start) && PAGE_ALIGNED(size))
++		    PAGE_ALIGNED(mem->start) && PAGE_ALIGN(size) <= resource_size(mem))
 +			sdev->scanout_pfn = PHYS_PFN(mem->start);
 +#endif
  	} else {

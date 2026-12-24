@@ -12,13 +12,14 @@
 #include <stdint.h>
 
 #include "virtio.h"
+#include "c33linux.h"
 
 /*
- * Exports size bytes of guest RAM at offset from the machine device as a
- * dma-buf, and shows it at 1024x768 r5g6b5 on the first connected output
+ * Exports the reserved guest RAM at offset from the machine device as a
+ * dma-buf, and shows it in RGB565 on the first connected output
  * of the DRM device at path. On failure, err holds the reason.
  */
-bool board_display_open(const char *path, int machine, uint32_t offset, uint32_t size,
+bool board_display_open(const char *path, int machine, uint32_t offset, const struct c33_video *video,
 			char *err, size_t errlen);
 
 /* Puts back the output configuration found by board_display_open(). */

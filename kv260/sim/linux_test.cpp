@@ -1446,7 +1446,7 @@ int main(int argc, char **argv)
 
     static c33_image image;
     char err[256];
-    if (!c33_image_load(&image, kernel, dtb_path, uint64_t(ram_mib) << 20, cpu_hz, err, sizeof err)) {
+    if (!c33_image_load(&image, kernel, dtb_path, uint64_t(ram_mib) << 20, cpu_hz, nullptr, err, sizeof err)) {
         std::fprintf(stderr, "linux-test: %s\n", err);
         return 1;
     }

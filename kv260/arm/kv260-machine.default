@@ -2,3 +2,5 @@
 # the WikiReader card.
 C33_DIR=/var/lib/kv260
 CARD=/var/lib/kv260/card.img
+# Uncomment for a 1920x1080 C33 desktop on the board.
+# C33_DISPLAY=1080p

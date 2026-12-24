@@ -21,12 +21,16 @@ extern "C" {
 #define C33_RAM_MAX_MIB		3072u
 #define C33_RAM_DEFAULT_MIB	2048u
 
-/* The framebuffer: 1024x768 r5g6b5, in the top 2 MiB of guest RAM. */
+/* Default RGB565 geometry for the emulator, simulator and board. */
 #define C33_FRAMEBUFFER_SIZE	(2u << 20)
 #define C33_FB_WIDTH		1024
 #define C33_FB_HEIGHT		768
 #define C33_FB_STRIDE		2048
 #define C33_SCANOUT_SIZE	(C33_FB_HEIGHT * C33_FB_STRIDE)
+
+struct c33_video {
+	uint32_t width, height, reserved;
+};
 
 /* The guest DTB and framebuffer move with the top of RAM. */
 static inline uint32_t c33_tree_address(uint32_t ram_size)
@@ -115,12 +119,12 @@ bool c33_patch_tree(uint8_t *fdt, size_t len, uint32_t ram_size, uint32_t cpu_hz
 /*
  * Reads the kernel ELF and the device tree for ram_size bytes of guest RAM:
  * every segment must lie in it, the tree's memory node is set to it, the
- * tree goes 4 MiB below the top of it, and the framebuffer nodes, the
- * simple-framebuffer and the reserved-memory region, are moved to the top
- * 2 MiB. On failure, err holds the reason.
+ * framebuffer occupies the top of RAM, with 2 MiB for the tree below it.
+ * A NULL video keeps the default geometry. On failure, err holds the reason.
  */
 bool c33_image_load(struct c33_image *image, const char *kernel, const char *tree,
-		    uint64_t ram_size, uint32_t cpu_hz, char *err, size_t errlen);
+		    uint64_t ram_size, uint32_t cpu_hz, const struct c33_video *video,
+		    char *err, size_t errlen);
 
 #ifdef __cplusplus
 }
