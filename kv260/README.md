@@ -746,6 +746,7 @@ the number of comments.
 
 ```sh
 python3 linux/x11/browser-page.py 160 > page.html
+python3 linux/x11/browser-page.py --layout 48 > layout.html
 ```
 
 Run these on the guest with the normal desktop up, other browsers
@@ -754,6 +755,7 @@ closed and the mouse and keyboard idle.
 ```sh
 /tmp/pix-bench
 DISPLAY=:0 /tmp/browser-bench /usr/bin/dillo file:///tmp/page.html "$(pidof Xorg)" --discussion
+DISPLAY=:0 /tmp/browser-bench /usr/bin/dillo file:///tmp/layout.html "$(pidof Xorg)" --reflow
 ```
 
 `browser-bench` launches its own Dillo and uses XTEST for Page Down,
@@ -761,6 +763,12 @@ Home and wheel events. It checks that scrolling changes the page and
 that repeated visits to each position give identical RGB565 pixels.
 The hash excludes the window frame, toolbar, progress bar and scrollbar.
 Compare the hashes across builds at the **same window size and fonts**.
+
+The second page uses floats, tables, changes in font size, soft
+hyphens and different alignments. `--reflow` alternates widths of
+400, 703, 581 and 858 pixels at a height of 548. It checks the actual
+window size, pages down three times and verifies that Home restores
+each view. Use a page long enough for all three steps at every width.
 
 With `--discussion` the test samples one column after each damage
 notification until it sees the page's blue header. `first-content`

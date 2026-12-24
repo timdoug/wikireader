@@ -4,11 +4,48 @@
 
 import argparse
 
+
+def layout(n):
+    """Exercise line breaks next to floats and across changes in style."""
+    print('''<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>C33 line breaks</title>
+<style>
+ body { background: white; color: #23193a; font: 15px sans-serif; margin: 5px; }
+ p { margin: 3px; }
+ .side { float: left; margin: 4px; padding: 3px; width: 131px; background: #2946d3; color: white; }
+ .right { float: right; width: 19%; background: #edbb72; color: black; }
+ span { white-space: nowrap; }
+ b { font-size: 22px; }
+ i { font-size: 12px; }
+ td { vertical-align: top; }
+</style></head><body>''')
+    for i in range(n):
+        if i % 9 == 0:
+            print('<div class="side">Wide <b>letters</b> next to a narrow margin.</div>')
+        if i % 7 == 1:
+            print('<div class="side right">Right column<br>after a break</div>')
+        if i % 12 == 3:
+            print('<table><tr><td width="33%">Date</td><td>Notes from the '
+                  '<i>morning</i> and afternoon tests.</td></tr></table>')
+        align = ("justify", "center", "left", "right")[i % 4]
+        print(f'''<p style="text-align: {align}; text-indent: {i % 5 * 4}px">{i}.
+The <i>small print</i> and <b>big letters</b> share this line.
+When the window narrows, the text wraps around both floats.
+Some words have op&shy;tion&shy;al hy&shy;phens.
+<br>Keep <span>these words together</span> across changes in width.</p>''')
+    print("</body></html>")
+
+
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument("comments", type=int, nargs="?", default=160)
-n = parser.parse_args().comments
+parser.add_argument("--layout", action="store_true", help="emit paragraphs with floats and soft hyphens")
+parser.add_argument("comments", type=int, nargs="?", default=160, help="number of comments or paragraphs")
+args = parser.parse_args()
+n = args.comments
 if n < 1:
-    parser.error("Specify a positive number of comments")
+    parser.error("Specify a positive number of comments or paragraphs")
+if args.layout:
+    layout(n)
+    raise SystemExit
 
 print('''<!doctype html>
 <html><head><meta charset="UTF-8"><title>C33 browser test</title>

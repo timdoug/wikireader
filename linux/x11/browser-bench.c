@@ -250,15 +250,57 @@ static uint32_t action(KeySym sym, unsigned button, const char *op)
     return measure(op, start, before);
 }
 
+/* Alternate narrow and wide windows. Give each width distinct action
+ * names so a comparison across builds can check every viewport. */
+static int reflow(void)
+{
+    static const int widths[] = {400, 703, 581, 858};
+    for (unsigned i = 0; i < sizeof(widths) / sizeof(widths[0]); ++i) {
+        int width = widths[i];
+        char name[48];
+        XWindowAttributes a;
+        if (interrupted || find_client() != client) return 2;
+        XDamageSubtract(d, damage, None, None);
+        XSync(d, True);
+        xstart = micros(xcpu);
+        int64_t before = micros(cpu), start = now();
+        XResizeWindow(d, client, width, 548);
+        XFlush(d);
+        snprintf(name, sizeof(name), "resize-%d", width);
+        uint32_t first = measure(name, start, before);
+        if (!XGetWindowAttributes(d, client, &a) || a.width != width || a.height != 548) {
+            fprintf(stderr, "Dillo didn't resize to %d x 548\n", width);
+            return 2;
+        }
+        uint32_t last = first;
+        for (int n = 0; n < 3; ++n) {
+            snprintf(name, sizeof(name), "down-%d-%d", width, n);
+            uint32_t down = action(XK_Page_Down, 0, name);
+            if (last == down) {
+                fprintf(stderr, "Page Down didn't change the view at width %d\n", width);
+                return 2;
+            }
+            last = down;
+        }
+        snprintf(name, sizeof(name), "home-%d", width);
+        if (action(XK_Home, 0, name) != first) {
+            fprintf(stderr, "Home didn't restore the page at width %d\n", width);
+            return 2;
+        }
+    }
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     int err, event, major, minor;
     char *end;
+    int resize = argc == 5 && !strcmp(argv[4], "--reflow");
     during_load = argc == 5 && !strcmp(argv[4], "--during-load");
     discussion = during_load || (argc == 5 && !strcmp(argv[4], "--discussion"));
-    if ((argc != 4 && !discussion) || strncmp(argv[2], "file:///", 8)) {
+    if ((argc != 4 && !discussion && !resize) || strncmp(argv[2], "file:///", 8)) {
         fprintf(stderr, "usage: browser-bench /path/to/dillo file:///absolute/page.html Xorg-pid "
-                        "[--discussion|--during-load]\n");
+                        "[--discussion|--during-load|--reflow]\n");
         return 1;
     }
     errno = 0;
@@ -313,6 +355,7 @@ int main(int argc, char **argv)
     XWarpPointer(d, None, client, 0, 0, 0, 0, 10, 200);
     XSync(d, False);
     poll(NULL, 0, 100);
+    if (resize) return reflow();
     if (during_load) {
         second = first;
         first = action(XK_Home, 0, "home");
