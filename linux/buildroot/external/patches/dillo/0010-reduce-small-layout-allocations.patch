@@ -1,0 +1,150 @@
+Subject: [PATCH] dw: cut allocator traffic for short vectors and size requests
+
+Growing by one word at a time can reallocate the whole paragraph
+on every append. Reserve a little space even in the first hundred
+elements. Keep the existing policy for larger lists.
+
+Use local storage for up to two layout references. A child request
+often needs zero, one or two positions. Preserve independent storage
+on copy, and keep heap arrays available for longer lists.
+
+diff --git a/lout/misc.hh b/lout/misc.hh
+--- a/lout/misc.hh
++++ b/lout/misc.hh
+@@ -107,6 +107,13 @@
+ 
+ inline const char *boolToStr (bool b) { return b ? "true" : "false"; }
+ 
++// Grow short lists geometrically too. Most paragraphs never reach
++// 100 words. Keep the smaller increment for large allocations.
++inline int vectorCapacity (int size)
++{
++   return size + (size < 100 ? size / 2 : size / 10);
++}
++
+ /**
+  * \brief Simple (simpler than container::untyped::Vector and
+  *    container::typed::Vector) template based vector.
+@@ -127,8 +134,7 @@
+          this->array = (T*) malloc (sizeof (T));
+       }
+       if (this->numAlloc < this->num) {
+-         this->numAlloc = (this->num < 100) ?
+-                          this->num : this->num + this->num/10;
++         this->numAlloc = vectorCapacity (this->num);
+          this->array =
+             (T*) realloc(this->array, (this->numAlloc * sizeof (T)));
+       }
+@@ -344,8 +350,7 @@
+          this->arrayMain = (T*) malloc (sizeof (T));
+       }
+       if (this->numAllocMain < this->numMain) {
+-         this->numAllocMain = (this->numMain < 100) ?
+-                          this->numMain : this->numMain + this->numMain/10;
++         this->numAllocMain = vectorCapacity (this->numMain);
+          this->arrayMain =
+             (T*) realloc(this->arrayMain, (this->numAllocMain * sizeof (T)));
+       }
+@@ -362,8 +367,7 @@
+          this->arrayExtra2 = (T*) malloc (sizeof (T));
+       }
+       if (this->numAllocExtra < this->numExtra) {
+-         this->numAllocExtra = (this->numExtra < 100) ?
+-                          this->numExtra : this->numExtra + this->numExtra/10;
++         this->numAllocExtra = vectorCapacity (this->numExtra);
+          this->arrayExtra1 =
+             (T*) realloc(this->arrayExtra1, (this->numAllocExtra * sizeof (T)));
+          this->arrayExtra2 =
+diff --git a/dw/tools.hh b/dw/tools.hh
+--- a/dw/tools.hh
++++ b/dw/tools.hh
+@@ -22,7 +22,13 @@
+    Widget **references;
+    int *x, *y;
+ 
++   // Widget requests usually carry at most a couple of positions.
++   enum { LOCAL_POSITIONS = 2 };
++   Widget *localReferences[LOCAL_POSITIONS];
++   int localX[LOCAL_POSITIONS], localY[LOCAL_POSITIONS];
++
+    void init ();
++   void allocate (int count);
+    void cleanup ();
+ 
+    inline void debugPrint () {
+diff --git a/dw/tools.cc b/dw/tools.cc
+--- a/dw/tools.cc
++++ b/dw/tools.cc
+@@ -36,9 +36,8 @@
+ 
+ SizeParams &SizeParams::operator=(const SizeParams &other)
+ {
+-   cleanup ();
+-   init ();
+-   fill (other.numPos, other.references, other.x, other.y);
++   if (this != &other)
++      fill (other.numPos, other.references, other.x, other.y);
+    debugPrint ();
+    return *this;
+ }
+@@ -52,27 +51,34 @@
+ 
+ void SizeParams::cleanup ()
+ {
+-   if (references)
++   if (references && references != localReferences) {
+       delete[] references;
+-   if (x)
+       delete[] x;
+-   if (y)
+       delete[] y;
++   }
++   init ();
++}
+ 
+-   init ();
++void SizeParams::allocate (int count)
++{
++   cleanup ();
++   if (count <= LOCAL_POSITIONS) {
++      references = localReferences;
++      x = localX;
++      y = localY;
++   } else {
++      references = new Widget*[count];
++      x = new int[count];
++      y = new int[count];
++   }
+ }
+ 
+ void SizeParams::fill (int numPos, Widget **references, int *x, int *y)
+ {
+    DBG_OBJ_ENTER ("resize", 0, "fill", "%d, ...", numPos);
+ 
+-   cleanup ();
+-   
++   allocate (numPos);
+    this->numPos = numPos;
+-
+-   this->references = new Widget*[numPos];
+-   this->x = new int[numPos];
+-   this->y = new int[numPos];
+    
+    for (int i = 0; i < numPos; i++) {
+       this->references[i] = references[i];
+@@ -91,14 +97,8 @@
+    DBG_OBJ_ENTER ("resize", 0, "forChild", "%p, %p, %d, %d, %p",
+                   parent, child, xRel, yRel, childParams);
+ 
+-   childParams->cleanup ();
+-   
+    int numChildReferences = child->numSizeRequestReferences ();
+-
+-   childParams->numPos = 0;
+-   childParams->references = new Widget*[numChildReferences];
+-   childParams->x = new int[numChildReferences];
+-   childParams->y = new int[numChildReferences];
++   childParams->allocate (numChildReferences);
+ 
+    for (int i = 0; i < numChildReferences; i++) {
+       Widget *childReference = child->sizeRequestReference (i);

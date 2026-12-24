@@ -861,6 +861,27 @@ page. The viewport hashes matched across all 12 page and scroll
 positions compared. The last visible update on the 480-comment
 page still took about ten seconds.
 
+On the subsequent pixel build with descriptor reuse, we tested another
+Dillo change. Dillo grows short vectors geometrically and keeps up to
+two position references inside each size request. Once it has measured
+the line height, it checks the float boundaries again. It can reuse the
+break if those inputs stayed the same and hyphenation didn't insert
+words. It can also classify very loose lines before doing a division.
+
+| Comments | Last visible update before → after (s) | Browser CPU before → after (s) |
+| ---: | ---: | ---: |
+| 160 | 3.97 → 3.41–3.43 | 3.27 → 2.72–2.73 |
+| 480 | 9.70–9.73 → 8.13–8.14 | 8.65–8.67 → 7.05–7.06 |
+
+These runs used the same 190 MHz hardware and libraries. Ranges cover
+two launches. First content appeared in 1.32–1.37 s. In separate runs
+the first Page Down during loading took 107 ms on both pages. On the
+48-paragraph `--layout` page, resizing and repainting took 212–236 ms
+across the four widths, down from 242–266 ms. All 21 viewport hashes
+matched. We also checked floats and soft hyphens with a test build
+that recalculated the proposed shortcuts. It confirmed the same line
+metrics, breaks and heights for over 21,000 decisions.
+
 In a fresh Xorg session even the small image descriptors around the
 source and destination Pictures could trigger a 4 KiB map and unmap
 per glyph run. On C33, Pixman keeps up to four finalized descriptors

@@ -1,0 +1,60 @@
+Subject: [PATCH] dw: reuse a stable break after checking the line height
+
+Recompute the float boundaries with the new height, then stop if
+they give the same inputs to the line search. A word split changes
+searchUntil and still forces the full pass.
+
+Classify very loose lines before calling the integer divide helper.
+Keep the exact ratio in debug builds for the diagnostic output.
+
+diff --git a/dw/textblock_linebreaking.cc b/dw/textblock_linebreaking.cc
+--- a/dw/textblock_linebreaking.cc
++++ b/dw/textblock_linebreaking.cc
+@@ -84,6 +84,14 @@
+    } else if (totalWidth < idealWidth) {
+       if (totalStretchability == 0)
+          badnessState = NOT_STRETCHABLE;
++#ifndef DEBUG
++      // Above 1024 the ratio can't affect ranking. Test the exact
++      // cutoff before dividing. 100 / 1025 reduces to 4 / 41.
++      else if (totalStretchability > 0 && totalStretchability <= INT_MAX / 41 &&
++               (unsigned)idealWidth - (unsigned)totalWidth >=
++                  ((unsigned)totalStretchability * 41 + 3) / 4)
++         badnessState = QUITE_LOOSE;
++#endif
+       else {
+          ratio = 100 * (idealWidth - totalWidth) / totalStretchability;
+          if (ratio > 1024)
+@@ -955,13 +963,24 @@
+    // and so place as much words as possible in the line.)
+ 
+    int runNo = 1;
++   int prevSearchUntil = -1;
+    while (true) {
+       if (!(borderIsCalculated && runNo == 1)) {
++         int left = newLineLeftBorder, right = newLineRightBorder;
++         bool more = *thereWillBeMoreSpace;
+          // borderIsCalculated is, of course, only valid in the first run
+          calcBorders (*lastFloatPos, *height);
+          *thereWillBeMoreSpace = regardBorder ?
+             newLineHasFloatLeft || newLineHasFloatRight : false;
+ 
++         // Height affects the line break only through the available
++         // borders. Keep the first result if the new height leaves
++         // them unchanged and hyphenation didn't insert any words.
++         if (runNo > 1 && prevSearchUntil == *searchUntil &&
++             left == newLineLeftBorder && right == newLineRightBorder &&
++             more == *thereWillBeMoreSpace)
++            break;
++
+          for(int i = firstIndex; i <= *wordIndexEnd; i++)
+             accumulateWordData (i);
+       }
+@@ -969,6 +988,7 @@
+       DBG_OBJ_MSGF ("construct.word", 1, "thereWillBeMoreSpace = %s",
+                     *thereWillBeMoreSpace ? "true" : "false");
+ 
++      prevSearchUntil = *searchUntil;
+       int newBreakPos =
+          searchBreakPos (wordIndex, firstIndex, searchUntil,
+                          tempNewLine, penaltyIndex, *thereWillBeMoreSpace,
