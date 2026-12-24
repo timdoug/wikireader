@@ -799,6 +799,17 @@ and `linux-test` take input events and screenshot requests through a
 FIFO with `-i`. The last frame is saved as
 `linux/artifacts/kv260-mmu/x11-screen.ppm` by default.
 
+You can also give `tools/guest-run.py` a FIFO with `--control PATH`.
+The simulators take one command per line. Send `k TYPE CODE VALUE`
+or `m TYPE CODE VALUE` for a keyboard or mouse event, including a
+final `0 0 0` event on that device to end each report. Use `s FILE`
+for a screenshot and `d USEC` to delay all following commands. Queue
+a whole sequence together. Each delay starts at the preceding deadline
+so a late poll doesn't stretch the sequence. Delays use simulated
+time in `linux-test` and in `wremu-kv260 -c`, and host monotonic time
+in the real-time emulator. Run `make test-control` here to exercise
+split writes, buffered commands and late polls.
+
 Add `--compose` to check the installed keymap and the local UTF-8
 input method. The test sends key events to its own unmapped window,
 verifies ASCII, é, © and an em dash followed by an ordinary letter,

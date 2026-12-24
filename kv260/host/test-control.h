@@ -2,7 +2,9 @@
 #ifndef KV260_TEST_CONTROL_H
 #define KV260_TEST_CONTROL_H
 
+#include <errno.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <unistd.h>
 #include "c33linux.h"
 #include "../virtio/virtio.h"
@@ -39,10 +41,12 @@ static bool save_framebuffer(const char *path, const uint8_t *fb)
  *   k TYPE CODE VALUE   an input event from the virtio keyboard
  *   m TYPE CODE VALUE   an input event from the virtio mouse
  *   s FILE              the framebuffer saved to FILE as a PPM
+ *   d USEC              delay the following commands in machine time
  *
  * TYPE, CODE and VALUE are Linux input event numbers in decimal; a report
- * ends with the event 0 0 0 (EV_SYN). Each command is acknowledged on
- * stderr.
+ * ends with the event 0 0 0 (EV_SYN). Input events and screenshots are
+ * acknowledged on stderr. Delays accumulate within a buffered sequence
+ * so polling jitter doesn't slow down a replay.
  */
 struct kv_control {
 	struct virtio_input *keyboard, *mouse;
@@ -75,25 +79,64 @@ static void control_command(const struct kv_control *ctl, const char *line)
 	}
 }
 
-static void control_poll(const struct kv_control *ctl, int fd)
-{
-	static char line[4096];
-	static size_t len;
+struct control_stream {
+	uint64_t due_us;
+	char line[4096];
+	size_t len, pos, end;
 	char buf[512];
-	ssize_t n;
+};
 
-	while ((n = read(fd, buf, sizeof buf)) > 0) {
-		for (ssize_t i = 0; i < n; i++) {
-			if (buf[i] == '\n') {
-				if (len && len < sizeof line) {
-					line[len] = 0;
-					control_command(ctl, line);
+/* The fd is nonblocking. A deadline can leave complete commands in buf
+ * even after the last byte has been read from the FIFO. */
+static void control_poll(const struct kv_control *ctl, struct control_stream *s,
+			 int fd, uint64_t now_us)
+{
+	uint64_t due = s->due_us ? s->due_us : now_us;
+
+	if (now_us < due)
+		return;
+	s->due_us = 0;
+	for (;;) {
+		if (s->pos == s->end) {
+			ssize_t n = read(fd, s->buf, sizeof s->buf);
+
+			if (n < 0 && errno == EINTR)
+				continue;
+			if (n <= 0)
+				return;
+			s->pos = 0;
+			s->end = (size_t)n;
+		}
+		char c = s->buf[s->pos++];
+
+		if (c != '\n') {
+			if (s->len < sizeof s->line)
+				s->line[s->len++] = c;
+			continue;
+		}
+		size_t len = s->len;
+
+		s->len = 0;
+		if (!len || len >= sizeof s->line)
+			continue;
+		s->line[len] = 0;
+		if (s->line[0] == 'd' && s->line[1] == ' ' &&
+		    s->line[2] >= '0' && s->line[2] <= '9') {
+			char *end;
+
+			errno = 0;
+			unsigned long delay = strtoul(s->line + 2, &end, 10);
+
+			if (!errno && !*end && delay <= UINT32_MAX && UINT64_MAX - due >= delay) {
+				due += delay;
+				if (due > now_us) {
+					s->due_us = due;
+					return;
 				}
-				len = 0;
-			} else if (len < sizeof line) {
-				line[len++] = buf[i];
+				continue;
 			}
 		}
+		control_command(ctl, s->line);
 	}
 }
 

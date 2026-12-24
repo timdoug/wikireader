@@ -1473,6 +1473,7 @@ int main(int argc, char **argv)
     attach(4, &rng, 8);
 
     const kv_control ctl = {&keyboard, &mouse, framebuffer, image.framebuffer - guest_base};
+    control_stream stream = {};
     pollfd fifo = {-1, POLLIN, 0};
     if (control_path) {
         fifo.fd = open(control_path, O_RDWR | O_NONBLOCK);
@@ -1532,10 +1533,13 @@ int main(int argc, char **argv)
             }
             // Input queues and screenshots both access the RAM window.
             // Leave commands in the FIFO while a forwarded load owns it.
-            if (fifo.fd >= 0 && poll(&fifo, 1, 0) > 0 && (fifo.revents & POLLIN)) {
+            uint64_t now_us = fifo.fd < 0 ? 0 :
+                (s.clocks / cpu_hz) * 1000000 + (s.clocks % cpu_hz) * 1000000 / cpu_hz;
+            if (fifo.fd >= 0 && (stream.due_us ? now_us >= stream.due_us :
+                                poll(&fifo, 1, 0) > 0 && (fifo.revents & POLLIN))) {
                 s.reg_write(C33_REG_CONTROL, control | C33_CONTROL_HOLD);
                 if (!(s.reg_read(C33_REG_STATUS) & C33_STATUS_FORWARD))
-                    control_poll(&ctl, fifo.fd);
+                    control_poll(&ctl, &stream, fifo.fd, now_us);
                 s.reg_write(C33_REG_CONTROL, control);
             }
             next_input = s.clocks + 4096;

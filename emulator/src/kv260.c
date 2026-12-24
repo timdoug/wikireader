@@ -511,8 +511,8 @@ static void usage(const char *argv0)
 		"      core skips to the next timer deadline\n"
 		"  -n  stop after this many instructions\n"
 		"  -i  control channel: a FIFO of lines \"k|m TYPE CODE VALUE\",\n"
-		"      a keyboard or mouse input event, and \"s FILE\", which\n"
-		"      saves the framebuffer as a PPM\n"
+		"      a keyboard or mouse input event, \"d USEC\" to delay the\n"
+		"      following commands and \"s FILE\" to save a framebuffer PPM\n"
 		"The console is stdin and stdout; Ctrl-] ends the run.\n",
 		argv0, C33_RAM_MIN_MIB, C33_RAM_MAX_MIB);
 	exit(2);
@@ -589,6 +589,7 @@ int main(int argc, char **argv)
 	uint32_t ram_size = (ram_mib ? ram_mib : C33_RAM_DEFAULT_MIB) << 20;
 	const struct kv_control ctl = { &keyboard, &mouse, framebuffer,
 					c33_framebuffer_address(ram_size) - SDRAM_BASE };
+	struct control_stream stream = { 0 };
 	model_init();
 	if (!mem_init_with_sdram(&mem, ram_size)) {
 		fprintf(stderr, "error: cannot allocate guest memory\n");
@@ -739,15 +740,18 @@ int main(int argc, char **argv)
 			int wait_ms = 0;
 			uint64_t t0 = 0, skip = 0;
 			bool skipping = idle && core_time &&
-					timer.deadline_valid;
+					(timer.deadline_valid || stream.due_us);
 
 			/*
 			 * Sleep to the next timer deadline, at most 10 ms. With
 			 * -c the clock moves to the deadline at once.
 			 */
 			if (skipping) {
-				skip = timer.next_deadline > cpu.clk ?
-				       timer.next_deadline - cpu.clk : 0;
+				uint64_t next = timer.deadline_valid ? timer.next_deadline : UINT64_MAX;
+
+				if (stream.due_us && stream.due_us * 60 < next)
+					next = stream.due_us * 60;
+				skip = next > cpu.clk ? next - cpu.clk : 0;
 			} else if (idle) {
 				wait_ms = 10;
 				if (timer.deadline_valid) {
@@ -755,6 +759,14 @@ int main(int argc, char **argv)
 						       1000u * 60u;
 					uint64_t ms = timer.next_deadline > now ?
 						(timer.next_deadline - now) / 60000u : 0;
+
+					if (ms < (uint64_t)wait_ms)
+						wait_ms = (int)ms;
+				}
+				if (stream.due_us) {
+					uint64_t now = mono_ns() / 1000;
+					uint64_t ms = stream.due_us > now ?
+						(stream.due_us - now) / 1000 : 0;
 
 					if (ms < (uint64_t)wait_ms)
 						wait_ms = (int)ms;
@@ -768,7 +780,7 @@ int main(int argc, char **argv)
 				pfd[npfd++] = (struct pollfd){ .fd = disk_ready, .events = POLLIN };
 			if (control >= 0) {
 				control_index = (int)npfd;
-				pfd[npfd++] = (struct pollfd){ .fd = control,
+				pfd[npfd++] = (struct pollfd){ .fd = stream.due_us ? -1 : control,
 							       .events = POLLIN };
 			}
 #ifdef WREMU_TAP
@@ -800,9 +812,16 @@ int main(int argc, char **argv)
 				stop = "disk worker";
 				break;
 			}
-			if (npfd && control >= 0 &&
-			    (pfd[control_index].revents & POLLIN))
-				control_poll(&ctl, control);
+			if (control >= 0 && (stream.due_us ||
+			    (npfd && (pfd[control_index].revents & POLLIN)))) {
+				uint64_t now = core_time ? cpu.clk / 60 : mono_ns() / 1000;
+
+				if (now >= stream.due_us) {
+					control_poll(&ctl, &stream, control, now);
+					/* Service fresh IRQs before advancing an idle core. */
+					skip = 0;
+				}
+			}
 #ifdef WREMU_TAP
 			if (npfd && tap_index >= 0 && (pfd[tap_index].revents & POLLIN))
 				c33_tap_drain(&tap);

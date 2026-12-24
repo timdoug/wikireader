@@ -7,7 +7,7 @@ queue notification.
     guest-run.py [--disk IMAGE] [--grow MIB] [--install HOST:GUEST]...
                  [--kernel VMLINUX] [--dtb DTB] [--emulator PROGRAM] [--ram MIB]
                  [--core-time] [--slirp | --tap TAP | --plain-tap TAP]
-                 [--mapped] [--write-through]
+                 [--mapped] [--write-through] [--control FIFO]
                  [--disk-mode inline|flush|worker]
                  [--fast-poweroff] [--timeout SECONDS] COMMAND...
 
@@ -26,6 +26,7 @@ clocks. Use it for comparisons in wremu-kv260. The FPGA uses real time.
 
 Use --mapped and --write-through with linux-test to exercise scattered
 guest RAM and the visible framebuffer's write-through range.
+--control passes an input and screenshot FIFO to either simulator.
 
 --slirp passes -N to wremu-kv260 to enable its user-mode network.
 --tap and --plain-tap use an existing Linux TAP with wremu or c33-linuxd.
@@ -87,6 +88,7 @@ def main():
                     help="use linux-test's scattered RAM blocks even at 2 GiB or less")
     ap.add_argument("--write-through", action="store_true",
                     help="use linux-test's write-through framebuffer")
+    ap.add_argument("--control", metavar="FIFO", help="simulator input and screenshot FIFO")
     ap.add_argument("--core-time", action="store_true",
                     help="count simulated clocks for guest time in wremu-kv260")
     net = ap.add_mutually_exclusive_group()
@@ -112,6 +114,7 @@ def main():
             [str(args.emulator), "-x"] + (["-c"] if args.core_time else []) +
             (["-M"] if args.mapped else []) +
             (["-w"] if args.write_through else []) +
+            (["-i", args.control] if args.control else []) +
             (["-N"] if args.slirp else []) +
             (["-t", args.tap] if args.tap else []) +
             (["-T", args.plain_tap] if args.plain_tap else []) +
