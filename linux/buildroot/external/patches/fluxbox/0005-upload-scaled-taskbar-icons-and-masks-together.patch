@@ -1,0 +1,70 @@
+Subject: [PATCH] Send scaled Fluxbox icons and masks as X images on C33
+
+FbPixmap::scale fetched the source once, then changed the GC and drew
+a point for each destination pixel. Window mapping and focus changes
+can both trigger this path. Keep the existing floating-point sampling
+order and let Xlib pack each pixel in the server's format, including
+depth-one masks. Limit temporary storage to 4 MiB at 32 bits per pixel
+and retain the point path for larger images and allocation failures.
+
+diff --git a/src/FbTk/FbPixmap.cc b/src/FbTk/FbPixmap.cc
+--- a/src/FbTk/FbPixmap.cc
++++ b/src/FbTk/FbPixmap.cc
+@@ -30,6 +30,7 @@
+ #include <X11/Xatom.h>
+ #include <iostream>
+ #include <vector>
++#include <cstdlib>
+ #ifdef HAVE_CSTRING
+   #include <cstring>
+ #else
+@@ -314,16 +315,43 @@
+     float zoom_x = static_cast<float>(width())/static_cast<float>(dest_width);
+     float zoom_y = static_cast<float>(height())/static_cast<float>(dest_height);
+ 
+-    // start scaling
++    // Scaling taskbar icons and their masks previously sent a GC
++    // change and a point request for each pixel. Use the server's
++    // image format and retain the same nearest-neighbor sampling.
++    XImage *dest = 0;
++#ifdef __c33mmu__
++    Display *dpy = display();
++    if (dest_width && dest_height && dest_width <= 1024 && dest_height <= 1024) {
++        dest = XCreateImage(dpy, DefaultVisual(dpy, DefaultScreen(dpy)),
++                            depth(), ZPixmap, 0, 0, dest_width, dest_height,
++                            BitmapPad(dpy), 0);
++        if (dest) {
++            dest->data = static_cast<char *>(std::calloc(dest_height, dest->bytes_per_line));
++            if (!dest->data) {
++                XDestroyImage(dest);
++                dest = 0;
++            }
++        }
++    }
++#endif
+     float src_x = 0, src_y = 0;
+     for (unsigned int tx=0; tx < dest_width; ++tx, src_x += zoom_x) {
+         src_y = 0;
+         for (unsigned int ty=0; ty < dest_height; ++ty, src_y += zoom_y) {
+-            gc.setForeground(XGetPixel(src_image,
+-                                       static_cast<int>(src_x),
+-                                       static_cast<int>(src_y)));
+-            XDrawPoint(display(), new_pm.drawable(), gc.gc(), tx, ty);
+-        }
++            unsigned long pixel = XGetPixel(src_image, static_cast<int>(src_x),
++                                            static_cast<int>(src_y));
++            if (dest) {
++                XPutPixel(dest, tx, ty, pixel);
++            } else {
++                gc.setForeground(pixel);
++                XDrawPoint(display(), new_pm.drawable(), gc.gc(), tx, ty);
++            }
++        }
++    }
++    if (dest) {
++        XPutImage(display(), new_pm.drawable(), gc.gc(), dest, 0, 0, 0, 0,
++                  dest_width, dest_height);
++        XDestroyImage(dest);
+     }
+ 
+     XDestroyImage(src_image);

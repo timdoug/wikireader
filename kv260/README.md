@@ -2373,6 +2373,16 @@ pixmap still covers the whole display. At 60 MHz in wremu, a warm
 The hashes matched on plain, inverted, interlaced, raised and sunken
 gradients, including both bevel styles.
 
+When scaling a taskbar icon or its mask, Fluxbox on C33 builds an X
+image and uploads it in one operation. If either output dimension
+exceeds 1,024 or allocation fails, it draws individual points. A test
+against the original nearest-neighbor sampler matched 7,893 pixels for
+each of depths 1, 16, 24 and 32, including a 1,025-pixel-wide fallback.
+In the 60 MHz emulator, 12 RGB565 resizes with a sync after each took
+568 ms and 7,158 X requests before this change and 73 ms and 96
+requests afterwards. The matching mask test took 586 ms and 64 ms.
+These timings isolate resizing and exclude the large fallback case.
+
 Run `DISPLAY=:0 ./window-check --background` to hash all 786,432
 RGB565 pixels of the published root pixmap. Windows can cover it.
 The default blue gradient gives `pixels=2aa52dc5`. To reproduce it
