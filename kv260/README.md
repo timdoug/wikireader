@@ -1504,6 +1504,13 @@ are the fastest of three uploads after warmup. They exclude readback,
 rendering and scanout. `glx-shm` overwrites the back buffer immediately
 after copying a rectangle and checks every pixel in the X window.
 
+The same client draws a 137×103 color ramp into the back buffer and
+times three `glReadPixels` calls. It verifies every RGB and RGBA byte,
+the padding between rows, and the bytes skipped at the start and end
+of the unaligned output. The third call sets the green scale to zero
+to exercise a real color transfer. Look for both `GLX READ PASS` and
+`GLX COPY PASS`. The read times exclude drawing and verification.
+
 #### Direct scanout
 
 On the MMU KV260, `startx` requests `C33Scanout` from the modesetting
