@@ -17,6 +17,13 @@
 ;; along with GCC; see the file COPYING3.  If not see
 ;; <http://www.gnu.org/licenses/>.
 
+(define_predicate "c33_sf_zero_operator"
+  (match_code "eq,ne,lt,le,gt,ge"))
+
+(define_predicate "c33_sf_zero_operand"
+  (and (match_code "const_double")
+       (match_test "real_iszero (CONST_DOUBLE_REAL_VALUE (op))")))
+
 ;; Return true if OP is either a register or 0.
 
 (define_predicate "reg_or_0_operand"

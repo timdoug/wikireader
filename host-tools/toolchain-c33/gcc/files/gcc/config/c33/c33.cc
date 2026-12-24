@@ -1301,11 +1301,58 @@ c33_move_length (rtx_insn *insn)
   return 2;
 }
 
+/* Compare the binary32 encoding to zero.  Both signs of zero compare
+   equal.  The intervals stop at the infinities so that either sign of
+   NaN is unordered.  The C33 doesn't report floating-point exceptions.  */
+void
+c33_expand_sf_zero_branch (rtx *operands)
+{
+  rtx bits = gen_lowpart (SImode, operands[1]);
+  rtx_code_label *label = as_a <rtx_code_label *> (operands[3]);
+  rtx inf = GEN_INT (0x7f800000);
+  enum rtx_code code = GET_CODE (operands[0]);
+  rtx test;
+
+  switch (code)
+    {
+    case EQ:
+    case NE:
+      test = expand_simple_binop (SImode, PLUS, bits, bits, NULL_RTX, 1,
+                                  OPTAB_DIRECT);
+      emit_cmp_and_jump_insns (test, const0_rtx, code, NULL_RTX, SImode, 0,
+                               label);
+      break;
+    case GT:
+    case LT:
+      /* Map the first nonzero magnitude to zero.  */
+      test = expand_simple_binop (SImode, PLUS, bits,
+                                  code == GT ? constm1_rtx : GEN_INT (0x7fffffff),
+                                  NULL_RTX, 1, OPTAB_DIRECT);
+      emit_cmp_and_jump_insns (test, inf, LTU, NULL_RTX, SImode, 1, label);
+      break;
+    case GE:
+      /* +0 through +Inf, or -0.  */
+      emit_cmp_and_jump_insns (bits, inf, LEU, NULL_RTX, SImode, 1, label);
+      emit_cmp_and_jump_insns (bits, gen_int_mode (0x80000000, SImode),
+                               EQ, NULL_RTX, SImode, 0, label);
+      break;
+    case LE:
+      /* -0 through -Inf are signed integers from INT_MIN to -2^23.  */
+      emit_cmp_and_jump_insns (bits, GEN_INT (-0x800000), LE, NULL_RTX,
+                               SImode, 0, label);
+      emit_cmp_and_jump_insns (bits, const0_rtx, EQ, NULL_RTX, SImode, 0,
+                               label);
+      break;
+    default:
+      gcc_unreachable ();
+    }
+}
+
 machine_mode
 c33_select_cc_mode (enum rtx_code cond, rtx op0, rtx op1)
 {
-  /* Floating-point comparisons use libgcc even on cores with
-     binary32 arithmetic.  */
+  /* Single precision comparisons against zero expand into integer
+     branches.  The remaining floating-point comparisons use libgcc.  */
   gcc_assert (GET_MODE_CLASS (GET_MODE (op0)) != MODE_FLOAT);
 
   /* CCNZmode means "the flags are left over from an ALU operation", where

@@ -273,8 +273,18 @@ for arithmetic and signed integer conversions when available. This
 also works for libraries that link their own copy of libgcc, including
 Mesa. These need a relink to pick up the change. Before startup, on
 older cores, or when the program doesn't provide `getauxval`, these
-routines still use the software implementation. Comparisons and
-double precision stay in software.
+routines still use the software implementation.
+
+On every C33 core, GCC can branch on a single-precision comparison
+with zero using integer instructions. Doubling the bit pattern tests
+for either zero. Ordered comparisons use ranges that include the
+appropriate infinity and exclude NaNs. Other floating-point comparisons
+and double precision still use libgcc. To check all six comparisons
+with zero and between variables, run `compare-sf` in C33 Linux.
+
+```sh
+c33mmu-linux-musl-gcc -O2 -o compare-sf host-tools/toolchain-c33/tests/compare-sf.c
+```
 
 Build both variants, then run each in C33 Linux. The default test
 compares 214,104 results per binary against the emulator's integer
