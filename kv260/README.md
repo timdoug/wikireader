@@ -826,6 +826,23 @@ checking for input about every KiB between complete tokens. In separate
 pixels matched the settled page in both cases. A long token or a layout
 pass can still keep the event loop busy.
 
+On the 190 MHz board with 64-entry data micro-TLBs we tested the
+[shared division routines](../host-tools/toolchain-c33/README.md#integer-division-on-the-extended-linux-core)
+with the same Dillo binary. They cut the last visible update on the
+480-comment page from 6.71–6.72 s to 6.56–6.60 s. They had little
+effect on the first visible header or scrolling.
+
+Next we kept that library and changed Dillo. Line layout reuses the
+current word when measuring the line and checks for a forced break
+before consulting the previous line. The tokenizer recognizes ordinary
+ASCII runs while scanning for whitespace and tags. Two warm launches
+each, in old, new, new, old order, took 6.60, 6.22, 6.23 and 6.56 s
+to the last visible update. The new runs showed the header at 1.23
+and 1.21 s. Median Page Down took 40.6 ms in both runs. The separate
+`--during-load` check on 160 comments scrolled the header out of view
+in 87 ms. Both browsers produced the same hashes on the discussion,
+layout and words pages.
+
 `pix-bench` checks the solid source, A8 mask and RGB565 or BGR565
 destination used for antialiased text. It compares 3,801,600 pixels
 against a per-channel reference, including clipped and untouched

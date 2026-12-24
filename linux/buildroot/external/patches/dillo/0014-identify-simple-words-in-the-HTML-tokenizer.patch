@@ -1,0 +1,70 @@
+Subject: [PATCH] dillo: identify simple text runs in the HTML tokenizer
+
+Use the scan for whitespace and tags to identify printable ASCII
+words without entities. Hand those directly to the text block and
+keep the existing handling for stash, preformatted text, whitespace
+entities, ideographs and zero-width spaces. Preserve literal less-than
+signs inside words and leave unfinished tokens for the next chunk.
+
+diff --git a/src/html.cc b/src/html.cc
+--- a/src/html.cc
++++ b/src/html.cc
+@@ -1225,7 +1225,8 @@
+  * Entities are parsed (or not) according to parse_mode.
+  * 'word' is a '\0'-terminated string.
+  */
+-static void Html_process_word(DilloHtml *html, const char *word, int size)
++static void Html_process_word(DilloHtml *html, const char *word, int size,
++                              bool plain)
+ {
+    int i, j, start;
+    char *Pword;
+@@ -1272,6 +1273,9 @@
+          }
+       dFree(Pword);
+ 
++   } else if (plain) {
++      // A printable ASCII token without entities is a single text run.
++      HT2TB(html)->addText(word, size, html->wordStyle ());
+    } else {
+       const char *word2, *beyond_word2;
+ 
+@@ -4469,19 +4473,30 @@
+          /* A Word: search for whitespace or tag open */
+          html->CurrOfs = html->Start_Ofs + token_start;
+ 
+-         while (++buf_index < bufsize) {
+-            buf_index += strcspn(buf + buf_index, " <\n\r\t\f\v");
+-            if (buf[buf_index] == '<' && (ch = buf[buf_index + 1]) &&
+-                !dIsalpha(ch) && !strchr("/!?", ch))
+-               continue;
+-            break;
+-         }
++         // Recognize plain text while looking for the end of the word.
++         // The first character has already passed the tag and space tests.
++         bool plain = true;
++         do {
++            unsigned char c = buf[buf_index];
++            if (c < '!' || c > '~' || c == '&')
++               plain = false;
++            if (++buf_index == bufsize)
++               break;
++            c = buf[buf_index];
++            if (c <= ' ' && (dIsspace(c) || c == 0))
++               break;
++            if (c == '<') {
++               ch = buf[buf_index + 1];
++               if (!ch || dIsalpha(ch) || strchr("/!?", ch))
++                  break;
++            }
++         } while (true);
+          if (buf_index < bufsize || Eof) {
+             /* successfully found end of token */
+             ch = buf[buf_index];
+             buf[buf_index] = 0;
+             Html_process_word(html, buf + token_start,
+-                              buf_index - token_start);
++                              buf_index - token_start, plain);
+             buf[buf_index] = ch;
+             token_start = buf_index;
+          }

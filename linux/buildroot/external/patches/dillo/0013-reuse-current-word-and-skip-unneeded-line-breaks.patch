@@ -1,0 +1,131 @@
+Subject: [PATCH] dillo: carry the current word through the line width calculation
+
+The line accumulator already has a pointer to the current word. Pass
+it along while the word storage is stable. When a text word fits and
+both possible preceding-line penalties allow continuation, avoid the
+previous-word lookup and the in-flow wrapper. Preserve the resize
+request, final full wrap, out-of-flow references and widget parent
+updates. Hyphenation still reloads pointers after a possible move.
+
+diff --git a/dw/textblock_linebreaking.cc b/dw/textblock_linebreaking.cc
+--- a/dw/textblock_linebreaking.cc
++++ b/dw/textblock_linebreaking.cc
+@@ -583,10 +583,21 @@
+    Word *word = words->getRef (wordIndex);
+    word->effSpace = word->origSpace;
+ 
+-   accumulateWordData (wordIndex);
+-
++   accumulateWordData (wordIndex, word);
++
++   // Most text fits without touching the previous line. Either
++   // penalty can apply after a hyphen, so require both to allow
++   // continuation. Leave widgets and terminal wraps to the full path.
+    int n;
+-   if (word->content.type == core::Content::WIDGET_OOF_REF)
++   if (word->content.type == core::Content::TEXT &&
++       !word->badnessAndPenalty.lineTooTight () &&
++       !word->badnessAndPenalty.lineMustBeBroken (0) &&
++       !word->badnessAndPenalty.lineMustBeBroken (1) &&
++       !(wrapAll && wordIndex == words->size () - 1)) {
++      if (!wrapAll)
++         mustQueueResize = true;
++      n = 0;
++   } else if (word->content.type == core::Content::WIDGET_OOF_REF)
+       n = wrapWordOofRef (wordIndex, wrapAll);
+    else
+       n = wrapWordInFlow (wordIndex, wrapAll);
+@@ -1658,7 +1669,7 @@
+    DBG_OBJ_LEAVE ();
+ }
+ 
+-void Textblock::accumulateWordData (int wordIndex)
++void Textblock::accumulateWordData (int wordIndex, Word *word)
+ {
+    DBG_OBJ_ENTER ("construct.word.accum", 1, "accumulateWordData", "%d",
+                  wordIndex);
+@@ -1668,16 +1679,16 @@
+    // quite at the end of the text, so that linear search is actually
+    // the fastest option.
+    int lineIndex = lines->size ();
+-   while (lineIndex > 0 && wordIndex <= lines->getRef(lineIndex - 1)->lastWord)
+-      lineIndex--;
+-
+-   int firstWordOfLine;
+-   if (lineIndex == 0)
+-      firstWordOfLine = 0;
+-   else
+-      firstWordOfLine = lines->getRef(lineIndex - 1)->lastWord + 1;
+-
+-   Word *word = words->getRef (wordIndex);
++   int firstWordOfLine = 0;
++   while (lineIndex > 0) {
++      int last = lines->getRef(lineIndex - 1)->lastWord;
++      if (wordIndex > last) {
++         firstWordOfLine = last + 1;
++         break;
++      }
++      --lineIndex;
++   }
++
+    DBG_OBJ_MSGF ("construct.word.accum", 2, "lineIndex = %d", lineIndex);
+ 
+    int lineBreakWidth = calcLineBreakWidth (lineIndex);
+@@ -1726,7 +1737,7 @@
+    }
+ 
+    int totalStretchability =
+-      word->totalSpaceStretchability + getLineStretchability (wordIndex);
++      word->totalSpaceStretchability + getLineStretchability (wordIndex, word);
+    int totalShrinkability =
+       word->totalSpaceShrinkability + getLineShrinkability (wordIndex);
+ 
+@@ -1786,10 +1797,9 @@
+ 
+ void Textblock::initLine1Offset (int wordIndex)
+ {
+-   Word *word = words->getRef (wordIndex);
+-
+    /* Test whether line1Offset can be used. */
+    if (wordIndex == 0) {
++      Word *word = words->getRef (wordIndex);
+       if (ignoreLine1OffsetSometimes &&
+           line1Offset + word->size.width > lineBreakWidth) {
+          line1OffsetEff = 0;
+@@ -2317,14 +2327,13 @@
+    return 0;
+ }
+ 
+-int Textblock::getLineStretchability(int lastWordIndex)
++int Textblock::getLineStretchability(int lastWordIndex, Word *lastWord)
+ {
+    DBG_OBJ_ENTER ("construct.word.accum", 0, "getLineStretchability", "%d",
+                   lastWordIndex);
+    DBG_MSG_WORD ("construct.word.accum", 1, "<i>last word:</i> ",
+                  lastWordIndex, "");
+ 
+-   Word *lastWord = words->getRef (lastWordIndex);
+    int str;
+ 
+    if (lastWord->spaceStyle->textAlign == core::style::TEXT_ALIGN_JUSTIFY) {
+diff --git a/dw/textblock.hh b/dw/textblock.hh
+--- a/dw/textblock.hh
++++ b/dw/textblock.hh
+@@ -803,11 +803,15 @@
+    static int getSpaceShrinkability(struct Word *word);
+    static int getSpaceStretchability(struct Word *word);
+    int getLineShrinkability(int lastWordIndex);
+-   int getLineStretchability(int lastWordIndex);
++   int getLineStretchability(int lastWordIndex, Word *lastWord);
+    int hyphenateWord (int wordIndex, int *addIndex1 = NULL);
+    void moveWordIndices (int wordIndex, int num, int *addIndex1 = NULL);
+    void accumulateWordForLine (int lineIndex, int wordIndex);
+-   void accumulateWordData (int wordIndex);
++   void accumulateWordData (int wordIndex, Word *word);
++   void accumulateWordData (int wordIndex)
++   {
++      accumulateWordData (wordIndex, words->getRef (wordIndex));
++   }
+    int calcLineBreakWidth (int lineIndex);
+    void initLine1Offset (int wordIndex);
+    void alignLine (int lineIndex);
