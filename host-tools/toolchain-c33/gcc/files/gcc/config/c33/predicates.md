@@ -39,19 +39,6 @@
     return register_operand (op, mode);
 })
 
-;; Return true if OP is either a register or a signed five bit
-;; integer.
-
-(define_predicate "reg_or_int5_operand"
-  (match_code "reg,subreg,const_int")
-{
-  if (GET_CODE (op) == CONST_INT)
-    return CONST_OK_FOR_J (INTVAL (op));
-
-  else
-    return register_operand (op, mode);
-})
-
 ;; A register or any integer constant.  xcmp takes a full 32-bit immediate
 ;; and the assembler narrows it, so there is no range to check.
 (define_predicate "reg_or_int_operand"
