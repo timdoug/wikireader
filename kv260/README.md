@@ -842,13 +842,14 @@ kv260/tools/desktop-bench.py --core-time --virtio-mouse --only drag --only brows
 ```
 
 With `--only paint`, the client checks Pixman glyphs and window copies,
-Xorg Render, Xft and shared images. `--only gears` also checks four color
-and depth hashes before timing 12 frames by default. Both run before
+Xorg Render, Xft and shared images. `--only clip` exercises window moves
+and fills with shaped clipping regions. `--only gears` checks four color
+and depth hashes before timing 12 frames by default. These run before
 the window manager. The other tests wait for the normal desktop and
 check the blue RGB565 background. `drag` moves a test window, `browser`
 scrolls a local discussion, `typing` edits the address bar and
 `browser-drag` moves a loaded browser out and back. Omit `--only` to run
-all six. The report keeps the first load of each browser process
+all seven. The report keeps the first load of each browser process
 separate. It includes client and server CPU times as well as the
 elapsed time to paint. Compare runs with the same tests in the same
 order, since font, page and filesystem caches survive between tests.
@@ -1246,6 +1247,19 @@ enlarging the micro-TLBs. Four fresh Xorg sessions with the old, new,
 new and old Pixman builds took 43.26, 40.46, 40.05 and 43.11 ms per
 Page Down on the same 32-comment page (medians of 70). The sampled
 strips matched for every Page Down, wheel and Home event.
+
+`kv260/tools/desktop-bench.py --core-time --only clip` runs
+`shape-bench` on an otherwise empty display. It moves a 330×160 window
+seven pixels over a rectangle, over a two-lobed X Shape window and
+under that shape. It requests each layout with and without backing
+store. Each sample covers both directions with an `XSync` after each
+move. The reported median of nine pairs excludes two warmup pairs and
+all readbacks. Pass the Xorg PID to measure server CPU time, as the
+driver does, or omit it for elapsed time.
+
+The test checks every pixel of a 504×240 area before and after moving
+and again at the offset position. It also checks a stack of ten
+siblings and a fill clipped to the shape with a nonzero clip origin.
 
 The same build produces `move-bench`. Run it with `DISPLAY=:0` on the
 desktop or as the only client with `startx /move-bench`. It moves a

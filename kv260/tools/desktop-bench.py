@@ -22,7 +22,7 @@ ARTIFACTS = ROOT / "linux/artifacts/kv260-mmu"
 BROWSER = {"browser": "--discussion", "typing": "--typing",
            "browser-drag": "--drag ./drag-bench"}
 MANAGED = ("drag", *BROWSER)
-WORKLOADS = ("paint", "gears", *MANAGED)
+WORKLOADS = ("paint", "clip", "gears", *MANAGED)
 
 # 400x400, double-buffered RGB888, 16-bit depth. These poses come from
 # the KV260 C33 software renderer before binary32 acceleration.
@@ -73,6 +73,8 @@ def script(selected, frames, virtio=False):
     lines = [START]
     if "paint" in selected:
         lines.append(PAINT)
+    if "clip" in selected:
+        lines.append('./shape-bench "$x"')
     if "gears" in selected:
         lines.extend(["./glx-shm", f"glxgears -geometry 400x400 -benchmark -frames {frames}"])
     if selected.intersection(MANAGED):
@@ -114,6 +116,8 @@ def summarize(text, selected, frames, virtio=False):
     if selected.intersection(MANAGED):
         if "X11 BACKGROUND 1024x768 depth 16 pixels=2aa52dc5" not in lines:
             sys.exit("The Fluxbox background didn't match the KV260 RGB565 gradient")
+    if "clip" in selected and "CLIP PASS" not in lines:
+        sys.exit("Missing clipping checks")
     if "gears" in selected:
         poses = [s for s in lines if s.startswith("GEARS angle ")]
         if (poses != POSES or "GEARS 400x400 RGB 8/8/8 depth 16" not in lines
