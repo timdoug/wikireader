@@ -838,6 +838,7 @@ kv260/tools/desktop-bench.py --core-time --ram 256
 kv260/tools/desktop-bench.py --emulator kv260/build/linux-test --core-time \
     --ram 256 --mapped --write-through --timeout 32000 --only paint --only gears
 kv260/tools/desktop-bench.py --core-time --only browser-drag --comments 32
+kv260/tools/desktop-bench.py --core-time --only gallery
 kv260/tools/desktop-bench.py --core-time --virtio-mouse --only drag --only browser-drag
 ```
 
@@ -848,11 +849,13 @@ and depth hashes before timing 12 frames by default. These run before
 the window manager. The other tests wait for the normal desktop and
 check the blue RGB565 background. `drag` moves a test window, `browser`
 scrolls a local discussion, `typing` edits the address bar and
-`browser-drag` moves a loaded browser out and back. Omit `--only` to run
-all seven. The report keeps the first load of each browser process
-separate. It includes client and server CPU times as well as the
-elapsed time to paint. Compare runs with the same tests in the same
-order, since font, page and filesystem caches survive between tests.
+`browser-drag` moves a loaded browser out and back. `gallery` scrolls
+the same 110 RGB images at four widths and checks the pixels after
+Home. Omit `--only` to run all eight workloads. The report keeps the
+first load of each browser process separate. It reports client and
+server CPU times alongside elapsed paint time. Keep tests in the same
+order when comparing runs. The font, page and filesystem caches
+survive between tests.
 
 In the 190 MHz RTL model with scattered RAM and write-through scanout,
 the paint and Gears run took 1,013,506,769 clocks including boot and

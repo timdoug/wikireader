@@ -20,7 +20,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 ARTIFACTS = ROOT / "linux/artifacts/kv260-mmu"
 BROWSER = {"browser": "--discussion", "typing": "--typing",
-           "browser-drag": "--drag ./drag-bench"}
+           "browser-drag": "--drag ./drag-bench", "gallery": "--gallery"}
 MANAGED = ("drag", *BROWSER)
 WORKLOADS = ("paint", "clip", "gears", *MANAGED)
 
@@ -85,7 +85,8 @@ def script(selected, frames, virtio=False):
     for test, flag in BROWSER.items():
         if test in selected:
             lines.append(f"echo DILLO {test}")
-            lines.append(f'./browser-bench /usr/bin/dillo file:///desktop-tests/page.html "$x" {flag}')
+            page = "gallery.html" if test == "gallery" else "page.html"
+            lines.append(f'./browser-bench /usr/bin/dillo file:///desktop-tests/{page} "$x" {flag}')
     lines.append("echo DESKTOP PASS")
     result = "\n".join(lines) + "\n"
     return result.replace("./drag-bench", "./mouse-drag") if virtio else result
@@ -136,13 +137,19 @@ def summarize(text, selected, frames, virtio=False):
     for line in lines:
         if line.startswith("DILLO "):
             load = line[6:] + " load"
-        match = re.match(r"([-a-z]+) paint=(\d+) us cpu=(\d+) us xorg=(\d+) us pixels=", line)
+        match = re.match(r"([-a-z0-9]+) paint=(\d+) us cpu=(\d+) us xorg=(\d+) us pixels=", line)
         if not match:
             continue
         action, paint, cpu, xorg = match.groups()
         if action == "load":
             action = load
+        elif load == "gallery load":
+            # Group the three Page Downs at each width.
+            action = "gallery " + re.sub(r"^(down-\d+)-\d+$", r"\1", action)
         samples.setdefault(action, []).append((int(paint), int(cpu), int(xorg)))
+    if "gallery" in selected and any(len(samples.get(f"gallery down-{w}", ())) != 3
+                                     for w in (400, 703, 581, 858)):
+        sys.exit("Missing gallery scroll measurements")
     if samples:
         print("Dillo median (ms)   samples    paint   client     Xorg")
         for action, rows in samples.items():
@@ -174,12 +181,17 @@ def main():
         client.write_text(script(selected, args.frames, args.virtio_mouse))
         install = [f"{console}:/etc/inittab", f"{args.tests}:/desktop-tests",
                    f"{client}:/desktop-tests/client"]
-        if selected.intersection(BROWSER):
-            page = tmp / "page.html"
+        pages = {}
+        if selected.intersection(BROWSER.keys() - {"gallery"}):
+            pages["page.html"] = [str(args.comments)]
+        if "gallery" in selected:
+            pages["gallery.html"] = ["--gallery", "22"]
+        for name, arguments in pages.items():
+            page = tmp / name
             with page.open("wb") as output:
                 subprocess.run([sys.executable, ROOT / "linux/x11/browser-page.py",
-                                str(args.comments)], stdout=output, check=True)
-            install.append(f"{page}:/desktop-tests/page.html")
+                                *arguments], stdout=output, check=True)
+            install.append(f"{page}:/desktop-tests/{name}")
         command = [sys.executable, runner, *options, "--fast-poweroff"]
         if args.virtio_mouse:
             wrapper = tmp / "mouse-drag"
