@@ -84,6 +84,24 @@ int main(void)
 		exercise(a - 1, b - 1, n);
 		check(a, b, n, 0);
 	}
+	/* Sweep through the last shifted word and byte tails with each
+	 * operand against a guard page in turn. Change the final bytes
+	 * one at a time and check an equal prefix too. */
+	for (size_t n = 24; n <= 137; n++) {
+		for (size_t off = 0; off < 4; off++) {
+			unsigned char *a = p + page - n;
+			unsigned char *b = a + 2 * page - off;
+			for (size_t i = 0; i < n; i++)
+				a[i] = b[i] = i * 39 + 17;
+			check(a, b, n, 0);
+			for (size_t i = n - 12; i < n; i++) {
+				b[i] ^= 255;
+				check(a, b, i, 0);
+				check(a, b, n, 0);
+				b[i] = a[i];
+			}
+		}
+	}
 	memset(p, 255, page);
 	memset(p + 2 * page, 255, page);
 	check(p, p + 2 * page, page, 0);

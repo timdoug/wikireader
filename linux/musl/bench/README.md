@@ -221,6 +221,30 @@ Sorting 13,054 lines from `strings` on the 140 MHz system's BusyBox and
 piping the result into `cksum` took 1118 ms with generic comparisons and
 937 ms with the C33 code. Both printed `2477656013 107496`.
 
+On the 190 MHz board at `94a439aa`, the following times are medians
+of four runs per library with the same `compare-bench` executable.
+Each row compares 64 KiB in total. The two libraries were run in
+ABBA then BAAB order, invoked as loaders from tmpfs.
+
+| Bytes per call | Aligned, before | Aligned, after | Second pointer +1, before | Second pointer +1, after |
+| ---: | ---: | ---: | ---: | ---: |
+| 4 | 3.798 ms | 3.798 ms | 5.091 ms | 4.574 ms |
+| 128 | 0.796 ms | 0.548 ms | 2.502 ms | 0.914 ms |
+| 4096 | 0.697 ms | 0.439 ms | 2.421 ms | 0.660 ms |
+
+The aligned loop compares four words per iteration. For different
+alignments, `memcmp` compares at least four bytes before rounding
+the second pointer down, then uses `align1`, `align2` or `align3` to
+reconstruct two words at a time. It checks the remaining count before
+loading the last carry word. Early in loader startup and on CPUs without
+the alignment instructions, the byte loop handles this case.
+
+`compare-test` places each operand against an inaccessible page with
+all four relative alignments, varying the last mismatching byte and
+checking the equal prefix. The board passed the hardware path, the
+zero-capability fallback and the comparison loop built without the
+MMU extensions.
+
 ## String searches
 
 Build `search-bench.c` and `../tests/search-test.c` with the same flags.
