@@ -45,7 +45,7 @@ and release on unlock, saving a fence on each operation.
 
 ## Process startup
 
-`startup-bench.c` runs the same six programs under each named musl
+`startup-bench.c` runs the same seven programs under each named musl
 loader. It times `posix_spawn` through `waitpid`, including relocation and
 exit. Each program gets one untimed warmup. BusyBox runs `true` and the
 others print their version to `/dev/null`. The test runs the XTerm binary
@@ -66,10 +66,17 @@ Run a second time with the loader names reversed.
 ```sh
 D=kv260/build/copy
 make -C kv260 linux-test
+printf '%s\n' '::sysinit:/etc/init.d/rcS' 'ttyEP0::respawn:-/bin/sh' >"$D/inittab"
 python3 kv260/tools/guest-run.py --ram 256 --emulator kv260/build/linux-test \
+    --mapped --write-through --core-time --fast-poweroff --timeout 5400 \
+    --install "$D/inittab:/etc/inittab" \
     --install "$D/startup:/startup" --install "$D/old.so:/old" \
     --install "$D/new.so:/new" "/startup 2 /old /new"
 ```
+
+The temporary inittab keeps the desktop and background services from
+starting during the measurements. The first three comparisons predate
+the addition of Dillo to the test.
 
 These are mean milliseconds per process in Verilator at 190 MHz with
 128 KiB of L1, two timed launches per order. The kernel, executable files
@@ -126,6 +133,52 @@ Times are mean milliseconds per process.
 | Fluxbox | 67.72 | 66.21 |
 | Xorg | 27.94 | 27.38 |
 | Sum before rounding | 163.07 | 158.88 |
+
+### Starting the library search later
+
+Patch 0032 indexes the first 13 to 64 objects in the global search
+order that use GNU hash tables. The loader builds a temporary index
+only if at least 13 consecutive objects starting at the executable
+qualify. A slot records the earliest library that could contain the
+name. Collisions can make the search start earlier. The usual name,
+version and binding checks still apply. The index occupies 36 KiB
+including page rounding. The loader releases it before constructors
+and falls back to the ordinary search if allocation fails.
+
+Here are the means in ms per launch on the 190 MHz RTL model with
+256 MiB of mapped RAM. We compared the original, a 32 KiB table and
+a 16 KiB table in that order and in reverse, with two timed launches
+per order. The smaller table took 74.58 ms for Dillo and 191.00 ms in
+total. We kept the 32 KiB table.
+
+| Program | Before | With patch 0032 |
+| --- | ---: | ---: |
+| BusyBox | 3.66 | 3.67 |
+| GNU assembler | 4.61 | 4.62 |
+| fc-list | 7.86 | 7.86 |
+| XTerm | 37.21 | 32.43 |
+| Fluxbox | 52.55 | 46.11 |
+| Xorg | 20.81 | 20.59 |
+| Dillo | 79.60 | 71.53 |
+| Sum before rounding | 206.30 | 186.81 |
+
+To test search order separately, build the client and its 67 libraries
+in the build VM. Use `CC=c33mmu-linux-musl-gcc` with the compiler on
+your path. The guest checks colliding names, interposition, weak
+imports, thread-local data, a private `dlopen` and a SysV-only library
+in the middle of the search. Expect four passes per loader.
+
+```sh
+# Build in the VM.
+linux/musl/bench/scope.sh kv260/build/copy/scope
+
+# On the host, with the two loaders and inittab from the startup test.
+D=kv260/build/copy
+kv260/tools/guest-run.py --ram 256 --core-time --fast-poweroff \
+    --install "$D/inittab:/etc/inittab" --install "$D/scope:/scope" \
+    --install "$D/old.so:/old" --install "$D/new.so:/new" \
+    "sh /scope/check /old && sh /scope/check /new"
+```
 
 ## Mapping executable pages
 

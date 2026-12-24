@@ -1,0 +1,135 @@
+Subject: [PATCH] ldso: start C33 ELF lookups at the first possible library
+
+An X11 client can have more than twenty libraries. Index the GNU
+hash chains once while the global list is fixed during relocation.
+A slot tells us how many leading objects lack a candidate. Search
+the remainder normally, keeping name, version and binding checks.
+The first SysV-only object and any excess objects always remain in
+the search. Only lookups that start at the head can use the index.
+
+Use a temporary anonymous mapping and release it before constructors.
+Use the original loop on allocation failure, for small programs, for
+dlopen and on the FDPIC target.
+
+diff --git a/ldso/dynlink.c b/ldso/dynlink.c
+--- a/ldso/dynlink.c
++++ b/ldso/dynlink.c
+@@ -432,6 +432,23 @@
+ #define ARCH_SYM_REJECT_UND(s) 0
+ #endif
+ 
++#if DL_C33_RELA
++/* During initial relocation the global search order is fixed. For each
++ * hash slot, remember the earliest object that could define the name. */
++enum { START_SLOTS = 32768, START_LIMIT = 64, START_MIN = 13 };
++struct start_index {
++	struct dso *list[START_LIMIT+1];
++	unsigned char first[START_SLOTS];
++};
++static struct start_index *sym_start;
++
++static inline size_t start_slot(uint32_t h)
++{
++	/* The low bit in a GNU hash chain marks the end of a bucket. */
++	return (h >> 1) & (START_SLOTS-1);
++}
++#endif
++
+ #if defined(__GNUC__)
+ __attribute__((always_inline))
+ #endif
+@@ -441,6 +458,11 @@
+ 	size_t ghm = 1ul << gh % (8*sizeof(size_t));
+ 	struct symdef def = {0};
+ 	struct dso **deps = use_deps ? dso->deps : 0;
++#if DL_C33_RELA
++	/* Keep private scopes and COPY lookups on their original lists. */
++	if (!use_deps && dso == head && sym_start)
++		dso = sym_start->list[sym_start->first[start_slot(gh)]];
++#endif
+ 	for (; dso; dso=use_deps ? *deps++ : dso->syms_next) {
+ 		Sym *sym;
+ 		if ((ght = dso->ghashtab)) {
+@@ -1225,10 +1247,8 @@
+ 		p->versym = laddr(p, *dyn);
+ }
+ 
+-static size_t count_syms(struct dso *p)
+-{
+-	if (p->hashtab) return p->hashtab[1];
+-
++static size_t gnu_symbol_count(struct dso *p)
++{
+ 	size_t nsym, i;
+ 	uint32_t *buckets = p->ghashtab + 4 + (p->ghashtab[2]*sizeof(size_t)/4);
+ 	uint32_t *hashval;
+@@ -1242,6 +1262,11 @@
+ 		while (!(*hashval++ & 1));
+ 	}
+ 	return nsym;
++}
++
++static size_t count_syms(struct dso *p)
++{
++	return p->hashtab ? p->hashtab[1] : gnu_symbol_count(p);
+ }
+ 
+ static struct dso *load_library(const char *name, struct dso *needed_by)
+@@ -1712,6 +1737,39 @@
+ }
+ #endif
+ 
++#if DL_C33_RELA
++static void index_syms(void)
++{
++	struct dso *p;
++	size_t n = 0;
++
++	/* Index a prefix only. The first SysV-only object and the rest
++	 * of the list remain reachable even when a slot is empty. */
++	for (p=head; p && p->ghashtab && n<START_LIMIT; p=p->syms_next)
++		n++;
++	if (n < START_MIN) return;
++	struct start_index *idx = __mmap(0, sizeof *idx, PROT_READ|PROT_WRITE,
++		MAP_PRIVATE|MAP_ANONYMOUS, -1, 0);
++	if (idx == MAP_FAILED) return;
++
++	idx->list[0] = p;
++	p = head;
++	for (size_t i=1; i<=n; i++, p=p->syms_next)
++		idx->list[i] = p;
++	/* Walk backwards so collisions can only make a lookup start
++	 * earlier. The existing lookup still checks names and versions. */
++	for (; n; n--) {
++		p = idx->list[n];
++		uint32_t *h = p->ghashtab;
++		uint32_t *chain = h + 4 + h[2] + h[0];
++		size_t end = gnu_symbol_count(p);
++		for (size_t i=h[1]; i<end; i++)
++			idx->first[start_slot(*chain++)] = n;
++	}
++	sym_start = idx;
++}
++#endif
++
+ static void reloc_all(struct dso *p)
+ {
+ 	size_t dyn[DYN_CNT];
+@@ -2375,8 +2433,17 @@
+ 
+ 	/* The main program must be relocated LAST since it may contain
+ 	 * copy relocations which depend on libraries' relocations. */
++#if DL_C33_RELA
++	index_syms();
++#endif
+ 	reloc_all(app.next);
+ 	reloc_all(&app);
++#if DL_C33_RELA
++	if (sym_start) {
++		__munmap(sym_start, sizeof *sym_start);
++		sym_start = 0;
++	}
++#endif
+ 
+ 	/* Actual copying to new TLS needs to happen after relocations,
+ 	 * since the TLS images might have contained relocated addresses. */

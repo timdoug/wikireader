@@ -20,6 +20,7 @@ static const struct {
 	{ "/usr/libexec/xterm", "-version" },
 	{ "/usr/bin/fluxbox", "-version" },
 	{ "/usr/bin/Xorg", "-version" },
+	{ "/usr/bin/dillo", "--version" },
 };
 
 static unsigned long long now(void)
