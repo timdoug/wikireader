@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* Query the actual X windows; both clients must be visible side by side. */
 #include <stdio.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <fcntl.h>
@@ -10,6 +11,7 @@
 #include <unistd.h>
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
+#include <X11/Xatom.h>
 
 struct client { Window id; int x, y, width, height; };
 static struct client terminal, eyes;
@@ -198,6 +200,43 @@ static int eyes_image(Display *dpy)
     return 1;
 }
 
+/* Fluxbox launches fbsetroot asynchronously. A mapped xterm doesn't
+ * guarantee the desktop has finished painting. Read the published
+ * pixmap so the check works even when windows cover the background. */
+static int background(Display *dpy)
+{
+    Window root = DefaultRootWindow(dpy), parent;
+    Atom property = XInternAtom(dpy, "_XROOTPMAP_ID", True), type;
+    unsigned long items, after;
+    unsigned char *data = NULL;
+    int format, x, y;
+    unsigned width, height, border, depth;
+    if (property == None || XGetWindowProperty(dpy, root, property, 0, 1, False,
+        XA_PIXMAP, &type, &format, &items, &after, &data) != Success)
+        return 0;
+    int valid = type == XA_PIXMAP && format == 32 && items == 1 && !after;
+    Pixmap map = valid ? *(Pixmap *)data : None;
+    if (data) XFree(data);
+    if (!map || !XGetGeometry(dpy, map, &parent, &x, &y, &width, &height, &border, &depth) ||
+        width != 1024 || height != 768 || depth != 16)
+        return 0;
+    XImage *image = XGetImage(dpy, map, 0, 0, width, height, AllPlanes, ZPixmap);
+    if (!image) return 0;
+    if (image->bits_per_pixel != 16 || image->byte_order != LSBFirst) {
+        XDestroyImage(image);
+        return 0;
+    }
+    uint32_t hash = 2166136261u;
+    for (unsigned row = 0; row < height; ++row) {
+        const unsigned char *p = (const unsigned char *)image->data + row * image->bytes_per_line;
+        for (unsigned col = 0; col < width; ++col, p += 2)
+            hash = (hash ^ (p[0] | (p[1] << 8))) * 16777619u;
+    }
+    XDestroyImage(image);
+    printf("X11 BACKGROUND %ux%u depth %u pixels=%08x\n", width, height, depth, hash);
+    return 1;
+}
+
 int main(int argc, char **argv)
 {
     if (!setlocale(LC_CTYPE, "C.UTF-8") || !XSupportsLocale())
@@ -205,6 +244,11 @@ int main(int argc, char **argv)
     Display *dpy = XOpenDisplay(NULL);
     if (!dpy)
         return 1;
+    if (argc == 2 && !strcmp(argv[1], "--background")) {
+        int found = background(dpy);
+        XCloseDisplay(dpy);
+        return !found;
+    }
     if (argc == 2 && !strcmp(argv[1], "--eyes")) {
         int found = eyes_image(dpy);
         XCloseDisplay(dpy);

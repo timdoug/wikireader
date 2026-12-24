@@ -1,0 +1,113 @@
+Subject: [PATCH] Render C33 Fluxbox vertical gradients in horizontal bands
+
+All interior pixels in each row have the same color. Keep a single
+interior column plus both edges for the selected bevel. Run the usual
+gradient, shading, inversion and visual conversion on that narrow
+image. Copy its edges and fill bands of equal color with the server's
+rectangle operation. Keep a full-sized pixmap for later exposure.
+
+This covers the root background, toolbar and focused window titles.
+Use the old image path below 32 columns and for other gradients.
+
+diff --git a/src/FbTk/TextureRender.hh b/src/FbTk/TextureRender.hh
+--- a/src/FbTk/TextureRender.hh
++++ b/src/FbTk/TextureRender.hh
+@@ -60,7 +60,7 @@
+        Render to pixmap
+        @return rendered pixmap
+     */
+-    Pixmap renderPixmap();
++    Pixmap renderPixmap(unsigned int columns);
+     /**
+        Render to XImage
+        @returns allocated and rendered XImage, user is responsible to deallocate
+diff --git a/src/FbTk/TextureRender.cc b/src/FbTk/TextureRender.cc
+--- a/src/FbTk/TextureRender.cc
++++ b/src/FbTk/TextureRender.cc
+@@ -701,7 +701,6 @@
+     else if (texture.type() & FbTk::Texture::SOLID)
+         return renderSolid(texture);
+     else if (texture.type() & FbTk::Texture::GRADIENT) {
+-        allocateColorTables();
+         return renderGradient(texture);
+     }
+ 
+@@ -783,6 +782,17 @@
+     // invert our width and height if necessary
+     translateSize(orientation, width, height);
+ 
++    // A vertical gradient repeats the same pixel across each row,
++    // except at the edges. Convert one interior pixel and both
++    // complete bevels through the ordinary color tables.
++    const unsigned int columns = width;
++#ifdef __c33mmu__
++    if ((texture.type() & Texture::VERTICAL) && width >= 32)
++        width = (texture.type() & Texture::BEVEL2) ? 5 :
++                (texture.type() & Texture::BEVEL1) ? 3 : 1;
++#endif
++    allocateColorTables();
++
+     const Color* from = &(texture.color());
+     const Color* to = &(texture.colorTo());
+ 
+@@ -815,7 +825,9 @@
+         invertRGB(width, height, rgba);
+     }
+ 
+-    return renderPixmap();
++    Pixmap result = renderPixmap(columns);
++    width = columns;
++    return result;
+ 
+ }
+ 
+@@ -982,11 +994,11 @@
+ }
+ 
+ 
+-Pixmap TextureRender::renderPixmap() {
++Pixmap TextureRender::renderPixmap(unsigned int columns) {
+ 
+     Display *disp = FbTk::App::instance()->display();
+     FbPixmap pixmap(RootWindow(disp, control.screenNumber()),
+-                    width, height, control.depth());
++                    columns, height, control.depth());
+ 
+     if (pixmap.drawable() == None) {
+         _FB_USES_NLS;
+@@ -1004,9 +1016,32 @@
+         return None;
+     }
+ 
+-    XPutImage(disp, pixmap.drawable(),
+-              DefaultGC(disp, control.screenNumber()),
+-              image, 0, 0, 0, 0, width, height);
++    if (width == columns) {
++        XPutImage(disp, pixmap.drawable(),
++                  DefaultGC(disp, control.screenNumber()),
++                  image, 0, 0, 0, 0, width, height);
++    } else {
++        FbTk::GContext gc(pixmap);
++        // The first and last one or two columns include the
++        // corners. The rest of the row has the center pixel.
++        const unsigned int edge = width / 2;
++        if (edge) {
++            XPutImage(disp, pixmap.drawable(), gc.gc(), image,
++                      0, 0, 0, 0, edge, height);
++            XPutImage(disp, pixmap.drawable(), gc.gc(), image,
++                      edge + 1, 0, columns - edge, 0, edge, height);
++        }
++        unsigned int first = 0;
++        while (first < height) {
++            const unsigned long pixel = XGetPixel(image, edge, first);
++            unsigned int end = first + 1;
++            while (end < height && XGetPixel(image, edge, end) == pixel)
++                ++end;
++            XSetForeground(disp, gc.gc(), pixel);
++            pixmap.fillRectangle(gc.gc(), edge, first, columns - 2 * edge, end - first);
++            first = end;
++        }
++    }
+ 
+     if (image->data != 0) {
+         delete [] image->data;

@@ -2305,6 +2305,20 @@ in `/root/.fluxbox`, both from `linux/buildroot/external/board/kv260`.
 For outline dragging, uncheck **Settings → Opaque Window Moving** in
 that menu. The default is to move the whole window.
 
+Fluxbox on C33 converts one column of a vertical gradient, plus any
+beveled edges, and asks Xorg to fill bands of equal color. The root
+pixmap still covers the whole display. At 60 MHz in wremu, a warm
+`fbsetroot` invocation for the default background fell from 1.462 to
+0.392 seconds. The horizontal control took 1.500 and 1.505 seconds.
+The hashes matched on plain, inverted, interlaced, raised and sunken
+gradients, including both bevel styles.
+
+Run `DISPLAY=:0 ./window-check --background` to hash all 786,432
+RGB565 pixels of the published root pixmap. Windows can cover it.
+The default blue gradient gives `pixels=2aa52dc5`. To reproduce it
+in a test session, run
+`fbsetroot -gradient vertical -from '#17324d' -to '#5f93b8'`.
+
 On the US keymap, press **Shift+Menu**, release both keys, then type
 **' e** for é, **o c** for © or **- - -** for an em dash in an
 application that uses the X input method. Menu by itself still opens
