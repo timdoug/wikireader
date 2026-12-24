@@ -1,0 +1,114 @@
+Subject: [PATCH] draw: Pack resident glyphs in one pass
+
+Inline the first character table probe for small code points.
+Keep the existing FreeType path for misses and collisions. Skip
+the division for small characters in XftCharIndex itself too.
+
+When all glyphs are resident and have one-byte indices, fill the
+Render request while checking residency. Fall through to the
+general path for larger glyphs, mixed pictures, font cache misses
+and fonts with usage tracking enabled. These cases still update
+the eviction list, load glyphs and advance the pen as before.
+
+diff --git a/src/xftdraw.c b/src/xftdraw.c
+--- a/src/xftdraw.c
++++ b/src/xftdraw.c
+@@ -478,6 +478,21 @@
+ 
+ #define NUM_LOCAL   1024
+ 
++/* The first probe in XftCharIndex is the character itself for
++ * characters below the hash table size. Handle a hit in the draw
++ * loop. A collision, a miss or a larger code point takes the
++ * ordinary lookup, including character set and FreeType checks. */
++static inline FT_UInt
++_XftDrawIndex (XftDraw *draw, XftFont *pub, FcChar32 ucs4)
++{
++    XftFontInt *font = (XftFontInt *) pub;
++
++    if (ucs4 < (FcChar32) font->hash_value &&
++        font->hash_table[ucs4].ucs4 == ucs4)
++        return font->hash_table[ucs4].glyph;
++    return XftCharIndex (draw->dpy, pub, ucs4);
++}
++
+ _X_EXPORT void
+ XftDrawGlyphs (XftDraw		*draw,
+ 	       _Xconst XftColor	*color,
+@@ -530,7 +545,7 @@
+ 	    return;
+     }
+     for (i = 0; i < len; i++)
+-	glyphs[i] = XftCharIndex (draw->dpy, pub, string[i]);
++	glyphs[i] = _XftDrawIndex (draw, pub, string[i]);
+     XftDrawGlyphs (draw, color, pub, x, y, glyphs, len);
+     if (glyphs != glyphs_local)
+ 	free (glyphs);
+@@ -560,7 +575,7 @@
+ 	    return;
+     }
+     for (i = 0; i < len; i++)
+-	glyphs[i] = XftCharIndex (draw->dpy, pub, string[i]);
++	glyphs[i] = _XftDrawIndex (draw, pub, string[i]);
+ 
+     XftDrawGlyphs (draw, color, pub, x, y, glyphs, len);
+     if (glyphs != glyphs_local)
+@@ -591,7 +606,7 @@
+ 	    return;
+     }
+     for (i = 0; i < len; i++)
+-	glyphs[i] = XftCharIndex (draw->dpy, pub, string[i]);
++	glyphs[i] = _XftDrawIndex (draw, pub, string[i]);
+ 
+     XftDrawGlyphs (draw, color, pub, x, y, glyphs, len);
+     if (glyphs != glyphs_local)
+diff --git a/src/xftglyphs.c b/src/xftglyphs.c
+--- a/src/xftglyphs.c
++++ b/src/xftglyphs.c
+@@ -1308,7 +1308,9 @@
+     if (!font->hash_value)
+ 	return 0;
+ 
+-    ent = ucs4 % (FcChar32)font->hash_value;
++    ent = ucs4;
++    if (ent >= (FcChar32) font->hash_value)
++        ent %= (FcChar32) font->hash_value;
+     offset = 0;
+     while (font->hash_table[ent].ucs4 != ucs4)
+     {
+diff --git a/src/xftrender.c b/src/xftrender.c
+--- a/src/xftrender.c
++++ b/src/xftrender.c
+@@ -104,6 +104,32 @@
+ 
+     if (!font->format)
+ 	return;
++
++    /* The common case needs one Render request. Pack straight into
++     * the wire buffer as we check residency. Keep XftFontCheckGlyph
++     * in charge of the LRU list when the font tracks usage. */
++    if (!font->track_mem_usage && font->glyphset &&
++        nglyphs > 0 && (size_t) nglyphs <= sizeof (char_local))
++    {
++        char8 = (char *) char_local;
++        for (i = 0; i < nglyphs; ++i)
++        {
++            g = glyphs[i];
++            if (g >= 0x100 || g >= font->num_glyphs)
++                break;
++            glyph = font->glyphs[g];
++            if (!glyph || !glyph->glyph_memory || glyph->picture)
++                break;
++            char8[i] = (char) g;
++        }
++        if (i == nglyphs)
++        {
++            XRenderCompositeString8 (dpy, op, src, dst, font->format,
++                                     font->glyphset, srcx, srcy, x, y,
++                                     char8, nglyphs);
++            return;
++        }
++    }
+ 
+     /*
+      * Load missing glyphs
