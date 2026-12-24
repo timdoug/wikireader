@@ -978,6 +978,13 @@ Both new runs restored every view, with matching hashes for all
 21 samples including the initial load. Rebuild all of Dillo after
 applying this patch because the image buffer object has grown.
 
+A separate test in the 190 MHz RTL model drew the same 192×192 RGB
+image into an X drawable. The first draw including `XSync` rose from
+9.18 to 10.28 ms. The next 22 draws with one final `XSync` averaged
+7.90 ms each before caching and 0.31 ms each with caching. The final
+pixels matched the first draw in both builds. Each also passed 289
+checks of the image buffer, including updates after scaling and tiling.
+
 With `--discussion` the test samples one column after each damage
 notification until it sees the page's blue header. `first-content`
 measures the time from launching Dillo through that readback. After
@@ -1437,6 +1444,18 @@ during the 100 ms pause and starts counting updates and gaps at the
 end of that pause, as in the XTEST run.
 This starts downstream of the ARM's USB handling and motion coalescing.
 It doesn't time the display controller or panel.
+
+In the 190 MHz RTL model, `--only drag --only browser-drag --virtio-mouse`
+with 256 MiB of scattered RAM and write-through scanout gave the following
+results. The browser loaded the local 32-comment discussion. Its viewport
+matched after the return trip. The whole run including boot and shutdown
+took 3,280,553,126 clocks.
+
+| Frame | Input | Position changes | Longest gap | Last change after release |
+| --- | ---: | ---: | ---: | ---: |
+| Test window, 768×508 | 125 Hz | 100 | 17.43 ms | 6.54 ms |
+| Dillo, 940×648 | 60 Hz | 100 | 20.00 ms | 3.02 ms |
+| Dillo, return | 125 Hz | 100 | 15.63 ms | 7.89 ms |
 
 Libinput converts counts to pixels according to speed. A run at 60 Hz
 turned 143 counts into 142 pixels, while 125 Hz turned 143 counts into
