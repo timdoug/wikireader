@@ -2524,6 +2524,11 @@ md_assemble (char * str)
                     else if (g_iMmu && opcode->mask == 0xff10
                              && operand->shift == 4 && !(ex.X_add_number & 1))
                       errmsg = _("align source must be an odd-numbered register");
+                    else if (g_iMmu && opcode->mask == 0xffe0
+                             && (opcode->opcode & 0xfce0) == 0x0060
+                             && operand->shift == 4
+                             && ex.X_add_number != 6 && ex.X_add_number != 7)
+                      errmsg = _("binary32 source must be r6 or r7");
                     else if (g_iMmu && opcode->opcode == 0x07c0 && operand->shift == 4
                              && ex.X_add_number != 12 && ex.X_add_number != 14)
                       errmsg = _("divremu.w divisor must be r12 or r14");

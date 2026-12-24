@@ -345,6 +345,7 @@ disassemble (bfd_vma memaddr,
                                     c33_reg_names[insn & 15],
                                     c33_reg_names[(insn >> 4) & 15]);
               else if (x->mask == 0xff10 || x->opcode == 0x07c0
+                       || (x->opcode & 0xfce0) == 0x0060
                        || x->opcode == 0x0380 || x->opcode == 0x03d0)
                 info->fprintf_func (info->stream, " %s,%s",
                                     c33_reg_names[insn & 15],

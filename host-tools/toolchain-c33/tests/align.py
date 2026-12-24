@@ -37,9 +37,18 @@ def main():
                     lines.append(f"{op} [%r{rb}]+,%r{rs}")
                     words.extend(struct.pack("<H", group | rb << 4 | rs))
 
-        register_ops = {"divremu.w": (12, 14), "blend565": (8, 9), "addsat.b": (13, 15)}
-        for op, sources in register_ops.items():
-            group = 0x0700 if op == "divremu.w" else 0x0300
+        unary = {"itof.s": 0x0120, "ftoi.s": 0x0130}
+        for op, base in unary.items():
+            for rd in range(16):
+                lines.append(f"{op} %r{rd}")
+                words.extend(struct.pack("<H", base | rd))
+        register_ops = {
+            "divremu.w": (0x0700, (12, 14)), "blend565": (0x0300, (8, 9)),
+            "addsat.b": (0x0300, (13, 15)), "fadd.s": (0x0000, (6, 7)),
+            "fsub.s": (0x0100, (6, 7)), "fmul.s": (0x0200, (6, 7)),
+            "fdiv.s": (0x0300, (6, 7)),
+        }
+        for op, (group, sources) in register_ops.items():
             for rs in sources:
                 for rd in range(16):
                     lines.append(f"{op} %r{rd},%r{rs}")
@@ -54,7 +63,8 @@ def main():
             raise SystemExit("Unexpected C33 MMU instruction encoding")
         dump = subprocess.check_output([prefix + "objdump", "-d", obj], text=True)
         instructions = re.findall(
-            r"\b(align[123]|fill\.w|copyu?\.w|divremu\.w|blend565|addsat\.b)\s+(\S+)", dump)
+            r"\b(align[123]|fill\.w|copyu?\.w|divremu\.w|blend565|addsat\.b|"
+            r"f(?:add|sub|mul|div)\.s|[if]to[fi]\.s)\s+(\S+)", dump)
         if [" ".join(pair) for pair in instructions] != lines:
             raise SystemExit("Disassembly didn't recover the original operands")
 
@@ -77,7 +87,16 @@ def main():
                 if assemble(mode, [f"align{n} %r2,%r1"]).returncode == 0:
                     raise SystemExit(f"{mode} accepted align{n}")
                 rejected += 1
-        for op, sources in register_ops.items():
+        for op in unary:
+            for mode in ("-mc33pe", "-mc33adv"):
+                if assemble(mode, [f"{op} %r1"]).returncode == 0:
+                    raise SystemExit(f"{mode} accepted {op}")
+                rejected += 1
+            for line in (f"{op} %r1,%r7", f"{op} 1"):
+                if assemble("-mc33mmu", [line]).returncode == 0:
+                    raise SystemExit(f"Assembler accepted {line}")
+                rejected += 1
+        for op, (_, sources) in register_ops.items():
             for rs in range(16):
                 if rs not in sources:
                     line = f"{op} %r1,%r{rs}"

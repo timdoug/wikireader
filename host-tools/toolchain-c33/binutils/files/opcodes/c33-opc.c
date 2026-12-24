@@ -38,7 +38,9 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA 02111-1307, USA.  */
 #define OP_CLASS6(x)    ((x & 0x7) << 13)
 #define OP_CLASS7(x)    ((x & 0x3f) << 10)
 
-#define OP_CLASS0_1_MASK    OP_CLASS0_1(0x3ff)
+/* Both register forms of class 0 require bit 5 clear. Without
+   this bit the disassembler prints reserved words as e.g. slp.  */
+#define OP_CLASS0_1_MASK    (OP_CLASS0_1(0x3ff) | 0x0020)
 #define OP_CLASS0_2_MASK    OP_CLASS0_2(0xff)
 #define OP_CLASS1_MASK      OP_CLASS1(0xff)
 #define OP_CLASS2_MASK      OP_CLASS2(0x3f)
@@ -2144,6 +2146,12 @@ const struct c33_opcode c33_mmu_opcodes[] =
 { "fill.w",    0xbf60, 0xffe0, {REGINC,RS}, 0, 0},
 { "copy.w",    0xbfa0, 0xffe0, {REGINC,RS}, 0, 0},
 { "copyu.w",   0x03a0, 0xffe0, {REGINC,RS}, 0, 0},
+{ "fadd.s",    0x0060, 0xffe0, {RD,RS2}, 0,  0},
+{ "fsub.s",    0x0160, 0xffe0, {RD,RS2}, 0,  0},
+{ "fmul.s",    0x0260, 0xffe0, {RD,RS2}, 0,  0},
+{ "fdiv.s",    0x0360, 0xffe0, {RD,RS2}, 0,  0},
+{ "itof.s",    0x0120, 0xfff0, {RD},     0,  0},
+{ "ftoi.s",    0x0130, 0xfff0, {RD},     0,  0},
 { "divremu.w", 0x07c0, 0xffd0, {RD,RS2}, 0,  0},
 { "blend565",  0x0380, 0xffe0, {RD,RS2}, 0,  0},
 { "addsat.b",  0x03d0, 0xffd0, {RD,RS2}, 0,  0},
