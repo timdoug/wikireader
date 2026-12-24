@@ -6,7 +6,7 @@ queue notification.
 
     guest-run.py [--disk IMAGE] [--grow MIB] [--install HOST:GUEST]...
                  [--kernel VMLINUX] [--dtb DTB] [--emulator PROGRAM] [--ram MIB]
-                 [--core-time] [--disk-mode inline|flush|worker]
+                 [--core-time] [--slirp] [--disk-mode inline|flush|worker]
                  [--fast-poweroff] [--timeout SECONDS] COMMAND...
 
 --grow adds MIB mebibytes to the copy and its file system first. Each
@@ -21,6 +21,8 @@ the reported AXI error count must also be zero.
 
 --core-time passes -c to a simulator so the guest timers count simulated
 clocks. Use it for comparisons in wremu-kv260. The FPGA uses real time.
+
+--slirp passes -N to wremu-kv260 to enable its user-mode network.
 
 --disk-mode selects the block worker policy on wremu-kv260 or c33-linuxd.
 Use wall time to measure delays caused by the backing file.
@@ -77,6 +79,8 @@ def main():
     ap.add_argument("--ram", type=int, metavar="MIB", help="guest RAM size for wremu-kv260 or linux-test")
     ap.add_argument("--core-time", action="store_true",
                     help="count simulated clocks for guest time in wremu-kv260")
+    ap.add_argument("--slirp", action="store_true",
+                    help="enable wremu-kv260's user-mode network")
     ap.add_argument("--fast-poweroff", action="store_true",
                     help="skip init shutdown in the temporary guest after the commands")
     ap.add_argument("--timeout", type=int, default=1800,
@@ -93,6 +97,7 @@ def main():
         install(disk, args.install, args.grow)
         emu = subprocess.Popen(
             [str(args.emulator), "-x"] + (["-c"] if args.core_time else []) +
+            (["-N"] if args.slirp else []) +
             (["-B", args.disk_mode] if args.disk_mode else []) +
             (["-m", str(args.ram)] if args.ram is not None else []) +
             ["-k", str(args.kernel),
