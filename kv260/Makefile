@@ -169,6 +169,13 @@ $(BUILD)/linux-console-test: rtl/kv260_linux_console.sv sim/linux_console_test.c
 	$(VERILATOR) --cc --exe --build -j $(VERILATOR_JOBS) --Mdir $(abspath $(BUILD))/verilated-console \
 		--top-module kv260_linux_console -o $(abspath $@) $< $(abspath sim/linux_console_test.cpp)
 
+.PHONY: test-net
+test-net: $(BUILD)/net-test
+	$(BUILD)/net-test
+
+$(BUILD)/net-test: sim/net_test.c virtio/virtio.c virtio/net.c virtio/virtio.h | $(BUILD)
+	$(CC) $(CFLAGS) -O2 -Wall -Wextra -Ivirtio -o $@ $(filter %.c,$^)
+
 .PHONY: test-blk
 test-blk: $(BUILD)/blk-test
 	$(BUILD)/blk-test

@@ -490,6 +490,41 @@ in Verilator at 140 MHz. All four results were `2151257720 280`.
 Systems with a seed saved by `seedrng` can already avoid the initial wait.
 `make -C kv260 test-rng` checks descriptor handling and device errors.
 
+### Network checksums
+
+C33 Linux owns the sockets, TCP and IP. On the board, the ARM virtio-net
+device offers to finish outgoing checksums (`VIRTIO_NET_F_CSUM`) and verify
+incoming TCP and UDP over IPv4 and IPv6 (`VIRTIO_NET_F_GUEST_CSUM`).
+The device works on the bytes it already copies between TAP and guest RAM.
+It marks a received packet `DATA_VALID` only after checking its transport
+checksum. C33 Linux handles fragments, IP options, IPv6 extension headers
+and packets the device couldn't verify. Guests can decline either feature.
+This change doesn't need a new kernel, device tree or FPGA build.
+
+`make -C kv260 test-net` exercises both directions through split queues.
+To time the MMU image in wremu, first build the
+[copy-bench timer](../linux/musl/bench/README.md). From the repository root,
+run the following commands.
+
+```sh
+make -C emulator wremu-kv260
+python3 kv260/tools/net-bench.py --bench kv260/build/copy/bench --bytes 1048579
+```
+
+The test boots a temporary copy, uses slirp to reach a loopback HTTP
+server and runs BusyBox wget in the guest. Each GET writes a file to
+tmpfs. The POST sends it back for a byte comparison. These are median
+guest milliseconds for five pairs after one warmup, including process
+startup and file access, on a console image with simulated time (`-c`).
+They measure C33 work in the emulator and exclude ARM and FPGA timing.
+
+| Transfer | Guest checksums | Device checksums |
+| --- | ---: | ---: |
+| GET 262,147 bytes | 108.6 | 91.7 |
+| POST 262,147 bytes | 149.2 | 129.1 |
+| GET 1,048,579 bytes | 293.9 | 225.3 |
+| POST 1,048,579 bytes | 448.4 | 371.7 |
+
 ## Code
 
 - `virtio/`: the virtio-mmio transport, split virtqueues, and the block,
