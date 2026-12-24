@@ -3,6 +3,7 @@ Subject: [PATCH] glxgears: benchmark fixed angles and check color and depth
 Add an opt-in -benchmark mode for comparing C33 renderers. Read back
 four reference poses outside the timed region and advance by a fixed
 angle per frame so a faster build draws exactly the same geometry.
+Check that Mesa didn't clamp the viewport to a smaller size.
 Complete X and GL work before reading the monotonic clock. The normal
 interactive loop stays unchanged.
 
@@ -17,7 +18,7 @@ diff --git a/src/xdemos/glxgears.c b/src/xdemos/glxgears.c
  #include <stdio.h>
  #include <string.h>
  #include <X11/Xatom.h>
-@@ -735,6 +736,77 @@
+@@ -735,6 +736,84 @@
  }
  
  
@@ -38,13 +39,20 @@ diff --git a/src/xdemos/glxgears.c b/src/xdemos/glxgears.c
 +   static const int poses[] = {0, 13, 61, 277};
 +   const int count = frames < 0 ? 72 : frames;
 +   struct timespec start, end;
-+   GLint depth, red, green, blue;
++   GLint depth, red, green, blue, viewport[4] = {0};
 +   unsigned char *data;
 +   int i;
 +   double elapsed;
 +
 +   if (!w || !h || w > 4096 || h > 4096 || count < 1 || count > 1000000)
 +      return 1;
++   glGetIntegerv(GL_VIEWPORT, viewport);
++   if (glGetError() != GL_NO_ERROR || viewport[0] || viewport[1] ||
++       viewport[2] != (GLint) w || viewport[3] != (GLint) h) {
++      fprintf(stderr, "glxgears: requested %ux%u, got viewport %dx%d\n",
++              w, h, viewport[2], viewport[3]);
++      return 1;
++   }
 +   data = malloc(w * h * 4);
 +   if (!data)
 +      return 1;
@@ -95,7 +103,7 @@ diff --git a/src/xdemos/glxgears.c b/src/xdemos/glxgears.c
  static void
  event_loop(Display *dpy, Window win)
  {
-@@ -762,6 +834,7 @@
+@@ -762,6 +841,7 @@
     printf("  -display <displayname>  set the display to run on\n");
     printf("  -srgb                   run in sRGB mode\n");
     printf("  -stereo                 run in stereo mode\n");
@@ -103,7 +111,7 @@ diff --git a/src/xdemos/glxgears.c b/src/xdemos/glxgears.c
     printf("  -frames N               render N frames and exit\n");
     printf("  -samples N              run in multisample mode with at least"
            "N samples\n");
-@@ -783,6 +856,7 @@
+@@ -783,6 +863,7 @@
     GLXContext ctx;
     char *dpyName = NULL;
     GLboolean printInfo = GL_FALSE;
@@ -111,7 +119,7 @@ diff --git a/src/xdemos/glxgears.c b/src/xdemos/glxgears.c
     VisualID visId;
     int i;
  
-@@ -790,6 +864,9 @@
+@@ -790,6 +871,9 @@
        if (strcmp(argv[i], "-display") == 0) {
           dpyName = argv[i + 1];
           i++;
@@ -121,7 +129,7 @@ diff --git a/src/xdemos/glxgears.c b/src/xdemos/glxgears.c
        }
        else if (strcmp(argv[i], "-info") == 0) {
           printInfo = GL_TRUE;
-@@ -861,7 +938,10 @@
+@@ -861,7 +945,10 @@
      */
     reshape(winWidth, winHeight);
  
@@ -133,7 +141,7 @@ diff --git a/src/xdemos/glxgears.c b/src/xdemos/glxgears.c
  
     glDeleteLists(gear1, 1);
     glDeleteLists(gear2, 1);
-@@ -871,5 +951,5 @@
+@@ -871,5 +958,5 @@
     XDestroyWindow(dpy, win);
     XCloseDisplay(dpy);
  
