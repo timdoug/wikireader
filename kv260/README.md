@@ -714,6 +714,13 @@ and `linux-test` take input events and screenshot requests through a
 FIFO with `-i`. The last frame is saved as
 `linux/artifacts/kv260-mmu/x11-screen.ppm` by default.
 
+Add `--compose` to check the installed keymap and the local UTF-8
+input method. The test sends key events to its own unmapped window,
+verifies ASCII, é, © and an em dash followed by an ordinary letter,
+and reports how long it took to open the input method. On a running
+desktop, run `LANG=C.UTF-8 DISPLAY=:0 ./compose-check` from the test
+directory.
+
 To include the RTL caches and the ARM window, run the same test on
 the Verilated machine. The host reads the screenshot through the
 window, just as the display path does. `--write-through` also mirrors
@@ -1951,6 +1958,27 @@ the styles and Exit. The session is `/etc/X11/session` and the settings are
 in `/root/.fluxbox`, both from `linux/buildroot/external/board/kv260`.
 For outline dragging, uncheck **Settings → Opaque Window Moving** in
 that menu. The default is to move the whole window.
+
+On the US keymap, press **Shift+Menu**, release both keys, then type
+**' e** for é, **o c** for © or **- - -** for an em dash in an
+application that uses the X input method. Menu by itself still opens
+a context menu where the application supports it. The keymap keeps
+Right Alt. Dillo accepts composed text in its location field.
+
+Buildroot keeps the C and UTF-8 tables but prunes Xlib's Compose
+index. The KV260 overlay restores those two entries. The Xorg package
+uses the host Xlib already built for xkbcomp to compile the full UTF-8
+table. It repacks the two native-width KeySyms in each record for C33.
+The 300,328-byte result matched the cache from the target Xlib under
+qemu-c33 byte for byte. At the first X session of each boot, `startx`
+copies it to Xlib's global cache in tmpfs. Xlib can also parse the text
+directly, as it does if building as root or on a big-endian host skips
+precompilation. Rebuild wr-xorg when updating the system table.
+
+At 190 MHz on the board, opening the UTF-8 input method took about
+2 ms from cache and 493 ms from text. Dillo's ordinary location-field
+typing took about 4.1 ms per character with either the cache enabled
+or the input method unavailable.
 
 Fluxbox processes shutdown, restart, reload and child notifications in
 its event loop. A nonblocking pipe wakes the X connection wait. This

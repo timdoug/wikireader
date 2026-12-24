@@ -45,6 +45,12 @@ done
 depth=
 read -r driver 2>/dev/null < /sys/class/drm/card0/device/uevent
 [ "$driver" = DRIVER=s1c33-lcdc ] && depth=1
+# On KV260 /var/cache is in tmpfs. Xlib requires a root-owned directory
+# and a cache newer than the source table. Copy it once each boot, only
+# into a fresh directory we created ourselves.
+if [ -d /usr/share/X11/compose-cache ] && mkdir -m 755 /var/cache/libx11 2>/dev/null; then
+	cp -R /usr/share/X11/compose-cache /var/cache/libx11/compose
+fi
 # /tmp is on the card, so a session the power switch ended leaves these.
 rm -f /tmp/.X11-unix/X0 /tmp/.X0-lock
 # -noreset: the server lives exactly as long as this script wants it.

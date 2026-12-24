@@ -21,6 +21,21 @@ WR_XORG_DEPENDENCIES = host-xapp_xkbcomp xkeyboard-config xserver_xorg-server \
 
 WR_XORG_KEYMAP = /usr/share/X11/xkb/wikireader.xkm
 
+ifeq ($(BR2_c33_mmu),y)
+WR_XORG_DEPENDENCIES += host-xlib_libX11
+WR_XORG_COMPOSE_KEY = key <MENU> { type[Group1]="TWO_LEVEL", [ Menu, Multi_key ] };
+define WR_XORG_BUILD_COMPOSE
+	python3 $(@D)/compose-cache.py $(HOST_DIR) $(TARGET_DIR) $(@D)/compose-cache
+endef
+define WR_XORG_INSTALL_COMPOSE
+	for f in $(@D)/compose-cache/l4_*; do \
+		if test -f "$$f"; then \
+			$(INSTALL) -D -m 0644 "$$f" $(TARGET_DIR)/usr/share/X11/compose-cache/$${f##*/}; \
+		fi; \
+	done
+endef
+endif
+
 # The extensions are off because the programs on the desktop never call
 # them. DRI2 is off too: in the modesetting driver of 26.1, the DRI2 code
 # compiles only with glamor, which needs OpenGL. On the KV260, Composite
@@ -61,11 +76,12 @@ define WR_XORG_BUILD_CMDS
 		'	xkb_keycodes { include "evdev+aliases(qwerty)" };' \
 		'	xkb_types { include "complete" };' \
 		'	xkb_compat { include "complete" };' \
-		'	xkb_symbols { include "pc+us+inet(evdev)" };' \
+		'	xkb_symbols { include "pc+us+inet(evdev)" $(WR_XORG_COMPOSE_KEY) };' \
 		'	xkb_geometry { include "pc(pc105)" };' \
 		'};' > $(@D)/wikireader.xkb
 	$(HOST_DIR)/bin/xkbcomp -w 0 -I$(XKEYBOARD_CONFIG_DIR) -xkm \
 		$(@D)/wikireader.xkb $(@D)/wikireader.xkm
+	$(WR_XORG_BUILD_COMPOSE)
 endef
 
 # libinput keeps its generic quirks; those for named vendors' USB and
@@ -83,6 +99,7 @@ define WR_XORG_INSTALL_TARGET_CMDS
 		$(TARGET_DIR)/usr/share/X11/app-defaults/XVkbd-wikireader
 	python3 $(@D)/prepare-locale.py \
 		$(TARGET_DIR)/usr/share/X11/locale/en_US.UTF-8/XLC_LOCALE
+	$(WR_XORG_INSTALL_COMPOSE)
 endef
 
 # xorg-server selects the misc and cursor font files, 5.9 MB, which a

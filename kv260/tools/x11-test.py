@@ -7,7 +7,7 @@ to include the fabric's caches, PS DDR and AXI transactions.
     x11-test.py [--disk IMAGE] [--tests DIR] [--kernel VMLINUX] [--dtb DTB]
                 [--emulator PROGRAM] [--core-time] [--screenshot FILE]
                 [--ram MIB] [--write-through] [--drm-bench] [--present] [--direct]
-                [--fast-poweroff] [--timeout SECONDS]
+                [--compose] [--fast-poweroff] [--timeout SECONDS]
 
 With --drm-bench, run DIR/drm-bench in a console-only guest. Capture
 the scanout before the guest closes the device and verify every RGB565
@@ -26,6 +26,7 @@ passes when:
   side by side, the 5x8 glyphs drawn and the shell waiting for input;
 - the session's processes exit with it;
 - the default session starts, the Fluxbox desktop in /etc/X11;
+- with --compose, Shift+Menu starts UTF-8 input via the local Xlib method;
 - "touch /k" and Enter, typed on the virtio keyboard with the pointer on
   the desktop's xterm, create /k;
 - xeyes' pupils move when the virtio mouse moves the pointer;
@@ -149,7 +150,7 @@ def e2fsprogs(tool):
     sys.exit(f"x11-test: {tool} (e2fsprogs) is needed to install the test")
 
 
-def install(disk, tests, work, drm_bench, direct):
+def install(disk, tests, work, drm_bench, direct, compose=False):
     fsck = subprocess.run([e2fsprogs("e2fsck"), "-fy", str(disk)],
                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     if fsck.returncode not in (0, 1, 2):
@@ -159,11 +160,15 @@ def install(disk, tests, work, drm_bench, direct):
     else:
         Path(work, "xtest.sh").write_text(XTEST)
         script = XRUN
+        if compose:
+            script += "\nLANG=C.UTF-8 DISPLAY=:0 /mnt/sd/compose-check\n"
         if direct:
             script += "\ngrep 'C33 direct scanout 1024x768, pitch 2048' /tmp/Xorg.0.log\n"
         Path(work, "xrun.sh").write_text(script)
         files = {"xpty.bin": tests / "pty-check", "xwin.bin": tests / "window-check",
                  "xtest.sh": Path(work, "xtest.sh"), "xrun.sh": Path(work, "xrun.sh")}
+        if compose:
+            files["compose-check"] = tests / "compose-check"
     commands = ""
     for name, source in files.items():
         if not source.is_file():
@@ -241,6 +246,8 @@ def main():
                     help="measure and verify full and partial simpledrm updates without X")
     ap.add_argument("--direct", action="store_true",
                     help="require the C33 direct scanout path in Xorg or drm-bench")
+    ap.add_argument("--compose", action="store_true",
+                    help="check Shift+Menu and UTF-8 text input in Xorg")
     ap.add_argument("--present", action="store_true",
                     help="include copying from a pixmap in the DRM timings")
     ap.add_argument("--fast-poweroff", action="store_true",
@@ -254,11 +261,13 @@ def main():
     args = ap.parse_args()
     if args.present and not args.drm_bench:
         ap.error("--present requires --drm-bench")
+    if args.compose and args.drm_bench:
+        ap.error("--compose requires the X desktop")
 
     with tempfile.TemporaryDirectory() as work:
         disk = Path(work, "root.img")
         shutil.copyfile(args.disk, disk)
-        install(disk, args.tests, work, args.drm_bench, args.direct)
+        install(disk, args.tests, work, args.drm_bench, args.direct, args.compose)
         fifo = Path(work, "control")
         os.mkfifo(fifo)
         emu = subprocess.Popen(
