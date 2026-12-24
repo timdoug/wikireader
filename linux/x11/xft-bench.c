@@ -24,11 +24,26 @@ static int64_t now(void)
     return t.tv_sec * 1000000000LL + t.tv_nsec;
 }
 
+/* Generate individual pen positions, just as a terminal does. */
+static void place(XftCharSpec *spec, const FcChar32 *text, int len)
+{
+    int x = 4, y = 23;
+    for (int i = 0; i < len; ++i) {
+        FT_UInt index = XftCharIndex(d, font, text[i]);
+        XGlyphInfo metrics;
+        XftGlyphExtents(d, font, &index, 1, &metrics);
+        spec[i] = (XftCharSpec){ .ucs4 = text[i], .x = x, .y = y };
+        x += metrics.xOff;
+        y += metrics.yOff;
+    }
+}
+
 static void check(const FcChar32 *text, int len, int bits)
 {
     FcChar8 bytes[128];
     FcChar16 shorts[128];
     FT_UInt glyphs[128];
+    XftCharSpec spec[128];
     XImage *ref = NULL;
     if (len <= 0 || len > 128) abort();
     for (int i = 0; i < len; ++i) {
@@ -38,11 +53,14 @@ static void check(const FcChar32 *text, int len, int bits)
     }
     /* Warm the glyphs through XftDrawGlyphs. Then compare successive
      * string draws even when a mapping needs the full glyph index. */
-    for (int n = 0; n < 4; ++n) {
+    for (int n = 0; n < 5; ++n) {
         XftDrawRect(draw, &paper, 0, 0, WIDTH, HEIGHT);
         if (!n)
             XftDrawGlyphs(draw, &ink, font, 4, 23, glyphs, len);
-        else if (n == 1 && bits == 8)
+        else if (n == 4) {
+            place(spec, text, len);
+            XftDrawCharSpec(draw, &ink, font, spec, len);
+        } else if (n == 1 && bits == 8)
             XftDrawString8(draw, &ink, font, 4, 23, bytes, len);
         else if (n == 2 && bits <= 16)
             XftDrawString16(draw, &ink, font, 4, 23, shorts, len);
@@ -67,6 +85,36 @@ static void check(const FcChar32 *text, int len, int bits)
         else ref = image;
     }
     XDestroyImage(ref);
+}
+
+/* Compare two separately drawn spans with one request containing
+ * both pen runs. Split after a space so the ink doesn't overlap. */
+static void shifted(const FcChar32 *text, int len, int split, int dx, int dy)
+{
+    XftCharSpec spec[128];
+    if (split <= 0 || split >= len || len > 128 || text[split - 1] != ' ') abort();
+    place(spec, text, len);
+    for (int i = split; i < len; ++i) {
+        spec[i].x += dx;
+        spec[i].y += dy;
+    }
+    XftDrawRect(draw, &paper, 0, 0, WIDTH, HEIGHT);
+    XftDrawString32(draw, &ink, font, 4, 23, text, split);
+    XftDrawString32(draw, &ink, font, spec[split].x, spec[split].y,
+                    text + split, len - split);
+    XImage *ref = XGetImage(d, pix, 0, 0, WIDTH, HEIGHT, AllPlanes, ZPixmap);
+    XftDrawRect(draw, &paper, 0, 0, WIDTH, HEIGHT);
+    XftDrawCharSpec(draw, &ink, font, spec, len);
+    XImage *image = XGetImage(d, pix, 0, 0, WIDTH, HEIGHT, AllPlanes, ZPixmap);
+    if (!ref || !image) abort();
+    for (int y = 0; y < HEIGHT; ++y)
+        for (int x = 0; x < WIDTH; ++x)
+            if (XGetPixel(ref, x, y) != XGetPixel(image, x, y)) {
+                fprintf(stderr, "Xft shift %d,%d mismatch at %d,%d\n", dx, dy, x, y);
+                exit(1);
+            }
+    XDestroyImage(ref);
+    XDestroyImage(image);
 }
 
 int main(void)
@@ -103,6 +151,19 @@ int main(void)
     XSync(d, False);
     printf("Xft %d glyphs %lld ns/run of client CPU\n", N,
            (long long)((now() - start) / RUNS));
+    XftCharSpec spec[N];
+    place(spec, ordinary, N);
+    start = now();
+    for (int i = 0; i < RUNS; ++i)
+        XftDrawCharSpec(draw, &ink, font, spec, N);
+    XSync(d, False);
+    printf("Xft %d positioned glyphs %lld ns/run of client CPU\n", N,
+           (long long)((now() - start) / RUNS));
+
+    enum { split = sizeof "Window 5 - Select some " - 1 };
+    shifted(ordinary, N, split, 13, 0);
+    shifted(ordinary, N, split, 0, -3);
+    puts("Xft shifted glyphs matched");
     XftFontClose(d, font);
     XftColorFree(d, v, cmap, &paper);
     XftColorFree(d, v, cmap, &ink);

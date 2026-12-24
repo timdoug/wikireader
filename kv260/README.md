@@ -1249,6 +1249,15 @@ timing 240 draws. On the 190 MHz RTL model the 50-glyph line took
 23.65 µs of client CPU time per draw, down from 78.10 µs. Both pixel
 hashes were `a20198d5`. This timing excludes Xorg CPU time.
 
+Xterm supplies an explicit position per glyph through
+`XftDrawCharSpec`. When each position matches the previous glyph's
+advance, Xft can pack the whole row as one Render element. A shift on
+either axis takes the general path. `xft-bench` checks both shifts
+independently against two separate string draws. In the 60 MHz emulator
+the positioned 50-glyph line took 330 µs of client CPU time before
+the change and 117 µs afterward. A separate test checked runs of 1 to
+4,097 characters, including the ends of the local packing buffers.
+
 In a separate 3 GiB wremu run with Dillo, the median browser CPU
 time over 70 Page Downs on the 32-comment page fell from 29.23 to
 20.37 ms. Xorg took 86.36 and 86.85 ms. Median time to paint fell

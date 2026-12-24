@@ -1,0 +1,68 @@
+Subject: [PATCH] Pack naturally spaced Xft glyph specs in one pass
+
+Even for a monospaced row, xterm gives Xft a position per character.
+Use the same quick character lookup as the string path. Check that
+each pen position matches the glyph advances while packing one-byte
+indices for a single Render element. Send the same element, origin and
+source coordinates as the general case.
+
+Fall back on a change of spacing or baseline, a wide or missing index,
+a glyph with its own picture, or a font requiring LRU bookkeeping.
+
+diff --git a/src/xftdraw.c b/src/xftdraw.c
+--- a/src/xftdraw.c
++++ b/src/xftdraw.c
+@@ -795,7 +795,7 @@
+     }
+     for (i = 0; i < len; i++)
+     {
+-	glyphs[i].glyph = XftCharIndex(draw->dpy, pub, chars[i].ucs4);
++	glyphs[i].glyph = _XftDrawIndex (draw, pub, chars[i].ucs4);
+ 	glyphs[i].x = chars[i].x;
+ 	glyphs[i].y = chars[i].y;
+     }
+diff --git a/src/xftrender.c b/src/xftrender.c
+--- a/src/xftrender.c
++++ b/src/xftrender.c
+@@ -297,6 +297,41 @@
+ 	return;
+     if (!nglyphs)
+ 	return;
++
++    /* xterm places glyphs individually, but a monospaced line usually
++     * needs just one element. Check the pen advances as we pack.
++     * Leave tracked glyphs to XftFontCheckGlyph for the LRU updates. */
++    if (!font->track_mem_usage && font->glyphset &&
++        (size_t) nglyphs <= sizeof (char_local))
++    {
++        x = glyphs[0].x;
++        y = glyphs[0].y;
++        char8 = (char *) char_local;
++        for (i = 0; i < nglyphs; ++i)
++        {
++            g = glyphs[i].glyph;
++            if (g >= 0x100 || g >= font->num_glyphs ||
++                x != glyphs[i].x || y != glyphs[i].y)
++                break;
++            glyph = font->glyphs[g];
++            if (!glyph || !glyph->glyph_memory || glyph->picture)
++                break;
++            char8[i] = (char) g;
++            x += glyph->metrics.xOff;
++            y += glyph->metrics.yOff;
++        }
++        if (i == nglyphs)
++        {
++            elts_local[0].glyphset = font->glyphset;
++            elts_local[0].chars = char8;
++            elts_local[0].nchars = nglyphs;
++            elts_local[0].xOff = glyphs[0].x;
++            elts_local[0].yOff = glyphs[0].y;
++            _XftCompositeText (dpy, op, src, dst, font->format, srcx, srcy,
++                               glyphs[0].x, glyphs[0].y, 1, elts_local, 1);
++            return;
++        }
++    }
+ 
+     /*
+      * Load missing glyphs
