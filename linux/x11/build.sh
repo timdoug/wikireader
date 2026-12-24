@@ -16,7 +16,7 @@ mkdir -p "$out"
     "$root/linux/x11/window-check.c" -L"$staging/usr/lib" \
     -Wl,-rpath-link,"$staging/usr/lib" -lX11 -o "$out/window-check"
 if [ "$target" = c33mmu-linux-musl ]; then
-    for bench in tile-bench move-bench compose-check; do
+    for bench in tile-bench move-bench compose-check term-bench; do
         "${tool}gcc" --sysroot="$staging" -O2 -Wall -Wextra -Werror \
             "$root/linux/x11/$bench.c" -L"$staging/usr/lib" \
             -Wl,-rpath-link,"$staging/usr/lib" -lX11 -o "$out/$bench"

@@ -22,7 +22,7 @@ ARTIFACTS = ROOT / "linux/artifacts/kv260-mmu"
 BROWSER = {"browser": "--discussion", "typing": "--typing",
            "browser-drag": "--drag ./drag-bench", "gallery": "--gallery"}
 MANAGED = ("drag", *BROWSER)
-WORKLOADS = ("paint", "clip", "gears", *MANAGED)
+WORKLOADS = ("paint", "clip", "gears", "terminal", *MANAGED)
 
 # 400x400, double-buffered RGB888, 16-bit depth. These poses come from
 # the KV260 C33 software renderer before binary32 acceleration.
@@ -49,6 +49,13 @@ PAINT = """
 ./render-glyphs "$x"
 ./xft-bench
 ./shm-bench
+"""
+TERMINAL = """
+report=$(mktemp -d)/term.log
+status=0
+LANG=C.UTF-8 xterm -geometry 88x30+36+44 -e "$PWD/term-bench" "$x" "$report" || status=$?
+cat "$report"
+test "$status" -eq 0 && grep -q '^XTERM BENCH PASS$' "$report" || exit 1
 """
 SESSION = """
 /etc/X11/session & wm=$!
@@ -78,6 +85,8 @@ def script(selected, frames, virtio=False):
         lines.append('./shape-bench "$x"')
     if "gears" in selected:
         lines.extend(["./glx-shm", f"glxgears -geometry 400x400 -benchmark -frames {frames}"])
+    if "terminal" in selected:
+        lines.append(TERMINAL)
     if selected.intersection(MANAGED):
         lines.append(SESSION)
     if "drag" in selected:
@@ -111,6 +120,8 @@ def summarize(text, selected, frames, virtio=False):
     lines = text.splitlines()
     if "DESKTOP PASS" not in lines:
         sys.exit("The guest didn't finish the desktop tests")
+    if "terminal" in selected and "XTERM BENCH PASS" not in lines:
+        sys.exit("Missing terminal checks")
     if virtio:
         expected = int("drag" in selected) + 2 * int("browser-drag" in selected)
         if sum(line.startswith("Virtio mouse 101 motions,") for line in lines) != expected:

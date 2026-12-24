@@ -856,23 +856,24 @@ kv260/tools/desktop-bench.py --emulator kv260/build/linux-test --core-time \
     --ram 256 --mapped --write-through --timeout 32000 --only paint --only gears
 kv260/tools/desktop-bench.py --core-time --only browser-drag --comments 32
 kv260/tools/desktop-bench.py --core-time --only gallery
+kv260/tools/desktop-bench.py --core-time --only terminal
 kv260/tools/desktop-bench.py --core-time --virtio-mouse --only drag --only browser-drag
 ```
 
 With `--only paint`, the client checks Pixman glyphs and window copies,
 Xorg Render, Xft and shared images. `--only clip` exercises window moves
 and fills with shaped clipping regions. `--only gears` checks four color
-and depth hashes before timing 12 frames by default. These run before
-the window manager. The other tests wait for the normal desktop and
-check the blue RGB565 background. `drag` moves a test window, `browser`
-scrolls a local discussion, `typing` edits the address bar and
-`browser-drag` moves a loaded browser out and back. `gallery` scrolls
-the same 110 RGB images at four widths and checks the pixels after
-Home. Omit `--only` to run all eight workloads. The report keeps the
-first load of each browser process separate. It reports client and
-server CPU times alongside elapsed paint time. Keep tests in the same
-order when comparing runs. The font, page and filesystem caches
-survive between tests.
+and depth hashes before timing 12 frames by default. These and the
+terminal test run before the window manager. The other tests wait for
+the normal desktop and check the blue RGB565 background. `drag` moves
+a test window, `browser` scrolls a local discussion, `typing` edits the
+address bar and `browser-drag` moves a loaded browser out and back.
+`gallery` scrolls the same 110 RGB images at four widths and checks
+the pixels after Home. Omit `--only` to run all nine workloads.
+The report keeps the first load of each browser process separate.
+It reports client and server CPU times alongside elapsed paint time.
+Keep tests in the same order when comparing runs. The font, page
+and filesystem caches survive between tests.
 
 In the 190 MHz RTL model with 256 MiB of scattered RAM and write-through
 scanout, the rebuilt desktop image ran `--only paint --only clip --only gears`
@@ -883,6 +884,21 @@ a shaped sibling and 1.53 ms underneath it. The 400×400 renderer drew
 12 frames in 320 ms after all four poses matched.
 The emulator reports a 60 MHz CPU and has a different instruction and
 memory timing model. Keep its results separate from RTL and board runs.
+
+With `--only terminal`, the normal xterm launcher runs `term-bench` on
+its PTY in an 88×30 window. The program writes 300 lines of simulated
+compiler output, then repeats with bold colored text. A 48-line test
+waits for each scroll after the first screen fills. Each test runs
+twice and checks that the rows above the marker have matching pixels.
+An additional test compares continuous and split text, including a
+1,157-character line, character repeats, DEC graphics and UTF-8.
+
+The timer starts before writing to the PTY. A cursor position report
+confirms that xterm parsed the last row. The timer stops after an X
+readback sees the marker change color there. Full image checks run
+outside this interval. The test also measures Xorg CPU time. It uses
+the KV260 RGB565 palette and six-pixel terminal border in
+`/etc/X11/Xresources`.
 
 The C33 MMU build of `linux/x11/build.sh` also produces `tile-bench`.
 Run it on a 16-bit display, or install it as `/tile` with
