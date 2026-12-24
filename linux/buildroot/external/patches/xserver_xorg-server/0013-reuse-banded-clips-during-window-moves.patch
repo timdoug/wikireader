@@ -1,0 +1,115 @@
+Subject: [PATCH] mi, fb: Reuse banded regions during top-level moves
+
+Dragging a top-level window past xeyes can require sorting hundreds
+of rectangles on every position change. When at most eight siblings
+are marked, merge their already sorted visible regions and subtract
+each new opaque border in stacking order. Keep the normal batch path
+for larger stacks and changes other than moves.
+
+A redirected window often has exactly its translated bounding shape.
+Accept matching boxes directly when testing visibility. Check other
+boxes with RegionContainsRect as before. In fbPolyFillRect use the
+clip's band order to skip boxes entirely above and below a fill.
+
+diff --git a/mi/mivaltree.c b/mi/mivaltree.c
+--- a/mi/mivaltree.c
++++ b/mi/mivaltree.c
+@@ -114,6 +114,8 @@
+     BoxRec box;
+     BoxPtr boundBox;
+     int nbox;
++    int nvisible = RegionNumRects(universe);
++    BoxPtr visible = RegionRects(universe);
+     Bool someIn, someOut;
+     int t, x1, y1, x2, y2;
+ 
+@@ -141,6 +143,19 @@
+             box.x2 = box.x1;
+         if (box.y1 > box.y2)
+             box.y2 = box.y1;
++        /* Both regions are in band order. A redirected window often
++         * has exactly its bounding shape, translated to the screen. */
++        if (nvisible && box.x1 < box.x2 && box.y1 < box.y2 &&
++            visible->x1 == box.x1 && visible->x2 == box.x2 &&
++            visible->y1 == box.y1 && visible->y2 == box.y2) {
++            if (someOut)
++                return rgnPART;
++            someIn = TRUE;
++            visible++;
++            nvisible--;
++            boundBox++;
++            continue;
++        }
+         switch (RegionContainsRect(universe, &box)) {
+         case rgnIN:
+             if (someOut)
+@@ -516,6 +531,21 @@
+         return &pWin->borderClip;
+ }
+ 
++/* For a small stack the existing clip lists are already in band
++ * order. Bound the number of incremental unions and subtractions.
++ * With many marked siblings it pays to batch them in RegionValidate. */
++static Bool
++fewMarkedSiblings(WindowPtr w)
++{
++    int count = 0;
++
++    for (; w; w = w->nextSib) {
++        if (w->valdata && ++count > 8)
++            return FALSE;
++    }
++    return TRUE;
++}
++
+ /*
+  *-----------------------------------------------------------------------
+  * miValidateTree --
+@@ -602,6 +632,15 @@
+ 
+         RegionEmpty(&pParent->clipList);
+     }
++    else if (kind == VTMove && !pParent->parent && fewMarkedSiblings(pChild)) {
++        /* Leave viewvals at zero to take the ordinary overlapping
++         * window path below, subtracting each opaque child in order. */
++        forward = TRUE;
++        for (pWin = pChild; pWin; pWin = pWin->nextSib) {
++            if (pWin->valdata)
++                RegionUnion(&totalClip, &totalClip, getBorderClip(pWin));
++        }
++    }
+     else {
+         if ((pChild->drawable.y < pParent->lastChild->drawable.y) ||
+             ((pChild->drawable.y == pParent->lastChild->drawable.y) &&
+diff --git a/fb/fbfillrect.c b/fb/fbfillrect.c
+--- a/fb/fbfillrect.c
++++ b/fb/fbfillrect.c
+@@ -73,12 +73,23 @@
+                    pGC, fullX1, fullY1, fullX2 - fullX1, fullY2 - fullY1);
+         }
+         else {
++            BoxPtr end = RegionRects(pClip) + n;
+             pbox = RegionRects(pClip);
+-            /*
+-             * clip the rectangle to each box in the clip region
+-             * this is logically equivalent to calling Intersect()
+-             */
+-            while (n--) {
++            /* Clip boxes form bands sorted by y. Find the first band
++             * reaching this rectangle, then stop at its bottom. */
++            if (n > 8 && pbox->y2 <= fullY1) {
++                BoxPtr hi = end;
++
++                while (pbox < hi) {
++                    BoxPtr mid = pbox + (hi - pbox) / 2;
++
++                    if (mid->y2 <= fullY1)
++                        pbox = mid + 1;
++                    else
++                        hi = mid;
++                }
++            }
++            while (pbox < end && pbox->y1 < fullY2) {
+                 partX1 = pbox->x1;
+                 if (partX1 < fullX1)
+                     partX1 = fullX1;

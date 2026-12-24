@@ -1261,6 +1261,16 @@ The test checks every pixel of a 504×240 area before and after moving
 and again at the offset position. It also checks a stack of ten
 siblings and a fill clipped to the shape with a nonzero clip origin.
 
+In a 190 MHz RTL run with 256 MiB and the direct framebuffer, Xorg
+patch 0013 reused sorted clip lists during top-level moves and skipped
+irrelevant bands in rectangle fills. With Pixman through patch 0012,
+moving over the shape went from 3.305 to 2.462 ms of Xorg CPU time
+per move, and from 2.660 to 1.896 ms with backing store requested.
+Moving underneath it went from 2.716 to 2.310 ms and from 1.549 to
+1.335 ms respectively. Both servers passed all 21 pixel comparisons
+of the full test area. These times exclude the window manager, input
+delivery and display latency.
+
 The same build produces `move-bench`. Run it with `DISPLAY=:0` on the
 desktop or as the only client with `startx /move-bench`. It moves a
 patterned child inside a fixed, unmanaged window. This isolates Xorg's
