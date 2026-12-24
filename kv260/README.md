@@ -894,6 +894,14 @@ wrap Xft's signed 16-bit result. On the same pixel build, timing
 2.80 µs after. With the same Dillo binary the 480-comment load went
 from 8.07 to 7.71 s. All 84 layout and resize hashes matched.
 
+Dillo now scans for line breaks by testing the leading byte of each
+dividing character before comparing the rest. The table contains
+hyphen-minus, soft hyphen, hyphen and em dash. A UTF-8 continuation
+byte can't start any of them. With the FLTK cache in both runs, this
+reduced the 480-comment load from 7.71–7.79 to 7.32–7.37 s. The fresh
+Buildroot binary took 3.16 and 7.30 s on the 160- and 480-comment
+pages, with first content in 1.31 and 1.32 s.
+
 In a fresh Xorg session even the small image descriptors around the
 source and destination Pictures could trigger a 4 KiB map and unmap
 per glyph run. On C33, Pixman keeps up to four finalized descriptors

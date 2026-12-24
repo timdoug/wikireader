@@ -1,0 +1,88 @@
+Subject: [PATCH] dw: find dividing characters with a bounded byte scan
+
+Textblock::addText checked every UTF-8 character against all four break
+strings, including strlen and memcmp for ordinary letters. Share the
+same lookup for counting and splitting, reject on the first byte
+and check the remaining length before inspecting any following bytes.
+
+The dividing characters are complete UTF-8 strings. A continuation
+byte cannot start one, so this also preserves the old behavior on
+incomplete characters and embedded NULs.
+
+diff --git a/dw/textblock.hh b/dw/textblock.hh
+--- a/dw/textblock.hh
++++ b/dw/textblock.hh
+@@ -291,7 +291,8 @@
+       int penaltyIndexLeft, penaltyIndexRight;
+    } DivChar;
+ 
+-   static DivChar divChars[NUM_DIV_CHARS];
++   static const DivChar divChars[NUM_DIV_CHARS];
++   static int findDivChar (const char *s, size_t available);
+ 
+    static const char *hyphenDrawChar;
+ 
+diff --git a/dw/textblock.cc b/dw/textblock.cc
+--- a/dw/textblock.cc
++++ b/dw/textblock.cc
+@@ -123,7 +123,20 @@
+ 
+ // ----------------------------------------------------------------------
+ 
+-Textblock::DivChar Textblock::divChars[NUM_DIV_CHARS] = {
++inline int Textblock::findDivChar (const char *s, size_t available)
++{
++   for (int j = 0; j < NUM_DIV_CHARS; j++) {
++      const char *match = divChars[j].s;
++      if (*s != *match)
++         continue;
++      size_t n = strlen (match);
++      if (n <= available && (n == 1 || memcmp (s + 1, match + 1, n - 1) == 0))
++         return j;
++   }
++   return -1;
++}
++
++const Textblock::DivChar Textblock::divChars[NUM_DIV_CHARS] = {
+    // soft hyphen (U+00AD)
+    { "\xc2\xad", true, false, true, PENALTY_HYPHEN, -1 },
+    // simple hyphen-minus: same penalties like automatic or soft hyphens
+@@ -2084,15 +2097,10 @@
+    // Count dividing characters.
+    int numParts = 1;
+ 
+-   for (const char *s = text; s; s = nextUtf8Char (s, text + len - s)) {
+-      int foundDiv = -1;
+-      for (int j = 0; foundDiv == -1 && j < NUM_DIV_CHARS; j++) {
+-         int lDiv = strlen (divChars[j].s);
+-         if (s  <= text + len - lDiv) {
+-            if (memcmp (s, divChars[j].s, lDiv * sizeof (char)) == 0)
+-               foundDiv = j;
+-         }
+-      }
++   // A UTF-8 continuation byte cannot begin any dividing character.
++   for (size_t pos = 0; pos < len; ++pos) {
++      const char *s = text + pos;
++      int foundDiv = findDivChar (s, len - pos);
+ 
+       if (foundDiv != -1) {
+          if (divChars[foundDiv].penaltyIndexLeft != -1)
+@@ -2133,15 +2141,9 @@
+       partStart[0] = 0;
+       partEnd[numParts - 1] = len;
+ 
+-      for (const char *s = text; s; s = nextUtf8Char (s, text + len - s)) {
+-         int foundDiv = -1;
+-         for (int j = 0; foundDiv == -1 && j < NUM_DIV_CHARS; j++) {
+-            int lDiv = strlen (divChars[j].s);
+-            if (s <= text + len - lDiv) {
+-               if (memcmp (s, divChars[j].s, lDiv * sizeof (char)) == 0)
+-                  foundDiv = j;
+-            }
+-         }
++      for (size_t pos = 0; pos < len; ++pos) {
++         const char *s = text + pos;
++         int foundDiv = findDivChar (s, len - pos);
+ 
+          if (foundDiv != -1) {
+             int lDiv = strlen (divChars[foundDiv].s);
