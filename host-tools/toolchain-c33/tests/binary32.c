@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-/* Check the six libgcc routines independently of hardware dispatch.
+/* Compare the six libgcc routines or direct arithmetic with an integer model.
  * The integer model is tested against host IEEE arithmetic by test-mmu. */
 #define _POSIX_C_SOURCE 200809L
 #include <inttypes.h>
@@ -10,12 +10,29 @@
 #include <time.h>
 #include "../../../emulator/src/c33_float.h"
 
+#ifndef __C33_BINARY32__
 extern float __addsf3(float, float);
 extern float __subsf3(float, float);
 extern float __mulsf3(float, float);
 extern float __divsf3(float, float);
 extern float __floatsisf(int32_t);
 extern int32_t __fixsfsi(float);
+#define op_add(x, y) __addsf3(x, y)
+#define op_sub(x, y) __subsf3(x, y)
+#define op_mul(x, y) __mulsf3(x, y)
+#define op_div(x, y) __divsf3(x, y)
+#define op_float(x) __floatsisf(x)
+#define op_fix(x) __fixsfsi(x)
+#define BUILD "libgcc"
+#else
+#define op_add(x, y) ((x) + (y))
+#define op_sub(x, y) ((x) - (y))
+#define op_mul(x, y) ((x) * (y))
+#define op_div(x, y) ((x) / (y))
+#define op_float(x) ((float)(x))
+#define op_fix(x) ((int32_t)(x))
+#define BUILD "native"
+#endif
 
 static uint32_t bits(float f)
 {
@@ -35,16 +52,26 @@ static const char *const names[] = {
     "addsf3", "subsf3", "mulsf3", "divsf3", "floatsisf", "fixsfsi"
 };
 
+static unsigned results;
+
 static int check(uint32_t a, uint32_t b)
 {
     float x = real(a), y = real(b);
+    /* Casting a NaN, infinity or out-of-range value to int in C
+     * would be undefined. Test those through the explicit ABI only. */
+#ifdef __C33_BINARY32__
+    int convert = (a & 0x7fffffff) < 0x4f000000 || a == 0xcf000000;
+#else
+    int convert = 1;
+#endif
     const uint32_t answers[] = {
-        bits(__addsf3(x, y)), bits(__subsf3(x, y)),
-        bits(__mulsf3(x, y)), bits(__divsf3(x, y)),
-        bits(__floatsisf((int32_t)a)), (uint32_t)__fixsfsi(x),
+        bits(op_add(x, y)), bits(op_sub(x, y)),
+        bits(op_mul(x, y)), bits(op_div(x, y)),
+        bits(op_float((int32_t)a)), convert ? (uint32_t)op_fix(x) : 0,
     };
-    for (unsigned op = 0; op < 6; ++op) {
+    for (unsigned op = 0; op < 5u + convert; ++op) {
         uint32_t ref = c33_binary32(op, a, b);
+        ++results;
         if (answers[op] != ref) {
             printf("%s(%08" PRIx32 ",%08" PRIx32 ") got %08" PRIx32
                    " expected %08" PRIx32 "\n", names[op], a, b, answers[op], ref);
@@ -83,19 +110,21 @@ static void bench(void)
 #define TIME(OP, EXPR) do { \
         uint32_t sum = 0; \
         uint64_t start = now(); \
-        for (unsigned k = 0; k < RUNS; ++k) \
+        for (unsigned k = 0; k < RUNS; ++k) { \
+            __asm__ volatile ("" ::: "memory"); \
             for (unsigned j = 0; j < N; ++j) \
                 sum += (EXPR); \
+        } \
         uint64_t elapsed = now() - start; \
         printf("%s %" PRIu64 " ns/op sum=%08" PRIx32 "\n", \
                names[OP], elapsed / (N * RUNS), sum); \
     } while (0)
-    TIME(0, bits(__addsf3(real(a[j]), real(b[j]))));
-    TIME(1, bits(__subsf3(real(a[j]), real(b[j]))));
-    TIME(2, bits(__mulsf3(real(a[j]), real(b[j]))));
-    TIME(3, bits(__divsf3(real(a[j]), real(b[j]))));
-    TIME(4, bits(__floatsisf((int32_t)a[j])));
-    TIME(5, (uint32_t)__fixsfsi(real(a[j])));
+    TIME(0, bits(op_add(real(a[j]), real(b[j]))));
+    TIME(1, bits(op_sub(real(a[j]), real(b[j]))));
+    TIME(2, bits(op_mul(real(a[j]), real(b[j]))));
+    TIME(3, bits(op_div(real(a[j]), real(b[j]))));
+    TIME(4, bits(op_float((int32_t)a[j])));
+    TIME(5, (uint32_t)op_fix(real(a[j])));
 #undef TIME
 }
 
@@ -115,20 +144,17 @@ int main(int argc, char **argv)
     }
     if (argc != 1)
         return 2;
-    unsigned n = 0;
     for (unsigned i = 0; i < sizeof edge / sizeof *edge; ++i)
         for (unsigned j = 0; j < sizeof edge / sizeof *edge; ++j)
             for (unsigned k = 0; k < 4; ++k) {
                 if (check(edge[i] | (k << 31), edge[j] | ((k >> 1) << 31)))
                     return 1;
-                ++n;
             }
     for (unsigned i = 0; i < 32768; ++i) {
         uint32_t a = next();
         if (check(a, next()))
             return 1;
-        ++n;
     }
-    printf("binary32 libgcc matched %u results\n", 6 * n);
+    printf("binary32 " BUILD " matched %u results\n", results);
     return 0;
 }

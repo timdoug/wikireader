@@ -130,5 +130,8 @@
   "The caller-clobbered sibling-call target register, @code{%r14}."
 )
 
+(define_register_constraint "y" "SF_SRC_REGS"
+  "The second source of a binary32 operation, @code{%r6} or @code{%r7}.")
+
 (define_register_constraint "c" "SAVED_REGS"
   "A callee-saved register, @code{%r0} to @code{%r3}.")

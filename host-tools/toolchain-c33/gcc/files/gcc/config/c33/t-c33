@@ -21,7 +21,7 @@
 # mix them, so a PE program needs a PE libgcc.  The WikiReader is a PE.
 #
 # The V850 variants this was forked from (mgcc-abi, msoft-float, mc33e3v5)
-# are gone: those were NEC's, and floating point here is always soft.
+# are gone.  Binary32 uses the same ABI and doesn't need an extra multilib.
 #
 # Selection is on the canonical -mcore=, which is what -mc33adv and -mc33pe
 # expand to.

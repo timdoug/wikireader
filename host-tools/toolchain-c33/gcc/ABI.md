@@ -126,9 +126,14 @@ target - see *Data areas* below.
   f(int, int, int, long long d, int e)   ->  d in %r9:%r10,  e on the stack
   f(int, int, int, double    d, int e)   ->  d on the stack, e in %r9
   ```
-* Floating point is **soft-float only**. `double a+b` compiles to a call to
-  `__adddf3`, `float` to `__addsf3`, with the operands already in the integer
-  argument registers.
+* Floating-point arguments and results use the integer registers.
+  By default, addition calls `__adddf3` for `double` and `__addsf3` for
+  `float`. With `-mc33mmu -mbinary32`, GCC can issue six instructions
+  for `float` arithmetic and signed integer conversion. For binary
+  operations the destination is also the first input, and the second
+  input is `%r6` or `%r7`. This doesn't change the calling convention,
+  register saves or ELF core variant. An object built with this option
+  can require the newer CPU even if its ELF flags match an older one.
 * `char`/`short` arguments are promoted to `int`. Narrow return values are
   sign-extended by the callee (`ld.b %r4,%r4`).
 * The hardware stack minimum remains four bytes, but the modern compiler

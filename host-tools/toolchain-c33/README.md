@@ -288,6 +288,24 @@ for kind in static shared; do
 done
 ```
 
+### Compiling for a known binary32 core
+
+`-mbinary32` is opt-in and requires `-mc33mmu`, the default core
+of the MMU Linux compiler. It defines `__C33_BINARY32__` and emits
+the six instructions directly. These instructions bypass the libgcc
+feature check. Only run such code on a CPU with `HWCAP_C33_BINARY32`.
+`-mno-binary32` restores the default. The calling convention stays
+the same, so the two builds can call the same libraries.
+
+```sh
+c33mmu-linux-musl-gcc -O2 -mbinary32 -o sf-native \
+    host-tools/toolchain-c33/tests/binary32.c
+```
+
+The native test uses C operators and checks 200,844 results. It skips
+casts to `int` outside the defined C range. The libgcc test above
+covers saturation for those inputs.
+
 ## Layout
 
 ```text

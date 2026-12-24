@@ -1304,8 +1304,8 @@ c33_move_length (rtx_insn *insn)
 machine_mode
 c33_select_cc_mode (enum rtx_code cond, rtx op0, rtx op1)
 {
-  /* The C33 has no FPU; floating point is done in libgcc, so a float
-     comparison never reaches here as a machine comparison.  */
+  /* Floating-point comparisons use libgcc even on cores with
+     binary32 arithmetic.  */
   gcc_assert (GET_MODE_CLASS (GET_MODE (op0)) != MODE_FLOAT);
 
   /* CCNZmode means "the flags are left over from an ALU operation", where
@@ -3515,6 +3515,9 @@ TARGET_GNU_ATTRIBUTES (c33_attribute_table,
 static void
 c33_option_override (void)
 {
+  if (TARGET_BINARY32 && !TARGET_C33_MMU)
+    error ("%<-mbinary32%> requires %<-mc33mmu%>");
+
   /* -medda32 is the default (see c33-common.cc); -msep-data needs the
      data area, so it turns that off unless it was asked for by name.  */
   /* FDPIC code is -msep-data code, with more rules for calls.  */

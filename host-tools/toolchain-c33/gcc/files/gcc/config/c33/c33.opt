@@ -63,6 +63,10 @@ mcore=
 Target RejectNegative Joined Enum(c33_core) Var(c33_selected_core) Init(C33_CORE_STD)
 Select the C33 core variant.
 
+mbinary32
+Target Mask(BINARY32)
+Use the optional C33 MMU binary32 arithmetic and signed conversion instructions.
+
 mlong-calls
 Target Mask(LONG_CALLS)
 Use xcall rather than scall, so callees may be anywhere in the 32-bit address space.

@@ -34,9 +34,10 @@
 #undef STARTFILE_SPEC
 #undef ASM_SPEC
 
-/* No FPU on any C33 core; floating point is soft, through libgcc.  */
+/* The ABI always passes floating-point values in general registers.
+   Binary32 instructions are optional on the MMU core.  */
 #define TARGET_SOFT_FLOAT	1
-#define TARGET_USE_FPU		0
+#define TARGET_USE_FPU		TARGET_BINARY32
 
 /* e3v5 hardware loop, and its 64-bit alignment option.  */
 #define TARGET_LOOP		0
@@ -111,8 +112,10 @@
 	  builtin_define ("__FDPIC__");		\
 	  builtin_define ("__C33_FDPIC__");	\
 	}					\
-      /* No FPU on any C33: floating point is soft, through libgcc.  */ \
-      builtin_define ("__NO_FPU__");		\
+      if (TARGET_BINARY32)			\
+	builtin_define ("__C33_BINARY32__");	\
+      else					\
+	builtin_define ("__NO_FPU__");		\
     }						\
   while (0)
 
@@ -316,8 +319,8 @@
 
 enum reg_class
 {
-  NO_REGS, SIBCALL_REGS, SAVED_REGS, EVEN_REGS, GENERAL_REGS, SP_REGS,
-  BASE_REGS, ALL_REGS, LIM_REG_CLASSES
+  NO_REGS, SIBCALL_REGS, SF_SRC_REGS, SAVED_REGS, EVEN_REGS, GENERAL_REGS,
+  SP_REGS, BASE_REGS, ALL_REGS, LIM_REG_CLASSES
 };
 
 #define N_REG_CLASSES (int) LIM_REG_CLASSES
@@ -325,8 +328,8 @@ enum reg_class
 /* Give names of register classes as strings for dump file.  */
 
 #define REG_CLASS_NAMES							\
-{ "NO_REGS", "SIBCALL_REGS", "SAVED_REGS", "EVEN_REGS", "GENERAL_REGS",	\
-  "SP_REGS", "BASE_REGS", "ALL_REGS", "LIM_REGS" }
+{ "NO_REGS", "SIBCALL_REGS", "SF_SRC_REGS", "SAVED_REGS", "EVEN_REGS",	\
+  "GENERAL_REGS", "SP_REGS", "BASE_REGS", "ALL_REGS", "LIM_REGS" }
 
 /* Define which registers fit in which classes.
    This is an initializer for a vector of HARD_REG_SET
@@ -355,6 +358,7 @@ enum reg_class
 {                                              \
   { 0x00000000 }, /* NO_REGS       */          \
   { 0x00004000 }, /* SIBCALL_REGS: %r14 */     \
+  { 0x000000c0 }, /* SF_SRC_REGS: %r6 and %r7 */ \
   { 0x0000000f }, /* SAVED_REGS: %r0-%r3, callee-saved */ \
   { 0x0030ffff }, /* EVEN_REGS   = GENERAL_REGS */ \
   { 0x0030ffff }, /* GENERAL_REGS: %r0-%r15 + .fp/.ap */ \
@@ -373,6 +377,7 @@ enum reg_class
    accept them.  Only %alr, %ahr and CC are genuinely unallocatable.  */
 #define REGNO_REG_CLASS(REGNO)						\
   ((REGNO) == STACK_POINTER_REGNUM ? SP_REGS				\
+   : ((REGNO) == 6 || (REGNO) == 7) ? SF_SRC_REGS			\
    : (REGNO) == 14 ? SIBCALL_REGS					\
    : ((REGNO) < 16 || (REGNO) == FRAME_POINTER_REGNUM			\
       || (REGNO) == ARG_POINTER_REGNUM) ? GENERAL_REGS : NO_REGS)
