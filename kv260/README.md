@@ -933,6 +933,20 @@ unmapping 4 KiB pages accounted for 256 and 259 samples in the two
 original sessions after loading. Neither updated run hit those calls.
 Already warm sessions can see a much smaller difference.
 
+For word-aligned A8 masks up to 11 pixels wide, Pixman now chooses the
+row loop once per glyph. Both the mask and the 565 destination advance
+by whole 32-bit words even with negative strides. The loop reads just
+the covered pixels. `pix-bench` checks both color orders, all four
+combinations of row directions and every width from 1 through 17.
+
+On the board with the core at `82737fe0`, a run of 24 separated 8×12
+glyphs took 132–134 µs, down from 229 µs. The overlapping case took
+480–485 µs versus 483 µs. Four fresh Xorg sessions ran the 32-comment
+page with the old, new, new and old libraries, in that order. Median
+Page Down times over 70 events per session were 46.48, 44.48, 44.51
+and 46.56 ms. Wheel down took 25.80, 25.19, 25.40 and 25.87 ms.
+Page Down, wheel and Home returned identical pixels in all four runs.
+
 The same build produces `move-bench`. Run it with `DISPLAY=:0` on the
 desktop or as the only client with `startx /move-bench`. It moves a
 patterned child inside a fixed, unmanaged window. This isolates Xorg's

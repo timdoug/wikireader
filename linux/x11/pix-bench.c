@@ -88,18 +88,20 @@ static int check(pixman_image_t *dst, pixman_image_t *m, int bgr)
     return 0;
 }
 
-/* Cover one- to three-pixel stems, the aligned body and every tail.
- * The A8 mask and 565 pixels have independent starting alignments. */
-static int stems(void)
+/* The mask and destination can start at different alignments, and
+ * either row order can be reversed independently of the other. */
+static int stems(int bgr, int flip_mask, int flip_dst)
 {
     enum { STRIDE = 20, ROWS = 4, SIZE = STRIDE * ROWS };
     uint8_t coverage[SIZE] __attribute__((aligned(4)));
     uint16_t dst[SIZE] __attribute__((aligned(4)));
     pixman_image_t *src = solid(0xd1, 0x71, 0x1c, 255);
-    pixman_image_t *m = pixman_image_create_bits(PIXMAN_a8, STRIDE, ROWS,
-                                                  (uint32_t *)coverage, STRIDE);
-    pixman_image_t *d = pixman_image_create_bits(PIXMAN_r5g6b5, STRIDE, ROWS,
-                                                  (uint32_t *)dst, STRIDE * 2);
+    pixman_image_t *m = pixman_image_create_bits(
+        PIXMAN_a8, STRIDE, ROWS, (uint32_t *)(coverage + (flip_mask ? SIZE - STRIDE : 0)),
+        flip_mask ? -STRIDE : STRIDE);
+    pixman_image_t *d = pixman_image_create_bits(
+        bgr ? PIXMAN_b5g6r5 : PIXMAN_r5g6b5, STRIDE, ROWS,
+        (uint32_t *)(dst + (flip_dst ? SIZE - STRIDE : 0)), flip_dst ? -STRIDE * 2 : STRIDE * 2);
     for (int i = 0; i < SIZE; ++i)
         coverage[i] = i * 13;
     for (int mx = 0; mx < 4; ++mx) {
@@ -111,13 +113,15 @@ static int stems(void)
                                          mx, 0, dx, 0, w, ROWS);
                 for (int i = 0; i < SIZE; ++i) {
                     int x = i % STRIDE;
+                    int row = flip_mask == flip_dst ? i / STRIDE : ROWS - 1 - i / STRIDE;
                     uint16_t expected = i * 731;
                     if (x >= dx && x < dx + w)
-                        expected = reference(expected, coverage[i - dx + mx],
-                                             0xd1, 0x71, 0x1c, 255);
+                        expected = reference(expected, coverage[row * STRIDE + x - dx + mx],
+                                             bgr ? 0x1c : 0xd1, 0x71, bgr ? 0xd1 : 0x1c, 255);
                     if (dst[i] != expected) {
-                        fprintf(stderr, "stem mx=%d dx=%d w=%d at %d got %04x expected %04x\n",
-                                mx, dx, w, i, dst[i], expected);
+                        fprintf(stderr, "stem bgr=%d flip=%d,%d mx=%d dx=%d w=%d at %d "
+                                "got %04x expected %04x\n", bgr, flip_mask, flip_dst, mx, dx,
+                                w, i, dst[i], expected);
                         return 1;
                     }
                 }
@@ -398,5 +402,10 @@ int main(void)
         pixman_image_unref(dst);
     }
     pixman_image_unref(m);
-    return stems() || masks() || glyphs() || fills() || lifetimes();
+    for (int bgr = 0; bgr < 2; ++bgr)
+        for (int mflip = 0; mflip < 2; ++mflip)
+            for (int dflip = 0; dflip < 2; ++dflip)
+                if (stems(bgr, mflip, dflip)) return 1;
+    puts("Checked narrow glyphs in both formats and all four stride directions");
+    return masks() || glyphs() || fills() || lifetimes();
 }

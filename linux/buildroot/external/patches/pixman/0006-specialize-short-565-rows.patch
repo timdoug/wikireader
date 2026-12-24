@@ -1,0 +1,82 @@
+Subject: [PATCH] fast-path: select a narrow C33 glyph loop once per mask
+
+A glyph's A8 rows share the same alignment and a 565 destination
+has a whole number of 32-bit words per row. Select a fixed-width
+loop once for word-aligned masks up to eleven pixels wide. Both
+strides can be negative. Read exactly the live bytes and preserve
+the pixel on either side. Wider or clipped unaligned masks still
+use the general packed loop.
+
+diff --git a/pixman/pixman-fast-path.c b/pixman/pixman-fast-path.c
+--- a/pixman/pixman-fast-path.c
++++ b/pixman/pixman-fast-path.c
+@@ -578,10 +578,69 @@
+     dst[1] = d1;
+ }
+ 
++/* Pixman strides are in whole 32-bit words. A cached A8 glyph
++ * usually starts on a word boundary, and a 565 row keeps its
++ * initial alignment throughout the glyph. Specialize the little
++ * rows once per glyph, keeping every access within the span.
++ * Two groups of four, one pair and a single cover up to 11 pixels.
++ */
++static force_inline void
++c33_narrow (uint32_t color, const uint8_t *mask_line, int mask_stride,
++            uint16_t *dst, int dst_stride, int height, int width, int odd)
++{
++    while (height--)
++    {
++	const uint8_t *mask = __builtin_assume_aligned (mask_line, 4);
++	int x = odd;
++
++	if (odd)
++	    dst[0] = c33_pair (color, dst[0], mask[0]);
++	if (width - x >= 4)
++	{
++	    c33_blend4 (color, (c33_word *)(dst + x), c33_mask4 (mask + x));
++	    x += 4;
++	}
++	if (width - x >= 4)
++	{
++	    c33_blend4 (color, (c33_word *)(dst + x), c33_mask4 (mask + x));
++	    x += 4;
++	}
++	if (width - x >= 2)
++	{
++	    c33_word *p = (c33_word *)(dst + x);
++	    uint32_t pair = odd ? mask[x] | (mask[x + 1] << 8) : *(const c33_half *)(mask + x);
++	    *p = c33_pair (color, *p, pair);
++	    x += 2;
++	}
++	if (x < width)
++	    dst[x] = c33_pair (color, dst[x], mask[x]);
++	dst += dst_stride;
++	mask_line += mask_stride;
++    }
++}
++
+ static noinline void
+ c33_over_565 (uint32_t color, const uint8_t *mask_line, int mask_stride,
+               uint16_t *dst_line, int dst_stride, int width, int height)
+ {
++    if (width <= 11 && !((uintptr_t)mask_line & 3))
++    {
++#define C33_GLYPH(w, odd)						      \
++	case 2 * (w) + (odd):					      \
++	    c33_narrow (color, mask_line, mask_stride, dst_line,      \
++			dst_stride, height, w, odd);		      \
++	    return
++#define C33_WIDTH(w) C33_GLYPH (w, 0); C33_GLYPH (w, 1)
++	switch (2 * width + (((uintptr_t)dst_line & 2) >> 1))
++	{
++	    C33_WIDTH (1); C33_WIDTH (2); C33_WIDTH (3); C33_WIDTH (4);
++	    C33_WIDTH (5); C33_WIDTH (6); C33_WIDTH (7); C33_WIDTH (8);
++	    C33_WIDTH (9); C33_WIDTH (10); C33_WIDTH (11);
++	}
++#undef C33_WIDTH
++#undef C33_GLYPH
++    }
++
+     while (height--)
+     {
+ 	uint16_t *dst = dst_line;
