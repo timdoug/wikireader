@@ -14,6 +14,8 @@ module c33_core #(
     parameter BRANCH_HISTORY = 0,
     // Pair equality branches with their compare on the extended core.
     parameter PAIR_COMPARE = 0,
+    // Consume a register move with an ALU operation on its result.
+    parameter PAIR_MOVE = 0,
     // Multiply eight multiplier bits a clock in a 33x9 array instead of
     // one 33x33 array: mlt.w takes six clocks and mlt.h four (silicon
     // takes seven and five).
@@ -69,7 +71,7 @@ module c33_core #(
     output reg         retire_valid,
     output reg  [31:0] retire_pc,
     output reg         retire_pair /* verilator public_flat_rd */,  // the instruction at retire_pc - 2 retired too
-    output reg  [12:0] retire_prefix, // low 13 bits of that instruction (EXT or cmp)
+    output reg  [12:0] retire_prefix, // low 13 bits of the preceding instruction
     output reg  [15:0] retire_insn,
 
     // The extended personality of kv260/MMU.md, selected by `extended` at
@@ -230,7 +232,7 @@ module c33_core #(
     reg [2:0] q_two;
     reg [2:0] q_branch [0:2];
     reg [3:0] q_history [0:2];
-    reg [4:0] q_eligible [0:2];
+    reg [6:0] q_eligible [0:2];
     reg q_high_prefix [0:2], q_low_consumer [0:2];
     reg [7:0] q_indices [0:2];
     // A delay slot fetched ahead of a nonsequential target contributes only
@@ -274,10 +276,21 @@ module c33_core #(
     wire d_ccross = PAIR_COMPARE && ext_mode && WIDE_FETCH && !q_two[0] && q_two[1] &&
                     q_eligible[0][3] && q_eligible[1][4] && !d_slot && d_ext_count == 0;
     wire [31:0] cross_goal = q_pc[1] + {{23{q_insn[1][7]}}, q_insn[1][7:0], 1'b0};
-    wire take_two = d_aligned || d_cmp;
-    wire take_next = d_cross || d_ccross;
+    // A plain register move changes only its destination. A following
+    // operation that overwrites that same register can read the original
+    // source directly. Never combine a delay slot, a prefixed move
+    // or a faulting fetch. When the move ends a fetch, consume only
+    // the first word of the next pair.
+    wire move_ok = PAIR_MOVE && ext_mode && WIDE_FETCH && !d_slot && d_ext_count == 0;
+    wire move_same = move_ok && q_two[0] && q_eligible[0][5];
+    wire move_cross = move_ok && !q_two[0] && q_two[1] && q_eligible[1][6] &&
+                      q_insn[0][15:8] == 8'h2e && q_insn[0][3:0] == q_insn[1][3:0];
+    wire d_move = move_same || move_cross;
+    wire take_two = d_aligned || d_cmp || move_same;
+    wire take_next = d_cross || d_ccross || move_cross;
     wire take_cmp = d_cmp || d_ccross;
-    wire [15:0] d_insn = d_aligned ? upper : d_cross ? q_insn[1][15:0] : q_insn[0][15:0];
+    wire [15:0] d_insn = d_aligned || move_same ? upper :
+                         d_cross || move_cross ? q_insn[1][15:0] : q_insn[0][15:0];
     wire [1:0] immediate_count = d_pair ? d_ext_count + 2'd1 : d_ext_count;
     wire [25:0] immediate_bits = d_pair ? {d_ext_count[0] ? d_ext_bits[12:0] : 13'b0,
                                           q_insn[0][12:0]} : d_ext_bits;
@@ -306,6 +319,9 @@ module c33_core #(
     // The PE, STD and ADV leave these odd-source encodings open.
     wire d_align = d_xvalid && first[15:10] == 6'b000001 && first[4] &&
                    first[9:8] != 2'b01;
+    // Pack two XRGB8888 registers into one little-endian RGB565 pair.
+    // Source r10 or r11 keeps bit 5 set, clear of ADV macclr.
+    wire d_pack = d_xvalid && first[15:5] == 11'b0000_0001_101;
     // fill.w [%r6]+, %rd and fill.w [%r7]+, %rd use the existing
     // postincrement path. The low nibble selects the word to repeat.
     wire d_fill = d_xvalid && first[15:5] == 11'b1011_1111_011;
@@ -522,7 +538,7 @@ module c33_core #(
             d_cls = C_SIMPLE;
             d_exc = 0;
         end
-        if (d_align) begin
+        if (d_align || d_pack) begin
             d_cls = C_SIMPLE;
             d_exc = 0;
             d_res = R_ALIGN;
@@ -639,7 +655,7 @@ module c33_core #(
             9: special_value = tp;
             10: special_value = idir;
             11: special_value = DBBR;
-            12: special_value = 32'h007f_0000; // CPUID: align, fill, copy, copyu, pixel, divrem, binary32
+            12: special_value = 32'h00ff_0000; // CPUID: align, fill, copy, copyu, pixel, divrem, binary32, pack565
             13: special_value = user ? sp : sp_other;
             14: special_value = EXTENDED ? (user ? sp_other : sp) : 32'b0;
             default: special_value = x_pc + 32'd2;
@@ -699,6 +715,8 @@ module c33_core #(
             R_SPECIAL: x_result = special_value;
             R_DSP: x_result = dsp_result;
             R_ALIGN: x_result = x_insn[9:8] == 0 ? {x_b[7:0], x_a[31:8]} :
+                                x_insn[9:8] == 1 ? {x_b[23:19], x_b[15:10], x_b[7:3],
+                                                   x_a[23:19], x_a[15:10], x_a[7:3]} :
                                 x_insn[9:8] == 2 ? {x_b[15:0], x_a[31:16]} :
                                                    {x_b[23:0], x_a[31:24]};
             default: x_result = x_op[OP_SWAP] ?
@@ -1373,20 +1391,21 @@ module c33_core #(
     // Start reading the data micro-TLB before the address adder
     // finishes. Ignore carries and use SP for uncommon bases. A
     // different hint can miss, but the MMU still checks the full VPN.
-    // Mix in the megabyte index so pages with the same low VPN
-    // bits in different mappings can occupy different slots.
+    // Rotate the megabyte index by three when mixing in low VPN
+    // bits. In particular, a 1 MiB buffer plus a guard page should
+    // not map alternate pairs of pages to the same slot.
     // Fold the offset and select the hint source when entering the
     // step. Together with the two pairs of base bits this leaves six
     // inputs per slot bit before the asynchronous micro-TLB read.
     reg hint_xb;
     reg [5:0] hint_offset;
     wire [31:0] hint_base = hint_xb ? x_b : sp;
-    assign d_hint = hint_base[17:12] ^ hint_base[25:20] ^ hint_offset;
+    assign d_hint = hint_base[17:12] ^ {hint_base[22:20], hint_base[25:23]} ^ hint_offset;
 `ifdef VERILATOR
     wire [31:0] checked_base = ag_base == B_XB ? x_b : sp;
     always @(posedge clk)
-        if (d_req && d_hint !== (checked_base[17:12] ^ checked_base[25:20] ^
-                                ag_offset[17:12] ^ ag_offset[25:20]))
+        if (d_req && d_hint !== (checked_base[17:12] ^ {checked_base[22:20], checked_base[25:23]} ^
+                                ag_offset[17:12] ^ {ag_offset[22:20], ag_offset[25:23]}))
             $fatal(1, "micro-TLB hint mismatch at %08x", x_pc);
 `endif
     // A multiple stack transfer probes the last word's page. Only FAR
@@ -1444,9 +1463,13 @@ module c33_core #(
                                                 !x_stack_probe) ||
                                                x_cls == C_BRK)) ||
                               (xs == X_STACK && push && !special_stack && !stack_final));
-    // Only a fused EXT can read a register. Look up the upper
-    // instruction speculatively on every prefix.
-    wire [7:0] d_indices = cross_prefix ? q_insn[1][7:0] : WIDE_FETCH ? q_indices[0] : d_insn[7:0];
+    // Look up the upper instruction speculatively on every prefix.
+    // Both inputs can depend on the move, e.g. ld.w r0,r1 / add r0,r0.
+    wire [3:0] rhs_op = q_two[0] ? upper[7:4] : q_insn[1][7:4];
+    wire [3:0] moved_rhs = rhs_op == first[3:0] ? first[7:4] : rhs_op;
+    wire [7:0] d_indices = cross_prefix ? q_insn[1][7:0] :
+                           d_move ? {moved_rhs, first[7:4]} :
+                           WIDE_FETCH ? q_indices[0] : d_insn[7:0];
     wire [3:0] left_index = !borrow ? d_indices[3:0] : x_cls == C_BRK ? 4'd0 : stack_next;
     wire [3:0] right_index = d_indices[7:4];
     wire [31:0] left_port, right_port;
@@ -1581,7 +1604,20 @@ module c33_core #(
     wire test_hi = (i_upper[15:8] & 8'hfd) == 8'h18;
     wire test_lo = (i_rdata[15:8] & 8'hfd) == 8'h18 && !i_fault;
     wire [3:0] fetched_history;
-    wire [4:0] eligible = {PAIR_COMPARE && test_lo && fetched_history[1] == i_rdata[7],
+    function automatic move_consumer(input [15:0] word);
+        // add, sub, and, or and xor, then shifts and rotates.
+        casez (word[15:8])
+            8'h22, 8'h26, 8'h32, 8'h36, 8'h3a,
+            8'b01100???, 8'b011100??, 8'b011101??, 8'b011110??,
+            8'h23, 8'h27, 8'h2b, 8'h2f, 8'h33, 8'h37,
+            8'b10001?0?, 8'b1001??0?: move_consumer = 1;
+            default: move_consumer = 0;
+        endcase
+    endfunction
+    wire move_pair = PAIR_MOVE && !i_fault && i_rdata[15:8] == 8'h2e &&
+                     i_rdata[3:0] == i_upper[3:0] && move_consumer(i_upper);
+    wire [6:0] eligible = {PAIR_MOVE && !i_fault && move_consumer(i_rdata), move_pair,
+                           PAIR_COMPARE && test_lo && fetched_history[1] == i_rdata[7],
                            PAIR_COMPARE && cmp_lo && pc_a[1],
                            PAIR_COMPARE && cmp_lo && test_hi,
                            prefix_lo && !i_fault ? {consumer_hi, prefix_hi} : 2'b00};
@@ -1641,7 +1677,7 @@ module c33_core #(
     always @(posedge clk) begin
         if (!reset && d_valid && d_xvalid != (ext_mode && d_op[OP_INVALID] && immediate_count == 0))
             $fatal(1, "prefix changed extension decode at %08x", d_pc);
-        if (!reset && x_go && slot_check && d_valid && (d_pair || take_cmp))
+        if (!reset && x_go && slot_check && d_valid && (d_pair || take_cmp || d_move))
             $fatal(1, "paired delay slot at %08x", d_pc);
     end
     always @(posedge clk)
@@ -1660,8 +1696,17 @@ module c33_core #(
     end
     always @(posedge clk)
         if (!reset && WIDE_FETCH && d_valid && !d_op[OP_EXT] && !q_insn[0][18] &&
-                d_insn[7:0] != d_indices)
+                !d_move && d_insn[7:0] != d_indices)
             $fatal(1, "register selection mismatch");
+    always @(posedge clk)
+        if (!reset && d_advance && d_move &&
+            (first[15:8] != 8'h2e || first[3:0] != d_insn[3:0] ||
+             d_slot || d_pair || take_cmp || immediate_count != 0 ||
+             !((d_cls == C_SIMPLE && d_wr1) || d_cls == C_SHIFT) ||
+             !(d_form[F_R_R] || d_form[F_R_I]) || d_indices[3:0] != first[7:4] ||
+             (d_form[F_R_R] && d_indices[7:4] !=
+                 (d_insn[7:4] == first[3:0] ? first[7:4] : d_insn[7:4]))))
+            $fatal(1, "invalid paired move at %08x", d_pc);
 `endif
     // A killed decode clears all valid bits and squashes the incoming
     // response. Keep that late decision off the payload enables.
@@ -1859,7 +1904,7 @@ module c33_core #(
             irq_hold <= 0;
             ag_base <= B_PHYS;
             hint_xb <= 1'b0;
-            hint_offset <= RESET_TTBR[17:12] ^ RESET_TTBR[25:20];
+            hint_offset <= RESET_TTBR[17:12] ^ {RESET_TTBR[22:20], RESET_TTBR[25:23]};
             ag_access <= ACC_LOAD;
             ag_offset <= {RESET_TTBR[31:10], 10'b0};
             exc_return <= 0;
@@ -1970,7 +2015,7 @@ module c33_core #(
                 ret_predicted <= 0;
                 ag_base <= B_PHYS;
                 hint_xb <= 1'b0;
-                hint_offset <= ttbr[17:12] ^ ttbr[25:20];
+                hint_offset <= ttbr[17:12] ^ {ttbr[22:20], ttbr[25:23]};
                 ag_access <= ACC_LOAD;
                 ag_offset <= {ttbr[31:10], exc_vector_next, 2'b0};
                 exc_vector <= exc_vector_next;
@@ -2027,7 +2072,7 @@ module c33_core #(
                 if (!(xs == X_RUN && x_cls == C_BIT)) begin
                     ag_base <= step_base;
                     hint_xb <= step_base == B_XB;
-                    hint_offset <= step_offset[17:12] ^ step_offset[25:20];
+                    hint_offset <= step_offset[17:12] ^ {step_offset[22:20], step_offset[25:23]};
                     ag_offset <= step_offset;
                 end
                 case (xs)
@@ -2213,11 +2258,11 @@ module c33_core #(
                 stack_final <= d_stack_first == d_stack_last;
                 ag_base <= d_base;
                 hint_xb <= d_base == B_XB;
-                hint_offset <= d_offset[17:12] ^ d_offset[25:20];
+                hint_offset <= d_offset[17:12] ^ {d_offset[22:20], d_offset[25:23]};
                 ag_access <= d_first_access;
                 ag_offset <= d_offset;
                 x_pc <= issue_pc;
-                x_pair <= d_pair || take_cmp;
+                x_pair <= d_pair || take_cmp || d_move;
                 x_cmp <= take_cmp;
                 x_prefix <= q_insn[0][12:0];
                 x_insn <= issue_insn;

@@ -753,6 +753,14 @@ static bool ext_insn(struct c33 *c, uint16_t insn)
 		c->r[rx] = (c->r[rx] >> shift) | (c->r[ry] << (32 - shift));
 		return true;
 	}
+	if ((insn & 0xffe0u) == 0x01a0u) {      /* pack565 %rx,%ry */
+		uint32_t lo = c->r[rx], hi = c->r[ry];
+
+		c->r[rx] = ((lo >> 8) & 0xf800) | ((lo >> 5) & 0x7e0) | ((lo >> 3) & 31) |
+			   ((hi << 8) & 0xf8000000) | ((hi << 11) & 0x07e00000) |
+			   ((hi << 13) & 0x001f0000);
+		return true;
+	}
 	if ((insn & 0xfce0u) == 0x0060u) {      /* fadd.s, fsub.s, fmul.s, fdiv.s */
 		c->r[rx] = c33_binary32(insn >> 8, c->r[rx], c->r[ry]);
 		return true;
@@ -1455,6 +1463,7 @@ static bool read_sreg(const struct c33 *c, unsigned reg, uint32_t *value)
 		case SR_CPUID:
 			*value = C33_CPUID_ALIGN | C33_CPUID_FILL | C33_CPUID_COPY | C33_CPUID_COPYU |
 				 C33_CPUID_PIXEL | C33_CPUID_DIVREM | C33_CPUID_BINARY32 |
+				 C33_CPUID_PACK565 |
 				 (c->sr[reg] & 0xffff);
 			return true;
 		case SR_USP:

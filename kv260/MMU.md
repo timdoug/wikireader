@@ -71,7 +71,7 @@ to user programs through `AT_HWCAP`.
 - Every new instruction uses an encoding that's unassigned on all C33
   cores (PE, STD and ADV). The 546 original encodings were checked
   against `c33-epson-elf-objdump`. The binutils test in
-  `host-tools/toolchain-c33/tests/align.py` checks all 736 alignment,
+  `host-tools/toolchain-c33/tests/align.py` checks all 768 alignment,
   line, pixel, division and binary32 encodings with and without the
   MMU ELF flag.
 - The new special registers use numbers the PE does not implement. Numbers
@@ -617,7 +617,6 @@ multiply or another divide if the remainder is needed.
 
 Bit 22 of `%cpuid` advertises the six binary32 instructions together.
 Linux exposes them as bit 6 of `AT_HWCAP` (`HWCAP_C33_BINARY32`).
-Core zero with all seven optional features reads `0x007f0000`.
 
 | Instruction | Encoding | New value of `%rd` |
 | --- | --- | --- |
@@ -646,6 +645,25 @@ by zero and infinity multiplied by zero, produce `0x7fffffff`.
 infinities and NaNs saturate to `INT32_MIN` or `INT32_MAX` according
 to the input sign bit. These rules match the C33 libgcc helpers.
 The instructions don't generate floating-point traps or status flags.
+
+### 8.9 Packing RGB565 pixels
+
+Bit 23 of `%cpuid` advertises `pack565`. Linux exposes it as bit 7
+of `AT_HWCAP` (`HWCAP_C33_PACK565`). Core zero with all eight optional
+features reads `0x00ff0000`.
+
+`pack565 %rd,%rs` encodes as `0x0100 | rs << 4 | rd`. Any general
+register can be the destination. The source is `%r10` or `%r11`.
+The instruction reads both registers before updating the destination.
+For each input it concatenates bits 23–19, 15–10 and 7–3, discarding
+the high byte and truncating each channel. The old destination supplies
+the low halfword and the source supplies the high halfword. A word
+store puts the two pixels in that order in memory. Aliasing the two
+operands duplicates one color.
+
+The instruction runs in either privilege mode and can occupy a delay
+slot. It preserves PSR, AHR, ALR and the load-linked reservation. An
+`ext` prefix raises the undefined instruction exception.
 
 ## 9. Software
 
@@ -870,9 +888,11 @@ builds that ABI's GCC, binutils and musl as `c33mmu-linux-musl`
   bank. This keeps a copy's source and destination hot even when they
   have the same index.
 - The core selects a data slot before the address addition finishes.
-  It XORs bits 17–12 and 25–20 from both the base and the displacement,
-  using SP for uncommon bases. This spreads pages from different
-  mappings across the slots. Carries can give two accesses to one page
+  From each of the base and displacement it takes bits 17–12 and bits
+  25–20, rotating the latter six bits by three. It XORs all four
+  fields, using SP for uncommon bases. The rotation keeps buffers
+  separated by 1 MiB plus a guard page from repeatedly colliding.
+  Carries can give two accesses to one page
   different hints. The MMU always compares the full page tag and checks
   permissions against the actual address.
 - A data miss waits one cycle for a shared hit. The fetch path checks

@@ -219,7 +219,7 @@ module kv260_c33_linux #(
 
     // External RAM spans up to 3 GiB starting at 0x10000000. Keep
     // internal RAM and all peripherals on the ordinary word interface.
-    c33_core #(.WIDE_FETCH(1), .BRANCH_HISTORY(1), .PAIR_COMPARE(1), .RESET_TTBR(32'h00c0_0000),
+    c33_core #(.WIDE_FETCH(1), .BRANCH_HISTORY(1), .PAIR_COMPARE(1), .PAIR_MOVE(1), .RESET_TTBR(32'h00c0_0000),
                .LINE_STORE_BANKS(16'h1ffe)) core (
         .clk(clk), .reset(reset),
         .i_req(c_i_req), .i_addr(c_i_addr), .i_ready(c_i_ready), .i_rdata(c_i_rdata),
@@ -394,9 +394,17 @@ module kv260_c33_linux #(
     reg [19:0] fwd_offset;
     reg [31:0] fwd_wdata, fwd_rdata;
     wire any_ready = ram_ready || io_ready || ext_d_ready || fwd_store_ready || fwd_load_ready;
-    wire window_outstanding = pend && pend_window;
-    assign w_grant = w_valid && !window_outstanding;
-    wire p_req = w_grant || (d_req && !window_outstanding);
+    // Accept a forwarded access independently of the ARM mailbox.
+    // Route it one cycle later. A blocked core access must leave the
+    // window available while the ARM holds the mailbox for a RAM copy.
+    reg queued, queued_window, queued_store;
+    reg [1:0] queued_size;
+    reg [19:0] queued_offset;
+    reg [31:0] queued_wdata;
+    wire dispatch = queued && !fwd_busy && !fwd_hold && !pend;
+    wire window_outstanding = (pend && pend_window) || (queued && queued_window);
+    assign w_grant = w_valid && !window_outstanding && !dispatch;
+    wire p_req = w_grant || (d_req && !window_outstanding && !queued);
     always @* begin
         p_write = w_grant ? w_write : d_write;
         p_addr = w_grant ? w_addr : d_addr;
@@ -416,11 +424,11 @@ module kv260_c33_linux #(
     reg io_write;
     wire b_write = ram_ready && io_write;
     wire ext_held = p_write ? ext_d_store_busy : ext_d_busy || b_write;
-    wire p_held = ((p_external || !w_grant) && ext_held) || (p_forwarded && (fwd_busy || fwd_hold));
+    wire p_held = ((p_external || !w_grant) && ext_held) ||
+                  (w_grant && p_forwarded && queued);
     wire p_accept = p_req && !p_held && (!pend || any_ready);
     assign d_busy = (d_write ? ext_d_store_busy : ext_d_busy || b_write) ||
-                    (is_forwarded(d_addr) && (fwd_busy || fwd_hold)) ||
-                    w_grant || window_outstanding;
+                    queued || w_grant || window_outstanding;
     assign d_ready = any_ready && !pend_window;
     wire window_ready = any_ready && pend_window;
     // An external request can't be a forwarded I/O access. Its
@@ -461,24 +469,39 @@ module kv260_c33_linux #(
             io_strobe <= 0;
             io_ready <= 0;
             fwd_busy <= 0;
+            queued <= 0;
             fwd_store_ready <= 0;
         end else begin
             if (any_ready)
                 pend <= 0;
+            // Capture speculatively. The late address decode drives
+            // only the valid bits, never the data or the core stall.
+            if (!queued) begin
+                queued_window <= w_grant;
+                queued_store <= p_write;
+                queued_size <= p_size;
+                queued_offset <= p_addr[19:0];
+                queued_wdata <= p_wdata;
+            end
             if (p_accept) begin
-                pend <= 1;
+                pend <= !p_forwarded;
                 pend_window <= w_grant;
+                if (p_forwarded)
+                    queued <= 1;
             end
             ram_ready <= p_accept && p_ram;
             io_strobe <= p_accept && !p_ram && !p_external && !p_forwarded;
             io_ready <= io_strobe;
-            fwd_store_ready <= p_accept && p_forwarded && p_write;
-            if (p_accept && p_forwarded) begin
+            fwd_store_ready <= dispatch && queued_store;
+            if (dispatch) begin
+                queued <= 0;
+                pend <= 1;
+                pend_window <= queued_window;
                 fwd_busy <= 1;
-                fwd_store <= p_write;
-                fwd_size <= p_size;
-                fwd_offset <= p_addr[19:0];
-                fwd_wdata <= p_wdata;
+                fwd_store <= queued_store;
+                fwd_size <= queued_size;
+                fwd_offset <= queued_offset;
+                fwd_wdata <= queued_wdata;
             end
             if (fwd_done && fwd_busy) begin
                 fwd_busy <= 0;
@@ -487,6 +510,27 @@ module kv260_c33_linux #(
             end
         end
     end
+
+`ifdef VERILATOR
+    reg [55:0] expected_queue;
+    reg [54:0] expected_mailbox;
+    always @(posedge clk) begin
+        if (p_accept && p_forwarded)
+            expected_queue <= {w_grant, p_write, p_size, p_addr[19:0], p_wdata};
+        if (dispatch)
+            expected_mailbox <= expected_queue[54:0];
+        if (!fabric_reset) begin
+            if (queued && (p_accept && (p_forwarded || !w_grant) || d_ready ||
+                           expected_queue !== {queued_window, queued_store, queued_size,
+                                               queued_offset, queued_wdata}))
+                $fatal(1, "forwarded queue lost an access");
+            if (dispatch && (p_accept || any_ready || fwd_hold || fwd_busy))
+                $fatal(1, "forwarded dispatch conflict");
+            if (fwd_busy && expected_mailbox !== {fwd_store, fwd_size, fwd_offset, fwd_wdata})
+                $fatal(1, "forwarded access changed");
+        end
+    end
+`endif
 
     wire [4:0] input_events;
     reg console_pop, console_push;

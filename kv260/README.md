@@ -406,14 +406,14 @@ down from 1,510 LUTs and 1,104 registers with all six channels.
 ### CPU and timer clocks
 
 In the C33 guest, `cat /proc/cpuinfo` shows the core and timer rates
-separately. A 190 MHz core with all seven extensions and the MMU
+separately. A 190 MHz core with all eight extensions and the MMU
 kernel reports the following fields.
 
 ```text
 machine         : C33 on AMD Kria KV260
 cpu model       : C33 extended
 MMU             : Sv32
-features        : align1 align2 align3 fill.w copy.w copyu.w blend565 addsat.b divremu.w fadd.s fsub.s fmul.s fdiv.s itof.s ftoi.s
+features        : align1 align2 align3 fill.w copy.w copyu.w blend565 addsat.b divremu.w fadd.s fsub.s fmul.s fdiv.s itof.s ftoi.s pack565
 clock           : 190.00 MHz
 timer clock     : 60.00 MHz
 BogoMIPS        : 120.00
@@ -1599,14 +1599,17 @@ stays clear until the table is complete. The driver points unused
 entries into its own allocation. The guest size in MiB at `0x50`
 independently bounds core accesses.
 
-A forwarded load holds the data port until the ARM answers it, and a
-window access waits for the port, so an ARM that uses the window while a
-forwarded load waits never answers it, and the ARM core hangs. The
-daemon can safely use the window while handling a forwarded store. The
-slot holds the store and later forwarded accesses wait. Other window
-accesses, including disk completions, set bit 5 of the control register
-first. This holds new forwarded accesses. If the slot is already occupied,
-the daemon releases the hold and answers the forwarded access first.
+Forwarded requests enter a one-entry queue before reaching the mailbox.
+This keeps address decoding off the core's busy signal. While bit 5 of
+the control register holds dispatch, a queued request from the core
+can wait while the ARM accesses RAM through the window.
+
+A load already in the mailbox holds the data port until the ARM answers.
+Waiting for the window at that point would deadlock. Before a RAM copy
+or disk completion the daemon sets the hold bit and checks the mailbox.
+If it's occupied, the daemon releases the hold and answers the request
+first. The daemon can also use the window while handling a forwarded
+store, since that store has already released the data port.
 
 The second-level cache writes back, so stores from the guest reach the PS
 DDR late. Registers `0x54` and `0x58` give a range of guest RAM that the
@@ -1952,7 +1955,7 @@ routable nets were routed. On the KV260, three 1 MiB copy runs
 gave a median of 1.189 ms with aligned buffers and 1.176 ms
 with the source displaced by one byte.
 
-The [binary32 unit](MMU.md#88-single-precision-arithmetic) uses
+The first [binary32 unit](MMU.md#88-single-precision-arithmetic) used
 916 LUTs, 371 registers and two DSPs. The whole design with this
 unit routed at 190 MHz using 14,678 LUTs (12.53%), 6,780 registers,
 72.5 block RAMs, 64 UltraRAMs and 30 DSPs. Vivado 2026.2 reported
@@ -1967,6 +1970,23 @@ instruction page for the hint even on a redirect. The MMU still
 checks the full address and can retry on a different page. The
 Verilator build checks recovery addresses, data hints and external
 request acceptance against their original expressions.
+
+The next 190 MHz implementation pairs register moves with dependent
+arithmetic, rotates the high bits of the data translation hint, queues
+forwarded I/O and adds `pack565`. Its binary32 unit handles two quotient
+bits per iteration and shortens the common normalization paths. The
+unit uses 1,119 LUTs, 396 registers and two DSPs. The whole machine
+uses 15,220 LUTs, 6,858 registers, 72.5 block RAMs, 64 UltraRAMs and
+30 DSPs. Vivado routed all 35,645 nets with 0.004 ns setup and
+0.002 ns hold slack across 38,501 endpoints.
+
+In the standalone test of 1,836,504 operations, mean cycles after
+start fell from 8.02 to 5.10 for addition, 6.16 to 5.30 for multiply,
+31.01 to 17.22 for divide and 4.95 to 2.54 for integer to float.
+Using the same binary32 Mesa library, changing just the floating-point
+unit in Verilator raised the 400×400 glxgears result from 35.86 to
+37.41 FPS over 12 frames. All four color and depth pairs matched.
+These measurements use the simulated FPGA clock.
 
 The 190 MHz board build at `920a4dd2` lets a load use the other L1
 RAM port while a copy writes its destination. A fetch can reuse the

@@ -658,6 +658,23 @@ u_data:
 	.short	0xc000,0x0386		/* prefixed forms are undefined */
 	.short	0xc000,0x03d6
 
+	/* Pack distinct, aliased, forwarded and loaded RGB888 colors.
+	   Store the result from a branch slot without losing ALR. */
+	xld.w	%r5,UVA(PG_DATA)+0xda0
+	xld.w	%r6,0x7779653f
+	xld.w	%r10,0x12d4bead
+	.short	0x01a6			/* pack565 %r6,%r10 */
+	ld.w	[%r5],%r6
+	ld.w	%r11,[%r5]
+	.short	0x01ba			/* pack565 %r10,%r11 */
+	.short	0x01aa			/* pack565 %r10,%r10 */
+	ld.w	%r6,[%r5]
+	.short	0x01b6			/* pack565 %r6,%r11 */
+	jp.d	1f
+	.short	0x01ab			/* pack565 %r11,%r10 */
+1:	ld.w	[%r5],%r11
+	.short	0xc000,0x01b6		/* prefixed form is undefined */
+
 	/* Unsigned division. Follow the quotient and remainder immediately,
 	   alias operands and test a zero divisor in a delayed slot. */
 	xld.w	%r5,UVA(PG_DATA)+0xda0
@@ -708,6 +725,59 @@ u_data:
 	ld.w	[%r5],%r4
 	.short	0xc000,0x0067
 	.short	0xc000,0x0137
+
+	/* Move and dependent ALU operation in one fetch. Exercise load
+	   forwarding to each source, both operands referring to the move,
+	   an immediate shift, and a dependency on the result. */
+	xld.w	%r4,0x80000001
+	ld.w	[%r5],%r4
+	.balign	4
+	nop
+	ld.w	%r6,[%r5]
+	ld.w	%r4,%r6
+	add	%r4,%r4
+	ld.w	%r10,%psr
+	ld.w	%r7,[%r5]
+	ld.w	%r4,%r10
+	xor	%r4,%r7
+	ld.w	%r7,%r4
+	srl	%r7,3
+	ld.w	%r4,%r7
+	sub	%r4,7
+	ld.w	%r6,%r4
+	.short	0x8976			/* srl %r6,%r7 */
+	ld.w	%r4,%r6
+	and	%r4,15
+	ld.w	%r4,%r4
+	or	%r4,1
+	ld.w	%r10,%psr
+
+	/* A different destination, a move in a delay slot, a prefixed
+	   move and a move targeting another register stay separate. */
+	.balign	4
+	ld.w	%r7,%r6
+	add	%r4,%r7
+	nop
+	jp.d	1f
+	ld.w	%r4,%r6
+	add	%r4,1
+1:	ld.w	%r10,%r4
+	.short	0xc000
+	ld.w	%r4,%r7
+	add	%r4,%r6
+	/* Pairs that straddle fetches. In the last pair the
+	   destination is also the second operand. */
+	.balign	4
+	nop
+	ld.w	%r6,%r4
+	xor	%r6,%r7
+	ld.w	%r6,%r4
+	add	%r6,2
+	ld.w	%r4,%r6
+	srl	%r4,3
+	ld.w	%r6,%r4
+	add	%r6,%r6
+	xld.w	%r5,UVA(PG_DATA)+0xda0
 
 	/* Compare and branch together and across fetches. Keep the flags
 	   visible after the branch, including overflow, and use both

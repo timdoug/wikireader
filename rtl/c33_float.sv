@@ -52,18 +52,34 @@ module c33_float (
     always @(posedge clk)
         product <= mx * my;
 
-    // One quotient bit per cycle. With normalized arguments the ratio
-    // lies in (1/2, 2), so 26 bits cover one left shift and the guard bit.
-    reg [24:0] partial, quotient;
-    reg [4:0] remaining;
-    wire [24:0] difference = partial - {1'b0, my};
-    wire [23:0] residual = difference[24] ? partial[23:0] : difference[23:0];
+    // Two quotient bits per cycle. With normalized arguments the
+    // ratio lies in (1/2, 2). Double the partial dividend and subtract
+    // the three possible nonzero multiples in parallel. The remainder
+    // is below my, so the next partial is again below twice my.
+    reg [24:0] partial;
+    reg [25:0] triple;
+    reg [23:0] quotient;
+    reg [3:0] remaining;
+    wire [26:0] trial1 = {1'b0, partial, 1'b0} - {3'b0, my};
+    wire [26:0] trial2 = {1'b0, partial, 1'b0} - {2'b0, my, 1'b0};
+    wire [26:0] trial3 = {1'b0, partial, 1'b0} - {1'b0, triple};
+    wire [1:0] digit = {!trial2[26], !trial3[26] || (trial2[26] && !trial1[26])};
+    wire [23:0] residual = !trial3[26] ? trial3[23:0] :
+                           !trial2[26] ? trial2[23:0] :
+                           !trial1[26] ? trial1[23:0] : {partial[22:0], 1'b0};
 
     // Add the increment to the packed exponent and fraction. This also
     // carries the largest subnormal into the smallest normal, or a maximum
     // finite number into infinity.
     wire increment = value[7] && (value[8] || |value[6:0]);
     wire [30:0] rounded = {exponent[7:0], value[30:8]} + {30'b0, increment};
+
+    // Common products, quotients and sums need at most one left
+    // shift. In that case the exponent decrement and the rounding
+    // increment share one carry chain.
+    wire shift_increment = value[6] && (value[7] || |value[5:0]);
+    wire [30:0] shift_rounded = {exponent[7:0], value[29:7]} +
+                                {8'hff, 22'b0, shift_increment};
 
     always @(posedge clk) begin
         if (reset) begin
@@ -112,7 +128,7 @@ module c33_float (
                     else if (zero_y)
                         result <= x;
                     else
-                        phase <= UNPACK;
+                        phase <= (|ex && |ey) ? SORT : UNPACK;
                 end else begin
                     sign <= sign_xy;
                     if (fn == MUL ? (inf_x && zero_y) || (zero_x && inf_y) :
@@ -142,7 +158,8 @@ module c33_float (
                     end
                     DIV: begin
                         exponent <= ax - ay + 10'sd127;
-                        remaining <= 25;
+                        remaining <= 12;
+                        triple <= {2'b0, my} + {1'b0, my, 1'b0};
                         partial <= {1'b0, mx};
                         quotient <= 0;
                         phase <= DIVIDE;
@@ -173,10 +190,11 @@ module c33_float (
             end
             DIVIDE: begin
                 partial <= {residual, 1'b0};
-                quotient <= {quotient[23:0], !difference[24]};
+                quotient <= {quotient[21:0], digit};
                 remaining <= remaining - 1'b1;
                 if (remaining == 0) begin
-                    value <= {quotient, !difference[24], 5'b0, |residual};
+                    // 26 bits cover a left shift and the guard bit.
+                    value <= {quotient, digit, 5'b0, |residual};
                     phase <= NORMALIZE;
                 end
             end
@@ -186,10 +204,20 @@ module c33_float (
                 if (value == 0) begin
                     result <= 0; // exact cancellation or integer zero
                     phase <= COMPLETE;
+                end else if (value[31:30] == 2'b01 && exponent >= 10'sd2 &&
+                             exponent <= 10'sd255) begin
+                    result <= {sign, shift_rounded};
+                    phase <= COMPLETE;
                 end else if (!value[31]) begin
                     if (value[31:24] == 0) begin
                         value <= value << 8;
                         exponent <= exponent - 10'sd8;
+                    end else if (value[31:28] == 0) begin
+                        value <= value << 4;
+                        exponent <= exponent - 10'sd4;
+                    end else if (value[31:30] == 0) begin
+                        value <= value << 2;
+                        exponent <= exponent - 10'sd2;
                     end else begin
                         value <= value << 1;
                         exponent <= exponent - 10'sd1;
@@ -203,8 +231,10 @@ module c33_float (
                 end else if (exponent <= 0) begin
                     distance <= 5'd1 - exponent[4:0];
                     phase <= TINY;
-                end else
-                    phase <= ROUND;
+                end else begin
+                    result <= {sign, rounded};
+                    phase <= COMPLETE;
+                end
             end
             TINY: begin
                 value <= right_jam(value, distance);

@@ -678,6 +678,31 @@ static void test_pixels(void)
 	check("blend565 rounds two independent masks and preserves ALR", ok);
 }
 
+static void test_pack565(void)
+{
+	if (!(getauxval(AT_HWCAP) & 128))
+		return;
+
+	/* Walk every output bit pattern in each lane. Fill the discarded
+	 * bits with noise, including both alpha bytes. */
+	int ok = 1;
+	uint32_t seed = 59;
+	for (unsigned i = 0; i < 65536; i++) {
+		uint32_t j = (i * 40503u + 7u) & 65535;
+		seed = seed * 1664525 + 1013904223;
+		uint32_t lo = (i & 0xf800) << 8 | (i & 0x7e0) << 5 |
+			      (i & 31) << 3 | (seed & 0xff070307);
+		seed = seed * 1664525 + 1013904223;
+		uint32_t hi = (j & 0xf800) << 8 | (j & 0x7e0) << 5 |
+			      (j & 31) << 3 | (seed & 0xff070307);
+		register uint32_t a __asm__("r6") = lo;
+		register uint32_t b __asm__("r10") = hi;
+		__asm__ volatile (".short 0x01a6" : "+r" (a) : "r" (b));
+		ok &= a == (i | j << 16);
+	}
+	check("pack565 truncates two independent colors to all 65536 values", ok);
+}
+
 static void test_divrem(void)
 {
 	if (!(getauxval(AT_HWCAP) & 32))
@@ -987,6 +1012,7 @@ int main(int argc, char **argv)
 	test_pixels();
 	test_divrem();
 	test_binary32();
+	test_pack565();
 	test_fill();
 	test_copy_line();
 	test_copy_unaligned();

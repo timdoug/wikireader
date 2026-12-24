@@ -60,6 +60,16 @@ it can predict either direction. Across two fetches it pairs only when
 the second fetch holds both halfwords and the branch is predicted to
 fall through. The other halfword stays at the head of the queue.
 
+With `PAIR_MOVE=1`, a plain `ld.w rd,rs` followed by an integer
+operation that overwrites `rd` can issue as a pair. This covers add,
+subtract, AND, OR, XOR, shifts and rotates. Decode reads the move's
+source for either input that uses its result, including both inputs of
+`ld.w r0,r1` followed by `add r0,r0`. The move doesn't need a separate
+write port. The KV260 enables this for wide fetch in extended mode,
+within and across fetches. A prefix, delay slot or fetch fault keeps
+the instructions separate. An interrupt ahead of the pair resumes
+at the move.
+
 ## Build and verify
 
 The differential test uses Python 3, a host C compiler, and Icarus Verilog.
@@ -90,12 +100,17 @@ pointers, the fault registers, `tlbi`, `fence`, `ll.w` and `sc.w`. The
 extended build also implements the optional alignment, line, pixel,
 division and binary32 instructions. `blend565` uses twelve 8-bit
 products to blend two pixels in three execute cycles. `addsat.b` adds
-four mask bytes in two cycles.
+four mask bytes in two cycles. `pack565` uses the fourth selection on
+the alignment unit to truncate two 32-bit colors in one execute cycle.
 `divremu.w` aligns the divisor by the highest set bits and tests one
 quotient bit per clock. It returns the remainder in ALR.
 `c33_float.sv` performs single-precision arithmetic and signed integer
-conversion on GPRs. It uses a 24-bit significand multiplier, a restoring
-divider and a common normalization and rounding path. Execute waits
+conversion on GPRs. It uses a 24-bit significand multiplier and a
+divider that generates two bits per clock. For each digit, the divider
+subtracts one, two and three times the divisor in parallel and keeps
+the largest multiple that fits. After 13 digits the final remainder
+supplies the sticky bit. A common rounding path handles normalized
+results and a one-bit left shift directly. Execute waits
 for completion, then forwards the result through the same write port
 as pixel and integer division operations.
 `c33_mmu.sv` sits between the core and the memory ports. Its 16 fetch,
@@ -120,7 +135,9 @@ registers and stored words at every retirement. It runs both scalar and
 paired fetch, with and without random memory stalls (`MMU_STALL_SEEDS`).
 The scalar run uses static prediction and the wide run exercises the
 KV260 branch history table. A separate Icarus test checks 65,536
-vectors per pixel instruction against integer arithmetic. Another checks
+vectors each for `blend565` and `addsat.b` against integer arithmetic.
+The MMU tests exercise forwarding and register aliasing for `pack565`.
+The Linux test walks all 65,536 colors in each halfword. Another test checks
 100,449 unsigned divisions, including zero divisors, powers of two and
 random full-width operands. The binary32 test compares the Verilated
 unit and the integer model in `emulator/src/c33_float.h` with the host's

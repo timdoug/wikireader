@@ -605,7 +605,7 @@ static void test_align(void)
 	setup(true);
 	put16(KCODE, LD_R_SREG(1, SR_CPUID));
 	step(1);
-	check("CPUID reports all seven extensions and core 0", c.r[1], 127u << 16);
+	check("CPUID reports all eight extensions and core 0", c.r[1], 255u << 16);
 
 	/* Include aliased operands, both ends of the register file and
 	 * nonzero flags. Use bytes as a reference, independent of shifts. */
@@ -835,6 +835,36 @@ static void test_pixels(void)
 	check("all 64 pixel encodings in user mode", mismatches, 0);
 }
 
+static void test_pack565(void)
+{
+	unsigned mismatches = 0;
+	for (unsigned j = 0; j < 32; ++j) {
+		unsigned rd = j & 15, rs = 10 + (j >> 4);
+		user_insn(0x01a0 | j);
+		c.r[rd] = 0x12f0a80f;
+		c.r[rs] = 0xe71153bf;
+		c.sr[SR_PSR] |= PSR_Z | PSR_V;
+		c.sr[SR_ALR] = 0x12843234;
+		c.sr[SR_AHR] = 0xbda72378;
+		c.resv_valid = true;
+		c.resv_line = 0x3000;
+		uint32_t psr = c.sr[SR_PSR];
+		uint32_t want = (2u << 27) | (20u << 21) | (23u << 16);
+		want |= rs == rd ? want >> 16 : (30u << 11) | (42u << 5) | 1u;
+		step(1);
+		if (c.r[rd] != want || (rd != rs && c.r[rs] != 0xe71153bf) ||
+		    c.sr[SR_ALR] != 0x12843234 || c.sr[SR_AHR] != 0xbda72378 ||
+		    c.sr[SR_PSR] != psr || !c.resv_valid || c.resv_line != 0x3000 ||
+		    c.pc != UVA(PG_CODE) + 2)
+			++mismatches;
+	}
+	check("all 32 pack565 encodings in user mode", mismatches, 0);
+	user_insn(0xc000);
+	put16(UPA(PG_CODE) + 2, 0x01a6);
+	step(2);
+	check("prefixed pack565 is undefined", c.pc, handler(3));
+}
+
 static void test_binary32(void)
 {
 	static const struct {
@@ -941,6 +971,7 @@ int main(void)
 	test_copy_unaligned();
 	test_pixels();
 	test_divrem();
+	test_pack565();
 	test_binary32();
 	test_double_fault();
 	test_misaligned();

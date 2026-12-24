@@ -32,6 +32,7 @@
 #define C33_CPUID_PIXEL		(1 << 20)
 #define C33_CPUID_DIVREM	(1 << 21)
 #define C33_CPUID_BINARY32	(1 << 22)
+#define C33_CPUID_PACK565	(1 << 23)
 
 /* FSR: the cause, the kind of access and the mode it came from. */
 #define C33_FSR_CAUSE(fsr)	((fsr) & 0xf)
