@@ -1806,6 +1806,18 @@ in `/root/.fluxbox`, both from `linux/buildroot/external/board/kv260`.
 For outline dragging, uncheck **Settings → Opaque Window Moving** in
 that menu. The default is to move the whole window.
 
+Fluxbox processes shutdown, restart, reload and child notifications in
+its event loop. A nonblocking pipe wakes the X connection wait. This
+keeps Xlib and C++ cleanup out of the signal handler, which could
+interrupt a thread while it held a library lock. On restart the manager
+cancels the two-second shutdown alarm before running its replacement.
+
+On the board, ten fresh sessions exited cleanly after TERM, INT, HUP,
+reload, restart, a burst of CHLD and USR2, or a reload followed
+immediately by TERM. Both restarts kept the X server and manager PID.
+The gradient also matched all 11,200 test pixels before and after a
+restart of the installed manager.
+
 Web in the menu is the Dillo browser, with HTML, CSS, images and TLS 1.3 through
 OpenSSL, and certificates verified against the Mozilla list. Dillo does not
 run JavaScript. The home page is Hacker News, and cookies are kept until the

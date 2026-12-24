@@ -1,0 +1,242 @@
+Subject: [PATCH] fluxbox: handle shutdown and reconfiguration in the X event loop
+
+A signal can interrupt the window manager while a library holds
+a lock. Keep X calls and cleanup in the event loop. Put a wakeup
+pipe alongside the X connection in select and record pending work
+even when X events are arriving continuously. Keep the shutdown
+alarm as a last resort using _exit.
+
+diff --git a/src/main.cc b/src/main.cc
+--- a/src/main.cc
++++ b/src/main.cc
+@@ -46,6 +46,9 @@
+ #endif
+ 
+ 
++#include <cerrno>
++#include <fcntl.h>
++#include <sys/select.h>
+ #include <cstdlib>
+ #include <cstring>
+ #include <iostream>
+@@ -70,6 +73,24 @@
+ 
+ auto_ptr<Fluxbox> fluxbox;
+ 
++// Xlib and the C++ runtime can hold locks when a signal arrives.
++// Leave the action to the event loop. Wake select even if the signal
++// arrived after the loop checked the flags. The flags also retain
++// requests if the nonblocking pipe fills.
++int wake_read;
++volatile sig_atomic_t wake_write;
++volatile sig_atomic_t pending[NSIG];
++volatile sig_atomic_t notified;
++
++void queueSignal(int signum) {
++    int saved = errno;
++    pending[signum] = 1;
++    notified = 1;
++    const char byte = 1;
++    while (write(wake_write, &byte, 1) < 0 && errno == EINTR) {}
++    errno = saved;
++}
++
+ void handleSignal(int signum) {
+ 
+     _FB_USES_NLS;
+@@ -96,14 +117,6 @@
+ #endif
+     case SIGSEGV:
+         abort();
+-        break;
+-    case SIGALRM:
+-        // last resort for shutting down fluxbox. the alarm() is set in
+-        // Fluxbox::shutdown()
+-        if (fluxbox.get() && fluxbox->isShuttingDown()) {
+-            cerr << "fluxbox took longer than expected to shutdown\n";
+-            exit(13);
+-        }
+         break;
+     case SIGFPE:
+     case SIGINT:
+@@ -137,23 +150,53 @@
+ }
+ 
+ void setupSignalHandling() {
+-    signal(SIGSEGV, handleSignal);
++    int fds[2];
++    if (pipe2(fds, O_CLOEXEC | O_NONBLOCK) < 0)
++        throw runtime_error("Fluxbox signal pipe failed");
++    if (fds[0] >= FD_SETSIZE) {
++        close(fds[0]);
++        close(fds[1]);
++        throw runtime_error("Fluxbox signal descriptor exceeds FD_SETSIZE");
++    }
++    wake_read = fds[0];
++    wake_write = fds[1];
+     signal(SIGSEGV, handleSignal);
+     signal(SIGFPE, handleSignal);
+-    signal(SIGTERM, handleSignal);
+-    signal(SIGINT, handleSignal);
++    signal(SIGTERM, queueSignal);
++    signal(SIGINT, queueSignal);
+ #ifdef HAVE_ALARM
+-    signal(SIGALRM, handleSignal);
++    signal(SIGALRM, SIG_IGN);
+ #endif
+ #ifndef _WIN32
+-    signal(SIGPIPE, handleSignal); // e.g. output sent to grep
+-    signal(SIGCHLD, handleSignal);
+-    signal(SIGHUP, handleSignal);
+-    signal(SIGUSR1, handleSignal);
+-    signal(SIGUSR2, handleSignal);
+-#endif
+-}
+-
++    signal(SIGPIPE, queueSignal); // e.g. output sent to grep
++    signal(SIGCHLD, queueSignal);
++    signal(SIGHUP, queueSignal);
++    signal(SIGUSR1, queueSignal);
++    signal(SIGUSR2, queueSignal);
++#endif
++}
++
++}
++
++int Fluxbox::processSignals() {
++    if (notified) {
++        notified = 0;
++        char bytes[64];
++        for (;;) {
++            ssize_t n = read(wake_read, bytes, sizeof(bytes));
++            if (n == 0 || (n < 0 && errno != EINTR))
++                break;
++        }
++        for (int sig = 1; sig < NSIG; ++sig) {
++            if (pending[sig]) {
++                pending[sig] = 0;
++                handleSignal(sig);
++                if (isShuttingDown())
++                    break;
++            }
++        }
++    }
++    return wake_read;
+ }
+ 
+ int main(int argc, char **argv) {
+@@ -267,6 +310,11 @@
+     FbTk::FbStringUtil::shutdown();
+ 
+     if (restarting) {
++#ifdef HAVE_ALARM
++        // alarm survives exec. The replacement manager can take more
++        // than two seconds to initialize and install its handlers.
++        alarm(0);
++#endif
+         if (!restart_argument.empty()) {
+             const char *shell = getenv("SHELL");
+             if (!shell)
+diff --git a/src/fluxbox.hh b/src/fluxbox.hh
+--- a/src/fluxbox.hh
++++ b/src/fluxbox.hh
+@@ -186,6 +186,7 @@
+     AttentionNoticeHandler &attentionHandler() { return m_attention_handler; }
+ 
+ private:
++    int processSignals();
+     std::string getRcFilename();
+     void load_rc();
+     void real_reconfigure();
+diff --git a/src/fluxbox.cc b/src/fluxbox.cc
+--- a/src/fluxbox.cc
++++ b/src/fluxbox.cc
+@@ -103,6 +103,7 @@
+ #include <sys/wait.h>
+ #endif // HAVE_SYS_WAIT_H
+ 
++#include <signal.h>
+ #include <iostream>
+ #include <memory>
+ #include <algorithm>
+@@ -524,7 +525,9 @@
+     Display *disp = display();
+ 
+     while (!m_state.shutdown) {
+-
++        const int wake_fd = processSignals();
++        if (m_state.shutdown)
++            break;
+         if (XPending(disp)) {
+             XEvent e;
+             XNextEvent(disp, &e);
+@@ -540,7 +543,7 @@
+                 handleEvent(&e);
+             }
+         } else {
+-            FbTk::Timer::updateTimers(ConnectionNumber(disp));
++            FbTk::Timer::updateTimers(ConnectionNumber(disp), wake_fd);
+         }
+     }
+ }
+@@ -1072,6 +1075,13 @@
+     }
+ }
+ 
++#ifdef HAVE_ALARM
++// The last resort mustn't reenter destructors or stdio either.
++static void shutdownTimeout(int) {
++    _exit(13);
++}
++#endif
++
+ // prepares fluxbox for a shutdown. when x_wants_down is != 0 we assume that
+ // the xserver is about to shutdown or is in the midst of shutting down
+ // already. trying to cleanup over a shaky xserver connection is pointless and
+@@ -1084,9 +1094,7 @@
+     m_state.shutdown = true;
+ 
+ #ifdef HAVE_ALARM
+-    // give ourself 2 seconds (randomly picked randon number) to shutdown
+-    // and then try to reenter signal handling. a bad race condition might
+-    // lead to an inifite loop and this is some kind of last resort
++    signal(SIGALRM, shutdownTimeout);
+     alarm(2);
+ #endif
+ 
+diff --git a/src/FbTk/Timer.hh b/src/FbTk/Timer.hh
+--- a/src/FbTk/Timer.hh
++++ b/src/FbTk/Timer.hh
+@@ -55,7 +55,7 @@
+     void start();
+     void stop();
+ 
+-    static void updateTimers(int file_descriptor);
++    static void updateTimers(int file_descriptor, int wake_fd = -1);
+ 
+     int isTiming() const;
+     int getInterval() const { return m_interval; }
+diff --git a/src/FbTk/Timer.cc b/src/FbTk/Timer.cc
+--- a/src/FbTk/Timer.cc
++++ b/src/FbTk/Timer.cc
+@@ -148,7 +148,7 @@
+ }
+ 
+ 
+-void Timer::updateTimers(int fd) {
++void Timer::updateTimers(int fd, int wake_fd) {
+ 
+     fd_set              rfds;
+     timeval*            tout;
+@@ -160,6 +160,11 @@
+ 
+     FD_ZERO(&rfds);
+     FD_SET(fd, &rfds);
++    if (wake_fd >= 0) {
++        FD_SET(wake_fd, &rfds);
++        if (wake_fd > fd)
++            fd = wake_fd;
++    }
+     tout = NULL;
+ 
+     // search for overdue timers
