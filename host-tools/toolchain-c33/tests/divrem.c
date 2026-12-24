@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* Exercise the four 32-bit C33 libgcc entry points, including the
- * C33 convention at zero. Link with -shared-libgcc to check dispatch.
+ * C33 convention at zero. Exercise both -static-libgcc and -shared-libgcc.
  * Compare identities in 64 bits so the oracle never needs a divide.
  */
 #define _POSIX_C_SOURCE 200809L

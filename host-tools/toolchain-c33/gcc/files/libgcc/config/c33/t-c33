@@ -21,13 +21,17 @@
 LIB2ADD += $(srcdir)/config/c33/udivmodsi4.c
 c33_div_wrappers := $(srcdir)/udivmod.c $(srcdir)/divmod.c
 
-# Only the MMU shared library dispatches integer division at startup.
-# Keep the ordinary wrappers in libgcc.a for kernels, static binaries
-# and early bootstrap.  Define the four shared entry points in the
-# same unit as the fallback so they can inline it.
+# Linux DSOs such as FreeType often get their own copy of the divider
+# from libgcc.a. Give it the same hardware check as libgcc_s on musl,
+# sharing one software loop between the five static entry points.
+# Keep the ordinary static wrappers for the other toolchains.
 ifneq ($(filter c33mmu-%,$(target_noncanonical)),)
-LIB2ADD_ST += $(c33_div_wrappers)
 udivmodsi4_s$(objext): INTERNAL_CFLAGS += -DC33_DIVREM_DISPATCH
+ifneq ($(filter c33mmu-%-musl,$(target_noncanonical)),)
+udivmodsi4$(objext): INTERNAL_CFLAGS += -DC33_DIVREM_DISPATCH -DC33_DIVREM_COMPACT
+else
+LIB2ADD_ST += $(c33_div_wrappers)
+endif
 else
 LIB2ADD += $(c33_div_wrappers)
 endif

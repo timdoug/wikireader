@@ -239,20 +239,35 @@ The MMU build of `libgcc_s.so.1` checks `HWCAP_C33_DIVREM` at startup.
 The four signed and unsigned 32-bit quotient and remainder helpers use
 [`divremu.w`](../../kv260/MMU.md#87-unsigned-division) when available.
 Existing applications that import these helpers can benefit without
-recompilation. Older kernels and bitstreams use the software loop. Static
-`libgcc.a` keeps the original routines and doesn't depend on libc startup.
+recompilation. Older kernels and bitstreams use the software loop.
+
+On `c33mmu-linux-musl`, static `libgcc.a` also checks the capability.
+Relink libraries that embed these routines to pick up the change.
+FreeType and OpenSSL in the KV260 image both link this way. The
+archive shares one software loop between the five entry points. It
+works before constructors run and when the program lacks `getauxval`.
+Other static targets keep their existing wrappers.
 
 Build the runtime check with the cross-compiler and run it in C33 Linux.
 
 ```sh
-c33mmu-linux-musl-gcc -O2 -Wall -Wextra -shared-libgcc \
-    -o divbench host-tools/toolchain-c33/tests/divrem.c
+for kind in static shared; do
+    c33mmu-linux-musl-gcc -O2 -Wall -Wextra -${kind}-libgcc \
+        -o divbench-$kind host-tools/toolchain-c33/tests/divrem.c
+done
 ```
 
-`./divbench` checks boundary values and 32,768 pseudorandom inputs, then
-times batches of signed and unsigned division. `./divbench --quick` shortens
+Each program checks boundary values and 32,768 pseudorandom inputs, then
+times batches of signed and unsigned division. `--quick` shortens
 the batches for RTL simulation. To test another build without installing it,
-run `LD_LIBRARY_PATH=/path/to/library ./divbench` inside the guest.
+run `LD_LIBRARY_PATH=/path/to/library ./divbench-shared` inside the guest.
+
+In the 190 MHz RTL model the quick test with the compact divider
+object reduced unsigned 32-bit division by a small divisor from
+1,399 to 297 ns per operation. Signed division went from 1,396 to
+383 ns. Both timings include the call and loop overhead. The full
+test passed in the emulator under kernels with and without the
+divider capability.
 
 On the 190 MHz KV260 we ran the same executable with both libraries
 on a bitstream with the divider. These times include the call and
