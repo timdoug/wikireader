@@ -314,6 +314,80 @@ static int glyphs(void)
     return 0;
 }
 
+/* A pair of kerned letters can share bounding-box columns without
+ * sharing any coverage. Move alternate masks by a row to make the
+ * same columns touch. True overlaps must saturate before blending. */
+static int kerned(void)
+{
+    enum { GW = 8, GH = 10, COUNT = 24, RUNS = 100 };
+    uint8_t bitmap[GW * GH] __attribute__((aligned(4)));
+    pixman_glyph_t run[COUNT];
+    pixman_glyph_cache_t *cache = pixman_glyph_cache_create();
+    pixman_image_t *ink = solid(205, 98, 7, 255);
+    pixman_image_t *d = pixman_image_create_bits(PIXMAN_r5g6b5, W, H, (uint32_t *)pixels, W * 2);
+    pixman_image_t *a = pixman_image_create_bits(PIXMAN_a8, GW, GH, (uint32_t *)bitmap, GW);
+    if (!cache || !ink || !d || !a) return 1;
+    pixman_glyph_cache_freeze(cache);
+    for (int y = 0; y < GH; ++y) {
+        for (int x = 0; x < GW; ++x) {
+            int blank = (x < 2 && (y & 1)) || (x >= GW - 2 && !(y & 1));
+            bitmap[y * GW + x] = blank ? 0 : 129 + random_word() % 96;
+        }
+    }
+    const void *id = pixman_glyph_cache_insert(cache, a, bitmap, 1, 3, a);
+    if (!id) return 1;
+    for (int test = 0; test < 10; ++test) {
+        int pitch = GW - (test & 1) - 1;
+        for (int i = 0; i < N; ++i) {
+            pixels[i] = want[i] = random_word();
+            mask[i] = 0;
+        }
+        for (int i = 0; i < COUNT; ++i) {
+            int left = 5 + i * pitch;
+            int top = 3;
+            switch (test / 2) {
+            case 1: top += i & 1; break;
+            case 2: top += (i & 1) * 2; break;
+            case 3: left -= i == 4 ? 8 : 0; break; /* out of order */
+            case 4: left -= i == COUNT - 1 ? 2 : 0; break;
+            }
+            run[i] = (pixman_glyph_t){left + 1, top + 3, id};
+            for (int y = 0; y < GH; ++y) {
+                for (int x = 0; x < GW; ++x) {
+                    int at = (top + y) * W + left + x;
+                    int sum = mask[at] + bitmap[y * GW + x];
+                    mask[at] = sum > 255 ? 255 : sum;
+                }
+            }
+        }
+        pixman_composite_glyphs(PIXMAN_OP_OVER, ink, d, PIXMAN_a8, 0, 0,
+                                5, 3, 5, 3, 180, GH + 2, cache, COUNT, run);
+        for (int i = 0; i < N; ++i) {
+            uint16_t value = reference(want[i], mask[i], 205, 98, 7, 255);
+            if (pixels[i] != value) {
+                fprintf(stderr, "kerned run %d at %d got %04x expected %04x\n",
+                        test, i, pixels[i], value);
+                return 1;
+            }
+        }
+        if (test < 4) {
+            int64_t start = ns();
+            for (int i = 0; i < RUNS; ++i)
+                pixman_composite_glyphs(PIXMAN_OP_OVER, ink, d, PIXMAN_a8, 0, 0,
+                                        5, 3, 5, 3, 180, GH + 2, cache, COUNT, run);
+            printf("kerned %d at pitch %d, %s: %lld us/run\n", COUNT, pitch,
+                   test < 2 ? "separate" : "touching", (long long)((ns() - start) / RUNS / 1000));
+        }
+    }
+    pixman_glyph_cache_thaw(cache);
+    pixman_glyph_cache_destroy(cache);
+    pixman_image_unref(a);
+    pixman_image_unref(ink);
+    pixman_image_unref(d);
+    puts("Checked 10 kerned runs with shared edges and overlapping ink");
+    return 0;
+}
+
 /* Exercise short spans, blocks of 256 bytes and whole contiguous
  * rows. Shift the line alignment and check untouched padding and
  * outer rows as well as the pixels inside the fill. */
@@ -513,7 +587,9 @@ static int window_bench(void)
 int main(int argc, char **argv)
 {
     /* The full scalar reference takes much longer than drawing the
-     * glyphs in RTL simulation. This subset has its own pixel checks. */
+     * glyphs in RTL simulation. Each subset has its own pixel checks. */
+    if (argc == 2 && !strcmp(argv[1], "--kerned"))
+        return kerned();
     if (argc == 2 && !strcmp(argv[1], "--glyphs"))
         return glyphs();
     if (argc == 2 && !strcmp(argv[1], "--fills"))
@@ -521,7 +597,7 @@ int main(int argc, char **argv)
     if (argc == 2 && !strcmp(argv[1], "--windows"))
         return windows() || window_bench();
     if (argc != 1) {
-        fprintf(stderr, "usage: %s [--glyphs|--fills|--windows]\n", argv[0]);
+        fprintf(stderr, "usage: %s [--glyphs|--kerned|--fills|--windows]\n", argv[0]);
         return 2;
     }
     pixman_image_t *m = pixman_image_create_bits(PIXMAN_a8, W, H, (uint32_t *)mask, W);
@@ -542,5 +618,5 @@ int main(int argc, char **argv)
             for (int dflip = 0; dflip < 2; ++dflip)
                 if (stems(bgr, mflip, dflip)) return 1;
     puts("Checked narrow glyphs in both formats and all four stride directions");
-    return masks() || glyphs() || fills(48) || lifetimes() || windows() || window_bench();
+    return masks() || glyphs() || kerned() || fills(48) || lifetimes() || windows() || window_bench();
 }

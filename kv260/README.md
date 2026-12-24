@@ -986,6 +986,21 @@ It checks the pixels against the scalar reference before timing the
 repeated draws. Run the full program for mask alignment, image lifetime
 and fill coverage.
 
+`pix-bench --kerned` checks ten more runs. When adjacent glyphs share
+one or two columns, Pixman can blend directly if the nonzero mask
+pixels are disjoint. C33 caches two bits per row at each edge of a
+small A8 glyph, at a cost of eight bytes per cached glyph. It still
+adds the masks with saturation when both glyphs cover the same pixel.
+In 190 MHz RTL, the 24-letter draw went from 184 to 95 µs for one
+shared column and from 165 to 111 µs for two. Runs with overlapping
+ink took 186 and 168 µs, up 2 µs each.
+
+On the 32-comment Dillo page in wremu at 60 MHz, median Page Down
+went from 104.5 to 100.9 ms and Home from 99.5 to 95.6 ms. Wheel
+down changed less, from 48.8 to 48.4 ms. All 15 viewport hashes
+matched. These runs also include the clip shortcut for a fully
+visible glyph run.
+
 `pix-bench --windows` exercises X Composite's copy from a redirected
 32-bit window to a 16-bit screen. Pixman can truncate the three channels
 directly when the operation is SRC and the channel orders agree. Even
