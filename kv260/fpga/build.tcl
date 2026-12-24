@@ -64,6 +64,7 @@ set_property -dict [list \
     CONFIG.PSU__CRL_APB__PL0_REF_CTRL__FREQMHZ 100 \
 ] $ps
 source [file join $here fan.tcl]
+add_files -fileset constrs_1 -norecurse [file join $here fan.xdc]
 kv260_connect_fan $ps
 
 set clk [create_bd_cell -type ip -vlnv xilinx.com:ip:clk_wiz clk]

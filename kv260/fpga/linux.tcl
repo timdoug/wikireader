@@ -140,9 +140,13 @@ if {$guard > 0} {
     set_clock_uncertainty -setup $guard $cpu_clock
     phys_opt_design -directive AggressiveExplore
     set_clock_uncertainty -setup 0.0 $cpu_clock
-    write_checkpoint -force [file join $out optimized.dcp]
 }
+source [file join $here fan.tcl]
+kv260_route_linux_fan [file join $here fan.xdc]
+write_checkpoint -force [file join $out optimized.dcp]
 report_route_status -file [file join $out route.rpt]
+report_io -file [file join $out io.rpt]
+kv260_check_fan
 report_clocks -file [file join $out clocks.rpt]
 report_utilization -file [file join $out utilization.rpt]
 report_utilization -hierarchical -file [file join $out hierarchy.rpt]

@@ -206,6 +206,11 @@ MHZ is the requested WikiReader clock. The output directory receives
 reports, and the checkpoints. Set `VIVADO_CPUS=0.7` in the build environment
 to cap the container at 70% of one core while it runs.
 
+Both KV260 builds include the [carrier fan connection](#temperature-and-fan-speed).
+The build checks the physical pin and traces the implemented net back
+to the timer before writing a bitstream. See `io.rpt` in the output
+directory for the pin assignment.
+
 | Earlier scalar build, Vivado 2026.2, xck26-sfvc784-2LV-c | Result |
 | --- | ---: |
 | WikiReader clock | 140.028 MHz, setup slack 0.452 ns |
@@ -2555,20 +2560,33 @@ speed. A single reading is the default.
 ```sh
 ssh ubuntu@kv260 python3 - --count 12 --interval 5 < kv260/tools/board-thermals.py
 ssh ubuntu@kv260 'systemctl is-active fancontrol && cat /etc/fancontrol'
+ssh ubuntu@kv260 'sudo cat /sys/kernel/debug/pwm'
 ```
 
 The temperatures are the low-power and full-power domains of the
 processing system and the programmable logic, in °C. The last column
 is SOM power in watts. The [pwm-fan driver](https://docs.kernel.org/hwmon/pwm-fan.html)
-reports the **requested** speed on a scale of 0–255. The RPM column
+reports the **requested PWM duty** on a scale of 0–255. The RPM column
 stays empty on our board because the driver doesn't expose a tachometer.
 `sudo xmutil xlnx_platformstats -p` on Ubuntu also shows temperatures
 and supply measurements.
 
 Our Ubuntu 24.04 image samples `ams/temp1_input` every five seconds
-and averages four samples. It requests 15 through 35 °C and ramps up
-to 255 at 45 °C. A low request can coexist with a loud fan if the
-loaded FPGA design doesn't route the PWM signal to the connector.
+and averages four samples. It requests 15/255 (5.9%) up to 35 °C
+and ramps up to 255/255 at 45 °C. At the low end, the kernel reports
+2,353 ns of duty on `pwm-2` of `ff110000.timer`. A low request can
+coexist with a loud fan if the loaded FPGA design doesn't route the
+PWM signal to the connector.
+
+The [K26 fan connection](https://xilinx-wiki.atlassian.net/wiki/pages/viewpage.action?pageId=2459172876)
+runs through the programmable logic. Loading a custom bitstream
+replaces the starter kit's wiring. In both designs, [fan.tcl](fpga/fan.tcl)
+selects bit 2 of the PS TTC0 waveform bus and sends it directly to
+[HDA20 on pin A12](fpga/fan.xdc). The WikiReader connects it in the
+block design. The Linux build routes just this net after optimizing
+the CPU so the extra pin doesn't change the 190 MHz placement.
+Ubuntu's device tree selects the 40 µs period (25 kHz) and polarity.
+Fan control works independently of the guest while the design is loaded.
 
 #### Giving the C33 Linux desktop 3 GiB
 

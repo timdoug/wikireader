@@ -13,6 +13,21 @@ proc kv260_connect_fan {ps} {
     connect_bd_net [get_bd_pins $fan/Dout] [create_bd_port -dir O fan_pwm]
 }
 
+# The 190 MHz Linux design is sensitive to changes in placement. The PS
+# primitive already drives TTC0 even when the block wrapper leaves it open.
+# Add the output after CPU timing optimization and route just this one net.
+proc kv260_route_linux_fan {xdc} {
+    set wave [get_pins {c33_i/ps/inst/PS8_i/EMIOTTC0WAVEO[2]}]
+    set pad [create_port -direction OUT fan_pwm]
+    set buffer [create_cell -reference OBUF fan_pwm_OBUF_inst]
+    connect_net -net [create_net fan_pwm] -objects [list [get_pins $buffer/O] $pad]
+    set line [create_net fan_pwm_in]
+    connect_net -hier -net $line -objects $wave
+    connect_net -hier -net $line -objects [get_pins $buffer/I]
+    read_xdc $xdc
+    route_design -nets $line
+}
+
 # Check the implemented path too. A disconnected output can leave
 # fancontrol reporting a low duty cycle while the fan runs flat out.
 proc kv260_check_fan {} {
@@ -28,5 +43,3 @@ proc kv260_check_fan {} {
     }
     puts "KV260 fan: $driver -> $buffer -> A12"
 }
-
-add_files -fileset constrs_1 -norecurse [file join [file dirname [info script]] fan.xdc]
