@@ -7,6 +7,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <time.h>
 
 enum { W = 264, H = 20, N = W * H };
@@ -387,8 +388,16 @@ static int lifetimes(void)
     return 0;
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
+    /* The full scalar reference takes much longer than drawing the
+     * glyphs in RTL simulation. This subset has its own pixel checks. */
+    if (argc == 2 && !strcmp(argv[1], "--glyphs"))
+        return glyphs();
+    if (argc != 1) {
+        fprintf(stderr, "usage: %s [--glyphs]\n", argv[0]);
+        return 2;
+    }
     pixman_image_t *m = pixman_image_create_bits(PIXMAN_a8, W, H, (uint32_t *)mask, W);
     for (int bgr = 1; bgr >= 0; --bgr) {
         pixman_image_t *dst = pixman_image_create_bits(bgr ? PIXMAN_b5g6r5 : PIXMAN_r5g6b5,

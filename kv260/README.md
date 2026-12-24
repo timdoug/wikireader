@@ -826,6 +826,12 @@ The timed loop includes restoring the background before each draw.
 It also checks 16- and 32-bit solid fills at different starting offsets,
 widths and row alignments before timing a 1024×768 fill.
 
+For a shorter RTL comparison, `pix-bench --glyphs` runs just the
+24-glyph tests at pitches of 10, 8 and 6 pixels and the clipping cases.
+It checks the pixels against the scalar reference before timing the
+repeated draws. Run the full program for mask alignment, image lifetime
+and fill coverage.
+
 At 190 MHz with the 2 MiB L2, Pixman drew the same RGB565 text mask
 in 117–118 ns/pixel on a flat background, down from 277. It saves the
 last pen, destination and exact blend for each mask value in a 2 KiB
