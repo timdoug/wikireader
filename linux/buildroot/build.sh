@@ -63,6 +63,15 @@ make -C "$source_dir" O="$build_dir" BR2_EXTERNAL="$external" \
 	wikireader_defconfig
 if [ -n "${WR_BUILDROOT_FRAGMENT:-}" ]; then
 	cat "$WR_BUILDROOT_FRAGMENT" >> "$build_dir/.config"
+fi
+# Use the same compiler we checked above. The defconfig and fragments
+# name the standard installs, which can predate an isolated toolchain.
+if [ -n "${C33_TOOLCHAIN_WORK:-}" ]; then
+	prefix=$(cd "$tool_dir/install" && pwd)
+	sed -i '/^BR2_TOOLCHAIN_EXTERNAL_PATH=/d' "$build_dir/.config"
+	printf '\nBR2_TOOLCHAIN_EXTERNAL_PATH="%s"\n' "$prefix" >> "$build_dir/.config"
+fi
+if [ -n "${WR_BUILDROOT_FRAGMENT:-}${C33_TOOLCHAIN_WORK:-}" ]; then
 	make -C "$build_dir" olddefconfig
 fi
 # The trees of the local packages the configuration enables.
