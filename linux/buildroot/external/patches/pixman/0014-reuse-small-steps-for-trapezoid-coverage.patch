@@ -1,0 +1,83 @@
+Subject: [PATCH] Avoid repeated divisions in trapezoid coverage
+
+The large Y gap on the A4 and A8 sample grids is the small gap
+plus one. Derive that step from the existing quotient and remainder.
+Use a single unsigned word divide for positive products that fit,
+retaining wide math for long edges.
+
+In the A8 scanline loop, count samples with a multiply and shift
+that gives the same result for every possible fractional endpoint.
+
+diff --git a/pixman/pixman-trap.c b/pixman/pixman-trap.c
+--- a/pixman/pixman-trap.c
++++ b/pixman/pixman-trap.c
+@@ -104,7 +104,9 @@
+     {
+ 	if (ne > 0)
+ 	{
+-	    int nx = (ne + e->dy - 1) / e->dy;
++            int nx = ne <= UINT32_MAX && e->dy > 0 ?
++                ((uint32_t)ne - 1) / (uint32_t)e->dy + 1 :
++                (ne + e->dy - 1) / e->dy;
+ 	    e->e = ne - nx * (pixman_fixed_48_16_t) e->dy;
+ 	    e->x += nx * e->signdx;
+ 	}
+@@ -138,7 +140,8 @@
+ 
+     if (ne > 0)
+     {
+-	int nx = ne / e->dy;
++        int nx = ne <= UINT32_MAX && e->dy > 0 ?
++            (uint32_t)ne / (uint32_t)e->dy : ne / e->dy;
+ 	ne -= nx * (pixman_fixed_48_16_t)e->dy;
+ 	stepx += nx * e->signdx;
+     }
+@@ -189,8 +192,27 @@
+ 	_pixman_edge_multi_init (e, STEP_Y_SMALL (n),
+ 				 &e->stepx_small, &e->dx_small);
+ 
+-	_pixman_edge_multi_init (e, STEP_Y_BIG (n),
+-				 &e->stepx_big, &e->dx_big);
++        /* For A4 and A8 the large gap is one unit longer than
++         * the small gap. Advance its quotient and remainder by
++         * one step instead of doing a second wide division. */
++        if ((n == 4 || n == 8) && dy > 0)
++        {
++            e->stepx_big = e->stepx_small + e->stepx;
++            if (e->dx_small >= dy - e->dx)
++            {
++                e->dx_big = e->dx_small - (dy - e->dx);
++                e->stepx_big += e->signdx;
++            }
++            else
++            {
++                e->dx_big = e->dx_small + e->dx;
++            }
++        }
++        else
++        {
++            _pixman_edge_multi_init (e, STEP_Y_BIG (n),
++                                     &e->stepx_big, &e->dx_big);
++        }
+     }
+     pixman_edge_step (e, y_start - y_top);
+ }
+diff --git a/pixman/pixman-edge.c b/pixman/pixman-edge.c
+--- a/pixman/pixman-edge.c
++++ b/pixman/pixman-edge.c
+@@ -201,8 +201,13 @@
+             rxi = pixman_fixed_to_int (rx);
+ 
+             /* Sample coverage for edge pixels */
+-            lxs = RENDER_SAMPLES_X (lx, 8);
+-            rxs = RENDER_SAMPLES_X (rx, 8);
++            /* 17 * STEP_X_SMALL (8) = 65535. For u = 3855*q+r,
++             * 17*(u+1) = 65536*q + (17*(r+1) - q). The last term
++             * fits in 16 bits since 0 <= r < 3855 and 0 <= q <= 17. */
++            lxs = ((pixman_fixed_frac (lx) + X_FRAC_FIRST (8) + 1) *
++                   N_X_FRAC (8)) >> 16;
++            rxs = ((pixman_fixed_frac (rx) + X_FRAC_FIRST (8) + 1) *
++                   N_X_FRAC (8)) >> 16;
+ 
+             /* Add coverage across row */
+             if (lxi == rxi)

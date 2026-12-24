@@ -584,8 +584,65 @@ static int window_bench(void)
     return 0;
 }
 
+/* Check both step sizes against full rational arithmetic, including
+ * products too large for a single word. Then exercise each boundary
+ * of the A8 subpixel grid through the public rasterizer. */
+static int edges(void)
+{
+    const int one = pixman_fixed_1;
+    const int heights[] = {one - 1, one, one + 1, 400 * one};
+    for (int bpp = 4; bpp <= 8; bpp *= 2) {
+        int small = one / ((1 << (bpp / 2)) - 1);
+        for (unsigned h = 0; h < sizeof(heights) / sizeof(*heights); h++) {
+            int dy = heights[h];
+            const int widths[] = {1, dy / 3, dy - 1, dy, dy + 1, 3 * dy - 1};
+            for (unsigned i = 0; i < sizeof(widths) / sizeof(*widths); i++) {
+                for (int sign = -1; sign <= 1; sign += 2) {
+                    pixman_edge_t e;
+                    int dx = widths[i];
+                    pixman_edge_init(&e, bpp, 0, 0, 0, sign * dx, dy);
+                    int64_t a = (int64_t)dx * small, b = a + dx;
+                    if (e.stepx_small != sign * (a / dy) || e.dx_small != a % dy ||
+                        e.stepx_big != sign * (b / dy) || e.dx_big != b % dy) {
+                        fprintf(stderr, "Bad A%d steps at %d/%d\n", bpp, sign * dx, dy);
+                        return 1;
+                    }
+                }
+            }
+        }
+    }
+
+    uint32_t row;
+    pixman_image_t *img = pixman_image_create_bits(PIXMAN_a8, 4, 1, &row, 4);
+    if (!img) return 1;
+    int step = one / 17, first = (step + 1) / 2;
+    int top = (one / 15 + 1) / 2;
+    for (int i = 1; i <= 17; i++) {
+        for (int j = -1; j <= 1; j++) {
+            int frac = i * step - first + j;
+            pixman_edge_t l, r;
+            pixman_edge_init(&l, 8, top, frac, 0, frac, one);
+            pixman_edge_init(&r, 8, top, 2 * one + frac, 0, 2 * one + frac, one);
+            row = 0;
+            pixman_rasterize_edges(img, &l, &r, top, top + 14 * (one / 15));
+            int cover = 15 * ((frac + first) / step);
+            const uint8_t *p = (const uint8_t *)&row;
+            if (p[0] != 255 - cover || p[1] != 255 || p[2] != cover || p[3] != 0) {
+                fprintf(stderr, "Bad A8 edge coverage at %d/65536\n", frac);
+                pixman_image_unref(img);
+                return 1;
+            }
+        }
+    }
+    pixman_image_unref(img);
+    puts("Checked A4 and A8 edge steps and A8 coverage");
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
+    if (argc == 2 && !strcmp(argv[1], "--edges"))
+        return edges();
     /* The full scalar reference takes much longer than drawing the
      * glyphs in RTL simulation. Each subset has its own pixel checks. */
     if (argc == 2 && !strcmp(argv[1], "--kerned"))
@@ -597,7 +654,7 @@ int main(int argc, char **argv)
     if (argc == 2 && !strcmp(argv[1], "--windows"))
         return windows() || window_bench();
     if (argc != 1) {
-        fprintf(stderr, "usage: %s [--glyphs|--kerned|--fills|--windows]\n", argv[0]);
+        fprintf(stderr, "usage: %s [--glyphs|--kerned|--fills|--windows|--edges]\n", argv[0]);
         return 2;
     }
     pixman_image_t *m = pixman_image_create_bits(PIXMAN_a8, W, H, (uint32_t *)mask, W);
@@ -618,5 +675,6 @@ int main(int argc, char **argv)
             for (int dflip = 0; dflip < 2; ++dflip)
                 if (stems(bgr, mflip, dflip)) return 1;
     puts("Checked narrow glyphs in both formats and all four stride directions");
-    return masks() || glyphs() || kerned() || fills(48) || lifetimes() || windows() || window_bench();
+    return masks() || glyphs() || kerned() || fills(48) || lifetimes() ||
+           windows() || window_bench() || edges();
 }

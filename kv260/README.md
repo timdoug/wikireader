@@ -1329,6 +1329,15 @@ The same pixel checks passed with Present and shaping disabled and
 with `-distance`. Xorg CPU time changed little. The test didn't show
 a consistent reduction in end-to-end drag latency.
 
+Pixman reuses the smaller Y step when setting up A4 and A8 edges
+and counts A8 samples with a multiply and shift. `pix-bench --edges`
+checks both step sizes against wide integer divisions and checks
+coverage on both sides of every horizontal sample threshold. In a
+separate wremu comparison with the same xeyes binary, Xorg CPU time
+for the 160 moves fell from 2.114 to 2.042 s with Present, from
+1.645 to 1.568 s without Present and shaping, and from 2.206 to
+2.127 s with `-distance`. All 480 screen hashes matched.
+
 To include Fluxbox and the applications under the moving window,
 run `drag-bench` over SSH on a running desktop. Leave the mouse alone
 during the test. By default it creates a 768×480 test client. With

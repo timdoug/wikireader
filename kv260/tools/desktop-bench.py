@@ -45,6 +45,7 @@ PAINT = """
 ./pix-bench --glyphs
 ./pix-bench --kerned
 ./pix-bench --windows
+./pix-bench --edges
 ./render-glyphs "$x"
 ./xft-bench
 ./shm-bench
