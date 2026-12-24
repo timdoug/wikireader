@@ -1367,6 +1367,9 @@ simulator's virtio mouse. The same reports go to libinput and a second,
 read-only evdev client in `drag-bench`. The test checks all 101 motions,
 the net displacement and the final frame position. It uses the kernel's
 monotonic release timestamp to include guest input and Xorg delays.
+The initial grab can move the frame. The test tracks its position
+during the 100 ms pause and starts counting updates and gaps at the
+end of that pause, as in the XTEST run.
 This starts downstream of the ARM's USB handling and motion coalescing.
 It doesn't time the display controller or panel.
 

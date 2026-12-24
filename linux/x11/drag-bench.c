@@ -153,14 +153,19 @@ static void drain(Display *d, Window frame, struct trace *t)
         if (e.type != ConfigureNotify || e.xconfigure.x == t->x)
             continue;
         int64_t at = now();
+        t->x = e.xconfigure.x;
+        /* The initial grab can reposition the frame during the
+         * 100 ms pause before the timed sequence. Track its location
+         * without including that pause in the first update gap. */
+        if (!t->started || at < t->started)
+            continue;
         int64_t prev = t->updates ? t->last : t->started;
-        if (prev && at - prev > t->gap)
+        if (at - prev > t->gap)
             t->gap = at - prev;
         if (t->updates < 128) {
             t->position[t->updates].at = at;
             t->position[t->updates].x = e.xconfigure.x;
         }
-        t->x = e.xconfigure.x;
         t->last = at;
         t->updates++;
     }

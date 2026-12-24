@@ -113,6 +113,8 @@ def summarize(text, selected, frames, virtio=False):
         expected = int("drag" in selected) + 2 * int("browser-drag" in selected)
         if sum(line.startswith("Virtio mouse 101 motions,") for line in lines) != expected:
             sys.exit("Missing virtio mouse reports")
+        if re.search(r"^position \d+ .*\b(?:at|gap)=-", text, re.M):
+            sys.exit("The drag trace includes a position before its timing interval")
     if selected.intersection(MANAGED):
         if "X11 BACKGROUND 1024x768 depth 16 pixels=2aa52dc5" not in lines:
             sys.exit("The Fluxbox background didn't match the KV260 RGB565 gradient")
