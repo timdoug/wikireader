@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
-"""Make a repeatable local discussion page for browser-bench."""
+"""Make a repeatable local page for browser-bench."""
 
 import argparse
 
@@ -57,10 +57,41 @@ Unicode café Ελληνικά 日本語 and hyphen-separated—words.
     print("</body></html>")
 
 
+def gallery(n):
+    """Exercise repeated, scaled and clipped RGB images with uneven colors."""
+    import base64
+    import struct
+    import zlib
+
+    def chunk(tag, data):
+        crc = zlib.crc32(tag + data)
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", crc)
+
+    # Each row uses a Sub filter and a short repeating delta, keeping
+    # the inline PNG small while exercising all three RGB565 channels.
+    header = struct.pack(">IIBBBBB", 93, 79, 8, 2, 0, 0, 0)
+    rows = b"".join(bytes((1, 7, y * 3, 245)) + bytes((2, 0, 254)) * 92
+                    for y in range(79))
+    image = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header)
+             + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+    uri = "data:image/png;base64," + base64.b64encode(image).decode("ascii")
+    print('''<!doctype html><html><head><meta charset="utf-8">
+<title>C33 pictures</title>
+<style>body { margin: 6px; background: white; font: 14px sans-serif; }
+p { margin: 3px; } img { margin: 2px; }</style></head><body>''')
+    for i in range(n):
+        print(f"<p>Palette {i+1}. Cool to warm<br>")
+        for width, height in ((93, 79), (142, 92), (73, 67), (93, 79), (142, 92)):
+            print(f'<img src="{uri}" width="{width}" height="{height}" alt="gradient">')
+        print("</p>")
+    print("</body></html>")
+
+
 parser = argparse.ArgumentParser(description=__doc__)
 kind = parser.add_mutually_exclusive_group()
 kind.add_argument("--layout", action="store_true", help="emit paragraphs with floats and soft hyphens")
 kind.add_argument("--words", action="store_true", help="exercise HTML text runs and entities")
+kind.add_argument("--gallery", action="store_true", help="repeat and scale an inline RGB image")
 parser.add_argument("comments", type=int, nargs="?", default=160, help="number of comments or paragraphs")
 args = parser.parse_args()
 n = args.comments
@@ -71,6 +102,9 @@ if args.layout:
     raise SystemExit
 if args.words:
     words(n)
+    raise SystemExit
+if args.gallery:
+    gallery(n)
     raise SystemExit
 
 print('''<!doctype html>

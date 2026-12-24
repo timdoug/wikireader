@@ -32,7 +32,7 @@ static int64_t xstart;
 static Atom pid_atom;
 static Window root;
 static int orig_x, orig_y, moved;
-static int discussion, during_load, scroll, typing;
+static int discussion, during_load, scroll, typing, gallery;
 static volatile sig_atomic_t interrupted;
 
 static void interrupt(int sig)
@@ -118,15 +118,28 @@ static uint32_t pixels(int toolbar)
                            AllPlanes, ZPixmap);
     if (!im || im->bits_per_pixel != 16) exit(2);
     uint32_t hash = 2166136261u;
-    unsigned changes = 0;
+    unsigned changes = 0, gradient = 0, samples = 0;
     for (int y = 0; y < im->height; ++y) {
         const uint16_t *p = (uint16_t *)(im->data + im->bytes_per_line * y);
         for (int x = 0; x < im->width; ++x) {
             hash = (hash ^ p[x]) * 16777619;
             changes += x && p[x] != p[x - 1];
         }
+        /* In the gallery PNG red + blue is 252 before dithering.
+         * Check enough points to reject pages of image placeholders. */
+        if (gallery && !(y & 7)) {
+            for (int x = 0; x < im->width; x += 8) {
+                unsigned sum = (p[x] >> 11) + (p[x] & 31);
+                gradient += sum >= 29 && sum <= 34;
+                samples++;
+            }
+        }
     }
     XDestroyImage(im);
+    if (gallery && gradient * 4 < samples) {
+        fprintf(stderr, "Missing gallery images (%u/%u samples)\n", gradient, samples);
+        exit(2);
+    }
     if (changes < (scroll || toolbar ? 40 : 1000)) {
         fprintf(stderr, "Missing browser content (%u transitions)\n", changes);
         exit(2);
@@ -370,7 +383,8 @@ int main(int argc, char **argv)
 {
     int err, event, major, minor;
     char *end;
-    int resize = argc == 5 && !strcmp(argv[4], "--reflow");
+    gallery = argc == 5 && !strcmp(argv[4], "--gallery");
+    int resize = gallery || (argc == 5 && !strcmp(argv[4], "--reflow"));
     scroll = argc == 5 && !strcmp(argv[4], "--scroll");
     typing = argc == 5 && !strcmp(argv[4], "--typing");
     during_load = argc == 5 && !strcmp(argv[4], "--during-load");
@@ -379,7 +393,7 @@ int main(int argc, char **argv)
     if ((argc != 4 && !discussion && !resize && !scroll && !typing) ||
         strncmp(argv[2], "file:///", 8)) {
         fprintf(stderr, "usage: browser-bench /path/to/dillo file:///absolute/page.html Xorg-pid "
-                        "[--discussion|--during-load|--reflow|--scroll|--typing|--drag /path/to/drag-bench]\n");
+                        "[--discussion|--during-load|--reflow|--gallery|--scroll|--typing|--drag /path/to/drag-bench]\n");
         return 1;
     }
     errno = 0;

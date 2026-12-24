@@ -885,6 +885,7 @@ python3 linux/x11/browser-page.py 160 > page.html
 python3 linux/x11/browser-page.py 32 > short.html
 python3 linux/x11/browser-page.py --layout 48 > layout.html
 python3 linux/x11/browser-page.py --words 60 > words.html
+python3 linux/x11/browser-page.py --gallery 22 > gallery.html
 ```
 
 Run these on the guest with the normal desktop up, other browsers
@@ -899,6 +900,7 @@ DISPLAY=:0 /tmp/browser-bench /usr/bin/dillo file:///tmp/short.html "$(pidof Xor
 DISPLAY=:0 /tmp/browser-bench /usr/bin/dillo file:///tmp/short.html "$(pidof Xorg)" --drag /tmp/drag-bench
 DISPLAY=:0 /tmp/browser-bench /usr/bin/dillo file:///tmp/layout.html "$(pidof Xorg)" --reflow
 DISPLAY=:0 /tmp/browser-bench /usr/bin/dillo file:///tmp/words.html "$(pidof Xorg)" --reflow
+DISPLAY=:0 /tmp/browser-bench /usr/bin/dillo file:///tmp/gallery.html "$(pidof Xorg)" --gallery
 ```
 
 `browser-bench` launches its own Dillo and uses XTEST to drive it.
@@ -935,6 +937,11 @@ less-than signs, inline tags, preformatted text and several scripts.
 Compare the pixel hashes across browser builds with the same fonts.
 The hashes test for rendering changes, including where the installed
 font lacks a glyph.
+
+The gallery repeats an inline 93×79 RGB gradient at three sizes. Its
+red and blue channels add up to 252. `--gallery` runs the reflow test
+and samples that sum with room for RGB565 dithering. This catches
+missing images even when the alternate text scrolls normally.
 
 With `--discussion` the test samples one column after each damage
 notification until it sees the page's blue header. `first-content`
