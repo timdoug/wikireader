@@ -856,6 +856,16 @@ and 1.21 s. Median Page Down took 40.6 ms in both runs. The separate
 in 87 ms. Both browsers produced the same hashes on the discussion,
 layout and words pages.
 
+The next Dillo patch reuses the current word's measurements when
+searching for a line break. If the float manager has neither left
+nor right floats, Dillo can skip measuring a tentative height and
+looking for floats on that line. In wremu with `-c`, Dillo's CPU
+time on the 480-comment page went from 20.22 to 18.68 simulated
+seconds. These times come from wremu's 60 MHz model. The 190 MHz
+board timings above use the previous browser. The comparison
+covered 404 viewport samples, including early scrolling, reflow,
+floats and hyphenation. All hashes matched across builds.
+
 Xorg uses a full-window copy to implement the Double Buffer Extension's
 `XdbeCopied` swap. FLTK now keeps an offscreen pixmap on C33 MMU Linux
 so it can present only the damaged area. Dillo still draws into a back

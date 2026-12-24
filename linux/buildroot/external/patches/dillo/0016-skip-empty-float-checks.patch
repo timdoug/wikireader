@@ -1,0 +1,142 @@
+Subject: [PATCH] dw: Skip float placement and height scans on lines without floats
+
+Only the float manager can change the available line width. When
+both lists are empty, skip the border search and the extra pass over
+the words looking for floats. Still recalculate the break after
+hyphenation changes the search range. addLine computes the actual
+height from the contents.
+
+wordWrap has already accumulated the current word. The loop after
+addLine refreshes all remaining words. Reuse that data for the first
+break search on each line.
+
+diff --git a/dw/textblock.hh b/dw/textblock.hh
+--- a/dw/textblock.hh
++++ b/dw/textblock.hh
+@@ -631,6 +631,12 @@
+    void rewrap ();
+    void fillParagraphs ();
+    void initNewLine ();
++   bool hasFloats () {
++      // Absolute, relative and fixed positioning can't affect line
++      // borders. Check both lists of the enclosing float manager.
++      oof::OutOfFlowMgr *mgr = searchOutOfFlowMgr (OOFM_FLOATS);
++      return mgr && mgr->getNumWidgets () != 0;
++   }
+    void calcBorders (int lastOofRef, int height);
+    void showMissingLines ();
+    void removeTemporaryLines ();
+@@ -785,7 +791,7 @@
+                                   bool *thereWillBeMoreSpace, bool wrapAll,
+                                   int *diffWords, int *wordIndexEnd,
+                                   int *lastFloatPos, bool regardBorder,
+-                                  int *height, int *breakPos);
++                                  bool floats, int *height, int *breakPos);
+    int searchBreakPos (int wordIndex, int firstIndex, int *searchUntil,
+                        bool tempNewLine, int penaltyIndex,
+                        bool thereWillBeMoreSpace, bool wrapAll,
+diff --git a/dw/textblock_linebreaking.cc b/dw/textblock_linebreaking.cc
+--- a/dw/textblock_linebreaking.cc
++++ b/dw/textblock_linebreaking.cc
+@@ -379,7 +379,8 @@
+    line->marginDescent = 0;
+    line->breakSpace = 0;
+ 
+-   bool regardBorder = mustBorderBeRegarded (line);
++   bool regardBorder = (newLineLeftBorder || newLineRightBorder) &&
++                       mustBorderBeRegarded (line);
+    line->leftOffset = max (regardBorder ? newLineLeftBorder : 0,
+                            boxOffsetX () + leftInnerPadding
+                            + (lineIndex == 0 ? line1OffsetEff : 0));
+@@ -642,7 +643,9 @@
+       // lines empty does not make sense without floats, since there will
+       // be no possibility with more space anymore.)
+ 
+-      bool regardBorder =  mustBorderBeRegarded (lines->size ());
++      // A line without floats can't gain width by moving down.
++      bool floats = newLineHasFloatLeft || newLineHasFloatRight || hasFloats ();
++      bool regardBorder = floats && mustBorderBeRegarded (lines->size ());
+       bool thereWillBeMoreSpace = regardBorder ?
+          newLineHasFloatLeft || newLineHasFloatRight : false;
+ 
+@@ -739,8 +742,8 @@
+               wrapAll ? "true" : "false", mustQueueResize ? "true" : "false");
+ 
+       if (newLine) {
+-         accumulateWordData (wordIndex);
+-
++         // wordWrap already accumulated this word. After a break
++         // the loop below refreshes every word left on the next line.
+          int wordIndexEnd = wordIndex;
+          int height = 1; // assumed by calcBorders before (see there)
+          int breakPos;
+@@ -752,13 +755,12 @@
+                                    tempNewLine, penaltyIndex, true,
+                                    &thereWillBeMoreSpace, wrapAll,
+                                    &diffWords, &wordIndexEnd,
+-                                   &lastFloatPos, regardBorder, &height,
++                                   &lastFloatPos, regardBorder, floats, &height,
+                                    &breakPos);
+ 
+-         bool floatHandled;
+-         int yNewLine = yOffsetOfLineToBeCreated ();
+-
+-         do {
++         bool floatHandled = floats;
++         int yNewLine = floats ? yOffsetOfLineToBeCreated () : 0;
++         while (floatHandled) {
+             DBG_OBJ_MSG ("construct.word", 1, "<i>floatHandled loop cycle</i>");
+             DBG_OBJ_MSG_START ();
+ 
+@@ -814,12 +816,12 @@
+                                          tempNewLine, penaltyIndex, false,
+                                          &thereWillBeMoreSpace, wrapAll,
+                                          &diffWords, &wordIndexEnd,
+-                                         &lastFloatPos, regardBorder, &height,
++                                         &lastFloatPos, regardBorder, floats, &height,
+                                          &breakPos);
+             }
+ 
+             DBG_OBJ_MSG_END ();
+-         } while (floatHandled);
++         }
+ 
+          int minHeight;
+          if (firstIndex <= breakPos) {
+@@ -950,7 +952,8 @@
+                                           bool *thereWillBeMoreSpace,
+                                           bool wrapAll, int *diffWords,
+                                           int *wordIndexEnd, int *lastFloatPos,
+-                                          bool regardBorder, int *height,
++                                          bool regardBorder, bool floats,
++                                          int *height,
+                                           int *breakPos)
+ {
+    DBG_OBJ_ENTER ("construct.word", 0, "balanceBreakPosAndHeight",
+@@ -1012,6 +1015,12 @@
+          searchBreakPos (wordIndex, firstIndex, searchUntil,
+                          tempNewLine, penaltyIndex, *thereWillBeMoreSpace,
+                          wrapAll, diffWords, wordIndexEnd, lastFloatPos);
++      // Height is used to place floats and to check whether they
++      // changed the available width. Keep the retry on hyphenation.
++      if (!floats && runNo == 1 && prevSearchUntil == *searchUntil) {
++         *breakPos = newBreakPos;
++         break;
++      }
+       int newHeight = calcLinePartHeight (firstIndex, newBreakPos);
+ 
+       DBG_OBJ_MSGF ("construct.word", 1,
+@@ -2128,12 +2137,7 @@
+    newLineLeftBorder = newLineRightBorder = 0;
+    newLineLeftFloatHeight = newLineRightFloatHeight = 0;
+ 
+-   bool oofmDefined = false;
+-   for (int i = 0; i < NUM_OOFM && !oofmDefined; i++)
+-      if (findSizeRequestReference (i))
+-         oofmDefined = true;
+-
+-   if (oofmDefined) {
++   if (hasFloats () && findSizeRequestReference (OOFM_FLOATS)) {
+       int firstWordOfLine =
+          lines->size() > 0 ? lines->getLastRef()->lastWord + 1 : 0;
+       int effOofRef = max (lastOofRef, firstWordOfLine - 1);
