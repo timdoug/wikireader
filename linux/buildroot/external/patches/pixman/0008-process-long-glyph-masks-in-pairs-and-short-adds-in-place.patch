@@ -1,0 +1,108 @@
+Subject: [PATCH] Speed up wide C33 blends and short A8 additions
+
+Process two aligned words of mask coverage per iteration on long
+rows. For overlapping glyphs, hoist the width and alignment checks
+out of the A8 addition loop. Strides are multiples of four bytes,
+so these decisions hold across rows, including negative strides.
+
+diff --git a/pixman/pixman-fast-path.c b/pixman/pixman-fast-path.c
+--- a/pixman/pixman-fast-path.c
++++ b/pixman/pixman-fast-path.c
+@@ -660,6 +660,21 @@
+ 	    ++dst;
+ 	    --w;
+ 	}
++        if (w >= 8 && !((uintptr_t)mask & 3))
++        {
++            do
++            {
++                const c33_word *words = (const c33_word *)mask;
++                c33_word *pairs = (c33_word *)dst;
++                if (words[0])
++                    c33_blend4 (color, pairs, words[0]);
++                if (words[1])
++                    c33_blend4 (color, pairs + 2, words[1]);
++                dst += 8;
++                mask += 8;
++                w -= 8;
++            } while (w >= 8);
++        }
+ 	while (w >= 4)
+ 	{
+ 	    uint32_t masks = c33_mask4 (mask);
+@@ -992,10 +1007,75 @@
+     return d;
+ }
+ 
++/* The cached masks start at word-aligned addresses. For short rows peel a byte
++ * and a halfword at most, then handle up to two aligned words.
++ * All reads and writes stay inside the covered interval.
++ */
++static force_inline void
++c33_add_half (uint8_t *dst, const uint8_t *src)
++{
++    c33_half *p = (c33_half *)dst;
++    *p = c33_add (*p, src[0] | (src[1] << 8));
++}
++
++static force_inline void
++c33_add_narrow (const uint8_t *src_line, int src_stride, uint8_t *dst,
++                int dst_stride, int height, int width, int lead)
++{
++    while (height--)
++    {
++        const uint8_t *src = __builtin_assume_aligned (src_line, 4);
++        int x = lead;
++        if (lead & 1)
++            dst[0] = c33_add (dst[0], src[0]);
++        if (lead & 2)
++            c33_add_half (dst + (lead & 1), src + (lead & 1));
++        if (width - x >= 4)
++        {
++            c33_word *p = (c33_word *)(dst + x);
++            *p = c33_add (*p, c33_mask4 (src + x));
++            x += 4;
++        }
++        if (width - x >= 4)
++        {
++            c33_word *p = (c33_word *)(dst + x);
++            *p = c33_add (*p, c33_mask4 (src + x));
++            x += 4;
++        }
++        if (width - x >= 2)
++        {
++            c33_add_half (dst + x, src + x);
++            x += 2;
++        }
++        if (width != x)
++            dst[x] = c33_add (dst[x], src[x]);
++
++        src_line += src_stride;
++        dst += dst_stride;
++    }
++}
++
+ static noinline void
+ c33_add_8 (const uint8_t *src_line, int src_stride, uint8_t *dst_line,
+            int dst_stride, int width, int height)
+ {
++    if (width <= 11 && !((uintptr_t)src_line & 3))
++    {
++#define C33_SPAN(w, pad)                                                     \
++        case 4 * (w) + (pad):                                                \
++            c33_add_narrow (src_line, src_stride, dst_line, dst_stride,      \
++                            height, w, pad);                                 \
++            return
++#define C33_ROW(w) C33_SPAN (w, 0); C33_SPAN (w, 1); C33_SPAN (w, 2); C33_SPAN (w, 3)
++        switch (4 * width + (-(uintptr_t)dst_line & 3))
++        {
++            C33_ROW (4); C33_ROW (5); C33_ROW (6); C33_ROW (7);
++            C33_ROW (8); C33_ROW (9); C33_ROW (10); C33_ROW (11);
++        }
++#undef C33_ROW
++#undef C33_SPAN
++    }
++
+     while (height--)
+     {
+ 	const uint8_t *src = src_line;
