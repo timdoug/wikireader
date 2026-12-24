@@ -314,16 +314,16 @@ static int glyphs(void)
     return 0;
 }
 
-/* Check both sides of the short-fill threshold, all initial byte
- * alignments permitted by each format and a stride with shifting
- * line alignment. Also check the untouched padding and outer rows. */
-static int fills(void)
+/* Exercise short spans, blocks of 256 bytes and whole contiguous
+ * rows. Shift the line alignment and check untouched padding and
+ * outer rows as well as the pixels inside the fill. */
+static int fills(int runs)
 {
-    enum { STRIDE = 117, ROWS = 6, WIDTH = 1024, HEIGHT = 768, RUNS = 48 };
+    enum { STRIDE = 149, ROWS = 6, WIDTH = 1024, HEIGHT = 768 };
     uint32_t buf[ROWS * STRIDE], color = 0x932bc746;
     for (int bpp = 16; bpp <= 32; bpp += 16) {
         for (int x = 0; x < 8; ++x) {
-            for (int width = 1; width <= 109; ++width) {
+            for (int width = 1; width <= STRIDE * (32 / bpp) - x; ++width) {
                 for (int j = 0; j < ROWS * STRIDE; ++j)
                     buf[j] = 0xfeedface;
                 if (!pixman_fill(buf, STRIDE, bpp, x, 1, width, ROWS - 2, color))
@@ -350,10 +350,21 @@ static int fills(void)
         int stride = WIDTH * bpp / 32;
         pixman_fill(frame, stride, bpp, 0, 0, WIDTH, HEIGHT, color);
         int64_t start = ns();
-        for (int i = 0; i < RUNS; ++i)
+        for (int i = 0; i < runs; ++i)
             pixman_fill(frame, stride, bpp, 0, 0, WIDTH, HEIGHT, color + i);
         int64_t elapsed = ns() - start;
-        printf("fill %d bpp %lld us\n", bpp, (long long)(elapsed / RUNS / 1000));
+        uint32_t expected = color + runs - 1;
+        if (bpp == 16)
+            expected = (expected & 0xffff) * 0x10001u;
+        for (int j = 0; j < stride * HEIGHT; ++j) {
+            if (frame[j] != expected) {
+                fprintf(stderr, "full fill bpp=%d at %d got %08x expected %08x\n",
+                        bpp, j, frame[j], expected);
+                free(frame);
+                return 1;
+            }
+        }
+        printf("fill %d bpp %lld us\n", bpp, (long long)(elapsed / runs / 1000));
         free(frame);
     }
     return 0;
@@ -505,10 +516,12 @@ int main(int argc, char **argv)
      * glyphs in RTL simulation. This subset has its own pixel checks. */
     if (argc == 2 && !strcmp(argv[1], "--glyphs"))
         return glyphs();
+    if (argc == 2 && !strcmp(argv[1], "--fills"))
+        return fills(6);
     if (argc == 2 && !strcmp(argv[1], "--windows"))
         return windows() || window_bench();
     if (argc != 1) {
-        fprintf(stderr, "usage: %s [--glyphs|--windows]\n", argv[0]);
+        fprintf(stderr, "usage: %s [--glyphs|--fills|--windows]\n", argv[0]);
         return 2;
     }
     pixman_image_t *m = pixman_image_create_bits(PIXMAN_a8, W, H, (uint32_t *)mask, W);
@@ -529,5 +542,5 @@ int main(int argc, char **argv)
             for (int dflip = 0; dflip < 2; ++dflip)
                 if (stems(bgr, mflip, dflip)) return 1;
     puts("Checked narrow glyphs in both formats and all four stride directions");
-    return masks() || glyphs() || fills() || lifetimes() || windows() || window_bench();
+    return masks() || glyphs() || fills(48) || lifetimes() || windows() || window_bench();
 }

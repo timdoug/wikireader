@@ -926,10 +926,17 @@ ns/pixel. Three samples decide whether to try the table. Each lookup
 still checks the actual destination pixel.
 
 For wide spans, Pixman checks `AT_HWCAP` and uses `fill.w` for aligned
-groups of 16 words, with scalar edges. Full 16-bit fills took 1.49 ms
+lines, with scalar edges. The initial loop filled 16 words per pass.
+Full 16-bit fills on the board took 1.49 ms
 instead of 5.88 ms, 32-bit fills 2.96 ms instead of 16.69 ms. The
 32-bit test is an offscreen surface. The desktop still uses RGB565.
 Forcing the capability bit off also passed all the pixel checks.
+
+The current loop fills up to 64 words per pass and joins adjacent
+rows that occupy the whole stride. `pix-bench --fills` checks widths,
+alignments and padding, times six fills after warmup and checks the
+final image. At 190 MHz in Verilator the 1024×768 fill went from
+1.52 to 1.22 ms at 16 bits and from 3.02 to 2.46 ms at 32 bits.
 
 The pixel build adds `blend565` for opaque text and `addsat.b` for A8
 masks. Pixman checks `AT_HWCAP` when it initializes its fast paths.

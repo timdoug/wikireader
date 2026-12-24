@@ -1,0 +1,101 @@
+Subject: [PATCH] fast-path: Fill contiguous rows together on C33
+
+When a rectangle spans the whole stride, pay for alignment once.
+Keep the pixel count in signed range and leave padded or reversed
+rows separate.
+
+Process long aligned spans in 256-byte blocks. Use fill.w for
+complete lines even at the end of short rows, leaving only partial
+lines for the scalar tail. Keep the original capability check.
+
+diff --git a/pixman/pixman-fast-path.c b/pixman/pixman-fast-path.c
+--- a/pixman/pixman-fast-path.c
++++ b/pixman/pixman-fast-path.c
+@@ -2531,8 +2531,31 @@
+ }
+ 
+ #ifdef __c33mmu__
+-/* Peel to a 16-byte boundary, then fill four cache lines at a time.
+- * The caller handles the trailing pixels. */
++/* Contiguous rows can share the peel and tail. Bound both dimensions
++ * before multiplying them into the signed count. */
++static force_inline void
++join_fill_rows (int stride, int *width, int *height)
++{
++    if (*width == stride && *width < 32768 && *height > 1 && *height < 32768)
++    {
++        *width *= *height;
++        *height = 1;
++    }
++}
++
++/* Each fill.w [%r6]+,%r7 writes one aligned 16-byte line. */
++static force_inline uint32_t *
++fill_group (uint32_t *dst, uint32_t v, int lines)
++{
++    register uint32_t *p __asm__ ("r6") = dst;
++    register uint32_t color __asm__ ("r7") = v;
++    __asm__ volatile (".rept %2\n\t.short 0xbf67\n\t.endr"
++                      : "+&r" (p) : "r" (color), "i" (lines) : "memory");
++    return p;
++}
++
++/* Peel to a 16-byte boundary and amortize the loop branch over 256
++ * bytes on long spans. Leave at most three words for the caller. */
+ static force_inline uint32_t *
+ fill_lines (uint32_t *dst, uint32_t v, int *count)
+ {
+@@ -2540,19 +2563,24 @@
+ 
+     while ((uintptr_t)dst & 15)
+     {
+-	*dst++ = v;
+-	n--;
+-    }
+-
++        *dst++ = v;
++        n--;
++    }
++
++    while (n >= 64)
++    {
++        dst = fill_group (dst, v, 16);
++        n -= 64;
++    }
+     while (n >= 16)
+     {
+-	register uint32_t *p __asm__ ("r6") = dst;
+-	register uint32_t color __asm__ ("r7") = v;
+-	/* fill.w [%r6]+,%r7 */
+-	__asm__ volatile (".short 0xbf67, 0xbf67, 0xbf67, 0xbf67"
+-	                  : "+&r" (p) : "r" (color) : "memory");
+-	dst = p;
+-	n -= 16;
++        dst = fill_group (dst, v, 4);
++        n -= 16;
++    }
++    while (n >= 4)
++    {
++        dst = fill_group (dst, v, 1);
++        n -= 4;
+     }
+ 
+     *count = n;
+@@ -2577,6 +2605,8 @@
+     int i;
+ #ifdef __c33mmu__
+     pixman_bool_t bulk = width >= 64 && (c33_caps & HWCAP_C33_FILL);
++    if (bulk)
++        join_fill_rows (short_stride, &width, &height);
+ #endif
+ 
+     dst = dst + y * short_stride + x;
+@@ -2625,6 +2655,8 @@
+     int i;
+ #ifdef __c33mmu__
+     pixman_bool_t bulk = width >= 32 && (c33_caps & HWCAP_C33_FILL);
++    if (bulk)
++        join_fill_rows (stride, &width, &height);
+ #endif
+ 
+     bits = bits + y * stride + x;
