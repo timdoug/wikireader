@@ -1,0 +1,52 @@
+Subject: [PATCH] Finish opaque drags at the release position
+
+Fluxbox skips a MotionNotify if it finds a later one in the queue.
+That event can fall after ButtonRelease. A busy server can then leave
+the window at the previous position even after moving the pointer all
+the way to the destination. Apply a missing last motion from the
+release on the same root, with the usual grab offset and edge snapping.
+Keep workspace switching inside the normal motion handler.
+
+For a move without a size change, ask X to move the frame and keep the
+existing opaque background. FbWindow::move still updates a translucent
+background on a position change.
+
+diff --git a/src/Window.cc b/src/Window.cc
+--- a/src/Window.cc
++++ b/src/Window.cc
+@@ -2353,9 +2353,18 @@
+         m_last_pressed_button = 0;
+     }
+ 
+-    if (isMoving())
++    if (isMoving()) {
++        // The release can carry a newer position than the last motion.
++        if (screen().doOpaqueMove() && re.same_screen && re.root == parent() &&
++            (re.x_root != m_last_resize_x || re.y_root != m_last_resize_y)) {
++            int border = static_cast<int>(frame().window().borderWidth());
++            int dx = re.x_root - m_button_grab_x - border;
++            int dy = re.y_root - m_button_grab_y - border;
++            doSnapping(dx, dy);
++            frame().quietMoveResize(dx, dy, frame().width(), frame().height());
++        }
+         stopMoving();
+-    else if (isResizing())
++    } else if (isResizing())
+         stopResizing();
+     else if (m_attaching_tab)
+         attachTo(re.x_root, re.y_root);
+diff --git a/src/FbWinFrame.cc b/src/FbWinFrame.cc
+--- a/src/FbWinFrame.cc
++++ b/src/FbWinFrame.cc
+@@ -323,7 +323,10 @@
+ 
+ void FbWinFrame::quietMoveResize(int x, int y,
+                                  unsigned int width, unsigned int height) {
+-    m_window.moveResize(x, y, width, height);
++    if (width == m_window.width() && height == m_window.height())
++        m_window.move(x, y);
++    else
++        m_window.moveResize(x, y, width, height);
+     m_state.saveGeometry(window().x(), window().y(),
+                          window().width(), window().height());
+     if (m_tabmode == EXTERNAL) {
