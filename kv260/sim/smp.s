@@ -130,10 +130,16 @@ race:
 	ld.w	%r11,[%r9]
 	xld.w	%r9,0x00c00120
 	ld.w	[%r9],%r11
+	# Warm and reserve the same completion word on every CPU before
+	# letting CPU0 notify the device. The done flags are on another line.
+	xld.w	%r6,returned
+	.short	0xaf64   /* ll.w %r4,[%r6] */
+	cmp	%r4,0
+	xjrne	failed
 	ld.w	%r4,1
 	ld.w	[%r7],%r4
 	cmp	%r8,0
-	jrne	park
+	xjrne	wait_dma
 
 	ld.w	%r11,%r10
 1:	ld.w	%r4,[%r7]
@@ -157,14 +163,67 @@ race:
 	cmp	%r4,0
 	jrne	failed
 	ld.w	%r4,[%r5]
-	sll	%r10,9
-	cmp	%r4,%r10
+	ld.w	%r11,%r10
+	sll	%r11,9
+	cmp	%r4,%r11
 	jrne	failed
+	jp	start_dma
+failed:
+	jp	failed
+
+start_dma:
+	# Ask virtio-rng for four bytes. Its used-ring write goes through
+	# the actual ARM window and must break every CPU's reservation.
+	xld.w	%r7,done
+	xld.w	%r9,0x00404000
+	ld.w	%r4,0
+	xld.w	[%r9+0x70],%r4
+	ld.w	%r4,1
+	xld.w	[%r9+0x70],%r4
+	ld.w	%r4,3
+	xld.w	[%r9+0x70],%r4
+	ld.w	%r4,1
+	xld.w	[%r9+0x24],%r4
+	xld.w	[%r9+0x20],%r4  /* VIRTIO_F_VERSION_1 */
+	ld.w	%r4,11
+	xld.w	[%r9+0x70],%r4
+	ld.w	%r4,0
+	xld.w	[%r9+0x30],%r4
+	ld.w	%r4,1
+	xld.w	[%r9+0x38],%r4
+	xld.w	%r4,descriptor
+	xld.w	[%r9+0x80],%r4
+	xld.w	%r4,available
+	xld.w	[%r9+0x90],%r4
+	xld.w	%r4,used
+	xld.w	[%r9+0xa0],%r4
+	ld.w	%r4,1
+	xld.w	[%r9+0x44],%r4
+	ld.w	%r4,15
+	xld.w	[%r9+0x70],%r4
+	ld.w	%r4,0
+	xld.w	[%r9+0x50],%r4
+
+wait_dma:
+	ld.w	%r4,[%r6]
+	cmp	%r4,4
+	jrne	wait_dma
+	.short	0x0564   /* sc.w [%r6],%r4 */
+	xjreq	failed
+	ld.w	%r4,2
+	ld.w	[%r7],%r4
+	cmp	%r8,0
+	jrne	park
+1:	ld.w	%r4,[%r7]
+	cmp	%r4,2
+	jrne	1b
+	add	%r7,4
+	sub	%r10,1
+	cmp	%r10,0
+	jrne	1b
 	xld.w	%r6,0x00410000
 	xld.w	%r4,0x5555
 	ld.w	[%r6],%r4
-failed:
-	jp	failed
 park:
 	halt
 	jp	park
@@ -179,3 +238,9 @@ colors:
 	.long 0,0x00ff00,0xff00ff,0xffffff
 	.long 0x123456,0xabcdef,0xff0000,0x0000ff
 	.endr
+descriptor:	.long entropy,0,4,2
+available:	.short 0,1,0,0
+	.balign 16
+used:	.long 0,0
+returned:	.long 0,0
+entropy:	.long 0

@@ -54,7 +54,10 @@ Verilator takes the CPU count at build time. `test-smp` runs the cache
 and arbitration tests, then boots a bare-metal C33 program. Every CPU
 increments the same word 512 times with `ll.w` and `sc.w`. The program
 also checks timer wakeup, local and remote interference with reservations,
-and concurrent sends to CPU0. Only CPU0 can power off the machine.
+and concurrent sends to CPU0. Finally all CPUs reserve the completion
+length of a virtio RNG request. Each must observe the ARM window's write
+to the used ring and fail its subsequent conditional store. Only CPU0
+can power off the machine.
 
 ```sh
 make -C kv260 test-smp test-ram test-window LINUX_CORES=4 LINUX_CLOCK_HZ=120000000 \
