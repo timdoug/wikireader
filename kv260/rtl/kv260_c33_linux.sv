@@ -203,7 +203,7 @@ module kv260_c33_linux #(
     wire i_req, i_ready;
     wire [31:0] i_addr;
     wire [15:0] i_rdata, i_upper;
-    wire d_req, d_write, d_busy, d_ready;
+    wire d_req, d_write, d_busy, d_store_busy, d_ready;
     wire [31:0] d_addr, d_wdata, d_rdata;
     wire [1:0] d_size;
     wire irq_valid, wake, sleeping, fault, double_fault;
@@ -439,7 +439,8 @@ module kv260_c33_linux #(
             .i_req(i_req), .i_addr(i_addr), .i_ready(i_ready), .i_data(i_rdata), .i_upper(i_upper),
             .d_req(d_req), .d_addr(d_addr), .d_write(d_write), .d_copy(d_copy),
             .d_size(d_size), .d_wdata(d_wdata), .copy_data(copy_data), .source(source),
-            .d_busy(d_busy), .d_ready(d_ready), .d_data(d_rdata), .result(window_result),
+            .d_busy(d_busy), .d_store_busy(d_store_busy), .d_ready(d_ready),
+            .d_data(d_rdata), .result(window_result),
             .check(check_store), .check_line(p_addr[31:4]),
             .lanes(line_lanes), .update_data(line_data)
         );
@@ -552,8 +553,9 @@ module kv260_c33_linux #(
                   (w_grant && p_forwarded && queued);
     wire p_accept = p_req && !p_held && (!pend || any_ready);
     wire store_reply = ram_store || io_ready || ext_store_ready || fwd_store_ready;
-    assign d_busy = (d_write ? ext_d_store_busy : ext_d_busy || b_write) ||
-                    queued || w_grant || window_outstanding || (CORES > 1 && pend && !store_reply);
+    wire port_held = queued || w_grant || window_outstanding || (CORES > 1 && pend && !store_reply);
+    assign d_store_busy = ext_d_store_busy || port_held;
+    assign d_busy = (d_write ? ext_d_store_busy : ext_d_busy || b_write) || port_held;
     assign d_ready = any_ready && !pend_window;
     wire window_ready = any_ready && pend_window;
     // An external request can't be a forwarded I/O access. Its

@@ -152,7 +152,7 @@ module kv260_smp #(
     output wire [31:0] d_addr, d_wdata,
     output wire [1:0] d_size,
     output wire [127:0] copy_data,
-    input wire d_busy, d_ready,
+    input wire d_busy, d_store_busy, d_ready,
     input wire [31:0] d_data,
     input wire [127:0] result,
 
@@ -172,7 +172,9 @@ module kv260_smp #(
     reg [C:0] phase;
     reg [C-1:0] local_q;
     wire [C-1:0] local_sel = phase[C:1];
-    assign i_req = ci_req[local_sel] && !ci_ext[local_sel] && enabled[local_sel];
+    // The local RAM reads every cycle. Qualify the reply with lookup_i
+    // below, keeping the physical address comparison out of i_req too.
+    assign i_req = ci_req[local_sel] && enabled[local_sel];
     assign i_addr = ci_addr[local_sel];
     always @(posedge clk) begin
         phase <= reset || !(|enabled[N-1:1]) ? 0 : phase + 1'b1;
@@ -288,7 +290,11 @@ module kv260_smp #(
         // alongside the tag check. A miss suppresses the store and
         // routes the original load on the next cycle.
         assign route_load[p] = load[p] && !(lookup_d && cd_write[p]);
-        assign cd_busy[p] = cd_write[p] && (!source[p] || filling || route_load[p] || d_busy);
+        // This CPU can only stall on a store. Give it the store port's
+        // status directly instead of selecting a request kind across all
+        // CPUs and routing the selected busy flag back to every MMU.
+        assign cd_busy[p] = cd_write[p] && (!source[p] || filling ||
+                                          (load[p] && !lookup_d) || d_store_busy);
         assign data_miss[p] = load[p] && !hit;
         // Include translation-only stores and failed SC probes. These
         // need a low busy signal even when the MMU suppresses cd_req.
@@ -325,6 +331,8 @@ module kv260_smp #(
 `ifdef VERILATOR
         always @(posedge clk)
             if (!reset && enabled[p]) begin
+                if (cd_busy[p] !== (cd_write[p] && (!source[p] || filling || route_load[p] || d_busy)))
+                    $fatal(1, "store admission mismatch for CPU %d", p);
                 if (hit && done)
                     $fatal(1, "two data replies for CPU %d", p);
                 if (lookup_d && d_fill)

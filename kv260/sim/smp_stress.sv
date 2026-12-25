@@ -39,7 +39,9 @@ module smp_stress;
     // A read fill uses the tag RAM port and excludes a simultaneous DMA.
     wire dma = !reset && (!pending || (posted && reply)) && random[3:0] == 0;
     wire hold = dma || (pending && !reply) || random[6:4] == 0;
-    wire issue = d_req && !hold;
+    // The shared store queue can still accept writes during a read stall.
+    wire port_busy = hold || (!write && random[15:14] == 0);
+    wire issue = d_req && !port_busy;
     wire store = issue && write;
     wire [5:0] index = dma ? random[12:7] : d_addr[9:4];
     wire [15:0] mask = dma ? random[28:13] :
@@ -56,7 +58,8 @@ module smp_stress;
         .cd_busy(busy), .cd_ready(ready), .cd_data(data),
         .i_req(), .i_addr(), .i_ready(1'b0), .i_data(16'b0), .i_upper(16'b0),
         .d_req(d_req), .d_write(write), .d_copy(), .source(source), .d_addr(d_addr),
-        .d_wdata(wdata), .d_size(d_size), .copy_data(), .d_busy(hold), .d_ready(reply),
+        .d_wdata(wdata), .d_size(d_size), .copy_data(),
+        .d_busy(port_busy), .d_store_busy(hold), .d_ready(reply),
         .d_data(32'b0), .result(result), .check(store || dma),
         .check_line({BASE[31:10], index}), .lanes(lanes), .update_data(update_data)
     );

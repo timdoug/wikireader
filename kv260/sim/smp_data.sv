@@ -36,7 +36,8 @@ module smp_data;
         .cd_busy(busy), .cd_ready(ready), .cd_data(data),
         .i_req(), .i_addr(), .i_ready(1'b0), .i_data(16'b0), .i_upper(16'b0),
         .d_req(d_req), .d_write(write), .d_copy(copy), .source(source), .d_addr(d_addr),
-        .d_wdata(wdata), .d_size(), .copy_data(copy_data), .d_busy(stall), .d_ready(pending && !stall),
+        .d_wdata(wdata), .d_size(), .copy_data(copy_data),
+        .d_busy(stall), .d_store_busy(stall), .d_ready(pending && !stall),
         .d_data(32'b0), .result(line), .check(store || dma), .check_line(BASE[31:4]),
         .lanes(lanes), .update_data(update_data)
     );

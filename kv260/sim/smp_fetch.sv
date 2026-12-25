@@ -26,14 +26,21 @@ module smp_fetch;
         .i_req(i_req), .i_addr(i_addr), .i_ready(i_ready),
         .i_data(local_word[15:0]), .i_upper(local_word[31:16]),
         .d_req(d_req), .d_write(d_write), .d_copy(), .source(), .d_addr(d_addr),
-        .d_wdata(), .d_size(), .copy_data(), .d_busy(1'b0), .d_ready(reply),
+        .d_wdata(), .d_size(), .copy_data(), .d_busy(1'b0), .d_store_busy(1'b0), .d_ready(reply),
         .d_data(32'b0), .result(result), .check(1'b0), .check_line(28'b0),
         .lanes(16'b0), .update_data(128'b0)
     );
 
+    reg [1:0] check_ext = 0;
+    reg [1:0][31:0] previous;
     always @(posedge clk) begin
         i_ready <= i_req;
-        local_word <= i_addr;
+        local_word <= |i_addr[31:28] ? ~i_addr : i_addr;
+        previous <= addr;
+        check_ext <= reset ? 0 : req & ext;
+        for (integer p = 0; p < 2; p = p+1)
+            if (check_ext[p] && ready[p] && {upper[p], data[p]} !== previous[p])
+                $fatal(1, "CPU%0d consumed a local reply for external code", p);
         reply <= d_req;
         if (d_req) begin
             if (d_write || reply)
