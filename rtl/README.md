@@ -102,8 +102,16 @@ It updates both the destination register and the logical flags. A
 load feeding the mask still interlocks. Prefixes, delay slots and
 fetch faults prevent pairing.
 
+An ordinary register-indirect, postincrement or stack-relative load
+or store can also issue with a non-delayed conditional branch. The
+branch reads the existing flags while the memory operation uses its
+own register indices. Both instructions retire together when the
+access succeeds. A data fault, an alignment trap or an interrupt
+before the pair saves the memory instruction's PC. A handler that
+skips just that instruction resumes at the branch.
+
 The KV260 Linux build enables this option. It can predict either
-direction even when the test and branch span two fetches. For a
+direction even when the pair spans two fetches. For a
 taken prediction without a delay slot, a stall holds both words
 until the pair issues and redirects fetch. Otherwise the second
 word's upper halfword stays in the queue as the fall-through

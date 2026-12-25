@@ -1495,7 +1495,62 @@ u_data:
 	ld.w	%r10,%psr
 1:
 
-	xld.w	%r5,UVA(PG_HOLE)
+	/* Pair a postincrement store with a backwards branch across
+	   fetches. The branch uses SUB's flags even on a cache miss. */
+	xld.w	%r5,UVA(PG_DATA)+0xda0
+	ld.w	%r7,8
+	.balign	4
+1:	sub	%r7,1
+	ld.b	[%r5]+,%r7
+	jrne	1b
+	ld.w	%r10,%psr
+	/* Pair a load with a taken forward branch. Preserve its
+	   destination and base, and discard the wrong-path store. */
+	xld.w	%r5,UVA(PG_DATA)+0xda0
+	cmp	%r7,0
+	.balign	4
+	ld.w	%r6,[%r5]+
+	jreq	1f
+	ld.w	[%r5],%r6
+1:	ld.w	%r7,[%r5]
+	cmp	%r6,%r7
+	.balign	4
+	ld.w	[%sp+0x3],%r6
+	jrlt	1f
+	add	%r8,1
+1:	cmp	%r6,%r6
+	.balign	4
+	ld.w	%r9,[%sp+0x3]
+	jruge	1f
+	ld.w	%r9,0
+1:	/* A delayed branch must still issue after the load. */
+	.balign	4
+	ld.h	%r6,[%r5]
+	jreq.d	1f
+	add	%r6,1
+	add	%r6,2
+1:
+	/* Each trap saves the memory PC. The handler skips only
+	   that access, leaving the branch and original base intact. */
+	xld.w	%r5,UVA(PG_DATA)+1
+	cmp	%r6,%r6
+	.balign	4
+	ld.w	%r4,[%r5]+
+	jreq	1f
+	add	%r8,1
+1:	xld.w	%r5,UVA(PG_RO)
+	.balign	4
+	nop
+	ld.h	[%r5]+,%r6
+	jrne	1f
+	add	%r8,1
+1:	xld.w	%r5,UVA(PG_HOLE)
+	cmp	%r5,%r5
+	.balign	4
+	ld.b	%r4,[%r5]+
+	jreq	1f
+	add	%r8,1
+1:
 	/* A fault in the first lane leaves r8 and PSR unchanged.
 	   The handler skips the load and resumes at the add. */
 	.balign	4
