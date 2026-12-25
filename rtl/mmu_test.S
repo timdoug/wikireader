@@ -1071,6 +1071,45 @@ u_data:
 	cmp	%r7,0
 	jrne	1b
 	ld.w	%r10,%psr
+	/* A prefix with a direct transfer. Exercise both fetch
+	   positions, both directions, return addresses and slots. */
+	ld.w	%r7,19
+	.balign	4
+1:	sub	%r7,1
+	cmp	%r7,0
+	.short	0xdfff
+	jrne.d	1b
+	ld.w	%r8,%r7
+	ld.w	%r10,%psr
+	.balign	4
+	.short	0xc000
+	call.d	2f
+	add	%r8,1
+	nop
+	.short	0xc000
+	call	2f
+	nop
+	.short	0xc000
+	jp	3f
+2:	add	%r8,3
+	ret
+3:	ld.w	%r10,%psr
+	ld.w	%r7,23
+	.balign	4
+	nop
+1:	sub	%r7,1
+	cmp	%r7,0
+	.short	0xdfff
+	jrne.d	1b
+	ld.w	%r9,%r7
+	ld.w	%r10,%psr
+	.short	0xc000
+	call.d	2f
+	add	%r8,1
+	jp	3f
+2:	add	%r8,3
+	ret
+3:	ld.w	%r10,%psr
 	/* An upper-half target, a stalled compare and its delayed
 	   branch can fill the queue with the anticipated target.
 	   The following fetch must restart at the target's successor. */

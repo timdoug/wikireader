@@ -16,6 +16,8 @@ module c33_core #(
     parameter EARLY_TARGET = 0,
     // Pair equality branches with their compare on the extended core.
     parameter PAIR_COMPARE = 0,
+    // Pair a direct branch or call with its immediate prefix.
+    parameter PAIR_BRANCH = 0,
     // Consume a register move with an ALU operation on its result.
     parameter PAIR_MOVE = 0,
     // Issue a second independent integer operation.
@@ -244,7 +246,7 @@ module c33_core #(
     reg [2:0] q_two;
     reg [2:0] q_branch [0:2];
     reg [3:0] q_history [0:2];
-    reg [6:0] q_eligible [0:2];
+    reg [7:0] q_eligible [0:2];
     reg q_high_prefix [0:2], q_low_consumer [0:2], q_slot_ok [0:2];
     reg [7:0] q_indices [0:2];
     // A delay slot fetched ahead of a nonsequential target contributes only
@@ -269,14 +271,23 @@ module c33_core #(
                        (word[15:13] == 3'b001 && !word[8]);
     endfunction
     wire [15:0] upper = q_upper[0][15:0];
-    wire d_aligned = WIDE_FETCH && q_two[0] && !d_slot &&
-                  ((q_eligible[0][1] && !d_ext_count[1]) ||
-                   (q_eligible[0][0] && d_ext_count == 0));
+    // Predict an aligned EXT and direct branch as one unit.
+    // Calls push the address after the high halfword and its slot.
+    wire long_branch = PAIR_BRANCH && ext_mode && WIDE_FETCH && q_two[0] &&
+                       q_eligible[0][7] && !d_slot && d_ext_count == 0;
+    wire d_aligned = long_branch || (WIDE_FETCH && q_two[0] && !d_slot &&
+                     ((q_eligible[0][1] && !d_ext_count[1]) ||
+                      (q_eligible[0][0] && d_ext_count == 0)));
     // A prefix at the end of a fetch can consume the first halfword
     // of an already queued pair. Leave its second halfword at the head.
     wire cross_prefix = EXTENDED && WIDE_FETCH && q_high_prefix[0];
-    wire d_cross = cross_prefix && !d_slot && !d_ext_count[1] &&
-                   q_two[1] && q_low_consumer[1];
+    // A paired branch in the next word must keep its upper
+    // halfword as the predicted fall-through or the delay slot.
+    wire long_cross = PAIR_BRANCH && ext_mode && cross_prefix && !d_slot && d_ext_count == 0 &&
+                      q_two[1] && q_branch[1][2] && (q_branch[1][0] ||
+                        (!q_branch[1][1] && q_history[1][1] == q_insn[0][12]));
+    wire d_cross = long_cross || (cross_prefix && !d_slot && !d_ext_count[1] &&
+                                  q_two[1] && q_low_consumer[1]);
     wire d_pair = d_aligned || d_cross;
     // A delayed branch may only issue with its compare if we can
     // rule out a fault on the slot. A fault needs the flags from the
@@ -289,7 +300,10 @@ module c33_core #(
     // slot of a delayed branch, even if that branch redirects.
     wire d_ccross = PAIR_COMPARE && ext_mode && WIDE_FETCH && !q_two[0] && q_two[1] &&
                     q_eligible[0][3] && q_eligible[1][4] && !d_slot && d_ext_count == 0;
-    wire [31:0] cross_goal = q_pc[1] + {{23{q_insn[1][7]}}, q_insn[1][7:0], 1'b0};
+    wire cross_branch = d_ccross || long_cross;
+    wire [22:0] cross_high = long_cross ? {{10{q_insn[0][12]}}, q_insn[0][12:0]} :
+                                          {23{q_insn[1][7]}};
+    wire [31:0] cross_goal = q_pc[1] + {cross_high, q_insn[1][7:0], 1'b0};
     // A plain register move changes only its destination. A following
     // operation that overwrites that same register can read the original
     // source directly. Never combine a delay slot, a prefixed move
@@ -415,10 +429,11 @@ module c33_core #(
     wire [31:0] d_ext_offset = immediate_count == 0 ? 32'b0 : {6'b0, immediate_bits};
     // With one prefix, d_ext_bits[12:0] is the entire prefix.
     wire [31:0] d_imm6_unsigned = {d_ext_offset[25:0], d_insn[9:4]};
-    // The compare uses the low half for operands and the high half
-    // for the branch displacement, history and instruction address.
-    wire [15:0] branch_word = d_cmp ? upper : first;
-    wire [31:0] branch_pc = {d_pc[31:2], d_pc[1] || d_cmp, 1'b0};
+    // A fused compare or prefix places the branch in the high
+    // half. Use its PC for history, displacement and return address.
+    wire high_branch = d_cmp || long_branch;
+    wire [15:0] branch_word = high_branch ? upper : first;
+    wire [31:0] branch_pc = {d_pc[31:2], d_pc[1] || high_branch, 1'b0};
     reg [31:0] d_imm6_signed, d_branch_offset;
     always @* begin
         case (immediate_count)
@@ -427,7 +442,8 @@ module c33_core #(
             default: d_imm6_signed = d_imm6_unsigned;
         endcase
         case (d_ext_count)
-            0: d_branch_offset = {{23{branch_word[7]}}, branch_word[7:0], 1'b0};
+            0: d_branch_offset = long_branch ? {{10{first[12]}}, first[12:0], upper[7:0], 1'b0} :
+                                               {{23{branch_word[7]}}, branch_word[7:0], 1'b0};
             1: d_branch_offset = {{10{d_ext_bits[12]}}, d_ext_bits[12:0], branch_word[7:0], 1'b0};
             // Long branches discard the low three bits of the first prefix.
             default: d_branch_offset = {d_ext_bits[25:16], d_ext_bits[12:0], branch_word[7:0], 1'b0};
@@ -436,9 +452,9 @@ module c33_core #(
     wire [31:0] d_target = branch_pc + d_branch_offset;
 
     // PC-relative branches and calls occupy one block of the encoding.
-    wire d_direct = q_branch[0][2] || d_cmp;
-    wire d_unconditional = q_branch[0][1];
-    wire d_delayed = d_cmp ? upper[8] : d_ccross ? q_insn[1][8] : q_branch[0][0];
+    wire d_direct = q_branch[0][2] || high_branch;
+    wire d_unconditional = high_branch ? upper[12:10] == 3'b111 : q_branch[0][1];
+    wire d_delayed = high_branch ? upper[8] : cross_branch ? q_insn[1][8] : q_branch[0][0];
     // Start with backward branches taken. The two counters travel
     // with the fetched word, even when decode consumes it in halves.
     wire [1:0] d_history = branch_pc[1] ? q_history[0][3:2] : q_history[0][1:0];
@@ -457,18 +473,19 @@ module c33_core #(
     wire ret_hit = ret_predicted && &ret_match;
     wire [31:0] return_pc = aligned_pc(d_rdata);
     wire d_ret = q_insn[0][16];
-    wire d_call = q_insn[0][17];
+    wire d_call = long_cross ? q_insn[1][17] :
+                  long_branch ? q_upper[0][17] : q_insn[0][17];
     wire d_ret_pred = d_ret && ras_count != 0;
     wire [31:0] ras_value = ras[ras_top];
-    wire [31:0] d_goal = d_ret ? ras_value : d_ccross ? cross_goal : d_target;
-    wire cross_taken = d_ccross && (q_insn[1][7] ^ q_history[1][1]);
+    wire [31:0] d_goal = d_ret ? ras_value : cross_branch ? cross_goal : d_target;
+    wire cross_taken = cross_branch && (q_branch[1][1] || (cross_high[22] ^ q_history[1][1]));
     wire d_pred_taken = (d_direct && (d_unconditional || d_cond_taken)) || d_ret_pred || cross_taken;
     // These transfers resolve in execute. Without a delay slot the words
     // behind them are never executed, so fetch waits for the target.
     wire d_register_transfer = (d_ret && !d_delayed && !d_ret_pred) || d_serial ||
                                d_op[OP_RETI] || d_op[OP_RETD] || d_op[OP_BRK] || d_op[OP_INT] || d_op[OP_JPR] ||
                                ((d_op[OP_JP] || d_op[OP_CALL]) && d_form[F_R]);
-    wire d_delayed_transfer = ((d_direct || d_ccross) && d_delayed) ||
+    wire d_delayed_transfer = ((d_direct || cross_branch) && d_delayed) ||
                               d_op[OP_JPR_D] || d_op[OP_RET_D] ||
                               ((d_op[OP_JP_D] || d_op[OP_CALL_D]) && d_form[F_R]);
 
@@ -1704,7 +1721,7 @@ module c33_core #(
     // ------------------------------------------------------------------
     wire d_act = d_valid && !q0_done && !take_exc && !x_redir;
     wire d_take = d_act && d_pred_taken;
-    wire slot_queued = q_valid[1] || (WIDE_FETCH && q_two[0] && !d_cmp);
+    wire slot_queued = q_valid[1] || (WIDE_FETCH && q_two[0] && !high_branch);
     // The target follows the delay slot. Issue it once the slot is queued
     // or in flight, and otherwise make it the successor of the slot.
     wire a_linear = a_valid && !a_target;
@@ -1722,7 +1739,7 @@ module c33_core #(
     // A stalled branch can fill all three entries with the branch,
     // slot and anticipated target. Save the successor for the next
     // request as the queue drains.
-    wire slot_in_next = d_delayed && (!q_two[0] || d_cmp);
+    wire slot_in_next = d_delayed && (!q_two[0] || high_branch);
     wire save_successor = a_target && d_take && slot_queued && slot_in_next;
     wire target_match = d_goal == pc_a;
     wire squash_response = take_exc || x_redir || d_stop ||
@@ -1759,7 +1776,7 @@ module c33_core #(
             prev_valid <= lookup_valid && !a_target;
             prev_index <= lookup_index;
             prev_tag <= lookup_tag;
-            update <= !reset && prev_valid && d_act && (d_direct || d_ccross) && accept_early;
+            update <= !reset && prev_valid && d_act && (d_direct || cross_branch) && accept_early;
             index_q <= prev_index;
             entry_q <= {d_pred_taken, prev_tag, d_goal[31:1]};
             if (update)
@@ -1850,7 +1867,9 @@ module c33_core #(
     endfunction
     wire move_pair = PAIR_MOVE && !i_fault && i_rdata[15:8] == 8'h2e &&
                      i_rdata[3:0] == i_upper[3:0] && move_consumer(i_upper);
-    wire [6:0] eligible = {PAIR_MOVE && !i_fault && move_consumer(i_rdata), move_pair,
+    wire branch_pair = PAIR_BRANCH && prefix_lo && !i_fault && i_upper[15:13] == 3'b000 &&
+                       i_upper[12:11] != 0;
+    wire [7:0] eligible = {branch_pair, PAIR_MOVE && !i_fault && move_consumer(i_rdata), move_pair,
                            PAIR_COMPARE && test_lo && (i_rdata[8] || fetched_history[1] == i_rdata[7]),
                            PAIR_COMPARE && cmp_lo && pc_a[1],
                            PAIR_COMPARE && cmp_lo && test_hi,
@@ -1882,8 +1901,8 @@ module c33_core #(
         reg [1:0] next_q;
         always @(posedge clk) begin
             if (d_advance) begin
-                state_q <= d_ccross ? q_history[1][1:0] : d_history;
-                backward <= d_ccross ? q_insn[1][7] : d_branch_offset[31];
+                state_q <= cross_branch ? q_history[1][1:0] : d_history;
+                backward <= cross_branch ? cross_high[22] : d_branch_offset[31];
             end
             update <= !reset && run_fire && x_cls == C_BRANCH && x_direct &&
                       x_insn[12:10] != 3'b111;
@@ -1924,6 +1943,12 @@ module c33_core #(
             (!q_valid[1] || q_two[0] || q_pc[1] != d_pc + 2 || q_insn[1][18]))
             $fatal(1, "nonsequential instruction pair");
     always @(posedge clk) begin
+        if (!reset && d_advance && (long_branch || long_cross) &&
+            (!d_pair || first[15:13] != 3'b110 || !d_form[F_I] ||
+             !(d_cls == C_BRANCH || d_cls == C_CALL) || issue_pc != d_pc + 2 ||
+             (long_cross && d_pred_taken && !d_delayed) ||
+             d_call != (d_cls == C_CALL) || d_delayed != d_insn[8]))
+            $fatal(1, "invalid paired transfer at %08x", d_pc);
         if (!reset && d_advance && take_cmp &&
             (!d_op[OP_CMP] || d_flag != FL_ARITH || d_wr1 || d_pair || d_slot ||
              (d_ccross && d_pred_taken && !d_delayed)))
@@ -2061,15 +2086,15 @@ module c33_core #(
                 v = 0;
             else if (x_redir || d_stop || (d_take && !d_delayed)) begin
                 v = !x_redir || x_redir_keep ? {2'b0, v[0]} : 3'b0;
-                // Keep a stalled taken compare and its branch together.
-                halves = {2'b00, d_take && d_cmp};
+                // Keep a stalled branch with its compare or prefix.
+                halves = {2'b00, d_take && high_branch};
             end else if (d_take && slot_queued) begin
                 v[2] = 0;
-                if ((WIDE_FETCH && halves[0] && !d_cmp) || (d_advance && d_second))
+                if ((WIDE_FETCH && halves[0] && !high_branch) || (d_advance && d_second))
                     v[1] = 0;
-                // A stalled cross-fetch compare still needs both
+                // A stalled pair across fetches still needs both
                 // halves of the next fetch, the branch and its slot.
-                halves[1] = d_ccross;
+                halves[1] = cross_branch;
             end
             if (d_advance && WIDE_FETCH && halves[0] && !take_two) begin
                 halves[0] = 0;
@@ -2100,7 +2125,8 @@ module c33_core #(
             if (d_act) begin
                 q0_goal <= ras_value;
                 if (d_call) begin
-                    ras[ras_top + 4'd1] <= d_pc + (d_delayed ? 32'd4 : 32'd2);
+                    ras[ras_top + 4'd1] <= (long_cross ? q_pc[1] : branch_pc) +
+                                           (d_delayed ? 32'd4 : 32'd2);
                     ras_top <= ras_top + 4'd1;
                     if (!ras_count[4])
                         ras_count <= ras_count + 5'd1;
@@ -2568,7 +2594,7 @@ module c33_core #(
                 x_a <= left_value;
                 x_b <= right_value;
                 x_imm <= d_imm;
-                x_target <= d_ccross ? cross_goal : !d_ret ? d_target : q0_done ? q0_goal : ras_value;
+                x_target <= cross_branch ? cross_goal : !d_ret ? d_target : q0_done ? q0_goal : ras_value;
                 x_cls <= d_cls;
                 x_res <= d_res;
                 x_flag <= d_flag;

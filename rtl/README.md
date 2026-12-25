@@ -88,6 +88,13 @@ privilege checks. Otherwise the compare issues separately so a slot
 fault saves the new flags and restarts at the branch. The slot of a
 paired compare and branch issues separately.
 
+With `PAIR_BRANCH=1`, a single `ext` prefix and a direct branch or
+call can issue together. The branch halfword supplies the PC and
+history index. The return stack skips the slot of a delayed call.
+Across fetches the upper halfword must be a delay slot or the
+predicted fall-through. If a fault restarts the transfer, execution
+resumes at its prefix.
+
 With `PAIR_MOVE=1`, a plain `ld.w rd,rs` followed by an integer
 operation that overwrites `rd` can issue as a pair. This covers add,
 subtract, AND, OR, XOR, shifts and rotates. Decode reads the move's
