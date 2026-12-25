@@ -1,16 +1,16 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 /*
  * memset, memcpy and memmove. With the MMU, the KV260 caches favor
- * 16-byte groups of stores and a branch once per 64-byte line. Without
- * the MMU the routines run from A0 RAM on the WikiReader.
+ * groups of 32 consecutive 16-byte line operations. Without the MMU
+ * the routines run from A0 RAM on the WikiReader.
  *
  * lib/string.c moves one byte per pass: four or five instructions a byte and
  * a separate SDRAM access for each.  Page clearing, copy_{to,from}_user and
  * the initramfs unpack all come through here.
  *
- * Loads and stores share the SDRAM controller's one data row, so a copy that
- * alternates them opens a row for every access, at about 6.6 cycles a byte
- * on the device.  The aligned copy therefore moves eight words at a time:
+ * On the WikiReader, loads and stores share one SDRAM row. Alternating
+ * them opens a row for every access, at about 6.6 cycles a byte on the
+ * device. The aligned copy therefore moves eight words at a time,
  * eight loads, then eight stores, two row changes for 32 bytes, 4.0 cycles
  * a byte in the memory benchmark on the device.  That loop is 36 bytes,
  * longer than the fetch queue holds, so all three functions run from A0
@@ -34,12 +34,72 @@
 /* void *memset(void *s, int c, size_t n) */
 SYM_FUNC_START(memset)
 	ld.w	%r4,%r6
+#ifdef CONFIG_MMU
+	cmp	%r8,4
+	jrult	.Lset_bytes
+	xand	%r7,0xff
+	jreq.d	.Lset_word_test
+	ld.w	%r9,%r6
+	xld.w	%r10,0x01010101
+	mlt.w	%r7,%r10
+	ld.w	%r7,%alr
+.Lset_word_test:
+	and	%r9,15
+	jreq	.Lset_aligned
+/* Peel at most three bytes and three words. The negative
+ * distance reaches zero exactly at each boundary. */
+	and	%r9,3
+	jreq	.Lset_word
+	sub	%r9,4
+	add	%r8,%r9
+1:	ld.b	[%r6]+,%r7
+	add	%r9,1
+	jrne	1b
+.Lset_word:
+	cmp	%r8,16
+	jrult	.Lset_tail
+	ld.w	%r9,%r6
+	and	%r9,15
+	jreq	.Lset_aligned
+	sub	%r9,16
+	add	%r8,%r9
+1:	ld.w	[%r6]+,%r7
+	add	%r9,4
+	jrne	1b
+.Lset_aligned:
+	xcmp	%r8,32
+	jrult	.Lset_small
+	c33_rsr	10, C33_SREG_CPUID
+	xand	%r10,C33_CPUID_FILL
+	jreq	.Lset_scalar
+/* %r9 starts at zero. Keep the end in %r5 and the tail in %r8. */
+	ld.w	%r5,%r8
+	and	%r8,15
+	sub	%r5,%r8
+	sub	%r9,%r5
+	c33_line_entry %r9, add, %r5, %r6
+1:	.rept	32
+	c33_fill 6, 7
+	.endr
+	cmp	%r6,%r5
+	jrne	1b
+	cmp	%r8,0
+	jrne	.Lset_tail
+	ret
+.Lset_small:
+	cmp	%r8,16
+	jrult	.Lset_tail
+1:	.rept	4
+	ld.w	[%r6]+,%r7
+	.endr
+	sub	%r8,16
+	jreq	3f
+	cmp	%r8,16
+	jruge	1b
+#else
 	cmp	%r8,8
 	jrult	.Lset_bytes		/* the byte store truncates c */
 	xand	%r7,0xff
-#ifdef CONFIG_MMU
-	jreq	.Lset_align		/* already a word of zeros */
-#endif
 	ld.w	%r9,%r7			/* c in every byte of a word */
 	xsll	%r9,8
 	or	%r7,%r9
@@ -54,54 +114,6 @@ SYM_FUNC_START(memset)
 	sub	%r8,1
 	jp	.Lset_align
 .Lset_aligned:				/* at least five bytes are left */
-#ifdef CONFIG_MMU
-	xcmp	%r8,64
-	jrult	.Lset_small
-	c33_rsr	10, C33_SREG_CPUID
-	xand	%r10,C33_CPUID_FILL
-	jreq	.Lset_scalar
-/* Reach a line boundary with at most three more word stores. */
-	ld.w	%r9,%r6
-	and	%r9,15
-	jreq	.Lset_lines
-1:	ld.w	[%r6]+,%r7
-	sub	%r8,4
-	add	%r9,4
-	cmp	%r9,16
-	jrne	1b
-	xcmp	%r8,64
-	jrult	.Lset_small
-.Lset_lines:
-	ld.w	%r5,%r8
-	xand	%r8,63
-	sub	%r5,%r8
-	add	%r5,%r6
-	.balign	4
-1:
-	.rept 4
-	c33_fill 6, 7
-	.endr
-	cmp	%r6,%r5
-	jrne	1b
-	cmp	%r8,0
-	jreq	3f
-	jp	.Lset_small
-.Lset_scalar:
-	ld.w	%r5,%r8
-	xand	%r8,63
-	sub	%r5,%r8
-	xld.w	%r14,64
-	.balign	4
-1:
-	.rept 16
-	ld.w	[%r6]+,%r7
-	.endr
-	sub	%r5,%r14
-	jrne	1b
-	cmp	%r8,0
-	jreq	3f
-.Lset_small:
-#endif
 	ld.w	%r5,%r8
 	and	%r5,15			/* what the 16-byte blocks leave */
 	sub	%r8,%r5
@@ -115,6 +127,8 @@ SYM_FUNC_START(memset)
 	jrne	1b
 .Lset_words:
 	ld.w	%r8,%r5
+#endif
+.Lset_tail:
 	cmp	%r8,4
 	jrult	.Lset_bytes
 2:	ld.w	[%r6]+,%r7
@@ -128,6 +142,25 @@ SYM_FUNC_START(memset)
 	sub	%r8,1
 	jrne	4b
 3:	ret
+#ifdef CONFIG_MMU
+.Lset_scalar:
+	xcmp	%r8,64
+	jrult	.Lset_small
+	ld.w	%r5,%r8
+	xand	%r8,63
+	sub	%r5,%r8
+	xld.w	%r14,64
+	.balign	4
+1:
+	.rept 16
+	ld.w	[%r6]+,%r7
+	.endr
+	sub	%r5,%r14
+	jrne	1b
+	cmp	%r8,0
+	jreq	3b
+	jp	.Lset_small
+#endif
 SYM_FUNC_END(memset)
 EXPORT_SYMBOL(memset)
 
@@ -152,7 +185,7 @@ SYM_FUNC_START(memcpy)
 	jrne	.Lcpy_unaligned
 .Lcpy_aligned:
 	xcmp	%r8,64
-	xjruge	.Lcpy_large
+	jruge	.Lcpy_large
 /* The scalar loop and line copies also leave at most 63 bytes. */
 .Lcpy_blocks:
 	xcmp	%r8,32
@@ -242,14 +275,6 @@ SYM_FUNC_START(memcpy)
 	jrult	.Lcpy_blocks		/* too short to pay for the setup */
 #else
 .Lcpy_large:
-/* The comparison at .Lcpy_aligned still holds. A single 64-byte
- * copy can skip the feature test and the line alignment loop. */
-	jrne	1f
-	.rept 4
-	c33_copy_group
-	.endr
-	ret
-1:
 	ld.w	%r9,%r6
 	xor	%r9,%r7
 	and	%r9,15
@@ -262,41 +287,37 @@ SYM_FUNC_START(memcpy)
 	ld.w	%r9,%r6
 	and	%r9,15
 	jreq	.Lcpy_lines
+	sub	%r9,16
+	add	%r8,%r9
 1:	ld.w	%r10,[%r7]+
-	sub	%r8,4
-	ld.w	[%r6]+,%r10
 	add	%r9,4
-	cmp	%r9,16
+	ld.w	[%r6]+,%r10
 	jrne	1b
 .Lcpy_lines:
+/* Both alignment loops leave %r9 zero. Track progress with the
+ * source pointer in %r10. The destination stays a fixed distance
+ * ahead or behind until we restore the pointers for the tail. */
+	.macro	c33_copy_lines op
 	ld.w	%r10,%r7
 	sub	%r6,%r7
 	ld.w	%r5,%r8
-	xand	%r8,63
+	and	%r8,15
 	sub	%r5,%r8
-	jreq	.Lcpy_single
-	add	%r5,%r7
-	.balign	4
-1:	.rept 4
-	c33_copy 10, 6
+	sub	%r9,%r5
+	c33_line_entry %r9, add, %r5, %r7
+1:	.rept	32
+	\op	10, 6
 	.endr
 	cmp	%r10,%r5
 	jrne	1b
 	cmp	%r8,0
-	jreq	.Lcpy_done
-.Lcpy_single:
-	cmp	%r8,16
-	jrult	2f
-1:	c33_copy 10, 6
-	sub	%r8,16
-	jreq	.Lcpy_done
-	cmp	%r8,16
-	jruge	1b
+	jrne	2f
+	ret
 2:	ld.w	%r7,%r10
 	add	%r6,%r10
-	xjp	.Lcpy_blocks
-.Lcpy_done:
-	ret
+	.endm
+	c33_copy_lines c33_copy
+	xjp	.Lcpy_pair
 .Lcpy_scalar:
 #endif
 	pushn	%r1			/* %r0 and %r1 hold what the loop cannot */
@@ -433,44 +454,23 @@ SYM_FUNC_START(memcpy)
 	ld.w	%r9,%r6
 	and	%r9,15
 	jreq	2f
+	sub	%r9,16
+	add	%r8,%r9
 	ld.w	%r11,%r7
 	or	%r11,%r6
 	and	%r11,3
 	jrne	1f
 /* Keep word-aligned streams on word accesses at both ends. */
 3:	ld.w	%r10,[%r7]+
-	sub	%r8,4
-	ld.w	[%r6]+,%r10
 	add	%r9,4
-	cmp	%r9,16
+	ld.w	[%r6]+,%r10
 	jrne	3b
 	jp	2f
 1:	ld.ub	%r10,[%r7]+
-	sub	%r8,1
-	ld.b	[%r6]+,%r10
 	add	%r9,1
-	cmp	%r9,16
+	ld.b	[%r6]+,%r10
 	jrne	1b
-2:	ld.w	%r10,%r7
-	sub	%r6,%r7
-	xcmp	%r8,64
-	jrult	.Lany_single
-	.balign	4
-1:	.rept 4
-	c33_copyu 10, 6
-	.endr
-	xsub	%r8,64
-	xcmp	%r8,64
-	jruge	1b
-.Lany_single:
-	cmp	%r8,16
-	jrult	2f
-1:	c33_copyu 10, 6
-	sub	%r8,16
-	cmp	%r8,16
-	jruge	1b
-2:	ld.w	%r7,%r10
-	add	%r6,%r10
+2:	c33_copy_lines c33_copyu
 	ld.w	%r11,%r7
 	and	%r11,3
 	xjreq	.Lcpy_pair

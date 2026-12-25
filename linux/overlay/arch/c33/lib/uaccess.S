@@ -41,10 +41,10 @@ SYM_FUNC_START(__c33_copy_user)
 	xjrne	.Lcopy_any
 .Lcopy_test_word:
 	and	%r9,3
-	jrne	.Lcopy_unaligned
+	xjrne	.Lcopy_unaligned
 .Lcopy_both:
 	cmp	%r4,4
-	jrult	.Lcopy_bytes
+	xjrult	.Lcopy_bytes
 .Lcopy_aligned:
 /* Keep the destination limit in %r4 and the source displacement in %r5.
  * The postincrement of %r6 counts exactly the bytes committed so far. */
@@ -61,15 +61,25 @@ SYM_FUNC_START(__c33_copy_user)
 	c33_rsr	10, C33_SREG_CPUID
 	xand	%r10,C33_CPUID_COPY
 	jreq	.Lcopy_bulk
+/* %r4 is the byte limit and %r6 is line aligned. Form
+ * -bulk in %r8 and the end of the source lines in %r9.
+ * The delay slot changes %r6 into the fixed displacement. */
+	.macro	USER_LINES op, fixup
 	ld.w	%r10,%r7
-	sub	%r6,%r7
-	.balign	4
-.Lcopy_lines:
-	.rept 4
-	USER	.Lline_fault, c33_copy, 10, 6
+	ld.w	%r8,%r4
+	and	%r8,15
+	add	%r8,%r6
+	sub	%r8,%r4
+	ld.w	%r9,%r7
+	sub	%r9,%r8
+	c33_line_entry %r8, sub, %r6, %r7
+1:	.rept	32
+	USER	\fixup, \op, 10, 6
 	.endr
-	sub	%r8,1
-	jrne	.Lcopy_lines
+	cmp	%r10,%r9
+	jrne	1b
+	.endm
+	USER_LINES c33_copy, .Lline_fault
 	ld.w	%r7,%r10
 	add	%r6,%r10
 	jp	.Lcopy_tail
@@ -141,7 +151,7 @@ SYM_FUNC_START(__c33_copy_user)
 	ld.w	%r8,%r4
 	ld.w	%r9,%r7
 	and	%r9,3
-	jreq	.Lcopy_aligned
+	xjreq	.Lcopy_aligned
 
 /* Different offsets. Peel four more bytes so rounding the source down
  * can't read before the requested range. The initial 27 bytes cover at
@@ -244,26 +254,8 @@ SYM_FUNC_START(__c33_copy_user)
 	add	%r9,1
 	cmp	%r9,16
 	jrne	1b
-2:	ld.w	%r10,%r7
-	ld.w	%r8,%r4
-	add	%r4,%r6
-	sub	%r6,%r7
-	xcmp	%r8,64
-	jrult	.Lany_single
-	.balign	4
-1:	.rept 4
-	USER	.Lany_rest, c33_copyu, 10, 6
-	.endr
-	xsub	%r8,64
-	xcmp	%r8,64
-	jruge	1b
-.Lany_single:
-	cmp	%r8,16
-	jrult	.Lany_rest
-1:	USER	.Lany_rest, c33_copyu, 10, 6
-	sub	%r8,16
-	cmp	%r8,16
-	jruge	1b
+2:	add	%r4,%r6
+	USER_LINES c33_copyu, .Lany_rest
 /* The source base advances only for complete lines. If the second
  * page was inaccessible, retry from the first byte of this line so
  * the caller gets the whole accessible prefix and an exact residual. */
@@ -300,25 +292,29 @@ SYM_FUNC_START(__c33_clear_user)
 	ld.w	%r10,%r6
 	and	%r10,15
 	jreq	.Lclear_lines
+	sub	%r10,16
 1:	USER	.Lclear_rest, ld.w, [%r6]+,%r9
 	add	%r10,4
-	cmp	%r10,16
 	jrne	1b
-	ld.w	%r7,%r4
-	sub	%r7,%r6
-	xsrl	%r7,6
-	cmp	%r7,0
-	jreq	.Lclear_tail
-/* A line fits in one page. A failed fill leaves %r6 at the first
- * uncleared byte for the same fixup as a failed word store. */
-	.balign	4
+/* %r10 starts at zero. Subtract the negative byte count to
+ * find the end of the whole lines. A failed fill leaves %r6 at
+ * the first uncleared byte for the common fixup. */
 .Lclear_lines:
-	.rept 4
+	ld.w	%r7,%r4
+	and	%r7,15
+	add	%r7,%r6
+	sub	%r7,%r4
+	sub	%r10,%r7
+	c33_line_entry %r7, add, %r10, %r6
+1:	.rept	32
 	USER	.Lclear_rest, c33_fill, 6, 9
 	.endr
-	sub	%r7,1
-	jrne	.Lclear_lines
-	jp	.Lclear_tail
+	cmp	%r6,%r10
+	jrne	1b
+	cmp	%r6,%r4
+	jrne	.Lclear_tail
+	ld.w	%r4,0
+	ret
 	.balign	4
 .Lclear_bulk:
 	.rept 16

@@ -249,6 +249,26 @@ also depends on size. With a one-byte user offset and 128-byte calls,
 pread took 2.81 ms before and 2.75 ms after, and pwrite took 3.86 ms
 before and 3.64 ms after.
 
+### Longer groups of line operations in the kernel
+
+The next comparison uses the split 128 KiB instruction and data caches
+at `adbc4c86`, with Verilator simulating a fixed 190 MHz. Both kernels
+can use `copyu.w`. Only the kernel changed between runs. The new code
+jumps into a group of 32 line operations, so even partial groups share
+the same loop. Times are guest microseconds per batch.
+
+| 4096-byte transfers | Calls | Before | 32-line groups |
+| --- | ---: | ---: | ---: |
+| /dev/zero | 32 | 167.98 | 149.90 |
+| Pipe round trips | 32 | 554.57 | 523.67 |
+| Pipe round trips, user +1 | 32 | 638.70 | 540.95 |
+| pread, user +1, file +0 | 8 | 102.13 | 90.62 |
+| pwrite, user +1, file +0 | 8 | 127.47 | 116.07 |
+
+Small calls got slightly slower. With the same one-byte user offset,
+256 calls of 128 bytes took 2.080 ms before and 2.113 ms after for
+pread, and 2.834 ms before and 2.849 ms after for pwrite.
+
 ## Comparisons
 
 Build `compare-bench.c` the same way. It compares equal buffers, totaling

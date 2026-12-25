@@ -97,6 +97,19 @@
 	.endif
 	.short	0x0300 | ((\rb) << 4) | (\rd)
 	.endm
+
+	/* Enter a group of 32 two-byte line instructions at the right
+	 * offset for its first pass. skip holds the negative number of
+	 * bytes in whole lines, with at least one line left. Each 16
+	 * bytes skips two bytes of code modulo 64. The jump and its
+	 * one-word delay slot account for four more bytes. */
+	.macro	c33_line_entry skip, op, dst, src
+	xsrl	\skip,3
+	xand	\skip,62
+	add	\skip,4
+	jpr.d	\skip
+	\op	\dst,\src
+	.endm
 #else
 #include <linux/stringify.h>
 

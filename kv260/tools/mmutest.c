@@ -243,6 +243,44 @@ static void test_short_copies(int fd, unsigned char *end)
 	check("short writes with independent file and user offsets", writes);
 }
 
+/* The kernel jumps into a group of 32 line operations based on the
+ * length. Vary the inaccessible suffix so each instruction in the
+ * group faults once. Offset 1 also puts the source of a copyu.w
+ * across the guard page when writing the file. */
+static void test_line_faults(int fd, unsigned char *end)
+{
+	enum { LINE = 16, GROUP = 32 * LINE, PREFIX = GROUP + 2 * LINE };
+	unsigned char data[PREFIX + 2], *p = end - PREFIX;
+	int zero = open("/dev/zero", O_RDONLY);
+	int reads = 1, writes = 1, clears = zero >= 0;
+
+	for (int extra = LINE; extra <= GROUP; extra += LINE) {
+		for (int off = 0; off <= 1; off++) {
+			off_t pos = PAGE + LINE + off;
+
+			memset(p - 1, 0x55, PREFIX + 1);
+			reads &= pread(fd, p, PREFIX + extra, off) == PREFIX &&
+				 is_pattern(p, PREFIX, off) && p[-1] == 0x55;
+
+			memset(data, 0xaa, sizeof(data));
+			writes &= pwrite(fd, data, sizeof(data), pos - 1) == sizeof(data) &&
+				  pwrite(fd, p, PREFIX + extra, pos) == PREFIX &&
+				  pread(fd, data, sizeof(data), pos - 1) == sizeof(data) &&
+				  is_pattern(data + 1, PREFIX, off) &&
+				  data[0] == 0xaa && data[PREFIX + 1] == 0xaa;
+		}
+		memset(p, 0xaa, PREFIX);
+		clears &= read(zero, p, PREFIX + extra) == PREFIX && p[-1] == 0x55;
+		for (int i = 0; i < PREFIX; i++)
+			clears &= p[i] == 0;
+	}
+	check("reads faulting at every line of a copy group", reads);
+	check("writes faulting at every line of a copy group", writes);
+	check("/dev/zero reads faulting at every line of a fill group", clears);
+	if (zero >= 0)
+		close(zero);
+}
+
 static void test_user_copies(int fd)
 {
 	unsigned char *fresh, *cow, *edge;
@@ -283,6 +321,7 @@ static void test_user_copies(int fd)
 	      syscall(SYS_futex, edge + PAGE, FUTEX_WAIT, 0, NULL, NULL, 0) == -1 &&
 	      errno == EFAULT);
 	test_short_copies(fd, edge + PAGE);
+	test_line_faults(fd, edge + PAGE);
 	munmap(edge, PAGE);
 	munmap(cow, PAGE);
 	munmap(fresh, 2 * PAGE);
