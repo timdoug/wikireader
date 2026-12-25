@@ -187,6 +187,11 @@ the UltraRAM. The design met timing at 190 MHz with 0.056 ns of setup
 slack and 0.002 ns of hold slack. Future additions have plenty of logic
 available, but they'll need to fit the timing and memory bandwidth budget.
 
+The [CPU performance notes](PERFORMANCE.md) track the newer core's
+second execution lane, branch prediction and cache changes. They list
+simulator measurements and routed FPGA builds separately from the
+deployed desktop.
+
 ## Where we are today
 
 The board starts a networked Linux desktop with persistent storage, USB
