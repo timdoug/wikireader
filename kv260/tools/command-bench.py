@@ -18,13 +18,27 @@ HERE = Path(__file__).resolve().parent
 COMMANDS = ["echo BEGIN", "gzip -dc /text.gz | wc -c", "echo SORT",
             "gzip -dc /text.gz | sort | wc -l", "echo DILLO", "dillo --version", "echo END"]
 
+# Hush can reap another finished job during "wait $pid". Wait for the
+# group and require one success marker from each decompressor instead.
+PARALLEL = """#!/bin/sh
+echo PARALLEL
+for i in 1 2 3 4
+do
+    (gzip -dc /text.gz > /dev/null && echo UNPACKED) &
+done
+wait
+echo COMPLETE
+"""
 
-def report(profile, text):
+
+def report(profile, text, parallel=False):
     with profile.open() as f:
         rows = list(csv.DictReader(f, delimiter="\t", quoting=csv.QUOTE_NONE))
     # Match output lines exactly. The shell also echoes the commands.
     markers = ["boot", "BEGIN", str(len(text)), "SORT", str(text.count(b"\n")),
                "DILLO", "END", "power off"]
+    if parallel:
+        markers[-1:-1] = ["PARALLEL", *["UNPACKED"] * 4, "COMPLETE"]
     seen = []
     version = None
     for row in rows:
@@ -39,9 +53,12 @@ def report(profile, text):
     if not version:
         raise ValueError("missing Dillo version")
     print(f"Checked {len(text):,} bytes, {markers[4]} sorted lines and {version}")
-    print(f"{'interval':15} {'clocks':>13} {'words':>13} {'pairs':>13}")
-    for name, i, j in [("boot to shell", 0, 1), ("gunzip", 1, 2), ("sort", 3, 4),
-                       ("Dillo version", 5, 6), ("BEGIN to END", 1, 6), ("whole run", 0, 7)]:
+    print(f"{'interval':15} {'clocks':>13} {'CPU0 words':>13} {'CPU0 pairs':>13}")
+    intervals = [("boot to shell", 0, 1), ("gunzip", 1, 2), ("sort", 3, 4),
+                 ("Dillo version", 5, 6), ("BEGIN to END", 1, 6)]
+    if parallel:
+        intervals.append(("4 gunzips", 7, -2))
+    for name, i, j in [*intervals, ("whole run", 0, -1)]:
         cycles, retired, pairs = (int(seen[j][k]) - int(seen[i][k])
                                   for k in ("clocks", "retired", "paired"))
         print(f"{name:15} {cycles:13,} {retired + pairs:13,} {pairs:13,}")
@@ -50,6 +67,8 @@ def report(profile, text):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--profile", required=True, type=Path, help="output counter TSV")
+    parser.add_argument("--parallel", action="store_true",
+                        help="also time four concurrent decompressions of the same text")
     parser.add_argument("--text", type=Path, default=HERE.parent / "README.md")
     parser.add_argument("--report-only", action="store_true", help="read an existing TSV")
     args, guest = parser.parse_known_args()
@@ -65,16 +84,22 @@ def main():
                 init.write_text("::sysinit:/etc/init.d/rcS\nttyEP0::respawn:-/bin/sh\n")
                 corpus = Path(work) / "text.gz"
                 corpus.write_bytes(gzip.compress(text, compresslevel=9, mtime=0))
+                commands = COMMANDS.copy()
+                if args.parallel:
+                    script = Path(work) / "parallel"
+                    script.write_text(PARALLEL)
+                    guest.extend(["--install", f"{script}:/parallel"])
+                    commands.append("sh /parallel")
                 command = [sys.executable, HERE / "guest-run.py",
                            "--emulator", HERE.parent / "build/linux-test",
                            "--mapped", "--write-through", "--core-time", "--ram", "256", *guest,
                            "--fast-poweroff", "--install", f"{init}:/etc/inittab",
-                           "--install", f"{corpus}:/text.gz", *COMMANDS]
+                           "--install", f"{corpus}:/text.gz", *commands]
                 env = dict(os.environ, LINUX_TEST_PROFILE=str(args.profile.resolve()))
                 status = subprocess.run(command, env=env).returncode
                 if status:
                     return status
-        report(args.profile, text)
+        report(args.profile, text, args.parallel)
     except (OSError, KeyError, ValueError) as e:
         parser.error(str(e))
     return 0
