@@ -248,6 +248,30 @@ total. Pairing saved 1.78% in the first pipeline and cost 0.43% in
 the pipeline with `sort`. The core issued 1,296,257 more pairs but also
 spent 318,793 more clocks with an empty fetch queue.
 
+### Combined four-way cache, allocator and branch pairing
+
+The build through `8540879a` met timing at **165 MHz**. Vivado routed
+all 41,499 nets with +0.088 ns setup slack and +0.011 ns hold slack.
+It used 19,742 LUTs, 8,539 registers, 131.5 block RAM tiles, 64 UltraRAMs
+and 30 DSPs. At 170 MHz the same RTL missed setup by 0.119 ns.
+
+| Linux command mix in Verilator | Clocks | Guest time |
+| --- | ---: | ---: |
+| Previous direct-mapped build at 170 MHz | 34,352,569 | 202.07 ms |
+| Combined build at 165 MHz | 33,252,029 | 201.53 ms |
+| Combined model at 170 MHz, missed FPGA timing | 33,252,279 | 195.60 ms |
+
+The combined build needed 3.2% fewer clocks, but the lower frequency
+left the elapsed times within 0.3% of each other. That's too close
+to claim a noticeable improvement in this workload. The
+[allocation tests](../linux/musl/bench/README.md#allocator) show where
+the software savings are larger.
+
+Both simulated clocks passed all 81 Linux MMU checks with the 60 MHz
+timer. The 170 MHz simulation also passed the 1080p desktop test with
+the same Dillo pixel hash, `d9a8f2c0`. These are offline results.
+The board hasn't run this build.
+
 ## Copying 32-bit windows to the RGB565 desktop
 
 The `copy565.w` extension in `7dfbd5e0` repurposes the two source lines
