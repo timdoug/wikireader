@@ -170,6 +170,49 @@ The row benchmark measures both copies needed for a window update.
 It doesn't include input handling, painting the application or waiting
 for scanout. Those costs need a separate desktop run.
 
+## Branches, translation and the command mix
+
+The core through `dadf682d` pairs more ordered comparisons and masks
+with branches, including taken branches that cross a fetch boundary.
+The hybrid predictor uses three-bit counters. Data translation hints
+spread power-of-two page strides over more slots. For example, comparing
+two 64 KiB ranges spaced 16 MiB apart in `tlb-bench` fell from 1,669 µs
+to 357–358 µs at a common 175 MHz in Verilator.
+
+Vivado routed this core at **170 MHz** with 18,593 LUTs, 8,165 registers,
+115.5 block RAM tiles and 64 UltraRAMs. Final slack was +0.069 ns setup
+and +0.005 ns hold. This version still uses the direct-mapped instruction
+cache. With the kernel through `1f834e04`, musl through `7ea53a1b` and
+BusyBox through `23e1ab38`, the same command mix took 34,352,569 clocks
+in the 170 MHz model. That's 202.07 ms, down 36.8% from 319.79 ms on
+the original 190 MHz model. This comparison includes software changes.
+
+In an isolated 175 MHz comparison, caching bit masks in the unused
+space in each Huffman entry brought BusyBox gunzip from 22.26 and
+22.07 ms in the surrounding control runs to 21.09 ms. The table entries
+remain eight bytes and BusyBox text grew by 40 bytes. The
+[loader results](../linux/musl/bench/README.md) measure process startup
+separately.
+
+### Four-way instruction cache
+
+These two 175 MHz simulations use identical guest software, including
+BusyBox through `2ceaa767`, and the same core at `c3302d40`. The second
+run adds the cache changes from `5ba1619f`. Both instruction caches hold
+128 KiB. The four-way version checks all tags but predicts the data
+bank, so a bad guess can cost a retry even on a hit.
+
+| Command mix, BEGIN through END | Direct-mapped | Four-way |
+| --- | ---: | ---: |
+| Clocks | 34,739,801 | 34,002,606 |
+| Empty fetch queue clocks | 2,598,531 | 2,027,028 |
+| L2 reads | 403,492 | 312,386 |
+| L2 misses | 50,377 | 49,898 |
+
+The four-way cache saved about 2.1% of the clocks and 22.6% of the L2
+reads in this pair. Most of the avoided reads would have hit in L2.
+The 175 MHz setting here specifies the simulator clock.
+
 ## Copying 32-bit windows to the RGB565 desktop
 
 The `copy565.w` extension in `7dfbd5e0` repurposes the two source lines
