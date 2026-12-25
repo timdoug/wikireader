@@ -1,0 +1,97 @@
+Subject: [PATCH] gunzip: use crc32.w on C33 cores that advertise it
+
+Check AT_HWCAP once per member. On capable cores, fold complete
+words from the aligned output window and handle the trailing bytes
+without allocating a CRC table. Older processors keep the existing
+table and byte loop.
+
+On the 175 MHz Verilated KV260, gzip -dc | wc -c on the 150714-byte
+command benchmark took 8,241,416 clocks instead of 9,468,597. The
+stripped BusyBox gained 166 bytes of text and four bytes of data.
+
+diff --git a/archival/libarchive/decompress_gunzip.c b/archival/libarchive/decompress_gunzip.c
+--- a/archival/libarchive/decompress_gunzip.c
++++ b/archival/libarchive/decompress_gunzip.c
+@@ -34,6 +34,12 @@
+  */
+ #include "libbb.h"
+ #include "bb_archive.h"
++#ifdef __c33mmu__
++# include <sys/auxv.h>
++# ifndef HWCAP_C33_CRC32
++#  define HWCAP_C33_CRC32 256
++# endif
++#endif
+ 
+ typedef struct huft_t {
+ 	unsigned char e;	/* number of extra bits or operation */
+@@ -962,10 +968,54 @@
+ 	}
+ }
+ 
++#ifdef __c33mmu__
++static ALWAYS_INLINE uint32_t c33_crc_word(uint32_t crc, uint32_t word)
++{
++	register uint32_t c __asm__("r6") = crc;
++	register uint32_t w __asm__("r14") = word;
++	__asm__(".short 0x01e6" : "+r" (c) : "r" (w));
++	return c;
++}
++
++/* The output window starts at a fresh xmalloc allocation. */
++static uint32_t c33_crc_window(uint32_t crc, const unsigned char *buf, unsigned n)
++{
++	typedef uint32_t alias32 __attribute__((__may_alias__));
++	const alias32 *p = (const alias32 *)buf;
++
++	while (n >= 16) {
++		crc = c33_crc_word(crc, *p++);
++		crc = c33_crc_word(crc, *p++);
++		crc = c33_crc_word(crc, *p++);
++		crc = c33_crc_word(crc, *p++);
++		n -= 16;
++	}
++	while (n >= 4) {
++		crc = c33_crc_word(crc, *p++);
++		n -= 4;
++	}
++	/* Up to three bytes at the end of a member. */
++	buf = (const unsigned char *)p;
++	while (n--) {
++		unsigned b;
++		crc ^= *buf++;
++		for (b = 0; b < 8; b++)
++			crc = (crc >> 1) ^ ((crc & 1) ? 0xedb88320u : 0);
++	}
++	return crc;
++}
++#endif
++
+ /* Two callsites, both in inflate_get_next_window */
+ static void calculate_gunzip_crc(STATE_PARAM_ONLY)
+ {
+-	gunzip_crc = crc32_block_endian0(gunzip_crc, gunzip_window, gunzip_outbuf_count, gunzip_crc_table);
++#ifdef __c33mmu__
++	if (!gunzip_crc_table)
++		gunzip_crc = c33_crc_window(gunzip_crc, gunzip_window, gunzip_outbuf_count);
++	else
++#endif
++		gunzip_crc = crc32_block_endian0(gunzip_crc, gunzip_window,
++				gunzip_outbuf_count, gunzip_crc_table);
+ 	gunzip_bytes_out += gunzip_outbuf_count;
+ }
+ 
+@@ -1030,7 +1080,12 @@
+ 	gunzip_bb = 0;
+ 
+ 	/* Create the crc table */
+-	gunzip_crc_table = crc32_new_table_le();
++#ifdef __c33mmu__
++	if (getauxval(AT_HWCAP) & HWCAP_C33_CRC32)
++		gunzip_crc_table = NULL;
++	else
++#endif
++		gunzip_crc_table = crc32_new_table_le();
+ 	gunzip_crc = ~0;
+ 
+ 	error_msg = "corrupted data";
