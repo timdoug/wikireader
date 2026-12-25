@@ -56,7 +56,7 @@ Aliasing and concurrent reads of an old value can cost a redirect.
 Execute still determines the outcome.
 
 `EARLY_TARGET=1` lets the KV260 request a likely target a clock before
-the branch reaches decode. A 2,048-entry table in block RAM remembers
+the branch reaches decode. A 2,048-entry table in distributed RAM remembers
 where decode redirected two cycles after a given PC. If decode was
 empty, the lookup uses the fetch PC instead. The synchronous read
 takes one cycle and the speculative instruction fetch takes another.
@@ -107,6 +107,13 @@ compare finishes. On a miss the core discards the wrong-path instruction
 before it can commit, or keeps a delay slot and corrects its destination.
 Compares in delay slots and extended register forms that change the
 left operand still wait for the register write.
+
+The two halves of a fetch have separate target adders. Decode selects
+the address after it knows whether the upper half belongs to a pair.
+The core also checks the sign bits of a late compare directly for
+signed ordering. An immediately dependent `adc` or `sbc` waits for
+the registered carry to avoid two consecutive carry chains in one
+clock. This includes an arithmetic instruction in a delay slot.
 
 With `PAIR_BRANCH=1`, a single `ext` prefix and a direct branch or
 call can issue together. The branch halfword supplies the PC and

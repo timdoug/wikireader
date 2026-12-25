@@ -274,7 +274,8 @@ module c33_core #(
     reg a_single, retry_single;
     reg q0_done, q0_pred;
 
-    wire x_redir, x_redir_keep, take_exc, d_advance;
+    wire x_redir, x_redir_keep, take_exc;
+    (* max_fanout = 64 *) wire d_advance;
     wire [31:0] x_redir_target;
 
     // ------------------------------------------------------------------
@@ -321,7 +322,10 @@ module c33_core #(
     wire d_ccross = PAIR_COMPARE && ext_mode && WIDE_FETCH && !q_two[0] && q_two[1] &&
                     q_eligible[0][3] && q_eligible[1][4] && !d_slot && d_ext_count == 0;
     wire cross_branch = d_ccross || long_cross;
-    wire [22:0] cross_high = long_cross ? {{10{q_insn[0][12]}}, q_insn[0][12:0]} :
+    // Only a prefix or a compare can pair across fetches. Form
+    // the displacement before checking whether the pair can issue.
+    wire prefix_head = q_insn[0][15:13] == 3'b110;
+    wire [22:0] cross_high = prefix_head ? {{10{q_insn[0][12]}}, q_insn[0][12:0]} :
                                           {23{q_insn[1][7]}};
     wire [31:0] cross_goal = q_pc[1] + {cross_high, q_insn[1][7:0], 1'b0};
     // A plain register move changes only its destination. A following
@@ -456,7 +460,6 @@ module c33_core #(
     // A fused compare or prefix places the branch in the high
     // half. Use its PC for history, displacement and return address.
     wire high_branch = d_cmp || long_branch;
-    wire [15:0] branch_word = high_branch ? upper : first;
     wire [31:0] branch_pc = {d_pc[31:2], d_pc[1] || high_branch, 1'b0};
     reg [31:0] d_imm6_signed, d_branch_offset;
     always @* begin
@@ -466,14 +469,28 @@ module c33_core #(
             default: d_imm6_signed = d_imm6_unsigned;
         endcase
         case (d_ext_count)
-            0: d_branch_offset = long_branch ? {{10{first[12]}}, first[12:0], upper[7:0], 1'b0} :
-                                               {{23{branch_word[7]}}, branch_word[7:0], 1'b0};
-            1: d_branch_offset = {{10{d_ext_bits[12]}}, d_ext_bits[12:0], branch_word[7:0], 1'b0};
+            0: d_branch_offset = {{23{first[7]}}, first[7:0], 1'b0};
+            1: d_branch_offset = {{10{d_ext_bits[12]}}, d_ext_bits[12:0], first[7:0], 1'b0};
             // Long branches discard the low three bits of the first prefix.
-            default: d_branch_offset = {d_ext_bits[25:16], d_ext_bits[12:0], branch_word[7:0], 1'b0};
+            default: d_branch_offset = {d_ext_bits[25:16], d_ext_bits[12:0], first[7:0], 1'b0};
         endcase
     end
-    wire [31:0] d_target = branch_pc + d_branch_offset;
+    // Add both branch targets while decode checks the delay
+    // slot and pairing rules. Only the choice needs those tests.
+    wire [31:0] high_offset = prefix_head ? {{10{first[12]}}, first[12:0], upper[7:0], 1'b0} :
+                                          {{23{upper[7]}}, upper[7:0], 1'b0};
+    wire [31:0] high_goal = {d_pc[31:2], 2'b10} + high_offset;
+    wire [31:0] low_goal = d_pc + d_branch_offset;
+    wire [31:0] d_target = high_branch ? high_goal : low_goal;
+    wire d_backward = high_branch ? high_offset[31] : d_branch_offset[31];
+`ifdef VERILATOR
+    always @(posedge clk) begin
+        if (!reset && d_advance &&
+            ((high_branch && (d_pc[1] || prefix_head != long_branch || d_ext_count != 0)) ||
+             (cross_branch && prefix_head != long_cross)))
+            $fatal(1, "invalid early target operands at %08x", d_pc);
+    end
+`endif
 
     // PC-relative branches and calls occupy one block of the encoding.
     wire d_direct = q_branch[0][2] || high_branch;
@@ -482,7 +499,7 @@ module c33_core #(
     // Start with backward branches taken. The two counters travel
     // with the fetched word, even when decode consumes it in halves.
     wire [1:0] d_history = branch_pc[1] ? q_history[0][3:2] : q_history[0][1:0];
-    wire d_cond_taken = d_branch_offset[31] ^ (BRANCH_HISTORY && d_history[1]);
+    wire d_cond_taken = d_backward ^ (BRANCH_HISTORY && d_history[1]);
     // A return is predicted from a stack of the return addresses of the
     // calls decode has seen. Execute compares the prediction with the
     // loaded address.
@@ -501,7 +518,10 @@ module c33_core #(
                   long_branch ? q_upper[0][17] : q_insn[0][17];
     wire d_ret_pred = d_ret && ras_count != 0;
     wire [31:0] ras_value = ras[ras_top];
-    wire [31:0] d_goal = d_ret ? ras_value : cross_branch ? cross_goal : d_target;
+    wire [31:0] d_goal = ({32{d_ret}} & ras_value) |
+                         ({32{!d_ret && cross_branch}} & cross_goal) |
+                         ({32{!d_ret && !cross_branch && high_branch}} & high_goal) |
+                         ({32{!d_ret && !cross_branch && !high_branch}} & low_goal);
     wire cross_taken = cross_branch && (q_branch[1][1] || (cross_high[22] ^ q_history[1][1]));
     wire d_pred_taken = (d_direct && (d_unconditional || d_cond_taken)) || d_ret_pred || cross_taken;
     // These transfers resolve in execute. Without a delay slot the words
@@ -752,7 +772,10 @@ module c33_core #(
     // ------------------------------------------------------------------
     wire [31:0] alu_lhs = x_lhs_b ? x_b : x_a;
     wire [31:0] alu_rhs = x_rhs_imm ? x_imm : x_b;
-    wire carry_in = x_carry && psr[C];
+    // Use the registered carry for ADC and SBC. When a compare
+    // overlaps a load, give it one clock to retire that bit before
+    // a second carry chain needs it.
+    wire carry_in = x_carry && psr_q[C];
     // Subtraction reuses the carry chain and reports a borrow in PSR.C.
     wire [31:0] arithmetic_rhs = alu_rhs ^ {32{x_sub}};
     wire [32:0] arithmetic_result = {1'b0, alu_lhs} + {1'b0, arithmetic_rhs} +
@@ -880,22 +903,37 @@ module c33_core #(
     wire signed [42:0] mul_partial = mul_lhs * mul_chunk;
     wire [63:0] mul_result = ITERATIVE_MULTIPLY ? mul_acc : mul_q;
 
-    reg condition_met;
+    // Use the input signs when they differ. Otherwise the
+    // subtraction's sign already gives the signed ordering.
+    wire signed_less = late_cmp ? (late_a[31] != late_b[31] ? late_a[31] : late_diff[31]) :
+                                  psr_q[N] != psr_q[V];
+    wire unsigned_less = psr[C];
+    wire less = x_insn[12] ? unsigned_less : signed_less;
+    wire equal_counts = x_insn[10] == x_insn[9];
+    wire ordered = (less || (equal_counts && psr[Z])) == x_insn[10];
+    wire condition_met = x_insn[12:11] == 3 ? x_insn[10] || (psr[Z] ^ x_insn[9]) :
+                         x_insn[12:11] == 0 || ordered;
+`ifdef VERILATOR
+    reg reference_condition;
     always @* begin
         case (x_insn[12:9])
-            4:  condition_met = !psr[Z] && psr[N] == psr[V];
-            5:  condition_met = psr[N] == psr[V];
-            6:  condition_met = psr[N] != psr[V];
-            7:  condition_met = psr[Z] || psr[N] != psr[V];
-            8:  condition_met = !psr[C] && !psr[Z];
-            9:  condition_met = !psr[C];
-            10: condition_met = psr[C];
-            11: condition_met = psr[C] || psr[Z];
-            12: condition_met = psr[Z];
-            13: condition_met = !psr[Z];
-            default: condition_met = 1'b1;
+            4:  reference_condition = !psr[Z] && psr[N] == psr[V];
+            5:  reference_condition = psr[N] == psr[V];
+            6:  reference_condition = psr[N] != psr[V];
+            7:  reference_condition = psr[Z] || psr[N] != psr[V];
+            8:  reference_condition = !psr[C] && !psr[Z];
+            9:  reference_condition = !psr[C];
+            10: reference_condition = psr[C];
+            11: reference_condition = psr[C] || psr[Z];
+            12: reference_condition = psr[Z];
+            13: reference_condition = !psr[Z];
+            default: reference_condition = 1'b1;
         endcase
     end
+    always @(posedge clk)
+        if (!reset && x_valid && condition_met != reference_condition)
+            $fatal(1, "bad branch flags at %08x", x_pc);
+`endif
     wire x_direct = !x_form[F_R];
     // Resolve equality in parallel with generating all four PSR
     // bits. A nonzero bit 9 selects jrne.
@@ -1127,7 +1165,7 @@ module c33_core #(
         xs_next = xs;
         case (xs)
             X_RUN: begin
-                step_ok = x_exec;
+                step_ok = x_exec && !(late_cmp && x_carry);
                 case (x_cls)
                     C_MEM: begin
                         req = 1;
@@ -1753,10 +1791,23 @@ module c33_core #(
     // when a load's destination is an input to the second lane.
     assign other_wait = x_valid && loads_register &&
                         (rd == other_a || (!other_immediate && rd == other_b));
-    wire x_free = (xs == X_RUN && !x_valid) || x_finish;
+    // Separate decode eligibility from the late memory-port
+    // and load-response checks. An empty execute stage can accept
+    // an instruction regardless of its previous request fields.
+    wire x_empty = xs == X_RUN && !x_valid;
+    wire x_free = x_empty || x_finish;
     wire d_kill = take_exc || (x_redir && !x_redir_keep);
-    wire d_consume = d_valid && x_free && advance && !load_use;
-    assign d_advance = d_consume && !d_kill;
+    (* keep = "true" *) wire offer = d_valid && (x_empty || (step_ok && finish)) && !load_use;
+    (* keep = "true" *) wire issue_ok = offer && !d_kill;
+    wire wants_bus = !x_empty && req;
+    wire d_consume = offer && advance && !(wants_bus && d_busy);
+    assign d_advance = issue_ok && advance && !(wants_bus && d_busy);
+`ifdef VERILATOR
+    always @(posedge clk)
+        if (!reset && (d_consume != (d_valid && x_free && advance && !load_use) ||
+                       d_advance != (d_consume && !d_kill)))
+            $fatal(1, "bad issue at %08x", x_pc);
+`endif
 
 `ifdef VERILATOR
     // What execute did with this cycle, for the board model's profile:
@@ -1817,14 +1868,14 @@ module c33_core #(
     wire [1:0] q_count = {1'b0, q_valid[0]} + {1'b0, q_valid[1]} + {1'b0, q_valid[2]};
     wire fe_room = {1'b0, q_count} + {2'b0, a_linear} <= 3'd2;
 
-    // Predict two cycles ahead. A synchronous read keeps the table
-    // in block RAM. The first cycle looks up a candidate by the
+    // Predict two cycles ahead. Register the table lookup separately
+    // from the fetch address. The first cycle looks up a candidate by the
     // current decode PC (or the in-flight address during a bubble).
     // The next can issue the fetch. Decode verifies it one cycle later.
     wire [31:0] early_addr;
     wire early_valid;
     if (EARLY_TARGET) begin : targets
-        (* ram_style = "block" *) reg [40:0] entries [0:2047];
+        (* ram_style = "distributed" *) reg [40:0] entries [0:2047];
         integer k;
         initial for (k = 0; k < 2048; k = k + 1)
             entries[k] = 0;
@@ -1978,7 +2029,7 @@ module c33_core #(
         always @(posedge clk) begin
             if (d_advance) begin
                 state_q <= cross_branch ? q_history[1][1:0] : d_history;
-                backward <= cross_branch ? cross_high[22] : d_branch_offset[31];
+                backward <= cross_branch ? cross_high[22] : d_backward;
             end
             update <= !reset && resolved_branch;
             index_q <= x_pc[13:1];
@@ -2030,6 +2081,8 @@ module c33_core #(
             (!d_op[OP_CMP] || d_flag != FL_ARITH || d_wr1 || d_pair || d_slot ||
              (d_ccross && d_pred_taken && !d_delayed)))
             $fatal(1, "invalid cmp pair at %08x", d_pc);
+        if (!reset && run_fire && x_carry && carry_in != psr[C])
+            $fatal(1, "stale arithmetic carry at %08x", x_pc);
         if (!reset && run_fire && x_late &&
             (!x_op[OP_CMP] || !m_done || m_dest != M_GPR || (!x_from_a && !x_from_b) ||
              (x_cmp && delayed && !d_advance)))

@@ -231,7 +231,18 @@ module c33_mmu #(
     // Probes share the port's backpressure even though core_send
     // suppresses their memory access. This keeps the SC reservation
     // comparison off the stall path to the register file.
-    assign d_busy = !d_xlat_ok || walking || m_d_busy;
+    // Check the permissions alongside the two parts of the VPN.
+    // Keep the late address comparison out of the fault priority
+    // encoder and combine it with backpressure in the last LUT.
+    (* keep = "true" *) wire u_upper = u_vpn[19:10] == d_addr[31:22];
+    (* keep = "true" *) wire u_lower = u_mega || u_vpn[9:0] == d_addr[21:12];
+    (* keep = "true" *) wire u_allowed = u_valid && d_check == 0;
+    assign d_busy = walking || m_d_busy || (d_translate && !(u_allowed && u_upper && u_lower));
+`ifdef VERILATOR
+    always @(posedge clk)
+        if (!reset && d_busy != (!d_xlat_ok || walking || m_d_busy))
+            $fatal(1, "wrong MMU backpressure at %08x", d_addr);
+`endif
     assign d_ready = m_d_ready && core_out;
     assign d_rdata = m_d_rdata;
     wire core_accepted = core_send && !m_d_busy && (!core_out || m_d_ready);
@@ -250,7 +261,16 @@ module c33_mmu #(
     wire iu_hit = iu_valid && match_vpn(iu_vpn, i_addr[31:12], iu_mega);
     wire [3:0] i_check = check(iu_flags, ACC_FETCH, i_user);
     wire i_recorded = ifault_valid && ifault_vpn == i_addr[31:12];
-    wire i_pass = !xlat_on || (iu_hit && i_check == 0);
+    // Check the instruction page and permissions in parallel.
+    (* keep = "true" *) wire iu_upper = iu_vpn[19:10] == i_addr[31:22];
+    (* keep = "true" *) wire iu_lower = iu_mega || iu_vpn[9:0] == i_addr[21:12];
+    (* keep = "true" *) wire iu_allowed = iu_valid && i_check == 0;
+    wire i_pass = !xlat_on || (iu_upper && iu_lower && iu_allowed);
+`ifdef VERILATOR
+    always @(posedge clk)
+        if (!reset && xlat_on && i_pass != (iu_hit && i_check == 0))
+            $fatal(1, "incorrect instruction page check at %08x", i_addr);
+`endif
     wire i_bad = xlat_on && (iu_hit ? i_check != 0 : i_recorded);
     assign m_i_req = i_req && i_pass;
     assign m_i_addr = xlat_on ? translate(iu_ppn, i_addr, iu_mega) : i_addr;

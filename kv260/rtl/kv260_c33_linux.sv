@@ -557,11 +557,13 @@ module kv260_c33_linux #(
     wire [13:0] saved_slot = ram_slot(io_addr);
     wire i_collision = b_write && i_slot[12:0] == saved_slot[12:0];
     wire [31:0] a_word;
-    reg i_ram, i_ext, i_rom, i_none, i_half;
+    // Qualify the internal decode after the address is registered.
+    // This lets the MMU check the page alongside physical decoding.
+    reg i_active, i_ram, i_ext, i_rom, i_none, i_half;
     reg [3:0] i_rom_index;
     assign ext_i_req = i_req && is_external(i_addr);
     assign ext_i_addr = i_addr - RAM_BASE;
-    assign i_ready = i_ram || ext_i_ready || i_rom || i_none;
+    assign i_ready = ext_i_ready || (i_active && (i_ram || i_rom || i_none));
     wire [31:0] i_rom_word = rom_word(i_rom_index);
     assign i_upper = i_ram ? a_word[31:16] :
                      i_ext ? ext_i_upper :
@@ -572,15 +574,11 @@ module kv260_c33_linux #(
     always @(posedge clk) begin
         i_half <= i_addr[1];
         i_rom_index <= i_addr[5:2];
-        i_ram <= i_req && i_slot[13] && !i_collision;
+        i_active <= i_req && !reset;
+        i_ram <= i_slot[13] && !i_collision;
         i_ext <= is_external(i_addr);
-        i_rom <= i_req && is_rom(i_addr);
-        i_none <= i_req && !i_slot[13] && !is_external(i_addr) && !is_rom(i_addr);
-        if (reset) begin
-            i_ram <= 0;
-            i_rom <= 0;
-            i_none <= 0;
-        end
+        i_rom <= is_rom(i_addr);
+        i_none <= !i_slot[13] && !is_external(i_addr) && !is_rom(i_addr);
     end
 
     // ------------------------------------------------------------------
