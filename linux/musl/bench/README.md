@@ -186,6 +186,29 @@ creation, relocation and exit. The programs don't open windows.
 | Dillo | 64.510 | 53.775 |
 | Sum before rounding | 167.271 | 144.860 |
 
+Patch 0034 can resolve a relocation directly when the referring
+library exports the symbol and the startup index points to that
+library first. It checks earlier entries in the same GNU bucket
+for possible duplicates. Collisions, interposition, private scopes
+and long chains still take the normal lookup path.
+
+The following runs use the same launch protocol, with four timed
+launches per loader on the 175 MHz RTL model at `c3302d40`. Compare
+within this table because the guest and core have both changed since
+the previous measurement. Fluxbox, XTerm and Dillo account for most
+of the 3.8% reduction. BusyBox and Xorg each took about 0.02 ms longer.
+
+| Program | Through 0033 (ms) | Through 0034 (ms) |
+| --- | ---: | ---: |
+| BusyBox | 3.214 | 3.233 |
+| GNU assembler | 4.170 | 4.114 |
+| fc-list | 6.707 | 6.578 |
+| XTerm | 25.759 | 24.280 |
+| Fluxbox | 30.281 | 28.120 |
+| Xorg | 17.225 | 17.243 |
+| Dillo | 50.544 | 49.143 |
+| Sum before rounding | 137.901 | 132.712 |
+
 To test search order separately, build the client and its 67 libraries
 in the build VM. Use `CC=c33mmu-linux-musl-gcc` with the compiler on
 your path. The guest checks colliding names, interposition, weak

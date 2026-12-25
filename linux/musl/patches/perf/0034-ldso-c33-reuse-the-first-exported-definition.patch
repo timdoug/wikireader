@@ -1,0 +1,100 @@
+Subject: [PATCH] ldso: skip redundant C33 lookups of local exports
+
+Use the startup index to identify definitions that a normal global
+lookup would find in the referring DSO itself. Check for an earlier
+candidate with the same GNU chain hash before accepting a definition.
+Bound this check to eight predecessors, as for hash reconstruction.
+
+An earlier DSO in the same slot can still interpose. Use the usual
+lookup for that case, possible duplicates, hidden versions, imports,
+COPY relocations and private scopes. Preserve the string-based fallback
+when the bucket owner is ambiguous.
+
+diff --git a/ldso/dynlink.c b/ldso/dynlink.c
+--- a/ldso/dynlink.c
++++ b/ldso/dynlink.c
+@@ -508,31 +508,50 @@
+ }
+ 
+ #if DL_C33_RELA
+-/* A relocation can name a symbol defined in the referring object.
+- * We still need global lookup for interposition, but the startup
+- * index already established which symbols have GNU chain entries.
+- * Each chain entry stores the high 31 bits of the name hash. The
+- * other bit is a stop flag. Recover the missing bit by checking
+- * which of the two possible buckets owns this chain. */
+-static uint32_t reloc_hash(struct dso *p, size_t i, const char *s)
++/* The startup index identifies the first object that could supply
++ * a name, including interposition by the main program or a preload.
++ * A relocation can then reuse its own definition if an earlier
++ * candidate in the same bucket couldn't have the same name. */
++__attribute__((always_inline)) static inline
++struct symdef lookup_reloc(struct dso *ctx, struct dso *p, size_t i,
++	const char *s, int need_def)
+ {
+ 	uint32_t *g = p->ghashtab;
+-	if (i < p->hashed_end && i >= g[1] && g[0] > 1) {
++	if (sym_start && i < p->hashed_end && i >= g[1] && g[0] > 1) {
+ 		uint32_t *buckets = g + 4 + g[2];
+ 		uint32_t *chain = buckets + g[0] + (i - g[1]);
+ 		uint32_t h = *chain & ~1u;
++
++		/* A chain entry stores the high 31 bits of the name hash.
++		 * The low bit ends the bucket. Fall back on any possible
++		 * duplicate or an unusually long run of collisions. */
++		size_t first = i;
++		while (first > g[1] && !(chain[-1] & 1)) {
++			if (i-first == 8) goto slow;
++			chain--;
++			if ((*chain & ~1u) == h) goto slow;
++			first--;
++		}
++		if (ctx == head && sym_start->list[sym_start->first[start_slot(h)]] == p) {
++			Sym *sym = p->syms+i;
++			if ((!p->versym || p->versym[i] >= 0)
++			    && sym->st_shndx && sym->st_value
++			    && (1<<(sym->st_info&0xf) & OK_TYPES)
++			    && (1<<(sym->st_info>>4) & OK_BINDS))
++				return (struct symdef){ .dso = p, .sym = sym };
++		}
++
++		/* Recover the missing hash bit from the bucket owner. */
+ 		uint32_t r = gnu_bucket(p, h, g[0]);
+-		/* Bound the work even for a long run of collisions. */
+-		for (size_t n=0; i > g[1] && !(chain[-1] & 1); i--, chain--)
+-			if (++n > 8) goto slow;
+-		if (buckets[r] == i) return h;
+-		if (buckets[r+1 == g[0] ? 0 : r+1] == i) return h+1;
++		if (buckets[r] == first) return find_hashed_sym(ctx, s, need_def, h);
++		if (buckets[r+1 == g[0] ? 0 : r+1] == first)
++			return find_hashed_sym(ctx, s, need_def, h+1);
+ 	}
+ slow:
+-	return gnu_hash(s);
++	return find_sym(ctx, s, need_def);
+ }
+ #else
+-#define reloc_hash(p,i,s) gnu_hash(s)
++#define lookup_reloc(ctx,p,i,s,need_def) find_sym(ctx,s,need_def)
+ #endif
+ 
+ static struct symdef get_lfs64(const char *name)
+@@ -653,8 +672,7 @@
+ 			} else {
+ 				def = (sym->st_info>>4) == STB_LOCAL
+ 					? (struct symdef){ .dso = dso, .sym = sym }
+-					: find_hashed_sym(ctx, name, type==REL_PLT,
+-					    reloc_hash(dso, sym_index, name));
++					: lookup_reloc(ctx, dso, sym_index, name, type==REL_PLT);
+ 				if (!def.sym) def = get_lfs64(name);
+ 				if (cacheable && def.sym) {
+ 					recent[slot].index = sym_index;
+@@ -1768,7 +1786,7 @@
+ 		Sym *sym = p->syms + i;
+ 		if (sym->st_info>>4 == STB_LOCAL) break;
+ 		const char *name = p->strings + sym->st_name;
+-		struct symdef def = find_hashed_sym(head, name, 1, reloc_hash(p, i, name));
++		struct symdef def = lookup_reloc(head, p, i, name, 1);
+ 		if (!def.sym) {
+ 			def = get_lfs64(name);
+ 			if (!def.sym) break;
