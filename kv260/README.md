@@ -2312,6 +2312,12 @@ line. A store to that index checks the incoming tag directly. These
 paths avoid relying on the result of a block RAM read during a write
 to the same row. The dual-clock Primer builds keep the shared arrays.
 
+The mirrored cache registers write addresses, byte enables and data
+together. A conflicting lookup retries until that write has reached
+both copies. For 8,192 rows, the data banks use four 8,192 × 4 block
+RAMs per 16-bit slice. This keeps a bank select off the read path and
+still allows individual byte writes.
+
 `make -C rtl primer-ddr3-test` exercises both arrangements. The mirrored
 test checks concurrent loads and ordinary stores as well as collisions
 at the same index. It compares each port against a model of memory.

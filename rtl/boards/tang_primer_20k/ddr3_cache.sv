@@ -232,21 +232,44 @@ module primer_ddr3_cache #(
     // load replays after the write, just as with a borrowed port.
     wire [INDEX_BITS-1:0] write_addr = fill_write ? fill_index : b_addr[INDEX_BITS+3:4];
     wire [INDEX_BITS-1:0] load_addr = b_relook ? b_addr[INDEX_BITS+3:4] : d_addr[INDEX_BITS+3:4];
+    // Both mirrors dedicate their second port to writes. Register
+    // the write data, address and enables together so a tag match
+    // needn't drive every RAM on the same edge. Repeat a conflicting
+    // lookup while the write drains, including a replay in progress.
+    reg [INDEX_BITS-1:0] commit_index;
+    reg commit_valid;
+    always @(posedge cpu_clk) begin
+        commit_index <= write_addr;
+        commit_valid <= !cpu_reset && MIRROR && (fill_write || quick_install || store_commit);
+    end
+    wire data_clash = commit_valid && commit_index == d_addr[INDEX_BITS+3:4];
+    wire retry_again = commit_valid && commit_index == b_addr[INDEX_BITS+3:4] && !b_write;
+    reg fetch_clash;
+    always @(posedge cpu_clk)
+        fetch_clash <= commit_valid && commit_index == i_addr[INDEX_BITS+3:4];
     genvar half;
     generate for (half = 0; half < 8; half = half + 1) begin : data_half
-        wire [1:0] lanes = fill_write || quick_install ? 2'b11 :
+        wire [1:0] next_lanes = fill_write || quick_install ? 2'b11 :
                            store_commit ? byte_enable[2*half +: 2] : 2'b00;
-        wire [15:0] data = fill_write ? fill_data[16*half +: 16] :
+        wire [15:0] next_data = fill_write ? fill_data[16*half +: 16] :
                            FAST_FILL && !b_write ? ahead_data[16*half +: 16] : store_data[16*half +: 16];
+        reg [1:0] commit_lanes;
+        reg [15:0] commit_data;
+        always @(posedge cpu_clk) begin
+            commit_lanes <= cpu_reset ? 2'b0 : next_lanes;
+            commit_data <= next_data;
+        end
+        wire [1:0] lanes = MIRROR ? commit_lanes : next_lanes;
+        wire [15:0] data = MIRROR ? commit_data : next_data;
         primer_dpram #(.ADDR_BITS(INDEX_BITS), .WIDTH(16), .GOWIN_RAM(GOWIN_RAM)) ram (
             .clk(cpu_clk), .a_addr(a_data_addr), .a_dout(a_line[16*half +: 16]),
-            .b_we(lanes), .b_addr(MIRROR ? write_addr : b_data_addr),
+            .b_we(lanes), .b_addr(MIRROR ? commit_index : b_data_addr),
             .b_din(data), .b_dout(b_ram_data[16*half +: 16])
         );
         if (MIRROR) begin : loads
             primer_dpram #(.ADDR_BITS(INDEX_BITS), .WIDTH(16), .GOWIN_RAM(GOWIN_RAM)) ram_d (
                 .clk(cpu_clk), .a_addr(load_addr), .a_dout(load_port[16*half +: 16]),
-                .b_we(lanes), .b_addr(write_addr), .b_din(data), .b_dout()
+                .b_we(lanes), .b_addr(commit_index), .b_din(data), .b_dout()
             );
         end else begin : shared
             assign load_port[16*half +: 16] = 0;
@@ -277,7 +300,7 @@ module primer_ddr3_cache #(
     // A line being replaced misses on both ports until the cycle after its
     // write, which covers a fetch lookup made on the edge of that write.
     wire fill_unsettled = fill_pending && engine != E_PROBED;
-    wire a_filling = fill_unsettled && i_addr_q[INDEX_BITS+3:4] == fill_index;
+    wire a_filling = (fill_unsettled && i_addr_q[INDEX_BITS+3:4] == fill_index) || fetch_clash;
     wire a_hit = a_tag[TAG_BITS] && a_tag[TAG_BITS-1:0] == i_addr_q[LINE_BITS+3:INDEX_BITS+4] && !a_filling;
     wire victim_hit = victim_valid && victim_line == i_addr_q[LINE_BITS+3:4];
     wire fill_forward = SAME_CLOCK && !fill_for_data && fill_line == i_addr_q[LINE_BITS+3:4] &&
@@ -307,9 +330,21 @@ module primer_ddr3_cache #(
     // Complete a line copy or its tail from the read-ahead register.
     // The store can look up its tag on the same edge. If a page walk
     // or the host needs the data port instead, replay that read.
+    // Compare the stream buffer address at request time. A new
+    // prefetch enters P_WANTED or P_FLIGHT and can't be consumed
+    // immediately. A blocked request compares again on replay.
+    reg stream_match;
+    always @(posedge cpu_clk)
+        stream_match <= ahead_line == (b_relook ? b_line : d_addr[LINE_BITS+3:4]);
     wire quick_line = STREAM_BUFFER && FAST_FILL && b_size == 3 && !b_window &&
                       (b_copy || b_addr[3:0] == 0) && engine == E_IDLE &&
-                      ahead_state == P_VALID && !ahead_cancelled && ahead_line == b_line;
+                      ahead_state == P_VALID && !ahead_cancelled && stream_match;
+`ifdef VERILATOR
+    always @(posedge cpu_clk)
+        if (!cpu_reset && STREAM_BUFFER && FAST_FILL && load_lookup && engine == E_IDLE &&
+            ahead_state == P_VALID && !ahead_cancelled && stream_match != (ahead_line == b_line))
+            $fatal(1, "stale stream match at %h", b_line);
+`endif
     wire quick_done = quick_line && load_lookup && !tag_hit;
     // Writing the same data on a tag hit keeps the tag comparison
     // off the RAM write enable. Save a victim only for a real miss.
@@ -319,7 +354,7 @@ module primer_ddr3_cache #(
     // load needs a fresh lookup after an aligned source or a tail.
     assign keep_source = STREAM_BUFFER && FAST_FILL && load_lookup && b_size == 3 && !b_window &&
                          (b_copy || b_addr[3:0] == 0);
-    wire retry_load = collision || keep_source;
+    wire retry_load = collision || keep_source || data_clash;
 `ifdef VERILATOR
     always @(posedge cpu_clk)
         if (!cpu_reset && quick_install && tag_hit && ahead_data != b_line_data)
@@ -521,7 +556,7 @@ module primer_ddr3_cache #(
 
             // Data port
             b_first <= d_valid || b_relook;
-            load_lookup <= d_valid ? !d_write && !retry_load : b_relook && !b_write;
+            load_lookup <= d_valid ? !d_write && !retry_load : b_relook && !b_write && !retry_again;
             next_word <= d_valid && !d_write && forwarding && follow_hit;
             if (b_first)
                 store_hit_q <= store_hit;
@@ -556,7 +591,7 @@ module primer_ddr3_cache #(
                         else if (b_filling)
                             b_state <= B_BLOCKED;
                     end
-                    B_RELOOK: b_state <= B_CHECK;
+                    B_RELOOK: if (!retry_again) b_state <= B_CHECK;
                     B_BLOCKED: if (!fill_pending) b_state <= B_RELOOK;
                     default: begin end
                 endcase
@@ -802,8 +837,12 @@ module primer_ddr3_cache #(
                 else
                     waiting_for_read <= 1;
             end
-            if (waiting_for_read && app_rd_valid) begin
+            // On the synchronous port the mailbox belongs to
+            // this read until it completes. Sample data throughout
+            // the wait to keep the L2 tag match off 128 enables.
+            if (waiting_for_read && (SAME_CLOCK || app_rd_valid))
                 mailbox_rdata <= app_rdata;
+            if (waiting_for_read && app_rd_valid) begin
                 response <= request_seen;
                 waiting_for_read <= 0;
             end
@@ -877,6 +916,17 @@ module primer_dpram #(
             assign a_dout = a_q[a_block][WIDTH-1:0];
             assign b_dout = b_q[b_block][WIDTH-1:0];
         end
+    end else if (ADDR_BITS == 13 && WIDTH == 16) begin : narrow
+        // One 8192 x 4 block RAM per nibble. With byte enables on
+        // a 16-bit array the tools can stack two 4096-deep memories
+        // and put an extra multiplexer after the read port.
+        for (genvar n = 0; n < 4; n = n + 1) begin : slices
+            (* keep_hierarchy = "yes" *) primer_ram4 bank (
+                .clk(clk), .a_addr(a_addr), .a_dout(a_dout[4*n +: 4]),
+                .b_we(b_we[n/2]), .b_addr(b_addr), .b_din(b_din[4*n +: 4]),
+                .b_dout(b_dout[4*n +: 4])
+            );
+        end
     end else begin : inferred
         localparam integer LOW = WIDTH <= 8 ? WIDTH : 8;
         reg [WIDTH-1:0] ram [0:(1<<ADDR_BITS)-1];
@@ -898,4 +948,22 @@ module primer_dpram #(
         assign a_dout = a_q;
         assign b_dout = b_q;
     end endgenerate
+endmodule
+
+module primer_ram4 (
+    input wire clk,
+    input wire [12:0] a_addr, b_addr,
+    input wire b_we,
+    input wire [3:0] b_din,
+    output reg [3:0] a_dout, b_dout
+);
+    (* ram_style = "block" *) reg [3:0] memory [0:8191];
+    integer i;
+    initial for (i = 0; i < 8192; i = i + 1) memory[i] = 0;
+    always @(posedge clk) begin
+        a_dout <= memory[a_addr];
+        b_dout <= memory[b_addr];
+        if (b_we)
+            memory[b_addr] <= b_din;
+    end
 endmodule
