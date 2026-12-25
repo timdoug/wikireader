@@ -25,3 +25,8 @@ patch may build on an earlier one. The directories say what each is:
   and tmpfs pages while over half the normal zone is free. This first
   attempt skips reclaim and reserves. The original allocation is the
   fallback, and anonymous mappings still use high memory first.
+  Patch 0056 reads aligned device-tree words with a word load and a
+  byte swap on C33 MMU. Unaligned data still takes the byte path.
+  On the KV260 Verilator model with 256 MiB of RAM, boot through
+  `starting pid 33` took 29.79 million clocks, down from 30.23 million
+  with the same kernel string routines.

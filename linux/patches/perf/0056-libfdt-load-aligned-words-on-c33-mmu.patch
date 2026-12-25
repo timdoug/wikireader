@@ -1,0 +1,25 @@
+Subject: [PATCH] libfdt: use aligned word loads in the C33 MMU kernel
+
+GCC assembles even aligned header fields from four byte loads on C33.
+Use ld.w and swap for the common case. Retain byte loads for unaligned
+data, including callers that haven't checked the blob's alignment yet.
+Host tools and the WikiReader kernel keep their existing paths.
+
+diff --git a/scripts/dtc/libfdt/libfdt.h b/scripts/dtc/libfdt/libfdt.h
+--- a/scripts/dtc/libfdt/libfdt.h
++++ b/scripts/dtc/libfdt/libfdt.h
+@@ -170,6 +170,14 @@
+ {
+ 	const uint8_t *bp = (const uint8_t *)p;
+ 
++#if defined(__KERNEL__) && defined(CONFIG_C33_MMU)
++	/*
++	 * C33 can swap a word in one instruction. READ_ONCE keeps GCC
++	 * from folding the aligned load into the byte path below.
++	 */
++	if (likely(!((unsigned long)bp & 3)))
++		return fdt32_to_cpu(READ_ONCE(*p));
++#endif
+ 	return ((uint32_t)bp[0] << 24)
+ 		| ((uint32_t)bp[1] << 16)
+ 		| ((uint32_t)bp[2] << 8)
