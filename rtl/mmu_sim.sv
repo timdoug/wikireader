@@ -60,6 +60,7 @@ module c33_mmu_sim #(
     // prediction in the single-halfword model.
     c33_core #(.WIDE_FETCH(WIDE_FETCH), .BRANCH_HISTORY(WIDE_FETCH), .EARLY_TARGET(WIDE_FETCH),
                .PAIR_COMPARE(WIDE_FETCH), .PAIR_MOVE(WIDE_FETCH), .DUAL_ALU(WIDE_FETCH),
+               .FAST_MULTIPLY(WIDE_FETCH),
                .RESET_TTBR(32'h0), .LINE_STORE_BANKS(LINE_STORE_BANKS)) core (
         .clk, .reset,
         .i_req, .i_addr, .i_ready, .i_rdata, .i_upper,

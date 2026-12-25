@@ -24,6 +24,8 @@ module c33_core #(
     // one 33x33 array: mlt.w takes six clocks and mlt.h four (silicon
     // takes seven and five).
     parameter ITERATIVE_MULTIPLY = 0,
+    // Retire an array multiply directly into the accumulators.
+    parameter FAST_MULTIPLY = 0,
     // 0 leaves the extended personality out, whatever the extended input.
     // Synthesis cannot drop it on a constant input alone: the input is
     // held in a register loaded at reset.
@@ -1115,8 +1117,14 @@ module c33_core #(
                         req_dest = M_TMP;
                         xs_next = X_BIT;
                     end
-                    C_DSP: xs_next = x_res != R_DSP ? X_MUL :
-                                     x_insn[10] || !x_insn[7] ? X_WAIT_DSP : x_insn[6] ? X_DSP : X_BLEND;
+                    C_DSP: begin
+                        if (x_res == R_DSP)
+                            xs_next = x_insn[10] || !x_insn[7] ? X_WAIT_DSP : x_insn[6] ? X_DSP : X_BLEND;
+                        else if (FAST_MULTIPLY && !ITERATIVE_MULTIPLY)
+                            finish = 1;
+                        else
+                            xs_next = X_MUL;
+                    end
                     C_SHIFT: begin
                         if (SHIFT_REGISTERED)
                             xs_next = X_SHIFT;
@@ -2351,6 +2359,11 @@ module c33_core #(
                         C_SHIFT: if (!SHIFT_REGISTERED) begin
                             psr[N] <= shift_result[31];
                             psr[Z] <= shift_result == 0;
+                        end
+                        C_DSP: if (FAST_MULTIPLY && !ITERATIVE_MULTIPLY && x_res != R_DSP) begin
+                            alr <= product[31:0];
+                            if (!half_multiply)
+                                ahr <= product[63:32];
                         end
                         C_RETI, C_BRK, C_RETD: jump_keep <= 0;
                         default: begin end

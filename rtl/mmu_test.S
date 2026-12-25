@@ -706,6 +706,32 @@ u_data:
 	jp.d	1f
 	.short	0x079b			/* align3 %r11,%r9 */
 1:
+	/* Read products immediately and from a branch slot. Halfword
+	   multiplies preserve AHR, including a preceding full product. */
+	xld.w	%r5,UVA(PG_DATA)+0xda0
+	xld.w	%r6,0x8a0afe37
+	xld.w	%r7,0xe3398003
+	mlt.w	%r6,%r7
+	ld.w	%r8,%alr
+	ld.w	%r9,%ahr
+	mltu.w	%r7,%r6
+	mlt.h	%r6,%r7
+	ld.w	%r10,%ahr
+	ld.w	%r11,%alr
+	ld.w	%ahr,%r8
+	ld.w	[%r5],%r9
+	ld.w	%r12,[%r5]
+	mltu.h	%r12,%r12
+	ld.w	%r13,%alr
+	ld.w	%r14,%ahr
+	jp.d	1f
+	mlt.w	%r6,%r12
+1:	jp.d	1f
+	ld.w	%r10,%alr
+1:	ld.w	%r11,%ahr
+	ld.w	%alr,%r7
+	ld.w	%r12,%alr
+
 	/* Pixel pairs and A8 masks. Check ALR forwarding, both register
 	   ports, a load-use hazard, aliasing, and a delayed slot. */
 	xld.w	%r5,UVA(PG_DATA)+0xda0
