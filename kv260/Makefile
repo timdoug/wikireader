@@ -148,10 +148,11 @@ test-window: $(LINUX_TEST) $(BUILD)/window-copy-test
 test-l1:
 	$(MAKE) -C $(RTL_DIR) PRIMER_CACHE_INDEX_BITS=$(LINUX_CACHE_INDEX_BITS) primer-split-cache-test
 
-test-l2: $(BUILD)/l2-writes $(BUILD)/l2-mapped-writes $(BUILD)/l2-forward
+test-l2: $(BUILD)/l2-writes $(BUILD)/l2-mapped-writes $(BUILD)/l2-forward $(BUILD)/l2-stream
 	$(VVP) $(BUILD)/l2-writes
 	$(VVP) $(BUILD)/l2-mapped-writes
 	$(VVP) $(BUILD)/l2-forward
+	$(BUILD)/l2-stream
 
 $(BUILD)/l2-writes: rtl/kv260_l2.sv sim/l2_writes.sv | $(BUILD)
 	$(IVERILOG) -g2012 -s l2_writes -o $@ $^
@@ -161,6 +162,12 @@ $(BUILD)/l2-mapped-writes: rtl/kv260_l2.sv sim/l2_writes.sv | $(BUILD)
 
 $(BUILD)/l2-forward: rtl/kv260_l2.sv sim/l2_forward.sv | $(BUILD)
 	$(IVERILOG) -g2012 -s l2_forward -o $@ $^
+
+$(BUILD)/l2-stream: rtl/kv260_l2.sv sim/l2_stream.cpp Makefile | $(BUILD)
+	$(VERILATOR) --cc --exe --build -j $(VERILATOR_JOBS) \
+		--Mdir $(abspath $(BUILD))/verilated-l2 --top-module kv260_l2 \
+		-GLINE_BITS=28 -GSET_BITS=13 "-GREAD_AHEAD=1'b1" "-GSTREAM_BUFFER=1'b1" \
+		-o $(abspath $@) $(abspath rtl/kv260_l2.sv sim/l2_stream.cpp)
 
 $(BUILD)/internal-ram.elf: sim/internal_ram.s | $(BUILD)
 	$(CROSS_COMPILE)as -mc33pe -o $(BUILD)/internal-ram.o $<
