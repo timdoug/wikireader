@@ -1934,15 +1934,17 @@ On the Linux machine L1 can replace a store in its mailbox on the
 edge where L2 takes it. A run of full 16-byte stores to the same
 64-byte line shares the first tag lookup. The first hit updates
 the replacement and dirty bits, and the remaining words go straight
-to that way. On a miss, or in the write-through range, the next
-word also reuses the DMA frame address. Only its two word-index
-bits change. L2 checks the line and write policy again for every
-store. A different command, a partial store or a map update ends
-the run. AXI backpressure and same-word interlocks still apply.
+to that way. This frees the tag port to start a lookup of the next
+line while the last word is written. On a miss or in the write-through
+range, a separate register holds the outgoing AXI data until the bus
+takes it. L2 checks the line and write policy again for every store.
+A read, a partial store or a map update ends the run. AXI backpressure
+and same-word interlocks still apply.
 
-`make -C kv260 test-l2` checks that four stores to a resident line
-take five clocks, including the lookup. It reads the last word back
-first. The AXI test varies the address and data handshakes independently,
+`make -C kv260 test-l2` checks that L2 accepts 16 stores across four
+resident lines in 16 clocks, forwards and backwards, under both write
+policies. It reads the last word back first. The AXI test varies the
+address and data handshakes independently,
 fills the write response queue and crosses two 256 KiB DMA frames
 mapped in reverse order.
 

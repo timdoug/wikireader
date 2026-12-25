@@ -53,10 +53,14 @@ module l2_writes #(parameter MAPPED = 0);
             $fatal(1, "read passed pending writes");
     endtask
 
+    function automatic [15:0] byte_mask(input integer n);
+        byte_mask = n < (MAPPED ? 16 : 32) ? 16'h511a ^ n[15:0] : 0;
+    endfunction
+
     task automatic request(input integer n);
         line = FIRST + n;
         data = {n, ~n, n, ~n};
-        mask = n < (MAPPED ? 16 : 32) ? 16'h511a ^ n : 0;
+        mask = byte_mask(n);
         write_cmd = n < COUNT;
     endtask
 
@@ -67,51 +71,52 @@ module l2_writes #(parameter MAPPED = 0);
         reset = 0;
         repeat (1 << SET_BITS) tick();
         if (ready !== 1) $fatal(1, "L2 didn't finish clearing");
-        offer = 1;
-        request(0);
-        tick();
-        for (int n = 0; n < COUNT; n++) begin
-            reg [127:0] expected;
-            reg [15:0] strb;
-            bit aw, w;
-            expected = data;
-            strb = ~mask;
-            request(n+1);
-            // The Linux cache skips lookup on the other three words
-            // after a full store, including under AXI backpressure.
-            if (!(MAPPED && n >= 16 && n % 4 != 0)) begin
-                if (ready || wr_ready) $fatal(1, "duplicate request");
-                tick();
-            end
-            aw = 1;
-            w = 1;
-            for (int i = 0; aw || w; i++) begin
-                awready = i >= n % 5;
-                wready = i >= (n / 5) % 5;
+        // A store can overlap both a tag lookup and an AXI
+        // transaction. Check the three handshakes independently.
+        begin
+            integer sent, addresses, payloads, responses, full, cycles;
+            bit held_aw, held_w;
+            sent = 0;
+            addresses = 0;
+            payloads = 0;
+            responses = 0;
+            full = 0;
+            cycles = 0;
+            held_aw = 0;
+            held_w = 0;
+            while (sent <= COUNT) begin
+                request(sent);
+                offer = 1;
+                awready = cycles % 5 >= 2;
+                wready = cycles % 7 < 4;
+                // Let the stream cross a frame boundary, then hold
+                // responses for three clocks at each full queue.
+                full = addresses - responses == LIMIT && payloads == addresses ? full + 1 : 0;
+                bvalid = responses < addresses && responses < payloads &&
+                         (responses < 160 || full == 4);
                 #1;
-                if (awvalid !== aw || (aw && (awaddr !== address(n) || awlen !== 0)))
-                    $fatal(1, "incorrect address on write %d", n);
-                if (wvalid !== w || (w && (wdata !== expected || wstrb !== strb || wlast !== 1)))
-                    $fatal(1, "incorrect data on write %d", n);
-                aw = aw && !awready;
-                w = w && !wready;
-                if (ready !== (!(aw || w) && n + 1 < LIMIT) || wr_ready !== ready)
-                    $fatal(1, "incorrect command handshake on write %d", n);
+                if ((held_aw && !awvalid) || (held_w && !wvalid))
+                    $fatal(1, "withdrawn AXI request at cycle %d", cycles);
+                if (awvalid && (addresses >= sent || awaddr !== address(addresses) || awlen !== 0))
+                    $fatal(1, "incorrect address on write %d", addresses);
+                if (wvalid && (payloads >= sent || wdata !== {payloads, ~payloads, payloads, ~payloads} ||
+                               wstrb !== ~byte_mask(payloads) || wlast !== 1))
+                    $fatal(1, "incorrect data on write %d", payloads);
+                if (wr_ready !== ready || (ready && sent - responses >= LIMIT))
+                    $fatal(1, "incorrect command handshake on write %d", sent);
+                held_aw = awvalid && !awready;
+                held_w = wvalid && !wready;
+                if (awvalid && awready) addresses++;
+                if (wvalid && wready) payloads++;
+                if (bvalid) responses++;
+                if (ready) sent++;
                 tick();
+                cycles++;
+                if (cycles > 20 * COUNT)
+                    $fatal(1, "stuck after %d commands, %d addresses, %d payloads", sent, addresses, payloads);
             end
-            if (n + 1 >= LIMIT) begin
-                repeat (3) begin
-                    if (ready || wr_ready || awvalid || wvalid)
-                        $fatal(1, "outstanding write limit exceeded at %d", n);
-                    tick();
-                end
-                bvalid = 1;
-                tick();
-                bvalid = 0;
-                if (!ready || !wr_ready)
-                    $fatal(1, "write response didn't release a slot at %d", n);
-                tick();
-            end
+            if (addresses != COUNT || payloads != COUNT || COUNT - responses != LIMIT - 1)
+                $fatal(1, "read issued before final write, or missing outstanding writes");
         end
         offer = 0;
         repeat (5) tick();

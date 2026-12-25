@@ -98,28 +98,32 @@ module l2_forward;
                 check();
             end
         end
-        // Both a write-back and a write-through hit use the same
-        // resident way for all four words. After the first lookup
-        // accept a word each clock. Read the newest word back first.
+        // A full store each clock, including at line boundaries.
+        // Exercise both write policies and both directions. Read
+        // the newest word first to catch a pending RAM write.
         for (int base = 64; base <= 192; base += 128) begin
             integer start;
-            line = base;
             expected = INITIAL;
-            check();
-            while (!ready) tick();
-            start = clocks;
-            strb = 16'hffff;
-            for (int j = 0; j < 4; j++) begin
+            for (int j = 0; j < 16; j += 4) begin
                 line = base + j;
-                data = {4{32'habcd0000 + line}};
-                command(1);
-            end
-            if (clocks - start != 5)
-                $fatal(1, "Four stores took %0d clocks", clocks - start);
-            for (int j = 3; j >= 0; j--) begin
-                line = base + j;
-                expected = {4{32'habcd0000 + line}};
                 check();
+            end
+            for (int reverse = 0; reverse < 2; reverse++) begin
+                while (!ready) tick();
+                start = clocks;
+                strb = 16'hffff;
+                for (int j = 0; j < 16; j++) begin
+                    line = base + (reverse ? 15 - j : j);
+                    data = {4{32'habcd0000 + j}};
+                    command(1);
+                end
+                if (clocks - start != 16)
+                    $fatal(1, "Sixteen stores took %0d clocks", clocks - start);
+                for (int j = 15; j >= 0; j--) begin
+                    line = base + (reverse ? 15 - j : j);
+                    expected = {4{32'habcd0000 + j}};
+                    check();
+                end
             end
         end
         // Capture every installed word of a two-line fill, including
@@ -208,6 +212,25 @@ module l2_forward;
                 repeat (10) tick();
             end
         end
+        // Keep peeking while two unrelated stores share a tag lookup.
+        // The third store overlaps the read of word three. Its old
+        // contents mustn't reappear in the buffer on the next clock.
+        line = 768;
+        expected = {4{32'h12340038}};
+        check();
+        tick();
+        line = 776;
+        data = INITIAL;
+        command(1);
+        line = 777;
+        command(1);
+        line = 771;
+        data = {4{32'hfedcba98}};
+        command(1);
+        repeat (3) tick();
+        neighbor(line, 0, 0);
+        expected = data;
+        check();
         $display("L2 read-after-write and neighboring word tests passed");
         $finish;
     end

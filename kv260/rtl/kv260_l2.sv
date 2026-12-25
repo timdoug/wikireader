@@ -7,8 +7,8 @@
 // and the tags in block RAM, one word a set. Requests are taken one at a
 // time, which matches the first-level cache's single mailbox. The tags and
 // all four ways are read together, so a read hit is answered in the clock
-// after its request and a write hit takes two. In the Linux cache, further
-// full stores to that line can each take one clock. On a miss, a full 16-byte
+// after its request. The Linux cache can accept a full 16-byte store
+// every clock, including across line boundaries. On a miss, a full 16-byte
 // store goes straight to DDR in a single beat. Reads and partial stores
 // allocate a line. A fill writes a dirty victim back as a four-beat
 // burst, then reads four beats once every write has its response, because
@@ -97,6 +97,7 @@ module kv260_l2 #(
     output reg  [31:0]          misses, writebacks, reads, writes
 );
     reg wt_send;
+    reg [127:0] wt_data;
     assign m_axi_awlen = wt_send ? 8'd0 : 8'd3;
     assign m_axi_awsize = 3'd4;
     assign m_axi_arsize = 3'd4;
@@ -122,6 +123,8 @@ module kv260_l2 #(
     reg [LINE_BITS-1:0] req_line;
     reg [127:0] req_wdata;
     reg [15:0] req_strb;
+    // Overlapping requests are both full stores. A partial
+    // write-through keeps its request mask until W completes.
     assign m_axi_wstrb = wt_send ? req_strb : 16'hffff;
     wire [SET_BITS-1:0] req_set = req_line[WAY_INDEX-1:2];
     wire [TAG_BITS-1:0] req_tag = req_line[LINE_BITS-1:WAY_INDEX];
@@ -253,7 +256,18 @@ module kv260_l2 #(
     wire fill_return = state == S_FILL_DATA && (beat[2] == backward) && fill_valid && beat[1:0] == req_word;
     wire next_set = state == S_FILL_DATA && fill_valid && beat == 3 && !fill_last;
     assign app_rd_valid = !req_write && ((state == S_LOOKUP && hit) || fill_return);
-    assign app_rdata = state == S_FILL_DATA ? fill_data : d_q[hit_way];
+    // Each matching tag qualifies its own way. Avoid encoding the
+    // hit and then decoding it again at all 128 output bits.
+    wire [127:0] hit_data = (d_q[0] & {128{match_way[0]}}) |
+                            (d_q[1] & {128{match_way[1]}}) |
+                            (d_q[2] & {128{match_way[2]}}) |
+                            (d_q[3] & {128{match_way[3]}});
+    assign app_rdata = state == S_FILL_DATA ? fill_data : hit_data;
+`ifdef VERILATOR
+    always @(posedge clk)
+        if (!reset && state == S_LOOKUP && hit && (!$onehot(match_way) || hit_data != d_q[hit_way]))
+            $fatal(1, "inconsistent L2 hit at %h", req_line);
+`endif
 
     // Return adjacent words without another lookup. Each demand
     // hit has a spare data RAM read during the tag check. A fill
@@ -317,8 +331,13 @@ module kv260_l2 #(
                 // Only a full store elsewhere can neither replace these
                 // ways nor update their data. Cancel on all other requests.
                 if (app_cmd_en && app_cmd_ready &&
-                    (!app_wr_en || |app_mask || app_line[LINE_BITS-1:3] == base[LINE_BITS-1:3]))
+                    (!app_wr_en || |app_mask || app_line[LINE_BITS-1:3] == base[LINE_BITS-1:3])) begin
                     available <= 0;
+                    // A new store can arrive while a peek starts.
+                    // Cancel that capture before it saves stale data.
+                    if (peek)
+                        sibling <= 0;
+                end
                 if (save) begin
                     tags[line[3:0]] <= line[LINE_BITS-1:4];
                     words[line[3:0]] <= incoming;
@@ -342,18 +361,39 @@ module kv260_l2 #(
     reg reusable, saved_mapped;
     reg [3:0] store_ways;
     wire app_wt = app_line >= wt_first && app_line < wt_end;
+    wire wt_done = (!m_axi_awvalid || m_axi_awready) && (!m_axi_wvalid || m_axi_wready);
+    wire send_free = !wt_send || wt_done;
+    // An unaligned write-through region could split the dirty-bit
+    // policy within a line. Keep that case on the original path.
+    wire whole_lines = !(|wt_first[1:0]) && !(|wt_end[1:0]);
+    wire same_store_line = app_line[LINE_BITS-1:2] == req_line[LINE_BITS-1:2];
+    // In a run of full stores the first lookup writes the tag.
+    // Later stores use its saved ways, freeing the tag port to
+    // start a lookup of the next line while this word is written.
+    reg use_ways;
+    wire [3:0] write_ways = use_ways ? store_ways : match_way;
+    wire lookup_hit = use_ways ? |store_ways : hit;
+    wire new_store = app_cmd == 0 && !(|app_mask);
+    wire pipeline = PIPE_WRITE && STREAM_BUFFER && state == S_LOOKUP &&
+                    req_write && &req_strb && new_store && !map_write &&
+                    whole_lines && (use_ways || same_store_line);
     wire repeat_store = PIPE_WRITE && STREAM_BUFFER && reusable &&
                         !map_write && mapped == saved_mapped && (mapped || ram_base == 0) &&
-                        app_cmd == 0 && !(|app_mask) && app_wt == req_wt &&
-                        app_line[LINE_BITS-1:2] == req_line[LINE_BITS-1:2];
+                        new_store && app_wt == req_wt && same_store_line;
     wire direct_store = req_wt || !(|store_ways);
     always @(posedge clk) begin
+        if (reset)
+            use_ways <= 0;
+        else if (send_free)
+            use_ways <= state == S_LOOKUP && app_cmd_en && app_cmd_ready && same_store_line;
         if (reset || map_write)
             reusable <= 0;
         else if (state == S_LOOKUP) begin
-            reusable <= req_write && &req_strb && (mapped || ram_base == 0);
-            saved_mapped <= mapped;
-            store_ways <= match_way;
+            if (send_free && !use_ways) begin
+                reusable <= req_write && &req_strb && (mapped || ram_base == 0);
+                saved_mapped <= mapped;
+                store_ways <= match_way;
+            end
         end else if (app_cmd_en && app_cmd_ready)
             reusable <= repeat_store;
     end
@@ -361,7 +401,7 @@ module kv260_l2 #(
     // The address and data RAMs are free while AXI drains one store.
     // Read the offered command even under backpressure. Only the
     // handshake below makes its tags and data visible to S_LOOKUP.
-    wire can_probe = state == S_IDLE || state == S_WT_SEND;
+    wire can_probe = state == S_IDLE || state == S_WT_SEND || (use_ways && send_free);
     always @* begin
         tag_addr = state == S_CLEAR ? clear_set : can_probe ? app_line[WAY_INDEX-1:2] : req_set;
         tag_we = 0;
@@ -379,15 +419,16 @@ module kv260_l2 #(
             end
             S_CLEAR: tag_we = 1;
             S_LOOKUP: begin
+                d_addr = {req_set, req_word};
                 if (STREAM_BUFFER && !req_write)
                     d_addr[0] = !req_line[0];
-                tag_we = hit;
+                tag_we = hit && send_free && !use_ways;
                 tag_din = tag_q;
                 tag_din[TAG_WORD-1 -: 3] = touch(tag_q[TAG_WORD-1 -: 3], hit_way);
                 // Drive each UltraRAM's enable from its own tag match.
                 // Avoid a priority encoder followed by a decoder.
                 if (req_write) begin
-                    d_we = match_way;
+                    d_we = send_free ? write_ways : 0;
                     for (int w = 0; w < 4; w++)
                         if (!req_wt && match_way[w])
                             tag_din[WAY_BITS*w + TAG_BITS] = 1'b1;
@@ -425,18 +466,21 @@ module kv260_l2 #(
     // ------------------------------------------------------------------
     // Control
     // ------------------------------------------------------------------
-    wire wt_done = (!m_axi_awvalid || m_axi_awready) && (!m_axi_wvalid || m_axi_wready);
     // Count accepted addresses awaiting a response. Reserve the final
     // slot for an AW handshake on the same edge as the next command.
     // A late B channel must never wrap the count and let a refill pass
     // writes that haven't reached memory.
     reg [6:0] writes_out;
     wire space = !writes_out[6] && !(m_axi_awvalid && &writes_out[5:0]);
+    // A pipelined store can follow both an AW handshake and a
+    // lookup that will need another AW. Reserve both slots.
+    wire pipe_room = !(&writes_out[5:1]);
     assign app_cmd_ready = space && !writing_word &&
-                           (state == S_IDLE || (state == S_WT_SEND && wt_done));
+                           (state == S_IDLE || (state == S_WT_SEND && wt_done) ||
+                            (pipeline && pipe_room && send_free));
     assign app_wr_ready = app_cmd_ready;
     reg [1:0] send_beat;
-    assign m_axi_wdata = wt_send ? req_wdata : writeback[send_beat];
+    assign m_axi_wdata = wt_send ? wt_data : writeback[send_beat];
     assign m_axi_wlast = wt_send || send_beat == 2'd3;
     wire [SET_BITS-1:0] first_set = {req_set[SET_BITS-1:1], req_set[0] && !backward};
     // A way may span multiple 256 KiB blocks. Include its upper set
@@ -502,6 +546,16 @@ module kv260_l2 #(
             reads <= 0;
             writes <= 0;
         end else begin
+            // AW and W can finish in either order, even while the
+            // next full store occupies the lookup stage.
+            if (wt_send) begin
+                if (m_axi_awready)
+                    m_axi_awvalid <= 0;
+                if (m_axi_wready)
+                    m_axi_wvalid <= 0;
+                if (wt_done)
+                    wt_send <= 0;
+            end
             writes_out <= writes_out + (m_axi_awvalid && m_axi_awready) - m_axi_bvalid;
             if ((m_axi_bvalid && m_axi_bresp[1]) || (m_axi_rvalid && m_axi_rresp[1]))
                 errors <= errors + 1'b1;
@@ -541,18 +595,8 @@ module kv260_l2 #(
                         state <= S_IDLE;
                 end
                 S_IDLE, S_WT_SEND: begin
-                    if (state == S_WT_SEND) begin
-                        if (m_axi_awready)
-                            m_axi_awvalid <= 0;
-                        if (m_axi_wready)
-                            m_axi_wvalid <= 0;
-                        if (wt_done) begin
-                            wt_send <= 0;
-                            state <= S_IDLE;
-                        end
-                    end
-                    // The outgoing write keeps its payload through the
-                    // last handshake. Latch the next command on that edge.
+                    if (state == S_WT_SEND && wt_done)
+                        state <= S_IDLE;
                     if (app_cmd_en && app_cmd_ready) begin
                         skip_half <= 0;
                         req_write <= app_cmd == 3'b000;
@@ -577,6 +621,7 @@ module kv260_l2 #(
                         if (repeat_store) begin
                             // A line stays in one DMA frame. Its low
                             // word index is the only address change.
+                            wt_data <= app_wdata;
                             m_axi_awaddr[5:4] <= app_line[1:0];
                             m_axi_awvalid <= direct_store;
                             m_axi_wvalid <= direct_store;
@@ -587,27 +632,41 @@ module kv260_l2 #(
                     end
                 end
                 S_LOOKUP: begin
-                    // Set the possible direct-store address in parallel
-                    // with tag comparison. AWVALID stays low on a hit
-                    // unless the framebuffer forces a write through.
-                    if (req_write)
-                        m_axi_awaddr <= word_address[ADDR_BITS-1:0];
-                    // A full 16-byte store miss can use a single beat
-                    // directly. Never bypass a dirty or resident line.
-                    if (req_wt || (req_write && &req_strb && !hit)) begin
-                        m_axi_awvalid <= 1;
-                        m_axi_wvalid <= 1;
-                        wt_send <= 1;
-                        state <= S_WT_SEND;
-                    end else if (hit) begin
-                        state <= S_IDLE;
-                    end else begin
-                        misses <= misses + 1'b1;
-                        fill_way <= victim;
-                        tag_saved <= tag_q;
-                        victim_tag <= ways[victim][TAG_BITS-1:0];
-                        beat <= 0;
-                        state <= victim_dirty ? S_WB_READ : S_FILL_ADDR;
+                    // A previous store can be waiting on either AXI
+                    // channel. Hold the request and its tag until both
+                    // have finished. Only full stores can overlap.
+                    if (send_free) begin
+                        // Set the possible direct-store address in parallel
+                        // with tag comparison. AWVALID stays low on a hit
+                        // unless the framebuffer forces a write through.
+                        if (req_write) begin
+                            wt_data <= req_wdata;
+                            m_axi_awaddr <= word_address[ADDR_BITS-1:0];
+                        end
+                        // A full 16-byte store miss can use a single beat
+                        // directly. Never bypass a dirty or resident line.
+                        if (req_wt || (req_write && &req_strb && !lookup_hit)) begin
+                            m_axi_awvalid <= 1;
+                            m_axi_wvalid <= 1;
+                            wt_send <= 1;
+                            state <= S_WT_SEND;
+                        end else if (lookup_hit) begin
+                            state <= S_IDLE;
+                        end else begin
+                            misses <= misses + 1'b1;
+                            fill_way <= victim;
+                            tag_saved <= tag_q;
+                            victim_tag <= ways[victim][TAG_BITS-1:0];
+                            beat <= 0;
+                            state <= victim_dirty ? S_WB_READ : S_FILL_ADDR;
+                        end
+                        if (app_cmd_en && app_cmd_ready) begin
+                            req_line <= app_line;
+                            req_wdata <= app_wdata;
+                            req_wt <= app_wt;
+                            writes <= writes + 1'b1;
+                            state <= S_LOOKUP;
+                        end
                     end
                 end
                 // The victim's words come out of the data memory a clock
