@@ -213,6 +213,41 @@ The four-way cache saved about 2.1% of the clocks and 22.6% of the L2
 reads in this pair. Most of the avoided reads would have hit in L2.
 The 175 MHz setting here specifies the simulator clock.
 
+In a separate 175 MHz desktop comparison, Dillo displayed a local
+32-comment discussion at 1920×1080. First content appeared in 1.215 s
+with the four-way cache, down from 1.228 s. The full paint took 1.341 s,
+down from 1.367 s. Both runs produced pixel hash `d9a8f2c0`. The newer
+build also includes the instruction TLB hint change in `8958b0b6`.
+
+Vivado routed `5ba1619f` at 170 MHz with 19,526 LUTs, 8,552 registers,
+131.5 block RAM tiles and 64 UltraRAMs. The final setup and hold
+slacks were +0.032 ns and +0.010 ns. The four-way design uses 16
+more block RAM tiles than the previous 170 MHz build.
+
+### Pairing a memory access with a branch
+
+An ordinary load or store leaves the flags alone. In `2965b077` the
+core can check a non-delayed conditional branch at the same time.
+The comparison below uses the four-way cache, the kernel and core
+through `74585330`, BusyBox through `23e1ab38` and musl through patch
+0036 on both sides. Only the pairing logic changes. Each model ran
+at 175 MHz with 256 MiB of guest RAM in Verilator.
+
+| Guest clocks | Before | With pairing |
+| --- | ---: | ---: |
+| Command mix, `BEGIN` through `END` | 33,567,696 | 33,319,477 |
+| Four repetitions in a shell script | 96,697,196 | 96,351,530 |
+| Of those, `gzip -dc /text.gz \| wc -c` | 20,384,762 | 20,021,148 |
+| `gzip -dc /text.gz \| sort \| wc -l` | 35,546,081 | 35,700,209 |
+| `dillo --version` | 40,766,353 | 40,630,173 |
+
+The single run saved 0.74% of the clocks. The script printed a marker
+before each command and after each repetition, so it spent less time
+in the serial console. All four repetitions improved, by 0.36% in
+total. Pairing saved 1.78% in the first pipeline and cost 0.43% in
+the pipeline with `sort`. The core issued 1,296,257 more pairs but also
+spent 318,793 more clocks with an empty fetch queue.
+
 ## Copying 32-bit windows to the RGB565 desktop
 
 The `copy565.w` extension in `7dfbd5e0` repurposes the two source lines

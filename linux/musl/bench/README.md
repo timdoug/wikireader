@@ -22,6 +22,48 @@ To substitute a library or kernel, add `--install path/to/libc.so:/usr/lib/libc.
 or `--kernel path/to/vmlinux` before the command. Use a C33 MMU musl
 library matching the image's ABI. The loader is a symlink to this file.
 
+## Allocator
+
+Run the same dynamically linked [malloc-bench.c](malloc-bench.c) with
+three versions of the C33 MMU loader. The first and last runs use the
+same library to show how much the timings vary within a boot. Each
+column includes all musl patches through the number shown.
+
+```sh
+# In wr-linux
+mkdir -p kv260/build/copy
+~/wr-linux/toolchain-mmu/install/bin/c33mmu-linux-musl-gcc -O2 \
+    -o kv260/build/copy/malloc-bench linux/musl/bench/malloc-bench.c
+
+# On the host with the three libraries in kv260/build/copy
+# Set KERNEL, DTB and DISK to the C33 MMU guest files.
+D=kv260/build/copy
+make -C kv260 linux-test LINUX_CLOCK_HZ=175000000
+python3 kv260/tools/guest-run.py --ram 256 --emulator kv260/build/linux-test \
+    --mapped --write-through --core-time --kernel "$KERNEL" --dtb "$DTB" --disk "$DISK" \
+    --install "$D/malloc-bench:/mall" --install "$D/0034.so:/base" \
+    --install "$D/0035.so:/slots" --install "$D/0036.so:/counts" \
+    "/base /mall" "/slots /mall" "/counts /mall" "/base /mall"
+```
+
+These guest times came from Verilator at 175 MHz with the core and
+kernel through `74585330`. All four runs reported zero allocation failures.
+
+| Workload (ms) | 0034 | 0035 | 0036 | 0034 repeat |
+| --- | ---: | ---: | ---: | ---: |
+| 100,000 replacements, 8–256 bytes | 352.9 | 337.9 | 333.6 | 352.7 |
+| Grow one object to 256 KiB with `realloc` | 47.3 | 47.0 | 47.2 | 47.3 |
+| Allocate 65,536 objects of 64 bytes | 123.3 | 114.8 | 114.2 | 123.8 |
+| 200 allocations and frees, 64 KiB–1 MiB | 24.3 | 24.3 | 24.5 | 24.5 |
+| 20,000 replacements, 1–16 KiB | 176.2 | 173.7 | 172.2 | 177.0 |
+
+Relative to the mean of the two baseline runs, small-object churn
+took 5.4% less time and the 64-byte allocations took 7.6% less.
+Most of the gain came from the slot metadata changes in 0035.
+Patch 0036 uses `clz.w` and `ctz.w` when the kernel advertises them.
+The 64-byte workload consumed 5,468 KiB with both patches, within the
+baseline range of 5,436–5,488 KiB measured through `MemFree`.
+
 ## Uncontended mutexes
 
 Use the same dynamically linked `runtime-bench` from the MMU musl tests
