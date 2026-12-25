@@ -2,7 +2,7 @@
 // Check independent I and D reads against a byte-addressed reference as
 // four CPUs and the ARM window update a working set larger than each L1.
 // The reference uses the public request/reply ports, not the DUT's tags.
-module smp_stress;
+module smp_stress #(parameter integer CYCLES = 20000);
     localparam [31:0] BASE = 32'h10000000;
     reg clk = 0, reset = 1;
     always #5 clk = !clk;
@@ -13,8 +13,12 @@ module smp_stress;
         advance = x ^ (x << 5);
     endfunction
 
+    reg [31:0] seed;
     reg [127:0] mem [0:63];
     initial begin
+        if (!$value$plusargs("seed=%h", seed))
+            seed = 0;
+        $display("SMP reference memory: %0d clocks, seed %08h", CYCLES, seed);
         for (integer i = 0; i < 64; i = i+1)
             mem[i] = {~i, i*32'h87654321, i, i*32'hdf115def};
         repeat (3) @(negedge clk);
@@ -29,7 +33,7 @@ module smp_stress;
     wire [31:0] d_addr, wdata;
     wire [1:0] d_size;
 
-    reg [31:0] random = 32'h9ad061ed;
+    reg [31:0] random;
     reg pending = 0, posted = 0;
     reg [2:0] delay_left = 0;
     reg [127:0] result, update_data;
@@ -65,7 +69,9 @@ module smp_stress;
     );
 
     integer cycles = 0, writes = 0, dma_writes = 0;
-    always @(posedge clk) if (!reset) begin
+    always @(posedge clk) if (reset)
+        random <= 32'h9ad061ed ^ seed;
+    else begin
         cycles <= cycles + 1;
         random <= advance(random);
         if (issue) begin
@@ -91,7 +97,7 @@ module smp_stress;
     end
 
     for (genvar p = 0; p < 4; p = p+1) begin : cpu
-        reg [31:0] insn = 32'hb648493a + p, op = 32'hab92100d + p;
+        reg [31:0] insn, op;
         reg [31:0] expect_i, expect_d, address;
         reg valid = 0, waiting = 0, was_store;
         integer loads = 0, fills = 0, fetches = 0;
@@ -107,7 +113,10 @@ module smp_stress;
         assign size[p] = n;
         wire take = req[p] && (!waiting || ready[p]) && !busy[p];
 
-        always @(posedge clk) if (!reset) begin
+        always @(posedge clk) if (reset) begin
+            insn <= (32'hb648493a + p) ^ seed;
+            op <= 32'hab92100d + p + seed;
+        end else begin
             valid <= 1;
             expect_i <= 32'(mem[ip[9:4]] >> {ip[3:2], 5'b0});
             if (valid && fetched[p]) begin
@@ -145,16 +154,17 @@ module smp_stress;
                 expect_d <= 32'(mem[index] >> {address[3:0], 3'b0});
                 fills <= fills + 1;
             end
-            if (cycles == 20000 &&
-                (fetches < 200 || loads < 200 || fills < 100 || loads - fills < 100))
+            if (cycles == CYCLES &&
+                (fetches < CYCLES/100 || loads < CYCLES/100 ||
+                 fills < CYCLES/200 || loads - fills < CYCLES/200))
                 $fatal(1, "CPU%0d insufficient progress (%0d fetches, %0d loads, %0d fills)",
                        p, fetches, loads, fills);
         end
     end
 
     initial begin
-        wait (cycles == 20001);
-        if (writes < 1000 || dma_writes < 200)
+        wait (cycles == CYCLES+1);
+        if (writes < CYCLES/20 || dma_writes < CYCLES/100)
             $fatal(1, "insufficient write coverage");
         $display("SMP reference memory passed with %0d CPU stores and %0d DMA writes", writes, dma_writes);
         $finish;

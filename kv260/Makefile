@@ -4,6 +4,7 @@
 #   make -C kv260 rtl-cpu                       wremu-kv260 on the RTL core
 #   make -C kv260 linux-test                    the C33 Linux machine in Verilator
 #   make -C kv260 test-smp                      the four-core C33 cluster
+#   make -C kv260 test-smp-stress               longer cache and DMA tests
 #   make -C kv260 fpga                          Vivado build in the VM
 #   make -C kv260 fpga-linux                    the C33 Linux machine's build
 #
@@ -209,6 +210,15 @@ $(BUILD)/smp-data: rtl/kv260_smp.sv sim/smp_data.sv | $(BUILD)
 
 $(BUILD)/smp-stress: rtl/kv260_smp.sv sim/smp_stress.sv | $(BUILD)
 	$(IVERILOG) -g2012 -s smp_stress -o $@ $^
+
+$(BUILD)/smp-stress-long: rtl/kv260_smp.sv sim/smp_stress.sv Makefile | $(BUILD)
+	$(VERILATOR) --binary --timing --assert -j $(VERILATOR_JOBS) \
+		--Mdir $(abspath $(BUILD))/verilated-smp-stress --top-module smp_stress \
+		-GCYCLES=1000000 -o $(abspath $@) $(abspath $(filter %.sv,$^))
+
+.PHONY: test-smp-stress
+test-smp-stress: $(BUILD)/smp-stress-long
+	@set -e; for seed in 1234af67 86797ecd 81675203 22e4c957; do $< +seed=$$seed; done
 
 .PHONY: test-smp
 test-smp: $(LINUX_TEST) $(BUILD)/smp.elf $(BUILD)/smp-fetch $(BUILD)/smp-data $(BUILD)/smp-stress $(LINUX_DTB)

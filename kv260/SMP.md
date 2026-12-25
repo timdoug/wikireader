@@ -78,6 +78,14 @@ length of a virtio RNG request. Each must observe the ARM window's write
 to the used ring and fail its subsequent conditional store. Only CPU0
 can power off the machine.
 
+For a cache check without a toolchain or guest image, run
+`make -C kv260 test-smp-stress`. Verilator runs four seeds for a million
+clocks each with the cluster assertions enabled. The test compares each
+CPU's instruction fetches and data loads with reference memory while the
+CPUs and ARM window change individual byte lanes. It also checks forward
+progress under stalls. The normal `test-smp` includes a shorter 20,000
+clock run in Icarus.
+
 ```sh
 make -C kv260 test-smp test-ram test-window LINUX_CORES=4 LINUX_CLOCK_HZ=120000000 \
     LINUX_DTB="$out/kv260.dtb" LINUX_KERNEL="$out/vmlinux"
