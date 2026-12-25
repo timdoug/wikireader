@@ -379,7 +379,11 @@ module primer_ddr3_cache #(
     reg [127:0] mailbox_wdata;
     wire response_seen = SAME_CLOCK ? response : response_sync[1];
     wire completed = cpu_busy && response_seen == request;
-    wire mailbox_available = !cpu_busy || completed;
+    // On the shared clock an accepted store has already handed its
+    // payload to L2. Launch the next command on that same edge.
+    // Reads still wait for the response and its registered data.
+    wire handoff;
+    wire mailbox_available = !cpu_busy || completed || handoff;
     wire calibrated = SAME_CLOCK ? app_calibrated : calibrated_sync[1];
     // On one clock, high in the clock a line read's data returns.
     wire read_returning;
@@ -765,6 +769,7 @@ module primer_ddr3_cache #(
     // On one clock a request goes out in the cycle after its toggle.
     wire issue = SAME_CLOCK ? !waiting_for_read && request_seen != response && app_calibrated : wanted;
     wire accepted = issue && app_cmd_ready && (!mailbox_write || app_wr_ready);
+    assign handoff = SAME_CLOCK && APP_READY_VALID && mailbox_write && accepted;
     assign app_cmd_en = APP_READY_VALID ? issue : accepted;
     assign app_wr_en = app_cmd_en && mailbox_write;
     assign app_wdata = mailbox_wdata;

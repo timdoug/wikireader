@@ -143,12 +143,16 @@ test-window: $(LINUX_TEST) $(BUILD)/window-copy-test
 	$(LINUX_TEST) --test-map
 
 .PHONY: test-l2
-test-l2: $(BUILD)/l2-writes $(BUILD)/l2-forward
+test-l2: $(BUILD)/l2-writes $(BUILD)/l2-mapped-writes $(BUILD)/l2-forward
 	$(VVP) $(BUILD)/l2-writes
+	$(VVP) $(BUILD)/l2-mapped-writes
 	$(VVP) $(BUILD)/l2-forward
 
 $(BUILD)/l2-writes: rtl/kv260_l2.sv sim/l2_writes.sv | $(BUILD)
 	$(IVERILOG) -g2012 -s l2_writes -o $@ $^
+
+$(BUILD)/l2-mapped-writes: rtl/kv260_l2.sv sim/l2_writes.sv | $(BUILD)
+	$(IVERILOG) -g2012 -s l2_writes -Pl2_writes.MAPPED=1 -o $@ $^
 
 $(BUILD)/l2-forward: rtl/kv260_l2.sv sim/l2_forward.sv | $(BUILD)
 	$(IVERILOG) -g2012 -s l2_forward -o $@ $^

@@ -7,7 +7,8 @@
 // and the tags in block RAM, one word a set. Requests are taken one at a
 // time, which matches the first-level cache's single mailbox. The tags and
 // all four ways are read together, so a read hit is answered in the clock
-// after its request and a write hit takes two. On a miss, a full 16-byte
+// after its request and a write hit takes two. In the Linux cache, further
+// full stores to that line can each take one clock. On a miss, a full 16-byte
 // store goes straight to DDR in a single beat. Reads and partial stores
 // allocate a line. A fill writes a dirty victim back as a four-beat
 // burst, then reads four beats once every write has its response, because
@@ -334,6 +335,29 @@ module kv260_l2 #(
         assign stream_data = 0;
     end
 
+    // Four consecutive 16-byte stores can share one tag lookup.
+    // The first store already touched the replacement state and set
+    // the dirty bit, or established that a full store misses. Reuse
+    // that decision only within the line, before any other command.
+    reg reusable, saved_mapped;
+    reg [3:0] store_ways;
+    wire app_wt = app_line >= wt_first && app_line < wt_end;
+    wire repeat_store = PIPE_WRITE && STREAM_BUFFER && reusable &&
+                        !map_write && mapped == saved_mapped && (mapped || ram_base == 0) &&
+                        app_cmd == 0 && !(|app_mask) && app_wt == req_wt &&
+                        app_line[LINE_BITS-1:2] == req_line[LINE_BITS-1:2];
+    wire direct_store = req_wt || !(|store_ways);
+    always @(posedge clk) begin
+        if (reset || map_write)
+            reusable <= 0;
+        else if (state == S_LOOKUP) begin
+            reusable <= req_write && &req_strb && (mapped || ram_base == 0);
+            saved_mapped <= mapped;
+            store_ways <= match_way;
+        end else if (app_cmd_en && app_cmd_ready)
+            reusable <= repeat_store;
+    end
+
     // The address and data RAMs are free while AXI drains one store.
     // Read the offered command even under backpressure. Only the
     // handshake below makes its tags and data visible to S_LOOKUP.
@@ -347,6 +371,12 @@ module kv260_l2 #(
         d_strb = req_strb;
         d_din = req_wdata;
         case (state)
+            S_IDLE, S_WT_SEND: begin
+                d_din = app_wdata;
+                d_strb = 16'hffff;
+                if (app_cmd_en && app_cmd_ready && repeat_store)
+                    d_we = store_ways;
+            end
             S_CLEAR: tag_we = 1;
             S_LOOKUP: begin
                 if (STREAM_BUFFER && !req_write)
@@ -543,8 +573,17 @@ module kv260_l2 #(
                         req_line <= app_line;
                         req_wdata <= app_wdata;
                         req_strb <= ~app_mask;
-                        req_wt <= app_cmd == 3'b000 && app_line >= wt_first && app_line < wt_end;
-                        state <= S_LOOKUP;
+                        req_wt <= app_cmd == 3'b000 && app_wt;
+                        if (repeat_store) begin
+                            // A line stays in one DMA frame. Its low
+                            // word index is the only address change.
+                            m_axi_awaddr[5:4] <= app_line[1:0];
+                            m_axi_awvalid <= direct_store;
+                            m_axi_wvalid <= direct_store;
+                            wt_send <= direct_store;
+                            state <= direct_store ? S_WT_SEND : S_IDLE;
+                        end else
+                            state <= S_LOOKUP;
                     end
                 end
                 S_LOOKUP: begin

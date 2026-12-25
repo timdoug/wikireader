@@ -73,8 +73,12 @@ module primer_ddr3_test #(parameter integer INDEX_BITS = 10, parameter SAME_CLOC
     reg stalled = 0;
     reg [31:0] held_cmd;
     reg [143:0] held_write;
-    integer waits = 0;
+    integer waits = 0, adjacent = 0;
+    reg accepted_store = 0;
     always @(posedge app_clk) begin
+        if (accepted_store && accepted)
+            adjacent <= adjacent + 1;
+        accepted_store <= accepted && wr_en;
         if (stalled && (!cmd_en || {cmd, app_addr, wr_en} !== held_cmd ||
                         (wr_en && {app_wdata, app_mask} !== held_write)))
             $fatal(1, "Request changed while waiting for the L2");
@@ -635,7 +639,8 @@ module primer_ddr3_test #(parameter integer INDEX_BITS = 10, parameter SAME_CLOC
         if (STREAM_BUFFER) begin
             $display("L2 neighbors %0d, behind stores %0d, direct copies %0d, installs %0d",
                      neighbors, behind, quick, installs);
-            if (!neighbors || !behind || !quick || !installs || !waits)
+            $display("Back-to-back commands after stores %0d", adjacent);
+            if (!neighbors || !behind || !quick || !installs || !waits || !adjacent)
                 $fatal(1, "Missed a stream buffer path");
         end
         if (EXTRA_READ_PORT) begin

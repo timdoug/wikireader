@@ -36,7 +36,9 @@ module l2_forward;
         .m_axi_rlast(left == 1), .m_axi_rresp(2'd0)
     );
 
+    integer clocks = 0;
     always @(posedge clk) begin
+        clocks <= clocks + 1;
         bvalid <= !reset && aw;
         if (aw !== w) $fatal(1, "unexpected write handshake");
         if (ar) begin
@@ -93,6 +95,30 @@ module l2_forward;
                 for (int j = 0; j < 16; j++)
                     if (strb[j]) expected[j*8 +: 8] = data[j*8 +: 8];
                 command(1);
+                check();
+            end
+        end
+        // Both a write-back and a write-through hit use the same
+        // resident way for all four words. After the first lookup
+        // accept a word each clock. Read the newest word back first.
+        for (int base = 64; base <= 192; base += 128) begin
+            integer start;
+            line = base;
+            expected = INITIAL;
+            check();
+            while (!ready) tick();
+            start = clocks;
+            strb = 16'hffff;
+            for (int j = 0; j < 4; j++) begin
+                line = base + j;
+                data = {4{32'habcd0000 + line}};
+                command(1);
+            end
+            if (clocks - start != 5)
+                $fatal(1, "Four stores took %0d clocks", clocks - start);
+            for (int j = 3; j >= 0; j--) begin
+                line = base + j;
+                expected = {4{32'habcd0000 + line}};
                 check();
             end
         end
