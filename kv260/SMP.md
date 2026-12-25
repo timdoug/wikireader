@@ -52,6 +52,23 @@ python3 kv260/tools/guest-run.py --kernel "$out/vmlinux" --dtb "$out/kv260.dtb" 
     '/fdpic-smp /smptest 4' '/mmutest' 'cat /proc/interrupts'
 ```
 
+To include the [musl regression programs](README.md#the-elf-system), build
+them in the VM with the MMU toolchain. Then use `mmu-test.py` on the
+host. With `--cpus`, the runner checks Linux's online CPU list before
+running the suite. A kernel that boots only CPU0 fails a four-CPU test.
+
+```sh
+# In the VM, with out set as above.
+C33_LINUX_TARGET=c33mmu-linux-musl C33_TOOLCHAIN_WORK="$HOME/wr-linux/toolchain-mmu" \
+WR_MUSL_BUILD="$HOME/wr-linux/musl-build-smp" WR_ARTIFACTS="$out/musl-tests" \
+    ./linux/musl/tests.sh
+
+# On the host.
+python3 kv260/tools/mmu-test.py --disk "$DISK" --kernel "$out/vmlinux" \
+    --dtb "$out/kv260.dtb" --mmutest "$out/mmutest" --musl-tests "$out/musl-tests" \
+    --cpus 4 --ram 3072 --core-time --no-compilers --fast-poweroff
+```
+
 Verilator takes the CPU count at build time. `test-smp` runs the cache
 and arbitration tests, then boots a bare-metal C33 program. Every CPU
 increments the same word 512 times with `ll.w` and `sc.w`. The program
