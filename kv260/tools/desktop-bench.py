@@ -161,6 +161,17 @@ def summarize(text, selected, frames, virtio=False, hd=False):
             # Group the three Page Downs at each width.
             action = "gallery " + re.sub(r"^(down-\d+)-\d+$", r"\1", action)
         samples.setdefault(action, []).append((int(paint), int(cpu), int(xorg)))
+    # A profiling build that exits after the initial paint can return
+    # success without measuring any of the requested interactions.
+    expected = {f"{test} load": 1 for test in BROWSER if test in selected}
+    if "browser" in selected:
+        expected.update({"page-down": 3, "home": 4, "wheel-down": 3, "wheel-up": 3, "end": 1})
+    if "typing" in selected:
+        expected.update({"replace": 1, "type": 32, "erase": 32})
+    for action, count in expected.items():
+        actual = len(samples.get(action, ()))
+        if actual != count:
+            sys.exit(f"Expected {count} Dillo {action} measurements, got {actual}")
     if "gallery" in selected and any(len(samples.get(f"gallery down-{w}", ())) != 3
                                      for w in (400, 703, 581, 858)):
         sys.exit("Missing gallery scroll measurements")
