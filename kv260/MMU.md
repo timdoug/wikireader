@@ -71,9 +71,8 @@ to user programs through `AT_HWCAP`.
 - Every new instruction uses an encoding that's unassigned on all C33
   cores (PE, STD and ADV). The 546 original encodings were checked
   against `c33-epson-elf-objdump`. The binutils test in
-  `host-tools/toolchain-c33/tests/align.py` checks all 768 alignment,
-  line, pixel, division and binary32 encodings with and without the
-  MMU ELF flag.
+  `host-tools/toolchain-c33/tests/align.py` checks all 864 optional
+  instruction encodings with and without the MMU ELF flag.
 - The new special registers use numbers the PE does not implement. Numbers
   4-7 and 9 are the ADV core's LCO, LSA, LEA, SOR and DP; 12 is
   unassigned; 13 and 14 are already named `%usp` and `%ssp` in binutils.
@@ -706,8 +705,7 @@ reservation. An `ext` prefix raises the undefined instruction exception.
 ### 8.11 Copying eight pixels to RGB565
 
 Bit 25 of `%cpuid` advertises `copy565.w`. Linux exposes it as bit 9
-of `AT_HWCAP` (`HWCAP_C33_COPY565`). Core zero with all ten optional
-features reads `0x03ff0000`.
+of `AT_HWCAP` (`HWCAP_C33_COPY565`).
 
 | Instruction | Encoding | Operation |
 | --- | --- | --- |
@@ -733,6 +731,22 @@ PSR, AHR, ALR and the reservation. An `ext` prefix raises the undefined
 instruction exception. For consecutive groups, subtract 16 from the
 displacement after each instruction. The source advances by 32 bytes
 while the next output starts 16 bytes after the last one.
+
+### 8.12 Counting zero bits
+
+Bit 26 of `%cpuid` advertises both instructions. Linux reports bit 10
+of `AT_HWCAP` (`HWCAP_C33_ZCOUNT`). Core zero with all eleven optional
+features reads `0x07ff0000`.
+
+| Instruction | Encoding | Effect |
+| --- | --- | --- |
+| `clz.w %rd` | `0x02e0 \| rd` | Replace the word with its count of leading zero bits |
+| `ctz.w %rd` | `0x02f0 \| rd` | Replace the word with its count of trailing zero bits |
+
+All sixteen registers are encodable. Either operation on zero returns
+32. Both work in user and supervisor modes and can occupy a delay slot.
+They preserve PSR, AHR, ALR and the reservation. An `ext` prefix raises
+the undefined instruction exception.
 
 ## 9. Software
 

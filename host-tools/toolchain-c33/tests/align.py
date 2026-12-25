@@ -39,7 +39,8 @@ def main():
                     lines.append(f"{op} [%r{rb}]+,%r{rs}")
                     words.extend(struct.pack("<H", group | rb << 4 | rs))
 
-        unary = {"itof.s": 0x0120, "ftoi.s": 0x0130}
+        unary = {"itof.s": 0x0120, "ftoi.s": 0x0130,
+                 "clz.w": 0x02e0, "ctz.w": 0x02f0}
         for op, base in unary.items():
             for rd in range(16):
                 lines.append(f"{op} %r{rd}")
@@ -67,7 +68,7 @@ def main():
         dump = subprocess.check_output([prefix + "objdump", "-d", obj], text=True)
         instructions = re.findall(
             r"\b(align[123]|fill\.w|copy(?:u|565)?\.w|crc32\.w|divremu\.w|blend565|pack565|addsat\.b|"
-            r"f(?:add|sub|mul|div)\.s|[if]to[fi]\.s)\s+(\S+)", dump)
+            r"f(?:add|sub|mul|div)\.s|[if]to[fi]\.s|c[lt]z\.w)\s+(\S+)", dump)
         if [" ".join(pair) for pair in instructions] != lines:
             raise SystemExit("Disassembly didn't recover the original operands")
 

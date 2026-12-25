@@ -993,6 +993,19 @@ u_data:
 1:	.short	0x01ee			/* crc32.w %r14,%r14 */
 	.short	0xc000,0x01e6
 
+	/* Zero, reversal, both ends of the register file, a load
+	   dependency and a delayed slot. */
+	ld.w	%r0,0
+	.short	0x02e0			/* clz.w %r0 */
+	.short	0x02f0			/* ctz.w %r0 */
+	ld.w	[%r5],%r0
+	ld.w	%r15,[%r5]
+	.short	0x02ef			/* clz.w %r15 */
+	xld.w	%r6,0x80000000
+	jp.d	1f
+	.short	0x02f6			/* ctz.w %r6 */
+1:	.short	0xc000,0x02f6		/* prefixed form is undefined */
+
 	/* Unsigned division. Follow the quotient and remainder immediately,
 	   alias operands and test a zero divisor in a delayed slot. */
 	xld.w	%r5,UVA(PG_DATA)+0xda0

@@ -717,6 +717,21 @@ static void test_pixels(void)
 	check("blend565 rounds two independent masks and preserves ALR", ok);
 }
 
+static void test_zcount(void)
+{
+	if (!(getauxval(AT_HWCAP) & 1024))
+		return;
+
+	int ok = 1;
+	for (unsigned i = 0; i <= 32; ++i) {
+		register uint32_t left __asm__("r4") = i == 32 ? 0 : UINT32_MAX >> i;
+		register uint32_t right __asm__("r5") = i == 32 ? 0 : UINT32_MAX << i;
+		__asm__ volatile (".short 0x02e4,0x02f5" : "+r" (left), "+r" (right));
+		ok &= left == i && right == i;
+	}
+	check("clz.w and ctz.w count through zero", ok);
+}
+
 static uint32_t crc32_word(uint32_t initial, uint32_t data)
 {
 	register uint32_t crc __asm__("r6") = initial;
@@ -1160,6 +1175,7 @@ int main(int argc, char **argv)
 	test_binary32();
 	test_pack565();
 	test_crc32();
+	test_zcount();
 	test_fill();
 	test_copy_line();
 	test_copy_unaligned();

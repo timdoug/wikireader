@@ -605,7 +605,7 @@ static void test_align(void)
 	setup(true);
 	put16(KCODE, LD_R_SREG(1, SR_CPUID));
 	step(1);
-	check("CPUID reports all ten extensions and core 0", c.r[1], 1023u << 16);
+	check("CPUID reports all eleven extensions and core 0", c.r[1], 2047u << 16);
 
 	/* Include aliased operands, both ends of the register file and
 	 * nonzero flags. Use bytes as a reference, independent of shifts. */
@@ -634,6 +634,27 @@ static void test_align(void)
 	put16(UPA(PG_CODE) + 2, 0x0412);
 	step(2);
 	check("prefixed align1 is undefined", c.pc, handler(3));
+}
+
+static void test_zcount(void)
+{
+	unsigned mismatches = 0;
+	for (unsigned i = 0; i < 32; ++i) {
+		unsigned rd = i & 15;
+		for (unsigned n = 0; n <= 32; ++n) {
+			user_insn(0x02e0 | i);
+			uint32_t psr = c.sr[SR_PSR] |= 15;
+			c.r[rd] = n == 32 ? 0 : i & 16 ? UINT32_MAX << n : UINT32_MAX >> n;
+			step(1);
+			if (c.r[rd] != n || c.sr[SR_PSR] != psr || c.pc != UVA(PG_CODE) + 2)
+				++mismatches;
+		}
+	}
+	check("clz.w and ctz.w on every register and count", mismatches, 0);
+	user_insn(0xc000);
+	put16(UPA(PG_CODE) + 2, 0x02e4);
+	step(2);
+	check("prefixed clz.w is undefined", c.pc, handler(3));
 }
 
 static void test_fill(void)
@@ -1043,6 +1064,7 @@ int main(void)
 	test_asid();
 	test_llsc();
 	test_align();
+	test_zcount();
 	test_fill();
 	test_copy();
 	test_copy_unaligned();

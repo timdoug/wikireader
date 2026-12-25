@@ -2158,6 +2158,8 @@ const struct c33_opcode c33_mmu_opcodes[] =
 { "addsat.b",  0x03d0, 0xffd0, {RD,RS2}, 0,  0},
 { "pack565",   0x01a0, 0xffe0, {RD,RS2}, 0,  0},
 { "crc32.w",   0x01e0, 0xffe0, {RD,RS2}, 0,  0},
+{ "clz.w",     0x02e0, 0xfff0, {RD},     0,  0},
+{ "ctz.w",     0x02f0, 0xfff0, {RD},     0,  0},
 { "ll.w",      0xaf00, 0xff00, {RD,RB},  0,  0},
 { "sc.w",      0x0500, 0xff00, {RD,RB},  0,  0},
 { "fence",     0x0330, 0xffff, {UNUSED}, 0,  0},

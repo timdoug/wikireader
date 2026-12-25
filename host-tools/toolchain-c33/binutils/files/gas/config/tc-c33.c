@@ -1238,7 +1238,7 @@ int g_iPE      = 0;		/* 1 = C33 PE architecture.  */
 int g_iMedda32 = 0;		/* 1 = do not use the default data area.  */
 /* 1 = the extended core (kv260/MMU.md): the PE set plus ll.w, sc.w,
    align1/2/3, fill.w, copy.w, copyu.w, copy565.w, blend565, addsat.b,
-   pack565, crc32.w,
+   pack565, crc32.w, clz.w, ctz.w,
    divremu.w, binary32 arithmetic and conversions,
    fence, TLB operations and MMU special registers for the C33 Linux ELF ABI.
    A c33mmu target assembles for it by default.  */

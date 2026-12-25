@@ -481,6 +481,8 @@ module c33_core #(
     wire d_pack = d_xvalid && first[15:5] == 11'b0000_0001_101;
     // crc32.w uses source r14 or r15, outside the ld.cf encoding.
     wire d_crc = d_xvalid && first[15:5] == 11'b0000_0001_111;
+    // clz.w and ctz.w read and replace rd. Bit 4 picks the direction.
+    wire d_count = d_xvalid && first[15:5] == 11'b0000_0010_111;
     // fill.w [%r6]+, %rd and fill.w [%r7]+, %rd use the existing
     // postincrement path. The low nibble selects the word to repeat.
     wire d_fill = d_xvalid && first[15:5] == 11'b1011_1111_011;
@@ -729,7 +731,7 @@ module c33_core #(
         end
         if (take_cmp)
             d_cls = C_BRANCH;
-        if (d_pixel || d_divrem || d_float || d_crc) begin
+        if (d_pixel || d_divrem || d_float || d_crc || d_count) begin
             d_cls = C_DSP;
             d_exc = 0;
             d_res = R_DSP;
@@ -862,7 +864,7 @@ module c33_core #(
             9: special_value = tp;
             10: special_value = idir;
             11: special_value = DBBR;
-            12: special_value = 32'h03ff_0000; // CPUID features in bits 25:16 (KV260 MMU spec, section 8)
+            12: special_value = 32'h07ff_0000; // CPUID features in bits 26:16 (KV260 MMU spec, section 8)
             13: special_value = user ? sp : sp_other;
             14: special_value = EXTENDED ? (user ? sp_other : sp) : 32'b0;
             default: special_value = x_pc + 32'd2;
@@ -911,9 +913,13 @@ module c33_core #(
                             .start(xs == X_RUN && x_res == R_DSP && !x_insn[7]),
                             .op(float_op), .a(dst), .b(src),
                             .done(float_done), .result(float_result));
+        // Reuse the divider's priority encoder. Both divremu.w
+        // source encodings have bit 4 clear.
+        wire [31:0] count_value = x_insn[4] ? reverse_bits(dst) : dst;
+        wire [5:0] count;
         c33_divrem divrem (.clk(clk), .reset(reset),
                            .start(xs == X_RUN && x_res == R_DSP && x_insn[10]),
-                           .num(dst), .den(src), .done(integer_done),
+                           .num(count_value), .den(src), .done(integer_done), .leading(count),
                            .quotient(quotient), .remainder(div_remainder));
         assign arithmetic_done = x_insn[10] ? integer_done : float_done;
         wire [31:0] crc_word = dst ^ src;
@@ -924,8 +930,8 @@ module c33_core #(
                 crc_result[k] <= ^(crc_word & TAPS);
         end
         assign dsp_result = x_insn[10] ? quotient : !x_insn[7] ? float_result :
-                            x_insn[9] ? pixel_result : crc_result;
-        c33_pixel pixel (.clk(clk), .active(x_res == R_DSP && !x_insn[10] && x_insn[9] && x_insn[7]),
+                            !x_insn[9] ? crc_result : x_insn[8] ? pixel_result : {26'b0, count};
+        c33_pixel pixel (.clk(clk), .active(x_res == R_DSP && x_insn[10:7] == 4'b0111),
                          .sat(x_insn[6]),
                          .pen(alr[23:0]), .dst(dst), .src(src), .result(pixel_result));
     end else begin : no_extended_dsp
@@ -1948,7 +1954,8 @@ module c33_core #(
                     ((form[F_R_R] || form[F_R_I]) &&
                      !(op[OP_LD_W] || op[OP_LD_B] || op[OP_LD_UB] || op[OP_LD_H] || op[OP_LD_UH])) ||
                     form[F_LRB_R] || form[F_LRBP_R] || form[F_LSPPIB_R];
-        source_mask[1] = form[F_R_R] || form[F_TO_SPECIAL] || op[OP_INVALID] ||
+        source_mask[1] = form[F_R_R] || form[F_TO_SPECIAL] ||
+                    (op[OP_INVALID] && word[15:5] != 11'b0000_0010_111) ||
                     form[F_R_LRB] || form[F_R_LRBP] || form[F_LRB_I] ||
                     form[F_LRB_R] || form[F_LRBP_R];
     endfunction
@@ -3323,9 +3330,10 @@ module c33_divrem (
     input  wire [31:0] den,
     output wire        done,
     output reg  [31:0] quotient,
-    output reg  [31:0] remainder
+    output reg  [31:0] remainder,
+    output reg  [5:0]  leading
 );
-    // Only used for nonzero operands when num >= den.
+    // Index of the highest set bit. Handle zero separately.
     function automatic [4:0] top_bit(input [31:0] v);
         reg [15:0] h;
         reg [7:0] b;
@@ -3340,6 +3348,10 @@ module c33_divrem (
         end
     endfunction
 
+    wire [4:0] top = top_bit(num);
+    always @(posedge clk)
+        leading <= |num ? {1'b0, ~top} : 6'd32;
+
     reg busy, aligning;
     reg [4:0] shift;
     reg [31:0] divisor;
@@ -3351,7 +3363,7 @@ module c33_divrem (
         end else if (start) begin
             busy <= den != 0 && num >= den;
             aligning <= 1;
-            shift <= top_bit(num) - top_bit(den);
+            shift <= top - top_bit(den);
             quotient <= 0;
             remainder <= num;
             divisor <= den;

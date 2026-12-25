@@ -231,6 +231,9 @@ core checks both source lines and the destination, then buffers the
 eight converted halfwords before issuing any stores.
 `crc32.w` folds four bytes into a gzip CRC in two execute cycles. It
 uses parallel XOR trees between the arithmetic unit's registers.
+`clz.w` and `ctz.w` share the divider's priority encoder. The latter
+reverses the bits at its input. Both return 32 on zero and take two
+execute cycles.
 `divremu.w` aligns the divisor by the highest set bits and tests one
 quotient bit per clock. It returns the remainder in ALR.
 `c33_float.sv` performs single-precision arithmetic and signed integer

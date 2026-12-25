@@ -61,6 +61,8 @@ static int c33_cpuinfo_show(struct seq_file *m, void *v)
 		seq_puts(m, " crc32");
 	if (caps & HWCAP_C33_COPY565)
 		seq_puts(m, " copy565");
+	if (caps & HWCAP_C33_ZCOUNT)
+		seq_puts(m, " clz.w ctz.w");
 	seq_putc(m, '\n');
 #else
 	seq_printf(m, "cpu model\t: %s\n", wikireader ? "S1C33E07" : "C33 PE");

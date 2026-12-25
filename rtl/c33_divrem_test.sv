@@ -3,6 +3,7 @@ module c33_divrem_test;
     reg clk = 0, reset = 1, start = 0;
     reg [31:0] num, den;
     wire [31:0] quotient, remainder;
+    wire [5:0] leading;
     wire done;
     c33_divrem dut (.*);
     always #5 clk = !clk;
@@ -10,7 +11,7 @@ module c33_divrem_test;
     integer count = 0;
     task automatic check(input [31:0] n, input [31:0] d);
         reg [31:0] q, r;
-        integer cycles;
+        integer cycles, zeros;
         begin
             q = d == 0 ? 0 : n / d;
             r = d == 0 ? n : n % d;
@@ -18,6 +19,12 @@ module c33_divrem_test;
             num = n;
             den = d;
             @(negedge clk);
+            zeros = 32;
+            for (integer i = 0; i < 32; i = i + 1)
+                if (n[i])
+                    zeros = 31 - i;
+            if (leading !== zeros[5:0])
+                $fatal(1, "clz.w %h returned %d, expected %d", n, leading, zeros);
             start = 0;
             num = 'x;
             den = 'x;
