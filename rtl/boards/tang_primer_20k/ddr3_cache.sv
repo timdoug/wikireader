@@ -393,8 +393,11 @@ module primer_ddr3_cache #(
     reg stream_match;
     always @(posedge cpu_clk)
         stream_match <= ahead_line == (b_relook ? b_line : d_addr[LINE_BITS+3:4]);
-    wire quick_line = STREAM_BUFFER && FAST_FILL && b_size == 3 && !b_window &&
-                      (b_copy || b_addr[3:0] == 0) && engine == E_IDLE &&
+    // A scalar load can also consume the buffered line on a split
+    // cache. The following load keeps its own data read port.
+    wire quick_scalar = SPLIT && b_size != 3;
+    wire quick_line = STREAM_BUFFER && FAST_FILL && !b_window && engine == E_IDLE &&
+                      (quick_scalar || (b_size == 3 && (b_copy || b_addr[3:0] == 0))) &&
                       ahead_state == P_VALID && !ahead_cancelled && stream_match;
 `ifdef VERILATOR
     always @(posedge cpu_clk)
@@ -411,11 +414,15 @@ module primer_ddr3_cache #(
     // load needs a fresh lookup after an aligned source or a tail.
     assign keep_source = STREAM_BUFFER && FAST_FILL && load_lookup && b_size == 3 && !b_window &&
                          (b_copy || b_addr[3:0] == 0);
-    wire retry_load = collision || keep_source || data_clash;
+    // A different tag at the same index must wait for the
+    // installation. The exact same line can be forwarded below.
+    wire scalar_alias = quick_scalar && quick_install &&
+                        b_addr[INDEX_BITS+3:4] == d_addr[INDEX_BITS+3:4];
+    wire retry_load = collision || keep_source || data_clash || scalar_alias;
 `ifdef VERILATOR
     always @(posedge cpu_clk)
         if (!cpu_reset && quick_install && tag_hit && ahead_data != b_line_data)
-            $fatal(1, "inconsistent copy source at %h", b_line);
+            $fatal(1, "inconsistent buffered line at %h", b_line);
 `endif
     wire load_done = load_lookup && (tag_hit || quick_line) && !b_filling;
     assign store_done = b_checking && b_write && !b_filling && store_accept;
@@ -428,6 +435,8 @@ module primer_ddr3_cache #(
     wire [127:0] load_data = use_ahead ? ahead_data : mailbox_rdata;
     wire forwarding = FAST_FILL && fill_write && fill_for_data;
     wire follow_hit = d_addr[LINE_BITS+3:4] == fill_line;
+    wire forward_next = (forwarding && follow_hit) ||
+                        (quick_scalar && quick_install && d_addr[LINE_BITS+3:4] == b_line);
     reg next_word;
     wire load_forward = FAST_FILL ? forwarding || next_word :
                         SAME_CLOCK && engine == E_CLAIM && fill_for_data;
@@ -643,7 +652,7 @@ module primer_ddr3_cache #(
             // Data port
             b_first <= d_valid || b_relook;
             load_lookup <= d_valid ? !d_write && !retry_load : b_relook && !b_write && !retry_again;
-            next_word <= d_valid && !d_write && forwarding && follow_hit;
+            next_word <= d_valid && !d_write && forward_next;
             if (b_first)
                 store_hit_q <= store_hit;
             // A valid request arrives only when the previous one has
@@ -663,7 +672,7 @@ module primer_ddr3_cache #(
                 // A read from the returning line can use the buffered
                 // data again. Replay a load on A if it would read the
                 // same index that port B is updating.
-                b_state <= forwarding && follow_hit && !d_write ? B_FILL :
+                b_state <= forward_next && !d_write ? B_FILL :
                            retry_load && !d_write ? B_RELOOK : B_CHECK;
             end else if (d_ready) begin
                 b_pending <= 0;
@@ -689,6 +698,7 @@ module primer_ddr3_cache #(
                     engine <= E_IDLE;
                     fill_from_ahead <= 0;
                     if (quick_install) begin
+                        fill_from_ahead <= quick_scalar;
                         fill_line <= b_line;
                         fill_for_data <= 1;
                         engine <= E_SETTLE;
@@ -774,6 +784,8 @@ module primer_ddr3_cache #(
                 last_data <= fill_line[7:0];
                 last_valid <= 1;
             end
+            if (quick_scalar && quick_install)
+                ahead_state <= P_NONE;
             if (quick_done && !a_start_fill) begin
                 last_data <= b_line[7:0];
                 last_valid <= 1;
