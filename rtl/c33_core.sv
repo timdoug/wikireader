@@ -153,6 +153,11 @@ module c33_core #(
                           sreg == 12 || sreg == 13 || sreg == 14;
     endfunction
 
+    function automatic barrier_encoding(input [15:0] word);
+        barrier_encoding = word[15:6] == 10'b0000_0011_00 && (!word[5] || word[3:0] == 0);
+    endfunction
+
+    localparam [31:0] PRIVILEGED_PSR = 32'h0000_0f10;
     // An instruction that raises a privilege violation in user mode. source
     // is the register an ld.w %psr,%rs writes; status the current PSR.
     function automatic privileged_insn(
@@ -163,7 +168,7 @@ module c33_core #(
             op[OP_PSRSET], op[OP_PSRCLR]: privileged_insn = insn[4:0] == 5'd4;
             op[OP_RETI], op[OP_RETD], op[OP_BRK], op[OP_HALT], op[OP_SLP]: privileged_insn = 1;
             op[OP_LD_W]: privileged_insn =
-                form[F_TO_SPECIAL] ? (insn[3:0] == 0 ? ((source ^ status) & 32'h0000_0f10) != 0 :
+                form[F_TO_SPECIAL] ? (insn[3:0] == 0 ? ((source ^ status) & PRIVILEGED_PSR) != 0 :
                                         sreg_privileged(insn[3:0])) :
                 form[F_FROM_SPECIAL] && sreg_privileged(insn[7:4]);
             default: privileged_insn = tlbi;
@@ -267,6 +272,22 @@ module c33_core #(
     reg [2:0] q_branch [0:2];
     reg [3:0] q_history [0:2];
     reg [7:0] q_eligible [0:2];
+    // Compute static slot privileges before the delay slot
+    // can block issue. A user PSR write still compares its actual
+    // source with the current status after older loads have retired.
+    function automatic [1:0] slot_permissions(input [15:0] word);
+        reg [OP_COUNT-1:0] op;
+        reg [FORM_COUNT-1:0] form;
+        reg tlbi;
+        begin
+            {op, form} = decode_onehot(word);
+            // A delayed transfer can't leave a prefix for its slot.
+            tlbi = op[OP_INVALID] && barrier_encoding(word) && word[5:4] != 2'b11;
+            slot_permissions = {form[F_TO_SPECIAL] && word[3:0] == 0,
+                                privileged_insn(op, form, word, 0, 0, tlbi)};
+        end
+    endfunction
+    reg [1:0] q_privilege [0:2];
     reg q_high_prefix [0:2], q_low_consumer [0:2], q_slot_ok [0:2];
     reg [7:0] q_indices [0:2];
     // A delay slot fetched ahead of a nonsequential target contributes only
@@ -427,7 +448,7 @@ module c33_core #(
     wire [FORM_COUNT-1:0] first_form;
     assign {first_op, first_form} = decode_onehot(first);
     wire d_xvalid = ext_mode && first_op[OP_INVALID] && d_ext_count == 0;
-    wire d_barrier = d_xvalid && first[15:6] == 10'b0000_0011_00 && (!first[5] || first[3:0] == 0);
+    wire d_barrier = d_xvalid && barrier_encoding(first);
     wire d_tlbi = d_barrier && first[5:4] != 2'b11;
     // The PE, STD and ADV leave these odd-source encodings open.
     wire d_align = d_xvalid && first[15:10] == 6'b000001 && first[4] &&
@@ -908,14 +929,19 @@ module c33_core #(
     wire signed [42:0] mul_partial = mul_lhs * mul_chunk;
     wire [63:0] mul_result = ITERATIVE_MULTIPLY ? mul_acc : mul_q;
 
-    // Use the input signs when they differ. Otherwise the
-    // subtraction's sign already gives the signed ordering.
-    wire signed_less = late_cmp ? (late_a[31] != late_b[31] ? late_a[31] : late_diff[31]) :
-                                  psr_q[N] != psr_q[V];
-    wire unsigned_less = psr[C];
-    wire less = x_insn[12] ? unsigned_less : signed_less;
+    // A compare forwarded from a load produces full flags in
+    // parallel with branch resolution. Compare the two halves
+    // independently to keep its 33-bit subtractor off the fetch path.
+    wire low_less = late_a[15:0] < late_b[15:0];
+    wire high_less = late_a[30:16] < late_b[30:16];
+    wire same_high = late_a[30:16] == late_b[30:16];
+    wire late_less = late_a[31] != late_b[31] ? late_a[31] ^ x_insn[12] :
+                     same_high ? low_less : high_less;
+    wire flag_less = x_insn[12] ? psr_q[C] : psr_q[N] ^ psr_q[V];
     wire equal_counts = x_insn[10] == x_insn[9];
-    wire ordered = (less || (equal_counts && psr[Z])) == x_insn[10];
+    wire late_order = late_less || (equal_counts && late_eq);
+    wire flag_order = flag_less || (equal_counts && psr_q[Z]);
+    wire ordered = (late_cmp ? late_order : flag_order) == x_insn[10];
     wire condition_met = x_insn[12:11] == 3 ? x_insn[10] || (psr[Z] ^ x_insn[9]) :
                          x_insn[12:11] == 0 || ordered;
 `ifdef VERILATOR
@@ -1066,9 +1092,17 @@ module c33_core #(
     // retire, keeping the register file off the transfer enable path.
     reg [31:0] slot_source;
     reg slot_sampled;
-    wire slot_psr = user && first_form[F_TO_SPECIAL] && first[3:0] == 0;
+    wire slot_psr = user && q_privilege[0][1];
     wire slot_wait = slot_psr && !slot_sampled;
-    wire slot_privileged = user && privileged_insn(first_op, first_form, first, slot_source, psr, d_tlbi);
+    wire slot_privileged = (user && q_privilege[0][0]) ||
+                           (slot_psr && ((slot_source ^ psr) & PRIVILEGED_PSR) != 0);
+`ifdef VERILATOR
+    always @(posedge clk)
+        if (!reset && x_go && slot_check && q_valid[0] &&
+            (slot_psr != (user && first_form[F_TO_SPECIAL] && first[3:0] == 0) ||
+             slot_privileged != (user && privileged_insn(first_op, first_form, first, slot_source, psr, d_tlbi))))
+            $fatal(1, "bad slot privileges at %08x after %08x", d_pc, x_pc);
+`endif
     wire slot_invalid = q_insn[0][18] || slot_privileged;
     // An invalid slot must not commit the transfer. Probe the call or
     // return address once older memory operations have retired. A
@@ -1979,6 +2013,7 @@ module c33_core #(
     wire test_lo = i_rdata[15:10] == 6'b000110 && !i_fault &&
                    (!i_rdata[8] || simple_slot(i_upper));
     wire slot_ok = !i_fault && simple_slot(i_rdata);
+    wire [1:0] fetched_privilege = slot_permissions(fetched_word[15:0]);
     wire [3:0] fetched_history;
     function automatic move_consumer(input [15:0] word);
         // add, sub, and, or and xor, then shifts and rotates.
@@ -2128,6 +2163,7 @@ module c33_core #(
                 q_eligible[i] <= keep_next[i+1] ? q_eligible[i+1] : eligible;
                 q_high_prefix[i] <= keep_next[i+1] ? q_high_prefix[i+1] : high_prefix;
                 q_low_consumer[i] <= keep_next[i+1] ? q_low_consumer[i+1] : low_consumer;
+                q_privilege[i] <= keep_next[i+1] ? q_privilege[i+1] : fetched_privilege;
                 q_slot_ok[i] <= keep_next[i+1] ? q_slot_ok[i+1] : slot_ok;
                 q_upper[i] <= keep_next[i+1] ? q_upper[i+1] : fetched_upper;
             end
@@ -2142,11 +2178,13 @@ module c33_core #(
             q_eligible[2] <= eligible;
             q_high_prefix[2] <= high_prefix;
             q_low_consumer[2] <= low_consumer;
+            q_privilege[2] <= fetched_privilege;
             q_slot_ok[2] <= slot_ok;
         end
         if (d_consume && use_upper) begin
             q_pc[0][1] <= 1;
             q_insn[0] <= q_upper[0];
+            q_privilege[0] <= slot_permissions(q_upper[0][15:0]);
             q_branch[0] <= predict_bits(q_upper[0][15:0]);
             q_indices[0] <= q_upper[0][7:0];
             q_high_prefix[0] <= q_upper[0][15:13] == 3'b110;
@@ -2154,6 +2192,7 @@ module c33_core #(
         end else if (d_consume && take_next && !(replace_tail && !keep_slot)) begin
             q_pc[0][1] <= 1;
             q_insn[0] <= q_upper[1];
+            q_privilege[0] <= slot_permissions(q_upper[1][15:0]);
             q_branch[0] <= predict_bits(q_upper[1][15:0]);
             q_indices[0] <= q_upper[1][7:0];
             q_high_prefix[0] <= q_upper[1][15:13] == 3'b110;
