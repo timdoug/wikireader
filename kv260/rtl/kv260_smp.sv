@@ -183,7 +183,7 @@ module kv260_smp #(
     reg [N-1:0][31:0] miss_addr, load_addr;
     reg [N-1:0][1:0] load_size;
     reg [N-1:0][127:0] saved;
-    wire [N-1:0] data_miss;
+    wire [N-1:0] data_miss, route_load;
     wire [2*N-1:0] want;
 
     // Round robin over one data and one fetch slot per CPU. Register
@@ -202,15 +202,17 @@ module kv260_smp #(
             if (want[sel + (C+1)'(k)])
                 next = sel + (C+1)'(k);
     end
-    assign d_write = !fetch && !load[cpu] && cd_write[cpu];
+    assign d_write = !fetch && !route_load[cpu] && cd_write[cpu];
     assign d_req = !filling && !reset && enabled[cpu] &&
-                   (fetch ? imiss[cpu] : load[cpu] ? data_miss[cpu] :
-                    cd_req[cpu] && cd_write[cpu]);
-    assign d_addr = fetch ? miss_addr[cpu] : load[cpu] ? load_addr[cpu] : cd_addr[cpu];
-    assign d_size = fetch ? 2'd2 : load[cpu] ? load_size[cpu] : cd_size[cpu];
+                   (fetch ? imiss[cpu] : route_load[cpu] ? data_miss[cpu] :
+                    cd_req[cpu] && cd_write[cpu] && !data_miss[cpu]);
+    assign d_addr = fetch ? miss_addr[cpu] : route_load[cpu] ? load_addr[cpu] : cd_addr[cpu];
+    assign d_size = fetch ? 2'd2 : route_load[cpu] ? load_size[cpu] : cd_size[cpu];
     assign d_wdata = cd_wdata[cpu];
     assign d_copy = cd_copy[cpu];
-    assign copy_data = saved[cpu];
+    // The byte lanes consume the payload one cycle after acceptance.
+    // By then even a source captured on the store edge is available.
+    assign copy_data = saved[owner[C:1]];
 
     always @(posedge clk) begin
         if (reset) begin
@@ -282,7 +284,11 @@ module kv260_smp #(
         wire [31:0] value = 32'(line >> {load_addr[p][3:0],3'b0});
         assign cd_data[p] = external[p] ? value : d_data;
         assign cd_ready[p] = hit || done;
-        assign cd_busy[p] = cd_write[p] && (!source[p] || filling || load[p] || d_busy);
+        // A store can follow a hit immediately. Route its address
+        // alongside the tag check. A miss suppresses the store and
+        // routes the original load on the next cycle.
+        assign route_load[p] = load[p] && !(lookup_d && cd_write[p]);
+        assign cd_busy[p] = cd_write[p] && (!source[p] || filling || route_load[p] || d_busy);
         assign data_miss[p] = load[p] && !hit;
         // Include translation-only stores and failed SC probes. These
         // need a low busy signal even when the MMU suppresses cd_req.

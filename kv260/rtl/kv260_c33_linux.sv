@@ -415,16 +415,17 @@ module kv260_c33_linux #(
         wire [127:0] copy_data;
         wire [15:0] bytes = p_size == 0 ? 16'h1 : p_size == 1 ? 16'h3 : 16'hf;
         wire [31:0] shifted = p_wdata << {p_addr[1:0],3'b0};
-        reg dma;
+        reg dma, use_copy;
         reg [15:0] lanes;
-        reg [127:0] payload;
+        reg [31:0] payload;
         always @(posedge clk)
             if (check_store) begin
                 dma <= w_grant;
                 lanes <= p_size == 3 ? 16'hffff : bytes << p_addr[3:0];
-                payload <= p_size == 3 && d_copy ? copy_data : {4{shifted}};
+                use_copy <= p_size == 3 && d_copy;
+                payload <= shifted;
             end
-        assign line_data = dma ? g_wdata : payload;
+        assign line_data = dma ? g_wdata : use_copy ? copy_data : {4{payload}};
         assign line_lanes = dma ? g_strb : lanes;
 
         kv260_smp #(.N(CORES), .IB(SMP_I_BITS), .DB(SMP_D_BITS)) cluster (
