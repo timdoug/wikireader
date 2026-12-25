@@ -220,7 +220,7 @@ module kv260_c33_linux #(
     // External RAM spans up to 3 GiB starting at 0x10000000. Keep
     // internal RAM and all peripherals on the ordinary word interface.
     c33_core #(.WIDE_FETCH(1), .BRANCH_HISTORY(1), .EARLY_TARGET(1),
-               .PAIR_COMPARE(1), .PAIR_MOVE(1), .DUAL_ALU(1), .FAST_MULTIPLY(1),
+               .PAIR_COMPARE(1), .PAIR_MOVE(1), .DUAL_ALU(1), .FAST_MULTIPLY(1), .CHAIN_COPY(1),
                .RESET_TTBR(32'h00c0_0000),
                .LINE_STORE_BANKS(16'h1ffe)) core (
         .clk(clk), .reset(reset),

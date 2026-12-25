@@ -666,6 +666,28 @@ u_data:
 	xld.w	%r6,UVA(PG_DATA)+0xc10
 	sub	%r6,%r10
 	.short	0x03a6
+	/* Consecutive wide copies at every byte offset. The second
+	   and third reads can reuse a tail. Then force an alias with
+	   that tail, so the following copy must see the new bytes. */
+	.irp	off,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15
+	xld.w	%r10,0x81000000+UPA(PG_DATA)+0xc00+\off
+	xld.w	%r6,0x100-\off
+	.short	0x03a6,0x03a6,0x03a6
+	.endr
+	xld.w	%r11,0x81000000+UPA(PG_DATA)+0xc07
+	ld.w	%r6,9
+	.short	0x03b6,0x03b6,0x03b6
+
+	/* Stop reusing lines before a source crosses a page, then
+	   allow it again. Also exercise a narrow second page. */
+	xld.w	%r10,0x81000000+UPA(PG_DATA)+0xfd5
+	xld.w	%r6,-0x205
+	.short	0x03a6,0x03a6,0x03a6,0x03a6,0x03a6
+	xld.w	%r10,UVA(PG_MIXED)+0x1fe5
+	xld.w	%r6,0x81000000+UPA(PG_DATA)+0xd90
+	sub	%r6,%r10
+	.short	0x03a6,0x03a6
+
 	/* Either source fragment can require the byte fallback. */
 	xld.w	%r4,UVA(PG_MIXED)+0xffc
 	xld.w	%r5,0xdeadcafe

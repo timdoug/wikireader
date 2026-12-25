@@ -26,6 +26,8 @@ module c33_core #(
     parameter ITERATIVE_MULTIPLY = 0,
     // Retire an array multiply directly into the accumulators.
     parameter FAST_MULTIPLY = 0,
+    // A wide memory port can reuse the last unaligned source line.
+    parameter CHAIN_COPY = 0,
     // 0 leaves the extended personality out, whatever the extended input.
     // Synthesis cannot drop it on a constant input alone: the input is
     // held in a register loaded at reset.
@@ -934,7 +936,8 @@ module c33_core #(
     wire [1:0] data_low = data_base[1:0] + (x_postinc ? 2'd0 : x_imm[1:0]);
     wire x_copy = x_size == 3 && !x_store;
     reg x_copyu;
-    wire copy_tail = x_copyu && |x_b[3:0];
+    reg x_reuse, tail_live;
+    wire copy_tail = x_copyu && |x_b[3:0] && !x_reuse;
     // A zero sum needs the opposite low nibble. At each bit the
     // required carry is the OR of all lower source bits. Compare
     // within a LUT per bit instead of putting a carry chain on traps.
@@ -1030,7 +1033,7 @@ module c33_core #(
     reg copy_line;
     wire wide_copy = copy_line && !split_line;
     // On a line read d_copy marks the second part of a split source.
-    assign d_copy = xs == X_COPY_WRITE || xs == X_COPY_TAIL;
+    assign d_copy = xs == X_COPY_WRITE || xs == X_COPY_TAIL || x_reuse;
     // For a narrow port, check the entire range before writing the
     // first byte. Even through different virtual aliases, page offsets
     // are preserved. For an overlap with a higher destination the
@@ -1522,6 +1525,22 @@ module c33_core #(
 `endif
     assign fault_clear = take_exc || (fire && xs == X_RETI2);
     assign fetch_restart = x_redir || take_exc;
+
+    // Consecutive copyu.w instructions with the same postincrement
+    // register share a source line. A previous destination with the
+    // same page offset could have overwritten it through an alias.
+    // Never skip the first translation of a page-spanning source.
+    // The ARM window holds d_busy, cancelling reuse on interference.
+    wire keep_tail = x_a[11:4] != 0 && x_b[11:4] != 8'hfe;
+    wire reuse = CHAIN_COPY && tail_live && xs == X_COPY_WRITE && !copy_bytes &&
+                 d_copyu_op && rs == first[7:4];
+    always @(posedge clk) begin
+        x_reuse <= !reset && d_advance && reuse;
+        if (reset || d_advance || take_exc || d_busy)
+            tail_live <= 0;
+        else if (fire && ((xs == X_COPY_TAIL && wide_copy) || x_reuse))
+            tail_live <= keep_tail;
+    end
 
     // Register file write ports. Execute writes results and base updates,
     // and the memory stage writes load data.
@@ -2185,6 +2204,11 @@ module c33_core #(
                 mul_first <= 0;
             end
             shift_q <= shift_result;
+            // Try the shortcut for one clock. If held, retry the
+            // ordinary head read. A successful step sets its own
+            // offset below, as does entry to an exception.
+            if (x_reuse)
+                ag_offset[3:0] <= 0;
 
             // Both source fragments and the destination must have a
             // line interface. Byte fallback starts after a store probe.
@@ -2499,6 +2523,8 @@ module c33_core #(
                 hint_offset <= d_offset[17:12] ^ {d_offset[22:20], d_offset[25:23]};
                 ag_access <= d_first_access;
                 ag_offset <= d_offset;
+                if (reuse)
+                    ag_offset[3:0] <= 4'd15;
                 x_pc <= issue_pc;
                 x_pair <= d_pair || take_cmp || d_move;
                 x_cmp <= take_cmp;
@@ -2569,6 +2595,13 @@ module c33_core #(
     end
 
 `ifdef VERILATOR
+    always @(posedge clk) begin
+        if (!reset && x_reuse &&
+            (!x_go || xs != X_RUN || !x_copyu || !x_copy || x_b[3:0] == 0 ||
+             x_b[11:4] == 8'hff || d_addr != x_b + 15))
+            $fatal(1, "invalid copy continuation at %08x", x_pc);
+    end
+
     // Count the request only once it reaches the response stage.
     // A rejected target is retried at the address computed in decode.
     wire [3:0] profile_target /* verilator public_flat_rd */ =

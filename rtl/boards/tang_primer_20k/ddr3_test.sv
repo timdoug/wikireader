@@ -176,7 +176,9 @@ module primer_ddr3_test #(parameter integer INDEX_BITS = 10, parameter SAME_CLOC
 
     // Data port
     reg p_write, p_copy, have_line = 0;
-    reg [127:0] saved_line;
+    reg [127:0] saved_line, previous_line;
+    reg was_tail = 0;
+    reg [15:0] repeated_offsets = 0;
     reg [3:0] saved_offset;
     reg [15:0] copied_offsets = 0;
     integer copied = 0;
@@ -208,6 +210,15 @@ module primer_ddr3_test #(parameter integer INDEX_BITS = 10, parameter SAME_CLOC
                 d_size = 3;
                 d_copy = 1;
                 offset = p_addr[3:0] - 1'b1;
+            end
+            // Reuse the other bytes of this tail as the next head.
+            // Alternate such runs with stores that consume the result.
+            if (EXTRA_READ_PORT && d_pending && !p_write && p_size == 3 && p_copy) begin
+                d_req = 1;
+                d_write = $urandom(seed) % 2 == 0;
+                d_size = 3;
+                d_copy = 1;
+                offset = d_write ? 0 : p_addr[3:0];
             end
             // Request the adjacent line often enough to exercise
             // direct copy completions and their following stores.
@@ -269,10 +280,17 @@ module primer_ddr3_test #(parameter integer INDEX_BITS = 10, parameter SAME_CLOC
                                d_rdata, p_addr, p_size, expected, cycle);
                 end
                 if (p_size == 3) begin
+                    for (i = 0; i < 16; i = i + 1)
+                        previous_line[8*i +: 8] <= model[model_index({p_addr[24:4], 4'b0}) + i];
+                    was_tail <= p_copy;
                     if (p_copy) begin
+                        if (was_tail)
+                            repeated_offsets[saved_offset] <= 1;
                         for (i = 0; i < 16; i = i + 1)
                             if (i + saved_offset >= 16)
                                 saved_line[8*i +: 8] <= model[model_index(p_addr) + i - 15];
+                            else
+                                saved_line[8*i +: 8] <= previous_line[8*(i + saved_offset) +: 8];
                     end else begin
                         saved_offset <= p_addr[3:0];
                         for (i = 0; i < 16; i = i + 1)
@@ -647,6 +665,8 @@ module primer_ddr3_test #(parameter integer INDEX_BITS = 10, parameter SAME_CLOC
             $display("Loads behind ordinary stores: %0d independent, %0d collisions", concurrent, conflicts);
             if (!concurrent || !conflicts)
                 $fatal(1, "Missed an overlapping load path");
+            if (repeated_offsets !== 16'hfffe)
+                $fatal(1, "Missing repeated tail offsets in %h", repeated_offsets);
         end
         if (copied < REQUESTS / 100)
             $fatal(1, "Only %0d saved lines were copied", copied);

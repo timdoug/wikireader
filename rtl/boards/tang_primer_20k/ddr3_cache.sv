@@ -350,14 +350,20 @@ module primer_ddr3_cache #(
         if (capture_copy && !b_copy)
             copy_offset <= b_addr[3:0];
 
-    // On the second read, replace only the bytes preceding the first
-    // source byte in the original layout. The rest belong to the head.
+    // A second read supplies the bytes preceding the original
+    // offset. Retain its entire line as the next head on KV260.
+    // An intervening ARM window request never alters this buffer.
+    reg [127:0] last_source;
+    always @(posedge cpu_clk)
+        if (MIRROR && capture_copy)
+            last_source <= rotated;
     genvar lane;
     generate for (lane = 0; lane < 16; lane = lane + 1) begin : copy_lane
         wire [3:0] original = lane[3:0] + {copy_offset[3:2], 2'b0};
         always @(posedge cpu_clk)
-            if (capture_copy && (!b_copy || original < copy_offset))
-                copy_data[8*lane +: 8] <= rotated[8*lane +: 8];
+            if (capture_copy && (MIRROR || !b_copy || original < copy_offset))
+                copy_data[8*lane +: 8] <= MIRROR && b_copy && original >= copy_offset ?
+                                         last_source[8*lane +: 8] : rotated[8*lane +: 8];
     end endgenerate
     wire [31:0] b_word = bypass_load ? load_data[{b_addr[3:2], 5'b0} +: 32] :
                                       b_line_data[{b_addr[3:2], 5'b0} +: 32];

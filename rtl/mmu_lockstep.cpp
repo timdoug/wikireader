@@ -308,7 +308,10 @@ int main(int argc, char **argv)
     unsigned d_wait = 0;
     uint32_t d_data = 0;
     uint32_t line[4] = {};
-    unsigned head = 0;
+    unsigned head = 0, repeats = 0;
+    uint8_t previous_line[16] = {};
+    bool last_tail = false;
+    uint32_t last_source = 0;
     uint16_t i_data = 0, i_upper = 0;
     uint64_t cycles = 0, retired = 0, stepped = 0;
     unsigned early_used = 0, early_stale = 0;
@@ -362,6 +365,22 @@ int main(int argc, char **argv)
                         std::fprintf(stderr, "invalid tail at %08x (%u bytes saved)\n", top->m_d_addr, head);
                         return 1;
                     }
+                    if (tail && last_tail) {
+                        if (top->m_d_addr != last_source + 16 || (last_source & 4095) >= 4080) {
+                            std::fprintf(stderr, "invalid copy continuation at %08x after %08x\n",
+                                         top->m_d_addr, last_source);
+                            return 1;
+                        }
+                        repeats++;
+                        for (auto &v : line)
+                            v = 0;
+                        for (unsigned i = 0; i < head; ++i)
+                            line[i / 4] |= uint32_t(previous_line[16 - head + i]) << (8 * (i % 4));
+                    }
+                    last_tail = tail;
+                    last_source = top->m_d_addr;
+                    for (unsigned i = 0; i < 16; ++i)
+                        previous_line[i] = ram_read(ram_r, (last_source & ~15u) + i, 1);
                     for (unsigned i = tail ? head : 0; i < (tail ? 16 : head); ++i) {
                         uint32_t addr = (tail ? top->m_d_addr - 15 : top->m_d_addr) + i;
                         line[i / 4] |= ram_read(ram_r, addr, 1) << (8 * (i % 4));
@@ -460,6 +479,8 @@ int main(int argc, char **argv)
             }
     }
     print_log();
+    if (repeats)
+        std::printf("reused %u source lines\n", repeats);
     if (early_used || early_stale)
         std::printf("early fetch: %u targets used, %u stale targets retried\n", early_used, early_stale);
     std::printf("%s: %llu retirements, %llu C steps, %llu cycles, final test %u, stall seed %u\n",

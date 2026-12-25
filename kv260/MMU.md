@@ -557,6 +557,14 @@ unrelated frames. If any part lacks line support, the core checks
 both source fragments and probes the destination before copying
 individual bytes in the direction that preserves the source.
 
+For consecutive `copyu.w` instructions using the same postincrement
+register, the KV260 can keep the unused bytes of the last source
+line. The next read supplies the remaining bytes. Reuse requires a
+wide port, a source within one page and a previous store that couldn't
+have changed the saved line. A matching page offset blocks reuse even
+through a different virtual mapping. A stall on the data port or an
+intervening ARM window access restores the ordinary read sequence.
+
 ### 8.6 Packed pixels
 
 Bit 20 of `%cpuid` advertises both pixel instructions. Linux exposes
