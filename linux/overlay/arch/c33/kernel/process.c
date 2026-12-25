@@ -9,6 +9,7 @@
 #include <linux/sched/signal.h>
 #include <linux/sched/task.h>
 #include <linux/sched/task_stack.h>
+#include <linux/smp.h>
 #include <linux/string.h>
 #include <linux/syscalls.h>
 
@@ -182,20 +183,34 @@ static __noreturn void c33_grifo_exit(unsigned long code)
 		__asm__ volatile ("halt");
 }
 
-void machine_restart(char *command)
+static void c33_stop_other_cpus(void)
 {
-	if (c33_grifo_booted)
-		c33_grifo_exit(C33_GRIFO_EXIT_REBOOT);
-	/* Without the launcher to return to, the watchdog resets the chip. */
-	do_kernel_restart(command);
+#ifdef CONFIG_SMP
+	local_irq_disable();
+	smp_send_stop();
+#endif
+}
+
+static void __noreturn c33_halt(void)
+{
 	for (;;)
 		__asm__ volatile ("halt");
 }
 
+void machine_restart(char *command)
+{
+	if (c33_grifo_booted)
+		c33_grifo_exit(C33_GRIFO_EXIT_REBOOT);
+	c33_stop_other_cpus();
+	/* Without the launcher to return to, the watchdog resets the chip. */
+	do_kernel_restart(command);
+	c33_halt();
+}
+
 void machine_halt(void)
 {
-	for (;;)
-		__asm__ volatile ("halt");
+	c33_stop_other_cpus();
+	c33_halt();
 }
 
 /*
@@ -220,8 +235,9 @@ arch_initcall(c33_power_off_init);
 
 void machine_power_off(void)
 {
+	c33_stop_other_cpus();
 	do_kernel_power_off();
-	machine_halt();
+	c33_halt();
 }
 
 #ifdef CONFIG_SMP

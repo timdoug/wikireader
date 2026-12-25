@@ -213,8 +213,10 @@ bool c33_smp_interrupt(unsigned int vector)
 	writel(bits, SMP_ACK(cpu));
 	smp_mb();
 	if (bits & IPI_STOP) {
-		set_cpu_online(cpu, false);
 		local_irq_disable();
+		/* A pending local timer can wake HALT even with IE clear. */
+		writel(0, SMP_TIMER(cpu));
+		set_cpu_online(cpu, false);
 		for (;;)
 			asm volatile ("halt");
 	}
