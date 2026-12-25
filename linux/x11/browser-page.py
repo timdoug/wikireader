@@ -57,9 +57,7 @@ Unicode café Ελληνικά 日本語 and hyphen-separated—words.
     print("</body></html>")
 
 
-def gallery(n):
-    """Exercise repeated, scaled and clipped RGB images with uneven colors."""
-    import base64
+def gallery_png():
     import struct
     import zlib
 
@@ -72,9 +70,15 @@ def gallery(n):
     header = struct.pack(">IIBBBBB", 93, 79, 8, 2, 0, 0, 0)
     rows = b"".join(bytes((1, 7, y * 3, 245)) + bytes((2, 0, 254)) * 92
                     for y in range(79))
-    image = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header)
-             + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
-    uri = "data:image/png;base64," + base64.b64encode(image).decode("ascii")
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header)
+            + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+
+
+def gallery(n):
+    """Exercise repeated, scaled and clipped RGB images with uneven colors."""
+    import base64
+
+    uri = "data:image/png;base64," + base64.b64encode(gallery_png()).decode("ascii")
     print('''<!doctype html><html><head><meta charset="utf-8">
 <title>C33 pictures</title>
 <style>body { margin: 6px; background: white; font: 14px sans-serif; }
@@ -92,6 +96,7 @@ kind = parser.add_mutually_exclusive_group()
 kind.add_argument("--layout", action="store_true", help="emit paragraphs with floats and soft hyphens")
 kind.add_argument("--words", action="store_true", help="exercise HTML text runs and entities")
 kind.add_argument("--gallery", action="store_true", help="repeat and scale an inline RGB image")
+kind.add_argument("--gallery-png", action="store_true", help="write the gallery's PNG file to stdout")
 parser.add_argument("comments", type=int, nargs="?", default=160, help="number of comments or paragraphs")
 args = parser.parse_args()
 n = args.comments
@@ -105,6 +110,11 @@ if args.words:
     raise SystemExit
 if args.gallery:
     gallery(n)
+    raise SystemExit
+if args.gallery_png:
+    import sys
+
+    sys.stdout.buffer.write(gallery_png())
     raise SystemExit
 
 print('''<!doctype html>
