@@ -34,7 +34,13 @@ The pipeline has four stages.
 
 A 16-entry return-address stack supplies the target of a `ret` while the
 return address is still being loaded, and the loaded value is compared with
-the prediction. Interrupt requests pass through one registered compare
+the prediction. In extended wide-fetch mode a predicted return can start
+its successor as the stack read completes. If the caller changed the saved
+address, the core cancels the speculative instruction and resumes at the
+loaded address. A simple slot of `ret.d` runs once in either case. A more
+complex slot keeps the separate return cycle.
+
+Interrupt requests pass through one registered compare
 stage before execute, so the interrupt controller sits outside the
 instruction-address path.
 

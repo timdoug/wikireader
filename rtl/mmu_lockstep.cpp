@@ -315,6 +315,7 @@ int main(int argc, char **argv)
     uint16_t i_data = 0, i_upper = 0;
     uint64_t cycles = 0, retired = 0, stepped = 0;
     unsigned early_used = 0, early_stale = 0;
+    unsigned returns = 0, corrections = 0;
     unsigned compares = 0, branches = 0, misses = 0, slots = 0;
     int bad = 0;
     bool finished = false;
@@ -331,6 +332,9 @@ int main(int argc, char **argv)
         unsigned target = core.c33_mmu_sim__DOT__core__DOT__profile_target;
         early_used += (target >> 1) & 1;
         early_stale += (target >> 2) & 1;
+        unsigned return_step = core.c33_mmu_sim__DOT__core__DOT__profile_return;
+        returns += return_step & 1;
+        corrections += return_step >> 1;
         unsigned compare_step = core.c33_mmu_sim__DOT__core__DOT__profile_compare;
         compares += compare_step & 1;
         branches += (compare_step >> 1) & 1;
@@ -493,6 +497,8 @@ int main(int argc, char **argv)
         std::printf("reused %u source lines (%u backward)\n", repeats, reversed);
     if (early_used || early_stale)
         std::printf("early fetch: %u targets used, %u stale targets retried\n", early_used, early_stale);
+    if (returns)
+        std::printf("overlapped returns: %u, corrections %u\n", returns, corrections);
     if (compares)
         std::printf("compares during loads: %u, paired branches %u, corrections %u (%u delayed)\n",
                     compares, branches, misses, slots);

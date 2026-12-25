@@ -682,7 +682,9 @@ module c33_core #(
     reg x_issued, x_late, x_from_a, x_from_b;
     // A bad prediction kills a younger instruction before execute.
     // A verified delay slot still executes on either outcome.
-    wire annul = late_miss && !late_slot;
+    reg check_return;
+    wire return_miss = check_return && !(&ret_match);
+    wire annul = (late_miss || return_miss) && !late_slot;
     wire x_valid = x_issued && !annul;
     reg [31:0] x_pc, x_a, x_b, x_imm, x_target;
     reg [15:0] x_insn;
@@ -1064,13 +1066,20 @@ module c33_core #(
     wire run_select = x_go && need_redir && !x_redir_done && (!needs_slot || q_valid[0]);
     wire run_redir = run_select && !take_exc;
     wire redir_ok = !need_redir || x_redir_done || run_redir;
-    wire jump_redir = xs == X_JUMP && !m_valid && !ret_hit && (!jump_keep || q_valid[0]);
+    // Start the predicted successor when the stack read completes.
+    // Simple delay slots are already checked and can execute on
+    // either path. A more complex slot keeps the regular jump cycle.
+    wire overlap_return = WIDE_FETCH && ext_mode && xs == X_JUMP && m_valid && m_dest == M_PC &&
+                          x_valid && x_cls == C_RET && x_pred && !in_exception &&
+                          (!jump_keep || (q_valid[0] && simple_slot(first)));
+    wire jump_redir = return_miss ||
+                      (xs == X_JUMP && !m_valid && !ret_hit && (!jump_keep || q_valid[0]));
     // A prefix in a delayed branch's slot extends the slot through its
     // consumer. Fetch that word first, then resume the saved branch target.
     wire slot_prefix_select = x_go && x_slot && x_op[OP_EXT] && !x_redir_done;
     wire slot_prefix_redirect = slot_prefix_select && !take_exc;
     assign x_redir = run_redir || jump_redir || slot_prefix_redirect || late_miss;
-    assign x_redir_keep = !late_miss && !slot_prefix_redirect &&
+    assign x_redir_keep = !late_miss && !return_miss && !slot_prefix_redirect &&
                           (jump_redir ? jump_keep : needs_slot);
     // Only a misprediction uses the recovery PC. Form the alternative
     // address without depending on the result of the compare.
@@ -1340,7 +1349,7 @@ module c33_core #(
                 xs_next = X_COPY_READ;
             end
             X_JUMP: begin
-                step_ok = jump_redir || (!m_valid && ret_hit);
+                step_ok = overlap_return || jump_redir || (!m_valid && ret_hit);
                 finish = 1;
             end
             default: step_ok = 0;
@@ -1724,7 +1733,8 @@ module c33_core #(
         late_branch <= !reset && run_fire && x_late && x_cmp;
         late_a <= x_from_a ? m_data : x_a;
         late_b <= x_from_b ? m_data : alu_rhs;
-        late_slot <= delayed;
+        check_return <= !reset && fire && overlap_return;
+        late_slot <= xs == X_JUMP ? jump_keep : delayed;
         late_ne <= x_insn[9];
         late_pred <= x_pred;
         late_pc <= x_pred ? fall_through : x_target;
@@ -2015,8 +2025,10 @@ module c33_core #(
             (!x_op[OP_CMP] || !m_done || m_dest != M_GPR || (!x_from_a && !x_from_b) ||
              (x_cmp && delayed && !d_advance)))
             $fatal(1, "invalid load compare at %08x", x_pc);
-        if (!reset && late_miss && x_valid && (!x_slot || transfer || x_op[OP_EXT]))
-            $fatal(1, "wrong-path compare at %08x", x_pc);
+        if (!reset && fire && overlap_return && (!m_done || (jump_keep && !d_advance)))
+            $fatal(1, "unfinished return at %08x", x_pc);
+        if (!reset && (late_miss || return_miss) && x_valid && (!x_slot || transfer || x_op[OP_EXT]))
+            $fatal(1, "wrong-path instruction at %08x", x_pc);
         if (!reset && x_go && x_cmp &&
             (!x_direct || x_insn[15:10] != 6'b000110 ||
              (delayed && (!q_valid[0] || slot_invalid || !d_slot)) ||
@@ -2290,7 +2302,7 @@ module c33_core #(
             irq_ack <= 0;
             if (late_cmp)
                 psr_q[3:0] <= late_flags;
-            if (annul)
+            if (late_miss && !late_slot)
                 pc_q <= late_pc;
             if (late_miss)
                 delay_target_q <= late_pc;
@@ -2616,7 +2628,7 @@ module c33_core #(
                     retire_insn <= y_finish ? y_insn : x_insn;
                     if (xs == X_JUMP) begin
                         if (!in_exception)
-                            trace_finish(tmp_pc, jump_keep);
+                            trace_finish(overlap_return ? return_pc : tmp_pc, jump_keep);
                     end else if (x_cls == C_BRANCH || x_cls == C_CALL) begin
                         trace_finish(branch_taken ? transfer_target : fall_through, needs_slot);
                     end else if (x_op[OP_EXT]) begin
@@ -2735,6 +2747,7 @@ module c33_core #(
         {run_fire && x_second && x_cls == C_BRANCH, fire && y_finish};
     wire [1:0] profile_branch /* verilator public_flat_rd */ =
         {late_miss || (resolved_branch && x_pred != branch_taken), resolved_branch};
+    wire [1:0] profile_return /* verilator public_flat_rd */ = {return_miss, check_return};
     wire [3:0] profile_compare /* verilator public_flat_rd */ =
         {late_miss && late_slot, late_miss, late_branch, late_cmp};
     always @(posedge clk) begin

@@ -1158,6 +1158,31 @@ u_data:
 2:	add	%r8,3
 	ret
 3:	ld.w	%r10,%psr
+	/* Overwrite a predicted return address. A wrong-path store
+	   must disappear, but the delay slot must still run once. */
+	xld.w	%r5,UVA(PG_DATA)+0xda0
+	ld.w	%r8,1
+	call	1f
+	ld.w	[%r5],%r8
+	jp	2f
+1:	xld.w	%r4,2f
+	ld.w	[%sp+0x0],%r4
+	ret
+2:	ld.w	%r9,[%r5]
+	call	1f
+	ld.w	[%r5],%r8
+	jp	2f
+1:	xld.w	%r4,2f
+	ld.w	[%sp+0x0],%r4
+	ret.d
+	add	%r8,4
+2:	ld.w	%r9,[%r5]
+	call	1f
+	add	%r8,1
+	jp	2f
+1:	ret.d
+	add	%r8,2
+2:	ld.w	%r10,%psr
 	/* An upper-half target, a stalled compare and its delayed
 	   branch can fill the queue with the anticipated target.
 	   The following fetch must restart at the target's successor. */
