@@ -146,7 +146,7 @@ module c33_core #(
                      X_COPY_READ = 21, X_COPY_WRITE = 22, X_COPY_TAIL = 23,
                      X_BLEND = 24, X_DSP = 25, X_WAIT_DSP = 26, X_PACK_READ = 27, X_PACK_WRITE = 28;
     localparam [2:0] M_NONE = 0, M_GPR = 1, M_ALR = 2, M_AHR = 3, M_PC = 4, M_TMP = 5, M_PACK = 6;
-    localparam [1:0] B_SP = 0, B_XB = 1, B_PHYS = 2, B_TMP = 3;
+    localparam [1:0] B_SP = 0, B_XB = 1, B_PHYS = 2, B_HANDLER = 3;
 
     // Special registers whose access from user mode raises a privilege
     // violation (MMU.md 3.2).
@@ -1166,6 +1166,11 @@ module c33_core #(
                        ((xs == X_COPY_WRITE || xs == X_COPY_TAIL || xs == X_COPY_READ ||
                          xs == X_PACK_READ || xs == X_PACK_WRITE) && !m_valid) ||
                        (xs == X_BIT && !x_op[OP_BTST] && !m_valid));
+`ifdef VERILATOR
+    always @(posedge clk)
+        if (!reset && xs == X_EXCPH && (d_phys || d_addr != tmp_pc))
+            $fatal(1, "bad handler probe at %08x, expected %08x", d_addr, tmp_pc);
+`endif
     // A fault while checking an exception frame or handler is a double fault.
     wire frame_fault = d_fault && (xs == X_EXCP1 || xs == X_EXCP2 || (xs == X_EXCPH && !m_valid));
     wire [2:0] unit_halves = {1'b0, x_ext_count} + {2'b0, x_pair};
@@ -1612,11 +1617,9 @@ module c33_core #(
         case (ag_base)
             B_SP: ag_base_value = sp;
             B_XB: ag_base_value = x_b;
-            // Form absolute physical addresses in the offset
-            // register so they don't need a separate adder input.
-            B_PHYS: ag_base_value = 0;
-            // Only the MMU probes the exception handler before entry.
-            B_TMP: ag_base_value = EXTENDED ? tmp_pc : 32'b0;
+            // Absolute physical addresses and the virtual handler
+            // probe both carry the full address in ag_offset.
+            B_PHYS, B_HANDLER: ag_base_value = 0;
         endcase
     end
     assign d_phys = !xlat_on || ag_base == B_PHYS;
@@ -1680,7 +1683,12 @@ module c33_core #(
                 step_base = EXTENDED ? B_XB : B_SP;
                 step_offset = -32'd8;
             end
-            X_EXCP2: step_base = B_TMP;
+            // The vector read must complete before X_EXCP1 can
+            // advance. Register the handler address for X_EXCPH.
+            X_EXCP2: begin
+                step_base = B_HANDLER;
+                step_offset = EXTENDED ? tmp_pc : 32'b0;
+            end
             default: begin end
         endcase
         d_base = (d_op[OP_BRK] || d_op[OP_RETD]) ? B_PHYS :
@@ -2826,7 +2834,8 @@ module c33_core #(
                 // A bit operation writes the same byte it just read.
                 if (!(xs == X_RUN && x_cls == C_BIT)) begin
                     ag_base <= step_base;
-                    slot_hint <= page_hint(step_base == B_XB ? x_b : sp) ^ offset_hint(step_offset);
+                    slot_hint <= step_base == B_HANDLER ? page_hint(tmp_pc) :
+                                 page_hint(step_base == B_XB ? x_b : sp) ^ offset_hint(step_offset);
                     ag_offset <= step_offset;
                 end
                 case (xs)
