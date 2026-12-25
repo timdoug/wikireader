@@ -961,8 +961,9 @@ builds that ABI's GCC, binutils and musl as `c33mmu-linux-musl`
   It XORs hints for the base and displacement, using SP for uncommon
   bases. For the Linux direct map (`0x80000000` through `0xefffffff`),
   the hint combines bits 27–22 with bits 30–28 so a 4 MiB leaf can
-  share one translation. For 4 KiB pages the hint combines address
-  bits 17–12 with bits 22–20 and 30–28. The top 32 MiB
+  share one translation. For 4 KiB pages the hint XORs address bits
+  17–12, bits 23–18 rotated left by two, bits 29–24 and a final
+  group of bit 30 followed by five copies of bit 31. The top 32 MiB
   of user space, where Linux places the stack, gets slots 60–63
   by bits 13–12. Other bases fold those slots onto 28–31. These
   slot assignments apply before the displacement is folded in.

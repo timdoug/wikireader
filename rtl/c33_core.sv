@@ -1739,7 +1739,8 @@ module c33_core #(
             // Index the kernel direct map by 4 MiB leaves. Use 4 KiB
             // pages elsewhere, including vmalloc and highmem mappings.
             h = addr[31] && addr[30:28] != 7 ? addr[27:22] ^ {3'b0, addr[30:28]} :
-                addr[17:12] ^ {addr[22:20], addr[30:28]};
+                addr[17:12] ^ {addr[21:18], addr[23:22]} ^ addr[29:24] ^
+                {addr[30], {5{addr[31]}}};
             // Reserve four slots for the top 32 MiB of user space. This
             // keeps hot stack pages from evicting the heap or libraries.
             page_hint = addr[31:25] == 7'b0111111 ? {4'hf, addr[13:12]} :

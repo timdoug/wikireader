@@ -403,6 +403,24 @@ Increasing the direct-mapped bank size moves the conflict to a different
 offset. Associativity lets both pages stay in the shared cache. This
 test isolates that case and doesn't predict an average desktop speedup.
 
+The newer 175 MHz KV260 configuration keeps separate direct-mapped
+64-entry load and store banks. Folding all the virtual page bits into
+the load index avoids conflicts at all eight spacings tested here. These times
+are guest microseconds in Verilator on the same 256 MiB Linux image
+with the same `tlb-bench` binary. The earlier index in `2b5b8c9a`
+already grouped kernel direct-map accesses by 4 MiB leaves.
+
+| Offset | `2b5b8c9a` | Revised index |
+|---:|---:|---:|
+| 0x00001000 | 357 | 357 |
+| 0x00040000 | 732 | 357 |
+| 0x00100000 | 357 | 357 |
+| 0x00108000 | 732 | 357 |
+| 0x00210000 | 732 | 357 |
+| 0x00318000 | 732 | 357 |
+| 0x01000000 | 1669 | 358 |
+| 0x01082000 | 357 | 357 |
+
 ## String searches
 
 Build `search-bench.c` and `../tests/search-test.c` with the same flags.
