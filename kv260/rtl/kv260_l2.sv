@@ -63,18 +63,18 @@ module kv260_l2 #(
     output wire                 stream_hit,
     output wire [127:0]         stream_data,
 
-    output reg  [ADDR_BITS-1:0] m_axi_awaddr,
+    output wire [ADDR_BITS-1:0] m_axi_awaddr,
     output wire [7:0]           m_axi_awlen,
     output wire [2:0]           m_axi_awsize,
     output wire [1:0]           m_axi_awburst,
     output wire [3:0]           m_axi_awcache,
     output wire [2:0]           m_axi_awprot,
-    output reg                  m_axi_awvalid,
+    output wire                 m_axi_awvalid,
     input  wire                 m_axi_awready,
     output wire [127:0]         m_axi_wdata,
     output wire [15:0]          m_axi_wstrb,
     output wire                 m_axi_wlast,
-    output reg                  m_axi_wvalid,
+    output wire                 m_axi_wvalid,
     input  wire                 m_axi_wready,
     input  wire [1:0]           m_axi_bresp,
     input  wire                 m_axi_bvalid,
@@ -96,9 +96,32 @@ module kv260_l2 #(
     output reg  [31:0]          errors,
     output reg  [31:0]          misses, writebacks, reads, writes
 );
+    // Isolate both PS ready paths from the store pipeline and the
+    // shared L1 port. Count AW as soon as it enters the buffer. A
+    // following refill still waits for the actual B response.
+    localparam PIPE_WRITE = SET_BITS > 12;
+    reg [ADDR_BITS-1:0] awaddr;
+    wire [7:0] awlen;
+    wire [127:0] wdata;
+    wire [15:0] wstrb;
+    reg awvalid, wvalid;
+    wire awready, wready, wlast;
+    kv260_write_buffer #(.WIDTH(ADDR_BITS + 8), .ENABLE(PIPE_WRITE)) buffer_aw (
+        .clk(clk), .reset(reset),
+        .valid(awvalid), .ready(awready), .payload({awaddr, awlen}),
+        .out_valid(m_axi_awvalid), .out_ready(m_axi_awready),
+        .out_payload({m_axi_awaddr, m_axi_awlen})
+    );
+    kv260_write_buffer #(.WIDTH(145), .ENABLE(PIPE_WRITE)) buffer_w (
+        .clk(clk), .reset(reset),
+        .valid(wvalid), .ready(wready), .payload({wdata, wstrb, wlast}),
+        .out_valid(m_axi_wvalid), .out_ready(m_axi_wready),
+        .out_payload({m_axi_wdata, m_axi_wstrb, m_axi_wlast})
+    );
+
     reg wt_send;
     reg [127:0] wt_data;
-    assign m_axi_awlen = wt_send ? 8'd0 : 8'd3;
+    assign awlen = wt_send ? 8'd0 : 8'd3;
     assign m_axi_awsize = 3'd4;
     assign m_axi_arsize = 3'd4;
     assign m_axi_awburst = 2'b01;
@@ -125,7 +148,7 @@ module kv260_l2 #(
     reg [15:0] req_strb;
     // Overlapping requests are both full stores. A partial
     // write-through keeps its request mask until W completes.
-    assign m_axi_wstrb = wt_send ? req_strb : 16'hffff;
+    assign wstrb = wt_send ? req_strb : 16'hffff;
     wire [SET_BITS-1:0] req_set = req_line[WAY_INDEX-1:2];
     wire [TAG_BITS-1:0] req_tag = req_line[LINE_BITS-1:WAY_INDEX];
     wire [1:0] req_word = req_line[1:0];
@@ -228,7 +251,6 @@ module kv260_l2 #(
     reg [3:0] wr_en;
     reg [15:0] wr_strb;
     reg [127:0] wr_data;
-    localparam PIPE_WRITE = SET_BITS > 12;
     always @(posedge clk) begin
         wr_addr <= d_addr;
         wr_en <= reset ? 0 : d_we;
@@ -361,7 +383,7 @@ module kv260_l2 #(
     reg reusable, saved_mapped;
     reg [3:0] store_ways;
     wire app_wt = app_line >= wt_first && app_line < wt_end;
-    wire wt_done = (!m_axi_awvalid || m_axi_awready) && (!m_axi_wvalid || m_axi_wready);
+    wire wt_done = (!awvalid || awready) && (!wvalid || wready);
     wire send_free = !wt_send || wt_done;
     // An unaligned write-through region could split the dirty-bit
     // policy within a line. Keep that case on the original path.
@@ -471,7 +493,7 @@ module kv260_l2 #(
     // A late B channel must never wrap the count and let a refill pass
     // writes that haven't reached memory.
     reg [6:0] writes_out;
-    wire space = !writes_out[6] && !(m_axi_awvalid && &writes_out[5:0]);
+    wire space = !writes_out[6] && !(awvalid && &writes_out[5:0]);
     // A pipelined store can follow both an AW handshake and a
     // lookup that will need another AW. Reserve both slots.
     wire pipe_room = !(&writes_out[5:1]);
@@ -480,8 +502,8 @@ module kv260_l2 #(
                             (pipeline && pipe_room && send_free));
     assign app_wr_ready = app_cmd_ready;
     reg [1:0] send_beat;
-    assign m_axi_wdata = wt_send ? wt_data : writeback[send_beat];
-    assign m_axi_wlast = wt_send || send_beat == 2'd3;
+    assign wdata = wt_send ? wt_data : writeback[send_beat];
+    assign wlast = wt_send || send_beat == 2'd3;
     wire [SET_BITS-1:0] first_set = {req_set[SET_BITS-1:1], req_set[0] && !backward};
     // A way may span multiple 256 KiB blocks. Include its upper set
     // bits in the victim block number when looking up the DMA frame.
@@ -535,8 +557,8 @@ module kv260_l2 #(
             replay <= 0;
             skip_half <= 0;
             clear_set <= 0;
-            m_axi_awvalid <= 0;
-            m_axi_wvalid <= 0;
+            awvalid <= 0;
+            wvalid <= 0;
             m_axi_arvalid <= 0;
             wt_send <= 0;
             writes_out <= 0;
@@ -549,14 +571,14 @@ module kv260_l2 #(
             // AW and W can finish in either order, even while the
             // next full store occupies the lookup stage.
             if (wt_send) begin
-                if (m_axi_awready)
-                    m_axi_awvalid <= 0;
-                if (m_axi_wready)
-                    m_axi_wvalid <= 0;
+                if (awready)
+                    awvalid <= 0;
+                if (wready)
+                    wvalid <= 0;
                 if (wt_done)
                     wt_send <= 0;
             end
-            writes_out <= writes_out + (m_axi_awvalid && m_axi_awready) - m_axi_bvalid;
+            writes_out <= writes_out + (awvalid && awready) - m_axi_bvalid;
             if ((m_axi_bvalid && m_axi_bresp[1]) || (m_axi_rvalid && m_axi_rresp[1]))
                 errors <= errors + 1'b1;
 
@@ -622,9 +644,9 @@ module kv260_l2 #(
                             // A line stays in one DMA frame. Its low
                             // word index is the only address change.
                             wt_data <= app_wdata;
-                            m_axi_awaddr[5:4] <= app_line[1:0];
-                            m_axi_awvalid <= direct_store;
-                            m_axi_wvalid <= direct_store;
+                            awaddr[5:4] <= app_line[1:0];
+                            awvalid <= direct_store;
+                            wvalid <= direct_store;
                             wt_send <= direct_store;
                             state <= direct_store ? S_WT_SEND : S_IDLE;
                         end else
@@ -641,13 +663,13 @@ module kv260_l2 #(
                         // unless the framebuffer forces a write through.
                         if (req_write) begin
                             wt_data <= req_wdata;
-                            m_axi_awaddr <= word_address[ADDR_BITS-1:0];
+                            awaddr <= word_address[ADDR_BITS-1:0];
                         end
                         // A full 16-byte store miss can use a single beat
                         // directly. Never bypass a dirty or resident line.
                         if (req_wt || (req_write && &req_strb && !lookup_hit)) begin
-                            m_axi_awvalid <= 1;
-                            m_axi_wvalid <= 1;
+                            awvalid <= 1;
+                            wvalid <= 1;
                             wt_send <= 1;
                             state <= S_WT_SEND;
                         end else if (lookup_hit) begin
@@ -677,23 +699,23 @@ module kv260_l2 #(
                         writeback[beat[1:0] - 2'd1] <= d_q[fill_way];
                     if (beat == 4) begin
                         writebacks <= writebacks + 1'b1;
-                        m_axi_awaddr <= victim_address[ADDR_BITS-1:0];
-                        m_axi_awvalid <= 1;
-                        m_axi_wvalid <= 1;
+                        awaddr <= victim_address[ADDR_BITS-1:0];
+                        awvalid <= 1;
+                        wvalid <= 1;
                         send_beat <= 0;
                         state <= S_WB_SEND;
                     end
                 end
                 S_WB_SEND: begin
-                    if (m_axi_awvalid && m_axi_awready)
-                        m_axi_awvalid <= 0;
-                    if (m_axi_wvalid && m_axi_wready) begin
+                    if (awvalid && awready)
+                        awvalid <= 0;
+                    if (wvalid && wready) begin
                         send_beat <= send_beat + 1'b1;
-                        if (m_axi_wlast)
-                            m_axi_wvalid <= 0;
+                        if (wlast)
+                            wvalid <= 0;
                     end
-                    if (!(m_axi_awvalid && !m_axi_awready) &&
-                        !(m_axi_wvalid && !(m_axi_wready && m_axi_wlast)))
+                    if (!(awvalid && !awready) &&
+                        !(wvalid && !(wready && wlast)))
                         state <= S_FILL_ADDR;
                 end
                 S_FILL_ADDR: begin
@@ -770,5 +792,37 @@ module kv260_l2_data #(
             if (we && strb[i])
                 mem[waddr][8*i +: 8] <= din[8*i +: 8];
         dout <= mem[addr];
+    end
+endmodule
+
+// A beat passes through while ready. Capture it on the first cycle
+// of backpressure and stop the producer until that beat is accepted.
+module kv260_write_buffer #(
+    parameter integer WIDTH = 1,
+    parameter bit ENABLE = 1
+) (
+    input  wire             clk, reset,
+    input  wire             valid,
+    output wire             ready,
+    input  wire [WIDTH-1:0] payload,
+    output wire             out_valid,
+    input  wire             out_ready,
+    output wire [WIDTH-1:0] out_payload
+);
+    if (ENABLE) begin : buffered
+        reg held;
+        reg [WIDTH-1:0] saved;
+        assign ready = !held;
+        assign out_valid = held || valid;
+        assign out_payload = held ? saved : payload;
+        always @(posedge clk) begin
+            held <= !reset && out_valid && !out_ready;
+            if (!held)
+                saved <= payload;
+        end
+    end else begin : direct
+        assign ready = out_ready;
+        assign out_valid = valid;
+        assign out_payload = payload;
     end
 endmodule

@@ -87,8 +87,11 @@ module l2_writes #(parameter MAPPED = 0);
             while (sent <= COUNT) begin
                 request(sent);
                 offer = 1;
-                awready = cycles % 5 >= 2;
-                wready = cycles % 7 < 4;
+                // Stall W alone, drain it, then stall AW alone. Each
+                // channel on the pipelined port can get one buffered
+                // beat and one current beat ahead of the other.
+                awready = cycles < 32 || (cycles >= 48 && cycles % 5 >= 2);
+                wready = cycles >= 16 && (cycles < 48 || cycles % 7 < 4);
                 // Let the stream cross a frame boundary, then hold
                 // responses for three clocks at each full queue.
                 full = addresses - responses == LIMIT && payloads == addresses ? full + 1 : 0;
@@ -97,6 +100,9 @@ module l2_writes #(parameter MAPPED = 0);
                 #1;
                 if ((held_aw && !awvalid) || (held_w && !wvalid))
                     $fatal(1, "withdrawn AXI request at cycle %d", cycles);
+                if (MAPPED && ((cycles == 16 && addresses - payloads != 2) ||
+                               (cycles == 48 && payloads - addresses != 2)))
+                    $fatal(1, "write buffering failed at cycle %d", cycles);
                 if (awvalid && (addresses >= sent || awaddr !== address(addresses) || awlen !== 0))
                     $fatal(1, "incorrect address on write %d", addresses);
                 if (wvalid && (payloads >= sent || wdata !== {payloads, ~payloads, payloads, ~payloads} ||
