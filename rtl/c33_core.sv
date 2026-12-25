@@ -357,10 +357,14 @@ module c33_core #(
     wire d_fold = primary[15:13] == 3'b000 && primary[12:11] != 0 &&
                   primary[12:9] != 4'b1110 && primary[8];
     wire writes_base = primary[15:13] == 3'b001 && primary[9:8] == 2'b01;
+    // A short immediate shift uses only the destination register.
+    // Its count bits don't name a register, even across two fetches.
+    wire short_shift = (other[15:4] == 12'h888 || other[15:6] == 10'b1000_1100_00);
+    wire other_immediate = other[14] || short_shift;
     wire separate = primary[3:0] != other[3:0] &&
-                    (other[14] || primary[3:0] != other[7:4]) &&
+                    (other_immediate || primary[3:0] != other[7:4]) &&
                     (!writes_base || (primary[7:4] != other[3:0] &&
-                                      (other[14] || primary[7:4] != other[7:4])));
+                                      (other_immediate || primary[7:4] != other[7:4])));
     // An indexed address often starts with sll by 1, 2 or 3 and
     // an add. Shift the dependent add inputs locally so neither
     // lane has to wait for the other lane's barrel shifter.
@@ -379,7 +383,7 @@ module c33_core #(
                          other[15:10] == 6'b0110_01);
     wire other_wait;
     wire d_second = DUAL_ALU && ext_mode && WIDE_FETCH && !d_slot && d_ext_count == 0 &&
-                    (q_two[0] || q_two[1]) && second_alu(other) && !other_wait &&
+                    (q_two[0] || q_two[1]) && (second_alu(other) || short_shift) && !other_wait &&
                     ((first_alu(primary) && (separate || index_add || logic_byte)) || d_fold || reverse_step);
     wire main_two = d_aligned || d_cmp || move_same;
     wire main_next = d_cross || d_ccross || move_cross;
@@ -1646,11 +1650,16 @@ module c33_core #(
     wire [31:0] y_rhs = y_insn[14] ? y_imm : y_b << scale_right;
     wire [32:0] y_sum = {1'b0, y_lhs} + {1'b0, y_rhs ^ {32{y_sub}}} + {32'b0, y_sub};
     wire y_overflow = (y_lhs[31] ^ y_rhs[31] ^ !y_sub) && (y_lhs[31] ^ y_sum[31]);
+    // In the second lane only short_shift uses the 100 group.
+    // Reuse the indexed-add scaler for SLL and wire SRL by a byte.
+    wire y_shift = y_insn[15:13] == 3'b100;
+    wire [31:0] y_bits = y_insn[10] ? y_lhs : {8'd0, y_a[31:8]};
     reg y_byte;
     reg [31:0] y_data;
     always @* begin
         case (y_op)
-            3: y_data = y_insn[15] ? extend_load(y_b, y_insn[11] ? HALF : BYTE, !y_insn[10]) : y_rhs;
+            3: y_data = y_shift ? y_bits : y_insn[15] ?
+                        extend_load(y_b, y_insn[11] ? HALF : BYTE, !y_insn[10]) : y_rhs;
             4: y_data = y_a & y_rhs;
             5: y_data = y_a | y_rhs;
             6: y_data = y_a ^ y_rhs;
@@ -1743,7 +1752,7 @@ module c33_core #(
     // Split the pair instead of stalling the first instruction
     // when a load's destination is an input to the second lane.
     assign other_wait = x_valid && loads_register &&
-                        (rd == other_a || (!other[14] && rd == other_b));
+                        (rd == other_a || (!other_immediate && rd == other_b));
     wire x_free = (xs == X_RUN && !x_valid) || x_finish;
     wire d_kill = take_exc || (x_redir && !x_redir_keep);
     wire d_consume = d_valid && x_free && advance && !load_use;
@@ -2617,6 +2626,9 @@ module c33_core #(
                         psr_q[3:0] <= {y_sum[32] ^ y_sub, y_overflow, y_sum[31:0] == 0, y_sum[31]};
                     if (y_op[2])
                         psr_q[2:0] <= {1'b0, y_data == 0, y_data[31]};
+                    // Shifts preserve carry and overflow from X.
+                    if (y_shift)
+                        psr_q[1:0] <= {y_bits == 0, y_bits[31]};
                 end
                 if (borrow)
                     x_a <= left_value;
@@ -2668,7 +2680,8 @@ module c33_core #(
                 y_pc <= q_two[0] ? {d_pc[31:2], 2'b10} : q_pc[1];
                 y_insn <= other;
                 y_byte <= logic_byte;
-                scale_left <= index_add && primary[3:0] == other_a ? primary[5:4] : 0;
+                scale_left <= short_shift ? other[5:4] :
+                              index_add && primary[3:0] == other_a ? primary[5:4] : 0;
                 scale_right <= index_add && primary[3:0] == other_b ? primary[5:4] : 0;
                 y_a <= y_next_a;
                 y_b <= y_next_b;
@@ -2773,6 +2786,10 @@ module c33_core #(
             (y_op != 1 || y_idx != rs || y_lhs != x_b + 16 ||
              (!y_insn[14] && y_insn[7:4] == rs)))
             $fatal(1, "invalid copy adjustment at %08x", x_pc);
+        if (!reset && x_go && x_second && y_shift &&
+            !((y_insn[15:4] == 12'h888 && y_data == (y_a >> 8)) ||
+              (y_insn[15:6] == 10'b1000_1100_00 && y_data == (y_a << y_insn[5:4]))))
+            $fatal(1, "invalid auxiliary shift at %08x", x_pc);
         if (!reset && x_go && x_second && y_byte &&
             (!w1_select || y_insn[15:8] != 8'ha5 || y_insn[7:4] != w1_idx ||
              y_data != {24'b0, w1_data[7:0]}))
@@ -2780,9 +2797,9 @@ module c33_core #(
         if (!reset && x_go && x_second &&
             (x_pair || x_slot || y_pc != x_pc + 2 || x_ifault ||
              (w1_select && !y_byte && w1_idx == y_idx && (x_cls != C_SHIFT || y_lhs != shift_result)) ||
-             (w1_select && !y_byte && !y_insn[14] && w1_idx == y_insn[7:4] &&
+             (w1_select && !y_byte && !y_shift && !y_insn[14] && w1_idx == y_insn[7:4] &&
               (x_cls != C_SHIFT || y_rhs != shift_result)) ||
-             (loads_register && (rd == y_idx || (!y_insn[14] && rd == y_insn[7:4])))))
+             (loads_register && (rd == y_idx || (!y_shift && !y_insn[14] && rd == y_insn[7:4])))))
             $fatal(1, "invalid auxiliary operands at %08x", x_pc);
     end
     // The register file's current contents for the full-system simulator.

@@ -993,6 +993,29 @@ u_data:
 	add	%r7,63
 	cmp	%r6,-1
 	ld.w	%r10,%psr
+	/* A shift of the second operand writes N and Z and preserves
+	   overflow and carry from the first lane. Exercise the count
+	   field matching a real register, a split fetch and a true
+	   load dependence. */
+	xld.w	%r8,0x80000000
+	xld.w	%r6,0x000000ff
+	.balign	4
+	sub	%r8,1
+	srl	%r6,8
+	ld.w	%r10,%psr
+	xld.w	%r6,0x10000001
+	.balign	4
+	nop
+	add	%r8,1
+	sll	%r6,3
+	ld.w	%r10,%psr
+	.balign	4
+	ld.w	%r8,[%r5]
+	sll	%r6,2
+	ld.w	%r6,[%r5]
+	srl	%r6,8
+	ld.w	%r10,%psr
+
 	/* Forward a scaled operand to the left input, the right
 	   input and both. Exercise overflow and a cross-fetch pair.
 	   A dependent byte move keeps the logical operation's flags. */

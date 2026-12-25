@@ -134,6 +134,9 @@ its branch. The branch tests the old flags before the slot changes them.
 Prefixes, register dependencies and unavailable operands usually
 split the pair. For a left shift by up to three bits followed by a
 register add, the second lane can scale either or both inputs itself.
+It also uses that scaler for an independent `sll` by zero to three bits
+and can do an `srl` by eight with fixed wiring. These shifts update N
+and Z while preserving carry and overflow from the first lane.
 After a register logical operation, `ld.ub` can take the low byte
 directly from the first lane without changing its flags.
 
