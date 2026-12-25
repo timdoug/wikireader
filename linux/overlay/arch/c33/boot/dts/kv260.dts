@@ -56,7 +56,8 @@
 	};
 
 	/*
-	 * The loader moves fbmem to the top 2 MiB of guest DDR. Describe
+	 * The loader moves fbmem to the top of guest DDR and reserves
+	 * 2 MiB for 1024x768 or 4 MiB for 1920x1080. Describe
 	 * it as reserved RAM so simpledrm can use the normal memory copy
 	 * routines while keeping it out of the kernel's linear mapping.
 	 */

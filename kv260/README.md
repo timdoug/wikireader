@@ -766,8 +766,10 @@ between assigned RAM and `MemTotal`.
 in MiB. Run it as root on an idle guest. It checks the device tree and
 Linux memory totals, then keeps unique patterns resident in several
 processes at once. It checks physical frame numbers via pagemap and
-reads back the first and last word of each 4 KiB page. The test leaves
-space for the kernel and refuses to run if free memory is tight.
+reads back the first and last word of each 4 KiB page. It reads the
+reserved framebuffer range from the guest device tree, so the same
+checks work at 1024×768 and 1920×1080. The test leaves space for the
+kernel and refuses to run if free memory is tight.
 
 `--mixed-tmpfs` checks a different path. It writes an unlinked file in
 32 MiB shared mappings, checks the location of every page, remaps the
@@ -2762,8 +2764,8 @@ failure and leaves the device unbound.
 On the 4 GiB board we tested, 3,072 MiB consisted of 9,472 DMA blocks
 of 256 KiB plus a contiguous 704 MiB tail. The driver takes the tail
 from coherent memory, trying smaller sizes down to 2 MiB if needed.
-Only this tail supports dma-buf export. The last 2 MiB always include
-the display, so the ARM still scans out directly. Up to 512 MiB and
+Only this tail supports dma-buf export. Direct scanout needs at least
+2 MiB in this tail at 1024×768 or 4 MiB at 1920×1080. Up to 512 MiB and
 on older bitstreams the driver uses one contiguous allocation. Older
 bitstreams also have a 2 GiB window limit.
 

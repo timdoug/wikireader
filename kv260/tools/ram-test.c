@@ -3,6 +3,7 @@
  * actually backs user pages with the top of the guest DDR window. */
 #include <arpa/inet.h>
 #include <fcntl.h>
+#include <glob.h>
 #include <linux/magic.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -14,7 +15,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-enum { MIB = 1 << 20, PAGE = 4096, BASE = 0x10000000, LOW_MIB = 1792, FB_MIB = 2 };
+enum { MIB = 1 << 20, PAGE = 4096, BASE = 0x10000000, LOW_MIB = 1792 };
 typedef volatile uint32_t page_t[PAGE / sizeof(uint32_t)];
 
 static unsigned int parse_mib(const char *s)
@@ -31,7 +32,34 @@ static void fail(const char *what)
 	exit(1);
 }
 
-static unsigned int frames(page_t *p, unsigned int pages, unsigned int mib)
+/* The loader patches reg, keeping the node name from the original DTB.
+ * Both the 2 MiB desktop and 4 MiB 1080p reservation end at the RAM limit.
+ */
+static unsigned int framebuffer_mib(unsigned int mib)
+{
+	glob_t paths;
+	uint32_t reg[2];
+	int fd;
+
+	if (glob("/proc/device-tree/reserved-memory/framebuffer@*/reg", 0, NULL, &paths) ||
+	    paths.gl_pathc != 1) {
+		fputs("Expected one reserved framebuffer in the device tree\n", stderr);
+		exit(1);
+	}
+	fd = open(paths.gl_pathv[0], O_RDONLY);
+	globfree(&paths);
+	if (fd < 0 || read(fd, reg, sizeof(reg)) != sizeof(reg))
+		fail("read framebuffer node");
+	close(fd);
+	unsigned int bytes = ntohl(reg[1]);
+	if ((bytes != 2 * MIB && bytes != 4 * MIB) || ntohl(reg[0]) != BASE + mib * MIB - bytes) {
+		fputs("Unexpected framebuffer reservation\n", stderr);
+		exit(1);
+	}
+	return bytes / MIB;
+}
+
+static unsigned int frames(page_t *p, unsigned int pages, unsigned int usable)
 {
 	uint64_t entries[MIB / PAGE];
 	int fd = open("/proc/self/pagemap", O_RDONLY);
@@ -47,7 +75,7 @@ static unsigned int frames(page_t *p, unsigned int pages, unsigned int mib)
 			uint64_t entry = entries[j];
 			uint64_t pfn = entry & ((UINT64_C(1) << 55) - 1);
 			if (!(entry >> 63) || pfn < BASE / PAGE ||
-			    pfn >= BASE / PAGE + (mib - FB_MIB) * (MIB / PAGE)) {
+			    pfn >= BASE / PAGE + usable * (MIB / PAGE)) {
 				fprintf(stderr, "bad pagemap entry %llx at page %u\n",
 					(unsigned long long)entry, i + j);
 				exit(1);
@@ -63,7 +91,7 @@ static unsigned int frames(page_t *p, unsigned int pages, unsigned int mib)
  * Keep each mapping resident in a separate process while its child
  * allocates the next. Check them in reverse order to catch aliases.
  */
-static unsigned int check(unsigned int mib, unsigned int remaining, unsigned int first)
+static unsigned int check(unsigned int usable, unsigned int remaining, unsigned int first)
 {
 	unsigned int size = remaining < 384 ? remaining : 384;
 	unsigned int pages = size * (MIB / PAGE);
@@ -78,7 +106,7 @@ static unsigned int check(unsigned int mib, unsigned int remaining, unsigned int
 		p[i][0] = tag + i;
 		p[i][PAGE / 4 - 1] = ~(tag + i);
 	}
-	high = frames(p, pages, mib);
+	high = frames(p, pages, usable);
 	printf("%u MiB resident, %u/%u pages in highmem\n", size, high, pages);
 	fflush(stdout);
 	if (remaining > size) {
@@ -91,7 +119,7 @@ static unsigned int check(unsigned int mib, unsigned int remaining, unsigned int
 		if (pid < 0)
 			fail("fork");
 		if (!pid) {
-			check(mib, remaining - size, first + size);
+			check(usable, remaining - size, first + size);
 			exit(0);
 		}
 		if (waitpid(pid, &status, 0) != pid || status)
@@ -112,7 +140,7 @@ static unsigned int check(unsigned int mib, unsigned int remaining, unsigned int
  * outlive each mapping. Verify both ends through new mappings and check
  * that the file I/O path sees the same bytes in both zones.
  */
-static void mixed_tmpfs(unsigned int mib, unsigned int size)
+static void mixed_tmpfs(unsigned int usable, unsigned int size)
 {
 	char name[] = "/tmp/ram-test-XXXXXX";
 	struct statfs fs;
@@ -148,7 +176,7 @@ static void mixed_tmpfs(unsigned int mib, unsigned int size)
 				}
 			}
 			if (!pass) {
-				high += frames(p, pages, mib);
+				high += frames(p, pages, usable);
 				if (pwrite(fd, &tag, sizeof(tag), off + 4) != sizeof(tag))
 					fail("pwrite tmpfs");
 			} else {
@@ -194,12 +222,12 @@ int main(int argc, char **argv)
 		fail("sysinfo");
 	unsigned long total = info.totalram * info.mem_unit / 1024;
 	unsigned long high = info.totalhigh * info.mem_unit / 1024;
-	/* The framebuffer occupies the last 2 MiB. The DTB near it is
-	 * reserved too. Allow another MiB for alignment and the tree.
-	 */
-	unsigned int expected = mib > LOW_MIB + FB_MIB ? mib - LOW_MIB - FB_MIB : 0;
-	printf("DDR %u MiB at %#x, Linux %lu KiB, highmem %lu KiB\n",
-	       ntohl(reg[1]) / MIB, ntohl(reg[0]), total, high);
+	/* Allow another MiB for alignment and the DTB below the framebuffer. */
+	unsigned int fb = framebuffer_mib(mib);
+	unsigned int usable = mib - fb;
+	unsigned int expected = usable > LOW_MIB ? usable - LOW_MIB : 0;
+	printf("DDR %u MiB at %#x, Linux %lu KiB, highmem %lu KiB, framebuffer %u MiB\n",
+	       ntohl(reg[1]) / MIB, ntohl(reg[0]), total, high, fb);
 	if (ntohl(reg[0]) != BASE || ntohl(reg[1]) != mib * MIB ||
 	    total < (mib - 40) * 1024 || total > mib * 1024 ||
 	    high > expected * 1024 || high + 1024 < expected * 1024)
@@ -209,8 +237,8 @@ int main(int argc, char **argv)
 		return 1;
 	}
 	if (argc == 4) {
-		mixed_tmpfs(mib, size);
-	} else if (!check(mib, size, 0) && info.freehigh) {
+		mixed_tmpfs(usable, size);
+	} else if (!check(usable, size, 0) && info.freehigh) {
 		fputs("First mapping didn't exercise available high memory\n", stderr);
 		return 1;
 	}
