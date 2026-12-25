@@ -104,7 +104,11 @@ moves, small constants, sign and zero extension, compares, add, subtract
 and bitwise operations. It can run alongside a regular integer instruction,
 a load or a store. An eligible delay slot can also execute alongside
 its branch. The branch tests the old flags before the slot changes them.
-Prefixes, overlapping registers and unavailable operands split the pair.
+Prefixes, register dependencies and unavailable operands usually
+split the pair. For a left shift by up to three bits followed by a
+register add, the second lane can scale either or both inputs itself.
+After a register logical operation, `ld.ub` can take the low byte
+directly from the first lane without changing its flags.
 
 The second lane cannot fault. It commits with the first, so a denied
 load or store leaves both operations uncommitted. A third register

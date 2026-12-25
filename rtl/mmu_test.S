@@ -895,6 +895,27 @@ u_data:
 	add	%r7,63
 	cmp	%r6,-1
 	ld.w	%r10,%psr
+	/* Forward a scaled operand to the left input, the right
+	   input and both. Exercise overflow and a cross-fetch pair.
+	   A dependent byte move keeps the logical operation's flags. */
+	xld.w	%r4,0x28000000
+	xld.w	%r6,0xc0000001
+	.balign	4
+	sll	%r4,2
+	add	%r4,%r6
+	ld.w	%r10,%psr
+	sll	%r6,3
+	add	%r4,%r6
+	ld.w	%r10,%psr
+	sll	%r6,1
+	add	%r6,%r6
+	ld.w	%r10,%psr
+	xor	%r6,%r4
+	ld.ub	%r6,%r6
+	ld.w	%r10,%psr
+	or	%r4,%r6
+	ld.ub	%r7,%r4
+	ld.w	%r10,%psr
 	/* A register dependence must split a pair even across fetches.
 	   Check a load into an input as well as a younger overwrite. */
 	.balign	4

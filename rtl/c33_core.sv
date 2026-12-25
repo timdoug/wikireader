@@ -323,10 +323,18 @@ module c33_core #(
                     (other[14] || primary[3:0] != other[7:4]) &&
                     (!writes_base || (primary[7:4] != other[3:0] &&
                                       (other[14] || primary[7:4] != other[7:4])));
+    // An indexed address often starts with sll by 1, 2 or 3 and
+    // an add. Shift the dependent add inputs locally so neither
+    // lane has to wait for the other lane's barrel shifter.
+    wire index_add = primary[15:6] == 10'b1000_1100_00 && other[15:8] == 8'h22;
+    // A zero extension after a register logical operation
+    // preserves its flags. Only the result bytes are forwarded.
+    wire logic_byte = primary[15:12] == 4'h3 && primary[9:8] == 2'b10 &&
+                      other[15:8] == 8'ha5 && primary[3:0] == other[7:4];
     wire other_wait;
     wire d_second = DUAL_ALU && ext_mode && WIDE_FETCH && !d_slot && d_ext_count == 0 &&
                     (q_two[0] || q_two[1]) && second_alu(other) && !other_wait &&
-                    ((first_alu(primary) && separate) || d_fold);
+                    ((first_alu(primary) && (separate || index_add || logic_byte)) || d_fold);
     wire main_two = d_aligned || d_cmp || move_same;
     wire main_next = d_cross || d_ccross || move_cross;
     wire take_two = main_two || (d_second && q_two[0]);
@@ -1547,9 +1555,12 @@ module c33_core #(
     wire [2:0] y_op = y_insn[15] ? 3'd3 : y_insn[12:10];
     wire y_sub = y_op == 1 || y_op == 2;
     wire [31:0] y_imm = {{26{y_insn[9] && |y_op[2:1]}}, y_insn[9:4]};
-    wire [31:0] y_rhs = y_insn[14] ? y_imm : y_b;
-    wire [32:0] y_sum = {1'b0, y_a} + {1'b0, y_rhs ^ {32{y_sub}}} + {32'b0, y_sub};
-    wire y_overflow = (y_a[31] ^ y_rhs[31] ^ !y_sub) && (y_a[31] ^ y_sum[31]);
+    reg [1:0] scale_left, scale_right;
+    wire [31:0] y_lhs = y_a << scale_left;
+    wire [31:0] y_rhs = y_insn[14] ? y_imm : y_b << scale_right;
+    wire [32:0] y_sum = {1'b0, y_lhs} + {1'b0, y_rhs ^ {32{y_sub}}} + {32'b0, y_sub};
+    wire y_overflow = (y_lhs[31] ^ y_rhs[31] ^ !y_sub) && (y_lhs[31] ^ y_sum[31]);
+    reg y_byte;
     reg [31:0] y_data;
     always @* begin
         case (y_op)
@@ -1560,6 +1571,8 @@ module c33_core #(
             7: y_data = ~y_rhs;
             default: y_data = y_sum[31:0];
         endcase
+        if (y_byte)
+            y_data = {24'b0, logic_result[7:0]};
     end
     wire y_write = x_second && y_op != 2;
     wire y_we = run_fire && y_write;
@@ -2492,6 +2505,9 @@ module c33_core #(
                 x_second <= d_second;
                 y_pc <= q_two[0] ? {d_pc[31:2], 2'b10} : q_pc[1];
                 y_insn <= other;
+                y_byte <= logic_byte;
+                scale_left <= index_add && primary[3:0] == other_a ? primary[5:4] : 0;
+                scale_right <= index_add && primary[3:0] == other_b ? primary[5:4] : 0;
                 y_a <= y_next_a;
                 y_b <= y_next_b;
                 x_prefix <= q_insn[0][12:0];
@@ -2579,9 +2595,15 @@ module c33_core #(
              !(d_cls == C_SIMPLE || d_cls == C_MEM || d_cls == C_SHIFT ||
                (d_cls == C_BRANCH && d_delayed && d_direct))))
             $fatal(1, "invalid dual issue at %08x", d_pc);
+        if (!reset && x_go && x_second && y_byte &&
+            (!w1_select || y_insn[15:8] != 8'ha5 || y_insn[7:4] != w1_idx ||
+             y_data != {24'b0, w1_data[7:0]}))
+            $fatal(1, "invalid byte forwarding at %08x", x_pc);
         if (!reset && x_go && x_second &&
             (x_pair || x_slot || y_pc != x_pc + 2 || x_ifault ||
-             (w1_select && (w1_idx == y_idx || (!y_insn[14] && w1_idx == y_insn[7:4]))) ||
+             (w1_select && !y_byte && w1_idx == y_idx && (x_cls != C_SHIFT || y_lhs != shift_result)) ||
+             (w1_select && !y_byte && !y_insn[14] && w1_idx == y_insn[7:4] &&
+              (x_cls != C_SHIFT || y_rhs != shift_result)) ||
              (loads_register && (rd == y_idx || (!y_insn[14] && rd == y_insn[7:4])))))
             $fatal(1, "invalid auxiliary operands at %08x", x_pc);
     end
