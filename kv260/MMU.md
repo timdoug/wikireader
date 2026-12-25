@@ -958,10 +958,14 @@ builds that ABI's GCC, binutils and musl as `c33mmu-linux-musl`
   have the same index.
 - The core predicts a data slot when it enters each memory step and
   holds that slot across stalls, before the address addition finishes.
-  From each of the base and displacement it takes bits 17–12 and bits
-  25–20, rotating the latter six bits by three. It XORs all four
-  fields, using SP for uncommon bases. The rotation keeps buffers
-  separated by 1 MiB plus a guard page from repeatedly colliding.
+  It XORs hints for the base and displacement, using SP for uncommon
+  bases. For the Linux direct map (`0x80000000` through `0xefffffff`),
+  the hint combines bits 27–22 with bits 30–28 so a 4 MiB leaf can
+  share one translation. For 4 KiB pages the hint combines address
+  bits 17–12 with bits 22–20 and 30–28. The top 32 MiB
+  of user space, where Linux places the stack, gets slots 60–63
+  by bits 13–12. Other bases fold those slots onto 28–31. These
+  slot assignments apply before the displacement is folded in.
   A carry or a change to SP can give two accesses to one page
   different hints. The MMU always compares the full page tag and checks
   permissions against the actual address.
