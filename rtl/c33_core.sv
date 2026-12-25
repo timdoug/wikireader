@@ -1666,7 +1666,15 @@ module c33_core #(
     // decode requests the very same address. A stale target (including
     // after a context switch or code modification) and its fault are
     // both discarded. pc_n still holds the sequential restart address.
-    wire use_target = EARLY_TARGET && a_target && !d_delayed;
+    // A delayed transfer can accept a target if the queue already
+    // holds its slot. The slot stays at the front until it issues.
+    wire accept_early = !d_delayed || slot_queued;
+    wire use_target = EARLY_TARGET && a_target && accept_early;
+    // A stalled branch can fill all three entries with the branch,
+    // slot and anticipated target. Save the successor for the next
+    // request as the queue drains.
+    wire slot_in_next = d_delayed && (!q_two[0] || d_cmp);
+    wire save_successor = a_target && d_take && slot_queued && slot_in_next;
     wire target_match = d_goal == pc_a;
     wire squash_response = take_exc || x_redir || d_stop ||
                            (a_target ? !(d_take && use_target) : d_take && (!d_delayed || slot_queued));
@@ -1702,9 +1710,9 @@ module c33_core #(
             prev_valid <= lookup_valid && !a_target;
             prev_index <= lookup_index;
             prev_tag <= lookup_tag;
-            update <= !reset && prev_valid && d_act && d_direct && !d_delayed;
+            update <= !reset && prev_valid && d_act && (d_direct || d_ccross) && accept_early;
             index_q <= prev_index;
-            entry_q <= {d_pred_taken, prev_tag, d_target[31:1]};
+            entry_q <= {d_pred_taken, prev_tag, d_goal[31:1]};
             if (update)
                 entries[index_q] <= entry_q;
         end
@@ -1747,7 +1755,7 @@ module c33_core #(
     assign i_hint = slot_prefix_select ? x_pc[15:12] : jump_redir ? tmp_pc[15:12] :
                     hint_redirect ? run_page : hint_return ? ras_value[15:12] :
                     hint_branch ? prefix_page : a_target ? pc_a[15:12] : pc_n[15:12];
-    assign i_req = !reset && !take_exc && !d_stop &&
+    assign i_req = !reset && !take_exc && !d_stop && !save_successor &&
                    (x_redir || d_issue_target || (!fe_wait && (fe_room || early_try)));
 
     reg [2:0] v;
@@ -1841,7 +1849,7 @@ module c33_core #(
     end else begin : static_history
         assign fetched_history = 0;
     end
-    wire two = WIDE_FETCH && !pc_a[1] && !a_single && !(d_take && d_delayed);
+    wire two = WIDE_FETCH && !pc_a[1] && !a_single && !(d_take && d_delayed && !a_target);
     wire [31:0] sequential_pc = WIDE_FETCH ? {i_addr[31:2] + 30'd1, 2'b00} : i_addr + 32'd2;
     reg [2:0] halves;
     // Redirects discard entries on the right. Move the payloads as if
@@ -1851,9 +1859,10 @@ module c33_core #(
     // This keeps exceptions and tag hits off the wide queue enables.
     // Bypass discarded payloads with the anticipated target. The
     // comparison only qualifies the response's valid bit.
-    wire replace_tail = a_target && !q0_done && d_pred_taken && !d_delayed;
-    wire use_upper = WIDE_FETCH && q_two[0] && !take_two && !replace_tail;
-    wire [2:0] keep_next = q_valid & {3{!replace_tail}};
+    wire replace_tail = a_target && !q0_done && d_pred_taken && accept_early;
+    wire use_upper = WIDE_FETCH && q_two[0] && !take_two && !(replace_tail && !d_delayed);
+    wire keep_slot = slot_in_next && !(d_consume && d_second);
+    wire [2:0] keep_next = q_valid & { !replace_tail, !replace_tail || keep_slot, 1'b1 };
 `ifdef VERILATOR
     always @(posedge clk) begin
         if (!reset && d_valid && d_xvalid != (ext_mode && d_op[OP_INVALID] && immediate_count == 0))
@@ -1896,7 +1905,7 @@ module c33_core #(
     integer i;
     always @(posedge clk) begin
         for (i = 0; i < 2; i = i + 1) begin
-            if (shift_queue || !q_valid[i] || (i == 1 && replace_tail)) begin
+            if (shift_queue || !q_valid[i] || (i == 1 && replace_tail && !keep_slot)) begin
                 q_branch[i] <= keep_next[i+1] ? q_branch[i+1] : fetched_branch;
                 q_history[i] <= keep_next[i+1] ? q_history[i+1] : fetched_history;
                 q_pc[i] <= keep_next[i+1] ? q_pc[i+1] : pc_a;
@@ -1909,7 +1918,7 @@ module c33_core #(
                 q_upper[i] <= keep_next[i+1] ? q_upper[i+1] : fetched_upper;
             end
         end
-        if (shift_queue || !q_valid[2]) begin
+        if (shift_queue || !q_valid[2] || replace_tail) begin
             q_pc[2] <= pc_a;
             q_branch[2] <= fetched_branch;
             q_history[2] <= fetched_history;
@@ -1928,7 +1937,7 @@ module c33_core #(
             q_indices[0] <= q_upper[0][7:0];
             q_high_prefix[0] <= q_upper[0][15:13] == 3'b110;
             q_eligible[0][3] <= PAIR_COMPARE && compare_op(q_upper[0][15:0]);
-        end else if (d_consume && take_next) begin
+        end else if (d_consume && take_next && !(replace_tail && !keep_slot)) begin
             q_pc[0][1] <= 1;
             q_insn[0] <= q_upper[1];
             q_branch[0] <= predict_bits(q_upper[1][15:0]);
@@ -1987,6 +1996,9 @@ module c33_core #(
                     pc_n <= slot_prefix_redirect ? delay_target : x_redir || d_issue_target ? sequential_pc :
                             d_defer_target ? d_goal : nn_valid ? pc_nn :
                             early_issue ? pc_n : sequential_pc;
+                    nn_valid <= 0;
+                end else if (save_successor) begin
+                    pc_n <= target_next;
                     nn_valid <= 0;
                 end else if (d_defer_target) begin
                     retry_single <= 1;
@@ -2544,16 +2556,19 @@ module c33_core #(
     // Count the request only once it reaches the response stage.
     // A rejected target is retried at the address computed in decode.
     wire [3:0] profile_target /* verilator public_flat_rd */ =
-        {d_take && !d_delayed, d_take && use_target && !target_match,
+        {d_take && accept_early, d_take && use_target && !target_match,
          a_target && response_ok, a_target};
     wire [1:0] profile_alu /* verilator public_flat_rd */ =
         {run_fire && x_second && x_cls == C_BRANCH, run_fire && x_second};
     always @(posedge clk) begin
+        if (!reset && response_ok && q_valid[2] && !(d_advance && !use_upper) &&
+            !replace_tail && !d_take)
+            $fatal(1, "fetch queue overflow at %08x", pc_a);
         if (!reset && EARLY_TARGET && x_go && x_pc != pc + (x_pair ? 32'd2 : 32'd0))
             $fatal(1, "execute PC %08x disagrees with retirement PC %08x", x_pc, pc);
         if (!reset && a_target && (!a_valid || a_single || nn_valid))
             $fatal(1, "inconsistent early request at %08x", pc_a);
-        if (!reset && a_target && response_ok && (!d_take || d_delayed || pc_a != d_goal))
+        if (!reset && a_target && response_ok && (!d_take || !accept_early || pc_a != d_goal))
             $fatal(1, "unverified early target at %08x", pc_a);
     end
 

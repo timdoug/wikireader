@@ -962,6 +962,21 @@ u_data:
 	cmp	%r7,0
 	jrne	1b
 	ld.w	%r10,%psr
+	/* An upper-half target, a stalled compare and its delayed
+	   branch can fill the queue with the anticipated target.
+	   The following fetch must restart at the target's successor. */
+	xld.w	%r5,UVA(PG_DATA)+0xda0
+	ld.w	%r4,0
+	ld.w	[%r5],%r4
+	ld.w	%r7,24
+	.balign	4
+	nop
+1:	sub	%r7,1
+	ld.w	%r4,[%r5]
+	cmp	%r4,%r7
+	jrne.d	1b
+	ld.w	%r8,%r7
+	ld.w	%r10,%psr
 	/* Delayed equality branches within and across fetches. Check
 	   the slot on both paths and keep flags visible after the slot. */
 	ld.w	%r7,11

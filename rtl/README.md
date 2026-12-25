@@ -56,8 +56,11 @@ takes one cycle and the speculative instruction fetch takes another.
 The normal direction predictor still chooses the path in decode.
 
 The request leaves the sequential PC intact. Decode can keep the
-response only for an undelayed transfer to exactly that virtual
-address. A different target retries through the normal miss path.
+response only for a transfer to exactly that virtual address. A
+delayed branch must already have its slot in the queue. If that
+slot and a stalled branch leave room for just the target, fetch
+saves its successor until the queue drains. A different target
+retries through the normal miss path.
 If decode wants to continue sequentially, the core discards the
 response, including any fetch fault. The MMU checks the current
 mapping and permissions on every request. The table holds addresses
@@ -65,8 +68,8 @@ only, so changing instructions doesn't require flushing it.
 
 The KV260 simulator's `LINUX_TEST_PROFILE` reports speculative
 requests (`early_sent`), accepted responses (`early_used`), wrong
-addresses that required a retry (`early_stale`), and all undelayed
-targets requested by decode (`decode_targets`). A stalled branch
+addresses that required a retry (`early_stale`), and targets that
+decode could accept early (`decode_targets`). A stalled branch
 can hide a fetch cycle, so use elapsed clocks to measure the gain.
 
 With `PAIR_COMPARE=1`, the extended wide-fetch core can issue a
