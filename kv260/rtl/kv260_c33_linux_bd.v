@@ -3,7 +3,7 @@
 // name the AXI interfaces, their clock and reset, and the interrupt. One
 // clock runs the machine and all three ports.
 module kv260_c33_linux_bd #(
-    parameter integer CLOCK_HZ = 190000000,
+    parameter integer CLOCK_HZ = 175000000,
     parameter integer CACHE_INDEX_BITS = 13
 ) (
     (* X_INTERFACE_INFO = "xilinx.com:signal:clock:1.0 clk CLK" *)

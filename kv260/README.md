@@ -427,6 +427,11 @@ down from 1,510 LUTs and 1,104 registers with all six channels.
 
 ### CPU and timer clocks
 
+The Linux FPGA and Verilator builds default to 175 MHz with split
+128 KiB caches. The [performance notes](PERFORMANCE.md) compare the
+routed designs and distinguish simulation results from board tests.
+Set `LINUX_CLOCK_HZ` when rebuilding for a different clock.
+
 In the C33 guest, `cat /proc/cpuinfo` shows the core and timer rates
 separately. A 190 MHz core with the first eight extensions and the MMU
 kernel reports the following fields.
@@ -470,8 +475,8 @@ with `--kernel` and `--dtb`.
 ```sh
 make -C emulator wremu-kv260
 python3 kv260/tools/cpuinfo-test.py 60000000
-make -C kv260 linux-test LINUX_CLOCK_HZ=190000000
-python3 kv260/tools/cpuinfo-test.py 190000000 --emulator kv260/build/linux-test --ram 256
+make -C kv260 linux-test
+python3 kv260/tools/cpuinfo-test.py 175000000 --emulator kv260/build/linux-test --ram 256
 ```
 
 Pass `0` for the expected frequency when testing a legacy tree without

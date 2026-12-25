@@ -5,7 +5,7 @@
 # Run from rtl/:
 #   vivado -mode batch -source ../kv260/fpga/linux.tcl -tclargs OUTPUT_DIR [MHZ [GUARD_NS [INDEX_BITS]]]
 #
-# MHZ, 190 by default, is the machine's clock. The 16-bit timers count at
+# MHZ, 175 by default, is the machine's clock. The 16-bit timers count at
 # the guest's 60 MHz MCLK whatever the clock. GUARD_NS adds temporary
 # setup uncertainty during post-route optimization. Zero skips the pass.
 # INDEX_BITS selects the L1 size. 13 bits address 8192 16-byte lines.
@@ -17,7 +17,7 @@
 # the DDR through HP0 FPD; the interrupt is pl_ps_irq0[0], GIC SPI 89.
 
 set out [lindex $argv 0]
-set mhz [expr {$argc > 1 ? [lindex $argv 1] : 190}]
+set mhz [expr {$argc > 1 ? [lindex $argv 1] : 175}]
 set guard [expr {$argc > 2 ? [lindex $argv 2] : 0.5}]
 set index_bits [expr {$argc > 3 ? [lindex $argv 3] : 13}]
 set here [file dirname [file normalize [info script]]]
@@ -123,6 +123,7 @@ make_wrapper -files $bd -top -import
 update_compile_order -fileset sources_1
 set_property top c33_wrapper [current_fileset]
 set_property STEPS.SYNTH_DESIGN.ARGS.FLATTEN_HIERARCHY rebuilt [get_runs synth_1]
+set_property strategy Performance_Explore [get_runs impl_1]
 set_property STEPS.PHYS_OPT_DESIGN.IS_ENABLED true [get_runs impl_1]
 launch_runs synth_1 -jobs 6
 wait_on_run synth_1

@@ -19,7 +19,7 @@ FLASH ?= $(abspath ../samo-lib/mbr/flash.rom)
 # Keep explicit overrides of the common settings. The Linux machine
 # otherwise has its own matched Verilator and Vivado defaults.
 ifndef LINUX_CLOCK_HZ
-LINUX_CLOCK_HZ := $(if $(CLOCK_HZ),$(CLOCK_HZ),190000000)
+LINUX_CLOCK_HZ := $(if $(CLOCK_HZ),$(CLOCK_HZ),175000000)
 endif
 ifndef LINUX_CACHE_INDEX_BITS
 LINUX_CACHE_INDEX_BITS := $(if $(CACHE_INDEX_BITS),$(CACHE_INDEX_BITS),13)

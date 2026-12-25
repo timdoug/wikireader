@@ -67,7 +67,7 @@
 //   0x0060  append a 256 KiB block's DMA address bits 35:18 to the map.
 //           A read returns the number of entries written (0-16384).
 module kv260_c33_linux #(
-    parameter integer CLOCK_HZ = 190000000,
+    parameter integer CLOCK_HZ = 175000000,
     // The guest's MCLK, the 16-bit timers' rate.
     parameter integer TIMER_HZ = 60000000,
     parameter integer CACHE_INDEX_BITS = 13,
