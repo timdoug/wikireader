@@ -12,6 +12,32 @@ CPUs in the C33 guest.
 boots all three configurations. A uniprocessor kernel leaves the extra
 CPUs in reset.
 
+## What four CPUs buy us
+
+Four simultaneous BusyBox decompressions finished **2.36× as fast**
+with four CPUs online as with one on the same 120 MHz machine. These
+are Verilator measurements. The kernel, hardware, input and disk stayed
+fixed. Linux's `maxcpus` boot option controlled how many CPUs it started.
+Each of the four jobs decompressed the same 150,714 bytes to `/dev/null`.
+
+| Online | Four jobs, clocks | Guest time | Speedup | Sequential command mix |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 20,178,257 | 168.15 ms | 1.00× | 365.61 ms |
+| 2 | 11,799,108 | 98.33 ms | 1.71× | 337.26 ms |
+| 4 | 8,555,512 | 71.30 ms | 2.36× | 333.76 ms |
+
+During the four-job interval, CPUs 0–3 retired 4.91, 4.66, 5.47 and
+5.43 million instruction words respectively. Total work varied by less
+than 0.2% across the three runs. The sequential mix starts a gzip
+pipeline, a sort pipeline and `dillo --version` in turn. Processes in
+one pipeline can overlap, but the next command waits for it to finish.
+
+The separate [165 MHz single-core design](PERFORMANCE.md#combined-four-way-cache-allocator-and-branch-pairing)
+took 102.54 ms for the four jobs and 201.28 ms for the sequential mix
+with the same userspace. Its larger caches and higher clock still help
+one busy thread. These timings are individual samples. See
+[Measuring throughput](#measuring-throughput) to reproduce them.
+
 ## Build and run
 
 Use the MMU toolchains and root filesystem from
@@ -209,6 +235,29 @@ text after the original sequential commands. It checks that all four
 finish successfully. Elapsed clocks count once per machine clock. The
 detailed stall and PC samples describe CPU0. The TSV also records retired
 instruction words for each additional CPU. L2 traffic is shared.
+
+To separate the effect of scheduling more CPUs from changes in the
+hardware, use the same four-core Verilator executable for every run.
+Start with the project DTB and change only the kernel's `maxcpus` limit
+in temporary copies. The ordinary DTB brings all four online.
+
+```sh
+make -C kv260 linux-test LINUX_CORES=4
+git show 6a0e8271:kv260/README.md > "$out/commands.txt"
+for n in 1 2 4; do
+    dtb="$out/limit-$n.dtb"
+    cp "$out/kv260.dtb" "$dtb"
+    if [ "$n" -lt 4 ]; then
+        args=$(fdtget "$dtb" /chosen bootargs)
+        fdtput -t s "$dtb" /chosen bootargs "$args maxcpus=$n"
+    fi
+    python3 kv260/tools/command-bench.py --parallel --text "$out/commands.txt" \
+        --kernel "$out/vmlinux" --dtb "$dtb" --disk "$DISK" \
+        --profile "$out/run-$n.tsv" --timeout 7200
+    python3 kv260/tools/profile-report.py "$out/run-$n.tsv" \
+        --exact --start PARALLEL --end COMPLETE
+done
+```
 
 To measure libpng decoding and libc copies without process startup, build
 the following in the VM using the same Buildroot staging directory as
