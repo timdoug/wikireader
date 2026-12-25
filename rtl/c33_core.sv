@@ -1822,9 +1822,13 @@ module c33_core #(
     // the exact index, just as for a short predicted branch.
     wire hint_redirect = x_go && transfer && !x_cmp && !x_redir_done &&
                          (!needs_slot || q_valid[0]) && (!x_direct || condition_met != x_pred);
+    // The anticipated target can be on a different page even
+    // when its predicting instruction isn't a branch. Use its
+    // page number for this lookup, before decode sees the branch.
     assign i_hint = slot_prefix_select ? x_pc[15:12] : jump_redir ? tmp_pc[15:12] :
                     hint_redirect ? run_page : hint_return ? ras_value[15:12] :
-                    hint_branch ? prefix_page : a_target ? pc_a[15:12] : pc_n[15:12];
+                    hint_branch ? prefix_page : a_target ? pc_a[15:12] :
+                    early_try ? early_addr[15:12] : pc_n[15:12];
     assign i_req = !reset && !take_exc && !d_stop && !save_successor &&
                    (x_redir || d_issue_target || (!fe_wait && (fe_room || early_try)));
 
@@ -1884,6 +1888,7 @@ module c33_core #(
                         word[12:10] == 3'b111, word[8]};
     endfunction
     wire [2:0] fetched_branch = predict_bits(fetched_word[15:0]);
+    wire resolved_branch = run_fire && x_cls == C_BRANCH && x_direct && x_insn[12:10] != 3'b111;
     if (BRANCH_HISTORY) begin : history
         // Only the direction is predicted. The branch immediate still
         // supplies the target. Use separate banks for the two instructions
@@ -1908,8 +1913,7 @@ module c33_core #(
                 state_q <= cross_branch ? q_history[1][1:0] : d_history;
                 backward <= cross_branch ? cross_high[22] : d_branch_offset[31];
             end
-            update <= !reset && run_fire && x_cls == C_BRANCH && x_direct &&
-                      x_insn[12:10] != 3'b111;
+            update <= !reset && resolved_branch;
             index_q <= x_pc[13:1];
             next_q <= branch_taken != backward ? (state_q == 3 ? 2'd3 : state_q + 2'd1) :
                                                (state_q == 0 ? 2'd0 : state_q - 2'd1);
@@ -2667,6 +2671,8 @@ module c33_core #(
          a_target && response_ok, a_target};
     wire [1:0] profile_alu /* verilator public_flat_rd */ =
         {run_fire && x_second && x_cls == C_BRANCH, fire && y_finish};
+    wire [1:0] profile_branch /* verilator public_flat_rd */ =
+        {resolved_branch && x_pred != branch_taken, resolved_branch};
     always @(posedge clk) begin
         if (!reset && response_ok && q_valid[2] && !(d_advance && !use_upper) &&
             !replace_tail && !d_take)

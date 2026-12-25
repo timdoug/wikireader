@@ -53,7 +53,9 @@ the branch reaches decode. A 2,048-entry table in block RAM remembers
 where decode redirected two cycles after a given PC. If decode was
 empty, the lookup uses the fetch PC instead. The synchronous read
 takes one cycle and the speculative instruction fetch takes another.
-The normal direction predictor still chooses the path in decode.
+The target's page number indexes the fetch micro-TLB on that early
+request, so crossing a page boundary needn't force a retry. The
+normal direction predictor still chooses the path in decode.
 
 The request leaves the sequential PC intact. Decode can keep the
 response only for a transfer to exactly that virtual address. A
@@ -69,7 +71,9 @@ only, so changing instructions doesn't require flushing it.
 The KV260 simulator's `LINUX_TEST_PROFILE` reports speculative
 requests (`early_sent`), accepted responses (`early_used`), wrong
 addresses that required a retry (`early_stale`), and targets that
-decode could accept early (`decode_targets`). A stalled branch
+decode could accept early (`decode_targets`). Count resolved conditional
+branches and wrong directions with `conditional` and `mispredicted`.
+These include branches issued as part of a pair. A stalled branch
 can hide a fetch cycle, so use elapsed clocks to measure the gain.
 
 With `PAIR_COMPARE=1`, the extended wide-fetch core can issue a
