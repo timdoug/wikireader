@@ -392,6 +392,10 @@ side as virtio-mmio devices. The C33 runs the same Linux source as the
 WikiReader, with `linux/kv260.config` on top of `wikireader_defconfig`, and
 the board is described by `arch/c33/boot/dts/kv260.dts`.
 
+The MMU build can also run [one kernel on two or four C33 CPUs](SMP.md).
+The FPGA implements each processor and its private caches. The CPUs share
+the existing memory and devices. The default build still has one CPU.
+
 ### Where the desktop runs
 
 Open Dillo, load a page and drag the window. Each step uses a different
@@ -494,13 +498,14 @@ the CPU node. The test still expects the timer to run at 60 MHz.
 | `0x00404000` | virtio-mmio RNG | port input 3, vector 19 |
 | `0x00410000` | power register: `0x5555` off, `0x7777` restart | |
 | `0x00411000` | Goldfish clock | key input 0, vector 20 (alarm inactive) |
+| `0x00c00100` | [SMP control, secondary entry points and timers](SMP.md#boot-and-interrupts) | per-CPU vectors 240 and 241 |
 | `0x10000000` | guest RAM in the DDR4, 16 MiB to 3 GiB | |
-| top - 4 MiB | device tree, placed by the loader | |
-| top - 2 MiB | framebuffer, 1024x768 r5g6b5 | |
+| top − 4 MiB (−6 MiB with `-H`) | device tree, placed by the loader | |
+| top − 2 MiB (−4 MiB with `-H`) | RGB565 framebuffer, 1024×768 (1920×1080 with `-H`) | |
 
 The loader places the kernel's segments at their physical addresses and the
-device tree 4 MiB below the top of guest RAM, sets the tree's memory node
-to the guest RAM and moves the framebuffer reservation to the top 2 MiB, then
+device tree 2 MiB below the framebuffer, sets the tree's memory node
+to the guest RAM and places the framebuffer at the top of RAM, then
 starts the core at the entry point with
 `0xd00dfeed` in `%r6` and the tree's address in `%r7`
 (`linux/overlay/Documentation/arch/c33/booting.rst`). The initramfs mounts

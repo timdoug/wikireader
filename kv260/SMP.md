@@ -1,0 +1,177 @@
+# Two or four C33 CPUs on the KV260
+
+One Linux kernel schedules native C33 programs across the CPUs in the
+FPGA. Each CPU executes its own instruction stream, with its own
+registers, branch predictor, MMU, TLB and private caches. CPU0 boots the
+kernel and takes device interrupts. The ARM still runs the existing
+virtio backends and display service. The ARM CPUs don't appear as Linux
+CPUs in the C33 guest.
+
+`LINUX_CORES=1` keeps the original processor and cache configuration.
+`LINUX_CORES=2` and `LINUX_CORES=4` select the cluster. One SMP kernel
+boots all three configurations. A uniprocessor kernel leaves the extra
+CPUs in reset.
+
+## Build and run
+
+Use the MMU toolchains and root filesystem from
+[the extended core](README.md#the-extended-core). The extra configuration
+fragment enables SMP. The single-core build doesn't need it.
+
+In the build VM, from the repository root, use a separate output tree.
+
+```sh
+out=$PWD/linux/artifacts/kv260-smp
+WR_ARTIFACTS="$out" WR_LINUX_BUILD="$HOME/wr-linux/linux-build-smp" \
+WR_LINUX_CONFIG_FRAGMENT="$PWD/linux/kv260.config $PWD/linux/kv260-mmu.config $PWD/linux/kv260-smp.config" \
+    ./linux/build.sh
+
+export PATH="$HOME/wr-linux/toolchain-mmu/install/bin:$PATH"
+c33mmu-linux-musl-gcc -O2 -Wall -Wextra -pthread -o "$out/smptest" kv260/tools/smptest.c
+c33mmu-linux-musl-gcc -O2 -Wall -Wextra -pthread -o "$out/mmutest" kv260/tools/mmutest.c
+"$HOME/wr-linux/toolchain/install/bin/c33-linux-musl-gcc" -O2 -static -pthread \
+    -o "$out/fdpic-smp" kv260/tools/fdpic-smp.c
+```
+
+On the host, set `DISK` to an MMU desktop image. The runner makes a
+temporary copy and installs the two tests there. Use `--cpus` only with
+the functional emulator. It interleaves processors and models timers,
+interrupts, reservations and shared memory. It doesn't model contention
+in the FPGA memory system.
+
+```sh
+out=$PWD/linux/artifacts/kv260-smp
+make -C emulator wremu-kv260
+python3 kv260/tools/guest-run.py --kernel "$out/vmlinux" --dtb "$out/kv260.dtb" \
+    --disk "$DISK" --ram 256 --cpus 4 --core-time --fast-poweroff \
+    --install "$out/smptest:/smptest" --install "$out/mmutest:/mmutest" \
+    --install "$out/fdpic-smp:/fdpic-smp" \
+    'cat /sys/devices/system/cpu/online' 'cat /proc/cpuinfo' \
+    '/fdpic-smp /smptest 4' '/mmutest' 'cat /proc/interrupts'
+```
+
+Verilator takes the CPU count at build time. `test-smp` runs the cache
+and arbitration tests, then boots a bare-metal C33 program. Every CPU
+increments the same word 512 times with `ll.w` and `sc.w`. The program
+also checks timer wakeup, local and remote interference with reservations,
+and concurrent sends to CPU0. Only CPU0 can power off the machine.
+
+```sh
+make -C kv260 test-smp test-ram test-window LINUX_CORES=4 LINUX_CLOCK_HZ=120000000 \
+    LINUX_DTB="$out/kv260.dtb" LINUX_KERNEL="$out/vmlinux"
+
+LINUX_TEST_PROFILE="$out/quad.tsv" python3 kv260/tools/guest-run.py \
+    --emulator kv260/build/linux-test --mapped --write-through --core-time \
+    --kernel "$out/vmlinux" --dtb "$out/kv260.dtb" --disk "$DISK" \
+    --ram 3072 --hd --timeout 7200 --fast-poweroff \
+    --install "$out/smptest:/smptest" --install "$out/mmutest:/mmutest" \
+    'cat /sys/devices/system/cpu/online' 'cat /proc/cpuinfo' \
+    'head -16 /proc/meminfo' '/smptest 4' '/mmutest' 'cat /proc/interrupts'
+```
+
+For two CPUs, change the count in the build or emulator and pass
+`/smptest 2` or `/fdpic-smp /smptest 2`. For a quicker RTL run,
+`--ram 256` reduces page
+initialization at boot. The test pins one thread to each online CPU,
+checks word and byte atomics, mutexes, TLS and migration, then replaces a
+mapping at a fixed address 16 times while the other CPUs use it. A stale
+translation on a remote CPU fails the test.
+
+## Memory and ordering
+
+Each CPU can fetch and load on the same clock independently of the others.
+The default private caches are direct mapped, physically indexed and
+physically tagged, with 16-byte lines. `SMP_I_BITS=11` selects 2,048
+instruction lines (32 KiB) and `SMP_D_BITS=10` selects 1,024 data lines
+(16 KiB) per CPU. A small 8 KiB shared cache with a store queue and
+stream buffer connects the cluster and the ARM window to the existing
+2 MiB L2 and DDR. All CPUs see **one** guest RAM allocation, up to 3 GiB.
+
+* One round-robin arbiter orders CPU stores and misses. The grant precedes
+  issue, including conditional stores. The next request can issue on a
+  store acknowledgement. Read misses hold the port until the reply.
+* An accepted store updates matching bytes in every resident instruction
+  and data copy. The ARM window uses the same mechanism. A simultaneous
+  read of a RAM slot being written retries, so FPGA block RAM collision
+  behavior doesn't determine the result.
+* A write from another CPU or the ARM window breaks a reservation on the
+  same physical line. A CPU's own ordinary stores keep its reservation.
+  An exception, `reti` or `sc.w` clears it. See the [ISA](MMU.md#81-llw-and-scw).
+* The cluster disables reuse of a saved source line across separate copy
+  instructions. A different CPU could have modified it. A single copy
+  instruction still uses the wide data path when possible. For example,
+  `copy565.w` snapshots two input lines per CPU and packs eight pixels
+  into one output line even when the destination overlaps the source.
+* The on-chip RAM and boot ROM have a separate instruction port. Each CPU
+  gets two consecutive slots to cover both phases of the fetch retry.
+  External RAM fetch hits bypass this port.
+
+## Boot and interrupts
+
+The low 16 bits of `%cpuid` hold the zero-based processor number. CPU0
+reads the original reset vector at `0x00c00000`. Linux reads the count
+from the cluster and releases each secondary in turn after publishing its
+stack, idle task and temporary page table. The secondary switches to
+kernel mappings, starts a local clock event and joins the scheduler.
+
+The cluster registers start at C33 physical `0x00c00100`. Access each as
+a 32-bit word. In the table, `n` is the CPU number.
+
+| Offset | Read | Write |
+| --- | --- | --- |
+| `0x00` | `0x534d5000` OR CPU count | Ignored |
+| `0x10 + 4*n` | Secondary reset vector | Nonzero physical entry releases CPU n. Zero holds it in reset. CPU0 always uses its original vector. |
+| `0x20 + 4*n` | Pending software interrupt bits | Set selected bits |
+| `0x30 + 4*n` | Zero | Clear selected bits |
+| `0x40 + 4*n` | Remaining microseconds | Acknowledge and arm a one-shot timer, or write zero to disarm |
+
+Software interrupts use vector `0xf0` and local timers use `0xf1`, both
+at level 7. Linux uses bits 0, 1 and 2 for rescheduling, remote calls
+and stopping a CPU. CPU0 retains the 60 MHz peripheral timer. The other
+CPUs use the local one-shots. Use whole-MHz fabric clocks for the
+microsecond divider. In `/proc/interrupts`, `LOC` counts secondary timer
+interrupts, `RES` reschedules and `CAL` remote function calls, including
+TLB shootdowns.
+
+Every address-space switch flushes the local TLB. Linux tracks which
+CPUs are running each address space, sends synchronous invalidations to
+those CPUs on mapping changes and includes every online CPU for shared
+kernel mappings. The SMP kernel uses LL/SC for compare-and-exchange and
+ticket spinlocks. Masking interrupts on one CPU can't protect an object
+shared with another CPU.
+
+Native C33 Linux ELF programs use `%tp` and can run on all CPUs. Legacy
+FDPIC programs read a fixed thread-pointer slot shared by an address
+space. Linux restricts tasks sharing that slot to one CPU until a native
+exec. CPU hotplug and suspend aren't supported in this configuration.
+The static `fdpic-smp` test checks inheritance across a thread creation,
+an attempt to change CPU affinity and the transition back to native ELF.
+
+## Measuring throughput
+
+[The shell benchmark](PERFORMANCE.md#repeating-the-measurements) accepts
+`--parallel`. It runs four copies of BusyBox gzip on the same compressed
+text after the original sequential commands. It checks that all four
+finish successfully. Elapsed clocks count once per machine clock. The
+detailed stall and PC samples describe CPU0. The TSV also records retired
+instruction words for each additional CPU. L2 traffic is shared.
+
+To measure libpng decoding and libc copies without process startup, build
+the following in the VM using the same Buildroot staging directory as
+the desktop image.
+
+```sh
+staging=$HOME/wr-linux/kv260/buildroot-build-mmu/staging
+c33mmu-linux-musl-gcc -O2 -Wall -Wextra -fno-builtin -pthread \
+    -I"$staging/usr/include" -L"$staging/usr/lib" -Wl,-rpath-link,"$staging/usr/lib" \
+    kv260/tools/smp-bench.c -lpng -o "$out/smp-bench"
+python3 linux/x11/browser-page.py --gallery-png > "$out/gallery.png"
+```
+
+Install both files with `guest-run.py` and run `/smp-bench /gallery.png`.
+The program divides 32 decodes of the same Dillo gallery image and 256
+copies of 4 KiB among one, two or four pinned workers. It times from the
+first worker starting to the last finishing, checks the RGB pixels and
+compares the copied bytes. These operations measure what can overlap
+when work is independent. A single Dillo process doesn't automatically
+split its work among four CPUs.

@@ -392,12 +392,15 @@ becomes valid, because invalid entries are never loaded into the TLB.
 ### 5.8 Caches
 
 Loads through two virtual mappings of one physical page return the same
-data. Cache maintenance is independent of the virtual address. The KV260
+data. Cache maintenance is independent of the virtual address. The single-CPU KV260
 Linux build has separate 128 KiB direct-mapped instruction and data
 caches. Each indexes by physical address bits 16–4, including five bits
 outside the 4 KiB page offset. Both use physical tags (section 10).
 Fills replace a line only in the requesting cache. Stores, including
 writes through the ARM window, update both resident copies.
+The [SMP build](SMP.md#memory-and-ordering) gives each CPU private
+instruction and data caches. A write updates matching bytes in all
+resident copies, including the issuing CPU's caches.
 
 The physical memory map determines which addresses are cached. Page
 table entries don't carry cache attributes.
@@ -442,8 +445,9 @@ intervene.
 | `ll.w %rd,[%rb]` | `0xAF00 \| rb << 4 \| rd` | Load word, set a reservation on the word's 16-byte line |
 | `sc.w %rs,[%rb]` | `0x0500 \| rb << 4 \| rs` | If the reservation is held on that line, store `%rs` and set PSR.Z = 1; otherwise leave memory unchanged and set PSR.Z = 0. Clears the reservation either way. N, V and C are unchanged. |
 
-The reservation is cleared by exception entry, `reti`, `sc.w`, and (in the
-multicore design) a store from another core to the reserved line. An `ext`
+Exception entry, `reti` and `sc.w` clear the reservation. In the SMP
+build, a write to the same physical line from another CPU or the ARM
+window also clears it. The issuing CPU's ordinary stores preserve it. An `ext`
 before either instruction raises the undefined instruction exception.
 Both are translated, checked as a load (`ll.w`) or a store (`sc.w`), and
 fault precisely. Both require word alignment.
@@ -752,11 +756,13 @@ the undefined instruction exception.
 
 ### 9.1 Linux configuration
 
-The C33 arch port gains an MMU configuration beside the existing no-MMU
-one:
+The C33 architecture supports kernels with and without an MMU. The
+[SMP option](SMP.md) requires the MMU.
 
-- page tables in the Sv32 format, the generic ASID allocator, and
-  software A/D handling (section 5.6)
+- The MMU kernel uses Sv32 page tables and software A/D handling
+  (section 5.6). It uses ASID zero and flushes the TLB on each change
+  of address space. SMP also invalidates stale translations on remote
+  CPUs running the same address space.
 - The linear map at `PAGE_OFFSET = 0x80000000` maps up to 1,792 MiB of
   DDR starting at physical `0x10000000`. It ends at `VMALLOC_START`
   (`0xf0000000`). The KV260 MMU configuration enables `CONFIG_HIGHMEM`
