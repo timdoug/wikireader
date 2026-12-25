@@ -216,6 +216,33 @@ time to spawn and wait for `/bin/true` over 32 launches fell from
 4.91 to 4.77 ms. The six warm startup times summed to 177.13 and
 173.23 ms respectively, with one timed launch per program.
 
+### Cold file faults
+
+Patch 0055 limits synchronous read-ahead at ordinary C33 file faults
+to 128 KiB. This controls how much data enters the page cache. Patch
+0052 controls how many cached pages acquire page table entries. Smaller
+read-ahead settings, explicit sequential advice and ordinary `read`
+calls keep their existing behavior.
+
+These two kernels ran with the same desktop disk on the 175 MHz
+Verilator model at `8e23903b` with 256 MiB mapped RAM. After booting
+to a shell, run `dillo --version` twice, sampling `/sys/block/vda/stat`
+before and after each run. On a fresh boot, time two passes of
+`dd if=/usr/lib/libcrypto.so.3 of=/dev/null bs=65536` separately.
+
+| Guest measurement | Default (8 MiB) | 128 KiB fault limit |
+| --- | ---: | ---: |
+| Cold Dillo, KiB read | 11,208 | 7,300 |
+| Cold Dillo, read requests | 45 | 112 |
+| Cold Dillo, clocks | 20,465,280 | 19,192,561 |
+| Warm Dillo, clocks | 13,100,043 | 13,102,496 |
+| Cold sequential read, clocks | 6,510,915 | 6,491,943 |
+| Warm sequential read, clocks | 4,387,775 | 4,388,273 |
+
+The smaller window trades more requests for fewer bytes. The model
+doesn't reproduce physical storage latency. Check that tradeoff again
+on the board.
+
 ## User and kernel copies
 
 Pass `"/bench --usercopy"` as the guest command to time each direction

@@ -82,6 +82,9 @@
 /* Whether an address is cached is set by the physical map, not the entry. */
 #define _PAGE_IOREMAP		_PAGE_KERNEL
 
+/* Limit speculative reads at a file fault to two KV260 disk buffers. */
+#define ARCH_MMAP_READAHEAD_PAGES	(128 * 1024UL / PAGE_SIZE)
+
 #define VMALLOC_START		_AC(0xf0000000, UL)
 #ifdef CONFIG_HIGHMEM
 #define arch_prefer_lowmem_cache arch_prefer_lowmem_cache

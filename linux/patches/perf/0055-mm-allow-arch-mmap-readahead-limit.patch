@@ -1,0 +1,53 @@
+Subject: [PATCH] mm: allow a smaller readahead window for mmap faults
+
+Block devices can set file readahead to several MiB. Reading that much
+at a time pays off for a large sequential transfer but wastes memory
+and I/O when the dynamic linker touches sparse parts of many libraries.
+Allow the architecture to cap the window for ordinary and executable
+file faults without changing read(2), VM_SEQ_READ or forced THP reads.
+Keep smaller file limits and the existing VMA bounds.
+
+diff --git a/mm/filemap.c b/mm/filemap.c
+--- a/mm/filemap.c
++++ b/mm/filemap.c
+@@ -3359,6 +3359,7 @@
+ 	vm_flags_t vm_flags = vmf->vma->vm_flags;
+ 	bool force_thp_readahead = false;
+ 	unsigned int thp_order = 0;
++	unsigned long ra_pages;
+ 	unsigned short mmap_miss;
+ 
+ 	/* Use the readahead code, even if readahead is disabled */
+@@ -3427,6 +3428,10 @@
+ 		return fpin;
+ 	}
+ 
++	ra_pages = ra->ra_pages;
++#ifdef ARCH_MMAP_READAHEAD_PAGES
++	ra_pages = min_t(unsigned long, ra_pages, ARCH_MMAP_READAHEAD_PAGES);
++#endif
+ 	if (vm_flags & VM_EXEC) {
+ 		/*
+ 		 * Allow arch to request a preferred minimum folio order for
+@@ -3447,7 +3452,7 @@
+ 		ra->order = exec_folio_order();
+ 		ra->start = round_down(vmf->pgoff, 1UL << ra->order);
+ 		ra->start = max(ra->start, start);
+-		ra_end = round_up(ra->start + ra->ra_pages, 1UL << ra->order);
++		ra_end = round_up(ra->start + ra_pages, 1UL << ra->order);
+ 		ra_end = min(ra_end, end);
+ 		ra->size = ra_end - ra->start;
+ 		ra->async_size = 0;
+@@ -3455,9 +3460,9 @@
+ 		/*
+ 		 * mmap read-around
+ 		 */
+-		ra->start = max_t(long, 0, vmf->pgoff - ra->ra_pages / 2);
+-		ra->size = ra->ra_pages;
+-		ra->async_size = ra->ra_pages / 4;
++		ra->start = max_t(long, 0, vmf->pgoff - ra_pages / 2);
++		ra->size = ra_pages;
++		ra->async_size = ra_pages / 4;
+ 		ra->order = 0;
+ 	}
+ 
