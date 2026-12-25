@@ -142,7 +142,11 @@ test-window: $(LINUX_TEST) $(BUILD)/window-copy-test
 	$(LINUX_TEST) --test-window
 	$(LINUX_TEST) --test-map
 
-.PHONY: test-l2
+# Exercise the asymmetric instruction RAM at the Linux cache size.
+.PHONY: test-l1 test-l2
+test-l1:
+	$(MAKE) -C $(RTL_DIR) PRIMER_CACHE_INDEX_BITS=$(LINUX_CACHE_INDEX_BITS) primer-split-cache-test
+
 test-l2: $(BUILD)/l2-writes $(BUILD)/l2-mapped-writes $(BUILD)/l2-forward
 	$(VVP) $(BUILD)/l2-writes
 	$(VVP) $(BUILD)/l2-mapped-writes

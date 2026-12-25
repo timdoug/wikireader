@@ -492,6 +492,26 @@ module primer_ddr3_test #(parameter integer INDEX_BITS = 10, parameter SAME_CLOC
         split_access(code + 3, 1, 0);
         split_fetch(code, 1);
         split_access(code, 0, 1);
+        // Keep the data port busy while replacing individual bytes
+        // of resident code. A read/modify/write must retain every
+        // earlier byte, including writes to the same instruction.
+        @(negedge clk);
+        d_req = 1;
+        d_write = 1;
+        d_size = 0;
+        for (integer n = 0; n < 16; n = n + 1) begin
+            d_addr = code + n[3:0];
+            d_wdata = 32'h70 + n;
+            do @(posedge clk); while (!d_valid);
+            @(negedge clk);
+        end
+        d_req = 0;
+        do @(posedge clk); while (!d_ready);
+        repeat (3) @(posedge clk);
+        for (integer n = 0; n < 16; n = n + 2)
+            split_fetch(code + n[3:0], 1);
+        for (integer n = 0; n < 16; n = n + 4)
+            split_access(code + n[3:0], 0, 1);
         $display("Independent code and data tags and stores to either or both matched");
         $finish;
     endtask

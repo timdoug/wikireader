@@ -355,9 +355,12 @@ $(STREAM_CACHE_TEST) $(SPLIT_CACHE_TEST): $(PRIMER)/ddr3_cache.sv $(PRIMER)/ddr3
 		-Pprimer_ddr3_test.SAME_CLOCK=1 -Pprimer_ddr3_test.DATA_PREFETCH=1 \
 		-Pprimer_ddr3_test.STREAM_BUFFER=1 $(CACHE_EXTRA) -o $@ $^
 
-primer-ddr3-test: $(PRIMER_CACHE_TEST) $(SYNC_CACHE_TEST) $(DATA_CACHE_TEST) $(STREAM_CACHE_TEST) $(SPLIT_CACHE_TEST)
+.PHONY: primer-split-cache-test
+primer-split-cache-test: $(SPLIT_CACHE_TEST)
 	$(VVP) $(SPLIT_CACHE_TEST) +split_tags
 	$(VVP) $(SPLIT_CACHE_TEST)
+
+primer-ddr3-test: $(PRIMER_CACHE_TEST) $(SYNC_CACHE_TEST) $(DATA_CACHE_TEST) $(STREAM_CACHE_TEST) primer-split-cache-test
 	$(VVP) $(STREAM_CACHE_TEST)
 	$(VVP) $(DATA_CACHE_TEST) +data_prefetch
 	$(VVP) $(DATA_CACHE_TEST)
