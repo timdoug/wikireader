@@ -6,6 +6,11 @@
 	.text
 	.global _start
 _start:
+#ifndef __FDPIC__
+	ld.w %r4,%tp
+	cmp %r4,0
+	jrne fail
+#endif
 	xld.w %r4,C33_TLS_SLOT_ADDRESS
 	ld.w %r4,[%r4]
 	cmp %r4,0

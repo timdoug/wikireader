@@ -80,16 +80,30 @@ static void caught(int signo)
 	signals++;
 }
 
+/* Read the ABI's thread pointer again after each yield. The compiler
+ * can reuse the result of __builtin_thread_pointer(). Only FDPIC uses
+ * the legacy word, which is shared by all threads in an address space.
+ */
+static void *read_tp(void)
+{
+#ifdef __FDPIC__
+	return *(void *volatile *)C33_TLS_SLOT_ADDRESS;
+#else
+	void *tp;
+	__asm__ volatile ("ld.w %0,%%tp" : "=r" (tp));
+	return tp;
+#endif
+}
+
 static void *worker(void *p)
 {
 	long seed = (long)p;
 	int errors = 0;
 	pid_t tid = syscall(SYS_gettid);
 	void *tp = __builtin_thread_pointer();
-	volatile unsigned long *slot = (void *)C33_TLS_SLOT_ADDRESS;
 	errors += local_exec != 11 || initial_exec != 22 || global_dynamic != 33 ||
 		local_dynamic != 44 || zero != 0 || signals != 0;
-	errors += !tp || tp != (void *)*slot;
+	errors += !tp || tp != read_tp();
 	errors += library_tls(seed) != 1 || library_ie != seed;
 	errors += pthread_setspecific(key, p) != 0;
 	local_exec = seed;
@@ -108,7 +122,7 @@ static void *worker(void *p)
 			global_dynamic != seed + 2 || local_dynamic != seed + 3 ||
 			zero != seed + 4 || signals != 1 || errno != 100 + seed;
 		errors += getpid() != process || syscall(SYS_gettid) != tid;
-		errors += __builtin_thread_pointer() != tp || (void *)*slot != tp;
+		errors += __builtin_thread_pointer() != tp || read_tp() != tp;
 		errors += library_tls(-1) != seed * 3 + 3 ||
 			pthread_getspecific(key) != p;
 		errors += !late_tls || late_tls(-1) != seed;
