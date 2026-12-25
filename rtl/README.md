@@ -29,8 +29,10 @@ The pipeline has four stages.
   for several steps.
 - **Memory** writes a load result one cycle later. Forwarding covers the
   execute result and the postincrement update. Most consumers of an
-  immediately preceding load wait one cycle. The extended core can
-  overlap a dependent compare as described below.
+  immediately preceding load wait one cycle. A register move or
+  extension only waits for its source, and a return doesn't wait
+  for a general register named by fixed bits of its encoding.
+  The extended core can overlap a dependent compare as described below.
 
 A 16-entry return-address stack supplies the target of a `ret` while the
 return address is still being loaded, and the loaded value is compared with

@@ -1254,6 +1254,23 @@ u_data:
 	xld.w	%r5,UVA(PG_DATA)+0xda0
 	xld.w	%r4,0x7fffffff
 	ld.w	[%r5],%r4
+	/* An overwrite can follow the load immediately. Extending the
+	   loaded register itself still needs the value. RET.D doesn't
+	   read r4, but the instruction in its delay slot does. */
+	ld.w	%r7,-4
+	.balign	4
+	ld.w	%r4,[%r5]
+	ld.ub	%r4,%r7
+	ld.w	%r9,%r4
+	ld.w	%r4,[%r5]
+	ld.ub	%r4,%r4
+	add	%r9,%r4
+	call	1f
+	jp	2f
+1:	ld.w	%r4,[%r5]
+	ret.d
+	add	%r9,%r4
+2:
 	ld.w	%r8,3
 	.balign	4
 	nop

@@ -1928,16 +1928,19 @@ module c33_core #(
                           xs == X_STACK && !push && !special_stack;
     // Only stall on fields that can be sources. For example, an SP-relative
     // load reads neither GPR, and a register-relative load reads only the
-    // base register. Keep both checks on F_NONE, which also covers extended
-    // LL/SC.
+    // base register. A move or sign extension only reads its source.
+    // Keep both checks on unrecognized opcodes for extensions like LL/SC.
+    // Defined zero-operand instructions, including RET, can follow a
+    // load of r0 or r4 without waiting for a register they never read.
     function automatic [1:0] source_mask(input [15:0] word);
         reg [OP_COUNT-1:0] op;
         reg [FORM_COUNT-1:0] form;
         {op, form} = decode_onehot(word);
-        source_mask[0] = form[F_R_R] || form[F_R] || form[F_NONE] ||
-                    (form[F_R_I] && !op[OP_LD_W]) ||
+        source_mask[0] = form[F_R] || op[OP_INVALID] ||
+                    ((form[F_R_R] || form[F_R_I]) &&
+                     !(op[OP_LD_W] || op[OP_LD_B] || op[OP_LD_UB] || op[OP_LD_H] || op[OP_LD_UH])) ||
                     form[F_LRB_R] || form[F_LRBP_R] || form[F_LSPPIB_R];
-        source_mask[1] = form[F_R_R] || form[F_TO_SPECIAL] || form[F_NONE] ||
+        source_mask[1] = form[F_R_R] || form[F_TO_SPECIAL] || op[OP_INVALID] ||
                     form[F_R_LRB] || form[F_R_LRBP] || form[F_LRB_I] ||
                     form[F_LRB_R] || form[F_LRBP_R];
     endfunction
