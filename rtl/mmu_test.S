@@ -1142,6 +1142,23 @@ u_data:
 	add	%r8,2
 1:	ld.w	%r10,%psr
 
+	/* A trailing prefix after an ordinary instruction. Exercise
+	   both fetch positions, a pair of prefixes and a dependency
+	   on the first lane. Keep the following flags observable. */
+	.balign	4
+	ld.w	%r9,3
+	.short	0xc123
+	add	%r9,5
+	.short	0xc456,0xc789
+	sub	%r9,3
+	ld.w	%r10,%psr
+	.balign	4
+	nop
+	ld.w	%r8,%r9
+	.short	0xc321
+	xor	%r8,7
+	ld.w	%r10,%psr
+
 	/* A prefix with a direct transfer. Exercise both fetch
 	   positions, both directions, return addresses and slots. */
 	ld.w	%r7,19
@@ -1274,7 +1291,12 @@ u_data:
 	.balign	4
 	ld.w	%r4,[%r5]
 	add	%r8,3
+	/* A prefix after a faulting instruction must be fetched again
+	   when the handler resumes execution at the prefix. */
+	.balign	4
 	ld.w	%r4,[%r5]		/* cause 2 */
+	.short	0xc123
+	ld.w	%r9,7
 	ld.w	%r4,[%r5]+		/* cause 2, %r5 unchanged */
 	xld.w	%r5,UVA(PG_RO)
 	ld.w	%r4,[%r5]		/* allowed */

@@ -389,10 +389,15 @@ module c33_core #(
     wire d_second = DUAL_ALU && ext_mode && WIDE_FETCH && !d_slot && d_ext_count == 0 &&
                     (q_two[0] || q_two[1]) && (second_alu(other) || short_shift) && !other_wait &&
                     ((first_alu(primary) && (separate || index_add || logic_byte)) || d_fold || reverse_step);
+    // An EXT following an ordinary instruction can issue
+    // beside it. It doesn't use either lane's registers. The
+    // next instruction sees the prefix even if X stalls.
+    wire d_trailing = DUAL_ALU && ext_mode && WIDE_FETCH && !d_slot &&
+                      (q_two[0] || q_two[1]) && first_alu(primary) && other[15:13] == 3'b110;
     wire main_two = d_aligned || d_cmp || move_same;
     wire main_next = d_cross || d_ccross || move_cross;
-    wire take_two = main_two || (d_second && q_two[0]);
-    wire take_next = main_next || (d_second && !q_two[0]);
+    wire take_two = main_two || ((d_second || d_trailing) && q_two[0]);
+    wire take_next = main_next || ((d_second || d_trailing) && !q_two[0]);
     wire take_cmp = d_cmp || d_ccross;
     wire [15:0] d_insn = d_aligned || move_same ? upper :
                          d_cross || move_cross ? q_insn[1][15:0] : q_insn[0][15:0];
@@ -400,7 +405,7 @@ module c33_core #(
     wire [25:0] immediate_bits = d_pair ? {d_ext_count[0] ? d_ext_bits[12:0] : 13'b0,
                                           q_insn[0][12:0]} : d_ext_bits;
     reg x_pair, x_cmp;
-    reg x_second;
+    reg x_second, x_trailing;
     reg [15:0] y_insn;
     reg [31:0] y_a, y_b, y_pc;
     reg [12:0] x_prefix;
@@ -1914,19 +1919,17 @@ module c33_core #(
     assign i_addr = (run_select || jump_redir || slot_prefix_select || late_miss) ? x_redir_target :
                     d_issue_select ? (use_target ? target_next : d_goal) :
                     early_try ? early_addr : pc_n;
-    // Index the fetch micro-TLB before a branch target has carried
-    // into its page number. Short branches usually stay on this page.
-    // A prefix supplies the high bits of a longer displacement. Round
-    // it to a page. The MMU still checks the full address and retries a
-    // missed prediction through pc_n with the exact page index.
-    // Most short branches stay on pc_n's page. A prefix has the
-    // displacement bits for longer jumps one cycle earlier. Capture
-    // that estimate before the branch itself reaches decode so
-    // translation doesn't have to wait for the prediction or adder.
+    // A prefix gives a long branch's displacement a cycle early.
+    // When it trails an ordinary instruction, use its own PC and
+    // immediate. The estimate only matters if the next instruction
+    // actually consumes the prefix as a branch. A missed translation
+    // retries through pc_n with the exact page index.
     reg [3:0] prefix_page;
     always @(posedge clk)
         if (d_advance)
-            prefix_page <= issue_pc[15:12] + d_insn[6:3] + {3'b0, d_insn[2]};
+            prefix_page <= !prefix_head ?
+                (q_two[0] ? d_pc[15:12] : q_pc[1][15:12]) + other[6:3] + {3'b0, other[2]} :
+                issue_pc[15:12] + d_insn[6:3] + {3'b0, d_insn[2]};
     wire hint_branch = d_valid && !q0_done && q_branch[0][2] && d_ext_count != 0;
     wire hint_return = d_valid && !q0_done && d_ret;
     wire [3:0] run_page = !x_direct ? x_a[15:12] : x_pred ? x_pc[15:12] : x_target[15:12];
@@ -1936,13 +1939,12 @@ module c33_core #(
     // the exact index, just as for a short predicted branch.
     wire hint_redirect = x_go && transfer && !x_cmp && !x_redir_done &&
                          (!needs_slot || q_valid[0]) && (!x_direct || condition_met != x_pred);
-    // The anticipated target can be on a different page even
-    // when its predicting instruction isn't a branch. Use its
-    // page number for this lookup, before decode sees the branch.
+    // Prefer the in-flight target's page to an estimate from a
+    // prefix. Decode still verifies the full target address.
     assign i_hint = late_miss ? late_pc[15:12] :
                     slot_prefix_select ? x_pc[15:12] : jump_redir ? tmp_pc[15:12] :
                     hint_redirect ? run_page : hint_return ? ras_value[15:12] :
-                    hint_branch ? prefix_page : a_target ? pc_a[15:12] :
+                    a_target ? pc_a[15:12] : hint_branch ? prefix_page :
                     early_try ? early_addr[15:12] : pc_n[15:12];
     assign i_req = !reset && !take_exc && !d_stop && !save_successor &&
                    (x_redir || d_issue_target || (!fe_wait && (fe_room || early_try)));
@@ -2063,7 +2065,7 @@ module c33_core #(
     always @(posedge clk) begin
         if (!reset && d_valid && d_xvalid != (ext_mode && d_op[OP_INVALID] && immediate_count == 0))
             $fatal(1, "prefix changed extension decode at %08x", d_pc);
-        if (!reset && x_go && slot_check && d_valid && (d_pair || take_cmp || d_move || d_second))
+        if (!reset && x_go && slot_check && d_valid && (d_pair || take_cmp || d_move || d_second || d_trailing))
             $fatal(1, "paired delay slot at %08x", d_pc);
     end
     always @(posedge clk)
@@ -2357,6 +2359,7 @@ module c33_core #(
             retire_prefix <= 0;
             x_pair <= 0;
             x_second <= 0;
+            x_trailing <= 0;
             x_cmp <= 0;
         end else begin
             retire_valid <= 0;
@@ -2687,15 +2690,18 @@ module c33_core #(
                     x_a <= left_value;
                 if (finish && x_valid) begin
                     retire_valid <= 1;
-                    retire_pc <= y_finish ? y_pc : x_pc;
-                    retire_pair <= x_pair || y_finish;
+                    retire_pc <= y_finish || x_trailing ? y_pc : x_pc;
+                    retire_pair <= x_pair || y_finish || x_trailing;
                     retire_prefix <= x_prefix;
-                    retire_insn <= y_finish ? y_insn : x_insn;
+                    retire_insn <= y_finish || x_trailing ? y_insn : x_insn;
                     if (xs == X_JUMP) begin
                         if (!in_exception)
                             trace_finish(overlap_return ? return_pc : tmp_pc, jump_keep);
                     end else if (x_cls == C_BRANCH || x_cls == C_CALL) begin
                         trace_finish(branch_taken ? transfer_target : fall_through, needs_slot);
+                    end else if (x_trailing) begin
+                        pc_q <= x_pc + 32'd4;
+                        ext_count <= 1;
                     end else if (x_op[OP_EXT]) begin
                         pc_q <= x_pc + 32'd2;
                         ext_count <= x_pair ? 2'd2 : x_ext_count + 2'd1;
@@ -2730,6 +2736,7 @@ module c33_core #(
                 x_pair <= d_pair || take_cmp || d_move;
                 x_cmp <= take_cmp;
                 x_second <= d_second;
+                x_trailing <= d_trailing;
                 y_pc <= q_two[0] ? {d_pc[31:2], 2'b10} : q_pc[1];
                 y_insn <= other;
                 y_byte <= logic_byte;
@@ -2776,11 +2783,16 @@ module c33_core #(
                 push <= d_push;
                 special_stack <= d_special_stack;
                 d_slot <= d_delayed_transfer && !d_second;
+                // EXT can also be the second half of an EXT pair.
+                // Capture a trailing prefix independently of issue
+                // eligibility. The count tells decode when to use it.
                 if (d_op[OP_EXT] && d_ext_count != 2) begin
                     d_ext_count <= d_pair ? 2'd2 : d_ext_count + 2'd1;
-                    d_ext_bits <= {d_pair ? q_insn[0][12:0] : d_ext_count == 0 ? 13'b0 : d_ext_bits[12:0], d_insn[12:0]};
+                    d_ext_bits <= {d_pair ? primary[12:0] :
+                                   d_ext_count == 0 ? 13'b0 : d_ext_bits[12:0], d_insn[12:0]};
                 end else begin
-                    d_ext_count <= 0;
+                    d_ext_count <= {1'b0, d_trailing};
+                    d_ext_bits <= {13'b0, other[12:0]};
                 end
             end else if (x_finish || annul) begin
                 x_issued <= 0;
@@ -2829,6 +2841,11 @@ module c33_core #(
     end
 
     always @(posedge clk) begin
+        if (!reset && d_advance && d_trailing &&
+            (d_pair || d_move || take_cmp || d_slot || d_second ||
+             q_insn[0][18] || (!q_two[0] && q_insn[1][18]) || d_serial || d_delayed_transfer ||
+             !(d_cls == C_SIMPLE || d_cls == C_MEM || d_cls == C_SHIFT)))
+            $fatal(1, "illegal prefix pair at %08x", d_pc);
         if (!reset && d_advance && d_second &&
             (d_pair || d_move || take_cmp || d_slot || d_ext_count != 0 ||
              q_insn[0][18] || (!q_two[0] && q_insn[1][18]) ||

@@ -161,6 +161,14 @@ For example, an XOR preserves the carry from a simultaneous add.
 The simulator reports `dual_alu` pairs, including `dual_slots` with a
 branch in the first lane. These are a subset of `paired`.
 
+An ordinary integer instruction, load or store can also issue with a
+following EXT in the same fetch or the next queued fetch. The prefix
+doesn't need a register port. Decode saves its bits for the next
+instruction, which can itself be another prefix. If the first instruction
+faults, the prefix is discarded. If it succeeds, interrupts wait for
+the prefixed instruction to finish. These pairs count toward `paired`
+and don't increment `dual_alu`.
+
 With `FAST_MULTIPLY=1` the KV260 retires integer multiplies in execute.
 For one cycle the multiplier's output register supplies ALR and AHR
 directly. Then each half copies into its accumulator unless a younger
@@ -348,6 +356,6 @@ describe the changes needed for a carrier-specific bitstream.
   slots. A pending interrupt or `wake` can clear `sleeping`.
 - `retire_valid` pulses with `retire_pc` and `retire_insn` for the last
   instruction retired on an edge. When `retire_pair` is high, the word at
-  `retire_pc - 2` retired with it. The low 13 bits of that prefix or
-  compare are in `retire_prefix`. External interrupt entry doesn't emit
+  `retire_pc - 2` retired with it. The low 13 bits of that first word
+  are in `retire_prefix`. External interrupt entry doesn't emit
   a retirement.
