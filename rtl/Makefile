@@ -153,6 +153,9 @@ $(MMU_LOCKSTEPS): $(MMU_RTL) $(DECODE) mmu_lockstep.cpp mmu_test.h $(MMU_ORACLE_
 build/mmu-tlb.vvp: c33_mmu.sv mmu_tlb_test.sv | build
 	$(IVERILOG) -g2012 -s mmu_tlb_test -o $@ $^
 
+build/mmu-tlb64.vvp: c33_mmu.sv mmu_tlb_test.sv | build
+	$(IVERILOG) -g2012 -s mmu_tlb_test -Pmmu_tlb_test.TLB_ENTRIES=64 -o $@ $^
+
 build/c33-pixel.vvp: c33_core.sv c33_pixel_test.sv $(DECODE)
 	$(IVERILOG) -g2012 -Ibuild -s c33_pixel_test -o $@ c33_core.sv c33_pixel_test.sv
 
@@ -164,10 +167,11 @@ build/c33-float: c33_float.sv c33_float_test.cpp $(EMU)/src/c33_float.h Makefile
 		--top-module c33_float --prefix Vc33Float -CFLAGS "-I$(abspath $(EMU)/src)" \
 		-o $(abspath $@) c33_float.sv $(abspath c33_float_test.cpp)
 
-test-mmu: $(MMU_LOCKSTEPS) build/mmu_test.elf build/mmu-tlb.vvp \
+test-mmu: $(MMU_LOCKSTEPS) build/mmu_test.elf build/mmu-tlb.vvp build/mmu-tlb64.vvp \
 		build/c33-pixel.vvp build/c33-divrem.vvp build/c33-float
 	build/c33-float
 	$(VVP) build/mmu-tlb.vvp
+	$(VVP) build/mmu-tlb64.vvp
 	$(VVP) build/c33-pixel.vvp
 	$(VVP) build/c33-divrem.vvp
 	@set -e; for model in $(MMU_LOCKSTEPS); do \

@@ -250,7 +250,7 @@ module kv260_c33_linux #(
     wire d_req, d_write, d_busy, d_ready;
     wire [31:0] d_addr, d_wdata, d_rdata;
     wire [1:0] d_size;
-    c33_mmu mmu (
+    c33_mmu #(.TLB_ENTRIES(64)) mmu (
         .clk(clk), .reset(reset),
         .xlat_on(xlat_on), .ptbr(ptbr), .tlb_flush(tlb_flush), .walk_abort(walk_abort),
         .fault_clear(fault_clear), .fetch_restart(fetch_restart),

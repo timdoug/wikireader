@@ -926,22 +926,27 @@ builds that ABI's GCC, binutils and musl as `c33mmu-linux-musl`
   banks of 64 entries each. Read-modify-write operations use the store
   bank. This keeps a copy's source and destination hot even when they
   have the same index.
-- The core selects a data slot before the address addition finishes.
+- The core predicts a data slot when it enters each memory step and
+  holds that slot across stalls, before the address addition finishes.
   From each of the base and displacement it takes bits 17–12 and bits
   25–20, rotating the latter six bits by three. It XORs all four
   fields, using SP for uncommon bases. The rotation keeps buffers
   separated by 1 MiB plus a guard page from repeatedly colliding.
-  Carries can give two accesses to one page
+  A carry or a change to SP can give two accesses to one page
   different hints. The MMU always compares the full page tag and checks
   permissions against the actual address.
-- A data miss waits one cycle for a shared hit. The fetch path checks
-  the shared TLB in the cycle before the core repeats the request.
-  Both paths read the same two banks of distributed RAM. One holds
-  32 entries for 4 KiB pages and indexes by the XOR of the two low
-  five-bit groups of the virtual page number. The other holds 32 entries
-  for 4 MiB pages and indexes by VA bits 26–22. Each entry carries the
-  remaining tag, ASID, physical page number and permissions. Only the
-  valid bits need a parallel clear.
+- A micro-TLB miss latches the virtual page number. Fetch and data
+  both look in the shared TLB on the next cycle. A shared hit fills
+  the micro-TLB at that edge, so a data request can proceed two
+  cycles after the initial miss. A shared miss can start a walk
+  unless a PTBR write, MMUCR write or flush cancels the lookup.
+- Both ports read the same two banks of distributed RAM. The KV260
+  has 64 entries per bank. The 4 KiB bank indexes by the XOR of
+  the two low six-bit groups of the virtual page number. The 4 MiB
+  bank indexes by VA bits 27–22. Each entry carries the remaining
+  tag, ASID, physical page number and permissions. Only the valid
+  bits need a parallel clear. The standalone core simulation uses
+  32 entries per bank and five-bit indices.
 - A megapage occupies one shared slot. It may populate several
   micro-TLB slots, each of which takes the low ten physical page bits
   from the current virtual address. A hit in a micro-TLB remains valid
@@ -951,7 +956,8 @@ builds that ABI's GCC, binutils and musl as `c33mmu-linux-musl`
   final PTE before checking it. It fills the requesting micro-TLB at
   the same time as the shared entry. The directed test in
   `rtl/mmu_tlb_test.sv` counts physical table reads through collisions
-  in both banks, an ASID change and a flush.
+  in both banks, an ASID change and a flush. It runs at both sizes
+  and also checks cancellation as a miss reaches the shared TLB.
 - A multiple stack transfer probes the last
   word's page. Only FAR needs the first address the transfer reaches on
   that page. The transfer spans at most 64 bytes, so bit 12 distinguishes

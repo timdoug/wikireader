@@ -104,7 +104,7 @@ module c33_core #(
     input  wire        d_fault,
     input  wire [3:0]  d_cause,
     input  wire        d_xlat_ok,
-    input  wire [31:0] d_paddr,
+    input  wire [31:0] d_paddr,        // translation when !d_phys
     input  wire        mem_idle,              // earlier stores have reached the L2
     output wire        xlat_on,
     output wire [31:0] ptbr_value,
@@ -1197,7 +1197,15 @@ module c33_core #(
     reg [31:0] ag_offset;
     // Each aligned line fits within a single page. An unaligned source
     // can span two pages, so check its last byte in X_COPY_TAIL.
-    wire split_line = x_size == 3 && !LINE_STORE_BANKS[d_paddr[31:28]];
+    // For a physical transfer the first bank comes straight from
+    // the source register. Prepare the tail and destination banks
+    // during the preceding read to keep the full address adder out
+    // of the pipeline advance path.
+    reg [3:0] copy_bank;
+    wire [31:0] next_line_addr = x_b + (xs == X_RUN && copy_tail ? 32'd15 : x_a);
+    wire [3:0] direct_bank = xs == X_RUN ? x_b[31:28] : copy_bank;
+    wire [3:0] line_bank = d_phys ? direct_bank : d_paddr[31:28];
+    wire split_line = x_size == 3 && !LINE_STORE_BANKS[line_bank];
     reg copy_line;
     wire wide_copy = copy_line && !split_line;
     // On a line read d_copy requests a merge with a saved source.
@@ -1498,7 +1506,8 @@ module c33_core #(
     reg [1:0] ag_access;
     wire exception_step = xs == X_EXC0 || xs == X_EXC1 || xs == X_EXC2 ||
                           xs == X_EXCP1 || xs == X_EXCP2 || xs == X_EXCPH;
-    wire sc_held = resv_valid && resv_line == d_paddr[31:4];
+    wire [27:0] access_line = d_phys ? d_addr[31:4] : d_paddr[31:4];
+    wire sc_held = resv_valid && resv_line == access_line;
     assign d_access = ag_access;
 
 `ifdef VERILATOR
@@ -1637,26 +1646,15 @@ module c33_core #(
     end
     assign d_req = !reset && req && (step_ok || probe_slot);
     assign d_write = req_write;
-    // Start reading the data micro-TLB before the address adder
-    // finishes. Ignore carries and use SP for uncommon bases. A
-    // different hint can miss, but the MMU still checks the full VPN.
-    // Rotate the megabyte index by three when mixing in low VPN
-    // bits. In particular, a 1 MiB buffer plus a guard page should
-    // not map alternate pairs of pages to the same slot.
-    // Fold the offset and select the hint source when entering the
-    // step. Together with the two pairs of base bits this leaves six
-    // inputs per slot bit before the asynchronous micro-TLB read.
-    reg hint_xb;
-    reg [5:0] hint_offset;
-    wire [31:0] hint_base = hint_xb ? x_b : sp;
-    assign d_hint = hint_base[17:12] ^ {hint_base[22:20], hint_base[25:23]} ^ hint_offset;
-`ifdef VERILATOR
-    wire [31:0] checked_base = ag_base == B_XB ? x_b : sp;
-    always @(posedge clk)
-        if (d_req && d_hint !== (checked_base[17:12] ^ {checked_base[22:20], checked_base[25:23]} ^
-                                ag_offset[17:12] ^ {ag_offset[22:20], ag_offset[25:23]}))
-            $fatal(1, "micro-TLB hint mismatch at %08x", x_pc);
-`endif
+    // Use the register read in decode to predict the micro-TLB slot.
+    // A pending write, SP adjustment or a carry into the page number
+    // can cost a miss. Every lookup still checks the complete VPN.
+    // Capture the slot when entering the step and hold it on a stall.
+    function automatic [5:0] page_hint(input [31:0] addr);
+        page_hint = addr[17:12] ^ {addr[22:20], addr[25:23]};
+    endfunction
+    reg [5:0] slot_hint;
+    assign d_hint = slot_hint;
     // A multiple stack transfer probes the last word's page. Only FAR
     // needs the first word reached on that page. The transfer spans at
     // most 64 bytes, so bit 12 alone distinguishes the two pages.
@@ -2001,8 +1999,9 @@ module c33_core #(
                          (!needs_slot || q_valid[0]) && (!x_direct || condition_met != x_pred);
     // Prefer the in-flight target's page to an estimate from a
     // prefix. Decode still verifies the full target address.
-    assign i_hint = late_miss ? late_pc[15:12] :
-                    slot_prefix_select ? x_pc[15:12] : jump_redir ? tmp_pc[15:12] :
+    // Load-dependent branches also use the predicted page until
+    // recovery. A late comparison mustn't drive the TLB read port.
+    assign i_hint = slot_prefix_select ? x_pc[15:12] : jump_redir ? tmp_pc[15:12] :
                     hint_redirect ? run_page : hint_return ? ras_value[15:12] :
                     a_target ? pc_a[15:12] : hint_branch ? prefix_page :
                     early_try ? early_addr[15:12] : pc_n[15:12];
@@ -2432,8 +2431,7 @@ module c33_core #(
             irq_above <= 0;
             irq_hold <= 0;
             ag_base <= B_PHYS;
-            hint_xb <= 1'b0;
-            hint_offset <= RESET_TTBR[17:12] ^ {RESET_TTBR[22:20], RESET_TTBR[25:23]};
+            slot_hint <= page_hint(RESET_TTBR);
             ag_access <= ACC_LOAD;
             ag_offset <= {RESET_TTBR[31:10], 10'b0};
             exc_return <= 0;
@@ -2518,6 +2516,7 @@ module c33_core #(
             // Both source fragments and the destination must have a
             // line interface. Byte fallback starts after a store probe.
             if (fire) begin
+                copy_bank <= next_line_addr[31:28];
                 copy_line <= !split_line && (xs == X_RUN || (xs == X_COPY_TAIL && copy_line));
                 copy_bytes <= xs == X_COPY_READ;
                 if (xs == X_RUN)
@@ -2568,8 +2567,7 @@ module c33_core #(
                     x_b <= user ? sp_other : sp;
                 ret_predicted <= 0;
                 ag_base <= B_PHYS;
-                hint_xb <= 1'b0;
-                hint_offset <= ttbr[17:12] ^ {ttbr[22:20], ttbr[25:23]};
+                slot_hint <= page_hint(ttbr);
                 ag_access <= ACC_LOAD;
                 ag_offset <= {ttbr[31:10], exc_vector_next, 2'b0};
                 exc_vector <= exc_vector_next;
@@ -2625,8 +2623,7 @@ module c33_core #(
                 // A bit operation writes the same byte it just read.
                 if (!(xs == X_RUN && x_cls == C_BIT)) begin
                     ag_base <= step_base;
-                    hint_xb <= step_base == B_XB;
-                    hint_offset <= step_offset[17:12] ^ {step_offset[22:20], step_offset[25:23]};
+                    slot_hint <= page_hint(step_base == B_XB ? x_b : sp) ^ page_hint(step_offset);
                     ag_offset <= step_offset;
                 end
                 case (xs)
@@ -2698,7 +2695,7 @@ module c33_core #(
                         C_MEM: begin
                             if (x_ll) begin
                                 resv_valid <= 1;
-                                resv_line <= d_paddr[31:4];
+                                resv_line <= access_line;
                             end
                             if (x_sc) begin
                                 psr_q[Z] <= sc_held;
@@ -2833,8 +2830,7 @@ module c33_core #(
                 stack_reg <= d_stack_first;
                 stack_final <= d_stack_first == d_stack_last;
                 ag_base <= d_base;
-                hint_xb <= d_base == B_XB;
-                hint_offset <= d_offset[17:12] ^ {d_offset[22:20], d_offset[25:23]};
+                slot_hint <= page_hint(d_base == B_XB ? right_value : sp) ^ page_hint(d_offset);
                 ag_access <= d_first_access;
                 ag_offset <= d_offset;
                 if (reuse && !x_second)
@@ -2959,6 +2955,11 @@ module c33_core #(
              !(d_cls == C_SIMPLE || d_cls == C_MEM || d_cls == C_SHIFT ||
                (d_cls == C_BRANCH && d_delayed && d_direct))))
             $fatal(1, "invalid dual issue at %08x", d_pc);
+        if (!reset && d_req && d_phys && x_size == 3 &&
+            ((xs == X_RUN && x_cls == C_MEM) ||
+             ((xs == X_COPY_TAIL || xs == X_COPY_WRITE) && copy_line)) &&
+            direct_bank !== d_addr[31:28])
+            $fatal(1, "bad physical line bank at %08x, address %08x", x_pc, d_addr);
         if (!reset && fire && y_finish && xs == X_COPY_WRITE &&
             (y_op != 1 || y_idx != rs || y_lhs != x_b + 16 ||
              (!y_insn[14] && y_insn[7:4] == rs)))

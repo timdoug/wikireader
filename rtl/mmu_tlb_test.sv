@@ -1,6 +1,10 @@
 // Force collisions that are invisible to the architectural lockstep test.
 // Count physical table reads, including any spurious walk after a hit.
-module mmu_tlb_test;
+module mmu_tlb_test #(parameter TLB_ENTRIES = 32);
+    // Pages 1 and TLB_ENTRIES collide under XOR indexing in both
+    // the simulator's 32-entry banks and the KV260's 64-entry banks.
+    localparam [31:0] OTHER = TLB_ENTRIES << 12;
+    localparam [31:0] OTHER_MEGA = ((TLB_ENTRIES + 2) << 22) + 'h3000;
     reg clk = 0, reset = 1;
     always #5 clk = !clk;
 
@@ -17,7 +21,7 @@ module mmu_tlb_test;
     wire [31:0] m_i_addr, m_d_addr, d_paddr;
     reg [31:0] m_d_rdata;
     reg m_d_ready = 0;
-    c33_mmu dut (
+    c33_mmu #(.TLB_ENTRIES(TLB_ENTRIES)) dut (
         .clk(clk), .reset(reset), .ptbr(ptbr), .xlat_on(1'b1),
         .tlb_flush(tlb_flush), .walk_abort(walk_abort),
         .fault_clear(1'b0), .fetch_restart(1'b0),
@@ -82,23 +86,23 @@ module mmu_tlb_test;
         ptes[1024] = (2 << 10) | 1;
         ptes[1025] = (3 << 10) | 'h21; // Global table pointer
         ptes[1026] = ('h10000 << 10) | 'hdf;
-        ptes[1058] = ('h20000 << 10) | 'hdf;
+        ptes[1024 + TLB_ENTRIES + 2] = ('h20000 << 10) | 'hdf;
         ptes[2049] = ('h50001 << 10) | 'hdf;
-        ptes[2080] = ('h60002 << 10) | 'hdf;
+        ptes[2048 + TLB_ENTRIES] = ('h60002 << 10) | 'hdf;
         ptes[2081] = ('h70003 << 10) | 'hdf;
         ptes[3075] = ('h80004 << 10) | 'hdf;
         repeat (3) @(negedge clk);
         reset = 0;
 
-        // VPNs 1 and 32 have the same XOR index, but distinct micro
-        // slots. All three ports can keep using an evicted translation.
+        // The colliding pages have distinct micro-TLB slots.
+        // All three ports can keep using an evicted translation.
         translate(LOAD,  'h01004, 'h50001004, 2);
         translate(STORE, 'h01008, 'h50001008, 0);
         translate(FETCH, 'h0100c, 'h5000100c, 0);
-        translate(LOAD,  'h20000, 'h60002000, 2);
-        // Predict page 1 when fetching page 32. The old page 1 entry
-        // must miss, and the retry must find page 32 in the main TLB.
-        i_addr = 'h20004;
+        translate(LOAD,  OTHER, 'h60002000, 2);
+        // Predict page 1 when fetching OTHER. The old page 1 entry
+        // must miss, and the retry must find OTHER in the main TLB.
+        i_addr = OTHER + 4;
         fetch_hint_xor = 1;
         i_req = 1;
         @(posedge clk);
@@ -107,7 +111,7 @@ module mmu_tlb_test;
         i_req = 0;
         fetch_hint_xor = 0;
         @(negedge clk);
-        translate(FETCH, 'h20004, 'h60002004, 0);
+        translate(FETCH, OTHER + 4, 'h60002004, 0);
         translate(LOAD,  'h01004, 'h50001004, 0);
         translate(STORE, 'h01008, 'h50001008, 0);
         translate(FETCH, 'h0100c, 'h5000100c, 0);
@@ -120,20 +124,20 @@ module mmu_tlb_test;
         hint_xor = 6'h19;
         translate(STORE, 'h01008, 'h50001008, 0);
         translate(LOAD,  'h01004, 'h50001004, 2);
-        translate(LOAD,  'h20000, 'h60002000, 0);
+        translate(LOAD,  OTHER, 'h60002000, 0);
 
-        // Change the hint for VPN 1 so it collides with VPN 32.
+        // Change the hint for VPN 1 so it collides with OTHER.
         // The two pages also share their main TLB slot.
-        hint_xor = 6'h38;
+        hint_xor = 6'h19 ^ OTHER[17:12] ^ 6'd1;
         translate(LOAD,  'h01004, 'h50001004, 0); // Main TLB hit
         hint_xor = 6'h19;
-        translate(LOAD,  'h20000, 'h60002000, 2);
+        translate(LOAD,  OTHER, 'h60002000, 2);
 
         // Two megapages collide in their own bank. An offset in a
         // different 4 KiB page must still select the right physical page.
         translate(LOAD,  'h00800010, 'h10000010, 1);
         translate(FETCH, 'h00bff00a, 'h103ff00a, 0);
-        translate(LOAD,  'h08803000, 'h20003000, 1);
+        translate(LOAD,  OTHER_MEGA, 'h20003000, 1);
         translate(FETCH, 'h0080f00a, 'h1000f00a, 0);
         translate(LOAD,  'h00403000, 'h80004000, 2);
 
@@ -152,7 +156,7 @@ module mmu_tlb_test;
         tlb_flush = 0;
         ptes[3075] = ('ha0004 << 10) | 'hdf;
         translate(LOAD, 'h00403000, 'ha0004000, 2);
-        translate(LOAD, 'h08803000, 'h20003000, 1);
+        translate(LOAD, OTHER_MEGA, 'h20003000, 1);
 
         // A fetch can miss one clock before a PTBR write. The shared
         // lookup then finishes on the abort edge. Never walk the old
@@ -176,7 +180,7 @@ module mmu_tlb_test;
         // following cycle. Reissue it alongside a cold data probe.
         before_abort = reads;
         ptbr = 'h1004;
-        i_addr = 'h20000;
+        i_addr = OTHER;
         i_req = 1;
         tlb_flush = 1;
         @(negedge clk);
@@ -187,11 +191,42 @@ module mmu_tlb_test;
             $fatal(1, "A discarded miss started a walk after invalidation");
         fork
             translate(LOAD, 'h01004, 'h90001004, 4);
-            translate(FETCH, 'h20000, 'h60002000, 4);
+            translate(FETCH, OTHER, 'h60002000, 4);
         join
         translate(LOAD, 'h01004, 'h90001004, 0);
-        translate(FETCH, 'h20000, 'h60002000, 0);
-        $display("TLB collisions, retained translations, ASIDs and invalidation matched");
+        translate(FETCH, OTHER, 'h60002000, 0);
+        // A data miss now reaches the shared arrays one cycle later
+        // too. Abort on that edge. The new root maps this region with
+        // a megapage, while the outgoing root used 4 KiB translations.
+        before_abort = reads;
+        d_addr = 'h21004;
+        d_req = 1;
+        @(negedge clk);
+        d_req = 0;
+        walk_abort = 1;
+        @(negedge clk);
+        walk_abort = 0;
+        ptbr = 'h3005;
+        repeat (10) @(negedge clk);
+        if (reads != before_abort)
+            $fatal(1, "A data walk started on the PTBR write");
+        translate(LOAD, 'h21004, 'h30021004, 1);
+
+        // Change the root and discard a simultaneous data miss. Even
+        // the shared TLB must be cold when the probe retries.
+        before_abort = reads;
+        d_req = 1;
+        d_addr = 'h00403000;
+        tlb_flush = 1;
+        @(negedge clk);
+        tlb_flush = 0;
+        d_req = 0;
+        ptbr = 'h1006;
+        repeat (10) @(negedge clk);
+        if (reads != before_abort)
+            $fatal(1, "A discarded data miss started a walk after invalidation");
+        translate(STORE, 'h00403000, 'ha0004000, 2);
+        $display("TLB collisions, retained translations, ASIDs and invalidation matched (%0d entries)", TLB_ENTRIES);
         $finish;
     end
 endmodule

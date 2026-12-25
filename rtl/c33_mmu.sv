@@ -58,7 +58,7 @@ module c33_mmu #(
     output wire        d_fault,
     output wire [3:0]  d_cause,
     output wire        d_xlat_ok,
-    output wire [31:0] d_paddr,
+    output wire [31:0] d_paddr,        // translated accesses only
 
     // Memory ports, with the same protocol as the core ports.
     output wire        m_i_req,
@@ -144,10 +144,16 @@ module c33_mmu #(
         page_index = vpn[IW-1:0] ^ vpn[2*IW-1:IW];
     endfunction
 
+    // A data micro-TLB miss, searched in the shared arrays on the
+    // next clock. Keep the full address adder and request gating off
+    // both the shared lookup and the micro-TLB RAM write enables.
+    reg df_pending;
+    reg [19:0] df_vpn;
+    reg [6:0] df_slot;
     wire [1:0] hit;
     wire [28:0] entries [0:1];
     for (genvar port = 0; port < 2; port = port + 1) begin : lookup
-        wire [19:0] vpn = port == 0 ? if_vpn : d_addr[31:12];
+        wire [19:0] vpn = port == 0 ? if_vpn : df_vpn;
         wire [IW-1:0] pi = page_index(vpn);
         wire [IW-1:0] mi = vpn[10+:IW];
         wire page_t p = pages[pi];
@@ -193,11 +199,11 @@ module c33_mmu #(
     assign d_xlat_ok = !d_translate || (u_hit && d_check == 0);
     assign d_fault = d_translate && (u_hit ? d_check != 0 : d_recorded);
     assign d_cause = u_hit ? d_check : dfault_cause;
-    assign d_paddr = d_translate ? translate(u_ppn, d_addr, u_mega) : d_addr;
+    assign d_paddr = translate(u_ppn, d_addr, u_mega);
     // The TLB entry for a requested page the micro-TLB lacks.
     // Every access, including a translation-only probe, presents d_req.
     // Keep the SC physical-address comparison off the RAM write enable.
-    wire u_fill = d_req && d_translate && !u_hit && d_hit;
+    wire u_fill = df_pending && d_hit;
 
     localparam [2:0] W_IDLE = 0, W_ROOT = 1, W_ROOT_WAIT = 2, W_LEAF = 3, W_LEAF_WAIT = 4,
                      W_COMMIT = 5;
@@ -225,7 +231,7 @@ module c33_mmu #(
     wire walk_send = (walk == W_ROOT || walk == W_LEAF) && !core_out;
     assign m_d_req = core_send || walk_send;
     assign m_d_write = walk_send ? 1'b0 : d_write;
-    assign m_d_addr = walk_send ? walk_addr : d_paddr;
+    assign m_d_addr = walk_send ? walk_addr : d_translate ? d_paddr : d_addr;
     assign m_d_size = walk_send ? 2'd2 : d_size;
     assign m_d_wdata = d_wdata;
     // Probes share the port's backpressure even though core_send
@@ -234,8 +240,17 @@ module c33_mmu #(
     // Check the permissions alongside the two parts of the VPN.
     // Keep the late address comparison out of the fault priority
     // encoder and combine it with backpressure in the last LUT.
-    (* keep = "true" *) wire u_upper = u_vpn[19:10] == d_addr[31:22];
-    (* keep = "true" *) wire u_lower = u_mega || u_vpn[9:0] == d_addr[21:12];
+    // Group three-bit comparisons into individual LUTs. Both
+    // halves of the VPN check can then complete one LUT later.
+    (* keep = "true" *) wire [3:0] same_high, same_low;
+    for (genvar i = 0; i < 3; i = i + 1) begin : compare_vpn
+        assign same_high[i] = d_addr[22+3*i +: 3] == u_vpn[10+3*i +: 3];
+        assign same_low[i] = d_addr[12+3*i +: 3] == u_vpn[3*i +: 3];
+    end
+    assign same_high[3] = d_addr[31] == u_vpn[19];
+    assign same_low[3] = d_addr[21] == u_vpn[9];
+    (* keep = "true" *) wire u_upper = &same_high;
+    (* keep = "true" *) wire u_lower = u_mega || &same_low;
     (* keep = "true" *) wire u_allowed = u_valid && d_check == 0;
     assign d_busy = walking || m_d_busy || (d_translate && !(u_allowed && u_upper && u_lower));
 `ifdef VERILATOR
@@ -287,12 +302,21 @@ module c33_mmu #(
     reg i_sent, i_faulted;
     reg [3:0] i_fault_cause;
     assign i_ready = i_sent ? m_i_ready : i_faulted;
-    assign i_rdata = i_sent ? m_i_rdata : 16'h0000;
-    assign i_upper = i_sent ? m_i_upper : 16'h0000;
+    // The core turns a fault into a faulting nop in its fetch queue.
+    // Keep the cache data independent of the translation handshake.
+    assign i_rdata = m_i_rdata;
+    assign i_upper = m_i_upper;
     assign i_fault = !i_sent && i_faulted;
     assign i_cause = i_fault_cause;
 
-    wire d_wants_walk = d_req && d_translate && !u_hit && !d_hit && !d_recorded;
+    wire cancel_data = tlb_flush || walk_abort || fault_clear;
+    wire d_wants_walk = df_pending && !d_hit && !cancel_data;
+    always @(posedge clk) begin
+        df_pending <= !reset && !cancel_data && !walking && !df_pending &&
+                      d_req && d_translate && !u_hit && !d_recorded;
+        df_slot <= u_index;
+        df_vpn <= d_addr[31:12];
+    end
     wire i_wants_walk = if_pending && xlat_on && !i_hit &&
                         !(ifault_valid && ifault_vpn == if_vpn);
     // An abort also covers the edge that would start the walk.
@@ -367,9 +391,9 @@ module c33_mmu #(
     // commit cycle. Each port has one write, so a simultaneous shared
     // hit can retry while the walk result takes priority.
     wire u_put = tlb_fill ? walk_data : u_fill;
-    wire [6:0] u_slot = tlb_fill ? walk_slot : u_index;
+    wire [6:0] u_slot = tlb_fill ? walk_slot : df_slot;
     wire [48:0] u_new = tlb_fill ?
-        {walk_vpn, root_response, walk_ppn, walk_flags} : {d_addr[31:12], d_entry};
+        {walk_vpn, root_response, walk_ppn, walk_flags} : {df_vpn, d_entry};
     wire iu_put = tlb_fill ? !walk_data : iu_fill;
     wire [3:0] iu_slot = tlb_fill ? walk_vpn[3:0] : if_vpn[3:0];
     wire [48:0] iu_new = tlb_fill ?
@@ -429,8 +453,8 @@ module c33_mmu #(
             case (walk)
                 W_IDLE: begin
                     walk_data <= d_wants_walk;
-                    walk_slot <= u_index;
-                    walk_d_vpn <= d_addr[31:12];
+                    walk_slot <= df_slot;
+                    walk_d_vpn <= df_vpn;
                     walk_i_vpn <= if_vpn;
                     pte <= {2'b0, ptbr[31:12], 10'b0};
                     if (start_walk) begin
