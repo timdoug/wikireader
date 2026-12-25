@@ -68,6 +68,7 @@ module primer_ddr3_test #(parameter integer INDEX_BITS = 10, parameter SAME_CLOC
     wire [15:0] app_mask;
     reg [127:0] app_rdata;
     wire [20:0] app_line = {app_addr[24], app_addr[22:3]};
+    wire [20:0] raw_line;
     integer app_slot;
     wire accepted = cmd_en && cmd_ready && (!wr_en || wr_ready);
     reg stalled = 0;
@@ -125,7 +126,7 @@ module primer_ddr3_test #(parameter integer INDEX_BITS = 10, parameter SAME_CLOC
         .stream_line(stream_line), .stream_hit(stream_hit), .stream_data(stream_data), .stream_taken(stream_taken),
         .app_clk(app_clk), .app_calibrated(calibrated),
         .app_cmd_ready(cmd_ready), .app_wr_ready(wr_ready), .app_cmd_en(cmd_en),
-        .app_wr_en(wr_en), .app_cmd(cmd), .app_addr(app_addr), .app_wdata(app_wdata),
+        .app_wr_en(wr_en), .app_cmd(cmd), .app_addr(app_addr), .app_line(raw_line), .app_wdata(app_wdata),
         .app_mask(app_mask), .app_rd_valid(rd_valid), .app_rdata(app_rdata)
     );
 
@@ -137,7 +138,7 @@ module primer_ddr3_test #(parameter integer INDEX_BITS = 10, parameter SAME_CLOC
         if (accepted) begin
             app_slot = line_slot(app_line);
             // Reads ahead of the fetch port reach lines outside the model.
-            if (!calibrated || !cmd_ready || (app_slot < 0 && cmd != 3'b001) ||
+            if (!calibrated || !cmd_ready || raw_line !== app_line || (app_slot < 0 && cmd != 3'b001) ||
                 app_addr[27:25] != 0 || app_addr[23] || app_addr[2:0] != 0)
                 $fatal(1, "Incorrect DDR3 command address or timing at %h", app_addr);
             case (cmd)
@@ -186,20 +187,30 @@ module primer_ddr3_test #(parameter integer INDEX_BITS = 10, parameter SAME_CLOC
     reg [1:0] p_size;
     reg [31:0] expected, mask, p_wdata;
     wire reverse_merge = p_copy && p_addr[3:0] == saved_offset;
+    // Icarus advances the seed argument. Verilator would restart
+    // the sequence on every call, so seed that simulator once
+    // with +verilator+seed+N and let it advance its own state.
     integer seed = 1;
+    function automatic [31:0] random_word();
+`ifdef VERILATOR
+        random_word = $urandom;
+`else
+        random_word = $urandom(seed);
+`endif
+    endfunction
     reg prefetch_test;
 
     task automatic next_data;
         reg [4:0] slot;
         reg [3:0] offset;
         begin
-            d_req = $urandom(seed) % 4 != 0;
-            d_write = $urandom(seed) % 3 == 0;
-            d_size = $urandom(seed) % 4;
-            d_copy = d_write && d_size == 3 && $urandom(seed) % 2 &&
+            d_req = random_word() % 4 != 0;
+            d_write = random_word() % 3 == 0;
+            d_size = random_word() % 4;
+            d_copy = d_write && d_size == 3 && random_word() % 2 &&
                      (have_line || (d_pending && !p_write && p_size == 3));
-            slot = $urandom(seed);
-            offset = $urandom(seed);
+            slot = random_word();
+            offset = random_word();
             if (d_size == 1) offset[0] = 0;
             if (d_size == 2) offset[1:0] = 0;
             if (d_size == 3 && d_write) offset = 0;
@@ -216,10 +227,10 @@ module primer_ddr3_test #(parameter integer INDEX_BITS = 10, parameter SAME_CLOC
             // again. Alternate runs with stores of the result.
             if (EXTRA_READ_PORT && d_pending && !p_write && p_size == 3 && p_copy) begin
                 d_req = 1;
-                d_write = $urandom(seed) % 2 == 0;
+                d_write = random_word() % 2 == 0;
                 d_size = 3;
                 d_copy = 1;
-                offset = d_write ? 0 : ($urandom(seed) % 2 ?
+                offset = d_write ? 0 : (random_word() % 2 ?
                                          saved_offset : saved_offset - 1'b1);
             end
             // Request the adjacent line often enough to exercise
@@ -228,18 +239,18 @@ module primer_ddr3_test #(parameter integer INDEX_BITS = 10, parameter SAME_CLOC
                 !p_copy && !(&p_addr[5:4]) && d_copy && !d_write)
                 slot = line_slot(p_addr[24:4]) + 1;
             d_addr = {line_address(slot), offset};
-            d_wdata = $urandom(seed);
+            d_wdata = random_word();
         end
     endtask
     task automatic next_fetch;
         reg [4:0] slot;
         reg [3:0] offset;
         begin
-            i_req = $urandom(seed) % 5 != 0;
+            i_req = random_word() % 5 != 0;
             // Stay on a line for a while, the way sequential code does.
-            if ($urandom(seed) % 4 == 0) begin
-                slot = $urandom(seed);
-                offset = $urandom(seed);
+            if (random_word() % 4 == 0) begin
+                slot = random_word();
+                offset = random_word();
                 i_addr = {line_address(slot), offset[3:1], 1'b0};
             end else begin
                 i_addr[3:1] = i_addr[3:1] + 1'b1;
@@ -380,15 +391,15 @@ module primer_ddr3_test #(parameter integer INDEX_BITS = 10, parameter SAME_CLOC
         end
         // Some requests arrive before the last row is in.
         if (row_wait == 0 && !v_req) begin
-            if ($urandom(seed) % 4 != 0) begin
+            if (random_word() % 4 != 0) begin
                 row_outside <= 1;
-                v_line <= {11'h155, 2'b0, 8'($urandom(seed))};
+                v_line <= {11'h155, 2'b0, 8'(random_word())};
             end else begin
                 row_outside <= 0;
-                v_line <= line_address(5'($urandom(seed)));
+                v_line <= line_address(5'(random_word()));
             end
             v_req <= 1;
-            row_wait <= 20 + $urandom(seed) % 400;
+            row_wait <= 20 + random_word() % 400;
         end
     end
 
@@ -733,7 +744,7 @@ module primer_ddr3_test #(parameter integer INDEX_BITS = 10, parameter SAME_CLOC
         prefetch_test = $test$plusargs("prefetch_store") || $test$plusargs("data_prefetch") ||
                         $test$plusargs("split_tags");
         for (i = 0; i < LINES; i = i + 1) begin
-            ddr[i] = {$urandom(seed), $urandom(seed), $urandom(seed), $urandom(seed)};
+            ddr[i] = {random_word(), random_word(), random_word(), random_word()};
         end
         for (i = 0; i < LINES * 16; i = i + 1)
             model[i] = ddr[i / 16][8 * (i % 16) +: 8];

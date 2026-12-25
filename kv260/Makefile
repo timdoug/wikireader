@@ -144,9 +144,24 @@ test-window: $(LINUX_TEST) $(BUILD)/window-copy-test
 	$(LINUX_TEST) --test-map -H
 
 # Exercise the asymmetric instruction RAM at the Linux cache size.
-.PHONY: test-l1 test-l2
+.PHONY: test-l1 test-l1-verilator test-l2
 test-l1:
 	$(MAKE) -C $(RTL_DIR) PRIMER_CACHE_INDEX_BITS=$(LINUX_CACHE_INDEX_BITS) primer-split-cache-test
+
+# Replay the same byte-model checks with additional traffic patterns.
+L1_SEEDS ?= 1 42 31415
+L1_SIM := $(BUILD)/l1-split-$(LINUX_CACHE_INDEX_BITS)
+test-l1-verilator: $(L1_SIM)
+	$< +split_tags
+	@set -e; for seed in $(L1_SEEDS); do \
+		echo "Split L1 seed $$seed"; $< +verilator+seed+$$seed; \
+	done
+
+$(L1_SIM): $(addprefix $(RTL_DIR)/boards/tang_primer_20k/,ddr3_cache.sv ddr3_test.sv) Makefile | $(BUILD)
+	$(VERILATOR) --binary --timing -j $(VERILATOR_JOBS) -Wno-WIDTH \
+		--Mdir $(abspath $@).dir --top-module primer_ddr3_test \
+		-GINDEX_BITS=$(LINUX_CACHE_INDEX_BITS) -GSAME_CLOCK=1 -GDATA_PREFETCH=1 \
+		-GSTREAM_BUFFER=1 -GEXTRA_READ_PORT=1 -o $(abspath $@) $(filter %.sv,$^)
 
 test-l2: $(BUILD)/l2-writes $(BUILD)/l2-mapped-writes $(BUILD)/l2-forward $(BUILD)/l2-stream
 	$(VVP) $(BUILD)/l2-writes
