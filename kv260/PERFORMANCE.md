@@ -97,6 +97,21 @@ charge the guest for host disk latency or daemon CPU time.
 | Write | 64 KiB | 4.33 ms | 3.22 ms |
 | Read | 64 KiB | 2.85 ms | 2.51 ms |
 
+## Splitting the caches at 175 MHz
+
+A second route paired the RTL at `e8680c4f` with the delay-slot
+predecode and split comparisons from `58972dd7`. It used the same
+175 MHz implementation settings as the first route. The independent
+caches reuse the two existing data arrays. This version used 19,109
+LUTs, 7,648 registers and 104.5 block RAM tiles with +0.090 ns setup
+and +0.002 ns hold slack.
+
+At that clock, the simulated commands took 48,043,066 cycles
+(274.53 ms), down another 3.3% from the first route. A 1 MiB copy
+took 957 µs aligned or 971 µs shifted by one byte. The overlapping
+move took 1,074 µs and the fill took 481 µs. These runs predate
+the pipelined ARM window and the hybrid branch predictor.
+
 ## Repeating the measurements
 
 Build the simulator for the revision and clock being measured. Keep

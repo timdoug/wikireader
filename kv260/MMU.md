@@ -392,14 +392,16 @@ becomes valid, because invalid entries are never loaded into the TLB.
 
 ### 5.8 Caches
 
-Caches behave as physically addressed: loads through two virtual mappings
-of one physical page return the same data, and cache maintenance is
-independent of the virtual address. The current L1 is a 64 KiB
-direct-mapped cache, so the L1 index (bits 15-4) extends past the page
-offset; it is indexed and tagged with the translated address (section 10).
+Loads through two virtual mappings of one physical page return the same
+data. Cache maintenance is independent of the virtual address. The KV260
+Linux build has separate 128 KiB direct-mapped instruction and data
+caches. Each indexes by physical address bits 16–4, including five bits
+outside the 4 KiB page offset. Both use physical tags (section 10).
+Fills replace a line only in the requesting cache. Stores, including
+writes through the ARM window, update both resident copies.
 
-Whether a physical address is cached is determined by the physical memory
-map (unchanged). Page table entries do not carry cache attributes.
+The physical memory map determines which addresses are cached. Page
+table entries don't carry cache attributes.
 
 ## 6. Special registers
 
@@ -425,11 +427,12 @@ extended core.
 ## 7. `fence`
 
 Encoding `0x0330`. Completes every earlier load and store to the point of
-coherence (the L2) before any later access, and discards fetched but
-unexecuted instructions. Used after writing code (the L1 holds code and
-data in one array, but the fetch buffers do not snoop stores), before
-releasing a lock, and between a page table store and a dependent access when no
-`tlbi` follows.
+coherence (the L2) before any later access and discards fetched but
+unexecuted instructions. Stores update the instruction cache but don't
+replace instructions already in the fetch queue. Execute a `fence` after
+writing code and before running it. Also use one before releasing a lock
+and between a page table store and a dependent access if a `tlbi` won't
+intervene.
 
 ## 8. Extended integer instructions
 
