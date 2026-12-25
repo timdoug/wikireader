@@ -2149,8 +2149,18 @@ in hex and the count for that interval. A paired EXT contributes one word
 at its own address and one at the following PC. The counts for an interval
 sum to the change in `retired` plus the change in `paired` in the profile
 above. Use the guest's `/proc/PID/maps` and the matching unstripped ELF
-files to identify hot functions. Processes sharing virtual addresses
-contribute to the same counts, so isolate the workload when profiling.
+files to identify hot functions.
+
+By default the counts combine all processes at each virtual address.
+Set `LINUX_TEST_PC_CONTEXT=1` alongside `LINUX_TEST_PC` to add a
+fourth column. It contains the page table base and ASID from PTBR for
+user instructions, or zero for supervisor instructions. Run the report
+with `--pcs` to list the busiest address spaces. Add `--ptbr 0x...` to
+select one before applying `--image`, or `--ptbr 0` for the kernel.
+Shares still use all retired words in the interval as the denominator.
+PTBR identifies an address space within the sample. The kernel can
+reuse a page table and ASID, so keep intervals short around process
+exits or an `exec`.
 
 To compare cores, use the same Linux kernel, DTB, desktop disk and text
 on both runs. The following commands use the defaults under

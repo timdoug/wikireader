@@ -38,7 +38,8 @@
 //   LINUX_TEST_PROFILE=FILE records cumulative CPU, prediction, TLB and L2 counters
 //   after each console line as tab-separated values.
 //   LINUX_TEST_PC=FILE counts retired instructions by virtual PC between
-//   the same consecutive console lines.
+//   the same consecutive console lines. Set LINUX_TEST_PC_CONTEXT to
+//   distinguish user mappings by PTBR. Supervisor words use zero.
 //
 // The loader is the ARM's: the kernel and the tree go into guest RAM
 // through the window port while the core is held in reset, then the entry
@@ -94,7 +95,9 @@ uint32_t scanout_size()
 struct Profile {
     using Count = unsigned long long;
     FILE *file = nullptr, *pc_file = nullptr;
-    std::map<uint32_t, Count> pcs;
+    std::map<uint64_t, Count> pcs;
+    bool pc_context = false;
+    uint32_t user_ptbr = 0;
     Count clocks = 0, retired = 0, paired = 0, walks = 0, walking = 0, d_refills = 0, i_refills = 0;
     Count early = 0, used = 0, stale = 0, targets = 0, dual = 0, slots = 0;
     Count conditional = 0, mispredicted = 0;
@@ -121,8 +124,10 @@ struct Profile {
     void start()
     {
         pc_file = open_log("LINUX_TEST_PC");
+        pc_context = pc_file && std::getenv("LINUX_TEST_PC_CONTEXT");
         if (pc_file)
-            std::fputs("through_clock\tpc\twords\n", pc_file);
+            std::fputs(pc_context ? "through_clock\tpc\twords\tptbr\n" :
+                                    "through_clock\tpc\twords\n", pc_file);
         file = open_log("LINUX_TEST_PROFILE");
         if (!file)
             return;
@@ -136,6 +141,11 @@ struct Profile {
 
     void before(const Vkv260_c33_linux___024root &r)
     {
+        // Sample the retiring instruction's mode before a trap, return
+        // or PTBR write changes it. Group supervisor PCs under zero.
+        if (pc_context)
+            user_ptbr = (r.kv260_c33_linux__DOT__core__DOT__psr_q & (1u << 12))
+                          ? r.kv260_c33_linux__DOT__core__DOT__ptbr : 0;
         ++clocks;
         ++steps[r.kv260_c33_linux__DOT__core__DOT__profile_step];
         unsigned target = r.kv260_c33_linux__DOT__core__DOT__profile_target;
@@ -166,8 +176,14 @@ struct Profile {
     void mark(const Vkv260_c33_linux___024root &r, const char *label)
     {
         if (pc_file) {
-            for (const auto &it : pcs)
-                std::fprintf(pc_file, "%llu\t%08x\t%llu\n", clocks, it.first, it.second);
+            for (const auto &it : pcs) {
+                unsigned pc = static_cast<uint32_t>(it.first);
+                if (pc_context)
+                    std::fprintf(pc_file, "%llu\t%08x\t%llu\t%08x\n", clocks, pc, it.second,
+                                 static_cast<unsigned>(it.first >> 32));
+                else
+                    std::fprintf(pc_file, "%llu\t%08x\t%llu\n", clocks, pc, it.second);
+            }
             pcs.clear();
             std::fflush(pc_file);
         }
@@ -391,9 +407,10 @@ struct Sim {
             ++profile.retired;
             profile.paired += pair;
             if (profile.pc_file) {
-                ++profile.pcs[top.retire_pc];
+                uint64_t context = uint64_t(profile.user_ptbr) << 32;
+                ++profile.pcs[context | top.retire_pc];
                 if (pair)
-                    ++profile.pcs[top.retire_pc - 2];
+                    ++profile.pcs[context | (top.retire_pc - 2u)];
             }
         }
         ++clocks;

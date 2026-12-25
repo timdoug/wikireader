@@ -59,26 +59,43 @@ def window(profile, start, end, exact=False):
     return rows
 
 
-def count_words(rows, path):
+def count_words(rows, path, ptbr=None):
     # A console newline and shutdown can share the last clock.
     expected = collections.Counter()
     for prev, row in zip(rows, rows[1:]):
         expected[int(row["clocks"])] += sum(int(row[k]) - int(prev[k]) for k in ("retired", "paired"))
     lo, hi = int(rows[0]["clocks"]), int(rows[-1]["clocks"])
     pcs = collections.Counter()
+    contexts = collections.Counter()
     with path.open() as f:
-        if f.readline().split() != ["through_clock", "pc", "words"]:
+        header = f.readline().split()
+        columns = ["through_clock", "pc", "words"]
+        tagged = header == columns + ["ptbr"]
+        if not tagged and header != columns:
             raise ValueError(f"{path} lacks the LINUX_TEST_PC header")
+        if ptbr is not None and not tagged:
+            raise ValueError("--ptbr needs a log captured with LINUX_TEST_PC_CONTEXT=1")
         for line in f:
-            clock, pc, words = line.split()
-            clock = int(clock)
+            fields = line.split()
+            if len(fields) != len(header):
+                raise ValueError(f"invalid PC row in {path}: {line.strip()}")
+            clock = int(fields[0])
             if lo < clock <= hi:
-                pcs[int(pc, 16)] += int(words)
-                expected[clock] -= int(words)
+                words = int(fields[2])
+                # Always verify the sum across the whole machine. Selecting
+                # one address space only changes the hotspot table.
+                expected[clock] -= words
+                context = int(fields[3], 16) if tagged else None
+                if tagged:
+                    contexts[context] += words
+                if ptbr is None or context == ptbr:
+                    pcs[context, int(fields[1], 16)] += words
     for clock, delta in expected.items():
         if delta:
             raise ValueError(f"PC counts differ by {delta} words at clock {clock}")
-    return pcs
+    if ptbr is not None and ptbr not in contexts:
+        raise ValueError(f"PTBR {ptbr:#010x} didn't retire any words in this interval")
+    return pcs, contexts
 
 
 def report(args):
@@ -86,7 +103,7 @@ def report(args):
     delta = {k: int(rows[-1][k]) - int(rows[0][k]) for k in rows[0] if k != "console"}
     cycles = delta["clocks"]
     total = delta["retired"] + delta["paired"]
-    hot = symbols(args, rows) if args.pcs else None
+    hot, contexts = symbols(args, rows) if args.pcs else (None, None)
     print(f'{rows[0]["clocks"]}..{rows[-1]["clocks"]}  {cycles:,} clocks  {total:,} words')
     keys = list(delta)
     for k in keys[keys.index("run"):keys.index("sleep") + 1]:
@@ -94,6 +111,11 @@ def report(args):
     for k in keys[keys.index("walks"):]:
         count = delta[k] & 0xffffffff if k.startswith("l2_") else delta[k]
         print(f"       {count:12,}         {k}")
+    if contexts:
+        print("  share       words  address space")
+        for context, n in contexts.most_common(args.limit):
+            label = f"PTBR {context:#010x}" if context else "supervisor"
+            print(f"{100 * n / total:6.2f}% {n:11,}  {label}")
     if hot:
         print("  share       words  virtual PC or symbol")
         for label, n in hot.most_common(args.limit):
@@ -108,10 +130,17 @@ def symbols(args, rows):
                 raise ValueError(f"overlapping executable mappings at {lo:#x}..{hi:#x}")
             lookup.append((lo, hi, symbol))
     hot = collections.Counter()
-    for pc, n in count_words(rows, args.pcs).items():
+    pcs, contexts = count_words(rows, args.pcs, args.ptbr)
+    if lookup and args.ptbr is None and len(contexts) > 1:
+        raise ValueError("select --ptbr before applying --image to multiple address spaces")
+    for (context, pc), n in pcs.items():
         label = next((sym(pc) for lo, hi, sym in lookup if lo <= pc < hi), None)
-        hot[label or (f"{pc:#010x}" if not lookup else "unmapped")] += n
-    return hot
+        if label is None:
+            label = "unmapped" if lookup else f"{pc:#010x}"
+        if context is not None and args.ptbr is None and len(contexts) > 1:
+            label = f"{context:#010x}  {label}"
+        hot[label] += n
+    return hot, contexts
 
 
 def main():
@@ -122,13 +151,15 @@ def main():
     parser.add_argument("--exact", action="store_true",
                         help="match whole lines so the shell echo of a command doesn't select a marker")
     parser.add_argument("--pcs", type=Path, help="LINUX_TEST_PC output from this run")
+    parser.add_argument("--ptbr", type=lambda s: int(s, 0),
+                        help="select the address space for PC counts (0 for supervisor)")
     parser.add_argument("--image", action="append", default=[], type=load_image,
                         metavar="LOAD_BIAS=ELF", help="repeat for each unstripped image")
     parser.add_argument("--limit", type=int, default=20)
     try:
         args = parser.parse_args()
-        if args.image and not args.pcs:
-            parser.error("--image requires --pcs")
+        if (args.image or args.ptbr is not None) and not args.pcs:
+            parser.error("--image and --ptbr require --pcs")
         report(args)
     except (OSError, ValueError, KeyError) as e:
         parser.error(str(e))
