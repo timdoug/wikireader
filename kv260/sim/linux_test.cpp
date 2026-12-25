@@ -69,6 +69,7 @@
 #include <vector>
 
 #include "c33linux.h"
+#include "goldfish-rtc.h"
 extern "C" {
 #include "virtio.h"
 #include "test-control.h"
@@ -1479,6 +1480,8 @@ int forward()
         } else {
             value = 0;
         }
+    } else if (offset - C33_RTC_OFFSET < GOLDFISH_RTC_SIZE) {
+        value = store ? 0 : goldfish_rtc_read(offset - C33_RTC_OFFSET);
     } else if (offset == C33_POWER_OFFSET) {
         if (store && (value == C33_POWER_OFF || value == C33_POWER_RESTART))
             power = int(value);

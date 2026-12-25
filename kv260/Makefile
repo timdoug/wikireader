@@ -250,7 +250,8 @@ $(LINUX_PGO): $(LINUX_PROFILE)
 $(LINUX_TRAIN) $(LINUX_PGO): PROFILE_MAKE := -B CXX=$(PGO_CXX) LINK=$(PGO_CXX)
 
 $(LINUX_TEST) $(LINUX_TRAIN) $(LINUX_PGO): $(addprefix $(RTL_DIR)/,$(LINUX_RTL)) $(LINUX_KV260_RTL) $(LINUX_C_OBJS) \
-		sim/linux_test.cpp host/c33linux.h host/test-control.h $(BUILD)/linux-config Makefile | $(BUILD)
+		sim/linux_test.cpp host/c33linux.h host/goldfish-rtc.h host/test-control.h \
+		$(BUILD)/linux-config Makefile | $(BUILD)
 	$(MAKE) -C $(RTL_DIR) build/c33_decode.svh
 	rm -f $@
 	cd $(RTL_DIR) && $(VERILATOR) --cc --exe --build -j $(VERILATOR_JOBS) \

@@ -617,7 +617,10 @@ network, FPGA and the ARM's guest memory window.
 - `rtl/kv260_c33_linux.sv`, `sim/linux_test.cpp`: the machine in the
   fabric and the Verilator testbench (see "The fabric" below).
 - `host/c33linux.c`: the loader shared by the testbench and the daemon.
-- `host/goldfish-rtc.h`: the clock, shared by the emulator and the daemon.
+- `host/goldfish-rtc.h` supplies the host wall clock at boot in the
+  emulator, Verilator and the ARM daemon. Xlib uses file modification
+  times to decide whether it can reuse the compiled Compose table.
+  The simulated CPU timers still count fabric clocks.
   The kernel sets the system time from it at boot.
 - `arm/c33-linuxd.c`: the ARM-side daemon on the board.
 - `tools/nettest.c`: brings `eth0` up on slirp's network and fetches a page
