@@ -1,0 +1,205 @@
+Subject: [PATCH] gunzip: keep table and input pointers local and refill in pairs
+
+Refill the low-bit-first accumulator two bytes at a time when they
+are already buffered. Pull single bytes when the buffer ends. Carry
+the remaining bits across DEFLATE blocks and output windows, then
+return all whole bytes of lookahead before reading a trailer. Copy
+short matches inline and preserve byte order for overlapping matches.
+
+On the C33 Linux emulator, decoding the 150714-byte documentation
+sample to /dev/null took 127 ms instead of 177 ms including startup.
+Checked 158 gzip and 69 ZIP members, including mixed DEFLATE blocks
+and short and overlapping matches. All 24 negative trailer tests
+still failed as expected.
+
+diff --git a/archival/libarchive/decompress_gunzip.c b/archival/libarchive/decompress_gunzip.c
+--- a/archival/libarchive/decompress_gunzip.c
++++ b/archival/libarchive/decompress_gunzip.c
+@@ -535,17 +535,53 @@
+ 	ml = mask_bits[bl];		/* precompute masks for speed */
+ 	md = mask_bits[bd];
+ }
++/* The widest code needs at most 16 bits. While we need more,
++ * at most 15 are live and two more bytes fit. Only read ahead
++ * within a buffer. At its end, refill on demand so a short final
++ * ZIP block doesn't require bytes beyond the compressed stream. */
++static ALWAYS_INLINE unsigned code_bits(STATE_PARAM unsigned bb, unsigned *k,
++		unsigned required, unsigned char **pin, unsigned char **pend)
++{
++	unsigned char *p = *pin;
++	while (*k < required) {
++		if (p >= *pend) {
++			refill_input(PASS_STATE_ONLY);
++			p = bytebuffer + bytebuffer_offset;
++			*pend = bytebuffer + bytebuffer_size;
++		}
++		if (*pend - p >= 2) {
++			bb |= (p[0] + ((unsigned)p[1] << 8)) << *k;
++			p += 2;
++			*k += 16;
++			break;
++		}
++		bb |= (unsigned)*p++ << *k;
++		*k += 8;
++	}
++	*pin = p;
++	return bb;
++}
++
+ /* called once from inflate_get_next_window */
+ static NOINLINE int inflate_codes(STATE_PARAM_ONLY)
+ {
+ 	unsigned e;	/* table entry flag/number of extra bits */
+-	huft_t *t;	/* pointer to table entry */
++	const huft_t *t;	/* pointer to table entry */
+ 
+ 	/* Keep the hot decoder state local. A window boundary is the
+ 	 * only point at which a later call resumes this code. */
+ 	unsigned bb = inflate_codes_bb, k = inflate_codes_k;
+ 	unsigned w = inflate_codes_w;
+ 	unsigned nn, dd;
++	const huft_t *literals = tl;
++	const huft_t *distances = td;
++	unsigned litbits = bl;
++	unsigned distbits = bd;
++	unsigned litmask = ml;
++	unsigned distmask = md;
++	unsigned char *window = gunzip_window;
++	unsigned char *in = bytebuffer + bytebuffer_offset;
++	unsigned char *end = bytebuffer + bytebuffer_size;
+ 
+ 	if (resume_copy) {
+ 		nn = inflate_codes_nn;
+@@ -554,8 +590,15 @@
+ 	}
+ 
+ 	while (1) {			/* do until end of block */
+-		bb = decode_bits(PASS_STATE bb, &k, bl);
+-		t = tl + ((unsigned) bb & ml);
++		/* Top up here to cover the length and distance too. */
++		if (k < 16 && end - in >= 2) {
++			bb |= (in[0] + ((unsigned)in[1] << 8)) << k;
++			in += 2;
++			k += 16;
++		} else {
++			bb = code_bits(PASS_STATE bb, &k, litbits, &in, &end);
++		}
++		t = literals + ((unsigned) bb & litmask);
+ 		e = t->e;
+ 		if (e > 16)
+ 			do {
+@@ -565,14 +608,14 @@
+ 				bb >>= t->b;
+ 				k -= t->b;
+ 				e -= 16;
+-				bb = decode_bits(PASS_STATE bb, &k, e);
++				bb = code_bits(PASS_STATE bb, &k, e, &in, &end);
+ 				t = t->v.t + ((unsigned) bb & mask_bits[e]);
+ 				e = t->e;
+ 			} while (e > 16);
+ 		bb >>= t->b;
+ 		k -= t->b;
+ 		if (e == 16) {	/* then it's a literal */
+-			gunzip_window[w++] = (unsigned char) t->v.n;
++			window[w++] = (unsigned char) t->v.n;
+ 			if (w == GUNZIP_WSIZE)
+ 				goto full;
+ 		} else {		/* it's an EOB or a length */
+@@ -582,14 +625,14 @@
+ 			}
+ 
+ 			/* get length of block to copy */
+-			bb = decode_bits(PASS_STATE bb, &k, e);
++			bb = code_bits(PASS_STATE bb, &k, e, &in, &end);
+ 			nn = t->v.n + ((unsigned) bb & mask_bits[e]);
+ 			bb >>= e;
+ 			k -= e;
+ 
+ 			/* decode distance of block to copy */
+-			bb = decode_bits(PASS_STATE bb, &k, bd);
+-			t = td + ((unsigned) bb & md);
++			bb = code_bits(PASS_STATE bb, &k, distbits, &in, &end);
++			t = distances + ((unsigned) bb & distmask);
+ 			e = t->e;
+ 			if (e > 16)
+ 				do {
+@@ -599,13 +642,13 @@
+ 					bb >>= t->b;
+ 					k -= t->b;
+ 					e -= 16;
+-					bb = decode_bits(PASS_STATE bb, &k, e);
++					bb = code_bits(PASS_STATE bb, &k, e, &in, &end);
+ 					t = t->v.t + ((unsigned) bb & mask_bits[e]);
+ 					e = t->e;
+ 				} while (e > 16);
+ 			bb >>= t->b;
+ 			k -= t->b;
+-			bb = decode_bits(PASS_STATE bb, &k, e);
++			bb = code_bits(PASS_STATE bb, &k, e, &in, &end);
+ 			dd = w - t->v.n - ((unsigned) bb & mask_bits[e]);
+ 			bb >>= e;
+ 			k -= e;
+@@ -623,16 +666,19 @@
+ 				if (e > nn) e = nn;
+ 				nn -= e;
+ 
+-				/* copy to new buffer to prevent possible overwrite */
+-				if (delta >= e) {
+-					memcpy(gunzip_window + w, gunzip_window + dd, e);
++				/* Copy short matches inline. Overlaps must consume
++				 * bytes in order, including ones just written. */
++				if (e >= 16 && delta >= e) {
++					memcpy(window + w, window + dd, e);
+ 					w += e;
+ 					dd += e;
+ 				} else {
+-					/* do it slow to avoid memcpy() overlap */
+-					/* !NOMEMCPY */
++					unsigned char *dst = window + w;
++					const unsigned char *src = window + dd;
++					w += e;
++					dd += e;
+ 					do {
+-						gunzip_window[w++] = gunzip_window[dd++];
++						*dst++ = *src++;
+ 					} while (--e);
+ 				}
+ 				if (w == GUNZIP_WSIZE) {
+@@ -647,7 +693,8 @@
+ 	}
+ 
+ 	/* restore the globals from the locals */
+-	gunzip_outbuf_count = w;	/* restore global gunzip_window pointer */
++	bytebuffer_offset = in - bytebuffer;
++	gunzip_outbuf_count = w;	/* restore global window pointer */
+ 	gunzip_bb = bb;			/* restore global bit buffer */
+ 	gunzip_bk = k;
+ 
+@@ -659,6 +706,7 @@
+ 	return 0;
+ 
+  full:
++	bytebuffer_offset = in - bytebuffer;
+ 	inflate_codes_bb = bb;
+ 	inflate_codes_k = k;
+ 	inflate_codes_w = 0;
+@@ -1107,14 +1155,12 @@
+ 		if (r == 0) break;
+ 	}
+ 
+-	/* Store unused bytes in a global buffer so calling applets can access it */
+-	if (gunzip_bk >= 8) {
+-		/* Undo too much lookahead. The next read will be byte aligned
+-		 * so we can discard unused bits in the last meaningful byte. */
+-		bytebuffer_offset--;
+-		bytebuffer[bytebuffer_offset] = gunzip_bb & 0xff;
+-		gunzip_bb >>= 8;
++	/* Put whole prefetched bytes back from the high end first.
++	 * Leave the last byte's padding behind. refill_input reserves
++	 * four bytes for this, even if the input crossed a refill. */
++	while (gunzip_bk >= 8) {
+ 		gunzip_bk -= 8;
++		bytebuffer[--bytebuffer_offset] = (unsigned char)(gunzip_bb >> gunzip_bk);
+ 	}
+  ret:
+ 	/* Cleanup */
