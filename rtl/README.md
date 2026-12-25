@@ -46,17 +46,21 @@ instruction-address path.
 
 By default the core predicts backward conditional branches taken and
 forward branches untaken. The KV260 Linux build sets `BRANCH_HISTORY=1`.
-It remembers how often each branch disagrees with this rule using a
-two-bit saturating counter indexed by PC bits 13 through 1. The 8,192
-counters start at weak agreement when the FPGA is programmed and stay
-warm across CPU resets and address space changes. Separate even and odd
-banks supply both halfwords at fetch. The prediction travels through
-the queue, and only a resolved conditional branch trains the table.
+It predicts exceptions to this rule with three-bit saturating counters.
+One table learns the bias of each branch PC. A second mixes the PC
+with ten bits of recent branch outcomes. A chooser indexed by PC learns
+which prediction to trust when the two disagree. Each predictor has
+two banks of 16,384 entries, one for each halfword of a fetch.
+The direction counters start at weak agreement when the FPGA is
+programmed and stay warm across CPU resets and address space changes.
+The prediction and counter snapshots travel through the queue.
+Only a resolved conditional branch trains the tables.
 Aliasing and concurrent reads of an old value can cost a redirect.
 Execute still determines the outcome.
 
 `EARLY_TARGET=1` lets the KV260 request a likely target a clock before
-the branch reaches decode. A 2,048-entry table in distributed RAM remembers
+the branch reaches decode. A 2,048-entry table with targets in block
+RAM and tags in distributed RAM remembers
 where decode redirected two cycles after a given PC. If decode was
 empty, the lookup uses the fetch PC instead. The synchronous read
 takes one cycle and the speculative instruction fetch takes another.

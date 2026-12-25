@@ -283,7 +283,10 @@ module c33_core #(
     reg [2:0] q_branch [0:2];
     // Each fetch carries its global history snapshot and, for
     // each halfword, three counters and the selected direction.
-    reg [23:0] q_history [0:2];
+    localparam integer COUNT_BITS = 3;
+    localparam integer STATE_BITS = 3 * COUNT_BITS, PRED_BITS = 1 + STATE_BITS;
+    localparam integer SNAP_BITS = 10 + 2 * PRED_BITS;
+    reg [SNAP_BITS-1:0] q_history [0:2];
     reg [7:0] q_eligible [0:2];
     // Compute static slot privileges before the delay slot
     // can block issue. A user PSR write still compares its actual
@@ -341,7 +344,7 @@ module c33_core #(
     // halfword as the predicted fall-through or the delay slot.
     wire long_cross = PAIR_BRANCH && ext_mode && cross_prefix && !d_slot && d_ext_count == 0 &&
                       q_two[1] && q_branch[1][2] && (q_branch[1][0] ||
-                        (!q_branch[1][1] && q_history[1][6] == q_insn[0][12]));
+                        (!q_branch[1][1] && q_history[1][STATE_BITS] == q_insn[0][12]));
     wire d_cross = long_cross || (cross_prefix && !d_slot && !d_ext_count[1] &&
                                   q_two[1] && q_low_consumer[1]);
     wire d_pair = d_aligned || d_cross;
@@ -548,8 +551,9 @@ module c33_core #(
     wire d_delayed = high_branch ? upper[8] : cross_branch ? q_insn[1][8] : q_branch[0][0];
     // Use the prediction for the branch itself, even when a
     // prefix or compare at the other halfword issued with it.
-    wire [6:0] d_history = branch_pc[1] ? q_history[0][13:7] : q_history[0][6:0];
-    wire d_cond_taken = d_backward ^ (BRANCH_HISTORY && d_history[6]);
+    wire [PRED_BITS-1:0] d_history = branch_pc[1] ? q_history[0][PRED_BITS +: PRED_BITS] :
+                                                  q_history[0][0 +: PRED_BITS];
+    wire d_cond_taken = d_backward ^ (BRANCH_HISTORY && d_history[STATE_BITS]);
     // A return is predicted from a stack of the return addresses of the
     // calls decode has seen. Execute compares the prediction with the
     // loaded address.
@@ -572,7 +576,7 @@ module c33_core #(
                          ({32{!d_ret && cross_branch}} & cross_goal) |
                          ({32{!d_ret && !cross_branch && high_branch}} & high_goal) |
                          ({32{!d_ret && !cross_branch && !high_branch}} & low_goal);
-    wire cross_taken = cross_branch && (q_branch[1][1] || (cross_high[22] ^ q_history[1][6]));
+    wire cross_taken = cross_branch && (q_branch[1][1] || (cross_high[22] ^ q_history[1][STATE_BITS]));
     wire d_pred_taken = (d_direct && (d_unconditional || d_cond_taken)) || d_ret_pred || cross_taken;
     // These transfers resolve in execute. Without a delay slot the words
     // behind them are never executed, so fetch waits for the target.
@@ -2174,7 +2178,7 @@ module c33_core #(
                    (!i_rdata[8] || simple_slot(i_upper));
     wire slot_ok = !i_fault && simple_slot(i_rdata);
     wire [1:0] fetched_privilege = slot_permissions(fetched_word[15:0]);
-    wire [23:0] fetched_history;
+    wire [SNAP_BITS-1:0] fetched_history;
     function automatic move_consumer(input [15:0] word);
         // add, sub, and, or and xor, then shifts and rotates.
         casez (word[15:8])
@@ -2190,7 +2194,7 @@ module c33_core #(
     wire branch_pair = PAIR_BRANCH && prefix_lo && !i_fault && i_upper[15:13] == 3'b000 &&
                        i_upper[12:11] != 0;
     wire [7:0] eligible = {branch_pair, PAIR_MOVE && !i_fault && move_consumer(i_rdata), move_pair,
-                           PAIR_COMPARE && test_lo && (i_rdata[8] || fetched_history[6] == i_rdata[7]),
+                           PAIR_COMPARE && test_lo && (i_rdata[8] || fetched_history[STATE_BITS] == i_rdata[7]),
                            PAIR_COMPARE && cmp_lo && pc_a[1],
                            PAIR_COMPARE && cmp_lo && test_hi,
                            prefix_lo && !i_fault ? {consumer_hi, prefix_hi} : 2'b00};
@@ -2211,18 +2215,21 @@ module c33_core #(
         // Read the four counters in parallel with the instruction
         // word. Every valid pc_a is the previous cycle's i_addr.
         localparam BIAS_BITS = 14, PATH_BITS = 14;
-        (* ram_style = "block" *) reg [3:0] even [0:(1<<BIAS_BITS)-1], odd [0:(1<<BIAS_BITS)-1];
-        (* ram_style = "block" *) reg [1:0] g_even [0:(1<<PATH_BITS)-1], g_odd [0:(1<<PATH_BITS)-1];
+        localparam [COUNT_BITS-1:0] WEAK = {1'b0, {(COUNT_BITS-1){1'b1}}};
+        typedef reg [COUNT_BITS-1:0] counter_t;
+        typedef reg [2*COUNT_BITS-1:0] bias_t;
+        (* ram_style = "block" *) bias_t even [0:(1<<BIAS_BITS)-1], odd [0:(1<<BIAS_BITS)-1];
+        (* ram_style = "block" *) counter_t g_even [0:(1<<PATH_BITS)-1], g_odd [0:(1<<PATH_BITS)-1];
         reg [9:0] past, pattern, fetched_past;
         integer k;
         initial begin
             for (k = 0; k < (1<<BIAS_BITS); k = k + 1) begin
-                even[k] = 4'b0101;
-                odd[k] = 4'b0101;
+                even[k] = {WEAK, WEAK};
+                odd[k] = {WEAK, WEAK};
             end
             for (k = 0; k < (1<<PATH_BITS); k = k + 1) begin
-                g_even[k] = 2'd1;
-                g_odd[k] = 2'd1;
+                g_even[k] = WEAK;
+                g_odd[k] = WEAK;
             end
         end
         function automatic [BIAS_BITS-1:0] bias_index(input [31:0] addr);
@@ -2231,18 +2238,18 @@ module c33_core #(
         function automatic [PATH_BITS-1:0] path_index(input [31:0] addr, input [9:0] path);
             path_index = addr[2 +: PATH_BITS] ^ addr[3+PATH_BITS +: PATH_BITS] ^ {path, 4'b0};
         endfunction
-        function automatic [6:0] predict(input [3:0] bias, input [1:0] global_count);
-            predict = {bias[3] ? global_count[1] : bias[1], global_count, bias};
+        function automatic [PRED_BITS-1:0] predict(input bias_t b, input counter_t global_count);
+            predict = {b[2*COUNT_BITS-1] ? global_count[COUNT_BITS-1] : b[COUNT_BITS-1], global_count, b};
         endfunction
-        function automatic [1:0] train(input [1:0] count, input up);
-            train = up ? (count == 3 ? 2'd3 : count + 2'd1) :
-                         (count == 0 ? 2'd0 : count - 2'd1);
+        function automatic counter_t train(input counter_t count, input up);
+            train = up ? (&count ? count : count + 1'b1) :
+                         (|count ? count - 1'b1 : count);
         endfunction
 
         wire [BIAS_BITS-1:0] bias = bias_index(i_addr);
         wire [PATH_BITS-1:0] path = path_index(i_addr, past);
-        reg [3:0] bias_odd, bias_even;
-        reg [1:0] path_odd, path_even;
+        bias_t bias_odd, bias_even;
+        counter_t path_odd, path_even;
         always @(posedge clk) begin
             fetched_past <= past;
             bias_odd <= odd[bias];
@@ -2255,7 +2262,7 @@ module c33_core #(
         // Train at the same indices the fetch used, even if older
         // branches have retired since. A read/write collision can
         // only change a prediction.
-        reg [5:0] state_q;
+        reg [STATE_BITS-1:0] state_q;
         reg backward, update;
         reg [BIAS_BITS+1:1] index_q;
         reg [PATH_BITS-1:0] path_q;
@@ -2263,19 +2270,21 @@ module c33_core #(
         // resolve one clock after it retires, reversing the training
         // decision. Correct the newest history bit on the same edge
         // that annuls the mispredicted path.
-        function automatic [5:0] trained(input [5:0] old, input outcome);
-            reg [1:0] choice;
+        function automatic [STATE_BITS-1:0] trained(input [STATE_BITS-1:0] old, input outcome);
+            counter_t path_count, choice, pc_count;
             begin
-                choice = old[5] == old[1] ? old[3:2] : train(old[3:2], old[5] == outcome);
-                trained = {train(old[5:4], outcome), choice, train(old[1:0], outcome)};
+                {path_count, choice, pc_count} = old;
+                if (path_count[COUNT_BITS-1] != pc_count[COUNT_BITS-1])
+                    choice = train(choice, path_count[COUNT_BITS-1] == outcome);
+                trained = {train(path_count, outcome), choice, train(pc_count, outcome)};
             end
         endfunction
-        reg [5:0] next_q, opposite_q;
-        wire [5:0] result = late_miss ? opposite_q : next_q;
+        reg [STATE_BITS-1:0] next_q, opposite_q;
+        wire [STATE_BITS-1:0] result = late_miss ? opposite_q : next_q;
         always @(posedge clk) begin
             if (d_advance) begin
-                state_q <= cross_branch ? q_history[1][5:0] : d_history[5:0];
-                pattern <= cross_branch ? q_history[1][23:14] : q_history[0][23:14];
+                state_q <= cross_branch ? q_history[1][STATE_BITS-1:0] : d_history[STATE_BITS-1:0];
+                pattern <= cross_branch ? q_history[1][SNAP_BITS-1 -: 10] : q_history[0][SNAP_BITS-1 -: 10];
                 backward <= cross_branch ? cross_high[22] : d_backward;
             end
             if (reset)
@@ -2290,12 +2299,12 @@ module c33_core #(
             next_q <= trained(state_q, branch_taken != backward);
             opposite_q <= trained(state_q, branch_taken == backward);
             if (update && index_q[1]) begin
-                odd[index_q[BIAS_BITS+1:2]] <= result[3:0];
-                g_odd[path_q] <= result[5:4];
+                odd[index_q[BIAS_BITS+1:2]] <= result[2*COUNT_BITS-1:0];
+                g_odd[path_q] <= result[STATE_BITS-1 -: COUNT_BITS];
             end
             if (update && !index_q[1]) begin
-                even[index_q[BIAS_BITS+1:2]] <= result[3:0];
-                g_even[path_q] <= result[5:4];
+                even[index_q[BIAS_BITS+1:2]] <= result[2*COUNT_BITS-1:0];
+                g_even[path_q] <= result[STATE_BITS-1 -: COUNT_BITS];
             end
         end
     end else begin : static_history
