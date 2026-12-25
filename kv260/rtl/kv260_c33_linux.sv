@@ -391,12 +391,12 @@ module kv260_c33_linux #(
     // ready strobes.
     wire w_valid, w_write;
     wire [31:0] w_addr;
-    reg pend, pend_window, ram_ready, io_strobe, io_ready, fwd_store_ready;
+    reg pend, pend_window, ram_store, ram_load, io_strobe, io_ready, fwd_store_ready;
     reg fwd_busy, fwd_store, fwd_load_ready;
     reg [1:0] fwd_size;
     reg [19:0] fwd_offset;
     reg [31:0] fwd_wdata, fwd_rdata;
-    wire any_ready = ram_ready || io_ready || ext_d_ready || fwd_store_ready || fwd_load_ready;
+    wire any_ready = ram_store || io_ready || ext_d_ready || fwd_store_ready || fwd_load_ready;
     // Accept a forwarded access independently of the ARM mailbox.
     // Route it one cycle later. A blocked core access must leave the
     // window available while the ARM holds the mailbox for a RAM copy.
@@ -428,7 +428,7 @@ module kv260_c33_linux #(
     // A posted RAM store uses the data port on the reply edge.
     // Keep loads off it then. A following store can still be queued.
     reg io_write;
-    wire b_write = ram_ready && io_write;
+    wire b_write = ram_store;
     wire ext_held = p_write ? ext_d_store_busy : ext_d_busy || b_write;
     wire p_held = ((p_external || !w_grant) && ext_held) ||
                   (w_grant && p_forwarded && queued);
@@ -450,12 +450,13 @@ module kv260_c33_linux #(
     // The I/O blocks take a registered request in the cycle after it is
     // accepted and their answer is registered again.
     reg [31:0] io_addr, io_wdata, io_data;
-    reg [1:0] io_size, ram_byte;
+    reg [1:0] io_size;
     wire [31:0] io_rdata, b_word;
     wire io_selected = io_addr[31:16] == 16'h0030;
-    (* keep = "true" *) wire [31:0] slow_data = ram_ready ? b_word >> {ram_byte, 3'b0} :
-                                              io_ready ? io_data : fwd_rdata;
-    assign d_rdata = ram_ready || io_ready || fwd_load_ready ? slow_data : ext_d_rdata;
+    // Local RAM shares the registered I/O result. This keeps the
+    // cascaded RAM output and byte selector off the CPU bypass path.
+    // External hits still forward directly from the data cache.
+    assign d_rdata = io_ready ? io_data : fwd_load_ready ? fwd_rdata : ext_d_rdata;
     wire fwd_done;
     wire [31:0] fwd_result;
     always @(posedge clk) begin
@@ -463,16 +464,17 @@ module kv260_c33_linux #(
         io_addr <= p_addr;
         io_size <= p_size;
         io_wdata <= p_wdata;
-        ram_byte <= p_addr[1:0];
         // The register blocks return the addressed byte or halfword in the
         // low bits; a ROM word is shifted to the addressed byte.
-        io_data <= io_selected ? io_rdata :
+        io_data <= ram_load ? b_word >> {io_addr[1:0], 3'b0} :
+                   io_selected ? io_rdata :
                    is_rom(io_addr) ? rom_word(io_addr[5:2]) >> {io_addr[1:0], 3'b0} : 32'b0;
         fwd_load_ready <= 0;
         if (fabric_reset) begin
             pend <= 0;
             pend_window <= 0;
-            ram_ready <= 0;
+            ram_store <= 0;
+            ram_load <= 0;
             io_strobe <= 0;
             io_ready <= 0;
             fwd_busy <= 0;
@@ -496,9 +498,10 @@ module kv260_c33_linux #(
                 if (p_forwarded)
                     queued <= 1;
             end
-            ram_ready <= p_accept && p_ram;
+            ram_store <= p_accept && p_ram && p_write;
+            ram_load <= p_accept && p_ram && !p_write;
             io_strobe <= p_accept && !p_ram && !p_external && !p_forwarded;
-            io_ready <= io_strobe;
+            io_ready <= io_strobe || ram_load;
             fwd_store_ready <= dispatch && queued_store;
             if (dispatch) begin
                 queued <= 0;
