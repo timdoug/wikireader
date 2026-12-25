@@ -199,8 +199,12 @@ $(BUILD)/smp.elf: sim/smp.s | $(BUILD)
 	$(CROSS_COMPILE)as -mc33pe -o $(BUILD)/smp.o $<
 	$(CROSS_COMPILE)ld -Ttext=0x10040000 -o $@ $(BUILD)/smp.o
 
+$(BUILD)/smp-fetch: rtl/kv260_smp.sv sim/smp_fetch.sv | $(BUILD)
+	$(IVERILOG) -g2012 -s smp_fetch -o $@ $^
+
 .PHONY: test-smp
-test-smp: $(LINUX_TEST) $(BUILD)/smp.elf $(LINUX_DTB)
+test-smp: $(LINUX_TEST) $(BUILD)/smp.elf $(BUILD)/smp-fetch $(LINUX_DTB)
+	$(VVP) $(BUILD)/smp-fetch
 	$(LINUX_TEST) -x -m 256 -k $(BUILD)/smp.elf -d $(LINUX_DTB) -n 300000
 
 $(BUILD)/window-copy-test: sim/window_copy_test.c arm/c33-window.h | $(BUILD)

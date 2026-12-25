@@ -10,6 +10,7 @@ module kv260_smp_cache #(
     input wire         clk,
     input wire [27:0]  lookup,
     output wire        hit,
+    output reg         collision,
     output reg [127:0] data,
     input wire         fill,
     input wire [27:0]  fill_line,
@@ -29,7 +30,7 @@ module kv260_smp_cache #(
     reg [TAG:0] tag_q, check_q;
     reg [TAG-1:0] wanted;
     reg [27:0] store_line;
-    reg store = 0, collision;
+    reg store = 0;
     wire update = store && check_q == {1'b1, store_line[27:B]};
     wire [B-1:0] index = fill ? fill_line[B-1:0] : store_line[B-1:0];
     wire [B-1:0] tag_index = fill ? fill_line[B-1:0] : check_line[B-1:0];
@@ -223,15 +224,15 @@ module kv260_smp #(
         wire reply = active && selected && d_ready;
         wire i_fill = reply && fetch;
         wire d_fill = reply && !fetch && !writing && external[p];
-        wire i_hit, d_hit;
+        wire i_hit, i_collision, d_hit;
         wire [127:0] i_line, d_line;
         kv260_smp_cache #(.B(IB)) icache (
-            .clk(clk), .lookup(ci_addr[p][31:4]), .hit(i_hit), .data(i_line),
+            .clk(clk), .lookup(ci_addr[p][31:4]), .hit(i_hit), .collision(i_collision), .data(i_line),
             .fill(i_fill), .fill_line(miss_addr[p][31:4]), .fill_data(result),
             .check(check), .check_line(check_line), .lanes(lanes), .update_data(update_data)
         );
         kv260_smp_cache #(.B(DB)) dcache (
-            .clk(clk), .lookup(cd_addr[p][31:4]), .hit(d_hit), .data(d_line),
+            .clk(clk), .lookup(cd_addr[p][31:4]), .hit(d_hit), .collision(), .data(d_line),
             .fill(d_fill), .fill_line(load_addr[p][31:4]), .fill_data(result),
             .check(check), .check_line(check_line), .lanes(lanes), .update_data(update_data)
         );
@@ -248,7 +249,10 @@ module kv260_smp #(
             lookup_i <= ci_req[p] && ci_ext[p] && !reset && enabled[p];
             if (reset || !enabled[p] || i_fill)
                 imiss[p] <= 0;
-            else if (!imiss[p] && lookup_i && !i_hit) begin
+            // A retry concurrent with its own fill isn't a new miss.
+            // Requeuing that line can starve the preceding line forever
+            // when two CPUs fetch across line boundaries in lockstep.
+            else if (!imiss[p] && lookup_i && !i_hit && !i_collision) begin
                 imiss[p] <= 1;
                 miss_addr[p] <= pc;
             end
