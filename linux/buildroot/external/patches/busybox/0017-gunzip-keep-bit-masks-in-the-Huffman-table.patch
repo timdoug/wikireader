@@ -1,0 +1,79 @@
+Subject: [PATCH] gunzip: keep bit masks in the Huffman table
+
+Cache the mask for the extra bits of each length and distance and
+the index mask for a subtable. Fetch these with the decoded entry
+instead of indexing mask_bits by the result of another load. On C33
+the mask fits between the two counts and the word-aligned union so
+each entry still occupies eight bytes.
+
+diff --git a/archival/libarchive/decompress_gunzip.c b/archival/libarchive/decompress_gunzip.c
+--- a/archival/libarchive/decompress_gunzip.c
++++ b/archival/libarchive/decompress_gunzip.c
+@@ -44,6 +44,7 @@
+ typedef struct huft_t {
+ 	unsigned char e;	/* number of extra bits or operation */
+ 	unsigned char b;	/* number of bits in this code or subcode */
++	uint16_t mask;		/* subtable index or extra bits */
+ 	union {
+ 		unsigned n;	/* literal, length base, or distance base */
+ 		/* ^^^^^ was "unsigned short", but that results in larger code */
+@@ -457,6 +458,7 @@
+ 					x[htl] = i; /* save pattern for backing up */
+ 					r.b = (unsigned char) (w - ws[htl - 1]); /* bits to dump before this table */
+ 					r.e = (unsigned char) (16 + j); /* bits in this table */
++					r.mask = mask_bits[j];
+ 					r.v.t = q; /* pointer to this table */
+ 					j = (i & ((1 << w) - 1)) >> ws[htl - 1];
+ 					u[htl - 1][j] = r; /* connect to last table */
+@@ -464,6 +466,7 @@
+ 			}
+ 
+ 			/* set up table entry in r */
++			r.mask = 0;
+ 			r.b = (unsigned char) (k - w);
+ 			if (/*p >= v + n || -- redundant, caught by the second check: */
+ 			    *p == UINT_MAX /* do we access uninited v[i]? (see memset(v))*/
+@@ -475,6 +478,9 @@
+ 			} else {
+ 				r.e = (unsigned char) cp_ext->ext[*p - s]; /* non-simple--look up in lists */
+ 				r.v.n = cp_ext->cp[*p++ - s];
++				/* Valid counts fit in four bits. The decoder rejects
++				 * operation 99 before using its mask. */
++				r.mask = mask_bits[r.e & 15];
+ 			}
+ 
+ 			/* fill code-like entries with r */
+@@ -609,7 +615,7 @@
+ 				k -= t->b;
+ 				e -= 16;
+ 				bb = code_bits(PASS_STATE bb, &k, e, &in, &end);
+-				t = t->v.t + ((unsigned) bb & mask_bits[e]);
++				t = t->v.t + ((unsigned) bb & t->mask);
+ 				e = t->e;
+ 			} while (e > 16);
+ 		bb >>= t->b;
+@@ -626,7 +632,7 @@
+ 
+ 			/* get length of block to copy */
+ 			bb = code_bits(PASS_STATE bb, &k, e, &in, &end);
+-			nn = t->v.n + ((unsigned) bb & mask_bits[e]);
++			nn = t->v.n + ((unsigned) bb & t->mask);
+ 			bb >>= e;
+ 			k -= e;
+ 
+@@ -643,13 +649,13 @@
+ 					k -= t->b;
+ 					e -= 16;
+ 					bb = code_bits(PASS_STATE bb, &k, e, &in, &end);
+-					t = t->v.t + ((unsigned) bb & mask_bits[e]);
++					t = t->v.t + ((unsigned) bb & t->mask);
+ 					e = t->e;
+ 				} while (e > 16);
+ 			bb >>= t->b;
+ 			k -= t->b;
+ 			bb = code_bits(PASS_STATE bb, &k, e, &in, &end);
+-			dd = w - t->v.n - ((unsigned) bb & mask_bits[e]);
++			dd = w - t->v.n - ((unsigned) bb & t->mask);
+ 			bb >>= e;
+ 			k -= e;
+ 
