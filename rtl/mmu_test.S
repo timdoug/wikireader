@@ -755,6 +755,8 @@ u_data:
 	/* The displacement may come from the postincrement register. */
 	xld.w	%r10,UVA(PG_DATA)+0xc00
 	.short	0x02aa
+	sub	%r10,16		/* Must see the incremented base. */
+	ld.w	%r8,%r10
 
 	/* Two translations, including a change of bus width and
 	   noncontiguous physical pages. */
@@ -788,7 +790,11 @@ u_data:
 	xld.w	%r10,0x81000000+UPA(PG_DATA)+0xc00
 	xld.w	%r6,UVA(PG_RO)
 	sub	%r6,%r10
+	.balign	4
 	.short	0x02a6
+	sub	%r6,16			/* The fault must leave this pending. */
+	ld.w	%r8,%r6
+	ld.w	%r9,%psr
 
 	/* Subtract the reverse stride from the updated source. Check
 	   aliasing, both alignments, flags, byte fallback and faults. */

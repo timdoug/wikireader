@@ -420,11 +420,16 @@ module c33_core #(
                         other[3:0] == primary[7:4] &&
                         ((other[15:8] == 8'h26 && other[7:4] != primary[7:4]) ||
                          other[15:10] == 6'b0110_01);
+    // copy565.w consumes 32 input bytes and writes 16. Subtracting
+    // 16 from the displacement prepares the next output. Y can use
+    // its own copy of the original displacement while X advances rb.
+    wire pack_step = primary[15:5] == 11'b0000_0010_101 && other[15:4] == 12'h650 &&
+                     other[3:0] == primary[3:0] && primary[7:4] != primary[3:0];
     wire other_wait;
     wire overlap_compare;
     wire d_second = !overlap_compare && DUAL_ALU && ext_mode && WIDE_FETCH && !d_slot && d_ext_count == 0 &&
                     (q_two[0] || q_two[1]) && (second_alu(other) || short_shift) && !other_wait &&
-                    ((first_alu(primary) && (separate || index_add || logic_byte)) || d_fold || reverse_step);
+                    ((first_alu(primary) && (separate || index_add || logic_byte)) || d_fold || reverse_step || pack_step);
     // An EXT following an ordinary instruction can issue
     // beside it. It doesn't use either lane's registers. The
     // next instruction sees the prefix even if X stalls.
@@ -1832,7 +1837,8 @@ module c33_core #(
             y_data = {24'b0, logic_result[7:0]};
     end
     wire y_write = x_second && y_op != 2;
-    wire y_finish = x_second && (xs == X_RUN || xs == X_COPY_WRITE) && finish;
+    wire y_step = xs == X_RUN || xs == X_COPY_WRITE || xs == X_PACK_WRITE;
+    wire y_finish = x_second && y_step && finish;
     wire y_we = fire && y_finish && y_op != 2;
     wire [3:0] y_idx = y_insn[3:0];
     wire [3:0] other_a = other[3:0], other_b = other[7:4];
@@ -1854,7 +1860,7 @@ module c33_core #(
         slot_sampled <= !reset && !take_exc && x_go && slot_check && q_valid[0] &&
                         !m_valid && slot_psr;
     end
-    wire y_bypass = (xs == X_RUN || xs == X_COPY_WRITE) && x_valid && y_write;
+    wire y_bypass = y_step && x_valid && y_write;
     assign left_value = y_bypass && y_idx == left_index ? y_data :
                              w1_bypass && w1_idx == left_index ? w1_data :
                              w2_bypass && w2_idx == left_index ? m_data : left_port;
@@ -2913,7 +2919,7 @@ module c33_core #(
                 endcase
                 // The line store can fault after both reads. Delay
                 // the subtraction and all its flags until the store.
-                if (xs == X_RUN && x_cls == C_MEM && x_copy && x_second)
+                if (xs == X_RUN && x_cls == C_MEM && x_copy && x_second && !x_packline)
                     y_a <= x_result;
                 // The younger instruction owns any flags it writes.
                 // Logic preserves carry, including a new carry from X.
@@ -3101,7 +3107,10 @@ module c33_core #(
              ((xs == X_COPY_TAIL || xs == X_COPY_WRITE) && copy_line)) &&
             direct_bank !== d_addr[31:28])
             $fatal(1, "bad physical line bank at %08x, address %08x", x_pc, d_addr);
-        if (!reset && fire && y_finish && xs == X_COPY_WRITE &&
+        if (!reset && fire && y_finish && x_packline &&
+            (y_insn != {12'h650, rd} || y_lhs != x_a || rd == rs))
+            $fatal(1, "invalid pixel displacement at %08x", x_pc);
+        if (!reset && fire && y_finish && xs == X_COPY_WRITE && !x_packline &&
             (y_op != 1 || y_idx != rs || y_lhs != x_b + 16 ||
              (!y_insn[14] && y_insn[7:4] == rs)))
             $fatal(1, "invalid copy adjustment at %08x", x_pc);
