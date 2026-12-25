@@ -331,6 +331,22 @@ The native test uses C operators and checks 200,844 results. It skips
 casts to `int` outside the defined C range. The libgcc test above
 covers saturation for those inputs.
 
+### Counting leading and trailing zeros
+
+`-mzcount` lets GCC use `clz.w` and `ctz.w` for 32-bit counts on
+`-mc33mmu`. It defines `__C33_ZCOUNT__` and leaves the ABI unchanged.
+Use it for a known target or a translation unit selected after checking
+`HWCAP_C33_ZCOUNT`. The default still works on older cores.
+
+```sh
+c33mmu-linux-musl-gcc -O2 -mzcount -o zcount \
+    host-tools/toolchain-c33/tests/zcount.c
+```
+
+The test checks 8,448 results, including zero inputs. At the C level
+guard a call to `__builtin_clz` or `__builtin_ctz` if its argument can
+be zero. The hardware defines both zero results as 32.
+
 ## Layout
 
 ```text

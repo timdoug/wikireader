@@ -3564,6 +3564,8 @@ c33_option_override (void)
 {
   if (TARGET_BINARY32 && !TARGET_C33_MMU)
     error ("%<-mbinary32%> requires %<-mc33mmu%>");
+  if (TARGET_ZCOUNT && !TARGET_C33_MMU)
+    error ("%<-mzcount%> requires %<-mc33mmu%>");
 
   /* -medda32 is the default (see c33-common.cc); -msep-data needs the
      data area, so it turns that off unless it was asked for by name.  */

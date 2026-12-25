@@ -67,6 +67,10 @@ mbinary32
 Target Mask(BINARY32)
 Use the optional C33 MMU binary32 arithmetic and signed conversion instructions.
 
+mzcount
+Target Mask(ZCOUNT)
+Use the optional C33 MMU clz.w and ctz.w instructions.
+
 mlong-calls
 Target Mask(LONG_CALLS)
 Use xcall rather than scall, so callees may be anywhere in the 32-bit address space.

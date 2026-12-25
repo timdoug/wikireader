@@ -39,6 +39,13 @@
 #define TARGET_SOFT_FLOAT	1
 #define TARGET_USE_FPU		TARGET_BINARY32
 
+/* Both word instructions return 32 for zero, including when expanded
+   directly from their respective optabs.  */
+#define CLZ_DEFINED_VALUE_AT_ZERO(MODE, VALUE) \
+  (TARGET_ZCOUNT && (MODE) == SImode ? ((VALUE) = 32, 2) : 0)
+#define CTZ_DEFINED_VALUE_AT_ZERO(MODE, VALUE) \
+  CLZ_DEFINED_VALUE_AT_ZERO (MODE, VALUE)
+
 /* e3v5 hardware loop, and its 64-bit alignment option.  */
 #define TARGET_LOOP		0
 #define TARGET_8BYTE_ALIGN	0
@@ -112,6 +119,8 @@
 	  builtin_define ("__FDPIC__");		\
 	  builtin_define ("__C33_FDPIC__");	\
 	}					\
+      if (TARGET_ZCOUNT)			\
+	builtin_define ("__C33_ZCOUNT__");	\
       if (TARGET_BINARY32)			\
 	builtin_define ("__C33_BINARY32__");	\
       else					\
