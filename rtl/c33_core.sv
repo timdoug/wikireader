@@ -292,6 +292,7 @@ module c33_core #(
     reg [1:0] q_privilege [0:2];
     reg q_high_prefix [0:2], q_low_consumer [0:2], q_slot_ok [0:2];
     reg [7:0] q_indices [0:2];
+    reg [3:0] q_sources [0:2];
     // A delay slot fetched ahead of a nonsequential target contributes only
     // its first halfword, including when the cache asks us to retry it.
     reg a_single, retry_single;
@@ -1818,20 +1819,42 @@ module c33_core #(
     // load reads neither GPR, and a register-relative load reads only the
     // base register. Keep both checks on F_NONE, which also covers extended
     // LL/SC.
-    wire reads_rd = d_form[F_R_R] || d_form[F_R] || d_form[F_NONE] ||
-                    (d_form[F_R_I] && !d_op[OP_LD_W]) ||
-                    d_form[F_LRB_R] || d_form[F_LRBP_R] || d_form[F_LSPPIB_R];
-    wire reads_rs = d_form[F_R_R] || d_form[F_TO_SPECIAL] || d_form[F_NONE] ||
-                    d_form[F_R_LRB] || d_form[F_R_LRBP] || d_form[F_LRB_I] ||
-                    d_form[F_LRB_R] || d_form[F_LRBP_R];
+    function automatic [1:0] source_mask(input [15:0] word);
+        reg [OP_COUNT-1:0] op;
+        reg [FORM_COUNT-1:0] form;
+        {op, form} = decode_onehot(word);
+        source_mask[0] = form[F_R_R] || form[F_R] || form[F_NONE] ||
+                    (form[F_R_I] && !op[OP_LD_W]) ||
+                    form[F_LRB_R] || form[F_LRBP_R] || form[F_LSPPIB_R];
+        source_mask[1] = form[F_R_R] || form[F_TO_SPECIAL] || form[F_NONE] ||
+                    form[F_R_LRB] || form[F_R_LRBP] || form[F_LRB_I] ||
+                    form[F_LRB_R] || form[F_LRBP_R];
+    endfunction
+    // Select the operand mask in parallel with the instruction.
+    // A following compare or branch always uses the first mask.
+    wire [1:0] d_sources = d_aligned || move_same ? q_sources[0][3:2] :
+                           d_cross || move_cross ? q_sources[1][1:0] : q_sources[0][1:0];
+    wire reads_rd = d_sources[0];
+    wire reads_rs = d_sources[1];
+`ifdef VERILATOR
+    always @(posedge clk)
+        if (!reset && d_valid && d_sources != source_mask(d_insn))
+            $fatal(1, "source mask mismatch at %08x", d_pc);
+`endif
     wire depends_on_load = x_valid && loads_register &&
                     ((reads_rd && rd == d_indices[3:0]) || (reads_rs && rd == d_indices[7:4]));
     // CMP writes only flags. Take either or both operands directly
     // from the load, with the same extension as a register read.
     // Exclude extended register forms with a different left input.
     wire overlap_compare = PAIR_COMPARE && ext_mode && WIDE_FETCH && depends_on_load &&
-                           d_op[OP_CMP] && !d_lhs_b && !d_second && !d_slot &&
-                           xs == X_RUN && x_cls == C_MEM;
+                           !d_slot && xs == X_RUN && x_cls == C_MEM &&
+                           d_ext_count == 0 && compare_op(primary) &&
+                           (other[15:13] == 0 || !(q_two[0] || q_two[1]));
+`ifdef VERILATOR
+    always @(posedge clk)
+        if (!reset && d_valid && overlap_compare && (!d_op[OP_CMP] || d_lhs_b || d_second))
+            $fatal(1, "invalid bypass at %08x %04x %04x %b %b %b", d_pc, primary, other, d_op[OP_CMP],d_lhs_b,d_second);
+`endif
     wire load_use = depends_on_load && !overlap_compare;
     always @(posedge clk) begin
         if (d_advance) begin
@@ -1938,10 +1961,13 @@ module c33_core #(
     wire [31:0] early_addr;
     wire early_valid;
     if (EARLY_TARGET) begin : targets
-        (* ram_style = "distributed" *) reg [40:0] entries [0:2047];
+        // A block RAM holds the addresses. Register the tag in
+        // distributed RAM alongside it to leave time for validation.
+        (* ram_style = "block" *) reg [30:0] destinations [0:2047];
+        (* ram_style = "distributed" *) reg [9:0] tags [0:2047];
         integer k;
         initial for (k = 0; k < 2048; k = k + 1)
-            entries[k] = 0;
+            tags[k] = 0;
         wire [19:1] lookup = d_valid ? d_pc[19:1] : pc_a[19:1];
         wire [10:0] index = {lookup[11] ^ d_valid, lookup[10:1]};
         wire [8:0] tag = {lookup[19:12], d_valid};
@@ -1950,7 +1976,7 @@ module c33_core #(
         reg [40:0] entry, entry_q;
         reg update, prev_valid, lookup_valid;
         always @(posedge clk) begin
-            entry <= entries[index];
+            entry <= {tags[index], destinations[index]};
             lookup_index <= index;
             lookup_tag <= tag;
             lookup_valid <= !reset && (d_valid || a_valid);
@@ -1960,8 +1986,10 @@ module c33_core #(
             update <= !reset && prev_valid && d_act && (d_direct || cross_branch) && accept_early;
             index_q <= prev_index;
             entry_q <= {d_pred_taken, prev_tag, d_goal[31:1]};
-            if (update)
-                entries[index_q] <= entry_q;
+            if (update) begin
+                tags[index_q] <= entry_q[40:31];
+                destinations[index_q] <= entry_q[30:0];
+            end
         end
         assign early_valid = lookup_valid && entry[40] && entry[39:31] == lookup_tag;
         assign early_addr = {entry[30:0], 1'b0};
@@ -2059,6 +2087,7 @@ module c33_core #(
                            PAIR_COMPARE && cmp_lo && pc_a[1],
                            PAIR_COMPARE && cmp_lo && test_hi,
                            prefix_lo && !i_fault ? {consumer_hi, prefix_hi} : 2'b00};
+    wire [3:0] fetched_sources = {source_mask(fetched_upper[15:0]), source_mask(fetched_word[15:0])};
     wire [7:0] indices = prefix_lo ? i_upper[7:0] : i_rdata[7:0];
     function automatic [2:0] predict_bits(input [15:0] word);
         predict_bits = {word[15:13] == 3'b000 && word[12:11] != 2'b00,
@@ -2072,21 +2101,28 @@ module c33_core #(
         // recent outcomes into the PC (gshare). A chooser learns
         // which prediction to trust when the two disagree. Both
         // counters predict disagreement with the displacement sign.
-        (* ram_style = "distributed" *) reg [3:0] even [0:4095], odd [0:4095];
-        (* ram_style = "distributed" *) reg [1:0] g_even [0:4095], g_odd [0:4095];
-        reg [9:0] past, pattern;
+        // Read the four counters in parallel with the instruction
+        // word. Every valid pc_a is the previous cycle's i_addr.
+        localparam BIAS_BITS = 14, PATH_BITS = 14;
+        (* ram_style = "block" *) reg [3:0] even [0:(1<<BIAS_BITS)-1], odd [0:(1<<BIAS_BITS)-1];
+        (* ram_style = "block" *) reg [1:0] g_even [0:(1<<PATH_BITS)-1], g_odd [0:(1<<PATH_BITS)-1];
+        reg [9:0] past, pattern, fetched_past;
         integer k;
-        initial for (k = 0; k < 4096; k = k + 1) begin
-            even[k] = 4'b0101;
-            odd[k] = 4'b0101;
-            g_even[k] = 2'd1;
-            g_odd[k] = 2'd1;
+        initial begin
+            for (k = 0; k < (1<<BIAS_BITS); k = k + 1) begin
+                even[k] = 4'b0101;
+                odd[k] = 4'b0101;
+            end
+            for (k = 0; k < (1<<PATH_BITS); k = k + 1) begin
+                g_even[k] = 2'd1;
+                g_odd[k] = 2'd1;
+            end
         end
-        function automatic [11:0] bias_index(input [31:0] addr);
-            bias_index = addr[13:2] ^ addr[25:14];
+        function automatic [BIAS_BITS-1:0] bias_index(input [31:0] addr);
+            bias_index = addr[2 +: BIAS_BITS] ^ addr[2+BIAS_BITS +: BIAS_BITS];
         endfunction
-        function automatic [11:0] path_index(input [31:0] addr, input [9:0] path);
-            path_index = addr[13:2] ^ addr[26:15] ^ {path, 2'b0};
+        function automatic [PATH_BITS-1:0] path_index(input [31:0] addr, input [9:0] path);
+            path_index = addr[2 +: PATH_BITS] ^ addr[3+PATH_BITS +: PATH_BITS] ^ {path, 4'b0};
         endfunction
         function automatic [6:0] predict(input [3:0] bias, input [1:0] global_count);
             predict = {bias[3] ? global_count[1] : bias[1], global_count, bias};
@@ -2096,17 +2132,26 @@ module c33_core #(
                          (count == 0 ? 2'd0 : count - 2'd1);
         endfunction
 
-        wire [11:0] bias = bias_index(pc_a);
-        wire [11:0] path = path_index(pc_a, past);
-        assign fetched_history = {past, predict(odd[bias], g_odd[path]),
-                                        predict(even[bias], g_even[path])};
+        wire [BIAS_BITS-1:0] bias = bias_index(i_addr);
+        wire [PATH_BITS-1:0] path = path_index(i_addr, past);
+        reg [3:0] bias_odd, bias_even;
+        reg [1:0] path_odd, path_even;
+        always @(posedge clk) begin
+            fetched_past <= past;
+            bias_odd <= odd[bias];
+            bias_even <= even[bias];
+            path_odd <= g_odd[path];
+            path_even <= g_even[path];
+        end
+        assign fetched_history = {fetched_past, predict(bias_odd, path_odd),
+                                                predict(bias_even, path_even)};
         // Train at the same indices the fetch used, even if older
         // branches have retired since. A read/write collision can
         // only change a prediction.
         reg [5:0] state_q;
         reg backward, update;
-        reg [13:1] index_q;
-        reg [11:0] path_q;
+        reg [BIAS_BITS+1:1] index_q;
+        reg [PATH_BITS-1:0] path_q;
         // Precompute both updates. A load-dependent compare may
         // resolve one clock after it retires, reversing the training
         // decision. Correct the newest history bit on the same edge
@@ -2138,11 +2183,11 @@ module c33_core #(
             next_q <= trained(state_q, branch_taken != backward);
             opposite_q <= trained(state_q, branch_taken == backward);
             if (update && index_q[1]) begin
-                odd[index_q[13:2]] <= result[3:0];
+                odd[index_q[BIAS_BITS+1:2]] <= result[3:0];
                 g_odd[path_q] <= result[5:4];
             end
             if (update && !index_q[1]) begin
-                even[index_q[13:2]] <= result[3:0];
+                even[index_q[BIAS_BITS+1:2]] <= result[3:0];
                 g_even[path_q] <= result[5:4];
             end
         end
@@ -2226,6 +2271,7 @@ module c33_core #(
                 q_history[i] <= keep_next[i+1] ? q_history[i+1] : fetched_history;
                 q_pc[i] <= keep_next[i+1] ? q_pc[i+1] : pc_a;
                 q_insn[i] <= keep_next[i+1] ? q_insn[i+1] : fetched_word;
+                q_sources[i] <= keep_next[i+1] ? q_sources[i+1] : fetched_sources;
                 q_indices[i] <= keep_next[i+1] ? q_indices[i+1] : indices;
                 q_eligible[i] <= keep_next[i+1] ? q_eligible[i+1] : eligible;
                 q_high_prefix[i] <= keep_next[i+1] ? q_high_prefix[i+1] : high_prefix;
@@ -2241,6 +2287,7 @@ module c33_core #(
             q_history[2] <= fetched_history;
             q_insn[2] <= fetched_word;
             q_upper[2] <= fetched_upper;
+            q_sources[2] <= fetched_sources;
             q_indices[2] <= indices;
             q_eligible[2] <= eligible;
             q_high_prefix[2] <= high_prefix;
@@ -2254,6 +2301,7 @@ module c33_core #(
             q_privilege[0] <= slot_permissions(q_upper[0][15:0]);
             q_branch[0] <= predict_bits(q_upper[0][15:0]);
             q_indices[0] <= q_upper[0][7:0];
+            q_sources[0][1:0] <= q_sources[0][3:2];
             q_high_prefix[0] <= q_upper[0][15:13] == 3'b110;
             q_eligible[0][3] <= PAIR_COMPARE && compare_op(q_upper[0][15:0]);
         end else if (d_consume && take_next && !(replace_tail && !keep_slot)) begin
@@ -2262,6 +2310,7 @@ module c33_core #(
             q_privilege[0] <= slot_permissions(q_upper[1][15:0]);
             q_branch[0] <= predict_bits(q_upper[1][15:0]);
             q_indices[0] <= q_upper[1][7:0];
+            q_sources[0][1:0] <= q_sources[1][3:2];
             q_high_prefix[0] <= q_upper[1][15:13] == 3'b110;
             q_eligible[0][3] <= PAIR_COMPARE && compare_op(q_upper[1][15:0]);
         end
