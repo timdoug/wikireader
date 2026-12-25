@@ -125,7 +125,7 @@ module kv260_c33_linux #(
     input  wire [1:0]           g_axi_arburst,
     input  wire                 g_axi_arvalid,
     output reg                  g_axi_arready,
-    output reg  [127:0]         g_axi_rdata,
+    output wire [127:0]         g_axi_rdata,
     output wire [1:0]           g_axi_rresp,
     output wire                 g_axi_rlast,
     output wire                 g_axi_rvalid,
@@ -406,7 +406,10 @@ module kv260_c33_linux #(
     reg [31:0] queued_wdata;
     wire dispatch = queued && !fwd_busy && !fwd_hold && !pend;
     wire window_outstanding = (pend && pend_window) || (queued && queued_window);
-    assign w_grant = w_valid && !window_outstanding && !dispatch;
+    // Queue the next window access on the previous reply edge.
+    // A forwarded request must leave the queue first. p_accept
+    // still waits for the previous request to complete.
+    assign w_grant = w_valid && !(queued && queued_window) && !dispatch;
     wire p_req = w_grant || (d_req && !window_outstanding && !queued);
     always @* begin
         p_write = w_grant ? w_write : d_write;
@@ -624,41 +627,84 @@ module kv260_c33_linux #(
             default: burst_mask = 0;
         endcase
     endfunction
-    reg g_issue, g_bad_last;
-    assign g_axi_bresp = {g_bad_last, 1'b0};
+    // The burst uses one direction at a time. Share the FIFO pointers
+    // and beat counts. g_left tracks cache requests, g_bus_left tracks
+    // W or R handshakes. Both count down from LEN to zero.
+    reg [7:0] g_bus_left;
+    reg g_bad_last, g_complete;
+    reg [1:0] g_get, g_put, g_used;
+    reg [127:0] g_wbeats [0:3], g_rbeats [0:3];
+    reg [15:0] g_lanes [0:3];
+    reg [3:0] g_enabled;
+    wire g_empty = g_put == g_get;
+    wire g_reading = g_state == G_READ_WAIT || g_state == G_READ_SEND;
+    // Reserve space when issuing a read, including the request in
+    // flight. Keep one entry free so equal pointers always mean empty.
+    // Neither PS backpressure nor the cache hit path crosses the FIFO.
+    assign g_axi_rvalid = g_reading && !g_empty;
+    assign g_axi_rdata = g_rbeats[g_get];
+    assign g_axi_rlast = g_bus_left == 0;
     assign g_axi_rresp = 2'b00;
-    assign g_axi_rvalid = g_state == G_READ_SEND;
-    assign g_axi_rlast = g_left == 0;
+    assign g_axi_wready = g_state == G_WRITE && !g_complete && !(&g_used);
     assign g_axi_bvalid = g_state == G_RESP;
-    // A write with every lane masked out finishes without a request.
-    // Sample the following beat on the edge completing the current one.
-    // A window write either uses the external store port or takes
-    // the unmapped I/O response. Keep load tag comparison off WREADY.
-    wire g_done = (pend_window && (ext_store_ready || io_ready)) || !(|g_strb);
-`ifdef VERILATOR
-    always @(posedge clk)
-        if (!fabric_reset && g_state == G_WRITE_WAIT && |g_strb && g_done != window_ready)
-            $fatal(1, "window write completion mismatch at %08x", g_addr);
-`endif
-    assign g_axi_wready = g_state == G_WRITE ||
-                          (g_state == G_WRITE_WAIT && g_done && g_left != 0);
-    assign w_valid = g_issue;
-    assign w_write = g_state == G_WRITE_WAIT;
+    assign g_axi_bresp = {g_bad_last, 1'b0};
+
+    assign w_write = g_state == G_WRITE;
     assign w_addr = RAM_BASE + {g_addr[31:4], 4'b0};
+    assign w_valid = (g_state == G_READ_WAIT && !(&g_used)) ||
+                     (w_write && !g_empty && g_enabled[g_get]);
+    wire g_accept = p_accept && w_grant;
+    wire g_skip = w_write && !g_empty && !g_enabled[g_get];
+    wire g_advance = g_accept || g_skip;
+    wire g_push = g_axi_wready && g_axi_wvalid;
+    wire g_pop = g_axi_rvalid && g_axi_rready;
+    wire g_arrival = g_reading && window_ready;
+    wire g_reserve = g_push || (g_accept && !w_write);
+    wire g_release = g_pop || (g_advance && w_write);
+
     always @(posedge clk) begin
+        if (g_push) begin
+            g_wbeats[g_put] <= g_axi_wdata;
+            g_lanes[g_put] <= g_axi_wstrb;
+            g_enabled[g_put] <= |g_axi_wstrb;
+        end
+        // The cache uses the payload on its response edge. A skipped
+        // beat never overwrites a previous store waiting for a miss.
+        if (g_accept && w_write) begin
+            g_wdata <= g_wbeats[g_get];
+            g_strb <= g_lanes[g_get];
+        end
+        if (g_arrival)
+            g_rbeats[g_put] <= ext_d_ready ? window_result : 0;
+
         g_axi_awready <= 0;
         g_axi_arready <= 0;
         if (fabric_reset) begin
             g_state <= G_IDLE;
-            g_issue <= 0;
+            g_get <= 0;
+            g_put <= 0;
+            g_used <= 0;
         end else begin
-            if (p_accept && w_grant)
-                g_issue <= 0;
+            if (g_push || g_arrival)
+                g_put <= g_put + 2'd1;
+            if (g_release)
+                g_get <= g_get + 2'd1;
+            if (g_reserve != g_release)
+                g_used <= g_reserve ? g_used + 2'd1 : g_used - 2'd1;
+            if (g_push || g_pop)
+                g_bus_left <= g_bus_left - 1'b1;
+            if (g_push) begin
+                g_complete <= g_bus_left == 0;
+                if (g_axi_wlast != (g_bus_left == 0))
+                    g_bad_last <= 1;
+            end
             case (g_state)
                 G_IDLE: if (g_axi_awvalid) begin
                     g_axi_awready <= 1;
                     g_addr <= g_axi_awaddr;
                     g_bad_last <= 0;
+                    g_complete <= 0;
+                    g_bus_left <= g_axi_awlen;
                     g_left <= g_axi_awlen;
                     g_stride <= 5'd1 << g_axi_awsize;
                     g_mask <= burst_mask(g_axi_awburst, g_axi_awlen, g_axi_awsize);
@@ -666,48 +712,40 @@ module kv260_c33_linux #(
                 end else if (g_axi_arvalid) begin
                     g_axi_arready <= 1;
                     g_addr <= g_axi_araddr;
+                    g_bus_left <= g_axi_arlen;
                     g_left <= g_axi_arlen;
                     g_stride <= 5'd1 << g_axi_arsize;
                     g_mask <= burst_mask(g_axi_arburst, g_axi_arlen, g_axi_arsize);
                     g_state <= G_READ_WAIT;
-                    g_issue <= 1;
                 end
-                G_WRITE, G_WRITE_WAIT: begin
-                    if (g_state == G_WRITE_WAIT && g_done) begin
-                        g_state <= g_left == 0 ? G_RESP : G_WRITE;
-                        if (g_left != 0) begin
-                            g_left <= g_left - 1'b1;
-                            g_addr[11:0] <= g_next;
-                        end
-                    end
-                    if (g_axi_wvalid && g_axi_wready) begin
-                        g_wdata <= g_axi_wdata;
-                        g_strb <= g_axi_wstrb;
-                        g_issue <= |g_axi_wstrb;
-                        g_state <= G_WRITE_WAIT;
-                        if (g_axi_wlast != (g_left == (g_state == G_WRITE_WAIT ? 1 : 0)))
-                            g_bad_last <= 1;
-                    end
-                end
-                G_RESP: if (g_axi_bready) g_state <= G_IDLE;
-                G_READ_WAIT: if (window_ready) begin
-                    g_axi_rdata <= ext_d_ready ? window_result : 0;
-                    g_state <= G_READ_SEND;
-                end
-                G_READ_SEND: if (g_axi_rready) begin
+                G_WRITE, G_READ_WAIT: if (g_advance) begin
                     if (g_left == 0)
-                        g_state <= G_IDLE;
+                        g_state <= w_write ? G_WRITE_WAIT : G_READ_SEND;
                     else begin
                         g_left <= g_left - 1'b1;
                         g_addr[11:0] <= g_next;
-                        g_issue <= 1;
-                        g_state <= G_READ_WAIT;
                     end
                 end
+                G_WRITE_WAIT: if (!window_outstanding || window_ready)
+                    g_state <= G_RESP;
+                G_RESP: if (g_axi_bready) g_state <= G_IDLE;
+                G_READ_SEND: if (g_pop && g_axi_rlast)
+                    g_state <= G_IDLE;
                 default: g_state <= G_IDLE;
             endcase
         end
     end
+
+`ifdef VERILATOR
+    wire [1:0] g_occupancy = g_put - g_get;
+    always @(posedge clk)
+        if (!fabric_reset && ((g_reserve && &g_used) || (g_release && g_used == 0) ||
+            g_occupancy != g_used - {1'b0, g_reading && window_outstanding} ||
+            (g_arrival && g_get == g_put + 2'd1) ||
+            (g_pop && g_axi_rlast && g_used != 1) ||
+            (g_state == G_IDLE && (g_used != 0 || !g_empty || window_outstanding))))
+            $fatal(1, "bad window queue at %08x", g_addr);
+`endif
 
     // ------------------------------------------------------------------
     // Interrupt lines from the ARM: a cause flag is set on a rising edge.

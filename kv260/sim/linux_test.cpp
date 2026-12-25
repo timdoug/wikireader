@@ -1046,6 +1046,74 @@ struct Sim {
         return true;
     }
 
+    // The first pass brings the whole page into L1. Keep
+    // changing all lanes so a duplicated response can't pass.
+    bool test_window_pipeline()
+    {
+        constexpr unsigned n = 256;
+        constexpr uint32_t address = 0x16b0000;
+        Beat src[n], dst[n];
+        for (unsigned i = 0; i < n; i++)
+            for (unsigned j = 0; j < 16; j++)
+                src[i].put(j, (i * 13) ^ j);
+        window_write_burst(address, src, n);
+        window_read_burst(address, dst, n);
+        for (unsigned i = 0; i < n; i++)
+            for (auto &w : src[i].word)
+                w = ~w;
+        uint64_t start = clocks;
+        window_write_burst(address, src, n);
+        unsigned writes = clocks - start;
+        start = clocks;
+        window_read_burst(address, dst, n);
+        unsigned reads = clocks - start;
+        std::printf("Window, %u full beats in %u write clocks and %u read clocks\n", n, writes, reads);
+        for (unsigned i = 0; i < n; i++) {
+            if (std::memcmp(src[i].word, dst[i].word, sizeof src[i].word)) {
+                std::fprintf(stderr, "window stream mismatch at beat %u\n", i);
+                return false;
+            }
+        }
+        // Include the address, initial latency and final response.
+        // A bubble per beat would roughly double either total.
+        if (writes > n + 6 || reads > n + 6) {
+            std::fprintf(stderr, "window failed to sustain a beat per clock\n");
+            return false;
+        }
+
+        // Mix full, masked and narrow beats. Exercise the ends of both
+        // queues, including a masked final beat with a store in flight.
+        static constexpr unsigned lengths[] = {1, 2, 3, 7, 17, 255, 256};
+        constexpr std::array<uint16_t, 7> masks = {0, 0xffff, 0x8001, 0, 0, 0x55aa, 0xff00};
+        uint8_t expected[n * 16], actual[n * 16];
+        for (unsigned i = 0; i < sizeof expected; ++i)
+            expected[i] = src[i / 16].get(i % 16);
+        for (unsigned len : lengths) {
+            for (unsigned phase = 0; phase <= masks.size(); ++phase) {
+                Beat changes[n];
+                for (unsigned i = 0; i < len; ++i) {
+                    unsigned mask = phase == masks.size() ? 0 : masks[(i + phase) % masks.size()];
+                    for (unsigned j = 0; j < 16; ++j) {
+                        uint8_t &b = expected[i * 16 + j];
+                        uint8_t value = b ^ uint8_t(2 * i + 1);
+                        changes[i].put(j, value);
+                        if (mask & (1u << j))
+                            b = value;
+                    }
+                    changes[i].strobe = mask;
+                }
+                window_write_burst(address, changes, len);
+                window_read(address, actual, sizeof actual);
+                if (std::memcmp(expected, actual, sizeof expected)) {
+                    std::fprintf(stderr, "window mask mismatch for %u beats, phase %u\n",
+                                 len, phase);
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
     bool test_partial_lines()
     {
         uint8_t expected[4144], actual[sizeof expected];
@@ -1255,7 +1323,8 @@ struct Sim {
                 }
             }
         }
-        if (!test_descending(0x1000f80u) || !test_stream(0x1210000, false) ||
+        if (!test_window_pipeline() || !test_descending(0x1000f80u) ||
+            !test_stream(0x1210000, false) ||
             !test_stream(0x1211000, true) || !test_stream_writes(0x1212000) ||
             !test_stream_odd(0x1216000) || !test_stream_writes(0x1217000, true))
             return 1;

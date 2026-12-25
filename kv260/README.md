@@ -2503,6 +2503,20 @@ writes select byte lanes in that line. The window leaves a pending
 the ARM stalls. The [virtio block test](../linux/musl/bench/README.md#virtio-block-io)
 measures the change in Verilator.
 
+The RAM window can start the next access as the previous one completes.
+It buffers incoming write beats and reserves room for read replies
+before issuing them. If the ARM pauses a read, the FIFO holds the data
+and `RLAST` stays with the same beat. Masked writes advance the burst
+address without touching the cache. The write response waits for the
+final store to finish.
+
+`make -C kv260 test-window` times a 4 KiB page already in L1 with both
+linear and scattered RAM. In Verilator, a 256-beat burst went from
+516 to 261 clocks for writes and from 769 to 259 for reads, including
+address and response handshakes. This measures the fabric with the
+AXI initiator ready every clock. The board rates below also include
+the ARM, the interconnect and cache misses.
+
 With both AXI4 targets on the same crossbar and a 128 KiB L1, the two
 185 MHz Vivado builds gave these post-route results. The 32-bit version
 used a shared width converter. Both builds used the same C33 core and MMU.
