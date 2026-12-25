@@ -3,6 +3,7 @@
 #   make -C kv260 fabric-test CARD=card.img     boot a card in Verilator
 #   make -C kv260 rtl-cpu                       wremu-kv260 on the RTL core
 #   make -C kv260 linux-test                    the C33 Linux machine in Verilator
+#   make -C kv260 test-smp                      the four-core C33 cluster
 #   make -C kv260 fpga                          Vivado build in the VM
 #   make -C kv260 fpga-linux                    the C33 Linux machine's build
 #
@@ -16,6 +17,7 @@ VVP ?= vvp
 VERILATOR_JOBS ?= 4
 CROSS_COMPILE ?= $(abspath ../host-tools/toolchain-c33/work/install/bin)/c33-epson-elf-
 FLASH ?= $(abspath ../samo-lib/mbr/flash.rom)
+LINUX_CORES ?= $(if $(filter test-smp,$(MAKECMDGOALS)),4,1)
 # Keep explicit overrides of the common settings. The Linux machine
 # otherwise has its own matched Verilator and Vivado defaults.
 ifndef LINUX_CLOCK_HZ
@@ -24,7 +26,6 @@ endif
 ifndef LINUX_CACHE_INDEX_BITS
 LINUX_CACHE_INDEX_BITS := $(if $(CACHE_INDEX_BITS),$(CACHE_INDEX_BITS),13)
 endif
-LINUX_CORES ?= 1
 SMP_I_BITS ?= 11
 SMP_D_BITS ?= 10
 CACHE_INDEX_BITS ?= 12
@@ -202,9 +203,13 @@ $(BUILD)/smp.elf: sim/smp.s | $(BUILD)
 $(BUILD)/smp-fetch: rtl/kv260_smp.sv sim/smp_fetch.sv | $(BUILD)
 	$(IVERILOG) -g2012 -s smp_fetch -o $@ $^
 
+$(BUILD)/smp-data: rtl/kv260_smp.sv sim/smp_data.sv | $(BUILD)
+	$(IVERILOG) -g2012 -s smp_data -o $@ $^
+
 .PHONY: test-smp
-test-smp: $(LINUX_TEST) $(BUILD)/smp.elf $(BUILD)/smp-fetch $(LINUX_DTB)
+test-smp: $(LINUX_TEST) $(BUILD)/smp.elf $(BUILD)/smp-fetch $(BUILD)/smp-data $(LINUX_DTB)
 	$(VVP) $(BUILD)/smp-fetch
+	$(VVP) $(BUILD)/smp-data
 	$(LINUX_TEST) -x -m 256 -k $(BUILD)/smp.elf -d $(LINUX_DTB) -n 300000
 
 $(BUILD)/window-copy-test: sim/window_copy_test.c arm/c33-window.h | $(BUILD)
