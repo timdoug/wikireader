@@ -125,6 +125,42 @@ _start:
 	ld.w	%r4,1
 	wsr	MMUCR, 4
 
+	/* Warm an unconditional branch, change its target and finally
+	   replace it with a nop. Fetch must verify both the address and
+	   the transfer before using an anticipated response. */
+	xld.w	%r5,pred_jump
+	ld.w	%r7,7
+	ld.w	%r8,0
+	.balign	4
+pred_loop:
+	add	%r8,1
+	nop
+	nop
+	nop
+pred_jump:
+	jp	pred_old
+	add	%r8,2
+	jp	pred_done
+pred_old:
+	sub	%r7,1
+	jrne	pred_loop
+	xld.w	%r6,pred_word
+	ld.uh	%r6,[%r6]
+	ld.h	[%r5],%r6
+	fence
+	ld.w	%r7,7
+	jp	pred_loop
+pred_new:
+	sub	%r7,1
+	jrne	pred_loop
+	ld.w	%r6,0
+	ld.h	[%r5],%r6
+	fence
+	jp	pred_loop
+pred_word:
+	.short	0x1e00 + (pred_new - pred_jump) / 2
+pred_done:
+
 	/* Values the address-space tests read. */
 	set	UPA(PG_DATA), 0x11111111
 	set	UPA(PG_DATA4), 0x44444444

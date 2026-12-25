@@ -34,7 +34,7 @@
 //   second-level cache differ.
 //   The console is stdin and stdout. LINUX_TEST_PROGRESS=N prints the
 //   clock count and the last retired PC every N clocks on stderr.
-//   LINUX_TEST_PROFILE=FILE records cumulative CPU, TLB and L2 counters
+//   LINUX_TEST_PROFILE=FILE records cumulative CPU, prediction, TLB and L2 counters
 //   after each console line as tab-separated values.
 //   LINUX_TEST_PC=FILE counts retired instructions by virtual PC between
 //   the same consecutive console lines.
@@ -88,6 +88,7 @@ struct Profile {
     FILE *file = nullptr, *pc_file = nullptr;
     std::map<uint32_t, Count> pcs;
     Count clocks = 0, retired = 0, paired = 0, walks = 0, walking = 0, d_refills = 0, i_refills = 0;
+    Count early = 0, used = 0, stale = 0, targets = 0;
     std::array<Count, 12> steps{};
     std::string line;
 
@@ -116,13 +117,19 @@ struct Profile {
             return;
         std::fputs("clocks\tretired\tpaired\trun\tstack\tjump\tarithmetic\tsequence\tmemory\tport"
                    "\tredirect\tload_use\tredirect_empty\tfetch_empty\tsleep\twalks\twalking"
-                   "\td_refills\ti_refills\tl2_reads\tl2_writes\tl2_misses\tl2_writebacks\tconsole\n", file);
+                   "\td_refills\ti_refills\tl2_reads\tl2_writes\tl2_misses\tl2_writebacks"
+                   "\tearly_sent\tearly_used\tearly_stale\tdecode_targets\tconsole\n", file);
     }
 
     void before(const Vkv260_c33_linux___024root &r)
     {
         ++clocks;
         ++steps[r.kv260_c33_linux__DOT__core__DOT__profile_step];
+        unsigned target = r.kv260_c33_linux__DOT__core__DOT__profile_target;
+        early += target & 1;
+        used += (target >> 1) & 1;
+        stale += (target >> 2) & 1;
+        targets += (target >> 3) & 1;
         unsigned tlb = r.kv260_c33_linux__DOT__mmu__DOT__profile_tlb;
         walks += tlb & 1;
         walking += (tlb >> 1) & 1;
@@ -143,10 +150,11 @@ struct Profile {
         std::fprintf(file, "%llu\t%llu\t%llu", clocks, retired, paired);
         for (auto n : steps)
             std::fprintf(file, "\t%llu", n);
-        std::fprintf(file, "\t%llu\t%llu\t%llu\t%llu\t%u\t%u\t%u\t%u\t%s\n",
+        std::fprintf(file, "\t%llu\t%llu\t%llu\t%llu\t%u\t%u\t%u\t%u\t%llu\t%llu\t%llu\t%llu\t%s\n",
                      walks, walking, d_refills, i_refills,
                      r.kv260_c33_linux__DOT__l2_reads, r.kv260_c33_linux__DOT__l2_writes,
-                     r.kv260_c33_linux__DOT__l2_misses, r.kv260_c33_linux__DOT__l2_writebacks, label);
+                     r.kv260_c33_linux__DOT__l2_misses, r.kv260_c33_linux__DOT__l2_writebacks,
+                     early, used, stale, targets, label);
         std::fflush(file);
     }
 

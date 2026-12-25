@@ -48,6 +48,27 @@ the queue, and only a resolved conditional branch trains the table.
 Aliasing and concurrent reads of an old value can cost a redirect.
 Execute still determines the outcome.
 
+`EARLY_TARGET=1` lets the KV260 request a likely target a clock before
+the branch reaches decode. A 2,048-entry table in block RAM remembers
+where decode redirected two cycles after a given PC. If decode was
+empty, the lookup uses the fetch PC instead. The synchronous read
+takes one cycle and the speculative instruction fetch takes another.
+The normal direction predictor still chooses the path in decode.
+
+The request leaves the sequential PC intact. Decode can keep the
+response only for an undelayed transfer to exactly that virtual
+address. A different target retries through the normal miss path.
+If decode wants to continue sequentially, the core discards the
+response, including any fetch fault. The MMU checks the current
+mapping and permissions on every request. The table holds addresses
+only, so changing instructions doesn't require flushing it.
+
+The KV260 simulator's `LINUX_TEST_PROFILE` reports speculative
+requests (`early_sent`), accepted responses (`early_used`), wrong
+addresses that required a retry (`early_stale`), and all undelayed
+targets requested by decode (`decode_targets`). A stalled branch
+can hide a fetch cycle, so use elapsed clocks to measure the gain.
+
 With `PAIR_COMPARE=1`, the extended wide-fetch core can issue a
 register or signed six-bit immediate `cmp` together with `jreq`, `jrne`,
 `jreq.d` or `jrne.d`. It tests equality alongside the subtract that updates

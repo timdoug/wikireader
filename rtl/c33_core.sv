@@ -12,6 +12,8 @@ module c33_core #(
     parameter WIDE_FETCH = 0,
     // Learn which conditional branches usually disagree with their sign.
     parameter BRANCH_HISTORY = 0,
+    // Request the predicted target one cycle ahead of decode.
+    parameter EARLY_TARGET = 0,
     // Pair equality branches with their compare on the extended core.
     parameter PAIR_COMPARE = 0,
     // Consume a register move with an ALU operation on its result.
@@ -223,6 +225,8 @@ module c33_core #(
     // result never steers the address in the cycle it arrives.
     reg [31:0] pc_a, pc_n, pc_nn;
     reg a_valid, nn_valid, fe_wait;
+    reg a_target;
+    reg [31:0] target_next;
     reg [2:0] q_valid;
     reg [31:0] q_pc [0:2];
     // Each queued word carries two predecoded bits, call and return, and
@@ -1568,18 +1572,70 @@ module c33_core #(
     wire slot_queued = q_valid[1] || (WIDE_FETCH && q_two[0] && !d_cmp);
     // The target follows the delay slot. Issue it once the slot is queued
     // or in flight, and otherwise make it the successor of the slot.
-    wire d_issue_target = d_take && (!d_delayed || slot_queued || a_valid);
-    wire d_defer_target = d_take && d_delayed && !slot_queued && !a_valid;
+    wire a_linear = a_valid && !a_target;
+    wire d_issue_target = d_take && (!d_delayed || slot_queued || a_linear);
+    wire d_defer_target = d_take && d_delayed && !slot_queued && !a_linear;
     wire d_stop = d_act && d_register_transfer;
-    wire squash_response = take_exc || x_redir || d_stop || (d_take && (!d_delayed || slot_queued));
-    wire response_ok = a_valid && i_ready && !squash_response;
-    wire response_failed = a_valid && !i_ready && !squash_response;
+    // A speculative fetch can stand in for a decode redirect only if
+    // decode requests the very same address. A stale target (including
+    // after a context switch or code modification) and its fault are
+    // both discarded. pc_n still holds the sequential restart address.
+    wire use_target = EARLY_TARGET && a_target && !d_delayed;
+    wire target_match = d_goal == pc_a;
+    wire squash_response = take_exc || x_redir || d_stop ||
+                           (a_target ? !(d_take && use_target) : d_take && (!d_delayed || slot_queued));
+    wire response_ready = i_ready && (!a_target || target_match);
+    wire response_ok = a_valid && response_ready && !squash_response;
+    wire response_failed = a_valid && !response_ready && !squash_response;
     wire [1:0] q_count = {1'b0, q_valid[0]} + {1'b0, q_valid[1]} + {1'b0, q_valid[2]};
-    wire fe_room = {1'b0, q_count} + {2'b0, a_valid} <= 3'd2;
+    wire fe_room = {1'b0, q_count} + {2'b0, a_linear} <= 3'd2;
+
+    // Predict two cycles ahead. A synchronous read keeps the table
+    // in block RAM. The first cycle looks up a candidate by the
+    // current decode PC (or the in-flight address during a bubble).
+    // The next can issue the fetch. Decode verifies it one cycle later.
+    wire [31:0] early_addr;
+    wire early_valid;
+    if (EARLY_TARGET) begin : targets
+        (* ram_style = "block" *) reg [40:0] entries [0:2047];
+        integer k;
+        initial for (k = 0; k < 2048; k = k + 1)
+            entries[k] = 0;
+        wire [19:1] lookup = d_valid ? d_pc[19:1] : pc_a[19:1];
+        wire [10:0] index = {lookup[11] ^ d_valid, lookup[10:1]};
+        wire [8:0] tag = {lookup[19:12], d_valid};
+        reg [10:0] lookup_index, prev_index, index_q;
+        reg [8:0] lookup_tag, prev_tag;
+        reg [40:0] entry, entry_q;
+        reg update, prev_valid, lookup_valid;
+        always @(posedge clk) begin
+            entry <= entries[index];
+            lookup_index <= index;
+            lookup_tag <= tag;
+            lookup_valid <= !reset && (d_valid || a_valid);
+            prev_valid <= lookup_valid && !a_target;
+            prev_index <= lookup_index;
+            prev_tag <= lookup_tag;
+            update <= !reset && prev_valid && d_act && d_direct && !d_delayed;
+            index_q <= prev_index;
+            entry_q <= {d_pred_taken, prev_tag, d_target[31:1]};
+            if (update)
+                entries[index_q] <= entry_q;
+        end
+        assign early_valid = lookup_valid && entry[40] && entry[39:31] == lookup_tag;
+        assign early_addr = {entry[30:0], 1'b0};
+    end else begin : no_targets
+        assign early_valid = 0;
+        assign early_addr = 0;
+    end
+    wire early_try = early_valid && !a_target && !nn_valid && !a_single &&
+                     (q_two[0] || q_valid[1] || a_valid) && !(d_valid && !q0_done && d_pred_taken);
+    wire early_issue = early_try && !x_redir;
     // The address is unused in a cycle that takes an exception.
-    wire d_issue_select = d_valid && !q0_done && d_pred_taken && (!d_delayed || slot_queued || a_valid);
+    wire d_issue_select = d_valid && !q0_done && d_pred_taken && (!d_delayed || slot_queued || a_linear);
     assign i_addr = (run_select || jump_redir || slot_prefix_select) ? x_redir_target :
-                    d_issue_select ? d_goal : pc_n;
+                    d_issue_select ? (use_target ? target_next : d_goal) :
+                    early_try ? early_addr : pc_n;
     // Index the fetch micro-TLB before a branch target has carried
     // into its page number. Short branches usually stay on this page.
     // A prefix supplies the high bits of a longer displacement. Round
@@ -1604,9 +1660,9 @@ module c33_core #(
                          (!delayed || q_valid[0]) && (!x_direct || condition_met != x_pred);
     assign i_hint = slot_prefix_select ? x_pc[15:12] : jump_redir ? tmp_pc[15:12] :
                     hint_redirect ? run_page : hint_return ? ras_value[15:12] :
-                    hint_branch ? prefix_page : pc_n[15:12];
+                    hint_branch ? prefix_page : a_target ? pc_a[15:12] : pc_n[15:12];
     assign i_req = !reset && !take_exc && !d_stop &&
-                   (x_redir || d_issue_target || (!fe_wait && fe_room));
+                   (x_redir || d_issue_target || (!fe_wait && (fe_room || early_try)));
 
     reg [2:0] v;
     wire fetched_return = i_rdata[15:9] == 7'b0000011 && i_rdata[7:0] == 8'h40;
@@ -1707,7 +1763,11 @@ module c33_core #(
     // A surviving entry either stays put or comes from its right-hand
     // neighbor. An empty neighbor supplies the incoming fetch instead.
     // This keeps exceptions and tag hits off the wide queue enables.
-    wire use_upper = WIDE_FETCH && q_two[0] && !take_two;
+    // Bypass discarded payloads with the anticipated target. The
+    // comparison only qualifies the response's valid bit.
+    wire replace_tail = a_target && !q0_done && d_pred_taken && !d_delayed;
+    wire use_upper = WIDE_FETCH && q_two[0] && !take_two && !replace_tail;
+    wire [2:0] keep_next = q_valid & {3{!replace_tail}};
 `ifdef VERILATOR
     always @(posedge clk) begin
         if (!reset && d_valid && d_xvalid != (ext_mode && d_op[OP_INVALID] && immediate_count == 0))
@@ -1750,17 +1810,17 @@ module c33_core #(
     integer i;
     always @(posedge clk) begin
         for (i = 0; i < 2; i = i + 1) begin
-            if (shift_queue || !q_valid[i]) begin
-                q_branch[i] <= q_valid[i+1] ? q_branch[i+1] : fetched_branch;
-                q_history[i] <= q_valid[i+1] ? q_history[i+1] : fetched_history;
-                q_pc[i] <= q_valid[i+1] ? q_pc[i+1] : pc_a;
-                q_insn[i] <= q_valid[i+1] ? q_insn[i+1] : fetched_word;
-                q_indices[i] <= q_valid[i+1] ? q_indices[i+1] : indices;
-                q_eligible[i] <= q_valid[i+1] ? q_eligible[i+1] : eligible;
-                q_high_prefix[i] <= q_valid[i+1] ? q_high_prefix[i+1] : high_prefix;
-                q_low_consumer[i] <= q_valid[i+1] ? q_low_consumer[i+1] : low_consumer;
-                q_slot_ok[i] <= q_valid[i+1] ? q_slot_ok[i+1] : slot_ok;
-                q_upper[i] <= q_valid[i+1] ? q_upper[i+1] : fetched_upper;
+            if (shift_queue || !q_valid[i] || (i == 1 && replace_tail)) begin
+                q_branch[i] <= keep_next[i+1] ? q_branch[i+1] : fetched_branch;
+                q_history[i] <= keep_next[i+1] ? q_history[i+1] : fetched_history;
+                q_pc[i] <= keep_next[i+1] ? q_pc[i+1] : pc_a;
+                q_insn[i] <= keep_next[i+1] ? q_insn[i+1] : fetched_word;
+                q_indices[i] <= keep_next[i+1] ? q_indices[i+1] : indices;
+                q_eligible[i] <= keep_next[i+1] ? q_eligible[i+1] : eligible;
+                q_high_prefix[i] <= keep_next[i+1] ? q_high_prefix[i+1] : high_prefix;
+                q_low_consumer[i] <= keep_next[i+1] ? q_low_consumer[i+1] : low_consumer;
+                q_slot_ok[i] <= keep_next[i+1] ? q_slot_ok[i+1] : slot_ok;
+                q_upper[i] <= keep_next[i+1] ? q_upper[i+1] : fetched_upper;
             end
         end
         if (shift_queue || !q_valid[2]) begin
@@ -1795,6 +1855,7 @@ module c33_core #(
     always @(posedge clk) begin
         if (reset) begin
             a_valid <= 0;
+            a_target <= 0;
             nn_valid <= 0;
             fe_wait <= 1;
             pc_a <= 0;
@@ -1814,26 +1875,32 @@ module c33_core #(
             // Write speculative values while the slot is busy to keep
             // the response and stop decisions off the wide enable.
             if (a_valid || d_defer_target)
-                pc_nn <= a_valid ? i_addr : d_goal;
+                pc_nn <= d_defer_target ? d_goal : early_issue ? pc_n : i_addr;
+            a_target <= 0;
             if (take_exc || d_stop) begin
                 a_valid <= 0;
                 nn_valid <= 0;
                 fe_wait <= 1;
             end else if (response_failed) begin
                 a_valid <= 0;
-                pc_n <= pc_a;
+                // A target mismatch retries the real target as a miss.
+                // Keep the full-width comparison off the address bus.
+                pc_n <= a_target ? d_goal : pc_a;
                 retry_single <= a_single || (d_take && d_delayed);
-                nn_valid <= 1;
+                nn_valid <= !a_target;
             end else begin
                 if (x_redir)
                     fe_wait <= 0;
                 a_valid <= i_req;
                 if (i_req) begin
                     pc_a <= i_addr;
+                    a_target <= early_issue;
+                    target_next <= sequential_pc;
                     a_single <= slot_prefix_redirect ||
                                 (!(x_redir || d_issue_target) && (d_defer_target || (nn_valid && retry_single)));
                     pc_n <= slot_prefix_redirect ? delay_target : x_redir || d_issue_target ? sequential_pc :
-                            d_defer_target ? d_goal : nn_valid ? pc_nn : sequential_pc;
+                            d_defer_target ? d_goal : nn_valid ? pc_nn :
+                            early_issue ? pc_n : sequential_pc;
                     nn_valid <= 0;
                 end else if (d_defer_target) begin
                     retry_single <= 1;
@@ -2369,6 +2436,20 @@ module c33_core #(
     end
 
 `ifdef VERILATOR
+    // Count the request only once it reaches the response stage.
+    // A rejected target is retried at the address computed in decode.
+    wire [3:0] profile_target /* verilator public_flat_rd */ =
+        {d_take && !d_delayed, d_take && use_target && !target_match,
+         a_target && response_ok, a_target};
+    always @(posedge clk) begin
+        if (!reset && EARLY_TARGET && x_go && x_pc != pc + (x_pair ? 32'd2 : 32'd0))
+            $fatal(1, "execute PC %08x disagrees with retirement PC %08x", x_pc, pc);
+        if (!reset && a_target && (!a_valid || a_single || nn_valid))
+            $fatal(1, "inconsistent early request at %08x", pc_a);
+        if (!reset && a_target && response_ok && (!d_take || d_delayed || pc_a != d_goal))
+            $fatal(1, "unverified early target at %08x", pc_a);
+    end
+
     // The register file's current contents for the full-system simulator.
     reg [31:0] gpr [0:15] /* verilator public_flat_rd */;
     always @(posedge clk) begin
