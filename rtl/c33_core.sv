@@ -14,7 +14,8 @@ module c33_core #(
     parameter BRANCH_HISTORY = 0,
     // Request the predicted target one cycle ahead of decode.
     parameter EARLY_TARGET = 0,
-    // Pair equality branches with their compare on the extended core.
+    // Pair equality branches with their compare, and overlap a
+    // dependent compare with a load on the extended core.
     parameter PAIR_COMPARE = 0,
     // Pair a direct branch or call with its immediate prefix.
     parameter PAIR_BRANCH = 0,
@@ -191,7 +192,20 @@ module c33_core #(
 
     // Architectural state. The full-system simulator reads it and supplies
     // the stack left by its model of the mask-ROM handoff.
-    reg [31:0] psr /* verilator public_flat_rd */;
+    // A compare that consumes a load can execute alongside the
+    // returning data. Register its operands rather than putting a
+    // subtract on the end of the memory path. Supply its flags on
+    // the next cycle, even when the younger instruction stalls.
+    reg late_cmp, late_branch, late_slot, late_ne, late_pred;
+    reg [31:0] late_a, late_b, late_pc;
+    wire [32:0] late_diff = {1'b0, late_a} - {1'b0, late_b};
+    wire late_overflow = (late_a[31] ^ late_b[31]) && (late_a[31] ^ late_diff[31]);
+    wire late_eq = late_a == late_b;
+    wire late_miss = late_branch && ((late_eq ^ late_ne) != late_pred);
+    wire [3:0] late_flags = {late_diff[32], late_overflow, late_eq, late_diff[31]};
+    reg [31:0] psr_q;
+    wire [31:0] psr /* verilator public_flat_rd */ =
+        {psr_q[31:4], late_cmp ? late_flags : psr_q[3:0]};
     reg [31:0] sp /* verilator public_flat_rw */;
     // The multiply output register is also a one-cycle bypass.
     // Keep write priority and exception control off the product path.
@@ -207,9 +221,10 @@ module c33_core #(
     reg nmi_active /* verilator public_flat_rd */;
     reg nmi_previous, nmi_pending;
     // Trace state: the address of the next instruction in program order.
-    reg [31:0] pc /* verilator public_flat_rd */;
+    reg [31:0] pc_q, delay_target_q;
+    wire [31:0] pc /* verilator public_flat_rd */ = late_miss && !late_slot ? late_pc : pc_q;
     reg delay_pending /* verilator public_flat_rd */;
-    reg [31:0] delay_target /* verilator public_flat_rd */;
+    wire [31:0] delay_target /* verilator public_flat_rd */ = late_miss ? late_pc : delay_target_q;
     reg [1:0] ext_count /* verilator public_flat_rd */;
 
     // Extended personality. sp is the bank selected by PSR.U and sp_other
@@ -664,7 +679,11 @@ module c33_core #(
     // ------------------------------------------------------------------
     // Execute stage registers
     // ------------------------------------------------------------------
-    reg x_valid;
+    reg x_issued, x_late, x_from_a, x_from_b;
+    // A bad prediction kills a younger instruction before execute.
+    // A verified delay slot still executes on either outcome.
+    wire annul = late_miss && !late_slot;
+    wire x_valid = x_issued && !annul;
     reg [31:0] x_pc, x_a, x_b, x_imm, x_target;
     reg [15:0] x_insn;
     reg [OP_COUNT-1:0] x_op;
@@ -877,7 +896,7 @@ module c33_core #(
     wire cmp_registers = x_a == x_b;
     wire cmp_constant = x_a[5:0] == x_imm[5:0] && (&x_a[31:5] || !(|x_a[31:5]));
     wire cmp_taken = (x_rhs_imm ? cmp_constant : cmp_registers) ^ x_insn[9];
-    wire branch_taken = x_cmp ? cmp_taken : !x_direct || condition_met;
+    wire branch_taken = x_cmp ? (x_late ? x_pred : cmp_taken) : !x_direct || condition_met;
     // Prepare both recovery addresses in decode so that fetch can
     // redirect straight to the instruction after a mispredicted branch.
     wire [31:0] issue_pc = main_two ? {d_pc[31:2], 2'b10} : main_next ? q_pc[1] : d_pc;
@@ -1050,11 +1069,13 @@ module c33_core #(
     // consumer. Fetch that word first, then resume the saved branch target.
     wire slot_prefix_select = x_go && x_slot && x_op[OP_EXT] && !x_redir_done;
     wire slot_prefix_redirect = slot_prefix_select && !take_exc;
-    assign x_redir = run_redir || jump_redir || slot_prefix_redirect;
-    assign x_redir_keep = !slot_prefix_redirect && (jump_redir ? jump_keep : needs_slot);
+    assign x_redir = run_redir || jump_redir || slot_prefix_redirect || late_miss;
+    assign x_redir_keep = !late_miss && !slot_prefix_redirect &&
+                          (jump_redir ? jump_keep : needs_slot);
     // Only a misprediction uses the recovery PC. Form the alternative
     // address without depending on the result of the compare.
-    assign x_redir_target = slot_prefix_select ? next_half : jump_redir ? tmp_pc :
+    assign x_redir_target = late_miss ? late_pc :
+                            slot_prefix_select ? next_half : jump_redir ? tmp_pc :
                             x_direct && x_pred ? fall_through : transfer_target;
 
     reg [31:0] ag_offset;
@@ -1668,7 +1689,7 @@ module c33_core #(
                            w1_bypass && w1_idx == other_b ? w1_data :
                            w2_bypass && w2_idx == other_b ? m_data : other_right;
 
-    // An instruction can't read a register in the cycle its load is issued.
+    // Normally a register can't be read in the cycle its load issues.
     // Decode advances only behind a finishing step, and a step that
     // finishes with a load into a register loads rd.
     wire loads_register = xs == X_RUN ? (x_cls == C_MEM && !x_store && !x_copy && !(x_postinc && rd == rs)) ||
@@ -1684,8 +1705,31 @@ module c33_core #(
     wire reads_rs = d_form[F_R_R] || d_form[F_TO_SPECIAL] || d_form[F_NONE] ||
                     d_form[F_R_LRB] || d_form[F_R_LRBP] || d_form[F_LRB_I] ||
                     d_form[F_LRB_R] || d_form[F_LRBP_R];
-    wire load_use = x_valid && loads_register &&
+    wire depends_on_load = x_valid && loads_register &&
                     ((reads_rd && rd == d_indices[3:0]) || (reads_rs && rd == d_indices[7:4]));
+    // CMP writes only flags. Take either or both operands directly
+    // from the load, with the same extension as a register read.
+    // Exclude extended register forms with a different left input.
+    wire overlap_compare = PAIR_COMPARE && ext_mode && WIDE_FETCH && depends_on_load &&
+                           d_op[OP_CMP] && !d_lhs_b && !d_second && !d_slot &&
+                           xs == X_RUN && x_cls == C_MEM;
+    wire load_use = depends_on_load && !overlap_compare;
+    always @(posedge clk) begin
+        if (d_advance) begin
+            x_late <= overlap_compare;
+            x_from_a <= rd == d_indices[3:0];
+            x_from_b <= rd == d_indices[7:4] && reads_rs;
+        end
+        late_cmp <= !reset && run_fire && x_late;
+        late_branch <= !reset && run_fire && x_late && x_cmp;
+        late_a <= x_from_a ? m_data : x_a;
+        late_b <= x_from_b ? m_data : alu_rhs;
+        late_slot <= delayed;
+        late_ne <= x_insn[9];
+        late_pred <= x_pred;
+        late_pc <= x_pred ? fall_through : x_target;
+    end
+
     // Split the pair instead of stalling the first instruction
     // when a load's destination is an input to the second lane.
     assign other_wait = x_valid && loads_register &&
@@ -1797,7 +1841,7 @@ module c33_core #(
     wire early_issue = early_try && !x_redir;
     // The address is unused in a cycle that takes an exception.
     wire d_issue_select = d_valid && !q0_done && d_pred_taken && (!d_delayed || slot_queued || a_linear);
-    assign i_addr = (run_select || jump_redir || slot_prefix_select) ? x_redir_target :
+    assign i_addr = (run_select || jump_redir || slot_prefix_select || late_miss) ? x_redir_target :
                     d_issue_select ? (use_target ? target_next : d_goal) :
                     early_try ? early_addr : pc_n;
     // Index the fetch micro-TLB before a branch target has carried
@@ -1825,7 +1869,8 @@ module c33_core #(
     // The anticipated target can be on a different page even
     // when its predicting instruction isn't a branch. Use its
     // page number for this lookup, before decode sees the branch.
-    assign i_hint = slot_prefix_select ? x_pc[15:12] : jump_redir ? tmp_pc[15:12] :
+    assign i_hint = late_miss ? late_pc[15:12] :
+                    slot_prefix_select ? x_pc[15:12] : jump_redir ? tmp_pc[15:12] :
                     hint_redirect ? run_page : hint_return ? ras_value[15:12] :
                     hint_branch ? prefix_page : a_target ? pc_a[15:12] :
                     early_try ? early_addr[15:12] : pc_n[15:12];
@@ -1907,7 +1952,10 @@ module c33_core #(
         reg backward;
         reg update;
         reg [13:1] index_q;
-        reg [1:0] next_q;
+        // A compare that overlaps a load provisionally follows the
+        // prediction. Choose its actual update when the operands arrive.
+        reg [1:0] next_q, opposite_q;
+        wire [1:0] trained = late_miss ? opposite_q : next_q;
         always @(posedge clk) begin
             if (d_advance) begin
                 state_q <= cross_branch ? q_history[1][1:0] : d_history;
@@ -1917,10 +1965,12 @@ module c33_core #(
             index_q <= x_pc[13:1];
             next_q <= branch_taken != backward ? (state_q == 3 ? 2'd3 : state_q + 2'd1) :
                                                (state_q == 0 ? 2'd0 : state_q - 2'd1);
+            opposite_q <= branch_taken == backward ? (state_q == 3 ? 2'd3 : state_q + 2'd1) :
+                                                     (state_q == 0 ? 2'd0 : state_q - 2'd1);
             if (update && index_q[1])
-                odd[index_q[13:2]] <= next_q;
+                odd[index_q[13:2]] <= trained;
             if (update && !index_q[1])
-                even[index_q[13:2]] <= next_q;
+                even[index_q[13:2]] <= trained;
         end
     end else begin : static_history
         assign fetched_history = 0;
@@ -1961,6 +2011,12 @@ module c33_core #(
             (!d_op[OP_CMP] || d_flag != FL_ARITH || d_wr1 || d_pair || d_slot ||
              (d_ccross && d_pred_taken && !d_delayed)))
             $fatal(1, "invalid cmp pair at %08x", d_pc);
+        if (!reset && run_fire && x_late &&
+            (!x_op[OP_CMP] || !m_done || m_dest != M_GPR || (!x_from_a && !x_from_b) ||
+             (x_cmp && delayed && !d_advance)))
+            $fatal(1, "invalid load compare at %08x", x_pc);
+        if (!reset && late_miss && x_valid && (!x_slot || transfer || x_op[OP_EXT]))
+            $fatal(1, "wrong-path compare at %08x", x_pc);
         if (!reset && x_go && x_cmp &&
             (!x_direct || x_insn[15:10] != 6'b000110 ||
              (delayed && (!q_valid[0] || slot_invalid || !d_slot)) ||
@@ -2151,8 +2207,8 @@ module c33_core #(
     // ------------------------------------------------------------------
     task automatic trace_finish(input [31:0] target, input use_delay_slot);
         begin
-            pc <= delay_pending ? delay_target : use_delay_slot ? x_pc + 32'd2 : target;
-            delay_target <= target;
+            pc_q <= delay_pending ? delay_target : use_delay_slot ? x_pc + 32'd2 : target;
+            delay_target_q <= target;
             delay_pending <= !delay_pending && use_delay_slot;
             ext_count <= 0;
         end
@@ -2160,7 +2216,7 @@ module c33_core #(
 
     always @(posedge clk) begin
         if (reset) begin
-            psr <= 0;
+            psr_q <= 0;
             sp <= 0;
             alr_q <= 0;
             ahr_q <= 0;
@@ -2173,14 +2229,14 @@ module c33_core #(
             nmi_active <= 0;
             nmi_previous <= 0;
             nmi_pending <= 0;
-            pc <= 0;
+            pc_q <= 0;
             delay_pending <= 0;
-            delay_target <= 0;
+            delay_target_q <= 0;
             ext_count <= 0;
             d_ext_count <= 0;
             d_ext_bits <= 0;
             d_slot <= 0;
-            x_valid <= 0;
+            x_issued <= 0;
             x_redir_done <= 0;
             xs <= X_RESET;
             stack_reg <= 0;
@@ -2232,6 +2288,12 @@ module c33_core #(
             retire_valid <= 0;
             retire_pair <= 0;
             irq_ack <= 0;
+            if (late_cmp)
+                psr_q[3:0] <= late_flags;
+            if (annul)
+                pc_q <= late_pc;
+            if (late_miss)
+                delay_target_q <= late_pc;
             irq_above <= irq_valid && irq_level > psr[11:8];
             irq_vector_q <= irq_vector;
             irq_level_q <= irq_level;
@@ -2335,11 +2397,11 @@ module c33_core #(
                     nmi_pending <= 0;
                     nmi_active <= 1;
                     exc_return <= interrupt_pc;
-                    x_valid <= 0;
+                    x_issued <= 0;
                 end else if (take_irq) begin
                     irq_ack <= 1;
                     exc_return <= interrupt_pc;
-                    x_valid <= 0;
+                    x_issued <= 0;
                 end else if (EXTENDED && (late_fault || x_ifault || x_privileged ||
                                           (x_cls != C_EXC && !misaligned))) begin
                     // A page fault or privilege violation restarts the
@@ -2387,17 +2449,17 @@ module c33_core #(
                     X_RUN: case (x_cls)
                         C_SIMPLE, C_BRANCH: begin
                             if (x_flag == FL_ARITH)
-                                psr[3:0] <= {arithmetic_carry, overflow,
+                                psr_q[3:0] <= {arithmetic_carry, overflow,
                                             arithmetic_result[31:0] == 0, arithmetic_result[31]};
                             if (x_flag == FL_LOGIC) begin
-                                psr[N] <= logic_result[31];
-                                psr[Z] <= logic_result == 0;
-                                psr[V] <= 1'b0;
+                                psr_q[N] <= logic_result[31];
+                                psr_q[Z] <= logic_result == 0;
+                                psr_q[V] <= 1'b0;
                             end
                             if (x_form[F_TO_SPECIAL]) begin
                                 case (rd)
                                     // ld.w %psr leaves U alone (MMU.md 3.1).
-                                    0: psr <= (x_b & PSR_MASK) | (psr & 32'h0000_1000);
+                                    0: psr_q <= (x_b & PSR_MASK) | (psr & 32'h0000_1000);
                                     1: begin
                                         sp <= {x_b[31:2], 2'b0};
                                         sp_initialized <= 1'b1;
@@ -2437,7 +2499,7 @@ module c33_core #(
                             if (x_op[OP_PSRSET] || x_op[OP_PSRCLR])
                                 for (integer bit_idx = 0; bit_idx <= IE; bit_idx = bit_idx + 1)
                                     if (x_insn[4:0] == bit_idx[4:0])
-                                        psr[bit_idx] <= x_op[OP_PSRSET];
+                                        psr_q[bit_idx] <= x_op[OP_PSRSET];
                         end
                         C_HALT: sleeping <= 1;
                         C_JPR: begin
@@ -2455,7 +2517,7 @@ module c33_core #(
                                 resv_line <= d_paddr[31:4];
                             end
                             if (x_sc) begin
-                                psr[Z] <= sc_held;
+                                psr_q[Z] <= sc_held;
                                 resv_valid <= 0;
                             end
                         end
@@ -2465,8 +2527,8 @@ module c33_core #(
                             stack_final <= stack_next == stack_last;
                         end
                         C_SHIFT: if (!SHIFT_REGISTERED) begin
-                            psr[N] <= shift_result[31];
-                            psr[Z] <= shift_result == 0;
+                            psr_q[N] <= shift_result[31];
+                            psr_q[Z] <= shift_result == 0;
                         end
                         C_DSP: if (FAST_MULTIPLY && !ITERATIVE_MULTIPLY && x_res != R_DSP) begin
                             mul_low <= 1;
@@ -2481,7 +2543,7 @@ module c33_core #(
                         stack_final <= stack_next == stack_last;
                     end
                     X_BIT: if (x_op[OP_BTST])
-                        psr[Z] <= (tmp_d[7:0] & bit_mask) == 0;
+                        psr_q[Z] <= (tmp_d[7:0] & bit_mask) == 0;
                     X_DSP: if (x_insn[10])
                         alr_q <= div_remainder;
                     X_MUL: if (!ITERATIVE_MULTIPLY || mul_steps == 0) begin
@@ -2490,13 +2552,13 @@ module c33_core #(
                             ahr_q <= mul_result[63:32];
                     end
                     X_SHIFT: begin
-                        psr[N] <= shift_q[31];
-                        psr[Z] <= shift_q == 0;
+                        psr_q[N] <= shift_q[31];
+                        psr_q[Z] <= shift_q == 0;
                     end
                     X_RETI2: begin
                         // In extended mode U comes from the frame, and a return
                         // to user mode switches to the user stack.
-                        psr <= (tmp_d & PSR_MASK) | (ext_mode ? tmp_d & 32'h0000_1000 : 32'b0);
+                        psr_q <= (tmp_d & PSR_MASK) | (ext_mode ? tmp_d & 32'h0000_1000 : 32'b0);
                         if (ext_mode && tmp_d[U]) begin
                             sp <= sp_other;
                             sp_other <= adjusted_sp;
@@ -2515,17 +2577,17 @@ module c33_core #(
                         end else begin
                             sp <= adjusted_sp;
                         end
-                        psr[U] <= 1'b0;
+                        psr_q[U] <= 1'b0;
                         resv_valid <= 0;
-                        psr[IE] <= 1'b0;
+                        psr_q[IE] <= 1'b0;
                         if (exc_irq)
-                            psr[11:8] <= exc_level;
+                            psr_q[11:8] <= exc_level;
                     end
                     X_JUMP: begin
                         ret_predicted <= 0;
                         in_exception <= 0;
                         if (!x_valid || in_exception) begin
-                            pc <= tmp_pc;
+                            pc_q <= tmp_pc;
                             delay_pending <= 0;
                             ext_count <= 0;
                         end
@@ -2540,9 +2602,9 @@ module c33_core #(
                 // Logic preserves carry, including a new carry from X.
                 if (y_finish) begin
                     if (y_op < 3)
-                        psr[3:0] <= {y_sum[32] ^ y_sub, y_overflow, y_sum[31:0] == 0, y_sum[31]};
+                        psr_q[3:0] <= {y_sum[32] ^ y_sub, y_overflow, y_sum[31:0] == 0, y_sum[31]};
                     if (y_op[2])
-                        psr[2:0] <= {1'b0, y_data == 0, y_data[31]};
+                        psr_q[2:0] <= {1'b0, y_data == 0, y_data[31]};
                 end
                 if (borrow)
                     x_a <= left_value;
@@ -2558,7 +2620,7 @@ module c33_core #(
                     end else if (x_cls == C_BRANCH || x_cls == C_CALL) begin
                         trace_finish(branch_taken ? transfer_target : fall_through, needs_slot);
                     end else if (x_op[OP_EXT]) begin
-                        pc <= x_pc + 32'd2;
+                        pc_q <= x_pc + 32'd2;
                         ext_count <= x_pair ? 2'd2 : x_ext_count + 2'd1;
                     end else begin
                         trace_finish(x_pc + (x_second ? 32'd4 : 32'd2), 1'b0);
@@ -2577,7 +2639,7 @@ module c33_core #(
             end
 
             if (d_advance) begin
-                x_valid <= 1;
+                x_issued <= 1;
                 stack_reg <= d_stack_first;
                 stack_final <= d_stack_first == d_stack_last;
                 ag_base <= d_base;
@@ -2642,8 +2704,8 @@ module c33_core #(
                 end else begin
                     d_ext_count <= 0;
                 end
-            end else if (x_finish) begin
-                x_valid <= 0;
+            end else if (x_finish || annul) begin
+                x_issued <= 0;
             end
             // Words behind a discarded instruction take their prefixes and
             // slot marking with them.
@@ -2672,7 +2734,9 @@ module c33_core #(
     wire [1:0] profile_alu /* verilator public_flat_rd */ =
         {run_fire && x_second && x_cls == C_BRANCH, fire && y_finish};
     wire [1:0] profile_branch /* verilator public_flat_rd */ =
-        {resolved_branch && x_pred != branch_taken, resolved_branch};
+        {late_miss || (resolved_branch && x_pred != branch_taken), resolved_branch};
+    wire [3:0] profile_compare /* verilator public_flat_rd */ =
+        {late_miss && late_slot, late_miss, late_branch, late_cmp};
     always @(posedge clk) begin
         if (!reset && response_ok && q_valid[2] && !(d_advance && !use_upper) &&
             !replace_tail && !d_take)

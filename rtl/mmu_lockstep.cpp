@@ -315,6 +315,7 @@ int main(int argc, char **argv)
     uint16_t i_data = 0, i_upper = 0;
     uint64_t cycles = 0, retired = 0, stepped = 0;
     unsigned early_used = 0, early_stale = 0;
+    unsigned compares = 0, branches = 0, misses = 0, slots = 0;
     int bad = 0;
     bool finished = false;
     while (cycles < 2000000 && !bad) {
@@ -330,6 +331,11 @@ int main(int argc, char **argv)
         unsigned target = core.c33_mmu_sim__DOT__core__DOT__profile_target;
         early_used += (target >> 1) & 1;
         early_stale += (target >> 2) & 1;
+        unsigned compare_step = core.c33_mmu_sim__DOT__core__DOT__profile_compare;
+        compares += compare_step & 1;
+        branches += (compare_step >> 1) & 1;
+        misses += (compare_step >> 2) & 1;
+        slots += compare_step >> 3;
         if (pending_register >= 0 && core.c33_mmu_sim__DOT__core__DOT__w2_en) {
             if (core.c33_mmu_sim__DOT__core__DOT__m_idx == unsigned(pending_register) &&
                 core.c33_mmu_sim__DOT__core__DOT__m_data != pending_value) {
@@ -487,6 +493,9 @@ int main(int argc, char **argv)
         std::printf("reused %u source lines (%u backward)\n", repeats, reversed);
     if (early_used || early_stale)
         std::printf("early fetch: %u targets used, %u stale targets retried\n", early_used, early_stale);
+    if (compares)
+        std::printf("compares during loads: %u, paired branches %u, corrections %u (%u delayed)\n",
+                    compares, branches, misses, slots);
     std::printf("%s: %llu retirements, %llu C steps, %llu cycles, final test %u, stall seed %u\n",
                 bad ? "MMU lockstep FAILED" : "MMU lockstep matched",
                 (unsigned long long)retired, (unsigned long long)stepped,

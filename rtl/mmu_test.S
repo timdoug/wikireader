@@ -1081,6 +1081,44 @@ u_data:
 	cmp	%r7,0
 	jrne	1b
 	ld.w	%r10,%psr
+	/* Load into both cmp inputs. A bad prediction must cancel
+	   the store. Read the flags again at the actual target. */
+	xld.w	%r5,UVA(PG_DATA)+0xda0
+	xld.w	%r4,0x7fffffff
+	ld.w	[%r5],%r4
+	ld.w	%r8,3
+	.balign	4
+	nop
+	ld.w	%r6,[%r5]
+	cmp	%r6,%r6
+	jreq	1f
+	ld.w	[%r5],%r8
+1:	ld.w	%r10,%psr
+	ld.w	%r11,[%r5]
+
+	/* Subtracting -1 sets overflow and borrow. The delay slot
+	   must consume the new carry exactly once, even on a miss. */
+	.balign	4
+	nop
+	ld.w	%r6,[%r5]
+	cmp	%r6,-1
+	jrne.d	1f
+	adc	%r8,%r8
+	ld.w	[%r5],%r8
+1:	ld.w	%r10,%psr
+	ld.w	%r11,[%r5]
+
+	/* A standalone compare feeds a different branch condition
+	   or an immediate PSR read. Test sign and zero extension. */
+	ld.b	%r6,[%r5]
+	cmp	%r6,-1
+	ld.w	%r10,%psr
+	ld.ub	%r6,[%r5]
+	cmp	%r6,%r4
+	jrult	1f
+	add	%r8,2
+1:	ld.w	%r10,%psr
+
 	/* A prefix with a direct transfer. Exercise both fetch
 	   positions, both directions, return addresses and slots. */
 	ld.w	%r7,19

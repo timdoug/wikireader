@@ -28,8 +28,9 @@ The pipeline has four stages.
   operations on memory, `pushn`/`popn`, and exception entry stay in execute
   for several steps.
 - **Memory** writes a load result one cycle later. Forwarding covers the
-  execute result and the postincrement update. An instruction that reads a
-  register loaded by the preceding instruction waits one cycle.
+  execute result and the postincrement update. Most consumers of an
+  immediately preceding load wait one cycle. The extended core can
+  overlap a dependent compare as described below.
 
 A 16-entry return-address stack supplies the target of a `ret` while the
 return address is still being loaded, and the loaded value is compared with
@@ -91,6 +92,15 @@ only when its slot has already arrived and passed the fetch and
 privilege checks. Otherwise the compare issues separately so a slot
 fault saves the new flags and restarts at the branch. The slot of a
 paired compare and branch issues separately.
+
+The same option lets a dependent `cmp` start while a load returns.
+Either or both operands can come directly from the extended load
+result. The next instruction sees the new flags, including the borrow
+for `adc` and `sbc`. A paired branch follows the prediction until the
+compare finishes. On a miss the core discards the wrong-path instruction
+before it can commit, or keeps a delay slot and corrects its destination.
+Compares in delay slots and extended register forms that change the
+left operand still wait for the register write.
 
 With `PAIR_BRANCH=1`, a single `ext` prefix and a direct branch or
 call can issue together. The branch halfword supplies the PC and
