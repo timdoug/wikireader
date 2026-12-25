@@ -1491,10 +1491,17 @@ module c33_core #(
     // Select the permission and micro-TLB bank when entering a
     // memory step, alongside its address. This keeps the decode of
     // push, read-modify-write and exception steps off the tag path.
-    wire d_store_access = (d_cls == C_MEM && d_store) || d_cls == C_CALL ||
-                          (d_cls == C_STACK && d_push) || d_cls == C_BRK;
-    wire [1:0] d_first_access = d_cls == C_BIT && !d_op[OP_BTST] ? ACC_RMW :
-                                d_store_access ? ACC_STORE : ACC_LOAD;
+    wire d_store_access = d_store || d_push || d_op[OP_CALL] || d_op[OP_CALL_D] || d_op[OP_BRK];
+    wire d_rmw = d_op[OP_BSET] || d_op[OP_BCLR] || d_op[OP_BNOT];
+    wire [1:0] d_first_access = d_rmw ? ACC_RMW : d_store_access ? ACC_STORE : ACC_LOAD;
+`ifdef VERILATOR
+    wire [1:0] expected_access = d_cls == C_BIT && !d_op[OP_BTST] ? ACC_RMW :
+                          ((d_cls == C_MEM && d_store) || d_cls == C_CALL ||
+                           (d_cls == C_STACK && d_push) || d_cls == C_BRK) ? ACC_STORE : ACC_LOAD;
+    always @(posedge clk)
+        if (!reset && d_valid && expected_access != d_first_access)
+            $fatal(1, "incorrect access at %h: %h", d_pc, d_insn);
+`endif
     // Select access for the following step from the current one.
     // This keeps the physical line-width check out of the next TLB
     // bank. On the final step d_advance supplies the new access type.
@@ -1611,11 +1618,13 @@ module c33_core #(
             X_EXCP2: step_base = B_TMP;
             default: begin end
         endcase
-        d_base = B_SP;
+        d_base = (d_op[OP_BRK] || d_op[OP_RETD]) ? B_PHYS :
+                 d_form[F_R_LRB] || d_form[F_R_LRBP] || d_form[F_LRB_I] ||
+                 d_form[F_LRB_R] || d_form[F_LRBP_R] || d_fill || d_copy_op ||
+                 d_copyu_op || d_ll || d_sc ? B_XB : B_SP;
         d_offset = 0;
         case (d_cls)
             C_MEM, C_BIT: begin
-                d_base = d_sprel ? B_SP : B_XB;
                 d_offset = d_postinc ? 32'b0 : d_imm;
             end
             C_CALL: d_offset = -32'd4;
@@ -1623,16 +1632,21 @@ module c33_core #(
                                 d_push ? -{25'b0, {1'b0, d_stack_span} + 5'd1, 2'b0} : {26'b0, d_stack_span, 2'b0};
             C_RETI: d_offset = 32'd4;
             C_BRK: begin
-                d_base = B_PHYS;
                 d_offset = DBBR + 32'd8;
             end
             C_RETD: begin
-                d_base = B_PHYS;
                 d_offset = DBBR + 32'd12;
             end
             default: begin end
         endcase
     end
+`ifdef VERILATOR
+    wire [1:0] expected_base = d_cls == C_BRK || d_cls == C_RETD ? B_PHYS :
+                   (d_cls == C_MEM || d_cls == C_BIT) && !d_sprel ? B_XB : B_SP;
+    always @(posedge clk)
+        if (!reset && d_valid && expected_base != d_base)
+            $fatal(1, "incorrect base at %h: %h %d want %d", d_pc, d_insn, d_base, expected_base);
+`endif
     reg [7:0] exc_vector_next;
     always @* begin
         if (take_nmi) exc_vector_next = 8'd7;
@@ -1803,6 +1817,14 @@ module c33_core #(
                               w1_bypass && w1_idx == right_index ? w1_data :
                               w2_bypass && w2_idx == right_index ? m_data : right_port;
 
+    // The micro-TLB compares the full VPN even if this guess is
+    // wrong. Form the index on each source before forwarding so
+    // a cache response doesn't pass through the load extender and
+    // register bypass first. Narrow loads rarely supply page bases.
+    (* keep = "true" *) wire [5:0] load_page = page_hint(d_rdata);
+    wire [5:0] address_page = y_bypass && y_idx == right_index ? page_hint(y_data) :
+                               w1_bypass && w1_idx == right_index ? page_hint(w1_data) :
+                               w2_bypass && w2_idx == right_index ? load_page : page_hint(right_port);
     wire [31:0] y_next_a = y_bypass && y_idx == other_a ? y_data :
                            w1_bypass && w1_idx == other_a ? w1_data :
                            w2_bypass && w2_idx == other_a ? m_data : other_left;
@@ -2886,7 +2908,7 @@ module c33_core #(
                 stack_reg <= d_stack_first;
                 stack_final <= d_stack_first == d_stack_last;
                 ag_base <= d_base;
-                slot_hint <= page_hint(d_base == B_XB ? right_value : sp) ^ page_hint(d_offset);
+                slot_hint <= (d_base == B_XB ? address_page : page_hint(sp)) ^ page_hint(d_offset);
                 ag_access <= d_first_access;
                 ag_offset <= d_offset;
                 if (reuse && !x_second)
