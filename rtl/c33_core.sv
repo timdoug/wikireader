@@ -1745,6 +1745,11 @@ module c33_core #(
                         {h[5] && !(&h[4:2]), h[4:0]};
         end
     endfunction
+    // Round small signed displacements toward the base page. A
+    // larger offset perturbs the index without another base decode.
+    function automatic [5:0] offset_hint(input [31:0] offset);
+        offset_hint = offset[17:12] ^ {6{offset[31]}};
+    endfunction
     reg [5:0] slot_hint;
     assign d_hint = slot_hint;
     // A multiple stack transfer probes the last word's page. Only FAR
@@ -2816,7 +2821,7 @@ module c33_core #(
                 // A bit operation writes the same byte it just read.
                 if (!(xs == X_RUN && x_cls == C_BIT)) begin
                     ag_base <= step_base;
-                    slot_hint <= page_hint(step_base == B_XB ? x_b : sp) ^ page_hint(step_offset);
+                    slot_hint <= page_hint(step_base == B_XB ? x_b : sp) ^ offset_hint(step_offset);
                     ag_offset <= step_offset;
                 end
                 case (xs)
@@ -3023,7 +3028,7 @@ module c33_core #(
                 stack_reg <= d_stack_first;
                 stack_final <= d_stack_first == d_stack_last;
                 ag_base <= d_base;
-                slot_hint <= (d_base == B_XB ? address_page : page_hint(sp)) ^ page_hint(d_offset);
+                slot_hint <= (d_base == B_XB ? address_page : page_hint(sp)) ^ offset_hint(d_offset);
                 ag_access <= d_first_access;
                 ag_offset <= d_offset;
                 if (reuse && !x_second)

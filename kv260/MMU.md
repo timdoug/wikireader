@@ -967,6 +967,9 @@ builds that ABI's GCC, binutils and musl as `c33mmu-linux-musl`
   of user space, where Linux places the stack, gets slots 60–63
   by bits 13–12. Other bases fold those slots onto 28–31. These
   slot assignments apply before the displacement is folded in.
+  For the displacement, bits 17–12 are XORed with six copies of
+  the sign bit, so offsets from −4096 through 4095 leave the base
+  hint unchanged. The offset logic doesn't decode the mapping size.
   A carry or a change to SP can give two accesses to one page
   different hints. The MMU always compares the full page tag and checks
   permissions against the actual address.
