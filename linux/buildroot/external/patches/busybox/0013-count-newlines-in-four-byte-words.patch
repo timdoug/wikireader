@@ -1,0 +1,66 @@
+Subject: [PATCH] wc: count newlines in four independent byte lanes
+
+Use the aligned start of the read buffer to compare four bytes at
+a time. Sum groups of up to 63 words before adding to the block
+counter. This keeps both the lanes and their total below 256. Leave
+the word and line-length paths alone.
+
+On a warm 150714-byte input at 175 MHz in Verilator, wc -l took
+3.08 to 3.12 million clocks instead of 3.94 to 4.00 million, including
+process startup. This adds 96 bytes of C33 text. The C33 emulator
+matched the original output in 360 cases including full buffers of
+newlines, binary input and short final reads.
+
+diff --git a/coreutils/wc.c b/coreutils/wc.c
+--- a/coreutils/wc.c
++++ b/coreutils/wc.c
+@@ -98,6 +98,36 @@
+ 	NUM_WCS     = 5,
+ };
+ 
++/* fread starts at the aligned xmalloc buffer on every pass. Count
++ * matching bytes in four independent lanes. Up to 252 matches fit
++ * in the top byte of the product that sums them. */
++static unsigned count_lines(const unsigned char *buf, unsigned n)
++{
++	typedef uint32_t alias32 __attribute__((__may_alias__));
++	const alias32 *p = (const alias32 *)buf;
++	unsigned lines = 0;
++
++	while (n >= 4) {
++		unsigned words = n / 4 < 63 ? n / 4 : 63;
++		uint32_t lanes = 0;
++
++		n -= words * 4;
++		do {
++			uint32_t x = *p++ ^ 0x0a0a0a0a;
++			/* Adding 127 to seven bits can't carry into the
++			 * next byte. Its high bit or the original high
++			 * bit is set for every nonzero byte. */
++			uint32_t nz = ((x & 0x7f7f7f7f) + 0x7f7f7f7f) | x;
++			lanes += (~nz >> 7) & 0x01010101;
++		} while (--words);
++		lines += (uint32_t)(lanes * 0x01010101) >> 24;
++	}
++	buf = (const unsigned char *)p;
++	while (n--)
++		lines += *buf++ == '\n';
++	return lines;
++}
++
+ int wc_main(int argc, char **argv) MAIN_EXTERNALLY_VISIBLE;
+ int wc_main(int argc UNUSED_PARAM, char **argv)
+ {
+@@ -168,10 +198,8 @@
+ 			}
+ 			counts[WC_UNICHARS] += chars;
+ 			if (!(print_type & ((1 << WC_WORDS) | (1 << WC_LENGTH)))) {
+-				if (print_type & (1 << WC_LINES)) {
+-					for (i = 0; i < n; i++)
+-						lines += buf[i] == '\n';
+-				}
++				if (print_type & (1 << WC_LINES))
++					lines = count_lines(buf, n);
+ 			} else {
+ 				for (i = 0; i < n; i++) {
+ 					unsigned c = buf[i];
