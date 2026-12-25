@@ -1,11 +1,12 @@
-// Direct-mapped cache in front of the DDR3 application port.
+// First-level cache in front of the DDR3 application port.
 //
 // Primer shares the tag and data arrays between the two ports.
 // A one-line victim buffer keeps code displaced by a data fill.
 // KV260 Linux gives instructions and data separate arrays. A fill
 // replaces a line only on its own side. Stores check both tags,
 // update either or both cached copies and always go to memory
-// through the write-combining buffer.
+// through the write-combining buffer. With ASSOCIATIVE_FETCH the
+// instruction store has four ways. The data cache stays direct-mapped.
 //
 // After a line is filled for the fetch port, the following line is read
 // ahead into a buffer outside the cache when the cache doesn't hold it.
@@ -24,6 +25,7 @@ module primer_ddr3_cache #(
     parameter PREFETCH = 1,
     parameter DATA_PREFETCH = 0,
     parameter STREAM_BUFFER = 0,
+    parameter ASSOCIATIVE_FETCH = 0,
     // Give loads a dedicated data RAM. FAST_FILL supplies
     // separate tag arrays with a second port for store checks.
     parameter EXTRA_READ_PORT = 0,
@@ -98,6 +100,10 @@ module primer_ddr3_cache #(
     localparam FAST_FILL = SAME_CLOCK && DATA_PREFETCH;
     localparam SPLIT = EXTRA_READ_PORT && FAST_FILL;
     localparam WORD_FETCH = SPLIT && INDEX_BITS == 13 && !GOWIN_RAM;
+    localparam ASSOCIATIVE = WORD_FETCH && ASSOCIATIVE_FETCH;
+    localparam WAYS = ASSOCIATIVE ? 4 : 1;
+    localparam SET_BITS = ASSOCIATIVE ? INDEX_BITS-2 : INDEX_BITS;
+    localparam CODE_TAG = LINE_BITS - SET_BITS;
 
     (* async_reg = "true" *) reg [1:0] cpu_reset_pipe, app_reset_pipe;
     wire cpu_reset = cpu_reset_pipe[1], app_reset = app_reset_pipe[1];
@@ -165,7 +171,18 @@ module primer_ddr3_cache #(
     // ------------------------------------------------------------------
     reg i_req_q;
     reg [LINE_BITS+3:0] i_addr_q;
-    wire [TAG_BITS:0] a_tag, b_tag;
+    wire [TAG_BITS:0] b_tag;
+    wire [CODE_TAG:0] a_tag [0:WAYS-1];
+    wire [SET_BITS-1:0] fetch_set = i_addr_q[SET_BITS+3:4];
+    wire [CODE_TAG-1:0] fetch_tag = i_addr_q[LINE_BITS+3:SET_BITS+4];
+    wire [3:0] hits, ways_valid, store_hits, probe_hits;
+    if (!ASSOCIATIVE) begin : direct_tags
+        assign hits[3:1] = 0;
+        assign ways_valid[3:1] = 0;
+        assign store_hits[3:1] = 0;
+        assign probe_hits[3:1] = 0;
+    end
+    wire [1:0] hit_way = {hits[3] || hits[2], hits[3] || hits[1]};
     // When a copy or data fill writes through B, use A for the next
     // load. Replay an index collision unless the fill supplies the data.
     wire refill_read = FAST_FILL && engine == E_WRITE && fill_for_data;
@@ -231,10 +248,13 @@ module primer_ddr3_cache #(
     wire data_fill = fill_write && (!SPLIT || fill_for_data);
     wire b_tag_we = data_fill || quick_install || engine == E_CLEAR;
     // With separate tags, a data fill doesn't displace code.
-    // Use the instruction tag's second port to check for stores
+    // Use each instruction tag RAM's second port to check for stores
     // to a cached instruction, including writes via the ARM window.
-    wire [TAG_BITS:0] tag_port;
-    wire code_hit = tag_port[TAG_BITS] && tag_port[TAG_BITS-1:0] == b_addr[LINE_BITS+3:INDEX_BITS+4];
+    wire [CODE_TAG:0] tag_port [0:WAYS-1];
+    wire [CODE_TAG-1:0] store_tag = b_addr[LINE_BITS+3:SET_BITS+4];
+    wire [1:0] store_way = {store_hits[3] || store_hits[2], store_hits[3] || store_hits[1]};
+    wire code_hit = |store_hits;
+    wire [1:0] fill_way, read_way;
     reg b_first, code_hit_q;
     wire store_done;
     wire update_code = store_done && (b_first ? code_hit : code_hit_q);
@@ -272,7 +292,7 @@ module primer_ddr3_cache #(
     wire retry_again = commit_valid && commit_index == b_addr[INDEX_BITS+3:4] && !b_write;
     reg fetch_clash;
     always @(posedge cpu_clk)
-        fetch_clash <= code_valid && commit_index == i_addr[INDEX_BITS+3:4];
+        fetch_clash <= code_valid && commit_index[SET_BITS-1:0] == i_addr[SET_BITS+3:4];
     // The instruction store reads one word on A. Port B looks
     // up a full line alongside its tag in case a store hits.
     // Merge any modified bytes before the registered write. When
@@ -282,18 +302,33 @@ module primer_ddr3_cache #(
         code_valid_q <= code_valid;
     wire code_busy = WORD_FETCH && b_first && b_write && (code_valid || code_valid_q);
     if (WORD_FETCH) begin : words
-        wire [12:0] addr = code_valid ? commit_index : load_addr;
-        wire [127:0] resident;
-        reg [127:0] incoming;
+        wire [SET_BITS-1:0] addr = code_valid ? commit_index[SET_BITS-1:0] : load_addr[SET_BITS-1:0];
+        reg [1:0] selected;
         always @(posedge cpu_clk)
             if (code_fill || b_first)
-                for (integer k = 0; k < 16; k = k + 1)
-                    incoming[8*k +: 8] <= code_fill ? fill_data[8*k +: 8] :
-                        byte_enable[k] ? store_data[8*k +: 8] : resident[8*k +: 8];
-        primer_instruction_ram ram (
-            .clk(cpu_clk), .fetch(i_addr[16:2]), .instruction(fetch_word),
-            .we(code_valid), .addr(addr), .din(incoming), .dout(resident)
-        );
+                selected <= code_fill ? fill_way : store_way;
+
+        // Read the ways in parallel. Merge a partial store separately
+        // in each so the tag match only selects the write enable.
+        wire [31:0] data [0:WAYS-1];
+        for (genvar way = 0; way < WAYS; way++) begin : bank
+            wire write_way = code_valid && (!ASSOCIATIVE || selected == way);
+            wire [127:0] resident;
+            reg [127:0] incoming;
+            always @(posedge cpu_clk)
+                if (code_fill || b_first)
+                    for (integer k = 0; k < 16; k = k + 1)
+                        incoming[8*k +: 8] <= code_fill ? fill_data[8*k +: 8] :
+                            byte_enable[k] ? store_data[8*k +: 8] : resident[8*k +: 8];
+            primer_instruction_ram #(.SET_BITS(SET_BITS)) ram (
+                .clk(cpu_clk), .fetch(i_addr[SET_BITS+3:2]), .instruction(data[way]),
+                .we(write_way), .addr(addr), .din(incoming), .dout(resident)
+            );
+        end
+        if (ASSOCIATIVE)
+            assign fetch_word = data[read_way];
+        else
+            assign fetch_word = data[0];
     end else begin : line_read
         assign fetch_word = 0;
     end
@@ -332,11 +367,22 @@ module primer_ddr3_cache #(
             assign load_port[16*half +: 16] = 0;
         end
     end endgenerate
-    primer_dpram #(.ADDR_BITS(INDEX_BITS), .WIDTH(TAG_BITS + 1), .GOWIN_RAM(GOWIN_RAM)) tags (
-        .clk(cpu_clk), .a_addr(i_addr[INDEX_BITS+3:4]), .a_dout(a_tag),
-        .b_we({2{write_code}}), .b_addr(SPLIT ? code_addr : b_tag_addr),
-        .b_din(b_tag_din), .b_dout(tag_port)
-    );
+    wire [INDEX_BITS-1:0] tag_addr = SPLIT ? code_addr : b_tag_addr;
+    wire [CODE_TAG:0] tag_din = ASSOCIATIVE ?
+        {engine != E_CLEAR, fill_line[LINE_BITS-1:SET_BITS]} : (CODE_TAG+1)'(b_tag_din);
+    wire [CODE_TAG-1:0] next_tag = next_line[LINE_BITS-1:SET_BITS];
+    for (genvar way = 0; way < WAYS; way++) begin : code_tags
+        wire tag_we = write_code && (engine == E_CLEAR || fill_way == way);
+        primer_dpram #(.ADDR_BITS(SET_BITS), .WIDTH(CODE_TAG + 1), .GOWIN_RAM(GOWIN_RAM)) tags (
+            .clk(cpu_clk), .a_addr(i_addr[SET_BITS+3:4]), .a_dout(a_tag[way]),
+            .b_we({2{tag_we}}), .b_addr(tag_addr[SET_BITS-1:0]),
+            .b_din(tag_din), .b_dout(tag_port[way])
+        );
+        assign ways_valid[way] = a_tag[way][CODE_TAG];
+        assign hits[way] = ways_valid[way] && a_tag[way][CODE_TAG-1:0] == fetch_tag;
+        assign store_hits[way] = tag_port[way][CODE_TAG] && tag_port[way][CODE_TAG-1:0] == store_tag;
+        assign probe_hits[way] = tag_port[way][CODE_TAG] && tag_port[way][CODE_TAG-1:0] == next_tag;
+    end
     // A copy can submit its store on the edge that returns its source.
     // Keep a data tag read port available for its destination.
     if (FAST_FILL) begin : data_tags
@@ -347,7 +393,7 @@ module primer_ddr3_cache #(
             .b_we({2{b_tag_we}}), .b_addr(b_tag_addr), .b_din(b_tag_din), .b_dout()
         );
     end else begin : shared_tags
-        assign b_tag = tag_port;
+        assign b_tag = tag_port[0][TAG_BITS:0];
     end
 
     // ------------------------------------------------------------------
@@ -357,13 +403,35 @@ module primer_ddr3_cache #(
     // write, which covers a fetch lookup made on the edge of that write.
     wire fill_unsettled = fill_pending && engine != E_PROBED;
     wire a_filling = (fill_unsettled && (!SPLIT || !fill_for_data) &&
-                      i_addr_q[INDEX_BITS+3:4] == fill_index) || fetch_clash;
-    wire a_hit = a_tag[TAG_BITS] && a_tag[TAG_BITS-1:0] == i_addr_q[LINE_BITS+3:INDEX_BITS+4] && !a_filling;
+                      fetch_set == fill_index[SET_BITS-1:0]) || fetch_clash;
+    wire a_hit = |hits && !a_filling;
+    if (ASSOCIATIVE) begin : select_fetch
+        // One block RAM per way bit. Select the word before the
+        // full tags are available. A wrong selection trains the
+        // table and retries without replacing a resident line.
+        function automatic [14:0] key(input [LINE_BITS-1:0] line);
+            key = 15'(line ^ (line >> 15));
+        endfunction
+        (* ram_style = "block" *) reg [1:0] hint [0:32767];
+        integer k;
+        initial for (k = 0; k < 32768; k = k+1) hint[k] = 0;
+        reg [1:0] guess;
+        always @(posedge cpu_clk) begin
+            guess <= hint[key(i_addr[LINE_BITS+3:4])];
+            if (code_fill || (i_req_q && a_hit))
+                hint[key(code_fill ? fill_line : i_addr_q[LINE_BITS+3:4])] <=
+                    code_fill ? fill_way : hit_way;
+        end
+        assign read_way = guess;
+    end else begin : select_direct
+        assign read_way = 0;
+    end
+    wire way_ok = !ASSOCIATIVE || hits[read_way];
     wire victim_hit = victim_valid && victim_line == i_addr_q[LINE_BITS+3:4];
     wire fill_forward = SAME_CLOCK && !fill_for_data && fill_line == i_addr_q[LINE_BITS+3:4] &&
                         (engine == E_CLAIM || engine == E_WRITE || engine == E_PROBE || engine == E_SETTLE);
     wire shadow_hit = shadow_valid && last_index == i_addr_q[INDEX_BITS+3:4];
-    assign i_ready = i_req_q && ((a_hit && (!from_a || shadow_hit)) || victim_hit || fill_forward);
+    assign i_ready = i_req_q && ((a_hit && way_ok && (!from_a || shadow_hit)) || victim_hit || fill_forward);
     assign i_rdata = fill_forward ? fill_data[{i_addr_q[3:1], 4'b0} +: 16] :
                      victim_hit ? victim_data[{i_addr_q[3:1], 4'b0} +: 16] :
                                   (i_addr_q[1] ? i_port[31:16] : i_port[15:0]);
@@ -376,7 +444,9 @@ module primer_ddr3_cache #(
     // On a write immediately following a data fill, use the installed
     // tag for the colliding index. The RAM output there is unspecified.
     wire after_fill = FAST_FILL && engine == E_SETTLE && fill_for_data && b_write && b_first;
-    wire fill_index_match = b_addr[INDEX_BITS+3:4] == fill_index;
+    wire fill_index_match = ASSOCIATIVE && !fill_for_data ?
+                            b_addr[SET_BITS+3:4] == fill_index[SET_BITS-1:0] :
+                            b_addr[INDEX_BITS+3:4] == fill_index;
     wire b_filling = (fill_pending && fill_index_match && !after_fill) || code_busy;
     // A load gets one check per tag lookup. A miss issues another lookup
     // after the fill. Only a store can stall in B_CHECK and need a saved hit.
@@ -590,6 +660,39 @@ module primer_ddr3_cache #(
     wire b_start_fill = b_load_miss && (!fill_pending ||
                           (FAST_FILL && engine == E_SETTLE && fill_for_data));
     wire a_start_fill = a_miss && !fill_pending && !b_start_fill && !quick_install;
+
+    if (ASSOCIATIVE) begin : replacement
+        // Prefer invalid ways. Three bits per set then select the
+        // less recent pair of ways and the older way in that pair.
+        // A concurrent fill wins over any hit updating the tree.
+        (* ram_style = "distributed" *) reg pair [0:(1<<SET_BITS)-1];
+        (* ram_style = "distributed" *) reg first [0:(1<<SET_BITS)-1];
+        (* ram_style = "distributed" *) reg second [0:(1<<SET_BITS)-1];
+        reg [1:0] victim;
+        wire [SET_BITS-1:0] selected_set = code_fill ? fill_index[SET_BITS-1:0] : fetch_set;
+        wire [1:0] used = code_fill ? victim : hit_way;
+        always @(posedge cpu_clk) begin
+            if (code_fill || (i_req_q && a_hit)) begin
+                pair[selected_set] <= !used[1];
+                if (used[1])
+                    second[selected_set] <= !used[0];
+                else
+                    first[selected_set] <= !used[0];
+            end
+            if (a_start_fill)
+                victim <= !ways_valid[0] ? 2'd0 : !ways_valid[1] ? 2'd1 :
+                          !ways_valid[2] ? 2'd2 : !ways_valid[3] ? 2'd3 :
+                          {pair[fetch_set], pair[fetch_set] ? second[fetch_set] : first[fetch_set]};
+        end
+        assign fill_way = victim;
+`ifdef VERILATOR
+        always @(posedge cpu_clk)
+            if (!cpu_reset && i_req_q && !a_filling && !$onehot0(hits))
+                $fatal(1, "duplicate instruction line %h", i_addr_q);
+`endif
+    end else begin : direct_index
+        assign fill_way = 0;
+    end
     wire ahead_match = ahead_state != P_NONE && !ahead_cancelled && ahead_line == i_addr_q[LINE_BITS+3:4];
     wire data_ahead = DATA_PREFETCH && ahead_state != P_NONE && !ahead_cancelled && ahead_line == b_line;
     // When the mailbox is idle, enqueue a miss at the end of its
@@ -609,8 +712,8 @@ module primer_ddr3_cache #(
     // provided its physical address stays on the same page.
     wire quick_more = quick_rev ? (|b_line[7:0]) : !(&b_line[7:0]);
     wire [7:0] quick_next = b_line[7:0] + (quick_rev ? 8'hff : 8'd1);
-    wire [TAG_BITS:0] probe_tag = SPLIT ? tag_port : b_tag;
-    wire probe_hit = probe_tag[TAG_BITS] && probe_tag[TAG_BITS-1:0] == next_line[LINE_BITS-1:INDEX_BITS];
+    wire probe_hit = SPLIT ? |probe_hits :
+                     b_tag[TAG_BITS] && b_tag[TAG_BITS-1:0] == next_line[LINE_BITS-1:INDEX_BITS];
 
     always @(posedge cpu_clk) begin
         i_req_q <= i_req;
@@ -1068,43 +1171,48 @@ module primer_ram4 (
 endmodule
 
 // The KV260 instruction cache reads one word on A and accesses
-// a full line on B. Selecting the word inside the block RAMs
-// leaves only the halfword select on the way to the fetch queue.
-module primer_instruction_ram (
-    input  wire         clk,
-    input  wire [14:0]  fetch,
-    output wire [31:0]  instruction,
-    input  wire         we,
-    input  wire [12:0]  addr,
-    input  wire [127:0] din,
-    output wire [127:0] dout
+// a full line on B. Select the word inside the block RAMs before
+// choosing the predicted way and the halfword for the fetch queue.
+module primer_instruction_ram #(
+    parameter integer SET_BITS = 13
+) (
+    input  wire                clk,
+    input  wire [SET_BITS+1:0] fetch,
+    output wire [31:0]         instruction,
+    input  wire                we,
+    input  wire [SET_BITS-1:0] addr,
+    input  wire [127:0]        din,
+    output wire [127:0]        dout
 );
 `ifdef SYNTHESIS
-    // Keep each column within one 32768x1 / 8192x4 RAM.
-    // A wider primitive can cascade several RAMs in depth.
-    for (genvar n = 0; n < 32; n = n + 1) begin : columns
+    // Keep each column in one block. Four ways use 8192 x 4 bits
+    // per column instead of 32768 x 1, with the same total capacity.
+    localparam integer BITS = 1 << (13-SET_BITS);
+    for (genvar n = 0; n < 32; n = n + BITS) begin : columns
         xpm_memory_tdpram #(
             .MEMORY_PRIMITIVE("block"), .MEMORY_SIZE(32768), .USE_MEM_INIT(0),
             .CLOCKING_MODE("common_clock"),
-            .WRITE_DATA_WIDTH_A(1), .READ_LATENCY_A(1), .WRITE_MODE_A("read_first"),
-            .WRITE_DATA_WIDTH_B(4), .READ_LATENCY_B(1), .WRITE_MODE_B("read_first")
+            .WRITE_DATA_WIDTH_A(BITS), .READ_LATENCY_A(1), .WRITE_MODE_A("read_first"),
+            .WRITE_DATA_WIDTH_B(4*BITS), .READ_LATENCY_B(1), .WRITE_MODE_B("read_first")
         ) ram (
             .sleep(1'b0), .clka(clk), .clkb(clk), .rsta(1'b0), .rstb(1'b0),
             .ena(1'b1), .enb(1'b1), .regcea(1'b1), .regceb(1'b1),
-            .wea(1'b0), .addra(fetch), .dina(1'b0), .douta(instruction[n]),
+            .wea(1'b0), .addra(fetch), .dina({BITS{1'b0}}), .douta(instruction[n +: BITS]),
             .web(we), .addrb(addr),
-            .dinb({din[n+96], din[n+64], din[n+32], din[n]}),
-            .doutb({dout[n+96], dout[n+64], dout[n+32], dout[n]}),
+            .dinb({din[n+96 +: BITS], din[n+64 +: BITS],
+                   din[n+32 +: BITS], din[n +: BITS]}),
+            .doutb({dout[n+96 +: BITS], dout[n+64 +: BITS],
+                    dout[n+32 +: BITS], dout[n +: BITS]}),
             .injectsbiterra(1'b0), .injectdbiterra(1'b0), .sbiterra(), .dbiterra(),
             .injectsbiterrb(1'b0), .injectdbiterrb(1'b0), .sbiterrb(), .dbiterrb()
         );
     end
 `else
-    reg [127:0] line [0:8191];
+    reg [127:0] line [0:(1<<SET_BITS)-1];
     reg [31:0] word_q;
     reg [127:0] line_q;
     always @(posedge clk) begin
-        word_q <= line[fetch[14:2]][{fetch[1:0], 5'b0} +: 32];
+        word_q <= line[fetch[SET_BITS+1:2]][{fetch[1:0], 5'b0} +: 32];
         line_q <= line[addr];
         if (we)
             line[addr] <= din;

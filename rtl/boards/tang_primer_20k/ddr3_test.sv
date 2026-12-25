@@ -2,7 +2,7 @@
 // and compare every answer with a byte model of the memory.
 module primer_ddr3_test #(parameter integer INDEX_BITS = 10, parameter SAME_CLOCK = 0,
                           parameter DATA_PREFETCH = 0, parameter STREAM_BUFFER = 0,
-                          parameter EXTRA_READ_PORT = 0);
+                          parameter EXTRA_READ_PORT = 0, parameter ASSOCIATIVE_FETCH = 0);
     localparam integer LINES = 32, REQUESTS = 200000;
     reg clk = 0, async_clk = 0, reset_n = 1;
     wire app_clk = SAME_CLOCK ? clk : async_clk;
@@ -19,7 +19,11 @@ module primer_ddr3_test #(parameter integer INDEX_BITS = 10, parameter SAME_CLOC
             tag = slot[4:3] == 0 ? 11'h000 : slot[4:3] == 1 ? 11'h001 :
                   slot[4:3] == 2 ? 11'h400 : 11'h7ff;
             index = slot[2] ? {8'hff, slot[1:0]} : {8'h00, slot[1:0]};
-            line_address = {tag, index};
+            // Exercise eight different tags in each of four sets.
+            // Bit 20 aliases in the data cache. It also folds into
+            // bit 5 in the instruction way predictor.
+            line_address = ASSOCIATIVE_FETCH ?
+                           {slot[4], 7'b0, slot[3:2], 5'b0, slot[1], 4'b0, slot[0]} : {tag, index};
         end
     endfunction
     function automatic integer line_slot(input [20:0] address);
@@ -29,7 +33,11 @@ module primer_ddr3_test #(parameter integer INDEX_BITS = 10, parameter SAME_CLOC
                   address[20:10] == 11'h400 ? 2 : address[20:10] == 11'h7ff ? 3 : -1;
             index = address[9:2] == 8'h00 ? address[1:0] :
                     address[9:2] == 8'hff ? 4 + address[1:0] : -1;
-            line_slot = tag < 0 || index < 0 ? -1 : tag * 8 + index;
+            if (ASSOCIATIVE_FETCH)
+                line_slot = (|address[19:13] || |address[10:6] || |address[4:1]) ? -1 :
+                            {27'b0, address[20], address[12:11], address[5], address[0]};
+            else
+                line_slot = tag < 0 || index < 0 ? -1 : tag * 8 + index;
         end
     endfunction
 
@@ -115,7 +123,7 @@ module primer_ddr3_test #(parameter integer INDEX_BITS = 10, parameter SAME_CLOC
 
     primer_ddr3_cache #(.INDEX_BITS(INDEX_BITS), .SAME_CLOCK(SAME_CLOCK), .DATA_PREFETCH(DATA_PREFETCH),
                         .STREAM_BUFFER(STREAM_BUFFER), .APP_READY_VALID(STREAM_BUFFER),
-                        .EXTRA_READ_PORT(EXTRA_READ_PORT)) dut (
+                        .EXTRA_READ_PORT(EXTRA_READ_PORT), .ASSOCIATIVE_FETCH(ASSOCIATIVE_FETCH)) dut (
         .reset_n(reset_n), .cpu_clk(clk),
         .i_req(i_req), .i_addr(i_addr), .i_ready(i_ready), .i_rdata(i_rdata), .i_upper(i_upper),
         .d_window(1'b0), .window_data(128'b0), .window_lanes(16'b0), .window_result(),
@@ -483,6 +491,25 @@ module primer_ddr3_test #(parameter integer INDEX_BITS = 10, parameter SAME_CLOC
         wait (dut.engine == dut.E_IDLE);
     endtask
 
+    task automatic retry_fetch(input [24:0] address);
+        @(negedge clk);
+        i_req = 1;
+        i_addr = address;
+        @(posedge clk);
+        @(posedge clk);
+        if (i_ready)
+            $fatal(1, "Expected a way prediction miss at %h", address);
+        repeat (2) begin
+            if (dut.a_start_fill)
+                $fatal(1, "Wrong way caused a refill at %h", address);
+            @(posedge clk);
+        end
+        if (!i_ready)
+            $fatal(1, "Failed to retrain the instruction way at %h", address);
+        @(negedge clk);
+        i_req = 0;
+    endtask
+
     task automatic split_access(input [24:0] address, input writing, input hit);
         @(negedge clk);
         d_req = 1;
@@ -540,6 +567,35 @@ module primer_ddr3_test #(parameter integer INDEX_BITS = 10, parameter SAME_CLOC
             split_fetch(code + n[3:0], 1);
         for (integer n = 0; n < 16; n = n + 4)
             split_access(code + n[3:0], 0, 1);
+        if (ASSOCIATIVE_FETCH) begin
+            // Data occupies way 1. Slot 2 uses way 0 of another
+            // set but shares its predictor entry with data.
+            split_fetch(data, 0);
+            split_fetch({line_address(2), 4'b0}, 0);
+            retry_fetch(data);
+            retry_fetch({line_address(2), 4'b0});
+            retry_fetch(data);
+            // Fill all four ways and write to each through the data
+            // port. Check the modified and untouched bytes on hits.
+            split_fetch({line_address(4), 4'b0}, 0);
+            split_fetch({line_address(8), 4'b0}, 0);
+            split_access(code + 3, 1, 0);
+            split_access(data + 1, 1, 0);
+            split_access({line_address(4), 4'd6}, 1, 0);
+            split_access({line_address(8), 4'd15}, 1, 0);
+            for (integer n = 0; n < 16; n = n + 2) begin
+                split_fetch(code + n[3:0], 1);
+                split_fetch(data + n[3:0], 1);
+                split_fetch({line_address(4), n[3:0]}, 1);
+                split_fetch({line_address(8), n[3:0]}, 1);
+            end
+            // Force a replacement and check both the new line and
+            // the way we used last.
+            split_fetch({line_address(24), 4'b0}, 0);
+            split_fetch({line_address(8), 4'd14}, 1);
+            split_access({line_address(24), 4'd2}, 1, 0);
+            split_fetch({line_address(24), 4'd2}, 1);
+        end
         $display("Independent code and data tags and stores to either or both matched");
         $finish;
     endtask

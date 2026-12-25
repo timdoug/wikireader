@@ -161,7 +161,8 @@ $(L1_SIM): $(addprefix $(RTL_DIR)/boards/tang_primer_20k/,ddr3_cache.sv ddr3_tes
 	$(VERILATOR) --binary --timing -j $(VERILATOR_JOBS) -Wno-WIDTH \
 		--Mdir $(abspath $@).dir --top-module primer_ddr3_test \
 		-GINDEX_BITS=$(LINUX_CACHE_INDEX_BITS) -GSAME_CLOCK=1 -GDATA_PREFETCH=1 \
-		-GSTREAM_BUFFER=1 -GEXTRA_READ_PORT=1 -o $(abspath $@) $(filter %.sv,$^)
+		-GSTREAM_BUFFER=1 -GEXTRA_READ_PORT=1 -GASSOCIATIVE_FETCH=$(if $(filter 13,$(LINUX_CACHE_INDEX_BITS)),1,0) \
+		-o $(abspath $@) $(filter %.sv,$^)
 
 test-l2: $(BUILD)/l2-writes $(BUILD)/l2-mapped-writes $(BUILD)/l2-forward $(BUILD)/l2-stream
 	$(VVP) $(BUILD)/l2-writes

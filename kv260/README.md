@@ -1925,8 +1925,20 @@ TX-ready and input-full stop either writer when its queue fills.
 `make -C kv260 test-console` checks the queues, interrupt events,
 clock gating and backpressure across pointer wraps.
 
-The Linux design uses a 128 KiB L1 and a 2 MiB L2 with four ways of
-8,192 sets. Each L2 line holds four 16-byte words. On sequential reads
+The Linux design has separate 128 KiB instruction and data caches.
+The data cache is direct-mapped. The instruction cache has 2,048 sets
+of four 16-byte lines. It reads a word from each way in parallel and
+predicts which one to use with a two-bit entry indexed by the folded
+physical line address. The full tag must match before the CPU can use
+the word. A wrong prediction updates the entry and retries the fetch
+without reading L2. A miss fills an empty way first, then uses a
+three-bit tree per set to approximate least-recently-used replacement.
+CPU and ARM stores check all four instruction tags and update matching
+bytes in both caches. Smaller builds use a direct-mapped instruction
+cache.
+
+The 2 MiB L2 has 8,192 sets of four lines each. Each L2 line holds four
+16-byte words. On sequential reads
 L1 looks one word ahead. A copy stream can continue into the next
 128-byte pair within the same 4 KiB page. L2 recognizes
 forward and backward streams and reads the next 256 bytes into one of
@@ -2358,7 +2370,11 @@ allow individual byte writes.
 `make -C rtl primer-ddr3-test` compares both arrangements against a
 memory model. The split cache test also keeps different lines at the
 same index, writes to cached code and checks a store that hits both
-caches. Run with `PRIMER_CACHE_INDEX_BITS=13` for the Linux geometry.
+caches. Run with `PRIMER_CACHE_INDEX_BITS=13` for both direct-mapped
+and four-way instruction caches. The four-way test also forces wrong
+way predictions, partial writes to all ways and replacement with eight
+competing lines in each set. `make -C kv260 test-l1-verilator` repeats
+the selected Linux configuration with multiple random seeds.
 
 The 190 MHz route used 12,249 LUTs, 6,236 registers, 72.5 block RAMs
 (four extra), 64 UltraRAMs and 28 DSPs. It met setup by 0.136 ns and

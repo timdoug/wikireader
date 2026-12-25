@@ -354,15 +354,20 @@ $(DATA_CACHE_TEST): $(PRIMER)/ddr3_cache.sv $(PRIMER)/ddr3_test.sv | build
 		-Pprimer_ddr3_test.SAME_CLOCK=1 -Pprimer_ddr3_test.DATA_PREFETCH=1 -o $@ $^
 
 $(SPLIT_CACHE_TEST): CACHE_EXTRA := -Pprimer_ddr3_test.EXTRA_READ_PORT=1
-$(STREAM_CACHE_TEST) $(SPLIT_CACHE_TEST): $(PRIMER)/ddr3_cache.sv $(PRIMER)/ddr3_test.sv | build
+ifeq ($(PRIMER_CACHE_INDEX_BITS),13)
+ASSOC_CACHE_TEST := $(PRIMER_CACHE_TEST:.vvp=-assoc.vvp)
+$(ASSOC_CACHE_TEST): CACHE_EXTRA := -Pprimer_ddr3_test.EXTRA_READ_PORT=1 -Pprimer_ddr3_test.ASSOCIATIVE_FETCH=1
+endif
+$(STREAM_CACHE_TEST) $(SPLIT_CACHE_TEST) $(ASSOC_CACHE_TEST): $(PRIMER)/ddr3_cache.sv $(PRIMER)/ddr3_test.sv | build
 	$(IVERILOG) -g2012 -Wall -s primer_ddr3_test -Pprimer_ddr3_test.INDEX_BITS=$(PRIMER_CACHE_INDEX_BITS) \
 		-Pprimer_ddr3_test.SAME_CLOCK=1 -Pprimer_ddr3_test.DATA_PREFETCH=1 \
 		-Pprimer_ddr3_test.STREAM_BUFFER=1 $(CACHE_EXTRA) -o $@ $^
 
 .PHONY: primer-split-cache-test
-primer-split-cache-test: $(SPLIT_CACHE_TEST)
-	$(VVP) $(SPLIT_CACHE_TEST) +split_tags
-	$(VVP) $(SPLIT_CACHE_TEST)
+primer-split-cache-test: $(SPLIT_CACHE_TEST) $(ASSOC_CACHE_TEST)
+	@set -e; for model in $^; do \
+		echo "Testing $$model"; $(VVP) $$model +split_tags; $(VVP) $$model; \
+	done
 
 primer-ddr3-test: $(PRIMER_CACHE_TEST) $(SYNC_CACHE_TEST) $(DATA_CACHE_TEST) $(STREAM_CACHE_TEST) primer-split-cache-test
 	$(VVP) $(STREAM_CACHE_TEST)
