@@ -3,12 +3,13 @@
 # Linux.
 #
 # Run from rtl/:
-#   vivado -mode batch -source ../kv260/fpga/linux.tcl -tclargs OUTPUT_DIR [MHZ [GUARD_NS [INDEX_BITS]]]
+#   vivado -mode batch -source ../kv260/fpga/linux.tcl -tclargs OUTPUT_DIR [MHZ GUARD_NS INDEX_BITS CORES SMP_I_BITS SMP_D_BITS]
 #
 # MHZ, 175 by default, is the machine's clock. The 16-bit timers count at
 # the guest's 60 MHz MCLK whatever the clock. GUARD_NS adds temporary
 # setup uncertainty during post-route optimization. Zero skips the pass.
-# INDEX_BITS selects the L1 size. 13 bits address 8192 16-byte lines.
+# INDEX_BITS selects the single-core L1 size. For 2 or 4 cores,
+# SMP_I_BITS and SMP_D_BITS select log2(lines) per private L1.
 #
 # The PS configuration matters only for the PL interfaces it enables: the
 # board's boot firmware has already set up the PS, and Linux loads this
@@ -20,6 +21,10 @@ set out [lindex $argv 0]
 set mhz [expr {$argc > 1 ? [lindex $argv 1] : 175}]
 set guard [expr {$argc > 2 ? [lindex $argv 2] : 0.5}]
 set index_bits [expr {$argc > 3 ? [lindex $argv 3] : 13}]
+set cores [expr {$argc > 4 ? [lindex $argv 4] : 1}]
+set ibits [expr {$argc > 5 ? [lindex $argv 5] : 11}]
+set dbits [expr {$argc > 6 ? [lindex $argv 6] : 10}]
+if {$cores ni {1 2 4}} { error "CORES must be 1, 2 or 4" }
 set here [file dirname [file normalize [info script]]]
 set kv [file dirname $here]
 set rtl [file join [file dirname $kv] rtl]
@@ -39,7 +44,7 @@ foreach f {
 } {
     lappend sources [file join $rtl $f]
 }
-foreach f {kv260_l2.sv kv260_linux_console.sv kv260_linux_io.sv kv260_c33_linux.sv} {
+foreach f {kv260_l2.sv kv260_linux_console.sv kv260_linux_io.sv kv260_smp.sv kv260_c33_linux.sv} {
     lappend sources [file join $kv rtl $f]
 }
 add_files -norecurse $sources
@@ -86,6 +91,9 @@ set_property -dict [list CONFIG.NUM_SI 1 CONFIG.NUM_MI 2 CONFIG.STRATEGY 1 \
 set machine [create_bd_cell -type module -reference kv260_c33_linux_bd machine]
 set_property CONFIG.CLOCK_HZ [expr {round($mhz * 1000000)}] $machine
 set_property CONFIG.CACHE_INDEX_BITS $index_bits $machine
+set_property CONFIG.CORES $cores $machine
+set_property CONFIG.SMP_I_BITS $ibits $machine
+set_property CONFIG.SMP_D_BITS $dbits $machine
 
 # One clock: the PS's 100 MHz pl_clk0 feeds the clocking wizard, and the
 # wizard's MHZ output runs the machine and every port. The PS crosses each port's

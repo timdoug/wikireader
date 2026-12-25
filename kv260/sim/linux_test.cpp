@@ -145,29 +145,29 @@ struct Profile {
         // Sample the retiring instruction's mode before a trap, return
         // or PTBR write changes it. Group supervisor PCs under zero.
         if (pc_context)
-            user_ptbr = (r.kv260_c33_linux__DOT__core__DOT__psr_q & (1u << 12))
-                          ? r.kv260_c33_linux__DOT__core__DOT__ptbr : 0;
+            user_ptbr = (r.kv260_c33_linux__DOT__cpus__BRA__0__KET____DOT__core__DOT__psr_q & (1u << 12))
+                          ? r.kv260_c33_linux__DOT__cpus__BRA__0__KET____DOT__core__DOT__ptbr : 0;
         ++clocks;
-        ++steps[r.kv260_c33_linux__DOT__core__DOT__profile_step];
-        unsigned target = r.kv260_c33_linux__DOT__core__DOT__profile_target;
+        ++steps[r.kv260_c33_linux__DOT__cpus__BRA__0__KET____DOT__core__DOT__profile_step];
+        unsigned target = r.kv260_c33_linux__DOT__cpus__BRA__0__KET____DOT__core__DOT__profile_target;
         early += target & 1;
         used += (target >> 1) & 1;
         stale += (target >> 2) & 1;
         targets += (target >> 3) & 1;
-        unsigned alu = r.kv260_c33_linux__DOT__core__DOT__profile_alu;
+        unsigned alu = r.kv260_c33_linux__DOT__cpus__BRA__0__KET____DOT__core__DOT__profile_alu;
         dual += alu & 1;
         slots += alu >> 1;
-        unsigned branch = r.kv260_c33_linux__DOT__core__DOT__profile_branch;
+        unsigned branch = r.kv260_c33_linux__DOT__cpus__BRA__0__KET____DOT__core__DOT__profile_branch;
         conditional += branch & 1;
         mispredicted += branch >> 1;
-        unsigned compare = r.kv260_c33_linux__DOT__core__DOT__profile_compare;
+        unsigned compare = r.kv260_c33_linux__DOT__cpus__BRA__0__KET____DOT__core__DOT__profile_compare;
         load_compare += compare & 1;
         load_branch += (compare >> 1) & 1;
         load_recover += (compare >> 2) & 1;
-        unsigned ret = r.kv260_c33_linux__DOT__core__DOT__profile_return;
+        unsigned ret = r.kv260_c33_linux__DOT__cpus__BRA__0__KET____DOT__core__DOT__profile_return;
         return_overlap += ret & 1;
         return_recover += ret >> 1;
-        unsigned tlb = r.kv260_c33_linux__DOT__mmu__DOT__profile_tlb;
+        unsigned tlb = r.kv260_c33_linux__DOT__cpus__BRA__0__KET____DOT__mmu__DOT__profile_tlb;
         walks += tlb & 1;
         walking += (tlb >> 1) & 1;
         d_refills += (tlb >> 2) & 1;
@@ -218,6 +218,17 @@ struct Profile {
 struct Sim {
     Vkv260_c33_linux top;
     Profile profile;
+#if LINUX_CORES > 1
+    uint64_t instructions[LINUX_CORES] = {};
+    uint32_t cpu_pc[LINUX_CORES] = {};
+
+    void report_cpus() const
+    {
+        for (unsigned cpu = 0; cpu < LINUX_CORES; ++cpu)
+            std::fprintf(stderr, "linux-test: cpu%u pc 0x%08x, %llu instructions\n",
+                         cpu, cpu_pc[cpu], (unsigned long long)instructions[cpu]);
+    }
+#endif
     uint64_t clocks = 0;
     unsigned ddr_latency = 0, stream_delay = 0;
     bool stall_beats = false, stall_addresses = false, ar_stalled = false;
@@ -403,8 +414,15 @@ struct Sim {
             profile.before(*top.rootp);
         top.clk = 1;
         top.eval();
+#if LINUX_CORES > 1
+        for (unsigned cpu = 0; cpu < LINUX_CORES; ++cpu)
+            if ((top.rootp->kv260_c33_linux__DOT__cpu_retire_valid >> cpu) & 1) {
+                cpu_pc[cpu] = top.rootp->kv260_c33_linux__DOT__cpu_retire_pc[cpu];
+                instructions[cpu] += 1 + ((top.rootp->kv260_c33_linux__DOT__cpu_retire_pair >> cpu) & 1);
+            }
+#endif
         if (profile.active() && top.retire_valid) {
-            bool pair = top.rootp->kv260_c33_linux__DOT__core__DOT__retire_pair;
+            bool pair = top.rootp->kv260_c33_linux__DOT__cpu_retire_pair & 1;
             ++profile.retired;
             profile.paired += pair;
             if (profile.pc_file) {
@@ -1641,6 +1659,9 @@ int main(int argc, char **argv)
             last_pc = s.top.retire_pc;
         if (s.clocks >= next_progress) {
             std::fprintf(stderr, "linux-test: %llu clocks, pc 0x%08x\n", (unsigned long long)s.clocks, last_pc);
+#if LINUX_CORES > 1
+            s.report_cpus();
+#endif
             next_progress += progress;
         }
         if (limit && s.clocks >= limit) {
@@ -1754,6 +1775,9 @@ int main(int argc, char **argv)
             std::fclose(s.profile.pc_file);
         s.profile.file = s.profile.pc_file = nullptr;
     }
+#if LINUX_CORES > 1
+    s.report_cpus();
+#endif
     std::fprintf(stderr, "\nlinux-test: stopped (%s) after %llu clocks, %u AXI errors\n", stop,
                  (unsigned long long)s.clocks, s.reg_read(C33_REG_AXI_ERRORS));
     if (fb_every)

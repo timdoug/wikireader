@@ -71,6 +71,9 @@ module kv260_c33_linux #(
     // The guest's MCLK, the 16-bit timers' rate.
     parameter integer TIMER_HZ = 60000000,
     parameter integer CACHE_INDEX_BITS = 13,
+    parameter integer CORES = 1,
+    parameter integer SMP_I_BITS = 11,
+    parameter integer SMP_D_BITS = 10,
     parameter integer ADDR_BITS = 49
 ) (
     input  wire                 clk,
@@ -196,53 +199,6 @@ module kv260_c33_linux #(
     // ------------------------------------------------------------------
     // Core and translation unit
     // ------------------------------------------------------------------
-    wire c_i_req, c_i_ready, c_i_fault, c_i_user;
-    wire [31:0] c_i_addr;
-    wire [3:0] c_i_hint;
-    wire [15:0] c_i_rdata, c_i_upper;
-    wire [3:0] c_i_cause;
-    wire c_d_req, c_d_write, c_d_busy, c_d_ready, c_d_user, c_d_probe, c_d_phys;
-    wire c_d_fault, c_d_xlat_ok;
-    wire [31:0] c_d_addr, c_d_wdata, c_d_rdata, c_d_paddr;
-    wire [1:0] c_d_size, c_d_access;
-    wire c_d_copy;
-    wire [3:0] c_d_cause;
-    wire [5:0] c_d_hint;
-    wire xlat_on, tlb_flush, walk_abort, fault_clear, fetch_restart;
-    wire [31:0] ptbr;
-    wire irq_valid, wake, irq_ack, sleeping, fault, double_fault;
-    wire [7:0] irq_vector;
-    wire [3:0] irq_level;
-    wire [31:0] df_pc, df_psr, df_address;
-    wire [7:0] df_vector;
-    wire [1:0] df_stage;
-
-    // External RAM spans up to 3 GiB starting at 0x10000000. Keep
-    // internal RAM and all peripherals on the ordinary word interface.
-    c33_core #(.WIDE_FETCH(1), .BRANCH_HISTORY(1), .EARLY_TARGET(1),
-               .PAIR_COMPARE(1), .PAIR_BRANCH(1), .PAIR_MOVE(1), .DUAL_ALU(1),
-               .FAST_MULTIPLY(1), .CHAIN_COPY(1),
-               .RESET_TTBR(32'h00c0_0000),
-               .LINE_STORE_BANKS(16'h1ffe)) core (
-        .clk(clk), .reset(reset),
-        .i_req(c_i_req), .i_addr(c_i_addr), .i_ready(c_i_ready), .i_rdata(c_i_rdata),
-        .i_upper(c_i_upper),
-        .d_req(c_d_req), .d_write(c_d_write), .d_addr(c_d_addr), .d_size(c_d_size),
-        .d_copy(c_d_copy), .d_wdata(c_d_wdata), .d_busy(c_d_busy), .d_ready(c_d_ready), .d_rdata(c_d_rdata),
-        .irq_valid(irq_valid), .irq_vector(irq_vector), .irq_level(irq_level), .irq_ack(irq_ack),
-        .nmi(1'b0), .wake(wake), .sleeping(sleeping), .fault(fault),
-        .retire_valid(retire_valid), .retire_pc(retire_pc), .retire_pair(), .retire_prefix(),
-        .retire_insn(),
-        .extended(extended), .i_fault(c_i_fault), .i_cause(c_i_cause), .i_user(c_i_user), .i_hint(c_i_hint),
-        .d_access(c_d_access), .d_hint(c_d_hint), .d_user(c_d_user), .d_probe(c_d_probe), .d_phys(c_d_phys),
-        .d_fault(c_d_fault), .d_cause(c_d_cause), .d_xlat_ok(c_d_xlat_ok), .d_paddr(c_d_paddr),
-        .mem_idle(1'b1), .xlat_on(xlat_on), .ptbr_value(ptbr), .tlb_flush(tlb_flush),
-        .walk_abort(walk_abort), .fault_clear(fault_clear), .fetch_restart(fetch_restart),
-        .double_fault(double_fault), .df_pc(df_pc), .df_psr(df_psr), .df_address(df_address),
-        .df_vector(df_vector), .df_stage(df_stage),
-        .d_early(1'b0), .snoop(29'b0)
-    );
-
     // Physical ports after translation.
     wire i_req, i_ready;
     wire [31:0] i_addr;
@@ -250,21 +206,12 @@ module kv260_c33_linux #(
     wire d_req, d_write, d_busy, d_ready;
     wire [31:0] d_addr, d_wdata, d_rdata;
     wire [1:0] d_size;
-    c33_mmu #(.TLB_ENTRIES(64)) mmu (
-        .clk(clk), .reset(reset),
-        .xlat_on(xlat_on), .ptbr(ptbr), .tlb_flush(tlb_flush), .walk_abort(walk_abort),
-        .fault_clear(fault_clear), .fetch_restart(fetch_restart),
-        .i_req(c_i_req), .i_addr(c_i_addr), .i_user(c_i_user), .i_hint(c_i_hint), .i_ready(c_i_ready),
-        .i_rdata(c_i_rdata), .i_upper(c_i_upper), .i_fault(c_i_fault), .i_cause(c_i_cause),
-        .d_req(c_d_req), .d_write(c_d_write), .d_addr(c_d_addr), .d_size(c_d_size),
-        .d_wdata(c_d_wdata), .d_access(c_d_access), .d_hint(c_d_hint), .d_user(c_d_user), .d_probe(c_d_probe),
-        .d_phys(c_d_phys), .d_busy(c_d_busy), .d_ready(c_d_ready), .d_rdata(c_d_rdata),
-        .d_fault(c_d_fault), .d_cause(c_d_cause), .d_xlat_ok(c_d_xlat_ok), .d_paddr(c_d_paddr),
-        .m_i_req(i_req), .m_i_addr(i_addr), .m_i_ready(i_ready), .m_i_rdata(i_rdata),
-        .m_i_upper(i_upper),
-        .m_d_req(d_req), .m_d_write(d_write), .m_d_addr(d_addr), .m_d_size(d_size),
-        .m_d_wdata(d_wdata), .m_d_busy(d_busy), .m_d_ready(d_ready), .m_d_rdata(d_rdata)
-    );
+    wire irq_valid, wake, sleeping, fault, double_fault;
+    wire [7:0] irq_vector;
+    wire [3:0] irq_level;
+    wire [31:0] df_pc, df_psr, df_address;
+    wire [7:0] df_vector;
+    wire [1:0] df_stage;
 
     // ------------------------------------------------------------------
     // Address map
@@ -296,6 +243,108 @@ module kv260_c33_linux #(
     function automatic is_rom(input [31:0] a);
         is_rom = a[31:6] == 26'h0030000;
     endfunction
+    // CPU0 owns the legacy interrupt controller and trace port. Latch
+    // stop status from any CPU and report the failing core's registers.
+    wire [CORES-1:0] enabled, ipi, timer;
+    wire [CORES-1:0] ci_req, ci_ext, ci_ready, store_hint;
+    wire [CORES-1:0][31:0] ci_addr;
+    wire [CORES-1:0][15:0] ci_rdata, ci_upper;
+    wire [CORES-1:0] cd_req, cd_ext, cd_write, cd_copy, cd_busy, cd_ready;
+    wire [CORES-1:0][31:0] cd_addr, cd_wdata, cd_rdata;
+    wire [CORES-1:0][1:0] cd_size;
+    wire [CORES-1:0] cpu_sleeping, cpu_fault, cpu_double_fault;
+    wire [CORES-1:0] cpu_retire_valid /* verilator public_flat_rd */;
+    wire [CORES-1:0] cpu_retire_pair /* verilator public_flat_rd */;
+    wire [31:0] cpu_retire_pc [0:CORES-1] /* verilator public_flat_rd */;
+    wire [CORES-1:0][31:0] cpu_df_pc, cpu_df_psr, cpu_df_address;
+    wire [CORES-1:0][7:0] cpu_df_vector;
+    wire [CORES-1:0][1:0] cpu_df_stage;
+    wire [28:0] snoop;
+    assign sleeping = &(cpu_sleeping | ~enabled);
+    assign fault = |cpu_fault;
+    assign double_fault = |cpu_double_fault;
+    assign retire_pc = cpu_retire_pc[0];
+    assign retire_valid = cpu_retire_valid[0];
+    reg [1:0] failed;
+    always @* begin
+        failed = 0;
+        for (integer j = 1; j < CORES; j = j+1)
+            if (cpu_double_fault[j])
+                failed = 2'(j);
+    end
+    assign df_pc = cpu_df_pc[failed];
+    assign df_psr = cpu_df_psr[failed];
+    assign df_address = cpu_df_address[failed];
+    assign df_vector = cpu_df_vector[failed];
+    assign df_stage = cpu_df_stage[failed];
+
+    for (genvar cpu = 0; cpu < CORES; cpu = cpu+1) begin : cpus
+        wire c_i_req, c_i_ready, c_i_fault, c_i_user;
+        wire [31:0] c_i_addr;
+        wire [3:0] c_i_hint;
+        wire [15:0] c_i_rdata, c_i_upper;
+        wire [3:0] c_i_cause;
+        wire c_d_req, c_d_write, c_d_busy, c_d_ready, c_d_user, c_d_probe, c_d_phys;
+        wire c_d_fault, c_d_xlat_ok;
+        wire [31:0] c_d_addr, c_d_wdata, c_d_rdata, c_d_paddr;
+        wire [1:0] c_d_size, c_d_access;
+        wire c_d_copy;
+        wire [3:0] c_d_cause;
+        wire [5:0] c_d_hint;
+        wire xlat_on, tlb_flush, walk_abort, fault_clear, fetch_restart;
+        wire [31:0] ptbr;
+        wire local_irq = ipi[cpu] || timer[cpu];
+        wire held = reset || !enabled[cpu];
+        assign store_hint[cpu] = c_d_req && c_d_write;
+        assign cd_copy[cpu] = c_d_copy;
+        assign ci_ext[cpu] = is_external(ci_addr[cpu]);
+        assign cd_ext[cpu] = is_external(cd_addr[cpu]);
+        // External RAM spans up to 3 GiB starting at 0x10000000. Keep
+        // internal RAM and all peripherals on the ordinary word interface.
+        c33_core #(.WIDE_FETCH(1), .BRANCH_HISTORY(1), .EARLY_TARGET(1),
+                   .PAIR_COMPARE(1), .PAIR_BRANCH(1), .PAIR_MOVE(1), .DUAL_ALU(1),
+                   .FAST_MULTIPLY(1), .CHAIN_COPY(CORES == 1 ? 1 : 0), .CPU_ID(16'(cpu)),
+                   .RESET_VECTOR(cpu == 0 ? 32'h00c0_0000 : 32'h00c0_0110 + 4*cpu),
+                   .LINE_STORE_BANKS(16'h1ffe)) core (
+            .clk(clk), .reset(held),
+            .i_req(c_i_req), .i_addr(c_i_addr), .i_ready(c_i_ready), .i_rdata(c_i_rdata),
+            .i_upper(c_i_upper),
+            .d_req(c_d_req), .d_write(c_d_write), .d_addr(c_d_addr), .d_size(c_d_size),
+            .d_copy(c_d_copy), .d_wdata(c_d_wdata), .d_busy(c_d_busy), .d_ready(c_d_ready), .d_rdata(c_d_rdata),
+            .irq_valid(local_irq || (cpu == 0 && irq_valid)),
+            .irq_vector(local_irq ? (ipi[cpu] ? 8'hf0 : 8'hf1) : irq_vector),
+            .irq_level(local_irq ? 4'd7 : irq_level), .irq_ack(),
+            .nmi(1'b0), .wake(cpu == 0 && wake), .sleeping(cpu_sleeping[cpu]), .fault(cpu_fault[cpu]),
+            .retire_valid(cpu_retire_valid[cpu]), .retire_pc(cpu_retire_pc[cpu]),
+            .retire_pair(cpu_retire_pair[cpu]), .retire_prefix(),
+            .retire_insn(),
+            .extended(extended), .i_fault(c_i_fault), .i_cause(c_i_cause), .i_user(c_i_user), .i_hint(c_i_hint),
+            .d_access(c_d_access), .d_hint(c_d_hint), .d_user(c_d_user), .d_probe(c_d_probe), .d_phys(c_d_phys),
+            .d_fault(c_d_fault), .d_cause(c_d_cause), .d_xlat_ok(c_d_xlat_ok), .d_paddr(c_d_paddr),
+            .mem_idle(1'b1), .xlat_on(xlat_on), .ptbr_value(ptbr), .tlb_flush(tlb_flush),
+            .walk_abort(walk_abort), .fault_clear(fault_clear), .fetch_restart(fetch_restart),
+            .double_fault(cpu_double_fault[cpu]), .df_pc(cpu_df_pc[cpu]), .df_psr(cpu_df_psr[cpu]), .df_address(cpu_df_address[cpu]),
+            .df_vector(cpu_df_vector[cpu]), .df_stage(cpu_df_stage[cpu]),
+            .d_early(1'b0), .snoop(snoop)
+        );
+
+        c33_mmu #(.TLB_ENTRIES(64)) mmu (
+            .clk(clk), .reset(held),
+            .xlat_on(xlat_on), .ptbr(ptbr), .tlb_flush(tlb_flush), .walk_abort(walk_abort),
+            .fault_clear(fault_clear), .fetch_restart(fetch_restart),
+            .i_req(c_i_req), .i_addr(c_i_addr), .i_user(c_i_user), .i_hint(c_i_hint), .i_ready(c_i_ready),
+            .i_rdata(c_i_rdata), .i_upper(c_i_upper), .i_fault(c_i_fault), .i_cause(c_i_cause),
+            .d_req(c_d_req), .d_write(c_d_write), .d_addr(c_d_addr), .d_size(c_d_size),
+            .d_wdata(c_d_wdata), .d_access(c_d_access), .d_hint(c_d_hint), .d_user(c_d_user), .d_probe(c_d_probe),
+            .d_phys(c_d_phys), .d_busy(c_d_busy), .d_ready(c_d_ready), .d_rdata(c_d_rdata),
+            .d_fault(c_d_fault), .d_cause(c_d_cause), .d_xlat_ok(c_d_xlat_ok), .d_paddr(c_d_paddr),
+            .m_i_req(ci_req[cpu]), .m_i_addr(ci_addr[cpu]), .m_i_ready(ci_ready[cpu]), .m_i_rdata(ci_rdata[cpu]),
+            .m_i_upper(ci_upper[cpu]),
+            .m_d_req(cd_req[cpu]), .m_d_write(cd_write[cpu]), .m_d_addr(cd_addr[cpu]), .m_d_size(cd_size[cpu]),
+            .m_d_wdata(cd_wdata[cpu]), .m_d_busy(cd_busy[cpu]), .m_d_ready(cd_ready[cpu]), .m_d_rdata(cd_rdata[cpu])
+        );
+    end
+
     // The boot ROM: the reset vector, the entry point and device tree
     // registers, and the code of linux_boot.S.
     function automatic [31:0] rom_word(input [3:0] index);
@@ -335,16 +384,77 @@ module kv260_c33_linux #(
     reg p_write;
     reg [31:0] p_addr, p_wdata;
     reg [1:0] p_size;
-    primer_ddr3_cache #(.INDEX_BITS(CACHE_INDEX_BITS), .EXTRA_READ_PORT(1), .ASSOCIATIVE_FETCH(1),
+    wire [127:0] line_data;
+    wire [15:0] line_lanes;
+    wire check_store = ext_d_valid && p_write;
+    if (CORES == 1) begin : single
+        assign snoop = 0;
+        assign i_req = ci_req[0];
+        assign i_addr = ci_addr[0];
+        assign ci_ready[0] = i_ready;
+        assign ci_rdata[0] = i_rdata;
+        assign ci_upper[0] = i_upper;
+        assign d_req = cd_req[0];
+        assign d_addr = cd_addr[0];
+        assign d_write = cd_write[0];
+        assign d_size = cd_size[0];
+        assign d_wdata = cd_wdata[0];
+        assign cd_busy[0] = d_busy;
+        assign cd_ready[0] = d_ready;
+        assign cd_rdata[0] = d_rdata;
+
+        assign line_data = g_wdata;
+        assign line_lanes = g_strb;
+    end else begin : multi
+        // Put all CPU stores on the same byte-lane interface as DMA.
+        // Hold the payload until the shared cache has taken the store.
+        wire d_copy;
+        wire [127:0] copy_data;
+        wire [15:0] bytes = p_size == 0 ? 16'h1 : p_size == 1 ? 16'h3 : 16'hf;
+        wire [31:0] shifted = p_wdata << {p_addr[1:0],3'b0};
+        reg dma;
+        reg [15:0] lanes;
+        reg [127:0] payload;
+        always @(posedge clk)
+            if (check_store) begin
+                dma <= w_grant;
+                lanes <= p_size == 3 ? 16'hffff : bytes << p_addr[3:0];
+                payload <= p_size == 3 && d_copy ? copy_data : {4{shifted}};
+            end
+        assign line_data = dma ? g_wdata : payload;
+        assign line_lanes = dma ? g_strb : lanes;
+
+        kv260_smp #(.N(CORES), .IB(SMP_I_BITS), .DB(SMP_D_BITS)) cluster (
+            .clk(clk), .reset(reset), .enabled(enabled),
+            .ci_req(ci_req), .ci_ext(ci_ext), .ci_addr(ci_addr),
+            .ci_ready(ci_ready), .ci_data(ci_rdata), .ci_upper(ci_upper),
+            .cd_req(cd_req), .cd_ext(cd_ext), .cd_addr(cd_addr),
+            .cd_write(cd_write), .cd_copy(cd_copy), .store_hint(store_hint),
+            .cd_size(cd_size), .cd_wdata(cd_wdata),
+            .cd_busy(cd_busy), .cd_ready(cd_ready), .cd_data(cd_rdata),
+            .i_req(i_req), .i_addr(i_addr), .i_ready(i_ready), .i_data(i_rdata), .i_upper(i_upper),
+            .d_req(d_req), .d_addr(d_addr), .d_write(d_write), .d_copy(d_copy),
+            .d_size(d_size), .d_wdata(d_wdata), .copy_data(copy_data),
+            .d_busy(d_busy), .d_ready(d_ready), .d_data(d_rdata), .result(window_result),
+            .check(check_store), .check_line(p_addr[31:4]),
+            .lanes(line_lanes), .update_data(line_data)
+        );
+    end
+
+    // The SMP system keeps a small shared cache for the window, write
+    // queue and stream buffer in front of the same 2 MiB L2.
+    primer_ddr3_cache #(.INDEX_BITS(CORES == 1 ? CACHE_INDEX_BITS : 9),
+                        .EXTRA_READ_PORT(1), .ASSOCIATIVE_FETCH(CORES == 1 ? 1 : 0),
                         .STREAM_BUFFER(1), .APP_READY_VALID(1),
                         .SAME_CLOCK(1), .DATA_PREFETCH(1), .LINE_BITS(LINE_BITS)) l1 (
         .reset_n(!fabric_reset), .cpu_clk(clk),
         .i_req(ext_i_req), .i_addr(ext_i_addr), .i_ready(ext_i_ready), .i_rdata(ext_i_rdata),
         .i_upper(ext_i_upper),
         .d_valid(ext_d_valid), .d_write(p_write), .d_addr(ext_d_addr), .d_size(p_size),
-        .d_window(w_grant), .window_data(g_wdata), .window_lanes(g_strb),
+        .d_window(w_grant || (CORES > 1 && p_write)), .window_data(line_data), .window_lanes(line_lanes),
         .window_result(window_result),
-        .d_copy(c_d_copy), .d_wdata(p_wdata), .d_busy(ext_d_busy), .d_store_busy(ext_d_store_busy),
+        .d_copy(CORES == 1 && cd_copy[0]), .d_wdata(p_wdata),
+        .d_busy(ext_d_busy), .d_store_busy(ext_d_store_busy),
         .d_store_ready(ext_store_ready), .d_ready(ext_d_ready), .d_rdata(ext_d_rdata),
         .v_req(1'b0), .v_line({LINE_BITS{1'b0}}), .v_base(), .v_valid(), .v_index(3'b0), .v_word(),
         .app_clk(clk), .app_calibrated(1'b1),
@@ -410,7 +520,10 @@ module kv260_c33_linux #(
     // Queue the next window access on the previous reply edge.
     // A forwarded request must leave the queue first. p_accept
     // still waits for the previous request to complete.
-    assign w_grant = w_valid && !(queued && queued_window) && !dispatch;
+    // The secondary tag port can't check a DMA write on the same
+    // clock that installs a CPU fill. Resume DMA on the next clock.
+    assign w_grant = w_valid && !(queued && queued_window) && !dispatch &&
+                     !(CORES > 1 && w_write && pend && !pend_window);
     wire p_req = w_grant || (d_req && !window_outstanding && !queued);
     always @* begin
         p_write = w_grant ? w_write : d_write;
@@ -435,7 +548,7 @@ module kv260_c33_linux #(
                   (w_grant && p_forwarded && queued);
     wire p_accept = p_req && !p_held && (!pend || any_ready);
     assign d_busy = (d_write ? ext_d_store_busy : ext_d_busy || b_write) ||
-                    queued || w_grant || window_outstanding;
+                    queued || w_grant || window_outstanding || (CORES > 1 && pend && !any_ready);
     assign d_ready = any_ready && !pend_window;
     wire window_ready = any_ready && pend_window;
     // An external request can't be a forwarded I/O access. Its
@@ -454,6 +567,26 @@ module kv260_c33_linux #(
     reg [1:0] io_size;
     wire [31:0] io_rdata, b_word;
     wire io_selected = io_addr[31:16] == 16'h0030;
+    wire smp_selected = io_addr[31:8] == 24'h00c001;
+    wire [31:0] smp_data;
+    if (CORES == 1) begin : legacy
+        assign enabled = 1;
+        assign timer = 0;
+        assign ipi = 0;
+        assign smp_data = 0;
+    end else begin : smp
+        if (CORES != 2 && CORES != 4)
+            initial $fatal(1, "CORES must be 1, 2 or 4");
+        reg [28:0] store;
+        always @(posedge clk)
+            store <= {p_accept && p_write, p_addr[31:4]};
+        assign snoop = store;
+        kv260_smp_control #(.N(CORES), .CLOCK_HZ(CLOCK_HZ)) control (
+            .clk(clk), .reset(reset), .write(io_strobe && smp_selected && io_write),
+            .addr(io_addr[7:0]), .wdata(io_wdata), .rdata(smp_data),
+            .enabled(enabled), .ipi(ipi), .timer(timer)
+        );
+    end
     // Local RAM shares the registered I/O result. This keeps the
     // cascaded RAM output and byte selector off the CPU bypass path.
     // External hits still forward directly from the data cache.
@@ -468,7 +601,7 @@ module kv260_c33_linux #(
         // The register blocks return the addressed byte or halfword in the
         // low bits; a ROM word is shifted to the addressed byte.
         io_data <= ram_load ? b_word >> {io_addr[1:0], 3'b0} :
-                   io_selected ? io_rdata :
+                   io_selected ? io_rdata : smp_selected ? smp_data :
                    is_rom(io_addr) ? rom_word(io_addr[5:2]) >> {io_addr[1:0], 3'b0} : 32'b0;
         fwd_load_ready <= 0;
         if (fabric_reset) begin

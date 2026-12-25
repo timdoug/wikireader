@@ -1,0 +1,110 @@
+# Run with the MMU personality enabled on a 2- or 4-core machine.
+# All CPUs start here. Only CPU0 can reach the power-off store.
+	.text
+	.global _start
+	.balign 4
+_start:
+	.short	0xa4c8   /* ld.w %r8,%cpuid */
+	sll	%r8,16
+	srl	%r8,16
+	xld.w	%r9,0x00c00100
+	ld.w	%r10,[%r9]
+	xld.w	%r4,0x534d5000
+	sub	%r10,%r4
+	cmp	%r10,2
+	jreq	1f
+	cmp	%r10,4
+	jrne	failed
+1:	cmp	%r8,%r10
+	jruge	failed
+	xld.w	%r5,count
+	xld.w	%r6,go
+	xld.w	%r7,done
+	ld.w	%r4,%r8
+	sll	%r4,2
+	add	%r7,%r4
+	cmp	%r8,0
+	jrne	secondary
+
+	# Start CPU1..N-1 through their reset vector words.
+	add	%r9,20
+	ld.w	%r4,1
+	xld.w	%r11,_start
+1:	ld.w	[%r9]+,%r11
+	add	%r4,1
+	cmp	%r4,%r10
+	jrult	1b
+
+	# CPU1 writes the line after our LL. Even if our local copy was
+	# warm, the SC must fail and a plain load must see its new data.
+	.short	0xaf54   /* ll.w %r4,[%r5] */
+	ld.w	%r11,1
+	ld.w	[%r6],%r11
+1:	ld.w	%r11,[%r6]
+	cmp	%r11,2
+	jrne	1b
+	.short	0x0554   /* sc.w [%r5],%r4 */
+	jreq	failed
+	ld.w	%r4,[%r5]
+	cmp	%r4,7
+	jrne	failed
+	ld.w	%r4,0
+	ld.w	[%r5],%r4
+	ld.w	%r4,3
+	ld.w	[%r6],%r4
+	jp	race
+
+secondary:
+	cmp	%r8,1
+	jrne	wait
+1:	ld.w	%r4,[%r6]
+	cmp	%r4,1
+	jrne	1b
+	ld.w	%r4,7
+	ld.b	[%r5],%r4
+	ld.w	%r4,2
+	ld.w	[%r6],%r4
+wait:
+	ld.w	%r4,[%r6]
+	cmp	%r4,3
+	jrne	wait
+
+race:
+	xld.w	%r11,512
+1:	.short	0xaf54
+	add	%r4,1
+	.short	0x0554
+	jrne	1b
+	sub	%r11,1
+	cmp	%r11,0
+	jrne	1b
+	ld.w	%r4,1
+	ld.w	[%r7],%r4
+	cmp	%r8,0
+	jrne	park
+
+	ld.w	%r11,%r10
+1:	ld.w	%r4,[%r7]
+	cmp	%r4,1
+	jrne	1b
+	add	%r7,4
+	sub	%r11,1
+	cmp	%r11,0
+	jrne	1b
+	ld.w	%r4,[%r5]
+	sll	%r10,9
+	cmp	%r4,%r10
+	jrne	failed
+	xld.w	%r6,0x00410000
+	xld.w	%r4,0x5555
+	ld.w	[%r6],%r4
+failed:
+	jp	failed
+park:
+	halt
+	jp	park
+
+	.balign 16
+count:	.long 0,0,0,0
+go:	.long 0,0,0,0
+done:	.long 0,0,0,0

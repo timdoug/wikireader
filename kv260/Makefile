@@ -24,6 +24,9 @@ endif
 ifndef LINUX_CACHE_INDEX_BITS
 LINUX_CACHE_INDEX_BITS := $(if $(CACHE_INDEX_BITS),$(CACHE_INDEX_BITS),13)
 endif
+LINUX_CORES ?= 1
+SMP_I_BITS ?= 11
+SMP_D_BITS ?= 10
 CACHE_INDEX_BITS ?= 12
 WIDE_FETCH ?= 0
 PIPE_RAM_WRITE ?= 1
@@ -126,7 +129,7 @@ LINUX_PGO := $(BUILD)/linux-test-pgo
 LINUX_PROFILE := $(BUILD)/linux.profdata
 LINUX_RTL := c33_core.sv c33_float.sv c33_mmu.sv wikireader_timer16.sv \
 	wikireader_itc.sv wikireader_reg_ram.sv boards/tang_primer_20k/ddr3_cache.sv
-LINUX_KV260_RTL := rtl/kv260_l2.sv rtl/kv260_linux_console.sv rtl/kv260_linux_io.sv rtl/kv260_c33_linux.sv
+LINUX_KV260_RTL := rtl/kv260_l2.sv rtl/kv260_linux_console.sv rtl/kv260_linux_io.sv rtl/kv260_smp.sv rtl/kv260_c33_linux.sv
 LINUX_C_OBJS := $(addprefix $(RTL_CPU_OBJ)/virtio-,$(addsuffix .o,virtio blk net input rng)) \
 	$(RTL_CPU_OBJ)/c33linux.o
 
@@ -192,6 +195,14 @@ $(BUILD)/internal-ram.elf: sim/internal_ram.s | $(BUILD)
 test-ram: $(LINUX_TEST) $(BUILD)/internal-ram.elf $(LINUX_DTB)
 	$(LINUX_TEST) -x -m 256 -k $(BUILD)/internal-ram.elf -d $(LINUX_DTB) -n 1000000
 
+$(BUILD)/smp.elf: sim/smp.s | $(BUILD)
+	$(CROSS_COMPILE)as -mc33pe -o $(BUILD)/smp.o $<
+	$(CROSS_COMPILE)ld -Ttext=0x10040000 -o $@ $(BUILD)/smp.o
+
+.PHONY: test-smp
+test-smp: $(LINUX_TEST) $(BUILD)/smp.elf $(LINUX_DTB)
+	$(LINUX_TEST) -x -m 256 -k $(BUILD)/smp.elf -d $(LINUX_DTB) -n 300000
+
 $(BUILD)/window-copy-test: sim/window_copy_test.c arm/c33-window.h | $(BUILD)
 	$(CC) $(CFLAGS) -std=c11 -O2 -Wall -Wextra -o $@ $<
 
@@ -231,7 +242,7 @@ $(BUILD)/rng-test: sim/rng_test.c virtio/virtio.c virtio/rng.c virtio/virtio.h |
 
 # A make variable change alone doesn't invalidate the Verilated machine.
 $(BUILD)/linux-config: FORCE | $(BUILD)
-	@config="$(LINUX_CLOCK_HZ) $(LINUX_CACHE_INDEX_BITS)"; \
+	@config="$(LINUX_CLOCK_HZ) $(LINUX_CACHE_INDEX_BITS) $(LINUX_CORES) $(SMP_I_BITS) $(SMP_D_BITS)"; \
 		test -f $@ && test "$$(cat $@)" = "$$config" || echo "$$config" > $@
 
 # Train on the AXI window and early Linux boot without a guest disk.
@@ -258,8 +269,9 @@ $(LINUX_TEST) $(LINUX_TRAIN) $(LINUX_PGO): $(addprefix $(RTL_DIR)/,$(LINUX_RTL))
 	cd $(RTL_DIR) && $(VERILATOR) --cc --exe --build -j $(VERILATOR_JOBS) \
 		--Mdir $(abspath $(BUILD))/$(patsubst linux-test%,verilated-linux%,$(@F)) --top-module kv260_c33_linux \
 		-GCACHE_INDEX_BITS=$(LINUX_CACHE_INDEX_BITS) -GCLOCK_HZ=$(LINUX_CLOCK_HZ) \
+		-GCORES=$(LINUX_CORES) -GSMP_I_BITS=$(SMP_I_BITS) -GSMP_D_BITS=$(SMP_D_BITS) \
 		-Ibuild -O3 -MAKEFLAGS "OPT_FAST=-O3 $(PROFILE_MAKE)" -Wno-fatal -Wno-lint -Wno-style \
-		-CFLAGS "$(PROFILE_FLAGS) -I$(abspath virtio) -I$(abspath host)" \
+		-CFLAGS "$(PROFILE_FLAGS) -DLINUX_CORES=$(LINUX_CORES) -I$(abspath virtio) -I$(abspath host)" \
 		-LDFLAGS "$(PROFILE_FLAGS) $(abspath $(LINUX_C_OBJS))" \
 		-o $(abspath $@) $(LINUX_RTL) $(addprefix $(abspath .)/,$(LINUX_KV260_RTL)) \
 		$(abspath sim/linux_test.cpp)
@@ -278,7 +290,7 @@ fpga-linux: | $(BUILD)
 	$(MAKE) -C $(RTL_DIR) build/c33_decode.svh
 	cd $(BUILD) && $(abspath vm/run.sh) vivado -mode batch -nojournal -source $(abspath fpga/linux.tcl) \
 		-tclargs "$(abspath $(FPGA_LINUX_OUT))" $(shell awk 'BEGIN {print $(LINUX_CLOCK_HZ)/1000000}') \
-		$(POST_ROUTE_GUARD_NS) $(LINUX_CACHE_INDEX_BITS)
+		$(POST_ROUTE_GUARD_NS) $(LINUX_CACHE_INDEX_BITS) $(LINUX_CORES) $(SMP_I_BITS) $(SMP_D_BITS)
 
 clean:
 	rm -rf $(BUILD)
