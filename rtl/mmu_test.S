@@ -688,6 +688,40 @@ u_data:
 	sub	%r6,%r10
 	.short	0x03a6,0x03a6
 
+	/* Subtract the reverse stride from the updated source. Check
+	   aliasing, both alignments, flags, byte fallback and faults. */
+	xld.w	%r10,0x81000000+UPA(PG_DATA)+0xc3f
+	ld.w	%r6,1
+	xld.w	%r7,32
+	.balign	4
+	.rept	4
+	.short	0x03a6
+	sub	%r10,%r7
+	.endr
+	ld.w	%r8,%psr
+	xld.w	%r11,0x81000000+UPA(PG_DATA)+0xc30
+	ld.w	%r6,16
+	.balign	4
+	nop
+	.short	0xbfb6
+	sub	%r11,32
+	.short	0xbfb6
+	sub	%r11,%r11
+	ld.w	%r8,%psr
+	xld.w	%r10,UVA(PG_DATA)+0xc13
+	xld.w	%r6,0xad
+	.balign	4
+	.short	0x03a6
+	sub	%r10,%r7
+	ld.w	%r8,%psr
+	xld.w	%r10,0x81000000+UPA(PG_DATA)+0xc03
+	xld.w	%r6,UVA(PG_RO)
+	sub	%r6,%r10
+	.balign	4
+	.short	0x03a6
+	sub	%r10,%r7
+	ld.w	%r8,%psr
+
 	/* Either source fragment can require the byte fallback. */
 	xld.w	%r4,UVA(PG_MIXED)+0xffc
 	xld.w	%r5,0xdeadcafe

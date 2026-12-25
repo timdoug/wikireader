@@ -110,6 +110,12 @@ register add, the second lane can scale either or both inputs itself.
 After a register logical operation, `ld.ub` can take the low byte
 directly from the first lane without changing its flags.
 
+A backward `memmove` often follows `copy.w` or `copyu.w` with a
+subtract from its postincrement register. The second lane can take
+the updated base during the read and commit the subtraction and its
+flags when the store succeeds. A subtract that also uses that base
+as the subtrahend still runs separately.
+
 The second lane cannot fault. It commits with the first, so a denied
 load or store leaves both operations uncommitted. A third register
 bank and forwarding paths supply the newest result to either lane.
