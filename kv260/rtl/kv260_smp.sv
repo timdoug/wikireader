@@ -162,6 +162,10 @@ module kv260_smp #(
     input wire [127:0] update_data
 );
     localparam integer C = $clog2(N);
+    function automatic [63:0] pack565(input [127:0] pixels);
+        for (integer k = 0; k < 4; k = k+1)
+            pack565[16*k +: 16] = {pixels[32*k+19 +: 5], pixels[32*k+10 +: 6], pixels[32*k+3 +: 5]};
+    endfunction
     // Only the ROM and on-chip RAM need this port. Give each CPU two
     // adjacent slots because a dropped fetch retries every other cycle.
     // Keep physical address decoding out of the BRAM address selector.
@@ -299,8 +303,16 @@ module kv260_smp #(
                 end else if (cd_ready[p])
                     load[p] <= 0;
                 if (load[p] && cd_ready[p] && load_size[p] == 3) begin
+                    // A second line with an aligned first address only
+                    // occurs for copy565.w. Snapshot all eight pixels
+                    // before allowing a store that aliases either line.
                     offset <= load_addr[p][3:0];
-                    saved[p] <= merge ? 128'({line, saved[p]} >> {offset,3'b0}) : line;
+                    if (!merge)
+                        saved[p] <= line;
+                    else if (offset == 0)
+                        saved[p] <= {pack565(line), pack565(saved[p])};
+                    else
+                        saved[p] <= 128'({line, saved[p]} >> {offset,3'b0});
                 end
             end
         end

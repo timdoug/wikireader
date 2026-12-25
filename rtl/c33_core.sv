@@ -43,11 +43,12 @@ module c33_core #(
     // unaligned, a second line read marked d_copy supplies the tail.
     // In a chain, d_copy requests a merge with the preceding line.
     // Its address selects either the next tail or the previous head.
-    // For copy565.w a merge following an aligned read saves both lines
-    // for RGB565 conversion. This needs the split cache (CHAIN_COPY).
     // A line write uses the saved bytes for d_copy and repeats d_wdata
     // otherwise. Other regions receive ordinary word or byte accesses.
-    parameter [15:0] LINE_STORE_BANKS = 0
+    parameter [15:0] LINE_STORE_BANKS = 0,
+    // A merge after an aligned read converts both lines to RGB565.
+    // This only needs state within a single copy565.w instruction.
+    parameter WIDE_PACK = CHAIN_COPY
 ) (
     input  wire        clk,
     input  wire        reset,
@@ -1258,7 +1259,7 @@ module c33_core #(
     wire [31:0] next_line_addr = x_b + (xs == X_RUN && copy_tail ? tail_offset : x_a);
     wire [3:0] direct_bank = xs == X_RUN ? x_b[31:28] : copy_bank;
     wire [3:0] line_bank = d_phys ? direct_bank : d_paddr[31:28];
-    wire split_line = x_size == 3 && (!LINE_STORE_BANKS[line_bank] || (x_packline && !CHAIN_COPY));
+    wire split_line = x_size == 3 && (!LINE_STORE_BANKS[line_bank] || (x_packline && !WIDE_PACK));
     reg copy_line;
     wire wide_copy = copy_line && !split_line;
     // On a line read d_copy requests a merge with a saved source.
