@@ -657,7 +657,12 @@ module kv260_c33_linux #(
     assign w_addr = RAM_BASE + {g_addr[31:4], 4'b0};
     assign w_valid = (g_state == G_READ_WAIT && !(&g_used)) ||
                      (w_write && !g_empty && g_enabled[g_get]);
-    wire g_accept = p_accept && w_grant;
+    // When the window wins, only its address and direction matter.
+    // Keep the CPU request (including the SC reservation check) off
+    // the burst counters and the write FIFO's 128-bit output enable.
+    wire g_held = (is_external(w_addr) && (w_write ? ext_d_store_busy : ext_d_busy || b_write)) ||
+                  (is_forwarded(w_addr) && queued);
+    wire g_accept = w_grant && !g_held && (!pend || any_ready);
     wire g_skip = w_write && !g_empty && !g_enabled[g_get];
     wire g_advance = g_accept || g_skip;
     wire g_push = g_axi_wready && g_axi_wvalid;
@@ -742,6 +747,9 @@ module kv260_c33_linux #(
 
 `ifdef VERILATOR
     wire [1:0] g_occupancy = g_put - g_get;
+    always @(posedge clk)
+        if (!fabric_reset && g_accept !== (p_accept && w_grant))
+            $fatal(1, "inconsistent window request at %08x", w_addr);
     always @(posedge clk)
         if (!fabric_reset && ((g_reserve && &g_used) || (g_release && g_used == 0) ||
             g_occupancy != g_used - {1'b0, g_reading && window_outstanding} ||
