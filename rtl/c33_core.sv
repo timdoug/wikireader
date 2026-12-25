@@ -2150,13 +2150,14 @@ module c33_core #(
     // TLB checks the full VPN and may retry on the new page.
     wire flag_taken = x_insn[12:11] == 3 ? x_insn[10] || (psr_q[Z] ^ x_insn[9]) :
                       x_insn[12:11] == 0 || flag_order == x_insn[10];
-    wire hint_redirect = x_valid && xs == X_RUN && transfer && !x_cmp && !x_redir_done &&
+    wire hint_redirect = x_issued && xs == X_RUN && transfer && !x_cmp && !x_redir_done &&
                          (!needs_slot || q_valid[0]) && (!x_direct || flag_taken != x_pred);
     // Prefer the in-flight target's page to an estimate from a
     // prefix. Decode still verifies the full target address.
     // Load-dependent branches also use the predicted page until
-    // recovery. A late comparison mustn't drive the TLB read port.
-    wire hint_slot = x_valid && xs == X_RUN && x_slot && x_op[OP_EXT] && !x_redir_done;
+    // recovery. Use x_issued here so a late annulment can't drive
+    // the TLB read port. A stale guess costs a retry on a page change.
+    wire hint_slot = x_issued && xs == X_RUN && x_slot && x_op[OP_EXT] && !x_redir_done;
     assign i_hint = hint_slot ? x_pc[15:12] : jump_redir ? tmp_pc[15:12] :
                     hint_redirect ? run_page : hint_return ? ras_value[15:12] :
                     a_target ? pc_a[15:12] : hint_branch ? prefix_page :
