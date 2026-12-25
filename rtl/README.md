@@ -131,11 +131,13 @@ For example, an XOR preserves the carry from a simultaneous add.
 The simulator reports `dual_alu` pairs, including `dual_slots` with a
 branch in the first lane. These are a subset of `paired`.
 
-With `FAST_MULTIPLY=1` the KV260 writes an integer product directly
-to ALR and AHR in execute. A signed or unsigned halfword product
-updates only ALR. The next instruction can read the result immediately,
-including in a delay slot. `ITERATIVE_MULTIPLY=1` keeps the bytewise
-multiplier on the smaller boards.
+With `FAST_MULTIPLY=1` the KV260 retires integer multiplies in execute.
+For one cycle the multiplier's output register supplies ALR and AHR
+directly. Then each half copies into its accumulator unless a younger
+write takes priority. A halfword multiply updates only ALR. This keeps
+write selection off the multiplier's output path, and the next instruction
+can still read the result immediately. `ITERATIVE_MULTIPLY=1` keeps the
+bytewise multiplier on the smaller boards.
 
 ## Build and verify
 

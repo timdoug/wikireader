@@ -819,6 +819,16 @@ u_data:
 1:	ld.w	%r11,%ahr
 	ld.w	%alr,%r7
 	ld.w	%r12,%alr
+	/* A younger write wins over the buffered product. The other
+	   half still holds the result of the multiply. */
+	mltu.w	%r6,%r7
+	ld.w	%ahr,%r12
+	ld.w	%r8,%alr
+	ld.w	%r9,%ahr
+	mlt.w	%r6,%r7
+	ld.w	%alr,%r8
+	ld.w	%r10,%ahr
+	ld.w	%r11,%alr
 
 	/* Pixel pairs and A8 masks. Check ALR forwarding, both register
 	   ports, a load-use hazard, aliasing, and a delayed slot. */

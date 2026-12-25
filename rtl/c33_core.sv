@@ -193,8 +193,13 @@ module c33_core #(
     // the stack left by its model of the mask-ROM handoff.
     reg [31:0] psr /* verilator public_flat_rd */;
     reg [31:0] sp /* verilator public_flat_rw */;
-    reg [31:0] alr /* verilator public_flat_rd */;
-    reg [31:0] ahr /* verilator public_flat_rd */;
+    // The multiply output register is also a one-cycle bypass.
+    // Keep write priority and exception control off the product path.
+    reg [63:0] mul_q;
+    reg [31:0] alr_q, ahr_q;
+    reg mul_low, mul_high;
+    wire [31:0] alr /* verilator public_flat_rd */ = mul_low ? mul_q[31:0] : alr_q;
+    wire [31:0] ahr /* verilator public_flat_rd */ = mul_high ? mul_q[63:32] : ahr_q;
     reg [31:0] ttbr /* verilator public_flat_rd */;
     reg [31:0] idir /* verilator public_flat_rd */;
     reg sp_initialized /* verilator public_flat_rw */;
@@ -681,7 +686,6 @@ module c33_core #(
     reg [31:0] exc_return;
     reg exc_irq;
     reg [3:0] exc_level;
-    reg [63:0] mul_q;
     reg signed [32:0] mul_lhs;
     reg [32:0] mul_rhs;
     reg signed [63:0] mul_acc;
@@ -2154,8 +2158,10 @@ module c33_core #(
         if (reset) begin
             psr <= 0;
             sp <= 0;
-            alr <= 0;
-            ahr <= 0;
+            alr_q <= 0;
+            ahr_q <= 0;
+            mul_low <= 0;
+            mul_high <= 0;
             ttbr <= {RESET_TTBR[31:10], 10'b0};
             idir <= 32'h0600_0000;
             sp_initialized <= 0;
@@ -2232,6 +2238,12 @@ module c33_core #(
                 nmi_pending <= 1;
             if (sleeping && (wake || irq_valid || nmi_pending))
                 sleeping <= 0;
+            mul_low <= 0;
+            mul_high <= 0;
+            if (mul_low)
+                alr_q <= mul_q[31:0];
+            if (mul_high)
+                ahr_q <= mul_q[63:32];
             if (!ITERATIVE_MULTIPLY) begin
                 mul_q <= product;
             end else if (xs == X_RUN) begin
@@ -2281,8 +2293,8 @@ module c33_core #(
             end
             if (m_done) begin
                 case (m_dest)
-                    M_ALR: alr <= d_rdata;
-                    M_AHR: ahr <= d_rdata;
+                    M_ALR: alr_q <= d_rdata;
+                    M_AHR: ahr_q <= d_rdata;
                     M_PC: begin
                         tmp_pc <= return_pc;
                         ret_predicted <= x_valid && x_cls == C_RET && x_pred && !in_exception;
@@ -2386,8 +2398,8 @@ module c33_core #(
                                         sp <= {x_b[31:2], 2'b0};
                                         sp_initialized <= 1'b1;
                                     end
-                                    2: alr <= x_b;
-                                    3: ahr <= x_b;
+                                    2: alr_q <= x_b;
+                                    3: ahr_q <= x_b;
                                     4: if (ext_mode) ptbr <= x_b & 32'hffff_f0ff;
                                     7: if (ext_mode) mmucr <= x_b[0];
                                     8: ttbr <= {x_b[31:10], 10'b0};
@@ -2453,9 +2465,8 @@ module c33_core #(
                             psr[Z] <= shift_result == 0;
                         end
                         C_DSP: if (FAST_MULTIPLY && !ITERATIVE_MULTIPLY && x_res != R_DSP) begin
-                            alr <= product[31:0];
-                            if (!half_multiply)
-                                ahr <= product[63:32];
+                            mul_low <= 1;
+                            mul_high <= !half_multiply;
                         end
                         C_RETI, C_BRK, C_RETD: jump_keep <= 0;
                         default: begin end
@@ -2468,11 +2479,11 @@ module c33_core #(
                     X_BIT: if (x_op[OP_BTST])
                         psr[Z] <= (tmp_d[7:0] & bit_mask) == 0;
                     X_DSP: if (x_insn[10])
-                        alr <= div_remainder;
+                        alr_q <= div_remainder;
                     X_MUL: if (!ITERATIVE_MULTIPLY || mul_steps == 0) begin
-                        alr <= mul_result[31:0];
+                        alr_q <= mul_result[31:0];
                         if (!half_multiply)
-                            ahr <= mul_result[63:32];
+                            ahr_q <= mul_result[63:32];
                     end
                     X_SHIFT: begin
                         psr[N] <= shift_q[31];
