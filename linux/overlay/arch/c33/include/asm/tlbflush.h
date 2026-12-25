@@ -27,10 +27,18 @@ void local_flush_tlb_range(struct vm_area_struct *vma, unsigned long start,
 			   unsigned long end);
 void flush_tlb_kernel_range(unsigned long start, unsigned long end);
 
+#ifdef CONFIG_SMP
+void flush_tlb_all(void);
+void flush_tlb_mm(struct mm_struct *mm);
+void flush_tlb_range(struct vm_area_struct *vma, unsigned long start,
+		     unsigned long end);
+#define flush_tlb_page(vma, addr) flush_tlb_range(vma, addr, (addr) + PAGE_SIZE)
+#else
 #define flush_tlb_all()			local_flush_tlb_all()
 #define flush_tlb_mm(mm)		local_flush_tlb_all()
 #define flush_tlb_page(vma, addr)	local_flush_tlb_page(vma, addr)
 #define flush_tlb_range(vma, s, e)	local_flush_tlb_range(vma, s, e)
+#endif
 #endif
 
 #endif /* _ASM_C33_TLBFLUSH_H */

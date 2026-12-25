@@ -116,10 +116,64 @@ void local_flush_tlb_range(struct vm_area_struct *vma, unsigned long start,
 		c33_tlbi_va(start);
 }
 
+#ifdef CONFIG_SMP
+struct c33_flush {
+	unsigned long start, end;
+};
+
+static void c33_flush_local(void *arg)
+{
+	struct c33_flush *range = arg;
+
+	if (range)
+		local_flush_tlb_range(NULL, range->start, range->end);
+	else
+		local_flush_tlb_all();
+}
+
+static void c33_shootdown(struct mm_struct *mm, struct c33_flush *range)
+{
+	const struct cpumask *mask = mm ? mm_cpumask(mm) : cpu_online_mask;
+
+	preempt_disable();
+	/* Publish the PTE change before sampling the active CPU mask.
+	 * switch_mm() flushes on entry if a CPU joins after this point.
+	 */
+	smp_mb();
+	if (cpumask_any_but(mask, smp_processor_id()) < nr_cpu_ids)
+		smp_call_function_many(mask, c33_flush_local, range, true);
+	c33_flush_local(range);
+	preempt_enable();
+}
+
+void flush_tlb_all(void)
+{
+	c33_shootdown(NULL, NULL);
+}
+
+void flush_tlb_mm(struct mm_struct *mm)
+{
+	c33_shootdown(mm, NULL);
+}
+
+void flush_tlb_range(struct vm_area_struct *vma, unsigned long start,
+		     unsigned long end)
+{
+	struct c33_flush range = { start, end };
+
+	c33_shootdown(vma ? vma->vm_mm : NULL, &range);
+}
+
+void flush_tlb_kernel_range(unsigned long start, unsigned long end)
+{
+	flush_tlb_range(NULL, start, end);
+}
+#else
 void flush_tlb_kernel_range(unsigned long start, unsigned long end)
 {
 	local_flush_tlb_range(NULL, start, end);
 }
+#endif
 
 /*
  * Every address space runs under ASID 0: a switch loads the new root and
@@ -130,8 +184,15 @@ void switch_mm(struct mm_struct *prev, struct mm_struct *next,
 {
 	if (prev == next)
 		return;
+#ifdef CONFIG_SMP
+	cpumask_set_cpu(smp_processor_id(), mm_cpumask(next));
+	smp_mb();
+#endif
 	c33_write_sreg(C33_SREG_PTBR, __pa(next->pgd));
 	c33_tlbi_all();
+#ifdef CONFIG_SMP
+	cpumask_clear_cpu(smp_processor_id(), mm_cpumask(prev));
+#endif
 }
 
 /*

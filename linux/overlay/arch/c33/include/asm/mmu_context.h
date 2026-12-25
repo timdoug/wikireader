@@ -7,6 +7,16 @@
 #else
 #include <asm-generic/mm_hooks.h>
 
+#ifdef CONFIG_SMP
+/* A legacy mm has just one memory location for its active thread's TLS.
+ * The CPU restriction is inherited on fork, including CLONE_VM.
+ */
+#define task_cpu_possible_mask(p)						\
+	((p)->thread.fdpic_cpu ? cpumask_of((p)->thread.fdpic_cpu - 1) :	\
+				 cpu_possible_mask)
+#define task_cpu_fallback_mask(p) task_cpu_possible_mask(p)
+#endif
+
 struct mm_struct;
 struct task_struct;
 struct vm_fault;

@@ -235,7 +235,10 @@ asmlinkage struct pt_regs *c33_handle_irq(unsigned int vector,
 
 	state = irqentry_enter(regs);
 	irq_enter_rcu();
-	handle_arch_irq(regs);
+#ifdef CONFIG_SMP
+	if (!c33_smp_interrupt(vector))
+#endif
+		handle_arch_irq(regs);
 	irq_exit_rcu();
 	irqentry_exit(regs, state);
 	current->thread.regs = saved_task_regs;

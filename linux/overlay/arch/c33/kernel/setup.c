@@ -200,6 +200,11 @@ void __init setup_arch(char **cmdline_p)
 
 	c33_iram_init();
 
+#ifdef CONFIG_SMP
+	/* Declare possible CPUs before the generic percpu allocation. */
+	c33_smp_detect();
+#endif
+
 	if (!early_init_dt_scan(fdt, c33_boot_fdt ? c33_boot_fdt_pa : __pa(fdt)))
 		early_uart_puts("\r\nC33 Linux: no device tree\r\n");
 

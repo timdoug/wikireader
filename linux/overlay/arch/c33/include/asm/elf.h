@@ -43,7 +43,15 @@
 		(_regs)->r[7] = (_interp_map_addr);			\
 		(_regs)->r[8] = (_dynamic_addr);			\
 	} while (0)
+#ifdef CONFIG_SMP
+void c33_set_elf_abi(bool fdpic);
+#define SET_PERSONALITY(ex) do {					\
+	set_personality(PER_LINUX);					\
+	c33_set_elf_abi(elf_check_fdpic(&(ex)));			\
+} while (0)
+#else
 #define SET_PERSONALITY(ex) set_personality(PER_LINUX)
+#endif
 
 /*
  * The top byte of e_flags is the core an object is built for.  'M' is

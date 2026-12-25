@@ -23,6 +23,9 @@
 #include <linux/uaccess.h>
 
 #include <asm/c33-mmu.h>
+#ifdef CONFIG_SMP
+#include <asm/futex.h>
+#endif
 #include <asm/ptrace.h>
 #include <asm/traps.h>
 
@@ -47,7 +50,7 @@ static const struct {
  * was lost, or -EFAULT with *write set when the store faulted. Page
  * faults are disabled, so a fault ends the attempt with the word unchanged.
  */
-static int c33_legacy_attempt(u32 __user *w, unsigned int shift, u32 mask,
+static int c33_user_atomic(u32 __user *w, unsigned int shift, u32 mask,
 			      bool cas, u32 expected, u32 value, u32 *old,
 			      bool *write)
 {
@@ -112,6 +115,26 @@ static int c33_legacy_attempt(u32 __user *w, unsigned int shift, u32 mask,
 	c33_fence();
 	return 0;
 }
+
+#ifdef CONFIG_SMP
+/* Futexes need the same fault fixups and inter-CPU exclusion as the
+ * emulated legacy operations. The caller has disabled page faults.
+ */
+int futex_atomic_cmpxchg_inatomic(u32 *uval, u32 __user *uaddr,
+				 u32 oldval, u32 newval)
+{
+	bool write;
+	int ret;
+
+	if (!access_ok(uaddr, sizeof(*uaddr)) || ((unsigned long)uaddr & 3))
+		return -EFAULT;
+	do {
+		ret = c33_user_atomic(uaddr, 0, ~0U, true, oldval, newval,
+				      uval, &write);
+	} while (ret == -EAGAIN);
+	return ret;
+}
+#endif
 
 static bool c33_legacy_fault_in(unsigned long addr, bool write, int *code)
 {
@@ -198,7 +221,7 @@ bool c33_emulate_legacy_atomic(struct pt_regs *regs)
 	for (;;) {
 		pagefault_disable();
 		do {
-			ret = c33_legacy_attempt((u32 __user *)(addr & ~3UL),
+			ret = c33_user_atomic((u32 __user *)(addr & ~3UL),
 						 shift, mask, cas, regs->r[e],
 						 regs->r[n], &old, &write);
 		} while (ret == -EAGAIN);

@@ -31,6 +31,10 @@ struct thread_struct {
 	unsigned long stack_lo;
 	/* Userspace TLS base; published on each switch, without reserving a GPR. */
 	unsigned long tls;
+#ifdef CONFIG_SMP
+	/* Zero for native ELF, otherwise the legacy TLS slot's CPU + 1. */
+	unsigned int fdpic_cpu;
+#endif
 };
 
 #define INIT_THREAD { .ksp = 0, .usp = 0, .regs = NULL, .in_kernel = 1, .psr = 0, .stack_lo = 0 }

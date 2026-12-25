@@ -109,6 +109,36 @@ _start:
 1:
 	halt
 	jp	1b
+#ifdef CONFIG_SMP
+	/* CPU0 built a temporary root containing just the one identity
+	 * mapping we need, alongside all of swapper's kernel mappings.
+	 */
+	.balign 4
+	.global c33_secondary_start
+c33_secondary_start:
+	psrclr	4
+	xld.w	%r4,PA(c33_vector_table)
+	ld.w	%ttbr,%r4
+	xld.w	%r4,PA(c33_secondary_pgd)
+	c33_wsr	C33_SREG_PTBR, 4
+	c33_tlbi_all
+	ld.w	%r4,C33_MMUCR_E
+	c33_wsr	C33_SREG_MMUCR, 4
+	xld.w	%r4,.Lsecondary_virtual
+	jp	%r4
+.Lsecondary_virtual:
+	xld.w	%r4,PA(swapper_pg_dir)
+	c33_wsr	C33_SREG_PTBR, 4
+	c33_tlbi_all
+	xld.w	%r4,c33_secondary_sp
+	ld.w	%r4,[%r4]
+	ld.w	%sp,%r4
+	xld.w	%r15,__dp
+	ld.w	%r4,0
+	ld.w	%psr,%r4
+	c33_wsr	C33_SREG_USP, 4
+	xcall	c33_secondary_main
+#endif
 #else
 	psrclr 4
 	xld.w %r4,init_stack + THREAD_SIZE

@@ -5,6 +5,7 @@ config C33
 	select ARCH_HAS_SYSCALL_WRAPPER
 	select ARCH_NO_PREEMPT
 	select ARCH_NO_SWAP
+	select ARCH_USE_QUEUED_RWLOCKS if SMP
 	select COMMON_CLK
 	select COMMON_CLK_S1C33
 	select CPU_NO_EFFICIENT_FFS
@@ -19,6 +20,7 @@ config C33
 	select GENERIC_LIB_LSHRDI3
 	select GENERIC_LIB_MULDI3
 	select GENERIC_SCHED_CLOCK
+	select GENERIC_SMP_IDLE_THREAD if SMP
 	select HARDIRQS_SW_RESEND
 	select HAVE_ARCH_TRACEHOOK
 	select HAVE_LD_DEAD_CODE_DATA_ELIMINATION
@@ -80,6 +82,7 @@ config C33_WREMU_LARGE_ALLOC
 
 config NR_CPUS
 	int
+	default 4 if SMP
 	default 1
 
 menu "C33 platform options"
@@ -91,6 +94,14 @@ config C33_MMU
 	  tables, user and supervisor modes, and ll.w/sc.w. The kernel runs
 	  at 0x80000000 and does not boot on a C33 PE, so a WikiReader kernel
 	  is built with this off. Existing FDPIC programs run unchanged.
+
+config SMP
+	bool "C33 symmetric multiprocessing"
+	depends on C33_MMU
+	help
+	  Run one kernel on up to four coherent C33 CPUs. The KV260 SMP
+	  registers provide the core count, secondary entry points, local
+	  timers and IPIs. A single-core machine boots with just CPU0.
 
 config HIGHMEM
 	bool "High memory support"
@@ -142,8 +153,9 @@ source "kernel/Kconfig.hz"
 menu "Power management options"
 
 config ARCH_SUSPEND_POSSIBLE
-	def_bool y
+	def_bool !SMP
 	help
+	  SMP suspend needs CPU hotplug support.
 	  Only suspend-to-idle is offered: nothing registers suspend_ops, so
 	  the deeper states that need the SDRAM put into self-refresh by code
 	  running out of internal RAM are not available yet.

@@ -26,7 +26,11 @@
 #define C33_STRINGIFY_(value)    #value
 #define C33_STRINGIFY(value)     C33_STRINGIFY_(value)
 
+#ifdef CONFIG_SMP
+struct task_struct *c33_current_task[CONFIG_NR_CPUS] = { &init_task };
+#else
 struct task_struct *c33_current_task = &init_task;
+#endif
 
 /*
  * C33 has no hardware TLS register.  On this uniprocessor NOMMU machine,
@@ -219,6 +223,20 @@ void machine_power_off(void)
 	do_kernel_power_off();
 	machine_halt();
 }
+
+#ifdef CONFIG_SMP
+void c33_set_elf_abi(bool fdpic)
+{
+	if (fdpic && !current->thread.fdpic_cpu) {
+		current->thread.fdpic_cpu = get_cpu() + 1;
+		put_cpu();
+		force_compatible_cpus_allowed_ptr(current);
+	} else if (!fdpic && current->thread.fdpic_cpu) {
+		current->thread.fdpic_cpu = 0;
+		relax_compatible_cpus_allowed_ptr(current);
+	}
+}
+#endif
 
 void flush_thread(void)
 {

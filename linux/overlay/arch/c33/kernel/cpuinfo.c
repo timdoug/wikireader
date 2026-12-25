@@ -33,8 +33,8 @@ static int c33_cpuinfo_show(struct seq_file *m, void *v)
 	if (!hz && wikireader)
 		hz = mclk;
 
-	seq_puts(m, "processor\t: 0\n"
-		    "cpu family\t: Epson S1C33\n");
+	seq_printf(m, "processor\t: %lu\n"
+		      "cpu family\t: Epson S1C33\n", (unsigned long)v - 1);
 	if (!of_property_read_string(of_root, "model", &model))
 		seq_printf(m, "machine\t\t: %s\n", model);
 #ifdef CONFIG_C33_MMU
@@ -76,18 +76,21 @@ static int c33_cpuinfo_show(struct seq_file *m, void *v)
 	seq_printf(m, "BogoMIPS\t: %lu.%02lu\n",
 		   (loops_per_jiffy * HZ) / 500000,
 		   ((loops_per_jiffy * HZ) / 5000) % 100);
+	seq_putc(m, '\n');
 	return 0;
 }
 
 static void *c33_cpuinfo_start(struct seq_file *m, loff_t *pos)
 {
-	return *pos == 0 ? (void *)1 : NULL;
+	while (*pos < nr_cpu_ids && !cpu_online(*pos))
+		++*pos;
+	return *pos < nr_cpu_ids ? (void *)(unsigned long)(*pos + 1) : NULL;
 }
 
 static void *c33_cpuinfo_next(struct seq_file *m, void *v, loff_t *pos)
 {
 	++*pos;
-	return NULL;
+	return c33_cpuinfo_start(m, pos);
 }
 
 static void c33_cpuinfo_stop(struct seq_file *m, void *v)
