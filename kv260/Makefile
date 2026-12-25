@@ -141,6 +141,7 @@ test-window: $(LINUX_TEST) $(BUILD)/window-copy-test
 	$(BUILD)/window-copy-test
 	$(LINUX_TEST) --test-window
 	$(LINUX_TEST) --test-map
+	$(LINUX_TEST) --test-map -H
 
 # Exercise the asymmetric instruction RAM at the Linux cache size.
 .PHONY: test-l1 test-l2

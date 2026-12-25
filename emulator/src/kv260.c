@@ -18,8 +18,8 @@
  *   0x00403000  virtio-mmio mouse      key input 1,  vector 21
  *   0x00404000  virtio-mmio RNG        port input 3, vector 19
  *   0x00410000  power register: 0x5555 powers off, 0x7777 restarts
- *   top-4 MiB  device tree
- *   top-2 MiB  framebuffer, 2 MiB
+ *   top-4 MiB  device tree (top-6 MiB with -H)
+ *   top-2 MiB  framebuffer (top-4 MiB with -H)
  */
 #include <arpa/inet.h>
 #include <errno.h>
@@ -434,11 +434,12 @@ static void note_signal(int sig)
 
 /* Boot: the kernel's segments, the tree, and the registers the protocol
    names. */
-static void boot(const char *kernel, const uint8_t *dtb, size_t dtb_len)
+static void boot(const char *kernel, const uint8_t *dtb, size_t dtb_len,
+		 const struct c33_video *video)
 {
 	char err[256];
 	uint32_t entry;
-	uint32_t tree = c33_tree_address(mem.sdram_size);
+	uint32_t tree = c33_tree_address(mem.sdram_size, video);
 
 	mem_clear_ram(&mem);
 	mem_set_ivram_area0(&mem, true);
@@ -494,10 +495,11 @@ static void usage(const char *argv0)
 {
 	fprintf(stderr,
 		"usage: %s -k VMLINUX -d DTB [-b DISK] [-r] [-B MODE] [-N] [-x] [-c] [-n INSNS]\n"
-		"       [-i FIFO] [-m MIB]\n"
+		"       [-i FIFO] [-m MIB] [-H]\n"
 		"  -k  kernel ELF\n"
 		"  -d  flattened device tree\n"
 		"  -m  set guest RAM and resize the device tree (%u-%u MiB)\n"
+		"  -H  use the board's 1920x1080 RGB565 framebuffer\n"
 		"  -b  disk image for the virtio block device\n"
 		"  -r  open the disk read-only\n"
 		"  -B  disk I/O mode: inline (default), flush or worker\n"
@@ -524,6 +526,8 @@ int main(int argc, char **argv)
 	const char *control_path = NULL;
 	int control = -1, control_index = -1;
 	unsigned int ram_mib = 0;
+	static const struct c33_video hd = C33_VIDEO_HD;
+	const struct c33_video *video = NULL;
 	bool readonly = false, network = false, extended = false;
 #ifdef WREMU_TAP
 	static struct c33_tap tap;
@@ -548,10 +552,11 @@ int main(int argc, char **argv)
 	bool stdin_ready = false;
 	uint64_t uart_due = 0;
 
-	while ((opt = getopt(argc, argv, "k:d:b:rB:Nxcn:i:m:t:T:")) != -1) {
+	while ((opt = getopt(argc, argv, "k:d:b:rB:Nxcn:i:m:t:T:H")) != -1) {
 		switch (opt) {
 		case 'k': kernel = optarg; break;
 		case 'd': dtb_path = optarg; break;
+		case 'H': video = &hd; break;
 		case 'b': disk = optarg; break;
 		case 'r': readonly = true; break;
 		case 'B':
@@ -588,7 +593,7 @@ int main(int argc, char **argv)
 
 	uint32_t ram_size = (ram_mib ? ram_mib : C33_RAM_DEFAULT_MIB) << 20;
 	const struct kv_control ctl = { &keyboard, &mouse, framebuffer,
-					c33_framebuffer_address(ram_size) - SDRAM_BASE };
+					c33_framebuffer_address(ram_size, video) - SDRAM_BASE, video };
 	struct control_stream stream = { 0 };
 	model_init();
 	if (!mem_init_with_sdram(&mem, ram_size)) {
@@ -600,8 +605,8 @@ int main(int argc, char **argv)
 	uart.itc = &itc;
 	cmu_attach(&mem, &cmu);
 	cmu_reset_state();
-	/* Without -m keep the memory ranges supplied by the device tree. */
-	if (!c33_patch_tree(dtb, dtb_len, ram_mib << 20, cmu_mclk_hz(&cmu))) {
+	/* Without -m or -H keep the ranges supplied by the device tree. */
+	if (!c33_patch_tree(dtb, dtb_len, ram_mib || video ? ram_size : 0, cmu_mclk_hz(&cmu), video)) {
 		fprintf(stderr, "error: invalid device tree in %s\n", dtb_path);
 		return 1;
 	}
@@ -680,7 +685,7 @@ int main(int argc, char **argv)
 			return 1;
 		}
 	}
-	boot(kernel, dtb, dtb_len);
+	boot(kernel, dtb, dtb_len, video);
 
 	for (;;) {
 		bool idle;
@@ -710,7 +715,7 @@ int main(int argc, char **argv)
 			uart_reset(&uart);
 			timer_reset(&timer);
 			wdt_reset(&wdt);
-			boot(kernel, dtb, dtb_len);
+			boot(kernel, dtb, dtb_len, video);
 			continue;
 		}
 

@@ -7,7 +7,7 @@ queue notification.
     guest-run.py [--disk IMAGE] [--grow MIB] [--install HOST:GUEST]...
                  [--kernel VMLINUX] [--dtb DTB] [--emulator PROGRAM] [--ram MIB]
                  [--core-time] [--slirp | --tap TAP | --plain-tap TAP]
-                 [--mapped] [--write-through] [--control FIFO]
+                 [--mapped] [--write-through] [--hd] [--control FIFO]
                  [--disk-mode inline|flush|worker]
                  [--fast-poweroff] [--timeout SECONDS] COMMAND...
 
@@ -88,6 +88,8 @@ def main():
                     help="use linux-test's scattered RAM blocks even at 2 GiB or less")
     ap.add_argument("--write-through", action="store_true",
                     help="use linux-test's write-through framebuffer")
+    ap.add_argument("--hd", action="store_true",
+                    help="match the board's 1920x1080 RGB565 display")
     ap.add_argument("--control", metavar="FIFO", help="simulator input and screenshot FIFO")
     ap.add_argument("--core-time", action="store_true",
                     help="count simulated clocks for guest time in wremu-kv260")
@@ -113,6 +115,7 @@ def main():
         emu = subprocess.Popen(
             [str(args.emulator), "-x"] + (["-c"] if args.core_time else []) +
             (["-M"] if args.mapped else []) +
+            (["-H"] if args.hd else []) +
             (["-w"] if args.write_through else []) +
             (["-i", args.control] if args.control else []) +
             (["-N"] if args.slirp else []) +

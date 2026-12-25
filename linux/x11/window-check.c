@@ -218,7 +218,8 @@ static int background(Display *dpy)
     Pixmap map = valid ? *(Pixmap *)data : None;
     if (data) XFree(data);
     if (!map || !XGetGeometry(dpy, map, &parent, &x, &y, &width, &height, &border, &depth) ||
-        width != 1024 || height != 768 || depth != 16)
+        width != (unsigned)DisplayWidth(dpy, DefaultScreen(dpy)) ||
+        height != (unsigned)DisplayHeight(dpy, DefaultScreen(dpy)) || depth != 16)
         return 0;
     XImage *image = XGetImage(dpy, map, 0, 0, width, height, AllPlanes, ZPixmap);
     if (!image) return 0;

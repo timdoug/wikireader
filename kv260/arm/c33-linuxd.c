@@ -516,8 +516,8 @@ int main(int argc, char **argv)
 {
 	const char *kernel = NULL, *dtb_path = NULL, *disk = NULL, *tap_name = NULL;
 	bool readonly = false, extended = false, show = false;
-	static const struct c33_video xga = { C33_FB_WIDTH, C33_FB_HEIGHT, C33_FRAMEBUFFER_SIZE };
-	static const struct c33_video hd = { 1920, 1080, 4u << 20 };
+	static const struct c33_video xga = C33_VIDEO_XGA;
+	static const struct c33_video hd = C33_VIDEO_HD;
 	const struct c33_video *output = NULL;
 	static struct virtio_blk blk;
 	struct virtio_blk_worker worker;

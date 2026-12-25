@@ -10,18 +10,19 @@
 #include "../virtio/virtio.h"
 
 /* The framebuffer as a binary PPM, each r5g6b5 channel widened to 8 bits. */
-static bool save_framebuffer(const char *path, const uint8_t *fb)
+static bool write_ppm(FILE *f, const uint8_t *fb, const struct c33_video *video)
 {
-	static uint8_t row[C33_FB_WIDTH * 3];
-	FILE *f = fopen(path, "wb");
-	bool ok;
-
-	if (!f)
+	static const struct c33_video xga = C33_VIDEO_XGA;
+	if (!video)
+		video = &xga;
+	size_t bytes = (size_t)video->width * 3;
+	uint8_t *row = (uint8_t *)malloc(bytes);
+	if (!row)
 		return false;
-	fprintf(f, "P6\n%d %d\n255\n", C33_FB_WIDTH, C33_FB_HEIGHT);
-	for (int y = 0; y < C33_FB_HEIGHT; y++) {
-		for (int x = 0; x < C33_FB_WIDTH; x++) {
-			const uint8_t *q = fb + y * C33_FB_STRIDE + x * 2;
+	fprintf(f, "P6\n%u %u\n255\n", video->width, video->height);
+	for (unsigned y = 0; y < video->height; y++) {
+		for (unsigned x = 0; x < video->width; x++) {
+			const uint8_t *q = fb + (y * video->width + x) * 2;
 			unsigned v = q[0] | q[1] << 8;
 			unsigned r = v >> 11, g = (v >> 5) & 63, b = v & 31;
 
@@ -29,9 +30,21 @@ static bool save_framebuffer(const char *path, const uint8_t *fb)
 			row[x * 3 + 1] = (uint8_t)(g << 2 | g >> 4);
 			row[x * 3 + 2] = (uint8_t)(b << 3 | b >> 2);
 		}
-		fwrite(row, 1, sizeof row, f);
+		if (fwrite(row, 1, bytes, f) != bytes) {
+			free(row);
+			return false;
+		}
 	}
-	ok = !ferror(f);
+	free(row);
+	return !ferror(f);
+}
+
+static bool save_framebuffer(const char *path, const uint8_t *fb, const struct c33_video *video)
+{
+	FILE *f = fopen(path, "wb");
+	if (!f)
+		return false;
+	bool ok = write_ppm(f, fb, video);
 	return fclose(f) == 0 && ok;
 }
 
@@ -52,6 +65,7 @@ struct kv_control {
 	struct virtio_input *keyboard, *mouse;
 	const uint8_t *(*framebuffer)(uint32_t);
 	uint32_t offset;
+	const struct c33_video *video;
 };
 
 static void control_command(const struct kv_control *ctl, const char *line)
@@ -69,7 +83,7 @@ static void control_command(const struct kv_control *ctl, const char *line)
 	} else if (line[0] == 's' && line[1] == ' ' && line[2]) {
 		const char *path = line + 2;
 
-		if (save_framebuffer(path, ctl->framebuffer(ctl->offset)))
+		if (save_framebuffer(path, ctl->framebuffer(ctl->offset), ctl->video))
 			fprintf(stderr, "kv260: control: saved %s\n", path);
 		else
 			fprintf(stderr, "kv260: control: cannot save %s\n",

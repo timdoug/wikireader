@@ -126,8 +126,8 @@ unsigned int c33_parse_ram_mib(const char *s)
 
 /* Update existing cells in place. Older trees can lack the CPU node.
  * The oscillators also have clock-frequency properties. Leave those alone. */
-static bool patch_tree(uint8_t *fdt, size_t len, uint32_t ram_size, uint32_t cpu_hz,
-		       const struct c33_video *video)
+bool c33_patch_tree(uint8_t *fdt, size_t len, uint32_t ram_size, uint32_t cpu_hz,
+		    const struct c33_video *video)
 {
 	if (len < 40 || be32(fdt) != 0xd00dfeed || be32(fdt + 4) > len)
 		return false;
@@ -194,10 +194,9 @@ static bool patch_tree(uint8_t *fdt, size_t len, uint32_t ram_size, uint32_t cpu
 					memory_set = true;
 				}
 				if (depth == framebuffer_depth) {
-					uint32_t size = video ? video->reserved : C33_FRAMEBUFFER_SIZE;
-					put_be32(fdt + off, C33_GUEST_BASE + ram_size - size);
+					put_be32(fdt + off, c33_framebuffer_address(ram_size, video));
 					if (video)
-						put_be32(fdt + off + 4, size);
+						put_be32(fdt + off + 4, video->reserved);
 				}
 			}
 			off += ((size_t)plen + 3) & ~(size_t)3;
@@ -208,11 +207,6 @@ static bool patch_tree(uint8_t *fdt, size_t len, uint32_t ram_size, uint32_t cpu
 		}
 	}
 	return false;
-}
-
-bool c33_patch_tree(uint8_t *fdt, size_t len, uint32_t ram_size, uint32_t cpu_hz)
-{
-	return patch_tree(fdt, len, ram_size, cpu_hz, NULL);
 }
 
 bool c33_image_load(struct c33_image *image, const char *kernel, const char *tree,
@@ -245,10 +239,9 @@ bool c33_image_load(struct c33_image *image, const char *kernel, const char *tre
 		snprintf(err, errlen, "cannot read %s (2 MiB at most)", tree);
 		return false;
 	}
-	image->framebuffer = C33_GUEST_BASE + ram_size -
-			     (video ? video->reserved : C33_FRAMEBUFFER_SIZE);
-	image->tree_address = image->framebuffer - (2u << 20);
-	if (!patch_tree(image->tree, image->tree_len, (uint32_t)ram_size, cpu_hz, video)) {
+	image->framebuffer = c33_framebuffer_address((uint32_t)ram_size, video);
+	image->tree_address = c33_tree_address((uint32_t)ram_size, video);
+	if (!c33_patch_tree(image->tree, image->tree_len, (uint32_t)ram_size, cpu_hz, video)) {
 		snprintf(err, errlen, "invalid device tree or missing memory range in %s", tree);
 		return false;
 	}

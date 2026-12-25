@@ -916,7 +916,16 @@ kv260/tools/desktop-bench.py --core-time --only browser-drag --comments 32
 kv260/tools/desktop-bench.py --core-time --only gallery
 kv260/tools/desktop-bench.py --core-time --only terminal
 kv260/tools/desktop-bench.py --core-time --virtio-mouse --only drag --only browser-drag
+kv260/tools/desktop-bench.py --core-time --hd --virtio-mouse --only browser-drag
 ```
+
+The default is 1024×768. Add `--hd` to either `desktop-bench.py` or
+`guest-run.py` to match the board's 1920×1080 RGB565 desktop. Both
+the emulator and the Linux RTL simulator accept this as `-H`. It reserves
+4 MiB at the top of guest RAM and moves the device tree below it.
+Rebuild the X11 tests for either resolution with `linux/x11/build.sh`.
+The HD desktop benchmark checks Xorg's 3840-byte stride and, for managed
+windows, the pixels of the full-size Fluxbox background.
 
 With `--only paint`, the client checks Pixman glyphs and window copies,
 Xorg Render, Xft and shared images. `--only clip` exercises window moves

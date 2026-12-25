@@ -32,15 +32,18 @@ struct c33_video {
 	uint32_t width, height, reserved;
 };
 
+#define C33_VIDEO_XGA	{ C33_FB_WIDTH, C33_FB_HEIGHT, C33_FRAMEBUFFER_SIZE }
+#define C33_VIDEO_HD	{ 1920, 1080, 4u << 20 }
+
 /* The guest DTB and framebuffer move with the top of RAM. */
-static inline uint32_t c33_tree_address(uint32_t ram_size)
+static inline uint32_t c33_framebuffer_address(uint32_t ram_size, const struct c33_video *video)
 {
-	return C33_GUEST_BASE + ram_size - (4u << 20);
+	return C33_GUEST_BASE + ram_size - (video ? video->reserved : C33_FRAMEBUFFER_SIZE);
 }
 
-static inline uint32_t c33_framebuffer_address(uint32_t ram_size)
+static inline uint32_t c33_tree_address(uint32_t ram_size, const struct c33_video *video)
 {
-	return C33_GUEST_BASE + ram_size - C33_FRAMEBUFFER_SIZE;
+	return c33_framebuffer_address(ram_size, video) - (2u << 20);
 }
 
 /* Parse the simulated machine's -m argument. Zero indicates an error. */
@@ -113,8 +116,10 @@ struct c33_image {
 };
 
 /* Set /cpus/cpu@0/clock-frequency if present. A nonzero ram_size also
- * resizes /memory and moves the framebuffer to the top of guest RAM. */
-bool c33_patch_tree(uint8_t *fdt, size_t len, uint32_t ram_size, uint32_t cpu_hz);
+ * resizes /memory and moves the framebuffer to the top of guest RAM.
+ * Supply video to set the visible bounds, pitch and reservation too. */
+bool c33_patch_tree(uint8_t *fdt, size_t len, uint32_t ram_size, uint32_t cpu_hz,
+		    const struct c33_video *video);
 
 /*
  * Reads the kernel ELF and the device tree for ram_size bytes of guest RAM:

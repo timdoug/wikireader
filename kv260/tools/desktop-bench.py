@@ -116,10 +116,12 @@ def drag_reports(hz, step):
     return "".join(commands).encode()
 
 
-def summarize(text, selected, frames, virtio=False):
+def summarize(text, selected, frames, virtio=False, hd=False):
     lines = text.splitlines()
     if "DESKTOP PASS" not in lines:
         sys.exit("The guest didn't finish the desktop tests")
+    if hd and "C33 direct scanout 1920x1080, pitch 3840" not in text:
+        sys.exit("Xorg didn't select 1080p direct scanout")
     if "terminal" in selected and "XTERM BENCH PASS" not in lines:
         sys.exit("Missing terminal checks")
     if virtio:
@@ -129,7 +131,8 @@ def summarize(text, selected, frames, virtio=False):
         if re.search(r"^position \d+ .*\b(?:at|gap)=-", text, re.M):
             sys.exit("The drag trace includes a position before its timing interval")
     if selected.intersection(MANAGED):
-        if "X11 BACKGROUND 1024x768 depth 16 pixels=2aa52dc5" not in lines:
+        background = "1920x1080 depth 16 pixels=31094045" if hd else "1024x768 depth 16 pixels=2aa52dc5"
+        if f"X11 BACKGROUND {background}" not in lines:
             sys.exit("The Fluxbox background didn't match the KV260 RGB565 gradient")
     if "clip" in selected and "CLIP PASS" not in lines:
         sys.exit("Missing clipping checks")
@@ -175,6 +178,8 @@ def main():
     ap.add_argument("--only", action="append", choices=WORKLOADS)
     ap.add_argument("--comments", type=int, default=32)
     ap.add_argument("--frames", type=int, default=12)
+    ap.add_argument("--hd", action="store_true",
+                    help="run at the board's 1920x1080 resolution")
     ap.add_argument("--virtio-mouse", action="store_true",
                     help="replay drags through virtio-input and libinput")
     args, options = ap.parse_known_args()
@@ -204,6 +209,8 @@ def main():
                                 *arguments], stdout=output, check=True)
             install.append(f"{page}:/desktop-tests/{name}")
         command = [sys.executable, runner, *options, "--fast-poweroff"]
+        if args.hd:
+            command.append("--hd")
         if args.virtio_mouse:
             wrapper = tmp / "mouse-drag"
             wrapper.write_text('#!/bin/sh\nexec ./drag-bench "$@" --virtio\n')
@@ -237,7 +244,7 @@ def main():
             lines.append(line)
         if proc.wait():
             return proc.returncode
-    summarize("".join(lines), selected, args.frames, args.virtio_mouse)
+    summarize("".join(lines), selected, args.frames, args.virtio_mouse, args.hd)
     return 0
 
 

@@ -6,11 +6,12 @@
 // tools drive both:
 //
 //   linux-test -k VMLINUX -d DTB [-b DISK] [-r] [-x] [-c] [-m MIB] [-i FIFO] [-n CLOCKS]
-//              [-f CLOCKS [-F]] [-w]
+//              [-f CLOCKS [-F]] [-w] [-H]
 //   linux-test --test-window   check AXI bursts, then run the mailbox test
 //     -k  kernel ELF, each segment loaded at the segment's physical address
 //     -d  flattened device tree; the tree's memory node is set to the guest RAM
-//         size, and it is placed 4 MiB below the top of guest RAM
+//         size, and it is placed 2 MiB below the framebuffer
+//     -H  1920x1080 RGB565 and the board's 4 MiB framebuffer reservation
 //     -m  guest RAM in MiB, 16-3072 (2048)
 //     -M  use scattered 256 KiB blocks (automatic above 2048 MiB)
 //     -b  disk image for the virtio block device
@@ -80,6 +81,13 @@ constexpr unsigned block_size = 1u << block_shift;
 constexpr unsigned map_control = 0x5c, map_data = 0x60;
 constexpr uint32_t map_id = 0x4d415000;
 constexpr uint32_t guest_base = C33_GUEST_BASE;
+constexpr c33_video xga = C33_VIDEO_XGA, hd = C33_VIDEO_HD;
+const c33_video *video = &xga;
+
+uint32_t scanout_size()
+{
+    return video->width * video->height * 2;
+}
 
 // Include clocks spent servicing the AXI ports. Sampling only in the main
 // loop would miss guest execution during a virtio transfer.
@@ -223,12 +231,12 @@ struct Sim {
     }
 
     // Spread consecutive guest blocks across the two PS DDR banks.
-    // The final 2 MiB stay contiguous for the display controller.
+    // Keep the framebuffer reservation contiguous for the display.
     uint64_t physical(uint32_t offset) const
     {
         if (!guest_blocks)
             return ram_physical + offset;
-        constexpr unsigned fb_blocks = C33_FRAMEBUFFER_SIZE / block_size;
+        unsigned fb_blocks = video->reserved / block_size;
         unsigned block = offset >> block_shift;
         unsigned slot = block >= guest_blocks - fb_blocks ? blocks - guest_blocks + block :
                         (4051 * block + 123) % (blocks - fb_blocks);
@@ -1156,11 +1164,11 @@ struct Sim {
     }
 
     // Match c33-linuxd -o. Only the visible pixels need write-through.
-    // The end of the full 2 MiB reservation would wrap to zero in the
+    // The end of the full framebuffer reservation would wrap to zero in the
     // 31-bit offset register for a 2 GiB guest.
     bool set_scanout(uint32_t first)
     {
-        uint32_t end = first + C33_SCANOUT_SIZE;
+        uint32_t end = first + scanout_size();
         reg_write(C33_REG_WT_FIRST, first);
         reg_write(C33_REG_WT_END, end);
         if (reg_read(C33_REG_WT_FIRST) != first || reg_read(C33_REG_WT_END) != end) {
@@ -1172,12 +1180,12 @@ struct Sim {
 
     bool test_scanout()
     {
-        uint32_t first = (reg_read(C33_REG_RAM_MIB) << 20) - C33_FRAMEBUFFER_SIZE;
+        uint32_t first = (reg_read(C33_REG_RAM_MIB) << 20) - video->reserved;
         if (!set_scanout(first))
             return false;
         // A partial write to a cached line can only reach DDR this
         // quickly when the write-through range includes the pixel.
-        for (uint32_t offset : {first, first + C33_SCANOUT_SIZE - 2}) {
+        for (uint32_t offset : {first, first + scanout_size() - 2}) {
             uint8_t pixel[2];
             window_read(offset, pixel, sizeof pixel);
             pixel[0] ^= 0x5a;
@@ -1468,15 +1476,15 @@ int forward()
 // Read the same coherent copy of RAM as the ARM display path.
 const uint8_t *framebuffer(uint32_t offset)
 {
-    static uint8_t fb[C33_FB_HEIGHT * C33_FB_STRIDE];
-    sim->window_read(offset, fb, sizeof fb);
-    return fb;
+    static std::vector<uint8_t> fb(scanout_size());
+    sim->window_read(offset, fb.data(), fb.size());
+    return fb.data();
 }
 
 void usage(const char *argv0)
 {
     std::fprintf(stderr, "usage: %s -k VMLINUX -d DTB [-b DISK] [-r] [-x] [-c] [-m MIB] [-M] [-i FIFO] [-n CLOCKS] "
-                 "[-f CLOCKS [-F]] [-w]\n       %s --test-window | --test-map\n", argv0, argv0);
+                 "[-f CLOCKS [-F]] [-w] [-H]\n       %s --test-window | --test-map [-H]\n", argv0, argv0);
     std::exit(2);
 }
 } // namespace
@@ -1487,14 +1495,18 @@ int main(int argc, char **argv)
     const char *control_path = nullptr;
     bool readonly = false, extended = false, fb_hold = true, write_through = false;
     unsigned long long limit = 0, fb_every = 0;
-    bool mapped = argc == 2 && !std::strcmp(argv[1], "--test-map");
+    bool mapped = (argc == 2 || (argc == 3 && !std::strcmp(argv[2], "-H"))) &&
+                  !std::strcmp(argv[1], "--test-map");
+    if (mapped && argc == 3)
+        video = &hd;
     unsigned ram_mib = mapped ? C33_RAM_MAX_MIB : C33_RAM_DEFAULT_MIB;
     bool test_window = mapped || (argc == 2 && !std::strcmp(argv[1], "--test-window"));
     int opt;
-    while (!test_window && (opt = getopt(argc, argv, "k:d:b:rxci:m:Mn:f:Fw")) != -1) {
+    while (!test_window && (opt = getopt(argc, argv, "k:d:b:rxci:m:Mn:f:FwH")) != -1) {
         switch (opt) {
         case 'k': kernel = optarg; break;
         case 'd': dtb_path = optarg; break;
+        case 'H': video = &hd; break;
         case 'b': disk = optarg; break;
         case 'r': readonly = true; break;
         case 'x': extended = true; break;
@@ -1544,7 +1556,8 @@ int main(int argc, char **argv)
 
     static c33_image image;
     char err[256];
-    if (!c33_image_load(&image, kernel, dtb_path, uint64_t(ram_mib) << 20, cpu_hz, nullptr, err, sizeof err)) {
+    if (!c33_image_load(&image, kernel, dtb_path, uint64_t(ram_mib) << 20, cpu_hz,
+                        video == &hd ? video : nullptr, err, sizeof err)) {
         std::fprintf(stderr, "linux-test: %s\n", err);
         return 1;
     }
@@ -1570,7 +1583,7 @@ int main(int argc, char **argv)
     virtio_rng_init(&rng);
     attach(4, &rng, 8);
 
-    const kv_control ctl = {&keyboard, &mouse, framebuffer, image.framebuffer - guest_base};
+    const kv_control ctl = {&keyboard, &mouse, framebuffer, image.framebuffer - guest_base, video};
     control_stream stream = {};
     pollfd fifo = {-1, POLLIN, 0};
     if (control_path) {
@@ -1643,7 +1656,7 @@ int main(int argc, char **argv)
             next_input = s.clocks + 4096;
         }
         if (s.clocks >= next_fb) {
-            static uint8_t slice[16 * C33_FB_STRIDE];
+            static std::vector<uint8_t> slice(16 * video->width * 2);
             bool copy = true;
             next_fb = s.clocks + fb_every;
             if (fb_hold) {
@@ -1651,8 +1664,11 @@ int main(int argc, char **argv)
                 copy = !(s.reg_read(C33_REG_STATUS) & C33_STATUS_FORWARD);
             }
             if (copy) {
-                s.window_read(image.framebuffer - guest_base + fb_row * C33_FB_STRIDE, slice, sizeof slice);
-                fb_row = (fb_row + 16) % C33_FB_HEIGHT;
+                // The last 1080p slice has eight rows.
+                unsigned rows = std::min(16u, video->height - fb_row);
+                uint32_t stride = video->width * 2;
+                s.window_read(image.framebuffer - guest_base + fb_row * stride, slice.data(), rows * stride);
+                fb_row = (fb_row + rows) % video->height;
                 fb_slices++;
             } else {
                 fb_skipped++;
@@ -1724,7 +1740,7 @@ int main(int argc, char **argv)
         std::fprintf(stderr, "linux-test: %u framebuffer slices copied, %u skipped for a forwarded access\n",
                      fb_slices, fb_skipped);
     {
-        constexpr size_t fb_size = C33_SCANOUT_SIZE;
+        size_t fb_size = scanout_size();
         const uint32_t fb = image.framebuffer - guest_base;
         unsigned differ = 0, nonzero = 0;
         const uint8_t *cached = framebuffer(fb);

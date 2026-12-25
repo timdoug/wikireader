@@ -1,4 +1,4 @@
-/* Exercise the input FIFO's timing independently of the guest. */
+/* Exercise input FIFO timing and screenshots independently of the guest. */
 #include <assert.h>
 #include <fcntl.h>
 #include <string.h>
@@ -27,10 +27,36 @@ static void send_lines(int fd, const char *s)
 	assert(write(fd, s, n) == (ssize_t)n);
 }
 
+static void screenshot(const struct c33_video *video, unsigned width, unsigned height)
+{
+	size_t pixels = width * height;
+	uint8_t *fb = calloc(pixels, 2);
+	FILE *file = tmpfile();
+	unsigned w, h;
+	assert(fb && file);
+	fb[0] = 0x1f; /* blue */
+	fb[2 * width] = 0xe0;
+	fb[2 * width + 1] = 0x07; /* green on the second row */
+	fb[2 * pixels - 1] = 0xf8; /* red at bottom right */
+	assert(write_ppm(file, fb, video));
+	free(fb);
+	rewind(file);
+	assert(fscanf(file, "P6\n%u %u\n255", &w, &h) == 2 && w == width && h == height);
+	assert(fgetc(file) == '\n');
+	long start = ftell(file);
+	assert(fgetc(file) == 0 && fgetc(file) == 0 && fgetc(file) == 255);
+	assert(fseek(file, start + width * 3, SEEK_SET) == 0);
+	assert(fgetc(file) == 0 && fgetc(file) == 255 && fgetc(file) == 0);
+	assert(fseek(file, start + (long)(pixels - 1) * 3, SEEK_SET) == 0);
+	assert(fgetc(file) == 255 && fgetc(file) == 0 && fgetc(file) == 0);
+	assert(fgetc(file) == EOF && feof(file));
+	fclose(file);
+}
+
 int main(void)
 {
 	struct control_stream stream = { 0 };
-	const struct kv_control ctl = { &keyboard, &mouse, NULL, 0 };
+	const struct kv_control ctl = { &keyboard, &mouse, NULL, 0, NULL };
 	int fd[2];
 
 	assert(pipe(fd) == 0);
@@ -61,5 +87,9 @@ int main(void)
 	close(fd[0]);
 	close(fd[1]);
 	puts("Timed keyboard and mouse FIFO passed");
+	const struct c33_video hd = C33_VIDEO_HD;
+	screenshot(NULL, 1024, 768);
+	screenshot(&hd, 1920, 1080);
+	puts("XGA and 1080p screenshots passed");
 	return 0;
 }
