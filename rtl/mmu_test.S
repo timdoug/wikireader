@@ -161,6 +161,7 @@ k_far:
 	user_run	u_calld_end, UVA(PG_STACK)+0x800
 	user_run	u_retd_end, UVA(PG_STACK)+0x800
 	user_run	u_slot_privileged, UVA(PG_STACK)+0x800
+	user_run	u_cmp_slot_privileged, UVA(PG_STACK)+0x800
 	user_run	u_slot_after_store, UVA(PG_STACK)+0x800
 	user_run	u_slot_psr_ok, UVA(PG_STACK)+0x800
 	user_run	u_slot_psr_fault, UVA(PG_STACK)+0x800
@@ -486,6 +487,15 @@ u_jpd_end:
 
 u_slot_privileged:
 	jp.d	1f
+	psrset	4
+1:	int	0
+
+	/* The compare must retire before the slot fault. The handler
+	   sees its flags and a saved PC pointing at jreq.d. */
+	.balign	4
+u_cmp_slot_privileged:
+	cmp	%r4,%r4
+	jreq.d	1f
 	psrset	4
 1:	int	0
 
@@ -840,6 +850,37 @@ u_data:
 	cmp	%r7,0
 	jrne	1b
 	ld.w	%r10,%psr
+	/* Delayed equality branches within and across fetches. Check
+	   the slot on both paths and keep flags visible after the slot. */
+	ld.w	%r7,11
+	.balign	4
+1:	nop
+	sub	%r7,1
+	cmp	%r7,0
+	jrne.d	1b
+	ld.w	%r8,%r7
+	ld.w	%r10,%psr
+	.balign	4
+	nop
+	cmp	%r8,%r7
+	jrne.d	1f
+	ld.w	%r9,-17
+	ld.w	%r10,%psr
+1:	ld.w	%r7,7
+	.balign	4
+1:	sub	%r7,1
+	cmp	%r7,0
+	jrne.d	1b
+	add	%r9,1
+	ld.w	%r10,%psr
+	.balign	4
+	nop
+	ld.w	%r6,[%r5]
+	cmp	%r6,-32
+	jreq.d	1f
+	ld.w	%r8,%r6
+	add	%r6,5
+1:	ld.w	%r10,%psr
 	/* These must stay separate. A delay slot has its own restart
 	   rules, and the prefix changes the immediate operand. */
 	.balign	4

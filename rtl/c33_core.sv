@@ -233,7 +233,7 @@ module c33_core #(
     reg [2:0] q_branch [0:2];
     reg [3:0] q_history [0:2];
     reg [6:0] q_eligible [0:2];
-    reg q_high_prefix [0:2], q_low_consumer [0:2];
+    reg q_high_prefix [0:2], q_low_consumer [0:2], q_slot_ok [0:2];
     reg [7:0] q_indices [0:2];
     // A delay slot fetched ahead of a nonsequential target contributes only
     // its first halfword, including when the cache asks us to retry it.
@@ -266,13 +266,15 @@ module c33_core #(
     wire d_cross = cross_prefix && !d_slot && !d_ext_count[1] &&
                    q_two[1] && q_low_consumer[1];
     wire d_pair = d_aligned || d_cross;
-    // Compare and an immediately following undelayed jreq/jrne in
-    // one fetch. Issue only in extended mode and outside delay slots.
+    // A delayed branch may only issue with its compare if we can
+    // rule out a fault on the slot. A fault needs the flags from the
+    // compare and a restart PC pointing at the branch itself.
     wire d_cmp = PAIR_COMPARE && ext_mode && WIDE_FETCH && q_two[0] &&
-                 q_eligible[0][2] && !d_slot && d_ext_count == 0;
-    // Across a fetch boundary, restrict pairing to a not-taken
-    // prediction. Decode can leave the upper halfword of the second
-    // fetch at the head of the queue without redirecting.
+                 q_eligible[0][2] && !d_slot && d_ext_count == 0 &&
+                 (!upper[8] || (q_valid[1] && q_slot_ok[1]));
+    // Across a fetch boundary, the second fetch's upper halfword
+    // must survive. It's either the predicted fall-through or the
+    // slot of a delayed branch, even if that branch redirects.
     wire d_ccross = PAIR_COMPARE && ext_mode && WIDE_FETCH && !q_two[0] && q_two[1] &&
                     q_eligible[0][3] && q_eligible[1][4] && !d_slot && d_ext_count == 0;
     wire [31:0] cross_goal = q_pc[1] + {{23{q_insn[1][7]}}, q_insn[1][7:0], 1'b0};
@@ -372,7 +374,7 @@ module c33_core #(
     // PC-relative branches and calls occupy one block of the encoding.
     wire d_direct = q_branch[0][2] || d_cmp;
     wire d_unconditional = q_branch[0][1];
-    wire d_delayed = q_branch[0][0] && !d_cmp;
+    wire d_delayed = d_cmp ? upper[8] : d_ccross ? q_insn[1][8] : q_branch[0][0];
     // Start with backward branches taken. The two counters travel
     // with the fetched word, even when decode consumes it in halves.
     wire [1:0] d_history = branch_pc[1] ? q_history[0][3:2] : q_history[0][1:0];
@@ -394,14 +396,16 @@ module c33_core #(
     wire d_call = q_insn[0][17];
     wire d_ret_pred = d_ret && ras_count != 0;
     wire [31:0] ras_value = ras[ras_top];
-    wire [31:0] d_goal = d_ret ? ras_value : d_target;
-    wire d_pred_taken = (d_direct && (d_unconditional || d_cond_taken)) || d_ret_pred;
+    wire [31:0] d_goal = d_ret ? ras_value : d_ccross ? cross_goal : d_target;
+    wire cross_taken = d_ccross && (q_insn[1][7] ^ q_history[1][1]);
+    wire d_pred_taken = (d_direct && (d_unconditional || d_cond_taken)) || d_ret_pred || cross_taken;
     // These transfers resolve in execute. Without a delay slot the words
     // behind them are never executed, so fetch waits for the target.
     wire d_register_transfer = (d_ret && !d_delayed && !d_ret_pred) || d_serial ||
                                d_op[OP_RETI] || d_op[OP_RETD] || d_op[OP_BRK] || d_op[OP_INT] || d_op[OP_JPR] ||
                                ((d_op[OP_JP] || d_op[OP_CALL]) && d_form[F_R]);
-    wire d_delayed_transfer = (d_direct && d_delayed) || d_op[OP_JPR_D] || d_op[OP_RET_D] ||
+    wire d_delayed_transfer = ((d_direct || d_ccross) && d_delayed) ||
+                              d_op[OP_JPR_D] || d_op[OP_RET_D] ||
                               ((d_op[OP_JP_D] || d_op[OP_CALL_D]) && d_form[F_R]);
 
     reg [3:0] d_cls;
@@ -1561,7 +1565,7 @@ module c33_core #(
     // ------------------------------------------------------------------
     wire d_act = d_valid && !q0_done && !take_exc && !x_redir;
     wire d_take = d_act && d_pred_taken;
-    wire slot_queued = q_valid[1] || (WIDE_FETCH && q_two[0]);
+    wire slot_queued = q_valid[1] || (WIDE_FETCH && q_two[0] && !d_cmp);
     // The target follows the delay slot. Issue it once the slot is queued
     // or in flight, and otherwise make it the successor of the slot.
     wire d_issue_target = d_take && (!d_delayed || slot_queued || a_valid);
@@ -1624,8 +1628,16 @@ module c33_core #(
         compare_op = word[15:8] == 8'h2a || word[15:10] == 6'b011010;
     endfunction
     wire cmp_lo = compare_op(i_rdata) && !i_fault;
-    wire test_hi = (i_upper[15:8] & 8'hfd) == 8'h18;
-    wire test_lo = (i_rdata[15:8] & 8'hfd) == 8'h18 && !i_fault;
+    // Ordinary loads, stores, ALU operations and shifts cannot fail
+    // the slot privilege check. A data fault is handled in the slot.
+    function automatic simple_slot(input [15:0] word);
+        simple_slot = word[15:13] == 3'b001 || word[15:14] == 2'b01 ||
+                      word[15:13] == 3'b100 || word == 0;
+    endfunction
+    wire test_hi = i_upper[15:10] == 6'b000110;
+    wire test_lo = i_rdata[15:10] == 6'b000110 && !i_fault &&
+                   (!i_rdata[8] || simple_slot(i_upper));
+    wire slot_ok = !i_fault && simple_slot(i_rdata);
     wire [3:0] fetched_history;
     function automatic move_consumer(input [15:0] word);
         // add, sub, and, or and xor, then shifts and rotates.
@@ -1640,7 +1652,7 @@ module c33_core #(
     wire move_pair = PAIR_MOVE && !i_fault && i_rdata[15:8] == 8'h2e &&
                      i_rdata[3:0] == i_upper[3:0] && move_consumer(i_upper);
     wire [6:0] eligible = {PAIR_MOVE && !i_fault && move_consumer(i_rdata), move_pair,
-                           PAIR_COMPARE && test_lo && fetched_history[1] == i_rdata[7],
+                           PAIR_COMPARE && test_lo && (i_rdata[8] || fetched_history[1] == i_rdata[7]),
                            PAIR_COMPARE && cmp_lo && pc_a[1],
                            PAIR_COMPARE && cmp_lo && test_hi,
                            prefix_lo && !i_fault ? {consumer_hi, prefix_hi} : 2'b00};
@@ -1710,10 +1722,11 @@ module c33_core #(
     always @(posedge clk) begin
         if (!reset && d_advance && take_cmp &&
             (!d_op[OP_CMP] || d_flag != FL_ARITH || d_wr1 || d_pair || d_slot ||
-             (d_ccross && d_pred_taken)))
+             (d_ccross && d_pred_taken && !d_delayed)))
             $fatal(1, "invalid cmp pair at %08x", d_pc);
         if (!reset && x_go && x_cmp &&
-            (!x_direct || delayed || (x_insn[15:8] & 8'hfd) != 8'h18 ||
+            (!x_direct || x_insn[15:10] != 6'b000110 ||
+             (delayed && (!q_valid[0] || slot_invalid || !d_slot)) ||
              cmp_taken != ((x_a == alu_rhs) ^ x_insn[9])))
             $fatal(1, "bad cmp branch at %08x", x_pc);
     end
@@ -1746,6 +1759,7 @@ module c33_core #(
                 q_eligible[i] <= q_valid[i+1] ? q_eligible[i+1] : eligible;
                 q_high_prefix[i] <= q_valid[i+1] ? q_high_prefix[i+1] : high_prefix;
                 q_low_consumer[i] <= q_valid[i+1] ? q_low_consumer[i+1] : low_consumer;
+                q_slot_ok[i] <= q_valid[i+1] ? q_slot_ok[i+1] : slot_ok;
                 q_upper[i] <= q_valid[i+1] ? q_upper[i+1] : fetched_upper;
             end
         end
@@ -1759,6 +1773,7 @@ module c33_core #(
             q_eligible[2] <= eligible;
             q_high_prefix[2] <= high_prefix;
             q_low_consumer[2] <= low_consumer;
+            q_slot_ok[2] <= slot_ok;
         end
         if (d_consume && use_upper) begin
             q_pc[0][1] <= 1;
@@ -1836,9 +1851,11 @@ module c33_core #(
                 halves = {2'b00, d_take && d_cmp};
             end else if (d_take && slot_queued) begin
                 v[2] = 0;
-                if (WIDE_FETCH && halves[0])
+                if (WIDE_FETCH && halves[0] && !d_cmp)
                     v[1] = 0;
-                halves[1] = 0;
+                // A stalled cross-fetch compare still needs both
+                // halves of the next fetch, the branch and its slot.
+                halves[1] = d_ccross;
             end
             if (d_advance && WIDE_FETCH && halves[0] && !take_two) begin
                 halves[0] = 0;

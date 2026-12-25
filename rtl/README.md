@@ -49,16 +49,20 @@ Aliasing and concurrent reads of an old value can cost a redirect.
 Execute still determines the outcome.
 
 With `PAIR_COMPARE=1`, the extended wide-fetch core can issue a
-register or signed six-bit immediate `cmp` together with an undelayed
-`jreq` or `jrne`. It tests equality alongside the subtract that updates
+register or signed six-bit immediate `cmp` together with `jreq`, `jrne`,
+`jreq.d` or `jrne.d`. It tests equality alongside the subtract that updates
 all four arithmetic flags. The branch PC supplies the displacement
 base and history index. An interrupt before the pair resumes at the
 compare. Prefixes, delay slots and fetch faults prevent pairing.
 
 The KV260 Linux build enables this option. Within one aligned fetch
-it can predict either direction. Across two fetches it pairs only when
-the second fetch holds both halfwords and the branch is predicted to
-fall through. The other halfword stays at the head of the queue.
+it can predict either direction. Across fetches, the upper halfword of
+the second fetch must be the fall-through instruction or the delay
+slot. It stays at the head of the queue. A delayed branch can pair
+only when its slot has already arrived and passed the fetch and
+privilege checks. Otherwise the compare issues separately so a slot
+fault saves the new flags and restarts at the branch. The slot itself
+always issues separately.
 
 With `PAIR_MOVE=1`, a plain `ld.w rd,rs` followed by an integer
 operation that overwrites `rd` can issue as a pair. This covers add,
