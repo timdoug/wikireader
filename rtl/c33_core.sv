@@ -1554,7 +1554,16 @@ module c33_core #(
     reg [1:0] ag_access;
     wire exception_step = xs == X_EXC0 || xs == X_EXC1 || xs == X_EXC2 ||
                           xs == X_EXCP1 || xs == X_EXCP2 || xs == X_EXCPH;
-    wire [27:0] access_line = d_phys ? d_addr[31:4] : d_paddr[31:4];
+    // LL and SC have a bare base register. Compare its line offset
+    // directly and use the translated page number only when needed.
+    // This keeps the general address adder off the reservation check.
+    wire [27:0] access_line = {d_phys ? x_b[31:12] : d_paddr[31:12], x_b[11:4]};
+`ifdef VERILATOR
+    always @(posedge clk)
+        if (!reset && run_fire && (x_ll || x_sc) &&
+            access_line != (d_phys ? d_addr[31:4] : d_paddr[31:4]))
+            $fatal(1, "invalid reservation line at %08x", x_pc);
+`endif
     wire sc_held = resv_valid && resv_line == access_line;
     assign d_access = ag_access;
 
