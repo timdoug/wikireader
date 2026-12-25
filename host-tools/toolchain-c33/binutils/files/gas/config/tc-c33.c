@@ -1237,7 +1237,8 @@ int g_iAdvance = 0;		/* 1 = C33 ADV (advanced) architecture.  */
 int g_iPE      = 0;		/* 1 = C33 PE architecture.  */
 int g_iMedda32 = 0;		/* 1 = do not use the default data area.  */
 /* 1 = the extended core (kv260/MMU.md): the PE set plus ll.w, sc.w,
-   align1/2/3, fill.w, copy.w, copyu.w, blend565, addsat.b, pack565,
+   align1/2/3, fill.w, copy.w, copyu.w, copy565.w, blend565, addsat.b,
+   pack565, crc32.w,
    divremu.w, binary32 arithmetic and conversions,
    fence, TLB operations and MMU special registers for the C33 Linux ELF ABI.
    A c33mmu target assembles for it by default.  */
@@ -2542,6 +2543,9 @@ md_assemble (char * str)
                     else if (g_iMmu && opcode->opcode == 0x01a0 && operand->shift == 4
                              && ex.X_add_number != 10 && ex.X_add_number != 11)
                       errmsg = _("pack565 source must be r10 or r11");
+                    else if (g_iMmu && opcode->opcode == 0x01e0 && operand->shift == 4
+                             && ex.X_add_number != 14 && ex.X_add_number != 15)
+                      errmsg = _("crc32.w source must be r14 or r15");
                 }
                 else if ((operand->flags & C33_OPERAND_LD_SREG) != 0)   /* add 2002.06.19 error : ld.w %pc,%rs */
                 {
@@ -3686,7 +3690,8 @@ md_assemble (char * str)
                         else if (g_iMmu && opcode->opcode == 0xbf60
                                  && ex.X_add_number != 6 && ex.X_add_number != 7)
                           errmsg = _("fill.w base must be r6 or r7");
-                        else if (g_iMmu && (opcode->opcode == 0xbfa0 || opcode->opcode == 0x03a0)
+                        else if (g_iMmu && (opcode->opcode == 0xbfa0 || opcode->opcode == 0x03a0
+                                            || opcode->opcode == 0x02a0)
                                  && ex.X_add_number != 10 && ex.X_add_number != 11)
                           errmsg = _("line copy base must be r10 or r11");
                         else {
