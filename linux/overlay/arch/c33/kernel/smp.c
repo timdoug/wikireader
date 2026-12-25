@@ -5,11 +5,13 @@
 #include <linux/cpu.h>
 #include <linux/delay.h>
 #include <linux/init.h>
+#include <linux/interrupt.h>
 #include <linux/io.h>
 #include <linux/mm.h>
 #include <linux/sched.h>
 #include <linux/sched/mm.h>
 #include <linux/sched/task_stack.h>
+#include <linux/seq_file.h>
 #include <linux/smp.h>
 
 #include <asm/c33-mmu.h>
@@ -88,6 +90,28 @@ void __init smp_cpus_done(unsigned int max_cpus)
 }
 
 static DEFINE_PER_CPU(struct clock_event_device, c33_event);
+static DEFINE_PER_CPU(unsigned int, c33_local_ticks);
+static DEFINE_PER_CPU(unsigned int, c33_reschedules);
+static DEFINE_PER_CPU(unsigned int, c33_calls);
+
+#ifdef CONFIG_PROC_FS
+int arch_show_interrupts(struct seq_file *p, int prec)
+{
+	if (num_possible_cpus() == 1)
+		return 0;
+	/* CPU0 keeps the ITC timer. LOC counts the secondary timers. */
+	seq_printf(p, "%*s:", prec, "LOC");
+	irq_proc_emit_counts(p, &c33_local_ticks);
+	seq_puts(p, "  Local timer interrupts\n");
+	seq_printf(p, "%*s:", prec, "RES");
+	irq_proc_emit_counts(p, &c33_reschedules);
+	seq_puts(p, "  Rescheduling interrupts\n");
+	seq_printf(p, "%*s:", prec, "CAL");
+	irq_proc_emit_counts(p, &c33_calls);
+	seq_puts(p, "  Function call interrupts\n");
+	return 0;
+}
+#endif
 
 static int c33_timer_next(unsigned long delta, struct clock_event_device *evt)
 {
@@ -175,6 +199,7 @@ bool c33_smp_interrupt(unsigned int vector)
 		struct clock_event_device *evt = this_cpu_ptr(&c33_event);
 
 		writel(0, SMP_TIMER(cpu));
+		(*this_cpu_ptr(&c33_local_ticks))++;
 		evt->event_handler(evt);
 		return true;
 	}
@@ -193,9 +218,13 @@ bool c33_smp_interrupt(unsigned int vector)
 		for (;;)
 			asm volatile ("halt");
 	}
-	if (bits & IPI_RESCHEDULE)
+	if (bits & IPI_RESCHEDULE) {
+		(*this_cpu_ptr(&c33_reschedules))++;
 		scheduler_ipi();
-	if (bits & IPI_CALL)
+	}
+	if (bits & IPI_CALL) {
+		(*this_cpu_ptr(&c33_calls))++;
 		generic_smp_call_function_single_interrupt();
+	}
 	return true;
 }
