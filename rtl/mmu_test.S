@@ -850,6 +850,56 @@ u_data:
 	add	%r6,%r6
 	xld.w	%r5,UVA(PG_DATA)+0xda0
 
+	/* Independent ALU results, forwarded to both inputs of the
+	   next pair. A logical second operation preserves the first
+	   operation's carry. The second compare owns all four flags. */
+	.balign	4
+	ld.w	%r4,-1
+	ld.w	%r6,7
+	add	%r4,1
+	xor	%r6,%r6
+	ld.w	%r10,%psr
+	.balign	4
+	ld.w	%r4,18
+	ld.w	%r6,-9
+	ld.w	%r7,%r6
+	ld.w	%r8,%r4
+	sub	%r4,%r7
+	or	%r6,%r8
+	add	%r7,63
+	cmp	%r6,-1
+	ld.w	%r10,%psr
+	/* A register dependence must split a pair even across fetches.
+	   Check a load into an input as well as a younger overwrite. */
+	.balign	4
+	ld.w	[%r5],%r4
+	ld.w	%r6,-7
+	ld.w	%r7,[%r5]
+	add	%r8,%r7
+	nop
+	ld.w	%r7,[%r5]
+	add	%r4,1
+	xor	%r8,%r7
+	ld.w	%r7,[%r5]
+	ld.w	%r7,-1
+	ld.w	%r6,[%r5]
+	and	%r8,-8
+	ld.w	%r4,%r8
+	ld.w	%r7,%r6
+	/* The branch tests the old flags. The slot commits new flags
+	   even when execute redirects to recover a misprediction. */
+	cmp	%r4,%r4
+	.balign	4
+	jreq.d	1f
+	add	%r8,3
+	sub	%r7,1
+1:	ld.w	%r10,%psr
+	.balign	4
+	jrne.d	1f
+	sub	%r8,3
+	add	%r7,1
+1:	ld.w	%r10,%psr
+
 	/* Compare and branch together and across fetches. Keep the flags
 	   visible after the branch, including overflow, and use both
 	   register ports immediately after loads. */
@@ -934,6 +984,11 @@ u_data:
 1:
 
 	xld.w	%r5,UVA(PG_HOLE)
+	/* A fault in the first lane leaves r8 and PSR unchanged.
+	   The handler skips the load and resumes at the add. */
+	.balign	4
+	ld.w	%r4,[%r5]
+	add	%r8,3
 	ld.w	%r4,[%r5]		/* cause 2 */
 	ld.w	%r4,[%r5]+		/* cause 2, %r5 unchanged */
 	xld.w	%r5,UVA(PG_RO)

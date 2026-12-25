@@ -18,6 +18,8 @@ module c33_core #(
     parameter PAIR_COMPARE = 0,
     // Consume a register move with an ALU operation on its result.
     parameter PAIR_MOVE = 0,
+    // Issue a second independent integer operation.
+    parameter DUAL_ALU = 0,
     // Multiply eight multiplier bits a clock in a 33x9 array instead of
     // one 33x33 array: mlt.w takes six clocks and mlt.h four (silicon
     // takes seven and five).
@@ -292,8 +294,41 @@ module c33_core #(
     wire move_cross = move_ok && !q_two[0] && q_two[1] && q_eligible[1][6] &&
                       q_insn[0][15:8] == 8'h2e && q_insn[0][3:0] == q_insn[1][3:0];
     wire d_move = move_same || move_cross;
-    wire take_two = d_aligned || d_cmp || move_same;
-    wire take_next = d_cross || d_ccross || move_cross;
+    // The normal lane still executes the first instruction. The
+    // auxiliary lane can do a register or immediate operation in
+    // parallel. Both commit together, after any memory checks in the
+    // first lane. Only a non-trapping second operation is eligible.
+    function automatic second_alu(input [15:0] word);
+        second_alu = (word[15:13] == 3'b001 && word[9:8] == 2'b10) ||
+                     word[15:13] == 3'b011 ||
+                     (word[15:12] == 4'ha && word[9:8] == 2'b01);
+    endfunction
+    function automatic first_alu(input [15:0] word);
+        casez (word[15:8])
+            8'b01??????, 8'b001???0?, 8'b001???10,
+            8'b1010??01, 8'h92, 8'h9a: first_alu = 1;
+            8'h23, 8'h27, 8'h2b, 8'h2f, 8'h33, 8'h37,
+            8'b10001?0?, 8'b1001??0?: first_alu = !SHIFT_REGISTERED;
+            default: first_alu = 0;
+        endcase
+    endfunction
+    wire [15:0] primary = q_insn[0][15:0];
+    wire [15:0] other = q_two[0] ? upper : q_insn[1][15:0];
+    wire d_fold = primary[15:13] == 3'b000 && primary[12:11] != 0 &&
+                  primary[12:9] != 4'b1110 && primary[8];
+    wire writes_base = primary[15:13] == 3'b001 && primary[9:8] == 2'b01;
+    wire separate = primary[3:0] != other[3:0] &&
+                    (other[14] || primary[3:0] != other[7:4]) &&
+                    (!writes_base || (primary[7:4] != other[3:0] &&
+                                      (other[14] || primary[7:4] != other[7:4])));
+    wire other_wait;
+    wire d_second = DUAL_ALU && ext_mode && WIDE_FETCH && !d_slot && d_ext_count == 0 &&
+                    (q_two[0] || q_two[1]) && second_alu(other) && !other_wait &&
+                    ((first_alu(primary) && separate) || d_fold);
+    wire main_two = d_aligned || d_cmp || move_same;
+    wire main_next = d_cross || d_ccross || move_cross;
+    wire take_two = main_two || (d_second && q_two[0]);
+    wire take_next = main_next || (d_second && !q_two[0]);
     wire take_cmp = d_cmp || d_ccross;
     wire [15:0] d_insn = d_aligned || move_same ? upper :
                          d_cross || move_cross ? q_insn[1][15:0] : q_insn[0][15:0];
@@ -301,6 +336,9 @@ module c33_core #(
     wire [25:0] immediate_bits = d_pair ? {d_ext_count[0] ? d_ext_bits[12:0] : 13'b0,
                                           q_insn[0][12:0]} : d_ext_bits;
     reg x_pair, x_cmp;
+    reg x_second;
+    reg [15:0] y_insn;
+    reg [31:0] y_a, y_b, y_pc;
     reg [12:0] x_prefix;
     wire [31:0] d_pc = q_pc[0];
     // Decode directly to one bit per operation and form. Fetch control and
@@ -639,6 +677,7 @@ module c33_core #(
 
     wire [3:0] rd = x_insn[3:0], rs = x_insn[7:4];
     wire delayed = x_insn[8];
+    wire needs_slot = delayed && !x_second;
 
     // ------------------------------------------------------------------
     // Execute datapath
@@ -798,7 +837,7 @@ module c33_core #(
     wire branch_taken = x_cmp ? cmp_taken : !x_direct || condition_met;
     // Prepare both recovery addresses in decode so that fetch can
     // redirect straight to the instruction after a mispredicted branch.
-    wire [31:0] issue_pc = take_two ? {d_pc[31:2], 2'b10} : take_next ? q_pc[1] : d_pc;
+    wire [31:0] issue_pc = main_two ? {d_pc[31:2], 2'b10} : main_next ? q_pc[1] : d_pc;
     wire [15:0] issue_insn = d_ccross ? q_insn[1][15:0] : d_cmp ? upper : d_insn;
     reg [31:0] next_half, fall_through;
     always @(posedge clk)
@@ -908,7 +947,7 @@ module c33_core #(
     // removes the data micro-TLB from the same-cycle exception path.
     reg run_fault, late_fault;
     reg [3:0] fault_cause_q;
-    wire slot_check = checked && delayed &&
+    wire slot_check = checked && needs_slot &&
                       (x_cls == C_BRANCH || x_cls == C_CALL || x_cls == C_JPR || x_cls == C_RET);
     // Only a user write to PSR needs a register value to check its
     // privilege. Give that rare slot a read cycle after older loads
@@ -959,7 +998,7 @@ module c33_core #(
     wire need_redir = transfer && (x_direct ? branch_taken != x_pred : 1'b1);
     // Select the prospective fetch address before the data fault decision.
     // An exception cancels the request and the redirect together.
-    wire run_select = x_go && need_redir && !x_redir_done && (!delayed || q_valid[0]);
+    wire run_select = x_go && need_redir && !x_redir_done && (!needs_slot || q_valid[0]);
     wire run_redir = run_select && !take_exc;
     wire redir_ok = !need_redir || x_redir_done || run_redir;
     wire jump_redir = xs == X_JUMP && !m_valid && !ret_hit && (!jump_keep || q_valid[0]);
@@ -968,7 +1007,7 @@ module c33_core #(
     wire slot_prefix_select = x_go && x_slot && x_op[OP_EXT] && !x_redir_done;
     wire slot_prefix_redirect = slot_prefix_select && !take_exc;
     assign x_redir = run_redir || jump_redir || slot_prefix_redirect;
-    assign x_redir_keep = !slot_prefix_redirect && (jump_redir ? jump_keep : delayed);
+    assign x_redir_keep = !slot_prefix_redirect && (jump_redir ? jump_keep : needs_slot);
     // Only a misprediction uses the recovery PC. Form the alternative
     // address without depending on the result of the compare.
     assign x_redir_target = slot_prefix_select ? next_half : jump_redir ? tmp_pc :
@@ -1495,10 +1534,35 @@ module c33_core #(
                            WIDE_FETCH ? q_indices[0] : d_insn[7:0];
     wire [3:0] left_index = !borrow ? d_indices[3:0] : x_cls == C_BRK ? 4'd0 : stack_next;
     wire [3:0] right_index = d_indices[7:4];
-    wire [31:0] left_port, right_port;
+    // Register and immediate ALU opcodes share bits 12:10. Both
+    // operands are read independently of the main register ports.
+    wire [2:0] y_op = y_insn[15] ? 3'd3 : y_insn[12:10];
+    wire y_sub = y_op == 1 || y_op == 2;
+    wire [31:0] y_imm = {{26{y_insn[9] && |y_op[2:1]}}, y_insn[9:4]};
+    wire [31:0] y_rhs = y_insn[14] ? y_imm : y_b;
+    wire [32:0] y_sum = {1'b0, y_a} + {1'b0, y_rhs ^ {32{y_sub}}} + {32'b0, y_sub};
+    wire y_overflow = (y_a[31] ^ y_rhs[31] ^ !y_sub) && (y_a[31] ^ y_sum[31]);
+    reg [31:0] y_data;
+    always @* begin
+        case (y_op)
+            3: y_data = y_insn[15] ? extend_load(y_b, y_insn[11] ? HALF : BYTE, !y_insn[10]) : y_rhs;
+            4: y_data = y_a & y_rhs;
+            5: y_data = y_a | y_rhs;
+            6: y_data = y_a ^ y_rhs;
+            7: y_data = ~y_rhs;
+            default: y_data = y_sum[31:0];
+        endcase
+    end
+    wire y_write = x_second && y_op != 2;
+    wire y_we = run_fire && y_write;
+    wire [3:0] y_idx = y_insn[3:0];
+    wire [3:0] other_a = other[3:0], other_b = other[7:4];
+    wire [31:0] left_port, right_port, other_left, other_right;
     c33_regfile regfile (
         .clk(clk), .x_we(w1_en), .x_idx(w1_idx), .x_data(w1_data),
         .m_we(w2_en), .m_idx(w2_idx), .m_data(m_data),
+        .y_we(y_we), .y_idx(y_idx), .y_data(y_data),
+        .c_idx(other_a), .d_idx(other_b), .c_data(other_left), .d_data(other_right),
         .a_idx(left_index), .b_idx(right_index), .a_data(left_port), .b_data(right_port)
     );
     // Decode captures operands only on a cycle in which the older stages
@@ -1511,10 +1575,20 @@ module c33_core #(
         slot_sampled <= !reset && !take_exc && x_go && slot_check && q_valid[0] &&
                         !m_valid && slot_psr;
     end
-    assign left_value = w1_bypass && w1_idx == left_index ? w1_data :
+    wire y_bypass = xs == X_RUN && x_valid && y_write;
+    assign left_value = y_bypass && y_idx == left_index ? y_data :
+                             w1_bypass && w1_idx == left_index ? w1_data :
                              w2_bypass && w2_idx == left_index ? m_data : left_port;
-    assign right_value = w1_bypass && w1_idx == right_index ? w1_data :
+    assign right_value = y_bypass && y_idx == right_index ? y_data :
+                              w1_bypass && w1_idx == right_index ? w1_data :
                               w2_bypass && w2_idx == right_index ? m_data : right_port;
+
+    wire [31:0] y_next_a = y_bypass && y_idx == other_a ? y_data :
+                           w1_bypass && w1_idx == other_a ? w1_data :
+                           w2_bypass && w2_idx == other_a ? m_data : other_left;
+    wire [31:0] y_next_b = y_bypass && y_idx == other_b ? y_data :
+                           w1_bypass && w1_idx == other_b ? w1_data :
+                           w2_bypass && w2_idx == other_b ? m_data : other_right;
 
     // An instruction can't read a register in the cycle its load is issued.
     // Decode advances only behind a finishing step, and a step that
@@ -1534,6 +1608,10 @@ module c33_core #(
                     d_form[F_LRB_R] || d_form[F_LRBP_R];
     wire load_use = x_valid && loads_register &&
                     ((reads_rd && rd == d_indices[3:0]) || (reads_rs && rd == d_indices[7:4]));
+    // Split the pair instead of stalling the first instruction
+    // when a load's destination is an input to the second lane.
+    assign other_wait = x_valid && loads_register &&
+                        (rd == other_a || (!other[14] && rd == other_b));
     wire x_free = (xs == X_RUN && !x_valid) || x_finish;
     wire d_kill = take_exc || (x_redir && !x_redir_keep);
     wire d_consume = d_valid && x_free && advance && !load_use;
@@ -1657,7 +1735,7 @@ module c33_core #(
     // for a correct prediction. Recovery across pages can retry with
     // the exact index, just as for a short predicted branch.
     wire hint_redirect = x_go && transfer && !x_cmp && !x_redir_done &&
-                         (!delayed || q_valid[0]) && (!x_direct || condition_met != x_pred);
+                         (!needs_slot || q_valid[0]) && (!x_direct || condition_met != x_pred);
     assign i_hint = slot_prefix_select ? x_pc[15:12] : jump_redir ? tmp_pc[15:12] :
                     hint_redirect ? run_page : hint_return ? ras_value[15:12] :
                     hint_branch ? prefix_page : a_target ? pc_a[15:12] : pc_n[15:12];
@@ -1772,7 +1850,7 @@ module c33_core #(
     always @(posedge clk) begin
         if (!reset && d_valid && d_xvalid != (ext_mode && d_op[OP_INVALID] && immediate_count == 0))
             $fatal(1, "prefix changed extension decode at %08x", d_pc);
-        if (!reset && x_go && slot_check && d_valid && (d_pair || take_cmp || d_move))
+        if (!reset && x_go && slot_check && d_valid && (d_pair || take_cmp || d_move || d_second))
             $fatal(1, "paired delay slot at %08x", d_pc);
     end
     always @(posedge clk)
@@ -1918,7 +1996,7 @@ module c33_core #(
                 halves = {2'b00, d_take && d_cmp};
             end else if (d_take && slot_queued) begin
                 v[2] = 0;
-                if (WIDE_FETCH && halves[0] && !d_cmp)
+                if ((WIDE_FETCH && halves[0] && !d_cmp) || (d_advance && d_second))
                     v[1] = 0;
                 // A stalled cross-fetch compare still needs both
                 // halves of the next fetch, the branch and its slot.
@@ -2043,6 +2121,7 @@ module c33_core #(
             retire_insn <= 0;
             retire_prefix <= 0;
             x_pair <= 0;
+            x_second <= 0;
             x_cmp <= 0;
         end else begin
             retire_valid <= 0;
@@ -2333,24 +2412,32 @@ module c33_core #(
                     end
                     default: begin end
                 endcase
+                // The younger instruction owns any flags it writes.
+                // Logic preserves carry, including a new carry from X.
+                if (xs == X_RUN && x_second) begin
+                    if (y_op < 3)
+                        psr[3:0] <= {y_sum[32] ^ y_sub, y_overflow, y_sum[31:0] == 0, y_sum[31]};
+                    if (y_op[2])
+                        psr[2:0] <= {1'b0, y_data == 0, y_data[31]};
+                end
                 if (borrow)
                     x_a <= left_value;
                 if (finish && x_valid) begin
                     retire_valid <= 1;
-                    retire_pc <= x_pc;
-                    retire_pair <= x_pair;
+                    retire_pc <= x_second && xs == X_RUN ? y_pc : x_pc;
+                    retire_pair <= x_pair || (x_second && xs == X_RUN);
                     retire_prefix <= x_prefix;
-                    retire_insn <= x_insn;
+                    retire_insn <= x_second && xs == X_RUN ? y_insn : x_insn;
                     if (xs == X_JUMP) begin
                         if (!in_exception)
                             trace_finish(tmp_pc, jump_keep);
                     end else if (x_cls == C_BRANCH || x_cls == C_CALL) begin
-                        trace_finish(branch_taken ? transfer_target : fall_through, delayed);
+                        trace_finish(branch_taken ? transfer_target : fall_through, needs_slot);
                     end else if (x_op[OP_EXT]) begin
                         pc <= x_pc + 32'd2;
                         ext_count <= x_pair ? 2'd2 : x_ext_count + 2'd1;
                     end else begin
-                        trace_finish(x_pc + 32'd2, 1'b0);
+                        trace_finish(x_pc + (x_second ? 32'd4 : 32'd2), 1'b0);
                     end
                 end
             end else if (frame_fault) begin
@@ -2377,6 +2464,11 @@ module c33_core #(
                 x_pc <= issue_pc;
                 x_pair <= d_pair || take_cmp || d_move;
                 x_cmp <= take_cmp;
+                x_second <= d_second;
+                y_pc <= q_two[0] ? {d_pc[31:2], 2'b10} : q_pc[1];
+                y_insn <= other;
+                y_a <= y_next_a;
+                y_b <= y_next_b;
                 x_prefix <= q_insn[0][12:0];
                 x_insn <= issue_insn;
                 x_op <= d_op;
@@ -2414,7 +2506,7 @@ module c33_core #(
                 x_stack_probe <= d_stack_probe;
                 push <= d_push;
                 special_stack <= d_special_stack;
-                d_slot <= d_delayed_transfer;
+                d_slot <= d_delayed_transfer && !d_second;
                 if (d_op[OP_EXT] && d_ext_count != 2) begin
                     d_ext_count <= d_pair ? 2'd2 : d_ext_count + 2'd1;
                     d_ext_bits <= {d_pair ? q_insn[0][12:0] : d_ext_count == 0 ? 13'b0 : d_ext_bits[12:0], d_insn[12:0]};
@@ -2441,6 +2533,8 @@ module c33_core #(
     wire [3:0] profile_target /* verilator public_flat_rd */ =
         {d_take && !d_delayed, d_take && use_target && !target_match,
          a_target && response_ok, a_target};
+    wire [1:0] profile_alu /* verilator public_flat_rd */ =
+        {run_fire && x_second && x_cls == C_BRANCH, run_fire && x_second};
     always @(posedge clk) begin
         if (!reset && EARLY_TARGET && x_go && x_pc != pc + (x_pair ? 32'd2 : 32'd0))
             $fatal(1, "execute PC %08x disagrees with retirement PC %08x", x_pc, pc);
@@ -2450,6 +2544,19 @@ module c33_core #(
             $fatal(1, "unverified early target at %08x", pc_a);
     end
 
+    always @(posedge clk) begin
+        if (!reset && d_advance && d_second &&
+            (d_pair || d_move || take_cmp || d_slot || d_ext_count != 0 ||
+             q_insn[0][18] || (!q_two[0] && q_insn[1][18]) ||
+             !(d_cls == C_SIMPLE || d_cls == C_MEM || d_cls == C_SHIFT ||
+               (d_cls == C_BRANCH && d_delayed && d_direct))))
+            $fatal(1, "invalid dual issue at %08x", d_pc);
+        if (!reset && x_go && x_second &&
+            (x_pair || x_slot || y_pc != x_pc + 2 || x_ifault ||
+             (w1_select && (w1_idx == y_idx || (!y_insn[14] && w1_idx == y_insn[7:4]))) ||
+             (loads_register && (rd == y_idx || (!y_insn[14] && rd == y_insn[7:4])))))
+            $fatal(1, "invalid auxiliary operands at %08x", x_pc);
+    end
     // The register file's current contents for the full-system simulator.
     reg [31:0] gpr [0:15] /* verilator public_flat_rd */;
     always @(posedge clk) begin
@@ -2457,6 +2564,8 @@ module c33_core #(
             gpr[w2_idx] <= m_data;
         if (w1_en)
             gpr[w1_idx] <= w1_data;
+        if (y_we)
+            gpr[y_idx] <= y_data;
     end
 `endif
 endmodule
@@ -2509,39 +2618,51 @@ module c33_pixel (
         result <= sat ? added : blended;
 endmodule
 
-// Sixteen registers with a write port for execute and one for load data.
-// Each port has its own LUT RAM, and a bit per register selects the bank
-// holding the newer value.
+// A LUT RAM per write port. Each read selects the newest copy.
+// The optional integer lane has its own bank and two read ports.
 module c33_regfile (
     input  wire        clk,
-    input  wire        x_we, m_we,
-    input  wire [3:0]  x_idx, m_idx, a_idx, b_idx,
-    input  wire [31:0] x_data, m_data,
-    output wire [31:0] a_data, b_data
+    input  wire        x_we, m_we, y_we,
+    input  wire [3:0]  x_idx, m_idx, y_idx, a_idx, b_idx, c_idx, d_idx,
+    input  wire [31:0] x_data, m_data, y_data,
+    output wire [31:0] a_data, b_data, c_data, d_data
 );
-    reg [31:0] bank_x [0:15], bank_m [0:15];
-    reg [15:0] newest_m;
+    reg [31:0] bank_x [0:15], bank_m [0:15], bank_y [0:15];
+    reg [15:0] newest_m, newest_y;
     integer i;
     initial begin
         newest_m = 0;
+        newest_y = 0;
         for (i = 0; i < 16; i = i + 1) begin
             bank_x[i] = 0;
             bank_m[i] = 0;
+            bank_y[i] = 0;
         end
     end
     always @(posedge clk) begin
-        if (x_we)
-            bank_x[x_idx] <= x_data;
-        if (m_we)
+        if (m_we) begin
             bank_m[m_idx] <= m_data;
-        // Execute holds the younger instruction when both write a register.
-        if (m_we)
-            newest_m[m_idx] <= 1'b1;
-        if (x_we)
-            newest_m[x_idx] <= 1'b0;
+            newest_m[m_idx] <= 1;
+            newest_y[m_idx] <= 0;
+        end
+        if (x_we) begin
+            bank_x[x_idx] <= x_data;
+            newest_m[x_idx] <= 0;
+            newest_y[x_idx] <= 0;
+        end
+        if (y_we) begin
+            bank_y[y_idx] <= y_data;
+            newest_y[y_idx] <= 1;
+        end
     end
-    assign a_data = newest_m[a_idx] ? bank_m[a_idx] : bank_x[a_idx];
-    assign b_data = newest_m[b_idx] ? bank_m[b_idx] : bank_x[b_idx];
+    assign a_data = newest_y[a_idx] ? bank_y[a_idx] :
+                    newest_m[a_idx] ? bank_m[a_idx] : bank_x[a_idx];
+    assign b_data = newest_y[b_idx] ? bank_y[b_idx] :
+                    newest_m[b_idx] ? bank_m[b_idx] : bank_x[b_idx];
+    assign c_data = newest_y[c_idx] ? bank_y[c_idx] :
+                    newest_m[c_idx] ? bank_m[c_idx] : bank_x[c_idx];
+    assign d_data = newest_y[d_idx] ? bank_y[d_idx] :
+                    newest_m[d_idx] ? bank_m[d_idx] : bank_x[d_idx];
 endmodule
 
 // Unsigned C33 division. Align the divisor once, then emit one quotient

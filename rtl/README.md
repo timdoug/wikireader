@@ -82,8 +82,8 @@ the second fetch must be the fall-through instruction or the delay
 slot. It stays at the head of the queue. A delayed branch can pair
 only when its slot has already arrived and passed the fetch and
 privilege checks. Otherwise the compare issues separately so a slot
-fault saves the new flags and restarts at the branch. The slot itself
-always issues separately.
+fault saves the new flags and restarts at the branch. The slot of a
+paired compare and branch issues separately.
 
 With `PAIR_MOVE=1`, a plain `ld.w rd,rs` followed by an integer
 operation that overwrites `rd` can issue as a pair. This covers add,
@@ -94,6 +94,22 @@ write port. The KV260 enables this for wide fetch in extended mode,
 within and across fetches. A prefix, delay slot or fetch fault keeps
 the instructions separate. An interrupt ahead of the pair resumes
 at the move.
+
+With `DUAL_ALU=1`, the KV260 can also issue two independent instructions
+with separate register destinations. The second lane handles register
+moves, small constants, sign and zero extension, compares, add, subtract
+and bitwise operations. It can run alongside a regular integer instruction,
+a load or a store. An eligible delay slot can also execute alongside
+its branch. The branch tests the old flags before the slot changes them.
+Prefixes, overlapping registers and unavailable operands split the pair.
+
+The second lane cannot fault. It commits with the first, so a denied
+load or store leaves both operations uncommitted. A third register
+bank and forwarding paths supply the newest result to either lane.
+When both operations set flags the second wins for each bit it changes.
+For example, an XOR preserves the carry from a simultaneous add.
+The simulator reports `dual_alu` pairs, including `dual_slots` with a
+branch in the first lane. These are a subset of `paired`.
 
 ## Build and verify
 
