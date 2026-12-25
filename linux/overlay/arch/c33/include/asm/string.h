@@ -10,4 +10,11 @@ extern void *memcpy(void *dest, const void *src, __kernel_size_t n);
 #define __HAVE_ARCH_MEMMOVE
 extern void *memmove(void *dest, const void *src, __kernel_size_t n);
 
+#ifdef CONFIG_MMU
+#define __HAVE_ARCH_STRLEN
+extern __kernel_size_t strlen(const char *s);
+#define __HAVE_ARCH_STRCMP
+extern int strcmp(const char *s1, const char *s2);
+#endif
+
 #endif

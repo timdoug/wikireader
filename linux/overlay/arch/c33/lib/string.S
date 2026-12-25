@@ -574,3 +574,61 @@ SYM_FUNC_START(memmove)
 #endif
 SYM_FUNC_END(memmove)
 EXPORT_SYMBOL(memmove)
+
+#ifdef CONFIG_MMU
+	.text
+
+/* size_t strlen(const char *s)
+ * Peel bytes up to the first word boundary. The load containing the
+ * terminator can then never cross into an unmapped page. */
+	.balign	4
+SYM_FUNC_START(strlen)
+	ld.w	%r4,%r6
+	ld.w	%r5,%r6
+	and	%r5,3
+	jreq	.Llen_aligned
+.Llen_head:
+	ld.ub	%r9,[%r4]+
+	add	%r5,1
+	cmp	%r9,0
+	jreq.d	.Llen_done
+	cmp	%r5,4
+	jrne	.Llen_head
+.Llen_aligned:
+	xld.w	%r7,0x01010101
+	xld.w	%r8,0x80808080
+	.balign	4
+.Llen_words:
+	ld.w	%r9,[%r4]+
+	not	%r10,%r9
+	sub	%r9,%r7
+	and	%r9,%r8
+	and	%r9,%r10
+	jreq	.Llen_words
+	sub	%r4,4
+.Llen_last:
+	ld.ub	%r5,[%r4]+
+	cmp	%r5,0
+	jrne	.Llen_last
+.Llen_done:
+	sub	%r4,1
+	sub	%r4,%r6
+	ret
+SYM_FUNC_END(strlen)
+EXPORT_SYMBOL(strlen)
+
+/* int strcmp(const char *s1, const char *s2)
+ * Compute the unsigned byte difference in the delay slot, including
+ * when the first string ends. */
+	.balign	4
+SYM_FUNC_START(strcmp)
+1:	ld.ub	%r4,[%r6]+
+	ld.ub	%r5,[%r7]+
+	cmp	%r4,0
+	jreq.d	2f
+	sub	%r4,%r5
+	jreq	1b
+2:	ret
+SYM_FUNC_END(strcmp)
+EXPORT_SYMBOL(strcmp)
+#endif
