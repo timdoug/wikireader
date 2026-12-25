@@ -259,7 +259,8 @@ module kv260_c33_linux #(
     wire [CORES-1:0][31:0] cpu_df_pc, cpu_df_psr, cpu_df_address;
     wire [CORES-1:0][7:0] cpu_df_vector;
     wire [CORES-1:0][1:0] cpu_df_stage;
-    wire [28:0] snoop;
+    wire [CORES-1:0] source, snoop;
+    wire [27:0] snoop_line;
     assign sleeping = &(cpu_sleeping | ~enabled);
     assign fault = |cpu_fault;
     assign double_fault = |cpu_double_fault;
@@ -325,7 +326,7 @@ module kv260_c33_linux #(
             .walk_abort(walk_abort), .fault_clear(fault_clear), .fetch_restart(fetch_restart),
             .double_fault(cpu_double_fault[cpu]), .df_pc(cpu_df_pc[cpu]), .df_psr(cpu_df_psr[cpu]), .df_address(cpu_df_address[cpu]),
             .df_vector(cpu_df_vector[cpu]), .df_stage(cpu_df_stage[cpu]),
-            .d_early(1'b0), .snoop(snoop)
+            .d_early(1'b0), .snoop({snoop[cpu], snoop_line})
         );
 
         c33_mmu #(.TLB_ENTRIES(64)) mmu (
@@ -389,6 +390,7 @@ module kv260_c33_linux #(
     wire check_store = ext_d_valid && p_write;
     if (CORES == 1) begin : single
         assign snoop = 0;
+        assign snoop_line = 0;
         assign i_req = ci_req[0];
         assign i_addr = ci_addr[0];
         assign ci_ready[0] = i_ready;
@@ -434,7 +436,7 @@ module kv260_c33_linux #(
             .cd_busy(cd_busy), .cd_ready(cd_ready), .cd_data(cd_rdata),
             .i_req(i_req), .i_addr(i_addr), .i_ready(i_ready), .i_data(i_rdata), .i_upper(i_upper),
             .d_req(d_req), .d_addr(d_addr), .d_write(d_write), .d_copy(d_copy),
-            .d_size(d_size), .d_wdata(d_wdata), .copy_data(copy_data),
+            .d_size(d_size), .d_wdata(d_wdata), .copy_data(copy_data), .source(source),
             .d_busy(d_busy), .d_ready(d_ready), .d_data(d_rdata), .result(window_result),
             .check(check_store), .check_line(p_addr[31:4]),
             .lanes(line_lanes), .update_data(line_data)
@@ -547,17 +549,21 @@ module kv260_c33_linux #(
     wire p_held = ((p_external || !w_grant) && ext_held) ||
                   (w_grant && p_forwarded && queued);
     wire p_accept = p_req && !p_held && (!pend || any_ready);
+    wire store_reply = ram_store || io_ready || ext_store_ready || fwd_store_ready;
     assign d_busy = (d_write ? ext_d_store_busy : ext_d_busy || b_write) ||
-                    queued || w_grant || window_outstanding || (CORES > 1 && pend && !any_ready);
+                    queued || w_grant || window_outstanding || (CORES > 1 && pend && !store_reply);
     assign d_ready = any_ready && !pend_window;
     wire window_ready = any_ready && pend_window;
     // An external request can't be a forwarded I/O access. Its
     // ready test always uses the cache, even for the ARM window.
     assign ext_d_valid = p_req && !ext_held && (!pend || any_ready) && p_external;
 `ifdef VERILATOR
-    always @(posedge clk)
-        if (!fabric_reset && ext_d_valid !== (p_accept && p_external))
+    always @(posedge clk) if (!fabric_reset) begin
+        if (ext_d_valid !== (p_accept && p_external))
             $fatal(1, "inconsistent external request at %x", p_addr);
+        if (CORES > 1 && (d_req && !d_busy) !== (p_accept && !w_grant))
+            $fatal(1, "cluster and memory disagree on acceptance at %x", p_addr);
+    end
 `endif
     assign ext_d_addr = p_addr - RAM_BASE;
 
@@ -577,10 +583,16 @@ module kv260_c33_linux #(
     end else begin : smp
         if (CORES != 2 && CORES != 4)
             initial $fatal(1, "CORES must be 1, 2 or 4");
-        reg [28:0] store;
-        always @(posedge clk)
-            store <= {p_accept && p_write, p_addr[31:4]};
-        assign snoop = store;
+        // Another CPU or a DMA writer can invalidate the reservation.
+        // Present this on the same clock as the private cache updates.
+        reg [CORES-1:0] invalidate;
+        reg [27:0] store_line;
+        always @(posedge clk) begin
+            invalidate <= {CORES{p_accept && p_write}} & ({CORES{w_grant}} | ~source);
+            store_line <= p_addr[31:4];
+        end
+        assign snoop = invalidate;
+        assign snoop_line = store_line;
         kv260_smp_control #(.N(CORES), .CLOCK_HZ(CLOCK_HZ)) control (
             .clk(clk), .reset(reset), .write(io_strobe && smp_selected && io_write),
             .addr(io_addr[7:0]), .wdata(io_wdata), .rdata(smp_data),

@@ -148,6 +148,7 @@ module kv260_smp #(
     input wire i_ready,
     input wire [15:0] i_data, i_upper,
     output wire d_req, d_write, d_copy,
+    output wire [N-1:0] source,
     output wire [31:0] d_addr, d_wdata,
     output wire [1:0] d_size,
     output wire [127:0] copy_data,
@@ -187,9 +188,13 @@ module kv260_smp #(
     // Round robin over one data and one fetch slot per CPU. Register
     // the grant so the arbiter isn't on the store backpressure path.
     reg active, writing;
-    reg [C:0] sel, next;
+    reg [C:0] sel, next, owner;
     wire [C-1:0] cpu = sel[C:1];
     wire fetch = sel[0];
+    // The port can take the next request on a store acknowledgement.
+    // Keep the previous owner for the reply. A read fill still needs
+    // the second L1 tag port and excludes a new store on that clock.
+    wire filling = active && !writing;
     always @* begin
         next = sel;
         for (integer k = 2*N; k > 0; k = k-1)
@@ -197,7 +202,7 @@ module kv260_smp #(
                 next = sel + (C+1)'(k);
     end
     assign d_write = !fetch && !load[cpu] && cd_write[cpu];
-    assign d_req = !active && !reset && enabled[cpu] &&
+    assign d_req = !filling && !reset && enabled[cpu] &&
                    (fetch ? imiss[cpu] : load[cpu] ? data_miss[cpu] :
                     cd_req[cpu] && cd_write[cpu]);
     assign d_addr = fetch ? miss_addr[cpu] : load[cpu] ? load_addr[cpu] : cd_addr[cpu];
@@ -213,6 +218,9 @@ module kv260_smp #(
         end else if (d_req && !d_busy) begin
             active <= 1;
             writing <= d_write;
+            owner <= sel;
+            if (d_write)
+                sel <= next;
         end else if (!active || d_ready) begin
             active <= 0;
             sel <= next;
@@ -221,9 +229,11 @@ module kv260_smp #(
 
     for (genvar p = 0; p < N; p = p+1) begin : ports
         wire selected = cpu == p;
-        wire reply = active && selected && d_ready;
-        wire i_fill = reply && fetch;
-        wire d_fill = reply && !fetch && !writing && external[p];
+        assign source[p] = selected && !fetch;
+        wire replying = active && owner[C:1] == p;
+        wire reply = replying && d_ready;
+        wire i_fill = reply && owner[0];
+        wire d_fill = reply && !owner[0] && !writing && external[p];
         wire i_hit, i_collision, d_hit;
         wire [127:0] i_line, d_line;
         kv260_smp_cache #(.B(IB)) icache (
@@ -261,14 +271,14 @@ module kv260_smp #(
         reg lookup_d, merge;
         reg [3:0] offset;
         wire hit = lookup_d && d_hit;
-        wire done = reply && !fetch;
-        wire accepting = !load[p] && !(active && selected && !fetch);
+        wire done = reply && !owner[0];
+        wire accepting = !load[p] && !(replying && !owner[0]);
         wire take = cd_req[p] && !cd_write[p] && (accepting || cd_ready[p]);
         wire [127:0] line = hit ? d_line : result;
         wire [31:0] value = 32'(line >> {load_addr[p][3:0],3'b0});
         assign cd_data[p] = external[p] ? value : d_data;
         assign cd_ready[p] = hit || done;
-        assign cd_busy[p] = cd_write[p] && (!selected || fetch || active || load[p] || d_busy);
+        assign cd_busy[p] = cd_write[p] && (!source[p] || filling || load[p] || d_busy);
         assign data_miss[p] = load[p] && !hit;
         // Include translation-only stores and failed SC probes. These
         // need a low busy signal even when the MMU suppresses cd_req.
@@ -301,6 +311,8 @@ module kv260_smp #(
                     $fatal(1, "two data replies for CPU %d", p);
                 if (done && !writing && !load[p])
                     $fatal(1, "unexpected fill for CPU %d", p);
+                if (replying && !d_ready && d_req && !d_busy)
+                    $fatal(1, "replaced an outstanding request from CPU %d", p);
             end
 `endif
     end

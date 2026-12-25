@@ -19,7 +19,7 @@ module smp_fetch;
         .store_hint(2'b0), .cd_addr(64'b0), .cd_wdata(64'b0), .cd_size(4'b0),
         .cd_busy(), .cd_ready(), .cd_data(),
         .i_req(), .i_addr(), .i_ready(1'b0), .i_data(16'b0), .i_upper(16'b0),
-        .d_req(d_req), .d_write(d_write), .d_copy(), .d_addr(d_addr),
+        .d_req(d_req), .d_write(d_write), .d_copy(), .source(), .d_addr(d_addr),
         .d_wdata(), .d_size(), .copy_data(), .d_busy(1'b0), .d_ready(reply),
         .d_data(32'b0), .result(result), .check(1'b0), .check_line(28'b0),
         .lanes(16'b0), .update_data(128'b0)

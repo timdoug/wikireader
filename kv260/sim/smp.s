@@ -14,9 +14,21 @@ _start:
 	cmp	%r10,2
 	jreq	1f
 	cmp	%r10,4
-	jrne	failed
+	xjrne	failed
 1:	cmp	%r8,%r10
-	jruge	failed
+	xjruge	failed
+	# With IE clear the local timer wakes HALT without taking a trap.
+	xld.w	%r12,0x00c00140
+	ld.w	%r4,%r8
+	sll	%r4,2
+	add	%r12,%r4
+	ld.w	%r4,4
+	ld.w	[%r12],%r4
+	halt
+	ld.w	%r4,[%r12]
+	cmp	%r4,0
+	xjrne	failed
+	ld.w	[%r12],%r4
 	xld.w	%r5,count
 	xld.w	%r6,go
 	xld.w	%r7,done
@@ -34,6 +46,13 @@ _start:
 	add	%r4,1
 	cmp	%r4,%r10
 	jrult	1b
+
+	# A local ordinary store doesn't break the reservation.
+	.short	0xaf54
+	ld.w	%r11,7
+	ld.b	[%r5],%r11
+	.short	0x0554
+	jrne	failed
 
 	# CPU1 writes the line after our LL. Even if our local copy was
 	# warm, the SC must fail and a plain load must see its new data.
@@ -78,6 +97,14 @@ race:
 	sub	%r11,1
 	cmp	%r11,0
 	jrne	1b
+	# Signal CPU0 with one distinct bit per producer.
+	xld.w	%r9,masks
+	ld.w	%r4,%r8
+	sll	%r4,2
+	add	%r9,%r4
+	ld.w	%r11,[%r9]
+	xld.w	%r9,0x00c00120
+	ld.w	[%r9],%r11
 	ld.w	%r4,1
 	ld.w	[%r7],%r4
 	cmp	%r8,0
@@ -91,6 +118,19 @@ race:
 	sub	%r11,1
 	cmp	%r11,0
 	jrne	1b
+	ld.w	%r4,[%r9]
+	ld.w	%r11,3
+	cmp	%r10,2
+	jreq	1f
+	ld.w	%r11,15
+1:	cmp	%r4,%r11
+	jrne	failed
+	add	%r9,16
+	ld.w	[%r9],%r11
+	sub	%r9,16
+	ld.w	%r4,[%r9]
+	cmp	%r4,0
+	jrne	failed
 	ld.w	%r4,[%r5]
 	sll	%r10,9
 	cmp	%r4,%r10
@@ -108,3 +148,4 @@ park:
 count:	.long 0,0,0,0
 go:	.long 0,0,0,0
 done:	.long 0,0,0,0
+masks:	.long 1,2,4,8
