@@ -1,0 +1,36 @@
+Subject: [PATCH] gunzip: bypass window splitting for short matches
+
+Skip the overlap test, two boundary checks and resume bookkeeping
+for short matches that fit strictly inside the current window. The
+combined bound can reject safe copies, which take the existing path.
+A match that fills the window must still return to the caller.
+
+In the 175 MHz KV260 simulation the 150714-byte documentation sample
+took 22.34 ms after a warmup. The same BusyBox build before this
+change took 24.46 and 24.20 ms on either side of the test.
+
+diff --git a/archival/libarchive/decompress_gunzip.c b/archival/libarchive/decompress_gunzip.c
+--- a/archival/libarchive/decompress_gunzip.c
++++ b/archival/libarchive/decompress_gunzip.c
+@@ -652,6 +652,21 @@
+ 			dd = w - t->v.n - ((unsigned) bb & mask_bits[e]);
+ 			bb >>= e;
+ 			k -= e;
++
++			/* Most matches are short. One conservative bound on both
++			 * indices rules out a wrap or a full window. Copy forward
++			 * so overlapping matches can read bytes just written.
++			 * Resume a split match at do_copy as before. */
++			dd &= GUNZIP_WSIZE - 1;
++			if (nn < 16 && (w | dd) < GUNZIP_WSIZE - 16) {
++				const unsigned char *src = window + dd;
++				unsigned char *dst = window + w;
++				w += nn;
++				do {
++					*dst++ = *src++;
++				} while (--nn);
++				continue;
++			}
+ 
+ 			/* do the copy */
+  do_copy:
