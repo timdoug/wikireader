@@ -47,6 +47,7 @@ module c33_core #(
     input  wire        d_busy,
     input  wire        d_ready,
     input  wire        d_early,
+    input  wire [28:0] snoop,
     input  wire [31:0] d_rdata,
 
     input  wire        irq_valid,

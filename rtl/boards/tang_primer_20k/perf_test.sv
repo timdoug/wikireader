@@ -74,7 +74,7 @@ module primer_perf_test #(parameter WIDE_FETCH = 0);
         .i_upper(i_local ? image[i_addr_q[11:4]][{i_addr_q[3:2], 5'b10000} +: 16] : ext_i_upper),
         .d_copy(),
         .d_req(d_req), .d_write(d_write), .d_addr(d_addr), .d_size(d_size), .d_wdata(d_wdata),
-        .d_busy(d_busy), .d_ready(d_ready), .d_early(1'b0),
+        .d_busy(d_busy), .d_ready(d_ready), .snoop(29'b0), .d_early(1'b0),
         .d_rdata(d_local ? local_data : ext_d_rdata),
         .irq_valid(1'b0), .irq_vector(8'b0),
         .irq_level(4'b0), .irq_ack(), .nmi(1'b0), .wake(1'b0), .sleeping(), .fault(fault),

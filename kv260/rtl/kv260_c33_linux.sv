@@ -240,7 +240,7 @@ module kv260_c33_linux #(
         .walk_abort(walk_abort), .fault_clear(fault_clear), .fetch_restart(fetch_restart),
         .double_fault(double_fault), .df_pc(df_pc), .df_psr(df_psr), .df_address(df_address),
         .df_vector(df_vector), .df_stage(df_stage),
-        .d_early(1'b0)
+        .d_early(1'b0), .snoop(29'b0)
     );
 
     // Physical ports after translation.

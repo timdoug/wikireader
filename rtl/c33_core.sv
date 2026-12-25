@@ -7,6 +7,9 @@
 // transfer per step.
 module c33_core #(
     parameter [31:0] RESET_TTBR = 32'h00c0_0000,
+    // A secondary CPU can start at a different word of the reset page.
+    parameter [31:0] RESET_VECTOR = {RESET_TTBR[31:10], 10'b0},
+    parameter [15:0] CPU_ID = 0,
     // Register the barrel shifter output and write it in a second cycle.
     parameter SHIFT_REGISTERED = 0,
     parameter WIDE_FETCH = 0,
@@ -72,6 +75,9 @@ module c33_core #(
     input  wire        d_busy,
     input  wire        d_ready,
     input  wire        d_early,
+    // A store accepted by the shared port. The line is physical so
+    // aliases and page-table walks participate in the same order.
+    input  wire [28:0] snoop,
     input  wire [31:0] d_rdata,
 
     input  wire        irq_valid,
@@ -877,7 +883,7 @@ module c33_core #(
             9: special_value = tp;
             10: special_value = idir;
             11: special_value = DBBR;
-            12: special_value = 32'h07ff_0000; // CPUID features in bits 26:16 (KV260 MMU spec, section 8)
+            12: special_value = {16'h07ff, CPU_ID};
             13: special_value = user ? sp : sp_other;
             14: special_value = EXTENDED ? (user ? sp_other : sp) : 32'b0;
             default: special_value = x_pc + 32'd2;
@@ -1593,7 +1599,8 @@ module c33_core #(
             access_line != (d_phys ? d_addr[31:4] : d_paddr[31:4]))
             $fatal(1, "invalid reservation line at %08x", x_pc);
 `endif
-    wire sc_held = resv_valid && resv_line == access_line;
+    wire resv_lost = snoop[28] && snoop[27:0] == resv_line;
+    wire sc_held = resv_valid && !resv_lost && resv_line == access_line;
     assign d_access = ag_access;
 
 `ifdef VERILATOR
@@ -2661,9 +2668,9 @@ module c33_core #(
             irq_above <= 0;
             irq_hold <= 0;
             ag_base <= B_PHYS;
-            slot_hint <= page_hint(RESET_TTBR);
+            slot_hint <= page_hint(RESET_VECTOR);
             ag_access <= ACC_LOAD;
-            ag_offset <= {RESET_TTBR[31:10], 10'b0};
+            ag_offset <= RESET_VECTOR;
             exc_return <= 0;
             exc_irq <= 0;
             exc_level <= 0;
@@ -2701,6 +2708,8 @@ module c33_core #(
             retire_valid <= 0;
             retire_pair <= 0;
             irq_ack <= 0;
+            if (resv_lost)
+                resv_valid <= 0;
             if (late_cmp)
                 psr_q[3:0] <= late_flags;
             if (late_miss && !late_slot)
