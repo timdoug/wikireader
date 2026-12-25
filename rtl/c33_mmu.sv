@@ -295,12 +295,16 @@ module c33_mmu #(
     wire d_wants_walk = d_req && d_translate && !u_hit && !d_hit && !d_recorded;
     wire i_wants_walk = if_pending && xlat_on && !i_hit &&
                         !(ifault_valid && ifault_vpn == if_vpn);
+    // An abort also covers the edge that would start the walk.
+    // Otherwise it can capture the outgoing PTBR here and use the
+    // incoming ASID when it installs the translation.
+    wire start_walk = (d_wants_walk || i_wants_walk) && !tlb_flush && !walk_abort;
 
 `ifdef VERILATOR
     // Count a walk once, at dispatch. A stalled request can remain
     // asserted throughout the walk.
     wire [3:0] profile_tlb /* verilator public_flat_rd */ =
-        {iu_fill, u_fill, walking, !walking && (d_wants_walk || i_wants_walk)};
+        {iu_fill, u_fill, walking, !walking && start_walk};
 `endif
 
     // A root entry: a leaf (megapage), a pointer to a second-level table,
@@ -406,7 +410,7 @@ module c33_mmu #(
             i_fault_cause <= 0;
         end else begin
             i_out <= i_req && !i_unanswered;
-            if_pending <= i_miss;
+            if_pending <= i_miss && !tlb_flush && !walk_abort;
             if_vpn <= i_addr[31:12];
             i_sent <= m_i_req;
             i_faulted <= i_req && i_bad;
@@ -429,7 +433,7 @@ module c33_mmu #(
                     walk_d_vpn <= d_addr[31:12];
                     walk_i_vpn <= if_vpn;
                     pte <= {2'b0, ptbr[31:12], 10'b0};
-                    if (d_wants_walk || i_wants_walk) begin
+                    if (start_walk) begin
                         walk <= W_ROOT;
                         walk_fill_ok <= 1;
                         walk_record_ok <= 1;

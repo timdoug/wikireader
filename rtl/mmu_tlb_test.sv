@@ -34,7 +34,7 @@ module mmu_tlb_test;
     );
 
     reg [31:0] ptes [1024:4095];
-    integer reads = 0;
+    integer reads = 0, before_abort;
     always @(posedge clk) begin
         m_d_ready <= m_d_req;
         if (m_d_req) begin
@@ -153,6 +153,44 @@ module mmu_tlb_test;
         ptes[3075] = ('ha0004 << 10) | 'hdf;
         translate(LOAD, 'h00403000, 'ha0004000, 2);
         translate(LOAD, 'h08803000, 'h20003000, 1);
+
+        // A fetch can miss one clock before a PTBR write. The shared
+        // lookup then finishes on the abort edge. Never walk the old
+        // root and install the result with the incoming ASID.
+        ptes[3072] = ('h30000 << 10) | 'hdf;
+        before_abort = reads;
+        i_addr = 'h0100c;
+        i_req = 1;
+        @(negedge clk);
+        i_req = 0;
+        walk_abort = 1;
+        @(negedge clk);
+        walk_abort = 0;
+        ptbr = 'h3003;
+        repeat (10) @(negedge clk);
+        if (reads != before_abort)
+            $fatal(1, "A walk started on the PTBR write");
+        translate(FETCH, 'h0100c, 'h3000100c, 1);
+
+        // A miss presented on a flush mustn't start a walk the
+        // following cycle. Reissue it alongside a cold data probe.
+        before_abort = reads;
+        ptbr = 'h1004;
+        i_addr = 'h20000;
+        i_req = 1;
+        tlb_flush = 1;
+        @(negedge clk);
+        tlb_flush = 0;
+        i_req = 0;
+        repeat (10) @(negedge clk);
+        if (reads != before_abort)
+            $fatal(1, "A discarded miss started a walk after invalidation");
+        fork
+            translate(LOAD, 'h01004, 'h90001004, 4);
+            translate(FETCH, 'h20000, 'h60002000, 4);
+        join
+        translate(LOAD, 'h01004, 'h90001004, 0);
+        translate(FETCH, 'h20000, 'h60002000, 0);
         $display("TLB collisions, retained translations, ASIDs and invalidation matched");
         $finish;
     end
