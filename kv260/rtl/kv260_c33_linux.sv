@@ -714,8 +714,10 @@ module kv260_c33_linux #(
     // This lets the MMU check the page alongside physical decoding.
     reg i_active, i_ram, i_ext, i_rom, i_none, i_half;
     reg [3:0] i_rom_index;
-    assign ext_i_req = i_req && is_external(i_addr);
-    assign ext_i_addr = i_addr - RAM_BASE;
+    // The cluster routes every external instruction fill through the
+    // shared data port. Its ROM port never needs this cache lookup.
+    assign ext_i_req = CORES == 1 && i_req && is_external(i_addr);
+    assign ext_i_addr = CORES == 1 ? i_addr - RAM_BASE : 0;
     assign i_ready = ext_i_ready || (i_active && (i_ram || i_rom || i_none));
     wire [31:0] i_rom_word = rom_word(i_rom_index);
     assign i_upper = i_ram ? a_word[31:16] :
@@ -729,9 +731,9 @@ module kv260_c33_linux #(
         i_rom_index <= i_addr[5:2];
         i_active <= i_req && !reset;
         i_ram <= i_slot[13] && !i_collision;
-        i_ext <= is_external(i_addr);
+        i_ext <= CORES == 1 && is_external(i_addr);
         i_rom <= is_rom(i_addr);
-        i_none <= !i_slot[13] && !is_external(i_addr) && !is_rom(i_addr);
+        i_none <= !i_slot[13] && (CORES > 1 || !is_external(i_addr)) && !is_rom(i_addr);
     end
 
     // ------------------------------------------------------------------

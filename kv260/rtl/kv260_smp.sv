@@ -143,8 +143,8 @@ module kv260_smp #(
     output wire [N-1:0] cd_busy, cd_ready,
     output wire [N-1:0][31:0] cd_data,
 
-    output reg i_req,
-    output reg [31:0] i_addr,
+    output wire i_req,
+    output wire [31:0] i_addr,
     input wire i_ready,
     input wire [15:0] i_data, i_upper,
     output wire d_req, d_write, d_copy,
@@ -162,21 +162,18 @@ module kv260_smp #(
     input wire [127:0] update_data
 );
     localparam integer C = $clog2(N);
-    // Local ROM and BRAM fetches share a separate, fixed-latency port.
-    reg [C-1:0] local_sel, local_q;
-    always @* begin
-        i_req = 0;
-        i_addr = 0;
-        local_sel = 0;
-        for (integer i = 0; i < N; i = i+1)
-            if (ci_req[i] && !ci_ext[i] && enabled[i]) begin
-                i_req = 1;
-                i_addr = ci_addr[i];
-                local_sel = C'(i);
-            end
-    end
-    always @(posedge clk)
+    // Only the ROM and on-chip RAM need this port. Give each CPU two
+    // adjacent slots because a dropped fetch retries every other cycle.
+    // Keep physical address decoding out of the BRAM address selector.
+    reg [C:0] phase;
+    reg [C-1:0] local_q;
+    wire [C-1:0] local_sel = phase[C:1];
+    assign i_req = ci_req[local_sel] && !ci_ext[local_sel] && enabled[local_sel];
+    assign i_addr = ci_addr[local_sel];
+    always @(posedge clk) begin
+        phase <= reset || !(|enabled[N-1:1]) ? 0 : phase + 1'b1;
         local_q <= local_sel;
+    end
 
     reg [N-1:0] imiss, load, external;
     reg [N-1:0][31:0] miss_addr, load_addr;
@@ -274,7 +271,10 @@ module kv260_smp #(
         wire done = reply && !owner[0];
         wire accepting = !load[p] && !(replying && !owner[0]);
         wire take = cd_req[p] && !cd_write[p] && (accepting || cd_ready[p]);
-        wire [127:0] line = hit ? d_line : result;
+        // The shared port can't reply until after a missed lookup.
+        // Select the data alongside the tag check to shorten the path
+        // from the tag RAM back to the CPU bypass network.
+        wire [127:0] line = lookup_d ? d_line : result;
         wire [31:0] value = 32'(line >> {load_addr[p][3:0],3'b0});
         assign cd_data[p] = external[p] ? value : d_data;
         assign cd_ready[p] = hit || done;
@@ -309,6 +309,8 @@ module kv260_smp #(
             if (!reset && enabled[p]) begin
                 if (hit && done)
                     $fatal(1, "two data replies for CPU %d", p);
+                if (lookup_d && d_fill)
+                    $fatal(1, "data lookup overlapped a fill for CPU %d", p);
                 if (done && !writing && !load[p])
                     $fatal(1, "unexpected fill for CPU %d", p);
                 if (replying && !d_ready && d_req && !d_busy)
