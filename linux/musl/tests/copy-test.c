@@ -69,7 +69,7 @@ int main(void)
 	/* Exercise each position within a cache line at both sides of the
 	 * bulk-loop cutoff. A fill up to the guard must stop at its first byte. */
 	for (size_t a = 0; a < 16; a++) {
-		for (size_t block = 64; block <= 512; block *= 2) {
+		for (size_t block = 64; block <= 1024; block *= 2) {
 			for (size_t n = block - 1; n <= block + 1; n++) {
 				check(p, block + 32, a, 0, n, 0x1a5);
 				check(p, block + 32, a, 0, n, 0x100);
@@ -95,6 +95,14 @@ int main(void)
 		}
 		check(p, page, a, page / 2 + a, page / 2 - a, 0);
 		check(p, page, page / 2 + a, a, page / 2 - a, 0);
+	}
+	/* Visit every entry in the unrolled fill loop. Vary the peel
+	 * and tail, then end exactly at the guard after a whole group. */
+	for (size_t i = 0; i < 64; i++) {
+		size_t lines = 1024 + 16 * i;
+		size_t peel = i & 15, tail = (i * 7) & 15;
+		check(p, lines + 48, 16 - peel, 0, peel + lines + tail, -37);
+		check(p + page - lines - 16, lines + 16, 16, 0, lines, 0x100);
 	}
 	/* Put overlapping moves between two guards. Vary both the distance
 	 * and the end alignment, including an exact fit against each guard. */

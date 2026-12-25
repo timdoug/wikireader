@@ -482,6 +482,38 @@ the check costs about 12 clocks per call. The aligned 128-byte and
 256-byte samples took 591 and 403 microseconds on that model. The
 1 MiB time stayed at 1696 microseconds.
 
+### Entering a group of 32 fills
+
+At `115b118a`, the KV260 model has separate 128 KiB L1 caches and can
+sustain a full-line store each clock on a hot buffer. The old loop tests
+for completion every four lines. The new loop tests every 32 lines.
+A PC-relative jump enters partway through the first group so the loop
+can finish with fewer than 16 bytes left. The routine grows from 260
+to 310 bytes and still checks `HWCAP_C33_FILL` before using the opcode.
+
+These are guest microseconds in Verilator with the clock parameter set
+to 190 MHz, 256 MiB of mapped RAM and write-through scanout. Both
+shared loaders ran the same `fill-bench` binary built with
+`-O2 -fno-builtin`, using the same kernel and disk.
+
+| Bytes per call | Offset | Four lines | 32 lines |
+| ---: | ---: | ---: | ---: |
+| 64 | 0 | 552.7 | 552.7 |
+| 128 | 0 | 364.0 | 369.4 |
+| 256 | 0 | 205.1 | 207.7 |
+| 4096 | 0 | 66.1 | 57.7 |
+| 64 | 1 | 994.6 | 1005.4 |
+| 128 | 1 | 622.7 | 547.2 |
+| 256 | 1 | 345.2 | 296.6 |
+| 4096 | 1 | 74.9 | 63.2 |
+| 1048576 | 0 | 442.6 | 367.4 |
+
+Some short calls took one extra cycle each. In a second run the aligned
+64–256 byte results were level. Both runs cut the time to fill 1 MiB by
+17%. The separate zero-fill case in `stream-bench` went from 443.1 to
+368.7 microseconds. The guard-page test covers every jump destination,
+including a final full group ending at an inaccessible page.
+
 ## Streaming transfers
 
 Build `stream-bench.c` with the same compiler flags and run it as a
