@@ -444,9 +444,14 @@ module kv260_l2 #(
                 d_addr = {req_set, req_word};
                 if (STREAM_BUFFER && !req_write)
                     d_addr[0] = !req_line[0];
-                tag_we = hit && send_free && !use_ways;
+                // Write the probed set back unchanged on a miss. This
+                // keeps the tag comparison off every RAM write enable.
+                // The one-hot match sets or clears each tree bit directly.
+                tag_we = send_free && !use_ways;
                 tag_din = tag_q;
-                tag_din[TAG_WORD-1 -: 3] = touch(tag_q[TAG_WORD-1 -: 3], hit_way);
+                tag_din[TAG_WORD-1] = match_way[2] || (!match_way[3] && tag_q[TAG_WORD-1]);
+                tag_din[TAG_WORD-2] = match_way[0] || (!match_way[1] && tag_q[TAG_WORD-2]);
+                tag_din[TAG_WORD-3] = |match_way[1:0] || (!(|match_way[3:2]) && tag_q[TAG_WORD-3]);
                 // Drive each UltraRAM's enable from its own tag match.
                 // Avoid a priority encoder followed by a decoder.
                 if (req_write) begin
@@ -484,6 +489,14 @@ module kv260_l2 #(
             tag_din[WAY_BITS*fill_way +: WAY_BITS] = {1'b1, req_write, req_tag};
         end
     end
+
+`ifdef VERILATOR
+    always @(posedge clk)
+        if (!reset && state == S_LOOKUP && tag_we &&
+            (tag_addr != req_set || (!hit && tag_din != tag_q) ||
+             (hit && tag_din[TAG_WORD-1 -: 3] != touch(tag_q[TAG_WORD-1 -: 3], hit_way))))
+            $fatal(1, "L2 tag update mismatch at set %h", req_set);
+`endif
 
     // ------------------------------------------------------------------
     // Control
