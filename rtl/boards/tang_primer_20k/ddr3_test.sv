@@ -1,7 +1,8 @@
 // Drive both cache ports with random requests over a few conflicting lines
 // and compare every answer with a byte model of the memory.
 module primer_ddr3_test #(parameter integer INDEX_BITS = 10, parameter SAME_CLOCK = 0,
-                          parameter DATA_PREFETCH = 0, parameter STREAM_BUFFER = 0);
+                          parameter DATA_PREFETCH = 0, parameter STREAM_BUFFER = 0,
+                          parameter EXTRA_READ_PORT = 0);
     localparam integer LINES = 32, REQUESTS = 200000;
     reg clk = 0, async_clk = 0, reset_n = 1;
     wire app_clk = SAME_CLOCK ? clk : async_clk;
@@ -108,7 +109,8 @@ module primer_ddr3_test #(parameter integer INDEX_BITS = 10, parameter SAME_CLOC
     end
 
     primer_ddr3_cache #(.INDEX_BITS(INDEX_BITS), .SAME_CLOCK(SAME_CLOCK), .DATA_PREFETCH(DATA_PREFETCH),
-                        .STREAM_BUFFER(STREAM_BUFFER), .APP_READY_VALID(STREAM_BUFFER)) dut (
+                        .STREAM_BUFFER(STREAM_BUFFER), .APP_READY_VALID(STREAM_BUFFER),
+                        .EXTRA_READ_PORT(EXTRA_READ_PORT)) dut (
         .reset_n(reset_n), .cpu_clk(clk),
         .i_req(i_req), .i_addr(i_addr), .i_ready(i_ready), .i_rdata(i_rdata), .i_upper(i_upper),
         .d_window(1'b0), .window_data(128'b0), .window_lanes(16'b0), .window_result(),
@@ -165,6 +167,7 @@ module primer_ddr3_test #(parameter integer INDEX_BITS = 10, parameter SAME_CLOC
     reg [24:0] f_addr, stored_addr = 0;
     reg stored_line = 0;
     integer stored_cycle = -10, f_cycle = 0, cycle = 0, fetches = 0, loads = 0, stores = 0, done = 0;
+    integer concurrent = 0, conflicts = 0;
     reg [15:0] f_expected, f_upper;
 
     // Data port
@@ -291,6 +294,12 @@ module primer_ddr3_test #(parameter integer INDEX_BITS = 10, parameter SAME_CLOC
             done <= done + 1;
         end
         if (d_valid) begin
+            if (!d_write && dut.b_store_check && !dut.b_copy) begin
+                if (dut.collision)
+                    conflicts <= conflicts + 1;
+                else
+                    concurrent <= concurrent + 1;
+            end
             d_pending <= 1;
             p_write <= d_write;
             p_copy <= d_copy;
@@ -628,6 +637,11 @@ module primer_ddr3_test #(parameter integer INDEX_BITS = 10, parameter SAME_CLOC
                      neighbors, behind, quick, installs);
             if (!neighbors || !behind || !quick || !installs || !waits)
                 $fatal(1, "Missed a stream buffer path");
+        end
+        if (EXTRA_READ_PORT) begin
+            $display("Loads behind ordinary stores: %0d independent, %0d collisions", concurrent, conflicts);
+            if (!concurrent || !conflicts)
+                $fatal(1, "Missed an overlapping load path");
         end
         if (copied < REQUESTS / 100)
             $fatal(1, "Only %0d saved lines were copied", copied);

@@ -2252,12 +2252,21 @@ counts matched on the board and in simulation.
 The single-clock KV260 cache can start the next data lookup while it
 installs a demand fill. For example, `copy.w` can submit its destination
 store on the same edge that returns its source. A second copy of the L1
-tags provides the extra read port. A load borrows the instruction data
-port, which can cost a fetch retry. If the indices match, the cache
+tags provides the extra read port. With `EXTRA_READ_PORT=1` the Linux
+machine mirrors the 128 KiB data array too. Both copies receive the
+same byte enables, write addresses and data. Instruction fetches and
+loads have independent read ports, so a load can follow a store to
+another index without waiting for the write or interrupting fetch.
+The shared array configuration borrows the instruction port only for
+copies and refills, which can cost a fetch retry. If the indices match, the cache
 forwards data from the incoming line or retries a load of a different
 line. A store to that index checks the incoming tag directly. These
 paths avoid relying on the result of a block RAM read during a write
-to the same row. The dual-clock Primer builds keep the shared tags.
+to the same row. The dual-clock Primer builds keep the shared arrays.
+
+`make -C rtl primer-ddr3-test` exercises both arrangements. The mirrored
+test checks concurrent loads and ordinary stores as well as collisions
+at the same index. It compares each port against a model of memory.
 
 The 190 MHz route used 12,249 LUTs, 6,236 registers, 72.5 block RAMs
 (four extra), 64 UltraRAMs and 28 DSPs. It met setup by 0.136 ns and

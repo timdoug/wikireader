@@ -27,6 +27,9 @@ module primer_ddr3_cache #(
     parameter PREFETCH = 1,
     parameter DATA_PREFETCH = 0,
     parameter STREAM_BUFFER = 0,
+    // Give loads a dedicated read port by mirroring the data array.
+    // FAST_FILL already duplicates the tags for this purpose.
+    parameter EXTRA_READ_PORT = 0,
     // The KV260 L2 accepts a held valid signal, so it can steer the
     // RAM read address without waiting for its own ready signal.
     // The Primer PHY requires a strobe only on an accepted command.
@@ -96,6 +99,7 @@ module primer_ddr3_cache #(
 );
     localparam integer TAG_BITS = LINE_BITS - INDEX_BITS;
     localparam FAST_FILL = SAME_CLOCK && DATA_PREFETCH;
+    localparam MIRROR = EXTRA_READ_PORT && FAST_FILL;
 
     (* async_reg = "true" *) reg [1:0] cpu_reset_pipe, app_reset_pipe;
     wire cpu_reset = cpu_reset_pipe[1], app_reset = app_reset_pipe[1];
@@ -167,13 +171,14 @@ module primer_ddr3_cache #(
     // When a copy or data fill writes through B, use A for the next
     // load. Replay an index collision unless the fill supplies the data.
     wire refill_read = FAST_FILL && engine == E_WRITE && fill_for_data;
-    wire borrow = (DATA_PREFETCH && b_store_check && b_copy && !b_window) || refill_read;
-    wire collision = borrow && (refill_read ? fill_index : b_addr[INDEX_BITS+3:4]) ==
+    wire overlap = (b_store_check && (MIRROR || (DATA_PREFETCH && b_copy && !b_window))) || refill_read;
+    wire borrow = !MIRROR && overlap;
+    wire collision = overlap && (refill_read ? fill_index : b_addr[INDEX_BITS+3:4]) ==
                               d_addr[INDEX_BITS+3:4];
     wire [INDEX_BITS-1:0] a_data_addr = borrow ? d_addr[INDEX_BITS+3:4] : i_addr[INDEX_BITS+3:4];
     reg from_a;
-    wire [127:0] a_line, b_ram_data;
-    wire [127:0] b_line_data = from_a ? a_line : b_ram_data;
+    wire [127:0] a_line, b_ram_data, load_port;
+    wire [127:0] b_line_data = MIRROR ? load_port : from_a ? a_line : b_ram_data;
 
     // The instruction tag still reads on A. Reuse the previous data
     // when it came from the same index without an intervening write.
@@ -222,16 +227,30 @@ module primer_ddr3_cache #(
                                   {1'b1, engine == E_IDLE && FAST_FILL ? b_line[LINE_BITS-1:INDEX_BITS] :
                                                          fill_line[LINE_BITS-1:INDEX_BITS]};
 
+    // The two copies share every byte write. Reads use the
+    // instruction and data tag indices respectively. A colliding
+    // load replays after the write, just as with a borrowed port.
+    wire [INDEX_BITS-1:0] write_addr = fill_write ? fill_index : b_addr[INDEX_BITS+3:4];
+    wire [INDEX_BITS-1:0] load_addr = b_relook ? b_addr[INDEX_BITS+3:4] : d_addr[INDEX_BITS+3:4];
     genvar half;
     generate for (half = 0; half < 8; half = half + 1) begin : data_half
+        wire [1:0] lanes = fill_write || quick_install ? 2'b11 :
+                           store_commit ? byte_enable[2*half +: 2] : 2'b00;
+        wire [15:0] data = fill_write ? fill_data[16*half +: 16] :
+                           FAST_FILL && !b_write ? ahead_data[16*half +: 16] : store_data[16*half +: 16];
         primer_dpram #(.ADDR_BITS(INDEX_BITS), .WIDTH(16), .GOWIN_RAM(GOWIN_RAM)) ram (
             .clk(cpu_clk), .a_addr(a_data_addr), .a_dout(a_line[16*half +: 16]),
-            .b_we(fill_write || quick_install ? 2'b11 : store_commit ? byte_enable[2*half +: 2] : 2'b00),
-            .b_addr(b_data_addr),
-            .b_din(fill_write ? fill_data[16*half +: 16] :
-                   FAST_FILL && !b_write ? ahead_data[16*half +: 16] : store_data[16*half +: 16]),
-            .b_dout(b_ram_data[16*half +: 16])
+            .b_we(lanes), .b_addr(MIRROR ? write_addr : b_data_addr),
+            .b_din(data), .b_dout(b_ram_data[16*half +: 16])
         );
+        if (MIRROR) begin : loads
+            primer_dpram #(.ADDR_BITS(INDEX_BITS), .WIDTH(16), .GOWIN_RAM(GOWIN_RAM)) ram_d (
+                .clk(cpu_clk), .a_addr(load_addr), .a_dout(load_port[16*half +: 16]),
+                .b_we(lanes), .b_addr(write_addr), .b_din(data), .b_dout()
+            );
+        end else begin : shared
+            assign load_port[16*half +: 16] = 0;
+        end
     end endgenerate
     wire [TAG_BITS:0] tag_port;
     primer_dpram #(.ADDR_BITS(INDEX_BITS), .WIDTH(TAG_BITS + 1), .GOWIN_RAM(GOWIN_RAM)) tags (
@@ -344,9 +363,10 @@ module primer_ddr3_cache #(
                                       b_line_data[{b_addr[3:2], 5'b0} +: 32];
     assign d_rdata = b_word >> {b_addr[1:0], 3'b0};
     // A store writes its line on the edge after the lookup. Only
-    // a copy can free up the other port for a concurrent load.
+    // a copy, a returning fill or a mirrored data array can
+    // provide a port for a concurrent load.
     assign d_store_busy = cpu_reset || engine == E_CLAIM || (engine_owns_port && !forwarding);
-    assign d_busy = cpu_reset || engine == E_CLAIM || (engine_owns_port && !forwarding) || (b_store_check && !borrow);
+    assign d_busy = cpu_reset || engine == E_CLAIM || (engine_owns_port && !forwarding) || (b_store_check && !overlap);
 
     // ------------------------------------------------------------------
     // DDR3 mailbox, shared by line reads and the store buffer
