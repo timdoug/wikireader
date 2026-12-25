@@ -502,9 +502,9 @@ static uint16_t pack(uint32_t pixel, unsigned a)
 static int windows(void)
 {
     enum { STRIDE = 80, ROWS = 5, SIZE = STRIDE * ROWS };
-    uint32_t src[SIZE];
+    static uint32_t src[SIZE] __attribute__((aligned(16)));
     uint8_t alpha[SIZE] __attribute__((aligned(4)));
-    uint16_t dst[SIZE] __attribute__((aligned(4)));
+    static uint16_t dst[SIZE] __attribute__((aligned(16)));
     static const pixman_format_code_t fmt[] = {
         PIXMAN_a8r8g8b8, PIXMAN_x8r8g8b8, PIXMAN_a8b8g8r8, PIXMAN_x8b8g8r8
     };
@@ -526,17 +526,20 @@ static int windows(void)
                                                       STRIDE - 1, ROWS, (uint32_t *)out, 2 * d);
         if (!from || !to) return 1;
         for (int w = 1; w <= STRIDE + 1; w++) {
-            int x0 = w % 4;
+            /* Every source and destination offset within a 16-byte
+             * line, with clipped edges and both stride directions. */
+            int sx = w + (c & 3) < STRIDE ? c & 3 : 0;
+            int x0 = w % 8;
             int masked = w % 5 == 0;
             memset(dst, 0xa5, sizeof(dst));
-            pixman_image_composite32(PIXMAN_OP_SRC, from, masked ? m : NULL, to, 0, 0,
+            pixman_image_composite32(PIXMAN_OP_SRC, from, masked ? m : NULL, to, sx, 0,
                                      0, 0, x0, 1, w, ROWS - 2);
             for (int y = 0; y < ROWS; y++) {
                 for (int x = 0; x < STRIDE; x++) {
                     uint16_t want = 0xa5a5;
                     if (y && y < ROWS - 1 && x >= x0 && x < x0 + w && x < STRIDE - 1) {
                         unsigned a = masked ? alpha[(y - 1) * STRIDE + x - x0] : 255;
-                        want = pack(in[(y - 1) * s + x - x0], a);
+                        want = pack(in[(y - 1) * s + sx + x - x0], a);
                     }
                     if (out[y * d + x] != want) {
                         fprintf(stderr, "SRC case %d w=%d at %d,%d got %04x expected %04x\n",
@@ -557,9 +560,15 @@ static int windows(void)
 static int window_bench(void)
 {
     enum { SIDE = 400, SIZE = SIDE * SIDE, RUNS = 6 };
-    uint32_t *src = malloc(SIZE * sizeof(*src));
-    uint16_t *dst = calloc(SIZE, sizeof(*dst));
-    if (!src || !dst) return 1;
+    /* Keep the timed rectangle on the aligned path on every libc. */
+    void *source, *target;
+    if (posix_memalign(&source, 16, SIZE * sizeof(uint32_t))) return 1;
+    if (posix_memalign(&target, 16, SIZE * sizeof(uint16_t))) {
+        free(source);
+        return 1;
+    }
+    uint32_t *src = source;
+    uint16_t *dst = target;
     for (int i = 0; i < SIZE; i++)
         src[i] = random_word();
     pixman_image_t *from = pixman_image_create_bits(PIXMAN_x8r8g8b8, SIDE, SIDE, src, SIDE * 4);

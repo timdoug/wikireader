@@ -1244,7 +1244,13 @@ RGB and BGR, both alpha formats, clipping, masks, alignment and reversed
 rows. It also times six 400×400 copies after a warmup and checks every
 pixel outside the timed loop.
 
-For matching channel orders, Pixman selects `pack565` when Linux
+For matching channel orders, Pixman can use `copy565.w` for eight
+colors at a time. The converter peels up to seven pixels if that aligns
+both addresses on 16-byte boundaries. It checks each row, so odd pitches
+and negative strides can still use the line path. Use `pix-bench --windows`
+to exercise every source and destination offset within a line.
+
+For other alignments, Pixman selects `pack565` when Linux
 advertises it. Each instruction converts two pixels. Scalar operations
 handle the edges and the whole row on older cores. In the 190 MHz RTL
 model the same 400×400 copy took 39.34 ms through the original general
