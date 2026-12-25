@@ -1,14 +1,11 @@
 // Direct-mapped cache in front of the DDR3 application port.
 //
-// The fetch port and the data port each read the tag and data memories
-// through their own block RAM port, so code and data share every line.
-// The data memory is one line wide, and a 16-byte DDR3 burst fills a line
-// in one write through the data port. A store updates a cached line and
-// always goes to DDR3 through a write-combining buffer.
-//
-// A line that a fill for the data port displaces is kept in a one-line
-// buffer that the fetch port also reads, so code and data that share an
-// index don't keep displacing each other.
+// Primer shares the tag and data arrays between the two ports.
+// A one-line victim buffer keeps code displaced by a data fill.
+// KV260 Linux gives instructions and data separate arrays. A fill
+// replaces a line only on its own side. Stores check both tags,
+// update either or both cached copies and always go to memory
+// through the write-combining buffer.
 //
 // After a line is filled for the fetch port, the following line is read
 // ahead into a buffer outside the cache when the cache doesn't hold it.
@@ -27,8 +24,8 @@ module primer_ddr3_cache #(
     parameter PREFETCH = 1,
     parameter DATA_PREFETCH = 0,
     parameter STREAM_BUFFER = 0,
-    // Give loads a dedicated read port by mirroring the data array.
-    // FAST_FILL already duplicates the tags for this purpose.
+    // Give loads a dedicated data RAM. FAST_FILL supplies
+    // separate tag arrays with a second port for store checks.
     parameter EXTRA_READ_PORT = 0,
     // The KV260 L2 accepts a held valid signal, so it can steer the
     // RAM read address without waiting for its own ready signal.
@@ -99,7 +96,7 @@ module primer_ddr3_cache #(
 );
     localparam integer TAG_BITS = LINE_BITS - INDEX_BITS;
     localparam FAST_FILL = SAME_CLOCK && DATA_PREFETCH;
-    localparam MIRROR = EXTRA_READ_PORT && FAST_FILL;
+    localparam SPLIT = EXTRA_READ_PORT && FAST_FILL;
 
     (* async_reg = "true" *) reg [1:0] cpu_reset_pipe, app_reset_pipe;
     wire cpu_reset = cpu_reset_pipe[1], app_reset = app_reset_pipe[1];
@@ -171,14 +168,14 @@ module primer_ddr3_cache #(
     // When a copy or data fill writes through B, use A for the next
     // load. Replay an index collision unless the fill supplies the data.
     wire refill_read = FAST_FILL && engine == E_WRITE && fill_for_data;
-    wire overlap = (b_store_check && (MIRROR || (DATA_PREFETCH && b_copy && !b_window))) || refill_read;
-    wire borrow = !MIRROR && overlap;
+    wire overlap = (b_store_check && (SPLIT || (DATA_PREFETCH && b_copy && !b_window))) || refill_read;
+    wire borrow = !SPLIT && overlap;
     wire collision = overlap && (refill_read ? fill_index : b_addr[INDEX_BITS+3:4]) ==
                               d_addr[INDEX_BITS+3:4];
     wire [INDEX_BITS-1:0] a_data_addr = borrow ? d_addr[INDEX_BITS+3:4] : i_addr[INDEX_BITS+3:4];
     reg from_a;
     wire [127:0] a_line, b_ram_data, load_port;
-    wire [127:0] b_line_data = MIRROR ? load_port : from_a ? a_line : b_ram_data;
+    wire [127:0] b_line_data = SPLIT ? load_port : from_a ? a_line : b_ram_data;
 
     // The instruction tag still reads on A. Reuse the previous data
     // when it came from the same index without an intervening write.
@@ -222,51 +219,73 @@ module primer_ddr3_cache #(
                               {12'b0, store_lanes} << {b_addr[3:2], 2'b0};
     wire store_commit;
     wire fill_write = engine == E_WRITE;
-    wire b_tag_we = fill_write || quick_install || engine == E_CLEAR;
+    wire data_fill = fill_write && (!SPLIT || fill_for_data);
+    wire b_tag_we = data_fill || quick_install || engine == E_CLEAR;
+    // With separate tags, a data fill doesn't displace code.
+    // Use the instruction tag's second port to check for stores
+    // to a cached instruction, including writes via the ARM window.
+    wire [TAG_BITS:0] tag_port;
+    wire code_hit = tag_port[TAG_BITS] && tag_port[TAG_BITS-1:0] == b_addr[LINE_BITS+3:INDEX_BITS+4];
+    reg b_first, code_hit_q;
+    wire store_done;
+    wire update_code = store_done && (b_first ? code_hit : code_hit_q);
+    wire code_fill = fill_write && !fill_for_data;
+    wire [INDEX_BITS-1:0] load_addr = b_relook ? b_addr[INDEX_BITS+3:4] : d_addr[INDEX_BITS+3:4];
+    wire [INDEX_BITS-1:0] code_addr = engine == E_CLEAR ? clear_index :
+                                      engine == E_PROBE ? next_line[INDEX_BITS-1:0] :
+                                      code_fill ? fill_index : load_addr;
+`ifdef VERILATOR
+    always @(posedge cpu_clk)
+        if (!cpu_reset && SPLIT && ((store_done && (code_fill || quick_install)) ||
+            (d_valid && (code_fill || engine == E_PROBE))))
+            $fatal(1, "conflicting instruction cache writes");
+`endif
+    wire write_code = SPLIT ? (engine == E_CLEAR || code_fill) : b_tag_we;
     wire [TAG_BITS:0] b_tag_din = engine == E_CLEAR ? {(TAG_BITS+1){1'b0}} :
                                   {1'b1, engine == E_IDLE && FAST_FILL ? b_line[LINE_BITS-1:INDEX_BITS] :
                                                          fill_line[LINE_BITS-1:INDEX_BITS]};
 
-    // The two copies share every byte write. Reads use the
-    // instruction and data tag indices respectively. A colliding
-    // load replays after the write, just as with a borrowed port.
+    // Register data, address and enables together so a tag match
+    // needn't drive every RAM on the same edge. Both caches can
+    // share the payload and index of a store. A conflicting lookup
+    // has to retry even if it's already replaying.
     wire [INDEX_BITS-1:0] write_addr = fill_write ? fill_index : b_addr[INDEX_BITS+3:4];
-    wire [INDEX_BITS-1:0] load_addr = b_relook ? b_addr[INDEX_BITS+3:4] : d_addr[INDEX_BITS+3:4];
-    // Both mirrors dedicate their second port to writes. Register
-    // the write data, address and enables together so a tag match
-    // needn't drive every RAM on the same edge. Repeat a conflicting
-    // lookup while the write drains, including a replay in progress.
     reg [INDEX_BITS-1:0] commit_index;
-    reg commit_valid;
+    reg commit_valid, code_valid;
     always @(posedge cpu_clk) begin
         commit_index <= write_addr;
-        commit_valid <= !cpu_reset && MIRROR && (fill_write || quick_install || store_commit);
+        commit_valid <= !cpu_reset && SPLIT && (data_fill || quick_install || store_commit);
+        code_valid <= !cpu_reset && SPLIT && (code_fill || update_code);
+        if (b_first)
+            code_hit_q <= code_hit;
     end
     wire data_clash = commit_valid && commit_index == d_addr[INDEX_BITS+3:4];
     wire retry_again = commit_valid && commit_index == b_addr[INDEX_BITS+3:4] && !b_write;
     reg fetch_clash;
     always @(posedge cpu_clk)
-        fetch_clash <= commit_valid && commit_index == i_addr[INDEX_BITS+3:4];
+        fetch_clash <= code_valid && commit_index == i_addr[INDEX_BITS+3:4];
     genvar half;
     generate for (half = 0; half < 8; half = half + 1) begin : data_half
-        wire [1:0] next_lanes = fill_write || quick_install ? 2'b11 :
+        wire [1:0] next_lanes = data_fill || quick_install ? 2'b11 :
                            store_commit ? byte_enable[2*half +: 2] : 2'b00;
         wire [15:0] next_data = fill_write ? fill_data[16*half +: 16] :
                            FAST_FILL && !b_write ? ahead_data[16*half +: 16] : store_data[16*half +: 16];
-        reg [1:0] commit_lanes;
+        reg [1:0] commit_lanes, code_lanes;
         reg [15:0] commit_data;
         always @(posedge cpu_clk) begin
             commit_lanes <= cpu_reset ? 2'b0 : next_lanes;
+            code_lanes <= cpu_reset ? 2'b0 : code_fill ? 2'b11 :
+                          update_code ? byte_enable[2*half +: 2] : 2'b00;
             commit_data <= next_data;
         end
-        wire [1:0] lanes = MIRROR ? commit_lanes : next_lanes;
-        wire [15:0] data = MIRROR ? commit_data : next_data;
+        wire [1:0] lanes = SPLIT ? commit_lanes : next_lanes;
+        wire [15:0] data = SPLIT ? commit_data : next_data;
         primer_dpram #(.ADDR_BITS(INDEX_BITS), .WIDTH(16), .GOWIN_RAM(GOWIN_RAM)) ram (
             .clk(cpu_clk), .a_addr(a_data_addr), .a_dout(a_line[16*half +: 16]),
-            .b_we(lanes), .b_addr(MIRROR ? commit_index : b_data_addr),
+            .b_we(SPLIT ? code_lanes : lanes), .b_addr(SPLIT ? commit_index : b_data_addr),
             .b_din(data), .b_dout(b_ram_data[16*half +: 16])
         );
-        if (MIRROR) begin : loads
+        if (SPLIT) begin : loads
             primer_dpram #(.ADDR_BITS(INDEX_BITS), .WIDTH(16), .GOWIN_RAM(GOWIN_RAM)) ram_d (
                 .clk(cpu_clk), .a_addr(load_addr), .a_dout(load_port[16*half +: 16]),
                 .b_we(lanes), .b_addr(commit_index), .b_din(data), .b_dout()
@@ -275,17 +294,16 @@ module primer_ddr3_cache #(
             assign load_port[16*half +: 16] = 0;
         end
     end endgenerate
-    wire [TAG_BITS:0] tag_port;
     primer_dpram #(.ADDR_BITS(INDEX_BITS), .WIDTH(TAG_BITS + 1), .GOWIN_RAM(GOWIN_RAM)) tags (
         .clk(cpu_clk), .a_addr(i_addr[INDEX_BITS+3:4]), .a_dout(a_tag),
-        .b_we({2{b_tag_we}}), .b_addr(b_tag_addr), .b_din(b_tag_din), .b_dout(tag_port)
+        .b_we({2{write_code}}), .b_addr(SPLIT ? code_addr : b_tag_addr),
+        .b_din(b_tag_din), .b_dout(tag_port)
     );
     // A copy can submit its store on the edge that returns its source.
-    // Both original tag ports are busy with fetch and refill then.
-    // A second tag RAM supplies a read port for the destination.
+    // Keep a data tag read port available for its destination.
     if (FAST_FILL) begin : data_tags
         wire [INDEX_BITS-1:0] lookup = engine == E_PROBE ? next_line[INDEX_BITS-1:0] :
-                                       b_relook ? b_addr[INDEX_BITS+3:4] : d_addr[INDEX_BITS+3:4];
+                                       load_addr;
         primer_dpram #(.ADDR_BITS(INDEX_BITS), .WIDTH(TAG_BITS + 1), .GOWIN_RAM(GOWIN_RAM)) tags_d (
             .clk(cpu_clk), .a_addr(lookup), .a_dout(b_tag),
             .b_we({2{b_tag_we}}), .b_addr(b_tag_addr), .b_din(b_tag_din), .b_dout()
@@ -300,7 +318,8 @@ module primer_ddr3_cache #(
     // A line being replaced misses on both ports until the cycle after its
     // write, which covers a fetch lookup made on the edge of that write.
     wire fill_unsettled = fill_pending && engine != E_PROBED;
-    wire a_filling = (fill_unsettled && i_addr_q[INDEX_BITS+3:4] == fill_index) || fetch_clash;
+    wire a_filling = (fill_unsettled && (!SPLIT || !fill_for_data) &&
+                      i_addr_q[INDEX_BITS+3:4] == fill_index) || fetch_clash;
     wire a_hit = a_tag[TAG_BITS] && a_tag[TAG_BITS-1:0] == i_addr_q[LINE_BITS+3:INDEX_BITS+4] && !a_filling;
     wire victim_hit = victim_valid && victim_line == i_addr_q[LINE_BITS+3:4];
     wire fill_forward = SAME_CLOCK && !fill_for_data && fill_line == i_addr_q[LINE_BITS+3:4] &&
@@ -315,7 +334,7 @@ module primer_ddr3_cache #(
                      victim_hit ? victim_data[upper_bit +: 16] : i_port[31:16];
     wire a_miss = i_req_q && !a_hit && !a_filling && !victim_hit;
 
-    reg load_lookup, b_first, store_hit_q;
+    reg load_lookup, store_hit_q;
     // On a write immediately following a data fill, use the installed
     // tag for the colliding index. The RAM output there is unspecified.
     wire after_fill = FAST_FILL && engine == E_SETTLE && fill_for_data && b_write && b_first;
@@ -361,7 +380,7 @@ module primer_ddr3_cache #(
             $fatal(1, "inconsistent copy source at %h", b_line);
 `endif
     wire load_done = load_lookup && (tag_hit || quick_line) && !b_filling;
-    wire store_done = b_checking && b_write && !b_filling && store_accept;
+    assign store_done = b_checking && b_write && !b_filling && store_accept;
     assign store_commit = store_done && (b_first ? store_hit : store_hit_q);
     // On one clock the load can use the response immediately. With
     // FAST_FILL the victim was saved on the miss, so the same cycle
@@ -389,16 +408,16 @@ module primer_ddr3_cache #(
     // A merge at the original offset brings a new head instead.
     // Save the unused bytes of both lines, so a following read can
     // continue in either direction. A window read leaves them intact.
-    wire new_head = MIRROR && b_addr[3:0] == copy_offset;
+    wire new_head = SPLIT && b_addr[3:0] == copy_offset;
     reg [127:0] spare;
     generate for (genvar lane = 0; lane < 16; lane = lane + 1) begin : save_byte
         wire [3:0] original = lane[3:0] + {copy_offset[3:2], 2'b0};
         wire reuse_byte = b_copy && ((original < copy_offset) == new_head);
         always @(posedge cpu_clk) begin
-            if (capture_copy && (MIRROR || !reuse_byte))
-                copy_data[8*lane +: 8] <= MIRROR && reuse_byte ?
+            if (capture_copy && (SPLIT || !reuse_byte))
+                copy_data[8*lane +: 8] <= SPLIT && reuse_byte ?
                                            spare[8*lane +: 8] : rotated[8*lane +: 8];
-            if (MIRROR && capture_copy)
+            if (SPLIT && capture_copy)
                 spare[8*lane +: 8] <= b_copy && !reuse_byte ?
                                        copy_data[8*lane +: 8] : rotated[8*lane +: 8];
         end
@@ -407,7 +426,7 @@ module primer_ddr3_cache #(
                                       b_line_data[{b_addr[3:2], 5'b0} +: 32];
     assign d_rdata = b_word >> {b_addr[1:0], 3'b0};
     // A store writes its line on the edge after the lookup. Only
-    // a copy, a returning fill or a mirrored data array can
+    // a copy, a returning fill or separate data RAMs can
     // provide a port for a concurrent load.
     assign d_store_busy = cpu_reset || engine == E_CLAIM || (engine_owns_port && !forwarding);
     assign d_busy = cpu_reset || engine == E_CLAIM || (engine_owns_port && !forwarding) || (b_store_check && !overlap);
@@ -515,7 +534,8 @@ module primer_ddr3_cache #(
     // provided its physical address stays on the same page.
     wire quick_more = quick_rev ? (|b_line[7:0]) : !(&b_line[7:0]);
     wire [7:0] quick_next = b_line[7:0] + (quick_rev ? 8'hff : 8'd1);
-    wire probe_hit = b_tag[TAG_BITS] && b_tag[TAG_BITS-1:0] == next_line[LINE_BITS-1:INDEX_BITS];
+    wire [TAG_BITS:0] probe_tag = SPLIT ? tag_port : b_tag;
+    wire probe_hit = probe_tag[TAG_BITS] && probe_tag[TAG_BITS-1:0] == next_line[LINE_BITS-1:INDEX_BITS];
 
     always @(posedge cpu_clk) begin
         i_req_q <= i_req;
@@ -667,7 +687,8 @@ module primer_ddr3_cache #(
             // victim leaves the copy stale.
             if (store_done && b_line == victim_line)
                 victim_valid <= 0;
-            if ((FAST_FILL ? b_start_fill || quick_done : engine == E_WRITE && fill_for_data) && b_tag[TAG_BITS]) begin
+            if (!SPLIT && (FAST_FILL ? b_start_fill || quick_done : engine == E_WRITE && fill_for_data) &&
+                b_tag[TAG_BITS]) begin
                 victim_valid <= 1;
                 victim_line <= {b_tag[TAG_BITS-1:0], FAST_FILL ? b_line[INDEX_BITS-1:0] : fill_index};
                 victim_data <= b_line_data;

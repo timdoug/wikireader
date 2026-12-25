@@ -439,6 +439,63 @@ module primer_ddr3_test #(parameter integer INDEX_BITS = 10, parameter SAME_CLOC
         end
     endtask
 
+    // The byte model above checks the answers. Also require a hit
+    // on the first lookup when the line should still be resident.
+    task automatic split_fetch(input [24:0] address, input hit);
+        @(negedge clk);
+        i_req = 1;
+        i_addr = address;
+        @(posedge clk);
+        @(posedge clk);
+        if (hit && !i_ready)
+            $fatal(1, "Code at %h was displaced", address);
+        while (!i_ready) @(posedge clk);
+        @(negedge clk);
+        i_req = 0;
+        wait (dut.engine == dut.E_IDLE);
+    endtask
+
+    task automatic split_access(input [24:0] address, input writing, input hit);
+        @(negedge clk);
+        d_req = 1;
+        d_write = writing;
+        d_addr = address;
+        d_size = writing ? 0 : 2;
+        d_wdata = ~model[model_index(address)];
+        do @(posedge clk); while (!d_valid);
+        @(negedge clk);
+        d_req = 0;
+        @(posedge clk);
+        if (hit && !d_ready)
+            $fatal(1, "Data at %h was displaced", address);
+        while (!d_ready) @(posedge clk);
+        repeat (3) @(posedge clk);
+    endtask
+
+    task automatic check_split;
+        reg [24:0] code, data;
+        code = {line_address(0), 4'b0};
+        data = {line_address(16), 4'b0};
+        wait (!d_store_busy);
+        // Keep unrelated code and data with the same index.
+        // Update just the code, just the data, then both arrays.
+        split_fetch(code, 0);
+        split_access(data, 0, 0);
+        split_fetch(code, 1);
+        split_access(code + 2, 1, 0);
+        split_fetch(code, 1);
+        split_access(data, 0, 1);
+        split_access(data + 1, 1, 0);
+        split_access(data, 0, 1);
+        split_fetch(code, 1);
+        split_access(code, 0, 0);
+        split_access(code + 3, 1, 0);
+        split_fetch(code, 1);
+        split_access(code, 0, 1);
+        $display("Independent code and data tags and stores to either or both matched");
+        $finish;
+    endtask
+
     task automatic data_word(input [24:0] address, input writing, input prefetched);
         begin
             @(negedge clk);
@@ -653,7 +710,8 @@ module primer_ddr3_test #(parameter integer INDEX_BITS = 10, parameter SAME_CLOC
     endtask
 
     initial begin
-        prefetch_test = $test$plusargs("prefetch_store") || $test$plusargs("data_prefetch");
+        prefetch_test = $test$plusargs("prefetch_store") || $test$plusargs("data_prefetch") ||
+                        $test$plusargs("split_tags");
         for (i = 0; i < LINES; i = i + 1) begin
             ddr[i] = {$urandom(seed), $urandom(seed), $urandom(seed), $urandom(seed)};
         end
@@ -662,7 +720,9 @@ module primer_ddr3_test #(parameter integer INDEX_BITS = 10, parameter SAME_CLOC
         #1 reset_n = 0;
         #110 reset_n = 1;
         #400 calibrated = 1;
-        if ($test$plusargs("data_prefetch"))
+        if ($test$plusargs("split_tags"))
+            check_split();
+        else if ($test$plusargs("data_prefetch"))
             check_data_prefetch();
         else if (prefetch_test)
             check_prefetch_store();
