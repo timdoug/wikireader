@@ -348,9 +348,9 @@ module c33_core #(
     wire d_cross = long_cross || (cross_prefix && !d_slot && !d_ext_count[1] &&
                                   q_two[1] && q_low_consumer[1]);
     wire d_pair = d_aligned || d_cross;
-    // A delayed branch may only issue with its compare if we can
-    // rule out a fault on the slot. A fault needs the flags from the
-    // compare and a restart PC pointing at the branch itself.
+    // A delayed branch can issue with a test when we can rule out
+    // a slot fault. Otherwise the test has to commit its flags and
+    // any register result before the branch can take the fault.
     wire d_cmp = PAIR_COMPARE && ext_mode && WIDE_FETCH && q_two[0] &&
                  q_eligible[0][2] && !d_slot && d_ext_count == 0 &&
                  (!upper[8] || (q_valid[1] && q_slot_ok[1]));
@@ -358,7 +358,9 @@ module c33_core #(
     // must survive. It's either the predicted fall-through or the
     // slot of a delayed branch, even if that branch redirects.
     wire d_ccross = PAIR_COMPARE && ext_mode && WIDE_FETCH && !q_two[0] && q_two[1] &&
-                    q_eligible[0][3] && q_eligible[1][4] && !d_slot && d_ext_count == 0;
+                    q_eligible[0][3] && q_eligible[1][4] && !d_slot && d_ext_count == 0 &&
+                    // Among the eligible first words, bit 12 distinguishes AND from CMP.
+                    (!q_insn[0][12] || q_insn[1][12:11] == 3);
     wire cross_branch = d_ccross || long_cross;
     // Only a prefix or a compare can pair across fetches. Form
     // the displacement before checking whether the pair can issue.
@@ -1012,11 +1014,13 @@ module c33_core #(
             $fatal(1, "bad branch flags at %08x", x_pc);
 `endif
     wire x_direct = !x_form[F_R];
-    // Resolve equality in parallel with generating all four PSR
-    // bits. A nonzero bit 9 selects jrne.
+    // Test equality or a masked value in parallel with generating
+    // the PSR bits. A nonzero bit 9 selects jrne.
     wire cmp_registers = x_a == x_b;
     wire cmp_constant = x_a[5:0] == x_imm[5:0] && (&x_a[31:5] || !(|x_a[31:5]));
-    wire cmp_taken = (x_rhs_imm ? cmp_constant : cmp_registers) ^ x_insn[9];
+    wire mask_zero = (x_a & alu_rhs) == 0;
+    wire cmp_taken = (x_op[OP_AND] ? mask_zero :
+                      x_rhs_imm ? cmp_constant : cmp_registers) ^ x_insn[9];
     wire branch_taken = x_cmp ? (x_late ? x_pred : cmp_taken) : !x_direct || condition_met;
     // Prepare both recovery addresses in decode so that fetch can
     // redirect straight to the instruction after a mispredicted branch.
@@ -1806,11 +1810,17 @@ module c33_core #(
     // Register file write ports. Execute writes results and base updates,
     // and the memory stage writes load data.
     wire run_fire = fire && xs == X_RUN;
-    wire w1_select = (xs == X_RUN && ((x_cls == C_SIMPLE && x_wr1) || (x_cls == C_MEM && x_postinc && !x_copy) ||
+    wire w1_select = (xs == X_RUN && (((x_cls == C_SIMPLE || x_cmp) && x_wr1) || (x_cls == C_MEM && x_postinc && !x_copy) ||
                                       (x_cls == C_SHIFT && !SHIFT_REGISTERED))) || xs == X_SHIFT ||
                      xs == X_DSP || ((xs == X_COPY_WRITE || xs == X_PACK_WRITE) && finish);
     wire w1_en = fire && w1_select;
-    wire [3:0] w1_idx = x_cls == C_MEM ? rs : rd;
+    // A fused mask writes the destination of its first instruction.
+    // x_insn carries the branch, including its displacement, instead.
+    reg [3:0] x_dest;
+    always @(posedge clk)
+        if (d_advance)
+            x_dest <= d_insn[3:0];
+    wire [3:0] w1_idx = x_cls == C_MEM ? rs : x_dest;
     wire [31:0] w1_data = xs == X_SHIFT || x_cls == C_SHIFT ? shift_out : x_result;
     wire w2_en /* verilator public_flat_rd */ = m_done && m_dest == M_GPR;
     wire [3:0] w2_idx = m_idx;
@@ -2163,7 +2173,16 @@ module c33_core #(
     function automatic compare_op(input [15:0] word);
         compare_op = word[15:8] == 8'h2a || word[15:10] == 6'b011010;
     endfunction
+    // AND also produces Z, while writing its destination. Only pair it
+    // with an equality branch. A load-dependent AND still interlocks.
+    function automatic mask_op(input [15:0] word);
+        mask_op = word[15:8] == 8'h32 || word[15:10] == 6'b011100;
+    endfunction
+    function automatic branch_test(input [15:0] word);
+        branch_test = compare_op(word) || mask_op(word);
+    endfunction
     wire cmp_lo = compare_op(i_rdata) && !i_fault;
+    wire mask_lo = mask_op(i_rdata) && !i_fault;
     // Ordinary loads, stores, ALU operations and shifts cannot fail
     // the slot privilege check. A data fault is handled in the slot.
     function automatic simple_slot(input [15:0] word);
@@ -2195,8 +2214,9 @@ module c33_core #(
                        i_upper[12:11] != 0;
     wire [7:0] eligible = {branch_pair, PAIR_MOVE && !i_fault && move_consumer(i_rdata), move_pair,
                            PAIR_COMPARE && test_lo && (i_rdata[8] || fetched_history[STATE_BITS] == i_rdata[7]),
-                           PAIR_COMPARE && cmp_lo && pc_a[1],
-                           PAIR_COMPARE && cmp_lo && test_hi,
+                           PAIR_COMPARE && (cmp_lo || mask_lo) && pc_a[1],
+                           PAIR_COMPARE && test_hi &&
+                              (cmp_lo || (mask_lo && i_upper[12:11] == 3)),
                            prefix_lo && !i_fault ? {consumer_hi, prefix_hi} : 2'b00};
     wire [3:0] fetched_sources = {source_mask(fetched_upper[15:0]), source_mask(fetched_word[15:0])};
     wire [7:0] indices = prefix_lo ? i_upper[7:0] : i_rdata[7:0];
@@ -2343,7 +2363,9 @@ module c33_core #(
              d_call != (d_cls == C_CALL) || d_delayed != d_insn[8]))
             $fatal(1, "invalid paired transfer at %08x", d_pc);
         if (!reset && d_advance && take_cmp &&
-            (!d_op[OP_CMP] || d_flag != FL_ARITH || d_wr1 || d_pair || d_slot ||
+            ((!(d_op[OP_CMP] && d_flag == FL_ARITH && !d_wr1) &&
+              !(d_op[OP_AND] && d_flag == FL_LOGIC && d_wr1 && issue_insn[12:11] == 3)) ||
+             d_pair || d_slot ||
              (d_ccross && d_pred_taken && !d_delayed)))
             $fatal(1, "invalid cmp pair at %08x", d_pc);
         if (!reset && run_fire && x_carry && carry_in != psr[C])
@@ -2362,7 +2384,8 @@ module c33_core #(
         if (!reset && x_go && x_cmp && !x_late &&
             (!x_direct || x_insn[15:10] != 6'b000110 ||
              (delayed && (!q_valid[0] || slot_invalid || !d_slot)) ||
-             cmp_taken != ((x_a == alu_rhs) ^ x_insn[9])))
+             (x_op[OP_AND] && (!w1_select || w1_idx != x_prefix[3:0] || w1_data != (x_a & alu_rhs))) ||
+             cmp_taken != ((x_op[OP_AND] ? logic_result == 0 : x_a == alu_rhs) ^ x_insn[9])))
             $fatal(1, "bad cmp branch at %08x", x_pc);
     end
     always @(posedge clk)
@@ -2422,7 +2445,7 @@ module c33_core #(
             q_indices[0] <= q_upper[0][7:0];
             q_sources[0][1:0] <= q_sources[0][3:2];
             q_high_prefix[0] <= q_upper[0][15:13] == 3'b110;
-            q_eligible[0][3] <= PAIR_COMPARE && compare_op(q_upper[0][15:0]);
+            q_eligible[0][3] <= PAIR_COMPARE && branch_test(q_upper[0][15:0]);
         end else if (d_consume && take_next && !(replace_tail && !keep_slot)) begin
             q_pc[0][1] <= 1;
             q_insn[0] <= q_upper[1];
@@ -2431,7 +2454,7 @@ module c33_core #(
             q_indices[0] <= q_upper[1][7:0];
             q_sources[0][1:0] <= q_sources[1][3:2];
             q_high_prefix[0] <= q_upper[1][15:13] == 3'b110;
-            q_eligible[0][3] <= PAIR_COMPARE && compare_op(q_upper[1][15:0]);
+            q_eligible[0][3] <= PAIR_COMPARE && branch_test(q_upper[1][15:0]);
         end
     end
 

@@ -1242,6 +1242,41 @@ u_data:
 1:	ld.w	%r10,%psr
 	ld.w	%r11,[%r5]
 
+	/* A mask paired with a zero test still writes the original
+	   destination. Check the register after a redirect and in the
+	   slot of a delayed branch across a fetch boundary. */
+	xld.w	%r4,0x8000001f
+	ld.w	%r6,-32
+	.balign	4
+	and	%r4,%r6
+	jrne	1f
+	ld.w	[%r5],%r4
+1:	ld.w	%r10,%psr
+	ld.w	%r7,%r4
+	.balign	4
+	nop
+	and	%r4,31
+	jreq.d	1f
+	ld.w	%r8,%r4
+	ld.w	[%r5],%r7
+1:	ld.w	%r10,%psr
+	ld.w	%r11,[%r5]
+	/* Keep the load interlock on the mask. Check carry preservation
+	   and that ordered branches still issue after the mask. */
+	cmp	%r4,-1
+	.balign	4
+	nop
+	ld.w	%r6,[%r5]
+	and	%r6,7
+	jreq.d	1f
+	adc	%r8,%r6
+	ld.w	%r10,%psr
+1:	.balign	4
+	and	%r7,%r7
+	jrlt	1f
+	ld.w	[%r5],%r7
+1:	ld.w	%r10,%psr
+
 	/* Subtracting -1 sets overflow and borrow. The delay slot
 	   must consume the new carry exactly once, even on a miss. */
 	.balign	4

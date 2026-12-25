@@ -94,8 +94,11 @@ subtract that updates all four arithmetic flags. Signed and unsigned
 order tests register the operands, follow the prediction for a cycle
 and check it with two parallel halfword comparisons. The branch PC
 supplies the displacement base and history index. An interrupt before
-the pair resumes at the compare. Prefixes, delay slots and fetch faults
-prevent pairing.
+the pair resumes at the compare. A register or six-bit immediate
+`and` can also issue with `jreq` or `jrne`, including delayed forms.
+It updates both the destination register and the logical flags. A
+load feeding the mask still interlocks. Prefixes, delay slots and
+fetch faults prevent pairing.
 
 The KV260 Linux build enables this option. Within one aligned fetch
 it can predict either direction. Across fetches, the upper halfword of
