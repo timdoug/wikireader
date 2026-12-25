@@ -5,7 +5,7 @@ can't run, such as those that need robust futex lists or POSIX message
 queue notification.
 
     guest-run.py [--disk IMAGE] [--grow MIB] [--install HOST:GUEST]...
-                 [--kernel VMLINUX] [--dtb DTB] [--emulator PROGRAM] [--ram MIB]
+                 [--kernel VMLINUX] [--dtb DTB] [--emulator PROGRAM] [--ram MIB] [--cpus N]
                  [--core-time] [--slirp | --tap TAP | --plain-tap TAP]
                  [--mapped] [--write-through] [--hd] [--control FIFO]
                  [--disk-mode inline|flush|worker]
@@ -81,6 +81,8 @@ def main():
     ap.add_argument("--kernel", default=ARTIFACTS / "vmlinux")
     ap.add_argument("--dtb", default=ARTIFACTS / "kv260.dtb")
     ap.add_argument("--emulator", default=ROOT / "emulator/wremu-kv260")
+    ap.add_argument("--cpus", choices=("1", "2", "4"),
+                    help="C33 processors in wremu-kv260 (linux-test selects this at build time)")
     ap.add_argument("--disk-mode", choices=("inline", "flush", "worker"),
                     help="file I/O policy for wremu-kv260 or c33-linuxd")
     ap.add_argument("--ram", type=int, metavar="MIB", help="guest RAM size for wremu-kv260 or linux-test")
@@ -114,6 +116,7 @@ def main():
         install(disk, args.install, args.grow)
         emu = subprocess.Popen(
             [str(args.emulator), "-x"] + (["-c"] if args.core_time else []) +
+            (["-p", args.cpus] if args.cpus else []) +
             (["-M"] if args.mapped else []) +
             (["-H"] if args.hd else []) +
             (["-w"] if args.write_through else []) +

@@ -18,6 +18,7 @@
  *   0x00403000  virtio-mmio mouse      key input 1,  vector 21
  *   0x00404000  virtio-mmio RNG        port input 3, vector 19
  *   0x00410000  power register: 0x5555 powers off, 0x7777 restarts
+ *   0x00c00100  CPU count, secondary boot words, IPIs and local timers (-p)
  *   top-4 MiB  device tree (top-6 MiB with -H)
  *   top-2 MiB  framebuffer (top-4 MiB with -H)
  */
@@ -102,6 +103,167 @@ static uint64_t mono_ns(void)
 	return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
 }
 
+/*
+ * Interleave one instruction per enabled processor. All CPUs use the same
+ * physical memory and devices. This is a functional model for testing
+ * Linux, not a model of the cache hierarchy or its arbitration delays.
+ * Keep the legacy device clock running even when only CPU0 is asleep.
+ */
+static unsigned ncpus = 1;
+static bool core_time;
+static struct c33 secondary[3];
+static struct c33 *writer;
+static uint32_t entry_pc[4], pending[4];
+static uint64_t deadline[4];
+
+static struct c33 *processor(unsigned id)
+{
+	return id ? &secondary[id - 1] : &cpu;
+}
+
+/* Local timers share the emulator's 60 MHz time base. */
+static uint64_t smp_ticks(void)
+{
+	return core_time ? cpu.clk : mono_ns() / 1000 * 60;
+}
+
+static bool smp_irq(void *ctx, unsigned *vector, unsigned *priority)
+{
+	struct c33 *c = ctx;
+	unsigned id = c->sr[SR_CPUID] & 0xffff;
+
+	if (pending[id] || (deadline[id] && smp_ticks() >= deadline[id])) {
+		*vector = pending[id] ? 0xf0 : 0xf1;
+		*priority = 7;
+		return true;
+	}
+	return !id && itc_next_irq(&itc, vector, priority);
+}
+
+static void snoop(struct c33 *source, uint32_t addr, unsigned size)
+{
+	if (!size)
+		return;
+	for (unsigned i = 0; i < ncpus; ++i) {
+		struct c33 *c = processor(i);
+
+		if (c != source && c->resv_valid && c->resv_line >= (addr & ~15u) &&
+		    c->resv_line < (uint64_t)addr + size)
+			c->resv_valid = false;
+	}
+}
+
+static void smp_write(void *ctx, uint32_t addr, unsigned size, uint32_t val)
+{
+	snoop(writer, addr, size);
+	mem_write(ctx, addr, size, val);
+}
+
+static bool smp_mmio(void *ctx, uint32_t off, unsigned size, uint32_t *val,
+		     bool write)
+{
+	unsigned id = (off >> 2) & 3;
+
+	if (!write)
+		*val = 0;
+	if (id >= ncpus || size != 4 || (off & 3))
+		return true;
+	if (off == 0 && !write)
+		*val = 0x534d5000 | ncpus;
+	switch (off >> 4) {
+	case 1:
+		if (!write) {
+			*val = entry_pc[id];
+		} else if (id) {
+			if (!entry_pc[id] && *val) {
+				struct c33 *c = processor(id);
+
+				c33_reset(c, *val);
+				c->sr[SR_CPUID] = id;
+			}
+			entry_pc[id] = *val;
+		}
+		break;
+	case 2:
+		if (write)
+			pending[id] |= *val;
+		else
+			*val = pending[id];
+		break;
+	case 3:
+		if (write)
+			pending[id] &= ~*val;
+		break;
+	case 4: {
+		uint64_t now = smp_ticks();
+
+		if (write)
+			deadline[id] = *val ? now + (uint64_t)*val * 60 : 0;
+		else if (deadline[id] > now)
+			*val = (deadline[id] - now + 59) / 60;
+		break;
+	}
+	}
+	return true;
+}
+
+static void smp_attach(void)
+{
+	mem_add_ext_mmio(&mem, "smp", 0x00c00100, 0x100, smp_mmio, NULL);
+	for (unsigned i = 0; i < ncpus; ++i) {
+		struct c33 *c = processor(i);
+
+		c->extended = true;
+		c->bus = cpu.bus;
+		c->bus.write = smp_write;
+		c->region_epoch = &mem.region_epoch;
+		c->irq_enabled = NULL;
+		c->irq_poll = smp_irq;
+		c->irq_ctx = c;
+	}
+}
+
+/* Called only when CPU0 is waiting. Include pending local interrupts
+ * in the wake test and return the first deadline for the idle skip.
+ */
+static bool smp_idle(uint64_t *next)
+{
+	for (unsigned i = 0; i < ncpus; ++i) {
+		unsigned vector, priority;
+		struct c33 *c = processor(i);
+
+		if (i && !entry_pc[i])
+			continue;
+		if (!c->sleeping || smp_irq(c, &vector, &priority))
+			return false;
+		if (deadline[i] && deadline[i] < *next)
+			*next = deadline[i];
+	}
+	return true;
+}
+
+static bool smp_step(void)
+{
+	uint64_t before = cpu.clk;
+
+	for (unsigned i = 0; i < ncpus; ++i) {
+		struct c33 *c = processor(i);
+
+		if (i && !entry_pc[i])
+			continue;
+		writer = c;
+		mem.pc_src = &c->cur_pc;
+		c33_step(c);
+		if (c->halted) {
+			fprintf(stderr, "kv260: CPU%u halted at %#x\n", i, c->cur_pc);
+			return false;
+		}
+	}
+	if (cpu.clk == before)
+		++cpu.clk;
+	return true;
+}
+
 /* Guest memory for the virtio devices: the DDR region, by copies. */
 static uint8_t *guest(struct line *l, uint64_t addr, uint32_t len)
 {
@@ -128,6 +290,8 @@ static bool guest_write(void *ctx, uint64_t addr, const void *src,
 
 	if (!p)
 		return false;
+	if (ncpus > 1)
+		snoop(NULL, addr, len);
 	memcpy(p, src, len);
 	/* The write hook of the memory is called for the copy too. */
 	if (l->mem->ram_written)
@@ -449,6 +613,9 @@ static void boot(const char *kernel, const uint8_t *dtb, size_t dtb_len,
 		exit(1);
 	}
 	memcpy(mem.sdram + (tree - SDRAM_BASE), dtb, dtb_len);
+	memset(entry_pc, 0, sizeof entry_pc);
+	memset(pending, 0, sizeof pending);
+	memset(deadline, 0, sizeof deadline);
 	c33_reset(&cpu, entry);
 	cpu.r[6] = C33_BOOT_FDT_MAGIC;
 	cpu.r[7] = tree;
@@ -495,7 +662,7 @@ static void usage(const char *argv0)
 {
 	fprintf(stderr,
 		"usage: %s -k VMLINUX -d DTB [-b DISK] [-r] [-B MODE] [-N] [-x] [-c] [-n INSNS]\n"
-		"       [-i FIFO] [-m MIB] [-H]\n"
+		"       [-i FIFO] [-m MIB] [-H] [-p CPUS]\n"
 		"  -k  kernel ELF\n"
 		"  -d  flattened device tree\n"
 		"  -m  set guest RAM and resize the device tree (%u-%u MiB)\n"
@@ -509,6 +676,7 @@ static void usage(const char *argv0)
 #endif
 		"  -x  extended personality: MMU, privilege, ll.w/sc.w\n"
 		"      (kv260/MMU.md); the default is the C33 PE\n"
+		"  -p  1, 2 or 4 C33 processors (multiple CPUs require -x)\n"
 		"  -c  timers count core clocks, not wall time, and an idle\n"
 		"      core skips to the next timer deadline\n"
 		"  -n  stop after this many instructions\n"
@@ -534,7 +702,6 @@ int main(int argc, char **argv)
 	const char *tap_name = NULL;
 	bool offload = true;
 #endif
-	bool core_time = false;
 	enum virtio_blk_mode disk_mode = BLK_INLINE;
 	struct virtio_blk_worker worker;
 	int disk_ready = -1;
@@ -552,7 +719,7 @@ int main(int argc, char **argv)
 	bool stdin_ready = false;
 	uint64_t uart_due = 0;
 
-	while ((opt = getopt(argc, argv, "k:d:b:rB:Nxcn:i:m:t:T:H")) != -1) {
+	while ((opt = getopt(argc, argv, "k:d:b:rB:Nxcp:n:i:m:t:T:H")) != -1) {
 		switch (opt) {
 		case 'k': kernel = optarg; break;
 		case 'd': dtb_path = optarg; break;
@@ -575,6 +742,11 @@ int main(int argc, char **argv)
 		case 'c': core_time = true; break;
 		case 'n': limit = strtoull(optarg, NULL, 0); break;
 		case 'i': control_path = optarg; break;
+		case 'p':
+			if (strcmp(optarg, "1") && strcmp(optarg, "2") && strcmp(optarg, "4"))
+				usage(argv[0]);
+			ncpus = atoi(optarg);
+			break;
 		case 'm':
 			ram_mib = c33_parse_ram_mib(optarg);
 			if (!ram_mib)
@@ -583,7 +755,7 @@ int main(int argc, char **argv)
 		default: usage(argv[0]);
 		}
 	}
-	if (!kernel || !dtb_path)
+	if (!kernel || !dtb_path || (ncpus > 1 && !extended))
 		usage(argv[0]);
 	dtb = read_file(dtb_path, &dtb_len, KV_DTB_MAX);
 	if (!dtb) {
@@ -625,6 +797,8 @@ int main(int argc, char **argv)
 	cpu.irq_poll = (bool (*)(void *, unsigned *, unsigned *))itc_next_irq;
 	cpu.irq_ctx = &itc;
 	mem.pc_src = &cpu.cur_pc;
+	if (ncpus > 1)
+		smp_attach();
 
 	wdt_attach(&mem, &wdt, &cmu, &cpu.clk);
 	timer_attach(&mem, &timer, &cpu.clk, &itc, &cmu);
@@ -689,6 +863,7 @@ int main(int argc, char **argv)
 
 	for (;;) {
 		bool idle;
+		uint64_t local_deadline = UINT64_MAX;
 
 		if (signalled) {
 			stop = "signal";
@@ -740,12 +915,14 @@ int main(int argc, char **argv)
 		}
 
 		idle = cpu.sleeping && !cpu.irq_pending && !cpu.nmi_pending;
+		if (idle && ncpus > 1)
+			idle = smp_idle(&local_deadline);
 		if (idle || (++iterations & 0xfff) == 0) {
 			uint32_t timeout = 0;
 			int wait_ms = 0;
 			uint64_t t0 = 0, skip = 0;
 			bool skipping = idle && core_time &&
-					(timer.deadline_valid || stream.due_us);
+					(timer.deadline_valid || stream.due_us || local_deadline != UINT64_MAX);
 
 			/*
 			 * Sleep to the next timer deadline, at most 10 ms. With
@@ -754,6 +931,8 @@ int main(int argc, char **argv)
 			if (skipping) {
 				uint64_t next = timer.deadline_valid ? timer.next_deadline : UINT64_MAX;
 
+				if (local_deadline < next)
+					next = local_deadline;
 				if (stream.due_us && stream.due_us * 60 < next)
 					next = stream.due_us * 60;
 				skip = next > cpu.clk ? next - cpu.clk : 0;
@@ -772,6 +951,13 @@ int main(int argc, char **argv)
 					uint64_t now = mono_ns() / 1000;
 					uint64_t ms = stream.due_us > now ?
 						(stream.due_us - now) / 1000 : 0;
+
+					if (ms < (uint64_t)wait_ms)
+						wait_ms = (int)ms;
+				}
+				if (local_deadline != UINT64_MAX) {
+					uint64_t now = smp_ticks();
+					uint64_t ms = local_deadline > now ? (local_deadline - now) / 60000 : 0;
 
 					if (ms < (uint64_t)wait_ms)
 						wait_ms = (int)ms;
@@ -865,7 +1051,12 @@ int main(int argc, char **argv)
 
 		if (idle)
 			continue;
-		c33_step(&cpu);
+		if (ncpus == 1)
+			c33_step(&cpu);
+		else if (!smp_step()) {
+			stop = "core halted";
+			break;
+		}
 	}
 
 	if (disk_ready >= 0)
