@@ -211,13 +211,13 @@ module c33_core #(
     wire low_less = late_a[15:0] < late_b[15:0];
     wire high_less = late_a[30:16] < late_b[30:16];
     wire same_high = late_a[30:16] == late_b[30:16];
-    reg late_unsigned, late_equality, late_inclusive;
-    reg expect_eq, expect_order;
+    reg late_unsigned, miss_equal, miss_less, miss_greater;
     wire fused_less = late_a[31] != late_b[31] ? late_a[31] ^ late_unsigned :
                       same_high ? low_less : high_less;
-    wire fused_order = fused_less || (late_inclusive && late_eq);
-    wire late_miss = (late_branch && late_equality && late_eq != expect_eq) ||
-                     (late_branch && !late_equality && fused_order != expect_order);
+    // Choose between three precomputed answers after the comparison.
+    // Keep opcode and prediction decoding off the recovery path.
+    wire late_miss = late_branch && (late_eq ? miss_equal :
+                                    fused_less ? miss_less : miss_greater);
     wire [3:0] late_flags = {late_diff[32], late_overflow, late_eq, late_diff[31]};
     reg [31:0] psr_q;
     wire [31:0] psr /* verilator public_flat_rd */ =
@@ -1969,6 +1969,9 @@ module c33_core #(
             $fatal(1, "invalid bypass at %08x %04x %04x %b %b %b", d_pc, primary, other, d_op[OP_CMP],d_lhs_b,d_second);
 `endif
     wire load_use = depends_on_load && !overlap_compare;
+    wire equality_branch = x_insn[12:11] == 3;
+    wire expect_eq = x_pred ^ x_insn[9];
+    wire expect_order = x_pred ^ !x_insn[10];
     always @(posedge clk) begin
         if (d_advance) begin
             x_late <= overlap_compare || (take_cmp && issue_insn[12:11] != 3);
@@ -1981,13 +1984,11 @@ module c33_core #(
         late_b <= x_from_b ? m_data : alu_rhs;
         check_return <= !reset && fire && overlap_return;
         late_slot <= xs == X_JUMP ? jump_keep : delayed;
-        // Convert the prediction to the expected comparator output.
-        // The ordered comparator tests < or <= depending on the opcode.
-        expect_eq <= x_pred ^ x_insn[9];
-        expect_order <= x_pred ^ !x_insn[10];
+        // For an ordered branch, equality satisfies <= but fails <.
+        miss_equal <= equality_branch ? !expect_eq : equal_counts != expect_order;
+        miss_less <= equality_branch ? expect_eq : !expect_order;
+        miss_greater <= equality_branch ? expect_eq : expect_order;
         late_unsigned <= x_insn[12];
-        late_equality <= x_insn[12:11] == 3;
-        late_inclusive <= equal_counts;
         late_pc <= x_pred ? fall_through : x_target;
     end
 
