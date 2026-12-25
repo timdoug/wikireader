@@ -410,7 +410,8 @@ module c33_core #(
                         ((other[15:8] == 8'h26 && other[7:4] != primary[7:4]) ||
                          other[15:10] == 6'b0110_01);
     wire other_wait;
-    wire d_second = DUAL_ALU && ext_mode && WIDE_FETCH && !d_slot && d_ext_count == 0 &&
+    wire overlap_compare;
+    wire d_second = !overlap_compare && DUAL_ALU && ext_mode && WIDE_FETCH && !d_slot && d_ext_count == 0 &&
                     (q_two[0] || q_two[1]) && (second_alu(other) || short_shift) && !other_wait &&
                     ((first_alu(primary) && (separate || index_add || logic_byte)) || d_fold || reverse_step);
     // An EXT following an ordinary instruction can issue
@@ -1542,7 +1543,7 @@ module c33_core #(
 
     // The address of a step's transfer is a registered base choice plus a
     // registered offset, both set when the step is entered.
-    reg [1:0] ag_base;
+    (* max_fanout = 8 *) reg [1:0] ag_base;
     reg [31:0] ag_base_value;
     always @* begin
         case (ag_base)
@@ -1846,10 +1847,9 @@ module c33_core #(
     // CMP writes only flags. Take either or both operands directly
     // from the load, with the same extension as a register read.
     // Exclude extended register forms with a different left input.
-    wire overlap_compare = PAIR_COMPARE && ext_mode && WIDE_FETCH && depends_on_load &&
+    assign overlap_compare = PAIR_COMPARE && ext_mode && WIDE_FETCH && depends_on_load &&
                            !d_slot && xs == X_RUN && x_cls == C_MEM &&
-                           d_ext_count == 0 && compare_op(primary) &&
-                           (other[15:13] == 0 || !(q_two[0] || q_two[1]));
+                           d_ext_count == 0 && compare_op(primary);
 `ifdef VERILATOR
     always @(posedge clk)
         if (!reset && d_valid && overlap_compare && (!d_op[OP_CMP] || d_lhs_b || d_second))
@@ -1983,9 +1983,10 @@ module c33_core #(
             prev_valid <= lookup_valid && !a_target;
             prev_index <= lookup_index;
             prev_tag <= lookup_tag;
-            update <= !reset && prev_valid && d_act && (d_direct || cross_branch) && accept_early;
+            update <= !reset && prev_valid && ((d_act && (d_direct || cross_branch) && accept_early) ||
+                     (a_target && !d_take && !take_exc && !x_redir));
             index_q <= prev_index;
-            entry_q <= {d_pred_taken, prev_tag, d_goal[31:1]};
+            entry_q <= {d_take, prev_tag, d_goal[31:1]};
             if (update) begin
                 tags[index_q] <= entry_q[40:31];
                 destinations[index_q] <= entry_q[30:0];
@@ -2023,13 +2024,19 @@ module c33_core #(
     // the instruction TLB. On a fused compare use the same hint as
     // for a correct prediction. Recovery across pages can retry with
     // the exact index, just as for a short predicted branch.
-    wire hint_redirect = x_go && transfer && !x_cmp && !x_redir_done &&
-                         (!needs_slot || q_valid[0]) && (!x_direct || condition_met != x_pred);
+    // Predict using registered flags. A comparison forwarded from
+    // a load can change the decision, in which case the instruction
+    // TLB checks the full VPN and may retry on the new page.
+    wire flag_taken = x_insn[12:11] == 3 ? x_insn[10] || (psr_q[Z] ^ x_insn[9]) :
+                      x_insn[12:11] == 0 || flag_order == x_insn[10];
+    wire hint_redirect = x_valid && xs == X_RUN && transfer && !x_cmp && !x_redir_done &&
+                         (!needs_slot || q_valid[0]) && (!x_direct || flag_taken != x_pred);
     // Prefer the in-flight target's page to an estimate from a
     // prefix. Decode still verifies the full target address.
     // Load-dependent branches also use the predicted page until
     // recovery. A late comparison mustn't drive the TLB read port.
-    assign i_hint = slot_prefix_select ? x_pc[15:12] : jump_redir ? tmp_pc[15:12] :
+    wire hint_slot = x_valid && xs == X_RUN && x_slot && x_op[OP_EXT] && !x_redir_done;
+    assign i_hint = hint_slot ? x_pc[15:12] : jump_redir ? tmp_pc[15:12] :
                     hint_redirect ? run_page : hint_return ? ras_value[15:12] :
                     a_target ? pc_a[15:12] : hint_branch ? prefix_page :
                     early_try ? early_addr[15:12] : pc_n[15:12];

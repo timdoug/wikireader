@@ -252,7 +252,8 @@ module c33_mmu #(
     (* keep = "true" *) wire u_upper = &same_high;
     (* keep = "true" *) wire u_lower = u_mega || &same_low;
     (* keep = "true" *) wire u_allowed = u_valid && d_check == 0;
-    assign d_busy = walking || m_d_busy || (d_translate && !(u_allowed && u_upper && u_lower));
+    (* keep = "true" *) wire blocked = walking || m_d_busy || (d_translate && !u_allowed);
+    assign d_busy = blocked || (d_translate && !(u_upper && u_lower));
 `ifdef VERILATOR
     always @(posedge clk)
         if (!reset && d_busy != (!d_xlat_ok || walking || m_d_busy))

@@ -453,8 +453,9 @@ module kv260_c33_linux #(
     reg [1:0] io_size, ram_byte;
     wire [31:0] io_rdata, b_word;
     wire io_selected = io_addr[31:16] == 16'h0030;
-    assign d_rdata = ram_ready ? b_word >> {ram_byte, 3'b0} : io_ready ? io_data :
-                     fwd_load_ready ? fwd_rdata : ext_d_rdata;
+    (* keep = "true" *) wire [31:0] slow_data = ram_ready ? b_word >> {ram_byte, 3'b0} :
+                                              io_ready ? io_data : fwd_rdata;
+    assign d_rdata = ram_ready || io_ready || fwd_load_ready ? slow_data : ext_d_rdata;
     wire fwd_done;
     wire [31:0] fwd_result;
     always @(posedge clk) begin

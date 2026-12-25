@@ -473,9 +473,13 @@ module primer_ddr3_cache #(
                                        copy_data[8*lane +: 8] : rotated[8*lane +: 8];
         end
     end endgenerate
-    wire [31:0] b_word = bypass_load ? load_data[{b_addr[3:2], 5'b0} +: 32] :
-                                      b_line_data[{b_addr[3:2], 5'b0} +: 32];
-    assign d_rdata = b_word >> {b_addr[1:0], 3'b0};
+    // Select the word locally at the RAMs. Combining the full
+    // line with the refill first adds a mux to all 128 bits on
+    // the load-to-use path and shares its routing with the window.
+    (* keep = "true" *) wire [31:0] resident_word = b_line_data[{b_addr[3:2], 5'b0} +: 32];
+    (* keep = "true" *) wire [31:0] fast_word = resident_word >> {b_addr[1:0], 3'b0};
+    wire [31:0] fill_word = load_data[{b_addr[3:2], 5'b0} +: 32] >> {b_addr[1:0], 3'b0};
+    assign d_rdata = bypass_load ? fill_word : fast_word;
     // A store writes its line on the edge after the lookup. Only
     // a copy, a returning fill or separate data RAMs can
     // provide a port for a concurrent load.
