@@ -1060,6 +1060,80 @@ static void test_copy_unaligned(void)
 	munmap(p, 4 * PAGE);
 }
 
+static const unsigned char *copy565(unsigned char *dst, const unsigned char *src)
+{
+	register const unsigned char *base __asm__("r10") = src;
+	register unsigned long delta __asm__("r6") = (unsigned long)dst - (unsigned long)src;
+
+	__asm__ volatile (".short 0x02a6" : "+r" (base) : "r" (delta) : "memory");
+	return base;
+}
+
+static int copy565_fault(unsigned char *dst, const unsigned char *src)
+{
+	signals = 0;
+	int sig = sigsetjmp(recover, 1);
+	if (!sig)
+		copy565(dst, src);
+	return sig;
+}
+
+static void test_copy565(void)
+{
+	if (!(getauxval(AT_HWCAP) & 512))
+		return;
+
+	unsigned char *p = map(4 * PAGE, PROT_READ | PROT_WRITE);
+	unsigned char *src = p + PAGE - 16;
+	unsigned char *dst = p + 3 * PAGE - 16;
+	uint32_t pixels[8];
+	uint16_t want[8];
+
+	catch(SIGBUS);
+	catch(SIGSEGV);
+	mprotect(dst + 16, PAGE, PROT_NONE);
+	dst[-1] = 0x55;
+	for (unsigned i = 0; i < 8; ++i) {
+		uint32_t v = 0x13579bdf + i * 0x31415927u;
+		pixels[i] = v;
+		want[i] = ((v >> 19) & 31) << 11 | ((v >> 10) & 63) << 5 | ((v >> 3) & 31);
+	}
+	memcpy(src, pixels, 32);
+	check("copy565.w snapshots the second line before writing it",
+	      copy565(src + 16, src) == src + 32 && !memcmp(src + 16, want, 16));
+	memcpy(src, pixels, 32);
+	memset(dst, 0, 16);
+	mprotect(src + 16, PAGE, PROT_NONE);
+	check("copy565.w checks both alignments before reading the source",
+	      copy565_fault(dst, src + 4) == SIGBUS && sig_code == BUS_ADRALN &&
+	      copy565_fault(dst - 2, src) == SIGBUS && sig_code == BUS_ADRALN);
+	check("copy565.w faults on the second line without a partial store",
+	      copy565_fault(dst, src) == SIGSEGV && signals == 1 && sig_code == SEGV_ACCERR &&
+	      sig_addr == (unsigned long)(src + 16) && insn_at(sig_pc, 0x02a6, 0xffff) &&
+	      sig_r[10] == (unsigned long)src && !memcmp(dst, (char[16]){0}, 16));
+
+	signals = 0;
+	fix_page = src + 16;
+	fix_on_signal = 1;
+	const unsigned char *end = copy565(dst, src);
+	fix_on_signal = 0;
+	check("copy565.w restarts after a second-line read fault",
+	      signals == 1 && sig_addr == (unsigned long)(src + 16) &&
+	      end == src + 32 && !memcmp(dst, want, 16) && dst[-1] == 0x55);
+
+	memset(dst, 0, 16);
+	mprotect(p + 2 * PAGE, PAGE, PROT_READ);
+	signals = 0;
+	fix_page = p + 2 * PAGE;
+	fix_on_signal = 1;
+	end = copy565(dst, src);
+	fix_on_signal = 0;
+	check("copy565.w restarts after a destination write fault",
+	      signals == 1 && sig_addr == (unsigned long)dst && sig_r[10] == (unsigned long)src &&
+	      end == src + 32 && !memcmp(dst, want, 16) && dst[-1] == 0x55);
+	munmap(p, 4 * PAGE);
+}
+
 int main(int argc, char **argv)
 {
 	const char *scratch = argc > 1 ? argv[1] : "/tmp/mmutest.dat";
@@ -1089,6 +1163,7 @@ int main(int argc, char **argv)
 	test_fill();
 	test_copy_line();
 	test_copy_unaligned();
+	test_copy565();
 	test_tls();
 	test_sigreturn_psr();
 	test_ptrace_psr();

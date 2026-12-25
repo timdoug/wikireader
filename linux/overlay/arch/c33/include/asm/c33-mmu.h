@@ -34,6 +34,7 @@
 #define C33_CPUID_BINARY32	(1 << 22)
 #define C33_CPUID_PACK565	(1 << 23)
 #define C33_CPUID_CRC32		(1 << 24)
+#define C33_CPUID_COPY565	(1 << 25)
 
 /* FSR: the cause, the kind of access and the mode it came from. */
 #define C33_FSR_CAUSE(fsr)	((fsr) & 0xf)

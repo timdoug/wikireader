@@ -209,14 +209,20 @@ module primer_ddr3_cache #(
                                        FAST_FILL || b_relook ? b_addr[INDEX_BITS+3:4] : d_addr[INDEX_BITS+3:4];
     // Rotate by words when saving the source and by bytes at the
     // store. Both source fragments use the first address's word index.
-    reg [127:0] copy_data;
+    reg [127:0] copy_data, spare;
+    reg copy_pack;
+    function automatic [63:0] pack565(input [127:0] pixels);
+        for (int k = 0; k < 4; k++)
+            pack565[16*k +: 16] = {pixels[32*k+19 +: 5], pixels[32*k+10 +: 6], pixels[32*k+3 +: 5]};
+    endfunction
     reg [3:0] copy_offset;
     wire [1:0] copy_word = b_copy ? copy_offset[3:2] : b_addr[3:2];
     wire [127:0] rotated = 128'({window_result, window_result} >> {copy_word, 5'b0});
     wire [127:0] copy_aligned = 128'({copy_data, copy_data} >> {copy_offset[1:0], 3'b0});
     wire [3:0] store_lanes = (b_size == 0 ? 4'b0001 : b_size == 1 ? 4'b0011 : 4'b1111) << b_addr[1:0];
     wire [31:0] store_word = b_wdata << {b_addr[1:0], 3'b0};
-    wire [127:0] store_data = b_window ? window_data : b_copy ? copy_aligned : {4{store_word}};
+    wire [127:0] copy_result = SPLIT && copy_pack ? {pack565(copy_data), pack565(spare)} : copy_aligned;
+    wire [127:0] store_data = b_window ? window_data : b_copy ? copy_result : {4{store_word}};
     // Enable all four banks for a saved line or a repeated word.
     wire [15:0] byte_enable = b_window ? window_lanes : b_size == 3 ? 16'hffff :
                               {12'b0, store_lanes} << {b_addr[3:2], 2'b0};
@@ -451,16 +457,21 @@ module primer_ddr3_cache #(
     wire bypass_load = load_forward || quick_line;
     assign window_result = bypass_load ? load_data : b_line_data;
     wire capture_copy = (load_done || load_forward) && b_size == 3 && !b_window;
+    // Only copy565.w merges a second line after an aligned first
+    // read. At offset zero every lane shifts into spare, leaving
+    // the second line in copy_data. Keep both across window traffic.
     always @(posedge cpu_clk)
-        if (capture_copy && !b_copy)
-            copy_offset <= b_addr[3:0];
+        if (capture_copy) begin
+            copy_pack <= b_copy && copy_offset == 0;
+            if (!b_copy)
+                copy_offset <= b_addr[3:0];
+        end
 
     // The tail address ends one byte before the original offset.
     // A merge at the original offset brings a new head instead.
     // Save the unused bytes of both lines, so a following read can
     // continue in either direction. A window read leaves them intact.
     wire new_head = SPLIT && b_addr[3:0] == copy_offset;
-    reg [127:0] spare;
     generate for (genvar lane = 0; lane < 16; lane = lane + 1) begin : save_byte
         wire [3:0] original = lane[3:0] + {copy_offset[3:2], 2'b0};
         wire reuse_byte = b_copy && ((original < copy_offset) == new_head);

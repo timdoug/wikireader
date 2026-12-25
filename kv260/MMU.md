@@ -681,8 +681,7 @@ slot. It preserves PSR, AHR, ALR and the load-linked reservation. An
 ### 8.10 CRC-32 over one word
 
 Bit 24 of `%cpuid` advertises `crc32.w`. Linux exposes it as bit 8
-of `AT_HWCAP` (`HWCAP_C33_CRC32`). Core zero with all nine optional
-features reads `0x01ff0000`.
+of `AT_HWCAP` (`HWCAP_C33_CRC32`).
 
 `crc32.w %rd,%rs` encodes as `0x0100 | rs << 4 | rd`. The source is
 `%r14` or `%r15`. Any general register can hold the running CRC.
@@ -703,6 +702,37 @@ leaves `0x651f2550` in the destination, giving checksum `0x9ae0daaf`.
 Aliased operands give zero. The instruction runs in either privilege
 mode, can occupy a delay slot and preserves PSR, AHR, ALR and the
 reservation. An `ext` prefix raises the undefined instruction exception.
+
+### 8.11 Copying eight pixels to RGB565
+
+Bit 25 of `%cpuid` advertises `copy565.w`. Linux exposes it as bit 9
+of `AT_HWCAP` (`HWCAP_C33_COPY565`). Core zero with all ten optional
+features reads `0x03ff0000`.
+
+| Instruction | Encoding | Operation |
+| --- | --- | --- |
+| `copy565.w [%rb]+,%rd` | `0x0200 \| rb << 4 \| rd` | Read eight 32-bit colors at the old `%rb`, store eight 16-bit colors at the old `%rb + %rd`, then add 32 to `%rb` |
+
+The base is `%r10` or `%r11`. Any general register can hold the byte
+displacement, including the base itself. Addition wraps modulo 2³².
+For each input word, bits 23–19, 15–10 and 7–3 become bits 15–11,
+10–5 and 4–0 of the corresponding output halfword. This matches
+`pack565` for four pairs in memory order. Alpha doesn't affect the
+result. Matching BGR layouts work the same way.
+
+Both addresses must be 16-byte aligned. The first input line can be
+the last line of a page. Check alignment first (vector 6), then load
+access at `%rb` and `%rb + 16` in that order, then store access at
+`%rb + %rd`. Each fault reports the failing address and leaves both
+the base and destination unchanged. Use ordinary RAM. All eight reads
+precede the first write, even for overlapping physical ranges. The
+transfer isn't atomic.
+
+The instruction works in either mode and in a delay slot. It preserves
+PSR, AHR, ALR and the reservation. An `ext` prefix raises the undefined
+instruction exception. For consecutive groups, subtract 16 from the
+displacement after each instruction. The source advances by 32 bytes
+while the next output starts 16 bytes after the last one.
 
 ## 9. Software
 

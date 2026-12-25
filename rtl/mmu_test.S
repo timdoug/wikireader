@@ -688,6 +688,78 @@ u_data:
 	sub	%r6,%r10
 	.short	0x03a6,0x03a6
 
+	/* copy565.w snapshots both source lines. Check postincrement,
+	   overlapping outputs and a normal copy immediately afterwards. */
+	xld.w	%r4,UVA(PG_DATA)+0xc00
+	xld.w	%r5,0x12345678
+	xld.w	%r8,0x5a3b1d2f
+	.rept	24
+	ld.w	[%r4]+,%r5
+	add	%r5,%r8
+	.endr
+	xld.w	%r10,0x81000000+UPA(PG_DATA)+0xc00
+	xld.w	%r6,0x100
+	.short	0x02a6
+	sub	%r6,16
+	.short	0x02a6
+	ld.w	%r6,16
+	jp.d	1f
+	.short	0x02a6
+1:	ld.w	%r8,[%r10]
+	.short	0xbfa6
+	xld.w	%r11,UVA(PG_DATA)+0xc00
+	ld.w	%r6,0
+	.short	0x02b6
+	ld.w	%r6,16
+	.short	0x02b6
+	xld.w	%r11,0x81000000+UPA(PG_DATA)+0xc00
+	ld.w	%r6,0
+	.short	0x02b6
+	xld.w	%r6,UVA(PG_DATA)+0xd20
+	sub	%r6,%r11
+	.short	0x02b6
+	xld.w	%r10,UVA(PG_DATA)+0xc00
+	xld.w	%r6,0x81000000+UPA(PG_DATA)+0xd30
+	sub	%r6,%r10
+	.short	0x02a6
+	/* The displacement may come from the postincrement register. */
+	xld.w	%r10,UVA(PG_DATA)+0xc00
+	.short	0x02aa
+
+	/* Two translations, including a change of bus width and
+	   noncontiguous physical pages. */
+	.irp	base,0xff0,0x1ff0
+	xld.w	%r10,UVA(PG_MIXED)+\base
+	ld.w	%r6,%r10
+	xld.w	%r5,0xaa2255cc
+	.short	0xbf65
+	xld.w	%r5,0x771144bb
+	.short	0xbf65
+	xld.w	%r6,0x81000000+UPA(PG_DATA)+0xd40
+	sub	%r6,%r10
+	.short	0x02a6
+	.endr
+
+	/* Source and destination alignment, then missing first or
+	   second input page and a read-only destination. */
+	xld.w	%r10,UVA(PG_DATA)+4
+	xld.w	%r6,-4
+	.short	0x02a6
+	xld.w	%r10,UVA(PG_DATA)
+	ld.w	%r6,2
+	.short	0x02a6
+	xld.w	%r10,UVA(PG_HOLE)
+	ld.w	%r6,0
+	.short	0x02a6
+	xld.w	%r10,UVA(PG_STACK2)+0xff0
+	xld.w	%r6,UVA(PG_DATA)+0xd60
+	sub	%r6,%r10
+	.short	0x02a6
+	xld.w	%r10,0x81000000+UPA(PG_DATA)+0xc00
+	xld.w	%r6,UVA(PG_RO)
+	sub	%r6,%r10
+	.short	0x02a6
+
 	/* Subtract the reverse stride from the updated source. Check
 	   aliasing, both alignments, flags, byte fallback and faults. */
 	xld.w	%r10,0x81000000+UPA(PG_DATA)+0xc3f

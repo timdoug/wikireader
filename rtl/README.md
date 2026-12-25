@@ -209,6 +209,12 @@ division, binary32 and CRC instructions. `blend565` uses twelve 8-bit
 products to blend two pixels in three execute cycles. `addsat.b` adds
 four mask bytes in two cycles. `pack565` uses the fourth selection on
 the alignment unit to truncate two 32-bit colors in one execute cycle.
+`copy565.w` converts eight colors directly between memory ranges.
+An aligned source read followed by a second aligned `d_copy` read
+leaves the two lines in the split L1's existing copy registers. The
+store selects the RGB bits from those registers. On word ports the
+core checks both source lines and the destination, then buffers the
+eight converted halfwords before issuing any stores.
 `crc32.w` folds four bytes into a gzip CRC in two execute cycles. It
 uses parallel XOR trees between the arithmetic unit's registers.
 `divremu.w` aligns the divisor by the highest set bits and tests one

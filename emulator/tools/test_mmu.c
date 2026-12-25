@@ -605,7 +605,7 @@ static void test_align(void)
 	setup(true);
 	put16(KCODE, LD_R_SREG(1, SR_CPUID));
 	step(1);
-	check("CPUID reports all nine extensions and core 0", c.r[1], 511u << 16);
+	check("CPUID reports all ten extensions and core 0", c.r[1], 1023u << 16);
 
 	/* Include aliased operands, both ends of the register file and
 	 * nonzero flags. Use bytes as a reference, independent of shifts. */
@@ -745,6 +745,54 @@ static void test_copy(void)
 	put16(UPA(PG_CODE) + 2, 0xbfa6);
 	step(2);
 	check("prefixed copy.w is undefined", c.pc, handler(3));
+}
+
+static void test_copy565(void)
+{
+	const uint32_t va = UVA(PG_STACK2) - 16, tail = UPA(0x10);
+	unsigned mismatches = 0;
+
+	printf("\nRGB565 line copies\n");
+	for (unsigned base = 10; base <= 11; ++base)
+		for (unsigned delta = 0; delta < 16; ++delta) {
+			uint32_t dst = delta == base ? (va + va) & 0x3fffff : UPA(PG_STACK);
+
+			user_insn(0x0200 | (base << 4) | delta);
+			map_user(L2_1, PG_STACK2, tail, URW);
+			put32(ROOT1 + 0x200 * 4, pte(0, URW));
+			c.r[delta] = UVA(PG_STACK) - va;
+			c.r[base] = va;
+			c.sr[SR_PSR] |= PSR_N | PSR_Z | PSR_C | PSR_V;
+			uint32_t displacement = c.r[delta], psr = c.sr[SR_PSR];
+			put32(dst - 4, 0x31415926);
+			put32(dst + 16, 0x27182818);
+			for (unsigned i = 0; i < 8; i++) {
+				uint32_t rgb = i * 0x2021;
+				uint32_t pixel = ((rgb & 0xf800) << 8) | ((rgb & 0x7e0) << 5) |
+						 ((rgb & 31) << 3) | 0xff070307;
+				put32((i < 4 ? UPA(PG_DATA) + 0xff0 : tail) + 4 * (i % 4), pixel);
+			}
+			step(1);
+			if (c.r[base] != va + 32 || c.sr[SR_PSR] != psr ||
+			    c.pc != UVA(PG_CODE) + 2 || (delta != base && c.r[delta] != displacement) ||
+			    get32(dst - 4) != 0x31415926 || get32(dst + 16) != 0x27182818)
+				++mismatches;
+			for (unsigned i = 0; i < 4; i++)
+				if (get32(dst + 4*i) != (2*i * 0x2021 | ((2*i + 1) * 0x2021 << 16)))
+					++mismatches;
+		}
+	check("all 32 copy565.w encodings across disjoint pages", mismatches, 0);
+	user_insn(0x02a6);
+	c.r[10] = UVA(PG_HOLE) - 16;
+	c.r[6] = UVA(PG_RO) - c.r[10];
+	step(1);
+	expect_fault("copy565.w second load before store", UVA(PG_HOLE),
+		     C33_FAULT_LEAF_INVALID, 1, UVA(PG_CODE));
+	check("copy565.w fault preserves base", c.r[10], UVA(PG_HOLE) - 16);
+	user_insn(0xc000);
+	put16(UPA(PG_CODE) + 2, 0x02b6);
+	step(2);
+	check("prefixed copy565.w is undefined", c.pc, handler(3));
 }
 
 static void test_copy_unaligned(void)
@@ -998,6 +1046,7 @@ int main(void)
 	test_fill();
 	test_copy();
 	test_copy_unaligned();
+	test_copy565();
 	test_pixels();
 	test_divrem();
 	test_pack565();

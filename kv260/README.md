@@ -447,7 +447,8 @@ BogoMIPS        : 120.00
 ```
 
 With the optional word CRC instruction, the kernel also lists `crc32`
-and sets `HWCAP_C33_CRC32` in `AT_HWCAP`.
+and sets `HWCAP_C33_CRC32` in `AT_HWCAP`. A core with the eight-pixel
+conversion instruction adds `copy565` and `HWCAP_C33_COPY565`.
 
 `clock` is the nominal core rate. The ARM daemon and Verilator read
 register `0x0048` and fill in `/cpus/cpu@0/clock-frequency` in the guest

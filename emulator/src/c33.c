@@ -812,6 +812,32 @@ static bool ext_insn(struct c33 *c, uint16_t insn)
 			c->r[ry] = va + 16;
 		return true;
 	}
+	if ((insn & 0xffe0u) == 0x02a0u) {      /* copy565.w [%ry]+,%rx */
+		uint32_t dst = c->r[ry] + c->r[rx];
+		uint32_t source[2], words[4] = {0};
+
+		va = c->r[ry];
+		/* A page boundary may separate the two source lines. Both
+		 * translations precede the store, even for in-place packing. */
+		if (misaligned(c, va, 16) || misaligned(c, dst, 16) ||
+		    !mmu_access(c, va, ACC_LOAD, source) ||
+		    !mmu_access(c, va + 16, ACC_LOAD, source + 1) ||
+		    !mmu_access(c, dst, ACC_STORE, &pa))
+			return true;
+		c->mmu_bypass = true;
+		for (unsigned i = 0; i < 8; i++) {
+			uint32_t p = rd(c, source[i / 4] + (i % 4) * 4, 4);
+			uint32_t rgb = ((p >> 8) & 0xf800) | ((p >> 5) & 0x7e0) | ((p >> 3) & 31);
+
+			words[i / 2] |= rgb << (16 * (i % 2));
+		}
+		for (unsigned i = 0; i < 4; i++)
+			wr(c, pa + 4 * i, 4, words[i]);
+		c->mmu_bypass = false;
+		if (!c->unit_fault)
+			c->r[ry] = va + 32;
+		return true;
+	}
 	if ((insn & 0xffe0u) == 0xbfa0u || (insn & 0xffe0u) == 0x03a0u) {
 		/* copy.w and copyu.w: displacement from the original source.
 		 * For a split read the second translation uses the last byte.
@@ -1470,7 +1496,7 @@ static bool read_sreg(const struct c33 *c, unsigned reg, uint32_t *value)
 		case SR_CPUID:
 			*value = C33_CPUID_ALIGN | C33_CPUID_FILL | C33_CPUID_COPY | C33_CPUID_COPYU |
 				 C33_CPUID_PIXEL | C33_CPUID_DIVREM | C33_CPUID_BINARY32 |
-				 C33_CPUID_PACK565 | C33_CPUID_CRC32 |
+				 C33_CPUID_PACK565 | C33_CPUID_CRC32 | C33_CPUID_COPY565 |
 				 (c->sr[reg] & 0xffff);
 			return true;
 		case SR_USP:

@@ -12,5 +12,6 @@
 #define HWCAP_C33_BINARY32	(1U << 6)
 #define HWCAP_C33_PACK565	(1U << 7)
 #define HWCAP_C33_CRC32		(1U << 8)
+#define HWCAP_C33_COPY565	(1U << 9)
 
 #endif

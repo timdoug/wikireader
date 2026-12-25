@@ -370,11 +370,12 @@ int main(int argc, char **argv)
                     const uint32_t addr = top->m_d_addr;
                     const unsigned off = addr & 15;
                     const bool merge = top->m_d_copy;
-                    const bool reverse = merge && off == offset;
+                    const bool pack = merge && !offset && !off && !merged;
+                    const bool reverse = merge && !pack && off == offset;
                     if (!merge) {
                         offset = off;
                         std::memset(source + 16, 0, 16);
-                    } else if (!offset || (reverse ? !merged : off + 1 != offset)) {
+                    } else if (!pack && (!offset || (reverse ? !merged : off + 1 != offset))) {
                         std::fprintf(stderr, "invalid copy merge at %08x (offset %u)\n", addr, offset);
                         return 1;
                     } else if (merged) {
@@ -397,8 +398,16 @@ int main(int argc, char **argv)
                         source[16 * part + i] = ram_read(ram_r, addresses[part] + i, 1);
                     for (auto &v : line)
                         v = 0;
-                    for (unsigned i = 0; i < 16; ++i)
-                        line[i / 4] |= uint32_t(source[offset + i]) << (8 * (i % 4));
+                    if (pack) {
+                        for (unsigned i = 0; i < 8; ++i) {
+                            const uint8_t *p = source + 4 * i;
+                            unsigned pixel = ((p[2] >> 3) << 11) | ((p[1] >> 2) << 5) | (p[0] >> 3);
+                            line[i / 2] |= pixel << (16 * (i % 2));
+                        }
+                    } else {
+                        for (unsigned i = 0; i < 16; ++i)
+                            line[i / 4] |= uint32_t(source[offset + i]) << (8 * (i % 4));
+                    }
                     d_data = line[0];
                 }
             } else if (top->m_d_write)
