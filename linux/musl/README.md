@@ -131,6 +131,12 @@ MMU; many small blocks are allocated twice as fast. `bench/malloc-bench.c`
 measures these: build it with `c33-linux-musl-gcc -O2`, put it on the card
 with `ask-app.py --file MBENCH.BIN=...`, and run it from `/tmp`.
 
+Patch 0035 simplifies slot bounds checks and metadata writes. It skips
+offset rotation when the slot has room for only one placement. On the
+MMU target, patch 0036 uses `clz.w` to select a size class and `ctz.w`
+to locate a free slot when the kernel advertises `HWCAP_C33_ZCOUNT`.
+Older cores and the FDPIC target keep the software counts.
+
 Thread stacks have no guard area, and a contended
 spinlock yields, since its owner cannot run on this one core until it
 does.

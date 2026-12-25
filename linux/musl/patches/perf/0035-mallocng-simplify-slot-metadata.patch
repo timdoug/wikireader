@@ -1,0 +1,84 @@
+Subject: [PATCH] mallocng: skip offset rotation for exact-fit slots
+
+When slack is zero the mask in enframe always clears the offset.
+Keep the overflow check unconditional. Write the known slot index and
+the size bits together instead of storing and reading back the index.
+
+Test the validated offset against the slot with one unsigned range
+check. An offset below the start wraps to a value larger than any
+slot. The slot index is at most 31 and its size in units fits in a
+uint16_t, so the start and end fit in size_t.
+
+diff --git a/src/malloc/mallocng/meta.h b/src/malloc/mallocng/meta.h
+--- a/src/malloc/mallocng/meta.h
++++ b/src/malloc/mallocng/meta.h
+@@ -146,8 +146,9 @@
+ 	const struct meta_area *area = (void *)((uintptr_t)meta & -4096);
+ 	assert(area->check == ctx.secret);
+ 	if (meta->sizeclass < 48) {
+-		assert(offset >= size_classes[meta->sizeclass]*index);
+-		assert(offset < size_classes[meta->sizeclass]*(index+1));
++		size_t units = size_classes[meta->sizeclass];
++		// Offsets below the slot start wrap outside this interval.
++		assert(offset - units*index < units);
+ 	} else {
+ 		assert(meta->sizeclass == 63);
+ 	}
+@@ -182,7 +183,7 @@
+ 	}
+ }
+ 
+-static inline void set_size(unsigned char *p, unsigned char *end, size_t n)
++static inline void set_slot_size(unsigned char *p, unsigned char *end, size_t n, int idx)
+ {
+ 	int reserved = end-p-n;
+ 	if (reserved) end[-reserved] = 0;
+@@ -191,7 +192,12 @@
+ 		end[-5] = 0;
+ 		reserved = 5;
+ 	}
+-	p[-3] = (p[-3]&31) + (reserved<<5);
++	p[-3] = idx + (reserved<<5);
++}
++
++static inline void set_size(unsigned char *p, unsigned char *end, size_t n)
++{
++	set_slot_size(p, end, n, get_slot_index(p));
+ }
+ 
+ static inline void *enframe(struct meta *g, int idx, size_t n, int ctr)
+@@ -202,14 +208,17 @@
+ 	unsigned char *end = p+stride-IB;
+ 	// cycle offset within slot to increase interval to address
+ 	// reuse, facilitate trapping double-free.
+-	int off = (p[-3] ? *(uint16_t *)(p-2) + 1 : ctr) & 255;
++	int off = 0;
+ 	assert(!p[-4]);
+-	if (off > slack) {
+-		size_t m = slack;
+-		m |= m>>1; m |= m>>2; m |= m>>4;
+-		off &= m;
+-		if (off > slack) off -= slack+1;
+-		assert(off <= slack);
++	if (slack) {
++		off = (p[-3] ? *(uint16_t *)(p-2) + 1 : ctr) & 255;
++		if (off > slack) {
++			size_t m = slack;
++			m |= m>>1; m |= m>>2; m |= m>>4;
++			off &= m;
++			if (off > slack) off -= slack+1;
++			assert(off <= slack);
++		}
+ 	}
+ 	if (off) {
+ 		// store offset in unused header at offset zero
+@@ -222,8 +231,7 @@
+ 		p[-4] = 0;
+ 	}
+ 	*(uint16_t *)(p-2) = (size_t)(p-g->mem->storage)/UNIT;
+-	p[-3] = idx;
+-	set_size(p, end, n);
++	set_slot_size(p, end, n, idx);
+ 	return p;
+ }
+ 
