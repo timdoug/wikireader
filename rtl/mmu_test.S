@@ -722,6 +722,38 @@ u_data:
 	sub	%r10,%r7
 	ld.w	%r8,%psr
 
+	/* Reuse in reverse at every offset. Turn forward, then back.
+	   Step through a page boundary, an alias of the saved head
+	   and a subtract whose stride isn't one line. */
+	xld.w	%r7,32
+	.irp	off,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15
+	xld.w	%r10,0x81000000+UPA(PG_DATA)+0xc30+\off
+	xld.w	%r6,0x100-\off
+	.balign	4
+	.short	0x03a6
+	sub	%r10,%r7
+	.short	0x03a6
+	sub	%r10,32
+	.short	0x03a6,0x03a6
+	sub	%r10,%r7
+	.short	0x03a6
+	.endr
+	xld.w	%r11,0x81000000+UPA(PG_DATA)+0x1017
+	xld.w	%r6,-0x207
+	.balign	4
+	.rept	4
+	.short	0x03b6
+	sub	%r11,%r7
+	.endr
+	xld.w	%r11,0x81000000+UPA(PG_DATA)+0xc37
+	ld.w	%r6,-7
+	.balign	4
+	.short	0x03b6
+	sub	%r11,%r7
+	.short	0x03b6
+	sub	%r11,48
+	.short	0x03b6
+
 	/* Either source fragment can require the byte fallback. */
 	xld.w	%r4,UVA(PG_MIXED)+0xffc
 	xld.w	%r5,0xdeadcafe

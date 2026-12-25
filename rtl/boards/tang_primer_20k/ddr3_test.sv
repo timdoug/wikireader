@@ -176,15 +176,16 @@ module primer_ddr3_test #(parameter integer INDEX_BITS = 10, parameter SAME_CLOC
 
     // Data port
     reg p_write, p_copy, have_line = 0;
-    reg [127:0] saved_line, previous_line;
-    reg was_tail = 0;
-    reg [15:0] repeated_offsets = 0;
+    reg [127:0] saved_line, source_head, source_tail;
+    reg merged = 0;
+    reg [15:0] repeated_offsets = 0, reverse_offsets = 0;
     reg [3:0] saved_offset;
     reg [15:0] copied_offsets = 0;
     integer copied = 0;
     reg [24:0] p_addr;
     reg [1:0] p_size;
     reg [31:0] expected, mask, p_wdata;
+    wire reverse_merge = p_copy && p_addr[3:0] == saved_offset;
     integer seed = 1;
     reg prefetch_test;
 
@@ -211,14 +212,15 @@ module primer_ddr3_test #(parameter integer INDEX_BITS = 10, parameter SAME_CLOC
                 d_copy = 1;
                 offset = p_addr[3:0] - 1'b1;
             end
-            // Reuse the other bytes of this tail as the next head.
-            // Alternate such runs with stores that consume the result.
+            // Continue in either direction and sometimes reverse
+            // again. Alternate runs with stores of the result.
             if (EXTRA_READ_PORT && d_pending && !p_write && p_size == 3 && p_copy) begin
                 d_req = 1;
                 d_write = $urandom(seed) % 2 == 0;
                 d_size = 3;
                 d_copy = 1;
-                offset = d_write ? 0 : p_addr[3:0];
+                offset = d_write ? 0 : ($urandom(seed) % 2 ?
+                                         saved_offset : saved_offset - 1'b1);
             end
             // Request the adjacent line often enough to exercise
             // direct copy completions and their following stores.
@@ -280,22 +282,38 @@ module primer_ddr3_test #(parameter integer INDEX_BITS = 10, parameter SAME_CLOC
                                d_rdata, p_addr, p_size, expected, cycle);
                 end
                 if (p_size == 3) begin
-                    for (i = 0; i < 16; i = i + 1)
-                        previous_line[8*i +: 8] <= model[model_index({p_addr[24:4], 4'b0}) + i];
-                    was_tail <= p_copy;
-                    if (p_copy) begin
-                        if (was_tail)
+                    merged <= p_copy;
+                    // Model the two complete source lines separately.
+                    for (i = 0; i < 16; i = i + 1) begin
+                        if (reverse_merge)
+                            source_tail[8*i +: 8] <= source_head[8*i +: 8];
+                        else
+                            source_tail[8*i +: 8] <= model[model_index({p_addr[24:4], 4'b0}) + i];
+                        if (!p_copy || reverse_merge)
+                            source_head[8*i +: 8] <= model[model_index({p_addr[24:4], 4'b0}) + i];
+                        else
+                            source_head[8*i +: 8] <= source_tail[8*i +: 8];
+                    end
+                    if (!p_copy) begin
+                        saved_offset <= p_addr[3:0];
+                        for (i = 0; i < 16; i = i + 1)
+                            if (i + p_addr[3:0] < 16)
+                                saved_line[8*i +: 8] <= model[model_index(p_addr) + i];
+                    end else if (reverse_merge) begin
+                        reverse_offsets[saved_offset] <= 1;
+                        for (i = 0; i < 16; i = i + 1)
+                            if (i + saved_offset < 16)
+                                saved_line[8*i +: 8] <= model[model_index(p_addr) + i];
+                            else
+                                saved_line[8*i +: 8] <= source_head[8*(i + saved_offset - 16) +: 8];
+                    end else begin
+                        if (merged)
                             repeated_offsets[saved_offset] <= 1;
                         for (i = 0; i < 16; i = i + 1)
                             if (i + saved_offset >= 16)
                                 saved_line[8*i +: 8] <= model[model_index(p_addr) + i - 15];
                             else
-                                saved_line[8*i +: 8] <= previous_line[8*(i + saved_offset) +: 8];
-                    end else begin
-                        saved_offset <= p_addr[3:0];
-                        for (i = 0; i < 16; i = i + 1)
-                            if (i + p_addr[3:0] < 16)
-                                saved_line[8*i +: 8] <= model[model_index(p_addr) + i];
+                                saved_line[8*i +: 8] <= source_tail[8*(i + saved_offset) +: 8];
                     end
                     have_line <= p_copy || p_addr[3:0] == 0;
                 end
@@ -665,6 +683,8 @@ module primer_ddr3_test #(parameter integer INDEX_BITS = 10, parameter SAME_CLOC
             $display("Loads behind ordinary stores: %0d independent, %0d collisions", concurrent, conflicts);
             if (!concurrent || !conflicts)
                 $fatal(1, "Missed an overlapping load path");
+            if (reverse_offsets !== 16'hfffe)
+                $fatal(1, "Missing repeated head offsets in %h", reverse_offsets);
             if (repeated_offsets !== 16'hfffe)
                 $fatal(1, "Missing repeated tail offsets in %h", repeated_offsets);
         end

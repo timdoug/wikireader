@@ -350,20 +350,23 @@ module primer_ddr3_cache #(
         if (capture_copy && !b_copy)
             copy_offset <= b_addr[3:0];
 
-    // A second read supplies the bytes preceding the original
-    // offset. Retain its entire line as the next head on KV260.
-    // An intervening ARM window request never alters this buffer.
-    reg [127:0] last_source;
-    always @(posedge cpu_clk)
-        if (MIRROR && capture_copy)
-            last_source <= rotated;
-    genvar lane;
-    generate for (lane = 0; lane < 16; lane = lane + 1) begin : copy_lane
+    // The tail address ends one byte before the original offset.
+    // A merge at the original offset brings a new head instead.
+    // Save the unused bytes of both lines, so a following read can
+    // continue in either direction. A window read leaves them intact.
+    wire new_head = MIRROR && b_addr[3:0] == copy_offset;
+    reg [127:0] spare;
+    generate for (genvar lane = 0; lane < 16; lane = lane + 1) begin : save_byte
         wire [3:0] original = lane[3:0] + {copy_offset[3:2], 2'b0};
-        always @(posedge cpu_clk)
-            if (capture_copy && (MIRROR || !b_copy || original < copy_offset))
-                copy_data[8*lane +: 8] <= MIRROR && b_copy && original >= copy_offset ?
-                                         last_source[8*lane +: 8] : rotated[8*lane +: 8];
+        wire reuse_byte = b_copy && ((original < copy_offset) == new_head);
+        always @(posedge cpu_clk) begin
+            if (capture_copy && (MIRROR || !reuse_byte))
+                copy_data[8*lane +: 8] <= MIRROR && reuse_byte ?
+                                           spare[8*lane +: 8] : rotated[8*lane +: 8];
+            if (MIRROR && capture_copy)
+                spare[8*lane +: 8] <= b_copy && !reuse_byte ?
+                                       copy_data[8*lane +: 8] : rotated[8*lane +: 8];
+        end
     end endgenerate
     wire [31:0] b_word = bypass_load ? load_data[{b_addr[3:2], 5'b0} +: 32] :
                                       b_line_data[{b_addr[3:2], 5'b0} +: 32];

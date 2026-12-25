@@ -308,10 +308,10 @@ int main(int argc, char **argv)
     unsigned d_wait = 0;
     uint32_t d_data = 0;
     uint32_t line[4] = {};
-    unsigned head = 0, repeats = 0;
-    uint8_t previous_line[16] = {};
-    bool last_tail = false;
-    uint32_t last_source = 0;
+    unsigned offset = 0, repeats = 0, reversed = 0;
+    uint8_t source[32] = {};
+    uint32_t addresses[2] = {};
+    bool merged = false;
     uint16_t i_data = 0, i_upper = 0;
     uint64_t cycles = 0, retired = 0, stepped = 0;
     unsigned early_used = 0, early_stale = 0;
@@ -355,36 +355,40 @@ int main(int argc, char **argv)
                         ram_write(ram_r, top->m_d_addr + 4*i, 4,
                                   top->m_d_copy ? line[i] : top->m_d_wdata);
                 } else {
-                    const unsigned off = top->m_d_addr & 15;
-                    const bool tail = top->m_d_copy;
-                    if (!tail) {
-                        for (auto &v : line)
-                            v = 0;
-                        head = 16 - off;
-                    } else if (head + off != 15) {
-                        std::fprintf(stderr, "invalid tail at %08x (%u bytes saved)\n", top->m_d_addr, head);
+                    // Model a sliding two-line window independently
+                    // of the byte rotation and lane enables in the L1.
+                    const uint32_t addr = top->m_d_addr;
+                    const unsigned off = addr & 15;
+                    const bool merge = top->m_d_copy;
+                    const bool reverse = merge && off == offset;
+                    if (!merge) {
+                        offset = off;
+                        std::memset(source + 16, 0, 16);
+                    } else if (!offset || (reverse ? !merged : off + 1 != offset)) {
+                        std::fprintf(stderr, "invalid copy merge at %08x (offset %u)\n", addr, offset);
                         return 1;
-                    }
-                    if (tail && last_tail) {
-                        if (top->m_d_addr != last_source + 16 || (last_source & 4095) >= 4080) {
-                            std::fprintf(stderr, "invalid copy continuation at %08x after %08x\n",
-                                         top->m_d_addr, last_source);
+                    } else if (merged) {
+                        // Reuse is legal only for adjacent lines on one page.
+                        const unsigned keep = reverse ? 0 : 1;
+                        uint32_t old = addresses[keep];
+                        if (old != (addr & ~15u) + (reverse ? 16 : -16) || (addr ^ old) >> 12) {
+                            std::fprintf(stderr, "invalid copy continuation at %08x after %08x\n", addr, old);
                             return 1;
                         }
+                        std::memcpy(source + 16 * !keep, source + 16 * keep, 16);
+                        addresses[!keep] = old;
                         repeats++;
-                        for (auto &v : line)
-                            v = 0;
-                        for (unsigned i = 0; i < head; ++i)
-                            line[i / 4] |= uint32_t(previous_line[16 - head + i]) << (8 * (i % 4));
+                        reversed += reverse;
                     }
-                    last_tail = tail;
-                    last_source = top->m_d_addr;
+                    merged = merge;
+                    unsigned part = merge && !reverse;
+                    addresses[part] = addr & ~15u;
                     for (unsigned i = 0; i < 16; ++i)
-                        previous_line[i] = ram_read(ram_r, (last_source & ~15u) + i, 1);
-                    for (unsigned i = tail ? head : 0; i < (tail ? 16 : head); ++i) {
-                        uint32_t addr = (tail ? top->m_d_addr - 15 : top->m_d_addr) + i;
-                        line[i / 4] |= ram_read(ram_r, addr, 1) << (8 * (i % 4));
-                    }
+                        source[16 * part + i] = ram_read(ram_r, addresses[part] + i, 1);
+                    for (auto &v : line)
+                        v = 0;
+                    for (unsigned i = 0; i < 16; ++i)
+                        line[i / 4] |= uint32_t(source[offset + i]) << (8 * (i % 4));
                     d_data = line[0];
                 }
             } else if (top->m_d_write)
@@ -480,7 +484,7 @@ int main(int argc, char **argv)
     }
     print_log();
     if (repeats)
-        std::printf("reused %u source lines\n", repeats);
+        std::printf("reused %u source lines (%u backward)\n", repeats, reversed);
     if (early_used || early_stale)
         std::printf("early fetch: %u targets used, %u stale targets retried\n", early_used, early_stale);
     std::printf("%s: %llu retirements, %llu C steps, %llu cycles, final test %u, stall seed %u\n",

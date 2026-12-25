@@ -35,6 +35,8 @@ module c33_core #(
     // Physical 256 MiB regions supporting line transfers (d_size = 3).
     // A line read saves 16 bytes starting at the addressed line. If
     // unaligned, a second line read marked d_copy supplies the tail.
+    // In a chain, d_copy requests a merge with the preceding line.
+    // Its address selects either the next tail or the previous head.
     // A line write uses the saved bytes for d_copy and repeats d_wdata
     // otherwise. Other regions receive ordinary word or byte accesses.
     parameter [15:0] LINE_STORE_BANKS = 0
@@ -944,7 +946,7 @@ module c33_core #(
     wire [1:0] data_low = data_base[1:0] + (x_postinc ? 2'd0 : x_imm[1:0]);
     wire x_copy = x_size == 3 && !x_store;
     reg x_copyu;
-    reg x_reuse, tail_live;
+    reg x_reuse, x_reverse, source_live;
     wire copy_tail = x_copyu && |x_b[3:0] && !x_reuse;
     // A zero sum needs the opposite low nibble. At each bit the
     // required carry is the OR of all lower source bits. Compare
@@ -1040,7 +1042,7 @@ module c33_core #(
     wire split_line = x_size == 3 && !LINE_STORE_BANKS[d_paddr[31:28]];
     reg copy_line;
     wire wide_copy = copy_line && !split_line;
-    // On a line read d_copy marks the second part of a split source.
+    // On a line read d_copy requests a merge with a saved source.
     assign d_copy = xs == X_COPY_WRITE || xs == X_COPY_TAIL || x_reuse;
     // For a narrow port, check the entire range before writing the
     // first byte. Even through different virtual aliases, page offsets
@@ -1539,15 +1541,21 @@ module c33_core #(
     // same page offset could have overwritten it through an alias.
     // Never skip the first translation of a page-spanning source.
     // The ARM window holds d_busy, cancelling reuse on interference.
+    // For a byte offset k, a store to the tail has displacement
+    // 16-k modulo 4096, and a store to the head has -k. A paired
+    // subtract of 32 changes the net stride from +16 to -16.
     wire keep_tail = x_a[11:4] != 0 && x_b[11:4] != 8'hfe;
-    wire reuse = CHAIN_COPY && tail_live && xs == X_COPY_WRITE && !copy_bytes && !x_second &&
+    wire stride_back = y_insn[14] ? y_insn[9:4] == 32 : y_b == 32;
+    wire keep_head = stride_back && x_a[11:4] != 8'hff && x_b[11:4] != 0;
+    wire reuse = CHAIN_COPY && source_live && xs == X_COPY_WRITE && !copy_bytes &&
                  d_copyu_op && rs == first[7:4];
     always @(posedge clk) begin
         x_reuse <= !reset && d_advance && reuse;
+        x_reverse <= x_second;
         if (reset || d_advance || take_exc || d_busy)
-            tail_live <= 0;
+            source_live <= 0;
         else if (fire && ((xs == X_COPY_TAIL && wide_copy) || x_reuse))
-            tail_live <= keep_tail;
+            source_live <= x_second ? keep_head : keep_tail;
     end
 
     // Register file write ports. Execute writes results and base updates,
@@ -2536,7 +2544,7 @@ module c33_core #(
                 hint_offset <= d_offset[17:12] ^ {d_offset[22:20], d_offset[25:23]};
                 ag_access <= d_first_access;
                 ag_offset <= d_offset;
-                if (reuse)
+                if (reuse && !x_second)
                     ag_offset[3:0] <= 4'd15;
                 x_pc <= issue_pc;
                 x_pair <= d_pair || take_cmp || d_move;
@@ -2611,7 +2619,7 @@ module c33_core #(
     always @(posedge clk) begin
         if (!reset && x_reuse &&
             (!x_go || xs != X_RUN || !x_copyu || !x_copy || x_b[3:0] == 0 ||
-             x_b[11:4] == 8'hff || d_addr != x_b + 15))
+             x_b[11:4] == 8'hff || d_addr != (x_reverse ? x_b : x_b + 15)))
             $fatal(1, "invalid copy continuation at %08x", x_pc);
     end
 
