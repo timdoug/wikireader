@@ -2138,7 +2138,7 @@ in `l2_writes`.
 
 `conditional` counts resolved conditional branches and `mispredicted`
 counts wrong directions. `load_compare` counts compares that used a
-returning load. Of those, `load_branch` paired with an equality test
+returning load. Of those, `load_branch` paired with a conditional branch
 and `load_recover` corrected the predicted path. `return_overlap`
 counts returns that finished on the stack response and `return_recover`
 counts wrong return addresses among them.

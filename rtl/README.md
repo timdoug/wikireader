@@ -84,11 +84,14 @@ These include branches issued as part of a pair. A stalled branch
 can hide a fetch cycle, so use elapsed clocks to measure the gain.
 
 With `PAIR_COMPARE=1`, the extended wide-fetch core can issue a
-register or signed six-bit immediate `cmp` together with `jreq`, `jrne`,
-`jreq.d` or `jrne.d`. It tests equality alongside the subtract that updates
-all four arithmetic flags. The branch PC supplies the displacement
-base and history index. An interrupt before the pair resumes at the
-compare. Prefixes, delay slots and fetch faults prevent pairing.
+register or signed six-bit immediate `cmp` together with a conditional
+branch, including its delayed form. Equality can resolve alongside the
+subtract that updates all four arithmetic flags. Signed and unsigned
+order tests register the operands, follow the prediction for a cycle
+and check it with two parallel halfword comparisons. The branch PC
+supplies the displacement base and history index. An interrupt before
+the pair resumes at the compare. Prefixes, delay slots and fetch faults
+prevent pairing.
 
 The KV260 Linux build enables this option. Within one aligned fetch
 it can predict either direction. Across fetches, the upper halfword of

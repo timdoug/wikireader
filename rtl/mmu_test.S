@@ -161,6 +161,36 @@ pred_word:
 	.short	0x1e00 + (pred_new - pred_jump) / 2
 pred_done:
 
+	/* Fused ordered branches. Compare opposite signs across the
+	   signed overflow boundary, then test equal operands and a
+	   load-dependent branch with a slot that consumes the carry. */
+	xld.w	%r4,0x7fffffff
+	xld.w	%r5,0x80000000
+	xld.w	%r9,UPA(PG_DATA)
+	ld.w	[%r9],%r5
+	ld.w	%r8,1
+	.irp	test,jrlt,jrge,jrle,jrgt,jrult,jruge,jrule,jrugt
+	.balign	4
+	cmp	%r4,%r5
+	\test	1f
+	add	%r8,1
+1:	ld.w	%r10,%psr
+	.balign	4
+	nop
+	cmp	%r4,%r4
+	\test	1f
+	add	%r8,2
+1:	ld.w	%r10,%psr
+	.balign	4
+	nop
+	ld.w	%r6,[%r9]
+	cmp	%r4,%r6
+	\test\().d 1f
+	adc	%r8,%r8
+	add	%r8,3
+1:	ld.w	%r10,%psr
+	.endr
+
 	/* Values the address-space tests read. */
 	set	UPA(PG_DATA), 0x11111111
 	set	UPA(PG_DATA4), 0x44444444

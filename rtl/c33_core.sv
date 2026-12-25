@@ -14,7 +14,7 @@ module c33_core #(
     parameter BRANCH_HISTORY = 0,
     // Request the predicted target one cycle ahead of decode.
     parameter EARLY_TARGET = 0,
-    // Pair equality branches with their compare, and overlap a
+    // Pair conditional branches with their compare, and overlap a
     // dependent compare with a load on the extended core.
     parameter PAIR_COMPARE = 0,
     // Pair a direct branch or call with its immediate prefix.
@@ -199,16 +199,25 @@ module c33_core #(
 
     // Architectural state. The full-system simulator reads it and supplies
     // the stack left by its model of the mask-ROM handoff.
-    // A compare that consumes a load can execute alongside the
-    // returning data. Register its operands rather than putting a
-    // subtract on the end of the memory path. Supply its flags on
-    // the next cycle, even when the younger instruction stalls.
-    reg late_cmp, late_branch, late_slot, late_ne, late_pred;
+    // Register both operands of a load-dependent compare or a compare
+    // paired with an ordered branch. Supply flags on the next cycle,
+    // even when the younger instruction stalls. Check a predicted
+    // branch in parallel so the full subtract stays off the fetch path.
+    reg late_cmp, late_branch, late_slot;
     reg [31:0] late_a, late_b, late_pc;
     wire [32:0] late_diff = {1'b0, late_a} - {1'b0, late_b};
     wire late_overflow = (late_a[31] ^ late_b[31]) && (late_a[31] ^ late_diff[31]);
     wire late_eq = late_a == late_b;
-    wire late_miss = late_branch && ((late_eq ^ late_ne) != late_pred);
+    wire low_less = late_a[15:0] < late_b[15:0];
+    wire high_less = late_a[30:16] < late_b[30:16];
+    wire same_high = late_a[30:16] == late_b[30:16];
+    reg late_unsigned, late_equality, late_inclusive;
+    reg expect_eq, expect_order;
+    wire fused_less = late_a[31] != late_b[31] ? late_a[31] ^ late_unsigned :
+                      same_high ? low_less : high_less;
+    wire fused_order = fused_less || (late_inclusive && late_eq);
+    wire late_miss = (late_branch && late_equality && late_eq != expect_eq) ||
+                     (late_branch && !late_equality && fused_order != expect_order);
     wire [3:0] late_flags = {late_diff[32], late_overflow, late_eq, late_diff[31]};
     reg [31:0] psr_q;
     wire [31:0] psr /* verilator public_flat_rd */ =
@@ -961,12 +970,8 @@ module c33_core #(
     wire signed [42:0] mul_partial = mul_lhs * mul_chunk;
     wire [63:0] mul_result = ITERATIVE_MULTIPLY ? mul_acc : mul_q;
 
-    // A compare forwarded from a load produces full flags in
-    // parallel with branch resolution. Compare the two halves
-    // independently to keep its 33-bit subtractor off the fetch path.
-    wire low_less = late_a[15:0] < late_b[15:0];
-    wire high_less = late_a[30:16] < late_b[30:16];
-    wire same_high = late_a[30:16] == late_b[30:16];
+    // An unpaired branch can also use the pending compare. Decode
+    // signedness and the condition from this instruction in that case.
     wire late_less = late_a[31] != late_b[31] ? late_a[31] ^ x_insn[12] :
                      same_high ? low_less : high_less;
     wire flag_less = x_insn[12] ? psr_q[C] : psr_q[N] ^ psr_q[V];
@@ -1920,9 +1925,9 @@ module c33_core #(
     wire load_use = depends_on_load && !overlap_compare;
     always @(posedge clk) begin
         if (d_advance) begin
-            x_late <= overlap_compare;
-            x_from_a <= rd == d_indices[3:0];
-            x_from_b <= rd == d_indices[7:4] && reads_rs;
+            x_late <= overlap_compare || (take_cmp && issue_insn[12:11] != 3);
+            x_from_a <= overlap_compare && rd == d_indices[3:0];
+            x_from_b <= overlap_compare && rd == d_indices[7:4] && reads_rs;
         end
         late_cmp <= !reset && run_fire && x_late;
         late_branch <= !reset && run_fire && x_late && x_cmp;
@@ -1930,8 +1935,13 @@ module c33_core #(
         late_b <= x_from_b ? m_data : alu_rhs;
         check_return <= !reset && fire && overlap_return;
         late_slot <= xs == X_JUMP ? jump_keep : delayed;
-        late_ne <= x_insn[9];
-        late_pred <= x_pred;
+        // Convert the prediction to the expected comparator output.
+        // The ordered comparator tests < or <= depending on the opcode.
+        expect_eq <= x_pred ^ x_insn[9];
+        expect_order <= x_pred ^ !x_insn[10];
+        late_unsigned <= x_insn[12];
+        late_equality <= x_insn[12:11] == 3;
+        late_inclusive <= equal_counts;
         late_pc <= x_pred ? fall_through : x_target;
     end
 
@@ -2131,8 +2141,11 @@ module c33_core #(
         simple_slot = word[15:13] == 3'b001 || word[15:14] == 2'b01 ||
                       word[15:13] == 3'b100 || word == 0;
     endfunction
-    wire test_hi = i_upper[15:10] == 6'b000110;
-    wire test_lo = i_rdata[15:10] == 6'b000110 && !i_fault &&
+    function automatic conditional_op(input [15:0] word);
+        conditional_op = word[15:13] == 0 && word[12:11] != 0 && word[12:10] != 3'b111;
+    endfunction
+    wire test_hi = conditional_op(i_upper);
+    wire test_lo = conditional_op(i_rdata) && !i_fault &&
                    (!i_rdata[8] || simple_slot(i_upper));
     wire slot_ok = !i_fault && simple_slot(i_rdata);
     wire [1:0] fetched_privilege = slot_permissions(fetched_word[15:0]);
@@ -2221,7 +2234,7 @@ module c33_core #(
         reg backward, update;
         reg [BIAS_BITS+1:1] index_q;
         reg [PATH_BITS-1:0] path_q;
-        // Precompute both updates. A load-dependent compare may
+        // Precompute both updates. A paired compare may
         // resolve one clock after it retires, reversing the training
         // decision. Correct the newest history bit on the same edge
         // that annuls the mispredicted path.
@@ -2301,15 +2314,18 @@ module c33_core #(
             $fatal(1, "invalid cmp pair at %08x", d_pc);
         if (!reset && run_fire && x_carry && carry_in != psr[C])
             $fatal(1, "stale arithmetic carry at %08x", x_pc);
-        if (!reset && run_fire && x_late &&
+        if (!reset && run_fire && x_late && (!x_cmp || x_insn[12:11] == 3) &&
             (!x_op[OP_CMP] || !m_done || m_dest != M_GPR || (!x_from_a && !x_from_b) ||
              (x_cmp && delayed && !d_advance)))
             $fatal(1, "invalid load compare at %08x", x_pc);
+        if (!reset && run_fire && x_late && x_cmp &&
+            (!conditional_op(x_insn) || (delayed && !d_advance)))
+            $fatal(1, "invalid fused comparison at %08x", x_pc);
         if (!reset && fire && overlap_return && (!m_done || (jump_keep && !d_advance)))
             $fatal(1, "unfinished return at %08x", x_pc);
         if (!reset && (late_miss || return_miss) && x_valid && (!x_slot || transfer || x_op[OP_EXT]))
             $fatal(1, "wrong-path instruction at %08x", x_pc);
-        if (!reset && x_go && x_cmp &&
+        if (!reset && x_go && x_cmp && !x_late &&
             (!x_direct || x_insn[15:10] != 6'b000110 ||
              (delayed && (!q_valid[0] || slot_invalid || !d_slot)) ||
              cmp_taken != ((x_a == alu_rhs) ^ x_insn[9])))
@@ -3050,8 +3066,12 @@ module c33_core #(
     wire [1:0] profile_branch /* verilator public_flat_rd */ =
         {late_miss || (resolved_branch && x_pred != branch_taken), resolved_branch};
     wire [1:0] profile_return /* verilator public_flat_rd */ = {return_miss, check_return};
+    // Only charge a load overlap to compares that actually used one.
+    reg compared_load;
+    always @(posedge clk)
+        compared_load <= x_from_a || x_from_b;
     wire [3:0] profile_compare /* verilator public_flat_rd */ =
-        {late_miss && late_slot, late_miss, late_branch, late_cmp};
+        compared_load ? {late_miss && late_slot, late_miss, late_branch, late_cmp} : 4'd0;
     always @(posedge clk) begin
         if (!reset && response_ok && q_valid[2] && !(d_advance && !use_upper) &&
             !replace_tail && !d_take)
