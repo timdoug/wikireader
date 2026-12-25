@@ -104,7 +104,11 @@ def report(args):
     cycles = delta["clocks"]
     total = delta["retired"] + delta["paired"]
     hot, contexts = symbols(args, rows) if args.pcs else (None, None)
-    print(f'{rows[0]["clocks"]}..{rows[-1]["clocks"]}  {cycles:,} clocks  {total:,} words')
+    secondary = [n for k, n in delta.items() if k.startswith("cpu") and k.endswith("_words")]
+    print(f'{rows[0]["clocks"]}..{rows[-1]["clocks"]}  {cycles:,} clocks  {total + sum(secondary):,} words')
+    if secondary:
+        print("  ".join(f"CPU{i} {n:,}" for i, n in enumerate([total, *secondary])))
+        print("CPU0 detail and shared L2 counters")
     keys = list(delta)
     for k in keys[keys.index("run"):keys.index("sleep") + 1]:
         print(f"{100 * delta[k] / cycles:5.1f}% {delta[k]:12,} clocks  {k}")

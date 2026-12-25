@@ -35,7 +35,8 @@
 //   second-level cache differ.
 //   The console is stdin and stdout. LINUX_TEST_PROGRESS=N prints the
 //   clock count and the last retired PC every N clocks on stderr.
-//   LINUX_TEST_PROFILE=FILE records cumulative CPU, prediction, TLB and L2 counters
+//   LINUX_TEST_PROFILE=FILE records cumulative CPU0, prediction, TLB and L2 counters
+//   and the instruction word count for each additional CPU
 //   after each console line as tab-separated values.
 //   LINUX_TEST_PC=FILE counts retired instructions by virtual PC between
 //   the same consecutive console lines. Set LINUX_TEST_PC_CONTEXT to
@@ -104,6 +105,9 @@ struct Profile {
     Count conditional = 0, mispredicted = 0;
     Count load_compare = 0, load_branch = 0, load_recover = 0;
     Count return_overlap = 0, return_recover = 0;
+#if LINUX_CORES > 1
+    Count instructions[LINUX_CORES] = {};
+#endif
     std::array<Count, 12> steps{};
     std::string line;
 
@@ -132,7 +136,12 @@ struct Profile {
         file = open_log("LINUX_TEST_PROFILE");
         if (!file)
             return;
-        std::fputs("clocks\tretired\tpaired\trun\tstack\tjump\tarithmetic\tsequence\tmemory\tport"
+        std::fputs("clocks\tretired\tpaired", file);
+#if LINUX_CORES > 1
+        for (unsigned cpu = 1; cpu < LINUX_CORES; ++cpu)
+            std::fprintf(file, "\tcpu%u_words", cpu);
+#endif
+        std::fputs("\trun\tstack\tjump\tarithmetic\tsequence\tmemory\tport"
                    "\tredirect\tload_use\tredirect_empty\tfetch_empty\tsleep\twalks\twalking"
                    "\td_refills\ti_refills\tl2_reads\tl2_writes\tl2_misses\tl2_writebacks"
                    "\tearly_sent\tearly_used\tearly_stale\tdecode_targets\tdual_alu\tdual_slots"
@@ -191,6 +200,10 @@ struct Profile {
         if (!file)
             return;
         std::fprintf(file, "%llu\t%llu\t%llu", clocks, retired, paired);
+#if LINUX_CORES > 1
+        for (unsigned cpu = 1; cpu < LINUX_CORES; ++cpu)
+            std::fprintf(file, "\t%llu", instructions[cpu]);
+#endif
         for (auto n : steps)
             std::fprintf(file, "\t%llu", n);
         std::fprintf(file, "\t%llu\t%llu\t%llu\t%llu\t%u\t%u\t%u\t%u"
@@ -219,14 +232,13 @@ struct Sim {
     Vkv260_c33_linux top;
     Profile profile;
 #if LINUX_CORES > 1
-    uint64_t instructions[LINUX_CORES] = {};
     uint32_t cpu_pc[LINUX_CORES] = {};
 
     void report_cpus() const
     {
         for (unsigned cpu = 0; cpu < LINUX_CORES; ++cpu)
             std::fprintf(stderr, "linux-test: cpu%u pc 0x%08x, %llu instructions\n",
-                         cpu, cpu_pc[cpu], (unsigned long long)instructions[cpu]);
+                         cpu, cpu_pc[cpu], profile.instructions[cpu]);
     }
 #endif
     uint64_t clocks = 0;
@@ -418,7 +430,7 @@ struct Sim {
         for (unsigned cpu = 0; cpu < LINUX_CORES; ++cpu)
             if ((top.rootp->kv260_c33_linux__DOT__cpu_retire_valid >> cpu) & 1) {
                 cpu_pc[cpu] = top.rootp->kv260_c33_linux__DOT__cpu_retire_pc[cpu];
-                instructions[cpu] += 1 + ((top.rootp->kv260_c33_linux__DOT__cpu_retire_pair >> cpu) & 1);
+                profile.instructions[cpu] += 1 + ((top.rootp->kv260_c33_linux__DOT__cpu_retire_pair >> cpu) & 1);
             }
 #endif
         if (profile.active() && top.retire_valid) {

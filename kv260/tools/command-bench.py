@@ -53,7 +53,9 @@ def report(profile, text, parallel=False):
     if not version:
         raise ValueError("missing Dillo version")
     print(f"Checked {len(text):,} bytes, {markers[4]} sorted lines and {version}")
-    print(f"{'interval':15} {'clocks':>13} {'CPU0 words':>13} {'CPU0 pairs':>13}")
+    secondary = [k for k in seen[0] if k.startswith("cpu") and k.endswith("_words")]
+    extra = f" {'all words':>13}" if secondary else ""
+    print(f"{'interval':15} {'clocks':>13} {'CPU0 words':>13} {'CPU0 pairs':>13}{extra}")
     intervals = [("boot to shell", 0, 1), ("gunzip", 1, 2), ("sort", 3, 4),
                  ("Dillo version", 5, 6), ("BEGIN to END", 1, 6)]
     if parallel:
@@ -61,7 +63,9 @@ def report(profile, text, parallel=False):
     for name, i, j in [*intervals, ("whole run", 0, -1)]:
         cycles, retired, pairs = (int(seen[j][k]) - int(seen[i][k])
                                   for k in ("clocks", "retired", "paired"))
-        print(f"{name:15} {cycles:13,} {retired + pairs:13,} {pairs:13,}")
+        total = retired + pairs + sum(int(seen[j][k]) - int(seen[i][k]) for k in secondary)
+        extra = f" {total:13,}" if secondary else ""
+        print(f"{name:15} {cycles:13,} {retired + pairs:13,} {pairs:13,}{extra}")
 
 
 def main():
