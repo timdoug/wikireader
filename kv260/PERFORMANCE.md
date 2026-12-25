@@ -1,9 +1,9 @@
 # Making the KV260 C33 faster
 
 The [desktop overview](OVERVIEW.md) describes the 190 MHz machine that
-ran on the board. The following experiments use the same Linux guest in
-Verilator. Vivado checks the clock and resource costs independently.
-The board wasn't available for these tests.
+ran on the board. The experiments below run Linux in Verilator. Each
+hardware comparison keeps the guest fixed. Vivado checks the clock and
+resource costs independently. The board wasn't available for these tests.
 
 ## What the extra LUTs do
 
@@ -111,6 +111,64 @@ At that clock, the simulated commands took 48,043,066 cycles
 took 957 µs aligned or 971 µs shifted by one byte. The overlapping
 move took 1,074 µs and the fill took 481 µs. These runs predate
 the pipelined ARM window and the hybrid branch predictor.
+
+## Using block RAM for prediction
+
+The branch history and early target tables now fit in block RAM.
+A stale target redirects fetch through the normal branch resolution
+path. Load-dependent comparisons can start before all of the operands
+arrive. The later address changes separate low-bit alignment checks
+from the full address addition and shorten translation selection.
+
+The figures below are from successful Vivado routes of the complete
+Linux design. Each used 112.5 block RAM tiles, 64 UltraRAMs and 30 DSPs.
+The clock column gives the tested setting. Faster clocks would need
+their own timing checks.
+
+| RTL through | Clock | LUTs | Flip-flops | Setup slack | Hold slack |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Prediction and comparison, `5fc762e6` | 175 MHz | 18,100 | 8,003 | +0.041 ns | +0.001 ns |
+| Address and translation, `3a7dc5cc` | 175 MHz | 18,003 | 8,017 | +0.185 ns | +0.001 ns |
+| L2 streaming, `3664b457` | 170 MHz | 18,196 | 8,020 | +0.173 ns | +0.010 ns |
+
+### Software and core together
+
+With the original guest on the first of these routes, the command
+mix took 47,219,563 clocks (269.83 ms). Updating the guest brought it
+to 37,319,493 clocks (213.25 ms) on the same core. The kernel limits
+speculative file reads on page faults and streams copies and clears.
+The musl loader reuses symbol hashes. BusyBox uses the optional CRC
+instruction during decompression and batches more work in inflate,
+`wc` and `sort`.
+
+A fresh BusyBox build using GCC through `f9e430e3` took 36,911,387
+clocks (210.92 ms). That puts the whole stack 34% below the original
+190 MHz machine's simulated 319.79 ms. A matching rebuild without the
+GCC change took 36,976,408 clocks, so the incremental compiler effect
+on this mix is small. On the 170 MHz L2 route, the same updated guest
+took 36,602,620 clocks (215.31 ms). Its cycle savings didn't cover
+the lower clock on this workload.
+
+### Streaming through L2
+
+Read-ahead now continues through L2 hits. If a streaming read miss
+would evict a dirty line, the burst can supply the requester and
+the stream buffer while keeping the dirty line in the cache.
+These measurements isolate the L2 changes at 175 MHz in simulation.
+The last column repeats the workloads on the 170 MHz configuration
+that passed routing. Row times are medians of seven samples.
+
+| Workload | Prior L2, 175 MHz | Streaming L2, 175 MHz | Streaming build, 170 MHz |
+| --- | ---: | ---: | ---: |
+| 1 MiB aligned copy | 920 µs | 881 µs | 915 µs |
+| 1 MiB copy, source shifted by one byte | 974 µs | 905 µs | 930 µs |
+| 1 MiB overlapping move by one byte | 1,075 µs | 962 µs | 991 µs |
+| 1 MiB fill | 401 µs | 401 µs | 413 µs |
+| 940×620 rows, both passes | 4.830 ms | 4.132 ms | 4.198 ms |
+
+The row benchmark measures both copies needed for a window update.
+It doesn't include input handling, painting the application or waiting
+for scanout. Those costs need a separate desktop run.
 
 ## Repeating the measurements
 
