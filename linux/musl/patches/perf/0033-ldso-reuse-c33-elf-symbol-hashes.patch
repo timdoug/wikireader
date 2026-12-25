@@ -1,0 +1,166 @@
+Subject: [PATCH] ldso: reuse GNU name hashes for indexed C33 ELF symbols
+
+During initial relocation a shared object can refer to a symbol that
+it also exports. The GNU hash chain already holds 31 bits of that
+symbol's hash. Use the first symbol in the containing bucket to
+recover the remaining bit. Reuse the bounds from the startup index
+and fall back to hashing the string on imports, unindexed objects,
+single-bucket tables and long chains.
+
+Keep the existing interposition, version and string checks. A lookup
+that finds the original symbol can compare identical string pointers
+without visiting every byte of a mangled name.
+
+diff --git a/ldso/dynlink.c b/ldso/dynlink.c
+--- a/ldso/dynlink.c
++++ b/ldso/dynlink.c
+@@ -83,6 +83,7 @@
+ 	uint32_t *ghashtab;
+ #if GNU_HASH_RECIPROCAL
+ 	uint32_t bucket_recip;
++	size_t hashed_end;
+ #endif
+ 	int16_t *versym;
+ 	char *strings;
+@@ -184,6 +185,7 @@
+ 
+ static int dl_strcmp(const char *l, const char *r)
+ {
++	if (l==r) return 0;
+ 	for (; *l==*r && *l; l++, r++);
+ 	return *(unsigned char *)l - *(unsigned char *)r;
+ }
+@@ -376,17 +378,24 @@
+ 	return 0;
+ }
+ 
++#if GNU_HASH_RECIPROCAL
++static inline uint32_t gnu_bucket(struct dso *dso, uint32_t h, uint32_t n)
++{
++	/* The high product is the quotient or one less, so the remainder
++	 * needs at most one subtraction. */
++	uint32_t q = (uint64_t)h * dso->bucket_recip >> 32;
++	uint32_t r = h - q * n;
++	return r < n ? r : r - n;
++}
++#endif
++
+ static Sym *gnu_lookup(uint32_t h1, uint32_t *hashtab, struct dso *dso, const char *s)
+ {
+ 	uint32_t nbuckets = hashtab[0];
+ 	uint32_t *buckets = hashtab + 4 + hashtab[2]*(sizeof(size_t)/4);
+ #if GNU_HASH_RECIPROCAL
+ 	if (!nbuckets) return 0;
+-	/* The high product is the quotient or one less, so the remainder
+-	 * needs at most one subtraction. */
+-	uint32_t q = (uint64_t)h1 * dso->bucket_recip >> 32;
+-	uint32_t r = h1 - q * nbuckets;
+-	uint32_t i = buckets[r < nbuckets ? r : r - nbuckets];
++	uint32_t i = buckets[gnu_bucket(dso, h1, nbuckets)];
+ #else
+ 	uint32_t i = buckets[h1 % nbuckets];
+ #endif
+@@ -452,9 +461,9 @@
+ #if defined(__GNUC__)
+ __attribute__((always_inline))
+ #endif
+-static inline struct symdef find_sym2(struct dso *dso, const char *s, int need_def, int use_deps)
+-{
+-	uint32_t h = 0, gh = gnu_hash(s), gho = gh / (8*sizeof(size_t)), *ght;
++static inline struct symdef find_sym2(struct dso *dso, const char *s, int need_def, int use_deps, uint32_t gh)
++{
++	uint32_t h = 0, gho = gh / (8*sizeof(size_t)), *ght;
+ 	size_t ghm = 1ul << gh % (8*sizeof(size_t));
+ 	struct symdef def = {0};
+ 	struct dso **deps = use_deps ? dso->deps : 0;
+@@ -488,10 +497,43 @@
+ 	return def;
+ }
+ 
++static struct symdef find_hashed_sym(struct dso *dso, const char *s, int need_def, uint32_t gh)
++{
++	return find_sym2(dso, s, need_def, 0, gh);
++}
++
+ static struct symdef find_sym(struct dso *dso, const char *s, int need_def)
+ {
+-	return find_sym2(dso, s, need_def, 0);
+-}
++	return find_hashed_sym(dso, s, need_def, gnu_hash(s));
++}
++
++#if DL_C33_RELA
++/* A relocation can name a symbol defined in the referring object.
++ * We still need global lookup for interposition, but the startup
++ * index already established which symbols have GNU chain entries.
++ * Each chain entry stores the high 31 bits of the name hash. The
++ * other bit is a stop flag. Recover the missing bit by checking
++ * which of the two possible buckets owns this chain. */
++static uint32_t reloc_hash(struct dso *p, size_t i, const char *s)
++{
++	uint32_t *g = p->ghashtab;
++	if (i < p->hashed_end && i >= g[1] && g[0] > 1) {
++		uint32_t *buckets = g + 4 + g[2];
++		uint32_t *chain = buckets + g[0] + (i - g[1]);
++		uint32_t h = *chain & ~1u;
++		uint32_t r = gnu_bucket(p, h, g[0]);
++		/* Bound the work even for a long run of collisions. */
++		for (size_t n=0; i > g[1] && !(chain[-1] & 1); i--, chain--)
++			if (++n > 8) goto slow;
++		if (buckets[r] == i) return h;
++		if (buckets[r+1 == g[0] ? 0 : r+1] == i) return h+1;
++	}
++slow:
++	return gnu_hash(s);
++}
++#else
++#define reloc_hash(p,i,s) gnu_hash(s)
++#endif
+ 
+ static struct symdef get_lfs64(const char *name)
+ {
+@@ -611,7 +653,8 @@
+ 			} else {
+ 				def = (sym->st_info>>4) == STB_LOCAL
+ 					? (struct symdef){ .dso = dso, .sym = sym }
+-					: find_sym(ctx, name, type==REL_PLT);
++					: find_hashed_sym(ctx, name, type==REL_PLT,
++					    reloc_hash(dso, sym_index, name));
+ 				if (!def.sym) def = get_lfs64(name);
+ 				if (cacheable && def.sym) {
+ 					recent[slot].index = sym_index;
+@@ -1696,7 +1739,7 @@
+ 	struct symdef def = find_sym(head, name, 0);
+ 	/* A library loaded RTLD_LOCAL finds its own dependencies' symbols
+ 	 * through them; the global namespace does not have them. */
+-	if (!def.sym) def = find_sym2(p, name, 0, 1);
++	if (!def.sym) def = find_sym2(p, name, 0, 1, gnu_hash(name));
+ 	if (!def.sym) {
+ 		dprintf(2, "Error relocating %s: %s: symbol not found\n",
+ 			p->name, name);
+@@ -1725,7 +1768,7 @@
+ 		Sym *sym = p->syms + i;
+ 		if (sym->st_info>>4 == STB_LOCAL) break;
+ 		const char *name = p->strings + sym->st_name;
+-		struct symdef def = find_sym(head, name, 1);
++		struct symdef def = find_hashed_sym(head, name, 1, reloc_hash(p, i, name));
+ 		if (!def.sym) {
+ 			def = get_lfs64(name);
+ 			if (!def.sym) break;
+@@ -1763,6 +1806,7 @@
+ 		uint32_t *h = p->ghashtab;
+ 		uint32_t *chain = h + 4 + h[2] + h[0];
+ 		size_t end = gnu_symbol_count(p);
++		p->hashed_end = end;
+ 		for (size_t i=h[1]; i<end; i++)
+ 			idx->first[start_slot(*chain++)] = n;
+ 	}
+@@ -2697,7 +2741,7 @@
+ 		return 0;
+ 	} else
+ 		use_deps = 1;
+-	struct symdef def = find_sym2(p, s, 0, use_deps);
++	struct symdef def = find_sym2(p, s, 0, use_deps, gnu_hash(s));
+ 	if (!def.sym) {
+ 		error("Symbol not found: %s", s);
+ 		return 0;

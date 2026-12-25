@@ -162,11 +162,37 @@ total. We kept the 32 KiB table.
 | Dillo | 79.60 | 71.53 |
 | Sum before rounding | 206.30 | 186.81 |
 
+Patch 0033 reuses the GNU name hashes already present in these
+indexed libraries. A chain entry contains 31 hash bits plus an
+end-of-bucket flag. When the referring object exports the symbol,
+the loader can recover the remaining bit from the bucket number.
+It still looks for earlier definitions in the usual order. If the
+lookup returns the original name pointer, comparison ends immediately.
+
+The following comparison starts with patch 0032. Both runs used
+the 175 MHz RTL at `8e23903b`, kernel `8fc6f7d9`, 256 MiB of mapped
+RAM and the same desktop disk. Each entry averages two timed launches
+in each loader order after a warmup. These times include process
+creation, relocation and exit. The programs don't open windows.
+
+| Program | Before (ms) | With patch 0033 (ms) |
+| --- | ---: | ---: |
+| BusyBox | 3.343 | 3.313 |
+| GNU assembler | 4.184 | 4.184 |
+| fc-list | 6.975 | 6.865 |
+| XTerm | 28.717 | 26.809 |
+| Fluxbox | 40.781 | 31.495 |
+| Xorg | 18.761 | 18.418 |
+| Dillo | 64.510 | 53.775 |
+| Sum before rounding | 167.271 | 144.860 |
+
 To test search order separately, build the client and its 67 libraries
 in the build VM. Use `CC=c33mmu-linux-musl-gcc` with the compiler on
 your path. The guest checks colliding names, interposition, weak
 imports, thread-local data, a private `dlopen` and a SysV-only library
-in the middle of the search. Expect four passes per loader.
+in the middle of the search. Library 14 checks interposed calls and
+data relocations for names with adjacent and identical GNU hashes.
+Expect four passes per loader.
 
 ```sh
 # Build in the VM.
