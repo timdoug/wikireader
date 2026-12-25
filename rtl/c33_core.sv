@@ -458,6 +458,8 @@ module c33_core #(
     // Pack two XRGB8888 registers into one little-endian RGB565 pair.
     // Source r10 or r11 keeps bit 5 set, clear of ADV macclr.
     wire d_pack = d_xvalid && first[15:5] == 11'b0000_0001_101;
+    // crc32.w uses source r14 or r15, outside the ld.cf encoding.
+    wire d_crc = d_xvalid && first[15:5] == 11'b0000_0001_111;
     // fill.w [%r6]+, %rd and fill.w [%r7]+, %rd use the existing
     // postincrement path. The low nibble selects the word to repeat.
     wire d_fill = d_xvalid && first[15:5] == 11'b1011_1111_011;
@@ -703,7 +705,7 @@ module c33_core #(
         end
         if (take_cmp)
             d_cls = C_BRANCH;
-        if (d_pixel || d_divrem || d_float) begin
+        if (d_pixel || d_divrem || d_float || d_crc) begin
             d_cls = C_DSP;
             d_exc = 0;
             d_res = R_DSP;
@@ -836,7 +838,7 @@ module c33_core #(
             9: special_value = tp;
             10: special_value = idir;
             11: special_value = DBBR;
-            12: special_value = 32'h00ff_0000; // CPUID: align, fill, copy, copyu, pixel, divrem, binary32, pack565
+            12: special_value = 32'h01ff_0000; // CPUID features in bits 24:16 (KV260 MMU spec, section 8)
             13: special_value = user ? sp : sp_other;
             14: special_value = EXTENDED ? (user ? sp_other : sp) : 32'b0;
             default: special_value = x_pc + 32'd2;
@@ -844,6 +846,20 @@ module c33_core #(
     end
 
     wire [31:0] dsp_result, div_remainder;
+    // Backtrack each output bit through 32 reflected IEEE CRC steps
+    // at elaboration time. For one step, output bit i depends on
+    // input i+1 and, if polynomial bit i is set, input bit 0.
+    // Only the parallel XOR trees run between registers.
+    function automatic [31:0] crc_taps(input integer lane);
+        reg [31:0] mask;
+        begin
+            mask = 32'b1 << lane;
+            for (integer i = 0; i < 32; i = i + 1)
+                mask = {mask[30:0], ^(mask & 32'hedb88320)};
+            crc_taps = mask;
+        end
+    endfunction
+
     wire arithmetic_done;
     wire [31:0] left_value, right_value;
     if (EXTENDED) begin : dsp
@@ -876,8 +892,16 @@ module c33_core #(
                            .num(dst), .den(src), .done(integer_done),
                            .quotient(quotient), .remainder(div_remainder));
         assign arithmetic_done = x_insn[10] ? integer_done : float_done;
-        assign dsp_result = x_insn[10] ? quotient : x_insn[7] ? pixel_result : float_result;
-        c33_pixel pixel (.clk(clk), .active(x_res == R_DSP && !x_insn[10] && x_insn[7]),
+        wire [31:0] crc_word = dst ^ src;
+        reg [31:0] crc_result;
+        for (genvar k = 0; k < 32; k = k + 1) begin : crc
+            localparam [31:0] TAPS = crc_taps(k);
+            always @(posedge clk)
+                crc_result[k] <= ^(crc_word & TAPS);
+        end
+        assign dsp_result = x_insn[10] ? quotient : !x_insn[7] ? float_result :
+                            x_insn[9] ? pixel_result : crc_result;
+        c33_pixel pixel (.clk(clk), .active(x_res == R_DSP && !x_insn[10] && x_insn[9] && x_insn[7]),
                          .sat(x_insn[6]),
                          .pen(alr[23:0]), .dst(dst), .src(src), .result(pixel_result));
     end else begin : no_extended_dsp

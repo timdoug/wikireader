@@ -663,8 +663,7 @@ The instructions don't generate floating-point traps or status flags.
 ### 8.9 Packing RGB565 pixels
 
 Bit 23 of `%cpuid` advertises `pack565`. Linux exposes it as bit 7
-of `AT_HWCAP` (`HWCAP_C33_PACK565`). Core zero with all eight optional
-features reads `0x00ff0000`.
+of `AT_HWCAP` (`HWCAP_C33_PACK565`).
 
 `pack565 %rd,%rs` encodes as `0x0100 | rs << 4 | rd`. Any general
 register can be the destination. The source is `%r10` or `%r11`.
@@ -678,6 +677,32 @@ operands duplicates one color.
 The instruction runs in either privilege mode and can occupy a delay
 slot. It preserves PSR, AHR, ALR and the load-linked reservation. An
 `ext` prefix raises the undefined instruction exception.
+
+### 8.10 CRC-32 over one word
+
+Bit 24 of `%cpuid` advertises `crc32.w`. Linux exposes it as bit 8
+of `AT_HWCAP` (`HWCAP_C33_CRC32`). Core zero with all nine optional
+features reads `0x01ff0000`.
+
+`crc32.w %rd,%rs` encodes as `0x0100 | rs << 4 | rd`. The source is
+`%r14` or `%r15`. Any general register can hold the running CRC.
+The operation reads both operands before writing the destination and
+consumes the source one byte at a time, least significant byte first.
+It uses the reflected IEEE polynomial, as in gzip.
+
+```c
+uint32_t crc = rd ^ rs;
+for (int i = 0; i < 32; i++)
+    crc = (crc >> 1) ^ ((crc & 1) ? 0xedb88320u : 0);
+rd = crc;
+```
+
+For gzip, start with all ones and complement the final CRC once.
+For example, feeding words `0x34333231` and `0x38373635` ("12345678")
+leaves `0x651f2550` in the destination, giving checksum `0x9ae0daaf`.
+Aliased operands give zero. The instruction runs in either privilege
+mode, can occupy a delay slot and preserves PSR, AHR, ALR and the
+reservation. An `ext` prefix raises the undefined instruction exception.
 
 ## 9. Software
 

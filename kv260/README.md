@@ -428,7 +428,7 @@ down from 1,510 LUTs and 1,104 registers with all six channels.
 ### CPU and timer clocks
 
 In the C33 guest, `cat /proc/cpuinfo` shows the core and timer rates
-separately. A 190 MHz core with all eight extensions and the MMU
+separately. A 190 MHz core with the first eight extensions and the MMU
 kernel reports the following fields.
 
 ```text
@@ -440,6 +440,9 @@ clock           : 190.00 MHz
 timer clock     : 60.00 MHz
 BogoMIPS        : 120.00
 ```
+
+With the optional word CRC instruction, the kernel also lists `crc32`
+and sets `HWCAP_C33_CRC32` in `AT_HWCAP`.
 
 `clock` is the nominal core rate. The ARM daemon and Verilator read
 register `0x0048` and fill in `/cpus/cpu@0/clock-frequency` in the guest

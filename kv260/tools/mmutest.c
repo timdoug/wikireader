@@ -717,6 +717,39 @@ static void test_pixels(void)
 	check("blend565 rounds two independent masks and preserves ALR", ok);
 }
 
+static uint32_t crc32_word(uint32_t initial, uint32_t data)
+{
+	register uint32_t crc __asm__("r6") = initial;
+	register uint32_t word __asm__("r14") = data;
+	__asm__ volatile (".short 0x01e6" : "+r" (crc) : "r" (word));
+	return crc;
+}
+
+static void test_crc32(void)
+{
+	if (!(getauxval(AT_HWCAP) & 256))
+		return;
+
+	/* The gzip CRC of "12345678" is 0x9ae0daaf. Exercise every
+	 * input bit individually, then stream pseudorandom data. */
+	uint32_t crc = crc32_word(~0u, 0x34333231);
+	int ok = ~crc32_word(crc, 0x38373635) == 0x9ae0daaf;
+	uint32_t seed = 41, expected = 0;
+	crc = 0;
+	for (unsigned i = 0; i < 2048; i++) {
+		seed = seed * 1664525 + 1013904223;
+		uint32_t word = i < 32 ? 1u << i : seed;
+		if (i < 32)
+			crc = expected = 0;
+		crc = crc32_word(crc, word);
+		expected ^= word;
+		for (int j = 0; j < 32; j++)
+			expected = (expected >> 1) ^ ((expected & 1) ? 0xedb88320u : 0);
+		ok &= crc == expected;
+	}
+	check("crc32.w matches gzip and chains little-endian words", ok);
+}
+
 static void test_pack565(void)
 {
 	if (!(getauxval(AT_HWCAP) & 128))
@@ -1052,6 +1085,7 @@ int main(int argc, char **argv)
 	test_divrem();
 	test_binary32();
 	test_pack565();
+	test_crc32();
 	test_fill();
 	test_copy_line();
 	test_copy_unaligned();

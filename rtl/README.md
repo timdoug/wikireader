@@ -205,10 +205,12 @@ With the `extended` input high at reset, `c33_core` is the extended C33 of
 [kv260/MMU.md](../kv260/MMU.md): user and supervisor modes, banked stack
 pointers, the fault registers, `tlbi`, `fence`, `ll.w` and `sc.w`. The
 extended build also implements the optional alignment, line, pixel,
-division and binary32 instructions. `blend565` uses twelve 8-bit
+division, binary32 and CRC instructions. `blend565` uses twelve 8-bit
 products to blend two pixels in three execute cycles. `addsat.b` adds
 four mask bytes in two cycles. `pack565` uses the fourth selection on
 the alignment unit to truncate two 32-bit colors in one execute cycle.
+`crc32.w` folds four bytes into a gzip CRC in two execute cycles. It
+uses parallel XOR trees between the arithmetic unit's registers.
 `divremu.w` aligns the divisor by the highest set bits and tests one
 quotient bit per clock. It returns the remainder in ALR.
 `c33_float.sv` performs single-precision arithmetic and signed integer
@@ -243,7 +245,9 @@ paired fetch, with and without random memory stalls (`MMU_STALL_SEEDS`).
 The scalar run uses static prediction and the wide run exercises the
 KV260 branch history table. A separate Icarus test checks 65,536
 vectors each for `blend565` and `addsat.b` against integer arithmetic.
-The MMU tests exercise forwarding and register aliasing for `pack565`.
+The MMU tests exercise forwarding and register aliasing for `pack565`
+and `crc32.w`. The Linux CRC test covers every bit of a word followed
+by a stream of pseudorandom words.
 The Linux test walks all 65,536 colors in each halfword. Another test checks
 100,449 unsigned divisions, including zero divisors, powers of two and
 random full-width operands. The binary32 test compares the Verilated

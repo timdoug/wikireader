@@ -870,6 +870,21 @@ u_data:
 1:	ld.w	[%r5],%r11
 	.short	0xc000,0x01b6		/* prefixed form is undefined */
 
+	/* Chained CRC over "12345678", load forwarding, both sources,
+	   a delayed slot and aliased operands. */
+	xld.w	%r6,0xffffffff
+	xld.w	%r14,0x34333231
+	xld.w	%r15,0x38373635
+	.short	0x01e6			/* crc32.w %r6,%r14 */
+	.short	0x01f6			/* crc32.w %r6,%r15 */
+	ld.w	[%r5],%r6
+	ld.w	%r14,[%r5]
+	.short	0x01ef			/* crc32.w %r15,%r14 */
+	jp.d	1f
+	.short	0x01fe			/* crc32.w %r14,%r15 */
+1:	.short	0x01ee			/* crc32.w %r14,%r14 */
+	.short	0xc000,0x01e6
+
 	/* Unsigned division. Follow the quotient and remainder immediately,
 	   alias operands and test a zero divisor in a delayed slot. */
 	xld.w	%r5,UVA(PG_DATA)+0xda0
