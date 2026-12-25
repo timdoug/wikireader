@@ -206,10 +206,14 @@ $(BUILD)/smp-fetch: rtl/kv260_smp.sv sim/smp_fetch.sv | $(BUILD)
 $(BUILD)/smp-data: rtl/kv260_smp.sv sim/smp_data.sv | $(BUILD)
 	$(IVERILOG) -g2012 -s smp_data -o $@ $^
 
+$(BUILD)/smp-stress: rtl/kv260_smp.sv sim/smp_stress.sv | $(BUILD)
+	$(IVERILOG) -g2012 -s smp_stress -o $@ $^
+
 .PHONY: test-smp
-test-smp: $(LINUX_TEST) $(BUILD)/smp.elf $(BUILD)/smp-fetch $(BUILD)/smp-data $(LINUX_DTB)
+test-smp: $(LINUX_TEST) $(BUILD)/smp.elf $(BUILD)/smp-fetch $(BUILD)/smp-data $(BUILD)/smp-stress $(LINUX_DTB)
 	$(VVP) $(BUILD)/smp-fetch
 	$(VVP) $(BUILD)/smp-data
+	$(VVP) $(BUILD)/smp-stress
 	$(LINUX_TEST) -x -m 256 -k $(BUILD)/smp.elf -d $(LINUX_DTB) -n 300000
 
 $(BUILD)/window-copy-test: sim/window_copy_test.c arm/c33-window.h | $(BUILD)
