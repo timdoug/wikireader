@@ -1227,6 +1227,28 @@ u_data:
 	cmp	%r7,0
 	jrne	1b
 	ld.w	%r10,%psr
+	/* The branch starts the next fetch. A taken prediction discards
+	   its upper word. A miss on loop exit must recover that word. */
+	ld.w	%r7,17
+	.balign	4
+1:	sub	%r7,1
+	cmp	%r7,0
+	jrne	1b
+	add	%r8,1
+	/* Stall a cross-fetch prefix and an undelayed transfer behind
+	   a load. The call must push the PC of the halfword after it. */
+	.balign	4
+	ld.w	%r6,[%r5]
+	.short	0xc000
+	call	2f
+	add	%r8,3
+	ld.w	%r6,[%r5]
+	.short	0xc000
+	jp	3f
+	add	%r8,7
+2:	add	%r8,5
+	ret
+3:	ld.w	%r10,%psr
 	/* Load into both cmp inputs. A bad prediction must cancel
 	   the store. Read the flags again at the actual target. */
 	xld.w	%r5,UVA(PG_DATA)+0xda0

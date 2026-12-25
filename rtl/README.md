@@ -100,10 +100,12 @@ It updates both the destination register and the logical flags. A
 load feeding the mask still interlocks. Prefixes, delay slots and
 fetch faults prevent pairing.
 
-The KV260 Linux build enables this option. Within one aligned fetch
-it can predict either direction. Across fetches, the upper halfword of
-the second fetch must be the fall-through instruction or the delay
-slot. It stays at the head of the queue. A delayed branch can pair
+The KV260 Linux build enables this option. It can predict either
+direction even when the test and branch span two fetches. For a
+taken prediction without a delay slot, a stall holds both words
+until the pair issues and redirects fetch. Otherwise the second
+word's upper halfword stays in the queue as the fall-through
+instruction or delay slot. A delayed branch can pair
 only when its slot has already arrived and passed the fetch and
 privilege checks. Otherwise the compare issues separately so a slot
 fault saves the new flags and restarts at the branch. The slot of a
@@ -128,8 +130,8 @@ clock. This includes an arithmetic instruction in a delay slot.
 With `PAIR_BRANCH=1`, a single `ext` prefix and a direct branch or
 call can issue together. The branch halfword supplies the PC and
 history index. The return stack skips the slot of a delayed call.
-Across fetches the upper halfword must be a delay slot or the
-predicted fall-through. If a fault restarts the transfer, execution
+Across fetches the same stall and redirect rules apply as for a
+paired test and branch. If a fault restarts the transfer, execution
 resumes at its prefix.
 
 With `PAIR_MOVE=1`, a plain `ld.w rd,rs` followed by an integer

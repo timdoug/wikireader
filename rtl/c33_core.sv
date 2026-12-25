@@ -340,11 +340,10 @@ module c33_core #(
     // A prefix at the end of a fetch can consume the first halfword
     // of an already queued pair. Leave its second halfword at the head.
     wire cross_prefix = EXTENDED && WIDE_FETCH && q_high_prefix[0];
-    // A paired branch in the next word must keep its upper
-    // halfword as the predicted fall-through or the delay slot.
+    // A branch in the next word can redirect on issue. Keep its
+    // upper halfword only for a fall-through or a delay slot.
     wire long_cross = PAIR_BRANCH && ext_mode && cross_prefix && !d_slot && d_ext_count == 0 &&
-                      q_two[1] && q_branch[1][2] && (q_branch[1][0] ||
-                        (!q_branch[1][1] && q_history[1][STATE_BITS] == q_insn[0][12]));
+                      q_two[1] && q_branch[1][2];
     wire d_cross = long_cross || (cross_prefix && !d_slot && !d_ext_count[1] &&
                                   q_two[1] && q_low_consumer[1]);
     wire d_pair = d_aligned || d_cross;
@@ -354,15 +353,14 @@ module c33_core #(
     wire d_cmp = PAIR_COMPARE && ext_mode && WIDE_FETCH && q_two[0] &&
                  q_eligible[0][2] && !d_slot && d_ext_count == 0 &&
                  (!upper[8] || (q_valid[1] && q_slot_ok[1]));
-    // Across a fetch boundary, the second fetch's upper halfword
-    // must survive. It's either the predicted fall-through or the
-    // slot of a delayed branch, even if that branch redirects.
+    // A test at a fetch boundary already has a checked delay slot
+    // if the next fetch contains both halfwords.
     wire d_ccross = PAIR_COMPARE && ext_mode && WIDE_FETCH && !q_two[0] && q_two[1] &&
                     q_eligible[0][3] && q_eligible[1][4] && !d_slot && d_ext_count == 0 &&
                     // Among the eligible first words, bit 12 distinguishes AND from CMP.
                     (!q_insn[0][12] || q_insn[1][12:11] == 3);
     wire cross_branch = d_ccross || long_cross;
-    // Only a prefix or a compare can pair across fetches. Form
+    // Only a prefix or a test can pair across fetches. Form
     // the displacement before checking whether the pair can issue.
     wire prefix_head = q_insn[0][15:13] == 3'b110;
     wire [22:0] cross_high = prefix_head ? {{10{q_insn[0][12]}}, q_insn[0][12:0]} :
@@ -2035,7 +2033,10 @@ module c33_core #(
     // ------------------------------------------------------------------
     // Fetch control
     // ------------------------------------------------------------------
-    wire d_act = d_valid && !q0_done && !take_exc && !x_redir;
+    // A taken cross-fetch pair without a delay slot discards both
+    // entries on issue. Keep both words together during a stall.
+    wire hold_cross = cross_branch && !d_delayed && d_pred_taken && !q0_done && !d_consume;
+    wire d_act = d_valid && !q0_done && !take_exc && !x_redir && !hold_cross;
     wire d_take = d_act && d_pred_taken;
     wire slot_queued = q_valid[1] || (WIDE_FETCH && q_two[0] && !high_branch);
     // The target follows the delay slot. Issue it once the slot is queued
@@ -2153,7 +2154,7 @@ module c33_core #(
                     a_target ? pc_a[15:12] : hint_branch ? prefix_page :
                     early_try ? early_addr[15:12] : pc_n[15:12];
     assign i_req = !reset && !take_exc && !d_stop && !save_successor &&
-                   (x_redir || d_issue_target || (!fe_wait && (fe_room || early_try)));
+                   (x_redir || d_issue_target || (!hold_cross && !fe_wait && (fe_room || early_try)));
 
     reg [2:0] v;
     wire fetched_return = i_rdata[15:9] == 7'b0000011 && i_rdata[7:0] == 8'h40;
@@ -2214,7 +2215,7 @@ module c33_core #(
     wire branch_pair = PAIR_BRANCH && prefix_lo && !i_fault && i_upper[15:13] == 3'b000 &&
                        i_upper[12:11] != 0;
     wire [7:0] eligible = {branch_pair, PAIR_MOVE && !i_fault && move_consumer(i_rdata), move_pair,
-                           PAIR_COMPARE && test_lo && (i_rdata[8] || fetched_history[STATE_BITS] == i_rdata[7]),
+                           PAIR_COMPARE && test_lo,
                            PAIR_COMPARE && (cmp_lo || mask_lo) && pc_a[1],
                            PAIR_COMPARE && test_hi &&
                               (cmp_lo || (mask_lo && i_upper[12:11] == 3)),
@@ -2341,7 +2342,7 @@ module c33_core #(
     // This keeps exceptions and tag hits off the wide queue enables.
     // Bypass discarded payloads with the anticipated target. The
     // comparison only qualifies the response's valid bit.
-    wire replace_tail = a_target && !q0_done && d_pred_taken && accept_early;
+    wire replace_tail = a_target && !q0_done && d_pred_taken && accept_early && !hold_cross;
     wire use_upper = WIDE_FETCH && q_two[0] && !take_two && !(replace_tail && !d_delayed);
     wire keep_slot = slot_in_next && !(d_consume && d_second);
     wire [2:0] keep_next = q_valid & { !replace_tail, !replace_tail || keep_slot, 1'b1 };
@@ -2360,14 +2361,12 @@ module c33_core #(
         if (!reset && d_advance && (long_branch || long_cross) &&
             (!d_pair || first[15:13] != 3'b110 || !d_form[F_I] ||
              !(d_cls == C_BRANCH || d_cls == C_CALL) || issue_pc != d_pc + 2 ||
-             (long_cross && d_pred_taken && !d_delayed) ||
              d_call != (d_cls == C_CALL) || d_delayed != d_insn[8]))
             $fatal(1, "invalid paired transfer at %08x", d_pc);
         if (!reset && d_advance && take_cmp &&
             ((!(d_op[OP_CMP] && d_flag == FL_ARITH && !d_wr1) &&
               !(d_op[OP_AND] && d_flag == FL_LOGIC && d_wr1 && issue_insn[12:11] == 3)) ||
-             d_pair || d_slot ||
-             (d_ccross && d_pred_taken && !d_delayed)))
+             d_pair || d_slot))
             $fatal(1, "invalid cmp pair at %08x", d_pc);
         if (!reset && run_fire && x_carry && carry_in != psr[C])
             $fatal(1, "stale arithmetic carry at %08x", x_pc);
@@ -3134,6 +3133,8 @@ module c33_core #(
         if (!reset && response_ok && q_valid[2] && !(d_advance && !use_upper) &&
             !replace_tail && !d_take)
             $fatal(1, "fetch queue overflow at %08x", pc_a);
+        if (!reset && hold_cross && !take_exc && !x_redir && (d_act || replace_tail || i_req))
+            $fatal(1, "stalled cross-fetch branch lost its second word at %08x", d_pc);
         if (!reset && EARLY_TARGET && x_go && x_pc != pc + (x_pair ? 32'd2 : 32'd0))
             $fatal(1, "execute PC %08x disagrees with retirement PC %08x", x_pc, pc);
         if (!reset && a_target && (!a_valid || a_single || nn_valid))
