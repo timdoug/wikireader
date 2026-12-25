@@ -2100,15 +2100,22 @@ the end of the run, and the count of 16-byte words that differ is printed.
 newline of each console line and at exit. Subtract rows to measure a guest
 operation, including its console output and clocks spent serving virtio.
 The twelve columns from `run` through `sleep` classify each clock once.
-`retired` counts retirement events. Add `paired` to include the extra
-`ext` and `cmp` instructions retired with them. `walks` counts page
-table walks started,
+`retired` counts retirement events. Add `paired` to count both words of
+each pair, including prefixes and instructions issued in the second
+lane. `walks` counts page table walks started,
 `walking` counts clocks with the walker active, and `d_refills` and
 `i_refills` count copies from the shared TLB into the data and instruction
 micro-TLBs.
 The 32-bit L2 counters include the loader's transfers in the boot row.
 `l2_misses` counts line fills. Stores that bypass the cache count only
 in `l2_writes`.
+
+`conditional` counts resolved conditional branches and `mispredicted`
+counts wrong directions. `load_compare` counts compares that used a
+returning load. Of those, `load_branch` paired with an equality test
+and `load_recover` corrected the predicted path. `return_overlap`
+counts returns that finished on the stack response and `return_recover`
+counts wrong return addresses among them.
 
 `LINUX_TEST_PC=pcs.tsv` counts retired instruction words by virtual PC
 between the same console lines. Each row gives the ending clock, the PC
@@ -2118,6 +2125,29 @@ sum to the change in `retired` plus the change in `paired` in the profile
 above. Use the guest's `/proc/PID/maps` and the matching unstripped ELF
 files to identify hot functions. Processes sharing virtual addresses
 contribute to the same counts, so isolate the workload when profiling.
+
+To compare cores, use the same Linux kernel, DTB, desktop disk and text
+on both runs. The following commands use the defaults under
+`linux/artifacts/kv260-mmu` and fix the input to a revision of this file.
+The benchmark works on a temporary disk copy, boots with 256 MiB of
+mapped RAM and times decompression, decompression with sorting and
+`dillo --version`. The Dillo interval includes loading the executable
+and libraries. Use `desktop-bench.py` for page rendering.
+
+```sh
+make -C kv260 linux-test
+git show 6a0e8271:kv260/README.md > kv260/build/commands.txt
+python3 kv260/tools/command-bench.py --text kv260/build/commands.txt \
+    --profile kv260/build/commands.tsv
+python3 kv260/tools/profile-report.py kv260/build/commands.tsv \
+    --exact --start BEGIN --end END
+```
+
+The command mix runs between the `BEGIN` and `END` output lines.
+`--exact` avoids matching a marker within an echoed command. The full
+run starts at kernel entry and ends at power off. Each run checks the
+byte count, line count, Dillo banner and command exit statuses. Add
+`--report-only` to `command-bench.py` to summarize an existing TSV.
 
 Use `tools/profile-report.py` to subtract counters and check that the PC
 counts agree for each interval. The following example measures the first

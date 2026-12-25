@@ -38,14 +38,18 @@ def load_image(spec):
     return ranges, symbol
 
 
-def window(profile, start, end):
+def window(profile, start, end, exact=False):
     with profile.open() as f:
         rows = list(csv.DictReader(f, delimiter="\t", quoting=csv.QUOTE_NONE))
-    first = next((i for i, r in enumerate(rows) if start in r["console"]), None)
+
+    def matches(line, marker):
+        return line == marker if exact else marker in line
+
+    first = next((i for i, r in enumerate(rows) if not start or matches(r["console"], start)), None)
     if first is None:
         raise ValueError(f"missing start marker {start!r}")
     if end:
-        last = next((i for i, r in enumerate(rows) if i > first and end in r["console"]), None)
+        last = next((i for i, r in enumerate(rows) if i > first and matches(r["console"], end)), None)
         if last is None:
             raise ValueError(f"missing end marker {end!r} after {start!r}")
         rows = rows[:last + 1]
@@ -78,7 +82,7 @@ def count_words(rows, path):
 
 
 def report(args):
-    rows = window(args.profile, args.start, args.end)
+    rows = window(args.profile, args.start, args.end, args.exact)
     delta = {k: int(rows[-1][k]) - int(rows[0][k]) for k in rows[0] if k != "console"}
     cycles = delta["clocks"]
     total = delta["retired"] + delta["paired"]
@@ -115,6 +119,8 @@ def main():
     parser.add_argument("profile", type=Path, help="LINUX_TEST_PROFILE output")
     parser.add_argument("--start", default="", help="start after the first matching line")
     parser.add_argument("--end", default="", help="include through the next matching line")
+    parser.add_argument("--exact", action="store_true",
+                        help="match whole lines so the shell echo of a command doesn't select a marker")
     parser.add_argument("--pcs", type=Path, help="LINUX_TEST_PC output from this run")
     parser.add_argument("--image", action="append", default=[], type=load_image,
                         metavar="LOAD_BIAS=ELF", help="repeat for each unstripped image")

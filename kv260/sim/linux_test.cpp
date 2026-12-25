@@ -90,6 +90,8 @@ struct Profile {
     Count clocks = 0, retired = 0, paired = 0, walks = 0, walking = 0, d_refills = 0, i_refills = 0;
     Count early = 0, used = 0, stale = 0, targets = 0, dual = 0, slots = 0;
     Count conditional = 0, mispredicted = 0;
+    Count load_compare = 0, load_branch = 0, load_recover = 0;
+    Count return_overlap = 0, return_recover = 0;
     std::array<Count, 12> steps{};
     std::string line;
 
@@ -120,7 +122,8 @@ struct Profile {
                    "\tredirect\tload_use\tredirect_empty\tfetch_empty\tsleep\twalks\twalking"
                    "\td_refills\ti_refills\tl2_reads\tl2_writes\tl2_misses\tl2_writebacks"
                    "\tearly_sent\tearly_used\tearly_stale\tdecode_targets\tdual_alu\tdual_slots"
-                   "\tconditional\tmispredicted\tconsole\n", file);
+                   "\tconditional\tmispredicted\tload_compare\tload_branch\tload_recover"
+                   "\treturn_overlap\treturn_recover\tconsole\n", file);
     }
 
     void before(const Vkv260_c33_linux___024root &r)
@@ -138,6 +141,13 @@ struct Profile {
         unsigned branch = r.kv260_c33_linux__DOT__core__DOT__profile_branch;
         conditional += branch & 1;
         mispredicted += branch >> 1;
+        unsigned compare = r.kv260_c33_linux__DOT__core__DOT__profile_compare;
+        load_compare += compare & 1;
+        load_branch += (compare >> 1) & 1;
+        load_recover += (compare >> 2) & 1;
+        unsigned ret = r.kv260_c33_linux__DOT__core__DOT__profile_return;
+        return_overlap += ret & 1;
+        return_recover += ret >> 1;
         unsigned tlb = r.kv260_c33_linux__DOT__mmu__DOT__profile_tlb;
         walks += tlb & 1;
         walking += (tlb >> 1) & 1;
@@ -159,11 +169,13 @@ struct Profile {
         for (auto n : steps)
             std::fprintf(file, "\t%llu", n);
         std::fprintf(file, "\t%llu\t%llu\t%llu\t%llu\t%u\t%u\t%u\t%u"
-                           "\t%llu\t%llu\t%llu\t%llu\t%llu\t%llu\t%llu\t%llu\t%s\n",
+                           "\t%llu\t%llu\t%llu\t%llu\t%llu\t%llu\t%llu\t%llu"
+                           "\t%llu\t%llu\t%llu\t%llu\t%llu\t%s\n",
                      walks, walking, d_refills, i_refills,
                      r.kv260_c33_linux__DOT__l2_reads, r.kv260_c33_linux__DOT__l2_writes,
                      r.kv260_c33_linux__DOT__l2_misses, r.kv260_c33_linux__DOT__l2_writebacks,
-                     early, used, stale, targets, dual, slots, conditional, mispredicted, label);
+                     early, used, stale, targets, dual, slots, conditional, mispredicted,
+                     load_compare, load_branch, load_recover, return_overlap, return_recover, label);
         std::fflush(file);
     }
 
