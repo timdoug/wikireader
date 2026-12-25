@@ -9,6 +9,7 @@ module l2_forward;
     reg [127:0] data, expected;
     wire ready, valid, aw, w, ar;
     reg [27:0] stream_line;
+    reg stream_taken = 0;
     wire stream_hit;
     wire [127:0] stream_data;
     wire [127:0] result;
@@ -21,7 +22,7 @@ module l2_forward;
         .clk(clk), .reset(reset), .ram_base(64'd0),
         .wt_first(28'd64), .wt_end(28'd128),
         .mapped(1'b0), .map_write(1'b0), .map_index(14'd0), .map_frame(18'd0),
-        .stream_line(stream_line), .stream_taken(1'b0),
+        .stream_line(stream_line), .stream_taken(stream_taken),
         .stream_hit(stream_hit), .stream_data(stream_data),
         .app_cmd_ready(ready), .app_cmd_en(offer),
         .app_wr_en(offer && store),
@@ -75,6 +76,14 @@ module l2_forward;
         if (stream_hit !== present || (present && stream_data !== value))
             $fatal(1, "neighbor %h got %b %h, expected %b %h",
                    at_line, stream_hit, stream_data, present, value);
+    endtask
+
+    task automatic consume(input [27:0] at_line, input [127:0] value);
+        neighbor(at_line, 1, value);
+        stream_taken = 1;
+        tick();
+        stream_taken = 0;
+        tick();
     endtask
 
     initial begin
@@ -231,6 +240,63 @@ module l2_forward;
         neighbor(line, 0, 0);
         expected = data;
         check();
+        // Two neighboring pairs in L2. Remove any stream entries left by
+        // the fills and give the individual words recognizable values.
+        line = 1032;
+        expected = INITIAL;
+        check();
+        repeat (12) tick();
+        line = 1024;
+        check();
+        repeat (12) tick();
+        strb = 16'hffff;
+        for (int n = 0; n < 16; n++) begin
+            line = 1024 + n;
+            data = {4{32'h65430000 + n}};
+            command(1);
+        end
+        repeat (5) tick();
+        line = 1024;
+        expected = {4{32'h65430000}};
+        check();
+        repeat (12) tick();
+        neighbor(1032, 0, 0);
+        consume(1025, {4{32'h65430001}});
+        consume(1026, {4{32'h65430002}});
+        repeat (12) tick();
+        for (int n = 8; n < 16; n++)
+            neighbor(1024 + n, 1, {4{32'h65430000 + n}});
+
+        // The reverse direction must pick up any intervening writes.
+        for (int n = 0; n < 8; n++) begin
+            line = 1024 + n;
+            data = {4{32'h76540000 + n}};
+            command(1);
+        end
+        repeat (5) tick();
+        consume(1038, {4{32'h6543000e}});
+        consume(1037, {4{32'h6543000d}});
+        repeat (12) tick();
+        for (int n = 0; n < 8; n++)
+            neighbor(1024 + n, 1, {4{32'h76540000 + n}});
+
+        // Sweep a conflicting store over the tag, data and capture
+        // cycles. A forwarded value is legal only if the store is in it.
+        for (int j = 0; j < 8; j++) begin
+            for (int delay = 0; delay <= j + 2; delay++) begin
+                consume(1025, {4{32'h76540001}});
+                consume(1026, {4{32'h76540002}});
+                repeat (delay) tick();
+                line = 1032 + j;
+                data = {4{32'h13570000 + j * 32'd16 + delay}};
+                command(1);
+                repeat (12) tick();
+                stream_line = line;
+                #1;
+                if (stream_hit && stream_data !== data)
+                    $fatal(1, "Stale stream read after store to %h at delay %d", line, delay);
+            end
+        end
         $display("L2 read-after-write and neighboring word tests passed");
         $finish;
     end

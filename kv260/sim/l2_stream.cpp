@@ -151,8 +151,54 @@ struct Test {
         while (pending != count) tick(probe);
     }
 
+    // Make all four ways dirty in two adjacent sets. A trained
+    // read can return both missing halves without evicting any of
+    // them. If the other half already hits, its DDR copy is stale.
+    void dirty_stream(unsigned off, bool reverse, bool resident)
+    {
+        const unsigned group = 4 * stride + off;
+        const unsigned quiet = count - 1;
+        const unsigned wanted = reverse ? 4 : 0;
+        std::array<unsigned, 8> dirty;
+        for (unsigned half : {0u, 4u}) {
+            for (unsigned i = 0; i < 4; ++i) {
+                unsigned bank = i;
+                if (i == 3 && resident && half != wanted) bank = 4;
+                unsigned addr = bank * stride + off + half;
+                dirty[half + i] = addr;
+                request(addr, 0x8421, quiet);
+            }
+        }
+        // Two reads of the preceding set train the direction detector.
+        const unsigned prev = reverse ? group + 8 : group - 4;
+        request(prev, 0, quiet);
+        request(prev + 1, 0, quiet);
+        const unsigned wb = t.writebacks;
+        const unsigned misses = t.misses;
+        request(group + wanted, 0, quiet);
+        for (unsigned i = 0; i < 64; ++i) tick(quiet);
+        if (t.misses != misses + 1 || t.writebacks != wb)
+            fail("stream miss displaced a dirty line", group);
+        for (unsigned i = 0; i < 8; ++i) {
+            const unsigned word = reverse ? 7 - i : i;
+            tick(group + word);
+            if (!t.stream_taken && (!resident || (word & 4) == wanted))
+                fail("missing stream word after bypass", group + word);
+        }
+        // Verify that the previous ways remained hot, even the one
+        // that shadowed a word in the DDR burst.
+        for (unsigned addr : dirty)
+            request(addr, 0, quiet);
+        if (t.misses != misses + 1 || t.writebacks != wb)
+            fail("missing dirty line after bypass", group);
+    }
+
     void run()
     {
+        dirty_stream(32, false, false);
+        dirty_stream(64, true, false);
+        dirty_stream(96, false, true);
+        dirty_stream(128, true, true);
         for (unsigned pass = 0; pass < 600; ++pass) {
             unsigned src = (rng() % banks) * stride;
             unsigned dst = (rng() % banks) * stride;
