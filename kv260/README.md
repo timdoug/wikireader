@@ -2231,13 +2231,19 @@ cost many clocks while its load contributes just one word.
 directory is `/tmp/kv260-vivado/c33-linux` (`FPGA_LINUX_OUT`). It holds
 `kv260-c33-linux.bit.bin`, the checkpoints and the clock, timing, routing
 and utilization reports. `hierarchy.rpt` breaks utilization down by module.
-`LINUX_CLOCK_HZ=190000000` and `LINUX_CACHE_INDEX_BITS=13` select the
-default 190 MHz clock and 8,192 lines of 16 bytes each (128 KiB) in both
-Vivado and Verilator. The simulator rounds the DDR model's 240 ns read
-latency to the nearest clock. Changing either setting rebuilds the model.
+The single-core defaults in Vivado and Verilator are a 175 MHz target
+and `LINUX_CACHE_INDEX_BITS=13`, or 8,192 lines of 16 bytes each (128 KiB).
+Use `LINUX_CLOCK_HZ=165000000` for the [combined single-core
+build](PERFORMANCE.md). The simulator rounds the DDR model's 240 ns
+read latency to the nearest clock. Changing either setting rebuilds the model.
 An explicit `CLOCK_HZ` or `CACHE_INDEX_BITS` also applies to Linux unless
 the corresponding Linux variable is set. The WikiReader fabric still
 defaults to 140 MHz and 64 KiB.
+
+`LINUX_CORES=2` or `LINUX_CORES=4` selects [the SMP machine](SMP.md)
+with a 120 MHz target, private caches and a separate output directory
+ending in `-smp2` or `-smp4`. The single-core L1 setting doesn't change
+the size of the private caches.
 
 To use the clock and L1 capacity of the earlier 140 MHz board build,
 add `LINUX_CLOCK_HZ=140000000 LINUX_CACHE_INDEX_BITS=12` to either build.

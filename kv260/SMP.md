@@ -34,7 +34,7 @@ c33mmu-linux-musl-gcc -O2 -Wall -Wextra -pthread -o "$out/mmutest" kv260/tools/m
 ```
 
 On the host, set `DISK` to an MMU desktop image. The runner makes a
-temporary copy and installs the two tests there. Use `--cpus` only with
+temporary copy and installs the tests there. Use `--cpus` only with
 the functional emulator. It interleaves processors and models timers,
 interrupts, reservations and shared memory. It doesn't model contention
 in the FPGA memory system.
@@ -42,8 +42,10 @@ in the FPGA memory system.
 ```sh
 out=$PWD/linux/artifacts/kv260-smp
 make -C emulator wremu-kv260
+printf '%s\n' '::sysinit:/etc/init.d/rcS' 'ttyEP0::respawn:-/bin/sh' > "$out/inittab"
 python3 kv260/tools/guest-run.py --kernel "$out/vmlinux" --dtb "$out/kv260.dtb" \
     --disk "$DISK" --ram 256 --cpus 4 --core-time --fast-poweroff \
+    --install "$out/inittab:/etc/inittab" \
     --install "$out/smptest:/smptest" --install "$out/mmutest:/mmutest" \
     --install "$out/fdpic-smp:/fdpic-smp" \
     'cat /sys/devices/system/cpu/online' 'cat /proc/cpuinfo' \
@@ -67,18 +69,42 @@ LINUX_TEST_PROFILE="$out/quad.tsv" python3 kv260/tools/guest-run.py \
     --emulator kv260/build/linux-test --mapped --write-through --core-time \
     --kernel "$out/vmlinux" --dtb "$out/kv260.dtb" --disk "$DISK" \
     --ram 3072 --hd --timeout 7200 --fast-poweroff \
+    --install "$out/inittab:/etc/inittab" \
     --install "$out/smptest:/smptest" --install "$out/mmutest:/mmutest" \
     'cat /sys/devices/system/cpu/online' 'cat /proc/cpuinfo' \
     'head -16 /proc/meminfo' '/smptest 4' '/mmutest' 'cat /proc/interrupts'
 ```
 
-For two CPUs, change the count in the build or emulator and pass
+The temporary inittab leaves X11 and the network services off for these
+tests. For two CPUs, change the count in the build or emulator and pass
 `/smptest 2` or `/fdpic-smp /smptest 2`. For a quicker RTL run,
-`--ram 256` reduces page
-initialization at boot. The test pins one thread to each online CPU,
+`--ram 256` reduces page initialization at boot.
+The test pins one thread to each online CPU,
 checks word and byte atomics, mutexes, TLS and migration, then replaces a
 mapping at a fixed address 16 times while the other CPUs use it. A stale
 translation on a remote CPU fails the test.
+
+## FPGA build
+
+With the project's Vivado VM running, build from the repository root.
+
+```sh
+VIVADO_CPUS=4 make -C kv260 fpga-linux LINUX_CORES=4
+```
+
+This selects 120 MHz and a temporary 0.12 ns setup margin during
+post-route optimization. Vivado writes the bitstream, timing, routing
+and utilization reports under `/tmp/kv260-vivado/c33-linux-smp4`.
+Use a distinct `FPGA_LINUX_OUT` when experimenting with clocks. A
+single-core build still uses `/tmp/kv260-vivado/c33-linux`.
+
+The [ARM service](README.md#start-at-power-on) uses the existing overlay,
+RAM driver, display and virtio backends. Install the matching SMP kernel
+and guest DTB alongside the desktop image. When changing the bitstream,
+stop the service and unload the old application before loading the new
+one. The service reuses an already present `/dev/c33-linux`. Verify
+`cat /sys/devices/system/cpu/online` prints `0-3` in the guest and check
+`/proc/interrupts` after running `smptest 4`.
 
 ## Memory and ordering
 

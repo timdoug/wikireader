@@ -18,10 +18,11 @@ VERILATOR_JOBS ?= 4
 CROSS_COMPILE ?= $(abspath ../host-tools/toolchain-c33/work/install/bin)/c33-epson-elf-
 FLASH ?= $(abspath ../samo-lib/mbr/flash.rom)
 LINUX_CORES ?= $(if $(filter test-smp,$(MAKECMDGOALS)),4,1)
+SMP_CORES := $(filter 2 4,$(LINUX_CORES))
 # Keep explicit overrides of the common settings. The Linux machine
 # otherwise has its own matched Verilator and Vivado defaults.
 ifndef LINUX_CLOCK_HZ
-LINUX_CLOCK_HZ := $(if $(CLOCK_HZ),$(CLOCK_HZ),175000000)
+LINUX_CLOCK_HZ := $(if $(CLOCK_HZ),$(CLOCK_HZ),$(if $(SMP_CORES),120000000,175000000))
 endif
 ifndef LINUX_CACHE_INDEX_BITS
 LINUX_CACHE_INDEX_BITS := $(if $(CACHE_INDEX_BITS),$(CACHE_INDEX_BITS),13)
@@ -34,13 +35,13 @@ PIPE_RAM_WRITE ?= 1
 SAME_CLOCK ?= 1
 CLOCK_HZ ?= 140000000
 FPGA_OUT ?= /tmp/kv260-vivado/build
-FPGA_LINUX_OUT ?= /tmp/kv260-vivado/c33-linux
+FPGA_LINUX_OUT ?= /tmp/kv260-vivado/c33-linux$(if $(SMP_CORES),-smp$(SMP_CORES))
 LINUX_DTB ?= ../linux/artifacts/kv260-mmu/kv260.dtb
 LINUX_KERNEL ?= ../linux/artifacts/kv260-mmu/vmlinux
 LLVM_PROFDATA ?= $(if $(filter Darwin,$(shell uname -s)),xcrun llvm-profdata,llvm-profdata)
 PGO_CXX ?= clang++
 fpga: POST_ROUTE_GUARD_NS ?= 0
-fpga-linux: POST_ROUTE_GUARD_NS ?= 0.5
+fpga-linux: POST_ROUTE_GUARD_NS ?= $(if $(SMP_CORES),0.12,0.5)
 
 RTL_DIR := ../rtl
 PRIMER := $(RTL_DIR)/boards/tang_primer_20k
