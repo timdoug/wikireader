@@ -97,6 +97,13 @@ sequential mix starts a gzip pipeline, a sort pipeline and
 `dillo --version` in turn. Processes in one pipeline can overlap, but
 the next command waits for it to finish.
 
+One multi-core scheduler domain covers the four CPUs, which share the
+L2 (`ARCH_SUPPORTS_SCHED_MC` and `cpu_coregroup_mask()` in
+`asm/topology.h`), so a task that wakes is placed on an idle CPU. Four
+jobs of four gunzips each took 19.03 million clocks with four CPUs
+online and 67.71 million with one CPU online, 3.56 times as fast, with
+3.87 CPUs awake on average.
+
 The SMP kernel ticks at 250 Hz. An idle CPU takes a waiting task from a
 busy CPU on a tick of the busy CPU, so the tick period bounds the time
 two jobs share one CPU while another CPU idles. With a 100 Hz tick,
