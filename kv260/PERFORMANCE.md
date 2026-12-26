@@ -305,9 +305,10 @@ These Verilator runs used the same BusyBox, libc, Dillo and compressed
 input on 256 MiB guests. The first row uses the uniprocessor kernel.
 The next four rows use the SMP kernel at `570c7626`, and the 120 to
 140 MHz rows the quad at `2844d66c` with 2,048 instruction lines and
-1,024 data lines per CPU. The last row uses the current quad and SMP
-kernel from the [release archive](SMP.md#the-155-mhz-build), with
-inline atomic operations and a 250 Hz tick. The two workloads use
+1,024 data lines per CPU. The 155 MHz row uses the quad at `49bd371f`
+and the SMP kernel at `377f8f26`, with inline atomic operations and a
+250 Hz tick. The last row uses the current quad and SMP kernel from the
+[release archive](SMP.md#the-160-mhz-build). The two workloads use
 different amounts of work, so compare times down each column.
 
 | Machine | Four concurrent gunzips | Sequential shell mix | `dillo --version` in the mix |
@@ -318,14 +319,23 @@ different amounts of work, so compare times down each column.
 | Four cores at 130 MHz | 59.79 ms | 306.76 ms | 169.89 ms |
 | Four cores at 140 MHz | 55.15 ms | 284.23 ms | 157.92 ms |
 | Four cores at 155 MHz | 37.40 ms | 216.38 ms | 122.21 ms |
+| Four cores at 160 MHz | 32.95 ms | 201.32 ms | 111.92 ms |
 
-At 155 MHz the four decompressions finished in 5,796,752 clocks. CPUs
-0–3 retired 4.92, 5.27, 5.12 and 4.95 million instruction words during
+At 160 MHz the four decompressions finished in 5,272,381 clocks. CPUs
+0–3 retired 5.04, 5.11, 5.10 and 4.80 million instruction words during
 that interval. The 165 MHz single core with its UP kernel took 16,919,232
-clocks, giving the quad **2.74× the throughput**. The sequential mix
-took 33,538,942 clocks on the quad and 33,211,814 on the single core.
-With the lower clock, the quad took **8% longer**. The Dillo command
+clocks, giving the quad **3.11× the throughput**. The sequential mix
+took 32,210,781 clocks on the quad and 33,211,814 on the single core,
+the same time to within 0.1%. The Dillo command
 measures startup and library loading. It doesn't paint a page.
+
+The 160 MHz quad differs from the 155 MHz one in three ways. The L2
+takes one request a clock while lookups hit, a read of the cluster
+reaches it in the clock of the request, and CPU stores are admitted
+between the beats of an ARM window burst. The kernel has a multi-core
+scheduler domain over the four CPUs, so a task that wakes is placed on
+an idle CPU. The kernel also uses the full slab allocator with per-CPU
+caches in place of `SLUB_TINY`.
 
 The 155 MHz quad differs from the 140 MHz one in the memory system as
 well as the clock. Each CPU has 8,192 instruction lines and 8,192 data
@@ -340,7 +350,8 @@ clocks with the next instruction line read ahead. At 155 MHz it takes
 To measure scaling alone, [limit the number of CPUs Linux brings
 online](SMP.md#measuring-throughput) while leaving the hardware and
 kernel unchanged. The four-job speedup from one to four online CPUs
-was 2.36× at 120 MHz, 2.61× at 140 MHz and 3.13× at 155 MHz.
+was 2.36× at 120 MHz, 2.61× at 140 MHz, 3.13× at 155 MHz and 3.32× at
+160 MHz.
 
 ### Comparison with the 190 MHz desktop
 
@@ -422,7 +433,7 @@ Each run loaded the local 32-comment page once. Both produced the
 same viewport hash (`d9a8f2c0`) and restored it after the drag. The
 mouse test replayed 101 motions through virtio-input for each drag.
 The gap measures time between window position updates in the guest.
-It doesn't include monitor refresh. The [bundle](SMP.md#the-155-mhz-build)
+It doesn't include monitor refresh. The [bundle](SMP.md#the-160-mhz-build)
 contains the raw traces in `checks/x190fr.log` and `checks/x1ref.log`.
 
 To collect the corresponding quad results, set `Q` to the extracted

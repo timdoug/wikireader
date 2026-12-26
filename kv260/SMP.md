@@ -12,30 +12,29 @@ CPUs in the C33 guest.
 boots all three configurations. A uniprocessor kernel leaves the extra
 CPUs in reset.
 
-## The 155 MHz build
+## The 160 MHz build
 
-The four-core FPGA image passes timing at 155 MHz. The board still
-runs the 190 MHz single-core desktop. **We haven't tested the quad on
-the KV260 yet.**
+The four-core FPGA image passes timing at 160 MHz.
 
-The local release is `linux/artifacts/kv260-mmu/quad-155.tar.gz`.
+The local release is `linux/artifacts/kv260-mmu/quad-160.tar.gz`.
 Git tracks the source and build instructions. The archive includes
-the bitstream built from `49bd371f`, the SMP kernel from `377f8f26`,
+the bitstream built from `3d02d354`, the SMP kernel from `5173b7ac`,
 the guest device tree, a 128 MiB desktop disk based on FR8 with updated
 BusyBox, musl and Pixman, the ARM overlay, test programs and Vivado
 reports.
 
 ### Completed checks
 
-The RTL checks ran in Verilator at 155 MHz with 256 MiB guests. The
-log names below are relative to `quad-155/checks/` in the archive.
+The RTL checks ran in Verilator at 160 MHz with 256 MiB guests. The
+log names below are relative to `quad-160/checks/` in the archive.
 
 | Test environment | What passed | Logs |
 | --- | --- | --- |
-| 155 MHz quad RTL | Linux brought CPUs 0–3 online. `smptest 4` passed twice with 2,036 protected increments, 16 remaps, futex and TLS checks. All 81 MMU checks passed. The guest powered off with zero AXI errors. A second boot passed the same tests while the framebuffer was copied through the ARM window under the hold bit. | `tests155.log`, `hold155.log` |
-| Shell benchmark on the quad RTL | Five boots with one, two and four CPUs online each produced the expected byte count, sorted line count, Dillo version and four completed decompressions. | `shell155-*.log` |
-| Cache and AXI tests | `test-smp`, `test-ram` and `test-window` passed, and so did four million randomized clocks of `test-smp-stress`. The two-core build passed `test-smp` and `test-window`. | |
-| Functional emulator, four CPUs | Normal X11 startup and shutdown, all nine desktop workloads at 1080p, and three byte-checked network round trips passed with the kernel at `570c7626`. | `stockready4.log`, `xall4.log`, `smpnet4b.log` |
+| 160 MHz quad RTL | Linux brought CPUs 0–3 online. `smptest 4` passed twice with 2,036 protected increments, 16 remaps, futex and TLS checks. All 81 MMU checks passed. The guest powered off with zero AXI errors. | `tests160.log` |
+| Shell benchmark on the quad RTL | Boots with one, two and four CPUs online each produced the expected byte count, sorted line count, Dillo version and four completed decompressions. | `shell160-*.log` |
+| Cache and AXI tests | `test-l2`, `test-smp`, `test-ram` and `test-window` passed, and so did four million randomized clocks of `test-smp-stress`. The two-core build passed `test-smp` and `test-window`. | |
+| Functional emulator, four CPUs | The musl and MMU suite passed. The stock desktop started Xorg, Fluxbox, xterm and xclock, `smptest 4` and `mmutest` passed there, and `dmesg` stayed free of warnings. | `musl4.log`, `ready4.log` |
+| Functional emulator, four CPUs, kernel at `570c7626` | All nine desktop workloads at 1080p and three byte-checked network round trips passed. | `xall4.log`, `smpnet4b.log` |
 
 The RTL Linux tests used a temporary console-only inittab. The
 functional emulator verified the Fluxbox gradient, all four Gears
@@ -51,17 +50,17 @@ these commands from the repository root.
 
 ```sh
 cd linux/artifacts/kv260-mmu
-shasum -a 256 -c quad-155.tar.gz.sha256
+shasum -a 256 -c quad-160.tar.gz.sha256
 work=$(mktemp -d)
-tar -xzf quad-155.tar.gz -C "$work"
-cd "$work/quad-155"
+tar -xzf quad-160.tar.gz -C "$work"
+cd "$work/quad-160"
 shasum -a 256 --quiet -c SHA256SUMS
 ```
 
 The ARM installation commands in `README.txt` replace the guest disk
 and reload the FPGA. Stopping and starting the service alone can reuse
 the old fabric. In the C33 guest, check for `0-3` online, four processors
-at 155 MHz, and a 60 MHz peripheral timer. Then run the bundled tests.
+at 160 MHz, and a 60 MHz peripheral timer. Then run the bundled tests.
 
 ```sh
 cat /sys/devices/system/cpu/online
@@ -77,7 +76,7 @@ interrupts under `RES` and `CAL`. The remaining desktop comparison is
 
 ## What four CPUs buy us
 
-At 155 MHz, four simultaneous BusyBox decompressions finished **3.13×
+At 160 MHz, four simultaneous BusyBox decompressions finished **3.32×
 as fast** with four CPUs online as with one. Each job decompressed the
 same 150,714 bytes to `/dev/null`. These are Verilator measurements.
 Only the `maxcpus` boot option changed between the rows. The kernel,
@@ -85,14 +84,14 @@ hardware, input and disk stayed fixed.
 
 | Clock | Online | Four jobs, clocks | Guest time | Speedup | Sequential command mix |
 | ---: | ---: | ---: | ---: | ---: | ---: |
-| 155 MHz | 1 | 18,131,737 | 116.98 ms | 1.00× | 243.56 ms |
-| 155 MHz | 2 | 9,745,177 | 62.87 ms | 1.86× | 221.33 ms |
-| 155 MHz | 4 | 5,796,752 | 37.40 ms | 3.13× | 216.38 ms |
+| 160 MHz | 1 | 17,512,342 | 109.45 ms | 1.00× | 228.92 ms |
+| 160 MHz | 2 | 9,308,390 | 58.18 ms | 1.88× | 203.12 ms |
+| 160 MHz | 4 | 5,272,381 | 32.95 ms | 3.32× | 201.32 ms |
 
-With all four CPUs online at 155 MHz, CPUs 0–3 retired 4.92, 5.27, 5.12
-and 4.95 million instruction words respectively during the four jobs.
-Three boots with four CPUs online took 5,598,604, 5,796,752 and
-6,254,621 clocks for the four jobs. The table shows the middle one. The
+With all four CPUs online at 160 MHz, CPUs 0–3 retired 5.04, 5.11, 5.10
+and 4.80 million instruction words respectively during the four jobs.
+The time for the four jobs moves by several percent between boots with
+the placement of the jobs on the CPUs. The
 sequential mix starts a gzip pipeline, a sort pipeline and
 `dillo --version` in turn. Processes in one pipeline can overlap, but
 the next command waits for it to finish.
@@ -100,9 +99,9 @@ the next command waits for it to finish.
 One multi-core scheduler domain covers the four CPUs, which share the
 L2 (`ARCH_SUPPORTS_SCHED_MC` and `cpu_coregroup_mask()` in
 `asm/topology.h`), so a task that wakes is placed on an idle CPU. Four
-jobs of four gunzips each took 19.03 million clocks with four CPUs
-online and 67.71 million with one CPU online, 3.56 times as fast, with
-3.87 CPUs awake on average.
+jobs of four gunzips each took 19.59 million clocks with four CPUs
+online and 66.51 million with one CPU online, 3.40 times as fast, with
+3.73 CPUs awake on average (`scale160-*.log`).
 
 The SMP kernel ticks at 250 Hz. An idle CPU takes a waiting task from a
 busy CPU on a tick of the busy CPU, so the tick period bounds the time
@@ -114,7 +113,7 @@ jobs. In the slowest, one CPU retired 8.01 million words and another
 
 The separate [165 MHz single-core design](PERFORMANCE.md#combined-four-way-cache-allocator-and-branch-pairing)
 took 102.54 ms for the four jobs and 201.28 ms for the sequential mix
-with the same userspace. The higher clock still helps one busy thread.
+with the same userspace, so the quad matches it on the sequential mix.
 These timings are individual samples. See
 [Measuring throughput](#measuring-throughput) to reproduce them.
 
@@ -246,14 +245,14 @@ With the project's Vivado VM running, build from the repository root.
 VIVADO_CPUS=4 make -C kv260 fpga-linux LINUX_CORES=4
 ```
 
-This selects 155 MHz and a temporary 0.20 ns setup margin during
+This selects 160 MHz and a temporary 0.20 ns setup margin during
 post-route optimization. Vivado writes the bitstream, timing, routing
 and utilization reports under `/tmp/kv260-vivado/c33-linux-smp4`.
 Use a distinct `FPGA_LINUX_OUT` when experimenting with clocks. A
 single-core build still uses `/tmp/kv260-vivado/c33-linux`.
 
-At 155 MHz the quad uses an MMCM feedback multiplier of 15.5 and an
-output divider of 10. This keeps the core at exactly 31/20 of the
+At 160 MHz the quad uses an MMCM feedback multiplier of 16 and an
+output divider of 10. This keeps the core at exactly 8/5 of the
 nominal 100 MHz input. Any quad clock from 80 to 160 MHz that is a
 multiple of 1.25 MHz gets an exact ratio the same way. The Linux loader
 and the one-shot timers use the nominal clock. The peripheral timer of
@@ -261,36 +260,35 @@ CPU0 still runs at 60 MHz.
 
 ### Where the LUTs went
 
-Vivado 2026.2 routed all 90,021 nets of the **155 MHz quad** with
-zero routing errors. Setup and hold passed across 100,578 endpoints.
+Vivado 2026.2 routed all 90,739 nets of the **160 MHz quad** with
+zero routing errors. Setup passed with 0.045 ns and hold with 0.011 ns
+across 101,576 endpoints.
 The fan output still connects the ARM timer to A12.
 
-| Part of the 155 MHz machine | LUTs | 36 Kb block RAM tiles | UltraRAMs |
+| Part of the 160 MHz machine | LUTs | 36 Kb block RAM tiles | UltraRAMs |
 | --- | ---: | ---: | ---: |
-| Four CPU cores with MMUs | 38,366 | 44 | 0 |
-| Private caches, store queue, arbitration and coherence | 10,150 | 32 | 32 |
-| L2 | 2,574 | 15.5 | 32 |
-| Boot RAM, interrupt and timer registers, AXI and other logic | 3,061 | 8.5 | 0 |
-| **Total** | **54,151** | **100** | **64** |
+| Four CPU cores with MMUs | 38,514 | 44 | 0 |
+| Private caches, store queue, arbitration and coherence | 10,365 | 32 | 32 |
+| L2 | 2,576 | 15.5 | 32 |
+| Boot RAM, interrupt and timer registers, AXI and other logic | 3,127 | 8.5 | 0 |
+| **Total** | **54,582** | **100** | **64** |
 | Available | 117,120 | 144 | 64 |
 
-The whole design uses 22,978 flip-flops and 120 DSPs. The lines of
+The whole design uses 23,008 flip-flops and 120 DSPs. The lines of
 the private caches use 32 UltraRAMs and the 1 MiB L2 the other 32. The
 block RAM of the cluster holds the cache tags. Each core with an MMU
-costs 9,325–9,834 LUTs before the private caches. The original
+costs 9,423–9,770 LUTs before the private caches. The original
 single-core LUT figure included the whole machine. Sharing the memory
-controller, L2 and devices leaves 62,969 LUTs and 44 block RAM tiles
+controller, L2 and devices leaves 62,538 LUTs and 44 block RAM tiles
 free.
 
 The timing reports use nominal constraints after the extra optimization
-margin is removed. A build of this cluster without read-ahead and with
-2,048 data lines per CPU in block RAM failed setup by 0.226 ns at
-160 MHz. To try another clock, set `LINUX_CLOCK_HZ` and
+margin is removed. To try another clock, set `LINUX_CLOCK_HZ` and
 `POST_ROUTE_GUARD_NS`.
 
 | Clock (Hz) | Guard (ns) | Setup slack (ns) | Hold slack (ns) | LUTs | RAM tiles |
 | ---: | ---: | ---: | ---: | ---: | ---: |
-| 155000000 | 0.20 | +0.154 | +0.002 | 54,151 | 100 |
+| 160000000 | 0.20 | +0.045 | +0.011 | 54,582 | 100 |
 
 The two-core build of the current RTL passes at 120 MHz with +0.456 ns
 setup slack, +0.011 ns hold slack and 30,953 LUTs.

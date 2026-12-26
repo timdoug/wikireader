@@ -21,7 +21,7 @@ FLASH ?= $(abspath ../samo-lib/mbr/flash.rom)
 LINUX_CORES ?= $(if $(filter test-smp,$(MAKECMDGOALS)),4,1)
 SMP_CORES := $(filter 2 4,$(LINUX_CORES))
 ifeq ($(LINUX_CORES),4)
-LINUX_DEFAULT_HZ := 155000000
+LINUX_DEFAULT_HZ := 160000000
 LINUX_GUARD_NS := 0.20
 # The private caches of the quad: 8192 instruction lines and 8192 data
 # lines a CPU, with the lines in UltraRAM, and a 1 MiB second-level cache.
