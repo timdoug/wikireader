@@ -158,6 +158,29 @@ and utilization reports under `/tmp/kv260-vivado/c33-linux-smp4`.
 Use a distinct `FPGA_LINUX_OUT` when experimenting with clocks. A
 single-core build still uses `/tmp/kv260-vivado/c33-linux`.
 
+### Where the LUTs went
+
+Vivado 2026.2 routed the four-core design at **130 MHz** with
+`LINUX_CLOCK_HZ=130000000 POST_ROUTE_GUARD_NS=0.20`. The final report
+shows +0.200 ns setup and +0.003 ns hold slack with all 87,596 nets
+routed. The fan output still connects the ARM timer to A12.
+
+| Part of the 130 MHz machine | LUTs | 36 Kb block RAM tiles |
+| --- | ---: | ---: |
+| Four CPU cores and their MMUs | 38,260 | 44 |
+| Private instruction and data caches, arbitration and coherence | 5,822 | 56 |
+| Shared cache and store queue in front of L2 | 1,787 | 6.5 |
+| L2 | 3,653 | 22 |
+| Boot RAM, interrupt and timer registers, AXI and other logic | 2,956 | 8.5 |
+| **Total** | **52,478** | **137** |
+| Available | 117,120 | 144 |
+
+The whole design uses 19,571 flip-flops and 120 DSPs. The 2 MiB L2
+uses all 64 UltraRAMs. Each core with its MMU costs 9,373–9,702 LUTs
+before the private caches. The original single-core LUT figure included
+the whole machine. Sharing the memory controller, L2 and devices leaves
+more than half the LUTs free, but only seven block RAM tiles.
+
 The [ARM service](README.md#start-at-power-on) uses the existing overlay,
 RAM driver, display and virtio backends. Install the matching SMP kernel
 and guest DTB alongside the desktop image. When changing the bitstream,

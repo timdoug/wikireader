@@ -295,6 +295,35 @@ all four poses matched. This test includes drawing the gears, so its
 speedup is smaller than the conversion speedup. These measurements
 don't establish the maximum clock or actual display latency.
 
+## Four C33 CPUs
+
+The [SMP machine](SMP.md) runs one Linux kernel across four cores.
+These Verilator runs used the same BusyBox, libc, Dillo and compressed
+input on 256 MiB guests. The single-core design ran a uniprocessor
+kernel. Both quad configurations ran the same SMP kernel. The two
+workloads use different amounts of work, so compare times down each
+column.
+
+| Machine | Four concurrent gunzips | Sequential shell mix | `dillo --version` in the mix |
+| --- | ---: | ---: | ---: |
+| One core at 165 MHz | 102.54 ms | 201.28 ms | 96.33 ms |
+| Four cores at 120 MHz | 71.30 ms | 333.76 ms | 184.94 ms |
+| Four cores at 130 MHz | 59.79 ms | 306.76 ms | 169.89 ms |
+
+At 130 MHz four decompressions finished in 7,772,616 clocks. The four
+cores retired 5.12, 5.21, 5.10 and 4.90 million instruction words in
+that interval. The 165 MHz single core took 16,919,232 clocks, so
+**the quad delivered 1.71× the throughput** at its lower clock. The
+sequential shell mix took 39,878,503 clocks on the quad and 33,211,814
+on the single core. The slower clock compounds the extra cycles there.
+The Dillo command measures startup and library loading. It doesn't
+paint a page.
+
+To measure scaling alone, [limit the number of CPUs Linux brings
+online](SMP.md#measuring-throughput) while leaving the hardware and
+kernel unchanged. The four-job speedup from one to four online CPUs
+was 2.36× on the 120 MHz quad.
+
 ## Repeating the measurements
 
 Build the simulator for the revision and clock being measured. Keep
