@@ -74,6 +74,12 @@ module kv260_c33_linux #(
     parameter integer CORES = 1,
     parameter integer SMP_I_BITS = 11,
     parameter integer SMP_D_BITS = 10,
+    parameter integer L2_SET_BITS = 13,
+    // log2 of the depth of the store queue in the cluster.
+    parameter integer SMP_QUEUE_BITS = 4,
+    // Private cache lines in UltraRAM instead of block RAM.
+    parameter integer SMP_I_ULTRA = 0,
+    parameter integer SMP_D_ULTRA = 0,
     parameter integer ADDR_BITS = 49
 ) (
     input  wire                 clk,
@@ -246,21 +252,24 @@ module kv260_c33_linux #(
     // CPU0 owns the legacy interrupt controller and trace port. Latch
     // stop status from any CPU and report the failing core's registers.
     wire [CORES-1:0] enabled, ipi, timer;
-    wire [CORES-1:0] ci_req, ci_ext, ci_ready, store_hint;
+    wire [CORES-1:0] ci_req, ci_ext, ci_ready, store_hint, store_soon;
     wire [CORES-1:0][31:0] ci_addr;
     wire [CORES-1:0][15:0] ci_rdata, ci_upper;
     wire [CORES-1:0] cd_req, cd_ext, cd_write, cd_copy, cd_busy, cd_ready;
     wire [CORES-1:0][31:0] cd_addr, cd_wdata, cd_rdata;
     wire [CORES-1:0][1:0] cd_size;
-    wire [CORES-1:0] cpu_sleeping, cpu_fault, cpu_double_fault;
+    wire [CORES-1:0] cpu_sleeping /* verilator public_flat_rd */;
+    wire [CORES-1:0] cpu_fault, cpu_double_fault;
     wire [CORES-1:0] cpu_retire_valid /* verilator public_flat_rd */;
     wire [CORES-1:0] cpu_retire_pair /* verilator public_flat_rd */;
     wire [31:0] cpu_retire_pc [0:CORES-1] /* verilator public_flat_rd */;
     wire [CORES-1:0][31:0] cpu_df_pc, cpu_df_psr, cpu_df_address;
     wire [CORES-1:0][7:0] cpu_df_vector;
     wire [CORES-1:0][1:0] cpu_df_stage;
-    wire [CORES-1:0] source, snoop;
+    wire [CORES-1:0] snoop;
     wire [27:0] snoop_line;
+    wire smp_settling, smp_drained;
+    wire w_valid, w_write, w_grant;
     assign sleeping = &(cpu_sleeping | ~enabled);
     assign fault = |cpu_fault;
     assign double_fault = |cpu_double_fault;
@@ -296,7 +305,11 @@ module kv260_c33_linux #(
         wire [31:0] ptbr;
         wire local_irq = ipi[cpu] || timer[cpu];
         wire held = reset || !enabled[cpu];
+        // The store grant moves to a CPU a clock ahead of a store that
+        // is in decode.
+        wire c_d_soon;
         assign store_hint[cpu] = c_d_req && c_d_write;
+        assign store_soon[cpu] = c_d_soon;
         assign cd_copy[cpu] = c_d_copy;
         assign ci_ext[cpu] = is_external(ci_addr[cpu]);
         assign cd_ext[cpu] = is_external(cd_addr[cpu]);
@@ -321,7 +334,7 @@ module kv260_c33_linux #(
             .retire_pair(cpu_retire_pair[cpu]), .retire_prefix(),
             .retire_insn(),
             .extended(extended), .i_fault(c_i_fault), .i_cause(c_i_cause), .i_user(c_i_user), .i_hint(c_i_hint),
-            .d_access(c_d_access), .d_hint(c_d_hint), .d_user(c_d_user), .d_probe(c_d_probe), .d_phys(c_d_phys),
+            .d_access(c_d_access), .d_hint(c_d_hint), .d_soon(c_d_soon), .d_user(c_d_user), .d_probe(c_d_probe), .d_phys(c_d_phys),
             .d_fault(c_d_fault), .d_cause(c_d_cause), .d_xlat_ok(c_d_xlat_ok), .d_paddr(c_d_paddr),
             .mem_idle(1'b1), .xlat_on(xlat_on), .ptbr_value(ptbr), .tlb_flush(tlb_flush),
             .walk_abort(walk_abort), .fault_clear(fault_clear), .fetch_restart(fetch_restart),
@@ -375,7 +388,6 @@ module kv260_c33_linux #(
     reg [127:0] g_wdata;
     reg [15:0] g_strb;
     wire [127:0] window_result;
-    wire w_grant;
     wire app_cmd_ready, app_wr_ready, app_rd_valid, app_cmd_en, app_wr_en;
     wire [2:0] app_cmd;
     wire [LINE_BITS-1:0] app_line;
@@ -389,9 +401,13 @@ module kv260_c33_linux #(
     wire [127:0] line_data;
     wire [15:0] line_lanes;
     wire check_store = ext_d_valid && p_write;
+    wire [127:0] head_data, win_data;
+    wire [15:0] head_lanes, win_lanes;
     if (CORES == 1) begin : single
         assign snoop = 0;
         assign snoop_line = 0;
+        assign smp_settling = 0;
+        assign smp_drained = 1;
         assign i_req = ci_req[0];
         assign i_addr = ci_addr[0];
         assign ci_ready[0] = i_ready;
@@ -408,74 +424,130 @@ module kv260_c33_linux #(
 
         assign line_data = g_wdata;
         assign line_lanes = g_strb;
+        assign head_data = 0;
+        assign head_lanes = 0;
     end else begin : multi
-        // Put all CPU stores on the same byte-lane interface as DMA.
-        // Hold the payload until the shared cache has taken the store.
+        // Stores from the cluster arrive as lines with byte lanes, on
+        // the same interface as DMA. For both, the payload is held from
+        // the clock after the request is taken until the store is in the
+        // shared cache.
         wire d_copy;
         wire [127:0] copy_data;
-        wire [15:0] bytes = p_size == 0 ? 16'h1 : p_size == 1 ? 16'h3 : 16'hf;
-        wire [31:0] shifted = p_wdata << {p_addr[1:0],3'b0};
-        reg dma, use_copy;
-        reg [15:0] lanes;
-        reg [31:0] payload;
+        wire [15:0] copy_lanes;
+        reg dma;
         always @(posedge clk)
-            if (check_store) begin
+            if (check_store)
                 dma <= w_grant;
-                lanes <= p_size == 3 ? 16'hffff : bytes << p_addr[3:0];
-                use_copy <= p_size == 3 && d_copy;
-                payload <= shifted;
-            end
-        assign line_data = dma ? g_wdata : use_copy ? copy_data : {4{payload}};
-        assign line_lanes = dma ? g_strb : lanes;
+        assign line_data = dma ? g_wdata : copy_data;
+        assign line_lanes = dma ? g_strb : copy_lanes;
 
-        kv260_smp #(.N(CORES), .IB(SMP_I_BITS), .DB(SMP_D_BITS)) cluster (
+        kv260_smp #(.N(CORES), .IB(SMP_I_BITS), .DB(SMP_D_BITS), .QB(SMP_QUEUE_BITS),
+                    .I_LINES(SMP_I_ULTRA ? "ultra" : "block"),
+                    .D_LINES(SMP_D_ULTRA ? "ultra" : "block")) cluster (
             .clk(clk), .reset(reset), .enabled(enabled),
             .ci_req(ci_req), .ci_ext(ci_ext), .ci_addr(ci_addr),
             .ci_ready(ci_ready), .ci_data(ci_rdata), .ci_upper(ci_upper),
             .cd_req(cd_req), .cd_ext(cd_ext), .cd_addr(cd_addr),
-            .cd_write(cd_write), .cd_copy(cd_copy), .store_hint(store_hint),
+            .cd_write(cd_write), .cd_copy(cd_copy), .store_hint(store_hint), .store_soon(store_soon),
             .cd_size(cd_size), .cd_wdata(cd_wdata),
             .cd_busy(cd_busy), .cd_ready(cd_ready), .cd_data(cd_rdata),
             .i_req(i_req), .i_addr(i_addr), .i_ready(i_ready), .i_data(i_rdata), .i_upper(i_upper),
             .d_req(d_req), .d_addr(d_addr), .d_write(d_write), .d_copy(d_copy),
-            .d_size(d_size), .d_wdata(d_wdata), .copy_data(copy_data), .source(source),
-            .d_busy(d_busy), .d_store_busy(d_store_busy), .d_ready(d_ready),
+            .d_size(d_size), .d_wdata(d_wdata), .copy_data(copy_data), .copy_lanes(copy_lanes),
+            .d_busy(d_busy), .d_ready(d_ready), .d_io_ready(d_io_ready),
             .d_data(d_rdata), .result(window_result),
-            .check(check_store), .check_line(p_addr[31:4]),
-            .lanes(line_lanes), .update_data(line_data)
+            .dma_store(w_valid), .check(check_store && w_grant), .check_line(p_addr[31:4]),
+            .io_slot(queued),
+            .lanes(line_lanes), .update_data(line_data),
+            .head_data(head_data), .head_lanes(head_lanes),
+            .settling(smp_settling), .drained(smp_drained), .snoop(snoop), .snoop_line(snoop_line)
         );
     end
 
-    // The SMP system keeps a small shared cache for the window, write
-    // queue and stream buffer in front of the same 2 MiB L2.
-    primer_ddr3_cache #(.INDEX_BITS(CORES == 1 ? CACHE_INDEX_BITS : 9),
-                        .EXTRA_READ_PORT(1), .ASSOCIATIVE_FETCH(CORES == 1 ? 1 : 0),
-                        .STREAM_BUFFER(1), .APP_READY_VALID(1),
-                        .SAME_CLOCK(1), .DATA_PREFETCH(1), .LINE_BITS(LINE_BITS)) l1 (
-        .reset_n(!fabric_reset), .cpu_clk(clk),
-        .i_req(ext_i_req), .i_addr(ext_i_addr), .i_ready(ext_i_ready), .i_rdata(ext_i_rdata),
-        .i_upper(ext_i_upper),
-        .d_valid(ext_d_valid), .d_write(p_write), .d_addr(ext_d_addr), .d_size(p_size),
-        .d_window(w_grant || (CORES > 1 && p_write)), .window_data(line_data), .window_lanes(line_lanes),
-        .window_result(window_result),
-        .d_copy(CORES == 1 && cd_copy[0]), .d_wdata(p_wdata),
-        .d_busy(ext_d_busy), .d_store_busy(ext_d_store_busy),
-        .d_store_ready(ext_store_ready), .d_ready(ext_d_ready), .d_rdata(ext_d_rdata),
-        .v_req(1'b0), .v_line({LINE_BITS{1'b0}}), .v_base(), .v_valid(), .v_index(3'b0), .v_word(),
-        .app_clk(clk), .app_calibrated(1'b1),
-        .stream_taken(stream_taken), .stream_line(stream_line), .stream_hit(stream_hit), .stream_data(stream_data),
-        .app_cmd_ready(app_cmd_ready), .app_wr_ready(app_wr_ready), .app_cmd_en(app_cmd_en),
-        .app_wr_en(app_wr_en), .app_cmd(app_cmd), .app_addr(), .app_line(app_line),
-        .app_wdata(app_wdata), .app_mask(app_mask), .app_rd_valid(app_rd_valid),
-        .app_rdata(app_rdata)
-    );
+    if (CORES == 1) begin : shared
+        primer_ddr3_cache #(.INDEX_BITS(CACHE_INDEX_BITS),
+                            .EXTRA_READ_PORT(1), .ASSOCIATIVE_FETCH(1),
+                            .STREAM_BUFFER(1), .APP_READY_VALID(1),
+                            .SAME_CLOCK(1), .DATA_PREFETCH(1), .LINE_BITS(LINE_BITS)) l1 (
+            .reset_n(!fabric_reset), .cpu_clk(clk),
+            .i_req(ext_i_req), .i_addr(ext_i_addr), .i_ready(ext_i_ready), .i_rdata(ext_i_rdata),
+            .i_upper(ext_i_upper),
+            .d_valid(ext_d_valid), .d_write(p_write), .d_addr(ext_d_addr), .d_size(p_size),
+            .d_window(w_grant), .window_data(line_data), .window_lanes(line_lanes),
+            .window_result(window_result),
+            .d_copy(cd_copy[0]), .d_wdata(p_wdata),
+            .d_busy(ext_d_busy), .d_store_busy(ext_d_store_busy),
+            .d_store_ready(ext_store_ready), .d_ready(ext_d_ready), .d_rdata(ext_d_rdata),
+            .v_req(1'b0), .v_line({LINE_BITS{1'b0}}), .v_base(), .v_valid(), .v_index(3'b0), .v_word(),
+            .app_clk(clk), .app_calibrated(1'b1),
+            .stream_taken(stream_taken), .stream_line(stream_line), .stream_hit(stream_hit), .stream_data(stream_data),
+            .app_cmd_ready(app_cmd_ready), .app_wr_ready(app_wr_ready), .app_cmd_en(app_cmd_en),
+            .app_wr_en(app_wr_en), .app_cmd(app_cmd), .app_addr(), .app_line(app_line),
+            .app_wdata(app_wdata), .app_mask(app_mask), .app_rd_valid(app_rd_valid),
+            .app_rdata(app_rdata)
+        );
+    end else begin : bridge
+        // The cluster and the window are connected to the second-level
+        // cache directly: line reads, and stores as lines with byte
+        // lanes. A request is registered here, so the address at that
+        // cache comes from flip-flops. The reply to a read hit comes two
+        // clocks after the request. A store is acknowledged once it is
+        // in the cache.
+        reg have, h_write, stored;
+        reg [LINE_BITS-1:0] h_line;
+        reg [127:0] h_data;
+        reg [15:0] h_lanes;
+        wire taken = have && app_cmd_ready;
+        assign app_cmd_en = have;
+        assign app_wr_en = have && h_write;
+        assign app_cmd = {2'b0, !h_write};
+        assign app_line = h_line;
+        assign app_wdata = h_data;
+        assign app_mask = ~h_lanes;
+        always @(posedge clk) begin
+            if (ext_d_valid) begin
+                h_write <= p_write;
+                h_line <= ext_d_addr[LINE_BITS+3:4];
+                h_data <= w_grant ? win_data : head_data;
+                h_lanes <= w_grant ? win_lanes : head_lanes;
+            end
+            have <= !fabric_reset && (ext_d_valid || (have && !taken));
+            stored <= !fabric_reset && taken && h_write;
+        end
+        // The reply to a read taken in the last clock comes now on a hit.
+`ifdef VERILATOR
+        always @(posedge clk)
+            if (!fabric_reset && ext_d_valid && have && !taken)
+                $fatal(1, "second request for the second-level cache");
+`endif
+        assign ext_d_busy = 0;
+        assign ext_d_store_busy = 0;
+        assign ext_d_ready = app_rd_valid || stored;
+        assign ext_store_ready = stored;
+        assign ext_d_rdata = 0;
+        assign ext_i_ready = 0;
+        assign ext_i_rdata = 0;
+        assign ext_i_upper = 0;
+        assign window_result = app_rdata;
+        assign stream_taken = 0;
+        assign stream_line = 0;
+    end
 
+`ifdef VERILATOR
+    if (CORES > 1) begin : port_trace
+        wire [31:0] port_debug /* verilator public_flat_rd */ =
+            {5'(multi.cluster.q_count), bridge.have, app_rd_valid, app_cmd_ready, app_cmd_en,
+             multi.cluster.can_admit, 4'(multi.cluster.dwant), 4'(multi.cluster.imiss),
+             3'(multi.cluster.owner), 3'(multi.cluster.sel), multi.cluster.bq_valid, multi.cluster.b2_valid,
+             multi.cluster.pending, multi.cluster.filling, d_ready, d_write, d_busy, d_req};
+    end
+`endif
     wire [31:0] axi_errors;
     wire [31:0] l2_misses /* verilator public_flat_rd */;
     wire [31:0] l2_writebacks /* verilator public_flat_rd */;
     wire [31:0] l2_reads /* verilator public_flat_rd */;
     wire [31:0] l2_writes /* verilator public_flat_rd */;
-    kv260_l2 #(.ADDR_BITS(ADDR_BITS), .LINE_BITS(LINE_BITS), .SET_BITS(13), .READ_AHEAD(1), .STREAM_BUFFER(1)) l2 (
+    kv260_l2 #(.ADDR_BITS(ADDR_BITS), .LINE_BITS(LINE_BITS), .SET_BITS(L2_SET_BITS), .PIPE_STORES(1), .READ_AHEAD(1), .STREAM_BUFFER(1)) l2 (
         .clk(clk), .reset(fabric_reset), .ram_base(ram_base),
         .mapped(mapped), .map_write(map_write), .map_index(map_count[13:0]), .map_frame(map_frame),
         .wt_first(wt_first), .wt_end(wt_end),
@@ -505,7 +577,6 @@ module kv260_c33_linux #(
     // The window takes the port ahead of the core. One request is
     // outstanding at a time, and each is answered by exactly one of the
     // ready strobes.
-    wire w_valid, w_write;
     wire [31:0] w_addr;
     reg pend, pend_window, ram_store, ram_load, io_strobe, io_ready, fwd_store_ready;
     reg fwd_busy, fwd_store, fwd_load_ready;
@@ -527,9 +598,22 @@ module kv260_c33_linux #(
     // still waits for the previous request to complete.
     // The secondary tag port can't check a DMA write on the same
     // clock that installs a CPU fill. Resume DMA on the next clock.
-    assign w_grant = w_valid && !(queued && queued_window) && !dispatch &&
-                     !(CORES > 1 && w_write && pend && !pend_window);
-    wire p_req = w_grant || (d_req && !window_outstanding && !queued);
+    // Store admission in the cluster stops while a window request is
+    // pending. The window request is held until the stores admitted
+    // before have drained.
+    // The window and a cluster request that was held in the last clock
+    // alternate on the port. The registered request keeps the cluster
+    // port logic out of the window grant. The port stays with the window
+    // while a forwarded access waits in the slot.
+    reg yield, d_waited;
+    wire d_turn = CORES > 1 && yield && d_waited && !queued;
+    assign w_grant = w_valid && smp_drained && !(queued && queued_window) && !dispatch && !d_turn &&
+                     !(CORES > 1 && w_write && ((pend && !pend_window) || smp_settling));
+    // The port stays with a window store while a line is in the fill
+    // register, or a run of cluster reads could hold the store off
+    // indefinitely.
+    wire w_next = CORES > 1 && w_valid && w_write && smp_drained && smp_settling;
+    wire p_req = w_grant || (d_req && !window_outstanding && !queued && !w_next);
     always @* begin
         p_write = w_grant ? w_write : d_write;
         p_addr = w_grant ? w_addr : d_addr;
@@ -553,10 +637,14 @@ module kv260_c33_linux #(
                   (w_grant && p_forwarded && queued);
     wire p_accept = p_req && !p_held && (!pend || any_ready);
     wire store_reply = ram_store || io_ready || ext_store_ready || fwd_store_ready;
-    wire port_held = queued || w_grant || window_outstanding || (CORES > 1 && pend && !store_reply);
+    wire port_held = queued || w_grant || window_outstanding || (CORES > 1 && pend && !store_reply) ||
+                     w_next;
     assign d_store_busy = ext_d_store_busy || port_held;
     assign d_busy = (d_write ? ext_d_store_busy : ext_d_busy || b_write) || port_held;
     assign d_ready = any_ready && !pend_window;
+    // The reply to a cluster load outside cached memory. The hit of the
+    // second-level cache is kept out of the path to the cores.
+    wire d_io_ready = (io_ready || fwd_load_ready) && !pend_window;
     wire window_ready = any_ready && pend_window;
     // An external request can't be a forwarded I/O access. Its
     // ready test always uses the cache, even for the ARM window.
@@ -587,16 +675,6 @@ module kv260_c33_linux #(
     end else begin : smp
         if (CORES != 2 && CORES != 4)
             initial $fatal(1, "CORES must be 1, 2 or 4");
-        // Another CPU or a DMA writer can invalidate the reservation.
-        // Present this on the same clock as the private cache updates.
-        reg [CORES-1:0] invalidate;
-        reg [27:0] store_line;
-        always @(posedge clk) begin
-            invalidate <= {CORES{p_accept && p_write}} & ({CORES{w_grant}} | ~source);
-            store_line <= p_addr[31:4];
-        end
-        assign snoop = invalidate;
-        assign snoop_line = store_line;
         kv260_smp_control #(.N(CORES), .CLOCK_HZ(CLOCK_HZ)) control (
             .clk(clk), .reset(reset), .write(io_strobe && smp_selected && io_write),
             .addr(io_addr[7:0]), .wdata(io_wdata), .rdata(smp_data),
@@ -620,7 +698,9 @@ module kv260_c33_linux #(
                    io_selected ? io_rdata : smp_selected ? smp_data :
                    is_rom(io_addr) ? rom_word(io_addr[5:2]) >> {io_addr[1:0], 3'b0} : 32'b0;
         fwd_load_ready <= 0;
+        d_waited <= !fabric_reset && d_req && d_busy;
         if (fabric_reset) begin
+            yield <= 0;
             pend <= 0;
             pend_window <= 0;
             ram_store <= 0;
@@ -633,6 +713,10 @@ module kv260_c33_linux #(
         end else begin
             if (any_ready)
                 pend <= 0;
+            if (w_grant && p_accept)
+                yield <= 1;
+            else if (p_accept)
+                yield <= 0;
             // Capture speculatively. The late address decode drives
             // only the valid bits, never the data or the core stall.
             if (!queued) begin
@@ -806,6 +890,8 @@ module kv260_c33_linux #(
     assign g_axi_bresp = {g_bad_last, 1'b0};
 
     assign w_write = g_state == G_WRITE;
+    assign win_data = g_wbeats[g_get];
+    assign win_lanes = g_lanes[g_get];
     assign w_addr = RAM_BASE + {g_addr[31:4], 4'b0};
     assign w_valid = (g_state == G_READ_WAIT && !(&g_used)) ||
                      (w_write && !g_empty && g_enabled[g_get]);

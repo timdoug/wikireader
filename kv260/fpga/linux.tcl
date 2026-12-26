@@ -3,13 +3,15 @@
 # Linux.
 #
 # Run from rtl/:
-#   vivado -mode batch -source ../kv260/fpga/linux.tcl -tclargs OUTPUT_DIR [MHZ GUARD_NS INDEX_BITS CORES SMP_I_BITS SMP_D_BITS]
+#   vivado -mode batch -source ../kv260/fpga/linux.tcl -tclargs OUTPUT_DIR [MHZ GUARD_NS INDEX_BITS CORES SMP_I_BITS SMP_D_BITS L2_SET_BITS I_ULTRA D_ULTRA]
 #
 # MHZ, 175 by default, is the machine's clock. The 16-bit timers count at
 # the guest's 60 MHz MCLK whatever the clock. GUARD_NS adds temporary
 # setup uncertainty during post-route optimization. Zero skips the pass.
 # INDEX_BITS selects the single-core L1 size. For 2 or 4 cores,
 # SMP_I_BITS and SMP_D_BITS select log2(lines) per private L1.
+# L2_SET_BITS selects log2(sets) of the second-level cache: 13 is 2 MiB.
+# I_ULTRA and D_ULTRA move the lines of the private caches to UltraRAM.
 #
 # The PS configuration matters only for the PL interfaces it enables: the
 # board's boot firmware has already set up the PS, and Linux loads this
@@ -24,6 +26,9 @@ set index_bits [expr {$argc > 3 ? [lindex $argv 3] : 13}]
 set cores [expr {$argc > 4 ? [lindex $argv 4] : 1}]
 set ibits [expr {$argc > 5 ? [lindex $argv 5] : 11}]
 set dbits [expr {$argc > 6 ? [lindex $argv 6] : 10}]
+set l2bits [expr {$argc > 7 ? [lindex $argv 7] : 13}]
+set iultra [expr {$argc > 8 ? [lindex $argv 8] : 0}]
+set dultra [expr {$argc > 9 ? [lindex $argv 9] : 0}]
 if {$cores ni {1 2 4}} { error "CORES must be 1, 2 or 4" }
 set here [file dirname [file normalize [info script]]]
 set kv [file dirname $here]
@@ -94,6 +99,9 @@ set_property CONFIG.CACHE_INDEX_BITS $index_bits $machine
 set_property CONFIG.CORES $cores $machine
 set_property CONFIG.SMP_I_BITS $ibits $machine
 set_property CONFIG.SMP_D_BITS $dbits $machine
+set_property CONFIG.L2_SET_BITS $l2bits $machine
+set_property CONFIG.SMP_I_ULTRA $iultra $machine
+set_property CONFIG.SMP_D_ULTRA $dultra $machine
 
 # One clock: the PS's 100 MHz pl_clk0 feeds the clocking wizard, and the
 # wizard's MHZ output runs the machine and every port. The PS crosses each port's
@@ -124,17 +132,20 @@ assign_bd_address -target_address_space /machine/m_axi [get_bd_addr_segs ps/SAXI
 validate_bd_design
 # Apply the override after PL0's 99.999 MHz metadata has propagated.
 # Otherwise validation drops it and selects a ratio about 200 ppm fast.
-# The quad's 140 MHz clock is 7/5 of PL0, with a 1.4 GHz VCO.
-if {$cores == 4 && $mhz == 140} {
+# The quad's clock is an exact ratio of PL0 where one exists: a VCO at
+# ten times the clock, in steps of 12.5 MHz from 0.8 to 1.6 GHz, divided
+# by ten. 155 MHz is 31/20 of PL0, with a 1.55 GHz VCO.
+set exact [expr {$cores == 4 && $mhz >= 80 && $mhz <= 160 && fmod($mhz * 8, 10) == 0}]
+if {$exact} {
     set_property -dict [list \
         CONFIG.OVERRIDE_MMCM true \
         CONFIG.MMCM_DIVCLK_DIVIDE 1 \
-        CONFIG.MMCM_CLKFBOUT_MULT_F 14.000 \
+        CONFIG.MMCM_CLKFBOUT_MULT_F [format %.3f [expr {$mhz / 10.0}]] \
         CONFIG.MMCM_CLKOUT0_DIVIDE_F 10.000 \
     ] $clk
     validate_bd_design
     if {![get_property CONFIG.OVERRIDE_MMCM $clk]} {
-        error "Clock wizard dropped the 140 MHz divider"
+        error "Clock wizard dropped the $mhz MHz divider"
     }
 }
 save_bd_design

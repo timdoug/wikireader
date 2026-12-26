@@ -21,8 +21,15 @@ FLASH ?= $(abspath ../samo-lib/mbr/flash.rom)
 LINUX_CORES ?= $(if $(filter test-smp,$(MAKECMDGOALS)),4,1)
 SMP_CORES := $(filter 2 4,$(LINUX_CORES))
 ifeq ($(LINUX_CORES),4)
-LINUX_DEFAULT_HZ := 140000000
+LINUX_DEFAULT_HZ := 155000000
 LINUX_GUARD_NS := 0.20
+# The private caches of the quad: 8192 instruction lines and 8192 data
+# lines a CPU, with the lines in UltraRAM, and a 1 MiB second-level cache.
+SMP_I_BITS ?= 13
+SMP_D_BITS ?= 13
+L2_SET_BITS ?= 12
+SMP_I_ULTRA ?= 1
+SMP_D_ULTRA ?= 1
 else ifeq ($(LINUX_CORES),2)
 LINUX_DEFAULT_HZ := 120000000
 LINUX_GUARD_NS := 0.12
@@ -40,6 +47,9 @@ LINUX_CACHE_INDEX_BITS := $(if $(CACHE_INDEX_BITS),$(CACHE_INDEX_BITS),13)
 endif
 SMP_I_BITS ?= 11
 SMP_D_BITS ?= 10
+L2_SET_BITS ?= 13
+SMP_I_ULTRA ?= 0
+SMP_D_ULTRA ?= 0
 CACHE_INDEX_BITS ?= 12
 WIDE_FETCH ?= 0
 PIPE_RAM_WRITE ?= 1
@@ -276,7 +286,7 @@ $(BUILD)/rng-test: sim/rng_test.c virtio/virtio.c virtio/rng.c virtio/virtio.h |
 
 # A make variable change alone doesn't invalidate the Verilated machine.
 $(BUILD)/linux-config: FORCE | $(BUILD)
-	@config="$(LINUX_CLOCK_HZ) $(LINUX_CACHE_INDEX_BITS) $(LINUX_CORES) $(SMP_I_BITS) $(SMP_D_BITS)"; \
+	@config="$(LINUX_CLOCK_HZ) $(LINUX_CACHE_INDEX_BITS) $(LINUX_CORES) $(SMP_I_BITS) $(SMP_D_BITS) $(L2_SET_BITS)"; \
 		test -f $@ && test "$$(cat $@)" = "$$config" || echo "$$config" > $@
 
 # Train on the AXI window and early Linux boot without a guest disk.
@@ -304,6 +314,7 @@ $(LINUX_TEST) $(LINUX_TRAIN) $(LINUX_PGO): $(addprefix $(RTL_DIR)/,$(LINUX_RTL))
 		--Mdir $(abspath $(BUILD))/$(patsubst linux-test%,verilated-linux%,$(@F)) --top-module kv260_c33_linux \
 		-GCACHE_INDEX_BITS=$(LINUX_CACHE_INDEX_BITS) -GCLOCK_HZ=$(LINUX_CLOCK_HZ) \
 		-GCORES=$(LINUX_CORES) -GSMP_I_BITS=$(SMP_I_BITS) -GSMP_D_BITS=$(SMP_D_BITS) \
+		-GL2_SET_BITS=$(L2_SET_BITS) \
 		-Ibuild -O3 -MAKEFLAGS "OPT_FAST=-O3 $(PROFILE_MAKE)" -Wno-fatal -Wno-lint -Wno-style \
 		-CFLAGS "$(PROFILE_FLAGS) -DLINUX_CORES=$(LINUX_CORES) -I$(abspath virtio) -I$(abspath host)" \
 		-LDFLAGS "$(PROFILE_FLAGS) $(abspath $(LINUX_C_OBJS))" \
@@ -324,7 +335,8 @@ fpga-linux: | $(BUILD)
 	$(MAKE) -C $(RTL_DIR) build/c33_decode.svh
 	cd $(BUILD) && $(abspath vm/run.sh) vivado -mode batch -nojournal -source $(abspath fpga/linux.tcl) \
 		-tclargs "$(abspath $(FPGA_LINUX_OUT))" $(shell awk 'BEGIN {print $(LINUX_CLOCK_HZ)/1000000}') \
-		$(POST_ROUTE_GUARD_NS) $(LINUX_CACHE_INDEX_BITS) $(LINUX_CORES) $(SMP_I_BITS) $(SMP_D_BITS)
+		$(POST_ROUTE_GUARD_NS) $(LINUX_CACHE_INDEX_BITS) $(LINUX_CORES) $(SMP_I_BITS) $(SMP_D_BITS) \
+		$(L2_SET_BITS) $(SMP_I_ULTRA) $(SMP_D_ULTRA)
 
 clean:
 	rm -rf $(BUILD)

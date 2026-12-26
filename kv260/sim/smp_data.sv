@@ -1,184 +1,179 @@
-// Warm all four private caches on a shared line. Alternate the writer
-// under backpressure, then change two bytes through the ARM window.
-// The second and third readbacks must hit without consulting memory.
+// SPDX-License-Identifier: GPL-2.0-only
+// Directed checks of the store queue with two CPUs. A run of stores to
+// one line reaches memory as a single line store. A load miss returns
+// the bytes of a store still in the queue. A store by one CPU and a
+// store through the ARM window update the resident copy of the other
+// CPU, so the loads that follow hit without a memory read. Misses on
+// two lines in a row start a read ahead of the lines after them.
 module smp_data;
-    localparam [31:0] BASE = 32'h10000030;
+    localparam [31:0] BASE = 32'h10000000;
     reg clk = 0, reset = 1;
     always #5 clk = !clk;
 
-    reg [1:0] req = 0, writing = 0;
-    wire [1:0] source, ready, busy, fetched;
-    wire [1:0][31:0] addr = {BASE + 32'd4, BASE};
-    reg [1:0] probe = 0;
-    reg cold = 0, wide = 0;
-    wire [1:0][31:0] load_addr = {BASE + 32'd4, cold ? BASE + 32'd32 : BASE};
-    reg [1:0][31:0] payload = {32'hface7654, 32'h1234abcd};
+    reg [1:0] req = 0, wr = 0;
+    reg [1:0][31:0] addr = 0, value = 0;
+    reg [1:0][1:0] size = 0;
+    wire [1:0] busy, ready;
     wire [1:0][31:0] data;
-    wire [1:0][15:0] lo, hi;
-    wire d_req, write, copy;
-    wire [127:0] copy_data;
-    wire [31:0] d_addr, wdata;
-    reg stall = 0, pending = 0, dma = 0;
-    reg [1:0] owner;
-    reg [15:0] lanes;
-    reg [127:0] update_data;
-    reg [127:0] line = 128'h3333222211110000_abcd1234_55667788;
-    wire store = d_req && !stall && write;
-    integer reads = 0;
+    wire d_req, write, settling, drained;
+    wire [31:0] d_addr;
+    wire [127:0] drain_data;
+    wire [15:0] drain_lanes;
 
-    kv260_smp #(.N(2), .IB(4), .DB(4)) dut (
+    reg [127:0] mem [0:15];
+    reg pending = 0, posted = 0, landing = 0, dma_want = 0;
+    reg [3:0] landing_index;
+    reg [127:0] result, update_data;
+    reg [15:0] lanes, last_lanes;
+    wire reply = pending;
+    wire port_busy = pending && !posted;
+    wire issue = d_req && !port_busy;
+    wire dma = dma_want && drained && !settling && !pending && !landing;
+    integer reads = 0, drains = 0;
+
+    function automatic [127:0] behind(input [3:0] index);
+        behind = mem[index];
+        if (landing && landing_index == index)
+            for (integer k = 0; k < 16; k = k+1)
+                if (drain_lanes[k])
+                    behind[k*8+:8] = drain_data[k*8+:8];
+    endfunction
+
+    kv260_smp #(.N(2), .IB(4), .DB(4), .QB(3)) dut (
         .clk(clk), .reset(reset), .enabled(2'b11),
-        .ci_req(2'b11), .ci_ext(2'b11), .ci_addr(addr),
-        .ci_ready(fetched), .ci_data(lo), .ci_upper(hi),
-        .cd_req(req), .cd_ext(2'b11), .cd_write(writing), .cd_copy({1'b0, wide && writing[0]}),
-        .store_hint((req & writing) | probe), .cd_addr(load_addr),
-        .cd_wdata(payload), .cd_size({3'b101, wide}),
+        .ci_req(2'b0), .ci_ext(2'b0), .ci_addr(64'b0),
+        .ci_ready(), .ci_data(), .ci_upper(),
+        .cd_req(req), .cd_ext(2'b11), .cd_write(wr), .cd_copy(2'b0),
+        .store_soon('0), .store_hint(req & wr), .cd_addr(addr), .cd_wdata(value), .cd_size(size),
         .cd_busy(busy), .cd_ready(ready), .cd_data(data),
         .i_req(), .i_addr(), .i_ready(1'b0), .i_data(16'b0), .i_upper(16'b0),
-        .d_req(d_req), .d_write(write), .d_copy(copy), .source(source), .d_addr(d_addr),
-        .d_wdata(wdata), .d_size(), .copy_data(copy_data),
-        .d_busy(stall), .d_store_busy(stall), .d_ready(pending && !stall),
-        .d_data(32'b0), .result(line), .check(store || dma), .check_line(BASE[31:4]),
-        .lanes(lanes), .update_data(update_data)
+        .d_req(d_req), .d_write(write), .d_copy(), .d_addr(d_addr),
+        .d_wdata(), .d_size(), .copy_data(drain_data), .copy_lanes(drain_lanes),
+        .d_busy(port_busy), .d_ready(reply), .d_io_ready(1'b0),
+        .d_data(32'b0), .result(result), .dma_store(dma_want), .check(dma), .io_slot(1'b0),
+        .check_line({BASE[31:8], 4'd2}), .lanes(lanes), .update_data(update_data),
+        .head_data(), .head_lanes(), .settling(settling), .drained(drained), .snoop(), .snoop_line()
     );
 
+    reg [1:0] taken = 0;
     always @(posedge clk) begin
-        if (!stall) begin
-            pending <= d_req;
-            owner <= source;
-            if (d_req && !write)
-                reads <= reads + 1;
+        taken <= req & ~busy;
+        pending <= issue;
+        if (issue) begin
+            posted <= write;
+            result <= behind(d_addr[7:4]);
+            reads <= reads + !write;
+            drains <= drains + write;
         end
-        if (store && copy) begin
-            // A wide copy onto itself. Check the returned payload
-            // separately on the store acknowledgement.
-            lanes <= 16'hffff;
-            update_data <= line;
-        end else if (store) begin
-            lanes <= 16'hf << d_addr[3:0];
-            update_data <= {4{wdata}};
-            line[d_addr[2]*32+:32] <= wdata;
+        landing <= issue && write;
+        landing_index <= d_addr[7:4];
+        if (landing) begin
+            mem[landing_index] <= behind(landing_index);
+            last_lanes <= drain_lanes;
         end
         if (dma) begin
-            lanes <= 16'h0042;
+            dma_want <= 0;
+            lanes <= 16'h00c0;
             update_data <= {16{8'h5a}};
-            line[15:8] <= 8'h5a;
-            line[55:48] <= 8'h5a;
+            mem[2][63:48] <= 16'h5a5a;
         end
     end
 
-    task automatic readback;
-        reg [1:0] seen;
+    task automatic store(input integer cpu, input [31:0] a, input [1:0] n, input [31:0] v);
         begin
-            req = 3;
-            seen = 0;
-            do begin
-                @(negedge clk);
-                req = 0;
-                if ((ready & seen) ||
-                    (ready[0] && data[0] !== line[31:0]) ||
-                    (ready[1] && data[1] !== line[63:32]))
-                    $fatal(1, "unexpected load response %b, data %x, line %x", ready, data, line);
-                seen = seen | ready;
-            end while (seen != 3);
-            if (fetched !== 2'b11 || {hi[1], lo[1], hi[0], lo[0]} !== line[63:0])
-                $fatal(1, "stale instruction after store, line %x", line);
-            if (reads != 4)
-                $fatal(1, "expected only the four cold misses, got %d", reads);
+            req[cpu] = 1;
+            wr[cpu] = 1;
+            addr[cpu] = a;
+            size[cpu] = n;
+            value[cpu] = v;
+            do @(negedge clk); while (!taken[cpu]);
+            req[cpu] = 0;
+        end
+    endtask
+
+    task automatic load(input integer cpu, input [31:0] a, input [31:0] want);
+        begin
+            req[cpu] = 1;
+            wr[cpu] = 0;
+            addr[cpu] = a;
+            size[cpu] = 2;
+            do @(negedge clk); while (!taken[cpu]);
+            req[cpu] = 0;
+            while (!ready[cpu]) @(negedge clk);
+            if (data[cpu] !== want)
+                $fatal(1, "CPU%0d load %h returned %h instead of %h", cpu, a, data[cpu], want);
             @(negedge clk);
         end
     endtask
 
-    task automatic load_store(input miss, input copy_line);
+    task automatic settle;
         begin
-            // Acquire the grant without issuing a store, as for a
-            // translation-only probe. Then offer a store after a load.
-            probe = 1;
-            @(negedge clk);
-            probe = 0;
-            cold = miss;
-            wide = copy_line;
-            req = 1;
-            @(negedge clk);
-            cold = 0;
-            writing = 1;
-            // The next grant mustn't change the current store payload.
-            probe = copy_line ? 2 : 0;
-            #1;
-            if (miss) begin
-                if (d_req || ready[0])
-                    $fatal(1, "issued a store before the load miss");
-                @(negedge clk);
-                if (!d_req || write || d_addr != BASE + 32)
-                    $fatal(1, "lost the original load address");
-                @(negedge clk);
-                if (!ready[0] || !busy[0] || d_req)
-                    $fatal(1, "issued a store on a read fill");
-                @(negedge clk);
-            end else if (!ready[0] || data[0] !== line[31:0])
-                $fatal(1, "lost the private load hit");
-            if (!store || busy[0] || d_addr !== BASE || wdata !== payload[0] || copy !== copy_line)
-                $fatal(1, "expected immediate store following load");
-            @(negedge clk);
-            req = 0;
-            writing = 0;
-            probe = 0;
-            wide = 0;
-            if (copy_line && (source !== 2 || copy_data !== line))
-                $fatal(1, "lost saved line across ownership change");
-            if (ready !== 1)
-                $fatal(1, "missing store reply after load");
-            repeat (2) @(negedge clk);
+            while (!drained || pending || landing) @(negedge clk);
+            repeat (4) @(negedge clk);
         end
     endtask
 
-    initial #3000 $fatal(1, "SMP store test timed out");
+    initial #20000 $fatal(1, "SMP store queue test timed out");
     initial begin
-        reg [1:0] last;
+        for (integer i = 0; i < 16; i = i+1)
+            mem[i] = {4{32'h01010101 * i}};
         repeat (3) @(negedge clk);
         reset = 0;
-        repeat (16) @(negedge clk);
-        readback();
-        writing = 3;
-        req = 3;
-        last = 0;
-        // Allow one clock to acquire the port.
-        while (!d_req) @(negedge clk);
-        for (integer i = 0; i < 32; i = i+1) begin
-            stall = i == 5 || i == 6 || i == 18;
-            #1;
-            if (ready !== (pending && !stall ? owner : 2'b00))
-                $fatal(1, "store reply routed to %b instead of %b", ready, owner);
-            if (stall && busy !== 3)
-                $fatal(1, "granted a store during a stall");
-            if (!stall) begin
-                if (!store || source !== ~busy || source == last ||
-                    wdata !== payload[source[1]] || d_addr !== addr[source[1]])
-                    $fatal(1, "wrong or missing store grant %b at cycle %d", source, i);
-                last = source;
-            end
-            @(negedge clk);
-            if (!stall)
-                payload[last[1]] = payload[last[1]] + 32'h01010101;
-        end
-        req = 0;
-        writing = 0;
-        if (ready !== last)
-            $fatal(1, "missing final store reply");
-        repeat (2) @(negedge clk);
-        readback();
-        dma = 1;
-        @(negedge clk);
-        dma = 0;
-        repeat (2) @(negedge clk);
-        readback();
-        load_store(0, 1);
-        load_store(0, 0);
-        readback();
-        load_store(1, 0);
+        repeat (4) @(negedge clk);
+
+        // Four consecutive word stores leave the queue as one line.
+        for (integer i = 0; i < 4; i = i+1)
+            store(0, BASE + 32'h20 + 4*i, 2, 32'hc0de0000 + i);
+        settle();
+        if (drains != 1 || last_lanes !== 16'hffff)
+            $fatal(1, "four stores to a line drained as %0d stores, lanes %h", drains, last_lanes);
+        if (mem[2] !== {32'hc0de0003, 32'hc0de0002, 32'hc0de0001, 32'hc0de0000})
+            $fatal(1, "memory holds %h after the gathered store", mem[2]);
+
+        // The other CPU misses once, then hits.
+        load(1, BASE + 32'h24, 32'hc0de0001);
+        load(1, BASE + 32'h28, 32'hc0de0002);
+        if (reads != 1)
+            $fatal(1, "expected one read for the cold line, counted %0d", reads);
+
+        // A byte store updates the resident copy of the other CPU.
+        store(0, BASE + 32'h25, 0, 32'h000000ee);
+        load(1, BASE + 32'h24, 32'hc0deee01);
+        if (reads != 1)
+            $fatal(1, "a load after a broadcast store read memory");
+
+        // A load miss returns a store that is still in the queue.
+        store(0, BASE + 32'h54, 2, 32'h600dcafe);
+        load(1, BASE + 32'h54, 32'h600dcafe);
+        load(1, BASE + 32'h50, 32'h05050505);
+        if (reads != 2)
+            $fatal(1, "expected one read for the stored line, counted %0d", reads);
+        settle();
+
+        // The window changes two bytes of the warm line.
+        dma_want = 1;
+        while (dma_want) @(negedge clk);
+        repeat (3) @(negedge clk);
+        load(1, BASE + 32'h24, 32'h5a5aee01);
+        load(0, BASE + 32'h24, 32'h5a5aee01);
+        if (reads != 3)
+            $fatal(1, "expected one read for the first load of CPU0, counted %0d", reads);
+        settle();
+        if (mem[2][63:32] !== 32'h5a5aee01)
+            $fatal(1, "memory holds %h after the window store", mem[2]);
+
+        // A second miss in a row reads the following line ahead, and
+        // a load from that line queues the one after it.
+        load(1, BASE + 32'h60, 32'h06060606);
+        repeat (8) @(negedge clk);
         if (reads != 5)
-            $fatal(1, "expected one more read for the load miss");
-        $display("SMP pipelined stores, hit and miss ordering, stalled grants and DMA updates passed");
+            $fatal(1, "expected a miss and a read ahead, counted %0d reads", reads);
+        load(1, BASE + 32'h7c, 32'h07070707);
+        repeat (8) @(negedge clk);
+        if (reads != 6)
+            $fatal(1, "expected one more read ahead, counted %0d reads", reads);
+        load(1, BASE + 32'h84, 32'h08080808);
+        $display("SMP gathered stores, queued store reads, broadcast and window updates and read ahead passed");
         $finish;
     end
 endmodule

@@ -7,7 +7,10 @@ module kv260_c33_linux_bd #(
     parameter integer CACHE_INDEX_BITS = 13,
     parameter integer CORES = 1,
     parameter integer SMP_I_BITS = 11,
-    parameter integer SMP_D_BITS = 10
+    parameter integer SMP_D_BITS = 10,
+    parameter integer L2_SET_BITS = 13,
+    parameter integer SMP_I_ULTRA = 0,
+    parameter integer SMP_D_ULTRA = 0
 ) (
     (* X_INTERFACE_INFO = "xilinx.com:signal:clock:1.0 clk CLK" *)
     (* X_INTERFACE_PARAMETER = "ASSOCIATED_BUSIF s_axi:g_axi:m_axi, ASSOCIATED_RESET resetn" *)
@@ -108,7 +111,9 @@ module kv260_c33_linux_bd #(
     (* X_INTERFACE_INFO = "xilinx.com:interface:aximm:1.0 m_axi RREADY" *)  output wire m_axi_rready
 );
     kv260_c33_linux #(.CLOCK_HZ(CLOCK_HZ), .CACHE_INDEX_BITS(CACHE_INDEX_BITS),
-                      .CORES(CORES), .SMP_I_BITS(SMP_I_BITS), .SMP_D_BITS(SMP_D_BITS)) machine (
+                      .CORES(CORES), .SMP_I_BITS(SMP_I_BITS), .SMP_D_BITS(SMP_D_BITS),
+                      .L2_SET_BITS(L2_SET_BITS), .SMP_I_ULTRA(SMP_I_ULTRA),
+                      .SMP_D_ULTRA(SMP_D_ULTRA)) machine (
         .clk(clk), .resetn(resetn), .irq(irq),
         .s_axi_awaddr(s_axi_awaddr), .s_axi_awlen(s_axi_awlen), .s_axi_awsize(s_axi_awsize),
         .s_axi_awburst(s_axi_awburst), .s_axi_awvalid(s_axi_awvalid),

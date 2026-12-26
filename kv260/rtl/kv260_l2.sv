@@ -38,6 +38,8 @@ module kv260_l2 #(
     // The cached range: 2^LINE_BITS lines of 16 bytes, 32 MiB by default.
     parameter integer LINE_BITS = 21,
     parameter integer SET_BITS = 12,
+    // The Linux machine pipelines stores at every size.
+    parameter bit PIPE_STORES = 0,
     parameter bit READ_AHEAD = 0,
     parameter bit STREAM_BUFFER = 0
 ) (
@@ -99,7 +101,7 @@ module kv260_l2 #(
     // Isolate both PS ready paths from the store pipeline and the
     // shared L1 port. Count AW as soon as it enters the buffer. A
     // following refill still waits for the actual B response.
-    localparam PIPE_WRITE = SET_BITS > 12;
+    localparam PIPE_WRITE = SET_BITS > 12 || PIPE_STORES;
     reg [ADDR_BITS-1:0] awaddr;
     wire [7:0] awlen;
     wire [127:0] wdata;

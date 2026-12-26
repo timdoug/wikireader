@@ -106,6 +106,7 @@ module c33_core #(
     output wire        i_user,
     output wire [3:0]  i_hint,
     output wire [5:0]  d_hint,                // data micro-TLB slot hint
+    output wire        d_soon,                // decode holds an instruction that starts with a store
     output wire [1:0]  d_access,              // 0 fetch, 1 load, 2 store, 3 read-modify-write
     output wire        d_user,
     output wire        d_probe,               // translate and check without an access
@@ -1566,6 +1567,7 @@ module c33_core #(
     // memory step, alongside its address. This keeps the decode of
     // push, read-modify-write and exception steps off the tag path.
     wire d_store_access = d_store || d_push || d_op[OP_CALL] || d_op[OP_CALL_D] || d_op[OP_BRK];
+    assign d_soon = d_valid && d_store_access;
     wire d_rmw = d_op[OP_BSET] || d_op[OP_BCLR] || d_op[OP_BNOT];
     wire [1:0] d_first_access = d_rmw ? ACC_RMW : d_store_access ? ACC_STORE : ACC_LOAD;
 `ifdef VERILATOR
