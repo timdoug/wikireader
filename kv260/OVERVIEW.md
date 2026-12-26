@@ -207,21 +207,21 @@ and [Temperature and fan speed](README.md#temperature-and-fan-speed).
 
 ## Four C33 cores on the same FPGA
 
-The [140 MHz quad](SMP.md) uses 52,663 LUTs and passes FPGA timing.
+The [155 MHz quad](SMP.md) uses 54,151 LUTs and passes FPGA timing.
 In simulation one Linux kernel schedules processes across all four
 C33 cores with 3 GiB of shared RAM. The ARM still handles the devices.
-We have 64,457 LUTs left, but only five block RAM tiles. The 2 MiB L2
-still occupies all 64 UltraRAMs.
+We have 62,969 LUTs and 44 block RAM tiles left. The private caches
+and the 1 MiB L2 occupy all 64 UltraRAMs.
 
 In Verilator, bringing all four CPUs online made a batch of four gzip
-jobs **2.61× as fast** as running it on one CPU of the same machine.
-The separate 165 MHz single-core design still wins on a sequential
-mix of shell commands. The [measurements](PERFORMANCE.md#four-c33-cpus)
+jobs **3.13× as fast** as running it on one CPU of the same machine.
+The separate 165 MHz single-core design still wins a sequential mix
+of shell commands by 8%. The [measurements](PERFORMANCE.md#four-c33-cpus)
 show how much the result depends on the workload.
 
 The functional emulator passed all nine desktop workloads at 1080p.
 We haven't run the quad on the board yet. The [build and test
-record](SMP.md#the-140-mhz-build) lists the completed checks and where
+record](SMP.md#the-155-mhz-build) lists the completed checks and where
 to find the firmware.
 
 We've gone from reverse-engineering a discontinued handheld to designing

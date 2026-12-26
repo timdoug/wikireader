@@ -433,7 +433,7 @@ down from 1,510 LUTs and 1,104 registers with all six channels.
 
 The single-core Linux FPGA and Verilator builds default to 175 MHz
 with split 128 KiB caches. The [SMP builds](SMP.md#fpga-build) target
-120 MHz for two cores and 140 MHz for four. The [performance
+120 MHz for two cores and 155 MHz for four. The [performance
 notes](PERFORMANCE.md) compare the routed designs and distinguish
 simulation results from board tests.
 Set `LINUX_CLOCK_HZ` when rebuilding for a different clock.
@@ -1955,8 +1955,8 @@ three-bit tree per set to approximate least-recently-used replacement.
 CPU and ARM stores check all four instruction tags and update matching
 bytes in both caches. Smaller builds use a direct-mapped instruction
 cache. The [SMP design](SMP.md#memory-and-ordering) gives each core
-32 KiB for instructions and 16 KiB for data. A store updates matching
-bytes across all the cores.
+of the quad 128 KiB for instructions and 128 KiB for data. A store
+updates matching bytes across all the cores.
 
 The 2 MiB L2 has 8,192 sets of four lines each. Each L2 line holds four
 16-byte words. On sequential reads
@@ -2256,7 +2256,7 @@ defaults to 140 MHz and 64 KiB.
 
 The [SMP machine](SMP.md) uses private caches and a separate output
 directory ending in `-smp2` or `-smp4`. `LINUX_CORES=2` selects a 120 MHz
-target and `LINUX_CORES=4` selects 140 MHz. The single-core L1 setting
+target and `LINUX_CORES=4` selects 155 MHz. The single-core L1 setting
 doesn't change the size of the private caches.
 
 To use the clock and L1 capacity of the earlier 140 MHz board build,

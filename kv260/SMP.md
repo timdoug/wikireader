@@ -12,13 +12,26 @@ CPUs in the C33 guest.
 boots all three configurations. A uniprocessor kernel leaves the extra
 CPUs in reset.
 
-## The 140 MHz build
+## The 155 MHz build
 
-The four-core FPGA image at `2844d66c` passed timing. The board still
+The four-core FPGA image passes timing at 155 MHz. The board still
 runs the 190 MHz single-core desktop. **We haven't tested the quad on
-the KV260 yet.** The bundle uses Linux 7.4-rc6 with the SMP changes
-through `570c7626` and a 128 MiB desktop disk based on FR8 with updated
-BusyBox, musl and Pixman.
+the KV260 yet.** These checks ran in Verilator at 155 MHz with 256 MiB
+guests, the SMP kernel from this tree and the disk of the release
+archive below.
+
+| Test | What passed |
+| --- | --- |
+| Linux, four CPUs | CPUs 0–3 came online. `smptest 4` passed twice with 2,036 protected increments, 16 remaps, futex and TLS checks. All 81 MMU checks passed. The guest powered off with zero AXI errors. A second boot passed the same tests while the framebuffer was copied through the ARM window under the hold bit. |
+| Shell benchmark | Five boots with one, two and four CPUs online each produced the expected byte count, sorted line count, Dillo version and four completed decompressions. |
+| Cache and AXI tests | `test-smp`, `test-ram` and `test-window` passed, and so did four million randomized clocks of `test-smp-stress`. The two-core build passed `test-smp` and `test-window`. |
+
+### The 140 MHz release archive
+
+The four-core FPGA image at `2844d66c` passed timing at 140 MHz with
+2,048 instruction lines and 1,024 data lines per CPU. The bundle uses
+Linux 7.4-rc6 with the SMP changes through `570c7626` and a 128 MiB
+desktop disk based on FR8 with updated BusyBox, musl and Pixman.
 
 The local release is `linux/artifacts/kv260-mmu/quad-140.tar.gz`.
 Git tracks the source and build instructions. The archive includes
@@ -26,7 +39,7 @@ the bitstream, kernel, guest device tree, disk, ARM overlay, test
 programs and Vivado reports. The 130 and 120 MHz alternatives in
 `other-clocks/` use the same kernel and disk.
 
-### Completed checks
+#### Completed checks
 
 The log names below are relative to `quad-140/checks/` in the archive.
 
@@ -44,7 +57,7 @@ color and depth hashes, and Dillo's viewport after dragging. Its
 longer quad RTL desktop runs stopped before completion. The bitstreams
 use the direct-mapped private caches described below.
 
-### First board run
+#### First board run
 
 The bundle assumes the existing [3 GiB RAM driver setup](README.md#giving-the-c33-linux-desktop-3-gib)
 and 1080p-capable [desktop service](README.md#start-at-power-on).
@@ -79,14 +92,18 @@ interrupts under `RES` and `CAL`. The remaining desktop comparison is
 
 ## What four CPUs buy us
 
-At 140 MHz, four simultaneous BusyBox decompressions finished **2.61×
+At 155 MHz, four simultaneous BusyBox decompressions finished **3.13×
 as fast** with four CPUs online as with one. Each job decompressed the
 same 150,714 bytes to `/dev/null`. These are Verilator measurements.
 At each frequency only Linux's `maxcpus` boot option changed. The
-kernel, hardware, input and disk stayed fixed.
+kernel, hardware, input and disk stayed fixed. The 140 and 120 MHz rows
+use the images and the kernel of the release archive.
 
 | Clock | Online | Four jobs, clocks | Guest time | Speedup | Sequential command mix |
 | ---: | ---: | ---: | ---: | ---: | ---: |
+| 155 MHz | 1 | 18,131,737 | 116.98 ms | 1.00× | 243.56 ms |
+| 155 MHz | 2 | 9,745,177 | 62.87 ms | 1.86× | 221.33 ms |
+| 155 MHz | 4 | 5,796,752 | 37.40 ms | 3.13× | 216.38 ms |
 | 140 MHz | 1 | 20,118,207 | 143.70 ms | 1.00× | 312.90 ms |
 | 140 MHz | 2 | 12,088,656 | 86.35 ms | 1.66× | 289.20 ms |
 | 140 MHz | 4 | 7,720,910 | 55.15 ms | 2.61× | 284.23 ms |
@@ -94,24 +111,34 @@ kernel, hardware, input and disk stayed fixed.
 | 120 MHz | 2 | 11,799,108 | 98.33 ms | 1.71× | 337.26 ms |
 | 120 MHz | 4 | 8,555,512 | 71.30 ms | 2.36× | 333.76 ms |
 
-With all four CPUs online at 140 MHz, CPUs 0–3 retired 5.15, 5.08, 4.98
-and 5.18 million instruction words respectively during the four jobs.
-Total work varied by less than 0.2% across the three runs at that
-frequency. The sequential mix starts a gzip pipeline, a sort pipeline
-and `dillo --version` in turn. Processes in one pipeline can overlap,
-but the next command waits for it to finish.
+With all four CPUs online at 155 MHz, CPUs 0–3 retired 4.92, 5.27, 5.12
+and 4.95 million instruction words respectively during the four jobs.
+Three boots with four CPUs online took 5,598,604, 5,796,752 and
+6,254,621 clocks for the four jobs. The table shows the middle one. The
+sequential mix starts a gzip pipeline, a sort pipeline and
+`dillo --version` in turn. Processes in one pipeline can overlap, but
+the next command waits for it to finish.
+
+The SMP kernel ticks at 250 Hz. An idle CPU takes a waiting task from a
+busy CPU on a tick of the busy CPU, so the tick period bounds the time
+two jobs share one CPU while another CPU idles. With a 100 Hz tick,
+five boots took between 5,623,214 and 7,947,231 clocks for the four
+jobs. In the slowest, one CPU retired 8.01 million words and another
+1.25 million. The 250 Hz tick adds 0.8% to the sequential mix. A
+1000 Hz tick adds 5%.
 
 The separate [165 MHz single-core design](PERFORMANCE.md#combined-four-way-cache-allocator-and-branch-pairing)
 took 102.54 ms for the four jobs and 201.28 ms for the sequential mix
-with the same userspace. Its larger caches and higher clock still help
-one busy thread. These timings are individual samples. See
+with the same userspace. The higher clock still helps one busy thread.
+These timings are individual samples. See
 [Measuring throughput](#measuring-throughput) to reproduce them.
 
 ## Build and run
 
 Use the MMU toolchains and root filesystem from
 [the extended core](README.md#the-extended-core). The extra configuration
-fragment enables SMP. The single-core build doesn't need it.
+fragment enables SMP and a 250 Hz tick. The single-core build doesn't
+need it.
 
 In the build VM, from the repository root, use a separate output tree.
 
@@ -234,69 +261,103 @@ With the project's Vivado VM running, build from the repository root.
 VIVADO_CPUS=4 make -C kv260 fpga-linux LINUX_CORES=4
 ```
 
-This selects 140 MHz and a temporary 0.20 ns setup margin during
+This selects 155 MHz and a temporary 0.20 ns setup margin during
 post-route optimization. Vivado writes the bitstream, timing, routing
 and utilization reports under `/tmp/kv260-vivado/c33-linux-smp4`.
 Use a distinct `FPGA_LINUX_OUT` when experimenting with clocks. A
 single-core build still uses `/tmp/kv260-vivado/c33-linux`.
 
-At 140 MHz the quad uses an MMCM feedback multiplier of 14 and an
-output divider of 10. This keeps the core at exactly 7/5 of the
-nominal 100 MHz input. With the PS clock described as 99.999 MHz in
-Vivado, the clock wizard reports 139.9986 MHz. The Linux loader and
-the one-shot timers use the nominal clock. CPU0's peripheral timer
-still runs at 60 MHz.
+At 155 MHz the quad uses an MMCM feedback multiplier of 15.5 and an
+output divider of 10. This keeps the core at exactly 31/20 of the
+nominal 100 MHz input. Any quad clock from 80 to 160 MHz that is a
+multiple of 1.25 MHz gets an exact ratio the same way. The Linux loader
+and the one-shot timers use the nominal clock. The peripheral timer of
+CPU0 still runs at 60 MHz.
 
 ### Where the LUTs went
 
-Vivado 2026.2 routed all 86,904 nets of the **140 MHz quad** with
-zero routing errors. Setup and hold passed across 100,473 endpoints.
+Vivado 2026.2 routed all 90,021 nets of the **155 MHz quad** with
+zero routing errors. Setup and hold passed across 100,578 endpoints.
 The fan output still connects the ARM timer to A12.
 
-| Part of the 140 MHz machine | LUTs | 36 Kb block RAM tiles |
-| --- | ---: | ---: |
-| Four CPU cores and their MMUs | 38,424 | 44 |
-| Private instruction and data caches, arbitration and coherence | 5,885 | 56 |
-| Shared cache and store queue in front of L2 | 1,762 | 6.5 |
-| L2 | 3,629 | 24 |
-| Boot RAM, interrupt and timer registers, AXI and other logic | 2,963 | 8.5 |
-| **Total** | **52,663** | **139** |
-| Available | 117,120 | 144 |
+| Part of the 155 MHz machine | LUTs | 36 Kb block RAM tiles | UltraRAMs |
+| --- | ---: | ---: | ---: |
+| Four CPU cores with MMUs | 38,366 | 44 | 0 |
+| Private caches, store queue, arbitration and coherence | 10,150 | 32 | 32 |
+| L2 | 2,574 | 15.5 | 32 |
+| Boot RAM, interrupt and timer registers, AXI and other logic | 3,061 | 8.5 | 0 |
+| **Total** | **54,151** | **100** | **64** |
+| Available | 117,120 | 144 | 64 |
 
-The whole design uses 19,506 flip-flops and 120 DSPs. The 2 MiB L2
-uses all 64 UltraRAMs. Each core with its MMU costs 9,406–9,757 LUTs
-before the private caches. The original single-core LUT figure included
-the whole machine. Sharing the memory controller, L2 and devices leaves
-64,457 LUTs and five block RAM tiles free.
+The whole design uses 22,978 flip-flops and 120 DSPs. The lines of
+the private caches use 32 UltraRAMs and the 1 MiB L2 the other 32. The
+block RAM of the cluster holds the cache tags. Each core with an MMU
+costs 9,325–9,834 LUTs before the private caches. The original
+single-core LUT figure included the whole machine. Sharing the memory
+controller, L2 and devices leaves 62,969 LUTs and 44 block RAM tiles
+free.
 
-These three builds use the same RTL. To reproduce the other builds, set
-`LINUX_CLOCK_HZ` and `POST_ROUTE_GUARD_NS` to the first two columns.
 The timing reports use nominal constraints after the extra optimization
-margin is removed.
+margin is removed. A build of this cluster without read-ahead and with
+2,048 data lines per CPU in block RAM failed setup by 0.226 ns at
+160 MHz. The last three rows are the builds of the release archive. To reproduce one from `2844d66c`, set
+`LINUX_CLOCK_HZ` and `POST_ROUTE_GUARD_NS` to the first two columns.
 
 | Clock (Hz) | Guard (ns) | Setup slack (ns) | Hold slack (ns) | LUTs | RAM tiles |
 | ---: | ---: | ---: | ---: | ---: | ---: |
+| 155000000 | 0.20 | +0.154 | +0.002 | 54,151 | 100 |
 | 140000000 | 0.20 | +0.139 | +0.005 | 52,663 | 139 |
 | 130000000 | 0.20 | +0.200 | +0.003 | 52,478 | 137 |
 | 120000000 | 0.12 | +0.269 | +0.013 | 51,870 | 137 |
 
+The two-core build of the current RTL passes at 120 MHz with +0.456 ns
+setup slack, +0.011 ns hold slack and 30,953 LUTs.
+
 ## Memory and ordering
 
 Each CPU can fetch and load on the same clock independently of the others.
-The default private caches are direct mapped, physically indexed and
-physically tagged, with 16-byte lines. `SMP_I_BITS=11` selects 2,048
-instruction lines (32 KiB) and `SMP_D_BITS=10` selects 1,024 data lines
-(16 KiB) per CPU. A small 8 KiB shared cache with a store queue and
-stream buffer connects the cluster and the ARM window to the existing
-2 MiB L2 and DDR. All CPUs see **one** guest RAM allocation, up to 3 GiB.
+The private caches are direct mapped, physically indexed and physically
+tagged, with 16-byte lines. On the quad, `SMP_I_BITS=13` and
+`SMP_D_BITS=13` select 8,192 instruction lines and 8,192 data lines
+(128 KiB each) per CPU, with the lines in UltraRAM and the tags in block
+RAM. A registered bridge connects the cluster and the ARM window
+straight to the L2, which is 1 MiB on the quad (`L2_SET_BITS=12`), and
+DDR. The bridge passes one request every two clocks, so a window burst
+moves one beat in two clocks. The single-core machine keeps the 8 KiB
+first-level cache in front of a 2 MiB L2. All CPUs see **one** guest RAM
+allocation, up to 3 GiB.
 
-* One round-robin arbiter orders CPU stores and misses. The grant precedes
-  issue, including conditional stores. The next request can issue on a
-  store acknowledgement. Read misses hold the port until the reply.
-* An accepted store updates matching bytes in every resident instruction
-  and data copy. The ARM window uses the same mechanism. A simultaneous
-  read of a RAM slot being written retries, so FPGA block RAM collision
-  behavior doesn't determine the result.
+* One CPU store a clock enters a 16-entry store queue. The grant is
+  registered. It moves round robin among CPUs with a store and moves
+  ahead to a CPU with a store in decode. Admission orders the stores of
+  all CPUs and the ARM window, so memory is sequentially consistent and
+  `__mb()` in the kernel is a compiler barrier only.
+* A queue entry holds one 16-byte line with byte lanes. Stores to the
+  same line are merged into the open entry of that line, so a run of
+  pushes or a byte loop reaches the L2 as one line store. The queue
+  drains when half full, once admissions pause, for an I/O access and
+  for the ARM window.
+* A read of a RAM line is issued ahead of the queued stores, and the
+  bytes of queued stores to that line are laid over the line from the
+  L2. One read is outstanding at a time. Misses are taken round robin,
+  ahead of the drain until the queue is three quarters full.
+* An admitted store is compared with the tags of every private cache in
+  the next clock, and matching bytes are updated in the clock after
+  that. The ARM window uses the same mechanism. A lookup of a slot in
+  either clock is repeated, so FPGA block RAM collision behavior doesn't
+  determine the result. A line from the L2 completes the waiting load or
+  fetch from a register and is installed in the first clock without a
+  check or update. A store to that line in between discards it.
+* After an instruction miss, the next line in the same 4 KiB page is
+  read ahead while the port is free, and a fetch from a line read ahead
+  queues the line after it. Data lines are read ahead the same way
+  after misses on two consecutive lines. A line read ahead completes a
+  waiting load only when it was read after every store to that line.
+* An I/O store is the last entry of the queue until it has left the
+  forwarding slot, and an I/O load is issued to an empty queue that
+  stays empty until the reply. The queue is therefore empty whenever a
+  forwarded access waits for the ARM, and the window stays available
+  while the ARM holds the mailbox for a RAM copy.
 * A write from another CPU or the ARM window breaks a reservation on the
   same physical line. A CPU's own ordinary stores keep its reservation.
   An exception, `reti` or `sc.w` clears it. See the [ISA](MMU.md#81-llw-and-scw).
@@ -305,9 +366,10 @@ stream buffer connects the cluster and the ARM window to the existing
   instruction still uses the wide data path when possible. For example,
   `copy565.w` snapshots two input lines per CPU and packs eight pixels
   into one output line even when the destination overlaps the source.
-* The on-chip RAM and boot ROM have a separate instruction port. Each CPU
-  gets two consecutive slots to cover both phases of the fetch retry.
-  External RAM fetch hits bypass this port.
+* The on-chip RAM and boot ROM have a separate instruction port, granted
+  round robin. The address is registered, and the word is held in a
+  register of the requesting CPU until the fetch is repeated. External
+  RAM fetch hits bypass this port.
 
 ## Boot and interrupts
 
@@ -339,9 +401,10 @@ TLB shootdowns.
 Every address-space switch flushes the local TLB. Linux tracks which
 CPUs are running each address space, sends synchronous invalidations to
 those CPUs on mapping changes and includes every online CPU for shared
-kernel mappings. The SMP kernel uses LL/SC for compare-and-exchange and
-ticket spinlocks. Masking interrupts on one CPU can't protect an object
-shared with another CPU.
+kernel mappings. The SMP kernel uses LL/SC for compare-and-exchange,
+ticket spinlocks and the 32-bit atomic operations, which are inline
+`ll.w`, one ALU instruction and `sc.w`. Masking interrupts on one CPU
+can't protect an object shared with another CPU.
 
 Native C33 Linux ELF programs use `%tp` and can run on all CPUs. Legacy
 FDPIC programs read a fixed thread-pointer slot shared by an address
