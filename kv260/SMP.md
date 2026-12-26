@@ -139,10 +139,13 @@ The temporary inittab leaves X11 and the network services off for these
 tests. For two CPUs, change the count in the build or emulator and pass
 `/smptest 2` or `/fdpic-smp /smptest 2`. For a quicker RTL run,
 `--ram 256` reduces page initialization at boot.
-The test pins one thread to each online CPU,
-checks word and byte atomics, mutexes, TLS and migration, then replaces a
-mapping at a fixed address 16 times while the other CPUs use it. A stale
-translation on a remote CPU fails the test.
+The test pins one thread to each online CPU. CPU0 mixes kernel
+`FUTEX_WAKE_OP` increments with userspace atomic increments to the same
+word. The test also checks all five futex operations, including writes
+to a private copy of a zero page and faults on read-only and unmapped
+pages. It checks byte atomics, mutexes, TLS and migration, then replaces
+a mapping at a fixed address 16 times while the other CPUs use it. A
+stale translation on a remote CPU fails the test.
 
 ## FPGA build
 

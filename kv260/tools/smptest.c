@@ -4,6 +4,7 @@
  */
 #define _GNU_SOURCE
 #include <errno.h>
+#include <linux/futex.h>
 #include <pthread.h>
 #include <sched.h>
 #include <stdatomic.h>
@@ -67,6 +68,40 @@ static void join_barrier(void)
 	require(!err || err == PTHREAD_BARRIER_SERIAL_THREAD, "pthread barrier");
 }
 
+/* Exercise the kernel's faultable LL/SC path. The first futex never has
+ * waiters, so a successful operation on the second must return zero.
+ */
+static int wake_op(const volatile void *word, unsigned op, unsigned arg)
+{
+	static unsigned first;
+
+	return syscall(SYS_futex, &first, FUTEX_WAKE_OP_PRIVATE, 1, 1, word,
+		       FUTEX_OP(op, arg, FUTEX_OP_CMP_EQ, 0));
+}
+
+static void futex_test(void)
+{
+	volatile unsigned *word = mmap(NULL, PAGE, PROT_READ | PROT_WRITE,
+				       MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+
+	if (word == MAP_FAILED)
+		die("futex page");
+	/* Reading first maps the zero page. A write needs a private copy. */
+	require(*word == 0, "initial futex page");
+	require(!wake_op(word, FUTEX_OP_SET, 0x135) && *word == 0x135, "futex SET");
+	require(!wake_op(word, FUTEX_OP_OR, 0x0c0) && *word == 0x1f5, "futex OR");
+	require(!wake_op(word, FUTEX_OP_ANDN, 0x034) && *word == 0x1c1, "futex ANDN");
+	require(!wake_op(word, FUTEX_OP_XOR, 0x0f0) && *word == 0x131, "futex XOR");
+	if (mprotect((void *)word, PAGE, PROT_READ))
+		die("protect futex page");
+	require(wake_op(word, FUTEX_OP_ADD, 1) == -1 && errno == EFAULT &&
+		*word == 0x131, "read-only futex store");
+	if (munmap((void *)word, PAGE))
+		die("unmap futex page");
+	require(wake_op(word, FUTEX_OP_SET, 0) == -1 && errno == EFAULT,
+		"unmapped futex load");
+}
+
 /* Keep both file pages resident. While the other CPUs spin on a flag
  * with a hot translation, CPU0 replaces the mapping at the same VA.
  * A missing remote shootdown can expose the old page after publication.
@@ -99,7 +134,11 @@ static void *worker(void *arg)
 	cookie = 0xc3300000u + id;
 	join_barrier();
 	for (unsigned i = 0; i < ROUNDS; i++) {
-		atomic_fetch_add(&counter, 1);
+		/* Mix kernel and userspace updates to the same word. */
+		if (id == 0 && !(i & 7))
+			require(!wake_op(&counter, FUTEX_OP_ADD, 1), "futex ADD");
+		else
+			atomic_fetch_add(&counter, 1);
 		atomic_fetch_add(&lanes[id], id + 1);
 		require(!pthread_mutex_lock(&lock), "lock");
 		locked++;
@@ -124,6 +163,8 @@ int main(int argc, char **argv)
 	}
 	ncpu = atoi(argv[1]);
 	require(sysconf(_SC_NPROCESSORS_ONLN) == ncpu, "online CPU count");
+	futex_test();
+	puts("smptest: futex operations and fault handling passed");
 	fd = syscall(SYS_memfd_create, "tlb", 0);
 	if (fd < 0 || ftruncate(fd, 2 * PAGE))
 		die("memfd");
