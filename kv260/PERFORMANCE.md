@@ -324,6 +324,37 @@ online](SMP.md#measuring-throughput) while leaving the hardware and
 kernel unchanged. The four-job speedup from one to four online CPUs
 was 2.36× on the 120 MHz quad.
 
+### Image decoding and memory copies on four CPUs
+
+[smp-bench](SMP.md#measuring-throughput) splits a fixed batch of work
+among threads pinned to separate CPUs. The table gives the median of
+five samples per row from one 3 GiB Linux boot per machine in Verilator
+with the framebuffer set to 1080p. All four CPUs stayed online on the
+quad, even in the one-worker runs. Each batch
+starts with the first worker and ends when the last one finishes.
+
+| Machine | Workers | Decode 32 PNGs | Copy 1 MiB in 4 KiB blocks |
+| --- | ---: | ---: | ---: |
+| Single at 165 MHz | 1 | 107.39 ms | 1.055 ms |
+| Quad at 120 MHz | 1 | 168.34 ms | 1.585 ms |
+| Quad at 120 MHz | 2 | 108.76 ms | 1.280 ms |
+| Quad at 120 MHz | 4 | 89.17 ms | 1.567 ms |
+| Quad at 130 MHz | 1 | 161.49 ms | 1.442 ms |
+| Quad at 130 MHz | 2 | 104.94 ms | 1.372 ms |
+| Quad at 130 MHz | 4 | 85.78 ms | 1.307 ms |
+
+At 130 MHz, four workers decoded the Dillo gallery image **1.88× as
+fast** as one worker on the same machine and **1.25× as fast** as
+the 165 MHz single core. This measures independent calls to libpng.
+It doesn't measure how quickly Dillo paints a page.
+
+Each worker repeatedly copies its own hot 4 KiB buffer. Reads can hit
+independently, but all writes use one shared store port. Adding CPUs
+helped much less here. The two-worker times at 130 MHz ranged from
+1.180 to 1.701 ms, overlapping the four-worker range of 1.252–1.308 ms.
+The single-core design was faster at this copy than any quad run.
+Use the streaming copy tests above for large, distinct buffers.
+
 ## Repeating the measurements
 
 Build the simulator for the revision and clock being measured. Keep
