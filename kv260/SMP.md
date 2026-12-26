@@ -16,48 +16,33 @@ CPUs in reset.
 
 The four-core FPGA image passes timing at 155 MHz. The board still
 runs the 190 MHz single-core desktop. **We haven't tested the quad on
-the KV260 yet.** These checks ran in Verilator at 155 MHz with 256 MiB
-guests, the SMP kernel from this tree and the disk of the release
-archive below.
+the KV260 yet.**
 
-| Test | What passed |
-| --- | --- |
-| Linux, four CPUs | CPUs 0–3 came online. `smptest 4` passed twice with 2,036 protected increments, 16 remaps, futex and TLS checks. All 81 MMU checks passed. The guest powered off with zero AXI errors. A second boot passed the same tests while the framebuffer was copied through the ARM window under the hold bit. |
-| Shell benchmark | Five boots with one, two and four CPUs online each produced the expected byte count, sorted line count, Dillo version and four completed decompressions. |
-| Cache and AXI tests | `test-smp`, `test-ram` and `test-window` passed, and so did four million randomized clocks of `test-smp-stress`. The two-core build passed `test-smp` and `test-window`. |
-
-### The 140 MHz release archive
-
-The four-core FPGA image at `2844d66c` passed timing at 140 MHz with
-2,048 instruction lines and 1,024 data lines per CPU. The bundle uses
-Linux 7.4-rc6 with the SMP changes through `570c7626` and a 128 MiB
-desktop disk based on FR8 with updated BusyBox, musl and Pixman.
-
-The local release is `linux/artifacts/kv260-mmu/quad-140.tar.gz`.
+The local release is `linux/artifacts/kv260-mmu/quad-155.tar.gz`.
 Git tracks the source and build instructions. The archive includes
-the bitstream, kernel, guest device tree, disk, ARM overlay, test
-programs and Vivado reports. The 130 and 120 MHz alternatives in
-`other-clocks/` use the same kernel and disk.
+the bitstream built from `49bd371f`, the SMP kernel from `377f8f26`,
+the guest device tree, a 128 MiB desktop disk based on FR8 with updated
+BusyBox, musl and Pixman, the ARM overlay, test programs and Vivado
+reports.
 
-#### Completed checks
+### Completed checks
 
-The log names below are relative to `quad-140/checks/` in the archive.
+The RTL checks ran in Verilator at 155 MHz with 256 MiB guests. The
+log names below are relative to `quad-155/checks/` in the archive.
 
 | Test environment | What passed | Logs |
 | --- | --- | --- |
-| 140 MHz quad RTL, 3 GiB | Linux brought CPUs 0–3 online. The threads completed 2,036 protected increments, 16 remaps, futex and TLS checks. All 81 MMU checks passed. The guest powered off with zero AXI errors. | `fast140.log` |
-| Cache and AXI tests | Four million randomized clocks checked CPU and ARM writes against reference memory. Both framebuffer sizes passed the scattered RAM test across 12,288 blocks. | `checkdefault.build.log` |
-| Quad RTL at 120 and 130 MHz | The musl suite passed at 120 MHz. Static and dynamic glibc C and C++ programs passed at 130 MHz. | `msquadrtl.log`, `gl130rtl.log` |
-| Functional emulator, four CPUs | Normal X11 startup and shutdown, all nine desktop workloads at 1080p, and three byte-checked network round trips passed. | `stockready4.log`, `xall4.log`, `smpnet4b.log` |
+| 155 MHz quad RTL | Linux brought CPUs 0–3 online. `smptest 4` passed twice with 2,036 protected increments, 16 remaps, futex and TLS checks. All 81 MMU checks passed. The guest powered off with zero AXI errors. A second boot passed the same tests while the framebuffer was copied through the ARM window under the hold bit. | `tests155.log`, `hold155.log` |
+| Shell benchmark on the quad RTL | Five boots with one, two and four CPUs online each produced the expected byte count, sorted line count, Dillo version and four completed decompressions. | `shell155-*.log` |
+| Cache and AXI tests | `test-smp`, `test-ram` and `test-window` passed, and so did four million randomized clocks of `test-smp-stress`. The two-core build passed `test-smp` and `test-window`. | |
+| Functional emulator, four CPUs | Normal X11 startup and shutdown, all nine desktop workloads at 1080p, and three byte-checked network round trips passed with the kernel at `570c7626`. | `stockready4.log`, `xall4.log`, `smpnet4b.log` |
 
-The 140 MHz Linux test used a temporary console-only inittab. The
+The RTL Linux tests used a temporary console-only inittab. The
 functional emulator verified the Fluxbox gradient, all four Gears
 color and depth hashes, and Dillo's viewport after dragging. Its
-60 MHz time base doesn't predict desktop latency on the FPGA. The
-longer quad RTL desktop runs stopped before completion. The bitstreams
-use the direct-mapped private caches described below.
+60 MHz time base doesn't predict desktop latency on the FPGA.
 
-#### First board run
+### First board run
 
 The bundle assumes the existing [3 GiB RAM driver setup](README.md#giving-the-c33-linux-desktop-3-gib)
 and 1080p-capable [desktop service](README.md#start-at-power-on).
@@ -66,17 +51,17 @@ these commands from the repository root.
 
 ```sh
 cd linux/artifacts/kv260-mmu
-shasum -a 256 -c quad-140.tar.gz.sha256
+shasum -a 256 -c quad-155.tar.gz.sha256
 work=$(mktemp -d)
-tar -xzf quad-140.tar.gz -C "$work"
-cd "$work/quad-140"
+tar -xzf quad-155.tar.gz -C "$work"
+cd "$work/quad-155"
 shasum -a 256 --quiet -c SHA256SUMS
 ```
 
 The ARM installation commands in `README.txt` replace the guest disk
 and reload the FPGA. Stopping and starting the service alone can reuse
 the old fabric. In the C33 guest, check for `0-3` online, four processors
-at 140 MHz, and a 60 MHz peripheral timer. Then run the bundled tests.
+at 155 MHz, and a 60 MHz peripheral timer. Then run the bundled tests.
 
 ```sh
 cat /sys/devices/system/cpu/online
@@ -95,21 +80,14 @@ interrupts under `RES` and `CAL`. The remaining desktop comparison is
 At 155 MHz, four simultaneous BusyBox decompressions finished **3.13×
 as fast** with four CPUs online as with one. Each job decompressed the
 same 150,714 bytes to `/dev/null`. These are Verilator measurements.
-At each frequency only Linux's `maxcpus` boot option changed. The
-kernel, hardware, input and disk stayed fixed. The 140 and 120 MHz rows
-use the images and the kernel of the release archive.
+Only the `maxcpus` boot option changed between the rows. The kernel,
+hardware, input and disk stayed fixed.
 
 | Clock | Online | Four jobs, clocks | Guest time | Speedup | Sequential command mix |
 | ---: | ---: | ---: | ---: | ---: | ---: |
 | 155 MHz | 1 | 18,131,737 | 116.98 ms | 1.00× | 243.56 ms |
 | 155 MHz | 2 | 9,745,177 | 62.87 ms | 1.86× | 221.33 ms |
 | 155 MHz | 4 | 5,796,752 | 37.40 ms | 3.13× | 216.38 ms |
-| 140 MHz | 1 | 20,118,207 | 143.70 ms | 1.00× | 312.90 ms |
-| 140 MHz | 2 | 12,088,656 | 86.35 ms | 1.66× | 289.20 ms |
-| 140 MHz | 4 | 7,720,910 | 55.15 ms | 2.61× | 284.23 ms |
-| 120 MHz | 1 | 20,178,257 | 168.15 ms | 1.00× | 365.61 ms |
-| 120 MHz | 2 | 11,799,108 | 98.33 ms | 1.71× | 337.26 ms |
-| 120 MHz | 4 | 8,555,512 | 71.30 ms | 2.36× | 333.76 ms |
 
 With all four CPUs online at 155 MHz, CPUs 0–3 retired 4.92, 5.27, 5.12
 and 4.95 million instruction words respectively during the four jobs.
@@ -300,15 +278,12 @@ free.
 The timing reports use nominal constraints after the extra optimization
 margin is removed. A build of this cluster without read-ahead and with
 2,048 data lines per CPU in block RAM failed setup by 0.226 ns at
-160 MHz. The last three rows are the builds of the release archive. To reproduce one from `2844d66c`, set
-`LINUX_CLOCK_HZ` and `POST_ROUTE_GUARD_NS` to the first two columns.
+160 MHz. To try another clock, set `LINUX_CLOCK_HZ` and
+`POST_ROUTE_GUARD_NS`.
 
 | Clock (Hz) | Guard (ns) | Setup slack (ns) | Hold slack (ns) | LUTs | RAM tiles |
 | ---: | ---: | ---: | ---: | ---: | ---: |
 | 155000000 | 0.20 | +0.154 | +0.002 | 54,151 | 100 |
-| 140000000 | 0.20 | +0.139 | +0.005 | 52,663 | 139 |
-| 130000000 | 0.20 | +0.200 | +0.003 | 52,478 | 137 |
-| 120000000 | 0.12 | +0.269 | +0.013 | 51,870 | 137 |
 
 The two-core build of the current RTL passes at 120 MHz with +0.456 ns
 setup slack, +0.011 ns hold slack and 30,953 LUTs.

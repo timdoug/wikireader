@@ -303,13 +303,12 @@ don't establish the maximum clock or actual display latency.
 The [SMP machine](SMP.md) runs one Linux kernel across four cores.
 These Verilator runs used the same BusyBox, libc, Dillo and compressed
 input on 256 MiB guests. The first row uses the uniprocessor kernel.
-The next four rows use the SMP kernel of the [release
-archive](SMP.md#the-140-mhz-release-archive), and the 120 to 140 MHz
-rows use the FPGA images from that archive. The last row uses the
-current quad and SMP kernel, with inline atomic operations and a
-250 Hz tick. The two
-workloads use different amounts of work, so compare times down each
-column.
+The next four rows use the SMP kernel at `570c7626`, and the 120 to
+140 MHz rows the quad at `2844d66c` with 2,048 instruction lines and
+1,024 data lines per CPU. The last row uses the current quad and SMP
+kernel from the [release archive](SMP.md#the-155-mhz-build), with
+inline atomic operations and a 250 Hz tick. The two workloads use
+different amounts of work, so compare times down each column.
 
 | Machine | Four concurrent gunzips | Sequential shell mix | `dillo --version` in the mix |
 | --- | ---: | ---: | ---: |
@@ -423,14 +422,14 @@ Each run loaded the local 32-comment page once. Both produced the
 same viewport hash (`d9a8f2c0`) and restored it after the drag. The
 mouse test replayed 101 motions through virtio-input for each drag.
 The gap measures time between window position updates in the guest.
-It doesn't include monitor refresh. The [bundle](SMP.md#the-140-mhz-release-archive)
+It doesn't include monitor refresh. The [bundle](SMP.md#the-155-mhz-build)
 contains the raw traces in `checks/x190fr.log` and `checks/x1ref.log`.
 
 To collect the corresponding quad results, set `Q` to the extracted
 bundle's absolute path. From the repository root, run
 
 ```sh
-make -C kv260 linux-test LINUX_CORES=4 LINUX_CLOCK_HZ=140000000
+make -C kv260 linux-test LINUX_CORES=4
 python3 kv260/tools/desktop-bench.py --tests "$Q/checks/x11-tests" \
     --kernel "$Q/vmlinux" --dtb "$Q/kv260.dtb" --disk "$Q/linux.img" \
     --emulator kv260/build/linux-test --ram 3072 --hd --core-time \
