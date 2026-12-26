@@ -59,6 +59,15 @@ c33mmu-linux-musl-gcc -O2 -Wall -Wextra -pthread -o "$out/mmutest" kv260/tools/m
     -o "$out/fdpic-smp" kv260/tools/fdpic-smp.c
 ```
 
+For a debug build, append `$PWD/linux/kv260-smp-debug.config` to
+`WR_LINUX_CONFIG_FRAGMENT` in a separate build directory. It enables
+spinlock, mutex, per-CPU, high memory and atomic alignment checks.
+Inspect `dmesg` after the tests. The C33 compilers report a maximum
+scalar alignment of four bytes. Linux's generic 64-bit atomics use
+word accesses under a spinlock, so the fragment uses
+`CONFIG_DEBUG_ATOMIC_LARGEST_ALIGN`. Checking for eight-byte alignment
+instead gives warnings on valid inode version counter accesses.
+
 On the host, set `DISK` to an MMU desktop image. The runner makes a
 temporary copy and installs the tests there. Use `--cpus` only with
 the functional emulator. It interleaves processors and models timers,
