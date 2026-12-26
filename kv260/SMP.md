@@ -14,23 +14,27 @@ CPUs in reset.
 
 ## What four CPUs buy us
 
-Four simultaneous BusyBox decompressions finished **2.36× as fast**
-with four CPUs online as with one on the same 120 MHz machine. These
-are Verilator measurements. The kernel, hardware, input and disk stayed
-fixed. Linux's `maxcpus` boot option controlled how many CPUs it started.
-Each of the four jobs decompressed the same 150,714 bytes to `/dev/null`.
+At 140 MHz, four simultaneous BusyBox decompressions finished **2.61×
+as fast** with four CPUs online as with one. Each job decompressed the
+same 150,714 bytes to `/dev/null`. These are Verilator measurements.
+At each frequency only Linux's `maxcpus` boot option changed. The
+kernel, hardware, input and disk stayed fixed.
 
-| Online | Four jobs, clocks | Guest time | Speedup | Sequential command mix |
-| ---: | ---: | ---: | ---: | ---: |
-| 1 | 20,178,257 | 168.15 ms | 1.00× | 365.61 ms |
-| 2 | 11,799,108 | 98.33 ms | 1.71× | 337.26 ms |
-| 4 | 8,555,512 | 71.30 ms | 2.36× | 333.76 ms |
+| Clock | Online | Four jobs, clocks | Guest time | Speedup | Sequential command mix |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 140 MHz | 1 | 20,118,207 | 143.70 ms | 1.00× | 312.90 ms |
+| 140 MHz | 2 | 12,088,656 | 86.35 ms | 1.66× | 289.20 ms |
+| 140 MHz | 4 | 7,720,910 | 55.15 ms | 2.61× | 284.23 ms |
+| 120 MHz | 1 | 20,178,257 | 168.15 ms | 1.00× | 365.61 ms |
+| 120 MHz | 2 | 11,799,108 | 98.33 ms | 1.71× | 337.26 ms |
+| 120 MHz | 4 | 8,555,512 | 71.30 ms | 2.36× | 333.76 ms |
 
-During the four-job interval, CPUs 0–3 retired 4.91, 4.66, 5.47 and
-5.43 million instruction words respectively. Total work varied by less
-than 0.2% across the three runs. The sequential mix starts a gzip
-pipeline, a sort pipeline and `dillo --version` in turn. Processes in
-one pipeline can overlap, but the next command waits for it to finish.
+With all four CPUs online at 140 MHz, CPUs 0–3 retired 5.15, 5.08, 4.98
+and 5.18 million instruction words respectively during the four jobs.
+Total work varied by less than 0.2% across the three runs at that
+frequency. The sequential mix starts a gzip pipeline, a sort pipeline
+and `dillo --version` in turn. Processes in one pipeline can overlap,
+but the next command waits for it to finish.
 
 The separate [165 MHz single-core design](PERFORMANCE.md#combined-four-way-cache-allocator-and-branch-pairing)
 took 102.54 ms for the four jobs and 201.28 ms for the sequential mix
