@@ -7,6 +7,7 @@
 module wikireader_sdram_system #(
     parameter integer CLOCK_HZ = 60000000,
     parameter SHARED_REG_RAM = 0,
+    parameter BOOT_ROM_LOGIC = 0,
     parameter [5:0] TIMER_CHANNELS = 6'h3f,
     parameter integer READ_LATENCY = 3,
     parameter integer INIT_CLOCKS = 10000,
@@ -53,6 +54,7 @@ module wikireader_sdram_system #(
 
     wikireader_fabric #(
         .STOCK_BOOT(1), .SD_DMA(1), .LANE_RAM(1), .SHARED_REG_RAM(SHARED_REG_RAM), .FAST_SCK(FAST_SCK),
+        .BOOT_ROM_LOGIC(BOOT_ROM_LOGIC),
         .TIMER_CHANNELS(TIMER_CHANNELS), .CLOCK_HZ(CLOCK_HZ)
     ) fabric (
         .clk(clk), .reset_n(reset_n), .reset(reset), .led_n(led_n), .power_off(),

@@ -35,7 +35,10 @@ module wikireader_fabric #(
     parameter integer CLOCK_HZ = 27000000,
     parameter integer TIMER_HZ = CLOCK_HZ,
     // A 512 x 32 block can also hold the 256-word boot ROM.
-    parameter PACK_BOOT_ROM = 0
+    parameter PACK_BOOT_ROM = 0,
+    // Build the boot ROM from logic, for a device with every block RAM in
+    // use (Quartus attributes).
+    parameter BOOT_ROM_LOGIC = 0
 ) (
     input  wire       clk,
     input  wire       reset_n,
@@ -428,6 +431,13 @@ module wikireader_fabric #(
     generate if (STOCK_BOOT) begin : stock
         if (PACKED_ROM) begin : packed_boot
             assign rom_word = storage_word;
+        end else if (BOOT_ROM_LOGIC) begin : logic_boot
+            (* ramstyle = "logic", romstyle = "logic" *) reg [31:0] boot_rom [0:255];
+            reg [31:0] rom_q;
+            initial $readmemh("build/primer-stock/boot.hex", boot_rom);
+            always @(posedge clk)
+                rom_q <= boot_rom[rom_index];
+            assign rom_word = rom_q;
         end else begin : separate_boot
             (* ram_style = "block" *) reg [31:0] boot_rom [0:255];
             reg [31:0] rom_q;
