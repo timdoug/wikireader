@@ -295,16 +295,21 @@ The private caches are direct mapped, physically indexed and physically
 tagged, with 16-byte lines. On the quad, `SMP_I_BITS=13` and
 `SMP_D_BITS=13` select 8,192 instruction lines and 8,192 data lines
 (128 KiB each) per CPU, with the lines in UltraRAM and the tags in block
-RAM. A registered bridge connects the cluster and the ARM window
-straight to the L2, which is 1 MiB on the quad (`L2_SET_BITS=12`), and
-DDR. The bridge passes one request every two clocks, so a window burst
-moves one beat in two clocks. The single-core machine keeps the 8 KiB
+RAM. A bridge with a 16-entry request queue connects the cluster and the
+ARM window straight to the L2, which is 1 MiB on the quad
+(`L2_SET_BITS=12`), and DDR. The L2 takes one request a clock while
+lookups hit. A store is complete for the port once it is in the queue,
+and a read of the cluster for an empty queue reaches the L2 in the clock
+of the request, so the line of a hit is back in the next clock. A window
+burst stores one beat a clock and reads one beat in two clocks. The
+single-core machine keeps the 8 KiB
 first-level cache in front of a 2 MiB L2. All CPUs see **one** guest RAM
 allocation, up to 3 GiB.
 
 * One CPU store a clock enters a 16-entry store queue. The grant is
   registered. It moves round robin among CPUs with a store and moves
-  ahead to a CPU with a store in decode. Admission orders the stores of
+  ahead to a CPU with a store in decode, unless the CPU with the grant
+  has a store held or another store in decode. Admission orders the stores of
   all CPUs and the ARM window, so memory is sequentially consistent and
   `__mb()` in the kernel is a compiler barrier only.
 * A queue entry holds one 16-byte line with byte lanes. Stores to the
@@ -314,8 +319,9 @@ allocation, up to 3 GiB.
   for the ARM window.
 * A read of a RAM line is issued ahead of the queued stores, and the
   bytes of queued stores to that line are laid over the line from the
-  L2. One read is outstanding at a time. Misses are taken round robin,
-  ahead of the drain until the queue is three quarters full.
+  L2. One read is outstanding at a time, and queued stores are issued
+  behind it. Misses are taken round robin, ahead of the drain until the
+  queue is three quarters full.
 * An admitted store is compared with the tags of every private cache in
   the next clock, and matching bytes are updated in the clock after
   that. The ARM window uses the same mechanism. A lookup of a slot in
@@ -333,6 +339,9 @@ allocation, up to 3 GiB.
   stays empty until the reply. The queue is therefore empty whenever a
   forwarded access waits for the ARM, and the window stays available
   while the ARM holds the mailbox for a RAM copy.
+* A window beat waits until the store queue is empty. Between the beats
+  of a burst, up to four held CPU stores are admitted before the queue
+  drains for the next beat.
 * A write from another CPU or the ARM window breaks a reservation on the
   same physical line. A CPU's own ordinary stores keep its reservation.
   An exception, `reti` or `sc.w` clears it. See the [ISA](MMU.md#81-llw-and-scw).

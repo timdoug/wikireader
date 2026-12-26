@@ -40,12 +40,12 @@ module smp_stress #(parameter integer CYCLES = 20000);
     wire [15:0] drain_lanes;
 
     reg [31:0] random;
-    reg pending = 0, posted = 0, stop = 0;
+    reg pending = 0, stop = 0;
     reg [2:0] delay_left = 0;
     reg [127:0] result, update_data;
     reg [15:0] lanes;
     wire reply = pending && delay_left == 0;
-    wire free = !pending || (posted && reply);
+    wire free = !pending;
     // The window request stays up until the queue has drained. A read
     // fill uses the tag RAM port and excludes a simultaneous window store.
     reg dma_want = 0;
@@ -54,7 +54,8 @@ module smp_stress #(parameter integer CYCLES = 20000);
     // The window goes ahead of the cluster on the port.
     wire dma_hold = !reset && dma_want && drained;
     wire dma = dma_hold && !settling && free && !landing;
-    wire port_busy = dma_hold || !free || random[6:4] == 0 || (!write && random[15:14] == 0);
+    // A store is taken behind an outstanding read.
+    wire port_busy = dma_hold || (!write && !free) || random[6:4] == 0 || (!write && random[15:14] == 0);
     wire issue = d_req && !port_busy;
     wire [5:0] dma_index = random[12:7];
     wire [15:0] dma_mask = random[28:13];
@@ -78,7 +79,7 @@ module smp_stress #(parameter integer CYCLES = 20000);
         .store_soon('0), .store_hint(req & wr), .cd_addr(addr), .cd_wdata(value), .cd_size(size),
         .cd_busy(busy), .cd_ready(ready), .cd_data(data),
         .i_req(), .i_addr(), .i_ready(1'b0), .i_data(16'b0), .i_upper(16'b0),
-        .d_req(d_req), .d_write(write), .d_copy(), .d_addr(d_addr),
+        .d_req(d_req), .d_write(write), .d_copy(), .d_behind(), .d_read_line(), .d_addr(d_addr),
         .d_wdata(), .d_size(), .copy_data(drain_data), .copy_lanes(drain_lanes),
         .d_busy(port_busy), .d_ready(reply), .d_io_ready(1'b0),
         .d_data(32'b0), .result(result), .dma_store(dma_want), .check(dma), .io_slot(1'b0),
@@ -86,7 +87,7 @@ module smp_stress #(parameter integer CYCLES = 20000);
         .head_data(), .head_lanes(), .settling(settling), .drained(drained), .snoop(snoop), .snoop_line()
     );
 
-    integer cycles = 0, writes = 0, dma_writes = 0, drains = 0, ahead_i = 0, ahead_d = 0;
+    integer cycles = 0, writes = 0, dma_writes = 0, drains = 0, ahead_i = 0, ahead_d = 0, behind_read = 0;
     always @(posedge clk) if (reset)
         random <= 32'h9ad061ed ^ seed;
     else begin
@@ -96,20 +97,22 @@ module smp_stress #(parameter integer CYCLES = 20000);
             dma_want <= !stop && random[3:0] == 0;
         else if (dma)
             dma_want <= 0;
-        if (issue) begin
-            if (pending && (!reply || !posted))
+        if (issue && !write) begin
+            if (pending)
                 $fatal(1, "replaced outstanding transaction");
             pending <= 1;
-            posted <= write;
             result <= behind(d_addr[9:4]);
-            delay_left <= write ? 0 : random[31:29];
-            drains <= drains + write;
-            ahead_d <= ahead_d + (!write && dut.spec);
-            ahead_i <= ahead_i + (!write && dut.fetch && !dut.imiss[dut.cpu]);
+            delay_left <= random[31:29];
+            ahead_d <= ahead_d + 32'(dut.spec);
+            ahead_i <= ahead_i + 32'(dut.fetch && !dut.imiss[dut.cpu]);
         end else if (reply)
             pending <= 0;
         else if (pending)
             delay_left <= delay_left - 1'b1;
+        if (issue && write) begin
+            drains <= drains + 1;
+            behind_read <= behind_read + 32'(pending);
+        end
         landing <= issue && write;
         landing_index <= d_addr[9:4];
         if (landing)
@@ -235,7 +238,7 @@ module smp_stress #(parameter integer CYCLES = 20000);
         stop = 1;
         repeat (200) @(negedge clk);
         // Fetches continue, so a read may be outstanding here.
-        if (!drained || (pending && posted) || landing)
+        if (!drained || landing)
             $fatal(1, "store queue didn't drain");
         for (integer i = 0; i < 64; i = i+1)
             if (mem[i] !== model[i])
@@ -245,8 +248,10 @@ module smp_stress #(parameter integer CYCLES = 20000);
         if (ahead_i < CYCLES/1000 || ahead_d < CYCLES/1000)
             $fatal(1, "insufficient read ahead coverage (%0d instruction, %0d data lines)",
                    ahead_i, ahead_d);
-        $display("SMP reference memory passed with %0d CPU stores in %0d lines, %0d DMA writes and %0d lines read ahead",
-                 writes, drains, dma_writes, ahead_i + ahead_d);
+        if (behind_read < CYCLES/1000)
+            $fatal(1, "only %0d stores were issued behind a read", behind_read);
+        $display("SMP reference memory passed with %0d CPU stores in %0d lines (%0d behind a read), %0d DMA writes and %0d lines read ahead",
+                 writes, drains, behind_read, dma_writes, ahead_i + ahead_d);
         $finish;
     end
 endmodule

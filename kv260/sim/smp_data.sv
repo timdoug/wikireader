@@ -49,7 +49,7 @@ module smp_data;
         .i_req(), .i_addr(), .i_ready(1'b0), .i_data(16'b0), .i_upper(16'b0),
         .d_req(d_req), .d_write(write), .d_copy(), .d_addr(d_addr),
         .d_wdata(), .d_size(), .copy_data(drain_data), .copy_lanes(drain_lanes),
-        .d_busy(port_busy), .d_ready(reply), .d_io_ready(1'b0),
+        .d_busy(port_busy), .d_ready(reply && !posted), .d_io_ready(1'b0),
         .d_data(32'b0), .result(result), .dma_store(dma_want), .check(dma), .io_slot(1'b0),
         .check_line({BASE[31:8], 4'd2}), .lanes(lanes), .update_data(update_data),
         .head_data(), .head_lanes(), .settling(settling), .drained(drained), .snoop(), .snoop_line()

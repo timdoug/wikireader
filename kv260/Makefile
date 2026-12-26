@@ -190,11 +190,14 @@ $(L1_SIM): $(addprefix $(RTL_DIR)/boards/tang_primer_20k/,ddr3_cache.sv ddr3_tes
 		-GSTREAM_BUFFER=1 -GEXTRA_READ_PORT=1 -GASSOCIATIVE_FETCH=$(if $(filter 13,$(LINUX_CACHE_INDEX_BITS)),1,0) \
 		-o $(abspath $@) $(filter %.sv,$^)
 
-test-l2: $(BUILD)/l2-writes $(BUILD)/l2-mapped-writes $(BUILD)/l2-forward $(BUILD)/l2-stream
+test-l2: $(BUILD)/l2-writes $(BUILD)/l2-mapped-writes $(BUILD)/l2-forward $(BUILD)/l2-stream $(BUILD)/l2-chain
 	$(VVP) $(BUILD)/l2-writes
 	$(VVP) $(BUILD)/l2-mapped-writes
 	$(VVP) $(BUILD)/l2-forward
 	$(BUILD)/l2-stream
+	$(BUILD)/l2-chain 0
+	$(BUILD)/l2-chain 1
+	$(BUILD)/l2-chain 1 7
 
 $(BUILD)/l2-writes: rtl/kv260_l2.sv sim/l2_writes.sv | $(BUILD)
 	$(IVERILOG) -g2012 -s l2_writes -o $@ $^
@@ -210,6 +213,13 @@ $(BUILD)/l2-stream: rtl/kv260_l2.sv sim/l2_stream.cpp Makefile | $(BUILD)
 		--Mdir $(abspath $(BUILD))/verilated-l2 --top-module kv260_l2 \
 		-GLINE_BITS=28 -GSET_BITS=13 "-GREAD_AHEAD=1'b1" "-GSTREAM_BUFFER=1'b1" \
 		-o $(abspath $@) $(abspath rtl/kv260_l2.sv sim/l2_stream.cpp)
+
+$(BUILD)/l2-chain: rtl/kv260_l2.sv sim/l2_chain.cpp Makefile | $(BUILD)
+	$(VERILATOR) --cc --exe --build -j $(VERILATOR_JOBS) \
+		--Mdir $(abspath $(BUILD))/verilated-l2-chain --top-module kv260_l2 \
+		-GLINE_BITS=28 -GSET_BITS=12 "-GREAD_AHEAD=1'b1" "-GSTREAM_BUFFER=1'b1" \
+		"-GPIPE_STORES=1'b1" "-GCHAIN=1'b1" \
+		-o $(abspath $@) $(abspath rtl/kv260_l2.sv sim/l2_chain.cpp)
 
 $(BUILD)/internal-ram.elf: sim/internal_ram.s | $(BUILD)
 	$(CROSS_COMPILE)as -mc33pe -o $(BUILD)/internal-ram.o $<

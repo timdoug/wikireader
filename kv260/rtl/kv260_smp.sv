@@ -186,7 +186,10 @@ module kv260_smp #(
     output wire [31:0] i_addr,
     input wire i_ready,
     input wire [15:0] i_data, i_upper,
-    output wire d_req, d_write, d_copy,
+    // d_behind is high with a store issued behind the outstanding read.
+    output wire d_req, d_write, d_copy, d_behind,
+    // The line of the read that the cluster issues next, from registers.
+    output wire [27:0] d_read_line,
     output wire [31:0] d_addr, d_wdata,
     output wire [1:0] d_size,
     output wire [127:0] copy_data,
@@ -280,13 +283,19 @@ module kv260_smp #(
     // a forwarded access waits for the ARM, so the window is granted
     // while the ARM holds the mailbox.
     reg io_block;
-    wire can_admit = !full && !dma_store && (!pending || install) && !io_block && !(s_valid && !s_ext);
+    // A held CPU store is admitted between the beats of a window burst:
+    // go is high for a clock in which the window stays off the port, up
+    // to four times before the queue drains for the next beat.
+    reg go;
+    reg [2:0] slots;
+    wire can_admit = !full && (!dma_store || go) && (!pending || install) && !io_block && !(s_valid && !s_ext);
     wire enq = |admit;
     // The grant moves to the next CPU with a store. Without one, it
-    // moves ahead to a CPU with a store in decode.
+    // moves ahead to a CPU with a store in decode, unless the CPU with
+    // the grant has a store held or another store in decode.
     always @* begin
         turn_next = turn;
-        if (!store_hint[turn])
+        if (!(store_hint[turn] && cd_busy[turn]) && !store_soon[turn])
             for (integer k = N-1; k > 0; k = k-1)
                 if (store_soon[turn + C'(k)])
                     turn_next = turn + C'(k);
@@ -300,7 +309,7 @@ module kv260_smp #(
     wire [127:0] s_data = s_copy ? saved[s_cpu] : {4{s_shifted}};
     wire b_check = enq || check;
     wire [31:0] turn_addr = cd_addr[turn];
-    wire [27:0] b_line = dma_store ? check_line : turn_addr[31:4];
+    wire [27:0] b_line = dma_store && !go ? check_line : turn_addr[31:4];
     wire [15:0] b_lanes = s_valid ? s_lanes : lanes;
     wire [127:0] b_data = s_valid ? s_data : update_data;
 
@@ -320,7 +329,17 @@ module kv260_smp #(
     reg [127:0] q_data [0:DEPTH-1];
     reg [3:0] quiet;
     wire q_empty = q_count == 0;
-    assign drained = q_empty && !s_valid;
+    wire empty = q_empty && !s_valid;
+    assign drained = empty && !go;
+    wire window_clock = dma_store && empty && !go;
+    always @(posedge clk) begin
+        if (reset || !dma_store || window_clock)
+            slots <= 3'd4;
+        else if (enq)
+            slots <= slots - 1'b1;
+        go <= !reset && dma_store && |(store_hint & cd_busy & ~load_open) && !io_block &&
+              (window_clock || slots != 3'(enq));
+    end
     wire [27:0] s_line = s_addr[31:4];
     wire [127:0] s_entry = s_ext ? s_data : {4{s_wdata}};
     reg [DEPTH-1:0] s_same, s_join;
@@ -403,14 +422,16 @@ module kv260_smp #(
     // ------------------------------------------------------------------
     // Shared port: queued stores first, then one read at a time
     // ------------------------------------------------------------------
-    reg active, writing, poison, f_poison, f_fetch, o_ahead, f_ahead;
+    reg active, poison, f_poison, f_fetch, o_ahead, f_ahead;
     reg [C:0] sel, next, owner;
     reg [C-1:0] f_cpu;
     reg [27:0] rd_line, f_line;
     reg [127:0] f_data;
     wire [C-1:0] cpu = sel[C:1];
     wire fetch = sel[0];
-    wire filling = active && !writing;
+    // A store is complete once the port takes it. Only a read is
+    // outstanding on the port.
+    wire filling = active;
     // The selection follows the misses found in this clock, so a miss
     // is issued on a free port in the clock after the lookup.
     wire [2*N-1:0] soon, spare;
@@ -448,7 +469,7 @@ module kv260_smp #(
         end
     end
     wire staged = s_valid && s_ext && s_addr[31:4] == read_line;
-    wire read_clear = fetch || spec || external[cpu] || (drained && io_block);
+    wire read_clear = fetch || spec || external[cpu] || (empty && io_block);
     wire read_want = enabled[cpu] && (fetch ? fetch_want[cpu] : dwant[cpu] || d_ahead[cpu]);
     // The next read is issued once the fill register is free.
     wire read_req = read_clear && read_want && (!pending || install);
@@ -465,8 +486,13 @@ module kv260_smp #(
     reg [3:0] stale;
     always @(posedge clk)
         stale <= reset || !drain || pop ? 0 : stale + 4'(!(&stale));
-    assign d_write = drain && (!read_req || most || dma_store || q_io[q_rd] || &stale);
-    assign d_req = !filling && !reset && (d_write || read_req);
+    // A RAM store is issued behind an outstanding read as well. The
+    // bytes of that store were laid over the read at the issue of the
+    // read, and memory serves the two in order.
+    assign d_behind = filling;
+    assign d_read_line = read_line;
+    assign d_write = drain && (filling || !read_req || most || dma_store || q_io[q_rd] || &stale);
+    assign d_req = !reset && (filling ? drain && !q_io[q_rd] : d_write || read_req);
     assign d_addr = d_write ? h_addr : read_addr;
     assign d_size = d_write ? h_size : fetch || spec ? 2'd2 : load_size[cpu];
     assign d_wdata = h_data[31:0];
@@ -509,13 +535,9 @@ module kv260_smp #(
         if (reset) begin
             sel <= 0;
             active <= 0;
-        end else if (issue) begin
+        end else if (issue && !d_write) begin
             active <= 1;
-            writing <= d_write;
-            if (d_write)
-                sel <= next;
-            else
-                owner <= sel;
+            owner <= sel;
         end else if (!active || d_ready) begin
             active <= 0;
             sel <= next;
@@ -524,7 +546,8 @@ module kv260_smp #(
 
 `ifdef VERILATOR
     // Simulation counters and a line trace for cache studies.
-    reg [63:0] stats [0:10] /* verilator public_flat_rd */;
+    reg [63:0] stats [0:25] /* verilator public_flat_rd */;
+    wire [N-1:0] stat_pair_i, stat_pair_d;
     wire [N-1:0] stat_collide;
     wire [N-1:0] trace_i /* verilator public_flat_rd */;
     wire [N-1:0] trace_d /* verilator public_flat_rd */;
@@ -534,7 +557,8 @@ module kv260_smp #(
     wire [29:0] trace_store_line /* verilator public_flat_rd */ = {2'(turn), turn_addr[31:4]};
     wire [N-1:0] stat_store_wait = store_hint & cd_busy;
     wire [N-1:0] stat_d_wait;
-    initial for (integer k = 0; k < 11; k = k+1) stats[k] = 0;
+    initial for (integer k = 0; k < 26; k = k+1) stats[k] = 0;
+    reg [5:0] stat_age = 0;
     always @(posedge clk) if (!reset) begin
         if (issue && !d_write && $countones(q_same & ~(DEPTH'(1) << q_rd)) > 1)
             $fatal(1, "two gathering entries for one line");
@@ -549,6 +573,34 @@ module kv260_smp #(
         stats[8] <= stats[8] + 64'($countones(imiss));
         stats[9] <= stats[9] + 64'($countones(stat_d_wait));
         stats[10] <= stats[10] + 64'($countones(stat_collide));
+        // Store waits by cause: a full queue, a line held in the fill
+        // register, a load of the same CPU, an admission from another
+        // CPU. Then clocks with a store on the port, clocks with a
+        // refused port request and clocks with a full queue.
+        stats[11] <= stats[11] + (!can_admit && full ? 64'($countones(stat_store_wait)) : 0);
+        stats[12] <= stats[12] + (!can_admit && !full && pending && !install ?
+                                  64'($countones(stat_store_wait)) : 0);
+        stats[13] <= stats[13] + (can_admit ? 64'($countones(stat_store_wait & load_open)) : 0);
+        stats[14] <= stats[14] + (can_admit && enq ? 64'($countones(stat_store_wait & ~load_open)) : 0);
+        stats[15] <= stats[15] + 64'(issue && d_write);
+        stats[16] <= stats[16] + 64'(d_req && d_busy);
+        stats[17] <= stats[17] + (!can_admit && dma_store ? 64'($countones(stat_store_wait)) : 0);
+        stats[18] <= stats[18] + (!can_admit && !dma_store && (io_block || (s_valid && !s_ext)) ?
+                                  64'($countones(stat_store_wait)) : 0);
+        stats[19] <= stats[19] + 64'(dma_store);
+        // Fills with the other half of the 32-byte block resident.
+        stats[20] <= stats[20] + 64'($countones(stat_pair_i));
+        stats[21] <= stats[21] + 64'($countones(stat_pair_d));
+        // Reads for a load, and those with a store to the line in the queue.
+        stats[22] <= stats[22] + 64'(issue && !d_write && !fetch && !spec);
+        stats[23] <= stats[23] + 64'(issue && !d_write && !fetch && !spec &&
+                                     (q_same[q_rd] || |behind_lanes || staged));
+        // Misses that wait behind a read outstanding for four clocks or
+        // more, and the clocks of such a read.
+        stat_age <= !filling ? 0 : stat_age + 6'(!(&stat_age));
+        stats[24] <= stats[24] + (filling && stat_age >= 4 ?
+                                  64'($countones(soon & ~((2*N)'(1) << owner))) : 0);
+        stats[25] <= stats[25] + 64'(filling && stat_age >= 4);
         if (push && q_count == (QB+1)'(DEPTH))
             $fatal(1, "store queue overflow");
         if (enq && check)
@@ -561,6 +613,11 @@ module kv260_smp #(
         wire i_fill = install && f_fetch && f_cpu == p;
         wire d_fill = install && !f_fetch && f_cpu == p;
         wire i_hit, i_collision, d_hit, d_collision;
+`ifdef VERILATOR
+        wire [27:0] f_pair = f_line ^ 28'd1;
+        assign stat_pair_i[p] = i_fill && icache.tags[f_pair[IB-1:0]] == f_pair[27:IB];
+        assign stat_pair_d[p] = d_fill && dcache.tags[f_pair[DB-1:0]] == f_pair[27:DB];
+`endif
         wire [127:0] i_line, d_line;
         reg lookup_i;
         reg [31:0] pc;

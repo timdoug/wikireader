@@ -209,7 +209,8 @@ module kv260_c33_linux #(
     wire i_req, i_ready;
     wire [31:0] i_addr;
     wire [15:0] i_rdata, i_upper;
-    wire d_req, d_write, d_busy, d_store_busy, d_ready;
+    wire d_req, d_write, d_busy, d_store_busy, d_ready, d_behind;
+    wire [27:0] d_read_line;
     wire [31:0] d_addr, d_wdata, d_rdata;
     wire [1:0] d_size;
     wire irq_valid, wake, sleeping, fault, double_fault;
@@ -382,6 +383,8 @@ module kv260_c33_linux #(
     // ------------------------------------------------------------------
     wire ext_i_req, ext_i_ready, ext_d_valid, ext_d_busy, ext_d_store_busy, ext_d_ready;
     wire ext_store_ready;
+    // High once the second-level cache has completed every request.
+    wire ext_settled;
     wire [31:0] ext_i_addr, ext_d_addr;
     wire [15:0] ext_i_rdata, ext_i_upper;
     wire [31:0] ext_d_rdata;
@@ -422,6 +425,8 @@ module kv260_c33_linux #(
         assign cd_ready[0] = d_ready;
         assign cd_rdata[0] = d_rdata;
 
+        assign d_behind = 0;
+        assign d_read_line = 0;
         assign line_data = g_wdata;
         assign line_lanes = g_strb;
         assign head_data = 0;
@@ -452,7 +457,7 @@ module kv260_c33_linux #(
             .cd_size(cd_size), .cd_wdata(cd_wdata),
             .cd_busy(cd_busy), .cd_ready(cd_ready), .cd_data(cd_rdata),
             .i_req(i_req), .i_addr(i_addr), .i_ready(i_ready), .i_data(i_rdata), .i_upper(i_upper),
-            .d_req(d_req), .d_addr(d_addr), .d_write(d_write), .d_copy(d_copy),
+            .d_req(d_req), .d_addr(d_addr), .d_write(d_write), .d_copy(d_copy), .d_behind(d_behind), .d_read_line(d_read_line),
             .d_size(d_size), .d_wdata(d_wdata), .copy_data(copy_data), .copy_lanes(copy_lanes),
             .d_busy(d_busy), .d_ready(d_ready), .d_io_ready(d_io_ready),
             .d_data(d_rdata), .result(window_result),
@@ -465,6 +470,7 @@ module kv260_c33_linux #(
     end
 
     if (CORES == 1) begin : shared
+        assign ext_settled = 1;
         primer_ddr3_cache #(.INDEX_BITS(CACHE_INDEX_BITS),
                             .EXTRA_READ_PORT(1), .ASSOCIATIVE_FETCH(1),
                             .STREAM_BUFFER(1), .APP_READY_VALID(1),
@@ -489,41 +495,59 @@ module kv260_c33_linux #(
     end else begin : bridge
         // The cluster and the window are connected to the second-level
         // cache directly: line reads, and stores as lines with byte
-        // lanes. A request is registered here, so the address at that
-        // cache comes from flip-flops. The reply to a read hit comes two
-        // clocks after the request. A store is acknowledged once it is
-        // in the cache.
-        reg have, h_write, stored;
-        reg [LINE_BITS-1:0] h_line;
-        reg [127:0] h_data;
-        reg [15:0] h_lanes;
+        // lanes. Requests wait in a queue of sixteen, so the port is
+        // refused on the count alone and the stores of the cluster
+        // leave the store queue while that cache fetches a line. The
+        // cache takes one request a clock while its lookups hit. A store
+        // is complete for the port once it is in the queue: the cache
+        // serves requests in order. A read of the cluster for an empty
+        // queue is presented to the cache in the clock of the request,
+        // with the line taken from the registers of the cluster, and the
+        // reply to a hit comes in the next clock.
+        localparam integer FB = 4;
+        reg [FB:0] count;
+        reg [FB-1:0] head, tail;
+        (* ram_style = "distributed" *) reg [LINE_BITS+144:0] slots [0:(1<<FB)-1];
+        wire h_write;
+        wire [15:0] h_lanes;
+        wire [LINE_BITS-1:0] h_line;
+        wire have = count != 0;
         wire taken = have && app_cmd_ready;
-        assign app_cmd_en = have;
+        wire direct = !have && ext_d_valid && !p_write && !w_grant;
+        wire queue = ext_d_valid && !(direct && app_cmd_ready);
+        wire [31:0] direct_addr = {d_read_line, 4'b0} - RAM_BASE;
+        assign {h_write, h_line, h_lanes, app_wdata} = slots[head];
+        assign app_line = have ? h_line : direct_addr[LINE_BITS+3:4];
+        assign app_cmd_en = have || direct;
         assign app_wr_en = have && h_write;
-        assign app_cmd = {2'b0, !h_write};
-        assign app_line = h_line;
-        assign app_wdata = h_data;
+        assign app_cmd = {2'b0, !(have && h_write)};
         assign app_mask = ~h_lanes;
         always @(posedge clk) begin
-            if (ext_d_valid) begin
-                h_write <= p_write;
-                h_line <= ext_d_addr[LINE_BITS+3:4];
-                h_data <= w_grant ? win_data : head_data;
-                h_lanes <= w_grant ? win_lanes : head_lanes;
+            if (queue)
+                slots[tail] <= {p_write, ext_d_addr[LINE_BITS+3:4],
+                                w_grant ? win_lanes : head_lanes, w_grant ? win_data : head_data};
+            if (fabric_reset) begin
+                count <= 0;
+                head <= 0;
+                tail <= 0;
+            end else begin
+                count <= count + (FB+1)'(queue) - (FB+1)'(taken);
+                head <= head + FB'(taken);
+                tail <= tail + FB'(queue);
             end
-            have <= !fabric_reset && (ext_d_valid || (have && !taken));
-            stored <= !fabric_reset && taken && h_write;
         end
-        // The reply to a read taken in the last clock comes now on a hit.
 `ifdef VERILATOR
         always @(posedge clk)
-            if (!fabric_reset && ext_d_valid && have && !taken)
-                $fatal(1, "second request for the second-level cache");
+            if (!fabric_reset && ext_d_valid && count[FB])
+                $fatal(1, "request for a full second-level cache bridge");
+            else if (!fabric_reset && direct && direct_addr != {ext_d_addr[31:4], 4'b0})
+                $fatal(1, "the line of a direct read differs from the request");
 `endif
-        assign ext_d_busy = 0;
-        assign ext_d_store_busy = 0;
-        assign ext_d_ready = app_rd_valid || stored;
-        assign ext_store_ready = stored;
+        assign ext_d_busy = count[FB];
+        assign ext_d_store_busy = count[FB];
+        assign ext_settled = !have && app_cmd_ready;
+        assign ext_d_ready = app_rd_valid;
+        assign ext_store_ready = 0;
         assign ext_d_rdata = 0;
         assign ext_i_ready = 0;
         assign ext_i_rdata = 0;
@@ -540,6 +564,13 @@ module kv260_c33_linux #(
              multi.cluster.can_admit, 4'(multi.cluster.dwant), 4'(multi.cluster.imiss),
              3'(multi.cluster.owner), 3'(multi.cluster.sel), multi.cluster.bq_valid, multi.cluster.b2_valid,
              multi.cluster.pending, multi.cluster.filling, d_ready, d_write, d_busy, d_req};
+        // The state of the bridge, the port and the second-level cache
+        // for a report of a stalled machine.
+        wire [31:0] port_state /* verilator public_flat_rd */ =
+            {4'(l2.state), 2'(bridge.count[4:3]), l2.req_write, l2.use_ways, l2.wt_send, l2.tag_stale,
+             pend, pend_window, queued, fwd_busy, w_valid, w_grant, w_write, smp_drained, smp_settling,
+             multi.cluster.io_block, multi.cluster.full, multi.cluster.s_valid, 4'(multi.cluster.load),
+             4'(multi.cluster.external), app_rd_valid, app_cmd_ready};
     end
 `endif
     wire [31:0] axi_errors;
@@ -547,7 +578,7 @@ module kv260_c33_linux #(
     wire [31:0] l2_writebacks /* verilator public_flat_rd */;
     wire [31:0] l2_reads /* verilator public_flat_rd */;
     wire [31:0] l2_writes /* verilator public_flat_rd */;
-    kv260_l2 #(.ADDR_BITS(ADDR_BITS), .LINE_BITS(LINE_BITS), .SET_BITS(L2_SET_BITS), .PIPE_STORES(1), .READ_AHEAD(1), .STREAM_BUFFER(1)) l2 (
+    kv260_l2 #(.ADDR_BITS(ADDR_BITS), .LINE_BITS(LINE_BITS), .SET_BITS(L2_SET_BITS), .PIPE_STORES(1), .CHAIN(CORES > 1), .READ_AHEAD(1), .STREAM_BUFFER(1)) l2 (
         .clk(clk), .reset(fabric_reset), .ram_base(ram_base),
         .mapped(mapped), .map_write(map_write), .map_index(map_count[13:0]), .map_frame(map_frame),
         .wt_first(wt_first), .wt_end(wt_end),
@@ -635,10 +666,13 @@ module kv260_c33_linux #(
     wire ext_held = p_write ? ext_d_store_busy : ext_d_busy || b_write;
     wire p_held = ((p_external || !w_grant) && ext_held) ||
                   (w_grant && p_forwarded && queued);
-    wire p_accept = p_req && !p_held && (!pend || any_ready);
+    // A store of the cluster behind the read of the cluster is taken
+    // while that read is outstanding.
+    wire p_behind = d_behind && !w_grant;
+    wire p_accept = p_req && !p_held && (!pend || any_ready || p_behind);
     wire store_reply = ram_store || io_ready || ext_store_ready || fwd_store_ready;
-    wire port_held = queued || w_grant || window_outstanding || (CORES > 1 && pend && !store_reply) ||
-                     w_next;
+    wire port_held = queued || w_grant || window_outstanding ||
+                     (CORES > 1 && pend && !store_reply && !d_behind) || w_next;
     assign d_store_busy = ext_d_store_busy || port_held;
     assign d_busy = (d_write ? ext_d_store_busy : ext_d_busy || b_write) || port_held;
     assign d_ready = any_ready && !pend_window;
@@ -648,7 +682,7 @@ module kv260_c33_linux #(
     wire window_ready = any_ready && pend_window;
     // An external request can't be a forwarded I/O access. Its
     // ready test always uses the cache, even for the ARM window.
-    assign ext_d_valid = p_req && !ext_held && (!pend || any_ready) && p_external;
+    assign ext_d_valid = p_req && !ext_held && (!pend || any_ready || p_behind) && p_external;
 `ifdef VERILATOR
     always @(posedge clk) if (!fabric_reset) begin
         if (ext_d_valid !== (p_accept && p_external))
@@ -726,7 +760,9 @@ module kv260_c33_linux #(
                 queued_offset <= p_addr[19:0];
                 queued_wdata <= p_wdata;
             end
-            if (p_accept) begin
+            // A store to cached memory from the cluster or the window
+            // is complete once the bridge holds it.
+            if (p_accept && !(CORES > 1 && p_external && p_write)) begin
                 pend <= !p_forwarded;
                 pend_window <= w_grant;
                 if (p_forwarded)
@@ -973,7 +1009,9 @@ module kv260_c33_linux #(
                         g_addr[11:0] <= g_next;
                     end
                 end
-                G_WRITE_WAIT: if (!window_outstanding || window_ready)
+                // The response to a burst of stores follows the last store
+                // into the cache.
+                G_WRITE_WAIT: if ((!window_outstanding || window_ready) && ext_settled)
                     g_state <= G_RESP;
                 G_RESP: if (g_axi_bready) g_state <= G_IDLE;
                 G_READ_SEND: if (g_pop && g_axi_rlast)
