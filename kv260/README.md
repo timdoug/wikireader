@@ -547,6 +547,11 @@ make -C emulator wremu-kv260
 python3 kv260/tools/net-bench.py --bench kv260/build/copy/bench --bytes 1048579
 ```
 
+With an [SMP kernel](SMP.md#build-and-run), add `--cpus 4 --ram 3072`
+and pass the kernel, DTB and console disk with `--kernel`, `--dtb` and
+`--disk`. The guest checks that all four CPUs are online before it
+brings up the interface.
+
 The test boots a temporary copy, uses slirp to reach a loopback HTTP
 server and runs BusyBox wget in the guest. Each GET writes a file to
 tmpfs. The POST sends it back for a byte comparison. These are median

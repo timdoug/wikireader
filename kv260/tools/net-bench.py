@@ -57,6 +57,9 @@ def main():
     ap.add_argument("--kernel", default=ARTIFACTS / "vmlinux")
     ap.add_argument("--dtb", default=ARTIFACTS / "kv260.dtb")
     ap.add_argument("--disk", default=ARTIFACTS / "linux.img")
+    ap.add_argument("--cpus", choices=("1", "2", "4"),
+                    help="emulate and check this many online CPUs in wremu-kv260")
+    ap.add_argument("--ram", type=int, help="guest RAM in MiB")
     ap.add_argument("--bench", type=Path, required=True)
     ap.add_argument("--bytes", type=int, default=262147)
     ap.add_argument("--runs", type=int, default=5, help="pairs after one warmup")
@@ -87,6 +90,16 @@ def main():
         server_class = IPv6Server
         host, http_host = "fd00:33::2", "[fd00:33::2]"
         configure = "ifconfig eth0 up\nip -6 addr add fd00:33::15/64 dev eth0\nsleep 2"
+    machine = []
+    if args.ram is not None:
+        machine += ["--ram", str(args.ram)]
+    if args.cpus:
+        machine += ["--cpus", args.cpus]
+        expected = {"1": "0", "2": "0-1", "4": "0-3"}[args.cpus]
+        configure = f"""online=$(cat /sys/devices/system/cpu/online)
+echo "Online CPUs $online"
+test "$online" = "{expected}"
+{configure}"""
     with tempfile.TemporaryDirectory() as tmp, \
             server_class((host, 0), Transfer) as server:
         # BusyBox --post-file expects text.
@@ -108,7 +121,7 @@ done
             test = subprocess.run([
                 sys.executable, Path(__file__).with_name("guest-run.py"),
                 "--emulator", args.emulator, "--kernel", args.kernel,
-                "--dtb", args.dtb, "--disk", args.disk, *network,
+                "--dtb", args.dtb, "--disk", args.disk, *machine, *network,
                 "--core-time", "--fast-poweroff", "--install", f"{args.bench}:/bench",
                 "--install", f"{script}:/transfer.sh", "sh /transfer.sh",
             ], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
