@@ -16,7 +16,14 @@ module wikireader_boot_io #(
     // outside the block, as in wikireader_lcdc.
     parameter SHARED_STORAGE = 0,
     // The timer channels built (wikireader_timer16).
-    parameter [5:0] TIMER_CHANNELS = 6'h3f
+    parameter [5:0] TIMER_CHANNELS = 6'h3f,
+    // The board revision straps on PA3-PA0. The firmware reads revision
+    // 8 ^ straps: 7 is the 32 MiB WikiReader and 14 the OneChipBook-12.
+    parameter [3:0] BOARD_STRAPS = 4'hf,
+    // A PS/2 keyboard port at 0x301e00 with the request on port input 0
+    // (wikireader_ps2_port.sv). The firmware reads the port on the board
+    // revisions that come with one.
+    parameter PS2_PORT = 0
 ) (
     input wire clk, reset,
     input wire access, write,
@@ -29,6 +36,9 @@ module wikireader_boot_io #(
     input wire [31:0] storage_word,
     input wire [2:0] buttons,
     input wire sd_miso, console_rx, touch_rx,
+    // A scan code byte from the keyboard of the board, used with PS2_PORT.
+    input wire ps2_valid,
+    input wire [7:0] ps2_byte,
     output wire sd_clk, sd_mosi, sd_cs_n, console_tx,
     output wire sdram_command,
     output wire irq_valid, wake, slp_auto_wake,
@@ -52,6 +62,19 @@ module wikireader_boot_io #(
     wire touch_selected = addr[15:4] == 12'h0b1;
     wire timer_selected = addr[15:7] == 9'h00f;
     wire itc_selected = addr >= 16'h0260 && addr < 16'h02a0;
+    wire ps2_selected = PS2_PORT && addr[15:3] == 13'h03c0;
+    wire [31:0] ps2_word;
+    wire ps2_interrupt;
+    generate if (PS2_PORT) begin : ps2
+        wikireader_ps2_port port (
+            .clk(clk), .reset(reset), .access(access && ps2_selected), .write(write),
+            .word(addr[2]), .wdata(wdata[7:0]), .rdata(ps2_word),
+            .rx_valid(ps2_valid), .rx_byte(ps2_byte), .request(), .interrupt(ps2_interrupt)
+        );
+    end else begin : no_ps2
+        assign ps2_word = 0;
+        assign ps2_interrupt = 0;
+    end endgenerate
     // The clock and SDRAM registers are read back from the register RAM.
     // Flip-flops hold the four whose bits act on the board.
     reg [31:0] gatedclk1, opt;
@@ -153,7 +176,7 @@ module wikireader_boot_io #(
             .offset(addr[5:0] ^ 6'h20), .size(size), .wdata(wdata), .rdata(itc_data),
             .storage_lanes(itc_lanes), .storage_wdata(itc_storage_data), .storage_word(storage_word),
             .timer_a(timer_a), .timer_b(timer_b), .serial_flags({touch_events, console_events}),
-            .key_event(key_event), .input_events(5'b0),
+            .key_event(key_event), .input_events({4'b0, ps2_interrupt}),
             .irq_valid(irq_valid), .wake(wake), .irq_vector(irq_vector), .irq_level(irq_level)
         );
     end else begin : loader_only
@@ -204,6 +227,7 @@ module wikireader_boot_io #(
         else if (timer_selected) rdata = {16'b0, timer_data};
         else if (dma_selected) rdata = dma_io_data;
         else if (itc_selected) rdata = itc_data;
+        else if (ps2_selected) rdata = ps2_word;
         else begin
             rdata = 0;
             case (addr)
@@ -219,7 +243,7 @@ module wikireader_boot_io #(
                 16'h054a: rdata = 32'd502;
                 16'h054c, 16'h054e, 16'h0550: rdata = 32'd512;
                 16'h055e: rdata = {16'b0, adc_adv};
-                16'h0c01: rdata = 15; // Board revision 7, the 32 MiB model.
+                16'h0c01: rdata = {28'b0, BOARD_STRAPS};
                 16'h1600: rdata = {27'b0, sdram_ini[4], sdram_initialized, sdram_ini[2:0]};
                 16'h1604, 16'h1610, 16'h1b00, 16'h1b04, 16'h1b08, 16'h1b0c, 16'h1b10, 16'h1b14:
                     rdata = stored_word;

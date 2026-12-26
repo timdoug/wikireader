@@ -32,6 +32,7 @@ module wikireader_primer20k #(
         .scan_fetch_x(fetch_x), .scan_x(x), .scan_y(y), .scan_black(black),
         .buttons(~button_n), .uart_rx(uart_rx), .touch_rx(1'b1), .uart_tx(uart_tx),
         .sd_miso(sd_miso), .sd_clk(sd_clk), .sd_mosi(sd_mosi), .sd_cs_n(sd_cs_n),
+        .ps2_valid(1'b0), .ps2_byte(8'h00),
         .sd_link_strobe(), .sd_link_tx(), .sd_link_ready(1'b0), .sd_link_rx(8'h00),
         .ext_i_req(), .ext_i_addr(), .ext_i_ready(1'b0), .ext_i_rdata(16'b0), .ext_i_upper(16'b0),
         .ext_d_valid(ext_valid), .ext_d_write(), .ext_d_addr(), .ext_d_size(), .ext_d_wdata(),

@@ -98,6 +98,7 @@ module mister_system #(
         .scan_fetch_x(fetch_x), .scan_x(x), .scan_y(y), .scan_black(black),
         .buttons(buttons), .uart_rx(uart_rx), .touch_rx(touch_rx), .uart_tx(uart_tx),
         .sd_miso(sd_miso), .sd_clk(sd_clk), .sd_mosi(sd_mosi), .sd_cs_n(sd_cs_n),
+        .ps2_valid(1'b0), .ps2_byte(8'h00),
         .sd_cke(sd_cke), .sd_cs_n_ram(sd_cs_n_ram), .sd_ras_n(sd_ras_n), .sd_cas_n(sd_cas_n),
         .sd_we_n(sd_we_n), .sd_ba(sd_ba), .sd_a(sd_a), .sd_dqm(sd_dqm),
         .sd_dq_out(sd_dq_out), .sd_dq_oe(sd_dq_oe), .sd_dq_in(dq_fall),

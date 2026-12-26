@@ -26,7 +26,7 @@ PRIMER := boards/tang_primer_20k
 PRIMER_TOP := wikireader_primer20k
 BOOT_IO_RTL := wikireader_boot_io.sv wikireader_console.sv wikireader_gpio.sv \
 	wikireader_spi.sv wikireader_flash.sv wikireader_timer16.sv wikireader_itc.sv wikireader_sd_dma.sv \
-	wikireader_reg_ram.sv
+	wikireader_reg_ram.sv wikireader_ps2_port.sv
 PRIMER_RTL := $(RTL) $(BOOT_IO_RTL) wikireader_lcdc.sv wikireader_fabric.sv $(PRIMER)/top.sv \
 	$(PRIMER)/panel_480x272.sv
 PRIMER_TOUCH_RTL := wikireader_ctp.sv $(PRIMER)/i2c_byte.sv $(PRIMER)/gt911.sv $(PRIMER)/touch_input.sv
@@ -492,7 +492,7 @@ $(OCB_TEST): $(OCB_RTL) $(OCB)/sim/cyclone_asmiblock.sv $(OCB)/system_test.cpp b
 onechipbook12-test: $(OCB_TEST) $(PRIMER_STOCK)/boot.hex $(PRIMER_STOCK)/ram.hex $(OCB_BUILD)/epcs-boot.hex
 	$(OCB_TEST) $(OCB_TEST_FLAGS) "$(CARD)" $(OCB_BUILD)/guest.pgm $(OCB_BUILD)/screen.pgm
 
-build/onechipbook12-keyboard-test.vvp: $(OCB)/keyboard_test.sv $(OCB)/keyboard.sv wikireader_ctp.sv | build
+build/onechipbook12-keyboard-test.vvp: $(OCB)/keyboard_test.sv $(OCB)/keyboard.sv wikireader_ctp.sv wikireader_ps2_port.sv | build
 	$(IVERILOG) -g2012 -Wall -Wno-timescale -s onechipbook12_keyboard_test -o $@ $^
 
 onechipbook12-keyboard-test: build/onechipbook12-keyboard-test.vvp

@@ -1,12 +1,22 @@
 // Boot the OneChipBook-12 build from the WikiReader flash in its EPCS model
 // through Grifo, against an SD card image, an SDRAM model and a VGA monitor.
 //
-//   onechipbook12-test [--run CLOCKS] [--until TEXT] card.img guest.pgm [screen.pgm]
+//   onechipbook12-test [--run CLOCKS] [--until TEXT]
+//       [--keys-after MARKER] [--keys KEYS] [--key-spacing-ms MS]
+//       card.img guest.pgm [screen.pgm]
 //
 // The test passes at Grifo's entry, or once --until's text shows on the
 // console or after --run's clocks past that entry. guest.pgm receives the
 // last complete frame's 240x208 guest image and screen.pgm the full
 // 1024x768 frame.
+//
+// --keys presses keys on the PS/2 keyboard once the console has shown the
+// marker of the --keys-after before it, or at the entry of Grifo without one.
+// Both options repeat, a pair for each step. KEYS holds characters and key
+// names in braces: {up} {down} {left} {right} {enter} {esc} {tab} {bksp}
+// {pgup} {pgdn} {home} {end} {f1} to {f4}. An upper-case letter is typed
+// with Shift held. A key starts each --key-spacing-ms (20) and is held for
+// half of that.
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -135,25 +145,135 @@ struct Monitor {
         return std::fclose(file) == 0 && ok;
     }
 };
+
+// A PS/2 keyboard: scan code set 2 bytes as frames of a start bit, eight
+// data bits, odd parity and a stop bit on an 80 us clock, a byte each
+// millisecond. The data line changes while the clock is high.
+struct Keyboard {
+    static constexpr uint64_t bit_clocks = clock_hz / 12500;
+    std::deque<std::pair<uint64_t, uint8_t>> bytes;
+    uint64_t start = 0;
+    uint16_t frame = 0;
+    bool sending = false;
+
+    // The scan code of a key name or character: bit 8 marks an 0xe0
+    // prefix and bit 9 a key typed with Shift held.
+    static unsigned scan_code(const std::string &key)
+    {
+        static const struct { const char *name; unsigned code; } named[] = {
+            {"up", 0x175}, {"down", 0x172}, {"left", 0x16b}, {"right", 0x174},
+            {"enter", 0x5a}, {"esc", 0x76}, {"tab", 0x0d}, {"bksp", 0x66},
+            {"pgup", 0x17d}, {"pgdn", 0x17a}, {"home", 0x16c}, {"end", 0x169},
+            {"f1", 0x05}, {"f2", 0x06}, {"f3", 0x04}, {"f4", 0x0c},
+        };
+        static const char plain[] = "abcdefghijklmnopqrstuvwxyz1234567890 -=[];',./\n";
+        static const uint8_t codes[] = {
+            0x1c, 0x32, 0x21, 0x23, 0x24, 0x2b, 0x34, 0x33, 0x43, 0x3b, 0x42, 0x4b, 0x3a,
+            0x31, 0x44, 0x4d, 0x15, 0x2d, 0x1b, 0x2c, 0x3c, 0x2a, 0x1d, 0x22, 0x35, 0x1a,
+            0x16, 0x1e, 0x26, 0x25, 0x2e, 0x36, 0x3d, 0x3e, 0x46, 0x45,
+            0x29, 0x4e, 0x55, 0x54, 0x5b, 0x4c, 0x52, 0x41, 0x49, 0x4a, 0x5a};
+        if (key.size() != 1) {
+            for (const auto &n : named)
+                if (key == n.name)
+                    return n.code;
+            return 0;
+        }
+        char c = key[0];
+        unsigned shift = c >= 'A' && c <= 'Z' ? 0x200 : 0;
+        const char *p = std::strchr(plain, shift ? c - 'A' + 'a' : c);
+        return p && c ? codes[p - plain] | shift : 0;
+    }
+
+    bool type(uint64_t at, const std::string &keys, uint64_t spacing)
+    {
+        for (size_t i = 0; i < keys.size(); ++i) {
+            std::string key(1, keys[i]);
+            if (keys[i] == '{') {
+                size_t close = keys.find('}', i);
+                if (close == std::string::npos)
+                    return false;
+                key = keys.substr(i + 1, close - i - 1);
+                i = close;
+            }
+            unsigned code = scan_code(key);
+            if (!code)
+                return false;
+            uint64_t ms = clock_hz / 1000, t = at;
+            auto send = [&](uint8_t byte) { bytes.push_back({t, byte}); t += ms; };
+            if (code & 0x200) send(0x12);
+            if (code & 0x100) send(0xe0);
+            send(uint8_t(code));
+            t = at + spacing / 2;
+            if (code & 0x100) send(0xe0);
+            send(0xf0);
+            send(uint8_t(code));
+            if (code & 0x200) { send(0xf0); send(0x12); }
+            at += spacing;
+        }
+        return true;
+    }
+
+    void step(System &sys, uint64_t ticks)
+    {
+        if (!sending) {
+            if (bytes.empty() || bytes.front().first > ticks)
+                return;
+            uint8_t byte = bytes.front().second;
+            bytes.pop_front();
+            frame = uint16_t(0x400 | (__builtin_parity(byte) ? 0 : 0x200) | (byte << 1));
+            start = ticks;
+            sending = true;
+        }
+        uint64_t elapsed = ticks - start;
+        unsigned bit = unsigned(elapsed / bit_clocks);
+        if (bit >= 11) {
+            sys.ps2_clk = 1;
+            sys.ps2_data = 1;
+            sending = false;
+            return;
+        }
+        sys.ps2_data = (frame >> bit) & 1;
+        sys.ps2_clk = elapsed % bit_clocks < bit_clocks / 2;
+    }
+};
+
+// Keys that start at a console marker, or at the entry of Grifo when the
+// marker is empty.
+struct KeyStep {
+    std::string marker, keys;
+    bool fired = false;
+};
 } // namespace
 
 int main(int argc, char **argv)
 {
     uint64_t run_limit = 0;
     const char *until = nullptr;
+    std::vector<KeyStep> key_steps;
+    std::string keys_after;
+    unsigned key_spacing_ms = 20;
     while (argc > 2 && argv[1][0] == '-' && argv[1][1] == '-') {
         std::string option = argv[1];
         if (option == "--run")
             run_limit = std::strtoull(argv[2], nullptr, 10);
         else if (option == "--until")
             until = argv[2];
+        else if (option == "--keys-after")
+            keys_after = argv[2];
+        else if (option == "--keys") {
+            key_steps.push_back({keys_after, argv[2]});
+            keys_after.clear();
+        } else if (option == "--key-spacing-ms")
+            key_spacing_ms = unsigned(std::strtoul(argv[2], nullptr, 10));
         else
             break;
         argc -= 2;
         argv += 2;
     }
     if (argc < 3 || argc > 4) {
-        std::fputs("usage: onechipbook12-test [--run CLOCKS] [--until TEXT] card.img guest.pgm [screen.pgm]\n", stderr);
+        std::fputs("usage: onechipbook12-test [--run CLOCKS] [--until TEXT]\n"
+                   "    [--keys-after MARKER] [--keys KEYS] [--key-spacing-ms MS]\n"
+                   "    card.img guest.pgm [screen.pgm]\n", stderr);
         return 2;
     }
 
@@ -170,6 +290,8 @@ int main(int argc, char **argv)
     Sdram<System> sdram{2 * clock_hz, 4, 6};
     Console console{clocks_per_uart_bit};
     Monitor monitor;
+    Keyboard keyboard;
+    size_t keys_seen = 0;
     sys.clk = 0;
     sys.pclk = 0;
     sys.reset_n = 0;
@@ -233,6 +355,7 @@ int main(int argc, char **argv)
         ++ticks;
         card.step(sys);
         console.step(sys.uart_tx);
+        keyboard.step(sys, ticks);
         // OCB_LINE_CLOCKS: each console line is followed by the clocks since
         // Grifo's entry and the SD blocks read so far.
         if (line_clocks && kernel_started && console.text.size() != line_seen) {
@@ -292,6 +415,26 @@ int main(int argc, char **argv)
                 if (run_limit)
                     limit = ticks + run_limit;
             }
+        }
+        if (kernel_started && (ticks == entered || console.text.size() != keys_seen)) {
+            for (KeyStep &step : key_steps) {
+                if (step.fired)
+                    continue;
+                if (!step.marker.empty()) {
+                    size_t back = step.marker.size();
+                    if (console.text.find(step.marker, keys_seen > back ? keys_seen - back : 0) ==
+                        std::string::npos)
+                        continue;
+                    std::printf("\n[%s at clock %llu]\n", step.marker.c_str(), (unsigned long long)ticks);
+                }
+                step.fired = true;
+                uint64_t ms = clock_hz / 1000;
+                if (!keyboard.type(ticks + 100 * ms, step.keys, key_spacing_ms * ms)) {
+                    std::fprintf(stderr, "Can't type \"%s\"\n", step.keys.c_str());
+                    return 2;
+                }
+            }
+            keys_seen = console.text.size();
         }
         if (kernel_started && until && console.shows_since(until, until_seen)) {
             std::printf("\nConsole showed \"%s\" %llu clocks after Grifo's entry\n",

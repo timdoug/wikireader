@@ -240,6 +240,7 @@ module wikireader_primer20k_stock_soc #(
         .scan_fetch_x(fetch_x), .scan_x(x), .scan_y(y), .scan_black(black),
         .buttons(guest_buttons), .uart_rx(uart_rx), .touch_rx(guest_touch_rx), .uart_tx(uart_tx),
         .sd_miso(sd_miso), .sd_clk(sd_clk), .sd_mosi(sd_mosi), .sd_cs_n(sd_cs_n),
+        .ps2_valid(1'b0), .ps2_byte(8'h00),
         .sd_link_strobe(sd_link_strobe), .sd_link_tx(sd_link_tx),
         .sd_link_ready(sd_link_ready), .sd_link_rx(sd_link_rx),
         .ext_i_req(i_req), .ext_i_addr(i_addr), .ext_i_ready(i_ready), .ext_i_rdata(i_rdata), .ext_i_upper(i_upper),

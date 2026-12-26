@@ -38,7 +38,11 @@ module wikireader_fabric #(
     parameter PACK_BOOT_ROM = 0,
     // Build the boot ROM from logic, for a device with every block RAM in
     // use (Quartus attributes).
-    parameter BOOT_ROM_LOGIC = 0
+    parameter BOOT_ROM_LOGIC = 0,
+    // The board revision straps and the PS/2 keyboard port
+    // (wikireader_boot_io).
+    parameter [3:0] BOARD_STRAPS = 4'hf,
+    parameter PS2_PORT = 0
 ) (
     input  wire       clk,
     input  wire       reset_n,
@@ -52,6 +56,9 @@ module wikireader_fabric #(
     input  wire [2:0] buttons,
     input  wire       uart_rx, touch_rx, sd_miso,
     output wire       uart_tx, sd_clk, sd_mosi, sd_cs_n,
+    // A scan code byte from the keyboard of the board, used with PS2_PORT.
+    input  wire       ps2_valid,
+    input  wire [7:0] ps2_byte,
     // The SD card's byte link, used with SD_LINK.
     output wire       sd_link_strobe,
     output wire [7:0] sd_link_tx,
@@ -448,13 +455,14 @@ module wikireader_fabric #(
         end
         wikireader_boot_io #(.RUNTIME_IO(RUNTIME_IO), .SD_DMA(SD_DMA), .SD_LINK(SD_LINK), .FAST_SCK(FAST_SCK),
                              .CLOCK_HZ(CLOCK_HZ), .TIMER_HZ(TIMER_HZ),
-                             .SHARED_STORAGE(SHARED_REG_RAM), .TIMER_CHANNELS(TIMER_CHANNELS)) boot_io (
+                             .SHARED_STORAGE(SHARED_REG_RAM), .TIMER_CHANNELS(TIMER_CHANNELS),
+                             .BOARD_STRAPS(BOARD_STRAPS), .PS2_PORT(PS2_PORT)) boot_io (
             .clk(clk), .reset(reset), .access(io_strobe && io_addr[31:16] == 16'h0030),
             .write(io_write), .addr(io_addr[15:0]), .size(io_size), .wdata(io_wdata),
             .rdata(boot_io_data), .storage_lanes(boot_storage_lanes),
             .storage_wdata(boot_storage_wdata), .storage_word(storage_word),
             .buttons(buttons), .sd_miso(sd_miso), .console_rx(uart_rx),
-            .touch_rx(touch_rx),
+            .touch_rx(touch_rx), .ps2_valid(ps2_valid), .ps2_byte(ps2_byte),
             .sd_clk(sd_clk), .sd_mosi(sd_mosi), .sd_cs_n(sd_cs_n), .console_tx(uart_tx),
             .sdram_command(sdram_command), .irq_valid(irq_valid), .wake(wake),
             .irq_vector(irq_vector), .irq_level(irq_level), .slp_auto_wake(slp_auto_wake),

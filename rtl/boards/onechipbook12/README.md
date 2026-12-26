@@ -23,7 +23,8 @@ EPCS.
 | `system.sv` | The SDRAM system, VGA output and keyboard, up to the pins |
 | `epcs_flash.sv` | The guest's boot flash in the EPCS4 |
 | `vga_1024x768.sv` | 1024×768 VGA with the guest image at three times its size |
-| `keyboard.sv` | PS/2 keyboard as the WikiReader's buttons and touch panel |
+| `keyboard.sv` | PS/2 keyboard: the buttons, a pointer that touches the panel, and scan codes for the guest |
+| `rtl/wikireader_ps2_port.sv` | The keyboard port the guest reads the scan codes from |
 | `lane_ram.sv` | One byte lane of the internal RAM, an explicit `altsyncram` |
 | `rtl/c33_core_mc.sv` | The multi-cycle CPU core this board builds |
 | `rtl/wikireader_sdram.sv` | SDRAM controller behind the fabric's fetch, data and display ports |
@@ -150,17 +151,56 @@ stores each dot in a two-row buffer, a dual-clock block RAM.
 
 ### Keyboard
 
+Five keys are handled in the FPGA, and the scan codes of every other key go
+to the guest:
+
 | Key | WikiReader input |
 | --- | --- |
 | F1, F2, F3 | Search, history and random buttons |
-| A–Z, Space, Backspace | A tap on that key of the reader's on-screen keyboard |
-| Arrow keys | Move a pointer over the guest image, four dots a step |
-| Enter | A touch at the pointer while Enter is held; arrow keys drag it |
-| Esc | Hide the pointer until the next arrow key |
+| F4 | Show or hide a pointer over the guest image |
+| Arrow keys, while the pointer shows | Move the pointer, four dots at a press and eight at each typematic repeat |
+| Enter, while the pointer shows | A touch at the pointer while Enter is held; arrow keys drag it |
+| Esc, while the pointer shows | Hide the pointer |
+| Every other key, and the arrow keys, Enter and Esc while the pointer is hidden | The scan code set 2 bytes from the keyboard, on the keyboard port |
 
-Touches reach the guest as the touch controller's 9600-baud reports. The
-on-screen key positions are the reader keyboard's (`wiki.app`, `zim.app`),
-also in `emulator/src/touch.c`.
+Touches reach the guest as the 9600-baud reports of the touch controller.
+An arrow key, Enter or Esc stays with the side that took the press until
+the release, so the guest receives presses and releases in pairs.
+
+The keyboard port is at `0x301E00`, in the register layout of the Altera
+University Program PS/2 core:
+
+| Register | Contents |
+| --- | --- |
+| `0x301E00`, read | Bits 31:16 the bytes waiting, bit 15 set while a byte waits, bits 7:0 the oldest byte; the read removes it |
+| `0x301E00`, write | A command byte for the keyboard |
+| `0x301E04` | Bit 0 enables the interrupt; bit 8 reads the request |
+
+The queue holds four bytes. The interrupt is port input 0, vector 16: the
+flag is set when a byte enters the empty queue or the enable is set with a
+byte waiting, and a handler clears the flag and then reads until the queue
+is empty. Commands are answered by the port and are not sent to the
+keyboard: an ACK (`0xFA`) for each byte, then the ID of a scan code set 2
+keyboard (`0xAB 0x83`) after a read ID (`0xF2`) and a passed self-test
+(`0xAA`) after a reset (`0xFF`).
+
+The port A straps read 6 on this board, which firmware decodes as board
+revision 14 (`BOARD_REVISION_ONECHIPBOOK12` in
+`samo-lib/include/boards/samo_a1.h`). The card image is the WikiReader
+card image: each system below tests the revision at start and takes the
+keyboard path on revision 14 only.
+
+| Software | With the keyboard |
+| --- | --- |
+| Grifo | `EVENT_KEY_DOWN` and `EVENT_KEY_UP` with a USB HID usage and the modifiers, `EVENT_KEY` with the typed character, and `keyboard_present()` |
+| Launcher (`init.app`) | The arrow keys move the selection and Enter starts the application |
+| `zim.app`, `wiki.app` | Search with nine results in place of the on-screen keyboard; Up and Down move a cursor over the results and the links of an article, Enter opens, PgUp, PgDn and Space page, Esc goes back, F5 shows the wiki selection |
+| Linux console | The `altera_ps2` serio driver and `atkbd`; `wr-console` uses the whole panel, 26 rows of 40 columns, and `wr-keyboard` stays hidden |
+| X | The AT keyboard is an Xorg input device, and the default session opens a 32-column, 22-row xterm in place of xvkbd |
+| NuttX | `/dev/kbd0` through the keyboard upper half; the terminal uses the whole panel, 23 rows |
+
+The other Grifo applications read the buttons and the touches of the
+pointer.
 
 ### Console
 
@@ -182,7 +222,12 @@ clocks, tRAS of 42 ns and tRC of 60 ns, the refresh interval and bus
 turnaround), and the monitor checks every frame's 3×3
 dots and black border. The test passes at Grifo's entry; with
 `OCB_TEST_FLAGS="--until TEXT"` it runs on until the console shows TEXT,
-and `--run CLOCKS` runs that many clocks past the entry. It writes the last
+and `--run CLOCKS` runs that many clocks past the entry.
+`--keys KEYS` presses keys on the PS/2 keyboard model once the console has
+shown the text of the `--keys-after TEXT` before it, or at the entry of Grifo
+without one; the pair repeats. KEYS holds characters and names in braces
+such as `{right}`, `{enter}` and `{f4}`, and an uppercase letter is typed
+with Shift held. It writes the last
 frame's guest image to `build/onechipbook12/guest.pgm` and the whole screen
 to `screen.pgm`. Past Grifo's entry it prints the core's clocks by state
 (load holds split by cause, 21 a sleep), fetch stream switches per 100
@@ -326,10 +371,10 @@ The board system fits the EP1C12Q240C8:
 
 | Quartus II 11.0, standard fit, placement effort ×4, maximum router timing optimization | Result |
 | --- | --- |
-| Logic elements | 11,602 of 12,060 (96%) |
+| Logic elements | 11,770 of 12,060 (98%) |
 | M4K blocks | 52 of 52 |
 | Pins | 86 of 173 |
-| CPU clock | meets 42.95 MHz: setup slack 1.065, 1.301 and 1.075 ns with seeds 1, 2 and 3 |
+| CPU clock | meets 42.95 MHz: setup slack 0.727, 0.001 and 0.180 ns with seeds 1, 2 and 3 |
 | Pixel clock | meets 64.43 MHz |
 | SDRAM outputs | setup 4.56 ns; hold 2.01 ns slow model, 0.75 ns fast |
 | SDRAM reads | setup 3.31 ns slow model; hold 1.48 ns fast |
@@ -339,29 +384,33 @@ The fast-model figures come from TimeQuest with
 several nanoseconds between placement seeds once the device is 96 to 98%
 full. The slowest CPU paths run from decode and the register file into
 the internal RAM's address and write enable inputs. The full flow takes
-about 45 minutes under emulation, and longer with simulations beside it.
+about 55 minutes under emulation, and longer with simulations beside it.
 
-Synthesis by entity, from the 11,253-element fit:
+Synthesis by entity, from the 11,770-element fit:
 
 | Entity | Logic elements |
 | --- | --- |
-| Whole design | 12,396 |
-| CPU core (`c33_core_mc.sv`) | 3,927 |
-| Peripherals (`wikireader_boot_io`) | 3,996 |
-| – 16-bit timers (four channels) | 1,152 |
-| – SD DMA | 970 |
-| – SPI | 523 |
+| Whole design | 13,085 |
+| CPU core (`c33_core_mc.sv`) | 3,947 |
+| Peripherals (`wikireader_boot_io`) | 4,187 |
+| – 16-bit timers (four channels) | 1,156 |
+| – SD DMA | 973 |
+| – SPI | 408 |
 | – consoles | 393 |
-| – interrupt controller | 340 |
-| – GPIO | 209 |
-| Fabric glue, boot ROM and shared register RAM | 1,614 |
+| – interrupt controller | 418 |
+| – GPIO | 206 |
+| – keyboard port | 100 |
+| Fabric glue, boot ROM and shared register RAM | 1,696 |
 | Internal RAM read multiplexers | 130 |
-| SDRAM controller | 1,530 |
-| LCD controller | 575 |
-| Keyboard and VGA | 623 |
+| SDRAM controller | 1,877 |
+| LCD controller | 560 |
+| Keyboard and VGA | 687 |
 
 The M4K blocks hold the internal RAM (44), the register file (2), the
 shared register RAM, the SDRAM controller's fetch cache, data cache tags,
 data cache and display buffer, and the VGA row buffer. Cyclone I has no
 LUT RAM, so every register array either fills a whole M4K block or becomes
-flip-flops, and Quartus builds RAMs of eight words from logic.
+flip-flops, and Quartus builds RAMs of eight words from logic. The boot
+ROM is built from logic (`BOOT_ROM_LOGIC` on the fabric): as a block ROM it
+fills two M4K blocks, and Quartus then builds the register file from 1,184
+logic elements.

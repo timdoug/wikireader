@@ -1,17 +1,26 @@
-// The OneChipBook-12's PS/2 keyboard as the WikiReader's buttons and touch
-// panel.
+// The PS/2 keyboard of the OneChipBook-12: the WikiReader buttons, a
+// pointer that touches the panel, and the scan codes for the keyboard port
+// of the guest (wikireader_ps2_port.sv).
 //
 //   F1, F2, F3     the search, history and random buttons
-//   A-Z, Space     a tap on that key of the reader's on-screen keyboard
-//   Backspace      a tap on the on-screen keyboard's backspace key
-//   arrow keys     move a pointer over the guest image, four dots a step
+//   F4             shows and hides the pointer
+//
+// While the pointer shows:
+//
+//   arrow keys     move it over the guest image, four dots at a press and
+//                  eight at each typematic repeat
 //   Enter          a touch at the pointer for as long as Enter is held;
 //                  arrow keys pressed meanwhile drag the touch
-//   Esc            hides the pointer until the next arrow key
+//   Esc            hides the pointer
 //
-// Touches go to the guest as the CTP's 9600-baud reports (wikireader_ctp.sv
-// has the format). A touch is reported at its start and its end, and at
-// each move while it lasts.
+// Every other key goes to the guest as the scan code bytes the keyboard
+// sent, and so do the arrow keys, Enter and Esc while the pointer is
+// hidden. One of those six keys stays with the side that took the press
+// until the release, so each side receives presses and releases in pairs.
+//
+// Touches go to the guest as the 9600-baud reports of the CTP
+// (wikireader_ctp.sv has the format). A touch is reported when it starts,
+// at each move while it lasts, and when it ends.
 module onechipbook12_keyboard #(
     parameter integer CLOCK_HZ = 42954545
 ) (
@@ -20,7 +29,10 @@ module onechipbook12_keyboard #(
     output reg  [2:0] buttons,
     output wire       touch_rx,
     output reg  [7:0] pointer_x, pointer_y,
-    output reg        pointer_shown
+    output reg        pointer_shown,
+    // A scan code byte for the guest.
+    output reg        key_valid,
+    output reg  [7:0] key_byte
 );
     // ------------------------------------------------------------------
     // PS/2 receiver
@@ -76,14 +88,40 @@ module onechipbook12_keyboard #(
     // Scan code set 2
     // ------------------------------------------------------------------
     reg extended, release_code;
-    reg [8:0] held_key;
-    reg enter_held;
+    wire is_button = !extended && (code == 8'h05 || code == 8'h06 || code == 8'h04);
+    wire is_toggle = !extended && code == 8'h0c;
+    // The keys of the pointer: up, down, left, right, Enter and Esc.
+    reg [2:0] pointer_key;
+    reg is_pointer_key;
+    always @* begin
+        is_pointer_key = 1;
+        pointer_key = 0;
+        case ({extended, code})
+            9'h175: pointer_key = 0;
+            9'h172: pointer_key = 1;
+            9'h16b: pointer_key = 2;
+            9'h174: pointer_key = 3;
+            9'h05a: pointer_key = 4;
+            9'h076: pointer_key = 5;
+            default: is_pointer_key = 0;
+        endcase
+    end
+    // Keys held down whose press moved the pointer, and whose press went
+    // to the guest.
+    reg [5:0] held_here, held_guest;
+    reg toggle_held;
+    wire here = is_pointer_key && (held_here[pointer_key] || (pointer_shown && !held_guest[pointer_key]));
+    wire [7:0] step = held_here[pointer_key] ? 8'd8 : 8'd4;
 
-    // Touch wanted: a press waiting to be reported, and the touch's state.
+    // Bytes still to send to the guest, the next one in bits 7:0.
+    reg [23:0] send_bytes;
+    reg [1:0] send_count;
+
+    // The touch wanted, and a press and a release waiting to be reported.
     reg want_down, press_pending, release_pending;
     reg [7:0] want_x, want_y;
 
-    // The CTP report sender's state.
+    // The state of the CTP report sender.
     wire sending, sent_down;
     wire [7:0] sent_x, sent_y;
     wire changed = want_down != sent_down || (want_down && (want_x != sent_x || want_y != sent_y));
@@ -92,11 +130,13 @@ module onechipbook12_keyboard #(
     wire [7:0] next_x = release_pending ? sent_x : want_x;
     wire [7:0] next_y = release_pending ? sent_y : want_y;
 
-    wire tap_found;
-    wire [7:0] tap_x, tap_y;
-    wikireader_key_tap key_tap (.code(code), .found(tap_found), .x(tap_x), .y(tap_y));
-    wire [8:0] key = {extended, code};
     always @(posedge clk) begin
+        key_valid <= send_count != 0;
+        key_byte <= send_bytes[7:0];
+        if (send_count != 0) begin
+            send_bytes <= {8'h00, send_bytes[23:8]};
+            send_count <= send_count - 1'b1;
+        end
         if (byte_valid) begin
             if (code == 8'he0) begin
                 extended <= 1;
@@ -105,56 +145,52 @@ module onechipbook12_keyboard #(
             end else begin
                 extended <= 0;
                 release_code <= 0;
-                if (!extended && (code == 8'h05 || code == 8'h06 || code == 8'h04)) begin
+                if (is_button) begin
                     // F1 search (bit 1), F2 history (bit 2), F3 random (bit 0).
                     if (code == 8'h05) buttons[1] <= !release_code;
                     if (code == 8'h06) buttons[2] <= !release_code;
                     if (code == 8'h04) buttons[0] <= !release_code;
-                end else if (!extended && tap_found) begin
+                end else if (is_toggle) begin
+                    toggle_held <= !release_code;
+                    if (!release_code && !toggle_held) begin
+                        pointer_shown <= !pointer_shown;
+                        want_down <= 0;
+                    end
+                end else if (here) begin
+                    held_here[pointer_key] <= !release_code;
                     if (release_code) begin
-                        if (held_key == key) begin
-                            held_key <= 0;
+                        if (pointer_key == 4)
+                            want_down <= 0;
+                    end else case (pointer_key)
+                        0: pointer_y <= pointer_y < step ? 8'd0 : pointer_y - step;
+                        1: pointer_y <= pointer_y > 8'd207 - step ? 8'd207 : pointer_y + step;
+                        2: pointer_x <= pointer_x < step ? 8'd0 : pointer_x - step;
+                        3: pointer_x <= pointer_x > 8'd239 - step ? 8'd239 : pointer_x + step;
+                        4: if (!held_here[4] && pointer_shown) begin
+                            release_pending <= want_down && !press_pending;
+                            want_down <= 1;
+                            press_pending <= 1;
+                            want_x <= pointer_x;
+                            want_y <= pointer_y;
+                        end
+                        default: begin
+                            pointer_shown <= 0;
                             want_down <= 0;
                         end
-                    end else if (held_key != key) begin
-                        // A key pressed before the last one's release ends
-                        // the last touch first.
-                        release_pending <= want_down && !press_pending;
-                        held_key <= key;
-                        want_down <= 1;
-                        press_pending <= 1;
-                        want_x <= tap_x;
-                        want_y <= tap_y;
-                    end
-                end else if (code == 8'h5a) begin
-                    if (release_code) begin
-                        enter_held <= 0;
-                        want_down <= 0;
-                    end else if (!enter_held) begin
-                        release_pending <= want_down && !press_pending;
-                        enter_held <= 1;
-                        held_key <= 0;
-                        want_down <= 1;
-                        press_pending <= 1;
-                        want_x <= pointer_x;
-                        want_y <= pointer_y;
-                    end
-                end else if (!extended && code == 8'h76) begin
-                    if (!release_code)
-                        pointer_shown <= 0;
-                end else if (extended && !release_code &&
-                             (code == 8'h75 || code == 8'h72 || code == 8'h6b || code == 8'h74)) begin
-                    pointer_shown <= 1;
-                    case (code)
-                        8'h75: pointer_y <= pointer_y < 4 ? 8'd0 : pointer_y - 8'd4;
-                        8'h72: pointer_y <= pointer_y > 203 ? 8'd207 : pointer_y + 8'd4;
-                        8'h6b: pointer_x <= pointer_x < 4 ? 8'd0 : pointer_x - 8'd4;
-                        default: pointer_x <= pointer_x > 235 ? 8'd239 : pointer_x + 8'd4;
+                    endcase
+                end else begin
+                    if (is_pointer_key)
+                        held_guest[pointer_key] <= !release_code;
+                    case ({extended, release_code})
+                        2'b00: begin send_bytes <= {16'h0000, code}; send_count <= 2'd1; end
+                        2'b01: begin send_bytes <= {8'h00, code, 8'hf0}; send_count <= 2'd2; end
+                        2'b10: begin send_bytes <= {8'h00, code, 8'he0}; send_count <= 2'd2; end
+                        default: begin send_bytes <= {code, 16'hf0e0}; send_count <= 2'd3; end
                     endcase
                 end
             end
         end
-        if (enter_held) begin
+        if (want_down) begin
             want_x <= pointer_x;
             want_y <= pointer_y;
         end
@@ -167,9 +203,11 @@ module onechipbook12_keyboard #(
         if (reset) begin
             extended <= 0;
             release_code <= 0;
-            held_key <= 0;
-            enter_held <= 0;
+            held_here <= 0;
+            held_guest <= 0;
+            toggle_held <= 0;
             buttons <= 0;
+            send_count <= 0;
             want_down <= 0;
             press_pending <= 0;
             release_pending <= 0;

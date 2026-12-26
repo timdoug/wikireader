@@ -31,12 +31,13 @@ module onechipbook12_system #(
     wire [7:0] x, y, fetch_x;
 
     wire [2:0] key_buttons;
-    wire key_touch_rx, pointer_shown;
-    wire [7:0] pointer_x, pointer_y;
+    wire key_touch_rx, pointer_shown, key_valid;
+    wire [7:0] pointer_x, pointer_y, key_byte;
     onechipbook12_keyboard #(.CLOCK_HZ(CLOCK_HZ)) keyboard (
         .clk(clk), .reset(reset), .ps2_clk(ps2_clk), .ps2_data(ps2_data),
         .buttons(key_buttons), .touch_rx(key_touch_rx),
-        .pointer_x(pointer_x), .pointer_y(pointer_y), .pointer_shown(pointer_shown)
+        .pointer_x(pointer_x), .pointer_y(pointer_y), .pointer_shown(pointer_shown),
+        .key_valid(key_valid), .key_byte(key_byte)
     );
 
     onechipbook12_vga vga (
@@ -56,7 +57,10 @@ module onechipbook12_system #(
         .INIT_CLOCKS(SDRAM_INIT_CLOCKS),
         // With 16 fetch lines rather than 32 the fit uses 96% of the logic
         // elements.
-        .DOUBLE_RATE(1), .READ_LATENCY(2), .FETCH_LINE_BITS(4), .FAST_SCK(1)
+        .DOUBLE_RATE(1), .READ_LATENCY(2), .FETCH_LINE_BITS(4), .FAST_SCK(1),
+        // Board revision 14 (8 ^ 6), which the firmware reads as a board
+        // with the keyboard port.
+        .BOARD_STRAPS(4'h6), .PS2_PORT(1)
     ) soc (
         .clk(clk), .reset_n(reset_n), .reset(reset), .led_n(led_n),
         .scan_fetch(fetch), .scan_load(load), .scan_row_start(row_start),
@@ -64,6 +68,7 @@ module onechipbook12_system #(
         .buttons(buttons | key_buttons), .uart_rx(uart_rx), .touch_rx(touch_rx && key_touch_rx),
         .uart_tx(uart_tx),
         .sd_miso(sd_miso), .sd_clk(sd_clk), .sd_mosi(sd_mosi), .sd_cs_n(sd_cs_n),
+        .ps2_valid(key_valid), .ps2_byte(key_byte),
         .sd_cke(sd_cke), .sd_cs_n_ram(sd_cs_n_ram), .sd_ras_n(sd_ras_n), .sd_cas_n(sd_cas_n),
         .sd_we_n(sd_we_n), .sd_ba(sd_ba), .sd_a(sd_a), .sd_dqm(sd_dqm),
         .sd_dq_out(sd_dq_out), .sd_dq_oe(sd_dq_oe), .sd_dq_in(sd_dq_in),

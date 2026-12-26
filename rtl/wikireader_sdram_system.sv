@@ -15,6 +15,8 @@ module wikireader_sdram_system #(
     parameter DOUBLE_RATE = 0,
     parameter integer FETCH_LINE_BITS = 5,
     parameter FAST_SCK = 0,
+    parameter [3:0] BOARD_STRAPS = 4'hf,
+    parameter PS2_PORT = 0,
     parameter DEVICE_FAMILY = "Cyclone",
     parameter RAM_BLOCK_TYPE = "M4K"
 ) (
@@ -29,6 +31,8 @@ module wikireader_sdram_system #(
     input  wire [2:0]  buttons,
     input  wire        uart_rx, touch_rx, sd_miso,
     output wire        uart_tx, sd_clk, sd_mosi, sd_cs_n,
+    input  wire        ps2_valid,
+    input  wire [7:0]  ps2_byte,
 
     output wire        sd_cke, sd_cs_n_ram, sd_ras_n, sd_cas_n, sd_we_n,
     output wire [1:0]  sd_ba,
@@ -55,13 +59,15 @@ module wikireader_sdram_system #(
     wikireader_fabric #(
         .STOCK_BOOT(1), .SD_DMA(1), .LANE_RAM(1), .SHARED_REG_RAM(SHARED_REG_RAM), .FAST_SCK(FAST_SCK),
         .BOOT_ROM_LOGIC(BOOT_ROM_LOGIC),
-        .TIMER_CHANNELS(TIMER_CHANNELS), .CLOCK_HZ(CLOCK_HZ)
+        .TIMER_CHANNELS(TIMER_CHANNELS), .CLOCK_HZ(CLOCK_HZ),
+        .BOARD_STRAPS(BOARD_STRAPS), .PS2_PORT(PS2_PORT)
     ) fabric (
         .clk(clk), .reset_n(reset_n), .reset(reset), .led_n(led_n), .power_off(),
         .scan_fetch(scan_fetch), .scan_load(scan_load), .scan_row_start(scan_row_start),
         .scan_fetch_x(scan_fetch_x), .scan_x(scan_x), .scan_y(scan_y), .scan_black(scan_black),
         .buttons(buttons), .uart_rx(uart_rx), .touch_rx(touch_rx), .uart_tx(uart_tx),
         .sd_miso(sd_miso), .sd_clk(sd_clk), .sd_mosi(sd_mosi), .sd_cs_n(sd_cs_n),
+        .ps2_valid(ps2_valid), .ps2_byte(ps2_byte),
         .sd_link_strobe(), .sd_link_tx(), .sd_link_ready(1'b0), .sd_link_rx(8'h00),
         .ext_i_req(i_req), .ext_i_addr(i_addr), .ext_i_ready(i_ready), .ext_i_rdata(i_rdata),
         .ext_i_upper(16'b0),
