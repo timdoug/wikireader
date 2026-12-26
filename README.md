@@ -144,6 +144,10 @@ on the device and in the emulator.
 
 ### Hardware research
 
+- [C33 Linux on the KV260](kv260/OVERVIEW.md) runs a 190 MHz C33
+  desktop with 3 GiB of RAM and 1080p output on the board. The new
+  [140 MHz quad](kv260/SMP.md) runs one Linux kernel across four C33
+  cores in simulation. Its FPGA image passed timing and awaits a board test.
 - [`rtl`](rtl/README.md) implements the C33 PE integer core and LCD controller
   in SystemVerilog. The Tang Primer 20K Dock builds with an open DDR3
   controller and PHY at 60 MHz CPU and 97.875 MHz memory. The shared 16 KiB

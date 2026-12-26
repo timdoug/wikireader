@@ -392,15 +392,16 @@ becomes valid, because invalid entries are never loaded into the TLB.
 ### 5.8 Caches
 
 Loads through two virtual mappings of one physical page return the same
-data. Cache maintenance is independent of the virtual address. The single-CPU KV260
-Linux build has separate 128 KiB direct-mapped instruction and data
-caches. Each indexes by physical address bits 16–4, including five bits
-outside the 4 KiB page offset. Both use physical tags (section 10).
-Fills replace a line only in the requesting cache. Stores, including
-writes through the ARM window, update both resident copies.
-The [SMP build](SMP.md#memory-and-ordering) gives each CPU private
-instruction and data caches. A write updates matching bytes in all
-resident copies, including the issuing CPU's caches.
+data. Cache maintenance is independent of the virtual address. In the
+default single-CPU KV260 Linux build, the 128 KiB instruction cache
+has four ways and selects a set with physical address bits 14–4. The
+128 KiB data cache is direct-mapped and uses bits 16–4. Both use
+physical tags. Fills replace a line only in the requesting cache.
+
+The [SMP build](SMP.md#memory-and-ordering) gives each CPU private,
+direct-mapped caches with 32 KiB for instructions and 16 KiB for data.
+In both builds, a store from a CPU or the ARM window updates matching
+bytes in every resident copy, including the issuing CPU's caches.
 
 The physical memory map determines which addresses are cached. Page
 table entries don't carry cache attributes.
@@ -1020,10 +1021,10 @@ builds that ABI's GCC, binutils and musl as `c33mmu-linux-musl`
   word's page. Only FAR needs the first address the transfer reaches on
   that page. The transfer spans at most 64 bytes, so bit 12 distinguishes
   the pages even when the address wraps at 4 GiB.
-- A walk is two L2 reads (one for a megapage).
-- The walker reads through the L2, which is the point of coherence for the
-  write-through L1, so page table stores are visible to walks once they
-  leave the write-combining buffer; `tlbi` and `fence` drain that buffer.
+- A walk reads two page table entries, or one for a megapage. The
+  walker shares the CPU's physical data port, so a page table read
+  can hit in the data cache. It follows the same ordering rules as
+  other loads.
 - The KV260 Linux core fetches two halfwords from one aligned word
   (`WIDE_FETCH=1`), which always lies in one page. The queue records
   the branch type, register indices and whether a low EXT can issue
@@ -1033,9 +1034,9 @@ builds that ABI's GCC, binutils and musl as `c33mmu-linux-musl`
   at a time.
 - In the multicore design, `tlbi` acts on the local core only and
   shootdowns use inter-processor interrupts. Each core has a separate USP,
-  SSP, PTBR, FAR, FSR, MMUCR and `%tp`. Write-through to the L2 alone
-  leaves stale copies in other cores' L1s, so a store from one core also
-  invalidates the line in every other core's L1.
+  SSP, PTBR, FAR, FSR, MMUCR and `%tp`. A remote write updates the
+  resident L1 data and instruction bytes and clears any matching
+  `ll.w` reservation (section 8.1).
 
 ## 11. Verification
 

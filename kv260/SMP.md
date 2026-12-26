@@ -12,6 +12,71 @@ CPUs in the C33 guest.
 boots all three configurations. A uniprocessor kernel leaves the extra
 CPUs in reset.
 
+## The 140 MHz build
+
+The four-core FPGA image at `2844d66c` passed timing. The board still
+runs the 190 MHz single-core desktop. **We haven't tested the quad on
+the KV260 yet.** The bundle uses Linux 7.4-rc6 with the SMP changes
+through `570c7626` and a 128 MiB desktop disk based on FR8 with updated
+BusyBox, musl and Pixman.
+
+The local release is `linux/artifacts/kv260-mmu/quad-140.tar.gz`.
+Git tracks the source and build instructions. The archive includes
+the bitstream, kernel, guest device tree, disk, ARM overlay, test
+programs and Vivado reports. The 130 and 120 MHz alternatives in
+`other-clocks/` use the same kernel and disk.
+
+### Completed checks
+
+The log names below are relative to `quad-140/checks/` in the archive.
+
+| Test environment | What passed | Logs |
+| --- | --- | --- |
+| 140 MHz quad RTL, 3 GiB | Linux brought CPUs 0–3 online. The threads completed 2,036 protected increments, 16 remaps, futex and TLS checks. All 81 MMU checks passed. The guest powered off with zero AXI errors. | `fast140.log` |
+| Cache and AXI tests | Four million randomized clocks checked CPU and ARM writes against reference memory. Both framebuffer sizes passed the scattered RAM test across 12,288 blocks. | `checkdefault.build.log` |
+| Quad RTL at 120 and 130 MHz | The musl suite passed at 120 MHz. Static and dynamic glibc C and C++ programs passed at 130 MHz. | `msquadrtl.log`, `gl130rtl.log` |
+| Functional emulator, four CPUs | Normal X11 startup and shutdown, all nine desktop workloads at 1080p, and three byte-checked network round trips passed. | `stockready4.log`, `xall4.log`, `smpnet4b.log` |
+
+The 140 MHz Linux test used a temporary console-only inittab. The
+functional emulator verified the Fluxbox gradient, all four Gears
+color and depth hashes, and Dillo's viewport after dragging. Its
+60 MHz time base doesn't predict desktop latency on the FPGA. The
+longer quad RTL desktop runs stopped before completion. The bitstreams
+use the direct-mapped private caches described below.
+
+### First board run
+
+The bundle assumes the existing [3 GiB RAM driver setup](README.md#giving-the-c33-linux-desktop-3-gib)
+and 1080p-capable [desktop service](README.md#start-at-power-on).
+Verify the archive before unpacking it. On the development Mac, run
+these commands from the repository root.
+
+```sh
+cd linux/artifacts/kv260-mmu
+shasum -a 256 -c quad-140.tar.gz.sha256
+work=$(mktemp -d)
+tar -xzf quad-140.tar.gz -C "$work"
+cd "$work/quad-140"
+shasum -a 256 --quiet -c SHA256SUMS
+```
+
+The ARM installation commands in `README.txt` replace the guest disk
+and reload the FPGA. Stopping and starting the service alone can reuse
+the old fabric. In the C33 guest, check for `0-3` online, four processors
+at 140 MHz, and a 60 MHz peripheral timer. Then run the bundled tests.
+
+```sh
+cat /sys/devices/system/cpu/online
+cat /proc/cpuinfo
+/opt/c33/fdpic-smp /opt/c33/smptest 4
+/opt/c33/mmutest
+cat /proc/interrupts
+```
+
+Look for the secondary timer counts under `LOC` and interprocessor
+interrupts under `RES` and `CAL`. The remaining desktop comparison is
+[Dillo page loading and window dragging at 1080p](PERFORMANCE.md#1080p-desktop-baselines).
+
 ## What four CPUs buy us
 
 At 140 MHz, four simultaneous BusyBox decompressions finished **2.61×
@@ -214,14 +279,6 @@ margin is removed.
 | 140000000 | 0.20 | +0.139 | +0.005 | 52,663 | 139 |
 | 130000000 | 0.20 | +0.200 | +0.003 | 52,478 | 137 |
 | 120000000 | 0.12 | +0.269 | +0.013 | 51,870 | 137 |
-
-The [ARM service](README.md#start-at-power-on) uses the existing overlay,
-RAM driver, display and virtio backends. Install the matching SMP kernel
-and guest DTB alongside the desktop image. When changing the bitstream,
-stop the service and unload the old application before loading the new
-one. The service reuses an already present `/dev/c33-linux`. Verify
-`cat /sys/devices/system/cpu/online` prints `0-3` in the guest and check
-`/proc/interrupts` after running `smptest 4`.
 
 ## Memory and ordering
 

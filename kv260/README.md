@@ -431,9 +431,11 @@ down from 1,510 LUTs and 1,104 registers with all six channels.
 
 ### CPU and timer clocks
 
-The Linux FPGA and Verilator builds default to 175 MHz with split
-128 KiB caches. The [performance notes](PERFORMANCE.md) compare the
-routed designs and distinguish simulation results from board tests.
+The single-core Linux FPGA and Verilator builds default to 175 MHz
+with split 128 KiB caches. The [SMP builds](SMP.md#fpga-build) target
+120 MHz for two cores and 140 MHz for four. The [performance
+notes](PERFORMANCE.md) compare the routed designs and distinguish
+simulation results from board tests.
 Set `LINUX_CLOCK_HZ` when rebuilding for a different clock.
 
 In the C33 guest, `cat /proc/cpuinfo` shows the core and timer rates
@@ -1941,7 +1943,8 @@ TX-ready and input-full stop either writer when its queue fills.
 `make -C kv260 test-console` checks the queues, interrupt events,
 clock gating and backpressure across pointer wraps.
 
-The Linux design has separate 128 KiB instruction and data caches.
+The default single-core Linux design has separate 128 KiB instruction
+and data caches.
 The data cache is direct-mapped. The instruction cache has 2,048 sets
 of four 16-byte lines. It reads a word from each way in parallel and
 predicts which one to use with a two-bit entry indexed by the folded
@@ -1951,7 +1954,9 @@ without reading L2. A miss fills an empty way first, then uses a
 three-bit tree per set to approximate least-recently-used replacement.
 CPU and ARM stores check all four instruction tags and update matching
 bytes in both caches. Smaller builds use a direct-mapped instruction
-cache.
+cache. The [SMP design](SMP.md#memory-and-ordering) gives each core
+32 KiB for instructions and 16 KiB for data. A store updates matching
+bytes across all the cores.
 
 The 2 MiB L2 has 8,192 sets of four lines each. Each L2 line holds four
 16-byte words. On sequential reads
@@ -2372,7 +2377,8 @@ counts matched on the board and in simulation.
 The single-clock KV260 cache can start the next data lookup while it
 installs a demand fill. For example, `copy.w` can submit its destination
 store on the same edge that returns its source. With `EXTRA_READ_PORT=1`
-the Linux machine uses separate 128 KiB instruction and data caches.
+the default single-core Linux machine uses separate 128 KiB instruction
+and data caches.
 They reuse the RAMs that previously held two copies of a shared cache.
 A data fill can replace a line without evicting code at the same index.
 Loads can follow stores to other indices without interrupting fetch.

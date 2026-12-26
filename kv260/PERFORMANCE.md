@@ -1,9 +1,11 @@
 # Making the KV260 C33 faster
 
 The [desktop overview](OVERVIEW.md) describes the 190 MHz machine that
-ran on the board. The experiments below run Linux in Verilator. Each
-hardware comparison keeps the guest fixed. Vivado checks the clock and
-resource costs independently. The board wasn't available for these tests.
+ran on the board. The timing experiments below run Linux in Verilator.
+Vivado checks the clock and resource costs independently. The board
+wasn't available for these tests. The [quad results](#four-c33-cpus)
+separate the effect of bringing more CPUs online from changes to the
+hardware and software.
 
 ## What the extra LUTs do
 
@@ -21,10 +23,11 @@ resource costs independently. The board wasn't available for these tests.
   entry costs a retry, and a fault on the discarded path can't reach the
   guest. Two banks of direction counters track the two halfwords in a
   fetch independently.
-* A stream of unaligned 16-byte copies can reuse a source line between
-  iterations. Backward moves can subtract the next offset in the
-  second lane. The L2 can overlap a full store with the following tag
-  lookup. These changes work with existing guest binaries.
+* The single core can reuse a source line between unaligned 16-byte
+  copy instructions. The [quad](SMP.md#memory-and-ordering) rereads it
+  because another CPU could have written it. Backward moves can subtract
+  the next offset in the second lane. The L2 can overlap a full store
+  with the following tag lookup.
 
 ## First routed dual-issue build
 
@@ -316,7 +319,7 @@ At 140 MHz the four decompressions finished in 7,720,910 clocks. CPUs
 that interval. The 165 MHz single core with its UP kernel took 16,919,232
 clocks, giving the quad **1.86× the throughput**. The sequential mix
 took 39,791,660 clocks on the quad and 33,211,814 on the single core.
-The lower clock compounds the extra cycles there. The Dillo command
+With the lower clock, the quad took **41% longer**. The Dillo command
 measures startup and library loading. It doesn't paint a page.
 
 To measure scaling alone, [limit the number of CPUs Linux brings
@@ -380,6 +383,44 @@ helped much less here. The two-worker times at 140 MHz ranged from
 1.040 to 1.291 ms, overlapping the four-worker range of 1.127–1.358 ms.
 The single-core design had the fastest median for this copy.
 Use the streaming copy tests above for large, distinct buffers.
+
+### 1080p desktop baselines
+
+The [four-core functional emulator](SMP.md#completed-checks) passed
+the desktop suite. The quad Verilator runs stopped before completing
+the drags, so we don't yet have a quad latency comparison. These two
+**single-core** Verilator runs finished at 1920×1080 with 3 GiB of RAM
+and direct scanout. The 190 MHz run used the original FR8 desktop and
+RTL from `6a0e8271`. Its Verilator harness included the 1080p support
+from `8eeee518` and the real-time clock from `bc99e9ab`. The 165 MHz
+run used the newer core and updated desktop software.
+
+| Measurement | 190 MHz FR8 | 165 MHz updated |
+| --- | ---: | ---: |
+| Dillo first visible content | 1,456.76 ms | 1,323.16 ms |
+| Dillo last visible update during load | 1,609.81 ms | 1,464.88 ms |
+| Longest gap during a 768×508 window drag at 125 Hz | 16.08 ms | 14.86 ms |
+| Longest gap during a 940×648 Dillo drag at 60 Hz | 18.98 ms | 20.10 ms |
+| Longest gap during a 940×648 Dillo drag at 125 Hz | 18.35 ms | 16.72 ms |
+
+Each run loaded the local 32-comment page once. Both produced the
+same viewport hash (`d9a8f2c0`) and restored it after the drag. The
+mouse test replayed 101 motions through virtio-input for each drag.
+The gap measures time between window position updates in the guest.
+It doesn't include monitor refresh. The [bundle](SMP.md#the-140-mhz-build)
+contains the raw traces in `checks/x190fr.log` and `checks/x1ref.log`.
+
+To collect the corresponding quad results, set `Q` to the extracted
+bundle's absolute path. From the repository root, run
+
+```sh
+make -C kv260 linux-test LINUX_CORES=4 LINUX_CLOCK_HZ=140000000
+python3 kv260/tools/desktop-bench.py --tests "$Q/checks/x11-tests" \
+    --kernel "$Q/vmlinux" --dtb "$Q/kv260.dtb" --disk "$Q/linux.img" \
+    --emulator kv260/build/linux-test --ram 3072 --hd --core-time \
+    --mapped --write-through --virtio-mouse --comments 32 \
+    --only terminal --only drag --only browser-drag --timeout 86400
+```
 
 ## Repeating the measurements
 

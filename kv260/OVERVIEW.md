@@ -1,10 +1,11 @@
 # From WikiReader to a C33 Linux workstation
 
-*Project snapshot · December 24, 2026*
+*Board results through December 24, 2026 · Quad build December 25, 2026*
 
 We took the processor architecture of a $99 offline Wikipedia reader and
 turned it into a **190 MHz, 3 GiB, 1080p Linux workstation** running on our
-own implementation of the processor.
+own implementation of the processor. The board runs a single C33 core.
+We've also built a [four-core version](SMP.md) and tested it in simulation.
 
 The part that makes this fun is how much of the computer we can change.
 We can design an instruction, implement it in SystemVerilog, teach GCC to
@@ -204,12 +205,24 @@ The board setup is documented in [Start at power-on](README.md#start-at-power-on
 [Giving the C33 Linux desktop 3 GiB](README.md#giving-the-c33-linux-desktop-3-gib)
 and [Temperature and fan speed](README.md#temperature-and-fan-speed).
 
-Since that board run, we've built a [140 MHz quad](SMP.md) that uses
-52,663 LUTs and passes FPGA timing. In simulation one Linux kernel
-schedules processes across all four C33 cores with 3 GiB of shared
-RAM. The ARM still handles the devices.
-The [performance results](PERFORMANCE.md) distinguish the FPGA builds
-we've tested in simulation from the 190 MHz machine on the board.
+## Four C33 cores on the same FPGA
+
+The [140 MHz quad](SMP.md) uses 52,663 LUTs and passes FPGA timing.
+In simulation one Linux kernel schedules processes across all four
+C33 cores with 3 GiB of shared RAM. The ARM still handles the devices.
+We have 64,457 LUTs left, but only five block RAM tiles. The 2 MiB L2
+still occupies all 64 UltraRAMs.
+
+In Verilator, bringing all four CPUs online made a batch of four gzip
+jobs **2.61× as fast** as running it on one CPU of the same machine.
+The separate 165 MHz single-core design still wins on a sequential
+mix of shell commands. The [measurements](PERFORMANCE.md#four-c33-cpus)
+show how much the result depends on the workload.
+
+The functional emulator passed all nine desktop workloads at 1080p.
+We haven't run the quad on the board yet. The [build and test
+record](SMP.md#the-140-mhz-build) lists the completed checks and where
+to find the firmware.
 
 We've gone from reverse-engineering a discontinued handheld to designing
 an extensible computer architecture and porting a full operating system
