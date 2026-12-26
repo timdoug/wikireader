@@ -1085,6 +1085,11 @@ module c33_core #(
     wire [31:0] m_data = load_data;
     wire [2:0] req_dest = rq_dest;
     wire [3:0] req_idx = rq_idx;
+    // c33_test.sv reads the prefix and store pairs of the pipelined core
+    // from these. This core never pairs.
+    wire x_valid = 0, x_pair = 0;
+    wire [31:0] x_pc = 0;
+    wire [12:0] x_prefix = 0;
 
     // ------------------------------------------------------------------
     // State
