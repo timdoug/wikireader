@@ -309,29 +309,26 @@ different amounts of work, so compare times down each column.
 | One core at 165 MHz, SMP kernel | 107.03 ms | 221.03 ms | 107.44 ms |
 | Four cores at 120 MHz | 71.30 ms | 333.76 ms | 184.94 ms |
 | Four cores at 130 MHz | 59.79 ms | 306.76 ms | 169.89 ms |
+| Four cores at 140 MHz | 55.15 ms | 284.23 ms | 157.92 ms |
 
-At 130 MHz four decompressions finished in 7,772,616 clocks. The four
-cores retired 5.12, 5.21, 5.10 and 4.90 million instruction words in
-that interval. The 165 MHz single core took 16,919,232 clocks, so
-**the quad delivered 1.71× the throughput** at its lower clock. The
-sequential shell mix took 39,878,503 clocks on the quad and 33,211,814
-on the single core with its UP kernel. With the SMP kernel on both
-machines, the quad ran the parallel jobs 1.79× as fast and took 39%
-longer on the sequential mix. The slower clock compounds the extra
-cycles there.
-The Dillo command measures startup and library loading. It doesn't
-paint a page.
+At 140 MHz the four decompressions finished in 7,720,910 clocks. CPUs
+0–3 retired 5.15, 5.08, 4.98 and 5.18 million instruction words during
+that interval. The 165 MHz single core with its UP kernel took 16,919,232
+clocks, giving the quad **1.86× the throughput**. The sequential mix
+took 39,791,660 clocks on the quad and 33,211,814 on the single core.
+The lower clock compounds the extra cycles there. The Dillo command
+measures startup and library loading. It doesn't paint a page.
 
 To measure scaling alone, [limit the number of CPUs Linux brings
 online](SMP.md#measuring-throughput) while leaving the hardware and
 kernel unchanged. The four-job speedup from one to four online CPUs
-was 2.36× on the 120 MHz quad.
+was 2.36× at 120 MHz and 2.61× at 140 MHz.
 
 ### Comparison with the 190 MHz desktop
 
 The first row uses the [deployed desktop's](OVERVIEW.md) 190 MHz RTL,
 rebuilt from `6a0e8271`, the 1080p kernel and the clean FR8 disk. These
-times come from Verilator. All four boots used the same command script,
+times come from Verilator. All five boots used the same command script,
 input and guest memory size as above. Each step changes one part of
 the system.
 
@@ -340,13 +337,14 @@ the system.
 | Single at 190 MHz | UP | FR8 | 218.59 ms | 321.23 ms | 133.87 ms |
 | Single at 190 MHz | SMP | FR8 | 219.09 ms | 332.14 ms | 137.79 ms |
 | Quad at 130 MHz | SMP | FR8 | 87.41 ms | 382.31 ms | 186.59 ms |
-| Quad at 130 MHz | SMP | Updated | 59.79 ms | 306.76 ms | 169.89 ms |
+| Quad at 140 MHz | SMP | FR8 | 86.70 ms | 355.96 ms | 173.73 ms |
+| Quad at 140 MHz | SMP | Updated | 55.15 ms | 284.23 ms | 157.92 ms |
 
-With the kernel and disk held fixed, the quad ran the parallel jobs
-**2.51× as fast** as the 190 MHz design. The two runs retired 36.63
+With the kernel and disk held fixed, the 140 MHz quad ran the parallel
+jobs **2.53× as fast** as the 190 MHz design. The two runs retired 36.69
 and 36.68 million instruction words respectively. The sequential mix
-took 15% longer on the quad. Updating BusyBox and libc on the quad
-improved four-job throughput another 1.46×. The full 3.66× gain
+took 7% longer on the quad. Updating BusyBox and libc on the quad
+improved four-job throughput another 1.57×. The full 3.96× gain
 includes the software changes and earlier improvements to the core.
 
 ### Image decoding and memory copies on four CPUs
@@ -355,8 +353,8 @@ includes the software changes and earlier improvements to the core.
 among threads pinned to separate CPUs. The table gives the median of
 five samples per row from one 3 GiB Linux boot per machine in Verilator
 with the framebuffer set to 1080p. All four CPUs stayed online on the
-quad, even in the one-worker runs. Each batch
-starts with the first worker and ends when the last one finishes.
+quad, even in the one-worker runs. Each batch starts with the first
+worker and ends when the last one finishes.
 
 | Machine | Workers | Decode 32 PNGs | Copy 1 MiB in 4 KiB blocks |
 | --- | ---: | ---: | ---: |
@@ -367,17 +365,20 @@ starts with the first worker and ends when the last one finishes.
 | Quad at 130 MHz | 1 | 161.49 ms | 1.442 ms |
 | Quad at 130 MHz | 2 | 104.94 ms | 1.372 ms |
 | Quad at 130 MHz | 4 | 85.78 ms | 1.307 ms |
+| Quad at 140 MHz | 1 | 147.69 ms | 1.383 ms |
+| Quad at 140 MHz | 2 | 94.99 ms | 1.089 ms |
+| Quad at 140 MHz | 4 | 78.49 ms | 1.166 ms |
 
-At 130 MHz, four workers decoded the Dillo gallery image **1.88× as
-fast** as one worker on the same machine and **1.25× as fast** as
+At 140 MHz, four workers decoded the Dillo gallery image **1.88× as
+fast** as one worker on the same machine and **1.37× as fast** as
 the 165 MHz single core. This measures independent calls to libpng.
 It doesn't measure how quickly Dillo paints a page.
 
 Each worker repeatedly copies its own hot 4 KiB buffer. Reads can hit
 independently, but all writes use one shared store port. Adding CPUs
-helped much less here. The two-worker times at 130 MHz ranged from
-1.180 to 1.701 ms, overlapping the four-worker range of 1.252–1.308 ms.
-The single-core design was faster at this copy than any quad run.
+helped much less here. The two-worker times at 140 MHz ranged from
+1.040 to 1.291 ms, overlapping the four-worker range of 1.127–1.358 ms.
+The single-core design had the fastest median for this copy.
 Use the streaming copy tests above for large, distinct buffers.
 
 ## Repeating the measurements
