@@ -199,6 +199,29 @@ ReadCommands(const char *filename)
 }
 
 
+// move the highlight from the entry at cursor to the entry at position,
+// and return the entry now highlighted or -1 for none
+static int Highlight(int cursor, int position)
+{
+	if (cursor == position) {
+		return cursor;
+	}
+	if (cursor >= 0) {
+		lcd_bitmap(lcd_get_framebuffer(), LCD_BUFFER_WIDTH_BYTES,
+			   MenuRecord[cursor].x, MenuRecord[cursor].y,
+			   X_SIZE, Y_SIZE, false, MenuRecord[cursor].icon);
+	}
+	if (position >= 0 && position < (int)SizeOfArray(MenuRecord)
+	    && MenuRecord[position].ok) {
+		lcd_bitmap(lcd_get_framebuffer(), LCD_BUFFER_WIDTH_BYTES,
+			   MenuRecord[position].x, MenuRecord[position].y,
+			   X_SIZE, Y_SIZE, true, MenuRecord[position].icon);
+		return position;
+	}
+	return -1;
+}
+
+
 int MenuHandler(void)
 {
 	lcd_clear(LCD_WHITE);
@@ -235,29 +258,63 @@ int MenuHandler(void)
 		case EVENT_KEY:
 			break;
 
-		case EVENT_TOUCH_DOWN:
-		case EVENT_TOUCH_MOTION:
-		{
-			int position = CursorPosition(event.touch.x, event.touch.y);
+		// a hardware keyboard: the arrows move the highlight to the
+		// next entry in that direction, and the release of Enter
+		// starts it, which leaves the queue empty for the program
+		case EVENT_KEY_UP:
+			if ((KEYCODE_ENTER == event.key.code || KEYCODE_KEYPAD_ENTER == event.key.code)
+			    && cursor >= 0) {
+				chain(MenuRecord[cursor].command);
+			}
+			break;
 
-			if (cursor != position) {
-				if (cursor >= 0) {
-					lcd_bitmap(lcd_get_framebuffer(), LCD_BUFFER_WIDTH_BYTES,
-						   MenuRecord[cursor].x, MenuRecord[cursor].y,
-						   X_SIZE, Y_SIZE, false, MenuRecord[cursor].icon);
-				}
-				if (position >= 0 && position < (int)SizeOfArray(MenuRecord)
-				    && MenuRecord[position].ok) {
-					cursor = position;
-					lcd_bitmap(lcd_get_framebuffer(), LCD_BUFFER_WIDTH_BYTES,
-						   MenuRecord[cursor].x, MenuRecord[cursor].y,
-						   X_SIZE, Y_SIZE, true, MenuRecord[cursor].icon);
+		case EVENT_KEY_DOWN:
+		{
+			int dx = 0;
+			int dy = 0;
+			switch (event.key.code) {
+			case KEYCODE_LEFT:
+				dx = -1;
+				break;
+			case KEYCODE_RIGHT:
+				dx = 1;
+				break;
+			case KEYCODE_UP:
+				dy = -1;
+				break;
+			case KEYCODE_DOWN:
+				dy = 1;
+				break;
+			}
+			if (0 != dx || 0 != dy) {
+				int position = cursor;
+				if (cursor < 0) {
+					for (position = 0; position < (int)SizeOfArray(MenuRecord); ++position) {
+						if (MenuRecord[position].ok) {
+							break;
+						}
+					}
 				} else {
-					cursor = -1;
+					x = cursor % X_COUNT + dx;
+					y = cursor / X_COUNT + dy;
+					while (x >= 0 && x < X_COUNT && y >= 0 && y < Y_COUNT) {
+						if (MenuRecord[X_COUNT * y + x].ok) {
+							position = X_COUNT * y + x;
+							break;
+						}
+						x += dx;
+						y += dy;
+					}
 				}
+				cursor = Highlight(cursor, position);
 			}
 		}
 		break;
+
+		case EVENT_TOUCH_DOWN:
+		case EVENT_TOUCH_MOTION:
+			cursor = Highlight(cursor, CursorPosition(event.touch.x, event.touch.y));
+			break;
 
 		case EVENT_TOUCH_UP:
 			if (cursor >= 0 && cursor < (int)SizeOfArray(MenuRecord)) {

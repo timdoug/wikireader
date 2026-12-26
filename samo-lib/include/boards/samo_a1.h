@@ -29,10 +29,39 @@
 // V7 -> 0011  1011
 // V8 -> 0100  1100
 // V9 -> 0101  1101
+//
+// FPGA boards answer with one of the two unassigned revisions, or with V3:
+// OneChipBook-12 -> 0110  1110     32M, PS/2 keyboard port
 
 static inline int board_revision(void)
 {
 	return 0x08 ^ (REG_PA_DATA & 0x0F);
+}
+
+#define BOARD_REVISION_ONECHIPBOOK12 14
+
+// The 16M production revisions. The unassigned 14 and 15 are 32M.
+static inline int board_sdram_is_16m(void)
+{
+	int revision = board_revision();
+	return 6 == revision || (revision >= 8 && revision <= 13);
+}
+
+// The PS/2 keyboard port of an FPGA board, in the register layout of the
+// Altera University Program PS/2 core. These addresses are read and written
+// only when board_has_keyboard() is true.
+//   data, read:   D31-16 = bytes waiting, D15 = a byte waits, D7-0 = the
+//                 oldest byte, which the read removes
+//   control:      D0 = enable the request on port input 0, whose flag is
+//                 set when a byte enters the empty queue
+#define REG_PS2_DATA		*((REG_TYPE_32 *) (REG_BASE + 0x1e00))
+#define REG_PS2_CONTROL		*((REG_TYPE_32 *) (REG_BASE + 0x1e04))
+#define PS2_DATA_VALID		(1 << 15)
+#define PS2_CONTROL_ENABLE	(1 << 0)
+
+static inline int board_has_keyboard(void)
+{
+	return BOARD_REVISION_ONECHIPBOOK12 == board_revision();
 }
 
 
@@ -307,7 +336,7 @@ static inline void init_ram(void)
 		0;
 
 	// SDRAM configuration register
-	if (board_revision() >= 8 || board_revision() == 6) {
+	if (board_sdram_is_16m()) {
 		REG_SDRAMC_CTL = SDRAM_CONFIGURATION_16M;
 	} else {
 		REG_SDRAMC_CTL = SDRAM_CONFIGURATION_32M;

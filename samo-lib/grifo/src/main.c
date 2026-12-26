@@ -29,6 +29,7 @@
 // modules to initialise
 #include "analog.h"
 #include "button.h"
+#include "keyboard.h"
 #include "CMU.h"
 #include "CTP.h"
 #include "delay.h"
@@ -130,6 +131,9 @@ void process(void)
 	Watchdog_KeepAlive(WATCHDOG_KEY);
 
 	Button_initialise();
+	Watchdog_KeepAlive(WATCHDOG_KEY);
+
+	Keyboard_initialise();
 	Watchdog_KeepAlive(WATCHDOG_KEY);
 
 	File_initialise();

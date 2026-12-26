@@ -30,6 +30,7 @@
 #include "event.h"
 #include "file.h"
 #include "graphics.h"
+#include "keyboard.h"
 #include "LCD.h"
 #include "memory.h"
 #include "serial.h"

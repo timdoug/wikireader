@@ -91,6 +91,7 @@ OBJECTS += elf32.o
 OBJECTS += event.o
 OBJECTS += file.o
 OBJECTS += graphics.o
+OBJECTS += keyboard.o
 OBJECTS += LCD.o
 OBJECTS += main.o
 OBJECTS += memory.o

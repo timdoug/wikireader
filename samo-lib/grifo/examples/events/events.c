@@ -95,6 +95,16 @@ void PrintEvent(const event_t *event) {
 			     event->key.code);
 		break;
 
+	case EVENT_KEY_DOWN:
+		debug_printf("%10lu: KEY DOWN[%d] = 0x%02x modifiers %d\n", event->time_stamp,
+			     event->item_type, event->key.code, event->key.modifiers);
+		break;
+
+	case EVENT_KEY_UP:
+		debug_printf("%10lu: KEY UP[%d] = 0x%02x modifiers %d\n", event->time_stamp,
+			     event->item_type, event->key.code, event->key.modifiers);
+		break;
+
 	case EVENT_TOUCH_DOWN:
 		debug_printf("%10lu: TOUCH DOWN[%d] = (%d,%d)\n", event->time_stamp, event->item_type,
 			     event->touch.x, event->touch.y);
