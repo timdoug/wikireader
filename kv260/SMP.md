@@ -95,6 +95,11 @@ To include the [musl regression programs](README.md#the-elf-system), build
 them in the VM with the MMU toolchain. Then use `mmu-test.py` on the
 host. With `--cpus`, the runner checks Linux's online CPU list before
 running the suite. A kernel that boots only CPU0 fails a four-CPU test.
+For a machine with a fixed number of cores, such as Verilator or
+`c33-linuxd` on the ARM, use `--expect-cpus 4` in place of `--cpus 4`.
+This checks the online list without passing a processor count to the
+loader. When testing `maxcpus` in the emulator, use both options to
+set different hardware and online counts.
 
 ```sh
 # In the VM, with out set as above.
@@ -106,6 +111,11 @@ WR_MUSL_BUILD="$HOME/wr-linux/musl-build-smp" WR_ARTIFACTS="$out/musl-tests" \
 python3 kv260/tools/mmu-test.py --disk "$DISK" --kernel "$out/vmlinux" \
     --dtb "$out/kv260.dtb" --mmutest "$out/mmutest" --musl-tests "$out/musl-tests" \
     --cpus 4 --ram 3072 --core-time --no-compilers --fast-poweroff
+
+# On the ARM with the quad bitstream loaded and the desktop service stopped.
+sudo python3 kv260/tools/mmu-test.py --disk "$DISK" --kernel "$out/vmlinux" \
+    --dtb "$out/kv260.dtb" --mmutest "$out/mmutest" --musl-tests "$out/musl-tests" \
+    --emulator /usr/local/bin/c33-linuxd --expect-cpus 4 --no-compilers
 ```
 
 Verilator takes the CPU count at build time. `test-smp` runs the cache
