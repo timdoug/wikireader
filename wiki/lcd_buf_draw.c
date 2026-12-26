@@ -925,8 +925,18 @@ void repaint_framebuffer(unsigned char *buf, int pos, int b_repaint_invert_link)
 			scroll_bar_visible = paint_scroll_bar(
 				lcd_get_framebuffer());
 	}
-//	if (b_repaint_invert_link)
-//		repaint_invert_link();
+	/* The copy drew every link plain. The highlighted link is inverted
+	 * again where the page is at the position that the link positions
+	 * are measured from, and is forgotten anywhere else: a gesture view
+	 * shows the article buffer itself, which stays as rendered. */
+	if (link_currently_inverted >= 0)
+	{
+		if (!direct_view_source && buf == lcd_draw_buf.screen_buf &&
+		    pos == lcd_draw_cur_y_pos)
+			invert_link(link_currently_inverted);
+		else
+			link_currently_inverted = -1;
+	}
 	paint_article_progress();
 	guilib_fb_unlock();
 }

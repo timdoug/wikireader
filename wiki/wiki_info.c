@@ -464,7 +464,7 @@ void init_wiki_info(void)
 		else
 			bWikiIsDanish = false;
 		default_keyboard = wiki_list[aActiveWikis[nCurrentWiki].WikiInfoIdx].wiki_default_keyboard;
-		keyboard_set_mode(default_keyboard);
+		keyboard_set_mode(wiki_default_keyboard());
 	} else {
 		fatal_error("No wiki found");
 	}
@@ -529,6 +529,10 @@ bool wiki_is_danish()
 
 KEYBOARD_MODE wiki_default_keyboard()
 {
+	/* A hardware keyboard types the search, and the results fill the
+	   panel. The keyboards that convert what is typed stay on it. */
+	if (keyboard_present() && !wiki_keyboard_conversion_needed())
+		return KEYBOARD_NONE;
 	return default_keyboard;
 }
 

@@ -96,6 +96,9 @@ int article_moved_x_pixels = 0;
 int article_moved_y_pixels = 0;
 extern int link_to_be_inverted;
 extern int link_currently_inverted;
+extern ARTICLE_LINK articleLink[MAX_ARTICLE_LINKS];
+extern int article_link_count;
+extern int lcd_draw_cur_y_pos;
 long finger_move_speed = 0;
 #ifdef OVER_SCROLL_ENABLED
 extern int over_scroll_lines;
@@ -475,6 +478,7 @@ static void handle_button_release(button_t keycode)
 
 	finger_move_speed = 0;
 	keyboard_key_reset_invert(KEYBOARD_RESET_INVERT_NOW, 0); // reset invert immediately
+	reset_article_link_number(); // the page that a button draws starts without a highlighted link
 	//mode = keyboard_get_mode();
 	if (keycode == BUTTON_POWER) {
 		history_list_save(HISTORY_SAVE_POWER_OFF);
@@ -980,6 +984,207 @@ out:
 	return;
 }
 
+/* open the link of an article or of a list: a tap on it, or Enter */
+static void open_link(int article_link_number)
+{
+	init_invert_link();
+	last_display_mode = display_mode;
+	if (display_mode == DISPLAY_MODE_WIKI_SELECTION)
+	{
+		set_wiki(article_link_number);
+		search_init();
+		search_set_selection(-1);
+		display_mode = DISPLAY_MODE_INDEX;
+		keyboard_set_mode(wiki_default_keyboard());
+		repaint_search();
+	}
+	else
+	{
+		if (display_mode == DISPLAY_MODE_ARTICLE)
+		{
+			saved_prev_idx_article = saved_idx_article;
+			if (!ARTICLE_WIKI_ID(saved_prev_idx_article)) // idx_article for current wiki
+			{
+				saved_prev_idx_article |= ARTICLE_WIKI_BITS(get_wiki_id_from_idx(nCurrentWiki));
+			}
+		}
+		else
+			saved_prev_idx_article = 0;
+		display_mode = DISPLAY_MODE_ARTICLE;
+		open_article_link_with_link_number(article_link_number);
+	}
+}
+
+/*
+ * A hardware keyboard (keyboard_present). Typed characters edit the search,
+ * whose results fill the panel in place of the on-screen keyboard. On every
+ * page the up and down arrows move a highlight to the previous or next link
+ * on the panel and scroll once the panel is out of links that way, Enter
+ * opens the highlighted link, Page Up, Page Down and Space scroll by a
+ * page, Esc goes back, and F5 lists the wikis.
+ */
+#define KEY_SCROLL_STEP (2 * RESULT_HEIGHT)
+#define KEY_SCROLL_PAGE (LCD_HEIGHT - RESULT_HEIGHT)
+
+/* a list page or an article, where links are tapped and the page scrolls */
+static bool on_link_page(void)
+{
+	return display_mode != DISPLAY_MODE_RESTRICTED &&
+		(display_mode != DISPLAY_MODE_INDEX || keyboard_get_mode() == KEYBOARD_NONE);
+}
+
+/* a link with every row on the panel, or one that covers the panel */
+static bool link_on_panel(int n)
+{
+	int top = articleLink[n].start_xy >> 8;
+	int bottom = articleLink[n].end_xy >> 8;
+	int first = lcd_draw_cur_y_pos;
+	int last = lcd_draw_cur_y_pos + LCD_HEIGHT - 1;
+
+	/* the links before the first drawn one are at zero */
+	if (!articleLink[n].start_xy && !articleLink[n].end_xy)
+		return false;
+	return (top >= first && bottom <= last) || (top < first && bottom > last);
+}
+
+/* the highlighted link if it is on the panel, or -1 */
+static int key_link(void)
+{
+	int n = link_currently_inverted;
+
+	return n >= 0 && n < article_link_count && link_on_panel(n) ? n : -1;
+}
+
+static void key_scroll(int pixels)
+{
+	finger_move_speed = 0;
+	display_article_with_pcf(pixels);
+}
+
+/* move the highlight a link down (1) or up (-1), or scroll that way */
+static void key_move_link(int direction)
+{
+	int n = key_link();
+	int scrolled;
+
+	if (n < 0)
+		n = direction > 0 ? -1 : article_link_count;
+	/* the second pass covers the links that the scroll brought in */
+	for (scrolled = 0; scrolled < 2; scrolled++)
+	{
+		int next;
+
+		for (next = n + direction; next >= 0 && next < article_link_count; next += direction)
+		{
+			if (link_on_panel(next))
+			{
+				reset_article_link_number();
+				invert_link(next);
+				link_currently_inverted = next;
+				return;
+			}
+		}
+		if (!scrolled)
+			key_scroll(direction * KEY_SCROLL_STEP);
+	}
+}
+
+static void handle_key_char(unsigned char c, unsigned long ev_time)
+{
+	int rc;
+
+	if (display_mode == DISPLAY_MODE_HISTORY)
+	{
+		if (c == 'y' || c == 'Y')
+		{
+			history_clear();
+			keyboard_set_mode(KEYBOARD_NONE);
+			history_reload();
+			debug_print("History Cleared\n");
+		}
+		return;
+	}
+	if (display_mode != DISPLAY_MODE_INDEX || wiki_keyboard_conversion_needed())
+		return;
+	article_buf_pointer = NULL;
+	if (c == WL_KEY_BACKSPACE || c == 0x7f)
+	{
+		rc = search_remove_char(0, ev_time);
+		if (!rc)
+			search_string_changed_remove = true;
+	}
+	else if (c >= ' ' && is_supported_search_char(c))
+		rc = search_add_char(tolower(c), ev_time);
+	else
+		return;
+	if (!rc)
+	{
+		init_invert_link(); // the list is drawn again without a highlight
+		guilib_fb_lock();
+		search_to_be_reloaded(SEARCH_TO_BE_RELOADED_SET, SEARCH_RELOAD_NO_POPULATE);
+		guilib_fb_unlock();
+	}
+}
+
+static void handle_key_down(const event_t *ev)
+{
+	int n;
+
+	switch (ev->key.code)
+	{
+	case KEYCODE_F5:
+		if (display_mode == DISPLAY_MODE_INDEX)
+		{
+			reset_article_link_number();
+			display_mode = DISPLAY_MODE_WIKI_SELECTION;
+			keyboard_key_reset_invert(KEYBOARD_RESET_INVERT_NOW, 0);
+			keyboard_set_mode(KEYBOARD_NONE);
+			wiki_selection();
+		}
+		break;
+	case KEYCODE_ESCAPE:
+		if (display_mode == DISPLAY_MODE_ARTICLE && last_display_mode == DISPLAY_MODE_HISTORY)
+			handle_button_release(BUTTON_HISTORY);
+		else if (display_mode != DISPLAY_MODE_INDEX && display_mode != DISPLAY_MODE_RESTRICTED)
+			handle_button_release(BUTTON_SEARCH);
+		break;
+	case KEYCODE_UP:
+		if (on_link_page())
+			key_move_link(-1);
+		break;
+	case KEYCODE_DOWN:
+		if (on_link_page())
+			key_move_link(1);
+		break;
+	case KEYCODE_PAGE_UP:
+		if (on_link_page())
+			key_scroll(-KEY_SCROLL_PAGE);
+		break;
+	case KEYCODE_SPACE:
+		if (display_mode == DISPLAY_MODE_INDEX)
+			break; // a character of the search
+		/* FALLTHROUGH */
+	case KEYCODE_PAGE_DOWN:
+		if (on_link_page())
+			key_scroll(KEY_SCROLL_PAGE);
+		break;
+	case KEYCODE_ENTER:
+	case KEYCODE_KEYPAD_ENTER:
+		if (!on_link_page())
+			break;
+		n = key_link();
+		/* Enter alone opens the first result of a search */
+		if (n < 0 && display_mode == DISPLAY_MODE_INDEX &&
+		    article_link_count > 0 && link_on_panel(0))
+			n = 0;
+		if (n >= 0)
+			open_link(n);
+		break;
+	default:
+		break;
+	}
+}
+
 static void handle_touch(event_t *ev)
 {
 	//int offset,offset_count,
@@ -1226,32 +1431,7 @@ static void handle_touch(event_t *ev)
 				}
 				if (finger_move_speed == 0)
 				{
-					init_invert_link();
-					last_display_mode = display_mode;
-					if (display_mode == DISPLAY_MODE_WIKI_SELECTION)
-					{
-						set_wiki(article_link_number);
-						search_init();
-						search_set_selection(-1);
-						display_mode = DISPLAY_MODE_INDEX;
-						keyboard_set_mode(wiki_default_keyboard());
-						repaint_search();
-					}
-					else
-					{
-						if (display_mode == DISPLAY_MODE_ARTICLE)
-						{
-							saved_prev_idx_article = saved_idx_article;
-							if (!ARTICLE_WIKI_ID(saved_prev_idx_article)) // idx_article for current wiki
-							{
-								saved_prev_idx_article |= ARTICLE_WIKI_BITS(get_wiki_id_from_idx(nCurrentWiki));
-							}
-						}
-						else
-							saved_prev_idx_article = 0;
-						display_mode = DISPLAY_MODE_ARTICLE;
-						open_article_link_with_link_number(article_link_number);
-					}
+					open_link(article_link_number);
 				}
 				else
 				{
@@ -1563,13 +1743,13 @@ int wikilib_run(void)
 		more_events = 1;
 		switch (ev.item_type) {
 		case EVENT_KEY:
-			if (display_mode == DISPLAY_MODE_HISTORY
-			    && (ev.key.code == 'y' || ev.key.code == 'Y')) {
-				history_clear();
-				keyboard_set_mode(KEYBOARD_NONE);
-				history_reload();
-				debug_print("History Cleared\n");
-			}
+			handle_key_char(ev.key.code, ev.time_stamp);
+			last_event_time = ev.time_stamp;
+			break;
+		case EVENT_KEY_DOWN:
+			b_show_scroll_bar = 0;
+			handle_key_down(&ev);
+			last_event_time = ev.time_stamp;
 			break;
 		case EVENT_BUTTON_UP:
 			b_show_scroll_bar = 0;
