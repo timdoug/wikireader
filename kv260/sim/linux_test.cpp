@@ -154,7 +154,9 @@ struct Profile {
                    "\treturn_overlap\treturn_recover", file);
 #if LINUX_CORES > 1
         std::fputs("\tsmp_stores\tsmp_store_wait\tsmp_wait_fill\tsmp_wait_turn\tsmp_i_fills"
-                   "\tsmp_d_fills\tsmp_i_hold\tsmp_d_hold\tsmp_i_wait\tsmp_d_wait\tsmp_d_collide\tsmp_awake", file);
+                   "\tsmp_d_fills\tsmp_i_hold\tsmp_d_hold\tsmp_i_wait\tsmp_d_wait\tsmp_d_collide"
+                   "\tsmp_wait_full\tsmp_wait_pending\tsmp_wait_load\tsmp_wait_other_cpu"
+                   "\tsmp_port_write\tsmp_port_refused\tsmp_wait_window\tsmp_wait_io\tsmp_window_clocks\tsmp_pair_i\tsmp_pair_d\tsmp_load_reads\tsmp_load_queued\tsmp_behind_slow\tsmp_slow_clocks\tl2_wait_writes\tl2_wait_ahead\tsmp_awake", file);
 #endif
         std::fputs("\tconsole\n", file);
         // LINUX_TEST_LINES=FILE records the cache line lookups of each CPU and the
@@ -293,9 +295,11 @@ struct Profile {
                      early, used, stale, targets, dual, slots, conditional, mispredicted,
                      load_compare, load_branch, load_recover, return_overlap, return_recover);
 #if LINUX_CORES > 1
-        for (unsigned k = 0; k < 11; ++k)
+        for (unsigned k = 0; k < 26; ++k)
             std::fprintf(file, "\t%llu", static_cast<Count>(
                 r.kv260_c33_linux__DOT__multi__DOT__cluster__DOT__stats[k]));
+        std::fprintf(file, "\t%u\t%u", r.kv260_c33_linux__DOT__l2__DOT__wait_writes,
+                     r.kv260_c33_linux__DOT__l2__DOT__wait_ahead);
         std::fprintf(file, "\t%llu", awake);
 #endif
         std::fprintf(file, "\t%s\n", label);
@@ -324,6 +328,12 @@ struct Sim {
         for (unsigned cpu = 0; cpu < LINUX_CORES; ++cpu)
             std::fprintf(stderr, "linux-test: cpu%u pc 0x%08x, %llu instructions\n",
                          cpu, cpu_pc[cpu], profile.instructions[cpu]);
+        std::fprintf(stderr, "linux-test: port 0x%08x, state 0x%08x, L2 misses %u, for stores %u, replayed %u\n",
+                     top.rootp->kv260_c33_linux__DOT__port_trace__DOT__port_debug,
+                     top.rootp->kv260_c33_linux__DOT__port_trace__DOT__port_state,
+                     top.rootp->kv260_c33_linux__DOT__l2_misses,
+                     top.rootp->kv260_c33_linux__DOT__l2__DOT__store_misses,
+                     top.rootp->kv260_c33_linux__DOT__l2__DOT__replays);
     }
 #endif
     uint64_t clocks = 0;
