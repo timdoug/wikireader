@@ -56,6 +56,7 @@ module wikireader_sim (
     wikireader_lcdc lcd (
         .clk, .reset, .write(lcd_write), .offset(d_addr[7:0]), .size(d_size),
         .wdata(d_wdata), .rdata(lcd_rdata), .x(pixel_x), .y(pixel_y),
-        .pixel_valid, .pixel_address, .pixel_bit, .ivram_area0()
+        .pixel_valid, .pixel_address, .pixel_bit, .ivram_area0(),
+        .storage_lanes(), .storage_wdata(), .storage_word(32'b0)
     );
 endmodule
