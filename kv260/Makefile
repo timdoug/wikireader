@@ -20,10 +20,20 @@ CROSS_COMPILE ?= $(abspath ../host-tools/toolchain-c33/work/install/bin)/c33-eps
 FLASH ?= $(abspath ../samo-lib/mbr/flash.rom)
 LINUX_CORES ?= $(if $(filter test-smp,$(MAKECMDGOALS)),4,1)
 SMP_CORES := $(filter 2 4,$(LINUX_CORES))
+ifeq ($(LINUX_CORES),4)
+LINUX_DEFAULT_HZ := 140000000
+LINUX_GUARD_NS := 0.20
+else ifeq ($(LINUX_CORES),2)
+LINUX_DEFAULT_HZ := 120000000
+LINUX_GUARD_NS := 0.12
+else
+LINUX_DEFAULT_HZ := 175000000
+LINUX_GUARD_NS := 0.5
+endif
 # Keep explicit overrides of the common settings. The Linux machine
 # otherwise has its own matched Verilator and Vivado defaults.
 ifndef LINUX_CLOCK_HZ
-LINUX_CLOCK_HZ := $(if $(CLOCK_HZ),$(CLOCK_HZ),$(if $(SMP_CORES),120000000,175000000))
+LINUX_CLOCK_HZ := $(if $(CLOCK_HZ),$(CLOCK_HZ),$(LINUX_DEFAULT_HZ))
 endif
 ifndef LINUX_CACHE_INDEX_BITS
 LINUX_CACHE_INDEX_BITS := $(if $(CACHE_INDEX_BITS),$(CACHE_INDEX_BITS),13)
@@ -42,7 +52,7 @@ LINUX_KERNEL ?= ../linux/artifacts/kv260-mmu/vmlinux
 LLVM_PROFDATA ?= $(if $(filter Darwin,$(shell uname -s)),xcrun llvm-profdata,llvm-profdata)
 PGO_CXX ?= clang++
 fpga: POST_ROUTE_GUARD_NS ?= 0
-fpga-linux: POST_ROUTE_GUARD_NS ?= $(if $(SMP_CORES),0.12,0.5)
+fpga-linux: POST_ROUTE_GUARD_NS ?= $(LINUX_GUARD_NS)
 
 RTL_DIR := ../rtl
 PRIMER := $(RTL_DIR)/boards/tang_primer_20k

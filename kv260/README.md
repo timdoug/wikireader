@@ -2249,10 +2249,10 @@ An explicit `CLOCK_HZ` or `CACHE_INDEX_BITS` also applies to Linux unless
 the corresponding Linux variable is set. The WikiReader fabric still
 defaults to 140 MHz and 64 KiB.
 
-`LINUX_CORES=2` or `LINUX_CORES=4` selects [the SMP machine](SMP.md)
-with a 120 MHz target, private caches and a separate output directory
-ending in `-smp2` or `-smp4`. The single-core L1 setting doesn't change
-the size of the private caches.
+The [SMP machine](SMP.md) uses private caches and a separate output
+directory ending in `-smp2` or `-smp4`. `LINUX_CORES=2` selects a 120 MHz
+target and `LINUX_CORES=4` selects 140 MHz. The single-core L1 setting
+doesn't change the size of the private caches.
 
 To use the clock and L1 capacity of the earlier 140 MHz board build,
 add `LINUX_CLOCK_HZ=140000000 LINUX_CACHE_INDEX_BITS=12` to either build.
@@ -2260,9 +2260,10 @@ Keep a separate `FPGA_LINUX_OUT` for each bitstream.
 
 The clock wizard takes the PS's buffered 100 MHz clock. The build checks
 that `clk_pl_0` is the master of the fabric clock and keeps 100 ps of
-input jitter on it. The post-route pass adds 0.5 ns of setup uncertainty
-for physical optimization, then restores nominal timing before checking
-setup and hold. `POST_ROUTE_GUARD_NS=0` skips the pass.
+input jitter on it. The post-route pass adds setup uncertainty for
+physical optimization, then restores nominal timing before checking
+setup and hold. The default is 0.5 ns for one core, 0.12 ns for two
+and 0.20 ns for four. `POST_ROUTE_GUARD_NS=0` skips the pass.
 
 | Routed Linux design, Vivado 2026.2 | Original | 140 MHz board | Offline scalar | Offline paired | 190 MHz board |
 | --- | ---: | ---: | ---: | ---: | ---: |

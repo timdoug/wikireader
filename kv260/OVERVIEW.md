@@ -204,9 +204,10 @@ The board setup is documented in [Start at power-on](README.md#start-at-power-on
 [Giving the C33 Linux desktop 3 GiB](README.md#giving-the-c33-linux-desktop-3-gib)
 and [Temperature and fan speed](README.md#temperature-and-fan-speed).
 
-Since that board run, we've booted [one Linux kernel on four C33
-cores](SMP.md) in simulation. The cores share 3 GiB of RAM and each
-can run a different Linux process. The ARM still handles the devices.
+Since that board run, we've built a [140 MHz quad](SMP.md) that uses
+52,663 LUTs and passes FPGA timing. In simulation one Linux kernel
+schedules processes across all four C33 cores with 3 GiB of shared
+RAM. The ARM still handles the devices.
 The [performance results](PERFORMANCE.md) distinguish the FPGA builds
 we've tested in simulation from the 190 MHz machine on the board.
 

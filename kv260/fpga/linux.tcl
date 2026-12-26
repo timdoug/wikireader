@@ -122,6 +122,21 @@ assign_bd_address -target_address_space /ps/Data -offset 0x400000000 -range 4G \
     [get_bd_addr_segs machine/g_axi/reg0]
 assign_bd_address -target_address_space /machine/m_axi [get_bd_addr_segs ps/SAXIGP2/*]
 validate_bd_design
+# Apply the override after PL0's 99.999 MHz metadata has propagated.
+# Otherwise validation drops it and selects a ratio about 200 ppm fast.
+# The quad's 140 MHz clock is 7/5 of PL0, with a 1.4 GHz VCO.
+if {$cores == 4 && $mhz == 140} {
+    set_property -dict [list \
+        CONFIG.OVERRIDE_MMCM true \
+        CONFIG.MMCM_DIVCLK_DIVIDE 1 \
+        CONFIG.MMCM_CLKFBOUT_MULT_F 14.000 \
+        CONFIG.MMCM_CLKOUT0_DIVIDE_F 10.000 \
+    ] $clk
+    validate_bd_design
+    if {![get_property CONFIG.OVERRIDE_MMCM $clk]} {
+        error "Clock wizard dropped the 140 MHz divider"
+    }
+}
 save_bd_design
 
 set bd [get_files c33.bd]

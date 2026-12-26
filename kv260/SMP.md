@@ -136,7 +136,7 @@ progress under stalls. The normal `test-smp` includes a shorter 20,000
 clock run in Icarus.
 
 ```sh
-make -C kv260 test-smp test-ram test-window LINUX_CORES=4 LINUX_CLOCK_HZ=120000000 \
+make -C kv260 test-smp test-ram test-window LINUX_CORES=4 \
     LINUX_DTB="$out/kv260.dtb" LINUX_KERNEL="$out/vmlinux"
 
 LINUX_TEST_PROFILE="$out/quad.tsv" python3 kv260/tools/guest-run.py \
@@ -169,34 +169,51 @@ With the project's Vivado VM running, build from the repository root.
 VIVADO_CPUS=4 make -C kv260 fpga-linux LINUX_CORES=4
 ```
 
-This selects 120 MHz and a temporary 0.12 ns setup margin during
+This selects 140 MHz and a temporary 0.20 ns setup margin during
 post-route optimization. Vivado writes the bitstream, timing, routing
 and utilization reports under `/tmp/kv260-vivado/c33-linux-smp4`.
 Use a distinct `FPGA_LINUX_OUT` when experimenting with clocks. A
 single-core build still uses `/tmp/kv260-vivado/c33-linux`.
 
+At 140 MHz the quad uses an MMCM feedback multiplier of 14 and an
+output divider of 10. This keeps the core at exactly 7/5 of the
+nominal 100 MHz input. With the PS clock described as 99.999 MHz in
+Vivado, the clock wizard reports 139.9986 MHz. The Linux loader and
+the one-shot timers use the nominal clock. CPU0's peripheral timer
+still runs at 60 MHz.
+
 ### Where the LUTs went
 
-Vivado 2026.2 routed the four-core design at **130 MHz** with
-`LINUX_CLOCK_HZ=130000000 POST_ROUTE_GUARD_NS=0.20`. The final report
-shows +0.200 ns setup and +0.003 ns hold slack with all 87,596 nets
-routed. The fan output still connects the ARM timer to A12.
+Vivado 2026.2 routed all 86,904 nets of the **140 MHz quad** with
+zero routing errors. Setup and hold passed across 100,473 endpoints.
+The fan output still connects the ARM timer to A12.
 
-| Part of the 130 MHz machine | LUTs | 36 Kb block RAM tiles |
+| Part of the 140 MHz machine | LUTs | 36 Kb block RAM tiles |
 | --- | ---: | ---: |
-| Four CPU cores and their MMUs | 38,260 | 44 |
-| Private instruction and data caches, arbitration and coherence | 5,822 | 56 |
-| Shared cache and store queue in front of L2 | 1,787 | 6.5 |
-| L2 | 3,653 | 22 |
-| Boot RAM, interrupt and timer registers, AXI and other logic | 2,956 | 8.5 |
-| **Total** | **52,478** | **137** |
+| Four CPU cores and their MMUs | 38,424 | 44 |
+| Private instruction and data caches, arbitration and coherence | 5,885 | 56 |
+| Shared cache and store queue in front of L2 | 1,762 | 6.5 |
+| L2 | 3,629 | 24 |
+| Boot RAM, interrupt and timer registers, AXI and other logic | 2,963 | 8.5 |
+| **Total** | **52,663** | **139** |
 | Available | 117,120 | 144 |
 
-The whole design uses 19,571 flip-flops and 120 DSPs. The 2 MiB L2
-uses all 64 UltraRAMs. Each core with its MMU costs 9,373–9,702 LUTs
+The whole design uses 19,506 flip-flops and 120 DSPs. The 2 MiB L2
+uses all 64 UltraRAMs. Each core with its MMU costs 9,406–9,757 LUTs
 before the private caches. The original single-core LUT figure included
 the whole machine. Sharing the memory controller, L2 and devices leaves
-more than half the LUTs free, but only seven block RAM tiles.
+64,457 LUTs and five block RAM tiles free.
+
+These three builds use the same RTL. To reproduce the other builds, set
+`LINUX_CLOCK_HZ` and `POST_ROUTE_GUARD_NS` to the first two columns.
+The timing reports use nominal constraints after the extra optimization
+margin is removed.
+
+| Clock (Hz) | Guard (ns) | Setup slack (ns) | Hold slack (ns) | LUTs | RAM tiles |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 140000000 | 0.20 | +0.139 | +0.005 | 52,663 | 139 |
+| 130000000 | 0.20 | +0.200 | +0.003 | 52,478 | 137 |
+| 120000000 | 0.12 | +0.269 | +0.013 | 51,870 | 137 |
 
 The [ARM service](README.md#start-at-power-on) uses the existing overlay,
 RAM driver, display and virtio backends. Install the matching SMP kernel
