@@ -62,6 +62,7 @@ static int suspend_seconds;
 static int power_logging;
 static int display_blanked;
 static int buttons_grabbed;
+static int hardware_keyboard;	/* the soft keyboard is not drawn or tapped */
 static int buttons_held;
 static long idle_since;
 
@@ -105,7 +106,7 @@ static void write_rows(unsigned int first, unsigned int count)
 	static uint8_t message[sizeof(struct panel_message) + LCD_BYTES];
 	struct panel_message *header = (void *)message;
 
-	if (!count || first >= LCD_HEIGHT || away)
+	if (!count || first >= LCD_HEIGHT || away || hardware_keyboard)
 		return;
 	if (count > LCD_HEIGHT - first)
 		count = LCD_HEIGHT - first;
@@ -209,10 +210,23 @@ fail:
 }
 
 
+/* Whether the keys of a device include the letters: Q stands for them. */
+static int has_letter_keys(int fd)
+{
+	unsigned long keys[KEY_Q / (8 * sizeof(unsigned long)) + 1] = { 0 };
+
+	return ioctl(fd, EVIOCGBIT(EV_KEY, sizeof(keys)), keys) >= 0 &&
+		((keys[KEY_Q / (8 * sizeof(keys[0]))] >>
+		  (KEY_Q % (8 * sizeof(keys[0])))) & 1);
+}
+
 /*
  * Sort the event nodes: the one with absolute axes is the touchscreen, and
  * anything else with keys, other than this program's own keyboard, is
- * buttons, which keep the machine awake and may be the power switch.
+ * buttons, which keep the machine awake and may be the power switch. A
+ * device with letter keys among them is a keyboard, the laptop keyboard of
+ * a OneChipBook-12: the soft keyboard is then neither drawn nor tapped, and
+ * wr-console puts text on those rows.
  */
 static void open_input_devices(void)
 {
@@ -240,6 +254,8 @@ static void open_input_devices(void)
 		} else if ((evbits & (1ul << EV_KEY)) &&
 			   button_count < MAX_BUTTONS) {
 			button_fds[button_count++] = fd;
+			if (has_letter_keys(fd))
+				hardware_keyboard = 1;
 		} else {
 			close(fd);
 		}
@@ -515,6 +531,8 @@ static void touch_events(void)
 	set_display_blank(0);
 	/* The touch that wakes the panel must not also type. */
 	if (was_blanked)
+		return;
+	if (hardware_keyboard)
 		return;
 	if (!touch_reported) {
 		log_text("C33 input: soft keyboard received evdev touch events\n");

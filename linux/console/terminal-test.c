@@ -87,21 +87,21 @@ static void test_glyph_painter(void)
 
 static void test_scroll_rows(void)
 {
-	static struct text_cell before[TEXT_ROWS][TEXT_COLUMNS];
-	static unsigned char before_attrs[TEXT_ROWS][TEXT_COLUMNS];
-	const unsigned int counts[] = { 1, 2, TEXT_ROWS, TEXT_ROWS + 1 };
+	static struct text_cell before[MAX_TEXT_ROWS][TEXT_COLUMNS];
+	static unsigned char before_attrs[MAX_TEXT_ROWS][TEXT_COLUMNS];
+	const unsigned int counts[] = { 1, 2, text_rows, text_rows + 1 };
 	char sequence[64];
 
 	for (unsigned int partial = 0; partial < 2; partial++) {
 		unsigned int top = partial ? 3 : 0;
-		unsigned int bottom = partial ? 9 : TEXT_ROWS - 1;
+		unsigned int bottom = partial ? 9 : text_rows - 1;
 
 		for (unsigned int down = 0; down < 2; down++) {
 			for (unsigned int n = 0; n < sizeof(counts) / sizeof(counts[0]); n++) {
 				unsigned int count = counts[n];
 
 				reset();
-				for (unsigned int row = 0; row < TEXT_ROWS; row++) {
+				for (unsigned int row = 0; row < text_rows; row++) {
 					snprintf(sequence, sizeof(sequence), "\033[%u;1H\033[%um%c",
 						 row + 1, row & 1 ? 7 : 0, 'A' + row);
 					feed(sequence);
@@ -114,7 +114,7 @@ static void test_scroll_rows(void)
 				feed(sequence);
 				if (count > bottom - top + 1)
 					count = bottom - top + 1;
-				for (unsigned int row = 0; row < TEXT_ROWS; row++) {
+				for (unsigned int row = 0; row < text_rows; row++) {
 					int source = row;
 
 					if (row >= top && row <= bottom)
@@ -186,18 +186,18 @@ int main(int argc, char **argv)
 
 	/* A full last column does not scroll until the next character. */
 	reset();
-	snprintf(sequence, sizeof(sequence), "\033[%d;1H", TEXT_ROWS);
+	snprintf(sequence, sizeof(sequence), "\033[%d;1H", text_rows);
 	feed(sequence);
 	for (i = 0; i < TEXT_COLUMNS; i++)
 		feed("x");
-	expect_cursor(TEXT_ROWS - 1, 39, "pending wrap");
-	expect(cells[TEXT_ROWS - 1][39].codepoint == 'x' &&
-	       cells[TEXT_ROWS - 2][0].codepoint == ' ', "no early scroll");
+	expect_cursor(text_rows - 1, 39, "pending wrap");
+	expect(cells[text_rows - 1][39].codepoint == 'x' &&
+	       cells[text_rows - 2][0].codepoint == ' ', "no early scroll");
 	feed("\r");
-	expect_cursor(TEXT_ROWS - 1, 0, "carriage return cancels the wrap");
-	snprintf(sequence, sizeof(sequence), "\033[%d;40Hyz", TEXT_ROWS);
+	expect_cursor(text_rows - 1, 0, "carriage return cancels the wrap");
+	snprintf(sequence, sizeof(sequence), "\033[%d;40Hyz", text_rows);
 	feed(sequence);
-	expect(cells[TEXT_ROWS - 2][39].codepoint == 'y' && cells[TEXT_ROWS - 1][0].codepoint == 'z',
+	expect(cells[text_rows - 2][39].codepoint == 'y' && cells[text_rows - 1][0].codepoint == 'z',
 	       "wrap scrolls on the next character");
 
 	reset();

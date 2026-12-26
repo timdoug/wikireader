@@ -29,8 +29,15 @@
 #include "wr-panel.h"
 
 #define TEXT_COLUMNS	40
-#define TEXT_ROWS	15
-#define TEXT_HEIGHT	(TEXT_ROWS * FONT_HEIGHT)
+/*
+ * The text covers the rows above the soft keyboard of wr-keyboard. On a
+ * board with a keyboard of keys, the OneChipBook-12, the text covers the
+ * whole panel.
+ */
+#define SHORT_TEXT_ROWS	(KEYBOARD_Y / FONT_HEIGHT)
+#define MAX_TEXT_ROWS	(LCD_HEIGHT / FONT_HEIGHT)
+#define TEXT_HEIGHT	(text_rows * FONT_HEIGHT)
+static unsigned int text_rows = SHORT_TEXT_ROWS;
 
 #define OUTPUT_BATCH_BYTES	256
 #define OUTPUT_QUIET_MS		8
@@ -62,12 +69,12 @@ struct text_cell {
 	uint32_t codepoint;
 	uint32_t marks[COMBINING_MARKS];
 };
-static struct text_cell cell_storage[TEXT_ROWS][TEXT_COLUMNS];
-static unsigned char attr_storage[TEXT_ROWS][TEXT_COLUMNS];
+static struct text_cell cell_storage[MAX_TEXT_ROWS][TEXT_COLUMNS];
+static unsigned char attr_storage[MAX_TEXT_ROWS][TEXT_COLUMNS];
 /* Scrolling rotates row pointers, keeping the Unicode cells and their marks
  * in place. Only the recycled rows need clearing. */
-static struct text_cell *cells[TEXT_ROWS];
-static unsigned char *attrs[TEXT_ROWS];
+static struct text_cell *cells[MAX_TEXT_ROWS];
+static unsigned char *attrs[MAX_TEXT_ROWS];
 static uint32_t utf8_value;
 static unsigned int utf8_remaining;
 static unsigned char utf8_lower = 0x80, utf8_upper = 0xbf;
@@ -80,7 +87,7 @@ static unsigned int cursor_y;
 static int wrap_pending;
 static unsigned char rendition;
 static unsigned int scroll_top;
-static unsigned int scroll_bottom = TEXT_ROWS - 1;
+static unsigned int scroll_bottom = SHORT_TEXT_ROWS - 1;
 static unsigned int saved_x;
 static unsigned int saved_y;
 static unsigned char saved_rendition;
@@ -93,7 +100,7 @@ static unsigned int parameters[MAX_PARAMETERS];
 static unsigned int parameter_count;
 static int private_mode;
 static int terminal_fd = -1;	/* the PTY master, for replies */
-static unsigned int dirty_text_first = TEXT_ROWS;
+static unsigned int dirty_text_first = MAX_TEXT_ROWS;
 static unsigned int dirty_text_last;
 static struct wr_drm drm;
 static int panel_listen = -1;	/* the socket wr-keyboard connects to */
@@ -123,6 +130,8 @@ static unsigned int keyboard_count;
 static int inotify_fd = -1;
 static int shift_down;
 static int control_down;
+static int alt_down;
+static int caps_lock;
 static int keyboard_reported;
 static int button_reported;
 static unsigned int scrolls_pending;
@@ -192,7 +201,7 @@ static void write_rows(unsigned int first, unsigned int count)
 
 static void mark_text_row(unsigned int row)
 {
-	if (row >= TEXT_ROWS)
+	if (row >= text_rows)
 		return;
 	if (row < dirty_text_first)
 		dirty_text_first = row;
@@ -203,7 +212,7 @@ static void mark_text_row(unsigned int row)
 static void mark_all_text(void)
 {
 	dirty_text_first = 0;
-	dirty_text_last = TEXT_ROWS - 1;
+	dirty_text_last = text_rows - 1;
 }
 
 /* Both BusyBox and the terminal use musl's width tables in a UTF-8 locale. */
@@ -271,10 +280,10 @@ static void flush_text(void)
 	unsigned int first = dirty_text_first;
 	unsigned int last = dirty_text_last;
 
-	if (first >= TEXT_ROWS)
+	if (first >= text_rows)
 		return;
 	write_rows(first * FONT_HEIGHT, (last - first + 1) * FONT_HEIGHT);
-	dirty_text_first = TEXT_ROWS;
+	dirty_text_first = MAX_TEXT_ROWS;
 	dirty_text_last = 0;
 	if (scrolls_pending) {
 		if (burst_painted)
@@ -286,9 +295,9 @@ static void flush_text(void)
 
 static void flush_display(void)
 {
-	draw_text_rows(0, TEXT_ROWS - 1);
+	draw_text_rows(0, text_rows - 1);
 	write_rows(0, TEXT_HEIGHT);
-	dirty_text_first = TEXT_ROWS;
+	dirty_text_first = MAX_TEXT_ROWS;
 	dirty_text_last = 0;
 }
 
@@ -342,8 +351,8 @@ static void blank_cells(unsigned int row, unsigned int first,
 static void rotate_text_rows(unsigned int top, unsigned int bottom,
 			     unsigned int count)
 {
-	struct text_cell *saved_cells[TEXT_ROWS];
-	unsigned char *saved_attrs[TEXT_ROWS];
+	struct text_cell *saved_cells[MAX_TEXT_ROWS];
+	unsigned char *saved_attrs[MAX_TEXT_ROWS];
 	unsigned int rows = bottom - top + 1;
 
 	if (!count || count == rows)
@@ -405,7 +414,7 @@ static void terminal_index(void)
 {
 	if (cursor_y == scroll_bottom)
 		scroll_region_up(scroll_top, scroll_bottom, 1);
-	else if (cursor_y < TEXT_ROWS - 1)
+	else if (cursor_y < text_rows - 1)
 		cursor_y++;
 }
 
@@ -454,14 +463,14 @@ static void erase_in_display(unsigned int mode)
 
 	if (mode == 0) {
 		erase_in_line(cursor_y, cursor_x, TEXT_COLUMNS - 1);
-		for (row = cursor_y + 1; row < TEXT_ROWS; row++)
+		for (row = cursor_y + 1; row < text_rows; row++)
 			erase_in_line(row, 0, TEXT_COLUMNS - 1);
 	} else if (mode == 1) {
 		for (row = 0; row < cursor_y; row++)
 			erase_in_line(row, 0, TEXT_COLUMNS - 1);
 		erase_in_line(cursor_y, 0, cursor_x);
 	} else if (mode == 2 || mode == 3) {
-		for (row = 0; row < TEXT_ROWS; row++)
+		for (row = 0; row < text_rows; row++)
 			blank_cells(row, 0, TEXT_COLUMNS);
 		clear_rows(0, TEXT_HEIGHT);
 		mark_all_text();
@@ -502,8 +511,8 @@ static void move_cursor(int row, int column)
 {
 	if (row < 0)
 		row = 0;
-	if (row >= TEXT_ROWS)
-		row = TEXT_ROWS - 1;
+	if (row >= (int)text_rows)
+		row = text_rows - 1;
 	if (column < 0)
 		column = 0;
 	if (column >= TEXT_COLUMNS)
@@ -601,9 +610,9 @@ static void control_sequence(unsigned char final)
 		scroll_region_down(scroll_top, scroll_bottom, n);
 		break;
 	case 'r':
-		i = parameter(1, TEXT_ROWS);
-		if (i > TEXT_ROWS)
-			i = TEXT_ROWS;
+		i = parameter(1, text_rows);
+		if (i > text_rows)
+			i = text_rows;
 		if (parameter(0, 1) < i) {
 			scroll_top = parameter(0, 1) - 1;
 			scroll_bottom = i - 1;
@@ -726,13 +735,13 @@ static void terminal_put(uint32_t codepoint)
 
 static void terminal_reset(void)
 {
-	for (unsigned int row = 0; row < TEXT_ROWS; row++) {
+	for (unsigned int row = 0; row < MAX_TEXT_ROWS; row++) {
 		cells[row] = cell_storage[row];
 		attrs[row] = attr_storage[row];
 	}
 	rendition = 0;
 	scroll_top = 0;
-	scroll_bottom = TEXT_ROWS - 1;
+	scroll_bottom = text_rows - 1;
 	cursor_visible = 1;
 	utf8_remaining = 0;
 	cp437_mode = g1_selected = 0;
@@ -953,7 +962,23 @@ static void consume_terminal_output(int master_fd)
 static size_t key_bytes(unsigned int code, int shift, int control,
 			unsigned char out[4])
 {
+	static const unsigned short editing[] = {
+		KEY_HOME, KEY_INSERT, KEY_DELETE, KEY_END, KEY_PAGEUP,
+		KEY_PAGEDOWN,
+	};
+	unsigned int i;
 	int character;
+
+	/* TERM=linux: ESC [ 1 ~ for Home to ESC [ 6 ~ for Page Down. */
+	for (i = 0; i < sizeof(editing) / sizeof(editing[0]); i++) {
+		if (code != editing[i])
+			continue;
+		out[0] = 0x1b;
+		out[1] = '[';
+		out[2] = '1' + i;
+		out[3] = '~';
+		return 4;
+	}
 
 	switch (code) {
 	case KEY_ENTER:
@@ -997,16 +1022,67 @@ static size_t key_bytes(unsigned int code, int shift, int control,
 	}
 }
 
+/* Alt sends the key after an escape, the meta prefix of a terminal. */
 static int deliver_key(int master_fd, unsigned int code, int shift,
-		       int control)
+		       int control, int alt)
 {
-	unsigned char output[4];
-	size_t length = key_bytes(code, shift, control, output);
+	unsigned char output[5] = { 0x1b };
+	size_t length = key_bytes(code, shift, control, output + 1);
 
 	if (!length)
 		return 0;
 	burst_painted = 0;
-	return write(master_fd, output, length) == (ssize_t)length;
+	if (alt)
+		return write(master_fd, output, length + 1) ==
+			(ssize_t)length + 1;
+	return write(master_fd, output + 1, length) == (ssize_t)length;
+}
+
+static void set_window_size(int fd)
+{
+	struct winsize size = {
+		.ws_row = text_rows,
+		.ws_col = TEXT_COLUMNS,
+		.ws_xpixel = LCD_WIDTH,
+		.ws_ypixel = TEXT_HEIGHT,
+	};
+
+	ioctl(fd, TIOCSWINSZ, &size);
+}
+
+/*
+ * A keyboard with letter keys that is a device and not the uinput keyboard
+ * of wr-keyboard: the laptop keyboard of a OneChipBook-12. The soft
+ * keyboard is not drawn with one present (wr-keyboard.c), and the text
+ * covers those rows of the panel.
+ */
+static int is_hardware_keyboard(int fd)
+{
+	unsigned long keys[KEY_Q / (8 * sizeof(unsigned long)) + 1] = { 0 };
+	struct input_id id;
+
+	return ioctl(fd, EVIOCGID, &id) == 0 && id.bustype != BUS_VIRTUAL &&
+		ioctl(fd, EVIOCGBIT(EV_KEY, sizeof(keys)), keys) >= 0 &&
+		((keys[KEY_Q / (8 * sizeof(keys[0]))] >>
+		  (KEY_Q % (8 * sizeof(keys[0])))) & 1);
+}
+
+static void use_whole_panel(void)
+{
+	if (text_rows == MAX_TEXT_ROWS)
+		return;
+	if (scroll_top == 0 && scroll_bottom == text_rows - 1)
+		scroll_bottom = MAX_TEXT_ROWS - 1;
+	text_rows = MAX_TEXT_ROWS;
+	log_text("C33 console: a keyboard is present, text on the whole panel\n");
+	/* Before the shell starts, the PTY is opened at this size. */
+	if (terminal_fd < 0)
+		return;
+	set_window_size(terminal_fd);
+	hide_cursor();
+	flush_display();
+	show_cursor();
+	flush_text();
 }
 
 /* Open event node N if it is a keyboard: keys and no absolute axes. */
@@ -1033,6 +1109,8 @@ static void add_keyboard(unsigned int n)
 	}
 	keyboard_numbers[keyboard_count] = n;
 	keyboard_fds[keyboard_count++] = fd;
+	if (is_hardware_keyboard(fd))
+		use_whole_panel();
 }
 
 static void scan_keyboards(void)
@@ -1066,6 +1144,8 @@ static int keyboard_event(int master_fd, const struct input_event *event)
 {
 	const char *button;
 	char line[64];
+	int character;
+	int shift;
 
 	if (event->type != EV_KEY)
 		return 0;
@@ -1078,11 +1158,23 @@ static int keyboard_event(int master_fd, const struct input_event *event)
 	case KEY_RIGHTCTRL:
 		control_down = event->value != 0;
 		return 0;
+	case KEY_LEFTALT:
+	case KEY_RIGHTALT:
+		alt_down = event->value != 0;
+		return 0;
+	case KEY_CAPSLOCK:
+		if (event->value == 1)
+			caps_lock = !caps_lock;
+		return 0;
 	default:
 		break;
 	}
 	if (!event->value)
 		return 0;
+	shift = shift_down;
+	character = character_for_key(event->code, 0);
+	if (caps_lock && character >= 'a' && character <= 'z')
+		shift = !shift;
 	button = button_name(event->code);
 	if (button && !button_reported) {
 		snprintf(line, sizeof(line), "C33 input: front button %s\n",
@@ -1090,7 +1182,8 @@ static int keyboard_event(int master_fd, const struct input_event *event)
 		log_text(line);
 		button_reported = 1;
 	}
-	if (!deliver_key(master_fd, event->code, shift_down, control_down))
+	if (!deliver_key(master_fd, event->code, shift, control_down,
+			 alt_down))
 		return 0;
 	if (!keyboard_reported) {
 		log_text("C33 input: keyboards feed the PTY through evdev\n");
@@ -1106,12 +1199,6 @@ static int open_pty(int *slave_fd)
 	unsigned int number;
 	unsigned int count = 0;
 	unsigned int i;
-	struct winsize size = {
-		.ws_row = TEXT_ROWS,
-		.ws_col = TEXT_COLUMNS,
-		.ws_xpixel = LCD_WIDTH,
-		.ws_ypixel = TEXT_HEIGHT,
-	};
 	int master;
 	int unlock = 0;
 
@@ -1135,7 +1222,7 @@ static int open_pty(int *slave_fd)
 		close(master);
 		return -1;
 	}
-	ioctl(*slave_fd, TIOCSWINSZ, &size);
+	set_window_size(*slave_fd);
 	struct termios tty;
 	if (tcgetattr(*slave_fd, &tty) == 0) {
 		tty.c_iflag |= IUTF8;
@@ -1261,6 +1348,9 @@ static void panel_message(void)
 		return;
 	switch (header->type) {
 	case PANEL_ROWS:
+		/* The text has the rows of the soft keyboard. */
+		if (text_rows != SHORT_TEXT_ROWS)
+			return;
 		if (header->first + header->count > LCD_HEIGHT ||
 		    (size_t)length != sizeof(*header) +
 		    (size_t)header->count * LCD_STRIDE)

@@ -8,7 +8,9 @@
 # no CLIENT the session is /etc/X11/session where the image has one, the
 # color desktop of the KV260 system (board/kv260/overlay). Elsewhere it is
 # twm, xeyes, glxgears where it is installed, and an interactive xterm with
-# the on-screen keyboard below it, typing into it; twm's Exit ends it.
+# the on-screen keyboard below it, typing into it; twm's Exit ends it. On a
+# OneChipBook-12 the keys come from the laptop keyboard, and the xterm
+# covers the rows of the on-screen keyboard as well.
 
 # Split at --: what follows goes to the server, what precedes is the client.
 server=
@@ -24,12 +26,6 @@ for arg; do
 	fi
 done
 [ $# -gt 0 ] || [ ! -x /etc/X11/session ] || set -- /etc/X11/session
-[ $# -gt 0 ] ||
-	set -- sh -c 'xeyes -geometry 64x48+172+0 &
-		WR_XTERM_KEYBOARD=1 xterm -fn 5x8 -geometry 32x12+0+0 -T sh &
-		[ -x /usr/bin/glxgears ] &&
-			nice -n 19 glxgears -geometry 80x64+150+44 &
-		exec twm -f /usr/share/X11/twm/wikireader.twmrc'
 # Builtins only: every exec, and every $(...), costs a tenth of a second.
 for n in 0 1 2 3 4 5 6 7; do
 	# The error redirection goes first: hush applies them in order.
@@ -38,8 +34,20 @@ for n in 0 1 2 3 4 5 6 7; do
 	"WikiReader touchscreen"|"C33 virtio mouse"|"C33 virtio tablet")
 		pointer=/dev/input/event$n ;;
 	"WikiReader buttons"|"C33 virtio keyboard") keyboard=/dev/input/event$n ;;
+	"AT "*" keyboard") keys=/dev/input/event$n ;;
 	esac
 done
+if [ -n "$keys" ]; then
+	xterm='xterm -fn 5x8 -geometry 32x22+0+0 -T sh'
+else
+	xterm='WR_XTERM_KEYBOARD=1 xterm -fn 5x8 -geometry 32x12+0+0 -T sh'
+fi
+[ $# -gt 0 ] ||
+	set -- sh -c "xeyes -geometry 64x48+172+0 &
+		$xterm &
+		[ -x /usr/bin/glxgears ] &&
+			nice -n 19 glxgears -geometry 80x64+150+44 &
+		exec twm -f /usr/share/X11/twm/wikireader.twmrc"
 # The panel's controller shows one bit a pixel; other displays, such as
 # simpledrm's framebuffer, run at the default depth of the DRM driver.
 depth=
@@ -81,7 +89,8 @@ slice=100
 	echo '	Device "display"'
 	[ -n "$depth" ] && echo "	DefaultDepth $depth"
 	echo 'EndSection'
-	for d in ${pointer:+pointer:$pointer} ${keyboard:+keyboard:$keyboard}; do
+	for d in ${pointer:+pointer:$pointer} ${keyboard:+keyboard:$keyboard} \
+		 ${keys:+keys:$keys}; do
 		echo 'Section "InputDevice"'
 		echo "	Identifier \"${d%%:*}\""
 		echo '	Driver "libinput"'
@@ -93,6 +102,7 @@ slice=100
 	echo '	Screen "screen"'
 	[ -n "$pointer" ] && echo '	InputDevice "pointer" "CorePointer"'
 	[ -n "$keyboard" ] && echo '	InputDevice "keyboard" "CoreKeyboard"'
+	[ -n "$keys" ] && echo '	InputDevice "keys" "SendCoreEvents"'
 	echo 'EndSection'
 } > /tmp/xorg.conf
 Xorg :0 -config /tmp/xorg.conf -logfile /tmp/Xorg.0.log -noreset -retro \

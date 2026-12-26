@@ -162,6 +162,15 @@ touch-to-shell latency the boot test bounds. BusyBox init respawns either
 program if it exits; the
 independent `ttyEP0` recovery shell remains available throughout.
 
+On the OneChipBook-12 (board revision 14) the PS/2 keyboard is an evdev
+node too: `setup_arch()` enables the `altr,ps2-1.0` node of the device
+tree, which is disabled on every other revision, and `altera_ps2` with
+`atkbd` drive it. When the console opens a node with letter keys that is
+not a `uinput` device, the terminal grows from 15 rows to the 26 that
+cover the panel and sets the window size of the PTY, and `wr-keyboard`
+draws nothing. `startx` then gives Xorg the AT keyboard as a second input
+device and opens a 32-column, 22-row xterm without the on-screen keyboard.
+
 Suspend-to-idle works: `wr.suspend=<seconds>` on the launcher's line makes the
 keyboard freeze the machine once nothing has touched it for that long, and the
 next touch resumes it, and lights the panel itself on the way out: the kernel
