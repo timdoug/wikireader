@@ -299,14 +299,14 @@ don't establish the maximum clock or actual display latency.
 
 The [SMP machine](SMP.md) runs one Linux kernel across four cores.
 These Verilator runs used the same BusyBox, libc, Dillo and compressed
-input on 256 MiB guests. The single-core design ran a uniprocessor
-kernel. Both quad configurations ran the same SMP kernel. The two
-workloads use different amounts of work, so compare times down each
-column.
+input on 256 MiB guests. The first row uses the uniprocessor kernel.
+All the other rows use the same SMP kernel. The two workloads use
+different amounts of work, so compare times down each column.
 
 | Machine | Four concurrent gunzips | Sequential shell mix | `dillo --version` in the mix |
 | --- | ---: | ---: | ---: |
-| One core at 165 MHz | 102.54 ms | 201.28 ms | 96.33 ms |
+| One core at 165 MHz, UP kernel | 102.54 ms | 201.28 ms | 96.33 ms |
+| One core at 165 MHz, SMP kernel | 107.03 ms | 221.03 ms | 107.44 ms |
 | Four cores at 120 MHz | 71.30 ms | 333.76 ms | 184.94 ms |
 | Four cores at 130 MHz | 59.79 ms | 306.76 ms | 169.89 ms |
 
@@ -315,7 +315,10 @@ cores retired 5.12, 5.21, 5.10 and 4.90 million instruction words in
 that interval. The 165 MHz single core took 16,919,232 clocks, so
 **the quad delivered 1.71× the throughput** at its lower clock. The
 sequential shell mix took 39,878,503 clocks on the quad and 33,211,814
-on the single core. The slower clock compounds the extra cycles there.
+on the single core with its UP kernel. With the SMP kernel on both
+machines, the quad ran the parallel jobs 1.79× as fast and took 39%
+longer on the sequential mix. The slower clock compounds the extra
+cycles there.
 The Dillo command measures startup and library loading. It doesn't
 paint a page.
 
@@ -323,6 +326,28 @@ To measure scaling alone, [limit the number of CPUs Linux brings
 online](SMP.md#measuring-throughput) while leaving the hardware and
 kernel unchanged. The four-job speedup from one to four online CPUs
 was 2.36× on the 120 MHz quad.
+
+### Comparison with the 190 MHz desktop
+
+The first row uses the [deployed desktop's](OVERVIEW.md) 190 MHz RTL,
+rebuilt from `6a0e8271`, the 1080p kernel and the clean FR8 disk. These
+times come from Verilator. All four boots used the same command script,
+input and guest memory size as above. Each step changes one part of
+the system.
+
+| Machine | Kernel | BusyBox and libc | Four gunzips | Sequential mix | `dillo --version` |
+| --- | --- | --- | ---: | ---: | ---: |
+| Single at 190 MHz | UP | FR8 | 218.59 ms | 321.23 ms | 133.87 ms |
+| Single at 190 MHz | SMP | FR8 | 219.09 ms | 332.14 ms | 137.79 ms |
+| Quad at 130 MHz | SMP | FR8 | 87.41 ms | 382.31 ms | 186.59 ms |
+| Quad at 130 MHz | SMP | Updated | 59.79 ms | 306.76 ms | 169.89 ms |
+
+With the kernel and disk held fixed, the quad ran the parallel jobs
+**2.51× as fast** as the 190 MHz design. The two runs retired 36.63
+and 36.68 million instruction words respectively. The sequential mix
+took 15% longer on the quad. Updating BusyBox and libc on the quad
+improved four-job throughput another 1.46×. The full 3.66× gain
+includes the software changes and earlier improvements to the core.
 
 ### Image decoding and memory copies on four CPUs
 
