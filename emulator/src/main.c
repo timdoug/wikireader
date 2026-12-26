@@ -816,6 +816,9 @@ int main(int argc, char **argv)
 
 	struct port port;
 	port_attach(&mem, &port, &itc);
+	/* The OneChipBook-12 keyboard port: -K types on it when it is there. */
+	struct ps2 ps2;
+	bool has_ps2 = ps2_attach(&mem, &ps2, &itc);
 
 	struct sdramc sdramc, sdramc_at_open, sdramc_at_close;
 	if (cachesim_init())
@@ -1118,7 +1121,18 @@ int main(int argc, char **argv)
 		    cpu.cycles >= type_at && type_text[type_idx]) {
 			unsigned long due = type_at + type_idx * type_gap +
 					    (type_phase ? type_gap / 2 : 0);
-			if (cpu.cycles >= due) {
+			if (cpu.cycles >= due && has_ps2) {
+				size_t length = ps2_key(&ps2, type_text + type_idx,
+							type_phase == 0);
+				fprintf(stderr, "  [key %.*s %s, MCLK %llu]\n",
+					(int)(length ? length : 1), type_text + type_idx,
+					type_phase == 0 ? "down" : "up",
+					(unsigned long long)cpu.clk);
+				if (++type_phase == 2) {
+					type_phase = 0;
+					type_idx += length ? length : 1;
+				}
+			} else if (cpu.cycles >= due) {
 				int kx, ky;
 				if (touch_key_pos(type_text[type_idx], &kx, &ky)) {
 					touch_post(&touch, &cpu, kx, ky,

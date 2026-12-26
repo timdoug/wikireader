@@ -499,7 +499,7 @@ data.
 | `-e FILE` | Attach serial FLASH and use the hardware boot path. |
 | `-n N` | Stop after `N` target cycles/instructions; the GUI defaults to unlimited. |
 | `-s` | Trace grifo syscalls with call sites and return values. |
-| `-K cycle,TEXT` | Type text on the on-screen keyboard: the reader's (wiki.app, zim.app), or with `--keyboard linux` the Linux console's. |
+| `-K cycle,TEXT` | Type text on the on-screen keyboard: the reader's (wiki.app, zim.app), or with `--keyboard linux` the Linux console's. With `WREMU_BOARD_REV=14` the text is typed on the PS/2 keyboard instead (below). |
 | `--type-after L1\|L2` | Count `-K`'s cycle from when the console has printed each of these lines, in any order, so typing starts at the guest's ready lines. Each matches the end of a line, since a shell prompt printed without a newline can share the line with another process's message. |
 | `-T x,y,cycle` | Tap a pixel; repeatable, up to 256. |
 | `-G x,y0,y1,cycle` | Drag vertically; repeatable, up to 256. |
@@ -528,6 +528,20 @@ for testing without modifying the guest. `WREMU_HOLD_MS=N` changes how long
 scripted taps and presses are held before release (default 33 ms), and
 `WREMU_BUTTON_HOLD_MS=N` overrides it for `-N` button presses alone, for a
 guest that polls its buttons.
+
+`WREMU_BOARD_REV=N` sets the board revision that the port A straps report
+(default 7, a 32 MB WikiReader). Revision 14 is the OneChipBook-12: the
+PS/2 keyboard port of that board is mapped at `0x301E00`
+(`rtl/boards/onechipbook12/README.md` has the registers), and `-K` presses
+and releases keys on it as scan code set 2 bytes. TEXT then holds
+characters, with Shift held for an uppercase letter and `\n` for Enter, and
+the names `{up}`, `{down}`, `{left}`, `{right}`, `{enter}`, `{esc}`,
+`{tab}`, `{bksp}`, `{pgup}`, `{pgdn}`, `{home}`, `{end}` and `{f5}`. Each
+character of TEXT takes 100 ms, the characters of a name included: a key
+is pressed at the start of that time and released 50 ms later, and a
+character outside the key table is a pause.
+The keys that the FPGA handles on the board (F1 to F4 and the pointer) are
+`-N` and `-T` here.
 
 The window has its own input path (SDL events, wall-clock timers, a power-on
 reset when the device is switched on), so a bug seen only with the mouse may

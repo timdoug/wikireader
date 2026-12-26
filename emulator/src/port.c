@@ -319,3 +319,126 @@ void port_watch_eeprom(struct port *p, struct eeprom *e)
 {
 	p->eeprom = e;
 }
+
+/* --- OneChipBook-12 PS/2 keyboard port ---------------------------------- */
+
+/* Sets the flag of port input 0 at the start of a request: the enable with
+   a byte waiting. Called after every change of either. */
+static void ps2_poll(struct ps2 *k)
+{
+	bool request = k->enable && k->count;
+
+	if (request && !k->requested)
+		itc_set_flag(k->itc, 16);
+	k->requested = request;
+}
+
+static void ps2_answer(struct ps2 *k, uint8_t command)
+{
+	/* The port answers commands itself: an ACK for each byte, then the
+	   ID of a scan code set 2 keyboard or a passed self-test. */
+	switch (command) {
+	case 0xf2: ps2_byte(k, 0xfa); ps2_byte(k, 0xab); ps2_byte(k, 0x83); break;
+	case 0xff: ps2_byte(k, 0xfa); ps2_byte(k, 0xaa); break;
+	case 0xee: ps2_byte(k, 0xee); break;
+	default:   ps2_byte(k, 0xfa); break;
+	}
+}
+
+static bool ps2_mmio(void *ctx, uint32_t off, unsigned size, uint32_t *val,
+		     bool is_write)
+{
+	struct ps2 *k = ctx;
+	bool control = off >= PS2_BASE + 4;
+
+	(void)size;
+	if (is_write) {
+		if (control)
+			k->enable = *val & 1;
+		else
+			ps2_answer(k, (uint8_t)*val);
+	} else if (control) {
+		*val = (k->enable && k->count ? 0x100u : 0) | k->enable;
+	} else {
+		*val = (uint32_t)k->count << 16 | (k->count ? 0x8000u : 0) |
+		       k->queue[k->head];
+		if (k->count) {
+			k->head = (k->head + 1) % PS2_DEPTH;
+			k->count--;
+		}
+	}
+	ps2_poll(k);
+	return true;
+}
+
+bool ps2_attach(struct mem *m, struct ps2 *k, struct itc *itc)
+{
+	const char *rev = getenv("WREMU_BOARD_REV");
+
+	*k = (struct ps2){ .itc = itc };
+	if (!rev || strtoul(rev, NULL, 0) != 14)
+		return false;
+	mem_add_mmio(m, "ps2", PS2_BASE, PS2_LEN, ps2_mmio, k);
+	return true;
+}
+
+void ps2_byte(struct ps2 *k, uint8_t byte)
+{
+	if (k->count < PS2_DEPTH)
+		k->queue[(k->head + k->count++) % PS2_DEPTH] = byte;
+	ps2_poll(k);
+}
+
+
+size_t ps2_key(struct ps2 *k, const char *text, bool down)
+{
+	static const struct { const char *name; unsigned code; } named[] = {
+		{"{up}", 0x175}, {"{down}", 0x172}, {"{left}", 0x16b},
+		{"{right}", 0x174}, {"{enter}", 0x5a}, {"{esc}", 0x76},
+		{"{tab}", 0x0d}, {"{bksp}", 0x66}, {"{pgup}", 0x17d},
+		{"{pgdn}", 0x17a}, {"{home}", 0x16c}, {"{end}", 0x169},
+		{"{f5}", 0x03},
+	};
+	static const char plain[] =
+		"abcdefghijklmnopqrstuvwxyz1234567890 -=[];',./\n";
+	static const uint8_t codes[] = {
+		0x1c, 0x32, 0x21, 0x23, 0x24, 0x2b, 0x34, 0x33, 0x43, 0x3b,
+		0x42, 0x4b, 0x3a, 0x31, 0x44, 0x4d, 0x15, 0x2d, 0x1b, 0x2c,
+		0x3c, 0x2a, 0x1d, 0x22, 0x35, 0x1a,
+		0x16, 0x1e, 0x26, 0x25, 0x2e, 0x36, 0x3d, 0x3e, 0x46, 0x45,
+		0x29, 0x4e, 0x55, 0x54, 0x5b, 0x4c, 0x52, 0x41, 0x49, 0x4a,
+		0x5a,
+	};
+	unsigned code = 0;
+	size_t length = 1;
+
+	if (text[0] == '{') {
+		for (size_t i = 0; i < sizeof named / sizeof named[0]; i++)
+			if (!strncmp(text, named[i].name, strlen(named[i].name))) {
+				code = named[i].code;
+				length = strlen(named[i].name);
+			}
+	} else if (text[0]) {
+		bool shift = text[0] >= 'A' && text[0] <= 'Z';
+		const char *p = strchr(plain, shift ? text[0] - 'A' + 'a' : text[0]);
+		if (p)
+			code = codes[p - plain] | (shift ? 0x200 : 0);
+	}
+	if (!code)
+		return 0;
+	/* All the bytes of a press or a release enter the queue at once, at
+	   most the four that fit: Shift goes down before a shifted key and up after
+	   the release of that key. */
+	if ((code & 0x200) && down)
+		ps2_byte(k, 0x12);
+	if (code & 0x100)
+		ps2_byte(k, 0xe0);
+	if (!down)
+		ps2_byte(k, 0xf0);
+	ps2_byte(k, (uint8_t)code);
+	if ((code & 0x200) && !down) {
+		ps2_byte(k, 0xf0);
+		ps2_byte(k, 0x12);
+	}
+	return length;
+}
