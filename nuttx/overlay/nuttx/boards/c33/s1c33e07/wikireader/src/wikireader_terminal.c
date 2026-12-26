@@ -42,6 +42,8 @@
 #include <termios.h>
 #include <unistd.h>
 #include <nuttx/atomic.h>
+#include <nuttx/input/kbd_codec.h>
+#include <nuttx/input/keyboard.h>
 #include <nuttx/input/touchscreen.h>
 #include <nuttx/kthread.h>
 #include <nuttx/nx/nx.h>
@@ -95,6 +97,13 @@ static const char *g_stage = "console";
 static int g_master;
 static int g_termfd;
 static int g_touchfd;
+
+/* The keyboard of a OneChipBook-12 (wikireader_keyboard.c), or -1 on a
+ * board without one. With it the terminal fills the panel, and the touch
+ * keyboard is neither drawn nor tapped.
+ */
+
+static int g_keysfd = -1;
 static int g_serialin;
 static int g_serialout;
 
@@ -527,6 +536,11 @@ static void wr_touch(const struct touch_point_s *point)
             wr_hitkey(point->x, point->y) : -1;
   int previous;
 
+  if (g_keysfd >= 0)
+    {
+      return;
+    }
+
   pthread_mutex_lock(&g_keylock);
   previous = g_active;
   if ((point->flags & TOUCH_DOWN) != 0)
@@ -571,9 +585,71 @@ static void wr_touch(const struct touch_point_s *point)
   pthread_mutex_unlock(&g_keylock);
 }
 
+/* A key of the keyboard as the bytes that the touch keyboard and a serial
+ * terminal send.
+ */
+
+static void wr_keyevent(const struct keyboard_event_s *event)
+{
+  const char *sequence = NULL;
+  char ch = event->code;
+
+  if (event->type == KEYBOARD_PRESS)
+    {
+      wr_input(&ch, 1);
+      return;
+    }
+
+  if (event->type != KEYBOARD_SPECPRESS)
+    {
+      return;
+    }
+
+  switch (event->code)
+    {
+      case KEYCODE_UP:
+        sequence = "\033[A";
+        break;
+
+      case KEYCODE_DOWN:
+        sequence = "\033[B";
+        break;
+
+      case KEYCODE_RIGHT:
+        sequence = "\033[C";
+        break;
+
+      case KEYCODE_LEFT:
+        sequence = "\033[D";
+        break;
+
+      case KEYCODE_HOME:
+        sequence = "\033[H";
+        break;
+
+      case KEYCODE_END:
+        sequence = "\033[F";
+        break;
+
+      case KEYCODE_FWDDEL:
+        sequence = "\033[3~";
+        break;
+
+      default:
+        break;
+    }
+
+  if (sequence != NULL)
+    {
+      wr_input(sequence, strlen(sequence));
+    }
+}
+
 static void *wr_bridge(void *arg)
 {
-  struct pollfd fds[3];
+  struct pollfd fds[4];
+  struct keyboard_event_s key;
+  int nfds = g_keysfd >= 0 ? 4 : 3;
   struct touch_sample_s sample;
   char buffer[128];
   ssize_t n;
@@ -585,9 +661,12 @@ static void *wr_bridge(void *arg)
   fds[1].events = POLLIN;
   fds[2].fd = g_serialin;
   fds[2].events = POLLIN;
+  fds[3].fd = g_keysfd;
+  fds[3].events = POLLIN;
+  fds[3].revents = 0;
   for (; ; )
     {
-      ret = poll(fds, 3, -1);
+      ret = poll(fds, nfds, -1);
       if (ret < 0)
         {
           if (errno == EINTR)
@@ -631,6 +710,14 @@ static void *wr_bridge(void *arg)
                 {
                   wr_input(&buffer[i], 1);
                 }
+            }
+        }
+
+      if ((fds[3].revents & POLLIN) != 0)
+        {
+          while (read(g_keysfd, &key, sizeof(key)) == sizeof(key))
+            {
+              wr_keyevent(&key);
             }
         }
     }
@@ -718,9 +805,16 @@ static int wr_initialize(void)
     }
 
   g_stage = "NX windows";
+#ifdef CONFIG_WIKIREADER_KEYBOARD
+  g_keysfd = open("/dev/kbd0", O_RDONLY | O_NONBLOCK);
+#endif
+  if (g_keysfd >= 0)
+    {
+      term.wsize.h = WR_HEIGHT;
+    }
+
   g_termwnd = nx_openwindow(g_nx, 0, &g_callbacks, NULL);
-  g_keywnd = nx_openwindow(g_nx, 0, &g_callbacks, (void *)1);
-  if (g_termwnd == NULL || g_keywnd == NULL)
+  if (g_termwnd == NULL)
     {
       return -1;
     }
@@ -728,14 +822,25 @@ static int wr_initialize(void)
   pos.x = 0;
   pos.y = 0;
   size.w = WR_WIDTH;
-  size.h = WR_TERM_HEIGHT;
+  size.h = term.wsize.h;
   nx_setposition(g_termwnd, &pos);
   nx_setsize(g_termwnd, &size);
-  pos.y = WR_TERM_HEIGHT;
-  size.h = WR_HEIGHT - WR_TERM_HEIGHT;
-  nx_setposition(g_keywnd, &pos);
-  nx_setsize(g_keywnd, &size);
-  if (nx_synch(g_keywnd, &g_synched) < 0 || wr_wait(&g_synched) < 0)
+  if (g_keysfd < 0)
+    {
+      g_keywnd = nx_openwindow(g_nx, 0, &g_callbacks, (void *)1);
+      if (g_keywnd == NULL)
+        {
+          return -1;
+        }
+
+      pos.y = WR_TERM_HEIGHT;
+      size.h = WR_HEIGHT - WR_TERM_HEIGHT;
+      nx_setposition(g_keywnd, &pos);
+      nx_setsize(g_keywnd, &size);
+    }
+
+  if (nx_synch(g_keysfd < 0 ? g_keywnd : g_termwnd, &g_synched) < 0 ||
+      wr_wait(&g_synched) < 0)
     {
       return -1;
     }
@@ -810,9 +915,13 @@ static int wr_initialize(void)
     }
 
   g_stage = "bridge";
-  pthread_mutex_lock(&g_keylock);
-  wr_paintkeys(NULL);
-  pthread_mutex_unlock(&g_keylock);
+  if (g_keysfd < 0)
+    {
+      pthread_mutex_lock(&g_keylock);
+      wr_paintkeys(NULL);
+      pthread_mutex_unlock(&g_keylock);
+    }
+
   pthread_attr_init(&attr);
   pthread_attr_setstacksize(&attr, 8192);
   priority.sched_priority = 110;

@@ -14,6 +14,9 @@ endif
 ifeq ($(CONFIG_WIKIREADER_TOUCH),y)
 CSRCS += wikireader_touch.c
 endif
+ifeq ($(CONFIG_WIKIREADER_KEYBOARD),y)
+CSRCS += wikireader_keyboard.c
+endif
 ifeq ($(CONFIG_WIKIREADER_TERMINAL),y)
 CSRCS += wikireader_terminal.c
 endif

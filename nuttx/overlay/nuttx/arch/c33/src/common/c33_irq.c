@@ -79,6 +79,11 @@ static void c33_irq_mask(int irq, bool enable)
       reg = S1C33_REGBASE + 0x272 + channel / 2;
       bit = 1 << (2 + (channel % 2) * 4 + (irq - 30) % 4);
     }
+  else if (irq == C33_IRQ_PORT0)
+    {
+      reg = S1C33_INT_EP03;
+      bit = 1;
+    }
   else if (irq >= C33_IRQ_UART0ERR && irq <= C33_IRQ_UART0TX)
     {
       reg = S1C33_INT_ESIF01;

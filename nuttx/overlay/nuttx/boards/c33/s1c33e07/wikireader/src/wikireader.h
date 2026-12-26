@@ -39,6 +39,7 @@ void wikireader_progress(int row, int slot);
 int wikireader_sdcard_initialize(void);
 int wikireader_sdcard_start(void);
 int wikireader_touch_initialize(void);
+int wikireader_keyboard_initialize(void);
 int wikireader_main(int argc, char **argv);
 
 #endif

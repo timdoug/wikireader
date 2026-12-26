@@ -87,6 +87,16 @@ config WIKIREADER_TOUCH
 	---help---
 		Decode the panel's 9600-baud coordinate packets as /dev/input0.
 
+config WIKIREADER_KEYBOARD
+	bool "OneChipBook-12 PS/2 keyboard"
+	select INPUT
+	select INPUT_KEYBOARD
+	---help---
+		Report the laptop keyboard of a OneChipBook-12, an FPGA build
+		of the WikiReader, as /dev/kbd0. The device is registered only
+		on that board, which the revision straps identify. With it the
+		terminal fills the panel and the touch keyboard is left out.
+
 config WIKIREADER_TERMINAL
 	bool "WikiReader NSH terminal and touch keyboard"
 	depends on WIKIREADER_LCD && WIKIREADER_TOUCH

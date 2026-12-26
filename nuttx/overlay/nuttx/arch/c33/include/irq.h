@@ -33,6 +33,7 @@
 #define C33_IRQ_SWITCH    12
 #define C33_IRQ_SIGNAL    13
 #define C33_IRQ_SAVE      14
+#define C33_IRQ_PORT0     16
 #define C33_IRQ_TIMER2    38
 #define C33_IRQ_UART0ERR  56
 #define C33_IRQ_UART0RX   57

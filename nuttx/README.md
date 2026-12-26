@@ -7,6 +7,11 @@ a native TinyCC that compiles C33 code on the device — including itself. NSH's
 `poweroff` turns the device off and `reboot` restarts it. There is no way back
 to the menu without restarting.
 
+On the OneChipBook-12 (board revision 14) the board registers the PS/2
+keyboard as `/dev/kbd0` through the keyboard upper half
+(`wikireader_keyboard.c`), and the terminal covers the whole panel, 23
+rows, and reads key events from it in place of the touch keyboard.
+
 It is the odd one out among the applications here. The other two are Grifo
 programs: they call the kernel for files, the display and events, and they
 leave the machine to it. NuttX takes the machine over instead — its own trap

@@ -161,4 +161,12 @@ void board_late_initialize(void)
 
   board_progress(4);
 #endif
+#ifdef CONFIG_WIKIREADER_KEYBOARD
+  ret = wikireader_keyboard_initialize();
+  if (ret < 0 && ret != -ENODEV)
+    {
+      syslog(LOG_ERR, "WikiReader: keyboard initialization failed: %d\n",
+             ret);
+    }
+#endif
 }
