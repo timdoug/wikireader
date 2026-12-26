@@ -105,7 +105,7 @@ $(RTL_CPU_OBJ)/%.o: ../emulator/src/%.c Makefile | $(RTL_CPU_OBJ)
 
 $(RTL_CPU_OBJ)/kv260.o: ../emulator/src/kv260.c Makefile | $(RTL_CPU_OBJ)
 	$(CC) -O2 -g -Wall -Wno-unused-parameter $(SLIRP_CFLAGS) -MMD -MP \
-		-Dc33_step=c33_rtl_step -Dc33_reset=c33_rtl_reset -c $< -o $@
+		-DWREMU_RTL_CPU -Dc33_step=c33_rtl_step -Dc33_reset=c33_rtl_reset -c $< -o $@
 
 $(RTL_CPU_OBJ)/virtio-%.o: virtio/%.c Makefile | $(RTL_CPU_OBJ)
 	$(CC) -O2 -g -Wall -Wno-unused-parameter -MMD -MP -c $< -o $@

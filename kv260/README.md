@@ -1895,6 +1895,10 @@ made. The RTL runs about forty times slower than the emulator's core, so
 `-c` makes the timers count core clocks instead of wall time, and an idle
 core skips to the next timer deadline.
 
+This harness instantiates one RTL core. For [multicore RTL tests](SMP.md#build-and-run)
+build `linux-test` with `LINUX_CORES=2` or `LINUX_CORES=4`. The functional
+`wremu-kv260` emulator selects the count at runtime with `-p`.
+
 ```sh
 make -C kv260 rtl-cpu
 kv260/tools/mmu-test.py --disk root.img \

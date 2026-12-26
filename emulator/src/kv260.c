@@ -166,7 +166,8 @@ static bool smp_mmio(void *ctx, uint32_t off, unsigned size, uint32_t *val,
 
 	if (!write)
 		*val = 0;
-	if (id >= ncpus || size != 4 || (off & 3))
+	/* Single-core FPGA builds return zero on the SMP kernel's probe. */
+	if (ncpus == 1 || id >= ncpus || size != 4 || (off & 3))
 		return true;
 	if (off == 0 && !write)
 		*val = 0x534d5000 | ncpus;
@@ -210,6 +211,8 @@ static bool smp_mmio(void *ctx, uint32_t off, unsigned size, uint32_t *val,
 static void smp_attach(void)
 {
 	mem_add_ext_mmio(&mem, "smp", 0x00c00100, 0x100, smp_mmio, NULL);
+	if (ncpus == 1)
+		return;
 	for (unsigned i = 0; i < ncpus; ++i) {
 		struct c33 *c = processor(i);
 
@@ -676,7 +679,11 @@ static void usage(const char *argv0)
 #endif
 		"  -x  extended personality: MMU, privilege, ll.w/sc.w\n"
 		"      (kv260/MMU.md); the default is the C33 PE\n"
+#ifdef WREMU_RTL_CPU
+		"  -p  this RTL harness supports one CPU only\n"
+#else
 		"  -p  1, 2 or 4 C33 processors (multiple CPUs require -x)\n"
+#endif
 		"  -c  timers count core clocks, not wall time, and an idle\n"
 		"      core skips to the next timer deadline\n"
 		"  -n  stop after this many instructions\n"
@@ -746,6 +753,14 @@ int main(int argc, char **argv)
 			if (strcmp(optarg, "1") && strcmp(optarg, "2") && strcmp(optarg, "4"))
 				usage(argv[0]);
 			ncpus = atoi(optarg);
+#ifdef WREMU_RTL_CPU
+			/* rtl_cpu.cpp has one shared Verilated core. */
+			if (ncpus != 1) {
+				fprintf(stderr, "For %u RTL CPUs, build linux-test with LINUX_CORES=%u\n",
+					ncpus, ncpus);
+				return 2;
+			}
+#endif
 			break;
 		case 'm':
 			ram_mib = c33_parse_ram_mib(optarg);
@@ -797,7 +812,7 @@ int main(int argc, char **argv)
 	cpu.irq_poll = (bool (*)(void *, unsigned *, unsigned *))itc_next_irq;
 	cpu.irq_ctx = &itc;
 	mem.pc_src = &cpu.cur_pc;
-	if (ncpus > 1)
+	if (extended)
 		smp_attach();
 
 	wdt_attach(&mem, &wdt, &cmu, &cpu.clk);
