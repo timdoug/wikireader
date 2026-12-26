@@ -434,6 +434,25 @@ for n in 1 2 4; do
 done
 ```
 
+The four jobs of the shell benchmark last about 33 ms, so starting them
+and the placement of each on a CPU are a visible share of the time.
+`smp-scale.py` runs four jobs of four decompressions each and prints
+the clocks, the words of each CPU, the average number of CPUs awake,
+and the words and memory stalls per awake clock. Fewer CPUs awake than
+jobs is time lost by Linux. Fewer words per awake clock than with
+`maxcpus=1` is contention in the memory system. `profile-diff.py`
+prints every counter of the profile over the same interval for several
+runs side by side.
+
+```sh
+for n in 1 4; do
+    python3 kv260/tools/smp-scale.py --text "$out/commands.txt" \
+        --kernel "$out/vmlinux" --dtb "$out/limit-$n.dtb" --disk "$DISK" \
+        --profile "$out/scale-$n.tsv" --timeout 2400
+done
+python3 kv260/tools/profile-diff.py PARALLEL COMPLETE "$out/scale-1.tsv" "$out/scale-4.tsv"
+```
+
 To measure libpng decoding and libc copies without process startup, build
 the following in the VM using the same Buildroot staging directory as
 the desktop image.
