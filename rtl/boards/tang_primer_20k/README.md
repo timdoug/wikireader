@@ -300,24 +300,24 @@ routes with router1, seed 3 and heap timing weight 25.
 
 | LUT4s of 20,736 | Flip-flops | ALUs | Block RAMs of 46 |
 | ---: | ---: | ---: | ---: |
-| 13,932 | 5,658 | 2,006 | 32 |
+| 13,906 | 5,761 | 2,006 | 32 |
 
 | Clock | Target | Post-route maximum |
 | --- | ---: | ---: |
-| CPU | 60 MHz | 65.05 MHz |
-| DDR3 controller | 97.875 MHz | 113.07 MHz |
-| USB | 60 MHz | 115.17 MHz |
-| Pixel | 36 MHz | 119.10 MHz |
+| CPU | 60 MHz | 70.48 MHz |
+| DDR3 controller | 97.875 MHz | 133.74 MHz |
+| USB | 60 MHz | 103.27 MHz |
+| Pixel | 36 MHz | 119.90 MHz |
 
 These are nextpnr estimates for one placement. The longest CPU path
-runs from an internal RAM read through the descriptor size in the SD DMA
-controller to the controller state. The CPU result varies by several
+runs from the prefix bits held in decode through the branch target adder
+to the next fetch address. The CPU result varies by several
 MHz between placements. In other routes the longest path runs from the
 head of the fetch queue through decode to the queue PC enables. The CPU
 runs at 60 MHz from the divide-by-three output of the HDMI PLL.
 
-The first table gives packed counts. After routing, 14,093 LUTs and
-2,006 carry cells occupy 16,099 of 20,736 positions (77.6%). The design
+The first table gives packed counts. After routing, 14,035 LUTs and
+2,006 carry cells occupy 16,041 of 20,736 positions (77.4%). The design
 uses both PLLs and 32 of 46 block RAMs. Placement and routing can limit
 a build before it uses every position.
 

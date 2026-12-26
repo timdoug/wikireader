@@ -39,7 +39,10 @@ module primer_ddr3_cache #(
     // the returned data before the line is written.
     parameter SAME_CLOCK = 0,
     // The cached range: 2^LINE_BITS lines of 16 bytes, 32 MiB by default.
-    parameter integer LINE_BITS = 21
+    parameter integer LINE_BITS = 21,
+    // 0 leaves out line transfers (d_size 3). Only the extended core
+    // issues them.
+    parameter LINE_TRANSFERS = 1
 ) (
     input  wire         reset_n,
     input  wire         cpu_clk,
@@ -142,6 +145,7 @@ module primer_ddr3_cache #(
     wire [2:0] next_subline = backward ? fill_line[2:0] - 1'b1 : next_line[2:0];
     reg b_pending, b_write, b_copy, b_window;
     reg [1:0] b_state, b_size;
+    wire b_whole = LINE_TRANSFERS != 0 && b_size == 3;
     reg [LINE_BITS+3:0] b_addr;
     reg [31:0] b_wdata;
     wire [LINE_BITS-1:0] b_line = b_addr[LINE_BITS+3:4];
@@ -241,7 +245,7 @@ module primer_ddr3_cache #(
     wire [127:0] copy_result = SPLIT && copy_pack ? {pack565(copy_data), pack565(spare)} : copy_aligned;
     wire [127:0] store_data = b_window ? window_data : b_copy ? copy_result : {4{store_word}};
     // Enable all four banks for a saved line or a repeated word.
-    wire [15:0] byte_enable = b_window ? window_lanes : b_size == 3 ? 16'hffff :
+    wire [15:0] byte_enable = b_window ? window_lanes : b_whole ? 16'hffff :
                               {12'b0, store_lanes} << {b_addr[3:2], 2'b0};
     wire store_commit;
     wire fill_write = engine == E_WRITE;
@@ -465,9 +469,9 @@ module primer_ddr3_cache #(
         stream_match <= ahead_line == (b_relook ? b_line : d_addr[LINE_BITS+3:4]);
     // A scalar load can also consume the buffered line on a split
     // cache. The following load keeps its own data read port.
-    wire quick_scalar = SPLIT && b_size != 3;
+    wire quick_scalar = SPLIT && !b_whole;
     wire quick_line = STREAM_BUFFER && FAST_FILL && !b_window && engine == E_IDLE &&
-                      (quick_scalar || (b_size == 3 && (b_copy || b_addr[3:0] == 0))) &&
+                      (quick_scalar || (b_whole && (b_copy || b_addr[3:0] == 0))) &&
                       ahead_state == P_VALID && !ahead_cancelled && stream_match;
 `ifdef VERILATOR
     always @(posedge cpu_clk)
@@ -482,7 +486,7 @@ module primer_ddr3_cache #(
     // Keep the stream comparison off the data RAM addresses. The
     // duplicated tag has a free port for the next store. A new
     // load needs a fresh lookup after an aligned source or a tail.
-    assign keep_source = STREAM_BUFFER && FAST_FILL && load_lookup && b_size == 3 && !b_window &&
+    assign keep_source = STREAM_BUFFER && FAST_FILL && load_lookup && b_whole && !b_window &&
                          (b_copy || b_addr[3:0] == 0);
     // A different tag at the same index must wait for the
     // installation. The exact same line can be forwarded below.
@@ -535,7 +539,7 @@ module primer_ddr3_cache #(
     // A window read must leave the saved data intact.
     wire bypass_load = load_forward || quick_line;
     assign window_result = bypass_load ? load_data : b_line_data;
-    wire capture_copy = (load_done || load_forward) && b_size == 3 && !b_window;
+    wire capture_copy = (load_done || load_forward) && b_whole && !b_window;
     // Only copy565.w merges a second line after an aligned first
     // read. At offset zero every lane shifts into spare, leaving
     // the second line in copy_data. Keep both across window traffic.
@@ -766,7 +770,7 @@ module primer_ddr3_cache #(
                 b_write <= d_write;
                 b_size <= d_size;
                 b_window <= d_window;
-                b_copy <= d_copy && d_size == 3;
+                b_copy <= LINE_TRANSFERS != 0 && d_copy && d_size == 3;
                 b_addr <= d_addr;
                 b_wdata <= d_wdata;
             end

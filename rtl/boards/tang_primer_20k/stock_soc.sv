@@ -249,7 +249,7 @@ module wikireader_primer20k_stock_soc #(
         .retire_valid(retire_valid), .retire_pc(retire_pc)
     );
     primer_ddr3_cache #(.INDEX_BITS(CACHE_INDEX_BITS), .GOWIN_RAM(GOWIN_RAM),
-                        .SAME_CLOCK(SAME_CLOCK)) cache (
+                        .SAME_CLOCK(SAME_CLOCK), .LINE_TRANSFERS(0)) cache (
         .reset_n(guest_reset_n), .cpu_clk(clk),
         .i_req(i_req), .i_addr(i_addr), .i_ready(i_ready), .i_rdata(i_rdata), .i_upper(i_upper),
         .d_window(1'b0), .window_data(128'b0), .window_lanes(16'b0), .window_result(),

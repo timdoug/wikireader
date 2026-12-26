@@ -147,14 +147,26 @@ module c33_core #(
     localparam [1:0] E_INVALID = 1, E_PREFIX = 2, E_INT = 3;
     // X_EXCP1, X_EXCP2 and X_EXCPH check an extended-mode exception frame
     // and handler before the frame is written (MMU.md 4.1).
-    localparam [4:0] X_RUN = 0, X_STACK = 1, X_JUMP = 2, X_BIT = 3, X_MUL = 4, X_SHIFT = 5,
+    // The steps from X_EXCP1 on belong to the extended personality. The
+    // step register holds five bits and is compared through a sixth bit
+    // that is always zero. The reachable values of a register are not
+    // derived in synthesis, so the extended steps of a PE build are
+    // numbered with the sixth bit set. The comparisons and case arms of
+    // those steps are then constant and the logic behind them is left out.
+    localparam [5:0] XS_PE = EXTENDED != 0 ? 6'd0 : 6'd32;
+    localparam [5:0] X_RUN = 0, X_STACK = 1, X_JUMP = 2, X_BIT = 3, X_MUL = 4, X_SHIFT = 5,
                      X_EXC0 = 6, X_EXC1 = 7, X_EXC2 = 8, X_RETI1 = 9, X_RETI2 = 10, X_BRK1 = 11,
                      X_BRK2 = 12, X_RETD1 = 13, X_RESET = 14, X_STOP = 15, X_WAIT = 16,
-                     X_EXCP1 = 17, X_EXCP2 = 18, X_EXCPH = 19, X_FILL = 20,
-                     X_COPY_READ = 21, X_COPY_WRITE = 22, X_COPY_TAIL = 23,
-                     X_BLEND = 24, X_DSP = 25, X_WAIT_DSP = 26, X_PACK_READ = 27, X_PACK_WRITE = 28;
+                     X_EXCP1 = XS_PE | 6'd17, X_EXCP2 = XS_PE | 6'd18, X_EXCPH = XS_PE | 6'd19,
+                     X_FILL = XS_PE | 6'd20, X_COPY_READ = XS_PE | 6'd21,
+                     X_COPY_WRITE = XS_PE | 6'd22, X_COPY_TAIL = XS_PE | 6'd23,
+                     X_BLEND = XS_PE | 6'd24, X_DSP = XS_PE | 6'd25, X_WAIT_DSP = XS_PE | 6'd26,
+                     X_PACK_READ = XS_PE | 6'd27, X_PACK_WRITE = XS_PE | 6'd28;
     localparam [2:0] M_NONE = 0, M_GPR = 1, M_ALR = 2, M_AHR = 3, M_PC = 4, M_TMP = 5, M_PACK = 6;
     localparam [1:0] B_SP = 0, B_XB = 1, B_PHYS = 2, B_HANDLER = 3;
+    // The second integer lane issues only from a wide fetch on the
+    // extended core.
+    localparam SECOND_LANE = DUAL_ALU != 0 && EXTENDED != 0 && WIDE_FETCH != 0;
 
     // Special registers whose access from user mode raises a privilege
     // violation (MMU.md 3.2).
@@ -444,13 +456,13 @@ module c33_core #(
                      other[3:0] == primary[3:0] && primary[7:4] != primary[3:0];
     wire other_wait;
     wire overlap_compare;
-    wire d_second = !overlap_compare && DUAL_ALU && ext_mode && WIDE_FETCH && !d_slot && d_ext_count == 0 &&
+    wire d_second = !overlap_compare && SECOND_LANE && ext_mode && WIDE_FETCH && !d_slot && d_ext_count == 0 &&
                     (q_two[0] || q_two[1]) && (second_alu(other) || short_shift) && !other_wait &&
                     ((first_alu(primary) && (separate || index_add || logic_byte)) || d_fold || reverse_step || pack_step);
     // An EXT following an ordinary instruction can issue
     // beside it. It doesn't use either lane's registers. The
     // next instruction sees the prefix even if X stalls.
-    wire d_trailing = DUAL_ALU && ext_mode && WIDE_FETCH && !d_slot &&
+    wire d_trailing = SECOND_LANE && ext_mode && !d_slot &&
                       (q_two[0] || q_two[1]) && first_alu(primary) && other[15:13] == 3'b110;
     wire main_two = d_aligned || d_cond_pair || move_same;
     wire main_next = d_cross || d_cond_cross || move_cross;
@@ -792,7 +804,8 @@ module c33_core #(
     reg x_wr1, x_rhs_imm, x_lhs_b, x_sub, x_carry, x_store, x_postinc, x_sprel, x_signed;
     reg x_ifault, x_tlbi, x_serial, x_ll, x_sc, x_stack_probe;
     reg [3:0] x_icause;
-    reg [4:0] xs;
+    reg [4:0] xs_q;
+    wire [5:0] xs = {1'b0, xs_q};
     reg [3:0] stack_reg;
     reg stack_final;
     reg [31:0] tmp_pc, tmp_d;
@@ -970,7 +983,8 @@ module c33_core #(
             R_EXTEND: x_result = extend_load(x_b, x_size, x_signed);
             R_SPECIAL: x_result = special_value;
             R_DSP: x_result = dsp_result;
-            R_ALIGN: x_result = x_insn[9:8] == 0 ? {x_b[7:0], x_a[31:8]} :
+            R_ALIGN: x_result = EXTENDED == 0 ? 32'b0 :
+                                x_insn[9:8] == 0 ? {x_b[7:0], x_a[31:8]} :
                                 x_insn[9:8] == 1 ? {x_b[23:19], x_b[15:10], x_b[7:3],
                                                    x_a[23:19], x_a[15:10], x_a[7:3]} :
                                 x_insn[9:8] == 2 ? {x_b[15:0], x_a[31:16]} :
@@ -1134,7 +1148,12 @@ module c33_core #(
     wire take_irq = x_go && boundary && !take_nmi && irq_above && !irq_hold && psr[IE];
     wire [31:0] data_base = x_sprel ? sp : x_b;
     wire [1:0] data_low = data_base[1:0] + (x_postinc ? 2'd0 : x_imm[1:0]);
-    wire x_copy = x_size == 3 && !x_store;
+    // Only fill.w and the copy instructions of the extended personality
+    // transfer a line. x_size is a register, so the line steps of a PE
+    // build are kept in synthesis unless they are tied to the parameter
+    // here.
+    wire x_line = EXTENDED != 0 && x_size == 3;
+    wire x_copy = x_line && !x_store;
     reg x_copyu, x_packline;
     reg x_reuse, x_reverse, source_live;
     wire copy_tail = x_packline || (x_copyu && |x_b[3:0] && !x_reuse);
@@ -1144,7 +1163,7 @@ module c33_core #(
     // within a LUT per bit instead of putting a carry chain on traps.
     wire [3:0] neg_source = x_b[3:0] ^ {|x_b[2:0], |x_b[1:0], x_b[0], 1'b0};
     wire bad_line = (!x_copyu && |x_b[3:0]) || (!x_store && x_a[3:0] != neg_source);
-    wire misaligned = x_cls == C_MEM && (x_size == 3 ? bad_line :
+    wire misaligned = x_cls == C_MEM && (x_line ? bad_line :
                                          (x_size != BYTE && data_low[0]) ||
                                          (x_size == WORD && data_low[1]));
 
@@ -1260,7 +1279,7 @@ module c33_core #(
     wire [31:0] next_line_addr = x_b + (xs == X_RUN && copy_tail ? tail_offset : x_a);
     wire [3:0] direct_bank = xs == X_RUN ? x_b[31:28] : copy_bank;
     wire [3:0] line_bank = d_phys ? direct_bank : d_paddr[31:28];
-    wire split_line = x_size == 3 && (!LINE_STORE_BANKS[line_bank] || (x_packline && !WIDE_PACK));
+    wire split_line = x_line && (!LINE_STORE_BANKS[line_bank] || (x_packline && !WIDE_PACK));
     reg copy_line;
     wire wide_copy = copy_line && !split_line;
     // On a line read d_copy requests a merge with a saved source.
@@ -1285,7 +1304,7 @@ module c33_core #(
     reg [31:0] req_wdata;
     reg [2:0] req_dest;
     reg [3:0] req_idx;
-    reg [4:0] xs_next;
+    reg [5:0] xs_next;
     always @* begin
         req = 0;
         req_write = 0;
@@ -1366,7 +1385,7 @@ module c33_core #(
                         xs_next = X_BIT;
                     end
                     C_DSP: begin
-                        if (x_res == R_DSP)
+                        if (EXTENDED != 0 && x_res == R_DSP)
                             xs_next = x_insn[10] || !x_insn[7] ? X_WAIT_DSP : x_insn[6] ? X_DSP : X_BLEND;
                         else if (FAST_MULTIPLY && !ITERATIVE_MULTIPLY)
                             finish = 1;
@@ -1596,12 +1615,6 @@ module c33_core #(
     // directly and use the translated page number only when needed.
     // This keeps the general address adder off the reservation check.
     wire [27:0] access_line = {d_phys ? x_b[31:12] : d_paddr[31:12], x_b[11:4]};
-`ifdef VERILATOR
-    always @(posedge clk)
-        if (!reset && run_fire && (x_ll || x_sc) &&
-            access_line != (d_phys ? d_addr[31:4] : d_paddr[31:4]))
-            $fatal(1, "invalid reservation line at %08x", x_pc);
-`endif
     wire resv_lost = snoop[28] && snoop[27:0] == resv_line;
     wire sc_held = resv_valid && !resv_lost && resv_line == access_line;
     assign d_access = ag_access;
@@ -1850,6 +1863,12 @@ module c33_core #(
     // Register file write ports. Execute writes results and base updates,
     // and the memory stage writes load data.
     wire run_fire = fire && xs == X_RUN;
+`ifdef VERILATOR
+    always @(posedge clk)
+        if (!reset && run_fire && (x_ll || x_sc) &&
+            access_line != (d_phys ? d_addr[31:4] : d_paddr[31:4]))
+            $fatal(1, "invalid reservation line at %08x", x_pc);
+`endif
     wire w1_select = (xs == X_RUN && (((x_cls == C_SIMPLE || x_cmp) && x_wr1) || (x_cls == C_MEM && x_postinc && !x_copy) ||
                                       (x_cls == C_SHIFT && !SHIFT_REGISTERED))) || xs == X_SHIFT ||
                      xs == X_DSP || ((xs == X_COPY_WRITE || xs == X_PACK_WRITE) && finish);
@@ -1910,7 +1929,7 @@ module c33_core #(
     wire [3:0] y_idx = y_insn[3:0];
     wire [3:0] other_a = other[3:0], other_b = other[7:4];
     wire [31:0] left_port, right_port, other_left, other_right;
-    c33_regfile regfile (
+    c33_regfile #(.SECOND_LANE(SECOND_LANE)) regfile (
         .clk(clk), .x_we(w1_en), .x_idx(w1_idx), .x_data(w1_data),
         .m_we(w2_en), .m_idx(w2_idx), .m_data(m_data),
         .y_we(y_we), .y_idx(y_idx), .y_data(y_data),
@@ -2600,7 +2619,7 @@ module c33_core #(
                 v = {v[1:0], 1'b1};
             end
             q_valid <= v;
-            q_two <= halves & v;
+            q_two <= WIDE_FETCH ? halves & v : 3'b0;
 
             if (d_advance || take_exc || (x_redir && !x_redir_keep))
                 q0_done <= 0;
@@ -2660,7 +2679,7 @@ module c33_core #(
             d_slot <= 0;
             x_issued <= 0;
             x_redir_done <= 0;
-            xs <= X_RESET;
+            xs_q <= X_RESET[4:0];
             stack_reg <= 0;
             tmp_pc <= 0;
             tmp_d <= 0;
@@ -2794,8 +2813,9 @@ module c33_core #(
                             ret_match[i] <= return_pc[i*8 +: 8] == x_target[i*8 +: 8];
                     end
                     M_TMP: tmp_d <= d_rdata;
-                    M_PACK: packed_words[{m_idx[2:0], 4'b0} +: 16] <=
-                                {d_rdata[23:19], d_rdata[15:10], d_rdata[7:3]};
+                    M_PACK: if (EXTENDED)
+                        packed_words[{m_idx[2:0], 4'b0} +: 16] <=
+                            {d_rdata[23:19], d_rdata[15:10], d_rdata[7:3]};
                     default: begin end
                 endcase
             end
@@ -2804,7 +2824,7 @@ module c33_core #(
             if (run_redir || slot_prefix_redirect)
                 x_redir_done <= 1;
             if (take_exc) begin
-                xs <= X_EXC0;
+                xs_q <= X_EXC0[4:0];
                 // The interrupted instruction cannot use its operands
                 // again. Keep the supervisor stack base in x_b for
                 // both frame probes and both writes.
@@ -2861,9 +2881,9 @@ module c33_core #(
                 end
             end else if (x_exec && x_cls == C_FAULT) begin
                 fault <= 1;
-                xs <= X_STOP;
+                xs_q <= X_STOP[4:0];
             end else if (fire) begin
-                xs <= xs_next;
+                xs_q <= xs_next[4:0];
                 ag_access <= follow_access;
                 // A bit operation writes the same byte it just read.
                 if (!(xs == X_RUN && x_cls == C_BIT)) begin
@@ -3068,7 +3088,7 @@ module c33_core #(
                 df_vector <= exc_vector;
                 df_stage <= xs == X_EXCPH ? 2'd3 : 2'd1;
                 df_address <= d_addr;
-                xs <= X_STOP;
+                xs_q <= X_STOP[4:0];
             end
 
             if (d_advance) begin
@@ -3143,7 +3163,8 @@ module c33_core #(
                                    d_ext_count == 0 ? 13'b0 : d_ext_bits[12:0], d_insn[12:0]};
                 end else begin
                     d_ext_count <= {1'b0, d_trailing};
-                    d_ext_bits <= {13'b0, other[12:0]};
+                    if (SECOND_LANE)
+                        d_ext_bits <= {13'b0, other[12:0]};
                 end
             end else if (x_finish || annul) begin
                 x_issued <= 0;
@@ -3302,7 +3323,11 @@ endmodule
 
 // A LUT RAM per write port. Each read selects the newest copy.
 // The optional integer lane has its own bank and two read ports.
-module c33_regfile (
+module c33_regfile #(
+    // 0 leaves out the bank of the second integer lane, which then never
+    // writes.
+    parameter SECOND_LANE = 1
+) (
     input  wire        clk,
     input  wire        x_we, m_we, y_we,
     input  wire [3:0]  x_idx, m_idx, y_idx, a_idx, b_idx, c_idx, d_idx,
@@ -3332,18 +3357,19 @@ module c33_regfile (
             newest_m[x_idx] <= 0;
             newest_y[x_idx] <= 0;
         end
-        if (y_we) begin
+        if (SECOND_LANE && y_we) begin
             bank_y[y_idx] <= y_data;
             newest_y[y_idx] <= 1;
         end
     end
-    assign a_data = newest_y[a_idx] ? bank_y[a_idx] :
+    wire [15:0] lane_newest = SECOND_LANE ? newest_y : 16'b0;
+    assign a_data = lane_newest[a_idx] ? bank_y[a_idx] :
                     newest_m[a_idx] ? bank_m[a_idx] : bank_x[a_idx];
-    assign b_data = newest_y[b_idx] ? bank_y[b_idx] :
+    assign b_data = lane_newest[b_idx] ? bank_y[b_idx] :
                     newest_m[b_idx] ? bank_m[b_idx] : bank_x[b_idx];
-    assign c_data = newest_y[c_idx] ? bank_y[c_idx] :
+    assign c_data = lane_newest[c_idx] ? bank_y[c_idx] :
                     newest_m[c_idx] ? bank_m[c_idx] : bank_x[c_idx];
-    assign d_data = newest_y[d_idx] ? bank_y[d_idx] :
+    assign d_data = lane_newest[d_idx] ? bank_y[d_idx] :
                     newest_m[d_idx] ? bank_m[d_idx] : bank_x[d_idx];
 endmodule
 
