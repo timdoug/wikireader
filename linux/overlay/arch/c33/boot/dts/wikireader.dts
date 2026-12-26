@@ -150,6 +150,22 @@
 	};
 };
 
+/*
+ * The keyboard of the OneChipBook-12, an FPGA build of the WikiReader inside
+ * a laptop: a PS/2 port in the register layout of the Altera University
+ * Program core, at an address the S1C33E07 leaves unused, with the request
+ * on port input 0. The port is absent on a WikiReader, so the node is
+ * disabled here, and setup_arch() enables it on board revision 14.
+ */
+&{/soc} {
+	keyboard_port: serio@301e00 {
+		compatible = "altr,ps2-1.0";
+		reg = <0x301e00 0x8>;
+		interrupts = <16 3>;
+		status = "disabled";
+	};
+};
+
 &adc {
 	vref-supply = <&avdd>;
 	pinctrl-names = "default";

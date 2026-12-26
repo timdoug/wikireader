@@ -26,6 +26,9 @@
 #define C33_WATCHDOG_WRITE_PROTECT ((volatile u16 *)C33_REG(0x00300660UL))
 #define C33_WATCHDOG_ENABLE        ((volatile u16 *)C33_REG(0x00300662UL))
 #define C33_SDRAMC_CTL             ((volatile u32 *)C33_REG(0x00301604UL))
+/* Port A reads the board revision straps: D3-D0 are 8 ^ the revision. */
+#define C33_PORT_A_DATA            ((volatile u8 *)C33_REG(0x00300c01UL))
+#define C33_REVISION_ONECHIPBOOK12 14
 #define C33_SDRAMC_ADDRC_MASK      7
 #define C33_SDRAMC_WREMU_256M      0x57520000U
 #define C33_SDRAMC_WREMU_1G        0x57540000U
@@ -193,12 +196,32 @@ static unsigned long __init c33_ram_size(void)
 	}
 }
 
+/*
+ * One image boots every WikiReader board, so the built-in tree carries the
+ * devices that only some boards have, disabled. On the OneChipBook-12, an
+ * FPGA build inside a laptop, the straps read as revision 14 and the laptop
+ * keyboard is on a PS/2 port.
+ */
+static void __init c33_enable_board_devices(void *fdt)
+{
+	int node = fdt_node_offset_by_compatible(fdt, -1, "altr,ps2-1.0");
+
+	if (node < 0)
+		return;
+	if ((8 ^ (*C33_PORT_A_DATA & 15)) != C33_REVISION_ONECHIPBOOK12)
+		return;
+	/* A node without a status property is enabled. */
+	fdt_nop_property(fdt, node, "status");
+}
+
 void __init setup_arch(char **cmdline_p)
 {
 	void *fdt = c33_boot_fdt ?: __dtb_start;
 	unsigned long size;
 
 	c33_iram_init();
+	if (!c33_boot_fdt)
+		c33_enable_board_devices(fdt);
 
 #ifdef CONFIG_SMP
 	/* Declare possible CPUs before the generic percpu allocation. */
