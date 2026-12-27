@@ -3,7 +3,7 @@
 // From the second pass on, the model holds DQ 5 high on one line. With
 // +stall, the 100th read is never completed.
 `timescale 1ns/1ps
-module primer_ddr3_bench_model #(parameter integer LINE_BITS = 21) (
+module primer_ddr3_bench_model #(parameter integer LINE_BITS = 23) (
     input  wire        clk, reset_n,
     output reg         app_clk = 0,
     output wire        memory_locked,
@@ -32,7 +32,7 @@ module primer_ddr3_bench_model #(parameter integer LINE_BITS = 21) (
     reg pending_read = 0;
     integer reads = 0, cycles = 0;
     wire stall = $test$plusargs("stall");
-    wire [20:0] line = {app_addr[24], app_addr[22:3]};
+    wire [22:0] line = {app_addr[26:24], app_addr[22:3]};
     assign app_cmd_ready = app_calibrated && busy == 0;
     assign app_wr_ready = app_cmd_ready;
 
@@ -48,7 +48,7 @@ module primer_ddr3_bench_model #(parameter integer LINE_BITS = 21) (
                 pending_read <= 0;
             end
         end else if (app_cmd_ready && app_cmd_en) begin
-            if (app_addr[27:25] != 0 || app_addr[23] || app_addr[2:0] != 0 ||
+            if (app_addr[27] || app_addr[23] || app_addr[2:0] != 0 ||
                     line >= (1 << LINE_BITS))
                 $fatal(1, "Bad app address %h", app_addr);
             busy <= 5;

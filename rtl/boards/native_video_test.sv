@@ -5,18 +5,20 @@
 module native_video_test #(parameter PRIMER = 0);
     localparam integer W = 1024;
     localparam integer H = 768;
-    localparam [17:0] BASE = 18'h8234;
+    localparam integer RAM_BITS = PRIMER ? 27 : 25;
+    // End the Primer frame exactly at the top of 128 MiB.
+    localparam [RAM_BITS-8:0] BASE = PRIMER ? 20'hffd00 : 20'h08234;
     reg clk = 0, pclk = 0, reset = 1, enable = 0;
     always #(PRIMER ? 7716 : 11640) clk = !clk;
     always #(PRIMER ? 7716 : 7760) pclk = !pclk;
 
     wire req, wide;
-    wire [20:0] line;
+    wire [RAM_BITS-5:0] line;
     wire [2:0] idx;
     wire [10:0] x, y;
     wire [7:0] level;
     reg [1:0] valid = 0;
-    reg [20:0] at;
+    reg [RAM_BITS-5:0] at;
     integer delay_count = 0, requests = 0;
 
     function automatic [31:0] pattern(input integer n);
@@ -42,7 +44,7 @@ module native_video_test #(parameter PRIMER = 0);
 
     generate if (PRIMER) begin : hdmi
         wire [9:0] blue;
-        primer_dvi dut (
+        primer_dvi #(.RAM_BITS(RAM_BITS)) dut (
             .clk(clk), .reset(reset), .pixel_clk(pclk),
             .native_base({enable, BASE}), .native_req(req), .native_line(line),
             .native_index(idx), .native_valid(valid), .native_word(word_in),

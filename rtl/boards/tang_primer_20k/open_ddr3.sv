@@ -111,7 +111,7 @@ module primer_open_ddr3_controller #(parameter REFRESH_CYCLES = 760) (
         end else case (state)
             IDLE: if (app_cmd_ready && app_cmd_en) begin
                 // The vendor app address has an unused row bit at bit 23.
-                word_addr <= {2'b0, app_addr[24], app_addr[22:0]};
+                word_addr <= {app_addr[26:24], app_addr[22:0]};
                 if (app_cmd == 3'b001) state <= READ_REQ;
                 else if (app_cmd == 3'b000 && app_wr_en) begin
                     line <= app_wdata;

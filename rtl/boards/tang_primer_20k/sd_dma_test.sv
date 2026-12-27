@@ -1,5 +1,7 @@
 `timescale 1ns/1ps
-module primer_sd_dma_test;
+module primer_sd_dma_test #(parameter integer RAM_BITS = 25);
+    localparam [31:0] BASE = RAM_BITS == 27 ? 32'h17ff0000 : 32'h10000000;
+    localparam [31:0] SOURCE = RAM_BITS == 27 ? 32'h17ff_fffc : 32'h0008_4254;
     reg clk = 0, reset = 1, write = 0;
     always #5 clk = !clk;
     reg [15:0] addr;
@@ -21,7 +23,7 @@ module primer_sd_dma_test;
     integer cycle = 0, tx_count = 0;
     wire mem_ready = cycle % 4 == 3;
 
-    wikireader_sd_dma dut (.*);
+    wikireader_sd_dma #(.RAM_BITS(RAM_BITS)) dut (.*);
 
     always @* begin
         case (mem_addr)
@@ -30,7 +32,7 @@ module primer_sd_dma_test;
             32'h0008_4248: mem_rdata = 32'h0008_4250;
             32'h0008_424c: mem_rdata = 32'h0030_1704;
             32'h0008_4250: mem_rdata = 32'h0000_005a;
-            32'h0008_4254: mem_rdata = 32'h8765_4321;
+            SOURCE: mem_rdata = 32'h8765_4321;
             default: mem_rdata = 0;
         endcase
     end
@@ -44,11 +46,11 @@ module primer_sd_dma_test;
         if (mem_valid && mem_ready && mem_write) begin
             case (mem_addr)
                 32'h0008_4244: descriptor_count <= mem_wdata;
-                32'h1000_0100, 32'h1000_0104: begin
+                BASE + 'h100, BASE + 'h104: begin
                     if (mem_size != 2) $fatal(1, "Expected word write");
                     words[mem_addr[2]] <= mem_wdata;
                 end
-                32'h1000_0200, 32'h1000_0201: begin
+                BASE + 'h200, BASE + 'h201: begin
                     if (mem_size != 0) $fatal(1, "Expected byte write");
                     bytes[mem_addr[0]] <= mem_wdata[7:0];
                 end
@@ -103,8 +105,8 @@ module primer_sd_dma_test;
         set_reg(16'h1142, 'h8000);
         set_reg(16'h1140, 1);
         set_reg(16'h1182, 1);
-        set_reg(16'h1184, 'h4254);
-        set_reg(16'h1186, 8);
+        set_reg(16'h1184, SOURCE[15:0]);
+        set_reg(16'h1186, SOURCE[31:16]);
         set_reg(16'h1188, 'h1704);
         set_reg(16'h118a, 'h30);
         set_reg(16'h114c, 1);
@@ -123,7 +125,7 @@ module primer_sd_dma_test;
         set_reg(16'h1194, 'h1700);
         set_reg(16'h1196, 'h30);
         set_reg(16'h1198, 'h0100);
-        set_reg(16'h119a, 'h1000);
+        set_reg(16'h119a, BASE[31:16]);
         set_reg(16'h1192, 1);
         set_reg(16'h1150, 2);
         set_reg(16'h115c, 1);

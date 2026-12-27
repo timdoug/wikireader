@@ -7,6 +7,7 @@
 // after the row number settles, as in the classic scanner. The four 32-byte
 // reads use the existing display port and leave the CPU caches alone.
 module wikireader_video_rows #(
+    parameter integer RAM_BITS = 25,
     parameter integer HEIGHT = 768,
     parameter integer TOTAL = 806
 ) (
@@ -14,9 +15,9 @@ module wikireader_video_rows #(
     input  wire [10:0] h, v,
     input  wire        store, black,
     input  wire [8:0]  store_addr, read_addr,
-    input  wire [18:0] native_base, // enable and RAM offset [24:7]
+    input  wire [RAM_BITS-7:0] native_base, // enable and RAM offset in 128-byte rows
     output reg         native_req,
-    output wire [20:0] native_line,
+    output wire [RAM_BITS-5:0] native_line,
     output wire [2:0]  native_index,
     input  wire [1:0]  native_valid,
     input  wire [31:0] native_word,
@@ -27,7 +28,7 @@ module wikireader_video_rows #(
     reg toggle;
     reg [9:0] row;
     always @(posedge pclk) begin
-        mode_sync <= {mode_sync[0], native_base[18]};
+        mode_sync <= {mode_sync[0], native_base[RAM_BITS-7]};
         if (h == 0 && v == 11'(TOTAL - 2))
             wide <= mode_sync[1];
         if (wide && h == 0 && (v == 11'(TOTAL - 1) || v < 11'(HEIGHT - 1))) begin
@@ -42,7 +43,7 @@ module wikireader_video_rows #(
     end
 
     reg [2:0] sync;
-    reg [17:0] address;
+    reg [RAM_BITS-8:0] address;
     reg [7:0] pos;
     reg busy;
     // Request clears the previous pair's valid flags on its trailing edge.
@@ -55,7 +56,7 @@ module wikireader_video_rows #(
         sync <= {sync[1:0], toggle};
         native_req <= 0;
         if (sync[2] != sync[1]) begin
-            address <= native_base[17:0] + {8'b0, row};
+            address <= native_base[RAM_BITS-8:0] + (RAM_BITS-7)'(row);
             pos <= {row[0], 7'b0};
             busy <= 1;
             native_req <= 1;
@@ -66,7 +67,7 @@ module wikireader_video_rows #(
             else if (&pos[4:0])
                 native_req <= 1;
         end
-        if (!native_base[18] || reset) begin
+        if (!native_base[RAM_BITS-7] || reset) begin
             busy <= 0;
             native_req <= 0;
         end

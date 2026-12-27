@@ -20,6 +20,7 @@ module wikireader_fabric #(
     // board supplies (the OneChipBook-12's maps each lane to M4K blocks).
     parameter LANE_RAM = 0,
     parameter ITERATIVE_MULTIPLY = 0,
+    parameter integer RAM_BITS = 25,
     parameter SD_DMA = 0,
     parameter SD_LINK = 0,
     // The SPI controller's SCK at twice the selected rate (wikireader_spi).
@@ -71,11 +72,11 @@ module wikireader_fabric #(
     // ext_d_busy holds every data request off, and ext_d_early marks a
     // read's data on ext_d_rdata a cycle ahead of its ext_d_ready.
     output wire        ext_i_req,
-    output wire [24:0] ext_i_addr,
+    output wire [RAM_BITS-1:0] ext_i_addr,
     input  wire        ext_i_ready,
     input  wire [15:0] ext_i_rdata, ext_i_upper,
     output wire        ext_d_valid, ext_d_write,
-    output wire [24:0] ext_d_addr,
+    output wire [RAM_BITS-1:0] ext_d_addr,
     output wire [1:0]  ext_d_size,
     output wire [31:0] ext_d_wdata,
     input  wire        ext_d_busy, ext_d_store_busy, ext_d_ready, ext_d_early,
@@ -83,14 +84,14 @@ module wikireader_fabric #(
     // The external memory's display row buffer: a request for two lines,
     // and the lines it holds.
     output wire        ext_v_req,
-    output wire [20:0] ext_v_line,
-    input  wire [20:0] ext_v_base,
+    output wire [RAM_BITS-5:0] ext_v_line,
+    input  wire [RAM_BITS-5:0] ext_v_base,
     input  wire [1:0]  ext_v_valid,
     output wire [2:0]  ext_v_index,
     input  wire [31:0] ext_v_word,
-    output wire [18:0] native_base,
+    output wire [RAM_BITS-7:0] native_base,
     input  wire        native_req,
-    input  wire [20:0] native_line,
+    input  wire [RAM_BITS-5:0] native_line,
     input  wire [2:0]  native_index,
     output wire [1:0]  native_valid,
     output wire [31:0] native_word,
@@ -186,7 +187,7 @@ module wikireader_fabric #(
         end
     endfunction
     function automatic external(input [31:0] a);
-        external = STOCK_BOOT != 0 && a[31:25] == 7'h08 && !sdram_command;
+        external = STOCK_BOOT != 0 && a[31:RAM_BITS] == (32-RAM_BITS)'(32'h10000000 >> RAM_BITS) && !sdram_command;
     endfunction
 
     // ------------------------------------------------------------------
@@ -217,7 +218,7 @@ module wikireader_fabric #(
     wire dma_ready = any_ready && pend_dma;
     assign ext_d_valid = p_accept && p_external;
     assign ext_d_write = p_write;
-    assign ext_d_addr = p_addr[24:0];
+    assign ext_d_addr = p_addr[RAM_BITS-1:0];
     assign ext_d_size = p_size;
     assign ext_d_wdata = p_wdata;
 
@@ -276,29 +277,30 @@ module wikireader_fabric #(
     // controller, and the two memory lines from there are requested.
     reg video_row_probe, video_ext, video_hit, video_second;
     reg [1:0] video_word;
-    wire [20:0] ext_v_next = ext_v_base + 21'd1;
+    wire [RAM_BITS-5:0] ext_v_next = ext_v_base + 1'b1;
     // FPGA-only LCD extension. A tagged word selects a 128-byte aligned
     // RAM address. Any ordinary MADD write hands scanout back to the LCD.
-    reg [18:0] wide_base;
+    reg [RAM_BITS-7:0] wide_base;
     wire extension = NATIVE_WIDTH != 0 && io_addr == 32'h00301afc;
     always @(posedge clk) begin
         if (reset)
             wide_base <= 0;
         else if (io_strobe && io_write) begin
             if (extension && io_size == 2)
-                wide_base <= {{io_wdata[31:25], io_wdata[6:0]} == {7'h08, 7'h55}, io_wdata[24:7]};
+                wide_base <= {io_wdata[31:RAM_BITS] == (32-RAM_BITS)'(32'h10000000 >> RAM_BITS) &&
+                              io_wdata[6:0] == 7'h55, io_wdata[RAM_BITS-1:7]};
             else if (io_addr[31:2] == 30'h000c069c)
                 wide_base <= 0;
         end
     end
-    assign native_base = NATIVE_WIDTH != 0 ? wide_base : 19'b0;
+    assign native_base = NATIVE_WIDTH != 0 ? wide_base : '0;
     assign native_word = ext_v_word;
     assign native_valid = ext_v_valid;
     reg lcd_req;
-    reg [20:0] lcd_line;
-    assign ext_v_req = native_base[18] ? native_req : lcd_req;
-    assign ext_v_line = native_base[18] ? native_line : lcd_line;
-    assign ext_v_index = native_base[18] ? native_index : {video_second, video_word};
+    reg [RAM_BITS-5:0] lcd_line;
+    assign ext_v_req = native_base[RAM_BITS-7] ? native_req : lcd_req;
+    assign ext_v_line = native_base[RAM_BITS-7] ? native_line : lcd_line;
+    assign ext_v_index = native_base[RAM_BITS-7] ? native_index : {video_second, video_word};
 
     wire [13:0] i_slot = ram_slot(c_i_addr, ivram_area0);
     wire [10:0] a_index = video_take ? video_slot[10:0] : i_slot[10:0];
@@ -307,7 +309,7 @@ module wikireader_fabric #(
     reg i_ram, i_ext, i_rom, i_none, i_half;
     wire [31:0] rom_word;
     assign ext_i_req = c_i_req && external(c_i_addr);
-    assign ext_i_addr = c_i_addr[24:0];
+    assign ext_i_addr = c_i_addr[RAM_BITS-1:0];
     assign c_i_ready = i_ram || ext_i_ready || (i_rom && !io_strobe) || i_none;
     assign c_i_rdata = i_ram ? (i_half ? a_word[31:16] : a_word[15:0]) :
                        i_ext ? ext_i_rdata :
@@ -352,13 +354,13 @@ module wikireader_fabric #(
         video_stage <= {video_stage[5:0], video_fetch || video_row_start};
         video_slot <= ram_slot(pixel_address, ivram_area0);
         video_ext <= external(pixel_address);
-        video_second <= pixel_address[24:4] != ext_v_base;
-        video_hit <= (pixel_address[24:4] == ext_v_base && ext_v_valid[0]) ||
-                     (pixel_address[24:4] == ext_v_next && ext_v_valid[1]);
+        video_second <= pixel_address[RAM_BITS-1:4] != ext_v_base;
+        video_hit <= (pixel_address[RAM_BITS-1:4] == ext_v_base && ext_v_valid[0]) ||
+                     (pixel_address[RAM_BITS-1:4] == ext_v_next && ext_v_valid[1]);
         video_word <= pixel_address[3:2];
         video_take <= video_stage[4] && !video_row_probe;
         lcd_req <= video_stage[4] && video_row_probe && pixel_valid && external(pixel_address);
-        lcd_line <= pixel_address[24:4];
+        lcd_line <= pixel_address[RAM_BITS-1:4];
         if (video_stage[6] && !video_row_probe) begin
             next_word <= video_ext ? ext_v_word : a_word;
             next_valid <= pixel_valid && (video_ext ? video_hit : video_slot[13]);
@@ -481,7 +483,7 @@ module wikireader_fabric #(
                 rom_q <= boot_rom[rom_index];
             assign rom_word = rom_q;
         end
-        wikireader_boot_io #(.RUNTIME_IO(RUNTIME_IO), .SD_DMA(SD_DMA), .SD_LINK(SD_LINK), .FAST_SCK(FAST_SCK),
+        wikireader_boot_io #(.RAM_BITS(RAM_BITS), .RUNTIME_IO(RUNTIME_IO), .SD_DMA(SD_DMA), .SD_LINK(SD_LINK), .FAST_SCK(FAST_SCK),
                              .CLOCK_HZ(CLOCK_HZ), .TIMER_HZ(TIMER_HZ),
                              .SHARED_STORAGE(SHARED_REG_RAM), .TIMER_CHANNELS(TIMER_CHANNELS),
                              .BOARD_STRAPS(BOARD_STRAPS), .PS2_PORT(PS2_PORT)) boot_io (

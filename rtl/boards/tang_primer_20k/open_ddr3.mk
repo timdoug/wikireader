@@ -50,7 +50,7 @@ $(OPEN_DDR3_BUILD)/test: $(OPEN_DDR3_SRC)/.prepared $(filter-out $(PRIMER_FLASH_
 	$(VERILATOR) --cc --exe --build -j $(VERILATOR_JOBS) --Mdir $(OPEN_DDR3_BUILD)/verilated \
 		--top-module wikireader_primer20k_stock_soc -DPRIMER_OPEN_DDR3_SIM -DSYNTHESIS --timescale 1ns/100ps -Wno-fatal \
 		-GCACHE_INDEX_BITS=$(PRIMER_CACHE_INDEX_BITS) -GSD_DMA=$(PRIMER_SD_DMA) -Ibuild -I$(OPEN_DDR3_SRC)/rtl/ddr3 -O3 \
-		-GCLOCK_HZ=60000000 -GPANEL_DIV=6 \
+		-GRAM_BITS=27 -GCLOCK_HZ=60000000 -GPANEL_DIV=6 \
 		-CFLAGS "-DPRIMER_OPEN_DDR3_SIM -I$(abspath $(EMU)/src)" -LDFLAGS "$(abspath $(EMU_OBJS)) $(SDL_LIBS) $(LDFLAGS)" \
 		-o $(abspath $@) $(PRIMER_STOCK_RTL) $(PRIMER)/open_ddr3.sv $(OPEN_DDR3_CTRL) $(abspath $(PRIMER)/stock_test.cpp)
 
@@ -110,3 +110,11 @@ $(OPEN_DDR3_BENCH)/test.vvp: $(PRIMER)/ddr3_bench.sv $(PRIMER)/ddr3_bench_test.s
 primer-ddr3-bench-test: $(OPEN_DDR3_BENCH)/test.vvp
 	$(VVP) -n $<
 	$(VVP) -n $< +stall
+
+.PHONY: primer-ram-size-test
+primer-ram-size-test: $(PRIMER_STOCK)/boot.hex $(PRIMER_STOCK)/ram.hex $(PRIMER_STOCK)/flash.stamp $(DECODE)
+	@for bits in 25 27; do \
+		$(IVERILOG) -g2012 -Ibuild -s primer_ram_size_test -Pprimer_ram_size_test.RAM_BITS=$$bits \
+			-o build/primer-ram-size.vvp $(PRIMER_STOCK_RTL) $(PRIMER)/ram_size_test.sv && \
+		$(VVP) -n build/primer-ram-size.vvp || exit 1; \
+	done

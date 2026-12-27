@@ -1,5 +1,5 @@
 // The SD driver's advanced HSDMA channels 2/3 and SPI receive-paced IDMA 0x24.
-module wikireader_sd_dma (
+module wikireader_sd_dma #(parameter integer RAM_BITS = 25) (
     input wire clk, reset,
     input wire write,
     // Transfer size of the register access: 2 marks a 32-bit one.
@@ -40,9 +40,9 @@ module wikireader_sd_dma (
     reg [31:0] payload;
 
     function automatic ram_address(input [31:0] address);
-        // 0x10000000-0x11ffffff, 0x0000-0x1fff, 0x80000-0x82fff and
+        // External RAM at 0x10000000, 0x0000-0x1fff, 0x80000-0x82fff and
         // 0x84000-0x847ff, as equalities on the high address bits.
-        ram_address = address[31:25] == 7'h08 || address[31:13] == 19'h0 ||
+        ram_address = address[31:RAM_BITS] == (32-RAM_BITS)'(32'h10000000 >> RAM_BITS) || address[31:13] == 19'h0 ||
                       (address[31:14] == 18'h20 && address[13:12] != 2'd3) ||
                       address[31:11] == 21'h108;
     endfunction

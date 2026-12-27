@@ -8,6 +8,7 @@ module wikireader_primer20k_stock_soc #(
     // app_clk is the same clock as clk.
     parameter SAME_CLOCK = 0,
     parameter integer CACHE_INDEX_BITS = 10,
+    parameter integer RAM_BITS = 25,
     // A data access through the cache completes from a register one cycle
     // after the tag compare. The core advances its pipeline on d_ready, so
     // a combinational answer puts the tag block RAM ahead of most core state.
@@ -88,7 +89,7 @@ module wikireader_primer20k_stock_soc #(
 );
 `endif
     wire i_req, i_ready, d_valid, d_write, d_busy, d_store_busy, d_ready, cache_d_ready;
-    wire [24:0] i_addr, d_addr;
+    wire [RAM_BITS-1:0] i_addr, d_addr;
     wire [15:0] i_rdata, i_upper;
     wire [1:0] d_size;
     wire [31:0] d_wdata, d_rdata, cache_d_rdata;
@@ -135,14 +136,14 @@ module wikireader_primer20k_stock_soc #(
         assign d_ready = cache_d_ready;
         assign d_rdata = cache_d_rdata;
     end endgenerate
-    wire [18:0] native_base;
+    wire [RAM_BITS-7:0] native_base;
     wire native_req;
-    wire [20:0] native_line;
+    wire [RAM_BITS-5:0] native_line;
     wire [2:0] native_index;
     wire [1:0] native_valid;
     wire [31:0] native_word;
     wire v_req;
-    wire [20:0] v_line, v_base;
+    wire [RAM_BITS-5:0] v_line, v_base;
     wire [1:0] v_valid;
     wire [2:0] v_index;
     wire [31:0] v_word;
@@ -226,7 +227,7 @@ module wikireader_primer20k_stock_soc #(
         assign {touch_scl_low, touch_sda_low, touch_int_low, touch_reset_n} = 4'b0000;
         assign {lcd_dclk, lcd_de, lcd_hs, lcd_vs, lcd_bl, lcd_r, lcd_g, lcd_b} = 0;
         if (HDMI) begin : dvi
-            primer_dvi video (
+            primer_dvi #(.RAM_BITS(RAM_BITS)) video (
                 .clk(clk), .reset(fabric_reset), .pixel_clk(pixel_clk),
                 .native_base(native_base), .native_req(native_req), .native_line(native_line),
                 .native_index(native_index), .native_valid(native_valid), .native_word(native_word),
@@ -245,7 +246,7 @@ module wikireader_primer20k_stock_soc #(
     // shared RAM, and timer channels 3 and 4, which Grifo, Linux and NuttX
     // leave unused, are left out.
     wikireader_fabric #(
-        .NATIVE_WIDTH(HDMI && !PANEL ? 1024 : 0),
+        .RAM_BITS(RAM_BITS), .NATIVE_WIDTH(HDMI && !PANEL ? 1024 : 0),
         .WIDE_FETCH(WIDE_FETCH), .PIPE_RAM_WRITE(PIPE_RAM_WRITE), .STOCK_BOOT(1), .GOWIN_RAM(GOWIN_RAM), .SD_DMA(SD_DMA), .SD_LINK(SD_LINK),
         .SHARED_REG_RAM(1), .PACK_BOOT_ROM(PACK_BOOT_ROM), .TIMER_CHANNELS(6'b100111), .CLOCK_HZ(CLOCK_HZ), .TIMER_HZ(TIMER_HZ)
     ) soc (
@@ -265,7 +266,7 @@ module wikireader_primer20k_stock_soc #(
         .ext_v_req(v_req), .ext_v_line(v_line), .ext_v_base(v_base), .ext_v_valid(v_valid), .ext_v_index(v_index), .ext_v_word(v_word),
         .retire_valid(retire_valid), .retire_pc(retire_pc)
     );
-    primer_ddr3_cache #(.INDEX_BITS(CACHE_INDEX_BITS), .GOWIN_RAM(GOWIN_RAM),
+    primer_ddr3_cache #(.LINE_BITS(RAM_BITS-4), .INDEX_BITS(CACHE_INDEX_BITS), .GOWIN_RAM(GOWIN_RAM),
                         .SAME_CLOCK(SAME_CLOCK), .LINE_TRANSFERS(0)) cache (
         .reset_n(guest_reset_n), .cpu_clk(clk),
         .i_req(i_req), .i_addr(i_addr), .i_ready(i_ready), .i_rdata(i_rdata), .i_upper(i_upper),

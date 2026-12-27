@@ -468,6 +468,9 @@ build/primer-sd-dma-test.vvp: $(PRIMER)/sd_dma_test.sv wikireader_sd_dma.sv | bu
 
 primer-sd-dma-test: build/primer-sd-dma-test.vvp
 	$(VVP) $<
+	$(IVERILOG) -g2012 -s primer_sd_dma_test -Pprimer_sd_dma_test.RAM_BITS=27 \
+		-o build/primer-sd-dma-128.vvp $(PRIMER)/sd_dma_test.sv wikireader_sd_dma.sv
+	$(VVP) build/primer-sd-dma-128.vvp
 
 # The fabric with SDR SDRAM, the system of the OneChipBook-12 and MiSTer,
 # with their keyboards' touch reports and their displays' row scanner.

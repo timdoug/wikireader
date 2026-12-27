@@ -1011,9 +1011,10 @@ module primer_ddr3_cache #(
     assign read_returning = SAME_CLOCK && waiting_for_read && app_rd_valid;
 
     // The IP takes rank, bank, row, and x16 column fields. The 1 Gbit chip
-    // has 13 row bits. Put each 16 MiB half in its own bank and keep A13 low.
+    // has 13 row bits. Put each 16 MiB region in its own bank and keep A13 low.
     // The three low column bits align each BL8 burst.
-    assign app_addr = {3'b0, mailbox_line[20], 1'b0, mailbox_line[19:0], 3'b0};
+    wire [22:0] ddr_line = 23'(mailbox_line);
+    assign app_addr = {1'b0, ddr_line[22:20], 1'b0, ddr_line[19:0], 3'b0};
     assign app_line = mailbox_line;
     assign app_cmd = mailbox_write ? 3'b000 : 3'b001;
     // On one clock a request goes out in the cycle after its toggle.

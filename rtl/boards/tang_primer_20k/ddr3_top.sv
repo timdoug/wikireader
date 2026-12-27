@@ -66,6 +66,9 @@ module wikireader_primer20k_ddr3 #(
     assign ulpi_data = ulpi_dir ? 8'hzz : ulpi_data_out;
     assign ulpi_rst = 1'b1;
     wikireader_primer20k_stock_soc #(
+`ifdef PRIMER_OPEN_DDR3
+        .RAM_BITS(27),
+`endif
         .GOWIN_RAM(1), .SD_DMA(SD_DMA), .CACHE_INDEX_BITS(CACHE_INDEX_BITS),
         .PANEL(0), .HDMI(1), .USB(1), .CLOCK_HZ(CLOCK_HZ), .TIMER_HZ(60000000),
         .PANEL_DIV(CLOCK_HZ / 9500000)

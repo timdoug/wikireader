@@ -25,7 +25,7 @@ module primer_open_ddr3_test;
     reg [12:0] row;
     reg [2:0] active_bank;
     reg active;
-    reg [20:0] expected_line;
+    reg [22:0] expected_line;
     reg [15:0] expected_mask;
     reg [127:0] expected_write;
     localparam [127:0] READ_PATTERN = 128'hfe43_12ca_d702_b136_9120_3824_abcd_5678;
@@ -59,7 +59,7 @@ module primer_open_ddr3_test;
                     active <= 0;
                     if (align) training <= training + 1;
                     else begin
-                        if ({row, bank, addr[9:0]} !== {2'b0, expected_line, 3'b0})
+                        if ({row, bank, addr[9:0]} !== {expected_line, 3'b0})
                             $fatal(1, "Incorrect physical row/bank/column for line %h", expected_line);
                         if (we_n !== app_cmd[0]) $fatal(1, "Incorrect CAS direction");
                         bursts <= bursts + 1;
@@ -79,17 +79,17 @@ module primer_open_ddr3_test;
         end
     end
 
-    task automatic transact(input [20:0] line, input [15:0] mask, input read_cmd);
+    task automatic transact(input [22:0] line, input [15:0] mask, input read_cmd);
         begin
             @(negedge app_clk);
             while (!app_cmd_ready) @(negedge app_clk);
             expected_line = line;
             expected_mask = mask;
-            expected_write = {32'h1357_9bdf, 32'h89ab_cdef, 11'h305, line, 11'h012, ~line};
+            expected_write = {32'h1357_9bdf, 32'h89ab_cdef, 9'h105, line, 9'h012, ~line};
             app_cmd = {2'b0, read_cmd};
             app_cmd_en = 1;
             app_wr_en = !read_cmd;
-            app_addr = {3'b0, line[20], 1'b0, line[19:0], 3'b0};
+            app_addr = {1'b0, line[22:20], 1'b0, line[19:0], 3'b0};
             app_wdata = expected_write;
             app_mask = mask;
             @(negedge app_clk);
@@ -107,9 +107,9 @@ module primer_open_ddr3_test;
         repeat (4) @(negedge app_clk);
         reset = 0;
         for (i = 0; i < 256; i = i + 1) begin
-            // Exercise all bank bits and both sides of the 16 MiB boundary.
-            transact(i[0] ? 21'h1fffff - i*127 : i*129, ~(16'h1 << (i % 16)), 0);
-            transact(i[0] ? 21'h100000 : 21'h0fffff, 16'h0, 1);
+            // Test both ends of every 16 MiB region and vary the bank bits.
+            transact({i[2:0], 20'(i*129)}, ~(16'h1 << (i % 16)), 0);
+            transact({i[2:0], {20{i[3]}}}, 16'h0, 1);
         end
         wait (returned == 256);
         if (written != 1024 || bursts != 512 || refreshes < 5)

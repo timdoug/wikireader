@@ -205,7 +205,24 @@ MIT-licensed Verilog, with the Dock changes in this repository.
 
 The cache presents one 16-byte line. The controller turns it into a BL8
 transfer on the x16 bus, carrying two byte masks on each memory edge. It
-exposes the WikiReader's 32 MiB of guest RAM.
+exposes all 128 MiB of DDR3 at `0x10000000` through `0x17ffffff`.
+
+#### One card for the WikiReader, OneChipBook and Primer
+
+Use the same Grifo card and Linux files on all three machines. Update
+`linux.app` once with the kernel from `make -C linux kernel`. The existing
+`linux.img`, launcher and boot arguments still work. The Primer reports
+`0x5751` in the upper half of `SDRAMC_CTL` (`0x00301604`), matching
+`wremu --ram-mib 128`. The low half retains the loader's settings, so the
+MBR still prints `RAM: 32768kB` and earlier kernels use the low 32 MiB.
+With both updates the Linux log says `C33 memory: 128 MiB of SDRAM at
+10000000`. The kernel uses the ordinary controller settings on a WikiReader
+or OneChipBook. A bootloader-supplied device tree with a memory node
+still takes precedence.
+
+The extended range covers instructions, data, SD DMA, classic LCD reads
+and native scanout. The 16 KiB cache and original internal RAM keep their
+sizes. The legacy vendor DDR3 build still exposes 32 MiB.
 
 Build the boot flash from the repository's C sources with
 `make mbr SERIAL_NUMBER=OpenWikiReader` in
@@ -229,6 +246,7 @@ export PYTHONPATH="$PWD/build/open-ddr3-apicula"
 export CROSS_COMPILE=../host-tools/toolchain-c33/work/install/bin/c33-epson-elf-
 export FLASH=../samo-lib/mbr/flash.rom
 make primer-stock-open-ddr3
+make primer-ram-size-test primer-sd-dma-test native-video-test
 make primer-open-ddr3-memory-test
 make primer-stock-open-ddr3-test CARD=/path/to/wikireader-card.img
 make primer-stock-open-ddr3-ui-test CARD=/path/to/wikireader-card.img PRIMER_QUERY=paris PRIMER_RESULT_ROW=1
@@ -464,7 +482,11 @@ a clock from the returned line. A distributed RAM cell occupies a whole
 logic tile for 16 × 4 bits, so shallower buffers stay in flip-flops. The timing report
 doesn't measure the forwarded clock or read-strobe margin at the DDR pins.
 
-The memory test exercises 512 bursts across the 32 MiB address space and
+The RAM size test checks the controller register, instruction fetch and
+data access at the end of each 16 MiB region, the first address beyond
+RAM and the native framebuffer register for both memory sizes. The HDMI
+test places the last row at the end of 128 MiB. The open DDR3 memory
+test exercises 512 bursts across the 128 MiB address space and
 checks row, bank, column, byte enables and refresh under load. A separate
 pin-level test runs the actual PHY and the upstream SERDES simulation
 models against an x16 burst responder. It checks reset timing, the four
@@ -494,10 +516,10 @@ the board, with the serial console open at 57600 baud, 8N1.
 openFPGALoader -b tangprimer20k -m build/primer-ddr3-bench/ddr3-bench.fs
 ```
 
-Each pass writes every 16-byte line of the 32 MiB guest window with
+Each pass writes every 16-byte line of the 128 MiB guest window with
 pseudo-random data, inverts a random set of bytes in each line with a
-masked write, then reads every line back. A pass takes about a second,
-longer than the 64 ms refresh interval. The console shows:
+masked write, then reads every line back. A pass spans many 64 ms
+refresh intervals. A successful run prints these lines.
 
 ```text
 DDR3 bench: memory PLL locked
@@ -514,9 +536,9 @@ write (phase 1), masked write (2) or read (3) is still unfinished after a
 second. LED 0 changes state after each pass and
 LED 1 stays lit after the first error. S0 restarts the test.
 `make primer-ddr3-bench-test` checks the patterns, the report, an
-injected DQ fault and a stalled read in simulation. On the Dock, the
-bench calibrated and ran 2,920 passes, about 93 GB written
-and read back, without an error.
+injected DQ fault and a stalled read in simulation. The earlier 32 MiB
+bench ran 2,920 passes on the Dock without an error. The 128 MiB bench
+still needs a hardware check.
 
 #### Block RAM test on the Dock
 
@@ -803,12 +825,15 @@ GW_SH="$PWD/build/gowin-runtime/gw_sh" boards/tang_primer_20k/test-open-ddr3.sh 
 
 ### Memory system
 
-Guest RAM at `0x10000000` is 32 MiB of DDR3 behind a shared, direct-mapped
+Guest RAM at `0x10000000` sits behind a shared, direct-mapped
 cache. The default 16 KiB cache holds 1,024 lines. Setting
 `PRIMER_CACHE_INDEX_BITS=11` doubles that to 2,048 lines (32 KiB). Each
 line holds 16 bytes and takes one DDR3 burst to fill. The
-1 Gbit x16 device has 13 row bits, so the lower and upper 16 MiB map to
-separate banks and the controller's extra row bit stays clear.
+1 Gbit x16 device has 13 row bits. The application port skips bit 23
+(the extra row bit) and places the high three line bits in bits 26:24.
+The open controller removes that gap and interleaves the eight physical
+banks between the column and row fields. The vendor build uses only
+the low 32 MiB.
 
 - The fetch port and the data port read the cache through separate block
   RAM ports and share every line. A hit answers in the cycle after the

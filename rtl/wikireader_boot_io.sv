@@ -1,6 +1,7 @@
 // Board-facing peripherals needed by the stock flash boot programs.
 module wikireader_boot_io #(
     parameter RUNTIME_IO = 1,
+    parameter integer RAM_BITS = 25,
     parameter SD_DMA = 0,
     // A board's own SD card can take bytes over the SPI controller's
     // parallel link while it alone is selected.
@@ -127,7 +128,7 @@ module wikireader_boot_io #(
         .link_rx(sd_link_rx), .link_strobe(sd_link_strobe), .link_tx(sd_link_tx)
     );
     generate if (SD_DMA) begin : sd_dma
-        wikireader_sd_dma controller (
+        wikireader_sd_dma #(.RAM_BITS(RAM_BITS)) controller (
             .clk(clk), .reset(reset), .write(access && write), .size(size), .addr(addr), .wdata(wdata),
             .selected(dma_selected), .rdata(dma_io_data),
             .spi_tx_request(spi_dma_tx_request), .spi_tx_ready(spi_dma_tx_ready),
@@ -245,7 +246,9 @@ module wikireader_boot_io #(
                 16'h055e: rdata = {16'b0, adc_adv};
                 16'h0c01: rdata = {28'b0, BOARD_STRAPS};
                 16'h1600: rdata = {27'b0, sdram_ini[4], sdram_initialized, sdram_ini[2:0]};
-                16'h1604, 16'h1610, 16'h1b00, 16'h1b04, 16'h1b08, 16'h1b0c, 16'h1b10, 16'h1b14:
+                // wremu's read-only capacity extension in the reserved CTL bits.
+                16'h1604: rdata = RAM_BITS == 27 ? {16'h5751, stored_word[15:0]} : stored_word;
+                16'h1610, 16'h1b00, 16'h1b04, 16'h1b08, 16'h1b0c, 16'h1b10, 16'h1b14:
                     rdata = stored_word;
                 16'h1608: rdata = {stored_word[31:26], stored_word[25] || sdram_ref[23], stored_word[24:0]};
                 16'h1b24: rdata = {24'b0, protect};

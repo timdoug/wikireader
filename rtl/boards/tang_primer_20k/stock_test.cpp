@@ -22,9 +22,11 @@ constexpr unsigned guest_width = 240, guest_height = 208;
 constexpr unsigned clock_hz = 60'000'000;
 constexpr unsigned clocks_per_uart_bit = (clock_hz + 57600 / 2) / 57600;
 #ifdef PRIMER_OPEN_DDR3_SIM
+constexpr unsigned ram_bytes = SDRAM_SIZE_128M;
 // Half-period ratio for the 60 MHz CPU and 97.875 MHz DDR3 clocks.
 constexpr uint64_t cpu_half_period = 261, app_half_period = 160;
 #else
+constexpr unsigned ram_bytes = SDRAM_SIZE;
 // Half-period ratio for the 60 MHz CPU and 99.5625 MHz DDR3 app clocks.
 constexpr uint64_t cpu_half_period = 531, app_half_period = 320;
 #endif
@@ -375,7 +377,7 @@ struct Ddr3 {
             if (!(active & bit) || !(soc.addr & 1024) || (soc.addr & 7))
                 fail("invalid auto-precharged BL8 command");
             uint32_t offset = (((row[soc.bank] * 8 + soc.bank) * 1024) + (soc.addr & 1023)) * 2;
-            if (offset >= SDRAM_SIZE) fail("CAS outside guest memory");
+            if (offset >= ram_bytes) fail("CAS outside guest memory");
             active &= ~bit;
             if (command == 4) {
                 if (write_beat != 4) fail("incomplete write burst");
@@ -540,7 +542,7 @@ int main(int argc, char **argv)
     }
     mem memory{};
     SpiCard<Vwikireader_primer20k_stock_soc> card;
-    if (!mem_init(&memory) || !sd_attach(&memory, &card.device, argv[1], nullptr, nullptr, true))
+    if (!mem_init_with_sdram(&memory, ram_bytes) || !sd_attach(&memory, &card.device, argv[1], nullptr, nullptr, true))
         return 2;
     // The image stays untouched: guest writes are kept in memory.
     sd_volatile_writes(&card.device);
@@ -648,7 +650,7 @@ int main(int argc, char **argv)
                 region_tick[region_at++ % region_from.size()] = wide_tick;
             }
             last_pc = soc.retire_pc;
-            if (!kernel_started && last_pc >= SDRAM_BASE && last_pc < SDRAM_BASE + SDRAM_SIZE) {
+            if (!kernel_started && last_pc >= SDRAM_BASE && last_pc < SDRAM_BASE + ram_bytes) {
                 auto entry = console.text.find("EXEC: ");
                 unsigned printed = entry == std::string::npos ? 0 :
                     std::strtoul(console.text.c_str() + entry + 6, nullptr, 10);

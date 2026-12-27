@@ -102,12 +102,12 @@ module primer_tmds_encoder (
     end
 endmodule
 
-module primer_dvi (
+module primer_dvi #(parameter integer RAM_BITS = 25) (
     input  wire       clk,
     input  wire       reset,
-    input  wire [18:0] native_base,
+    input  wire [RAM_BITS-7:0] native_base,
     output wire        native_req,
-    output wire [20:0] native_line,
+    output wire [RAM_BITS-5:0] native_line,
     output wire [2:0]  native_index,
     input  wire [1:0]  native_valid,
     input  wire [31:0] native_word,
@@ -149,7 +149,7 @@ module primer_dvi (
     wire [10:0] gx = h - LEFT, gy = v - TOP;
     reg [1:0] x_repeat, y_repeat;
     reg [7:0] dot_x, dot_y;
-    wikireader_video_rows #(.HEIGHT(V_ACTIVE), .TOTAL(V_TOTAL)) rows_ram (
+    wikireader_video_rows #(.RAM_BITS(RAM_BITS), .HEIGHT(V_ACTIVE), .TOTAL(V_TOTAL)) rows_ram (
         .clk(clk), .reset(reset), .preset(reset_sync[1]), .pclk(pixel_clk), .h(h), .v(v),
         .store(write), .store_addr(write_addr), .black(!write_bit),
         .read_addr({dot_y[0], dot_x}), .pixel_black(pixel_black), .wide(wide),

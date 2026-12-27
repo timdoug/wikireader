@@ -1,9 +1,9 @@
 // Bench test for the open DDR3 controller and PHY on the Dock. The memory
 // PLL, controller, PHY and pins are the ones in the WikiReader build. Each
-// pass writes every 16-byte line of the 32 MiB guest window with
+// pass writes every 16-byte line of the 128 MiB guest window with
 // pseudo-random data, overwrites a random set of bytes in each line with
 // the inverted data under the byte masks, then reads every line back and
-// compares it. A pass takes about a second, longer than the 64 ms refresh
+// compares it. A pass takes several seconds, longer than the 64 ms refresh
 // interval, so the readback also checks refresh.
 //
 // The report goes to the Dock USB serial port at 57600 baud, 8N1:
@@ -21,7 +21,7 @@
 // LED 0 changes state after each pass. LED 1 lights after the first wrong
 // line and stays lit until S0 resets the test.
 module primer_ddr3_bench #(
-    parameter integer LINE_BITS = 21,
+    parameter integer LINE_BITS = 23,
     parameter integer BAUD_DIV = 1699,      // 97.875 MHz / 57600
     parameter integer SECOND = 97875000
 ) (
@@ -203,7 +203,7 @@ module primer_ddr3_bench #(
                 app_cmd_en <= 1;
                 app_wr_en <= 1;
                 app_cmd <= 3'b000;
-                app_addr <= {3'b0, line24[20], 1'b0, line24[19:0], 3'b0};
+                app_addr <= {1'b0, line24[22:20], 1'b0, line24[19:0], 3'b0};
                 app_wdata <= data;
                 app_mask <= 16'h0;
                 phase <= 2;
@@ -224,7 +224,7 @@ module primer_ddr3_bench #(
             READ: if (app_cmd_ready && !app_cmd_en) begin
                 app_cmd_en <= 1;
                 app_cmd <= 3'b001;
-                app_addr <= {3'b0, line24[20], 1'b0, line24[19:0], 3'b0};
+                app_addr <= {1'b0, line24[22:20], 1'b0, line24[19:0], 3'b0};
                 timer <= 0;
                 timer_done <= 0;
                 state <= CHECK;
