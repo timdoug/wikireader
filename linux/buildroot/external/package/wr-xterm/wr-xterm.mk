@@ -17,12 +17,18 @@ XTERM_CONF_OPTS += --disable-session-mgt --disable-tek4014 --disable-luit \
 # to draw 5x8. The desktop of the KV260 system has outline fonts.
 ifneq ($(BR2_c33_mmu),y)
 XTERM_CONF_OPTS += --disable-freetype
+# Under -S the terminfo entry changes nothing (patches/xterm/0003), and
+# libncursesw, loaded whole, is 248 KB of text and 20 KB of data in every
+# xterm. With the calls compiled out, --as-needed leaves the library out
+# of xterm.
+XTERM_CONF_ENV += CPPFLAGS="$(TARGET_CPPFLAGS) -DOPT_TCAP_LIBRARY=0"
+WR_XTERM_LDFLAGS = -Wl,--as-needed
 endif
 # No run path to the sysroot: see external.mk.
 XTERM_CONF_OPTS += --disable-rpath-hack
 # UTF-8 bring-up overflowed 32 and 64 KiB fixed NOMMU stacks; give it
 # 128 KiB like Xorg rather than the default 32 KiB.
-XTERM_CONF_ENV += LDFLAGS="$(TARGET_LDFLAGS) -Wl,-z,stack-size=131072"
+XTERM_CONF_ENV += LDFLAGS="$(TARGET_LDFLAGS) $(WR_XTERM_LDFLAGS) -Wl,-z,stack-size=131072"
 
 define WR_XTERM_BUILD_CMDS
 	$(TARGET_CC) $(TARGET_CFLAGS) -Wall -Wextra -Werror \

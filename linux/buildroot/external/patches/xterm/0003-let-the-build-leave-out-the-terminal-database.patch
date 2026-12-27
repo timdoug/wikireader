@@ -1,0 +1,75 @@
+From: Tim Douglas <me@timdoug.com>
+Subject: [PATCH] Let the build leave out the terminal database
+
+xterm reads the terminfo or termcap entry for the terminal type in three
+places: to check that the name exists, to learn the erase character for
+the terminal modes of the child, and for the strings of the termcap
+function-key keyboard. Under -S, with a PTY from the wr-xterm launcher,
+xterm starts no child and the launcher sets TERM, so the entry changes
+nothing, while without an MMU the library that reads it is loaded whole:
+248 KB of ncursesw text and 20 KB of data in every xterm.
+
+With -DOPT_TCAP_LIBRARY=0 every terminal name is accepted, the erase
+character is the one read from the terminal, and the termcap function
+keys are left out. The library is then never called, and a link with
+--as-needed leaves it out of xterm.
+
+Signed-off-by: Tim Douglas <me@timdoug.com>
+Upstream: not submitted
+
+diff --git a/ptyx.h b/ptyx.h
+--- a/ptyx.h
++++ b/ptyx.h
+@@ -811,6 +811,15 @@
+ #define OPT_SYS_WCWIDTH	1 /* true if system has usable width */
+ #endif
+ 
++#ifndef OPT_TCAP_LIBRARY
++#define OPT_TCAP_LIBRARY 1 /* true to read the termcap/terminfo database */
++#endif
++
++#if !OPT_TCAP_LIBRARY
++#undef OPT_TCAP_FKEYS
++#define OPT_TCAP_FKEYS	0 /* the strings come from the database */
++#endif
++
+ #ifndef OPT_TCAP_FKEYS
+ #define OPT_TCAP_FKEYS	1 /* true for termcap function-keys */
+ #endif
+diff --git a/xtermcap.c b/xtermcap.c
+--- a/xtermcap.c
++++ b/xtermcap.c
+@@ -38,13 +38,21 @@
+ 
+ #include <xstrings.h>
+ 
+-#if USE_TERMINFO && defined(NCURSES_VERSION) && defined(HAVE_USE_EXTENDED_NAMES)
++#if OPT_TCAP_LIBRARY && USE_TERMINFO && defined(NCURSES_VERSION) && defined(HAVE_USE_EXTENDED_NAMES)
+ #define USE_EXTENDED_NAMES 1
+ #else
+ #define USE_EXTENDED_NAMES 0
+ #endif
+ 
++#if !OPT_TCAP_LIBRARY
++/* Every name is accepted, and the library is never called. */
+ #if USE_TERMINFO
++#define TcapInit(buffer, name) ((void) ignored, True)
++#else
++#define TcapInit(buffer, name) ((void) buffer, True)
++#endif
++#define TcapFree()		/*nothing */
++#elif USE_TERMINFO
+ #define TcapInit(buffer, name) (setupterm(name, fileno(stdout), &ignored) == OK)
+ #define TcapFree()             (del_curterm(cur_term))
+ #else
+@@ -577,7 +585,9 @@
+     char *fkey;
+ 
+     (void) xw;
+-#if USE_TERMINFO
++#if !OPT_TCAP_LIBRARY
++    fkey = NULL;
++#elif USE_TERMINFO
+     fkey = tigetstr("kbs");
+ #else
+     fkey = tgetstr("kb", &area);
