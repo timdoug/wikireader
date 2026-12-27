@@ -397,10 +397,22 @@ show it, and the scan reaches its first dot 1,024 clocks after the row
 read from DDR3 starts. On the pixel clock the rows are TMDS encoded and
 serialized by OSER10 blocks. The HDMI pins are true LVDS pairs and use
 TLVDS_OBUF; the ELVDS_OBUF emulated buffer can't be placed on them. The
-output adds 497 LUT4s, 394 ALUs, 568 flip-flops and one block RAM. On the
+original scaled output added 497 LUT4s, 394 ALUs, 568 flip-flops and one block RAM. On the
 Dock, an HDMI display reported 800×600 at 56 Hz and showed the guest
 screen. `make primer-dvi-test` decodes two simulated frames against a
 model of the fabric scan timing.
+
+The HDMI build also advertises an 800×600 monochrome framebuffer to
+Linux. `startx` selects it automatically. Try `WR_X11_CLASSIC=1 startx`
+to return to the doubled layout. The console keeps the soft keyboard
+on the scaled panel when a physical keyboard isn't present. The RGB
+panel build doesn't advertise the extra mode.
+
+Full-screen scanout keeps the 36 MHz timing, reads 128 bytes per
+line from DDR3 and displays the first 100 bytes. Both modes share
+the row buffer. See the [OneChipBook video register](../onechipbook12/README.md)
+for the address and bit order. `make native-video-test` in `rtl`
+decodes a complete native frame from the TMDS outputs.
 
 A USB mouse on the Dock USB port (switch set to host) replaces the touch
 panel. `usb_host.sv` is a hardware USB host on the Dock ULPI PHY (vendor

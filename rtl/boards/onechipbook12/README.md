@@ -152,6 +152,24 @@ on screen, the pixel side asks the CPU side for the next row. The CPU side
 then walks the row through the fabric's scan inputs at two clocks a dot and
 stores each dot in a two-row buffer, a dual-clock block RAM.
 
+Linux can also scan out all 1024×768 pixels from a 96 KiB monochrome
+framebuffer. The PS/2 console then shows 85×48 characters. Run `startx`
+for the full desktop or `WR_X11_CLASSIC=1 startx` for the scaled desktop.
+Grifo and the original firmware keep the scaled display.
+
+The FPGA register at `0x00301afc` reads as `0x57520400` on this board
+and `0x57520320` on the Primer HDMI build. Write a 128-byte aligned
+physical SDRAM address ORed with `0x55` as a word to select the full
+output. Reset, a zero write, or a normal LCDC MADD write selects the
+scaled panel. The output switches during vertical blanking. Each row
+is 128 bytes, bit 7 first, with set bits black. The scanner fetches
+four 32-byte blocks through the display port while showing the previous
+row. Both modes share the same two-row block RAM. The FPGA pointer
+overlay belongs to the scaled panel. X draws its own cursor.
+
+`make -C rtl native-video-test` at the repository root checks every
+active pixel of both full-screen outputs with delayed memory responses.
+
 ### Keyboard
 
 Five keys are handled in the FPGA, and the scan codes of every other key go
@@ -198,8 +216,8 @@ keyboard path on revision 14 only.
 | Grifo | `EVENT_KEY_DOWN` and `EVENT_KEY_UP` with a USB HID usage and the modifiers, `EVENT_KEY` with the typed character, and `keyboard_present()` |
 | Launcher (`init.app`) | The arrow keys move the selection and Enter starts the application |
 | `zim.app`, `wiki.app` | Search with nine results in place of the on-screen keyboard; Up and Down move a cursor over the results and the links of an article, Enter opens, PgUp, PgDn and Space page, Esc goes back, F5 shows the wiki selection |
-| Linux console | The `altera_ps2` serio driver and `atkbd`; `wr-console` uses the whole panel, 26 rows of 40 columns, and `wr-keyboard` stays hidden |
-| X | The AT keyboard is an Xorg input device, and the default session opens a 32-column, 22-row xterm in place of xvkbd |
+| Linux console | `altera_ps2` and `atkbd` feed the 85×48 terminal, or 40×26 with older display support. `wr-keyboard` stays hidden |
+| X | Xorg uses the AT keyboard and opens a 128×52 xterm at full resolution or 32×22 in classic mode |
 | NuttX | `/dev/kbd0` through the keyboard upper half; the terminal uses the whole panel, 23 rows |
 
 The other Grifo applications read the buttons and the touches of the
@@ -254,8 +272,14 @@ Both trials used the previous four-timer configuration.
 Both board timings include the 60/42.95 correction. The six-timer
 simulation reached the prompt 257,222,738 clocks (5.99 s) after Grifo's
 entry, including loading Linux from SD. Typing `stty size` on the PS/2
-model returned `26 40`. These comparisons cover these two workloads in
+model returned `26 40` with the classic console. These comparisons cover these two workloads in
 simulation. Multiply-heavy loops in particular can take longer.
+
+After building the Linux image and `linux/x11/build.sh` test clients,
+run `python3 linux/x11/run.py --onechipbook` from the repository root
+to boot the RTL model, check `stty size` for `48 85`, start Xorg and
+check the 1024×768 desktop. This takes much longer than the pixel test.
+The log and last full frame are under `linux/artifacts/x11-onechipbook/`.
 
 ### Programming the EPCS
 
@@ -384,21 +408,24 @@ The quick path keeps the last programming image intact. Fast Fit gives
 an early timing estimate. Check the full build's slack before programming
 with `tools/ocb-epcs`. A seed sweep is useful if timing is marginal.
 
-The board system fits the EP1C12Q240C8:
+The EP1C12Q240C8 build supports both scaled and full-screen scanout.
+Fast Fit used the same 11,333 LEs but missed CPU setup by 7.817 ns.
+The standard fit below reused synthesis and met the board clocks.
 
 | Quartus II 11.0, standard fit, placement effort ×4, maximum router timing optimization | Result |
 | --- | --- |
-| Logic elements | 11,217 of 12,060 (93%), 843 free |
+| Logic elements | 11,333 of 12,060 (94%), 727 free |
 | M4K blocks | 52 of 52 |
 | Pins | 86 of 173 |
-| CPU clock | 42.95 MHz, setup slack 0.528 ns, Fmax 43.95 MHz |
-| Pixel clock | 64.43 MHz, setup slack 4.678 ns |
+| CPU clock | 42.95 MHz, setup slack 1.087 ns, Fmax 45.06 MHz |
+| Pixel clock | 64.43 MHz, setup slack 2.229 ns |
 | SDRAM outputs | setup 4.566 ns, hold 2.007 ns slow model, 0.750 ns fast |
-| SDRAM reads | setup 2.213 ns slow model, hold 1.481 ns fast |
+| SDRAM reads | setup 2.647 ns slow model, hold 1.481 ns fast |
+| Worst hold slack | 0.338 ns fast model |
 
 The default uses seed 1 and `AUTO_PACKED_REGISTERS_CYCLONE MINIMIZE_AREA`.
-Packing registers into occupied logic elements saved another 351 LEs
-and reduced setup margin by 1.213 ns. All runs keep the same clock
+Before full-screen scanout, packing registers into occupied logic elements
+saved 351 LEs and reduced setup margin by 1.213 ns. All runs keep the same clock
 constraints. The CPU Fmax is a timing estimate, and the board still
 runs at 42.95 MHz. The slowest CPU path runs from register file bank A
 through the bypass and barrel shifter to the zero flag.
@@ -410,10 +437,12 @@ through the bypass and barrel shifter to the zero flag.
 | Add compact SDRAM and 17-clock multiply | 11,095 | 965 | 1.943 ns |
 | Restore timers 3 and 4 | 11,568 | 492 | 1.741 ns |
 | Add Minimize Area register packing | 11,217 | 843 | 0.528 ns |
+| Add 1024×768 scanout alongside the scaled display | 11,333 | 727 | 1.087 ns |
 
 If an edit needs more setup margin, remove the packing assignment to
 use Auto. With all six timers, Auto gave 1.741, 1.176 and 1.493 ns of
-CPU setup slack for seeds 1, 2 and 3. The packed build uses 1,190 of
+CPU setup slack for seeds 1, 2 and 3 before full-screen scanout.
+The current packed build uses 1,200 of
 1,206 logic array blocks, so routing and local space still matter.
 
 Quartus warns that the PLL rounds the requested 10 ns SDRAM phase
@@ -427,21 +456,21 @@ The indented peripheral rows are included in the peripheral total.
 
 | Entity | Logic elements |
 | --- | --- |
-| Whole design | 12,949 |
-| CPU core (`c33_core_mc.sv`) | 3,811 |
-| Peripherals (`wikireader_boot_io`) | 4,715 |
-| – 16-bit timers (six channels) | 1,706 |
-| – SD DMA | 955 |
+| Whole design | 13,040 |
+| CPU core (`c33_core_mc.sv`) | 3,797 |
+| Peripherals (`wikireader_boot_io`) | 4,713 |
+| – 16-bit timers (six channels) | 1,693 |
+| – SD DMA | 963 |
 | – SPI | 407 |
-| – consoles | 388 |
-| – interrupt controller | 423 |
-| – GPIO | 203 |
-| – keyboard port | 101 |
-| Fabric glue, boot ROM and shared register RAM | 1,651 |
+| – consoles | 391 |
+| – interrupt controller | 418 |
+| – GPIO | 201 |
+| – keyboard port | 102 |
+| Fabric glue, boot ROM and shared register RAM | 1,708 |
 | Internal RAM read multiplexers | 130 |
-| SDRAM controller | 1,446 |
-| LCD controller | 518 |
-| Keyboard and VGA | 677 |
+| SDRAM controller | 1,406 |
+| LCD controller | 517 |
+| Keyboard and VGA | 768 |
 
 The M4K blocks hold the internal RAM (44), the register file (2), the
 shared register RAM, the SDRAM controller's fetch cache, data cache tags,

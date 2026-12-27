@@ -9,7 +9,8 @@
 #include "XVkbd-common"
 
 xvkbd.inheritGeoemetry: false
-xvkbd.windowGeometry: 240x88+0+120
+! Anchor to the bottom edge on the panel and the larger FPGA desktops.
+xvkbd.windowGeometry: 240x88+0-0
 xvkbd.keypad: false
 ! Row 0 is the function-key row to xvkbd, and here it is q to p (compact
 ! mode would drop it).

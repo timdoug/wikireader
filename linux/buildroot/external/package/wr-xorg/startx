@@ -7,7 +7,7 @@
 # (c33-linuxd -w). With
 # no CLIENT the session is /etc/X11/session where the image has one, the
 # color desktop of the KV260 system (board/kv260/overlay). Elsewhere it is
-# twm, xeyes, glxgears where it is installed, and an interactive xterm with
+# twm, xeyes, glxgears on the small panel, and an interactive xterm with
 # the on-screen keyboard below it, typing into it; twm's Exit ends it. On a
 # OneChipBook-12 the keys come from the laptop keyboard, and the xterm
 # covers the rows of the on-screen keyboard as well.
@@ -37,22 +37,51 @@ for n in 0 1 2 3 4 5 6 7; do
 	"AT "*" keyboard") keys=/dev/input/event$n ;;
 	esac
 done
-if [ -n "$keys" ]; then
+# The console leaves the small panel preferred. Request the FPGA's second
+# mode only when this kernel and display advertise it. Allow a small
+# desktop on the same image with WR_X11_CLASSIC=1.
+depth=
+mode=
+read -r driver 2>/dev/null < /sys/class/drm/card0/device/uevent
+if [ "$driver" = DRIVER=s1c33-lcdc ]; then
+	depth=1
+	if [ "${WR_X11_CLASSIC:-0}" != 1 ]; then
+		for modes in /sys/class/drm/card0-*/modes; do
+			[ -r "$modes" ] || continue
+			while read -r size; do
+				case "$size" in
+				1024x768|800x600) mode=$size ;;
+				esac
+			done < "$modes"
+		done
+	fi
+fi
+eyes=64x48+172+0
+case "$mode" in
+1024x768) term=128x52+12+12; eyes=160x100+830+16
+	[ -n "$keys" ] || term=128x48+12+12 ;;
+800x600)  term=96x38+12+12; eyes=144x90+632+16
+	[ -n "$keys" ] || term=96x35+12+12 ;;
+esac
+if [ -n "$mode" ]; then
+	xterm="xterm -fn fixed -geometry $term -T sh"
+	[ -n "$keys" ] || xterm="WR_XTERM_KEYBOARD=1 $xterm"
+elif [ -n "$keys" ]; then
 	xterm='xterm -fn 5x8 -geometry 32x22+0+0 -T sh'
 else
 	xterm='WR_XTERM_KEYBOARD=1 xterm -fn 5x8 -geometry 32x12+0+0 -T sh'
 fi
+# With the larger clients, Mesa can run out of contiguous memory during
+# startup on the 32 MiB machine. Keep Gears available in the twm menu.
+demo=
+if [ -z "$mode" ] && [ -x /usr/bin/glxgears ]; then
+	demo='nice -n 19 glxgears -geometry 80x64+150+44 &'
+fi
 [ $# -gt 0 ] ||
-	set -- sh -c "xeyes -geometry 64x48+172+0 &
+	set -- sh -c "xeyes -geometry $eyes &
 		$xterm &
-		[ -x /usr/bin/glxgears ] &&
-			nice -n 19 glxgears -geometry 80x64+150+44 &
+		$demo
 		exec twm -f /usr/share/X11/twm/wikireader.twmrc"
-# The panel's controller shows one bit a pixel; other displays, such as
-# simpledrm's framebuffer, run at the default depth of the DRM driver.
-depth=
-read -r driver 2>/dev/null < /sys/class/drm/card0/device/uevent
-[ "$driver" = DRIVER=s1c33-lcdc ] && depth=1
 # On KV260 /var/cache is in tmpfs. Xlib requires a root-owned directory
 # and a cache newer than the source table. Copy it once each boot, only
 # into a fresh directory we created ourselves.
@@ -84,10 +113,23 @@ slice=100
 	echo '	Option "SWcursor" "true"'
 	[ "$driver" != DRIVER=simple-framebuffer ] || echo '	Option "C33Scanout" "true"'
 	echo 'EndSection'
+	if [ -n "$mode" ]; then
+		echo 'Section "Monitor"'
+		echo '	Identifier "fpga"'
+		echo "	Option \"PreferredMode\" \"$mode\""
+		echo 'EndSection'
+	fi
 	echo 'Section "Screen"'
 	echo '	Identifier "screen"'
 	echo '	Device "display"'
 	[ -n "$depth" ] && echo "	DefaultDepth $depth"
+	if [ -n "$mode" ]; then
+		echo '	Monitor "fpga"'
+		echo '	SubSection "Display"'
+		echo '		Depth 1'
+		echo "		Modes \"$mode\""
+		echo '	EndSubSection'
+	fi
 	echo 'EndSection'
 	for d in ${pointer:+pointer:$pointer} ${keyboard:+keyboard:$keyboard} \
 		 ${keys:+keys:$keys}; do

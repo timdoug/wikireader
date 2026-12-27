@@ -11,13 +11,56 @@ import sys
 ROOT = Path(__file__).resolve().parents[2]
 
 
+def onechipbook(out, fat, files):
+    """Boot the PS/2 board model, then check the X server and the VGA mode."""
+    files["xrun.sh"] = b"""#!/bin/sh
+stty size
+exec >/dev/ttyEP0 2>&1
+cat /sys/class/drm/card0-*/modes
+WR_XTERM_INITIAL_COMMAND="uname -a; stty size; free; ls /; dmesg | tail -12" startx >/tmp/session.log 2>&1 &
+session=$!
+while kill -0 "$session" 2>/dev/null; do
+    if pidof twm >/dev/null && DISPLAY=:0 /mnt/sd/xwin.bin --native 1024x768; then
+        sleep 1
+        echo X11-READY
+        break
+    fi
+    sleep 2
+done
+cat /tmp/session.log /tmp/Xorg.log /tmp/Xorg.0.log
+"""
+    card = out / "card.img"
+    fat.make_image(card, files, 64)
+    rtl = ROOT / "rtl"
+    subprocess.run(["make", "build/onechipbook12/test", "build/onechipbook12/epcs-boot.hex",
+                    "build/primer-stock/boot.hex", "build/primer-stock/ram.hex",
+                    f"FLASH={ROOT / 'samo-lib/mbr/flash.rom'}"], cwd=rtl, check=True)
+    log = out / "boot.log"
+    with log.open("w") as stream:
+        subprocess.run(["build/onechipbook12/test", "--run", "2600000000",
+                        "--keys-after", "C33 console: prompt up",
+                        "--keys", "sh /mnt/sd/xrun.sh{enter}", "--until", "X11-READY",
+                        card, out / "guest.pgm", out / "screen.pgm"],
+                       cwd=rtl, stdout=stream, stderr=subprocess.STDOUT, check=True)
+    text = log.read_text(errors="replace").replace("\r", "")
+    for marker in ("48 85", "switched to 1024x768", "X11 screen 1024x768 depth 1",
+                   "X11 WINDOWS PASS", "X11-READY", "last shows an image"):
+        if marker not in text:
+            raise SystemExit(f"Missing {marker}, see {log}")
+    print(f"OneChipBook 85×48 console and 1024×768 X11 passed, see {out / 'screen.pgm'}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--output", type=Path, default=ROOT / "linux/artifacts/x11-run")
+    parser.add_argument("--onechipbook", action="store_true", help="use the OneChipBook RTL model")
+    parser.add_argument("--output", type=Path)
+    parser.add_argument("--clients", type=Path, default=ROOT / "linux/artifacts/x11-tests",
+                        help="test programs built by linux/x11/build.sh")
     parser.add_argument("--kernel", type=Path, default=ROOT / "linux/artifacts/linux.app")
     parser.add_argument("--rootfs", type=Path, default=ROOT / "linux/artifacts/linux.img")
     args = parser.parse_args()
-    out = args.output.resolve()
+    name = "x11-onechipbook" if args.onechipbook else "x11-run"
+    out = (args.output or ROOT / "linux/artifacts" / name).resolve()
     out.mkdir(parents=True, exist_ok=True)
     spec = importlib.util.spec_from_file_location("wr_app", ROOT / "linux/app-test.py")
     app = importlib.util.module_from_spec(spec)
@@ -29,10 +72,12 @@ def main():
         "linux.app": args.kernel,
         "linux.img": args.rootfs,
         "linux.ico": ROOT / "linux/artifacts/linux.ico",
-        "xpty.bin": ROOT / "linux/artifacts/x11-tests/pty-check",
-        "xwin.bin": ROOT / "linux/artifacts/x11-tests/window-check",
+        "xpty.bin": args.clients / "pty-check",
+        "xwin.bin": args.clients / "window-check",
     }.items()}
     files["init.ini"] = b"linux.ico : linux.app loglevel=7 wr.blank=0\n"
+    if args.onechipbook:
+        return onechipbook(out, fat, files)
     files["xtest.sh"] = b"""#!/bin/sh
 xeyes -geometry 64x48+172+0 &
 WR_XTERM_INITIAL_COMMAND=/mnt/sd/xpty.bin xterm -fn 5x8 -geometry 32x22+0+0 -T sh &

@@ -296,11 +296,25 @@ int main(int argc, char **argv)
     find(dpy, root, root, 0);
     /* The color desktop of the KV260 system has a layout of its own. */
     int desktop = argc == 2 && !strcmp(argv[1], "--desktop");
+    int width = 240, height = 208;
+    if (argc == 3 && !strcmp(argv[1], "--native")) {
+        int screen = DefaultScreen(dpy);
+        width = DisplayWidth(dpy, screen);
+        height = DisplayHeight(dpy, screen);
+        int depth = DefaultDepth(dpy, screen);
+        char size[32];
+        snprintf(size, sizeof(size), "%dx%d", width, height);
+        printf("X11 screen %s depth %d\n", size, depth);
+        if (strcmp(argv[2], size) || depth != 1 || width <= 240) {
+            XCloseDisplay(dpy);
+            return 1;
+        }
+    }
     int passed = desktop ? terminal.id && eyes.id :
         small_font && terminal.id && eyes.id && terminal.x >= 0 && terminal.y >= 0 &&
         terminal.x + terminal.width <= eyes.x && eyes.y >= 0 &&
-        eyes.x + eyes.width <= 240 && terminal.y + terminal.height <= 208 &&
-        eyes.y + eyes.height <= 208;
+        eyes.x + eyes.width <= width && terminal.y + terminal.height <= height &&
+        eyes.y + eyes.height <= height;
     if (passed) {
         XImage *text = XGetImage(dpy, terminal.id, 2, 2,
                                 terminal.width - 4, terminal.height - 4,

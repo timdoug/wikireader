@@ -165,11 +165,19 @@ independent `ttyEP0` recovery shell remains available throughout.
 On the OneChipBook-12 (board revision 14) the PS/2 keyboard is an evdev
 node too: `setup_arch()` enables the `altr,ps2-1.0` node of the device
 tree, which is disabled on every other revision, and `altera_ps2` with
-`atkbd` drive it. When the console opens a node with letter keys that is
-not a `uinput` device, the terminal grows from 15 rows to the 26 that
-cover the panel and sets the window size of the PTY, and `wr-keyboard`
-draws nothing. `startx` then gives Xorg the AT keyboard as a second input
-device and opens a 32-column, 22-row xterm without the on-screen keyboard.
+`atkbd` drive it. With a physical keyboard present at console startup,
+`wr-console` selects the FPGA's full output if available. On the
+OneChipBook that gives the shell 85 columns and 48 rows, with each 6×8
+glyph doubled to 12×16 pixels. On older bitstreams or with a keyboard
+added later, the terminal grows from 15 rows to the 26 that cover the
+240×208 panel. The PTY follows the terminal size. Without a physical
+keyboard the console stays at 40×15 with the touch keyboard below it.
+
+The LCDC driver checks for the FPGA video register and keeps 240×208
+as the preferred mode for existing clients. Check the available modes
+with `cat /sys/class/drm/card0-*/modes`. Both full-screen modes use
+monochrome DRM D1 with a 128-byte pitch. A new kernel, console and
+`startx` can share a card with older FPGA builds.
 
 Suspend-to-idle works: `wr.suspend=<seconds>` on the launcher's line makes the
 keyboard freeze the machine once nothing has touched it for that long, and the
@@ -1168,6 +1176,22 @@ typing into it. The root menu's Xterm entry opens another 22-row interactive
 shell, and its Keyboard entry another keyboard. glxgears runs at nice 19 in
 an 80x64 window between the terminal and the eyes, over the keyboard, at
 about 2.5 frames a second in wremu; the Gears entry opens another.
+
+On the OneChipBook and the Tang Primer 20K Dock HDMI build, `startx`
+requests the extra mode when the LCDC advertises it. X draws each pixel
+at the output resolution and uses a software cursor. The default xterm
+uses the fixed font. With a PS/2 keyboard, `startx` gives Xorg the AT
+keyboard and leaves out the on-screen keyboard. Without one it keeps
+the on-screen keyboard. Use `WR_X11_CLASSIC=1 startx` for the original
+desktop, including its 32×22 xterm with PS/2.
+On the full desktop, launch glxgears from twm's Gears menu. Starting it
+automatically alongside the larger xterm sometimes exhausted contiguous
+memory for Mesa on the 32 MiB system.
+
+| Output | X screen | Framebuffer | Default xterm |
+| --- | --- | --- | --- |
+| OneChipBook-12 VGA | 1024×768 | 96 KiB | 128×52 |
+| Tang Primer 20K Dock HDMI | 800×600 | 75 KiB | 96×35 |
 
 OpenGL comes from Mesa 7.11 (`buildroot/external/package/mesa7`), the last
 release with an xlib driver that dithers to a one-bit display: libGL draws
