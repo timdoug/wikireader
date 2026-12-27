@@ -144,7 +144,7 @@ static void usage(const char *p)
 		"  -t N   trace the first N instructions\n"
 		"  -n N   stop after N instructions (default 1000000; unlimited with -g)\n"
 		"  -m     trace unclaimed MMIO register accesses\n"
-		"  --ram-mib 32|256|1024|2048  select SDRAM capacity (default 32)\n"
+		"  --ram-mib 32|128|256|1024|2048  select SDRAM capacity (default 32)\n"
 		"  --trace-sd  trace SD-card commands and data transfers\n"
 		"  -s     trace grifo syscalls by name\n"
 		"  -A     accepted for compatibility; alignment traps are always on\n"
@@ -584,6 +584,8 @@ int main(int argc, char **argv)
 
 			if (!strcmp(size, "32"))
 				sdram_size = SDRAM_SIZE;
+			else if (!strcmp(size, "128"))
+				sdram_size = SDRAM_SIZE_128M;
 			else if (!strcmp(size, "256"))
 				sdram_size = SDRAM_SIZE_256M;
 			else if (!strcmp(size, "1024"))
@@ -591,7 +593,7 @@ int main(int argc, char **argv)
 			else if (!strcmp(size, "2048"))
 				sdram_size = SDRAM_SIZE_2G;
 			else {
-				fprintf(stderr, "--ram-mib accepts 32, 256, 1024 or 2048\n");
+				fprintf(stderr, "--ram-mib accepts 32, 128, 256, 1024 or 2048\n");
 				return 2;
 			}
 		}

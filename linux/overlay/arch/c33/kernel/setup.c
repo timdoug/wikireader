@@ -30,6 +30,7 @@
 #define C33_PORT_A_DATA            ((volatile u8 *)C33_REG(0x00300c01UL))
 #define C33_REVISION_ONECHIPBOOK12 14
 #define C33_SDRAMC_ADDRC_MASK      7
+#define C33_SDRAMC_WREMU_128M      0x57510000U
 #define C33_SDRAMC_WREMU_256M      0x57520000U
 #define C33_SDRAMC_WREMU_1G        0x57540000U
 #define C33_SDRAMC_WREMU_2G        0x57550000U
@@ -183,8 +184,10 @@ static unsigned long __init c33_ram_size(void)
 
 	u32 ctl = *C33_SDRAMC_CTL;
 
-	/* wremu's larger boards report their capacity in reserved CTL bits. */
+	/* The Primer and larger wremu boards report their capacity in reserved CTL bits. */
 	switch (ctl & 0xffff0000U) {
+	case C33_SDRAMC_WREMU_128M:
+		return SZ_128M;
 	case C33_SDRAMC_WREMU_256M:
 		return SZ_256M;
 	case C33_SDRAMC_WREMU_1G:

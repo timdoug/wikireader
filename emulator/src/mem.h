@@ -31,6 +31,7 @@
 #define CHIP_ID_SIZE 4u
 #define SDRAM_BASE   0x10000000u
 #define SDRAM_SIZE   (32u * 1024 * 1024)
+#define SDRAM_SIZE_128M (128u << 20)
 #define SDRAM_SIZE_256M (256u << 20)
 #define SDRAM_SIZE_1G   (1u << 30)
 #define SDRAM_SIZE_2G   (2u << 30)

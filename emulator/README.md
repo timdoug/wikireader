@@ -464,9 +464,10 @@ rm -f /tmp/flash.rom && python3 ../samo-lib/mbr/make-flash.py /tmp/flash.rom
 ./wremu -g -N 3,1000000 -e /tmp/flash.rom -c images/wrcard.img
 ```
 
-`--ram-mib 256`, `--ram-mib 1024`, and `--ram-mib 2048` select
-emulator-only SDRAM profiles for C33 Linux tests. They extend the contiguous
-window starting at `0x10000000`. Its last byte is `0x1fffffff` at 256 MiB,
+`--ram-mib 128` models the Tang Primer 20K open DDR3 build's memory
+capacity for C33 Linux tests. The contiguous window runs from `0x10000000`
+through `0x17ffffff`. The larger profiles (`--ram-mib 256`, `1024` or
+`2048`) are emulator-only. The last byte is `0x1fffffff` at 256 MiB,
 `0x4fffffff` at 1 GiB, and `0x8fffffff` at 2 GiB. Linux learns the capacity
 from reserved SDRAM controller bits, so rebuild the C33 kernel to recognize
 the signatures. Host pages are backed on demand, and accesses use the boot

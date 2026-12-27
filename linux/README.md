@@ -34,9 +34,15 @@ bytes, and it is the only thing on this machine that can supply any: a direct
 boot arrives with whatever the loader left in those registers, so the kernel
 trusts them only when the incoming trap table says a launcher is resident.
 
-Linux takes its memory size from the SDRAM controller's address
-configuration rather than a build-time constant, so one image serves both the
-16 MiB production boards and the 32 MiB early ones.
+Linux reads the SDRAM controller at boot. The same `linux.app` and
+`linux.img` use the loader's address configuration on original WikiReaders
+(16 or 32 MiB) and the OneChipBook (32 MiB). The Tang Primer 20K open DDR3
+build reports 128 MiB in the upper half of `SDRAMC_CTL` (`0x5751`). The
+lower half keeps the loader's settings, so older kernels still see 32 MiB.
+Upgrade `linux.app` once on the shared card to use the extra memory with
+the new bitstream. Neither the root filesystem nor the boot arguments
+need to change. Check the `C33 memory` line in the boot log or run `free`.
+Memory size, native video and keyboard detection are independent.
 
 The board is a device tree, `arch/c33/boot/dts/wikireader.dts` over the
 chip's `s1c33e07.dtsi`, built into the kernel (`GENERIC_BUILTIN_DTB`), since

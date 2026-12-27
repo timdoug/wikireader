@@ -366,6 +366,7 @@ int main(void)
 	mem_free(&mem);
 
 	static const struct { uint32_t bytes, ctl; } extended[] = {
+		{ SDRAM_SIZE_128M, 0x57510005 },
 		{ SDRAM_SIZE_256M, 0x57520005 },
 		{ SDRAM_SIZE_1G,   0x57540005 },
 		{ SDRAM_SIZE_2G,   0x57550005 },

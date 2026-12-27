@@ -187,7 +187,8 @@ static int s1c33_lcdc_plane_atomic_check(struct drm_plane *plane,
 			return -EINVAL;
 		addr = drm_fb_dma_get_gem_addr(fb, plane_state, 0);
 		if (!IS_ALIGNED(addr, WR_VIDEO_STRIDE) || addr < 0x10000000 ||
-		    addr > 0x12000000 - WR_VIDEO_STRIDE * lcdc->native_height)
+		    addr > min(memory_end, 0x18000000UL) -
+			   WR_VIDEO_STRIDE * lcdc->native_height)
 			return -EINVAL;
 		return 0;
 	}
