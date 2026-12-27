@@ -28,6 +28,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 
 root = Path(__file__).resolve().parent.parent
 parser = argparse.ArgumentParser(description=__doc__,
@@ -115,7 +116,10 @@ with tempfile.TemporaryDirectory(prefix="wr-net-test-") as www:
         f"ForceCommand echo ssh answer {ssh_token} $SSH_ORIGINAL_COMMAND\n")
     sshd = subprocess.Popen(["/usr/sbin/sshd", "-D", "-e", "-f", f"{ssh_dir.name}/sshd_config"],
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    text = ask("dmesg | grep ethoc; ip addr show eth0; ip route; cat /etc/resolv.conf; "
+    # The date of the host, for the validity period of the certificate: the
+    # checks then pass whether or not ntpd has reached a server.
+    text = ask(f"date -s @{int(time.time())} > /dev/null; "
+               "dmesg | grep ethoc; ip addr show eth0; ip route; cat /etc/resolv.conf; "
                f"ping -c 3 10.0.2.2; wget -q -O - {url}/hello.txt; "
                "read a b < /proc/uptime; echo began $a; "
                f"wget -q -O /tmp/blob.bin {url}/blob.bin; "
