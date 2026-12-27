@@ -7,6 +7,7 @@
 #include "ethernet.h"
 
 #include <poll.h>
+#include <signal.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -257,6 +258,9 @@ bool ethernet_net_start(ethernet_frame_fn receive, void *ctx, const uint64_t *cy
 	cfg.vdnssearch = dnssearch;
 	cfg.if_mtu = 1500;
 	cfg.if_mru = 1500;
+	/* A write to a connection that the host side has closed fails with
+	 * EPIPE, an error handled in libslirp; SIGPIPE would end the emulator. */
+	signal(SIGPIPE, SIG_IGN);
 	net_receive = receive;
 	net_ctx = ctx;
 	net_cycles = cycles;
