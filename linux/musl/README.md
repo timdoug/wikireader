@@ -131,6 +131,12 @@ MMU; many small blocks are allocated twice as fast. `bench/malloc-bench.c`
 measures these: build it with `c33-linux-musl-gcc -O2`, put it on the card
 with `ask-app.py --file MBENCH.BIN=...`, and run it from `/tmp`.
 
+Patch 0037 maps each mallocng metadata area alone on the FDPIC target.
+Upstream maps 2, 4, 8... pages `PROT_NONE` with a guard page in front and
+unprotects one area at a time; without an MMU the guard page and the
+areas not yet used are RAM all the same, 4 KB in every process and
+16 KB in an X client.
+
 Patch 0035 simplifies slot bounds checks and metadata writes. It skips
 offset rotation when the slot has room for only one placement. On the
 MMU target, patch 0036 uses `clz.w` to select a size class and `ctz.w`

@@ -1,0 +1,52 @@
+From: Tim Douglas <me@timdoug.com>
+Subject: [PATCH] mallocng: map metadata areas singly without an MMU
+
+alloc_meta() maps the metadata areas PROT_NONE, 2, 4, 8... pages at a
+time, keeps the first page of each mapping as a guard and unprotects the
+others one by one as they are used. Without an MMU the guard page and
+the areas not yet used are RAM all the same, and mprotect is ENOSYS: a
+process with fewer than 170 groups held 8 KB for one 4 KB area, and an X
+client 24 KB for two. With META_AREA_GUARD 0, which glue.h sets for the
+FDPIC C33, each area is mapped alone, readable and writable, when it is
+first used.
+
+Signed-off-by: Tim Douglas <me@timdoug.com>
+
+diff --git a/src/malloc/mallocng/glue.h b/src/malloc/mallocng/glue.h
+--- a/src/malloc/mallocng/glue.h
++++ b/src/malloc/mallocng/glue.h
+@@ -43,6 +43,16 @@
+ 
+ #define DISABLE_ALIGNED_ALLOC (__malloc_replaced && !__aligned_alloc_replaced)
+ 
++// The metadata areas are mapped PROT_NONE behind a guard page, several
++// at once, and unprotected one at a time. Without an MMU the guard page
++// and the areas not yet in use are RAM all the same, and mprotect is
++// ENOSYS, so each area is mapped alone when it is first used.
++#if defined(__c33__) && defined(__FDPIC__)
++#define META_AREA_GUARD 0
++#else
++#define META_AREA_GUARD 1
++#endif
++
+ static inline uint64_t get_random_secret()
+ {
+ 	uint64_t secret = (uintptr_t)&secret * 1103515245;
+diff --git a/src/malloc/mallocng/malloc.c b/src/malloc/mallocng/malloc.c
+--- a/src/malloc/mallocng/malloc.c
++++ b/src/malloc/mallocng/malloc.c
+@@ -77,6 +77,14 @@ struct meta *alloc_meta(void)
+ 				need_unprotect = 0;
+ 			}
+ 		}
++		if (!ctx.avail_meta_area_count && !META_AREA_GUARD) {
++			p = mmap(0, pagesize, PROT_READ|PROT_WRITE,
++				MAP_PRIVATE|MAP_ANON, -1, 0);
++			if (p==MAP_FAILED) return 0;
++			ctx.avail_meta_areas = p;
++			ctx.avail_meta_area_count = pagesize>>12;
++			need_unprotect = 0;
++		}
+ 		if (!ctx.avail_meta_area_count) {
+ 			size_t n = 2UL << ctx.meta_alloc_shift;
+ 			p = mmap(0, n*pagesize, PROT_NONE,
