@@ -3,7 +3,7 @@ VM ?= wr-linux
 LIMACTL ?= limactl
 SHELL_IN_VM = $(LIMACTL) shell --workdir $(ROOT) $(VM)
 
-.PHONY: vm provision toolchain fetch libc rootfs build kernel image boot-test app-test signal-test core-test gdb-test x11-test wayland-test unicode-test libffi-test dt-check binutils-test gcc-test ltp-build ltp-test ltp-all-build ltp-all-test ltp-port-test shell
+.PHONY: vm provision toolchain fetch libc rootfs build kernel image boot-test app-test signal-test net-test core-test gdb-test x11-test wayland-test unicode-test libffi-test dt-check binutils-test gcc-test ltp-build ltp-test ltp-all-build ltp-all-test ltp-port-test shell
 
 vm:
 	./vm.sh
@@ -44,6 +44,10 @@ app-test: build
 
 signal-test: build
 	python3 ./signal-test.py
+
+# The Ethernet MAC of the FPGA boards in wremu: lease, ping and wget.
+net-test: build
+	python3 ./net-test.py
 
 core-test: build
 	$(SHELL_IN_VM) ./linux/debug/build.sh

@@ -428,10 +428,58 @@ are these:
 - `# CONFIG_POWER_SUPPLY_HWMON is not set`: the battery's voltage is in its
   `power_supply` node, with no hwmon copy.
 
-The kernel's only networking is local (`AF_UNIX`) sockets, which X clients
-use to reach their server. `CONFIG_NET` brings about 360 KB of networking
-core with them, which no option removes: 0.4 s of every boot in wremu, 0.27 s
-of it Grifo loading the larger image. The kernel also has virtual terminals,
+X clients reach their server over local (`AF_UNIX`) sockets. `CONFIG_NET`
+brings about 360 KB of networking core with them, which no option removes:
+0.4 s of every boot in wremu, 0.27 s of it Grifo loading the larger image.
+
+The kernel has IPv4 and IPv6 (`CONFIG_INET`, `CONFIG_PACKET` for the DHCP
+client) and one network driver, `ethoc`, for the Ethernet MAC of the Tang
+Primer 20K Dock (`rtl/wikireader_ethernet.sv`, with the register layout of
+the OpenCores MAC), with phylib and the Realtek PHY driver for the RTL8201F
+on the MDIO bus. The device-tree node is `disabled`: `setup_arch()` enables
+it when the board-features word at `0x301AF8`, a reserved word of the LCD
+controller, reads `0x5746` in the upper half and bit 0 set: the value from
+an FPGA build with the MAC. `lo` is brought up in `rootstart`, with two
+`ioctl` calls instead of a program. When the MAC is there, `rcS` starts
+`/etc/init.d/network` in the background: a lease is requested and renewed
+by `udhcpc`, and the clock is set by `ntpd`. BusyBox has `ip`, `ifconfig`,
+`route`, `ping`, `ping6`, `traceroute`, `nslookup`, `ntpd`, `udhcpc` and
+`wget`. `wget` transfers over TLS, and certificates are not verified;
+without an MMU the TLS side runs in the `ssl_client` applet, which with
+`patches/busybox/0018` of the Buildroot tree reads the response after
+`wget` has shut down the request side.
+
+The root image also has curl for HTTP and HTTPS, on OpenSSL with the
+certificate bundle of `ca-certificates` (certificates are verified), and
+the SSH client of Dropbear, `dbclient` or `ssh`, with `scp`. Three
+settings of the Dropbear build are in `external.mk`: `fork()` of musl
+links and then fails without an MMU, so the configure result is set to the
+`vfork()` path; the stack is 64 KB, because the ML-KEM-768 code reaches
+52 KB of it and the kernel killed `dbclient` on the default 32 KB; and
+sntrup761x25519 is left out, because `dbclient` sends the key pair of the
+first key exchange in its list with the first packet, and that key pair
+takes 34 s at 60 MHz in every connection. mlkem768x25519 is then first.
+Together these add 7.5 MB to the image, 5.6 MB of it OpenSSL, and 1.9 MB
+of the 48 MB stays free.
+
+On a WikiReader the network is unused, and the cost is RAM and boot time:
+1,440 KB less available at the prompt (792 KB of kernel image, the rest
+tables allocated at boot, the 256 KB source-port perturbation table of TCP
+the largest; IPv6 is 356 KB of the total), and the prompt 0.76 s later in
+wremu, 0.3 s of it in the kernel and the rest Grifo loading the larger
+image. `make -C linux net-test` boots with the MAC of wremu
+(`WREMU_ETHERNET=1`) and checks the lease, a ping, `wget` of a 1 MiB file
+(2.2 Mbit/s) and of a page over TLS (14 s, nearly all of it CPU time in
+`ssl_client` for the handshake). curl fetches a page over TLS in 5.5 s
+with the test certificate trusted, most of it 5 MB of libraries read from
+the card, and exits with status 60 without it. `dbclient` runs a command
+through an `sshd` of the host in 28 s: 3.6 s for each of the two X25519
+operations, 0.8 s for each ML-KEM one, 12.4 s to verify the Ed25519
+signature of the host and 6.2 s to sign with an Ed25519 user key (an ECDSA
+P-256 host key verifies in 2.6 s and a user key signs in 4.3 s). The test
+then boots without the MAC and checks that `eth0` is absent.
+
+The kernel also has virtual terminals,
 with only the dummy console behind them: they draw nothing, and kernel
 messages stay on the serial port. They decide which full-screen program owns
 the display, as on a desktop. Registering all 63 VT devices at boot took
@@ -732,6 +780,7 @@ make -C linux build
 make -C linux boot-test
 make -C linux app-test
 make -C linux signal-test
+make -C linux net-test
 make -C linux dt-check
 ```
 
@@ -1775,7 +1824,7 @@ cause. GCC counts are results, several to a test:
 | FDPIC | 13 GCC results: an absolute address in text from top-level `asm` (9), the address of a nested function (4) |
 | musl's deliberate behaviour, the same on every architecture | 62 LTP cases (25 of them process scheduling, which returns `ENOSYS`); `strptime`, `REG_STARTEND` and `fnmatch` cases; 502 GCC results that depend on C23 and C2y names from the C library's headers (`FLT32_*`, `nullptr_t`, `ULLONG_WIDTH`, `CR_DECIMAL_DIG`), GCC's own `<float.h>`, `O_ACCMODE` without `O_PATH`, or `-fshort-wchar` to change `wchar_t`; 36 g++ and 2 libstdc++ results that depend on `NULL` being GCC's `__null` (musl defines it as `nullptr`) or a global `nullptr_t` |
 | Optional POSIX features this system does not provide | 21 LTP cases: sporadic server, priority ceilings, priority-ordered read-write locks, process-contention scope |
-| Configuration choices | IPv4 left out (2 libc-test, 470 KB resident; both pass with it); Hush's leak-check builtin left out (9 Hush); Hush as `/bin/sh` (`wordexp` subtests); `long double` is `double` (5 libc-test math) |
+| Configuration choices | Hush's leak-check builtin left out (9 Hush); Hush as `/bin/sh` (`wordexp` subtests); `long double` is `double` (5 libc-test math) |
 | Upstream bugs | musl regex back-references (4 libc-test), BusyBox's own known `sed` and `cpio` bugs (4), 3 Hush bugs that glibc builds fail too |
 | The tests themselves | 16 LTP assumptions POSIX leaves open, chiefly a page-sized `PTHREAD_STACK_MIN`; 4 placeholders; 3 undefined operations; 1 absent permission precondition; GCC's `inline5.c`, whose scan pattern does not match with a `;` comment character (xfailed on hppa for that reason); g++'s `pr120098.C` at `-O0`, whose loop bound is an uninitialized member; libstdc++'s `chi2_q_bit_flip_set`, whose hash distribution over the 30,000 samples a simulator gets measures 336.2 with musl's `rand()` sequence against a limit of 330 (2,917.8 against 3,300 over the full 300,000) |
 | This machine's limits | 7 pixman tests (`pixel`, `alphamap`, `gradient-crash`, `filter-reduction`, `stress`, `composite`, and `glyph` over 5,000 iterations) take more than 20 guest minutes, about three quarters of it in software floating point (`pixel-test`, profiled); `gcc.dg/lto/pr122515` links two 160 MB arrays, past the 64 MB the data-area displacement reaches; 8 GCC and 11 libstdc++ tests run past the 240-guest-second deadline |
