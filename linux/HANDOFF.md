@@ -422,20 +422,16 @@ path:
 
 RAM with the default desktop (twm, xeyes, xterm and its shell, the
 keyboard), measured in wremu through Grifo: 13.5 MB available, 7.3 MB
-free. The programs hold 10.6 MB, 6.1 MB of it text, which is loaded
-whole without an MMU; the page cache holds 8.4 MB, which the kernel
-reclaims on demand, and slab 2.0 MB. Of the 10.6 MB, 3.9 MB is the
+free. The programs hold 10.5 MB, 6.1 MB of it text, which is loaded
+whole without an MMU; the page cache holds 8.3 MB, which the kernel
+reclaims on demand, and slab 2.0 MB. Of the 10.5 MB, 3.9 MB is the
 server, 1.4 MB xterm and its launcher, and 0.6 MB each twm and the
 keyboard. glxgears from the twm menu takes 4.7 MB more (2.9 MB the text
 of libGL; 1.4 MB of the 1.8 MB of writable memory is still zero), so it
 is not part of the default desktop. xterm is built without calls into
 ncurses (`patches/xterm/0003`, 300 KB), and mallocng maps each metadata
 area alone (`musl/patches/perf/0037`, 200 KB down to 88 KB over the
-desktop). Each data segment is mapped from the start of the page that
-holds its first byte, so the bytes before it in that page are RAM too:
-a page-aligned start would save 180 KB over the desktop, 60 KB of it in
-the 15 copies of the libc data segment. At the prompt, 23.0 MB is
-available. Against `Xfbdev`, measured the
+desktop). At the prompt, 23.0 MB is available. Against `Xfbdev`, measured the
 same way, Xorg on `/dev/fb0` cost 1.2 MB, brought the desktop up 5.5 s later
 and took 12% more server CPU a touch; drawing the same one-bit shadow, it
 drew at the same cost. modesetting against that fbdev route, on one image:
@@ -457,8 +453,13 @@ Measured and rejected, so nobody repeats them: a `-Os` kernel (488 KB
 smaller, 40% slower in the kernel), low-resolution timers (no gain), full
 preemption (`ARCH_NO_PREEMPT` dropped: 215 KB more kernel, 0.9 s slower boot,
 slower frames and a slower `startx`), `-extension RENDER` (the server starts
-sooner but the clients are the critical path), and starting twm before xeyes
-(no difference).
+sooner but the clients are the critical path), starting twm before xeyes
+(no difference), and data segments that start on a page boundary
+(`DATA_ADDR` in `c33fdpic.sh`: the data mappings of the desktop shrink by
+148 KB, but `reclaim_gaps()` in musl donates the bytes before each data
+segment to malloc, and without them the heaps grow by 92 KB; 52 KB more
+available, for 312 KB more of the image in padding and a failing
+`ld-elf/pr19162`).
 
 The measuring tools are in `artifacts/perf/x11/` (gitignored), all through
 Grifo: `xbench.sh LABEL` (eight scripted drags, frames and CPU per frame by
