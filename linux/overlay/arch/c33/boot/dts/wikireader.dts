@@ -166,6 +166,23 @@
 	};
 };
 
+/*
+ * The Ethernet port of the Tang Primer 20K Dock, an FPGA build of the
+ * WikiReader: a MAC in the register layout of the OpenCores 10/100 MAC with
+ * the request on port input 1. The second region is the packet memory: two
+ * transmit and five receive buffers of 1536 bytes. The MAC is absent on a
+ * WikiReader, so the node is disabled here, and setup_arch() enables it when
+ * the features word of the board reports one.
+ */
+&{/soc} {
+	ethernet: ethernet@302000 {
+		compatible = "opencores,ethoc";
+		reg = <0x302000 0x800>, <0x304000 0x2a00>;
+		interrupts = <17 3>;
+		status = "disabled";
+	};
+};
+
 &adc {
 	vref-supply = <&avdd>;
 	pinctrl-names = "default";

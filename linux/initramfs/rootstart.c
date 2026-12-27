@@ -18,11 +18,13 @@
 /* The kernel's own definitions: the sysroot's UAPI headers need no libc. */
 #include <asm/unistd.h>
 #include <linux/fcntl.h>
+#include <linux/if.h>
 #include <linux/loop.h>
 #include <linux/mount.h>
 #include <linux/random.h>
 #include <linux/reboot.h>
 #include <linux/resource.h>
+#include <linux/sockios.h>
 #include <linux/stat.h>
 #include <linux/time.h>
 #include <linux/time_types.h>
@@ -404,6 +406,25 @@ static void mount_card_root(void)
 	mount_kernel_fs();
 }
 
+/*
+ * Bring the loopback interface up; the kernel then adds 127.0.0.1 and ::1.
+ * Done here, a boot runs one program fewer than with ifconfig in rcS.
+ */
+static void loopback_up(void)
+{
+	enum { INET = 2, DATAGRAM = 2 };	/* AF_INET, SOCK_DGRAM */
+	static struct ifreq lo = { .ifr_name = "lo" };
+	long fd = sys(__NR_socket, INET, DATAGRAM, 0, 0, 0);
+
+	if (fd < 0)
+		return;
+	if (!sys(__NR_ioctl, fd, SIOCGIFFLAGS, &lo, 0, 0)) {
+		lo.ifr_flags |= IFF_UP;
+		sys(__NR_ioctl, fd, SIOCSIFFLAGS, &lo, 0, 0);
+	}
+	sys(__NR_close, fd, 0, 0, 0, 0);
+}
+
 void root_main(void)
 {
 	static const struct rlimit64 core_limit = {
@@ -442,6 +463,7 @@ void root_main(void)
 	error = sys(__NR_prlimit64, 0, RLIMIT_CORE, &core_limit, 0, 0);
 	if (error)
 		fail("could not set the core size limit", error);
+	loopback_up();
 	error = sys(__NR_execve, argv[0], argv, envp, 0, 0);
 	fail("the system has no /sbin/init", error);
 }

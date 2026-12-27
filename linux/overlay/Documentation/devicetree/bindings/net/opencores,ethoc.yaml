@@ -1,0 +1,47 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/net/opencores,ethoc.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: OpenCores 10/100 Mbps Ethernet MAC
+
+maintainers:
+  - Tim Douglas <me@timdoug.com>
+
+description:
+  A 10/100 Mbps Ethernet MAC with buffer descriptor rings and an MII
+  management interface. The packet buffers are in device memory.
+
+allOf:
+  - $ref: ethernet-controller.yaml#
+
+properties:
+  compatible:
+    const: opencores,ethoc
+
+  reg:
+    items:
+      - description: the registers and the buffer descriptors
+      - description: the packet memory
+
+  interrupts:
+    maxItems: 1
+
+  clocks:
+    maxItems: 1
+
+required:
+  - compatible
+  - reg
+  - interrupts
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    ethernet@302000 {
+        compatible = "opencores,ethoc";
+        reg = <0x302000 0x800>, <0x304000 0x2a00>;
+        interrupts = <17 3>;
+    };
