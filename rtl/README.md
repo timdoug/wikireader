@@ -334,8 +334,20 @@ for the board's external memory, display scanner, SD card and console.
 [MiSTer](boards/mister/README.md) targets. The
 [KV260](../kv260/README.md) WikiReader design wraps the Primer's stock SoC.
 
-The [Tang Primer 20K Dock target](boards/tang_primer_20k/README.md) drives a
-4.3-inch RGB panel. Its C33 display test writes the same LCD controller
+The [Tang Primer 20K Dock open DDR3 build](boards/tang_primer_20k/README.md#full-wikireader-with-open-ddr3)
+uses HDMI and a USB mouse. Yosys, nextpnr and patched Apicula build the
+bitstream. The CPU and pixels share a 64.8 MHz clock. The DDR3 controller
+runs at 97.875 MHz. Both clocks pass [post-route timing](boards/tang_primer_20k/README.md#logic-and-timing).
+The [16 KiB cache](boards/tang_primer_20k/README.md#l1-cache-decision)
+serves all 128 MiB of DDR3.
+
+The Primer and OneChipBook triple the 240×208 image to 720×624 and
+center it on a 1024×768 display. Linux can use all 1024×768 pixels on
+either board. The OneChipBook's [PS/2 keyboard](boards/onechipbook12/README.md#keyboard)
+also controls a pointer for the original touchscreen interface.
+
+The separate Primer display test drives a 4.3-inch RGB panel.
+Its C33 code writes the same LCD controller
 addresses and 1-bit framebuffer format as Grifo. A separate stock-loader
 build adds a reset ROM, the original SPI flash contents, the microSD socket,
 and USB serial. The board-level test sees the stock splash on the RGB pins
@@ -344,12 +356,6 @@ simulated DDR3 application port. The full board simulation also matches the
 reference search keyboard and the result of typing `apple`. The DDR3 build
 translates a GT911 I²C touch panel on Dock J4 into the firmware's touch UART
 protocol.
-
-The open DDR3 target builds the whole machine with Yosys, nextpnr and
-patched Apicula. Its 60 MHz CPU and 97.875 MHz DDR clocks pass post-route
-timing. The RTL simulation boots Linux from SD, passes the kernel and
-userspace tests and displays an interactive xeyes window.
-[Open DDR3 build and test results](boards/tang_primer_20k/README.md#full-wikireader-with-open-ddr3)
 
 The Gowin EDA build runs the CPU at 60 MHz, the clock of the original
 S1C33E07, and passes Gowin's setup and hold checks at that clock. In the

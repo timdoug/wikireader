@@ -224,6 +224,27 @@ The extended range covers instructions, data, SD DMA, classic LCD reads
 and native scanout. The 16 KiB cache and original internal RAM keep their
 sizes. The legacy vendor DDR3 build still exposes 32 MiB.
 
+#### Verification of the 128 MiB build
+
+One Grifo test card reached the BusyBox shell in three software models.
+Linux reported 32 MiB on the original WikiReader and OneChipBook models
+and 128 MiB on the Primer model. Both FPGA models used a simulated
+display register for the 1024×768 X11 window checks. On the Primer model,
+Linux also read back a marker written 40 MiB into a file in tmpfs.
+The previous kernel booted on that model and reported 32 MiB.
+
+The open DDR3 RTL boot test reached Grifo's first instruction from SD.
+Separate RTL tests covered the [RAM and display paths](#board-timing-and-peripherals).
+The [Linux and X11 RTL results](#linux-and-x11-on-the-16-kib-build)
+below are from the earlier 60 MHz configuration.
+
+On a physical Dock, first run the [128 MiB DDR3 bench](#ddr3-bench-test-on-the-dock).
+Then load the full build, check the Linux memory line over serial at
+57600 baud, and verify the scaled launcher, native `startx` desktop and
+USB mouse after a cold boot. These checks are still pending.
+
+#### Build the open DDR3 image
+
 Build the boot flash from the repository's C sources with
 `make mbr SERIAL_NUMBER=OpenWikiReader` in
 the repository root. This generates `samo-lib/mbr/flash.rom`. A 64 KiB

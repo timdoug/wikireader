@@ -149,14 +149,14 @@ on the device and in the emulator.
   [140 MHz quad](kv260/SMP.md) runs one Linux kernel across four C33
   cores in simulation. Its FPGA image passed timing and awaits a board test.
 - [`rtl`](rtl/README.md) implements the C33 PE integer core and LCD controller
-  in SystemVerilog. The Tang Primer 20K Dock builds with an open DDR3
-  controller and PHY at 60 MHz CPU and 97.875 MHz memory. The shared 16 KiB
-  L1 meets that clock target and leaves 16 of the FPGA's 46 block RAMs free.
-  In RTL simulation, the stock WikiReader opens articles from microSD. C33 Linux boots to
-  BusyBox and runs X11, where xeyes follows taps on the modeled GT911 panel.
-  Physical DDR3 calibration and cold boot still need a board test.
-  [Board build, measurements and X11 capture](rtl/boards/tang_primer_20k/README.md#full-wikireader-with-open-ddr3)
-  · [16 KiB and 32 KiB cache comparison](rtl/boards/tang_primer_20k/README.md#l1-cache-decision)
+  in SystemVerilog. The [OneChipBook-12](rtl/boards/onechipbook12/README.md)
+  and [Tang Primer 20K Dock](rtl/boards/tang_primer_20k/README.md#full-wikireader-with-open-ddr3)
+  scale each original pixel to 3×3 pixels and support native 1024×768 X11.
+  In simulation, the
+  [same Grifo SD card](rtl/boards/tang_primer_20k/README.md#one-card-for-the-wikireader-onechipbook-and-primer)
+  boots Linux on the original WikiReader and both FPGA boards. Linux detects
+  32 MiB on the OneChipBook and 128 MiB on the Primer with open DDR3.
+  The 128 MiB HDMI build still needs a physical Dock test.
 - [`Circuits/primer20k-adafruit1591`](Circuits/primer20k-adafruit1591/README.md)
   contains the KiCad design for a handheld carrier that pairs the same FPGA
   module with an Adafruit #1591 touchscreen and a TSC2007 resistive touch

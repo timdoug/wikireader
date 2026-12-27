@@ -173,8 +173,10 @@ active pixel of both full-screen outputs with delayed memory responses.
 
 ### Keyboard
 
-Five keys are handled in the FPGA, and the scan codes of every other key go
-to the guest:
+The FPGA uses the PS/2 keyboard to emulate the WikiReader's three buttons
+and touchscreen. This build doesn't take input from a physical touchpad.
+F1 through F4 always go to the FPGA. F4 toggles whether the FPGA also
+takes the arrow keys, Enter and Esc.
 
 | Key | WikiReader input |
 | --- | --- |
