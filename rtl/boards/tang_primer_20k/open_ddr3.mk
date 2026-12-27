@@ -21,15 +21,26 @@ $(OPEN_DDR3_BUILD):
 # the cells are legalized. Use native LUT4s for this design. Wider LUTs
 # cost more LUT4 sites and multiplexers even after packing.
 $(OPEN_DDR3_BUILD)/synth.json: $(OPEN_DDR3_SRC)/.prepared $(filter-out $(PRIMER_FLASH_RTL),$(PRIMER_STOCK_RTL)) $(PRIMER)/open_ddr3.sv $(PRIMER)/ddr3_top.sv $(PRIMER)/late_lib.v $(PRIMER)/late_unmap.v $(DECODE) $(PRIMER_STOCK)/boot.hex $(PRIMER_STOCK)/ram.hex $(PRIMER_STOCK)/flash.stamp Makefile $(PRIMER)/open_ddr3.mk | $(OPEN_DDR3_BUILD)
-	$(YOSYS) -Q -l $(OPEN_DDR3_BUILD)/synth.log -p 'read_verilog -sv -defer -DPRIMER_OPEN_DDR3 -DPRIMER_LATE_HINTS -Ibuild -I$(OPEN_DDR3_SRC)/rtl/ddr3 $(OPEN_DDR3_RTL) $(PRIMER_STOCK_RTL) $(PRIMER)/open_ddr3.sv $(PRIMER)/ddr3_top.sv; read_verilog -lib +/gowin/cells_sim.v; read_verilog -specify -lib $(PRIMER)/late_lib.v; hierarchy -top $(OPEN_DDR3_TOP) -chparam CACHE_INDEX_BITS $(PRIMER_CACHE_INDEX_BITS) -chparam SD_DMA $(PRIMER_SD_DMA); synth_gowin -top $(OPEN_DDR3_TOP) -family gw2a -nowidelut -run :map_cells; techmap -map $(PRIMER)/late_unmap.v t:primer_late; clean; synth_gowin -top $(OPEN_DDR3_TOP) -family gw2a -run map_cells: -json $@'
+	$(YOSYS) -Q -l $(OPEN_DDR3_BUILD)/synth.log -p 'read_verilog -sv -defer -DPRIMER_OPEN_DDR3 -DPRIMER_LATE_HINTS $(if $(filter 1,$(PRIMER_ETHERNET)),-DPRIMER_ETHERNET) -Ibuild -I$(OPEN_DDR3_SRC)/rtl/ddr3 $(OPEN_DDR3_RTL) $(PRIMER_STOCK_RTL) $(PRIMER)/open_ddr3.sv $(PRIMER)/ddr3_top.sv; read_verilog -lib +/gowin/cells_sim.v; read_verilog -specify -lib $(PRIMER)/late_lib.v; hierarchy -top $(OPEN_DDR3_TOP) -chparam CACHE_INDEX_BITS $(PRIMER_CACHE_INDEX_BITS) -chparam SD_DMA $(PRIMER_SD_DMA); synth_gowin -top $(OPEN_DDR3_TOP) -family gw2a -nowidelut -run :map_cells; techmap -map $(PRIMER)/late_unmap.v t:primer_late; clean; synth_gowin -top $(OPEN_DDR3_TOP) -family gw2a -run map_cells: -json $@'
 
-$(OPEN_DDR3_BUILD)/pins.cst: $(OPEN_DDR3_SRC)/.prepared $(PRIMER)/primer.cst $(PRIMER)/touch.cst $(PRIMER)/hdmi.cst $(PRIMER)/usb.cst | $(OPEN_DDR3_BUILD)
+# With the Ethernet MAC, MDC and MDIO take the pins of the touch I2C bus.
+$(OPEN_DDR3_BUILD)/pins.cst: $(OPEN_DDR3_SRC)/.prepared $(PRIMER)/primer.cst $(PRIMER)/touch.cst $(PRIMER)/hdmi.cst $(PRIMER)/usb.cst $(PRIMER)/ethernet.cst | $(OPEN_DDR3_BUILD)
 	cat $(PRIMER)/primer.cst $(PRIMER)/touch.cst $(PRIMER)/hdmi.cst $(PRIMER)/usb.cst > $@
+ifeq ($(PRIMER_ETHERNET),1)
+	grep -v -e '"touch_sda"' -e '"touch_scl"' $(PRIMER)/touch.cst | cat $(PRIMER)/primer.cst - $(PRIMER)/hdmi.cst $(PRIMER)/usb.cst $(PRIMER)/ethernet.cst > $@
+endif
 	awk '/^IO_.*"ddr_/{gsub("ddr_rst_n", "ddr_reset_n"); print}' $(OPEN_DDR3_SRC)/synth/gowin-ddr3-test/gowin-ddr3-test.cst >> $@
 
-OPEN_DDR3_PNR_INPUTS := $(OPEN_DDR3_BUILD)/synth.json $(OPEN_DDR3_BUILD)/pins.cst $(PRIMER)/open_ddr3.sdc
+# The RMII reference clock of the PHY is constrained with the MAC.
+$(OPEN_DDR3_BUILD)/clocks.sdc: $(PRIMER)/open_ddr3.sdc $(PRIMER)/open_ddr3.mk | $(OPEN_DDR3_BUILD)
+	cp $< $@
+ifeq ($(PRIMER_ETHERNET),1)
+	echo 'create_clock -period 20.000 [get_nets eth_ref_clk]' >> $@
+endif
+
+OPEN_DDR3_PNR_INPUTS := $(OPEN_DDR3_BUILD)/synth.json $(OPEN_DDR3_BUILD)/pins.cst $(OPEN_DDR3_BUILD)/clocks.sdc
 OPEN_DDR3_PNR = $(NEXTPNR) $(OPEN_DDR3_PNR_FLAGS) --device "$(PRIMER_PART)" --vopt family=$(PRIMER_FAMILY) \
-	--vopt cst=$(OPEN_DDR3_BUILD)/pins.cst --sdc $(PRIMER)/open_ddr3.sdc --json $(OPEN_DDR3_BUILD)/synth.json
+	--vopt cst=$(OPEN_DDR3_BUILD)/pins.cst --sdc $(OPEN_DDR3_BUILD)/clocks.sdc --json $(OPEN_DDR3_BUILD)/synth.json
 
 # Count packed resources, including carry chains, without placing or routing.
 .PHONY: primer-open-ddr3-util
@@ -46,12 +57,18 @@ $(OPEN_DDR3_BUILD)/wikireader.fs: $(OPEN_DDR3_BUILD)/routed.json $(PRIMER)/ddr3_
 .PHONY: primer-stock-open-ddr3
 primer-stock-open-ddr3: $(OPEN_DDR3_BUILD)/wikireader.fs
 
-$(OPEN_DDR3_BUILD)/test: $(OPEN_DDR3_SRC)/.prepared $(filter-out $(PRIMER_FLASH_RTL),$(PRIMER_STOCK_RTL)) $(PRIMER_STOCK)/flash.stamp $(DECODE) $(PRIMER)/open_ddr3.sv $(PRIMER)/stock_test.cpp boards/board_test.h $(EMU_OBJS) Makefile $(PRIMER)/open_ddr3.mk | $(OPEN_DDR3_BUILD)
+# With the MAC, the simulated PHY carries frames to the user-mode network
+# of wremu.
+OPEN_DDR3_TEST_OBJS := $(if $(filter 1,$(PRIMER_ETHERNET)),$(filter-out build/sim/ethernet.o,$(EMU_OBJS)) build/sim/ethernet-slirp.o,$(EMU_OBJS))
+OPEN_DDR3_TEST_FLAGS := $(if $(filter 1,$(PRIMER_ETHERNET)),-DPRIMER_ETHERNET_SIM)
+OPEN_DDR3_TEST_LIBS = $(if $(filter 1,$(PRIMER_ETHERNET)),$(SLIRP_LIBS))
+
+$(OPEN_DDR3_BUILD)/test: $(OPEN_DDR3_SRC)/.prepared $(filter-out $(PRIMER_FLASH_RTL),$(PRIMER_STOCK_RTL)) $(PRIMER_STOCK)/flash.stamp $(DECODE) $(PRIMER)/open_ddr3.sv $(PRIMER)/stock_test.cpp boards/board_test.h $(OPEN_DDR3_TEST_OBJS) Makefile $(PRIMER)/open_ddr3.mk | $(OPEN_DDR3_BUILD)
 	$(VERILATOR) --cc --exe --build -j $(VERILATOR_JOBS) --Mdir $(OPEN_DDR3_BUILD)/verilated \
 		--top-module wikireader_primer20k_stock_soc -DPRIMER_OPEN_DDR3_SIM -DSYNTHESIS --timescale 1ns/100ps -Wno-fatal \
 		-GCACHE_INDEX_BITS=$(PRIMER_CACHE_INDEX_BITS) -GSD_DMA=$(PRIMER_SD_DMA) -Ibuild -I$(OPEN_DDR3_SRC)/rtl/ddr3 -O3 \
-		-GRAM_BITS=27 -GCLOCK_HZ=60000000 -GPANEL_DIV=6 \
-		-CFLAGS "-DPRIMER_OPEN_DDR3_SIM -I$(abspath $(EMU)/src)" -LDFLAGS "$(abspath $(EMU_OBJS)) $(SDL_LIBS) $(LDFLAGS)" \
+		-GRAM_BITS=27 -GCLOCK_HZ=60000000 -GPANEL_DIV=6 -GETHERNET=$(PRIMER_ETHERNET) \
+		-CFLAGS "-DPRIMER_OPEN_DDR3_SIM $(OPEN_DDR3_TEST_FLAGS) -I$(abspath $(EMU)/src)" -LDFLAGS "$(abspath $(OPEN_DDR3_TEST_OBJS)) $(SDL_LIBS) $(OPEN_DDR3_TEST_LIBS) $(LDFLAGS)" \
 		-o $(abspath $@) $(PRIMER_STOCK_RTL) $(PRIMER)/open_ddr3.sv $(OPEN_DDR3_CTRL) $(abspath $(PRIMER)/stock_test.cpp)
 
 .PHONY: primer-stock-open-ddr3-test

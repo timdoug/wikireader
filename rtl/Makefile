@@ -15,7 +15,7 @@ CFLAGS   ?= -O2 -Wall -Wextra
 
 EMU := ../emulator
 EMU_MODULES := c33 frontend mem elf uart sdcard periph lcd display touch timer wdt \
-	itc cmu port eeprom sdramc cachesim dma model
+	itc cmu port eeprom sdramc cachesim dma ethernet model
 EMU_OBJS := $(addprefix build/sim/,$(addsuffix .o,$(EMU_MODULES)))
 EMU_JIT_OBJS := build/sim/c33_jit.o build/sim/c33_jit_enter.o
 SDL_CFLAGS = $(shell pkg-config --cflags sdl2)
@@ -26,7 +26,7 @@ PRIMER := boards/tang_primer_20k
 PRIMER_TOP := wikireader_primer20k
 BOOT_IO_RTL := wikireader_boot_io.sv wikireader_console.sv wikireader_gpio.sv \
 	wikireader_spi.sv wikireader_flash.sv wikireader_timer16.sv wikireader_itc.sv wikireader_sd_dma.sv \
-	wikireader_reg_ram.sv wikireader_ps2_port.sv
+	wikireader_reg_ram.sv wikireader_ps2_port.sv wikireader_ethernet.sv
 PRIMER_RTL := $(RTL) $(BOOT_IO_RTL) wikireader_lcdc.sv wikireader_fabric.sv $(PRIMER)/top.sv \
 	$(PRIMER)/panel_480x272.sv
 PRIMER_TOUCH_RTL := wikireader_ctp.sv $(PRIMER)/i2c_byte.sv $(PRIMER)/gt911.sv $(PRIMER)/touch_input.sv
@@ -37,7 +37,9 @@ PRIMER_RUN ?= build/primer-display
 # The cache holds 2^PRIMER_CACHE_INDEX_BITS lines of 16 bytes.
 PRIMER_CACHE_INDEX_BITS ?= 10
 PRIMER_SD_DMA ?= 1
-PRIMER_STOCK_VARIANT := $(if $(filter-out 10,$(PRIMER_CACHE_INDEX_BITS)),-cache$(PRIMER_CACHE_INDEX_BITS))$(if $(filter 0,$(PRIMER_SD_DMA)),-no-sd-dma)
+# The Ethernet MAC for the RTL8201F of the Dock, in the open DDR3 build.
+PRIMER_ETHERNET ?= 0
+PRIMER_STOCK_VARIANT := $(if $(filter-out 10,$(PRIMER_CACHE_INDEX_BITS)),-cache$(PRIMER_CACHE_INDEX_BITS))$(if $(filter 0,$(PRIMER_SD_DMA)),-no-sd-dma)$(if $(filter 1,$(PRIMER_ETHERNET)),-ethernet)
 CORE_WIDE_FETCH ?= 0
 # The core the c33_test targets check: c33_core.sv (pipelined) or
 # c33_core_mc.sv (multi-cycle).
@@ -102,6 +104,13 @@ build/sim:
 
 build/sim/%.o: $(EMU)/src/%.c Makefile | build/sim
 	$(CC) $(CPPFLAGS) $(CFLAGS) -Wno-unused-parameter $(SDL_CFLAGS) -MMD -MP -c $< -o $@
+
+# The Ethernet model with its user-mode network, for the board simulations
+# that carry frames (PRIMER_ETHERNET=1).
+SLIRP_CFLAGS = $(shell pkg-config --cflags slirp)
+SLIRP_LIBS = $(shell pkg-config --libs slirp)
+build/sim/ethernet-slirp.o: $(EMU)/src/ethernet.c Makefile | build/sim
+	$(CC) $(CPPFLAGS) $(CFLAGS) -Wno-unused-parameter $(SLIRP_CFLAGS) -DWREMU_SLIRP -MMD -MP -c $< -o $@
 
 build/sim/c33_jit_enter.o: $(EMU)/src/c33_jit_enter.S Makefile | build/sim
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
@@ -508,6 +517,18 @@ build/onechipbook12-keyboard-test.vvp: $(OCB)/keyboard_test.sv $(OCB)/keyboard.s
 
 onechipbook12-keyboard-test: build/onechipbook12-keyboard-test.vvp
 	$(VVP) $<
+
+# The Ethernet MAC against a model of an RMII PHY, with a ring of two
+# transmit and five receive buffers and one of four and eight.
+.PHONY: ethernet-test
+build/ethernet-test-%.vvp: wikireader_ethernet_test.sv wikireader_ethernet.sv | build
+	$(IVERILOG) -g2012 -Wall -Wno-timescale -s wikireader_ethernet_test \
+		-Pwikireader_ethernet_test.TXB=$(word 1,$(subst -, ,$*)) \
+		-Pwikireader_ethernet_test.RXB=$(word 2,$(subst -, ,$*)) -o $@ $^
+
+ethernet-test: build/ethernet-test-2-5.vvp build/ethernet-test-4-8.vvp
+	$(VVP) -n build/ethernet-test-2-5.vvp
+	$(VVP) -n build/ethernet-test-4-8.vvp
 
 # MiSTer: the fabric with the SDRAM module, MiSTer's SPI-mode SD card on
 # hps_io's sector interface and 15 kHz video, booted from FLASH through

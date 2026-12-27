@@ -1,0 +1,22 @@
+// Dock RTL8201F Ethernet PHY in RMII mode, from the pin table of the Sipeed
+// Primer 20K examples. The PHY drives eth_clk at 50 MHz. The PHY reset is
+// the pin of ulpi_rst in usb.cst, held high. MDC and MDIO are the pins of
+// touch_sda and touch_scl in touch.cst.
+IO_LOC "eth_clk" A9;
+IO_PORT "eth_clk" IO_TYPE=LVCMOS33 PULL_MODE=NONE;
+IO_LOC "eth_txd[0]" D16;
+IO_PORT "eth_txd[0]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8;
+IO_LOC "eth_txd[1]" E14;
+IO_PORT "eth_txd[1]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8;
+IO_LOC "eth_tx_en" E16;
+IO_PORT "eth_tx_en" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8;
+IO_LOC "eth_rxd[0]" F15;
+IO_PORT "eth_rxd[0]" IO_TYPE=LVCMOS33 PULL_MODE=NONE;
+IO_LOC "eth_rxd[1]" C9;
+IO_PORT "eth_rxd[1]" IO_TYPE=LVCMOS33 PULL_MODE=NONE;
+IO_LOC "eth_crs_dv" M6;
+IO_PORT "eth_crs_dv" IO_TYPE=LVCMOS33 PULL_MODE=NONE;
+IO_LOC "eth_mdc" F14;
+IO_PORT "eth_mdc" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8;
+IO_LOC "eth_mdio" F16;
+IO_PORT "eth_mdio" IO_TYPE=LVCMOS33 PULL_MODE=UP DRIVE=8;

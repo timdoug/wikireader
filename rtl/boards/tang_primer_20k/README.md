@@ -961,6 +961,65 @@ and DMA share the same memory interface so reads observe completed DMA writes.
 Run `make -C rtl primer-sd-dma-test` to check the register and transfer
 sequences with memory and SPI backpressure.
 
+### Ethernet
+
+`make PRIMER_ETHERNET=1 primer-stock-open-ddr3` adds an Ethernet MAC for
+the RTL8201F of the Dock to the open DDR3 image and writes it to
+`build/primer-open-ddr3-ethernet/wikireader.fs`. The MAC
+([`wikireader_ethernet.sv`](../../wikireader_ethernet.sv)) has the register
+layout of the OpenCores 10/100 MAC, so the `ethoc` driver of Linux runs it
+unchanged, with phylib and the Realtek PHY driver on the MDIO bus:
+
+| | |
+|---|---|
+| Registers | `0x302000`, 2 KiB: mode, interrupt source and mask, MDIO, station address, multicast hash, then the descriptors at `0x302400` |
+| Packet buffers | `0x304000`: two transmit and five receive buffers of 1,536 bytes in six block RAMs |
+| Interrupt | port input 1, vector 17 |
+| Board-features word | `0x301AF8`, a reserved word of the LCD controller, reads `0x57460001`: the tag `0x5746` and bit 0 for the MAC. The kernel enables the device-tree node from it |
+| Link | RMII at 100 Mbit/s, full duplex, on the 50 MHz reference clock from the PHY |
+
+The pins are those of the pin table in the Sipeed examples
+(`ethernet.cst`): the PHY drives
+the reference clock on A9, which reaches the global clock network through
+a LUT and a BUFG. MDC and MDIO are F14 and F16, the I2C bus of the camera
+and touch connectors, so this image is without the GT911 pins, which the
+HDMI image leaves unused. The PHY reset is F10, the pin that `usb.cst`
+holds high for the USB PHY. RX_ER is left unconnected: a frame with a
+symbol error fails the CRC check.
+
+`make -C rtl ethernet-test` runs the MAC alone against a model of the PHY
+and of the driver sequences, on rings of 2 + 5 and 4 + 8 buffers. For the
+whole path, build the simulation with `make PRIMER_ETHERNET=1
+build/primer-open-ddr3-ethernet/test`: its PHY model answers on MDIO at
+address 1 and carries RMII frames to the user-mode network of wremu
+(`10.0.2.2` is the host). With a Grifo card that holds the kernel and root
+image of `make -C linux build`, Linux took a DHCP lease, pinged the host
+in 2.4 to 3.8 ms and fetched a 64 KiB file intact over HTTP, 42 frames out
+and 59 in with good CRCs, in 656,221,944 CPU clocks from reset:
+
+```sh
+build/primer-open-ddr3-ethernet/test --run 3000000000 --until NET1DONE \
+    --type-after 'C33 BusyBox shell ready on ttyEP0' \
+    --type 'until ip addr show eth0 | grep -q "inet 10"; do sleep 1; done; ping -c 2 10.0.2.2; wget -q -O /tmp/b http://10.0.2.2:18080/blob.bin; md5sum /tmp/b; echo NET$((1))DONE
+' "$CARD" build/primer-open-ddr3-ethernet/network.pgm
+```
+
+With the MAC the image packs 15,457 LUT4s, 6,600 flip-flops, 2,308 ALUs and
+38 of 46 block RAMs (1,372 LUT4s, 703 flip-flops, 222 ALUs and 6 block
+RAMs more). It routed on seeds 1, 2 and 3 with router1 and heap timing
+weight 25:
+
+| Seed | CPU and pixel clock, 64.8 MHz | DDR3, 97.875 MHz | RMII, 50 MHz |
+| ---: | ---: | ---: | ---: |
+| 1 | 71.20 MHz | 123.05 MHz | 103.63 MHz |
+| 2 | 69.23 MHz | 127.28 MHz | 106.54 MHz |
+| 3 | 68.71 MHz | 127.67 MHz | 106.70 MHz |
+
+The six buffer memories map to `SDPX9B` cells, the block RAM form without
+the read fault of a GW2A dual-port block whose write port also reads.
+wremu has the same MAC with `WREMU_ETHERNET=1` (`emulator/README.md`), and
+`make -C linux net-test` runs the network checks there.
+
 ## Performance
 
 All timings in this section come from simulation of the routed design at

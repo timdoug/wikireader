@@ -44,7 +44,10 @@ module wikireader_fabric #(
     // (wikireader_boot_io).
     parameter [3:0] BOARD_STRAPS = 4'hf,
     parameter integer NATIVE_WIDTH = 0,
-    parameter PS2_PORT = 0
+    parameter PS2_PORT = 0,
+    // The Ethernet MAC (wikireader_boot_io), and with it the board-features
+    // word at 0x301af8.
+    parameter ETHERNET = 0
 ) (
     input  wire       clk,
     input  wire       reset_n,
@@ -61,6 +64,11 @@ module wikireader_fabric #(
     // A scan code byte from the keyboard of the board, used with PS2_PORT.
     input  wire       ps2_valid,
     input  wire [7:0] ps2_byte,
+    // The RMII PHY and the MDIO bus, used with ETHERNET.
+    input  wire       eth_clk, eth_crs_dv, eth_rx_er, eth_mdio_in,
+    input  wire [1:0] eth_rxd,
+    output wire       eth_tx_en, eth_mdc, eth_mdio_out, eth_mdio_drive,
+    output wire [1:0] eth_txd,
     // The SD card's byte link, used with SD_LINK.
     output wire       sd_link_strobe,
     output wire [7:0] sd_link_tx,
@@ -282,6 +290,10 @@ module wikireader_fabric #(
     // RAM address. Any ordinary MADD write hands scanout back to the LCD.
     reg [RAM_BITS-7:0] wide_base;
     wire extension = NATIVE_WIDTH != 0 && io_addr == 32'h00301afc;
+    // The board-features word, in a reserved word of the LCD controller: the
+    // tag 0x5746 and a bit for each device that a WikiReader is without.
+    // Bit 0 is the Ethernet MAC.
+    wire features = ETHERNET != 0 && io_addr == 32'h00301af8;
     always @(posedge clk) begin
         if (reset)
             wide_base <= 0;
@@ -486,13 +498,19 @@ module wikireader_fabric #(
         wikireader_boot_io #(.RAM_BITS(RAM_BITS), .RUNTIME_IO(RUNTIME_IO), .SD_DMA(SD_DMA), .SD_LINK(SD_LINK), .FAST_SCK(FAST_SCK),
                              .CLOCK_HZ(CLOCK_HZ), .TIMER_HZ(TIMER_HZ),
                              .SHARED_STORAGE(SHARED_REG_RAM), .TIMER_CHANNELS(TIMER_CHANNELS),
-                             .BOARD_STRAPS(BOARD_STRAPS), .PS2_PORT(PS2_PORT)) boot_io (
+                             .BOARD_STRAPS(BOARD_STRAPS), .PS2_PORT(PS2_PORT),
+                             .ETHERNET(ETHERNET)) boot_io (
             .clk(clk), .reset(reset), .access(io_strobe && io_addr[31:16] == 16'h0030),
             .write(io_write), .addr(io_addr[15:0]), .size(io_size), .wdata(io_wdata),
             .rdata(boot_io_data), .storage_lanes(boot_storage_lanes),
             .storage_wdata(boot_storage_wdata), .storage_word(storage_word),
             .buttons(buttons), .sd_miso(sd_miso), .console_rx(uart_rx),
             .touch_rx(touch_rx), .ps2_valid(ps2_valid), .ps2_byte(ps2_byte),
+            .early_addr(p_addr[15:0]),
+            .eth_clk(eth_clk), .eth_crs_dv(eth_crs_dv), .eth_rx_er(eth_rx_er),
+            .eth_mdio_in(eth_mdio_in), .eth_rxd(eth_rxd), .eth_tx_en(eth_tx_en),
+            .eth_mdc(eth_mdc), .eth_mdio_out(eth_mdio_out),
+            .eth_mdio_drive(eth_mdio_drive), .eth_txd(eth_txd),
             .sd_clk(sd_clk), .sd_mosi(sd_mosi), .sd_cs_n(sd_cs_n), .console_tx(uart_tx),
             .sdram_command(sdram_command), .irq_valid(irq_valid), .wake(wake),
             .irq_vector(irq_vector), .irq_level(irq_level), .slp_auto_wake(slp_auto_wake),
@@ -508,6 +526,11 @@ module wikireader_fabric #(
         assign sd_link_tx = 0;
         assign rom_word = 0;
         assign boot_io_data = 0;
+        assign eth_tx_en = 0;
+        assign eth_txd = 0;
+        assign eth_mdc = 0;
+        assign eth_mdio_out = 0;
+        assign eth_mdio_drive = 0;
         assign boot_storage_lanes = 0;
         assign boot_storage_wdata = 0;
         assign sd_clk = 0;
@@ -598,6 +621,8 @@ module wikireader_fabric #(
         if (io_strobe) begin
             if (extension)
                 io_data <= {16'h5752, 16'(NATIVE_WIDTH)};
+            else if (features)
+                io_data <= 32'h57460001;
             else if (io_addr[31:8] == 24'h00301a)
                 io_data <= lcd_read;
             else if (io_addr == 32'h00c00000)

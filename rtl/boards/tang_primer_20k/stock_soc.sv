@@ -31,7 +31,9 @@ module wikireader_primer20k_stock_soc #(
     parameter PACK_BOOT_ROM = 1,
     parameter integer CLOCK_HZ = 60000000,
     parameter integer PANEL_DIV = 6,
-    parameter integer TIMER_HZ = CLOCK_HZ
+    parameter integer TIMER_HZ = CLOCK_HZ,
+    // The Ethernet MAC for the RTL8201F of the Dock (wikireader_ethernet.sv).
+    parameter ETHERNET = 0
 ) (
     input  wire         clk, app_clk, reset_n, pixel_clk, usb_clk,
     input  wire         ulpi_dir, ulpi_nxt,
@@ -41,6 +43,12 @@ module wikireader_primer20k_stock_soc #(
     input  wire [2:0]   buttons,
     input  wire         uart_rx, touch_rx, sd_miso,
     input  wire         touch_scl_in, touch_sda_in,
+    // The RMII PHY and the MDIO bus, used with ETHERNET. eth_clk is the
+    // 50 MHz reference clock from the PHY.
+    input  wire         eth_clk, eth_crs_dv, eth_rx_er, eth_mdio_in,
+    input  wire [1:0]   eth_rxd,
+    output wire         eth_tx_en, eth_mdc, eth_mdio_out, eth_mdio_drive,
+    output wire [1:0]   eth_txd,
     // A one-clock power_press switches a powered-off guest on. guest_on is
     // low while the guest is off.
     input  wire         power_press,
@@ -248,7 +256,8 @@ module wikireader_primer20k_stock_soc #(
     wikireader_fabric #(
         .RAM_BITS(RAM_BITS), .NATIVE_WIDTH(HDMI && !PANEL ? 1024 : 0),
         .WIDE_FETCH(WIDE_FETCH), .PIPE_RAM_WRITE(PIPE_RAM_WRITE), .STOCK_BOOT(1), .GOWIN_RAM(GOWIN_RAM), .SD_DMA(SD_DMA), .SD_LINK(SD_LINK),
-        .SHARED_REG_RAM(1), .PACK_BOOT_ROM(PACK_BOOT_ROM), .TIMER_CHANNELS(6'b100111), .CLOCK_HZ(CLOCK_HZ), .TIMER_HZ(TIMER_HZ)
+        .SHARED_REG_RAM(1), .PACK_BOOT_ROM(PACK_BOOT_ROM), .TIMER_CHANNELS(6'b100111), .CLOCK_HZ(CLOCK_HZ), .TIMER_HZ(TIMER_HZ),
+        .ETHERNET(ETHERNET)
     ) soc (
         .clk(clk), .reset_n(guest_reset_n), .reset(fabric_reset), .led_n(led_n), .power_off(power_off),
         .native_base(native_base), .native_req(native_req), .native_line(native_line),
@@ -258,6 +267,10 @@ module wikireader_primer20k_stock_soc #(
         .buttons(guest_buttons), .uart_rx(uart_rx), .touch_rx(guest_touch_rx), .uart_tx(uart_tx),
         .sd_miso(sd_miso), .sd_clk(sd_clk), .sd_mosi(sd_mosi), .sd_cs_n(sd_cs_n),
         .ps2_valid(1'b0), .ps2_byte(8'h00),
+        .eth_clk(eth_clk), .eth_crs_dv(eth_crs_dv), .eth_rx_er(eth_rx_er),
+        .eth_mdio_in(eth_mdio_in), .eth_rxd(eth_rxd), .eth_tx_en(eth_tx_en),
+        .eth_mdc(eth_mdc), .eth_mdio_out(eth_mdio_out),
+        .eth_mdio_drive(eth_mdio_drive), .eth_txd(eth_txd),
         .sd_link_strobe(sd_link_strobe), .sd_link_tx(sd_link_tx),
         .sd_link_ready(sd_link_ready), .sd_link_rx(sd_link_rx),
         .ext_i_req(i_req), .ext_i_addr(i_addr), .ext_i_ready(i_ready), .ext_i_rdata(i_rdata), .ext_i_upper(i_upper),

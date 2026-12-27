@@ -78,6 +78,8 @@ module wikireader_sdram_system #(
         .buttons(buttons), .uart_rx(uart_rx), .touch_rx(touch_rx), .uart_tx(uart_tx),
         .sd_miso(sd_miso), .sd_clk(sd_clk), .sd_mosi(sd_mosi), .sd_cs_n(sd_cs_n),
         .ps2_valid(ps2_valid), .ps2_byte(ps2_byte),
+        .eth_clk(1'b0), .eth_crs_dv(1'b0), .eth_rx_er(1'b0), .eth_mdio_in(1'b1), .eth_rxd(2'b00),
+        .eth_tx_en(), .eth_mdc(), .eth_mdio_out(), .eth_mdio_drive(), .eth_txd(),
         .sd_link_strobe(), .sd_link_tx(), .sd_link_ready(1'b0), .sd_link_rx(8'h00),
         .ext_i_req(i_req), .ext_i_addr(i_addr), .ext_i_ready(i_ready), .ext_i_rdata(i_rdata),
         .ext_i_upper(16'b0),

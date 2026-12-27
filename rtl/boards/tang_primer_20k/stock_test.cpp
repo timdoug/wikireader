@@ -14,6 +14,9 @@
 #include "../board_test.h"
 extern "C" {
 #include "touch.h"
+#ifdef PRIMER_ETHERNET_SIM
+#include "ethernet.h"
+#endif
 }
 
 namespace {
@@ -448,6 +451,159 @@ struct Ddr3 {
     }
 #endif
 };
+#ifdef PRIMER_ETHERNET_SIM
+// The RTL8201F of the Dock: the MDIO registers of a PHY at address 1 with
+// the link up, and RMII frames to and from the user-mode network of wremu
+// (ethernet.c), which answers DHCP and reaches the host at 10.0.2.2.
+struct RmiiPhy {
+    uint16_t regs[32] = {0x3100, 0x786d, 0x001c, 0xc816, 0x01e1, 0x45e1};
+    unsigned ones = 0, count = 0;
+    uint32_t shift = 0;
+    uint16_t header = 0, data = 0;
+    bool framed = false, drive = false, out = true, last_mdc = false;
+
+    std::deque<std::vector<uint8_t>> inbound;
+    std::vector<uint8_t> pairs, sent;
+    size_t pair_at = 0;
+    unsigned gap = 0, nibble = 0, partial = 0;
+    bool synced = false;
+    uint64_t now = 0;
+    unsigned to_guest = 0, from_guest = 0, bad_crc = 0;
+
+    static uint32_t crc32(const uint8_t *bytes, size_t len)
+    {
+        uint32_t crc = 0xffffffffu;
+        for (size_t i = 0; i < len; ++i) {
+            crc ^= bytes[i];
+            for (int bit = 0; bit < 8; ++bit)
+                crc = (crc >> 1) ^ ((crc & 1) ? 0xedb88320u : 0);
+        }
+        return ~crc;
+    }
+
+    static void receive(void *ctx, const uint8_t *frame, size_t len)
+    {
+        auto &phy = *static_cast<RmiiPhy *>(ctx);
+        if (len >= 14 && len <= 1514)
+            phy.inbound.emplace_back(frame, frame + len);
+    }
+
+    void start()
+    {
+        if (!ethernet_net_start(receive, this, &now))
+            std::exit(2);
+    }
+
+    // The management bus, at each CPU clock. The PHY takes each bit on the
+    // rising edge of MDC and drives the turnaround and the data of a read
+    // after the edges that follow the header.
+    void management(Vwikireader_primer20k_stock_soc &soc)
+    {
+        bool mdc = soc.eth_mdc;
+        bool rising = mdc && !last_mdc;
+        last_mdc = mdc;
+        if (!rising)
+            return;
+        bool bit = soc.eth_mdio_drive ? soc.eth_mdio_out : drive ? out : true;
+        if (!framed) {
+            if (bit) {
+                ++ones;
+            } else {
+                framed = ones >= 32;
+                count = 1;
+                shift = 0;
+                ones = 0;
+            }
+        } else {
+            shift = shift << 1 | bit;
+            ++count;
+            if (count == 14)
+                header = shift & 0x3fff;
+            bool mine = ((header >> 5) & 31) == 1;
+            unsigned reg = header & 31;
+            if (count >= 15 && ((header >> 10) & 3) == 2 && mine) {
+                if (count == 15) {
+                    data = regs[reg];
+                    drive = true;
+                    out = false;
+                } else if (count < 32) {
+                    out = data >> 15;
+                    data = uint16_t(data << 1 | 1);
+                } else {
+                    drive = false;
+                }
+            }
+            if (count == 32) {
+                if (((header >> 10) & 3) == 1 && mine && (reg == 0 || reg > 3))
+                    regs[reg] = reg == 0 ? (shift & 0x7dff) : (shift & 0xffff);
+                framed = false;
+                ones = 0;
+            }
+        }
+        soc.eth_mdio_in = drive ? out : true;
+    }
+
+    // The receive pins, set on the falling edge of the reference clock:
+    // 31 preamble pairs, the start pair, the frame padded to 60 bytes and
+    // the CRC, then a gap of 12 byte times.
+    void drive_receive(Vwikireader_primer20k_stock_soc &soc)
+    {
+        if (pair_at == pairs.size() && gap)
+            --gap;
+        if (pair_at == pairs.size() && !gap && !inbound.empty()) {
+            std::vector<uint8_t> frame = std::move(inbound.front());
+            inbound.pop_front();
+            if (frame.size() < 60)
+                frame.resize(60, 0);
+            uint32_t crc = crc32(frame.data(), frame.size());
+            for (int i = 0; i < 4; ++i)
+                frame.push_back(uint8_t(crc >> (8 * i)));
+            pairs.assign(31, 1);
+            pairs.push_back(3);
+            for (uint8_t byte : frame)
+                for (int i = 0; i < 4; ++i)
+                    pairs.push_back((byte >> (2 * i)) & 3);
+            pair_at = 0;
+            gap = 48;
+            ++to_guest;
+        }
+        bool busy = pair_at < pairs.size();
+        soc.eth_crs_dv = busy;
+        soc.eth_rxd = busy ? pairs[pair_at++] : 0;
+        soc.eth_rx_er = 0;
+    }
+
+    // The transmit pins, taken on the rising edge of the reference clock.
+    void take_transmit(const Vwikireader_primer20k_stock_soc &soc)
+    {
+        if (soc.eth_tx_en) {
+            if (!synced) {
+                synced = soc.eth_txd == 3;
+            } else {
+                partial |= soc.eth_txd << (2 * nibble);
+                if (++nibble == 4) {
+                    sent.push_back(uint8_t(partial));
+                    partial = 0;
+                    nibble = 0;
+                }
+            }
+            return;
+        }
+        if (synced) {
+            if (nibble || sent.size() < 64 || crc32(sent.data(), sent.size()) != 0x2144df1cu) {
+                ++bad_crc;
+            } else {
+                ethernet_net_send(sent.data(), unsigned(sent.size() - 4));
+                ++from_guest;
+            }
+        }
+        sent.clear();
+        synced = false;
+        nibble = 0;
+        partial = 0;
+    }
+};
+#endif
 } // namespace
 
 int main(int argc, char **argv)
@@ -561,6 +717,11 @@ int main(int argc, char **argv)
     soc.touch_scl_in = 1;
     soc.touch_sda_in = 1;
     soc.sd_miso = 1;
+    soc.eth_mdio_in = 1;
+#ifdef PRIMER_ETHERNET_SIM
+    RmiiPhy phy;
+    phy.start();
+#endif
 
     // Sample boot and article latency every millisecond. The search
     // repaint follows a UI timer, so only check its scanned pixels.
@@ -580,8 +741,27 @@ int main(int argc, char **argv)
     // Offset the app clock so its edges always fall between CPU edges.
     uint64_t app_edge = 1;
     unsigned app_tick = 0;
+#ifdef PRIMER_ETHERNET_SIM
+    // The 50 MHz reference clock of the PHY, on edges of its own.
+    constexpr uint64_t eth_half_period = cpu_half_period * 6 / 5;
+    uint64_t eth_edge = 2;
+#endif
     auto advance_app = [&](uint64_t cpu_edge) {
-        while (app_edge < cpu_edge) {
+        for (;;) {
+#ifdef PRIMER_ETHERNET_SIM
+            if (eth_edge < cpu_edge && eth_edge <= app_edge) {
+                if (soc.eth_clk)
+                    phy.drive_receive(soc);
+                soc.eth_clk = !soc.eth_clk;
+                soc.eval();
+                if (soc.eth_clk)
+                    phy.take_transmit(soc);
+                eth_edge += eth_half_period;
+                continue;
+            }
+#endif
+            if (app_edge >= cpu_edge)
+                break;
             if (!soc.app_clk) {
                 ddr.prepare(soc, app_tick++);
                 soc.eval();
@@ -610,6 +790,12 @@ int main(int argc, char **argv)
         touch.step(soc, wide_tick);
         typist.step(soc, wide_tick);
         console.step(soc.uart_tx);
+#ifdef PRIMER_ETHERNET_SIM
+        phy.management(soc);
+        phy.now = wide_tick;
+        if (wide_tick % 30000 == 0)
+            ethernet_net_poll(0);
+#endif
         bool new_frame = panel.step(soc);
         advance_app(cpu_rising + cpu_half_period);
         if (wide_tick != 0)
@@ -750,6 +936,10 @@ int main(int argc, char **argv)
     }
     if (panel.captured && !panel.save(argv[2]))
         result = 1;
+#ifdef PRIMER_ETHERNET_SIM
+    std::printf("Ethernet PHY: %u frames from the guest, %u to the guest, %u with a bad CRC or length\n",
+                phy.from_guest, phy.to_guest, phy.bad_crc);
+#endif
     soc.final();
     sd_close(&card.device);
     mem_free(&memory);

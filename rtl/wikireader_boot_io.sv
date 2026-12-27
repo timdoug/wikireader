@@ -24,7 +24,10 @@ module wikireader_boot_io #(
     // A PS/2 keyboard port at 0x301e00 with the request on port input 0
     // (wikireader_ps2_port.sv). The firmware reads the port on the board
     // revisions that come with one.
-    parameter PS2_PORT = 0
+    parameter PS2_PORT = 0,
+    // An Ethernet MAC at 0x302000 with the packet buffers at 0x304000 and
+    // the request on port input 1 (wikireader_ethernet.sv).
+    parameter ETHERNET = 0
 ) (
     input wire clk, reset,
     input wire access, write,
@@ -40,6 +43,14 @@ module wikireader_boot_io #(
     // A scan code byte from the keyboard of the board, used with PS2_PORT.
     input wire ps2_valid,
     input wire [7:0] ps2_byte,
+    // The address of the request that the fabric accepts on this clock, one
+    // clock ahead of addr: the read address of the packet buffers.
+    input wire [15:0] early_addr,
+    // The RMII PHY and the MDIO bus, used with ETHERNET.
+    input wire eth_clk, eth_crs_dv, eth_rx_er, eth_mdio_in,
+    input wire [1:0] eth_rxd,
+    output wire eth_tx_en, eth_mdc, eth_mdio_out, eth_mdio_drive,
+    output wire [1:0] eth_txd,
     output wire sd_clk, sd_mosi, sd_cs_n, console_tx,
     output wire sdram_command,
     output wire irq_valid, wake, slp_auto_wake,
@@ -75,6 +86,32 @@ module wikireader_boot_io #(
     end else begin : no_ps2
         assign ps2_word = 0;
         assign ps2_interrupt = 0;
+    end endgenerate
+
+    wire eth_selected = ETHERNET && addr[15:11] == 5'b00100;
+    wire eth_buffer_selected = ETHERNET && addr >= 16'h4000 && addr < 16'h6a00;
+    wire [31:0] eth_word, eth_buffer_word;
+    wire eth_interrupt;
+    generate if (ETHERNET) begin : ethernet
+        wikireader_ethernet #(.BUFFER_BASE(32'h00304000)) mac (
+            .clk(clk), .reset(reset), .access(access && eth_selected), .write(write),
+            .index(addr[10:2]), .wdata(wdata), .rdata(eth_word),
+            .buffer_access(access && eth_buffer_selected), .buffer_addr({1'b0, addr[13:0]}),
+            .size(size), .buffer_early({1'b0, early_addr[13:2]}), .buffer_rdata(eth_buffer_word),
+            .interrupt(eth_interrupt),
+            .mdc(eth_mdc), .mdio_out(eth_mdio_out), .mdio_drive(eth_mdio_drive), .mdio_in(eth_mdio_in),
+            .rmii_clk(eth_clk), .rmii_crs_dv(eth_crs_dv), .rmii_rx_er(eth_rx_er), .rmii_rxd(eth_rxd),
+            .rmii_tx_en(eth_tx_en), .rmii_txd(eth_txd)
+        );
+    end else begin : no_ethernet
+        assign eth_word = 0;
+        assign eth_buffer_word = 0;
+        assign eth_interrupt = 0;
+        assign eth_tx_en = 0;
+        assign eth_txd = 0;
+        assign eth_mdc = 0;
+        assign eth_mdio_out = 0;
+        assign eth_mdio_drive = 0;
     end endgenerate
     // The clock and SDRAM registers are read back from the register RAM.
     // Flip-flops hold the four whose bits act on the board.
@@ -177,7 +214,7 @@ module wikireader_boot_io #(
             .offset(addr[5:0] ^ 6'h20), .size(size), .wdata(wdata), .rdata(itc_data),
             .storage_lanes(itc_lanes), .storage_wdata(itc_storage_data), .storage_word(storage_word),
             .timer_a(timer_a), .timer_b(timer_b), .serial_flags({touch_events, console_events}),
-            .key_event(key_event), .input_events({4'b0, ps2_interrupt}),
+            .key_event(key_event), .input_events({3'b0, eth_interrupt, ps2_interrupt}),
             .irq_valid(irq_valid), .wake(wake), .irq_vector(irq_vector), .irq_level(irq_level)
         );
     end else begin : loader_only
@@ -229,6 +266,8 @@ module wikireader_boot_io #(
         else if (dma_selected) rdata = dma_io_data;
         else if (itc_selected) rdata = itc_data;
         else if (ps2_selected) rdata = ps2_word;
+        else if (eth_selected) rdata = eth_word;
+        else if (eth_buffer_selected) rdata = eth_buffer_word;
         else begin
             rdata = 0;
             case (addr)
