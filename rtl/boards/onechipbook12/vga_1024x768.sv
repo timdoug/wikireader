@@ -15,6 +15,12 @@ module onechipbook12_vga #(
     parameter integer LEAD = 128
 ) (
     // CPU side
+    input  wire [18:0] native_base,
+    output wire        native_req,
+    output wire [20:0] native_line,
+    output wire [2:0]  native_index,
+    input  wire [1:0]  native_valid,
+    input  wire [31:0] native_word,
     input  wire       clk, reset,
     output wire       scan_fetch, scan_load, scan_row_start,
     output wire [7:0] scan_fetch_x, scan_x,
@@ -34,7 +40,8 @@ module onechipbook12_vga #(
     localparam [10:0] LEFT = 152, RIGHT = LEFT + 720;
     localparam [9:0] TOP = 72, BOTTOM = TOP + 624;
 
-    reg row_buffer [0:511];
+    wire wide /* verilator public_flat_rd */;
+    wire q;
 
     // ------------------------------------------------------------------
     // Pixel side
@@ -58,13 +65,11 @@ module onechipbook12_vga #(
     endfunction
     wire pointer = pointer_shown && ((gx == pointer_x && near(gy, pointer_y)) ||
                                      (gy == pointer_y && near(gx, pointer_x)));
-    reg q, in_image_q, pointer_q, hs_q, vs_q;
-    always @(posedge pclk)
-        q <= row_buffer[{gy[0], gx}];
+    reg in_image_q, pointer_q, hs_q, vs_q;
 
     always @(posedge pclk) begin
-        in_image_q <= in_image;
-        pointer_q <= pointer;
+        in_image_q <= wide ? h < H_ACTIVE && v < V_ACTIVE : in_image;
+        pointer_q <= !wide && pointer;
         hs_q <= !(h >= H_SYNC_START && h < H_SYNC_END);
         vs_q <= !(v >= V_SYNC_START && v < V_SYNC_END);
         vga_hs <= hs_q;
@@ -99,7 +104,7 @@ module onechipbook12_vga #(
 
         // Ask for row 0 three lines ahead of the image, and for each next
         // row at the start of the current row's first line.
-        if (h == 0 && (v == TOP - 3 || (rows && y_sub == 0 && gy != 207))) begin
+        if (!wide && h == 0 && (v == TOP - 3 || (rows && y_sub == 0 && gy != 207))) begin
             request_toggle <= !request_toggle;
             request_row <= v == TOP - 3 ? 8'd0 : gy + 8'd1;
         end
@@ -132,7 +137,11 @@ module onechipbook12_vga #(
         .scan_fetch(scan_fetch), .scan_load(scan_load), .scan_row_start(scan_row_start),
         .scan_fetch_x(scan_fetch_x), .scan_x(scan_x), .scan_y(scan_y), .store(store)
     );
-    always @(posedge clk)
-        if (store)
-            row_buffer[{scan_y[0], scan_x}] <= scan_black;
+    wikireader_video_rows rows_ram (
+        .clk(clk), .reset(reset), .pclk(pclk), .preset(preset), .h(h), .v({1'b0, v}),
+        .store(store), .store_addr({scan_y[0], scan_x}), .black(scan_black),
+        .read_addr({gy[0], gx}), .pixel_black(q), .wide(wide),
+        .native_base(native_base), .native_req(native_req), .native_line(native_line),
+        .native_index(native_index), .native_valid(native_valid), .native_word(native_word)
+    );
 endmodule

@@ -30,7 +30,7 @@ BOOT_IO_RTL := wikireader_boot_io.sv wikireader_console.sv wikireader_gpio.sv \
 PRIMER_RTL := $(RTL) $(BOOT_IO_RTL) wikireader_lcdc.sv wikireader_fabric.sv $(PRIMER)/top.sv \
 	$(PRIMER)/panel_480x272.sv
 PRIMER_TOUCH_RTL := wikireader_ctp.sv $(PRIMER)/i2c_byte.sv $(PRIMER)/gt911.sv $(PRIMER)/touch_input.sv
-PRIMER_STOCK_RTL = $(PRIMER_RTL) $(PRIMER_FLASH_RTL) $(PRIMER_TOUCH_RTL) $(PRIMER)/ddr3_cache.sv $(PRIMER)/dvi_output.sv $(PRIMER)/usb_host.sv $(PRIMER)/usb_pointer.sv $(PRIMER)/stock_soc.sv
+PRIMER_STOCK_RTL = $(PRIMER_RTL) $(PRIMER_FLASH_RTL) $(PRIMER_TOUCH_RTL) $(PRIMER)/ddr3_cache.sv wikireader_video_rows.sv $(PRIMER)/dvi_output.sv $(PRIMER)/usb_host.sv $(PRIMER)/usb_pointer.sv $(PRIMER)/stock_soc.sv
 PRIMER_PART := GW2A-LV18PG256C8/I7
 PRIMER_FAMILY := GW2A-18C
 PRIMER_RUN ?= build/primer-display
@@ -397,11 +397,19 @@ build/primer-runtime-test.vvp: $(PRIMER)/runtime_test.sv wikireader_timer16.sv w
 primer-runtime-test: build/primer-runtime-test.vvp
 	$(VVP) $<
 
-build/primer-dvi-test.vvp: $(PRIMER)/dvi_test.sv $(PRIMER)/dvi_output.sv | build
+build/primer-dvi-test.vvp: $(PRIMER)/dvi_test.sv wikireader_video_rows.sv $(PRIMER)/dvi_output.sv | build
 	$(IVERILOG) -g2012 -s primer_dvi_test -o $@ $^
 
 primer-dvi-test: build/primer-dvi-test.vvp
 	$(VVP) -n $<
+
+.PHONY: native-video-test
+native-video-test: boards/native_video_test.sv wikireader_video_rows.sv wikireader_row_scanner.sv \
+		boards/onechipbook12/vga_1024x768.sv $(PRIMER)/dvi_output.sv | build
+	$(IVERILOG) -g2012 -s native_video_test -o build/native-vga.vvp $^
+	$(VVP) -n build/native-vga.vvp
+	$(IVERILOG) -g2012 -s native_video_test -Pnative_video_test.PRIMER=1 -o build/native-dvi.vvp $^
+	$(VVP) -n build/native-dvi.vvp
 
 build/primer-usb-test-fs.vvp: $(PRIMER)/usb_test.sv $(PRIMER)/usb_host.sv | build
 	$(IVERILOG) -g2012 -s primer_usb_test -o $@ $^
@@ -472,7 +480,7 @@ OCB := boards/onechipbook12
 OCB_BUILD := build/onechipbook12
 OCB_RTL := c33_core_mc.sv $(filter-out wikireader_flash.sv,$(BOOT_IO_RTL)) wikireader_lcdc.sv \
 	$(SDRAM_SYSTEM_RTL) \
-	$(OCB)/epcs_flash.sv $(OCB)/vga_1024x768.sv $(OCB)/keyboard.sv $(OCB)/lane_ram.sv $(OCB)/system.sv
+	wikireader_video_rows.sv $(OCB)/epcs_flash.sv $(OCB)/vga_1024x768.sv $(OCB)/keyboard.sv $(OCB)/lane_ram.sv $(OCB)/system.sv
 OCB_TEST := $(OCB_BUILD)/test
 
 $(OCB_BUILD): | build

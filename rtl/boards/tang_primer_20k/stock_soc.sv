@@ -135,11 +135,22 @@ module wikireader_primer20k_stock_soc #(
         assign d_ready = cache_d_ready;
         assign d_rdata = cache_d_rdata;
     end endgenerate
+    wire [18:0] native_base;
+    wire native_req;
+    wire [20:0] native_line;
+    wire [2:0] native_index;
+    wire [1:0] native_valid;
+    wire [31:0] native_word;
     wire v_req;
     wire [20:0] v_line, v_base;
     wire [1:0] v_valid;
     wire [2:0] v_index;
     wire [31:0] v_word;
+    if (!HDMI || PANEL) begin : classic_only
+        assign native_req = 0;
+        assign native_line = 0;
+        assign native_index = 0;
+    end
     wire guest_touch_rx;
     wire [8:0] pointer_x, pointer_y;
     wire pointer_shown, pointer_toggle;
@@ -217,6 +228,8 @@ module wikireader_primer20k_stock_soc #(
         if (HDMI) begin : dvi
             primer_dvi video (
                 .clk(clk), .reset(fabric_reset), .pixel_clk(pixel_clk),
+                .native_base(native_base), .native_req(native_req), .native_line(native_line),
+                .native_index(native_index), .native_valid(native_valid), .native_word(native_word),
                 .fetch(fetch), .load(load), .row_start(row_start), .fetch_x(fetch_x),
                 .guest_x(x), .guest_y(y), .guest_black(black),
                 .pointer_x(pointer_x), .pointer_y(pointer_y), .pointer_shown(pointer_shown),
@@ -232,10 +245,13 @@ module wikireader_primer20k_stock_soc #(
     // shared RAM, and timer channels 3 and 4, which Grifo, Linux and NuttX
     // leave unused, are left out.
     wikireader_fabric #(
+        .NATIVE_WIDTH(HDMI && !PANEL ? 800 : 0),
         .WIDE_FETCH(WIDE_FETCH), .PIPE_RAM_WRITE(PIPE_RAM_WRITE), .STOCK_BOOT(1), .GOWIN_RAM(GOWIN_RAM), .SD_DMA(SD_DMA), .SD_LINK(SD_LINK),
         .SHARED_REG_RAM(1), .PACK_BOOT_ROM(PACK_BOOT_ROM), .TIMER_CHANNELS(6'b100111), .CLOCK_HZ(CLOCK_HZ), .TIMER_HZ(TIMER_HZ)
     ) soc (
         .clk(clk), .reset_n(guest_reset_n), .reset(fabric_reset), .led_n(led_n), .power_off(power_off),
+        .native_base(native_base), .native_req(native_req), .native_line(native_line),
+        .native_index(native_index), .native_valid(native_valid), .native_word(native_word),
         .scan_fetch(fetch), .scan_load(load), .scan_row_start(row_start),
         .scan_fetch_x(fetch_x), .scan_x(x), .scan_y(y), .scan_black(black),
         .buttons(guest_buttons), .uart_rx(uart_rx), .touch_rx(guest_touch_rx), .uart_tx(uart_tx),

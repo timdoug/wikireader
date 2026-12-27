@@ -94,6 +94,8 @@ module mister_system #(
         .DEVICE_FAMILY("Cyclone V"), .RAM_BLOCK_TYPE("M10K")
     ) soc (
         .clk(clk), .reset_n(reset_n), .reset(reset), .led_n(led_n),
+        .native_base(), .native_req(1'b0), .native_line(21'b0),
+        .native_index(3'b0), .native_valid(), .native_word(),
         .scan_fetch(fetch), .scan_load(load), .scan_row_start(row_start),
         .scan_fetch_x(fetch_x), .scan_x(x), .scan_y(y), .scan_black(black),
         .buttons(buttons), .uart_rx(uart_rx), .touch_rx(touch_rx), .uart_tx(uart_tx),

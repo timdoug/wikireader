@@ -27,6 +27,12 @@ module onechipbook12_system #(
     output wire        retire_valid,
     output wire [31:0] retire_pc
 );
+    wire [18:0] native_base;
+    wire native_req;
+    wire [20:0] native_line;
+    wire [2:0] native_index;
+    wire [1:0] native_valid;
+    wire [31:0] native_word;
     wire reset, black, fetch, load, row_start;
     wire [7:0] x, y, fetch_x;
 
@@ -42,6 +48,8 @@ module onechipbook12_system #(
 
     onechipbook12_vga vga (
         .clk(clk), .reset(reset),
+        .native_base(native_base), .native_req(native_req), .native_line(native_line),
+        .native_index(native_index), .native_valid(native_valid), .native_word(native_word),
         .scan_fetch(fetch), .scan_load(load), .scan_row_start(row_start),
         .scan_fetch_x(fetch_x), .scan_x(x), .scan_y(y), .scan_black(black),
         .pointer_x(pointer_x), .pointer_y(pointer_y), .pointer_shown(pointer_shown),
@@ -50,7 +58,7 @@ module onechipbook12_system #(
     );
 
     wikireader_sdram_system #(
-        .SHARED_REG_RAM(1), .CLOCK_HZ(CLOCK_HZ),
+        .NATIVE_WIDTH(1024), .SHARED_REG_RAM(1), .CLOCK_HZ(CLOCK_HZ),
         // The 52 M4K blocks are all in use, so the boot ROM is logic.
         .BOOT_ROM_LOGIC(1),
         .INIT_CLOCKS(SDRAM_INIT_CLOCKS),
@@ -61,6 +69,8 @@ module onechipbook12_system #(
         .BOARD_STRAPS(4'h6), .PS2_PORT(1)
     ) soc (
         .clk(clk), .reset_n(reset_n), .reset(reset), .led_n(led_n),
+        .native_base(native_base), .native_req(native_req), .native_line(native_line),
+        .native_index(native_index), .native_valid(native_valid), .native_word(native_word),
         .scan_fetch(fetch), .scan_load(load), .scan_row_start(row_start),
         .scan_fetch_x(fetch_x), .scan_x(x), .scan_y(y), .scan_black(black),
         .buttons(buttons | key_buttons), .uart_rx(uart_rx), .touch_rx(touch_rx && key_touch_rx),

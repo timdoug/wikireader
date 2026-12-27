@@ -120,6 +120,12 @@ module primer_dvi #(
 ) (
     input  wire       clk,
     input  wire       reset,
+    input  wire [18:0] native_base,
+    output wire        native_req,
+    output wire [20:0] native_line,
+    output wire [2:0]  native_index,
+    input  wire [1:0]  native_valid,
+    input  wire [31:0] native_word,
     input  wire       pixel_clk,
     output wire       fetch,
     output wire       load,
@@ -141,12 +147,10 @@ module primer_dvi #(
     localparam [10:0] LEFT = 11'((H_ACTIVE - 480) / 2), TOP = 11'((V_ACTIVE - 416) / 2);
 
     // Two guest rows, written on the CPU clock and read on the pixel clock.
-    (* ram_style = "block" *) reg line [0:511];
+    wire wide, pixel_black;
     wire write, write_bit;
     wire [8:0] write_addr;
-    always @(posedge clk)
-        if (write)
-            line[write_addr] <= write_bit;
+
 
     // The frame runs from configuration on, and the guest area is blank
     // while the fabric is in reset.
@@ -154,8 +158,15 @@ module primer_dvi #(
     reg [10:0] h = 0, v = 0;
     reg request = 0;
     reg [7:0] request_y = 0;
-    reg dot, de, hs, vs, shown;
+    reg de, hs, vs, shown;
     wire [10:0] gx = h - LEFT, gy = v - TOP, next_row = v + 11'd1 - TOP;
+    wikireader_video_rows #(.HEIGHT(V_ACTIVE), .TOTAL(V_TOTAL)) rows_ram (
+        .clk(clk), .reset(reset), .preset(reset_sync[1]), .pclk(pixel_clk), .h(h), .v(v),
+        .store(write), .store_addr(write_addr), .black(!write_bit),
+        .read_addr({gy[1], gx[8:1]}), .pixel_black(pixel_black), .wide(wide),
+        .native_base(native_base), .native_req(native_req), .native_line(native_line),
+        .native_index(native_index), .native_valid(native_valid), .native_word(native_word)
+    );
     always @(posedge pixel_clk) begin
         reset_sync <= {reset_sync[0], reset};
         h <= h == 11'(H_TOTAL - 1) ? 11'd0 : h + 11'd1;
@@ -163,12 +174,11 @@ module primer_dvi #(
             v <= v == 11'(V_TOTAL - 1) ? 11'd0 : v + 11'd1;
         // Each guest row is requested at the start of the line before the
         // two lines that show it.
-        if (h == 0 && next_row < 11'd416 && !next_row[0]) begin
+        if (!wide && h == 0 && next_row < 11'd416 && !next_row[0]) begin
             request <= !request;
             request_y <= next_row[8:1];
         end
-        dot <= line[{gy[1], gx[8:1]}];
-        shown <= gx < 11'd480 && gy < 11'd416 && !reset_sync[1];
+        shown <= (wide || (gx < 11'd480 && gy < 11'd416)) && !reset_sync[1];
         de <= h < 11'(H_ACTIVE) && v < 11'(V_ACTIVE);
         hs <= (h >= 11'(H_ACTIVE + H_FRONT) && h < 11'(H_ACTIVE + H_FRONT + H_SYNC)) == SYNC_HIGH;
         vs <= (v >= 11'(V_ACTIVE + V_FRONT) && v < 11'(V_ACTIVE + V_FRONT + V_SYNC)) == SYNC_HIGH;
@@ -207,10 +217,10 @@ module primer_dvi #(
         pointer_sync <= {pointer_sync[1:0], pointer_toggle};
         if (pointer_sync[2] != pointer_sync[1])
             {arrow_x, arrow_y, arrow_shown} <= {pointer_x, pointer_y, pointer_shown};
-        outline_dot <= arrow_shown && ax < 11'd11 && ay < 11'd17 && outline[ax[3:0]];
-        fill_dot <= arrow_shown && ax < 11'd11 && ay < 11'd17 && fill[ax[3:0]];
+        outline_dot <= !wide && arrow_shown && ax < 11'd11 && ay < 11'd17 && outline[ax[3:0]];
+        fill_dot <= !wide && arrow_shown && ax < 11'd11 && ay < 11'd17 && fill[ax[3:0]];
     end
-    wire [7:0] level = fill_dot || (!outline_dot && shown && dot) ? 8'hff : 8'h00;
+    wire [7:0] level = fill_dot || (!outline_dot && shown && !pixel_black) ? 8'hff : 8'h00;
 
     primer_dvi_scan scan (
         .clk(clk), .reset(reset), .request(request), .request_y(request_y),

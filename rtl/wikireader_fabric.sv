@@ -42,6 +42,7 @@ module wikireader_fabric #(
     // The board revision straps and the PS/2 keyboard port
     // (wikireader_boot_io).
     parameter [3:0] BOARD_STRAPS = 4'hf,
+    parameter integer NATIVE_WIDTH = 0,
     parameter PS2_PORT = 0
 ) (
     input  wire       clk,
@@ -81,12 +82,18 @@ module wikireader_fabric #(
     input  wire [31:0] ext_d_rdata,
     // The external memory's display row buffer: a request for two lines,
     // and the lines it holds.
-    output reg         ext_v_req,
-    output reg  [20:0] ext_v_line,
+    output wire        ext_v_req,
+    output wire [20:0] ext_v_line,
     input  wire [20:0] ext_v_base,
     input  wire [1:0]  ext_v_valid,
     output wire [2:0]  ext_v_index,
     input  wire [31:0] ext_v_word,
+    output wire [18:0] native_base,
+    input  wire        native_req,
+    input  wire [20:0] native_line,
+    input  wire [2:0]  native_index,
+    output wire [1:0]  native_valid,
+    output wire [31:0] native_word,
     output wire        retire_valid,
     output wire [31:0] retire_pc
 );
@@ -270,7 +277,28 @@ module wikireader_fabric #(
     reg video_row_probe, video_ext, video_hit, video_second;
     reg [1:0] video_word;
     wire [20:0] ext_v_next = ext_v_base + 21'd1;
-    assign ext_v_index = {video_second, video_word};
+    // FPGA-only LCD extension. A tagged word selects a 128-byte aligned
+    // RAM address. Any ordinary MADD write hands scanout back to the LCD.
+    reg [18:0] wide_base;
+    wire extension = NATIVE_WIDTH != 0 && io_addr == 32'h00301afc;
+    always @(posedge clk) begin
+        if (reset)
+            wide_base <= 0;
+        else if (io_strobe && io_write) begin
+            if (extension && io_size == 2)
+                wide_base <= {{io_wdata[31:25], io_wdata[6:0]} == {7'h08, 7'h55}, io_wdata[24:7]};
+            else if (io_addr[31:2] == 30'h000c069c)
+                wide_base <= 0;
+        end
+    end
+    assign native_base = NATIVE_WIDTH != 0 ? wide_base : 19'b0;
+    assign native_word = ext_v_word;
+    assign native_valid = ext_v_valid;
+    reg lcd_req;
+    reg [20:0] lcd_line;
+    assign ext_v_req = native_base[18] ? native_req : lcd_req;
+    assign ext_v_line = native_base[18] ? native_line : lcd_line;
+    assign ext_v_index = native_base[18] ? native_index : {video_second, video_word};
 
     wire [13:0] i_slot = ram_slot(c_i_addr, ivram_area0);
     wire [10:0] a_index = video_take ? video_slot[10:0] : i_slot[10:0];
@@ -329,8 +357,8 @@ module wikireader_fabric #(
                      (pixel_address[24:4] == ext_v_next && ext_v_valid[1]);
         video_word <= pixel_address[3:2];
         video_take <= video_stage[4] && !video_row_probe;
-        ext_v_req <= video_stage[4] && video_row_probe && pixel_valid && external(pixel_address);
-        ext_v_line <= pixel_address[24:4];
+        lcd_req <= video_stage[4] && video_row_probe && pixel_valid && external(pixel_address);
+        lcd_line <= pixel_address[24:4];
         if (video_stage[6] && !video_row_probe) begin
             next_word <= video_ext ? ext_v_word : a_word;
             next_valid <= pixel_valid && (video_ext ? video_hit : video_slot[13]);
@@ -343,7 +371,7 @@ module wikireader_fabric #(
             video_stage <= 0;
             video_take <= 0;
             video_row_probe <= 0;
-            ext_v_req <= 0;
+            lcd_req <= 0;
         end
     end
 
@@ -566,7 +594,9 @@ module wikireader_fabric #(
 
     always @(posedge clk) begin
         if (io_strobe) begin
-            if (io_addr[31:8] == 24'h00301a)
+            if (extension)
+                io_data <= {16'h5752, 16'(NATIVE_WIDTH)};
+            else if (io_addr[31:8] == 24'h00301a)
                 io_data <= lcd_read;
             else if (io_addr == 32'h00c00000)
                 io_data <= reset_entry;

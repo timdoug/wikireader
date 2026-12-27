@@ -17,6 +17,7 @@ module wikireader_sdram_system #(
     parameter integer FETCH_LINE_BITS = 5,
     parameter FAST_SCK = 0,
     parameter [3:0] BOARD_STRAPS = 4'hf,
+    parameter integer NATIVE_WIDTH = 0,
     parameter PS2_PORT = 0,
     parameter DEVICE_FAMILY = "Cyclone",
     parameter RAM_BLOCK_TYPE = "M4K"
@@ -43,6 +44,12 @@ module wikireader_sdram_system #(
     output wire        sd_dq_oe,
     input  wire [15:0] sd_dq_in,
 
+    output wire [18:0] native_base,
+    input  wire        native_req,
+    input  wire [20:0] native_line,
+    input  wire [2:0]  native_index,
+    output wire [1:0]  native_valid,
+    output wire [31:0] native_word,
     output wire        retire_valid,
     output wire [31:0] retire_pc
 );
@@ -59,11 +66,13 @@ module wikireader_sdram_system #(
 
     wikireader_fabric #(
         .STOCK_BOOT(1), .SD_DMA(1), .LANE_RAM(1), .SHARED_REG_RAM(SHARED_REG_RAM), .FAST_SCK(FAST_SCK),
-        .BOOT_ROM_LOGIC(BOOT_ROM_LOGIC),
+        .BOOT_ROM_LOGIC(BOOT_ROM_LOGIC), .NATIVE_WIDTH(NATIVE_WIDTH),
         .TIMER_CHANNELS(TIMER_CHANNELS), .CLOCK_HZ(CLOCK_HZ),
         .BOARD_STRAPS(BOARD_STRAPS), .PS2_PORT(PS2_PORT)
     ) fabric (
         .clk(clk), .reset_n(reset_n), .reset(reset), .led_n(led_n), .power_off(),
+        .native_base(native_base), .native_req(native_req), .native_line(native_line),
+        .native_index(native_index), .native_valid(native_valid), .native_word(native_word),
         .scan_fetch(scan_fetch), .scan_load(scan_load), .scan_row_start(scan_row_start),
         .scan_fetch_x(scan_fetch_x), .scan_x(scan_x), .scan_y(scan_y), .scan_black(scan_black),
         .buttons(buttons), .uart_rx(uart_rx), .touch_rx(touch_rx), .uart_tx(uart_tx),

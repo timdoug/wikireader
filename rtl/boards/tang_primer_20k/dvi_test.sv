@@ -15,6 +15,8 @@ module primer_dvi_test;
     // Outline and fill pixels in the arrow.
     localparam integer ARROW_DOTS = 97;
     primer_dvi dut (.clk(clk), .reset(reset), .pixel_clk(pixel_clk), .fetch(fetch), .load(load),
+        .native_base(19'b0), .native_req(), .native_line(), .native_index(),
+        .native_valid(2'b00), .native_word(32'b0),
         .row_start(row_start), .fetch_x(fetch_x), .guest_x(x), .guest_y(y), .guest_black(black),
         .pointer_x(9'(POINTER_X)), .pointer_y(9'(POINTER_Y)), .pointer_shown(1'b1), .pointer_toggle(!reset),
         .tmds_blue(qb), .tmds_green(qg), .tmds_red(qr));

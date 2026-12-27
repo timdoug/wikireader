@@ -28,6 +28,8 @@ module wikireader_primer20k #(
     // top includes the runtime I/O that runs after the loader.
     wikireader_fabric #(.STOCK_BOOT(STOCK_BOOT), .RUNTIME_IO(0)) soc (
         .clk(clk), .reset_n(reset_n), .reset(reset), .led_n(core_led_n), .power_off(),
+        .native_base(), .native_req(1'b0), .native_line(21'b0),
+        .native_index(3'b0), .native_valid(), .native_word(),
         .scan_fetch(fetch), .scan_load(load), .scan_row_start(row_start),
         .scan_fetch_x(fetch_x), .scan_x(x), .scan_y(y), .scan_black(black),
         .buttons(~button_n), .uart_rx(uart_rx), .touch_rx(1'b1), .uart_tx(uart_tx),

@@ -1,0 +1,96 @@
+// Double-buffered monochrome scanout for both FPGA video outputs. A byte
+// holds eight pixels, black first when bit 7 is set. Two full rows fit in
+// the same block RAM as the original two 240-bit rows.
+//
+// The pixel side requests the next row at the start of this one. Row 0
+// starts on the last blank line. The toggle crosses to the memory clock
+// after the row number settles, as in the classic scanner. The four 32-byte
+// reads use the existing display port and leave the CPU caches alone.
+module wikireader_video_rows #(
+    parameter integer HEIGHT = 768,
+    parameter integer TOTAL = 806
+) (
+    input  wire        clk, reset, pclk, preset,
+    input  wire [10:0] h, v,
+    input  wire        store, black,
+    input  wire [8:0]  store_addr, read_addr,
+    input  wire [18:0] native_base, // enable and RAM offset [24:7]
+    output reg         native_req,
+    output wire [20:0] native_line,
+    output wire [2:0]  native_index,
+    input  wire [1:0]  native_valid,
+    input  wire [31:0] native_word,
+    output reg         wide,
+    output wire        pixel_black
+);
+    reg [1:0] mode_sync;
+    reg toggle;
+    reg [9:0] row;
+    always @(posedge pclk) begin
+        mode_sync <= {mode_sync[0], native_base[18]};
+        if (h == 0 && v == 11'(TOTAL - 2))
+            wide <= mode_sync[1];
+        if (wide && h == 0 && (v == 11'(TOTAL - 1) || v < 11'(HEIGHT - 1))) begin
+            toggle <= !toggle;
+            row <= v == 11'(TOTAL - 1) ? 10'd0 : v[9:0] + 10'd1;
+        end
+        if (preset) begin
+            wide <= 0;
+            toggle <= 0;
+            mode_sync <= 0;
+        end
+    end
+
+    reg [2:0] sync;
+    reg [17:0] address;
+    reg [7:0] pos;
+    reg busy;
+    // Request clears the previous pair's valid flags on its trailing edge.
+    // Both SDRAM's falling-edge read and DDR3's combinational read return
+    // the indexed word by the next rising edge.
+    wire copy = busy && !native_req && &native_valid;
+    assign native_line = {address, pos[6:5], 1'b0};
+    assign native_index = pos[4:2];
+    always @(posedge clk) begin
+        sync <= {sync[1:0], toggle};
+        native_req <= 0;
+        if (sync[2] != sync[1]) begin
+            address <= native_base[17:0] + {8'b0, row};
+            pos <= {row[0], 7'b0};
+            busy <= 1;
+            native_req <= 1;
+        end else if (copy) begin
+            pos <= pos + 8'd1;
+            if (&pos[6:0])
+                busy <= 0;
+            else if (&pos[4:0])
+                native_req <= 1;
+        end
+        if (!native_base[18] || reset) begin
+            busy <= 0;
+            native_req <= 0;
+        end
+        if (reset)
+            sync <= 0;
+    end
+
+    // Pack the classic scanner's serial dots in the same bit order as D1.
+    reg [6:0] dots;
+    always @(posedge clk)
+        if (store)
+            dots <= {dots[5:0], black};
+    wire [7:0] byte_data = native_word[{pos[1:0], 3'b000} +: 8];
+    wire [7:0] classic_addr = {store_addr[8], 2'b00, store_addr[7:3]};
+    (* ram_style = "block" *) reg [7:0] line [0:255];
+    always @(posedge clk)
+        if (copy || (store && &store_addr[2:0]))
+            line[copy ? pos : classic_addr] <= copy ? byte_data : {dots, black};
+
+    reg [7:0] data;
+    reg [2:0] bit_index;
+    always @(posedge pclk) begin
+        data <= line[wide ? {v[0], h[9:3]} : {read_addr[8], 2'b00, read_addr[7:3]}];
+        bit_index <= wide ? h[2:0] : read_addr[2:0];
+    end
+    assign pixel_black = data[~bit_index];
+endmodule

@@ -8,7 +8,7 @@
 // The test passes at Grifo's entry, or once --until's text shows on the
 // console or after --run's clocks past that entry. guest.pgm receives the
 // last complete frame's 240x208 guest image and screen.pgm the full
-// 1024x768 frame.
+// 1024x768 frame. In native mode both files contain the full frame.
 //
 // --keys presses keys on the PS/2 keyboard once the console has shown the
 // marker of the --keys-after before it, or at the entry of Grifo without one.
@@ -48,6 +48,7 @@ struct Monitor {
     std::vector<uint8_t> pixels = std::vector<uint8_t>(screen_width * screen_height);
     std::vector<uint8_t> frame;
     unsigned frames = 0;
+    bool native = false;
     int line = unlocked;
     unsigned column = 0;
     bool previous_hs = true, previous_vs = true, complete = false;
@@ -57,7 +58,13 @@ struct Monitor {
         bool updated = false;
         if (previous_vs && !sys.vga_vs) {
             if (complete) {
-                if (!check())
+                bool full = sys.rootp->onechipbook12_system__DOT__vga__DOT__wide;
+                if (native != full) {
+                    native = full;
+                    std::printf("VGA frame %u switched to %s\n", frames,
+                                native ? "1024x768" : "240x208");
+                }
+                if (!native && !check())
                     std::exit(1);
                 frame = pixels;
                 ++frames;
@@ -112,6 +119,9 @@ struct Monitor {
     {
         if (frame.empty())
             return false;
+        if (native)
+            return std::memchr(frame.data(), 0, frame.size()) &&
+                   std::memchr(frame.data(), 255, frame.size());
         bool black = false, white = false;
         for (unsigned y = 0; y < guest_height; ++y)
             for (unsigned x = 0; x < guest_width; ++x) {
@@ -124,6 +134,8 @@ struct Monitor {
 
     bool save_guest(const char *path) const
     {
+        if (native)
+            return save_screen(path);
         FILE *file = std::fopen(path, "wb");
         if (!file)
             return false;
