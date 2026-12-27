@@ -370,10 +370,19 @@ The first board build runs the CPU at 42.95 MHz, twice the crystal.
 
 ## Board synthesis
 
-`board.sh` runs the whole flow and ends with `onechipbook12.rpd`, the
-image `tools/ocb-epcs` writes. `board.sh map` stops after synthesis, about
-nine minutes under emulation, and prints the logic element and memory
-totals. Outputs go to `/private/tmp/q11/work/board`.
+Each invocation builds one placement seed at most. From this directory,
+choose the shortest check that answers the question.
+
+| Command | What it checks | Output under `/private/tmp/q11/work/` |
+| --- | --- | --- |
+| `./board.sh map` | Synthesis totals before packing, about 9 minutes under emulation | `board/` |
+| `./board.sh quick` | Fast Fit and TimeQuest at the board clocks, skipping assembly | `board-quick/` |
+| `./board.sh` | High-effort placement, routing, timing and EPCS image | `board/onechipbook12.rpd` |
+
+The script replaces its output directory at the start of a build.
+The quick path keeps the last programming image intact. Fast Fit gives
+an early timing estimate. Check the full build's slack before programming
+with `tools/ocb-epcs`. A seed sweep is useful if timing is marginal.
 
 The board system fits the EP1C12Q240C8:
 

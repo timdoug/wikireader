@@ -3,11 +3,17 @@
 # VM (quartus/setup-vm.sh) and prints the resource use and timing:
 #   board.sh        synthesis, fit, timing and the EPCS image
 #   board.sh map    synthesis only
+#   board.sh quick  single fast fit and timing in work/board-quick
 # Output: /private/tmp/q11/work/board/onechipbook12.{sof,pof,rpd}.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 rtl=$(cd "$here/../.." && pwd)
 out=/private/tmp/q11/work/board
+case "${1:-}" in
+    ""|map) ;;
+    quick) out=$out-quick ;;
+    *) echo "Usage: $0 [map|quick]" >&2; exit 2 ;;
+esac
 make -s -C "$rtl" build/c33_decode.svh build/primer-stock/boot.hex build/primer-stock/ram.hex
 rm -rf "$out"
 mkdir -p "$out/build/primer-stock"
@@ -27,5 +33,6 @@ if [ "${1:-}" = map ]; then
     exit
 fi
 grep -h "Total logic elements\|Total memory bits\|Total PLLs\|Total pins" "$out/onechipbook12.fit.summary" || true
-grep -A3 "Fmax Summary" "$out/onechipbook12.sta.rpt" | head -12 || true
-grep -B1 -A4 "Slow Model Setup Summary" "$out/onechipbook12.sta.rpt" | head -12 || true
+grep -A5 '^; Fmax Summary' "$out/onechipbook12.sta.rpt" || true
+awk '/^Type  : (Setup|Hold) / {check = $3 " " $4}
+     /^Slack :/ && check {print check, "slack", $3, "ns"; check = ""}' "$out/onechipbook12.sta.summary"

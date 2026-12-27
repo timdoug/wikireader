@@ -19,12 +19,15 @@ set_global_assignment -name SDC_FILE board.sdc
 set_global_assignment -name USE_TIMEQUEST_TIMING_ANALYZER ON
 # Pack more registers into occupied LEs on Cyclone I. Leave the seed at 1.
 set_global_assignment -name AUTO_PACKED_REGISTERS_CYCLONE MINIMIZE_AREA
-set_global_assignment -name FITTER_EFFORT "STANDARD FIT"
-# At 96% of the logic elements the CPU clock's slack swings between
-# placement seeds. The extra placement and routing effort narrows the swing,
-# and the fitter then runs for about 37 minutes under emulation.
-set_global_assignment -name PLACEMENT_EFFORT_MULTIPLIER 4.0
-set_global_assignment -name ROUTER_TIMING_OPTIMIZATION_LEVEL MAXIMUM
+set mode [lindex $quartus(args) 0]
+if {$mode eq "quick"} {
+    set_global_assignment -name FITTER_EFFORT "FAST FIT"
+} else {
+    # Spend extra placement and routing time on the programming image.
+    set_global_assignment -name FITTER_EFFORT "STANDARD FIT"
+    set_global_assignment -name PLACEMENT_EFFORT_MULTIPLIER 4.0
+    set_global_assignment -name ROUTER_TIMING_OPTIMIZATION_LEVEL MAXIMUM
+}
 set_global_assignment -name NUM_PARALLEL_PROCESSORS ALL
 
 # Configuration from the EPCS4 in active serial mode. Unused pins float:
@@ -86,9 +89,12 @@ foreach p {sdram_a sdram_ba sdram_ras_n sdram_cas_n sdram_we_n sdram_ldqm
 set_instance_assignment -name FAST_OUTPUT_ENABLE_REGISTER ON -to sdram_dq
 set_instance_assignment -name FAST_INPUT_REGISTER ON -to sdram_dq
 
-# "quartus_sh -t board.tcl map" stops after synthesis.
-if {[lindex $quartus(args) 0] eq "map"} {
+if {$mode eq "map" || $mode eq "quick"} {
     execute_module -tool map
+    if {$mode eq "quick"} {
+        execute_module -tool fit
+        execute_module -tool sta
+    }
 } else {
     execute_flow -compile
     execute_module -tool cpf -args "-c onechipbook12.pof onechipbook12.rpd"
