@@ -314,28 +314,28 @@ flip-flops into I/O cells, so the counts differ from packing.
 
 #### Logic and timing
 
-The XGA build includes the guest power switch, HDMI, USB, SD DMA, the
+The 128 MiB XGA build includes the guest power switch, HDMI, USB, SD DMA, the
 16 KiB cache and `samo-lib/mbr/flash.rom`. It routed with router1, seed 3
 and heap timing weight 25.
 
 | Packed LUT4s of 20,736 | Flip-flops | ALUs | Block RAMs of 46 |
 | ---: | ---: | ---: | ---: |
-| 14,052 | 5,873 | 2,078 | 32 |
+| 14,085 | 5,897 | 2,086 | 32 |
 
 | Clock | Target | Post-route maximum |
 | --- | ---: | ---: |
-| CPU and pixel | 64.8 MHz | 67.38 MHz |
-| DDR3 controller | 97.875 MHz | 126.18 MHz |
-| USB | 60 MHz | 113.58 MHz |
+| CPU and pixel | 64.8 MHz | 65.38 MHz |
+| DDR3 controller | 97.875 MHz | 121.20 MHz |
+| USB | 60 MHz | 116.33 MHz |
 
 These are nextpnr estimates for one placement. The longest CPU path
 runs from the stack pointer to an internal RAM write enable, with
-0.59 ns of setup margin. The serializer uses the 324 MHz PLL output
+0.14 ns of setup margin. The serializer uses the 324 MHz PLL output
 directly. The timing table covers the logic clocks. It doesn't measure
 the HDMI signal at the connector.
 
-After routing, 14,249 LUTs and 2,078 carry cells occupy 16,327 of
-20,736 positions (78.7%). The design uses both PLLs and 32 of 46
+After routing, 14,246 LUTs and 2,086 carry cells occupy 16,332 of
+20,736 positions (78.8%). The design uses both PLLs and 32 of 46
 block RAMs.
 
 These choices make the core small and its paths short:
