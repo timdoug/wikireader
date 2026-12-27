@@ -18,22 +18,24 @@ module wikireader_timer16 #(
     wire [3:0] clock_regs [0:5];
     wire [2:0] dac_write;
 
+    // The offsets are mutually exclusive. Decode each once and OR the
+    // selected words so the address logic is shared across all 16 bits.
+    integer j;
     always @* begin
         rdata = 0;
-        if (offset[0] == 0) begin
-            if (offset < 7'h30)
-                rdata = channel_regs[offset[5:1]];
-            else if (offset >= 7'h60 && offset <= 7'h6a)
-                rdata = {12'b0, clock_regs[offset[3:1]]};
-            else case (offset)
-                7'h50: rdata = dac[0];
-                7'h52: rdata = dac[1];
-                7'h54: rdata = dac[2];
-                7'h5c: rdata = {10'b0, paused};
-                7'h5e: rdata = {15'b0, advanced};
-                default: begin end
-            endcase
-        end
+        for (j = 0; j < 24; j = j + 1)
+            if (offset == 7'(2*j))
+                rdata = rdata | channel_regs[j];
+        for (j = 0; j < 6; j = j + 1)
+            if (offset == 7'h60 + 7'(2*j))
+                rdata = rdata | {12'b0, clock_regs[j]};
+        for (j = 0; j < 3; j = j + 1)
+            if (offset == 7'h50 + 7'(2*j))
+                rdata = rdata | dac[j];
+        if (offset == 7'h5c)
+            rdata = rdata | {10'b0, paused};
+        if (offset == 7'h5e)
+            rdata = rdata | {15'b0, advanced};
     end
 
     always @(posedge clk) begin

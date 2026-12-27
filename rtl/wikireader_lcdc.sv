@@ -97,15 +97,18 @@ module wikireader_lcdc #(
     wire [9:0] main_stride = mladd[9:0];
     wire [10:0] stride = pip ? {1'b0, pip_x_end} - {1'b0, pip_x_start} + 11'd1 :
                          main_stride == 0 ? 11'd8 : {1'b0, main_stride};
-    wire [9:0] row = pip ? row_y - pip_y_start : row_y;
-    wire [9:0] word_column = pip ? word_x - pip_x_start : word_x;
+    // The full-width PIP test guarantees that a selected origin fits
+    // within the scan coordinates. Keep the multiplier as narrow as y.
+    wire [7:0] row = pip ? y - pip_y_start[7:0] : y;
+    wire [2:0] word_column = pip ? x[7:5] - pip_x_start[2:0] : x[7:5];
     wire [31:0] base = pip ? sadd : madd;
     wire visible = x < 8'd240 && y < 8'd208 && ps[1:0] == 2'b11 && base != 0;
     assign pixel_bit = ~x[2:0];  // A byte's most significant bit appears first.
 
     generate if (REGISTERED) begin : pipeline
         reg [10:0] stride_q;
-        reg [9:0] row_q, column_q;
+        reg [7:0] row_q;
+        reg [2:0] column_q;
         reg [31:0] base_q, base_qq, address_q;
         reg [20:0] offset_q;
         reg [1:0] byte_q, byte_qq;
@@ -116,7 +119,7 @@ module wikireader_lcdc #(
             column_q <= word_column;
             base_q <= base;
             byte_q <= x[4:3];
-            offset_q <= row_q * stride_q + {11'b0, column_q};
+            offset_q <= row_q * stride_q + {18'b0, column_q};
             base_qq <= base_q;
             byte_qq <= byte_q;
             address_q <= base_qq + {9'b0, offset_q, byte_qq};
@@ -125,7 +128,7 @@ module wikireader_lcdc #(
         assign pixel_valid = visible_q[2];
         assign pixel_address = address_q;
     end else begin : direct
-        wire [20:0] word_offset = row * stride + {11'b0, word_column};
+        wire [20:0] word_offset = row * stride + {18'b0, word_column};
         assign pixel_valid = visible;
         assign pixel_address = base + {9'b0, word_offset, x[4:3]};
     end endgenerate

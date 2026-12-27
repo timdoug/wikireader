@@ -663,7 +663,13 @@ module c33_core #(
                      (!one_step || m_idx == rd || m_idx == rs || (p_valid && exec_writes));
     wire exec_go = state == S_EXEC && !sleeping && !take_nmi && !take_irq && !load_hold;
     wire exec_issue = d_cls == C_MEM && (d_reg_addr || d_sp_early);
-    wire misaligned = d_cls == C_MEM && ((d_width != BYTE && sum[0]) || (d_width == WORD && sum[1]));
+    // Early requests already have an address. Keep the ALU's operand muxes
+    // and carry chain off the request, retirement and RAM write enables.
+    // For post-increment the access uses the original base.
+    wire [31:0] exec_addr = d_sprel ? d_sp_addr : b_value;
+    wire early_misaligned = (d_width != BYTE && exec_addr[0]) || (d_width == WORD && exec_addr[1]);
+    wire sum_misaligned = (d_width != BYTE && sum[0]) || (d_width == WORD && sum[1]);
+    wire misaligned = d_cls == C_MEM && (exec_issue ? early_misaligned : sum_misaligned);
     wire sync_exception = d_cls == C_EXC || misaligned;
 
     reg req, req_write, req_signed;
@@ -718,10 +724,9 @@ module c33_core #(
                     imm_sel = I_DECODE;
                     // An address from the register or from decode is
                     // requested in this step, which repeats until the
-                    // request is accepted. The adder checks the alignment
-                    // and computes a base update.
+                    // request is accepted. The adder computes a base update.
                     if (exec_issue) begin
-                        req = exec_go && !misaligned;
+                        req = exec_go && !early_misaligned;
                         req_write = d_store;
                         req_size = d_width;
                         req_signed = d_signed;
@@ -891,7 +896,7 @@ module c33_core #(
     assign d_req = !reset && req;
     assign d_write = req_write;
     assign d_copy = 1'b0;
-    assign d_addr = state != S_EXEC ? mar : d_sprel ? d_sp_addr : b_value;
+    assign d_addr = state != S_EXEC ? mar : exec_addr;
     assign d_size = req_size;
     assign d_wdata = wdata;
     wire issue = req && can_issue;
@@ -1305,7 +1310,8 @@ module c33_core #(
                         end
                         C_SHIFT: begin
                             psr[N] <= shift_result[31];
-                            psr[Z] <= shift_result == 0;
+                            // Reversing the output bits can't change Z.
+                            psr[Z] <= funnel[31:0] == 0;
                         end
                         C_RETI: begin
                             mar <= sum[31:0];

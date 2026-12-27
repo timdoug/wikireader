@@ -50,6 +50,13 @@ module primer_runtime_test;
         timer_write = 0;
     endtask
 
+    task automatic expect_timer(input [6:0] addr, input [15:0] expected);
+        timer_addr = addr;
+        #1;
+        if (timer_read !== expected)
+            $fatal(1, "Timer offset %02x read %04x, expected %04x", addr, timer_read, expected);
+    endtask
+
     task automatic write_gpio(input [6:0] addr, input [7:0] value);
         @(negedge clk);
         gpio_addr = addr;
@@ -150,7 +157,24 @@ module primer_runtime_test;
         buttons = 0;
         repeat (12) @(negedge clk);
         expect_irq(8'd20, 4'd6);
-        $display("Timer cascade, UART RX, button edges, and interrupt routing passed");
+
+        // DAC 0 splits its sample between timers 1 and 2. Timer 1's
+        // buffered value reaches the active compare register on preset.
+        write_timer(7'h0e, 16'h0020);
+        write_timer(7'h50, 16'habb9);
+        expect_timer(7'h50, 16'habb9);
+        expect_timer(7'h51, 0);
+        expect_timer(7'h08, 16'h02ae);
+        expect_timer(7'h10, 16'h0039);
+        write_timer(7'h0e, 0);
+        expect_timer(7'h08, 0);
+        write_timer(7'h0e, 16'h0022);
+        write_timer(7'h0e, 0);
+        expect_timer(7'h08, 16'h02ae);
+        expect_timer(7'h60, 9);
+        expect_timer(7'h5c, 16'h0021);
+        expect_timer(7'h5e, 1);
+        $display("Timer cascade, DAC, UART RX, button edges, and interrupt routing passed");
         $finish;
     end
 
