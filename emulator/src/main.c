@@ -35,6 +35,7 @@
 #include "sdramc.h"
 #include "cachesim.h"
 #include "dma.h"
+#include "ethernet.h"
 
 struct cpu_data_events {
 	struct sdcard *sd;
@@ -293,7 +294,7 @@ static void machine_power_on(struct c33 *cpu, struct mem *mem,
 			     struct touch *touch, struct timerblk *timer,
 			     struct sdcard *sd, struct wdt *wdt,
 			     struct dma *dma,
-			     struct eeprom *eeprom,
+			     struct eeprom *eeprom, struct ethernet *eth,
 			     const char *path, uint32_t entry, uint32_t boot_sp)
 {
 	/*
@@ -318,6 +319,8 @@ static void machine_power_on(struct c33 *cpu, struct mem *mem,
 	sd_reset(sd);
 	if (eeprom)
 		eeprom_deselect(eeprom);
+	if (eth)
+		ethernet_reset(eth);
 
 	if (!path) {
 		for (unsigned k = 0; k < MASK_ROM_LOAD_BYTES; k++)
@@ -924,6 +927,9 @@ int main(int argc, char **argv)
 	cpu.trace_syscalls = trace_syscalls;
 	c33_reset(&cpu, entry);
 	cpu.trace_syscalls = trace_syscalls;
+	/* The Ethernet MAC of the Tang Primer 20K Dock, with WREMU_ETHERNET. */
+	static struct ethernet eth;
+	bool has_eth = ethernet_attach(&mem, &eth, &itc, &lcd, &cpu.cycles);
 	/* SPI and DMA deadlines use the same MCLK-cycle timeline as the CPU. */
 	/* The port block holds a pin the SDRAM controller needs; tell it so,
 	   now that both of them exist. */
@@ -1084,6 +1090,7 @@ int main(int argc, char **argv)
 						 &sd, &wdt,
 						 &dma,
 						 eeprom_path ? &eeprom : NULL,
+					 has_eth ? &eth : NULL,
 						 path, entry, boot_sp);
 				uart_reset(&uart);
 				powered = true;
@@ -1429,6 +1436,8 @@ int main(int argc, char **argv)
 		 * on a terminal read or overrun the emulated FIFO while feeding a
 		 * file. A cycle deadline also participates in headless HALT waits.
 		 */
+		if (has_eth && cpu.cycles >= ethernet_deadline(&eth))
+			ethernet_poll(&eth);
 		if (uart_fd < 0 && uart_listen >= 0 && cpu.cycles >= uart_due) {
 			uart_due = cpu.cycles + uart_gap;
 			int client = accept(uart_listen, NULL, NULL);
@@ -1498,6 +1507,7 @@ int main(int argc, char **argv)
 					 &periph, &sdramc, &lcd, &touch,
 					 &timer, &sd, &wdt, &dma,
 					 eeprom_path ? &eeprom : NULL,
+					 has_eth ? &eth : NULL,
 					 path, entry, boot_sp);
 			uart_reset(&uart);
 			continue;
@@ -1583,6 +1593,8 @@ int main(int argc, char **argv)
 			unsigned long long next = limit;
 			if ((uart_fd >= 0 || uart_listen >= 0) && uart_due < next)
 				next = uart_due;
+			if (has_eth && ethernet_deadline(&eth) < next)
+				next = ethernet_deadline(&eth);
 			/*
 			 * Peripheral deadlines are on the MCLK timeline. DMA bus
 			 * phases advance that clock without retiring CPU cycles, so
@@ -1674,6 +1686,8 @@ int main(int argc, char **argv)
 				idle_skipped += skip;
 				if (port_sd_powered(&port))
 					idle_sd_powered += skip;
+				if (has_eth)
+					ethernet_idle(&eth, skip);
 				continue;
 			}
 		}
@@ -1690,6 +1704,8 @@ int main(int argc, char **argv)
                 uint64_t stop_cycle = limit - retired_before_reset;
                 if ((uart_fd >= 0 || uart_listen >= 0) && uart_due < stop_cycle)
                     stop_cycle = uart_due;
+                if (has_eth && ethernet_deadline(&eth) < stop_cycle)
+                    stop_cycle = ethernet_deadline(&eth);
                 /* Periodically return to the host loop even without a device event. */
                 if (stop_cycle > cpu.cycles && stop_cycle - cpu.cycles > 65536)
                     stop_cycle = cpu.cycles + 65536;
@@ -1783,6 +1799,8 @@ done:
 	printf("--- ctp link: panel %u baud, receiver %u baud, %lu packets "
 	       "garbled ---\n", CTP_BPS, touch_baud(&touch), touch.garbled);
 	printf("--- buttons: %lu transitions ---\n", port.button_events);
+	if (has_eth)
+		ethernet_report(&eth, stdout);
 	if (disp.calls)
 		printf("--- display: %lu update calls, %lu presents, %lu skipped ---\n",
 		       disp.calls, disp.presents, disp.skipped);

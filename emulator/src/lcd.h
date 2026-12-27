@@ -28,6 +28,11 @@ struct lcd {
 	bool trace;
 	/* For pLCDC_IRAM, which moves IVRAM between areas 3 and 0. */
 	struct mem *mem;
+	/*
+	 * The devices of an FPGA build, read at 0x301af8: a reserved word
+	 * on the S1C33E07. With zero the word is an ordinary register.
+	 */
+	uint32_t features;
 };
 
 void lcd_attach(struct mem *m, struct lcd *l);

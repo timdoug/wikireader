@@ -27,7 +27,7 @@ override CFLAGS += $(if $(filter 1,$(LTO)),-flto) $(PGO_FLAGS) $(SDL_CFLAGS)
 # Exercise the optimized objects without applying that profile to test code.
 TEST_CFLAGS = $(filter-out -fprofile-instr-use=% -Werror=profile-instr-out-of-date,$(CFLAGS))
 C33_OBJS = src/c33.o src/frontend.o
-OBJS     = $(C33_OBJS) src/mem.o src/elf.o src/uart.o src/sdcard.o src/periph.o src/lcd.o src/display.o src/touch.o src/timer.o src/wdt.o src/itc.o src/cmu.o src/port.o src/eeprom.o src/sdramc.o src/cachesim.o src/dma.o src/model.o src/main.o src/c33_jit.o src/c33_jit_enter.o
+OBJS     = $(C33_OBJS) src/mem.o src/elf.o src/uart.o src/sdcard.o src/periph.o src/lcd.o src/display.o src/touch.o src/timer.o src/wdt.o src/itc.o src/cmu.o src/port.o src/eeprom.o src/sdramc.o src/cachesim.o src/dma.o src/ethernet.o src/model.o src/main.o src/c33_jit.o src/c33_jit_enter.o
 # Hash the profile as well as its path: merging new data into the same file
 # must invalidate objects, even on make versions with coarse timestamps.
 PGO_PROFILE_ID := $(if $(PGO_USE),$(shell cksum '$(PGO_USE)' 2>/dev/null))
@@ -37,13 +37,19 @@ FLAGS_CHANGED := $(shell printf '%s\n' '$(CC)' '$(CFLAGS)' '$(SDL_LIBS)' '$(PGO_
 
 all: wremu
 
-wremu: $(OBJS) .build-flags $(FLAGS_CHANGED)
-	$(CC) $(CFLAGS) -o $@ $(OBJS) $(SDL_LIBS)
-
-# The KV260 machine, src/kv260.c, with the virtio devices it shares with the
-# board's ARM-side daemon (../kv260/virtio) and libslirp for its network.
+# The network behind the Ethernet MAC, src/ethernet.c, and behind the KV260
+# machine is libslirp. Without libslirp the MAC is built with a link that is
+# up, and frames are not carried.
 SLIRP_CFLAGS := $(shell pkg-config --cflags slirp 2>/dev/null)
 SLIRP_LIBS   := $(shell pkg-config --libs slirp 2>/dev/null)
+
+wremu: $(OBJS) .build-flags $(FLAGS_CHANGED)
+	$(CC) $(CFLAGS) -o $@ $(OBJS) $(SDL_LIBS) $(SLIRP_LIBS)
+
+src/ethernet.o: override CFLAGS += $(if $(SLIRP_LIBS),$(SLIRP_CFLAGS) -DWREMU_SLIRP)
+
+# The KV260 machine, src/kv260.c, with the virtio devices it shares with the
+# board's ARM-side daemon (../kv260/virtio).
 VIRTIO_OBJS = src/virtio-virtio.o src/virtio-blk.o src/virtio-blk-worker.o src/virtio-net.o \
 	src/virtio-input.o src/virtio-rng.o
 KV260_OBJS = src/kv260.o src/c33linux.o $(C33_OBJS) src/mem.o src/elf.o src/uart.o \

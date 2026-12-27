@@ -28,6 +28,7 @@
 #define OFF_MADD    (0x1a70u - LCDC_BASE)
 /* pLCDC_IRAM: D0 set moves IVRAM into area 0 (I.6.2, VIII.1). */
 #define OFF_IRAM    (0x1a64u - LCDC_BASE)
+#define OFF_FEATURES (0x1af8u - LCDC_BASE)
 #define OFF_MLADD   (0x1a74u - LCDC_BASE)
 #define OFF_SADD    (0x1a80u - LCDC_BASE)
 #define OFF_SSP     (0x1a88u - LCDC_BASE)
@@ -79,7 +80,7 @@ static bool lcd_mmio(void *ctx, uint32_t off, unsigned size, uint32_t *val,
 		l->writes++;
 		return true;
 	}
-	*val = l->reg[idx];
+	*val = off - LCDC_BASE == OFF_FEATURES && l->features ? l->features : l->reg[idx];
 	return true;
 }
 
@@ -150,11 +151,13 @@ void lcd_reset(struct lcd *l)
 	const uint64_t *clk = l->clk;
 	bool trace = l->trace;
 	struct mem *m = l->mem;
+	uint32_t features = l->features;
 
 	memset(l, 0, sizeof *l);
 	l->clk = clk;
 	l->trace = trace;
 	l->mem = m;
+	l->features = features;
 	/* A reset leaves IVRAM where the LCDC has it by default, area 3. */
 	if (m)
 		mem_set_ivram_area0(m, false);

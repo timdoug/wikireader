@@ -544,6 +544,21 @@ character outside the key table is a pause.
 The keys that the FPGA handles on the board (F1 to F4 and the pointer) are
 `-N` and `-T` here.
 
+`WREMU_ETHERNET=1` attaches the Ethernet MAC of the Tang Primer 20K Dock
+build (`rtl/wikireader_ethernet.sv`): the registers at `0x302000`, the
+packet buffers at `0x304000`, port input 1 as the interrupt, an RTL8201F
+at MDIO address 1 with the link up, and bit 0 set in the board-features
+word at `0x301AF8`. Each frame lasts as long as on the wire at 100 Mbit/s,
+and a frame that arrives while the receive ring is full is dropped and
+counted in the summary line (`--- ethernet: ... ---`), a measure of the
+ring depth. Behind the PHY is a user-mode network (libslirp): the DHCP
+lease of the guest is `10.0.2.15`, the host is `10.0.2.2`, the name
+server `10.0.2.3`, and connections to other addresses are made from the
+host. Network time is
+guest time; while a connection is open, idle guest time is spent waiting
+on the host, so replies arrive before guest timeouts. Without libslirp
+at build time the link is up and frames are not carried.
+
 The window has its own input path (SDL events, wall-clock timers, a power-on
 reset when the device is switched on), so a bug seen only with the mouse may
 not reproduce under `-T`/`-K`. `WREMU_GUI_CLICKS="x,y,at_ms[,hold_ms];..."`

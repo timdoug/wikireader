@@ -64,7 +64,7 @@ struct mmio_dev {
 	void       *ctx;
 };
 
-#define MAX_MMIO 16
+#define MAX_MMIO 24
 #define MAX_EXT_MMIO 8
 
 struct mem {
