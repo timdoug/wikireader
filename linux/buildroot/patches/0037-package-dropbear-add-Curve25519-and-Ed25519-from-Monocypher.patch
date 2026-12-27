@@ -1,0 +1,49 @@
+From: Tim Douglas <me@timdoug.com>
+Subject: [PATCH] package/dropbear: add Curve25519 and Ed25519 from Monocypher
+
+The Curve25519 and Ed25519 code of Dropbear is TweetNaCl, with sixteen
+64-bit limbs. On a 32-bit CPU a key exchange and a public key login
+spend most of their time in it. The option links the static library of
+the monocypher package and sets DROPBEAR_MONOCYPHER, which a patch to
+Dropbear in the external tree adds.
+
+Signed-off-by: Tim Douglas <me@timdoug.com>
+
+diff --git a/package/dropbear/Config.in b/package/dropbear/Config.in
+--- a/package/dropbear/Config.in
++++ b/package/dropbear/Config.in
+@@ -27,6 +27,15 @@ config BR2_PACKAGE_DROPBEAR_CLIENT
+ 	  and are therefore always build regardless this setting:
+ 	  dropbear, dropbearkey, dropbearconvert, scp
+ 
++config BR2_PACKAGE_DROPBEAR_MONOCYPHER
++	bool "Curve25519 and Ed25519 from Monocypher"
++	select BR2_PACKAGE_MONOCYPHER
++	help
++	  Use the Monocypher library for X25519 and Ed25519 in place
++	  of the built-in TweetNaCl code. Its field arithmetic of ten
++	  32-bit limbs is many times faster on a 32-bit CPU, where
++	  the built-in code multiplies 64-bit limbs.
++
+ config BR2_PACKAGE_DROPBEAR_DISABLE_REVERSEDNS
+ 	bool "disable reverse DNS lookups"
+ 	help
+diff --git a/package/dropbear/dropbear.mk b/package/dropbear/dropbear.mk
+--- a/package/dropbear/dropbear.mk
++++ b/package/dropbear/dropbear.mk
+@@ -25,6 +25,15 @@ DROPBEAR_PROGRAMS += dbclient
+ DROPBEAR_TARGET_BINS += dbclient ssh
+ endif
+ 
++ifeq ($(BR2_PACKAGE_DROPBEAR_MONOCYPHER),y)
++DROPBEAR_DEPENDENCIES += monocypher
++DROPBEAR_CONF_ENV += LIBS=-lmonocypher
++define DROPBEAR_USE_MONOCYPHER
++	echo '#define DROPBEAR_MONOCYPHER 1'            >> $(@D)/localoptions.h
++endef
++DROPBEAR_POST_EXTRACT_HOOKS += DROPBEAR_USE_MONOCYPHER
++endif
++
+ DROPBEAR_MAKE = \
+ 	$(MAKE) MULTI=1 SCPPROGRESS=1 \
+ 	PROGRAMS="$(DROPBEAR_PROGRAMS)"

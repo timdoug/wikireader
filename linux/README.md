@@ -451,16 +451,25 @@ without an MMU the TLS side runs in the `ssl_client` applet, which with
 
 The root image also has curl for HTTP and HTTPS, on OpenSSL with the
 certificate bundle of `ca-certificates` (certificates are verified), and
-the SSH client of Dropbear, `dbclient` or `ssh`, with `scp`. Three
-settings of the Dropbear build are in `external.mk`: `fork()` of musl
-links and then fails without an MMU, so the configure result is set to the
-`vfork()` path; the stack is 64 KB, because the ML-KEM-768 code reaches
-52 KB of it and the kernel killed `dbclient` on the default 32 KB; and
-sntrup761x25519 is left out, because `dbclient` sends the key pair of the
-first key exchange in its list with the first packet, and that key pair
-takes 34 s at 60 MHz in every connection. mlkem768x25519 is then first.
-Together these add 7.5 MB to the image, 5.6 MB of it OpenSSL, and 1.9 MB
-of the 48 MB stays free.
+the SSH client of Dropbear, `dbclient` or `ssh`, with `scp`. Dropbear
+takes X25519 and Ed25519 from Monocypher, a static library with a field
+arithmetic of ten 32-bit limbs (`package/monocypher`, a Dropbear option in
+`buildroot/patches/0037` and `patches/dropbear/0001`): the built-in
+TweetNaCl code multiplies 64-bit limbs and takes 3.55 s for an X25519
+operation at 60 MHz, 12.4 s for an Ed25519 verification and 6.2 s for a
+signature, against 0.22 s, 0.31 s and 0.13 s. Three more settings are in
+`external.mk`: `fork()` of musl links and then fails without an MMU, so
+the configure result is set to the `vfork()` path; the stack is 64 KB,
+because the ML-KEM-768 code reaches 52 KB of it and the kernel killed
+`dbclient` on the default 32 KB; and sntrup761x25519 is left out, because
+`dbclient` sends the key pair of the first key exchange in its list with
+the first packet, and that key pair takes 34 s in every connection. The
+post-quantum mlkem768x25519 is then first. Together these add 7.5 MB to
+the image, 5.6 MB of it OpenSSL, and 1.9 MB of the 48 MB stays free. The
+OpenSSH client also runs without an MMU, with Ed25519 from OpenSSL, but a
+login takes 14 s: 3.6 s for each X25519 operation in its own code and
+2.5 s of every start to load and set up the 3.9 MB `libcrypto`, which
+needs one free block of that size.
 
 On a WikiReader the network is unused, and the cost is RAM and boot time:
 1,440 KB less available at the prompt (792 KB of kernel image, the rest
@@ -473,11 +482,13 @@ image. `make -C linux net-test` boots with the MAC of wremu
 `ssl_client` for the handshake). curl fetches a page over TLS in 5.5 s
 with the test certificate trusted, most of it 5 MB of libraries read from
 the card, and exits with status 60 without it. `dbclient` runs a command
-through an `sshd` of the host in 28 s: 3.6 s for each of the two X25519
-operations, 0.8 s for each ML-KEM one, 12.4 s to verify the Ed25519
-signature of the host and 6.2 s to sign with an Ed25519 user key (an ECDSA
-P-256 host key verifies in 2.6 s and a user key signs in 4.3 s). The test
-then boots without the MAC and checks that `eth0` is absent.
+through an `sshd` of the host in 2.9 s with mlkem768x25519 and Ed25519
+keys on both sides, 1.6 s of it the two ML-KEM operations (2.2 s with
+curve25519-sha256; an ECDSA P-256 host key adds 2.4 s and an ECDSA user
+key 4.2 s, in libtommath). The test sets the date of the guest first: the
+WikiReader is without a battery-backed clock, and until `ntpd` has reached
+a server a certificate is "not yet valid". It then boots without the MAC
+and checks that `eth0` is absent.
 
 The kernel also has virtual terminals,
 with only the dummy console behind them: they draw nothing, and kernel

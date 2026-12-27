@@ -1,0 +1,8 @@
+config BR2_PACKAGE_MONOCYPHER
+	bool "monocypher"
+	help
+	  A small cryptographic library. X25519 and Ed25519 run on a
+	  field arithmetic of ten 32-bit limbs. Installed as a static
+	  library for the packages that link it.
+
+	  https://monocypher.org/

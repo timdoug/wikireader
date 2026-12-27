@@ -1,0 +1,99 @@
+Subject: [PATCH] curve25519: use Monocypher when DROPBEAR_MONOCYPHER is set
+
+The built-in Curve25519 and Ed25519 code is TweetNaCl, with sixteen
+64-bit limbs and a bit-by-bit scalar multiplication. On the 60 MHz
+S1C33 an X25519 operation takes 3.55 s, an Ed25519 verification 12.4 s
+and a signature 6.2 s. With the 32-bit field arithmetic of Monocypher
+they take 0.22 s, 0.31 s and 0.23 s.
+
+DROPBEAR_MONOCYPHER replaces the four entry points of curve25519.c with
+calls into the library, which the link has to name (-lmonocypher).
+
+diff --git a/src/curve25519.c b/src/curve25519.c
+--- a/src/curve25519.c
++++ b/src/curve25519.c
+@@ -28,6 +28,62 @@
+ 
+ #if DROPBEAR_CURVE25519_DEP || DROPBEAR_ED25519
+ 
++#if DROPBEAR_MONOCYPHER
++
++/* Curve25519 and Ed25519 from the Monocypher library, https://monocypher.org/.
++ * Its field arithmetic has ten 32-bit limbs, and on a 32-bit CPU it is many
++ * times faster than the TweetNaCl code below, which multiplies 64-bit limbs. */
++
++#include <monocypher.h>
++#include <monocypher-ed25519.h>
++
++#if DROPBEAR_CURVE25519_DEP
++void dropbear_curve25519_scalarmult(unsigned char *q, const unsigned char *n,
++		const unsigned char *p)
++{
++	crypto_x25519(q, n, p);
++}
++#endif /* DROPBEAR_CURVE25519_DEP */
++
++#if DROPBEAR_ED25519
++void dropbear_ed25519_make_key(unsigned char *pk, unsigned char *sk)
++{
++	unsigned char seed[32], key[64];
++
++	genrandom(sk, 32);
++	/* crypto_ed25519_key_pair() wipes the seed */
++	memcpy(seed, sk, 32);
++	crypto_ed25519_key_pair(key, pk, seed);
++	crypto_wipe(key, sizeof(key));
++}
++
++void dropbear_ed25519_sign(const unsigned char *m, unsigned long mlen,
++		unsigned char *s, unsigned long *slen,
++		const unsigned char *sk, const unsigned char *pk)
++{
++	unsigned char key[64];
++
++	/* The secret key of Monocypher is the seed and the public key */
++	memcpy(key, sk, 32);
++	memcpy(key + 32, pk, 32);
++	crypto_ed25519_sign(s, key, m, mlen);
++	crypto_wipe(key, sizeof(key));
++	*slen = 64;
++}
++
++#if DROPBEAR_SIGNKEY_VERIFY
++int dropbear_ed25519_verify(const unsigned char *m, unsigned long mlen,
++		const unsigned char *s, unsigned long slen,
++		const unsigned char *pk)
++{
++	if (slen < 64) return -1;
++	return crypto_ed25519_check(s, pk, m, mlen) ? -1 : 0;
++}
++#endif /* DROPBEAR_SIGNKEY_VERIFY */
++#endif /* DROPBEAR_ED25519 */
++
++#else /* DROPBEAR_MONOCYPHER */
++
+ /* Modified TweetNaCl version 20140427, a self-contained public-domain C library.
+  * https://tweetnacl.cr.yp.to/ */
+ 
+@@ -538,4 +594,6 @@
+ 
+ #endif /* DROPBEAR_ED25519 */
+ 
++#endif /* DROPBEAR_MONOCYPHER */
++
+ #endif /* DROPBEAR_CURVE25519_DEP || DROPBEAR_ED25519 */
+diff --git a/src/default_options.h b/src/default_options.h
+--- a/src/default_options.h
++++ b/src/default_options.h
+@@ -158,6 +158,11 @@
+  * See: ED25519_PRIV_FILENAME  */
+ #define DROPBEAR_ED25519 1
+ 
++/* Use the Monocypher library, https://monocypher.org/, for Curve25519 and
++ * Ed25519 in place of the built-in TweetNaCl code. It is many times faster
++ * on a 32-bit CPU. Link with -lmonocypher. */
++#define DROPBEAR_MONOCYPHER 0
++
+ /* Allow U2F security keys for public key auth, with
+  * sk-ecdsa-sha2-nistp256@openssh.com or sk-ssh-ed25519@openssh.com keys.
+  * The corresponding DROPBEAR_ECDSA or DROPBEAR_ED25519 also needs to be set.

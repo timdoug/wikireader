@@ -89,7 +89,9 @@ BR2_PACKAGE_GLXGEARS=y
 BR2_PACKAGE_TINYCC=y
 BR2_PACKAGE_PCC=y
 # Programs for the Ethernet port of an FPGA board: curl for HTTP and HTTPS,
-# with OpenSSL and the certificate bundle, and the SSH client of Dropbear.
+# with OpenSSL and the certificate bundle, and the SSH client of Dropbear,
+# with X25519 and Ed25519 from Monocypher: the built-in code takes 28 s of
+# CPU time a login at 60 MHz.
 BR2_PACKAGE_LIBCURL=y
 BR2_PACKAGE_LIBCURL_CURL=y
 BR2_PACKAGE_LIBCURL_VERBOSE=y
@@ -97,3 +99,4 @@ BR2_PACKAGE_LIBCURL_VERBOSE=y
 BR2_PACKAGE_OPENSSL=y
 BR2_PACKAGE_CA_CERTIFICATES=y
 BR2_PACKAGE_DROPBEAR=y
+BR2_PACKAGE_DROPBEAR_MONOCYPHER=y
