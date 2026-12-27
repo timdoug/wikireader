@@ -1179,9 +1179,11 @@ which gives VT 1 back to the console. With no client it runs twm, xeyes on
 the right, and a 32-column, 12-row xterm on the left running a login shell
 in the server's built-in 5x8 font, with the on-screen keyboard below it,
 typing into it. The root menu's Xterm entry opens another 22-row interactive
-shell, and its Keyboard entry another keyboard. glxgears runs at nice 19 in
-an 80x64 window between the terminal and the eyes, over the keyboard, at
-about 2.5 frames a second in wremu; the Gears entry opens another.
+shell, and its Keyboard entry another keyboard. The Gears entry runs
+glxgears at nice 19 in an 80x64 window between the terminal and the eyes,
+over the keyboard, at about 2.5 frames a second in wremu; it is not part of
+the default desktop, since glxgears and Mesa hold 4.7 MB of RAM while they
+run.
 
 On the OneChipBook and the Tang Primer 20K Dock HDMI build, `startx`
 requests the extra mode when the LCDC advertises it. X draws each pixel
@@ -1190,9 +1192,7 @@ uses the fixed font. With a PS/2 keyboard, `startx` gives Xorg the AT
 keyboard and leaves out the on-screen keyboard. Without one it keeps
 the on-screen keyboard. Use `WR_X11_CLASSIC=1 startx` for the original
 desktop, including its 32×22 xterm with PS/2.
-On the full desktop, launch glxgears from twm's Gears menu. Starting it
-automatically alongside the larger xterm sometimes exhausted contiguous
-memory for Mesa on the 32 MiB system.
+On the full desktop too, launch glxgears from twm's Gears menu.
 
 | Output | X screen | Framebuffer | Default xterm |
 | --- | --- | --- | --- |

@@ -7,8 +7,8 @@
 # (c33-linuxd -w). With
 # no CLIENT the session is /etc/X11/session where the image has one, the
 # color desktop of the KV260 system (board/kv260/overlay). Elsewhere it is
-# twm, xeyes, glxgears on the small panel, and an interactive xterm with
-# the on-screen keyboard below it, typing into it; twm's Exit ends it. On a
+# twm, xeyes, and an interactive xterm with the on-screen keyboard below
+# it, typing into it; twm's Exit ends it. glxgears is in twm's menu. On a
 # OneChipBook-12 the keys come from the laptop keyboard, and the xterm
 # covers the rows of the on-screen keyboard as well.
 
@@ -71,16 +71,11 @@ elif [ -n "$keys" ]; then
 else
 	xterm='WR_XTERM_KEYBOARD=1 xterm -fn 5x8 -geometry 32x12+0+0 -T sh'
 fi
-# With the larger clients, Mesa can run out of contiguous memory during
-# startup on the 32 MiB machine. Keep Gears available in the twm menu.
-demo=
-if [ -z "$mode" ] && [ -x /usr/bin/glxgears ]; then
-	demo='nice -n 19 glxgears -geometry 80x64+150+44 &'
-fi
+# glxgears and Mesa hold 4.7 MB of the 32 MiB while they run, so Gears
+# stays in the twm menu.
 [ $# -gt 0 ] ||
 	set -- sh -c "xeyes -geometry $eyes &
 		$xterm &
-		$demo
 		exec twm -f /usr/share/X11/twm/wikireader.twmrc"
 # On KV260 /var/cache is in tmpfs. Xlib requires a root-owned directory
 # and a cache newer than the source table. Copy it once each boot, only
