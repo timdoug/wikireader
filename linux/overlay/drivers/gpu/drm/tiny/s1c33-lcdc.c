@@ -62,6 +62,14 @@
 #define S1C33_LCDC_MADD		0x70
 #define S1C33_LCDC_MLADD	0x74
 
+/* FPGA video extension. A read identifies the board's mode. Writing a
+ * tagged SDRAM address starts full-screen D1 scanout. The next ordinary
+ * MADD write restores the scaled panel, including on the panic path.
+ */
+#define WR_VIDEO		0xfc
+#define WR_VIDEO_STRIDE		128
+#define WR_VIDEO_TAG		0x55
+
 struct s1c33_lcdc {
 	struct drm_device drm;
 	struct drm_plane plane;
@@ -69,6 +77,8 @@ struct s1c33_lcdc {
 	struct drm_encoder encoder;
 	struct drm_panel *panel;
 	void __iomem *regs;
+	unsigned int native_width;
+	unsigned int native_height;
 	/* The controller's own image: converted frames, the panic screen. */
 	u8 *image;
 	dma_addr_t image_dma;
@@ -165,8 +175,26 @@ static int s1c33_lcdc_plane_atomic_check(struct drm_plane *plane,
 						  DRM_PLANE_NO_SCALING,
 						  DRM_PLANE_NO_SCALING,
 						  false, false);
-	if (ret || !plane_state->visible || fb->format->format != DRM_FORMAT_D1)
+	if (ret || !plane_state->visible)
 		return ret;
+	if (crtc_state->mode.hdisplay != S1C33_LCD_WIDTH) {
+		dma_addr_t addr;
+
+		/* The RGB conversion and panic buffers are panel-sized. */
+		if (fb->format->format != DRM_FORMAT_D1 ||
+		    fb->pitches[0] != WR_VIDEO_STRIDE ||
+		    plane_state->src_x || plane_state->src_y)
+			return -EINVAL;
+		addr = drm_fb_dma_get_gem_addr(fb, plane_state, 0);
+		if (!IS_ALIGNED(addr, WR_VIDEO_STRIDE) || addr < 0x10000000 ||
+		    addr > 0x12000000 - WR_VIDEO_STRIDE * lcdc->native_height)
+			return -EINVAL;
+		return 0;
+	}
+	/* A larger source rectangle could damage beyond the panel image. */
+	if (fb->format->format != DRM_FORMAT_D1)
+		return fb->width == S1C33_LCD_WIDTH &&
+		       fb->height == S1C33_LCD_HEIGHT ? 0 : -EINVAL;
 	/* Scanned as it is: from a word, in whole words a line. */
 	if (fb->pitches[0] % 4 || (plane_state->src_x >> 16) % 32 ||
 	    (drm_fb_dma_get_gem_addr(fb, plane_state, 0) & 3))
@@ -192,6 +220,11 @@ static void s1c33_lcdc_plane_atomic_update(struct drm_plane *plane,
 
 	if (!fb || !lcdc->crtc.state->active)
 		return;
+	if (lcdc->crtc.state->mode.hdisplay != S1C33_LCD_WIDTH) {
+		writel(drm_fb_dma_get_gem_addr(fb, plane_state, 0) | WR_VIDEO_TAG,
+		       lcdc->regs + WR_VIDEO);
+		return;
+	}
 	if (fb->format->format == DRM_FORMAT_D1) {
 		s1c33_lcdc_scan(lcdc, drm_fb_dma_get_gem_addr(fb, plane_state, 0),
 				fb->pitches[0]);
@@ -256,6 +289,11 @@ static enum drm_mode_status
 s1c33_lcdc_crtc_mode_valid(struct drm_crtc *crtc,
 			   const struct drm_display_mode *mode)
 {
+	struct s1c33_lcdc *lcdc = to_lcdc(crtc->dev);
+
+	if (lcdc->native_width && mode->hdisplay == lcdc->native_width &&
+	    mode->vdisplay == lcdc->native_height)
+		return MODE_OK;
 	return drm_crtc_helper_mode_valid_fixed(crtc, mode, &s1c33_lcdc_mode);
 }
 
@@ -283,7 +321,11 @@ static void s1c33_lcdc_crtc_atomic_enable(struct drm_crtc *crtc,
 static void s1c33_lcdc_crtc_atomic_disable(struct drm_crtc *crtc,
 					   struct drm_atomic_commit *state)
 {
-	s1c33_lcdc_power(to_lcdc(crtc->dev), false);
+	struct s1c33_lcdc *lcdc = to_lcdc(crtc->dev);
+
+	if (lcdc->native_width)
+		writel(0, lcdc->regs + WR_VIDEO);
+	s1c33_lcdc_power(lcdc, false);
 }
 
 static const struct drm_crtc_helper_funcs s1c33_lcdc_crtc_helper_funcs = {
@@ -333,6 +375,9 @@ static int s1c33_lcdc_dumb_create(struct drm_file *file, struct drm_device *drm,
 				  struct drm_mode_create_dumb *args)
 {
 	args->pitch = ALIGN(DIV_ROUND_UP(args->width * args->bpp, 8), 4);
+	if (args->bpp == 1 && to_lcdc(drm)->native_width &&
+	    args->width == to_lcdc(drm)->native_width)
+		args->pitch = WR_VIDEO_STRIDE;
 	args->size = 0;
 	return drm_gem_dma_dumb_create_internal(file, drm, args);
 }
@@ -409,6 +454,22 @@ static int s1c33_lcdc_probe(struct platform_device *pdev)
 	drm->mode_config.max_width = S1C33_LCD_WIDTH;
 	drm->mode_config.min_height = S1C33_LCD_HEIGHT;
 	drm->mode_config.max_height = S1C33_LCD_HEIGHT;
+	switch (readl(lcdc->regs + WR_VIDEO)) {
+	case 0x57520400:
+		lcdc->native_width = 1024;
+		lcdc->native_height = 768;
+		break;
+	case 0x57520320:
+		lcdc->native_width = 800;
+		lcdc->native_height = 600;
+		break;
+	}
+	if (lcdc->native_width) {
+		drm->mode_config.max_width = lcdc->native_width;
+		drm->mode_config.max_height = lcdc->native_height;
+		dev_info(dev, "FPGA scanout %ux%u D1\n",
+			 lcdc->native_width, lcdc->native_height);
+	}
 	drm->mode_config.preferred_depth = 1;
 	drm->mode_config.funcs = &s1c33_lcdc_mode_config_funcs;
 

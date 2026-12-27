@@ -75,9 +75,10 @@ static inline void fill_span(unsigned int x0, unsigned int x1, unsigned int y,
 }
 
 /* A glyph six pixels wide, a byte a row with its pixels in the high bits. */
-static inline void draw_glyph(unsigned int x, unsigned int y,
-			      const uint8_t *rows, unsigned int height,
-			      int inverse)
+static inline void draw_glyph_into(uint8_t *buffer, unsigned int stride,
+				   unsigned int x, unsigned int y,
+				   const uint8_t *rows, unsigned int height,
+				   int inverse)
 {
 	unsigned int gy;
 	unsigned int offset = x & 7;
@@ -91,7 +92,7 @@ static inline void draw_glyph(unsigned int x, unsigned int y,
 		uint8_t byte_inversion = inversion >> 8;
 
 		for (gy = 0; gy < height; gy++) {
-			uint8_t *destination = framebuffer + (y + gy) * LCD_STRIDE +
+			uint8_t *destination = buffer + (y + gy) * stride +
 				(x >> 3);
 			uint8_t pixels = ((rows[gy] & 0xfc) >> offset) ^ byte_inversion;
 
@@ -100,7 +101,7 @@ static inline void draw_glyph(unsigned int x, unsigned int y,
 		return;
 	}
 	for (gy = 0; gy < height; gy++) {
-		uint8_t *destination = framebuffer + (y + gy) * LCD_STRIDE +
+		uint8_t *destination = buffer + (y + gy) * stride +
 			(x >> 3);
 		uint16_t pixels = ((uint16_t)(rows[gy] & 0xfc) << 8) >> offset;
 
@@ -110,6 +111,13 @@ static inline void draw_glyph(unsigned int x, unsigned int y,
 		destination[1] = (destination[1] & ~(uint8_t)mask) |
 			(uint8_t)pixels;
 	}
+}
+
+static inline void draw_glyph(unsigned int x, unsigned int y,
+			      const uint8_t *rows, unsigned int height,
+			      int inverse)
+{
+	draw_glyph_into(framebuffer, LCD_STRIDE, x, y, rows, height, inverse);
 }
 
 /* A console character, any of the font's 256. */

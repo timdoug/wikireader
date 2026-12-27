@@ -27,6 +27,7 @@
 #include <linux/pwm.h>
 
 #include <drm/drm_connector.h>
+#include <drm/drm_device.h>
 #include <drm/drm_modes.h>
 #include <drm/drm_panel.h>
 
@@ -51,6 +52,16 @@ static const struct drm_display_mode wr_panel_mode = {
 	DRM_SIMPLE_MODE(WR_LCD_WIDTH, WR_LCD_HEIGHT, 0, 0),
 };
 
+/* These outputs keep their fixed timings in both scanout modes. */
+static const struct drm_display_mode wr_fpga_modes[] = {
+	{ DRM_MODE("1024x768", DRM_MODE_TYPE_DRIVER, 64432,
+		   1024, 1048, 1184, 1344, 0, 768, 771, 777, 806, 0,
+		   DRM_MODE_FLAG_NHSYNC | DRM_MODE_FLAG_NVSYNC) },
+	{ DRM_MODE("800x600", DRM_MODE_TYPE_DRIVER, 36000,
+		   800, 824, 896, 1024, 0, 600, 601, 603, 625, 0,
+		   DRM_MODE_FLAG_PHSYNC | DRM_MODE_FLAG_PVSYNC) },
+};
+
 static int wr_panel_enable(struct drm_panel *panel)
 {
 	gpiod_set_value(to_wr_panel(panel)->enable, 1);
@@ -67,6 +78,7 @@ static int wr_panel_get_modes(struct drm_panel *panel,
 			      struct drm_connector *connector)
 {
 	struct drm_display_mode *mode;
+	unsigned int i;
 
 	mode = drm_mode_duplicate(connector->dev, &wr_panel_mode);
 	if (!mode)
@@ -74,6 +86,19 @@ static int wr_panel_get_modes(struct drm_panel *panel,
 	drm_mode_set_name(mode);
 	mode->type |= DRM_MODE_TYPE_DRIVER | DRM_MODE_TYPE_PREFERRED;
 	drm_mode_probed_add(connector, mode);
+	/* Keep the panel preferred for the console and existing clients.
+	 * The LCDC raises its limits only after identifying the extension.
+	 */
+	for (i = 0; i < ARRAY_SIZE(wr_fpga_modes); i++) {
+		if (wr_fpga_modes[i].hdisplay != connector->dev->mode_config.max_width ||
+		    wr_fpga_modes[i].vdisplay != connector->dev->mode_config.max_height)
+			continue;
+		mode = drm_mode_duplicate(connector->dev, &wr_fpga_modes[i]);
+		if (!mode)
+			return 1;
+		drm_mode_probed_add(connector, mode);
+		return 2;
+	}
 	return 1;
 }
 

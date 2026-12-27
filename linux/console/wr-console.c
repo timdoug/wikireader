@@ -28,16 +28,20 @@
 #include "wr-keymap.h"
 #include "wr-panel.h"
 
-#define TEXT_COLUMNS	40
+#define PANEL_COLUMNS	(LCD_WIDTH / FONT_WIDTH)
 /*
  * The text covers the rows above the soft keyboard of wr-keyboard. On a
  * board with a keyboard of keys, the OneChipBook-12, the text covers the
  * whole panel.
  */
 #define SHORT_TEXT_ROWS	(KEYBOARD_Y / FONT_HEIGHT)
-#define MAX_TEXT_ROWS	(LCD_HEIGHT / FONT_HEIGHT)
+#define PANEL_TEXT_ROWS	(LCD_HEIGHT / FONT_HEIGHT)
+#define MAX_TEXT_ROWS	(768 / (2 * FONT_HEIGHT))
 #define TEXT_HEIGHT	(text_rows * FONT_HEIGHT)
 static unsigned int text_rows = SHORT_TEXT_ROWS;
+static unsigned int text_columns = PANEL_COLUMNS;
+static unsigned int text_stride = LCD_STRIDE;
+static uint8_t *surface = framebuffer;
 
 #define OUTPUT_BATCH_BYTES	256
 #define OUTPUT_QUIET_MS		8
@@ -69,8 +73,8 @@ struct text_cell {
 	uint32_t codepoint;
 	uint32_t marks[COMBINING_MARKS];
 };
-static struct text_cell cell_storage[MAX_TEXT_ROWS][TEXT_COLUMNS];
-static unsigned char attr_storage[MAX_TEXT_ROWS][TEXT_COLUMNS];
+static struct text_cell cell_storage[PANEL_TEXT_ROWS][PANEL_COLUMNS];
+static unsigned char attr_storage[PANEL_TEXT_ROWS][PANEL_COLUMNS];
 /* Scrolling rotates row pointers, keeping the Unicode cells and their marks
  * in place. Only the recycled rows need clearing. */
 static struct text_cell *cells[MAX_TEXT_ROWS];
@@ -185,18 +189,65 @@ static void note_ready(void)
 	}
 }
 
-/* Rows of the panel's copy into the buffer the panel scans. */
+/* The native console paints the same 6x8 glyphs, then doubles each
+ * dimension on the way to the D1 mapping. Only the changed rows expand.
+ * The physical panel keeps its small static buffers and soft keyboard. */
+static int configure_console(void)
+{
+	struct text_cell *storage;
+	unsigned char *attributes;
+
+	if (drm.width == LCD_WIDTH && drm.height == LCD_HEIGHT)
+		return drm.pitch >= LCD_STRIDE;
+	if (!((drm.width == 1024 && drm.height == 768) ||
+	      (drm.width == 800 && drm.height == 600)) || drm.pitch < drm.width / 8)
+		return 0;
+	text_rows = drm.height / (2 * FONT_HEIGHT);
+	text_columns = drm.width / (2 * FONT_WIDTH);
+	text_stride = drm.width / 16;
+	surface = calloc(drm.height / 2, text_stride);
+	storage = calloc(text_rows * text_columns, sizeof(*storage));
+	attributes = calloc(text_rows, text_columns);
+	if (!surface || !storage || !attributes)
+		return 0;
+	for (unsigned int row = 0; row < text_rows; row++) {
+		cells[row] = storage + row * text_columns;
+		attrs[row] = attributes + row * text_columns;
+	}
+	return 1;
+}
+
+static void clear_text_rows(unsigned int first, unsigned int count)
+{
+	memset(surface + first * text_stride, 0, count * text_stride);
+}
+
 static void write_rows(unsigned int first, unsigned int count)
 {
-	unsigned int y;
+	static const uint8_t twice[16] = {
+		0, 3, 12, 15, 48, 51, 60, 63, 192, 195, 204, 207, 240, 243, 252, 255,
+	};
+	unsigned int height = surface == framebuffer ? LCD_HEIGHT : drm.height / 2;
 
-	if (!count || first >= LCD_HEIGHT || vt_away)
+	if (!count || first >= height || vt_away)
 		return;
-	if (count > LCD_HEIGHT - first)
-		count = LCD_HEIGHT - first;
-	for (y = first; y < first + count; y++)
-		memcpy(drm.map + y * drm.pitch, framebuffer + y * LCD_STRIDE,
-		       LCD_STRIDE);
+	if (count > height - first)
+		count = height - first;
+	for (unsigned int y = first; y < first + count; y++) {
+		const uint8_t *src = surface + y * text_stride;
+
+		if (surface == framebuffer) {
+			memcpy(drm.map + y * drm.pitch, src, LCD_STRIDE);
+		} else {
+			uint8_t *out = drm.map + 2 * y * drm.pitch;
+
+			for (unsigned int x = 0; x < text_stride; x++) {
+				out[2 * x] = twice[src[x] >> 4];
+				out[2 * x + 1] = twice[src[x] & 15];
+			}
+			memcpy(out + drm.pitch, out, 2 * text_stride);
+		}
+	}
 }
 
 static void mark_text_row(unsigned int row)
@@ -235,8 +286,8 @@ static void draw_text_cell(unsigned int row, unsigned int column, int inverse)
 		glyph = unicode_glyph(codepoint ? codepoint : ' ');
 		if (!glyph)
 			glyph = unicode_glyph(0xfffd);
-		draw_glyph(column * FONT_WIDTH, row * FONT_HEIGHT, glyph,
-			   FONT_HEIGHT, inverse);
+		draw_glyph_into(surface, text_stride, column * FONT_WIDTH,
+				row * FONT_HEIGHT, glyph, FONT_HEIGHT, inverse);
 		return;
 	}
 	for (i = 0; i < COMBINING_MARKS; i++) {
@@ -257,8 +308,8 @@ static void draw_text_cell(unsigned int row, unsigned int column, int inverse)
 		for (y = 0; y < FONT_HEIGHT; y++)
 			rows[y] |= glyph[y];
 	}
-	draw_glyph(column * FONT_WIDTH, row * FONT_HEIGHT, rows,
-		   FONT_HEIGHT, inverse);
+	draw_glyph_into(surface, text_stride, column * FONT_WIDTH,
+			row * FONT_HEIGHT, rows, FONT_HEIGHT, inverse);
 }
 
 static void draw_text_rows(unsigned int first, unsigned int last)
@@ -266,9 +317,9 @@ static void draw_text_rows(unsigned int first, unsigned int last)
 	unsigned int row;
 	unsigned int column;
 
-	clear_rows(first * FONT_HEIGHT, (last - first + 1) * FONT_HEIGHT);
+	clear_text_rows(first * FONT_HEIGHT, (last - first + 1) * FONT_HEIGHT);
 	for (row = first; row <= last; row++)
-		for (column = 0; column < TEXT_COLUMNS; column++)
+		for (column = 0; column < text_columns; column++)
 			draw_text_cell(row, column,
 				       (attrs[row][column] & ATTR_REVERSE) ^
 				       (cursor_drawn && row == drawn_y &&
@@ -315,7 +366,7 @@ static void redraw_row(unsigned int row)
 {
 	unsigned int column;
 
-	for (column = 0; column < TEXT_COLUMNS; column++)
+	for (column = 0; column < text_columns; column++)
 		draw_cell(row, column);
 }
 
@@ -379,11 +430,11 @@ static void scroll_region_up(unsigned int top, unsigned int bottom,
 		count = rows;
 	rotate_text_rows(top, bottom, count);
 	for (row = bottom + 1 - count; row <= bottom; row++)
-		blank_cells(row, 0, TEXT_COLUMNS);
-	memmove(framebuffer + top * FONT_HEIGHT * LCD_STRIDE,
-		framebuffer + (top + count) * FONT_HEIGHT * LCD_STRIDE,
-		(rows - count) * FONT_HEIGHT * LCD_STRIDE);
-	clear_rows((bottom + 1 - count) * FONT_HEIGHT, count * FONT_HEIGHT);
+		blank_cells(row, 0, text_columns);
+	memmove(surface + top * FONT_HEIGHT * text_stride,
+		surface + (top + count) * FONT_HEIGHT * text_stride,
+		(rows - count) * FONT_HEIGHT * text_stride);
+	clear_text_rows((bottom + 1 - count) * FONT_HEIGHT, count * FONT_HEIGHT);
 	for (row = top; row <= bottom; row++)
 		mark_text_row(row);
 	scrolls_pending++;
@@ -399,11 +450,11 @@ static void scroll_region_down(unsigned int top, unsigned int bottom,
 		count = rows;
 	rotate_text_rows(top, bottom, rows - count);
 	for (row = top; row < top + count; row++)
-		blank_cells(row, 0, TEXT_COLUMNS);
-	memmove(framebuffer + (top + count) * FONT_HEIGHT * LCD_STRIDE,
-		framebuffer + top * FONT_HEIGHT * LCD_STRIDE,
-		(rows - count) * FONT_HEIGHT * LCD_STRIDE);
-	clear_rows(top * FONT_HEIGHT, count * FONT_HEIGHT);
+		blank_cells(row, 0, text_columns);
+	memmove(surface + (top + count) * FONT_HEIGHT * text_stride,
+		surface + top * FONT_HEIGHT * text_stride,
+		(rows - count) * FONT_HEIGHT * text_stride);
+	clear_text_rows(top * FONT_HEIGHT, count * FONT_HEIGHT);
 	for (row = top; row <= bottom; row++)
 		mark_text_row(row);
 	scrolls_pending++;
@@ -429,14 +480,14 @@ static void terminal_reverse_index(void)
 static void erase_in_line(unsigned int row, unsigned int first,
 			  unsigned int last)
 {
-	if (last >= TEXT_COLUMNS)
-		last = TEXT_COLUMNS - 1;
+	if (last >= text_columns)
+		last = text_columns - 1;
 	if (first > last)
 		return;
 	/* An erase through either half removes the whole wide character. */
 	if (!cells[row][first].codepoint && first)
 		first--;
-	if (last + 1 < TEXT_COLUMNS && !cells[row][last + 1].codepoint)
+	if (last + 1 < text_columns && !cells[row][last + 1].codepoint)
 		last++;
 	blank_cells(row, first, last - first + 1);
 	redraw_row(row);
@@ -445,11 +496,11 @@ static void erase_in_line(unsigned int row, unsigned int first,
 /* Column edits may split a wide pair at either end of a moved span. */
 static void repair_wide_cells(unsigned int row)
 {
-	for (unsigned int x = 0; x < TEXT_COLUMNS; x++) {
+	for (unsigned int x = 0; x < text_columns; x++) {
 		if (!cells[row][x].codepoint) {
 			blank_cells(row, x, 1);
 		} else if (character_width(cells[row][x].codepoint) == 2) {
-			if (x + 1 < TEXT_COLUMNS && !cells[row][x + 1].codepoint)
+			if (x + 1 < text_columns && !cells[row][x + 1].codepoint)
 				x++;
 			else
 				blank_cells(row, x, 1);
@@ -462,17 +513,17 @@ static void erase_in_display(unsigned int mode)
 	unsigned int row;
 
 	if (mode == 0) {
-		erase_in_line(cursor_y, cursor_x, TEXT_COLUMNS - 1);
+		erase_in_line(cursor_y, cursor_x, text_columns - 1);
 		for (row = cursor_y + 1; row < text_rows; row++)
-			erase_in_line(row, 0, TEXT_COLUMNS - 1);
+			erase_in_line(row, 0, text_columns - 1);
 	} else if (mode == 1) {
 		for (row = 0; row < cursor_y; row++)
-			erase_in_line(row, 0, TEXT_COLUMNS - 1);
+			erase_in_line(row, 0, text_columns - 1);
 		erase_in_line(cursor_y, 0, cursor_x);
 	} else if (mode == 2 || mode == 3) {
 		for (row = 0; row < text_rows; row++)
-			blank_cells(row, 0, TEXT_COLUMNS);
-		clear_rows(0, TEXT_HEIGHT);
+			blank_cells(row, 0, text_columns);
+		clear_text_rows(0, TEXT_HEIGHT);
 		mark_all_text();
 	}
 }
@@ -483,9 +534,9 @@ static void shift_line(int insert, unsigned int count)
 	unsigned int x = cursor_x;
 	unsigned int keep;
 
-	if (count > TEXT_COLUMNS - x)
-		count = TEXT_COLUMNS - x;
-	keep = TEXT_COLUMNS - x - count;
+	if (count > text_columns - x)
+		count = text_columns - x;
+	keep = text_columns - x - count;
 	if (insert) {
 		memmove(&cells[cursor_y][x + count], &cells[cursor_y][x],
 			keep * sizeof(cells[0][0]));
@@ -495,7 +546,7 @@ static void shift_line(int insert, unsigned int count)
 		memmove(&cells[cursor_y][x], &cells[cursor_y][x + count],
 			keep * sizeof(cells[0][0]));
 		memmove(&attrs[cursor_y][x], &attrs[cursor_y][x + count], keep);
-		blank_cells(cursor_y, TEXT_COLUMNS - count, count);
+		blank_cells(cursor_y, text_columns - count, count);
 	}
 	repair_wide_cells(cursor_y);
 	redraw_row(cursor_y);
@@ -515,8 +566,8 @@ static void move_cursor(int row, int column)
 		row = text_rows - 1;
 	if (column < 0)
 		column = 0;
-	if (column >= TEXT_COLUMNS)
-		column = TEXT_COLUMNS - 1;
+	if (column >= (int)text_columns)
+		column = text_columns - 1;
 	cursor_y = row;
 	cursor_x = column;
 	wrap_pending = 0;
@@ -582,9 +633,9 @@ static void control_sequence(unsigned char final)
 		if (parameter(0, 0) == 1)
 			erase_in_line(cursor_y, 0, cursor_x);
 		else if (parameter(0, 0) == 2)
-			erase_in_line(cursor_y, 0, TEXT_COLUMNS - 1);
+			erase_in_line(cursor_y, 0, text_columns - 1);
 		else
-			erase_in_line(cursor_y, cursor_x, TEXT_COLUMNS - 1);
+			erase_in_line(cursor_y, cursor_x, text_columns - 1);
 		break;
 	case 'X':
 		erase_in_line(cursor_y, cursor_x, cursor_x + n - 1);
@@ -686,9 +737,9 @@ static void terminal_put(uint32_t codepoint)
 	}
 	/* A character in the last column wraps only when the next one comes,
 	   so a full-screen program can fill that column without scrolling. */
-	if (!wrap_pending && width == 2 && cursor_x == TEXT_COLUMNS - 1)
+	if (!wrap_pending && width == 2 && cursor_x == text_columns - 1)
 		erase_in_line(cursor_y, cursor_x, cursor_x);
-	if (wrap_pending || (width == 2 && cursor_x == TEXT_COLUMNS - 1)) {
+	if (wrap_pending || (width == 2 && cursor_x == text_columns - 1)) {
 		cursor_x = 0;
 		terminal_index();
 		wrap_pending = 0;
@@ -696,12 +747,12 @@ static void terminal_put(uint32_t codepoint)
 	/* The usual one-column write cannot split a wide pair here. Avoid the
 	 * general two-column editing loops, including their repeated row lookups. */
 	if (width == 1 && cells[cursor_y][cursor_x].codepoint &&
-	    (cursor_x + 1 == TEXT_COLUMNS ||
+	    (cursor_x + 1 == text_columns ||
 	     cells[cursor_y][cursor_x + 1].codepoint)) {
 		cells[cursor_y][cursor_x] = (struct text_cell){ .codepoint = codepoint };
 		attrs[cursor_y][cursor_x] = rendition;
 		draw_cell(cursor_y, cursor_x);
-		if (cursor_x + 1 == TEXT_COLUMNS)
+		if (cursor_x + 1 == text_columns)
 			wrap_pending = 1;
 		else
 			cursor_x++;
@@ -712,7 +763,7 @@ static void terminal_put(uint32_t codepoint)
 		if (!cells[cursor_y][x].codepoint && x) {
 			blank_cells(cursor_y, x - 1, 1);
 			draw_cell(cursor_y, x - 1);
-		} else if (x + 1 < TEXT_COLUMNS &&
+		} else if (x + 1 < text_columns &&
 			   !cells[cursor_y][x + 1].codepoint) {
 			blank_cells(cursor_y, x + 1, 1);
 			draw_cell(cursor_y, x + 1);
@@ -725,8 +776,8 @@ static void terminal_put(uint32_t codepoint)
 		attrs[cursor_y][x] = rendition;
 		draw_cell(cursor_y, x);
 	}
-	if (cursor_x + width >= TEXT_COLUMNS) {
-		cursor_x = TEXT_COLUMNS - 1;
+	if (cursor_x + width >= text_columns) {
+		cursor_x = text_columns - 1;
 		wrap_pending = 1;
 	} else {
 		cursor_x += width;
@@ -735,7 +786,7 @@ static void terminal_put(uint32_t codepoint)
 
 static void terminal_reset(void)
 {
-	for (unsigned int row = 0; row < MAX_TEXT_ROWS; row++) {
+	for (unsigned int row = 0; surface == framebuffer && row < PANEL_TEXT_ROWS; row++) {
 		cells[row] = cell_storage[row];
 		attrs[row] = attr_storage[row];
 	}
@@ -1042,9 +1093,9 @@ static void set_window_size(int fd)
 {
 	struct winsize size = {
 		.ws_row = text_rows,
-		.ws_col = TEXT_COLUMNS,
-		.ws_xpixel = LCD_WIDTH,
-		.ws_ypixel = TEXT_HEIGHT,
+		.ws_col = text_columns,
+		.ws_xpixel = drm.width,
+		.ws_ypixel = surface == framebuffer ? TEXT_HEIGHT : 2 * TEXT_HEIGHT,
 	};
 
 	ioctl(fd, TIOCSWINSZ, &size);
@@ -1069,11 +1120,11 @@ static int is_hardware_keyboard(int fd)
 
 static void use_whole_panel(void)
 {
-	if (text_rows == MAX_TEXT_ROWS)
+	if (text_rows >= PANEL_TEXT_ROWS)
 		return;
 	if (scroll_top == 0 && scroll_bottom == text_rows - 1)
-		scroll_bottom = MAX_TEXT_ROWS - 1;
-	text_rows = MAX_TEXT_ROWS;
+		scroll_bottom = PANEL_TEXT_ROWS - 1;
+	text_rows = PANEL_TEXT_ROWS;
 	log_text("C33 console: a keyboard is present, text on the whole panel\n");
 	/* Before the shell starts, the PTY is opened at this size. */
 	if (terminal_fd < 0)
@@ -1305,7 +1356,7 @@ static void vt_request(void)
 			vt_away = 0;
 			wr_drm_master(&drm, 1);
 			wr_drm_show(&drm, !panel_blanked);
-			write_rows(0, LCD_HEIGHT);
+			write_rows(0, drm.height);
 			log_text("C33 console: panel back\n");
 		}
 	}
@@ -1380,9 +1431,13 @@ int main(void)
 	log_fd = open("/dev/ttyEP0", O_WRONLY | O_NONBLOCK | O_CLOEXEC);
 	if (log_fd < 0)
 		log_fd = STDERR_FILENO;
-	if (wr_drm_open(&drm, "/dev/dri/card0") < 0 ||
-	    drm.width != LCD_WIDTH || drm.height != LCD_HEIGHT ||
-	    drm.pitch < LCD_STRIDE || wr_drm_show(&drm, 1) < 0) {
+	inotify_fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+	if (inotify_fd >= 0)
+		inotify_add_watch(inotify_fd, "/dev/input", IN_CREATE);
+	scan_keyboards();
+
+	if (wr_drm_open_mode(&drm, "/dev/dri/card0", text_rows == PANEL_TEXT_ROWS) < 0 ||
+	    !configure_console() || wr_drm_show(&drm, 1) < 0) {
 		log_text("C33 userspace console: device setup FAILED\n");
 		return 1;
 	}
@@ -1390,11 +1445,6 @@ int main(void)
 	terminal_reset();
 	for (const char *banner = "C33 USERSPACE CONSOLE\r\n"; *banner; banner++)
 		terminal_byte(*banner);
-	inotify_fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
-	if (inotify_fd >= 0)
-		inotify_add_watch(inotify_fd, "/dev/input", IN_CREATE);
-	scan_keyboards();
-
 	master_fd = open_pty(&slave_fd);
 	if (master_fd < 0) {
 		log_text("C33 userspace console: PTY allocation FAILED\n");

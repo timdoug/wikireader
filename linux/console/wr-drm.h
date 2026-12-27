@@ -100,7 +100,7 @@ static inline uint32_t wr_drm_property(int fd, uint32_t object, uint32_t type,
 
 /* The first connected connector with a mode, the first CRTC and its
    primary plane. */
-static inline int wr_drm_find(struct wr_drm *d)
+static inline int wr_drm_find(struct wr_drm *d, int native)
 {
 	struct drm_mode_card_res res;
 	struct drm_mode_get_plane_res planes;
@@ -130,12 +130,20 @@ static inline int wr_drm_find(struct wr_drm *d)
 			continue;
 		conn.count_props = conn.count_encoders = 0;
 		conn.modes_ptr = (uintptr_t)modes;
-		if (wr_drm_ioctl(d->fd, DRM_IOCTL_MODE_GETCONNECTOR, &conn) < 0)
+		if (wr_drm_ioctl(d->fd, DRM_IOCTL_MODE_GETCONNECTOR, &conn) < 0 ||
+		    !conn.count_modes || conn.count_modes > 4)
 			continue;
 		d->connector = connectors[i];
 		d->mode = modes[0];
-		d->width = modes[0].hdisplay;
-		d->height = modes[0].vdisplay;
+		/* The FPGA also offers the full output. Keep the preferred
+		   panel mode for touch users and the hardware self-test. */
+		if (native)
+			for (unsigned int j = 0; j < conn.count_modes; j++)
+				if ((modes[j].hdisplay == 1024 && modes[j].vdisplay == 768) ||
+				    (modes[j].hdisplay == 800 && modes[j].vdisplay == 600))
+					d->mode = modes[j];
+		d->width = d->mode.hdisplay;
+		d->height = d->mode.vdisplay;
 	}
 	if (!d->connector)
 		return -1;
@@ -272,7 +280,7 @@ static inline int wr_drm_show(struct wr_drm *d, int on)
 
 /* Open the card, find the panel and make its buffer; the first opener is
    DRM master, as the console is at boot. */
-static inline int wr_drm_open(struct wr_drm *d, const char *path)
+static inline int wr_drm_open_mode(struct wr_drm *d, const char *path, int native)
 {
 	struct drm_set_client_cap universal = {
 		.capability = DRM_CLIENT_CAP_UNIVERSAL_PLANES, .value = 1,
@@ -287,13 +295,18 @@ static inline int wr_drm_open(struct wr_drm *d, const char *path)
 		return -1;
 	if (wr_drm_ioctl(d->fd, DRM_IOCTL_SET_CLIENT_CAP, &universal) < 0 ||
 	    wr_drm_ioctl(d->fd, DRM_IOCTL_SET_CLIENT_CAP, &atomic) < 0 ||
-	    wr_drm_find(d) < 0 || wr_drm_properties(d) < 0 ||
+	    wr_drm_find(d, native) < 0 || wr_drm_properties(d) < 0 ||
 	    wr_drm_buffer(d) < 0) {
 		close(d->fd);
 		d->fd = -1;
 		return -1;
 	}
 	return 0;
+}
+
+static inline int wr_drm_open(struct wr_drm *d, const char *path)
+{
+	return wr_drm_open_mode(d, path, 0);
 }
 
 static inline int wr_drm_master(struct wr_drm *d, int take)

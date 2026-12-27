@@ -25,14 +25,14 @@ static void reset(void)
 
 static void expect_row(unsigned int row, const char *text, const char *what)
 {
-	char line[TEXT_COLUMNS + 1];
+	char line[text_columns + 1];
 	size_t length = strlen(text);
 
-	for (unsigned int x = 0; x < TEXT_COLUMNS; x++)
+	for (unsigned int x = 0; x < text_columns; x++)
 		line[x] = cells[row][x].codepoint < 128 ? cells[row][x].codepoint : '?';
-	line[TEXT_COLUMNS] = '\0';
+	line[text_columns] = '\0';
 	if (memcmp(line, text, length) ||
-	    (length < TEXT_COLUMNS && cells[row][length].codepoint != ' ')) {
+	    (length < text_columns && cells[row][length].codepoint != ' ')) {
 		printf("FAIL %s: row %u is \"%s\"\n", what, row, line);
 		failures++;
 	}
@@ -87,8 +87,8 @@ static void test_glyph_painter(void)
 
 static void test_scroll_rows(void)
 {
-	static struct text_cell before[MAX_TEXT_ROWS][TEXT_COLUMNS];
-	static unsigned char before_attrs[MAX_TEXT_ROWS][TEXT_COLUMNS];
+	struct text_cell before[text_rows][text_columns];
+	unsigned char before_attrs[text_rows][text_columns];
 	const unsigned int counts[] = { 1, 2, text_rows, text_rows + 1 };
 	char sequence[64];
 
@@ -107,7 +107,7 @@ static void test_scroll_rows(void)
 					feed(sequence);
 					feed("\xcc\x81\xe6\x97\xa5\xcc\x88");
 					memcpy(before[row], cells[row], sizeof(before[row]));
-					memcpy(before_attrs[row], attrs[row], TEXT_COLUMNS);
+					memcpy(before_attrs[row], attrs[row], text_columns);
 				}
 				snprintf(sequence, sizeof(sequence), "\033[%u;%ur\033[%u%c",
 					 top + 1, bottom + 1, count, down ? 'T' : 'S');
@@ -122,10 +122,10 @@ static void test_scroll_rows(void)
 					if ((source >= (int)top && source <= (int)bottom) ||
 					    row < top || row > bottom) {
 						expect(!memcmp(cells[row], before[source], sizeof(before[0])) &&
-						       !memcmp(attrs[row], before_attrs[source], TEXT_COLUMNS),
+						       !memcmp(attrs[row], before_attrs[source], text_columns),
 						       "scroll keeps rows, marks, wide pairs and attributes together");
 					} else {
-						for (unsigned int x = 0; x < TEXT_COLUMNS; x++)
+						for (unsigned int x = 0; x < text_columns; x++)
 							expect(cells[row][x].codepoint == ' ' &&
 							       !cells[row][x].marks[0] && !cells[row][x].marks[1] &&
 							       !attrs[row][x], "recycled scroll row is blank");
@@ -134,6 +134,50 @@ static void test_scroll_rows(void)
 			}
 		}
 	}
+}
+
+static void test_native_console(unsigned int width, unsigned int height,
+				unsigned int columns, unsigned int rows)
+{
+	struct text_cell *storage;
+	unsigned char *attributes;
+	char sequence[64];
+	int match = 1;
+
+	drm.width = width;
+	drm.height = height;
+	drm.pitch = 128;
+	drm.map = calloc(height, drm.pitch);
+	if (!drm.map || !configure_console()) {
+		expect(0, "configure native console");
+		return;
+	}
+	storage = cells[0];
+	attributes = attrs[0];
+	expect(text_columns == columns && text_rows == rows, "native PTY size");
+	test_scroll_rows();
+	reset();
+	snprintf(sequence, sizeof(sequence), "\033[?25lABC\033[%u;%uH\033[7m ",
+		 rows, columns);
+	feed(sequence);
+	flush_display();
+	expect(drm.map[(2 * TEXT_HEIGHT - 1) * drm.pitch + (12 * columns - 1) / 8],
+	       "last native cell is visible");
+	for (unsigned int y = 0; y < height; y++) {
+		for (unsigned int x = 0; x < drm.pitch * 8; x++) {
+			int dot = x < width && (surface[y/2 * text_stride + x/16] &
+						   (0x80 >> (x/2 % 8)));
+			int pixel = !!(drm.map[y * drm.pitch + x/8] & (0x80 >> (x % 8)));
+
+			if (dot != pixel)
+				match = 0;
+		}
+	}
+	expect(match, "native 2x text pixels and blank padding");
+	free(storage);
+	free(attributes);
+	free(surface);
+	free(drm.map);
 }
 
 static const char unicode_demo[] =
@@ -188,7 +232,7 @@ int main(int argc, char **argv)
 	reset();
 	snprintf(sequence, sizeof(sequence), "\033[%d;1H", text_rows);
 	feed(sequence);
-	for (i = 0; i < TEXT_COLUMNS; i++)
+	for (i = 0; i < text_columns; i++)
 		feed("x");
 	expect_cursor(text_rows - 1, 39, "pending wrap");
 	expect(cells[text_rows - 1][39].codepoint == 'x' &&
@@ -364,6 +408,8 @@ int main(int argc, char **argv)
 
 	test_glyph_painter();
 	test_scroll_rows();
+	test_native_console(1024, 768, 85, 48);
+	test_native_console(800, 600, 66, 37);
 
 	printf("TERMINAL %s: %d failed\n", failures ? "FAIL" : "PASS",
 	       failures);
