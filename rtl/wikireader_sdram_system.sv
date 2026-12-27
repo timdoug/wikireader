@@ -13,6 +13,7 @@ module wikireader_sdram_system #(
     parameter integer INIT_CLOCKS = 10000,
     parameter integer REFRESH_CLOCKS = 320,
     parameter DOUBLE_RATE = 0,
+    parameter COMPACT_SDRAM = 0,
     parameter integer FETCH_LINE_BITS = 5,
     parameter FAST_SCK = 0,
     parameter [3:0] BOARD_STRAPS = 4'hf,
@@ -81,7 +82,8 @@ module wikireader_sdram_system #(
 
     wikireader_sdram #(
         .READ_LATENCY(READ_LATENCY), .INIT_CLOCKS(INIT_CLOCKS), .REFRESH_CLOCKS(REFRESH_CLOCKS),
-        .DOUBLE_RATE(DOUBLE_RATE), .FETCH_LINE_BITS(FETCH_LINE_BITS), .DEVICE_FAMILY(DEVICE_FAMILY), .RAM_BLOCK_TYPE(RAM_BLOCK_TYPE)
+        .COMPACT(COMPACT_SDRAM), .DOUBLE_RATE(DOUBLE_RATE), .FETCH_LINE_BITS(FETCH_LINE_BITS),
+        .DEVICE_FAMILY(DEVICE_FAMILY), .RAM_BLOCK_TYPE(RAM_BLOCK_TYPE)
     ) sdram (
         .clk(clk), .reset(reset),
         .i_req(i_req), .i_addr(i_addr), .i_ready(i_ready), .i_rdata(i_rdata),

@@ -21,13 +21,14 @@
 // answered in the clock after. A read miss reads the line as a burst of
 // eight, its own halfwords first, is answered once they arrive and keeps the
 // port busy until the line is in. A store updates a line it hits, is
-// answered in the clock after it is accepted and waits in a two-entry buffer
-// for its WRITE. Reads that hit go ahead of it; d_store_busy holds back a
-// store while both entries are full. Reads return the value right-justified.
-// An access to an open row has its READ or WRITE issued in the clock it is
-// chosen, a second store to an open row follows the first one's last WRITE
-// with its own, and the write recovery time is waited out only before a
-// PRECHARGE.
+// answered in the clock after it is accepted and waits in a buffer for
+// its WRITE. Reads that hit go ahead and return the value right-justified.
+// d_store_busy holds back a store while the buffer is full.
+//
+// By default two stores can wait. An open row gets its command in the
+// selection clock and a second store can follow the first immediately.
+// COMPACT buffers one store and checks the selected row one clock later.
+// Both modes wait out write recovery only before a PRECHARGE.
 //
 // Display: v_req reads lines v_line and v_line + 1 into a block RAM whose
 // read port is clocked on the falling edge, so v_word follows v_index within
@@ -46,6 +47,9 @@ module wikireader_sdram #(
     // at a word, so each pair of beats is one word. READ_LATENCY then
     // counts clocks to the pair.
     parameter DOUBLE_RATE = 0,
+    // Select a request before testing for an open row. This shares a
+    // single row comparator across ports and buffers just one store.
+    parameter COMPACT = 0,
     // The fetch cache holds 2**FETCH_LINE_BITS lines of 16 bytes (4 or 5).
     parameter integer FETCH_LINE_BITS = 5,
     // The cache RAMs' altsyncram family and block type (EP1C12: M4K).
@@ -208,7 +212,7 @@ module wikireader_sdram #(
     reg cache_we, tag_we;
     wire sweeping;
     assign d_busy = look_valid || r_pending || cache_we || tag_we || sweeping;
-    assign d_store_busy = d_busy || w2_pending;
+    assign d_store_busy = d_busy || (COMPACT ? w_pending : w2_pending);
 
     // Cache tags {valid, address bits 24:9} by address bits 8:4 in port A
     // of tag_ram, and data words by address bits 8:2. Reads are registered
@@ -292,10 +296,8 @@ module wikireader_sdram #(
     reg [1:0] op;
     // The clock in which the first store issues its last WRITE.
     // A byte or halfword store to an open row is issued from S_IDLE.
-    wire idle_store = state == S_IDLE && !refresh_due && !(v_pending != 0 && !v_req) &&
+    wire idle_store = !COMPACT && state == S_IDLE && !refresh_due && !(v_pending != 0 && !v_req) &&
                       w_pending && store_open && w_size != 2;
-    wire w_done = (op == OP_WRITE && ((state == S_ISSUE && w_size != 2) || state == S_DATA)) ||
-                  idle_store;
     reg [24:0] op_addr;
     reg op_second, op_stale;
     reg [3:0] beat_index;
@@ -304,6 +306,9 @@ module wikireader_sdram #(
     wire [1:0] op_bank = op_addr[11:10];
     wire [12:0] op_row = op_addr[24:12];
     wire [8:0] op_column = op_addr[9:1];
+    wire row_open = open[op_bank] && open_row[op_bank] == op_row;
+    wire issuing = state == S_ISSUE || (COMPACT && state == S_ACT && row_open);
+    wire w_done = (op == OP_WRITE && ((issuing && w_size != 2) || state == S_DATA)) || idle_store;
     wire beat_valid = read_pipe[READ_LATENCY] || beat_index != 0;
     // The halfword of the line that this beat of a burst carries.
     wire [2:0] fill_half = op_column[2:0] + (DOUBLE_RATE ? {beat_index[1:0], 1'b0} : beat_index[2:0]);
@@ -332,7 +337,7 @@ module wikireader_sdram #(
     wire [24:0] read_addr = DOUBLE_RATE ? {look_addr[24:2], 2'b0} : look_addr;
     wire miss_open = open[miss_addr[11:10]] && open_row[miss_addr[11:10]] == miss_addr[24:12];
     task automatic chain_store;
-        if (w2_pending && chain_open && !refresh_due && v_pending == 0 && !v_req) begin
+        if (!COMPACT && w2_pending && chain_open && !refresh_due && v_pending == 0 && !v_req) begin
             op_addr <= w2_addr;
             state <= S_ISSUE;
         end
@@ -432,7 +437,8 @@ module wikireader_sdram #(
             look_write <= d_write;
             look_addr <= d_addr;
             look_size <= d_size;
-            look_wdata <= d_size == 0 ? {4{d_wdata[7:0]}} : d_size == 1 ? {2{d_wdata[15:0]}} : d_wdata;
+            if (d_write)
+                look_wdata <= store_data;
             d_ready <= d_write;
             if (d_write) begin
                 // A store spoils a fill of its line in progress or
@@ -529,7 +535,8 @@ module wikireader_sdram #(
             wait_then(T_RFC, S_IDLE);
         end
         S_IDLE: begin
-            // An access to an open row goes straight to its command.
+            // COMPACT checks only the winner's row in S_ACT. Otherwise
+            // check each port here so an open row can issue immediately.
             if (refresh_due) begin
                 if (open != 0 && write_recovery == 0) begin
                     command(CMD_PRE);
@@ -543,35 +550,35 @@ module wikireader_sdram #(
                 op <= OP_VIDEO;
                 op_second <= !v_pending[0];
                 op_addr <= video_addr;
-                if (video_open)
+                if (!COMPACT && video_open)
                     issue(OP_VIDEO, video_addr);
                 else
                     state <= S_ACT;
             end else if (w_pending) begin
                 op <= OP_WRITE;
                 op_addr <= w_addr;
-                if (store_open)
+                if (!COMPACT && store_open)
                     issue(OP_WRITE, w_addr);
                 else
                     state <= S_ACT;
             end else if (r_pending) begin
                 op <= OP_READ;
                 op_addr <= read_addr;
-                if (read_open)
+                if (!COMPACT && read_open)
                     issue(OP_READ, read_addr);
                 else
                     state <= S_ACT;
             end else if (fetch_miss) begin
                 op <= OP_FETCH;
                 op_addr <= miss_addr;
-                if (miss_open)
+                if (!COMPACT && miss_open)
                     issue(OP_FETCH, miss_addr);
                 else
                     state <= S_ACT;
             end else if (f_pending) begin
                 op <= OP_FETCH;
                 op_addr <= fetch_addr;
-                if (fetch_open)
+                if (!COMPACT && fetch_open)
                     issue(OP_FETCH, fetch_addr);
                 else
                     state <= S_ACT;
@@ -579,8 +586,11 @@ module wikireader_sdram #(
         end
         S_ACT: begin
             // Open the row, closing another row in the bank first.
-            if (open[op_bank] && open_row[op_bank] == op_row) begin
-                state <= S_ISSUE;
+            if (row_open) begin
+                if (COMPACT)
+                    issue(op, op_addr);
+                else
+                    state <= S_ISSUE;
             end else if (open[op_bank]) begin
                 if (write_recovery == 0) begin
                     command(CMD_PRE);
@@ -689,16 +699,19 @@ module wikireader_sdram #(
         endcase
 
         // The first store leaves with its last WRITE and the second moves
-        // up. A store accepted in the same clock takes the free entry.
+        // up. In compact mode d_store_busy keeps a second store out
+        // until the first has left, so the second entry drops out.
         if (w_done) begin
-            w_addr <= w2_addr;
-            w_size <= w2_size;
-            w_wdata <= w2_wdata;
-            w_pending <= w2_pending;
+            if (!COMPACT) begin
+                w_addr <= w2_addr;
+                w_size <= w2_size;
+                w_wdata <= w2_wdata;
+            end
+            w_pending <= !COMPACT && w2_pending;
             w2_pending <= 0;
         end
         if (d_valid && d_write) begin
-            if (!w_pending || (w_done && !w2_pending)) begin
+            if (COMPACT || !w_pending || (w_done && !w2_pending)) begin
                 w_pending <= 1;
                 w_addr <= d_addr;
                 w_size <= d_size;

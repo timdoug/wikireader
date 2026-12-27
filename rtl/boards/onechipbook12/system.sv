@@ -55,9 +55,8 @@ module onechipbook12_system #(
         // The 52 M4K blocks are all in use, so the boot ROM is logic.
         .BOOT_ROM_LOGIC(1),
         .INIT_CLOCKS(SDRAM_INIT_CLOCKS),
-        // With 16 fetch lines rather than 32 the fit uses 96% of the logic
-        // elements.
-        .DOUBLE_RATE(1), .READ_LATENCY(2), .FETCH_LINE_BITS(4), .FAST_SCK(1),
+        // Keep both caches. Share the row comparator and post one store.
+        .COMPACT_SDRAM(1), .DOUBLE_RATE(1), .READ_LATENCY(2), .FETCH_LINE_BITS(4), .FAST_SCK(1),
         // Board revision 14 (8 ^ 6), which the firmware reads as a board
         // with the keyboard port.
         .BOARD_STRAPS(4'h6), .PS2_PORT(1)

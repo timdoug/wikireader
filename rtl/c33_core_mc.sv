@@ -16,7 +16,7 @@
 // the step after. A load retires when it issues, and the instructions behind
 // it execute while it is in flight unless they name its register. Its data
 // then waits in a pending write until a step leaves the register file's
-// write port free. Multiplies take four multiplier bits a clock (9 clocks),
+// write port free. Multiplies take two multiplier bits a clock (17 clocks),
 // and a barrel shifter shifts in one step.
 module c33_core #(
     parameter [31:0] RESET_TTBR = 32'h00c0_0000,
@@ -564,12 +564,9 @@ module c33_core #(
     wire [31:0] alu_out = d_res == R_LOGIC ? logic_result : sum[31:0];
     wire [31:0] target = {sum[31:1], 1'b0};
     wire [31:0] pc_plus = pc + 32'd2;
-    // Radix-4 Booth multiply, two digits a step. ALR starts as the
-    // multiplier and collects the product's low word four bits a step from
-    // the 35-bit accumulator macc; booth_prev is the multiplier bit below
-    // the next digit. Eight steps cover the multiplier, and a ninth adds the
-    // multiplicand once more when an unsigned multiplier's top bit, worth
-    // +2^31 instead of -2^31 to the Booth digits, is set.
+    // Radix-4 Booth multiply. ALR starts as the multiplier and collects
+    // two product bits per step. After 16 steps an unsigned multiplier
+    // with bit 31 set needs one more addition to the high word.
     reg [34:0] macc;
     reg booth_prev;
     wire [34:0] mcand = {{3{signed_multiply && a_ext[31]}}, a_ext};
@@ -588,11 +585,8 @@ module c33_core #(
     endfunction
     wire [2:0] booth_digit = last_step ? {2'b00, !signed_multiply && booth_prev} :
                                          {alr[1:0], booth_prev};
-    wire [35:0] booth_term1 = booth_term(booth_digit, mcand);
-    wire [35:0] booth_term2 = booth_term(alr[3:1], mcand);
-    wire [34:0] booth_sum = macc + booth_term1[34:0] + {34'b0, booth_term1[35]};
-    wire [34:0] booth_mid = {{2{booth_sum[34]}}, booth_sum[34:2]};
-    wire [34:0] booth_sum2 = booth_mid + booth_term2[34:0] + {34'b0, booth_term2[35]};
+    wire [35:0] term = booth_term(booth_digit, mcand);
+    wire [34:0] booth_sum = macc + term[34:0] + {34'b0, term[35]};
 
     reg [31:0] special_value;
     always @* begin
@@ -1305,7 +1299,7 @@ module c33_core #(
                             alr <= sum[31:0];
                             macc <= 0;
                             booth_prev <= 0;
-                            count <= 5'd8;
+                            count <= 5'd16;
                             state <= S_MUL;
                         end
                         C_SHIFT: begin
@@ -1370,9 +1364,9 @@ module c33_core #(
                 S_MUL: begin
                     count <= count - 5'd1;
                     if (!last_step) begin
-                        macc <= {{2{booth_sum2[34]}}, booth_sum2[34:2]};
-                        alr <= {booth_sum2[1:0], booth_sum[1:0], alr[31:4]};
-                        booth_prev <= alr[3];
+                        macc <= {{2{booth_sum[34]}}, booth_sum[34:2]};
+                        alr <= {booth_sum[1:0], alr[31:2]};
+                        booth_prev <= alr[1];
                     end else if (!half_multiply) begin
                         ahr <= booth_sum[31:0];
                     end

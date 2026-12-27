@@ -5,8 +5,8 @@ The OneChipBook-12 is a laptop-shaped FPGA board built around an Altera
 4,608 bits, two PLLs, no multipliers). It has 32 MB of 16-bit SDR SDRAM, a
 1024×768 LCD fed by VGA through an RTD2270 scaler, a PS/2 keyboard, a
 microSD slot and an EPCS4 configuration flash. The board's SDRAM matches
-the S1C33E07's memory interface, so this target is the original machine
-without a cache.
+the S1C33E07's memory interface. The controller adds transparent fetch
+and data caches.
 
 This directory holds the board build: the SDRAM system it shares with the
 MiSTer target (`rtl/wikireader_sdram_system.sv`, the fabric of
@@ -45,9 +45,10 @@ the beats arrive two a CPU cycle, the first captured on the CPU clock's
 falling edge and the second on the rising edge after it: one 32-bit word
 a cycle. Writes go one column a CPU cycle. ACTIVE to READ or WRITE is
 one CPU clock, PRECHARGE to ACTIVE one, and a refresh three. Each bank
-keeps its last row open, an access to an open row has its READ or WRITE
-issued in the clock it is selected, and the write recovery time is waited
-out only before a PRECHARGE. Address bits 9:1 select the column, 11:10 the
+keeps its last row open. With `COMPACT_SDRAM` the controller selects a
+request, then checks the row and issues a READ or WRITE on a hit in the
+next clock. This shares one row comparator across all ports. The controller
+waits for write recovery only before PRECHARGE. Address bits 9:1 select the column, 11:10 the
 bank and 24:12 the row.
 
 The fetch port reads through a direct-mapped cache of 16-byte lines, 16 of
@@ -68,9 +69,9 @@ hit's word goes to the core with `d_early` in the clock after the access
 is accepted, and `d_ready` follows a clock later. A read miss reads the line,
 its own word first, and is answered once it arrives. A store updates
 a line it hits, is answered on the clock after it is accepted, and waits
-in a two-entry buffer for its WRITE while reads that hit go ahead. A
-second store to an open row follows the first one's last WRITE with its
-own.
+in a one-entry buffer for its WRITE while reads that hit go ahead. The
+next store waits until the last WRITE of the previous store has issued.
+MiSTer keeps the two-entry buffer and parallel row checks.
 
 The display reads a guest row's two 16-byte lines at the start of each
 scan of that row into an 8×32 block RAM.
@@ -111,7 +112,9 @@ the access completes, so an instruction that names the register waits one
 clock. The fabric passes `d_early` only for the core's own accesses; the
 Primer's controllers tie it low and the pipelined core leaves it unused. A
 barrel shifter does any shift or rotate in its execute step, and a
-radix-16 Booth multiplier takes four multiplier bits a clock (9 clocks).
+radix-4 Booth multiplier takes two multiplier bits a clock (16 steps plus
+one for unsigned correction). The multiplier reuses one adder for both
+digits of what used to be a four-bit step.
 The core's tests run against it with
 `make test test-compiled test-random C33_TEST_CORE=c33_core_mc.sv`.
 
