@@ -1,11 +1,7 @@
-// DVI output of the 240x208 guest image on the Dock HDMI connector. The
-// image is doubled to 480x416 and centred in the frame. The default timing
-// is the VESA 800x600 mode at 56 Hz, with a 36 MHz pixel clock.
-//
-// A row scanner on the CPU clock reads one guest row through the fabric
-// scan interface (see wikireader_fabric.sv), one dot a clock, into one half
-// of a two-row buffer. The pixel clock side shows each row on two lines from
-// the other half. The board serializes the three TMDS words and the clock.
+// The Dock sends 1024x768 over HDMI with DVI encoding. The classic
+// 240x208 image is tripled to 720x624. Native mode uses every pixel.
+// Both modes share a two-row RAM. The board serializes the three TMDS
+// words and the clock.
 
 // Scan one guest row for each toggle of request. request_y holds the row
 // from the toggle until the next one.
@@ -106,18 +102,7 @@ module primer_tmds_encoder (
     end
 endmodule
 
-module primer_dvi #(
-    parameter integer H_ACTIVE = 800,
-    parameter integer H_FRONT = 24,
-    parameter integer H_SYNC = 72,
-    parameter integer H_TOTAL = 1024,
-    parameter integer V_ACTIVE = 600,
-    parameter integer V_FRONT = 1,
-    parameter integer V_SYNC = 2,
-    parameter integer V_TOTAL = 625,
-    // The sync pulses are high (VESA 800x600 at 56 Hz) or low.
-    parameter SYNC_HIGH = 1
-) (
+module primer_dvi (
     input  wire       clk,
     input  wire       reset,
     input  wire [18:0] native_base,
@@ -144,7 +129,9 @@ module primer_dvi #(
     output wire [9:0] tmds_green,
     output wire [9:0] tmds_red
 );
-    localparam [10:0] LEFT = 11'((H_ACTIVE - 480) / 2), TOP = 11'((V_ACTIVE - 416) / 2);
+    localparam integer H_ACTIVE = 1024, H_FRONT = 24, H_SYNC = 136, H_TOTAL = 1344;
+    localparam integer V_ACTIVE = 768, V_FRONT = 3, V_SYNC = 6, V_TOTAL = 806;
+    localparam [10:0] LEFT = 11'((H_ACTIVE - 720) / 2), TOP = 11'((V_ACTIVE - 624) / 2);
 
     // Two guest rows, written on the CPU clock and read on the pixel clock.
     wire wide, pixel_black;
@@ -159,11 +146,13 @@ module primer_dvi #(
     reg request = 0;
     reg [7:0] request_y = 0;
     reg de, hs, vs, shown;
-    wire [10:0] gx = h - LEFT, gy = v - TOP, next_row = v + 11'd1 - TOP;
+    wire [10:0] gx = h - LEFT, gy = v - TOP;
+    reg [1:0] x_repeat, y_repeat;
+    reg [7:0] dot_x, dot_y;
     wikireader_video_rows #(.HEIGHT(V_ACTIVE), .TOTAL(V_TOTAL)) rows_ram (
         .clk(clk), .reset(reset), .preset(reset_sync[1]), .pclk(pixel_clk), .h(h), .v(v),
         .store(write), .store_addr(write_addr), .black(!write_bit),
-        .read_addr({gy[1], gx[8:1]}), .pixel_black(pixel_black), .wide(wide),
+        .read_addr({dot_y[0], dot_x}), .pixel_black(pixel_black), .wide(wide),
         .native_base(native_base), .native_req(native_req), .native_line(native_line),
         .native_index(native_index), .native_valid(native_valid), .native_word(native_word)
     );
@@ -172,25 +161,44 @@ module primer_dvi #(
         h <= h == 11'(H_TOTAL - 1) ? 11'd0 : h + 11'd1;
         if (h == 11'(H_TOTAL - 1))
             v <= v == 11'(V_TOTAL - 1) ? 11'd0 : v + 11'd1;
-        // Each guest row is requested at the start of the line before the
-        // two lines that show it.
-        if (!wide && h == 0 && next_row < 11'd416 && !next_row[0]) begin
-            request <= !request;
-            request_y <= next_row[8:1];
+        // Prefetch three lines ahead. A classic scan needs 1024 clocks
+        // of DDR3 lead time plus 240 dots, out of 4032 clocks available.
+        if (h == LEFT - 1) begin
+            dot_x <= 0;
+            x_repeat <= 0;
+        end else if (x_repeat == 2) begin
+            dot_x <= dot_x + 8'd1;
+            x_repeat <= 0;
+        end else
+            x_repeat <= x_repeat + 2'd1;
+        if (h == 11'(H_TOTAL - 1)) begin
+            if (v == TOP - 1) begin
+                dot_y <= 0;
+                y_repeat <= 0;
+            end else if (y_repeat == 2) begin
+                dot_y <= dot_y + 8'd1;
+                y_repeat <= 0;
+            end else
+                y_repeat <= y_repeat + 2'd1;
         end
-        shown <= (wide || (gx < 11'd480 && gy < 11'd416)) && !reset_sync[1];
+        if (!wide && h == 0 && (v == TOP - 3 ||
+                (gy < 624 && y_repeat == 0 && dot_y != 207))) begin
+            request <= !request;
+            request_y <= v == TOP - 3 ? 8'd0 : dot_y + 8'd1;
+        end
+        shown <= (wide || (gx < 720 && gy < 624)) && !reset_sync[1];
         de <= h < 11'(H_ACTIVE) && v < 11'(V_ACTIVE);
-        hs <= (h >= 11'(H_ACTIVE + H_FRONT) && h < 11'(H_ACTIVE + H_FRONT + H_SYNC)) == SYNC_HIGH;
-        vs <= (v >= 11'(V_ACTIVE + V_FRONT) && v < 11'(V_ACTIVE + V_FRONT + V_SYNC)) == SYNC_HIGH;
+        hs <= !(h >= 11'(H_ACTIVE + H_FRONT) && h < 11'(H_ACTIVE + H_FRONT + H_SYNC));
+        vs <= !(v >= 11'(V_ACTIVE + V_FRONT) && v < 11'(V_ACTIVE + V_FRONT + V_SYNC));
     end
 
-    // The pointer arrow, eleven pixels by seventeen: outline black, fill
-    // white. One pixel is half a guest dot.
+    // Mouse reports use half guest dots. Scale the tip by 3/2, keeping
+    // the arrow itself eleven pixels wide and seventeen high.
     reg [2:0] pointer_sync = 0;
-    reg [8:0] arrow_x = 0, arrow_y = 0;
+    reg [9:0] arrow_x = 0, arrow_y = 0;
     reg arrow_shown = 0, outline_dot, fill_dot;
     reg [10:0] outline, fill;
-    wire [10:0] ax = gx - {2'b0, arrow_x}, ay = gy - {2'b0, arrow_y};
+    wire [10:0] ax = gx - {1'b0, arrow_x}, ay = gy - {1'b0, arrow_y};
     always @* begin
         case (ay[4:0])
             5'd0: {outline, fill} = {11'h001, 11'h000};  // X
@@ -215,8 +223,11 @@ module primer_dvi #(
     end
     always @(posedge pixel_clk) begin
         pointer_sync <= {pointer_sync[1:0], pointer_toggle};
-        if (pointer_sync[2] != pointer_sync[1])
-            {arrow_x, arrow_y, arrow_shown} <= {pointer_x, pointer_y, pointer_shown};
+        if (pointer_sync[2] != pointer_sync[1]) begin
+            arrow_x <= {1'b0, pointer_x} + {2'b0, pointer_x[8:1]};
+            arrow_y <= {1'b0, pointer_y} + {2'b0, pointer_y[8:1]};
+            arrow_shown <= pointer_shown;
+        end
         outline_dot <= !wide && arrow_shown && ax < 11'd11 && ay < 11'd17 && outline[ax[3:0]];
         fill_dot <= !wide && arrow_shown && ax < 11'd11 && ay < 11'd17 && fill[ax[3:0]];
     end

@@ -3,12 +3,12 @@
 // pixel including the first and last byte of each row.
 `timescale 1ps/1ps
 module native_video_test #(parameter PRIMER = 0);
-    localparam integer W = PRIMER ? 800 : 1024;
-    localparam integer H = PRIMER ? 600 : 768;
+    localparam integer W = 1024;
+    localparam integer H = 768;
     localparam [17:0] BASE = 18'h8234;
     reg clk = 0, pclk = 0, reset = 1, enable = 0;
-    always #(PRIMER ? 8333 : 11640) clk = !clk;
-    always #(PRIMER ? 13889 : 7760) pclk = !pclk;
+    always #(PRIMER ? 7716 : 11640) clk = !clk;
+    always #(PRIMER ? 7716 : 7760) pclk = !pclk;
 
     wire req, wide;
     wire [20:0] line;

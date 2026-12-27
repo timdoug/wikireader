@@ -245,7 +245,7 @@ module wikireader_primer20k_stock_soc #(
     // shared RAM, and timer channels 3 and 4, which Grifo, Linux and NuttX
     // leave unused, are left out.
     wikireader_fabric #(
-        .NATIVE_WIDTH(HDMI && !PANEL ? 800 : 0),
+        .NATIVE_WIDTH(HDMI && !PANEL ? 1024 : 0),
         .WIDE_FETCH(WIDE_FETCH), .PIPE_RAM_WRITE(PIPE_RAM_WRITE), .STOCK_BOOT(1), .GOWIN_RAM(GOWIN_RAM), .SD_DMA(SD_DMA), .SD_LINK(SD_LINK),
         .SHARED_REG_RAM(1), .PACK_BOOT_ROM(PACK_BOOT_ROM), .TIMER_CHANNELS(6'b100111), .CLOCK_HZ(CLOCK_HZ), .TIMER_HZ(TIMER_HZ)
     ) soc (

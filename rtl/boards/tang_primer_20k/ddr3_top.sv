@@ -1,15 +1,9 @@
-// The CPU and the peripherals run at the WikiReader MCLK of 60 MHz, so
-// guest timers and baud rates keep their stock values. The PLL makes the
-// 180 MHz DVI serial clock, and the CPU clock is a third of it. The pixel
-// clock is a fifth of the serial clock, 36 MHz for 800x600 at 56 Hz. The
-// USB host runs on the 60 MHz clock from the Dock ULPI PHY.
+// A single 324 MHz PLL output drives the HDMI serializers. Its divide-by-5
+// clock runs the CPU and the XGA pixel pipeline at 64.8 MHz. The timers
+// count at the original 60 MHz and the USB PHY supplies its own clock.
 module wikireader_primer20k_ddr3 #(
     parameter SD_DMA = 1,
-    parameter integer CACHE_INDEX_BITS = 10,
-    // Serial clock = 27 MHz * SERIAL_MULTIPLY / SERIAL_DIVIDE.
-    parameter integer SERIAL_MULTIPLY = 20,
-    parameter integer SERIAL_DIVIDE = 3,
-    parameter integer VCO_DIVIDE = 4
+    parameter integer CACHE_INDEX_BITS = 10
 ) (
     input  wire        clk, reset_n,
     output wire [1:0]  led_n,
@@ -39,8 +33,8 @@ module wikireader_primer20k_ddr3 #(
     inout  wire [15:0] ddr_dq,
     inout  wire [1:0]  ddr_dqs, ddr_dqs_n
 );
-    localparam integer CLOCK_HZ = 27000000 / SERIAL_DIVIDE * SERIAL_MULTIPLY / 3;
-    wire memory_clk, pll_lock, app_clk, app_calibrated, cpu_clk, cpu_lock;
+    localparam integer CLOCK_HZ = 27000000 * 12 / 5;
+    wire memory_clk, pll_lock, app_clk, app_calibrated, cpu_lock;
     wire serial_clk, pixel_clk;
     wire [9:0] tmds_blue, tmds_green, tmds_red;
 `ifdef PRIMER_OPEN_DDR3
@@ -73,9 +67,10 @@ module wikireader_primer20k_ddr3 #(
     assign ulpi_rst = 1'b1;
     wikireader_primer20k_stock_soc #(
         .GOWIN_RAM(1), .SD_DMA(SD_DMA), .CACHE_INDEX_BITS(CACHE_INDEX_BITS),
-        .PANEL(0), .HDMI(1), .USB(1), .CLOCK_HZ(CLOCK_HZ), .PANEL_DIV(CLOCK_HZ / 9500000)
+        .PANEL(0), .HDMI(1), .USB(1), .CLOCK_HZ(CLOCK_HZ), .TIMER_HZ(60000000),
+        .PANEL_DIV(CLOCK_HZ / 9500000)
     ) soc (
-        .clk(cpu_clk), .app_clk(app_clk), .reset_n(soc_reset_n), .pixel_clk(pixel_clk),
+        .clk(pixel_clk), .app_clk(app_clk), .reset_n(soc_reset_n), .pixel_clk(pixel_clk),
         .usb_clk(usb_clk), .ulpi_dir(ulpi_dir), .ulpi_nxt(ulpi_nxt), .ulpi_data_in(ulpi_data),
         .ulpi_data_out(ulpi_data_out), .ulpi_stp(ulpi_stp),
         .buttons(~button_n), .uart_rx(uart_rx), .touch_rx(touch_rx),
@@ -96,15 +91,15 @@ module wikireader_primer20k_ddr3 #(
     );
 
     rPLL #(
-        .FCLKIN("27"), .IDIV_SEL(SERIAL_DIVIDE - 1), .FBDIV_SEL(SERIAL_MULTIPLY - 1),
-        .ODIV_SEL(VCO_DIVIDE), .DYN_IDIV_SEL("false"), .DYN_FBDIV_SEL("false"),
+        .FCLKIN("27"), .IDIV_SEL(0), .FBDIV_SEL(11),
+        .ODIV_SEL(2), .DYN_IDIV_SEL("false"), .DYN_FBDIV_SEL("false"),
         .DYN_ODIV_SEL("false"), .PSDA_SEL("0000"), .DYN_DA_EN("false"), .DUTYDA_SEL("1000"),
         .CLKOUT_FT_DIR(1'b1), .CLKOUTP_FT_DIR(1'b1), .CLKOUT_DLY_STEP(0), .CLKOUTP_DLY_STEP(0),
         .CLKFB_SEL("internal"), .CLKOUT_BYPASS("false"), .CLKOUTP_BYPASS("false"),
         .CLKOUTD_BYPASS("false"), .DYN_SDIV_SEL(2), .CLKOUTD_SRC("CLKOUT"),
         .CLKOUTD3_SRC("CLKOUT"), .DEVICE("GW2A-18C")
     ) cpu_pll (
-        .CLKOUT(serial_clk), .LOCK(cpu_lock), .CLKOUTP(), .CLKOUTD(), .CLKOUTD3(cpu_clk),
+        .CLKOUT(serial_clk), .LOCK(cpu_lock), .CLKOUTP(), .CLKOUTD(), .CLKOUTD3(),
         .RESET(!reset_n), .RESET_P(1'b0), .CLKIN(clk), .CLKFB(1'b0),
         .FBDSEL(6'b0), .IDSEL(6'b0), .ODSEL(6'b0), .PSDA(4'b0), .DUTYDA(4'b0), .FDLY(4'b0)
     );

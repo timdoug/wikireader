@@ -79,9 +79,22 @@ def check_lite(db, bits, mode):
                               ('IDIV_SEL', 'FBDIV_SEL', 'ODIV_SEL', 'DYN_SDIV_SEL')))
     expected = [(3, 28, 4, 2)]
     if wikireader:
-        expected.append((2, 19, 4, 2))
+        expected.append((0, 11, 2, 2))
     if sorted(plls) != sorted(expected):
         raise SystemExit(f"Unexpected PLL configuration: {plls}")
+    if wikireader:
+        if counts['CLKDIV'] != 1 or counts['OSER10'] != 4:
+            raise SystemExit("Expected one HDMI divider and four TMDS serializers")
+        divider = next(c for c in cells.values() if c['type'] == 'CLKDIV')
+        serial = cells['cpu_pll']['connections']['CLKOUT']
+        pixel = divider['connections']['CLKOUT']
+        if divider['parameters']['DIV_MODE'] != '5' or divider['connections']['HCLKIN'] != serial:
+            raise SystemExit("Expected HDMI pixel clock at 324 MHz / 5")
+        for cell in cells.values():
+            if cell['type'] == 'OSER10':
+                ports = cell['connections']
+                if ports['FCLK'] != serial or ports['PCLK'] != pixel:
+                    raise SystemExit("Unexpected TMDS clocks")
     constraints = Path('pins.cst').read_text().replace('"ddr_reset_n"', '"ddr_rst_n"')
     pins = re.findall(r'^IO_LOC "(ddr_[^"]+)" (\w+);', constraints, re.MULTILINE)
     if len(pins) != 47:

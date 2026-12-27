@@ -1,5 +1,5 @@
 # DLL-off DDR3 build using the source controller and Apicula packer.
-# The CPU runs at 60 MHz and the memory at 97.875 MHz.
+# The CPU and HDMI pixels run at 64.8 MHz and the memory at 97.875 MHz.
 OPEN_DDR3_BUILD := build/primer-open-ddr3$(PRIMER_STOCK_VARIANT)
 OPEN_DDR3_PNR_FLAGS ?= --router router1 --seed 3 --placer-heap-timingweight 25
 OPEN_DDR3_SRC := build/open-ddr3-src

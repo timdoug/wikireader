@@ -4,9 +4,9 @@
 // The pointer arrow sits across the bottom right corner of the guest image.
 `timescale 1ps/1ps
 module primer_dvi_test;
-    reg clk = 0, pixel_clk = 0, reset = 1;
-    always #8333 clk = !clk;
-    always #13889 pixel_clk = !pixel_clk;
+    reg pixel_clk = 0, reset = 1;
+    wire clk = pixel_clk;
+    always #7716 pixel_clk = !pixel_clk;
     wire fetch, load, row_start;
     wire [7:0] fetch_x, x, y;
     wire black;
@@ -100,7 +100,7 @@ module primer_dvi_test;
     endfunction
 
     integer col = 0, line = -1, frames = 0, errors = 0, checked = 0, white = 0, arrow_dots = 0;
-    integer hs_len = 0, vs_lines = 0, line_len = 0, last_hs = -1, t = 0, de_len = 0;
+    integer hs_len = 0, last_vs = -1, last_hs = -1, t = 0;
     integer disp_b = 0, disp_g = 0, disp_r = 0, max_disp = 0, lines_in_frame = 0;
     reg prev_de = 0, prev_hs = 0, prev_vs = 0;
     always @(posedge pixel_clk) begin
@@ -110,32 +110,37 @@ module primer_dvi_test;
                 errors = errors + 1; $display("ctrl mismatch at %0d", t);
             end
             if (prev_de && frames > 0) begin
-                if (col != 800) begin errors = errors + 1; $display("line %0d has %0d dots", line, col); end
+                if (col != 1024) begin errors = errors + 1; $display("line %0d has %0d dots", line, col); end
                 lines_in_frame = lines_in_frame + 1;
             end
             prev_de = 0;
             disp_b = 0; disp_g = 0; disp_r = 0;
-            if (ctrl(qb) & 1) begin
+            if (!(ctrl(qb) & 1)) begin
                 hs_len = hs_len + 1;
                 if (!prev_hs) begin
-                    if (last_hs >= 0 && t - last_hs != 1024) begin errors = errors + 1; $display("line period %0d", t - last_hs); end
+                    if (last_hs >= 0 && t - last_hs != 1344) begin errors = errors + 1; $display("line period %0d", t - last_hs); end
                     last_hs = t;
                 end
             end else if (prev_hs) begin
-                if (hs_len != 72) begin errors = errors + 1; $display("hsync %0d", hs_len); end
+                if (hs_len != 136) begin errors = errors + 1; $display("hsync %0d", hs_len); end
                 hs_len = 0;
             end
-            prev_hs = ctrl(qb) & 1;
-            if (ctrl(qb) & 2) begin
+            prev_hs = !(ctrl(qb) & 1);
+            if (!(ctrl(qb) & 2)) begin
                 if (!prev_vs) begin
-                    if (frames > 0 && lines_in_frame != 600) begin errors = errors + 1; $display("frame has %0d lines", lines_in_frame); end
+                    if (last_vs >= 0 && t - last_vs != 1344 * 806)
+                        $fatal(1, "Frame period %0d", t - last_vs);
+                    last_vs = t;
+                    if (frames > 0 && lines_in_frame != 768) begin errors = errors + 1; $display("frame has %0d lines", lines_in_frame); end
                     frames = frames + 1;
                     $display("vsync %0d at %0d, %0d dots checked, %0d white, max disparity %0d", frames, t, checked, white, max_disp);
                     lines_in_frame = 0;
                 end
                 line = -1;
             end
-            prev_vs = (ctrl(qb) & 2) != 0;
+            if (prev_vs && (ctrl(qb) & 2) && t - last_vs != 1344 * 6)
+                $fatal(1, "Vertical sync length %0d", t - last_vs);
+            prev_vs = !(ctrl(qb) & 2);
         end else begin
             if (!prev_de) begin col = 0; line = line + 1; end
             prev_de = 1;
@@ -149,9 +154,9 @@ module primer_dvi_test;
                 errors = errors + 1; $display("data mismatch at %0d", t);
             end else if (frames >= 1) begin
                 integer gx, gy, want, a;
-                gx = col - 160; gy = line - 92;
-                want = gx >= 0 && gx < 480 && gy >= 0 && gy < 416 && !guest_black(gx / 2, gy / 2);
-                a = arrow_at(gx - POINTER_X, gy - POINTER_Y);
+                gx = col - 152; gy = line - 72;
+                want = gx >= 0 && gx < 720 && gy >= 0 && gy < 624 && !guest_black(gx / 3, gy / 3);
+                a = arrow_at(gx - POINTER_X * 3 / 2, gy - POINTER_Y * 3 / 2);
                 if (a != 0) begin
                     want = a == 2;
                     arrow_dots = arrow_dots + 1;
@@ -167,12 +172,13 @@ module primer_dvi_test;
         end
     end
 
+    initial #60000000000 $fatal(1, "DVI test timed out");
     initial begin
         #100000000 reset = 0;
         wait (frames == 3);
         $display("%0d errors, %0d dots checked, %0d white, %0d arrow dots, %0d rows scanned, max disparity %0d",
                  errors, checked, white, arrow_dots, row_starts, max_disp);
-        if (errors != 0 || checked != 960000 || arrow_dots != 2 * ARROW_DOTS || row_starts != 3 * 208 ||
+        if (errors != 0 || checked != 2 * 1024 * 768 || arrow_dots != 2 * ARROW_DOTS || row_starts != 3 * 208 ||
             max_disp > 10)
             $fatal(1, "DVI test failed");
         $display("DVI test passed");
