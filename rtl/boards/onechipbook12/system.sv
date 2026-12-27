@@ -50,8 +50,7 @@ module onechipbook12_system #(
     );
 
     wikireader_sdram_system #(
-        // Grifo, Linux and NuttX leave channels 3 and 4 unused.
-        .SHARED_REG_RAM(1), .TIMER_CHANNELS(6'b100111), .CLOCK_HZ(CLOCK_HZ),
+        .SHARED_REG_RAM(1), .CLOCK_HZ(CLOCK_HZ),
         // The 52 M4K blocks are all in use, so the boot ROM is logic.
         .BOOT_ROM_LOGIC(1),
         .INIT_CLOCKS(SDRAM_INIT_CLOCKS),

@@ -130,8 +130,8 @@ RAM written as an array.
 The fabric's `SHARED_REG_RAM` option reads the LCD, GPIO, interrupt,
 clock and SDRAM registers back from one 128×32 M4K block. Its read
 address is registered from each request as it is accepted, and a write
-merges its byte lanes into the word read. `TIMER_CHANNELS` leaves out
-timer channels 3 and 4, which Grifo, Linux and NuttX leave unused.
+merges its byte lanes into the word read. All six 16-bit timers are
+present. Linux programs timer 3 to wake from suspend on IRQ 42.
 
 ### Boot flash
 
@@ -240,17 +240,22 @@ steps by region and the data cache's read hits and misses. With
 the clocks since Grifo's entry and the SD blocks read so far. Grifo's
 timers count in 60 MHz units; multiply by 60/42.95 for the board's time.
 
-On the board model at 42.95 MHz, against wremu's model of the device:
+The table compares the board model at 42.95 MHz with wremu's model of
+the original device using the same card images. The first trial kept
+the two-store controller and nine-clock multiplier. The second used the
+compact controller and 17-clock multiplier and bypassed the data cache.
+Both trials used the previous four-timer configuration.
 
-| Workload | Board model | wremu |
-| --- | --- | --- |
-| zim.app, Wikivoyage Paris, `screen_us` | 2.38 s | 3.41 s |
-| Linux, kernel start to shell prompt | 2.95 s | 5.65 s |
+| Workload | Two stores | Cache bypass | Six timers, compact | wremu |
+| --- | ---: | ---: | ---: | ---: |
+| zim.app, Wikivoyage 2026-06 Paris, `screen_us` | 2.37 s | 3.33 s | 2.54 s | 3.42 s |
+| Linux, uptime at `C33 console: prompt up` | 3.91 s | 4.99 s | 4.20 s | 5.10 s |
 
-From Grifo's entry the Linux boot reaches the prompt in 4.50 s, and more
-than half of that is card reads: 12,830 blocks of 512 bytes at about 8,770
-clocks each, 8,192 of them for the bits on the wire. Loading `linux.app`
-is 7,015 of those blocks. Under 2% of the blocks are read twice.
+Both board timings include the 60/42.95 correction. The six-timer
+simulation reached the prompt 257,222,738 clocks (5.99 s) after Grifo's
+entry, including loading Linux from SD. Typing `stty size` on the PS/2
+model returned `26 40`. These comparisons cover these two workloads in
+simulation. Multiply-heavy loops in particular can take longer.
 
 ### Programming the EPCS
 

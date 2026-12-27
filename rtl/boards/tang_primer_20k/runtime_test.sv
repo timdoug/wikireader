@@ -141,6 +141,21 @@ module primer_runtime_test;
         if (irq || wake)
             $fatal(1, "Timer cause still pending after clear");
 
+        // Linux programs timer 3's B compare to wake from suspend.
+        write_itc(6'h07, 8'h50);
+        write_itc(6'h13, 8'h40);
+        write_timer(7'h66, 8);          // MCLK
+        write_timer(7'h1a, 3);
+        write_timer(7'h1e, 2);          // preset
+        write_timer(7'h1e, 1);          // run
+        repeat (4) @(negedge clk);
+        expect_irq(8'd42, 4'd5);
+        write_timer(7'h1e, 0);
+        write_itc(6'h23, 8'h40);
+        @(negedge clk);
+        if (irq || wake)
+            $fatal(1, "Timer 3 wake still pending after clear");
+
         write_itc(6'h02, 8'h66);
         write_itc(6'h10, 8'h10);
         write_gpio(7'h54, 8'h07);
@@ -171,10 +186,13 @@ module primer_runtime_test;
         write_timer(7'h0e, 16'h0022);
         write_timer(7'h0e, 0);
         expect_timer(7'h08, 16'h02ae);
+        write_timer(7'h52, 16'habc1);
+        expect_timer(7'h18, 16'h02af);
+        expect_timer(7'h20, 16'h0001);
         expect_timer(7'h60, 9);
         expect_timer(7'h5c, 16'h0021);
         expect_timer(7'h5e, 1);
-        $display("Timer cascade, DAC, UART RX, button edges, and interrupt routing passed");
+        $display("Timer cascade, wake, DAC, UART RX, button edges, and interrupt routing passed");
         $finish;
     end
 
