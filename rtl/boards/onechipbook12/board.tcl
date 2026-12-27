@@ -17,6 +17,8 @@ foreach f {c33_core_mc.sv wikireader_boot_io.sv wikireader_console.sv wikireader
 set_global_assignment -name SEARCH_PATH .
 set_global_assignment -name SDC_FILE board.sdc
 set_global_assignment -name USE_TIMEQUEST_TIMING_ANALYZER ON
+# Pack more registers into occupied LEs on Cyclone I. Leave the seed at 1.
+set_global_assignment -name AUTO_PACKED_REGISTERS_CYCLONE MINIMIZE_AREA
 set_global_assignment -name FITTER_EFFORT "STANDARD FIT"
 # At 96% of the logic elements the CPU clock's slack swings between
 # placement seeds. The extra placement and routing effort narrows the swing,

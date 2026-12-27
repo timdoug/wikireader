@@ -379,40 +379,60 @@ The board system fits the EP1C12Q240C8:
 
 | Quartus II 11.0, standard fit, placement effort ×4, maximum router timing optimization | Result |
 | --- | --- |
-| Logic elements | 11,770 of 12,060 (98%) |
+| Logic elements | 11,217 of 12,060 (93%), 843 free |
 | M4K blocks | 52 of 52 |
 | Pins | 86 of 173 |
-| CPU clock | meets 42.95 MHz: setup slack 0.727, 0.001 and 0.180 ns with seeds 1, 2 and 3 |
-| Pixel clock | meets 64.43 MHz |
-| SDRAM outputs | setup 4.56 ns; hold 2.01 ns slow model, 0.75 ns fast |
-| SDRAM reads | setup 3.31 ns slow model; hold 1.48 ns fast |
+| CPU clock | 42.95 MHz, setup slack 0.528 ns, Fmax 43.95 MHz |
+| Pixel clock | 64.43 MHz, setup slack 4.678 ns |
+| SDRAM outputs | setup 4.566 ns, hold 2.007 ns slow model, 0.750 ns fast |
+| SDRAM reads | setup 2.213 ns slow model, hold 1.481 ns fast |
 
-The fast-model figures come from TimeQuest with
-`create_timing_netlist -model fast`. The CPU clock's slack swings by
-several nanoseconds between placement seeds once the device is 96 to 98%
-full. The slowest CPU paths run from decode and the register file into
-the internal RAM's address and write enable inputs. The full flow takes
-about 55 minutes under emulation, and longer with simulations beside it.
+The default uses seed 1 and `AUTO_PACKED_REGISTERS_CYCLONE MINIMIZE_AREA`.
+Packing registers into occupied logic elements saved another 351 LEs
+and reduced setup margin by 1.213 ns. All runs keep the same clock
+constraints. The CPU Fmax is a timing estimate, and the board still
+runs at 42.95 MHz. The slowest CPU path runs from register file bank A
+through the bypass and barrel shifter to the zero flag.
 
-Synthesis by entity, from the 11,770-element fit:
+| Seed 1 comparison | Fitted LEs | Free LEs | CPU setup slack |
+| --- | ---: | ---: | ---: |
+| Previous board build, four timers | 11,770 | 290 | 0.727 ns |
+| CPU alignment and flag logic, LCD and timer decode | 11,621 | 439 | 2.097 ns |
+| Add compact SDRAM and 17-clock multiply | 11,095 | 965 | 1.943 ns |
+| Restore timers 3 and 4 | 11,568 | 492 | 1.741 ns |
+| Add Minimize Area register packing | 11,217 | 843 | 0.528 ns |
+
+If an edit needs more setup margin, remove the packing assignment to
+use Auto. With all six timers, Auto gave 1.741, 1.176 and 1.493 ns of
+CPU setup slack for seeds 1, 2 and 3. The packed build uses 1,190 of
+1,206 logic array blocks, so routing and local space still matter.
+
+Quartus warns that the PLL rounds the requested 10 ns SDRAM phase
+shift to 9.943 ns. TimeQuest derives the clock from the fitted PLL.
+The fast-model figures come from `create_timing_netlist -model fast`.
+The SDRAM limits in `board.sdc` assume a PC133-class part and 1 ns of
+trace delay. The board's exact SDRAM part is unconfirmed.
+
+Synthesis by entity, before the fitter packs registers into logic elements.
+The indented peripheral rows are included in the peripheral total.
 
 | Entity | Logic elements |
 | --- | --- |
-| Whole design | 13,085 |
-| CPU core (`c33_core_mc.sv`) | 3,947 |
-| Peripherals (`wikireader_boot_io`) | 4,187 |
-| – 16-bit timers (four channels) | 1,156 |
-| – SD DMA | 973 |
-| – SPI | 408 |
-| – consoles | 393 |
-| – interrupt controller | 418 |
-| – GPIO | 206 |
-| – keyboard port | 100 |
-| Fabric glue, boot ROM and shared register RAM | 1,696 |
+| Whole design | 12,949 |
+| CPU core (`c33_core_mc.sv`) | 3,811 |
+| Peripherals (`wikireader_boot_io`) | 4,715 |
+| – 16-bit timers (six channels) | 1,706 |
+| – SD DMA | 955 |
+| – SPI | 407 |
+| – consoles | 388 |
+| – interrupt controller | 423 |
+| – GPIO | 203 |
+| – keyboard port | 101 |
+| Fabric glue, boot ROM and shared register RAM | 1,651 |
 | Internal RAM read multiplexers | 130 |
-| SDRAM controller | 1,877 |
-| LCD controller | 560 |
-| Keyboard and VGA | 687 |
+| SDRAM controller | 1,446 |
+| LCD controller | 518 |
+| Keyboard and VGA | 677 |
 
 The M4K blocks hold the internal RAM (44), the register file (2), the
 shared register RAM, the SDRAM controller's fetch cache, data cache tags,
