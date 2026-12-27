@@ -151,17 +151,16 @@ make -C rtl primer-stock-ddr3 FLASH=/path/to/flash.rom \
   CROSS_COMPILE=../host-tools/toolchain-c33/work/install/bin/c33-epson-elf-
 ```
 
-A second PLL multiplies the 27 MHz board clock by 20/9, so the CPU, the
-peripherals, and the panel logic run at 60 MHz, the clock of the original
-S1C33E07. The panel's 10 MHz dot clock is the CPU clock divided by six. Gowin EDA
+In the earlier RGB panel build, a second PLL multiplied the 27 MHz board
+clock by 20/9 to run the CPU, peripherals and panel logic at 60 MHz.
+The panel's 10 MHz dot clock was the CPU clock divided by six. Gowin EDA
 1.9.11.03 routed the build with zero setup or hold violations. Its timing
 report estimates 60.157 MHz for the CPU clock and 101.538 MHz for the
 99.562 MHz DDR3 application clock. With `flash002.rom`, the design uses
 14,879 of 20,736 logic resources and 40 of 46 block RAMs. Repeated routes of one design vary by about 1.5 MHz, so
 route again after a source change and check the timing report.
-These results predate the HDMI output, which moved the CPU clock to the
-divide-by-3 output of the PLL. The current `ddr3_top.sv` hasn't been
-routed in Gowin EDA.
+These results predate the HDMI output. The XGA version of `ddr3_top.sv`
+hasn't been routed in Gowin EDA.
 `ddr3.tcl` selects Gowin placement option 1, which routed the DDR3
 application clock 1.6 to 8.6 MHz above its constraint in three runs;
 `PRIMER_DDR3_PLACE` selects another option. `PRIMER_DDR3_RUN=syn` stops
@@ -235,12 +234,17 @@ make primer-stock-open-ddr3-test CARD=/path/to/wikireader-card.img
 make primer-stock-open-ddr3-ui-test CARD=/path/to/wikireader-card.img PRIMER_QUERY=paris PRIMER_RESULT_ROW=1
 ```
 
-The image is `build/primer-open-ddr3/wikireader.fs`. It runs the CPU at
-60 MHz, memory at 97.875 MHz and SERDES at 195.75 MHz.
-The CPU and memory each have a PLL driven from the Dock's 27 MHz oscillator.
-The CPU PLL produces 27 × 20 / 3 = 180 MHz for the HDMI serializers. The
-CPU clock is a third of that, from the divide-by-3 output, and the 36 MHz
-pixel clock is a fifth, from a CLKDIV block. The memory PLL produces
+The image is `build/primer-open-ddr3/wikireader.fs`. The HDMI PLL
+multiplies the Dock's 27 MHz oscillator by 12 to give the serializers
+324 MHz. One CLKDIV divides that clock by five for both the CPU and
+the pixels. At 64.8 MHz, the 1344×806 raster gives 59.82 Hz. The 16-bit
+timers still count at 60 MHz with the guest PLL selected. The console
+and touch links use the physical clock to maintain 57600 and 9600 baud.
+The USB PHY supplies its own 60 MHz clock. SPI scales with the CPU,
+so the fastest SD clock is 16.2 MHz. The panel-based software benchmarks
+below used the previous 60 MHz CPU clock.
+
+The memory PLL produces
 27 × 29 / 4 MHz for the serializers and divides that by two for DDR CK.
 The 99.5625 MHz clock in the Gowin build is its DDR IP application clock.
 The build checks the clock parameters, both data-bank settings, the
@@ -274,9 +278,7 @@ python3 boards/tang_primer_20k/serial_run.py build/primer-open-ddr3/wikireader.f
 The port and cable follow the BL702 firmware on the Dock: the open
 DirtyJTAG firmware in `bl702/` shows up as `/dev/cu.usbmodem*` and loads
 with `-c dirtyJtag`, and the factory firmware as `/dev/cu.usbserial-1101`
-with `-b tangprimer20k`. A design built for another CPU clock runs the
-console at a scaled rate, such as 46080 baud at 48 MHz, which `--speed`
-also sets.
+with `-b tangprimer20k`. Use `--speed` to override the console baud rate for other images.
 
 #### Measuring logic usage
 
@@ -294,32 +296,29 @@ flip-flops into I/O cells, so the counts differ from packing.
 
 #### Logic and timing
 
-The build includes the guest power switch, HDMI, USB, SD DMA, the 16 KiB
-cache and the boot flash built with `SERIAL_NUMBER=OpenWikiReader`. It
-routes with router1, seed 3 and heap timing weight 25.
+The XGA build includes the guest power switch, HDMI, USB, SD DMA, the
+16 KiB cache and `samo-lib/mbr/flash.rom`. It routed with router1, seed 3
+and heap timing weight 25.
 
-| LUT4s of 20,736 | Flip-flops | ALUs | Block RAMs of 46 |
+| Packed LUT4s of 20,736 | Flip-flops | ALUs | Block RAMs of 46 |
 | ---: | ---: | ---: | ---: |
-| 13,906 | 5,761 | 2,006 | 32 |
+| 14,052 | 5,873 | 2,078 | 32 |
 
 | Clock | Target | Post-route maximum |
 | --- | ---: | ---: |
-| CPU | 60 MHz | 70.48 MHz |
-| DDR3 controller | 97.875 MHz | 133.74 MHz |
-| USB | 60 MHz | 103.27 MHz |
-| Pixel | 36 MHz | 119.90 MHz |
+| CPU and pixel | 64.8 MHz | 67.38 MHz |
+| DDR3 controller | 97.875 MHz | 126.18 MHz |
+| USB | 60 MHz | 113.58 MHz |
 
 These are nextpnr estimates for one placement. The longest CPU path
-runs from the prefix bits held in decode through the branch target adder
-to the next fetch address. The CPU result varies by several
-MHz between placements. In other routes the longest path runs from the
-head of the fetch queue through decode to the queue PC enables. The CPU
-runs at 60 MHz from the divide-by-three output of the HDMI PLL.
+runs from the stack pointer to an internal RAM write enable, with
+0.59 ns of setup margin. The serializer uses the 324 MHz PLL output
+directly. The timing table covers the logic clocks. It doesn't measure
+the HDMI signal at the connector.
 
-The first table gives packed counts. After routing, 14,035 LUTs and
-2,006 carry cells occupy 16,041 of 20,736 positions (77.4%). The design
-uses both PLLs and 32 of 46 block RAMs. Placement and routing can limit
-a build before it uses every position.
+After routing, 14,249 LUTs and 2,078 carry cells occupy 16,327 of
+20,736 positions (78.7%). The design uses both PLLs and 32 of 46
+block RAMs.
 
 These choices make the core small and its paths short:
 
@@ -388,31 +387,29 @@ Leaving out the panel and touch interface also idles the display scan,
 the row fetch in the fabric and the row buffer in the cache. That saves
 another 1,250 LUT4s, 720 flip-flops and 498 ALUs.
 
-The HDMI output (`dvi_output.sv`) shows the guest screen doubled to
-480×416 in the middle of an 800×600 frame at 56 Hz, the VESA mode with a
-36 MHz pixel clock. A row scanner on the CPU clock reads each guest row
-through the fabric scan interface, one dot a clock, into a two-row block
-RAM buffer. Each row is requested one line before the two lines that
-show it, and the scan reaches its first dot 1,024 clocks after the row
-read from DDR3 starts. On the pixel clock the rows are TMDS encoded and
-serialized by OSER10 blocks. The HDMI pins are true LVDS pairs and use
-TLVDS_OBUF; the ELVDS_OBUF emulated buffer can't be placed on them. The
-original scaled output added 497 LUT4s, 394 ALUs, 568 flip-flops and one block RAM. On the
-Dock, an HDMI display reported 800×600 at 56 Hz and showed the guest
-screen. `make primer-dvi-test` decodes two simulated frames against a
-model of the fabric scan timing.
+The HDMI output (`dvi_output.sv`) sends 1024×768 with negative sync
+pulses. Grifo and classic applications use a centred 720×624 image with
+each guest dot drawn as 3×3 pixels. The scanner requests each row three
+lines ahead and starts reading dots 1024 clocks after requesting DDR3.
+The pointer tip scales from half guest dots to output pixels. The
+arrow keeps its original 11×17 shape. OSER10 blocks serialize the TMDS
+words and TLVDS_OBUF drives the HDMI pins.
 
-The HDMI build also advertises an 800×600 monochrome framebuffer to
-Linux. `startx` selects it automatically. Try `WR_X11_CLASSIC=1 startx`
-to return to the doubled layout. The console keeps the soft keyboard
-on the scaled panel when a physical keyboard isn't present. The RGB
-panel build doesn't advertise the extra mode.
+Linux sees the same 1024×768 register signature as on the OneChipBook.
+`startx` draws the desktop at full resolution with a 128×48 xterm and
+the touch keyboard underneath. Use `WR_X11_CLASSIC=1 startx` for the
+tripled panel layout. The console keeps the touch keyboard and scaled
+panel when a physical keyboard isn't present. The separate RGB panel
+build doesn't advertise the extra mode.
 
-Full-screen scanout keeps the 36 MHz timing, reads 128 bytes per
-line from DDR3 and displays the first 100 bytes. Both modes share
-the row buffer. See the [OneChipBook video register](../onechipbook12/README.md)
-for the address and bit order. `make native-video-test` in `rtl`
-decodes a complete native frame from the TMDS outputs.
+Native scanout reads 128 bytes per line from a 96 KiB monochrome
+framebuffer in DDR3. Both modes share the row buffer. See the
+[OneChipBook video register](../onechipbook12/README.md) for the address
+and bit order. In `rtl`, `make primer-dvi-test` decodes two tripled frames,
+including the arrow and sync timing. `make native-video-test` checks
+every active pixel of a full-resolution frame with DDR3 stalls. The
+earlier 800×600 output was tested on a Dock. XGA still needs a hardware
+check.
 
 A USB mouse on the Dock USB port (switch set to host) replaces the touch
 panel. `usb_host.sv` is a hardware USB host on the Dock ULPI PHY (vendor

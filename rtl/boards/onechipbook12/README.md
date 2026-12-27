@@ -158,7 +158,8 @@ for the full desktop or `WR_X11_CLASSIC=1 startx` for the scaled desktop.
 Grifo and the original firmware keep the scaled display.
 
 The FPGA register at `0x00301afc` reads as `0x57520400` on this board
-and `0x57520320` on the Primer HDMI build. Write a 128-byte aligned
+and the Primer HDMI build. Earlier 800×600 Primer images report
+`0x57520320`. Write a 128-byte aligned
 physical SDRAM address ORed with `0x55` as a word to select the full
 output. Reset, a zero write, or a normal LCDC MADD write selects the
 scaled panel. The output switches during vertical blanking. Each row

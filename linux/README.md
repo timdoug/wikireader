@@ -1191,7 +1191,8 @@ memory for Mesa on the 32 MiB system.
 | Output | X screen | Framebuffer | Default xterm |
 | --- | --- | --- | --- |
 | OneChipBook-12 VGA | 1024×768 | 96 KiB | 128×52 |
-| Tang Primer 20K Dock HDMI | 800×600 | 75 KiB | 96×35 |
+| Tang Primer 20K Dock HDMI | 1024×768 | 96 KiB | 128×48 |
+| Earlier Primer 800×600 HDMI builds | 800×600 | 75 KiB | 96×35 |
 
 OpenGL comes from Mesa 7.11 (`buildroot/external/package/mesa7`), the last
 release with an xlib driver that dithers to a one-bit display: libGL draws
