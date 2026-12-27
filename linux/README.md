@@ -485,7 +485,8 @@ the card, and exits with status 60 without it. `dbclient` runs a command
 through an `sshd` of the host in 2.9 s with mlkem768x25519 and Ed25519
 keys on both sides, 1.6 s of it the two ML-KEM operations (2.2 s with
 curve25519-sha256; an ECDSA P-256 host key adds 2.4 s and an ECDSA user
-key 4.2 s, in libtommath). The test sets the date of the guest first: the
+key 4.2 s, in libtommath; with the DDR3 cache of the Primer build the
+first login takes 0.84 s on the board model). The test sets the date of the guest first: the
 WikiReader is without a battery-backed clock, and until `ntpd` has reached
 a server a certificate is "not yet valid". It then boots without the MAC
 and checks that `eth0` is absent.

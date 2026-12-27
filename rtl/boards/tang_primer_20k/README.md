@@ -1004,6 +1004,13 @@ build/primer-open-ddr3-ethernet/test --run 3000000000 --until NET1DONE \
 ' "$CARD" build/primer-open-ddr3-ethernet/network.pgm
 ```
 
+On the same model an SSH login from the guest (`dbclient` with
+mlkem768x25519-sha256 and Ed25519 keys, a command through an `sshd` on the
+host) takes 0.84 s and one with curve25519-sha256 0.69 s; the SDRAM timing
+of the WikiReader in wremu gives 2.9 s and 2.2 s. An X25519 operation of
+Monocypher takes 0.067 s here against 0.22 s there. A server on the host
+has to wait for the simulation: `sshd` needs `LoginGraceTime 0`.
+
 With the MAC the image packs 15,457 LUT4s, 6,600 flip-flops, 2,308 ALUs and
 38 of 46 block RAMs (1,372 LUT4s, 703 flip-flops, 222 ALUs and 6 block
 RAMs more). It routed on seeds 1, 2 and 3 with router1 and heap timing
