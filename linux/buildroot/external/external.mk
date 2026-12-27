@@ -38,3 +38,24 @@ endif
 
 # The public key operations of a TLS handshake take seconds with less.
 LIBOPENSSL_CFLAGS += -O3
+
+# Without an MMU fork() of musl links and then fails with ENOSYS. With
+# HAVE_FORK undefined Dropbear starts the proxy command of dbclient and the
+# ssh of scp with vfork().
+ifeq ($(BR2_USE_MMU),)
+DROPBEAR_CONF_ENV += ac_cv_func_fork=no
+endif
+
+# The ML-KEM-768 code of Dropbear keeps its matrices on the stack: dbclient
+# reaches 52 KB in a mlkem768x25519-sha256 key exchange (wremu, high-water
+# mark of the zeroed stack), past the default 32 KB.
+DROPBEAR_CONF_ENV += LDFLAGS="$(TARGET_LDFLAGS) -Wl,-z,stack-size=65536"
+
+# The client sends the key pair of the first key exchange in its list with
+# the first packet. For sntrup761x25519-sha512 that key pair takes 34 s
+# on the 60 MHz S1C33, in every connection, whichever exchange the server
+# picks. Without it mlkem768x25519-sha256 is first, 0.8 s.
+define WR_DROPBEAR_NO_SNTRUP761
+	echo '#define DROPBEAR_SNTRUP761 0' >> $(@D)/localoptions.h
+endef
+DROPBEAR_POST_EXTRACT_HOOKS += WR_DROPBEAR_NO_SNTRUP761

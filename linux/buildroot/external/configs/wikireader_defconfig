@@ -88,3 +88,12 @@ BR2_PACKAGE_GLXGEARS=y
 # musl's headers and start files.
 BR2_PACKAGE_TINYCC=y
 BR2_PACKAGE_PCC=y
+# Programs for the Ethernet port of an FPGA board: curl for HTTP and HTTPS,
+# with OpenSSL and the certificate bundle, and the SSH client of Dropbear.
+BR2_PACKAGE_LIBCURL=y
+BR2_PACKAGE_LIBCURL_CURL=y
+BR2_PACKAGE_LIBCURL_VERBOSE=y
+# BR2_PACKAGE_LIBCURL_EXTRA_PROTOCOLS_FEATURES is not set
+BR2_PACKAGE_OPENSSL=y
+BR2_PACKAGE_CA_CERTIFICATES=y
+BR2_PACKAGE_DROPBEAR=y
