@@ -393,6 +393,7 @@ The pieces:
   the server without an MMU and its input drivers with libudev-zero.
   `patches/xserver_xorg-server`: vfork, the precompiled keymap, clip-band
   bisection in `fbFillSpans`, event lists of ten, no motion history,
+  an event queue that starts at 16 entries,
   modprobe through vfork, a meson switch for Composite, and
   modesetting at one bit a pixel: a `D1` dumb buffer, which the LCD
   controller scans in place, filled from the shadow through a table that
@@ -420,8 +421,21 @@ path:
 | Boot cost of sockets and VTs | about 0.6 s to the prompt |
 
 RAM with the default desktop (twm, xeyes, xterm and its shell, the
-keyboard), measured in wremu through Grifo: 12.8 MB available, 2.0 MB of
-slab. At the prompt, 23.2 MB is available. Against `Xfbdev`, measured the
+keyboard), measured in wremu through Grifo: 13.5 MB available, 7.3 MB
+free. The programs hold 10.6 MB, 6.1 MB of it text, which is loaded
+whole without an MMU; the page cache holds 8.4 MB, which the kernel
+reclaims on demand, and slab 2.0 MB. Of the 10.6 MB, 3.9 MB is the
+server, 1.4 MB xterm and its launcher, and 0.6 MB each twm and the
+keyboard. glxgears from the twm menu takes 4.7 MB more (2.9 MB the text
+of libGL; 1.4 MB of the 1.8 MB of writable memory is still zero), so it
+is not part of the default desktop. xterm is built without calls into
+ncurses (`patches/xterm/0003`, 300 KB), and mallocng maps each metadata
+area alone (`musl/patches/perf/0037`, 200 KB down to 88 KB over the
+desktop). Each data segment is mapped from the start of the page that
+holds its first byte, so the bytes before it in that page are RAM too:
+a page-aligned start would save 180 KB over the desktop, 60 KB of it in
+the 15 copies of the libc data segment. At the prompt, 23.0 MB is
+available. Against `Xfbdev`, measured the
 same way, Xorg on `/dev/fb0` cost 1.2 MB, brought the desktop up 5.5 s later
 and took 12% more server CPU a touch; drawing the same one-bit shadow, it
 drew at the same cost. modesetting against that fbdev route, on one image:
@@ -431,7 +445,8 @@ sizes several buffers on the assumption that untouched zero pages cost
 nothing, which without an MMU they do not, so the port cuts them: twm's
 binding table holds three buttons (`patches/xapp_twm/0002`, 410 KB), the
 server's event lists hold ten events (`patches/xserver_xorg-server/0004`,
-460 KB) and the motion history is off (`0005`, 110 KB); the server is built
+460 KB), the motion history is off (`0005`, 110 KB) and the event queue
+starts at 16 entries and doubles when full (`0014`, 1.3 MB); the server is built
 without XRes, Xv, ScreenSaver, DPMS, DGA, XACE or DRI2. To
 find more: `ask-app.py` with `-- -D
 0x10000000 -L 0x2000000 -O ram.bin` saves all of RAM after the commands,
