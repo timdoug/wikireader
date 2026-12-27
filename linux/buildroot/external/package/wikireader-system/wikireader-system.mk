@@ -33,6 +33,8 @@ define WIKIREADER_SYSTEM_INSTALL_TARGET_CMDS
 	$(INSTALL) -D -m 0755 $(@D)/rcS $(TARGET_DIR)/etc/init.d/rcS
 	$(INSTALL) -D -m 0755 $(@D)/selftest $(TARGET_DIR)/etc/init.d/selftest
 	$(INSTALL) -D -m 0755 $(@D)/late $(TARGET_DIR)/etc/init.d/late
+	$(INSTALL) -D -m 0755 $(@D)/network \
+		$(TARGET_DIR)/etc/init.d/network
 	$(INSTALL) -D -m 0755 $(@D)/busybox-test \
 		$(TARGET_DIR)/etc/init.d/busybox-test
 	$(INSTALL) -D -m 0755 $(@D)/wr-selftest \

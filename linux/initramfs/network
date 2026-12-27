@@ -1,0 +1,11 @@
+#!/bin/sh
+# Started by rcS in the background on a board with an Ethernet MAC; the
+# loopback interface is up since rootstart. The DHCP client is in the
+# background from the start: eth0 is brought up, a lease is requested every
+# 20 s while the cable is out, and the lease is renewed through
+# /usr/share/udhcpc/default.script. The clock is set by ntpd once a server
+# answers: the board is without a battery-backed clock, and certificates
+# are checked against the date.
+exec >/dev/null 2>&1
+udhcpc -i eth0 -x hostname:wikireader
+exec ntpd -p pool.ntp.org

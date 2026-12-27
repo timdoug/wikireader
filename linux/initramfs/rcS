@@ -24,6 +24,13 @@ case " $cmdline " in
 *" wr.selftest "*) /etc/init.d/selftest ;;
 esac
 
+# The Ethernet MAC of an FPGA board. The test is a shell builtin: a boot
+# of the WikiReader runs the same programs as before. The KV260, with a
+# virtio network device, starts its own script from inittab.
+if [ -e /sys/bus/platform/drivers/ethoc/302000.ethernet/net/eth0 ]; then
+	/etc/init.d/network &
+fi
+
 if [ -c /dev/pts/ptmx ]; then
 	echo "C33 PTY: mounted devpts for userspace console"
 else
