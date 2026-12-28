@@ -449,6 +449,13 @@ without an MMU the TLS side runs in the `ssl_client` applet, which with
 `patches/busybox/0018` of the Buildroot tree reads the response after
 `wget` has shut down the request side.
 
+`CONFIG_INET_TABLE_PERTURB_ORDER` is 8: the table of counters from which
+TCP takes the source port of an outgoing connection has 256 entries,
+1 KB, where the default of 65,536 is 256 KB. The larger table makes it
+impractical for a web site to recognize one machine across networks by
+the counters that two destinations share (Klein and others, 2022): a
+protection for a roaming browser, at 255 KB of every boot here.
+
 The root image also has curl for HTTP and HTTPS, on OpenSSL with the
 certificate bundle of `ca-certificates` (certificates are verified), and
 the SSH client of Dropbear, `dbclient` or `ssh`, with `scp`. Dropbear
@@ -472,11 +479,10 @@ login takes 14 s: 3.6 s for each X25519 operation in its own code and
 needs one free block of that size.
 
 On a WikiReader the network is unused, and the cost is RAM and boot time:
-1,440 KB less available at the prompt (792 KB of kernel image, the rest
-tables allocated at boot, the 256 KB source-port perturbation table of TCP
-the largest; IPv6 is 356 KB of the total), and the prompt 0.76 s later in
-wremu, 0.3 s of it in the kernel and the rest Grifo loading the larger
-image. `make -C linux net-test` boots with the MAC of wremu
+1,190 KB less available at the prompt (792 KB of kernel image, the rest
+tables allocated at boot; IPv6 is 356 KB of the total), and the prompt
+0.76 s later in wremu, 0.3 s of it in the kernel and the rest Grifo loading
+the larger image. `make -C linux net-test` boots with the MAC of wremu
 (`WREMU_ETHERNET=1`) and checks the lease, a ping, `wget` of a 1 MiB file
 (2.2 Mbit/s) and of a page over TLS (14 s, nearly all of it CPU time in
 `ssl_client` for the handshake). curl fetches a page over TLS in 5.5 s
