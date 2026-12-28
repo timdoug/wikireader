@@ -100,7 +100,7 @@ on the device and in the emulator.
   `startx` starts X11 (Xorg on DRM, twm, a Unicode xterm and xeyes),
   which you control by touch. Suspend works, and a touch wakes the device. On
   the device, the shell prompt appears 4.76 s after the kernel starts. C++ works,
-  with exceptions and threads. 1,179 of LTP's POSIX tests pass. A Wayland
+  with exceptions and threads. 1,178 of LTP's POSIX tests pass. A Wayland
   session (cage and foot) also builds, but it is switched off because X is
   much cheaper on this CPU.
 - `nuttx`: Apache NuttX. You get NSH with 139 Toybox commands (`awk grep sed

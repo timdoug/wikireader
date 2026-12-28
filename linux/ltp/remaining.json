@@ -1,5 +1,5 @@
 {
- "revision": "f4654eeac26790a82ec40a636a62cd5d177961b7",
+ "revision": "2279d708c817db657611a30c427c7d06c4360049",
  "scope": "Every non-PASS case of the 1294 built, on musl; categories explain results and do not alter them.",
  "combined_observations": "linux/artifacts/ltp-sweep/results.json",
  "not_built": {
@@ -7,8 +7,8 @@
   "BUILD_ERROR": 11
  },
  "counts": {
-  "PASS": 1179,
-  "FAIL": 32,
+  "PASS": 1178,
+  "FAIL": 33,
   "UNRESOLVED": 29,
   "UNTESTED": 24,
   "UNSUPPORTED": 24,
@@ -16,10 +16,10 @@
   "TIMEOUT": 3
  },
  "classifications": {
-  "musl-design": 61,
-  "test-assumption": 15,
+  "musl-design": 62,
+  "test-assumption": 16,
   "test-placeholder": 4,
-  "nommu": 10,
+  "nommu": 9,
   "permission-test-inapplicable": 1,
   "undefined-operation": 3,
   "optional-feature": 21
@@ -221,21 +221,14 @@
    "observed_status": "FAIL",
    "classification": "nommu",
    "reason": "a shared mapping past end of file and SIGBUS on it need an MMU",
-   "source_sha256": "aed147fb44205378f304ee2da6b4b8d99dd14e2d387beee8e4bf33c338326137"
+   "source_sha256": "de404da493e82aed7fc02a14008d9be3db4986242521c0843bbc5edb0bc871f0"
   },
   {
    "name": "mmap/11-3",
    "observed_status": "FAIL",
    "classification": "nommu",
    "reason": "a shared mapping past end of file and SIGBUS on it need an MMU",
-   "source_sha256": "ad37dc359d95334b6cd2580399fd8c4cde19327ace9432eaaf1723164df8beb3"
-  },
-  {
-   "name": "mmap/27-1",
-   "observed_status": "FAIL",
-   "classification": "nommu",
-   "reason": "MAP_FIXED fails with EINVAL without an MMU; the test excuses only ENOTSUP",
-   "source_sha256": "8a536b6494a6711afd35ff444725f886a38ae1042067daa991de1770c69e1743"
+   "source_sha256": "8443d105034490614c0c4f8a76cadb1a9678c7ea074b17e4df2e296216860793"
   },
   {
    "name": "mmap/3-1",
@@ -810,6 +803,20 @@
    "classification": "musl-design",
    "reason": "_POSIX_PRIORITY_SCHEDULING is not defined, since process scheduling returns ENOSYS",
    "source_sha256": "99a73a5cb148eb9c59ecc7fb3ead19ba514e05ef57b39ba5c1b03d7845d4db17"
+  },
+  {
+   "name": "sem_unlink/4-1",
+   "observed_status": "FAIL",
+   "classification": "test-assumption",
+   "reason": "the semaphore name is never initialized; musl rejects the stack contents as a name",
+   "source_sha256": "6e590882c4f6c1cafe43e1cc705be3ef2eadefd6d84fa1637ec9f62d6c457e89"
+  },
+  {
+   "name": "sem_unlink/5-1",
+   "observed_status": "FAIL",
+   "classification": "musl-design",
+   "reason": "a name longer than NAME_MAX is refused when created, not only at unlink",
+   "source_sha256": "9b69a74c3c63ff0195866e4b494d03286e0fac504557cea69afc92e4ae8c9dc2"
   },
   {
    "name": "shm_open/39-2",

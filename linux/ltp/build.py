@@ -11,7 +11,7 @@ import shutil
 import subprocess
 
 
-REVISION = "f4654eeac26790a82ec40a636a62cd5d177961b7"
+REVISION = "2279d708c817db657611a30c427c7d06c4360049"
 ROOT = Path(__file__).resolve().parents[2]
 
 

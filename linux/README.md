@@ -1852,8 +1852,8 @@ kernel, and root filesystem. `make -C linux ltp-port-test` runs the local
 regressions for bugs found during the sweep.
 
 The sweep builds 1,294 of 1,569 candidates: 264 call `fork`, which cannot
-work without an MMU, and 11 need optional features musl lacks. 1,179 pass;
-each of the other 115 has its reason in
+work without an MMU, and 11 need optional features musl lacks. 1,178 pass;
+each of the other 116 has its reason in
 [ltp/remaining.json](ltp/remaining.json). The sweep has found signal-mask
 marshalling, time64 timer-output, clock capability, large-frame compiler,
 `vfork` error-path, `shm_unlink` and musl `aio_cancel` bugs, all fixed.
@@ -1880,13 +1880,13 @@ cause. GCC counts are results, several to a test:
 
 | Cause | Where |
 | --- | --- |
-| No MMU: no `fork`, no page faults to report, no large contiguous blocks, no guard pages | 14 libc-test programs and 264 LTP cases built around `fork`, and GCC's `time-profiler-2`; 10 libc-test and 10 LTP memory and fault cases; libffi's over-read check; expat's 49 checks that allocate 3-7 MB in one piece; libdrm's `drmsl`, a skip-list benchmark with a 4 MB array on its stack; pixman's `cover-test`, `fence-image-self-test` and `neg-stride-test`, which check accesses with guard pages; 2 libstdc++ tests whose allocations end in `bad_alloc` |
+| No MMU: no `fork`, no page faults to report, no large contiguous blocks, no guard pages | 14 libc-test programs and 264 LTP cases built around `fork`, and GCC's `time-profiler-2`; 10 libc-test and 9 LTP memory and fault cases; libffi's over-read check; expat's 49 checks that allocate 3-7 MB in one piece; libdrm's `drmsl`, a skip-list benchmark with a 4 MB array on its stack; pixman's `cover-test`, `fence-image-self-test` and `neg-stride-test`, which check accesses with guard pages; 2 libstdc++ tests whose allocations end in `bad_alloc` |
 | FDPIC | 13 GCC results: an absolute address in text from top-level `asm` (9), the address of a nested function (4) |
-| musl's deliberate behaviour, the same on every architecture | 61 LTP cases (25 of them process scheduling, which returns `ENOSYS`); `strptime`, `REG_STARTEND` and `fnmatch` cases; 502 GCC results that depend on C23 and C2y names from the C library's headers (`FLT32_*`, `nullptr_t`, `ULLONG_WIDTH`, `CR_DECIMAL_DIG`), GCC's own `<float.h>`, `O_ACCMODE` without `O_PATH`, or `-fshort-wchar` to change `wchar_t`; 36 g++ and 2 libstdc++ results that depend on `NULL` being GCC's `__null` (musl defines it as `nullptr`) or a global `nullptr_t` |
+| musl's deliberate behaviour, the same on every architecture | 62 LTP cases (25 of them process scheduling, which returns `ENOSYS`); `strptime`, `REG_STARTEND` and `fnmatch` cases; 502 GCC results that depend on C23 and C2y names from the C library's headers (`FLT32_*`, `nullptr_t`, `ULLONG_WIDTH`, `CR_DECIMAL_DIG`), GCC's own `<float.h>`, `O_ACCMODE` without `O_PATH`, or `-fshort-wchar` to change `wchar_t`; 36 g++ and 2 libstdc++ results that depend on `NULL` being GCC's `__null` (musl defines it as `nullptr`) or a global `nullptr_t` |
 | Optional POSIX features this system does not provide | 21 LTP cases: sporadic server, priority ceilings, priority-ordered read-write locks, process-contention scope |
 | Configuration choices | Hush's leak-check builtin left out (9 Hush); Hush as `/bin/sh` (`wordexp` subtests); `long double` is `double` (5 libc-test math) |
 | Upstream bugs | musl regex back-references (4 libc-test), BusyBox's own known `sed` and `cpio` bugs (4), 3 Hush bugs that glibc builds fail too |
-| The tests themselves | 15 LTP assumptions POSIX leaves open, chiefly a page-sized `PTHREAD_STACK_MIN`; 4 placeholders; 3 undefined operations; 1 absent permission precondition; GCC's `inline5.c`, whose scan pattern does not match with a `;` comment character (xfailed on hppa for that reason); g++'s `pr120098.C` at `-O0`, whose loop bound is an uninitialized member; libstdc++'s `chi2_q_bit_flip_set`, whose hash distribution over the 30,000 samples a simulator gets measures 336.2 with musl's `rand()` sequence against a limit of 330 (2,917.8 against 3,300 over the full 300,000) |
+| The tests themselves | 16 LTP assumptions POSIX leaves open, chiefly a page-sized `PTHREAD_STACK_MIN`; 4 placeholders; 3 undefined operations; 1 absent permission precondition; GCC's `inline5.c`, whose scan pattern does not match with a `;` comment character (xfailed on hppa for that reason); g++'s `pr120098.C` at `-O0`, whose loop bound is an uninitialized member; libstdc++'s `chi2_q_bit_flip_set`, whose hash distribution over the 30,000 samples a simulator gets measures 336.2 with musl's `rand()` sequence against a limit of 330 (2,917.8 against 3,300 over the full 300,000) |
 | This machine's limits | 7 pixman tests (`pixel`, `alphamap`, `gradient-crash`, `filter-reduction`, `stress`, `composite`, and `glyph` over 5,000 iterations) take more than 20 guest minutes, about three quarters of it in software floating point (`pixel-test`, profiled); `gcc.dg/lto/pr122515` links two 160 MB arrays, past the 64 MB the data-area displacement reaches; 8 GCC and 11 libstdc++ tests run past the 240-guest-second deadline |
 
 GCC's execute torture, binutils, the LTP port regressions, zlib, fontconfig,
