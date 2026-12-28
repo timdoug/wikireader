@@ -92,14 +92,20 @@ struct WebPIDecoder {
 
   MemBuffer mem;         // input memory buffer.
   WebPDecBuffer output;  // output buffer (when no external one is supplied,
-                         // or if the external one has slow-memory)
-  WebPDecBuffer* final_output;  // Slow-memory output to copy to eventually.
+                         // if the external one has slow-memory, or as a
+                         // flipped view of external_output when options->flip
+                         // is set)
+  WebPDecBuffer* final_output;     // Slow-memory output to copy to eventually.
+  WebPDecBuffer* external_output;  // Caller's unflipped external output buffer
+                                   // when idec->output holds a flipped view.
   size_t chunk_size;        // Compressed VP8/VP8L size extracted from Header
                             // (or CHUNK_SIZE_UNKNOWN for raw bitstreams).
   size_t chunk_bytes_left;  // Unreceived bytes remaining in the VP8/VP8L chunk
                             // (0 if chunk_size == CHUNK_SIZE_UNKNOWN).
 
-  int last_mb_y;  // last row reached for intra-mode decoding
+  int last_mb_y;                // last row reached for intra-mode decoding
+  size_t vp8l_header_min_size;  // next size at which to retry VP8L header
+  int output_flipped;  // true if params.output was flipped for decoding
 
   InputPositions positions;  // see SaveInputPositions()
 };
@@ -379,24 +385,87 @@ WEBP_NODISCARD static int CheckMemBufferMode(MemBuffer* const mem,
   return 1;
 }
 
+static VP8StatusCode RestoreFlippedOutput(WebPIDecoder* const idec) {
+  if (idec->output_flipped) {
+    idec->output_flipped = 0;
+    if (idec->external_output != NULL) {
+      idec->params.output = idec->external_output;
+      idec->external_output = NULL;
+      return VP8_STATUS_OK;
+    }
+    return WebPFlipBuffer(idec->params.output);
+  }
+  return VP8_STATUS_OK;
+}
+
 static VP8StatusCode IDecError(WebPIDecoder* const idec, VP8StatusCode error) {
   if (idec->state == STATE_VP8_DATA) {
     // Synchronize the thread, clean-up and check for errors.
     (void)VP8ExitCritical((VP8Decoder*)idec->dec, &idec->io);
   }
+  (void)RestoreFlippedOutput(idec);
   idec->state = STATE_ERROR;
   return error;
 }
 
+// Allocates/validates the output buffer for decoding. When options->flip is
+// set on a caller-provided external WebPDecBuffer (outside the slow-memory
+// path), keep the caller's descriptor unflipped and decode through a flipped
+// view in idec->output so mid-stream pointer, stride, and size replacements
+// are never inverted on restoration.
+static VP8StatusCode AllocateOutputBuffer(WebPIDecoder* const idec) {
+  const VP8Io* const io = &idec->io;
+  const WebPDecParams* const params = &idec->params;
+  WebPDecBuffer* const output = params->output;
+  const int flip = (params->options != NULL && params->options->flip);
+
+  if (flip && idec->final_output == NULL && output != &idec->output &&
+      output->is_external_memory > 0) {
+    WebPDecoderOptions unflipped_options = *params->options;
+    VP8StatusCode status;
+    unflipped_options.flip = 0;
+    status = WebPAllocateDecBuffer(io->width, io->height, &unflipped_options,
+                                   output);
+    if (status != VP8_STATUS_OK) return status;
+    WebPCopyDecBuffer(output, &idec->output);
+    idec->output.is_external_memory = output->is_external_memory;
+    idec->output.private_memory = NULL;
+    status = WebPFlipBuffer(&idec->output);
+    if (status != VP8_STATUS_OK) return status;
+    idec->external_output = output;
+    idec->params.output = &idec->output;
+    idec->output_flipped = 1;
+  } else {
+    const VP8StatusCode status =
+        WebPAllocateDecBuffer(io->width, io->height, params->options, output);
+    if (status != VP8_STATUS_OK) return status;
+    idec->output_flipped = flip;
+  }
+  return VP8_STATUS_OK;
+}
+
+// Re-synchronizes idec->output from a caller-provided external WebPDecBuffer
+// when decoding with options->flip, validating and flipping any replacement
+// plane pointers, strides, or sizes supplied between incremental calls.
+static VP8StatusCode SyncExternalOutput(WebPIDecoder* const idec) {
+  if (idec->external_output != NULL) {
+    WebPDecBuffer updated = idec->output;
+    VP8StatusCode status;
+    updated.u = idec->external_output->u;
+    status = WebPFlipBuffer(&updated);
+    if (status != VP8_STATUS_OK) {
+      return IDecError(idec, status);
+    }
+    idec->output = updated;
+  }
+  return VP8_STATUS_OK;
+}
+
 // To be called last.
 WEBP_NODISCARD static VP8StatusCode FinishDecoding(WebPIDecoder* const idec) {
-  const WebPDecoderOptions* const options = idec->params.options;
   WebPDecBuffer* const output = idec->params.output;
-
-  if (options != NULL && options->flip) {
-    const VP8StatusCode status = WebPFlipBuffer(output);
-    if (status != VP8_STATUS_OK) return IDecError(idec, status);
-  }
+  const VP8StatusCode flip_status = RestoreFlippedOutput(idec);
+  if (flip_status != VP8_STATUS_OK) return IDecError(idec, flip_status);
   if (idec->final_output != NULL) {
     const VP8StatusCode status = WebPCopyDecBufferPixels(
         output, idec->final_output);  // do the slow-copy
@@ -553,7 +622,6 @@ static VP8StatusCode DecodePartition0(WebPIDecoder* const idec) {
   VP8Decoder* const dec = (VP8Decoder*)idec->dec;
   VP8Io* const io = &idec->io;
   const WebPDecParams* const params = &idec->params;
-  WebPDecBuffer* const output = params->output;
 
   // Wait till we have enough data for the whole partition #0
   if (MemDataSize(&idec->mem) < idec->mem.part0_size) {
@@ -574,8 +642,7 @@ static VP8StatusCode DecodePartition0(WebPIDecoder* const idec) {
   }
 
   // Allocate/Verify output buffer now
-  dec->status =
-      WebPAllocateDecBuffer(io->width, io->height, params->options, output);
+  dec->status = AllocateOutputBuffer(idec);
   if (dec->status != VP8_STATUS_OK) {
     return IDecError(idec, dec->status);
   }
@@ -687,8 +754,6 @@ static VP8StatusCode ErrorStatusLossless(WebPIDecoder* const idec,
 static VP8StatusCode DecodeVP8LHeader(WebPIDecoder* const idec) {
   VP8Io* const io = &idec->io;
   VP8LDecoder* const dec = (VP8LDecoder*)idec->dec;
-  const WebPDecParams* const params = &idec->params;
-  WebPDecBuffer* const output = params->output;
   size_t curr_size = MemDataSize(&idec->mem);
   assert(idec->is_lossless);
 
@@ -698,16 +763,42 @@ static VP8StatusCode DecodeVP8LHeader(WebPIDecoder* const idec) {
     dec->status = VP8_STATUS_SUSPENDED;
     return ErrorStatusLossless(idec, dec->status);
   }
+  // A failed header attempt is retried from scratch, so retrying after every
+  // small append makes the total work quadratic in the header size (a
+  // meta-Huffman header can be most of the file). Wait until the next retry
+  // threshold is reached; no pixel output is possible before the header
+  // completes.
+  if (HasMoreData(idec) && curr_size < idec->vp8l_header_min_size) {
+    dec->status = VP8_STATUS_SUSPENDED;
+    return ErrorStatusLossless(idec, dec->status);
+  }
 
   if (!VP8LDecodeHeader(dec, io)) {
     if (dec->status == VP8_STATUS_BITSTREAM_ERROR && HasMoreData(idec)) {
+      if (idec->chunk_size != CHUNK_SIZE_UNKNOWN) {
+        // Back off geometrically (1.5x) until the full chunk arrives.
+        const size_t remaining =
+            (idec->chunk_size > curr_size) ? (idec->chunk_size - curr_size) : 0;
+        const size_t growth = (curr_size >> 1) + 1;
+        size_t next_min_size =
+            (growth >= remaining) ? idec->chunk_size : (curr_size + growth);
+        if (dec->min_header_size > next_min_size) {
+          next_min_size = (dec->min_header_size < idec->chunk_size)
+                              ? dec->min_header_size
+                              : idec->chunk_size;
+        }
+        idec->vp8l_header_min_size = next_min_size;
+      } else if (dec->min_header_size > idec->vp8l_header_min_size) {
+        // For raw streams with unknown chunk size, only skip up to a provably
+        // sound lower bound so we never stall waiting for bytes past EOF.
+        idec->vp8l_header_min_size = dec->min_header_size;
+      }
       dec->status = VP8_STATUS_SUSPENDED;
     }
     return ErrorStatusLossless(idec, dec->status);
   }
   // Allocate/verify output buffer now.
-  dec->status =
-      WebPAllocateDecBuffer(io->width, io->height, params->options, output);
+  dec->status = AllocateOutputBuffer(idec);
   if (dec->status != VP8_STATUS_OK) {
     return IDecError(idec, dec->status);
   }
@@ -740,6 +831,10 @@ static VP8StatusCode IDecode(WebPIDecoder* idec) {
   } else {
     if (idec->dec == NULL) {
       return VP8_STATUS_SUSPENDED;  // can't continue if we have no decoder.
+    }
+    {
+      const VP8StatusCode sync_status = SyncExternalOutput(idec);
+      if (sync_status != VP8_STATUS_OK) return sync_status;
     }
   }
   if (idec->state == STATE_VP8_HEADER) {
@@ -851,6 +946,7 @@ void WebPIDelete(WebPIDecoder* idec) {
       VP8LDelete((VP8LDecoder*)idec->dec);
     }
   }
+  (void)RestoreFlippedOutput(idec);
   ClearMemBuffer(&idec->mem);
   WebPFreeDecBuffer(&idec->output);
   WebPSafeFree(idec);

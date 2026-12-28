@@ -200,15 +200,16 @@ static WEBP_INLINE int PlaneCodeToDistance(int xsize, int plane_code) {
 // Decodes the next Huffman code from bit-stream using local scalar 'val' and
 // '*bit_pos' so the compiler keeps them in CPU registers across *src++ stores.
 static WEBP_ALWAYS_INLINE int ReadSymbolFast(const HuffmanCode* table,
-                                             vp8l_val_t val,
+                                             uint32_t mask, vp8l_val_t val,
                                              int* const bit_pos) {
   int nbits;
   int sym;
   const uint32_t prefetched = VP8LPrefetchBitsFast(val, *bit_pos);
-  table += prefetched & HUFFMAN_TABLE_MASK;
+  table += prefetched & mask;
   nbits = table->bits;
   sym = table->value;
   if (nbits > HUFFMAN_TABLE_BITS) {
+    assert(mask == HUFFMAN_TABLE_MASK);
     *bit_pos += HUFFMAN_TABLE_BITS;
     table += sym + ((prefetched >> HUFFMAN_TABLE_BITS) &
                     ((1 << (nbits - HUFFMAN_TABLE_BITS)) - 1));
@@ -222,8 +223,9 @@ static WEBP_ALWAYS_INLINE int ReadSymbolFast(const HuffmanCode* table,
 // VP8LFillBitWindow(br) needs to be called at minimum every second call
 // to ReadSymbol, in order to pre-fetch enough bits.
 static WEBP_ALWAYS_INLINE int ReadSymbol(
-    const HuffmanCode* table, VP8LBitReader* WEBP_RESTRICT const br) {
-  return ReadSymbolFast(table, br->val, &br->bit_pos);
+    const HuffmanCode* table, uint32_t mask,
+    VP8LBitReader* WEBP_RESTRICT const br) {
+  return ReadSymbolFast(table, mask, br->val, &br->bit_pos);
 }
 
 // Reads packed symbols depending on GREEN channel for as long as literals are
@@ -287,7 +289,8 @@ static int BuildPackedTable(HTreeGroup* const htree_group,
   for (code = 0; code < HUFFMAN_PACKED_TABLE_SIZE; ++code) {
     uint32_t bits = code;
     HuffmanCode32* const huff = &htree_group->packed_table[bits];
-    HuffmanCode hcode = htree_group->htrees[GREEN][bits];
+    HuffmanCode hcode =
+        htree_group->htrees[GREEN][bits & htree_group->htree_masks[GREEN]];
     if (hcode.value >= NUM_LITERAL_CODES) {
       huff->bits = hcode.bits + BITS_SPECIAL_MARKER;
       huff->value = hcode.value;
@@ -295,9 +298,15 @@ static int BuildPackedTable(HTreeGroup* const htree_group,
       huff->bits = 0;
       huff->value = 0;
       bits >>= AccumulateHCode(hcode, 8, huff);
-      bits >>= AccumulateHCode(htree_group->htrees[RED][bits], 16, huff);
-      bits >>= AccumulateHCode(htree_group->htrees[BLUE][bits], 0, huff);
-      bits >>= AccumulateHCode(htree_group->htrees[ALPHA][bits], 24, huff);
+      bits >>= AccumulateHCode(
+          htree_group->htrees[RED][bits & htree_group->htree_masks[RED]], 16,
+          huff);
+      bits >>= AccumulateHCode(
+          htree_group->htrees[BLUE][bits & htree_group->htree_masks[BLUE]], 0,
+          huff);
+      bits >>= AccumulateHCode(
+          htree_group->htrees[ALPHA][bits & htree_group->htree_masks[ALPHA]],
+          24, huff);
       (void)bits;
     }
   }
@@ -305,8 +314,10 @@ static int BuildPackedTable(HTreeGroup* const htree_group,
 }
 
 WEBP_NODISCARD static int ReadHuffmanCodeLengths(
-    VP8LDecoder* const dec, const int* const code_length_code_lengths,
-    int num_symbols, int* const code_lengths) {
+    VP8LDecoder* const dec,
+    const int* const WEBP_COUNTED_BY(NUM_CODE_LENGTH_CODES)
+        code_length_code_lengths,
+    int num_symbols, int* const WEBP_COUNTED_BY(num_symbols) code_lengths) {
   int ok = 0;
   VP8StatusCode status = VP8_STATUS_BITSTREAM_ERROR;
   VP8LBitReader* const br = &dec->br;
@@ -315,17 +326,13 @@ WEBP_NODISCARD static int ReadHuffmanCodeLengths(
   int max_symbol;
   int prev_code_len = DEFAULT_CODE_LENGTH;
   HuffmanTables tables;
-  const int* WEBP_BIDI_INDEXABLE const bounded_code_lengths =
-      WEBP_UNSAFE_FORGE_BIDI_INDEXABLE(
-          const int*, code_length_code_lengths,
-          NUM_CODE_LENGTH_CODES * sizeof(*code_length_code_lengths));
 
   if (!VP8LHuffmanTablesAllocate(1 << LENGTHS_TABLE_BITS, &tables)) {
     status = VP8_STATUS_OUT_OF_MEMORY;
     goto End;
   }
   size = VP8LBuildHuffmanTable(&tables, LENGTHS_TABLE_BITS,
-                               bounded_code_lengths, NUM_CODE_LENGTH_CODES);
+                               code_length_code_lengths, NUM_CODE_LENGTH_CODES);
   if (size < 0) status = VP8_STATUS_OUT_OF_MEMORY;
   if (size <= 0) goto End;
 
@@ -376,17 +383,25 @@ End:
 }
 
 // 'code_lengths' is pre-allocated temporary buffer, used for creating Huffman
-// tree.
-WEBP_NODISCARD static int ReadHuffmanCode(int alphabet_size,
-                                          VP8LDecoder* const dec,
-                                          int* const code_lengths,
-                                          HuffmanTables* const table) {
+// tree. It holds 'code_lengths_size' elements, which must be at least
+// 'alphabet_size' and at least NUM_LITERAL_CODES (simple codes can store a
+// symbol up to 255 even for a smaller alphabet).
+// When 'compact' is non-zero, shallow trees use a smaller root table of
+// '1 << root_bits' entries instead of '1 << HUFFMAN_TABLE_BITS'.
+WEBP_NODISCARD static int ReadHuffmanCode(
+    int alphabet_size, VP8LDecoder* const dec,
+    int* const WEBP_COUNTED_BY(code_lengths_size) code_lengths,
+    int code_lengths_size, int compact, HuffmanTables* const table,
+    int* const local_max_bits_out, uint8_t* const mask_out) {
   int ok = 0;
   int size = 0;
   VP8LBitReader* const br = &dec->br;
   const int simple_code = VP8LReadBits(br, 1);
 
-  WEBP_UNSAFE_MEMSET(code_lengths, 0, alphabet_size * sizeof(*code_lengths));
+  assert(alphabet_size <= code_lengths_size);
+  assert(code_lengths_size >= NUM_LITERAL_CODES);
+  (void)code_lengths_size;  // Only used by asserts and -fbounds-safety.
+  memset(code_lengths, 0, alphabet_size * sizeof(*code_lengths));
 
   if (simple_code) {  // Read symbols, codes & code lengths directly.
     const int num_symbols = VP8LReadBits(br, 1) + 1;
@@ -416,11 +431,28 @@ WEBP_NODISCARD static int ReadHuffmanCode(int alphabet_size,
 
   ok = ok && !br->eos;
   if (ok) {
-    const int* WEBP_BIDI_INDEXABLE const bounded_code_lengths =
-        WEBP_UNSAFE_FORGE_BIDI_INDEXABLE(const int*, code_lengths,
-                                         alphabet_size * sizeof(int));
-    size = VP8LBuildHuffmanTable(table, HUFFMAN_TABLE_BITS,
-                                 bounded_code_lengths, alphabet_size);
+    int local_max_bits = 0;
+    int num_nonzero = 0;
+    int root_bits = HUFFMAN_TABLE_BITS;
+    int k;
+    for (k = 0; k < alphabet_size; ++k) {
+      if (code_lengths[k] > 0) {
+        ++num_nonzero;
+        if (code_lengths[k] > local_max_bits) {
+          local_max_bits = code_lengths[k];
+        }
+      }
+    }
+    if (local_max_bits_out != NULL) *local_max_bits_out = local_max_bits;
+    if (compact) {
+      if (num_nonzero <= 1) {
+        root_bits = 1;
+      } else if (local_max_bits < HUFFMAN_TABLE_BITS) {
+        root_bits = local_max_bits;
+      }
+    }
+    if (mask_out != NULL) *mask_out = (uint8_t)((1 << root_bits) - 1);
+    size = VP8LBuildHuffmanTable(table, root_bits, code_lengths, alphabet_size);
   }
   if (!ok || size <= 0) {
     return VP8LSetError(dec, (size < 0) ? VP8_STATUS_OUT_OF_MEMORY
@@ -440,7 +472,7 @@ WEBP_NODISCARD static int ReadHuffmanCodes(VP8LDecoder* const dec, int xsize,
   HuffmanTables* huffman_tables = &hdr->huffman_tables;
   int num_htree_groups = 1;
   int num_htree_groups_max = 1;
-  int* mapping = NULL;
+  int* WEBP_BIDI_INDEXABLE mapping = NULL;
   int ok = 0;
 
   // Check the table has been 0 initialized (through InitMetadata).
@@ -484,8 +516,7 @@ WEBP_NODISCARD static int ReadHuffmanCodes(VP8LDecoder* const dec, int xsize,
       }
       // -1 means a value is unmapped, and therefore unused in the Huffman
       // image.
-      WEBP_UNSAFE_MEMSET(mapping, 0xff,
-                         num_htree_groups_max * sizeof(*mapping));
+      memset(mapping, 0xff, num_htree_groups_max * sizeof(*mapping));
       for (num_htree_groups = 0, i = 0; i < huffman_pixs; ++i) {
         // Get the current mapping for the group and remap the Huffman image.
         int* const mapped_group = &mapping[huffman_image[i]];
@@ -526,16 +557,38 @@ Error:
   return ok;
 }
 
-int ReadHuffmanCodesHelper(int color_cache_bits, int num_htree_groups,
-                           int num_htree_groups_max, const int* const mapping,
-                           VP8LDecoder* const dec,
-                           HuffmanTables* const huffman_tables,
-                           HTreeGroup** const htree_groups) {
+// Records a sound lower bound on the VP8L chunk size needed to finish reading
+// 'remaining_groups' Huffman groups (at least 20 bits per group).
+static void UpdateMinHeaderSize(VP8LDecoder* const dec, int remaining_groups) {
+  if (remaining_groups > 0) {
+    const uint64_t consumed_bytes =
+        (dec->br.pos > sizeof(dec->br.val))
+            ? (uint64_t)(dec->br.pos - sizeof(dec->br.val))
+            : 0;
+    const uint64_t needed =
+        consumed_bytes + ((uint64_t)remaining_groups * 20 + 7) / 8;
+    if (CheckSizeOverflow(needed) && (size_t)needed > dec->min_header_size) {
+      dec->min_header_size = (size_t)needed;
+    }
+  }
+}
+
+// Number of used Huffman groups above which shallow trees use compact root
+// tables sized to their max code length instead of 256 entries. The encoder
+// normally stays well below this.
+#define COMPACT_HTREE_GROUPS_THRESHOLD 200
+
+int ReadHuffmanCodesHelper(
+    int color_cache_bits, int num_htree_groups, int num_htree_groups_max,
+    const int* const WEBP_COUNTED_BY_OR_NULL(num_htree_groups_max) mapping,
+    VP8LDecoder* const dec, HuffmanTables* const huffman_tables,
+    HTreeGroup** const htree_groups) {
   int i, j, ok = 0;
   const int max_alphabet_size =
       kAlphabetSize[0] + ((color_cache_bits > 0) ? 1 << color_cache_bits : 0);
   const int table_size = kTableSize[color_cache_bits];
-  int* code_lengths = NULL;
+  const int use_compact = (num_htree_groups > COMPACT_HTREE_GROUPS_THRESHOLD);
+  int* WEBP_BIDI_INDEXABLE code_lengths = NULL;
   int total_huffman_table_size;
 
   *htree_groups = NULL;
@@ -548,6 +601,7 @@ int ReadHuffmanCodesHelper(int color_cache_bits, int num_htree_groups,
   // bitstream (20 bits per group).
   if ((uint64_t)(dec->br.len - dec->br.pos) * 8 + VP8L_LBITS <
       (uint64_t)num_htree_groups_max * 20) {
+    UpdateMinHeaderSize(dec, num_htree_groups_max);
     VP8LSetError(dec, VP8_STATUS_BITSTREAM_ERROR);
     goto Error;
   }
@@ -581,7 +635,12 @@ int ReadHuffmanCodesHelper(int color_cache_bits, int num_htree_groups,
           alphabet_size += (1 << color_cache_bits);
         }
         // Passing in NULL so that nothing gets filled.
-        if (!ReadHuffmanCode(alphabet_size, dec, code_lengths, NULL)) {
+        if (!ReadHuffmanCode(alphabet_size, dec, code_lengths,
+                             max_alphabet_size, /*compact=*/0, /*table=*/NULL,
+                             /*local_max_bits_out=*/NULL, /*mask_out=*/NULL)) {
+          if (dec->br.eos) {
+            UpdateMinHeaderSize(dec, num_htree_groups_max - i - 1);
+          }
           goto Error;
         }
       }
@@ -595,13 +654,18 @@ int ReadHuffmanCodesHelper(int color_cache_bits, int num_htree_groups,
       int max_bits = 0;
       for (j = 0; j < HUFFMAN_CODES_PER_META_CODE; ++j) {
         int alphabet_size = kAlphabetSize[j];
+        int local_max_bits = 0;
         if (j == 0 && color_cache_bits > 0) {
           alphabet_size += (1 << color_cache_bits);
         }
-        size =
-            ReadHuffmanCode(alphabet_size, dec, code_lengths, huffman_tables);
+        size = ReadHuffmanCode(alphabet_size, dec, code_lengths,
+                               max_alphabet_size, use_compact, huffman_tables,
+                               &local_max_bits, &htree_group->htree_masks[j]);
         htrees[j] = huffman_tables->curr_segment->curr_table;
         if (size == 0) {
+          if (dec->br.eos) {
+            UpdateMinHeaderSize(dec, num_htree_groups_max - i - 1);
+          }
           goto Error;
         }
         if (is_trivial_literal && kLiteralMap[j] == 1) {
@@ -610,19 +674,12 @@ int ReadHuffmanCodesHelper(int color_cache_bits, int num_htree_groups,
         total_size += htrees[j]->bits;
         huffman_tables->curr_segment->curr_table += size;
         if (j <= ALPHA) {
-          int local_max_bits = code_lengths[0];
-          int k;
-          for (k = 1; k < alphabet_size; ++k) {
-            if (code_lengths[k] > local_max_bits) {
-              local_max_bits = code_lengths[k];
-            }
-          }
           max_bits += local_max_bits;
         }
       }
-      htree_group->is_trivial_literal = is_trivial_literal;
+      htree_group->is_trivial_literal = (uint8_t)is_trivial_literal;
       htree_group->is_trivial_code = 0;
-      htree_group->is_trivial_alpha = (htrees[ALPHA][0].bits == 0);
+      htree_group->is_trivial_alpha = (uint8_t)(htrees[ALPHA][0].bits == 0);
       htree_group->literal_arb = 0;
       if (is_trivial_literal) {
         const int red = htrees[RED][0].value;
@@ -1098,11 +1155,14 @@ static int Is8bOptimizable(const VP8LMetadata* const hdr) {
 }
 
 static void AlphaApplyFilter(ALPHDecoder* const alph_dec, int first_row,
-                             int last_row, uint8_t* out, int stride) {
+                             int last_row, uint8_t* WEBP_BIDI_INDEXABLE out,
+                             int stride) {
   if (alph_dec->filter != WEBP_FILTER_NONE) {
     int y;
-    const uint8_t* prev_line = alph_dec->prev_line;
+    const uint8_t* WEBP_BIDI_INDEXABLE prev_line = alph_dec->prev_line;
     assert(WebPUnfilters[alph_dec->filter] != NULL);
+    // 'out' was checked by the caller before the rows were written.
+    if (prev_line != NULL) ALPHCheckBufferBounds(prev_line, stride);
     for (y = first_row; y < last_row; ++y) {
       WebPUnfilters[alph_dec->filter](prev_line, out, out, stride);
       prev_line = out;
@@ -1124,13 +1184,14 @@ static void ExtractPalettedAlphaRows(VP8LDecoder* const dec, int last_row) {
   if (last_row > first_row) {
     // Special method for paletted alpha data. We only process the cropped area.
     const int width = dec->io->width;
-    uint8_t* const out =
+    uint8_t* WEBP_BIDI_INDEXABLE const out =
         alph_dec->output + GetAlphaWindowRowOffset(alph_dec, first_row);
     const uint8_t* const in =
         (uint8_t*)dec->pixels + GetWindowRowOffset(dec, first_row);
     VP8LTransform* const transform = &dec->transforms[0];
     assert(dec->next_transform == 1);
     assert(transform->type == COLOR_INDEXING_TRANSFORM);
+    ALPHCheckBufferBounds(out, (size_t)(last_row - first_row) * width);
     VP8LColorIndexInverseTransformAlpha(transform, first_row, last_row, in,
                                         out);
     AlphaApplyFilter(alph_dec, first_row, last_row, out, width);
@@ -1410,10 +1471,12 @@ WEBP_NODISCARD static int DecodeAlphaData(VP8LDecoder* const dec,
     const uint8_t* const block_end = (mask == ~0 && window_limit == 0)
                                          ? data + src_last_offset
                                          : src + block_size;
+    const uint32_t green_mask = htree_group->htree_masks[GREEN];
+    const uint32_t dist_mask = htree_group->htree_masks[DIST];
     for (; !br->eos && src < block_end;) {
       int code;
       VP8LFillBitWindow(br);
-      code = ReadSymbol(htree_group->htrees[GREEN], br);
+      code = ReadSymbol(htree_group->htrees[GREEN], green_mask, br);
       if (code < NUM_LITERAL_CODES) {  // Literal
         *src = code;
         ++src;
@@ -1421,7 +1484,8 @@ WEBP_NODISCARD static int DecodeAlphaData(VP8LDecoder* const dec,
         int dist_code, dist;
         const int length_sym = code - NUM_LITERAL_CODES;
         const int length = GetCopyLength(length_sym, br);
-        const int dist_symbol = ReadSymbol(htree_group->htrees[DIST], br);
+        const int dist_symbol =
+            ReadSymbol(htree_group->htrees[DIST], dist_mask, br);
         const ptrdiff_t pos = src - data;
         dist_code = GetCopyDistance(dist_symbol, br);
         dist = PlaneCodeToDistance(width, dist_code);
@@ -1500,28 +1564,40 @@ static void RestoreState(VP8LDecoder* const dec) {
 static WEBP_ALWAYS_INLINE int DecodeLiterals(
     const HTreeGroup* WEBP_RESTRICT const htree_group, int code,
     const uint32_t* const block_end, int is_trivial_alpha,
-    VP8LBitReader* WEBP_RESTRICT const br, uint32_t** const src_ptr) {
+    int use_compact_htrees, VP8LBitReader* WEBP_RESTRICT const br,
+    uint32_t** const src_ptr) {
   uint32_t* WEBP_RESTRICT src = *src_ptr;
   vp8l_val_t val = br->val;
   int bit_pos = br->bit_pos;
   int next_code = 0;
+  const uint32_t red_mask =
+      use_compact_htrees ? htree_group->htree_masks[RED] : HUFFMAN_TABLE_MASK;
+  const uint32_t blue_mask =
+      use_compact_htrees ? htree_group->htree_masks[BLUE] : HUFFMAN_TABLE_MASK;
+  const uint32_t alpha_mask =
+      use_compact_htrees ? htree_group->htree_masks[ALPHA] : HUFFMAN_TABLE_MASK;
+  const uint32_t green_mask =
+      use_compact_htrees ? htree_group->htree_masks[GREEN] : HUFFMAN_TABLE_MASK;
   for (;;) {
-    const int red = ReadSymbolFast(htree_group->htrees[RED], val, &bit_pos);
+    const int red =
+        ReadSymbolFast(htree_group->htrees[RED], red_mask, val, &bit_pos);
     int blue;
     uint32_t alpha;
     VP8LFillBitWindowFast(br, &val, &bit_pos);
-    blue = ReadSymbolFast(htree_group->htrees[BLUE], val, &bit_pos);
-    alpha = is_trivial_alpha ? htree_group->literal_arb
-                             : (uint32_t)ReadSymbolFast(
-                                   htree_group->htrees[ALPHA], val, &bit_pos)
-                                   << 24;
+    blue = ReadSymbolFast(htree_group->htrees[BLUE], blue_mask, val, &bit_pos);
+    alpha = is_trivial_alpha
+                ? htree_group->literal_arb
+                : (uint32_t)ReadSymbolFast(htree_group->htrees[ALPHA],
+                                           alpha_mask, val, &bit_pos)
+                      << 24;
     if (VP8LIsEndOfStreamFast(br, bit_pos)) break;
     *src++ = alpha | (red << 16) | (code << 8) | blue;
     if (src >= block_end) break;
     // Read the next symbol: if it's another literal (code < 256), stay in
     // this tight loop; otherwise return it so the outer loop handles it.
     VP8LFillBitWindowFast(br, &val, &bit_pos);
-    code = ReadSymbolFast(htree_group->htrees[GREEN], val, &bit_pos);
+    code =
+        ReadSymbolFast(htree_group->htrees[GREEN], green_mask, val, &bit_pos);
     if (code >= NUM_LITERAL_CODES) {
       next_code = code;
       break;
@@ -1556,6 +1632,8 @@ WEBP_NODISCARD static int DecodeImageData(VP8LDecoder* WEBP_RESTRICT const dec,
   VP8LColorCache* const color_cache =
       (hdr->color_cache_size > 0) ? &hdr->color_cache : NULL;
   const int mask = hdr->huffman_mask;
+  const int use_compact_htrees =
+      (hdr->num_htree_groups > COMPACT_HTREE_GROUPS_THRESHOLD);
   assert(dec->last_row < last_row);
   assert(src_last_offset <= src_end_offset);
 
@@ -1590,7 +1668,10 @@ WEBP_NODISCARD static int DecodeImageData(VP8LDecoder* WEBP_RESTRICT const dec,
             break;
           }
         } else {
-          code = ReadSymbol(htree_group->htrees[GREEN], br);
+          const uint32_t green_mask = use_compact_htrees
+                                          ? htree_group->htree_masks[GREEN]
+                                          : HUFFMAN_TABLE_MASK;
+          code = ReadSymbol(htree_group->htrees[GREEN], green_mask, br);
           if (code < NUM_LITERAL_CODES) {  // Literal
             if (htree_group->is_trivial_literal) {
               const uint32_t literal_arb = htree_group->literal_arb;
@@ -1609,17 +1690,29 @@ WEBP_NODISCARD static int DecodeImageData(VP8LDecoder* WEBP_RESTRICT const dec,
                   break;
                 }
                 VP8LFillBitWindowFast(br, &val, &bit_pos);
-                code = ReadSymbolFast(green_htree, val, &bit_pos);
+                code = ReadSymbolFast(green_htree, green_mask, val, &bit_pos);
                 if (code >= NUM_LITERAL_CODES) break;
               }
               br->val = val;
               br->bit_pos = bit_pos;
+            } else if (!use_compact_htrees) {
+              if (htree_group->is_trivial_alpha) {
+                code = DecodeLiterals(htree_group, code, block_end,
+                                      /*is_trivial_alpha=*/1,
+                                      /*use_compact_htrees=*/0, br, &src);
+              } else {
+                code = DecodeLiterals(htree_group, code, block_end,
+                                      /*is_trivial_alpha=*/0,
+                                      /*use_compact_htrees=*/0, br, &src);
+              }
             } else if (htree_group->is_trivial_alpha) {
               code = DecodeLiterals(htree_group, code, block_end,
-                                    /*is_trivial_alpha=*/1, br, &src);
+                                    /*is_trivial_alpha=*/1,
+                                    /*use_compact_htrees=*/1, br, &src);
             } else {
               code = DecodeLiterals(htree_group, code, block_end,
-                                    /*is_trivial_alpha=*/0, br, &src);
+                                    /*is_trivial_alpha=*/0,
+                                    /*use_compact_htrees=*/1, br, &src);
             }
             if (code == 0) {
               if (VP8LIsEndOfStream(br)) goto EndOfLoop;
@@ -1631,7 +1724,11 @@ WEBP_NODISCARD static int DecodeImageData(VP8LDecoder* WEBP_RESTRICT const dec,
           int dist_code, dist;
           const int length_sym = code - NUM_LITERAL_CODES;
           const int length = GetCopyLength(length_sym, br);
-          const int dist_symbol = ReadSymbol(htree_group->htrees[DIST], br);
+          const uint32_t dist_mask = use_compact_htrees
+                                         ? htree_group->htree_masks[DIST]
+                                         : HUFFMAN_TABLE_MASK;
+          const int dist_symbol =
+              ReadSymbol(htree_group->htrees[DIST], dist_mask, br);
           const ptrdiff_t pos = src - data;
           dist_code = GetCopyDistance(dist_symbol, br);
           dist = PlaneCodeToDistance(width, dist_code);
@@ -2057,14 +2154,15 @@ static void ExtractAlphaRows(VP8LDecoder* const dec, int last_row,
         (num_rows > NUM_ARGB_CACHE_ROWS) ? NUM_ARGB_CACHE_ROWS : num_rows;
     // Extract alpha (which is stored in the green plane).
     ALPHDecoder* const alph_dec = (ALPHDecoder*)dec->io->opaque;
-    uint8_t* const output = alph_dec->output;
+    uint8_t* WEBP_BIDI_INDEXABLE const output = alph_dec->output;
     const int width = dec->io->width;  // the final width (!= dec->width)
     const int cache_pixs = width * num_rows_to_process;
-    uint8_t* dst;
+    uint8_t* WEBP_BIDI_INDEXABLE dst;
     const uint32_t* const src = dec->argb_cache;
     WebPShiftAlphaWindow(alph_dec, cur_row, cur_row + num_rows_to_process);
     dst = output + GetAlphaWindowRowOffset(alph_dec, cur_row);
     ApplyInverseTransforms(dec, cur_row, num_rows_to_process, in);
+    ALPHCheckBufferBounds(dst, (size_t)cache_pixs);
     WebPExtractGreen(src, dst, cache_pixs);
     AlphaApplyFilter(alph_dec, cur_row, cur_row + num_rows_to_process, dst,
                      width);
@@ -2161,6 +2259,7 @@ int VP8LDecodeHeader(VP8LDecoder* const dec, VP8Io* const io) {
 
   dec->io = io;
   dec->status = VP8_STATUS_OK;
+  dec->min_header_size = 0;
   {
     const uint8_t* WEBP_BIDI_INDEXABLE const bounded_data =
         WEBP_UNSAFE_FORGE_BIDI_INDEXABLE(const uint8_t*, io->data,

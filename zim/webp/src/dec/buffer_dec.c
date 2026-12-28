@@ -38,53 +38,34 @@ int IsValidColorspace(int webp_csp_mode) {
   return (webp_csp_mode >= MODE_RGB && webp_csp_mode < MODE_LAST);
 }
 
-// strictly speaking, the very last (or first, if flipped) row
-// doesn't require padding.
-#define MIN_BUFFER_SIZE(WIDTH, HEIGHT, STRIDE)                          \
-  ((uint64_t)((STRIDE) >= 0 ? (int64_t)(STRIDE) : -(int64_t)(STRIDE)) * \
-       ((HEIGHT) - 1) +                                                 \
-   (WIDTH))
-
 static VP8StatusCode CheckDecBuffer(const WebPDecBuffer* const buffer) {
   int ok = 1;
   const WEBP_CSP_MODE mode = buffer->colorspace;
   const int width = buffer->width;
   const int height = buffer->height;
-  if (!IsValidColorspace(mode)) {
+  if (width <= 0 || height <= 0 || !IsValidColorspace(mode)) {
     ok = 0;
   } else if (!WebPIsRGBMode(mode)) {  // YUV checks
     const WebPYUVABuffer* const buf = &buffer->u.YUVA;
-    const int uv_width = (width + 1) / 2;
-    const int uv_height = (height + 1) / 2;
-    const uint64_t y_size = MIN_BUFFER_SIZE(width, height, buf->y_stride);
-    const uint64_t u_size = MIN_BUFFER_SIZE(uv_width, uv_height, buf->u_stride);
-    const uint64_t v_size = MIN_BUFFER_SIZE(uv_width, uv_height, buf->v_stride);
-    const uint64_t a_size = MIN_BUFFER_SIZE(width, height, buf->a_stride);
-    ok &= (y_size <= buf->y_size);
-    ok &= (u_size <= buf->u_size);
-    ok &= (v_size <= buf->v_size);
-    ok &= CheckStride(buf->y_stride, 1, width);
-    ok &= CheckStride(buf->u_stride, 1, uv_width);
-    ok &= CheckStride(buf->v_stride, 1, uv_width);
-    ok &= (buf->y != NULL);
-    ok &= (buf->u != NULL);
-    ok &= (buf->v != NULL);
+    const int uv_width = (width >> 1) + (width & 1);
+    const int uv_height = (height >> 1) + (height & 1);
+    ok &=
+        CheckPlaneBounds(buf->y, buf->y_stride, 1, width, height, buf->y_size);
+    ok &= CheckPlaneBounds(buf->u, buf->u_stride, 1, uv_width, uv_height,
+                           buf->u_size);
+    ok &= CheckPlaneBounds(buf->v, buf->v_stride, 1, uv_width, uv_height,
+                           buf->v_size);
     if (mode == MODE_YUVA) {
-      ok &= CheckStride(buf->a_stride, 1, width);
-      ok &= (a_size <= buf->a_size);
-      ok &= (buf->a != NULL);
+      ok &= CheckPlaneBounds(buf->a, buf->a_stride, 1, width, height,
+                             buf->a_size);
     }
   } else {  // RGB checks
     const WebPRGBABuffer* const buf = &buffer->u.RGBA;
-    const uint64_t size =
-        MIN_BUFFER_SIZE((uint64_t)width * kModeBpp[mode], height, buf->stride);
-    ok &= (size <= buf->size);
-    ok &= CheckStride(buf->stride, kModeBpp[mode], width);
-    ok &= (buf->rgba != NULL);
+    ok &= CheckPlaneBounds(buf->rgba, buf->stride, kModeBpp[mode], width,
+                           height, buf->size);
   }
   return ok ? VP8_STATUS_OK : VP8_STATUS_INVALID_PARAM;
 }
-#undef MIN_BUFFER_SIZE
 
 static VP8StatusCode AllocateBuffer(WebPDecBuffer* const buffer) {
   const int w = buffer->width;
@@ -95,14 +76,18 @@ static VP8StatusCode AllocateBuffer(WebPDecBuffer* const buffer) {
     return VP8_STATUS_INVALID_PARAM;
   }
 
-  if (buffer->is_external_memory <= 0 && buffer->private_memory == NULL) {
+  if (buffer->is_external_memory <= 0) {
     uint8_t* output;
     int uv_stride = 0, a_stride = 0;
     uint64_t uv_size = 0, a_size = 0, total_size;
-    // We need memory and it hasn't been allocated yet.
-    // => initialize output buffer, now that dimensions are known.
+    // Release any previous internal allocation so a reused WebPDecBuffer is
+    // always reinitialized for the current dimensions and colorspace.
     int stride;
     uint64_t size;
+
+    WebPSafeFree(buffer->private_memory);
+    buffer->private_memory = NULL;
+    WEBP_UNSAFE_MEMSET(&buffer->u, 0, sizeof(buffer->u));
 
     if ((uint64_t)w * kModeBpp[mode] >= (1ull << 31)) {
       return VP8_STATUS_INVALID_PARAM;
@@ -110,8 +95,8 @@ static VP8StatusCode AllocateBuffer(WebPDecBuffer* const buffer) {
     stride = w * kModeBpp[mode];
     size = (uint64_t)stride * h;
     if (!WebPIsRGBMode(mode)) {
-      uv_stride = (w + 1) / 2;
-      uv_size = (uint64_t)uv_stride * ((h + 1) / 2);
+      uv_stride = (w >> 1) + (w & 1);
+      uv_size = (uint64_t)uv_stride * ((h >> 1) + (h & 1));
       if (mode == MODE_YUVA) {
         a_stride = w;
         a_size = (uint64_t)a_stride * h;
@@ -136,9 +121,7 @@ static VP8StatusCode AllocateBuffer(WebPDecBuffer* const buffer) {
       buf->v = output + size + uv_size;
       buf->v_stride = uv_stride;
       buf->v_size = (size_t)uv_size;
-      if (mode == MODE_YUVA) {
-        buf->a = output + size + 2 * uv_size;
-      }
+      buf->a = (mode == MODE_YUVA) ? output + size + 2 * uv_size : NULL;
       buf->a_size = (size_t)a_size;
       buf->a_stride = a_stride;
     } else {  // RGBA initialization
@@ -152,7 +135,7 @@ static VP8StatusCode AllocateBuffer(WebPDecBuffer* const buffer) {
 }
 
 VP8StatusCode WebPFlipBuffer(WebPDecBuffer* const buffer) {
-  if (buffer == NULL) {
+  if (buffer == NULL || CheckDecBuffer(buffer) != VP8_STATUS_OK) {
     return VP8_STATUS_INVALID_PARAM;
   }
   if (WebPIsRGBMode(buffer->colorspace)) {
