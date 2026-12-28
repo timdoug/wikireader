@@ -1851,7 +1851,7 @@ as `c33mmu-linux-gnu-`, in `~/wr-linux/toolchain-gnu`: binutils, GCC's
 first pass without C library headers, the kernel's UAPI headers and
 glibc, then the final GCC with C++ and the shared runtimes. The port is
 `linux/glibc/`: `sysdeps/c33` and `sysdeps/unix/sysv/linux/c33` as an
-overlay on the release, and patches for the C33 relocations in `elf.h`
+overlay on the release branch, and patches for the C33 relocations in `elf.h`
 and `c33_set_tls` in the system call list. It is soft-float, with `long
 double` as `double` and 64-bit `time_t` and `off_t`. The dynamic linker
 is `/lib/ld-linux-c33mmu.so.1`, which binds every PLT slot at load.

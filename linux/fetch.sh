@@ -46,12 +46,14 @@ git -C "${musl_src}" checkout --force --detach FETCH_HEAD
 set -- $(sed -e 's/#.*//' "${here}/revisions" | awk '$1 == "glibc" { print $2, $3 }')
 glibc_url=$1
 glibc_revision=$2
+
+# glibc is pinned to a commit of its release branch.
 if [ ! -d "${glibc_src}/.git" ]; then
-	git clone --depth=1 --branch="${glibc_revision}" "${glibc_url}" "${glibc_src}"
-else
-	git -C "${glibc_src}" fetch --depth=1 origin "${glibc_revision}"
-	git -C "${glibc_src}" checkout --force --detach FETCH_HEAD
+	git init -q "${glibc_src}"
+	git -C "${glibc_src}" remote add origin "${glibc_url}"
 fi
+git -C "${glibc_src}" fetch --depth=1 origin "${glibc_revision}"
+git -C "${glibc_src}" checkout --force --detach FETCH_HEAD
 
 set -- $(sed -e 's/#.*//' "${here}/revisions" | awk '$1 == "buildroot" { print $2, $3 }')
 buildroot_url=$1
