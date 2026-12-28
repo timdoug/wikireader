@@ -235,18 +235,10 @@ variadic forwarding, relocations, instruction extension, and exception rules.
 
 ### Integer division on the extended Linux core
 
-The MMU build of `libgcc_s.so.1` checks `HWCAP_C33_DIVREM` at startup.
-The four signed and unsigned 32-bit quotient and remainder helpers use
-[`divremu.w`](../../kv260/MMU.md#87-unsigned-division) when available.
-Existing applications that import these helpers can benefit without
-recompilation. Older kernels and bitstreams use the software loop.
-
-On `c33mmu-linux-musl`, static `libgcc.a` also checks the capability.
-Relink libraries that embed these routines to pick up the change.
-FreeType and OpenSSL in the KV260 image both link this way. The
-archive shares one software loop between the five entry points. It
-works before constructors run and when the program lacks `getauxval`.
-Other static targets keep their existing wrappers.
+The four signed and unsigned 32-bit quotient and remainder helpers of
+the c33mmu libgcc, static and shared, use
+[`divremu.w`](../../kv260/MMU.md#87-unsigned-division). They are one
+object with `__udivmodsi4`.
 
 Build the runtime check with the cross-compiler and run it in C33 Linux.
 
@@ -265,9 +257,7 @@ run `LD_LIBRARY_PATH=/path/to/library ./divbench-shared` inside the guest.
 In the 190 MHz RTL model the quick test with the compact divider
 object reduced unsigned 32-bit division by a small divisor from
 1,399 to 297 ns per operation. Signed division went from 1,396 to
-383 ns. Both timings include the call and loop overhead. The full
-test passed in the emulator under kernels with and without the
-divider capability.
+383 ns. Both timings include the call and loop overhead.
 
 On the 190 MHz KV260 we ran the same executable with both libraries
 on a bitstream with the divider. These times include the call and
@@ -280,72 +270,40 @@ ranges from 1 to 256. The full-width test uses odd divisors.
 | 32-bit / small | 1,491 ns | 354 ns | 1,479 ns | 441 ns |
 | 32-bit / 32-bit | 383 ns | 226 ns | 424 ns | 316 ns |
 
-### Single precision on the extended Linux core
+### Floating point and bit counts on the extended core
 
-Both the shared and the static MMU libgcc check `HWCAP_C33_BINARY32`
-during startup. They use the [six hardware operations](../../kv260/MMU.md#88-single-precision-arithmetic)
-for arithmetic and signed integer conversions when available. This
-also works for libraries that link their own copy of libgcc, including
-Mesa. These need a relink to pick up the change. Before startup, on
-older cores, or when the program doesn't provide `getauxval`, these
-routines still use the software implementation.
+With `-mc33mmu`, the default core of the c33mmu Linux compilers, GCC
+emits the [binary32](../../kv260/MMU.md#88-single-precision-arithmetic)
+and [binary64](../../kv260/MMU.md#813-double-precision-arithmetic-comparisons-and-conversions)
+instructions for arithmetic, comparisons and conversions of `float` and
+`double`, and `clz.w` and `ctz.w` for `__builtin_clz` and
+`__builtin_ctz`. A `double` in registers is an even and odd pair, except
+for an argument that starts at an odd register, which the callee moves.
+The calling convention is the same as on the other cores
+([ABI.md](gcc/ABI.md)).
 
-On every C33 core, GCC can branch on a single-precision comparison
-with zero using integer instructions. Doubling the bit pattern tests
-for either zero. Ordered comparisons use ranges that include the
-appropriate infinity and exclude NaNs. Other floating-point comparisons
-and double precision still use libgcc. To check all six comparisons
-with zero and between variables, run `compare-sf` in C33 Linux.
+The binary32 and binary64 functions of libgcc are one operation each,
+from `config/hardfp.c` in GCC, for code that calls them by name. The
+conversions between floating point and `long long` are the generic ones
+in `libgcc2.c`, compiled for the FPU. `long double` is binary64, and
+`_Float128` uses soft-fp.
 
-```sh
-c33mmu-linux-musl-gcc -O2 -o compare-sf host-tools/toolchain-c33/tests/compare-sf.c
-```
+On the other cores, GCC branches on a single-precision comparison with
+zero using integer instructions, and the rest calls libgcc. Doubling the
+bit pattern tests for either zero. Ordered comparisons use ranges that
+include the appropriate infinity and exclude NaNs.
 
-Build both variants, then run each in C33 Linux. The default test
-compares 214,104 results per binary against the emulator's integer
-model, including subnormals, NaNs, infinities and conversion boundaries.
-`--bench` times normal inputs with a checksum for each operation.
-
-```sh
-for kind in static shared; do
-    c33mmu-linux-musl-gcc -O2 -Wall -Wextra -${kind}-libgcc \
-        -o sf-$kind host-tools/toolchain-c33/tests/binary32.c
-done
-```
-
-### Compiling for a known binary32 core
-
-`-mbinary32` is opt-in and requires `-mc33mmu`, the default core
-of the MMU Linux compiler. It defines `__C33_BINARY32__` and emits
-the six instructions directly. These instructions bypass the libgcc
-feature check. Only run such code on a CPU with `HWCAP_C33_BINARY32`.
-`-mno-binary32` restores the default. The calling convention stays
-the same, so the two builds can call the same libraries.
+`tests/binary64.c` prints checksums of 1.3 million `double` and `float`
+results. The build machine and the C33 print the same lines, and on the
+C33 the libgcc functions are compared with the instructions too.
+`tests/binary32.c` compares single precision with the integer model of
+the emulator, `tests/compare-sf.c` the comparisons with zero and
+`tests/zcount.c` the bit counts.
 
 ```sh
-c33mmu-linux-musl-gcc -O2 -mbinary32 -o sf-native \
-    host-tools/toolchain-c33/tests/binary32.c
+c33mmu-linux-gnu-gcc -O2 -o b64 host-tools/toolchain-c33/tests/binary64.c
+cc -O2 -ffp-contract=off -o b64-host host-tools/toolchain-c33/tests/binary64.c
 ```
-
-The native test uses C operators and checks 200,844 results. It skips
-casts to `int` outside the defined C range. The libgcc test above
-covers saturation for those inputs.
-
-### Counting leading and trailing zeros
-
-`-mzcount` lets GCC use `clz.w` and `ctz.w` for 32-bit counts on
-`-mc33mmu`. It defines `__C33_ZCOUNT__` and leaves the ABI unchanged.
-Use it for a known target or a translation unit selected after checking
-`HWCAP_C33_ZCOUNT`. The default still works on older cores.
-
-```sh
-c33mmu-linux-musl-gcc -O2 -mzcount -o zcount \
-    host-tools/toolchain-c33/tests/zcount.c
-```
-
-The test checks 8,448 results, including zero inputs. At the C level
-guard a call to `__builtin_clz` or `__builtin_ctz` if its argument can
-be zero. The hardware defines both zero results as 32.
 
 ## Layout
 

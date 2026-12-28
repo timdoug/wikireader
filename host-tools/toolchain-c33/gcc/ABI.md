@@ -127,13 +127,13 @@ target - see *Data areas* below.
   f(int, int, int, double    d, int e)   ->  d on the stack, e in %r9
   ```
 * Floating-point arguments and results use the integer registers.
-  By default, addition calls `__adddf3` for `double` and `__addsf3` for
-  `float`. With `-mc33mmu -mbinary32`, GCC can issue six instructions
-  for `float` arithmetic and signed integer conversion. For binary
-  operations the destination is also the first input, and the second
-  input is `%r6` or `%r7`. This doesn't change the calling convention,
-  register saves or ELF core variant. An object built with this option
-  can require the newer CPU even if its ELF flags match an older one.
+  Addition calls `__adddf3` for `double` and `__addsf3` for `float` on
+  the cores without an FPU. With `-mc33mmu`, GCC emits the instructions
+  of the FPU, which works on the same registers: a `double` operand is an
+  even register, with the low word, and the next one, and the second
+  input of `float` arithmetic is `%r6` or `%r7`. Arguments keep the
+  places above, so a `double` that arrives in `%r7:%r8` is moved to an
+  even pair by the callee.
 * `char`/`short` arguments are promoted to `int`. Narrow return values are
   sign-extended by the callee (`ld.b %r4,%r4`).
 * The hardware stack minimum remains four bytes, but the modern compiler

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
-/* Compare the six libgcc routines or direct arithmetic with an integer model.
+/* Compare the six libgcc routines, or with -DDIRECT the C operators, with an
+ * integer model of single precision.
  * The integer model is tested against host IEEE arithmetic by test-mmu. */
 #define _POSIX_C_SOURCE 200809L
 #include <inttypes.h>
@@ -10,7 +11,7 @@
 #include <time.h>
 #include "../../../emulator/src/c33_float.h"
 
-#ifndef __C33_BINARY32__
+#ifndef DIRECT
 extern float __addsf3(float, float);
 extern float __subsf3(float, float);
 extern float __mulsf3(float, float);
@@ -59,7 +60,7 @@ static int check(uint32_t a, uint32_t b)
     float x = real(a), y = real(b);
     /* Casting a NaN, infinity or out-of-range value to int in C
      * would be undefined. Test those through the explicit ABI only. */
-#ifdef __C33_BINARY32__
+#ifdef DIRECT
     int convert = (a & 0x7fffffff) < 0x4f000000 || a == 0xcf000000;
 #else
     int convert = 1;

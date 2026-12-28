@@ -47,93 +47,27 @@ see the files COPYING3 and COPYING.RUNTIME respectively.  If not, see
 
 extern unsigned long __udivmodsi4 (unsigned long, unsigned long, int);
 
-/* Only in the archive, keep one copy of the software loop across
-   the entry points to limit the cost of statically linking libgcc.  */
-#ifdef C33_DIVREM_COMPACT
-static __attribute__ ((noinline))
-#else
-static inline __attribute__ ((always_inline))
-#endif
-unsigned long
-software_divide (unsigned long num, unsigned long den, int modwanted)
-{
-  unsigned long bit = 1;
-  unsigned long quotient;
+#ifdef __c33mmu__
 
-  if (!den || num < den)
-    return modwanted ? num : 0;
-
-  /* The largest k with (den << k) <= num, found greedily.  Each test is
-     written as a shift of num rather than of den so that it cannot
-     overflow: num >> s >= den holds exactly when num >= den << s.  */
-  if ((num >> 16) >= den) { den <<= 16; bit <<= 16; }
-  if ((num >> 8) >= den) { den <<= 8; bit <<= 8; }
-  if ((num >> 4) >= den) { den <<= 4; bit <<= 4; }
-  if ((num >> 2) >= den) { den <<= 2; bit <<= 2; }
-  if ((num >> 1) >= den) { den <<= 1; bit <<= 1; }
-
-  /* That top bit is always a one, so take it without a comparison.  */
-  quotient = bit;
-  num -= den;
-
-  while ((bit >>= 1))
-    {
-      den >>= 1;
-      if (num >= den)
-	{
-	  num -= den;
-	  quotient |= bit;
-	}
-    }
-
-  return modwanted ? num : quotient;
-}
-
-#ifdef C33_DIVREM_DISPATCH
-/* The library has to run on older bitstreams too.  Resolve the
-   Linux capability once at startup.  Keep the software path usable even
-   before the constructor runs or if libc lacks getauxval.  */
-extern unsigned long getauxval (unsigned long) __attribute__ ((weak));
-static int have_divrem;
-
-static void __attribute__ ((constructor))
-init_divrem (void)
-{
-  if (getauxval)
-    {
-      /* The bootstrap sysroot can predate HWCAP_C33_DIVREM.  */
-      const unsigned long hwcap_divrem = 1UL << 5;
-      have_divrem = (getauxval (16 /* AT_HWCAP */) & hwcap_divrem) != 0;
-    }
-}
-
-/* Specialize the hardware wrappers into leaf functions.  Folding
-   modwanted lets quotient-only callers skip the move from ALR.
-   GNU inline semantics keep the out-of-line libgcc entry point too.  */
+/* The extended core has divremu.w, with the quotient in the register
+   of the dividend and the remainder in %alr, and the same results for a zero
+   divisor. Folding MODWANTED leaves the move from %alr out of the functions
+   that return a quotient. GNU inline semantics keep the out-of-line entry
+   point too.  */
 inline __attribute__ ((gnu_inline, always_inline))
-#endif
 unsigned long
 __udivmodsi4 (unsigned long num, unsigned long den, int modwanted)
 {
-#ifdef C33_DIVREM_DISPATCH
-  if (have_divrem)
-    {
-      register unsigned long q __asm__ ("r6") = num;
-      register unsigned long d __asm__ ("r12") = den;
-      /* divremu.w %r6,%r12.  Bootstrap with older assemblers too.  */
-      if (modwanted)
-        __asm__ (".short 0x07c6\n\tld.w %0,%%alr"
-                 : "+r" (q) : "r" (d) : "alr");
-      else
-        __asm__ (".short 0x07c6" : "+r" (q) : "r" (d) : "alr");
-      return q;
-    }
-#endif
+  register unsigned long d __asm__ ("r12") = den;
 
-  return software_divide (num, den, modwanted);
+  if (modwanted)
+    __asm__ ("divremu.w\t%0,%1\n\tld.w\t%0,%%alr"
+	     : "+r" (num) : "r" (d) : "alr");
+  else
+    __asm__ ("divremu.w\t%0,%1" : "+r" (num) : "r" (d) : "alr");
+  return num;
 }
 
-#ifdef C33_DIVREM_DISPATCH
 extern unsigned long __udivsi3 (unsigned long, unsigned long);
 extern unsigned long __umodsi3 (unsigned long, unsigned long);
 extern long __divsi3 (long, long);
@@ -171,4 +105,42 @@ __modsi3 (long a, long b)
   unsigned long r = __udivmodsi4 (magnitude (a), magnitude (b), 1);
   return a < 0 ? -r : r;
 }
-#endif
+
+#else /* !__c33mmu__ */
+
+unsigned long
+__udivmodsi4 (unsigned long num, unsigned long den, int modwanted)
+{
+  unsigned long bit = 1;
+  unsigned long quotient;
+
+  if (!den || num < den)
+    return modwanted ? num : 0;
+
+  /* The largest k with (den << k) <= num, found greedily.  Each test is
+     written as a shift of num rather than of den so that it cannot
+     overflow: num >> s >= den holds exactly when num >= den << s.  */
+  if ((num >> 16) >= den) { den <<= 16; bit <<= 16; }
+  if ((num >> 8) >= den) { den <<= 8; bit <<= 8; }
+  if ((num >> 4) >= den) { den <<= 4; bit <<= 4; }
+  if ((num >> 2) >= den) { den <<= 2; bit <<= 2; }
+  if ((num >> 1) >= den) { den <<= 1; bit <<= 1; }
+
+  /* That top bit is always a one, so take it without a comparison.  */
+  quotient = bit;
+  num -= den;
+
+  while ((bit >>= 1))
+    {
+      den >>= 1;
+      if (num >= den)
+	{
+	  num -= den;
+	  quotient |= bit;
+	}
+    }
+
+  return modwanted ? num : quotient;
+}
+
+#endif /* !__c33mmu__ */

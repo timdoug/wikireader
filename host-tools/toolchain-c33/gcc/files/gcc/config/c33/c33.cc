@@ -389,6 +389,46 @@ c33_rtx_costs (rtx x, machine_mode mode, int outer_code,
 {
   enum rtx_code code = GET_CODE (x);
 
+  /* The FPU of the extended core, in clocks.  */
+  if (TARGET_C33_MMU && speed)
+    {
+      bool wide = mode == DFmode;
+      int clocks = 0;
+
+      switch (code)
+	{
+	case PLUS:
+	case MINUS:
+	  clocks = wide ? 10 : mode == SFmode ? 8 : 0;
+	  break;
+	case MULT:
+	  clocks = wide ? 12 : mode == SFmode ? 7 : 0;
+	  break;
+	case DIV:
+	  clocks = wide ? 35 : mode == SFmode ? 19 : 0;
+	  break;
+	case FLOAT:
+	case UNSIGNED_FLOAT:
+	  clocks = wide ? 8 : mode == SFmode ? 6 : 0;
+	  break;
+	case FIX:
+	case UNSIGNED_FIX:
+	case FLOAT_EXTEND:
+	case FLOAT_TRUNCATE:
+	  if (mode == SImode || wide || mode == SFmode)
+	    clocks = 6;
+	  break;
+	default:
+	  break;
+	}
+      if (clocks)
+	{
+	  /* The operands are registers, or are priced on their own.  */
+	  *total = COSTS_N_INSNS (clocks);
+	  return false;
+	}
+    }
+
   switch (code)
     {
     case CONST_INT:
@@ -478,6 +518,31 @@ c33_print_operand (FILE * file, rtx x, int code)
 	 case reverses the condition.  The C33 has no branch on the sign bit
 	 alone, which is why c33_select_cc_mode restricts CCNZmode to EQ and
 	 NE -- there is nothing for 'd'/'D' to do that 'b'/'B' does not.  */
+      if (GET_MODE (XEXP (x, 0)) == CCFPmode)
+	{
+	  /* fcmp leaves C, V, Z and N as 1001 for less, 0010 for equal,
+	     0000 for greater and 1000 for unordered.  */
+	  enum rtx_code cond = GET_CODE (x);
+
+	  if (code == 'B' || code == 'C' || code == 'D')
+	    cond = reverse_condition_maybe_unordered (cond);
+	  switch (cond)
+	    {
+	    case EQ:   fputs ("eq",  file); break;
+	    case NE:   fputs ("ne",  file); break;
+	    case LT:   fputs ("lt",  file); break;
+	    case LE:   fputs ("le",  file); break;
+	    case GT:   fputs ("ugt", file); break;
+	    case GE:   fputs ("uge", file); break;
+	    case UNLT: fputs ("ult", file); break;
+	    case UNLE: fputs ("ule", file); break;
+	    case UNGT: fputs ("gt",  file); break;
+	    case UNGE: fputs ("ge",  file); break;
+	    default:
+	      gcc_unreachable ();
+	    }
+	  break;
+	}
       switch ((code == 'B' || code == 'C' || code == 'D')
 	      ? reverse_condition (GET_CODE (x)) : GET_CODE (x))
 	{
@@ -1301,6 +1366,101 @@ c33_move_length (rtx_insn *insn)
   return 2;
 }
 
+/* Whether a floating-point instruction can name register OP.  */
+
+bool
+c33_fp_register_p (rtx op)
+{
+  return (!REG_P (op) || !HARD_REGISTER_P (op)
+	  || targetm.hard_regno_mode_ok (REGNO (op), GET_MODE (op)));
+}
+
+/* Split a DFmode move after register allocation. A pair in a register
+   operand can start at an odd register, where an argument arrives.  */
+
+void
+c33_split_movdf (rtx *operands)
+{
+  rtx dst[2], src[2];
+  bool high_first = false;
+
+  if (MEM_P (operands[0]))
+    {
+      dst[0] = adjust_address (operands[0], SImode, 0);
+      dst[1] = adjust_address (operands[0], SImode, UNITS_PER_WORD);
+    }
+  else
+    {
+      dst[0] = gen_rtx_REG (SImode, true_regnum (operands[0]));
+      dst[1] = gen_rtx_REG (SImode, true_regnum (operands[0]) + 1);
+    }
+
+  if (MEM_P (operands[1]))
+    {
+      src[0] = adjust_address (operands[1], SImode, 0);
+      src[1] = adjust_address (operands[1], SImode, UNITS_PER_WORD);
+      high_first = reg_overlap_mentioned_p (dst[0], src[1]);
+    }
+  else if (CONSTANT_P (operands[1]))
+    {
+      HOST_WIDE_INT high, low;
+
+      const_double_split (operands[1], &high, &low);
+      src[0] = gen_int_mode (low, SImode);
+      src[1] = gen_int_mode (high, SImode);
+    }
+  else
+    {
+      src[0] = gen_rtx_REG (SImode, true_regnum (operands[1]));
+      src[1] = gen_rtx_REG (SImode, true_regnum (operands[1]) + 1);
+      high_first = REG_P (dst[0]) && REGNO (dst[0]) == REGNO (src[1]);
+    }
+
+  emit_insn (gen_rtx_SET (dst[high_first], src[high_first]));
+  emit_insn (gen_rtx_SET (dst[!high_first], src[!high_first]));
+}
+
+/* Branch to operands[3] on floating-point condition operands[0] with fcmp.
+   An unordered pair has no branch of its own, but a value that differs from
+   itself is a NaN.  */
+
+void
+c33_expand_fp_branch (rtx *operands)
+{
+  enum rtx_code code = GET_CODE (operands[0]);
+  machine_mode mode = GET_MODE (operands[1]);
+  rtx a = operands[1];
+  rtx b = force_reg (mode, operands[2]);
+  rtx label = operands[3];
+  auto branch = [mode] (enum rtx_code cond, rtx x, rtx y, rtx target)
+    {
+      rtx test = gen_rtx_fmt_ee (cond, VOIDmode, x, y);
+
+      emit_jump_insn (mode == SFmode
+		      ? gen_cbranchsf4_insn (test, x, y, target)
+		      : gen_cbranchdf4_insn (test, x, y, target));
+    };
+
+  if (code == UNORDERED)
+    {
+      branch (NE, a, a, label);
+      if (!rtx_equal_p (a, b))
+	branch (NE, b, b, label);
+    }
+  else if (code == ORDERED && !rtx_equal_p (a, b))
+    {
+      rtx_code_label *done = gen_label_rtx ();
+
+      branch (NE, a, a, done);
+      branch (EQ, b, b, label);
+      emit_label (done);
+    }
+  else if (code == ORDERED)
+    branch (EQ, a, a, label);
+  else
+    branch (code, a, b, label);
+}
+
 /* Compare the binary32 encoding to zero.  Both signs of zero compare
    equal.  The intervals stop at the infinities so that either sign of
    NaN is unordered.  The C33 doesn't report floating-point exceptions.  */
@@ -1351,9 +1511,14 @@ c33_expand_sf_zero_branch (rtx *operands)
 machine_mode
 c33_select_cc_mode (enum rtx_code cond, rtx op0, rtx op1)
 {
-  /* Single precision comparisons against zero expand into integer
-     branches.  The remaining floating-point comparisons use libgcc.  */
-  gcc_assert (GET_MODE_CLASS (GET_MODE (op0)) != MODE_FLOAT);
+  /* Without the FPU of the extended core, single precision comparisons
+     against zero expand into integer branches and the remaining
+     floating-point comparisons use libgcc.  */
+  if (GET_MODE_CLASS (GET_MODE (op0)) == MODE_FLOAT)
+    {
+      gcc_assert (TARGET_C33_MMU);
+      return CCFPmode;
+    }
 
   /* CCNZmode means "the flags are left over from an ALU operation", where
      only N and Z are meaningful.  The C33 can branch on Z (jreq/jrne) but
@@ -3454,6 +3619,8 @@ c33_legitimate_address_p (machine_mode mode, rtx x, bool strict_p,
      this check auto-inc-dec is free to build one, since %sp is in
      BASE_REG_CLASS for the sake of [%sp] and [%sp+imm6].  */
   if (GET_CODE (x) == POST_INC
+      /* A double is moved a word at a time on the extended core.  */
+      && !(TARGET_C33_MMU && GET_MODE_SIZE (mode) > 4)
       && c33_rtx_ok_for_base_p (XEXP (x, 0), strict_p)
       && !(REG_P (XEXP (x, 0))
 	   && REGNO (XEXP (x, 0)) == STACK_POINTER_REGNUM))
@@ -3562,11 +3729,6 @@ TARGET_GNU_ATTRIBUTES (c33_attribute_table,
 static void
 c33_option_override (void)
 {
-  if (TARGET_BINARY32 && !TARGET_C33_MMU)
-    error ("%<-mbinary32%> requires %<-mc33mmu%>");
-  if (TARGET_ZCOUNT && !TARGET_C33_MMU)
-    error ("%<-mzcount%> requires %<-mc33mmu%>");
-
   /* -medda32 is the default (see c33-common.cc); -msep-data needs the
      data area, so it turns that off unless it was asked for by name.  */
   /* FDPIC code is -msep-data code, with more rules for calls.  */
@@ -3737,7 +3899,8 @@ c33_gen_movdi (rtx * operands)
 static bool
 c33_hard_regno_mode_ok (unsigned int regno, machine_mode mode)
 {
-  return GET_MODE_SIZE (mode) <= 4 || ((regno & 1) == 0 && regno != 0);
+  return (GET_MODE_SIZE (mode) <= 4
+	  || ((regno & 1) == 0 && (regno != 0 || TARGET_C33_MMU)));
 }
 
 /* Implement TARGET_MODES_TIEABLE_P.  */

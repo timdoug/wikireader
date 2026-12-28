@@ -123,6 +123,8 @@ static inline uint32_t c33_binary32(unsigned op, uint32_t a, uint32_t b)
 	return c33_pack_float(sx ^ sy, ex - ey + 127, q);
 }
 
+/* The binary64 model needs a 128-bit integer, which 32-bit compilers lack. */
+#ifdef __SIZEOF_INT128__
 /* Bit 63 of m has the weight 2**(e - 1023). Higher bits can be set. */
 static inline uint64_t c33_pack_double(uint64_t sign, int e, unsigned __int128 m)
 {
@@ -284,4 +286,5 @@ static inline unsigned c33_compare32(uint32_t a, uint32_t b)
 {
 	return c33_compare64(c33_binary64(12, 0, a), c33_binary64(12, 0, b));
 }
+#endif
 #endif

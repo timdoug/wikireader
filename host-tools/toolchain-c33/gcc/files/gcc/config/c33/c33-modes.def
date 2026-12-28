@@ -21,6 +21,10 @@
 CC_MODE (CCZ);
 CC_MODE (CCNZ);
 
+/* The flags after fcmp.s and fcmp.d. An unordered result sets only C, so
+   every condition except ORDERED and UNORDERED has one branch.  */
+CC_MODE (CCFP);
+
 
 /* IEEE quad precision, for _Float128 (and Rust's f128), in software through
    libgcc's soft-fp (config/c33/t-softfp-tf).  */

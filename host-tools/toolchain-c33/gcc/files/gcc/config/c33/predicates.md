@@ -24,6 +24,28 @@
   (and (match_code "const_double")
        (match_test "real_iszero (CONST_DOUBLE_REAL_VALUE (op))")))
 
+;; The conditions with one branch after fcmp.s or fcmp.d.
+(define_predicate "c33_fcmp_operator"
+  (match_code "eq,ne,lt,le,gt,ge,unlt,unle,ungt,unge"))
+
+;; The conditions of the floating-point branch expanders. UNEQ and LTGT
+;; are split by the middle end.
+(define_predicate "c33_fp_branch_operator"
+  (ior (match_operand 0 "c33_sf_zero_operator")
+       (and (match_code "unlt,unle,ungt,unge,ordered,unordered")
+	    (match_test "TARGET_C33_MMU"))))
+
+(define_predicate "c33_sf_branch_operand"
+  (ior (match_operand 0 "c33_sf_zero_operand")
+       (and (match_test "TARGET_C33_MMU")
+	    (match_operand 0 "register_operand"))))
+
+;; A register that a floating-point instruction can name. An argument can
+;; arrive in a pair that starts at an odd register, which only moves reach.
+(define_predicate "c33_fp_operand"
+  (and (match_operand 0 "register_operand")
+       (match_test "c33_fp_register_p (op)")))
+
 ;; Return true if OP is either a register or 0.
 
 (define_predicate "reg_or_0_operand"

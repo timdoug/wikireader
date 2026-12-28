@@ -1,4 +1,4 @@
-/* Compile with and without -mzcount. Exercise the zero case through
+/* Check the bit counts of GCC. Exercise the zero case through
  * defined C expressions, since __builtin_clz(0) and __builtin_ctz(0)
  * are undefined even on a core that defines their machine results. */
 #include <stdint.h>

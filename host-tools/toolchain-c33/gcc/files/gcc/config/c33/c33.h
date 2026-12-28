@@ -34,15 +34,14 @@
 #undef STARTFILE_SPEC
 #undef ASM_SPEC
 
-/* The ABI always passes floating-point values in general registers.
-   Binary32 instructions are optional on the MMU core.  */
-#define TARGET_SOFT_FLOAT	1
-#define TARGET_USE_FPU		TARGET_BINARY32
+/* The ABI always passes floating-point values in general registers. The
+   FPU of the extended core works on those too.  */
+#define TARGET_SOFT_FLOAT	(!TARGET_C33_MMU)
 
 /* Both word instructions return 32 for zero, including when expanded
    directly from their respective optabs.  */
 #define CLZ_DEFINED_VALUE_AT_ZERO(MODE, VALUE) \
-  (TARGET_ZCOUNT && (MODE) == SImode ? ((VALUE) = 32, 2) : 0)
+  (TARGET_C33_MMU && (MODE) == SImode ? ((VALUE) = 32, 2) : 0)
 #define CTZ_DEFINED_VALUE_AT_ZERO(MODE, VALUE) \
   CLZ_DEFINED_VALUE_AT_ZERO (MODE, VALUE)
 
@@ -119,11 +118,7 @@
 	  builtin_define ("__FDPIC__");		\
 	  builtin_define ("__C33_FDPIC__");	\
 	}					\
-      if (TARGET_ZCOUNT)			\
-	builtin_define ("__C33_ZCOUNT__");	\
-      if (TARGET_BINARY32)			\
-	builtin_define ("__C33_BINARY32__");	\
-      else					\
+      if (!TARGET_C33_MMU)			\
 	builtin_define ("__NO_FPU__");		\
     }						\
   while (0)
@@ -682,6 +677,13 @@ struct cum_arg
    possible, to allow for more combinations.  */
 
 #define SELECT_CC_MODE(OP, X, Y)       c33_select_cc_mode (OP, X, Y)
+
+/* The reverse of an ordered floating-point condition includes the
+   unordered result, and has a branch.  */
+#define REVERSIBLE_CC_MODE(MODE)       ((MODE) == CCFPmode)
+#define REVERSE_CONDITION(CODE, MODE) \
+  ((MODE) == CCFPmode ? reverse_condition_maybe_unordered (CODE) \
+		      : reverse_condition (CODE))
 
 /* Nonzero if access to memory by bytes or half words is no faster
    than accessing full words.  */

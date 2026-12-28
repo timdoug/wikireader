@@ -468,9 +468,8 @@ Compare-and-swap:
 ### 8.2 Byte alignment
 
 Bit 16 of `%cpuid` advertises `align1`, `align2` and `align3`. The
-original core reads zero. Linux maps this feature to bit 0 of `AT_HWCAP`
-(`HWCAP_C33_ALIGN`). Programs must test that bit before using these
-instructions on machines of unknown revision.
+original core reads zero. Linux sets bit 0 of `AT_HWCAP`
+(`HWCAP_C33_ALIGN`).
 
 The two registers hold consecutive little-endian words, with the lower
 address in `%rd`. The result consists of the four bytes starting at
@@ -493,7 +492,7 @@ requirements on memory accesses are unchanged.
 ### 8.3 Repeated word store
 
 Bit 17 of `%cpuid` advertises `fill.w`. Linux exposes this feature as
-bit 1 of `AT_HWCAP` (`HWCAP_C33_FILL`). Test each feature separately.
+bit 1 of `AT_HWCAP` (`HWCAP_C33_FILL`).
 
 | Instruction | Encoding | Effect |
 | --- | --- | --- |

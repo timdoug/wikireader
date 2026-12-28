@@ -1,0 +1,7 @@
+# The extended core has binary32 and binary64 instructions. The functions of
+# those modes are one operation each (config/hardfp.c), and libgcc2.c's own
+# double-word conversions use the same instructions.
+hardfp_float_modes := sf df
+hardfp_int_modes := si
+hardfp_extensions := sfdf
+hardfp_truncations := dfsf
