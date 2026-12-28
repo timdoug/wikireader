@@ -14,9 +14,7 @@
 #include "../board_test.h"
 extern "C" {
 #include "touch.h"
-#ifdef PRIMER_ETHERNET_SIM
 #include "ethernet.h"
-#endif
 }
 
 namespace {
@@ -451,7 +449,6 @@ struct Ddr3 {
     }
 #endif
 };
-#ifdef PRIMER_ETHERNET_SIM
 // The RTL8201F of the Dock: the MDIO registers of a PHY at address 1 with
 // the link up, and RMII frames to and from the user-mode network of wremu
 // (ethernet.c), which answers DHCP and reaches the host at 10.0.2.2.
@@ -603,7 +600,6 @@ struct RmiiPhy {
         partial = 0;
     }
 };
-#endif
 } // namespace
 
 int main(int argc, char **argv)
@@ -718,10 +714,8 @@ int main(int argc, char **argv)
     soc.touch_sda_in = 1;
     soc.sd_miso = 1;
     soc.eth_mdio_in = 1;
-#ifdef PRIMER_ETHERNET_SIM
     RmiiPhy phy;
     phy.start();
-#endif
 
     // Sample boot and article latency every millisecond. The search
     // repaint follows a UI timer, so only check its scanned pixels.
@@ -741,14 +735,11 @@ int main(int argc, char **argv)
     // Offset the app clock so its edges always fall between CPU edges.
     uint64_t app_edge = 1;
     unsigned app_tick = 0;
-#ifdef PRIMER_ETHERNET_SIM
     // The 50 MHz reference clock of the PHY, on edges of its own.
     constexpr uint64_t eth_half_period = cpu_half_period * 6 / 5;
     uint64_t eth_edge = 2;
-#endif
     auto advance_app = [&](uint64_t cpu_edge) {
         for (;;) {
-#ifdef PRIMER_ETHERNET_SIM
             if (eth_edge < cpu_edge && eth_edge <= app_edge) {
                 if (soc.eth_clk)
                     phy.drive_receive(soc);
@@ -759,7 +750,6 @@ int main(int argc, char **argv)
                 eth_edge += eth_half_period;
                 continue;
             }
-#endif
             if (app_edge >= cpu_edge)
                 break;
             if (!soc.app_clk) {
@@ -790,12 +780,10 @@ int main(int argc, char **argv)
         touch.step(soc, wide_tick);
         typist.step(soc, wide_tick);
         console.step(soc.uart_tx);
-#ifdef PRIMER_ETHERNET_SIM
         phy.management(soc);
         phy.now = wide_tick;
         if (wide_tick % 30000 == 0)
             ethernet_net_poll(0);
-#endif
         bool new_frame = panel.step(soc);
         advance_app(cpu_rising + cpu_half_period);
         if (wide_tick != 0)
@@ -936,10 +924,8 @@ int main(int argc, char **argv)
     }
     if (panel.captured && !panel.save(argv[2]))
         result = 1;
-#ifdef PRIMER_ETHERNET_SIM
     std::printf("Ethernet PHY: %u frames from the guest, %u to the guest, %u with a bad CRC or length\n",
                 phy.from_guest, phy.to_guest, phy.bad_crc);
-#endif
     soc.final();
     sd_close(&card.device);
     mem_free(&memory);

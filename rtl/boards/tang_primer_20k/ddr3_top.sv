@@ -18,20 +18,16 @@ module wikireader_primer20k_ddr3 #(
     input  wire [2:0]  button_n,
     input  wire        uart_rx, touch_rx, sd_miso,
     output wire        uart_tx, sd_clk, sd_mosi, sd_cs_n,
-`ifdef PRIMER_ETHERNET
     // The RTL8201F of the Dock. The PHY drives the 50 MHz reference clock,
     // and shares the reset pin with the USB PHY (ulpi_rst). MDC and MDIO are
-    // the pins of the I2C bus of the camera and touch connectors, so this
-    // build is without the touch controller pins.
+    // the pins of the I2C bus of the camera and touch connectors, so the
+    // touch controller is out of reach.
     input  wire        eth_clk, eth_crs_dv,
     input  wire [1:0]  eth_rxd,
     output wire        eth_tx_en, eth_mdc,
     output wire [1:0]  eth_txd,
     inout  wire        eth_mdio,
     inout  wire        touch_int,
-`else
-    inout  wire        touch_scl, touch_sda, touch_int,
-`endif
     output wire        touch_reset_n,
 
 `ifdef PRIMER_OPEN_DDR3
@@ -63,10 +59,8 @@ module wikireader_primer20k_ddr3 #(
     wire [27:0] app_addr;
     wire [127:0] app_wdata, app_rdata;
     wire [15:0] app_mask;
-    wire touch_scl_low, touch_sda_low, touch_int_low;
+    wire touch_int_low;
 
-`ifdef PRIMER_ETHERNET
-    wire touch_scl = 1'b1, touch_sda = 1'b1;
     // The reference clock pin is outside the global clock inputs: the clock
     // enters the global network through a BUFG, the path of the USB clock
     // below.
@@ -74,10 +68,6 @@ module wikireader_primer20k_ddr3 #(
     LUT1 #(.INIT(2'b10)) eth_clock_pass (.I0(eth_clk), .F(eth_clk_local));
     BUFG eth_clock_buffer (.I(eth_clk_local), .O(eth_ref_clk));
     assign eth_mdio = eth_mdio_drive ? eth_mdio_out : 1'bz;
-`else
-    assign touch_scl = touch_scl_low ? 1'b0 : 1'bz;
-    assign touch_sda = touch_sda_low ? 1'b0 : 1'bz;
-`endif
     assign touch_int = touch_int_low ? 1'b0 : 1'bz;
     // The USB host runs on the falling edge of the PHY clock, half a cycle
     // from the PHY outputs and inputs. The PHY clock pin is not a global
@@ -95,27 +85,19 @@ module wikireader_primer20k_ddr3 #(
 `endif
         .GOWIN_RAM(1), .SD_DMA(SD_DMA), .CACHE_INDEX_BITS(CACHE_INDEX_BITS),
         .PANEL(0), .HDMI(1), .USB(1), .CLOCK_HZ(CLOCK_HZ), .TIMER_HZ(60000000),
-`ifdef PRIMER_ETHERNET
         .ETHERNET(1),
-`endif
         .PANEL_DIV(CLOCK_HZ / 9500000)
     ) soc (
         .clk(pixel_clk), .app_clk(app_clk), .reset_n(soc_reset_n), .pixel_clk(pixel_clk),
         .usb_clk(usb_clk), .ulpi_dir(ulpi_dir), .ulpi_nxt(ulpi_nxt), .ulpi_data_in(ulpi_data),
         .ulpi_data_out(ulpi_data_out), .ulpi_stp(ulpi_stp),
-`ifdef PRIMER_ETHERNET
         .eth_clk(eth_ref_clk), .eth_crs_dv(eth_crs_dv), .eth_rx_er(1'b0),
         .eth_mdio_in(eth_mdio), .eth_rxd(eth_rxd), .eth_tx_en(eth_tx_en),
         .eth_mdc(eth_mdc), .eth_mdio_out(eth_mdio_out),
         .eth_mdio_drive(eth_mdio_drive), .eth_txd(eth_txd),
-`else
-        .eth_clk(1'b0), .eth_crs_dv(1'b0), .eth_rx_er(1'b0), .eth_mdio_in(1'b1),
-        .eth_rxd(2'b00), .eth_tx_en(), .eth_mdc(), .eth_mdio_out(),
-        .eth_mdio_drive(), .eth_txd(),
-`endif
         .buttons(~button_n), .uart_rx(uart_rx), .touch_rx(touch_rx),
-        .touch_scl_in(touch_scl), .touch_sda_in(touch_sda), .touch_scl_low(touch_scl_low),
-        .touch_sda_low(touch_sda_low), .touch_reset_n(touch_reset_n), .touch_int_low(touch_int_low),
+        .touch_scl_in(1'b1), .touch_sda_in(1'b1), .touch_scl_low(),
+        .touch_sda_low(), .touch_reset_n(touch_reset_n), .touch_int_low(touch_int_low),
         .power_press(1'b0), .guest_on(),
         .sd_miso(sd_miso), .uart_tx(uart_tx),
         .sd_clk(sd_clk), .sd_mosi(sd_mosi), .sd_cs_n(sd_cs_n),

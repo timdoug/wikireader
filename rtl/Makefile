@@ -37,9 +37,7 @@ PRIMER_RUN ?= build/primer-display
 # The cache holds 2^PRIMER_CACHE_INDEX_BITS lines of 16 bytes.
 PRIMER_CACHE_INDEX_BITS ?= 10
 PRIMER_SD_DMA ?= 1
-# The Ethernet MAC for the RTL8201F of the Dock, in the open DDR3 build.
-PRIMER_ETHERNET ?= 0
-PRIMER_STOCK_VARIANT := $(if $(filter-out 10,$(PRIMER_CACHE_INDEX_BITS)),-cache$(PRIMER_CACHE_INDEX_BITS))$(if $(filter 0,$(PRIMER_SD_DMA)),-no-sd-dma)$(if $(filter 1,$(PRIMER_ETHERNET)),-ethernet)
+PRIMER_STOCK_VARIANT := $(if $(filter-out 10,$(PRIMER_CACHE_INDEX_BITS)),-cache$(PRIMER_CACHE_INDEX_BITS))$(if $(filter 0,$(PRIMER_SD_DMA)),-no-sd-dma)
 CORE_WIDE_FETCH ?= 0
 # The core the c33_test targets check: c33_core.sv (pipelined) or
 # c33_core_mc.sv (multi-cycle).
@@ -106,11 +104,13 @@ build/sim/%.o: $(EMU)/src/%.c Makefile | build/sim
 	$(CC) $(CPPFLAGS) $(CFLAGS) -Wno-unused-parameter $(SDL_CFLAGS) -MMD -MP -c $< -o $@
 
 # The Ethernet model with its user-mode network, for the board simulations
-# that carry frames (PRIMER_ETHERNET=1).
+# that carry frames.
 SLIRP_CFLAGS = $(shell pkg-config --cflags slirp)
 SLIRP_LIBS = $(shell pkg-config --libs slirp)
 build/sim/ethernet-slirp.o: $(EMU)/src/ethernet.c Makefile | build/sim
 	$(CC) $(CPPFLAGS) $(CFLAGS) -Wno-unused-parameter $(SLIRP_CFLAGS) -DWREMU_SLIRP -MMD -MP -c $< -o $@
+
+PRIMER_TEST_OBJS := $(filter-out build/sim/ethernet.o,$(EMU_OBJS)) build/sim/ethernet-slirp.o
 
 build/sim/c33_jit_enter.o: $(EMU)/src/c33_jit_enter.S Makefile | build/sim
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
@@ -307,7 +307,7 @@ primer-stock-ddr3: $(DECODE) $(PRIMER_STOCK)/boot.hex $(PRIMER_STOCK)/ram.hex $(
 	@test -n "$(GOWIN_DDR3_EXAMPLE)" || { printf '%s\n' 'Set GOWIN_DDR3_EXAMPLE to Sipeed’s Lite-bottom_test_project/test_board directory.' >&2; exit 2; }
 	@test -f "$(GOWIN_DDR3_EXAMPLE)/src/ddr3.cst" || { printf '%s\n' 'Sipeed DDR3 pinout is missing.' >&2; exit 2; }
 	mkdir -p "$(PRIMER_GOWIN_RUN)"
-	cat $(PRIMER)/primer.cst $(PRIMER)/touch.cst $(PRIMER)/hdmi.cst $(PRIMER)/usb.cst > "$(PRIMER_GOWIN_RUN)/primer-stock-ddr3.cst"
+	cat $(PRIMER)/primer.cst $(PRIMER)/touch.cst $(PRIMER)/hdmi.cst $(PRIMER)/usb.cst $(PRIMER)/ethernet.cst > "$(PRIMER_GOWIN_RUN)/primer-stock-ddr3.cst"
 	awk '/^IO_(LOC|PORT) "ddr_/' "$(GOWIN_DDR3_EXAMPLE)/src/ddr3.cst" >> "$(PRIMER_GOWIN_RUN)/primer-stock-ddr3.cst"
 	sed -e 's/parameter SD_DMA = 1/parameter SD_DMA = $(PRIMER_SD_DMA)/' \
 		-e 's/parameter integer CACHE_INDEX_BITS = 10/parameter integer CACHE_INDEX_BITS = $(PRIMER_CACHE_INDEX_BITS)/' \
@@ -320,12 +320,12 @@ primer-stock-ddr3: $(DECODE) $(PRIMER_STOCK)/boot.hex $(PRIMER_STOCK)/ram.hex $(
 	install -m 644 "$(PRIMER_GOWIN_RUN)/impl/pnr/primer-stock-ddr3.fs" "$(PRIMER_DDR3_FS)"
 
 $(PRIMER_STOCK_TEST): $(filter-out $(PRIMER_FLASH_RTL),$(PRIMER_STOCK_RTL)) $(PRIMER_STOCK)/flash.stamp $(DECODE) $(PRIMER)/stock_test.cpp \
-		boards/board_test.h $(EMU_OBJS) Makefile | $(PRIMER_STOCK)
+		boards/board_test.h $(PRIMER_TEST_OBJS) Makefile | $(PRIMER_STOCK)
 	rm -f $@
 	$(VERILATOR) --cc --exe --build -j $(VERILATOR_JOBS) --Mdir $(PRIMER_STOCK)/verilated$(PRIMER_STOCK_VARIANT) \
 		--top-module wikireader_primer20k_stock_soc \
-		-GCACHE_INDEX_BITS=$(PRIMER_CACHE_INDEX_BITS) -GSD_DMA=$(PRIMER_SD_DMA) -Ibuild -O3 \
-		-CFLAGS "-I$(abspath $(EMU)/src)" -LDFLAGS "$(abspath $(EMU_OBJS)) $(SDL_LIBS) $(LDFLAGS)" \
+		-GCACHE_INDEX_BITS=$(PRIMER_CACHE_INDEX_BITS) -GSD_DMA=$(PRIMER_SD_DMA) -GETHERNET=1 -Ibuild -O3 \
+		-CFLAGS "-I$(abspath $(EMU)/src)" -LDFLAGS "$(abspath $(PRIMER_TEST_OBJS)) $(SDL_LIBS) $(SLIRP_LIBS) $(LDFLAGS)" \
 		-o $(abspath $@) $(PRIMER_STOCK_RTL) $(abspath $(PRIMER)/stock_test.cpp)
 
 primer-stock-test: $(PRIMER_STOCK_TEST) $(PRIMER_STOCK)/boot.hex $(PRIMER_STOCK)/ram.hex $(PRIMER_STOCK)/flash.stamp

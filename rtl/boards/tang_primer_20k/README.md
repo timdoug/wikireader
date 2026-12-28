@@ -335,31 +335,29 @@ flip-flops into I/O cells, so the counts differ from packing.
 
 #### Logic and timing
 
-The 128 MiB XGA build includes the guest power switch, HDMI, USB, SD DMA, the
-16 KiB cache and `samo-lib/mbr/flash.rom`. It routed with router1, seed 3
+The 128 MiB XGA build includes the guest power switch, HDMI, USB, Ethernet,
+SD DMA, the 16 KiB cache and `samo-lib/mbr/flash.rom`. It routed with router1, seed 3
 and heap timing weight 25.
 
 | Packed LUT4s of 20,736 | Flip-flops | ALUs | Block RAMs of 46 |
 | ---: | ---: | ---: | ---: |
-| 14,134 | 5,897 | 2,086 | 32 |
+| 15,455 | 6,600 | 2,298 | 38 |
 
-| Clock | Target | Post-route maximum |
-| --- | ---: | ---: |
-| CPU and pixel | 64.8 MHz | 69.68 MHz |
-| DDR3 controller | 97.875 MHz | 122.40 MHz |
-| USB | 60 MHz | 100.83 MHz |
+| Clock | Target | Seed 1 | Seed 2 | Seed 3 (default) |
+| --- | ---: | ---: | ---: | ---: |
+| CPU and pixel | 64.8 MHz | 72.09 MHz | 71.86 MHz | 69.15 MHz |
+| DDR3 controller | 97.875 MHz | 117.45 MHz | 117.19 MHz | 129.94 MHz |
+| RMII | 50 MHz | 93.12 MHz | 92.19 MHz | 102.54 MHz |
 
-Seeds 1 and 2 give 69.57 and 66.04 MHz for the CPU and pixel clock.
-router2 finished only with seed 3, at 61.20 MHz.
+The USB clock reaches 112.35 MHz with seed 3 against the 60 MHz target.
 
-These are nextpnr estimates for one placement. The longest CPU path
-runs from the stack pointer to an internal RAM write enable, with
-0.14 ns of setup margin. The serializer uses the 324 MHz PLL output
-directly. The timing table covers the logic clocks. It doesn't measure
-the HDMI signal at the connector.
+These are nextpnr estimates for one placement per seed. The CPU and pixel
+clock has 0.97 ns of setup margin with seed 3. The serializer uses the
+324 MHz PLL output directly. The timing table covers the logic clocks. It
+doesn't measure the HDMI signal at the connector.
 
-After routing, 14,246 LUTs and 2,086 carry cells occupy 16,332 of
-20,736 positions (78.8%). The design uses both PLLs and 32 of 46
+After routing, 15,626 LUTs and 2,298 carry cells occupy 17,924 of
+20,736 positions (86.4%). The design uses both PLLs and 38 of 46
 block RAMs.
 
 These choices make the core small and its paths short:
@@ -580,15 +578,16 @@ On the Dock, all 256 pages matched with both the GW2A-18 and GW2A-18C families.
 
 #### L1 cache decision
 
-The 60 MHz Dock build keeps the shared **16 KiB L1**. It leaves 14 block
-RAMs free. Doubling the cache takes eight more blocks for data and one
-for tags, leaving five. Both sizes use 16-byte lines with the same hit
+The 60 MHz Dock build keeps the shared **16 KiB L1**. It leaves eight
+block RAMs free. Doubling the cache takes eight more blocks for data and
+one for tags, one more than the free blocks. Both sizes use 16-byte lines with the same hit
 latency.
 
 Measured at `b2c1b597`, both sizes met timing with seed 3, and the
 32 KiB cache reached the Linux shell prompt 3.1% sooner, 196 ms at
 60 MHz. With the boot ROM in the register block, the 32 KiB
-configuration packs into 41 block RAMs.
+configuration packs into 41 block RAMs, and the Ethernet MAC takes six
+more, one over the 46 of the device.
 
 | L1 | Block RAMs | Post-route CPU | Clocks to shell |
 | --- | ---: | ---: | ---: |
@@ -979,10 +978,13 @@ serial, and button interrupts.
 | D7 | History |
 
 The reference LCD's RGB flex has four pins for a resistive touch sensor.
-For touch input, the DDR3 build supports a **3.3 V GT911 capacitive touch
-panel** on Dock connector J4. Use a panel configured for 480×272 coordinates
+The SoC has a touch interface for a **3.3 V GT911 capacitive touch panel**
+with the pins of Dock connector J4. The DDR3 images leave it out
+(`PANEL(0)`), and pins 5 and 6 of J4 carry MDC and MDIO of the Ethernet PHY,
+so leave J4 open with these images. The interface remains in the board
+simulations. It expects a panel configured for 480×272 coordinates
 with X increasing to the right and Y increasing down. The panel and cable
-need to match this wiring, with I²C pull-ups to 3.3 V. Connect with power off.
+need to match this wiring, with I²C pull-ups to 3.3 V.
 
 | J4 pin | Touch panel signal |
 | --- | --- |
@@ -1001,11 +1003,9 @@ The Maxen module's LCD timing and physical operation still need verification.
 
 The FPGA translates the first contact inside the centered 240×208 image
 into the original WikiReader touch protocol. Run `make -C rtl primer-touch-test`
-to exercise GT911 probing, drags, release, and UART fallback. The touch
-bridge is part of the routed 60 MHz build. Physical
-touch-panel operation still needs verification.
+to exercise GT911 probing, drags, release, and UART fallback.
 
-If the startup probe doesn't find a GT911, the DDR3 build accepts the
+If the startup probe doesn't find a GT911, the interface accepts the
 original CTP serial protocol on Dock PMOD J14 pin 8 (P8, `MIC_DAT0`).
 Use a 3.3 V UART transmitter at 9600 baud, 8N1 and share ground through
 pin 3 or 4. Each packet starts with `aa`, followed by the high and low
@@ -1026,9 +1026,7 @@ sequences with memory and SPI backpressure.
 
 ### Ethernet
 
-`make PRIMER_ETHERNET=1 primer-stock-open-ddr3` adds an Ethernet MAC for
-the RTL8201F of the Dock to the open DDR3 image and writes it to
-`build/primer-open-ddr3-ethernet/wikireader.fs`. The MAC
+The DDR3 images include an Ethernet MAC for the RTL8201F of the Dock. The MAC
 ([`wikireader_ethernet.sv`](../../wikireader_ethernet.sv)) has the register
 layout of the OpenCores 10/100 MAC, so the `ethoc` driver of Linux runs it
 unchanged, with phylib and the Realtek PHY driver on the MDIO bus:
@@ -1045,26 +1043,24 @@ The pins are those of the pin table in the Sipeed examples
 (`ethernet.cst`): the PHY drives
 the reference clock on A9, which reaches the global clock network through
 a LUT and a BUFG. MDC and MDIO are F14 and F16, the I2C bus of the camera
-and touch connectors, so this image is without the GT911 pins, which the
-HDMI image leaves unused. The PHY reset is F10, the pin that `usb.cst`
+and touch connectors. The PHY reset is F10, the pin that `usb.cst`
 holds high for the USB PHY. RX_ER is left unconnected: a frame with a
 symbol error fails the CRC check.
 
 `make -C rtl ethernet-test` runs the MAC alone against a model of the PHY
 and of the driver sequences, on rings of 2 + 5 and 4 + 8 buffers. For the
-whole path, build the simulation with `make PRIMER_ETHERNET=1
-build/primer-open-ddr3-ethernet/test`: its PHY model answers on MDIO at
-address 1 and carries RMII frames to the user-mode network of wremu
+whole path, build the simulation with `make build/primer-open-ddr3/test`:
+the PHY model answers on MDIO at address 1 and carries RMII frames to the user-mode network of wremu
 (`10.0.2.2` is the host). With a Grifo card that holds the kernel and root
 image of `make -C linux build`, Linux took a DHCP lease, pinged the host
 in 2.4 to 3.8 ms and fetched a 64 KiB file intact over HTTP, 42 frames out
 and 59 in with good CRCs, in 656,221,944 CPU clocks from reset:
 
 ```sh
-build/primer-open-ddr3-ethernet/test --run 3000000000 --until NET1DONE \
+build/primer-open-ddr3/test --run 3000000000 --until NET1DONE \
     --type-after 'C33 BusyBox shell ready on ttyEP0' \
     --type 'until ip addr show eth0 | grep -q "inet 10"; do sleep 1; done; ping -c 2 10.0.2.2; wget -q -O /tmp/b http://10.0.2.2:18080/blob.bin; md5sum /tmp/b; echo NET$((1))DONE
-' "$CARD" build/primer-open-ddr3-ethernet/network.pgm
+' "$CARD" build/primer-open-ddr3/network.pgm
 ```
 
 On the same model an SSH login from the guest (`dbclient` with
@@ -1080,18 +1076,8 @@ The image also has the Dillo web browser for the 1024×768 output:
 one bit a pixel without an MMU, and the page load times in wremu
 (`make -C linux browser-test`).
 
-With the MAC the image packs 15,455 LUT4s, 6,600 flip-flops, 2,298 ALUs and
-38 of 46 block RAMs (1,321 LUT4s, 703 flip-flops, 212 ALUs and 6 block
-RAMs more). It routed on seeds 1, 2 and 3 with router1 and heap timing
-weight 25:
-
-| Seed | CPU and pixel clock, 64.8 MHz | DDR3, 97.875 MHz | RMII, 50 MHz |
-| ---: | ---: | ---: | ---: |
-| 1 | 72.09 MHz | 117.45 MHz | 93.12 MHz |
-| 2 | 71.86 MHz | 117.19 MHz | 92.19 MHz |
-| 3 | 69.15 MHz | 129.94 MHz | 102.54 MHz |
-
-The six buffer memories map to `SDPX9B` cells, the block RAM form without
+The MAC takes 1,321 LUT4s, 703 flip-flops, 212 ALUs and six block RAMs of
+the [totals](#logic-and-timing). The six buffer memories map to `SDPX9B` cells, the block RAM form without
 the read fault of a GW2A dual-port block whose write port also reads.
 wremu has the same MAC with `WREMU_ETHERNET=1` (`emulator/README.md`), and
 `make -C linux net-test` runs the network checks there.
