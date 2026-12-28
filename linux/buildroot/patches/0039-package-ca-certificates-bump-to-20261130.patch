@@ -1,0 +1,47 @@
+From 0e952a497fad3c26f640738cdecaf7650c3affcd Mon Sep 17 00:00:00 2001
+From: Josef Schlehofer <pepe.schlehofer@gmail.com>
+Date: Sat, 26 Dec 2026 13:09:23 +0100
+Subject: [PATCH] package/ca-certificates: bump to 20261130
+
+The new version has the Mozilla root bundle 2.92. Compared to the
+current version, "emSign Root CA - C1" and "emSign ECC Root CA - C3"
+are no longer installed, because Mozilla removed them in NSS
+3.131.1 [1].
+
+Changelog: https://salsa.debian.org/debian/ca-certificates/-/blob/119d1606814d776252a25e35624cec0ae4627955/debian/changelog
+
+[1] https://source.firefox.dev/docs/security/nss/releases/nss_3_131_1.html
+
+Signed-off-by: Josef Schlehofer <pepe.schlehofer@gmail.com>
+Signed-off-by: Marcus Hoffmann <buildroot@bubu1.eu>
+---
+ package/ca-certificates/ca-certificates.hash | 2 +-
+ package/ca-certificates/ca-certificates.mk   | 4 ++--
+ 2 files changed, 3 insertions(+), 3 deletions(-)
+
+diff --git a/package/ca-certificates/ca-certificates.hash b/package/ca-certificates/ca-certificates.hash
+index 6ec82483..407a680f 100644
+--- a/package/ca-certificates/ca-certificates.hash
++++ b/package/ca-certificates/ca-certificates.hash
+@@ -1,4 +1,4 @@
+ # hashes from: $(CA_CERTIFICATES_SITE)/ca-certificates_$(CA_CERTIFICATES_VERSION).dsc :
+-sha256  914416a1e44a25733aff51092fe4e27fdec1c9f6e8d1db0b8364922486153134  ca-certificates_20260816+nmu1.tar.xz
++sha256  d469c8dd18e7a86ea8eb2a6ec15b7febdcc7aaf97793dcb63b4ceecb3e9a6e20  ca-certificates_20261130.tar.xz
+ # Locally computed
+ sha256  1ae033c4679e4440848d2fcf6bc8e57d4da2644662775f401e2fede57862674c  debian/copyright
+diff --git a/package/ca-certificates/ca-certificates.mk b/package/ca-certificates/ca-certificates.mk
+index 64dbf29d..18c36fb0 100644
+--- a/package/ca-certificates/ca-certificates.mk
++++ b/package/ca-certificates/ca-certificates.mk
+@@ -4,9 +4,9 @@
+ #
+ ################################################################################
+ 
+-CA_CERTIFICATES_VERSION = 20260816+nmu1
++CA_CERTIFICATES_VERSION = 20261130
+ CA_CERTIFICATES_SOURCE = ca-certificates_$(CA_CERTIFICATES_VERSION).tar.xz
+-CA_CERTIFICATES_SITE = https://snapshot.debian.org/archive/debian/20261020T202723Z/pool/main/c/ca-certificates
++CA_CERTIFICATES_SITE = https://snapshot.debian.org/archive/debian/20261130T143322Z/pool/main/c/ca-certificates
+ CA_CERTIFICATES_DEPENDENCIES = host-openssl host-python3
+ HOST_CA_CERTIFICATES_DEPENDENCIES = host-openssl host-python3
+ CA_CERTIFICATES_LICENSE = GPL-2.0+ (script), MPL-2.0 (data)

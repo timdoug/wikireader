@@ -471,7 +471,8 @@ because the ML-KEM-768 code reaches 52 KB of it and the kernel killed
 `dbclient` on the default 32 KB; and sntrup761x25519 is left out, because
 `dbclient` sends the key pair of the first key exchange in its list with
 the first packet, and that key pair takes 34 s in every connection. The
-post-quantum mlkem768x25519 is then first. Together these add 7.5 MB to
+post-quantum mlkem768x25519 is then first, followed by P-384, P-521 and
+X25519. Together these add 7.5 MB to
 the image, 5.6 MB of it OpenSSL. The
 OpenSSH client also runs without an MMU, with Ed25519 from OpenSSL, but a
 login takes 14 s: 3.6 s for each X25519 operation in its own code and
