@@ -1,7 +1,7 @@
 # LTP on C33 no-MMU Linux
 
 These scripts run unchanged standalone Open POSIX tests from LTP revision
-`2279d708c817db657611a30c427c7d06c4360049`. Every emulator trial uses
+`f4654eeac26790a82ec40a636a62cd5d177961b7`. Every emulator trial uses
 FLASH -> Grifo -> launcher -> Linux. The physical SD card is untouched.
 The current trial uses wremu with 32 MiB SDRAM.
 
@@ -24,13 +24,13 @@ with their commands and logs. Each upstream case links its unchanged
 `-O2`, pthreads, and librt.
 
 The sweep (`make -C linux ltp-all-test`, 32 MiB, every trial through Grifo;
-last run 2026-12-13 on Linux 7.4-rc6, with the result of 2026-11-07 for every
-case):
+last full run 2026-12-13 on Linux 7.4-rc6; the results of the cases that
+differ in the current LTP revision are from 2026-12-28 on Linux 7.4):
 
 | Status | Cases |
 |---|---:|
-| Pass | 1,178 |
-| Fail | 33 |
+| Pass | 1,179 |
+| Fail | 32 |
 | Unresolved | 29 |
 | Untested | 24 |
 | Unsupported | 24 |
@@ -44,10 +44,10 @@ from the sweep's results and stops at a case with no reason:
 
 | Reason | Cases |
 |---|---:|
-| musl's deliberate behaviour: process scheduling returns `ENOSYS` (25), joining a detached thread stops the process, asynchronous cancellation waits out a mutex, unvalidated AIO and thread attributes, and the like | 62 |
+| musl's deliberate behaviour: process scheduling returns `ENOSYS` (25), joining a detached thread stops the process, asynchronous cancellation waits out a mutex, unvalidated AIO and thread attributes, and the like | 61 |
 | Optional features: sporadic server, process-contention scope, priority ceilings, priority-ordered read-write locks | 21 |
-| The test assumes what POSIX leaves to the implementation, chiefly a page-sized `PTHREAD_STACK_MIN` (musl's is 2048 on every architecture) | 16 |
-| No MMU: unmapped-page and beyond-EOF faults, contiguous ramfs pages for shared mappings, multi-megabyte contiguous buffers | 9 |
+| The test assumes what POSIX leaves to the implementation, chiefly a page-sized `PTHREAD_STACK_MIN` (musl's is 2048 on every architecture) | 15 |
+| No MMU: unmapped-page and beyond-EOF faults, contiguous ramfs pages for shared mappings, multi-megabyte contiguous buffers, `MAP_FIXED` | 10 |
 | AIO placeholders with no test body | 4 |
 | Undefined operations the test skips | 3 |
 | Permission-denial precondition absent; Linux permits the query | 1 |
@@ -784,19 +784,19 @@ with adequate stacks. Initial stack failures and execution errors remain in
 `ltp-syscalls-run`; the adequate-stack pre-fix trial is
 `ltp-syscalls-stack-run`. This changes test build metadata, not a calling ABI.
 
-The final fresh 57-case batch (`ltp-syscalls-final-run`) has **54 PASS,
-two UNSUPPORTED and one FAIL**, with no execution errors or timeouts:
+The 57 bodies give **54 PASS, two UNSUPPORTED and one FAIL**
+(`ltp-syscalls-run`, 2026-12-28), without execution errors or timeouts:
 
 * `eventfd06` requires unavailable libaio and retains its upstream skip.
 * `lseek11` requires real sparse-file SEEK_DATA/SEEK_HOLE behavior, which
   this trial's ramfs temporary directory does not provide.
-* `timerfd01` expects exactly three accumulated expirations after sleeping
-  160 ms on a 50 ms periodic timer. It has reported four or six in batches;
-  a fresh boot of the same binary can pass. The raw batch failure remains
-  open rather than being replaced by a favorable observation. A separately
-  identified, instrumented fresh-boot diagnostic measured approximately
-  177–178 ms from arming through sleep and passed; it is not an unchanged
-  upstream result and does not diagnose the delayed failed batch.
+* `pwrite04` checks that `pwrite()` appends to an `O_APPEND` file, which is
+  the behaviour of the Linux system call. POSIX requires the write at the
+  given offset, and `pwrite()` in musl passes `RWF_NOAPPEND` for that.
+
+`timerfd01` expects exactly three accumulated expirations after sleeping
+160 ms on a 50 ms periodic timer. It passes here; earlier batches reported
+four or six.
 
 The native AArch64 comparison runs the same 57 bodies under the original
 fork-based harness and records **56 PASS and one UNSUPPORTED** for libaio
@@ -824,8 +824,5 @@ m4 and pkg-config on PATH, the isolated C33 compiler, a new private `--work`
 directory, and `--kernel`/`--kernel-config` for the fixture. Use
 `--harness-checks` for the separate local matrix, or `--ordinary-harness`
 with native GCC and the native kernel config for a reference build.
-Run `sweep.py` with the generated binaries, `ltp-rootfs-poll.img` and
-`ltp-kernel-fixed-range.app`. The final batch used ten cases per boot,
-two concurrent emulators, thirty-second guest deadlines and a 300-second
-host deadline per boot. Source, fixture and report hashes are recorded in
-`ltp-syscalls-followup.json`.
+Run `sweep.py` with the generated binaries. Fifteen cases per boot and four
+concurrent emulators finish in under a minute.

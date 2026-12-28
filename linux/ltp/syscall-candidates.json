@@ -1,10 +1,10 @@
 {
-  "revision": "2279d708c817db657611a30c427c7d06c4360049",
+  "revision": "f4654eeac26790a82ec40a636a62cd5d177961b7",
   "scope": "Audit of the original 37 descriptor syscall source units, refreshed with the separately accounted supervised-harness cohort. Test bodies remain unchanged; the modern worker harness is adapted.",
   "harness": {
     "source": "lib/tst_test.c",
-    "sha256": "89cd1f4d99f12b509081394c9f8c05cabce671693b75ca76e87dc3bcb2bb85b0",
-    "worker_fork_line": 1933,
+    "sha256": "ad1fe085f0e38d360bb13833400ea7ef1266050c2a7fc4e699ceb2b7505ae4b2",
+    "worker_fork_line": 1960,
     "supervised_patch": "linux/ltp/supervised-harness.patch",
     "supervised_patch_sha256": "92e3fd151929dd7fb1348d89f9722c06d560a7877e73b1c47de24852c1c6bbbf"
   },
@@ -12,7 +12,7 @@
   "cases": [
     {
       "name": "poll/poll01",
-      "source_sha256": "64f83578d9fb0cb218ca0028d503e703fb7c386151cf462536863c601fb97263",
+      "source_sha256": "087f225f63665238848b478dc8d9b60cfcc7f0f36ae8f369211cc439478edfe4",
       "status": "PASS",
       "explicit_fork_token": false,
       "exit_status": 0
@@ -68,7 +68,7 @@
     },
     {
       "name": "epoll_wait/epoll_wait01",
-      "source_sha256": "3e9f533be9a14a059902be7e311650bef2d994387635888b68f061a154f5aed6",
+      "source_sha256": "f2cebcbd3d26267f2b44d1c0474ed12d7ea4ff5b137cf7176a6d6eabb6f59f4d",
       "status": "PASS",
       "explicit_fork_token": false,
       "exit_status": 0
@@ -89,7 +89,7 @@
     },
     {
       "name": "epoll_wait/epoll_wait04",
-      "source_sha256": "33410fe4fe3af79f3a6f357c7a84f4999284d21863df8af61529c84caf458ef4",
+      "source_sha256": "efb8cff0198b1430881d4115c64fec33df581460ea5afcb665ad9cc8a51bba5b",
       "status": "PASS",
       "explicit_fork_token": false,
       "exit_status": 0
@@ -103,14 +103,14 @@
     },
     {
       "name": "epoll_wait/epoll_wait06",
-      "source_sha256": "586d181a11b209b0dcf371a20edef5bb77b2a02a79c5fdaaf79ed0e3a819792d",
+      "source_sha256": "1079c6f0a2050bde09c90b2ed1e4e794dca0d0472c047cc4648538e586bbb4e5",
       "status": "PASS",
       "explicit_fork_token": false,
       "exit_status": 0
     },
     {
       "name": "epoll_wait/epoll_wait07",
-      "source_sha256": "3a9e4d48c21d0febe8069d83c48e633a0ea587577c4283e7ed587159a5d60a43",
+      "source_sha256": "93bad85b64d62d186c8acd6c2e4731f884b0b35c228a7f644f6a452fc4c9982b",
       "status": "PASS",
       "explicit_fork_token": false,
       "exit_status": 0
@@ -124,14 +124,14 @@
     },
     {
       "name": "epoll_wait/epoll_wait09",
-      "source_sha256": "d3a571358dd22e5aa86bdcd4e64b6fa5638dd3b6078272de8a69b785878c612d",
+      "source_sha256": "319f86daf806e7015d71b7253fc820b79afe148d0bb3bb28df504afa5581d525",
       "status": "PASS",
       "explicit_fork_token": false,
       "exit_status": 0
     },
     {
       "name": "epoll_wait/epoll_wait10",
-      "source_sha256": "7987a28145350cde8ab5ce861bb19893e781d20587888e91762fbf633fe9c448",
+      "source_sha256": "f73b76c1d790ba0963a5edfa3dd4509b4c482214cdf2acff3e0235c66e795987",
       "status": "REQUIRES_FORK_HARNESS",
       "explicit_fork_token": true,
       "reason": "Descriptor/body requires child processes or namespace isolation; rejected by the supervised mode."
@@ -152,7 +152,7 @@
     },
     {
       "name": "epoll_wait/epoll_wait13",
-      "source_sha256": "3b7c47ad5d8a115f2ee77d7fa17b76d699f62bb6687b5f3fd1ce27d2c57741d5",
+      "source_sha256": "4958fc72e4136fca590afc55e236641cf285adbeb4988a15a3463f96e8894f9d",
       "status": "PASS",
       "explicit_fork_token": false,
       "exit_status": 0
@@ -173,65 +173,59 @@
     },
     {
       "name": "epoll_wait/epoll_wait16",
-      "source_sha256": "65bf79e7125fdd36e04b741d2abf8707e4bf4cdb09a422764dd5cc4b879d9750",
+      "source_sha256": "4bfd85683b15d12c90fe42f6ad7c05e38cfadd0a98eb26d3824e4624dfc22996",
       "status": "REQUIRES_FORK_HARNESS",
       "explicit_fork_token": true,
       "reason": "Descriptor/body requires child processes or namespace isolation; rejected by the supervised mode."
     },
     {
       "name": "eventfd/eventfd01",
-      "source_sha256": "585750df6ec88a56ba800af97b7720f4a0427f8df121ea80c243d8405735a62f",
+      "source_sha256": "8fc547c30412b94eee2f019c6d886bf01619c1d1f052b1722fb8ef54874969aa",
       "status": "PASS",
       "explicit_fork_token": false,
       "exit_status": 0
     },
     {
       "name": "eventfd/eventfd02",
-      "source_sha256": "87d42622a58ecbbe19b5fc3399206d8f06cd3890db6a0b5e43f616f97473dddc",
+      "source_sha256": "7c47d25de092dc4858058f7cf00dbf0611f4725a3e9e2fca3d3bd6498a2b8162",
       "status": "PASS",
       "explicit_fork_token": false,
       "exit_status": 0
     },
     {
       "name": "eventfd/eventfd03",
-      "source_sha256": "9d4e88031aca7519044c3a73c5c34fa7c3baf3e29348817345937e7041103ef9",
+      "source_sha256": "5e5c05e39ad0f3970010c8b08788b62444d941f9df1327f8e0dfd97feb493c7c",
       "status": "PASS",
       "explicit_fork_token": false,
       "exit_status": 0
     },
     {
       "name": "eventfd/eventfd04",
-      "source_sha256": "40ea5198822f3bbb8ec920183d2a424c62d7da72f3a4a7fc5bd89afed18c1c4f",
+      "source_sha256": "7ac291a05309e0925d83010048aa5bc5b5d4d080a9512eae726279fc3734c2da",
       "status": "PASS",
       "explicit_fork_token": false,
       "exit_status": 0
     },
     {
       "name": "eventfd/eventfd05",
-      "source_sha256": "a545d020f4929e990b1114e7ff4b27e380c4aa1d6929ba3c99593669533bb6c7",
+      "source_sha256": "0323007ab77d28494abacfe02789247645149685e1ed4c512c88f4c6e9b6710c",
       "status": "REQUIRES_FORK_HARNESS",
       "explicit_fork_token": true,
       "reason": "Descriptor/body requires child processes or namespace isolation; rejected by the supervised mode."
     },
     {
       "name": "eventfd/eventfd06",
-      "source_sha256": "7e20573493f3486a86c295cb7ae559ad943bb167d8c938ecc006729adb0dd018",
+      "source_sha256": "214a42434bd229aee5bbeb55268818367d2bd70b84429c3b3f82c72b1cea6c55",
       "status": "UNSUPPORTED",
       "explicit_fork_token": false,
       "exit_status": 32
     },
     {
       "name": "timerfd/timerfd01",
-      "source_sha256": "3e8b120aef166df636208d5031c36f04a5211f81597d822f4e23873e56299c99",
-      "status": "FAIL",
+      "source_sha256": "8c9aef5e54f3ea88d427be3f5d1b50a3446d6e5131355b9a72ec79842e06e335",
+      "status": "PASS",
       "explicit_fork_token": false,
-      "exit_status": 1,
-      "reason": "Exact three-expiration assertion fails in batches. The identical final binary passes in a fresh boot; retain the raw batch failure pending timing investigation.",
-      "fresh_boot_observation": {
-        "report": "linux/artifacts/ltp-timerfd01-final-fresh/results.json",
-        "report_sha256": "4968d20b476f87431aa4222082dc720e21cf45bda8991f62e6a503810518d242",
-        "status": "PASS"
-      }
+      "exit_status": 0
     },
     {
       "name": "timerfd/timerfd02",
@@ -242,7 +236,7 @@
     },
     {
       "name": "timerfd/timerfd04",
-      "source_sha256": "f5340c8f7c217aa1589a3e3573e37533a527fa7d94f07da7f70f0241d407fd64",
+      "source_sha256": "ccfecd4199709dba56a6eef1dbe49e3c702a2071119b33887cc32ea84b03ad80",
       "status": "REQUIRES_FORK_HARNESS",
       "explicit_fork_token": true,
       "reason": "Descriptor/body requires child processes or namespace isolation; rejected by the supervised mode."
@@ -276,6 +270,6 @@
       "reason": "Timing sampling/stress case not admitted to this first reviewed cohort."
     }
   ],
-  "runtime_report": "linux/artifacts/ltp-syscalls-final-run/results.json",
-  "runtime_report_sha256": "bc26d0d2de8e4376203076954ded1bc195f84d199d1135e43db8b3dff309b182"
+  "runtime_report": "linux/artifacts/ltp-syscalls-run/results.json",
+  "runtime_report_sha256": "7d7db575423c61b0b492fba83ce0445dbd3b9148ce9cfd28ddb3e798cd13c272"
 }
