@@ -130,10 +130,7 @@ def main():
     files["ltp.sh"] = ("\n".join(commands) + "\n").encode()
     files["init.ini"] = b"linux.ico : linux.app loglevel=7 earlycon=s1c33,mmio,0x300b00\n" * 2
     card, flash, uart = (out / name for name in ("card.img", "flash.rom", "uart.in"))
-    size_mb = 64
-    while sum(map(len, files.values())) > size_mb * 1024 * 1024 * 0.8:
-        size_mb *= 2
-    fat.make_image(card, files, size_mb)
+    fat.make_image(card, files, 64)
     # make-flash refuses existing outputs; this is our generated fixture.
     flash.unlink(missing_ok=True)
     subprocess.run([sys.executable, str(ROOT / "samo-lib/mbr/make-flash.py"), str(flash)],
