@@ -713,7 +713,7 @@ crash fixture on a machine without memory protection.
 
 ## strace
 
-`strace` 7.1 is on the image. Its C33 port
+`strace` 7.4 is on the image. Its C33 port
 (`buildroot/external/patches/strace/0001`) reads the registers through
 `PTRACE_GETREGSET`: the number in `orig_r4`, the arguments in `r6`-`r11`,
 the result in `r4`, so calls, arguments, errors, signals, `-c` summaries,

@@ -1,0 +1,41 @@
+From: Tim Douglas <me@timdoug.com>
+Subject: [PATCH] package/strace: bump to version 7.4
+
+strace 7.3 decodes structures as Linux 7.3 defines them and fails to
+build against the headers of Linux 7.4, whose struct
+io_uring_rsrc_update2 and struct bpf_link_info differ.
+
+The C33 port in the external tree changes configure.ac, so configure is
+generated again.
+
+https://github.com/strace/strace/releases/tag/v7.4
+
+Signed-off-by: Tim Douglas <me@timdoug.com>
+
+diff --git a/package/strace/strace.hash b/package/strace/strace.hash
+--- a/package/strace/strace.hash
++++ b/package/strace/strace.hash
+@@ -1,5 +1,5 @@
+-# From https://github.com/strace/strace/releases/tag/v7.3
+-sha256  529634c40910895a9a1f3c5c1e65da2ca9ed72fb158dfc4bcc89efdf05e39b72  strace-7.3.tar.xz
++# Locally computed
++sha256  0f25f761009ddf1da342570ee30ebcda48306a30a88c3689aa99f7ee8f4ec2b4  strace-7.4.tar.xz
+ # Locally computed
+ sha256  b897cf6bb865cdd72f49fba6ca7b66ad075b9bc51d3cf372923220ce18b5350f  COPYING
+ sha256  7c379436436a562834aa7d2f5dcae1f80a25230fa74201046ca1fba4367d39aa  LGPL-2.1-or-later
+diff --git a/package/strace/strace.mk b/package/strace/strace.mk
+--- a/package/strace/strace.mk
++++ b/package/strace/strace.mk
+@@ -4,9 +4,11 @@
+ #
+ ################################################################################
+ 
+-STRACE_VERSION = 7.3
++STRACE_VERSION = 7.4
+ STRACE_SOURCE = strace-$(STRACE_VERSION).tar.xz
+ STRACE_SITE = https://github.com/strace/strace/releases/download/v$(STRACE_VERSION)
++# The C33 port changes configure.ac.
++STRACE_AUTORECONF = YES
+ STRACE_LICENSE = LGPL-2.1+
+ STRACE_LICENSE_FILES = COPYING LGPL-2.1-or-later
+ STRACE_CPE_ID_VALID = YES

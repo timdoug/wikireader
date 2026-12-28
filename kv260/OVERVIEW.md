@@ -23,7 +23,7 @@ use it, and measure what it does for a real Linux application on the board.
 | L1 cache | — | 128 KiB |
 | L2 cache | — | 2 MiB |
 | Display | 240×208 monochrome | **1920×1080 RGB565 at 60 Hz** |
-| Operating system | WikiReader firmware | Linux 7.4-rc6 |
+| Operating system | WikiReader firmware | Linux 7.4 |
 | Desktop | — | Xorg, Fluxbox, Mesa, Dillo, xterm |
 
 The KV260 can also load a separate 140 MHz FPGA design that runs the

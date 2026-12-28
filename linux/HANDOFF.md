@@ -11,7 +11,7 @@ right.
 
 ## State
 
-The port runs Linux 7.4-rc6 (`revisions`, from the mainline tree). It boots
+The port runs Linux 7.4 (`revisions`, from the mainline tree). It boots
 the production path and the Grifo launcher path, mounts the card, runs BusyBox
 as PID 1, draws a userspace terminal on the panel, takes touch input, blanks
 the display when idle, suspends to idle, and wakes on a touch. Battery and
@@ -21,6 +21,9 @@ pinctrl driver (`drivers/pinctrl/pinctrl-s1c33.c`, which also owns the GPIOs);
 the SD card's HSDMA through DMAengine (`drivers/dma/s1c33-hsdma.c`).
 `boot-test.sh` and `app-test.py` both pass, both through Grifo. It also runs
 X11 (Xorg 26.1, twm, xeyes and xterm): see "X11: where it stands".
+
+On Linux 7.4 all 47 kernel patches apply in order, and `boot-test.sh` and
+`net-test.py` pass in wremu (2026-12-28).
 
 Validated 2026-12-13 in wremu on Linux 7.4-rc6: full-chain `boot-test.sh`,
 `app-test.py` (including launcher reboot and suspend with live-thread TLS),
@@ -36,8 +39,7 @@ ARCH_FORCE_MAX_ORDER was raised to 12 for the Go port (8b15050e). One
 after throwing an instance of 'Thrown'` from the C++ test; five later runs
 (rc4 and rc5, old and new image) passed, and the cause is not known. The root image and the musl sysroot
 are built against Linux 7.4's UAPI headers, `BR2_TOOLCHAIN_EXTERNAL_HEADERS_7_4`
-(Buildroot patch 0008), and strace is its development head, the first to
-decode 7.4's structures (patch 0011). Validated 2026-12-02 in wremu on those
+(Buildroot patch 0008), and strace is 7.4 (patch 0011). Validated 2026-12-02 in wremu on those
 headers: `boot-test.sh`, `app-test.py` and `cc-test.py` pass for both the
 GCC world and the LLVM one (`llvm-world.sh`, README "Building with LLVM"),
 with the LLVM C++ test absent in that build. The GCC C++ test's
