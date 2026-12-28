@@ -4,7 +4,6 @@
 #include <linux/of.h>
 #include <linux/seq_file.h>
 #include <linux/smp.h>
-#include <asm/elf.h>
 
 static void c33_show_rate(struct seq_file *m, unsigned long hz)
 {
@@ -16,9 +15,6 @@ static void c33_show_rate(struct seq_file *m, unsigned long hz)
 
 static int c33_cpuinfo_show(struct seq_file *m, void *v)
 {
-#ifdef CONFIG_C33_MMU
-	unsigned long caps = ELF_HWCAP;
-#endif
 	bool wikireader = of_machine_is_compatible("openmoko,wikireader");
 	unsigned long mclk = s1c33_timer_rate();
 	struct device_node *cpu = of_get_cpu_node(0, NULL);
@@ -40,30 +36,11 @@ static int c33_cpuinfo_show(struct seq_file *m, void *v)
 #ifdef CONFIG_C33_MMU
 	seq_puts(m, "cpu model\t: C33 extended\n"
 		    "MMU\t\t: Sv32\n");
-	seq_puts(m, "features\t:");
-	if (caps & HWCAP_C33_ALIGN)
-		seq_puts(m, " align1 align2 align3");
-	if (caps & HWCAP_C33_FILL)
-		seq_puts(m, " fill.w");
-	if (caps & HWCAP_C33_COPY)
-		seq_puts(m, " copy.w");
-	if (caps & HWCAP_C33_COPYU)
-		seq_puts(m, " copyu.w");
-	if (caps & HWCAP_C33_PIXEL)
-		seq_puts(m, " blend565 addsat.b");
-	if (caps & HWCAP_C33_DIVREM)
-		seq_puts(m, " divremu.w");
-	if (caps & HWCAP_C33_BINARY32)
-		seq_puts(m, " fadd.s fsub.s fmul.s fdiv.s itof.s ftoi.s");
-	if (caps & HWCAP_C33_PACK565)
-		seq_puts(m, " pack565");
-	if (caps & HWCAP_C33_CRC32)
-		seq_puts(m, " crc32");
-	if (caps & HWCAP_C33_COPY565)
-		seq_puts(m, " copy565");
-	if (caps & HWCAP_C33_ZCOUNT)
-		seq_puts(m, " clz.w ctz.w");
-	seq_putc(m, '\n');
+	seq_puts(m, "features\t: align1 align2 align3 fill.w copy.w copyu.w"
+		    " blend565 addsat.b divremu.w fadd.s fsub.s fmul.s fdiv.s"
+		    " fcmp.s itof.s ftoi.s fadd.d fsub.d fmul.d fdiv.d fcmp.d"
+		    " itof.d utof.d ftoi.d ftou.d fcvt.d.s fcvt.s.d"
+		    " pack565 crc32 copy565 clz.w ctz.w\n");
 #else
 	seq_printf(m, "cpu model\t: %s\n", wikireader ? "S1C33E07" : "C33 PE");
 	seq_puts(m, "MMU\t\t: none\n");

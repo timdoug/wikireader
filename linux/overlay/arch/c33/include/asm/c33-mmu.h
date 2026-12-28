@@ -25,17 +25,6 @@
 #define C33_SREG_SSP		14
 
 #define C33_MMUCR_E		1
-#define C33_CPUID_ALIGN		(1 << 16)
-#define C33_CPUID_FILL		(1 << 17)
-#define C33_CPUID_COPY		(1 << 18)
-#define C33_CPUID_COPYU		(1 << 19)
-#define C33_CPUID_PIXEL		(1 << 20)
-#define C33_CPUID_DIVREM	(1 << 21)
-#define C33_CPUID_BINARY32	(1 << 22)
-#define C33_CPUID_PACK565	(1 << 23)
-#define C33_CPUID_CRC32		(1 << 24)
-#define C33_CPUID_COPY565	(1 << 25)
-#define C33_CPUID_ZCOUNT	(1 << 26)
 
 /* FSR: the cause, the kind of access and the mode it came from. */
 #define C33_FSR_CAUSE(fsr)	((fsr) & 0xf)

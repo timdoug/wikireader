@@ -69,9 +69,6 @@ SYM_FUNC_START(memset)
 .Lset_aligned:
 	xcmp	%r8,32
 	jrult	.Lset_small
-	c33_rsr	10, C33_SREG_CPUID
-	xand	%r10,C33_CPUID_FILL
-	jreq	.Lset_scalar
 /* %r9 starts at zero. Keep the end in %r5 and the tail in %r8. */
 	ld.w	%r5,%r8
 	and	%r8,15
@@ -142,25 +139,6 @@ SYM_FUNC_START(memset)
 	sub	%r8,1
 	jrne	4b
 3:	ret
-#ifdef CONFIG_MMU
-.Lset_scalar:
-	xcmp	%r8,64
-	jrult	.Lset_small
-	ld.w	%r5,%r8
-	xand	%r8,63
-	sub	%r5,%r8
-	xld.w	%r14,64
-	.balign	4
-1:
-	.rept 16
-	ld.w	[%r6]+,%r7
-	.endr
-	sub	%r5,%r14
-	jrne	1b
-	cmp	%r8,0
-	jreq	3b
-	jp	.Lset_small
-#endif
 SYM_FUNC_END(memset)
 EXPORT_SYMBOL(memset)
 
@@ -186,7 +164,6 @@ SYM_FUNC_START(memcpy)
 .Lcpy_aligned:
 	xcmp	%r8,64
 	jruge	.Lcpy_large
-/* The scalar loop and line copies also leave at most 63 bytes. */
 .Lcpy_blocks:
 	xcmp	%r8,32
 	jrult	.Lcpy_small
@@ -278,10 +255,7 @@ SYM_FUNC_START(memcpy)
 	ld.w	%r9,%r6
 	xor	%r9,%r7
 	and	%r9,15
-	xjrne	.Lcpy_other_offset
-	c33_rsr	10, C33_SREG_CPUID
-	xand	%r10,C33_CPUID_COPY
-	jreq	.Lcpy_scalar
+	xjrne	.Lcpy_any
 /* Equal offsets within a line. Peel up to three words to line up
  * both pointers, including a rectangle partway across a scanline. */
 	ld.w	%r9,%r6
@@ -318,23 +292,16 @@ SYM_FUNC_START(memcpy)
 	.endm
 	c33_copy_lines c33_copy
 	xjp	.Lcpy_pair
-.Lcpy_scalar:
 #endif
+#ifndef CONFIG_MMU
 	pushn	%r1			/* %r0 and %r1 hold what the loop cannot */
 	ld.w	%r0,%r4			/* the result */
 	ld.w	%r1,%r8
-#ifdef CONFIG_MMU
-	xand	%r1,63
-#else
 	and	%r1,31			/* what the batches leave */
-#endif
 	sub	%r8,%r1
 	add	%r8,%r7			/* source end of the batches */
 	.balign	4
 8:
-#ifdef CONFIG_MMU
-	.rept	2
-#endif
 	ld.w	%r4,[%r7]+
 	ld.w	%r5,[%r7]+
 	ld.w	%r9,[%r7]+
@@ -351,17 +318,11 @@ SYM_FUNC_START(memcpy)
 	ld.w	[%r6]+,%r12
 	ld.w	[%r6]+,%r13
 	ld.w	[%r6]+,%r14
-#ifdef CONFIG_MMU
-	.endr
-#endif
 	cmp	%r7,%r8
 	jrne	8b
 	ld.w	%r4,%r0
 	ld.w	%r8,%r1
 	popn	%r1
-#ifdef CONFIG_MMU
-	xjp	.Lcpy_blocks
-#else
 .Lcpy_blocks:				/* both aligned, %r8 bytes left */
 	ld.w	%r5,%r8
 	and	%r5,7			/* what the 8-byte blocks leave */
@@ -394,16 +355,7 @@ SYM_FUNC_START(memcpy)
 .Lcpy_mismatch:
 #ifdef CONFIG_MMU
 	xcmp	%r8,64
-	jrult	.Lcpy_shift
-/* The other entry has word-aligned pointers with different line
- * offsets. Keep the fast word loop on machines without copyu.w. */
-.Lcpy_other_offset:
-	c33_rsr	10, C33_SREG_CPUID
-	xand	%r10,C33_CPUID_COPYU
-	jrne	.Lcpy_any
-	and	%r9,3
-	xjreq	.Lcpy_scalar
-.Lcpy_shift:
+	xjruge	.Lcpy_any
 #else
 	cmp	%r8,16
 	jrult	.Lcpy_bytes
@@ -499,11 +451,7 @@ SYM_FUNC_START(memmove)
 	add	%r7,%r8
 #ifdef CONFIG_MMU
 	xcmp	%r8,64
-	jrult	.Lmove_scalar
-	c33_rsr	10, C33_SREG_CPUID
-	xand	%r10,C33_CPUID_COPYU
-	jrne	.Lmove_any
-.Lmove_scalar:
+	xjruge	.Lmove_any
 #endif
 	ld.w	%r9,%r6
 	xor	%r9,%r7
