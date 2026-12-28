@@ -570,20 +570,15 @@ baseline uses the word loop at `14a0ecc1`.
 
 The line instruction requires equal source and destination offsets
 modulo 16. The code peels the first or last few bytes to align them.
-Short forward copies skip the feature lookup. On a 185 MHz model
-without `copy.w`, the extra check and dispatch raised the 128-byte
-copy time from 707 to 824–879 microseconds across two runs with
-opposite loader order. The 4096-byte time rose from 434 to 437–439.
 
 ## Different copy offsets
 
-The MMU routines check `HWCAP_C33_COPYU` before using `copyu.w` to
-copy a full line from an arbitrary source. A backward move reads both
+The MMU routines use `copyu.w` to copy a full line from an arbitrary
+source. A backward move reads both
 fragments before overwriting either one. For a byte-misaligned source
 the loop starts at 64 bytes if the destination is already line aligned.
-Otherwise it waits until 128 bytes to pay for the alignment work. Short
-copies and the dynamic loader before it reads `AT_HWCAP` retain the
-ordinary word, shift and byte paths.
+Otherwise the cutoff is 128 bytes, to pay for the alignment work.
+Shorter copies use the word, shift and byte paths.
 
 These are guest microseconds on the KV260 Verilator model at
 `0a429e6d`, with a 128 KiB L1 and a simulated 190 MHz clock. This
@@ -606,8 +601,7 @@ one byte above the page-aligned source.
 | Stream | memcpy | 1 | 6264 | 2852 |
 | Stream | memmove | 1 | 10913 | 5635 |
 
-The extra dispatch can cost a few cycles near the cutoff. In a
-separate sweep, 128-byte forward copies with the destination four
+In a separate sweep, 128-byte forward copies with the destination four
 bytes into a line and a one-byte gap took about 7% longer.
 
 ## Repeated fills
@@ -632,20 +626,13 @@ The clock here is a simulation parameter.
 | 4096 | 1 | 239 | 116 |
 | 1048576 | 0 | 1696 | 733 |
 
-The 64-byte case skips the feature lookup. Larger calls use the
-`AT_HWCAP` bit for `fill.w`. On the earlier core without this feature,
-the check costs about 12 clocks per call. The aligned 128-byte and
-256-byte samples took 591 and 403 microseconds on that model. The
-1 MiB time stayed at 1696 microseconds.
-
 ### Entering a group of 32 fills
 
 At `115b118a`, the KV260 model has separate 128 KiB L1 caches and can
 sustain a full-line store each clock on a hot buffer. The old loop tests
 for completion every four lines. The new loop tests every 32 lines.
 A PC-relative jump enters partway through the first group so the loop
-can finish with fewer than 16 bytes left. The routine grows from 260
-to 310 bytes and still checks `HWCAP_C33_FILL` before using the opcode.
+can finish with fewer than 16 bytes left.
 
 These are guest microseconds in Verilator with the clock parameter set
 to 190 MHz, 256 MiB of mapped RAM and write-through scanout. Both

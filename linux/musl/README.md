@@ -139,9 +139,8 @@ areas not yet used are RAM all the same, 4 KB in every process and
 
 Patch 0035 simplifies slot bounds checks and metadata writes. It skips
 offset rotation when the slot has room for only one placement. On the
-MMU target, patch 0036 uses `clz.w` to select a size class and `ctz.w`
-to locate a free slot when the kernel advertises `HWCAP_C33_ZCOUNT`.
-Older cores and the FDPIC target keep the software counts.
+MMU target `a_clz_32` and `a_ctz_32` (`arch/c33/atomic_arch.h`) are
+`clz.w` and `ctz.w`, which select a size class and locate a free slot.
 
 Thread stacks have no guard area, and a contended
 spinlock yields, since its owner cannot run on this one core until it

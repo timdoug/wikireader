@@ -42,3 +42,19 @@ static inline void a_crash()
 	__asm__ __volatile__ ("int 3" : : : "memory");
 	for (;;);
 }
+
+#ifdef __c33mmu__
+#define a_ctz_32 a_ctz_32
+static inline int a_ctz_32(uint32_t x)
+{
+	__asm__ ("ctz.w %0" : "+r"(x));
+	return x;
+}
+
+#define a_clz_32 a_clz_32
+static inline int a_clz_32(uint32_t x)
+{
+	__asm__ ("clz.w %0" : "+r"(x));
+	return x;
+}
+#endif

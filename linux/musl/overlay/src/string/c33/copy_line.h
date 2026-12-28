@@ -1,7 +1,6 @@
-/* copy.w and copyu.w both use [%r10]+,%r6. Keep the encodings here
- * so older assemblers can build the runtime feature dispatch. */
+/* copy.w and copyu.w both use [%r10]+,%r6. */
 	.macro	copy_line opcode
-	.short	\opcode
+	\opcode	[%r10]+,%r6
 #ifdef BACKWARD
 	sub	%r10,%r14
 #endif
@@ -111,28 +110,19 @@
 
 /* Enter with word-aligned pointers at the same offset modulo 16,
  * and at least 64 bytes left. Peel up to three words to line up
- * both ends. Keep older cores on the ordinary word loop. */
-.Ltry_line:
-	test_hwcap	HWCAP_C33_COPY
-	xjreq	.Lscalar
+ * both ends. */
+.Lcopy_line:
 	ld.w	%r5,%r6
 	and	%r5,15
 	jreq	.Llines
 	align_words
 .Llines:
-	copy_lines 0xbfa6, .Lwords
+	copy_lines copy.w, .Lwords
 
 /* Word-aligned destination, at least 64 bytes, different line
  * offsets. A copyu.w reads both source fragments before storing. */
-.Ltry_u:
-	test_hwcap	HWCAP_C33_COPYU
-	jrne	1f
-/* From the word loop r5 is the XOR of the low nibbles. From
- * the shift loop it is the source byte offset. */
-	and	%r5,3
-	xjreq	.Lscalar
-	xjp	.Lalign_compat
-1:	ld.w	%r5,%r6
+.Lcopy_u:
+	ld.w	%r5,%r6
 	and	%r5,15
 	jreq	.Lu_lines
 	ld.w	%r9,%r7
@@ -150,7 +140,7 @@
 #endif
 	jrne	1b
 .Lu_lines:
-	copy_lines 0x03a6, .Lu_tail
+	copy_lines copyu.w, .Lu_tail
 .Lu_tail:
 	and	%r10,3
 	xjreq	.Lwords

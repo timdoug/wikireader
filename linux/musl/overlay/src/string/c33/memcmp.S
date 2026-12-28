@@ -1,6 +1,5 @@
 /* Compare only bytes within the two ranges, even when the operands
  * have different alignments. Return the first unsigned byte difference. */
-#include "hwcap_asm.h"
 	.cfi_sections .debug_frame
 	.text
 	.global memcmp
@@ -105,8 +104,6 @@ memcmp:
 	ld.w	%r5,%r7
 	and	%r5,3
 	jreq	.Laligned
-	test_hwcap	HWCAP_C33_ALIGN
-	jreq	.Lbytes
 	sub	%r7,%r5
 	ld.w	%r9,[%r7]+
 	cmp	%r5,2
@@ -116,17 +113,17 @@ memcmp:
 	/* The earlier word in r9 supplies the low bytes of the next
 	 * group. Twelve bytes left guarantee both aligned loads from
 	 * the second range are within bounds, including the carry. */
-	.macro	group n,opcode
+	.macro	group n
 	.balign 4
 .Lby\n:
 	ld.w	%r11,[%r7]+
 	ld.w	%r10,[%r6]+
 	ld.w	%r13,[%r7]+
-	.short	\opcode | 0xb9
+	align\n	%r9,%r11
 	ld.w	%r12,[%r6]+
 	cmp	%r9,%r10
 	jrne	.Lfirst_shifted
-	.short	\opcode | 0xdb
+	align\n	%r11,%r13
 	ld.w	%r9,%r13
 	cmp	%r11,%r12
 	jrne	.Lsecond_shifted
@@ -135,9 +132,9 @@ memcmp:
 	jruge	.Lby\n
 	jp	.Lshort
 	.endm
-	group	1,0x0400
-	group	2,0x0600
-	group	3,0x0700
+	group	1
+	group	2
+	group	3
 .Lshort:
 	sub	%r7,4
 	add	%r7,%r5

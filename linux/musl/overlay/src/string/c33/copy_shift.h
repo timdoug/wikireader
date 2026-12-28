@@ -1,7 +1,5 @@
 /* Called inline with r6 word-aligned, r7 unchanged and the source
- * byte offset in r5. Keep using shifts on older CPUs and for short
- * copies. The loader can call memcpy before initializing __hwcap. Its
- * zero value at that point selects the baseline loop. */
+ * byte offset in r5. Short copies use shifts. */
 #ifdef __c33mmu__
 	xcmp	%r8,64
 	xjrult	.Lbaseline
@@ -11,11 +9,9 @@
 	jruge	1f
 	ld.w	%r9,%r6
 	and	%r9,15
-	jrne	.Lalign_compat
-1:	xjp	.Ltry_u
-.Lalign_compat:
-	test_hwcap	HWCAP_C33_ALIGN
-	jreq	.Lbaseline
+	jrne	.Lmerge
+1:	xjp	.Lcopy_u
+.Lmerge:
 	sub	%r7,%r5
 
 	ld.w	%r12,%r8
@@ -33,16 +29,10 @@
 	jreq	.Lby2
 	jrugt	.Lby3
 
-/* Use halfwords for compatibility with assemblers predating align1,
- * align2 and align3. The upper word must be in an odd register. */
-	.macro merge opcode,lo,hi
-	.short	\opcode | ((\hi) << 4) | (\lo)
-	.endm
-
 /* Read five adjacent words with one carried between iterations. Keep
  * the next carry intact before storing any potentially overlapping
  * bytes. The backward loop reconstructs the return value from r6. */
-	.macro transfer n,opcode
+	.macro transfer n
 	.balign 4
 .Lby\n:
 #ifdef BACKWARD
@@ -58,10 +48,10 @@
 	ld.w	%r13,[%r7]+
 	ld.w	%r5,[%r7]+
 #endif
-	merge	\opcode,10,9
-	merge	\opcode,9,11
-	merge	\opcode,11,13
-	merge	\opcode,13,5
+	align\n	%r10,%r9
+	align\n	%r9,%r11
+	align\n	%r11,%r13
+	align\n	%r13,%r5
 	ld.w	[%r6]+,%r10
 	ld.w	[%r6]+,%r9
 	ld.w	[%r6]+,%r11
@@ -84,9 +74,9 @@
 #endif
 	xjp	.Lbytes
 	.endm
-	transfer 1,0x0400
-	transfer 2,0x0600
-	transfer 3,0x0700
+	transfer 1
+	transfer 2
+	transfer 3
 .Lbaseline:
 #endif
 	sub	%r7,%r5

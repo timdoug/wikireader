@@ -1,6 +1,5 @@
 /* Forward copy, also used by memmove when the destination is lower.
  * Keep r4 (the result) and the callee-saved registers out of the loop. */
-#include "hwcap_asm.h"
 	.cfi_sections .debug_frame
 	.text
 	.global memcpy
@@ -44,10 +43,10 @@ __c33_copy_forward:
 	ld.w	%r5,%r6
 	xor	%r5,%r7
 	and	%r5,15
-	xjreq	.Ltry_line
+	xjreq	.Lcopy_line
 /* Different offsets need enough work to cover two source lines. */
 	xcmp	%r8,128
-	xjruge	.Ltry_u
+	xjruge	.Lcopy_u
 .Lscalar:
 #endif
 /* Keep the tail in r8 and the source limit in r5. */
@@ -109,7 +108,7 @@ __c33_copy_forward:
 
 #ifdef __c33mmu__
 	jp	.Lshift
-/* For 64 bytes a straight copy beats the feature check. */
+/* For 64 bytes a straight copy beats the line setup. */
 .Lexact64:
 	.rept	4
 	copy_block

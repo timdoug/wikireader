@@ -1,4 +1,3 @@
-#include "hwcap_asm.h"
 	.cfi_sections .debug_frame
 	.text
 	.global memset
@@ -24,13 +23,11 @@ memset:
 .Lblocks:
 	xcmp	%r8,64
 	jrult	.Lquad
-	/* Avoid consulting the loader for a single block. */
+	/* The unrolled block at .Lexact fills exactly 64 bytes. */
 	jreq	.Lexact
 
 #ifdef __c33mmu__
-	test_hwcap	HWCAP_C33_FILL
-	jreq.d	.Lscalar
-	and	%r10,15		/* delay slot, also sets Z for .Llines */
+	and	%r10,15
 	jreq.d	.Llines
 	ld.w	%r5,%r8
 /* Peel up to three words. Count up from the negative distance
@@ -42,8 +39,7 @@ memset:
 	jrne	1b
 	jp.d	.Llines
 	ld.w	%r5,%r8
-#endif
-.Lscalar:
+#else
 /* Keep the tail in r8 and the end of the bulk transfer in r5. */
 	ld.w	%r5,%r8
 	xand	%r8,63
@@ -58,6 +54,7 @@ memset:
 	jrne	1b
 	cmp	%r8,0
 	jreq	.Ldone
+#endif
 .Lquad:
 	cmp	%r8,16
 	jrult	.Lwords
@@ -114,7 +111,7 @@ memset:
 	add	%r5,%r6
 .Lbulk:
 	.rept 32
-	.short	0xbf67		/* fill.w [%r6]+,%r7 */
+	fill.w	[%r6]+,%r7
 	.endr
 	cmp	%r6,%r5
 	jrne	.Lbulk
