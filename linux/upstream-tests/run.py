@@ -162,10 +162,7 @@ def trial(args, manifest, cases, out):
     files["run.sh"] = ("\n".join(commands) + "\n").encode()
     files["init.ini"] = b"linux.ico : linux.app loglevel=7\n" * 2
     card, flash = out / "card.img", out / "flash.rom"
-    size = 64
-    while sum(map(len, files.values())) > size * 1024 * 1024 * .8:
-        size *= 2
-    fat.make_image(card, files, size)
+    fat.make_image(card, files, 64)
     subprocess.run(["python3", str(ROOT / "samo-lib/mbr/make-flash.py"), str(flash)],
                    check=True, stdout=subprocess.DEVNULL)
     (out / "uart.in").write_text("sh /mnt/sd/run.sh\n")
