@@ -38,6 +38,6 @@ BR2_PACKAGE_DEJAVU_SANS=y
 BR2_PACKAGE_DILLO=y
 BR2_PACKAGE_OPENSSL=y
 BR2_PACKAGE_CA_CERTIFICATES=y
-# The image is a virtio disk here, not a file on the 64 MB boot partition of
-# the WikiReader.
+# The image is a virtio disk here, not a file on the boot partition of the
+# card.
 BR2_TARGET_ROOTFS_EXT2_SIZE="128M"

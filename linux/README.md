@@ -472,7 +472,7 @@ because the ML-KEM-768 code reaches 52 KB of it and the kernel killed
 `dbclient` sends the key pair of the first key exchange in its list with
 the first packet, and that key pair takes 34 s in every connection. The
 post-quantum mlkem768x25519 is then first. Together these add 7.5 MB to
-the image, 5.6 MB of it OpenSSL, and 1.9 MB of the 48 MB stays free. The
+the image, 5.6 MB of it OpenSSL. The
 OpenSSH client also runs without an MMU, with Ed25519 from OpenSSL, but a
 login takes 14 s: 3.6 s for each X25519 operation in its own code and
 2.5 s of every start to load and set up the 3.9 MB `libcrypto`, which
@@ -1008,9 +1008,10 @@ cross-casts; static construction; iostreams, containers and `shared_ptr`;
 and four threads throwing and catching concurrently under a mutex.
 
 `rootfs` builds the root filesystem with Buildroot 2026.11 and leaves it as
-`linux/artifacts/linux.img`, a 32 MB ext4 image with 4 KB blocks and no
-metadata checksums; the system takes about 18 MB of it and the journal 4,
-which leaves room for the home directory and what the tests stage. It goes on the card's FAT partition beside `linux.app`,
+`linux/artifacts/linux.img`, a 96 MB ext4 image with 4 KB blocks and no
+metadata checksums; the system takes about 45 MB of it and the journal 4,
+which leaves 47 MB for the home directory and what the tests stage. It goes on the card's FAT partition beside `linux.app`
+(512 MB on the test cards),
 in one piece: every read into it walks its FAT chain, and on a card whose
 free space is scattered the chain jumps about the FAT, which the device
 measured at 1.3 s of every boot (6.05 s to the prompt against 4.76). A

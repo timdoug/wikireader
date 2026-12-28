@@ -49,9 +49,10 @@ BR2_PACKAGE_WIKIREADER_SYSTEM=y
 BR2_PACKAGE_WR_CONSOLE=y
 BR2_TARGET_ROOTFS_EXT2=y
 BR2_TARGET_ROOTFS_EXT2_4=y
-# linux.img shares the WikiReader's 64 MB boot partition with the kernel,
-# Grifo and the launcher.
-BR2_TARGET_ROOTFS_EXT2_SIZE="48M"
+# linux.img is a file on the FAT boot partition of the card, beside the
+# kernel, Grifo and the launcher. The partition is 512 MB on the test
+# cards. Up to 128 MB the image is a single ext4 block group.
+BR2_TARGET_ROOTFS_EXT2_SIZE="96M"
 BR2_TARGET_ROOTFS_EXT2_LABEL="wikireader"
 # No metadata checksums: a software CRC32C over every metadata block is
 # too dear on this CPU.  4 KB blocks, a page each, where the image's size
