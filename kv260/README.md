@@ -713,7 +713,6 @@ code only, and the toolchain script does not build gdbserver.
 # In the build VM: the toolchain, the root image as
 # linux/artifacts/kv260-mmu/linux.img, and the X test programs.
 ./linux/toolchain-mmu.sh
-WR_BUILDROOT_SOURCE=$HOME/wr-linux/kv260/buildroot \
 WR_BUILDROOT_BUILD=$HOME/wr-linux/kv260/buildroot-build-mmu \
 C33_TOOLCHAIN_WORK=$HOME/wr-linux/toolchain-mmu \
 WR_BUILDROOT_FRAGMENT=$PWD/linux/buildroot/kv260-mmu.fragment \
