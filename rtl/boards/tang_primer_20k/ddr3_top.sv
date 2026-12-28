@@ -1,10 +1,7 @@
 // A single 324 MHz PLL output drives the HDMI serializers. Its divide-by-5
 // clock runs the CPU and the XGA pixel pipeline at 64.8 MHz. The timers
 // count at the original 60 MHz and the USB PHY supplies its own clock.
-module wikireader_primer20k_ddr3 #(
-    parameter SD_DMA = 1,
-    parameter integer CACHE_INDEX_BITS = 10
-) (
+module wikireader_primer20k_ddr3 (
     input  wire        clk, reset_n,
     output wire [1:0]  led_n,
     output wire        lcd_dclk, lcd_de, lcd_hs, lcd_vs, lcd_bl,
@@ -30,11 +27,7 @@ module wikireader_primer20k_ddr3 #(
     inout  wire        touch_int,
     output wire        touch_reset_n,
 
-`ifdef PRIMER_OPEN_DDR3
     output wire [12:0] ddr_addr,
-`else
-    output wire [13:0] ddr_addr,
-`endif
     output wire [2:0]  ddr_bank,
     output wire        ddr_cs, ddr_ras, ddr_cas, ddr_we, ddr_ck, ddr_ck_n,
     output wire        ddr_cke, ddr_odt, ddr_reset_n,
@@ -43,16 +36,12 @@ module wikireader_primer20k_ddr3 #(
     inout  wire [1:0]  ddr_dqs, ddr_dqs_n
 );
     localparam integer CLOCK_HZ = 27000000 * 12 / 5;
-    wire memory_clk, pll_lock, app_clk, app_calibrated, cpu_lock;
+    wire app_clk, app_calibrated, cpu_lock;
     wire serial_clk, pixel_clk;
     wire [9:0] tmds_blue, tmds_green, tmds_red;
-`ifdef PRIMER_OPEN_DDR3
     wire memory_locked;
     // The SoC starts once the DDR3 read calibration has finished.
     wire soc_reset_n = reset_n && cpu_lock && memory_locked && app_calibrated;
-`else
-    wire soc_reset_n = reset_n && cpu_lock;
-`endif
     wire app_cmd_ready, app_wr_ready, app_rd_valid;
     wire app_cmd_en, app_wr_en;
     wire [2:0] app_cmd;
@@ -80,10 +69,8 @@ module wikireader_primer20k_ddr3 #(
     assign ulpi_data = ulpi_dir ? 8'hzz : ulpi_data_out;
     assign ulpi_rst = 1'b1;
     wikireader_primer20k_stock_soc #(
-`ifdef PRIMER_OPEN_DDR3
         .RAM_BITS(27),
-`endif
-        .GOWIN_RAM(1), .SD_DMA(SD_DMA), .CACHE_INDEX_BITS(CACHE_INDEX_BITS),
+        .GOWIN_RAM(1),
         .PANEL(0), .HDMI(1), .USB(1), .CLOCK_HZ(CLOCK_HZ), .TIMER_HZ(60000000),
         .ETHERNET(1),
         .PANEL_DIV(CLOCK_HZ / 9500000)
@@ -151,26 +138,5 @@ module wikireader_primer20k_ddr3 #(
         end
     end endgenerate
 
-`ifdef PRIMER_OPEN_DDR3
     primer_open_ddr3 ddr (.*);
-`else
-    // Use the PLL, DDR3 core and pinout from Sipeed's Primer 20K DDR3 example.
-    Gowin_rPLL pll (.clkin(clk), .reset(!reset_n), .clkout(memory_clk), .lock(pll_lock));
-    assign ddr_cs = 1'b0;
-    DDR3_Memory_Interface_Top ddr (
-        .memory_clk(memory_clk), .clk(clk), .pll_lock(pll_lock), .rst_n(reset_n),
-        .app_burst_number(6'b0), .burst(1'b1), .cmd(app_cmd), .cmd_en(app_cmd_en),
-        .addr(app_addr), .wr_data(app_wdata), .wr_data_en(app_wr_en),
-        .wr_data_end(app_wr_en), .wr_data_mask(app_mask),
-        .sr_req(1'b0), .ref_req(1'b0), .sr_ack(), .ref_ack(),
-        .cmd_ready(app_cmd_ready), .wr_data_rdy(app_wr_ready), .rd_data(app_rdata),
-        .rd_data_valid(app_rd_valid), .rd_data_end(),
-        .init_calib_complete(app_calibrated), .clk_out(app_clk), .ddr_rst(),
-        .O_ddr_addr(ddr_addr), .O_ddr_ba(ddr_bank), .O_ddr_cs_n(),
-        .O_ddr_ras_n(ddr_ras), .O_ddr_cas_n(ddr_cas), .O_ddr_we_n(ddr_we),
-        .O_ddr_clk(ddr_ck), .O_ddr_clk_n(ddr_ck_n), .O_ddr_cke(ddr_cke),
-        .O_ddr_odt(ddr_odt), .O_ddr_reset_n(ddr_reset_n), .O_ddr_dqm(ddr_dm),
-        .IO_ddr_dq(ddr_dq), .IO_ddr_dqs(ddr_dqs), .IO_ddr_dqs_n(ddr_dqs_n)
-    );
-`endif
 endmodule

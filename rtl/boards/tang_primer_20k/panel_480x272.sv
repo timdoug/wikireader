@@ -1,4 +1,4 @@
-// Drive the Dock's 4.3-inch parallel RGB panel. DCLK is the system clock
+// Drive a 480x272 parallel RGB panel. DCLK is the system clock
 // divided by DIV, up to 16, 9 to 10 MHz at each supported system clock.
 //
 // The guest image is read 32 pixels at a time. fetch marks the first clock

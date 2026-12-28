@@ -1,8 +1,6 @@
 // Board-facing peripherals needed by the stock flash boot programs.
 module wikireader_boot_io #(
-    parameter RUNTIME_IO = 1,
     parameter integer RAM_BITS = 25,
-    parameter SD_DMA = 0,
     // A board's own SD card can take bytes over the SPI controller's
     // parallel link while it alone is selected.
     parameter SD_LINK = 0,
@@ -164,28 +162,15 @@ module wikireader_boot_io #(
         .link_enable(SD_LINK && !sd_cs_n && flash_cs_n), .link_ready(sd_link_ready),
         .link_rx(sd_link_rx), .link_strobe(sd_link_strobe), .link_tx(sd_link_tx)
     );
-    generate if (SD_DMA) begin : sd_dma
-        wikireader_sd_dma #(.RAM_BITS(RAM_BITS)) controller (
-            .clk(clk), .reset(reset), .write(access && write), .size(size), .addr(addr), .wdata(wdata),
-            .selected(dma_selected), .rdata(dma_io_data),
-            .spi_tx_request(spi_dma_tx_request), .spi_tx_ready(spi_dma_tx_ready),
-            .spi_rx_valid(spi_dma_rx_valid), .spi_rx_data(spi_dma_rx_data),
-            .spi_tx_valid(spi_dma_tx_valid), .spi_rx_ready(spi_dma_rx_ready), .spi_tx_data(spi_dma_tx_data),
-            .mem_valid(dma_valid), .mem_write(dma_write), .mem_addr(dma_addr),
-            .mem_size(dma_size), .mem_wdata(dma_wdata), .mem_ready(dma_ready), .mem_rdata(dma_rdata)
-        );
-    end else begin : no_sd_dma
-        assign dma_selected = 0;
-        assign dma_io_data = 0;
-        assign spi_dma_tx_valid = 0;
-        assign spi_dma_rx_ready = 0;
-        assign spi_dma_tx_data = 0;
-        assign dma_valid = 0;
-        assign dma_write = 0;
-        assign dma_addr = 0;
-        assign dma_size = 0;
-        assign dma_wdata = 0;
-    end endgenerate
+    wikireader_sd_dma #(.RAM_BITS(RAM_BITS)) sd_dma (
+        .clk(clk), .reset(reset), .write(access && write), .size(size), .addr(addr), .wdata(wdata),
+        .selected(dma_selected), .rdata(dma_io_data),
+        .spi_tx_request(spi_dma_tx_request), .spi_tx_ready(spi_dma_tx_ready),
+        .spi_rx_valid(spi_dma_rx_valid), .spi_rx_data(spi_dma_rx_data),
+        .spi_tx_valid(spi_dma_tx_valid), .spi_rx_ready(spi_dma_rx_ready), .spi_tx_data(spi_dma_tx_data),
+        .mem_valid(dma_valid), .mem_write(dma_write), .mem_addr(dma_addr),
+        .mem_size(dma_size), .mem_wdata(dma_wdata), .mem_ready(dma_ready), .mem_rdata(dma_rdata)
+    );
     wikireader_flash flash (
         .clk(clk), .reset(reset), .cs_n(flash_cs_n),
         .sck(spi_clk), .mosi(spi_mosi), .miso(flash_miso)
@@ -196,38 +181,26 @@ module wikireader_boot_io #(
         .rdata(uart_data), .rx(console_rx), .tx(console_tx), .events(console_events),
         .rx_busy()
     );
-    generate if (RUNTIME_IO) begin : runtime
-        wire [5:0] timer_a, timer_b;
-        wire [2:0] touch_events;
-        wikireader_console #(.CLOCK_HZ(CLOCK_HZ), .BAUD(9600)) touch_panel (
-            .clk(clk), .reset(reset), .enable(gatedclk1[25] && gatedclk1[5]),
-            .access(access && touch_selected), .write(write), .addr(addr[3:0]), .wdata(wdata[7:0]),
-            .rdata(touch_data), .rx(touch_rx), .tx(), .events(touch_events), .rx_busy()
-        );
-        wikireader_timer16 #(.CHANNELS(TIMER_CHANNELS)) timers (
-            .clk(clk), .reset(reset), .write(access && write && timer_selected),
-            .clock_enable(gatedclk1[18:13] & {6{timer_tick}}), .offset(addr[6:0]), .wdata(wdata[15:0]),
-            .rdata(timer_data), .compare_a(timer_a), .compare_b(timer_b)
-        );
-        wikireader_itc #(.SHARED_STORAGE(SHARED_STORAGE)) itc (
-            .clk(clk), .reset(reset), .write(access && write && itc_selected),
-            .offset(addr[5:0] ^ 6'h20), .size(size), .wdata(wdata), .rdata(itc_data),
-            .storage_lanes(itc_lanes), .storage_wdata(itc_storage_data), .storage_word(storage_word),
-            .timer_a(timer_a), .timer_b(timer_b), .serial_flags({touch_events, console_events}),
-            .key_event(key_event), .input_events({3'b0, eth_interrupt, ps2_interrupt}),
-            .irq_valid(irq_valid), .wake(wake), .irq_vector(irq_vector), .irq_level(irq_level)
-        );
-    end else begin : loader_only
-        assign timer_data = 0;
-        assign touch_data = 0;
-        assign itc_data = 0;
-        assign itc_lanes = 0;
-        assign itc_storage_data = 0;
-        assign irq_valid = 0;
-        assign wake = 0;
-        assign irq_vector = 0;
-        assign irq_level = 0;
-    end endgenerate
+    wire [5:0] timer_a, timer_b;
+    wire [2:0] touch_events;
+    wikireader_console #(.CLOCK_HZ(CLOCK_HZ), .BAUD(9600)) touch_panel (
+        .clk(clk), .reset(reset), .enable(gatedclk1[25] && gatedclk1[5]),
+        .access(access && touch_selected), .write(write), .addr(addr[3:0]), .wdata(wdata[7:0]),
+        .rdata(touch_data), .rx(touch_rx), .tx(), .events(touch_events), .rx_busy()
+    );
+    wikireader_timer16 #(.CHANNELS(TIMER_CHANNELS)) timers (
+        .clk(clk), .reset(reset), .write(access && write && timer_selected),
+        .clock_enable(gatedclk1[18:13] & {6{timer_tick}}), .offset(addr[6:0]), .wdata(wdata[15:0]),
+        .rdata(timer_data), .compare_a(timer_a), .compare_b(timer_b)
+    );
+    wikireader_itc #(.SHARED_STORAGE(SHARED_STORAGE)) itc (
+        .clk(clk), .reset(reset), .write(access && write && itc_selected),
+        .offset(addr[5:0] ^ 6'h20), .size(size), .wdata(wdata), .rdata(itc_data),
+        .storage_lanes(itc_lanes), .storage_wdata(itc_storage_data), .storage_word(storage_word),
+        .timer_a(timer_a), .timer_b(timer_b), .serial_flags({touch_events, console_events}),
+        .key_event(key_event), .input_events({3'b0, eth_interrupt, ps2_interrupt}),
+        .irq_valid(irq_valid), .wake(wake), .irq_vector(irq_vector), .irq_level(irq_level)
+    );
 
     reg [31:0] sdram_ref;
     reg [4:0] sdram_ini;

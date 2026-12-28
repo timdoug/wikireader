@@ -1,8 +1,0 @@
-create_clock -name board -period 37.037 [get_ports {clk}]
-create_clock -name memory -period 2.511 [get_nets {memory_clk}]
-create_clock -name app -period 10.044 [get_nets {app_clk}]
-create_clock -name serial -period 3.0864 [get_nets {serial_clk}]
-create_clock -name pixel -period 15.432 [get_nets {pixel_clk}]
-create_clock -name usb -period 16.666 [get_ports {ulpi_clk}]
-create_clock -name ethernet -period 20.000 [get_ports {eth_clk}]
-set_clock_groups -asynchronous -group [get_clocks {board}] -group [get_clocks {memory}] -group [get_clocks {app}] -group [get_clocks {serial pixel}] -group [get_clocks {usb}] -group [get_clocks {ethernet}]

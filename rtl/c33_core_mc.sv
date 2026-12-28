@@ -24,7 +24,6 @@ module c33_core #(
     // step, multiplies iterate and fetch reads one halfword here.
     parameter SHIFT_REGISTERED = 0,
     parameter WIDE_FETCH = 0,
-    parameter ITERATIVE_MULTIPLY = 0,
     // Accepted for compatibility: this core implements the PE alone.
     parameter EXTENDED = 0
 ) (

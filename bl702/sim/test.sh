@@ -7,13 +7,13 @@
 #      patched one must pass it
 #   3. openFPGALoader --detect through the simulated dirtyjtag finds the GW2A-18
 #   4. an SRAM load of FS shifts exactly the bitstream bits (FS defaults to
-#      rtl/build/primer-display.fs; build it or point FS at another .fs)
+#      rtl/build/primer-open-ddr3/wikireader.fs; build it or point FS at another .fs)
 #   5. flash/run.sh: ROM model -> flasher -> backup -> write -> reset
 set -e
 here=$(cd "$(dirname "$0")" && pwd)
 work=${BL702_WORK:-/tmp/bl702-fw}
 sim="${work}/sim"
-FS=${FS:-${here}/../../rtl/build/primer-display.fs}
+FS=${FS:-${here}/../../rtl/build/primer-open-ddr3/wikireader.fs}
 
 note() { printf '==> %s\n' "$*"; }
 

@@ -13,15 +13,11 @@
 // first clock of each line that shows a guest row, with scan_y holding the
 // row (see panel_480x272.sv).
 module wikireader_fabric #(
-    parameter STOCK_BOOT = 0,
-    parameter RUNTIME_IO = 1,
     parameter GOWIN_RAM = 0,
     // Internal RAM as four byte lanes of fabric_lane_ram, a module the
     // board supplies (the OneChipBook-12's maps each lane to M4K blocks).
     parameter LANE_RAM = 0,
-    parameter ITERATIVE_MULTIPLY = 0,
     parameter integer RAM_BITS = 25,
-    parameter SD_DMA = 0,
     parameter SD_LINK = 0,
     // The SPI controller's SCK at twice the selected rate (wikireader_spi).
     parameter FAST_SCK = 0,
@@ -154,7 +150,7 @@ module wikireader_fabric #(
     assign core_i_ready = c_i_ready;
     assign core_d_ready = c_d_ready;
 `endif
-    c33_core #(.WIDE_FETCH(WIDE_FETCH), .ITERATIVE_MULTIPLY(ITERATIVE_MULTIPLY), .EXTENDED(0)) core (
+    c33_core #(.WIDE_FETCH(WIDE_FETCH), .EXTENDED(0)) core (
         .clk(clk), .reset(reset),
         .i_req(c_i_req), .i_addr(c_i_addr), .i_ready(core_i_ready), .i_rdata(c_i_rdata), .i_upper(c_i_upper),
         .d_copy(),
@@ -195,7 +191,7 @@ module wikireader_fabric #(
         end
     endfunction
     function automatic external(input [31:0] a);
-        external = STOCK_BOOT != 0 && a[31:RAM_BITS] == (32-RAM_BITS)'(32'h10000000 >> RAM_BITS) && !sdram_command;
+        external = a[31:RAM_BITS] == (32-RAM_BITS)'(32'h10000000 >> RAM_BITS) && !sdram_command;
     endfunction
 
     // ------------------------------------------------------------------
@@ -204,7 +200,7 @@ module wikireader_fabric #(
     // The DMA controller takes the port ahead of the core. Each accepted
     // request is answered by exactly one of the three ready strobes.
     reg pend, pend_dma, ram_ready, io_strobe, io_ready;
-    wire dma_grant = SD_DMA != 0 && dma_valid && !(pend && pend_dma);
+    wire dma_grant = dma_valid && !(pend && pend_dma);
     // The core is told the port is busy while a DMA transfer is outstanding,
     // so its request must not be accepted on the edge that completes one.
     wire dma_outstanding = pend && pend_dma;
@@ -327,7 +323,7 @@ module wikireader_fabric #(
                        i_ext ? ext_i_rdata :
                        i_rom ? (i_half ? rom_word[31:16] : rom_word[15:0]) : 16'b0;
     assign c_i_upper = i_ram ? a_word[31:16] : i_ext ? ext_i_upper : i_rom ? rom_word[31:16] : 16'b0;
-    wire i_rom_selected = STOCK_BOOT != 0 && c_i_addr[31:10] == 22'h003001;
+    wire i_rom_selected = c_i_addr[31:10] == 22'h003001;
     always @(posedge clk) begin
         a_bank <= video_take ? video_slot[12:11] : i_slot[12:11];
         i_half <= c_i_addr[1];
@@ -427,11 +423,7 @@ module wikireader_fabric #(
         reg [31:0] ram [0:5631] /* verilator public_flat_rd */;
         reg [31:0] a_q, b_q;
         wire [12:0] a_slot = {video_take ? video_slot[12:11] : i_slot[12:11], a_index};
-        if (STOCK_BOOT) begin : stock_init
-            initial $readmemh("build/primer-stock/ram.hex", ram);
-        end else begin : display_init
-            initial $readmemh("build/primer-display.hex", ram);
-        end
+        initial $readmemh("build/primer-stock/ram.hex", ram);
         if (PIPE_RAM_WRITE) begin : posted
             // Replicate the two read ports on BRAM. Both copies take the
             // previous cycle's registered write. Forward its enabled bytes
@@ -473,83 +465,53 @@ module wikireader_fabric #(
     // Boot ROM and peripherals
     // ------------------------------------------------------------------
     wire [31:0] boot_io_data;
-    wire [31:0] reset_entry = STOCK_BOOT ? 32'h00c00400 : 32'h00000400;
-    localparam PACKED_ROM = STOCK_BOOT && SHARED_REG_RAM && PACK_BOOT_ROM;
+    wire [31:0] reset_entry = 32'h00c00400;
+    localparam PACKED_ROM = SHARED_REG_RAM && PACK_BOOT_ROM;
     // On the next clock io_strobe stalls a competing instruction fetch.
     wire [7:0] rom_index = io_accept ? p_addr[9:2] : c_i_addr[9:2];
-    generate if (STOCK_BOOT) begin : stock
-        if (PACKED_ROM) begin : packed_boot
-            assign rom_word = storage_word;
-        end else if (BOOT_ROM_LOGIC) begin : logic_boot
-            (* ramstyle = "logic", romstyle = "logic" *) reg [31:0] boot_rom [0:255];
-            reg [31:0] rom_q;
-            initial $readmemh("build/primer-stock/boot.hex", boot_rom);
-            always @(posedge clk)
-                rom_q <= boot_rom[rom_index];
-            assign rom_word = rom_q;
-        end else begin : separate_boot
-            (* ram_style = "block" *) reg [31:0] boot_rom [0:255];
-            reg [31:0] rom_q;
-            initial $readmemh("build/primer-stock/boot.hex", boot_rom);
-            always @(posedge clk)
-                rom_q <= boot_rom[rom_index];
-            assign rom_word = rom_q;
-        end
-        wikireader_boot_io #(.RAM_BITS(RAM_BITS), .RUNTIME_IO(RUNTIME_IO), .SD_DMA(SD_DMA), .SD_LINK(SD_LINK), .FAST_SCK(FAST_SCK),
-                             .CLOCK_HZ(CLOCK_HZ), .TIMER_HZ(TIMER_HZ),
-                             .SHARED_STORAGE(SHARED_REG_RAM), .TIMER_CHANNELS(TIMER_CHANNELS),
-                             .BOARD_STRAPS(BOARD_STRAPS), .PS2_PORT(PS2_PORT),
-                             .ETHERNET(ETHERNET)) boot_io (
-            .clk(clk), .reset(reset), .access(io_strobe && io_addr[31:16] == 16'h0030),
-            .write(io_write), .addr(io_addr[15:0]), .size(io_size), .wdata(io_wdata),
-            .rdata(boot_io_data), .storage_lanes(boot_storage_lanes),
-            .storage_wdata(boot_storage_wdata), .storage_word(storage_word),
-            .buttons(buttons), .sd_miso(sd_miso), .console_rx(uart_rx),
-            .touch_rx(touch_rx), .ps2_valid(ps2_valid), .ps2_byte(ps2_byte),
-            .early_addr(p_addr[15:0]),
-            .eth_clk(eth_clk), .eth_crs_dv(eth_crs_dv), .eth_rx_er(eth_rx_er),
-            .eth_mdio_in(eth_mdio_in), .eth_rxd(eth_rxd), .eth_tx_en(eth_tx_en),
-            .eth_mdc(eth_mdc), .eth_mdio_out(eth_mdio_out),
-            .eth_mdio_drive(eth_mdio_drive), .eth_txd(eth_txd),
-            .sd_clk(sd_clk), .sd_mosi(sd_mosi), .sd_cs_n(sd_cs_n), .console_tx(uart_tx),
-            .sdram_command(sdram_command), .irq_valid(irq_valid), .wake(wake),
-            .irq_vector(irq_vector), .irq_level(irq_level), .slp_auto_wake(slp_auto_wake),
-            .power_off(power_off),
-            .dma_valid(dma_valid), .dma_write(dma_write), .dma_addr(dma_addr),
-            .dma_size(dma_size), .dma_wdata(dma_wdata),
-            .dma_ready(dma_ready), .dma_rdata(d_rdata),
-            .sd_link_strobe(sd_link_strobe), .sd_link_tx(sd_link_tx),
-            .sd_link_ready(sd_link_ready), .sd_link_rx(sd_link_rx)
-        );
-    end else begin : display
-        assign sd_link_strobe = 0;
-        assign sd_link_tx = 0;
-        assign rom_word = 0;
-        assign boot_io_data = 0;
-        assign eth_tx_en = 0;
-        assign eth_txd = 0;
-        assign eth_mdc = 0;
-        assign eth_mdio_out = 0;
-        assign eth_mdio_drive = 0;
-        assign boot_storage_lanes = 0;
-        assign boot_storage_wdata = 0;
-        assign sd_clk = 0;
-        assign sd_mosi = 1;
-        assign sd_cs_n = 1;
-        assign uart_tx = 1;
-        assign sdram_command = 0;
-        assign irq_valid = 0;
-        assign wake = 0;
-        assign irq_vector = 0;
-        assign irq_level = 0;
-        assign slp_auto_wake = 0;
-        assign power_off = 0;
-        assign dma_valid = 0;
-        assign dma_write = 0;
-        assign dma_addr = 0;
-        assign dma_size = 0;
-        assign dma_wdata = 0;
+    generate if (PACKED_ROM) begin : packed_boot
+        assign rom_word = storage_word;
+    end else if (BOOT_ROM_LOGIC) begin : logic_boot
+        (* ramstyle = "logic", romstyle = "logic" *) reg [31:0] boot_rom [0:255];
+        reg [31:0] rom_q;
+        initial $readmemh("build/primer-stock/boot.hex", boot_rom);
+        always @(posedge clk)
+            rom_q <= boot_rom[rom_index];
+        assign rom_word = rom_q;
+    end else begin : separate_boot
+        (* ram_style = "block" *) reg [31:0] boot_rom [0:255];
+        reg [31:0] rom_q;
+        initial $readmemh("build/primer-stock/boot.hex", boot_rom);
+        always @(posedge clk)
+            rom_q <= boot_rom[rom_index];
+        assign rom_word = rom_q;
     end endgenerate
+    wikireader_boot_io #(.RAM_BITS(RAM_BITS), .SD_LINK(SD_LINK), .FAST_SCK(FAST_SCK),
+                         .CLOCK_HZ(CLOCK_HZ), .TIMER_HZ(TIMER_HZ),
+                         .SHARED_STORAGE(SHARED_REG_RAM), .TIMER_CHANNELS(TIMER_CHANNELS),
+                         .BOARD_STRAPS(BOARD_STRAPS), .PS2_PORT(PS2_PORT),
+                         .ETHERNET(ETHERNET)) boot_io (
+        .clk(clk), .reset(reset), .access(io_strobe && io_addr[31:16] == 16'h0030),
+        .write(io_write), .addr(io_addr[15:0]), .size(io_size), .wdata(io_wdata),
+        .rdata(boot_io_data), .storage_lanes(boot_storage_lanes),
+        .storage_wdata(boot_storage_wdata), .storage_word(storage_word),
+        .buttons(buttons), .sd_miso(sd_miso), .console_rx(uart_rx),
+        .touch_rx(touch_rx), .ps2_valid(ps2_valid), .ps2_byte(ps2_byte),
+        .early_addr(p_addr[15:0]),
+        .eth_clk(eth_clk), .eth_crs_dv(eth_crs_dv), .eth_rx_er(eth_rx_er),
+        .eth_mdio_in(eth_mdio_in), .eth_rxd(eth_rxd), .eth_tx_en(eth_tx_en),
+        .eth_mdc(eth_mdc), .eth_mdio_out(eth_mdio_out),
+        .eth_mdio_drive(eth_mdio_drive), .eth_txd(eth_txd),
+        .sd_clk(sd_clk), .sd_mosi(sd_mosi), .sd_cs_n(sd_cs_n), .console_tx(uart_tx),
+        .sdram_command(sdram_command), .irq_valid(irq_valid), .wake(wake),
+        .irq_vector(irq_vector), .irq_level(irq_level), .slp_auto_wake(slp_auto_wake),
+        .power_off(power_off),
+        .dma_valid(dma_valid), .dma_write(dma_write), .dma_addr(dma_addr),
+        .dma_size(dma_size), .dma_wdata(dma_wdata),
+        .dma_ready(dma_ready), .dma_rdata(d_rdata),
+        .sd_link_strobe(sd_link_strobe), .sd_link_tx(sd_link_tx),
+        .sd_link_ready(sd_link_ready), .sd_link_rx(sd_link_rx)
+    );
 
     // The shared register RAM. The read address is registered from the
     // request as it is accepted, so the accessed word is at the output while
@@ -627,9 +589,9 @@ module wikireader_fabric #(
                 io_data <= lcd_read;
             else if (io_addr == 32'h00c00000)
                 io_data <= reset_entry;
-            else if (STOCK_BOOT && io_addr[31:10] == 22'h003001)
+            else if (io_addr[31:10] == 22'h003001)
                 io_data <= rom_word >> io_shift;
-            else if (STOCK_BOOT && io_addr[31:2] == 30'h00008000)
+            else if (io_addr[31:2] == 30'h00008000)
                 io_data <= 32'h21070e06 >> io_shift;
             else if (io_addr[31:16] == 16'h0030)
                 io_data <= boot_io_data;

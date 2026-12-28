@@ -26,10 +26,6 @@ module c33_core #(
     parameter PAIR_MOVE = 0,
     // Issue a second independent integer operation.
     parameter DUAL_ALU = 0,
-    // Multiply eight multiplier bits a clock in a 33x9 array instead of
-    // one 33x33 array: mlt.w takes six clocks and mlt.h four (silicon
-    // takes seven and five).
-    parameter ITERATIVE_MULTIPLY = 0,
     // Retire an array multiply directly into the accumulators.
     parameter FAST_MULTIPLY = 0,
     // A wide memory port can reuse the last unaligned source line.
@@ -829,11 +825,6 @@ module c33_core #(
     reg [31:0] exc_return;
     reg exc_irq;
     reg [3:0] exc_level;
-    reg signed [32:0] mul_lhs;
-    reg [32:0] mul_rhs;
-    reg signed [63:0] mul_acc;
-    reg [2:0] mul_steps;
-    reg mul_first;
     reg [31:0] shift_q;
 
     // Memory stage
@@ -1048,12 +1039,6 @@ module c33_core #(
     wire signed [32:0] multiply_rhs = half_multiply ?
         {{17{signed_half && x_b[15]}}, x_b[15:0]} : {signed_word && x_b[31], x_b};
     wire [63:0] product = multiply_lhs * multiply_rhs;
-    // The iterative multiplier starts at the multiplier's top byte, signed
-    // ({sign, bits 31:24} for mlt.w, {sign, bits 15:8} for mlt.h), and adds
-    // the lower bytes, unsigned, below it one clock at a time.
-    wire signed [9:0] mul_chunk = mul_first ? {mul_rhs[32], mul_rhs[32:24]} : {2'b0, mul_rhs[31:24]};
-    wire signed [42:0] mul_partial = mul_lhs * mul_chunk;
-    wire [63:0] mul_result = ITERATIVE_MULTIPLY ? mul_acc : mul_q;
 
     // An unpaired branch can also use the pending compare. Decode
     // signedness and the condition from this instruction in that case.
@@ -1422,7 +1407,7 @@ module c33_core #(
                     C_DSP: begin
                         if (EXTENDED != 0 && x_res == R_DSP)
                             xs_next = x_insn[15] || x_insn[10] || !x_insn[7] ? X_WAIT_DSP : x_insn[6] ? X_DSP : X_BLEND;
-                        else if (FAST_MULTIPLY && !ITERATIVE_MULTIPLY)
+                        else if (FAST_MULTIPLY)
                             finish = 1;
                         else
                             xs_next = X_MUL;
@@ -1486,7 +1471,7 @@ module c33_core #(
                 end
                 finish = 1;
             end
-            X_MUL: if (!ITERATIVE_MULTIPLY || mul_steps == 0) finish = 1;
+            X_MUL: finish = 1;
             X_WAIT_DSP: if (arithmetic_done)
                 xs_next = !x_insn[15] ? X_DSP : x_insn[11:9] == 3'b010 ? X_COMPARE :
                           double_wide ? X_LOW : X_DSP;
@@ -2798,20 +2783,7 @@ module c33_core #(
                 alr_q <= mul_q[31:0];
             if (mul_high)
                 ahr_q <= mul_q[63:32];
-            if (!ITERATIVE_MULTIPLY) begin
-                mul_q <= product;
-            end else if (xs == X_RUN) begin
-                mul_lhs <= multiply_lhs;
-                mul_rhs <= half_multiply ? multiply_rhs << 16 : multiply_rhs;
-                mul_acc <= 0;
-                mul_steps <= half_multiply ? 3'd2 : 3'd4;
-                mul_first <= 1;
-            end else if (xs == X_MUL && mul_steps != 0) begin
-                mul_acc <= (mul_acc <<< 8) + {{21{mul_partial[42]}}, mul_partial};
-                mul_rhs <= mul_rhs << 8;
-                mul_steps <= mul_steps - 3'd1;
-                mul_first <= 0;
-            end
+            mul_q <= product;
             shift_q <= shift_result;
             // Try the shortcut for one clock. If held, retry the
             // ordinary head read. A successful step sets its own
@@ -3021,7 +2993,7 @@ module c33_core #(
                             psr_q[N] <= shift_result[31];
                             psr_q[Z] <= shift_result == 0;
                         end
-                        C_DSP: if (FAST_MULTIPLY && !ITERATIVE_MULTIPLY && x_res != R_DSP) begin
+                        C_DSP: if (FAST_MULTIPLY && x_res != R_DSP) begin
                             mul_low <= 1;
                             mul_high <= !half_multiply;
                         end
@@ -3038,10 +3010,10 @@ module c33_core #(
                     X_COMPARE: psr_q[3:0] <= double_flags;
                     X_DSP: if (x_insn[10] && !x_insn[15])
                         alr_q <= div_remainder;
-                    X_MUL: if (!ITERATIVE_MULTIPLY || mul_steps == 0) begin
-                        alr_q <= mul_result[31:0];
+                    X_MUL: begin
+                        alr_q <= mul_q[31:0];
                         if (!half_multiply)
-                            ahr_q <= mul_result[63:32];
+                            ahr_q <= mul_q[63:32];
                     end
                     X_SHIFT: begin
                         psr_q[N] <= shift_q[31];

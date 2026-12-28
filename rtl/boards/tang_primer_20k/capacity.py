@@ -11,8 +11,7 @@ import re
 def block_owner(name):
     for prefix, label in (
         ("soc.soc.vendor_ram.", "internal RAM"),
-        ("soc.soc.stock.boot_io.flash.", "flash"),
-        ("soc.soc.stock.boot_rom.", "boot ROM"),
+        ("soc.soc.boot_io.flash.", "flash"),
         ("soc.soc.shared_reg_ram.", "shared RAM"),
         ("soc.no_panel.dvi.", "HDMI"),
         ("soc.cache.", "cache"),

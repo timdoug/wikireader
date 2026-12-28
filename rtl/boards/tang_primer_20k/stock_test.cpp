@@ -22,15 +22,9 @@ constexpr unsigned panel_width = 480, panel_height = 272;
 constexpr unsigned guest_width = 240, guest_height = 208;
 constexpr unsigned clock_hz = 60'000'000;
 constexpr unsigned clocks_per_uart_bit = (clock_hz + 57600 / 2) / 57600;
-#ifdef PRIMER_OPEN_DDR3_SIM
 constexpr unsigned ram_bytes = SDRAM_SIZE_128M;
 // Half-period ratio for the 60 MHz CPU and 97.875 MHz DDR3 clocks.
 constexpr uint64_t cpu_half_period = 261, app_half_period = 160;
-#else
-constexpr unsigned ram_bytes = SDRAM_SIZE;
-// Half-period ratio for the 60 MHz CPU and 99.5625 MHz DDR3 app clocks.
-constexpr uint64_t cpu_half_period = 531, app_half_period = 320;
-#endif
 using Pixels = std::array<uint8_t, guest_width * guest_height>;
 
 struct CycleProfile {
@@ -321,7 +315,6 @@ struct Typist {
 
 struct Ddr3 {
     mem &memory;
-#ifdef PRIMER_OPEN_DDR3_SIM
     // Model the memory at the controller/PHY boundary. Decode actual ACT/CAS
     // commands, apply the four byte enables and return four DFI words per BL8.
     unsigned writes = 0, reads = 0, refreshes = 0, training_reads = 0;
@@ -395,59 +388,6 @@ struct Ddr3 {
         }
         }
     }
-#else
-    uint32_t read_addr = 0;
-    // Application clocks from a read command to the data, 5 unless
-    // PRIMER_DDR3_READ_CLOCKS is set.
-    unsigned read_clocks = std::getenv("PRIMER_DDR3_READ_CLOCKS") ?
-        unsigned(std::strtoul(std::getenv("PRIMER_DDR3_READ_CLOCKS"), nullptr, 10)) : 5;
-    unsigned read_delay = 0, writes = 0, reads = 0;
-
-    void prepare(Vwikireader_primer20k_stock_soc &soc, unsigned tick)
-    {
-        soc.app_calibrated = tick >= 5400;
-        soc.app_cmd_ready = tick % 5 != 2;
-        soc.app_wr_ready = tick % 7 != 3;
-        soc.app_rd_valid = read_delay && --read_delay == 0;
-        if (soc.app_rd_valid)
-            for (unsigned word = 0; word < 4; ++word)
-                soc.app_rdata[word] = mem_read(&memory, read_addr + 4 * word, 4);
-    }
-
-    void accept(const Vwikireader_primer20k_stock_soc &soc)
-    {
-        if (!soc.app_cmd_en)
-            return;
-        unsigned bank = soc.app_addr >> 24;
-        unsigned row = (soc.app_addr >> 10) & 0x3fff;
-        unsigned column = soc.app_addr & 0x3ff;
-        if (!soc.app_calibrated || !soc.app_cmd_ready || bank > 1 || row >= 8192 ||
-            (column & 7) || soc.app_cmd > 1) {
-            std::fputs("Invalid DDR3 command\n", stderr);
-            std::exit(1);
-        }
-        // The 1 Gbit x16 chip has 8192 rows and 1024 columns in each bank.
-        uint32_t addr = SDRAM_BASE + 2 * ((bank * 8192 + row) * 1024 + column);
-        if (soc.app_cmd == 0) {
-            if (!soc.app_wr_en || !soc.app_wr_ready) {
-                std::fputs("DDR3 write data didn't handshake with its command\n", stderr);
-                std::exit(1);
-            }
-            for (unsigned byte = 0; byte < 16; ++byte)
-                if (!(soc.app_mask & (1u << byte)))
-                    mem_write(&memory, addr + byte, 1, soc.app_wdata[byte / 4] >> (8 * (byte % 4)));
-            ++writes;
-        } else {
-            if (read_delay || soc.app_wr_en) {
-                std::fputs("Unexpected overlapping DDR3 transaction\n", stderr);
-                std::exit(1);
-            }
-            read_addr = addr;
-            read_delay = read_clocks;
-            ++reads;
-        }
-    }
-#endif
 };
 // The RTL8201F of the Dock: the MDIO registers of a PHY at address 1 with
 // the link up, and RMII frames to and from the user-mode network of wremu

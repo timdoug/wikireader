@@ -1,16 +1,14 @@
-"""Check the Primer 20K DDR bank settings and reproduce hard PHY fuse measurements."""
+"""Check the DDR bank and pad settings of a Primer 20K bitstream."""
 
 import hashlib
 import json
-import os
 import re
 from collections import Counter
-import subprocess
 import sys
 from importlib.resources import files
 from pathlib import Path
 
-from apycula import bitmatrix, bslib, chipdb
+from apycula import bslib, chipdb
 
 
 def bitmap(path):
@@ -23,11 +21,9 @@ def tile_offset(db, row, col):
     return y, x
 
 
-def check_vref(db, bits, with_control_bank=False):
+def check_vref(db, bits):
     # All set fuses in each bank's BANK table in Gowin's SSTL15 reference.
-    banks = [(5, 0, 5, 14), (4, 55, 62, 14)]
-    if with_control_bank:
-        banks.append((6, 0, 5, 0))
+    banks = [(5, 0, 5, 14), (4, 55, 62, 14), (6, 0, 5, 0)]
     for bank, col, bit_col, start in banks:
         row = 54
         y, x = tile_offset(db, row, col)
@@ -61,10 +57,9 @@ def pad_digest(db, bits, pins):
     return digest.hexdigest()
 
 
-def check_lite(db, bits, mode):
+def check_design(db, bits, mode):
     wikireader = mode == 'wikireader'
-    top = {'wikireader': 'wikireader_primer20k_ddr3', 'bench': 'primer_ddr3_bench',
-           'lite': 'usb_ddr3_top'}[mode]
+    top = {'wikireader': 'wikireader_primer20k_ddr3', 'bench': 'primer_ddr3_bench'}[mode]
     cells = json.loads(Path('synth.json').read_text())['modules'][top]['cells']
     counts = Counter(cell['type'] for cell in cells.values())
     if (counts['OSER4'], counts['IDES4']) != (42, 18):
@@ -110,66 +105,10 @@ def check_lite(db, bits, mode):
         print("All three Dock button pads match the reference")
 
 
-REFERENCE_TCL = """\
-set_device -name GW2A-18C GW2A-LV18PG256C8/I7
-set_option -top_module ddr3_top
-set_option -use_sspi_as_gpio 1
-set_option -verilog_std sysv2017
-set_option -output_base_name demo
-foreach f {gowin_rpll.v uart_tx_V2.v ddr3_top.v} {
-    add_file -type verilog ../$f
-}
-add_file -type verilog ddr3_controller.v
-add_file -type cst ../pins.cst
-add_file -type sdc ../ddr3.sdc
-run all
-"""
-
-
-def reference_build(name, source):
-    directory = Path(name)
-    directory.mkdir(exist_ok=True)
-    (directory / 'ddr3_controller.v').write_text(source)
-    (directory / 'build.tcl').write_text(REFERENCE_TCL)
-    log = directory / 'build.log'
-    with log.open('w') as out:
-        result = subprocess.run([os.environ.get('GW_SH', 'gw_sh'), 'build.tcl'],
-                                cwd=directory, stdout=out, stderr=subprocess.STDOUT)
-    if result.returncode:
-        raise SystemExit(f"Gowin failed building {name}. See {log.resolve()}")
-    return bitmap(directory / 'impl/pnr/demo.fs')
-
-
-def check_reference(db):
-    source = Path('ddr3_controller.v').read_text()
-    baseline = reference_build('baseline', source)
-    probes = []
-    for lane, col in enumerate((10, 45)):
-        original = '.DQS_MODE("X4"), .HWL("false")'
-        changed = f'.DQS_MODE("X4"), .HWL(i0 == {lane} ? "true" : "false")'
-        probes.append((f'dqs{lane}-hwl', original, changed, 54, col, 27, 42))
-    for bit, setting in enumerate(('100', '111', '001')):
-        probes.append((f'dll-scale{bit}', '.CODESCAL("101")', f'.CODESCAL("{setting}")',
-                       54, 55, 2 - bit, 67))
-    for name, original, changed, row, col, r, c in probes:
-        if source.count(original) != 1:
-            raise SystemExit(f"Expected one {original} in the pinned controller source")
-        variant = reference_build(name, source.replace(original, changed))
-        ys, xs = bitmatrix.nonzero(bitmatrix.xor(baseline, variant))
-        y, x = tile_offset(db, row, col)
-        if len(ys) != 1 or (ys[0], xs[0]) != (y + r, x + c):
-            raise SystemExit(f"{name} didn't give the expected single-bit delta ({len(ys)} changed)")
-        print(f"{name} changed only tile ({row}, {col}), bit ({r}, {c})", flush=True)
-
-
 if __name__ == '__main__':
     db = chipdb.load_chipdb(files('apycula').joinpath('GW2A-18C.msgpack.xz'))
-    if sys.argv[1:] == ['reference']:
-        check_reference(db)
-    elif len(sys.argv) == 3 and sys.argv[1] in ('vref', 'lite', 'wikireader', 'bench'):
-        bits = bitmap(sys.argv[2])
-        check_vref(db, bits, with_control_bank=sys.argv[1] != 'vref')
-        if sys.argv[1] != 'vref':
-            check_lite(db, bits, sys.argv[1])
-    else:
-        raise SystemExit("Usage: ddr3_fuses.py reference | {vref,lite,wikireader,bench} BITSTREAM")
+    if len(sys.argv) != 3 or sys.argv[1] not in ('wikireader', 'bench'):
+        raise SystemExit("Usage: ddr3_fuses.py {wikireader,bench} BITSTREAM")
+    bits = bitmap(sys.argv[2])
+    check_vref(db, bits)
+    check_design(db, bits, sys.argv[1])

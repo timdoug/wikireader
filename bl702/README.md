@@ -60,7 +60,7 @@ byte-identical.
 against a 57600 8N1 console model (upstream fails, the patched code
 passes), runs the real openFPGALoader from `rtl/build/tools` through a
 libusb interposer into `dirtyjtag.c` and `jtag_gpio.c` against a GW2A-18 TAP
-model (`--detect`, then a bit-exact SRAM load of `rtl/build/primer-display.fs`),
+model (`--detect`, then a bit-exact SRAM load of `rtl/build/primer-open-ddr3/wikireader.fs`),
 and flashes through a ROM model into the real `isp.c` on a pseudo-terminal.
 The USB model includes a BL702 silicon behaviour: a packet that reaches an
 unarmed endpoint with DONE unmasked completes the OUT transfer again with
@@ -99,7 +99,7 @@ they do not work with DirtyJTAG.
 
 On the Dock, `openFPGALoader -c dirtyJtag --detect` reads idcode 0x81b and
 the console carries the 57600 boot console of the stock SoC both ways. An
-SRAM load of `rtl/build/primer-display.fs` (7.26 Mbit) takes 2.6 s at the
+SRAM load of a full bitstream (7.26 Mbit) takes 2.6 s at the
 default 6 MHz request, against 3.9 s with the factory firmware; 8.5 s at
 `--freq 1000000` and 1.8 s at `--freq 16000000`, where the bit loop sets
 the limit.

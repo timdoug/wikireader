@@ -163,7 +163,7 @@ module kv260_wikireader #(
     wire [4:0] profile_activity /* verilator public_flat_rd */;
 `endif
     wikireader_primer20k_stock_soc #(
-        .WIDE_FETCH(WIDE_FETCH), .PIPE_RAM_WRITE(PIPE_RAM_WRITE), .GOWIN_RAM(0), .SD_DMA(1), .SD_LINK(1), .SAME_CLOCK(SAME_CLOCK),
+        .WIDE_FETCH(WIDE_FETCH), .PIPE_RAM_WRITE(PIPE_RAM_WRITE), .GOWIN_RAM(0), .SD_LINK(1), .SAME_CLOCK(SAME_CLOCK),
         .PACK_BOOT_ROM(0),
         .CACHE_INDEX_BITS(CACHE_INDEX_BITS),
         .CLOCK_HZ(CLOCK_HZ), .TIMER_HZ(TIMER_HZ), .PANEL_DIV(CLOCK_HZ / 9500000)

@@ -1085,13 +1085,7 @@ module primer_dpram #(
         // On GW2A silicon, a port in normal or write-through mode that
         // writes one address corrupts bits of the address it read last
         // (yosys issue 6365). Port B reads and writes, so it runs in
-        // read-before-write mode, which Apicula packs. Gowin EDA stops with
-        // error PA2122 on that mode for DPB, so its builds keep normal mode.
-`ifdef YOSYS
-        localparam [1:0] B_WRITE_MODE = 2'b10;
-`else
-        localparam [1:0] B_WRITE_MODE = 2'b00;
-`endif
+        // read-before-write mode.
         genvar block;
         for (block = 0; block < BLOCKS; block = block + 1) begin : block_ram
             wire a_select, b_select;
@@ -1104,7 +1098,7 @@ module primer_dpram #(
             end
             DPB #(.BIT_WIDTH_0(BLOCK_WIDTH), .BIT_WIDTH_1(BLOCK_WIDTH),
                   .READ_MODE0(1'b0), .READ_MODE1(1'b0),
-                  .WRITE_MODE0(2'b00), .WRITE_MODE1(B_WRITE_MODE)) ram (
+                  .WRITE_MODE0(2'b00), .WRITE_MODE1(2'b10)) ram (
                 .CLKA(clk), .CEA(a_select), .OCEA(1'b1), .RESETA(1'b0), .WREA(1'b0),
                 .BLKSELA(3'b0), .ADA(a_ad), .DIA(16'b0), .DOA(a_q[block]),
                 .CLKB(clk), .CEB(b_select), .OCEB(1'b1), .RESETB(1'b0), .WREB(b_write),

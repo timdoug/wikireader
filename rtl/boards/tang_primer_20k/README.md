@@ -1,195 +1,19 @@
 # Tang Primer 20K Dock
 
-Use the **Sipeed Tang Primer 20K with the Dock** and the **JST-4300QWA-V01
-4.3-inch 480×272 parallel RGB panel** specified in Sipeed's Dock example.
-The Dock has a 40-pin display connector and microSD slot. The 20K module
-has 128 MiB of DDR3. The stock firmware reported
-about 13.3 MiB allocated by the time it opened the keyboard, so the Tang
-Nano 20K's built-in 8 MiB would leave it short. [Primer 20K
-documentation](https://wiki.sipeed.com/hardware/en/tang/tang-primer-20k/primer-20k.html),
-[Dock display setup](https://wiki.sipeed.com/hardware/en/tang/tang-primer-20k/start.html),
-[Nano 20K memory](https://wiki.sipeed.com/hardware/en/tang/tang-nano-20k/nano-20k.html).
+The WikiReader on a **Sipeed Tang Primer 20K with the Dock**: HDMI output,
+a USB mouse as the touch panel, Ethernet, the microSD slot and all 128 MiB
+of the DDR3 on the module, built with open FPGA tools. There is one image,
+`make primer-stock-open-ddr3`.
+[Primer 20K documentation](https://wiki.sipeed.com/hardware/en/tang/tang-primer-20k/primer-20k.html),
+[Dock setup](https://wiki.sipeed.com/hardware/en/tang/tang-primer-20k/start.html),
+[Dock schematic](https://dl.sipeed.com/TANG/Primer_20K/02_Schematic/),
+[pinout and vendor examples](https://github.com/sipeed/TangPrimer-20K-example).
 
-The display connects to Dock J7, a 40-pin, 0.5 mm pitch FPC connector with
-3.3 V logic and a backlight driver set to about 19 mA. The reference panel
-lists 21 V at 20 mA for the backlight. The FPGA uses a 9 MHz pixel clock
-in the 27 MHz builds and 10 MHz in the 60 MHz DDR3 build, with 525 clocks
-per line and 286 lines per frame. The panel measures the back porches from
-the falling sync edges, giving 43 clocks and 12 lines.
-For a substitute panel, check the pinout, flex contact orientation,
-backlight rating, and timing against these specs.
-[JST-4300QWA-V01 datasheet](https://dl.sipeed.com/TANG/Nano%209K/6_Chip_Manual/EN/LCD_Datasheet/4.3inch_LCD_Datashet%28RGB%29.pdf),
-[Sipeed RGB examples](https://github.com/sipeed/TangPrimer-20K-example#rgb_lcd),
-[Dock schematic](https://dl.sipeed.com/TANG/Primer_20K/02_Schematic/).
+The planned [handheld carrier](../../../Circuits/primer20k-adafruit1591/README.md)
+for the same module has an RGB panel and needs its own bitstream. The board
+simulations use the [RGB raster](panel_480x272.sv) for that kind of panel.
 
-The Adafruit #1591's 40-pin ribbon fits J7 on the 3713 Dock. The power,
-backlight, RGB and sync pins match. The current WikiReader bitstream drives
-parallel RGB on J7. Its horizontal front porch is two pixel clocks, and
-the #1591 specifies at least four. A picture on this combination still
-needs a bench test. [Panel pinout and timing, pp. 5–8](https://cdn-shop.adafruit.com/product-files/1591/Datasheet.pdf#page=5)
-· [Display timing in RTL](panel_480x272.sv)
-
-The Dock doesn't connect the panel's four analog touch contacts on J7
-(pins 37–40) to a resistive touch controller. Its separate J4 touch
-interface supports a digital GT911. The custom WikiReader carrier routes
-those four contacts to a TSC2007 and needs its own bitstream to read it.
-[Dock schematic, sheet 6](https://www.scribd.com/document/755071776/Tang-Primer-20K-Dock-3713-Schematics)
-· [Carrier connections and bring-up](../../../Circuits/primer20k-adafruit1591/README.md)
-
-## Program the display test
-
-Install Yosys, nextpnr-himbaechel with the Gowin database, Apicula
-(`gowin_pack`), openFPGALoader, and the repo's C33 cross toolchain.
-The [OSS CAD Suite](https://github.com/YosysHQ/oss-cad-suite-build) bundles
-the FPGA tools for macOS and Linux. With its `bin` on the PATH, run from the
-repository root.
-
-```sh
-make -C rtl primer-display \
-  CROSS_COMPILE=../host-tools/toolchain-c33/work/install/bin/c33-epson-elf-
-```
-
-Connect the matching RGB panel with power off. Connect the Dock's USB JTAG
-port and load the bitstream into FPGA SRAM. Earlier Dock revisions have a
-core-enable DIP switch. [Sipeed's Dock setup
-notes](https://wiki.sipeed.com/hardware/en/tang/tang-primer-20k/start.html).
-
-```sh
-openFPGALoader -b tangprimer20k -m rtl/build/primer-display.fs
-```
-
-The C33 display test draws a monochrome pattern and a picture-in-picture
-overlay, then halts. The 240×208 guest image is centered at 1× on the RGB
-panel. The first user LED signals HALT and the second signals a CPU fault.
-`make -C rtl primer-display-test` checks the pixel clock, sync, blanking,
-and all 130,560 active RGB pixels in simulation. The routed display build
-runs the CPU from the 27 MHz board clock, and nextpnr estimates a maximum of
-65.65 MHz. Hardware programming and the physical panel have yet to be tested.
-The [vendor examples and pinout](https://github.com/sipeed/TangPrimer-20K-example)
-document the display and DDR3 connections.
-
-## Run the stock loader
-
-Supply a 64 KiB WikiReader boot flash dump and an image of the original
-microSD card. The build embeds a read-only copy of the flash in block RAM.
-It stores up to 128 distinct non-erased 256-byte pages. The replacement
-reset ROM reads the first boot sector from SPI flash offset 1 and jumps to
-the original code. The packer groups the payload into 2 KiB banks. The low
-address bits read one row across the banks, and the registered high bits select
-the byte for the SPI response. To check a dump, run
-`make -C rtl primer-flash-test FLASH=/path/to/flash.rom`. The test reads all
-64 KiB over SPI and checks the wrap back to address zero.
-
-```sh
-make -C rtl primer-stock-test FLASH=/path/to/flash.rom CARD=/path/to/card.img \
-  CROSS_COMPILE=../host-tools/toolchain-c33/work/install/bin/c33-epson-elf-
-make -C rtl primer-stock FLASH=/path/to/flash.rom \
-  CROSS_COMPILE=../host-tools/toolchain-c33/work/install/bin/c33-epson-elf-
-```
-
-The Verilator test uses the board's SPI and serial pins and models the DDR3
-application port with separate 60 MHz CPU and 99.5625 MHz application clocks.
-It captures the original 240×208 splash from the RGB scanout in
-`rtl/build/primer-stock/splash.pgm` and verifies that the original loader
-opens `kernel.elf` and executes its first instruction from external RAM at
-`0x10000800`.
-
-For the full firmware test, run the same command with
-`primer-stock-ui-test`. It checks the RGB scanout against the reference
-emulator at the stock search keyboard, on the search results, and on the
-first screen of the open article. The test types and taps through the modeled
-GT911 panel on the I²C pins. Set `PRIMER_QUERY` to change the query and
-`PRIMER_RESULT_ROW` to select a visible result, numbered 1 through 5 from the
-top. The defaults are `apple` and row 2. Set `PRIMER_UI_DIR` to save each
-query's reference images and final RTL frame in its own directory.
-
-The test reports total CPU clocks and the interval from the article tap
-to the matching frame. It checks the guest frame
-buffer every millisecond and also waits for a complete matching panel scan.
-The `Frame buffer held` line gives the first interval and the `Stock` line
-the second, which ends up to one 15 ms panel frame later.
-The `Profile` lines break each interval down into instruction retirement,
-DDR3 fetch and data stalls, local RAM and MMIO stalls, sleep, and other CPU
-cycles. SD SPI activity counts clocks with the card selected and the SPI
-engine shifting. It can overlap any CPU category. `sd_blocks` and `ddr_reads`
-count reads in each interval. The `Execute` lines count what the execute
-stage did with each cycle. The final frame is
-`rtl/build/primer-stock/ui.pgm`. Set `PRIMER_DDR3_READ_CLOCKS` in the
-environment to change the modeled DDR3 read latency from its default of
-five application clocks.
-
-`primer-stock` builds `rtl/build/primer-stock-splash.fs` with the open FPGA
-tools. On the Dock, load it into SRAM and insert the original microSD card.
-
-```sh
-openFPGALoader -b tangprimer20k -m rtl/build/primer-stock-splash.fs
-```
-
-The USB serial settings are 57600 baud, 8N1. This build stalls at the first
-ordinary external RAM access and lights the second LED. It runs the CPU
-from the 27 MHz board clock, and nextpnr estimates a maximum of 66.45 MHz.
-Hardware operation has yet to be verified.
-
-## Build with onboard DDR3
-
-For the full WikiReader with an open controller, PHY and FPGA toolchain,
-see [Full WikiReader with open DDR3](#full-wikireader-with-open-ddr3).
-
-### Gowin DDR3 IP
-
-The `primer-stock-ddr3` target uses Gowin EDA and the DDR3 IP and PLL from
-Sipeed's [Primer 20K board test](https://github.com/sipeed/TangPrimer-20K-example/tree/main/Lite-bottom_test_project/test_board).
-The installed nextpnr Gowin backend couldn't place the GW2A-18C `DQS`
-primitive in a standalone probe. The DDR3 target instantiates the FPGA's
-internal block RAM in hold-on-write mode to keep the CPU and display ports
-on the same memory.
-
-```sh
-make -C rtl primer-stock-ddr3 FLASH=/path/to/flash.rom \
-  GOWIN_DDR3_EXAMPLE=/path/to/TangPrimer-20K-example/Lite-bottom_test_project/test_board \
-  GW_SH=/path/to/gw_sh \
-  CROSS_COMPILE=../host-tools/toolchain-c33/work/install/bin/c33-epson-elf-
-```
-
-In the earlier RGB panel build, a second PLL multiplied the 27 MHz board
-clock by 20/9 to run the CPU, peripherals and panel logic at 60 MHz.
-The panel's 10 MHz dot clock was the CPU clock divided by six. Gowin EDA
-1.9.11.03 routed the build with zero setup or hold violations. Its timing
-report estimates 60.157 MHz for the CPU clock and 101.538 MHz for the
-99.562 MHz DDR3 application clock. With `flash002.rom`, the design uses
-14,879 of 20,736 logic resources and 40 of 46 block RAMs. Repeated routes of one design vary by about 1.5 MHz, so
-route again after a source change and check the timing report.
-These results predate the HDMI output. The XGA version of `ddr3_top.sv`
-hasn't been routed in Gowin EDA.
-`ddr3.tcl` selects Gowin placement option 1, which routed the DDR3
-application clock 1.6 to 8.6 MHz above its constraint in three runs;
-`PRIMER_DDR3_PLACE` selects another option. `PRIMER_DDR3_RUN=syn` stops
-after synthesis, about 75 seconds, and leaves LUT and register counts by
-module in `impl/gwsynthesis/primer-stock-ddr3_syn_rsc.xml` under the run
-directory.
-
-The GPIO, interrupt controller, clock, and SDRAM registers without an
-effect on the board are kept in distributed RAM (`wikireader_reg_ram.sv`)
-and read back from it. A reset rewrites that RAM with the reset values over
-64 clocks, the length the top level holds reset after the button's release.
-
-Insert the original WikiReader microSD card or a spare card with a copy of
-its image. Connect the Dock's USB JTAG/UART port, check that the programmer
-can see the FPGA, and load the full bitstream into SRAM.
-
-```sh
-openFPGALoader -b tangprimer20k --detect
-openFPGALoader -b tangprimer20k -m rtl/build/primer-stock-ddr3.fs
-```
-
-Open the Dock's USB serial console at 57600 baud, 8N1, then press S0 to
-capture the boot from reset.
-The original loader prints `load: kernel.elf` and `EXEC: 268437504` before
-starting the kernel. The display should then reach the stock search keyboard.
-Type `apple` on the panel to check the touch input and card data together.
-Physical DDR3 calibration, boot, and touch still need verification.
-
-### Full WikiReader with open DDR3
+## Full WikiReader with open DDR3
 
 The `primer-stock-open-ddr3` target builds the C33 CPU, cache, SD DMA
 and DDR3 controller with Yosys, nextpnr and patched Apicula. The board
@@ -207,7 +31,7 @@ The cache presents one 16-byte line. The controller turns it into a BL8
 transfer on the x16 bus, carrying two byte masks on each memory edge. It
 exposes all 128 MiB of DDR3 at `0x10000000` through `0x17ffffff`.
 
-#### One card for the WikiReader, OneChipBook and Primer
+### One card for the WikiReader, OneChipBook and Primer
 
 Use the same Grifo card and Linux files on all three machines. Update
 `linux.app` once with the kernel from `make -C linux kernel`. The existing
@@ -222,9 +46,9 @@ still takes precedence.
 
 The extended range covers instructions, data, SD DMA, classic LCD reads
 and native scanout. The 16 KiB cache and original internal RAM keep their
-sizes. The legacy vendor DDR3 build still exposes 32 MiB.
+sizes.
 
-#### Verification of the 128 MiB build
+### Verification of the 128 MiB build
 
 One Grifo test card reached the BusyBox shell in three software models.
 Linux reported 32 MiB on the original WikiReader and OneChipBook models
@@ -241,9 +65,9 @@ below are from the earlier 60 MHz configuration.
 On a physical Dock, first run the [128 MiB DDR3 bench](#ddr3-bench-test-on-the-dock).
 Then load the full build, check the Linux memory line over serial at
 57600 baud, and verify the scaled launcher, native `startx` desktop and
-USB mouse after a cold boot. These checks are still pending.
+USB mouse after a cold boot.
 
-#### Build the open DDR3 image
+### Build the open DDR3 image
 
 Build the boot flash from the repository's C sources with
 `make mbr SERIAL_NUMBER=OpenWikiReader` in
@@ -251,7 +75,13 @@ the repository root. This generates `samo-lib/mbr/flash.rom`. A 64 KiB
 factory dump also works. The reset ROM comes from `boot.c`. The SD image
 supplies the guest kernel, applications and articles separately.
 
-From `rtl/`, put OSS CAD Suite on your path, then prepare the tool and
+The build embeds a read-only copy of the flash in block RAM, up to 128
+distinct 256-byte pages that aren't erased. The replacement reset ROM reads
+the first boot sector from SPI flash offset 1 and jumps to the original
+code. `make -C rtl primer-flash-test FLASH=/path/to/flash.rom` reads all
+64 KiB over SPI and checks the wrap back to address zero.
+
+From `rtl/`, put [OSS CAD Suite](https://github.com/YosysHQ/oss-cad-suite-build) on your path, then prepare the tool and
 controller checkouts. The build extracts the pinned controller revision
 and applies the Dock patch in its build directory.
 
@@ -273,7 +103,31 @@ make primer-stock-open-ddr3-test CARD=/path/to/wikireader-card.img
 make primer-stock-open-ddr3-ui-test CARD=/path/to/wikireader-card.img PRIMER_QUERY=paris PRIMER_RESULT_ROW=1
 ```
 
-The image is `build/primer-open-ddr3/wikireader.fs`. The HDMI PLL
+The image is `build/primer-open-ddr3/wikireader.fs`.
+
+`primer-stock-open-ddr3-test` runs the board in Verilator with the SPI and
+serial pins and the DDR3 controller, and passes when the loader opens
+`kernel.elf` on the card and executes the first instruction from external
+RAM. `primer-stock-open-ddr3-ui-test` checks the RGB scanout against the
+reference emulator at the stock search keyboard, on the search results, and
+on the first screen of the open article. The test types and taps through
+the modeled GT911 panel on the I²C pins. Set `PRIMER_QUERY` to change the
+query and `PRIMER_RESULT_ROW` to select a visible result, numbered 1 through
+5 from the top. The defaults are `apple` and row 2. Set `PRIMER_UI_DIR` to
+save the reference images and the final RTL frame of each query in a
+separate directory.
+
+The UI test reports total CPU clocks and the interval from the article tap
+to the matching frame. The `Frame buffer held` line gives the time to the
+first match of the guest frame buffer, sampled every millisecond, and the
+`Stock` line the time to a complete matching panel scan, up to one 15 ms
+panel frame later. The `Profile` lines break each interval down into
+instruction retirement, DDR3 fetch and data stalls, local RAM and MMIO
+stalls, sleep, and other CPU cycles. SD SPI activity counts clocks with the
+card selected and the SPI engine shifting, and can overlap any CPU category.
+The `Execute` lines count what the execute stage did with each cycle.
+
+The HDMI PLL
 multiplies the Dock's 27 MHz oscillator by 12 to give the serializers
 324 MHz. One CLKDIV divides that clock by five for both the CPU and
 the pixels. At 64.8 MHz, the 1344×806 raster gives 59.82 Hz. The 16-bit
@@ -285,7 +139,6 @@ below used the previous 60 MHz CPU clock.
 
 The memory PLL produces
 27 × 29 / 4 MHz for the serializers and divides that by two for DDR CK.
-The 99.5625 MHz clock in the Gowin build is its DDR IP application clock.
 The build checks the clock parameters, both data-bank settings, the
 address/control bank, all 47 DDR pads and the three Dock button pads.
 It requires a successful nextpnr timing check before packing. Apicula's
@@ -319,7 +172,7 @@ DirtyJTAG firmware in `bl702/` shows up as `/dev/cu.usbmodem*` and loads
 with `-c dirtyJtag`, and the factory firmware as `/dev/cu.usbserial-1101`
 with `-b tangprimer20k`. Use `--speed` to override the console baud rate for other images.
 
-#### Measuring logic usage
+### Measuring logic usage
 
 From `rtl/`, with the flash, toolchain and controller paths set as above,
 run `make primer-open-ddr3-util` for the packed resource counts from nextpnr.
@@ -333,31 +186,33 @@ by physical position. A LUT and an ALU with the same index in a tile
 share one position. Placement can also add pass-through LUTs and move
 flip-flops into I/O cells, so the counts differ from packing.
 
-#### Logic and timing
+### Logic and timing
 
 The 128 MiB XGA build includes the guest power switch, HDMI, USB, Ethernet,
-SD DMA, the 16 KiB cache and `samo-lib/mbr/flash.rom`. It routed with router1, seed 3
+SD DMA, the 16 KiB cache and `samo-lib/mbr/flash.rom`. It routed with router1, seed 5
 and heap timing weight 25.
 
 | Packed LUT4s of 20,736 | Flip-flops | ALUs | Block RAMs of 46 |
 | ---: | ---: | ---: | ---: |
-| 15,455 | 6,600 | 2,298 | 38 |
+| 15,494 | 6,600 | 2,298 | 38 |
 
-| Clock | Target | Seed 1 | Seed 2 | Seed 3 (default) |
-| --- | ---: | ---: | ---: | ---: |
-| CPU and pixel | 64.8 MHz | 72.09 MHz | 71.86 MHz | 69.15 MHz |
-| DDR3 controller | 97.875 MHz | 117.45 MHz | 117.19 MHz | 129.94 MHz |
-| RMII | 50 MHz | 93.12 MHz | 92.19 MHz | 102.54 MHz |
+| Clock | Target | Seed 4 | Seed 5 (default) |
+| --- | ---: | ---: | ---: |
+| CPU and pixel | 64.8 MHz | 69.67 MHz | 71.42 MHz |
+| DDR3 controller | 97.875 MHz | 122.91 MHz | 128.77 MHz |
+| RMII | 50 MHz | 82.75 MHz | 94.79 MHz |
+| USB | 60 MHz | 104.87 MHz | 106.88 MHz |
 
-The USB clock reaches 112.35 MHz with seed 3 against the 60 MHz target.
-
-These are nextpnr estimates for one placement per seed. The CPU and pixel
-clock has 0.97 ns of setup margin with seed 3. The serializer uses the
-324 MHz PLL output directly. The timing table covers the logic clocks. It
+These are nextpnr estimates for one placement per seed. Seeds 1, 2 and 3
+reach 63.97, 64.38 and 64.74 MHz on the CPU and pixel clock, below the
+target, and nextpnr stops with an error. A change to the RTL can move these
+results, so route a few seeds and set `OPEN_DDR3_PNR_FLAGS` when the default
+fails. The CPU and pixel clock has 1.43 ns of setup margin with seed 5. The
+serializer uses the 324 MHz PLL output directly. The timing table covers the logic clocks. It
 doesn't measure the HDMI signal at the connector.
 
-After routing, 15,626 LUTs and 2,298 carry cells occupy 17,924 of
-20,736 positions (86.4%). The design uses both PLLs and 38 of 46
+After routing, 15,600 LUTs and 2,298 carry cells occupy 17,898 of
+20,736 positions (86.3%). The design uses both PLLs and 38 of 46
 block RAMs.
 
 These choices make the core small and its paths short:
@@ -391,7 +246,7 @@ These choices make the core small and its paths short:
 The Dock measurements below come from earlier builds of the design at
 the same clocks.
 
-#### Board timing and peripherals
+### Board timing and peripherals
 
 A data access through the cache completes from a register one clock
 after the tag compare. The core advances its pipeline on the data ready
@@ -439,8 +294,7 @@ Linux sees the same 1024×768 register signature as on the OneChipBook.
 `startx` draws the desktop at full resolution with a 128×48 xterm and
 the touch keyboard underneath. Use `WR_X11_CLASSIC=1 startx` for the
 tripled panel layout. The console keeps the touch keyboard and scaled
-panel when a physical keyboard isn't present. The separate RGB panel
-build doesn't advertise the extra mode.
+panel when a physical keyboard isn't present.
 
 Native scanout reads 128 bytes per line from a 96 KiB monochrome
 framebuffer in DDR3. Both modes share the row buffer. See the
@@ -526,7 +380,7 @@ emulator reference. The pin-level test models IODELAY as a wire, so the
 first write strobe edge arrives 6.000 clocks after WRITE, against 6.249
 with the fabric CK. The CK delay comes from the board sweep above.
 
-#### DDR3 bench test on the Dock
+### DDR3 bench test on the Dock
 
 `make primer-ddr3-bench` builds `build/primer-ddr3-bench/ddr3-bench.fs`
 from the same memory PLL, controller, PHY and pin settings as the full
@@ -562,7 +416,7 @@ injected DQ fault and a stalled read in simulation. The earlier 32 MiB
 bench ran 2,920 passes on the Dock without an error. The 128 MiB bench
 still needs a hardware check.
 
-#### Block RAM test on the Dock
+### Block RAM test on the Dock
 
 `make primer-bram-test` builds `build/primer-bram-test/bram-test.fs`. It
 reads the 64 KiB boot flash image through the page map and payload ROM of
@@ -576,7 +430,7 @@ python3 boards/tang_primer_20k/bram_check.py "$FLASH" serial.log
 
 On the Dock, all 256 pages matched with both the GW2A-18 and GW2A-18C families.
 
-#### L1 cache decision
+### L1 cache decision
 
 The 60 MHz Dock build keeps the shared **16 KiB L1**. It leaves eight
 block RAMs free. Doubling the cache takes eight more blocks for data and
@@ -634,7 +488,7 @@ DDR contents to its byte model. From `rtl/`, run `make primer-ddr3-test`
 and `make primer-ddr3-test PRIMER_CACHE_INDEX_BITS=11`.
 [Route results and workload counters](results/open-ddr3.txt)
 
-#### Linux and X11 on the 16 KiB build
+### Linux and X11 on the 16 KiB build
 
 The 60 MHz / 97.875 MHz configuration booted C33 Linux 7.4-rc5
 from Grifo, mounted its ext4 root over simulated SD and reached the
@@ -689,8 +543,10 @@ its `thread.txt`. [Card runtime tests](../../../linux/card/bin/t)
 
 To try an image on the Dock, use its JTAG port and load SRAM with
 `openFPGALoader -b tangprimer20k -m build/primer-open-ddr3/wikireader.fs`.
-Use the serial console, S0 reset, panel and SD card setup described for
-the vendor build above.
+Insert the original WikiReader microSD card or a spare card with a copy of
+the image. Open the USB serial console at 57600 baud, 8N1, then press S0 to
+capture the boot from reset. Earlier Dock revisions have a core-enable DIP
+switch.
 
 **Building the FPGA tools from source.** The tested OSS CAD Suite release
 is 2026-12-28. Its synthesis and routing revisions are Yosys
@@ -790,133 +646,29 @@ puts 45% of the units in four functions of the Gowin code:
 They look up wire names and tile data in integer code. Floating-point
 instructions are 0.3% of the total.
 
-### Standalone open DDR3 toolchain experiments
+### DDR3 pins and the packer patch
 
-The [DLL-off DDR3 controller](https://github.com/psuggate/misc-verilog-cores/tree/de7e454a00e9e4a1b3c1a36abd75f550c6450fed/synth/gowin-ddr3-test)
-produces a standalone USB-to-DDR3 test image using Yosys, nextpnr and
-patched Apicula. It uses ordinary OSER4/IDES4 blocks for the 16 data lines
-and two strobes. We selected the upstream 97.875 MHz memory clock setting,
-with a 195.75 MHz serializer clock from the 27 MHz oscillator. nextpnr met
-the memory-domain and 60 MHz USB constraints. It routed part of the memory
-clock on general fabric. The reports don't establish DDR pin timing or the
-sampling margin at the RAM chip.
+The [packer patch](apicula-sstl15.patch) enables the internal SSTL15
+reference with the I50 setting, which stock Apicula `2b32dffb` leaves out,
+for data banks 4 and 5 and the control outputs in bank 6, with explicit
+`BANK_VCCIO=1.5`. It also honors the 1.5 V setting on input-only DDR banks,
+retains the LVCMOS15 settings of the Dock buttons in those mixed banks, and
+turns off the pull-ups of the differential strobes.
 
-The local packer patch selects the internal reference in the DDR banks,
-accepts the 1.5 V LVCMOS button inputs there, and turns off the pull-ups of
-the differential strobes. We compared the packed BANK settings and all 47 DDR
-pads' IOB configuration bits to an independent Gowin 1.9.11.03 build of
-the same PHY. The checks matched, including both pins of each strobe. These
-checks don't cover every routing or IOLOGIC bit. Board calibration and USB
-write/readback still need verification.
-
-**DDR3-800 controller.** The [Apache-2.0 controller](https://github.com/nand2mario/ddr3-tang-primer-20k/tree/a6d866d2369eb27e99cedee6c0cb8a09f311fa57)
-builds for this board without the encrypted DDR3 controller. Gowin Education
-1.9.11.03 produced a standalone memory-test bitstream using 1,357 of
-20,736 logic units. Its timing report lists 101.323 MHz for the 100 MHz
-controller clock. We haven't run this image on a board. The full open build above uses the DLL-off controller. The DDR3-800
-core exposes a 16-bit write port and a refresh request.
-
-With OSS CAD Suite 2026-12-04, Yosys synthesized the same test including
-one DLL, two DQS blocks, 16 input deserializers and 20 memory output
-serializers. nextpnr `2b232794` stopped at DQS placement. The current
-device description needs the physical sites, their dedicated connections
-to the serializers, and support for programming them.
-
-**DDR input voltage.** Stock Apicula `2b32dffb` leaves out the bank's I50
-reference setting. The [packer patch](apicula-sstl15.patch) enables
-it for the Primer's data banks 4 and 5 and the SSTL15 control outputs
-in bank 6, with explicit `BANK_VCCIO=1.5` and
-single-ended `SSTL15` using the internal reference. It also honors the
-1.5 V setting on input-only DDR banks and retains the LVCMOS15 input
-settings for the Dock buttons in mixed banks. We compared the bits covered by the
-database's BANK table against Gowin on DQ0 and DQ15 together, then on all
-16 DQ pins, each as inputs, outputs and bidirectional pins. Both banks
-matched in all six designs. The vendor also selects I50 on output-only
-SSTL15 banks. Comparisons with LVCMOS15 keep I50 clear.
-
-**Strobe and delay blocks.** Starting with the routed open controller, we
-changed one primitive parameter per build. Each of five builds changed
-exactly one bit in the decoded configuration array. Coordinates below are
-zero-based (row, column) in Apicula's tile grid and within the tile.
-
-| Parameter changed | Primer pins or setting | Tile | Bit |
-| --- | --- | --- | --- |
-| DQS0 `HWL` | G2/G3, DQ[7:0] | (54, 10) | (27, 42) |
-| DQS1 `HWL` | J5/K6, DQ[15:8] | (54, 45) | (27, 42) |
-| DLL `CODESCAL[0]` | 101 → 100 | (54, 55) | (2, 67) |
-| DLL `CODESCAL[1]` | 101 → 111 | (54, 55) | (1, 67) |
-| DLL `CODESCAL[2]` | 101 → 001 | (54, 55) | (0, 67) |
-
-Both strobe tiles are type 73. Their HWL bit is already in Apicula's
-`longfuses[73]['unknown_58'][(29,)]`. These measurements locate configuration
-bits. Routing and hardware calibration still need verification.
-
-To reproduce from `rtl/`, put OSS CAD Suite's binaries on `PATH`.
-
-```sh
-git clone https://github.com/nand2mario/ddr3-tang-primer-20k build/open-ddr3-controller
-git -C build/open-ddr3-controller checkout --detach a6d866d2369eb27e99cedee6c0cb8a09f311fa57
-boards/tang_primer_20k/test-open-ddr3.sh controller build/open-ddr3-controller
-```
-
-The controller probe currently stops at DQS placement. With the patched
-Apicula checkout and device database prepared above, run the VREF probe.
-
-```sh
-PYTHONPATH="$PWD/build/open-ddr3-apicula" boards/tang_primer_20k/test-open-ddr3.sh vref
-```
-
-To build the DLL-off USB demo, use the same patched Apicula checkout. The
-probe extracts the pinned controller sources into its build directory and
-applies the Dock patch there.
-
-```sh
-PYTHONPATH="$PWD/build/open-ddr3-apicula" boards/tang_primer_20k/test-open-ddr3.sh lite build/ddr3-lite-src
-```
-
-The output is `build/open-ddr3-test/lite/probe.fs`. The probe checks the
-actual PLL dividers, all three DDR bank settings, and the configuration bits for the
-47 DDR pads in the packed file. To try it on the Dock, load it into SRAM with the following command.
-
-```sh
-openFPGALoader -b tangprimer20k -m build/open-ddr3-test/lite/probe.fs
-```
-
-S0 resets this experiment. L16 indicates memory configuration and N16
-indicates USB configuration (both active low). Select USB device mode on
-the Dock and connect its user USB-C port to the host for the data test.
-[Sipeed Dock USB interfaces](https://wiki.sipeed.com/hardware/en/tang/tang-primer-20k/primer-20k.html)
-
-The upstream Rust driver can write its
-32-byte pattern and read it back over USB. Check the returned payload against
-the pattern in each run. The driver logs the bytes and its exit status
-alone doesn't verify a match. [Driver source](https://github.com/psuggate/misc-verilog-cores/blob/de7e454a00e9e4a1b3c1a36abd75f550c6450fed/driver/src/main.rs)
-
-```sh
-cargo run --manifest-path build/ddr3-lite-src/driver/Cargo.toml -- --sdram --chunks 1 -v
-cargo run --manifest-path build/ddr3-lite-src/driver/Cargo.toml -- --sdram --chunks 1 -v --invert
-```
-
-The VREF probe decodes the packed image and checks both banks against the
-vendor reference. To regenerate the five single-bit comparisons, supply
-the absolute path to the installed Gowin shell. The script writes the
-baseline and five variants under `build/open-ddr3-test/reference/`.
-
-```sh
-GW_SH="$PWD/build/gowin-runtime/gw_sh" boards/tang_primer_20k/test-open-ddr3.sh reference build/open-ddr3-controller
-```
+`ddr3_fuses.py` runs after packing. It checks the PLL dividers, the settings
+of the three DDR banks, and the configuration bits of the 47 DDR pads and
+the button pads against values recorded from Gowin 1.9.11.03 builds of the
+same pins. These checks don't cover every routing or IOLOGIC bit.
 
 ### Memory system
 
 Guest RAM at `0x10000000` sits behind a shared, direct-mapped
-cache. The default 16 KiB cache holds 1,024 lines. Setting
-`PRIMER_CACHE_INDEX_BITS=11` doubles that to 2,048 lines (32 KiB). Each
+cache. The 16 KiB cache holds 1,024 lines. Each
 line holds 16 bytes and takes one DDR3 burst to fill. The
 1 Gbit x16 device has 13 row bits. The application port skips bit 23
 (the extra row bit) and places the high three line bits in bits 26:24.
 The open controller removes that gap and interleaves the eight physical
-banks between the column and row fields. The vendor build uses only
-the low 32 MiB.
+banks between the column and row fields.
 
 - The fetch port and the data port read the cache through separate block
   RAM ports and share every line. A hit answers in the cycle after the
@@ -946,8 +698,6 @@ entries, and the kernel panicked in internal-RAM code. The same placement
 and routing at 48 MHz gave the same errors, and repacked in
 read-before-write mode it gave none. The Verilator model returns the old
 contents on a write to match, and boots Linux in the same cycle count.
-Gowin EDA stops with error PA2122 on that mode for DPB, so its builds keep
-normal mode.
 
 Run `make -C rtl primer-ddr3-test` to check the simultaneous store and
 read ahead. The test then drives both cache ports with 200,000
@@ -956,11 +706,6 @@ each other, against a byte model, with stalled DDR3 commands and varying
 read latency. Add `PRIMER_CACHE_INDEX_BITS=11` to run the same test
 across both halves of the 32 KiB cache.
 [SK hynix DDR3 datasheet](https://dl.sipeed.com/fileList/TANG/Primer_20K/07_Chip_manual/sk_hynix.pdf#page=9).
-
-A separate digital simulation connected the Gowin controller's DDR3 pins
-to a Micron 1 Gbit x16 memory model, and the controller completed
-calibration there. That simulation predates the cache. The cache has been
-run only against the application-port models in the tests above.
 
 ## Runtime peripherals
 
@@ -979,9 +724,9 @@ serial, and button interrupts.
 
 The reference LCD's RGB flex has four pins for a resistive touch sensor.
 The SoC has a touch interface for a **3.3 V GT911 capacitive touch panel**
-with the pins of Dock connector J4. The DDR3 images leave it out
+with the pins of Dock connector J4. The board image leaves it out
 (`PANEL(0)`), and pins 5 and 6 of J4 carry MDC and MDIO of the Ethernet PHY,
-so leave J4 open with these images. The interface remains in the board
+so leave J4 open. The interface remains in the board
 simulations. It expects a panel configured for 480×272 coordinates
 with X increasing to the right and Y increasing down. The panel and cable
 need to match this wiring, with I²C pull-ups to 3.3 V.
@@ -1014,8 +759,7 @@ down or `00` for up.
 [Sipeed Dock schematic](https://dl.sipeed.com/TANG/Primer_20K/02_Schematic/).
 
 The captured stock firmware reads the SD card through programmed I/O.
-Newer Grifo builds use the SD DMA registers, which the build includes
-unless `PRIMER_SD_DMA=0` is set.
+Newer Grifo builds use the SD DMA registers.
 The SD driver uses HSDMA2 for queued word transmit, HSDMA3 for receive to
 RAM, and receive-triggered IDMA channel `0x24` for byte transfers. The
 Linux SD host driver uses the same two HSDMA channels with 32-bit register
@@ -1026,7 +770,7 @@ sequences with memory and SPI backpressure.
 
 ### Ethernet
 
-The DDR3 images include an Ethernet MAC for the RTL8201F of the Dock. The MAC
+The image includes an Ethernet MAC for the RTL8201F of the Dock. The MAC
 ([`wikireader_ethernet.sv`](../../wikireader_ethernet.sv)) has the register
 layout of the OpenCores 10/100 MAC, so the `ethoc` driver of Linux runs it
 unchanged, with phylib and the Realtek PHY driver on the MDIO bus:
@@ -1084,9 +828,10 @@ wremu has the same MAC with `WREMU_ETHERNET=1` (`emulator/README.md`), and
 
 ## Performance
 
-All timings in this section come from simulation of the routed design at
-its 60 MHz CPU clock, with a DDR3 model that answers a read after five
-application clocks. The board has yet to run on a bench. The comparison
+All timings in this section come from simulation of the design at a 60 MHz
+CPU clock, with a DDR3 model that answers a read after five application
+clocks. The board simulation now includes the DDR3 controller, so repeated
+runs give slightly different cycle counts. The comparison
 column is the repository's calibrated model of the original 60 MHz
 hardware running the same flash dump and card image.
 
@@ -1157,7 +902,7 @@ taps on the xvkbd keys type into the xterm; the frame captured from the
 panel pins is within 377 pixels of the reference emulator's screen.
 
 ```sh
-(cd rtl && build/primer-stock/test --run 1500000000 \
+(cd rtl && build/primer-open-ddr3/test --run 1500000000 \
     --until "C33 BusyBox shell ready on ttyEP0" "$CARD" linux.pgm)
 ```
 
@@ -1237,11 +982,14 @@ make -C rtl build/wremu-reference
 Check that the reference image shows the full photo. The recorded
 `photo/screen.pgm` has SHA-256
 `59252a9a26d4cf22a5274e74d89c1645805a48b719fab50ccec10a94599a1b9a`.
-Build and run the board model with the same three reference frames.
+Build and run the board model with the same three reference frames, with
+`OPEN_DDR3_SOURCE` set as in the
+[image build](#build-the-open-ddr3-image).
+
 ```sh
-make -C rtl build/primer-stock/test build/primer-stock/boot.hex \
+make -C rtl build/primer-open-ddr3/test build/primer-stock/boot.hex \
     build/primer-stock/ram.hex FLASH="$FLASH"
-(cd rtl && build/primer-stock/test --query paris --result-row 1 "$CARD" \
+(cd rtl && build/primer-open-ddr3/test --query paris --result-row 1 "$CARD" \
     "$out/primer.pgm" "$out/keyboard/screen.pgm" "$out/search/screen.pgm" \
     "$out/photo/screen.pgm") > "$out/primer.log" 2>&1
 cmp "$out/primer.pgm" "$out/photo/screen.pgm"
@@ -1259,16 +1007,16 @@ workspace.
 - **Clocking.** Both PLLs are in use. One supplies the HDMI serializers,
   pixel divider and CPU. The other clocks DDR3 and the DDR3 application port.
 - **Block RAM.** The 16 KiB open DDR3 build uses 12 blocks for internal RAM,
-  nine for the cache, nine for the OpenWikiReader flash, one for the HDMI
-  line buffer and one for the boot ROM and peripheral registers. Flash
-  usage depends on the dump.
+  nine for the cache, nine for the OpenWikiReader flash, six for the Ethernet
+  packet buffers, one for the HDMI line buffer and one for the boot ROM and
+  peripheral registers. Flash usage depends on the dump.
 - **Boot.** The SD card's SPI engine shifts during 42% of the boot
   interval, and the stock loader reads the card through programmed I/O.
 - **Branches.** Conditional forward branches are predicted not taken and
   backward ones taken. The `Execute` profile lines report the cycles lost
   to redirects.
 
-Run `test test-random test-compiled primer-display-test primer-runtime-test
+Run `test test-random test-compiled primer-runtime-test
 primer-touch-test primer-ddr3-test primer-sd-dma-test primer-perf` before
 workload comparisons, and compare boot and photo latency on the
 full-board simulator after any change that routes. Keep route runs and

@@ -65,7 +65,7 @@ module wikireader_sdram_system #(
     wire [31:0] v_word;
 
     wikireader_fabric #(
-        .STOCK_BOOT(1), .SD_DMA(1), .LANE_RAM(1), .SHARED_REG_RAM(SHARED_REG_RAM), .FAST_SCK(FAST_SCK),
+        .LANE_RAM(1), .SHARED_REG_RAM(SHARED_REG_RAM), .FAST_SCK(FAST_SCK),
         .BOOT_ROM_LOGIC(BOOT_ROM_LOGIC), .NATIVE_WIDTH(NATIVE_WIDTH),
         .TIMER_CHANNELS(TIMER_CHANNELS), .CLOCK_HZ(CLOCK_HZ),
         .BOARD_STRAPS(BOARD_STRAPS), .PS2_PORT(PS2_PORT)

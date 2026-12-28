@@ -9,7 +9,6 @@ NEXTPNR  ?= nextpnr-himbaechel
 # DDR3 build only, with a lower clock; router1 routes every seed tried.
 NEXTPNR_FLAGS ?= --router router1
 GOWIN_PACK ?= gowin_pack
-GW_SH ?= gw_sh
 CROSS_COMPILE ?= c33-epson-elf-
 CFLAGS   ?= -O2 -Wall -Wextra
 
@@ -23,21 +22,17 @@ SDL_LIBS = $(shell pkg-config --libs sdl2)
 RTL := c33_core.sv c33_float.sv
 SYSTEM_RTL := $(RTL) wikireader_lcdc.sv system_sim.sv
 PRIMER := boards/tang_primer_20k
-PRIMER_TOP := wikireader_primer20k
 BOOT_IO_RTL := wikireader_boot_io.sv wikireader_console.sv wikireader_gpio.sv \
 	wikireader_spi.sv wikireader_flash.sv wikireader_timer16.sv wikireader_itc.sv wikireader_sd_dma.sv \
 	wikireader_reg_ram.sv wikireader_ps2_port.sv wikireader_ethernet.sv
-PRIMER_RTL := $(RTL) $(BOOT_IO_RTL) wikireader_lcdc.sv wikireader_fabric.sv $(PRIMER)/top.sv \
-	$(PRIMER)/panel_480x272.sv
+PRIMER_RTL := $(RTL) $(BOOT_IO_RTL) wikireader_lcdc.sv wikireader_fabric.sv $(PRIMER)/panel_480x272.sv
 PRIMER_TOUCH_RTL := wikireader_ctp.sv $(PRIMER)/i2c_byte.sv $(PRIMER)/gt911.sv $(PRIMER)/touch_input.sv
 PRIMER_STOCK_RTL = $(PRIMER_RTL) $(PRIMER_FLASH_RTL) $(PRIMER_TOUCH_RTL) $(PRIMER)/ddr3_cache.sv wikireader_video_rows.sv $(PRIMER)/dvi_output.sv $(PRIMER)/usb_host.sv $(PRIMER)/usb_pointer.sv $(PRIMER)/stock_soc.sv
 PRIMER_PART := GW2A-LV18PG256C8/I7
 PRIMER_FAMILY := GW2A-18C
-PRIMER_RUN ?= build/primer-display
-# The cache holds 2^PRIMER_CACHE_INDEX_BITS lines of 16 bytes.
+# The cache of the cache tests holds 2^PRIMER_CACHE_INDEX_BITS lines of 16
+# bytes. The Primer has 10 and the KV260 also uses others.
 PRIMER_CACHE_INDEX_BITS ?= 10
-PRIMER_SD_DMA ?= 1
-PRIMER_STOCK_VARIANT := $(if $(filter-out 10,$(PRIMER_CACHE_INDEX_BITS)),-cache$(PRIMER_CACHE_INDEX_BITS))$(if $(filter 0,$(PRIMER_SD_DMA)),-no-sd-dma)
 CORE_WIDE_FETCH ?= 0
 # The core the c33_test targets check: c33_core.sv (pipelined) or
 # c33_core_mc.sv (multi-cycle).
@@ -55,7 +50,7 @@ ORACLE_HEADERS := $(wildcard $(EMU)/src/*.h) $(TABLES) $(EMU)/c33_syscalls.h
 
 .DELETE_ON_ERROR:
 .PHONY: primer-perf primer-sd-dma-test primer-flash-test primer-bram-test onechipbook12-test onechipbook12-keyboard-test mister-test mister-project mister-rbf
-.PHONY: all test test-random test-compiled test-mmu system-sim test-stock primer-display primer-display-test primer-stock primer-stock-test primer-stock-ui-test primer-stock-ddr3 primer-ddr3-test primer-runtime-test primer-dvi-test primer-usb-test primer-usb-pointer-test primer-touch-test FORCE synth clean
+.PHONY: all test test-random test-compiled test-mmu system-sim test-stock primer-ddr3-test primer-runtime-test primer-dvi-test primer-usb-test primer-usb-pointer-test primer-touch-test FORCE synth clean
 
 all: test
 
@@ -204,44 +199,8 @@ test-stock: build/wremu-reference build/wremu-rtl
 	$(PYTHON) test_stock.py --reference build/wremu-reference --rtl build/wremu-rtl \
 		--flash "$(FLASH)" --card "$(CARD)" --keys "$(KEYS)" --out build/stock
 
-build/primer-display.elf: $(PRIMER)/display_test.c Makefile | build
-	$(CROSS_COMPILE)gcc -Os -mc33pe -ffreestanding -nostdlib \
-		-Wl,-Ttext,0x400,-e,_start -o $@ $<
-
-build/primer-display.bin: build/primer-display.elf
-	$(CROSS_COMPILE)objcopy -O binary -j .text $< $@
-
-build/primer-display.hex: build/primer-display.bin
-	$(PYTHON) -c 'from pathlib import Path; p = Path("$<").read_bytes(); assert 0 < len(p) <= 0x1c00; p = p.ljust(0x1c00, bytes(1)); print("@100"); print("\n".join(p[i:i+4][::-1].hex() for i in range(0, len(p), 4)))' > $@
-
-build/primer-display-test.vvp: $(PRIMER_RTL) $(PRIMER)/display_test.sv $(DECODE)
-	$(IVERILOG) -g2012 -Wall -Ibuild -s primer_display_test -o $@ $(PRIMER_RTL) $(PRIMER)/display_test.sv
-
-primer-display-test: build/primer-display-test.vvp build/primer-display.hex
-	$(VVP) build/primer-display-test.vvp
-
-$(PRIMER_RUN).json: $(PRIMER_RTL) $(DECODE) build/primer-display.hex
-	$(YOSYS) -Q -p 'read_verilog -sv -defer -Ibuild $(PRIMER_RTL); synth_gowin -top $(PRIMER_TOP) -family gw2a -json $@'
-
-$(PRIMER_RUN)-routed.json: $(PRIMER_RUN).json $(PRIMER)/primer.cst
-	$(NEXTPNR) $(NEXTPNR_FLAGS) --device "$(PRIMER_PART)" --vopt family=$(PRIMER_FAMILY) --vopt cst=$(PRIMER)/primer.cst \
-		--freq 27 --json $< --write $@ --report $(PRIMER_RUN)-timing.json
-
-$(PRIMER_RUN).fs: $(PRIMER_RUN)-routed.json Makefile
-	$(GOWIN_PACK) --sspi_as_gpio -d $(PRIMER_FAMILY) -o $@ $<
-
-primer-display: $(PRIMER_RUN).fs
-
 PRIMER_STOCK := build/primer-stock
-PRIMER_STOCK_OUTPUT := build/primer-stock-splash
 PRIMER_FLASH_RTL := $(PRIMER_STOCK)/flash_payload.sv
-PRIMER_STOCK_TEST := $(PRIMER_STOCK)/test$(PRIMER_STOCK_VARIANT)
-PRIMER_QUERY ?= apple
-PRIMER_RESULT_ROW ?= 2
-PRIMER_UI_DIR ?= $(PRIMER_STOCK)
-export PRIMER_QUERY PRIMER_RESULT_ROW
-PRIMER_GOWIN_RUN ?= build/primer-stock-gowin$(PRIMER_STOCK_VARIANT)
-PRIMER_DDR3_FS ?= build/primer-stock-ddr3$(PRIMER_STOCK_VARIANT).fs
 
 $(PRIMER_STOCK): | build
 	mkdir -p $@
@@ -290,67 +249,6 @@ $(PRIMER_BRAM)/bram-test.fs: $(PRIMER_BRAM)/routed.json
 	$(GOWIN_PACK) --sspi_as_gpio -d $(PRIMER_FAMILY) -o $@ $<
 
 primer-bram-test: $(PRIMER_BRAM)/bram-test.fs
-
-$(PRIMER_STOCK_OUTPUT).json: $(PRIMER_RTL) $(DECODE) $(PRIMER_STOCK)/boot.hex $(PRIMER_STOCK)/ram.hex $(PRIMER_STOCK)/flash.stamp
-	$(YOSYS) -Q -p 'read_verilog -sv -defer -Ibuild $(PRIMER_RTL) $(PRIMER_FLASH_RTL); hierarchy -top $(PRIMER_TOP) -chparam STOCK_BOOT 1; synth_gowin -top $(PRIMER_TOP) -family gw2a -json $@'
-
-$(PRIMER_STOCK_OUTPUT)-routed.json: $(PRIMER_STOCK_OUTPUT).json $(PRIMER)/primer.cst
-	$(NEXTPNR) $(NEXTPNR_FLAGS) --device "$(PRIMER_PART)" --vopt family=$(PRIMER_FAMILY) --vopt cst=$(PRIMER)/primer.cst \
-		--freq 27 --json $< --write $@ --report $(PRIMER_STOCK_OUTPUT)-timing.json
-
-$(PRIMER_STOCK_OUTPUT).fs: $(PRIMER_STOCK_OUTPUT)-routed.json Makefile
-	$(GOWIN_PACK) --sspi_as_gpio -d $(PRIMER_FAMILY) -o $@ $<
-
-primer-stock: $(PRIMER_STOCK_OUTPUT).fs
-
-primer-stock-ddr3: $(DECODE) $(PRIMER_STOCK)/boot.hex $(PRIMER_STOCK)/ram.hex $(PRIMER_STOCK)/flash.stamp
-	@test -n "$(GOWIN_DDR3_EXAMPLE)" || { printf '%s\n' 'Set GOWIN_DDR3_EXAMPLE to Sipeed’s Lite-bottom_test_project/test_board directory.' >&2; exit 2; }
-	@test -f "$(GOWIN_DDR3_EXAMPLE)/src/ddr3.cst" || { printf '%s\n' 'Sipeed DDR3 pinout is missing.' >&2; exit 2; }
-	mkdir -p "$(PRIMER_GOWIN_RUN)"
-	cat $(PRIMER)/primer.cst $(PRIMER)/touch.cst $(PRIMER)/hdmi.cst $(PRIMER)/usb.cst $(PRIMER)/ethernet.cst > "$(PRIMER_GOWIN_RUN)/primer-stock-ddr3.cst"
-	awk '/^IO_(LOC|PORT) "ddr_/' "$(GOWIN_DDR3_EXAMPLE)/src/ddr3.cst" >> "$(PRIMER_GOWIN_RUN)/primer-stock-ddr3.cst"
-	sed -e 's/parameter SD_DMA = 1/parameter SD_DMA = $(PRIMER_SD_DMA)/' \
-		-e 's/parameter integer CACHE_INDEX_BITS = 10/parameter integer CACHE_INDEX_BITS = $(PRIMER_CACHE_INDEX_BITS)/' \
-		$(PRIMER)/ddr3_top.sv > "$(PRIMER_GOWIN_RUN)/ddr3_top.sv"
-	ln -sfn "$(CURDIR)/build" "$(PRIMER_GOWIN_RUN)/build"
-	vendor_src=$$(realpath "$(GOWIN_DDR3_EXAMPLE)/src") && cd "$(PRIMER_GOWIN_RUN)" && \
-		PRIMER_DDR3_VENDOR="$$vendor_src" \
-		PRIMER_DDR3_SOURCE="$(CURDIR)" PRIMER_DDR3_RTL="$(PRIMER_STOCK_RTL)" \
-		"$(GW_SH)" "$(CURDIR)/$(PRIMER)/ddr3.tcl"
-	install -m 644 "$(PRIMER_GOWIN_RUN)/impl/pnr/primer-stock-ddr3.fs" "$(PRIMER_DDR3_FS)"
-
-$(PRIMER_STOCK_TEST): $(filter-out $(PRIMER_FLASH_RTL),$(PRIMER_STOCK_RTL)) $(PRIMER_STOCK)/flash.stamp $(DECODE) $(PRIMER)/stock_test.cpp \
-		boards/board_test.h $(PRIMER_TEST_OBJS) Makefile | $(PRIMER_STOCK)
-	rm -f $@
-	$(VERILATOR) --cc --exe --build -j $(VERILATOR_JOBS) --Mdir $(PRIMER_STOCK)/verilated$(PRIMER_STOCK_VARIANT) \
-		--top-module wikireader_primer20k_stock_soc \
-		-GCACHE_INDEX_BITS=$(PRIMER_CACHE_INDEX_BITS) -GSD_DMA=$(PRIMER_SD_DMA) -GETHERNET=1 -Ibuild -O3 \
-		-CFLAGS "-I$(abspath $(EMU)/src)" -LDFLAGS "$(abspath $(PRIMER_TEST_OBJS)) $(SDL_LIBS) $(SLIRP_LIBS) $(LDFLAGS)" \
-		-o $(abspath $@) $(PRIMER_STOCK_RTL) $(abspath $(PRIMER)/stock_test.cpp)
-
-primer-stock-test: $(PRIMER_STOCK_TEST) $(PRIMER_STOCK)/boot.hex $(PRIMER_STOCK)/ram.hex $(PRIMER_STOCK)/flash.stamp
-	$(PRIMER_STOCK_TEST) "$(CARD)" $(PRIMER_STOCK)/splash$(PRIMER_STOCK_VARIANT).pgm
-
-primer-stock-ui-test: UI_TEST = $(PRIMER_STOCK_TEST)
-primer-stock-ui-test: $(PRIMER_STOCK_TEST)
-primer-stock-ui-test primer-stock-open-ddr3-ui-test: build/wremu-reference $(PRIMER_STOCK)/boot.hex $(PRIMER_STOCK)/ram.hex $(PRIMER_STOCK)/flash.stamp
-	mkdir -p "$(PRIMER_UI_DIR)/reference-keyboard" "$(PRIMER_UI_DIR)/reference-search" "$(PRIMER_UI_DIR)/reference-article"
-	@set -eu; flash_path=$$(realpath "$(FLASH)"); card_path=$$(realpath "$(CARD)"); \
-		query="$$PRIMER_QUERY"; row="$$PRIMER_RESULT_ROW"; \
-		case "$$row" in [1-5]) ;; *) printf '%s\n' 'PRIMER_RESULT_ROW must be from 1 through 5' >&2; exit 2 ;; esac; \
-		tap=$$((180000000 + 6000000 * $${#query} + 16000000)); \
-		if [ "$$tap" -lt 260000000 ]; then tap=260000000; fi; \
-		(cd "$(PRIMER_UI_DIR)/reference-keyboard" && "$(CURDIR)/build/wremu-reference" -V \
-		-e "$$flash_path" -c "$$card_path" -n 100000000 > run.log 2>&1); \
-		(cd "$(PRIMER_UI_DIR)/reference-search" && "$(CURDIR)/build/wremu-reference" -V \
-		-e "$$flash_path" -c "$$card_path" -n "$$((tap - 10000000))" -K "180000000,$$query" > run.log 2>&1); \
-		(cd "$(PRIMER_UI_DIR)/reference-article" && "$(CURDIR)/build/wremu-reference" -V \
-		-e "$$flash_path" -c "$$card_path" -n "$$((tap + 120000000))" -K "180000000,$$query" \
-		-T "30,$$((23 + 19 * row)),$$tap" > run.log 2>&1)
-	$(UI_TEST) --query "$$PRIMER_QUERY" --result-row "$$PRIMER_RESULT_ROW" \
-		"$(CARD)" "$(PRIMER_UI_DIR)/ui$(PRIMER_STOCK_VARIANT).pgm" \
-		"$(PRIMER_UI_DIR)/reference-keyboard/screen.pgm" "$(PRIMER_UI_DIR)/reference-search/screen.pgm" \
-		"$(PRIMER_UI_DIR)/reference-article/screen.pgm"
 
 PRIMER_CACHE_TEST := build/primer-ddr3-test$(if $(filter-out 10,$(PRIMER_CACHE_INDEX_BITS)),-cache$(PRIMER_CACHE_INDEX_BITS)).vvp
 SYNC_CACHE_TEST := $(PRIMER_CACHE_TEST:.vvp=-sync.vvp)

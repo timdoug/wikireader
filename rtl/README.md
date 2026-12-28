@@ -196,8 +196,7 @@ For one cycle the multiplier's output register supplies ALR and AHR
 directly. Then each half copies into its accumulator unless a younger
 write takes priority. A halfword multiply updates only ALR. This keeps
 write selection off the multiplier's output path, and the next instruction
-can still read the result immediately. `ITERATIVE_MULTIPLY=1` keeps the
-bytewise multiplier on the smaller boards.
+can still read the result immediately.
 
 ## Build and verify
 
@@ -353,24 +352,14 @@ center it on a 1024×768 display. Linux can use all 1024×768 pixels on
 either board. The OneChipBook's [PS/2 keyboard](boards/onechipbook12/README.md#keyboard)
 also controls a pointer for the original touchscreen interface.
 
-The separate Primer display test drives a 4.3-inch RGB panel.
-Its C33 code writes the same LCD controller
-addresses and 1-bit framebuffer format as Grifo. A separate stock-loader
-build adds a reset ROM, the original SPI flash contents, the microSD socket,
-and USB serial. The board-level test sees the stock splash on the RGB pins
-and follows the original loader through the first kernel instruction with a
-simulated DDR3 application port. The full board simulation also matches the
-reference search keyboard and the result of typing `apple`. The DDR3 build
-translates a GT911 I²C touch panel on Dock J4 into the firmware's touch UART
-protocol.
-
-The Gowin EDA build runs the CPU at 60 MHz, the clock of the original
-S1C33E07, and passes Gowin's setup and hold checks at that clock. In the
-board simulation it reaches the keyboard and renders an article photo
-sooner than the reference model of the original hardware. The
+The board simulations start from the reset ROM and the SPI flash contents,
+match the reference search keyboard and the result of typing `apple`, and
+can draw the guest on a 480×272 RGB raster with a GT911 touch panel. At
+60 MHz, the clock of the original S1C33E07, the simulated Primer reaches the
+keyboard and renders an article photo sooner than the reference model of the
+original hardware. The
 [performance section](boards/tang_primer_20k/README.md#performance)
-records the timings and the reproduction commands. Physical boot and touch still need
-bench verification. The
+records the timings and the reproduction commands. The
 [Adafruit #1591 carrier](../Circuits/primer20k-adafruit1591/README.md) reuses
 the same Primer module and its DDR3 and microSD connections. It has a separate
 display connector and a TSC2007 resistive touch controller. Its project notes

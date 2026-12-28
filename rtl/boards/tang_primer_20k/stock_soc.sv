@@ -1,7 +1,6 @@
 // Stock board fabric up to the DDR3 application port.
 module wikireader_primer20k_stock_soc #(
     parameter GOWIN_RAM = 0,
-    parameter SD_DMA = 1,
     parameter SD_LINK = 0,
     parameter WIDE_FETCH = 0,
     parameter PIPE_RAM_WRITE = 0,
@@ -9,10 +8,6 @@ module wikireader_primer20k_stock_soc #(
     parameter SAME_CLOCK = 0,
     parameter integer CACHE_INDEX_BITS = 10,
     parameter integer RAM_BITS = 25,
-    // A data access through the cache completes from a register one cycle
-    // after the tag compare. The core advances its pipeline on d_ready, so
-    // a combinational answer puts the tag block RAM ahead of most core state.
-    parameter REGISTER_D_READY = 1,
     // The 480x272 RGB panel and the GT911 touch controller. Without them the
     // guest touch serial line stays high unless USB is set, the panel and
     // touch pins are held low or released, and the display scan stays idle
@@ -131,19 +126,17 @@ module wikireader_primer20k_stock_soc #(
     assign guest_on = powered;
     wire [2:0] guest_buttons = buttons | (power_press_held ? 3'b000 : mouse_buttons);
 
-    generate if (REGISTER_D_READY) begin : d_answer
-        reg ready_q;
-        reg [31:0] rdata_q;
-        always @(posedge clk) begin
-            ready_q <= guest_reset_n && cache_d_ready;
-            rdata_q <= cache_d_rdata;
-        end
-        assign d_ready = ready_q;
-        assign d_rdata = rdata_q;
-    end else begin : d_direct
-        assign d_ready = cache_d_ready;
-        assign d_rdata = cache_d_rdata;
-    end endgenerate
+    // A data access through the cache completes from a register one cycle
+    // after the tag compare. The core advances its pipeline on d_ready, so
+    // a combinational answer puts the tag block RAM ahead of most core state.
+    reg ready_q;
+    reg [31:0] rdata_q;
+    always @(posedge clk) begin
+        ready_q <= guest_reset_n && cache_d_ready;
+        rdata_q <= cache_d_rdata;
+    end
+    assign d_ready = ready_q;
+    assign d_rdata = rdata_q;
     wire [RAM_BITS-7:0] native_base;
     wire native_req;
     wire [RAM_BITS-5:0] native_line;
@@ -169,7 +162,7 @@ module wikireader_primer20k_stock_soc #(
     // read for the fetch port.
     wire data_wait = soc.pend && !soc.pend_dma && !soc.any_ready;
     assign profile_activity = {
-        !sd_cs_n && soc.stock.boot_io.spi.shifting && soc.stock.boot_io.spi.enabled,
+        !sd_cs_n && soc.boot_io.spi.shifting && soc.boot_io.spi.enabled,
         !led_n[0],
         (data_wait && !cache.b_pending) || (soc.c_d_req && soc.c_d_busy && !cache.b_pending),
         cache.b_pending && !cache_d_ready,
@@ -255,7 +248,7 @@ module wikireader_primer20k_stock_soc #(
     // leave unused, are left out.
     wikireader_fabric #(
         .RAM_BITS(RAM_BITS), .NATIVE_WIDTH(HDMI && !PANEL ? 1024 : 0),
-        .WIDE_FETCH(WIDE_FETCH), .PIPE_RAM_WRITE(PIPE_RAM_WRITE), .STOCK_BOOT(1), .GOWIN_RAM(GOWIN_RAM), .SD_DMA(SD_DMA), .SD_LINK(SD_LINK),
+        .WIDE_FETCH(WIDE_FETCH), .PIPE_RAM_WRITE(PIPE_RAM_WRITE), .GOWIN_RAM(GOWIN_RAM), .SD_LINK(SD_LINK),
         .SHARED_REG_RAM(1), .PACK_BOOT_ROM(PACK_BOOT_ROM), .TIMER_CHANNELS(6'b100111), .CLOCK_HZ(CLOCK_HZ), .TIMER_HZ(TIMER_HZ),
         .ETHERNET(ETHERNET)
     ) soc (

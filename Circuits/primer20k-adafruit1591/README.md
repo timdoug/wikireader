@@ -73,8 +73,8 @@ blanking is 40 clocks from the falling sync edge to active data and 5 clocks
 after active data. The corresponding vertical intervals are 8 lines each.
 Drive DISP separately from backlight enable for the panel's power sequence.
 Read the TSC2007 and calibrate its coordinates before passing them to the
-existing WikiReader touch protocol. The current Dock bitstream uses those
-control pins for the GT911 and the reference LCD timing.
+existing WikiReader touch protocol. The Dock bitstream uses the
+TSC2007 pins for the management bus of the Ethernet PHY.
 
 ## Verification
 
@@ -87,7 +87,7 @@ flex fit, and carrier bitstream still need verification.
 ## Next steps
 
 1. Boot the existing DDR3 bitstream on the Dock with a WikiReader microSD
-   card. Use the [Dock programming guide](../../rtl/boards/tang_primer_20k/README.md#build-with-onboard-ddr3)
+   card. Use the [Dock programming guide](../../rtl/boards/tang_primer_20k/README.md#full-wikireader-with-open-ddr3)
    to load it into SRAM and capture the serial messages `load: kernel.elf`
    and `EXEC: 268437504`. This can be checked before connecting a display.
 2. Fit the actual #1591 and Primer module together. Confirm the flex's
