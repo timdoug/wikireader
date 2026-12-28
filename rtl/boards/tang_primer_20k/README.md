@@ -727,6 +727,64 @@ The regenerated nextpnr routing database matched the suite's
 [Yosys source](https://github.com/YosysHQ/yosys/tree/ba4429026e6a623d46abfa23c54c9724ece99443)
 and [nextpnr source](https://github.com/YosysHQ/nextpnr/tree/2b232794234460b7190afea2f6b5ccc167692471).
 
+### nextpnr on the C33
+
+The place-and-route step also runs on a C33: `nextpnr-c33.sh` builds the
+pinned nextpnr as one static program for Linux on the extended core of
+the [KV260](../../../kv260/README.md). Yosys and the Gowin packer still
+run on the host. The script runs in the `wr-linux` VM and uses the
+toolchain of `linux/toolchain-gnu.sh`. The netlist and the chip database
+of the OSS CAD Suite are read unchanged.
+
+```sh
+# In the build VM, from rtl/.
+boards/tang_primer_20k/nextpnr-c33.sh --native
+W=$HOME/wr-linux/nextpnr-c33 Q=$HOME/wr-linux/qemu-c33-work
+B=build/primer-ddr3-bench
+$Q/qemu-11.2.0/build/qemu-c33 $W/nextpnr-c33 \
+	--device GW2A-LV18PG256C8/I7 --vopt family=GW2A-18C \
+	--vopt cst=$B/pins.cst --sdc boards/tang_primer_20k/ddr3_bench.sdc \
+	--json $B/synth.json --router router1 --seed 3 \
+	--placer-heap-timingweight 25 --write c33.json \
+	--chipdb build/tools/oss-cad-suite/share/nextpnr/himbaechel/gowin/chipdb-GW2A-18C.bin
+```
+
+For `primer-ddr3-bench` the routed JSON is byte-identical to the one from
+`nextpnr-native`, the same source built with GCC for the VM without fused
+multiply-add. The macOS suite gives a different routing of the same
+netlist. That build has another compiler and C++ library.
+
+| `primer-ddr3-bench`, seed 3 | |
+| --- | ---: |
+| C33 units, place and route | 970.4 billion |
+| Floating-point operations | 3.0 billion |
+| Units added by the former software doubles, estimated | 499 billion |
+| Units, packing only | 1.58 billion |
+| Clocks per unit, packing, `wremu-kv260` with core time | 1.42 |
+| OSS CAD Suite on an Apple M2 | 39 s |
+
+A unit is an instruction with the prefixes and the delay slot. The
+software estimate multiplies each operation count by the measured length
+of the libgcc routine: 117 units for an addition, 246 for a
+multiplication and 807 for a division. At the clocks per unit of the
+packing step, one 160 MHz core takes 2.4 hours for the design. Routing
+follows more pointers than packing, so that figure is a lower estimate.
+The complete Primer image takes about eight times as long as this design
+on the M2.
+
+`qemu-c33` with the [profile plugin](../../../host-tools/qemu-c33/README.md#profiles)
+puts 45% of the units in four functions of the Gowin code:
+
+| Function | Units |
+| --- | ---: |
+| `GowinImpl::checkPipAvail` | 15.5% |
+| `GowinUtils::find_connected_bels` | 12.4% |
+| `GowinUtils::is_global_pip` | 9.9% |
+| `chip_tile_info` | 7.2% |
+
+They look up wire names and tile data in integer code. Floating-point
+instructions are 0.3% of the total.
+
 ### Standalone open DDR3 toolchain experiments
 
 The [DLL-off DDR3 controller](https://github.com/psuggate/misc-verilog-cores/tree/de7e454a00e9e4a1b3c1a36abd75f550c6450fed/synth/gowin-ddr3-test)
