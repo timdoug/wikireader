@@ -1,0 +1,38 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Tim Douglas <me@timdoug.com>
+Date: Mon, 28 Dec 2026 12:00:00 +0000
+Subject: [PATCH 29/33] lib, test: inode number 0 is unknown
+
+FAT on NuttX leaves st_ino and st_dev zero, so any two files on a card
+compared equal. diff printed no differences, find reported "loop detected"
+at the first subdirectory, and du skipped subdirectories.
+---
+--- a/lib/lib.c
++++ b/lib/lib.c
+@@ -536,12 +536,13 @@
+ 
+ int same_file(struct stat *st1, struct stat *st2)
+ {
+-  return st1->st_ino==st2->st_ino && st1->st_dev==st2->st_dev;
++  // Several NuttX filesystems leave st_ino zero.
++  return st1->st_ino && st1->st_ino==st2->st_ino && st1->st_dev==st2->st_dev;
+ }
+ 
+ int same_dev_ino(struct stat *st, struct dev_ino *di)
+ {
+-  return st->st_ino==di->ino && st->st_dev==di->dev;
++  return st->st_ino && st->st_ino==di->ino && st->st_dev==di->dev;
+ }
+ 
+ 
+--- a/toys/posix/test.c
++++ b/toys/posix/test.c
+@@ -100,7 +100,7 @@
+       if (i==6) return a >= b;
+       if (i==8) return a < b;
+       if (i==10) return a<= b;
+-      if (i==12) return (st1.st_dev==st2.st_dev) && (st1.st_ino==st2.st_ino);
++      if (i==12) return same_file(&st1, &st2);
+       if (i==14) return (st1.st_mtim.tv_sec < st2.st_mtim.tv_sec) ||
+         (st1.st_mtim.tv_sec == st2.st_mtim.tv_sec &&
+         st1.st_mtim.tv_nsec < st2.st_mtim.tv_nsec);

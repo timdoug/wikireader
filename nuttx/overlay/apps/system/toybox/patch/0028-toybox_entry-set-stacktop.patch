@@ -1,0 +1,44 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Tim Douglas <me@timdoug.com>
+Date: Mon, 28 Dec 2026 12:00:00 +0000
+Subject: [PATCH 28/33] toybox_entry: set toys.stacktop
+
+main() in main.c sets toys.stacktop, and leaves it zero only in a child
+that re-runs the same command, marked by the high bit of argv[0][0]. The
+NuttX entry point replaces main() and left it zero for every command.
+
+tar opens the archive and changes directory only when stacktop is set,
+since a re-run child inherits the open archive. "tar cf FILE" therefore
+wrote the archive to stdout, "tar tf FILE" read stdin and -C was ignored.
+cpio -p has the same test.
+
+Set it in the entry point, and mark the re-run child in nuttx_toy_spawn().
+The mark is cleared after the spawn.
+---
+--- a/lib/xwrap.c
++++ b/lib/xwrap.c
+@@ -266,6 +266,9 @@
+     memcpy(multi+1, run, (n+1)*sizeof(char *));
+     run = multi;
+     name = "toybox";
++
++    // Mark a re-run for main() in toybox_entry.c. xpopen_setup() clears it.
++    if (!argv) **toys.argv |= 0x80;
+   } else name = *run;
+ 
+   pid = nuttx_spawn(name, run, fd_in, fd_out);
+--- a/toybox_entry.c
++++ b/toybox_entry.c
+@@ -171,6 +171,12 @@
+ 
+ int main(int argc, FAR char *argv[])
+ {
++  /* The same test as main() in main.c: the high bit marks a command that
++   * nuttx_toy_spawn() runs again, and stacktop stays zero there.
++   */
++  if (argc >= 2 && (0x80 & *argv[1])) *argv[1] &= 0x7f;
++  else toys.stacktop = &argc;
++
+   /* "toybox <cmd> <args...>": one-shot, behaves like upstream's own main(). */
+   if (argc >= 2)
+     {

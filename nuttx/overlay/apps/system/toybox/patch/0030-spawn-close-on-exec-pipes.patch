@@ -1,0 +1,21 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Tim Douglas <me@timdoug.com>
+Date: Mon, 28 Dec 2026 12:00:00 +0000
+Subject: [PATCH 30/33] xwrap: open the pipes of a spawned command close-on-exec
+
+xpopen_setup() closes the spare pipe ends in the child between vfork() and
+exec(). A NuttX spawn has no such step, so a filter such as the gzip of
+"tar czf" inherited the write end of the pipe on its stdin, and the read
+never returned end of file.
+---
+--- a/lib/xwrap.c
++++ b/lib/xwrap.c
+@@ -292,7 +292,7 @@
+   // Make the pipes?
+   memset(cestnepasun, 0, sizeof(cestnepasun));
+   if (pipes) for (pid = 0; pid < 2; pid++)
+-    if (pipes[pid]==-1 && pipe(cestnepasun+(2*pid))) perror_exit("pipe");
++    if (pipes[pid]==-1 && pipe2(cestnepasun+(2*pid), O_CLOEXEC)) perror_exit("pipe");
+ 
+ #ifdef __NuttX__
+   // NuttX has neither fork() nor vfork(): a task is created at an entry

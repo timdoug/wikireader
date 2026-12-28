@@ -1,0 +1,101 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Tim Douglas <me@timdoug.com>
+Date: Mon, 28 Dec 2026 12:00:00 +0000
+Subject: [PATCH 31/33] xwrap: xabspath() for NuttX
+
+xabspath() finds symlinks by calling readlinkat() on every component and
+testing for EINVAL or ENOENT. NuttX returns ENOSYS for any path on a file
+system without symlinks, FAT and tmpfs among them, so every path failed and
+tar reported each member as "bad symlink" instead of extracting it.
+
+Walk the path with lstat() instead, and read a link only where one exists.
+---
+--- a/lib/xwrap.c
++++ b/lib/xwrap.c
+@@ -637,8 +637,78 @@
+ // Returns allocated string for pathname or NULL if doesn't exist. Flags are:
+ // ABS_PATH:path to last component must exist ABS_FILE: whole path must exist
+ // ABS_KEEP:keep symlinks in path ABS_LAST: keep symlink at end of path
++#ifdef __NuttX__
+ char *xabspath(char *path, int flags)
+ {
++  char *out = xzalloc(PATH_MAX), *todo, *next, *end, *s;
++  int len = 0, try = 99, last, keep;
++  struct stat st;
++
++  if (flags&ABS_FILE) flags |= ABS_PATH;
++  if (flags&ABS_KEEP) flags |= ABS_LAST;
++
++  if (*path == '/') todo = xstrdup(path);
++  else {
++    todo = xmprintf("%s/%s", s = xgetcwd(), path);
++    free(s);
++  }
++
++  for (next = todo;;) {
++    while (*next == '/') next++;
++    if (!*next) break;
++    end = next+strcspn(next, "/");
++    last = !end[strspn(end, "/")];
++    s = next;
++    next = end;
++
++    // Skip . and drop the previous component for ..
++    if (*s == '.' && end-s == 1) continue;
++    if (*s == '.' && s[1] == '.' && end-s == 2) {
++      while (len && out[--len] != '/');
++      out[len] = 0;
++      continue;
++    }
++
++    // Append this component
++    if (len+1+(end-s) >= PATH_MAX) {
++      errno = ENAMETOOLONG;
++      goto error;
++    }
++    keep = len;
++    len += sprintf(out+len, "/%.*s", (int)(end-s), s);
++
++    if (lstat(out, &st)) {
++      if (flags&(last ? ABS_FILE : ABS_PATH)) goto error;
++    } else if (S_ISLNK(st.st_mode) && !(flags&(last ? ABS_LAST : ABS_KEEP))) {
++      if (!try--) {
++        errno = ELOOP;
++        goto error;
++      }
++
++      // Continue with the target of the link followed by the rest of the path
++      if (!(s = xreadlink(out))) goto error;
++      end = xmprintf("%s%s", s, next);
++      len = *s=='/' ? 0 : keep;
++      out[len] = 0;
++      free(s);
++      free(todo);
++      next = todo = end;
++    }
++  }
++  free(todo);
++  if (!len) strcpy(out, "/");
++
++  return out;
++
++error:
++  free(todo);
++  free(out);
++
++  return 0;
++}
++#else
++char *xabspath(char *path, int flags)
++{
+   struct string_list *todo, *done = 0, *new, **tail;
+   int fd, track, len, try = 9999, dirfd = -1, missing = 0;
+   char *str;
+@@ -755,6 +825,7 @@
+ 
+   return 0;
+ }
++#endif
+ 
+ void xchdir(char *path)
+ {

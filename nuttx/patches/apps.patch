@@ -905,6 +905,21 @@ index 6cc64eb0f..631a1a19a 100644
  config SYSTEM_TOYBOX_CMD_YES
  	bool "yes"
  	default y
+diff --git a/system/toybox/Makefile b/system/toybox/Makefile
+index 74a9b3408..d225351ec 100644
+--- a/system/toybox/Makefile
++++ b/system/toybox/Makefile
+@@ -161,6 +161,10 @@ CFLAGS += -D__linux__
+ CFLAGS += -D__NuttX__
+ CFLAGS += -DTOYBOX_VERSION='"$(TOYBOX_VERSION)-nuttx"'
+ 
++# Toybox is written for an unsigned char, and "configure" upstream passes the
++# same option.
++CFLAGS += -funsigned-char
++
+ # Upstream Toybox coding conventions NuttX's stricter default warning set
+ # (-Wall -Wshadow -Wstrict-prototypes, see arch/sim/src/sim/Toolchain.defs
+ # and equivalents) flags throughout the tree, on any platform -- reusing a
 diff --git a/system/toybox/patch/0001-portability-fix-statfs_frsize-for-NuttX-no-f_frsize-.patch b/system/toybox/patch/0001-portability-fix-statfs_frsize-for-NuttX-no-f_frsize-.patch
 index 69bed08b1..106b98789 100644
 --- a/system/toybox/patch/0001-portability-fix-statfs_frsize-for-NuttX-no-f_frsize-.patch

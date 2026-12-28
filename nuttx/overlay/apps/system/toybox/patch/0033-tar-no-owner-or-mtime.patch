@@ -1,0 +1,30 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Tim Douglas <me@timdoug.com>
+Date: Mon, 28 Dec 2026 12:00:00 +0000
+Subject: [PATCH 33/33] tar: extract to file systems without owners or timestamps
+
+chown and utimensat fail with ENOSYS on FAT and tmpfs, and tar printed two
+messages for each file and returned an error after a complete extraction.
+Skip ENOSYS for both.
+---
+--- a/toys/posix/tar.c
++++ b/toys/posix/tar.c
+@@ -522,7 +522,7 @@
+ {
+   struct timespec times[2] = {{sec, 0},{sec, 0}};
+ 
+-  if (utimensat(AT_FDCWD, s, times, AT_SYMLINK_NOFOLLOW))
++  if (utimensat(AT_FDCWD, s, times, AT_SYMLINK_NOFOLLOW) && errno != ENOSYS)
+     perror_msg("settime %lld %s", sec, s);
+ }
+ 
+@@ -670,7 +670,8 @@
+       if (gr) TT.hdr.gid = gr->gr_gid;
+     }
+ 
+-    if (lchown(name, u, g)) perror_msg("chown %d:%d '%s'", u, g, name);;
++    if (lchown(name, u, g) && errno != ENOSYS)
++      perror_msg("chown %d:%d '%s'", u, g, name);
+   }
+ 
+   if (!S_ISLNK(ala)) chmod(name, FLAG(p) ? ala : ala&0777&~toys.old_umask);

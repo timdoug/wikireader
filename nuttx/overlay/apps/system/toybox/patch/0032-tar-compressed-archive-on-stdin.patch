@@ -1,0 +1,21 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Tim Douglas <me@timdoug.com>
+Date: Mon, 28 Dec 2026 12:00:00 +0000
+Subject: [PATCH 32/33] tar: keep stdin when it holds a compressed archive
+
+With an autodetected compressed archive that cannot seek, tar moves the pipe
+to the decompressor onto descriptor 0, and then reads the rest of the archive
+from TT.fd. For an archive on stdin TT.fd is 0 as well, so only the first
+read reached the decompressor, and "cat big.tgz | tar x" stopped with an
+unexpected end of file. 0.8.15 does the same on Linux.
+---
+--- a/toys/posix/tar.c
++++ b/toys/posix/tar.c
+@@ -1131,6 +1131,7 @@
+         // (starting with the block of data we read to autodetect).
+ 
+         // dirty trick: move gzip input pipe to stdin so child closes spare copy
++        if (!TT.fd) TT.fd = dup(0);
+         dup2(pipefd[0], 0);
+         if (pipefd[0]) close(pipefd[0]);
+ 

@@ -85,6 +85,8 @@ test:
 		--wikireader ${ROOT_DIR} --image ${WORK}/nuttx
 	python3 ${WORK}/boards/c33/s1c33e07/wikireader/tools/test_lua.py \
 		--wikireader ${ROOT_DIR} --image ${WORK}/nuttx
+	python3 ${WORK}/boards/c33/s1c33e07/wikireader/tools/test_toybox.py \
+		--wikireader ${ROOT_DIR} --image ${WORK}/nuttx
 	python3 ${WORK}/boards/c33/s1c33e07/wikireader/tools/test_wrforth.py \
 		--wikireader ${ROOT_DIR} --image ${WORK}/nuttx
 	python3 ${WORK}/boards/c33/s1c33e07/wikireader/tools/test_bas.py \

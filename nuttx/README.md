@@ -62,7 +62,7 @@ holds.
 `sz`/`rz` transfer on `/dev/console` and land files in `/tmp`, which is the
 way off the device for anything that should not go through the card.
 
-`nuttx.app` is 2,772,140 bytes, against 1,561,040 before any of this: 76 KB
+`nuttx.app` is 2,773,164 bytes, against 1,561,040 before any of this: 76 KB
 for the tools above, 38 KB for the card, 567 KB for the four interpreters,
 46 KB for the benchmarks and the probe loops the model is fitted against,
 the rest for Toybox.
@@ -390,6 +390,35 @@ the names are unchanged, so no command source needed touching. The cost is a
 function call and a TLS lookup per access, and about 9 KB per task that
 actually runs a command.
 
+### Archives and file identity
+
+`tar` and the commands that compare files depend on details that a
+process-per-command system supplies. `test_toybox.py` covers all of them, and
+these changes are in the port:
+
+* **`toys.stacktop` is set in the NuttX entry point** (patch `0028`). It is
+  zero only in a child that runs the same command again, and `tar` and `cpio`
+  open the archive only when it is set. A zero makes `tar cf FILE` write the
+  archive to the terminal.
+* **Inode number 0 means unknown** (patch `0029`). FAT leaves `st_ino` zero,
+  so any two files compared equal: `diff` printed no differences and `find`
+  reported a loop at the first subdirectory. tmpfs reports the address of the
+  object as the inode number, which lets `tar` leave out the archive being written.
+* **Pipes to a spawned command are close-on-exec** (patch `0030`). Otherwise
+  `gzip` under `tar czf` inherits the write end of the pipe on its stdin and
+  never reads end of file.
+* **`lseek()` on a pipe fails with `ESPIPE`** (`patches/nuttx.patch`). NuttX
+  reports success, and `tar` then reads the data it skipped as a header.
+* **`xabspath()` walks a path with `lstat()`** (patch `0031`), because
+  `readlink()` returns `ENOSYS` on FAT and tmpfs. `tar x` depends on it.
+* **`tar` reads a compressed archive from a pipe** (patch `0032`). Upstream
+  0.8.15 fails on Linux too when the archive is larger than one read.
+* **`ENOSYS` from `chown` and `utimensat` is skipped by `tar x`** (patch
+  `0033`), since FAT and tmpfs store neither here.
+* **`CONFIG_SCHED_CHILD_STATUS` is on.** Without it the exit status of a child
+  that ends before the `waitpid()` call is lost, and `tar czf` returned an
+  error after writing a good archive.
+
 ### The C library's own tests
 
 `apps/testing/libc` builds eight suites here, and they are worth having given
@@ -427,7 +456,9 @@ Five were latent in NuttX itself -- three in the C library, which Toybox is
 the first thing here to exercise that much of, and two in the FAT driver,
 found by the card work below. Upstream NuttX has since fixed `getdelim()` and
 `sysconf(_SC_ARG_MAX)` itself; `patches/nuttx.patch` fixes the other three.
-The others are Toybox's, in patches `0025` and `0028`.
+The others are in Toybox: patch `0025`, and two in `bc` that `-funsigned-char`
+fixes. Toybox is written for an unsigned `char` and passes that option in its
+`configure` script, so the Makefile here passes it too.
 
 Three of the eight are the same mistake: assuming plain `char` is unsigned. It
 is signed here — `DEFAULT_SIGNED_CHAR 1` in the compiler's C33 backend,
@@ -458,7 +489,7 @@ at a usable value, which is a fix for any small-`ARG_MAX` platform, not just
 this one.
 
 **`bc` had two of its own**, both `char`-is-unsigned assumptions, both silent
-(patch `0028`). Its keyword table packs a POSIX flag into the top bit of a
+(fixed by `-funsigned-char`). Its keyword table packs a POSIX flag into the top bit of a
 `char` and the keyword's length into the rest; signed, that makes the length
 mask sign-extend to about four billion, `strncmp()` never matches, and every
 POSIX keyword — `scale`, `if`, `while`, `for`, `define`, `sqrt` — quietly
@@ -931,6 +962,10 @@ card carries — which opens directories and files, reads lines, writes, renames
 and deletes, and so exercises most of the interpreter's C calls at once. It
 also checks that a colon definition actually takes effect, because a Forth
 whose immediate words have lost their flags passes every simpler test.
+
+`test_toybox.py` runs `check.sh` off a card: archives by name and through
+pipes in both directions, an archive made on the host and one unpacked there,
+and `diff`, `find`, `du`, `cp`, `cpio`, `sha3sum`, `bc` and exit statuses.
 
 `test_libc.py` beside it runs NuttX's own C library suites; see "The C
 library's own tests" above.
