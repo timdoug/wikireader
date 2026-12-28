@@ -39,7 +39,7 @@ ARCH_FORCE_MAX_ORDER was raised to 12 for the Go port (8b15050e). One
 after throwing an instance of 'Thrown'` from the C++ test; five later runs
 (rc4 and rc5, old and new image) passed, and the cause is not known. The root image and the musl sysroot
 are built against Linux 7.4's UAPI headers, `BR2_TOOLCHAIN_EXTERNAL_HEADERS_7_4`
-(Buildroot patch 0008), and strace is 7.4 (patch 0011). Validated 2026-12-02 in wremu on those
+(an option of Buildroot master), and strace is 7.4 (patch 0011). Validated 2026-12-02 in wremu on those
 headers: `boot-test.sh`, `app-test.py` and `cc-test.py` pass for both the
 GCC world and the LLVM one (`llvm-world.sh`, README "Building with LLVM"),
 with the LLVM C++ test absent in that build. The GCC C++ test's

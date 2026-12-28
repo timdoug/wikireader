@@ -59,13 +59,13 @@ set -- $(sed -e 's/#.*//' "${here}/revisions" | awk '$1 == "buildroot" { print $
 buildroot_url=$1
 buildroot_revision=$2
 
+# Buildroot is pinned to a commit of its master branch.
 if [ ! -d "${buildroot_src}/.git" ]; then
-	git clone --depth=1 --branch="${buildroot_revision}" \
-		"${buildroot_url}" "${buildroot_src}"
-else
-	git -C "${buildroot_src}" fetch --depth=1 origin "${buildroot_revision}"
-	git -C "${buildroot_src}" checkout --force --detach FETCH_HEAD
+	git init -q "${buildroot_src}"
+	git -C "${buildroot_src}" remote add origin "${buildroot_url}"
 fi
+git -C "${buildroot_src}" fetch --depth=1 origin "${buildroot_revision}"
+git -C "${buildroot_src}" checkout --force --detach FETCH_HEAD
 
 # TinyCC is pinned with its C33 port, which NuttX shares, in ../tinycc.
 set -- $(sed -e 's/#.*//' "${here}/../tinycc/revision" | awk '$1 == "tinycc" { print $2, $3 }')

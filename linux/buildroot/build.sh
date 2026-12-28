@@ -45,10 +45,16 @@ fi
 # compiler) depend on nothing of the C33's, so they are kept: host/ and the
 # host-* build directories stay, and everything built for the target goes,
 # the staging sysroot included.  --full starts from nothing, as a change to
-# a host package's options needs.  Downloads are kept in the source tree's
-# dl/.
-if [ "${1:-}" = --full ] || [ ! -d "$build_dir/host" ]; then
+# a host package's options needs. So does another Buildroot revision: a new
+# host Python does not find the modules installed for the old one. Downloads
+# are kept in the source tree's dl/.
+revision=$(git -C "$source_dir" rev-parse HEAD)
+stamp=$build_dir/.wr-buildroot-revision
+if [ "${1:-}" = --full ] || [ ! -d "$build_dir/host" ] ||
+   [ "$(cat "$stamp" 2>/dev/null)" != "$revision" ]; then
 	rm -rf "$build_dir"
+	mkdir -p "$build_dir"
+	echo "$revision" > "$stamp"
 else
 	for d in "$build_dir"/build/*; do
 		case ${d##*/} in
