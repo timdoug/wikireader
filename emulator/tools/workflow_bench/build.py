@@ -29,10 +29,9 @@ def main():
         for source in (ROOT / 'zim' / name).iterdir():
             if source.is_file() and source.suffix in ('.o', '.d', '.h', '.a') and not (target / source.name).exists():
                 shutil.copy2(source, target / source.name)
-    for name in ('sparrow', 'wiki'):
-        target = OUT / name
-        if not target.exists():
-            target.symlink_to(ROOT / name, target_is_directory=True)
+    target = OUT / 'wiki'
+    if not target.exists():
+        target.symlink_to(ROOT / 'wiki', target_is_directory=True)
     subprocess.run(['make', '-s', '-C', str(reader), '-j4'], check=True)
     shutil.copy2(reader / 'zim.app', OUT / 'zcal.app')
     shutil.copy2(reader / 'zim.ico', OUT / 'zcal.ico')

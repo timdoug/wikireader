@@ -6,7 +6,7 @@ set -eu
 usage()
 {
 	cat <<EOF
-usage: $(basename "$0") OUTPUT.dmg [--wiki DIR]... [--sparrow FILE] [--doom WAD]
+usage: $(basename "$0") OUTPUT.dmg [--wiki DIR]... [--doom WAD]
            [--gameboy ROM]... [--nuttx] [--linux] ZIM_FILE...
        $(basename "$0") ZIM_FILE OUTPUT.dmg
 
@@ -24,8 +24,6 @@ card has no wiki.app.
 
 With several archives the reader offers a choice through the keyboard's globe
 key and remembers the selection.
-
---sparrow FILE installs a generated question index as sparrow.dat on exFAT.
 
 --doom WAD adds doom.app with that IWAD, under its standard name
 (doom1.wad, doom.wad, ...) in a doom folder.  Build it with "make doom".
@@ -60,7 +58,6 @@ esac
 native_dirs=
 native_bytes=0
 zim_files=
-sparrow_data=
 doom_wad=
 gameboy_roms=
 app_bytes=0
@@ -88,13 +85,6 @@ for arg in "$@"; do
 		want_wad=1
 	elif [ "$arg" = "--gameboy" ]; then
 		want_rom=1
-	elif [ -n "${want_sparrow:-}" ]; then
-		[ -f "$arg" ] || { echo "error: Sparrow index not found: $arg" >&2; exit 2; }
-		sparrow_data=$arg
-		want_sparrow=
-	elif [ "$arg" = "--sparrow" ] && [ -z "${want_dir:-}" ]; then
-		[ -z "$sparrow_data" ] || { echo "error: duplicate --sparrow" >&2; exit 2; }
-		want_sparrow=1
 	elif [ -n "${want_dir:-}" ]; then
 		[ -d "$arg" ] && [ -f "$arg/wiki.idx" ] || {
 			echo "error: --wiki $arg is not a native data set directory" >&2
@@ -116,7 +106,6 @@ for arg in "$@"; do
 	fi
 done
 [ -z "${want_dir:-}" ] || usage 2
-[ -z "${want_sparrow:-}" ] || usage 2
 [ -z "${want_wad:-}" ] || usage 2
 [ -z "${want_rom:-}" ] || usage 2
 set --
@@ -178,7 +167,6 @@ command -v diskutil >/dev/null 2>&1 || {
 }
 
 zim_bytes=0
-[ -z "$sparrow_data" ] || zim_bytes=$(stat -f %z "$sparrow_data")
 for zim_file in "$@"; do
 	zim_bytes=$(( zim_bytes + $(stat -f %z "$zim_file") ))
 done
@@ -342,7 +330,6 @@ for zim_file in "$@"; do
 	echo "Copying $(basename "$zim_file") to exFAT content volume..."
 	cp "$zim_file" "$content_mount/$(basename "$zim_file")"
 done
-[ -z "$sparrow_data" ] || cp "$sparrow_data" "$content_mount/sparrow.dat"
 # cp leaves macOS's AppleDouble ._ files beside anything with extended
 # attributes, and a mounted volume gets Spotlight's and fseventsd's folders;
 # none of it is the card's, and these markers keep the latter off.

@@ -70,8 +70,7 @@ Simple English Wikipedia is simpler *prose* but not a narrower *domain*.
 
 And the device already carries the same knowledge, verbatim, at a thousand
 times the capacity. A model that hallucinates is strictly worse than the
-search already shipping, and `sparrow/` already answers factual questions
-by retrieval.
+search already shipping.
 
 ## What I would build instead
 

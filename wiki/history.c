@@ -19,7 +19,6 @@
  */
 
 #include <stdlib.h>
-#include <stdio.h>
 #include <guilib.h>
 
 #include <grifo.h>
@@ -32,9 +31,6 @@
 #include "search.h"
 #include "lcd_buf_draw.h"
 #include "wiki_info.h"
-#ifdef ZIM_APP
-#include "zim_sparrow.h"
-#endif
 
 #define DBG_HISTORY 0
 
@@ -95,9 +91,6 @@ void history_add(long idx_article, const unsigned char *title, int b_keep_pos)
 {
 	int i = 0;
 	int bFound = 0;
-#ifdef ZIM_APP
-	unsigned char question_title[MAX_TITLE_ACTUAL];
-#endif
 
 	if (!ARTICLE_WIKI_ID(idx_article)) // idx_article for current wiki
 	{
@@ -116,16 +109,6 @@ void history_add(long idx_article, const unsigned char *title, int b_keep_pos)
 		viewing_list[viewing_count++].last_y_pos = 0;
 	}
 
-#ifdef ZIM_APP
-	/* Persist the question rather than the rendered answer heading. This
-	 * lets an evicted page, or a page from a previous boot, be regenerated. */
-	if (ZIM_SPARROW_IS_PAGE(idx_article)) {
-		const char *q = zim_sparrow_question((uint32_t)idx_article);
-		if (!q) return;
-		snprintf((char *)question_title, sizeof(question_title), "ask %s", q);
-		title = question_title;
-	}
-#endif
 	history_changed = HISTORY_SAVE_NORMAL;
 	i = 0; // the viewing-list shift above reuses i; restart the duplicate scan
 	while (!bFound && i < history_count)
@@ -231,9 +214,6 @@ void history_list_init(void)
 		}
 		file_close(fd_hst);
 	}
-#ifdef ZIM_APP
-	zim_sparrow_history_loaded();
-#endif
 }
 
 int history_needs_save(void)

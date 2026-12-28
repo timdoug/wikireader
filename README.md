@@ -65,9 +65,6 @@ on the device and in the emulator.
   for the boot files and exFAT for the archives, so an archive can be larger
   than 4 GiB.
 - `wiki`: the original reader for the WikiReader's own format, with fixes.
-- `sparrow`: answers short factual questions offline from Wikidata, then
-  opens the matching article in `zim.app`. It works, but we have only
-  measured it on a sample of the data; see `sparrow/STATUS.md`.
 
 ### Kernel and libraries
 

@@ -115,12 +115,8 @@ SOURCES += utils.c
 # their instruction-queue alignment.
 SOURCES += zim_copy.c
 SOURCES += zim_page.c
-SOURCES += zim_sparrow.c
-SOURCES += sparrow.c
-SOURCES += html.c
 SOURCES += zim_dstram.c   # after everything, so no hot code moved
 SOURCES += zim_bench.c    # likewise; the launcher's "bench" mode
-vpath %.c ${ROOT_DIR}/sparrow
 
 IMAGES += keyboard_123.png
 IMAGES += keyboard_abc2_jp.png
