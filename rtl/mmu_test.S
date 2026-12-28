@@ -399,6 +399,495 @@ k_far:
 	rsr	7, PTBR
 	rsr	8, MMUCR
 
+	/* Each branch condition after each of the four outcomes, for
+	   both formats. An unordered result fails every ordered test. */
+	.macro fp_conditions word:vararg
+	.irp cond, jreq, jrne, jrlt, jrle, jrgt, jrge, jrult, jrule, jrugt, jruge
+	.short	\word
+	\cond	2f
+	add	%r4,1
+2:	rl	%r4,1
+	.endr
+	.endm
+	xld.w	%r6,0x40000000
+	xld.w	%r7,0x40000000
+	xld.w	%r8,0x40000001
+	xld.w	%r9,0x40000000
+	xld.w	%r10,0
+	xld.w	%r11,0x7ff80000
+	xld.w	%r12,0x7fc00000
+	fp_conditions 0xe466
+	fp_conditions 0xe486
+	fp_conditions 0xe468
+	fp_conditions 0xe46a
+	fp_conditions 0xe4aa
+	fp_conditions 0xe576
+	fp_conditions 0xe586
+	fp_conditions 0xe568
+	fp_conditions 0xe56c
+
+	xld.w	%r5,KDATA+0xf00
+	/* A pseudorandom mix over the whole register file. The integer
+	   operations between them feed one half of a pair. */
+	.short	0xe97a			/* utof.d %r10,%r7 */
+	.short	0xe930			/* utof.d %r0,%r3 */
+	adc	%r12,%r15
+	add	%r13,%r13
+	.short	0xecbe			/* fcvt.d.s %r14,%r11 */
+	adc	%r1,%r14
+	.short	0xe10c			/* fsub.d %r12,%r0 */
+	.short	0xe9f0			/* utof.d %r0,%r15 */
+	.short	0xe00a			/* fadd.d %r10,%r0 */
+	adc	%r4,%r3
+	.short	0xe00e			/* fadd.d %r14,%r0 */
+	ld.w	%r7,%r15
+	.short	0xeaa2			/* ftoi.d %r2,%r10 */
+	.short	0xe5c4			/* fcmp.s %r4,%r12 */
+	.short	0xe42a			/* fcmp.d %r10,%r2 */
+	.short	0xe128			/* fsub.d %r8,%r2 */
+	.short	0xe06c			/* fadd.d %r12,%r6 */
+	.short	0xe1ee			/* fsub.d %r14,%r14 */
+	.short	0xebe4			/* ftou.d %r4,%r14 */
+	add	%r15,%r2
+	.short	0xe9ae			/* utof.d %r14,%r10 */
+	ld.w	[%r5],%r15
+	ld.w	%r14,[%r5]
+	ld.w	[%r5],%r2
+	ld.w	%r10,[%r5]
+	.short	0xed68			/* fcvt.s.d %r8,%r6 */
+	ld.w	[%r5],%r2
+	ld.w	%r4,[%r5]
+	.short	0xe106			/* fsub.d %r6,%r0 */
+	.short	0xe0a0			/* fadd.d %r0,%r10 */
+	.short	0xe1a6			/* fsub.d %r6,%r10 */
+	.short	0xe38e			/* fdiv.d %r14,%r8 */
+	.short	0xe4c6			/* fcmp.d %r6,%r12 */
+	.short	0xe0c0			/* fadd.d %r0,%r12 */
+	ld.w	[%r5],%r6
+	ld.w	%r11,[%r5]
+	xld.w	%r2,0x00000081
+	.short	0xe82a			/* itof.d %r10,%r2 */
+	xld.w	%r14,0x7fe17654
+	.short	0xe00c			/* fadd.d %r12,%r0 */
+	xld.w	%r11,0x00061d66
+	adc	%r13,%r9
+	ld.w	[%r5],%r8
+	ld.w	%r4,[%r5]
+	.short	0xe066			/* fadd.d %r6,%r6 */
+	.short	0xe3c6			/* fdiv.d %r6,%r12 */
+	ld.w	[%r5],%r13
+	ld.w	%r1,[%r5]
+	.short	0xe28c			/* fmul.d %r12,%r8 */
+	.short	0xe5bd			/* fcmp.s %r13,%r11 */
+	.short	0xe0ac			/* fadd.d %r12,%r10 */
+	ld.w	%r9,%r10
+	.short	0xe380			/* fdiv.d %r0,%r8 */
+	.short	0xeae2			/* ftoi.d %r2,%r14 */
+	.short	0xed0a			/* fcvt.s.d %r10,%r0 */
+	.short	0xe026			/* fadd.d %r6,%r2 */
+	adc	%r13,%r14
+	.short	0xe18a			/* fsub.d %r10,%r8 */
+	.short	0xe066			/* fadd.d %r6,%r6 */
+	.short	0xe108			/* fsub.d %r8,%r0 */
+	xld.w	%r9,0x5aad637b
+	ld.w	%r13,%r8
+	adc	%r6,%r2
+	.short	0xe166			/* fsub.d %r6,%r6 */
+	xld.w	%r14,0x0007c087
+	.short	0xe10e			/* fsub.d %r14,%r0 */
+	.short	0xe9b6			/* utof.d %r6,%r11 */
+	ld.w	[%r5],%r3
+	ld.w	%r11,[%r5]
+	xld.w	%r12,0xf8596e49
+	xld.w	%r4,0x78927195
+	add	%r15,%r9
+	.short	0xeb60			/* ftou.d %r0,%r6 */
+	.short	0xe3c0			/* fdiv.d %r0,%r12 */
+	.short	0xe480			/* fcmp.d %r0,%r8 */
+	.short	0xe0aa			/* fadd.d %r10,%r10 */
+	.short	0xe188			/* fsub.d %r8,%r8 */
+	.short	0xe408			/* fcmp.d %r8,%r0 */
+	.short	0xed6c			/* fcvt.s.d %r12,%r6 */
+	.short	0xe022			/* fadd.d %r2,%r2 */
+	ld.w	[%r5],%r7
+	ld.w	%r0,[%r5]
+	ld.w	[%r5],%r10
+	ld.w	%r3,[%r5]
+	xld.w	%r1,0x000000f9
+	.short	0xecf2			/* fcvt.d.s %r2,%r15 */
+	.short	0xe9de			/* utof.d %r14,%r13 */
+	.short	0xe534			/* fcmp.s %r4,%r3 */
+	ld.w	[%r5],%r4
+	ld.w	%r15,[%r5]
+	.short	0xe5ce			/* fcmp.s %r14,%r12 */
+	.short	0xed07			/* fcvt.s.d %r7,%r0 */
+	.short	0xe870			/* itof.d %r0,%r7 */
+	.short	0xe22e			/* fmul.d %r14,%r2 */
+	.short	0xe3ca			/* fdiv.d %r10,%r12 */
+	.short	0xe260			/* fmul.d %r0,%r6 */
+	ld.w	%r9,%r15
+	.short	0xe828			/* itof.d %r8,%r2 */
+	.short	0xe89a			/* itof.d %r10,%r9 */
+	ld.w	%r1,%r14
+	.short	0xe020			/* fadd.d %r0,%r2 */
+	.short	0xe48a			/* fcmp.d %r10,%r8 */
+	ld.w	[%r5],%r12
+	ld.w	%r0,[%r5]
+	ld.w	[%r5],%r1
+	ld.w	%r6,[%r5]
+	ld.w	%r8,%r2
+	xld.w	%r0,0x400000ce
+	.short	0xe9f2			/* utof.d %r2,%r15 */
+	.short	0xe1a8			/* fsub.d %r8,%r10 */
+	.short	0xe5b3			/* fcmp.s %r3,%r11 */
+	xld.w	%r7,0x00028ade
+	.short	0xec88			/* fcvt.d.s %r8,%r8 */
+	.short	0xe57f			/* fcmp.s %r15,%r7 */
+	.short	0xe126			/* fsub.d %r6,%r2 */
+	.short	0xe488			/* fcmp.d %r8,%r8 */
+	.short	0xede0			/* fcvt.s.d %r0,%r14 */
+	.short	0xe40e			/* fcmp.d %r14,%r0 */
+	ld.w	[%r5],%r14
+	ld.w	%r6,[%r5]
+	.short	0xe1c2			/* fsub.d %r2,%r12 */
+	.short	0xe902			/* utof.d %r2,%r0 */
+	xld.w	%r6,0x00042c9e
+	.short	0xe940			/* utof.d %r0,%r4 */
+	ld.w	[%r5],%r7
+	ld.w	%r13,[%r5]
+	.short	0xe928			/* utof.d %r8,%r2 */
+	.short	0xe94a			/* utof.d %r10,%r4 */
+	.short	0xe872			/* itof.d %r2,%r7 */
+	.short	0xea24			/* ftoi.d %r4,%r2 */
+	ld.w	[%r5],%r7
+	ld.w	%r6,[%r5]
+	.short	0xe3a6			/* fdiv.d %r6,%r10 */
+	.short	0xe1e6			/* fsub.d %r6,%r14 */
+	adc	%r12,%r6
+	xld.w	%r14,0xbfe00002
+	.short	0xe0ec			/* fadd.d %r12,%r14 */
+	xld.w	%r13,0x40000092
+	.short	0xe1ee			/* fsub.d %r14,%r14 */
+	ld.w	%r8,%r8
+	add	%r6,%r9
+	.short	0xe1a6			/* fsub.d %r6,%r10 */
+	xld.w	%r8,0x7ff0007c
+	add	%r1,%r2
+	ld.w	%r9,%r3
+	adc	%r0,%r15
+	.short	0xe200			/* fmul.d %r0,%r0 */
+	add	%r0,%r11
+	.short	0xeb27			/* ftou.d %r7,%r2 */
+	xld.w	%r0,0x4dd1582c
+	adc	%r3,%r1
+	ld.w	[%r5],%r2
+	ld.w	%r15,[%r5]
+	ld.w	%r13,%r11
+	xld.w	%r14,0x8c3fc2fe
+	xld.w	%r9,0xbfcac8ee
+	ld.w	[%r5],%r2
+	ld.w	%r12,[%r5]
+	.short	0xe5b4			/* fcmp.s %r4,%r11 */
+	.short	0xec28			/* fcvt.d.s %r8,%r2 */
+	add	%r7,%r14
+	ld.w	%r8,%r4
+	.short	0xe57a			/* fcmp.s %r10,%r7 */
+	xld.w	%r13,0x4001178b
+	add	%r12,%r8
+	.short	0xe16a			/* fsub.d %r10,%r6 */
+	.short	0xe84c			/* itof.d %r12,%r4 */
+	adc	%r14,%r0
+	add	%r9,%r15
+	.short	0xe200			/* fmul.d %r0,%r0 */
+	adc	%r1,%r0
+	add	%r2,%r0
+	.short	0xe1a6			/* fsub.d %r6,%r10 */
+	ld.w	[%r5],%r9
+	ld.w	%r1,[%r5]
+	.short	0xe2e0			/* fmul.d %r0,%r14 */
+	ld.w	%r7,%r15
+	.short	0xe108			/* fsub.d %r8,%r0 */
+	.short	0xea6b			/* ftoi.d %r11,%r6 */
+	.short	0xe1aa			/* fsub.d %r10,%r10 */
+	.short	0xe32a			/* fdiv.d %r10,%r2 */
+	.short	0xe4a6			/* fcmp.d %r6,%r10 */
+	.short	0xec82			/* fcvt.d.s %r2,%r8 */
+	.short	0xed00			/* fcvt.s.d %r0,%r0 */
+	.short	0xe3ca			/* fdiv.d %r10,%r12 */
+	ld.w	[%r5],%r8
+	ld.w	%r2,[%r5]
+	ld.w	[%r5],%r7
+	ld.w	%r15,[%r5]
+	.short	0xe122			/* fsub.d %r2,%r2 */
+	.short	0xe2e6			/* fmul.d %r6,%r14 */
+	ld.w	[%r5],%r10
+	ld.w	%r6,[%r5]
+	.short	0xe0e2			/* fadd.d %r2,%r14 */
+	.short	0xe06e			/* fadd.d %r14,%r6 */
+	.short	0xebee			/* ftou.d %r14,%r14 */
+	.short	0xe0ec			/* fadd.d %r12,%r14 */
+	add	%r13,%r7
+	.short	0xe2c8			/* fmul.d %r8,%r12 */
+	ld.w	%r14,%r14
+	ld.w	%r11,%r2
+	.short	0xed82			/* fcvt.s.d %r2,%r8 */
+	.short	0xeaef			/* ftoi.d %r15,%r14 */
+	.short	0xeaa1			/* ftoi.d %r1,%r10 */
+	.short	0xe426			/* fcmp.d %r6,%r2 */
+	ld.w	[%r5],%r7
+	ld.w	%r1,[%r5]
+	adc	%r15,%r15
+	.short	0xea04			/* ftoi.d %r4,%r0 */
+	ld.w	[%r5],%r14
+	ld.w	%r12,[%r5]
+	.short	0xe288			/* fmul.d %r8,%r8 */
+	.short	0xe30a			/* fdiv.d %r10,%r0 */
+	.short	0xea8a			/* ftoi.d %r10,%r8 */
+	adc	%r15,%r8
+	.short	0xeca2			/* fcvt.d.s %r2,%r10 */
+	add	%r0,%r10
+	.short	0xea09			/* ftoi.d %r9,%r0 */
+	ld.w	[%r5],%r7
+	ld.w	%r15,[%r5]
+	.short	0xe898			/* itof.d %r8,%r9 */
+	ld.w	[%r5],%r1
+	ld.w	%r14,[%r5]
+	.short	0xe082			/* fadd.d %r2,%r8 */
+	.short	0xe0c0			/* fadd.d %r0,%r12 */
+	xld.w	%r1,0x0039cdcd
+	.short	0xe380			/* fdiv.d %r0,%r8 */
+	.short	0xe59c			/* fcmp.s %r12,%r9 */
+	.short	0xe466			/* fcmp.d %r6,%r6 */
+	.short	0xe4c8			/* fcmp.d %r8,%r12 */
+	.short	0xe20e			/* fmul.d %r14,%r0 */
+	ld.w	%r11,%r11
+	ld.w	%r12,%r7
+	ld.w	[%r5],%r8
+	ld.w	%r12,[%r5]
+	ld.w	%r11,%r13
+	ld.w	[%r5],%r1
+	ld.w	%r1,[%r5]
+	ld.w	%r10,%r8
+	.short	0xe522			/* fcmp.s %r2,%r2 */
+	ld.w	[%r5],%r8
+	ld.w	%r8,[%r5]
+	.short	0xe8a2			/* itof.d %r2,%r10 */
+	.short	0xe268			/* fmul.d %r8,%r6 */
+	ld.w	%r15,%r11
+	.short	0xe0a0			/* fadd.d %r0,%r10 */
+	.short	0xe020			/* fadd.d %r0,%r2 */
+	.short	0xe2ce			/* fmul.d %r14,%r12 */
+	xld.w	%r14,0x7ffdf7b4
+	.short	0xe1c8			/* fsub.d %r8,%r12 */
+	.short	0xe3ea			/* fdiv.d %r10,%r14 */
+	.short	0xe530			/* fcmp.s %r0,%r3 */
+	.short	0xe592			/* fcmp.s %r2,%r9 */
+	ld.w	[%r5],%r2
+	ld.w	%r3,[%r5]
+	.short	0xe2a6			/* fmul.d %r6,%r10 */
+	.short	0xe16e			/* fsub.d %r14,%r6 */
+	.short	0xe268			/* fmul.d %r8,%r6 */
+	.short	0xe420			/* fcmp.d %r0,%r2 */
+	add	%r8,%r13
+	ld.w	[%r5],%r13
+	ld.w	%r15,[%r5]
+	.short	0xeaaa			/* ftoi.d %r10,%r10 */
+	xld.w	%r7,0x0000005a
+	.short	0xe2c0			/* fmul.d %r0,%r12 */
+	add	%r2,%r11
+	.short	0xeb0d			/* ftou.d %r13,%r0 */
+	.short	0xe50c			/* fcmp.s %r12,%r0 */
+	ld.w	[%r5],%r0
+	ld.w	%r11,[%r5]
+	xld.w	%r4,0x7ff00057
+	ld.w	[%r5],%r3
+	ld.w	%r10,[%r5]
+	add	%r9,%r0
+	xld.w	%r14,0x0000001d
+	.short	0xec8e			/* fcvt.d.s %r14,%r8 */
+	.short	0xe5ed			/* fcmp.s %r13,%r14 */
+	xld.w	%r7,0x7ff3c878
+	add	%r11,%r9
+	ld.w	[%r5],%r9
+	ld.w	%r11,[%r5]
+	.short	0xec92			/* fcvt.d.s %r2,%r9 */
+	.short	0xeb08			/* ftou.d %r8,%r0 */
+	ld.w	[%r5],%r7
+	ld.w	%r8,[%r5]
+	.short	0xe482			/* fcmp.d %r2,%r8 */
+	.short	0xec98			/* fcvt.d.s %r8,%r9 */
+	ld.w	[%r5],%r2
+	ld.w	%r13,[%r5]
+	ld.w	[%r5],%r9
+	ld.w	%r13,[%r5]
+	.short	0xe460			/* fcmp.d %r0,%r6 */
+	.short	0xeda3			/* fcvt.s.d %r3,%r10 */
+	.short	0xe20a			/* fmul.d %r10,%r0 */
+	.short	0xe9cc			/* utof.d %r12,%r12 */
+	ld.w	%r0,%r8
+	.short	0xe4c6			/* fcmp.d %r6,%r12 */
+	.short	0xe02a			/* fadd.d %r10,%r2 */
+	.short	0xe206			/* fmul.d %r6,%r0 */
+	.short	0xe420			/* fcmp.d %r0,%r2 */
+	.short	0xe4a6			/* fcmp.d %r6,%r10 */
+	ld.w	[%r5],%r14
+	ld.w	%r10,[%r5]
+	ld.w	%r10,%r14
+	.short	0xe180			/* fsub.d %r0,%r8 */
+	ld.w	[%r5],%r2
+	ld.w	%r14,[%r5]
+	.short	0xeb60			/* ftou.d %r0,%r6 */
+	.short	0xea6b			/* ftoi.d %r11,%r6 */
+	.short	0xe1c2			/* fsub.d %r2,%r12 */
+	ld.w	[%r5],%r11
+	ld.w	%r9,[%r5]
+	ld.w	[%r5],%r11
+	ld.w	%r8,[%r5]
+	ld.w	[%r5],%r9
+	ld.w	%r11,[%r5]
+	xld.w	%r0,0x006addb4
+	adc	%r15,%r15
+	.short	0xe2c0			/* fmul.d %r0,%r12 */
+	add	%r7,%r7
+	ld.w	%r15,%r4
+	.short	0xeb07			/* ftou.d %r7,%r0 */
+	.short	0xedc3			/* fcvt.s.d %r3,%r12 */
+	ld.w	[%r5],%r12
+	ld.w	%r7,[%r5]
+	.short	0xe9ba			/* utof.d %r10,%r11 */
+	ld.w	[%r5],%r2
+	ld.w	%r10,[%r5]
+	ld.w	%r11,%r9
+	.short	0xe80c			/* itof.d %r12,%r0 */
+	.short	0xe2ce			/* fmul.d %r14,%r12 */
+	xld.w	%r4,0x7f93fa3a
+	ld.w	%r7,%r8
+	.short	0xe06a			/* fadd.d %r10,%r6 */
+	.short	0xe420			/* fcmp.d %r0,%r2 */
+	.short	0xe4a8			/* fcmp.d %r8,%r10 */
+	.short	0xe402			/* fcmp.d %r2,%r0 */
+	.short	0xe0e6			/* fadd.d %r6,%r14 */
+	.short	0xe16c			/* fsub.d %r12,%r6 */
+	.short	0xe16a			/* fsub.d %r10,%r6 */
+	.short	0xeae4			/* ftoi.d %r4,%r14 */
+	.short	0xe2ac			/* fmul.d %r12,%r10 */
+	.short	0xe26a			/* fmul.d %r10,%r6 */
+	.short	0xe4ec			/* fcmp.d %r12,%r14 */
+	ld.w	%r10,%r3
+	.short	0xe12c			/* fsub.d %r12,%r2 */
+	ld.w	[%r5],%r0
+	ld.w	%r15,[%r5]
+	add	%r3,%r9
+	.short	0xe26e			/* fmul.d %r14,%r6 */
+	.short	0xe87e			/* itof.d %r14,%r7 */
+	ld.w	[%r5],%r15
+	ld.w	%r8,[%r5]
+	xld.w	%r10,0xdec74bec
+	adc	%r0,%r13
+	adc	%r11,%r6
+	ld.w	%r14,%r12
+	adc	%r7,%r14
+	ld.w	%r15,%r1
+	.short	0xedcf			/* fcvt.s.d %r15,%r12 */
+	add	%r4,%r12
+	ld.w	[%r5],%r12
+	ld.w	%r3,[%r5]
+	.short	0xe572			/* fcmp.s %r2,%r7 */
+	xld.w	%r15,0xb6f5fe84
+	.short	0xea6f			/* ftoi.d %r15,%r6 */
+	add	%r8,%r12
+	xld.w	%r14,0x3f9ec8f5
+	.short	0xe0e0			/* fadd.d %r0,%r14 */
+	.short	0xe2a8			/* fmul.d %r8,%r10 */
+	xld.w	%r6,0x00404b23
+	.short	0xe2a2			/* fmul.d %r2,%r10 */
+	.short	0xede3			/* fcvt.s.d %r3,%r14 */
+	ld.w	[%r5],%r15
+	ld.w	%r14,[%r5]
+	.short	0xedc0			/* fcvt.s.d %r0,%r12 */
+	.short	0xea0d			/* ftoi.d %r13,%r0 */
+	ld.w	%r3,%r14
+	ld.w	%r8,%r11
+	.short	0xe820			/* itof.d %r0,%r2 */
+	xld.w	%r9,0x002023c0
+	.short	0xe2a2			/* fmul.d %r2,%r10 */
+	.short	0xebe6			/* ftou.d %r6,%r14 */
+	ld.w	[%r5],%r11
+	ld.w	%r2,[%r5]
+	.short	0xe08e			/* fadd.d %r14,%r8 */
+	xld.w	%r8,0xbfec7bcb
+	.short	0xe40a			/* fcmp.d %r10,%r0 */
+	.short	0xedcd			/* fcvt.s.d %r13,%r12 */
+	adc	%r11,%r15
+	ld.w	[%r5],%r4
+	ld.w	%r6,[%r5]
+	ld.w	%r3,%r14
+	.short	0xeb6d			/* ftou.d %r13,%r6 */
+	.short	0xe16e			/* fsub.d %r14,%r6 */
+	ld.w	[%r5],%r9
+	ld.w	%r0,[%r5]
+	.short	0xe840			/* itof.d %r0,%r4 */
+	ld.w	[%r5],%r15
+	ld.w	%r6,[%r5]
+	.short	0xe08a			/* fadd.d %r10,%r8 */
+	.short	0xeb6b			/* ftou.d %r11,%r6 */
+	ld.w	[%r5],%r1
+	ld.w	%r11,[%r5]
+	.short	0xe3ea			/* fdiv.d %r10,%r14 */
+	.short	0xed2e			/* fcvt.s.d %r14,%r2 */
+	.short	0xe870			/* itof.d %r0,%r7 */
+	ld.w	[%r5],%r11
+	ld.w	%r14,[%r5]
+	.short	0xe086			/* fadd.d %r6,%r8 */
+	ld.w	%r4,%r10
+	.short	0xe320			/* fdiv.d %r0,%r2 */
+	.short	0xe26a			/* fmul.d %r10,%r6 */
+	.short	0xea6c			/* ftoi.d %r12,%r6 */
+	ld.w	[%r5],%r14
+	ld.w	%r10,[%r5]
+	.short	0xe938			/* utof.d %r8,%r3 */
+	.short	0xe2e0			/* fmul.d %r0,%r14 */
+	.short	0xe2e2			/* fmul.d %r2,%r14 */
+	.short	0xe3ee			/* fdiv.d %r14,%r14 */
+	.short	0xe020			/* fadd.d %r0,%r2 */
+	.short	0xe5b9			/* fcmp.s %r9,%r11 */
+	ld.w	%r3,%r3
+	.short	0xe2ca			/* fmul.d %r10,%r12 */
+	.short	0xe22c			/* fmul.d %r12,%r2 */
+	adc	%r3,%r9
+	.short	0xe26e			/* fmul.d %r14,%r6 */
+	ld.w	%r14,%r8
+	ld.w	[%r5],%r12
+	ld.w	%r15,[%r5]
+	add	%r10,%r8
+	.short	0xec26			/* fcvt.d.s %r6,%r2 */
+	.short	0xe38c			/* fdiv.d %r12,%r8 */
+	ld.w	[%r5],%r9
+	ld.w	%r12,[%r5]
+	.short	0xe1e6			/* fsub.d %r6,%r14 */
+	ld.w	[%r5],%r4
+	ld.w	%r1,[%r5]
+	.short	0xe2c8			/* fmul.d %r8,%r12 */
+	.short	0xed87			/* fcvt.s.d %r7,%r8 */
+	.short	0xe282			/* fmul.d %r2,%r8 */
+	.short	0xebe3			/* ftou.d %r3,%r14 */
+	adc	%r1,%r15
+	.short	0xe128			/* fsub.d %r8,%r2 */
+	ld.w	%r12,%r1
+	.short	0xe1a6			/* fsub.d %r6,%r10 */
+	ld.w	[%r5],%r14
+	ld.w	%r3,[%r5]
+	adc	%r6,%r9
+	adc	%r0,%r15
+	ld.w	%r3,%r15
+	.short	0xe529			/* fcmp.s %r9,%r2 */
+	ld.w	%r2,%r6
+	.short	0xe280			/* fmul.d %r0,%r8 */
+	add	%r12,%r13
+	.short	0xe99c			/* utof.d %r12,%r9 */
+	.short	0xebca			/* ftou.d %r10,%r12 */
+	.short	0xe90c			/* utof.d %r12,%r0 */
+
 	/* ---- the last test ---- */
 	xld.w	%r4,FINAL_TEST
 	ld.w	%r4,[%r4]
@@ -1027,6 +1516,73 @@ u_data:
 	.short	0x07ce			/* divremu.w %r14,%r12 */
 1:	ld.w	%r6,%alr
 	.short	0xc000,0x07c6		/* prefixed form is undefined */
+
+	/* Binary64 on register pairs. Forward both halves from the ALU,
+	   from loads that are still in the memory stage, and from the
+	   results of older operations. Overlap the operands, and use a
+	   branch slot. */
+	xld.w	%r5,UVA(PG_DATA)+0xda0
+	xld.w	%r6,0x9999999a
+	xld.w	%r7,0x3fb99999
+	xld.w	%r8,0x33333333
+	xld.w	%r9,0x40088888
+	.short	0xe086			/* fadd.d %r6,%r8 */
+	ld.w	[%r5],%r7
+	.short	0xe268			/* fmul.d %r8,%r6 */
+	ld.w	%r10,%r8
+	ld.w	%r11,%r9
+	.short	0xe36a			/* fdiv.d %r10,%r6 */
+	.short	0xe1aa			/* fsub.d %r10,%r10 */
+	ld.w	%r7,[%r5]		/* the high word arrives with the operation */
+	.short	0xe086			/* fadd.d %r6,%r8 */
+	ld.w	%r6,[%r5]		/* the low word */
+	.short	0xe168			/* fsub.d %r8,%r6 */
+	ld.w	%r9,[%r5]
+	.short	0xe286			/* fmul.d %r6,%r8 */
+	ld.w	%r9,[%r5]
+	.short	0xe388			/* fdiv.d %r8,%r8 */
+	pushn	%r3
+	ld.w	%r3,%r7
+	ld.w	%r2,%r6
+	ld.w	%r1,%r9
+	ld.w	%r0,%r8
+	.short	0xe220			/* fmul.d %r0,%r2 */
+	add	%r1,%r0
+	.short	0xe002			/* fadd.d %r2,%r0 */
+	pushn	%r3
+	popn	%r3
+	.short	0xe302			/* fdiv.d %r2,%r0 */
+	popn	%r3
+	xld.w	%r6,-1234567
+	.short	0xe868			/* itof.d %r8,%r6 */
+	.short	0xe96a			/* utof.d %r10,%r6 */
+	.short	0xe18a			/* fsub.d %r10,%r8 */
+	.short	0xeaa7			/* ftoi.d %r7,%r10 */
+	.short	0xebab			/* ftou.d %r11,%r10 */
+	.short	0xec98			/* fcvt.d.s %r8,%r9 */
+	.short	0xed89			/* fcvt.s.d %r9,%r8 */
+	.short	0xec9a			/* fcvt.d.s %r10,%r9 */
+	jp.d	1f
+	.short	0xe0aa			/* fadd.d %r10,%r10 */
+1:	ld.w	[%r5],%r11
+	ld.w	%r12,[%r5]
+	.short	0xe8ce			/* itof.d %r14,%r12 */
+	.short	0xeded			/* fcvt.s.d %r13,%r14 */
+
+	/* A prefix, an odd register in a pair and the open operations are
+	   undefined. */
+	.short	0xc000,0xe086
+	.short	0xe087
+	.short	0xe096
+	.short	0xe487
+	.short	0xe867
+	.short	0xea76
+	.short	0xec67
+	.short	0xed76
+	.short	0xe686
+	.short	0xe786
+	.short	0xee86
+	.short	0xef86
 
 	/* Binary32 operations use the ordinary GPR bypasses. Exercise
 	   dependencies on both load ports, exact cancellation, subnormal

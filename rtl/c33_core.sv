@@ -161,7 +161,8 @@ module c33_core #(
                      X_FILL = XS_PE | 6'd20, X_COPY_READ = XS_PE | 6'd21,
                      X_COPY_WRITE = XS_PE | 6'd22, X_COPY_TAIL = XS_PE | 6'd23,
                      X_BLEND = XS_PE | 6'd24, X_DSP = XS_PE | 6'd25, X_WAIT_DSP = XS_PE | 6'd26,
-                     X_PACK_READ = XS_PE | 6'd27, X_PACK_WRITE = XS_PE | 6'd28;
+                     X_PACK_READ = XS_PE | 6'd27, X_PACK_WRITE = XS_PE | 6'd28,
+                     X_COMPARE = XS_PE | 6'd29, X_LOW = XS_PE | 6'd30;
     localparam [2:0] M_NONE = 0, M_GPR = 1, M_ALR = 2, M_AHR = 3, M_PC = 4, M_TMP = 5, M_PACK = 6;
     localparam [1:0] B_SP = 0, B_XB = 1, B_PHYS = 2, B_HANDLER = 3;
     // The second integer lane issues only from a wide fetch on the
@@ -530,6 +531,20 @@ module c33_core #(
     // update rd in place. Bit 7 is clear only on these DSP operations.
     wire d_float = d_xvalid && ((first & 16'hfce0) == 16'h0060 ||
                                 (first & 16'hffe0) == 16'h0120);
+    // The 0xe000 group: binary64, comparisons of both formats and the
+    // conversions. A binary64 operand is an even register pair with the
+    // low word in the even register. An odd number is undefined.
+    reg double_form;
+    always @* begin
+        case (first[11:8])
+            0, 1, 2, 3, 4: double_form = !first[4] && !first[0]; // f*.d rd,rs
+            5: double_form = 1;                                  // fcmp.s
+            8, 9, 12: double_form = !first[0];                   // itof.d utof.d fcvt.d.s
+            10, 11, 13: double_form = !first[4];                 // ftoi.d ftou.d fcvt.s.d
+            default: double_form = 0;
+        endcase
+    end
+    wire d_double = d_xvalid && first[15:12] == 4'he && double_form;
     wire d_ll = d_xvalid && first[15:8] == 8'haf;
     wire d_sc = d_xvalid && first[15:8] == 8'h05;
     // Writing PTBR or MMUCR discards the instructions fetched after it, as
@@ -757,7 +772,7 @@ module c33_core #(
         end
         if (take_cmp)
             d_cls = C_BRANCH;
-        if (d_pixel || d_divrem || d_float || d_crc || d_count) begin
+        if (d_pixel || d_divrem || d_float || d_double || d_crc || d_count) begin
             d_cls = C_DSP;
             d_exc = 0;
             d_res = R_DSP;
@@ -853,6 +868,10 @@ module c33_core #(
         if (d_advance) begin
             rd <= d_insn[3:0];
             rs <= d_insn[7:4];
+        end else if (xs == X_LOW) begin
+            // The low word of a binary64 result is written in this step,
+            // which has no memory request to wait for. The high word follows.
+            rd[0] <= 1;
         end
     wire delayed = x_insn[8];
     wire needs_slot = delayed && !x_second;
@@ -921,7 +940,9 @@ module c33_core #(
     endfunction
 
     wire arithmetic_done;
-    wire [31:0] left_value, right_value;
+    wire [31:0] left_value, right_value, left_high, right_high;
+    wire double_wide;
+    wire [3:0] double_flags;
     if (EXTENDED) begin : dsp
         // Keep the load/store issue and exception checks off the
         // arithmetic units. Sample both forwarded operands every
@@ -929,7 +950,7 @@ module c33_core #(
         reg [31:0] dst, src;
         wire hold_operands = x_valid && x_res == R_DSP &&
                              (xs == X_RUN || xs == X_BLEND ||
-                              (xs == X_DSP && !x_insn[10] && x_insn[7] && !advance));
+                              (xs == X_DSP && !x_insn[15] && !x_insn[10] && x_insn[7] && !advance));
         always @(posedge clk)
             if (!hold_operands) begin
                 dst <= left_value;
@@ -944,18 +965,30 @@ module c33_core #(
         wire float_done, integer_done;
         wire [2:0] float_op = x_insn[6] ? {1'b0, x_insn[9:8]} : {2'b10, x_insn[4]};
         c33_float binary32 (.clk(clk), .reset(reset),
-                            .start(xs == X_RUN && x_res == R_DSP && !x_insn[7]),
+                            .start(xs == X_RUN && x_res == R_DSP && !x_insn[15] && !x_insn[7]),
                             .op(float_op), .a(dst), .b(src),
                             .done(float_done), .result(float_result));
+        // The low words are in dst and src. The high words are read
+        // during X_RUN, whose last cycle also ends any older load.
+        wire double_done;
+        wire [31:0] double_result;
+        c33_double binary64 (.clk(clk), .reset(reset),
+                             .start(xs == X_RUN && x_res == R_DSP && x_insn[15]),
+                             .next(xs == X_LOW), .op(x_insn[11:8]),
+                             .a({left_high, dst}), .b({right_high, src}),
+                             .done(double_done), .result(double_result), .flags(double_flags));
+        // fadd.d to fdiv.d, itof.d, utof.d and fcvt.d.s write a pair.
+        assign double_wide = x_insn[11:10] == 0 || x_insn[11:8] == 8 || x_insn[11:8] == 9 ||
+                             x_insn[11:8] == 12;
         // Reuse the divider's priority encoder. Both divremu.w
         // source encodings have bit 4 clear.
         wire [31:0] count_value = x_insn[4] ? reverse_bits(dst) : dst;
         wire [5:0] count;
         c33_divrem divrem (.clk(clk), .reset(reset),
-                           .start(xs == X_RUN && x_res == R_DSP && x_insn[10]),
+                           .start(xs == X_RUN && x_res == R_DSP && !x_insn[15] && x_insn[10]),
                            .num(count_value), .den(src), .done(integer_done), .leading(count),
                            .quotient(quotient), .remainder(div_remainder));
-        assign arithmetic_done = x_insn[10] ? integer_done : float_done;
+        assign arithmetic_done = x_insn[15] ? double_done : x_insn[10] ? integer_done : float_done;
         wire [31:0] crc_word = dst ^ src;
         reg [31:0] crc_result;
         for (genvar k = 0; k < 32; k = k + 1) begin : crc
@@ -963,7 +996,7 @@ module c33_core #(
             always @(posedge clk)
                 crc_result[k] <= ^(crc_word & TAPS);
         end
-        assign dsp_result = x_insn[10] ? quotient : !x_insn[7] ? float_result :
+        assign dsp_result = x_insn[15] ? double_result : x_insn[10] ? quotient : !x_insn[7] ? float_result :
                             !x_insn[9] ? crc_result : x_insn[8] ? pixel_result : {26'b0, count};
         c33_pixel pixel (.clk(clk), .active(x_res == R_DSP && x_insn[10:7] == 4'b0111),
                          .sat(x_insn[6]),
@@ -972,6 +1005,8 @@ module c33_core #(
         assign dsp_result = 0;
         assign div_remainder = 0;
         assign arithmetic_done = 1;
+        assign double_wide = 0;
+        assign double_flags = 0;
     end
 
     reg [31:0] x_result;
@@ -1386,7 +1421,7 @@ module c33_core #(
                     end
                     C_DSP: begin
                         if (EXTENDED != 0 && x_res == R_DSP)
-                            xs_next = x_insn[10] || !x_insn[7] ? X_WAIT_DSP : x_insn[6] ? X_DSP : X_BLEND;
+                            xs_next = x_insn[15] || x_insn[10] || !x_insn[7] ? X_WAIT_DSP : x_insn[6] ? X_DSP : X_BLEND;
                         else if (FAST_MULTIPLY && !ITERATIVE_MULTIPLY)
                             finish = 1;
                         else
@@ -1452,7 +1487,11 @@ module c33_core #(
                 finish = 1;
             end
             X_MUL: if (!ITERATIVE_MULTIPLY || mul_steps == 0) finish = 1;
-            X_WAIT_DSP: if (arithmetic_done) xs_next = X_DSP;
+            X_WAIT_DSP: if (arithmetic_done)
+                xs_next = !x_insn[15] ? X_DSP : x_insn[11:9] == 3'b010 ? X_COMPARE :
+                          double_wide ? X_LOW : X_DSP;
+            X_LOW: xs_next = X_DSP;
+            X_COMPARE: finish = 1;
             X_BLEND: xs_next = X_DSP;
             X_DSP: finish = 1;
             X_SHIFT: finish = 1;
@@ -1871,7 +1910,7 @@ module c33_core #(
 `endif
     wire w1_select = (xs == X_RUN && (((x_cls == C_SIMPLE || x_cmp) && x_wr1) || (x_cls == C_MEM && x_postinc && !x_copy) ||
                                       (x_cls == C_SHIFT && !SHIFT_REGISTERED))) || xs == X_SHIFT ||
-                     xs == X_DSP || ((xs == X_COPY_WRITE || xs == X_PACK_WRITE) && finish);
+                     xs == X_DSP || xs == X_LOW || ((xs == X_COPY_WRITE || xs == X_PACK_WRITE) && finish);
     wire w1_en = fire && w1_select;
     wire [3:0] w1_idx = x_cls == C_MEM ? rs : rd;
     wire [31:0] w1_data = xs == X_SHIFT || x_cls == C_SHIFT ? shift_out : x_result;
@@ -1928,12 +1967,13 @@ module c33_core #(
     wire y_we = fire && y_finish && y_op != 2;
     wire [3:0] y_idx = y_insn[3:0];
     wire [3:0] other_a = other[3:0], other_b = other[7:4];
-    wire [31:0] left_port, right_port, other_left, other_right;
-    c33_regfile #(.SECOND_LANE(SECOND_LANE)) regfile (
+    wire [31:0] left_port, right_port, other_left, other_right, left_pair, right_pair;
+    c33_regfile #(.SECOND_LANE(SECOND_LANE), .PAIR_PORTS(EXTENDED)) regfile (
         .clk(clk), .x_we(w1_en), .x_idx(w1_idx), .x_data(w1_data),
         .m_we(w2_en), .m_idx(w2_idx), .m_data(m_data),
         .y_we(y_we), .y_idx(y_idx), .y_data(y_data),
         .c_idx(other_a), .d_idx(other_b), .c_data(other_left), .d_data(other_right),
+        .e_idx({rd[3:1], 1'b1}), .f_idx({rs[3:1], 1'b1}), .e_data(left_pair), .f_data(right_pair),
         .a_idx(left_index), .b_idx(right_index), .a_data(left_port), .b_data(right_port)
     );
     // Decode captures operands only on a cycle in which the older stages
@@ -1947,6 +1987,10 @@ module c33_core #(
                         !m_valid && slot_psr;
     end
     wire y_bypass = y_step && x_valid && y_write;
+    // An instruction in execute can depend only on a load still in the
+    // memory stage. Both older lanes have written their results.
+    assign left_high = w2_bypass && w2_idx == {rd[3:1], 1'b1} ? m_data : left_pair;
+    assign right_high = w2_bypass && w2_idx == {rs[3:1], 1'b1} ? m_data : right_pair;
     assign left_value = y_bypass && y_idx == left_index ? y_data :
                              w1_bypass && w1_idx == left_index ? w1_data :
                              w2_bypass && w2_idx == left_index ? m_data : left_port;
@@ -2086,7 +2130,7 @@ module c33_core #(
         req && step_ok && d_busy ? 4'd6 :
         !step_ok ? (xs == X_JUMP ? 4'd2 : 4'd7) :
         xs == X_RUN ? 4'd0 : xs == X_STACK ? 4'd1 : xs == X_JUMP ? 4'd2 :
-        xs == X_MUL || xs == X_SHIFT || xs == X_BLEND || xs == X_WAIT_DSP || xs == X_DSP ? 4'd3 : 4'd4;
+        xs == X_MUL || xs == X_SHIFT || xs == X_BLEND || xs == X_WAIT_DSP || xs == X_DSP || xs == X_LOW || xs == X_COMPARE ? 4'd3 : 4'd4;
 `endif
 
     // ------------------------------------------------------------------
@@ -2991,7 +3035,8 @@ module c33_core #(
                     end
                     X_BIT: if (x_op[OP_BTST])
                         psr_q[Z] <= (tmp_d[7:0] & bit_mask) == 0;
-                    X_DSP: if (x_insn[10])
+                    X_COMPARE: psr_q[3:0] <= double_flags;
+                    X_DSP: if (x_insn[10] && !x_insn[15])
                         alr_q <= div_remainder;
                     X_MUL: if (!ITERATIVE_MULTIPLY || mul_steps == 0) begin
                         alr_q <= mul_result[31:0];
@@ -3323,16 +3368,18 @@ endmodule
 
 // A LUT RAM per write port. Each read selects the newest copy.
 // The optional integer lane has its own bank and two read ports.
+// Ports e and f supply the high words of binary64 operands.
 module c33_regfile #(
     // 0 leaves out the bank of the second integer lane, which then never
     // writes.
-    parameter SECOND_LANE = 1
+    parameter SECOND_LANE = 1,
+    parameter PAIR_PORTS = 1
 ) (
     input  wire        clk,
     input  wire        x_we, m_we, y_we,
-    input  wire [3:0]  x_idx, m_idx, y_idx, a_idx, b_idx, c_idx, d_idx,
+    input  wire [3:0]  x_idx, m_idx, y_idx, a_idx, b_idx, c_idx, d_idx, e_idx, f_idx,
     input  wire [31:0] x_data, m_data, y_data,
-    output wire [31:0] a_data, b_data, c_data, d_data
+    output wire [31:0] a_data, b_data, c_data, d_data, e_data, f_data
 );
     reg [31:0] bank_x [0:15], bank_m [0:15], bank_y [0:15];
     reg [15:0] newest_m, newest_y;
@@ -3371,6 +3418,10 @@ module c33_regfile #(
                     newest_m[c_idx] ? bank_m[c_idx] : bank_x[c_idx];
     assign d_data = lane_newest[d_idx] ? bank_y[d_idx] :
                     newest_m[d_idx] ? bank_m[d_idx] : bank_x[d_idx];
+    assign e_data = PAIR_PORTS == 0 ? 32'b0 : lane_newest[e_idx] ? bank_y[e_idx] :
+                    newest_m[e_idx] ? bank_m[e_idx] : bank_x[e_idx];
+    assign f_data = PAIR_PORTS == 0 ? 32'b0 : lane_newest[f_idx] ? bank_y[f_idx] :
+                    newest_m[f_idx] ? bank_m[f_idx] : bank_x[f_idx];
 endmodule
 
 // Unsigned C33 division. Align the divisor once, then emit one quotient

@@ -781,6 +781,29 @@ static bool ext_insn(struct c33 *c, uint16_t insn)
 		c->r[rx] = c33_binary32(4 + (ry & 1), c->r[rx], 0);
 		return true;
 	}
+	if ((insn & 0xf000u) == 0xe000u) {      /* binary64, compares, conversions */
+		unsigned op = (insn >> 8) & 15;
+		/* Undefined operations, and operands that have to be pairs. */
+		static const uint16_t valid = 0x3f3f;
+		static const uint16_t rx_pair = 0x131f, ry_pair = 0x2c1f;
+		uint64_t a, b;
+
+		if (!(valid >> op & 1) || ((rx & 1) && (rx_pair >> op & 1)) ||
+		    ((ry & 1) && (ry_pair >> op & 1)))
+			return false;
+		a = c->r[rx] | (uint64_t)c->r[rx | 1] << 32;
+		b = c->r[ry] | (uint64_t)c->r[ry | 1] << 32;
+		if (op == 4 || op == 5) {       /* fcmp.d, fcmp.s */
+			v = op == 4 ? c33_compare64(a, b) : c33_compare32(a, b);
+			c->sr[SR_PSR] = (c->sr[SR_PSR] & ~15u) | v;
+			return true;
+		}
+		a = c33_binary64(op, a, b);
+		c->r[rx] = a;
+		if (rx_pair >> op & 1)
+			c->r[rx + 1] = a >> 32;
+		return true;
+	}
 	if ((insn & 0xffd0u) == 0x07c0u) {      /* divremu.w %rx,%ry */
 		uint32_t num = c->r[rx], den = c->r[ry];
 		c->r[rx] = den ? num / den : 0;

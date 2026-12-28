@@ -753,6 +753,62 @@ All sixteen registers are encodable. Either operation on zero returns
 They preserve PSR, AHR, ALR and the reservation. An `ext` prefix raises
 the undefined instruction exception.
 
+### 8.13 Double-precision arithmetic, comparisons and conversions
+
+These instructions are part of every extended core and have no feature
+bit. They occupy `0xe000`–`0xedff`: bits 11–8 select the operation, bits
+7–4 `%rs` and bits 3–0 `%rd`.
+
+| Instruction | Encoding | Effect | Clocks |
+| --- | --- | --- | ---: |
+| `fadd.d %rd,%rs` | `0xe000 \| rs << 4 \| rd` | `rd + rs` | 10 |
+| `fsub.d %rd,%rs` | `0xe100 \| rs << 4 \| rd` | `rd - rs` | 10 |
+| `fmul.d %rd,%rs` | `0xe200 \| rs << 4 \| rd` | `rd * rs` | 12 |
+| `fdiv.d %rd,%rs` | `0xe300 \| rs << 4 \| rd` | `rd / rs` | 35 |
+| `fcmp.d %rd,%rs` | `0xe400 \| rs << 4 \| rd` | Compare binary64, set PSR | 5 |
+| `fcmp.s %rd,%rs` | `0xe500 \| rs << 4 \| rd` | Compare binary32, set PSR | 5 |
+| `itof.d %rd,%rs` | `0xe800 \| rs << 4 \| rd` | Signed 32-bit integer to binary64 | 8 |
+| `utof.d %rd,%rs` | `0xe900 \| rs << 4 \| rd` | Unsigned 32-bit integer to binary64 | 8 |
+| `ftoi.d %rd,%rs` | `0xea00 \| rs << 4 \| rd` | Binary64 to signed 32-bit integer | 6 |
+| `ftou.d %rd,%rs` | `0xeb00 \| rs << 4 \| rd` | Binary64 to unsigned 32-bit integer | 6 |
+| `fcvt.d.s %rd,%rs` | `0xec00 \| rs << 4 \| rd` | Binary32 to binary64 | 6 |
+| `fcvt.s.d %rd,%rs` | `0xed00 \| rs << 4 \| rd` | Binary64 to binary32 | 6 |
+
+The clocks are for normal operands and results in the KV260 core.
+Subnormals and sums that cancel take longer.
+
+A binary64 operand is an even register and the one after it, with the
+low word in the even register. An odd register number for a binary64
+operand is undefined. Integers and binary32 values can use any general
+register. Every operand is read before the first write, so operands can
+overlap.
+
+The rounding, NaN and invalid-operation rules are those of section 8.8,
+with `0x7fffffffffffffff` as the result of an invalid operation.
+Conversions to integers truncate toward zero. `ftoi.d` saturates like
+`ftoi.s`. `ftou.d` gives 0 for every input with the sign bit set and
+`0xffffffff` for other inputs that are too large, including NaNs.
+Conversions between the formats quiet a NaN and keep the sign and the
+leading payload bits.
+
+A comparison writes only the PSR flags:
+
+| Outcome | C | V | Z | N |
+| --- | ---: | ---: | ---: | ---: |
+| `rd < rs` | 1 | 0 | 0 | 1 |
+| `rd = rs` | 0 | 0 | 1 | 0 |
+| `rd > rs` | 0 | 0 | 0 | 0 |
+| Unordered | 1 | 0 | 0 | 0 |
+
+`jreq`, `jrlt`, `jrle`, `jrugt` and `jruge` test the ordered relations
+and are not taken for an unordered result. `jrne`, `jrult`, `jrule`,
+`jrgt` and `jrge` are their complements or include the unordered case.
+Both signs of zero compare equal.
+
+The other instructions preserve PSR. All of them preserve AHR, ALR and
+the load-linked reservation, work in both privilege modes and can occupy
+a delay slot. A prefix makes them undefined.
+
 ## 9. Software
 
 ### 9.1 Linux configuration

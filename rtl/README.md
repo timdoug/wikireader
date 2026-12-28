@@ -253,6 +253,11 @@ supplies the sticky bit. A common rounding path handles normalized
 results and a one-bit left shift directly. Execute waits
 for completion, then forwards the result through the same write port
 as pixel and integer division operations.
+`c33_double`, in the same file, performs double-precision arithmetic,
+comparisons in both formats and the conversions. The register file has
+two more read ports for the high words of the operands. The multiplier
+sums eight 26 by 13 bit products in pipeline stages. The low and high
+words of a result are written in consecutive clocks.
 `c33_mmu.sv` sits between the core and the memory ports. Its 16 fetch,
 64 load and 64 store entries are backed by a shared TLB and the Sv32
 walker. A fault is signalled before the
@@ -285,6 +290,8 @@ random full-width operands. The binary32 test compares the Verilated
 unit and the integer model in `emulator/src/c33_float.h` with the host's
 IEEE arithmetic and explicit C33 NaN and overflow rules. It checks
 1,836,504 results, including ties, cancellation and gradual underflow.
+`c33-double` does the same for 8,272,800 double-precision operations,
+and takes a seed and a round count for longer runs.
 
 The synthesis top is `c33_core`. For another synthesis tool, run
 `make -C rtl build/c33_decode.svh`, add `rtl/build` to the include path

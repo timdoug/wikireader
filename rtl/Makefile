@@ -176,9 +176,15 @@ build/c33-float: c33_float.sv c33_float_test.cpp $(EMU)/src/c33_float.h Makefile
 		--top-module c33_float --prefix Vc33Float -CFLAGS "-I$(abspath $(EMU)/src)" \
 		-o $(abspath $@) c33_float.sv $(abspath c33_float_test.cpp)
 
+build/c33-double: c33_float.sv c33_double_test.cpp $(EMU)/src/c33_float.h Makefile | build
+	$(VERILATOR) --cc --exe --build -j $(VERILATOR_JOBS) --Mdir build/verilated-double -O3 \
+		--top-module c33_double --prefix Vc33Double -CFLAGS "-O2 -I$(abspath $(EMU)/src)" \
+		-o $(abspath $@) c33_float.sv $(abspath c33_double_test.cpp)
+
 test-mmu: $(MMU_LOCKSTEPS) build/mmu_test.elf build/mmu-tlb.vvp build/mmu-tlb64.vvp \
-		build/c33-pixel.vvp build/c33-divrem.vvp build/c33-float
+		build/c33-pixel.vvp build/c33-divrem.vvp build/c33-float build/c33-double
 	build/c33-float
+	build/c33-double
 	$(VVP) build/mmu-tlb.vvp
 	$(VVP) build/mmu-tlb64.vvp
 	$(VVP) build/c33-pixel.vvp
