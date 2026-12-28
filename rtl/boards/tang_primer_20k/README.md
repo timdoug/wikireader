@@ -1011,6 +1011,12 @@ of the WikiReader in wremu gives 2.9 s and 2.2 s. An X25519 operation of
 Monocypher takes 0.067 s here against 0.22 s there. A server on the host
 has to wait for the simulation: `sshd` needs `LoginGraceTime 0`.
 
+The image also has the Dillo web browser for the 1024×768 output:
+`startx dillo URL`, or the Dillo entry in the root menu of the desktop.
+`linux/README.md` has the changes that Dillo and FLTK took for a display of
+one bit a pixel without an MMU, and the page load times in wremu
+(`make -C linux browser-test`).
+
 With the MAC the image packs 15,457 LUT4s, 6,600 flip-flops, 2,308 ALUs and
 38 of 46 block RAMs (1,372 LUT4s, 703 flip-flops, 222 ALUs and 6 block
 RAMs more). It routed on seeds 1, 2 and 3 with router1 and heap timing

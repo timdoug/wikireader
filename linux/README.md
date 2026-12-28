@@ -497,6 +497,44 @@ WikiReader is without a battery-backed clock, and until `ntpd` has reached
 a server a certificate is "not yet valid". It then boots without the MAC
 and checks that `eth0` is absent.
 
+The Dillo web browser (3.3.0, on FLTK 1.3.7) is in the image for the FPGA
+boards with the MAC, a 1024×768 output and more than 32 MiB:
+`startx dillo URL` runs it alone on the display, and the root menu of the
+default desktop has a Dillo entry. Both packages depend on an MMU in
+Buildroot because of `fork()`; `buildroot/patches/0038` lets them build
+with musl, and `buildroot/external/patches/dillo/0021` starts `dpid`, the
+plugins and `wget` with `posix_spawn()`. FLTK had image converters
+for 8 to 32 bits a pixel and ended the program on a one-bit display;
+`patches/fltk/0004` adds one-bit converters with Floyd-Steinberg error
+diffusion, which every image and toolbar icon goes through. Text is the
+DejaVu Sans and Sans Mono fonts through Xft, without antialiasing and with
+full hinting (`board/wikireader/overlay/etc/fonts/fonts.conf`; the first
+start scans the fonts into `/var/lib/fontconfig`, 7 s). On one bit a color
+is black or white, whichever gray level is nearer, so the gray text of a
+page vanished on a light background: `/root/.dillo/style.css` makes every
+element black on white. The stack is 256 KB; the front page of Hacker News
+used 38 KB of it. The image is without the certificate bundle
+(`board/wikireader/post-build.sh`): Dillo read all of it at each start,
+11 s of CPU time, and OpenSSL finds a root certificate in the hashed
+directory, `/etc/ssl/certs`, which is also the only default of curl now
+(`--without-ca-bundle`). The browser, FLTK, the image libraries and the
+fonts add 4.6 MB to the image, and X with Dillo on a page holds 21 MB of
+RAM.
+
+`make -C linux browser-test` boots wremu with the MAC, the 1024×768 output
+(`WREMU_VIDEO=1024x768`) and 128 MiB, loads a page with a PNG and a JPEG
+image from the host, taps the link on it, and opens a `file:` URL, which
+`dpid` and the file plugin serve; `screen.pgm` in
+`artifacts/browser-test` is the frame at the end. In wremu, where every
+load and store waits on the SDRAM of the WikiReader, the test page is
+complete about 45 s after `startx dillo URL` on a fresh boot: 18.6 s of
+CPU time in Dillo, 8.5 s in the X server, and 10 MB of libraries read
+from the card at about 1 MB/s. A click on a link to a small page costs
+1.5 s of CPU time. The front page of Hacker News over TLS 1.3, with the
+chain of three P-384 signatures verified, is complete after about 75 s
+(39 s in Dillo, 15 s in the server). The DDR3 cache of the Primer build ran the SSH login
+3.3 times faster than wremu on the board model.
+
 The kernel also has virtual terminals,
 with only the dummy console behind them: they draw nothing, and kernel
 messages stay on the serial port. They decide which full-screen program owns
@@ -799,6 +837,7 @@ make -C linux boot-test
 make -C linux app-test
 make -C linux signal-test
 make -C linux net-test
+make -C linux browser-test
 make -C linux dt-check
 ```
 
@@ -1251,7 +1290,8 @@ shell, and its Keyboard entry another keyboard. The Gears entry runs
 glxgears at nice 19 in an 80x64 window between the terminal and the eyes,
 over the keyboard, at about 2.5 frames a second in wremu; it is not part of
 the default desktop, since glxgears and Mesa hold 4.7 MB of RAM while they
-run.
+run. The Dillo entry starts the web browser, for the boards with the
+Ethernet MAC and the 1024×768 output.
 
 On the OneChipBook and the Tang Primer 20K Dock HDMI build, `startx`
 requests the extra mode when the LCDC advertises it. X draws each pixel
