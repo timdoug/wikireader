@@ -11,7 +11,7 @@
 # lockstep plugin, lockstep/, runs wremu's core (emulator/src/c33.c) beside
 # the translated code and compares the two after every instruction.
 #
-# Produces $workdir/qemu-11.1.4/build/qemu-c33, which loads plugins, the
+# Produces $workdir/qemu-11.2.0/build/qemu-c33, which loads plugins, the
 # same linked statically in build-static/, and $workdir/libc33-lockstep.so.
 # The static one is the one for binfmt_misc and glibc's tests: the
 # guest's LD_PRELOAD and LD_LIBRARY_PATH reach the qemu of each program it
@@ -23,7 +23,7 @@
 # overrides it). JOBS sets the parallel jobs (4).
 set -eu
 
-QEMU_VERSION=11.1.4
+QEMU_VERSION=11.2.0
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
 work=${1:-$HOME/wr-linux/qemu-c33-work}
@@ -36,7 +36,7 @@ src=$work/qemu-$QEMU_VERSION
 cd "$work"
 "$root/host-tools/fetch-verified.sh" \
 	"https://download.qemu.org/$tarball" "$tarball" \
-	2ec793f6eb71425797906837e05f7539df2ba580810d5bcfcbb06f2dc9b07458
+	baae6eac4a6dbeffaff194e23f0fe7f72514480071bb2d0f0e9b70c3b4aaded5
 
 mkdir -p "$work/forms/target/c33"
 for table in c33_forms.h c33_pe_valid.h; do

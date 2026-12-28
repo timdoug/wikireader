@@ -15,7 +15,7 @@ if [ "${1:-}" = --remove ]; then
 	[ ! -e "$entry" ] || echo -1 | sudo tee "$entry" > /dev/null
 	exit 0
 fi
-qemu=${1:-$HOME/wr-linux/qemu-c33-work/qemu-11.1.4/build-static/qemu-c33}
+qemu=${1:-$HOME/wr-linux/qemu-c33-work/qemu-11.2.0/build-static/qemu-c33}
 [ -x "$qemu" ] || { echo "binfmt.sh: $qemu is not executable" >&2; exit 1; }
 [ ! -e "$entry" ] || echo -1 | sudo tee "$entry" > /dev/null
 magic='\x7fELF\x01\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x02\x00\x6b\x00'

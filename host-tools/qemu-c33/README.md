@@ -10,13 +10,13 @@ instruction.
     host-tools/qemu-c33/build.sh            # in the Linux VM
     host-tools/qemu-c33/binfmt.sh           # register with binfmt_misc
 
-`build.sh` makes QEMU 11.1.4 from the release tarball, this directory's
+`build.sh` makes QEMU 11.2.0 from the release tarball, this directory's
 `files/` (`target/c33`, `linux-user/c33`, the gdb features) and
 `patches/` (the target's entries in QEMU's own files), in
 `~/wr-linux/qemu-c33-work`:
 
-- `qemu-11.1.4/build/qemu-c33` loads plugins.
-- `qemu-11.1.4/build-static/qemu-c33` is linked statically, for
+- `qemu-11.2.0/build/qemu-c33` loads plugins.
+- `qemu-11.2.0/build-static/qemu-c33` is linked statically, for
   binfmt_misc and glibc's tests.
 - `libc33-lockstep.so` is the lockstep plugin.
 

@@ -46,7 +46,7 @@ is_c33() {
 }
 
 if [ -n "${QEMU_C33_OPTIONS:-}" ] && is_c33 "$1"; then
-	qemu=${QEMU_C33:-$HOME/wr-linux/qemu-c33-work/qemu-11.1.4/build/qemu-c33}
+	qemu=${QEMU_C33:-$HOME/wr-linux/qemu-c33-work/qemu-11.2.0/build/qemu-c33}
 	options=()
 	for a in ${assignments[@]+"${assignments[@]}"}; do
 		# qemu splits -E at commas.

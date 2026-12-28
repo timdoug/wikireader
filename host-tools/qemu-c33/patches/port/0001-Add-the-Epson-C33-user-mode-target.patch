@@ -32,17 +32,13 @@ index 21eed4c..c26382e 100644
  #pragma GCC poison TARGET_HPPA
  #pragma GCC poison TARGET_LOONGARCH64
 diff --git a/include/qemu/base-arch-defs.h b/include/qemu/base-arch-defs.h
-index f334657..9b38f34 100644
 --- a/include/qemu/base-arch-defs.h
 +++ b/include/qemu/base-arch-defs.h
-@@ -39,6 +39,7 @@ enum {
-     QEMU_ARCH_AVR =         (1UL << SYS_EMU_TARGET_AVR),
-     QEMU_ARCH_HEXAGON =     (1UL << SYS_EMU_TARGET_HEXAGON),
-     QEMU_ARCH_LOONGARCH =   (1UL << SYS_EMU_TARGET_LOONGARCH64),
-+    QEMU_ARCH_C33 =         (1UL << SYS_EMU_TARGET_C33),
-     QEMU_ARCH_ALL =         UINT32_MAX,
- };
- 
+@@ -43,3 +43,4 @@
+     QEMU_ARCH_HEXAGON =     QEMU_ARCH_BIT(SYS_EMU_TARGET_HEXAGON),
+     QEMU_ARCH_LOONGARCH =   QEMU_ARCH_BIT(SYS_EMU_TARGET_LOONGARCH64),
++    QEMU_ARCH_C33 =         QEMU_ARCH_BIT(SYS_EMU_TARGET_C33),
+     QEMU_ARCH_ALL =         QEMU_ARCH_BIT(SYS_EMU_TARGET__MAX) - 1,
 diff --git a/include/user/abitypes.h b/include/user/abitypes.h
 index 534a29b..30e3238 100644
 --- a/include/user/abitypes.h

@@ -31,7 +31,7 @@ c33mmu-linux-musl)
 esac
 build=$tools/gcc-16.2.0/build-$target
 export PATH=$tools/install/bin:$PATH
-export C33Q_QEMU=$work/qemu-c33-work/qemu-11.1.4/build-static/qemu-c33
+export C33Q_QEMU=$work/qemu-c33-work/qemu-11.2.0/build-static/qemu-c33
 export DEJAGNU=$root/linux/gcc-test/qemu/site.exp
 export GXX_TESTSUITE_STDS=${GXX_TESTSUITE_STDS:-17}
 [ "$#" -gt 0 ] || set -- check-gcc check-target-libstdc++-v3 \
