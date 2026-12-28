@@ -1,0 +1,50 @@
+From: Tim Douglas <me@timdoug.com>
+Subject: [PATCH] package/x11r7/xserver_xorg-server: use libsha1 when it is selected
+
+The server only computes SHA1 sums of glyphs. With OpenSSL in the build it
+was linked to the 4.7 MB libcrypto, which without an MMU is loaded into
+one contiguous block of RAM at each start of the server.
+
+Signed-off-by: Tim Douglas <me@timdoug.com>
+
+diff --git a/package/x11r7/xserver_xorg-server/Config.in b/package/x11r7/xserver_xorg-server/Config.in
+index 1454115f..7e85554f 100644
+--- a/package/x11r7/xserver_xorg-server/Config.in
++++ b/package/x11r7/xserver_xorg-server/Config.in
+@@ -1,8 +1,8 @@
+ config BR2_PACKAGE_XSERVER_XORG_SERVER
+ 	bool "xorg-server"
+-	# We need a SHA1 implementation. If either openssl or
+-	# libgcrypt are already part of the build, we'll use one of
+-	# them, otherwise, use the small libsha1 library.
++	# We need a SHA1 implementation. The small libsha1 library is
++	# used if it is selected or neither openssl nor libgcrypt is
++	# part of the build, otherwise one of these two.
+ 	select BR2_PACKAGE_LIBSHA1 if (!BR2_PACKAGE_OPENSSL && !BR2_PACKAGE_LIBGCRYPT)
+ 	select BR2_PACKAGE_MCOOKIE
+ 	select BR2_PACKAGE_PIXMAN
+diff --git a/package/x11r7/xserver_xorg-server/xserver_xorg-server.mk b/package/x11r7/xserver_xorg-server/xserver_xorg-server.mk
+index da920ad6..cec8ebae 100644
+--- a/package/x11r7/xserver_xorg-server/xserver_xorg-server.mk
++++ b/package/x11r7/xserver_xorg-server/xserver_xorg-server.mk
+@@ -174,15 +174,15 @@ else
+ XSERVER_XORG_SERVER_CONF_OPTS += -Dscreensaver=false
+ endif
+ 
+-ifeq ($(BR2_PACKAGE_OPENSSL),y)
++ifeq ($(BR2_PACKAGE_LIBSHA1),y)
++XSERVER_XORG_SERVER_CONF_OPTS += -Dsha1=libsha1
++XSERVER_XORG_SERVER_DEPENDENCIES += libsha1
++else ifeq ($(BR2_PACKAGE_OPENSSL),y)
+ XSERVER_XORG_SERVER_CONF_OPTS += -Dsha1=libcrypto
+ XSERVER_XORG_SERVER_DEPENDENCIES += openssl
+-else ifeq ($(BR2_PACKAGE_LIBGCRYPT),y)
++else
+ XSERVER_XORG_SERVER_CONF_OPTS += -Dsha1=libgcrypt
+ XSERVER_XORG_SERVER_DEPENDENCIES += libgcrypt
+-else
+-XSERVER_XORG_SERVER_CONF_OPTS += -Dsha1=libsha1
+-XSERVER_XORG_SERVER_DEPENDENCIES += libsha1
+ endif
+ 
+ # Install the systemd unit only when nodm nor xdm aren't enabled, as

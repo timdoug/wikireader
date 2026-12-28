@@ -2,6 +2,7 @@ config BR2_PACKAGE_WR_XORG
 	bool "WikiReader X session"
 	depends on BR2_PACKAGE_XSERVER_XORG_SERVER_MODULAR
 	depends on !BR2_STATIC_LIBS # libudev-zero
+	select BR2_PACKAGE_LIBSHA1 # instead of the 4.7 MB libcrypto in Xorg
 	select BR2_PACKAGE_LIBUDEV_ZERO
 	select BR2_PACKAGE_XDRIVER_XF86_INPUT_LIBINPUT
 	select BR2_PACKAGE_XKEYBOARD_CONFIG
