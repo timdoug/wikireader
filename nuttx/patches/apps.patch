@@ -934,6 +934,58 @@ index 74a9b3408..d225351ec 100644
  # Upstream Toybox coding conventions NuttX's stricter default warning set
  # (-Wall -Wshadow -Wstrict-prototypes, see arch/sim/src/sim/Toolchain.defs
  # and equivalents) flags throughout the tree, on any platform -- reusing a
+diff --git a/system/toybox/compat_nuttx.h b/system/toybox/compat_nuttx.h
+index e4efdafbb..f1ef673b0 100644
+--- a/system/toybox/compat_nuttx.h
++++ b/system/toybox/compat_nuttx.h
+@@ -57,6 +57,13 @@
+ 
+ #include <string.h>
+ 
++/* These declare the functions that are renamed below. */
++
++#include <regex.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <unistd.h>
++
+ /****************************************************************************
+  * Pre-processor Definitions
+  ****************************************************************************/
+@@ -80,4 +87,33 @@
+ #define HELP_toybox_multiplex "\0"
+ #define OPTSTR_toybox_multiplex 0
+ 
++/* Record the memory that each command allocates, and free it at exit.  The
++ * functions are in lib/nuttx_task.c, which patch 0026 adds.
++ */
++
++#define malloc   toybox_malloc
++#define calloc   toybox_calloc
++#define realloc  toybox_realloc
++#define free     toybox_free
++#define strndup  toybox_strndup
++#define getdelim toybox_getdelim
++#define getline(line, size, fp) toybox_getdelim(line, size, '\n', fp)
++#define getcwd   toybox_getcwd
++#define regcomp  toybox_regcomp
++#define regfree  toybox_regfree
++#define exit     toybox_exit
++#define _exit    toybox_exit
++
++FAR void *toybox_malloc(size_t size);
++FAR void *toybox_calloc(size_t n, size_t size);
++FAR void *toybox_realloc(FAR void *ptr, size_t size);
++void toybox_free(FAR void *ptr);
++FAR char *toybox_strndup(FAR const char *s, size_t size);
++ssize_t toybox_getdelim(FAR char **line, FAR size_t *size, int delim,
++                        FAR FILE *fp);
++FAR char *toybox_getcwd(FAR char *buf, size_t size);
++int toybox_regcomp(FAR regex_t *rx, FAR const char *pattern, int flags);
++void toybox_regfree(FAR regex_t *rx);
++void toybox_exit(int status) noreturn_function;
++
+ #endif /* __APPS_SYSTEM_TOYBOX_COMPAT_NUTTX_H */
 diff --git a/system/toybox/patch/0001-portability-fix-statfs_frsize-for-NuttX-no-f_frsize-.patch b/system/toybox/patch/0001-portability-fix-statfs_frsize-for-NuttX-no-f_frsize-.patch
 index 69bed08b1..106b98789 100644
 --- a/system/toybox/patch/0001-portability-fix-statfs_frsize-for-NuttX-no-f_frsize-.patch

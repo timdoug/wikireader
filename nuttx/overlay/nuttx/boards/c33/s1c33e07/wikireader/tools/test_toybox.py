@@ -4,8 +4,8 @@
 
 The commands in check.sh are the ones where the NuttX port differs from a
 process-per-command system: archives written and read by name and through
-pipes, commands that compare file identity, and code written for an unsigned
-char.  The expected digests and the reference archive come from the host, and
+pipes, commands that compare file identity, code written for an unsigned
+char, and memory left allocated at exit.  The expected digests and the reference archive come from the host, and
 an archive made on the device is unpacked on the host.
 """
 
@@ -77,6 +77,16 @@ def check_sections(sections):
     for line in ("-hello", "+deep", "-40 line-150", "+40 LINE-150"):
         if line not in diff:
             problems.append(f"diff: {line!r} is missing from {diff}")
+
+    # A repeat of the same commands leaves the heap unchanged.  The limit
+    # leaves room for a block that the kernel allocated in between.
+    try:
+        used = [int(sections[name][1].split()[1])
+                for name in ("heap-before", "heap-after")]
+        if used[1] - used[0] > 256:
+            problems.append(f"heap: {used[1] - used[0]} bytes left allocated")
+    except (KeyError, IndexError, ValueError):
+        problems.append("heap: no output from free")
 
     try:
         raw = base64.b64decode("".join(sections.get("archive", [])),
@@ -151,7 +161,7 @@ def main():
             print(f"   {problem}")
         raise SystemExit(f"see {out / 'console.txt'}")
 
-    print(f"PASS: Toybox, {len(expected()) + 2} groups of commands from the "
+    print(f"PASS: Toybox, {len(expected()) + 3} groups of commands from the "
           f"card; {out / 'console.txt'}")
     return 0
 

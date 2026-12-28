@@ -67,4 +67,30 @@ tar cf /tmp/none.tar /tmp/none
 echo $?
 echo T:bc
 bc -l /sd/check.bc < /dev/null
+echo T:warm-up
+ls -l /sd
+tar tf /tmp/c.tgz
+grep -c line /sd/data.txt
+awk '{s+=$1} END {print s}' /sd/data.txt
+sort /sd/data.txt | uniq -c | tail -1
+sed 's/line/row/' /sd/data.txt | head -1
+head -50 /sd/data.txt | xargs echo | wc -c
+find /tmp/x -type f -exec wc -c {} +
+echo 1+1 | bc -l
+usleep 300000
+echo T:heap-before
+free
+echo T:repeat
+ls -l /sd
+tar tf /tmp/c.tgz
+grep -c line /sd/data.txt
+awk '{s+=$1} END {print s}' /sd/data.txt
+sort /sd/data.txt | uniq -c | tail -1
+sed 's/line/row/' /sd/data.txt | head -1
+head -50 /sd/data.txt | xargs echo | wc -c
+find /tmp/x -type f -exec wc -c {} +
+echo 1+1 | bc -l
+usleep 300000
+echo T:heap-after
+free
 echo T:end

@@ -62,7 +62,7 @@ holds.
 `sz`/`rz` transfer on `/dev/console` and land files in `/tmp`, which is the
 way off the device for anything that should not go through the card.
 
-`nuttx.app` is 2,773,164 bytes, against 1,561,040 before any of this: 76 KB
+`nuttx.app` is 2,775,212 bytes, against 1,561,040 before any of this: 76 KB
 for the tools above, 38 KB for the card, 567 KB for the four interpreters,
 46 KB for the benchmarks and the probe loops the model is fitted against,
 the rest for Toybox.
@@ -382,13 +382,20 @@ find dir -type f -exec wc -c {} ; counted the first file, then printed
                                   bare names for the other two
 ```
 
-Patch `0026` moves them into per-task storage, allocated on first use and
-freed by a task-local-storage destructor at task exit (`CONFIG_TLS_TASK_NELEM`).
-They stay ordinary struct members rather than becoming pointers, so
-`sizeof(toybuf)` and `&this` still mean what every user of them expects, and
-the names are unchanged, so no command source needed touching. The cost is a
-function call and a TLS lookup per access, and about 9 KB per task that
-actually runs a command.
+Patch `0026` moves them into per-task storage, allocated on first use
+(`CONFIG_TLS_TASK_NELEM`). They stay ordinary struct members rather than
+becoming pointers, so `sizeof(toybuf)` and `&this` are unchanged, and the
+names are the same, so the commands are unchanged too. The cost is a function
+call and a TLS lookup per access, and about 9 KB per task that runs a command.
+
+Memory is per task for the same reason. Toybox leaves blocks allocated at exit
+for the operating system to reclaim, and a flat NuttX build has one heap that
+outlives every task, so each command left 13 KB or more behind.
+`compat_nuttx.h` maps `malloc()`, `free()`, `_exit()` and the related calls to
+`lib/nuttx_task.c`, which records each block in a table in the per-task storage
+and frees the remaining ones at exit. A command killed by Ctrl-C never gets
+there, so the next command frees the blocks of every task that is gone.
+`test_toybox.py` compares the heap before and after a set of commands.
 
 ### Archives and file identity
 
