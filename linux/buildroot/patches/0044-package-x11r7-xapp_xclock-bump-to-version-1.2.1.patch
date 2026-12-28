@@ -1,0 +1,33 @@
+From: Tim Douglas <me@timdoug.com>
+Subject: [PATCH] package/x11r7/xapp_xclock: bump to version 1.2.1
+
+The license hash changes because "All rights reserved" was removed from
+a copyright line.
+
+Signed-off-by: Tim Douglas <me@timdoug.com>
+
+diff --git a/package/x11r7/xapp_xclock/xapp_xclock.hash b/package/x11r7/xapp_xclock/xapp_xclock.hash
+--- a/package/x11r7/xapp_xclock/xapp_xclock.hash
++++ b/package/x11r7/xapp_xclock/xapp_xclock.hash
+@@ -1,5 +1,5 @@
+-# From https://lists.x.org/archives/xorg-announce/2022-April/003156.html
+-sha256  df7ceabf8f07044a2fde4924d794554996811640a45de40cb12c2cf1f90f742c  xclock-1.1.1.tar.xz
+-sha512  059ea986bc7537c2796e8855676e8357bd8a7852fbac0839b3f8a9e3ffa088de41bc4e4961973353f0a7b7293366b81bc764d74f3dc4e90e361da06185d976e7  xclock-1.1.1.tar.xz
+ # Locally computed
+-sha256  ee1f19f46801ef00e70498603e74df644d0b93fc82f06b55ce64c3a2c9f16e71  COPYING
++sha256  e326cac20f7ad2af5412b9c4b70b1c3d392e08cd3cc6246e0a77b7c3935a4851  xclock-1.2.1.tar.xz
++sha512  0e94fd7e6c1e1c9e914991f3a8e3bf44b055a93066a153b05ec25fa4f8b6ec2c3b836bb8e1e6bc98c38a8e55f2070f225d358e7a771a97d27e2df119e0511b41  xclock-1.2.1.tar.xz
++# Locally computed
++sha256  ec294acf2264d517521a1b8ccc32b815ef3f2370e7a52c5d888b3eb0123a9bfb  COPYING
+diff --git a/package/x11r7/xapp_xclock/xapp_xclock.mk b/package/x11r7/xapp_xclock/xapp_xclock.mk
+--- a/package/x11r7/xapp_xclock/xapp_xclock.mk
++++ b/package/x11r7/xapp_xclock/xapp_xclock.mk
+@@ -4,7 +4,7 @@
+ #
+ ################################################################################
+ 
+-XAPP_XCLOCK_VERSION = 1.1.1
++XAPP_XCLOCK_VERSION = 1.2.1
+ XAPP_XCLOCK_SOURCE = xclock-$(XAPP_XCLOCK_VERSION).tar.xz
+ XAPP_XCLOCK_SITE = https://xorg.freedesktop.org/archive/individual/app
+ XAPP_XCLOCK_LICENSE = MIT

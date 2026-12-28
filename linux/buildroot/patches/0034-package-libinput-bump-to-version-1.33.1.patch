@@ -1,8 +1,11 @@
 From: Tim Douglas <me@timdoug.com>
-Subject: [PATCH] package/libinput: bump to version 1.33.0
+Subject: [PATCH] package/libinput: bump to version 1.33.1
+
+For this version GitLab sends gzip data under the .tar.bz2 name too, so
+the .tar.gz archive is taken.
 
 Release notes:
-https://gitlab.freedesktop.org/libinput/libinput/-/releases/1.33.0
+https://gitlab.freedesktop.org/libinput/libinput/-/releases/1.33.1
 
 Signed-off-by: Tim Douglas <me@timdoug.com>
 
@@ -12,7 +15,7 @@ diff --git a/package/libinput/libinput.hash b/package/libinput/libinput.hash
 @@ -1,5 +1,5 @@
  # Locally computed
 -sha256  01414457befc3d1c68a328ebe01eacec8e7077a4ff08e181f5659daf9f50930e  libinput-1.31.3.tar.bz2
-+sha256  86e66f5410c3a1f8b7d476fe288784f6288ee43275445c9177a9d550939796ac  libinput-1.33.0.tar.bz2
++sha256  53639c9cfb7b7d8f61fa9e8e15b741eae8d224e3b819d7aa9ebfd6efda1fec98  libinput-1.33.1.tar.gz
  
  # License files
  sha256  80de50b2022a840db044c56db804ca3565600a692c0714babface587acc6d1b0  COPYING
@@ -24,7 +27,8 @@ diff --git a/package/libinput/libinput.mk b/package/libinput/libinput.mk
  ################################################################################
  
 -LIBINPUT_VERSION = 1.31.3
-+LIBINPUT_VERSION = 1.33.0
- LIBINPUT_SOURCE = libinput-$(LIBINPUT_VERSION).tar.bz2
+-LIBINPUT_SOURCE = libinput-$(LIBINPUT_VERSION).tar.bz2
++LIBINPUT_VERSION = 1.33.1
++LIBINPUT_SOURCE = libinput-$(LIBINPUT_VERSION).tar.gz
  LIBINPUT_SITE = https://gitlab.freedesktop.org/libinput/libinput/-/archive/$(LIBINPUT_VERSION)
  LIBINPUT_DEPENDENCIES = host-pkgconf libevdev libudev

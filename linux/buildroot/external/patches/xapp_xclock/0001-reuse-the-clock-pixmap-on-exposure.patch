@@ -7,21 +7,10 @@ While the timer keeps this pixmap current, copy the exposed area from
 it. Invalidate the saved face on resize and resource changes. Keep
 redrawing on demand when the timer or buffering is disabled.
 
-diff --git a/ClockP.h b/ClockP.h
---- a/ClockP.h
-+++ b/ClockP.h
-@@ -130,6 +130,7 @@
- 	 Boolean    sharp;
- 	 Boolean    can_polygon;
- 	 Boolean    buffer;
-+	 Boolean    pixmap_valid;
- 	 XftDraw    *draw;
- 	 Picture    picture;
- 	 Picture    fill_picture;
 diff --git a/Clock.c b/Clock.c
 --- a/Clock.c
 +++ b/Clock.c
-@@ -736,6 +736,7 @@
+@@ -1037,6 +1037,7 @@ Initialize(Widget request, Widget new, ArgList args, Cardinal * num_args)
              w->clock.can_polygon = False;
      }
      w->clock.pixmap = 0;
@@ -29,15 +18,15 @@ diff --git a/Clock.c b/Clock.c
      w->clock.draw = NULL;
      w->clock.damage.x = 0;
      w->clock.damage.y = 0;
-@@ -1210,6 +1211,7 @@
+@@ -1457,6 +1458,7 @@ Resize(Widget gw)
          w->clock.centerY = w->core.height / 2;
      }
  #ifdef XRENDER
 +    w->clock.pixmap_valid = False;
      w->clock.x_scale = 0.45 * w->core.width;
      w->clock.y_scale = 0.45 * w->core.height;
-     w->clock.x_off = 0.5 * w->core.width;
-@@ -1234,8 +1236,21 @@
+     if (w->clock.proportional)
+@@ -1484,8 +1486,21 @@ Redisplay(Widget gw, XEvent * event, Region region)
  
      if (w->clock.analog) {
  #ifdef XRENDER
@@ -61,7 +50,7 @@ diff --git a/Clock.c b/Clock.c
          else
  #endif
          {
-@@ -1252,6 +1267,10 @@
+@@ -1502,6 +1517,10 @@ Redisplay(Widget gw, XEvent * event, Region region)
          w->clock.prev_time_string[0] = '\0';
      }
      clock_tic((XtPointer) w, (XtIntervalId *) NULL);
@@ -72,7 +61,7 @@ diff --git a/Clock.c b/Clock.c
  }
  
  #define USEC_MILLIS(us)	((unsigned long) (us) / 1000)
-@@ -2099,6 +2118,8 @@
+@@ -2395,6 +2414,8 @@ SetValues(Widget gcurrent, Widget grequest, Widget gnew,
          }
          new->clock.picture = 0;
      }
@@ -81,3 +70,14 @@ diff --git a/Clock.c b/Clock.c
  #endif
      return (redisplay);
  
+diff --git a/ClockP.h b/ClockP.h
+--- a/ClockP.h
++++ b/ClockP.h
+@@ -159,6 +159,7 @@ typedef struct {
+ 	 Boolean    sharp;
+ 	 Boolean    can_polygon;
+ 	 Boolean    buffer;
++	 Boolean    pixmap_valid;
+ 	 XftDraw    *draw;
+ 	 Picture    picture;
+ 	 Picture    fill_picture;

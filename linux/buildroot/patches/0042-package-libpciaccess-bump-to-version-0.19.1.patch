@@ -1,0 +1,29 @@
+From: Tim Douglas <me@timdoug.com>
+Subject: [PATCH] package/libpciaccess: bump to version 0.19.1
+
+Signed-off-by: Tim Douglas <me@timdoug.com>
+
+diff --git a/package/libpciaccess/libpciaccess.hash b/package/libpciaccess/libpciaccess.hash
+--- a/package/libpciaccess/libpciaccess.hash
++++ b/package/libpciaccess/libpciaccess.hash
+@@ -1,5 +1,5 @@
+-# From https://lists.x.org/archives/xorg-announce/2026-March/003674.html
+-sha256  3c55aa86c82e54a4e3109786f0463530d53b36b6d1cfd14616454f985dd2aa43  libpciaccess-0.19.tar.xz
+-sha512  a20ea0ef3d650e2cdc18423ea4770780ce273c35115eece85dbbb59e5f2e24bdbaf88e53b1648f2c5d4fa34b015a3fe8318721bf5655a86a835db323e6ecd4f7  libpciaccess-0.19.tar.xz
++# Locally computed
++sha256  4fe577ca49bc019a6a7d2250ce17c1b9be50d8e3035959dd51f8c2cf900ebe49  libpciaccess-0.19.1.tar.xz
++sha512  24d86b191327a2d4c6dd3b7eceb80e5bbc92da0eaa269285089049c15d6ca7039308303f2a0f8e64262ad6c3950dc147cf887f9f29584c8625997369b225c8e8  libpciaccess-0.19.1.tar.xz
+ # Hash for license file:
+ sha256  f33f360f8905940dac01aa21597fe8a6727ca6f4ffa43b380e2116fd0666aa8a  COPYING
+diff --git a/package/libpciaccess/libpciaccess.mk b/package/libpciaccess/libpciaccess.mk
+--- a/package/libpciaccess/libpciaccess.mk
++++ b/package/libpciaccess/libpciaccess.mk
+@@ -4,7 +4,7 @@
+ #
+ ################################################################################
+ 
+-LIBPCIACCESS_VERSION = 0.19
++LIBPCIACCESS_VERSION = 0.19.1
+ LIBPCIACCESS_SOURCE = libpciaccess-$(LIBPCIACCESS_VERSION).tar.xz
+ LIBPCIACCESS_SITE = http://xorg.freedesktop.org/releases/individual/lib
+ LIBPCIACCESS_LICENSE = MIT
