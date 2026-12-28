@@ -773,6 +773,16 @@ int main(int argc, char **argv)
 
 	struct lcd lcd;
 	lcd_attach(&mem, &lcd);
+	/* The 1024x768 or 800x600 output of an FPGA build. */
+	const char *video = getenv("WREMU_VIDEO");
+	if (video && !strcmp(video, "1024x768"))
+		lcd.video_id = 0x57520400;
+	else if (video && !strcmp(video, "800x600"))
+		lcd.video_id = 0x57520320;
+	else if (video) {
+		fprintf(stderr, "WREMU_VIDEO is 1024x768 or 800x600\n");
+		return 1;
+	}
 
 	struct itc itc;
 	itc_attach(&mem, &itc);

@@ -29,6 +29,7 @@
 /* pLCDC_IRAM: D0 set moves IVRAM into area 0 (I.6.2, VIII.1). */
 #define OFF_IRAM    (0x1a64u - LCDC_BASE)
 #define OFF_FEATURES (0x1af8u - LCDC_BASE)
+#define OFF_VIDEO   (0x1afcu - LCDC_BASE)
 #define OFF_MLADD   (0x1a74u - LCDC_BASE)
 #define OFF_SADD    (0x1a80u - LCDC_BASE)
 #define OFF_SSP     (0x1a88u - LCDC_BASE)
@@ -70,7 +71,20 @@ static bool lcd_mmio(void *ctx, uint32_t off, unsigned size, uint32_t *val,
 		}
 		if (off - LCDC_BASE == OFF_IRAM && l->mem)
 			mem_set_ivram_area0(l->mem, *val & 1);
+		if (off - LCDC_BASE == OFF_VIDEO && l->video_id) {
+			bool tagged = size == 4 &&
+				(*val & (VIDEO_STRIDE - 1)) == VIDEO_TAG &&
+				l->mem && *val >= SDRAM_BASE &&
+				*val - SDRAM_BASE < l->mem->sdram_size;
+
+			l->video_base = tagged ? *val & ~(VIDEO_STRIDE - 1u) : 0;
+			if (l->trace)
+				fprintf(stderr, "  [lcd video %08x at %llu us]\n",
+					(unsigned)*val,
+					l->clk ? (unsigned long long)(*l->clk / 60) : 0ULL);
+		}
 		if (off - LCDC_BASE == OFF_MADD) {
+			l->video_base = 0;
 			l->fb_addr = *val;
 			if (l->trace)
 				fprintf(stderr, "  [lcd madd %08x at %llu us]\n",
@@ -80,7 +94,12 @@ static bool lcd_mmio(void *ctx, uint32_t off, unsigned size, uint32_t *val,
 		l->writes++;
 		return true;
 	}
-	*val = off - LCDC_BASE == OFF_FEATURES && l->features ? l->features : l->reg[idx];
+	if (off - LCDC_BASE == OFF_FEATURES && l->features)
+		*val = l->features;
+	else if (off - LCDC_BASE == OFF_VIDEO && l->video_id)
+		*val = l->video_id;
+	else
+		*val = l->reg[idx];
 	return true;
 }
 
@@ -152,8 +171,10 @@ void lcd_reset(struct lcd *l)
 	bool trace = l->trace;
 	struct mem *m = l->mem;
 	uint32_t features = l->features;
+	uint32_t video_id = l->video_id;
 
 	memset(l, 0, sizeof *l);
+	l->video_id = video_id;
 	l->clk = clk;
 	l->trace = trace;
 	l->mem = m;
@@ -182,6 +203,8 @@ void lcd_reset(struct lcd *l)
 
 void lcd_attach(struct mem *m, struct lcd *l)
 {
+	/* lcd_reset() keeps the host-side fields, so they start at zero. */
+	memset(l, 0, sizeof *l);
 	l->mem = m;
 	lcd_reset(l);
 	mem_add_mmio(m, "lcdc", LCDC_BASE, LCDC_LEN, lcd_mmio, l);
@@ -238,6 +261,22 @@ bool lcd_write_pgm(struct lcd *l, struct mem *m, const char *path)
 	FILE *fp = fopen(path, "wb");
 	if (!fp)
 		return false;
+
+	/* The full frame of the video extension, while it is scanned. */
+	if (l->video_base) {
+		int width = l->video_id & 0xffff;
+		int height = width * 3 / 4;
+
+		fprintf(fp, "P5\n%d %d\n255\n", width, height);
+		for (int y = 0; y < height; y++)
+			for (int x = 0; x < width; x++) {
+				unsigned v = mem_read(m, l->video_base +
+					(uint32_t)y * VIDEO_STRIDE + (x >> 3), 1);
+				fputc((v >> (7 - (x & 7))) & 1 ? 0x00 : 0xff, fp);
+			}
+		fclose(fp);
+		return true;
+	}
 
 	fprintf(fp, "P5\n%d %d\n255\n", LCD_WIDTH, LCD_HEIGHT);
 	for (int y = 0; y < LCD_HEIGHT; y++) {

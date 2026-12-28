@@ -544,6 +544,14 @@ character outside the key table is a pause.
 The keys that the FPGA handles on the board (F1 to F4 and the pointer) are
 `-N` and `-T` here.
 
+`WREMU_VIDEO=1024x768` (or `800x600`) adds the video extension of the
+FPGA builds with a VGA or HDMI output: the word at `0x301AFC` reads
+`0x5752` and the width, and a write of a tagged SDRAM address starts the
+scanout of a full one-bit frame with 128 bytes a line
+(`rtl/wikireader_fabric.sv`). While that frame is scanned `screen.pgm` is
+the full frame; the window still shows the 240×208 panel image, and taps
+are panel coordinates.
+
 `WREMU_ETHERNET=1` attaches the Ethernet MAC of the Tang Primer 20K Dock
 build (`rtl/wikireader_ethernet.sv`): the registers at `0x302000`, the
 packet buffers at `0x304000`, port input 1 as the interrupt, an RTL8201F

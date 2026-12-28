@@ -33,7 +33,21 @@ struct lcd {
 	 * on the S1C33E07. With zero the word is an ordinary register.
 	 */
 	uint32_t features;
+	/*
+	 * The video extension of an FPGA build with a 1024x768 or 800x600
+	 * output (WREMU_VIDEO), at 0x301afc, a reserved word on the S1C33E07:
+	 * a read gives video_id, 0x5752 and the width of the output. A
+	 * write of an SDRAM address aligned to VIDEO_STRIDE bytes, with
+	 * VIDEO_TAG in the low seven bits, starts the scanout of a full
+	 * frame at one bit a pixel from that address; any other write to the
+	 * word and every write of MADD return the output to the panel image.
+	 */
+	uint32_t video_id;
+	uint32_t video_base;     /* zero while the panel image is shown */
 };
+
+#define VIDEO_STRIDE 128
+#define VIDEO_TAG    0x55u
 
 void lcd_attach(struct mem *m, struct lcd *l);
 void lcd_reset(struct lcd *l);
