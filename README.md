@@ -71,7 +71,7 @@ on the device and in the emulator.
 
 ### Kernel and libraries
 
-- `samo-lib`: Grifo, FatFs R0.16, mini-libc, the drivers, and the MBR boot
+- `samo-lib`: Grifo, FatFs R0.16 with patch 2, mini-libc, the drivers, and the MBR boot
   program. SD reads use 32-bit DMA, and FatFs reads runs of adjacent clusters
   in one request.
 - `samo-lib/forth`: the WikiReader's own Forth. Its source is in Forth, and
