@@ -583,9 +583,100 @@ static void do_read_sreg(DisasContext *dc, unsigned reg, TCGv_i32 rd)
 
 /* ---- the extended core's own instructions ------------------------------ */
 
+/* A binary64 operand: the even register of a pair and the next one. */
+static TCGv_i64 load_pair(unsigned r)
+{
+    TCGv_i64 v = tcg_temp_new_i64();
+
+    tcg_gen_concat_i32_i64(v, cpu_r[r], cpu_r[r + 1]);
+    return v;
+}
+
+static void store_pair(unsigned r, TCGv_i64 v)
+{
+    tcg_gen_extr_i64_i32(cpu_r[r], cpu_r[r + 1], v);
+}
+
+/* Binary64, the compares and the conversions (kv260/MMU.md 8.13). */
+static bool do_fpu_insn(unsigned op, unsigned rx, unsigned ry)
+{
+    static void (* const arith[4])(TCGv_i64, TCGv_env, TCGv_i64, TCGv_i64) = {
+        gen_helper_fadd_d, gen_helper_fsub_d,
+        gen_helper_fmul_d, gen_helper_fdiv_d,
+    };
+    TCGv_i64 wide;
+
+    switch (op) {
+    case 0 ... 3:                                       /* fadd.d-fdiv.d */
+        if ((rx | ry) & 1) {
+            return false;
+        }
+        wide = load_pair(rx);
+        arith[op](wide, tcg_env, wide, load_pair(ry));
+        store_pair(rx, wide);
+        return true;
+    case 4:                                             /* fcmp.d */
+        if ((rx | ry) & 1) {
+            return false;
+        }
+        gen_helper_fcmp_d(tcg_env, load_pair(rx), load_pair(ry));
+        return true;
+    case 5:                                             /* fcmp.s */
+        gen_helper_fcmp_s(tcg_env, cpu_r[rx], cpu_r[ry]);
+        return true;
+    case 8:                                             /* itof.d */
+    case 9:                                             /* utof.d */
+    case 12:                                            /* fcvt.d.s */
+        if (rx & 1) {
+            return false;
+        }
+        wide = tcg_temp_new_i64();
+        if (op == 8) {
+            gen_helper_itof_d(wide, tcg_env, cpu_r[ry]);
+        } else if (op == 9) {
+            gen_helper_utof_d(wide, tcg_env, cpu_r[ry]);
+        } else {
+            gen_helper_fcvt_d_s(wide, tcg_env, cpu_r[ry]);
+        }
+        store_pair(rx, wide);
+        return true;
+    case 10:                                            /* ftoi.d */
+    case 11:                                            /* ftou.d */
+    case 13:                                            /* fcvt.s.d */
+        if (ry & 1) {
+            return false;
+        }
+        wide = load_pair(ry);
+        if (op == 10) {
+            gen_helper_ftoi_d(cpu_r[rx], tcg_env, wide);
+        } else if (op == 11) {
+            gen_helper_ftou_d(cpu_r[rx], tcg_env, wide);
+        } else {
+            gen_helper_fcvt_s_d(cpu_r[rx], tcg_env, wide);
+        }
+        return true;
+    default:
+        return false;
+    }
+}
+
+/* The 565 pixel of an 8:8:8 word, in the low half. */
+static TCGv_i32 gen_pixel565(TCGv_i32 rgb)
+{
+    TCGv_i32 out = tcg_temp_new_i32();
+    TCGv_i32 t = tcg_temp_new_i32();
+
+    tcg_gen_extract_i32(out, rgb, 3, 5);
+    tcg_gen_extract_i32(t, rgb, 10, 6);
+    tcg_gen_deposit_i32(out, out, t, 5, 6);
+    tcg_gen_extract_i32(t, rgb, 19, 5);
+    tcg_gen_deposit_i32(out, out, t, 11, 5);
+    return out;
+}
+
 /*
- * fence, tlbi, ll.w, sc.w, align1/2/3, fill.w, copy.w and copyu.w
- * (kv260/MMU.md 5.7, 7, 8). Returns false for any other undefined word.
+ * The instructions of kv260/MMU.md 5.7, 7 and 8. Returns false for any
+ * other undefined word.
  */
 static bool do_ext_insn(DisasContext *dc)
 {
@@ -613,6 +704,100 @@ static bool do_ext_insn(DisasContext *dc)
 
         /* align1/2/3 %rx,%ry selects four consecutive bytes. */
         tcg_gen_extract2_i32(cpu_r[rx], cpu_r[rx], cpu_r[ry], (n ? n : 1) * 8);
+        return true;
+    }
+    if ((insn & 0xf000) == 0xe000) {
+        return do_fpu_insn((insn >> 8) & 0xf, rx, ry);
+    }
+    if ((insn & 0xfce0) == 0x0060) {        /* fadd.s, fsub.s, fmul.s, fdiv.s */
+        static void (* const arith[4])(TCGv_i32, TCGv_env, TCGv_i32,
+                                       TCGv_i32) = {
+            gen_helper_fadd_s, gen_helper_fsub_s,
+            gen_helper_fmul_s, gen_helper_fdiv_s,
+        };
+
+        arith[(insn >> 8) & 3](cpu_r[rx], tcg_env, cpu_r[rx], cpu_r[ry]);
+        return true;
+    }
+    if ((insn & 0xffe0) == 0x0120) {                    /* itof.s, ftoi.s */
+        if (ry & 1) {
+            gen_helper_ftoi_s(cpu_r[rx], tcg_env, cpu_r[rx]);
+        } else {
+            gen_helper_itof_s(cpu_r[rx], tcg_env, cpu_r[rx]);
+        }
+        return true;
+    }
+    if ((insn & 0xffe0) == 0x02e0) {                    /* clz.w, ctz.w */
+        if (ry & 1) {
+            tcg_gen_ctzi_i32(cpu_r[rx], cpu_r[rx], 32);
+        } else {
+            tcg_gen_clzi_i32(cpu_r[rx], cpu_r[rx], 32);
+        }
+        return true;
+    }
+    if ((insn & 0xffd0) == 0x07c0) {                    /* divremu.w %rx,%ry */
+        /* A zero divisor gives quotient 0 and the dividend in %alr. */
+        TCGv_i32 zero = tcg_constant_i32(0);
+        TCGv_i32 num = tcg_temp_new_i32();
+        TCGv_i32 den = tcg_temp_new_i32();
+        TCGv_i32 safe = tcg_temp_new_i32();
+        TCGv_i32 v = tcg_temp_new_i32();
+
+        tcg_gen_mov_i32(num, cpu_r[rx]);
+        tcg_gen_mov_i32(den, cpu_r[ry]);
+        tcg_gen_movcond_i32(TCG_COND_EQ, safe, den, zero,
+                            tcg_constant_i32(1), den);
+        tcg_gen_remu_i32(v, num, safe);
+        tcg_gen_movcond_i32(TCG_COND_EQ, cpu_alr, den, zero, num, v);
+        tcg_gen_divu_i32(v, num, safe);
+        tcg_gen_movcond_i32(TCG_COND_EQ, cpu_r[rx], den, zero, zero, v);
+        return true;
+    }
+    if ((insn & 0xffe0) == 0x01e0) {                    /* crc32.w %rx,%ry */
+        gen_helper_crc32(cpu_r[rx], cpu_r[rx], cpu_r[ry]);
+        return true;
+    }
+    if ((insn & 0xffe0) == 0x01a0) {                    /* pack565 %rx,%ry */
+        TCGv_i32 low = gen_pixel565(cpu_r[rx]);
+
+        tcg_gen_deposit_i32(cpu_r[rx], low, gen_pixel565(cpu_r[ry]), 16, 16);
+        return true;
+    }
+    if ((insn & 0xffe0) == 0x0380) {                    /* blend565 %rx,%ry */
+        gen_helper_blend565(cpu_r[rx], cpu_r[rx], cpu_r[ry], cpu_alr);
+        return true;
+    }
+    if ((insn & 0xffd0) == 0x03d0) {                    /* addsat.b %rx,%ry */
+        gen_helper_addsat(cpu_r[rx], cpu_r[rx], cpu_r[ry]);
+        return true;
+    }
+    if ((insn & 0xffe0) == 0x02a0) {            /* copy565.w [%ry]+,%rx */
+        TCGv_i32 dst = tcg_temp_new_i32();
+        TCGv_i32 low = tcg_temp_new_i32();
+        TCGv_i32 words[4];
+        TCGLabel *aligned = gen_new_label();
+
+        /* Both alignments are checked before any access, and all eight
+         * pixels are read before the line is stored. */
+        tcg_gen_add_i32(dst, cpu_r[ry], cpu_r[rx]);
+        tcg_gen_or_i32(low, dst, cpu_r[ry]);
+        tcg_gen_andi_i32(low, low, 15);
+        tcg_gen_brcondi_i32(TCG_COND_EQ, low, 0, aligned);
+        gen_helper_raise_unit(tcg_env, tcg_constant_i32(C33_EXCP_ALIGNMENT));
+        gen_set_label(aligned);
+        for (unsigned i = 0; i < 4; i++) {
+            TCGv_i32 first = gen_load(gen_addr(cpu_r[ry], 8 * i), 4, false);
+            TCGv_i32 second = gen_load(gen_addr(cpu_r[ry], 8 * i + 4), 4,
+                                       false);
+
+            words[i] = gen_pixel565(first);
+            tcg_gen_deposit_i32(words[i], words[i], gen_pixel565(second),
+                                16, 16);
+        }
+        for (unsigned i = 0; i < 4; i++) {
+            gen_store(gen_addr(dst, 4 * i), words[i], 4);
+        }
+        tcg_gen_addi_i32(cpu_r[ry], cpu_r[ry], 32);
         return true;
     }
     if ((insn & 0xffe0) == 0xbf60) {                    /* fill.w [%ry]+,%rx */

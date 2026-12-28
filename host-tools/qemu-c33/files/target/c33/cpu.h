@@ -10,6 +10,7 @@
 
 #include "cpu-qom.h"
 #include "exec/cpu-common.h"
+#include "fpu/softfloat-types.h"
 
 struct C33CPUClass {
     CPUClass parent_class;
@@ -82,6 +83,8 @@ typedef struct CPUArchState {
      * from this.
      */
     uint32_t unit_sp;
+
+    float_status fp_status;
 
     /* Fields up to this point are cleared by a CPU reset */
     struct {} end_reset_fields;

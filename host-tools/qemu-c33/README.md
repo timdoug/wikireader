@@ -36,9 +36,11 @@ branch the slot instruction with the slot's own prefixes. A fault in the slot of
 so a unit restarts whole, which is what the kernel does. A misaligned
 halfword or word access raises `SIGBUS`; `ll.w`/`sc.w` are a
 compare-and-swap against the value `ll.w` read, the reservation being the
-16-byte line. The emulator advertises `HWCAP_C33_ALIGN`,
-`HWCAP_C33_FILL`, `HWCAP_C33_COPY` and `HWCAP_C33_COPYU` in `AT_HWCAP`
-(sections 8.2 through 8.5 of `kv260/MMU.md`). The line instructions
+16-byte line. The instructions of chapter 8 of `kv260/MMU.md` are all
+there, and `AT_HWCAP` has every bit the kernel defines. Floating-point
+operations use QEMU's softfloat, separate from the integer model in
+`emulator/src/c33_float.h` that wremu runs, so lockstep compares two
+implementations. The line instructions
 check destination alignment before accessing memory. Only `copyu.w`
 accepts an unaligned source. It probes the first and last byte in
 order, then snapshots the source before any overlapping store. A fault
@@ -84,9 +86,10 @@ builds a program of random instructions, drawn from every valid encoding
 of wremu's tables: ext prefixes, register and immediate arithmetic, loads
 and stores on a buffer and the stack, bit operations, special registers,
 flag writes, pushes and pops, delayed and undelayed branches with their
-slots, byte alignment, `fill.w`, `copy.w`, `copyu.w`, `ll.w`, `sc.w` and
-`fence`. Under the plugin, each unit is
-compared.
+slots, byte alignment, `fill.w`, `copy.w`, `copyu.w`, `copy565.w`, `ll.w`,
+`sc.w` and `fence`, binary32 and binary64 with special values, and the
+divide, bit count, CRC and pixel instructions. Under the plugin, each
+unit is compared.
 
 ## glibc's testsuite
 

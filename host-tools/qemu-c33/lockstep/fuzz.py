@@ -264,6 +264,98 @@ class Generator:
             self.emit((0x0300 if unaligned else 0xbf00) | (base << 4) | delta,
                       comment="copyu.w" if unaligned else "copy.w")
 
+    def copy565(self):
+        base = self.rng.choice((10, 11))
+        delta = self.rng.choice([r for r in WRITABLE if r != base])
+        src = self.rng.randrange(0, BUFFER - 127, 16)
+        dst = self.rng.choice((src, src // 2 & ~15,
+                               self.rng.randrange(0, BUFFER - 127, 16)))
+        self.load_imm(base, src)
+        self.emit(self.enc.one("ADD", "R_R", [base, BASE]))
+        self.load_imm(delta, (dst - src) & 0xffffffff)
+        self.emit(0x0200 | (base << 4) | delta, comment="copy565.w")
+
+    def word_op(self):
+        """divremu.w, clz.w, ctz.w, crc32.w and the pixel instructions."""
+        rd = self.rng.choice(WRITABLE)
+        base, sources = self.rng.choice((
+            (0x0700, (12, 14)), (0x0300, (8, 9)), (0x0300, (13, 15)),
+            (0x0100, (10, 11)), (0x0100, (14, 15)), (0x0200, (14, 15))))
+        rs = self.rng.choice(sources)
+        if base == 0x0700 and rs == 12 and self.rng.random() < 0.7:
+            self.load_imm(12, self.rng.getrandbits(32) >>
+                          self.rng.randrange(33))
+        self.emit(base | (rs << 4) | rd, comment="word op")
+
+    def single(self):
+        """The bits of a binary32 value, special and nearby ones included."""
+        exponent = self.rng.choice((0, 0, 1, 2, 126, 127, 128, 149, 150, 151,
+                                    157, 158, 159, 253, 254, 255, 255,
+                                    self.rng.randrange(256)))
+        fraction = self.rng.choice((0, 0, 1, 0x3fffff, 0x400000, 0x7fffff,
+                                    self.rng.getrandbits(23)))
+        return self.rng.getrandbits(1) << 31 | exponent << 23 | fraction
+
+    def double(self):
+        """The bits of a binary64 value, as for single()."""
+        top = self.rng.choice((0, 0, 1, 2, 52, 53, 1022, 1023, 1024, 1053,
+                               1054, 1055, 1075, 2045, 2046, 2047, 2047,
+                               872, 873, 874, 896, 897, 1150, 1151,
+                               self.rng.randrange(1000, 1060),
+                               self.rng.randrange(2048)))
+        fraction = self.rng.choice((0, 0, 1, (1 << 51) - 1, 1 << 51,
+                                    (1 << 52) - 1, 1 << 28, 3 << 28,
+                                    self.rng.getrandbits(52)))
+        return self.rng.getrandbits(1) << 63 | top << 52 | fraction
+
+    def load_double(self, pair):
+        value = self.double()
+        self.load_imm(pair, value & 0xffffffff)
+        self.load_imm(pair + 1, value >> 32)
+
+    def fpu(self):
+        pairs = range(0, 12, 2)
+        kind = self.rng.random()
+        fresh = self.rng.random() < 0.7
+        if kind < 0.45:                 # binary64 arithmetic and compare
+            rd, rs = self.rng.choice(pairs), self.rng.choice(pairs)
+            if fresh:
+                self.load_double(rd)
+                if self.rng.random() < 0.8:
+                    self.load_double(rs)
+            insn = 0xE000 | self.rng.randrange(5) << 8 | rs << 4 | rd
+        elif kind < 0.7:                # binary32 arithmetic and compare
+            op = self.rng.randrange(5)
+            rd = self.rng.choice(WRITABLE)
+            rs = self.rng.choice(WRITABLE if op == 4 else (6, 7))
+            if fresh:
+                self.load_imm(rd, self.single())
+                if self.rng.random() < 0.8:
+                    self.load_imm(rs, self.single())
+            insn = (0xE500 if op == 4 else op << 8) | rs << 4 | rd
+        elif kind < 0.8:                # itof.s, ftoi.s
+            rd = self.rng.choice(WRITABLE)
+            if fresh:
+                self.load_imm(rd, self.single())
+            insn = 0x0120 | self.rng.getrandbits(1) << 4 | rd
+        elif kind < 0.9:                # itof.d, utof.d, fcvt.d.s
+            rs = self.rng.choice(WRITABLE)
+            if fresh:
+                self.load_imm(rs, self.single())
+            insn = (0xE000 | self.rng.choice((8, 9, 12)) << 8 | rs << 4 |
+                    self.rng.choice(pairs))
+        else:                           # ftoi.d, ftou.d, fcvt.s.d
+            rs = self.rng.choice(pairs)
+            if fresh:
+                self.load_double(rs)
+            insn = (0xE000 | self.rng.choice((10, 11, 13)) << 8 | rs << 4 |
+                    self.rng.choice(WRITABLE))
+        if self.rng.random() < 0.15:    # in a delay slot
+            self.emit(self.enc.one(self.rng.choice(JR) + "_D", "I", [3]),
+                      insn, self.simple())
+        else:
+            self.emit(insn, comment="fpu")
+
     def atomic(self):
         r = self.rng.random()
         rx = self.rng.choice(WRITABLE)
@@ -280,7 +372,8 @@ class Generator:
         kinds = [(self.alu_rr, 30), (self.alu_ri, 20), (self.memory_base, 10),
                  (self.memory_sp, 8), (self.bit, 5), (self.sreg, 6),
                  (self.psr, 4), (self.stack, 4), (self.branch, 8),
-                 (self.atomic, 5), (self.align, 4), (self.fill, 3), (self.copy_line, 4)]
+                 (self.atomic, 5), (self.align, 4), (self.fill, 3), (self.copy_line, 4),
+                 (self.fpu, 15), (self.word_op, 6), (self.copy565, 2)]
         funcs = [k for k, _ in kinds]
         weights = [w for _, w in kinds]
         for _ in range(count):
