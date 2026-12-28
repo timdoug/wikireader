@@ -1,6 +1,6 @@
 # component  repository                                      revision
 linux        https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git v7.4
 musl         https://git.musl-libc.org/git/musl                          7813e9119eb5fe681b6750b8a033a0490bca0941
-glibc        https://sourceware.org/git/glibc.git                        21db70be62061aceded28ef1aa62606fde934463
+glibc        https://sourceware.org/git/glibc.git                        266228d589f2901f4c0413372e2f33ed9dddab61
 buildroot    https://gitlab.com/buildroot.org/buildroot.git              cb10ee8c77b1920f74c1b8383a6a2837e7ae7a4d
 
