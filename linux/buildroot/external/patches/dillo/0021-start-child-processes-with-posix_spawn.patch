@@ -1,0 +1,443 @@
+From: Tim Douglas <me@timdoug.com>
+Subject: [PATCH] start child processes with posix_spawn
+
+The browser started dpid, dpid started the plugins, the ftp and
+downloads plugins started wget, and an action of a page or link started
+a command, each with fork() and exec. On Linux without an MMU fork()
+fails with ENOSYS, so dpid was never started there.
+
+Start each of them with posix_spawn(), with the descriptor changes of
+the child as file actions. An exec error is then the return value of
+posix_spawn(), so the browser tries the next path of dpid itself, and
+the status pipe only waits for dpid to run. A failure to start a filter
+plugin now also restores stdin and stdout of dpid.
+
+Signed-off-by: Tim Douglas <me@timdoug.com>
+Upstream: not submitted
+
+diff -ru a/dpi/downloads.cc b/dpi/downloads.cc
+--- a/dpi/downloads.cc
++++ b/dpi/downloads.cc
+@@ -23,6 +23,7 @@
+ #include <math.h>
+ #include <time.h>
+ #include <signal.h>
++#include <spawn.h>
+ #include <sys/types.h>
+ #include <sys/socket.h>
+ #include <sys/stat.h>
+@@ -46,6 +47,8 @@
+ #include "dpip/dpip.h"
+ #include "dlib/dlib.h" /* dIsdigit */
+ 
++extern char **environ;
++
+ /*
+  * Debugging macros
+  */
+@@ -122,7 +125,7 @@
+ public:
+    DLItem(const char *full_filename, const char *url, const char *user_agent);
+    ~DLItem();
+-   void child_init();
++   int child_init();
+    void father_init();
+    void update_size(int new_sz);
+    void log_text_add(const char *buf, ssize_t st);
+@@ -462,16 +465,22 @@
+    abort_dl();
+ }
+ 
+-void DLItem::child_init()
++int DLItem::child_init()
+ {
+-   dClose(0); // stdin
+-   dClose(1); // stdout
+-   dClose(LogPipe[0]);
+-   dup2(LogPipe[1], 2); // stderr
++   posix_spawn_file_actions_t actions;
++   int err;
++
++   posix_spawn_file_actions_init(&actions);
++   posix_spawn_file_actions_addclose(&actions, 0); // stdin
++   posix_spawn_file_actions_addclose(&actions, 1); // stdout
++   posix_spawn_file_actions_addclose(&actions, LogPipe[0]);
++   posix_spawn_file_actions_adddup2(&actions, LogPipe[1], 2); // stderr
+    // set the locale to C for log parsing
+    setenv("LC_ALL", "C", 1);
+    // start wget
+-   execvp(dl_argv[0], dl_argv);
++   err = posix_spawnp(&mPid, dl_argv[0], &actions, NULL, dl_argv, environ);
++   posix_spawn_file_actions_destroy(&actions);
++   return err;
+ }
+ 
+ /*
+@@ -932,7 +941,7 @@
+ 
+ /*
+  * Add a new download request to the main window and
+- * fork a child to do the job.
++ * start a child to do the job.
+  */
+ void DLWin::add(const char *full_filename, const char *url, const char *user_agent)
+ {
+@@ -943,19 +952,14 @@
+    _MSG("Child index = %d\n", mPG->find(dl_item->get_widget()));
+ 
+    // Start the child process
+-   pid_t f_pid = fork();
+-   if (f_pid == 0) {
+-      /* child */
+-      dl_item->child_init();
+-      _exit(EXIT_FAILURE);
+-   } else if (f_pid < 0) {
+-      perror("fork, ");
++   int err = dl_item->child_init();
++   if (err) {
++      fprintf(stderr, "posix_spawnp, %s\n", strerror(err));
+       exit(1);
+    } else {
+       /* father */
+       dl_item->get_widget()->show();
+       dl_win->show();
+-      dl_item->pid(f_pid);
+       dl_item->father_init();
+    }
+ }
+diff -ru a/dpi/ftp.c b/dpi/ftp.c
+--- a/dpi/ftp.c
++++ b/dpi/ftp.c
+@@ -36,6 +36,7 @@
+ #include <stdlib.h>
+ #include <string.h>
+ #include <signal.h>
++#include <spawn.h>
+ #include <sys/wait.h>
+ #include <errno.h>
+ #include <sys/time.h>
+@@ -45,6 +46,8 @@
+ #include "dpiutil.h"
+ #include "d_size.h"
+ 
++extern char **environ;
++
+ /*
+  * Debugging macros
+  * (Set debugging messages to stderr, to see them)
+@@ -185,8 +188,9 @@
+    char buf[READ_SZ], *d_cmd;
+    Dstr *dbuf = dStr_sized_new(READ_SZ);
+    pid_t ch_pid;
+-   int aborted = 0;
++   int aborted = 0, err;
+    int DataPipe[2];
++   posix_spawn_file_actions_t actions;
+ 
+    MSG("try_ftp_transfer: url=%s\n", url);
+ 
+@@ -198,21 +202,17 @@
+    /* Prepare args for execvp() */
+    make_wget_argv(url);
+ 
+-   /* Start the child process */
+-   if ((ch_pid = fork()) == 0) {
+-      /* child */
+-      /* start wget */
+-      close(DataPipe[0]);
+-      dup2(DataPipe[1], 1); /* stdout */
+-      execvp(dl_argv[0], dl_argv);
+-      _exit(1);
+-   } else if (ch_pid < 0) {
+-      perror("fork, ");
++   /* Start wget with the pipe as stdout */
++   posix_spawn_file_actions_init(&actions);
++   posix_spawn_file_actions_addclose(&actions, DataPipe[0]);
++   posix_spawn_file_actions_adddup2(&actions, DataPipe[1], 1);
++   err = posix_spawnp(&ch_pid, dl_argv[0], &actions, NULL, dl_argv, environ);
++   posix_spawn_file_actions_destroy(&actions);
++   if (err) {
++      MSG("posix_spawnp, %s\n", dStrerror(err));
+       exit(1);
+-   } else {
+-      /* father continues below */
+-      close(DataPipe[1]);
+    }
++   close(DataPipe[1]);
+ 
+    /* Read/Write the real data */
+    nb = 0;
+diff -ru a/dpid/main.c b/dpid/main.c
+--- a/dpid/main.c
++++ b/dpid/main.c
+@@ -19,6 +19,8 @@
+  */
+ 
+ #include <errno.h>       /* for ckd_write */
++#include <signal.h>      /* for sigset_t */
++#include <spawn.h>       /* for posix_spawn */
+ #include <unistd.h>      /* for ckd_write */
+ #include <stdlib.h>      /* for exit */
+ #include <assert.h>      /* for assert */
+@@ -33,6 +35,8 @@
+ #include "../dlib/dlib.h"
+ #include "../dpip/dpip.h"
+ 
++extern char **environ;
++
+ sigset_t mask_sigchld;
+ 
+ /* fix for gcc 10 */
+@@ -64,6 +68,8 @@
+    socklen_t csz;
+    struct sockaddr_un clnt_addr;
+    pid_t pid;
++   int err;
++   char *const argv[] = { dpi_attr.path, NULL };
+ 
+    csz = (socklen_t) sizeof(clnt_addr);
+ 
+@@ -84,20 +90,15 @@
+       MSG_ERR("ERROR in child proc for %s\n", dpi_attr.path);
+       exit(1);
+    }
+-   if ((pid = fork()) == -1) {
+-      ERRMSG("main", "fork", errno);
+-      return 0;
+-   }
+-   if (pid == 0) {
+-      /* Child, start plugin */
+-      if (execl(dpi_attr.path, dpi_attr.path, (char*)NULL) == -1) {
+-         ERRMSG("start_plugin", "execl", errno);
+-         MSG_ERR("ERROR in child proc for %s\n", dpi_attr.path);
+-         exit(1);
+-      }
++   /* Start the plugin on the socket */
++   err = posix_spawn(&pid, dpi_attr.path, NULL, NULL, argv, environ);
++   if (err) {
++      ERRMSG("start_plugin", "posix_spawn", err);
++      MSG_ERR("ERROR starting %s\n", dpi_attr.path);
++      pid = 0;
+    }
+ 
+-   /* Parent, Close sockets fix stdio and return pid */
++   /* Close sockets fix stdio and return pid */
+    if (dClose(newsock) == -1) {
+       ERRMSG("start_plugin", "close", errno);
+       MSG_ERR("ERROR in child proc for %s\n", dpi_attr.path);
+@@ -110,23 +111,35 @@
+    return pid;
+ }
+ 
+-static void start_server_plugin(struct dp dpi_attr)
++/*!
++ * Start a server plugin with the plugin socket as stdin and the signal
++ * mask given.
++ * \Return
++ * the pid of the plugin, or -1 on error
++ */
++static pid_t start_server_plugin(struct dp dpi_attr, const sigset_t *mask)
+ {
+-   if (dup2(dpi_attr.sock_fd, STDIN_FILENO) == -1) {
+-      ERRMSG("start_plugin", "dup2", errno);
+-      MSG_ERR("ERROR in child proc for %s\n", dpi_attr.path);
+-      exit(1);
+-   }
+-   if (dClose(dpi_attr.sock_fd) == -1) {
+-      ERRMSG("start_plugin", "close", errno);
+-      MSG_ERR("ERROR in child proc for %s\n", dpi_attr.path);
+-      exit(1);
+-   }
+-   if (execl(dpi_attr.path, dpi_attr.path, (char*)NULL) == -1) {
+-      ERRMSG("start_plugin", "execl", errno);
+-      MSG_ERR("ERROR in child proc for %s\n", dpi_attr.path);
+-      exit(1);
++   pid_t pid;
++   int err;
++   char *const argv[] = { dpi_attr.path, NULL };
++   posix_spawn_file_actions_t actions;
++   posix_spawnattr_t attr;
++
++   posix_spawn_file_actions_init(&actions);
++   posix_spawn_file_actions_adddup2(&actions, dpi_attr.sock_fd, STDIN_FILENO);
++   posix_spawn_file_actions_addclose(&actions, dpi_attr.sock_fd);
++   posix_spawnattr_init(&attr);
++   posix_spawnattr_setsigmask(&attr, mask);
++   posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETSIGMASK);
++   err = posix_spawn(&pid, dpi_attr.path, &actions, &attr, argv, environ);
++   posix_spawnattr_destroy(&attr);
++   posix_spawn_file_actions_destroy(&actions);
++   if (err) {
++      ERRMSG("start_plugin", "posix_spawn", err);
++      MSG_ERR("ERROR starting %s\n", dpi_attr.path);
++      return -1;
+    }
++   return pid;
+ }
+ 
+ /*!
+@@ -407,14 +420,8 @@
+                numsocks--;
+                assert(numsocks >= 0);
+                FD_CLR(dpi_attr_list[i].sock_fd, &sock_set);
+-               if ((dpi_attr_list[i].pid = fork()) == -1) {
+-                  ERRMSG("main", "fork", errno);
+-                  /* exit(1); */
+-               } else if (dpi_attr_list[i].pid == 0) {
+-                  /* child */
+-                  (void) sigprocmask(SIG_SETMASK, &mask_none, NULL);
+-                  start_server_plugin(dpi_attr_list[i]);
+-               }
++               dpi_attr_list[i].pid =
++                  start_server_plugin(dpi_attr_list[i], &mask_none);
+             }
+          }
+       }
+diff -ru a/src/IO/dpi.c b/src/IO/dpi.c
+--- a/src/IO/dpi.c
++++ b/src/IO/dpi.c
+@@ -26,6 +26,7 @@
+ #include <stdio.h>
+ #include <errno.h>           /* for errno */
+ #include <fcntl.h>
++#include <spawn.h>
+ #include <stdint.h>
+ 
+ #include <sys/socket.h>
+@@ -42,6 +43,8 @@
+ #include "../../dpip/dpip.h"
+ #include "dlib/dlib.h" /* dIsxdigit */
+ 
++extern char **environ;
++
+ /* This one is tricky, some sources state it should include the byte
+  * for the terminating NULL, and others say it shouldn't. */
+ # define D_SUN_LEN(ptr) ((size_t) (((struct sockaddr_un *) 0)->sun_path) \
+@@ -339,41 +342,38 @@
+ static int Dpi_start_dpid(void)
+ {
+    pid_t pid;
+-   int st_pipe[2], ret = 1;
+-   char *answer;
++   int st_pipe[2], ret = 1, err;
++   char *answer, *path;
++   char *const argv[] = { "dpid", NULL };
++   posix_spawn_file_actions_t actions;
+ 
+    /* create a pipe to track our child's status */
+    if (pipe(st_pipe))
+       return 1;
+ 
+-   pid = fork();
+-   if (pid == 0) {
+-      /* This is the child process.  Execute the command. */
+-      char *path1 = dStrconcat(dGethomedir(), "/.dillo/dpid", NULL);
+-      dClose(st_pipe[0]);
+-      if (execl(path1, "dpid", (char*)NULL) == -1) {
+-         dFree(path1);
+-         path1 = dStrconcat(DILLO_BINDIR, "dpid", NULL);
+-         if (execl(path1, "dpid", (char*)NULL) == -1) {
+-            dFree(path1);
+-            if (execlp("dpid", "dpid", (char*)NULL) == -1) {
+-               MSG("Dpi_start_dpid (child): %s\n", dStrerror(errno));
+-               if (Dpi_blocking_write(st_pipe[1], "ERROR", 5) == -1) {
+-                  MSG("Dpi_start_dpid (child): can't write to pipe.\n");
+-               }
+-               dClose(st_pipe[1]);
+-               _exit (EXIT_FAILURE);
+-            }
+-         }
+-      }
+-   } else if (pid < 0) {
+-      /* The fork failed.  Report failure.  */
+-      MSG("Dpi_start_dpid: %s\n", dStrerror(errno));
++   /* Start dpid, which closes the write end of the pipe once it runs. */
++   posix_spawn_file_actions_init(&actions);
++   posix_spawn_file_actions_addclose(&actions, st_pipe[0]);
++   path = dStrconcat(dGethomedir(), "/.dillo/dpid", NULL);
++   err = posix_spawn(&pid, path, &actions, NULL, argv, environ);
++   dFree(path);
++   if (err) {
++      path = dStrconcat(DILLO_BINDIR, "dpid", NULL);
++      err = posix_spawn(&pid, path, &actions, NULL, argv, environ);
++      dFree(path);
++   }
++   if (err)
++      err = posix_spawnp(&pid, "dpid", &actions, NULL, argv, environ);
++   posix_spawn_file_actions_destroy(&actions);
++
++   if (err) {
++      /* dpid was not started. Report failure. */
++      MSG("Dpi_start_dpid: %s\n", dStrerror(err));
+       /* close the unused pipe */
+       dClose(st_pipe[0]);
+       dClose(st_pipe[1]);
+    } else {
+-      /* This is the parent process, check our child status... */
++      /* Check our child status... */
+       dClose(st_pipe[1]);
+       if ((answer = Dpi_blocking_read(st_pipe[0])) != NULL) {
+          MSG("Dpi_start_dpid: can't start dpid\n");
+diff -ru a/src/actions.c b/src/actions.c
+--- a/src/actions.c
++++ b/src/actions.c
+@@ -13,9 +13,13 @@
+ #include "msg.h"
+ #include "../dlib/dlib.h"
+ #include <errno.h>
++#include <spawn.h>
++#include <string.h>
+ #include <unistd.h>
+ #include <stdlib.h>
+ 
++extern char **environ;
++
+ static Dlist *link_actions = NULL;
+ static Dlist *page_actions = NULL;
+ 
+@@ -82,34 +86,22 @@
+ a_Actions_run(Action *action)
+ {
+    char pid[64];
++   char *const argv[] = { "sh", "-c", action->cmd, NULL };
++   pid_t child;
++   int err;
++
+    snprintf(pid, 64, "%d", (int) getpid());
+ 
+    MSG("Running action '%s': %s\n", action->label, action->cmd);
+ 
+-   int f = fork();
+-   if (f == -1) {
+-      MSG("Cannot run action '%s', fork failed: %s\n",
+-            action->label, strerror(errno));
+-      return -1;
+-   }
++   /* Set the pid of the dillo browser */
++   setenv("DILLO_PID", pid, 1);
+ 
+-   if (f == 0) {
+-      /* Set the pid of the dillo browser */
+-      setenv("DILLO_PID", pid, 1);
+-
+-      /* Child */
+-      errno = 0;
+-      int ret = system(action->cmd);
+-      if (ret == -1) {
+-         MSG("Cannot run '%s': %s\n", action->cmd, strerror(errno));
+-         exit(1);
+-      } else if (ret != 0) {
+-         MSG("Command exited with '%d': %s\n", ret, action->cmd);
+-         exit(1);
+-      } else {
+-         /* All good, terminate the child */
+-         exit(0);
+-      }
++   /* The SIGCHLD handler of the browser collects the shell. */
++   err = posix_spawn(&child, "/bin/sh", NULL, NULL, argv, environ);
++   if (err) {
++      MSG("Cannot run action '%s': %s\n", action->label, strerror(err));
++      return -1;
+    }
+ 
+    return 0;

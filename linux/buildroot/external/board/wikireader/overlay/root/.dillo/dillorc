@@ -1,0 +1,9 @@
+# Settings of the Dillo browser; /etc/dillo/dillorc describes all of them.
+# Draw into the offscreen window of FLTK and publish each redraw together.
+buffered_drawing=2
+# The image has the sans-serif and monospace DejaVu fonts.
+font_serif="DejaVu Sans"
+font_sans_serif="DejaVu Sans"
+font_cursive="DejaVu Sans"
+font_fantasy="DejaVu Sans"
+font_monospace="DejaVu Sans Mono"

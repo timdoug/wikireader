@@ -1,0 +1,161 @@
+From: Tim Douglas <me@timdoug.com>
+Subject: [PATCH] draw images on visuals of one bit a pixel
+
+fl_draw_image() had converters for 8, 16, 24 and 32 bits a pixel and
+ended the program with "Can't do 1 bits_per_pixel colormap" on a
+monochrome display, at the first pixmap of a toolbar.
+
+Add converters to one bit a pixel with Floyd-Steinberg error diffusion
+of the luminance, in alternating directions from row to row. Xlib sends
+such an image as a bitmap, so the template of the XImage carries the
+bitmap unit, pad and bit order.
+
+Signed-off-by: Tim Douglas <me@timdoug.com>
+Upstream: not submitted
+
+--- a/src/fl_draw_image.cxx
++++ b/src/fl_draw_image.cxx
+@@ -34,7 +34,7 @@
+ 
+ // A list of assumptions made about the X display:
+ 
+-// bits_per_pixel must be one of 8, 16, 24, 32.
++// bits_per_pixel must be one of 1, 8, 16, 24, 32.
+ 
+ // scanline_pad must be a power of 2 and greater or equal to 8.
+ 
+@@ -67,6 +67,76 @@
+ static int dir;		// direction-alternator
+ static int ri,gi,bi;	// saved error-diffusion value
+ 
++////////////////////////////////////////////////////////////////
++// 1-bit converters with Floyd-Steinberg error diffusion
++// The rows of one image are converted from the top to the bottom, in
++// alternating directions. bit1_err[0] holds the errors diffused into the
++// row being converted and bit1_err[1] those for the row below it, in
++// sixteenths of a level, each with an entry before and after the row.
++
++static int bit1;		// the visual has one bit a pixel
++static int bit1_msb;		// the leftmost pixel is the top bit of a byte
++static int bit1_black;		// the pixel value of black
++static short *bit1_err[2];
++static int bit1_width;
++
++static void bit1_start(int w) {
++  if (w > bit1_width) {
++    delete[] bit1_err[0];
++    delete[] bit1_err[1];
++    bit1_err[0] = new short[w+2];
++    bit1_err[1] = new short[w+2];
++    bit1_width = w;
++  }
++  memset(bit1_err[0], 0, (w+2)*sizeof(short));
++  dir = 0;
++}
++
++static inline void bit1_row(const uchar *from, uchar *to, int w, int delta,
++			    int mono) {
++  short *cur = bit1_err[0]+1;
++  short *next = bit1_err[1]+1;
++  int x, xd;
++  memset(next-1, 0, (w+2)*sizeof(short));
++  memset(to, bit1_black ? 0 : 255, (w+7)/8);
++  if (dir) {
++    dir = 0;
++    from = from+(w-1)*delta;
++    delta = -delta;
++    x = w-1;
++    xd = -1;
++  } else {
++    dir = 1;
++    x = 0;
++    xd = 1;
++  }
++  for (; w--; from += delta, x += xd) {
++    int v = mono ? from[0] : (from[0]*77+from[1]*151+from[2]*28)>>8;
++    v = v*16+cur[x];
++    if (v < 128*16) {
++      // black
++      int bit = bit1_msb ? 0x80>>(x&7) : 1<<(x&7);
++      if (bit1_black) to[x>>3] |= bit; else to[x>>3] &= ~bit;
++    } else {
++      v -= 255*16;
++    }
++    cur[x+xd] += (v*7)>>4;
++    next[x-xd] += (v*3)>>4;
++    next[x] += (v*5)>>4;
++    next[x+xd] += v>>4;
++  }
++  bit1_err[0] = next-1;
++  bit1_err[1] = cur-1;
++}
++
++static void color1_converter(const uchar *from, uchar *to, int w, int delta) {
++  bit1_row(from, to, w, delta, 0);
++}
++
++static void mono1_converter(const uchar *from, uchar *to, int w, int delta) {
++  bit1_row(from, to, w, delta, 1);
++}
++
+ #  if USE_COLORMAP
+ ////////////////////////////////////////////////////////////////
+ // 8-bit converter with error diffusion
+@@ -368,7 +438,8 @@
+   xi.depth = fl_visual->depth;
+   xi.bits_per_pixel = pfv->bits_per_pixel;
+ 
+-  if (xi.bits_per_pixel & 7) bytes_per_pixel = 0; // produce fatal error
++  if (xi.bits_per_pixel == 1) bytes_per_pixel = 1; // one byte or less
++  else if (xi.bits_per_pixel & 7) bytes_per_pixel = 0; // produce fatal error
+   else bytes_per_pixel = xi.bits_per_pixel/8;
+ 
+   unsigned int n = pfv->scanline_pad/8;
+@@ -378,6 +449,19 @@
+   scanline_add = n-1;
+   scanline_mask = -n;
+ 
++  if (xi.bits_per_pixel == 1) {
++    // Xlib sends an image of one bit a pixel as a bitmap, in bytes here.
++    bit1 = 1;
++    xi.bitmap_unit = 8;
++    xi.bitmap_pad = n*8;
++    xi.bitmap_bit_order = BitmapBitOrder(fl_display);
++    bit1_msb = xi.bitmap_bit_order == MSBFirst;
++    bit1_black = fl_xpixel(FL_BLACK) & 1;
++    converter = color1_converter;
++    mono_converter = mono1_converter;
++    return;
++  }
++
+ #  if USE_COLORMAP
+   if (bytes_per_pixel == 1) {
+     converter = color8_converter;
+@@ -471,6 +555,7 @@
+ 
+   if (!bytes_per_pixel) figure_out_visual();
+   const unsigned oldbpp = bytes_per_pixel;
++  const int oldbits = xi.bits_per_pixel;
+   const GC oldgc = fl_gc;
+   static GC gc32 = None;
+   xi.width = w;
+@@ -516,6 +601,10 @@
+ 
+   } else {
+     int linesize = ((w*bytes_per_pixel+scanline_add)&scanline_mask)/sizeof(STORETYPE);
++    if (bit1 && !alpha) {
++      linesize = (((w+7)/8+scanline_add)&scanline_mask)/sizeof(STORETYPE);
++      bit1_start(w);
++    }
+     int blocking = h;
+     static STORETYPE *buffer;	// our storage, always word aligned
+     static long buffer_size;
+@@ -563,7 +652,7 @@
+   if (alpha) {
+     bytes_per_pixel = oldbpp;
+     xi.depth = fl_visual->depth;
+-    xi.bits_per_pixel = oldbpp * 8;
++    xi.bits_per_pixel = oldbits;
+ 
+     if (fl_visual->depth != 32) {
+       fl_gc = oldgc;

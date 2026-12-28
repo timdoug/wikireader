@@ -101,3 +101,15 @@ BR2_PACKAGE_OPENSSL=y
 BR2_PACKAGE_CA_CERTIFICATES=y
 BR2_PACKAGE_DROPBEAR=y
 BR2_PACKAGE_DROPBEAR_MONOCYPHER=y
+# The Dillo web browser for the boards with the MAC and a 1024x768 output,
+# with the upright DejaVu fonts, which Xft draws without antialiasing on
+# the one-bit display (board/wikireader/overlay/etc/fonts/fonts.conf).
+BR2_PACKAGE_DILLO=y
+BR2_PACKAGE_DEJAVU=y
+BR2_PACKAGE_DEJAVU_MONO=y
+BR2_PACKAGE_DEJAVU_SANS=y
+# BR2_PACKAGE_DEJAVU_SERIF is not set
+# BR2_PACKAGE_DEJAVU_SANS_CONDENSED is not set
+# BR2_PACKAGE_DEJAVU_SERIF_CONDENSED is not set
+BR2_ROOTFS_OVERLAY="$(BR2_EXTERNAL_WIKIREADER_PATH)/board/wikireader/overlay"
+BR2_ROOTFS_POST_BUILD_SCRIPT="$(BR2_EXTERNAL_WIKIREADER_PATH)/board/wikireader/post-build.sh"

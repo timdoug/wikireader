@@ -36,6 +36,18 @@ DILLO_CONF_ENV += \
 	AR="$(TARGET_CROSS)gcc-ar" RANLIB="$(TARGET_CROSS)gcc-ranlib"
 endif
 
+# Without an MMU the stack of a program has the size set at the link, 32 KB
+# by default. The HTML parser and the layout of Dillo recurse with the
+# nesting of a page: 38 KB on the front page of Hacker News (wremu,
+# high-water mark of the zeroed stack).
+ifeq ($(BR2_USE_MMU),)
+DILLO_CONF_ENV += LDFLAGS="$(TARGET_LDFLAGS) -Wl,-z,stack-size=262144"
+endif
+
+# The images are without the certificate bundle (post-build.sh), so curl
+# verifies against the hashed directory, /etc/ssl/certs, alone.
+LIBCURL_CONF_OPTS += --without-ca-bundle
+
 # The public key operations of a TLS handshake take seconds with less.
 LIBOPENSSL_CFLAGS += -O3
 

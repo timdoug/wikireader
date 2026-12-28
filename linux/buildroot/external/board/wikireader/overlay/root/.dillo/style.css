@@ -1,0 +1,4 @@
+/* On the display of one bit a pixel a color is black or white, whichever
+   gray level is nearer, so the gray text of a page vanished on a light
+   background. Every element is black on white instead. */
+* { color: black !important; background-color: white !important; }
