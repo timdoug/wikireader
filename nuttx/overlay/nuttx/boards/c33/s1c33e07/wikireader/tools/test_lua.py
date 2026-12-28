@@ -74,7 +74,7 @@ def main():
     (out / "console.txt").write_text(text)
 
     problems = []
-    if not re.search(r"^Lua 5\.4", text, re.M):
+    if not re.search(r"^Lua 5\.5", text, re.M):
         problems.append("no interpreter banner")
     checks = re.search(r"LUA_CHECKS=(\d+)", text)
     if not checks:
@@ -90,7 +90,7 @@ def main():
             print(f"   {problem}")
         raise SystemExit(f"see {out / 'console.txt'}")
 
-    print(f"PASS: Lua 5.4, {checks.group(1)} library checks from the card; "
+    print(f"PASS: Lua 5.5, {checks.group(1)} library checks from the card; "
           f"{out / 'console.txt'}")
     return 0
 

@@ -46,7 +46,7 @@ On top of those:
 | `cpuload` | per-task CPU share, sampled from the scheduler tick |
 | `sz` / `rz` | ZMODEM over UART0 — the only way files leave this device |
 | `mb` `mh` `mw` | peek and poke memory by byte, halfword and word |
-| `lua` | Lua 5.4 with its standard library, 32-bit numbers |
+| `lua` | Lua 5.5 with its standard library, 32-bit numbers |
 | `bas` | Michael Haardt's Bas 2.4 — line numbers, `run`, `list`, the lot |
 | `micropython` | MicroPython 1.29 — REPL, big integers, `os` `time` `struct` `array` over NuttX's filesystem |
 | `coremark` `dhrystone` `whetstone` | the standard CPU benchmarks — see "Benchmarks" below |
@@ -62,7 +62,7 @@ holds.
 `sz`/`rz` transfer on `/dev/console` and land files in `/tmp`, which is the
 way off the device for anything that should not go through the card.
 
-`nuttx.app` is 2,928,780 bytes, against 1,561,040 before any of this: 76 KB
+`nuttx.app` is 2,772,140 bytes, against 1,561,040 before any of this: 76 KB
 for the tools above, 38 KB for the card, 567 KB for the four interpreters,
 46 KB for the benchmarks and the probe loops the model is fitted against,
 the rest for Toybox.

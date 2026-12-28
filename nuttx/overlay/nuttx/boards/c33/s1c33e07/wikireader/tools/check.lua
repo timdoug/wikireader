@@ -17,7 +17,7 @@ local function ok(condition, what)
   checks = checks + 1
 end
 
-ok(_VERSION == "Lua 5.4", "version")
+ok(_VERSION == "Lua 5.5", "version")
 
 -- Numbers: 32-bit integers and single-precision floats.
 ok(math.type(1) == "integer" and math.type(1.0) == "float", "number types")

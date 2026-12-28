@@ -29,8 +29,8 @@ task that actually runs a command.
 --- a/toys.h
 +++ b/toys.h
 @@ -149,6 +149,36 @@
- #endif
- extern char *toybox_version, toybuf[4096], libbuf[4096];
+ extern char toybuf[4096], libbuf[4096];
+ extern const char *toybox_version;
  
 +#ifdef __NuttX__
 +// Toybox keeps everything a command needs in globals, which is exactly right
@@ -79,7 +79,7 @@ task that actually runs a command.
  // Populate toy_list[].
  
  #undef NEWTOY
-@@ -19,9 +24,71 @@
+@@ -19,10 +24,70 @@
  
  // global context for this command.
  
@@ -141,13 +141,12 @@ task that actually runs a command.
 +  return state;
 +}
 +
-+char *toybox_version = TOYBOX_VERSION;
-+
 +#else
  struct toy_context toys;
  union global_union this;
- char *toybox_version = TOYBOX_VERSION, toybuf[4096], libbuf[4096];
+ char toybuf[4096], libbuf[4096];
 +#endif
+ const char *toybox_version = TOYBOX_VERSION;
  
  struct toy_list *toy_find(char *name)
  {

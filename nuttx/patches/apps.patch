@@ -83,8 +83,25 @@ index f6edf1a5f..45e9f2062 100644
      }
  
  #ifdef CONFIG_LIBC_EXECFUNCS
+diff --git a/interpreters/lua/Kconfig b/interpreters/lua/Kconfig
+index 418cf8472..974bf53d5 100644
+--- a/interpreters/lua/Kconfig
++++ b/interpreters/lua/Kconfig
+@@ -18,10 +18,10 @@ if INTERPRETERS_LUA
+ 
+ config INTERPRETERS_LUA_VERSION
+ 	string "Lua interpreter version"
+-	default "5.4.0"
++	default "5.5.1"
+ 	---help---
+ 		Lua release version to fetch and build.
+-		Versions 5.2.0 and up are supported.
++		Versions 5.5.0 and up are supported.
+ 
+ config INTERPRETERS_LUA_CORELIBS
+ 	bool "Load core Lua modules"
 diff --git a/interpreters/lua/Makefile b/interpreters/lua/Makefile
-index 40daf76ed..91f697d3c 100644
+index 40daf76ed..2835590c9 100644
 --- a/interpreters/lua/Makefile
 +++ b/interpreters/lua/Makefile
 @@ -47,7 +47,7 @@ CSRCS        += nuttx_linit.c
@@ -96,8 +113,21 @@ index 40daf76ed..91f697d3c 100644
  CFLAGS += -DLUA_32BITS
  endif
  
+@@ -62,9 +62,9 @@ endif
+ ifeq ($(CONFIG_SYSTEM_READLINE),y)
+ CFLAGS += -include "system/readline.h"
+ CFLAGS += -D'lua_initreadline(L)=((void)L)'
+-CFLAGS += -D'lua_readline(L,b,p)=((void)L,fputs(p,stdout),fflush(stdout),readline_stream(b,LUA_MAXINPUT,stdin,stdout))'
+-CFLAGS += -D'lua_saveline(L,line)={(void)L;(void)line;}'
+-CFLAGS += -D'lua_freeline(L,line)={(void)L;(void)b;}'
++CFLAGS += -D'lua_readline(b,p)=(fputs(p,stdout),fflush(stdout),readline_stream(b,LUA_MAXINPUT,stdin,stdout)>0?(b):NULL)'
++CFLAGS += -D'lua_saveline(line)=((void)(line))'
++CFLAGS += -D'lua_freeline(line)=((void)(line))'
+ endif
+ 
+ # Lua download and unpack
 diff --git a/interpreters/lua/nuttx_linit.c b/interpreters/lua/nuttx_linit.c
-index 904eb9f81..997a54189 100644
+index 904eb9f81..0820a59ea 100644
 --- a/interpreters/lua/nuttx_linit.c
 +++ b/interpreters/lua/nuttx_linit.c
 @@ -49,7 +49,23 @@
@@ -124,6 +154,30 @@ index 904eb9f81..997a54189 100644
  #endif
  #include "luamod_list.h"
    {NULL, NULL},
+@@ -60,16 +76,21 @@ static const luaL_Reg g_loadedlibs[] =
+  ****************************************************************************/
+ 
+ /****************************************************************************
+- * Name: luaL_openlibs
++ * Name: luaL_openselectedlibs
+  *
+  *   Make core and user-defined modules available to the Lua interpreter.
+  *   This function is called from lua.c during interpreter initialization.
++ *   Every registered module is loaded, whatever the two masks select.
+  *
+  ****************************************************************************/
+ 
+-void luaL_openlibs(lua_State *L)
++void luaL_openselectedlibs(lua_State *L, int load, int preload)
+ {
+   const luaL_Reg *lib;
++
++  (void)load;
++  (void)preload;
++
+   for (lib = g_loadedlibs; lib->func; lib++)
+     {
+       luaL_requiref(L, lib->name, lib->func, 1);
 diff --git a/nshlib/Kconfig b/nshlib/Kconfig
 index 8f1740a18..3416eab69 100644
 --- a/nshlib/Kconfig
@@ -597,6 +651,19 @@ index f4fdfab94..8351a5f6a 100644
 +
 +  return dpclose(-1, shell);
  }
+diff --git a/system/toybox/Kconfig b/system/toybox/Kconfig
+index d866fa0a4..61ea398d8 100644
+--- a/system/toybox/Kconfig
++++ b/system/toybox/Kconfig
+@@ -29,7 +29,7 @@ if SYSTEM_TOYBOX
+ 
+ config SYSTEM_TOYBOX_VERSION
+ 	string "Toybox version to download"
+-	default "0.8.14"
++	default "0.8.15"
+ 	---help---
+ 		Upstream Toybox release tag to download and build against. The
+ 		patches in apps/system/toybox/patch/ are written against this
 diff --git a/system/toybox/Kconfig.commands b/system/toybox/Kconfig.commands
 index 6cc64eb0f..631a1a19a 100644
 --- a/system/toybox/Kconfig.commands
@@ -838,6 +905,56 @@ index 6cc64eb0f..631a1a19a 100644
  config SYSTEM_TOYBOX_CMD_YES
  	bool "yes"
  	default y
+diff --git a/system/toybox/patch/0001-portability-fix-statfs_frsize-for-NuttX-no-f_frsize-.patch b/system/toybox/patch/0001-portability-fix-statfs_frsize-for-NuttX-no-f_frsize-.patch
+index 69bed08b1..106b98789 100644
+--- a/system/toybox/patch/0001-portability-fix-statfs_frsize-for-NuttX-no-f_frsize-.patch
++++ b/system/toybox/patch/0001-portability-fix-statfs_frsize-for-NuttX-no-f_frsize-.patch
+@@ -114,7 +114,7 @@ index 6acb0ec..5a3dcfd 100644
+ +  return 0;
+ +}
+ +
+- #else
++ #elif defined(__linux__)
+  
+  #include <mntent.h>
+ @@ -313,6 +326,71 @@ ssize_t xattr_fset(int fd, const char* name,
+@@ -186,7 +186,7 @@ index 6acb0ec..5a3dcfd 100644
+ +  return -1;
+ +}
+ +
+- #elif !defined(__FreeBSD__) && !defined(__OpenBSD__)
++ #elif defined(__linux__)
+  
+  ssize_t xattr_get(const char *path, const char *name, void *value, size_t size)
+ @@ -597,7 +675,7 @@ int get_block_device_size(int fd, unsigned long long* size)
+diff --git a/system/toybox/patch/0016-toys.h-env.c-skip-redundant-environ-extern-on-NuttX.patch b/system/toybox/patch/0016-toys.h-env.c-skip-redundant-environ-extern-on-NuttX.patch
+index f08bff9b4..43ab4dd63 100644
+--- a/system/toybox/patch/0016-toys.h-env.c-skip-redundant-environ-extern-on-NuttX.patch
++++ b/system/toybox/patch/0016-toys.h-env.c-skip-redundant-environ-extern-on-NuttX.patch
+@@ -39,11 +39,11 @@ diff --git a/toys.h b/toys.h
+ index 4f144d6..8673d8f 100644
+ --- a/toys.h
+ +++ b/toys.h
+-@@ -137,7 +137,15 @@ extern struct toy_context {
++@@ -137,8 +137,16 @@ extern struct toy_context {
+ 
+  // Two big temporary buffers: one for use by commands, one for library functions
+ 
+--extern char **environ, *toybox_version, toybuf[4096], libbuf[4096];
++-extern char **environ, toybuf[4096], libbuf[4096];
+ +// NuttX doesn't expose environ as a plain global -- <stdlib.h> #defines it to
+ +// get_environ_ptr(), already declared there with a full prototype. Redeclaring
+ +// it here the usual "extern char **environ" way would instead redeclare that
+@@ -52,7 +52,8 @@ index 4f144d6..8673d8f 100644
+ +#ifndef __NuttX__
+ +extern char **environ;
+ +#endif
+-+extern char *toybox_version, toybuf[4096], libbuf[4096];
+++extern char toybuf[4096], libbuf[4096];
++ extern const char *toybox_version;
+ 
+  #define FLAG(x) (!!(toys.optflags&FLAG_##x))  // Return 1 if flag set, 0 if not
+ 
 diff --git a/testing/libc/arch_libc/arch_libc_test_main.c b/testing/libc/arch_libc/arch_libc_test_main.c
 index 1382bd62e..df17d4f35 100644
 --- a/testing/libc/arch_libc/arch_libc_test_main.c
