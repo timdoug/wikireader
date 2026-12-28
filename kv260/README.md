@@ -1693,6 +1693,12 @@ timed frames.
 glxgears -geometry 400x400 -benchmark -frames 72
 ```
 
+In `wremu-kv260` with four CPUs at 60 MHz and `--core-time`,
+`desktop-bench.py --only gears` gives 16.8 FPS with the image of
+`quad-160-fpu64` and 11.5 FPS with the one of `quad-160`. Both libraries
+use the single-precision instructions, and only the first has the
+double-precision and compare instructions. All eight hashes are the same.
+
 Check the visual, all four color hashes and all four depth hashes
 before comparing times. The test rejects a clamped viewport. On the
 earlier panel-sized build a 400×400 X window silently got a 256×256
@@ -1871,6 +1877,14 @@ libc-test programs with the toolchain's `libc.so` as the loader:
 ```sh
 kv260/tools/guest-run.py --grow 128 --install DIR:/ "sh /run-tests.sh"
 ```
+
+### Large C33 programs
+
+nextpnr, the place-and-route program of the open Primer 20K build, runs
+as a C33 Linux program with doubles in hardware. The routed design is
+byte-identical to that of a native build. The
+[Primer README](../rtl/boards/tang_primer_20k/README.md#nextpnr-on-the-c33)
+has the build script, instruction counts and profile.
 
 ### On the RTL core
 
