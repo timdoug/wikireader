@@ -55,7 +55,7 @@ MESA7_CONF_ENV = \
 define MESA7_HOST_BUILTIN_COMPILER
 	rm -rf $(@D)/host-tree
 	mkdir $(@D)/host-tree
-	tar -C $(@D) --exclude=./host-tree --exclude=./binary32 -cf - . | tar -C $(@D)/host-tree -xf -
+	tar -C $(@D) --exclude=./host-tree -cf - . | tar -C $(@D)/host-tree -xf -
 	$(HOST_MAKE_ENV) $(MAKE) -C $(@D)/host-tree/src/glsl \
 		CC="$(HOSTCC)" CXX="$(HOSTCXX)" APP_CXX="$(HOSTCXX)" \
 		LDFLAGS="$(HOST_LDFLAGS)" builtin_compiler
@@ -70,36 +70,5 @@ MESA7_MAKE_OPTS = PYTHON2=$(HOST_DIR)/bin/python3 PYTHON_FLAGS= \
 	MESA_LIBS=libmesa.a HOT_CFLAGS=-O2
 MESA7_INSTALL_STAGING_OPTS = DESTDIR=$(STAGING_DIR) $(MESA7_MAKE_OPTS) install
 MESA7_INSTALL_TARGET_OPTS = DESTDIR=$(TARGET_DIR) $(MESA7_MAKE_OPTS) install
-
-# Keep the ordinary libGL usable on every MMU CPU. When the compiler
-# and assembler support binary32, build a second library from the same
-# configured sources. Both builds use the host GLSL compiler above.
-# startx enables the second library for clients on capable CPUs.
-ifeq ($(BR2_c33_mmu),y)
-define MESA7_BUILD_BINARY32
-	rm -rf $(@D)/binary32
-	if printf '%s\n' 'float add(float x, float y) { return x + y; }' | \
-		$(TARGET_CC) $(TARGET_CFLAGS) -mbinary32 -x c -c -o /dev/null - 2>/dev/null; then \
-		mkdir $(@D)/binary32 && \
-		tar -C $(@D) --exclude=./host-tree --exclude=./binary32 \
-			--exclude='*.o' --exclude='*.a' --exclude='*.so*' -cf - . | \
-			tar -C $(@D)/binary32 -xf - && \
-		$(SED) 's/^C\(XX\)\?FLAGS_NOVISIBILITY = /&-mbinary32 /' \
-			$(@D)/binary32/configs/autoconf && \
-		$(TARGET_MAKE_ENV) $(MAKE) -C $(@D)/binary32 $(MESA7_MAKE_OPTS); \
-	fi
-endef
-MESA7_POST_BUILD_HOOKS += MESA7_BUILD_BINARY32
-
-define MESA7_INSTALL_BINARY32
-	if test -f $(@D)/binary32/lib/libGL.so.1; then \
-		$(INSTALL) -D -m 0755 $(@D)/binary32/lib/libGL.so.1 \
-			$(TARGET_DIR)/usr/lib/c33-binary32/libGL.so.1; \
-	else \
-		rm -f $(TARGET_DIR)/usr/lib/c33-binary32/libGL.so.1; \
-	fi
-endef
-MESA7_POST_INSTALL_TARGET_HOOKS += MESA7_INSTALL_BINARY32
-endif
 
 $(eval $(autotools-package))

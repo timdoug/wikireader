@@ -439,30 +439,25 @@ simulation results from board tests.
 Set `LINUX_CLOCK_HZ` when rebuilding for a different clock.
 
 In the C33 guest, `cat /proc/cpuinfo` shows the core and timer rates
-separately. A 190 MHz core with the first eight extensions and the MMU
-kernel reports the following fields.
+separately. The MMU kernel on a 190 MHz core reports the following
+fields, with every instruction of the extended core on the `features`
+line.
 
 ```text
 machine         : C33 on AMD Kria KV260
 cpu model       : C33 extended
 MMU             : Sv32
-features        : align1 align2 align3 fill.w copy.w copyu.w blend565 addsat.b divremu.w fadd.s fsub.s fmul.s fdiv.s itof.s ftoi.s pack565
+features        : align1 align2 align3 fill.w copy.w copyu.w blend565 addsat.b divremu.w fadd.s fsub.s fmul.s fdiv.s fcmp.s itof.s ftoi.s fadd.d fsub.d fmul.d fdiv.d fcmp.d itof.d utof.d ftoi.d ftou.d fcvt.d.s fcvt.s.d pack565 crc32 copy565 clz.w ctz.w
 clock           : 190.00 MHz
 timer clock     : 60.00 MHz
 BogoMIPS        : 120.00
 ```
 
-With the optional word CRC instruction, the kernel also lists `crc32`
-and sets `HWCAP_C33_CRC32` in `AT_HWCAP`. A core with the eight-pixel
-conversion instruction adds `copy565` and `HWCAP_C33_COPY565`.
-
 `clock` is the nominal core rate. The ARM daemon and Verilator read
 register `0x0048` and fill in `/cpus/cpu@0/clock-frequency` in the guest
 device tree before boot. With an older loader or tree the new kernel
 prints `unknown` for a missing or zero rate. The software emulator
-reports its modeled CPU rate from the clock management unit. The
-extended kernel reports the same optional instructions it advertises
-to programs through `AT_HWCAP`.
+reports its modeled CPU rate from the clock management unit.
 
 `timer clock` comes from the Linux timer driver. The emulated S1C33E07
 clock management unit selects 48 MHz divided by eight and multiplied by
@@ -838,8 +833,8 @@ times ranged from 0.2% to 2.2% higher over two runs of each kernel.
 The 190 MHz bitstream from `2695f3ec` ran on the board with 3 GiB,
 the X11 image through `a4576e25`, the musl loader from `5ea091c1`
 and the ARM daemon built on the board from `0539383e`. The service
-used direct 1024×768 RGB565 scanout at 60 Hz. The X session selected
-`/usr/lib/c33-binary32` automatically. The display, CPU clock and RAM
+used direct 1024×768 RGB565 scanout at 60 Hz, and gears used a libGL
+with single-precision instructions. The display, CPU clock and RAM
 size were the same on the previous OC8 desktop.
 
 | Installed desktop | OC8 | FR8 |
@@ -1690,22 +1685,12 @@ The MMU build supports 1024×1024 viewports and 1024-pixel 2D textures,
 enough for the full KV260 screen. The smaller panel build retains
 its 256-pixel limits.
 
-When the compiler and assembler accept
-[`-mbinary32`](../host-tools/toolchain-c33/README.md#compiling-for-a-known-binary32-core),
-Buildroot also installs `/usr/lib/c33-binary32/libGL.so.1`. The X
-session appends its directory to the client library search path if
-the kernel reports `fadd.s` in `/proc/cpuinfo`. This keeps explicit
-library overrides first. Older cores and kernels use the regular
-library. With the new libgcc, even that build can use binary32
-through the runtime capability check.
-
-From a desktop terminal, run the same fixed poses and timed frames
-with each build. The first command uses the session default. The
-second explicitly selects the regular library.
+The compiler emits the floating-point instructions of the extended core
+throughout the library. From a desktop terminal, run the fixed poses and
+timed frames.
 
 ```sh
 glxgears -geometry 400x400 -benchmark -frames 72
-LD_LIBRARY_PATH=/usr/lib glxgears -geometry 400x400 -benchmark -frames 72
 ```
 
 Check the visual, all four color hashes and all four depth hashes

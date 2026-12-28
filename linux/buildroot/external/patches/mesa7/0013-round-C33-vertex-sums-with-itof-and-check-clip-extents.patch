@@ -1,6 +1,6 @@
 Subject: [PATCH] math: Use native C33 rounding and test both clip planes together
 
-Keep the integer dot products and their single rounding. On binary32
+Keep the integer dot products and their single rounding. On extended
 cores the signed conversion rounds the accumulator directly, leaving
 a power-of-two scale and the same normal-range test as the integer
 path. Multiply signed mantissas by 64 to avoid shifting a negative value.
@@ -20,7 +20,7 @@ diff --git a/src/mesa/math/m_c33.h b/src/mesa/math/m_c33.h
 - * into the soft-float routines in libgcc, a few hundred cycles each. The
 - * helpers below do the common vertex work on the bits of the floats.
 + * On the original C33, float operations call libgcc. These helpers
-+ * work on the bits of the floats. The binary32 build also uses a
++ * work on the bits of the floats. The extended core also uses a
 + * native conversion to round the final sum.
   *
   * A dot product unpacks each float into a signed mantissa, shifted left by
@@ -38,7 +38,7 @@ diff --git a/src/mesa/math/m_c33.h b/src/mesa/math/m_c33.h
   * when the result falls outside the normal range. */
  static XM_INLINE int xm_pack(int32_t sum, int32_t e, GLfloat *out)
  {
-+#ifdef __C33_BINARY32__
++#ifdef __c33mmu__
 +   /* itof.s rounds the signed sum to nearest, ties to even. Scaling
 +    * that result by a power of two only changes the exponent. */
 +   uint32_t b, exp;
