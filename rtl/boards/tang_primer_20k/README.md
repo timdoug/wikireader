@@ -258,7 +258,7 @@ and applies the Dock patch in its build directory.
 ```sh
 mkdir -p build
 git clone https://github.com/YosysHQ/apicula build/open-ddr3-apicula
-git -C build/open-ddr3-apicula checkout --detach b3927737520d3afa1cef5d996858c82ca3bad292
+git -C build/open-ddr3-apicula checkout --detach 2b32dffbbb0cb0d88b0b3f5e62e5e819d1f0889a
 git -C build/open-ddr3-apicula apply "$PWD/boards/tang_primer_20k/apicula-sstl15.patch"
 PYTHONPATH= tabbypy3 -c 'from importlib.resources import files; from shutil import copy; [copy(files("apycula") / f"{d}.msgpack.xz", "build/open-ddr3-apicula/apycula/") for d in ("GW2A-18", "GW2A-18C")]'
 git clone https://github.com/psuggate/misc-verilog-cores build/ddr3-lite-src
@@ -292,7 +292,7 @@ It requires a successful nextpnr timing check before packing. Apicula's
 reverse-engineered GW2A-18 device database comes from OSS CAD Suite. Its
 database generation also uses vendor data files. The build doesn't invoke
 Gowin EDA or load its encrypted DDR core. The FPGA silicon remains
-proprietary. [Apicula source and database provenance](https://github.com/YosysHQ/apicula/tree/b3927737520d3afa1cef5d996858c82ca3bad292)
+proprietary. [Apicula source and database provenance](https://github.com/YosysHQ/apicula/tree/2b32dffbbb0cb0d88b0b3f5e62e5e819d1f0889a)
 
 The Primer builds use Apicula's GW2A-18C family. The chip marking,
 GW2A-LV18PG256C8/I7, is the same for both die revisions, and the Apicula
@@ -341,13 +341,16 @@ and heap timing weight 25.
 
 | Packed LUT4s of 20,736 | Flip-flops | ALUs | Block RAMs of 46 |
 | ---: | ---: | ---: | ---: |
-| 14,085 | 5,897 | 2,086 | 32 |
+| 14,134 | 5,897 | 2,086 | 32 |
 
 | Clock | Target | Post-route maximum |
 | --- | ---: | ---: |
-| CPU and pixel | 64.8 MHz | 65.38 MHz |
-| DDR3 controller | 97.875 MHz | 121.20 MHz |
-| USB | 60 MHz | 116.33 MHz |
+| CPU and pixel | 64.8 MHz | 69.68 MHz |
+| DDR3 controller | 97.875 MHz | 122.40 MHz |
+| USB | 60 MHz | 100.83 MHz |
+
+Seeds 1 and 2 give 69.57 and 66.04 MHz for the CPU and pixel clock.
+router2 finished only with seed 3, at 61.20 MHz.
 
 These are nextpnr estimates for one placement. The longest CPU path
 runs from the stack pointer to an internal RAM write enable, with
@@ -691,10 +694,10 @@ Use the serial console, S0 reset, panel and SD card setup described for
 the vendor build above.
 
 **Building the FPGA tools from source.** The tested OSS CAD Suite release
-is 2026-12-04. Its synthesis and routing revisions are Yosys
-`ba4429026e6a623d46abfa23c54c9724ece99443` and nextpnr
-`2b232794234460b7190afea2f6b5ccc167692471`. Yosys pins its ABC
-submodule at `14559fdaa7edb46a0a5f9fd9f08ecf560e6145c1`.
+is 2026-12-28. Its synthesis and routing revisions are Yosys
+`af1f8ac0d64f77b60b09d7a601bcbd9be7da8296` and nextpnr
+`1d2a49346db65bf8dbf1214d7a60606c9fd3c002`. Yosys pins its ABC
+submodule at `87a6f1a1462d9aea58216913bf98e21c67b91949`.
 With those revisions checked out, initialize Yosys's submodules and build
 with CMake. The board uses the built-in Verilog frontend. On macOS use
 upstream Flex 2.6.4 for the lexer and its C++ header. Pass
@@ -721,11 +724,12 @@ export APICULA_PYTHON="$VIRTUAL_ENV/bin/python"
 export GOWIN_PACK="$APICULA_PYTHON -m apycula.gowin_pack"
 ```
 
-The regenerated nextpnr routing database matched the suite's
-`chipdb-GW2A-18C.bin` byte for byte (SHA-256
-`7238dd6bd39c482cdbb32c22d2c66e0a49e8a53aaca4d59279819cd64aed07ef`).
-[Yosys source](https://github.com/YosysHQ/yosys/tree/ba4429026e6a623d46abfa23c54c9724ece99443)
-and [nextpnr source](https://github.com/YosysHQ/nextpnr/tree/2b232794234460b7190afea2f6b5ccc167692471).
+The chip database of nextpnr has a format number, 9 in this revision, and
+nextpnr loads only a database with that number. Move the suite, the
+Apicula checkout and `apicula-sstl15.patch` together. The Apicula revision
+is the one in the suite.
+[Yosys source](https://github.com/YosysHQ/yosys/tree/af1f8ac0d64f77b60b09d7a601bcbd9be7da8296)
+and [nextpnr source](https://github.com/YosysHQ/nextpnr/tree/1d2a49346db65bf8dbf1214d7a60606c9fd3c002).
 
 ### nextpnr on the C33
 
@@ -734,7 +738,9 @@ pinned nextpnr as one static program for Linux on the extended core of
 the [KV260](../../../kv260/README.md). Yosys and the Gowin packer still
 run on the host. The script runs in the `wr-linux` VM and uses the
 toolchain of `linux/toolchain-gnu.sh`. The netlist and the chip database
-of the OSS CAD Suite are read unchanged.
+of the OSS CAD Suite are read unchanged. The script pins nextpnr
+`2b232794`, which loads database format 7: use the 2026-12-04 suite,
+extracted to `$SUITE`, for this build.
 
 ```sh
 # In the build VM, from rtl/.
@@ -746,7 +752,7 @@ $Q/qemu-11.2.0/build/qemu-c33 $W/nextpnr-c33 \
 	--vopt cst=$B/pins.cst --sdc boards/tang_primer_20k/ddr3_bench.sdc \
 	--json $B/synth.json --router router1 --seed 3 \
 	--placer-heap-timingweight 25 --write c33.json \
-	--chipdb build/tools/oss-cad-suite/share/nextpnr/himbaechel/gowin/chipdb-GW2A-18C.bin
+	--chipdb $SUITE/share/nextpnr/himbaechel/gowin/chipdb-GW2A-18C.bin
 ```
 
 For `primer-ddr3-bench` the routed JSON is byte-identical to the one from
@@ -754,7 +760,7 @@ For `primer-ddr3-bench` the routed JSON is byte-identical to the one from
 multiply-add. The macOS suite gives a different routing of the same
 netlist. That build has another compiler and C++ library.
 
-| `primer-ddr3-bench`, seed 3 | |
+| `primer-ddr3-bench`, seed 3, nextpnr `2b232794` | |
 | --- | ---: |
 | C33 units, place and route | 970.4 billion |
 | Floating-point operations | 3.0 billion |
@@ -797,9 +803,8 @@ clock on general fabric. The reports don't establish DDR pin timing or the
 sampling margin at the RAM chip.
 
 The local packer patch selects the internal reference in the DDR banks,
-preserves their 1.5 V setting when the differential clock and strobes are
-present, and selects the serializer's output-enable signal on the
-bidirectional pins. We compared the packed BANK settings and all 47 DDR
+accepts the 1.5 V LVCMOS button inputs there, and turns off the pull-ups of
+the differential strobes. We compared the packed BANK settings and all 47 DDR
 pads' IOB configuration bits to an independent Gowin 1.9.11.03 build of
 the same PHY. The checks matched, including both pins of each strobe. These
 checks don't cover every routing or IOLOGIC bit. Board calibration and USB
@@ -818,7 +823,7 @@ serializers. nextpnr `2b232794` stopped at DQS placement. The current
 device description needs the physical sites, their dedicated connections
 to the serializers, and support for programming them.
 
-**DDR input voltage.** Stock Apicula `b39277375` leaves out the bank's I50
+**DDR input voltage.** Stock Apicula `2b32dffb` leaves out the bank's I50
 reference setting. The [packer patch](apicula-sstl15.patch) enables
 it for the Primer's data banks 4 and 5 and the SSTL15 control outputs
 in bank 6, with explicit `BANK_VCCIO=1.5` and
@@ -1075,16 +1080,16 @@ The image also has the Dillo web browser for the 1024×768 output:
 one bit a pixel without an MMU, and the page load times in wremu
 (`make -C linux browser-test`).
 
-With the MAC the image packs 15,457 LUT4s, 6,600 flip-flops, 2,308 ALUs and
-38 of 46 block RAMs (1,372 LUT4s, 703 flip-flops, 222 ALUs and 6 block
+With the MAC the image packs 15,455 LUT4s, 6,600 flip-flops, 2,298 ALUs and
+38 of 46 block RAMs (1,321 LUT4s, 703 flip-flops, 212 ALUs and 6 block
 RAMs more). It routed on seeds 1, 2 and 3 with router1 and heap timing
 weight 25:
 
 | Seed | CPU and pixel clock, 64.8 MHz | DDR3, 97.875 MHz | RMII, 50 MHz |
 | ---: | ---: | ---: | ---: |
-| 1 | 71.20 MHz | 123.05 MHz | 103.63 MHz |
-| 2 | 69.23 MHz | 127.28 MHz | 106.54 MHz |
-| 3 | 68.71 MHz | 127.67 MHz | 106.70 MHz |
+| 1 | 72.09 MHz | 117.45 MHz | 93.12 MHz |
+| 2 | 71.86 MHz | 117.19 MHz | 92.19 MHz |
+| 3 | 69.15 MHz | 129.94 MHz | 102.54 MHz |
 
 The six buffer memories map to `SDPX9B` cells, the block RAM form without
 the read fault of a GW2A dual-port block whose write port also reads.

@@ -5,8 +5,8 @@ YOSYS    ?= yosys
 VERILATOR ?= verilator
 VERILATOR_JOBS ?= 4
 NEXTPNR  ?= nextpnr-himbaechel
-# router2 in the 2026-12-04 nextpnr did not converge on primer-stock (6,000
-# iterations with a rising archfail count); router1 routes it in minutes.
+# router2 of the 2026-12-28 OSS CAD Suite converges on some seeds of the
+# DDR3 build only, with a lower clock; router1 routes every seed tried.
 NEXTPNR_FLAGS ?= --router router1
 GOWIN_PACK ?= gowin_pack
 GW_SH ?= gw_sh
