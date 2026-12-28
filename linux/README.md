@@ -498,7 +498,7 @@ WikiReader is without a battery-backed clock, and until `ntpd` has reached
 a server a certificate is "not yet valid". It then boots without the MAC
 and checks that `eth0` is absent.
 
-The Dillo web browser (3.3.0, on FLTK 1.3.7) is in the image for the FPGA
+The Dillo web browser (3.3.0, on FLTK 1.3.11) is in the image for the FPGA
 boards with the MAC, a 1024×768 output and more than 32 MiB:
 `startx dillo URL` runs it alone on the display, and the root menu of the
 default desktop has a Dillo entry. Both packages depend on an MMU in

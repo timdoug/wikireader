@@ -10,9 +10,11 @@ the full length.
 Signed-off-by: Tim Douglas <me@timdoug.com>
 Upstream: not submitted
 
+diff --git a/crypto/bn/bn_mod.c b/crypto/bn/bn_mod.c
+index 236543c..4aac59f 100644
 --- a/crypto/bn/bn_mod.c
 +++ b/crypto/bn/bn_mod.c
-@@ -100,11 +100,48 @@
+@@ -100,11 +100,48 @@ int bn_mod_add_fixed_top(BIGNUM *r, const BIGNUM *a, const BIGNUM *b,
      return 1;
  }
  
@@ -62,7 +64,7 @@ Upstream: not submitted
      if (ret)
          bn_correct_top(r);
  
-@@ -195,6 +232,10 @@
+@@ -195,6 +232,10 @@ int BN_mod_sub_quick(BIGNUM *r, const BIGNUM *a, const BIGNUM *b,
          return 0;
      }
  
@@ -73,7 +75,7 @@ Upstream: not submitted
      if (!BN_sub(r, a, b))
          return 0;
      if (r->neg)
-@@ -254,6 +295,10 @@
+@@ -254,6 +295,10 @@ int BN_mod_lshift1(BIGNUM *r, const BIGNUM *a, const BIGNUM *m, BN_CTX *ctx)
   */
  int BN_mod_lshift1_quick(BIGNUM *r, const BIGNUM *a, const BIGNUM *m)
  {
@@ -84,7 +86,7 @@ Upstream: not submitted
      if (!BN_lshift1(r, a))
          return 0;
      bn_check_top(r);
-@@ -299,6 +344,14 @@
+@@ -299,6 +344,14 @@ int BN_mod_lshift_quick(BIGNUM *r, const BIGNUM *a, int n, const BIGNUM *m)
      while (n > 0) {
          int max_shift;
  
@@ -99,9 +101,11 @@ Upstream: not submitted
          /* 0 < r < m */
          max_shift = BN_num_bits(m) - BN_num_bits(r);
          /* max_shift >= 0 */
+diff --git a/crypto/bn/bn_nist.c b/crypto/bn/bn_nist.c
+index 8573df2..002c01b 100644
 --- a/crypto/bn/bn_nist.c
 +++ b/crypto/bn/bn_nist.c
-@@ -1139,6 +1139,214 @@
+@@ -1136,6 +1136,214 @@ int BN_nist_mod_384(BIGNUM *r, const BIGNUM *a, const BIGNUM *field,
  #define BN_NIST_521_LSHIFT (BN_BITS2 - BN_NIST_521_RSHIFT)
  #define BN_NIST_521_TOP_MASK ((BN_ULONG)BN_MASK2 >> BN_NIST_521_LSHIFT)
  
@@ -316,6 +320,8 @@ Upstream: not submitted
  int BN_nist_mod_521(BIGNUM *r, const BIGNUM *a, const BIGNUM *field,
      BN_CTX *ctx)
  {
+diff --git a/crypto/ec/ecp_nist.c b/crypto/ec/ecp_nist.c
+index 9c6e38b..35704dc 100644
 --- a/crypto/ec/ecp_nist.c
 +++ b/crypto/ec/ecp_nist.c
 @@ -19,6 +19,7 @@
@@ -326,7 +332,7 @@ Upstream: not submitted
  
  const EC_METHOD *EC_GFp_nist_method(void)
  {
-@@ -135,6 +136,11 @@
+@@ -135,6 +136,11 @@ int ossl_ec_GFp_nist_field_mul(const EC_GROUP *group, BIGNUM *r, const BIGNUM *a
          ERR_raise(ERR_LIB_EC, ERR_R_PASSED_NULL_PARAMETER);
          goto err;
      }
@@ -338,7 +344,7 @@ Upstream: not submitted
      if (!ctx)
          if ((ctx_new = ctx = BN_CTX_new_ex(group->libctx)) == NULL)
              goto err;
-@@ -160,6 +166,11 @@
+@@ -160,6 +166,11 @@ int ossl_ec_GFp_nist_field_sqr(const EC_GROUP *group, BIGNUM *r, const BIGNUM *a
          ERR_raise(ERR_LIB_EC, EC_R_PASSED_NULL_PARAMETER);
          goto err;
      }
@@ -350,10 +356,12 @@ Upstream: not submitted
      if (!ctx)
          if ((ctx_new = ctx = BN_CTX_new_ex(group->libctx)) == NULL)
              goto err;
+diff --git a/include/crypto/bn.h b/include/crypto/bn.h
+index b51961c..d8fd5e3 100644
 --- a/include/crypto/bn.h
 +++ b/include/crypto/bn.h
-@@ -144,4 +144,8 @@
-     const unsigned char *rr, size_t rrlen,
+@@ -144,4 +144,8 @@ int ossl_bn_mont_ctx_set(BN_MONT_CTX *ctx, const BIGNUM *modulus, int ri,
+     const unsigned char *rr, int rrlen,
      uint32_t nlo, uint32_t nhi);
  
 +#ifdef __c33__

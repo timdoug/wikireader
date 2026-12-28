@@ -319,7 +319,7 @@ These two kernels ran with the same desktop disk on the 175 MHz
 Verilator model at `8e23903b` with 256 MiB mapped RAM. After booting
 to a shell, run `dillo --version` twice, sampling `/sys/block/vda/stat`
 before and after each run. On a fresh boot, time two passes of
-`dd if=/usr/lib/libcrypto.so.3 of=/dev/null bs=65536` separately.
+`dd if=/usr/lib/libcrypto.so.4 of=/dev/null bs=65536` separately.
 
 | Guest measurement | Default (8 MiB) | 128 KiB fault limit |
 | --- | ---: | ---: |

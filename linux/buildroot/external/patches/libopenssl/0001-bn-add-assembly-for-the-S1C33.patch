@@ -8,6 +8,8 @@ P-384, which most of the certificate chains of Let's Encrypt use.
 Signed-off-by: Tim Douglas <me@timdoug.com>
 Upstream: not submitted
 
+diff --git a/crypto/bn/bn_asm.c b/crypto/bn/bn_asm.c
+index e667702..ffc6ffa 100644
 --- a/crypto/bn/bn_asm.c
 +++ b/crypto/bn/bn_asm.c
 @@ -12,7 +12,128 @@
@@ -140,7 +142,7 @@ Upstream: not submitted
  
  BN_ULONG bn_mul_add_words(BN_ULONG *rp, const BN_ULONG *ap, int num,
      BN_ULONG w)
-@@ -267,6 +388,7 @@
+@@ -267,6 +388,7 @@ BN_ULONG bn_div_words(BN_ULONG h, BN_ULONG l, BN_ULONG d)
  }
  #endif /* !defined(BN_LLONG) && defined(BN_DIV2W) */
  
@@ -148,16 +150,16 @@ Upstream: not submitted
  #ifdef BN_LLONG
  BN_ULONG bn_add_words(BN_ULONG *r, const BN_ULONG *a, const BN_ULONG *b,
      int n)
-@@ -429,6 +551,8 @@
+@@ -429,6 +551,8 @@ BN_ULONG bn_sub_words(BN_ULONG *r, const BN_ULONG *a, const BN_ULONG *b,
      return c;
  }
  
 +#endif /* !C33_BN */
 +
- #if defined(BN_MUL_COMBA) && !defined(OPENSSL_SMALL_FOOTPRINT)
+ #ifndef OPENSSL_SMALL_FOOTPRINT
  
  /* mul_add_c(a,b,c0,c1,c2)  -- c+=a*b for three word number c=(c2,c1,c0) */
-@@ -439,7 +563,30 @@
+@@ -439,7 +563,30 @@ BN_ULONG bn_sub_words(BN_ULONG *r, const BN_ULONG *a, const BN_ULONG *b,
   * c=(c2,c1,c0)
   */
  
@@ -189,7 +191,7 @@ Upstream: not submitted
  /*
   * Keep in mind that additions to multiplication result can not
   * overflow, because its high half cannot be all-ones.
-@@ -622,6 +769,335 @@
+@@ -622,6 +769,335 @@ BN_ULONG bn_sub_words(BN_ULONG *r, const BN_ULONG *a, const BN_ULONG *b,
      mul_add_c2((a)[i], (a)[j], c0, c1, c2)
  #endif /* !BN_LLONG */
  
@@ -525,9 +527,11 @@ Upstream: not submitted
  void bn_mul_comba8(BN_ULONG *r, BN_ULONG *a, BN_ULONG *b)
  {
      BN_ULONG c1, c2, c3;
+diff --git a/crypto/bn/bn_local.h b/crypto/bn/bn_local.h
+index 506fcaa..0ec9f33 100644
 --- a/crypto/bn/bn_local.h
 +++ b/crypto/bn/bn_local.h
-@@ -653,6 +653,11 @@
+@@ -647,6 +647,11 @@ void BN_MONT_CTX_init(BN_MONT_CTX *ctx);
  void bn_init(BIGNUM *a);
  void bn_mul_normal(BN_ULONG *r, BN_ULONG *a, int na, BN_ULONG *b, int nb);
  void bn_mul_comba8(BN_ULONG *r, BN_ULONG *a, BN_ULONG *b);
@@ -539,9 +543,11 @@ Upstream: not submitted
  void bn_mul_comba4(BN_ULONG *r, BN_ULONG *a, BN_ULONG *b);
  void bn_sqr_normal(BN_ULONG *r, const BN_ULONG *a, int n, BN_ULONG *tmp);
  void bn_sqr_comba8(BN_ULONG *r, const BN_ULONG *a);
+diff --git a/crypto/bn/bn_mul.c b/crypto/bn/bn_mul.c
+index aefc335..181b7ea 100644
 --- a/crypto/bn/bn_mul.c
 +++ b/crypto/bn/bn_mul.c
-@@ -558,6 +558,15 @@
+@@ -545,6 +545,15 @@ int bn_mul_fixed_top(BIGNUM *r, const BIGNUM *a, const BIGNUM *b, BN_CTX *ctx)
              bn_mul_comba8(rr->d, a->d, b->d);
              goto end;
          }
@@ -555,18 +561,20 @@ Upstream: not submitted
 +        }
 +#endif
      }
- #endif /* BN_MUL_COMBA */
- #ifdef BN_RECURSION
+ 
+     if ((al >= BN_MULL_SIZE_NORMAL) && (bl >= BN_MULL_SIZE_NORMAL)) {
+diff --git a/crypto/bn/bn_sqr.c b/crypto/bn/bn_sqr.c
+index 807577b..80e9cd8 100644
 --- a/crypto/bn/bn_sqr.c
 +++ b/crypto/bn/bn_sqr.c
-@@ -63,6 +63,10 @@
+@@ -62,6 +62,10 @@ int bn_sqr_fixed_top(BIGNUM *r, const BIGNUM *a, BN_CTX *ctx)
+         bn_sqr_normal(rr->d, a->d, 8, t);
  #else
          bn_sqr_comba8(rr->d, a->d);
- #endif
++#endif
 +#ifdef BN_COMBA12
 +    } else if (al == 12) {
 +        bn_sqr_comba12(rr->d, a->d);
-+#endif
+ #endif
      } else {
- #if defined(BN_RECURSION)
-         if (al < BN_SQR_RECURSIVE_SIZE_NORMAL) {
+ #ifdef OPENSSL_SMALL_FOOTPRINT

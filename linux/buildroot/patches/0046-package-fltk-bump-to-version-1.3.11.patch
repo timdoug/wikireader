@@ -1,0 +1,38 @@
+From: Tim Douglas <me@timdoug.com>
+Subject: [PATCH] package/fltk: bump to version 1.3.11
+
+The release is on GitHub only, so the download site changes.
+
+Release notes:
+https://github.com/fltk/fltk/releases/tag/release-1.3.11
+
+Signed-off-by: Tim Douglas <me@timdoug.com>
+
+diff --git a/package/fltk/fltk.hash b/package/fltk/fltk.hash
+index f8afe0c4..cb56c5a1 100644
+--- a/package/fltk/fltk.hash
++++ b/package/fltk/fltk.hash
+@@ -1,5 +1,4 @@
+-# From http://www.fltk.org/software.php?VERSION=1.3.7
+-md5  b28470d0509d00633d21bee9b65167f8  fltk-1.3.7-source.tar.bz2
++# From https://github.com/fltk/fltk/releases/download/release-1.3.11/fltk-1.3.11-sha256sums.txt
++sha256  ca2e144e5f89173cd094cc273940d56230b1bf613083a0792e6406dc191cd99f  fltk-1.3.11-source.tar.bz2
+ # Locally generated
+-sha256  5ff1e90766ff4216e78e9a19a9bf527e6258f04accccd4429e9bb829b01d690d  fltk-1.3.7-source.tar.bz2
+ sha256  57dd381e713fb309fb7dd85c3c38b274557ecb333475d0f1d65a5f06ad85c9a6  COPYING
+diff --git a/package/fltk/fltk.mk b/package/fltk/fltk.mk
+index 7c268393..01aa596e 100644
+--- a/package/fltk/fltk.mk
++++ b/package/fltk/fltk.mk
+@@ -4,9 +4,9 @@
+ #
+ ################################################################################
+ 
+-FLTK_VERSION = 1.3.7
++FLTK_VERSION = 1.3.11
+ FLTK_SOURCE = fltk-$(FLTK_VERSION)-source.tar.bz2
+-FLTK_SITE = http://fltk.org/pub/fltk/$(FLTK_VERSION)
++FLTK_SITE = https://github.com/fltk/fltk/releases/download/release-$(FLTK_VERSION)
+ FLTK_INSTALL_STAGING = YES
+ # We force --libdir=/usr/lib, because by default, it is set to
+ # ${exec_prefix}/lib, which doesn't match the condition used by the
