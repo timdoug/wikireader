@@ -368,7 +368,7 @@ index 1d6cfe69d..a6c3ad2a6 100644
  
    return ret;
 diff --git a/nshlib/nsh_parse.c b/nshlib/nsh_parse.c
-index 9de45b887..a297e5639 100644
+index 9de45b887..ad542823c 100644
 --- a/nshlib/nsh_parse.c
 +++ b/nshlib/nsh_parse.c
 @@ -39,6 +39,10 @@
@@ -581,6 +581,20 @@ index 9de45b887..a297e5639 100644
      }
    else if (strcmp(varname, g_lastpid) == 0)
      {
+@@ -2836,7 +2874,12 @@ static int nsh_parse_command(FAR struct nsh_vtbl_s *vtbl, FAR char *cmdline)
+           sh_argv[2] = sh_arg2;
+           sh_argv[3] = NULL;
+ 
+-          ret = pipe2(pipefd, 0);
++          /* If the first command inherits the read end, write() does not
++           * fail with EPIPE after the second one exits, and the first one
++           * blocks for good once the pipe is full.
++           */
++
++          ret = pipe2(pipefd, O_CLOEXEC);
+           if (ret < 0)
+             {
+               lib_put_tempbuffer(sh_arg2);
 diff --git a/nshlib/nsh_session.c b/nshlib/nsh_session.c
 index 8d9d7a9f4..46ac1d1cf 100644
 --- a/nshlib/nsh_session.c
