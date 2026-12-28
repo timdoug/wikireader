@@ -19,6 +19,7 @@ instruction.
 - `qemu-11.2.0/build-static/qemu-c33` is linked statically, for
   binfmt_misc and glibc's tests.
 - `libc33-lockstep.so` is the lockstep plugin.
+- `libc33-profile.so` is the profile plugin.
 
 Absolute paths in the guest resolve first under the sysroot of
 `linux/toolchain-gnu.sh` (`QEMU_C33_SYSROOT` at build time,
@@ -90,6 +91,20 @@ slots, byte alignment, `fill.w`, `copy.w`, `copyu.w`, `copy565.w`, `ll.w`,
 `sc.w` and `fence`, binary32 and binary64 with special values, and the
 divide, bit count, CRC and pixel instructions. Under the plugin, each
 unit is compared.
+
+## Profiles
+
+    qemu-c33 -plugin libc33-profile.so,out=counts.txt PROGRAM ...
+    profile/profile.py counts.txt PROGRAM
+
+`profile/c33-profile.c` counts the executions of each translated block,
+and `profile.py` totals them by function and lists the floating-point
+operations. The counts are exact and in units. They don't include stalls
+or time in the kernel. Link the program with `-static`, so that the run
+addresses match the symbols, and pass `--nm` when
+`c33mmu-linux-gnu-nm` is not on the path. The
+[nextpnr profile](../../rtl/boards/tang_primer_20k/README.md#nextpnr-on-the-c33)
+was made this way.
 
 ## glibc's testsuite
 

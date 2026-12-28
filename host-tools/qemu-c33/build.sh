@@ -12,7 +12,8 @@
 # the translated code and compares the two after every instruction.
 #
 # Produces $workdir/qemu-11.2.0/build/qemu-c33, which loads plugins, the
-# same linked statically in build-static/, and $workdir/libc33-lockstep.so.
+# same linked statically in build-static/, and in $workdir the plugins
+# libc33-lockstep.so and libc33-profile.so (profile/).
 # The static one is the one for binfmt_misc and glibc's tests: the
 # guest's LD_PRELOAD and LD_LIBRARY_PATH reach the qemu of each program it
 # starts, and only a static qemu ignores them.
@@ -70,6 +71,13 @@ nice -n 19 cc -O2 -g -Wall -Wextra -Wno-unused-parameter -shared -fPIC \
 	"$emu/src/c33.c" "$emu/src/frontend.c" "$emu/src/model.c" \
 	$(pkg-config --libs glib-2.0)
 
+echo "==> building the profile plugin"
+# shellcheck disable=SC2046
+nice -n 19 cc -O2 -Wall -Wextra -Wno-unused-parameter -shared -fPIC \
+	-I"$src/include/plugins" $(pkg-config --cflags glib-2.0) \
+	-o "$work/libc33-profile.so" "$here/profile/c33-profile.c" \
+	$(pkg-config --libs glib-2.0)
+
 echo
-echo "Done: $src/build/qemu-c33, $src/build-static/qemu-c33 and"
-echo "$work/libc33-lockstep.so"
+echo "Done: $src/build/qemu-c33, $src/build-static/qemu-c33,"
+echo "$work/libc33-lockstep.so and $work/libc33-profile.so"
