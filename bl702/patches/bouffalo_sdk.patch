@@ -42,6 +42,252 @@ index 7d42f177..2bf5e080 100644
  
      /* Data section */
      RAM_DATA : AT (__ram_load_addr)
+diff --git a/components/libc/newlib/port_file_fatfs.c b/components/libc/newlib/port_file_fatfs.c
+index 83bd30f5..4e3febf6 100644
+--- a/components/libc/newlib/port_file_fatfs.c
++++ b/components/libc/newlib/port_file_fatfs.c
+@@ -172,9 +172,9 @@ int _close_file_r(struct _reent *reent, int fd)
+ * @param[in]    ptr         pointer to buffer
+ * @param[in]    size        number of bytes read
+ * 
+-* @retval _ssize_t          actual number of bytes read
++* @retval ssize_t          actual number of bytes read
+ *****************************************************************************/
+-_ssize_t _read_file_r(struct _reent *reent, int fd, void *ptr, size_t size)
++ssize_t _read_file_r(struct _reent *reent, int fd, void *ptr, size_t size)
+ {
+     size_t bytes = 0;
+     FRESULT fresult;
+@@ -207,9 +207,9 @@ _ssize_t _read_file_r(struct _reent *reent, int fd, void *ptr, size_t size)
+ * @param[in]    ptr         pointer to buffer
+ * @param[in]    size        number of bytes write
+ * 
+-* @retval _ssize_t          actual number of bytes write
++* @retval ssize_t          actual number of bytes write
+ *****************************************************************************/
+-_ssize_t _write_file_r(struct _reent *reent, int fd, const void *ptr, size_t size)
++ssize_t _write_file_r(struct _reent *reent, int fd, const void *ptr, size_t size)
+ {
+     size_t bytes = 0;
+     FRESULT fresult;
+@@ -244,9 +244,9 @@ _ssize_t _write_file_r(struct _reent *reent, int fd, const void *ptr, size_t siz
+ * @param[in]    offset      number of offset bytes
+ * @param[in]    whence      offset type
+ * 
+-* @retval _off_t            absolute offset of file pointer
++* @retval off_t            absolute offset of file pointer
+ *****************************************************************************/
+-_off_t _lseek_file_r(struct _reent *reent, int fd, _off_t offset, int whence)
++off_t _lseek_file_r(struct _reent *reent, int fd, off_t offset, int whence)
+ {
+     FRESULT fresult;
+     FIL *fp;
+diff --git a/components/libc/newlib/port_file_littlefs.c b/components/libc/newlib/port_file_littlefs.c
+index d80045b2..4ed36f89 100644
+--- a/components/libc/newlib/port_file_littlefs.c
++++ b/components/libc/newlib/port_file_littlefs.c
+@@ -354,7 +354,7 @@ int _close_file_lfs_r(struct _reent *reent, int fd)
+     return 0;
+ }
+ 
+-_ssize_t _read_file_lfs_r(struct _reent *reent, int fd, void *ptr, size_t size)
++ssize_t _read_file_lfs_r(struct _reent *reent, int fd, void *ptr, size_t size)
+ {
+     int idx = LFS_FD_INDEX(fd);
+ 
+@@ -376,10 +376,10 @@ _ssize_t _read_file_lfs_r(struct _reent *reent, int fd, void *ptr, size_t size)
+         return -1;
+     }
+ 
+-    return (_ssize_t)ret;
++    return (ssize_t)ret;
+ }
+ 
+-_ssize_t _write_file_lfs_r(struct _reent *reent, int fd, const void *ptr, size_t size)
++ssize_t _write_file_lfs_r(struct _reent *reent, int fd, const void *ptr, size_t size)
+ {
+     int idx = LFS_FD_INDEX(fd);
+ 
+@@ -404,10 +404,10 @@ _ssize_t _write_file_lfs_r(struct _reent *reent, int fd, const void *ptr, size_t
+     /* Sync after write for reliability */
+     lfs_file_sync(lfs_fd_table[idx].lfs, lfs_fd_table[idx].file);
+ 
+-    return (_ssize_t)ret;
++    return (ssize_t)ret;
+ }
+ 
+-_off_t _lseek_file_lfs_r(struct _reent *reent, int fd, _off_t offset, int whence)
++off_t _lseek_file_lfs_r(struct _reent *reent, int fd, off_t offset, int whence)
+ {
+     int idx = LFS_FD_INDEX(fd);
+ 
+@@ -440,7 +440,7 @@ _off_t _lseek_file_lfs_r(struct _reent *reent, int fd, _off_t offset, int whence
+         return -1;
+     }
+ 
+-    return (_off_t)ret;
++    return (off_t)ret;
+ }
+ 
+ int _fstat_file_lfs_r(struct _reent *reent, int fd, struct stat *st)
+diff --git a/components/libc/newlib/port_file_littlefs.h b/components/libc/newlib/port_file_littlefs.h
+index bf4510e0..38e6a16f 100644
+--- a/components/libc/newlib/port_file_littlefs.h
++++ b/components/libc/newlib/port_file_littlefs.h
+@@ -219,9 +219,9 @@ int lfs_port_cwd_is_lfs(void);
+ 
+ int _open_file_lfs_r(struct _reent *reent, const char *path, int flags, int mode);
+ int _close_file_lfs_r(struct _reent *reent, int fd);
+-_ssize_t _read_file_lfs_r(struct _reent *reent, int fd, void *ptr, size_t size);
+-_ssize_t _write_file_lfs_r(struct _reent *reent, int fd, const void *ptr, size_t size);
+-_off_t _lseek_file_lfs_r(struct _reent *reent, int fd, _off_t offset, int whence);
++ssize_t _read_file_lfs_r(struct _reent *reent, int fd, void *ptr, size_t size);
++ssize_t _write_file_lfs_r(struct _reent *reent, int fd, const void *ptr, size_t size);
++off_t _lseek_file_lfs_r(struct _reent *reent, int fd, off_t offset, int whence);
+ int _fstat_file_lfs_r(struct _reent *reent, int fd, struct stat *st);
+ int _stat_file_lfs_r(struct _reent *reent, const char *path, struct stat *st);
+ int _unlink_file_lfs_r(struct _reent *reent, const char *path);
+diff --git a/components/libc/newlib/port_file_nosys.c b/components/libc/newlib/port_file_nosys.c
+index a5c0b833..c899b97c 100644
+--- a/components/libc/newlib/port_file_nosys.c
++++ b/components/libc/newlib/port_file_nosys.c
+@@ -43,9 +43,9 @@ int _close_file_r(struct _reent *reent, int fd)
+ * @param[in]    ptr         pointer to buffer
+ * @param[in]    size        number of bytes read
+ * 
+-* @retval _ssize_t          actual number of bytes read
++* @retval ssize_t          actual number of bytes read
+ *****************************************************************************/
+-_ssize_t _read_file_r(struct _reent *reent, int fd, void *ptr, size_t size)
++ssize_t _read_file_r(struct _reent *reent, int fd, void *ptr, size_t size)
+ {
+     reent->_errno = ENOSYS;
+     return -1;
+@@ -59,9 +59,9 @@ _ssize_t _read_file_r(struct _reent *reent, int fd, void *ptr, size_t size)
+ * @param[in]    ptr         pointer to buffer
+ * @param[in]    size        number of bytes write
+ * 
+-* @retval _ssize_t          actual number of bytes write
++* @retval ssize_t          actual number of bytes write
+ *****************************************************************************/
+-_ssize_t _write_file_r(struct _reent *reent, int fd, const void *ptr, size_t size)
++ssize_t _write_file_r(struct _reent *reent, int fd, const void *ptr, size_t size)
+ {
+     reent->_errno = ENOSYS;
+     return -1;
+@@ -75,9 +75,9 @@ _ssize_t _write_file_r(struct _reent *reent, int fd, const void *ptr, size_t siz
+ * @param[in]    offset      number of offset bytes
+ * @param[in]    whence      offset type
+ * 
+-* @retval _off_t            absolute offset of file pointer
++* @retval off_t            absolute offset of file pointer
+ *****************************************************************************/
+-_off_t _lseek_file_r(struct _reent *reent, int fd, _off_t offset, int whence)
++off_t _lseek_file_r(struct _reent *reent, int fd, off_t offset, int whence)
+ {
+     reent->_errno = ENOSYS;
+     return -1;
+diff --git a/components/libc/newlib/port_tty.c b/components/libc/newlib/port_tty.c
+index b6f2d097..74cadf8b 100644
+--- a/components/libc/newlib/port_tty.c
++++ b/components/libc/newlib/port_tty.c
+@@ -278,9 +278,9 @@ int _close_tty_r(struct _reent *reent, int fd)
+ * @param[in]    ptr         pointer to buffer
+ * @param[in]    size        number of bytes read
+ * 
+-* @retval _ssize_t          actual number of bytes read
++* @retval ssize_t          actual number of bytes read
+ *****************************************************************************/
+-_ssize_t _read_tty_r(struct _reent *reent, int fd, void *ptr, size_t size)
++ssize_t _read_tty_r(struct _reent *reent, int fd, void *ptr, size_t size)
+ {
+     if (fd == 0x3ff) {
+         return -1;
+@@ -320,9 +320,9 @@ _ssize_t _read_tty_r(struct _reent *reent, int fd, void *ptr, size_t size)
+ * @param[in]    ptr         pointer to buffer
+ * @param[in]    size        number of bytes write
+ * 
+-* @retval _ssize_t          actual number of bytes write
++* @retval ssize_t          actual number of bytes write
+ *****************************************************************************/
+-_ssize_t _write_tty_r(struct _reent *reent, int fd, const void *ptr, size_t size)
++ssize_t _write_tty_r(struct _reent *reent, int fd, const void *ptr, size_t size)
+ {
+     if (fd == 0x3ff) {
+         return size;
+diff --git a/components/libc/newlib/syscalls.c b/components/libc/newlib/syscalls.c
+index 1c860c6c..c00e8b3f 100644
+--- a/components/libc/newlib/syscalls.c
++++ b/components/libc/newlib/syscalls.c
+@@ -172,7 +172,7 @@ extern int _open_file_r(struct _reent *reent, const char *path, int flags, int m
+ extern int _close_file_r(struct _reent *reent, int fd);
+ extern ssize_t _read_file_r(struct _reent *reent, int fd, void *ptr, size_t size);
+ extern ssize_t _write_file_r(struct _reent *reent, int fd, const void *ptr, size_t size);
+-extern _off_t _lseek_file_r(struct _reent *reent, int fd, _off_t offset, int whence);
++extern off_t _lseek_file_r(struct _reent *reent, int fd, off_t offset, int whence);
+ extern int _rename_file_r(struct _reent *reent, const char *oldname, const char *newname);
+ extern int _unlink_file_r(struct _reent *reent, const char *path);
+ extern int _fstat_file_r(struct _reent *reent, int fd, struct stat *st);
+@@ -312,9 +312,9 @@ ssize_t _write_r(struct _reent *reent, int fd, const void *ptr, size_t size)
+ * @param[in]    offset      number of offset bytes
+ * @param[in]    whence      offset type
+ * 
+-* @retval _off_t            absolute offset of file pointer
++* @retval off_t            absolute offset of file pointer
+ *****************************************************************************/
+-_off_t _lseek_r(struct _reent *reent, int fd, _off_t offset, int whence)
++off_t _lseek_r(struct _reent *reent, int fd, off_t offset, int whence)
+ {
+     if (!is_file_fd(fd)) {
+         reent->_errno = ESPIPE;
+@@ -605,17 +605,17 @@ int close(int fd)
+     return _close_r(_REENT, fd);
+ }
+ 
+-_ssize_t read(int fd, void *ptr, size_t size)
++ssize_t read(int fd, void *ptr, size_t size)
+ {
+     return _read_r(_REENT, fd, ptr, size);
+ }
+ 
+-_ssize_t write(int fd, const void *ptr, size_t size)
++ssize_t write(int fd, const void *ptr, size_t size)
+ {
+     return _write_r(_REENT, fd, ptr, size);
+ }
+ 
+-_off_t lseek(int fd, _off_t offset, int whence)
++off_t lseek(int fd, off_t offset, int whence)
+ {
+     return _lseek_r(_REENT, fd, offset, whence);
+ }
+diff --git a/components/libc/newlib/syscalls_nosys.c b/components/libc/newlib/syscalls_nosys.c
+index 6e38d5e6..94225a6d 100644
+--- a/components/libc/newlib/syscalls_nosys.c
++++ b/components/libc/newlib/syscalls_nosys.c
+@@ -168,19 +168,19 @@ int close(int fd)
+     return -1;
+ }
+ 
+-_ssize_t read(int fd, void *ptr, size_t size)
++ssize_t read(int fd, void *ptr, size_t size)
+ {
+     errno = ENOSYS;
+     return -1;
+ }
+ 
+-_ssize_t write(int fd, const void *ptr, size_t size)
++ssize_t write(int fd, const void *ptr, size_t size)
+ {
+     errno = ENOSYS;
+     return -1;
+ }
+ 
+-_off_t lseek(int fd, _off_t offset, int whence)
++off_t lseek(int fd, off_t offset, int whence)
+ {
+     errno = ENOSYS;
+     return -1;
 diff --git a/drivers/lhal/CMakeLists.txt b/drivers/lhal/CMakeLists.txt
 index a2ca4a21..35b53f03 100644
 --- a/drivers/lhal/CMakeLists.txt

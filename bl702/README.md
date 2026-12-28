@@ -25,9 +25,9 @@ image references the ROM.
 
 | Path | Contents |
 |---|---|
-| `revisions` | pinned upstream revisions (Bouffalo SDK v2.3.41, bl616_dirtyjtag, picolibc 1.8.11) |
+| `revisions` | pinned upstream revisions (Bouffalo SDK v2.3.41, bl616_dirtyjtag, picolibc 1.8.12) |
 | `fetch.sh` | clones them into the work tree, applies `patches/`, copies `overlay/` |
-| `patches/bouffalo_sdk.patch` | PKA blob made optional, the stale non-ROM BL702 code ported to the current flash and eFuse drivers, the BL702 RAM linker script brought up to date with the startup code (system RAM data, EM size symbol, SYSINIT records in code memory instead of a 512 MB gap in the binary) |
+| `patches/bouffalo_sdk.patch` | PKA blob made optional, the stale non-ROM BL702 code ported to the current flash and eFuse drivers, the BL702 RAM linker script brought up to date with the startup code (system RAM data, EM size symbol, SYSINIT records in code memory instead of a 512 MB gap in the binary), `_ssize_t` and `_off_t` in the C library glue replaced with `ssize_t` and `off_t`, since picolibc 1.8.12 renamed them |
 | `patches/bl616_dirtyjtag.patch` | packets queued by the USB interrupt and run by a task, so USB reception overlaps the JTAG shifting; an OUT endpoint left unarmed has its DONE interrupt masked (on the BL702 every NAKed packet sets DONE, which the driver completed again with stale data); TCK half periods timed with `mcycle` against the CPU clock from `Clock_System_Clock_Get()` (`bflb_clk_get_system_clock()` returns 0 on the BL702), so TCK stays at or below the requested frequency; bit loop in TCM, TDI set in the store that drops TCK, TDO read only when kept; CDC line coding honoured (the console runs at 57600), host-to-UART ring drained by the UART task with the endpoint NAKed when full, shadow register for the JTAG pins, TCK claimed right after `board_init()` |
 | `overlay/bl616_dirtyjtag/defconfig` | `CONFIG_ROMAPI=n`, FreeRTOS and CherryUSB as Kconfig symbols |
 | `flasher/` | the RAM flasher |
@@ -42,8 +42,7 @@ Generated files stay out of the repository: the work tree defaults to
 Needs `riscv64-unknown-elf-gcc` (Homebrew `riscv-gnu-toolchain`), CMake, GNU
 Make 4 (Homebrew `make`, run as `gmake`) and Meson. The SDK is written for a
 GCC with picolibc as the default C library; `build.sh` builds picolibc for
-rv32imafc/ilp32f and passes `--specs=picolibc.specs` to the SDK builds. The
-SDK headers match picolibc 1.8.11; 1.8.12 renamed `_ssize_t` and `_off_t`.
+rv32imafc/ilp32f and passes `--specs=picolibc.specs` to the SDK builds.
 
     bl702/fetch.sh          # BL702_GIT_MIRROR_DIR=DIR copies DIR/<name> clones instead
     bl702/build.sh          # -> $BL702_WORK/out/dirtyjtag_bl702_flash.bin
