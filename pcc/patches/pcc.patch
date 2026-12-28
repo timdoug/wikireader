@@ -12,7 +12,7 @@ index 1dc7da3a..dcd3848b 100644
  
  all install clean:
 diff --git a/cc/cc/cc.c b/cc/cc/cc.c
-index d3f4be18..73be4652 100644
+index 2e249120..7e820f45 100644
 --- a/cc/cc/cc.c
 +++ b/cc/cc/cc.c
 @@ -81,6 +81,10 @@
@@ -26,7 +26,7 @@ index d3f4be18..73be4652 100644
  #endif
  
  #include <ctype.h>
-@@ -1560,10 +1564,9 @@ static int
+@@ -1617,10 +1621,9 @@ static int
  strlist_exec(struct strlist *l)
  {
  	sig_atomic_t exit_now = 0;
@@ -38,7 +38,7 @@ index d3f4be18..73be4652 100644
  	int rv;
  
  	strlist_make_array(l, &argv, &argc);
-@@ -1575,27 +1578,17 @@ strlist_exec(struct strlist *l)
+@@ -1632,27 +1635,17 @@ strlist_exec(struct strlist *l)
  	if (noexec)
  		return 0;
  
@@ -78,7 +78,7 @@ index d3f4be18..73be4652 100644
  }
  
 diff --git a/cc/ccom/params.c b/cc/ccom/params.c
-index 9754374b..8f0a3d86 100644
+index 3a53dcd5..8222b9f3 100644
 --- a/cc/ccom/params.c
 +++ b/cc/ccom/params.c
 @@ -493,6 +493,35 @@ if (pdebug) printf("pr_hasell: dsym %d\n", dsym);
@@ -118,19 +118,21 @@ index 9754374b..8f0a3d86 100644
   * Extract the important parts of arguments and put away them for 
   * prototype checking.
 diff --git a/cc/ccom/pass1.h b/cc/ccom/pass1.h
-index bf0b8df7..1f899d4d 100644
+index fc4e2835..baf18f0d 100644
 --- a/cc/ccom/pass1.h
 +++ b/cc/ccom/pass1.h
-@@ -491,6 +491,7 @@ int pr_ckproto(int usym, int udef, int old);
+@@ -491,6 +491,9 @@ int pr_ckproto(int usym, int udef, int old);
  void pr_callchk(struct symtab *sp, P1ND *f, P1ND *a);
  void pr_oldstyle(struct symtab **as, int nparams);
  int pr_hasell(int);
 +int pr_nnamed(int, int *);
- struct tdef *intdef(struct tdef *, TWORD);
- struct tdef *intdefq(TWORD);
++struct tdef *intdef(struct tdef *, TWORD);
++struct tdef *intdefq(TWORD);
  void incref(struct tdef *d, struct tdef *s);
+ struct tdef *mkqtyp(TWORD t);
+ struct tdef *mkstyp(TWORD t, struct tdef *);
 diff --git a/cc/ccom/pftn.c b/cc/ccom/pftn.c
-index f5cbfc7b..da500e4b 100644
+index af41d0e9..1b0b7f21 100644
 --- a/cc/ccom/pftn.c
 +++ b/cc/ccom/pftn.c
 @@ -1236,7 +1236,8 @@ instring(struct symtab *sp)
@@ -194,7 +196,7 @@ index 01951421..3bc61685 100644
  			voct(*(unsigned char *)new++);
  		} else {
 diff --git a/cc/ccom/trees.c b/cc/ccom/trees.c
-index 019d9af7..45cfc5af 100644
+index 468e3443..97410045 100644
 --- a/cc/ccom/trees.c
 +++ b/cc/ccom/trees.c
 @@ -317,6 +317,11 @@ buildtree(int o, P1ND *l, P1ND *r)
@@ -210,10 +212,10 @@ index 019d9af7..45cfc5af 100644
  			return(l);
  		case EQ:
 diff --git a/cc/cpp/cpp.c b/cc/cpp/cpp.c
-index 61d999d5..d13cfc88 100644
+index ea741379..1ab0b8f1 100644
 --- a/cc/cpp/cpp.c
 +++ b/cc/cpp/cpp.c
-@@ -2661,6 +2661,12 @@ ndef(char *name, int num)
+@@ -2716,6 +2716,12 @@ ndef(char *name, int num)
  #if WCHAR_SIZE != 4
  #error WCHAR_TYPE vs. WCHAR_SIZE mismatch
  #endif
@@ -226,20 +228,6 @@ index 61d999d5..d13cfc88 100644
  #else
  #error WCHAR_TYPE not defined or invalid
  #endif
-diff --git a/cc/cpp/token.c b/cc/cpp/token.c
-index 1dcf52b3..a52d7139 100644
---- a/cc/cpp/token.c
-+++ b/cc/cpp/token.c
-@@ -1457,7 +1457,8 @@ ppdir(char *s)
- 	for (i = 0; i < NPPD; i++)
- 		if (strcmp(bp, ppd[i].name) == 0)
- 			break;
--	if (i == NPPD || !F_ISWSNL(ch))
-+	/* The name ends at any non-identifier character: #include<x>. */
-+	if (i == NPPD)
- 		goto bad;
- 
- 	*s = ch;
 diff --git a/common/softfloat.c b/common/softfloat.c
 index 66779b78..ac2949bf 100644
 --- a/common/softfloat.c
@@ -323,10 +311,10 @@ index 7544dfdf..2cfa708e 100644
  	| c8051-* | clipper-* | craynv-* | cydra-* \
  	| d10v-* | d30v-* | dlx-* \
 diff --git a/configure b/configure
-index b7737de8..38730737 100755
+index 3a4978c6..0e1c6107 100755
 --- a/configure
 +++ b/configure
-@@ -3006,6 +3006,7 @@ case "$target_os" in
+@@ -3007,6 +3007,7 @@ case "$target_os" in
  	case "$target_cpu" in
  	    aarch64) targmach=aarch64 ;;
  	    arm*) targmach=arm ;;
@@ -334,7 +322,7 @@ index b7737de8..38730737 100755
  	    i?86) targmach=i386 ;;
  	    m68k) targmach=m68k endian=big target_alias=m68k-linux-gnu ;;
  	    mips64el) targmach=mips64 ;;
-@@ -3564,7 +3565,7 @@ fi
+@@ -3565,7 +3566,7 @@ fi
  
  case $wchar_type in
  USHORT) wchar_size=2 ;;
@@ -344,7 +332,7 @@ index b7737de8..38730737 100755
  esac
  
 diff --git a/configure.ac b/configure.ac
-index 52ca413d..a3d22a3e 100644
+index 137f22ec..aa5de3bf 100644
 --- a/configure.ac
 +++ b/configure.ac
 @@ -115,6 +115,7 @@ case "$target_os" in
