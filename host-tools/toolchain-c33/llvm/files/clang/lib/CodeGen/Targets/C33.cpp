@@ -20,6 +20,13 @@
 // - A result larger than 8 bytes, or of a record without a scalar mode, is
 //   returned through a hidden pointer, the first argument.
 //
+// In the C33 Linux ELF ABI (c33mmu), also:
+//
+// - An integer vector of 1, 2, 4 or 8 bytes travels as the integer of that
+//   size. An 8-byte one is aligned to a register pair: %r6:%r7 or %r8:%r9,
+//   and otherwise the stack. Other vectors have BLKmode.
+// - A complex value of any size travels as described above.
+//
 //===----------------------------------------------------------------------===//
 
 #include "ABIInfoImpl.h"
@@ -37,19 +44,37 @@ public:
   void computeInfo(CGFunctionInfo &FI) const override {
     if (!getCXXABI().classifyReturnType(FI))
       FI.getReturnInfo() = classifyReturnType(FI.getReturnType());
-    for (auto &I : FI.arguments())
+    // The next argument register, for the vectors that skip one.
+    unsigned Slot = FI.getReturnInfo().isIndirect();
+    for (auto &I : FI.arguments()) {
       I.info = classifyArgumentType(I.type);
+      if (!isMMU())
+        continue;
+      QualType Ty = I.type;
+      bool Pair = Ty->isVectorType() && getContext().getTypeSize(Ty) == 64;
+      if (Pair && I.info.isDirect() && Slot < 4 && Slot % 2) {
+        I.info = ABIArgInfo::getDirect(I.info.getCoerceToType(), 0,
+                                       llvm::Type::getInt32Ty(getVMContext()));
+        ++Slot;
+      }
+      Slot += slotsFor(Ty, I.info, Slot);
+    }
   }
 
   RValue EmitVAArg(CodeGenFunction &CGF, Address VAListAddr, QualType Ty,
                    AggValueSlot Slot) const override;
 
 private:
+  bool isMMU() const { return getTarget().getTriple().isC33MMU(); }
+  // The argument registers an argument uses, starting with register SLOT.
+  unsigned slotsFor(QualType Ty, const ABIArgInfo &Info, unsigned Slot) const;
   ABIArgInfo classifyArgumentType(QualType Ty) const;
   ABIArgInfo classifyReturnType(QualType Ty) const;
   // The LLVM type a record with a scalar mode travels as, or null if GCC
   // gives the record BLKmode.
   llvm::Type *scalarModeType(QualType Ty) const;
+  // The same for a vector.
+  llvm::Type *vectorModeType(QualType Ty) const;
 };
 
 } // namespace
@@ -70,8 +95,44 @@ llvm::Type *C33ABIInfo::scalarModeType(QualType Ty) const {
   return llvm::IntegerType::get(getVMContext(), Size);
 }
 
+llvm::Type *C33ABIInfo::vectorModeType(QualType Ty) const {
+  uint64_t Size = getContext().getTypeSize(Ty);
+  if (Ty->castAs<VectorType>()->getElementType()->isFloatingType() ||
+      Size > 64 || !llvm::isPowerOf2_64(Size))
+    return nullptr;
+  return llvm::IntegerType::get(getVMContext(), Size);
+}
+
+unsigned C33ABIInfo::slotsFor(QualType Ty, const ABIArgInfo &Info,
+                              unsigned Slot) const {
+  if (Info.isIgnore() || (Info.isIndirect() && Info.getIndirectByVal()))
+    return 0;
+  if (Info.isIndirect())
+    return 1;
+  // The coerced type is null when it is the type of the argument.
+  llvm::Type *T = Info.getCoerceToType();
+  bool IsDouble = T ? T->isDoubleTy()
+                    : Ty->isRealFloatingType() &&
+                          getContext().getTypeSize(Ty) == 64;
+  // A double that would start in %r9 is on the stack, and %r9 stays free.
+  if (IsDouble && Slot >= 3)
+    return 0;
+  return llvm::divideCeil(getContext().getTypeSize(Ty), 32);
+}
+
 ABIArgInfo C33ABIInfo::classifyArgumentType(QualType Ty) const {
   Ty = useFirstFieldIfTransparentUnion(Ty);
+
+  if (isMMU() && Ty->isAnyComplexType())
+    return ABIArgInfo::getDirect(llvm::IntegerType::get(
+        getVMContext(), getContext().getTypeSize(Ty)));
+  if (isMMU() && Ty->isVectorType()) {
+    if (llvm::Type *T = vectorModeType(Ty))
+      return ABIArgInfo::getDirect(T);
+    return ABIArgInfo::getIndirect(CharUnits::fromQuantity(4),
+                                   getDataLayout().getAllocaAddrSpace(),
+                                   /*ByVal=*/true);
+  }
 
   if (isAggregateTypeForABI(Ty)) {
     if (CGCXXABI::RecordArgABI RAA = getRecordArgABI(Ty, getCXXABI()))
@@ -107,6 +168,13 @@ ABIArgInfo C33ABIInfo::classifyReturnType(QualType Ty) const {
     return ABIArgInfo::getIgnore();
 
   uint64_t Size = getContext().getTypeSize(Ty);
+  if (isMMU() && Ty->isAnyComplexType() && Size <= 64)
+    return ABIArgInfo::getDirect(llvm::IntegerType::get(getVMContext(), Size));
+  if (isMMU() && Ty->isVectorType()) {
+    if (llvm::Type *T = vectorModeType(Ty))
+      return ABIArgInfo::getDirect(T);
+    return getNaturalAlignIndirect(Ty, getDataLayout().getAllocaAddrSpace());
+  }
   if (isAggregateTypeForABI(Ty)) {
     if (isEmptyRecord(getContext(), Ty, true))
       return ABIArgInfo::getIgnore();

@@ -21,3 +21,5 @@ def RetCC_C33 : CallingConv<[
 
 // %r0-%r3 are preserved.
 def CSR_C33 : CalleeSavedRegs<(add R0, R1, R2, R3)>;
+// C33 Linux ELF: so is %r15, by a function in the same module as the caller.
+def CSR_C33_DP : CalleeSavedRegs<(add R0, R1, R2, R3, R15)>;

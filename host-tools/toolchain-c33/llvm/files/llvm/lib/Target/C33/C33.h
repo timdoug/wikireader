@@ -19,10 +19,12 @@ class PassRegistry;
 
 FunctionPass *createC33ISelDag(C33TargetMachine &TM, CodeGenOptLevel OptLevel);
 FunctionPass *createC33DelaySlotFillerPass();
+FunctionPass *createC33SplitNarrowRegsPass();
 
 void initializeC33AsmPrinterPass(PassRegistry &);
 void initializeC33DAGToDAGISelLegacyPass(PassRegistry &);
 void initializeC33DelaySlotFillerPass(PassRegistry &);
+void initializeC33SplitNarrowRegsPass(PassRegistry &);
 } // namespace llvm
 
 #endif // LLVM_LIB_TARGET_C33_C33_H

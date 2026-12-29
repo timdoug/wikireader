@@ -1841,6 +1841,19 @@ Where clang and lld differ from GCC and binutils here, and the change for each:
   (`-Watomic-alignment`); `atomic-test` is written to make those calls and
   is built without the warning.
 
+`llvm-toolchain.sh` alone also makes the LLVM toolchain for the C33 Linux
+ELF ABI on the extended core, with compilers named
+`c33mmu-linux-musl-clang` and `-clang++`:
+
+```sh
+C33_LINUX_TARGET=c33mmu-linux-musl WR_LLVM_WORK=$HOME/wr-linux/llvm-mmu \
+    linux/llvm-toolchain.sh
+```
+
+Without `WR_LLVM_WORK` it is installed beside the FDPIC target, in
+`~/wr-linux/llvm/install`, and shares the LLVM build with it. A run removes
+the sysroot of the selected target only.
+
 ## LTP POSIX tests
 
 `make -C linux ltp-test` runs thirteen smoke cases. `make -C linux

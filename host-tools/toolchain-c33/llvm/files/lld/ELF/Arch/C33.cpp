@@ -27,6 +27,14 @@
 // callee's descriptor from .got.plt; until ld.so binds it, the descriptor
 // points at the entry's lazy stub.  The formats are bfd/elf32-c33.c's.
 //
+// C33 Linux ELF, for the extended core with an MMU: ordinary modules, loaded
+// whole. A function computes __dp itself, the start of the first writable
+// segment, and reaches any symbol of the module at a 32-bit offset from
+// there (DPH/DPM/DPL) and the writable data at a 26-bit one (DH/DL). A
+// function pointer is an entry address, a .got.plt slot one word with an
+// R_C33_JMP_SLOT, and a word in data a symbolic or relative relocation. A
+// call with one ext word to a target more than 2 MB away goes through a thunk.
+//
 //===----------------------------------------------------------------------===//
 
 #include "InputFiles.h"
@@ -91,10 +99,17 @@ public:
                 uint64_t pltEntryAddr) const override;
   RelExpr getRelExpr(RelType type, const Symbol &s,
                      const uint8_t *loc) const override;
+  RelType getDynRel(RelType type) const override;
   void relocate(uint8_t *loc, const Relocation &rel,
                 uint64_t val) const override;
+  bool needsThunk(RelExpr expr, RelType type, const InputFile *file,
+                  uint64_t branchAddr, const Symbol &s,
+                  int64_t a) const override;
+  bool inBranchRange(RelType type, uint64_t src, uint64_t dst) const override;
+  uint32_t getThunkSectionSpacing() const override;
 
 private:
+  void finalizeTlsWord(InputSectionBase &sec, Relocation &r);
   uint64_t dataPointer(uint8_t *loc, const Relocation &rel) const;
   Defined *defineHidden(StringRef name, SectionBase *sec, uint64_t value);
   void ownWord(InputSectionBase &sec, uint64_t offset, Symbol &sym,
@@ -153,7 +168,17 @@ Defined *C33::defineHidden(StringRef name, SectionBase *sec, uint64_t value) {
 void C33::initTargetSpecificSections() {
   // A relocatable link (-r) leaves the module's load-time words to the
   // final link.
-  if (!ctx.arg.c33Fdpic || ctx.arg.relocatable)
+  if (ctx.arg.relocatable)
+    return;
+  if (ctx.arg.c33Linux) {
+    // Writer moves it to the start of the data segment. A module without
+    // one still has offsets from it.
+    Symbol *dp = ctx.symtab->find("__dp");
+    if (!dp || !dp->isDefined())
+      defineHidden("__dp", ctx.out.elfHeader.get(), 0);
+    return;
+  }
+  if (!ctx.arg.c33Fdpic)
     return;
   if (ctx.arg.pie) {
     Err(ctx) << "C33 FDPIC: an executable loads anywhere as it is; drop -pie";
@@ -189,6 +214,33 @@ void C33::scanSectionImpl(InputSectionBase &sec, Relocs<RelTy> rels,
         rs.maybeReportUndefined(cast<Undefined>(sym), offset))
       continue;
     int64_t addend = rs.getAddend<ELFT>(rel, type);
+    if (ctx.arg.c33Linux) {
+      switch (type) {
+      case R_C33_32:
+      case R_C33_H:
+      case R_C33_M:
+      case R_C33_L:
+      case R_C33_AH:
+      case R_C33_AL:
+        rs.process(R_ABS, type, offset, sym, addend);
+        continue;
+      case R_C33_RM:
+      case R_C33_RL: {
+        // The one-ext forms get separate types, for needsThunk.
+        ArrayRef<uint8_t> buf = sec.content();
+        auto ext = [&](uint64_t off) {
+          return off + 2 <= buf.size() &&
+                 (read16le(buf.data() + off) & 0xe000) == 0xc000;
+        };
+        uint64_t first = type == R_C33_RM ? offset : offset - 2;
+        if (first <= offset && ext(first) && !(first >= 2 && ext(first - 2)))
+          type = type == R_C33_RM ? R_C33_S_RM : R_C33_S_RL;
+        break;
+      }
+      default:
+        break;
+      }
+    }
     switch (type) {
     case R_C33_NONE:
       continue;
@@ -211,6 +263,9 @@ void C33::scanSectionImpl(InputSectionBase &sec, Relocs<RelTy> rels,
       continue;
     case R_C33_DH:
     case R_C33_DL:
+    case R_C33_DPH:
+    case R_C33_DPM:
+    case R_C33_DPL:
     case R_C33_DPREL32:
       if (sym.isPreemptible) {
         auto diag = Err(ctx);
@@ -234,7 +289,7 @@ void C33::scanSectionImpl(InputSectionBase &sec, Relocs<RelTy> rels,
 }
 
 void C33::scanSection(InputSectionBase &sec, unsigned shard) {
-  if (ctx.arg.c33Fdpic)
+  if (ctx.arg.c33Fdpic || ctx.arg.c33Linux)
     elf::scanSection1<C33, ELF32LE>(*this, sec, shard);
   else
     TargetInfo::scanSection(sec, shard);
@@ -253,10 +308,85 @@ void C33::ownWord(InputSectionBase &sec, uint64_t offset, Symbol &sym,
                                      type, R_ABS);
 }
 
+// Report a word the loader fills in a read-only section.
+static bool isReadOnly(Ctx &ctx, InputSectionBase &sec, uint64_t offset) {
+  if (sec.flags & SHF_WRITE)
+    return false;
+  Err(ctx) << sec.getObjMsg(offset)
+           << ": a word the loader fills in a read-only section";
+  return true;
+}
+
+// The dynamic relocation for a word in a writable section. FDPIC modules use
+// finalizeRelocScan() instead.
+RelType C33::getDynRel(RelType type) const {
+  return ctx.arg.c33Linux && type == R_C33_32 ? type : R_C33_NONE;
+}
+
+// Decide a TLS word: a link-time offset or module index, or a dynamic
+// relocation.
+void C33::finalizeTlsWord(InputSectionBase &sec, Relocation &r) {
+  Symbol &sym = *r.sym;
+  bool preemptible = sym.isPreemptible;
+  RelocationBaseSection &relaDyn = *ctx.in.relaDyn;
+  switch (r.type) {
+  case R_C33_TLS_LE32:
+    if (ctx.arg.shared)
+      Err(ctx) << sec.getObjMsg(r.offset)
+               << ": local-exec TLS in a shared library";
+    r.expr = R_TPREL;
+    return;
+  case R_C33_TLS_TPREL32:
+    if (!ctx.arg.shared && !preemptible) {
+      r.expr = R_TPREL;
+      return;
+    }
+    if (ctx.arg.c33Linux && ctx.arg.shared)
+      ctx.hasTlsIe.store(true, std::memory_order_relaxed);
+    if (!isReadOnly(ctx, sec, r.offset))
+      relaDyn.addAddendOnlyRelocIfNonPreemptible(R_C33_TLS_TPREL32, sec,
+                                                 r.offset, sym, r.type);
+    r.expr = R_ADDEND;
+    return;
+  case R_C33_TLS_DTPREL32:
+    if (!preemptible) {
+      r.expr = R_DTPREL;
+      return;
+    }
+    if (!isReadOnly(ctx, sec, r.offset))
+      relaDyn.addSymbolReloc(R_C33_TLS_DTPREL32, sec, r.offset, sym, r.addend);
+    r.expr = R_ADDEND;
+    return;
+  case R_C33_TLS_DTPMOD32:
+    // The TLS block of an executable is module 1.
+    if (!ctx.arg.shared && !preemptible)
+      return;
+    if (!isReadOnly(ctx, sec, r.offset)) {
+      if (preemptible)
+        relaDyn.addSymbolReloc(R_C33_TLS_DTPMOD32, sec, r.offset, sym);
+      else
+        relaDyn.addReloc({R_C33_TLS_DTPMOD32, &sec, r.offset});
+    }
+    r.expr = R_ADDEND;
+    return;
+  default:
+    return;
+  }
+}
+
 // Decide each load-time word: plain, an address of this module, or a
 // dynamic relocation against a symbol of another; and give each of this
 // module's functions whose address is taken a descriptor.
 void C33::finalizeRelocScan() {
+  if (ctx.arg.c33Linux && !ctx.arg.relocatable) {
+    for (ELFFileBase *file : ctx.objectFiles)
+      for (InputSectionBase *sec : file->getSections())
+        if (sec && sec->kind() == SectionBase::Regular && sec->isLive() &&
+            (sec->flags & SHF_ALLOC))
+          for (Relocation &r : sec->relocs())
+            finalizeTlsWord(*sec, r);
+    return;
+  }
   if (!funcDescs)
     return;
   bool dynamic = ctx.hasDynsym;
@@ -274,58 +404,13 @@ void C33::finalizeRelocScan() {
             r.type != R_C33_TLS_DTPMOD32 && r.type != R_C33_TLS_DTPREL32 &&
             r.type != R_C33_TLS_TPREL32 && r.type != R_C33_TLS_LE32)
           continue;
+        if (r.type != R_C33_32 && r.type != R_C33_FUNCDESC) {
+          finalizeTlsWord(*sec, r);
+          continue;
+        }
         Symbol &sym = *r.sym;
         bool preemptible = sym.isPreemptible;
-        auto readOnly = [&] {
-          if (sec->flags & SHF_WRITE)
-            return false;
-          Err(ctx) << sec->getObjMsg(r.offset)
-                   << ": a word the loader fills in a read-only section";
-          return true;
-        };
-
-        switch (r.type) {
-        case R_C33_TLS_LE32:
-          if (ctx.arg.shared)
-            Err(ctx) << sec->getObjMsg(r.offset)
-                     << ": local-exec TLS in a shared library";
-          r.expr = R_TPREL;
-          continue;
-        case R_C33_TLS_TPREL32:
-          if (!ctx.arg.shared && !preemptible) {
-            r.expr = R_TPREL;
-            continue;
-          }
-          if (!readOnly())
-            relaDyn.addAddendOnlyRelocIfNonPreemptible(R_C33_TLS_TPREL32, *sec,
-                                                       r.offset, sym, r.type);
-          r.expr = R_ADDEND;
-          continue;
-        case R_C33_TLS_DTPREL32:
-          if (!preemptible) {
-            r.expr = R_DTPREL;
-            continue;
-          }
-          if (!readOnly())
-            relaDyn.addSymbolReloc(R_C33_TLS_DTPREL32, *sec, r.offset, sym,
-                                   r.addend);
-          r.expr = R_ADDEND;
-          continue;
-        case R_C33_TLS_DTPMOD32:
-          // An executable's own TLS block is module 1.
-          if (!ctx.arg.shared && !preemptible)
-            continue;
-          if (!readOnly()) {
-            if (preemptible)
-              relaDyn.addSymbolReloc(R_C33_TLS_DTPMOD32, *sec, r.offset, sym);
-            else
-              relaDyn.addReloc({R_C33_TLS_DTPMOD32, sec, r.offset});
-          }
-          r.expr = R_ADDEND;
-          continue;
-        default:
-          break;
-        }
+        auto readOnly = [&] { return isReadOnly(ctx, *sec, r.offset); };
 
         // R_C33_32 and R_C33_FUNCDESC.
         if (sym.isUndefined() && !preemptible)
@@ -399,7 +484,12 @@ int64_t C33::getImplicitAddend(const uint8_t *buf, RelType type) const {
 
 // Until ld.so binds it, a .plt slot points at its entry's lazy stub, and
 // its %r15 word is filled in by ld.so.
+// In C33 Linux ELF the one word holds the address of the head of .plt.
 void C33::writeGotPlt(uint8_t *buf, const Symbol &s) const {
+  if (ctx.arg.c33Linux) {
+    write32le(buf, ctx.in.plt->getVA());
+    return;
+  }
   write32le(buf, s.getPltVA(ctx) + 16);
   write32le(buf + 4, 0);
 }
@@ -411,7 +501,28 @@ void C33::writeGotPlt(uint8_t *buf, const Symbol &s) const {
 //	ld.w	%r14,[%r15]
 //	xld.w	%r15,[%r15+4]
 //	jp	%r14
+//
+// In C33 Linux ELF, with the address of a slot in %r15: the offset from
+// .got.plt in %r15, and a jump to the resolver, whose address is the third
+// word of .got.plt.
+//
+//	jp.d	.+8
+//	ld.w	%r14,%pc
+//	.long	.got.plt-.
+//	ld.w	%r13,[%r14]
+//	add	%r13,%r14
+//	sub	%r15,%r13
+//	xld.w	%r14,[%r13+8]
+//	jp	%r14
 void C33::writePltHeader(uint8_t *buf) const {
+  if (ctx.arg.c33Linux) {
+    static const uint16_t code[] = {0x1f04, 0xa4fe, 0,      0,      0x30ed,
+                                    0x22ed, 0x26df, 0xc008, 0x30de, 0x068e};
+    for (auto [i, w] : enumerate(code))
+      write16le(buf + 2 * i, w);
+    write32le(buf + 4, ctx.in.gotPlt->getVA() - (ctx.in.plt->getVA() + 4));
+    return;
+  }
   write16le(buf, 0x30fe);
   write16le(buf + 2, 0xc004);
   write16le(buf + 4, 0x30ff);
@@ -432,8 +543,26 @@ void C33::writePltHeader(uint8_t *buf) const {
 //	ld.w	%r15,[%r15]
 //	jp	%r14
 //	nop
+//
+// In C33 Linux ELF the slot is reached from %pc:
+//
+//	jp.d	.+8
+//	ld.w	%r14,%pc
+//	.long	slot-.
+//	ld.w	%r15,[%r14]
+//	add	%r15,%r14
+//	ld.w	%r14,[%r15]
+//	jp	%r14
 void C33::writePlt(uint8_t *buf, const Symbol &sym,
                    uint64_t pltEntryAddr) const {
+  if (ctx.arg.c33Linux) {
+    static const uint16_t code[] = {0x1f04, 0xa4fe, 0,      0,
+                                    0x30ef, 0x22ef, 0x30fe, 0x068e};
+    for (auto [i, w] : enumerate(code))
+      write16le(buf + 2 * i, w);
+    write32le(buf + 4, sym.getGotPltVA(ctx) - (pltEntryAddr + 4));
+    return;
+  }
   uint32_t doff = sym.getGotPltVA(ctx) - dpAddress(ctx);
   write16le(buf, 0xc000 | ((doff >> 13) & 0x1fff));
   write16le(buf + 2, 0xc000 | (doff & 0x1fff));
@@ -471,6 +600,45 @@ C33::C33(Ctx &ctx) : TargetInfo(ctx) {
   pltHeaderSize = 8;
   pltEntrySize = 28;
   ipltEntrySize = 28;
+  if (ctx.arg.c33Linux) {
+    defaultImageBase = 0x10000;
+    pltRel = R_C33_JMP_SLOT;
+    gotEntrySize = 4;
+    gotPltHeaderEntriesNum = 3;
+    pltHeaderSize = 20;
+    pltEntrySize = 16;
+    ipltEntrySize = 16;
+    needsThunks = true;
+  }
+}
+
+// The one-ext form of a branch, jump or call reaches 2 MB either way from
+// the final word. Both relocations are measured from there, so that
+// they agree.
+static uint64_t finalWord(RelType type, uint64_t addr) {
+  return type == R_C33_S_RM ? addr + 2 : addr;
+}
+
+bool C33::inBranchRange(RelType type, uint64_t src, uint64_t dst) const {
+  if (type != R_C33_S_RM && type != R_C33_S_RL)
+    return true;
+  return isInt<22>(SignExtend64<32>(dst - finalWord(type, src)));
+}
+
+bool C33::needsThunk(RelExpr expr, RelType type, const InputFile *file,
+                     uint64_t branchAddr, const Symbol &s, int64_t a) const {
+  if (type != R_C33_S_RM && type != R_C33_S_RL)
+    return false;
+  if (s.isUndefined() && !s.isInPlt(ctx))
+    return false;
+  uint64_t dst = expr == R_PLT_PC ? s.getPltVA(ctx) : s.getVA(ctx, a);
+  return !inBranchRange(type, branchAddr, dst);
+}
+
+// Thunks this far apart are in reach of every branch between them, with
+// room for the thunks themselves.
+uint32_t C33::getThunkSectionSpacing() const {
+  return ctx.arg.c33Linux ? 0x200000 - 0x10000 : 0;
 }
 
 static uint32_t getEFlags(InputFile *f) {
@@ -606,6 +774,24 @@ void C33::relocate(uint8_t *loc, const Relocation &rel, uint64_t val) const {
     if (!isExtWord(loc - 2))
       checkUInt(ctx, loc, off, 13, rel);
     orInto(off & 0x1fff);
+    break;
+  }
+  // A 32-bit offset, modulo 2^32: text and read-only data are below __dp.
+  case R_C33_DPH:
+    orInto((uint32_t(val - dataPointer(loc, rel)) >> 19) & 0x1fff);
+    break;
+  case R_C33_DPM: {
+    uint32_t off = val - dataPointer(loc, rel);
+    if (!isExtWord(loc - 2))
+      checkUInt(ctx, loc, off, 19, rel);
+    orInto((off >> 6) & 0x1fff);
+    break;
+  }
+  case R_C33_DPL: {
+    uint32_t off = val - dataPointer(loc, rel);
+    if (!isExtWord(loc - 2))
+      checkUInt(ctx, loc, off, 6, rel);
+    orInto((off & 0x3f) << 4);
     break;
   }
   case R_C33_DPREL32:

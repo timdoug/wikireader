@@ -24,6 +24,33 @@ public:
   // CodeGenPrepare then makes branches of selects before isel, so that
   // selects on one condition share a branch.
   bool isSelectSupported(SelectSupportKind) const override { return false; }
+  // On the extended core a binary64 or binary32 value is passed and returned
+  // in the general registers, word by word.
+  MVT getRegisterTypeForCallingConv(LLVMContext &Ctx, CallingConv::ID CC,
+                                    EVT VT) const override;
+  unsigned getNumRegistersForCallingConv(LLVMContext &Ctx, CallingConv::ID CC,
+                                         EVT VT) const override;
+  unsigned getVectorTypeBreakdownForCallingConv(
+      LLVMContext &Ctx, CallingConv::ID CC, EVT VT, EVT &IntermediateVT,
+      unsigned &NumIntermediates, MVT &RegisterVT) const override;
+  void ReplaceNodeResults(SDNode *N, SmallVectorImpl<SDValue> &Results,
+                          SelectionDAG &DAG) const override;
+  SDValue PerformDAGCombine(SDNode *N, DAGCombinerInfo &DCI) const override;
+  bool splitValueIntoRegisterParts(
+      SelectionDAG &DAG, const SDLoc &DL, SDValue Val, SDValue *Parts,
+      unsigned NumParts, MVT PartVT,
+      std::optional<CallingConv::ID> CC) const override;
+  SDValue
+  joinRegisterPartsIntoValue(SelectionDAG &DAG, const SDLoc &DL,
+                             const SDValue *Parts, unsigned NumParts,
+                             MVT PartVT, EVT ValueVT,
+                             std::optional<CallingConv::ID> CC) const override;
+  bool isFPImmLegal(const APFloat &Imm, EVT VT,
+                    bool ForCodeSize) const override;
+  bool isCheapToSpeculateCttz(Type *Ty) const override;
+  bool isCheapToSpeculateCtlz(Type *Ty) const override;
+  bool shouldInsertFencesForAtomic(const Instruction *I) const override;
+  void finalizeLowering(MachineFunction &MF) const override;
   // A compare gives an i32, and a vector compare, which legalization splits
   // into scalars, a vector of them.
   EVT getSetCCResultType(const DataLayout &DL, LLVMContext &Ctx,
@@ -86,6 +113,9 @@ private:
 
   SDValue lowerAddress(SDValue Op, SelectionDAG &DAG) const;
   SDValue lowerFDPICAddress(SDValue Op, SelectionDAG &DAG) const;
+  SDValue lowerELFAddress(SDValue Op, SelectionDAG &DAG) const;
+  SDValue lowerBITCAST(SDValue Op, SelectionDAG &DAG) const;
+  SDValue lowerFPSignOp(SDValue Op, SelectionDAG &DAG) const;
   SDValue lowerGlobalTLSAddress(SDValue Op, SelectionDAG &DAG) const;
   SDValue getThreadPointer(SelectionDAG &DAG, const SDLoc &DL) const;
   SDValue getFDPICValue(SelectionDAG &DAG, const SDLoc &DL) const;

@@ -49,6 +49,26 @@ def C33brcc     : SDNode<"C33ISD::BR_CC", SDT_C33BrCC,
                          [SDNPHasChain, SDNPInGlue]>;
 def C33selectcc : SDNode<"C33ISD::SELECT_CC", SDT_C33SelectCC,
                          [SDNPInGlue]>;
+// The same flags from two binary32 or binary64 values: an unordered pair sets
+// them for ne, ugt, uge, ult and ule.
+def SDT_C33FCmp : SDTypeProfile<0, 2, [SDTCisSameAs<0, 1>, SDTCisFP<0>]>;
+def C33fcmp     : SDNode<"C33ISD::FCMP", SDT_C33FCmp, [SDNPOutGlue]>;
+// A binary64 value from two words, low first, and back.
+def C33buildf64 : SDNode<"C33ISD::BUILD_F64",
+                         SDTypeProfile<1, 2, [SDTCisVT<0, f64>, SDTCisVT<1, i32>,
+                                              SDTCisVT<2, i32>]>>;
+def C33splitf64 : SDNode<"C33ISD::SPLIT_F64",
+                         SDTypeProfile<2, 1, [SDTCisVT<0, i32>, SDTCisVT<1, i32>,
+                                              SDTCisVT<2, f64>]>>;
+def C33fence    : SDNode<"C33ISD::FENCE", SDTNone, [SDNPHasChain]>;
+// %tp, and the address of __dp.
+def C33threadptr : SDNode<"C33ISD::THREAD_POINTER",
+                          SDTypeProfile<1, 0, [SDTCisVT<0, i32>]>>;
+// C33 Linux ELF: any address in the module, the data pointer plus the
+// 32-bit offset of the symbol from __dp.
+def C33dpfar    : SDNode<"C33ISD::DPFAR",
+                         SDTypeProfile<1, 2, [SDTCisVT<0, i32>, SDTCisVT<1, i32>,
+                                              SDTCisVT<2, i32>]>>;
 // An absolute symbol address.
 def C33wrapper  : SDNode<"C33ISD::WRAPPER", SDT_C33Wrapper>;
 // FDPIC: the word of a .data pool, at its offset from the data pointer, that
@@ -87,6 +107,18 @@ def simm6   : C33ImmLeaf<"SImm6", [{ return isInt<6>(Imm); }]> {
   let EncoderMethod = "getImmOpValue";
 }
 def uimm6   : C33ImmLeaf<"UImm6", [{ return isUInt<6>(Imm); }]>;
+// The imm6 of add and sub: also dpoff_l(sym).
+def AddImmAsmOperand : AsmOperandClass {
+  let Name = "AddImm";
+  let RenderMethod = "addExprOperands";
+  let DiagnosticType = "InvalidUImm6";
+}
+def addimm  : Operand<i32>, ImmLeaf<i32, [{ return isUInt<6>(Imm); }]> {
+  let ParserMatchClass = AddImmAsmOperand;
+  let EncoderMethod = "getAddImmOpValue";
+  let DecoderMethod = "decodeUImm6";
+  let PrintMethod = "printImm";
+}
 def uimm4   : C33ImmLeaf<"UImm4", [{ return isUInt<4>(Imm); }]>;
 def uimm3   : C33ImmLeaf<"UImm3", [{ return isUInt<3>(Imm); }]>;
 def uimm2   : C33ImmLeaf<"UImm2", [{ return isUInt<2>(Imm); }]>;
@@ -205,8 +237,8 @@ let Constraints = "$src = $rd" in {
 }
 
 let isCommutable = 1 in
-defm ADD : ALU<"add", 0x22, 0b011000, add, uimm6>;
-defm SUB : ALU<"sub", 0x26, 0b011001, sub, uimm6>;
+defm ADD : ALU<"add", 0x22, 0b011000, add, addimm>;
+defm SUB : ALU<"sub", 0x26, 0b011001, sub, addimm>;
 let isCommutable = 1 in {
 defm AND : ALU<"and", 0x32, 0b011100, and, simm6>;
 defm OR  : ALU<"or",  0x36, 0b011101, or,  simm6>;
@@ -525,6 +557,163 @@ let hasSideEffects = 0 in
 def EXT : FExt<(ins extimm:$imm), "ext\t$imm">;
 
 //===----------------------------------------------------------------------===//
+// The extended core (kv260/MMU.md). An ext word before any of these is
+// undefined.
+//===----------------------------------------------------------------------===//
+
+let Constraints = "$src = $rd", hasSideEffects = 0 in {
+// The bytes of a word at an unaligned address: rd and the word
+// of the odd register shifted together.
+foreach N = [1, 2, 3] in
+def ALIGN#N : FXRR<!cond(!eq(N, 1) : 0x04, !eq(N, 2) : 0x06, true : 0x07),
+                   (outs GPR:$rd), (ins GPR:$src, GPROdd:$rs),
+                   "align"#N#"\t$rd, $rs"> {
+  let Inst{7-5} = rs{3-1};
+  let Inst{4} = 1;
+}
+
+// Unsigned division: the quotient in rd, the remainder in %alr. Division by
+// zero gives 0 and rd.
+let Defs = [ALR] in
+def DIVREMUW : FXRR3<0x07, 0, (outs GPR:$rd), (ins GPR:$src, GPR12or14:$rs),
+                     "divremu.w\t$rd, $rs">;
+def BLEND565 : FXRR2<0x03, 0b100, (outs GPR:$rd), (ins GPR:$src, GPR8or9:$rs),
+                     "blend565\t$rd, $rs">;
+def ADDSATB  : FXRR3<0x03, 1, (outs GPR:$rd), (ins GPR:$src, GPR13or15:$rs),
+                     "addsat.b\t$rd, $rs">;
+def PACK565  : FXRR2<0x01, 0b101, (outs GPR:$rd), (ins GPR:$src, GPR10or11:$rs),
+                     "pack565\t$rd, $rs">;
+def CRC32W   : FXRR2<0x01, 0b111, (outs GPR:$rd), (ins GPR:$src, GPR14or15:$rs),
+                     "crc32.w\t$rd, $rs">;
+def CLZW : FXR<0x02e, (outs GPR:$r), (ins GPR:$src), "clz.w\t$r",
+               [(set GPR:$r, (ctlz GPR:$src))]> {
+  let Constraints = "$src = $r";
+}
+def CTZW : FXR<0x02f, (outs GPR:$r), (ins GPR:$src), "ctz.w\t$r",
+               [(set GPR:$r, (cttz GPR:$src))]> {
+  let Constraints = "$src = $r";
+}
+
+// Binary32, in place, with the second operand in %r6 or %r7.
+class FArithS<bits<8> op, string asm, SDNode node>
+    : FXRR2<op, 0b011, (outs GPRF32:$rd), (ins GPRF32:$src, GPR6or7:$rs),
+            asm # "\t$rd, $rs",
+            [(set GPRF32:$rd, (node GPRF32:$src, GPR6or7:$rs))]>;
+// Commuting would put a tied operand where only %r6 and %r7 encode, so these
+// are not commutable after instruction selection.
+def FADDS : FArithS<0x00, "fadd.s", fadd>;
+def FMULS : FArithS<0x02, "fmul.s", fmul>;
+def FSUBS : FArithS<0x01, "fsub.s", fsub>;
+def FDIVS : FArithS<0x03, "fdiv.s", fdiv>;
+
+// Binary64, in register pairs.
+class FArithD<bits<8> op, string asm, SDNode node>
+    : FXRR<op, (outs DPR:$rd), (ins DPR:$src, DPR:$rs), asm # "\t$rd, $rs",
+           [(set DPR:$rd, (node DPR:$src, DPR:$rs))]> {
+  let Inst{7-5} = rs{3-1};
+  let Inst{4} = 0;
+  let Inst{3-1} = rd{3-1};
+  let Inst{0} = 0;
+}
+let isCommutable = 1 in {
+def FADDD : FArithD<0xe0, "fadd.d", fadd>;
+def FMULD : FArithD<0xe2, "fmul.d", fmul>;
+}
+def FSUBD : FArithD<0xe1, "fsub.d", fsub>;
+def FDIVD : FArithD<0xe3, "fdiv.d", fdiv>;
+}
+
+let hasSideEffects = 0 in {
+let isCompare = 1, Defs = [PSR] in {
+def FCMPS : FXRR<0xe5, (outs), (ins GPRF32:$rd, GPRF32:$rs),
+                 "fcmp.s\t$rd, $rs", [(C33fcmp GPRF32:$rd, GPRF32:$rs)]>;
+def FCMPD : FXRR<0xe4, (outs), (ins DPR:$rd, DPR:$rs),
+                 "fcmp.d\t$rd, $rs", [(C33fcmp DPR:$rd, DPR:$rs)]> {
+  let Inst{7-5} = rs{3-1};
+  let Inst{4} = 0;
+  let Inst{3-1} = rd{3-1};
+  let Inst{0} = 0;
+}
+}
+
+// Conversions into and out of binary64.
+class FToD<bits<8> op, string asm, RegisterClass RC, SDNode node>
+    : FXRR<op, (outs DPR:$rd), (ins RC:$rs), asm # "\t$rd, $rs",
+           [(set DPR:$rd, (node RC:$rs))]> {
+  let Inst{3-1} = rd{3-1};
+  let Inst{0} = 0;
+}
+class FFromD<bits<8> op, string asm, RegisterClass RC, SDNode node>
+    : FXRR<op, (outs RC:$rd), (ins DPR:$rs), asm # "\t$rd, $rs",
+           [(set RC:$rd, (node DPR:$rs))]> {
+  let Inst{7-5} = rs{3-1};
+  let Inst{4} = 0;
+}
+def ITOFD  : FToD<0xe8, "itof.d", GPR, sint_to_fp>;
+def UTOFD  : FToD<0xe9, "utof.d", GPR, uint_to_fp>;
+def FTOID  : FFromD<0xea, "ftoi.d", GPR, fp_to_sint>;
+def FTOUD  : FFromD<0xeb, "ftou.d", GPR, fp_to_uint>;
+def FCVTDS : FToD<0xec, "fcvt.d.s", GPRF32, fpextend>;
+def FCVTSD : FFromD<0xed, "fcvt.s.d", GPRF32, fpround>;
+let Constraints = "$src = $r" in {
+def ITOFS : FXR<0x012, (outs GPRF32:$r), (ins GPR:$src), "itof.s\t$r",
+                [(set GPRF32:$r, (sint_to_fp GPR:$src))]>;
+def FTOIS : FXR<0x013, (outs GPR:$r), (ins GPRF32:$src), "ftoi.s\t$r",
+                [(set GPR:$r, (fp_to_sint GPRF32:$src))]>;
+}
+}
+
+// A whole 16-byte line at a base, which moves on by 16: filled with a word,
+// or copied from the address in the other register.
+let hasSideEffects = 1, mayLoad = 1, mayStore = 1 in {
+class FLine<bits<8> op, bits<3> hi, string asm, RegisterClass Base>
+    : C33Inst<(outs Base:$rb_wb), (ins Base:$rb, GPR:$rs),
+              asm # "\t[$rb]+, $rs", []> {
+  bits<4> rb;
+  bits<4> rs;
+  let Inst{15-8} = op;
+  let Inst{7-5} = hi;
+  let Inst{4} = rb{0};
+  let Inst{3-0} = rs;
+  let Constraints = "$rb = $rb_wb";
+  let DecoderNamespace = "C33MMU";
+  let Predicates = [HasMMU];
+}
+def FILLW    : FLine<0xbf, 0b011, "fill.w", GPR6or7>;
+def COPYW    : FLine<0xbf, 0b101, "copy.w", GPR10or11>;
+def COPYUW   : FLine<0x03, 0b101, "copyu.w", GPR10or11>;
+def COPY565W : FLine<0x02, 0b101, "copy565.w", GPR10or11>;
+
+def LLW : C33Inst<(outs GPR:$rd), (ins GPR:$rb), "ll.w\t$rd, [$rb]", []> {
+  bits<4> rd;
+  bits<4> rb;
+  let Inst{15-8} = 0xaf;
+  let Inst{7-4} = rb;
+  let Inst{3-0} = rd;
+  let DecoderNamespace = "C33MMU";
+  let Predicates = [HasMMU];
+}
+// Z set when the word is stored.
+let Defs = [PSR] in
+def SCW : C33Inst<(outs), (ins GPR:$rs, GPR:$rb), "sc.w\t$rs, [$rb]", []> {
+  bits<4> rs;
+  bits<4> rb;
+  let Inst{15-8} = 0x05;
+  let Inst{7-4} = rb;
+  let Inst{3-0} = rs;
+  let DecoderNamespace = "C33MMU";
+  let Predicates = [HasMMU];
+}
+}
+
+let hasSideEffects = 1 in {
+def FENCE    : FXNone<0x0330, "fence", [(C33fence)]>;
+def TLBIVA   : FXR<0x030, (outs), (ins GPR:$r), "tlbi.va\t$r">;
+def TLBIASID : FXR<0x031, (outs), (ins GPR:$r), "tlbi.asid\t$r">;
+def TLBIALL  : FXNone<0x0320, "tlbi.all">;
+}
+
+//===----------------------------------------------------------------------===//
 // Code generator pseudos.  C33AsmPrinter expands each into the ext words and
 // base instruction it stands for, choosing the shortest form.
 //===----------------------------------------------------------------------===//
@@ -553,6 +742,15 @@ let Defs = [PSR], hasSideEffects = 0 in {
 def DPADD : C33Pseudo<(outs GPR:$rd), (ins GPR:$dp, i32imm:$sym), []>;
 def POOLADD : C33Pseudo<(outs GPR:$rd), (ins GPR:$dp, i32imm:$sym, i32imm:$kind), []>;
 }
+
+// C33 Linux ELF: the address of __dp, from %pc, and an address from it.
+let Defs = [PSR], hasSideEffects = 0 in {
+let isReMaterializable = 1 in
+def GETDP : C33Pseudo<(outs GPR:$rd), (ins), []>;
+def DPFAR : C33Pseudo<(outs GPR:$rd), (ins GPR:$dp, i32imm:$sym), []>;
+}
+let isReMaterializable = 1, isAsCheapAsAMove = 1, hasSideEffects = 0 in
+def LDTP : C33Pseudo<(outs GPR:$rd), (ins), [(set GPR:$rd, (C33threadptr))]>;
 
 // Arithmetic with an immediate past the base form, through ext.
 let Defs = [PSR], hasSideEffects = 0, Constraints = "$src = $rd" in {
@@ -594,6 +792,14 @@ def STW : C33Pseudo<(outs), (ins GPR:$rs, memri:$addr),
                     [(store GPR:$rs, addr:$addr)]>;
 }
 
+// Binary64, as two words.
+let mayLoad = 1, hasSideEffects = 0 in
+def LDD : C33Pseudo<(outs DPR:$rd), (ins memri:$addr),
+                    [(set DPR:$rd, (load addr:$addr))]>;
+let mayStore = 1, hasSideEffects = 0 in
+def STD : C33Pseudo<(outs), (ins DPR:$rs, memri:$addr),
+                    [(store DPR:$rs, addr:$addr)]>;
+
 // The address of a frame object: %sp plus an offset.
 let hasSideEffects = 0, Defs = [PSR] in
 def FRAMEADDR : C33Pseudo<(outs GPR:$rd), (ins memri:$addr), []>;
@@ -619,6 +825,20 @@ let usesCustomInserter = 1, Uses = [PSR] in
 def SELECT : C33Pseudo<(outs GPR:$rd), (ins GPR:$t, GPR:$f, i32imm:$cc),
                        [(set GPR:$rd, (C33selectcc GPR:$t, GPR:$f, timm:$cc))]>;
 
+let usesCustomInserter = 1, Uses = [PSR], Predicates = [HasMMU] in {
+def SELECT_S : C33Pseudo<(outs GPRF32:$rd),
+                         (ins GPRF32:$t, GPRF32:$f, i32imm:$cc),
+    [(set GPRF32:$rd, (C33selectcc GPRF32:$t, GPRF32:$f, timm:$cc))]>;
+def SELECT_D : C33Pseudo<(outs DPR:$rd), (ins DPR:$t, DPR:$f, i32imm:$cc),
+    [(set DPR:$rd, (C33selectcc DPR:$t, DPR:$f, timm:$cc))]>;
+}
+
+// Quotient and remainder: divremu.w, and ld.w from %alr if $r is live.
+let Defs = [ALR], hasSideEffects = 0, Constraints = "$n = $q",
+    Predicates = [HasMMU] in
+def UDIVREM : C33Pseudo<(outs GPR:$q, GPR:$r), (ins GPR:$n, GPR12or14:$d),
+    [(set GPR:$q, GPR:$r, (udivrem GPR:$n, GPR12or14:$d))]>;
+
 // Multiplication through %ahr:%alr.
 let Defs = [ALR, AHR], hasSideEffects = 0 in {
 let isCommutable = 1 in {
@@ -634,7 +854,8 @@ def MULHU : C33Pseudo<(outs GPR:$rd), (ins GPR:$a, GPR:$b),
 // Atomic operations on the single core: %psr saved in %r13, interrupts
 // masked (psrclr 4 clears IE), the access, %psr restored (gcc/ABI.md,
 // "Atomics").
-let Defs = [PSR, R13], hasSideEffects = 1, mayLoad = 1, mayStore = 1 in {
+let Defs = [PSR, R13], hasSideEffects = 1, mayLoad = 1, mayStore = 1,
+    Predicates = [NoMMU] in {
 let Constraints = "@earlyclobber $dst" in {
 def ATOMIC_CMP_SWAP32 : C33Pseudo<(outs GPR:$dst),
                                   (ins GPR:$ptr, GPR:$cmp, GPR:$new),
@@ -642,6 +863,16 @@ def ATOMIC_CMP_SWAP32 : C33Pseudo<(outs GPR:$dst),
 def ATOMIC_SWAP32 : C33Pseudo<(outs GPR:$dst), (ins GPR:$ptr, GPR:$new),
     [(set GPR:$dst, (atomic_swap_i32 GPR:$ptr, GPR:$new))]>;
 }
+}
+
+// The extended core: loops of ll.w and sc.w.
+let Defs = [PSR], hasSideEffects = 1, mayLoad = 1, mayStore = 1,
+    Constraints = "@earlyclobber $dst", Predicates = [HasMMU] in {
+def LLSC_CMP_SWAP32 : C33Pseudo<(outs GPR:$dst),
+                                (ins GPR:$ptr, GPR:$cmp, GPR:$new),
+    [(set GPR:$dst, (atomic_cmp_swap_i32 GPR:$ptr, GPR:$cmp, GPR:$new))]>;
+def LLSC_SWAP32 : C33Pseudo<(outs GPR:$dst), (ins GPR:$ptr, GPR:$new),
+    [(set GPR:$dst, (atomic_swap_i32 GPR:$ptr, GPR:$new))]>;
 }
 
 //===----------------------------------------------------------------------===//
@@ -671,6 +902,34 @@ def : Pat<(C33pool GPR:$dp, tconstpool:$a, timm:$k), (LDPOOL GPR:$dp, tconstpool
 def : Pat<(C33dpaddr GPR:$dp, tglobaladdr:$a), (DPADD GPR:$dp, tglobaladdr:$a)>;
 def : Pat<(C33pooladdr GPR:$dp, tglobaltlsaddr:$a, timm:$k),
           (POOLADD GPR:$dp, tglobaltlsaddr:$a, timm:$k)>;
+
+// C33 Linux ELF addresses.
+def : Pat<(C33dpfar GPR:$dp, tglobaladdr:$a), (DPFAR GPR:$dp, tglobaladdr:$a)>;
+def : Pat<(C33dpfar GPR:$dp, texternalsym:$a), (DPFAR GPR:$dp, texternalsym:$a)>;
+def : Pat<(C33dpfar GPR:$dp, tblockaddress:$a), (DPFAR GPR:$dp, tblockaddress:$a)>;
+def : Pat<(C33dpfar GPR:$dp, tjumptable:$a), (DPFAR GPR:$dp, tjumptable:$a)>;
+def : Pat<(C33dpfar GPR:$dp, tconstpool:$a), (DPFAR GPR:$dp, tconstpool:$a)>;
+
+// Binary32 values are words in the general registers.
+def FPImmLo : SDNodeXForm<fpimm, [{
+  APInt Bits = N->getValueAPF().bitcastToAPInt();
+  return CurDAG->getTargetConstant(Bits.trunc(32), SDLoc(N), MVT::i32);
+}]>;
+def FPImmHi : SDNodeXForm<fpimm, [{
+  APInt Bits = N->getValueAPF().bitcastToAPInt();
+  return CurDAG->getTargetConstant(Bits.lshr(32).trunc(32), SDLoc(N), MVT::i32);
+}]>;
+let Predicates = [HasMMU] in {
+def : Pat<(f32 fpimm:$v), (COPY_TO_REGCLASS (LI (FPImmLo $v)), GPRF32)>;
+// Binary64 constants that appear after legalization.
+def : Pat<(f64 fpimm:$v), (REG_SEQUENCE DPR, (LI (FPImmLo $v)), sub_lo,
+                                        (LI (FPImmHi $v)), sub_hi)>;
+def : Pat<(f32 (bitconvert GPR:$a)), (COPY_TO_REGCLASS GPR:$a, GPRF32)>;
+def : Pat<(i32 (bitconvert GPRF32:$a)), (COPY_TO_REGCLASS GPRF32:$a, GPR)>;
+def : Pat<(f32 (load addr:$addr)), (COPY_TO_REGCLASS (LDW addr:$addr), GPRF32)>;
+def : Pat<(store GPRF32:$rs, addr:$addr),
+          (STW (COPY_TO_REGCLASS GPRF32:$rs, GPR), addr:$addr)>;
+}
 
 // Calls.
 def : Pat<(C33call tglobaladdr:$dst), (CALLsym tglobaladdr:$dst)>;

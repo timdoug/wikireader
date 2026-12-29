@@ -19,8 +19,7 @@ using namespace llvm;
 
 C33Subtarget &C33Subtarget::initializeSubtargetDependencies(StringRef CPU,
                                                             StringRef FS) {
-  if (CPU.empty())
-    CPU = "generic";
+  CPU = C33_MC::selectCPU(getTargetTriple(), CPU);
   ParseSubtargetFeatures(CPU, /*TuneCPU=*/CPU, FS);
   return *this;
 }

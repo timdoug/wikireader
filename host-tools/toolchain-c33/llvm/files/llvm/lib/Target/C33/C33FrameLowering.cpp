@@ -11,6 +11,7 @@
 //   caller's %sp ->  stack arguments
 //                    return address        (pushed by call)
 //                    %rN ... %r0           (pushn %rN, %r0 lowest)
+//                    %r15                  (push, in C33 Linux ELF)
 //                    locals, spills
 //   %sp, %r3 ->      outgoing arguments
 //
@@ -19,6 +20,9 @@
 // points where %sp does after the prologue, so frame offsets are positive
 // from either.  add/sub %sp,imm10 count words and reach 4092 bytes; a bigger
 // frame goes through %r13, which is call-clobbered and never an argument.
+//
+// In C33 Linux ELF a function that calls another module, or through a pointer,
+// saves %r15: the caller can be a function of this module that uses it again.
 //
 //===----------------------------------------------------------------------===//
 
@@ -100,13 +104,13 @@ void C33FrameLowering::emitPrologue(MachineFunction &MF,
 
   // Step over the pushn spillCalleeSavedRegisters put first.
   int N = FI->getSavedHighest();
-  unsigned SaveSize = N < 0 ? 0 : 4 * (N + 1);
+  unsigned SaveSize = FI->getSaveSize();
   if (N >= 0) {
     assert(MBBI != MBB.end() && MBBI->getOpcode() == C33::PUSHN);
     ++MBBI;
     if (NeedsCFI) {
       buildCFI(MBB, MBBI, DL,
-               MCCFIInstruction::cfiDefCfaOffset(nullptr, 4 + SaveSize),
+               MCCFIInstruction::cfiDefCfaOffset(nullptr, 4 + 4 * (N + 1)),
                MachineInstr::FrameSetup);
       for (int I = 0; I <= N; ++I) {
         unsigned Reg = MRI->getDwarfRegNum(C33::R0 + I, true);
@@ -115,6 +119,21 @@ void C33FrameLowering::emitPrologue(MachineFunction &MF,
                                                 -4 * (N + 2 - I)),
                  MachineInstr::FrameSetup);
       }
+    }
+  }
+
+  if (FI->getSavesR15()) {
+    assert(MBBI != MBB.end() && MBBI->getOpcode() == C33::PUSH);
+    ++MBBI;
+    if (NeedsCFI) {
+      buildCFI(MBB, MBBI, DL,
+               MCCFIInstruction::cfiDefCfaOffset(nullptr, 4 + SaveSize),
+               MachineInstr::FrameSetup);
+      buildCFI(MBB, MBBI, DL,
+               MCCFIInstruction::createOffset(
+                   nullptr, MRI->getDwarfRegNum(C33::R15, true),
+                   -4 - int(SaveSize)),
+               MachineInstr::FrameSetup);
     }
   }
 
@@ -152,14 +171,14 @@ void C33FrameLowering::emitEpilogue(MachineFunction &MF,
   // before the return.
   while (MBBI != MBB.begin()) {
     MachineBasicBlock::iterator Prev = std::prev(MBBI);
-    if (Prev->getOpcode() != C33::POPN)
+    if (Prev->getOpcode() != C33::POPN &&
+        !(Prev->getOpcode() == C33::POP &&
+          Prev->getOperand(0).getReg() == C33::R15))
       break;
     MBBI = Prev;
   }
 
-  int N = FI->getSavedHighest();
-  unsigned SaveSize = N < 0 ? 0 : 4 * (N + 1);
-  uint64_t NumBytes = MFI.getStackSize() - SaveSize;
+  uint64_t NumBytes = MFI.getStackSize() - FI->getSaveSize();
 
   if (hasFP(MF)) {
     // Dynamic allocations moved %sp; the frame pointer did not move.
@@ -209,10 +228,22 @@ bool C33FrameLowering::assignCalleeSavedSpillSlots(
     std::vector<CalleeSavedInfo> &CSI) const {
   MachineFrameInfo &MFI = MF.getFrameInfo();
   int N = -1;
-  for (const CalleeSavedInfo &I : CSI)
-    N = std::max<int>(N, I.getReg() - C33::R0);
-  MF.getInfo<C33MachineFunctionInfo>()->setSavedHighest(N);
+  bool SavesR15 = false;
+  for (const CalleeSavedInfo &I : CSI) {
+    if (I.getReg() == C33::R15)
+      SavesR15 = true;
+    else
+      N = std::max<int>(N, I.getReg() - C33::R0);
+  }
+  auto *FI = MF.getInfo<C33MachineFunctionInfo>();
+  FI->setSavedHighest(N);
+  FI->setSavesR15(SavesR15);
   for (CalleeSavedInfo &I : CSI) {
+    if (I.getReg() == C33::R15) {
+      I.setFrameIdx(
+          MFI.CreateFixedSpillStackObject(4, -4 - int(FI->getSaveSize())));
+      continue;
+    }
     int R = I.getReg() - C33::R0;
     I.setFrameIdx(MFI.CreateFixedSpillStackObject(4, -4 * (N + 2 - R)));
   }
@@ -226,17 +257,26 @@ bool C33FrameLowering::spillCalleeSavedRegisters(
     return true;
   MachineFunction &MF = *MBB.getParent();
   const TargetInstrInfo &TII = *MF.getSubtarget().getInstrInfo();
-  int N = MF.getInfo<C33MachineFunctionInfo>()->getSavedHighest();
-  assert(N >= 0 && N <= 3 && "pushn saves %r0-%r3");
+  const auto *FI = MF.getInfo<C33MachineFunctionInfo>();
+  int N = FI->getSavedHighest();
+  assert(N <= 3 && "pushn saves %r0-%r3");
   DebugLoc DL = MI != MBB.end() ? MI->getDebugLoc() : DebugLoc();
 
-  MachineInstrBuilder MIB = BuildMI(MBB, MI, DL, TII.get(C33::PUSHN))
-                                .addReg(C33::R0 + N, RegState::Kill)
-                                .setMIFlag(MachineInstr::FrameSetup);
-  for (int I = 0; I <= N; ++I) {
-    MBB.addLiveIn(C33::R0 + I);
-    if (I != N)
-      MIB.addReg(C33::R0 + I, RegState::Implicit | RegState::Kill);
+  if (N >= 0) {
+    MachineInstrBuilder MIB = BuildMI(MBB, MI, DL, TII.get(C33::PUSHN))
+                                  .addReg(C33::R0 + N, RegState::Kill)
+                                  .setMIFlag(MachineInstr::FrameSetup);
+    for (int I = 0; I <= N; ++I) {
+      MBB.addLiveIn(C33::R0 + I);
+      if (I != N)
+        MIB.addReg(C33::R0 + I, RegState::Implicit | RegState::Kill);
+    }
+  }
+  if (FI->getSavesR15()) {
+    MBB.addLiveIn(C33::R15);
+    BuildMI(MBB, MI, DL, TII.get(C33::PUSH))
+        .addReg(C33::R15)
+        .setMIFlag(MachineInstr::FrameSetup);
   }
   return true;
 }
@@ -248,9 +288,15 @@ bool C33FrameLowering::restoreCalleeSavedRegisters(
     return true;
   MachineFunction &MF = *MBB.getParent();
   const TargetInstrInfo &TII = *MF.getSubtarget().getInstrInfo();
-  int N = MF.getInfo<C33MachineFunctionInfo>()->getSavedHighest();
+  const auto *FI = MF.getInfo<C33MachineFunctionInfo>();
+  int N = FI->getSavedHighest();
   DebugLoc DL = MI != MBB.end() ? MI->getDebugLoc() : DebugLoc();
 
+  if (FI->getSavesR15())
+    BuildMI(MBB, MI, DL, TII.get(C33::POP), C33::R15)
+        .setMIFlag(MachineInstr::FrameDestroy);
+  if (N < 0)
+    return true;
   MachineInstrBuilder MIB = BuildMI(MBB, MI, DL, TII.get(C33::POPN))
                                 .addReg(C33::R0 + N, RegState::Undef)
                                 .setMIFlag(MachineInstr::FrameDestroy);

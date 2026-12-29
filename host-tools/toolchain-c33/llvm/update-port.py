@@ -42,7 +42,8 @@ SPLIT = {
         'fixes/0004-lld-OVERLAY-takes-an-AT-load-region.patch',
         ('      .Case("elf32-msp430", {ELF32LEKind, EM_MSP430})\n',
          '      .Case("elf32-msp430", {ELF32LEKind, EM_MSP430})\n'
-         '      .Cases({"elf32-c33", "elf32-c33fdpic"}, {ELF32LEKind, EM_SE_C33})\n')),
+         '      .Cases({"elf32-c33", "elf32-c33fdpic", "elf32-c33linux"},\n'
+         '             {ELF32LEKind, EM_SE_C33})\n')),
 }
 
 

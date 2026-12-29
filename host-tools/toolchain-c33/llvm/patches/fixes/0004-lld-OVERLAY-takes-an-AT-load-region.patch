@@ -11,7 +11,7 @@ region grows by each one's size.
 diff --git a/lld/ELF/ScriptParser.cpp b/lld/ELF/ScriptParser.cpp
 --- a/lld/ELF/ScriptParser.cpp
 +++ b/lld/ELF/ScriptParser.cpp
-@@ -620,6 +620,17 @@
+@@ -621,6 +621,17 @@
        static_cast<OutputDesc *>(od)->osec.memoryRegionName =
            std::string(regionName);
    }

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check the C33 MC layer against GNU binutils over all 65536 16-bit words.
 
-  check-encodings.py [LLVM_BIN [GNU_BIN [WORK]]]
+  check-encodings.py [--mmu] [LLVM_BIN [GNU_BIN [WORK]]]
 
 GNU as assembles every word as .short data in a PE object, and GNU objdump
 decodes it: the oracle.  Then
@@ -11,6 +11,9 @@ decodes it: the oracle.  Then
    core's fixed opcode bits.
 2. Assembly: GNU's text for every valid word, through llvm-mc, back to the
    same word.
+
+--mmu checks the extended core instead, against the c33mmu-linux-musl
+binutils in GNU_BIN.
 """
 import re
 import subprocess
@@ -19,14 +22,20 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 WORK_TREE = HERE.parent.parent / 'work'
+mmu = '--mmu' in sys.argv
+if mmu:
+    sys.argv.remove('--mmu')
+cpu = '-mc33mmu' if mmu else '-mc33pe'
+gnu_prefix = 'c33mmu-linux-musl-' if mmu else 'c33-epson-elf-'
+triple = 'c33mmu-unknown-linux-musl' if mmu else 'c33'
 bindir = Path(sys.argv[1]) if len(sys.argv) > 1 else WORK_TREE / 'llvm-build/bin'
 gnubin = Path(sys.argv[2]) if len(sys.argv) > 2 else WORK_TREE / 'install/bin'
 work = Path(sys.argv[3]) if len(sys.argv) > 3 else Path('/tmp/c33-encodings')
 work.mkdir(parents=True, exist_ok=True)
 words_s, obj, gnu_dis = work / 'allwords.s', work / 'allwords.o', work / 'allwords.dis'
 words_s.write_text('\t.text\n' + ''.join(f'\t.short 0x{w:04x}\n' for w in range(65536)))
-subprocess.run([gnubin / 'c33-epson-elf-as', '-mc33pe', words_s, '-o', obj], check=True)
-gnu_dis.write_text(subprocess.run([gnubin / 'c33-epson-elf-objdump', '-d',
+subprocess.run([gnubin / (gnu_prefix + 'as'), cpu, words_s, '-o', obj], check=True)
+gnu_dis.write_text(subprocess.run([gnubin / (gnu_prefix + 'objdump'), '-d',
                                    '--no-show-raw-insn', obj], capture_output=True,
                                   text=True, check=True).stdout)
 
@@ -35,6 +44,13 @@ BRANCHES = {'jrgt', 'jrge', 'jrlt', 'jrle', 'jrugt', 'jruge', 'jrult',
 # objdump prints a negative sign6 as an x mnemonic with the 32-bit value.
 XDISPLAY = {'xcmp': 'cmp', 'xld.w': 'ld.w', 'xand': 'and', 'xoor': 'or',
             'xxor': 'xor', 'xnot': 'not'}
+
+
+MMU_SREGS = re.compile(r'%(ptbr|far|fsr|mmucr|tp|cpuid)\b')
+MMU_ONLY = re.compile(
+    r'(f(add|sub|mul|div|cmp)\.[sd]|fcvt\.|[iu]tof\.|fto[iu]\.|align[123]|'
+    r'divremu\.w|blend565|pack565|addsat\.b|crc32\.w|c[lt]z\.w|fill\.w|'
+    r'copy(u|565)?\.w|ll\.w|sc\.w|fence|tlbi\.)')
 
 
 def gnu_words():
@@ -48,6 +64,14 @@ def gnu_words():
         if rest.lstrip().startswith('.short'):
             continue
         strict = re.sub(r'\s+', ' ', rest[26:]).strip()
+        if mmu:
+            # An extended instruction prints alone, and the second column
+            # names the special registers of the PE core.
+            first = re.sub(r'\s+', ' ', rest if not strict else rest[:26]).strip()
+            if MMU_ONLY.match(first) or MMU_SREGS.search(first):
+                strict = first
+            if strict.startswith('ld.w %cpuid,'):
+                continue            # a read-only register
         strict = re.sub(r'\s*\(0x[0-9a-fA-F]+\)$', '', strict)
         if strict in ('', '***'):
             # ext words print only in the first column.
@@ -149,7 +173,7 @@ for w, g in sorted(gnu.items()):
     order.append(w)
 src = work / 'allwords-gnu.s'
 src.write_text('\n'.join(lines) + '\n')
-r = subprocess.run([bindir / 'llvm-mc', '-triple=c33', '-show-encoding',
+r = subprocess.run([bindir / 'llvm-mc', f'-triple={triple}', '-show-encoding',
                     str(src)], capture_output=True, text=True)
 encs = re.findall(r'encoding: \[0x([0-9a-f]{2}),0x([0-9a-f]{2})\]', r.stdout)
 errors = [l for l in r.stderr.splitlines() if 'error' in l]

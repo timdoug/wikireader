@@ -12,6 +12,9 @@ calls with the module's own %r15. On C33 FDPIC, crtbegin.c writes
 __do_init and __do_fini into them with .p2align 2 and .long in inline
 assembly.
 
+c33mmu builds the same sources for the extended core, where the division
+helpers use divremu.w and __clear_cache is a fence.
+
 diff --git a/compiler-rt/cmake/builtin-config-ix.cmake b/compiler-rt/cmake/builtin-config-ix.cmake
 --- a/compiler-rt/cmake/builtin-config-ix.cmake
 +++ b/compiler-rt/cmake/builtin-config-ix.cmake
@@ -19,7 +22,7 @@ diff --git a/compiler-rt/cmake/builtin-config-ix.cmake b/compiler-rt/cmake/built
  set(ARM64 aarch64 arm64ec aarch64_lfi)
  set(ARM32 arm armhf armv4t armv5te armv6 armv6m armv7m armv7em armv7 armv7s armv7k armv8m.base armv8m.main armv8.1m.main)
  set(AVR avr)
-+set(C33 c33)
++set(C33 c33 c33mmu)
  set(HEXAGON hexagon)
  set(X86 i386)
  set(X86_64 x86_64)
@@ -39,7 +42,7 @@ diff --git a/compiler-rt/cmake/crt-config-ix.cmake b/compiler-rt/cmake/crt-confi
  
  set(ARM64 aarch64)
  set(ARM32 arm armhf)
-+set(C33 c33)
++set(C33 c33 c33mmu)
  set(HEXAGON hexagon)
  set(X86 i386)
  set(X86_64 x86_64)
@@ -55,13 +58,14 @@ diff --git a/compiler-rt/cmake/crt-config-ix.cmake b/compiler-rt/cmake/crt-confi
 diff --git a/compiler-rt/lib/builtins/CMakeLists.txt b/compiler-rt/lib/builtins/CMakeLists.txt
 --- a/compiler-rt/lib/builtins/CMakeLists.txt
 +++ b/compiler-rt/lib/builtins/CMakeLists.txt
-@@ -996,6 +996,16 @@
+@@ -996,6 +996,18 @@
    ${GENERIC_SOURCES})
  
  set(m68k_SOURCES ${GENERIC_SOURCES})
 +
-+# The PE core lacks a divide instruction, so c33/udivsi3.S holds a division
-+# loop; it also defines __umodsi3 and __udivmodsi4.
++# c33/udivsi3.S holds a division loop for the PE core, which lacks a divide
++# instruction, and divremu.w for the extended core; it also defines __umodsi3
++# and __udivmodsi4.
 +set(c33_SOURCES
 +  c33/divmodsi4.c
 +  c33/divsi3.c
@@ -69,9 +73,23 @@ diff --git a/compiler-rt/lib/builtins/CMakeLists.txt b/compiler-rt/lib/builtins/
 +  c33/udivsi3.S
 +  ${GENERIC_SOURCES})
 +set_special_properties(c33/udivsi3.S SUPERSEDES umodsi3.c udivmodsi4.c)
++set(c33mmu_SOURCES ${c33_SOURCES})
  
  add_custom_target(builtins)
  set_target_properties(builtins PROPERTIES FOLDER "Compiler-RT/Metatargets")
+diff --git a/compiler-rt/lib/builtins/clear_cache.c b/compiler-rt/lib/builtins/clear_cache.c
+--- a/compiler-rt/lib/builtins/clear_cache.c
++++ b/compiler-rt/lib/builtins/clear_cache.c
+@@ -91,6 +91,9 @@
+ #endif
+ #elif defined(__linux__) && defined(__loongarch__)
+   __asm__ volatile("ibar 0");
++#elif defined(__c33mmu__)
++  // fence makes the preceding stores visible to later instruction fetches.
++  __asm__ volatile("fence" : : : "memory");
+ #elif defined(__mips__)
+   const uintptr_t start_int = (uintptr_t)start;
+   const uintptr_t end_int = (uintptr_t)end;
 diff --git a/compiler-rt/lib/builtins/crtbegin.c b/compiler-rt/lib/builtins/crtbegin.c
 --- a/compiler-rt/lib/builtins/crtbegin.c
 +++ b/compiler-rt/lib/builtins/crtbegin.c

@@ -84,6 +84,12 @@ unsigned C33ELFObjectWriter::getRelocType(const MCFixup &Fixup,
     return ELF::R_C33_DH;
   case C33::fixup_c33_dl:
     return ELF::R_C33_DL;
+  case C33::fixup_c33_dph:
+    return ELF::R_C33_DPH;
+  case C33::fixup_c33_dpm:
+    return ELF::R_C33_DPM;
+  case C33::fixup_c33_dpl:
+    return ELF::R_C33_DPL;
   case C33::fixup_c33_rh:
     return ELF::R_C33_RH;
   case C33::fixup_c33_rm:

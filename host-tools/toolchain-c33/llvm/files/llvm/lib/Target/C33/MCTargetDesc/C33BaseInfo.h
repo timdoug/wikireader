@@ -37,6 +37,9 @@ enum Specifier : uint16_t {
   S_AL,      // sym@al
   S_DOFF_HI, // doff_hi(sym)
   S_DOFF_LO, // doff_lo(sym)
+  S_DPOFF_H, // dpoff_h(sym)
+  S_DPOFF_M, // dpoff_m(sym)
+  S_DPOFF_L, // dpoff_l(sym)
   S_DPREL,    // dprel(sym): sym's byte offset from __dp
   S_FUNCDESC, // funcdesc(sym): the address of sym's canonical descriptor
   S_TLSLE,    // tlsle(sym): sym's offset from the thread pointer, local exec
@@ -59,12 +62,16 @@ enum FixupKind : uint16_t {
   fixup_c33_al,
   fixup_c33_dh,
   fixup_c33_dl,
+  fixup_c33_dph,
+  fixup_c33_dpm,
   // PC-relative: the ext words and sign8 of a branch, jump or call.
   fixup_c33_rh,
   fixup_c33_rm,
   fixup_c33_rl,
   // The sign6 of ld.w %rd,sym@l.
   fixup_c33_l,
+  // The imm6 of add or sub, dpoff_l(sym).
+  fixup_c33_dpl,
 
   fixup_c33_invalid,
   NumTargetFixupKinds = fixup_c33_invalid - FirstTargetFixupKind
@@ -73,6 +80,11 @@ enum FixupKind : uint16_t {
 // The kinds of FDPIC pool entry: a word holding an address, a function's
 // descriptor or a TLS offset, or the pair {tlsmod(sym), tlsoff(sym)} that
 // __tls_get_addr takes.
+// C33 Linux ELF: a variable larger than this is in .ldata or .lbss, past the
+// reach of [%r15] with two ext words (gcc/ABI.md; the GCC option
+// -mlarge-data-threshold).
+constexpr uint64_t LargeDataThreshold = 65536;
+
 enum PoolKind : unsigned {
   POOL_ADDR,
   POOL_FUNCDESC,

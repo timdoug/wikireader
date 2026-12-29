@@ -36,7 +36,10 @@ mkdir -p "$build_dir" "$out"
 "$cc" -Os -static -fno-unwind-tables -fno-asynchronous-unwind-tables \
 	-ffunction-sections -fdata-sections -Wl,--gc-sections \
 	"$src/smoke.c" -o "$build_dir/smoke-static"
-undefined=$("${cross}nm" -u "$build_dir/smoke-static" | grep -v '^ *w ' || true)
+# _DYNAMIC is a weak reference in musl. It is hidden, so lld writes it as a
+# local symbol, which nm lists as U.
+undefined=$("${cross}nm" -u "$build_dir/smoke-static" |
+	grep -v -e '^ *w ' -e ' _DYNAMIC$' || true)
 if [ -n "$undefined" ]; then
 	echo "static musl smoke test has undefined symbols:" >&2
 	echo "$undefined" >&2

@@ -34,6 +34,12 @@
 
 using namespace llvm;
 
+StringRef C33_MC::selectCPU(const Triple &TT, StringRef CPU) {
+  if (CPU.empty() || CPU == "generic")
+    return TT.isC33MMU() ? "c33mmu" : "generic";
+  return CPU;
+}
+
 unsigned C33::getRelaxedOpcode(unsigned Opcode) {
   switch (Opcode) {
 #define RELAX(OP)                                                              \
@@ -85,8 +91,7 @@ static MCRegisterInfo *createC33MCRegisterInfo(const Triple &TT) {
 
 static MCSubtargetInfo *createC33MCSubtargetInfo(const Triple &TT,
                                                  StringRef CPU, StringRef FS) {
-  if (CPU.empty())
-    CPU = "generic";
+  CPU = C33_MC::selectCPU(TT, CPU);
   return createC33MCSubtargetInfoImpl(TT, CPU, /*TuneCPU=*/CPU, FS);
 }
 
@@ -122,10 +127,13 @@ public:
       : MCTargetStreamer(S) {
     ELFObjectWriter &W = static_cast<MCELFStreamer &>(S).getWriter();
     unsigned Flags = W.getELFHeaderEFlags() & ~ELF::EF_C33_CORE_MASK;
-    if (STI.hasFeature(C33::FeaturePE))
+    if (STI.hasFeature(C33::FeatureMMU))
+      Flags |= ELF::EF_C33_CORE_MMU;
+    else if (STI.hasFeature(C33::FeaturePE))
       Flags |= ELF::EF_C33_CORE_PE;
-    // Linux userland is FDPIC.
-    if (STI.getTargetTriple().isOSLinux())
+    // Linux userland without an MMU is FDPIC.
+    const Triple &TT = STI.getTargetTriple();
+    if (TT.isOSLinux() && !TT.isC33MMU())
       Flags |= ELF::EF_C33_FDPIC;
     W.setELFHeaderEFlags(Flags);
   }

@@ -12,6 +12,7 @@
 #include "llvm/CodeGen/MachineFrameInfo.h"
 #include "llvm/CodeGen/MachineInstrBuilder.h"
 #include "llvm/CodeGen/MachineMemOperand.h"
+#include "llvm/CodeGen/MachineRegisterInfo.h"
 #include "llvm/Support/ErrorHandling.h"
 #include "llvm/Target/TargetMachine.h"
 
@@ -34,6 +35,13 @@ void C33InstrInfo::copyPhysReg(MachineBasicBlock &MBB,
   if (DstGPR && SrcGPR) {
     BuildMI(MBB, I, DL, get(C33::MOVrr), DestReg)
         .addReg(SrcReg, getKillRegState(KillSrc));
+    return;
+  }
+  if (C33::DPRRegClass.contains(DestReg, SrcReg)) {
+    // Two pairs are the same or apart, so either word can go first.
+    for (unsigned Sub : {C33::sub_lo, C33::sub_hi})
+      BuildMI(MBB, I, DL, get(C33::MOVrr), RI.getSubReg(DestReg, Sub))
+          .addReg(RI.getSubReg(SrcReg, Sub), getKillRegState(KillSrc));
     return;
   }
   if (DstGPR && C33::SPRRegClass.contains(SrcReg)) {
@@ -62,7 +70,8 @@ void C33InstrInfo::storeRegToStackSlot(MachineBasicBlock &MBB,
       MachinePointerInfo::getFixedStack(MF, FrameIndex),
       MachineMemOperand::MOStore, MFI.getObjectSize(FrameIndex),
       MFI.getObjectAlign(FrameIndex));
-  BuildMI(MBB, MI, DL, get(C33::STW))
+  BuildMI(MBB, MI, DL,
+          get(C33::DPRRegClass.hasSubClassEq(RC) ? C33::STD : C33::STW))
       .addReg(SrcReg, getKillRegState(IsKill))
       .addFrameIndex(FrameIndex)
       .addImm(0)
@@ -83,7 +92,9 @@ void C33InstrInfo::loadRegFromStackSlot(MachineBasicBlock &MBB,
       MachinePointerInfo::getFixedStack(MF, FrameIndex),
       MachineMemOperand::MOLoad, MFI.getObjectSize(FrameIndex),
       MFI.getObjectAlign(FrameIndex));
-  BuildMI(MBB, MI, DL, get(C33::LDW), DestReg)
+  BuildMI(MBB, MI, DL,
+          get(C33::DPRRegClass.hasSubClassEq(RC) ? C33::LDD : C33::LDW),
+          DestReg)
       .addFrameIndex(FrameIndex)
       .addImm(0)
       .addMemOperand(MMO)
@@ -92,11 +103,11 @@ void C33InstrInfo::loadRegFromStackSlot(MachineBasicBlock &MBB,
 
 // The bytes a memory pseudo expands to, once its base is known.
 static unsigned memSize(const MachineInstr &MI, unsigned BaseIdx,
-                        unsigned AccessSize) {
+                        unsigned AccessSize, unsigned Add = 0) {
   const MachineOperand &Base = MI.getOperand(BaseIdx);
   if (!Base.isReg() || !MI.getOperand(BaseIdx + 1).isImm())
     return 6; // A frame index or a symbol: the largest form.
-  int64_t Off = MI.getOperand(BaseIdx + 1).getImm();
+  int64_t Off = MI.getOperand(BaseIdx + 1).getImm() + Add;
   if (Base.getReg() == C33::SP) {
     if (Off % AccessSize == 0 && Off / AccessSize < 64)
       return 2;
@@ -116,6 +127,21 @@ unsigned C33InstrInfo::getInstSizeInBytes(const MachineInstr &MI) const {
   case C33::LI:
     if (MI.getOperand(1).isImm())
       return 2 + 2 * C33::extWordsForImm6(MI.getOperand(1).getImm(), true);
+    return 6;
+  case C33::GETDP:
+    return 10;
+  case C33::DPFAR:
+    return 8;
+  case C33::LDTP:
+    return 2;
+  case C33::UDIVREM:
+    return MI.getOperand(1).isDead() ? 2 : 4;
+  case C33::LDD:
+  case C33::STD:
+    return memSize(MI, 1, 4) + memSize(MI, 1, 4, 4);
+  case C33::LLSC_CMP_SWAP32:
+    return 10;
+  case C33::LLSC_SWAP32:
     return 6;
   case C33::LA:
   case C33::LDPOOL:

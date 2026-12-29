@@ -12,6 +12,7 @@
 #include "C33TargetMachine.h"
 #include "MCTargetDesc/C33MCTargetDesc.h"
 #include "llvm/CodeGen/SelectionDAGISel.h"
+#include "llvm/IR/GlobalVariable.h"
 #include "llvm/Support/Debug.h"
 
 using namespace llvm;
@@ -22,13 +23,20 @@ using namespace llvm;
 namespace {
 
 class C33DAGToDAGISel : public SelectionDAGISel {
+  const C33Subtarget *Subtarget = nullptr;
+
 public:
   C33DAGToDAGISel() = delete;
   C33DAGToDAGISel(C33TargetMachine &TM, CodeGenOptLevel OptLevel)
       : SelectionDAGISel(TM, OptLevel) {}
 
+  bool runOnMachineFunction(MachineFunction &MF) override {
+    Subtarget = &MF.getSubtarget<C33Subtarget>();
+    return SelectionDAGISel::runOnMachineFunction(MF);
+  }
   void Select(SDNode *N) override;
   bool SelectAddr(SDValue Addr, SDValue &Base, SDValue &Offset);
+  bool foldsDPOffset(SDValue DPAddr, int64_t C) const;
   bool SelectInlineAsmMemoryOperand(const SDValue &Op,
                                     InlineAsm::ConstraintCode ConstraintID,
                                     std::vector<SDValue> &OutOps) override;
@@ -55,6 +63,19 @@ FunctionPass *llvm::createC33ISelDag(C33TargetMachine &TM,
   return new C33DAGToDAGISelLegacy(TM, OptLevel);
 }
 
+// Can an offset join that of the symbol in doff_hi and doff_lo? In C33 Linux ELF,
+// only while the sum stays in the object: a sum below __dp is out of range.
+bool C33DAGToDAGISel::foldsDPOffset(SDValue DPAddr, int64_t C) const {
+  if (!C || !Subtarget->isLinuxELF())
+    return true;
+  auto *G = cast<GlobalAddressSDNode>(DPAddr.getOperand(1));
+  auto *Var = dyn_cast<GlobalVariable>(G->getGlobal());
+  int64_t Sum = G->getOffset() + C;
+  return Var && Sum >= 0 &&
+         uint64_t(Sum) <=
+             CurDAG->getDataLayout().getTypeAllocSize(Var->getValueType());
+}
+
 // A base and a displacement the ext words can hold: [%rb] takes 0 to 2^26-1,
 // and a frame index becomes %sp or %r3 with a positive offset.
 bool C33DAGToDAGISel::SelectAddr(SDValue Addr, SDValue &Base,
@@ -69,7 +90,7 @@ bool C33DAGToDAGISel::SelectAddr(SDValue Addr, SDValue &Base,
       C = cast<ConstantSDNode>(A.getOperand(1))->getSExtValue();
       A = A.getOperand(0);
     }
-    if (A.getOpcode() == C33ISD::DPADDR) {
+    if (A.getOpcode() == C33ISD::DPADDR && foldsDPOffset(A, C)) {
       auto *G = cast<GlobalAddressSDNode>(A.getOperand(1));
       Base = A.getOperand(0);
       Offset = CurDAG->getTargetGlobalAddress(G->getGlobal(), DL, MVT::i32,
@@ -170,6 +191,26 @@ void C33DAGToDAGISel::Select(SDNode *N) {
         ST->getChain());
     CurDAG->setNodeMemRefs(MN, {ST->getMemOperand()});
     ReplaceNode(N, MN);
+    return;
+  }
+  case C33ISD::BUILD_F64: {
+    SDValue Ops[] = {
+        CurDAG->getTargetConstant(C33::DPRRegClassID, DL, MVT::i32),
+        N->getOperand(0),
+        CurDAG->getTargetConstant(C33::sub_lo, DL, MVT::i32),
+        N->getOperand(1),
+        CurDAG->getTargetConstant(C33::sub_hi, DL, MVT::i32)};
+    ReplaceNode(N, CurDAG->getMachineNode(TargetOpcode::REG_SEQUENCE, DL,
+                                          MVT::f64, Ops));
+    return;
+  }
+  case C33ISD::SPLIT_F64: {
+    SDValue V = N->getOperand(0);
+    SDValue Lo = CurDAG->getTargetExtractSubreg(C33::sub_lo, DL, MVT::i32, V);
+    SDValue Hi = CurDAG->getTargetExtractSubreg(C33::sub_hi, DL, MVT::i32, V);
+    ReplaceUses(SDValue(N, 0), Lo);
+    ReplaceUses(SDValue(N, 1), Hi);
+    CurDAG->RemoveDeadNode(N);
     return;
   }
   case ISD::FrameIndex: {

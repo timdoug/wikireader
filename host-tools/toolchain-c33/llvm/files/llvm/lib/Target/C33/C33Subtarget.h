@@ -25,6 +25,7 @@ namespace llvm {
 
 class C33Subtarget : public C33GenSubtargetInfo {
   bool IsPE = false;
+  bool HasMMU = false;
   bool UseLongCalls = false;
 
   C33InstrInfo InstrInfo;
@@ -43,8 +44,18 @@ public:
 
   bool isPE() const { return IsPE; }
   bool useLongCalls() const { return UseLongCalls; }
-  // Linux userland: FDPIC, data and addresses through %r15 (gcc/ABI.md).
-  bool isFDPIC() const { return getTargetTriple().isOSLinux(); }
+  bool hasMMU() const { return HasMMU; }
+  // Linux userland without an MMU: FDPIC, data and addresses through %r15
+  // (gcc/ABI.md).
+  bool isFDPIC() const {
+    return getTargetTriple().isOSLinux() && !getTargetTriple().isC33MMU();
+  }
+  // Linux userland with an MMU: position-independent ELF modules, whose
+  // functions compute the address of __dp themselves (gcc/ABI.md, "C33 Linux
+  // ELF").
+  bool isLinuxELF() const {
+    return getTargetTriple().isOSLinux() && getTargetTriple().isC33MMU();
+  }
 
   const C33InstrInfo *getInstrInfo() const override { return &InstrInfo; }
   const C33FrameLowering *getFrameLowering() const override {

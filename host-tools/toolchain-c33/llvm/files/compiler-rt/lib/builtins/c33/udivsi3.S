@@ -1,4 +1,4 @@
-//===-- c33/udivsi3.S - 32-bit unsigned division for the C33 PE core ------===//
+//===-- c33/udivsi3.S - 32-bit unsigned division for the C33 --------------===//
 //
 // Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
 // See https://llvm.org/LICENSE.txt for license information.
@@ -15,7 +15,11 @@
 //
 // __udivsi3 returns the quotient in %r4 and the remainder in %r5, which
 // __umodsi3 and __udivmodsi4 take.  A zero divisor gives a zero quotient and
-// the dividend as remainder, as libgcc's C33 routine does.
+// the dividend as remainder, the results of the C33 routine in libgcc.
+//
+// The extended core divides with divremu.w, which leaves the quotient in the
+// register of the dividend and the remainder in %alr, with the same results
+// for a zero divisor.
 //
 //===----------------------------------------------------------------------===//
 
@@ -24,6 +28,13 @@
 	.globl	__udivsi3
 	.type	__udivsi3,@function
 __udivsi3:
+#ifdef __c33mmu__
+	ld.w	%r4, %r6
+	ld.w	%r12, %r7		// %r12 or %r14 holds the divisor
+	divremu.w	%r4, %r12
+	ret.d
+	ld.w	%r5, %alr
+#else
 	ld.w	%r5, %r6		// remainder = dividend
 	ld.w	%r4, %r7
 	sub	%r4, 1
@@ -76,6 +87,7 @@ __udivsi3:
 	or	%r4, %r8
 .Ldone:
 	ret
+#endif
 	.size	__udivsi3, .-__udivsi3
 
 	.p2align 1

@@ -15,7 +15,8 @@ using namespace clang;
 using namespace clang::targets;
 
 C33TargetInfo::C33TargetInfo(const llvm::Triple &Triple, const TargetOptions &)
-    : TargetInfo(Triple), IsLinux(Triple.isOSLinux()) {
+    : TargetInfo(Triple), IsLinux(Triple.isOSLinux()),
+      HasMMU(Triple.isC33MMU()) {
   resetDataLayout();
   // gcc/config/c33/c33.h: BIGGEST_ALIGNMENT is 32.
   LongLongAlign = 32;
@@ -35,9 +36,12 @@ C33TargetInfo::C33TargetInfo(const llvm::Triple &Triple, const TargetOptions &)
   Char32Type = IsLinux ? UnsignedInt : UnsignedLong;
   // PCC_BITFIELD_TYPE_MATTERS is unset: a bit-field's type does not raise
   // the record's alignment; EMPTY_FIELD_BOUNDARY aligns a zero-width one.
-  UseBitFieldTypeAlignment = false;
-  UseZeroLengthBitfieldAlignment = true;
-  ZeroLengthBitfieldBoundary = 32;
+  // The C33 Linux ELF ABI lays bit-fields out as other Linux targets do.
+  if (!HasMMU) {
+    UseBitFieldTypeAlignment = false;
+    UseZeroLengthBitfieldAlignment = true;
+    ZeroLengthBitfieldBoundary = 32;
+  }
 }
 
 // GCC's names, the special registers included: inline assembly clobbers
@@ -66,12 +70,18 @@ void C33TargetInfo::getTargetDefines(const LangOptions &Opts,
   Builder.defineMacro("__c33");
   Builder.defineMacro("__c33__");
   Builder.defineMacro("__c33pe__");
-  Builder.defineMacro("__NO_FPU__");
+  if (HasMMU)
+    Builder.defineMacro("__c33mmu__");
+  else
+    Builder.defineMacro("__NO_FPU__");
   if (IsLinux) {
     // gcc/config/c33/linux.h: FDPIC on uClinux, data through %r15.
-    Builder.defineMacro("__uClinux__");
-    Builder.defineMacro("__FDPIC__");
-    Builder.defineMacro("__C33_FDPIC__");
+    // linux-mmu.h: ELF, data through __dp too.
+    if (!getTriple().isC33MMU()) {
+      Builder.defineMacro("__uClinux__");
+      Builder.defineMacro("__FDPIC__");
+      Builder.defineMacro("__C33_FDPIC__");
+    }
     Builder.defineMacro("__C33_SEP_DATA__");
     // musl's int_fast16_t is int; clang's generic choice is short.
     for (const char *P : {"__INT_FAST16", "__UINT_FAST16"}) {

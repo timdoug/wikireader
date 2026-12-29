@@ -13,11 +13,15 @@
 #include "MCTargetDesc/C33BaseInfo.h"
 #include "TargetInfo/C33TargetInfo.h"
 #include "llvm/BinaryFormat/Dwarf.h"
+#include "llvm/BinaryFormat/ELF.h"
 #include "llvm/CodeGen/MachineModuleInfoImpls.h"
 #include "llvm/CodeGen/Passes.h"
 #include "llvm/CodeGen/TargetLoweringObjectFileImpl.h"
 #include "llvm/CodeGen/TargetPassConfig.h"
+#include "llvm/IR/GlobalVariable.h"
+#include "llvm/MC/MCContext.h"
 #include "llvm/MC/MCExpr.h"
+#include "llvm/MC/MCSectionELF.h"
 #include "llvm/MC/MCStreamer.h"
 #include "llvm/MC/TargetRegistry.h"
 #include "llvm/Support/Compiler.h"
@@ -30,6 +34,7 @@ extern "C" LLVM_ABI LLVM_EXTERNAL_VISIBILITY void LLVMInitializeC33Target() {
   initializeC33AsmPrinterPass(PR);
   initializeC33DAGToDAGISelLegacyPass(PR);
   initializeC33DelaySlotFillerPass(PR);
+  initializeC33SplitNarrowRegsPass(PR);
 }
 
 namespace {
@@ -37,7 +42,14 @@ class C33TargetObjectFile : public TargetLoweringObjectFileELF {
 public:
   void Initialize(MCContext &Ctx, const TargetMachine &TM) override {
     TargetLoweringObjectFileELF::Initialize(Ctx, TM);
-    if (TM.getTargetTriple().isOSLinux()) {
+    if (TM.getTargetTriple().isOSLinux() && TM.getTargetTriple().isC33MMU()) {
+      // The LSDA is at a fixed distance; a personality routine or type info,
+      // which can be in another module, has a word in the data segment.
+      LSDAEncoding = dwarf::DW_EH_PE_pcrel | dwarf::DW_EH_PE_sdata4;
+      PersonalityEncoding = TTypeEncoding = dwarf::DW_EH_PE_pcrel |
+                                            dwarf::DW_EH_PE_sdata4 |
+                                            dwarf::DW_EH_PE_indirect;
+    } else if (TM.getTargetTriple().isOSLinux()) {
       // FDPIC text and data can move independently. The LSDA is in text,
       // while the personality descriptor and RTTI are reached via data.
       LSDAEncoding = dwarf::DW_EH_PE_pcrel | dwarf::DW_EH_PE_sdata4;
@@ -45,6 +57,30 @@ public:
           dwarf::DW_EH_PE_datarel | dwarf::DW_EH_PE_sdata4 |
           dwarf::DW_EH_PE_indirect;
     }
+  }
+
+  // C33 Linux ELF: a large variable goes in .ldata or .lbss, so that the
+  // others stay within 64 MB of __dp.
+  MCSection *SelectSectionForGlobal(const GlobalObject *GO, SectionKind Kind,
+                                    const TargetMachine &TM) const override {
+    const Triple &TT = TM.getTargetTriple();
+    auto *Var = dyn_cast<GlobalVariable>(GO);
+    if (!Var || !TT.isOSLinux() || !TT.isC33MMU() ||
+        !(Kind.isBSS() || Kind.isData()) ||
+        GO->getDataLayout().getTypeAllocSize(Var->getValueType()) <=
+            C33::LargeDataThreshold)
+      return TargetLoweringObjectFileELF::SelectSectionForGlobal(GO, Kind, TM);
+    std::string Name = Kind.isBSS() ? ".lbss" : ".ldata";
+    unsigned Type = Kind.isBSS() ? ELF::SHT_NOBITS : ELF::SHT_PROGBITS;
+    unsigned Flags = ELF::SHF_ALLOC | ELF::SHF_WRITE;
+    const Comdat *C = GO->getComdat();
+    if (C)
+      Flags |= ELF::SHF_GROUP;
+    if (C || TM.getDataSections())
+      Name += ("." + TM.getSymbol(GO)->getName()).str();
+    return getContext().getELFSection(
+        Name, Type, Flags, 0, C ? C->getName() : "",
+        C && C->getSelectionKind() == Comdat::Any);
   }
 
   void emitPersonalityValueImpl(MCStreamer &Streamer, const DataLayout &DL,
@@ -122,6 +158,11 @@ public:
   bool addInstSelector() override {
     addPass(createC33ISelDag(getC33TargetMachine(), getOptLevel()));
     return false;
+  }
+
+  void addPreRegAlloc() override {
+    if (getOptLevel() != CodeGenOptLevel::None)
+      addPass(createC33SplitNarrowRegsPass());
   }
 
   void addPreEmitPass() override {

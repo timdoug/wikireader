@@ -13,6 +13,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "C33InstPrinter.h"
+#include "C33MCTargetDesc.h"
 #include "llvm/MC/MCAsmInfo.h"
 #include "llvm/MC/MCExpr.h"
 #include "llvm/MC/MCInst.h"
@@ -27,6 +28,9 @@ using namespace llvm;
 #include "C33GenAsmWriter.inc"
 
 void C33InstPrinter::printRegName(raw_ostream &O, MCRegister Reg) {
+  // A binary64 pair prints as the register with the low word.
+  if (Reg >= C33::D0 && Reg <= C33::D14)
+    Reg = MRI.getSubReg(Reg, C33::sub_lo);
   O << '%' << getRegisterName(Reg);
 }
 

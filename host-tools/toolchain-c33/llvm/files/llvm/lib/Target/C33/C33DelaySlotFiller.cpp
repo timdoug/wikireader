@@ -13,7 +13,8 @@
 //
 // - A slot instruction on the PE core is one cycle long, without a memory
 //   access or an ext word: a register move, an ALU operation with a register
-//   or a 6-bit immediate, a shift, an extension.
+//   or a 6-bit immediate, a shift, an extension. So can the arithmetic of
+//   the extended core be (kv260/MMU.md).
 // - It must not write what the branch reads: the flags of a conditional
 //   branch, the register of jp/call %rb.
 // - A call pushes the return address and a return pops it before the slot
@@ -143,6 +144,27 @@ static bool isSlotInstruction(const MachineInstr &MI) {
   case C33::LDUBrr:
   case C33::LDHrr:
   case C33::LDUHrr:
+  case C33::DIVREMUW:
+  case C33::CLZW:
+  case C33::CTZW:
+  case C33::FADDS:
+  case C33::FSUBS:
+  case C33::FMULS:
+  case C33::FDIVS:
+  case C33::FADDD:
+  case C33::FSUBD:
+  case C33::FMULD:
+  case C33::FDIVD:
+  case C33::FCMPS:
+  case C33::FCMPD:
+  case C33::ITOFS:
+  case C33::FTOIS:
+  case C33::ITOFD:
+  case C33::UTOFD:
+  case C33::FTOID:
+  case C33::FTOUD:
+  case C33::FCVTDS:
+  case C33::FCVTSD:
     // ld.w %rd,sign6 with a symbol is expanded with ext; only a number fits.
     return MI.getOpcode() != C33::LDI || MI.getOperand(1).isImm();
   default:

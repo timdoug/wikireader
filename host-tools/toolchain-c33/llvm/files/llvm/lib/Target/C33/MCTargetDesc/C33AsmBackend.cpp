@@ -75,8 +75,10 @@ MCFixupKindInfo C33AsmBackend::getFixupKindInfo(MCFixupKind Kind) const {
       {"fixup_c33_h", 0, 13, 0},  {"fixup_c33_m", 0, 13, 0},
       {"fixup_c33_ah", 0, 13, 0}, {"fixup_c33_al", 0, 13, 0},
       {"fixup_c33_dh", 0, 13, 0}, {"fixup_c33_dl", 0, 13, 0},
+      {"fixup_c33_dph", 0, 13, 0}, {"fixup_c33_dpm", 0, 13, 0},
       {"fixup_c33_rh", 0, 13, 0}, {"fixup_c33_rm", 0, 13, 0},
       {"fixup_c33_rl", 0, 8, 0},  {"fixup_c33_l", 4, 6, 0},
+      {"fixup_c33_dpl", 4, 6, 0},
   };
   if (Kind < FirstTargetFixupKind)
     return MCAsmBackend::getFixupKindInfo(Kind);
@@ -145,6 +147,12 @@ void C33AsmBackend::applyFixup(const MCFragment &F, const MCFixup &Fixup,
   if (Kind == C33::fixup_c33_dh || Kind == C33::fixup_c33_dl)
     Ctx.reportError(Fixup.getLoc(),
                     "doff_hi/doff_lo are relative to __dp, which the linker resolves");
+  if (Kind == C33::fixup_c33_dph || Kind == C33::fixup_c33_dpm ||
+      Kind == C33::fixup_c33_dpl) {
+    Ctx.reportError(Fixup.getLoc(), "dpoff_h, dpoff_m and dpoff_l are relative "
+                                    "to __dp, which the linker resolves");
+    return;
+  }
 
   uint16_t Word = support::endian::read<uint16_t>(Data, endianness::little);
   Word |= fixupBits(Kind, static_cast<uint32_t>(Value));

@@ -15,6 +15,8 @@
 # With a C33 Linux sysroot in $SYSROOT (default WORK/musl-sysroot/sysroot),
 # compiler-rt also builds for c33-unknown-linux-musl: the builtins,
 # crtbegin/crtend and the shared atomics library, libclang_rt.atomic.so.
+# C33_LINUX_TRIPLE=c33mmu-unknown-linux-musl selects Linux
+# on the extended core instead, and builds those alone.
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -27,8 +29,7 @@ out=$work/llvm-runtimes
 target=--target=c33-unknown-elf
 jobs=${JOBS:-4}
 resource=$("$bin/clang" -print-resource-dir)
-
-mkdir -p "$out/grifo" "$out/mini-libc"
+linux_triple=${C33_LINUX_TRIPLE:-c33-unknown-linux-musl}
 
 # Compile each SRC (relative to DIR) to OBJDIR in parallel, JOBS at a time,
 # with $CFLAGS.
@@ -67,6 +68,10 @@ compiler_rt() {
 	ninja -C "$build" -j"$jobs" install >>"$build.log"
 }
 
+# Everything for the bare-metal C33.
+bare_metal() {
+mkdir -p "$out/grifo" "$out/mini-libc"
+
 echo "==> compiler-rt for c33-unknown-elf"
 compiler_rt c33-unknown-elf "$work/compiler-rt-elf" \
 	-DCMAKE_SYSTEM_NAME=Generic -DCOMPILER_RT_BAREMETAL_BUILD=ON \
@@ -92,19 +97,25 @@ compile_all "$libc" "$out/mini-libc" $objs
 rm -f "$out/libc.a"
 "$bin/llvm-ar" rcs "$out/libc.a" "$out"/mini-libc/*.o
 
+for a in libgrifo.a libc.a; do
+	printf '%-28s %3d objects\n' "$a" "$("$bin/llvm-ar" t "$out/$a" | wc -l)"
+done
+}
+
+case $linux_triple in
+c33mmu-*) ;;
+*) bare_metal ;;
+esac
+
 sysroot=${SYSROOT:-$work/musl-sysroot/sysroot}
 if [ -d "$sysroot" ]; then
-	echo "==> compiler-rt for c33-unknown-linux-musl"
+	echo "==> compiler-rt for $linux_triple"
 	# The atomics wider than a word come from compiler-rt's atomic.c in a
 	# shared library, libclang_rt.atomic.so, so that every module of a
 	# process takes the same locks. It is linked without start files,
 	# since atomic.c defines neither constructors nor destructors.
-	compiler_rt c33-unknown-linux-musl "$work/compiler-rt-linux" \
+	compiler_rt "$linux_triple" "$work/compiler-rt-${linux_triple%%-*}-linux" \
 		-DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSROOT="$sysroot" \
 		-DCOMPILER_RT_BUILD_STANDALONE_LIBATOMIC=ON \
 		-DCOMPILER_RT_LIBATOMIC_LINK_FLAGS=-nostartfiles
 fi
-
-for a in libgrifo.a libc.a; do
-	printf '%-28s %3d objects\n' "$a" "$("$bin/llvm-ar" t "$out/$a" | wc -l)"
-done

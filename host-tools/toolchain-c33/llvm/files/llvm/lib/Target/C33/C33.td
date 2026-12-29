@@ -8,7 +8,9 @@
 //
 // The Seiko Epson S1C33 family: a 32-bit core with 16-bit instructions, ext
 // prefixes for wider immediates and one delay slot on branches.  Code is
-// generated for the PE core (S1C33E07), the WikiReader's.
+// generated for the PE core (S1C33E07) of the WikiReader and for the
+// extended core of kv260/MMU.md, which adds an MMU, load-linked and
+// store-conditional, floating point and other instructions.
 //
 //===----------------------------------------------------------------------===//
 
@@ -19,6 +21,11 @@ include "llvm/Target/Target.td"
 //===----------------------------------------------------------------------===//
 
 def FeaturePE : SubtargetFeature<"pe", "IsPE", "true", "The C33 PE core">;
+def FeatureMMU : SubtargetFeature<"mmu", "HasMMU", "true",
+                                  "The extended core with an MMU", [FeaturePE]>;
+def HasMMU : Predicate<"Subtarget->hasMMU()">,
+             AssemblerPredicate<(all_of FeatureMMU), "the extended core">;
+def NoMMU : Predicate<"!Subtarget->hasMMU()">;
 // A call or jump to another section or file: two ext words, which reach
 // anywhere, or with -long-calls one, which reaches 4 MB (GCC's
 // -mno-long-calls).
@@ -43,6 +50,8 @@ defm : RemapAllTargetPseudoPointerOperands<GPR>;
 
 def : ProcessorModel<"generic", NoSchedModel, [FeaturePE, FeatureLongCalls]>;
 def : ProcessorModel<"c33pe", NoSchedModel, [FeaturePE, FeatureLongCalls]>;
+// GNU ld and lld both give a short call that is out of reach a stub.
+def : ProcessorModel<"c33mmu", NoSchedModel, [FeatureMMU]>;
 
 //===----------------------------------------------------------------------===//
 // Assembly

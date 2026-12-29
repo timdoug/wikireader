@@ -21,6 +21,8 @@
 #include "MCTargetDesc/C33InstPrinter.h"
 #include "MCTargetDesc/C33MCTargetDesc.h"
 #include "TargetInfo/C33TargetInfo.h"
+#include "llvm/ADT/StringExtras.h"
+#include "llvm/BinaryFormat/ELF.h"
 #include "llvm/CodeGen/AsmPrinter.h"
 #include "llvm/CodeGen/MachineConstantPool.h"
 #include "llvm/CodeGen/MachineFunctionPass.h"
@@ -35,6 +37,7 @@
 #include "llvm/MC/MCContext.h"
 #include "llvm/MC/MCExpr.h"
 #include "llvm/MC/MCInst.h"
+#include "llvm/MC/MCSectionELF.h"
 #include "llvm/MC/MCStreamer.h"
 #include "llvm/MC/MCSymbol.h"
 #include "llvm/MC/TargetRegistry.h"
@@ -81,7 +84,7 @@ private:
 
   void expandImm6(unsigned Opcode, MCRegister Rd, int64_t Imm, bool Signed);
   void expandMem(const MachineInstr *MI, unsigned RBOpc, unsigned SPOpc,
-                 unsigned AccessSize, bool IsStore);
+                 unsigned AccessSize);
   void expandFrameAddr(const MachineInstr *MI);
 
   // FDPIC pool words: the label of each, and the value it holds.
@@ -90,12 +93,23 @@ private:
     MCSymbol *Label;
     const MCExpr *Sym;
     unsigned Kind;
+    // C33 Linux ELF: the name in ".refptr.NAME", for a word that a COMDAT
+    // group shares between object files, or empty.
+    std::string Shared;
   };
   SmallVector<PoolEntry, 0> PoolWords;
   std::map<std::pair<std::string, unsigned>, MCSymbol *> PoolIndex;
   MCSymbol *poolWord(const MachineOperand &MO, unsigned Kind);
+  void expandLLSC(const MachineInstr *MI);
+  void expandDPOffset(const MCExpr *E, unsigned Opcode, MCRegister Rd);
+  void expandPairMem(const MachineInstr *MI, bool IsStore);
+  void expandWordMem(const MachineInstr *MI, MCRegister Data, unsigned Add,
+                     unsigned RBOpc, unsigned SPOpc, unsigned AccessSize);
   bool isFDPIC() const {
-    return TM.getTargetTriple().isOSLinux();
+    return TM.getTargetTriple().isOSLinux() && !TM.getTargetTriple().isC33MMU();
+  }
+  bool isLinuxELF() const {
+    return TM.getTargetTriple().isOSLinux() && TM.getTargetTriple().isC33MMU();
   }
 };
 
@@ -219,30 +233,49 @@ void C33AsmPrinter::expandImm6(unsigned Opcode, MCRegister Rd, int64_t Imm,
 // access size; with ext words the offset is in bytes.  [%rb] takes an
 // unsigned ext displacement.
 void C33AsmPrinter::expandMem(const MachineInstr *MI, unsigned RBOpc,
-                              unsigned SPOpc, unsigned AccessSize,
-                              bool IsStore) {
-  MCRegister Data = MI->getOperand(0).getReg();
+                              unsigned SPOpc, unsigned AccessSize) {
+  expandWordMem(MI, MI->getOperand(0).getReg(), 0, RBOpc, SPOpc, AccessSize);
+}
+
+// A binary64 load or store: two words. A load whose base is in the pair
+// loads that half last.
+void C33AsmPrinter::expandPairMem(const MachineInstr *MI, bool IsStore) {
+  const MCRegisterInfo &MRI = *OutContext.getRegisterInfo();
+  MCRegister Pair = MI->getOperand(0).getReg();
+  MCRegister Lo = MRI.getSubReg(Pair, C33::sub_lo);
+  MCRegister Hi = MRI.getSubReg(Pair, C33::sub_hi);
+  unsigned RBOpc = IsStore ? C33::STW_RB : C33::LDW_RB;
+  unsigned SPOpc = IsStore ? C33::STW_SP : C33::LDW_SP;
+  bool HiFirst = !IsStore && MI->getOperand(1).getReg() == Lo;
+  if (HiFirst)
+    expandWordMem(MI, Hi, 4, RBOpc, SPOpc, 4);
+  expandWordMem(MI, Lo, 0, RBOpc, SPOpc, 4);
+  if (!HiFirst)
+    expandWordMem(MI, Hi, 4, RBOpc, SPOpc, 4);
+}
+
+void C33AsmPrinter::expandWordMem(const MachineInstr *MI, MCRegister Data,
+                                  unsigned Add, unsigned RBOpc, unsigned SPOpc,
+                                  unsigned AccessSize) {
   MCRegister Base = MI->getOperand(1).getReg();
   // FDPIC: the module's own data, at its offset from __dp in two ext words.
   if (!MI->getOperand(2).isImm()) {
-    const MCExpr *E = symbolExpr(MI->getOperand(2));
+    MachineOperand Sym = MI->getOperand(2);
+    Sym.setOffset(Sym.getOffset() + Add);
+    const MCExpr *E = symbolExpr(Sym);
     emitExtExpr(E, C33::S_DOFF_HI);
     emitExtExpr(E, C33::S_DOFF_LO);
     emit(RBOpc, {MCOperand::createReg(Data), MCOperand::createReg(Base)});
     return;
   }
-  int64_t Off = MI->getOperand(2).getImm();
+  int64_t Off = MI->getOperand(2).getImm() + Add;
   assert(Off >= 0 && "negative displacement");
   uint32_t V = static_cast<uint32_t>(Off);
 
   if (Base == C33::SP) {
     auto EmitSP = [&](int64_t Field) {
-      if (IsStore)
-        emit(SPOpc, {MCOperand::createReg(Data), MCOperand::createReg(C33::SP),
-                     MCOperand::createImm(Field)});
-      else
-        emit(SPOpc, {MCOperand::createReg(Data), MCOperand::createReg(C33::SP),
-                     MCOperand::createImm(Field)});
+      emit(SPOpc, {MCOperand::createReg(Data), MCOperand::createReg(C33::SP),
+                   MCOperand::createImm(Field)});
     };
     if (Off % AccessSize == 0 && Off / AccessSize < 64) {
       EmitSP(Off / AccessSize);
@@ -269,10 +302,7 @@ void C33AsmPrinter::expandMem(const MachineInstr *MI, unsigned RBOpc,
     emitExt(V);
     break;
   }
-  if (IsStore)
-    emit(RBOpc, {MCOperand::createReg(Data), MCOperand::createReg(Base)});
-  else
-    emit(RBOpc, {MCOperand::createReg(Data), MCOperand::createReg(Base)});
+  emit(RBOpc, {MCOperand::createReg(Data), MCOperand::createReg(Base)});
 }
 
 // The pool entry of a kind (C33::PoolKind) for a symbol.
@@ -283,17 +313,32 @@ MCSymbol *C33AsmPrinter::poolWord(const MachineOperand &MO, unsigned Kind) {
   MAI.printExpr(OS, *E);
   auto [It, Inserted] = PoolIndex.try_emplace({Key, Kind}, nullptr);
   if (Inserted) {
-    It->second = OutContext.createTempSymbol("pool");
-    PoolWords.push_back({It->second, E, Kind});
+    // An imported address has one word per module: the name from GCC, which
+    // is hidden and in a COMDAT group (c33_output_shared_address).
+    std::string Shared;
+    if (isLinuxELF() && Kind == C33::POOL_ADDR &&
+        !(MO.isGlobal() && MO.getGlobal()->hasLocalLinkage()) &&
+        all_of(Key, [](char C) {
+          return isAlnum(C) || C == '_' || C == '.' || C == '$';
+        }))
+      Shared = Key;
+    It->second = Shared.empty()
+                     ? OutContext.createTempSymbol("pool")
+                     : OutContext.getOrCreateSymbol(".refptr." + Shared);
+    PoolWords.push_back({It->second, E, Kind, Shared});
   }
   return It->second;
 }
 
-// The pool entries go in .data, which every process has its own copy of.
+// The pool entries go in .data, private to each process, or
+// in C33 Linux ELF in .data.rel.ro, which is read-only once relocated.
 void C33AsmPrinter::emitEndOfAsmFile(Module &M) {
   if (PoolWords.empty())
     return;
-  OutStreamer->switchSection(getObjFileLowering().getDataSection());
+  MCSection *Section = isLinuxELF()
+                           ? getObjFileLowering().getDataRelROSection()
+                           : getObjFileLowering().getDataSection();
+  OutStreamer->switchSection(Section);
   OutStreamer->emitValueToAlignment(Align(4));
   auto Word = [&](const MCExpr *E, C33::Specifier S) {
     if (S != C33::S_None)
@@ -301,6 +346,22 @@ void C33AsmPrinter::emitEndOfAsmFile(Module &M) {
     OutStreamer->emitValue(E, 4);
   };
   for (const PoolEntry &P : PoolWords) {
+    if (!P.Shared.empty()) {
+      OutStreamer->switchSection(OutContext.getELFSection(
+          ".data.rel.ro.c33." + P.Shared, ELF::SHT_PROGBITS,
+          ELF::SHF_ALLOC | ELF::SHF_WRITE | ELF::SHF_GROUP, 0,
+          ".refptr." + P.Shared,
+          /*IsComdat=*/true));
+      OutStreamer->emitValueToAlignment(Align(4));
+      OutStreamer->emitSymbolAttribute(P.Label, MCSA_Weak);
+      OutStreamer->emitSymbolAttribute(P.Label, MCSA_Hidden);
+      OutStreamer->emitSymbolAttribute(P.Label, MCSA_ELF_TypeObject);
+      OutStreamer->emitELFSize(P.Label, MCConstantExpr::create(4, OutContext));
+      OutStreamer->emitLabel(P.Label);
+      Word(P.Sym, C33::S_None);
+      OutStreamer->switchSection(Section);
+      continue;
+    }
     OutStreamer->emitLabel(P.Label);
     switch (P.Kind) {
     case C33::POOL_ADDR:
@@ -361,6 +422,46 @@ void C33AsmPrinter::expandFrameAddr(const MachineInstr *MI) {
     expandImm6(C33::ADDri, Rd, Off, /*Signed=*/false);
 }
 
+// Opcode, add or sub, applies the 32-bit offset of a symbol from __dp to Rd.
+void C33AsmPrinter::expandDPOffset(const MCExpr *E, unsigned Opcode,
+                                   MCRegister Rd) {
+  emitExtExpr(E, C33::S_DPOFF_H);
+  emitExtExpr(E, C33::S_DPOFF_M);
+  emit(Opcode, {MCOperand::createReg(Rd), MCOperand::createReg(Rd),
+                MCOperand::createExpr(
+                    MCSpecifierExpr::create(E, C33::S_DPOFF_L, OutContext))});
+}
+
+// Compare-and-swap and exchange on the extended core:
+//
+//   1: ll.w %dst,[%ptr]
+//      cmp  %dst,%cmp        compare-and-swap only
+//      jrne 2f
+//      sc.w %new,[%ptr]
+//      jrne 1b
+//   2:
+void C33AsmPrinter::expandLLSC(const MachineInstr *MI) {
+  bool Cas = MI->getOpcode() == C33::LLSC_CMP_SWAP32;
+  MCOperand Dst = MCOperand::createReg(MI->getOperand(0).getReg());
+  MCOperand Ptr = MCOperand::createReg(MI->getOperand(1).getReg());
+  MCOperand New = MCOperand::createReg(MI->getOperand(Cas ? 3 : 2).getReg());
+  MCSymbol *Loop = OutContext.createTempSymbol();
+  MCSymbol *Done = OutContext.createTempSymbol();
+  auto BranchNE = [&](MCSymbol *S) {
+    emit(C33::JRNE,
+         {MCOperand::createExpr(MCSymbolRefExpr::create(S, OutContext))});
+  };
+  OutStreamer->emitLabel(Loop);
+  emit(C33::LLW, {Dst, Ptr});
+  if (Cas) {
+    emit(C33::CMPrr, {Dst, MCOperand::createReg(MI->getOperand(2).getReg())});
+    BranchNE(Done);
+  }
+  emit(C33::SCW, {New, Ptr});
+  BranchNE(Loop);
+  OutStreamer->emitLabel(Done);
+}
+
 static unsigned branchOpcode(int64_t CC) {
   static const unsigned Opcodes[] = {C33::JRGT,  C33::JRGE,  C33::JRLT,
                                      C33::JRLE,  C33::JRUGT, C33::JRUGE,
@@ -415,6 +516,51 @@ void C33AsmPrinter::emitInstruction(const MachineInstr *MI) {
     emit(C33::ADDrr, {Rd, Rd, MCOperand::createReg(MI->getOperand(1).getReg())});
     return;
   }
+  case C33::GETDP: {
+    // A %pc read in a delay slot gives the address of the word after the
+    // slot, and __dp is that less the offset of the word from __dp:
+    //
+    //      jp.d  .+4
+    //      ld.w  %rd,%pc
+    //   1: ext   dpoff_h(1b)
+    //      ext   dpoff_m(1b)
+    //      sub   %rd,dpoff_l(1b)
+    MCRegister Rd = MI->getOperand(0).getReg();
+    MCSymbol *Here = OutContext.createTempSymbol();
+    const MCExpr *E = MCSymbolRefExpr::create(Here, OutContext);
+    emit(C33::JP_D, {MCOperand::createExpr(E)});
+    emit(C33::LDsr, {MCOperand::createReg(Rd), MCOperand::createReg(C33::PC)});
+    OutStreamer->emitLabel(Here);
+    expandDPOffset(E, C33::SUBri, Rd);
+    return;
+  }
+  case C33::DPFAR: {
+    MCRegister Rd = MI->getOperand(0).getReg();
+    MCRegister DP = MI->getOperand(1).getReg();
+    if (Rd != DP)
+      emit(C33::MOVrr, {MCOperand::createReg(Rd), MCOperand::createReg(DP)});
+    expandDPOffset(symbolExpr(MI->getOperand(2)), C33::ADDri, Rd);
+    return;
+  }
+  case C33::LDTP:
+    emit(C33::LDsr, {MCOperand::createReg(MI->getOperand(0).getReg()),
+                     MCOperand::createReg(C33::TP)});
+    return;
+  case C33::UDIVREM: {
+    MCOperand Q = MCOperand::createReg(MI->getOperand(0).getReg());
+    emit(C33::DIVREMUW, {Q, Q, MCOperand::createReg(MI->getOperand(3).getReg())});
+    if (!MI->getOperand(1).isDead())
+      emit(C33::LDsr, {MCOperand::createReg(MI->getOperand(1).getReg()),
+                       MCOperand::createReg(C33::ALR)});
+    return;
+  }
+  case C33::LDD:
+    return expandPairMem(MI, /*IsStore=*/false);
+  case C33::STD:
+    return expandPairMem(MI, /*IsStore=*/true);
+  case C33::LLSC_CMP_SWAP32:
+  case C33::LLSC_SWAP32:
+    return expandLLSC(MI);
   case C33::ADDrx:
     expandImm6(C33::ADDri, MI->getOperand(0).getReg(),
                MI->getOperand(2).getImm(), false);
@@ -440,21 +586,21 @@ void C33AsmPrinter::emitInstruction(const MachineInstr *MI) {
                MI->getOperand(1).getImm(), true);
     return;
   case C33::LDB:
-    return expandMem(MI, C33::LDB_RB, C33::LDB_SP, 1, false);
+    return expandMem(MI, C33::LDB_RB, C33::LDB_SP, 1);
   case C33::LDUB:
-    return expandMem(MI, C33::LDUB_RB, C33::LDUB_SP, 1, false);
+    return expandMem(MI, C33::LDUB_RB, C33::LDUB_SP, 1);
   case C33::LDH:
-    return expandMem(MI, C33::LDH_RB, C33::LDH_SP, 2, false);
+    return expandMem(MI, C33::LDH_RB, C33::LDH_SP, 2);
   case C33::LDUH:
-    return expandMem(MI, C33::LDUH_RB, C33::LDUH_SP, 2, false);
+    return expandMem(MI, C33::LDUH_RB, C33::LDUH_SP, 2);
   case C33::LDW:
-    return expandMem(MI, C33::LDW_RB, C33::LDW_SP, 4, false);
+    return expandMem(MI, C33::LDW_RB, C33::LDW_SP, 4);
   case C33::STB:
-    return expandMem(MI, C33::STB_RB, C33::STB_SP, 1, true);
+    return expandMem(MI, C33::STB_RB, C33::STB_SP, 1);
   case C33::STH:
-    return expandMem(MI, C33::STH_RB, C33::STH_SP, 2, true);
+    return expandMem(MI, C33::STH_RB, C33::STH_SP, 2);
   case C33::STW:
-    return expandMem(MI, C33::STW_RB, C33::STW_SP, 4, true);
+    return expandMem(MI, C33::STW_RB, C33::STW_SP, 4);
   case C33::FRAMEADDR:
     return expandFrameAddr(MI);
   case C33::Bcc:
@@ -517,12 +663,21 @@ void C33AsmPrinter::emitInstruction(const MachineInstr *MI) {
 
 bool C33AsmPrinter::PrintAsmOperand(const MachineInstr *MI, unsigned OpNo,
                                     const char *ExtraCode, raw_ostream &O) {
-  if (ExtraCode && ExtraCode[0])
+  // %R0 is the high word of a 64-bit operand, an operand modifier of GCC.
+  bool HighWord = ExtraCode && ExtraCode[0] == 'R' && !ExtraCode[1];
+  if (ExtraCode && ExtraCode[0] && !HighWord)
     return AsmPrinter::PrintAsmOperand(MI, OpNo, ExtraCode, O);
+  const TargetRegisterInfo *TRI = MF->getSubtarget().getRegisterInfo();
   const MachineOperand &MO = MI->getOperand(OpNo);
   switch (MO.getType()) {
-  case MachineOperand::MO_Register:
-    O << '%' << C33InstPrinter::getRegisterName(MO.getReg());
+  case MachineOperand::MO_Register: {
+    MCRegister Reg = MO.getReg();
+    if (MCRegister Lo = TRI->getSubReg(Reg, C33::sub_lo))
+      Reg = HighWord ? TRI->getSubReg(Reg, C33::sub_hi) : Lo;
+    else if (HighWord)
+      return true;
+    O << '%' << C33InstPrinter::getRegisterName(Reg);
+  }
     return false;
   case MachineOperand::MO_Immediate:
     O << MO.getImm();

@@ -26,8 +26,10 @@ namespace targets {
 class LLVM_LIBRARY_VISIBILITY C33TargetInfo : public TargetInfo {
   static const char *const GCCRegNames[];
   bool LongCalls = false;
-  // C33 Linux: FDPIC userland, with musl's stdint types.
+  // C33 Linux, with the stdint types of musl: FDPIC userland, or ELF on the
+  // extended core with an MMU.
   bool IsLinux;
+  bool HasMMU;
 
 public:
   C33TargetInfo(const llvm::Triple &Triple, const TargetOptions &);
@@ -36,12 +38,15 @@ public:
                         MacroBuilder &Builder) const override;
 
   bool isValidCPUName(StringRef Name) const override {
-    return Name == "generic" || Name == "c33pe";
+    return Name == "generic" || Name == "c33pe" || Name == "c33mmu";
   }
   void fillValidCPUList(SmallVectorImpl<StringRef> &Values) const override {
-    Values.append({"generic", "c33pe"});
+    Values.append({"generic", "c33pe", "c33mmu"});
   }
-  bool setCPU(StringRef Name) override { return isValidCPUName(Name); }
+  bool setCPU(StringRef Name) override {
+    HasMMU = Name == "c33mmu" || (Name == "generic" && getTriple().isC33MMU());
+    return isValidCPUName(Name);
+  }
 
   bool handleTargetFeatures(std::vector<std::string> &Features,
                             DiagnosticsEngine &Diags) override;

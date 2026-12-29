@@ -68,6 +68,9 @@ public:
   unsigned getLdImmOpValue(const MCInst &MI, unsigned OpNo,
                            SmallVectorImpl<MCFixup> &Fixups,
                            const MCSubtargetInfo &STI) const;
+  unsigned getAddImmOpValue(const MCInst &MI, unsigned OpNo,
+                            SmallVectorImpl<MCFixup> &Fixups,
+                            const MCSubtargetInfo &STI) const;
   unsigned getPCRelOpValue(const MCInst &MI, unsigned OpNo,
                            SmallVectorImpl<MCFixup> &Fixups,
                            const MCSubtargetInfo &STI) const;
@@ -188,6 +191,12 @@ unsigned C33MCCodeEmitter::getExtOpValue(const MCInst &MI, unsigned OpNo,
   case C33::S_DOFF_LO:
     addFixup(Fixups, 0, E, C33::fixup_c33_dl);
     break;
+  case C33::S_DPOFF_H:
+    addFixup(Fixups, 0, E, C33::fixup_c33_dph);
+    break;
+  case C33::S_DPOFF_M:
+    addFixup(Fixups, 0, E, C33::fixup_c33_dpm);
+    break;
   default:
     // A plain expression: its low 13 bits.
     addFixup(Fixups, 0, E, C33::fixup_c33_al);
@@ -206,6 +215,17 @@ unsigned C33MCCodeEmitter::getLdImmOpValue(const MCInst &MI, unsigned OpNo,
   auto [E, S] = splitSpecifier(MO.getExpr());
   (void)S;
   addFixup(Fixups, 0, E, C33::fixup_c33_l);
+  return 0;
+}
+
+// The imm6 of add or sub, or dpoff_l(sym).
+unsigned C33MCCodeEmitter::getAddImmOpValue(const MCInst &MI, unsigned OpNo,
+                                            SmallVectorImpl<MCFixup> &Fixups,
+                                            const MCSubtargetInfo &STI) const {
+  const MCOperand &MO = MI.getOperand(OpNo);
+  if (MO.isImm())
+    return static_cast<unsigned>(MO.getImm()) & 0x3f;
+  addFixup(Fixups, 0, splitSpecifier(MO.getExpr()).first, C33::fixup_c33_dpl);
   return 0;
 }
 

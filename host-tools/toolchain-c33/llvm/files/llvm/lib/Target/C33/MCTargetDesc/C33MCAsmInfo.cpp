@@ -64,6 +64,9 @@ void C33MCAsmInfo::printSpecifierExpr(raw_ostream &OS,
   case C33::S_AL:      Suffix = "al"; break;
   case C33::S_DOFF_HI: Function = "doff_hi"; break;
   case C33::S_DOFF_LO: Function = "doff_lo"; break;
+  case C33::S_DPOFF_H: Function = "dpoff_h"; break;
+  case C33::S_DPOFF_M: Function = "dpoff_m"; break;
+  case C33::S_DPOFF_L: Function = "dpoff_l"; break;
   case C33::S_DPREL:  Function = "dprel"; break;
   case C33::S_FUNCDESC: Function = "funcdesc"; break;
   case C33::S_TLSLE:   Function = "tlsle"; break;

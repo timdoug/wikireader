@@ -5,13 +5,18 @@ ELF/Arch/C33.cpp (files/) applies the relocations with the arithmetic of
 binutils' bfd/elf32-c33.c.  This registers it, the c33elf and c33fdpic
 emulations and the elf32-c33 output format.
 
-The C33 has no MMU, so a separate read-only segment and RELRO are off,
-and dynamic relocations are RELA.  FDPIC output (-m c33fdpic, or
+Without an MMU a separate read-only segment and RELRO are off. Dynamic
+relocations are RELA.  FDPIC output (-m c33fdpic, or
 EF_C33_FDPIC on the first object) follows bfd/elf32-c33.c: __dp is the
 start of the data segment, where a dynamic module's .got.plt and so
 DT_PLTGOT are, emitted with or without a .plt; .plt goes before the other
 code, so that a lazy stub's return address lies inside the text segment;
 and the TLS offsets follow variant I with an 8-byte TCB.
+
+C33 Linux ELF output (-m c33linux, or the extended core in e_flags on the
+first object) keeps the separate segments and RELRO, reaches the PLT slots
+PC-relative and never uses copy relocations. A direct call there has one ext
+word, and a thunk covers targets more than 2 MB away.
 
 diff --git a/lld/ELF/CMakeLists.txt b/lld/ELF/CMakeLists.txt
 --- a/lld/ELF/CMakeLists.txt
@@ -35,12 +40,14 @@ diff --git a/lld/ELF/Config.h b/lld/ELF/Config.h
    void waitForLTOCleanup();
    template <class ELFT> void link(llvm::opt::InputArgList &args);
    template <class ELFT> void compileBitcodeFiles(bool skipLinkedOutput);
-@@ -331,6 +332,8 @@
+@@ -331,6 +332,10 @@
    bool armCMSESupport = false;
    bool asNeeded = false;
    bool armBe8 = false;
 +  // A C33 FDPIC module, whose text and data segments load independently.
 +  bool c33Fdpic = false;
++  // A C33 Linux ELF module, for the extended core with an MMU.
++  bool c33Linux = false;
    BsymbolicKind bsymbolic = BsymbolicKind::None;
    CGProfileSortKind callGraphProfileSort;
    llvm::StringRef irpgoProfilePath;
@@ -51,7 +58,7 @@ diff --git a/lld/ELF/Driver.cpp b/lld/ELF/Driver.cpp
            .Case("elf_iamcu", {ELF32LEKind, EM_IAMCU})
            .Case("elf64_sparc", {ELF64BEKind, EM_SPARCV9})
            .Case("msp430elf", {ELF32LEKind, EM_MSP430})
-+          .Cases({"c33elf", "c33fdpic"}, {ELF32LEKind, EM_SE_C33})
++          .Cases({"c33elf", "c33fdpic", "c33linux"}, {ELF32LEKind, EM_SE_C33})
            .Case("elf64_amdgpu", {ELF64LEKind, EM_AMDGPU})
            .Case("elf64loongarch", {ELF64LEKind, EM_LOONGARCH})
            .Case("elf64_s390", {ELF64BEKind, EM_S390})
@@ -74,30 +81,41 @@ diff --git a/lld/ELF/Driver.cpp b/lld/ELF/Driver.cpp
                             ctx.arg.emachine);
    // If -z rel or -z rela is specified, use the last option.
    for (auto *arg : args.filtered(OPT_z)) {
-@@ -2348,6 +2352,23 @@
- }
- 
- // If -m <machine_type> was not given, infer it from object files.
-+// The C33 has no MMU: a separate read-only segment and RELRO protect
-+// nothing.  FDPIC output follows -m c33fdpic or the first object's e_flags.
+@@ -2345,6 +2349,34 @@
+   loadFiles();
+   if (files.empty() && !hasInput && errCount(ctx) == 0)
+     ErrAlways(ctx) << "no input files";
++}
++
++// The output format follows -m, or else e_flags of the first object: FDPIC, or
++// for the extended core C33 Linux ELF. A separate read-only segment and RELRO
++// are off without an MMU. C33 Linux ELF has the usual segments, and copy
++// relocations are off.
 +void LinkerDriver::setC33Configs(opt::InputArgList &args) {
-+  if (!args.hasArg(OPT_rosegment, OPT_no_rosegment))
-+    ctx.arg.singleRoRx = true;
-+  ctx.arg.zRelro = false;
 +  ctx.arg.c33Fdpic = ctx.arg.emulation == "c33fdpic";
++  ctx.arg.c33Linux = ctx.arg.emulation == "c33linux";
 +  for (auto &f : files) {
 +    if (f->kind() != InputFile::ObjKind)
 +      continue;
-+    if (cast<ELFFileBase>(f.get())->getObj<ELF32LE>().getHeader().e_flags &
-+        EF_C33_FDPIC)
++    uint32_t flags =
++        cast<ELFFileBase>(f.get())->getObj<ELF32LE>().getHeader().e_flags;
++    if (flags & EF_C33_FDPIC)
 +      ctx.arg.c33Fdpic = true;
++    if ((flags & EF_C33_CORE_MASK) == EF_C33_CORE_MMU &&
++        ctx.arg.emulation.empty())
++      ctx.arg.c33Linux = true;
 +    break;
 +  }
-+}
-+
- void LinkerDriver::inferMachineType() {
-   if (ctx.arg.ekind != ELFNoneKind)
-     return;
++  if (ctx.arg.c33Linux) {
++    ctx.arg.zCopyreloc = false;
++    return;
++  }
++  if (!args.hasArg(OPT_rosegment, OPT_no_rosegment))
++    ctx.arg.singleRoRx = true;
++  ctx.arg.zRelro = false;
+ }
+ 
+ // If -m <machine_type> was not given, infer it from object files.
 diff --git a/lld/ELF/InputFiles.cpp b/lld/ELF/InputFiles.cpp
 --- a/lld/ELF/InputFiles.cpp
 +++ b/lld/ELF/InputFiles.cpp
@@ -140,7 +158,7 @@ diff --git a/lld/ELF/Relocations.cpp b/lld/ELF/Relocations.cpp
 +               RE_C33_DPREL, RE_RISCV_PC_INDIRECT, RE_LOONGARCH_PAGE_PC,
                 RE_LOONGARCH_PC_INDIRECT>(expr);
  }
-
+ 
 diff --git a/lld/ELF/Relocations.h b/lld/ELF/Relocations.h
 --- a/lld/ELF/Relocations.h
 +++ b/lld/ELF/Relocations.h
@@ -155,11 +173,12 @@ diff --git a/lld/ELF/Relocations.h b/lld/ELF/Relocations.h
 diff --git a/lld/ELF/ScriptParser.cpp b/lld/ELF/ScriptParser.cpp
 --- a/lld/ELF/ScriptParser.cpp
 +++ b/lld/ELF/ScriptParser.cpp
-@@ -484,6 +484,7 @@
+@@ -484,6 +484,8 @@
        .Case("elf64-littleriscv", {ELF64LEKind, EM_RISCV})
        .Case("elf64-sparc", {ELF64BEKind, EM_SPARCV9})
        .Case("elf32-msp430", {ELF32LEKind, EM_MSP430})
-+      .Cases({"elf32-c33", "elf32-c33fdpic"}, {ELF32LEKind, EM_SE_C33})
++      .Cases({"elf32-c33", "elf32-c33fdpic", "elf32-c33linux"},
++             {ELF32LEKind, EM_SE_C33})
        .Case("elf32-loongarch", {ELF32LEKind, EM_LOONGARCH})
        .Case("elf64-loongarch", {ELF64LEKind, EM_LOONGARCH})
        .Case("elf64-s390", {ELF64BEKind, EM_S390})
@@ -200,10 +219,84 @@ diff --git a/lld/ELF/Target.h b/lld/ELF/Target.h
  void setMipsTargetInfo(Ctx &);
  void setPPC64TargetInfo(Ctx &);
  void setPPCTargetInfo(Ctx &);
+diff --git a/lld/ELF/Thunks.cpp b/lld/ELF/Thunks.cpp
+--- a/lld/ELF/Thunks.cpp
++++ b/lld/ELF/Thunks.cpp
+@@ -415,6 +415,18 @@
+   void addSymbols(ThunkSection &isec) override;
+ };
+ 
++// A C33 call or jump with one ext word reaches 2 MB; the thunk is an xjp, with
++// two, which reaches anywhere and leaves every register alone.
++class C33Thunk : public Thunk {
++public:
++  C33Thunk(Ctx &ctx, Symbol &dest, int64_t addend) : Thunk(ctx, dest, addend) {
++    alignment = 2;
++  }
++  uint32_t size() override { return 6; }
++  void writeTo(uint8_t *buf) override;
++  void addSymbols(ThunkSection &isec) override;
++};
++
+ // Hexagon CPUs need thunks for R_HEX_B{9,1{3,5},22}_PCREL,
+ // R_HEX_{,GD_}PLT_B22_PCREL when their destination is out of
+ // range.
+@@ -1242,6 +1254,23 @@
+ 
+ void AVRThunk::addSymbols(ThunkSection &isec) {
+   addSymbol(ctx.saver.save("__AVRThunk_" + destination.getName()), STT_FUNC, 0,
++            isec);
++}
++
++void C33Thunk::writeTo(uint8_t *buf) {
++  uint64_t s = destination.isInPlt(ctx) ? destination.getPltVA(ctx)
++                                        : destination.getVA(ctx, addend);
++  uint64_t p = getThunkTargetSym()->getVA(ctx);
++  write16(ctx, buf, 0xc000);     // ext
++  write16(ctx, buf + 2, 0xc000); // ext
++  write16(ctx, buf + 4, 0x1e00); // jp
++  ctx.target->relocateNoSym(buf, R_C33_RH, s - p);
++  ctx.target->relocateNoSym(buf + 2, R_C33_RM, s - p - 2);
++  ctx.target->relocateNoSym(buf + 4, R_C33_RL, s - p - 4);
++}
++
++void C33Thunk::addSymbols(ThunkSection &isec) {
++  addSymbol(ctx.saver.save("__C33Thunk_" + destination.getName()), STT_FUNC, 0,
+             isec);
+ }
+ 
+@@ -1822,6 +1851,8 @@
+     return addThunkArm(ctx, isec, rel.type, s, a);
+   case EM_AVR:
+     return addThunkAVR(ctx, rel.type, s, a);
++  case EM_SE_C33:
++    return std::make_unique<C33Thunk>(ctx, s, a);
+   case EM_MIPS:
+     return addThunkMips(ctx, rel.type, s);
+   case EM_PPC:
+@@ -1832,7 +1863,8 @@
+     return addThunkHexagon(ctx, isec, rel, s);
+   default:
+     llvm_unreachable(
+-        "add Thunk only supported for ARM, AVR, Hexagon, Mips and PowerPC");
++        "add Thunk only supported for ARM, AVR, C33, Hexagon, Mips and "
++        "PowerPC");
+   }
+ }
+ 
 diff --git a/lld/ELF/Writer.cpp b/lld/ELF/Writer.cpp
 --- a/lld/ELF/Writer.cpp
 +++ b/lld/ELF/Writer.cpp
-@@ -693,6 +693,11 @@
+@@ -666,6 +666,8 @@
+   bool isExec = osec.flags & SHF_EXECINSTR;
+   bool isWrite = osec.flags & SHF_WRITE;
+   bool isLarge = osec.flags & SHF_X86_64_LARGE && ctx.arg.emachine == EM_X86_64;
++  bool isC33Large = ctx.arg.c33Linux && isWrite && !isExec &&
++                    (osec.name == ".ldata" || osec.name == ".lbss");
+ 
+   if (!isWrite && !isExec) {
+     // Among PROGBITS sections, place .lrodata further from .text.
+@@ -693,6 +695,11 @@
      else
        rank |= RF_RODATA;
    } else if (isExec) {
@@ -215,7 +308,7 @@ diff --git a/lld/ELF/Writer.cpp b/lld/ELF/Writer.cpp
      // Place readonly .ltext before .lrodata and writable .ltext after .lbss to
      // keep writable and readonly segments separate.
      if (isLarge) {
-@@ -702,6 +707,10 @@
+@@ -702,6 +709,10 @@
      }
    } else {
      rank |= RF_WRITE;
@@ -226,13 +319,24 @@ diff --git a/lld/ELF/Writer.cpp b/lld/ELF/Writer.cpp
      // The TLS initialization block needs to be a single contiguous block. Place
      // TLS sections directly before the other RELRO sections.
      if (!(osec.flags & SHF_TLS))
-@@ -839,6 +848,18 @@
+@@ -710,6 +721,10 @@
+       osec.relro = true;
+     else
+       rank |= RF_NOT_RELRO;
++    // C33 Linux ELF: .lbss, then .ldata, after .bss, which must stay within
++    // 64 MB of __dp.
++    if (isC33Large)
++      rank |= osec.type == SHT_NOBITS ? 1 : RF_LARGE_ALT;
+     // Place .ldata and .lbss after .bss. Making .bss closer to .text
+     // alleviates relocation overflow pressure.
+     // For -z lrodata-after-bss, place .lbss/.lrodata/.ldata after .bss.
+@@ -839,6 +854,18 @@
    // IRELATIVE relocations.
    (void)updateRelIpltSymbols(ctx);
  
-+  // C33 FDPIC: __dp, the module's %r15, is the start of its data segment,
-+  // and every [%r15] displacement is positive.
-+  if (ctx.arg.c33Fdpic)
++  // C33 FDPIC and Linux ELF: __dp, %r15 in the module, is the start of the
++  // data segment, and every [%r15] displacement is positive.
++  if (ctx.arg.c33Fdpic || ctx.arg.c33Linux)
 +    if (auto *dp = dyn_cast_or_null<Defined>(ctx.symtab->find("__dp")))
 +      if (dp->file == ctx.internalFile)
 +        for (auto &p : ctx.phdrs)

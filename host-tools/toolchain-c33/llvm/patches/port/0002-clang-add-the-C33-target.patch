@@ -10,6 +10,10 @@ ld.lld -m c33fdpic, compiler-rt and GCC's 32 KB stack.  Code is compiled positio
 with the executable's own definitions local, but -pie is never passed:
 an FDPIC executable loads anywhere as it is.
 
+On c33mmu-*-linux the toolchain links with ld.lld -m c33linux: PIE by
+default, static PIE, ET_EXEC with -no-pie, and shared libraries, with the
+default stack of the kernel.
+
 diff --git a/clang/lib/Basic/CMakeLists.txt b/clang/lib/Basic/CMakeLists.txt
 --- a/clang/lib/Basic/CMakeLists.txt
 +++ b/clang/lib/Basic/CMakeLists.txt
@@ -117,16 +121,18 @@ diff --git a/clang/lib/Driver/ToolChains/CommonArgs.cpp b/clang/lib/Driver/ToolC
    case llvm::Triple::csky:
    case llvm::Triple::loongarch32:
    case llvm::Triple::loongarch64:
-@@ -661,6 +662,8 @@
+@@ -661,6 +662,10 @@
      return "elf64ve";
    case llvm::Triple::csky:
      return "cskyelf_linux";
 +  case llvm::Triple::c33:
-+    return T.isOSLinux() ? "c33fdpic" : "c33elf";
++    if (!T.isOSLinux())
++      return "c33elf";
++    return T.isC33MMU() ? "c33linux" : "c33fdpic";
    default:
      return nullptr;
    }
-@@ -919,6 +922,13 @@
+@@ -919,6 +924,13 @@
      break;
    case llvm::Triple::msp430:
      msp430::getMSP430TargetFeatures(D, Args, Features);
@@ -150,7 +156,7 @@ diff --git a/clang/lib/Driver/ToolChains/Gnu.cpp b/clang/lib/Driver/ToolChains/G
 +
 +  // C33 Linux: an FDPIC program's stack is taken whole without an MMU; the
 +  // size is GCC's.
-+  if (Arch == llvm::Triple::c33 && Triple.isOSLinux()) {
++  if (Arch == llvm::Triple::c33 && Triple.isOSLinux() && !Triple.isC33MMU()) {
 +    CmdArgs.push_back("-z");
 +    CmdArgs.push_back("stack-size=32768");
 +  }
@@ -168,7 +174,7 @@ diff --git a/clang/lib/Driver/ToolChains/Gnu.cpp b/clang/lib/Driver/ToolChains/G
        IsPIE = Args.hasFlag(options::OPT_pie, options::OPT_no_pie,
 -                           ToolChain.isPIEDefault(Args));
 +                           ToolChain.isPIEDefault(Args)) &&
-+              Arch != llvm::Triple::c33;
++              (Arch != llvm::Triple::c33 || Triple.isC33MMU());
        if (IsPIE)
          CmdArgs.push_back("-pie");
        CmdArgs.push_back("-dynamic-linker");
@@ -186,7 +192,7 @@ diff --git a/clang/lib/Driver/ToolChains/Linux.cpp b/clang/lib/Driver/ToolChains
  }
 @@ -391,9 +391,18 @@
  }
-
+ 
  ToolChain::CXXStdlibType Linux::GetDefaultCXXStdlibType() const {
 -  if (getTriple().isAndroid())
 +  if (getTriple().isAndroid() || getArch() == llvm::Triple::c33)
@@ -202,9 +208,21 @@ diff --git a/clang/lib/Driver/ToolChains/Linux.cpp b/clang/lib/Driver/ToolChains
 +    CmdArgs.push_back("-lunwind");
 +  }
  }
-
+ 
  bool Linux::HasNativeLLVMSupport() const { return true; }
-@@ -1045,7 +1054,7 @@
+@@ -628,6 +637,11 @@
+   default:
+     llvm_unreachable("unsupported architecture");
+ 
++  case llvm::Triple::c33:
++    LibDir = "lib";
++    Loader = Triple.isC33MMU() ? "ld-linux-c33mmu.so.1" : "ld-linux-c33.so.1";
++    break;
++
+   case llvm::Triple::aarch64:
+     LibDir = "lib";
+     Loader = "ld-linux-aarch64.so.1";
+@@ -1045,7 +1059,7 @@
  }
  
  const char *Linux::getDefaultLinker() const {

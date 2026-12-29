@@ -9,6 +9,7 @@
 #ifndef LLVM_LIB_TARGET_C33_MCTARGETDESC_C33MCTARGETDESC_H
 #define LLVM_LIB_TARGET_C33_MCTARGETDESC_C33MCTARGETDESC_H
 
+#include "llvm/ADT/StringRef.h"
 #include "llvm/MC/MCRegisterInfo.h"
 #include "llvm/Support/DataTypes.h"
 #include <memory>
@@ -22,6 +23,7 @@ class MCObjectTargetWriter;
 class MCSubtargetInfo;
 class MCTargetOptions;
 class Target;
+class Triple;
 
 MCCodeEmitter *createC33MCCodeEmitter(const MCInstrInfo &MCII, MCContext &Ctx);
 
@@ -38,6 +40,11 @@ unsigned getRelaxedOpcode(unsigned Opcode);
 // The number of ext words before the final word of a long branch form.
 unsigned getLongFormExtWords(unsigned Opcode);
 } // namespace C33
+
+namespace C33_MC {
+// The processor of a triple: c33mmu-*-* selects the extended core.
+StringRef selectCPU(const Triple &TT, StringRef CPU);
+} // namespace C33_MC
 
 } // namespace llvm
 

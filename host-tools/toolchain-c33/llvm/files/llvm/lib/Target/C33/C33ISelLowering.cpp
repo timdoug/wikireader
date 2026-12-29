@@ -47,6 +47,10 @@ C33TargetLowering::C33TargetLowering(const TargetMachine &TM,
                                      const C33Subtarget &STI)
     : TargetLowering(TM, STI), Subtarget(STI) {
   addRegisterClass(MVT::i32, &C33::GPRRegClass);
+  if (STI.hasMMU()) {
+    addRegisterClass(MVT::f32, &C33::GPRF32RegClass);
+    addRegisterClass(MVT::f64, &C33::DPRRegClass);
+  }
   computeRegisterProperties(STI.getRegisterInfo());
 
   setStackPointerRegisterToSaveRestore(C33::SP);
@@ -78,9 +82,45 @@ C33TargetLowering::C33TargetLowering(const TargetMachine &TM,
     setOperationAction(Op, MVT::i32, Legal);
   setOperationAction(ISD::UMUL_LOHI, MVT::i32, Expand);
 
-  for (unsigned Op : {ISD::CTLZ, ISD::CTTZ, ISD::CTPOP, ISD::SHL_PARTS,
+  if (STI.hasMMU()) {
+    // divremu.w gives the quotient and the remainder.
+    setOperationAction(ISD::UDIVREM, MVT::i32, Legal);
+
+    for (MVT VT : {MVT::f32, MVT::f64}) {
+      for (unsigned Op : {ISD::ConstantFP, ISD::BITCAST, ISD::FNEG, ISD::FABS,
+                          ISD::FCOPYSIGN, ISD::BR_CC, ISD::SELECT_CC})
+        setOperationAction(Op, VT, Custom);
+      for (unsigned Op :
+           {ISD::SELECT, ISD::SETCC, ISD::FREM, ISD::FSQRT, ISD::FMA,
+            ISD::FSIN, ISD::FCOS, ISD::FSINCOS, ISD::FPOW, ISD::FTAN,
+            ISD::FMINNUM, ISD::FMAXNUM, ISD::FP16_TO_FP, ISD::FP_TO_FP16,
+            ISD::BF16_TO_FP, ISD::FP_TO_BF16})
+        setOperationAction(Op, VT, Expand);
+      // The flags of fcmp have a branch for every condition but these.
+      for (ISD::CondCode CC : {ISD::SETONE, ISD::SETUEQ, ISD::SETO,
+                               ISD::SETUO})
+        setCondCodeAction(CC, VT, Expand);
+      for (MVT Mem : {MVT::f16, MVT::bf16, MVT::f32}) {
+        setLoadExtAction(ISD::EXTLOAD, VT, Mem, Expand);
+        setTruncStoreAction(VT, Mem, Expand);
+      }
+    }
+    // A binary32 constant is one word (C33InstrInfo.td).
+    setOperationAction(ISD::ConstantFP, MVT::f32, Legal);
+    // Between binary64 and i64, as two words.
+    setOperationAction(ISD::BITCAST, MVT::i64, Custom);
+    setOperationAction(ISD::BITCAST, MVT::i32, Legal);
+    // Unsigned binary32 conversions go through binary64, which holds every
+    // u32 exactly, so the one rounding is the last step.
+    setOperationAction(ISD::UINT_TO_FP, MVT::i32, Custom);
+    setOperationAction(ISD::FP_TO_UINT, MVT::i32, Custom);
+  }
+
+  for (unsigned Op : {ISD::CTPOP, ISD::SHL_PARTS,
                       ISD::SRA_PARTS, ISD::SRL_PARTS})
     setOperationAction(Op, MVT::i32, Expand);
+  for (unsigned Op : {ISD::CTLZ, ISD::CTTZ})
+    setOperationAction(Op, MVT::i32, STI.hasMMU() ? Legal : Expand);
   setOperationAction(ISD::SIGN_EXTEND_INREG, MVT::i1, Expand);
 
   setOperationAction(ISD::DYNAMIC_STACKALLOC, MVT::i32, Expand);
@@ -104,7 +144,8 @@ C33TargetLowering::C33TargetLowering(const TargetMachine &TM,
   // interrupts (ATOMIC_CMP_SWAP32, ATOMIC_SWAP32), narrower ones are masked
   // into a word, other read-modify-writes become compare-and-swap loops, and
   // loads, stores and fences on the single core are plain.  Wider ones call
-  // libatomic.
+  // libatomic. The extended core, which can be one of several, loops on
+  // ll.w and sc.w instead, with fences for the ordering.
   setMaxAtomicSizeInBitsSupported(32);
 
   // FDPIC text is free of absolute addresses, and a jump table is a list
@@ -279,6 +320,17 @@ SDValue C33TargetLowering::LowerFormalArguments(
   return Chain;
 }
 
+// Is the symbol bound within the module, at an address known relative to
+// __dp? A declaration is, if it is hidden. The address of an undefined
+// weak symbol is 0, which is not a distance from __dp. The linker makes neither
+// copy relocations nor canonical .plt entries, so the dso_local
+// default of a non-PIC compile is not taken for other declarations.
+static bool isLocalToModule(const GlobalValue *GV) {
+  if (!GV->isDSOLocal() || GV->hasExternalWeakLinkage())
+    return false;
+  return !GV->isDeclarationForLinker() || !GV->hasDefaultVisibility();
+}
+
 SDValue C33TargetLowering::LowerCall(TargetLowering::CallLoweringInfo &CLI,
                                      SmallVectorImpl<SDValue> &InVals) const {
   SelectionDAG &DAG = CLI.DAG;
@@ -392,7 +444,15 @@ SDValue C33TargetLowering::LowerCall(TargetLowering::CallLoweringInfo &CLI,
   for (auto &[Reg, Val] : RegsToPass)
     Ops.push_back(DAG.getRegister(Reg, Val.getValueType()));
   const TargetRegisterInfo *TRI = Subtarget.getRegisterInfo();
-  Ops.push_back(DAG.getRegisterMask(TRI->getCallPreservedMask(MF, CLI.CallConv)));
+  const uint32_t *Mask = TRI->getCallPreservedMask(MF, CLI.CallConv);
+  // C33 Linux ELF: a function of this module returns %r15 as it was, or
+  // holding __dp, the value that a caller in this module can rely on. Any
+  // other callee can change it, and then this function saves it.
+  if (Subtarget.isLinuxELF())
+    if (auto *G = dyn_cast<GlobalAddressSDNode>(Callee))
+      if (isLocalToModule(G->getGlobal()))
+        Mask = Subtarget.getRegisterInfo()->getLocalCallPreservedMask();
+  Ops.push_back(DAG.getRegisterMask(Mask));
   if (Glue.getNode())
     Ops.push_back(Glue);
 
@@ -422,11 +482,16 @@ SDValue C33TargetLowering::LowerCall(TargetLowering::CallLoweringInfo &CLI,
   return Chain;
 }
 
+// The data pointer. In C33 Linux ELF, finalizeLowering computes it at the
+// entry of a function that uses it.
 SDValue C33TargetLowering::getFDPICValue(SelectionDAG &DAG,
                                          const SDLoc &DL) const {
-  Register DP = DAG.getMachineFunction()
-                    .getInfo<C33MachineFunctionInfo>()
-                    ->getFDPICReg();
+  MachineFunction &MF = DAG.getMachineFunction();
+  auto *FuncInfo = MF.getInfo<C33MachineFunctionInfo>();
+  if (Subtarget.isLinuxELF() && !FuncInfo->getFDPICReg())
+    FuncInfo->setFDPICReg(
+        MF.getRegInfo().createVirtualRegister(&C33::GPRRegClass));
+  Register DP = FuncInfo->getFDPICReg();
   return DAG.getCopyFromReg(DAG.getEntryNode(), DL, DP, MVT::i32);
 }
 
@@ -492,6 +557,32 @@ SDValue C33TargetLowering::LowerOperation(SDValue Op, SelectionDAG &DAG) const {
   case ISD::JumpTable:
   case ISD::ConstantPool:
     return lowerAddress(Op, DAG);
+  case ISD::ConstantFP: {
+    SDLoc DL(Op);
+    APInt Bits = cast<ConstantFPSDNode>(Op)->getValueAPF().bitcastToAPInt();
+    return DAG.getNode(C33ISD::BUILD_F64, DL, MVT::f64,
+                       DAG.getConstant(Bits.trunc(32), DL, MVT::i32),
+                       DAG.getConstant(Bits.lshr(32).trunc(32), DL, MVT::i32));
+  }
+  case ISD::BITCAST:
+    return lowerBITCAST(Op, DAG);
+  case ISD::FNEG:
+  case ISD::FABS:
+  case ISD::FCOPYSIGN:
+    return lowerFPSignOp(Op, DAG);
+  case ISD::UINT_TO_FP:
+    if (Op.getValueType() == MVT::f64)
+      return Op;
+    return DAG.getNode(
+        ISD::FP_ROUND, SDLoc(Op), MVT::f32,
+        DAG.getNode(ISD::UINT_TO_FP, SDLoc(Op), MVT::f64, Op.getOperand(0)),
+        DAG.getIntPtrConstant(0, SDLoc(Op), /*isTarget=*/true));
+  case ISD::FP_TO_UINT:
+    if (Op.getOperand(0).getValueType() == MVT::f64)
+      return Op;
+    return DAG.getNode(
+        ISD::FP_TO_UINT, SDLoc(Op), MVT::i32,
+        DAG.getNode(ISD::FP_EXTEND, SDLoc(Op), MVT::f64, Op.getOperand(0)));
   case ISD::BR_CC:
     return lowerBR_CC(Op, DAG);
   case ISD::SELECT_CC:
@@ -509,6 +600,10 @@ SDValue C33TargetLowering::LowerOperation(SDValue Op, SelectionDAG &DAG) const {
       return getThreadPointer(DAG, SDLoc(Op));
     return SDValue();
   case ISD::ATOMIC_FENCE:
+    if (Subtarget.hasMMU() &&
+        Op.getConstantOperandVal(2) != SyncScope::SingleThread)
+      return DAG.getNode(C33ISD::FENCE, SDLoc(Op), MVT::Other,
+                         Op.getOperand(0));
     // One core: ordering the compiler is all a fence does.
     return DAG.getNode(ISD::MEMBARRIER, SDLoc(Op), MVT::Other,
                        Op.getOperand(0));
@@ -525,6 +620,8 @@ SDValue C33TargetLowering::lowerAddress(SDValue Op, SelectionDAG &DAG) const {
   SDLoc DL(Op);
   if (Subtarget.isFDPIC())
     return lowerFDPICAddress(Op, DAG);
+  if (Subtarget.isLinuxELF())
+    return lowerELFAddress(Op, DAG);
   SDValue T;
   switch (Op.getOpcode()) {
   case ISD::GlobalAddress: {
@@ -615,11 +712,103 @@ SDValue C33TargetLowering::lowerFDPICAddress(SDValue Op,
   }
 }
 
+// Writable data that [%dp] with two ext words reaches: GCC and this back end
+// put a variable past the threshold, or of a size unknown here, in .ldata or
+// .lbss (C33TargetObjectFile), and one in a named section can be
+// anywhere.
+static bool isNearData(const GlobalValue *GV, const DataLayout &DL) {
+  auto *Var = dyn_cast_or_null<GlobalVariable>(GV->getAliaseeObject());
+  if (!Var || Var->isConstant() || Var->hasSection() ||
+      !Var->getValueType()->isSized())
+    return false;
+  uint64_t Size = DL.getTypeAllocSize(Var->getValueType());
+  return Size && Size <= C33::LargeDataThreshold;
+}
+
+// C33 Linux ELF: a symbol of the module is at a link-time offset from __dp,
+// 26 bits for the writable data after it and 32 for anything else. The
+// address of a symbol in another module, or of an undefined weak one, is in a
+// pool word that ld.so fills in.
+SDValue C33TargetLowering::lowerELFAddress(SDValue Op,
+                                           SelectionDAG &DAG) const {
+  SDLoc DL(Op);
+  SDValue DP = getFDPICValue(DAG, DL);
+  auto Far = [&](SDValue T) {
+    return DAG.getNode(C33ISD::DPFAR, DL, MVT::i32, DP, T);
+  };
+  switch (Op.getOpcode()) {
+  case ISD::GlobalAddress: {
+    auto *N = cast<GlobalAddressSDNode>(Op);
+    const GlobalValue *GV = N->getGlobal();
+    int64_t Off = N->getOffset();
+    if (!isLocalToModule(GV)) {
+      SDValue Addr = DAG.getNode(
+          C33ISD::POOL, DL, MVT::i32, DP,
+          DAG.getTargetGlobalAddress(GV, DL, MVT::i32),
+          DAG.getTargetConstant(C33::POOL_ADDR, DL, MVT::i32));
+      return Off ? DAG.getNode(ISD::ADD, DL, MVT::i32, Addr,
+                               DAG.getConstant(Off, DL, MVT::i32))
+                 : Addr;
+    }
+    if (!isNearData(GV, DAG.getDataLayout()))
+      return Far(DAG.getTargetGlobalAddress(GV, DL, MVT::i32, Off));
+    // An offset outside the object can be below __dp.
+    auto *Var = cast<GlobalVariable>(GV->getAliaseeObject());
+    uint64_t Size =
+        GV == Var ? DAG.getDataLayout().getTypeAllocSize(Var->getValueType())
+                  : TypeSize::getFixed(0);
+    if (Off >= 0 && uint64_t(Off) <= Size)
+      return DAG.getNode(C33ISD::DPADDR, DL, MVT::i32, DP,
+                         DAG.getTargetGlobalAddress(GV, DL, MVT::i32, Off));
+    return Far(DAG.getTargetGlobalAddress(GV, DL, MVT::i32, Off));
+  }
+  case ISD::ExternalSymbol:
+    // A runtime routine taken as a pointer.
+    return DAG.getNode(C33ISD::POOL, DL, MVT::i32, DP,
+                       DAG.getTargetExternalSymbol(
+                           cast<ExternalSymbolSDNode>(Op)->getSymbol(),
+                           MVT::i32),
+                       DAG.getTargetConstant(C33::POOL_ADDR, DL, MVT::i32));
+  case ISD::BlockAddress: {
+    auto *N = cast<BlockAddressSDNode>(Op);
+    return Far(DAG.getTargetBlockAddress(N->getBlockAddress(), MVT::i32,
+                                         N->getOffset()));
+  }
+  case ISD::JumpTable:
+    return Far(DAG.getTargetJumpTable(cast<JumpTableSDNode>(Op)->getIndex(),
+                                      MVT::i32));
+  case ISD::ConstantPool: {
+    auto *N = cast<ConstantPoolSDNode>(Op);
+    return Far(DAG.getTargetConstantPool(N->getConstVal(), MVT::i32,
+                                         N->getAlign(), N->getOffset()));
+  }
+  default:
+    llvm_unreachable("not an address");
+  }
+}
+
+// Compute the data pointer first in the entry block, if any instruction
+// uses it. MachineSink moves it down.
+void C33TargetLowering::finalizeLowering(MachineFunction &MF) const {
+  if (Subtarget.isLinuxELF()) {
+    Register DP = MF.getInfo<C33MachineFunctionInfo>()->getFDPICReg();
+    if (DP && !MF.getRegInfo().use_nodbg_empty(DP)) {
+      MachineBasicBlock &Entry = MF.front();
+      BuildMI(Entry, Entry.begin(), DebugLoc(),
+              Subtarget.getInstrInfo()->get(C33::GETDP), DP);
+    }
+  }
+  TargetLowering::finalizeLowering(MF);
+}
+
 // The thread pointer, which the kernel stores in a word of A0 RAM at
 // C33_TLS_SLOT_ADDRESS (the kernel's <asm/tls.h>).  A thread's own value
 // does not change while it runs.
 SDValue C33TargetLowering::getThreadPointer(SelectionDAG &DAG,
                                             const SDLoc &DL) const {
+  // The extended core has a register for it.
+  if (Subtarget.hasMMU())
+    return DAG.getNode(C33ISD::THREAD_POINTER, DL, MVT::i32);
   return DAG.getLoad(MVT::i32, DL, DAG.getEntryNode(),
                      DAG.getConstant(0x1fbc, DL, MVT::i32),
                      MachinePointerInfo(), Align(4),
@@ -635,7 +824,7 @@ SDValue C33TargetLowering::lowerGlobalTLSAddress(SDValue Op,
                                                  SelectionDAG &DAG) const {
   SDLoc DL(Op);
   auto *N = cast<GlobalAddressSDNode>(Op);
-  if (!Subtarget.isFDPIC())
+  if (!Subtarget.isFDPIC() && !Subtarget.isLinuxELF())
     report_fatal_error("C33: thread-local storage needs the Linux target");
   const GlobalValue *GV = N->getGlobal();
   SDValue DP = getFDPICValue(DAG, DL);
@@ -668,6 +857,166 @@ SDValue C33TargetLowering::lowerGlobalTLSAddress(SDValue Op,
   return Addr;
 }
 
+//===----------------------------------------------------------------------===//
+// Floating point on the extended core
+//===----------------------------------------------------------------------===//
+
+MVT C33TargetLowering::getRegisterTypeForCallingConv(LLVMContext &Ctx,
+                                                     CallingConv::ID CC,
+                                                     EVT VT) const {
+  MVT R = TargetLowering::getRegisterTypeForCallingConv(Ctx, CC, VT);
+  return R == MVT::f32 || R == MVT::f64 ? MVT::i32 : R;
+}
+
+unsigned
+C33TargetLowering::getNumRegistersForCallingConv(LLVMContext &Ctx,
+                                                 CallingConv::ID CC,
+                                                 EVT VT) const {
+  unsigned N = TargetLowering::getNumRegistersForCallingConv(Ctx, CC, VT);
+  MVT R = TargetLowering::getRegisterTypeForCallingConv(Ctx, CC, VT);
+  return R == MVT::f64 ? 2 * N : N;
+}
+
+unsigned C33TargetLowering::getVectorTypeBreakdownForCallingConv(
+    LLVMContext &Ctx, CallingConv::ID CC, EVT VT, EVT &IntermediateVT,
+    unsigned &NumIntermediates, MVT &RegisterVT) const {
+  unsigned N = TargetLowering::getVectorTypeBreakdownForCallingConv(
+      Ctx, CC, VT, IntermediateVT, NumIntermediates, RegisterVT);
+  if (RegisterVT == MVT::f64)
+    N *= 2;
+  if (RegisterVT == MVT::f32 || RegisterVT == MVT::f64)
+    RegisterVT = MVT::i32;
+  return N;
+}
+
+// A binary64 argument or result is two words. The generic split goes through
+// i64, which is illegal in the library calls made after type legalization.
+bool C33TargetLowering::splitValueIntoRegisterParts(
+    SelectionDAG &DAG, const SDLoc &DL, SDValue Val, SDValue *Parts,
+    unsigned NumParts, MVT PartVT, std::optional<CallingConv::ID> CC) const {
+  if (!Subtarget.hasMMU() || Val.getValueType() != MVT::f64 ||
+      PartVT != MVT::i32 || NumParts != 2)
+    return false;
+  SDValue Split = DAG.getNode(C33ISD::SPLIT_F64, DL,
+                              DAG.getVTList(MVT::i32, MVT::i32), Val);
+  Parts[0] = Split.getValue(0);
+  Parts[1] = Split.getValue(1);
+  return true;
+}
+
+SDValue C33TargetLowering::joinRegisterPartsIntoValue(
+    SelectionDAG &DAG, const SDLoc &DL, const SDValue *Parts,
+    unsigned NumParts, MVT PartVT, EVT ValueVT,
+    std::optional<CallingConv::ID> CC) const {
+  if (!Subtarget.hasMMU() || ValueVT != MVT::f64 || PartVT != MVT::i32 ||
+      NumParts != 2)
+    return SDValue();
+  return DAG.getNode(C33ISD::BUILD_F64, DL, MVT::f64, Parts[0], Parts[1]);
+}
+
+// Every constant is loaded word by word.
+bool C33TargetLowering::isFPImmLegal(const APFloat &, EVT VT, bool) const {
+  return Subtarget.hasMMU() && (VT == MVT::f32 || VT == MVT::f64);
+}
+
+// clz.w and ctz.w of zero are 32.
+bool C33TargetLowering::isCheapToSpeculateCttz(Type *Ty) const {
+  return Subtarget.hasMMU() && Ty->getScalarSizeInBits() <= 32;
+}
+bool C33TargetLowering::isCheapToSpeculateCtlz(Type *Ty) const {
+  return Subtarget.hasMMU() && Ty->getScalarSizeInBits() <= 32;
+}
+
+// i64 is a pair of values and f64 one register pair: BUILD_F64 and SPLIT_F64
+// go between them.
+SDValue C33TargetLowering::lowerBITCAST(SDValue Op, SelectionDAG &DAG) const {
+  SDLoc DL(Op);
+  SDValue Src = Op.getOperand(0);
+  if (Op.getValueType() == MVT::f64 && Src.getValueType() == MVT::i64) {
+    auto [Lo, Hi] = DAG.SplitScalar(Src, DL, MVT::i32, MVT::i32);
+    return DAG.getNode(C33ISD::BUILD_F64, DL, MVT::f64, Lo, Hi);
+  }
+  if (Op.getValueType() == MVT::i64 && Src.getValueType() == MVT::f64) {
+    SDValue Split = DAG.getNode(C33ISD::SPLIT_F64, DL,
+                                DAG.getVTList(MVT::i32, MVT::i32), Src);
+    return DAG.getNode(ISD::BUILD_PAIR, DL, MVT::i64, Split,
+                       Split.getValue(1));
+  }
+  // Between i32 and f32 it is a register copy; other types expand.
+  if (Op.getValueType() == MVT::f32 && Src.getValueType() == MVT::i32)
+    return Op;
+  return SDValue();
+}
+
+void C33TargetLowering::ReplaceNodeResults(SDNode *N,
+                                           SmallVectorImpl<SDValue> &Results,
+                                           SelectionDAG &DAG) const {
+  if (N->getOpcode() == ISD::BITCAST)
+    if (SDValue V = lowerBITCAST(SDValue(N, 0), DAG))
+      Results.push_back(V);
+}
+
+SDValue C33TargetLowering::PerformDAGCombine(SDNode *N,
+                                             DAGCombinerInfo &DCI) const {
+  if (N->getOpcode() == C33ISD::SPLIT_F64 &&
+      N->getOperand(0).getOpcode() == C33ISD::BUILD_F64)
+    return DCI.CombineTo(N, N->getOperand(0).getOperand(0),
+                         N->getOperand(0).getOperand(1));
+  return SDValue();
+}
+
+// fneg, fabs and fcopysign change the sign bit, in the high word.
+SDValue C33TargetLowering::lowerFPSignOp(SDValue Op, SelectionDAG &DAG) const {
+  SDLoc DL(Op);
+  auto Split = [&](SDValue V) -> std::pair<SDValue, SDValue> {
+    if (V.getValueType() == MVT::f32)
+      return {SDValue(), DAG.getNode(ISD::BITCAST, DL, MVT::i32, V)};
+    SDValue S = DAG.getNode(C33ISD::SPLIT_F64, DL,
+                            DAG.getVTList(MVT::i32, MVT::i32), V);
+    return {S, S.getValue(1)};
+  };
+  auto [Lo, Hi] = Split(Op.getOperand(0));
+  SDValue Sign = DAG.getConstant(0x80000000, DL, MVT::i32);
+  if (Op.getOpcode() == ISD::FNEG) {
+    Hi = DAG.getNode(ISD::XOR, DL, MVT::i32, Hi, Sign);
+  } else {
+    Hi = DAG.getNode(ISD::AND, DL, MVT::i32, Hi,
+                     DAG.getConstant(0x7fffffff, DL, MVT::i32));
+    if (Op.getOpcode() == ISD::FCOPYSIGN)
+      Hi = DAG.getNode(ISD::OR, DL, MVT::i32, Hi,
+                       DAG.getNode(ISD::AND, DL, MVT::i32,
+                                   Split(Op.getOperand(1)).second, Sign));
+  }
+  if (!Lo)
+    return DAG.getNode(ISD::BITCAST, DL, MVT::f32, Hi);
+  return DAG.getNode(C33ISD::BUILD_F64, DL, MVT::f64, Lo, Hi);
+}
+
+// The branch that reads each condition from the flags of fcmp, where an unordered
+// pair sets N and V apart and C (kv260/MMU.md, section 8.8).
+static C33::CondCode getC33FPCC(ISD::CondCode CC) {
+  switch (CC) {
+  case ISD::SETEQ:
+  case ISD::SETOEQ: return C33::COND_EQ;
+  case ISD::SETNE:
+  case ISD::SETUNE: return C33::COND_NE;
+  case ISD::SETLT:
+  case ISD::SETOLT: return C33::COND_LT;
+  case ISD::SETLE:
+  case ISD::SETOLE: return C33::COND_LE;
+  case ISD::SETGT:
+  case ISD::SETOGT: return C33::COND_UGT;
+  case ISD::SETGE:
+  case ISD::SETOGE: return C33::COND_UGE;
+  case ISD::SETUGT: return C33::COND_GT;
+  case ISD::SETUGE: return C33::COND_GE;
+  case ISD::SETULT: return C33::COND_ULT;
+  case ISD::SETULE: return C33::COND_ULE;
+  default:
+    llvm_unreachable("unsupported floating-point condition");
+  }
+}
+
 static C33::CondCode getC33CC(ISD::CondCode CC) {
   switch (CC) {
   case ISD::SETEQ:  return C33::COND_EQ;
@@ -689,6 +1038,10 @@ static C33::CondCode getC33CC(ISD::CondCode CC) {
 SDValue C33TargetLowering::emitCmp(SDValue LHS, SDValue RHS, ISD::CondCode CC,
                                    SDValue &C33CC, const SDLoc &DL,
                                    SelectionDAG &DAG) const {
+  if (LHS.getValueType().isFloatingPoint()) {
+    C33CC = DAG.getTargetConstant(getC33FPCC(CC), DL, MVT::i32);
+    return DAG.getNode(C33ISD::FCMP, DL, MVT::Glue, LHS, RHS);
+  }
   if (isa<ConstantSDNode>(LHS) && !isa<ConstantSDNode>(RHS)) {
     std::swap(LHS, RHS);
     CC = ISD::getSetCCSwappedOperands(CC);
@@ -755,7 +1108,9 @@ SDValue C33TargetLowering::lowerVASTART(SDValue Op, SelectionDAG &DAG) const {
 MachineBasicBlock *
 C33TargetLowering::EmitInstrWithCustomInserter(MachineInstr &MI,
                                                MachineBasicBlock *BB) const {
-  assert(MI.getOpcode() == C33::SELECT && "unexpected custom inserter");
+  assert((MI.getOpcode() == C33::SELECT || MI.getOpcode() == C33::SELECT_S ||
+          MI.getOpcode() == C33::SELECT_D) &&
+         "unexpected custom inserter");
   const TargetInstrInfo &TII = *Subtarget.getInstrInfo();
   DebugLoc DL = MI.getDebugLoc();
   const BasicBlock *LLVMBB = BB->getBasicBlock();
@@ -881,6 +1236,13 @@ C33TargetLowering::shouldExpandAtomicRMWInIR(const AtomicRMWInst *RMW) const {
   return AtomicExpansionKind::CmpXChg;
 }
 
+// The extended core orders accesses with fence: before a release and after an
+// acquire.
+bool C33TargetLowering::shouldInsertFencesForAtomic(
+    const Instruction *I) const {
+  return Subtarget.hasMMU();
+}
+
 bool C33TargetLowering::isLegalICmpImmediate(int64_t Imm) const {
   return isInt<6>(Imm);
 }
@@ -900,7 +1262,13 @@ std::pair<unsigned, const TargetRegisterClass *>
 C33TargetLowering::getRegForInlineAsmConstraint(const TargetRegisterInfo *TRI,
                                                 StringRef Constraint,
                                                 MVT VT) const {
-  if (Constraint.size() == 1 && Constraint[0] == 'r')
+  if (Constraint.size() == 1 && Constraint[0] == 'r') {
+    if (Subtarget.hasMMU() && VT == MVT::f32)
+      return {0U, &C33::GPRF32RegClass};
+    // A 64-bit operand is a register pair, printed as the even register.
+    if (Subtarget.hasMMU() && (VT == MVT::f64 || VT == MVT::i64))
+      return {0U, &C33::DPRRegClass};
     return {0U, &C33::GPRRegClass};
+  }
   return TargetLowering::getRegForInlineAsmConstraint(TRI, Constraint, VT);
 }

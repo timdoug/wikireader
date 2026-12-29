@@ -53,6 +53,42 @@ class FRR<bits<8> op, dag outs, dag ins, string asmstr,
   let Inst{3-0} = rd;
 }
 
+// The instructions of the extended core. In some, bits of a register field belong
+// to the opcode, and the operand class lists the registers that agree with
+// them; the decoder functions add the fixed bits back.
+class FXRR<bits<8> op, dag outs, dag ins, string asmstr,
+           list<dag> pattern = []>
+    : FRR<op, outs, ins, asmstr, pattern> {
+  let DecoderNamespace = "C33MMU";
+  let Predicates = [HasMMU];
+}
+// rs{3-1} fixed: one of two registers.
+class FXRR2<bits<8> op, bits<3> hi, dag outs, dag ins, string asmstr,
+            list<dag> pattern = []>
+    : FXRR<op, outs, ins, asmstr, pattern> {
+  let Inst{7-5} = hi;
+  let Inst{4} = rs{0};
+}
+// rs{3}, rs{2} and rs{0} fixed.
+class FXRR3<bits<8> op, bit lo, dag outs, dag ins, string asmstr,
+            list<dag> pattern = []>
+    : FXRR<op, outs, ins, asmstr, pattern> {
+  let Inst{7-6} = 0b11;
+  let Inst{5} = rs{1};
+  let Inst{4} = lo;
+}
+class FXR<bits<12> op, dag outs, dag ins, string asmstr,
+          list<dag> pattern = []>
+    : FR<op, outs, ins, asmstr, pattern> {
+  let DecoderNamespace = "C33MMU";
+  let Predicates = [HasMMU];
+}
+class FXNone<bits<16> op, string asmstr, list<dag> pattern = []>
+    : FNone<op, asmstr, pattern> {
+  let DecoderNamespace = "C33MMU";
+  let Predicates = [HasMMU];
+}
+
 // A register in bits 3:0 and a 6-bit immediate in bits 9:4.
 class FRI6<bits<6> op, dag outs, dag ins, string asmstr,
            list<dag> pattern = []>

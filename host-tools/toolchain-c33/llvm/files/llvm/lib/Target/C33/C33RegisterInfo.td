@@ -20,6 +20,22 @@ class C33Reg<bits<4> Enc, string n, list<string> alt = []> : Register<n> {
 foreach I = 0-15 in
   def R#I : C33Reg<I, "r"#I>, DwarfRegNum<[I]>;
 
+// The binary64 registers of the extended core: an even general register, with the
+// low word, and the odd one after it. Assembly names the even one
+// (C33InstPrinter.cpp, C33AsmParser.cpp).
+let Namespace = "C33" in {
+def sub_lo : SubRegIndex<32>;
+def sub_hi : SubRegIndex<32, 32>;
+}
+foreach I = [0, 2, 4, 6, 8, 10, 12, 14] in
+  def D#I : RegisterWithSubRegs<"d"#I, [!cast<Register>("R"#I),
+                                        !cast<Register>("R"#!add(I, 1))]> {
+    let HWEncoding{3-0} = I;
+    let Namespace = "C33";
+    let SubRegIndices = [sub_lo, sub_hi];
+    let CoveredBySubRegs = 1;
+  }
+
 // Special registers, numbered as the ld.w %sd/%ss field.
 // DWARF numbers are GCC's: %sp, %alr, %ahr and the flags follow the general
 // registers, and the return address is column 22 (gcc/ABI.md), given here to
@@ -39,6 +55,13 @@ def DBBR : C33Reg<11, "dbbr">;
 def USP  : C33Reg<13, "usp">;
 def SSP  : C33Reg<14, "ssp">;
 def PC   : C33Reg<15, "pc">,   DwarfRegNum<[22]>;
+// The same field as numbered on the extended core (kv260/MMU.md).
+def PTBR  : C33Reg<4,  "ptbr">;
+def FAR   : C33Reg<5,  "far">;
+def FSR   : C33Reg<6,  "fsr">;
+def MMUCR : C33Reg<7,  "mmucr">;
+def TP    : C33Reg<9,  "tp">;
+def CPUID : C33Reg<12, "cpuid">;
 
 // Call-clobbered registers come first, so a leaf function's prologue stays
 // empty; the callee-saved %r0-%r3 last, lowest first, so a save block is
@@ -48,6 +71,27 @@ def GPR : RegisterClass<"C33", [i32], 32,
                         (add R4, R5, R6, R7, R8, R9, R10, R11, R12, R13, R14,
                              R0, R1, R2, R3, R15)>;
 
+// Binary32 on the extended core, in the general registers. The common subclass
+// of two classes is the first in name order among equal ones, which is GPR
+// here, and the type lists below cover the subclasses of both.
+def GPRF32 : RegisterClass<"C33", [f32], 32, (add GPR)>;
+
+// Binary64 on the extended core. D14 is for the assembler: the high word
+// is %r15.
+def DPR : RegisterClass<"C33", [f64], 32,
+                        (add D4, D6, D8, D10, D12, D0, D2, D14)>;
+
+// The registers that extended instructions encode for an operand.
+class GPRPick<list<Register> regs>
+    : RegisterClass<"C33", [i32, f32], 32, (add regs)>;
+def GPR6or7   : GPRPick<[R6, R7]>;
+def GPR8or9   : GPRPick<[R8, R9]>;
+def GPR10or11 : GPRPick<[R10, R11]>;
+def GPR12or14 : GPRPick<[R12, R14]>;
+def GPR13or15 : GPRPick<[R13, R15]>;
+def GPR14or15 : GPRPick<[R14, R15]>;
+def GPROdd    : GPRPick<[R5, R7, R9, R11, R13, R1, R3, R15]>;
+
 // A memory base: a general register, or %sp once a frame index has been
 // replaced.
 def GPRSP : RegisterClass<"C33", [i32], 32, (add GPR, SP)>;
@@ -55,7 +99,8 @@ def GPRSP : RegisterClass<"C33", [i32], 32, (add GPR, SP)>;
 // The special registers, for ld.w %sd,%rs and ld.w %rd,%ss.
 def SPR : RegisterClass<"C33", [i32], 32,
                         (add PSR, SP, ALR, AHR, LCO, LSA, LEA, SOR, TTBR, DP,
-                             IDIR, DBBR, USP, SSP, PC)> {
+                             IDIR, DBBR, USP, SSP, PC, PTBR, FAR, FSR, MMUCR,
+                             TP, CPUID)> {
   let isAllocatable = 0;
 }
 
@@ -63,7 +108,7 @@ def SPR : RegisterClass<"C33", [i32], 32,
 // read-only.
 def SPRW : RegisterClass<"C33", [i32], 32,
                          (add PSR, SP, ALR, AHR, LCO, LSA, LEA, SOR, TTBR, DP,
-                              USP, SSP, PC)> {
+                              USP, SSP, PC, PTBR, FAR, FSR, MMUCR, TP)> {
   let isAllocatable = 0;
 }
 

@@ -30,6 +30,7 @@
 #include "llvm/MC/MCSubtargetInfo.h"
 #include "llvm/MC/MCValue.h"
 #include "llvm/MC/TargetRegistry.h"
+#include "llvm/Support/Casting.h"
 #include "llvm/Support/Compiler.h"
 
 using namespace llvm;
@@ -56,6 +57,8 @@ class C33AsmParser : public MCTargetAsmParser {
     return ParseStatus::NoMatch;
   }
 
+  unsigned validateTargetOperandClass(MCParsedAsmOperand &Op,
+                                      unsigned Kind) override;
   bool parseOperand(OperandVector &Operands);
   bool parseImmExpr(const MCExpr *&E, SMLoc &S, SMLoc &End);
   bool expandXPseudo(StringRef Name, OperandVector &Operands, SMLoc Loc,
@@ -123,6 +126,7 @@ public:
     assert(isReg());
     return Reg;
   }
+  void setReg(MCRegister R) { Reg = R; }
   const MCExpr *getImm() const {
     assert(isImm());
     return Imm;
@@ -142,6 +146,12 @@ public:
 
   bool isSImm6() const { return isConstantIn(-32, 31); }
   bool isUImm6() const { return isConstantIn(0, 63); }
+  // add or sub %rd,imm6: a constant, or dpoff_l(sym).
+  bool isAddImm() const {
+    if (auto *S = isImm() ? dyn_cast<MCSpecifierExpr>(Imm) : nullptr)
+      return S->getSpecifier() == C33::S_DPOFF_L;
+    return isUImm6();
+  }
   bool isUImm4() const { return isConstantIn(0, 15); }
   bool isUImm3() const { return isConstantIn(0, 7); }
   bool isUImm2() const { return isConstantIn(0, 3); }
@@ -200,6 +210,22 @@ public:
 #define GET_MATCHER_IMPLEMENTATION
 #include "C33GenAsmMatcher.inc"
 
+// A binary64 operand is written as the even register.
+unsigned C33AsmParser::validateTargetOperandClass(MCParsedAsmOperand &AsmOp,
+                                                  unsigned Kind) {
+  static const MCPhysReg Pairs[] = {C33::D0, C33::D2,  C33::D4,  C33::D6,
+                                    C33::D8, C33::D10, C33::D12, C33::D14};
+  C33Operand &Op = static_cast<C33Operand &>(AsmOp);
+  if (Kind != MCK_DPR || !Op.isReg() ||
+      !getC33MCRegisterClass(C33::GPRRegClassID).contains(Op.getReg()))
+    return Match_InvalidOperand;
+  unsigned N = getContext().getRegisterInfo()->getEncodingValue(Op.getReg());
+  if (N % 2)
+    return Match_InvalidOperand;
+  Op.setReg(Pairs[N / 2]);
+  return Match_Success;
+}
+
 bool C33AsmParser::parseRegister(MCRegister &Reg, SMLoc &StartLoc,
                                  SMLoc &EndLoc) {
   if (!tryParseRegister(Reg, StartLoc, EndLoc).isSuccess())
@@ -235,6 +261,9 @@ bool C33AsmParser::parsePrimaryExpr(const MCExpr *&Res, SMLoc &EndLoc) {
     uint16_t Spec = StringSwitch<uint16_t>(Lexer.getTok().getIdentifier().lower())
                         .Case("doff_hi", C33::S_DOFF_HI)
                         .Case("doff_lo", C33::S_DOFF_LO)
+                        .Case("dpoff_h", C33::S_DPOFF_H)
+                        .Case("dpoff_m", C33::S_DPOFF_M)
+                        .Case("dpoff_l", C33::S_DPOFF_L)
                         .Case("dprel", C33::S_DPREL)
                         .Case("funcdesc", C33::S_FUNCDESC)
                         .Case("tlsle", C33::S_TLSLE)

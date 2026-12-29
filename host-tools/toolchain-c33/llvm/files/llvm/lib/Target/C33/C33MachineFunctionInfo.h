@@ -20,7 +20,10 @@ class C33MachineFunctionInfo : public MachineFunctionInfo {
   Register SRetReturnReg;
   // The highest callee-saved register pushn saves, or -1.
   int SavedHighest = -1;
-  // FDPIC: the copy of %r15, the module's data pointer, taken at entry.
+  // C33 Linux ELF: is %r15 saved, below those?
+  bool SavesR15 = false;
+  // The data pointer: in FDPIC the copy of %r15 taken at entry; in C33 Linux
+  // ELF the address of __dp, computed at entry when something uses it.
   Register FDPICReg;
 
 public:
@@ -41,6 +44,12 @@ public:
   Register getFDPICReg() const { return FDPICReg; }
   void setFDPICReg(Register Reg) { FDPICReg = Reg; }
   void setSavedHighest(int N) { SavedHighest = N; }
+  bool getSavesR15() const { return SavesR15; }
+  void setSavesR15(bool S) { SavesR15 = S; }
+  // The bytes pushn and push store.
+  unsigned getSaveSize() const {
+    return 4 * (SavedHighest + 1) + (SavesR15 ? 4 : 0);
+  }
 };
 
 } // namespace llvm

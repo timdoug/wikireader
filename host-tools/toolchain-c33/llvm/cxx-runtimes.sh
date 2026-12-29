@@ -1,17 +1,19 @@
 #!/bin/sh
 # Cross-build the Linux C++ runtimes after musl and compiler-rt. The
 # headers and libraries go into the same sysroot used to build them.
+# C33_LINUX_TRIPLE is the target, c33-unknown-linux-musl by default or
+# c33mmu-unknown-linux-musl.
 set -eu
 
 work=$(cd "$1" && pwd)
 bin=${LLVM_BIN:-$work/llvm-build/bin}
 sysroot=${SYSROOT:?set SYSROOT to the installed C33 musl sysroot}
-build=$work/cxx-runtimes
-triple=c33-unknown-linux-musl
+triple=${C33_LINUX_TRIPLE:-c33-unknown-linux-musl}
+build=$work/cxx-runtimes-${triple%%-*}
 
 cmake -G Ninja -S "$work/llvm-src/runtimes" -B "$build" \
 	-DCMAKE_BUILD_TYPE=MinSizeRel -DCMAKE_SYSTEM_NAME=Linux \
-	-DCMAKE_SYSTEM_PROCESSOR=c33 -DCMAKE_SYSROOT="$sysroot" \
+	-DCMAKE_SYSTEM_PROCESSOR="${triple%%-*}" -DCMAKE_SYSROOT="$sysroot" \
 	-DCMAKE_INSTALL_PREFIX="$sysroot/usr" -DCMAKE_INSTALL_LIBDIR=lib \
 	-DCMAKE_C_COMPILER="$bin/clang" -DCMAKE_CXX_COMPILER="$bin/clang++" \
 	-DCMAKE_ASM_COMPILER="$bin/clang" \

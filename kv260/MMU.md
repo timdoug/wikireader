@@ -1017,7 +1017,9 @@ architecture variant, and assembling them for a PE is an error. For the
 extended core, the compilers use `ll.w`/`sc.w` for atomics, and the C33
 Linux ELF ABI uses `%tp` for the thread pointer. `linux/toolchain-mmu.sh`
 builds that ABI's GCC, binutils and musl as `c33mmu-linux-musl`
-(`host-tools/toolchain-c33/gcc/ABI.md`); the LLVM port targets FDPIC only.
+(`host-tools/toolchain-c33/gcc/ABI.md`), and `linux/llvm-toolchain.sh` with
+`C33_LINUX_TARGET=c33mmu-linux-musl` builds its LLVM toolchain
+(`host-tools/toolchain-c33/llvm/README.md`).
 
 ## 10. Implementation notes (not architectural)
 

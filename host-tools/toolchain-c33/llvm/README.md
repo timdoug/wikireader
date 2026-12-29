@@ -1,9 +1,16 @@
 # LLVM for the C33
 
-An LLVM 23.1.8 back end for the Seiko Epson S1C33 PE core, with clang, the
-integrated assembler, lld and compiler-rt's builtins. On Linux the
-toolchain also builds C++ with libc++, libc++abi and libunwind. It uses
-GCC's C33 ABI (`../gcc/ABI.md`).
+An LLVM 23.1.8 back end for the Seiko Epson S1C33 PE core and the extended
+core (`kv260/MMU.md`), with clang, the integrated assembler, lld and
+compiler-rt's builtins. On Linux the toolchain also builds C++ with libc++,
+libc++abi and libunwind. Its objects link with those of GCC, under the C33
+ABI in `../gcc/ABI.md`. The triple selects one of three targets:
+
+| Triple | Core | Output |
+|---|---|---|
+| `c33-unknown-elf` | PE | bare-metal Grifo applications |
+| `c33-unknown-linux-musl` | PE | FDPIC programs and libraries |
+| `c33mmu-unknown-linux-musl` | extended | ELF: PIE, static PIE, `ET_EXEC`, shared libraries |
 
     build.sh        the tarball, files/ and patches/ into work/llvm-src,
                     built into work/llvm-build (clang, lld, llc, llvm-mc,
@@ -13,9 +20,12 @@ GCC's C33 ABI (`../gcc/ABI.md`).
                     directory, and libgrifo (samo-lib/grifo/stubs) and
                     mini-libc into work/llvm-runtimes; with a Linux sysroot,
                     compiler-rt's builtins, crtbegin, crtend and
-                    libclang_rt.atomic.so for c33-unknown-linux-musl too
+                    libclang_rt.atomic.so for c33-unknown-linux-musl too.
+                    C33_LINUX_TRIPLE=c33mmu-unknown-linux-musl builds the
+                    Linux part alone, for the extended core
     cxx-runtimes.sh libc++, libc++abi and libunwind for C33 Linux, built
-                    together and installed in the musl sysroot
+                    together and installed in the musl sysroot, for the
+                    same C33_LINUX_TRIPLE
     files/          the new files: llvm/lib/Target/C33, its ELF relocation
                     list, clang's target and ABI, lld's ELF/Arch/C33.cpp
     patches/        port/ registers the target in LLVM, clang, lld and
@@ -27,7 +37,8 @@ GCC's C33 ABI (`../gcc/ABI.md`).
                     lld's script parser (samo-lib/grifo/lds/application.lds)
     update-port.py  writes a development tree's changes back into files/
                     and patches/
-    tests/          check-encodings.py, torture.py, libc-test.py
+    tests/          check-encodings.py, torture.py, torture-mmu.py,
+                    libc-test.py
 
 `build.sh` leaves a top-level `.git` in `work/llvm-src` alone, so the tree
 can be a git checkout of the pristine tarball (`git init`, add, commit after
@@ -72,7 +83,7 @@ bytes starts a 16-byte line, so that it runs from the fetch queue
 assembly of `c33/udivsi3.S`: the alignment in five tests and a loop over
 the quotient bits, the algorithm of libgcc's C33 routine.
 
-## Linux
+## Linux on the PE core
 
 For `c33-unknown-linux-musl` the code is FDPIC (`../gcc/ABI.md`): %r15
 holds the module's data pointer, `__dp`; the module's own writable data is
@@ -120,6 +131,36 @@ sysroot without GNU tools (`work/llvm-sysroot`).  That libc.so runs
 programs as ld.so on the Linux image, the root image's GCC-built BusyBox
 among them.
 
+## Linux on the extended core
+
+`c33mmu-unknown-linux-musl` follows "The C33 Linux ELF ABI" in
+`../gcc/ABI.md`. `linux/llvm-toolchain.sh` makes the whole toolchain and
+sysroot when `C33_LINUX_TARGET` is `c33mmu-linux-musl`:
+
+    c33mmu-linux-musl-clang -O2 foo.c            PIE, the default
+    c33mmu-linux-musl-clang -static-pie foo.c    static PIE
+    c33mmu-linux-musl-clang -static foo.c        ET_EXEC
+    c33mmu-linux-musl-clang -shared -fPIC foo.c  a shared library
+
+A function that reaches data computes `__dp` into %r15 on entry. An address
+bound in the module is %r15 plus a link-time offset, and an imported one is
+loaded from a `.refptr.NAME` word in a COMDAT group, one per module. A variable larger than 64 KB goes in `.ldata` or `.lbss`. A function
+pointer is an entry address. Atomics are `ll.w`/`sc.w` loops, `%tp` is the
+thread pointer, and division uses `divremu.w`.
+
+`float` and `double` arithmetic is in hardware. A `double` is in an
+even-aligned register pair. Several instructions encode an operand in one
+bit, which selects between two registers. Instruction selection copies the
+value to a class of those two registers, and `C33SplitNarrowRegs.cpp` moves
+the copies back next to the instructions after common subexpression
+elimination and loop-invariant code motion, which otherwise leave one of the
+two registers occupied for a whole loop.
+
+lld's `-m c33linux` emulation writes the 16-byte PLT entries of the ABI,
+`R_C33_JMP_SLOT` relocations, and thunks for calls that reach farther than
+2 MB. RELRO and separate read-only segments are on, and copy relocations are
+never used.
+
 ## Checks
 
 - `tests/check-encodings.py`: `llvm-objdump`'s decode of all 65536 words
@@ -154,7 +195,30 @@ among them.
   call-lowering bugs, fixed since, and pass in a rerun of those programs
   and every TLS test.
 
-The whole Linux image, kernel and Buildroot root image, also builds with
+For the extended core:
+
+- `tests/check-encodings.py --mmu`: the decode of all 65536 words matches GNU
+  objdump, and `llvm-mc` assembles the GNU text of all 42975 valid
+  instruction words back to the same words.
+- `../tests/abi/run-abi-mmu.sh`: 84 programs, whose halves are built by clang
+  and GCC in both directions and linked as PIE, static PIE, `ET_EXEC` and
+  against a shared library, print the same output as the GCC build. They
+  cover arguments and returns (vectors, complex numbers and `double`
+  included), TLS, atomics and large data.
+- `tests/torture-mmu.py`, in the VM under qemu-c33: of 1,761 sources, ieee
+  tests included, 1,673 pass at `-O2`, `-Os` and `-O2 -static-pie`. 16
+  depend on GCC behavior and fail in a clang build for the host too, and 72
+  use GNU C clang does not compile.
+- libc-test from musl, 485 programs built by clang against musl built by clang:
+  the failures are those of the GCC build.
+- `linux/musl/tests.sh` with the toolchain of `linux/llvm-toolchain.sh`, run
+  by `kv260/tools/mmu-test.py --musl-tests` in wremu-kv260 with four CPUs:
+  every program passes, on the GCC-built musl of the image and on musl built
+  by clang. These runs use an image with `libc++.so.1`, `libc++abi.so.1`,
+  `libunwind.so.1` and `libclang_rt.atomic.so` from the sysroot in
+  `/usr/lib`.
+
+The whole FDPIC Linux image, kernel and Buildroot root image, also builds with
 this toolchain alone (`linux/llvm-world.sh`; `linux/README.md`, "Building
 with LLVM"), and its `boot-test.sh` passes.
 
