@@ -7,30 +7,27 @@
 //===----------------------------------------------------------------------===//
 //
 // The C33 calling convention of EPSON's GCC (host-tools/toolchain-c33/gcc/
-// ABI.md).  What reaches LLVM:
+// ABI.md). GCC passes an argument by the machine mode of the type:
 //
-// - A record GCC gives a scalar mode -- 1, 2, 4 or 8 bytes, aligned to that
-//   mode (STRICT_ALIGNMENT), capped at a word -- travels in registers like
-//   the integer of its size; a record of one float or double like that
-//   float or double, so a double's slot rules apply to it.
-// - Any other record is copied onto the stack by value (byval), outside the
-//   argument registers.
-// - A complex value travels as one integer of its size, so a 16-byte one
-//   may start in %r9 and run on to %r12; GCC passes its DCmode that way.
-// - A result larger than 8 bytes, or of a record without a scalar mode, is
-//   returned through a hidden pointer, the first argument.
-//
-// In the C33 Linux ELF ABI (c33mmu), also:
-//
-// - An integer vector of 1, 2, 4 or 8 bytes travels as the integer of that
-//   size. An 8-byte one is aligned to a register pair: %r6:%r7 or %r8:%r9,
-//   and otherwise the stack. Other vectors have BLKmode.
-// - A complex value of any size travels as described above.
+// - A record or array has the mode of a member of the same size, or else the
+//   integer mode of its size, up to 8 bytes. A record with BLKmode, for want
+//   of such a mode, alignment or a member with a mode, is copied onto the
+//   stack by value (byval), outside the argument registers.
+// - An integer vector of up to 16 bytes has the integer mode of that size.
+//   Other vectors have BLKmode.
+// - A complex value travels as one integer of the same size, so a 16-byte one
+//   may start in %r9 and run on to %r12.
+// - An argument starts at a register slot aligned to the type: %r6 or %r8
+//   for 8 bytes, %r6 alone for 16. Only vectors and records with an aligned
+//   attribute are aligned to more than a word.
+// - A result larger than 8 bytes, or with BLKmode, is returned through a
+//   hidden pointer, the first argument.
 //
 //===----------------------------------------------------------------------===//
 
 #include "ABIInfoImpl.h"
 #include "TargetInfo.h"
+#include "clang/AST/RecordLayout.h"
 
 using namespace clang;
 using namespace clang::CodeGen;
@@ -41,68 +38,154 @@ class C33ABIInfo : public DefaultABIInfo {
 public:
   C33ABIInfo(CodeGenTypes &CGT) : DefaultABIInfo(CGT) {}
 
-  void computeInfo(CGFunctionInfo &FI) const override {
-    if (!getCXXABI().classifyReturnType(FI))
-      FI.getReturnInfo() = classifyReturnType(FI.getReturnType());
-    // The next argument register, for the vectors that skip one.
-    unsigned Slot = FI.getReturnInfo().isIndirect();
-    for (auto &I : FI.arguments()) {
-      I.info = classifyArgumentType(I.type);
-      if (!isMMU())
-        continue;
-      QualType Ty = I.type;
-      bool Pair = Ty->isVectorType() && getContext().getTypeSize(Ty) == 64;
-      if (Pair && I.info.isDirect() && Slot < 4 && Slot % 2) {
-        I.info = ABIArgInfo::getDirect(I.info.getCoerceToType(), 0,
-                                       llvm::Type::getInt32Ty(getVMContext()));
-        ++Slot;
-      }
-      Slot += slotsFor(Ty, I.info, Slot);
-    }
-  }
+  void computeInfo(CGFunctionInfo &FI) const override;
 
   RValue EmitVAArg(CodeGenFunction &CGF, Address VAListAddr, QualType Ty,
                    AggValueSlot Slot) const override;
 
 private:
-  bool isMMU() const { return getTarget().getTriple().isC33MMU(); }
-  // The argument registers an argument uses, starting with register SLOT.
+  // The machine mode of a type in GCC.
+  struct Mode {
+    llvm::Type *Ty = nullptr; // the type it travels as, null for BLKmode
+    uint64_t Align = 8;       // the alignment of the mode, in bits
+    // BLKmode that a containing record has too. BLKmode for want of
+    // alignment alone is confined to the type itself.
+    bool Forces = false;
+  };
+  Mode getMode(QualType Ty) const;
+  Mode getRecordMode(const RecordDecl *RD, uint64_t Size, uint64_t Align) const;
+  Mode getIntegerMode(uint64_t Size) const;
+  // A mode of a type with ALIGN, which can be too small for it.
+  Mode checkAlign(Mode M, uint64_t Align) const;
+
   unsigned slotsFor(QualType Ty, const ABIArgInfo &Info, unsigned Slot) const;
   ABIArgInfo classifyArgumentType(QualType Ty) const;
   ABIArgInfo classifyReturnType(QualType Ty) const;
-  // The LLVM type a record with a scalar mode travels as, or null if GCC
-  // gives the record BLKmode.
-  llvm::Type *scalarModeType(QualType Ty) const;
-  // The same for a vector.
-  llvm::Type *vectorModeType(QualType Ty) const;
 };
 
 } // namespace
 
-llvm::Type *C33ABIInfo::scalarModeType(QualType Ty) const {
+C33ABIInfo::Mode C33ABIInfo::getIntegerMode(uint64_t Size) const {
+  if (Size != 8 && Size != 16 && Size != 32 && Size != 64)
+    return {nullptr, 8, true};
+  // BIGGEST_ALIGNMENT is a word.
+  return {llvm::IntegerType::get(getVMContext(), Size),
+          std::min<uint64_t>(Size, 32)};
+}
+
+C33ABIInfo::Mode C33ABIInfo::checkAlign(Mode M, uint64_t Align) const {
+  if (M.Ty && Align < M.Align)
+    return {nullptr, 8, false};
+  return M;
+}
+
+// compute_record_mode in GCC. A base class counts as a member.
+C33ABIInfo::Mode C33ABIInfo::getRecordMode(const RecordDecl *RD, uint64_t Size,
+                                           uint64_t Align) const {
+  ASTContext &Ctx = getContext();
+  Mode Whole;
+  // Visit a member of FieldSize bits; false when it forces BLKmode.
+  auto Visit = [&](Mode M, uint64_t FieldSize) {
+    if (!FieldSize)
+      return true;
+    if (!M.Ty && M.Forces)
+      return false;
+    if (FieldSize == Size && M.Ty && !Whole.Ty)
+      Whole = M;
+    return true;
+  };
+
+  if (const auto *CXXRD = dyn_cast<CXXRecordDecl>(RD))
+    for (const CXXBaseSpecifier &B : CXXRD->bases()) {
+      const auto *Base = B.getType()->castAsCXXRecordDecl();
+      if (Base->isEmpty())
+        continue;
+      const ASTRecordLayout &L = Ctx.getASTRecordLayout(Base);
+      uint64_t BaseSize = Ctx.toBits(L.getNonVirtualSize());
+      if (!Visit(getRecordMode(Base, BaseSize,
+                               Ctx.toBits(L.getNonVirtualAlignment())),
+                 BaseSize))
+        return {nullptr, 8, true};
+    }
+  for (const FieldDecl *FD : RD->fields()) {
+    QualType T = FD->getType();
+    if (T->isIncompleteArrayType())
+      return {nullptr, 8, true};
+    // A bit-field has an integer mode, and one of the whole size is an integer.
+    if (FD->isBitField()) {
+      Visit(getIntegerMode(FD->getBitWidthValue()), FD->getBitWidthValue());
+      continue;
+    }
+    if (!Visit(getMode(T), Ctx.getTypeSize(T)))
+      return {nullptr, 8, true};
+  }
+
+  // The widest member of a union gives an integer mode only.
+  if (!Whole.Ty || (RD->isUnion() && !Whole.Ty->isIntegerTy()))
+    Whole = getIntegerMode(Size);
+  return checkAlign(Whole, Align);
+}
+
+C33ABIInfo::Mode C33ABIInfo::getMode(QualType Ty) const {
   ASTContext &Ctx = getContext();
   uint64_t Size = Ctx.getTypeSize(Ty);
-  uint64_t Align = Ctx.getTypeAlign(Ty);
-  if (Size != 8 && Size != 16 && Size != 32 && Size != 64)
-    return nullptr;
-  // The mode's alignment, which BIGGEST_ALIGNMENT caps at a word.
-  if (Align < std::min<uint64_t>(Size, 32))
-    return nullptr;
-  // A record of one float or double has that mode.
-  if (const Type *Elt = isSingleElementStruct(Ty, Ctx))
-    if (Elt->isRealFloatingType() && Ctx.getTypeSize(Elt) == Size)
-      return CGT.ConvertType(QualType(Elt, 0));
-  return llvm::IntegerType::get(getVMContext(), Size);
+
+  if (const auto *VT = Ty->getAs<VectorType>()) {
+    if (VT->getElementType()->isFloatingType() || Size > 128 ||
+        !llvm::isPowerOf2_64(Size))
+      return {nullptr, 8, true};
+    return {llvm::IntegerType::get(getVMContext(), Size),
+            std::min<uint64_t>(Size, 32)};
+  }
+  if (const auto *CT = Ty->getAs<ComplexType>())
+    return {llvm::IntegerType::get(getVMContext(), Size),
+            std::min<uint64_t>(Ctx.getTypeSize(CT->getElementType()), 32)};
+  if (const ConstantArrayType *AT = Ctx.getAsConstantArrayType(Ty)) {
+    Mode Elt = getMode(AT->getElementType());
+    if (!Elt.Ty && Elt.Forces)
+      return Elt;
+    Mode M = AT->getZExtSize() == 1 ? Elt : getIntegerMode(Size);
+    if (!M.Ty)
+      return {nullptr, 8, true};
+    return checkAlign(M, Ctx.getTypeAlign(Ty));
+  }
+  if (const auto *RD = Ty->getAsRecordDecl())
+    return getRecordMode(RD, Size, Ctx.getTypeAlign(Ty));
+  if (Ty->isRealFloatingType())
+    return {CGT.ConvertType(Ty), 32};
+  return getIntegerMode(Size);
 }
 
-llvm::Type *C33ABIInfo::vectorModeType(QualType Ty) const {
-  uint64_t Size = getContext().getTypeSize(Ty);
-  if (Ty->castAs<VectorType>()->getElementType()->isFloatingType() ||
-      Size > 64 || !llvm::isPowerOf2_64(Size))
-    return nullptr;
-  return llvm::IntegerType::get(getVMContext(), Size);
+void C33ABIInfo::computeInfo(CGFunctionInfo &FI) const {
+  if (!getCXXABI().classifyReturnType(FI))
+    FI.getReturnInfo() = classifyReturnType(FI.getReturnType());
+  // The next argument register, for the arguments that skip some.
+  unsigned Slot = FI.getReturnInfo().isIndirect();
+  // The last named argument of a variadic function is on the stack with the
+  // anonymous ones, in the next word.
+  unsigned Named = FI.isVariadic() ? FI.getNumRequiredArgs() - 1 : FI.arg_size();
+  for (auto [N, I] : llvm::enumerate(FI.arguments())) {
+    I.info = classifyArgumentType(I.type);
+    if (N >= Named)
+      continue;
+    // A vector outside a record is aligned to the whole size in GCC.
+    QualType Ty = I.type;
+    unsigned Words = (Ty->isVectorType() ? getContext().getTypeSize(Ty)
+                                         : getContext().getTypeAlign(Ty)) /
+                     32;
+    if (I.info.isDirect() && Words > 1 && Slot < 4 && Slot % Words) {
+      unsigned Skip = Words - Slot % Words;
+      llvm::Type *Pad = llvm::Type::getInt32Ty(getVMContext());
+      if (Skip > 1)
+        Pad = llvm::ArrayType::get(Pad, Skip);
+      I.info = ABIArgInfo::getDirect(I.info.getCoerceToType(), 0, Pad);
+      Slot += Skip;
+    }
+    Slot += slotsFor(I.type, I.info, Slot);
+  }
 }
 
+// The argument registers an argument uses, starting with register SLOT.
 unsigned C33ABIInfo::slotsFor(QualType Ty, const ABIArgInfo &Info,
                               unsigned Slot) const {
   if (Info.isIgnore() || (Info.isIndirect() && Info.getIndirectByVal()))
@@ -123,34 +206,18 @@ unsigned C33ABIInfo::slotsFor(QualType Ty, const ABIArgInfo &Info,
 ABIArgInfo C33ABIInfo::classifyArgumentType(QualType Ty) const {
   Ty = useFirstFieldIfTransparentUnion(Ty);
 
-  if (isMMU() && Ty->isAnyComplexType())
-    return ABIArgInfo::getDirect(llvm::IntegerType::get(
-        getVMContext(), getContext().getTypeSize(Ty)));
-  if (isMMU() && Ty->isVectorType()) {
-    if (llvm::Type *T = vectorModeType(Ty))
-      return ABIArgInfo::getDirect(T);
-    return ABIArgInfo::getIndirect(CharUnits::fromQuantity(4),
-                                   getDataLayout().getAllocaAddrSpace(),
-                                   /*ByVal=*/true);
-  }
-
-  if (isAggregateTypeForABI(Ty)) {
+  if (isAggregateTypeForABI(Ty) || Ty->isVectorType()) {
     if (CGCXXABI::RecordArgABI RAA = getRecordArgABI(Ty, getCXXABI()))
       return getNaturalAlignIndirect(Ty, getDataLayout().getAllocaAddrSpace(),
                                      RAA == CGCXXABI::RAA_DirectInMemory);
-    if (isEmptyRecord(getContext(), Ty, true))
+    // An empty class of C++ has a byte, which is passed. In C the size is 0.
+    if (getContext().getTypeSize(Ty) == 0)
       return ABIArgInfo::getIgnore();
-    if (llvm::Type *T = scalarModeType(Ty))
+    if (llvm::Type *T = getMode(Ty).Ty)
       return ABIArgInfo::getDirect(T);
     return ABIArgInfo::getIndirect(CharUnits::fromQuantity(4),
                                    getDataLayout().getAllocaAddrSpace(),
                                    /*ByVal=*/true);
-  }
-
-  if (Ty->isAnyComplexType()) {
-    uint64_t Size = getContext().getTypeSize(Ty);
-    return ABIArgInfo::getDirect(
-        llvm::IntegerType::get(getVMContext(), Size));
   }
 
   if (const auto *EIT = Ty->getAs<BitIntType>())
@@ -168,26 +235,16 @@ ABIArgInfo C33ABIInfo::classifyReturnType(QualType Ty) const {
     return ABIArgInfo::getIgnore();
 
   uint64_t Size = getContext().getTypeSize(Ty);
-  if (isMMU() && Ty->isAnyComplexType() && Size <= 64)
-    return ABIArgInfo::getDirect(llvm::IntegerType::get(getVMContext(), Size));
-  if (isMMU() && Ty->isVectorType()) {
-    if (llvm::Type *T = vectorModeType(Ty))
-      return ABIArgInfo::getDirect(T);
-    return getNaturalAlignIndirect(Ty, getDataLayout().getAllocaAddrSpace());
-  }
-  if (isAggregateTypeForABI(Ty)) {
-    if (isEmptyRecord(getContext(), Ty, true))
-      return ABIArgInfo::getIgnore();
-    if (llvm::Type *T = scalarModeType(Ty))
-      return ABIArgInfo::getDirect(T);
-    return getNaturalAlignIndirect(Ty, getDataLayout().getAllocaAddrSpace());
-  }
-
+  bool Aggregate = isAggregateTypeForABI(Ty) || Ty->isVectorType();
+  if (Aggregate && isEmptyRecord(getContext(), Ty, true))
+    return ABIArgInfo::getIgnore();
   if (Size > 64)
     return getNaturalAlignIndirect(Ty, getDataLayout().getAllocaAddrSpace());
-
-  if (Ty->isAnyComplexType())
-    return ABIArgInfo::getDirect(llvm::IntegerType::get(getVMContext(), Size));
+  if (Aggregate) {
+    if (llvm::Type *T = getMode(Ty).Ty)
+      return ABIArgInfo::getDirect(T);
+    return getNaturalAlignIndirect(Ty, getDataLayout().getAllocaAddrSpace());
+  }
 
   // The callee extends a narrow result (ld.b %r4,%r4).
   if (isPromotableIntegerTypeForABI(Ty))

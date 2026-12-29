@@ -4,9 +4,9 @@
 #   CLANG='.../clang --target=c33mmu-unknown-linux-musl --sysroot=...' \
 #   GCC=.../c33mmu-linux-musl-gcc run-abi-mmu.sh
 #
-# Two programs, each split into a caller and a callee: abi-*.c, the calling
-# convention, and linux-*.c, floating point, TLS, atomics, large data and
-# calls between modules. Each half is built by either compiler, the callee is
+# Three programs, each split into a caller and a callee: abi-*.c, the calling
+# convention, ext-*.c, vectors, complex numbers and bit-fields, and linux-*.c,
+# floating point, TLS, atomics, large data and calls between modules. Each half is built by either compiler, the callee is
 # an object or a shared library, and the caller's compiler links, so lld and
 # GNU ld both read the objects of the other compiler. The output of the
 # programs GCC builds alone is the reference. RUN is a prefix for running a
@@ -26,7 +26,7 @@ compile() {			# compile CC OPT SRC OUT
 }
 
 for opt in ${OPTS:--O2 -O0 -Os}; do
-	for t in abi linux; do
+	for t in abi ext linux; do
 		for c in GCC CLANG; do
 			for half in callee caller; do
 				compile "${!c}" $opt $t-$half.c "$work/$t$opt-$c-$half.o" || exit 1

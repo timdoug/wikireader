@@ -126,6 +126,18 @@ target - see *Data areas* below.
   f(int, int, int, long long d, int e)   ->  d in %r9:%r10,  e on the stack
   f(int, int, int, double    d, int e)   ->  d on the stack, e in %r9
   ```
+* **Vectors have the mode of an integer or BLKmode.** An integer vector of 1,
+  2, 4, 8 or 16 bytes is passed as the integer of that size, aligned to the
+  whole size: 8 bytes go in `%r6:%r7` or `%r8:%r9`, and 16 bytes in
+  `%r6`-`%r9`. An argument that doesn't fit goes on the stack and takes the
+  registers that are left. Vectors of floats and larger vectors are copied to
+  the stack. In a record, `BIGGEST_FIELD_ALIGNMENT` aligns a vector to a word.
+* **A record has the mode of a member of the same size**, or else an integer
+  mode of 1, 2, 4 or 8 bytes, if the record is aligned for that mode and
+  every member has a mode. An `aligned` attribute of 8 or 16 bytes aligns the
+  register too. An empty C++ class takes one register.
+* **Bit-fields have the layout of other ELF targets**: `elfos.h` sets
+  `PCC_BITFIELD_TYPE_MATTERS`.
 * Floating-point arguments and results use the integer registers.
   Addition calls `__adddf3` for `double` and `__addsf3` for `float` on
   the cores without an FPU. With `-mc33mmu`, GCC emits the instructions

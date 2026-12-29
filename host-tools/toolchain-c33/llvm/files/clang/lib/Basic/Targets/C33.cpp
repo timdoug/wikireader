@@ -26,6 +26,8 @@ C33TargetInfo::C33TargetInfo(const llvm::Triple &Triple, const TargetOptions &)
   LongDoubleFormat = &llvm::APFloat::IEEEdouble();
   SuitableAlign = 32;
   DefaultAlignForAttributeAligned = 32;
+  // A vector in a record is aligned to a word (BIGGEST_FIELD_ALIGNMENT).
+  MaxVectorAlign = 32;
   MaxAtomicPromoteWidth = MaxAtomicInlineWidth = 32;
   SizeType = UnsignedInt;
   PtrDiffType = SignedInt;
@@ -34,14 +36,8 @@ C33TargetInfo::C33TargetInfo(const llvm::Triple &Triple, const TargetOptions &)
   WIntType = UnsignedInt;
   Char16Type = UnsignedShort;
   Char32Type = IsLinux ? UnsignedInt : UnsignedLong;
-  // PCC_BITFIELD_TYPE_MATTERS is unset: a bit-field's type does not raise
-  // the record's alignment; EMPTY_FIELD_BOUNDARY aligns a zero-width one.
-  // The C33 Linux ELF ABI lays bit-fields out as other Linux targets do.
-  if (!HasMMU) {
-    UseBitFieldTypeAlignment = false;
-    UseZeroLengthBitfieldAlignment = true;
-    ZeroLengthBitfieldBoundary = 32;
-  }
+  // Bit-fields have the generic layout: elfos.h sets PCC_BITFIELD_TYPE_MATTERS
+  // for every C33 configuration of GCC.
 }
 
 // GCC's names, the special registers included: inline assembly clobbers

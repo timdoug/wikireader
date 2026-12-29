@@ -33,6 +33,8 @@ ABI in `../gcc/ABI.md`. The triple selects one of three targets:
                     FDPIC;
                     fixes/0007 and 0008 keep SimplifyCFG and CodeGenPrepare
                     from turning branches into selects the core lacks;
+                    fixes/0009 keeps SelectionDAG from reading a split
+                    vector argument out of the first stack slot;
                     fixes/0004 adds "OVERLAY ... > ivram AT> sdram" to
                     lld's script parser (samo-lib/grifo/lds/application.lds)
     update-port.py  writes a development tree's changes back into files/
@@ -167,14 +169,16 @@ never used.
   matches GNU objdump's, and `llvm-mc` assembles GNU's text for all 40203 valid
   instruction words back to the same words.
 - `../tests/abi/run-abi-llvm.sh`: `abi-callee.c` and `abi-caller.c` built by
-  clang and GCC 16 in all four combinations agree on all 36 values.
-- `tests/torture.py`: GCC's 1,692 `gcc.c-torture/execute` sources at `-O2`
-  and `-Os`: 1,580 pass and none fail; 19 call runtime functions mini-libc omits
-  (GCC's DejaGnu board reports them too), 14 depend on GCC behaviour clang
-  does not share (GCC-only attributes, GCC's bit-field types, `__printf_chk`
-  folding), 79 use GNU C clang does not compile (nested functions, VLAs in
-  structs, `__builtin_longjmp`, `__int128`, other targets' options).  At
-  `-O0`, 1,574 pass.
+  clang and GCC 16 in all four combinations agree on all 36 values, and
+  `ext-callee.c` and `ext-caller.c` on 91 for vectors, complex numbers and
+  bit-fields.
+- `tests/torture.py`: of the 1,692 `gcc.c-torture/execute` sources in GCC,
+  1,590 pass at `-O2` and 1,589 at `-O0`, and none fail. 19 call runtime
+  functions mini-libc omits (the DejaGnu board for GCC reports them too), 15
+  or 16 depend on GCC behaviour clang does not share (GCC-only attributes,
+  `__printf_chk` folding), and 68 use GNU C clang does not compile (nested
+  functions, VLAs in structs, `__builtin_longjmp`, `__int128`, options of
+  other targets).
 - `emulator/difftest/run.py --llvm work/llvm-build/bin`: generated programs
   built by clang and run in wremu match the host build; seeds 1-110 at
   `-O2` and 1-30 at `-O0`, `-O1`, `-Os` and `-O3` pass.
@@ -200,7 +204,7 @@ For the extended core:
 - `tests/check-encodings.py --mmu`: the decode of all 65536 words matches GNU
   objdump, and `llvm-mc` assembles the GNU text of all 42975 valid
   instruction words back to the same words.
-- `../tests/abi/run-abi-mmu.sh`: 84 programs, whose halves are built by clang
+- `../tests/abi/run-abi-mmu.sh`: 144 programs, whose halves are built by clang
   and GCC in both directions and linked as PIE, static PIE, `ET_EXEC` and
   against a shared library, print the same output as the GCC build. They
   cover arguments and returns (vectors, complex numbers and `double`
