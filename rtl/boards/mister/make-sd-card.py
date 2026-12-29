@@ -179,4 +179,21 @@ rep("""						// ACMD51: SEND_SCR""", """						// CMD6: SWITCH_FUNC, a 64-byte st
 							end
 
 						// ACMD51: SEND_SCR""")
+# The original uses these names before their declarations, which IEEE 1800
+# disallows and Verilator 5.055 rejects. Port widths come from the parameters,
+# and the signals move ahead of the RAM.
+for name, width in (("AW", "WIDE ? 7 : 8"), ("DW", "WIDE ? 15 : 7"), ("SW", "OCTAL ? 7 : 0")):
+    head, ports, body = s.partition("\n);\n")
+    assert f"[{name}:0]" in head
+    s = head.replace(f"[{name}:0]", f"[({width}):0]") + ports + body
+signals = """reg  [8:0] buffer_ptr;
+reg  [7:0] buffer_din;
+wire [7:0] buffer_dout;
+reg        buffer_wr;
+
+reg  [1:0] sd_buf, spi_buf;
+
+"""
+rep(signals, "")
+rep("altsyncram sdbuf\n", signals + "altsyncram sdbuf\n")
 open(dst, 'w').write(s)

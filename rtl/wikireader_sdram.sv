@@ -98,6 +98,18 @@ module wikireader_sdram #(
     // The beat index of a burst's last clock.
     localparam [3:0] LAST_BEAT = DOUBLE_RATE ? 4'd3 : 4'd7;
 
+    // State of the command sequencer and the access in progress. op_stale marks
+    // a fill whose line was stored to after its read began.
+    localparam [3:0] S_INIT = 0, S_INIT_PRE = 1, S_INIT_MRS = 2, S_IDLE = 3, S_WAIT = 4,
+                     S_ACT = 5, S_ISSUE = 6, S_DATA = 7, S_REFRESH = 8;
+    localparam [1:0] OP_FETCH = 0, OP_VIDEO = 1, OP_READ = 2, OP_WRITE = 3;
+    reg [3:0] state, after_wait;
+    reg [1:0] op;
+    reg [24:0] op_addr;
+    reg op_stale;
+    wire op_busy = state == S_ACT || state == S_ISSUE || state == S_DATA ||
+                   (state == S_WAIT && after_wait != S_IDLE && after_wait != S_REFRESH);
+
     // Input registers for the data pins: dq on the rising edge, and with
     // DOUBLE_RATE dq_fall on the falling edge, held for the cycle in
     // dq_fall_q. in_pair holds the beats of this clock, the earlier one in
@@ -272,10 +284,6 @@ module wikireader_sdram #(
     // ------------------------------------------------------------------
     // Command sequencer
     // ------------------------------------------------------------------
-    localparam [3:0] S_INIT = 0, S_INIT_PRE = 1, S_INIT_MRS = 2, S_IDLE = 3, S_WAIT = 4,
-                     S_ACT = 5, S_ISSUE = 6, S_DATA = 7, S_REFRESH = 8;
-    localparam [1:0] OP_FETCH = 0, OP_VIDEO = 1, OP_READ = 2, OP_WRITE = 3;
-    reg [3:0] state, after_wait;
     reg [15:0] wait_count;
     reg [1:0] init_refreshes;
     reg [9:0] refresh_count;
@@ -293,13 +301,11 @@ module wikireader_sdram #(
     wire read_open = open[look_addr[11:10]] && open_row[look_addr[11:10]] == look_addr[24:12];
     wire fetch_open = open[fetch_addr[11:10]] && open_row[fetch_addr[11:10]] == fetch_addr[24:12];
 
-    reg [1:0] op;
     // The clock in which the first store issues its last WRITE.
     // A byte or halfword store to an open row is issued from S_IDLE.
     wire idle_store = !COMPACT && state == S_IDLE && !refresh_due && !(v_pending != 0 && !v_req) &&
                       w_pending && store_open && w_size != 2;
-    reg [24:0] op_addr;
-    reg op_second, op_stale;
+    reg op_second;
     reg [3:0] beat_index;
     reg [READ_LATENCY:0] read_pipe;
 
@@ -312,8 +318,6 @@ module wikireader_sdram #(
     wire beat_valid = read_pipe[READ_LATENCY] || beat_index != 0;
     // The halfword of the line that this beat of a burst carries.
     wire [2:0] fill_half = op_column[2:0] + (DOUBLE_RATE ? {beat_index[1:0], 1'b0} : beat_index[2:0]);
-    wire op_busy = state == S_ACT || state == S_ISSUE || state == S_DATA ||
-                   (state == S_WAIT && after_wait != S_IDLE && after_wait != S_REFRESH);
 
     // settle covers a filled line for the two clocks after its last beat,
     // until a read of the block RAM returns the beat. A fresh fill, one

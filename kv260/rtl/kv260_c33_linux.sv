@@ -557,22 +557,6 @@ module kv260_c33_linux #(
         assign stream_line = 0;
     end
 
-`ifdef VERILATOR
-    if (CORES > 1) begin : port_trace
-        wire [31:0] port_debug /* verilator public_flat_rd */ =
-            {5'(multi.cluster.q_count), bridge.have, app_rd_valid, app_cmd_ready, app_cmd_en,
-             multi.cluster.can_admit, 4'(multi.cluster.dwant), 4'(multi.cluster.imiss),
-             3'(multi.cluster.owner), 3'(multi.cluster.sel), multi.cluster.bq_valid, multi.cluster.b2_valid,
-             multi.cluster.pending, multi.cluster.filling, d_ready, d_write, d_busy, d_req};
-        // The state of the bridge, the port and the second-level cache
-        // for a report of a stalled machine.
-        wire [31:0] port_state /* verilator public_flat_rd */ =
-            {4'(l2.state), 2'(bridge.count[4:3]), l2.req_write, l2.use_ways, l2.wt_send, l2.tag_stale,
-             pend, pend_window, queued, fwd_busy, w_valid, w_grant, w_write, smp_drained, smp_settling,
-             multi.cluster.io_block, multi.cluster.full, multi.cluster.s_valid, 4'(multi.cluster.load),
-             4'(multi.cluster.external), app_rd_valid, app_cmd_ready};
-    end
-`endif
     wire [31:0] axi_errors;
     wire [31:0] l2_misses /* verilator public_flat_rd */;
     wire [31:0] l2_writebacks /* verilator public_flat_rd */;
@@ -622,6 +606,22 @@ module kv260_c33_linux #(
     reg [1:0] queued_size;
     reg [19:0] queued_offset;
     reg [31:0] queued_wdata;
+`ifdef VERILATOR
+    if (CORES > 1) begin : port_trace
+        wire [31:0] port_debug /* verilator public_flat_rd */ =
+            {5'(multi.cluster.q_count), bridge.have, app_rd_valid, app_cmd_ready, app_cmd_en,
+             multi.cluster.can_admit, 4'(multi.cluster.dwant), 4'(multi.cluster.imiss),
+             3'(multi.cluster.owner), 3'(multi.cluster.sel), multi.cluster.bq_valid, multi.cluster.b2_valid,
+             multi.cluster.pending, multi.cluster.filling, d_ready, d_write, d_busy, d_req};
+        // The state of the bridge, the port and the second-level cache
+        // for a report of a stalled machine.
+        wire [31:0] port_state /* verilator public_flat_rd */ =
+            {4'(l2.state), 2'(bridge.count[4:3]), l2.req_write, l2.use_ways, l2.wt_send, l2.tag_stale,
+             pend, pend_window, queued, fwd_busy, w_valid, w_grant, w_write, smp_drained, smp_settling,
+             multi.cluster.io_block, multi.cluster.full, multi.cluster.s_valid, 4'(multi.cluster.load),
+             4'(multi.cluster.external), app_rd_valid, app_cmd_ready};
+    end
+`endif
     wire dispatch = queued && !fwd_busy && !fwd_hold && !pend;
     wire window_outstanding = (pend && pend_window) || (queued && queued_window);
     // Queue the next window access on the previous reply edge.

@@ -64,9 +64,9 @@ module wikireader_sd_card #(parameter WIDE = 0, OCTAL=0) // OCTAL=1 is not suppo
 	output reg        sd_wr,
 	input             sd_ack,
 
-	input      [AW:0] sd_buff_addr,
-	input      [DW:0] sd_buff_dout,
-	output     [DW:0] sd_buff_din,
+	input      [(WIDE ? 7 : 8):0] sd_buff_addr,
+	input      [(WIDE ? 15 : 7):0] sd_buff_dout,
+	output     [(WIDE ? 15 : 7):0] sd_buff_din,
 	input             sd_buff_wr,
 
 	// SPI interface
@@ -74,8 +74,8 @@ module wikireader_sd_card #(parameter WIDE = 0, OCTAL=0) // OCTAL=1 is not suppo
 
 	input             ss,
 	input             sck,
-	input      [SW:0] mosi,
-	output reg [SW:0] miso
+	input      [(OCTAL ? 7 : 0):0] mosi,
+	output reg [(OCTAL ? 7 : 0):0] miso
 );
 
 localparam AW = WIDE  ?  7 : 8;
@@ -110,6 +110,13 @@ localparam WR_STATE_BUSY       = 6;
 localparam PREF_STATE_IDLE     = 0;
 localparam PREF_STATE_RD       = 1;
 localparam PREF_STATE_FINISH   = 2;
+
+reg  [8:0] buffer_ptr;
+reg  [7:0] buffer_din;
+wire [7:0] buffer_dout;
+reg        buffer_wr;
+
+reg  [1:0] sd_buf, spi_buf;
 
 altsyncram sdbuf
 (
@@ -192,13 +199,6 @@ wire [127:0] CID = {8'h00, "WR", "WIKIR", 8'h10, 32'h0000_0001, 4'h0, 8'd26, 4'd
 // SWITCH_FUNC status: 100 mA, only function 0 in groups 6 to 1, function 0
 // selected in each, data structure version 0.
 wire [511:0] SWITCH_STATUS = {16'd100, {6{16'h0001}}, 24'h000000, 8'h00, 368'd0};
-
-reg  [8:0] buffer_ptr;
-reg  [7:0] buffer_din;
-wire [7:0] buffer_dout;
-reg        buffer_wr;
-
-reg  [1:0] sd_buf, spi_buf;
 
 reg  [6:0] sbuf;
 reg  [2:0] bit_cnt;
