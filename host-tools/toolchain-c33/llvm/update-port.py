@@ -25,6 +25,8 @@ PATCHES = {
         lambda p: p == 'llvm/lib/Transforms/Utils/SimplifyCFG.cpp',
     'fixes/0008-CodeGenPrepare-leave-a-branch-condition-select-to-SelectionDAG.patch':
         lambda p: p == 'llvm/lib/CodeGen/CodeGenPrepare.cpp',
+    'fixes/0009-SelectionDAG-elide-an-argument-copy-only-from-one-stack-object.patch':
+        lambda p: p == 'llvm/lib/CodeGen/SelectionDAG/SelectionDAGBuilder.cpp',
     'port/0001-llvm-add-the-Seiko-Epson-C33-target.patch': lambda p: p.startswith('llvm/'),
     'port/0002-clang-add-the-C33-target.patch': lambda p: p.startswith('clang/'),
     'port/0003-lld-add-the-C33-target.patch': lambda p: p.startswith('lld/'),

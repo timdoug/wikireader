@@ -1,0 +1,36 @@
+From: Tim Douglas <me@timdoug.com>
+Subject: [PATCH] SelectionDAG: elide an argument copy only from one stack object
+
+tryToElideArgumentCopy() replaces the alloca that an argument is stored to
+with the stack slot the argument was loaded from. Only the first part of the
+argument was checked, by comparing the size of the slot with that of the
+alloca. A <4 x i8> argument whose elements are promoted to i32 has four
+4-byte slots, so the first slot passed the check and the function read four
+bytes of the first element. Require every part to be loaded from the same
+stack object.
+
+diff --git a/llvm/lib/CodeGen/SelectionDAG/SelectionDAGBuilder.cpp b/llvm/lib/CodeGen/SelectionDAG/SelectionDAGBuilder.cpp
+--- a/llvm/lib/CodeGen/SelectionDAG/SelectionDAGBuilder.cpp
++++ b/llvm/lib/CodeGen/SelectionDAG/SelectionDAGBuilder.cpp
+@@ -12020,6 +12020,21 @@
+   if (!FINode)
+     return;
+ 
++  // Every part of the argument must come from that one object. The parts of a
++  // vector that is split into promoted elements have a stack slot each, and the
++  // first slot can have the size of the whole vector.
++  for (SDValue ArgVal : ArgVals.drop_front()) {
++    auto *Part = dyn_cast<LoadSDNode>(ArgVal);
++    if (!Part)
++      return;
++    SDValue Base = Part->getBasePtr();
++    if (Base.getOpcode() == ISD::ADD)
++      Base = Base.getOperand(0);
++    auto *PartFI = dyn_cast<FrameIndexSDNode>(Base);
++    if (!PartFI || PartFI->getIndex() != FINode->getIndex())
++      return;
++  }
++
+   // Check that the fixed stack object is the right size and alignment.
+   // Look at the alignment that the user wrote on the alloca instead of looking
+   // at the stack object.
