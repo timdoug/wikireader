@@ -181,7 +181,10 @@ static unsigned firstFreeArgSlot(CCState &State) {
 static void assignArgument(CCState &State, ArrayRef<CCValAssign> Parts,
                            Type *OrigTy, bool IsVarArg) {
   unsigned Slot = firstFreeArgSlot(State);
-  bool OnStack = IsVarArg || Slot >= NumArgSlots;
+  // Clang never splits an argument into more than four words. A larger vector,
+  // from IR that an optimization pass wrote, goes on the stack.
+  bool OnStack = IsVarArg || Slot >= NumArgSlots ||
+                 Slot + Parts.size() > std::size(ArgRegs);
   // A double that would start in %r9 goes on the stack and leaves %r9 for
   // the next argument (gcc 3.3.2's function_arg).
   bool IsDouble = OrigTy && OrigTy->isDoubleTy() && Parts.size() == 2;
