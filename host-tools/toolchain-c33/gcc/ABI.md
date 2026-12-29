@@ -389,7 +389,7 @@ their module's template, including the valid offset zero.
 
 | Relocation | Value |
 |---|---|
-| `R_C33_TLS_DTPMOD32` (35), `tlsmod(symbol)` | Module's DTV ID |
+| `R_C33_TLS_DTPMOD32` (35), `tlsmod(symbol)` | DTV ID of the module; ld writes 1 for a symbol an executable defines |
 | `R_C33_TLS_DTPREL32` (36), `tlsoff(symbol)` | Offset within that module's TLS |
 | `R_C33_TLS_TPREL32` (37), `tlsie(symbol)` | Offset from TP, resolved by ld.so |
 | `R_C33_TLS_LE32` (38), `tlsle(symbol)` | Executable's offset from TP, resolved by ld |

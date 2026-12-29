@@ -39,9 +39,6 @@ for opt in ${OPTS:--O2 -O0 -Os}; do
 			cee=${pair%:*} cer=${pair#*:}
 			for mode in static-pie pie shared static; do
 				p=$t$opt-$cee-$cer-$mode
-				# GNU ld leaves R_C33_TLS_DTPMOD32 in a static PIE, which
-				# the startup code of musl does not apply.
-				[ $cer-$mode != GCC-static-pie ] || continue
 				callee=$work/$t$opt-$cee-callee.o flags=
 				case $mode in
 				static-pie) flags=-static-pie ;;

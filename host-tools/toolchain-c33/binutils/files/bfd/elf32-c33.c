@@ -2135,7 +2135,11 @@ c33fdpic_tls_dynamic_p (struct bfd_link_info *info, int type,
   if (type == R_C33_TLS_DTPREL32
       && (h == NULL || SYMBOL_REFERENCES_LOCAL (info, h)))
     return false;
-  if (type == R_C33_TLS_TPREL32 && bfd_link_executable (info)
+  /* The executable is module 1, and the TLS block is at a fixed offset from
+     the thread pointer. The startup code of musl leaves TLS relocations in
+     a static PIE unapplied.  */
+  if ((type == R_C33_TLS_TPREL32 || type == R_C33_TLS_DTPMOD32)
+      && bfd_link_executable (info)
       && (h == NULL || SYMBOL_REFERENCES_LOCAL (info, h)))
     return false;
   return true;
