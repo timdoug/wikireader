@@ -1,15 +1,16 @@
-js: a baseline JIT for the C33
+js: a JIT for the C33
 
 The macro assembler, the calling conventions, the trampolines and the IC
 helpers for the extended core. The baseline interpreter, the baseline
-compiler, the inline caches and irregexp generate native code. Ion and the
-WebAssembly compilers are stubs that crash, and both are off by default.
+compiler, Ion, the inline caches and irregexp generate native code. The
+WebAssembly compilers are stubs that crash, and are off by default.
 
 The float registers of the JIT are thread-local slots, because the core
 operates on doubles in pairs of general registers. The core traps on a
 misaligned load or store, so bytecode operands are loaded one byte at a
 time, and the string copies and comparisons use the width of a character
-when SupportsUnalignedAccesses() is false.
+when SupportsUnalignedAccesses() is false. DataView accesses in Ion use the
+unaligned sequences.
 
 diff --git a/config/check_macroassembler_style.py b/config/check_macroassembler_style.py
 index aa1a541..02b3036 100644
@@ -205,7 +206,7 @@ index 3d7059e..6bf090c 100644
  #endif
    return true;
 diff --git a/js/src/jit/CodeGenerator.cpp b/js/src/jit/CodeGenerator.cpp
-index 3a6cf61..db57c89 100644
+index 3a6cf61..a004fbe 100644
 --- a/js/src/jit/CodeGenerator.cpp
 +++ b/js/src/jit/CodeGenerator.cpp
 @@ -13575,8 +13575,10 @@ static void CopyStringChars(MacroAssembler& masm, Register to, Register from,
@@ -221,6 +222,75 @@ index 3a6cf61..db57c89 100644
      constexpr size_t ptrWidth = sizeof(uintptr_t);
  
      // Copy |width| bytes and then adjust |from| and |to|.
+@@ -19116,6 +19118,16 @@ static void BranchIfNativeEndian(MacroAssembler& masm,
+   }
+ }
+ 
++static bool SupportsDirectDataViewAccess(Scalar::Type type) {
++#ifdef JS_CODEGEN_C33
++  // Unaligned integer accesses trap.
++  return Scalar::byteSize(type) == 1;
++#else
++  return !Scalar::isFloatingType(type) ||
++         MacroAssembler::SupportsFastUnalignedFPAccesses();
++#endif
++}
++
+ void CodeGenerator::visitLoadDataViewElement(LLoadDataViewElement* lir) {
+   Register elements = ToRegister(lir->elements());
+   const LAllocation* littleEndian = lir->littleEndian();
+@@ -19137,8 +19149,7 @@ void CodeGenerator::visitLoadDataViewElement(LLoadDataViewElement* lir) {
+ 
+   // Directly load if no byte swap is needed and the platform supports unaligned
+   // accesses for the access.  (Such support is assumed for integer types.)
+-  if (noSwap && (!Scalar::isFloatingType(storageType) ||
+-                 MacroAssembler::SupportsFastUnalignedFPAccesses())) {
++  if (noSwap && SupportsDirectDataViewAccess(storageType)) {
+     Label fail;
+     source.match([&](const auto& source) {
+       masm.loadFromTypedArray(storageType, source, out, temp1, temp2, &fail,
+@@ -19457,8 +19468,7 @@ void CodeGenerator::visitStoreDataViewElement(LStoreDataViewElement* lir) {
+   // Directly store if no byte swap is needed and the platform supports
+   // unaligned accesses for the access.  (Such support is assumed for integer
+   // types.)
+-  if (noSwap && (!Scalar::isFloatingType(writeType) ||
+-                 MacroAssembler::SupportsFastUnalignedFPAccesses())) {
++  if (noSwap && SupportsDirectDataViewAccess(writeType)) {
+     dest.match([&](const auto& dest) {
+       StoreToTypedArray(masm, writeType, value, dest, temp, volatileRegs);
+     });
+@@ -19578,7 +19588,7 @@ void CodeGenerator::visitStoreDataViewElement64(LStoreDataViewElement64* lir) {
+   // Directly store if no byte swap is needed and the platform supports
+   // unaligned accesses for the access.  (Such support is assumed for integer
+   // types.)
+-  if (noSwap) {
++  if (noSwap && SupportsDirectDataViewAccess(lir->mir()->writeType())) {
+     dest.match(
+         [&](const auto& dest) { StoreToTypedBigIntArray(masm, value, dest); });
+     return;
+@@ -19600,14 +19610,16 @@ void CodeGenerator::visitStoreDataViewElement64(LStoreDataViewElement64* lir) {
+     }
+   }
+ 
+-  // Swap the bytes in the loaded value.
+-  Label skip;
+-  BranchIfNativeEndian(masm, littleEndian, &skip);
++  if (!noSwap) {
++    // Swap the bytes in the loaded value.
++    Label skip;
++    BranchIfNativeEndian(masm, littleEndian, &skip);
+ 
+-  masm.byteSwap64(temp);
++    masm.byteSwap64(temp);
+ 
+-  if (skip.used()) {
+-    masm.bind(&skip);
++    if (skip.used()) {
++      masm.bind(&skip);
++    }
+   }
+ 
+   // Store the value into the destination.
 diff --git a/js/src/jit/CodeGenerator.h b/js/src/jit/CodeGenerator.h
 index 5919888..9a7b6bc 100644
 --- a/js/src/jit/CodeGenerator.h
@@ -283,23 +353,6 @@ index 871f8a9..a1c8a5f 100644
  #endif
  
  #ifndef JS_CODEGEN_NONE
-diff --git a/js/src/jit/JitOptions.cpp b/js/src/jit/JitOptions.cpp
-index 42f11a5..6dc891f 100644
---- a/js/src/jit/JitOptions.cpp
-+++ b/js/src/jit/JitOptions.cpp
-@@ -161,7 +161,12 @@ DefaultJitOptions::DefaultJitOptions() {
-   SET_DEFAULT(baselineJit, true);
- 
-   // Whether the IonMonkey JIT is enabled.
-+#ifdef JS_CODEGEN_C33
-+  // The backend has no code generator for LIR.
-+  SET_DEFAULT(ion, false);
-+#else
-   SET_DEFAULT(ion, true);
-+#endif
- 
-   // Whether the IonMonkey and Baseline JITs are enabled for Trusted Principals.
-   // (Ignored if ion or baselineJit is set to true.)
 diff --git a/js/src/jit/LIR.h b/js/src/jit/LIR.h
 index cac3bac..321ca53 100644
 --- a/js/src/jit/LIR.h
@@ -313,6 +366,59 @@ index cac3bac..321ca53 100644
  #elif defined(JS_CODEGEN_NONE)
  #  include "jit/none/LIR-none.h"
  #else
+diff --git a/js/src/jit/LIROps.yaml b/js/src/jit/LIROps.yaml
+index 7788b29..92aa0f8 100644
+--- a/js/src/jit/LIROps.yaml
++++ b/js/src/jit/LIROps.yaml
+@@ -2297,7 +2297,7 @@
+     elements: WordSized
+     index: WordSized
+     value: Int64
+-#ifndef JS_CODEGEN_X86
++#if !defined(JS_CODEGEN_X86) && !defined(JS_CODEGEN_C33)
+   num_temps64: 1
+ #endif
+   mir_op: AtomicTypedArrayElementBinop
+@@ -2308,7 +2308,7 @@
+     elements: WordSized
+     index: WordSized
+     value: Int64
+-#ifndef JS_CODEGEN_X64
++#if !defined(JS_CODEGEN_X64) && !defined(JS_CODEGEN_C33)
+   num_temps64: 1
+ #endif
+   mir_op: AtomicTypedArrayElementBinop
+@@ -4509,6 +4509,30 @@
+   mir_op: WasmAtomicExchangeHeap
+ #endif
+ 
++#ifdef JS_CODEGEN_C33
++- name: BoxFloatingPoint
++  result_type: BoxedValue
++  operands:
++    input: WordSized
++  arguments:
++    type: MIRType
++  extra_name: true
++
++- name: UDiv
++  result_type: WordSized
++  operands:
++    lhs: WordSized
++    rhs: WordSized
++  mir_op: Div
++
++- name: UMod
++  result_type: WordSized
++  operands:
++    lhs: WordSized
++    rhs: WordSized
++  mir_op: Mod
++#endif
++
+ #ifdef JS_64BIT
+ - name: WasmAddSubI128HI64
+   result_type: WordSized
 diff --git a/js/src/jit/Lowering.h b/js/src/jit/Lowering.h
 index b4f1337..d854334 100644
 --- a/js/src/jit/Lowering.h
@@ -340,7 +446,7 @@ index 7dcd3ed..f6a9fba 100644
  #  error "Unknown architecture!"
  #endif
 diff --git a/js/src/jit/MacroAssembler.cpp b/js/src/jit/MacroAssembler.cpp
-index e3e058a..ce8a1dc 100644
+index e3e058a..676cf53 100644
 --- a/js/src/jit/MacroAssembler.cpp
 +++ b/js/src/jit/MacroAssembler.cpp
 @@ -1224,6 +1224,10 @@ void MacroAssembler::branchIfNotStringCharsEquals(Register stringChars,
@@ -354,6 +460,18 @@ index e3e058a..ce8a1dc 100644
      while (byteLength >= stride) {
        Address addr(stringChars, pos * encodingSize);
        switch (stride) {
+@@ -1335,8 +1339,9 @@ void MacroAssembler::compareStringChars(JSOp op, Register stringChars,
+   size_t byteLength = StringCharsByteLength(str);
+ 
+   // Prefer a single compare-and-set instruction if possible.
+-  if (byteLength == 1 || byteLength == 2 || byteLength == 4 ||
+-      byteLength == 8) {
++  if ((byteLength == 1 || byteLength == 2 || byteLength == 4 ||
++       byteLength == 8) &&
++      (SupportsUnalignedAccesses() || str->length() == 1)) {
+     auto cond = JSOpToCondition(op, /* isSigned = */ false);
+ 
+     Address addr(stringChars, 0);
 diff --git a/js/src/jit/MacroAssembler.h b/js/src/jit/MacroAssembler.h
 index 3b49c6b..84b4f9d 100644
 --- a/js/src/jit/MacroAssembler.h
@@ -1725,10 +1843,10 @@ index 0000000..21d6fb0
 +}
 diff --git a/js/src/jit/c33/Assembler-c33.h b/js/src/jit/c33/Assembler-c33.h
 new file mode 100644
-index 0000000..16ee6a2
+index 0000000..6484377
 --- /dev/null
 +++ b/js/src/jit/c33/Assembler-c33.h
-@@ -0,0 +1,505 @@
+@@ -0,0 +1,508 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -1740,6 +1858,7 @@ index 0000000..16ee6a2
 +
 +#include <iterator>
 +#include <stdint.h>
++#include <string.h>
 +
 +#include "jit/c33/Architecture-c33.h"
 +#include "jit/c33/Encoding-c33.h"
@@ -2145,8 +2264,10 @@ index 0000000..16ee6a2
 +
 +  static void Bind(uint8_t* rawCode, const CodeLabel& label);
 +
++  // Overwrites the four bytes before a return address, which can be
++  // misaligned.
 +  static void PatchWrite_Imm32(CodeLocationLabel label, Imm32 imm) {
-+    SetPatchableImm(label.raw(), imm.value);
++    memcpy(label.raw() - sizeof(int32_t), &imm.value, sizeof(int32_t));
 +  }
 +  static void PatchDataWithValueCheck(CodeLocationLabel label,
 +                                      PatchedImmPtr newValue,
@@ -2236,237 +2357,1377 @@ index 0000000..16ee6a2
 +#endif /* jit_c33_Assembler_c33_h */
 diff --git a/js/src/jit/c33/CodeGenerator-c33.cpp b/js/src/jit/c33/CodeGenerator-c33.cpp
 new file mode 100644
-index 0000000..c32e387
+index 0000000..2ad6572
 --- /dev/null
 +++ b/js/src/jit/c33/CodeGenerator-c33.cpp
-@@ -0,0 +1,221 @@
+@@ -0,0 +1,1361 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 +
 +#include "jit/c33/CodeGenerator-c33.h"
 +
-+#include "jit/CodeGenerator.h"
++#include "mozilla/FloatingPoint.h"
++#include "mozilla/MathAlgorithms.h"
 +
++#include <bit>
++
++#include "jit/CodeGenerator.h"
++#include "jit/InlineScriptTree.h"
++#include "jit/JitRuntime.h"
++#include "jit/MIR-wasm.h"
++#include "jit/MIR.h"
++#include "jit/MIRGraph.h"
++#include "jit/ReciprocalMulConstants.h"
++#include "js/ScalarType.h"  // js::Scalar::Type
++
++#include "jit/MacroAssembler-inl.h"
++#include "jit/shared/CodeGenerator-shared-inl.h"
++#include "vm/JSScript-inl.h"
++
++using namespace js;
 +using namespace js::jit;
 +
-+void CodeGenerator::visitTestDAndBranch(LTestDAndBranch* test) { MOZ_CRASH(); }
-+void CodeGenerator::visitTestFAndBranch(LTestFAndBranch* test) { MOZ_CRASH(); }
-+void CodeGenerator::visitCompareD(LCompareD* comp) { MOZ_CRASH(); }
-+void CodeGenerator::visitCompareF(LCompareF* comp) { MOZ_CRASH(); }
++using mozilla::NegativeInfinity;
++using mozilla::PositiveInfinity;
++
++CodeGeneratorC33::CodeGeneratorC33(MIRGenerator* gen, LIRGraph* graph,
++                                   MacroAssembler* masm,
++                                   const wasm::CodeMetadata* wasmCodeMeta)
++    : CodeGeneratorShared(gen, graph, masm, wasmCodeMeta) {}
++
++// ===============================================================
++// Bailouts
++
++bool CodeGeneratorC33::generateOutOfLineCode() {
++  if (!CodeGeneratorShared::generateOutOfLineCode()) {
++    return false;
++  }
++
++  if (deoptLabel_.used()) {
++    // All non-table-based bailouts will go here.
++    masm.bind(&deoptLabel_);
++
++    // Push the frame size, so the handler can recover the IonScript.
++    masm.push(Imm32(frameSize()));
++
++    TrampolinePtr handler = gen->jitRuntime()->getGenericBailoutHandler();
++    masm.jump(handler);
++  }
++
++  return !masm.oom();
++}
++
++void CodeGeneratorC33::emitBailoutOOL(LSnapshot* snapshot) {
++  masm.push(Imm32(snapshot->snapshotOffset()));
++  masm.jump(&deoptLabel_);
++}
++
++void CodeGeneratorC33::bailoutIf(Assembler::Condition condition,
++                                 LSnapshot* snapshot) {
++  Label label;
++  masm.j(condition, &label);
++  bailoutFrom(&label, snapshot);
++}
++
++void CodeGeneratorC33::bailoutFrom(Label* label, LSnapshot* snapshot) {
++  MOZ_ASSERT_IF(!masm.oom(), label->used());
++  MOZ_ASSERT_IF(!masm.oom(), !label->bound());
++
++  encode(snapshot);
++
++  InlineScriptTree* tree = snapshot->mir()->block()->trackedTree();
++  auto* ool = new (alloc()) LambdaOutOfLineCode(
++      [=, this](OutOfLineCode& ool) { emitBailoutOOL(snapshot); });
++
++  // All bailout code is associated with the bytecodeSite of the block we are
++  // bailing out from.
++  addOutOfLineCode(ool,
++                   new (alloc()) BytecodeSite(tree, tree->script()->code()));
++
++  masm.retarget(label, ool->entry());
++}
++
++void CodeGeneratorC33::bailout(LSnapshot* snapshot) {
++  Label label;
++  masm.jump(&label);
++  bailoutFrom(&label, snapshot);
++}
++
++void CodeGeneratorC33::generateInvalidateEpilogue() {
++  // Ensure that there is enough space in the buffer for the OsiPoint patching
++  // to occur. Otherwise, we could overwrite the invalidation epilogue.
++  for (size_t i = 0; i < Assembler::PatchWrite_NearCallSize();
++       i += sizeof(uint16_t)) {
++    masm.nop();
++  }
++
++  masm.bind(&invalidate_);
++
++  // Push the Ion script onto the stack (when we determine what that pointer
++  // is). The call has pushed the return address.
++  invalidateEpilogueData_ = masm.pushWithPatch(ImmWord(uintptr_t(-1)));
++
++  // Jump to the invalidator which will replace the current frame.
++  TrampolinePtr thunk = gen->jitRuntime()->getInvalidationThunk();
++  masm.jump(thunk);
++}
++
++MoveOperand CodeGeneratorC33::toMoveOperand(LAllocation a) const {
++  if (a.isGeneralReg()) {
++    return MoveOperand(ToRegister(a));
++  }
++  if (a.isFloatReg()) {
++    return MoveOperand(ToFloatRegister(a));
++  }
++  MoveOperand::Kind kind = a.isStackArea() ? MoveOperand::Kind::EffectiveAddress
++                                           : MoveOperand::Kind::Memory;
++  return MoveOperand(ToAddress(a), kind);
++}
++
++// ===============================================================
++// Branches
++
++void CodeGeneratorC33::emitBranch(Assembler::Condition cond,
++                                  MBasicBlock* mirTrue, MBasicBlock* mirFalse) {
++  if (isNextBlock(mirFalse->lir())) {
++    jumpToBlock(mirTrue, cond);
++  } else {
++    jumpToBlock(mirFalse, Assembler::InvertCondition(cond));
++    jumpToBlock(mirTrue);
++  }
++}
++
++void CodeGeneratorC33::emitBranchDouble(Assembler::DoubleCondition cond,
++                                        MBasicBlock* mirTrue,
++                                        MBasicBlock* mirFalse) {
++  if (isNextBlock(mirFalse->lir())) {
++    masm.branchDoubleFlags(cond, getJumpLabelForBranch(mirTrue));
++  } else {
++    masm.branchDoubleFlags(Assembler::InvertCondition(cond),
++                           getJumpLabelForBranch(mirFalse));
++    jumpToBlock(mirTrue);
++  }
++}
++
++void CodeGenerator::visitTestDAndBranch(LTestDAndBranch* test) {
++  masm.compareWithZero(ToFloatRegister(test->input()));
++  emitBranchDouble(Assembler::DoubleNotEqual, test->ifTrue(), test->ifFalse());
++}
++
++void CodeGenerator::visitTestFAndBranch(LTestFAndBranch* test) {
++  masm.compareWithZero(ToFloatRegister(test->input()));
++  emitBranchDouble(Assembler::DoubleNotEqual, test->ifTrue(), test->ifFalse());
++}
++
++void CodeGenerator::visitCompareD(LCompareD* comp) {
++  masm.compareDouble(ToFloatRegister(comp->left()),
++                     ToFloatRegister(comp->right()));
++  masm.emitSetDouble(JSOpToDoubleCondition(comp->mir()->jsop()),
++                     ToRegister(comp->output()));
++}
++
++void CodeGenerator::visitCompareF(LCompareF* comp) {
++  masm.compareFloat(ToFloatRegister(comp->left()),
++                    ToFloatRegister(comp->right()));
++  masm.emitSetDouble(JSOpToDoubleCondition(comp->mir()->jsop()),
++                     ToRegister(comp->output()));
++}
++
 +void CodeGenerator::visitCompareDAndBranch(LCompareDAndBranch* comp) {
-+  MOZ_CRASH();
++  masm.compareDouble(ToFloatRegister(comp->left()),
++                     ToFloatRegister(comp->right()));
++  emitBranchDouble(JSOpToDoubleCondition(comp->cmpMir()->jsop()),
++                   comp->ifTrue(), comp->ifFalse());
 +}
++
 +void CodeGenerator::visitCompareFAndBranch(LCompareFAndBranch* comp) {
-+  MOZ_CRASH();
++  masm.compareFloat(ToFloatRegister(comp->left()),
++                    ToFloatRegister(comp->right()));
++  emitBranchDouble(JSOpToDoubleCondition(comp->cmpMir()->jsop()),
++                   comp->ifTrue(), comp->ifFalse());
 +}
-+void CodeGenerator::visitNotD(LNotD* ins) { MOZ_CRASH(); }
-+void CodeGenerator::visitNotF(LNotF* ins) { MOZ_CRASH(); }
-+void CodeGenerator::visitBitNotI(LBitNotI* ins) { MOZ_CRASH(); }
-+void CodeGenerator::visitBitNotI64(LBitNotI64* ins) { MOZ_CRASH(); }
-+void CodeGenerator::visitBitOpI(LBitOpI* ins) { MOZ_CRASH(); }
-+void CodeGenerator::visitBitOpI64(LBitOpI64* lir) { MOZ_CRASH(); }
-+void CodeGenerator::visitShiftI(LShiftI* ins) { MOZ_CRASH(); }
-+void CodeGenerator::visitShiftIntPtr(LShiftIntPtr* ins) { MOZ_CRASH(); }
-+void CodeGenerator::visitShiftI64(LShiftI64* lir) { MOZ_CRASH(); }
-+void CodeGenerator::visitSignExtendInt64(LSignExtendInt64* lir) { MOZ_CRASH(); }
-+void CodeGenerator::visitUrshD(LUrshD* ins) { MOZ_CRASH(); }
-+void CodeGenerator::visitMinMaxD(LMinMaxD* ins) { MOZ_CRASH(); }
-+void CodeGenerator::visitMinMaxF(LMinMaxF* ins) { MOZ_CRASH(); }
-+void CodeGenerator::visitNegI(LNegI* ins) { MOZ_CRASH(); }
-+void CodeGenerator::visitNegI64(LNegI64* ins) { MOZ_CRASH(); }
-+void CodeGenerator::visitNegD(LNegD* ins) { MOZ_CRASH(); }
-+void CodeGenerator::visitNegF(LNegF* ins) { MOZ_CRASH(); }
-+void CodeGenerator::visitAddI(LAddI* ins) { MOZ_CRASH(); }
-+void CodeGenerator::visitAddIntPtr(LAddIntPtr* ins) { MOZ_CRASH(); }
-+void CodeGenerator::visitAddI64(LAddI64* lir) { MOZ_CRASH(); }
-+void CodeGenerator::visitSubI(LSubI* ins) { MOZ_CRASH(); }
-+void CodeGenerator::visitSubIntPtr(LSubIntPtr* ins) { MOZ_CRASH(); }
-+void CodeGenerator::visitSubI64(LSubI64* lir) { MOZ_CRASH(); }
-+void CodeGenerator::visitMathD(LMathD* math) { MOZ_CRASH(); }
-+void CodeGenerator::visitMathF(LMathF* math) { MOZ_CRASH(); }
-+void CodeGenerator::visitTruncateDToInt32(LTruncateDToInt32* ins) {
-+  MOZ_CRASH();
++
++void CodeGenerator::visitNotD(LNotD* ins) {
++  masm.compareWithZero(ToFloatRegister(ins->input()));
++  masm.emitSetDouble(Assembler::DoubleEqualOrUnordered,
++                     ToRegister(ins->output()));
 +}
-+void CodeGenerator::visitWasmBuiltinTruncateDToInt32(
-+    LWasmBuiltinTruncateDToInt32* lir) {
-+  MOZ_CRASH();
++
++void CodeGenerator::visitNotF(LNotF* ins) {
++  masm.compareWithZero(ToFloatRegister(ins->input()));
++  masm.emitSetDouble(Assembler::DoubleEqualOrUnordered,
++                     ToRegister(ins->output()));
 +}
-+void CodeGenerator::visitTruncateFToInt32(LTruncateFToInt32* ins) {
-+  MOZ_CRASH();
++
++void CodeGeneratorC33::emitTableSwitchDispatch(MTableSwitch* mir,
++                                               Register index, Register) {
++  Label* defaultcase = getJumpLabelForBranch(mir->getDefault());
++
++  if (mir->low() != 0) {
++    masm.sub32(Imm32(mir->low()), index);
++  }
++  masm.branch32(Assembler::AboveOrEqual, index, Imm32(mir->numCases()),
++                defaultcase);
++
++  // The table is generated after the cases, whose offsets it contains.
++  struct TableLabel : public TempObject {
++    CodeLabel label;
++  };
++  CodeLabel* jumpLabel = &(new (alloc()) TableLabel())->label;
++  auto* ool = new (alloc()) LambdaOutOfLineCode([=, this](OutOfLineCode& ool) {
++    masm.haltingAlign(sizeof(void*));
++    masm.bind(jumpLabel);
++    masm.addCodeLabel(*jumpLabel);
++
++    for (size_t i = 0; i < mir->numCases(); i++) {
++      CodeLabel cl;
++      masm.writeCodePointer(&cl);
++      cl.target()->bind(getJumpLabelForBranch(mir->getCase(i))->offset());
++      masm.addCodeLabel(cl);
++    }
++  });
++  addOutOfLineCode(ool, mir);
++
++  masm.mov(jumpLabel, DataScratch);
++  masm.branchToComputedAddress(BaseIndex(DataScratch, index, ScalePointer));
 +}
-+void CodeGenerator::visitWasmBuiltinTruncateFToInt32(
-+    LWasmBuiltinTruncateFToInt32* lir) {
-+  MOZ_CRASH();
++
++// ===============================================================
++// Values
++
++void CodeGenerator::visitBox(LBox* box) {
++  const LDefinition* type = box->getDef(TYPE_INDEX);
++
++  MOZ_ASSERT(!box->payload()->isConstant());
++
++  // The input and the payload of the output have the same virtual register, so
++  // only the tag is written.
++  masm.move32(Imm32(MIRTypeToTag(box->type())), ToRegister(type));
 +}
-+void CodeGenerator::visitWasmTruncateToInt32(LWasmTruncateToInt32* lir) {
-+  MOZ_CRASH();
++
++void CodeGenerator::visitBoxFloatingPoint(LBoxFloatingPoint* box) {
++  masm.moveValue(
++      TypedOrValueRegister(box->type(), ToAnyRegister(box->input())),
++      ToOutValue(box));
 +}
++
++void CodeGenerator::visitUnbox(LUnbox* unbox) {
++  MUnbox* mir = unbox->mir();
++  Register type = ToRegister(unbox->type());
++  Register payload = ToRegister(unbox->payload());
++  Register output = ToRegister(unbox->output());
++
++  JSValueTag tag = MIRTypeToTag(mir->type());
++  if (mir->fallible()) {
++    bailoutCmp32(Assembler::NotEqual, type, Imm32(tag), unbox->snapshot());
++  } else {
++#ifdef DEBUG
++    Label ok;
++    masm.branch32(Assembler::Equal, type, Imm32(tag), &ok);
++    masm.assumeUnreachable("Infallible unbox type mismatch");
++    masm.bind(&ok);
++#endif
++  }
++
++  masm.move32(payload, output);
++}
++
++// ===============================================================
++// Integers
++
++void CodeGeneratorC33::bailoutIfOverflow(LInstruction* ins) {
++  if (!ins->snapshot()) {
++    return;
++  }
++  if (!ins->recoversInput()) {
++    bailoutIf(Assembler::Overflow, ins->snapshot());
++    return;
++  }
++
++  // The snapshot refers to the first operand, which was overwritten by the
++  // output, so the operation is reversed before the bailout.
++  auto* ool = new (alloc()) LambdaOutOfLineCode([=, this](OutOfLineCode& ool) {
++    Register reg = ToRegister(ins->getDef(0));
++    LAllocation* rhs = ins->getOperand(1);
++    MOZ_ASSERT_IF(rhs->isGeneralReg(), reg != ToRegister(rhs));
++    if (rhs->isConstant()) {
++      Imm32 constant(ToInt32(rhs));
++      if (ins->isAddI()) {
++        masm.sub32(constant, reg);
++      } else {
++        masm.add32(constant, reg);
++      }
++    } else if (ins->isAddI()) {
++      masm.sub32(ToRegister(rhs), reg);
++    } else {
++      masm.add32(ToRegister(rhs), reg);
++    }
++    bailout(ins->snapshot());
++  });
++  addOutOfLineCode(ool, ins->mirRaw()->toInstruction());
++  masm.j(Assembler::Overflow, ool->entry());
++}
++
++void CodeGenerator::visitAddI(LAddI* ins) {
++  Register dest = ToRegister(ins->output());
++  const LAllocation* rhs = ins->rhs();
++  MOZ_ASSERT(ToRegister(ins->lhs()) == dest);
++
++  if (rhs->isConstant()) {
++    int32_t imm = ToInt32(rhs);
++    if (imm == INT32_MIN) {
++      // The negated immediate is not representable.
++      masm.riUnsigned(c33::RI_Add, dest, imm);
++    } else {
++      masm.add32(Imm32(imm), dest);
++    }
++  } else {
++    masm.add32(ToRegister(rhs), dest);
++  }
++  bailoutIfOverflow(ins);
++}
++
++void CodeGenerator::visitSubI(LSubI* ins) {
++  Register dest = ToRegister(ins->output());
++  const LAllocation* rhs = ins->rhs();
++  MOZ_ASSERT(ToRegister(ins->lhs()) == dest);
++
++  if (rhs->isConstant()) {
++    masm.sub32(Imm32(ToInt32(rhs)), dest);
++  } else {
++    masm.sub32(ToRegister(rhs), dest);
++  }
++  bailoutIfOverflow(ins);
++}
++
++void CodeGenerator::visitAddIntPtr(LAddIntPtr* ins) {
++  Register dest = ToRegister(ins->output());
++  const LAllocation* rhs = ins->rhs();
++  MOZ_ASSERT(ToRegister(ins->lhs()) == dest);
++
++  if (rhs->isConstant()) {
++    masm.addPtr(ImmWord(ToIntPtr(rhs)), dest);
++  } else {
++    masm.addPtr(ToRegister(rhs), dest);
++  }
++}
++
++void CodeGenerator::visitSubIntPtr(LSubIntPtr* ins) {
++  Register dest = ToRegister(ins->output());
++  const LAllocation* rhs = ins->rhs();
++  MOZ_ASSERT(ToRegister(ins->lhs()) == dest);
++
++  if (rhs->isConstant()) {
++    masm.subPtr(Imm32(ToIntPtr(rhs)), dest);
++  } else {
++    masm.subPtr(ToRegister(rhs), dest);
++  }
++}
++
++// dest = lhs * rhs. The high word of the product stays in %ahr.
++static void EmitMul(MacroAssembler& masm, Register lhs, Register rhs,
++                    Register dest) {
++  masm.rr(c33::RR_Mul, lhs, rhs);
++  masm.loadSpecial(dest, c33::SR_ALR);
++}
++
++// dest = lhs * constant, with the low word of the product only.
++static void EmitMulConstant(MacroAssembler& masm, Register lhs,
++                            int32_t constant, Register dest) {
++  switch (constant) {
++    case 0:
++      masm.move32(Imm32(0), dest);
++      return;
++    case -1:
++      masm.move32(lhs, dest);
++      masm.neg32(dest);
++      return;
++    default:
++      if (std::has_single_bit(uint32_t(constant))) {
++        masm.lshift32(Imm32(mozilla::FloorLog2(uint32_t(constant))), lhs, dest);
++        return;
++      }
++      masm.move32(Imm32(constant), DataScratch);
++      EmitMul(masm, lhs, DataScratch, dest);
++      return;
++  }
++}
++
++void CodeGenerator::visitMulI(LMulI* ins) {
++  Register lhs = ToRegister(ins->lhs());
++  Register dest = ToRegister(ins->output());
++  const LAllocation* rhs = ins->rhs();
++  MMul* mul = ins->mir();
++  MOZ_ASSERT_IF(mul->mode() == MMul::Integer,
++                !mul->canBeNegativeZero() && !mul->canOverflow());
++
++  if (rhs->isConstant()) {
++    int32_t constant = ToInt32(rhs);
++    if (mul->canBeNegativeZero() && constant <= 0) {
++      bailoutCmp32(constant == 0 ? Assembler::LessThan : Assembler::Equal, lhs,
++                   Imm32(0), ins->snapshot());
++    }
++    if (!mul->canOverflow() || constant == 0 || constant == 1) {
++      EmitMulConstant(masm, lhs, constant, dest);
++      return;
++    }
++    if (constant == 2) {
++      masm.move32(lhs, dest);
++      masm.add32(dest, dest);
++      bailoutIf(Assembler::Overflow, ins->snapshot());
++      return;
++    }
++    masm.move32(Imm32(constant), DataScratch);
++    EmitMul(masm, lhs, DataScratch, dest);
++  } else {
++    EmitMul(masm, lhs, ToRegister(rhs), dest);
++  }
++
++  if (mul->canOverflow()) {
++    // The high word of the product has to be the sign of the low word.
++    masm.loadSpecial(AddrScratch, c33::SR_AHR);
++    masm.move32(dest, DataScratch);
++    masm.shift(c33::Shift::Sra, DataScratch, 31);
++    bailoutCmp32(Assembler::NotEqual, AddrScratch, DataScratch,
++                 ins->snapshot());
++  }
++
++  if (mul->canBeNegativeZero() && !rhs->isConstant()) {
++    // A zero is negative if one of the operands is negative.
++    Label done;
++    masm.branch32(Assembler::NotEqual, dest, Imm32(0), &done);
++    masm.move32(lhs, DataScratch);
++    masm.or32(ToRegister(rhs), DataScratch);
++    bailoutCmp32(Assembler::LessThan, DataScratch, Imm32(0), ins->snapshot());
++    masm.bind(&done);
++  }
++}
++
++void CodeGenerator::visitMulIntPtr(LMulIntPtr* ins) {
++  Register lhs = ToRegister(ins->lhs());
++  Register dest = ToRegister(ins->output());
++  const LAllocation* rhs = ins->rhs();
++
++  if (rhs->isConstant()) {
++    EmitMulConstant(masm, lhs, ToIntPtr(rhs), dest);
++  } else {
++    EmitMul(masm, lhs, ToRegister(rhs), dest);
++  }
++}
++
++void CodeGeneratorC33::emitDivConstant(Register lhs, int32_t d,
++                                       bool canBeNegative) {
++  Register q = DataScratch;
++  auto rmc = ReciprocalMulConstants::computeSignedDivisionConstants(d);
++
++  // The high word of the product with a signed 32-bit multiplier, which is
++  // 2^32 too low if the multiplier has 32 bits.
++  masm.move32(Imm32(int32_t(rmc.multiplier)), q);
++  masm.rr(c33::RR_Mul, lhs, q);
++  masm.loadSpecial(q, c33::SR_AHR);
++  if (rmc.multiplier > INT32_MAX) {
++    MOZ_ASSERT(rmc.multiplier < (int64_t(1) << 32));
++    masm.add32(lhs, q);
++  }
++  masm.shift(c33::Shift::Sra, q, rmc.shiftAmount);
++
++  // The result is one too low for a negative dividend.
++  if (canBeNegative) {
++    masm.move32(lhs, AddrScratch);
++    masm.shift(c33::Shift::Sra, AddrScratch, 31);
++    masm.sub32(AddrScratch, q);
++  }
++  if (d < 0) {
++    masm.neg32(q);
++  }
++}
++
++void CodeGeneratorC33::emitRemainderConstant(Register lhs, int32_t d,
++                                             Register dest) {
++  masm.move32(Imm32(d), AddrScratch);
++  EmitMul(masm, DataScratch, AddrScratch, AddrScratch);
++  masm.move32(lhs, dest);
++  masm.sub32(AddrScratch, dest);
++}
++
++void CodeGenerator::visitDivI(LDivI* ins) {
++  MOZ_ASSERT(!gen->compilingWasm());
++
++  Register lhs = ToRegister(ins->lhs());
++  Register output = ToRegister(ins->output());
++  const LAllocation* rhsAlloc = ins->rhs();
++  MDiv* mir = ins->mir();
++
++  if (rhsAlloc->isConstant()) {
++    int32_t d = ToInt32(rhsAlloc);
++    if (d < 0 && !mir->canTruncateNegativeZero() && mir->canBeNegativeZero()) {
++      bailoutCmp32(Assembler::Equal, lhs, Imm32(0), ins->snapshot());
++    }
++    emitDivConstant(lhs, d, mir->canBeNegativeDividend());
++    if (!mir->canTruncateRemainder()) {
++      // The quotient is kept in %r12.
++      masm.move32(DataScratch, DoubleScratchA);
++      emitRemainderConstant(lhs, d, DataScratch);
++      bailoutCmp32(Assembler::NotEqual, DataScratch, Imm32(0),
++                   ins->snapshot());
++      masm.move32(DoubleScratchA, output);
++    } else {
++      masm.move32(DataScratch, output);
++    }
++    return;
++  }
++
++  Register rhs = ToRegister(rhsAlloc);
++
++  // A division of INT32_MIN by -1 gives INT32_MIN, and a division by zero gives
++  // zero. These are the truncated results.
++  if (mir->canBeNegativeOverflow() && !mir->canTruncateOverflow()) {
++    Label ok;
++    masm.branch32(Assembler::NotEqual, rhs, Imm32(-1), &ok);
++    bailoutCmp32(Assembler::Equal, lhs, Imm32(INT32_MIN), ins->snapshot());
++    masm.bind(&ok);
++  }
++  if (mir->canBeDivideByZero() && !mir->canTruncateInfinities()) {
++    bailoutCmp32(Assembler::Equal, rhs, Imm32(0), ins->snapshot());
++  }
++  if (mir->canBeNegativeZero() && !mir->canTruncateNegativeZero()) {
++    Label ok;
++    masm.branch32(Assembler::NotEqual, lhs, Imm32(0), &ok);
++    bailoutCmp32(Assembler::LessThan, rhs, Imm32(0), ins->snapshot());
++    masm.bind(&ok);
++  }
++
++  if (mir->canTruncateRemainder()) {
++    masm.quotient32(lhs, rhs, output, false);
++  } else {
++    // The remainder stays in %r12.
++    masm.flexibleDivMod32(lhs, rhs, output, DoubleScratchA, false,
++                          LiveRegisterSet());
++    bailoutCmp32(Assembler::NotEqual, DoubleScratchA, Imm32(0),
++                 ins->snapshot());
++  }
++}
++
++void CodeGenerator::visitDivPowTwoI(LDivPowTwoI* ins) {
++  Register lhs = ToRegister(ins->numerator());
++  Register output = ToRegister(ins->output());
++  int32_t shift = ins->shift();
++  MDiv* mir = ins->mir();
++
++  if (shift == 0) {
++    masm.move32(lhs, output);
++    return;
++  }
++
++  if (!mir->isTruncated()) {
++    // If the remainder is != 0, bailout since this must be a double.
++    bailoutTest32(Assembler::NonZero, lhs, Imm32((1 << shift) - 1),
++                  ins->snapshot());
++  }
++
++  if (!mir->canBeNegativeDividend()) {
++    masm.rshift32Arithmetic(Imm32(shift), lhs, output);
++    return;
++  }
++
++  // Add 2^shift - 1 to a negative dividend, which rounds the quotient towards
++  // zero.
++  masm.move32(lhs, DataScratch);
++  masm.shift(c33::Shift::Sra, DataScratch, 31);
++  masm.shift(c33::Shift::Srl, DataScratch, 32 - shift);
++  masm.add32(lhs, DataScratch);
++  masm.shift(c33::Shift::Sra, DataScratch, shift);
++  masm.move32(DataScratch, output);
++}
++
++void CodeGenerator::visitModI(LModI* ins) {
++  MOZ_ASSERT(!gen->compilingWasm());
++
++  Register lhs = ToRegister(ins->lhs());
++  Register output = ToRegister(ins->output());
++  const LAllocation* rhsAlloc = ins->rhs();
++  MMod* mir = ins->mir();
++
++  Label done;
++  if (rhsAlloc->isConstant()) {
++    int32_t d = ToInt32(rhsAlloc);
++    emitDivConstant(lhs, d, mir->canBeNegativeDividend());
++    emitRemainderConstant(lhs, d, output);
++  } else {
++    Register rhs = ToRegister(rhsAlloc);
++    if (mir->canBeDivideByZero()) {
++      if (mir->isTruncated()) {
++        // NaN|0 == 0
++        Label nonZero;
++        masm.branch32(Assembler::NotEqual, rhs, Imm32(0), &nonZero);
++        masm.move32(Imm32(0), output);
++        masm.jump(&done);
++        masm.bind(&nonZero);
++      } else {
++        bailoutCmp32(Assembler::Equal, rhs, Imm32(0), ins->snapshot());
++      }
++    }
++    masm.remainder32(lhs, rhs, output, false);
++  }
++
++  if (mir->canBeNegativeDividend() && !mir->isTruncated()) {
++    // A zero is negative if the dividend is negative.
++    masm.branch32(Assembler::NotEqual, output, Imm32(0), &done);
++    bailoutCmp32(Assembler::LessThan, lhs, Imm32(0), ins->snapshot());
++  }
++  masm.bind(&done);
++}
++
++void CodeGenerator::visitModPowTwoI(LModPowTwoI* ins) {
++  Register input = ToRegister(ins->input());
++  Register output = ToRegister(ins->output());
++  Imm32 mask((1 << ins->shift()) - 1);
++  MMod* mir = ins->mir();
++
++  if (!mir->canBeNegativeDividend()) {
++    masm.and32(mask, input, output);
++    return;
++  }
++
++  Label negative, done;
++  masm.branch32(Assembler::LessThan, input, Imm32(0), &negative);
++  masm.and32(mask, input, output);
++  masm.jump(&done);
++
++  masm.bind(&negative);
++  masm.move32(input, output);
++  masm.neg32(output);
++  masm.and32(mask, output);
++  if (!mir->isTruncated()) {
++    bailoutCmp32(Assembler::Equal, output, Imm32(0), ins->snapshot());
++  }
++  masm.neg32(output);
++  masm.bind(&done);
++}
++
++void CodeGenerator::visitUDiv(LUDiv* ins) {
++  Register lhs = ToRegister(ins->lhs());
++  Register rhs = ToRegister(ins->rhs());
++  Register output = ToRegister(ins->output());
++  MDiv* mir = ins->mir();
++
++  // A division by zero gives zero, which is the truncated result.
++  if (mir->canBeDivideByZero() && !mir->canTruncateInfinities()) {
++    bailoutCmp32(Assembler::Equal, rhs, Imm32(0), ins->snapshot());
++  }
++
++  if (mir->canTruncateRemainder()) {
++    masm.quotient32(lhs, rhs, output, true);
++  } else {
++    masm.flexibleDivMod32(lhs, rhs, output, DoubleScratchA, true,
++                          LiveRegisterSet());
++    bailoutCmp32(Assembler::NotEqual, DoubleScratchA, Imm32(0),
++                 ins->snapshot());
++  }
++
++  // The result can be outside of the range of an int32.
++  if (!mir->isTruncated()) {
++    bailoutCmp32(Assembler::LessThan, output, Imm32(0), ins->snapshot());
++  }
++}
++
++void CodeGenerator::visitUMod(LUMod* ins) {
++  Register lhs = ToRegister(ins->lhs());
++  Register rhs = ToRegister(ins->rhs());
++  Register output = ToRegister(ins->output());
++  MMod* mir = ins->mir();
++
++  Label done;
++  if (mir->canBeDivideByZero()) {
++    if (mir->isTruncated()) {
++      // NaN|0 == 0
++      Label nonZero;
++      masm.branch32(Assembler::NotEqual, rhs, Imm32(0), &nonZero);
++      masm.move32(Imm32(0), output);
++      masm.jump(&done);
++      masm.bind(&nonZero);
++    } else {
++      bailoutCmp32(Assembler::Equal, rhs, Imm32(0), ins->snapshot());
++    }
++  }
++
++  masm.remainder32(lhs, rhs, output, true);
++
++  if (!mir->isTruncated()) {
++    bailoutCmp32(Assembler::LessThan, output, Imm32(0), ins->snapshot());
++  }
++  masm.bind(&done);
++}
++
++void CodeGeneratorC33::emitBigIntPtrDiv(LBigIntPtrDiv* ins, Register dividend,
++                                        Register divisor, Register output) {
++  // Callers handle division by zero and integer overflow.
++  masm.quotient32(dividend, divisor, output, false);
++}
++
++void CodeGeneratorC33::emitBigIntPtrMod(LBigIntPtrMod* ins, Register dividend,
++                                        Register divisor, Register output) {
++  // Callers handle division by zero and integer overflow.
++  masm.remainder32(dividend, divisor, output, false);
++}
++
++void CodeGenerator::visitNegI(LNegI* ins) {
++  MOZ_ASSERT(ToRegister(ins->input()) == ToRegister(ins->output()));
++  masm.neg32(ToRegister(ins->output()));
++}
++
++void CodeGenerator::visitBitNotI(LBitNotI* ins) {
++  MOZ_ASSERT(ToRegister(ins->input()) == ToRegister(ins->output()));
++  masm.not32(ToRegister(ins->output()));
++}
++
++void CodeGenerator::visitBitOpI(LBitOpI* ins) {
++  Register dest = ToRegister(ins->output());
++  const LAllocation* rhs = ins->rhs();
++  MOZ_ASSERT(ToRegister(ins->lhs()) == dest);
++
++  auto emit = [&](auto src) {
++    switch (ins->bitop()) {
++      case JSOp::BitOr:
++        masm.or32(src, dest);
++        break;
++      case JSOp::BitXor:
++        masm.xor32(src, dest);
++        break;
++      case JSOp::BitAnd:
++        masm.and32(src, dest);
++        break;
++      default:
++        MOZ_CRASH("unexpected binary opcode");
++    }
++  };
++  if (rhs->isConstant()) {
++    emit(Imm32(ToInt32(rhs)));
++  } else {
++    emit(ToRegister(rhs));
++  }
++}
++
++// dest = dest op count
++static void EmitShift(MacroAssembler& masm, JSOp op, const LAllocation* count,
++                      Register dest) {
++  auto emit = [&](auto count) {
++    switch (op) {
++      case JSOp::Lsh:
++        masm.lshift32(count, dest);
++        break;
++      case JSOp::Rsh:
++        masm.rshift32Arithmetic(count, dest);
++        break;
++      case JSOp::Ursh:
++        masm.rshift32(count, dest);
++        break;
++      default:
++        MOZ_CRASH("Unexpected shift op");
++    }
++  };
++  if (count->isConstant()) {
++    emit(Imm32(ToIntPtr(count) & 0x1F));
++  } else {
++    emit(ToRegister(count));
++  }
++}
++
++void CodeGenerator::visitShiftI(LShiftI* ins) {
++  Register dest = ToRegister(ins->output());
++  MOZ_ASSERT(ToRegister(ins->lhs()) == dest);
++
++  EmitShift(masm, ins->bitop(), ins->rhs(), dest);
++
++  // x >>> 0 can overflow.
++  if (ins->bitop() == JSOp::Ursh && ins->mir()->toUrsh()->fallible()) {
++    bailoutCmp32(Assembler::LessThan, dest, Imm32(0), ins->snapshot());
++  }
++}
++
++void CodeGenerator::visitShiftIntPtr(LShiftIntPtr* ins) {
++  Register dest = ToRegister(ins->output());
++  MOZ_ASSERT(ToRegister(ins->lhs()) == dest);
++  EmitShift(masm, ins->bitop(), ins->rhs(), dest);
++}
++
++void CodeGenerator::visitUrshD(LUrshD* ins) {
++  masm.move32(ToRegister(ins->lhs()), DataScratch);
++  EmitShift(masm, JSOp::Ursh, ins->rhs(), DataScratch);
++  masm.convertUInt32ToDouble(DataScratch, ToFloatRegister(ins->output()));
++}
++
++void CodeGenerator::visitEffectiveAddress3(LEffectiveAddress3* ins) {
++  const MEffectiveAddress3* mir = ins->mir();
++  masm.computeEffectiveAddress(
++      BaseIndex(ToRegister(ins->base()), ToRegister(ins->index()), mir->scale(),
++                mir->displacement()),
++      ToRegister(ins->output()));
++}
++
++void CodeGenerator::visitEffectiveAddress2(LEffectiveAddress2* ins) {
++  const MEffectiveAddress2* mir = ins->mir();
++  Register output = ToRegister(ins->output());
++  masm.lshift32(Imm32(mir->scale()), ToRegister(ins->index()), output);
++  masm.add32(Imm32(mir->displacement()), output);
++}
++
++// ===============================================================
++// 64-bit integers
++
++void CodeGenerator::visitAddI64(LAddI64* lir) {
++  Register64 dest = ToOutRegister64(lir);
++  LInt64Allocation rhs = lir->rhs();
++  MOZ_ASSERT(ToRegister64(lir->lhs()) == dest);
++
++  if (IsConstant(rhs)) {
++    masm.add64(Imm64(ToInt64(rhs)), dest);
++  } else {
++    masm.add64(ToRegister64(rhs), dest);
++  }
++}
++
++void CodeGenerator::visitSubI64(LSubI64* lir) {
++  Register64 dest = ToOutRegister64(lir);
++  LInt64Allocation rhs = lir->rhs();
++  MOZ_ASSERT(ToRegister64(lir->lhs()) == dest);
++
++  if (IsConstant(rhs)) {
++    masm.sub64(Imm64(ToInt64(rhs)), dest);
++  } else {
++    masm.sub64(ToRegister64(rhs), dest);
++  }
++}
++
++void CodeGenerator::visitMulI64(LMulI64* lir) {
++  Register64 dest = ToOutRegister64(lir);
++  LInt64Allocation rhs = lir->rhs();
++  MOZ_ASSERT(ToRegister64(lir->lhs()) == dest);
++
++  if (!IsConstant(rhs)) {
++    masm.mul64(ToRegister64(rhs), dest, InvalidReg);
++    return;
++  }
++
++  int64_t constant = ToInt64(rhs);
++  if (constant == 0) {
++    masm.move64(Imm64(0), dest);
++  } else if (constant == -1) {
++    masm.neg64(dest);
++  } else if (std::has_single_bit(uint64_t(constant))) {
++    masm.lshift64(Imm32(mozilla::FloorLog2(uint64_t(constant))), dest);
++  } else {
++    masm.mul64(Imm64(constant), dest);
++  }
++}
++
++void CodeGenerator::visitNegI64(LNegI64* ins) {
++  MOZ_ASSERT(ToRegister64(ins->input()) == ToOutRegister64(ins));
++  masm.neg64(ToOutRegister64(ins));
++}
++
++void CodeGenerator::visitBitNotI64(LBitNotI64* ins) {
++  Register64 dest = ToOutRegister64(ins);
++  MOZ_ASSERT(ToRegister64(ins->input()) == dest);
++  masm.not32(dest.low);
++  masm.not32(dest.high);
++}
++
++void CodeGenerator::visitBitOpI64(LBitOpI64* lir) {
++  Register64 dest = ToOutRegister64(lir);
++  LInt64Allocation rhs = lir->rhs();
++  MOZ_ASSERT(ToRegister64(lir->lhs()) == dest);
++
++  auto emit = [&](auto src) {
++    switch (lir->bitop()) {
++      case JSOp::BitOr:
++        masm.or64(src, dest);
++        break;
++      case JSOp::BitXor:
++        masm.xor64(src, dest);
++        break;
++      case JSOp::BitAnd:
++        masm.and64(src, dest);
++        break;
++      default:
++        MOZ_CRASH("unexpected binary opcode");
++    }
++  };
++  if (IsConstant(rhs)) {
++    emit(Imm64(ToInt64(rhs)));
++  } else {
++    emit(ToRegister64(rhs));
++  }
++}
++
++void CodeGenerator::visitShiftI64(LShiftI64* lir) {
++  Register64 dest = ToOutRegister64(lir);
++  const LAllocation* rhs = lir->rhs();
++  MOZ_ASSERT(ToRegister64(lir->lhs()) == dest);
++
++  auto emit = [&](auto count) {
++    switch (lir->bitop()) {
++      case JSOp::Lsh:
++        masm.lshift64(count, dest);
++        break;
++      case JSOp::Rsh:
++        masm.rshift64Arithmetic(count, dest);
++        break;
++      case JSOp::Ursh:
++        masm.rshift64(count, dest);
++        break;
++      default:
++        MOZ_CRASH("Unexpected shift op");
++    }
++  };
++  if (rhs->isConstant()) {
++    emit(Imm32(int32_t(rhs->toConstant()->toInt64() & 0x3F)));
++  } else {
++    emit(ToRegister(rhs));
++  }
++}
++
++void CodeGenerator::visitSignExtendInt64(LSignExtendInt64* lir) {
++  Register input = ToRegister64(lir->input()).low;
++  Register64 output = ToOutRegister64(lir);
++  switch (lir->mir()->mode()) {
++    case MSignExtendInt64::Byte:
++      masm.move8To64SignExtend(input, output);
++      break;
++    case MSignExtendInt64::Half:
++      masm.move16To64SignExtend(input, output);
++      break;
++    case MSignExtendInt64::Word:
++      masm.move32To64SignExtend(input, output);
++      break;
++  }
++}
++
 +void CodeGenerator::visitWrapInt64ToInt32(LWrapInt64ToInt32* lir) {
-+  MOZ_CRASH();
++  LInt64Allocation input = lir->input();
++  masm.move32(
++      ToRegister(lir->mir()->bottomHalf() ? input.low() : input.high()),
++      ToRegister(lir->output()));
 +}
++
 +void CodeGenerator::visitExtendInt32ToInt64(LExtendInt32ToInt64* lir) {
-+  MOZ_CRASH();
++  Register64 output = ToOutRegister64(lir);
++  MOZ_ASSERT(ToRegister(lir->input()) == output.low);
++
++  if (lir->mir()->isUnsigned()) {
++    masm.move32(Imm32(0), output.high);
++  } else {
++    masm.rshift32Arithmetic(Imm32(31), output.low, output.high);
++  }
 +}
-+void CodeGenerator::visitPowHalfD(LPowHalfD* ins) { MOZ_CRASH(); }
++
++// ===============================================================
++// Floating point
++
++static c33::OpRR DoubleOpOf(JSOp op) {
++  switch (op) {
++    case JSOp::Add:
++      return c33::RR_AddD;
++    case JSOp::Sub:
++      return c33::RR_SubD;
++    case JSOp::Mul:
++      return c33::RR_MulD;
++    case JSOp::Div:
++      return c33::RR_DivD;
++    default:
++      MOZ_CRASH("unexpected opcode");
++  }
++}
++
++static c33::OpRR SingleOpOf(JSOp op) {
++  switch (op) {
++    case JSOp::Add:
++      return c33::RR_AddS;
++    case JSOp::Sub:
++      return c33::RR_SubS;
++    case JSOp::Mul:
++      return c33::RR_MulS;
++    case JSOp::Div:
++      return c33::RR_DivS;
++    default:
++      MOZ_CRASH("unexpected opcode");
++  }
++}
++
++void CodeGenerator::visitMathD(LMathD* math) {
++  masm.doubleOp(DoubleOpOf(math->jsop()), ToFloatRegister(math->lhs()),
++                ToFloatRegister(math->rhs()), ToFloatRegister(math->output()));
++}
++
++void CodeGenerator::visitMathF(LMathF* math) {
++  masm.floatOp(SingleOpOf(math->jsop()), ToFloatRegister(math->lhs()),
++               ToFloatRegister(math->rhs()), ToFloatRegister(math->output()));
++}
++
++void CodeGenerator::visitNegD(LNegD* ins) {
++  masm.loadSlot(ToFloatRegister(ins->input()), DoubleScratchA);
++  masm.xor32(Imm32(INT32_MIN),
++             MacroAssemblerC33::HighOfPair(DoubleScratchA));
++  masm.storeSlot(DoubleScratchA, ToFloatRegister(ins->output()));
++}
++
++void CodeGenerator::visitNegF(LNegF* ins) {
++  masm.loadSingleSlot(ToFloatRegister(ins->input()), DataScratch);
++  masm.xor32(Imm32(INT32_MIN), DataScratch);
++  masm.storeSingleSlot(DataScratch, ToFloatRegister(ins->output()));
++}
++
++void CodeGenerator::visitMinMaxD(LMinMaxD* ins) {
++  FloatRegister first = ToFloatRegister(ins->first());
++  FloatRegister second = ToFloatRegister(ins->second());
++  MOZ_ASSERT(first == ToFloatRegister(ins->output()));
++  masm.minMaxDouble(first, second, ins->mir()->isMax());
++}
++
++void CodeGenerator::visitMinMaxF(LMinMaxF* ins) {
++  FloatRegister first = ToFloatRegister(ins->first());
++  FloatRegister second = ToFloatRegister(ins->second());
++  MOZ_ASSERT(first == ToFloatRegister(ins->output()));
++  masm.minMaxFloat32(first, second, ins->mir()->isMax());
++}
++
++void CodeGenerator::visitPowHalfD(LPowHalfD* ins) {
++  FloatRegister input = ToFloatRegister(ins->input());
++  FloatRegister output = ToFloatRegister(ins->output());
++  ScratchDoubleScope scratch(masm);
++
++  // Math.pow(-Infinity, 0.5) is Infinity.
++  Label finite, done;
++  masm.loadConstantDouble(NegativeInfinity<double>(), scratch);
++  masm.branchDouble(Assembler::DoubleNotEqualOrUnordered, input, scratch,
++                    &finite);
++  masm.loadConstantDouble(PositiveInfinity<double>(), output);
++  masm.jump(&done);
++
++  // Math.pow(-0, 0.5) is 0. The addition converts -0 to 0.
++  masm.bind(&finite);
++  masm.loadConstantDouble(0.0, scratch);
++  masm.addDouble(input, scratch);
++  masm.sqrtDouble(scratch, output);
++  masm.bind(&done);
++}
++
++void CodeGenerator::visitTruncateDToInt32(LTruncateDToInt32* ins) {
++  emitTruncateDouble(ToFloatRegister(ins->input()), ToRegister(ins->output()),
++                     ins->mir());
++}
++
++void CodeGenerator::visitTruncateFToInt32(LTruncateFToInt32* ins) {
++  emitTruncateFloat32(ToFloatRegister(ins->input()), ToRegister(ins->output()),
++                      ins->mir());
++}
++
++// ===============================================================
++// Atomic operations
++
 +void CodeGenerator::visitCompareExchangeTypedArrayElement(
 +    LCompareExchangeTypedArrayElement* lir) {
-+  MOZ_CRASH();
++  Scalar::Type arrayType = lir->mir()->arrayType();
++  auto dest =
++      ToAddressOrBaseIndex(ToRegister(lir->elements()), lir->index(), arrayType);
++  dest.match([&](const auto& dest) {
++    masm.compareExchangeJS(arrayType, Synchronization::Full(), dest,
++                           ToRegister(lir->oldval()), ToRegister(lir->newval()),
++                           ToTempRegisterOrInvalid(lir->temp0()),
++                           ToAnyRegister(lir->output()));
++  });
 +}
++
 +void CodeGenerator::visitAtomicExchangeTypedArrayElement(
 +    LAtomicExchangeTypedArrayElement* lir) {
-+  MOZ_CRASH();
++  Scalar::Type arrayType = lir->mir()->arrayType();
++  auto dest =
++      ToAddressOrBaseIndex(ToRegister(lir->elements()), lir->index(), arrayType);
++  dest.match([&](const auto& dest) {
++    masm.atomicExchangeJS(arrayType, Synchronization::Full(), dest,
++                          ToRegister(lir->value()),
++                          ToTempRegisterOrInvalid(lir->temp0()),
++                          ToAnyRegister(lir->output()));
++  });
 +}
-+void CodeGenerator::visitAtomicTypedArrayElementBinop64(
-+    LAtomicTypedArrayElementBinop64* lir) {
-+  MOZ_CRASH();
-+}
-+void CodeGenerator::visitAtomicTypedArrayElementBinopForEffect64(
-+    LAtomicTypedArrayElementBinopForEffect64* lir) {
-+  MOZ_CRASH();
-+}
-+void CodeGenerator::visitAtomicLoad64(LAtomicLoad64* lir) { MOZ_CRASH(); }
-+void CodeGenerator::visitAtomicStore64(LAtomicStore64* lir) { MOZ_CRASH(); }
-+void CodeGenerator::visitCompareExchangeTypedArrayElement64(
-+    LCompareExchangeTypedArrayElement64* lir) {
-+  MOZ_CRASH();
-+}
-+void CodeGenerator::visitAtomicExchangeTypedArrayElement64(
-+    LAtomicExchangeTypedArrayElement64* lir) {
-+  MOZ_CRASH();
-+}
-+void CodeGenerator::visitEffectiveAddress3(LEffectiveAddress3* ins) {
-+  MOZ_CRASH();
-+}
-+void CodeGenerator::visitEffectiveAddress2(LEffectiveAddress2* ins) {
-+  MOZ_CRASH();
-+}
-+void CodeGenerator::visitWasmSelectI64(LWasmSelectI64* lir) { MOZ_CRASH(); }
-+void CodeGenerator::visitWasmCompareAndSelect(LWasmCompareAndSelect* ins) {
-+  MOZ_CRASH();
-+}
-+void CodeGenerator::visitWasmAddOffset(LWasmAddOffset* lir) { MOZ_CRASH(); }
-+void CodeGenerator::visitWasmAddOffset64(LWasmAddOffset64* lir) { MOZ_CRASH(); }
-+void CodeGenerator::visitWasmExtendU32Index(LWasmExtendU32Index* lir) {
-+  MOZ_CRASH();
-+}
-+void CodeGenerator::visitWasmWrapU32Index(LWasmWrapU32Index* lir) {
-+  MOZ_CRASH();
-+}
++
 +void CodeGenerator::visitAtomicTypedArrayElementBinop(
 +    LAtomicTypedArrayElementBinop* lir) {
-+  MOZ_CRASH();
++  Scalar::Type arrayType = lir->mir()->arrayType();
++  auto mem =
++      ToAddressOrBaseIndex(ToRegister(lir->elements()), lir->index(), arrayType);
++  mem.match([&](const auto& mem) {
++    masm.atomicFetchOpJS(arrayType, Synchronization::Full(),
++                         lir->mir()->operation(), ToRegister(lir->value()), mem,
++                         ToTempRegisterOrInvalid(lir->temp0()), InvalidReg,
++                         ToAnyRegister(lir->output()));
++  });
 +}
++
 +void CodeGenerator::visitAtomicTypedArrayElementBinopForEffect(
 +    LAtomicTypedArrayElementBinopForEffect* lir) {
-+  MOZ_CRASH();
++  Scalar::Type arrayType = lir->mir()->arrayType();
++  auto mem =
++      ToAddressOrBaseIndex(ToRegister(lir->elements()), lir->index(), arrayType);
++  mem.match([&](const auto& mem) {
++    masm.atomicEffectOpJS(arrayType, Synchronization::Full(),
++                          lir->mir()->operation(), ToRegister(lir->value()),
++                          mem, InvalidReg);
++  });
 +}
-+void CodeGenerator::visitWasmSelect(LWasmSelect* ins) { MOZ_CRASH(); }
-+void CodeGenerator::visitWasmLoad(LWasmLoad* lir) { MOZ_CRASH(); }
-+void CodeGenerator::visitWasmLoadI64(LWasmLoadI64* lir) { MOZ_CRASH(); }
-+void CodeGenerator::visitWasmStore(LWasmStore* lir) { MOZ_CRASH(); }
-+void CodeGenerator::visitWasmStoreI64(LWasmStoreI64* lir) { MOZ_CRASH(); }
-+void CodeGenerator::visitAsmJSLoadHeap(LAsmJSLoadHeap* ins) { MOZ_CRASH(); }
-+void CodeGenerator::visitAsmJSStoreHeap(LAsmJSStoreHeap* ins) { MOZ_CRASH(); }
++
++void CodeGenerator::visitAtomicLoad64(LAtomicLoad64* lir) {
++  auto source = ToAddressOrBaseIndex(ToRegister(lir->elements()), lir->index(),
++                                     lir->mir()->storageType());
++  source.match([&](const auto& source) {
++    masm.atomicLoad64(Synchronization::Load(), source, ToOutRegister64(lir));
++  });
++}
++
++void CodeGenerator::visitAtomicStore64(LAtomicStore64* lir) {
++  auto dest = ToAddressOrBaseIndex(ToRegister(lir->elements()), lir->index(),
++                                   lir->mir()->writeType());
++  dest.match([&](const auto& dest) {
++    masm.atomicStore64(Synchronization::Store(), dest,
++                       ToRegister64(lir->value()), Register64::Invalid());
++  });
++}
++
++void CodeGenerator::visitCompareExchangeTypedArrayElement64(
++    LCompareExchangeTypedArrayElement64* lir) {
++  auto dest = ToAddressOrBaseIndex(ToRegister(lir->elements()), lir->index(),
++                                   lir->mir()->arrayType());
++  dest.match([&](const auto& dest) {
++    masm.compareExchange64(Synchronization::Full(), dest,
++                           ToRegister64(lir->oldval()),
++                           ToRegister64(lir->newval()), ToOutRegister64(lir));
++  });
++}
++
++void CodeGenerator::visitAtomicExchangeTypedArrayElement64(
++    LAtomicExchangeTypedArrayElement64* lir) {
++  auto dest = ToAddressOrBaseIndex(ToRegister(lir->elements()), lir->index(),
++                                   lir->mir()->arrayType());
++  dest.match([&](const auto& dest) {
++    masm.atomicExchange64(Synchronization::Full(), dest,
++                          ToRegister64(lir->value()), ToOutRegister64(lir));
++  });
++}
++
++void CodeGenerator::visitAtomicTypedArrayElementBinop64(
++    LAtomicTypedArrayElementBinop64* lir) {
++  auto dest = ToAddressOrBaseIndex(ToRegister(lir->elements()), lir->index(),
++                                   lir->mir()->arrayType());
++  dest.match([&](const auto& dest) {
++    masm.atomicFetchOp64(Synchronization::Full(), lir->mir()->operation(),
++                         ToRegister64(lir->value()), dest,
++                         Register64::Invalid(), ToOutRegister64(lir));
++  });
++}
++
++void CodeGenerator::visitAtomicTypedArrayElementBinopForEffect64(
++    LAtomicTypedArrayElementBinopForEffect64* lir) {
++  auto dest = ToAddressOrBaseIndex(ToRegister(lir->elements()), lir->index(),
++                                   lir->mir()->arrayType());
++  dest.match([&](const auto& dest) {
++    masm.atomicEffectOp64(Synchronization::Full(), lir->mir()->operation(),
++                          ToRegister64(lir->value()), dest,
++                          Register64::Invalid());
++  });
++}
++
++// ===============================================================
++// WebAssembly is not supported yet.
++
++void CodeGenerator::visitWasmBuiltinTruncateDToInt32(
++    LWasmBuiltinTruncateDToInt32* lir) {
++  MOZ_CRASH("WebAssembly is not supported");
++}
++
++void CodeGenerator::visitWasmBuiltinTruncateFToInt32(
++    LWasmBuiltinTruncateFToInt32* lir) {
++  MOZ_CRASH("WebAssembly is not supported");
++}
++
++void CodeGenerator::visitWasmTruncateToInt32(LWasmTruncateToInt32* lir) {
++  MOZ_CRASH("WebAssembly is not supported");
++}
++
++void CodeGenerator::visitWasmSelectI64(LWasmSelectI64* lir) {
++  MOZ_CRASH("WebAssembly is not supported");
++}
++
++void CodeGenerator::visitWasmCompareAndSelect(LWasmCompareAndSelect* ins) {
++  MOZ_CRASH("WebAssembly is not supported");
++}
++
++void CodeGenerator::visitWasmAddOffset(LWasmAddOffset* lir) {
++  MOZ_CRASH("WebAssembly is not supported");
++}
++
++void CodeGenerator::visitWasmAddOffset64(LWasmAddOffset64* lir) {
++  MOZ_CRASH("WebAssembly is not supported");
++}
++
++void CodeGenerator::visitWasmExtendU32Index(LWasmExtendU32Index* lir) {
++  MOZ_CRASH("WebAssembly is not supported");
++}
++
++void CodeGenerator::visitWasmWrapU32Index(LWasmWrapU32Index* lir) {
++  MOZ_CRASH("WebAssembly is not supported");
++}
++
++void CodeGenerator::visitWasmSelect(LWasmSelect* ins) {
++  MOZ_CRASH("WebAssembly is not supported");
++}
++
++void CodeGenerator::visitWasmLoad(LWasmLoad* lir) {
++  MOZ_CRASH("WebAssembly is not supported");
++}
++
++void CodeGenerator::visitWasmLoadI64(LWasmLoadI64* lir) {
++  MOZ_CRASH("WebAssembly is not supported");
++}
++
++void CodeGenerator::visitWasmStore(LWasmStore* lir) {
++  MOZ_CRASH("WebAssembly is not supported");
++}
++
++void CodeGenerator::visitWasmStoreI64(LWasmStoreI64* lir) {
++  MOZ_CRASH("WebAssembly is not supported");
++}
++
++void CodeGenerator::visitAsmJSLoadHeap(LAsmJSLoadHeap* ins) {
++  MOZ_CRASH("WebAssembly is not supported");
++}
++
++void CodeGenerator::visitAsmJSStoreHeap(LAsmJSStoreHeap* ins) {
++  MOZ_CRASH("WebAssembly is not supported");
++}
++
 +void CodeGenerator::visitWasmCompareExchangeHeap(
 +    LWasmCompareExchangeHeap* ins) {
-+  MOZ_CRASH();
++  MOZ_CRASH("WebAssembly is not supported");
 +}
++
 +void CodeGenerator::visitWasmAtomicExchangeHeap(LWasmAtomicExchangeHeap* ins) {
-+  MOZ_CRASH();
++  MOZ_CRASH("WebAssembly is not supported");
 +}
++
 +void CodeGenerator::visitWasmAtomicBinopHeap(LWasmAtomicBinopHeap* ins) {
-+  MOZ_CRASH();
++  MOZ_CRASH("WebAssembly is not supported");
 +}
++
 +void CodeGenerator::visitWasmAtomicBinopHeapForEffect(
 +    LWasmAtomicBinopHeapForEffect* ins) {
-+  MOZ_CRASH();
++  MOZ_CRASH("WebAssembly is not supported");
 +}
-+void CodeGenerator::visitWasmStackArg(LWasmStackArg* ins) { MOZ_CRASH(); }
-+void CodeGenerator::visitWasmStackArgI64(LWasmStackArgI64* ins) { MOZ_CRASH(); }
-+void CodeGenerator::visitSimd128(LSimd128* ins) { MOZ_CRASH(); }
++
++void CodeGenerator::visitWasmStackArg(LWasmStackArg* ins) {
++  MOZ_CRASH("WebAssembly is not supported");
++}
++
++void CodeGenerator::visitWasmStackArgI64(LWasmStackArgI64* ins) {
++  MOZ_CRASH("WebAssembly is not supported");
++}
++
++void CodeGenerator::visitSimd128(LSimd128* ins) {
++  MOZ_CRASH("WebAssembly is not supported");
++}
++
 +void CodeGenerator::visitWasmTernarySimd128(LWasmTernarySimd128* ins) {
-+  MOZ_CRASH();
++  MOZ_CRASH("WebAssembly is not supported");
 +}
++
 +void CodeGenerator::visitWasmBinarySimd128(LWasmBinarySimd128* ins) {
-+  MOZ_CRASH();
++  MOZ_CRASH("WebAssembly is not supported");
 +}
++
 +void CodeGenerator::visitWasmBinarySimd128WithConstant(
 +    LWasmBinarySimd128WithConstant* ins) {
-+  MOZ_CRASH();
++  MOZ_CRASH("WebAssembly is not supported");
 +}
++
 +void CodeGenerator::visitWasmVariableShiftSimd128(
 +    LWasmVariableShiftSimd128* ins) {
-+  MOZ_CRASH();
++  MOZ_CRASH("WebAssembly is not supported");
 +}
++
 +void CodeGenerator::visitWasmConstantShiftSimd128(
 +    LWasmConstantShiftSimd128* ins) {
-+  MOZ_CRASH();
++  MOZ_CRASH("WebAssembly is not supported");
 +}
++
 +void CodeGenerator::visitWasmSignReplicationSimd128(
 +    LWasmSignReplicationSimd128* ins) {
-+  MOZ_CRASH();
++  MOZ_CRASH("WebAssembly is not supported");
 +}
++
 +void CodeGenerator::visitWasmShuffleSimd128(LWasmShuffleSimd128* ins) {
-+  MOZ_CRASH();
++  MOZ_CRASH("WebAssembly is not supported");
 +}
++
 +void CodeGenerator::visitWasmPermuteSimd128(LWasmPermuteSimd128* ins) {
-+  MOZ_CRASH();
++  MOZ_CRASH("WebAssembly is not supported");
 +}
++
 +void CodeGenerator::visitWasmReplaceLaneSimd128(LWasmReplaceLaneSimd128* ins) {
-+  MOZ_CRASH();
++  MOZ_CRASH("WebAssembly is not supported");
 +}
++
 +void CodeGenerator::visitWasmReplaceInt64LaneSimd128(
 +    LWasmReplaceInt64LaneSimd128* ins) {
-+  MOZ_CRASH();
++  MOZ_CRASH("WebAssembly is not supported");
 +}
++
 +void CodeGenerator::visitWasmScalarToSimd128(LWasmScalarToSimd128* ins) {
-+  MOZ_CRASH();
++  MOZ_CRASH("WebAssembly is not supported");
 +}
++
 +void CodeGenerator::visitWasmInt64ToSimd128(LWasmInt64ToSimd128* ins) {
-+  MOZ_CRASH();
++  MOZ_CRASH("WebAssembly is not supported");
 +}
++
 +void CodeGenerator::visitWasmUnarySimd128(LWasmUnarySimd128* ins) {
-+  MOZ_CRASH();
++  MOZ_CRASH("WebAssembly is not supported");
 +}
++
 +void CodeGenerator::visitWasmReduceSimd128(LWasmReduceSimd128* ins) {
-+  MOZ_CRASH();
++  MOZ_CRASH("WebAssembly is not supported");
 +}
++
 +void CodeGenerator::visitWasmReduceAndBranchSimd128(
 +    LWasmReduceAndBranchSimd128* ins) {
-+  MOZ_CRASH();
++  MOZ_CRASH("WebAssembly is not supported");
 +}
++
 +void CodeGenerator::visitWasmReduceSimd128ToInt64(
 +    LWasmReduceSimd128ToInt64* ins) {
-+  MOZ_CRASH();
++  MOZ_CRASH("WebAssembly is not supported");
 +}
++
 +void CodeGenerator::visitWasmLoadLaneSimd128(LWasmLoadLaneSimd128* ins) {
-+  MOZ_CRASH();
++  MOZ_CRASH("WebAssembly is not supported");
 +}
++
 +void CodeGenerator::visitWasmStoreLaneSimd128(LWasmStoreLaneSimd128* ins) {
-+  MOZ_CRASH();
++  MOZ_CRASH("WebAssembly is not supported");
 +}
-+void CodeGenerator::visitUnbox(LUnbox* unbox) { MOZ_CRASH(); }
++
 +void CodeGenerator::visitWasmUint32ToDouble(LWasmUint32ToDouble* lir) {
-+  MOZ_CRASH();
++  MOZ_CRASH("WebAssembly is not supported");
 +}
++
 +void CodeGenerator::visitWasmUint32ToFloat32(LWasmUint32ToFloat32* lir) {
-+  MOZ_CRASH();
++  MOZ_CRASH("WebAssembly is not supported");
 +}
-+void CodeGenerator::visitDivI(LDivI* ins) { MOZ_CRASH(); }
-+void CodeGenerator::visitModI(LModI* ins) { MOZ_CRASH(); }
-+void CodeGenerator::visitDivPowTwoI(LDivPowTwoI* ins) { MOZ_CRASH(); }
-+void CodeGenerator::visitModPowTwoI(LModPowTwoI* ins) { MOZ_CRASH(); }
-+void CodeGenerator::visitMulI(LMulI* ins) { MOZ_CRASH(); }
-+void CodeGenerator::visitMulIntPtr(LMulIntPtr* ins) { MOZ_CRASH(); }
-+void CodeGenerator::visitMulI64(LMulI64* lir) { MOZ_CRASH(); }
-+void CodeGenerator::visitBox(LBox* box) { MOZ_CRASH(); }
 diff --git a/js/src/jit/c33/CodeGenerator-c33.h b/js/src/jit/c33/CodeGenerator-c33.h
 new file mode 100644
-index 0000000..444195e
+index 0000000..c01cf9a
 --- /dev/null
 +++ b/js/src/jit/c33/CodeGenerator-c33.h
-@@ -0,0 +1,54 @@
+@@ -0,0 +1,83 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -2481,39 +3742,68 @@ index 0000000..444195e
 +class CodeGeneratorC33 : public CodeGeneratorShared {
 + protected:
 +  CodeGeneratorC33(MIRGenerator* gen, LIRGraph* graph, MacroAssembler* masm,
-+                      const wasm::CodeMetadata* wasmCodeMeta)
-+      : CodeGeneratorShared(gen, graph, masm, wasmCodeMeta) {
-+    MOZ_CRASH();
++                   const wasm::CodeMetadata* wasmCodeMeta);
++
++  NonAssertingLabel deoptLabel_;
++
++  MoveOperand toMoveOperand(LAllocation a) const;
++
++  void emitBailoutOOL(LSnapshot* snapshot);
++  void bailoutIf(Assembler::Condition condition, LSnapshot* snapshot);
++  void bailoutFrom(Label* label, LSnapshot* snapshot);
++  void bailout(LSnapshot* snapshot);
++
++  template <typename T1, typename T2>
++  void bailoutCmpPtr(Assembler::Condition c, T1 lhs, T2 rhs,
++                     LSnapshot* snapshot) {
++    masm.cmpPtr(lhs, rhs);
++    bailoutIf(c, snapshot);
++  }
++  template <typename T1, typename T2>
++  void bailoutCmp32(Assembler::Condition c, T1 lhs, T2 rhs,
++                    LSnapshot* snapshot) {
++    masm.cmp32(lhs, rhs);
++    bailoutIf(c, snapshot);
++  }
++  template <typename T1, typename T2>
++  void bailoutTest32(Assembler::Condition c, T1 lhs, T2 rhs,
++                     LSnapshot* snapshot) {
++    masm.test32(lhs, rhs);
++    bailoutIf(c, snapshot);
++  }
++  void bailoutIfFalseBool(Register reg, LSnapshot* snapshot) {
++    masm.test32(reg, Imm32(0xFF));
++    bailoutIf(Assembler::Zero, snapshot);
 +  }
 +
-+  MoveOperand toMoveOperand(LAllocation) const { MOZ_CRASH(); }
-+  template <typename T1, typename T2>
-+  void bailoutCmp32(Assembler::Condition, T1, T2, LSnapshot*) {
-+    MOZ_CRASH();
-+  }
-+  template <typename T1, typename T2>
-+  void bailoutTest32(Assembler::Condition, T1, T2, LSnapshot*) {
-+    MOZ_CRASH();
-+  }
-+  template <typename T1, typename T2>
-+  void bailoutCmpPtr(Assembler::Condition, T1, T2, LSnapshot*) {
-+    MOZ_CRASH();
-+  }
-+  void bailoutIfFalseBool(Register, LSnapshot*) { MOZ_CRASH(); }
-+  void bailoutFrom(Label*, LSnapshot*) { MOZ_CRASH(); }
-+  void bailout(LSnapshot*) { MOZ_CRASH(); }
-+  void bailoutIf(Assembler::Condition, LSnapshot*) { MOZ_CRASH(); }
-+  bool generateOutOfLineCode() { MOZ_CRASH(); }
-+  void emitTableSwitchDispatch(MTableSwitch*, Register, Register) {
-+    MOZ_CRASH();
-+  }
-+  void emitBigIntPtrDiv(LBigIntPtrDiv*, Register, Register, Register) {
-+    MOZ_CRASH();
-+  }
-+  void emitBigIntPtrMod(LBigIntPtrMod*, Register, Register, Register) {
-+    MOZ_CRASH();
-+  }
-+  void generateInvalidateEpilogue() { MOZ_CRASH(); }
++  bool generateOutOfLineCode();
++  void generateInvalidateEpilogue();
++
++  // Emits a branch to the true block if |cond| is true, and to the false block
++  // otherwise.
++  void emitBranch(Assembler::Condition cond, MBasicBlock* ifTrue,
++                  MBasicBlock* ifFalse);
++  // The same after a comparison of doubles or singles.
++  void emitBranchDouble(Assembler::DoubleCondition cond, MBasicBlock* ifTrue,
++                        MBasicBlock* ifFalse);
++
++  void emitTableSwitchDispatch(MTableSwitch* mir, Register index,
++                               Register base);
++
++  // The overflow check of an addition or a subtraction whose output is the
++  // register of the first operand.
++  void bailoutIfOverflow(LInstruction* ins);
++
++  // Sets DataScratch to lhs / d for a constant d. AddrScratch is clobbered.
++  void emitDivConstant(Register lhs, int32_t d, bool canBeNegative);
++  // Sets dest to lhs - DataScratch * d. AddrScratch is clobbered, and dest can
++  // be DataScratch.
++  void emitRemainderConstant(Register lhs, int32_t d, Register dest);
++
++  void emitBigIntPtrDiv(LBigIntPtrDiv* ins, Register dividend, Register divisor,
++                        Register output);
++  void emitBigIntPtrMod(LBigIntPtrMod* ins, Register dividend, Register divisor,
++                        Register output);
 +};
 +
 +using CodeGeneratorSpecific = CodeGeneratorC33;
@@ -2722,10 +4012,10 @@ index 0000000..3650177
 +#endif /* jit_c33_Encoding_c33_h */
 diff --git a/js/src/jit/c33/LIR-c33.h b/js/src/jit/c33/LIR-c33.h
 new file mode 100644
-index 0000000..f279948
+index 0000000..6821464
 --- /dev/null
 +++ b/js/src/jit/c33/LIR-c33.h
-@@ -0,0 +1,20 @@
+@@ -0,0 +1,30 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -2737,171 +4027,720 @@ index 0000000..f279948
 +
 +class LUnbox : public LInstructionHelper<1, 2, 0> {
 + public:
-+  MUnbox* mir() const { MOZ_CRASH(); }
-+  const LAllocation* payload() { MOZ_CRASH(); }
-+  const LAllocation* type() { MOZ_CRASH(); }
-+  const char* extraName() const { MOZ_CRASH(); }
++  LIR_HEADER(Unbox);
++
++  LUnbox() : LInstructionHelper(classOpcode) {}
++
++  MUnbox* mir() const { return mir_->toUnbox(); }
++  const LAllocation* payload() { return getOperand(0); }
++  const LAllocation* type() { return getOperand(1); }
++  const char* extraName() const { return StringFromMIRType(mir()->type()); }
 +};
++
++#ifdef JS_JITSPEW
++const char* LBoxFloatingPoint::extraName() const {
++  return StringFromMIRType(type_);
++}
++#endif
 +
 +}  // namespace js::jit
 +
 +#endif /* jit_c33_LIR_c33_h */
 diff --git a/js/src/jit/c33/Lowering-c33.cpp b/js/src/jit/c33/Lowering-c33.cpp
 new file mode 100644
-index 0000000..84d8ee6
+index 0000000..a8c3c2d
 --- /dev/null
 +++ b/js/src/jit/c33/Lowering-c33.cpp
-@@ -0,0 +1,144 @@
+@@ -0,0 +1,683 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 +
 +#include "jit/c33/Lowering-c33.h"
 +
++#include "mozilla/MathAlgorithms.h"
++
++#include <bit>
++
++#include "jit/c33/Assembler-c33.h"
 +#include "jit/Lowering.h"
++#include "jit/MIR-wasm.h"
 +#include "jit/MIR.h"
 +
++#include "jit/shared/Lowering-shared-inl.h"
++
++using namespace js;
 +using namespace js::jit;
 +
-+// Ion is not supported yet.
++using mozilla::FloorLog2;
 +
-+void LIRGenerator::visitAsmJSLoadHeap(MAsmJSLoadHeap*) {
-+  MOZ_CRASH();
++LBoxAllocation LIRGeneratorC33::useBoxFixed(MDefinition* mir, Register reg1,
++                                            Register reg2, bool useAtStart) {
++  MOZ_ASSERT(mir->type() == MIRType::Value);
++  MOZ_ASSERT(reg1 != reg2);
++
++  ensureDefined(mir);
++  return LBoxAllocation(LUse(reg1, mir->virtualRegister(), useAtStart),
++                        LUse(reg2, VirtualRegisterOfPayload(mir), useAtStart));
 +}
 +
-+void LIRGenerator::visitAsmJSStoreHeap(MAsmJSStoreHeap*) {
-+  MOZ_CRASH();
++LAllocation LIRGeneratorC33::useByteOpRegisterOrNonDoubleConstant(
++    MDefinition* mir) {
++  return useRegisterOrNonDoubleConstant(mir);
++}
++
++// ===============================================================
++// Values
++
++void LIRGenerator::visitBox(MBox* box) {
++  MDefinition* inner = box->getOperand(0);
++
++  // If the box wrapped a double, it needs a new register.
++  if (IsFloatingPointType(inner->type())) {
++    defineBox(new (alloc())
++                  LBoxFloatingPoint(useRegisterAtStart(inner), inner->type()),
++              box);
++    return;
++  }
++
++  if (box->canEmitAtUses()) {
++    emitAtUses(box);
++    return;
++  }
++
++  if (inner->isConstant()) {
++    defineBox(new (alloc()) LValue(inner->toConstant()->toJSValue()), box);
++    return;
++  }
++
++  LBox* lir = new (alloc()) LBox(use(inner), inner->type());
++
++  // The payload of the output is the virtual register of the input, so
++  // defineBox() is not used.
++  uint32_t vreg = getVirtualRegister();
++  lir->setDef(0, LDefinition(vreg, LDefinition::GENERAL));
++  lir->setDef(1, LDefinition::BogusTemp());
++  box->setVirtualRegister(vreg);
++  addUnchecked(lir);
++}
++
++void LIRGenerator::visitUnbox(MUnbox* unbox) {
++  MDefinition* inner = unbox->getOperand(0);
++  MOZ_ASSERT(inner->type() == MIRType::Value);
++
++  ensureDefined(inner);
++
++  if (IsFloatingPointType(unbox->type())) {
++    MOZ_ASSERT(unbox->type() == MIRType::Double);
++    auto* lir = new (alloc()) LUnboxFloatingPoint(useBox(inner));
++    if (unbox->fallible()) {
++      assignSnapshot(lir, unbox->bailoutKind());
++    }
++    define(lir, unbox);
++    return;
++  }
++
++  // The payload is the first operand, so the output can reuse the register.
++  LUnbox* lir = new (alloc()) LUnbox;
++  lir->setOperand(0, usePayloadInRegisterAtStart(inner));
++  lir->setOperand(1, useType(inner, LUse::REGISTER));
++
++  if (unbox->fallible()) {
++    assignSnapshot(lir, unbox->bailoutKind());
++  }
++
++  // The output is a new virtual register, because the type and the payload
++  // have separate live ranges.
++  defineReuseInput(lir, unbox, 0);
++}
++
++void LIRGenerator::visitReturnImpl(MDefinition* opd, bool isGenerator) {
++  MOZ_ASSERT(opd->type() == MIRType::Value);
++
++  LReturn* ins = new (alloc()) LReturn(isGenerator);
++  ins->setOperand(0, LUse(JSReturnReg_Type));
++  ins->setOperand(1, LUse(JSReturnReg_Data));
++  fillBoxUses(ins, 0, opd);
++  add(ins);
++}
++
++// ===============================================================
++// Phis
++
++void LIRGeneratorC33::lowerUntypedPhiInput(MPhi* phi, uint32_t inputPosition,
++                                           LBlock* block, size_t lirIndex) {
++  MDefinition* operand = phi->getOperand(inputPosition);
++  LPhi* type = block->getPhi(lirIndex + VREG_TYPE_OFFSET);
++  LPhi* payload = block->getPhi(lirIndex + VREG_DATA_OFFSET);
++  type->setOperand(
++      inputPosition,
++      LUse(operand->virtualRegister() + VREG_TYPE_OFFSET, LUse::ANY));
++  payload->setOperand(inputPosition,
++                      LUse(VirtualRegisterOfPayload(operand), LUse::ANY));
++}
++
++void LIRGeneratorC33::defineInt64Phi(MPhi* phi, size_t lirIndex) {
++  LPhi* low = current->getPhi(lirIndex + INT64LOW_INDEX);
++  LPhi* high = current->getPhi(lirIndex + INT64HIGH_INDEX);
++
++  uint32_t lowVreg = getVirtualRegister();
++  phi->setVirtualRegister(lowVreg);
++
++  uint32_t highVreg = getVirtualRegister();
++  MOZ_ASSERT(lowVreg + INT64HIGH_INDEX == highVreg + INT64LOW_INDEX);
++
++  low->setDef(0, LDefinition(lowVreg, LDefinition::INT32));
++  high->setDef(0, LDefinition(highVreg, LDefinition::INT32));
++  annotate(high);
++  annotate(low);
++}
++
++void LIRGeneratorC33::lowerInt64PhiInput(MPhi* phi, uint32_t inputPosition,
++                                         LBlock* block, size_t lirIndex) {
++  MDefinition* operand = phi->getOperand(inputPosition);
++  LPhi* low = block->getPhi(lirIndex + INT64LOW_INDEX);
++  LPhi* high = block->getPhi(lirIndex + INT64HIGH_INDEX);
++  low->setOperand(inputPosition,
++                  LUse(operand->virtualRegister() + INT64LOW_INDEX, LUse::ANY));
++  high->setOperand(
++      inputPosition,
++      LUse(operand->virtualRegister() + INT64HIGH_INDEX, LUse::ANY));
++}
++
++// ===============================================================
++// Integers
++
++void LIRGeneratorC33::lowerForALU(LInstructionHelper<1, 1, 0>* ins,
++                                  MDefinition* mir, MDefinition* input) {
++  ins->setOperand(0, useRegisterAtStart(input));
++  defineReuseInput(ins, mir, 0);
++}
++
++void LIRGeneratorC33::lowerForALU(LInstructionHelper<1, 2, 0>* ins,
++                                  MDefinition* mir, MDefinition* lhs,
++                                  MDefinition* rhs) {
++  ins->setOperand(0, useRegisterAtStart(lhs));
++  ins->setOperand(1, willHaveDifferentLIRNodes(lhs, rhs)
++                         ? useRegisterOrConstant(rhs)
++                         : useRegisterOrConstantAtStart(rhs));
++  defineReuseInput(ins, mir, 0);
++}
++
++void LIRGeneratorC33::lowerForShift(LInstructionHelper<1, 2, 0>* ins,
++                                    MDefinition* mir, MDefinition* lhs,
++                                    MDefinition* rhs) {
++  lowerForALU(ins, mir, lhs, rhs);
++}
++
++void LIRGeneratorC33::lowerForALUInt64(
++    LInstructionHelper<INT64_PIECES, INT64_PIECES, 0>* ins, MDefinition* mir,
++    MDefinition* input) {
++  ins->setInt64Operand(0, useInt64RegisterAtStart(input));
++  defineInt64ReuseInput(ins, mir, 0);
++}
++
++void LIRGeneratorC33::lowerForALUInt64(
++    LInstructionHelper<INT64_PIECES, 2 * INT64_PIECES, 0>* ins,
++    MDefinition* mir, MDefinition* lhs, MDefinition* rhs) {
++  ins->setInt64Operand(0, useInt64RegisterAtStart(lhs));
++  ins->setInt64Operand(INT64_PIECES, useInt64RegisterOrConstant(rhs));
++  defineInt64ReuseInput(ins, mir, 0);
++}
++
++void LIRGeneratorC33::lowerForMulInt64(LMulI64* ins, MMul* mir,
++                                       MDefinition* lhs, MDefinition* rhs) {
++  ins->setLhs(useInt64RegisterAtStart(lhs));
++  ins->setRhs(useInt64RegisterOrConstant(rhs));
++  defineInt64ReuseInput(ins, mir, 0);
++}
++
++template <class LInstr>
++void LIRGeneratorC33::lowerForShiftInt64(LInstr* ins, MDefinition* mir,
++                                         MDefinition* lhs, MDefinition* rhs) {
++  // Only the low word of the count is used.
++  LAllocation count =
++      rhs->isConstant() ? useOrConstant(rhs) : useLowWordRegister(rhs);
++
++  if constexpr (std::is_same_v<LInstr, LShiftI64>) {
++    ins->setLhs(useInt64RegisterAtStart(lhs));
++    ins->setRhs(count);
++    defineInt64ReuseInput(ins, mir, LShiftI64::LhsIndex);
++  } else {
++    ins->setInput(useInt64RegisterAtStart(lhs));
++    ins->setCount(count);
++    defineInt64ReuseInput(ins, mir, LRotateI64::InputIndex);
++  }
++}
++
++template void LIRGeneratorC33::lowerForShiftInt64(LShiftI64* ins,
++                                                  MDefinition* mir,
++                                                  MDefinition* lhs,
++                                                  MDefinition* rhs);
++template void LIRGeneratorC33::lowerForShiftInt64(LRotateI64* ins,
++                                                  MDefinition* mir,
++                                                  MDefinition* lhs,
++                                                  MDefinition* rhs);
++
++void LIRGeneratorC33::lowerMulI(MMul* mul, MDefinition* lhs, MDefinition* rhs) {
++  LMulI* lir = new (alloc()) LMulI;
++  if (mul->fallible()) {
++    assignSnapshot(lir, mul->bailoutKind());
++  }
++
++  // The product is in a special register, so the output doesn't have to be
++  // the register of an operand. The check for a negative zero reads the
++  // operands after the output is written.
++  if (mul->canBeNegativeZero() && !rhs->isConstant()) {
++    lir->setOperand(0, useRegister(lhs));
++    lir->setOperand(1, useRegister(rhs));
++  } else {
++    lir->setOperand(0, useRegisterAtStart(lhs));
++    lir->setOperand(1, useRegisterOrConstantAtStart(rhs));
++  }
++  define(lir, mul);
++}
++
++// A division by one of these constants is a multiplication.
++static bool UseReciprocal(MDefinition* rhs) {
++  if (!rhs->isConstant()) {
++    return false;
++  }
++  int32_t d = rhs->toConstant()->toInt32();
++  return d != 0 && !std::has_single_bit(mozilla::Abs(d));
++}
++
++void LIRGeneratorC33::lowerDivI(MDiv* div) {
++  LInstructionHelper<1, 2, 1>* lir = nullptr;
++  LAllocation lhs = useRegisterAtStart(div->lhs());
++
++  if (div->rhs()->isConstant()) {
++    int32_t rhs = div->rhs()->toConstant()->toInt32();
++    if (rhs > 0 && std::has_single_bit(uint32_t(rhs))) {
++      auto* shift =
++          new (alloc()) LDivPowTwoI(lhs, int32_t(FloorLog2(uint32_t(rhs))));
++      if (div->fallible()) {
++        assignSnapshot(shift, div->bailoutKind());
++      }
++      define(shift, div);
++      return;
++    }
++  }
++
++  LAllocation rhs = UseReciprocal(div->rhs())
++                        ? LAllocation(div->rhs()->toConstant())
++                        : LAllocation(useRegisterAtStart(div->rhs()));
++  lir = new (alloc()) LDivI(lhs, rhs, LDefinition::BogusTemp());
++  if (div->fallible()) {
++    assignSnapshot(lir, div->bailoutKind());
++  }
++  define(lir, div);
++}
++
++void LIRGeneratorC33::lowerModI(MMod* mod) {
++  if (mod->rhs()->isConstant()) {
++    int32_t rhs = mod->rhs()->toConstant()->toInt32();
++    if (rhs > 0 && std::has_single_bit(uint32_t(rhs))) {
++      auto* lir = new (alloc())
++          LModPowTwoI(useRegisterAtStart(mod->lhs()),
++                      int32_t(FloorLog2(uint32_t(rhs))));
++      if (mod->fallible()) {
++        assignSnapshot(lir, mod->bailoutKind());
++      }
++      define(lir, mod);
++      return;
++    }
++  }
++
++  // The check for a negative zero reads the dividend after the output is
++  // written.
++  bool atStart = !mod->fallible();
++  LAllocation lhs = atStart ? useRegisterAtStart(mod->lhs())
++                            : useRegister(mod->lhs());
++  LAllocation rhs;
++  if (UseReciprocal(mod->rhs())) {
++    rhs = LAllocation(mod->rhs()->toConstant());
++  } else {
++    rhs = atStart ? useRegisterAtStart(mod->rhs()) : useRegister(mod->rhs());
++  }
++  auto* lir = new (alloc()) LModI(lhs, rhs);
++  if (mod->fallible()) {
++    assignSnapshot(lir, mod->bailoutKind());
++  }
++  define(lir, mod);
++}
++
++void LIRGeneratorC33::lowerUDiv(MDiv* div) {
++  auto* lir =
++      new (alloc()) LUDiv(useRegister(div->lhs()), useRegister(div->rhs()));
++  if (div->fallible()) {
++    assignSnapshot(lir, div->bailoutKind());
++  }
++  define(lir, div);
++}
++
++void LIRGeneratorC33::lowerUMod(MMod* mod) {
++  auto* lir =
++      new (alloc()) LUMod(useRegister(mod->lhs()), useRegister(mod->rhs()));
++  if (mod->fallible()) {
++    assignSnapshot(lir, mod->bailoutKind());
++  }
++  define(lir, mod);
++}
++
++void LIRGeneratorC33::lowerUrshD(MUrsh* mir) {
++  MOZ_ASSERT(mir->lhs()->type() == MIRType::Int32);
++  MOZ_ASSERT(mir->rhs()->type() == MIRType::Int32);
++
++  auto* lir = new (alloc())
++      LUrshD(useRegisterAtStart(mir->lhs()),
++             useRegisterOrConstantAtStart(mir->rhs()), LDefinition::BogusTemp());
++  define(lir, mir);
++}
++
++void LIRGeneratorC33::lowerPowOfTwoI(MPow* mir) {
++  int32_t base = mir->input()->toConstant()->toInt32();
++  auto* lir = new (alloc()) LPowOfTwoI(useRegister(mir->power()), base);
++  assignSnapshot(lir, mir->bailoutKind());
++  define(lir, mir);
++}
++
++void LIRGeneratorC33::lowerBigIntPtrLsh(MBigIntPtrLsh* ins) {
++  auto* lir = new (alloc()) LBigIntPtrLsh(
++      useRegister(ins->lhs()), useRegister(ins->rhs()), temp(), temp());
++  assignSnapshot(lir, ins->bailoutKind());
++  define(lir, ins);
++}
++
++void LIRGeneratorC33::lowerBigIntPtrRsh(MBigIntPtrRsh* ins) {
++  auto* lir = new (alloc()) LBigIntPtrRsh(
++      useRegister(ins->lhs()), useRegister(ins->rhs()), temp(), temp());
++  assignSnapshot(lir, ins->bailoutKind());
++  define(lir, ins);
++}
++
++void LIRGeneratorC33::lowerBigIntPtrDiv(MBigIntPtrDiv* ins) {
++  auto* lir = new (alloc())
++      LBigIntPtrDiv(useRegister(ins->lhs()), useRegister(ins->rhs()),
++                    LDefinition::BogusTemp(), LDefinition::BogusTemp());
++  assignSnapshot(lir, ins->bailoutKind());
++  define(lir, ins);
++}
++
++void LIRGeneratorC33::lowerBigIntPtrMod(MBigIntPtrMod* ins) {
++  // The shared code generator uses the first one.
++  auto* lir =
++      new (alloc()) LBigIntPtrMod(useRegister(ins->lhs()),
++                                  useRegister(ins->rhs()), temp(),
++                                  LDefinition::BogusTemp());
++  if (ins->canBeDivideByZero()) {
++    assignSnapshot(lir, ins->bailoutKind());
++  }
++  define(lir, ins);
++}
++
++void LIRGenerator::visitExtendInt32ToInt64(MExtendInt32ToInt64* ins) {
++  auto* lir =
++      new (alloc()) LExtendInt32ToInt64(useRegisterAtStart(ins->input()));
++  defineInt64(lir, ins);
++
++  LDefinition def(LDefinition::GENERAL, LDefinition::MUST_REUSE_INPUT);
++  def.setReusedInput(0);
++  def.setVirtualRegister(ins->virtualRegister());
++
++  lir->setDef(0, def);
++}
++
++void LIRGenerator::visitSignExtendInt64(MSignExtendInt64* ins) {
++  defineInt64(new (alloc())
++                  LSignExtendInt64(useInt64RegisterAtStart(ins->input())),
++              ins);
++}
++
++// ===============================================================
++// Floating point. The slots are in memory, so an operand and the output can
++// be any of them.
++
++void LIRGeneratorC33::lowerForFPU(LInstructionHelper<1, 1, 0>* ins,
++                                  MDefinition* mir, MDefinition* input) {
++  ins->setOperand(0, useRegisterAtStart(input));
++  define(ins, mir);
++}
++
++void LIRGeneratorC33::lowerForFPU(LInstructionHelper<1, 2, 0>* ins,
++                                  MDefinition* mir, MDefinition* lhs,
++                                  MDefinition* rhs) {
++  ins->setOperand(0, useRegisterAtStart(lhs));
++  ins->setOperand(1, useRegisterAtStart(rhs));
++  define(ins, mir);
++}
++
++void LIRGeneratorC33::lowerTruncateDToInt32(MTruncateToInt32* ins) {
++  MDefinition* opd = ins->input();
++  MOZ_ASSERT(opd->type() == MIRType::Double);
++  define(new (alloc())
++             LTruncateDToInt32(useRegister(opd), LDefinition::BogusTemp()),
++         ins);
++}
++
++void LIRGeneratorC33::lowerTruncateFToInt32(MTruncateToInt32* ins) {
++  MDefinition* opd = ins->input();
++  MOZ_ASSERT(opd->type() == MIRType::Float32);
++  define(new (alloc())
++             LTruncateFToInt32(useRegister(opd), LDefinition::BogusTemp()),
++         ins);
++}
++
++// ===============================================================
++// Table switches
++
++LTableSwitch* LIRGeneratorC33::newLTableSwitch(const LAllocation& in,
++                                               const LDefinition& inputCopy) {
++  return new (alloc()) LTableSwitch(in, inputCopy, LDefinition::BogusTemp());
++}
++
++LTableSwitchV* LIRGeneratorC33::newLTableSwitchV(const LBoxAllocation& in) {
++  return new (alloc())
++      LTableSwitchV(in, temp(), tempDouble(), LDefinition::BogusTemp());
++}
++
++// ===============================================================
++// Atomic operations. The old value is in the output before the operands are
++// read for the last time, so the operands are not used at the start.
++
++void LIRGenerator::visitCompareExchangeTypedArrayElement(
++    MCompareExchangeTypedArrayElement* ins) {
++  MOZ_ASSERT(!Scalar::isFloatingType(ins->arrayType()));
++  MOZ_ASSERT(ins->elements()->type() == MIRType::Elements);
++  MOZ_ASSERT(ins->index()->type() == MIRType::IntPtr);
++
++  const LUse elements = useRegister(ins->elements());
++  const LAllocation index =
++      useRegisterOrIndexConstant(ins->index(), ins->arrayType());
++
++  if (Scalar::isBigIntType(ins->arrayType())) {
++    LInt64Allocation oldval = useInt64Register(ins->oldval());
++    LInt64Allocation newval = useInt64Register(ins->newval());
++    defineInt64(new (alloc()) LCompareExchangeTypedArrayElement64(
++                    elements, index, oldval, newval),
++                ins);
++    return;
++  }
++
++  const LAllocation oldval = useRegister(ins->oldval());
++  const LAllocation newval = useRegister(ins->newval());
++
++  // The old value of a Uint32Array is converted to a double.
++  LDefinition tempDef = LDefinition::BogusTemp();
++  if (ins->arrayType() == Scalar::Uint32) {
++    MOZ_ASSERT(ins->type() == MIRType::Double);
++    tempDef = temp();
++  }
++  define(new (alloc()) LCompareExchangeTypedArrayElement(elements, index,
++                                                         oldval, newval,
++                                                         tempDef),
++         ins);
 +}
 +
 +void LIRGenerator::visitAtomicExchangeTypedArrayElement(
-+    MAtomicExchangeTypedArrayElement*) {
-+  MOZ_CRASH();
++    MAtomicExchangeTypedArrayElement* ins) {
++  MOZ_ASSERT(ins->elements()->type() == MIRType::Elements);
++  MOZ_ASSERT(ins->index()->type() == MIRType::IntPtr);
++
++  const LUse elements = useRegister(ins->elements());
++  const LAllocation index =
++      useRegisterOrIndexConstant(ins->index(), ins->arrayType());
++
++  if (Scalar::isBigIntType(ins->arrayType())) {
++    LInt64Allocation value = useInt64Register(ins->value());
++    defineInt64(new (alloc()) LAtomicExchangeTypedArrayElement64(elements,
++                                                                 index, value),
++                ins);
++    return;
++  }
++
++  LDefinition tempDef = LDefinition::BogusTemp();
++  if (ins->arrayType() == Scalar::Uint32) {
++    MOZ_ASSERT(ins->type() == MIRType::Double);
++    tempDef = temp();
++  }
++  define(new (alloc()) LAtomicExchangeTypedArrayElement(
++             elements, index, useRegister(ins->value()), tempDef),
++         ins);
 +}
 +
 +void LIRGenerator::visitAtomicTypedArrayElementBinop(
-+    MAtomicTypedArrayElementBinop*) {
-+  MOZ_CRASH();
++    MAtomicTypedArrayElementBinop* ins) {
++  MOZ_ASSERT(ins->arrayType() != Scalar::Uint8Clamped);
++  MOZ_ASSERT(!Scalar::isFloatingType(ins->arrayType()));
++  MOZ_ASSERT(ins->elements()->type() == MIRType::Elements);
++  MOZ_ASSERT(ins->index()->type() == MIRType::IntPtr);
++
++  const LUse elements = useRegister(ins->elements());
++  const LAllocation index =
++      useRegisterOrIndexConstant(ins->index(), ins->arrayType());
++
++  if (Scalar::isBigIntType(ins->arrayType())) {
++    LInt64Allocation value = useInt64Register(ins->value());
++    if (ins->isForEffect()) {
++      add(new (alloc()) LAtomicTypedArrayElementBinopForEffect64(elements,
++                                                                 index, value),
++          ins);
++    } else {
++      defineInt64(new (alloc()) LAtomicTypedArrayElementBinop64(elements, index,
++                                                                value),
++                  ins);
++    }
++    return;
++  }
++
++  const LAllocation value = useRegister(ins->value());
++
++  if (ins->isForEffect()) {
++    add(new (alloc())
++            LAtomicTypedArrayElementBinopForEffect(elements, index, value),
++        ins);
++    return;
++  }
++
++  LDefinition tempDef = LDefinition::BogusTemp();
++  if (ins->arrayType() == Scalar::Uint32) {
++    MOZ_ASSERT(ins->type() == MIRType::Double);
++    tempDef = temp();
++  }
++  define(new (alloc()) LAtomicTypedArrayElementBinop(
++             elements, index, value, tempDef, LDefinition::BogusTemp()),
++         ins);
 +}
 +
-+void LIRGenerator::visitBox(MBox*) {
-+  MOZ_CRASH();
++void LIRGeneratorC33::lowerAtomicLoad64(MLoadUnboxedScalar* ins) {
++  const LUse elements = useRegister(ins->elements());
++  const LAllocation index =
++      useRegisterOrIndexConstant(ins->index(), ins->storageType());
++  defineInt64(new (alloc()) LAtomicLoad64(elements, index), ins);
 +}
 +
-+void LIRGenerator::visitCompareExchangeTypedArrayElement(
-+    MCompareExchangeTypedArrayElement*) {
-+  MOZ_CRASH();
++void LIRGeneratorC33::lowerAtomicStore64(MStoreUnboxedScalar* ins) {
++  LUse elements = useRegister(ins->elements());
++  LAllocation index =
++      useRegisterOrIndexConstant(ins->index(), ins->writeType());
++  LInt64Allocation value = useInt64Register(ins->value());
++  add(new (alloc()) LAtomicStore64(elements, index, value), ins);
++}
++
++// ===============================================================
++// Strings
++
++void LIRGenerator::visitSubstr(MSubstr* ins) {
++  LSubstr* lir = new (alloc())
++      LSubstr(useRegister(ins->string()), useRegister(ins->begin()),
++              useRegister(ins->length()), temp(), temp(), tempByteOpRegister());
++  define(lir, ins);
++  assignSafepoint(lir, ins);
++}
++
++// ===============================================================
++// WebAssembly
++
++bool MWasmBinarySimd128::specializeForConstantRhs() { return false; }
++
++void LIRGenerator::visitAsmJSLoadHeap(MAsmJSLoadHeap*) {
++  MOZ_CRASH("WebAssembly is not supported");
++}
++
++void LIRGenerator::visitAsmJSStoreHeap(MAsmJSStoreHeap*) {
++  MOZ_CRASH("WebAssembly is not supported");
 +}
 +
 +void LIRGenerator::visitCopySign(MCopySign*) {
-+  MOZ_CRASH();
-+}
-+
-+void LIRGenerator::visitExtendInt32ToInt64(MExtendInt32ToInt64*) {
-+  MOZ_CRASH();
++  MOZ_CRASH("WebAssembly is not supported");
 +}
 +
 +void LIRGenerator::visitInt64ToFloatingPoint(MInt64ToFloatingPoint*) {
-+  MOZ_CRASH();
-+}
-+
-+void LIRGenerator::visitReturnImpl(MDefinition*, bool) {
-+  MOZ_CRASH();
-+}
-+
-+void LIRGenerator::visitSignExtendInt64(MSignExtendInt64*) {
-+  MOZ_CRASH();
-+}
-+
-+void LIRGenerator::visitSubstr(MSubstr*) {
-+  MOZ_CRASH();
-+}
-+
-+void LIRGenerator::visitUnbox(MUnbox*) {
-+  MOZ_CRASH();
++  MOZ_CRASH("WebAssembly is not supported");
 +}
 +
 +void LIRGenerator::visitWasmAtomicBinopHeap(MWasmAtomicBinopHeap*) {
-+  MOZ_CRASH();
++  MOZ_CRASH("WebAssembly is not supported");
 +}
 +
 +void LIRGenerator::visitWasmAtomicExchangeHeap(MWasmAtomicExchangeHeap*) {
-+  MOZ_CRASH();
++  MOZ_CRASH("WebAssembly is not supported");
 +}
 +
 +void LIRGenerator::visitWasmBinarySimd128(MWasmBinarySimd128*) {
-+  MOZ_CRASH();
++  MOZ_CRASH("WebAssembly is not supported");
 +}
 +
 +void LIRGenerator::visitWasmBinarySimd128WithConstant(
 +    MWasmBinarySimd128WithConstant*) {
-+  MOZ_CRASH();
++  MOZ_CRASH("WebAssembly is not supported");
 +}
 +
 +void LIRGenerator::visitWasmCompareExchangeHeap(MWasmCompareExchangeHeap*) {
-+  MOZ_CRASH();
++  MOZ_CRASH("WebAssembly is not supported");
 +}
 +
 +void LIRGenerator::visitWasmLoad(MWasmLoad*) {
-+  MOZ_CRASH();
++  MOZ_CRASH("WebAssembly is not supported");
 +}
 +
 +void LIRGenerator::visitWasmLoadLaneSimd128(MWasmLoadLaneSimd128*) {
-+  MOZ_CRASH();
++  MOZ_CRASH("WebAssembly is not supported");
 +}
 +
 +void LIRGenerator::visitWasmReduceSimd128(MWasmReduceSimd128*) {
-+  MOZ_CRASH();
++  MOZ_CRASH("WebAssembly is not supported");
 +}
 +
 +void LIRGenerator::visitWasmReplaceLaneSimd128(MWasmReplaceLaneSimd128*) {
-+  MOZ_CRASH();
++  MOZ_CRASH("WebAssembly is not supported");
 +}
 +
 +void LIRGenerator::visitWasmScalarToSimd128(MWasmScalarToSimd128*) {
-+  MOZ_CRASH();
++  MOZ_CRASH("WebAssembly is not supported");
 +}
 +
 +void LIRGenerator::visitWasmShiftSimd128(MWasmShiftSimd128*) {
-+  MOZ_CRASH();
++  MOZ_CRASH("WebAssembly is not supported");
 +}
 +
 +void LIRGenerator::visitWasmShuffleSimd128(MWasmShuffleSimd128*) {
-+  MOZ_CRASH();
++  MOZ_CRASH("WebAssembly is not supported");
 +}
 +
 +void LIRGenerator::visitWasmStore(MWasmStore*) {
-+  MOZ_CRASH();
++  MOZ_CRASH("WebAssembly is not supported");
 +}
 +
 +void LIRGenerator::visitWasmStoreLaneSimd128(MWasmStoreLaneSimd128*) {
-+  MOZ_CRASH();
++  MOZ_CRASH("WebAssembly is not supported");
 +}
 +
 +void LIRGenerator::visitWasmTernarySimd128(MWasmTernarySimd128*) {
-+  MOZ_CRASH();
++  MOZ_CRASH("WebAssembly is not supported");
 +}
 +
 +void LIRGenerator::visitWasmTruncateToInt64(MWasmTruncateToInt64*) {
-+  MOZ_CRASH();
++  MOZ_CRASH("WebAssembly is not supported");
 +}
 +
 +void LIRGenerator::visitWasmUnarySimd128(MWasmUnarySimd128*) {
-+  MOZ_CRASH();
++  MOZ_CRASH("WebAssembly is not supported");
 +}
 +
 +void LIRGenerator::visitWasmUnsignedToDouble(MWasmUnsignedToDouble*) {
-+  MOZ_CRASH();
++  MOZ_CRASH("WebAssembly is not supported");
 +}
 +
 +void LIRGenerator::visitWasmUnsignedToFloat32(MWasmUnsignedToFloat32*) {
-+  MOZ_CRASH();
++  MOZ_CRASH("WebAssembly is not supported");
 +}
 diff --git a/js/src/jit/c33/Lowering-c33.h b/js/src/jit/c33/Lowering-c33.h
 new file mode 100644
-index 0000000..2f78911
+index 0000000..af4fad9
 --- /dev/null
 +++ b/js/src/jit/c33/Lowering-c33.h
-@@ -0,0 +1,116 @@
+@@ -0,0 +1,125 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -2916,101 +4755,110 @@ index 0000000..2f78911
 +class LIRGeneratorC33 : public LIRGeneratorShared {
 + protected:
 +  LIRGeneratorC33(MIRGenerator* gen, MIRGraph& graph, LIRGraph& lirGraph)
-+      : LIRGeneratorShared(gen, graph, lirGraph) {
-+    MOZ_CRASH();
-+  }
++      : LIRGeneratorShared(gen, graph, lirGraph) {}
 +
-+  LBoxAllocation useBoxFixed(MDefinition*, Register, Register,
-+                             bool useAtStart = false) {
-+    MOZ_CRASH();
-+  }
++  // Returns a box allocation with the type in reg1 and the payload in reg2.
++  LBoxAllocation useBoxFixed(MDefinition* mir, Register reg1, Register reg2,
++                             bool useAtStart = false);
 +
-+  LAllocation useByteOpRegister(MDefinition*) { MOZ_CRASH(); }
-+  LAllocation useByteOpRegisterAtStart(MDefinition*) { MOZ_CRASH(); }
-+  LAllocation useByteOpRegisterOrNonDoubleConstant(MDefinition*) {
-+    MOZ_CRASH();
++  // Loads and stores of a byte work with every register.
++  LAllocation useByteOpRegister(MDefinition* mir) { return useRegister(mir); }
++  LAllocation useByteOpRegisterAtStart(MDefinition* mir) {
++    return useRegisterAtStart(mir);
 +  }
-+  LDefinition tempByteOpRegister() { MOZ_CRASH(); }
-+  LDefinition tempToUnbox() { MOZ_CRASH(); }
-+  bool needTempForPostBarrier() { MOZ_CRASH(); }
-+  void lowerUntypedPhiInput(MPhi*, uint32_t, LBlock*, size_t) { MOZ_CRASH(); }
-+  void lowerInt64PhiInput(MPhi*, uint32_t, LBlock*, size_t) { MOZ_CRASH(); }
-+  void defineInt64Phi(MPhi*, size_t) { MOZ_CRASH(); }
-+  void lowerForShift(LInstructionHelper<1, 2, 0>*, MDefinition*, MDefinition*,
-+                     MDefinition*) {
-+    MOZ_CRASH();
-+  }
-+  void lowerUrshD(MUrsh*) { MOZ_CRASH(); }
-+  void lowerPowOfTwoI(MPow*) { MOZ_CRASH(); }
-+  template <typename T>
-+  void lowerForALU(T, MDefinition*, MDefinition*, MDefinition* v = nullptr) {
-+    MOZ_CRASH();
-+  }
-+  template <typename T>
-+  void lowerForFPU(T, MDefinition*, MDefinition*, MDefinition* v = nullptr) {
-+    MOZ_CRASH();
-+  }
-+  template <typename T>
-+  void lowerForALUInt64(T, MDefinition*, MDefinition*,
-+                        MDefinition* v = nullptr) {
-+    MOZ_CRASH();
-+  }
-+  void lowerForMulInt64(LMulI64*, MMul*, MDefinition*,
-+                        MDefinition* v = nullptr) {
-+    MOZ_CRASH();
-+  }
-+  template <typename T>
-+  void lowerForShiftInt64(T, MDefinition*, MDefinition*,
-+                          MDefinition* v = nullptr) {
-+    MOZ_CRASH();
-+  }
++  LAllocation useByteOpRegisterOrNonDoubleConstant(MDefinition* mir);
++  LDefinition tempByteOpRegister() { return temp(); }
 +
-+  void lowerConstantDouble(double, MInstruction*) { MOZ_CRASH(); }
-+  void lowerConstantFloat32(float, MInstruction*) { MOZ_CRASH(); }
-+  void lowerTruncateDToInt32(MTruncateToInt32*) { MOZ_CRASH(); }
-+  void lowerTruncateFToInt32(MTruncateToInt32*) { MOZ_CRASH(); }
-+  void lowerBuiltinInt64ToFloatingPoint(MBuiltinInt64ToFloatingPoint* ins) {
-+    MOZ_CRASH();
-+  }
-+  void lowerWasmBuiltinTruncateToInt64(MWasmBuiltinTruncateToInt64* ins) {
-+    MOZ_CRASH();
-+  }
-+  void lowerWasmBuiltinTruncateToInt32(MWasmBuiltinTruncateToInt32* ins) {
-+    MOZ_CRASH();
-+  }
-+  void lowerDivI(MDiv*) { MOZ_CRASH(); }
-+  void lowerModI(MMod*) { MOZ_CRASH(); }
-+  void lowerDivI64(MDiv*) { MOZ_CRASH(); }
-+  void lowerWasmBuiltinDivI64(MWasmBuiltinDivI64* div) { MOZ_CRASH(); }
-+  void lowerModI64(MMod*) { MOZ_CRASH(); }
-+  void lowerWasmBuiltinModI64(MWasmBuiltinModI64* mod) { MOZ_CRASH(); }
-+  void lowerMulI(MMul*, MDefinition*, MDefinition*) { MOZ_CRASH(); }
-+  void lowerUDiv(MDiv*) { MOZ_CRASH(); }
-+  void lowerUMod(MMod*) { MOZ_CRASH(); }
-+  void lowerUDivI64(MDiv*) { MOZ_CRASH(); }
-+  void lowerUModI64(MMod*) { MOZ_CRASH(); }
-+  void lowerWasmSelectI(MWasmSelect* select) { MOZ_CRASH(); }
-+  void lowerWasmSelectI64(MWasmSelect* select) { MOZ_CRASH(); }
-+  void lowerWasmCompareAndSelect(MWasmSelect* ins, MDefinition* lhs,
-+                                 MDefinition* rhs, MCompare::CompareType compTy,
-+                                 JSOp jsop) {
-+    MOZ_CRASH();
-+  }
-+  bool canSpecializeWasmCompareAndSelect(MCompare::CompareType compTy,
-+                                         MIRType insTy) {
-+    MOZ_CRASH();
-+  }
++  LDefinition tempToUnbox() { return LDefinition::BogusTemp(); }
 +
-+  void lowerBigIntPtrLsh(MBigIntPtrLsh*) { MOZ_CRASH(); }
-+  void lowerBigIntPtrRsh(MBigIntPtrRsh*) { MOZ_CRASH(); }
-+  void lowerBigIntPtrDiv(MBigIntPtrDiv*) { MOZ_CRASH(); }
-+  void lowerBigIntPtrMod(MBigIntPtrMod*) { MOZ_CRASH(); }
++  bool needTempForPostBarrier() { return false; }
 +
-+  void lowerAtomicLoad64(MLoadUnboxedScalar*) { MOZ_CRASH(); }
-+  void lowerAtomicStore64(MStoreUnboxedScalar*) { MOZ_CRASH(); }
++  void lowerUntypedPhiInput(MPhi* phi, uint32_t inputPosition, LBlock* block,
++                            size_t lirIndex);
++  void lowerInt64PhiInput(MPhi* phi, uint32_t inputPosition, LBlock* block,
++                          size_t lirIndex);
++  void defineInt64Phi(MPhi* phi, size_t lirIndex);
 +
-+  LTableSwitch* newLTableSwitch(LAllocation, LDefinition) { MOZ_CRASH(); }
-+  LTableSwitchV* newLTableSwitchV(const LBoxAllocation&) { MOZ_CRASH(); }
++  void lowerForShift(LInstructionHelper<1, 2, 0>* ins, MDefinition* mir,
++                     MDefinition* lhs, MDefinition* rhs);
++  void lowerUrshD(MUrsh* mir);
++  void lowerPowOfTwoI(MPow* mir);
++
++  // The integer instructions have the form dest op= src.
++  void lowerForALU(LInstructionHelper<1, 1, 0>* ins, MDefinition* mir,
++                   MDefinition* input);
++  void lowerForALU(LInstructionHelper<1, 2, 0>* ins, MDefinition* mir,
++                   MDefinition* lhs, MDefinition* rhs);
++
++  void lowerForALUInt64(LInstructionHelper<INT64_PIECES, INT64_PIECES, 0>* ins,
++                        MDefinition* mir, MDefinition* input);
++  void lowerForALUInt64(
++      LInstructionHelper<INT64_PIECES, 2 * INT64_PIECES, 0>* ins,
++      MDefinition* mir, MDefinition* lhs, MDefinition* rhs);
++  void lowerForMulInt64(LMulI64* ins, MMul* mir, MDefinition* lhs,
++                        MDefinition* rhs);
++  template <class LInstr>
++  void lowerForShiftInt64(LInstr* ins, MDefinition* mir, MDefinition* lhs,
++                          MDefinition* rhs);
++
++  void lowerForFPU(LInstructionHelper<1, 1, 0>* ins, MDefinition* mir,
++                   MDefinition* input);
++  void lowerForFPU(LInstructionHelper<1, 2, 0>* ins, MDefinition* mir,
++                   MDefinition* lhs, MDefinition* rhs);
++
++  void lowerTruncateDToInt32(MTruncateToInt32* ins);
++  void lowerTruncateFToInt32(MTruncateToInt32* ins);
++  void lowerDivI(MDiv* div);
++  void lowerModI(MMod* mod);
++  void lowerMulI(MMul* mul, MDefinition* lhs, MDefinition* rhs);
++  void lowerUDiv(MDiv* div);
++  void lowerUMod(MMod* mod);
++
++  void lowerBigIntPtrLsh(MBigIntPtrLsh* ins);
++  void lowerBigIntPtrRsh(MBigIntPtrRsh* ins);
++  void lowerBigIntPtrDiv(MBigIntPtrDiv* ins);
++  void lowerBigIntPtrMod(MBigIntPtrMod* ins);
++
++  void lowerAtomicLoad64(MLoadUnboxedScalar* ins);
++  void lowerAtomicStore64(MStoreUnboxedScalar* ins);
++
++  LTableSwitch* newLTableSwitch(const LAllocation& in,
++                                const LDefinition& inputCopy);
++  LTableSwitchV* newLTableSwitchV(const LBoxAllocation& in);
++
++  // Only WebAssembly has the instructions below, and it is not supported yet.
++  void lowerBuiltinInt64ToFloatingPoint(MBuiltinInt64ToFloatingPoint*) {
++    MOZ_CRASH("WebAssembly is not supported");
++  }
++  void lowerWasmBuiltinTruncateToInt64(MWasmBuiltinTruncateToInt64*) {
++    MOZ_CRASH("WebAssembly is not supported");
++  }
++  void lowerWasmBuiltinTruncateToInt32(MWasmBuiltinTruncateToInt32*) {
++    MOZ_CRASH("WebAssembly is not supported");
++  }
++  void lowerDivI64(MDiv*) { MOZ_CRASH("WebAssembly is not supported"); }
++  void lowerModI64(MMod*) { MOZ_CRASH("WebAssembly is not supported"); }
++  void lowerUDivI64(MDiv*) { MOZ_CRASH("WebAssembly is not supported"); }
++  void lowerUModI64(MMod*) { MOZ_CRASH("WebAssembly is not supported"); }
++  void lowerWasmBuiltinDivI64(MWasmBuiltinDivI64*) {
++    MOZ_CRASH("WebAssembly is not supported");
++  }
++  void lowerWasmBuiltinModI64(MWasmBuiltinModI64*) {
++    MOZ_CRASH("WebAssembly is not supported");
++  }
++  void lowerWasmSelectI(MWasmSelect*) {
++    MOZ_CRASH("WebAssembly is not supported");
++  }
++  void lowerWasmSelectI64(MWasmSelect*) {
++    MOZ_CRASH("WebAssembly is not supported");
++  }
++  void lowerWasmCompareAndSelect(MWasmSelect*, MDefinition*, MDefinition*,
++                                 MCompare::CompareType, JSOp) {
++    MOZ_CRASH("WebAssembly is not supported");
++  }
++  bool canSpecializeWasmCompareAndSelect(MCompare::CompareType, MIRType) {
++    return false;
++  }
 +};
 +
 +using LIRGeneratorSpecific = LIRGeneratorC33;
@@ -3020,10 +4868,10 @@ index 0000000..2f78911
 +#endif /* jit_c33_Lowering_c33_h */
 diff --git a/js/src/jit/c33/MacroAssembler-c33-inl.h b/js/src/jit/c33/MacroAssembler-c33-inl.h
 new file mode 100644
-index 0000000..fd19e39
+index 0000000..1d7ee32
 --- /dev/null
 +++ b/js/src/jit/c33/MacroAssembler-c33-inl.h
-@@ -0,0 +1,1512 @@
+@@ -0,0 +1,1509 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -3454,11 +5302,11 @@ index 0000000..fd19e39
 +#define DEFINE_FLOAT_OP(name, OP)                                          \
 +  void MacroAssembler::name##Double(FloatRegister src, FloatRegister dest) \
 +  {                                                                        \
-+    doubleOp(c33::RR_##OP##D, src, dest);                                  \
++    doubleOp(c33::RR_##OP##D, dest, src, dest);                            \
 +  }                                                                        \
 +  void MacroAssembler::name##Float32(FloatRegister src,                    \
 +                                     FloatRegister dest) {                 \
-+    floatOp(c33::RR_##OP##S, src, dest);                                   \
++    floatOp(c33::RR_##OP##S, dest, src, dest);                             \
 +  }
 +DEFINE_FLOAT_OP(add, Add)
 +DEFINE_FLOAT_OP(sub, Sub)
@@ -4328,10 +6176,7 @@ index 0000000..fd19e39
 +
 +void MacroAssembler::branchTestDoubleTruthy(bool truthy, FloatRegister reg,
 +                                            Label* label) {
-+  loadSlot(reg, DoubleScratchA);
-+  moveImm(0, DoubleScratchB);
-+  moveImm(0, HighOfPair(DoubleScratchB));
-+  rr(c33::RR_CmpD, DoubleScratchA, DoubleScratchB);
++  compareWithZero(reg);
 +  branchDoubleFlags(truthy ? DoubleNotEqual : DoubleEqualOrUnordered, label);
 +}
 +
@@ -4538,10 +6383,10 @@ index 0000000..fd19e39
 +#endif /* jit_c33_MacroAssembler_c33_inl_h */
 diff --git a/js/src/jit/c33/MacroAssembler-c33.cpp b/js/src/jit/c33/MacroAssembler-c33.cpp
 new file mode 100644
-index 0000000..51df1ef
+index 0000000..0e9e129
 --- /dev/null
 +++ b/js/src/jit/c33/MacroAssembler-c33.cpp
-@@ -0,0 +1,1783 @@
+@@ -0,0 +1,1798 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -4887,10 +6732,10 @@ index 0000000..51df1ef
 +  storeSingleSlot(DataScratch, dest);
 +}
 +
-+void MacroAssemblerC33::doubleOp(OpRR op, FloatRegister src,
++void MacroAssemblerC33::doubleOp(OpRR op, FloatRegister lhs, FloatRegister rhs,
 +                                 FloatRegister dest) {
-+  loadSlot(dest, DoubleScratchA);
-+  loadSlot(src, DoubleScratchB);
++  loadSlot(lhs, DoubleScratchA);
++  loadSlot(rhs, DoubleScratchB);
 +  rr(op, DoubleScratchA, DoubleScratchB);
 +  storeSlot(DoubleScratchA, dest);
 +}
@@ -4904,10 +6749,10 @@ index 0000000..51df1ef
 +  masm.move(AddrScratch, r7);
 +}
 +
-+void MacroAssemblerC33::floatOp(OpRR op, FloatRegister src,
++void MacroAssemblerC33::floatOp(OpRR op, FloatRegister lhs, FloatRegister rhs,
 +                                FloatRegister dest) {
-+  loadSingleSlot(dest, DataScratch);
-+  loadSingleSlot(src, DoubleScratchA);
++  loadSingleSlot(lhs, DataScratch);
++  loadSingleSlot(rhs, DoubleScratchA);
 +  EmitFloatOp(*this, op, DataScratch, DoubleScratchA);
 +  storeSingleSlot(DataScratch, dest);
 +}
@@ -4922,6 +6767,21 @@ index 0000000..51df1ef
 +  loadSingleSlot(lhs, DoubleScratchA);
 +  loadSingleSlot(rhs, DataScratch);
 +  rr(RR_CmpS, DoubleScratchA, DataScratch);
++}
++
++void MacroAssemblerC33::compareWithZero(FloatRegister src) {
++  loadAsDouble(src, DoubleScratchA);
++  moveImm(0, DoubleScratchB);
++  moveImm(0, HighOfPair(DoubleScratchB));
++  rr(RR_CmpD, DoubleScratchA, DoubleScratchB);
++}
++
++void MacroAssemblerC33::emitSetDouble(DoubleCondition cond, Register dest) {
++  Label done;
++  moveImm(1, dest);
++  branchDoubleFlags(cond, &done);
++  moveImm(0, dest);
++  bind(&done);
 +}
 +
 +void MacroAssemblerC33::branchDoubleFlags(DoubleCondition cond, Label* label) {
@@ -5026,7 +6886,7 @@ index 0000000..51df1ef
 +void MacroAssemblerC33::callDoubleFunction(double (*fun)(double),
 +                                           FloatRegister src,
 +                                           FloatRegister dest) {
-+  for (Register reg : {r4, r5, r6, r7, r8, r9}) {
++  for (Register reg : {r4, r5, r6, r7, r8, r9, r15}) {
 +    push(reg);
 +  }
 +  loadSpecial(DataScratch, SR_SP);
@@ -5040,7 +6900,7 @@ index 0000000..51df1ef
 +  storeSlot(ReturnReg, dest);
 +  loadW(Mem(StackPointer, 0), DataScratch);
 +  storeSpecial(SR_SP, DataScratch);
-+  for (Register reg : {r9, r8, r7, r6, r5, r4}) {
++  for (Register reg : {r15, r9, r8, r7, r6, r5, r4}) {
 +    pop(reg);
 +  }
 +}
@@ -6327,10 +8187,10 @@ index 0000000..51df1ef
 +
 diff --git a/js/src/jit/c33/MacroAssembler-c33.h b/js/src/jit/c33/MacroAssembler-c33.h
 new file mode 100644
-index 0000000..1137429
+index 0000000..d7d1a06
 --- /dev/null
 +++ b/js/src/jit/c33/MacroAssembler-c33.h
-@@ -0,0 +1,962 @@
+@@ -0,0 +1,968 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -6491,8 +8351,14 @@ index 0000000..1137429
 +    rrImm(c33::RR_StoreW, src, AddrScratch, SlotOffset(dest));
 +  }
 +
-+  void doubleOp(c33::OpRR op, FloatRegister src, FloatRegister dest);
-+  void floatOp(c33::OpRR op, FloatRegister src, FloatRegister dest);
++  // dest = lhs op rhs
++  void doubleOp(c33::OpRR op, FloatRegister lhs, FloatRegister rhs,
++                FloatRegister dest);
++  void floatOp(c33::OpRR op, FloatRegister lhs, FloatRegister rhs,
++               FloatRegister dest);
++  void compareWithZero(FloatRegister src);
++  // dest = cond ? 1 : 0, after a comparison of doubles or singles.
++  void emitSetDouble(DoubleCondition cond, Register dest);
 +  void compareDouble(FloatRegister lhs, FloatRegister rhs);
 +  void compareFloat(FloatRegister lhs, FloatRegister rhs);
 +  void branchDoubleFlags(DoubleCondition cond, Label* label);
@@ -8137,6 +10003,19 @@ index 3282531..5c04ea1 100644
  // JS_CODELABEL_LINKMODE gives labels additional metadata
  // describing how Bind() should patch them.
  #  define JS_CODELABEL_LINKMODE
+diff --git a/js/src/jit/shared/Lowering-shared-inl.h b/js/src/jit/shared/Lowering-shared-inl.h
+index bdcc1da..b867091 100644
+--- a/js/src/jit/shared/Lowering-shared-inl.h
++++ b/js/src/jit/shared/Lowering-shared-inl.h
+@@ -527,7 +527,7 @@ LAllocation LIRGeneratorShared::useRegisterOrNonDoubleConstant(
+ 
+ #if defined(JS_CODEGEN_ARM) || defined(JS_CODEGEN_ARM64) ||      \
+     defined(JS_CODEGEN_LOONG64) || defined(JS_CODEGEN_MIPS64) || \
+-    defined(JS_CODEGEN_RISCV64)
++    defined(JS_CODEGEN_RISCV64) || defined(JS_CODEGEN_C33)
+ LAllocation LIRGeneratorShared::useAnyOrConstant(MDefinition* mir) {
+   return useRegisterOrConstant(mir);
+ }
 diff --git a/js/src/shell/js.cpp b/js/src/shell/js.cpp
 index 2325e6e..38d6a60 100644
 --- a/js/src/shell/js.cpp

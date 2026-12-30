@@ -30,9 +30,8 @@ has to be built by the current `rust/build-std.sh`.
 
 - `interp`: the interpreter in C++.
 - `pbl`: the portable baseline interpreter, in C++ with inline caches.
-
-- `jit`: the baseline interpreter, the baseline compiler, inline caches and
-  regular expressions in native code.
+- `jit`: the baseline interpreter, the baseline compiler, Ion, inline caches
+  and regular expressions in native code.
 - `jit-debug`: the same with the assertions of SpiderMonkey.
 
 WebAssembly is not available in any of them: `interp` and `pbl` are built
@@ -76,19 +75,33 @@ of the size of the access.
 A branch reaches 2 MB, so the baseline compiler takes scripts of up to 50,000
 bytes of bytecode. Longer ones run in the baseline interpreter.
 
-Ion is not supported: `ion` is false by default on the C33.
+In Ion, a division or remainder by a constant that is not a power of two is a
+multiplication by the reciprocal. `DataView` accesses of two bytes and
+more use the unaligned sequences of the macro assembler.
+
+`tests/ion.js` prints a hash of the results of each of 1,800 small functions
+over edge values. The output has to be the same with `--no-ion` and with
+`--ion-eager --ion-offthread-compile=off`. The arguments `K N` run part K of
+N.
+
+`resist-fingerprinting/math-fdlibm-sincostan.js` in jit-test fails in each
+variant: it asserts that the system libm and fdlibm differ, and the libm of
+musl gives the results of fdlibm.
 
 `tests/bench.js` in wremu-kv260 at 60 MHz, in milliseconds:
 
-|            | interp | pbl  | jit |
-| ---------- | ------ | ---- | --- |
-| calls      | 613    | 465  | 98  |
-| integers   | 1593   | 1593 | 420 |
-| doubles    | 959    | 977  | 313 |
-| properties | 1138   | 1139 | 216 |
-| arrays     | 4191   | 4826 | 596 |
-| strings    | 187    | 191  | 77  |
-| regexp     | 89     | 98   | 52  |
+|            | interp | pbl  | baseline | Ion |
+| ---------- | ------ | ---- | -------- | --- |
+| calls      | 613    | 465  | 99       | 83  |
+| integers   | 1593   | 1593 | 423      | 73  |
+| doubles    | 959    | 977  | 313      | 79  |
+| properties | 1138   | 1139 | 214      | 59  |
+| arrays     | 4191   | 4826 | 594      | 358 |
+| strings    | 187    | 191  | 79       | 72  |
+| regexp     | 89     | 98   | 50       | 48  |
+
+The baseline column is the `jit` variant with `--no-ion`. The times in the
+Ion column include the compilation.
 
 `--disable-jemalloc` selects the allocator of musl: mozjemalloc uses
 adaptive mutexes, which are an extension of glibc.
