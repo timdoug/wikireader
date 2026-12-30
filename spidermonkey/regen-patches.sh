@@ -18,7 +18,12 @@ regen() {
 	mv "$patch.new" "$patch"
 }
 
-regen 0001-build-add-the-C33.patch build/moz.configure python/mozbuild config
-regen 0002-js-mfbt-the-C33.patch js mfbt
+regen 0001-build-add-the-C33.patch build/moz.configure python/mozbuild \
+	config/stl-headers.mozbuild
+regen 0002-js-mfbt-the-C33.patch js/public js/src/vm \
+	js/src/jit/shared/AtomicOperations-feeling-lucky-gcc.h mfbt
+regen 0004-js-jit-the-C33.patch config/check_macroassembler_style.py \
+	js/moz.configure js/src/jit js/src/shell js/src/util js/src/wasm \
+	':!js/src/jit/shared/AtomicOperations-feeling-lucky-gcc.h'
 regen 0003-libc-the-C33.patch third_party/rust/libc
 git reset -q

@@ -31,7 +31,13 @@ has to be built by the current `rust/build-std.sh`.
 - `interp`: the interpreter in C++.
 - `pbl`: the portable baseline interpreter, in C++ with inline caches.
 
-Both are built without a JIT, so WebAssembly is not available.
+- `jit`: the baseline interpreter, the baseline compiler, inline caches and
+  regular expressions in native code.
+- `jit-debug`: the same with the assertions of SpiderMonkey.
+
+WebAssembly is not available in any of them: `interp` and `pbl` are built
+without a JIT, and the `jit` variants don't have a WebAssembly compiler for
+the C33.
 
 ## The port
 
@@ -39,11 +45,30 @@ Both are built without a JIT, so WebAssembly is not available.
 - `patches/0002`: 8-byte atomics through `ll.d` and `sc.d`, and the
   alignment of `malloc` where `max_align_t` has four bytes.
 - `patches/0003`: the C33 in the vendored `libc` crate.
+- `patches/0004`: the JIT, in `js/src/jit/c33`.
 
 The core has to give `0x7ff8000000000000` as the NaN of an invalid
 operation (`kv260/MMU.md`). `JS::Value` stores its tags in the NaNs from
 `0xffffff80` in the high word, and other NaN patterns can collide with
 them.
+
+## The JIT
+
+    ./tests/encoding.sh
+
+compares the encodings of `jit/c33/Encoding-c33.h` with `llvm-mc`.
+
+`r0` to `r9` are allocatable, except for `r3`, the frame pointer. `r10` to
+`r14` are scratch registers of the macro assembler. `r15` is never used in
+JIT code: it is the global data pointer of FDPIC code. `d0` to `d7` are
+thread-local slots of eight bytes at a constant offset from `%tp`, because
+the core operates on doubles in pairs of general registers.
+
+A value that is patched at run time is in an instruction with two `ext`
+prefixes. A disabled call or jump has the opcode of `cmp`, so one byte is
+written to enable it. The instruction cache is coherent (`kv260/MMU.md`).
+
+Ion is not supported: `ion` is false by default on the C33.
 
 `--disable-jemalloc` selects the allocator of musl: mozjemalloc uses
 adaptive mutexes, which are an extension of glibc.
