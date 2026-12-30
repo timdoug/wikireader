@@ -178,3 +178,40 @@ uint32_t HELPER(addsat)(uint32_t a, uint32_t b)
     }
     return r;
 }
+
+/*
+ * The vector instructions that translate.c does not expand inline, with the
+ * group, a, d and prefix fields in insn. Sums, differences and products of
+ * binary32 lanes come from softfloat, the rest from the model in
+ * emulator/src/c33_vector.h.
+ */
+void HELPER(vector)(CPUC33State *env, uint32_t insn)
+{
+    unsigned group = extract32(insn, 8, 4), p = extract32(insn, 16, 13);
+    unsigned a = extract32(insn, 4, 4), d = extract32(insn, 0, 4);
+
+    if (group == 0 && p >> 4 >= 64 && p >> 4 <= 66) {
+        const union c33_vector x = env->v[a], y = env->v[p & 15];
+
+        for (int i = 0; i < 4; i++) {
+            env->v[d].w[i] = p >> 4 == 64
+                ? float32_add(x.w[i], y.w[i], &env->fp_status)
+                : p >> 4 == 65
+                ? float32_sub(x.w[i], y.w[i], &env->fp_status)
+                : float32_mul(x.w[i], y.w[i], &env->fp_status);
+        }
+        return;
+    }
+    c33_vector_op(env->v, env->r, group, p, a, d, true);
+}
+
+/* vmsk.b: bit 7 of each byte. */
+uint32_t HELPER(vmsk)(CPUC33State *env, uint32_t a)
+{
+    uint32_t mask = 0;
+
+    for (int i = 0; i < 16; i++) {
+        mask |= (uint32_t)(env->v[a].b[i] >> 7) << i;
+    }
+    return mask;
+}

@@ -42,7 +42,11 @@ compare-and-swap against the value `ll.w` read, the reservation being the
 instructions of chapter 8 of `kv260/MMU.md` are all there. Floating-point
 operations use QEMU's softfloat, separate from the integer model in
 `emulator/src/c33_float.h` that wremu runs, so lockstep compares two
-implementations. The line instructions
+implementations. The common vector instructions are TCG vector
+operations, which become vector instructions of the build machine.
+Binary32 sums, differences and products use softfloat, and the other
+operations run the model in `emulator/src/c33_vector.h`. The vector unit
+is always on, and every signal frame holds the registers. The line instructions
 check destination alignment before accessing memory. Only `copyu.w`
 accepts an unaligned source. It probes the first and last byte in
 order, then snapshots the source before any overlapping store. A fault
@@ -70,14 +74,16 @@ seen by the parent; the C33 kernel shares them.
 core in user mode, with wremu's loads served from the guest's memory and
 wremu's stores held back. Before each unit qemu runs, the registers and flags
 wremu reached after the previous unit are compared with qemu's, and each
-held store with the bytes in memory; then wremu runs the unit. At `int 0`,
+held store with the bytes in memory. After a vector instruction the
+vector registers are compared too. Then wremu runs the unit. At `int 0`,
 a signal frame and any exception wremu takes, the kernel's part, wremu's
 state is set to qemu's. With other threads running, `ll.w`, `sc.w`, `ll.d`
 and `sc.d` units are not compared, since the word can change between the two. The
 summary at exit counts units and differences; `fatal=on` exits with status
 3 at the first difference.
 
-The programs of `linux/glibc/tests.sh` run without a difference, and a
+The programs of `linux/glibc/tests.sh` run without a difference, and so
+does `../toolchain-c33/llvm/tests/vector/` built for Linux with `main.c`. A
 wrong borrow flag injected into `sub` is reported at the 90th unit.
 
     lockstep/fuzz.py --seed N --count N emulator/c33_forms.h \

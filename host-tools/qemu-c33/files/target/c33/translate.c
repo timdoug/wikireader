@@ -20,6 +20,7 @@
 #include "qemu/osdep.h"
 #include "cpu.h"
 #include "tcg/tcg-op.h"
+#include "tcg/tcg-op-gvec.h"
 #include "qemu/log.h"
 #include "qemu/qemu-print.h"
 #include "exec/translator.h"
@@ -890,6 +891,196 @@ static bool do_ext_insn(DisasContext *dc)
     return false;
 }
 
+/* ---- vectors (kv260/MMU.md 8.12) ----------------------------------------- */
+
+static uint32_t vofs(unsigned v)
+{
+    return offsetof(CPUC33State, v) + 16 * v;
+}
+
+/* Expand a three-register instruction inline, or return false. */
+static bool gen_vector3(unsigned op, uint32_t d, uint32_t a, uint32_t b)
+{
+    MemOp lane = op & 3;
+
+    switch (op) {
+    case 0 ... 2:
+        tcg_gen_gvec_add(lane, d, a, b, 16, 16);
+        return true;
+    case 4 ... 6:
+        tcg_gen_gvec_sub(lane, d, a, b, 16, 16);
+        return true;
+    case 8 ... 10:
+        tcg_gen_gvec_cmp(lane == MO_8 ? TCG_COND_GTU : TCG_COND_GT,
+                         lane, d, a, b, 16, 16);
+        return true;
+    case 12 ... 14:
+        tcg_gen_gvec_cmp(TCG_COND_EQ, lane, d, a, b, 16, 16);
+        return true;
+    case 16:
+        tcg_gen_gvec_umin(MO_8, d, a, b, 16, 16);
+        return true;
+    case 17 ... 18:
+        tcg_gen_gvec_smin(lane, d, a, b, 16, 16);
+        return true;
+    case 20:
+        tcg_gen_gvec_umax(MO_8, d, a, b, 16, 16);
+        return true;
+    case 21 ... 22:
+        tcg_gen_gvec_smax(lane, d, a, b, 16, 16);
+        return true;
+    case 32:
+        tcg_gen_gvec_usadd(MO_8, d, a, b, 16, 16);
+        return true;
+    case 33:
+        tcg_gen_gvec_ussub(MO_8, d, a, b, 16, 16);
+        return true;
+    case 35:
+        tcg_gen_gvec_mul(MO_16, d, a, b, 16, 16);
+        return true;
+    case 36:
+        tcg_gen_gvec_and(MO_64, d, a, b, 16, 16);
+        return true;
+    case 37:
+        tcg_gen_gvec_or(MO_64, d, a, b, 16, 16);
+        return true;
+    case 38:
+        tcg_gen_gvec_xor(MO_64, d, a, b, 16, 16);
+        return true;
+    case 39:
+        tcg_gen_gvec_andc(MO_64, d, a, b, 16, 16);
+        return true;
+    default:
+        return false;
+    }
+}
+
+/*
+ * vld.q, vld.d, vld.w and the stores. The access comes before the update
+ * of the base register, so a fault restarts the instruction.
+ */
+static void gen_vector_memory(unsigned group, uint32_t p, unsigned a,
+                              unsigned d)
+{
+    bool store = group >= 12, stack = (group & 3) == 3;
+    bool after = !stack && (p & 0x1000);
+    int32_t disp = stack ? sextract32(p, 0, 13) : sextract32(p, 0, 12);
+    TCGv_i32 addr = gen_addr(stack ? cpu_sp : cpu_r[a], after ? 0 : disp);
+    uint32_t ofs = vofs(d);
+
+    if (stack || (group & 3) == 0) {
+        MemOp mop = MO_128 | MO_LE | MO_ATOM_NONE;
+        TCGv_i64 low = tcg_temp_new_i64(), high = tcg_temp_new_i64();
+        TCGv_i128 v = tcg_temp_new_i128();
+
+        if (store) {
+            tcg_gen_ld_i64(low, tcg_env, ofs);
+            tcg_gen_ld_i64(high, tcg_env, ofs + 8);
+            tcg_gen_concat_i64_i128(v, low, high);
+            tcg_gen_qemu_st_i128(v, addr, MMU_USER_IDX, mop);
+        } else {
+            tcg_gen_qemu_ld_i128(v, addr, MMU_USER_IDX, mop);
+            tcg_gen_extr_i128_i64(low, high, v);
+            tcg_gen_st_i64(low, tcg_env, ofs);
+            tcg_gen_st_i64(high, tcg_env, ofs + 8);
+        }
+    } else {
+        MemOp mop = (group & 3) == 1 ? MO_LEUQ : MO_LEUL;
+        TCGv_i64 v = tcg_temp_new_i64();
+
+        if (store) {
+            tcg_gen_ld_i64(v, tcg_env, ofs);
+            tcg_gen_qemu_st_i64(v, addr, MMU_USER_IDX, mop);
+        } else {
+            tcg_gen_qemu_ld_i64(v, addr, MMU_USER_IDX, mop);
+            tcg_gen_st_i64(v, tcg_env, ofs);
+            tcg_gen_st_i64(tcg_constant_i64(0), tcg_env, ofs + 8);
+        }
+    }
+    if (after) {
+        tcg_gen_addi_i32(cpu_r[a], cpu_r[a], disp);
+    }
+}
+
+/* One prefix, then a halfword from 0xf000 to 0xffff. */
+static bool do_vector_insn(DisasContext *dc)
+{
+    static union c33_vector no_vectors[16];
+    static uint32_t no_registers[16];
+    unsigned group = (dc->insn >> 8) & 15;
+    unsigned a = (dc->insn >> 4) & 15, d = dc->insn & 15;
+    uint32_t p = dc->ext[0] & 0x1fff;
+    unsigned op, n;
+
+    if ((dc->insn & 0xf000) != 0xf000 || dc->n_ext != 1) {
+        return false;
+    }
+    if (group >= 8) {
+        if ((group & 3) == 3 && a) {
+            return false;
+        }
+        gen_vector_memory(group, p, a, d);
+        return true;
+    }
+    if (!c33_vector_op(no_vectors, no_registers, group, p, a, d, false)) {
+        return false;
+    }
+    switch (group) {
+    case 0:
+        if (gen_vector3(p >> 4, vofs(d), vofs(a), vofs(p & 15))) {
+            return true;
+        }
+        break;
+    case 1:
+        if (p >> 8 == 0) {                              /* vsel */
+            tcg_gen_gvec_bitsel(MO_64, vofs(d), vofs((p >> 4) & 15), vofs(a),
+                                vofs(p & 15), 16, 16);
+            return true;
+        }
+        break;
+    case 2: {
+        MemOp lane = p & 32 ? MO_32 : MO_16;
+
+        n = p & 31;
+        switch (p >> 6) {
+        case 0:
+            tcg_gen_gvec_shli(lane, vofs(d), vofs(a), n, 16, 16);
+            break;
+        case 1:
+            tcg_gen_gvec_shri(lane, vofs(d), vofs(a), n, 16, 16);
+            break;
+        default:
+            tcg_gen_gvec_sari(lane, vofs(d), vofs(a), n, 16, 16);
+            break;
+        }
+        return true;
+    }
+    case 3:
+        op = p >> 4;
+        n = 4 * (p & 3);
+        switch (op) {
+        case 0 ... 2:                                   /* vdup of %ra */
+            tcg_gen_gvec_dup_i32(op, vofs(d), 16, 16, cpu_r[a]);
+            break;
+        case 3:                                         /* vdup of a lane */
+            tcg_gen_gvec_dup_mem(MO_32, vofs(d), vofs(a) + n, 16, 16);
+            break;
+        case 4:                                         /* vins.w */
+            tcg_gen_st_i32(cpu_r[a], tcg_env, vofs(d) + n);
+            break;
+        case 5:                                         /* vget.w */
+            tcg_gen_ld_i32(cpu_r[d], tcg_env, vofs(a) + n);
+            break;
+        default:                                        /* vmsk.b */
+            gen_helper_vmsk(cpu_r[d], tcg_env, tcg_constant_i32(a));
+            break;
+        }
+        return true;
+    }
+    gen_helper_vector(tcg_env, tcg_constant_i32(p << 16 | dc->insn));
+    return true;
+}
+
 /* ---- one instruction --------------------------------------------------- */
 
 static void translate_one(DisasContext *dc)
@@ -905,7 +1096,7 @@ static void translate_one(DisasContext *dc)
 
     switch (op) {
     case OP_INVALID:
-        if (!do_ext_insn(dc)) {
+        if (!do_ext_insn(dc) && !do_vector_insn(dc)) {
             gen_undefined(dc);
         }
         break;
@@ -1541,5 +1732,10 @@ void c33_cpu_dump_state(CPUState *cs, FILE *f, int flags)
                  env->tp);
     for (int i = 0; i < 16; i++) {
         qemu_fprintf(f, "R%02d=%08x%c", i, env->r[i], (i % 4) == 3 ? '\n' : ' ');
+    }
+    for (int i = 0; i < 16; i++) {
+        qemu_fprintf(f, "V%02d=%08x:%08x:%08x:%08x%c", i, env->v[i].w[3],
+                     env->v[i].w[2], env->v[i].w[1], env->v[i].w[0],
+                     (i % 2) ? '\n' : ' ');
     }
 }

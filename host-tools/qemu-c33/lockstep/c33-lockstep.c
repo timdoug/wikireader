@@ -69,6 +69,7 @@ struct store {
 static struct {
     struct c33 core;
     struct qemu_plugin_register *reg[NREGS];
+    struct qemu_plugin_register *vreg[16];
     GByteArray *buf;
 
     bool adopt;             /* take qemu's state at the next unit */
@@ -152,6 +153,17 @@ static void read_regs(uint32_t *regs)
     }
 }
 
+static union c33_vector read_vreg(int i)
+{
+    union c33_vector v = { { 0 } };
+
+    g_byte_array_set_size(ls.buf, 0);
+    if (qemu_plugin_read_register(ls.vreg[i], ls.buf) && ls.buf->len >= 16) {
+        memcpy(&v, ls.buf->data, 16);
+    }
+    return v;
+}
+
 static uint32_t core_reg(int i)
 {
     switch (i) {
@@ -190,6 +202,9 @@ static void sync_regs(const uint32_t *regs, uint64_t pc)
 static void adopt(const uint32_t *regs, uint64_t pc)
 {
     sync_regs(regs, pc);
+    for (int i = 0; i < 16; i++) {
+        ls.core.v[i] = read_vreg(i);
+    }
     ls.core.n_ext = 0;
     ls.core.delay_pending = false;
     ls.core.resv_valid = false;
@@ -228,6 +243,12 @@ static void describe_last(GString *s)
     g_string_append(s, "\n");
 }
 
+/* One prefix and a halfword from 0xf000 to 0xffff: a vector instruction. */
+static bool is_vector(const struct unit *u)
+{
+    return u && u->n == 2 && (u->hw[1] & 0xf000) == 0xf000;
+}
+
 /*
  * Compare wremu's state after the last unit with qemu's at pc; true when
  * they match.
@@ -244,6 +265,17 @@ static bool compare(const uint32_t *regs, uint64_t pc, const char *where)
             g_string_append_printf(s, "  %-4s wremu 0x%08x qemu 0x%08x\n",
                                    reg_names[i], core_reg(i) & mask,
                                    regs[i] & mask);
+            differ = true;
+        }
+    }
+    for (int i = 0; i < 16 && is_vector(ls.last); i++) {
+        const union c33_vector v = read_vreg(i), *w = &ls.core.v[i];
+
+        if (memcmp(&v, w, 16)) {
+            g_string_append_printf(s, "  v%-3d wremu %08x:%08x:%08x:%08x "
+                                   "qemu %08x:%08x:%08x:%08x\n", i, w->w[3],
+                                   w->w[2], w->w[1], w->w[0], v.w[3], v.w[2],
+                                   v.w[1], v.w[0]);
             differ = true;
         }
     }
@@ -507,8 +539,16 @@ static void vcpu_init(unsigned int vcpu_index, void *userdata)
                 found++;
             }
         }
+        if (d->name[0] == 'v') {
+            unsigned r = g_ascii_strtoull(d->name + 1, NULL, 10);
+
+            if (r < 16) {
+                ls.vreg[r] = d->handle;
+                found++;
+            }
+        }
     }
-    if (found != NREGS) {
+    if (found != NREGS + 16) {
         qemu_plugin_outs("c33-lockstep: the C33 registers were not found\n");
         return;
     }

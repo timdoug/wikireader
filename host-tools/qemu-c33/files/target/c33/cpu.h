@@ -11,6 +11,7 @@
 #include "cpu-qom.h"
 #include "exec/cpu-common.h"
 #include "fpu/softfloat-types.h"
+#include "c33_vector.h"
 
 struct C33CPUClass {
     CPUClass parent_class;
@@ -27,10 +28,14 @@ struct C33CPUClass {
 #define C33_PSR_IE  (1u << 4)
 #define C33_PSR_IL  (0xfu << 8)
 #define C33_PSR_U   (1u << 12)
+#define C33_PSR_VE  (1u << 13)
 #define C33_PSR_FLAGS (C33_PSR_N | C33_PSR_Z | C33_PSR_V | C33_PSR_C)
 
-/* The PSR of every user-mode program: interrupts on, level 0, user. */
-#define C33_PSR_USER (C33_PSR_IE | C33_PSR_U)
+/*
+ * The PSR of every user-mode program: interrupts on, level 0, user and the
+ * vector unit on, which the kernel sets at the first vector instruction.
+ */
+#define C33_PSR_USER (C33_PSR_IE | C33_PSR_U | C33_PSR_VE)
 
 /*
  * Exceptions for the linux-user loop. env->pc holds the PC the kernel
@@ -70,7 +75,7 @@ typedef struct CPUArchState {
     uint32_t cc_z;
     uint32_t cc_c;
     uint32_t cc_v;
-    uint32_t psr;           /* IE, IL and U; the flags are above */
+    uint32_t psr;           /* IE, IL, U and VE; the flags are above */
 
     uint32_t idir;          /* the low half is the last undefined word */
 
@@ -86,6 +91,8 @@ typedef struct CPUArchState {
     uint32_t unit_sp;
 
     float_status fp_status;
+
+    union c33_vector v[16] QEMU_ALIGNED(16);
 
     /* Fields up to this point are cleared by a CPU reset */
     struct {} end_reset_fields;
@@ -120,7 +127,8 @@ static inline void c33_set_flags(CPUC33State *env, uint32_t psr)
 static inline void c33_set_psr(CPUC33State *env, uint32_t psr)
 {
     c33_set_flags(env, psr);
-    env->psr = psr & (C33_PSR_IE | C33_PSR_IL | C33_PSR_U);
+    env->psr = psr & (C33_PSR_IE | C33_PSR_IL | C33_PSR_U |
+                      C33_PSR_VE);
 }
 
 void c33_cpu_dump_state(CPUState *cs, FILE *f, int flags);

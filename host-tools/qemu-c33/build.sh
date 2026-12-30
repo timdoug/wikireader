@@ -6,8 +6,9 @@
 #   ./build.sh [workdir]
 #
 # files/ holds the port's own files, target/c33 and linux-user/c33, and
-# patches/ the changes to upstream's files. The decoder tables are wremu's,
-# emulator/c33_forms.h and c33_pe_valid.h, copied into target/c33. The
+# patches/ the changes to upstream's files. The decoder tables,
+# emulator/c33_forms.h and c33_pe_valid.h, and the vector operations,
+# emulator/src/c33_vector.h, are copied into target/c33. The
 # lockstep plugin, lockstep/, runs wremu's core (emulator/src/c33.c) beside
 # the translated code and compares the two after every instruction.
 #
@@ -40,9 +41,9 @@ cd "$work"
 	baae6eac4a6dbeffaff194e23f0fe7f72514480071bb2d0f0e9b70c3b4aaded5
 
 mkdir -p "$work/forms/target/c33"
-for table in c33_forms.h c33_pe_valid.h; do
-	cmp -s "$root/emulator/$table" "$work/forms/target/c33/$table" ||
-		cp "$root/emulator/$table" "$work/forms/target/c33/$table"
+for file in c33_forms.h c33_pe_valid.h src/c33_vector.h src/c33_float.h; do
+	copy=$work/forms/target/c33/${file#src/}
+	cmp -s "$root/emulator/$file" "$copy" || cp "$root/emulator/$file" "$copy"
 done
 "$root/host-tools/toolchain-c33/tools/prepare-source.sh" "$src" \
 	"$work/$tarball" "$here/files:$work/forms" "$here/patches"

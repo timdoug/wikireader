@@ -2,7 +2,8 @@
  * Epson C33 gdb server stub
  *
  * The core registers follow GDB's org.gnu.gdb.c33.core feature: r0-r15,
- * sp, alr, ahr, psr and pc. The thread pointer is in a separate feature.
+ * sp, alr, ahr, psr and pc. The thread pointer and the vector registers are
+ * in separate features.
  *
  * SPDX-License-Identifier: LGPL-2.1-or-later
  */
@@ -88,8 +89,28 @@ static int c33_gdb_write_tp(CPUState *cs, uint8_t *mem_buf, int n)
     return 4;
 }
 
+static int c33_gdb_read_vector(CPUState *cs, GByteArray *mem_buf, int n)
+{
+    if (n >= 16) {
+        return 0;
+    }
+    g_byte_array_append(mem_buf, cpu_env(cs)->v[n].b, 16);
+    return 16;
+}
+
+static int c33_gdb_write_vector(CPUState *cs, uint8_t *mem_buf, int n)
+{
+    if (n >= 16) {
+        return 0;
+    }
+    memcpy(cpu_env(cs)->v[n].b, mem_buf, 16);
+    return 16;
+}
+
 void c33_cpu_register_gdb_regs(CPUState *cs)
 {
     gdb_register_coprocessor(cs, c33_gdb_read_tp, c33_gdb_write_tp,
                              gdb_find_static_feature("c33-tp.xml"));
+    gdb_register_coprocessor(cs, c33_gdb_read_vector, c33_gdb_write_vector,
+                             gdb_find_static_feature("c33-vector.xml"));
 }

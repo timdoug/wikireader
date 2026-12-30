@@ -34,11 +34,18 @@ struct target_ucontext {
     target_sigset_t tuc_sigmask;
 };
 
+/*
+ * The vector registers, above the frame that the kernel describes in
+ * asm/sigcontext.h. qemu saves them in every frame.
+ */
+#define TARGET_UC_C33_VECTOR 1
+
 struct target_rt_sigframe {
     abi_ulong return_address;
     struct target_siginfo info;
     struct target_ucontext uc;
     uint16_t retcode[4];
+    abi_ulong vector[16][4];
 };
 
 /* ext 2; ld.w %r4,0xb (rt_sigreturn, 139); int 0; nop */
@@ -108,7 +115,8 @@ void setup_rt_frame(int sig, struct target_sigaction *ka,
     if (ka->sa_flags & TARGET_SA_SIGINFO) {
         frame->info = *info;
     }
-    __put_user(0, &frame->uc.tuc_flags);
+    __put_user(TARGET_UC_C33_VECTOR, &frame->uc.tuc_flags);
+    memcpy(frame->vector, env->v, sizeof(frame->vector));
     __put_user(0, &frame->uc.tuc_link);
     target_save_altstack(&frame->uc.tuc_stack, env);
     setup_sigcontext(&frame->uc.tuc_mcontext, env);
@@ -133,6 +141,7 @@ long do_rt_sigreturn(CPUC33State *env)
 {
     abi_ulong frame_addr = env->sp - offsetof(struct target_rt_sigframe, info);
     struct target_rt_sigframe *frame;
+    abi_ulong flags;
     sigset_t set;
 
     trace_user_do_rt_sigreturn(env, frame_addr);
@@ -146,6 +155,10 @@ long do_rt_sigreturn(CPUC33State *env)
     target_to_host_sigset(&set, &frame->uc.tuc_sigmask);
     set_sigmask(&set);
     restore_sigcontext(env, &frame->uc.tuc_mcontext);
+    __get_user(flags, &frame->uc.tuc_flags);
+    if (flags & TARGET_UC_C33_VECTOR) {
+        memcpy(env->v, frame->vector, sizeof(frame->vector));
+    }
     target_restore_altstack(&frame->uc.tuc_stack, env);
 
     unlock_user_struct(frame, frame_addr, 0);
