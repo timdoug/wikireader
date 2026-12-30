@@ -19,6 +19,7 @@
 
 #include "mem.h"
 #include "frontend.h"
+#include "c33_vector.h"
 
 /* Special register file, indices as encoded in ld.w %sreg,%rN (0xa00N). */
 enum c33_sreg {
@@ -49,6 +50,7 @@ enum c33_sreg {
  * The new special registers reuse numbers the PE leaves unimplemented.
  */
 #define PSR_U        (1u << 12)   /* user mode */
+#define PSR_VE       (1u << 13)   /* vector enable */
 #define SR_PTBR      SR_LCO       /* root table address, ASID */
 #define SR_FAR       SR_LSA       /* fault address */
 #define SR_FSR       SR_LEA       /* fault status */
@@ -63,7 +65,7 @@ enum c33_fault_cause {
 	C33_FAULT_ROOT_INVALID = 1, C33_FAULT_LEAF_INVALID = 2,
 	C33_FAULT_PERMISSION = 3, C33_FAULT_USER = 4, C33_FAULT_ACCESSED = 5,
 	C33_FAULT_DIRTY = 6, C33_FAULT_MEGAPAGE = 7, C33_FAULT_PRIVILEGE = 8,
-	C33_FAULT_PHYSICAL = 9
+	C33_FAULT_PHYSICAL = 9, C33_FAULT_VECTOR = 10
 };
 /* Sv32 page table entry bits. */
 #define PTE_V (1u << 0)
@@ -211,6 +213,7 @@ struct c33 {
 	 * sp_other the other bank, so existing code keeps using sr[SR_SP].
 	 */
 	uint32_t sp_other;
+	union c33_vector v[16];
 	bool     debug_u;      /* PSR.U latched by debug entry */
 	bool     resv_valid;   /* ll.w reservation */
 	uint32_t resv_line;    /* physical address of the reserved line */

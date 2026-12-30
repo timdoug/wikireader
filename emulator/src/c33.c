@@ -487,7 +487,7 @@ static void enter_exception_ext(struct c33 *c, unsigned vector,
 	c->sr[SR_SP] = ssp - 8;
 	c->bus.write(c->bus.ctx, pa_pc, 4, return_pc);
 	c->bus.write(c->bus.ctx, pa_psr, 4, old);
-	c->sr[SR_PSR] = old & ~(PSR_U | PSR_IE);
+	c->sr[SR_PSR] = old & ~(PSR_U | PSR_VE | PSR_IE);
 	if (irq)
 		c->sr[SR_PSR] = (c->sr[SR_PSR] & ~PSR_IL_MASK) |
 				(level << PSR_IL_SHIFT);
@@ -955,6 +955,71 @@ static bool ext_insn(struct c33 *c, uint16_t insn)
 		return true;
 	}
 	return false;
+}
+
+/*
+ * The vector instructions (MMU.md 8.12): one prefix, then a halfword from
+ * 0xf000 to 0xffff. Returns false for an undefined one. A load or store
+ * translates both pages before a register or a byte changes.
+ */
+static bool vector_insn(struct c33 *c, uint16_t insn)
+{
+	unsigned group = (insn >> 8) & 15, a = (insn >> 4) & 15, d = insn & 15;
+	uint32_t p = c->ext[0] & 0x1fffu, base, va, pa[2];
+	int32_t disp;
+	unsigned size, head, step;
+	bool store = group >= 12, stack = (group & 3) == 3, after;
+
+	if ((insn & 0xf000u) != 0xf000u || c->n_ext != 1)
+		return false;
+	if (group < 8 ? !c33_vector_op(c->v, c->r, group, p, a, d, false)
+		      : stack && a)
+		return false;
+	c->n_ext = 0;
+	if (!(c->sr[SR_PSR] & PSR_VE)) {
+		c->sr[SR_FAR] = c->cur_pc;
+		c->sr[SR_FSR] = C33_FAULT_VECTOR |
+				(c->sr[SR_PSR] & PSR_U ? 1u << 6 : 0);
+		unit_raise(c, C33_VECTOR_PRIVILEGE, c->unit_pc);
+		return true;
+	}
+	if (group < 8)
+		return c33_vector_op(c->v, c->r, group, p, a, d, true);
+
+	after = !stack && (p & 0x1000u);
+	disp = stack ? (int32_t)(p << 19) >> 19 : (int32_t)(p << 20) >> 20;
+	base = stack ? c->sr[SR_SP] : c->r[a];
+	va = after ? base : base + disp;
+	size = stack ? 16 : 16u >> (group & 3);
+	if (va & (size - 1)) {
+		head = translate_unaligned(c, va, size,
+					   store ? ACC_STORE : ACC_LOAD, pa);
+		if (!head)
+			return true;
+	} else {
+		head = size;
+		if (!mmu_access(c, va, store ? ACC_STORE : ACC_LOAD, pa))
+			return true;
+	}
+	step = (va & 1) ? 1 : (va & 2) ? 2 : 4;
+	c->mmu_bypass = true;
+	if (!store)
+		memset(&c->v[d], 0, sizeof c->v[d]);
+	for (unsigned i = 0; i < size; i += step) {
+		uint32_t at = i < head ? pa[0] + i : pa[1] + i - head, v = 0;
+
+		if (store) {
+			memcpy(&v, &c->v[d].b[i], step);
+			wr(c, at, step, v);
+		} else {
+			v = rd(c, at, step);
+			memcpy(&c->v[d].b[i], &v, step);
+		}
+	}
+	c->mmu_bypass = false;
+	if (after)
+		c->r[a] = base + disp;
+	return true;
 }
 
 static bool sreg_privileged(unsigned reg)
@@ -1562,8 +1627,10 @@ static void write_sreg(struct c33 *c, unsigned reg, uint32_t value)
 	if (c->extended)
 		switch (reg) {
 		case SR_PSR:
-			/* ld.w %psr leaves U alone (MMU.md 3.1). */
-			c->sr[reg] = psr_value(value) | (c->sr[reg] & PSR_U);
+			/* ld.w %psr leaves U alone, and VE in user mode
+			   (MMU.md 3.1, 8.12). */
+			c->sr[reg] = psr_value(value) | (c->sr[reg] & PSR_U) |
+				     ((user ? c->sr[reg] : value) & PSR_VE);
 			return;
 		case SR_PTBR:
 			c->sr[reg] = value & 0xfffff0ffu;
@@ -1863,7 +1930,7 @@ void step(struct c33 *c, struct c33_functional_memory *fast)
 	const struct c33_form *f = &c33_forms[c33_form_of[insn]];
 	uint8_t op = pe_encoding_valid(insn) ? f->op : OP_INVALID;
 	if (c->extended) {
-		if (op == OP_INVALID && ext_insn(c, insn))
+		if (op == OP_INVALID && (ext_insn(c, insn) || vector_insn(c, insn)))
 			op = OP_NOP;
 		else if ((c->sr[SR_PSR] & PSR_U) && privileged(c, op, f, insn))
 			privilege_fault(c);
@@ -2602,7 +2669,7 @@ void step(struct c33 *c, struct c33_functional_memory *fast)
 			uint32_t status = step_read(sp, 4);
 			if (c->access_fault)
 				break;
-			uint32_t psr = psr_value(status) | (status & PSR_U);
+			uint32_t psr = psr_value(status) | (status & (PSR_U | PSR_VE));
 			c->pc = pc_value(target);
 			c->sr[SR_SP] = sp + 8;
 			if (psr & PSR_U) {

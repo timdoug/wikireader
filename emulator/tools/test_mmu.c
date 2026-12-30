@@ -1025,6 +1025,120 @@ static void test_unaligned(void)
 	check("saved PC is the load", get32(KSTACK - 4), UVA(PG_CODE));
 }
 
+/* Vector instructions: a pair of halfwords in user mode, with PSR.VE. */
+static void vector_pair(uint16_t p, uint16_t insn)
+{
+	user_insn(EXT(p));
+	put16(UPA(PG_CODE) + 2, 0xf000u | insn);
+	c.sr[SR_PSR] |= PSR_VE;
+	for (unsigned i = 0; i < 16; i++) {
+		c.v[1].b[i] = i * 17;
+		c.v[2].b[i] = 255 - i;
+	}
+}
+
+static void check_vector(const char *what, const union c33_vector *v,
+			 uint32_t w0, uint32_t w1, uint32_t w2, uint32_t w3)
+{
+	const uint32_t want[] = {w0, w1, w2, w3};
+
+	for (unsigned i = 0; i < 4; i++)
+		if (v->w[i] != want[i]) {
+			printf("    word %u: got 0x%08x, wanted 0x%08x\n", i, v->w[i], want[i]);
+			check(what, 0, 1);
+			return;
+		}
+	check(what, 0, 0);
+}
+
+static void test_vector(void)
+{
+	/* %v3 = %v1 op %v2, where %v1 holds 00 11 22 ... ff and %v2 holds
+	 * ff fe fd ... f0, the lowest byte first. */
+	static const struct {
+		const char *name;
+		uint16_t p, insn;
+		uint32_t want[4];
+	} ops[] = {
+		{"vadd.b",   0x002, 0x013, {0x2f1f0fff, 0x6f5f4f3f, 0xaf9f8f7f, 0xefdfcfbf}},
+		{"vsub.b",   0x042, 0x013, {0x37251301, 0x7f6d5b49, 0xc7b5a391, 0x0ffdebd9}},
+		{"vcgt.b",   0x082, 0x013, {0x00000000, 0x00000000, 0x00000000, 0xff000000}},
+		{"vmuln.b",  0x222, 0x013, {0x32221100, 0x74645343, 0xb3a39484, 0xf0e1d2c2}},
+		{"vadds.b",  0x202, 0x013, {0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff}},
+		{"vzipl.b",  0x182, 0x013, {0xfe11ff00, 0xfc33fd22, 0xfa55fb44, 0xf877f966}},
+		{"vziph.b",  0x1c2, 0x013, {0xf699f788, 0xf4bbf5aa, 0xf2ddf3cc, 0xf0fff1ee}},
+		{"vuzp.b",   0x282, 0x013, {0x66442200, 0xeeccaa88, 0xf9fbfdff, 0xf1f3f5f7}},
+		{"vpack.b",  0x2b2, 0x013, {0xffffffff, 0x00000000, 0x00000000, 0x00000000}},
+		{"vandn",    0x272, 0x013, {0x03020100, 0x07060504, 0x0b0a0908, 0x0f0e0d0c}},
+		{"valign",   0x232, 0x113, {0x66554433, 0xaa998877, 0xeeddccbb, 0xfdfeffff}},
+		{"vsrl.h",   0x044, 0x213, {0x03320110, 0x07760554, 0x0bba0998, 0x0ffe0ddc}},
+		{"vsra.w",   0x0a8, 0x213, {0x00332211, 0x00776655, 0xffbbaa99, 0xffffeedd}},
+		{"vdupl.w",  0x032, 0x313, {0xbbaa9988, 0xbbaa9988, 0xbbaa9988, 0xbbaa9988}},
+	};
+
+	printf("\nvector instructions\n");
+	for (unsigned i = 0; i < sizeof ops / sizeof *ops; i++) {
+		vector_pair(ops[i].p, ops[i].insn);
+		step(2);
+		check_vector(ops[i].name, &c.v[3], ops[i].want[0], ops[i].want[1],
+			     ops[i].want[2], ops[i].want[3]);
+	}
+
+	vector_pair(0x142, 0x113);              /* %v4 holds the indices */
+	c.v[4].w[0] = 0x201f0f10;
+	c.v[4].w[1] = 0xff000102;
+	step(2);
+	check_vector("vtbl", &c.v[3], 0x00f0ffff, 0x00001122, 0, 0);
+
+	vector_pair(0x402, 0x013);
+	for (unsigned i = 0; i < 4; i++) {
+		c.v[1].w[i] = 0x3f800000;       /* 1.0 + 2.0 */
+		c.v[2].w[i] = 0x40000000;
+	}
+	step(2);
+	check_vector("vfadd.s", &c.v[3], 0x40400000, 0x40400000, 0x40400000, 0x40400000);
+
+	vector_pair(0x060, 0x314);
+	step(2);
+	check("vmsk.b", c.r[4], 0xff00);
+
+	/* A load across two pages, then a store that faults on the second. */
+	vector_pair(0x1010, 0x823);
+	map_user(L2_1, PG_DATA + 1, UPA(PG_STACK), URW);
+	c.r[2] = UVA(PG_DATA) + 0xffa;
+	put32(UPA(PG_DATA) + 0xff8, 0x44332211);
+	put32(UPA(PG_DATA) + 0xffc, 0x88776655);
+	put32(UPA(PG_STACK), 0xccbbaa99);
+	step(2);
+	check_vector("vld.q on two pages", &c.v[3], 0x66554433, 0xaa998877, 0x0000ccbb, 0);
+	check("postincrement", c.r[2], UVA(PG_DATA) + 0x100a);
+
+	vector_pair(0x0ff8, 0xc21);
+	map_user(L2_1, PG_DATA + 1, UPA(PG_STACK), URW & ~PTE_W);
+	c.r[2] = UVA(PG_DATA) + 0x1000;
+	put32(UPA(PG_DATA) + 0xffc, 0x88776655);
+	step(2);
+	check("vst.q to a read-only second page: vector 4", c.pc, handler(4));
+	check("saved PC is the prefix", get32(KSTACK - 4), UVA(PG_CODE));
+	check("the first page is unchanged", get32(UPA(PG_DATA) + 0xffc), 0x88776655);
+	check("exception entry clears VE", c.sr[SR_PSR] & PSR_VE, 0);
+	check("the saved PSR has VE", get32(KSTACK - 8) & PSR_VE, PSR_VE);
+
+	vector_pair(0x000, 0x013);
+	c.sr[SR_PSR] &= ~PSR_VE;
+	step(2);
+	check("VE = 0: vector 5", c.pc, handler(5));
+	check("CAUSE 10, from user mode", c.sr[SR_FSR], 10 | 1 << 6);
+	check("saved PC is the prefix", get32(KSTACK - 4), UVA(PG_CODE));
+
+	vector_pair(0x030, 0x013);
+	step(2);
+	check("an unlisted operation is undefined", c.pc, handler(3));
+	user_insn(0xf013);
+	step(1);
+	check("without a prefix: undefined", c.pc, handler(3));
+}
+
 int main(void)
 {
 	test_pe_mode();
@@ -1048,6 +1162,7 @@ int main(void)
 	test_binary32();
 	test_double_fault();
 	test_unaligned();
+	test_vector();
 	printf("\n%s (%d failures)\n", fails ? "FAILED" : "all passed", fails);
 	return fails != 0;
 }
