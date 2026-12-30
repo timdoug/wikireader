@@ -36,6 +36,7 @@ public:
   }
   void Select(SDNode *N) override;
   bool SelectAddr(SDValue Addr, SDValue &Base, SDValue &Offset);
+  bool SelectAddrV(SDValue Addr, SDValue &Base, SDValue &Offset);
   bool foldsDPOffset(SDValue DPAddr, int64_t C) const;
   bool SelectInlineAsmMemoryOperand(const SDValue &Op,
                                     InlineAsm::ConstraintCode ConstraintID,
@@ -120,6 +121,27 @@ bool C33DAGToDAGISel::SelectAddr(SDValue Addr, SDValue &Base,
   return true;
 }
 
+// The address of a vector load or store: a general register and a signed
+// 12-bit displacement, or a frame object, whose offset eliminateFrameIndex
+// checks.
+bool C33DAGToDAGISel::SelectAddrV(SDValue Addr, SDValue &Base,
+                                  SDValue &Offset) {
+  SDLoc DL(Addr);
+  int64_t C = 0;
+  Base = Addr;
+  if (CurDAG->isBaseWithConstantOffset(Addr)) {
+    int64_t D = cast<ConstantSDNode>(Addr.getOperand(1))->getSExtValue();
+    if (isInt<12>(D) && (D >= 0 || !isa<FrameIndexSDNode>(Addr.getOperand(0)))) {
+      Base = Addr.getOperand(0);
+      C = D;
+    }
+  }
+  if (auto *FIN = dyn_cast<FrameIndexSDNode>(Base))
+    Base = CurDAG->getTargetFrameIndex(FIN->getIndex(), MVT::i32);
+  Offset = CurDAG->getTargetConstant(C, DL, MVT::i32);
+  return true;
+}
+
 bool C33DAGToDAGISel::SelectInlineAsmMemoryOperand(
     const SDValue &Op, InlineAsm::ConstraintCode ConstraintID,
     std::vector<SDValue> &OutOps) {
@@ -139,12 +161,24 @@ void C33DAGToDAGISel::Select(SDNode *N) {
   }
 
   SDLoc DL(N);
+  auto vectorStep = [&](SDValue Offset) {
+    return CurDAG->getTargetConstant(
+        cast<ConstantSDNode>(Offset)->getSExtValue(), DL, MVT::i32);
+  };
   switch (N->getOpcode()) {
   case ISD::LOAD: {
     // ld.<size> %rd,[%rb]+
     auto *LD = cast<LoadSDNode>(N);
     if (LD->getAddressingMode() != ISD::POST_INC)
       break;
+    if (LD->getMemoryVT().isVector()) {
+      MachineSDNode *MN = CurDAG->getMachineNode(
+          C33::VQLD_RBI, DL, LD->getValueType(0), MVT::i32, MVT::Other,
+          {LD->getBasePtr(), vectorStep(LD->getOffset()), LD->getChain()});
+      CurDAG->setNodeMemRefs(MN, {LD->getMemOperand()});
+      ReplaceNode(N, MN);
+      return;
+    }
     bool Signed = LD->getExtensionType() == ISD::SEXTLOAD;
     unsigned Opc;
     switch (LD->getMemoryVT().getSimpleVT().SimpleTy) {
@@ -172,6 +206,15 @@ void C33DAGToDAGISel::Select(SDNode *N) {
     auto *ST = cast<StoreSDNode>(N);
     if (ST->getAddressingMode() != ISD::POST_INC)
       break;
+    if (ST->getMemoryVT().isVector()) {
+      MachineSDNode *MN = CurDAG->getMachineNode(
+          C33::VQST_RBI, DL, MVT::i32, MVT::Other,
+          {ST->getValue(), ST->getBasePtr(), vectorStep(ST->getOffset()),
+           ST->getChain()});
+      CurDAG->setNodeMemRefs(MN, {ST->getMemOperand()});
+      ReplaceNode(N, MN);
+      return;
+    }
     unsigned Opc;
     switch (ST->getMemoryVT().getSimpleVT().SimpleTy) {
     case MVT::i8:

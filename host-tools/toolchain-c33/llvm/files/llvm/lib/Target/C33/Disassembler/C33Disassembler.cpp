@@ -115,6 +115,15 @@ static DecodeStatus DecodeDPRRegisterClass(MCInst &Inst, unsigned RegNo,
   return MCDisassembler::Success;
 }
 
+static DecodeStatus DecodeVRRegisterClass(MCInst &Inst, unsigned RegNo,
+                                          uint64_t Address,
+                                          const MCDisassembler *Decoder) {
+  if (RegNo > 15)
+    return MCDisassembler::Fail;
+  Inst.addOperand(MCOperand::createReg(C33::V0 + RegNo));
+  return MCDisassembler::Success;
+}
+
 // The %sp of [%sp+imm6] and add/sub %sp,imm10: implied by the opcode.
 static DecodeStatus DecodeSPRegClassRegisterClass(MCInst &Inst,
                                                   const MCDisassembler *) {
@@ -167,6 +176,32 @@ static DecodeStatus decodeSImm6(MCInst &Inst, uint64_t Imm, uint64_t Address,
   Inst.addOperand(MCOperand::createImm(SignExtend64<6>(Imm)));
   return MCDisassembler::Success;
 }
+static DecodeStatus decodeSImm12(MCInst &Inst, uint64_t Imm, uint64_t Address,
+                                 const MCDisassembler *Decoder) {
+  Inst.addOperand(MCOperand::createImm(SignExtend64<12>(Imm)));
+  return MCDisassembler::Success;
+}
+static DecodeStatus decodeSImm13(MCInst &Inst, uint64_t Imm, uint64_t Address,
+                                 const MCDisassembler *Decoder) {
+  Inst.addOperand(MCOperand::createImm(SignExtend64<13>(Imm)));
+  return MCDisassembler::Success;
+}
+// A vector load or store that adds to the base: the base is an operand twice.
+template <bool Load>
+static DecodeStatus decodeVecPostInc(MCInst &Inst, uint32_t Insn,
+                                     uint64_t Address,
+                                     const MCDisassembler *Decoder) {
+  MCOperand Data = MCOperand::createReg(C33::V0 + ((Insn >> 16) & 15));
+  MCOperand Base = MCOperand::createReg(GPRDecoderTable[(Insn >> 20) & 15]);
+  if (Load)
+    Inst.addOperand(Data);
+  Inst.addOperand(Base);
+  if (!Load)
+    Inst.addOperand(Data);
+  Inst.addOperand(Base);
+  Inst.addOperand(MCOperand::createImm(SignExtend64<12>(Insn)));
+  return MCDisassembler::Success;
+}
 // A displacement in halfwords from the branch.
 static DecodeStatus decodePCRel8(MCInst &Inst, uint64_t Imm, uint64_t Address,
                                  const MCDisassembler *Decoder) {
@@ -186,6 +221,17 @@ DecodeStatus C33Disassembler::getInstruction(MCInst &Instr, uint64_t &Size,
   }
   Size = 2;
   uint16_t Insn = Bytes[0] | (Bytes[1] << 8);
+  // A vector instruction: an ext word and a halfword from 0xf000.
+  if (STI.hasFeature(C33::FeatureVector) && Bytes.size() >= 4 &&
+      (Insn & 0xe000) == 0xc000 && (Bytes[3] & 0xf0) == 0xf0) {
+    uint32_t Pair = Insn | uint32_t(Bytes[2]) << 16 | uint32_t(Bytes[3]) << 24;
+    if (decodeInstruction(DecoderTableC33V32, Instr, Pair, Address, this,
+                          STI) != MCDisassembler::Fail) {
+      Size = 4;
+      return MCDisassembler::Success;
+    }
+    Instr.clear();
+  }
   if (STI.hasFeature(C33::FeatureMMU)) {
     DecodeStatus S =
         decodeInstruction(DecoderTableC33MMU16, Instr, Insn, Address, this, STI);

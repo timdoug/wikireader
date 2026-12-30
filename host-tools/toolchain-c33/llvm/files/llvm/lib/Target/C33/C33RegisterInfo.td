@@ -36,6 +36,10 @@ foreach I = [0, 2, 4, 6, 8, 10, 12, 14] in
     let CoveredBySubRegs = 1;
   }
 
+// The vector registers of the extended core (kv260/MMU.md 8.12).
+foreach I = 0-15 in
+  def V#I : C33Reg<I, "v"#I>;
+
 // Special registers, numbered as the ld.w %sd/%ss field.
 // DWARF numbers are GCC's: %sp, %alr, %ahr and the flags follow the general
 // registers, and the return address is column 22 (gcc/ABI.md), given here to
@@ -80,6 +84,13 @@ def GPRF32 : RegisterClass<"C33", [f32], 32, (add GPR)>;
 // is %r15.
 def DPR : RegisterClass<"C33", [f64], 32,
                         (add D4, D6, D8, D10, D12, D0, D2, D14)>;
+
+// Every vector register is caller-saved. The stack is aligned to a word, and the
+// loads and stores have no alignment.
+def VR : RegisterClass<"C33", [v16i8, v8i16, v4i32, v4f32], 32,
+                       (add (sequence "V%u", 0, 15))> {
+  let Size = 128;
+}
 
 // The registers that extended instructions encode for an operand.
 class GPRPick<list<Register> regs>

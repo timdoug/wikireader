@@ -32,6 +32,7 @@
 #include "C33Subtarget.h"
 #include "MCTargetDesc/C33MCTargetDesc.h"
 #include "llvm/CodeGen/MachineFrameInfo.h"
+#include "llvm/CodeGen/RegisterScavenging.h"
 #include "llvm/CodeGen/MachineFunction.h"
 #include "llvm/CodeGen/MachineInstrBuilder.h"
 #include "llvm/CodeGen/MachineModuleInfo.h"
@@ -219,6 +220,18 @@ void C33FrameLowering::determineCalleeSaves(MachineFunction &MF,
     }
   for (int I = 0; I <= N; ++I)
     SavedRegs.set(C33::R0 + I);
+}
+
+// Two words for the registers that the address of a distant vector spill takes
+// (C33RegisterInfo::eliminateFrameIndex).
+void C33FrameLowering::processFunctionBeforeFrameFinalized(
+    MachineFunction &MF, RegScavenger *RS) const {
+  MachineFrameInfo &MFI = MF.getFrameInfo();
+  if (!RS || !MF.getSubtarget<C33Subtarget>().hasVector() ||
+      MFI.estimateStackSize(MF) < 1900)
+    return;
+  for (int I = 0; I != 2; ++I)
+    RS->addScavengingFrameIndex(MFI.CreateSpillStackObject(4, Align(4)));
 }
 
 // pushn %rN puts %rN just below the return address and %r0 lowest, so a

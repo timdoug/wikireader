@@ -62,7 +62,8 @@ public:
     return getIntImmCost(Imm, Ty, CostKind);
   }
 
-  // The core lacks vector registers: nothing for the vectorizers.
+  // The vectorizers stay off. The vector registers are for code written with
+  // vector types.
   unsigned getNumberOfRegisters(unsigned ClassID) const override {
     return ClassID == 1 ? 0 : 16;
   }
@@ -70,6 +71,45 @@ public:
   getRegisterBitWidth(TargetTransformInfo::RegisterKind K) const override {
     return K == TargetTransformInfo::RGK_Scalar ? TypeSize::getFixed(32)
                                                 : TypeSize::getFixed(0);
+  }
+
+  // An extension from bytes, or a shuffle of one, sits next to the 16-bit
+  // arithmetic that reads it, where the arithmetic can be narrowed to bytes
+  // (C33ISelLoweringVector.cpp).
+  bool isProfitableToSinkOperands(Instruction *I,
+                                  SmallVectorImpl<Use *> &Ops) const override {
+    if (!ST->hasVector() || !I->getType()->isVectorTy() ||
+        I->getType()->getScalarSizeInBits() != 16)
+      return false;
+    switch (I->getOpcode()) {
+    case Instruction::Add:
+    case Instruction::Sub:
+    case Instruction::Mul:
+      break;
+    default:
+      return false;
+    }
+    // The operands from an extension down to this instruction, innermost first.
+    for (Use &U : I->operands()) {
+      SmallVector<Use *, 4> Chain;
+      for (Use *V = &U; Chain.size() != 4;) {
+        Chain.push_back(V);
+        auto *D = dyn_cast<Instruction>(V->get());
+        if (!D)
+          break;
+        if (isa<ZExtInst>(D)) {
+          if (D->getOperand(0)->getType()->getScalarSizeInBits() == 8)
+            Ops.append(Chain.rbegin(), Chain.rend());
+          break;
+        }
+        if (!isa<ShuffleVectorInst>(D) &&
+            !(D->getOpcode() == Instruction::Add &&
+              isa<Constant>(D->getOperand(1))))
+          break;
+        V = &D->getOperandUse(0);
+      }
+    }
+    return !Ops.empty();
   }
 
   // Loops step pointers with [%rb]+ loads and stores.

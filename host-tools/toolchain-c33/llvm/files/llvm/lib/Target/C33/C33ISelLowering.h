@@ -57,6 +57,19 @@ public:
                          EVT VT) const override {
     return VT.isVector() ? VT.changeVectorElementTypeToInteger() : MVT::i32;
   }
+  // Short vectors sit in the low lanes of a register, and vectors of flags have
+  // lanes as wide as those of the comparison.
+  LegalizeTypeAction getPreferredVectorAction(MVT VT) const override {
+    if (hasVectors() && VT.isFixedLengthVector() &&
+        VT.getVectorNumElements() != 1 &&
+        VT.getVectorElementType() != MVT::i1)
+      return TypeWidenVector;
+    return TargetLowering::getPreferredVectorAction(VT);
+  }
+  // Every shuffle is at most a vtbl.
+  bool isShuffleMaskLegal(ArrayRef<int> Mask, EVT VT) const override {
+    return hasVectors() && VT.is128BitVector();
+  }
   // An overflow intrinsic's flag becomes a value in a register, through
   // branches; the compare it replaces is cheaper.
   bool shouldFormOverflowOp(unsigned Opcode, EVT VT,
@@ -100,6 +113,17 @@ public:
                                   SelectionDAG &DAG) const override;
 
 private:
+  bool hasVectors() const;
+  void setVectorActions();
+  SDValue lowerVectorOperation(SDValue Op, SelectionDAG &DAG) const;
+  SDValue lowerBUILD_VECTOR(SDValue Op, SelectionDAG &DAG) const;
+  SDValue lowerVECTOR_SHUFFLE(SDValue Op, SelectionDAG &DAG) const;
+  SDValue lowerVectorSETCC(SDValue Op, SelectionDAG &DAG) const;
+  SDValue lowerVectorShift(SDValue Op, SelectionDAG &DAG) const;
+  SDValue lowerVectorElement(SDValue Op, SelectionDAG &DAG) const;
+  bool replaceVectorResults(SDNode *N, SmallVectorImpl<SDValue> &Results,
+                            SelectionDAG &DAG) const;
+  SDValue combineVector(SDNode *N, DAGCombinerInfo &DCI) const;
   void replaceAtomic64(SDNode *N, SmallVectorImpl<SDValue> &Results,
                        SelectionDAG &DAG) const;
   SDValue LowerFormalArguments(SDValue Chain, CallingConv::ID CallConv,

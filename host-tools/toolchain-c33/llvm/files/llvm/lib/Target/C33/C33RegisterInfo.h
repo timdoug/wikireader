@@ -37,8 +37,10 @@ struct C33RegisterInfo : public C33GenRegisterInfo {
 
   Register getFrameRegister(const MachineFunction &MF) const override;
 
-  bool requiresRegisterScavenging(const MachineFunction &MF) const override {
-    return false;
+  // For the address of a frame object out of reach of a vector load or store.
+  bool requiresRegisterScavenging(const MachineFunction &MF) const override;
+  bool requiresFrameIndexScavenging(const MachineFunction &MF) const override {
+    return requiresRegisterScavenging(MF);
   }
 };
 

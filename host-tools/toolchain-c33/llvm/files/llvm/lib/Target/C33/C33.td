@@ -25,6 +25,11 @@ def FeatureMMU : SubtargetFeature<"mmu", "HasMMU", "true",
                                   "The extended core with an MMU", [FeaturePE]>;
 def HasMMU : Predicate<"Subtarget->hasMMU()">,
              AssemblerPredicate<(all_of FeatureMMU), "the extended core">;
+// The vector instructions of kv260/MMU.md 8.12.
+def FeatureVector : SubtargetFeature<"vector", "HasVector", "true",
+                                     "Vector instructions", [FeatureMMU]>;
+def HasVector : Predicate<"Subtarget->hasVector()">,
+                AssemblerPredicate<(all_of FeatureVector), "vector instructions">;
 def NoMMU : Predicate<"!Subtarget->hasMMU()">;
 // A call or jump to another section or file: two ext words, which reach
 // anywhere, or with -long-calls one, which reaches 4 MB (GCC's
@@ -39,6 +44,7 @@ def FeatureLongCalls : SubtargetFeature<"long-calls", "UseLongCalls", "true",
 include "C33RegisterInfo.td"
 include "C33CallingConv.td"
 include "C33InstrInfo.td"
+include "C33InstrVector.td"
 
 def C33InstrInfo : InstrInfo;
 

@@ -85,6 +85,7 @@ private:
   void expandImm6(unsigned Opcode, MCRegister Rd, int64_t Imm, bool Signed);
   void expandMem(const MachineInstr *MI, unsigned RBOpc, unsigned SPOpc,
                  unsigned AccessSize);
+  void expandVectorMem(const MachineInstr *MI, unsigned RBOpc, unsigned SPOpc);
   void expandFrameAddr(const MachineInstr *MI);
 
   // FDPIC pool words: the label of each, and the value it holds.
@@ -305,6 +306,18 @@ void C33AsmPrinter::expandWordMem(const MachineInstr *MI, MCRegister Data,
     break;
   }
   emit(RBOpc, {MCOperand::createReg(Data), MCOperand::createReg(Base)});
+}
+
+// A vector load or store. The displacement is in range: SelectAddrV and
+// eliminateFrameIndex see to that.
+void C33AsmPrinter::expandVectorMem(const MachineInstr *MI, unsigned RBOpc,
+                                    unsigned SPOpc) {
+  MCRegister Base = MI->getOperand(1).getReg();
+  assert((Base != C33::SP || SPOpc) && "no %sp form");
+  emit(Base == C33::SP ? SPOpc : RBOpc,
+       {MCOperand::createReg(MI->getOperand(0).getReg()),
+        MCOperand::createReg(Base),
+        MCOperand::createImm(MI->getOperand(2).getImm())});
 }
 
 // The pool entry of a kind (C33::PoolKind) for a symbol.
@@ -615,6 +628,24 @@ void C33AsmPrinter::emitInstruction(const MachineInstr *MI) {
     if (!MI->getOperand(1).isDead())
       emit(C33::LDsr, {MCOperand::createReg(MI->getOperand(1).getReg()),
                        MCOperand::createReg(C33::ALR)});
+    return;
+  }
+  case C33::VLDQ:
+    return expandVectorMem(MI, C33::VQLD_RB, C33::VQLD_SP);
+  case C33::VLDD:
+    return expandVectorMem(MI, C33::VDLD_RB, 0);
+  case C33::VLDW:
+    return expandVectorMem(MI, C33::VWLD_RB, 0);
+  case C33::VSTQ:
+    return expandVectorMem(MI, C33::VQST_RB, C33::VQST_SP);
+  case C33::VSTD:
+    return expandVectorMem(MI, C33::VDST_RB, 0);
+  case C33::VSTW:
+    return expandVectorMem(MI, C33::VWST_RB, 0);
+  case C33::VZERO:
+  case C33::VONES: {
+    MCOperand V = MCOperand::createReg(MI->getOperand(0).getReg());
+    emit(MI->getOpcode() == C33::VZERO ? C33::VXOR : C33::VCEQB, {V, V, V});
     return;
   }
   case C33::LDD:

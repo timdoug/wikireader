@@ -44,6 +44,12 @@ void C33InstrInfo::copyPhysReg(MachineBasicBlock &MBB,
           .addReg(RI.getSubReg(SrcReg, Sub), getKillRegState(KillSrc));
     return;
   }
+  if (C33::VRRegClass.contains(DestReg, SrcReg)) {
+    BuildMI(MBB, I, DL, get(C33::VOR), DestReg)
+        .addReg(SrcReg)
+        .addReg(SrcReg, getKillRegState(KillSrc));
+    return;
+  }
   if (DstGPR && C33::SPRRegClass.contains(SrcReg)) {
     BuildMI(MBB, I, DL, get(C33::LDsr), DestReg).addReg(SrcReg);
     return;
@@ -71,7 +77,9 @@ void C33InstrInfo::storeRegToStackSlot(MachineBasicBlock &MBB,
       MachineMemOperand::MOStore, MFI.getObjectSize(FrameIndex),
       MFI.getObjectAlign(FrameIndex));
   BuildMI(MBB, MI, DL,
-          get(C33::DPRRegClass.hasSubClassEq(RC) ? C33::STD : C33::STW))
+          get(C33::VRRegClass.hasSubClassEq(RC)    ? C33::VSTQ
+              : C33::DPRRegClass.hasSubClassEq(RC) ? C33::STD
+                                                   : C33::STW))
       .addReg(SrcReg, getKillRegState(IsKill))
       .addFrameIndex(FrameIndex)
       .addImm(0)
@@ -93,7 +101,9 @@ void C33InstrInfo::loadRegFromStackSlot(MachineBasicBlock &MBB,
       MachineMemOperand::MOLoad, MFI.getObjectSize(FrameIndex),
       MFI.getObjectAlign(FrameIndex));
   BuildMI(MBB, MI, DL,
-          get(C33::DPRRegClass.hasSubClassEq(RC) ? C33::LDD : C33::LDW),
+          get(C33::VRRegClass.hasSubClassEq(RC)    ? C33::VLDQ
+              : C33::DPRRegClass.hasSubClassEq(RC) ? C33::LDD
+                                                   : C33::LDW),
           DestReg)
       .addFrameIndex(FrameIndex)
       .addImm(0)

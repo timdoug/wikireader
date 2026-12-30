@@ -73,6 +73,28 @@ Register C33RegisterInfo::getFrameRegister(const MachineFunction &MF) const {
   return MF.getSubtarget().getFrameLowering()->hasFP(MF) ? C33::R3 : C33::SP;
 }
 
+bool C33RegisterInfo::requiresRegisterScavenging(
+    const MachineFunction &MF) const {
+  return MF.getSubtarget<C33Subtarget>().hasVector();
+}
+
+// Does a displacement fit the instruction? Only the vector loads and stores
+// have a limit: 13 signed bits after %sp, and 12 after a general register.
+static bool frameOffsetFits(unsigned Opcode, Register Base, int64_t Offset) {
+  switch (Opcode) {
+  case C33::VLDQ:
+  case C33::VSTQ:
+    return Base == C33::SP ? isInt<13>(Offset) : isInt<12>(Offset);
+  case C33::VLDD:
+  case C33::VSTD:
+  case C33::VLDW:
+  case C33::VSTW:
+    return Base != C33::SP && isInt<12>(Offset);
+  default:
+    return true;
+  }
+}
+
 // A frame index is the base of a code generator memory pseudo (memri): it
 // becomes %sp, or %r3 with a frame pointer, and the offset grows by the
 // object's place.  Both point at the bottom of the fixed frame, so every
@@ -92,6 +114,31 @@ bool C33RegisterInfo::eliminateFrameIndex(MachineBasicBlock::iterator II,
   Offset += MI.getOperand(FIOperandNum + 1).getImm();
   if (Offset < 0)
     report_fatal_error("C33: negative frame offset");
+
+  if (!frameOffsetFits(MI.getOpcode(), FrameReg, Offset)) {
+    // The address goes in a register of the scavenger. The addition changes
+    // the flags, which are saved when they are live.
+    MachineBasicBlock &MBB = *MI.getParent();
+    const TargetInstrInfo &TII = *MF.getSubtarget().getInstrInfo();
+    MachineRegisterInfo &MRI = MF.getRegInfo();
+    const DebugLoc &DL = MI.getDebugLoc();
+    Register Flags;
+    if (MBB.computeRegisterLiveness(this, C33::PSR, II, 100) !=
+        MachineBasicBlock::LQR_Dead) {
+      Flags = MRI.createVirtualRegister(&C33::GPRRegClass);
+      BuildMI(MBB, II, DL, TII.get(C33::LDsr), Flags).addReg(C33::PSR);
+    }
+    Register Addr = MRI.createVirtualRegister(&C33::GPRRegClass);
+    BuildMI(MBB, II, DL, TII.get(C33::FRAMEADDR), Addr)
+        .addReg(FrameReg)
+        .addImm(Offset);
+    if (Flags)
+      BuildMI(MBB, II, DL, TII.get(C33::STsr), C33::PSR)
+          .addReg(Flags, RegState::Kill);
+    MI.getOperand(FIOperandNum).ChangeToRegister(Addr, false, false, true);
+    MI.getOperand(FIOperandNum + 1).ChangeToImmediate(0);
+    return false;
+  }
 
   MI.getOperand(FIOperandNum).ChangeToRegister(FrameReg, false);
   MI.getOperand(FIOperandNum + 1).ChangeToImmediate(Offset);

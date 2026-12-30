@@ -157,6 +157,8 @@ public:
   bool isUImm2() const { return isConstantIn(0, 3); }
   bool isUImm5() const { return isConstantIn(0, 31); }
   bool isUImm10() const { return isConstantIn(0, 1023); }
+  bool isSImm12() const { return isConstantIn(-2048, 2047); }
+  bool isSImm13() const { return isConstantIn(-4096, 4095); }
   bool isUImm5Hi() const { return isConstantIn(16, 31); }
   // ext takes the raw 13-bit field, or an expression for a relocation.
   bool isExtImm() const {

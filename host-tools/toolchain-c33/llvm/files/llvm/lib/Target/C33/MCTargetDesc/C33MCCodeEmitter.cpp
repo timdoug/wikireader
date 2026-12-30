@@ -131,6 +131,9 @@ void C33MCCodeEmitter::encodeInstruction(const MCInst &MI,
 
   uint64_t Bits = getBinaryCodeForInstr(MI, Fixups, STI);
   support::endian::write<uint16_t>(CB, Bits, endianness::little);
+  // A vector instruction is an ext word and the final one.
+  if (MCII.get(MI.getOpcode()).getSize() == 4)
+    support::endian::write<uint16_t>(CB, Bits >> 16, endianness::little);
   ++MCNumEmitted;
 }
 
