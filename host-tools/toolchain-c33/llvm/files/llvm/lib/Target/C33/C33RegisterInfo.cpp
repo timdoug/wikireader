@@ -69,6 +69,15 @@ bool C33RegisterInfo::shouldCoalesce(
          (SrcRC->getNumRegs() <= 2 && DstRC->getNumRegs() <= 2);
 }
 
+// The allocator widens the class of a part that it splits off a live range to
+// this class when the instructions in the part permit it. Otherwise a value
+// from one of the classes with two registers stays in those two, which can
+// both be the arguments of a call.
+const TargetRegisterClass *C33RegisterInfo::getLargestLegalSuperClass(
+    const TargetRegisterClass *RC, const MachineFunction &MF) const {
+  return C33::GPRRegClass.hasSubClassEq(RC) ? &C33::GPRRegClass : RC;
+}
+
 Register C33RegisterInfo::getFrameRegister(const MachineFunction &MF) const {
   return MF.getSubtarget().getFrameLowering()->hasFP(MF) ? C33::R3 : C33::SP;
 }
