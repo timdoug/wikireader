@@ -120,6 +120,20 @@ index 066fbe7..b3d655a 100644
    masm.branch32(Assembler::GreaterThan, scratch2, dest, &jumpToDefault);
  
    // index := val - low.
+diff --git a/js/src/jit/BaselineJIT.h b/js/src/jit/BaselineJIT.h
+index 5dae839..5bea1f9 100644
+--- a/js/src/jit/BaselineJIT.h
++++ b/js/src/jit/BaselineJIT.h
+@@ -69,6 +69,9 @@ using ResumeOffsetEntryVector =
+ // that limitation. Use a stricter limit on the acceptable script size to
+ // avoid crashing when branches go out of range.
+ static constexpr uint32_t BaselineMaxScriptLength = 1000000u;
++#elif defined(JS_CODEGEN_C33)
++// The same for branches with a range of 2MB.
++static constexpr uint32_t BaselineMaxScriptLength = 50000u;
+ #else
+ static constexpr uint32_t BaselineMaxScriptLength = 0x0fffffffu;
+ #endif
 diff --git a/js/src/jit/CacheIRCompiler.cpp b/js/src/jit/CacheIRCompiler.cpp
 index 3d7059e..6bf090c 100644
 --- a/js/src/jit/CacheIRCompiler.cpp
@@ -6313,7 +6327,7 @@ index 0000000..51df1ef
 +
 diff --git a/js/src/jit/c33/MacroAssembler-c33.h b/js/src/jit/c33/MacroAssembler-c33.h
 new file mode 100644
-index 0000000..7d3d300
+index 0000000..1137429
 --- /dev/null
 +++ b/js/src/jit/c33/MacroAssembler-c33.h
 @@ -0,0 +1,962 @@
@@ -6970,7 +6984,7 @@ index 0000000..7d3d300
 +
 +  void tagValue(JSValueType type, Register payload, ValueOperand dest) {
 +    MOZ_ASSERT(dest.typeReg() != dest.payloadReg());
-+    MOZ_ASSERT(payload != dest.typeReg());
++    // The payload can be in the type register.
 +    move(payload, dest.payloadReg());
 +    moveImm(JSVAL_TYPE_TO_TAG(type), dest.typeReg());
 +  }

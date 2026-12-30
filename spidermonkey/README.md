@@ -73,6 +73,9 @@ The core traps on a misaligned access. `Assembler::SupportsUnalignedAccesses()`
 is false, and the macro assembler asserts that a displacement is a multiple
 of the size of the access.
 
+A branch reaches 2 MB, so the baseline compiler takes scripts of up to 50,000
+bytes of bytecode. Longer ones run in the baseline interpreter.
+
 Ion is not supported: `ion` is false by default on the C33.
 
 `tests/bench.js` in wremu-kv260 at 60 MHz, in milliseconds:
