@@ -3303,6 +3303,13 @@ c33_sep_data_symbol_p (rtx sym)
       || c33_large_data_p (decl))
     return false;
 
+  /* A const object of a class with a constructor is in .rodata if the
+     initializer is constant and in .data otherwise.  A declaration does
+     not show which.  */
+  if (DECL_EXTERNAL (decl)
+      && TYPE_READONLY (strip_array_types (TREE_TYPE (decl))))
+    return false;
+
   if (DECL_SECTION_NAME (decl))
     {
       const char *name = DECL_SECTION_NAME (decl);
