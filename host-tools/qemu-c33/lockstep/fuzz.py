@@ -263,23 +263,12 @@ class Generator:
             self.emit((0x0300 if unaligned else 0xbf00) | (base << 4) | delta,
                       comment="copyu.w" if unaligned else "copy.w")
 
-    def copy565(self):
-        base = self.rng.choice((10, 11))
-        delta = self.rng.choice([r for r in WRITABLE if r != base])
-        src = self.rng.randrange(0, BUFFER - 127, 16)
-        dst = self.rng.choice((src, src // 2 & ~15,
-                               self.rng.randrange(0, BUFFER - 127, 16)))
-        self.load_imm(base, src)
-        self.emit(self.enc.one("ADD", "R_R", [base, BASE]))
-        self.load_imm(delta, (dst - src) & 0xffffffff)
-        self.emit(0x0200 | (base << 4) | delta, comment="copy565.w")
-
     def word_op(self):
         """divremu.w, clz.w, ctz.w, crc32.w and the pixel instructions."""
         rd = self.rng.choice(WRITABLE)
         base, sources = self.rng.choice((
             (0x0700, (12, 14)), (0x0300, (8, 9)), (0x0300, (13, 15)),
-            (0x0100, (10, 11)), (0x0100, (14, 15)), (0x0200, (14, 15))))
+            (0x0100, (14, 15)), (0x0200, (14, 15))))
         rs = self.rng.choice(sources)
         if base == 0x0700 and rs == 12 and self.rng.random() < 0.7:
             self.load_imm(12, self.rng.getrandbits(32) >>
@@ -377,7 +366,7 @@ class Generator:
                  (self.memory_sp, 8), (self.bit, 5), (self.sreg, 6),
                  (self.psr, 4), (self.stack, 4), (self.branch, 8),
                  (self.atomic, 5), (self.fill, 3), (self.copy_line, 4),
-                 (self.fpu, 15), (self.word_op, 6), (self.copy565, 2)]
+                 (self.fpu, 15), (self.word_op, 6)]
         funcs = [k for k, _ in kinds]
         weights = [w for _, w in kinds]
         for _ in range(count):

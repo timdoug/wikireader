@@ -567,12 +567,10 @@ let Constraints = "$src = $rd", hasSideEffects = 0 in {
 let Defs = [ALR] in
 def DIVREMUW : FXRR3<0x07, 0, (outs GPR:$rd), (ins GPR:$src, GPR12or14:$rs),
                      "divremu.w\t$rd, $rs">;
-def BLEND565 : FXRR2<0x03, 0b100, (outs GPR:$rd), (ins GPR:$src, GPR8or9:$rs),
-                     "blend565\t$rd, $rs">;
+def MUL8X4   : FXRR2<0x03, 0b100, (outs GPR:$rd), (ins GPR:$src, GPR8or9:$rs),
+                     "mul8x4\t$rd, $rs">;
 def ADDSATB  : FXRR3<0x03, 1, (outs GPR:$rd), (ins GPR:$src, GPR13or15:$rs),
                      "addsat.b\t$rd, $rs">;
-def PACK565  : FXRR2<0x01, 0b101, (outs GPR:$rd), (ins GPR:$src, GPR10or11:$rs),
-                     "pack565\t$rd, $rs">;
 def CRC32W   : FXRR2<0x01, 0b111, (outs GPR:$rd), (ins GPR:$src, GPR14or15:$rs),
                      "crc32.w\t$rd, $rs">;
 def CLZW : FXR<0x02e, (outs GPR:$r), (ins GPR:$src), "clz.w\t$r",
@@ -672,7 +670,6 @@ class FLine<bits<8> op, bits<3> hi, string asm, RegisterClass Base>
 def FILLW    : FLine<0xbf, 0b011, "fill.w", GPR6or7>;
 def COPYW    : FLine<0xbf, 0b101, "copy.w", GPR10or11>;
 def COPYUW   : FLine<0x03, 0b101, "copyu.w", GPR10or11>;
-def COPY565W : FLine<0x02, 0b101, "copy565.w", GPR10or11>;
 
 def LLW : C33Inst<(outs GPR:$rd), (ins GPR:$rb), "ll.w\t$rd, [$rb]", []> {
   bits<4> rd;

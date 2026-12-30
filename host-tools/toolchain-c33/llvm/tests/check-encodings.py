@@ -49,8 +49,8 @@ XDISPLAY = {'xcmp': 'cmp', 'xld.w': 'ld.w', 'xand': 'and', 'xoor': 'or',
 MMU_SREGS = re.compile(r'%(ptbr|far|fsr|mmucr|tp|cpuid)\b')
 MMU_ONLY = re.compile(
     r'(f(add|sub|mul|div|cmp)\.[sd]|fcvt\.|[iu]tof\.|fto[iu]\.|'
-    r'divremu\.w|blend565|pack565|addsat\.b|crc32\.w|c[lt]z\.w|fill\.w|'
-    r'copy(u|565)?\.w|ll\.w|sc\.w|fence|tlbi\.)')
+    r'divremu\.w|mul8x4|addsat\.b|crc32\.w|c[lt]z\.w|fill\.w|'
+    r'copyu?\.w|ll\.w|sc\.w|fence|tlbi\.)')
 
 
 def gnu_words():

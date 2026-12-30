@@ -191,16 +191,12 @@ module primer_ddr3_test #(parameter integer INDEX_BITS = 10, parameter SAME_CLOC
     reg [15:0] repeated_offsets = 0, reverse_offsets = 0;
     reg [3:0] saved_offset;
     reg [15:0] copied_offsets = 0;
-    integer copied = 0, packed_lines = 0;
+    integer copied = 0;
     reg [24:0] p_addr;
     reg [1:0] p_size;
     reg [31:0] expected, mask, p_wdata;
-    wire pack_merge = p_copy && saved_offset == 0;
-    wire reverse_merge = p_copy && !pack_merge && p_addr[3:0] == saved_offset;
+    wire reverse_merge = p_copy && p_addr[3:0] == saved_offset;
 
-    function automatic [15:0] rgb565(input [31:0] rgb);
-        rgb565 = ((rgb >> 8) & 16'hf800) | ((rgb >> 5) & 16'h07e0) | ((rgb >> 3) & 31);
-    endfunction
     // Icarus advances the seed argument. Verilator would restart
     // the sequence on every call, so seed that simulator once
     // with +verilator+seed+N and let it advance its own state.
@@ -231,21 +227,19 @@ module primer_ddr3_test #(parameter integer INDEX_BITS = 10, parameter SAME_CLOC
             if (d_size == 3 && d_write) offset = 0;
             // Model a split source by requesting the last byte next.
             // Choose its physical line independently of the first.
-            // After an aligned input, also exercise copy565.w on the
-            // split cache. A second aligned read supplies pixels 4-7.
             if (d_pending && !p_write && p_size == 3 && !p_copy &&
-                (|p_addr[3:0] || (EXTRA_READ_PORT && SAME_CLOCK && DATA_PREFETCH && random_word() % 2))) begin
+                |p_addr[3:0]) begin
                 d_req = 1;
                 d_write = 0;
                 d_size = 3;
                 d_copy = 1;
-                offset = |p_addr[3:0] ? p_addr[3:0] - 1'b1 : 0;
+                offset = p_addr[3:0] - 1'b1;
             end
             // Continue in either direction and sometimes reverse
             // again. Alternate runs with stores of the result.
             if (EXTRA_READ_PORT && d_pending && !p_write && p_size == 3 && p_copy) begin
                 d_req = 1;
-                d_write = pack_merge || random_word() % 2 == 0;
+                d_write = random_word() % 2 == 0;
                 d_size = 3;
                 d_copy = 1;
                 offset = d_write ? 0 : (random_word() % 2 ?
@@ -328,15 +322,6 @@ module primer_ddr3_test #(parameter integer INDEX_BITS = 10, parameter SAME_CLOC
                         for (i = 0; i < 16; i = i + 1)
                             if (i + p_addr[3:0] < 16)
                                 saved_line[8*i +: 8] <= model[model_index(p_addr) + i];
-                    end else if (pack_merge) begin
-                        packed_lines <= packed_lines + 1;
-                        for (i = 0; i < 4; i = i + 1) begin
-                            saved_line[16*i +: 16] <= rgb565(source_head[32*i +: 32]);
-                            saved_line[64+16*i +: 16] <= rgb565({model[model_index(p_addr) + 4*i + 3],
-                                                               model[model_index(p_addr) + 4*i + 2],
-                                                               model[model_index(p_addr) + 4*i + 1],
-                                                               model[model_index(p_addr) + 4*i]});
-                        end
                     end else if (reverse_merge) begin
                         reverse_offsets[saved_offset] <= 1;
                         for (i = 0; i < 16; i = i + 1)
@@ -850,11 +835,6 @@ module primer_ddr3_test #(parameter integer INDEX_BITS = 10, parameter SAME_CLOC
             $display("Loads behind ordinary stores: %0d independent, %0d collisions", concurrent, conflicts);
             if (!concurrent || !conflicts)
                 $fatal(1, "Missed an overlapping load path");
-            if (SAME_CLOCK && DATA_PREFETCH) begin
-                $display("RGB565 line conversions %0d", packed_lines);
-                if (!packed_lines)
-                    $fatal(1, "Missing RGB565 line conversions");
-            end
             if (reverse_offsets !== 16'hfffe)
                 $fatal(1, "Missing repeated head offsets in %h", reverse_offsets);
             if (repeated_offsets !== 16'hfffe)

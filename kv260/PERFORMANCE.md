@@ -275,28 +275,6 @@ timer. The 170 MHz simulation also passed the 1080p desktop test with
 the same Dillo pixel hash, `d9a8f2c0`. These are offline results.
 The board hasn't run this build.
 
-## Copying 32-bit windows to the RGB565 desktop
-
-The `copy565.w` extension in `7dfbd5e0` repurposes the two source lines
-already saved by the L1 for unaligned copies. The store selects the
-red, green and blue bits of eight pixels. Pixman patch 0015 uses the
-instruction.
-
-In Verilator at 175 MHz, `pix-bench --windows` on this revision took
-2,748 µs to present an aligned 400×400 rectangle with the previous
-Pixman library and 743 µs with patch 0015. Those are averages over six
-copies after warmup. Both libraries passed the clipped and masked
-pixel checks, including reversed rows and RGB and BGR layouts.
-
-A separate 175 MHz simulation included the candidate scalar read-ahead
-and ordered branch changes. Switching only the Pixman library cut
-the same rectangle from 2,458 µs to 749 µs. With a 1920×1080 desktop,
-`desktop-bench.py --hd --only gears --frames 12` went from 42.05 to
-45.04 FPS for the 400×400 GLX window. The RGBA and depth hashes for
-all four poses matched. This test includes drawing the gears, so its
-speedup is smaller than the conversion speedup. These measurements
-don't establish the maximum clock or actual display latency.
-
 ## Four C33 CPUs
 
 The [SMP machine](SMP.md) runs one Linux kernel across four cores.

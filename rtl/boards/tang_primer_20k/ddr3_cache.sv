@@ -232,11 +232,6 @@ module primer_ddr3_cache #(
     // Rotate by words when saving the source and by bytes at the
     // store. Both source fragments use the first address's word index.
     reg [127:0] copy_data, spare;
-    reg copy_pack;
-    function automatic [63:0] pack565(input [127:0] pixels);
-        for (int k = 0; k < 4; k++)
-            pack565[16*k +: 16] = {pixels[32*k+19 +: 5], pixels[32*k+10 +: 6], pixels[32*k+3 +: 5]};
-    endfunction
     reg [3:0] copy_offset;
     wire [1:0] copy_word = b_copy ? copy_offset[3:2] : b_addr[3:2];
     wire [127:0] rotated = 128'({window_result, window_result} >> {copy_word, 5'b0});
@@ -245,8 +240,7 @@ module primer_ddr3_cache #(
     // Rotate the word, so the high bytes of a store at any address are
     // in the lanes of the next word.
     wire [31:0] store_word = 32'({b_wdata, b_wdata} >> {-b_addr[1:0], 3'b0});
-    wire [127:0] copy_result = SPLIT && copy_pack ? {pack565(copy_data), pack565(spare)} : copy_aligned;
-    wire [127:0] store_data = b_window ? window_data : b_copy ? copy_result : {4{store_word}};
+    wire [127:0] store_data = b_window ? window_data : b_copy ? copy_aligned : {4{store_word}};
     // Enable all four banks for a saved line or a repeated word.
     wire [15:0] byte_enable = b_window ? window_lanes : b_whole ? 16'hffff :
                               store_lanes << b_addr[3:0];
@@ -543,15 +537,9 @@ module primer_ddr3_cache #(
     wire bypass_load = load_forward || quick_line;
     assign window_result = bypass_load ? load_data : b_line_data;
     wire capture_copy = (load_done || load_forward) && b_whole && !b_window;
-    // Only copy565.w merges a second line after an aligned first
-    // read. At offset zero every lane shifts into spare, leaving
-    // the second line in copy_data. Keep both across window traffic.
     always @(posedge cpu_clk)
-        if (capture_copy) begin
-            copy_pack <= b_copy && copy_offset == 0;
-            if (!b_copy)
-                copy_offset <= b_addr[3:0];
-        end
+        if (capture_copy && !b_copy)
+            copy_offset <= b_addr[3:0];
 
     // The tail address ends one byte before the original offset.
     // A merge at the original offset brings a new head instead.

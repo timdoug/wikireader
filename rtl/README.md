@@ -226,15 +226,9 @@ With the `extended` input high at reset, `c33_core` is the extended C33 of
 [kv260/MMU.md](../kv260/MMU.md): user and supervisor modes, banked stack
 pointers, the fault registers, `tlbi`, `fence`, `ll.w`, `sc.w`, `ll.d` and
 `sc.d`. The extended build also implements the line, pixel,
-division, binary32 and CRC instructions. `blend565` uses twelve 8-bit
-products to blend two pixels in three execute cycles. `addsat.b` adds
-four mask bytes in two cycles. `pack565` truncates two 32-bit colors in one execute cycle.
-`copy565.w` converts eight colors directly between memory ranges.
-An aligned source read followed by a second aligned `d_copy` read
-leaves the two lines in the split L1's existing copy registers. The
-store selects the RGB bits from those registers. On word ports the
-core checks both source lines and the destination, then buffers the
-eight converted halfwords before issuing any stores.
+division, binary32 and CRC division, binary32 and CRC instructions. `mul8x4` scales four bytes by
+one factor with four 8-bit products in three execute cycles. `addsat.b`
+adds four bytes in two cycles.
 `crc32.w` folds four bytes into a gzip CRC in two execute cycles. It
 uses parallel XOR trees between the arithmetic unit's registers.
 `clz.w` and `ctz.w` share the divider's priority encoder. The latter
@@ -279,11 +273,10 @@ registers and stored words at every retirement. It runs both scalar and
 paired fetch, with and without random memory stalls (`MMU_STALL_SEEDS`).
 The scalar run uses static prediction and the wide run exercises the
 KV260 branch history table. A separate Icarus test checks 65,536
-vectors each for `blend565` and `addsat.b` against integer arithmetic.
-The MMU tests exercise forwarding and register aliasing for `pack565`
-and `crc32.w`. The Linux CRC test covers every bit of a word followed
-by a stream of pseudorandom words.
-The Linux test walks all 65,536 colors in each halfword. Another test checks
+vectors each for `mul8x4` and `addsat.b` against integer arithmetic.
+The MMU tests exercise forwarding and register aliasing for
+`crc32.w`. The Linux CRC test covers every bit of a word followed
+by a stream of pseudorandom words. Another test checks
 100,449 unsigned divisions, including zero divisors, powers of two and
 random full-width operands. The binary32 test compares the Verilated
 unit and the integer model in `emulator/src/c33_float.h` with the host's

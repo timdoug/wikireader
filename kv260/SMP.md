@@ -359,8 +359,8 @@ allocation, up to 3 GiB.
 * The cluster disables reuse of a saved source line across separate copy
   instructions. A different CPU could have modified it. A single copy
   instruction still uses the wide data path when possible. For example,
-  `copy565.w` snapshots two input lines per CPU and packs eight pixels
-  into one output line even when the destination overlaps the source.
+  `copyu.w` snapshots two input lines per CPU and writes one output line
+  even when the destination overlaps the source.
 * The on-chip RAM and boot ROM have a separate instruction port, granted
   round robin. The address is registered, and the word is held in a
   register of the requesting CPU until the fetch is repeated. External

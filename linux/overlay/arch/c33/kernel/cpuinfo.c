@@ -36,10 +36,10 @@ static int c33_cpuinfo_show(struct seq_file *m, void *v)
 	seq_puts(m, "cpu model\t: C33 extended\n"
 		    "MMU\t\t: Sv32\n");
 	seq_puts(m, "features\t: fill.w copy.w copyu.w"
-		    " blend565 addsat.b divremu.w fadd.s fsub.s fmul.s fdiv.s"
+		    " mul8x4 addsat.b divremu.w fadd.s fsub.s fmul.s fdiv.s"
 		    " fcmp.s itof.s ftoi.s fadd.d fsub.d fmul.d fdiv.d fcmp.d"
 		    " itof.d utof.d ftoi.d ftou.d fcvt.d.s fcvt.s.d"
-		    " pack565 crc32 copy565 clz.w ctz.w\n");
+		    " crc32 clz.w ctz.w\n");
 #else
 	seq_printf(m, "cpu model\t: %s\n", wikireader ? "S1C33E07" : "C33 PE");
 	seq_puts(m, "MMU\t\t: none\n");

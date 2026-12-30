@@ -511,7 +511,7 @@ RAM is the set of 256 MiB physical regions in the `LINE_STORE_BANKS`
 parameter of the core, and `NO_RAM_BANKS` in wremu-kv260 is the complement.
 
 Vector 6 is still raised before the translation for a misaligned `ll.w`,
-`sc.w`, `ll.d`, `sc.d`, `fill.w`, `copy.w` or `copy565.w` and for the
+`sc.w`, `ll.d`, `sc.d`, `fill.w` or `copy.w` and for the
 destination of `copyu.w`. In PE mode every misaligned halfword or word
 raises vector 6.
 
@@ -591,11 +591,11 @@ offset blocks reuse even through a different virtual mapping. A stall
 on the data port or an intervening ARM window access restores the
 ordinary read sequence.
 
-### 8.6 Packed pixels
+### 8.6 Packed bytes
 
 | Instruction | Encoding | Allowed sources |
 | --- | --- | --- |
-| `blend565 %rd,%rs` | `0x0300 \| rs << 4 \| rd` | `%r8`, `%r9` |
+| `mul8x4 %rd,%rs` | `0x0300 \| rs << 4 \| rd` | `%r8`, `%r9` |
 | `addsat.b %rd,%rs` | `0x0300 \| rs << 4 \| rd` | `%r13`, `%r15` |
 
 Both read the old values of the operands, including when the registers
@@ -603,26 +603,32 @@ coincide. Only the destination GPR changes. They leave PSR, ALR, AHR
 and the load-linked reservation alone. They work in either privilege
 mode. An `ext` prefix makes them undefined.
 
+`mul8x4` multiplies each unsigned byte of the destination by the low byte
+of the source and divides by 255, rounded to nearest. The upper 24 bits
+of the source are ignored.
+
+```
+out = floor((byte * factor + 127) / 255)
+```
+
 `addsat.b` adds corresponding unsigned bytes of the source and
 destination, clamping each sum to 255 independently.
 
-`blend565` composites an opaque pen through two 8-bit coverage masks.
-The low byte of the source applies to the low halfword of the
-destination and the next byte to the high halfword. The high half of
-the source is ignored. ALR holds the pen as `0xXXRRGGBB`. Each background
-halfword holds RGB565, with red in bits 15–11. Expand each background
-component to eight bits by repeating its most significant bits. For
-each component of each pixel, calculate
+Together they composite 32-bit pixels, and the results match the 8-bit
+arithmetic in Pixman. The order of the channels doesn't matter. For a
+premultiplied source in `%r13` and a background in `%r6`, OVER is
 
 ```
-scale(c, a) = floor((c * a + 127) / 255)
-out = scale(pen, coverage) + scale(background, 255 - coverage)
+    ld.w      %r8,%r13
+    srl       %r8,24
+    not       %r8,%r8          ; the low byte is 255 - alpha
+    mul8x4    %r6,%r8
+    addsat.b  %r6,%r13
 ```
 
-Keep the high 5, 6 and 5 bits of the resulting components. The two
-roundings match Pixman's 8-bit OVER. For BGR565 swap red and blue in
-the pen. An ordinary multiply overwrites ALR, so load the pen after
-any address calculations that might use a multiply.
+An opaque pen through an 8-bit mask is `mul8x4(pen, m)` plus
+`mul8x4(background, 255 - m)`. That sum never exceeds 255 in a byte, so
+an ordinary `add` is enough.
 
 ### 8.7 Unsigned division
 
@@ -672,22 +678,7 @@ infinities and NaNs saturate to `INT32_MIN` or `INT32_MAX` according
 to the input sign bit. These rules match the C33 libgcc helpers.
 The instructions don't generate floating-point traps or status flags.
 
-### 8.9 Packing RGB565 pixels
-
-`pack565 %rd,%rs` encodes as `0x0100 | rs << 4 | rd`. Any general
-register can be the destination. The source is `%r10` or `%r11`.
-The instruction reads both registers before updating the destination.
-For each input it concatenates bits 23–19, 15–10 and 7–3, discarding
-the high byte and truncating each channel. The old destination supplies
-the low halfword and the source supplies the high halfword. A word
-store puts the two pixels in that order in memory. Aliasing the two
-operands duplicates one color.
-
-The instruction runs in either privilege mode and can occupy a delay
-slot. It preserves PSR, AHR, ALR and the load-linked reservation. An
-`ext` prefix raises the undefined instruction exception.
-
-### 8.10 CRC-32 over one word
+### 8.9 CRC-32 over one word
 
 `crc32.w %rd,%rs` encodes as `0x0100 | rs << 4 | rd`. The source is
 `%r14` or `%r15`. Any general register can hold the running CRC.
@@ -709,34 +700,7 @@ Aliased operands give zero. The instruction runs in either privilege
 mode, can occupy a delay slot and preserves PSR, AHR, ALR and the
 reservation. An `ext` prefix raises the undefined instruction exception.
 
-### 8.11 Copying eight pixels to RGB565
-
-| Instruction | Encoding | Operation |
-| --- | --- | --- |
-| `copy565.w [%rb]+,%rd` | `0x0200 \| rb << 4 \| rd` | Read eight 32-bit colors at the old `%rb`, store eight 16-bit colors at the old `%rb + %rd`, then add 32 to `%rb` |
-
-The base is `%r10` or `%r11`. Any general register can hold the byte
-displacement, including the base itself. Addition wraps modulo 2³².
-For each input word, bits 23–19, 15–10 and 7–3 become bits 15–11,
-10–5 and 4–0 of the corresponding output halfword. This matches
-`pack565` for four pairs in memory order. Alpha doesn't affect the
-result. Matching BGR layouts work the same way.
-
-Both addresses must be 16-byte aligned. The first input line can be
-the last line of a page. Check alignment first (vector 6), then load
-access at `%rb` and `%rb + 16` in that order, then store access at
-`%rb + %rd`. Each fault reports the failing address and leaves both
-the base and destination unchanged. Use ordinary RAM. All eight reads
-precede the first write, even for overlapping physical ranges. The
-transfer isn't atomic.
-
-The instruction works in either mode and in a delay slot. It preserves
-PSR, AHR, ALR and the reservation. An `ext` prefix raises the undefined
-instruction exception. For consecutive groups, subtract 16 from the
-displacement after each instruction. The source advances by 32 bytes
-while the next output starts 16 bytes after the last one.
-
-### 8.12 Counting zero bits
+### 8.10 Counting zero bits
 
 | Instruction | Encoding | Effect |
 | --- | --- | --- |
@@ -748,7 +712,7 @@ All sixteen registers are encodable. Either operation on zero returns
 They preserve PSR, AHR, ALR and the reservation. An `ext` prefix raises
 the undefined instruction exception.
 
-### 8.13 Double-precision arithmetic, comparisons and conversions
+### 8.11 Double-precision arithmetic, comparisons and conversions
 
 These instructions occupy `0xe000`–`0xedff`: bits 11–8 select the
 operation, bits 7–4 `%rs` and bits 3–0 `%rd`.

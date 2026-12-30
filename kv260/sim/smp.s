@@ -89,31 +89,6 @@ wait:
 	jrne	wait
 
 race:
-	# Convert eight pixels over the input's second line. Each CPU
-	# supplies its own red component and must get its own result.
-	ld.w	%r13,%r10
-	xld.w	%r10,colors
-	ld.w	%r4,%r8
-	sll	%r4,5
-	add	%r10,%r4
-	ld.w	%r4,%r8
-	sll	%r4,19
-	ld.w	[%r10],%r4
-	ld.w	%r9,16
-	.short	0x02a9   /* copy565.w, base r10 and displacement r9 */
-	sub	%r10,16
-	ld.w	%r11,[%r10]
-	srl	%r4,8
-	xor	%r11,%r4
-	xld.w	%r4,0x07e00000
-	cmp	%r11,%r4
-	xjrne	failed
-	xld.w	%r11,[%r10+12]
-	xld.w	%r4,0x001ff800
-	cmp	%r11,%r4
-	xjrne	failed
-	ld.w	%r10,%r13
-
 	xld.w	%r11,512
 1:	.short	0xaf54
 	add	%r4,1
@@ -255,11 +230,6 @@ go:	.long 0,0,0,0
 both:	.long 0,0,0,0
 done:	.long 0,0,0,0
 masks:	.long 1,2,4,8
-colors:
-	.rept 4
-	.long 0,0x00ff00,0xff00ff,0xffffff
-	.long 0x123456,0xabcdef,0xff0000,0x0000ff
-	.endr
 descriptor:	.long entropy,0,4,2
 available:	.short 0,1,0,0
 	.balign 16

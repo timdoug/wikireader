@@ -789,54 +789,6 @@ static void test_copy(void)
 	check("prefixed copy.w is undefined", c.pc, handler(3));
 }
 
-static void test_copy565(void)
-{
-	const uint32_t va = UVA(PG_STACK2) - 16, tail = UPA(0x10);
-	unsigned mismatches = 0;
-
-	printf("\nRGB565 line copies\n");
-	for (unsigned base = 10; base <= 11; ++base)
-		for (unsigned delta = 0; delta < 16; ++delta) {
-			uint32_t dst = delta == base ? (va + va) & 0x3fffff : UPA(PG_STACK);
-
-			user_insn(0x0200 | (base << 4) | delta);
-			map_user(L2_1, PG_STACK2, tail, URW);
-			put32(ROOT1 + 0x200 * 4, pte(0, URW));
-			c.r[delta] = UVA(PG_STACK) - va;
-			c.r[base] = va;
-			c.sr[SR_PSR] |= PSR_N | PSR_Z | PSR_C | PSR_V;
-			uint32_t displacement = c.r[delta], psr = c.sr[SR_PSR];
-			put32(dst - 4, 0x31415926);
-			put32(dst + 16, 0x27182818);
-			for (unsigned i = 0; i < 8; i++) {
-				uint32_t rgb = i * 0x2021;
-				uint32_t pixel = ((rgb & 0xf800) << 8) | ((rgb & 0x7e0) << 5) |
-						 ((rgb & 31) << 3) | 0xff070307;
-				put32((i < 4 ? UPA(PG_DATA) + 0xff0 : tail) + 4 * (i % 4), pixel);
-			}
-			step(1);
-			if (c.r[base] != va + 32 || c.sr[SR_PSR] != psr ||
-			    c.pc != UVA(PG_CODE) + 2 || (delta != base && c.r[delta] != displacement) ||
-			    get32(dst - 4) != 0x31415926 || get32(dst + 16) != 0x27182818)
-				++mismatches;
-			for (unsigned i = 0; i < 4; i++)
-				if (get32(dst + 4*i) != (2*i * 0x2021 | ((2*i + 1) * 0x2021 << 16)))
-					++mismatches;
-		}
-	check("all 32 copy565.w encodings across disjoint pages", mismatches, 0);
-	user_insn(0x02a6);
-	c.r[10] = UVA(PG_HOLE) - 16;
-	c.r[6] = UVA(PG_RO) - c.r[10];
-	step(1);
-	expect_fault("copy565.w second load before store", UVA(PG_HOLE),
-		     C33_FAULT_LEAF_INVALID, 1, UVA(PG_CODE));
-	check("copy565.w fault preserves base", c.r[10], UVA(PG_HOLE) - 16);
-	user_insn(0xc000);
-	put16(UPA(PG_CODE) + 2, 0x02b6);
-	step(2);
-	check("prefixed copy565.w is undefined", c.pc, handler(3));
-}
-
 static void test_copy_unaligned(void)
 {
 	unsigned mismatches = 0;
@@ -903,16 +855,16 @@ static void test_pixels(void)
 		for (unsigned rd = 0; rd < 16; ++rd) {
 			user_insn(0x0300 | rs << 4 | rd);
 			c.r[rd] = 0x0123a55a;
-			c.r[rs] = 0xdeadff00;
+			c.r[rs] = 0xdeadff80;
 			c.sr[SR_ALR] = 0x7bff0000;
 			c.sr[SR_PSR] |= PSR_Z | PSR_V;
 			c.resv_valid = true;
 			c.resv_line = 0x3000;
 			uint32_t psr = c.sr[SR_PSR];
-			uint32_t want = i < 2 ? (rs == rd ? 0xf800ff00 : 0xf800a55a)
-					      : (rs == rd ? 0xffffff00 : 0xdfd0ff5a);
+			uint32_t want = i < 2 ? (rs == rd ? 0x6f578040 : 0x0112532d)
+					      : (rs == rd ? 0xffffffff : 0xdfd0ffda);
 			step(1);
-			if (c.r[rd] != want || (rs != rd && c.r[rs] != 0xdeadff00) ||
+			if (c.r[rd] != want || (rs != rd && c.r[rs] != 0xdeadff80) ||
 			    c.sr[SR_ALR] != 0x7bff0000 || c.sr[SR_PSR] != psr ||
 			    !c.resv_valid || c.resv_line != 0x3000 || c.pc != UVA(PG_CODE) + 2)
 				++mismatches;
@@ -923,36 +875,6 @@ static void test_pixels(void)
 		check("prefixed pixel instruction is undefined", c.pc, handler(3));
 	}
 	check("all 64 pixel encodings in user mode", mismatches, 0);
-}
-
-static void test_pack565(void)
-{
-	unsigned mismatches = 0;
-	for (unsigned j = 0; j < 32; ++j) {
-		unsigned rd = j & 15, rs = 10 + (j >> 4);
-		user_insn(0x01a0 | j);
-		c.r[rd] = 0x12f0a80f;
-		c.r[rs] = 0xe71153bf;
-		c.sr[SR_PSR] |= PSR_Z | PSR_V;
-		c.sr[SR_ALR] = 0x12843234;
-		c.sr[SR_AHR] = 0xbda72378;
-		c.resv_valid = true;
-		c.resv_line = 0x3000;
-		uint32_t psr = c.sr[SR_PSR];
-		uint32_t want = (2u << 27) | (20u << 21) | (23u << 16);
-		want |= rs == rd ? want >> 16 : (30u << 11) | (42u << 5) | 1u;
-		step(1);
-		if (c.r[rd] != want || (rd != rs && c.r[rs] != 0xe71153bf) ||
-		    c.sr[SR_ALR] != 0x12843234 || c.sr[SR_AHR] != 0xbda72378 ||
-		    c.sr[SR_PSR] != psr || !c.resv_valid || c.resv_line != 0x3000 ||
-		    c.pc != UVA(PG_CODE) + 2)
-			++mismatches;
-	}
-	check("all 32 pack565 encodings in user mode", mismatches, 0);
-	user_insn(0xc000);
-	put16(UPA(PG_CODE) + 2, 0x01a6);
-	step(2);
-	check("prefixed pack565 is undefined", c.pc, handler(3));
 }
 
 static void test_crc32(void)
@@ -1120,10 +1042,8 @@ int main(void)
 	test_fill();
 	test_copy();
 	test_copy_unaligned();
-	test_copy565();
 	test_pixels();
 	test_divrem();
-	test_pack565();
 	test_crc32();
 	test_binary32();
 	test_double_fault();

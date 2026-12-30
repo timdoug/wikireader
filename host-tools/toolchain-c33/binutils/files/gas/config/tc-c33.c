@@ -1237,8 +1237,7 @@ int g_iAdvance = 0;		/* 1 = C33 ADV (advanced) architecture.  */
 int g_iPE      = 0;		/* 1 = C33 PE architecture.  */
 int g_iMedda32 = 0;		/* 1 = do not use the default data area.  */
 /* 1 = the extended core (kv260/MMU.md): the PE set plus ll.w, sc.w,
-   fill.w, copy.w, copyu.w, copy565.w, blend565, addsat.b,
-   pack565, crc32.w, clz.w, ctz.w,
+   fill.w, copy.w, copyu.w, mul8x4, addsat.b, crc32.w, clz.w, ctz.w,
    divremu.w, binary32 and binary64 arithmetic, compares and conversions,
    fence, TLB operations and MMU special registers for the C33 Linux ELF ABI.
    A c33mmu target assembles for it by default.  */
@@ -2534,13 +2533,10 @@ md_assemble (char * str)
                       errmsg = _("divremu.w divisor must be r12 or r14");
                     else if (g_iMmu && opcode->opcode == 0x0380 && operand->shift == 4
                              && ex.X_add_number != 8 && ex.X_add_number != 9)
-                      errmsg = _("blend565 source must be r8 or r9");
+                      errmsg = _("mul8x4 source must be r8 or r9");
                     else if (g_iMmu && opcode->opcode == 0x03d0 && operand->shift == 4
                              && ex.X_add_number != 13 && ex.X_add_number != 15)
                       errmsg = _("addsat.b source must be r13 or r15");
-                    else if (g_iMmu && opcode->opcode == 0x01a0 && operand->shift == 4
-                             && ex.X_add_number != 10 && ex.X_add_number != 11)
-                      errmsg = _("pack565 source must be r10 or r11");
                     else if (g_iMmu && opcode->opcode == 0x01e0 && operand->shift == 4
                              && ex.X_add_number != 14 && ex.X_add_number != 15)
                       errmsg = _("crc32.w source must be r14 or r15");

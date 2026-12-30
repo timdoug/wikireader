@@ -1381,84 +1381,6 @@ u_data:
 	sub	%r6,%r10
 	.short	0x03a6,0x03a6
 
-	/* copy565.w snapshots both source lines. Check postincrement,
-	   overlapping outputs and a normal copy immediately afterwards. */
-	xld.w	%r4,UVA(PG_DATA)+0xc00
-	xld.w	%r5,0x12345678
-	xld.w	%r8,0x5a3b1d2f
-	.rept	24
-	ld.w	[%r4]+,%r5
-	add	%r5,%r8
-	.endr
-	xld.w	%r10,0x81000000+UPA(PG_DATA)+0xc00
-	xld.w	%r6,0x100
-	.short	0x02a6
-	sub	%r6,16
-	.short	0x02a6
-	ld.w	%r6,16
-	jp.d	1f
-	.short	0x02a6
-1:	ld.w	%r8,[%r10]
-	.short	0xbfa6
-	xld.w	%r11,UVA(PG_DATA)+0xc00
-	ld.w	%r6,0
-	.short	0x02b6
-	ld.w	%r6,16
-	.short	0x02b6
-	xld.w	%r11,0x81000000+UPA(PG_DATA)+0xc00
-	ld.w	%r6,0
-	.short	0x02b6
-	xld.w	%r6,UVA(PG_DATA)+0xd20
-	sub	%r6,%r11
-	.short	0x02b6
-	xld.w	%r10,UVA(PG_DATA)+0xc00
-	xld.w	%r6,0x81000000+UPA(PG_DATA)+0xd30
-	sub	%r6,%r10
-	.short	0x02a6
-	/* The displacement may come from the postincrement register. */
-	xld.w	%r10,UVA(PG_DATA)+0xc00
-	.short	0x02aa
-	sub	%r10,16		/* Must see the incremented base. */
-	ld.w	%r8,%r10
-
-	/* Two translations, including a change of bus width and
-	   noncontiguous physical pages. */
-	.irp	base,0xff0,0x1ff0
-	xld.w	%r10,UVA(PG_MIXED)+\base
-	ld.w	%r6,%r10
-	xld.w	%r5,0xaa2255cc
-	.short	0xbf65
-	xld.w	%r5,0x771144bb
-	.short	0xbf65
-	xld.w	%r6,0x81000000+UPA(PG_DATA)+0xd40
-	sub	%r6,%r10
-	.short	0x02a6
-	.endr
-
-	/* Source and destination alignment, then missing first or
-	   second input page and a read-only destination. */
-	xld.w	%r10,UVA(PG_DATA)+4
-	xld.w	%r6,-4
-	.short	0x02a6
-	xld.w	%r10,UVA(PG_DATA)
-	ld.w	%r6,2
-	.short	0x02a6
-	xld.w	%r10,UVA(PG_HOLE)
-	ld.w	%r6,0
-	.short	0x02a6
-	xld.w	%r10,UVA(PG_STACK2)+0xff0
-	xld.w	%r6,UVA(PG_DATA)+0xd60
-	sub	%r6,%r10
-	.short	0x02a6
-	xld.w	%r10,0x81000000+UPA(PG_DATA)+0xc00
-	xld.w	%r6,UVA(PG_RO)
-	sub	%r6,%r10
-	.balign	4
-	.short	0x02a6
-	sub	%r6,16			/* The fault must leave this pending. */
-	ld.w	%r8,%r6
-	ld.w	%r9,%psr
-
 	/* Subtract the reverse stride from the updated source. Check
 	   aliasing, both alignments, flags, byte fallback and faults. */
 	xld.w	%r10,0x81000000+UPA(PG_DATA)+0xc3f
@@ -1591,18 +1513,18 @@ u_data:
 	ld.w	%r10,%ahr
 	ld.w	%r11,%alr
 
-	/* Pixel pairs and A8 masks. Check ALR forwarding, both register
-	   ports, a load-use hazard, aliasing, and a delayed slot. */
+	/* Alpha scaling and A8 masks. Check both register ports,
+	   a load-use hazard, aliasing, and a delayed slot. */
 	xld.w	%r5,UVA(PG_DATA)+0xda0
 	xld.w	%r6,0x594df98a
 	xld.w	%r8,0xadbe80e6
 	xld.w	%r4,0xaaa659ea
 	ld.w	%alr,%r4
-	.short	0x0386			/* blend565 %r6,%r8 */
-	.short	0x0388			/* blend565 %r8,%r8 */
+	.short	0x0386			/* mul8x4 %r6,%r8 */
+	.short	0x0388			/* mul8x4 %r8,%r8 */
 	ld.w	[%r5],%r8
 	ld.w	%r9,[%r5]
-	.short	0x0396			/* blend565 %r6,%r9 */
+	.short	0x0396			/* mul8x4 %r6,%r9 */
 	ld.w	%r13,%r6
 	.short	0x03dd			/* addsat.b %r13,%r13 */
 	.short	0x03d6			/* addsat.b %r6,%r13 */
@@ -1613,23 +1535,6 @@ u_data:
 	ld.w	%r6,%alr
 	.short	0xc000,0x0386		/* prefixed forms are undefined */
 	.short	0xc000,0x03d6
-
-	/* Pack distinct, aliased, forwarded and loaded RGB888 colors.
-	   Store the result from a branch slot without losing ALR. */
-	xld.w	%r5,UVA(PG_DATA)+0xda0
-	xld.w	%r6,0x7779653f
-	xld.w	%r10,0x12d4bead
-	.short	0x01a6			/* pack565 %r6,%r10 */
-	ld.w	[%r5],%r6
-	ld.w	%r11,[%r5]
-	.short	0x01ba			/* pack565 %r10,%r11 */
-	.short	0x01aa			/* pack565 %r10,%r10 */
-	ld.w	%r6,[%r5]
-	.short	0x01b6			/* pack565 %r6,%r11 */
-	jp.d	1f
-	.short	0x01ab			/* pack565 %r11,%r10 */
-1:	ld.w	[%r5],%r11
-	.short	0xc000,0x01b6		/* prefixed form is undefined */
 
 	/* Chained CRC over "12345678", load forwarding, both sources,
 	   a delayed slot and aliased operands. */

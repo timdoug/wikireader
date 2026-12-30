@@ -49,10 +49,7 @@ module c33_core #(
     // Issue sc.d to those regions as one store of eight bytes: d_wide
     // is high and d_upper holds the high word. A machine with one CPU
     // can store the two words separately.
-    parameter DOUBLE_STORE = 0,
-    // A merge after an aligned read converts both lines to RGB565.
-    // This only needs state within a single copy565.w instruction.
-    parameter WIDE_PACK = CHAIN_COPY
+    parameter DOUBLE_STORE = 0
 ) (
     input  wire        clk,
     input  wire        reset,
@@ -148,7 +145,7 @@ module c33_core #(
                      C_STACK = 6, C_BIT = 7, C_DSP = 8, C_SHIFT = 9, C_RETI = 10, C_BRK = 11,
                      C_RETD = 12, C_HALT = 13, C_EXC = 14, C_FAULT = 15;
     localparam [2:0] R_ARITH = 0, R_LOGIC = 1, R_IMM = 2, R_EXTEND = 3, R_SPECIAL = 4, R_SWAP = 5,
-                     R_PACK = 6, R_DSP = 7;
+                     R_DSP = 7;
     localparam [1:0] FL_NONE = 0, FL_ARITH = 1, FL_LOGIC = 2;
     localparam [1:0] E_INVALID = 1, E_PREFIX = 2, E_INT = 3;
     // X_EXCP1, X_EXCP2 and X_EXCPH check an extended-mode exception frame
@@ -166,11 +163,10 @@ module c33_core #(
                      X_EXCP1 = XS_PE | 6'd17, X_EXCP2 = XS_PE | 6'd18, X_EXCPH = XS_PE | 6'd19,
                      X_FILL = XS_PE | 6'd20, X_COPY_READ = XS_PE | 6'd21,
                      X_COPY_WRITE = XS_PE | 6'd22, X_COPY_TAIL = XS_PE | 6'd23,
-                     X_BLEND = XS_PE | 6'd24, X_DSP = XS_PE | 6'd25, X_WAIT_DSP = XS_PE | 6'd26,
-                     X_PACK_READ = XS_PE | 6'd27, X_PACK_WRITE = XS_PE | 6'd28,
+                     X_SCALE = XS_PE | 6'd24, X_DSP = XS_PE | 6'd25, X_WAIT_DSP = XS_PE | 6'd26,
                      X_COMPARE = XS_PE | 6'd29, X_LOW = XS_PE | 6'd30,
                      X_PAIR = XS_PE | 6'd31;
-    localparam [2:0] M_NONE = 0, M_GPR = 1, M_ALR = 2, M_AHR = 3, M_PC = 4, M_TMP = 5, M_PACK = 6,
+    localparam [2:0] M_NONE = 0, M_GPR = 1, M_ALR = 2, M_AHR = 3, M_PC = 4, M_TMP = 5,
                      M_JOIN = 7;
     localparam [1:0] B_SP = 0, B_XB = 1, B_PHYS = 2, B_HANDLER = 3;
     // The second integer lane issues only from a wide fetch on the
@@ -458,16 +454,11 @@ module c33_core #(
                         other[3:0] == primary[7:4] &&
                         ((other[15:8] == 8'h26 && other[7:4] != primary[7:4]) ||
                          other[15:10] == 6'b0110_01);
-    // copy565.w consumes 32 input bytes and writes 16. Subtracting
-    // 16 from the displacement prepares the next output. Y can use
-    // its own copy of the original displacement while X advances rb.
-    wire pack_step = primary[15:5] == 11'b0000_0010_101 && other[15:4] == 12'h650 &&
-                     other[3:0] == primary[3:0] && primary[7:4] != primary[3:0];
     wire other_wait;
     wire overlap_compare;
     wire d_second = !overlap_compare && SECOND_LANE && ext_mode && WIDE_FETCH && !d_slot && d_ext_count == 0 &&
                     (q_two[0] || q_two[1]) && (second_alu(other) || short_shift) && !other_wait &&
-                    ((first_alu(primary) && (separate || index_add || logic_byte)) || d_fold || reverse_step || pack_step);
+                    ((first_alu(primary) && (separate || index_add || logic_byte)) || d_fold || reverse_step);
     // An EXT following an ordinary instruction can issue
     // beside it. It doesn't use either lane's registers. The
     // next instruction sees the prefix even if X stalls.
@@ -510,9 +501,6 @@ module c33_core #(
     wire d_xvalid = ext_mode && first_op[OP_INVALID] && d_ext_count == 0;
     wire d_barrier = d_xvalid && barrier_encoding(first);
     wire d_tlbi = d_barrier && first[5:4] != 2'b11;
-    // Pack two XRGB8888 registers into one little-endian RGB565 pair.
-    // Source r10 or r11 keeps bit 5 set, clear of ADV macclr.
-    wire d_pack = d_xvalid && first[15:5] == 11'b0000_0001_101;
     // crc32.w uses source r14 or r15, outside the ld.cf encoding.
     wire d_crc = d_xvalid && first[15:5] == 11'b0000_0001_111;
     // clz.w and ctz.w read and replace rd. Bit 4 picks the direction.
@@ -524,9 +512,7 @@ module c33_core #(
     wire d_copy_op = d_xvalid && first[15:5] == 11'b1011_1111_101;
     // copyu.w has the same operands and allows an unaligned source.
     wire d_copyu_op = d_xvalid && first[15:5] == 11'b0000_0011_101;
-    // Convert eight XRGB8888 pixels to one aligned RGB565 line.
-    wire d_copy565_op = d_xvalid && first[15:5] == 11'b0000_0010_101;
-    // blend565 reads two mask bytes from r8 or r9 and the pen from ALR.
+    // mul8x4 scales the bytes of rd by the low byte of r8 or r9.
     // addsat.b reads four bytes from r13 or r15. Both update rd.
     wire d_pixel = d_xvalid && (first[15:5] == 11'b0000_0011_100 ||
                                 (first & 16'hffd0) == 16'h03d0);
@@ -771,12 +757,6 @@ module c33_core #(
             d_cls = C_SIMPLE;
             d_exc = 0;
         end
-        if (d_pack) begin
-            d_cls = C_SIMPLE;
-            d_exc = 0;
-            d_res = R_PACK;
-            d_wr1 = 1;
-        end
         if (take_cmp)
             d_cls = C_BRANCH;
         if (d_pixel || d_divrem || d_float || d_double || d_crc || d_count) begin
@@ -784,13 +764,13 @@ module c33_core #(
             d_exc = 0;
             d_res = R_DSP;
         end
-        if (d_fill || d_copy_op || d_copyu_op || d_copy565_op) begin
+        if (d_fill || d_copy_op || d_copyu_op) begin
             d_cls = C_MEM;
             d_exc = 0;
             d_store = d_fill;
             d_width = 2'd3;
             d_postinc = 1;
-            d_imm = d_copy565_op ? 32'd32 : 32'd16;
+            d_imm = 32'd16;
             d_lhs_b = 1;
             d_rhs_imm = 1;
         end
@@ -964,7 +944,7 @@ module c33_core #(
         // cycle except while an operation needs to keep them.
         reg [31:0] dst, src;
         wire hold_operands = x_valid && x_res == R_DSP &&
-                             (xs == X_RUN || xs == X_BLEND ||
+                             (xs == X_RUN || xs == X_SCALE ||
                               (xs == X_DSP && !x_insn[15] && !x_insn[10] && x_insn[7] && !advance));
         always @(posedge clk)
             if (!hold_operands) begin
@@ -1015,7 +995,7 @@ module c33_core #(
                             !x_insn[9] ? crc_result : x_insn[8] ? pixel_result : {26'b0, count};
         c33_pixel pixel (.clk(clk), .active(x_res == R_DSP && x_insn[10:7] == 4'b0111),
                          .sat(x_insn[6]),
-                         .pen(alr[23:0]), .dst(dst), .src(src), .result(pixel_result));
+                         .dst(dst), .src(src), .result(pixel_result));
     end else begin : no_extended_dsp
         assign dsp_result = 0;
         assign div_remainder = 0;
@@ -1033,9 +1013,6 @@ module c33_core #(
             R_EXTEND: x_result = extend_load(x_b, x_size, x_signed);
             R_SPECIAL: x_result = special_value;
             R_DSP: x_result = dsp_result;
-            R_PACK: x_result = EXTENDED == 0 ? 32'b0 :
-                               {x_b[23:19], x_b[15:10], x_b[7:3],
-                                x_a[23:19], x_a[15:10], x_a[7:3]};
             default: x_result = x_op[OP_SWAP] ?
                 {x_b[7:0], x_b[15:8], x_b[23:16], x_b[31:24]} :
                 {x_b[23:16], x_b[31:24], x_b[7:0], x_b[15:8]};
@@ -1195,10 +1172,9 @@ module c33_core #(
     // here.
     wire x_line = EXTENDED != 0 && x_size == 3;
     wire x_copy = x_line && !x_store;
-    reg x_copyu, x_packline;
+    reg x_copyu;
     reg x_reuse, x_reverse, source_live;
-    wire copy_tail = x_packline || (x_copyu && |x_b[3:0] && !x_reuse);
-    wire [31:0] tail_offset = x_packline ? 32'd16 : 32'd15;
+    wire copy_tail = x_copyu && |x_b[3:0] && !x_reuse;
     // A zero sum needs the opposite low nibble. At each bit the
     // required carry is the OR of all lower source bits. Compare
     // within a LUT per bit instead of putting a carry chain on traps.
@@ -1265,8 +1241,7 @@ module c33_core #(
     // Delay the base update until all the destination checks pass.
     wire late_denied = x_valid && d_fault &&
                       (xs == X_RETI1 || xs == X_STACK || (xs == X_PAIR && !m_valid) ||
-                       ((xs == X_COPY_WRITE || xs == X_COPY_TAIL || xs == X_COPY_READ ||
-                         xs == X_PACK_READ || xs == X_PACK_WRITE) && !m_valid) ||
+                       ((xs == X_COPY_WRITE || xs == X_COPY_TAIL || xs == X_COPY_READ) && !m_valid) ||
                        (xs == X_BIT && !x_op[OP_BTST] && !m_valid));
 `ifdef VERILATOR
     always @(posedge clk)
@@ -1332,10 +1307,10 @@ module c33_core #(
     // during the preceding read to keep the full address adder out
     // of the pipeline advance path.
     reg [3:0] copy_bank;
-    wire [31:0] next_line_addr = x_b + (xs == X_RUN && copy_tail ? tail_offset : x_a);
+    wire [31:0] next_line_addr = x_b + (xs == X_RUN && copy_tail ? 32'd15 : x_a);
     wire [3:0] direct_bank = xs == X_RUN ? x_b[31:28] : copy_bank;
     wire [3:0] line_bank = d_phys ? direct_bank : d_paddr[31:28];
-    wire split_line = x_line && (!LINE_STORE_BANKS[line_bank] || (x_packline && !WIDE_PACK));
+    wire split_line = x_line && !LINE_STORE_BANKS[line_bank];
     reg copy_line;
     wire wide_copy = copy_line && !split_line;
     // On a line read d_copy requests a merge with a saved source.
@@ -1349,12 +1324,6 @@ module c33_core #(
     reg [3:0] byte_pos;
     wire copy_backward = !x_a[4];
     wire copy_probe = xs == X_COPY_WRITE && x_copyu && !wide_copy && !copy_bytes;
-    // Translate both input lines and the destination before falling
-    // back to word transfers. Buffer the converted pixels until all
-    // eight reads finish, including when the destination aliases them.
-    wire pack_probe = x_packline && ((xs == X_RUN && split_line) ||
-                      ((xs == X_COPY_TAIL || xs == X_COPY_WRITE) && !wide_copy));
-    reg [127:0] packed_words;
     reg req, req_write, req_signed, step_ok, finish;
     reg [1:0] req_size;
     reg [31:0] req_wdata;
@@ -1446,7 +1415,7 @@ module c33_core #(
                     end
                     C_DSP: begin
                         if (EXTENDED != 0 && x_res == R_DSP)
-                            xs_next = x_insn[15] || x_insn[10] || !x_insn[7] ? X_WAIT_DSP : x_insn[6] ? X_DSP : X_BLEND;
+                            xs_next = x_insn[15] || x_insn[10] || !x_insn[7] ? X_WAIT_DSP : x_insn[6] ? X_DSP : X_SCALE;
                         else if (FAST_MULTIPLY)
                             finish = 1;
                         else
@@ -1517,7 +1486,7 @@ module c33_core #(
                           double_wide ? X_LOW : X_DSP;
             X_LOW: xs_next = X_DSP;
             X_COMPARE: finish = 1;
-            X_BLEND: xs_next = X_DSP;
+            X_SCALE: xs_next = X_DSP;
             X_DSP: finish = 1;
             X_SHIFT: finish = 1;
             X_RETI1: begin
@@ -1630,24 +1599,9 @@ module c33_core #(
                 // L1 captures a line on the same edge that accepts
                 // its store. A word store needs tmp_d one cycle later.
                 step_ok = !m_valid || wide_copy;
-                finish = wide_copy || (!x_packline &&
-                         (x_copyu ? copy_bytes && byte_pos == 0 : &ag_offset[3:2]));
-                xs_next = x_packline ? X_PACK_READ : X_COPY_READ;
-            end
-            X_PACK_READ: begin
-                req = 1;
-                req_dest = M_PACK;
-                req_idx = {1'b0, ag_offset[4:2]};
-                if (&ag_offset[4:2])
-                    xs_next = X_PACK_WRITE;
-            end
-            X_PACK_WRITE: begin
-                req = 1;
-                req_write = 1;
-                // The final read supplies word 3. Word 0 is ready
-                // to issue on the same edge that captures word 3.
-                req_wdata = packed_words[{ag_offset[3:2], 5'b0} +: 32];
-                finish = &ag_offset[3:2];
+                finish = wide_copy ||
+                         (x_copyu ? copy_bytes && byte_pos == 0 : &ag_offset[3:2]);
+                xs_next = X_COPY_READ;
             end
             X_JUMP: begin
                 step_ok = overlap_return || jump_redir || (!m_valid && ret_hit);
@@ -1694,7 +1648,6 @@ module c33_core #(
                          (x_cls == C_STACK && push) || x_cls == C_BRK || x_cls == C_BIT)) ||
                         (xs == X_STACK && push) || (xs == X_PAIR && x_store) || xs == X_COPY_READ ||
                         xs == X_COPY_TAIL || xs == X_FILL || xs == X_EXC0 ||
-                        (xs == X_PACK_READ && &ag_offset[4:2]) || xs == X_PACK_WRITE ||
                         xs == X_EXCP1 || xs == X_EXCPH || xs == X_EXC1;
     wire [1:0] follow_access = xs == X_EXCP2 ? ACC_FETCH :
                                follow_store ? ACC_STORE : ACC_LOAD;
@@ -1714,7 +1667,7 @@ module c33_core #(
     // and stalls, against the current execution step.
     wire step_store = (xs == X_RUN && ((x_cls == C_MEM && x_store) || x_cls == C_CALL ||
                                        (x_cls == C_STACK && push) || x_cls == C_BRK)) ||
-                      xs == X_FILL || xs == X_COPY_WRITE || xs == X_PACK_WRITE ||
+                      xs == X_FILL || xs == X_COPY_WRITE ||
                       (xs == X_STACK && push) || (xs == X_PAIR && x_store) ||
                       (xs == X_BIT && !x_op[OP_BTST]) || xs == X_BRK1 ||
                       xs == X_EXC1 || xs == X_EXC2 || xs == X_EXCP1 || xs == X_EXCP2;
@@ -1736,7 +1689,7 @@ module c33_core #(
 
     // A probe checks an access without making it.
     assign d_user = user && !exception_step;
-    assign d_probe = copy_probe || pack_probe || probe_slot ||
+    assign d_probe = copy_probe || probe_slot ||
                      (xs == X_RUN && ((x_cls == C_STACK && x_stack_probe) || (x_sc && (x_two || !sc_held)))) ||
                      (xs == X_PAIR && x_two && x_store && !(pair_step[0] ? pair_held : sc_held)) ||
                      (xs == X_RUN && loose && (outside || (crossing && x_store))) ||
@@ -1773,7 +1726,7 @@ module c33_core #(
             X_RUN: case (x_cls)
                 C_MEM: begin
                     step_base = x_sprel ? B_SP : B_XB;
-                    step_offset = copy_tail ? tail_offset : x_copy ? x_a :
+                    step_offset = copy_tail ? 32'd15 : x_copy ? x_a :
                                   x_two && x_sc ? 32'd0 : x_two || x_line ? 32'd4 : split_offset;
                 end
                 C_STACK: step_offset = push ? -32'd4 : 32'd0;
@@ -1802,17 +1755,8 @@ module c33_core #(
             end
             X_FILL, X_COPY_WRITE: begin
                 step_base = B_XB;
-                step_offset = x_packline ? 32'd0 :
-                              x_copyu ? {28'b0, byte_pos ^ {4{copy_backward}}} :
+                step_offset = x_copyu ? {28'b0, byte_pos ^ {4{copy_backward}}} :
                               {28'b0, ag_offset[3:2] + 2'd1, 2'b0};
-            end
-            X_PACK_READ: begin
-                step_base = B_XB;
-                step_offset = &ag_offset[4:2] ? x_a : {27'b0, ag_offset[4:2] + 3'd1, 2'b0};
-            end
-            X_PACK_WRITE: begin
-                step_base = B_XB;
-                step_offset = {x_a[31:4], ag_offset[3:2] + 2'd1, 2'b0};
             end
             X_STACK: step_offset = push ? -32'd4 : 32'd0;
             X_BRK1: begin
@@ -1838,7 +1782,7 @@ module c33_core #(
         d_base = (d_op[OP_BRK] || d_op[OP_RETD]) ? B_PHYS :
                  d_form[F_R_LRB] || d_form[F_R_LRBP] || d_form[F_LRB_I] ||
                  d_form[F_LRB_R] || d_form[F_LRBP_R] || d_fill || d_copy_op ||
-                 d_copyu_op || d_copy565_op || d_ll || d_sc ? B_XB : B_SP;
+                 d_copyu_op || d_ll || d_sc ? B_XB : B_SP;
         d_offset = 0;
         case (d_cls)
             C_MEM, C_BIT: begin
@@ -1966,7 +1910,7 @@ module c33_core #(
         if (reset || d_advance || take_exc || d_busy)
             source_live <= 0;
         else if (fire && ((xs == X_COPY_TAIL && wide_copy) || x_reuse))
-            source_live <= !x_packline && (x_second ? keep_head : keep_tail);
+            source_live <= x_second ? keep_head : keep_tail;
     end
 
     // Register file write ports. Execute writes results and base updates,
@@ -1980,7 +1924,7 @@ module c33_core #(
 `endif
     wire w1_select = (xs == X_RUN && (((x_cls == C_SIMPLE || x_cmp) && x_wr1) || (x_cls == C_MEM && x_postinc && !x_copy && !split) ||
                                       (x_cls == C_SHIFT && !SHIFT_REGISTERED))) || xs == X_SHIFT ||
-                     xs == X_DSP || xs == X_LOW || ((xs == X_COPY_WRITE || xs == X_PACK_WRITE) && finish) ||
+                     xs == X_DSP || xs == X_LOW || (xs == X_COPY_WRITE && finish) ||
                      // The base and then the result of a split load, unless they
                      // are the same register, or the base of a split store.
                      (split_step && (x_store ? x_postinc && finish :
@@ -2036,7 +1980,7 @@ module c33_core #(
             y_data = {24'b0, logic_result[7:0]};
     end
     wire y_write = x_second && y_op != 2;
-    wire y_step = xs == X_RUN || xs == X_COPY_WRITE || xs == X_PACK_WRITE || xs == X_PAIR;
+    wire y_step = xs == X_RUN || xs == X_COPY_WRITE || xs == X_PAIR;
     wire y_finish = x_second && y_step && finish;
     wire y_we = fire && y_finish && y_op != 2;
     wire [3:0] y_idx = y_insn[3:0];
@@ -2204,7 +2148,7 @@ module c33_core #(
         req && step_ok && d_busy ? 4'd6 :
         !step_ok ? (xs == X_JUMP ? 4'd2 : 4'd7) :
         xs == X_RUN ? 4'd0 : xs == X_STACK ? 4'd1 : xs == X_JUMP ? 4'd2 :
-        xs == X_MUL || xs == X_SHIFT || xs == X_BLEND || xs == X_WAIT_DSP || xs == X_DSP || xs == X_LOW || xs == X_COMPARE ? 4'd3 : 4'd4;
+        xs == X_MUL || xs == X_SHIFT || xs == X_SCALE || xs == X_WAIT_DSP || xs == X_DSP || xs == X_LOW || xs == X_COMPARE ? 4'd3 : 4'd4;
 `endif
 
     // ------------------------------------------------------------------
@@ -2927,9 +2871,6 @@ module c33_core #(
                             default: tmp_d[31:8] <= d_rdata[23:0];
                         endcase
                     end
-                    M_PACK: if (EXTENDED)
-                        packed_words[{m_idx[2:0], 4'b0} +: 16] <=
-                            {d_rdata[23:19], d_rdata[15:10], d_rdata[7:3]};
                     default: begin end
                 endcase
             end
@@ -3191,7 +3132,7 @@ module c33_core #(
                 endcase
                 // The line store can fault after both reads. Delay
                 // the subtraction and all its flags until the store.
-                if (xs == X_RUN && x_cls == C_MEM && x_copy && x_second && !x_packline)
+                if (xs == X_RUN && x_cls == C_MEM && x_copy && x_second)
                     y_a <= x_result;
                 // The younger instruction owns any flags it writes.
                 // Logic preserves carry, including a new carry from X.
@@ -3288,7 +3229,6 @@ module c33_core #(
                 x_carry <= d_carry;
                 x_store <= d_store;
                 x_copyu <= EXTENDED && d_copyu_op;
-                x_packline <= EXTENDED && d_copy565_op;
                 x_postinc <= d_postinc;
                 x_sprel <= d_sprel;
                 x_signed <= d_signed;
@@ -3387,10 +3327,7 @@ module c33_core #(
              ((xs == X_COPY_TAIL || xs == X_COPY_WRITE) && copy_line)) &&
             direct_bank !== d_addr[31:28])
             $fatal(1, "bad physical line bank at %08x, address %08x", x_pc, d_addr);
-        if (!reset && fire && y_finish && x_packline &&
-            (y_insn != {12'h650, rd} || y_lhs != x_a || rd == rs))
-            $fatal(1, "invalid pixel displacement at %08x", x_pc);
-        if (!reset && fire && y_finish && xs == X_COPY_WRITE && !x_packline &&
+        if (!reset && fire && y_finish && xs == X_COPY_WRITE &&
             (y_op != 1 || y_idx != rs || y_lhs != x_b + 16 ||
              (!y_insn[14] && y_insn[7:4] == rs)))
             $fatal(1, "invalid copy adjustment at %08x", x_pc);
@@ -3427,13 +3364,11 @@ endmodule
 // the operands until writeback. A stall just repeats the calculation.
 module c33_pixel (
     input  wire        clk, active, sat,
-    input  wire [23:0] pen,
     input  wire [31:0] dst, src,
     output reg  [31:0] result
 );
-    // Pixman rounds each product separately. If p = 256h + l then
-    // round(p / 255) = h + floor((h + l + 127) / 255). Compute the
-    // two small corrections in parallel with the high-byte sum.
+    // Round each product to the nearest integer. If p = 256h + l then
+    // round(p / 255) = h + floor((h + l + 127) / 255).
     function automatic [1:0] correction(input [15:0] product);
         reg [8:0] sum;
         begin
@@ -3442,33 +3377,17 @@ module c33_pixel (
         end
     endfunction
 
-    wire [31:0] blended, added;
-    for (genvar p = 0; p < 2; p = p + 1) begin : pair
-        wire [7:0] a = src[p*8+:8];
-        wire [7:0] inv = ~a;
-        wire [15:0] d = dst[p*16+:16];
-        wire [23:0] expanded = {d[15:11], d[15:13], d[10:5], d[10:9], d[4:0], d[4:2]};
-        wire [23:0] rgb;
-        for (genvar c = 0; c < 3; c = c + 1) begin : channel
-            (* use_dsp = "yes" *) reg [15:0] ink, paper;
-            always @(posedge clk) if (active && !sat) begin
-                ink <= pen[c*8+:8] * a;
-                paper <= expanded[c*8+:8] * inv;
-            end
-            wire [7:0] high = ink[15:8] + paper[15:8];
-            wire [2:0] carry = {1'b0, correction(ink)} + {1'b0, correction(paper)};
-            // The weights sum to 255, so the rounded sum fits a byte.
-            assign rgb[c*8+:8] = high + {5'b0, carry};
-        end
-        assign blended[p*16+:16] = {rgb[23:19], rgb[15:10], rgb[7:3]};
-    end
-
-    for (genvar i = 0; i < 4; i = i + 1) begin : masks
+    wire [31:0] scaled, added;
+    for (genvar i = 0; i < 4; i = i + 1) begin : lane
+        (* use_dsp = "yes" *) reg [15:0] product;
+        always @(posedge clk) if (active && !sat)
+            product <= dst[i*8+:8] * src[7:0];
+        assign scaled[i*8+:8] = product[15:8] + {6'b0, correction(product)};
         wire [8:0] sum = {1'b0, dst[i*8+:8]} + {1'b0, src[i*8+:8]};
         assign added[i*8+:8] = sum[8] ? 8'hff : sum[7:0];
     end
     always @(posedge clk) if (active)
-        result <= sat ? added : blended;
+        result <= sat ? added : scaled;
 endmodule
 
 // A LUT RAM per write port. Each read selects the newest copy.

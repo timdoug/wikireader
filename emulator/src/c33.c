@@ -764,23 +764,6 @@ static void wr(struct c33 *c, uint32_t a, unsigned sz, uint32_t v)
 		c->frontend_code_dirty = true;
 }
 
-/* Expand the 565 background to eight bits per channel and round each
- * weighted color before adding. The pen is opaque, in ALR[23:0]. */
-static unsigned blend565(unsigned dst, unsigned pen, unsigned a)
-{
-	unsigned out = 0;
-	for (unsigned c = 0; c < 3; c++) {
-		unsigned shift = c == 0 ? 0 : c == 1 ? 5 : 11;
-		unsigned bits = c == 1 ? 6 : 5;
-		unsigned d = (dst >> shift) & ((1u << bits) - 1);
-		unsigned bg = (d << (8 - bits)) | (d >> (2 * bits - 8));
-		unsigned fg = (pen >> (8 * c)) & 255;
-		unsigned mix = (fg * a + 127) / 255 + (bg * (255 - a) + 127) / 255;
-		out |= (mix >> (8 - bits)) << shift;
-	}
-	return out;
-}
-
 /*
  * The instructions of the extended personality (MMU.md 5.7, 7, 8). They sit
  * in encodings every C33 core leaves unassigned, so the decoder reports
@@ -817,14 +800,6 @@ static bool ext_insn(struct c33 *c, uint16_t insn)
 		for (unsigned i = 0; i < 32; i++)
 			crc = (crc >> 1) ^ ((crc & 1) ? 0xedb88320u : 0);
 		c->r[rx] = crc;
-		return true;
-	}
-	if ((insn & 0xffe0u) == 0x01a0u) {      /* pack565 %rx,%ry */
-		uint32_t lo = c->r[rx], hi = c->r[ry];
-
-		c->r[rx] = ((lo >> 8) & 0xf800) | ((lo >> 5) & 0x7e0) | ((lo >> 3) & 31) |
-			   ((hi << 8) & 0xf8000000) | ((hi << 11) & 0x07e00000) |
-			   ((hi << 13) & 0x001f0000);
 		return true;
 	}
 	if ((insn & 0xfce0u) == 0x0060u) {      /* fadd.s, fsub.s, fmul.s, fdiv.s */
@@ -865,10 +840,12 @@ static bool ext_insn(struct c33 *c, uint16_t insn)
 		c->sr[SR_ALR] = den ? num % den : num;
 		return true;
 	}
-	if ((insn & 0xffe0u) == 0x0380u) {      /* blend565 %rx,%ry */
-		uint32_t dst = c->r[rx], mask = c->r[ry], pen = c->sr[SR_ALR];
-		c->r[rx] = blend565(dst, pen, mask & 255) |
-			   (blend565(dst >> 16, pen, (mask >> 8) & 255) << 16);
+	if ((insn & 0xffe0u) == 0x0380u) {      /* mul8x4 %rx,%ry */
+		uint32_t alpha = c->r[ry] & 255;
+		v = 0;
+		for (unsigned i = 0; i < 32; i += 8)
+			v |= (((c->r[rx] >> i) & 255) * alpha + 127) / 255 << i;
+		c->r[rx] = v;
 		return true;
 	}
 	if ((insn & 0xffd0u) == 0x03d0u) {      /* addsat.b %rx,%ry */
@@ -893,32 +870,6 @@ static bool ext_insn(struct c33 *c, uint16_t insn)
 		c->mmu_bypass = false;
 		if (!c->unit_fault)
 			c->r[ry] = va + 16;
-		return true;
-	}
-	if ((insn & 0xffe0u) == 0x02a0u) {      /* copy565.w [%ry]+,%rx */
-		uint32_t dst = c->r[ry] + c->r[rx];
-		uint32_t source[2], words[4] = {0};
-
-		va = c->r[ry];
-		/* A page boundary may separate the two source lines. Both
-		 * translations precede the store, even for in-place packing. */
-		if (misaligned(c, va, 16) || misaligned(c, dst, 16) ||
-		    !mmu_access(c, va, ACC_LOAD, source) ||
-		    !mmu_access(c, va + 16, ACC_LOAD, source + 1) ||
-		    !mmu_access(c, dst, ACC_STORE, &pa))
-			return true;
-		c->mmu_bypass = true;
-		for (unsigned i = 0; i < 8; i++) {
-			uint32_t p = rd(c, source[i / 4] + (i % 4) * 4, 4);
-			uint32_t rgb = ((p >> 8) & 0xf800) | ((p >> 5) & 0x7e0) | ((p >> 3) & 31);
-
-			words[i / 2] |= rgb << (16 * (i % 2));
-		}
-		for (unsigned i = 0; i < 4; i++)
-			wr(c, pa + 4 * i, 4, words[i]);
-		c->mmu_bypass = false;
-		if (!c->unit_fault)
-			c->r[ry] = va + 32;
 		return true;
 	}
 	if ((insn & 0xffe0u) == 0xbfa0u || (insn & 0xffe0u) == 0x03a0u) {

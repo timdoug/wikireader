@@ -318,7 +318,7 @@ module kv260_c33_linux #(
         // internal RAM and all peripherals on the ordinary word interface.
         c33_core #(.WIDE_FETCH(1), .BRANCH_HISTORY(1), .EARLY_TARGET(1),
                    .PAIR_COMPARE(1), .PAIR_BRANCH(1), .PAIR_MOVE(1), .DUAL_ALU(1),
-                   .FAST_MULTIPLY(1), .CHAIN_COPY(CORES == 1 ? 1 : 0), .WIDE_PACK(1),
+                   .FAST_MULTIPLY(1), .CHAIN_COPY(CORES == 1 ? 1 : 0),
                    .CPU_ID(16'(cpu)),
                    .RESET_VECTOR(cpu == 0 ? 32'h00c0_0000 : 32'h00c0_0110 + 4*cpu),
                    .LINE_STORE_BANKS(16'h1ffe), .DOUBLE_STORE(CORES == 1 ? 0 : 1)) core (

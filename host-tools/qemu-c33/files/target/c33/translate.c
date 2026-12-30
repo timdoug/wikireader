@@ -597,7 +597,7 @@ static void store_pair(unsigned r, TCGv_i64 v)
     tcg_gen_extr_i64_i32(cpu_r[r], cpu_r[r + 1], v);
 }
 
-/* Binary64, the compares and the conversions (kv260/MMU.md 8.13). */
+/* Binary64, the compares and the conversions (kv260/MMU.md 8.11). */
 static bool do_fpu_insn(unsigned op, unsigned rx, unsigned ry)
 {
     static void (* const arith[4])(TCGv_i64, TCGv_env, TCGv_i64, TCGv_i64) = {
@@ -658,20 +658,6 @@ static bool do_fpu_insn(unsigned op, unsigned rx, unsigned ry)
     default:
         return false;
     }
-}
-
-/* The 565 pixel of an 8:8:8 word, in the low half. */
-static TCGv_i32 gen_pixel565(TCGv_i32 rgb)
-{
-    TCGv_i32 out = tcg_temp_new_i32();
-    TCGv_i32 t = tcg_temp_new_i32();
-
-    tcg_gen_extract_i32(out, rgb, 3, 5);
-    tcg_gen_extract_i32(t, rgb, 10, 6);
-    tcg_gen_deposit_i32(out, out, t, 5, 6);
-    tcg_gen_extract_i32(t, rgb, 19, 5);
-    tcg_gen_deposit_i32(out, out, t, 11, 5);
-    return out;
 }
 
 /*
@@ -750,47 +736,12 @@ static bool do_ext_insn(DisasContext *dc)
         gen_helper_crc32(cpu_r[rx], cpu_r[rx], cpu_r[ry]);
         return true;
     }
-    if ((insn & 0xffe0) == 0x01a0) {                    /* pack565 %rx,%ry */
-        TCGv_i32 low = gen_pixel565(cpu_r[rx]);
-
-        tcg_gen_deposit_i32(cpu_r[rx], low, gen_pixel565(cpu_r[ry]), 16, 16);
-        return true;
-    }
-    if ((insn & 0xffe0) == 0x0380) {                    /* blend565 %rx,%ry */
-        gen_helper_blend565(cpu_r[rx], cpu_r[rx], cpu_r[ry], cpu_alr);
+    if ((insn & 0xffe0) == 0x0380) {                    /* mul8x4 %rx,%ry */
+        gen_helper_mul8x4(cpu_r[rx], cpu_r[rx], cpu_r[ry]);
         return true;
     }
     if ((insn & 0xffd0) == 0x03d0) {                    /* addsat.b %rx,%ry */
         gen_helper_addsat(cpu_r[rx], cpu_r[rx], cpu_r[ry]);
-        return true;
-    }
-    if ((insn & 0xffe0) == 0x02a0) {            /* copy565.w [%ry]+,%rx */
-        TCGv_i32 dst = tcg_temp_new_i32();
-        TCGv_i32 low = tcg_temp_new_i32();
-        TCGv_i32 words[4];
-        TCGLabel *aligned = gen_new_label();
-
-        /* Both alignments are checked before any access, and all eight
-         * pixels are read before the line is stored. */
-        tcg_gen_add_i32(dst, cpu_r[ry], cpu_r[rx]);
-        tcg_gen_or_i32(low, dst, cpu_r[ry]);
-        tcg_gen_andi_i32(low, low, 15);
-        tcg_gen_brcondi_i32(TCG_COND_EQ, low, 0, aligned);
-        gen_helper_raise_unit(tcg_env, tcg_constant_i32(C33_EXCP_ALIGNMENT));
-        gen_set_label(aligned);
-        for (unsigned i = 0; i < 4; i++) {
-            TCGv_i32 first = gen_load(gen_addr(cpu_r[ry], 8 * i), 4, false);
-            TCGv_i32 second = gen_load(gen_addr(cpu_r[ry], 8 * i + 4), 4,
-                                       false);
-
-            words[i] = gen_pixel565(first);
-            tcg_gen_deposit_i32(words[i], words[i], gen_pixel565(second),
-                                16, 16);
-        }
-        for (unsigned i = 0; i < 4; i++) {
-            gen_store(gen_addr(dst, 4 * i), words[i], 4);
-        }
-        tcg_gen_addi_i32(cpu_r[ry], cpu_r[ry], 32);
         return true;
     }
     if ((insn & 0xffe0) == 0xbf60) {                    /* fill.w [%ry]+,%rx */

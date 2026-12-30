@@ -49,7 +49,7 @@ void HELPER(set_psr)(CPUC33State *env, uint32_t value)
 }
 
 /*
- * The FPU (kv260/MMU.md 8.6 and 8.13) rounds to nearest even and has no
+ * The FPU (kv260/MMU.md 8.8 and 8.11) rounds to nearest even and has no
  * exception flags. c33_cpu_reset_hold sets the NaN rules.
  */
 #define FLOAT_OP(name, op)                                                   \
@@ -158,28 +158,15 @@ uint32_t HELPER(crc32)(uint32_t crc, uint32_t data)
     return crc;
 }
 
-static uint32_t blend_pixel(uint32_t dst, uint32_t pen, uint32_t alpha)
+/* mul8x4: each byte times the low byte of alpha over 255, rounded. */
+uint32_t HELPER(mul8x4)(uint32_t a, uint32_t alpha)
 {
-    static const uint8_t low[3] = { 0, 5, 11 }, size[3] = { 5, 6, 5 };
-    uint32_t out = 0;
+    uint32_t r = 0;
 
-    for (int i = 0; i < 3; i++) {
-        uint32_t d = extract32(dst, low[i], size[i]);
-        uint32_t bg = d << (8 - size[i]) | d >> (2 * size[i] - 8);
-        uint32_t fg = extract32(pen, 8 * i, 8);
-        uint32_t mix = (fg * alpha + 127) / 255 +
-                       (bg * (255 - alpha) + 127) / 255;
-
-        out |= mix >> (8 - size[i]) << low[i];
+    for (int i = 0; i < 32; i += 8) {
+        r |= (extract32(a, i, 8) * (alpha & 255) + 127) / 255 << i;
     }
-    return out;
-}
-
-/* blend565: two pixels, two alpha bytes and the pen in %alr. */
-uint32_t HELPER(blend565)(uint32_t dst, uint32_t mask, uint32_t pen)
-{
-    return blend_pixel(dst & 0xffff, pen, extract32(mask, 0, 8)) |
-           blend_pixel(dst >> 16, pen, extract32(mask, 8, 8)) << 16;
+    return r;
 }
 
 uint32_t HELPER(addsat)(uint32_t a, uint32_t b)

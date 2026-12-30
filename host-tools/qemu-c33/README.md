@@ -88,7 +88,7 @@ builds a program of random instructions, drawn from every valid encoding
 of wremu's tables: ext prefixes, register and immediate arithmetic, loads
 and stores on a buffer and the stack, bit operations, special registers,
 flag writes, pushes and pops, delayed and undelayed branches with their
-slots, `fill.w`, `copy.w`, `copyu.w`, `copy565.w`, `ll.w`,
+slots, `fill.w`, `copy.w`, `copyu.w`, `ll.w`,
 `sc.w`, `ll.d`, `sc.d` and `fence`, binary32 and binary64 with special values, and the
 divide, bit count, CRC and pixel instructions. Under the plugin, each
 unit is compared.

@@ -26,7 +26,7 @@ def main():
         words = bytearray()
         line_ops = {
             "fill.w": (0xbf00, (6, 7)), "copy.w": (0xbf00, (10, 11)),
-            "copyu.w": (0x0300, (10, 11)), "copy565.w": (0x0200, (10, 11)),
+            "copyu.w": (0x0300, (10, 11)),
         }
         for op, (group, bases) in line_ops.items():
             for rb in bases:
@@ -41,10 +41,10 @@ def main():
                 lines.append(f"{op} %r{rd}")
                 words.extend(struct.pack("<H", base | rd))
         register_ops = {
-            "divremu.w": (0x0700, (12, 14)), "blend565": (0x0300, (8, 9)),
+            "divremu.w": (0x0700, (12, 14)), "mul8x4": (0x0300, (8, 9)),
             "addsat.b": (0x0300, (13, 15)), "fadd.s": (0x0000, (6, 7)),
             "fsub.s": (0x0100, (6, 7)), "fmul.s": (0x0200, (6, 7)),
-            "fdiv.s": (0x0300, (6, 7)), "pack565": (0x0100, (10, 11)),
+            "fdiv.s": (0x0300, (6, 7)),
             "crc32.w": (0x0100, (14, 15)),
         }
         for op, (group, sources) in register_ops.items():
@@ -77,7 +77,7 @@ def main():
             raise SystemExit("Unexpected C33 MMU instruction encoding")
         dump = subprocess.check_output([prefix + "objdump", "-d", obj], text=True)
         instructions = re.findall(
-            r"\b(fill\.w|copy(?:u|565)?\.w|crc32\.w|divremu\.w|blend565|pack565|addsat\.b|"
+            r"\b(fill\.w|copyu?\.w|crc32\.w|divremu\.w|mul8x4|addsat\.b|"
             r"f(?:add|sub|mul|div|cmp)\.[sd]|[iuf]to[fiu]\.[sd]|fcvt\.(?:d\.s|s\.d)|"
             r"c[lt]z\.w)\s+(\S+)", dump)
         if [" ".join(pair) for pair in instructions] != lines:

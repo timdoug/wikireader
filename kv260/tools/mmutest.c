@@ -896,20 +896,6 @@ static void test_unaligned(void)
 }
 #endif
 
-static unsigned over(unsigned dst, unsigned src, unsigned mask)
-{
-	return (src * mask + 127) / 255 + (dst * (255 - mask) + 127) / 255;
-}
-
-static unsigned over565(uint16_t dst, uint32_t pen, uint8_t mask)
-{
-	unsigned r = dst >> 11, g = (dst >> 5) & 63, b = dst & 31;
-	r = over((r << 3) | (r >> 2), (pen >> 16) & 255, mask);
-	g = over((g << 2) | (g >> 4), (pen >> 8) & 255, mask);
-	b = over((b << 3) | (b >> 2), pen & 255, mask);
-	return ((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3);
-}
-
 static void test_pixels(void)
 {
 	/* Every pair of byte values, with unrelated sums across lanes. */
@@ -931,22 +917,20 @@ static void test_pixels(void)
 
 	ok = 1;
 	uint32_t seed = 123;
-	for (unsigned i = 0; i < 4096; i++) {
+	for (unsigned i = 0; i < 65536; i++) {
 		seed = seed * 1664525 + 1013904223;
-		uint32_t pen = seed;
-		seed = seed * 1664525 + 1013904223;
-		uint32_t mask = i * 0x1337ed01;
-		/* Compute the reference before binding call-clobbered registers. */
-		uint32_t expected = over565(seed, pen, mask) |
-				    (over565(seed >> 16, pen, mask >> 8) << 16);
-		register uint32_t dst __asm__("r6") = seed;
-		register uint32_t src __asm__("r8") = mask;
-		uint32_t saved;
-		__asm__ volatile ("ld.w %%alr,%3\n\t.short 0x0386\n\tld.w %1,%%alr"
-				  : "+r" (dst), "=r" (saved) : "r" (src), "r" (pen) : "alr");
-		ok &= dst == expected && saved == pen;
+		/* The upper bytes of the alpha register have no effect. */
+		uint32_t alpha = (i & 255) | (seed & 0xffffff00);
+		uint32_t x = (i >> 8) * 0x01010101 ^ 0x5afe008f;
+		uint32_t expected = 0;
+		for (unsigned j = 0; j < 32; j += 8)
+			expected |= (((x >> j) & 255) * (i & 255) + 127) / 255 << j;
+		register uint32_t dst __asm__("r6") = x;
+		register uint32_t src __asm__("r8") = alpha;
+		__asm__ volatile (".short 0x0386" : "+r" (dst) : "r" (src));
+		ok &= dst == expected;
 	}
-	check("blend565 rounds two independent masks and preserves ALR", ok);
+	check("mul8x4 rounds each byte times alpha", ok);
 }
 
 static void test_zcount(void)
@@ -989,28 +973,6 @@ static void test_crc32(void)
 		ok &= crc == expected;
 	}
 	check("crc32.w matches gzip and chains little-endian words", ok);
-}
-
-static void test_pack565(void)
-{
-	/* Walk every output bit pattern in each lane. Fill the discarded
-	 * bits with noise, including both alpha bytes. */
-	int ok = 1;
-	uint32_t seed = 59;
-	for (unsigned i = 0; i < 65536; i++) {
-		uint32_t j = (i * 40503u + 7u) & 65535;
-		seed = seed * 1664525 + 1013904223;
-		uint32_t lo = (i & 0xf800) << 8 | (i & 0x7e0) << 5 |
-			      (i & 31) << 3 | (seed & 0xff070307);
-		seed = seed * 1664525 + 1013904223;
-		uint32_t hi = (j & 0xf800) << 8 | (j & 0x7e0) << 5 |
-			      (j & 31) << 3 | (seed & 0xff070307);
-		register uint32_t a __asm__("r6") = lo;
-		register uint32_t b __asm__("r10") = hi;
-		__asm__ volatile (".short 0x01a6" : "+r" (a) : "r" (b));
-		ok &= a == (i | j << 16);
-	}
-	check("pack565 truncates two independent colors to all 65536 values", ok);
 }
 
 static void test_divrem(void)
@@ -1283,77 +1245,6 @@ static void test_copy_unaligned(void)
 	munmap(p, 4 * PAGE);
 }
 
-static const unsigned char *copy565(unsigned char *dst, const unsigned char *src)
-{
-	register const unsigned char *base __asm__("r10") = src;
-	register unsigned long delta __asm__("r6") = (unsigned long)dst - (unsigned long)src;
-
-	__asm__ volatile (".short 0x02a6" : "+r" (base) : "r" (delta) : "memory");
-	return base;
-}
-
-static int copy565_fault(unsigned char *dst, const unsigned char *src)
-{
-	signals = 0;
-	int sig = sigsetjmp(recover, 1);
-	if (!sig)
-		copy565(dst, src);
-	return sig;
-}
-
-static void test_copy565(void)
-{
-	unsigned char *p = map(4 * PAGE, PROT_READ | PROT_WRITE);
-	unsigned char *src = p + PAGE - 16;
-	unsigned char *dst = p + 3 * PAGE - 16;
-	uint32_t pixels[8];
-	uint16_t want[8];
-
-	catch(SIGBUS);
-	catch(SIGSEGV);
-	mprotect(dst + 16, PAGE, PROT_NONE);
-	dst[-1] = 0x55;
-	for (unsigned i = 0; i < 8; ++i) {
-		uint32_t v = 0x13579bdf + i * 0x31415927u;
-		pixels[i] = v;
-		want[i] = ((v >> 19) & 31) << 11 | ((v >> 10) & 63) << 5 | ((v >> 3) & 31);
-	}
-	memcpy(src, pixels, 32);
-	check("copy565.w snapshots the second line before writing it",
-	      copy565(src + 16, src) == src + 32 && !memcmp(src + 16, want, 16));
-	memcpy(src, pixels, 32);
-	memset(dst, 0, 16);
-	mprotect(src + 16, PAGE, PROT_NONE);
-	check("copy565.w checks both alignments before reading the source",
-	      copy565_fault(dst, src + 4) == SIGBUS && sig_code == BUS_ADRALN &&
-	      copy565_fault(dst - 2, src) == SIGBUS && sig_code == BUS_ADRALN);
-	check("copy565.w faults on the second line without a partial store",
-	      copy565_fault(dst, src) == SIGSEGV && signals == 1 && sig_code == SEGV_ACCERR &&
-	      sig_addr == (unsigned long)(src + 16) && insn_at(sig_pc, 0x02a6, 0xffff) &&
-	      sig_r[10] == (unsigned long)src && !memcmp(dst, (char[16]){0}, 16));
-
-	signals = 0;
-	fix_page = src + 16;
-	fix_on_signal = 1;
-	const unsigned char *end = copy565(dst, src);
-	fix_on_signal = 0;
-	check("copy565.w restarts after a second-line read fault",
-	      signals == 1 && sig_addr == (unsigned long)(src + 16) &&
-	      end == src + 32 && !memcmp(dst, want, 16) && dst[-1] == 0x55);
-
-	memset(dst, 0, 16);
-	mprotect(p + 2 * PAGE, PAGE, PROT_READ);
-	signals = 0;
-	fix_page = p + 2 * PAGE;
-	fix_on_signal = 1;
-	end = copy565(dst, src);
-	fix_on_signal = 0;
-	check("copy565.w restarts after a destination write fault",
-	      signals == 1 && sig_addr == (unsigned long)dst && sig_r[10] == (unsigned long)src &&
-	      end == src + 32 && !memcmp(dst, want, 16) && dst[-1] == 0x55);
-	munmap(p, 4 * PAGE);
-}
-
 int main(int argc, char **argv)
 {
 	const char *scratch = argc > 1 ? argv[1] : "/tmp/mmutest.dat";
@@ -1380,13 +1271,11 @@ int main(int argc, char **argv)
 	test_pixels();
 	test_divrem();
 	test_binary32();
-	test_pack565();
 	test_crc32();
 	test_zcount();
 	test_fill();
 	test_copy_line();
 	test_copy_unaligned();
-	test_copy565();
 	test_tls();
 	test_sigreturn_psr();
 	test_ptrace_psr();
