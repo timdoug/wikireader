@@ -138,7 +138,7 @@ bool C33DAGToDAGISel::SelectAddrV(SDValue Addr, SDValue &Base,
   }
   if (auto *FIN = dyn_cast<FrameIndexSDNode>(Base))
     Base = CurDAG->getTargetFrameIndex(FIN->getIndex(), MVT::i32);
-  Offset = CurDAG->getTargetConstant(C, DL, MVT::i32);
+  Offset = CurDAG->getSignedTargetConstant(C, DL, MVT::i32);
   return true;
 }
 
@@ -162,7 +162,7 @@ void C33DAGToDAGISel::Select(SDNode *N) {
 
   SDLoc DL(N);
   auto vectorStep = [&](SDValue Offset) {
-    return CurDAG->getTargetConstant(
+    return CurDAG->getSignedTargetConstant(
         cast<ConstantSDNode>(Offset)->getSExtValue(), DL, MVT::i32);
   };
   switch (N->getOpcode()) {
@@ -271,7 +271,7 @@ void C33DAGToDAGISel::Select(SDNode *N) {
           SDValue TFI = CurDAG->getTargetFrameIndex(FIN->getIndex(), MVT::i32);
           CurDAG->SelectNodeTo(
               N, C33::FRAMEADDR, MVT::i32, TFI,
-              CurDAG->getTargetConstant(C->getSExtValue(), DL, MVT::i32));
+              CurDAG->getSignedTargetConstant(C->getSExtValue(), DL, MVT::i32));
           return;
         }
     break;
