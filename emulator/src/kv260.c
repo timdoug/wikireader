@@ -19,8 +19,8 @@
  *   0x00404000  virtio-mmio RNG        port input 3, vector 19
  *   0x00410000  power register: 0x5555 powers off, 0x7777 restarts
  *   0x00c00100  CPU count, secondary boot words, IPIs and local timers (-p)
- *   top-4 MiB  device tree (top-6 MiB with -H)
- *   top-2 MiB  framebuffer (top-4 MiB with -H)
+ *   top-6 MiB  device tree (top-10 MiB with -H)
+ *   top-4 MiB  framebuffer (top-8 MiB with -H)
  */
 #include <arpa/inet.h>
 #include <errno.h>
@@ -673,7 +673,7 @@ static void usage(const char *argv0)
 		"  -k  kernel ELF\n"
 		"  -d  flattened device tree\n"
 		"  -m  set guest RAM and resize the device tree (%u-%u MiB)\n"
-		"  -H  use the board's 1920x1080 RGB565 framebuffer\n"
+		"  -H  use the board's 1920x1080 framebuffer\n"
 		"  -b  disk image for the virtio block device\n"
 		"  -r  open the disk read-only\n"
 		"  -B  disk I/O mode: inline (default), flush or worker\n"

@@ -185,7 +185,7 @@ bool c33_patch_tree(uint8_t *fdt, size_t len, uint32_t ram_size, uint32_t cpu_hz
 				else if (!strcmp(name, "height"))
 					put_be32(fdt + off, video->height);
 				else if (!strcmp(name, "stride"))
-					put_be32(fdt + off, video->width * 2);
+					put_be32(fdt + off, video->width * 4);
 			}
 			if (ram_size && plen == 8 && !strcmp(name, "reg")) {
 				if (depth == 2 && memory) {

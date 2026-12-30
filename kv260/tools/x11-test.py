@@ -10,7 +10,7 @@ to include the fabric's caches, PS DDR and AXI transactions.
                 [--compose] [--fast-poweroff] [--timeout SECONDS]
 
 With --drm-bench, run DIR/drm-bench in a console-only guest. Capture
-the scanout before the guest closes the device and verify every RGB565
+the scanout before the guest closes the device and verify every
 pixel through the screenshot FIFO. Add --direct to test the KV260
 scanout object, or use --direct alone to require direct scanout in Xorg.
 Use --drm-bench --present for the matching shadow-buffer drawing times.
@@ -163,7 +163,7 @@ def install(disk, tests, work, drm_bench, direct, compose=False):
         if compose:
             script += "\nLANG=C.UTF-8 DISPLAY=:0 /mnt/sd/compose-check\n"
         if direct:
-            script += "\ngrep 'C33 direct scanout 1024x768, pitch 2048' /tmp/Xorg.0.log\n"
+            script += "\ngrep 'C33 direct scanout 1024x768, pitch 4096' /tmp/Xorg.0.log\n"
         Path(work, "xrun.sh").write_text(script)
         files = {"xpty.bin": tests / "pty-check", "xwin.bin": tests / "window-check",
                  "xtest.sh": Path(work, "xtest.sh"), "xrun.sh": Path(work, "xrun.sh")}
@@ -194,17 +194,15 @@ def check_scanout(path, *, drm_bench):
         print("x11-test: invalid 1024x768 PPM", file=sys.stderr)
         return False
 
-    # Convert the guest's RGB565 values to the screenshot's 8-bit channels.
     def rgb(value):
-        r, g, b = value >> 11, (value >> 5) & 63, value & 31
-        return bytes((r << 3 | r >> 2, g << 2 | g >> 4, b << 3 | b >> 2))
+        return value.to_bytes(3, "big")
 
     if not drm_bench:
         # The left margin stays clear of the default windows and the pointer.
         # Sample the stock Fluxbox gradient above the toolbar. A failed
         # fbsetroot leaves Xorg's grey weave even when all clients work.
-        samples = ((8, 0x1989), (192, 0x2a4c), (384, 0x3b0f),
-                   (576, 0x4bd3), (724, 0x5475))
+        samples = ((8, 0x17334e), (192, 0x294a67), (384, 0x3b6282),
+                   (576, 0x4d7a9d), (724, 0x5a8db1))
         for y, value in samples:
             pos = len(header) + 3 * (width * y + 8)
             pixel = data[pos:pos+3]
@@ -214,17 +212,16 @@ def check_scanout(path, *, drm_bench):
                 return False
         return True
 
-    colors = [rgb(i) for i in range(65536)]
     for y in range(height):
         for x in range(width):
             # The second damage rectangle starts one pixel to the right.
-            value = (37 * x + 0x53f * y) & 65535
+            value = (0x12b25 * x + 0x5053f * y) & 0xffffff
             if 80 <= y < 176 and 64 <= x < 321:
-                value = 0xa5a5 if x == 64 else 0x5a5a
+                value = 0xa5a5a5 if x == 64 else 0x5a5a5a
             pos = len(header) + 3 * (width * y + x)
-            if data[pos:pos+3] != colors[value]:
+            if data[pos:pos+3] != rgb(value):
                 print(f"x11-test: scanout mismatch at ({x},{y}), "
-                      f"expected RGB565 {value:#06x}", file=sys.stderr)
+                      f"expected #{value:06x}", file=sys.stderr)
                 return False
     return True
 

@@ -6,7 +6,8 @@
  * display controller, which scans it out of guest RAM at the refresh rate
  * of the output; the fabric writes the framebuffer through to memory, so
  * the controller reads every store of the guest. The controller's graphics
- * layer accepts the guest's tightly packed RGB565 image directly.
+ * layer reads the packed 32-bit image directly. The driver sets a global
+ * alpha, so the unused byte of a pixel has no effect.
  *
  * Every keyboard and mouse under /dev/input is grabbed, so the events
  * reach only c33-linuxd, and passed to the virtio keyboard and the
@@ -96,7 +97,7 @@ bool board_display_open(const char *path, int machine, uint32_t offset, const st
 			char *err, size_t errlen)
 {
 	struct wikireader_dmabuf ex = { .offset = offset, .size = video->reserved };
-	uint32_t handle, handles[4] = { 0 }, pitches[4] = { video->width * 2 }, offsets[4] = { 0 };
+	uint32_t handle, handles[4] = { 0 }, pitches[4] = { video->width * 4 }, offsets[4] = { 0 };
 	drmModeModeInfo mode;
 	drmModeRes *res;
 	uint32_t crtc = 0;
@@ -117,7 +118,7 @@ bool board_display_open(const char *path, int machine, uint32_t offset, const st
 	}
 	close(ex.fd);
 	handles[0] = handle;
-	if (drmModeAddFB2(drm, video->width, video->height, DRM_FORMAT_RGB565, handles, pitches,
+	if (drmModeAddFB2(drm, video->width, video->height, DRM_FORMAT_ARGB8888, handles, pitches,
 			  offsets, &fb_id, 0) < 0) {
 		snprintf(err, errlen, "adding the framebuffer: %s", strerror(errno));
 		return false;

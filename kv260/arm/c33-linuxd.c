@@ -373,7 +373,7 @@ struct display {
 	unsigned row;
 	uint64_t next_copy;
 	bool changed, repaint;
-	uint16_t frame[FB_PIXELS];
+	uint32_t frame[FB_PIXELS];
 };
 
 static bool display_open(struct display *d, uint32_t framebuffer)
@@ -385,7 +385,7 @@ static bool display_open(struct display *d, uint32_t framebuffer)
 	d->win = SDL_CreateWindow("C33 Linux", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
 				  C33_FB_WIDTH, C33_FB_HEIGHT, SDL_WINDOW_RESIZABLE);
 	d->ren = d->win ? SDL_CreateRenderer(d->win, -1, 0) : NULL;
-	d->tex = d->ren ? SDL_CreateTexture(d->ren, SDL_PIXELFORMAT_RGB565,
+	d->tex = d->ren ? SDL_CreateTexture(d->ren, SDL_PIXELFORMAT_XRGB8888,
 					    SDL_TEXTUREACCESS_STREAMING,
 					    C33_FB_WIDTH, C33_FB_HEIGHT) : NULL;
 	if (!d->tex) {
@@ -412,7 +412,7 @@ static void send_pointer(struct virtio_input *pointer, int x, int y)
 /* The next slice of the framebuffer copy, if one is due; the machine is held. */
 static void display_copy(struct display *d)
 {
-	static uint16_t slice[FRAME_SLICE_ROWS * C33_FB_WIDTH];
+	static uint32_t slice[FRAME_SLICE_ROWS * C33_FB_WIDTH];
 
 	if (d->row == C33_FB_HEIGHT) {
 		if (now_ms() < d->next_copy)
@@ -424,7 +424,7 @@ static void display_copy(struct display *d)
 
 	unsigned rows = C33_FB_HEIGHT - d->row < FRAME_SLICE_ROWS ?
 			C33_FB_HEIGHT - d->row : FRAME_SLICE_ROWS;
-	uint16_t *dst = d->frame + d->row * C33_FB_WIDTH;
+	uint32_t *dst = d->frame + d->row * C33_FB_WIDTH;
 	size_t len = (size_t)rows * C33_FB_STRIDE;
 
 	if (!read_window(d->offset + d->row * C33_FB_STRIDE, slice, (uint32_t)len))

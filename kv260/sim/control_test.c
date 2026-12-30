@@ -30,14 +30,13 @@ static void send_lines(int fd, const char *s)
 static void screenshot(const struct c33_video *video, unsigned width, unsigned height)
 {
 	size_t pixels = width * height;
-	uint8_t *fb = calloc(pixels, 2);
+	uint8_t *fb = calloc(pixels, 4);
 	FILE *file = tmpfile();
 	unsigned w, h;
 	assert(fb && file);
-	fb[0] = 0x1f; /* blue */
-	fb[2 * width] = 0xe0;
-	fb[2 * width + 1] = 0x07; /* green on the second row */
-	fb[2 * pixels - 1] = 0xf8; /* red at bottom right */
+	fb[0] = 0xff; /* blue */
+	fb[4 * width + 1] = 0xff; /* green on the second row */
+	fb[4 * pixels - 2] = 0xff; /* red at bottom right */
 	assert(write_ppm(file, fb, video));
 	free(fb);
 	rewind(file);

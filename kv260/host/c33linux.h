@@ -21,11 +21,11 @@ extern "C" {
 #define C33_RAM_MAX_MIB		3072u
 #define C33_RAM_DEFAULT_MIB	2048u
 
-/* Default RGB565 geometry for the emulator, simulator and board. */
-#define C33_FRAMEBUFFER_SIZE	(2u << 20)
+/* Default XRGB8888 geometry for the emulator, simulator and board. */
+#define C33_FRAMEBUFFER_SIZE	(4u << 20)
 #define C33_FB_WIDTH		1024
 #define C33_FB_HEIGHT		768
-#define C33_FB_STRIDE		2048
+#define C33_FB_STRIDE		4096
 #define C33_SCANOUT_SIZE	(C33_FB_HEIGHT * C33_FB_STRIDE)
 
 struct c33_video {
@@ -33,7 +33,7 @@ struct c33_video {
 };
 
 #define C33_VIDEO_XGA	{ C33_FB_WIDTH, C33_FB_HEIGHT, C33_FRAMEBUFFER_SIZE }
-#define C33_VIDEO_HD	{ 1920, 1080, 4u << 20 }
+#define C33_VIDEO_HD	{ 1920, 1080, 8u << 20 }
 
 /* The guest DTB and framebuffer move with the top of RAM. */
 static inline uint32_t c33_framebuffer_address(uint32_t ram_size, const struct c33_video *video)

@@ -11,7 +11,7 @@
 //     -k  kernel ELF, each segment loaded at the segment's physical address
 //     -d  flattened device tree; the tree's memory node is set to the guest RAM
 //         size, and it is placed 2 MiB below the framebuffer
-//     -H  1920x1080 RGB565 and the board's 4 MiB framebuffer reservation
+//     -H  1920x1080 and the board's 8 MiB framebuffer reservation
 //     -m  guest RAM in MiB, 16-3072 (2048)
 //     -M  use scattered 256 KiB blocks (automatic above 2048 MiB)
 //     -b  disk image for the virtio block device
@@ -91,7 +91,7 @@ const c33_video *video = &xga;
 
 uint32_t scanout_size()
 {
-    return video->width * video->height * 2;
+    return video->width * video->height * 4;
 }
 
 // Include clocks spent servicing the AXI ports. Sampling only in the main
@@ -1815,7 +1815,7 @@ int main(int argc, char **argv)
             next_input = s.clocks + 4096;
         }
         if (s.clocks >= next_fb) {
-            static std::vector<uint8_t> slice(16 * video->width * 2);
+            static std::vector<uint8_t> slice(16 * video->width * 4);
             bool copy = true;
             next_fb = s.clocks + fb_every;
             if (fb_hold) {
@@ -1825,7 +1825,7 @@ int main(int argc, char **argv)
             if (copy) {
                 // The last 1080p slice has eight rows.
                 unsigned rows = std::min(16u, video->height - fb_row);
-                uint32_t stride = video->width * 2;
+                uint32_t stride = video->width * 4;
                 s.window_read(image.framebuffer - guest_base + fb_row * stride, slice.data(), rows * stride);
                 fb_row = (fb_row + rows) % video->height;
                 fb_slices++;

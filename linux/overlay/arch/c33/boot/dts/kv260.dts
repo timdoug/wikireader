@@ -49,15 +49,15 @@
 		#size-cells = <1>;
 		ranges;
 
-		fbmem: framebuffer@8fe00000 {
-			reg = <0x8fe00000 0x200000>;
+		fbmem: framebuffer@8fc00000 {
+			reg = <0x8fc00000 0x400000>;
 			no-map;
 		};
 	};
 
 	/*
 	 * The loader moves fbmem to the top of guest DDR and reserves
-	 * 2 MiB for 1024x768 or 4 MiB for 1920x1080. Describe
+	 * 4 MiB for 1024x768 or 8 MiB for 1920x1080. Describe
 	 * it as reserved RAM so simpledrm can use the normal memory copy
 	 * routines while keeping it out of the kernel's linear mapping.
 	 */
@@ -66,8 +66,8 @@
 		memory-region = <&fbmem>;
 		width = <1024>;
 		height = <768>;
-		stride = <2048>;
-		format = "r5g6b5";
+		stride = <4096>;
+		format = "x8r8g8b8";
 	};
 
 	fabric {

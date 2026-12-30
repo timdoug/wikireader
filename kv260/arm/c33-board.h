@@ -16,7 +16,7 @@
 
 /*
  * Exports the reserved guest RAM at offset from the machine device as a
- * dma-buf, and shows it in RGB565 on the first connected output
+ * dma-buf, and shows it in 32-bit color on the first connected output
  * of the DRM device at path. On failure, err holds the reason.
  */
 bool board_display_open(const char *path, int machine, uint32_t offset, const struct c33_video *video,

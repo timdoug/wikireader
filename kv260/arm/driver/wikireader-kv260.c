@@ -639,7 +639,7 @@ static int wikireader_alloc_ram(struct wikireader *wr)
 	if (si_mem_available() < (wr->ram_size + SZ_256M) / PAGE_SIZE)
 		return dev_err_probe(dev, -ENOMEM, "%u MiB leaves too little ARM memory\n", ram_mib);
 	tail_mib = min_t(size_t, wr->ram_size / SZ_1M - 1, 704);
-	for (; tail_mib >= 2; tail_mib >>= 1) {
+	for (; tail_mib >= 8; tail_mib >>= 1) {
 		tail = tail_mib * SZ_1M;
 		wr->ram = dmam_alloc_coherent(dev, tail + WR_BLOCK_SIZE - PAGE_SIZE,
 					      &wr->ram_dma, GFP_KERNEL | __GFP_NORETRY | __GFP_NOWARN);

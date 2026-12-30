@@ -22,7 +22,7 @@ use it, and measure what it does for a real Linux application on the board.
 | Floating point | Software | Hardware single precision |
 | L1 cache | — | 128 KiB |
 | L2 cache | — | 2 MiB |
-| Display | 240×208 monochrome | **1920×1080 RGB565 at 60 Hz** |
+| Display | 240×208 monochrome | **1920×1080, 32-bit color, at 60 Hz** |
 | Operating system | WikiReader firmware | Linux 7.4 |
 | Desktop | — | Xorg, Fluxbox, Mesa, Dillo, xterm |
 
@@ -44,8 +44,7 @@ beyond what Epson originally shipped.
   and threading
 - Hardware integer division, single-precision floating-point arithmetic
   and conversions
-- Instructions for memory copies, fills, alignment, pixel blending and
-  RGB565 packing
+- Instructions for memory copies, fills and arithmetic on packed pixels
 - A two-level cache hierarchy backed by DDR4
 
 The processor runs at 190 MHz while the interval timers keep their
@@ -112,7 +111,7 @@ Opening Hacker News in Dillo is a good way to see who does what.
 2. Dillo runs on the C33, parses the HTML and lays out the page.
 3. FLTK, Xft, Xorg and Pixman rasterize text, blend pixels and draw the
    window on the C33.
-4. Xorg writes directly into the RGB565 framebuffer in guest RAM. The
+4. Xorg writes directly into the 32-bit framebuffer in guest RAM. The
    FPGA writes that memory range through to DDR4.
 5. The board's display controller reads those pixels continuously for
    HDMI or DisplayPort. The ARM CPU doesn't copy each frame.

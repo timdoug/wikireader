@@ -9,7 +9,7 @@
 #include "c33linux.h"
 #include "../virtio/virtio.h"
 
-/* The framebuffer as a binary PPM, each r5g6b5 channel widened to 8 bits. */
+/* The framebuffer as a binary PPM, from little-endian XRGB8888. */
 static bool write_ppm(FILE *f, const uint8_t *fb, const struct c33_video *video)
 {
 	static const struct c33_video xga = C33_VIDEO_XGA;
@@ -22,13 +22,11 @@ static bool write_ppm(FILE *f, const uint8_t *fb, const struct c33_video *video)
 	fprintf(f, "P6\n%u %u\n255\n", video->width, video->height);
 	for (unsigned y = 0; y < video->height; y++) {
 		for (unsigned x = 0; x < video->width; x++) {
-			const uint8_t *q = fb + (y * video->width + x) * 2;
-			unsigned v = q[0] | q[1] << 8;
-			unsigned r = v >> 11, g = (v >> 5) & 63, b = v & 31;
+			const uint8_t *q = fb + (y * video->width + x) * 4;
 
-			row[x * 3] = (uint8_t)(r << 3 | r >> 2);
-			row[x * 3 + 1] = (uint8_t)(g << 2 | g >> 4);
-			row[x * 3 + 2] = (uint8_t)(b << 3 | b >> 2);
+			row[x * 3] = q[2];
+			row[x * 3 + 1] = q[1];
+			row[x * 3 + 2] = q[0];
 		}
 		if (fwrite(row, 1, bytes, f) != bytes) {
 			free(row);

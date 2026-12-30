@@ -405,7 +405,7 @@ part of the board.
 | --- | --- | --- |
 | Boot | The boot ROM enters the C33 kernel. It mounts the root disk, starts Xorg and runs the applications. | `c33-linuxd` loads the kernel and device tree, sets up guest RAM and starts the core. |
 | Read a page | Dillo handles HTTP and layout. C33 Linux owns the filesystem, sockets and TCP/IP. | Virtio block serves `linux.img`. Virtio net uses TAP and can offload [checksums](#network-checksums) and [TCP segmentation](#tcp-segmentation-on-linux-tap). |
-| Paint | FLTK, Xft, Xorg and Pixman draw on the C33. [Mesa](#opengl-on-the-c33) also runs here. The core has pixel instructions and optional single-precision arithmetic. | ARM Linux sets up the display mode. The display controller [reads the RGB565 surface](#direct-scanout) in DDR4 for HDMI or DisplayPort. |
+| Paint | FLTK, Xft, Xorg and Pixman draw on the C33. [Mesa](#opengl-on-the-c33) also runs here. The core has pixel instructions and optional single-precision arithmetic. | ARM Linux sets up the display mode. The display controller [reads the 32-bit surface](#direct-scanout) in DDR4 for HDMI or DisplayPort. |
 | Move the window | Libinput, Xorg and Fluxbox handle input and move the saved window pixels. | The daemon reads USB input and sends virtio events. With `-o` it doesn't copy the frames. |
 | Execute and wait | The core, MMU, caches, interrupt controller and interval timers run in [the fabric](#the-fabric). | The memory controller serves DDR4. The daemon supplies the boot time, virtio entropy and serial console. |
 
@@ -447,7 +447,7 @@ line.
 machine         : C33 on AMD Kria KV260
 cpu model       : C33 extended
 MMU             : Sv32
-features        : fill.w copy.w copyu.w blend565 addsat.b divremu.w fadd.s fsub.s fmul.s fdiv.s fcmp.s itof.s ftoi.s fadd.d fsub.d fmul.d fdiv.d fcmp.d itof.d utof.d ftoi.d ftou.d fcvt.d.s fcvt.s.d pack565 crc32 copy565 clz.w ctz.w
+features        : fill.w copy.w copyu.w mul8x4 addsat.b divremu.w fadd.s fsub.s fmul.s fdiv.s fcmp.s itof.s ftoi.s fadd.d fsub.d fmul.d fdiv.d fcmp.d itof.d utof.d ftoi.d ftou.d fcvt.d.s fcvt.s.d crc32 clz.w ctz.w
 clock           : 190.00 MHz
 timer clock     : 60.00 MHz
 BogoMIPS        : 120.00
@@ -493,8 +493,8 @@ python3 kv260/tools/cpuinfo-test.py 175000000 --emulator kv260/build/linux-test 
 | `0x00411000` | Goldfish clock | key input 0, vector 20 (alarm inactive) |
 | `0x00c00100` | [SMP control, secondary entry points and timers](SMP.md#boot-and-interrupts) | per-CPU vectors 240 and 241 |
 | `0x10000000` | guest RAM in the DDR4, 16 MiB to 3 GiB | |
-| top − 4 MiB (−6 MiB with `-H`) | device tree, placed by the loader | |
-| top − 2 MiB (−4 MiB with `-H`) | RGB565 framebuffer, 1024×768 (1920×1080 with `-H`) | |
+| top − 6 MiB (−10 MiB with `-H`) | device tree, placed by the loader | |
+| top − 4 MiB (−8 MiB with `-H`) | XRGB8888 framebuffer, 1024×768 (1920×1080 with `-H`) | |
 
 The loader places the kernel's segments at their physical addresses and the
 device tree 2 MiB below the framebuffer, sets the tree's memory node
@@ -829,7 +829,7 @@ times ranged from 0.2% to 2.2% higher over two runs of each kernel.
 The 190 MHz bitstream from `2695f3ec` ran on the board with 3 GiB,
 the X11 image through `a4576e25`, the musl loader from `5ea091c1`
 and the ARM daemon built on the board from `0539383e`. The service
-used direct 1024×768 RGB565 scanout at 60 Hz, and gears used a libGL
+used direct 1024×768 scanout with 16-bit color at 60 Hz, and gears used a libGL
 with single-precision instructions. The display, CPU clock and RAM
 size were the same on the previous OC8 desktop.
 
@@ -934,19 +934,19 @@ kv260/tools/desktop-bench.py --core-time --hd --virtio-mouse --only browser-drag
 ```
 
 The default is 1024×768. Add `--hd` to either `desktop-bench.py` or
-`guest-run.py` to match the board's 1920×1080 RGB565 desktop. Both
+`guest-run.py` to match the 1920×1080 desktop on the board. Both
 the emulator and the Linux RTL simulator accept this as `-H`. It reserves
-4 MiB at the top of guest RAM and moves the device tree below it.
+8 MiB at the top of guest RAM and moves the device tree below it.
 Rebuild the X11 tests for either resolution with `linux/x11/build.sh`.
-The HD desktop benchmark checks Xorg's 3840-byte stride and, for managed
+The HD desktop benchmark checks the 7680-byte stride in Xorg and, for managed
 windows, the pixels of the full-size Fluxbox background.
 
-With `--only paint`, the client checks Pixman glyphs and window copies,
+With `--only paint`, the client checks Pixman glyphs and translucent windows,
 Xorg Render, Xft and shared images. `--only clip` exercises window moves
 and fills with shaped clipping regions. `--only gears` checks four color
 and depth hashes before timing 12 frames by default. These and the
 terminal test run before the window manager. The other tests wait for
-the normal desktop and check the blue RGB565 background. `drag` moves
+the normal desktop and check the blue background. `drag` moves
 a test window, `browser` scrolls a local discussion, `typing` edits the
 address bar and `browser-drag` moves a loaded browser out and back.
 `gallery` scrolls the same 110 RGB images at four widths and checks
@@ -978,7 +978,7 @@ The timer starts before writing to the PTY. A cursor position report
 confirms that xterm parsed the last row. The timer stops after an X
 readback sees the marker change color there. Full image checks run
 outside this interval. The test also measures Xorg CPU time. It uses
-the KV260 RGB565 palette and six-pixel terminal border in
+the KV260 palette and six-pixel terminal border in
 `/etc/X11/Xresources`.
 
 When xterm is already printing a narrow run, it copies the middle
@@ -995,7 +995,7 @@ pixel hashes matched across builds. These runs used the same Xft
 library, before its positioned glyph change.
 
 The C33 MMU build of `linux/x11/build.sh` also produces `tile-bench`.
-Run it on a 16-bit display, or install it as `/tile` with
+Run it on a 24-bit display, or install it as `/tile` with
 `guest-run.py` on a console image and run `startx /tile`. It fills a
 1024×768 pixmap with a 4×4 tile, the size of Xorg's root weave.
 Each timed fill includes `XSync`. The program reports the best of three
@@ -1038,7 +1038,7 @@ DISPLAY=:0 /tmp/browser-bench /usr/bin/dillo file:///tmp/gallery.html "$(pidof X
 
 `browser-bench` launches its own Dillo and uses XTEST to drive it.
 The scrolling tests check that scrolling changes the page and that
-repeated visits to each position give identical RGB565 pixels. The page
+repeated visits to each position give identical pixels. The page
 hash excludes the window frame, toolbar, progress bar and scrollbar.
 Compare the hashes across builds at the **same window size and fonts**.
 
@@ -1080,7 +1080,7 @@ font lacks a glyph.
 
 The gallery repeats an inline 93×79 RGB gradient at three sizes. Its
 red and blue channels add up to 252. `--gallery` runs the reflow test
-and samples that sum with room for RGB565 dithering. This catches
+and samples that sum with room for rounding. This catches
 missing images even when the alternate text scrolls normally.
 
 Dillo keeps small opaque images in Xorg pixmaps through FLTK. The
@@ -1088,7 +1088,7 @@ pixmaps hold up to 65,536 pixels each, with a combined limit of
 1,048,576 pixels and 256 images. A change to the source, scaled
 buffer or tiled background drops its cached copy. While decoding,
 the browser can keep drawing one row at a time. On the next redraw
-the pixmap saves both the RGB565 conversion and the upload to Xorg.
+the pixmap saves the upload to Xorg.
 
 In the 60 MHz emulator with clean builds on either side of Dillo
 patch 0020, the three Page Downs at width 703 took 208–221 ms
@@ -1214,7 +1214,7 @@ per action in two runs of each mode and build with the 32-comment page.
 | Page Down | 39.79–40.13 ms | 38.35–38.55 ms |
 | Wheel down | 23.21–23.69 ms | 22.24–22.30 ms |
 
-`pix-bench` checks the solid source, A8 mask and RGB565 or BGR565
+`pix-bench` checks the solid source, A8 mask and 32-bit
 destination used for antialiased text. It compares 3,801,600 pixels
 against a per-channel reference, including clipped and untouched
 pixels, then times the same mask over flat and varied backgrounds.
@@ -1243,79 +1243,25 @@ down changed less, from 48.8 to 48.4 ms. All 15 viewport hashes
 matched. These runs also include the clip shortcut for a fully
 visible glyph run.
 
-`pix-bench --windows` exercises X Composite's copy from a redirected
-32-bit window to a 16-bit screen. Pixman can truncate the three channels
-directly when the operation is SRC and the channel orders agree. Even
-the general masked SRC path can skip loading and expanding the old
-destination when all its channels will be overwritten. The test checks
-RGB and BGR, both alpha formats, clipping, masks, alignment and reversed
-rows. It also times six 400×400 copies after a warmup and checks every
-pixel outside the timed loop.
-
-For matching channel orders, Pixman can use `copy565.w` for eight
-colors at a time. The converter peels up to seven pixels if that aligns
-both addresses on 16-byte boundaries. It checks each row, so odd pitches
-and negative strides can still use the line path. Use `pix-bench --windows`
-to exercise every source and destination offset within a line.
-
-For other alignments, Pixman uses `pack565`. Each instruction converts
-two pixels. Scalar operations handle the edges. In the 190 MHz RTL
-model the same 400×400 copy took 39.34 ms through the original general
-path, 14.03 ms with the direct scalar conversion and 2.66 ms with
-`pack565`. This measures presentation into a 16-bit surface. It
-doesn't include the cost of rendering the 32-bit source.
-
-At 190 MHz with the 2 MiB L2, Pixman drew the same RGB565 text mask
-in 117–118 ns/pixel on a flat background, down from 277. It saves the
-last pen, destination and exact blend for each mask value in a 2 KiB
-per-thread table. The varied-background test went from 282 to 284
-ns/pixel. Three samples decide whether to try the table. Each lookup
-still checks the actual destination pixel.
+`pix-bench --windows` composites a source with an alpha channel at
+several offsets, with rows in both directions, and compares every
+channel with the reference.
 
 For wide spans, Pixman uses `fill.w` for aligned lines, with scalar
-edges. The initial loop filled 16 words per pass. Full 16-bit fills on
-the board took 1.49 ms instead of 5.88 ms, 32-bit fills 2.96 ms instead
-of 16.69 ms. The 32-bit test is an offscreen surface. The desktop still
-uses RGB565.
-
-The current loop fills up to 64 words per pass and joins adjacent
+edges. The loop fills up to 64 words per pass and joins adjacent
 rows that occupy the whole stride. `pix-bench --fills` checks widths,
 alignments and padding, times six fills after warmup and checks the
-final image. At 190 MHz in Verilator the 1024×768 fill went from
-1.52 to 1.22 ms at 16 bits and from 3.02 to 2.46 ms at 32 bits.
+final image. At 190 MHz in Verilator the 1024×768 fill takes 2.46 ms.
 
-The pixel build adds `blend565` for opaque text and `addsat.b` for A8
-masks. For disjoint, left-to-right A8 glyphs with a solid source and
-matching coordinates, Pixman can draw straight into the 565 destination.
-Combining marks, overlapping boxes and runs clipped by the mask still
-use a temporary mask.
+The 32-bit paths and combiners in Pixman use `mul8x4` and `addsat.b`
+through the macros in `pixman-combine32.h`. For opaque text, the loop
+reads four mask bytes at a time, skips empty groups and stores solid
+groups without reading them. For disjoint, left-to-right A8 glyphs with
+a solid source and matching coordinates, Pixman draws straight into the
+32-bit destination. Combining marks, overlapping boxes and runs clipped
+by the mask still use a temporary mask.
 
-On the 190 MHz board the installed package took 46 ns/pixel over
-both backgrounds. The C loops took 114 and 284 ns/pixel. A row of 24
-separated 8×12 glyphs took 233 µs, down from 1,242 µs with the C loops.
-For overlapping glyphs the times were 503 and 1,602 µs. Both paths
-passed the pixel reference, 405,504 A8 byte checks, narrow stems at
-widths 1 through 17, and clipped, overlapping and translated glyph
-tests.
-
-We switched only Xorg's Pixman library on the new bitstream and ran
-the local Dillo discussion benchmark above. These times include the
-browser, Xorg and the synchronization round trip. They exclude
-physical input and display scanout.
-
-| Comments | Page Down before → after (ms) | Wheel down before → after (ms) |
-| ---: | ---: | ---: |
-| 160 | 69.8–71.4 → 47.0–48.3 | 32.7–33.1 → 26.8–26.9 |
-| 480 | 69.7 → 49.0 | 32.9 → 29.0 |
-
-Each measurement is the median of three actions. Ranges cover two
-runs. The first Page Down during loading took 111 ms on the 160-comment
-page. The viewport hashes matched across all 12 page and scroll
-positions compared. The last visible update on the 480-comment
-page still took about ten seconds.
-
-On the subsequent pixel build with descriptor reuse, we tested another
-Dillo change. Dillo grows short vectors geometrically and keeps up to
+Dillo grows short vectors geometrically and keeps up to
 two position references inside each size request. Once it has measured
 the line height, it checks the float boundaries again. It can reuse the
 break if those inputs stayed the same and hyphenation didn't insert
@@ -1426,34 +1372,6 @@ unmapping 4 KiB pages accounted for 256 and 259 samples in the two
 original sessions after loading. Neither updated run hit those calls.
 Already warm sessions can see a much smaller difference.
 
-For word-aligned A8 masks up to 11 pixels wide, Pixman now chooses the
-row loop once per glyph. Both the mask and the 565 destination advance
-by whole 32-bit words even with negative strides. The loop reads just
-the covered pixels. `pix-bench` checks both color orders, all four
-combinations of row directions and every width from 1 through 17.
-
-On the board with the core at `82737fe0`, a run of 24 separated 8×12
-glyphs took 132–134 µs, down from 229 µs. The overlapping case took
-480–485 µs versus 483 µs. Four fresh Xorg sessions ran the 32-comment
-page with the old, new, new and old libraries, in that order. Median
-Page Down times over 70 events per session were 46.48, 44.48, 44.51
-and 46.56 ms. Wheel down took 25.80, 25.19, 25.40 and 25.87 ms.
-Page Down, wheel and Home returned identical strip hashes in all four
-`--scroll` runs.
-
-With the three-cycle blend and the 64-entry micro-TLBs, reusing clip
-calculations across glyphs and batching the packed mask operations
-reduced a flat RGB565 blend from 39 to 29 ns/pixel. A 24-glyph run
-at an 8-pixel pitch took 91 µs, down from 127 µs. Overlapping glyphs
-at a 6-pixel pitch took 383 µs, down from 470–479 µs. The pixel check
-also covers 26 combinations of clipping and mask offsets.
-
-We measured the desktop separately on the three-cycle core before
-enlarging the micro-TLBs. Four fresh Xorg sessions with the old, new,
-new and old Pixman builds took 43.26, 40.46, 40.05 and 43.11 ms per
-Page Down on the same 32-comment page (medians of 70). The sampled
-strips matched for every Page Down, wheel and Home event.
-
 `kv260/tools/desktop-bench.py --core-time --only clip` runs
 `shape-bench` on an otherwise empty display. It moves a 330×160 window
 seven pixels over a rectangle, over a two-lobed X Shape window and
@@ -1529,7 +1447,7 @@ resizes. For the usual symmetric polygon it can submit trapezoids
 directly and keep subpixel motion. The general polygon path handles
 asymmetries after fixed-point rounding. In wremu, 32 pointer positions
 at each of five sizes, including a return to 150×100, gave identical
-RGB565 hashes before and after the change. With Present, xeyes used
+pixel hashes before and after the change. With Present, xeyes used
 623 ms of process CPU time over the 160 moves, down from 1,212 ms.
 The same pixel checks passed with Present and shaping disabled and
 with `-distance`. Xorg CPU time changed little. The test didn't show
@@ -1648,7 +1566,7 @@ from release to the last update in four more 125 Hz runs.
 
 Run `tools/x11-test.py --drm-bench` to time the guest's simpledrm
 updates on a console image with X stopped. The ELF build of
-`linux/x11/build.sh` includes `drm-bench`. It sets a 1024×768 RGB565
+`linux/x11/build.sh` includes `drm-bench`. It sets a 1024×768 XRGB8888
 mode, paints a pattern, then reports the best of three timed batches
 of `drmModeDirtyFB` calls after one warmup batch. Drawing and screenshot
 readback are outside the timed interval. The host checks all 786,432
@@ -1753,7 +1671,7 @@ ran at 36.865 and 36.924 FPS respectively over 12 frames.
 #### Direct scanout
 
 On the MMU KV260, `startx` requests `C33Scanout` from the modesetting
-driver. With the software renderer, simpledrm and the native RGB565
+driver. With the software renderer, simpledrm and the native XRGB8888
 mode, Xorg can use the reserved display memory as its front buffer.
 Kernel patch 0054 gives the privileged DRM master one GEM object
 covering the visible pages. It can't be exported, mapped privately or
@@ -2316,8 +2234,8 @@ and running one iteration reduced empty cycles after redirects from
 7,194,639 to 2,461,071. Other stalls absorbed some of that gain.
 Total clocks fell from 114,420,724 to 111,175,330.
 
-The [packed pixel instructions](MMU.md#86-packed-pixels) add a pair of
-RGB565 blends and four saturating byte additions to the C33. Xorg runs
+The [packed byte instructions](MMU.md#86-packed-bytes) scale and add
+four bytes at a time. Xorg runs
 both through normal C33 instructions. The pixels stay in C33 registers
 and memory. This path doesn't involve a virtqueue, a new buffer shared
 with the host, or an ARM request for each draw.
@@ -2410,7 +2328,7 @@ and hold by 0.010 ns across 38,509 endpoints. All 32,651 routable
 nets were routed. Full-screen RGB565 copies on the board took
 [2.86–2.88 ms](../linux/musl/bench/README.md#reusing-neighboring-l2-words).
 
-The next build reduces `blend565` from four execute cycles to three.
+The packed byte multiply takes three execute cycles.
 For a product `256h + l`, rounding after division by 255 gives
 `h + floor((h + l + 127) / 255)`. Each correction is 0, 1 or 2.
 Compute both corrections alongside the sum of the high bytes. The
@@ -2465,7 +2383,7 @@ request acceptance against their original expressions.
 
 The next 190 MHz implementation pairs register moves with dependent
 arithmetic, rotates the high bits of the data translation hint, queues
-forwarded I/O and adds `pack565`. Its binary32 unit handles two quotient
+forwarded I/O. Its binary32 unit handles two quotient
 bits per iteration and shortens the common normalization paths. The
 unit uses 1,119 LUTs, 396 registers and two DSPs. The whole machine
 uses 15,220 LUTs, 6,858 registers, 72.5 block RAMs, 64 UltraRAMs and
@@ -2777,9 +2695,9 @@ failure and leaves the device unbound.
 
 On the 4 GiB board we tested, 3,072 MiB consisted of 9,472 DMA blocks
 of 256 KiB plus a contiguous 704 MiB tail. The driver takes the tail
-from coherent memory, trying smaller sizes down to 2 MiB if needed.
+from coherent memory, trying smaller sizes down to 8 MiB if needed.
 Only this tail supports dma-buf export. Direct scanout needs at least
-2 MiB in this tail at 1024×768 or 4 MiB at 1920×1080. Up to 512 MiB the
+4 MiB in this tail at 1024×768 or 8 MiB at 1920×1080. Up to 512 MiB the
 driver uses one contiguous allocation.
 
 After an Ubuntu reboot, Xorg, Fluxbox and xterm were running at 190 MHz.
@@ -2855,7 +2773,7 @@ The taskbar and title bar now scale from the original icon pixmap
 when the source and destination depths match. This also saves the
 geometry query and temporary server copy that previously preceded
 each resize. Fluxbox steps the source coordinates once per row and
-column, then writes the RGB565 and one-bit images in scanline order.
+column, then writes the 32-bit and one-bit images in scanline order.
 The other layouts keep Xlib's pixel accessors. A second test compared
 15,257 output pixels per depth, checked the original pixmap after
 each resize and checked conversion from a mask to screen depth.
@@ -2867,7 +2785,7 @@ and 11.70 ms afterward. The RGB565 icons took 23.84 and 13.24 ms.
 The 24-bit and 32-bit tests each went from about 27 to 19 ms.
 
 Run `DISPLAY=:0 ./window-check --background` to hash all 786,432
-RGB565 pixels of the published root pixmap. Windows can cover it.
+pixels of the published root pixmap. Windows can cover it.
 The default blue gradient gives `pixels=2aa52dc5`. To reproduce it
 in a test session, run
 `fbsetroot -gradient vertical -from '#17324d' -to '#5f93b8'`.
@@ -2935,7 +2853,7 @@ controller through the splitter on the carrier card. The daemon sets the
 write-through range to the framebuffer, exports that part of guest RAM
 from the driver as a dma-buf (`WIKIREADER_IOC_DMABUF`,
 `arm/driver/wikireader-kv260.h`), imports it into `/dev/dri/card0` and
-sets 1024x768 on the first connected output, with the r5g6b5 format of the
+sets 1024x768 on the first connected output, with the 32-bit format of the
 guest framebuffer on the graphics layer. Xorg draws in software on
 the C33, normally [straight into the framebuffer](#direct-scanout).
 With an ordinary DRM buffer, the guest's simpledrm driver copies damaged
@@ -2946,9 +2864,9 @@ Use `-H` in place of `-o` for 1920×1080, or set `C33_DISPLAY=1080p`
 in `/etc/default/kv260-machine` for the next desktop start. Remove the
 setting to return to 1024×768. If the carrier doesn't report a 1080p
 mode, `-H` requests standard 1080p60 timings. The board and Xorg both
-ran at 1920×1080 with direct RGB565 scanout and a 3,840-byte stride.
-The loader reserves the top 4 MiB for the framebuffer and puts the
-device tree 6 MiB below the top of RAM. The MMU kernel maps the last
+ran at 1920×1080 with direct scanout.
+The loader reserves the top 8 MiB for the framebuffer and puts the
+device tree 10 MiB below the top of RAM. The MMU kernel maps the last
 partial page inside that reservation.
 
 Every USB keyboard and mouse on the board is grabbed and becomes the

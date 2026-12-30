@@ -1,9 +1,9 @@
 Subject: [PATCH] modesetting: opt into the KV260 simpledrm scanout buffer
 
-C33Scanout requests the write-through RGB565 surface for the first
+C33Scanout requests the write-through 32-bit surface for the first
 front buffer. Try it only with simpledrm and the matching software
-renderer. Keep ordinary dumb buffers for other allocations, earlier
-kernels and busy displays.
+renderer. Keep ordinary dumb buffers for other allocations and busy
+displays.
 
 diff --git a/hw/xfree86/drivers/modesetting/driver.h b/hw/xfree86/drivers/modesetting/driver.h
 --- a/hw/xfree86/drivers/modesetting/driver.h
@@ -36,7 +36,7 @@ diff --git a/hw/xfree86/drivers/modesetting/drmmode_display.c b/hw/xfree86/drive
      drmModeSetCursor2(drmmode->fd, drmmode_crtc->mode_crtc->crtc_id, 0, 0, 0, 0, 0);
 +}
 +
-+/* Ask simpledrm for the KV260's single write-through RGB565 buffer.
++/* Ask simpledrm for the KV260's single write-through 32-bit buffer.
 + * Only the initial front buffer can use it. A driver without this
 + * ioctl, or a busy surface, takes the regular shadow-copy path. */
 +#define DRM_IOCTL_C33_SCANOUT DRM_IOWR(DRM_COMMAND_BASE, struct drm_mode_create_dumb)
@@ -45,14 +45,14 @@ diff --git a/hw/xfree86/drivers/modesetting/drmmode_display.c b/hw/xfree86/drive
 +c33_scanout(ScrnInfoPtr scrn, drmmode_ptr drmmode)
 +{
 +    struct drm_mode_create_dumb arg = {
-+        .width = scrn->virtualX, .height = scrn->virtualY, .bpp = 16
++        .width = scrn->virtualX, .height = scrn->virtualY, .bpp = 32
 +    };
 +    struct dumb_bo *bo;
 +    drmVersionPtr version;
 +    Bool supported;
 +
 +    if (!xf86ReturnOptValBool(drmmode->Options, OPTION_C33_SCANOUT, FALSE) ||
-+        scrn->depth != 16 || drmmode->kbpp != 16 || drmmode->glamor ||
++        scrn->depth != 24 || drmmode->kbpp != 32 || drmmode->glamor ||
 +        drmmode->shadow_enable || scrn->is_gpu)
 +        return FALSE;
 +    version = drmGetVersion(drmmode->fd);
@@ -72,7 +72,7 @@ diff --git a/hw/xfree86/drivers/modesetting/drmmode_display.c b/hw/xfree86/drive
 +    bo->handle = arg.handle;
 +    bo->size = arg.size;
 +    bo->pitch = arg.pitch;
-+    if (arg.pitch != arg.width * 2 || arg.size != (uint64_t)arg.pitch * arg.height ||
++    if (arg.pitch != arg.width * 4 || arg.size != (uint64_t)arg.pitch * arg.height ||
 +        arg.size > UINT32_MAX || dumb_bo_map(drmmode->fd, bo)) {
 +        dumb_bo_destroy(drmmode->fd, bo);
 +        return FALSE;

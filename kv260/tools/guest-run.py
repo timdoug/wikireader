@@ -91,7 +91,7 @@ def main():
     ap.add_argument("--write-through", action="store_true",
                     help="use linux-test's write-through framebuffer")
     ap.add_argument("--hd", action="store_true",
-                    help="match the board's 1920x1080 RGB565 display")
+                    help="match the board's 1920x1080 display")
     ap.add_argument("--control", metavar="FIFO", help="simulator input and screenshot FIFO")
     ap.add_argument("--core-time", action="store_true",
                     help="count simulated clocks for guest time in wremu-kv260")

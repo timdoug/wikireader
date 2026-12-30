@@ -37,7 +37,7 @@ diff --git a/drivers/gpu/drm/sysfb/simpledrm.c b/drivers/gpu/drm/sysfb/simpledrm
 +
 +#ifdef CONFIG_C33_MMU
 +/*
-+ * The KV260 keeps one write-through, page-aligned RGB565 surface in a
++ * The KV260 keeps one write-through, page-aligned XRGB8888 surface in a
 + * no-map reservation. The PS scans it continuously. Let the display
 + * owner request that exact surface as its front buffer. Normal dumb
 + * buffers retain their independent storage and dirty-rectangle semantics.
@@ -110,7 +110,7 @@ diff --git a/drivers/gpu/drm/sysfb/simpledrm.c b/drivers/gpu/drm/sysfb/simpledrm
 +	if (!sdev->scanout_pfn)
 +		return -EOPNOTSUPP;
 +	if (arg->flags || arg->width != sysfb->fb_mode.hdisplay ||
-+	    arg->height != sysfb->fb_mode.vdisplay || arg->bpp != 16)
++	    arg->height != sysfb->fb_mode.vdisplay || arg->bpp != 32)
 +		return -EINVAL;
 +	if (atomic_cmpxchg(&sdev->scanout_busy, 0, 1))
 +		return -EBUSY;
@@ -148,7 +148,7 @@ diff --git a/drivers/gpu/drm/sysfb/simpledrm.c b/drivers/gpu/drm/sysfb/simpledrm
 +
 +	/* A GEM handle can be reused in another framebuffer description. */
 +	if (scanout_direct(fb) &&
-+	    (fb->format->format != DRM_FORMAT_RGB565 || fb->offsets[0] ||
++	    (fb->format->format != DRM_FORMAT_XRGB8888 || fb->offsets[0] ||
 +	     fb->pitches[0] != sysfb->fb_pitch || fb->width != sysfb->fb_mode.hdisplay ||
 +	     fb->height != sysfb->fb_mode.vdisplay || next->src_x || next->src_y))
 +		return -EINVAL;
@@ -176,21 +176,20 @@ diff --git a/drivers/gpu/drm/sysfb/simpledrm.c b/drivers/gpu/drm/sysfb/simpledrm
  };
  
  static const struct drm_plane_funcs simpledrm_primary_plane_funcs = {
-@@ -766,6 +907,13 @@
+@@ -766,6 +907,12 @@
  			return screen_base;
  
  		iosys_map_set_vaddr(&sysfb->fb_addr, screen_base);
 +#ifdef CONFIG_C33_MMU
-+		/* At 1080p the last page is half full. Keep its padding inside fbmem. */
 +		if (of_machine_is_compatible("xlnx,zynqmp-sk-kv260") &&
-+		    format->format == DRM_FORMAT_RGB565 && stride == width * 2 &&
++		    format->format == DRM_FORMAT_XRGB8888 && stride == width * 4 &&
 +		    PAGE_ALIGNED(mem->start) && PAGE_ALIGN(size) <= resource_size(mem))
 +			sdev->scanout_pfn = PHYS_PFN(mem->start);
 +#endif
  	} else {
  		void __iomem *screen_base;
  
-@@ -886,6 +1034,10 @@
+@@ -886,6 +1033,10 @@
  DEFINE_DRM_GEM_FOPS(simpledrm_fops);
  
  static struct drm_driver simpledrm_driver = {
