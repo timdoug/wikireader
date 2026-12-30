@@ -206,6 +206,34 @@ and goes on the stack; a 4-byte struct is `SImode` and goes in a register.
   slot. This was originally documented as a hidden pointer, conflating it
   with the return convention above; the two are different.
 
+**Two differences from 3.3.2** remain in GCC 16 and clang, on every C33
+target:
+
+* A struct or union of up to 8 bytes with a bit-field that crosses a 32-bit
+  word boundary is passed in registers. The `compute_record_mode` function in
+  3.3.2 gives such a type BLKmode, which places it on the stack; later GCC
+  releases dropped that rule. The base type of the bit-field has to be
+  `long long`, except in packed layouts:
+
+  ```
+  struct { long long a:40; long long b:24; }   3.3.2: [%sp+4]   now: %r6:%r7
+  struct { int a:20; int b:20; }               the same in both: %r6:%r7
+  ```
+
+* A `char : 0` or `short : 0` member of a `packed` struct aligns the next
+  member to a `char` or `short` boundary. The C front end in 3.3.2 aligns
+  every zero-width bit-field to at least `EMPTY_FIELD_BOUNDARY`, 32 bits,
+  which is a bug: without `packed`, the first struct below has 2 bytes in
+  3.3.2 too.
+
+  ```
+  struct { char a; char :0; char b; }    packed   3.3.2: 5 bytes   now: 2
+  struct { char a; short :0; char b; }   packed   3.3.2: 5 bytes   now: 3
+  struct { char a; int :0; char b; }     packed   the same in both: 5
+  ```
+
+Both matter only for linking objects compiled by 3.3.2.
+
 ### Quad precision
 
 `_Float128` (`TFmode`, IEEE binary128) exists in software, through libgcc's
