@@ -1237,7 +1237,7 @@ int g_iAdvance = 0;		/* 1 = C33 ADV (advanced) architecture.  */
 int g_iPE      = 0;		/* 1 = C33 PE architecture.  */
 int g_iMedda32 = 0;		/* 1 = do not use the default data area.  */
 /* 1 = the extended core (kv260/MMU.md): the PE set plus ll.w, sc.w,
-   align1/2/3, fill.w, copy.w, copyu.w, copy565.w, blend565, addsat.b,
+   fill.w, copy.w, copyu.w, copy565.w, blend565, addsat.b,
    pack565, crc32.w, clz.w, ctz.w,
    divremu.w, binary32 and binary64 arithmetic, compares and conversions,
    fence, TLB operations and MMU special registers for the C33 Linux ELF ABI.
@@ -2520,13 +2520,6 @@ md_assemble (char * str)
                     /* YES  */
                         errmsg = _("invalid register name");
                     }
-                    /* For align1/2/3 bit 4 belongs to both the opcode
-                       and the register. ORing in an even register would
-                       silently encode the next higher register.  */
-                    else if (g_iMmu && opcode->mask == 0xff10
-                             && (opcode->opcode & 0x10)
-                             && operand->shift == 4 && !(ex.X_add_number & 1))
-                      errmsg = _("align source must be an odd-numbered register");
                     else if (g_iMmu && (opcode->opcode & 0xf000) == 0xe000
                              && ((opcode->mask >> operand->shift) & 1)
                              && (ex.X_add_number & 1))

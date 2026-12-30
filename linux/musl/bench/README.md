@@ -423,18 +423,14 @@ ABBA then BAAB order, invoked as loaders from tmpfs.
 | 128 | 0.796 ms | 0.548 ms | 2.502 ms | 0.914 ms |
 | 4096 | 0.697 ms | 0.439 ms | 2.421 ms | 0.660 ms |
 
-The aligned loop compares four words per iteration. For different
-alignments, `memcmp` compares at least four bytes before rounding
-the second pointer down, then uses `align1`, `align2` or `align3` to
-reconstruct two words at a time. It checks the remaining count before
-loading the last carry word. Early in loader startup and on CPUs without
-the alignment instructions, the byte loop handles this case.
+The loop compares four words per iteration. On the extended core
+`memcmp` loads the words of both operands at any address, and the
+classic build compares operands with different alignments by bytes. The
+times above are from a version that merged aligned words instead.
 
 `compare-test` places each operand against an inaccessible page with
 all four relative alignments, varying the last mismatching byte and
-checking the equal prefix. The board passed the hardware path, the
-zero-capability fallback and the comparison loop built without the
-MMU extensions.
+checking the equal prefix.
 
 ### Conflicts between hot pages
 
@@ -575,10 +571,9 @@ modulo 16. The code peels the first or last few bytes to align them.
 
 The MMU routines use `copyu.w` to copy a full line from an arbitrary
 source. A backward move reads both
-fragments before overwriting either one. For a byte-misaligned source
-the loop starts at 64 bytes if the destination is already line aligned.
-Otherwise the cutoff is 128 bytes, to pay for the alignment work.
-Shorter copies use the word, shift and byte paths.
+fragments before overwriting either one. The cutoff is 128 bytes, to pay
+for the alignment of the destination. Shorter copies load and store words
+at any address.
 
 These are guest microseconds on the KV260 Verilator model at
 `0a429e6d`, with a 128 KiB L1 and a simulated 190 MHz clock. This

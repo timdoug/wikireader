@@ -12,12 +12,15 @@ memcpy:
 __c33_copy_forward:
 	.cfi_startproc
 	ld.w	%r4,%r6
-/* Check both offsets at once on the aligned path. */
+#ifndef __c33mmu__
+/* Check both offsets at once on the aligned path. The extended core
+ * loads and stores words at any address. */
 	ld.w	%r5,%r6
 	or	%r5,%r7
 	and	%r5,3
 	jrne	.Lunaligned
 .Laligned:
+#endif
 	cmp	%r8,16
 	jrne	.Lother
 	.macro	copy_block
@@ -87,7 +90,7 @@ __c33_copy_forward:
 	jrne	1b
 .Ldone:
 	ret
-
+#ifndef __c33mmu__
 .Lunaligned:
 	cmp	%r8,4
 	jrult	.Lbytes
@@ -106,23 +109,13 @@ __c33_copy_forward:
 	and	%r5,3
 	xjreq	.Laligned
 
-#ifdef __c33mmu__
-	jp	.Lshift
-/* For 64 bytes a straight copy beats the line setup. */
-.Lexact64:
-	.rept	4
-	copy_block
-	.endr
-	ret
-#endif
-
 /* Different word offsets. The two source words enclosing the next
  * four bytes are aligned, even at a page boundary. Carry the second
  * word into the next iteration in r9. */
 .Lshift:
 	cmp	%r8,8
 	jrult	.Lbytes
-#include "copy_shift.h"
+	sub	%r7,%r5
 	ld.w	%r11,%r5
 	xsll	%r11,3
 	xld.w	%r12,32
@@ -178,7 +171,13 @@ __c33_copy_forward:
 	xsrl	%r11,3
 	add	%r7,%r11
 	xjp	.Lbytes
-#ifdef __c33mmu__
+#else
+/* For 64 bytes a straight copy beats the line setup. */
+.Lexact64:
+	.rept	4
+	copy_block
+	.endr
+	ret
 #include "copy_line.h"
 #endif
 	.cfi_endproc

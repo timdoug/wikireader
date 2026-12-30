@@ -15,8 +15,8 @@ def main():
     prefix = parser.parse_args().prefix
 
     with tempfile.TemporaryDirectory() as tmp:
-        obj = Path(tmp) / "align.o"
-        raw = Path(tmp) / "align.bin"
+        obj = Path(tmp) / "ops.o"
+        raw = Path(tmp) / "ops.bin"
 
         def assemble(mode, lines):
             return subprocess.run([prefix + "as", mode, "-o", obj],
@@ -24,11 +24,6 @@ def main():
 
         lines = []
         words = bytearray()
-        for n, base in enumerate((0x0400, 0x0600, 0x0700), 1):
-            for rd in range(16):
-                for rs in range(1, 16, 2):
-                    lines.append(f"align{n} %r{rd},%r{rs}")
-                    words.extend(struct.pack("<H", base | rs << 4 | rd))
         line_ops = {
             "fill.w": (0xbf00, (6, 7)), "copy.w": (0xbf00, (10, 11)),
             "copyu.w": (0x0300, (10, 11)), "copy565.w": (0x0200, (10, 11)),
@@ -82,11 +77,20 @@ def main():
             raise SystemExit("Unexpected C33 MMU instruction encoding")
         dump = subprocess.check_output([prefix + "objdump", "-d", obj], text=True)
         instructions = re.findall(
-            r"\b(align[123]|fill\.w|copy(?:u|565)?\.w|crc32\.w|divremu\.w|blend565|pack565|addsat\.b|"
+            r"\b(fill\.w|copy(?:u|565)?\.w|crc32\.w|divremu\.w|blend565|pack565|addsat\.b|"
             r"f(?:add|sub|mul|div|cmp)\.[sd]|[iuf]to[fiu]\.[sd]|fcvt\.(?:d\.s|s\.d)|"
             r"c[lt]z\.w)\s+(\S+)", dump)
         if [" ".join(pair) for pair in instructions] != lines:
             raise SystemExit("Disassembly didn't recover the original operands")
+
+        # Every mnemonic in the table of the assembler is covered above.
+        table = Path(__file__).parent.parent / "binutils/files/opcodes/c33-opc.c"
+        table = table.read_text(encoding="latin-1").split("c33_mmu_opcodes[] =")[1]
+        names = set(re.findall(r'^\{ "([^"]+)"', table.split("{ 0, 0, 0")[0], re.M))
+        elsewhere = {"ll.w", "sc.w", "ll.d", "sc.d", "fence", "tlbi.va", "tlbi.asid", "tlbi.all"}
+        untested = names - {line.split()[0] for line in lines} - elsewhere
+        if untested:
+            raise SystemExit(f"Untested mnemonics: {sorted(untested)}")
 
         # A bare binary lacks the MMU ELF flag. Check the ordinary
         # disassembler too, to catch collisions with existing opcodes.
@@ -100,16 +104,6 @@ def main():
             raise SystemExit("An extension overlaps an ordinary C33 instruction")
 
         rejected = 0
-        for n in (1, 2, 3):
-            for rs in range(0, 16, 2):
-                line = f"align{n} %r1,%r{rs}"
-                if assemble("-mc33mmu", [line]).returncode == 0:
-                    raise SystemExit(f"Assembler accepted {line}")
-                rejected += 1
-            for mode in ("-mc33pe", "-mc33adv"):
-                if assemble(mode, [f"align{n} %r2,%r1"]).returncode == 0:
-                    raise SystemExit(f"{mode} accepted align{n}")
-                rejected += 1
         for op in unary:
             for mode in ("-mc33pe", "-mc33adv"):
                 if assemble(mode, [f"{op} %r1"]).returncode == 0:

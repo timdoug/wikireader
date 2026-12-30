@@ -14,7 +14,7 @@ const char *get_elf_cpu_model(uint32_t eflags)
 abi_ulong get_elf_hwcap(CPUState *cs)
 {
     /* Every HWCAP_C33 bit of the kernel's uapi/asm/hwcap.h. */
-    return 0x7ff;
+    return 0x7fe;
 }
 
 /* The layout of struct pt_regs, which a core dump copies whole. */

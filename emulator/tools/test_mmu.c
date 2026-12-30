@@ -647,44 +647,13 @@ static void test_double_fault(void)
 	check("kernel stack untouched", c.sp_other, KSTACK);
 }
 
-static void test_align(void)
+static void test_cpuid(void)
 {
-	static const unsigned bases[] = { 0x0400, 0x0600, 0x0700 };
-	unsigned mismatches = 0;
-
-	printf("\nbyte alignment between registers\n");
+	printf("\noptional features\n");
 	setup(true);
 	put16(KCODE, LD_R_SREG(1, SR_CPUID));
 	step(1);
-	check("CPUID reports all eleven extensions and core 0", c.r[1], 2047u << 16);
-
-	/* Include aliased operands, both ends of the register file and
-	 * nonzero flags. Use bytes as a reference, independent of shifts. */
-	for (unsigned i = 0; i < 3; ++i)
-		for (unsigned rd = 0; rd < 16; ++rd)
-			for (unsigned rs = 1; rs < 16; rs += 2) {
-				user_insn(bases[i] | (rs << 4) | rd);
-				c.sr[SR_PSR] |= PSR_N | PSR_C | PSR_V;
-				c.r[rd] = 0x67452301;
-				c.r[rs] = 0xefcdab89;
-				uint32_t psr = c.sr[SR_PSR];
-				uint32_t want = 0;
-				for (unsigned j = 0; j < 4; ++j) {
-					unsigned pos = j + i + 1;
-					uint32_t src = c.r[pos < 4 ? rd : rs];
-					want |= ((src >> ((pos & 3) * 8)) & 255) << (j * 8);
-				}
-				step(1);
-				if (c.r[rd] != want || c.sr[SR_PSR] != psr ||
-				    c.pc != UVA(PG_CODE) + 2 ||
-				    (rs != rd && c.r[rs] != 0xefcdab89))
-					++mismatches;
-			}
-	check("all 384 align encodings in user mode", mismatches, 0);
-	user_insn(0xc000);
-	put16(UPA(PG_CODE) + 2, 0x0412);
-	step(2);
-	check("prefixed align1 is undefined", c.pc, handler(3));
+	check("CPUID reports all ten extensions and core 0", c.r[1], 2046u << 16);
 }
 
 static void test_zcount(void)
@@ -1145,7 +1114,7 @@ int main(void)
 	test_asid();
 	test_llsc();
 	test_llsc_pair();
-	test_align();
+	test_cpuid();
 	test_zcount();
 	test_fill();
 	test_copy();

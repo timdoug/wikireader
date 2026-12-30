@@ -67,86 +67,61 @@
 	ret
 	.endm
 
-	.macro	align_words
+/* Move bytes up to a word boundary of the destination and then words
+ * up to a line boundary. The source can have any address. */
+	.macro	align_line
+	ld.w	%r5,%r6
+	and	%r5,15
+	jreq	3f
+	ld.w	%r9,%r5
+	and	%r9,3
+	jreq	2f
 #ifdef BACKWARD
-1:	sub	%r7,4
+1:	sub	%r7,1
+	ld.ub	%r10,[%r7]
+	sub	%r6,1
+	ld.b	[%r6],%r10
+	sub	%r8,1
+	sub	%r5,1
+	sub	%r9,1
+	jrne	1b
+	cmp	%r5,0
+	jreq	3f
+2:	sub	%r7,4
 	ld.w	%r9,[%r7]
 	sub	%r6,4
 	ld.w	[%r6],%r9
 	sub	%r8,4
 	sub	%r5,4
-	jrne	1b
+	jrne	2b
 #else
-1:	ld.w	%r9,[%r7]+
+1:	ld.ub	%r10,[%r7]+
+	sub	%r8,1
+	ld.b	[%r6]+,%r10
+	add	%r5,1
+	add	%r9,1
+	cmp	%r9,4
+	jrne	1b
+	cmp	%r5,16
+	jreq	3f
+2:	ld.w	%r9,[%r7]+
 	sub	%r8,4
 	ld.w	[%r6]+,%r9
 	add	%r5,4
 	cmp	%r5,16
-	jrne	1b
+	jrne	2b
 #endif
+3:
 	.endm
 
-/* Move four bytes at a time in the unaligned prefix and tail.
- * Read the whole group before writing an overlapping destination. */
-	.macro	copy_bytes
-#ifdef BACKWARD
-	sub	%r7,4
-	sub	%r6,4
-#endif
-	ld.ub	%r9,[%r7]+
-	ld.ub	%r10,[%r7]+
-	ld.ub	%r11,[%r7]+
-	ld.ub	%r12,[%r7]+
-	ld.b	[%r6]+,%r9
-	ld.b	[%r6]+,%r10
-	ld.b	[%r6]+,%r11
-	ld.b	[%r6]+,%r12
-	sub	%r8,4
-#ifdef BACKWARD
-	sub	%r7,4
-	sub	%r6,4
-#endif
-	.endm
-
-/* Enter with word-aligned pointers at the same offset modulo 16,
- * and at least 64 bytes left. Peel up to three words to line up
- * both ends. */
+/* Enter with pointers at the same offset modulo 16 and at least 64
+ * bytes left. */
 .Lcopy_line:
-	ld.w	%r5,%r6
-	and	%r5,15
-	jreq	.Llines
-	align_words
-.Llines:
+	align_line
 	copy_lines copy.w, .Lwords
 
-/* Word-aligned destination, at least 64 bytes, different line
- * offsets. A copyu.w reads both source fragments before storing. */
+/* At least 128 bytes with different line offsets. A copyu.w reads both
+ * source fragments before storing. */
 .Lcopy_u:
-	ld.w	%r5,%r6
-	and	%r5,15
-	jreq	.Lu_lines
-	ld.w	%r9,%r7
-	and	%r9,3
-	jrne	.Lu_bytes
-	align_words
-	jp	.Lu_lines
-.Lu_bytes:
-1:	copy_bytes
-#ifdef BACKWARD
-	sub	%r5,4
-#else
-	add	%r5,4
-	cmp	%r5,16
-#endif
-	jrne	1b
-.Lu_lines:
-	copy_lines copyu.w, .Lu_tail
-.Lu_tail:
-	and	%r10,3
-	xjreq	.Lwords
-	cmp	%r8,4
-	xjrult	.Lbytes
-1:	copy_bytes
-	cmp	%r8,4
-	jruge	1b
-	xjp	.Lbytes
+	align_line
+	copy_lines copyu.w, .Lwords

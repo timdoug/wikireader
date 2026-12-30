@@ -148,7 +148,7 @@ module c33_core #(
                      C_STACK = 6, C_BIT = 7, C_DSP = 8, C_SHIFT = 9, C_RETI = 10, C_BRK = 11,
                      C_RETD = 12, C_HALT = 13, C_EXC = 14, C_FAULT = 15;
     localparam [2:0] R_ARITH = 0, R_LOGIC = 1, R_IMM = 2, R_EXTEND = 3, R_SPECIAL = 4, R_SWAP = 5,
-                     R_ALIGN = 6, R_DSP = 7;
+                     R_PACK = 6, R_DSP = 7;
     localparam [1:0] FL_NONE = 0, FL_ARITH = 1, FL_LOGIC = 2;
     localparam [1:0] E_INVALID = 1, E_PREFIX = 2, E_INT = 3;
     // X_EXCP1, X_EXCP2 and X_EXCPH check an extended-mode exception frame
@@ -510,9 +510,6 @@ module c33_core #(
     wire d_xvalid = ext_mode && first_op[OP_INVALID] && d_ext_count == 0;
     wire d_barrier = d_xvalid && barrier_encoding(first);
     wire d_tlbi = d_barrier && first[5:4] != 2'b11;
-    // The PE, STD and ADV leave these odd-source encodings open.
-    wire d_align = d_xvalid && first[15:10] == 6'b000001 && first[4] &&
-                   first[9:8] != 2'b01;
     // Pack two XRGB8888 registers into one little-endian RGB565 pair.
     // Source r10 or r11 keeps bit 5 set, clear of ADV macclr.
     wire d_pack = d_xvalid && first[15:5] == 11'b0000_0001_101;
@@ -774,10 +771,10 @@ module c33_core #(
             d_cls = C_SIMPLE;
             d_exc = 0;
         end
-        if (d_align || d_pack) begin
+        if (d_pack) begin
             d_cls = C_SIMPLE;
             d_exc = 0;
-            d_res = R_ALIGN;
+            d_res = R_PACK;
             d_wr1 = 1;
         end
         if (take_cmp)
@@ -935,7 +932,7 @@ module c33_core #(
             9: special_value = tp;
             10: special_value = idir;
             11: special_value = DBBR;
-            12: special_value = {16'h07ff, CPU_ID};
+            12: special_value = {16'h07fe, CPU_ID};
             13: special_value = user ? sp : sp_other;
             14: special_value = EXTENDED ? (user ? sp_other : sp) : 32'b0;
             default: special_value = x_pc + 32'd2;
@@ -1036,12 +1033,9 @@ module c33_core #(
             R_EXTEND: x_result = extend_load(x_b, x_size, x_signed);
             R_SPECIAL: x_result = special_value;
             R_DSP: x_result = dsp_result;
-            R_ALIGN: x_result = EXTENDED == 0 ? 32'b0 :
-                                x_insn[9:8] == 0 ? {x_b[7:0], x_a[31:8]} :
-                                x_insn[9:8] == 1 ? {x_b[23:19], x_b[15:10], x_b[7:3],
-                                                   x_a[23:19], x_a[15:10], x_a[7:3]} :
-                                x_insn[9:8] == 2 ? {x_b[15:0], x_a[31:16]} :
-                                                   {x_b[23:0], x_a[31:24]};
+            R_PACK: x_result = EXTENDED == 0 ? 32'b0 :
+                               {x_b[23:19], x_b[15:10], x_b[7:3],
+                                x_a[23:19], x_a[15:10], x_a[7:3]};
             default: x_result = x_op[OP_SWAP] ?
                 {x_b[7:0], x_b[15:8], x_b[23:16], x_b[31:24]} :
                 {x_b[23:16], x_b[31:24], x_b[7:0], x_b[15:8]};

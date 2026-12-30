@@ -699,13 +699,6 @@ static bool do_ext_insn(DisasContext *dc)
         }
         return true;
     }
-    if ((insn & 0xfc10) == 0x0410 && (insn & 0xff00) != 0x0500) {
-        unsigned n = (insn >> 8) & 3;
-
-        /* align1/2/3 %rx,%ry selects four consecutive bytes. */
-        tcg_gen_extract2_i32(cpu_r[rx], cpu_r[rx], cpu_r[ry], (n ? n : 1) * 8);
-        return true;
-    }
     if ((insn & 0xf000) == 0xe000 && (insn & 0xfe00) != 0xee00) {
         return do_fpu_insn((insn >> 8) & 0xf, rx, ry);
     }

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0
 #include <linux/entry-common.h>
+#include <linux/extable.h>
 #include <linux/interrupt.h>
 #include <linux/hardirq.h>
 #include <linux/irq-entry-common.h>
@@ -231,6 +232,14 @@ asmlinkage struct pt_regs *c33_handle_irq(unsigned int vector,
 		return regs;
 	}
 
+#ifdef CONFIG_MMU
+	/* An unaligned user copy to a device register is misaligned. */
+	if (vector == 6 && fixup_exception(regs)) {
+		current->thread.regs = saved_task_regs;
+		set_irq_regs(old_regs);
+		return regs;
+	}
+#endif
 	if (vector < C33_FIRST_IRQ_VECTOR)
 		c33_die(vector, regs);
 

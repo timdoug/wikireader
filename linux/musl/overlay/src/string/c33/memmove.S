@@ -32,6 +32,7 @@ memmove:
 	add	%r7,%r8
 	cmp	%r8,4
 	jrult	.Lbytes
+#ifndef __c33mmu__
 	ld.w	%r5,%r6
 	and	%r5,3
 	jrne	.Lalign
@@ -39,7 +40,8 @@ memmove:
 	ld.w	%r5,%r7
 	and	%r5,3
 	xjrne	.Lshift
-#ifdef __c33mmu__
+#else
+/* The extended core loads and stores words at any address. */
 	xcmp	%r8,64
 	jrule	.Lscalar
 	ld.w	%r5,%r6
@@ -95,6 +97,7 @@ memmove:
 	jrne	1b
 .Ldone:
 	ret
+#ifndef __c33mmu__
 .Lalign:
 	sub	%r7,1
 	ld.ub	%r9,[%r7]
@@ -104,18 +107,18 @@ memmove:
 	sub	%r5,1
 	jrne	.Lalign
 	jp	.Laligned
+#endif
 .Lforward:
 	xjp	__c33_copy_forward
 
-#define BACKWARD
-
+#ifndef __c33mmu__
 /* The source ends partway through an aligned word. Keep that word
  * until the next lower word arrives, then merge their adjacent bytes.
  * Each aligned load touches the source range, even at a guard page. */
 .Lshift:
 	cmp	%r8,8
 	jrult	.Lbytes
-#include "copy_shift.h"
+	sub	%r7,%r5
 	ld.w	%r11,%r5
 	xsll	%r11,3
 	xld.w	%r12,32
@@ -180,7 +183,8 @@ memmove:
 	xsrl	%r5,3
 	add	%r7,%r5
 	xjp	.Lbytes
-#ifdef __c33mmu__
+#else
+#define BACKWARD
 #include "copy_line.h"
 #endif
 	.cfi_endproc

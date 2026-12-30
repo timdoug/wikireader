@@ -36,7 +36,7 @@ static int c33_cpuinfo_show(struct seq_file *m, void *v)
 #ifdef CONFIG_C33_MMU
 	seq_puts(m, "cpu model\t: C33 extended\n"
 		    "MMU\t\t: Sv32\n");
-	seq_puts(m, "features\t: align1 align2 align3 fill.w copy.w copyu.w"
+	seq_puts(m, "features\t: fill.w copy.w copyu.w"
 		    " blend565 addsat.b divremu.w fadd.s fsub.s fmul.s fdiv.s"
 		    " fcmp.s itof.s ftoi.s fadd.d fsub.d fmul.d fdiv.d fcmp.d"
 		    " itof.d utof.d ftoi.d ftou.d fcvt.d.s fcvt.s.d"

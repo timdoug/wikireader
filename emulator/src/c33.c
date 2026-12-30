@@ -807,14 +807,6 @@ static bool ext_insn(struct c33 *c, uint16_t insn)
 			tlb_flush(c);           /* tlbi.va, tlbi.asid, tlbi.all */
 		return true;
 	}
-	/* align1/2/3 %rx,%ry. Only odd-numbered sources are encodable. */
-	if ((insn & 0xfc10u) == 0x0410u && (insn & 0xff00u) != 0x0500u) {
-		unsigned n = (insn >> 8) & 3;
-		unsigned shift = (n ? n : 1) * 8;
-
-		c->r[rx] = (c->r[rx] >> shift) | (c->r[ry] << (32 - shift));
-		return true;
-	}
 	if ((insn & 0xffe0u) == 0x02e0u) {      /* clz.w or ctz.w %rx */
 		v = c->r[rx];
 		c->r[rx] = !v ? 32 : (insn & 16) ? __builtin_ctz(v) : __builtin_clz(v);
@@ -1596,7 +1588,7 @@ static bool read_sreg(const struct c33 *c, unsigned reg, uint32_t *value)
 			*value = c->sr[reg];
 			return true;
 		case SR_CPUID:
-			*value = C33_CPUID_ALIGN | C33_CPUID_FILL | C33_CPUID_COPY | C33_CPUID_COPYU |
+			*value = C33_CPUID_FILL | C33_CPUID_COPY | C33_CPUID_COPYU |
 				 C33_CPUID_PIXEL | C33_CPUID_DIVREM | C33_CPUID_BINARY32 |
 				 C33_CPUID_PACK565 | C33_CPUID_CRC32 | C33_CPUID_COPY565 | C33_CPUID_ZCOUNT |
 				 (c->sr[reg] & 0xffff);

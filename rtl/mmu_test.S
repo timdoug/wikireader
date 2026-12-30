@@ -1555,16 +1555,6 @@ u_data:
 	ld.w	%r6,0
 	.short	0x03a6
 
-	/* Aligned byte windows. Exercise both bypass ports, the load
-	   interlock, an aliased source, and a delayed branch slot. */
-	xld.w	%r5,UVA(PG_DATA)
-	ld.w	%r9,[%r5]
-	.short	0x0499			/* align1 %r9,%r9 */
-	xld.w	%r11,0xfedcba98
-	.short	0x06b9			/* align2 %r9,%r11 */
-	jp.d	1f
-	.short	0x079b			/* align3 %r11,%r9 */
-1:
 	/* Read products immediately and from a branch slot. Halfword
 	   multiplies preserve AHR, including a preceding full product. */
 	xld.w	%r5,UVA(PG_DATA)+0xda0

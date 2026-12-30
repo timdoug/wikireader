@@ -897,25 +897,6 @@ static void test_unaligned(void)
 }
 #endif
 
-/* Older toolchains can still build the probe. Keep the opcodes behind
- * the same runtime check that a library uses on the original core. */
-static void test_align(void)
-{
-	register uint32_t lo __asm__("r4");
-	register uint32_t hi __asm__("r5");
-
-	if (!(getauxval(AT_HWCAP) & 1))
-		return;
-	lo = 0x44332211;
-	hi = 0x88776655;
-	__asm__ volatile (".short 0x0454" : "+r" (lo) : "r" (hi));
-	int ok = lo == 0x55443322;
-	__asm__ volatile (".short 0x0654" : "+r" (lo) : "r" (hi));
-	ok &= lo == 0x66555544;
-	__asm__ volatile (".short 0x0754" : "+r" (lo) : "r" (hi));
-	check("advertised byte alignment instructions", ok && lo == 0x77665566);
-}
-
 static unsigned over(unsigned dst, unsigned src, unsigned mask)
 {
 	return (src * mask + 127) / 255 + (dst * (255 - mask) + 127) / 255;
@@ -1424,7 +1405,6 @@ int main(int argc, char **argv)
 	}
 
 	check("running in user mode with interrupts on", user_psr(read_psr()));
-	test_align();
 #ifndef __FDPIC__
 	test_unaligned();
 #endif

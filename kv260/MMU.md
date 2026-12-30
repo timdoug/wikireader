@@ -71,7 +71,7 @@ to user programs through `AT_HWCAP`.
 - Every new instruction uses an encoding that's unassigned on all C33
   cores (PE, STD and ADV). The 546 original encodings were checked
   against `c33-epson-elf-objdump`. The binutils test in
-  `host-tools/toolchain-c33/tests/align.py` checks all 864 optional
+  `host-tools/toolchain-c33/tests/extended.py` checks all 1824 optional
   instruction encodings with and without the MMU ELF flag.
 - The new special registers use numbers the PE does not implement. Numbers
   4-7 and 9 are the ADV core's LCO, LSA, LEA, SOR and DP; 12 is
@@ -100,8 +100,7 @@ FSR.CAUSE = 8) before any state changes:
 - `reti`, `retd`, `brk`, `halt`, `slp`
 - `tlbi.va`, `tlbi.asid`, `tlbi.all`
 
-`int 0` to `int 3`, `fence`, `ll.w`, `sc.w`, `ll.d`, `sc.d`, the byte
-alignment instructions when present, `ld.w %rd,%psr` and both
+`int 0` to `int 3`, `fence`, `ll.w`, `sc.w`, `ll.d`, `sc.d`, `ld.w %rd,%psr` and both
 directions of `%tp` are allowed in user mode. Linux uses `int 0` for
 system calls and `int 3` for breakpoints.
 
@@ -494,9 +493,7 @@ that were in memory at one time, and other CPUs see all eight bytes of an
 Outside cached memory, and for the ARM side on a machine with one CPU,
 either instruction can appear as two word accesses, the low word first.
 
-### 8.2 Byte alignment
-
-#### Halfwords and words at any address
+### 8.2 Halfwords and words at any address
 
 In extended mode `ld.h`, `ld.uh` and `ld.w` load and store at any byte
 address in RAM. The register, displacement, `%sp` and postincrement forms
@@ -518,29 +515,6 @@ Vector 6 is still raised before the translation for a misaligned `ll.w`,
 `sc.w`, `ll.d`, `sc.d`, `fill.w`, `copy.w` or `copy565.w` and for the
 destination of `copyu.w`. In PE mode every misaligned halfword or word
 raises vector 6.
-
-#### `align1`, `align2` and `align3`
-
-Bit 16 of `%cpuid` advertises `align1`, `align2` and `align3`. The
-original core reads zero. Linux sets bit 0 of `AT_HWCAP`
-(`HWCAP_C33_ALIGN`).
-
-The two registers hold consecutive little-endian words, with the lower
-address in `%rd`. The result consists of the four bytes starting at
-offset 1, 2 or 3 in that eight-byte sequence.
-
-| Instruction | Encoding | New value of `%rd` |
-| --- | --- | --- |
-| `align1 %rd,%rs` | `0x0400 \| rs << 4 \| rd` | `(rd >> 8) \| (rs << 24)` |
-| `align2 %rd,%rs` | `0x0600 \| rs << 4 \| rd` | `(rd >> 16) \| (rs << 16)` |
-| `align3 %rd,%rs` | `0x0700 \| rs << 4 \| rd` | `(rd >> 24) \| (rs << 8)` |
-
-The source register number must be odd. Even sources can select other
-instructions, including `divremu.w`. Both operands are read before the
-write, so using the same register twice rotates it right by 8, 16 or
-24 bits. The shifts are logical and the result is 32 bits. The
-instructions preserve PSR and the load reservation. An `ext` prefix
-raises the undefined instruction exception.
 
 ### 8.3 Repeated word store
 
@@ -793,8 +767,8 @@ while the next output starts 16 bytes after the last one.
 ### 8.12 Counting zero bits
 
 Bit 26 of `%cpuid` advertises both instructions. Linux reports bit 10
-of `AT_HWCAP` (`HWCAP_C33_ZCOUNT`). Core zero with all eleven optional
-features reads `0x07ff0000`.
+of `AT_HWCAP` (`HWCAP_C33_ZCOUNT`). Core zero with all ten optional
+features reads `0x07fe0000`.
 
 | Instruction | Encoding | Effect |
 | --- | --- | --- |

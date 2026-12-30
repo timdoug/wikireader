@@ -562,16 +562,6 @@ def EXT : FExt<(ins extimm:$imm), "ext\t$imm">;
 //===----------------------------------------------------------------------===//
 
 let Constraints = "$src = $rd", hasSideEffects = 0 in {
-// The bytes of a word at an unaligned address: rd and the word
-// of the odd register shifted together.
-foreach N = [1, 2, 3] in
-def ALIGN#N : FXRR<!cond(!eq(N, 1) : 0x04, !eq(N, 2) : 0x06, true : 0x07),
-                   (outs GPR:$rd), (ins GPR:$src, GPROdd:$rs),
-                   "align"#N#"\t$rd, $rs"> {
-  let Inst{7-5} = rs{3-1};
-  let Inst{4} = 1;
-}
-
 // Unsigned division: the quotient in rd, the remainder in %alr. Division by
 // zero gives 0 and rd.
 let Defs = [ALR] in

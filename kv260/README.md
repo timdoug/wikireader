@@ -447,7 +447,7 @@ line.
 machine         : C33 on AMD Kria KV260
 cpu model       : C33 extended
 MMU             : Sv32
-features        : align1 align2 align3 fill.w copy.w copyu.w blend565 addsat.b divremu.w fadd.s fsub.s fmul.s fdiv.s fcmp.s itof.s ftoi.s fadd.d fsub.d fmul.d fdiv.d fcmp.d itof.d utof.d ftoi.d ftou.d fcvt.d.s fcvt.s.d pack565 crc32 copy565 clz.w ctz.w
+features        : fill.w copy.w copyu.w blend565 addsat.b divremu.w fadd.s fsub.s fmul.s fdiv.s fcmp.s itof.s ftoi.s fadd.d fsub.d fmul.d fdiv.d fcmp.d itof.d utof.d ftoi.d ftou.d fcvt.d.s fcvt.s.d pack565 crc32 copy565 clz.w ctz.w
 clock           : 190.00 MHz
 timer clock     : 60.00 MHz
 BogoMIPS        : 120.00
@@ -690,7 +690,7 @@ kv260/tools/mmu-test.py --disk root.img
 
 `tools/mmu-test.py` installs `mmutest` and `linux/cc-tests/` in a copy of
 the image with `debugfs` and boots the copy with `-x`. It passes when all
-101 checks pass, TinyCC and PCC build and run every compiler test, and the
+100 checks pass, TinyCC and PCC build and run every compiler test, and the
 guest powers off. The checks cover user mode and the interrupt flag after
 signal return and ptrace, user copies that fault part way, page
 protection, unaligned loads and stores across lines and pages, demand paging, copy-on-write after `fork`, per-process TLS,

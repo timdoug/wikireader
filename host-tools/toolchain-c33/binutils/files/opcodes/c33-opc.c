@@ -2139,10 +2139,6 @@ const struct c33_opcode c33_pe_opcodes[] =
    this table first and the PE table second.  */
 const struct c33_opcode c33_mmu_opcodes[] =
 {
-/* The source register's low bit is part of the opcode. */
-{ "align1",    0x0410, 0xff10, {RD,RS2}, 0,  0},
-{ "align2",    0x0610, 0xff10, {RD,RS2}, 0,  0},
-{ "align3",    0x0710, 0xff10, {RD,RS2}, 0,  0},
 { "fill.w",    0xbf60, 0xffe0, {REGINC,RS}, 0, 0},
 { "copy.w",    0xbfa0, 0xffe0, {REGINC,RS}, 0, 0},
 { "copyu.w",   0x03a0, 0xffe0, {REGINC,RS}, 0, 0},

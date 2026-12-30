@@ -225,11 +225,10 @@ when it's installed elsewhere.
 With the `extended` input high at reset, `c33_core` is the extended C33 of
 [kv260/MMU.md](../kv260/MMU.md): user and supervisor modes, banked stack
 pointers, the fault registers, `tlbi`, `fence`, `ll.w`, `sc.w`, `ll.d` and
-`sc.d`. The extended build also implements the optional alignment, line, pixel,
+`sc.d`. The extended build also implements the optional line, pixel,
 division, binary32 and CRC instructions. `blend565` uses twelve 8-bit
 products to blend two pixels in three execute cycles. `addsat.b` adds
-four mask bytes in two cycles. `pack565` uses the fourth selection on
-the alignment unit to truncate two 32-bit colors in one execute cycle.
+four mask bytes in two cycles. `pack565` truncates two 32-bit colors in one execute cycle.
 `copy565.w` converts eight colors directly between memory ranges.
 An aligned source read followed by a second aligned `d_copy` read
 leaves the two lines in the split L1's existing copy registers. The

@@ -202,7 +202,7 @@ never used.
 For the extended core:
 
 - `tests/check-encodings.py --mmu`: the decode of all 65536 words matches GNU
-  objdump, and `llvm-mc` assembles the GNU text of all 42975 valid
+  objdump, and `llvm-mc` assembles the GNU text of all 42591 valid
   instruction words back to the same words.
 - `../tests/abi/run-abi-mmu.sh`: 144 programs, whose halves are built by clang
   and GCC in both directions and linked as PIE, static PIE, `ET_EXEC` and

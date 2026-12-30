@@ -36,8 +36,7 @@ SYM_FUNC_START(__c33_copy_user)
 	jreq	.Lcopy_both
 	xcmp	%r4,64
 	xjruge	.Lcopy_any
-	and	%r9,3
-	xjrne	.Lcopy_unaligned
+/* The words of a short copy can have any address. */
 .Lcopy_both:
 	cmp	%r4,4
 	xjrult	.Lcopy_bytes
@@ -114,79 +113,6 @@ SYM_FUNC_START(__c33_copy_user)
 	jrne	.Lcopy_byte
 .Lcopy_done:
 	ret
-
-/* Align the destination. If the source is then aligned too, reuse
- * the ordinary word path. Leave small transfers to the byte loop. */
-.Lcopy_unaligned:
-	cmp	%r4,27
-	jrult	.Lcopy_bytes
-	ld.w	%r9,%r6
-	and	%r9,3
-	jreq	.Lcopy_source
-.Lcopy_align:
-	USER	.Lcopy_done, ld.ub, %r10,[%r7]+
-	USER	.Lcopy_done, ld.b, [%r6]+,%r10
-	sub	%r4,1
-	add	%r9,1
-	cmp	%r9,4
-	jrne	.Lcopy_align
-.Lcopy_source:
-	ld.w	%r8,%r4
-	ld.w	%r9,%r7
-	and	%r9,3
-	xjreq	.Lcopy_aligned
-
-/* Different offsets. Peel four more bytes so rounding the source down
- * can't read before the requested range. The initial 27 bytes cover at
- * most three alignment bytes, this peel, and five aligned word loads.
- * Preserve the original displacement in %r5 for the byte fixup. */
-	.rept 4
-	USER	.Lcopy_done, ld.ub, %r10,[%r7]+
-	USER	.Lcopy_done, ld.b, [%r6]+,%r10
-	sub	%r4,1
-	.endr
-	ld.w	%r5,%r7
-	sub	%r5,%r6
-	sub	%r7,%r9
-/* Require at least 20 bytes left for a batch. Even the last aligned
- * load then stays inside the range. %r4 holds the biased limit. */
-	add	%r4,%r6
-	sub	%r4,19
-	USER	.Lshift_rest, ld.w, %r10,[%r7]+
-	cmp	%r9,2
-	jreq	.Lby2
-	jrugt	.Lby3
-
-/* align1..3 merge the low word with the next word in an odd register.
- * Preserve %r5 for the fixup. Issue all four
- * reads before the first store, keeping the new carry in %r9. */
-	.macro	ALIGNED_BATCH offset, opcode
-	.balign	4
-.Lby\offset:
-	USER	.Lshift_rest, ld.w, %r9,[%r7]+
-	USER	.Lshift_rest, ld.w, %r11,[%r7]+
-	USER	.Lshift_rest, ld.w, %r13,[%r7]+
-	.short	\opcode | 0x9a	/* alignN %r10,%r9 */
-	ld.w	%r8,%r9
-	USER	.Lshift_rest, ld.w, %r9,[%r7]+
-	.short	\opcode | 0xb8	/* alignN %r8,%r11 */
-	.short	\opcode | 0xdb	/* alignN %r11,%r13 */
-	.short	\opcode | 0x9d	/* alignN %r13,%r9 */
-	USER	.Lshift_rest, ld.w, [%r6]+,%r10
-	USER	.Lshift_rest, ld.w, [%r6]+,%r8
-	USER	.Lshift_rest, ld.w, [%r6]+,%r11
-	USER	.Lshift_rest, ld.w, [%r6]+,%r13
-	cmp	%r6,%r4
-	jrult.d	.Lby\offset
-	ld.w	%r10,%r9
-	jp	.Lshift_rest
-	.endm
-	ALIGNED_BATCH 1, 0x0400
-	ALIGNED_BATCH 2, 0x0600
-	ALIGNED_BATCH 3, 0x0700
-.Lshift_rest:
-	add	%r4,19
-	xjp	.Lretry
 
 /* Align only the destination. A copyu.w can gather bytes from two
  * different pages, including when the user pointer is the source. */

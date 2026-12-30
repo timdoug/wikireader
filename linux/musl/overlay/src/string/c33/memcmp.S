@@ -10,11 +10,13 @@ memcmp:
 	ld.w	%r4,0
 	cmp	%r8,4
 	jrult	.Lsmall
+#ifndef __c33mmu__
+	/* The extended core loads words at any address. */
 	ld.w	%r5,%r6
 	or	%r5,%r7
 	and	%r5,3
 	jrne	.Lunaligned
-.Laligned:
+#endif
 	cmp	%r8,16
 	jruge	.Lwide
 	.balign 4
@@ -69,8 +71,8 @@ memcmp:
 	ld.w	%r8,4
 	jp	.Lbytes
 
+#ifndef __c33mmu__
 .Lunaligned:
-	/* Compare four bytes before rounding down either pointer. */
 	.rept	2
 	ld.ub	%r4,[%r6]+
 	ld.ub	%r5,[%r7]+
@@ -84,69 +86,6 @@ memcmp:
 	.endr
 	sub	%r8,4
 	jreq	.Ldone
-#ifdef __c33mmu__
-	cmp	%r8,28
-	jrult	.Lbytes
-	/* Reach a word boundary in the first range. */
-	not	%r9,%r6
-	add	%r9,1
-	and	%r9,3
-	jreq	.Lphase
-	sub	%r8,%r9
-1:	ld.ub	%r4,[%r6]+
-	ld.ub	%r5,[%r7]+
-	sub	%r9,1
-	sub	%r4,%r5
-	jrne	.Ldone
-	cmp	%r9,0
-	jrne	1b
-.Lphase:
-	ld.w	%r5,%r7
-	and	%r5,3
-	jreq	.Laligned
-	sub	%r7,%r5
-	ld.w	%r9,[%r7]+
-	cmp	%r5,2
-	jreq	.Lby2
-	jrugt	.Lby3
-
-	/* The earlier word in r9 supplies the low bytes of the next
-	 * group. Twelve bytes left guarantee both aligned loads from
-	 * the second range are within bounds, including the carry. */
-	.macro	group n
-	.balign 4
-.Lby\n:
-	ld.w	%r11,[%r7]+
-	ld.w	%r10,[%r6]+
-	ld.w	%r13,[%r7]+
-	align\n	%r9,%r11
-	ld.w	%r12,[%r6]+
-	cmp	%r9,%r10
-	jrne	.Lfirst_shifted
-	align\n	%r11,%r13
-	ld.w	%r9,%r13
-	cmp	%r11,%r12
-	jrne	.Lsecond_shifted
-	sub	%r8,8
-	cmp	%r8,12
-	jruge	.Lby\n
-	jp	.Lshort
-	.endm
-	group	1
-	group	2
-	group	3
-.Lshort:
-	sub	%r7,4
-	add	%r7,%r5
-	xjp	.Lbytes
-.Lfirst_shifted:
-	sub	%r6,4
-	sub	%r7,4
-.Lsecond_shifted:
-	sub	%r7,4
-	add	%r7,%r5
-	jp	.Lmismatch
-#else
 	jp	.Lbytes
 #endif
 	.cfi_endproc
