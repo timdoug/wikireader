@@ -895,6 +895,173 @@ k_far:
 	.short	0xebca			/* ftou.d %r10,%r12 */
 	.short	0xe90c			/* utof.d %r12,%r0 */
 
+	/* Halfwords and words at every address of two lines. The compare
+	   at each retirement covers the results, memory and flags. */
+	set	ACTION, 2
+	xld.w	%r10,0x81000000+UPA(PG_DATA)+0xc00
+	xld.w	%r8,0x8192a3b4
+	xld.w	%r9,0x01030507
+	ld.w	%r4,%r10
+	ld.w	%r5,16
+1:	ld.w	[%r4]+,%r8
+	add	%r8,%r9
+	sub	%r5,1
+	jrne	1b
+	ld.w	%r7,18
+unaligned:
+	ld.w	%r4,[%r10]
+	ld.h	%r5,[%r10]
+	ld.uh	%r6,[%r10]
+	ld.w	[%r10],%r8
+	ld.w	%r4,[%r10]
+	add	%r8,%r9
+	ld.h	[%r10],%r8
+	ld.w	%r4,[%r10]
+	add	%r8,%r4
+	/* The next store and the load of a part of it. */
+	ld.w	%r11,%r10
+	add	%r11,2
+	ld.w	[%r10],%r8
+	ld.w	%r4,[%r11]
+	ld.b	[%r11],%r9
+	ld.w	%r4,[%r10]
+	/* Postincrement, also with the base as the destination. */
+	ld.w	%r11,%r10
+	ld.w	%r4,[%r11]+
+	ld.w	[%r11]+,%r8
+	ld.h	%r4,[%r11]+
+	ld.uh	%r5,[%r11]+
+	ld.h	[%r11]+,%r9
+	ld.w	%r11,%r10
+	ld.w	%r11,[%r11]
+	ld.w	%r11,%r10
+	ld.h	%r11,[%r11]+
+	ld.w	%r11,%r10
+	ld.w	%r11,[%r11]+
+	ld.w	%r11,%r10
+	ld.w	[%r11]+,%r11
+	/* One and two prefixes. */
+	.short	0xc003
+	ld.w	%r4,[%r10]
+	.short	0xc00b
+	ld.h	[%r10],%r8
+	.short	0xc000,0xc015
+	ld.w	[%r10],%r8
+	.short	0xdfff,0xdffb
+	ld.uh	%r4,[%r10]
+	/* Pairs with an ALU operation, a prefix and a branch, in both
+	   halves of a fetch. */
+	.balign	4
+	ld.w	%r4,[%r10]
+	add	%r6,1
+	ld.w	[%r10],%r6
+	sub	%r6,3
+	ld.w	%r11,%r10
+	nop
+	ld.w	%r4,[%r11]+
+	add	%r6,%r9
+	ld.h	[%r11]+,%r6
+	xor	%r6,%r8
+	nop
+	ld.h	%r4,[%r10]
+	add	%r6,1
+	ld.w	%r4,[%r10]
+	.short	0xc001
+	ld.w	%r5,[%r10]
+	cmp	%r6,%r9
+	nop
+	.balign	4
+	ld.w	%r4,[%r10]
+	jreq	1f
+	ld.w	[%r10],%r4
+	jrne	1f
+	nop
+1:	nop
+	ld.w	%r4,[%r10]
+	jrgt	1f
+	ld.h	[%r10],%r4
+1:	/* A compare of the loaded value, and a delay slot. */
+	.balign	4
+	ld.w	%r4,[%r10]
+	cmp	%r4,%r8
+	jrlt	1f
+	nop
+1:	jp.d	1f
+	ld.w	%r4,[%r10]
+1:	jp.d	1f
+	ld.w	[%r10],%r8
+1:	add	%r4,%r8
+	add	%r10,1
+	sub	%r7,1
+	xjrne	unaligned
+
+	/* A displacement from the stack pointer. */
+	ld.w	%r7,%sp
+	xld.w	%r4,0x81000000+UPA(PG_DATA)+0xc00
+	ld.w	%sp,%r4
+	.irp	off,1,2,3,13,14,15
+	.short	0xc000,0x5000|(\off<<4)|4
+	.short	0xc000,0x5c00|(\off<<4)|8
+	.short	0xc000,0x5800|(\off<<4)|5
+	.endr
+	ld.w	%sp,%r7
+
+	/* Page crossings: unrelated frames, a fault on the second page,
+	   on the first, a store to a read-only second page, and one
+	   page outside RAM. A fault changes neither the base nor
+	   memory. */
+	xld.w	%r10,UVA(PG_SPLIT)+0xffd
+	ld.w	%r7,6
+crossing:
+	ld.w	%r6,3
+1:	ld.w	%r11,%r10
+	ld.w	%r4,[%r11]+
+	ld.w	%r11,%r10
+	ld.w	[%r11]+,%r8
+	ld.w	%r11,%r10
+	ld.h	%r4,[%r11]+
+	ld.w	%r11,%r10
+	ld.h	[%r11]+,%r9
+	.balign	4
+	ld.w	%r4,[%r10]
+	add	%r8,1
+	ld.w	[%r10],%r8
+	add	%r8,1
+	ld.w	%r4,[%r10]
+	jreq	2f
+2:	add	%r10,1
+	sub	%r6,1
+	jrne	1b
+	xld.w	%r4,0xffd
+	add	%r10,%r4
+	sub	%r7,1
+	xjrne	crossing
+
+	/* Outside RAM, and the instructions that need alignment. */
+	xld.w	%r10,UVA(PG_DATA)+0xc00
+	ld.w	%r7,16
+1:	ld.w	%r4,[%r10]
+	ld.h	%r4,[%r10]+
+	sub	%r10,2
+	ld.w	[%r10],%r8
+	ld.h	[%r10],%r8
+	add	%r10,1
+	sub	%r7,1
+	jrne	1b
+	xld.w	%r10,0x81000000+UPA(PG_DATA)+0xc02
+	llw	4, 10
+	scw	4, 10
+	lld	4, 10
+	scd	4, 10
+	add	%r10,2
+	lld	4, 10
+	scd	4, 10
+	ld.w	%r6,16
+	.short	0xbfa6
+	ld.w	%r6,%r10
+	add	%r6,4
+	.short	0xbf65
+
 	/* ---- the last test ---- */
 	xld.w	%r4,FINAL_TEST
 	ld.w	%r4,[%r4]

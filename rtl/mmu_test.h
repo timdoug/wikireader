@@ -1,6 +1,8 @@
 /*
  * The memory layout of mmu_test.S, shared with mmu_lockstep.cpp, which
- * builds the page tables. Physical RAM is 4 MiB at address 0.
+ * builds the page tables. Physical RAM is 4 MiB at address 0, which counts
+ * as a region outside RAM for unaligned accesses. The mirror at 0x10000000
+ * is RAM, with line transfers.
  */
 #ifndef MMU_TEST_H
 #define MMU_TEST_H
@@ -46,6 +48,9 @@
 #define PG_SUPERX	19
 /* Three consecutive mappings for a narrow / wide / narrow source. */
 #define PG_MIXED	20
+/* RAM with the wide port: two unrelated frames, a hole, RAM, a read-only
+   page of RAM, a page outside RAM, and RAM. */
+#define PG_SPLIT	24
 
 #define PSR_U		0x1000
 #define PSR_IE		0x10

@@ -271,7 +271,8 @@ Run it with Verilator and `c33-epson-elf-gcc` on PATH. It builds
 `mmu_test.S`, a self-checking program that covers each privileged
 operation from user mode, fetch and data faults with each cause, faults
 in delay slots and on prefetched instructions, A and D repair and retry,
-stack instructions across a page end, an exception frame that straddles a
+stack instructions across a page end, halfwords and words at every address
+of two lines and across two pages, an exception frame that straddles a
 page, ASIDs, each `tlbi`, `ll.w`, `sc.w`, `ll.d` and `sc.d`, and both stages of a double
 fault. The Verilated core and translation unit run it in lockstep with
 the emulator's C model, and the harness compares the registers, special

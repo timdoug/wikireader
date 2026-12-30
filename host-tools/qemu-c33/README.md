@@ -34,8 +34,9 @@ the executor in `emulator/src/c33.c` case by case. One TCG instruction is
 one unit: up to two ext prefixes, the instruction, and for a delayed
 branch the slot instruction with the slot's own prefixes. A fault in the slot of
 `call.d` or `ret.d` restores the stack pointer from the start of the unit,
-so a unit restarts whole, which is what the kernel does. A misaligned
-halfword or word access raises `SIGBUS`; `ll.w`/`sc.w` are a
+so a unit restarts whole, which is what the kernel does. A
+halfword or word can have any address, and a misaligned `ll.w`, `sc.w`,
+`ll.d`, `sc.d` or line instruction raises `SIGBUS`; `ll.w`/`sc.w` are a
 compare-and-swap against the value `ll.w` read, the reservation being the
 16-byte line, and `ll.d`/`sc.d` are the same with eight bytes. The instructions of chapter 8 of `kv260/MMU.md` are all
 there, and `AT_HWCAP` has every bit the kernel defines. Floating-point

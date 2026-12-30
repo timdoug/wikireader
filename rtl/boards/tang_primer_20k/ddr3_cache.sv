@@ -40,8 +40,9 @@ module primer_ddr3_cache #(
     parameter SAME_CLOCK = 0,
     // The cached range: 2^LINE_BITS lines of 16 bytes, 32 MiB by default.
     parameter integer LINE_BITS = 21,
-    // 0 leaves out line transfers (d_size 3). Only the extended core
-    // issues them.
+    // 0 leaves out line transfers (d_size 3), and halfwords and words
+    // that cross a word inside a line. Only the extended core issues
+    // them.
     parameter LINE_TRANSFERS = 1
 ) (
     input  wire         reset_n,
@@ -240,13 +241,15 @@ module primer_ddr3_cache #(
     wire [1:0] copy_word = b_copy ? copy_offset[3:2] : b_addr[3:2];
     wire [127:0] rotated = 128'({window_result, window_result} >> {copy_word, 5'b0});
     wire [127:0] copy_aligned = 128'({copy_data, copy_data} >> {copy_offset[1:0], 3'b0});
-    wire [3:0] store_lanes = (b_size == 0 ? 4'b0001 : b_size == 1 ? 4'b0011 : 4'b1111) << b_addr[1:0];
-    wire [31:0] store_word = b_wdata << {b_addr[1:0], 3'b0};
+    wire [15:0] store_lanes = b_size == 0 ? 16'h1 : b_size == 1 ? 16'h3 : 16'hf;
+    // Rotate the word, so the high bytes of a store at any address are
+    // in the lanes of the next word.
+    wire [31:0] store_word = 32'({b_wdata, b_wdata} >> {-b_addr[1:0], 3'b0});
     wire [127:0] copy_result = SPLIT && copy_pack ? {pack565(copy_data), pack565(spare)} : copy_aligned;
     wire [127:0] store_data = b_window ? window_data : b_copy ? copy_result : {4{store_word}};
     // Enable all four banks for a saved line or a repeated word.
     wire [15:0] byte_enable = b_window ? window_lanes : b_whole ? 16'hffff :
-                              {12'b0, store_lanes} << {b_addr[3:2], 2'b0};
+                              store_lanes << b_addr[3:0];
     wire store_commit;
     wire fill_write = engine == E_WRITE;
     wire data_fill = fill_write && (!SPLIT || fill_for_data);
@@ -570,9 +573,12 @@ module primer_ddr3_cache #(
     // Select the word locally at the RAMs. Combining the full
     // line with the refill first adds a mux to all 128 bits on
     // the load-to-use path and shares its routing with the window.
-    (* keep = "true" *) wire [31:0] resident_word = b_line_data[{b_addr[3:2], 5'b0} +: 32];
-    (* keep = "true" *) wire [31:0] fast_word = resident_word >> {b_addr[1:0], 3'b0};
-    wire [31:0] fill_word = load_data[{b_addr[3:2], 5'b0} +: 32] >> {b_addr[1:0], 3'b0};
+    function automatic [31:0] select_word(input [127:0] line, input [3:0] at);
+        select_word = LINE_TRANSFERS != 0 ? 32'(line >> {at, 3'b0}) :
+                      line[{at[3:2], 5'b0} +: 32] >> {at[1:0], 3'b0};
+    endfunction
+    (* keep = "true" *) wire [31:0] fast_word = select_word(b_line_data, b_addr[3:0]);
+    wire [31:0] fill_word = select_word(load_data, b_addr[3:0]);
     assign d_rdata = bypass_load ? fill_word : fast_word;
     // A store writes its line on the edge after the lookup. Only
     // a copy, a returning fill or separate data RAMs can

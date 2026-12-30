@@ -546,6 +546,33 @@ static bool misaligned(struct c33 *c, uint32_t a, unsigned sz)
 	return true;
 }
 
+/*
+ * A halfword or word of the extended core at an address that is not a
+ * multiple of the size (MMU.md 8.2). The bytes can be on two pages. Both
+ * are translated and checked before the access, and an access outside RAM
+ * raises vector 6 after that. Returns the bytes on the first page, or 0
+ * for a fault. pa holds the physical addresses of the two parts.
+ */
+static unsigned translate_unaligned(struct c33 *c, uint32_t a, unsigned sz,
+				    enum mmu_access access, uint32_t pa[2])
+{
+	unsigned head = -a & 15;
+
+	if (head > sz || !head)
+		head = sz;
+	if (!mmu_access(c, a, access, &pa[0]))
+		return 0;
+	if (head < sz && !mmu_access(c, a + head, access, &pa[1]))
+		return 0;
+	if (c->no_ram_banks >> (pa[0] >> 28) & 1 ||
+	    (head < sz && c->no_ram_banks >> (pa[1] >> 28) & 1)) {
+		c->misaligned_hits++;
+		unit_raise(c, VECTOR_ADDRESS_MISALIGNED, c->cur_pc);
+		return 0;
+	}
+	return head;
+}
+
 static void refresh_regions(struct c33 *c)
 {
 	if (c->region_epoch && *c->region_epoch != c->region_epoch_seen) {
@@ -655,6 +682,22 @@ static uint32_t rd(struct c33 *c, uint32_t a, unsigned sz)
 	c->touches++;
 	if (c->extended && c->unit_fault)
 		return 0;
+	if (c->extended && (a & (sz - 1))) {
+		uint32_t pa[2], v = 0;
+		unsigned head = translate_unaligned(c, a, sz, ACC_LOAD, pa);
+
+		if (!head)
+			return 0;
+		data_wait(c, MEM_CPU_READ, pa[0], head);
+		if (head < sz)
+			data_wait(c, MEM_CPU_READ, pa[1], sz - head);
+		for (unsigned i = 0; i < sz; i++) {
+			uint32_t at = i < head ? pa[0] + i : pa[1] + i - head;
+
+			v |= (c->bus.read(c->bus.ctx, at, 1) & 255) << (8 * i);
+		}
+		return v;
+	}
 	if (misaligned(c, a, sz))
 		return 0;
 	if (c->extended &&
@@ -689,6 +732,25 @@ static void wr(struct c33 *c, uint32_t a, unsigned sz, uint32_t v)
 	c->touches++;
 	if (c->extended && c->unit_fault)
 		return;
+	if (c->extended && (a & (sz - 1))) {
+		uint32_t pa[2];
+		unsigned head = translate_unaligned(c, a, sz, ACC_STORE, pa);
+
+		if (!head)
+			return;
+		data_wait(c, MEM_CPU_WRITE, pa[0], head);
+		if (head < sz)
+			data_wait(c, MEM_CPU_WRITE, pa[1], sz - head);
+		for (unsigned i = 0; i < sz; i++) {
+			uint32_t at = i < head ? pa[0] + i : pa[1] + i - head;
+
+			undo_record(c, at, 1);
+			c->bus.write(c->bus.ctx, at, 1, v >> (8 * i) & 255);
+		}
+		if (c->frontend_step && frontend_code_overlap(c, a, sz))
+			c->frontend_code_dirty = true;
+		return;
+	}
 	if (misaligned(c, a, sz))
 		return;
 	if (c->extended) {

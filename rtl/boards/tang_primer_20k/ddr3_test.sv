@@ -179,6 +179,7 @@ module primer_ddr3_test #(parameter integer INDEX_BITS = 10, parameter SAME_CLOC
     reg f_pending = 0;
     reg [24:0] f_addr, stored_addr = 0;
     reg stored_line = 0;
+    reg [1:0] stored_last = 0;    // The last word of the store in the line.
     integer stored_cycle = -10, f_cycle = 0, cycle = 0, fetches = 0, loads = 0, stores = 0, done = 0;
     integer concurrent = 0, conflicts = 0;
     reg [15:0] f_expected, f_upper;
@@ -224,8 +225,9 @@ module primer_ddr3_test #(parameter integer INDEX_BITS = 10, parameter SAME_CLOC
                      (have_line || (d_pending && !p_write && p_size == 3));
             slot = random_word();
             offset = random_word();
-            if (d_size == 1) offset[0] = 0;
-            if (d_size == 2) offset[1:0] = 0;
+            // A halfword or word can have any address inside a line.
+            if (d_size == 1 && (offset == 15 || random_word() % 2)) offset[0] = 0;
+            if (d_size == 2 && (offset > 12 || random_word() % 2)) offset[1:0] = 0;
             if (d_size == 3 && d_write) offset = 0;
             // Model a split source by requesting the last byte next.
             // Choose its physical line independently of the first.
@@ -280,7 +282,7 @@ module primer_ddr3_test #(parameter integer INDEX_BITS = 10, parameter SAME_CLOC
             f_expected = {model[model_index(f_addr) + 1], model[model_index(f_addr)]};
             f_upper = {model[model_index(f_addr | 25'd3)], model[model_index(f_addr | 25'd2)]};
             if (!(f_cycle == stored_cycle && stored_addr[24:4] == f_addr[24:4] &&
-                  (stored_line || stored_addr[3:2] == f_addr[3:2])) &&
+                  (stored_line || stored_addr[3:2] == f_addr[3:2] || stored_last == f_addr[3:2])) &&
                 {i_upper, i_rdata} !== {f_upper, f_expected})
                 $fatal(1, "Fetch at %h: got %h/%h, expected %h/%h (cycle %0d)",
                        f_addr, i_upper, i_rdata, f_upper, f_expected, cycle);
@@ -363,6 +365,7 @@ module primer_ddr3_test #(parameter integer INDEX_BITS = 10, parameter SAME_CLOC
                 end
                 stored_line <= p_size == 3;
                 stored_addr <= p_addr;
+                stored_last <= 2'((p_addr[3:0] + (4'd1 << p_size) - 4'd1) >> 2);
                 stored_cycle <= cycle;
                 stores <= stores + 1;
             end

@@ -152,7 +152,10 @@ module smp_stress #(parameter integer CYCLES = 20000);
         wire [5:0] line = op[20] ? last_line + 6'(op[19]) :
                           op[5] ? op[11:6] : {3'b0, op[8:6]};
         wire [1:0] n = wr[p] && !op[3] ? {1'b0, op[1]} : 2'd2;
-        wire [3:0] offset = op[15:12] & (n == 0 ? 4'hf : n == 1 ? 4'he : twice[p] ? 4'h8 : 4'hc);
+        // Half of the halfwords and words are at any address in the line.
+        wire [3:0] last = n == 0 ? 4'd15 : n == 1 ? 4'd14 : 4'd12;
+        wire [3:0] offset = twice[p] ? op[15:12] & 4'h8 : !op[16] ? op[15:12] & last :
+                            op[15:12] > last ? last : op[15:12];
         wire [31:0] ip = pc[p];
         // Fetches run on from word to word three times in four. In every
         // other phase of 512 clocks two CPUs run alone, with one fetch in
@@ -176,7 +179,7 @@ module smp_stress #(parameter integer CYCLES = 20000);
         wire take = req[p] && (!waiting || ready[p]) && !busy[p];
         assign admitted[p] = take && wr[p];
         wire [15:0] mask = (twice[p] ? 16'hff : n == 0 ? 16'h1 : n == 1 ? 16'h3 : 16'hf) << offset;
-        wire [127:0] bytes = twice[p] ? {2{upper[p], value[p]}} : {4{value[p] << {offset[1:0], 3'b0}}};
+        wire [127:0] bytes = twice[p] ? {2{upper[p], value[p]}} : 128'(value[p]) << {offset, 3'b0};
         wire [31:0] current = 32'(model[address[9:4]] >> {address[3:0], 3'b0});
         reg matched;
 

@@ -1093,13 +1093,43 @@ static void test_divrem(void)
 	check("all 32 divremu.w encodings in user mode", mismatches, 0);
 }
 
-static void test_misaligned(void)
+/* Halfwords and words of the extended core at any address of RAM. */
+static void test_unaligned(void)
 {
-	printf("\nmisaligned access keeps the PE rule\n");
+	uint32_t second = UVA(PG_DATA) + 0x1000;
+
+	printf("\nunaligned accesses\n");
+	user_insn(LDW_R_RBP(1, 2));
+	c.r[2] = UVA(PG_DATA) + 0xe;
+	put32(UPA(PG_DATA) + 0xc, 0xddccbbaa);
+	put32(UPA(PG_DATA) + 0x10, 0x44332211);
+	step(1);
+	check("a word across two lines", c.r[1], 0x2211ddcc);
+	check("postincrement", c.r[2], UVA(PG_DATA) + 0x12);
+
+	user_insn(LDW_R_RBP(1, 2));
+	map_user(L2_1, PG_DATA + 1, UPA(PG_STACK), URW);
+	c.r[2] = second - 3;
+	put32(UPA(PG_DATA) + 0xffc, 0xddccbbaa);
+	put32(UPA(PG_STACK), 0x44332211);
+	step(1);
+	check("a word on two pages", c.r[1], 0x11ddccbb);
+
+	user_insn(LDW_RB_R(2, 1));
+	map_user(L2_1, PG_DATA + 1, UPA(PG_STACK), URW & ~PTE_W);
+	c.r[1] = 0x12345678;
+	c.r[2] = second - 1;
+	put32(UPA(PG_DATA) + 0xffc, 0xddccbbaa);
+	step(1);
+	check("a store to a read-only second page: vector 4", c.pc, handler(4));
+	check("FAR is the first byte there", c.sr[SR_FAR], second);
+	check("the first page is unchanged", get32(UPA(PG_DATA) + 0xffc), 0xddccbbaa);
+
 	user_insn(LDW_R_RB(1, 2));
 	c.r[2] = UVA(PG_DATA) + 2;
+	c.no_ram_banks = 1;
 	step(1);
-	check("vector 6", c.pc, handler(6));
+	check("outside RAM: vector 6", c.pc, handler(6));
 	check("saved PC is the load", get32(KSTACK - 4), UVA(PG_CODE));
 }
 
@@ -1127,7 +1157,7 @@ int main(void)
 	test_crc32();
 	test_binary32();
 	test_double_fault();
-	test_misaligned();
+	test_unaligned();
 	printf("\n%s (%d failures)\n", fails ? "FAILED" : "all passed", fails);
 	return fails != 0;
 }

@@ -256,9 +256,7 @@ static MemOp access_memop(unsigned size, bool sign)
     if (sign) {
         mop |= MO_SIGN;
     }
-    if (size > 1) {
-        mop |= MO_ALIGN;    /* vector 6, SIGBUS */
-    }
+    /* Any address in RAM (MMU.md 8.2), and a process has nothing else. */
     return mop | MO_LE;
 }
 
@@ -850,7 +848,8 @@ static bool do_ext_insn(DisasContext *dc)
         TCGv_i32 v;
 
         tcg_gen_mov_i32(addr, cpu_r[ry]);
-        v = gen_load(addr, 4, false);
+        v = tcg_temp_new_i32();
+        tcg_gen_qemu_ld_i32(v, addr, MMU_USER_IDX, MO_LEUL | MO_ALIGN);
         tcg_gen_mov_i32(cpu_lock_addr, addr);
         tcg_gen_mov_i32(cpu_lock_value, v);
         tcg_gen_mov_i32(cpu_r[rx], v);
@@ -932,7 +931,8 @@ static bool do_ext_insn(DisasContext *dc)
         tcg_gen_br(done);
 
         gen_set_label(other_word);
-        gen_store(addr, cpu_r[rx], 4);
+        tcg_gen_qemu_st_i32(cpu_r[rx], addr, MMU_USER_IDX,
+                            MO_LEUL | MO_ALIGN);
         tcg_gen_movi_i32(cpu_cc_z, 0);
         tcg_gen_br(done);
 

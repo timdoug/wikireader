@@ -114,6 +114,13 @@ void build_tables()
     put32(L2_1 + PG_MIXED * 4, pte(UPA(PG_DATA), URW));
     put32(L2_1 + (PG_MIXED + 1) * 4, pte(0x10000000 + UPA(PG_STACK2), URW));
     put32(L2_1 + (PG_MIXED + 2) * 4, pte(UPA(PG_DATA4), URW));
+    const uint32_t wide = 0x10000000;
+    const uint32_t split[] = {
+        pte(wide + UPA(PG_DATA), URW), pte(wide + UPA(PG_STACK2), URW), 0,
+        pte(wide + UPA(PG_DATA3), URW), pte(wide + UPA(PG_DATA4), URW & ~W),
+        pte(UPA(PG_DATA), URW), pte(wide + UPA(PG_DATA3), URW)};
+    for (unsigned i = 0; i < 7; i++)
+        put32(L2_1 + (PG_SPLIT + i) * 4, split[i]);
     const struct { unsigned page; uint32_t flags; } pages[] = {
         {PG_CODE, V | R | X | U | A}, {PG_DATA, URW}, {PG_STACK2, URW}, {PG_STACK, URW},
         {PG_NOA, URW & ~A}, {PG_NOD, URW & ~D}, {PG_DATA3, URW}, {PG_RO, V | R | U | A},
@@ -286,6 +293,7 @@ int main(int argc, char **argv)
     ref.bus.read = c_read;
     ref.bus.write = c_write;
     ref.extended = true;
+    ref.no_ram_banks = uint16_t(~0x01fe);
     c33_reset(&ref, entry);
     ref.sr[SR_TTBR] = 0;
 

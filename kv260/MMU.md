@@ -496,6 +496,31 @@ either instruction can appear as two word accesses, the low word first.
 
 ### 8.2 Byte alignment
 
+#### Halfwords and words at any address
+
+In extended mode `ld.h`, `ld.uh` and `ld.w` load and store at any byte
+address in RAM. The register, displacement, `%sp` and postincrement forms
+are all included. With an `ext` prefix, the displacement of the `%sp` form
+is in bytes and can have any value.
+
+| Access | Behaviour |
+| --- | --- |
+| Inside a 16-byte line | One access. An address that is not a multiple of the size takes no extra clock |
+| Across two lines | A load reads both lines. A store is split into two or three aligned bytes and halfwords, in address order, so another CPU can see a part of the store |
+| Across two pages | Both pages are translated and checked before a register or a byte of memory changes |
+| Page fault on the second page | Vector 4. FAR holds the first byte of that page. The saved PC is the restart address of section 5.4 |
+| Unaligned, outside RAM (I/O, internal RAM) | Vector 6, after the translation of each page. A page fault has priority |
+
+RAM is the set of 256 MiB physical regions in the `LINE_STORE_BANKS`
+parameter of the core, and `NO_RAM_BANKS` in wremu-kv260 is the complement.
+
+Vector 6 is still raised before the translation for a misaligned `ll.w`,
+`sc.w`, `ll.d`, `sc.d`, `fill.w`, `copy.w` or `copy565.w` and for the
+destination of `copyu.w`. In PE mode every misaligned halfword or word
+raises vector 6.
+
+#### `align1`, `align2` and `align3`
+
 Bit 16 of `%cpuid` advertises `align1`, `align2` and `align3`. The
 original core reads zero. Linux sets bit 0 of `AT_HWCAP`
 (`HWCAP_C33_ALIGN`).
@@ -515,8 +540,7 @@ instructions, including `divremu.w`. Both operands are read before the
 write, so using the same register twice rotates it right by 8, 16 or
 24 bits. The shifts are logical and the result is 32 bits. The
 instructions preserve PSR and the load reservation. An `ext` prefix
-raises the undefined instruction exception. The existing alignment
-requirements on memory accesses are unchanged.
+raises the undefined instruction exception.
 
 ### 8.3 Repeated word store
 
@@ -980,9 +1004,10 @@ instruction), performs the operation on behalf of the program. Let `A` be
 `%rA`, `n` the access size (1, 2 or 4 bytes), `W = A & ~3` the containing
 word, `shift = (A & 3) * 8` (little-endian) and `mask = (1 << 8n) - 1`.
 
-1. **Alignment.** If `A` is not a multiple of `n`, the original LD raises
-   the address misaligned exception (vector 6). The emulation delivers the
-   signal the kernel sends for vector 6, under the signal rule below.
+1. **Alignment.** If `A` is not a multiple of `n`, the original LD of PE
+   mode raises the address misaligned exception (vector 6). The emulation
+   delivers the signal the kernel sends for vector 6, under the signal rule
+   below.
 2. **Address check.** `access_ok(W, 4)` must hold; otherwise the
    emulation delivers `SIGSEGV` under the signal rule. `W` is aligned, so
    `A` to `A + n - 1` lies in the same word and the same page. Below
@@ -1074,7 +1099,9 @@ Linux ELF ABI uses `%tp` for the thread pointer. `linux/toolchain-mmu.sh`
 builds that ABI's GCC, binutils and musl as `c33mmu-linux-musl`
 (`host-tools/toolchain-c33/gcc/ABI.md`), and `linux/llvm-toolchain.sh` with
 `C33_LINUX_TARGET=c33mmu-linux-musl` builds its LLVM toolchain
-(`host-tools/toolchain-c33/llvm/README.md`).
+(`host-tools/toolchain-c33/llvm/README.md`). Both compilers load and store
+an unaligned halfword or word in one instruction, and the kernel selects
+`HAVE_EFFICIENT_UNALIGNED_ACCESS`.
 
 ## 10. Implementation notes (not architectural)
 

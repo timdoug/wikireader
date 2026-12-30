@@ -309,10 +309,12 @@ module kv260_smp #(
     end
     wire [15:0] s_bytes = s_double ? 16'hff : s_size == 0 ? 16'h1 : s_size == 1 ? 16'h3 : 16'hf;
     wire [15:0] s_lanes = s_size == 3 ? 16'hffff : s_bytes << s_addr[3:0];
-    wire [31:0] s_shifted = s_wdata << {s_addr[1:0], 3'b0};
+    // Rotate the word, so the high bytes of a store at any address are
+    // in the lanes of the next word. A store of eight bytes is aligned.
+    wire [31:0] s_rotated = 32'({s_wdata, s_wdata} >> {-s_addr[1:0], 3'b0});
     // s_upper repeats s_wdata except for a store of eight bytes.
-    wire [31:0] s_shifted_upper = s_upper << {s_addr[1:0], 3'b0};
-    wire [127:0] s_data = s_copy ? saved[s_cpu] : {2{s_shifted_upper, s_shifted}};
+    wire [31:0] s_rotated_upper = 32'({s_upper, s_upper} >> {-s_addr[1:0], 3'b0});
+    wire [127:0] s_data = s_copy ? saved[s_cpu] : {2{s_rotated_upper, s_rotated}};
     wire b_check = enq || check;
     wire [31:0] turn_addr = cd_addr[turn];
     wire [27:0] b_line = dma_store && !go ? check_line : turn_addr[31:4];

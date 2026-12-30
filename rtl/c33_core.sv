@@ -34,7 +34,11 @@ module c33_core #(
     // Synthesis cannot drop it on a constant input alone: the input is
     // held in a register loaded at reset.
     parameter EXTENDED = 1,
-    // Physical 256 MiB regions supporting line transfers (d_size = 3).
+    // Physical 256 MiB regions of RAM. In extended mode a halfword or
+    // word can have any address there, and a read or write inside a
+    // line is one request at that address. A read across the end of a
+    // line needs the bytes up to that end only.
+    // These regions also support line transfers (d_size = 3).
     // A line read saves 16 bytes starting at the addressed line. If
     // unaligned, a second line read marked d_copy supplies the tail.
     // In a chain, d_copy requests a merge with the preceding line.
@@ -166,7 +170,8 @@ module c33_core #(
                      X_PACK_READ = XS_PE | 6'd27, X_PACK_WRITE = XS_PE | 6'd28,
                      X_COMPARE = XS_PE | 6'd29, X_LOW = XS_PE | 6'd30,
                      X_PAIR = XS_PE | 6'd31;
-    localparam [2:0] M_NONE = 0, M_GPR = 1, M_ALR = 2, M_AHR = 3, M_PC = 4, M_TMP = 5, M_PACK = 6;
+    localparam [2:0] M_NONE = 0, M_GPR = 1, M_ALR = 2, M_AHR = 3, M_PC = 4, M_TMP = 5, M_PACK = 6,
+                     M_JOIN = 7;
     localparam [1:0] B_SP = 0, B_XB = 1, B_PHYS = 2, B_HANDLER = 3;
     // The second integer lane issues only from a wide fetch on the
     // extended core.
@@ -827,6 +832,12 @@ module c33_core #(
     // there. pair_wide and pair_held belong to sc.d.
     reg [1:0] pair_step;
     reg pair_wide, pair_held;
+    // An ordinary load or store across two lines continues in X_PAIR
+    // as well, with x_two low. split_low holds the low bits of the
+    // address and split_left the bytes to store after the current one.
+    reg x_strict, split_cross, split_bad, split_fault, split_result;
+    reg [1:0] split_low, split_left;
+    wire split_step;
     reg [3:0] x_icause;
     reg [4:0] xs_q;
     wire [5:0] xs = {1'b0, xs_q};
@@ -876,6 +887,9 @@ module c33_core #(
             // The low word of a binary64 result is written in this step,
             // which has no memory request to wait for. The high word follows.
             rd[0] <= 1;
+        end else if (split_step && !x_store && pair_step == 2) begin
+            // The result of a load is written as a base register.
+            rs <= rd;
         end
     wire delayed = x_insn[8];
     wire needs_slot = delayed && !x_second;
@@ -1180,7 +1194,7 @@ module c33_core #(
     reg [3:0] irq_level_q;
     wire take_irq = x_go && boundary && !take_nmi && irq_above && !irq_hold && psr[IE];
     wire [31:0] data_base = x_sprel ? sp : x_b;
-    wire [1:0] data_low = data_base[1:0] + (x_postinc ? 2'd0 : x_imm[1:0]);
+    wire [3:0] data_low = data_base[3:0] + (x_postinc ? 4'd0 : x_imm[3:0]);
     // Only fill.w and the copy instructions of the extended personality
     // transfer a line. x_size is a register, so the line steps of a PE
     // build are kept in synthesis unless they are tied to the parameter
@@ -1196,10 +1210,24 @@ module c33_core #(
     // within a LUT per bit instead of putting a carry chain on traps.
     wire [3:0] neg_source = x_b[3:0] ^ {|x_b[2:0], |x_b[1:0], x_b[0], 1'b0};
     wire bad_line = (!x_copyu && |x_b[3:0]) || (!x_store && x_a[3:0] != neg_source);
-    wire misaligned = x_cls == C_MEM && (x_line ? bad_line :
-                                         (x_size != BYTE && data_low[0]) ||
-                                         (x_size == WORD && data_low[1]) ||
-                                         (x_two && x_b[2]));
+    wire unaligned = x_cls == C_MEM && !x_line && ((x_size != BYTE && data_low[0]) ||
+                                                   (x_size == WORD && data_low[1]));
+    wire misaligned = (unaligned && x_strict) ||
+                      (x_cls == C_MEM && (x_line ? bad_line : x_two && x_b[2]));
+    // In extended mode a halfword or word in RAM can have any address
+    // (MMU.md 8.2). Inside a line it is one access. Across two lines
+    // both are translated and checked before the first change of a
+    // register or of memory. Outside RAM the access is only checked,
+    // and vector 6 follows the translation.
+    wire loose = EXTENDED != 0 && unaligned && !x_strict;
+    wire crossing = loose && (&data_low[3:2]) && (x_size == WORD || data_low[1]);
+    wire [3:0] data_bank = d_phys ? d_addr[31:28] : d_paddr[31:28];
+    wire outside = !LINE_STORE_BANKS[data_bank];
+    wire split = loose && (crossing || outside);
+    assign split_step = xs == X_PAIR && !x_two;
+    // A store is split into aligned bytes and halfwords.
+    wire split_byte = split_low[0] || split_left == 0;
+    wire split_last = split_left == {1'b0, !split_byte};
 
     // Extended-mode exceptions, in the order they are raised: the fetch of
     // the instruction, a privileged operation, the data access of the
@@ -1262,7 +1290,7 @@ module c33_core #(
 
     wire sync_exception = x_cls == C_EXC || misaligned || x_ifault || x_privileged || run_fault || slot_fault;
     wire interrupted = take_nmi || take_irq;
-    assign take_exc = interrupted || (x_go && sync_exception) || late_fault;
+    assign take_exc = interrupted || (x_go && sync_exception) || late_fault || split_fault;
     wire x_exec = x_go && !interrupted && !sync_exception;
     always @(posedge clk) begin
         run_fault <= !reset && !take_exc && x_go && run_req && d_fault;
@@ -1366,10 +1394,12 @@ module c33_core #(
                             // The base update wins when it shares the load's register.
                             if (!x_store && !(x_postinc && rd == rs))
                                 req_dest = M_GPR;
-                            finish = !split_line && !x_two;
+                            if (crossing)
+                                req_dest = x_store ? M_NONE : M_TMP;
+                            finish = !split_line && !x_two && !split;
                             if (split_line)
                                 xs_next = X_FILL;
-                            if (x_two)
+                            if (x_two || split)
                                 xs_next = X_PAIR;
                         end
                     end
@@ -1574,6 +1604,18 @@ module c33_core #(
                 req_idx = {rd[3:1], !pair_step[1]};
                 step_ok = x_store || pair_step != 1 || !m_valid;
                 finish = x_store ? pair_wide || pair_step[0] : pair_step == 1 && resv_valid;
+                // An access across two lines checks the second line in
+                // clock 0, and a load reads it. A store then writes the
+                // parts. A load writes the base in clock 1, moves the
+                // joined word to x_b in clock 2 and writes the result.
+                if (!x_two) begin
+                    req = pair_step == 0 ? split_cross : x_store;
+                    req_wdata = tmp_d;
+                    req_size = !x_store || pair_step == 0 ? WORD : split_byte ? BYTE : HALF;
+                    req_dest = x_store ? M_NONE : M_JOIN;
+                    step_ok = !split_fault && (x_store || pair_step != 2 || !m_valid);
+                    finish = x_store ? pair_step != 0 && split_last : pair_step == 3;
+                end
             end
             X_COPY_TAIL: begin
                 req = 1;
@@ -1654,7 +1696,7 @@ module c33_core #(
     // Select access for the following step from the current one.
     // This keeps the physical line-width check out of the next TLB
     // bank. On the final step d_advance supplies the new access type.
-    wire follow_store = (xs == X_RUN && ((x_cls == C_MEM && !copy_tail && !(x_two && x_ll)) ||
+    wire follow_store = (xs == X_RUN && ((x_cls == C_MEM && (x_line ? !copy_tail : x_store)) ||
                          (x_cls == C_STACK && push) || x_cls == C_BRK || x_cls == C_BIT)) ||
                         (xs == X_STACK && push) || (xs == X_PAIR && x_store) || xs == X_COPY_READ ||
                         xs == X_COPY_TAIL || xs == X_FILL || xs == X_EXC0 ||
@@ -1702,7 +1744,9 @@ module c33_core #(
     assign d_user = user && !exception_step;
     assign d_probe = copy_probe || pack_probe || probe_slot ||
                      (xs == X_RUN && ((x_cls == C_STACK && x_stack_probe) || (x_sc && (x_two || !sc_held)))) ||
-                     (xs == X_PAIR && x_store && !(pair_step[0] ? pair_held : sc_held)) ||
+                     (xs == X_PAIR && x_two && x_store && !(pair_step[0] ? pair_held : sc_held)) ||
+                     (xs == X_RUN && loose && (outside || (crossing && x_store))) ||
+                     (split_step && pair_step == 0 && (x_store || split_bad || outside)) ||
                      xs == X_EXCP1 || xs == X_EXCP2 || xs == X_EXCPH;
 
     // The address of a step's transfer is a registered base choice plus a
@@ -1721,6 +1765,10 @@ module c33_core #(
     assign d_phys = !xlat_on || ag_base == B_PHYS;
     reg [1:0] step_base, d_base;
     reg [31:0] step_offset, d_offset;
+    // From the address to the second line, then from one part of a
+    // store to the next.
+    wire [2:0] split_step_bytes = xs == X_RUN ? {1'b0, -data_low[1:0]} : split_byte ? 3'd1 : 3'd2;
+    wire [31:0] split_offset = ag_offset + {29'b0, split_step_bytes};
     always @* begin
         step_base = B_SP;
         step_offset = 0;
@@ -1730,9 +1778,9 @@ module c33_core #(
         case (xs)
             X_RUN: case (x_cls)
                 C_MEM: begin
-                    step_base = B_XB;
+                    step_base = x_sprel ? B_SP : B_XB;
                     step_offset = copy_tail ? tail_offset : x_copy ? x_a :
-                                  x_two && x_sc ? 32'd0 : 32'd4;
+                                  x_two && x_sc ? 32'd0 : x_two || x_line ? 32'd4 : split_offset;
                 end
                 C_STACK: step_offset = push ? -32'd4 : 32'd0;
                 C_BRK: begin
@@ -1746,8 +1794,9 @@ module c33_core #(
                 default: begin end
             endcase
             X_PAIR: begin
-                step_base = B_XB;
-                step_offset = !x_store && pair_step[0] ? 32'd0 : 32'd4;
+                step_base = x_sprel ? B_SP : B_XB;
+                step_offset = !x_two ? (pair_step != 0 ? split_offset : x_postinc ? 32'd0 : x_imm) :
+                              !x_store && pair_step[0] ? 32'd0 : 32'd4;
             end
             X_COPY_TAIL: begin
                 step_base = B_XB;
@@ -1825,6 +1874,7 @@ module c33_core #(
     always @* begin
         if (take_nmi) exc_vector_next = 8'd7;
         else if (take_irq) exc_vector_next = irq_vector_q;
+        else if (split_fault) exc_vector_next = 8'd6;
         else if (late_fault || x_ifault) exc_vector_next = 8'd4;
         else if (x_privileged) exc_vector_next = 8'd5;
         else if (x_exc == E_PREFIX) exc_vector_next = 8'd2;
@@ -1876,6 +1926,9 @@ module c33_core #(
     wire issue = d_req && !d_busy && advance;
     wire fire = step_ok && advance && (!req || !d_busy);
     wire x_finish = fire && finish;
+    always @(posedge clk)
+        split_fault <= !reset && fire && split_step && pair_step == 0 &&
+                       (split_bad || (split_cross && outside));
     // Every exception-frame check requires the data port. A denied
     // probe holds it busy, so the double fault can follow the fire
     // case without feeding the fault path into all execution enables.
@@ -1931,9 +1984,13 @@ module c33_core #(
             access_line != (d_phys ? d_addr[31:4] : d_paddr[31:4]))
             $fatal(1, "invalid reservation line at %08x", x_pc);
 `endif
-    wire w1_select = (xs == X_RUN && (((x_cls == C_SIMPLE || x_cmp) && x_wr1) || (x_cls == C_MEM && x_postinc && !x_copy) ||
+    wire w1_select = (xs == X_RUN && (((x_cls == C_SIMPLE || x_cmp) && x_wr1) || (x_cls == C_MEM && x_postinc && !x_copy && !split) ||
                                       (x_cls == C_SHIFT && !SHIFT_REGISTERED))) || xs == X_SHIFT ||
-                     xs == X_DSP || xs == X_LOW || ((xs == X_COPY_WRITE || xs == X_PACK_WRITE) && finish);
+                     xs == X_DSP || xs == X_LOW || ((xs == X_COPY_WRITE || xs == X_PACK_WRITE) && finish) ||
+                     // The base and then the result of a split load, unless they
+                     // are the same register, or the base of a split store.
+                     (split_step && (x_store ? x_postinc && finish :
+                                     pair_step == 1 ? x_postinc : finish && split_result));
     wire w1_en = fire && w1_select;
     wire [3:0] w1_idx = x_cls == C_MEM ? rs : rd;
     wire [31:0] w1_data = xs == X_SHIFT || x_cls == C_SHIFT ? shift_out : x_result;
@@ -1985,7 +2042,7 @@ module c33_core #(
             y_data = {24'b0, logic_result[7:0]};
     end
     wire y_write = x_second && y_op != 2;
-    wire y_step = xs == X_RUN || xs == X_COPY_WRITE || xs == X_PACK_WRITE;
+    wire y_step = xs == X_RUN || xs == X_COPY_WRITE || xs == X_PACK_WRITE || xs == X_PAIR;
     wire y_finish = x_second && y_step && finish;
     wire y_we = fire && y_finish && y_op != 2;
     wire [3:0] y_idx = y_insn[3:0];
@@ -2867,6 +2924,15 @@ module c33_core #(
                             ret_match[i] <= return_pc[i*8 +: 8] == x_target[i*8 +: 8];
                     end
                     M_TMP: tmp_d <= d_rdata;
+                    // The first bytes of the second line follow the last
+                    // bytes of the first one.
+                    M_JOIN: if (EXTENDED) begin
+                        case (split_low)
+                            1: tmp_d[31:24] <= d_rdata[7:0];
+                            2: tmp_d[31:16] <= d_rdata[15:0];
+                            default: tmp_d[31:8] <= d_rdata[23:0];
+                        endcase
+                    end
                     M_PACK: if (EXTENDED)
                         packed_words[{m_idx[2:0], 4'b0} +: 16] <=
                             {d_rdata[23:19], d_rdata[15:10], d_rdata[7:3]};
@@ -2903,7 +2969,7 @@ module c33_core #(
                     irq_ack <= 1;
                     exc_return <= interrupt_pc;
                     x_issued <= 0;
-                end else if (EXTENDED && (late_fault || x_ifault || x_privileged ||
+                end else if (EXTENDED && !split_fault && (late_fault || x_ifault || x_privileged ||
                                           (x_cls != C_EXC && !misaligned))) begin
                     // A page fault or privilege violation restarts the
                     // instruction from the first prefix, or a delayed
@@ -2923,7 +2989,7 @@ module c33_core #(
                         fsr <= q_insn[0][18] ? {user, ACC_FETCH, q_insn[0][22:19]} :
                                                {1'b1, 2'b00, CAUSE_PRIVILEGED};
                     end
-                end else if (misaligned) begin
+                end else if (misaligned || split_fault) begin
                     exc_return <= x_mem_branch ? unit_start : x_pc;
                 end else if (x_exc == E_PREFIX) begin
                     exc_return <= x_pc - 32'd4;
@@ -3022,10 +3088,15 @@ module c33_core #(
                                 resv_valid <= 0;
                             end
                             // The high word of sc.d. The page is checked.
-                            if (x_sc && x_two)
-                                tmp_d <= left_high;
+                            if (x_store && !x_line)
+                                tmp_d <= x_two ? left_high : x_a;
+                            split_cross <= crossing;
+                            split_bad <= outside;
+                            split_low <= data_low[1:0];
+                            split_left <= x_size == WORD ? 2'd3 : 2'd1;
+                            split_result <= !(x_postinc && rd == rs);
                             pair_step <= 0;
-                            pair_wide <= DOUBLE_STORE != 0 && LINE_STORE_BANKS[line_bank];
+                            pair_wide <= DOUBLE_STORE != 0 && x_two && LINE_STORE_BANKS[line_bank];
                         end
                         C_STACK: if (!stack_noop && !x_stack_probe) begin
                             sp <= adjusted_sp;
@@ -3076,13 +3147,24 @@ module c33_core #(
                         resv_valid <= 0;
                     end
                     X_PAIR: begin
-                        pair_step <= pair_step == 2 ? 2'd0 : pair_step + 2'd1;
-                        if (x_store && !pair_step[0]) begin
+                        pair_step <= x_two && pair_step == 2 ? 2'd0 : pair_step + 2'd1;
+                        if (!x_two && x_store && pair_step != 0) begin
+                            tmp_d <= split_byte ? {8'b0, tmp_d[31:8]} : {16'b0, tmp_d[31:16]};
+                            split_low[0] <= 0;
+                            split_left <= split_left - (split_byte ? 2'd1 : 2'd2);
+                        end
+                        // The joined word leaves through the sign extension of
+                        // the ALU and the write port of the base register.
+                        if (!x_two && !x_store && pair_step == 2) begin
+                            x_b <= tmp_d;
+                            x_res <= R_EXTEND;
+                        end
+                        if (x_two && x_store && !pair_step[0]) begin
                             psr_q[Z] <= sc_held;
                             pair_held <= sc_held;
                             resv_valid <= 0;
                         end
-                        if (!x_store && pair_step[1]) begin
+                        if (x_two && !x_store && pair_step[1]) begin
                             resv_valid <= 1;
                             resv_line <= access_line;
                         end
@@ -3222,6 +3304,7 @@ module c33_core #(
                 x_serial <= d_serial;
                 x_ll <= d_ll;
                 x_sc <= d_sc;
+                x_strict <= !ext_mode || d_ll || d_sc;
                 x_two <= EXTENDED && d_two;
                 x_stack_probe <= d_stack_probe;
                 push <= d_push;

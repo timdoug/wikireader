@@ -208,6 +208,9 @@ static bool smp_mmio(void *ctx, uint32_t off, unsigned size, uint32_t *val,
 	return true;
 }
 
+/* RAM spans up to 3 GiB from 0x10000000. */
+#define NO_RAM_BANKS	0xe001
+
 static void smp_attach(void)
 {
 	mem_add_ext_mmio(&mem, "smp", 0x00c00100, 0x100, smp_mmio, NULL);
@@ -217,6 +220,7 @@ static void smp_attach(void)
 		struct c33 *c = processor(i);
 
 		c->extended = true;
+		c->no_ram_banks = NO_RAM_BANKS;
 		c->bus = cpu.bus;
 		c->bus.write = smp_write;
 		c->region_epoch = &mem.region_epoch;
@@ -801,6 +805,7 @@ int main(int argc, char **argv)
 	memset(&cpu, 0, sizeof cpu);
 	/* The personality input the ARM loader sets before releasing reset. */
 	cpu.extended = extended;
+	cpu.no_ram_banks = NO_RAM_BANKS;
 	cpu.bus = (struct c33_bus){
 		.read = mem_read,
 		.write = mem_write,

@@ -132,10 +132,11 @@ class Generator:
         self.emit(*self.prefixes(0.5), insn)
 
     def offset_prefix(self, size, limit):
-        """One ext with an aligned byte offset, or none."""
+        """One ext with a byte offset, aligned half of the time, or none."""
         if self.rng.random() < 0.5:
             return []
-        return [self.ext(self.rng.randrange(0, limit, size))]
+        step = self.rng.choice((size, 1))
+        return [self.ext(self.rng.randrange(0, limit - size + 1, step))]
 
     def memory_base(self):
         op = self.rng.choice(sorted(SIZE))
@@ -150,6 +151,9 @@ class Generator:
             shape = "LRBP_R" if post else "LRB_R"
             insn = self.pick(op, shape, lambda v: v[0] == BASE)
         prefix = [] if post else self.offset_prefix(size, EXT_OFFSET)
+        if post and self.rng.random() < 0.5:
+            self.emit(self.enc.one("ADD", "R_I",
+                                   [BASE, self.rng.randrange(32)]))
         self.emit(*prefix, insn)
         if post:
             self.emit(self.mov(BASE, BASE_COPY), comment="base back")
@@ -163,7 +167,8 @@ class Generator:
             prefix, imm = [], None
         else:
             # With one, ext:imm6 is the byte offset.
-            offset = self.rng.randrange(0, FRAME_WORDS * 4 - 4, size)
+            offset = self.rng.randrange(0, FRAME_WORDS * 4 - 4,
+                                        self.rng.choice((size, 1)))
             prefix, imm = [self.ext(offset >> 6)], offset & 63
         if load:
             insn = self.pick(op, "R_LSPPIB", lambda v: v[0] in WRITABLE and

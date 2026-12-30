@@ -261,6 +261,9 @@ struct c33 {
 	/* Personality input sampled at reset: false is the C33 PE, true the
 	   extended core of kv260/MMU.md. A board input, so reset keeps it. */
 	bool     extended;
+	/* The 256 MiB regions without RAM, one bit each. An unaligned
+	   access there raises vector 6. A board input as well. */
+	uint16_t no_ram_banks;
 
 	struct c33_bus bus;
 	const unsigned *region_epoch;
