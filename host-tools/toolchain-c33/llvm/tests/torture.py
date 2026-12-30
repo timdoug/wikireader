@@ -187,7 +187,7 @@ def main():
     SHIM = shim_dir(work)
     CFLAGS.insert(CFLAGS.index('-I' + str(TESTRT / 'include')) + 1, '-I' + str(SHIM))
     rtobjs = build_runtime(work / 'runtime', args.opt)
-    sources = sorted(SRC.glob('*.c'))
+    sources = sorted(SRC.glob('*.c')) + sorted(Path(__file__).resolve().parent.glob('*.c'))
     if args.only:
         sources = [s for s in sources if s.stem in args.only]
     results = []

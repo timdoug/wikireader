@@ -20,9 +20,13 @@ protected:
 public:
   // call pushes the return address: the local area starts 4 bytes below the
   // caller's %sp, and incoming stack arguments are at [%sp+4] on entry.
+  //
+  // The prologue does not realign %sp. A local aligned to more than the 16
+  // bytes that calls keep is therefore a dynamic allocation, aligned when it
+  // is made.
   C33FrameLowering()
       : TargetFrameLowering(StackGrowsDown, Align(16), /*LocalAreaOffset=*/-4,
-                            Align(4)) {}
+                            Align(4), /*StackRealignable=*/false) {}
 
   void emitPrologue(MachineFunction &MF, MachineBasicBlock &MBB) const override;
   void emitEpilogue(MachineFunction &MF, MachineBasicBlock &MBB) const override;

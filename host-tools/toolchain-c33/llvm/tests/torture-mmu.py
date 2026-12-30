@@ -5,9 +5,10 @@
                  [FLAGS...]
 
 Runs in the wr-linux VM. Each gcc.c-torture/execute source, the ieee ones
-included, is compiled and linked with FLAGS (-O2 by default) and run, by
-default through the binfmt_misc entry for qemu-c33 with QEMU_LD_PREFIX set
-to the sysroot of CLANG. A test passes when its program exits with 0.
+included, and each C file beside this script is compiled and linked with
+FLAGS (-O2 by default) and run, by default through the binfmt_misc entry for
+qemu-c33 with QEMU_LD_PREFIX set to the sysroot of CLANG. A test passes when
+its program exits with 0.
 
 The programs in GCC_ONLY depend on behavior of GCC that clang lacks: they
 abort when clang builds them for x86-64 too.
@@ -49,7 +50,7 @@ def main():
     env = {'QEMU_LD_PREFIX': str(cfg), **os.environ}
 
     def one(src):
-        name = str(src.relative_to(sources).with_suffix(''))
+        name = str(src.relative_to(sources).with_suffix('')) if src.is_relative_to(sources) else src.stem
         extra = [f for group in DG_OPTIONS.findall(src.read_text(errors='replace'))
                  for f in group.split() if f.startswith(('-f', '-std'))]
         exe = work / name.replace('/', '_')
@@ -69,7 +70,8 @@ def main():
             return name, 'pass', ''
         return name, 'gcc-only' if name in GCC_ONLY else 'fail', f'status {status}'
 
-    paths = sorted(sources.glob('*.c')) + sorted((sources / 'ieee').glob('*.c'))
+    paths = sorted(sources.glob('*.c')) + sorted((sources / 'ieee').glob('*.c')) \
+        + sorted(Path(__file__).resolve().parent.glob('*.c'))
     with tempfile.TemporaryDirectory() as tmp, ThreadPoolExecutor(args.jobs) as pool:
         work = Path(tmp)
         results = list(pool.map(one, paths))

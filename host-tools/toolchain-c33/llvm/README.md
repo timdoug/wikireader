@@ -209,8 +209,8 @@ For the extended core:
   against a shared library, print the same output as the GCC build. They
   cover arguments and returns (vectors, complex numbers and `double`
   included), TLS, atomics and large data.
-- `tests/torture-mmu.py`, in the VM under qemu-c33: of 1,761 sources, ieee
-  tests included, 1,673 pass at `-O2`, `-Os` and `-O2 -static-pie`. 16
+- `tests/torture-mmu.py`, in the VM under qemu-c33: of 1,762 sources, ieee
+  tests and `tests/overaligned-local.c` included, 1,674 pass at `-O2`. 16
   depend on GCC behavior and fail in a clang build for the host too, and 72
   use GNU C clang does not compile.
 - libc-test from musl, 485 programs built by clang against musl built by clang:
