@@ -91,11 +91,14 @@ C33TargetLowering::C33TargetLowering(const TargetMachine &TM,
                           ISD::FCOPYSIGN, ISD::BR_CC, ISD::SELECT_CC})
         setOperationAction(Op, VT, Custom);
       for (unsigned Op :
-           {ISD::SELECT, ISD::SETCC, ISD::FREM, ISD::FSQRT, ISD::FMA,
+           {ISD::SELECT, ISD::SETCC, ISD::FSQRT, ISD::FMA,
             ISD::FSIN, ISD::FCOS, ISD::FSINCOS, ISD::FPOW, ISD::FTAN,
             ISD::FMINNUM, ISD::FMAXNUM, ISD::FP16_TO_FP, ISD::FP_TO_FP16,
             ISD::BF16_TO_FP, ISD::FP_TO_BF16})
         setOperationAction(Op, VT, Expand);
+      // Expand is a loop on the exponents of frexp in ExpandIRInsts, and the
+      // exponent of an infinity is unspecified in C.
+      setOperationAction(ISD::FREM, VT, LibCall);
       // The flags of fcmp have a branch for every condition but these.
       for (ISD::CondCode CC : {ISD::SETONE, ISD::SETUEQ, ISD::SETO,
                                ISD::SETUO})
