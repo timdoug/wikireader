@@ -8,7 +8,7 @@ conversion and for unscaled icons. Always sample the current contents.
 
 Calculate the nearest-neighbor coordinates using the original floating
 point additions once per row and column. Write one row at a time,
-using the XImage layouts of the RGB565 desktop and its one-bit masks
+using the XImage layouts of the 32-bit desktop and its one-bit masks
 when possible. Keep the Xlib pixel accessors for other layouts.
 
 diff --git a/src/FbTk/FbPixmap.hh b/src/FbTk/FbPixmap.hh
@@ -115,9 +115,9 @@ diff --git a/src/FbTk/FbPixmap.cc b/src/FbTk/FbPixmap.cc
 +                src_image->data + row * src_image->bytes_per_line);
 +            unsigned char *to = reinterpret_cast<unsigned char *>(
 +                dest->data + y * dest->bytes_per_line);
-+            if (same && dest->depth == 16 && dest->bits_per_pixel == 16) {
++            if (same && dest->bits_per_pixel == 32) {
 +                for (unsigned int x = 0; x < dest_width; ++x)
-+                    memcpy(to + 2 * x, from + 2 * column[x], 2);
++                    memcpy(to + 4 * x, from + 4 * column[x], 4);
 +            } else if (mask) {
 +                // calloc has cleared both the bits and the row padding.
 +                for (unsigned int x = 0; x < dest_width; ++x) {

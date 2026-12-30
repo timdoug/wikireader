@@ -1,0 +1,59 @@
+Subject: [PATCH] combine32: Use the packed byte instructions on C33
+
+mul8x4 scales the four channels of a pixel by one factor, and
+addsat.b adds two pixels with saturation. Both produce exactly the
+results of the generic macros. Define the macros with them, so the
+32-bit fast paths and combiners all use the instructions.
+
+diff --git a/pixman/pixman-combine32.h b/pixman/pixman-combine32.h
+--- a/pixman/pixman-combine32.h
++++ b/pixman/pixman-combine32.h
+@@ -270,3 +270,48 @@ un8x4_add_un8x4 (uint32_t x, uint32_t y)
+ 	x = r1__ | (r2__ << G_SHIFT);					\
+     } while (0)
+ #endif
++
++/*
++ * The C33 MMU core multiplies four packed bytes by one factor, with
++ * the same rounding as MUL_UN8, and adds four packed bytes with
++ * saturation. The low byte of the factor register is the factor.
++ */
++#ifdef __c33mmu__
++
++static force_inline uint32_t
++c33_mul8x4 (uint32_t x, uint32_t a)
++{
++    register uint32_t d asm ("r6") = x;
++    register uint32_t f asm ("r8") = a;
++    /* mul8x4 %r6, %r8 */
++    asm (".short 0x0386" : "+r" (d) : "r" (f));
++    return d;
++}
++
++static force_inline uint32_t
++c33_addsat (uint32_t x, uint32_t y)
++{
++    register uint32_t d asm ("r6") = x;
++    register uint32_t s asm ("r13") = y;
++    /* addsat.b %r6, %r13 */
++    asm (".short 0x03d6" : "+r" (d) : "r" (s));
++    return d;
++}
++
++#undef UN8x4_MUL_UN8
++#define UN8x4_MUL_UN8(x, a)						\
++    ((x) = c33_mul8x4 ((x), (a)))
++
++#undef UN8x4_ADD_UN8x4
++#define UN8x4_ADD_UN8x4(x, y)						\
++    ((x) = c33_addsat ((x), (y)))
++
++#undef UN8x4_MUL_UN8_ADD_UN8x4
++#define UN8x4_MUL_UN8_ADD_UN8x4(x, a, y)				\
++    ((x) = c33_addsat (c33_mul8x4 ((x), (a)), (y)))
++
++#undef UN8x4_MUL_UN8_ADD_UN8x4_MUL_UN8
++#define UN8x4_MUL_UN8_ADD_UN8x4_MUL_UN8(x, a, y, b)			\
++    ((x) = c33_addsat (c33_mul8x4 ((x), (a)), c33_mul8x4 ((y), (b))))
++
++#endif

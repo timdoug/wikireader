@@ -116,21 +116,21 @@ static uint32_t pixels(int toolbar)
     int height = toolbar ? 96 : scroll ? 44 : a.height - 150;
     XImage *im = XGetImage(d, client, 6, toolbar ? 0 : 110, a.width - 36, height,
                            AllPlanes, ZPixmap);
-    if (!im || im->bits_per_pixel != 16) exit(2);
+    if (!im || im->bits_per_pixel != 32) exit(2);
     uint32_t hash = 2166136261u;
     unsigned changes = 0, gradient = 0, samples = 0;
     for (int y = 0; y < im->height; ++y) {
-        const uint16_t *p = (uint16_t *)(im->data + im->bytes_per_line * y);
+        const uint32_t *p = (uint32_t *)(im->data + im->bytes_per_line * y);
         for (int x = 0; x < im->width; ++x) {
-            hash = (hash ^ p[x]) * 16777619;
+            hash = (hash ^ (p[x] & 0xffffff)) * 16777619;
             changes += x && p[x] != p[x - 1];
         }
-        /* In the gallery PNG red + blue is 252 before dithering.
+        /* In the gallery PNG red + blue is 252.
          * Check enough points to reject pages of image placeholders. */
         if (gallery && !(y & 7)) {
             for (int x = 0; x < im->width; x += 8) {
-                unsigned sum = (p[x] >> 11) + (p[x] & 31);
-                gradient += sum >= 29 && sum <= 34;
+                unsigned sum = ((p[x] >> 16) & 255) + (p[x] & 255);
+                gradient += sum >= 244 && sum <= 260;
                 samples++;
             }
         }
@@ -148,8 +148,8 @@ static uint32_t pixels(int toolbar)
 }
 
 /* The discussion fixture has a blue heading and a green footer. Look
- * for a strip of the expected RGB565 color clear of the text. Allow the
- * low bit of each channel to vary with rounding and dithering. */
+ * for a strip of the expected color clear of the text. Allow the
+ * low bits of each channel to vary with rounding. */
 static int marker(int footer)
 {
     XWindowAttributes a;
@@ -157,11 +157,11 @@ static int marker(int footer)
         return 0;
     XImage *im = XGetImage(d, client, a.width * 2 / 3, footer ? a.height - 130 : 55,
                            1, 130, AllPlanes, ZPixmap);
-    if (!im || im->bits_per_pixel != 16) exit(2);
+    if (!im || im->bits_per_pixel != 32) exit(2);
     int run = 0;
-    unsigned color = footer ? 0x2c4c : 0x5c5c;
+    unsigned color = footer ? 0x298a62 : 0x598ae3;
     for (int y = 0; y < im->height; y++) {
-        run = ((XGetPixel(im, 0, y) ^ color) & 0xf7de) ? 0 : run + 1;
+        run = ((XGetPixel(im, 0, y) ^ color) & 0xf0f8f0) ? 0 : run + 1;
         if (run >= 9) break;
     }
     XDestroyImage(im);

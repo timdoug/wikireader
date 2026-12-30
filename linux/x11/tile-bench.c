@@ -56,8 +56,8 @@ int main(void)
         return 1;
     }
     int depth = DefaultDepth(d, DefaultScreen(d));
-    if (depth != 16) {
-        fprintf(stderr, "tile-bench needs depth 16, got %d\n", depth);
+    if (depth != 24) {
+        fprintf(stderr, "tile-bench needs depth 24, got %d\n", depth);
         return 1;
     }
     Pixmap target = XCreatePixmap(d, DefaultRootWindow(d), WIDTH, HEIGHT, depth);

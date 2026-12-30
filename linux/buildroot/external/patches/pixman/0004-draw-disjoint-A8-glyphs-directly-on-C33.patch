@@ -1,0 +1,242 @@
+Subject: [PATCH] glyph: Draw disjoint A8 glyphs directly on C33
+
+If every pixel is covered by at most one glyph, the intermediate A8
+mask has exactly the coverage of that glyph. Draw an opaque run on a
+32-bit destination without the mask, and share the clip and the pen
+between the glyphs. Require a solid source, matching mask and
+destination origins and a left-to-right run that fits entirely inside
+the mask. Keep the mask for overlapping, clipped or reordered runs.
+
+Kerned glyphs often share a column or two. Cache the outside two
+columns of small glyphs, with two bits per row on each edge, and keep
+the direct path when the nonzero masks stay disjoint.
+
+When the clip contains the mask rectangle, the same bounds checks
+cover each glyph. Skip the second intersection in that case.
+
+diff --git a/pixman/pixman-glyph.c b/pixman/pixman-glyph.c
+--- a/pixman/pixman-glyph.c
++++ b/pixman/pixman-glyph.c
+@@ -50,6 +50,9 @@ struct glyph_t
+     int			origin_x;
+     int			origin_y;
+     pixman_image_t *	image;
++#ifdef __c33mmu__
++    uint32_t            left_edge, right_edge;
++#endif
+     pixman_link_t	mru_link;
+ };
+ 
+@@ -293,6 +296,27 @@ pixman_glyph_cache_insert (pixman_glyph_cache_t  *cache,
+ 	pixman_image_set_component_alpha (glyph->image, TRUE);
+     }
+ 
++#ifdef __c33mmu__
++    /* Store two bits per row, with row zero at the low end and
++     * the rightmost column in the odd bits of right_edge. */
++    if (glyph->image->bits.format == PIXMAN_a8 && width >= 2 && height <= 16)
++    {
++        uint32_t left = 0, right = 0;
++        int y;
++
++        for (y = height - 1; y >= 0; y--)
++        {
++            const uint8_t *p = (const uint8_t *)(glyph->image->bits.bits +
++                                                 (size_t)y * glyph->image->bits.rowstride);
++
++            left = (left << 2) | !!p[0] | (!!p[1] << 1);
++            right = (right << 2) | !!p[width - 2] | (!!p[width - 1] << 1);
++        }
++        glyph->left_edge = left;
++        glyph->right_edge = right;
++    }
++#endif
++
+     pixman_list_prepend (&cache->mru, &glyph->mru_link);
+ 
+     _pixman_image_validate (glyph->image);
+@@ -618,6 +642,163 @@ out:
+ 	pixman_image_unref (white_img);
+ }
+ 
++#ifdef __c33mmu__
++/* Adjacent A8 glyphs often share a column or two without sharing
++ * ink. Cache two presence bits per row at each edge. See
++ * disjoint_a8 for the bounds on coordinates and overlap. */
++static pixman_bool_t
++separate_edges (const pixman_glyph_t *pair, int overlap, int top)
++{
++    const glyph_t *a = pair[0].glyph;
++    const glyph_t *b = pair[1].glyph;
++    int delta = top - (pair[0].y - a->origin_y);
++    uint32_t l, r;
++
++    if (overlap > 2 || a->image->bits.width < 2 || b->image->bits.width < 2 ||
++        a->image->bits.height > 16 || b->image->bits.height > 16)
++        return FALSE;
++    if (delta >= 16 || delta <= -16)
++        return TRUE;
++
++    l = a->right_edge;
++    r = b->left_edge;
++    if (delta > 0)
++        l >>= 2 * delta;
++    else
++        r >>= -2 * delta;
++    if (overlap == 1)
++        l = (l >> 1) & 0x55555555;
++    return !(l & r);
++}
++
++/* With OVER and disjoint A8 glyphs a temporary mask can only
++ * contain the coverage of one glyph per pixel. Require the entire run
++ * inside the mask rectangle. The destination clip still applies.
++ */
++static pixman_bool_t
++disjoint_a8 (int32_t x, int32_t y, int32_t width, int32_t height,
++             int n_glyphs, const pixman_glyph_t *glyphs)
++{
++    int32_t right = x, previous = x;
++    const int32_t end = x + width;
++    const int32_t bottom = y + height;
++    int i;
++
++    /* The caller checked that the mask ends fit. Test each glyph
++     * against the space left in the mask before adding its dimensions.
++     * Both differences then fit in the positive mask dimensions. */
++    for (i = 0; i < n_glyphs; ++i)
++    {
++        const glyph_t *g = glyphs[i].glyph;
++        int32_t left, top;
++
++        if (g->image->bits.format != PIXMAN_a8 ||
++            __builtin_sub_overflow (glyphs[i].x, g->origin_x, &left) ||
++            __builtin_sub_overflow (glyphs[i].y, g->origin_y, &top) ||
++            left < previous || left > end || top < y || top > bottom ||
++            g->image->bits.width > end - left ||
++            g->image->bits.height > bottom - top)
++            return FALSE;
++        /* previous excludes a third glyph. Restrict the overlap to
++         * both widths so the right edges stay in order. */
++        if (left < right && !separate_edges (&glyphs[i - 1], right - left, top))
++            return FALSE;
++        previous = right;
++        right = left + g->image->bits.width;
++    }
++    return TRUE;
++}
++
++/* disjoint_a8 has already checked glyph formats and coordinates.
++ * Use a single clip box and a single pen for the entire run.
++ * Insertion copies each mask into a plain A8 image in the cache.
++ */
++static pixman_bool_t
++c33_glyphs (pixman_image_t *src, pixman_image_t *dest,
++            int32_t x1, int32_t y1, int32_t width, int32_t height,
++            pixman_glyph_cache_t *cache, int n_glyphs, const pixman_glyph_t *glyphs)
++{
++    pixman_implementation_t *imp = get_implementation ();
++    pixman_region32_t region;
++    pixman_box32_t *clip;
++    uint32_t color;
++    int i, n;
++
++    _pixman_image_validate (src);
++    _pixman_image_validate (dest);
++    color = _pixman_image_get_solid (imp, src, dest->bits.format);
++    if ((color >> 24) != 0xff)
++        return FALSE;
++
++    pixman_region32_init (&region);
++    if (!_pixman_compute_composite_region32 (
++            &region, src, NULL, dest, 0, 0, 0, 0, 0, 0,
++            dest->bits.width, dest->bits.height))
++    {
++        pixman_region32_fini (&region);
++        return TRUE;
++    }
++    clip = pixman_region32_rectangles (&region, &n);
++    if (n != 1)
++    {
++        pixman_region32_fini (&region);
++        return FALSE;
++    }
++    /* When the entire mask is visible, disjoint_a8 already bounded
++     * every glyph. Use the whole cached image without intersecting
++     * the same clip rectangle a second time. */
++    if (x1 >= clip->x1 && y1 >= clip->y1 &&
++        x1 + width <= clip->x2 && y1 + height <= clip->y2)
++    {
++        int stride = dest->bits.rowstride;
++        uint32_t *base = dest->bits.bits;
++
++        for (i = 0; i < n_glyphs; ++i)
++        {
++            glyph_t *glyph = (glyph_t *)glyphs[i].glyph;
++            pixman_image_t *img = glyph->image;
++            int x = glyphs[i].x - glyph->origin_x;
++            int y = glyphs[i].y - glyph->origin_y;
++
++            if (img->bits.width && img->bits.height)
++                _pixman_c33_over_8888 (color, (const uint8_t *)img->bits.bits,
++                                      img->bits.rowstride * 4,
++                                      base + y * stride + x, stride,
++                                      img->bits.width, img->bits.height);
++            pixman_list_move_to_front (&cache->mru, &glyph->mru_link);
++        }
++        pixman_region32_fini (&region);
++        return TRUE;
++    }
++    for (i = 0; i < n_glyphs; ++i)
++    {
++        glyph_t *glyph = (glyph_t *)glyphs[i].glyph;
++        pixman_image_t *img = glyph->image;
++        int x = glyphs[i].x - glyph->origin_x;
++        int y = glyphs[i].y - glyph->origin_y;
++        pixman_box32_t box = { x, y, x + img->bits.width, y + img->bits.height };
++        pixman_box32_t part;
++
++        if (box32_intersect (&part, clip, &box))
++        {
++            int dst_stride, mask_stride;
++            uint32_t *dst;
++            uint8_t *mask;
++
++            PIXMAN_IMAGE_GET_LINE (dest, part.x1, part.y1, uint32_t,
++                                   dst_stride, dst, 1);
++            PIXMAN_IMAGE_GET_LINE (img, part.x1 - x, part.y1 - y, uint8_t,
++                                   mask_stride, mask, 1);
++            _pixman_c33_over_8888 (color, mask, mask_stride, dst, dst_stride,
++                                  part.x2 - part.x1, part.y2 - part.y1);
++        }
++        pixman_list_move_to_front (&cache->mru, &glyph->mru_link);
++    }
++    pixman_region32_fini (&region);
++    return TRUE;
++}
++#endif
++
+ /* Conceptually, for each glyph, (white IN glyph) is PIXMAN_OP_ADDed to an
+  * infinitely big mask image at the position such that the glyph origin point
+  * is positioned at the (glyphs[i].x, glyphs[i].y) point.
+@@ -656,6 +837,20 @@ pixman_composite_glyphs (pixman_op_t            op,
+ {
+     pixman_image_t *mask;
+ 
++#ifdef __c33mmu__
++    if (op == PIXMAN_OP_OVER && mask_format == PIXMAN_a8 &&
++	src->type == SOLID && !src->common.alpha_map && !src->common.have_clip_region &&
++	dest->type == BITS && !dest->common.alpha_map &&
++	(dest->bits.format == PIXMAN_x8r8g8b8 || dest->bits.format == PIXMAN_a8r8g8b8) &&
++	!dest->bits.read_func && !dest->bits.write_func &&
++	mask_x == dest_x && mask_y == dest_y &&
++	width > 0 && height > 0 && n_glyphs > 0 &&
++	mask_x <= INT32_MAX - width && mask_y <= INT32_MAX - height &&
++	disjoint_a8 (mask_x, mask_y, width, height, n_glyphs, glyphs) &&
++	c33_glyphs (src, dest, mask_x, mask_y, width, height, cache, n_glyphs, glyphs))
++	return;
++#endif
++
+     if (!(mask = pixman_image_create_bits (mask_format, width, height, NULL, -1)))
+ 	return;
+ 

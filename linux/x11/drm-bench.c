@@ -60,7 +60,7 @@ static void reject(int fd, struct drm_mode_create_dumb arg, int error)
 
 static struct drm_mode_create_dumb scanout(int fd)
 {
-	struct drm_mode_create_dumb arg = { .width = W, .height = H, .bpp = 16 };
+	struct drm_mode_create_dumb arg = { .width = W, .height = H, .bpp = 32 };
 	int other = open("/dev/dri/card0", O_RDWR | O_CLOEXEC);
 	if (other < 0)
 		fail("second open");
@@ -70,7 +70,7 @@ static struct drm_mode_create_dumb scanout(int fd)
 	bad.width--;
 	reject(fd, bad, EINVAL);
 	bad = arg;
-	bad.bpp = 32;
+	bad.bpp = 24;
 	reject(fd, bad, EINVAL);
 	bad = arg;
 	bad.flags = 1;
@@ -78,7 +78,7 @@ static struct drm_mode_create_dumb scanout(int fd)
 	if (drmIoctl(fd, DRM_IOCTL_C33_SCANOUT, &arg))
 		fail("acquire scanout");
 	reject(fd, arg, EBUSY);
-	if (arg.pitch != 2 * W || arg.size != 2 * W * H) {
+	if (arg.pitch != 4 * W || arg.size != 4 * W * H) {
 		fprintf(stderr, "unexpected scanout extent\n");
 		exit(1);
 	}
@@ -93,8 +93,8 @@ static void present(int fd, uint32_t fb, unsigned char *mem, unsigned stride,
 	for (unsigned sample = 0; sample < 4; sample++) {
 		unsigned long long start = now();
 		for (unsigned y = 0; y < height; y++)
-			memcpy(mem + (clip.y1 + y) * stride + 2 * clip.x1,
-			       image + y * 2 * W, 2 * width);
+			memcpy(mem + (clip.y1 + y) * stride + 4 * clip.x1,
+			       image + y * 4 * W, 4 * width);
 		if (drmModeDirtyFB(fd, fb, &clip, 1))
 			fail("present");
 		unsigned long long elapsed = now() - start;
@@ -102,8 +102,8 @@ static void present(int fd, uint32_t fb, unsigned char *mem, unsigned stride,
 			best = elapsed;
 	}
 	for (unsigned y = 0; y < height; y++)
-		if (memcmp(mem + (clip.y1 + y) * stride + 2 * clip.x1,
-		           image + y * 2 * W, 2 * width)) {
+		if (memcmp(mem + (clip.y1 + y) * stride + 4 * clip.x1,
+		           image + y * 4 * W, 4 * width)) {
 			fprintf(stderr, "present mismatch at row %u\n", y);
 			exit(1);
 		}
@@ -152,13 +152,13 @@ int main(int argc, char **argv)
 		handles[0] = arg.handle;
 		strides[0] = arg.pitch;
 		size = arg.size;
-	} else if (drmModeCreateDumbBuffer(fd, W, H, 16, 0, handles, strides, &size))
+	} else if (drmModeCreateDumbBuffer(fd, W, H, 32, 0, handles, strides, &size))
 		fail("drmModeCreateDumbBuffer");
-	if (strides[0] < 2 * W || size < (uint64_t)strides[0] * H || size > SIZE_MAX) {
+	if (strides[0] < 4 * W || size < (uint64_t)strides[0] * H || size > SIZE_MAX) {
 		fprintf(stderr, "invalid DRM buffer extent\n");
 		return 1;
 	}
-	if (drmModeAddFB2(fd, W, H, DRM_FORMAT_RGB565, handles, strides,
+	if (drmModeAddFB2(fd, W, H, DRM_FORMAT_XRGB8888, handles, strides,
 			  offsets, &fb, 0))
 		fail("drmModeAddFB2");
 	if (drmModeMapDumbBuffer(fd, handles[0], &offset))
@@ -176,11 +176,11 @@ int main(int argc, char **argv)
 	if (drmModeSetCrtc(fd, res->crtcs[0], fb, 0, 0, &c->connector_id, 1, c->modes))
 		fail("drmModeSetCrtc");
 	if (draw) {
-		uint16_t *image = malloc(2 * W * H);
+		uint32_t *image = malloc(4 * W * H);
 		if (!image)
 			fail("image");
 		for (unsigned i = 0; i < W * H; i++)
-			image[i] = (uint16_t)(i * 17 + (i >> 10));
+			image[i] = i * 0x01021117 + (i >> 10);
 		const drmModeClip rects[] = {
 			{0, 0, W, H}, {40, 64, 980, 684}, {41, 64, 981, 684},
 		};
@@ -189,16 +189,16 @@ int main(int argc, char **argv)
 		free(image);
 	}
 	for (unsigned y = 0; y < H; y++) {
-		uint16_t *row = (uint16_t *)(mem + y * strides[0]);
+		uint32_t *row = (uint32_t *)(mem + y * strides[0]);
 		for (unsigned x = 0; x < W; x++)
-			row[x] = (uint16_t)(x * 37 + y * 0x53fU);
+			row[x] = x * 0x12b25 + y * 0x5053fU;
 	}
 	update(fd, fb, (drmModeClip){0, 0, W, H}, 1);
 	if (direct) {
 		/* The same image must reach scanout without a dirty ioctl. */
 		for (unsigned y = 80; y < 176; y++) {
-			memset(mem + y * strides[0] + 64 * 2, 0xa5, 256 * 2);
-			memset(mem + y * strides[0] + 65 * 2, 0x5a, 256 * 2);
+			memset(mem + y * strides[0] + 64 * 4, 0xa5, 256 * 4);
+			memset(mem + y * strides[0] + 65 * 4, 0x5a, 256 * 4);
 		}
 	} else {
 		/* Expose a missed or oversized damage rectangle in the snapshot. */
@@ -215,7 +215,7 @@ int main(int argc, char **argv)
 	if (drmModeRmFB(fd, fb) || drmModeDestroyDumbBuffer(fd, handles[0]))
 		fail("cleanup");
 	if (direct) {
-		struct drm_mode_create_dumb arg = { .width = W, .height = H, .bpp = 16 };
+		struct drm_mode_create_dumb arg = { .width = W, .height = H, .bpp = 32 };
 		reject(fd, arg, EBUSY);
 	}
 	if (munmap(mem, size))

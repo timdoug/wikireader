@@ -82,7 +82,7 @@ static void sync_text(void)
             c != expect[i]) fail("cursor report");
     }
     long long end = us(CLOCK_MONOTONIC) + 3000000;
-    while (((pixel() ^ marker[next]) & 0xc618) != 0) {
+    while (((pixel() ^ marker[next]) & 0xc0c0c0) != 0) {
         if (us(CLOCK_MONOTONIC) > end) {
             fprintf(logfile, "marker got %lx expected %lx\n", pixel(), marker[next]);
             fail("visible marker");
@@ -97,15 +97,15 @@ static uint32_t viewport(void)
     /* Exclude the marker row and the six-pixel internal border below it. */
     XImage *p = XGetImage(display, window, 0, 0, width, height - height / 30 - 6,
                           AllPlanes, ZPixmap);
-    if (!p || p->bits_per_pixel != 16) fail("readback");
+    if (!p || p->bits_per_pixel != 32) fail("readback");
     uint32_t hash = 2166136261u;
     unsigned ink = 0;
     for (int y = 0; y < p->height; ++y) {
-        const unsigned char *row = (unsigned char *)p->data + y * p->bytes_per_line;
-        for (int x = 0; x < width * 2; ++x)
-            hash = (hash ^ row[x]) * 16777619u;
-        for (int x = 2; x < width * 2; x += 2)
-            ink += row[x] != row[0] || row[x + 1] != row[1];
+        const uint32_t *row = (const uint32_t *)(p->data + y * p->bytes_per_line);
+        for (int x = 0; x < width; ++x) {
+            hash = (hash ^ (row[x] & 0xffffff)) * 16777619u;
+            ink += (row[x] ^ row[0]) << 8 != 0;
+        }
     }
     XDestroyImage(p);
     if (ink < 10000) fail("empty screen");
@@ -208,12 +208,12 @@ int main(int argc, char **argv)
     height = attr.height;
     fprintf(logfile, "TERM %dx%d cells=%dx%d\n", width, height, size.ws_col, size.ws_row);
     if (size.ws_col != 88 || size.ws_row != 30) fail("geometry");
-    if (attr.depth != 16 || attr.visual->red_mask != 0xf800 ||
-        attr.visual->green_mask != 0x07e0) fail("RGB565");
+    if (attr.depth != 24 || attr.visual->red_mask != 0xff0000 ||
+        attr.visual->green_mask != 0x00ff00) fail("depth 24");
     /* ANSI red and green in the KV260 Xresources palette. Only the
      * high bits need to agree across Xft and server colormap rounding. */
-    marker[0] = 0xf38f;
-    marker[1] = 0xa6ad;
+    marker[0] = 0xf07178;
+    marker[1] = 0xa5d46a;
     if (atexit(restore_tty)) fail("atexit");
     tty = saved;
     cfmakeraw(&tty);

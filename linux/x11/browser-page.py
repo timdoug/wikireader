@@ -66,7 +66,7 @@ def gallery_png():
         return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", crc)
 
     # Each row uses a Sub filter and a short repeating delta, keeping
-    # the inline PNG small while exercising all three RGB565 channels.
+    # the inline PNG small while exercising all three channels.
     header = struct.pack(">IIBBBBB", 93, 79, 8, 2, 0, 0, 0)
     rows = b"".join(bytes((1, 7, y * 3, 245)) + bytes((2, 0, 254)) * 92
                     for y in range(79))

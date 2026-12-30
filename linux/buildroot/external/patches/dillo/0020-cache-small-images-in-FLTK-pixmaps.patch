@@ -1,8 +1,8 @@
-Subject: [PATCH] dw: keep small decoded images in FLTK's X11 pixmaps
+Subject: [PATCH] dw: keep small decoded images in the X11 pixmaps of FLTK
 
-Fl_RGB_Image borrows our decoded bytes and draws partial rectangles
+Fl_RGB_Image points at our decoded bytes and draws partial rectangles
 from a cached pixmap. Convert an opaque image once so clipping and
-scrolling don't change the phase of its RGB565 dither. Limit the
+scrolling only copy pixels on the X server. Limit the
 number of pixmaps to 256 and the total area to one megapixel.
 
 Wait for a scan's worth of input before creating the pixmap. Drop
@@ -36,7 +36,7 @@ diff --git a/dw/fltkimgbuf.cc b/dw/fltkimgbuf.cc
     }
  }
  
-+// FLTK keeps a pixmap on the X server and borrows our raw bytes.
++// FLTK keeps a pixmap on the X server and points at our raw bytes.
 +// Limit both the number of pixmaps and the area held by the process.
 +static int cachedImages, cachedPixels;
 +
@@ -124,7 +124,7 @@ diff --git a/dw/fltkimgbuf.cc b/dw/fltkimgbuf.cc
 +      return;
 +
 +   // Convert small opaque images once, including the parts clipped
-+   // out of the first draw. Keep the same RGB565 dither on every tile.
++   // out of the first draw.
 +   // Avoid converting an entire pixmap for each incoming scanline.
 +   // Count input rows as a hint, leaving one-row updates (even the
 +   // last row) on the direct path. Every later write still invalidates.

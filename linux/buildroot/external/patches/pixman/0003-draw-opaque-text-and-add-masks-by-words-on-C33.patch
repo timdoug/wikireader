@@ -1,0 +1,129 @@
+Subject: [PATCH] fast-path: Read A8 masks by words on C33
+
+Most of a glyph is empty or solid. Test the coverage of four pixels
+at a time when the pen is opaque, and add A8 masks four bytes at a
+time. The core loads and stores words at any address, so the rows
+start without a peel loop.
+
+diff --git a/pixman/pixman-fast-path.c b/pixman/pixman-fast-path.c
+--- a/pixman/pixman-fast-path.c
++++ b/pixman/pixman-fast-path.c
+@@ -261,6 +261,56 @@ fast_composite_in_8_8 (pixman_implementation_t *imp,
+     }
+ }
+ 
++#ifdef __c33mmu__
++/* The core loads and stores words at any address. */
++typedef uint32_t c33_word __attribute__ ((__may_alias__, __aligned__ (1)));
++typedef uint16_t c33_half __attribute__ ((__may_alias__, __aligned__ (1)));
++
++static force_inline void
++c33_ink (uint32_t color, uint32_t *dst, uint32_t m)
++{
++    if (m == 0xff)
++	*dst = color;
++    else if (m)
++	/* The two factors add up to 255, so the sum fits in each byte. */
++	*dst = c33_mul8x4 (*dst, ~m) + c33_mul8x4 (color, m);
++}
++
++/* Draw with an opaque color through an A8 mask. Skip empty groups
++ * of four pixels and store full groups without reading them. */
++void
++_pixman_c33_over_8888 (uint32_t color, const uint8_t *mask_line, int mask_stride,
++                       uint32_t *dst_line, int dst_stride, int width, int height)
++{
++    while (height--)
++    {
++	const uint8_t *mask = mask_line;
++	uint32_t *dst = dst_line;
++	int w = width;
++
++	for (; w >= 4; w -= 4, mask += 4, dst += 4)
++	{
++	    uint32_t m = *(const c33_word *)mask;
++
++	    if (m == 0xffffffff)
++		dst[0] = dst[1] = dst[2] = dst[3] = color;
++	    else if (m)
++	    {
++		c33_ink (color, dst, m & 0xff);
++		c33_ink (color, dst + 1, (m >> 8) & 0xff);
++		c33_ink (color, dst + 2, (m >> 16) & 0xff);
++		c33_ink (color, dst + 3, m >> 24);
++	    }
++	}
++	while (w--)
++	    c33_ink (color, dst++, *mask++);
++
++	mask_line += mask_stride;
++	dst_line += dst_stride;
++    }
++}
++#endif
++
+ static void
+ fast_composite_over_n_8_8888 (pixman_implementation_t *imp,
+                               pixman_composite_info_t *info)
+@@ -281,6 +331,15 @@ fast_composite_over_n_8_8888 (pixman_implementation_t *imp,
+     PIXMAN_IMAGE_GET_LINE (dest_image, dest_x, dest_y, uint32_t, dst_stride, dst_line, 1);
+     PIXMAN_IMAGE_GET_LINE (mask_image, mask_x, mask_y, uint8_t, mask_stride, mask_line, 1);
+ 
++#ifdef __c33mmu__
++    if (srca == 0xff)
++    {
++	_pixman_c33_over_8888 (src, mask_line, mask_stride, dst_line, dst_stride,
++			       width, height);
++	return;
++    }
++#endif
++
+     while (height--)
+     {
+ 	dst = dst_line;
+@@ -753,6 +812,29 @@ fast_composite_add_8_8 (pixman_implementation_t *imp,
+     PIXMAN_IMAGE_GET_LINE (src_image, src_x, src_y, uint8_t, src_stride, src_line, 1);
+     PIXMAN_IMAGE_GET_LINE (dest_image, dest_x, dest_y, uint8_t, dst_stride, dst_line, 1);
+ 
++#ifdef __c33mmu__
++    while (height--)
++    {
++	for (w = 0; w + 4 <= width; w += 4)
++	{
++	    c33_word *p = (c33_word *)(dst_line + w);
++	    *p = c33_addsat (*p, *(const c33_word *)(src_line + w));
++	}
++	if (width & 2)
++	{
++	    c33_half *p = (c33_half *)(dst_line + w);
++	    *p = c33_addsat (*p, *(const c33_half *)(src_line + w));
++	    w += 2;
++	}
++	if (width & 1)
++	    dst_line[w] = c33_addsat (dst_line[w], src_line[w]);
++
++	dst_line += dst_stride;
++	src_line += src_stride;
++    }
++    return;
++#endif
++
+     while (height--)
+     {
+ 	dst = dst_line;
+diff --git a/pixman/pixman-private.h b/pixman/pixman-private.h
+--- a/pixman/pixman-private.h
++++ b/pixman/pixman-private.h
+@@ -540,6 +540,12 @@ struct pixman_implementation_t
+     pixman_combine_float_func_t	combine_float_ca[PIXMAN_N_OPERATORS];
+ };
+ 
++#ifdef __c33mmu__
++void
++_pixman_c33_over_8888 (uint32_t color, const uint8_t *mask, int mask_stride,
++                       uint32_t *dst, int dst_stride, int width, int height);
++#endif
++
+ uint32_t
+ _pixman_image_get_solid (pixman_implementation_t *imp,
+ 			 pixman_image_t *         image,

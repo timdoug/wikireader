@@ -1,18 +1,17 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* Measure top-level moves over rectangular and shaped siblings on a
- * disposable 16-bit X display without a window manager. */
+ * disposable 24-bit X display without a window manager. */
 #define _POSIX_C_SOURCE 200809L
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <string.h>
 #include <time.h>
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
 #include <X11/extensions/shape.h>
 
 enum { X0 = 32, Y0 = 36, W = 504, H = 240, ROWS = 100, RUNS = 9 };
-static uint16_t want[H][W];
+static uint32_t want[H][W];
 static XRectangle strips[ROWS * 2];
 static int nstrips;
 
@@ -63,17 +62,16 @@ static void paint(int x0, int y0, int w, int h, int color)
 static void readback(Display *d, const char *scene)
 {
     XImage *im = XGetImage(d, DefaultRootWindow(d), X0, Y0, W, H, AllPlanes, ZPixmap);
-    if (!im || im->bits_per_pixel != 16 || im->byte_order != LSBFirst) {
-        fputs("Expected an RGB565 root image\n", stderr);
+    if (!im || im->bits_per_pixel != 32 || im->byte_order != LSBFirst) {
+        fputs("Expected an XRGB8888 root image\n", stderr);
         exit(1);
     }
     for (int y = 0; y < H; ++y) {
-        if (!memcmp(im->data + y * im->bytes_per_line, want[y], sizeof(want[y])))
-            continue;
+        const uint32_t *row = (const uint32_t *)(im->data + y * im->bytes_per_line);
         for (int i = 0; i < W; ++i) {
-            unsigned long got = XGetPixel(im, i, y);
+            unsigned long got = row[i] & 0xffffff;
             if (got != want[y][i]) {
-                fprintf(stderr, "%s at %d,%d got %04lx expected %04x\n",
+                fprintf(stderr, "%s at %d,%d got %06lx expected %06x\n",
                         scene, i, y, got, want[y][i]);
                 exit(1);
             }
@@ -84,30 +82,30 @@ static void readback(Display *d, const char *scene)
 
 static void verify(Display *d, int x, int shaped, int above)
 {
-    paint(0, 0, W, H, 0x21a9);
-    paint(24, 116, 440, 105, 0xa632);
+    paint(0, 0, W, H, 0x20344a);
+    paint(24, 116, 440, 105, 0xa0c694);
     for (int pass = 0; pass < 2; ++pass) {
         if (pass != above)
-            paint(x, 48, 330, 160, 0xd568);
+            paint(x, 48, 330, 160, 0xd0ac40);
         else if (shaped)
             for (int i = 0; i < nstrips; ++i) {
                 XRectangle r = strips[i];
-                paint(293 + r.x, 22 + r.y, r.width, r.height, 0x07ff);
+                paint(293 + r.x, 22 + r.y, r.width, r.height, 0x00ffff);
             }
         else
-            paint(293, 22, 150, ROWS, 0x07ff);
+            paint(293, 22, 150, ROWS, 0x00ffff);
     }
     readback(d, "move");
 }
 
 static void moves(Display *d, int shaped, int above, int backed)
 {
-    Window rear = make_window(d, 24, 116, 440, 105, 0xa632, backed);
-    Window eyes = make_window(d, 293, 22, 150, ROWS, 0x07ff, backed);
+    Window rear = make_window(d, 24, 116, 440, 105, 0xa0c694, backed);
+    Window eyes = make_window(d, 293, 22, 150, ROWS, 0x00ffff, backed);
     if (shaped)
         XShapeCombineRectangles(d, eyes, ShapeBounding, 0, 0, strips, nstrips,
                                 ShapeSet, YXBanded);
-    Window w = make_window(d, 30, 48, 330, 160, 0xd568, backed);
+    Window w = make_window(d, 30, 48, 330, 160, 0xd0ac40, backed);
     if (above)
         XRaiseWindow(d, eyes);
     XSync(d, False);
@@ -148,16 +146,16 @@ static void crowded(Display *d)
 {
     Window layer[10];
     for (int i = 0; i < 10; ++i)
-        layer[i] = make_window(d, 8, 50 + 15 * i, 64, 12, 0x4000 + i, 0);
-    Window w = make_window(d, 30, 48, 330, 160, 0xd568, 0);
+        layer[i] = make_window(d, 8, 50 + 15 * i, 64, 12, 0x400000 + i, 0);
+    Window w = make_window(d, 30, 48, 330, 160, 0xd0ac40, 0);
     for (int i = 0; i < 2; ++i) {
         int x = i ? 30 : 37;
         XMoveWindow(d, w, X0 + x, Y0 + 48);
         XSync(d, False);
-        paint(0, 0, W, H, 0x21a9);
+        paint(0, 0, W, H, 0x20344a);
         for (int j = 0; j < 10; ++j)
-            paint(8, 50 + 15 * j, 64, 12, 0x4000 + j);
-        paint(x, 48, 330, 160, 0xd568);
+            paint(8, 50 + 15 * j, 64, 12, 0x400000 + j);
+        paint(x, 48, 330, 160, 0xd0ac40);
         readback(d, "crowded");
     }
     XDestroyWindow(d, w);
@@ -174,10 +172,10 @@ static void fills(Display *d, Window base)
     int count = sizeof(rects) / sizeof(rects[0]);
     GC gc = XCreateGC(d, base, 0, NULL);
     XSetClipRectangles(d, gc, 9, 15, strips, nstrips, YXBanded);
-    XSetForeground(d, gc, 0x5912);
+    XSetForeground(d, gc, 0x582090);
     XFillRectangles(d, base, gc, rects, count);
     XFreeGC(d, gc);
-    paint(0, 0, W, H, 0x21a9);
+    paint(0, 0, W, H, 0x20344a);
     for (int i = 0; i < nstrips; ++i) {
         int y = strips[i].y + 15;
         for (int j = 0; j < count; ++j) {
@@ -186,7 +184,7 @@ static void fills(Display *d, Window base)
                 continue;
             for (int x = strips[i].x + 9; x < strips[i].x + 9 + strips[i].width; ++x)
                 if (x >= r.x && x < r.x + r.width)
-                    want[y][x] = 0x5912;
+                    want[y][x] = 0x582090;
         }
     }
     readback(d, "fills");
@@ -209,13 +207,13 @@ int main(int argc, char **argv)
         return 2;
     }
     int s = DefaultScreen(d);
-    if (DefaultDepth(d, s) != 16 ||
+    if (DefaultDepth(d, s) != 24 ||
         DisplayWidth(d, s) < X0 + W || DisplayHeight(d, s) < Y0 + H) {
-        fputs("Need a 16-bit X display with Shape\n", stderr);
+        fputs("Need a 24-bit X display with Shape\n", stderr);
         return 2;
     }
     make_shape();
-    Window base = make_window(d, 0, 0, W, H, 0x21a9, 0);
+    Window base = make_window(d, 0, 0, W, H, 0x20344a, 0);
     for (int backed = 0; backed < 2; ++backed) {
         moves(d, 0, 0, backed);
         moves(d, 1, 0, backed);

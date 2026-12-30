@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-/* Check Xft's A8 mask assembly and solid OVER A8 mask onto RGB/BGR565,
+/* Check Xft's A8 mask assembly and solid OVER A8 mask onto 32-bit pixels,
  * including clipping, padding, partial opacity, repeated and changing pixels. */
 #define _POSIX_C_SOURCE 200809L
 #include <pixman.h>
@@ -11,7 +11,7 @@
 #include <time.h>
 
 enum { W = 264, H = 20, N = W * H };
-static uint16_t pixels[N] __attribute__((aligned(4))), want[N];
+static uint32_t pixels[N] __attribute__((aligned(4))), want[N];
 static uint8_t mask[N] __attribute__((aligned(4)));
 static uint32_t state = 42;
 
@@ -28,15 +28,18 @@ static unsigned mul(unsigned x, unsigned y)
     return (x * y + 127) / 255;
 }
 
-static uint16_t reference(uint16_t dst, unsigned m, unsigned r, unsigned g,
+/* The order of the channels is alpha, r, g and b from the high byte. */
+static uint32_t reference(uint32_t dst, unsigned m, unsigned r, unsigned g,
                           unsigned b, unsigned a)
 {
-    unsigned dr = dst >> 11, dg = (dst >> 5) & 63, db = dst & 31;
+    const unsigned src[] = { b, g, r, a };
     unsigned inv = 255 - mul(a, m);
-    dr = mul(r, m) + mul(dr * 8 + (dr >> 2), inv);
-    dg = mul(g, m) + mul(dg * 4 + (dg >> 4), inv);
-    db = mul(b, m) + mul(db * 8 + (db >> 2), inv);
-    return (dr >> 3 << 11) | (dg >> 2 << 5) | (db >> 3);
+    uint32_t out = 0;
+    for (int i = 0; i < 4; ++i) {
+        unsigned sum = mul(src[i], m) + mul((dst >> (8 * i)) & 255, inv);
+        out |= (sum > 255 ? 255 : sum) << (8 * i);
+    }
+    return out;
 }
 
 static pixman_image_t *solid(unsigned r, unsigned g, unsigned b, unsigned a)
@@ -77,7 +80,7 @@ static int check(pixman_image_t *dst, pixman_image_t *m, int bgr)
                     want[i] = reference(want[i], coverage, bgr ? b : r, g, bgr ? r : b, a);
                 }
                 if (pixels[i] != want[i]) {
-                    fprintf(stderr, "bgr=%d run=%u pass=%d (%d,%d) got %04x expected %04x\n",
+                    fprintf(stderr, "bgr=%d run=%u pass=%d (%d,%d) got %08x expected %08x\n",
                             bgr, run, pass, dx, dy, pixels[i], want[i]);
                     return 1;
                 }
@@ -95,33 +98,33 @@ static int stems(int bgr, int flip_mask, int flip_dst)
 {
     enum { STRIDE = 20, ROWS = 4, SIZE = STRIDE * ROWS };
     uint8_t coverage[SIZE] __attribute__((aligned(4)));
-    uint16_t dst[SIZE] __attribute__((aligned(4)));
+    uint32_t dst[SIZE];
     pixman_image_t *src = solid(0xd1, 0x71, 0x1c, 255);
     pixman_image_t *m = pixman_image_create_bits(
         PIXMAN_a8, STRIDE, ROWS, (uint32_t *)(coverage + (flip_mask ? SIZE - STRIDE : 0)),
         flip_mask ? -STRIDE : STRIDE);
     pixman_image_t *d = pixman_image_create_bits(
-        bgr ? PIXMAN_b5g6r5 : PIXMAN_r5g6b5, STRIDE, ROWS,
-        (uint32_t *)(dst + (flip_dst ? SIZE - STRIDE : 0)), flip_dst ? -STRIDE * 2 : STRIDE * 2);
+        bgr ? PIXMAN_a8b8g8r8 : PIXMAN_a8r8g8b8, STRIDE, ROWS,
+        (uint32_t *)(dst + (flip_dst ? SIZE - STRIDE : 0)), flip_dst ? -STRIDE * 4 : STRIDE * 4);
     for (int i = 0; i < SIZE; ++i)
         coverage[i] = i * 13;
     for (int mx = 0; mx < 4; ++mx) {
         for (int dx = 0; dx < 2; ++dx) {
             for (int w = 1; w <= STRIDE - 3; ++w) {
                 for (int i = 0; i < SIZE; ++i)
-                    dst[i] = i * 731;
+                    dst[i] = i * 0x01030731;
                 pixman_image_composite32(PIXMAN_OP_OVER, src, m, d, 0, 0,
                                          mx, 0, dx, 0, w, ROWS);
                 for (int i = 0; i < SIZE; ++i) {
                     int x = i % STRIDE;
                     int row = flip_mask == flip_dst ? i / STRIDE : ROWS - 1 - i / STRIDE;
-                    uint16_t expected = i * 731;
+                    uint32_t expected = i * 0x01030731;
                     if (x >= dx && x < dx + w)
                         expected = reference(expected, coverage[row * STRIDE + x - dx + mx],
                                              bgr ? 0x1c : 0xd1, 0x71, bgr ? 0xd1 : 0x1c, 255);
                     if (dst[i] != expected) {
                         fprintf(stderr, "stem bgr=%d flip=%d,%d mx=%d dx=%d w=%d at %d "
-                                "got %04x expected %04x\n", bgr, flip_mask, flip_dst, mx, dx,
+                                "got %08x expected %08x\n", bgr, flip_mask, flip_dst, mx, dx,
                                 w, i, dst[i], expected);
                         return 1;
                     }
@@ -146,11 +149,11 @@ static void bench(pixman_image_t *dst, pixman_image_t *m, int varying)
 {
     enum { RUNS = 180 };
     pixman_image_t *src = solid(0x23, 0x56, 0x78, 255);
-    uint16_t canvas[N] __attribute__((aligned(4)));
+    uint32_t canvas[N] __attribute__((aligned(4)));
     for (int i = 0; i < N; ++i) {
         unsigned n = random_word();
         mask[i] = n % 10 < 6 ? 0 : n % 10 == 6 ? 255 : n >> 24;
-        canvas[i] = varying ? n : 0xfff7;
+        canvas[i] = varying ? n : 0xfffffff7;
     }
     int64_t start = ns();
     for (int i = 0; i < RUNS; ++i) {
@@ -247,9 +250,9 @@ static int glyphs(void)
         int flags = test < 10 ? 0 : test - 10;
         int bgr = flags & 1, flip = flags & 2, split = flags & 4;
         unsigned alpha = flags & 8 ? 175 : 255;
-        pixman_image_t *d = pixman_image_create_bits(bgr ? PIXMAN_b5g6r5 : PIXMAN_r5g6b5,
-                              W, H, (uint32_t *)(pixels + (flip ? (H - 1) * W : 0)),
-                              flip ? -W * 2 : W * 2);
+        pixman_image_t *d = pixman_image_create_bits(bgr ? PIXMAN_a8b8g8r8 : PIXMAN_a8r8g8b8,
+                              W, H, pixels + (flip ? (H - 1) * W : 0),
+                              flip ? -W * 4 : W * 4);
         pixman_image_t *ink = solid(13, 103, 70, alpha);
         pixman_region32_t region;
         pixman_region32_init_rect(&region, 5, 2, split ? 63 : W - 14, H - 4);
@@ -288,10 +291,10 @@ static int glyphs(void)
         pixman_composite_glyphs(PIXMAN_OP_OVER, ink, d, PIXMAN_a8, 0, 0,
                                 mx, my, dx, dy, w, h, cache, COUNT, run);
         for (int i = 0; i < N; ++i) {
-            uint16_t value = reference(want[i], mask[i], bgr ? 70 : 13, 103,
+            uint32_t value = reference(want[i], mask[i], bgr ? 70 : 13, 103,
                                         bgr ? 13 : 70, alpha);
             if (pixels[i] != value) {
-                fprintf(stderr, "glyph run %d at %d got %04x expected %04x\n",
+                fprintf(stderr, "glyph run %d at %d got %08x expected %08x\n",
                         test, i, pixels[i], value);
                 return 1;
             }
@@ -324,7 +327,7 @@ static int kerned(void)
     pixman_glyph_t run[COUNT];
     pixman_glyph_cache_t *cache = pixman_glyph_cache_create();
     pixman_image_t *ink = solid(205, 98, 7, 255);
-    pixman_image_t *d = pixman_image_create_bits(PIXMAN_r5g6b5, W, H, (uint32_t *)pixels, W * 2);
+    pixman_image_t *d = pixman_image_create_bits(PIXMAN_a8r8g8b8, W, H, pixels, W * 4);
     pixman_image_t *a = pixman_image_create_bits(PIXMAN_a8, GW, GH, (uint32_t *)bitmap, GW);
     if (!cache || !ink || !d || !a) return 1;
     pixman_glyph_cache_freeze(cache);
@@ -363,9 +366,9 @@ static int kerned(void)
         pixman_composite_glyphs(PIXMAN_OP_OVER, ink, d, PIXMAN_a8, 0, 0,
                                 5, 3, 5, 3, 180, GH + 2, cache, COUNT, run);
         for (int i = 0; i < N; ++i) {
-            uint16_t value = reference(want[i], mask[i], 205, 98, 7, 255);
+            uint32_t value = reference(want[i], mask[i], 205, 98, 7, 255);
             if (pixels[i] != value) {
-                fprintf(stderr, "kerned run %d at %d got %04x expected %04x\n",
+                fprintf(stderr, "kerned run %d at %d got %08x expected %08x\n",
                         test, i, pixels[i], value);
                 return 1;
             }
@@ -445,7 +448,7 @@ static int fills(int runs)
 }
 
 /* A descriptor may cross threads, including outliving the thread that
- * allocated it. Client callbacks and pixel storage still belong to each
+ * allocated it. Client callbacks and pixel storage stay with each
  * individual image even when a later draw reuses its descriptor. */
 static void destroyed(pixman_image_t *image, void *data)
 {
@@ -488,108 +491,48 @@ static int lifetimes(void)
     return 0;
 }
 
-/* X Composite copies redirected 32-bit windows to a 16-bit screen.
- * Exercise the SRC fast path and the masked iterator, both word
- * alignments, both stride directions, clipped edges and row padding. */
-static uint16_t pack(uint32_t pixel, unsigned a)
-{
-    unsigned hi = mul((pixel >> 16) & 255, a);
-    unsigned mid = mul((pixel >> 8) & 255, a);
-    unsigned lo = mul(pixel & 255, a);
-    return (hi >> 3 << 11) | (mid >> 2 << 5) | (lo >> 3);
-}
-
+/* Composite translucent windows with an alpha channel at every small
+ * offset, with both stride directions and untouched outer pixels. */
 static int windows(void)
 {
-    enum { STRIDE = 80, ROWS = 5, SIZE = STRIDE * ROWS };
-    static uint32_t src[SIZE] __attribute__((aligned(16)));
-    uint8_t alpha[SIZE] __attribute__((aligned(4)));
-    static uint16_t dst[SIZE] __attribute__((aligned(16)));
-    static const pixman_format_code_t fmt[] = {
-        PIXMAN_a8r8g8b8, PIXMAN_x8r8g8b8, PIXMAN_a8b8g8r8, PIXMAN_x8b8g8r8
-    };
-    for (int i = 0; i < SIZE; ++i) {
-        src[i] = random_word();
-        alpha[i] = random_word();
-    }
-    pixman_image_t *m = pixman_image_create_bits(PIXMAN_a8, STRIDE, ROWS,
-                                                  (uint32_t *)alpha, STRIDE);
-    if (!m) return 1;
-    for (int c = 0; c < 16; ++c) {
-        int s = c & 1 ? -STRIDE : STRIDE;
-        int d = c & 2 ? -STRIDE : STRIDE;
-        uint32_t *in = src + (s > 0 ? 0 : SIZE - STRIDE);
-        uint16_t *out = dst + (d > 0 ? 0 : SIZE - STRIDE);
-        pixman_image_t *from = pixman_image_create_bits(fmt[c >> 2], STRIDE - 1,
-                                                        ROWS, in, 4 * s);
-        pixman_image_t *to = pixman_image_create_bits(c & 8 ? PIXMAN_b5g6r5 : PIXMAN_r5g6b5,
-                                                      STRIDE - 1, ROWS, (uint32_t *)out, 2 * d);
+    enum { STRIDE = 24, ROWS = 5, SIZE = STRIDE * ROWS };
+    static uint32_t src[SIZE], dst[SIZE], ref[SIZE];
+    for (int flip = 0; flip < 2; ++flip) {
+        int first = flip ? SIZE - STRIDE : 0, step = flip ? -STRIDE : STRIDE;
+        pixman_image_t *from = pixman_image_create_bits(PIXMAN_a8r8g8b8, STRIDE, ROWS,
+                                                        src, 4 * STRIDE);
+        pixman_image_t *to = pixman_image_create_bits(PIXMAN_a8r8g8b8, STRIDE, ROWS,
+                                                      dst + first, 4 * step);
         if (!from || !to) return 1;
-        for (int w = 1; w <= STRIDE + 1; w++) {
-            /* Every source and destination offset within a 16-byte
-             * line, with clipped edges and both stride directions. */
-            int sx = w + (c & 3) < STRIDE ? c & 3 : 0;
-            int x0 = w % 8;
-            int masked = w % 5 == 0;
-            memset(dst, 0xa5, sizeof(dst));
-            pixman_image_composite32(PIXMAN_OP_SRC, from, masked ? m : NULL, to, sx, 0,
-                                     0, 0, x0, 1, w, ROWS - 2);
-            for (int y = 0; y < ROWS; y++) {
-                for (int x = 0; x < STRIDE; x++) {
-                    uint16_t want = 0xa5a5;
-                    if (y && y < ROWS - 1 && x >= x0 && x < x0 + w && x < STRIDE - 1) {
-                        unsigned a = masked ? alpha[(y - 1) * STRIDE + x - x0] : 255;
-                        want = pack(in[(y - 1) * s + sx + x - x0], a);
-                    }
-                    if (out[y * d + x] != want) {
-                        fprintf(stderr, "SRC case %d w=%d at %d,%d got %04x expected %04x\n",
-                                c, w, x, y, out[y * d + x], want);
-                        return 1;
-                    }
-                }
+        for (int w = 1; w <= STRIDE - 3; ++w) {
+            int sx = w & 3, dx = (w >> 2) & 3;
+            for (int i = 0; i < SIZE; ++i) {
+                unsigned a = i % 4 == 0 ? 0 : i % 4 == 1 ? 255 : random_word() % 256;
+                uint32_t c = a << 24;
+                for (int k = 0; k < 24; k += 8)
+                    c |= random_word() % (a + 1) << k;
+                src[i] = c;
+                dst[i] = ref[i] = random_word();
             }
+            pixman_image_composite32(PIXMAN_OP_OVER, from, NULL, to, sx, 0, 0, 0,
+                                     dx, 1, w, ROWS - 2);
+            for (int y = 0; y < ROWS - 2; ++y)
+                for (int x = 0; x < w; ++x) {
+                    uint32_t c = src[y * STRIDE + sx + x];
+                    uint32_t *p = &ref[first + (y + 1) * step + dx + x];
+                    *p = reference(*p, 255, (c >> 16) & 255, (c >> 8) & 255, c & 255, c >> 24);
+                }
+            for (int i = 0; i < SIZE; ++i)
+                if (dst[i] != ref[i]) {
+                    fprintf(stderr, "OVER flip=%d w=%d at %d got %08x expected %08x\n",
+                            flip, w, i, dst[i], ref[i]);
+                    return 1;
+                }
         }
         pixman_image_unref(from);
         pixman_image_unref(to);
     }
-    pixman_image_unref(m);
-    puts("Checked clipped RGB and BGR window copies and masked SRC");
-    return 0;
-}
-
-static int window_bench(void)
-{
-    enum { SIDE = 400, SIZE = SIDE * SIDE, RUNS = 6 };
-    /* Keep the timed rectangle on the aligned path on every libc. */
-    void *source, *target;
-    if (posix_memalign(&source, 16, SIZE * sizeof(uint32_t))) return 1;
-    if (posix_memalign(&target, 16, SIZE * sizeof(uint16_t))) {
-        free(source);
-        return 1;
-    }
-    uint32_t *src = source;
-    uint16_t *dst = target;
-    for (int i = 0; i < SIZE; i++)
-        src[i] = random_word();
-    pixman_image_t *from = pixman_image_create_bits(PIXMAN_x8r8g8b8, SIDE, SIDE, src, SIDE * 4);
-    pixman_image_t *to = pixman_image_create_bits(PIXMAN_r5g6b5, SIDE, SIDE, (uint32_t *)dst, SIDE * 2);
-    if (!from || !to) return 1;
-    pixman_image_composite32(PIXMAN_OP_SRC, from, NULL, to, 0, 0, 0, 0, 0, 0, SIDE, SIDE);
-    int64_t start = ns();
-    for (int i = 0; i < RUNS; ++i)
-        pixman_image_composite32(PIXMAN_OP_SRC, from, NULL, to, 0, 0, 0, 0, 0, 0, SIDE, SIDE);
-    int64_t elapsed = ns() - start;
-    for (int i = 0; i < SIZE; i++) {
-        if (dst[i] != pack(src[i], 255)) {
-            fprintf(stderr, "SRC pixel %d got %04x expected %04x\n", i, dst[i], pack(src[i], 255));
-            return 1;
-        }
-    }
-    printf("SRC 400x400 XRGB8888 to RGB565 %lld us\n", (long long)(elapsed / RUNS / 1000));
-    pixman_image_unref(from);
-    pixman_image_unref(to);
-    free(src);
-    free(dst);
+    puts("Checked translucent windows");
     return 0;
 }
 
@@ -661,15 +604,15 @@ int main(int argc, char **argv)
     if (argc == 2 && !strcmp(argv[1], "--fills"))
         return fills(6);
     if (argc == 2 && !strcmp(argv[1], "--windows"))
-        return windows() || window_bench();
+        return windows();
     if (argc != 1) {
         fprintf(stderr, "usage: %s [--glyphs|--kerned|--fills|--windows|--edges]\n", argv[0]);
         return 2;
     }
     pixman_image_t *m = pixman_image_create_bits(PIXMAN_a8, W, H, (uint32_t *)mask, W);
     for (int bgr = 1; bgr >= 0; --bgr) {
-        pixman_image_t *dst = pixman_image_create_bits(bgr ? PIXMAN_b5g6r5 : PIXMAN_r5g6b5,
-                                                      W, H, (uint32_t *)pixels, 2 * W);
+        pixman_image_t *dst = pixman_image_create_bits(bgr ? PIXMAN_a8b8g8r8 : PIXMAN_a8r8g8b8,
+                                                      W, H, pixels, 4 * W);
         if (check(dst, m, bgr)) return 1;
         if (!bgr) {
             printf("Checked %u pixels\n", 120 * N * 3 * 2);
@@ -685,5 +628,5 @@ int main(int argc, char **argv)
                 if (stems(bgr, mflip, dflip)) return 1;
     puts("Checked narrow glyphs in both formats and all four stride directions");
     return masks() || glyphs() || kerned() || fills(48) || lifetimes() ||
-           windows() || window_bench() || edges();
+           windows() || edges();
 }

@@ -1,9 +1,9 @@
 Subject: [PATCH] Use the screen's root depth for fbsetroot pixmaps
 
 FbRootWindow selects the deepest TrueColor visual, which can be
-32-bit ARGB with Composite enabled. Mapping 32 to 24 breaks the
-16-bit KV260 desktop. The gradient and the root GC are both 16-bit,
-so XCopyArea fails with BadMatch and leaves Xorg's startup weave.
+32-bit ARGB with Composite enabled. Mapping 32 to 24 is only correct
+for a root window of depth 24. At any other depth XCopyArea fails with
+BadMatch and leaves the startup weave of Xorg.
 
 Use DefaultDepth for the background and its tiles. This matches the
 root window and ImageControl regardless of the available visuals.

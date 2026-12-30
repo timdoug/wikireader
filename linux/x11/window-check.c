@@ -219,19 +219,19 @@ static int background(Display *dpy)
     if (data) XFree(data);
     if (!map || !XGetGeometry(dpy, map, &parent, &x, &y, &width, &height, &border, &depth) ||
         width != (unsigned)DisplayWidth(dpy, DefaultScreen(dpy)) ||
-        height != (unsigned)DisplayHeight(dpy, DefaultScreen(dpy)) || depth != 16)
+        height != (unsigned)DisplayHeight(dpy, DefaultScreen(dpy)) || depth != 24)
         return 0;
     XImage *image = XGetImage(dpy, map, 0, 0, width, height, AllPlanes, ZPixmap);
     if (!image) return 0;
-    if (image->bits_per_pixel != 16 || image->byte_order != LSBFirst) {
+    if (image->bits_per_pixel != 32 || image->byte_order != LSBFirst) {
         XDestroyImage(image);
         return 0;
     }
     uint32_t hash = 2166136261u;
     for (unsigned row = 0; row < height; ++row) {
         const unsigned char *p = (const unsigned char *)image->data + row * image->bytes_per_line;
-        for (unsigned col = 0; col < width; ++col, p += 2)
-            hash = (hash ^ (p[0] | (p[1] << 8))) * 16777619u;
+        for (unsigned col = 0; col < width; ++col, p += 4)
+            hash = (hash ^ (p[0] | p[1] << 8 | p[2] << 16)) * 16777619u;
     }
     XDestroyImage(image);
     printf("X11 BACKGROUND %ux%u depth %u pixels=%08x\n", width, height, depth, hash);

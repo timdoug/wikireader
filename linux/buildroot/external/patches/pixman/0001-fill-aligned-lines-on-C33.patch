@@ -1,22 +1,21 @@
-Subject: [PATCH] fast-path: Fill contiguous rows together on C33
+Subject: [PATCH] fast-path: Fill 32-bit pixels by lines on C33
 
-When a rectangle spans the whole stride, pay for alignment once.
-Keep the pixel count in signed range and leave padded or reversed
-rows separate.
+The C33 MMU core fills an aligned 16-byte line with one instruction.
+Store the leading pixels singly, write the complete lines in blocks
+of 256 bytes, and leave at most three pixels for the scalar tail.
 
-Process long aligned spans in 256-byte blocks. Use fill.w for
-complete lines even at the end of short rows, leaving only partial
-lines for the scalar tail.
+When a rectangle spans the whole stride, join the rows and pay for
+the alignment once. Keep the pixel count in signed range and leave
+padded or reversed rows separate.
 
 diff --git a/pixman/pixman-fast-path.c b/pixman/pixman-fast-path.c
 --- a/pixman/pixman-fast-path.c
 +++ b/pixman/pixman-fast-path.c
-@@ -2512,8 +2512,31 @@
+@@ -2075,6 +2075,64 @@ pixman_fill8 (uint32_t *bits,
+     }
  }
  
- #ifdef __c33mmu__
--/* Peel to a 16-byte boundary, then fill four cache lines at a time.
-- * The caller handles the trailing pixels. */
++#ifdef __c33mmu__
 +/* Contiguous rows can share the peel and tail. Bound both dimensions
 + * before multiplying them into the signed count. */
 +static force_inline void
@@ -42,33 +41,24 @@ diff --git a/pixman/pixman-fast-path.c b/pixman/pixman-fast-path.c
 +
 +/* Peel to a 16-byte boundary and amortize the loop branch over 256
 + * bytes on long spans. Leave at most three words for the caller. */
- static force_inline uint32_t *
- fill_lines (uint32_t *dst, uint32_t v, int *count)
- {
-@@ -2521,19 +2544,24 @@
- 
-     while ((uintptr_t)dst & 15)
-     {
--	*dst++ = v;
--	n--;
++static force_inline uint32_t *
++fill_lines (uint32_t *dst, uint32_t v, int *count)
++{
++    int n = *count;
++
++    while ((uintptr_t)dst & 15)
++    {
 +        *dst++ = v;
 +        n--;
-     }
- 
++    }
++
 +    while (n >= 64)
 +    {
 +        dst = fill_group (dst, v, 16);
 +        n -= 64;
 +    }
-     while (n >= 16)
-     {
--	register uint32_t *p __asm__ ("r6") = dst;
--	register uint32_t color __asm__ ("r7") = v;
--	/* fill.w [%r6]+,%r7 */
--	__asm__ volatile (".short 0xbf67, 0xbf67, 0xbf67, 0xbf67"
--	                  : "+&r" (p) : "r" (color) : "memory");
--	dst = p;
--	n -= 16;
++    while (n >= 16)
++    {
 +        dst = fill_group (dst, v, 4);
 +        n -= 16;
 +    }
@@ -76,24 +66,41 @@ diff --git a/pixman/pixman-fast-path.c b/pixman/pixman-fast-path.c
 +    {
 +        dst = fill_group (dst, v, 1);
 +        n -= 4;
-     }
- 
-     *count = n;
-@@ -2558,6 +2586,8 @@
++    }
++
++    *count = n;
++    return dst;
++}
++#endif
++
+ static void
+ pixman_fill16 (uint32_t *bits,
+                int       stride,
+@@ -2111,13 +2169,25 @@ pixman_fill32 (uint32_t *bits,
+                uint32_t  filler)
+ {
      int i;
- #ifdef __c33mmu__
-     pixman_bool_t bulk = width >= 64;
-+    if (bulk)
-+        join_fill_rows (short_stride, &width, &height);
- #endif
- 
-     dst = dst + y * short_stride + x;
-@@ -2606,6 +2636,8 @@
-     int i;
- #ifdef __c33mmu__
-     pixman_bool_t bulk = width >= 32;
++#ifdef __c33mmu__
++    pixman_bool_t bulk = width >= 32;
 +    if (bulk)
 +        join_fill_rows (stride, &width, &height);
- #endif
++#endif
  
      bits = bits + y * stride + x;
+ 
+     while (height--)
+     {
+-	for (i = 0; i < width; ++i)
+-	    bits[i] = filler;
++	int n = width;
++	uint32_t *p = bits;
++
++#ifdef __c33mmu__
++	if (bulk)
++	    p = fill_lines (p, filler, &n);
++#endif
++	for (i = 0; i < n; i++)
++	    p[i] = filler;
+ 
+ 	bits += stride;
+     }
