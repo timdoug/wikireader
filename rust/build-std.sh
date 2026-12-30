@@ -41,6 +41,8 @@ llvm|llvm-mmu)
 	[ "$WR_RUST_BACKEND" = llvm ] || TARGET=c33mmu-unknown-linux-musl
 	TC=$(rustc "+${TOOLCHAIN}" --print sysroot)
 	. "${HERE}/llvm-linux-env.sh"
+	# The prebuilt libraries of Rust hold bitcode too, which -Clto reads.
+	LLVM_RUSTFLAGS="$LLVM_RUSTFLAGS -Cembed-bitcode=yes"
 	# Use the same per-crate panic strategy as Rust's prebuilt sysroot.
 	set -- -Zbuild-std-features=backtrace,panic-unwind,system-llvm-libunwind \
 		-Zprofile-rustflags --config 'profile.release.package.panic_abort.rustflags=["-Cpanic=abort"]'
