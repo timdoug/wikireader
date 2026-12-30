@@ -103,7 +103,7 @@ config SMP
 	help
 	  Run one kernel on up to four coherent C33 CPUs. The KV260 SMP
 	  registers provide the core count, secondary entry points, local
-	  timers and IPIs. A single-core machine boots with just CPU0.
+	  timers and IPIs.
 
 config HIGHMEM
 	bool "High memory support"
