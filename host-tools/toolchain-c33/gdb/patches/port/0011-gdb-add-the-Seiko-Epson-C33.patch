@@ -68,10 +68,10 @@ index 7313b31..b0300f8 100644
  	gdb_target_obs="bpf-tdep.o"
  	;;
  
-+c33-*-linux*)
-+	# Target: Epson S1C33, no-MMU FDPIC GNU/Linux
++c33-*-linux* | c33mmu-*-linux*)
++	# Target: Epson S1C33 GNU/Linux, FDPIC without an MMU and ELF with one
 +	gdb_target_obs="c33-tdep.o arch/c33.o c33-linux-tdep.o linux-tdep.o \
-+			solib-c33.o"
++			solib-c33.o solib-svr4.o solib-svr4-linux.o"
 +	;;
 +
 +c33-*-*)

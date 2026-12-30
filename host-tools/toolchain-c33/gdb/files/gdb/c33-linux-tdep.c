@@ -29,6 +29,8 @@
 #include "tramp-frame.h"
 #include "c33-tdep.h"
 #include "solib-c33.h"
+#include "solib-svr4.h"
+#include "solib-svr4-linux.h"
 
 /* The kernel's struct pt_regs, which is NT_PRSTATUS's pr_reg, and after
    it the two load map addresses of struct elf_prstatus_fdpic, which BFD
@@ -157,15 +159,21 @@ c33_linux_init_abi (struct gdbarch_info info, struct gdbarch *gdbarch)
     (gdbarch, c33_linux_iterate_over_regset_sections);
   set_gdbarch_core_read_description (gdbarch,
 				     c33_linux_core_read_description);
-  set_gdbarch_make_solib_ops (gdbarch, make_c33_solib_ops);
+  if (info.abfd != nullptr
+      && (elf_elfheader (info.abfd)->e_flags & EF_C33_FDPIC) != 0)
+    set_gdbarch_make_solib_ops (gdbarch, make_c33_solib_ops);
+  else
+    set_solib_svr4_ops (gdbarch, make_linux_ilp32_svr4_solib_ops);
 }
 
-/* Every program for no-MMU Linux here is FDPIC, and nothing else is.  */
+/* A program is for Linux if it is FDPIC, which is the format without an
+   MMU, or dynamically linked, which is the format with one.  */
 
 static enum gdb_osabi
 c33_linux_elf_osabi_sniffer (bfd *abfd)
 {
-  if ((elf_elfheader (abfd)->e_flags & EF_C33_FDPIC) != 0)
+  if ((elf_elfheader (abfd)->e_flags & EF_C33_FDPIC) != 0
+      || (abfd->flags & DYNAMIC) != 0)
     return GDB_OSABI_LINUX;
   return GDB_OSABI_UNKNOWN;
 }

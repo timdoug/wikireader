@@ -45,6 +45,10 @@ PATCHES="${HERE}/patches"
 for p in "${BINUTILS}"/patches/port/000[123]-*.patch; do
 	PATCHES="${PATCHES}:${p}"
 done
+# The part of the MMU target that is in BFD.
+awk '/^diff /{on = / b\/bfd\//} on' \
+	"${BINUTILS}"/patches/port/0009-*.patch > "${WORK}/gdb-bfd-c33mmu.patch"
+PATCHES="${PATCHES}:${WORK}/gdb-bfd-c33mmu.patch"
 "${TOOLS}/prepare-source.sh" "${SRC}" "${WORK}/${TARBALL}" "${OVERLAYS}" \
 	"${PATCHES}"
 
