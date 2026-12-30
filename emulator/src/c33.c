@@ -1000,6 +1000,10 @@ static bool vector_insn(struct c33 *c, uint16_t insn)
 		head = size;
 		if (!mmu_access(c, va, store ? ACC_STORE : ACC_LOAD, pa))
 			return true;
+		if (c->no_ram_banks >> (pa[0] >> 28) & 1) {
+			unit_raise(c, VECTOR_ADDRESS_MISALIGNED, c->cur_pc);
+			return true;
+		}
 	}
 	step = (va & 1) ? 1 : (va & 2) ? 2 : 4;
 	c->mmu_bypass = true;

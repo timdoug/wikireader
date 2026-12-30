@@ -838,8 +838,8 @@ afterward. The syntax is `[%rb]+imm`, and `imm` can be negative. With
 The address can have any alignment, under the rules of section 8.2: an
 access inside a 16-byte line is one access, an access across two lines
 reads or writes both, and both pages are translated and checked before a
-register or a byte of memory changes. Outside RAM an address that isn't a
-multiple of the size raises vector 6. Software can't assume that an
+register or a byte of memory changes. A vector access outside RAM raises
+vector 6 at any address. Software can't assume that an
 access of 8 or 16 bytes is atomic.
 
 #### Three-register operations (group 0)
