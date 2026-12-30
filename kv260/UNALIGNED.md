@@ -85,14 +85,14 @@ toolchains and the LLVM sysroot are used in the later steps
 
 This decides the design, so do it before the emulators and compilers.
 
-1. Route the current tree for four cores at 160 MHz as a baseline. The last
-   160 MHz image (`quad-160-atomic64`) has 0.085 ns of setup slack and predates
-   the NaN change (`501d0bcb`).
-2. Add the in-line case: the relaxed check, the rotate in the store path and
-   the line-crossing detection. Route that.
-3. Compare setup slack, LUTs and the worst paths. Vivado takes about 50
-   minutes a run and has room for one at a time (`kv260/README.md`, "Build
-   and timing").
+1. Add the in-line case: the relaxed check, the rotate in the store path and
+   the line-crossing detection.
+2. Route it for four cores at 160 MHz, in one Vivado run of about 50 minutes
+   (`kv260/README.md`, "Build and timing"). The last 160 MHz image
+   (`quad-160-atomic64`) has 0.085 ns of setup slack.
+3. If it fails, read the worst paths in `timing.rpt`. Route the tree without
+   the change only if they don't show the cause: the NaN change (`501d0bcb`)
+   is also newer than that image.
 
 Continue when 160 MHz is met without a loss on aligned accesses.
 
