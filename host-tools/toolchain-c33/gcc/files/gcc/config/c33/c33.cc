@@ -157,6 +157,19 @@ c33_pass_by_reference (cumulative_args_t, const function_arg_info &arg)
   return arg.mode == TFmode || arg.mode == TCmode;
 }
 
+/* Whether an argument or result of MODE and TYPE is an aggregate in memory.
+   One with less than the alignment of a scalar mode of the same size is in
+   memory for every core.  With STRICT_ALIGNMENT such a type has BLKmode,
+   without it the scalar mode.  */
+
+static bool
+c33_memory_aggregate_p (machine_mode mode, const_tree type)
+{
+  return mode == BLKmode
+	 || (type && AGGREGATE_TYPE_P (type)
+	     && TYPE_ALIGN (type) < GET_MODE_ALIGNMENT (mode));
+}
+
 /* Return an RTX to represent where argument ARG will be passed to a function.
    If the result is NULL_RTX, the argument will be pushed.  */
 
@@ -174,7 +187,7 @@ c33_function_arg (cumulative_args_t cum_v, const function_arg_info &arg)
      consumes no argument register -- scalars and aggregates are independent
      streams, so h1(u32 a, struct S12 s, u32 b) puts b in %r7, not %r8.
      Return before touching nbytes; see c33_function_arg_advance.  */
-  if (arg.mode == BLKmode)
+  if (c33_memory_aggregate_p (arg.mode, arg.type))
     return NULL_RTX;
 
   size = GET_MODE_SIZE (arg.mode);
@@ -267,7 +280,7 @@ c33_function_arg_advance (cumulative_args_t cum_v,
 
   /* These two mirror the early returns in c33_function_arg: an argument that
      went on the stack there consumes no register slot here.  */
-  if (arg.mode == BLKmode)
+  if (c33_memory_aggregate_p (arg.mode, arg.type))
     return;
 
   if (arg.mode == DFmode && cum->nbytes >= 3 * UNITS_PER_WORD)
@@ -870,15 +883,22 @@ c33_check_sep_data (rtx x, rtx operand)
 
 /* Each C33 indirect load or store can also advance its base register
    by the size of the access.  Select uniform pieces that respect both
-   alignments.  Keep mixed widths and the smallest transfers on GCC's
+   alignments, or words on the extended core.  Keep mixed widths and the smallest transfers on GCC's
    normal by-pieces path.  */
 static unsigned int
 c33_copy_step (unsigned HOST_WIDE_INT size, unsigned int align)
 {
-  unsigned int step = align >= 4 ? 4 : align >= 2 ? 2 : 1;
+  unsigned int step = !STRICT_ALIGNMENT || align >= 4 ? 4 : align >= 2 ? 2 : 1;
   if (size % step != 0 || size < 3 * step || size > 8 * step)
     return 0;
   return step;
+}
+
+/* Copy a tail with one more word that overlaps the one before.  */
+static bool
+c33_overlap_op_by_pieces_p (void)
+{
+  return !STRICT_ALIGNMENT;
 }
 
 static bool
@@ -2744,7 +2764,7 @@ static bool
 c33_return_in_memory (const_tree type, const_tree fntype ATTRIBUTE_UNUSED)
 {
   /* Return values > 8 bytes in length in memory.  */
-  return int_size_in_bytes (type) > 8 || TYPE_MODE (type) == BLKmode;
+  return int_size_in_bytes (type) > 8 || c33_memory_aggregate_p (TYPE_MODE (type), type);
 }
 
 /* Worker function for TARGET_FUNCTION_VALUE.  */
@@ -3648,8 +3668,8 @@ c33_legitimate_address_p (machine_mode mode, rtx x, bool strict_p,
      imm6 is scaled by the transfer size (5.5.5); with one or two ext
      prefixes any base gets a 13- or 26-bit unsigned displacement (5.6.2).
      Since the assembler synthesises the ext prefixes for us, accept any
-     constant that fits 26 bits, and require natural alignment so the
-     scaled unextended form stays available.  */
+     constant that fits 26 bits, and require natural alignment where an
+     access does.  */
   if (GET_CODE (x) == PLUS
       && c33_rtx_ok_for_base_p (XEXP (x, 0), strict_p)
       && CONST_INT_P (XEXP (x, 1)))
@@ -3659,9 +3679,9 @@ c33_legitimate_address_p (machine_mode mode, rtx x, bool strict_p,
 
       if (off < 0 || off >= (HOST_WIDE_INT) 1 << 26)
 	return false;
-      if (size == 2 && (off & 1) != 0)
+      if (STRICT_ALIGNMENT && size == 2 && (off & 1) != 0)
 	return false;
-      if (size >= 4 && (off & 3) != 0)
+      if (STRICT_ALIGNMENT && size >= 4 && (off & 3) != 0)
 	return false;
       return true;
     }
@@ -3990,6 +4010,8 @@ c33_expand_divmod_libfunc (rtx libfunc, machine_mode mode, rtx num, rtx den,
 #undef  TARGET_OPTION_OVERRIDE
 #define TARGET_OPTION_OVERRIDE		c33_option_override
 
+#undef TARGET_OVERLAP_OP_BY_PIECES_P
+#define TARGET_OVERLAP_OP_BY_PIECES_P c33_overlap_op_by_pieces_p
 #undef TARGET_USE_BY_PIECES_INFRASTRUCTURE_P
 #define TARGET_USE_BY_PIECES_INFRASTRUCTURE_P c33_use_by_pieces_infrastructure_p
 

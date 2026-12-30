@@ -300,6 +300,8 @@ C33 the libgcc functions are compared with the instructions too.
 the emulator, `tests/compare-sf.c` the comparisons with zero and
 `tests/zcount.c` the bit counts. `tests/atomic64.c` checks 8-byte atomics
 with and without the lock, and the alignment of `_Atomic` types.
+`tests/unaligned.sh COMPILER` checks that an unaligned halfword or word is
+loaded and stored in one instruction.
 
 ```sh
 c33mmu-linux-gnu-gcc -O2 -o b64 host-tools/toolchain-c33/tests/binary64.c

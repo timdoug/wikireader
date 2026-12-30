@@ -3774,9 +3774,9 @@ md_assemble (char * str)
 
                                 iNumber = ex.X_add_number;
 
-                                /* ext preserves the natural-alignment low
-                                   bits as zero for SP halfword/word forms.  */
-                                if (ex.X_op == O_constant
+                                /* With ext the displacement counts bytes. Only the
+                                   extended core has unaligned accesses.  */
+                                if (ex.X_op == O_constant && !g_iMmu
                                     && opcode->specialFlag > 1
                                     && iNumber % opcode->specialFlag != 0) {
                                     errmsg = _("misaligned stack displacement");
@@ -3811,7 +3811,7 @@ md_assemble (char * str)
                                     }
                                     else if (opcode->specialFlag == 2){
                                         /* ld.h */
-                                        if ((unsigned int)iNumber <= 0x7f){
+                                        if ((unsigned int)iNumber <= 0x7f && !(iNumber & 1)){
                                             ex.X_add_number /= 2;
                                              
                                         }else if ((unsigned int)iNumber <= 0x7ffff){
@@ -3834,7 +3834,7 @@ md_assemble (char * str)
                                     }
                                     else if (opcode->specialFlag == 4){
                                         /* ld.w */
-                                        if ((unsigned int)iNumber <= 0xff){
+                                        if ((unsigned int)iNumber <= 0xff && !(iNumber & 3)){
                                             ex.X_add_number /= 4;
                                             
                                         }else if ((unsigned int)iNumber <= 0x7ffff){

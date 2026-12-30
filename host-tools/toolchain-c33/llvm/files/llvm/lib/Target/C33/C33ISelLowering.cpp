@@ -927,6 +927,18 @@ SDValue C33TargetLowering::joinRegisterPartsIntoValue(
   return DAG.getNode(C33ISD::BUILD_F64, DL, MVT::f64, Parts[0], Parts[1]);
 }
 
+// The extended core loads and stores a halfword or word at any address in
+// RAM (kv260/MMU.md 8.2). An f64 is two words.
+bool C33TargetLowering::allowsMisalignedMemoryAccesses(
+    EVT VT, unsigned, Align, MachineMemOperand::Flags, unsigned *Fast) const {
+  if (!Subtarget.hasMMU() || (VT != MVT::i16 && VT != MVT::i32 &&
+                              VT != MVT::f32 && VT != MVT::f64))
+    return false;
+  if (Fast)
+    *Fast = 1;
+  return true;
+}
+
 // Every constant is loaded word by word.
 bool C33TargetLowering::isFPImmLegal(const APFloat &, EVT VT, bool) const {
   return Subtarget.hasMMU() && (VT == MVT::f32 || VT == MVT::f64);

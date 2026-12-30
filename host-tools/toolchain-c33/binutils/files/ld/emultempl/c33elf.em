@@ -43,7 +43,9 @@ static bfd_signed_vma group_size = 1;
 static void
 c33elf_create_output_section_statements (void)
 {
-  if (!elf32_c33_stubs_p (link_info.output_bfd))
+  /* ld -r makes no stubs, and a file without flags cannot be merged.  */
+  if (!elf32_c33_stubs_p (link_info.output_bfd)
+      || bfd_link_relocatable (&link_info))
     return;
 
   stub_file = lang_add_input_file ("linker stubs",

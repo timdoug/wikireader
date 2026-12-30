@@ -186,9 +186,9 @@
 /* No structure field wants to be aligned rounder than this.  */
 #define BIGGEST_FIELD_ALIGNMENT BIGGEST_ALIGNMENT
 
-/* Define this if move instructions will actually fail to work
-   when given unaligned data.  */
-#define STRICT_ALIGNMENT  1
+/* The extended core loads and stores a halfword or word at any address in
+   RAM (kv260/MMU.md 8.2).  Every other core raises an exception.  */
+#define STRICT_ALIGNMENT  (!TARGET_C33_MMU)
 
 /* Word-align arrays of bytes, as SPARC, MIPS and SH do: a word loop over a
    buffer needs no byte prologue, and a byte array a program uses as words
