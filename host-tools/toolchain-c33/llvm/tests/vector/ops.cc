@@ -1,6 +1,6 @@
 // Every kind of vector operation that C33ISelLoweringVector.cpp lowers, on
-// pseudorandom input. vector.py builds this file with and without the vector
-// instructions and compares the results.
+// pseudorandom input. vector.py builds this file for the extended core and for
+// the build machine and compares the results.
 typedef signed char s8;
 typedef unsigned char u8;
 typedef short s16;
@@ -13,7 +13,7 @@ template <class T, int N> struct Vec { typedef T type __attribute__((ext_vector_
 template <class T, int N> using V = typename Vec<T, N>::type;
 
 static u8 in[256] __attribute__((aligned(4)));
-static u8 *out = (u8 *)0x400004;
+static u8 *out;
 static u32 seed = 1;
 
 template <class T> static inline T ld(unsigned at) {
@@ -25,6 +25,7 @@ template <class T> static inline void st(T t) {
   __builtin_memcpy(out, &t, sizeof t);
   out += sizeof t;
 }
+#ifdef FREESTANDING
 extern "C" {
 void *memcpy(void *d, const void *s, unsigned n) {
   for (unsigned i = 0; i < n; i++)
@@ -43,6 +44,7 @@ int __divsi3(int a, int b) {
 float fminf(float a, float b) { return b != b || a < b ? a : b; }
 float fmaxf(float a, float b) { return b != b || a > b ? a : b; }
 }
+#endif
 
 #define NOINLINE __attribute__((noinline))
 
@@ -131,7 +133,7 @@ NOINLINE V<s32, 4> callee(V<s32, 4> a, V<f32, 4> b, u32 *big) {
 NOINLINE void spills(u32 n) {
   typedef V<s32, 4> W;
   u32 big[2000];
-  memset(big, 1, sizeof big);
+  __builtin_memset(big, 1, sizeof big);
   W a = ld<W>(0), b = ld<W>(16), c = ld<W>(32), d = ld<W>(48), s = 0;
   for (u32 i = 0; i < n; i++) {
     s += callee(a ^ b, __builtin_convertvector(c >> 12, V<f32, 4>), big);
@@ -172,7 +174,9 @@ NOINLINE void loops() {
   Fill(6), clip_dist((V<f32, 4> *)(line + 1), 32, c, k), Done();
 }
 
-extern "C" void _start(void) {
+// Writes the results to a buffer of 1 MiB and returns the byte count.
+extern "C" unsigned vectorTest(u8 *results) {
+  out = results;
   for (int round = 0; round < 20; round++) {
     for (u8 &b : in)
       seed = seed * 1103515245 + 12345, b = seed >> 16;
@@ -201,5 +205,8 @@ extern "C" void _start(void) {
     elements<u8, 8>(seed % 40, seed), elements<s16, 4>(seed % 40, seed);
     floats(), products(), spills(5), loops();
   }
-  *(u32 *)0x400000 = out - (u8 *)0x400004;
+  return out - results;
 }
+#ifdef FREESTANDING
+extern "C" void _start(void) { *(u32 *)0x400000 = vectorTest((u8 *)0x400004); }
+#endif

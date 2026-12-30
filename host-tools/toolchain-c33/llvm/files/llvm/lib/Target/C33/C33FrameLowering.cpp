@@ -227,7 +227,7 @@ void C33FrameLowering::determineCalleeSaves(MachineFunction &MF,
 void C33FrameLowering::processFunctionBeforeFrameFinalized(
     MachineFunction &MF, RegScavenger *RS) const {
   MachineFrameInfo &MFI = MF.getFrameInfo();
-  if (!RS || !MF.getSubtarget<C33Subtarget>().hasVector() ||
+  if (!RS || !MF.getSubtarget<C33Subtarget>().hasMMU() ||
       MFI.estimateStackSize(MF) < 1900)
     return;
   for (int I = 0; I != 2; ++I)

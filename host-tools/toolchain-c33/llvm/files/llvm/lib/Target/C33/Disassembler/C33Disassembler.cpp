@@ -222,7 +222,7 @@ DecodeStatus C33Disassembler::getInstruction(MCInst &Instr, uint64_t &Size,
   Size = 2;
   uint16_t Insn = Bytes[0] | (Bytes[1] << 8);
   // A vector instruction: an ext word and a halfword from 0xf000.
-  if (STI.hasFeature(C33::FeatureVector) && Bytes.size() >= 4 &&
+  if (STI.hasFeature(C33::FeatureMMU) && Bytes.size() >= 4 &&
       (Insn & 0xe000) == 0xc000 && (Bytes[3] & 0xf0) == 0xf0) {
     uint32_t Pair = Insn | uint32_t(Bytes[2]) << 16 | uint32_t(Bytes[3]) << 24;
     if (decodeInstruction(DecoderTableC33V32, Instr, Pair, Address, this,

@@ -26,7 +26,6 @@ namespace llvm {
 class C33Subtarget : public C33GenSubtargetInfo {
   bool IsPE = false;
   bool HasMMU = false;
-  bool HasVector = false;
   bool UseLongCalls = false;
 
   C33InstrInfo InstrInfo;
@@ -46,7 +45,6 @@ public:
   bool isPE() const { return IsPE; }
   bool useLongCalls() const { return UseLongCalls; }
   bool hasMMU() const { return HasMMU; }
-  bool hasVector() const { return HasVector; }
   // Linux userland without an MMU: FDPIC, data and addresses through %r15
   // (gcc/ABI.md).
   bool isFDPIC() const {

@@ -11,7 +11,7 @@
 
 #define RAM    0x800000u
 #define RESULT 0x400000u
-#define STACK  0x7f0000u
+#define STACK  0x7efffcu   /* at entry %sp is 4 below a multiple of 16 */
 #define DONE   0x7ff000u
 
 static uint8_t ram[RAM];

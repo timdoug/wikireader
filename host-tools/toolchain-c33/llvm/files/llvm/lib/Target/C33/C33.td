@@ -10,7 +10,7 @@
 // prefixes for wider immediates and one delay slot on branches.  Code is
 // generated for the PE core (S1C33E07) of the WikiReader and for the
 // extended core of kv260/MMU.md, which adds an MMU, load-linked and
-// store-conditional, floating point and other instructions.
+// store-conditional, floating point, vectors and other instructions.
 //
 //===----------------------------------------------------------------------===//
 
@@ -25,11 +25,6 @@ def FeatureMMU : SubtargetFeature<"mmu", "HasMMU", "true",
                                   "The extended core with an MMU", [FeaturePE]>;
 def HasMMU : Predicate<"Subtarget->hasMMU()">,
              AssemblerPredicate<(all_of FeatureMMU), "the extended core">;
-// The vector instructions of kv260/MMU.md 8.12.
-def FeatureVector : SubtargetFeature<"vector", "HasVector", "true",
-                                     "Vector instructions", [FeatureMMU]>;
-def HasVector : Predicate<"Subtarget->hasVector()">,
-                AssemblerPredicate<(all_of FeatureVector), "vector instructions">;
 def NoMMU : Predicate<"!Subtarget->hasMMU()">;
 // A call or jump to another section or file: two ext words, which reach
 // anywhere, or with -long-calls one, which reaches 4 MB (GCC's

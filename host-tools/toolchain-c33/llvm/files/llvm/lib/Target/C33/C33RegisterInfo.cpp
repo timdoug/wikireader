@@ -75,7 +75,7 @@ Register C33RegisterInfo::getFrameRegister(const MachineFunction &MF) const {
 
 bool C33RegisterInfo::requiresRegisterScavenging(
     const MachineFunction &MF) const {
-  return MF.getSubtarget<C33Subtarget>().hasVector();
+  return MF.getSubtarget<C33Subtarget>().hasMMU();
 }
 
 // Does a displacement fit the instruction? Only the vector loads and stores

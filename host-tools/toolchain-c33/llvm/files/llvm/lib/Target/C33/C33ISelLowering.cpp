@@ -51,7 +51,7 @@ C33TargetLowering::C33TargetLowering(const TargetMachine &TM,
     addRegisterClass(MVT::f32, &C33::GPRF32RegClass);
     addRegisterClass(MVT::f64, &C33::DPRRegClass);
   }
-  if (STI.hasVector())
+  if (STI.hasMMU())
     for (MVT VT : {MVT::v16i8, MVT::v8i16, MVT::v4i32, MVT::v4f32})
       addRegisterClass(VT, &C33::VRRegClass);
   computeRegisterProperties(STI.getRegisterInfo());
@@ -172,11 +172,11 @@ C33TargetLowering::C33TargetLowering(const TargetMachine &TM,
     setIndexedStoreAction(ISD::POST_INC, VT, Legal);
   }
 
-  if (STI.hasVector())
+  if (STI.hasMMU())
     setVectorActions();
 }
 
-bool C33TargetLowering::hasVectors() const { return Subtarget.hasVector(); }
+bool C33TargetLowering::hasVectors() const { return Subtarget.hasMMU(); }
 
 //===----------------------------------------------------------------------===//
 // Calling convention
@@ -891,7 +891,7 @@ MVT C33TargetLowering::getRegisterTypeForCallingConv(LLVMContext &Ctx,
                                                      CallingConv::ID CC,
                                                      EVT VT) const {
   // A vector in an argument or a result travels lane by lane.
-  if (Subtarget.hasVector() && VT.isVector())
+  if (Subtarget.hasMMU() && VT.isVector())
     return getRegisterTypeForCallingConv(Ctx, CC, VT.getVectorElementType());
   MVT R = TargetLowering::getRegisterTypeForCallingConv(Ctx, CC, VT);
   return R == MVT::f32 || R == MVT::f64 ? MVT::i32 : R;
@@ -901,7 +901,7 @@ unsigned
 C33TargetLowering::getNumRegistersForCallingConv(LLVMContext &Ctx,
                                                  CallingConv::ID CC,
                                                  EVT VT) const {
-  if (Subtarget.hasVector() && VT.isVector())
+  if (Subtarget.hasMMU() && VT.isVector())
     return VT.getVectorNumElements() *
            getNumRegistersForCallingConv(Ctx, CC, VT.getVectorElementType());
   unsigned N = TargetLowering::getNumRegistersForCallingConv(Ctx, CC, VT);
@@ -912,7 +912,7 @@ C33TargetLowering::getNumRegistersForCallingConv(LLVMContext &Ctx,
 unsigned C33TargetLowering::getVectorTypeBreakdownForCallingConv(
     LLVMContext &Ctx, CallingConv::ID CC, EVT VT, EVT &IntermediateVT,
     unsigned &NumIntermediates, MVT &RegisterVT) const {
-  if (Subtarget.hasVector()) {
+  if (Subtarget.hasMMU()) {
     IntermediateVT = VT.getVectorElementType();
     NumIntermediates = VT.getVectorNumElements();
     RegisterVT = getRegisterTypeForCallingConv(Ctx, CC, IntermediateVT);
@@ -956,7 +956,7 @@ SDValue C33TargetLowering::joinRegisterPartsIntoValue(
 // RAM (kv260/MMU.md 8.2). An f64 is two words.
 bool C33TargetLowering::allowsMisalignedMemoryAccesses(
     EVT VT, unsigned, Align, MachineMemOperand::Flags, unsigned *Fast) const {
-  bool Vector = Subtarget.hasVector() && VT.isVector() &&
+  bool Vector = Subtarget.hasMMU() && VT.isVector() &&
                 (VT.is128BitVector() || VT.is64BitVector());
   if (!Vector && (!Subtarget.hasMMU() || (VT != MVT::i16 && VT != MVT::i32 &&
                                           VT != MVT::f32 && VT != MVT::f64)))
@@ -1003,7 +1003,7 @@ SDValue C33TargetLowering::lowerBITCAST(SDValue Op, SelectionDAG &DAG) const {
 void C33TargetLowering::ReplaceNodeResults(SDNode *N,
                                            SmallVectorImpl<SDValue> &Results,
                                            SelectionDAG &DAG) const {
-  if (Subtarget.hasVector() && replaceVectorResults(N, Results, DAG))
+  if (Subtarget.hasMMU() && replaceVectorResults(N, Results, DAG))
     return;
   switch (N->getOpcode()) {
   case ISD::BITCAST:
@@ -1067,7 +1067,7 @@ SDValue C33TargetLowering::PerformDAGCombine(SDNode *N,
       N->getOperand(0).getOpcode() == C33ISD::BUILD_F64)
     return DCI.CombineTo(N, N->getOperand(0).getOperand(0),
                          N->getOperand(0).getOperand(1));
-  if (Subtarget.hasVector())
+  if (Subtarget.hasMMU())
     return combineVector(N, DCI);
   return SDValue();
 }
@@ -1269,7 +1269,7 @@ bool C33TargetLowering::isLegalAddressingMode(const DataLayout &DL,
     return false;
   if (AM.Scale)
     return false;
-  if (Ty && Ty->isVectorTy() && Subtarget.hasVector())
+  if (Ty && Ty->isVectorTy() && Subtarget.hasMMU())
     return isInt<12>(AM.BaseOffs);
   return AM.BaseOffs >= 0 && isUInt<26>(AM.BaseOffs);
 }
@@ -1320,7 +1320,7 @@ bool C33TargetLowering::getPostIndexedAddressParts(
   } else {
     return false;
   }
-  bool Vector = Subtarget.hasVector() && VT.is128BitVector();
+  bool Vector = Subtarget.hasMMU() && VT.is128BitVector();
   if (!Vector && VT != MVT::i8 && VT != MVT::i16 && VT != MVT::i32)
     return false;
   if (Op->getOpcode() != ISD::ADD || Op->getOperand(0) != Ptr)

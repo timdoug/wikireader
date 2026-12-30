@@ -78,7 +78,7 @@ public:
   // (C33ISelLoweringVector.cpp).
   bool isProfitableToSinkOperands(Instruction *I,
                                   SmallVectorImpl<Use *> &Ops) const override {
-    if (!ST->hasVector() || !I->getType()->isVectorTy() ||
+    if (!ST->hasMMU() || !I->getType()->isVectorTy() ||
         I->getType()->getScalarSizeInBits() != 16)
       return false;
     switch (I->getOpcode()) {

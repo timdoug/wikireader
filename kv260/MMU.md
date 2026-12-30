@@ -759,9 +759,6 @@ a delay slot. A prefix makes them undefined.
 
 ### 8.12 Vectors
 
-Clang emits the instructions with
-`-Xclang -target-feature -Xclang +vector`.
-
 The instructions cover the inner loops of software renderers such as
 SWGL in Firefox: 8-bit pixels, 16-bit intermediate values, 32-bit integers
 and binary32.

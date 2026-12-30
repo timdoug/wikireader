@@ -29,7 +29,7 @@ class FVec<bits<4> group, dag outs, dag ins, string asmstr,
 
   let Namespace = "C33";
   let DecoderNamespace = "C33V";
-  let Predicates = [HasVector];
+  let Predicates = [HasMMU];
   let Size = 4;
   dag OutOperandList = outs;
   dag InOperandList = ins;
@@ -249,7 +249,7 @@ def VQST_SP : FVec<15, (outs), (ins VR:$d, SPRegClass:$sp, simm13:$disp),
 // which C33RegisterInfo.cpp keeps the displacement in range.
 def addrv : ComplexPattern<iPTR, 2, "SelectAddrV", [frameindex], []>;
 
-let Predicates = [HasVector], hasSideEffects = 0, Size = 4 in {
+let Predicates = [HasMMU], hasSideEffects = 0, Size = 4 in {
 let mayLoad = 1 in {
 def VLDQ : C33Pseudo<(outs VR:$d), (ins memri:$addr)>;
 def VLDD : C33Pseudo<(outs VR:$d), (ins memri:$addr)>;
@@ -320,7 +320,7 @@ def C33vstd  : SDNode<"C33ISD::VSTD",
 
 defvar VecTypes = [v16i8, v8i16, v4i32, v4f32];
 
-let Predicates = [HasVector] in {
+let Predicates = [HasMMU] in {
 foreach T = VecTypes in {
   foreach S = VecTypes in
     if !ne(!cast<string>(T), !cast<string>(S)) then

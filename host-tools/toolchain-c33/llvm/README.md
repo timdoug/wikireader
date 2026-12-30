@@ -201,9 +201,9 @@ never used.
 
 For the extended core:
 
-- `tests/vector.py`: every kind of vector operation that clang lowers, built
-  with and without the vector instructions of `kv260/MMU.md` 8.12, gives the
-  same results on the CPU model of the emulator.
+- `tests/vector.py`: every kind of vector operation that clang lowers to the
+  instructions of `kv260/MMU.md` 8.12 gives the same results on the CPU
+  model of the emulator and on the build machine.
 - `tests/check-encodings.py --mmu`: the decode of all 65536 words matches GNU
   objdump, and `llvm-mc` assembles the GNU text of all 42591 valid
   instruction words back to the same words.
