@@ -24,6 +24,9 @@ GLOBAL_INSTRUMENTATION_HOOKS += WR_LIBTOOL_NO_RUN_PATH
 CAGE_LDFLAGS += -Wl,-z,stack-size=65536
 FOOT_LDFLAGS += -Wl,-z,stack-size=65536
 
+# Mesa 7 emulates GLX in the client, so the X server is built without it.
+XSERVER_XORG_SERVER_CONF_OPTS += -Ddri1=false -Dglx=false
+
 # Fluxbox without translated messages.
 FLUXBOX_CONF_OPTS += --disable-nls
 

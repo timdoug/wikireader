@@ -10,6 +10,9 @@ MESA7_SITE = https://archive.mesa3d.org/older-versions/7.x/$(MESA7_VERSION)
 MESA7_LICENSE = MIT
 MESA7_LICENSE_FILES = docs/license.html
 MESA7_INSTALL_STAGING = YES
+ifeq ($(BR2_USE_MMU),y)
+MESA7_PROVIDES = libgl
+endif
 MESA7_DEPENDENCIES = host-python3 host-xutil_makedepend xlib_libX11 \
 	xlib_libXext xorgproto
 

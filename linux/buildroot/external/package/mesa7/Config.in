@@ -6,6 +6,8 @@ config BR2_PACKAGE_MESA7
 	depends on !BR2_PACKAGE_MESA3D
 	select BR2_PACKAGE_XLIB_LIBX11
 	select BR2_PACKAGE_XLIB_LIBXEXT
+	# The GTK 3 package, for machines with an MMU, depends on libgl.
+	select BR2_PACKAGE_HAS_LIBGL if BR2_USE_MMU
 	help
 	  Mesa 7.11, the last release with an xlib driver that dithers
 	  to a one-bit display: libGL draws with the software rasterizer
@@ -13,3 +15,10 @@ config BR2_PACKAGE_MESA7
 	  is built without GLX.
 
 	  https://archive.mesa3d.org/older-versions/7.x/
+
+if BR2_PACKAGE_MESA7 && BR2_USE_MMU
+
+config BR2_PACKAGE_PROVIDES_LIBGL
+	default "mesa7"
+
+endif

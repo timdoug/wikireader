@@ -1,0 +1,23 @@
+From: Tim Douglas <me@timdoug.com>
+Subject: [PATCH] package/libgtk3: build the host tools without librsvg
+
+host-librsvg is the gdk-pixbuf loader for SVG, which is read only by
+gtk-encode-symbolic-svg, and it brings in a Rust compiler, host-cairo
+and host-pango. The icons of GTK itself are encoded in the release, so
+the tools link with gdk-pixbuf alone.
+
+Signed-off-by: Tim Douglas <me@timdoug.com>
+
+diff --git a/package/libgtk3/libgtk3.mk b/package/libgtk3/libgtk3.mk
+--- a/package/libgtk3/libgtk3.mk
++++ b/package/libgtk3/libgtk3.mk
+@@ -98,8 +98,7 @@ HOST_LIBGTK3_DEPENDENCIES = \
+ 	host-libglib2 \
+ 	host-libpng \
+ 	host-gdk-pixbuf \
+-	host-pkgconf \
+-	host-librsvg
++	host-pkgconf
+ 
+ HOST_LIBGTK3_CFLAGS = \
+ 	`$(HOST_MAKE_ENV) $(PKG_CONFIG_HOST_BINARY) --cflags --libs gdk-pixbuf-2.0` \
