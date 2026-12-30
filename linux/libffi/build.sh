@@ -1,10 +1,9 @@
 #!/bin/sh
 # Build libffi's call, complex and bhaible tests for the C33, with the
 # library they test, into artifacts/libffi-tests: bin/ and lib/, and both in
-# ffitests.tar for the card.  The system image has no libffi (nothing on it
-# uses one), so Buildroot builds its libffi package, with the port's patch,
-# in an output directory of its own; the closure tests are left out, as the
-# port has no closures.
+# ffitests.tar for the card. Buildroot builds the libffi package, with the C33
+# patch, in a separate output directory. The closure tests are left out: the
+# FDPIC build of the C33 port is without closures.
 set -eu
 root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 work=${WR_LINUX_GUEST_ROOT:-/home/$USER.guest/wr-linux}

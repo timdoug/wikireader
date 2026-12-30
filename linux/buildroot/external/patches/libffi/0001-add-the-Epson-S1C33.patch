@@ -1,14 +1,15 @@
 From: Tim Douglas <me@timdoug.com>
 Subject: [PATCH] Add the Epson S1C33
 
-Calls, ffi_call, for every type, variadic calls included, as the C33 port
-of GCC makes them: arguments in %r6-%r9 (an 8-byte one may run on into
-%r10, except a double, which then goes on the stack), the rest and
-aggregates without a scalar mode on the stack in order, a variadic call
-with every unnamed argument (and the last named one) on the stack and in
-no register, results in %r4:%r5 or to memory through a hidden first
-argument.  Under FDPIC the call takes the function descriptor's data
-pointer, as GCC's own indirect calls do.  No closures yet.
+Calls through ffi_call have the calling convention of the C33 port of GCC.
+Arguments are in %r6-%r9. An 8-byte argument can run on into %r10, except a
+double, which is then on the stack. Further arguments and aggregates without
+a machine mode are on the stack in order. In a variadic call every unnamed
+argument, and the last named one, is on the stack and not in a register.
+Results are in %r4:%r5, or in memory through a hidden first argument. Under
+FDPIC the call loads the data pointer from the function descriptor. Closures
+are for the targets where a function pointer is the address of code, so not
+for FDPIC.
 
 Signed-off-by: Tim Douglas <me@timdoug.com>
 Upstream: N/A the C33 has no upstream GCC port
@@ -46,7 +47,7 @@ Upstream: N/A the C33 has no upstream GCC port
          SOURCES="ffi.c sysv.S"
 --- a/src/c33/ffi.c
 +++ b/src/c33/ffi.c
-@@ -0,0 +1,264 @@
+@@ -0,0 +1,364 @@
 +/* -----------------------------------------------------------------------
 +   ffi.c - Copyright (c) 2026 Tim Douglas
 +
@@ -142,6 +143,22 @@ Upstream: N/A the C33 has no upstream GCC port
 +  return t->type == FFI_TYPE_DOUBLE || t->type == FFI_TYPE_LONGDOUBLE;
 +}
 +
++/* Whether GCC gives an aggregate a machine mode, alignment aside: the
++   size is that of an integer mode, and every member that is a struct has a
++   mode.  A struct with a 3-byte struct in it has none.  */
++static int
++c33_has_mode (const ffi_type *t)
++{
++  ffi_type **e;
++
++  if (t->size != 1 && t->size != 2 && t->size != 4 && t->size != 8)
++    return 0;
++  for (e = t->elements; *e != NULL; e++)
++    if ((*e)->type == FFI_TYPE_STRUCT && !c33_has_mode (*e))
++      return 0;
++  return 1;
++}
++
 +static int
 +c33_classify (const ffi_type *t)
 +{
@@ -158,8 +175,7 @@ Upstream: N/A the C33 has no upstream GCC port
 +      /* STRICT_ALIGNMENT: the mode's alignment, a word at most, must not
 +	 exceed the aggregate's.  */
 +      need = t->size < 4 ? t->size : 4;
-+      if ((t->size != 1 && t->size != 2 && t->size != 4 && t->size != 8)
-+	  || t->alignment < need)
++      if (!c33_has_mode (t) || t->alignment < need)
 +	return C33_ARG_STACK;
 +      return c33_lone_double (t) ? C33_ARG_DOUBLE : C33_ARG_WORDS;
 +    default:
@@ -311,9 +327,94 @@ Upstream: N/A the C33 has no upstream GCC port
 +      break;
 +    }
 +}
++
++#if FFI_CLOSURES
++
++extern void ffi_closure_SYSV (void) FFI_HIDDEN;
++
++/* ext HIGH; ext MIDDLE; ld.w %rREG,LOW: a 32-bit constant.  */
++static uint16_t *
++c33_constant (uint16_t *code, unsigned reg, const void *address)
++{
++  unsigned value = (unsigned) (uintptr_t) address;
++
++  *code++ = 0xc000 | value >> 19;
++  *code++ = 0xc000 | (value >> 6 & 0x1fff);
++  *code++ = 0x6c00 | (value & 0x3f) << 4 | reg;
++  return code;
++}
++
++ffi_status
++ffi_prep_closure_loc (ffi_closure *closure, ffi_cif *cif,
++		      void (*fun) (ffi_cif *, void *, void **, void *),
++		      void *user_data, void *codeloc)
++{
++  uint16_t *code = (uint16_t *) closure->tramp;
++
++  if (cif->abi != FFI_SYSV)
++    return FFI_BAD_ABI;
++  code = c33_constant (code, 5, codeloc);
++  code = c33_constant (code, 4, FFI_FN (ffi_closure_SYSV));
++  *code++ = 0x0684;		/* jp %r4 */
++  *code = 0;			/* nop */
++#ifdef __c33mmu__
++  __asm__ volatile ("fence" : : : "memory");
++#endif
++
++  closure->cif = cif;
++  closure->fun = fun;
++  closure->user_data = user_data;
++  return FFI_OK;
++}
++
++/* Run a closure.  REGS holds %r6-%r12 and STACK the stack of the caller
++   stream; the result goes to RESULT, for %r4 and %r5.  A small argument is
++   the low bytes of a word.  */
++void FFI_HIDDEN
++ffi_closure_inner (ffi_closure *closure, unsigned *regs, char *stack,
++		   unsigned *result)
++{
++  ffi_cif *cif = closure->cif;
++  void **avalue = alloca (cif->nargs * sizeof (void *) + 4);
++  int variadic = (cif->flags & C33_VARIADIC) != 0;
++  unsigned named = variadic && cif->nfixedargs > 0
++		   ? cif->nfixedargs - 1 : cif->nfixedargs;
++  void *rvalue = result;
++  unsigned nbytes = 0;
++  unsigned i;
++
++  if ((cif->flags & C33_RET_MASK) == C33_RET_MEMORY)
++    {
++      result[0] = regs[0];
++      rvalue = (void *) (uintptr_t) regs[0];
++      nbytes = 4;
++    }
++
++  for (i = 0; i < cif->nargs; i++)
++    {
++      const ffi_type *t = cif->arg_types[i];
++      int kind = c33_classify (t);
++      unsigned size = c33_round (t->size);
++      int skips = kind == C33_ARG_DOUBLE && nbytes >= 12;
++
++      if (i < named && kind != C33_ARG_STACK && nbytes < 16 && !skips)
++	avalue[i] = &regs[nbytes / 4];
++      else
++	{
++	  avalue[i] = stack;
++	  stack += size;
++	}
++      if (kind != C33_ARG_STACK && !skips)
++	nbytes += size;
++    }
++
++  closure->fun (cif, rvalue, avalue, closure->user_data);
++}
++
++#endif /* FFI_CLOSURES */
 --- a/src/c33/ffitarget.h
 +++ b/src/c33/ffitarget.h
-@@ -0,0 +1,55 @@
+@@ -0,0 +1,61 @@
 +/* -----------------------------------------------------------------*-C-*-
 +   ffitarget.h - Copyright (c) 2026 Tim Douglas
 +
@@ -360,8 +461,14 @@ Upstream: N/A the C33 has no upstream GCC port
 +} ffi_abi;
 +#endif
 +
-+/* Calls only, for now: no closures.  */
++/* A function pointer is the address of a descriptor under FDPIC, so a
++   closure there would be a descriptor instead of code. */
++#ifdef __FDPIC__
 +#define FFI_CLOSURES 0
++#else
++#define FFI_CLOSURES 1
++#define FFI_TRAMPOLINE_SIZE 16
++#endif
 +#define FFI_NATIVE_RAW_API 0
 +
 +#define FFI_TARGET_SPECIFIC_VARIADIC 1
@@ -371,7 +478,7 @@ Upstream: N/A the C33 has no upstream GCC port
 +#endif
 --- a/src/c33/sysv.S
 +++ b/src/c33/sysv.S
-@@ -0,0 +1,95 @@
+@@ -0,0 +1,127 @@
 +/* -----------------------------------------------------------------------
 +   sysv.S - Copyright (c) 2026 Tim Douglas
 +
@@ -408,7 +515,7 @@ Upstream: N/A the C33 has no upstream GCC port
 +   Copies BYTES (a multiple of 4) from STACK to a new stack top, loads
 +   %r5-%r12 from REGS[0..7], calls FN and stores %r4 and %r5 as they come
 +   back in REGS[8] and REGS[9].  Under FDPIC, FN is a function descriptor
-+   and the call takes its data pointer, as GCC's own indirect calls do;
++   and the call loads the data pointer from it;
 +   %r15 is put back before returning, since a caller in this module does
 +   not restore it.  */
 +
@@ -463,6 +570,38 @@ Upstream: N/A the C33 has no upstream GCC port
 +	popn	%r3
 +	ret
 +	.size	ffi_call_SYSV, .-ffi_call_SYSV
++
++#if FFI_CLOSURES
++/* The trampoline of a closure enters here with the closure in %r5 and the
++   arguments of the call in place.  */
++	.align	1
++	.global	ffi_closure_SYSV
++	.hidden	ffi_closure_SYSV
++	.type	ffi_closure_SYSV, @function
++ffi_closure_SYSV:
++	push	%r15
++	sub	%sp,10		/* 7 words of registers, 2 of result, 1 free */
++	ld.w	[%sp+0],%r6
++	ld.w	[%sp+1],%r7
++	ld.w	[%sp+2],%r8
++	ld.w	[%sp+3],%r9
++	ld.w	[%sp+4],%r10
++	ld.w	[%sp+5],%r11
++	ld.w	[%sp+6],%r12
++	ld.w	%r6,%r5
++	ld.w	%r7,%sp
++	ld.w	%r8,%r7
++	xadd	%r8,48		/* past the frame, %r15 and the return address */
++	ld.w	%r9,%r7
++	add	%r9,28
++	xcall	ffi_closure_inner
++	ld.w	%r4,[%sp+7]
++	ld.w	%r5,[%sp+8]
++	add	%sp,10
++	pop	%r15
++	ret
++	.size	ffi_closure_SYSV, .-ffi_closure_SYSV
++#endif
 +
 +#if defined __ELF__ && defined __linux__
 +	.section	.note.GNU-stack,"",%progbits
