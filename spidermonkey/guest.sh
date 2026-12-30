@@ -9,7 +9,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 root=$here/..
 tc=$root/host-tools/toolchain-c33/work
 lib=$tc/llvm-sysroot-mmu
-dir=${WR_KV260:-$root/linux/artifacts/kv260-mmu/quad-160-fpu64}
+dir=${WR_KV260:-$root/linux/artifacts/kv260-mmu/quad-160-vector}
 variant=$1
 shift
 "$tc/llvm-build/bin/llvm-strip" -o "$here/work/js-$variant" \

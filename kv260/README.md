@@ -1122,10 +1122,8 @@ glxgears -geometry 400x400 -benchmark -frames 72
 ```
 
 In `wremu-kv260` with four CPUs at 60 MHz and `--core-time`,
-`desktop-bench.py --only gears` gives 16.8 FPS with the image of
-`quad-160-fpu64` and 11.5 FPS with the one of `quad-160`. Both libraries
-use the single-precision instructions, and only the first has the
-double-precision and compare instructions. All eight hashes are the same.
+`desktop-bench.py --only gears` gives 16.8 FPS.
+All eight hashes are the same.
 
 Check the visual, all four color hashes and all four depth hashes
 before comparing times. The test rejects a clamped viewport. On the
