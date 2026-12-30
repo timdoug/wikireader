@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""Split core's and alloc's test suites into parts small enough to run.
+"""Split alloc's test suite into parts small enough to run.
 
 Without an MMU every segment of a program is one physically contiguous
 block, and the kernel's page allocator gives at most 4 MB; the whole of
-coretests or alloctests is more code than that.  Each part is the suite's
+alloctests is more code than that.  Each part is the suite's
 own tests/lib.rs -- its crate attributes, macros and helpers -- with only
 some of its top-level `mod` lines, written beside it (so the modules'
 paths resolve) as c33_partN.rs.  Modules are balanced by source size.
 
-    split.py            writes the parts; core-N/ and alloc-N/ build them
+    split.py            writes the parts; alloc-N/ build them
 """
 
 from pathlib import Path
@@ -16,7 +16,7 @@ import re
 
 HERE = Path(__file__).resolve().parent
 LIBRARY = HERE.parent / "work/rust/library"
-PARTS = {"coretests": 3, "alloctests": 3}
+PARTS = {"alloctests": 3}
 
 
 def sources(tests, name):

@@ -27,23 +27,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "core-1"
-version = "0.0.0"
-dependencies = [
- "rand",
- "rand_xorshift",
-]
-
-[[package]]
-name = "core-2"
-version = "0.0.0"
-dependencies = [
- "rand",
- "rand_xorshift",
-]
-
-[[package]]
-name = "core-3"
+name = "core-tests"
 version = "0.0.0"
 dependencies = [
  "rand",
@@ -73,7 +57,3 @@ checksum = "513962919efc330f829edb2535844d1b912b0fbe2ca165d613e4e8788bb05a5a"
 dependencies = [
  "rand_core",
 ]
-
-[[patch.unused]]
-name = "libc"
-version = "0.2.191"

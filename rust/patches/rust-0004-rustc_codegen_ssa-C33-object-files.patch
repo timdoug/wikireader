@@ -1,0 +1,109 @@
+rustc_codegen_ssa: write C33 object files
+
+The `object` crate lacks the C33, and without it rustc leaves crate
+metadata as raw bytes: lld warns of each archive member, and a dylib does
+not link. Write the metadata and symbol files, which hold no relocations,
+with another 32-bit architecture and set the machine and flags of the C33.
+
+diff --git a/compiler/rustc_codegen_ssa/src/back/link.rs b/compiler/rustc_codegen_ssa/src/back/link.rs
+--- a/compiler/rustc_codegen_ssa/src/back/link.rs
++++ b/compiler/rustc_codegen_ssa/src/back/link.rs
+@@ -2707,7 +2707,7 @@ fn msvc_drectve_export(symbol: &SymbolExport) -> String {
+         file.append_section_data(section, drectve.as_bytes(), 1);
+     }
+ 
+-    fs::write(symbols_path, file.write().unwrap()).unwrap_or_else(|error| {
++    fs::write(symbols_path, super::metadata::write_object_file(sess, &file)).unwrap_or_else(|error| {
+         sess.dcx()
+             .emit_fatal(diagnostics::FailedToWrite { path: symbols_path.to_path_buf(), error })
+     });
+diff --git a/compiler/rustc_codegen_ssa/src/back/metadata.rs b/compiler/rustc_codegen_ssa/src/back/metadata.rs
+--- a/compiler/rustc_codegen_ssa/src/back/metadata.rs
++++ b/compiler/rustc_codegen_ssa/src/back/metadata.rs
+@@ -19,7 +19,7 @@
+ use rustc_metadata::fs::METADATA_FILENAME;
+ use rustc_session::Session;
+ use rustc_span::{bug, sym};
+-use rustc_target::spec::{CfgAbi, LlvmAbi, Os, RelocModel, Target, ef_avr_arch};
++use rustc_target::spec::{Arch, CfgAbi, LlvmAbi, Os, RelocModel, Target, ef_avr_arch};
+ use tracing::debug;
+ 
+ use super::apple;
+@@ -202,11 +202,15 @@ pub(crate) fn create_object_file(sess: &Session) -> Option<write::Object<'static
+         Endian::Little => Endianness::Little,
+         Endian::Big => Endianness::Big,
+     };
+-    let Some((architecture, sub_architecture)) =
+-        sess.target.object_architecture(&sess.rust_target_features)
+-    else {
+-        return None;
+-    };
++    let (architecture, sub_architecture) =
++        match sess.target.object_architecture(&sess.rust_target_features) {
++            Some(architecture) => architecture,
++            // The `object` crate lacks the C33. These files hold data and symbols without
++            // relocations, so another 32-bit architecture serves, and `write_object_file`
++            // sets the machine.
++            None if sess.target.arch == Arch::C33 => (Architecture::Csky, None),
++            None => return None,
++        };
+     let binary_format = sess.target.binary_format.to_object();
+ 
+     let mut file = write::Object::new(binary_format, architecture, endianness);
+@@ -260,6 +264,17 @@ pub(crate) fn create_object_file(sess: &Session) -> Option<write::Object<'static
+     Some(file)
+ }
+ 
++/// Writes the contents of a file from `create_object_file`.
++pub(super) fn write_object_file(sess: &Session, file: &write::Object<'_>) -> Vec<u8> {
++    let mut data = file.write().unwrap();
++    if sess.target.arch == Arch::C33 {
++        const EM_SE_C33: u16 = 107;
++        // `e_machine` follows the 16 bytes of `e_ident` and the 2 of `e_type`.
++        data[18..20].copy_from_slice(&EM_SE_C33.to_le_bytes());
++    }
++    data
++}
++
+ pub(super) fn elf_os_abi(sess: &Session) -> u8 {
+     match sess.target.options.os {
+         Os::Hermit => elf::ELFOSABI_STANDALONE,
+@@ -372,6 +387,20 @@ pub(super) fn elf_e_flags(architecture: Architecture, sess: &Session) -> u32 {
+                 sess.dcx().emit_fatal(diagnostics::CpuRequired)
+             }
+         }
++        Architecture::Csky if sess.target.arch == Arch::C33 => {
++            const EF_C33_FDPIC: u32 = 0x0000_0001;
++            const EF_C33_CORE_MMU: u32 = 0x4d00_0000;
++            const EF_C33_CORE_PE: u32 = 0x5000_0000;
++
++            // This needs to match LLVM `C33MCTargetDesc.cpp`
++            if sess.target.llvm_target.starts_with("c33mmu-") {
++                EF_C33_CORE_MMU
++            } else if sess.target.options.cfg_abi == CfgAbi::Fdpic {
++                EF_C33_CORE_PE | EF_C33_FDPIC
++            } else {
++                EF_C33_CORE_PE
++            }
++        }
+         Architecture::Csky => {
+             if matches!(sess.target.options.cfg_abi, CfgAbi::AbiV2) {
+                 elf::EF_CSKY_ABIV2
+@@ -547,7 +576,7 @@ pub(crate) fn create_wrapper_file(
+         _ => {}
+     };
+     file.append_section_data(section, data, 1);
+-    (file.write().unwrap(), MetadataPosition::First)
++    (write_object_file(sess, &file), MetadataPosition::First)
+ }
+ 
+ // Historical note:
+@@ -609,7 +638,7 @@ pub fn create_compressed_metadata_file(
+         flags: SymbolFlags::None,
+     });
+ 
+-    file.write().unwrap()
++    write_object_file(sess, &file)
+ }
+ 
+ /// * Xcoff - On AIX, custom sections are merged into predefined sections,

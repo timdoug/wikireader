@@ -28,10 +28,10 @@ diff --git a/library/alloctests/tests/sort/tests.rs b/library/alloctests/tests/s
  #[cfg(miri)]
  const TEST_LENGTHS: &[usize] = &[2, 3, 4, 7, 10, 15, 20, 24, 33, 50, 100, 171, 300];
  
-+// The C33 Linux machine has about 12 MB free and no MMU, so each vector
++// The no-MMU C33 Linux machine has about 12 MB free, so each vector
 +// must be contiguous: the largest elements (FFIOneKibiByte, a kilobyte each)
 +// sort at most 500 of them.
-+#[cfg(all(not(miri), target_arch = "c33"))]
++#[cfg(all(not(miri), target_arch = "c33", target_abi = "fdpic"))]
 +const TEST_LENGTHS: &[usize] = &[
 +    2, 3, 4, 5, 6, 7, 8, 9, 10, 15, 16, 17, 20, 24, 30, 32, 33, 35, 50, 100, 200, 500, 1_000,
 +    2_048,
@@ -40,12 +40,16 @@ diff --git a/library/alloctests/tests/sort/tests.rs b/library/alloctests/tests/s
  // node.js gives out of memory error to use with length 1_100_000
  #[cfg(all(not(miri), target_os = "emscripten"))]
  const TEST_LENGTHS: &[usize] = &[
-@@ -18,7 +27,7 @@
+@@ -18,7 +27,11 @@
      2_048, 5_000, 10_000, 100_000,
  ];
  
 -#[cfg(all(not(miri), not(target_os = "emscripten")))]
-+#[cfg(all(not(miri), not(target_os = "emscripten"), not(target_arch = "c33")))]
++#[cfg(all(
++    not(miri),
++    not(target_os = "emscripten"),
++    not(all(target_arch = "c33", target_abi = "fdpic"))
++))]
  const TEST_LENGTHS: &[usize] = &[
      2, 3, 4, 5, 6, 7, 8, 9, 10, 15, 16, 17, 20, 24, 30, 32, 33, 35, 50, 100, 200, 500, 1_000,
      2_048, 5_000, 10_000, 100_000, 1_100_000,
@@ -90,8 +94,8 @@ diff --git a/library/std/src/sys/pal/unix/stack_overflow/mod.rs b/library/std/sr
 -        target_os = "solaris",
 -        target_os = "illumos",
 +    //
-+    // Nor on the C33, which has no MMU: there is no guard page to fault on,
-+    // and mprotect fails.
++    // Nor on the C33 without an MMU (the FDPIC ABI): there is no guard page
++    // to fault on, and mprotect fails.
 +    all(
 +        any(
 +            target_os = "linux",
@@ -103,7 +107,7 @@ diff --git a/library/std/src/sys/pal/unix/stack_overflow/mod.rs b/library/std/sr
 +            target_os = "solaris",
 +            target_os = "illumos",
 +        ),
-+        not(target_arch = "c33"),
++        not(all(target_arch = "c33", target_abi = "fdpic")),
      ) => {
          mod handler_signal;
          mod thread_info;
@@ -123,7 +127,7 @@ diff --git a/library/std/src/sys/personality/gcc.rs b/library/std/src/sys/person
 diff --git a/library/unwind/src/lib.rs b/library/unwind/src/lib.rs
 --- a/library/unwind/src/lib.rs
 +++ b/library/unwind/src/lib.rs
-@@ -60,7 +60,11 @@
+@@ -60,7 +60,14 @@
  #[link(name = "unwind")]
  unsafe extern "C" {}
  
@@ -131,19 +135,23 @@ diff --git a/library/unwind/src/lib.rs b/library/unwind/src/lib.rs
 +#[cfg(all(
 +    target_env = "musl",
 +    not(target_abi = "pauthtest"),
-+    any(not(target_arch = "c33"), feature = "system-llvm-libunwind"),
++    any(
++        not(all(target_arch = "c33", target_abi = "fdpic")),
++        feature = "system-llvm-libunwind"
++    ),
 +))]
  cfg_select! {
      all(feature = "llvm-libunwind", feature = "system-llvm-libunwind") => {
          compile_error!(
-@@ -96,6 +100,16 @@
+@@ -96,6 +103,17 @@
      }
  }
  
-+// The C33's musl toolchain has libgcc's unwinder, which its C++ uses too.
++// The FDPIC C33's GCC toolchain has libgcc's unwinder, which C++ uses too.
 +#[cfg(all(
 +    target_env = "musl",
 +    target_arch = "c33",
++    target_abi = "fdpic",
 +    not(feature = "system-llvm-libunwind"),
 +))]
 +#[link(name = "gcc_eh", kind = "static", modifiers = "-bundle", cfg(target_feature = "crt-static"))]

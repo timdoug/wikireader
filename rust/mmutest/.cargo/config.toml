@@ -1,0 +1,4 @@
+# Build with ../build-linux.sh; the standard library is the toolchain's
+# (build-std.sh).
+[build]
+target = "c33mmu-unknown-linux-musl"

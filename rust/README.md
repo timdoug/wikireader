@@ -1,6 +1,7 @@
 # Rust on the WikiReader
 
-Rust applications for Grifo and WikiReader Linux can use LLVM or GCC.
+Rust applications for Grifo and WikiReader Linux can use LLVM or GCC, and
+those for the MMU system (`kv260/`) use LLVM.
 The GCC toolchain compiles through
 [rustc_codegen_gcc](https://github.com/rust-lang/rustc_codegen_gcc) driving
 the C33 GCC 16.2 backend through libgccjit. The LLVM toolchain uses rustc's
@@ -52,13 +53,56 @@ python3 test-linux.py --backend llvm
 ```
 
 LLVM uses the `c33-llvm` toolchain under the same workspace rustup as
-`c33`. Its targets are `c33-epson-none-llvm` and
-`c33-unknown-linux-musl-llvm`. Linux std selects
+`c33`. Its targets are `c33-epson-none-llvm`,
+`c33-unknown-linux-musl-llvm` and, for the MMU system,
+`c33mmu-unknown-linux-musl`. Linux std selects
 `system-llvm-libunwind` so Rust panics use the same FDPIC unwinder as
 LLVM C++. The LLVM application files end in `-llvm.app` or `-llvm.bin`.
 The test scripts put them on the virtual card under the usual launcher
 and regression names. The Linux test uses `linux/artifacts/llvm` by default
 with `--backend llvm`.
+
+## Linux on the extended core
+
+`c33mmu-unknown-linux-musl` is Linux with an MMU: position-independent ELF
+executables and shared libraries, native TLS, hardware floating point and
+`ll.w`/`sc.w` atomics. It uses the `c33-llvm` toolchain and the sysroot of
+the `c33mmu-linux-musl` LLVM toolchain (`linux/llvm-toolchain.sh` with
+`C33_LINUX_TARGET=c33mmu-linux-musl` and its own `WR_LLVM_WORK`):
+
+```sh
+sdk="$PWD/host-tools/toolchain-c33/work/llvm-sysroot-mmu"
+mkdir -p "$sdk"
+limactl shell wr-linux -- sh -c \
+    'tar -C "$HOME/wr-linux/llvm-mmu/install/c33mmu-linux-musl/sysroot" -cf - .' |
+    tar -C "$sdk" -xf -
+SYSROOT="$sdk" C33_LINUX_TRIPLE=c33mmu-unknown-linux-musl \
+    host-tools/toolchain-c33/llvm/runtimes.sh
+```
+
+and from `rust/`, after `build-rustc-llvm.sh`:
+
+```sh
+export WR_RUST_BACKEND=llvm-mmu
+./build-std.sh
+for app in stdhello unwindtest abitest; do ./build-linux.sh "$app"; done
+mmutest/build.sh
+./test-mmu.py           # the MMU kernel in wremu-kv260, four CPUs
+./test-mmu.py --qemu    # qemu-c33 in the VM
+```
+
+Programs are static PIEs by default and run on an image without any
+library. `RUSTFLAGS=-Ctarget-feature=-crt-static` links musl and
+`libunwind.so.1` dynamically; the image then needs the latter from the
+sysroot. Both FDPIC targets set `target_abi = "fdpic"`, which tells the
+two systems apart in `cfg`.
+
+`mmutest/` checks what this system adds: eight threads on atomics, locks
+and a barrier, thread-local destructors, child processes and pipes, the
+message for a stack overflow in a spawned thread, a symbolized panic
+backtrace, TCP, and a Rust `cdylib` with thread-local storage loaded by
+`dlopen`. Overflowing the stack of the main thread is a plain `SIGSEGV`,
+which is the behavior of Rust with musl on every architecture.
 
 ## GCC pieces
 
@@ -73,8 +117,8 @@ with `--backend llvm`.
   convention of the C33 GCC port (see its `ABI.md`): records of 1, 2, 4 or
   8 bytes, aligned to their mode, in registers (one holding a lone double
   as a double); others returned through a hidden pointer and passed by
-  value on the stack.  `rust-0003`: the built-in target
-  `c33-unknown-linux-musl` (below).
+  value on the stack.  `rust-0003`: the built-in Linux
+  targets.  `rust-0004`: C33 object files for crate metadata.
 - `patches/rustc_codegen_gcc-0001`: `-C llvm-args` reach the GCC driver as
   well as cc1, so `-mc33pe` reaches the assembler and the objects link with
   the C applications', and a target's own llvm-args are passed first.
@@ -165,37 +209,34 @@ and a second panic, through libgcc's DWARF unwinder as C++ exceptions are.
 A program that sets `panic = "abort"` (stdhello) leaves the unwinder and
 its tables out.
 
-## core's and alloc's own tests
+## The test suites of core and alloc
 
-`libtests/` builds the standard library's test suites, library/coretests
-and alloctests in the rust checkout, for C33 Linux, and `libtests/run.py`
-runs them in wremu through Grifo, a boot a part:
+`libtests/` builds library/coretests and library/alloctests from the rust
+checkout and runs them: under C33 Linux in wremu through Grifo, one program
+a boot, or for the MMU system with qemu-c33 in the VM.
 
-    libtests/build.sh       # the parts split.py writes, built
-    libtests/run.py         # about three hours, niced
+    libtests/build.sh       # the programs, listed in target/TARGET/tests.txt
+    libtests/run.py
 
-What it takes on this machine:
-- Each suite is more code than one segment can hold without an MMU (the
-  kernel allocates at most 4 MB contiguous), so `split.py` builds each
-  as three parts: tests/lib.rs with a third of its modules, plus any
-  module the others use.
-- The parts are over 2 MB of text, past a short call's reach: they build
-  with `-mlong-calls` and link musl and libgcc dynamically
+    WR_RUST_BACKEND=llvm-mmu libtests/build.sh
+    libtests/run.py --mmu   # about 15 seconds
+
+core has a test program for each file or directory of its suite. alloc is
+one crate, built in three parts. On the MMU system all 4,541 tests pass.
+
+The no-MMU system sets these limits:
+- The alloc suite is more code than one segment can hold (the kernel
+  allocates at most 4 MB contiguous), so `split.py` writes three parts:
+  tests/lib.rs with a third of the modules, plus any module the others use.
+- A part has over 2 MB of text, past the reach of a short call: the programs
+  build with `-mlong-calls` and link musl and libgcc dynamically
   (`-Ctarget-feature=-crt-static`), so the precompiled C is reached
   through the PLT.
-- Each test runs on its own thread, and std's 2 MB default stack is real
+- Each test runs on its own thread, and the default 2 MB stack is real
   memory here: `RUST_MIN_STACK=262144`.
-- Each part is a package of its own (`core-1` … `alloc-3`), so its test
-  crate keeps the suite's name, which `any::dyn_type_name` checks.
+- Each part is a package of its own (`alloc-1` to `alloc-3`), so its test
+  crate keeps the name `alloctests`, which some tests check.
 - The sort tests take a short list of lengths (patches/rust-0002).
-
-Results (2026-11-06): core 2,730 and alloc 1,497 tests, all passing once
-a C33 GCC bug the suite found was fixed in the backend: a local aligned
-beyond 4 bytes landed off its alignment while GCC folded the checks
-(gcc.target/c33/overaligned-local-run.c).  With `_Float128` in the
-compiler (2026-11-07) core's f128 tests build and run too: part 1 passes
-1,579 tests, 30 of them f128; the other five parts were not rerun with it.
-Built at opt-level "s" the suites compile without a warning.
 
 ## f128
 

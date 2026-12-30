@@ -12,6 +12,7 @@
 # -Zcodegen-backend.
 #
 #   WR_RUST_BACKEND=llvm ./build-std.sh   (after build-rustc-llvm.sh)
+#   WR_RUST_BACKEND=llvm-mmu ./build-std.sh   (the same, for the MMU system)
 #   ./build-std.sh      (after build-rustc.sh, which replaces work/toolchain,
 #                        the backend's build and
 #                        C33_TARGET=c33-linux-musl ./build-gccjit.sh)
@@ -34,9 +35,10 @@ gcc)
 	cp "${HERE}/work/install-c33-linux-musl/lib/libgccjit.so" "${BACKENDS}/lib/${TARGET}/"
 	set --
 	;;
-llvm)
+llvm|llvm-mmu)
 	TOOLCHAIN=c33-llvm
 	TARGET=c33-unknown-linux-musl-llvm
+	[ "$WR_RUST_BACKEND" = llvm ] || TARGET=c33mmu-unknown-linux-musl
 	TC=$(rustc "+${TOOLCHAIN}" --print sysroot)
 	. "${HERE}/llvm-linux-env.sh"
 	# Use the same per-crate panic strategy as Rust's prebuilt sysroot.
@@ -44,7 +46,7 @@ llvm)
 		-Zprofile-rustflags --config 'profile.release.package.panic_abort.rustflags=["-Cpanic=abort"]'
 	;;
 *)
-	echo "WR_RUST_BACKEND must be gcc or llvm" >&2
+	echo "WR_RUST_BACKEND must be gcc, llvm or llvm-mmu" >&2
 	exit 1
 	;;
 esac
@@ -54,6 +56,11 @@ esac
 # (-Zforce-unstable-if-unmarked), so a program's own `libc` is never
 # confused with std's.
 CRATE="${HERE}/work/std-${TARGET}"
+# Cargo cannot tell the outputs of two builds of this rustc apart, since the
+# version string is the same, so std is always built anew, without the
+# installed one, which rustc would find in the toolchain.
+LIB="${TC}/lib/rustlib/${TARGET}/lib"
+rm -rf "${CRATE}" "${LIB}"
 mkdir -p "${CRATE}/src"
 cat > "${CRATE}/Cargo.toml" <<EOF
 [package]
@@ -70,7 +77,6 @@ RUSTFLAGS="${LLVM_RUSTFLAGS:-} -Zforce-unstable-if-unmarked" \
 
 # Install the current rlibs and their metadata from Cargo's artifact list.
 # The build directory can also contain libraries from earlier configurations.
-LIB="${TC}/lib/rustlib/${TARGET}/lib"
 mkdir -p "$(dirname "$LIB")"
 INSTALL=$(mktemp -d "${LIB}.XXXXXX")
 trap 'rm -rf "$INSTALL"' EXIT
@@ -91,6 +97,5 @@ with open("artifacts.jsonl") as artifacts:
 if not list(install_dir.glob("libstd-*.rlib")):
     raise SystemExit("Cargo did not report the target's standard library")
 PY
-rm -rf "${LIB}"
 mv "$INSTALL" "$LIB"
 ls "${LIB}"
