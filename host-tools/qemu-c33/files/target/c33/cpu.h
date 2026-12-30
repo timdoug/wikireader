@@ -74,8 +74,9 @@ typedef struct CPUArchState {
 
     uint32_t idir;          /* the low half is the last undefined word */
 
-    uint32_t lock_addr;     /* ll.w reservation */
+    uint32_t lock_addr;     /* ll.w reservation; bit 0 is set by ll.d */
     uint32_t lock_value;
+    uint32_t lock_high;     /* the high word ll.d read */
 
     /*
      * The stack pointer at the start of a unit that changes %sp before the

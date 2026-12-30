@@ -781,7 +781,8 @@ static bool ext_insn(struct c33 *c, uint16_t insn)
 		c->r[rx] = c33_binary32(4 + (ry & 1), c->r[rx], 0);
 		return true;
 	}
-	if ((insn & 0xf000u) == 0xe000u) {      /* binary64, compares, conversions */
+	if ((insn & 0xf000u) == 0xe000u && (insn & 0xfe00u) != 0xee00u) {
+		/* binary64, compares, conversions */
 		unsigned op = (insn >> 8) & 15;
 		/* Undefined operations, and operands that have to be pairs. */
 		static const uint16_t valid = 0x3f3f;
@@ -904,31 +905,42 @@ static bool ext_insn(struct c33 *c, uint16_t insn)
 			c->r[ry] = va + 16;
 		return true;
 	}
-	if ((insn & 0xff00u) == 0xaf00u) {      /* ll.w %rx,[%ry] */
+	/* ll.d and sc.d transfer an even register and the one after it. */
+	bool two = (insn & 0xfe01u) == 0xee00u;
+
+	if ((insn & 0xff00u) == 0xaf00u || (two && !(insn & 0x100u))) {
+		uint32_t high = 0;                      /* ll.w, ll.d %rx,[%ry] */
+
 		va = c->r[ry];
-		if (misaligned(c, va, 4) || !mmu_access(c, va, ACC_LOAD, &pa))
+		if (misaligned(c, va, two ? 8 : 4) || !mmu_access(c, va, ACC_LOAD, &pa))
 			return true;
 		c->mmu_bypass = true;
 		v = rd(c, pa, 4);
+		if (two)
+			high = rd(c, pa + 4, 4);
 		c->mmu_bypass = false;
 		if (!c->unit_fault) {
 			c->r[rx] = v;
+			if (two)
+				c->r[rx + 1] = high;
 			c->resv_valid = true;
 			c->resv_line = pa & ~15u;
 		}
 		return true;
 	}
-	if ((insn & 0xff00u) == 0x0500u) {      /* sc.w %rx,[%ry] */
-		bool held;
+	if ((insn & 0xff00u) == 0x0500u || two) {
+		bool held;                              /* sc.w, sc.d %rx,[%ry] */
 
 		va = c->r[ry];
-		if (misaligned(c, va, 4) || !mmu_access(c, va, ACC_STORE, &pa))
+		if (misaligned(c, va, two ? 8 : 4) || !mmu_access(c, va, ACC_STORE, &pa))
 			return true;
 		held = c->resv_valid && c->resv_line == (pa & ~15u);
 		c->resv_valid = false;
 		if (held) {
 			c->mmu_bypass = true;
 			wr(c, pa, 4, c->r[rx]);
+			if (two)
+				wr(c, pa + 4, 4, c->r[rx + 1]);
 			c->mmu_bypass = false;
 		}
 		if (held && !c->unit_fault)

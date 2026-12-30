@@ -31,7 +31,8 @@ module smp_stress #(parameter integer CYCLES = 20000);
     end
 
     wire [3:0] req, wr, busy, ready, fetched, snoop, fetching;
-    wire [3:0][31:0] addr, value, data, pc;
+    wire [3:0] twice;
+    wire [3:0][31:0] addr, value, upper, data, pc;
     wire [3:0][1:0] size;
     wire [3:0][15:0] lo, hi;
     wire d_req, write, settling, drained;
@@ -75,7 +76,7 @@ module smp_stress #(parameter integer CYCLES = 20000);
         .clk(clk), .reset(reset), .enabled(4'hf),
         .ci_req(fetching), .ci_ext(4'hf), .ci_addr(pc),
         .ci_ready(fetched), .ci_data(lo), .ci_upper(hi),
-        .cd_req(req), .cd_ext(4'hf), .cd_write(wr), .cd_copy(4'b0),
+        .cd_req(req), .cd_ext(4'hf), .cd_write(wr), .cd_copy(4'b0), .cd_double(twice), .cd_upper(upper),
         .store_soon('0), .store_hint(req & wr), .cd_addr(addr), .cd_wdata(value), .cd_size(size),
         .cd_busy(busy), .cd_ready(ready), .cd_data(data),
         .i_req(), .i_addr(), .i_ready(1'b0), .i_data(16'b0), .i_upper(16'b0),
@@ -151,7 +152,7 @@ module smp_stress #(parameter integer CYCLES = 20000);
         wire [5:0] line = op[20] ? last_line + 6'(op[19]) :
                           op[5] ? op[11:6] : {3'b0, op[8:6]};
         wire [1:0] n = wr[p] && !op[3] ? {1'b0, op[1]} : 2'd2;
-        wire [3:0] offset = op[15:12] & (n == 0 ? 4'hf : n == 1 ? 4'he : 4'hc);
+        wire [3:0] offset = op[15:12] & (n == 0 ? 4'hf : n == 1 ? 4'he : twice[p] ? 4'h8 : 4'hc);
         wire [31:0] ip = pc[p];
         // Fetches run on from word to word three times in four. In every
         // other phase of 512 clocks two CPUs run alone, with one fetch in
@@ -169,10 +170,13 @@ module smp_stress #(parameter integer CYCLES = 20000);
         assign addr[p] = {BASE[31:10], line, offset};
         assign value[p] = {op[16:0], op[31:17]};
         assign size[p] = n;
+        // Half of the word stores have eight bytes.
+        assign twice[p] = wr[p] && op[3] && op[2];
+        assign upper[p] = ~{op[8:0], op[31:9]};
         wire take = req[p] && (!waiting || ready[p]) && !busy[p];
         assign admitted[p] = take && wr[p];
-        wire [15:0] mask = (n == 0 ? 16'h1 : n == 1 ? 16'h3 : 16'hf) << offset;
-        wire [127:0] bytes = {4{value[p] << {offset[1:0], 3'b0}}};
+        wire [15:0] mask = (twice[p] ? 16'hff : n == 0 ? 16'h1 : n == 1 ? 16'h3 : 16'hf) << offset;
+        wire [127:0] bytes = twice[p] ? {2{upper[p], value[p]}} : {4{value[p] << {offset[1:0], 3'b0}}};
         wire [31:0] current = 32'(model[address[9:4]] >> {address[3:0], 3'b0});
         reg matched;
 

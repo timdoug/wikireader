@@ -43,7 +43,7 @@ module smp_data;
         .clk(clk), .reset(reset), .enabled(2'b11),
         .ci_req(2'b0), .ci_ext(2'b0), .ci_addr(64'b0),
         .ci_ready(), .ci_data(), .ci_upper(),
-        .cd_req(req), .cd_ext(2'b11), .cd_write(wr), .cd_copy(2'b0),
+        .cd_req(req), .cd_ext(2'b11), .cd_write(wr), .cd_copy(2'b0), .cd_double(2'b0), .cd_upper(64'b0),
         .store_soon('0), .store_hint(req & wr), .cd_addr(addr), .cd_wdata(value), .cd_size(size),
         .cd_busy(busy), .cd_ready(ready), .cd_data(data),
         .i_req(), .i_addr(), .i_ready(1'b0), .i_data(16'b0), .i_upper(16'b0),

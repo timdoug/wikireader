@@ -72,8 +72,9 @@ static struct {
     GByteArray *buf;
 
     bool adopt;             /* take qemu's state at the next unit */
-    bool reserved;          /* the word and value of the last ll.w */
-    uint32_t reserved_addr, reserved_value;
+    bool reserved;          /* the address and value of the last ll.w or ll.d */
+    uint32_t reserved_addr, reserved_value, reserved_high;
+    bool reserved_pair;     /* the last one was ll.d */
     bool read_failed;       /* a load of wremu's had no memory */
     const struct unit *last;
     struct store stores[MAX_WRITES];
@@ -323,22 +324,36 @@ static bool read_word(uint32_t addr, uint32_t *v)
     return true;
 }
 
+static bool is_ll(uint16_t insn)
+{
+    return (insn & 0xff00) == 0xaf00 || (insn & 0xff01) == 0xee00;
+}
+
+static bool is_sc(uint16_t insn)
+{
+    return (insn & 0xff00) == 0x0500 || (insn & 0xff01) == 0xef00;
+}
+
 /*
  * Another thread's store to the reserved word ends the reservation on
  * hardware, but wremu runs one thread: drop wremu's reservation when the
  * word changed since the ll.w. qemu's sc.w compares the word with the
- * value ll.w read.
+ * value ll.w read. The same applies to the two words of ll.d and
+ * sc.d. A store of the other size is not compared.
  */
 static void before_unit(const struct unit *u)
 {
     uint16_t insn = base_insn(u);
     uint32_t v;
 
-    if ((insn & 0xff00) == 0x0500 && ls.core.resv_valid && ls.reserved &&
-        (!read_word(ls.reserved_addr, &v) || v != ls.reserved_value)) {
+    if (is_sc(insn) && ls.core.resv_valid && ls.reserved &&
+        ls.reserved_pair == ((insn & 0xff00) == 0xef00) &&
+        (!read_word(ls.reserved_addr, &v) || v != ls.reserved_value ||
+         (ls.reserved_pair && (!read_word(ls.reserved_addr + 4, &v) ||
+                               v != ls.reserved_high)))) {
         ls.core.resv_valid = false;
     }
-    if ((insn & 0xff00) == 0xaf00) {            /* ll.w %rx,[%ry] */
+    if (is_ll(insn)) {                          /* ll.w, ll.d %rx,[%ry] */
         ls.reserved = false;
         ls.reserved_addr = ls.core.r[(insn >> 4) & 15];
     }
@@ -348,9 +363,11 @@ static void after_unit(const struct unit *u)
 {
     uint16_t insn = base_insn(u);
 
-    if ((insn & 0xff00) == 0xaf00) {
+    if (is_ll(insn)) {
         ls.reserved = true;
         ls.reserved_value = ls.core.r[insn & 15];
+        ls.reserved_pair = (insn & 0xff00) == 0xee00;
+        ls.reserved_high = ls.core.r[(insn & 15) | 1];
     }
 }
 
@@ -412,8 +429,7 @@ static void vcpu_insn_exec(unsigned int vcpu_index, void *udata)
         ls.read_failures++;
         ls.adopt = true;
     } else if (g_atomic_int_get(&live_vcpus) > 1 &&
-               ((base_insn(u) & 0xff00) == 0xaf00 ||
-                (base_insn(u) & 0xff00) == 0x0500)) {
+               (is_ll(base_insn(u)) || is_sc(base_insn(u)))) {
         /*
          * The other threads run on their own host threads, so the word
          * can change between wremu's ll.w or sc.w and qemu's.

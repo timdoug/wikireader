@@ -2,7 +2,7 @@
  * The extended personality of the KV260 core: kv260/MMU.md.
  *
  * PE mode first (the extension stays invisible), then privilege, the
- * banked stack pointer, translation, precise faults, the TLB, ll.w/sc.w
+ * banked stack pointer, translation, precise faults, the TLB, ll.w/sc.w, ll.d/sc.d
  * and double faults. Instructions are hand-encoded; the physical memory is
  * a flat 4 MiB RAM.
  */
@@ -55,6 +55,8 @@ enum {
 #define NOP  0x0000u
 #define LLW(rd, rb)        (0xaf00u | (rb) << 4 | (rd))
 #define SCW(rs, rb)        (0x0500u | (rb) << 4 | (rs))
+#define LLD(rd, rb)        (0xee00u | (rb) << 4 | (rd))
+#define SCD(rs, rb)        (0xef00u | (rb) << 4 | (rs))
 #define TLBI_VA(r)         (0x0300u | (r))
 #define TLBI_ALL           0x0320u
 #define FENCE              0x0330u
@@ -572,6 +574,55 @@ static void test_llsc(void)
 		     UVA(PG_CODE) + 2);
 }
 
+static void test_llsc_pair(void)
+{
+	printf("\nll.d and sc.d\n");
+	setup(true);
+	mmu_on();
+	put32(0x3008, 5);
+	put32(0x300c, 6);
+	c.r[1] = 0x3008;
+	c.r[4] = 9;
+	c.r[5] = 10;
+	c.r[6] = 0x3008;
+	put16(KCODE, LLD(0, 1));
+	put16(KCODE + 2, SCD(4, 6));
+	put16(KCODE + 4, SCD(0, 6));
+	step(1);
+	check("ll.d loads the low word", c.r[0], 5);
+	check("ll.d loads the high word over the base", c.r[1], 6);
+	step(1);
+	check("sc.d stores the low word", get32(0x3008), 9);
+	check("sc.d stores the high word", get32(0x300c), 10);
+	check("sc.d sets Z on success", c.sr[SR_PSR] & PSR_Z, PSR_Z);
+	step(1);
+	check("a second sc.d fails", get32(0x3008), 9);
+	check("and clears Z", c.sr[SR_PSR] & PSR_Z, 0);
+
+	setup(true);
+	put32(0x3000, 5);
+	c.r[2] = 0x3004;
+	put16(KCODE, LLD(0, 2));
+	step(1);
+	check("ll.d on a word boundary is misaligned", c.pc, handler(6));
+
+	setup(true);
+	put16(KCODE, LLD(1, 2));
+	step(1);
+	check("ll.d with an odd register is undefined", c.pc, handler(3));
+	setup(true);
+	put16(KCODE, SCD(1, 2));
+	step(1);
+	check("sc.d with an odd register is undefined", c.pc, handler(3));
+
+	user_insn(LLD(0, 2));
+	put16(UPA(PG_CODE) + 2, SCD(4, 2));
+	c.r[2] = UVA(PG_RO) + 8;
+	step(2);
+	expect_fault("sc.d on a read-only page", UVA(PG_RO) + 8, C33_FAULT_PERMISSION, 2,
+		     UVA(PG_CODE) + 2);
+}
+
 static void test_double_fault(void)
 {
 	printf("\ndouble faults stop the core (MMU.md 4.5)\n");
@@ -1063,6 +1114,7 @@ int main(void)
 	test_precise();
 	test_asid();
 	test_llsc();
+	test_llsc_pair();
 	test_align();
 	test_zcount();
 	test_fill();

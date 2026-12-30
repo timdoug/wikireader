@@ -4,7 +4,8 @@
 // machine. The personality is sampled at reset.
 module c33_mmu_sim #(
     parameter WIDE_FETCH = 0,
-    parameter [15:0] LINE_STORE_BANKS = 0
+    parameter [15:0] LINE_STORE_BANKS = 0,
+    parameter DOUBLE_STORE = 0
 ) (
     input  wire        clk,
     input  wire        reset,
@@ -27,6 +28,8 @@ module c33_mmu_sim #(
     output wire [31:0] m_d_addr,
     output wire [1:0]  m_d_size,
     output wire [31:0] m_d_wdata,
+    output wire        m_d_wide,
+    output wire [31:0] m_d_upper,
     input  wire        m_d_busy,
     input  wire        m_d_ready,
     input  wire [31:0] m_d_rdata,
@@ -62,10 +65,11 @@ module c33_mmu_sim #(
                .PAIR_COMPARE(WIDE_FETCH), .PAIR_BRANCH(WIDE_FETCH), .PAIR_MOVE(WIDE_FETCH),
                .DUAL_ALU(WIDE_FETCH),
                .FAST_MULTIPLY(WIDE_FETCH), .CHAIN_COPY(WIDE_FETCH),
-               .RESET_TTBR(32'h0), .LINE_STORE_BANKS(LINE_STORE_BANKS)) core (
+               .RESET_TTBR(32'h0), .LINE_STORE_BANKS(LINE_STORE_BANKS), .DOUBLE_STORE(DOUBLE_STORE)) core (
         .clk, .reset,
         .i_req, .i_addr, .i_ready, .i_rdata, .i_upper,
         .d_req, .d_write, .d_copy(m_d_copy), .d_addr, .d_size, .d_wdata, .d_busy, .d_ready, .d_rdata,
+        .d_wide(m_d_wide), .d_upper(m_d_upper),
         .irq_valid, .irq_vector, .irq_level, .irq_ack, .nmi, .wake,
         .sleeping, .fault, .retire_valid, .retire_pc, .retire_pair(), .retire_prefix(),
         .retire_insn,

@@ -196,8 +196,9 @@ sudo python3 kv260/tools/mmu-test.py --disk "$DISK" --kernel "$out/vmlinux" \
 
 Verilator takes the CPU count at build time. `test-smp` runs the cache
 and arbitration tests, then boots a bare-metal C33 program. Every CPU
-increments the same word 512 times with `ll.w` and `sc.w`. The program
-also checks timer wakeup, local and remote interference with reservations,
+increments the same word 512 times with `ll.w` and `sc.w`, then a pair
+of words with `ll.d` and `sc.d`, where both words must always be equal.
+The program also checks timer wakeup, local and remote interference with reservations,
 and concurrent sends to CPU0. Finally all CPUs reserve the completion
 length of a virtio RNG request. Each must observe the ARM window's write
 to the used ring and fail its subsequent conditional store. Only CPU0
@@ -349,7 +350,12 @@ allocation, up to 3 GiB.
   drains for the next beat.
 * A write from another CPU or the ARM window breaks a reservation on the
   same physical line. A CPU's own ordinary stores keep its reservation.
-  An exception, `reti` or `sc.w` clears it. See the [ISA](MMU.md#81-llw-and-scw).
+  An exception, `reti`, `sc.w` or `sc.d` clears it. See the
+  [ISA](MMU.md#81-llw-and-scw).
+* `sc.d` enters the store queue as one store of eight bytes. `ll.d` reads
+  the two words in turn under one reservation. A store to the line from
+  another CPU between the two reads clears the reservation, and both words
+  are read again.
 * The cluster disables reuse of a saved source line across separate copy
   instructions. A different CPU could have modified it. A single copy
   instruction still uses the wide data path when possible. For example,

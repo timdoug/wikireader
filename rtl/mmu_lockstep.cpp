@@ -308,7 +308,7 @@ int main(int argc, char **argv)
     unsigned d_wait = 0;
     uint32_t d_data = 0;
     uint32_t line[4] = {};
-    unsigned offset = 0, repeats = 0, reversed = 0;
+    unsigned offset = 0, repeats = 0, reversed = 0, doubles = 0;
     uint8_t source[32] = {};
     uint32_t addresses[2] = {};
     bool merged = false;
@@ -415,8 +415,13 @@ int main(int argc, char **argv)
                     }
                     d_data = line[0];
                 }
-            } else if (top->m_d_write)
+            } else if (top->m_d_write) {
                 ram_write(ram_r, top->m_d_addr, size, top->m_d_wdata);
+                if (top->m_d_wide) {
+                    ram_write(ram_r, top->m_d_addr + 4, 4, top->m_d_upper);
+                    doubles++;
+                }
+            }
             else
                 d_data = ram_read(ram_r, top->m_d_addr, size);
             d_out = true;
@@ -509,6 +514,8 @@ int main(int argc, char **argv)
     print_log();
     if (repeats)
         std::printf("reused %u source lines (%u backward)\n", repeats, reversed);
+    if (doubles)
+        std::printf("stores of eight bytes: %u\n", doubles);
     if (early_used || early_stale)
         std::printf("early fetch: %u targets used, %u stale targets retried\n", early_used, early_stale);
     if (returns)

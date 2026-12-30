@@ -52,7 +52,7 @@ _start:
 	ld.w	%r11,7
 	ld.b	[%r5],%r11
 	.short	0x0554
-	jrne	failed
+	xjrne	failed
 
 	# CPU1 writes the line after our LL. Even if our local copy was
 	# warm, the SC must fail and a plain load must see its new data.
@@ -63,10 +63,10 @@ _start:
 	cmp	%r11,2
 	jrne	1b
 	.short	0x0554   /* sc.w [%r5],%r4 */
-	jreq	failed
+	xjreq	failed
 	ld.w	%r4,[%r5]
 	cmp	%r4,7
-	jrne	failed
+	xjrne	failed
 	ld.w	%r4,0
 	ld.w	[%r5],%r4
 	ld.w	%r4,3
@@ -122,6 +122,20 @@ race:
 	sub	%r11,1
 	cmp	%r11,0
 	jrne	1b
+	# Both words of the pair advance together. ll.d must never return
+	# words from different stores, and an increment must never be lost.
+	xld.w	%r9,512
+	xld.w	%r11,both
+1:	.short	0xeebc   /* ll.d %r12,[%r11] */
+	cmp	%r12,%r13
+	xjrne	failed
+	add	%r12,1
+	add	%r13,1
+	.short	0xefbc   /* sc.d [%r11],%r12 */
+	jrne	1b
+	sub	%r9,1
+	cmp	%r9,0
+	jrne	1b
 	# Signal CPU0 with one distinct bit per producer.
 	xld.w	%r9,masks
 	ld.w	%r4,%r8
@@ -166,6 +180,13 @@ race:
 	ld.w	%r11,%r10
 	sll	%r11,9
 	cmp	%r4,%r11
+	jrne	failed
+	xld.w	%r4,both
+	ld.w	%r12,[%r4]+
+	ld.w	%r13,[%r4]
+	cmp	%r12,%r11
+	jrne	failed
+	cmp	%r13,%r11
 	jrne	failed
 	jp	start_dma
 failed:
@@ -231,6 +252,7 @@ park:
 	.balign 16
 count:	.long 0,0,0,0
 go:	.long 0,0,0,0
+both:	.long 0,0,0,0
 done:	.long 0,0,0,0
 masks:	.long 1,2,4,8
 colors:

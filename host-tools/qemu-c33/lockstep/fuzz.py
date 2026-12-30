@@ -359,10 +359,15 @@ class Generator:
     def atomic(self):
         r = self.rng.random()
         rx = self.rng.choice(WRITABLE)
-        if r < 0.4:
+        pair = self.rng.choice(range(0, 12, 2))
+        if r < 0.2:
             self.emit(0xAF00 | (BASE << 4) | rx, comment="ll.w")
-        elif r < 0.8:
+        elif r < 0.4:
             self.emit(0x0500 | (BASE << 4) | rx, comment="sc.w")
+        elif r < 0.6:
+            self.emit(0xEE00 | (BASE << 4) | pair, comment="ll.d")
+        elif r < 0.8:
+            self.emit(0xEF00 | (BASE << 4) | pair, comment="sc.d")
         else:
             self.emit(0x0330, comment="fence")
 

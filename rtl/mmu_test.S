@@ -47,6 +47,12 @@
 .macro scw rs, rb
 	.short	0x0500 | ((\rb) << 4) | (\rs)
 .endm
+.macro lld rd, rb
+	.short	0xee00 | ((\rb) << 4) | (\rd)
+.endm
+.macro scd rs, rb
+	.short	0xef00 | ((\rb) << 4) | (\rs)
+.endm
 #define PTBR	4
 #define FAR	5
 #define FSR	6
@@ -349,9 +355,10 @@ k_far:
 	set_pte	PG_DATA, UPA(PG_DATA), 0xd7
 	tlbi_all
 
-	/* ---- ll.w and sc.w ---- */
+	/* ---- ll.w, sc.w, ll.d and sc.d ---- */
 	set	ACTION, 2
 	user_run	u_llsc, UVA(PG_STACK)+0x800
+	user_run	u_llscd, UVA(PG_STACK)+0x800
 	set	ACTION, 0
 
 	/* ---- supervisor accesses ---- */
@@ -1572,17 +1579,25 @@ u_data:
 	/* A prefix, an odd register in a pair and the open operations are
 	   undefined. */
 	.short	0xc000,0xe086
+	nop			/* skipped by the handler */
 	.short	0xe087
+	nop
 	.short	0xe096
+	nop
 	.short	0xe487
+	nop
 	.short	0xe867
+	nop
 	.short	0xea76
+	nop
 	.short	0xec67
+	nop
 	.short	0xed76
+	nop
 	.short	0xe686
+	nop
 	.short	0xe786
-	.short	0xee86
-	.short	0xef86
+	nop
 
 	/* Binary32 operations use the ordinary GPR bypasses. Exercise
 	   dependencies on both load ports, exact cancellation, subnormal
@@ -2258,6 +2273,103 @@ u_llsc:
 	llw	4, 5			/* cause 2 */
 	xld.w	%r5,UVA(PG_DATA3) + 2
 	llw	4, 5			/* misaligned */
+	int	0
+
+u_llscd:
+	xld.w	%r5,UVA(PG_DATA3) + 0x120
+	xld.w	%r8,0x89abcdef
+	xld.w	%r9,0xfffffffe
+	ld.w	[%r5],%r8
+	xld.w	[%r5+4],%r9
+	ld.w	%r4,0
+	xld.w	[%r5+8],%r4
+	lld	6, 5
+	add	%r6,%r8
+	adc	%r7,%r9
+	scd	6, 5			/* held: both words stored */
+	ld.w	%r10,%psr
+	ld.w	%r8,[%r5]
+	xld.w	%r9,[%r5+4]
+	scd	8, 5			/* not held */
+	ld.w	%r11,%psr
+	lld	8, 5
+	int	1			/* exception entry clears it */
+	scd	8, 5
+	ld.w	%r12,%psr
+	lld	8, 5
+	ld.w	%r4,%r5
+	add	%r4,4
+	add	%r5,8
+	add	%r8,1
+	ld.w	%r9,[%r4]		/* the high word straight from a load */
+	scd	8, 5			/* the same line */
+	ld.w	%r12,%psr
+	lld	2, 5
+	llw	0, 5
+	scd	6, 5			/* a word reservation */
+	sub	%r5,8
+	lld	2, 5
+	scw	6, 5			/* a word of a pair */
+	ld.w	%r12,%psr
+	add	%r5,16
+	lld	2, 5
+	sub	%r5,16
+	scd	6, 5			/* another line */
+	ld.w	%r12,%psr
+	ld.w	%r4,%r5
+	lld	4, 4			/* the base in the low register */
+	xld.w	%r5,UVA(PG_DATA3) + 0x120
+	lld	4, 5			/* the base in the high register */
+	xld.w	%r5,UVA(PG_DATA3) + 0x120
+	jp.d	1f
+	lld	2, 5			/* in delay slots */
+1:	jp.d	1f
+	scd	2, 5
+1:	ld.w	%r12,%psr
+	xld.w	%r5,UVA(PG_RO)
+	scd	4, 5			/* not held, still a store fault */
+	xld.w	%r5,UVA(PG_RO) + 8
+	lld	6, 5
+	scd	6, 5			/* held, a store fault */
+	xld.w	%r5,UVA(PG_HOLE)
+	lld	6, 5			/* cause 2 */
+	xld.w	%r5,UVA(PG_DATA3) + 0x124
+	lld	6, 5			/* misaligned */
+	scd	6, 5
+	xld.w	%r5,UVA(PG_DATA3) + 0x120
+	.short	0xee57			/* an odd register: undefined */
+	nop				/* skipped by the handler */
+	.short	0xef57
+	nop
+	ext	8
+	lld	6, 5			/* a prefix: undefined */
+	nop
+	ext	8
+	scd	6, 5
+	nop
+	/* Memory with line transfers: one store of eight bytes. */
+	xld.w	%r5,0x81000000+UPA(PG_DATA3)+0x128
+	xld.w	%r7,0x01234567
+	lld	8, 5
+	ld.w	%r6,%r5
+	scd	6, 5
+	ld.w	%r12,%psr
+	lld	8, 5
+	add	%r8,1
+	scd	8, 5
+	scd	6, 5			/* not held */
+	ld.w	%r12,%psr
+	ld.w	%r10,[%r5]
+	lld	10, 5
+	add	%r5,8
+	scd	6, 5			/* another line */
+	ld.w	%r12,%psr
+	sub	%r5,16
+	lld	10, 5
+	jp.d	1f
+	scd	6, 5
+1:	ld.w	%r12,%psr
+	lld	10, 5
 	int	0
 
 	/* The end of the first code page: a jp.d whose slot is in a data page. */

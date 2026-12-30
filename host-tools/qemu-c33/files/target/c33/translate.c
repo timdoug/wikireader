@@ -89,6 +89,7 @@ static TCGv_i32 cpu_cc_c;
 static TCGv_i32 cpu_cc_v;
 static TCGv_i32 cpu_lock_addr;
 static TCGv_i32 cpu_lock_value;
+static TCGv_i32 cpu_lock_high;
 static TCGv_i32 cpu_unit_sp;
 
 void c33_translate_init(void)
@@ -113,6 +114,7 @@ void c33_translate_init(void)
         { &cpu_cc_v, offsetof(CPUC33State, cc_v), "cc_v" },
         { &cpu_lock_addr, offsetof(CPUC33State, lock_addr), "lock_addr" },
         { &cpu_lock_value, offsetof(CPUC33State, lock_value), "lock_value" },
+        { &cpu_lock_high, offsetof(CPUC33State, lock_high), "lock_high" },
         { &cpu_unit_sp, offsetof(CPUC33State, unit_sp), "unit_sp" },
     };
 
@@ -706,7 +708,7 @@ static bool do_ext_insn(DisasContext *dc)
         tcg_gen_extract2_i32(cpu_r[rx], cpu_r[rx], cpu_r[ry], (n ? n : 1) * 8);
         return true;
     }
-    if ((insn & 0xf000) == 0xe000) {
+    if ((insn & 0xf000) == 0xe000 && (insn & 0xfe00) != 0xee00) {
         return do_fpu_insn((insn >> 8) & 0xf, rx, ry);
     }
     if ((insn & 0xfce0) == 0x0060) {        /* fadd.s, fsub.s, fmul.s, fdiv.s */
@@ -852,6 +854,56 @@ static bool do_ext_insn(DisasContext *dc)
         tcg_gen_mov_i32(cpu_lock_addr, addr);
         tcg_gen_mov_i32(cpu_lock_value, v);
         tcg_gen_mov_i32(cpu_r[rx], v);
+        return true;
+    }
+    if ((insn & 0xff01) == 0xee00) {                    /* ll.d %rx,[%ry] */
+        TCGv_i64 v = tcg_temp_new_i64();
+
+        tcg_gen_qemu_ld_i64(v, cpu_r[ry], MMU_USER_IDX, MO_LEUQ | MO_ALIGN);
+        tcg_gen_ori_i32(cpu_lock_addr, cpu_r[ry], 1);
+        tcg_gen_extr_i64_i32(cpu_lock_value, cpu_lock_high, v);
+        store_pair(rx, v);
+        return true;
+    }
+    if ((insn & 0xff01) == 0xef00) {                    /* sc.d %rx,[%ry] */
+        /* The same rules as sc.w: a store to the pair that ll.d read is a
+         * compare-and-swap, and one elsewhere in the line succeeds. */
+        TCGv_i32 addr = tcg_temp_new_i32();
+        TCGv_i32 held = tcg_temp_new_i32();
+        TCGv_i64 want = tcg_temp_new_i64();
+        TCGv_i64 old = tcg_temp_new_i64();
+        TCGv_i64 value = load_pair(rx);
+        TCGLabel *aligned = gen_new_label();
+        TCGLabel *fail = gen_new_label();
+        TCGLabel *other_pair = gen_new_label();
+        TCGLabel *done = gen_new_label();
+
+        tcg_gen_mov_i32(addr, cpu_r[ry]);
+        tcg_gen_andi_i32(held, addr, 7);
+        tcg_gen_brcondi_i32(TCG_COND_EQ, held, 0, aligned);
+        gen_helper_raise_unit(tcg_env, tcg_constant_i32(C33_EXCP_ALIGNMENT));
+        gen_set_label(aligned);
+        tcg_gen_xor_i32(held, addr, cpu_lock_addr);
+        tcg_gen_brcondi_i32(TCG_COND_GTU, held, 15, fail);
+        tcg_gen_brcondi_i32(TCG_COND_NE, held, 1, other_pair);
+        tcg_gen_concat_i32_i64(want, cpu_lock_value, cpu_lock_high);
+        tcg_gen_atomic_cmpxchg_i64(old, addr, want, value, MMU_USER_IDX,
+                                   MO_LEUQ | MO_ALIGN);
+        /* cc_z is zero, Z set, when the swap happened. */
+        tcg_gen_setcond_i64(TCG_COND_NE, old, old, want);
+        tcg_gen_extrl_i64_i32(cpu_cc_z, old);
+        tcg_gen_br(done);
+
+        gen_set_label(other_pair);
+        tcg_gen_qemu_st_i64(value, addr, MMU_USER_IDX, MO_LEUQ | MO_ALIGN);
+        tcg_gen_movi_i32(cpu_cc_z, 0);
+        tcg_gen_br(done);
+
+        gen_set_label(fail);
+        tcg_gen_movi_i32(cpu_cc_z, 1);
+
+        gen_set_label(done);
+        tcg_gen_movi_i32(cpu_lock_addr, -1);
         return true;
     }
     if ((insn & 0xff00) == 0x0500) {                    /* sc.w %rx,[%ry] */

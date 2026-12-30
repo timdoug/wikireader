@@ -28,7 +28,7 @@ and the S1C33E07 manual (`id001580.pdf`) for reserved special registers;
 | Address spaces | 8-bit ASID, global mappings |
 | TLB maintenance | `tlbi.va`, `tlbi.asid`, `tlbi.all` |
 | Ordering | `fence` |
-| Atomics | `ll.w`, `sc.w` |
+| Atomics | `ll.w`, `sc.w`, `ll.d`, `sc.d` |
 | Thread pointer | `%tp`, user-accessible special register |
 | Faults | Precise and restartable, vector 4 (page fault) and vector 5 (privilege violation) |
 | Legacy binaries | Kernel emulation of the compilers' interrupt-masking atomics, and a mapped TLS slot page |
@@ -464,6 +464,35 @@ Compare-and-swap:
     jrne  1b
 2:
 ```
+
+#### `ll.d` and `sc.d`
+
+| Instruction | Encoding | Effect |
+| --- | --- | --- |
+| `ll.d %rd,[%rb]` | `0xEE00 \| rb << 4 \| rd` | Load eight bytes into `%rd` and `%rd+1`, set a reservation on the 16-byte line |
+| `sc.d %rs,[%rb]` | `0xEF00 \| rb << 4 \| rs` | If the reservation is held on that line, store `%rs` and `%rs+1` and set PSR.Z = 1; otherwise leave memory unchanged and set PSR.Z = 0. Clears the reservation either way. N, V and C are unchanged. |
+
+The data register is even and holds the low word. An odd number and a
+prefix are undefined. The base can be any register, including one of the
+two that `ll.d` writes. Both instructions require 8-byte alignment. They
+are part of every extended core and have no feature bit.
+
+There is one reservation, and the rules of `ll.w` and `sc.w` apply to it
+without regard to the size of the access that set it.
+
+In cached memory both accesses are atomic: `ll.d` returns eight bytes
+that were in memory at one time, and other CPUs see all eight bytes of an
+`sc.d` at once. An `ll.d` by itself is therefore an atomic 64-bit load. A
+64-bit store takes the loop:
+
+```
+1:  ll.d  %r4,[%r6]
+    sc.d  %r8,[%r6]
+    jrne  1b
+```
+
+Outside cached memory, and for the ARM side on a machine with one CPU,
+either instruction can appear as two word accesses, the low word first.
 
 ### 8.2 Byte alignment
 

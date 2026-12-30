@@ -224,8 +224,8 @@ when it's installed elsewhere.
 
 With the `extended` input high at reset, `c33_core` is the extended C33 of
 [kv260/MMU.md](../kv260/MMU.md): user and supervisor modes, banked stack
-pointers, the fault registers, `tlbi`, `fence`, `ll.w` and `sc.w`. The
-extended build also implements the optional alignment, line, pixel,
+pointers, the fault registers, `tlbi`, `fence`, `ll.w`, `sc.w`, `ll.d` and
+`sc.d`. The extended build also implements the optional alignment, line, pixel,
 division, binary32 and CRC instructions. `blend565` uses twelve 8-bit
 products to blend two pixels in three execute cycles. `addsat.b` adds
 four mask bytes in two cycles. `pack565` uses the fourth selection on
@@ -272,7 +272,7 @@ Run it with Verilator and `c33-epson-elf-gcc` on PATH. It builds
 operation from user mode, fetch and data faults with each cause, faults
 in delay slots and on prefetched instructions, A and D repair and retry,
 stack instructions across a page end, an exception frame that straddles a
-page, ASIDs, each `tlbi`, `ll.w` and `sc.w`, and both stages of a double
+page, ASIDs, each `tlbi`, `ll.w`, `sc.w`, `ll.d` and `sc.d`, and both stages of a double
 fault. The Verilated core and translation unit run it in lockstep with
 the emulator's C model, and the harness compares the registers, special
 registers and stored words at every retirement. It runs both scalar and

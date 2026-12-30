@@ -179,6 +179,10 @@ module kv260_smp #(
     input wire [N-1:0] cd_req, cd_ext, cd_write, cd_copy, store_hint, store_soon,
     input wire [N-1:0][31:0] cd_addr, cd_wdata,
     input wire [N-1:0][1:0] cd_size,
+    // A store of eight bytes to cached memory, with the high word in
+    // cd_upper. It enters the queue in one clock.
+    input wire [N-1:0] cd_double,
+    input wire [N-1:0][31:0] cd_upper,
     output wire [N-1:0] cd_busy, cd_ready,
     output wire [N-1:0][31:0] cd_data,
 
@@ -263,9 +267,9 @@ module kv260_smp #(
     // The grant is registered and moves to the next CPU with a store
     // every clock. The grant stays with a lone storing CPU.
     reg [C-1:0] turn, turn_next;
-    reg full, s_valid, s_copy, s_ext;
+    reg full, s_valid, s_copy, s_double, s_ext;
     reg [C-1:0] s_cpu;
-    reg [31:0] s_addr, s_wdata;
+    reg [31:0] s_addr, s_wdata, s_upper;
     reg [1:0] s_size;
     // The tags are checked for a broadcast in the clock after the
     // admission and the lines are updated in the clock after that, both
@@ -303,10 +307,12 @@ module kv260_smp #(
             if (store_hint[turn + C'(k)])
                 turn_next = turn + C'(k);
     end
-    wire [15:0] s_bytes = s_size == 0 ? 16'h1 : s_size == 1 ? 16'h3 : 16'hf;
+    wire [15:0] s_bytes = s_double ? 16'hff : s_size == 0 ? 16'h1 : s_size == 1 ? 16'h3 : 16'hf;
     wire [15:0] s_lanes = s_size == 3 ? 16'hffff : s_bytes << s_addr[3:0];
     wire [31:0] s_shifted = s_wdata << {s_addr[1:0], 3'b0};
-    wire [127:0] s_data = s_copy ? saved[s_cpu] : {4{s_shifted}};
+    // s_upper repeats s_wdata except for a store of eight bytes.
+    wire [31:0] s_shifted_upper = s_upper << {s_addr[1:0], 3'b0};
+    wire [127:0] s_data = s_copy ? saved[s_cpu] : {2{s_shifted_upper, s_shifted}};
     wire b_check = enq || check;
     wire [31:0] turn_addr = cd_addr[turn];
     wire [27:0] b_line = dma_store && !go ? check_line : turn_addr[31:4];
@@ -390,6 +396,8 @@ module kv260_smp #(
         s_addr <= cd_addr[turn];
         s_wdata <= cd_wdata[turn];
         s_size <= cd_size[turn];
+        s_double <= cd_double[turn];
+        s_upper <= cd_double[turn] ? cd_upper[turn] : cd_wdata[turn];
         s_copy <= cd_copy[turn] && cd_size[turn] == 3;
         s_ext <= cd_ext[turn];
         snoop <= reset ? 0 : enq ? ~(N'(1) << turn) : {N{check}};

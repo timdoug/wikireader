@@ -37,7 +37,7 @@ branch the slot instruction with the slot's own prefixes. A fault in the slot of
 so a unit restarts whole, which is what the kernel does. A misaligned
 halfword or word access raises `SIGBUS`; `ll.w`/`sc.w` are a
 compare-and-swap against the value `ll.w` read, the reservation being the
-16-byte line. The instructions of chapter 8 of `kv260/MMU.md` are all
+16-byte line, and `ll.d`/`sc.d` are the same with eight bytes. The instructions of chapter 8 of `kv260/MMU.md` are all
 there, and `AT_HWCAP` has every bit the kernel defines. Floating-point
 operations use QEMU's softfloat, separate from the integer model in
 `emulator/src/c33_float.h` that wremu runs, so lockstep compares two
@@ -71,8 +71,8 @@ wremu's stores held back. Before each unit qemu runs, the registers and flags
 wremu reached after the previous unit are compared with qemu's, and each
 held store with the bytes in memory; then wremu runs the unit. At `int 0`,
 a signal frame and any exception wremu takes, the kernel's part, wremu's
-state is set to qemu's. With other threads running, `ll.w` and `sc.w`
-units are not compared, since the word can change between the two. The
+state is set to qemu's. With other threads running, `ll.w`, `sc.w`, `ll.d`
+and `sc.d` units are not compared, since the word can change between the two. The
 summary at exit counts units and differences; `fatal=on` exits with status
 3 at the first difference.
 
@@ -88,7 +88,7 @@ of wremu's tables: ext prefixes, register and immediate arithmetic, loads
 and stores on a buffer and the stack, bit operations, special registers,
 flag writes, pushes and pops, delayed and undelayed branches with their
 slots, byte alignment, `fill.w`, `copy.w`, `copyu.w`, `copy565.w`, `ll.w`,
-`sc.w` and `fence`, binary32 and binary64 with special values, and the
+`sc.w`, `ll.d`, `sc.d` and `fence`, binary32 and binary64 with special values, and the
 divide, bit count, CRC and pixel instructions. Under the plugin, each
 unit is compared.
 

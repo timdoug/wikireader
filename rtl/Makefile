@@ -148,7 +148,7 @@ build/mmu-lockstep-wide: MMU_WIDE = 1
 $(MMU_LOCKSTEPS): $(MMU_RTL) $(DECODE) mmu_lockstep.cpp mmu_test.h $(MMU_ORACLE_OBJS) Makefile
 	rm -f $@
 	$(VERILATOR) --cc --exe --build -j $(VERILATOR_JOBS) --Mdir build/verilated-mmu-$(MMU_WIDE) \
-		-GWIDE_FETCH=$(MMU_WIDE) \
+		-GWIDE_FETCH=$(MMU_WIDE) -GDOUBLE_STORE=$(MMU_WIDE) \
 		--top-module c33_mmu_sim --prefix Vc33MMU -Ibuild "-GLINE_STORE_BANKS=16'h01fe" \
 		-CFLAGS "-I$(abspath $(EMU)/src) -I$(abspath .)" \
 		-LDFLAGS "$(abspath $(MMU_ORACLE_OBJS)) $(LDFLAGS)" \
