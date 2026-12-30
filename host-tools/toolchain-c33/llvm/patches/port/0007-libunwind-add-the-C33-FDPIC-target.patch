@@ -334,11 +334,12 @@ diff --git a/libunwind/src/Registers.hpp b/libunwind/src/Registers.hpp
    REGISTERS_MIPS_O32,
    REGISTERS_MIPS_NEWABI,
    REGISTERS_SPARC,
-@@ -2787,6 +2788,74 @@
+@@ -2786,8 +2787,76 @@
+   _LIBUNWIND_ABORT("ARM vector support not implemented");
  }
  #endif // _LIBUNWIND_TARGET_ARM
- 
 +
+ 
 +#if defined(_LIBUNWIND_TARGET_C33)
 +class _LIBUNWIND_HIDDEN Registers_c33 {
 +public:
@@ -357,7 +358,7 @@ diff --git a/libunwind/src/Registers.hpp b/libunwind/src/Registers.hpp
 +    return _LIBUNWIND_HIGHEST_DWARF_REGISTER_C33;
 +  }
 +  static int getArch() { return REGISTERS_C33; }
-+
+ 
 +  bool validRegister(int num) const { return index(num) >= 0; }
 +  uint32_t getRegister(int num) const {
 +    int i = index(num);
@@ -406,9 +407,10 @@ diff --git a/libunwind/src/Registers.hpp b/libunwind/src/Registers.hpp
 +  uint32_t _registers[18] = {};
 +};
 +#endif // _LIBUNWIND_TARGET_C33
- 
++
  #if defined(_LIBUNWIND_TARGET_OR1K)
  /// Registers_or1k holds the register state of a thread in an OpenRISC1000
+ /// process.
 diff --git a/libunwind/src/UnwindCursor.hpp b/libunwind/src/UnwindCursor.hpp
 --- a/libunwind/src/UnwindCursor.hpp
 +++ b/libunwind/src/UnwindCursor.hpp
@@ -520,10 +522,11 @@ diff --git a/libunwind/src/UnwindRegistersRestore.S b/libunwind/src/UnwindRegist
 diff --git a/libunwind/src/UnwindRegistersSave.S b/libunwind/src/UnwindRegistersSave.S
 --- a/libunwind/src/UnwindRegistersSave.S
 +++ b/libunwind/src/UnwindRegistersSave.S
-@@ -1050,6 +1050,34 @@
+@@ -1049,7 +1049,35 @@
+   JMP(lr)
  
  #endif
- 
++
 +#elif defined(__c33__)
 +
 +DEFINE_LIBUNWIND_FUNCTION(__unw_getcontext)
@@ -543,7 +546,7 @@ diff --git a/libunwind/src/UnwindRegistersSave.S b/libunwind/src/UnwindRegisters
 +  xld.w [%r6+52],%r13
 +  xld.w [%r6+56],%r14
 +  xld.w [%r6+60],%r15
-+
+ 
 +  ld.w %r4,%sp
 +  add %r4,4
 +  xld.w [%r6+64],%r4

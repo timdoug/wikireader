@@ -131,7 +131,34 @@ diff --git a/lld/ELF/InputFiles.cpp b/lld/ELF/InputFiles.cpp
 diff --git a/lld/ELF/InputSection.cpp b/lld/ELF/InputSection.cpp
 --- a/lld/ELF/InputSection.cpp
 +++ b/lld/ELF/InputSection.cpp
-@@ -769,6 +769,7 @@
+@@ -641,6 +641,26 @@
+     return p;
+   default:
+     return 0;
++  }
++}
++
++// A branch is up to two ext words and a jump or call, with one relocation for
++// each. A branch to an undefined weak symbol goes to the next instruction.
++static uint64_t getC33UndefinedRelativeWeakVA(uint64_t type, uint64_t a,
++                                              uint64_t p) {
++  switch (type) {
++  case R_C33_RH:
++  case R_C33_S_RH:
++    return p + 6;
++  case R_C33_RM:
++  case R_C33_S_RM:
++    return p + 4;
++  case R_C33_RL:
++  case R_C33_S_RL:
++  case R_C33_JP:
++    return p + 2;
++  default:
++    return a;
+   }
+ }
+ 
+@@ -769,6 +789,7 @@
      // Variant 1.
    case EM_ARM:
    case EM_AARCH64:
@@ -139,7 +166,7 @@ diff --git a/lld/ELF/InputSection.cpp b/lld/ELF/InputSection.cpp
      return s.getVA(ctx, 0) + ctx.arg.wordsize * 2 +
             ((tls->p_vaddr - ctx.arg.wordsize * 2) & (tls->p_align - 1));
    case EM_MIPS:
-@@ -807,6 +808,7 @@
+@@ -807,6 +828,7 @@
    case R_DTPREL:
    case R_RELAX_GOT_PC_NOPIC:
    case RE_AARCH64_AUTH:
@@ -147,6 +174,15 @@ diff --git a/lld/ELF/InputSection.cpp b/lld/ELF/InputSection.cpp
    case RE_RISCV_ADD:
    case RE_RISCV_LEB128:
      return r.sym->getVA(ctx, a);
+@@ -942,6 +964,8 @@
+         dest = p;
+       else if (ctx.arg.emachine == EM_RISCV)
+         dest = getRISCVUndefinedRelativeWeakVA(r.type, p) + a;
++      else if (ctx.arg.emachine == EM_SE_C33)
++        dest = getC33UndefinedRelativeWeakVA(r.type, a, p);
+       else
+         dest = r.sym->getVA(ctx, a);
+     } else {
 diff --git a/lld/ELF/Relocations.cpp b/lld/ELF/Relocations.cpp
 --- a/lld/ELF/Relocations.cpp
 +++ b/lld/ELF/Relocations.cpp
