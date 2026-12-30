@@ -13,16 +13,7 @@
 #else
 #define ELF_ET_DYN_BASE 0
 #endif
-#ifdef CONFIG_C33_MMU
-#include <uapi/asm/hwcap.h>
-/* Every extended core has the whole instruction set. */
-#define ELF_HWCAP (HWCAP_C33_FILL | HWCAP_C33_COPY | \
-		   HWCAP_C33_COPYU | HWCAP_C33_PIXEL | HWCAP_C33_DIVREM | \
-		   HWCAP_C33_BINARY32 | HWCAP_C33_PACK565 | \
-		   HWCAP_C33_CRC32 | HWCAP_C33_COPY565 | HWCAP_C33_ZCOUNT)
-#else
 #define ELF_HWCAP 0
-#endif
 #define ELF_PLATFORM NULL
 
 /*

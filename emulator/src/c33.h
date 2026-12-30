@@ -54,17 +54,7 @@ enum c33_sreg {
 #define SR_FSR       SR_LEA       /* fault status */
 #define SR_MMUCR     SR_SOR       /* bit 0: translation on */
 #define SR_TP        SR_DP        /* user thread pointer */
-#define SR_CPUID     SR_RSVD12    /* features above the low 16-bit core number */
-#define C33_CPUID_FILL  (1u << 17)
-#define C33_CPUID_COPY  (1u << 18)
-#define C33_CPUID_COPYU (1u << 19)
-#define C33_CPUID_PIXEL (1u << 20)
-#define C33_CPUID_DIVREM (1u << 21)
-#define C33_CPUID_BINARY32 (1u << 22)
-#define C33_CPUID_PACK565 (1u << 23)
-#define C33_CPUID_CRC32 (1u << 24)
-#define C33_CPUID_COPY565 (1u << 25)
-#define C33_CPUID_ZCOUNT (1u << 26)
+#define SR_CPUID     SR_RSVD12    /* core number */
 #define MMUCR_E      1u
 #define C33_VECTOR_PAGE_FAULT 4
 #define C33_VECTOR_PRIVILEGE  5

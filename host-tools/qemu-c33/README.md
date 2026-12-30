@@ -38,8 +38,8 @@ so a unit restarts whole, which is what the kernel does. A
 halfword or word can have any address, and a misaligned `ll.w`, `sc.w`,
 `ll.d`, `sc.d` or line instruction raises `SIGBUS`; `ll.w`/`sc.w` are a
 compare-and-swap against the value `ll.w` read, the reservation being the
-16-byte line, and `ll.d`/`sc.d` are the same with eight bytes. The instructions of chapter 8 of `kv260/MMU.md` are all
-there, and `AT_HWCAP` has every bit the kernel defines. Floating-point
+16-byte line, and `ll.d`/`sc.d` are the same with eight bytes. The
+instructions of chapter 8 of `kv260/MMU.md` are all there. Floating-point
 operations use QEMU's softfloat, separate from the integer model in
 `emulator/src/c33_float.h` that wremu runs, so lockstep compares two
 implementations. The line instructions

@@ -7,7 +7,6 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
-#include <sys/auxv.h>
 #include <time.h>
 #include "../../../emulator/src/c33_float.h"
 
@@ -138,7 +137,6 @@ int main(int argc, char **argv)
         0x40400000, 0x4effffff, 0x4f000000, 0x7f7fffff, 0x7f800000,
         0x7f800001, 0x7fc00001, 0x7fffffff
     };
-    printf("AT_HWCAP=0x%lx\n", getauxval(AT_HWCAP));
     if (argc == 2 && !strcmp(argv[1], "--bench")) {
         bench();
         return 0;

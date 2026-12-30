@@ -1,21 +1,18 @@
 Subject: [PATCH] fast-path: Convert eight C33 window pixels per line store
 
-Use the optional copy565.w instruction for matching RGB and BGR
+Use the copy565.w instruction for matching RGB and BGR
 layouts. Peel up to seven pixels to align the store when that also
 aligns the source. Keep pack565 and the scalar converter for other
-offsets, short rows and older CPUs. Each iteration reads exactly
+offsets and short rows. Each iteration reads exactly
 the pixels that it converts.
 
 diff --git a/pixman/pixman-fast-path.c b/pixman/pixman-fast-path.c
 --- a/pixman/pixman-fast-path.c
 +++ b/pixman/pixman-fast-path.c
-@@ -887,6 +887,47 @@
- #ifndef HWCAP_C33_PACK565
- #define HWCAP_C33_PACK565 128
- #endif
-+#ifndef HWCAP_C33_COPY565
-+#define HWCAP_C33_COPY565 512
-+#endif
+@@ -868,6 +868,44 @@
+ }
+ 
+ #ifdef __c33mmu__
 +
 +/* Each copy565.w converts eight pixels, advancing r10 by 32 bytes.
 + * Subtract 16 from the displacement to advance the output by 16.
@@ -57,7 +54,7 @@ diff --git a/pixman/pixman-fast-path.c b/pixman/pixman-fast-path.c
  /* Two independent pack565 instructions take r6,r10 and r7,r11.
   * Use their encodings for assemblers predating the extension. The
   * earlier pair can run while the last color is still being loaded. */
-@@ -939,7 +980,14 @@
+@@ -920,7 +958,14 @@
      {
          while (height--)
          {
@@ -65,7 +62,7 @@ diff --git a/pixman/pixman-fast-path.c b/pixman/pixman-fast-path.c
 +            /* Eight output pixels fill one aligned line. Peel only if
 +             * the corresponding source address is aligned as well. */
 +            int prefix = (-(uintptr_t)dst & 15) >> 1;
-+            if ((c33_caps & HWCAP_C33_COPY565) && width >= prefix + 8 &&
++            if (width >= prefix + 8 &&
 +                !((uintptr_t)(src + prefix) & 15))
 +                c33_copy565_row (dst, src, width, prefix);
 +            else

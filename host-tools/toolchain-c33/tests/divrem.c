@@ -8,7 +8,6 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
-#include <sys/auxv.h>
 #include <time.h>
 
 extern uint32_t __udivsi3(uint32_t, uint32_t);
@@ -86,7 +85,6 @@ int main(int argc, char **argv)
     if (argc > 1 && !quick)
         return 2;
     int repeats = quick ? 2 : 64;
-    printf("division HWCAP=%lx\n", getauxval(AT_HWCAP));
     for (unsigned i = 0; i < sizeof edge / sizeof *edge; ++i)
         for (unsigned j = 0; j < sizeof edge / sizeof *edge; ++j)
             if (!check(edge[i], edge[j]))

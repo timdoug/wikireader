@@ -1,21 +1,17 @@
 Subject: [PATCH] fast-path: Pack two window pixels per C33 instruction
 
-Check the new Linux hardware capability once per rectangle and
-keep the ordinary 32-to-16 converter available to older cores.
+Keep the ordinary 32-to-16 converter for rows under eight pixels.
 Align the destination, read only complete groups of eight pixels,
 and leave both edges to the scalar loop.
 
 diff --git a/pixman/pixman-fast-path.c b/pixman/pixman-fast-path.c
 --- a/pixman/pixman-fast-path.c
 +++ b/pixman/pixman-fast-path.c
-@@ -883,6 +883,43 @@
+@@ -867,6 +867,40 @@
      }
  }
  
 +#ifdef __c33mmu__
-+#ifndef HWCAP_C33_PACK565
-+#define HWCAP_C33_PACK565 128
-+#endif
 +/* Two independent pack565 instructions take r6,r10 and r7,r11.
 + * Use their encodings for assemblers predating the extension. The
 + * earlier pair can run while the last color is still being loaded. */
@@ -52,13 +48,12 @@ diff --git a/pixman/pixman-fast-path.c b/pixman/pixman-fast-path.c
  /* Copy a redirected 32-bit window to a 16-bit screen. SRC replaces
   * every destination channel, even for pixels with zero alpha. */
  static void
-@@ -896,6 +933,19 @@
- 
+@@ -881,6 +915,19 @@
      PIXMAN_IMAGE_GET_LINE (dest_image, dest_x, dest_y, uint16_t, dst_stride, dst, 1);
      PIXMAN_IMAGE_GET_LINE (src_image, src_x, src_y, uint32_t, src_stride, src, 1);
-+
+ 
 +#ifdef __c33mmu__
-+    if (width >= 8 && (c33_caps & HWCAP_C33_PACK565))
++    if (width >= 8)
 +    {
 +        while (height--)
 +        {
@@ -69,6 +64,7 @@ diff --git a/pixman/pixman-fast-path.c b/pixman/pixman-fast-path.c
 +        return;
 +    }
 +#endif
- 
++
      while (height--)
      {
+         int32_t x;

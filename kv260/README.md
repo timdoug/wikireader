@@ -1278,12 +1278,11 @@ per-thread table. The varied-background test went from 282 to 284
 ns/pixel. Three samples decide whether to try the table. Each lookup
 still checks the actual destination pixel.
 
-For wide spans, Pixman checks `AT_HWCAP` and uses `fill.w` for aligned
-lines, with scalar edges. The initial loop filled 16 words per pass.
-Full 16-bit fills on the board took 1.49 ms
-instead of 5.88 ms, 32-bit fills 2.96 ms instead of 16.69 ms. The
-32-bit test is an offscreen surface. The desktop still uses RGB565.
-Forcing the capability bit off also passed all the pixel checks.
+For wide spans, Pixman uses `fill.w` for aligned lines, with scalar
+edges. The initial loop filled 16 words per pass. Full 16-bit fills on
+the board took 1.49 ms instead of 5.88 ms, 32-bit fills 2.96 ms instead
+of 16.69 ms. The 32-bit test is an offscreen surface. The desktop still
+uses RGB565.
 
 The current loop fills up to 64 words per pass and joins adjacent
 rows that occupy the whole stride. `pix-bench --fills` checks widths,
@@ -1292,19 +1291,18 @@ final image. At 190 MHz in Verilator the 1024×768 fill went from
 1.52 to 1.22 ms at 16 bits and from 3.02 to 2.46 ms at 32 bits.
 
 The pixel build adds `blend565` for opaque text and `addsat.b` for A8
-masks. Pixman checks `AT_HWCAP` when it initializes its fast paths.
-Older systems keep the cached blends. For disjoint, left-to-right
-A8 glyphs with a solid source and matching coordinates, Pixman can
-draw straight into the 565 destination. Combining marks, overlapping
-boxes and runs clipped by the mask still use a temporary mask.
+masks. For disjoint, left-to-right A8 glyphs with a solid source and
+matching coordinates, Pixman can draw straight into the 565 destination.
+Combining marks, overlapping boxes and runs clipped by the mask still
+use a temporary mask.
 
 On the 190 MHz board the installed package took 46 ns/pixel over
-both backgrounds. The same binary with hardware capabilities masked
-off took 114 and 284 ns/pixel. A row of 24 separated 8×12 glyphs took
-233 µs, down from 1,242 µs with the fallback. For overlapping glyphs
-the times were 503 and 1,602 µs. Both paths passed the pixel reference,
-405,504 A8 byte checks, narrow stems at widths 1 through 17, and
-clipped, overlapping and translated glyph tests.
+both backgrounds. The C loops took 114 and 284 ns/pixel. A row of 24
+separated 8×12 glyphs took 233 µs, down from 1,242 µs with the C loops.
+For overlapping glyphs the times were 503 and 1,602 µs. Both paths
+passed the pixel reference, 405,504 A8 byte checks, narrow stems at
+widths 1 through 17, and clipped, overlapping and translated glyph
+tests.
 
 We switched only Xorg's Pixman library on the new bitstream and ran
 the local Dillo discussion benchmark above. These times include the

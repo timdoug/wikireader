@@ -122,7 +122,7 @@ _start:
 
 	set	LOG_PTR, LOG
 	set	ACTION, 0
-	rsr	4, 12			/* CPUID and feature bits */
+	rsr	4, 12			/* core number */
 
 	/* Translation on through the identity megapage. */
 	xld.w	%r4,ROOT1 + 1

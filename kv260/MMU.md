@@ -62,9 +62,8 @@ until written. Extended mode is for software written for it; programs
 that write unimplemented PE special registers or put arbitrary values in
 reserved PSR bits behave differently there.
 
-The extended personality is a property of the machine. The supervisor
-can read optional instruction features from `%cpuid`. Linux reports them
-to user programs through `AT_HWCAP`.
+The extended personality is a property of the machine. Every extended
+core has every instruction in this document.
 
 ### 2.3 Encoding and register choices
 
@@ -418,7 +417,7 @@ these are unimplemented (section 2.1).
 | 6 | `%fsr` | 0 | Supervisor, read only | Fault status |
 | 7 | `%mmucr` | 0 | Supervisor | Bit 0 E (translation on); other bits read as zero |
 | 9 | `%tp` | 0 | User and supervisor | Thread pointer for the `c33-linux-gnu` ABI |
-| 12 | `%cpuid` | implementation | Supervisor, read only | Core number in bits 15–0, feature bits in 31–16 |
+| 12 | `%cpuid` | implementation | Supervisor, read only | Core number in bits 15–0; other bits read as zero |
 | 13 | `%usp` | undefined | Supervisor | User stack pointer bank |
 | 14 | `%ssp` | undefined | Supervisor | Supervisor stack pointer bank |
 
@@ -474,7 +473,7 @@ Compare-and-swap:
 The data register is even and holds the low word. An odd number and a
 prefix are undefined. The base can be any register, including one of the
 two that `ll.d` writes. Both instructions require 8-byte alignment. They
-are part of every extended core and have no feature bit.
+are part of every extended core.
 
 There is one reservation, and the rules of `ll.w` and `sc.w` apply to it
 without regard to the size of the access that set it.
@@ -518,9 +517,6 @@ raises vector 6.
 
 ### 8.3 Repeated word store
 
-Bit 17 of `%cpuid` advertises `fill.w`. Linux exposes this feature as
-bit 1 of `AT_HWCAP` (`HWCAP_C33_FILL`).
-
 | Instruction | Encoding | Effect |
 | --- | --- | --- |
 | `fill.w [%rb]+,%rs` | `0xbf00 \| rb << 4 \| rs` | Store the old value of `%rs` at offsets 0, 4, 8 and 12 from the old `%rb`, then add 16 to `%rb` |
@@ -539,9 +535,6 @@ address order. Other machines can select the wide interface for each
 word stores everywhere. Software can't assume 16-byte atomicity.
 
 ### 8.4 Aligned line copy
-
-Bit 18 of `%cpuid` advertises `copy.w`. Linux exposes it as bit 2 of
-`AT_HWCAP` (`HWCAP_C33_COPY`).
 
 | Instruction | Encoding | Effect |
 | --- | --- | --- |
@@ -567,9 +560,6 @@ leave that line intact. If either physical region lacks line support,
 the core copies in ascending word order. The transfer isn't atomic.
 
 ### 8.5 Line copy from an unaligned source
-
-Bit 19 of `%cpuid` advertises `copyu.w`. Linux exposes it as bit 3 of
-`AT_HWCAP` (`HWCAP_C33_COPYU`).
 
 | Instruction | Encoding | Effect |
 | --- | --- | --- |
@@ -602,9 +592,6 @@ on the data port or an intervening ARM window access restores the
 ordinary read sequence.
 
 ### 8.6 Packed pixels
-
-Bit 20 of `%cpuid` advertises both pixel instructions. Linux exposes
-them as bit 4 of `AT_HWCAP` (`HWCAP_C33_PIXEL`).
 
 | Instruction | Encoding | Allowed sources |
 | --- | --- | --- |
@@ -639,9 +626,6 @@ any address calculations that might use a multiply.
 
 ### 8.7 Unsigned division
 
-Bit 21 of `%cpuid` advertises `divremu.w`. Linux exposes it as bit 5 of
-`AT_HWCAP` (`HWCAP_C33_DIVREM`).
-
 | Instruction | Encoding | Allowed divisors |
 | --- | --- | --- |
 | `divremu.w %rd,%rs` | `0x0700 \| rs << 4 \| rd` | `%r12`, `%r14` |
@@ -658,9 +642,6 @@ it undefined. It can occupy a delay slot. Read ALR before executing a
 multiply or another divide if the remainder is needed.
 
 ### 8.8 Single-precision arithmetic
-
-Bit 22 of `%cpuid` advertises the six binary32 instructions together.
-Linux exposes them as bit 6 of `AT_HWCAP` (`HWCAP_C33_BINARY32`).
 
 | Instruction | Encoding | New value of `%rd` |
 | --- | --- | --- |
@@ -693,9 +674,6 @@ The instructions don't generate floating-point traps or status flags.
 
 ### 8.9 Packing RGB565 pixels
 
-Bit 23 of `%cpuid` advertises `pack565`. Linux exposes it as bit 7
-of `AT_HWCAP` (`HWCAP_C33_PACK565`).
-
 `pack565 %rd,%rs` encodes as `0x0100 | rs << 4 | rd`. Any general
 register can be the destination. The source is `%r10` or `%r11`.
 The instruction reads both registers before updating the destination.
@@ -710,9 +688,6 @@ slot. It preserves PSR, AHR, ALR and the load-linked reservation. An
 `ext` prefix raises the undefined instruction exception.
 
 ### 8.10 CRC-32 over one word
-
-Bit 24 of `%cpuid` advertises `crc32.w`. Linux exposes it as bit 8
-of `AT_HWCAP` (`HWCAP_C33_CRC32`).
 
 `crc32.w %rd,%rs` encodes as `0x0100 | rs << 4 | rd`. The source is
 `%r14` or `%r15`. Any general register can hold the running CRC.
@@ -735,9 +710,6 @@ mode, can occupy a delay slot and preserves PSR, AHR, ALR and the
 reservation. An `ext` prefix raises the undefined instruction exception.
 
 ### 8.11 Copying eight pixels to RGB565
-
-Bit 25 of `%cpuid` advertises `copy565.w`. Linux exposes it as bit 9
-of `AT_HWCAP` (`HWCAP_C33_COPY565`).
 
 | Instruction | Encoding | Operation |
 | --- | --- | --- |
@@ -766,10 +738,6 @@ while the next output starts 16 bytes after the last one.
 
 ### 8.12 Counting zero bits
 
-Bit 26 of `%cpuid` advertises both instructions. Linux reports bit 10
-of `AT_HWCAP` (`HWCAP_C33_ZCOUNT`). Core zero with all ten optional
-features reads `0x07fe0000`.
-
 | Instruction | Encoding | Effect |
 | --- | --- | --- |
 | `clz.w %rd` | `0x02e0 \| rd` | Replace the word with its count of leading zero bits |
@@ -782,9 +750,8 @@ the undefined instruction exception.
 
 ### 8.13 Double-precision arithmetic, comparisons and conversions
 
-These instructions are part of every extended core and have no feature
-bit. They occupy `0xe000`–`0xedff`: bits 11–8 select the operation, bits
-7–4 `%rs` and bits 3–0 `%rd`.
+These instructions occupy `0xe000`–`0xedff`: bits 11–8 select the
+operation, bits 7–4 `%rs` and bits 3–0 `%rd`.
 
 | Instruction | Encoding | Effect | Clocks |
 | --- | --- | --- | ---: |

@@ -130,7 +130,7 @@ static uint64_t smp_ticks(void)
 static bool smp_irq(void *ctx, unsigned *vector, unsigned *priority)
 {
 	struct c33 *c = ctx;
-	unsigned id = c->sr[SR_CPUID] & 0xffff;
+	unsigned id = c->sr[SR_CPUID];
 
 	if (pending[id] || (deadline[id] && smp_ticks() >= deadline[id])) {
 		*vector = pending[id] ? 0xf0 : 0xf1;

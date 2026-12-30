@@ -23,7 +23,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/auxv.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/ptrace.h>
@@ -913,9 +912,6 @@ static unsigned over565(uint16_t dst, uint32_t pen, uint8_t mask)
 
 static void test_pixels(void)
 {
-	if (!(getauxval(AT_HWCAP) & 16))
-		return;
-
 	/* Every pair of byte values, with unrelated sums across lanes. */
 	int ok = 1;
 	for (unsigned i = 0; i < 65536; i += 4) {
@@ -955,9 +951,6 @@ static void test_pixels(void)
 
 static void test_zcount(void)
 {
-	if (!(getauxval(AT_HWCAP) & 1024))
-		return;
-
 	int ok = 1;
 	for (unsigned i = 0; i <= 32; ++i) {
 		register uint32_t left __asm__("r4") = i == 32 ? 0 : UINT32_MAX >> i;
@@ -978,9 +971,6 @@ static uint32_t crc32_word(uint32_t initial, uint32_t data)
 
 static void test_crc32(void)
 {
-	if (!(getauxval(AT_HWCAP) & 256))
-		return;
-
 	/* The gzip CRC of "12345678" is 0x9ae0daaf. Exercise every
 	 * input bit individually, then stream pseudorandom data. */
 	uint32_t crc = crc32_word(~0u, 0x34333231);
@@ -1003,9 +993,6 @@ static void test_crc32(void)
 
 static void test_pack565(void)
 {
-	if (!(getauxval(AT_HWCAP) & 128))
-		return;
-
 	/* Walk every output bit pattern in each lane. Fill the discarded
 	 * bits with noise, including both alpha bytes. */
 	int ok = 1;
@@ -1028,9 +1015,6 @@ static void test_pack565(void)
 
 static void test_divrem(void)
 {
-	if (!(getauxval(AT_HWCAP) & 32))
-		return;
-
 	/* Check the division identity without relying on a library divide.
 	 * Vary the operand sizes to cover long and short quotient paths. */
 	int ok = 1;
@@ -1052,9 +1036,6 @@ static void test_divrem(void)
 
 static void test_binary32(void)
 {
-	if (!(getauxval(AT_HWCAP) & 64))
-		return;
-
 	/* Compare the bits directly. A floating-point reference compiled
 	 * here might use the same instructions as the operation under test. */
 	static const struct {
@@ -1115,9 +1096,6 @@ static uint32_t *fill_line(uint32_t *base, uint32_t value)
 
 static void test_fill(void)
 {
-	if (!(getauxval(AT_HWCAP) & 2))
-		return;
-
 	uint32_t *p = map(2 * PAGE, PROT_READ | PROT_WRITE);
 	uint32_t *last = p + PAGE / 4 - 4;
 	const uint32_t word = 0x39a8f24e;
@@ -1158,9 +1136,6 @@ static const uint32_t *copy_line(uint32_t *dst, const uint32_t *src)
 
 static void test_copy_line(void)
 {
-	if (!(getauxval(AT_HWCAP) & 4))
-		return;
-
 	uint32_t *p = map(4 * PAGE, PROT_READ | PROT_WRITE);
 	uint32_t *src = p + PAGE / 4 - 4;
 	uint32_t *dst = src + 2 * PAGE / 4;
@@ -1236,9 +1211,6 @@ static int copy_fault(unsigned char *dst, const unsigned char *src)
 
 static void test_copy_unaligned(void)
 {
-	if (!(getauxval(AT_HWCAP) & 8))
-		return;
-
 	unsigned char *p = map(4 * PAGE, PROT_READ | PROT_WRITE);
 	unsigned char *edge = p + PAGE;
 	unsigned char *dst = p + 3 * PAGE - 16;
@@ -1331,9 +1303,6 @@ static int copy565_fault(unsigned char *dst, const unsigned char *src)
 
 static void test_copy565(void)
 {
-	if (!(getauxval(AT_HWCAP) & 512))
-		return;
-
 	unsigned char *p = map(4 * PAGE, PROT_READ | PROT_WRITE);
 	unsigned char *src = p + PAGE - 16;
 	unsigned char *dst = p + 3 * PAGE - 16;

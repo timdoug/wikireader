@@ -1,26 +1,14 @@
 Subject: [PATCH] fast-path: use packed pixels for C33 text and mask composition
 
-Use the optional C33 register operations for opaque solid OVER A8
+Use the C33 register operations for opaque solid OVER A8
 onto RGB565 and BGR565, plus saturating ADD on A8 masks. Load and
 store only the requested pixels, including on narrow stems. Keep
-the scalar and cached paths for older bitstreams and translucent
-pens. Query AT_HWCAP once when the fast paths are initialized.
+the scalar and cached paths for translucent pens.
 
 diff --git a/pixman/pixman-fast-path.c b/pixman/pixman-fast-path.c
 --- a/pixman/pixman-fast-path.c
 +++ b/pixman/pixman-fast-path.c
-@@ -33,6 +33,10 @@
- #ifndef HWCAP_C33_FILL
- #define HWCAP_C33_FILL 2
- #endif
-+#ifndef HWCAP_C33_PIXEL
-+#define HWCAP_C33_PIXEL 16
-+#endif
-+static unsigned long c33_caps;
- #endif
- #include "pixman-private.h"
- #include "pixman-combine32.h"
-@@ -533,6 +537,90 @@
+@@ -527,6 +527,90 @@
      }
  }
  
@@ -111,22 +99,22 @@ diff --git a/pixman/pixman-fast-path.c b/pixman/pixman-fast-path.c
  static void
  fast_composite_over_n_8_0565 (pixman_implementation_t *imp,
                                pixman_composite_info_t *info)
-@@ -553,6 +641,14 @@
- 
+@@ -548,6 +632,14 @@
      PIXMAN_IMAGE_GET_LINE (dest_image, dest_x, dest_y, uint16_t, dst_stride, dst_line, 1);
      PIXMAN_IMAGE_GET_LINE (mask_image, mask_x, mask_y, uint8_t, mask_stride, mask_line, 1);
-+
+ 
 +#ifdef __c33mmu__
-+    if (srca == 0xff && width > 0 && (c33_caps & HWCAP_C33_PIXEL))
++    if (srca == 0xff && width > 0)
 +    {
 +	c33_over_565 (src, mask_line, mask_stride, dst_line, dst_stride, width, height);
 +	return;
 +    }
 +#endif
- 
++
      /* A cheap sample avoids the lookup cost over most photographs.
       * Every lookup still checks the actual destination pixel.
-@@ -821,6 +917,51 @@
+      */
+@@ -815,6 +907,51 @@
      }
  }
  
@@ -178,46 +166,18 @@ diff --git a/pixman/pixman-fast-path.c b/pixman/pixman-fast-path.c
  static void
  fast_composite_add_8_8 (pixman_implementation_t *imp,
  			pixman_composite_info_t *info)
-@@ -835,6 +976,14 @@
- 
+@@ -830,6 +967,14 @@
      PIXMAN_IMAGE_GET_LINE (src_image, src_x, src_y, uint8_t, src_stride, src_line, 1);
      PIXMAN_IMAGE_GET_LINE (dest_image, dest_x, dest_y, uint8_t, dst_stride, dst_line, 1);
-+
+ 
 +#ifdef __c33mmu__
-+    if (width >= 4 && (c33_caps & HWCAP_C33_PIXEL))
++    if (width >= 4)
 +    {
 +	c33_add_8 (src_line, src_stride, dst_line, dst_stride, width, height);
 +	return;
 +    }
 +#endif
- 
++
      while (height--)
      {
-@@ -2204,7 +2353,7 @@
-     uint32_t v32 = v | (uint32_t)v << 16;
-     int i;
- #ifdef __c33mmu__
--    pixman_bool_t bulk = width >= 64 && (getauxval (AT_HWCAP) & HWCAP_C33_FILL);
-+    pixman_bool_t bulk = width >= 64 && (c33_caps & HWCAP_C33_FILL);
- #endif
- 
-     dst = dst + y * short_stride + x;
-@@ -2252,7 +2401,7 @@
- {
-     int i;
- #ifdef __c33mmu__
--    pixman_bool_t bulk = width >= 32 && (getauxval (AT_HWCAP) & HWCAP_C33_FILL);
-+    pixman_bool_t bulk = width >= 32 && (c33_caps & HWCAP_C33_FILL);
- #endif
- 
-     bits = bits + y * stride + x;
-@@ -3437,6 +3586,9 @@
- {
-     pixman_implementation_t *imp = _pixman_implementation_create (fallback, c_fast_paths);
- 
-+#ifdef __c33mmu__
-+    c33_caps = getauxval (AT_HWCAP);
-+#endif
-     imp->fill = fast_path_fill;
-     imp->iter_info = fast_iters;
- 
+ 	dst = dst_line;

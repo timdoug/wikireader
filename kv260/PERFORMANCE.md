@@ -279,9 +279,8 @@ The board hasn't run this build.
 
 The `copy565.w` extension in `7dfbd5e0` repurposes the two source lines
 already saved by the L1 for unaligned copies. The store selects the
-red, green and blue bits of eight pixels. The kernel advertises the
-instruction through `AT_HWCAP`. Pixman patch 0015 tests that bit before
-using the instruction, so the same library still runs on older cores.
+red, green and blue bits of eight pixels. Pixman patch 0015 uses the
+instruction.
 
 In Verilator at 175 MHz, `pix-bench --windows` on this revision took
 2,748 µs to present an aligned 400×400 rectangle with the previous

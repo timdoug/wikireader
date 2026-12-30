@@ -649,11 +649,12 @@ static void test_double_fault(void)
 
 static void test_cpuid(void)
 {
-	printf("\noptional features\n");
+	printf("\ncore number\n");
 	setup(true);
+	c.sr[SR_CPUID] = 3;
 	put16(KCODE, LD_R_SREG(1, SR_CPUID));
 	step(1);
-	check("CPUID reports all ten extensions and core 0", c.r[1], 2046u << 16);
+	check("CPUID reads as the core number", c.r[1], 3);
 }
 
 static void test_zcount(void)

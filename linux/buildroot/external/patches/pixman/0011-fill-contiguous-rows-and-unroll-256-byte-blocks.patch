@@ -6,12 +6,12 @@ rows separate.
 
 Process long aligned spans in 256-byte blocks. Use fill.w for
 complete lines even at the end of short rows, leaving only partial
-lines for the scalar tail. Keep the original capability check.
+lines for the scalar tail.
 
 diff --git a/pixman/pixman-fast-path.c b/pixman/pixman-fast-path.c
 --- a/pixman/pixman-fast-path.c
 +++ b/pixman/pixman-fast-path.c
-@@ -2531,8 +2531,31 @@
+@@ -2512,8 +2512,31 @@
  }
  
  #ifdef __c33mmu__
@@ -45,18 +45,16 @@ diff --git a/pixman/pixman-fast-path.c b/pixman/pixman-fast-path.c
  static force_inline uint32_t *
  fill_lines (uint32_t *dst, uint32_t v, int *count)
  {
-@@ -2540,19 +2563,24 @@
+@@ -2521,19 +2544,24 @@
  
      while ((uintptr_t)dst & 15)
      {
 -	*dst++ = v;
 -	n--;
--    }
--
 +        *dst++ = v;
 +        n--;
-+    }
-+
+     }
+ 
 +    while (n >= 64)
 +    {
 +        dst = fill_group (dst, v, 16);
@@ -81,19 +79,19 @@ diff --git a/pixman/pixman-fast-path.c b/pixman/pixman-fast-path.c
      }
  
      *count = n;
-@@ -2577,6 +2605,8 @@
+@@ -2558,6 +2586,8 @@
      int i;
  #ifdef __c33mmu__
-     pixman_bool_t bulk = width >= 64 && (c33_caps & HWCAP_C33_FILL);
+     pixman_bool_t bulk = width >= 64;
 +    if (bulk)
 +        join_fill_rows (short_stride, &width, &height);
  #endif
  
      dst = dst + y * short_stride + x;
-@@ -2625,6 +2655,8 @@
+@@ -2606,6 +2636,8 @@
      int i;
  #ifdef __c33mmu__
-     pixman_bool_t bulk = width >= 32 && (c33_caps & HWCAP_C33_FILL);
+     pixman_bool_t bulk = width >= 32;
 +    if (bulk)
 +        join_fill_rows (stride, &width, &height);
  #endif

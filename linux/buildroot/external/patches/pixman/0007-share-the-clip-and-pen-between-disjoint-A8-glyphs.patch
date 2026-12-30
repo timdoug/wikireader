@@ -3,65 +3,38 @@ Subject: [PATCH] Share the clip and pen between disjoint A8 glyphs on C33
 For opaque solid text on 565, drive the packed blend loop directly
 with each clipped mask. The cache owns plain A8 images, and the
 disjoint run check already proves that the extents fit in int32_t.
-Keep the regular compositor for translucent pens, complex clips and
-CPUs without HWCAP_C33_PIXEL.
+Keep the regular compositor for translucent pens and complex clips.
 
 diff --git a/pixman/pixman-fast-path.c b/pixman/pixman-fast-path.c
 --- a/pixman/pixman-fast-path.c
 +++ b/pixman/pixman-fast-path.c
-@@ -619,8 +619,14 @@
+@@ -609,8 +609,8 @@
      }
  }
  
 -static noinline void
 -c33_over_565 (uint32_t color, const uint8_t *mask_line, int mask_stride,
-+pixman_bool_t
-+_pixman_c33_has_pixel (void)
-+{
-+    return c33_caps & HWCAP_C33_PIXEL;
-+}
-+
 +noinline void
 +_pixman_c33_over_565 (uint32_t color, const uint8_t *mask_line, int mask_stride,
                uint16_t *dst_line, int dst_stride, int width, int height)
  {
      if (width <= 11 && !((uintptr_t)mask_line & 3))
-@@ -704,7 +710,7 @@
+@@ -694,7 +694,7 @@
  #ifdef __c33mmu__
-     if (srca == 0xff && width > 0 && (c33_caps & HWCAP_C33_PIXEL))
+     if (srca == 0xff && width > 0)
      {
 -	c33_over_565 (src, mask_line, mask_stride, dst_line, dst_stride, width, height);
 +	_pixman_c33_over_565 (src, mask_line, mask_stride, dst_line, dst_stride, width, height);
  	return;
      }
  #endif
-diff --git a/pixman/pixman-private.h b/pixman/pixman-private.h
---- a/pixman/pixman-private.h
-+++ b/pixman/pixman-private.h
-@@ -539,6 +539,15 @@
-     pixman_combine_float_func_t	combine_float[PIXMAN_N_OPERATORS];
-     pixman_combine_float_func_t	combine_float_ca[PIXMAN_N_OPERATORS];
- };
-+
-+#ifdef __c33mmu__
-+pixman_bool_t
-+_pixman_c33_has_pixel (void);
-+
-+void
-+_pixman_c33_over_565 (uint32_t color, const uint8_t *mask, int mask_stride,
-+                      uint16_t *dst, int dst_stride, int width, int height);
-+#endif
- 
- uint32_t
- _pixman_image_get_solid (pixman_implementation_t *imp,
 diff --git a/pixman/pixman-glyph.c b/pixman/pixman-glyph.c
 --- a/pixman/pixman-glyph.c
 +++ b/pixman/pixman-glyph.c
-@@ -644,6 +644,73 @@
-     }
+@@ -645,6 +645,70 @@
      return TRUE;
  }
-+
+ 
 +#ifdef __c33mmu__
 +/* disjoint_a8 has already checked glyph formats and coordinates.
 + * Use a single clip box and a single pen for the entire run.
@@ -76,9 +49,6 @@ diff --git a/pixman/pixman-glyph.c b/pixman/pixman-glyph.c
 +    pixman_box32_t *clip;
 +    uint32_t color;
 +    int i, n;
-+
-+    if (!_pixman_c33_has_pixel ())
-+        return FALSE;
 +
 +    _pixman_image_validate (src);
 +    _pixman_image_validate (dest);
@@ -128,10 +98,11 @@ diff --git a/pixman/pixman-glyph.c b/pixman/pixman-glyph.c
 +    return TRUE;
 +}
 +#endif
- 
++
  /* Conceptually, for each glyph, (white IN glyph) is PIXMAN_OP_ADDed to an
   * infinitely big mask image at the position such that the glyph origin point
-@@ -693,6 +760,10 @@
+  * is positioned at the (glyphs[i].x, glyphs[i].y) point.
+@@ -693,6 +757,10 @@
  	mask_x <= INT32_MAX - width && mask_y <= INT32_MAX - height &&
  	disjoint_a8 (mask_x, mask_y, width, height, n_glyphs, glyphs))
      {
@@ -142,3 +113,19 @@ diff --git a/pixman/pixman-glyph.c b/pixman/pixman-glyph.c
  	pixman_composite_glyphs_no_mask (op, src, dest, 0, 0, 0, 0, cache, n_glyphs, glyphs);
  	return;
      }
+diff --git a/pixman/pixman-private.h b/pixman/pixman-private.h
+--- a/pixman/pixman-private.h
++++ b/pixman/pixman-private.h
+@@ -540,6 +540,12 @@
+     pixman_combine_float_func_t	combine_float_ca[PIXMAN_N_OPERATORS];
+ };
+ 
++#ifdef __c33mmu__
++void
++_pixman_c33_over_565 (uint32_t color, const uint8_t *mask, int mask_stride,
++                      uint16_t *dst, int dst_stride, int width, int height);
++#endif
++
+ uint32_t
+ _pixman_image_get_solid (pixman_implementation_t *imp,
+ 			 pixman_image_t *         image,
