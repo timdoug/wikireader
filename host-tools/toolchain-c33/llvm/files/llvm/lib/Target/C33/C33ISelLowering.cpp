@@ -727,6 +727,7 @@ SDValue C33TargetLowering::lowerFDPICAddress(SDValue Op,
 static bool isNearData(const GlobalValue *GV, const DataLayout &DL) {
   auto *Var = dyn_cast_or_null<GlobalVariable>(GV->getAliaseeObject());
   if (!Var || Var->isConstant() || Var->hasSection() ||
+      Var->getCodeModel() == CodeModel::Large ||
       !Var->getValueType()->isSized())
     return false;
   uint64_t Size = DL.getTypeAllocSize(Var->getValueType());

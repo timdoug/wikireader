@@ -266,6 +266,19 @@ class C33TargetCodeGenInfo : public TargetCodeGenInfo {
 public:
   C33TargetCodeGenInfo(CodeGenTypes &CGT)
       : TargetCodeGenInfo(std::make_unique<C33ABIInfo>(CGT)) {}
+
+  // A const object of a class with a constructor is in read-only data if its
+  // initializer is constant, and in writable data otherwise. Only the file
+  // that defines it shows which, so a declaration gets the large code model:
+  // C33ISelLowering.cpp then uses the offset from __dp that reaches both.
+  void setTargetAttributes(const Decl *D, llvm::GlobalValue *GV,
+                           CodeGen::CodeGenModule &CGM) const override {
+    auto *Var = dyn_cast<llvm::GlobalVariable>(GV);
+    auto *VD = dyn_cast_or_null<VarDecl>(D);
+    if (Var && VD && Var->isDeclaration() && !Var->isConstant() &&
+        CGM.getContext().getBaseElementType(VD->getType()).isConstQualified())
+      Var->setCodeModel(llvm::CodeModel::Large);
+  }
 };
 } // namespace
 
