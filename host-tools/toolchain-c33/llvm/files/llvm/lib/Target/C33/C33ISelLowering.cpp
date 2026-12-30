@@ -685,7 +685,8 @@ SDValue C33TargetLowering::lowerFDPICAddress(SDValue Op,
     }
     auto *Var = dyn_cast_or_null<GlobalVariable>(GO);
     if (Var && GV->isDSOLocal() && !Var->isConstant() &&
-        !GV->isThreadLocal() && !GV->hasSection())
+        !GV->isThreadLocal() && !GV->hasSection() &&
+        Var->getCodeModel() != CodeModel::Large)
       return DAG.getNode(C33ISD::DPADDR, DL, MVT::i32, DP,
                          DAG.getTargetGlobalAddress(GV, DL, MVT::i32,
                                                     N->getOffset()));
