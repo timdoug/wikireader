@@ -164,7 +164,7 @@ static bool read_window(uint32_t offset, void *dst, uint32_t len)
 		barrier();
 		if (!ioctl(device, WIKIREADER_IOC_READ_WINDOW, &request))
 			return true;
-		if (errno != ENOTTY && errno != EOPNOTSUPP) {
+		if (errno != EOPNOTSUPP) {
 			perror("c33-linuxd: window DMA");
 			return false;
 		}

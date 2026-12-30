@@ -17,6 +17,8 @@ IVERILOG ?= iverilog
 VVP ?= vvp
 VERILATOR_JOBS ?= 4
 CROSS_COMPILE ?= $(abspath ../host-tools/toolchain-c33/work/install/bin)/c33-epson-elf-
+# C33ext programs.
+C33MMU_BIN ?= $(abspath ../host-tools/toolchain-c33/work/llvm-build/bin)
 FLASH ?= $(abspath ../samo-lib/mbr/flash.rom)
 LINUX_CORES ?= $(if $(filter test-smp,$(MAKECMDGOALS)),4,1)
 SMP_CORES := $(filter 2 4,$(LINUX_CORES))
@@ -222,15 +224,15 @@ $(BUILD)/l2-chain: rtl/kv260_l2.sv sim/l2_chain.cpp Makefile | $(BUILD)
 		-o $(abspath $@) $(abspath rtl/kv260_l2.sv sim/l2_chain.cpp)
 
 $(BUILD)/internal-ram.elf: sim/internal_ram.s | $(BUILD)
-	$(CROSS_COMPILE)as -mc33pe -o $(BUILD)/internal-ram.o $<
-	$(CROSS_COMPILE)ld -Ttext=0x10040000 -o $@ $(BUILD)/internal-ram.o
+	$(C33MMU_BIN)/clang --target=c33mmu-unknown-none-elf -c -o $(BUILD)/internal-ram.o $<
+	$(C33MMU_BIN)/ld.lld -n -Ttext=0x10040000 -o $@ $(BUILD)/internal-ram.o
 
 test-ram: $(LINUX_TEST) $(BUILD)/internal-ram.elf $(LINUX_DTB)
 	$(LINUX_TEST) -x -m 256 -k $(BUILD)/internal-ram.elf -d $(LINUX_DTB) -n 1000000
 
 $(BUILD)/smp.elf: sim/smp.s | $(BUILD)
-	$(CROSS_COMPILE)as -mc33pe -o $(BUILD)/smp.o $<
-	$(CROSS_COMPILE)ld -Ttext=0x10040000 -o $@ $(BUILD)/smp.o
+	$(C33MMU_BIN)/clang --target=c33mmu-unknown-none-elf -c -o $(BUILD)/smp.o $<
+	$(C33MMU_BIN)/ld.lld -n -Ttext=0x10040000 -o $@ $(BUILD)/smp.o
 
 $(BUILD)/smp-fetch: rtl/kv260_smp.sv sim/smp_fetch.sv | $(BUILD)
 	$(IVERILOG) -g2012 -s smp_fetch -o $@ $^

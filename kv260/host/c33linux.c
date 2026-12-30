@@ -124,7 +124,7 @@ unsigned int c33_parse_ram_mib(const char *s)
 	return mib;
 }
 
-/* Update existing cells in place. Older trees can lack the CPU node.
+/* Update existing cells in place.
  * The oscillators also have clock-frequency properties. Leave those alone. */
 bool c33_patch_tree(uint8_t *fdt, size_t len, uint32_t ram_size, uint32_t cpu_hz,
 		    const struct c33_video *video)
@@ -157,8 +157,7 @@ bool c33_patch_tree(uint8_t *fdt, size_t len, uint32_t ram_size, uint32_t cpu_hz
 				cpu = cpus && !strcmp(name, "cpu@0");
 			}
 			if ((depth == 2 && !strcmp(name, "framebuffer")) ||
-			    ((depth == 2 || (depth == 3 && reserved)) &&
-			     !strncmp(name, "framebuffer@", 12)))
+			    (depth == 3 && reserved && !strncmp(name, "framebuffer@", 12)))
 				framebuffer_depth = depth;
 			off += (n + 4) & ~(size_t)3;
 		} else if (token == 2) {	/* FDT_END_NODE */

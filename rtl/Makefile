@@ -9,7 +9,10 @@ NEXTPNR  ?= nextpnr-himbaechel
 # DDR3 build only, with a lower clock; router1 routes every seed tried.
 NEXTPNR_FLAGS ?= --router router1
 GOWIN_PACK ?= gowin_pack
+# The classic C33: the WikiReader, the Primer and the OneChipBook.
 CROSS_COMPILE ?= c33-epson-elf-
+# C33ext programs.
+C33MMU_BIN ?= $(abspath ../host-tools/toolchain-c33/work/llvm-build/bin)
 CFLAGS   ?= -O2 -Wall -Wextra
 
 EMU := ../emulator
@@ -140,8 +143,8 @@ MMU_STALL_SEEDS ?= 1 2 3 4
 MMU_LOCKSTEPS := build/mmu-lockstep build/mmu-lockstep-wide
 
 build/mmu_test.elf: mmu_test.S mmu_test.h mmu_test.ld | build
-	$(CROSS_COMPILE)gcc -mc33pe -c -o build/mmu_test.o mmu_test.S
-	$(CROSS_COMPILE)ld -T mmu_test.ld -o $@ build/mmu_test.o
+	$(C33MMU_BIN)/clang --target=c33mmu-unknown-none-elf -c -o build/mmu_test.o mmu_test.S
+	$(C33MMU_BIN)/ld.lld -n -T mmu_test.ld -o $@ build/mmu_test.o
 
 build/mmu-lockstep: MMU_WIDE = 0
 build/mmu-lockstep-wide: MMU_WIDE = 1

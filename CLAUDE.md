@@ -2,7 +2,7 @@
 
 | | Classic C33 | C33ext |
 | --- | --- | --- |
-| Machine | The original WikiReader (S1C33E07), strictly hardware compatible | KV260 and everything we control: MMU, SMP, FPU, unaligned accesses, anything we add |
+| Machine | The original WikiReader (S1C33E07), strictly hardware compatible, and the Tang Primer 20K and OneChipBook-12 implementations of it | KV260 and everything we control: MMU, SMP, FPU, unaligned accesses, anything we add |
 | Can the hardware change? | Never | Yes, whenever that is useful |
 | Compiler | `c33-epson-elf`, `c33-linux-musl`, `-mc33pe` | `c33mmu-*`, `-mc33mmu`, clang `--target=c33mmu-*` |
 | Kernel | no-MMU, FDPIC, started by Grifo | MMU, ELF, built with the c33mmu compiler |
@@ -12,10 +12,13 @@ Before a build, a flag or a code change, name the environment and use only
 that column. A classic compiler or format in C33ext work is a bug: fix it
 at the source, and don't write a wrapper around it.
 
-C33ext has NO backward compatibility. We own all of it, and only the current
-state exists. Never keep, support, test or ask about old builds, old
-kernels, old binaries, old bitstreams or fallback paths. When C33ext
-changes, everything on it changes with it.
+The MMU kernel runs classic FDPIC binaries. Keep that: the atomics emulation,
+the TLS page, the FDPIC loader and the CPU pinning are features.
+
+C33ext has NO backward compatibility with earlier versions of C33ext. We own
+all of it, and only the current state exists. Never keep, support, test or
+ask about old C33ext builds, kernels, binaries, bitstreams or fallback paths.
+When C33ext changes, everything on it changes with it.
 
 # NEVER BYPASS GRIFO
 

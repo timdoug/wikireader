@@ -2,7 +2,6 @@
 """Check CPU identity and clocks in an MMU guest on a temporary disk.
 
 Pass the expected core frequency in Hz, then any guest-run.py options.
-Use 0 to test a legacy device tree without a CPU clock.
 Use --cpus N for wremu or --expect-cpus N for a multicore linux-test.
 """
 import argparse
@@ -58,8 +57,7 @@ def main():
         return result.returncode
 
     lines = result.stdout.splitlines()
-    clock = (f"{args.hz // 1000000}.{args.hz // 10000 % 100:02} MHz"
-             if args.hz else "unknown")
+    clock = f"{args.hz // 1000000}.{args.hz // 10000 % 100:02} MHz"
     check_cpus(lines, count, clock)
     if "s1c33-t16" not in lines:
         sys.exit("Expected the s1c33-t16 clocksource")

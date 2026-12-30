@@ -21,7 +21,6 @@ static int c33_cpuinfo_show(struct seq_file *m, void *v)
 	const char *model;
 	u32 hz = 0;
 
-	/* An older KV260 loader can leave the core rate unknown. */
 	if (cpu) {
 		of_property_read_u32(cpu, "clock-frequency", &hz);
 		of_node_put(cpu);

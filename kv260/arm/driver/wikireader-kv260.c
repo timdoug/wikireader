@@ -610,16 +610,12 @@ static int wikireader_program_map(struct wikireader *wr)
 static int wikireader_alloc_ram(struct wikireader *wr)
 {
 	struct device *dev = wr->dev;
-	bool mapped = wr->variant->window &&
-		      (readl(wr->regs + WR_MAP_CONTROL) & ~1U) == WR_MAP_ID;
+	bool mapped = wr->variant->window && wr->ram_size > SZ_512M;
 	size_t tail_mib, tail, pad;
 	int ret;
 
-	if (mapped)
+	if (wr->variant->window)
 		writel(0, wr->regs + WR_MAP_CONTROL);
-	if (!mapped && wr->ram_size > SZ_2G)
-		return dev_err_probe(dev, -EOPNOTSUPP, "over 2 GiB needs the block map fabric\n");
-	mapped = mapped && wr->ram_size > SZ_512M;
 	ret = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(mapped ? 36 : 40));
 	if (ret)
 		return dev_err_probe(dev, ret, "cannot set guest DMA mask\n");

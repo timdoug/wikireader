@@ -455,9 +455,8 @@ BogoMIPS        : 120.00
 
 `clock` is the nominal core rate. The ARM daemon and Verilator read
 register `0x0048` and fill in `/cpus/cpu@0/clock-frequency` in the guest
-device tree before boot. With an older loader or tree the new kernel
-prints `unknown` for a missing or zero rate. The software emulator
-reports its modeled CPU rate from the clock management unit.
+device tree before boot. The software emulator reports the modeled CPU
+rate from the clock management unit.
 
 `timer clock` comes from the Linux timer driver. The emulated S1C33E07
 clock management unit selects 48 MHz divided by eight and multiplied by
@@ -480,9 +479,6 @@ python3 kv260/tools/cpuinfo-test.py 60000000
 make -C kv260 linux-test
 python3 kv260/tools/cpuinfo-test.py 175000000 --emulator kv260/build/linux-test --ram 256
 ```
-
-Pass `0` for the expected frequency when testing a legacy tree without
-the CPU node. The test still expects the timer to run at 60 MHz.
 
 ### Device map
 
@@ -656,9 +652,8 @@ it. On the console, Ctrl-] ends the run.
 The MMU kernel includes simpledrm. Its framebuffer node points at
 reserved DDR through `memory-region`, so the driver can use the kernel's
 RAM copy routines to update the display. The reservation keeps `no-map`
-to avoid a second linear mapping. The loader also accepts older trees
-with an explicit `reg` on the display node. The kernel without an MMU
-runs without a display driver.
+to avoid a second linear mapping. The kernel without an MMU runs without
+a display driver.
 
 ## The extended core
 
@@ -1263,9 +1258,8 @@ both addresses on 16-byte boundaries. It checks each row, so odd pitches
 and negative strides can still use the line path. Use `pix-bench --windows`
 to exercise every source and destination offset within a line.
 
-For other alignments, Pixman selects `pack565` when Linux
-advertises it. Each instruction converts two pixels. Scalar operations
-handle the edges and the whole row on older cores. In the 190 MHz RTL
+For other alignments, Pixman uses `pack565`. Each instruction converts
+two pixels. Scalar operations handle the edges. In the 190 MHz RTL
 model the same 400×400 copy took 39.34 ms through the original general
 path, 14.03 ms with the direct scalar conversion and 2.66 ms with
 `pack565`. This measures presentation into a 16-bit surface. It
@@ -1764,8 +1758,8 @@ mode, Xorg can use the reserved display memory as its front buffer.
 Kernel patch 0054 gives the privileged DRM master one GEM object
 covering the visible pages. It can't be exported, mapped privately or
 reissued while a mapping still exists. Ordinary dumb buffers keep their
-own storage. A busy surface or an older driver or kernel automatically
-uses the ordinary path. The single live surface can tear during refresh.
+own storage. For a busy surface Xorg automatically uses the ordinary
+path. The single live surface can tear during refresh.
 Composite still keeps the window contents in C33 RAM.
 
 Run `tools/x11-test.py --direct` to require the Xorg log entry
@@ -2649,7 +2643,7 @@ marker and the fabric's AXI error register before copying to userspace.
 
 `c33-linuxd` uses this path for aligned reads of 16–64 KiB, including
 large guest disk writes and the SDL display slices. A missing channel
-or older driver selects CPU copies. Short reads and writes into the
+selects CPU copies. Short reads and writes into the
 guest use the ARM CPU. The board's `-o` scanout doesn't need a copy.
 
 With the same precautions as above, `sudo kv260/arm/window-bench --dma`
@@ -2785,9 +2779,8 @@ On the 4 GiB board we tested, 3,072 MiB consisted of 9,472 DMA blocks
 of 256 KiB plus a contiguous 704 MiB tail. The driver takes the tail
 from coherent memory, trying smaller sizes down to 2 MiB if needed.
 Only this tail supports dma-buf export. Direct scanout needs at least
-2 MiB in this tail at 1024×768 or 4 MiB at 1920×1080. Up to 512 MiB and
-on older bitstreams the driver uses one contiguous allocation. Older
-bitstreams also have a 2 GiB window limit.
+2 MiB in this tail at 1024×768 or 4 MiB at 1920×1080. Up to 512 MiB the
+driver uses one contiguous allocation.
 
 After an Ubuntu reboot, Xorg, Fluxbox and xterm were running at 190 MHz.
 The guest reported `MemTotal: 3112412 kB` and `HighTotal: 1308664 kB`.
