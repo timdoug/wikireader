@@ -1,11 +1,6 @@
 // Stock board fabric up to the DDR3 application port.
 module wikireader_primer20k_stock_soc #(
     parameter GOWIN_RAM = 0,
-    parameter SD_LINK = 0,
-    parameter PIPE_RAM_WRITE = 0,
-    // app_clk is the same clock as clk.
-    parameter SAME_CLOCK = 0,
-    parameter integer CACHE_INDEX_BITS = 10,
     parameter integer RAM_BITS = 25,
     // The 480x272 RGB panel and the GT911 touch controller. Without them the
     // guest touch serial line stays high unless USB is set, the panel and
@@ -19,10 +14,6 @@ module wikireader_primer20k_stock_soc #(
     // the pointer drawn on the DVI output (usb_host.sv, usb_pointer.sv),
     // used without PANEL. usb_clk is the inverted PHY clock.
     parameter USB = 0,
-    // The boot ROM in the upper half of the shared register RAM, which saves
-    // a block RAM on the Primer. In the Vivado build that half reads as
-    // zeros, so the KV260 keeps the boot ROM in a block RAM of its own.
-    parameter PACK_BOOT_ROM = 1,
     parameter integer CLOCK_HZ = 60000000,
     parameter integer PANEL_DIV = 6,
     parameter integer TIMER_HZ = CLOCK_HZ,
@@ -47,11 +38,6 @@ module wikireader_primer20k_stock_soc #(
     // low while the guest is off.
     input  wire         power_press,
     output wire         guest_on,
-    // The SD card's byte link, used with SD_LINK.
-    output wire         sd_link_strobe,
-    output wire [7:0]   sd_link_tx,
-    input  wire         sd_link_ready,
-    input  wire [7:0]   sd_link_rx,
     output wire         touch_scl_low, touch_sda_low, touch_reset_n, touch_int_low,
     output wire         uart_tx, sd_clk, sd_mosi, sd_cs_n,
     output wire [1:0]   led_n,
@@ -247,8 +233,8 @@ module wikireader_primer20k_stock_soc #(
     // leave unused, are left out.
     wikireader_fabric #(
         .RAM_BITS(RAM_BITS), .NATIVE_WIDTH(HDMI && !PANEL ? 1024 : 0),
-        .PIPE_RAM_WRITE(PIPE_RAM_WRITE), .GOWIN_RAM(GOWIN_RAM), .SD_LINK(SD_LINK),
-        .SHARED_REG_RAM(1), .PACK_BOOT_ROM(PACK_BOOT_ROM), .TIMER_CHANNELS(6'b100111), .CLOCK_HZ(CLOCK_HZ), .TIMER_HZ(TIMER_HZ),
+        .GOWIN_RAM(GOWIN_RAM),
+        .SHARED_REG_RAM(1), .PACK_BOOT_ROM(1), .TIMER_CHANNELS(6'b100111), .CLOCK_HZ(CLOCK_HZ), .TIMER_HZ(TIMER_HZ),
         .ETHERNET(ETHERNET)
     ) soc (
         .clk(clk), .reset_n(guest_reset_n), .reset(fabric_reset), .led_n(led_n), .power_off(power_off),
@@ -263,27 +249,21 @@ module wikireader_primer20k_stock_soc #(
         .eth_mdio_in(eth_mdio_in), .eth_rxd(eth_rxd), .eth_tx_en(eth_tx_en),
         .eth_mdc(eth_mdc), .eth_mdio_out(eth_mdio_out),
         .eth_mdio_drive(eth_mdio_drive), .eth_txd(eth_txd),
-        .sd_link_strobe(sd_link_strobe), .sd_link_tx(sd_link_tx),
-        .sd_link_ready(sd_link_ready), .sd_link_rx(sd_link_rx),
         .ext_i_req(i_req), .ext_i_addr(i_addr), .ext_i_ready(i_ready), .ext_i_rdata(i_rdata), .ext_i_upper(i_upper),
         .ext_d_valid(d_valid), .ext_d_write(d_write), .ext_d_addr(d_addr), .ext_d_size(d_size),
         .ext_d_wdata(d_wdata), .ext_d_busy(d_busy), .ext_d_store_busy(d_store_busy), .ext_d_ready(d_ready), .ext_d_early(1'b0), .ext_d_rdata(d_rdata),
         .ext_v_req(v_req), .ext_v_line(v_line), .ext_v_base(v_base), .ext_v_valid(v_valid), .ext_v_index(v_index), .ext_v_word(v_word),
         .retire_valid(retire_valid), .retire_pc(retire_pc)
     );
-    primer_ddr3_cache #(.LINE_BITS(RAM_BITS-4), .INDEX_BITS(CACHE_INDEX_BITS), .GOWIN_RAM(GOWIN_RAM),
-                        .SAME_CLOCK(SAME_CLOCK), .LINE_TRANSFERS(0)) cache (
+    primer_ddr3_cache #(.LINE_BITS(RAM_BITS-4), .GOWIN_RAM(GOWIN_RAM)) cache (
         .reset_n(guest_reset_n), .cpu_clk(clk),
         .i_req(i_req), .i_addr(i_addr), .i_ready(i_ready), .i_rdata(i_rdata), .i_upper(i_upper),
-        .d_window(1'b0), .window_data(128'b0), .window_lanes(16'b0), .window_result(),
-        .d_copy(1'b0), .d_store_ready(),
         .d_valid(d_valid), .d_write(d_write), .d_addr(d_addr), .d_size(d_size),
         .d_wdata(d_wdata), .d_busy(d_busy), .d_store_busy(d_store_busy), .d_ready(cache_d_ready), .d_rdata(cache_d_rdata),
         .v_req((PANEL || HDMI) && v_req), .v_line(v_line), .v_base(v_base), .v_valid(v_valid), .v_index(v_index), .v_word(v_word),
-        .stream_line(), .stream_hit(1'b0), .stream_data(128'b0), .stream_taken(),
         .app_clk(app_clk), .app_calibrated(app_calibrated),
         .app_cmd_ready(app_cmd_ready), .app_wr_ready(app_wr_ready), .app_cmd_en(app_cmd_en),
-        .app_wr_en(app_wr_en), .app_cmd(app_cmd), .app_addr(app_addr), .app_line(),
+        .app_wr_en(app_wr_en), .app_cmd(app_cmd), .app_addr(app_addr),
         .app_wdata(app_wdata), .app_mask(app_mask), .app_rd_valid(app_rd_valid),
         .app_rdata(app_rdata)
     );

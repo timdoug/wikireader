@@ -88,7 +88,6 @@ module wikireader_primer20k_ddr3 (
         .power_press(1'b0), .guest_on(),
         .sd_miso(sd_miso), .uart_tx(uart_tx),
         .sd_clk(sd_clk), .sd_mosi(sd_mosi), .sd_cs_n(sd_cs_n),
-        .sd_link_strobe(), .sd_link_tx(), .sd_link_ready(1'b0), .sd_link_rx(8'h00),
         .led_n(led_n), .lcd_dclk(lcd_dclk), .lcd_de(lcd_de), .lcd_hs(lcd_hs),
         .lcd_vs(lcd_vs), .lcd_bl(lcd_bl), .lcd_r(lcd_r), .lcd_g(lcd_g), .lcd_b(lcd_b),
         .tmds_blue(tmds_blue), .tmds_green(tmds_green), .tmds_red(tmds_red),

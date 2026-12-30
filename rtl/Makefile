@@ -34,7 +34,7 @@ PRIMER_STOCK_RTL = $(PRIMER_RTL) $(PRIMER_FLASH_RTL) $(PRIMER_TOUCH_RTL) $(PRIME
 PRIMER_PART := GW2A-LV18PG256C8/I7
 PRIMER_FAMILY := GW2A-18C
 # The cache of the cache tests holds 2^PRIMER_CACHE_INDEX_BITS lines of 16
-# bytes. The Primer has 10 and the KV260 also uses others.
+# bytes. The Primer has 10.
 PRIMER_CACHE_INDEX_BITS ?= 10
 # The core the c33_test targets check: c33_core.sv (pipelined) or
 # c33_core_mc.sv (multi-cycle).
@@ -253,45 +253,12 @@ $(PRIMER_BRAM)/bram-test.fs: $(PRIMER_BRAM)/routed.json
 primer-bram-test: $(PRIMER_BRAM)/bram-test.fs
 
 PRIMER_CACHE_TEST := build/primer-ddr3-test$(if $(filter-out 10,$(PRIMER_CACHE_INDEX_BITS)),-cache$(PRIMER_CACHE_INDEX_BITS)).vvp
-SYNC_CACHE_TEST := $(PRIMER_CACHE_TEST:.vvp=-sync.vvp)
-DATA_CACHE_TEST := $(PRIMER_CACHE_TEST:.vvp=-data.vvp)
-STREAM_CACHE_TEST := $(PRIMER_CACHE_TEST:.vvp=-stream.vvp)
-SPLIT_CACHE_TEST := $(PRIMER_CACHE_TEST:.vvp=-split.vvp)
 $(PRIMER_CACHE_TEST): $(PRIMER)/ddr3_cache.sv $(PRIMER)/ddr3_test.sv | build
 	$(IVERILOG) -g2012 -Wall -s primer_ddr3_test -Pprimer_ddr3_test.INDEX_BITS=$(PRIMER_CACHE_INDEX_BITS) -o $@ $^
 
-$(SYNC_CACHE_TEST): $(PRIMER)/ddr3_cache.sv $(PRIMER)/ddr3_test.sv | build
-	$(IVERILOG) -g2012 -Wall -s primer_ddr3_test -Pprimer_ddr3_test.INDEX_BITS=$(PRIMER_CACHE_INDEX_BITS) \
-		-Pprimer_ddr3_test.SAME_CLOCK=1 -o $@ $^
-
-$(DATA_CACHE_TEST): $(PRIMER)/ddr3_cache.sv $(PRIMER)/ddr3_test.sv | build
-	$(IVERILOG) -g2012 -Wall -s primer_ddr3_test -Pprimer_ddr3_test.INDEX_BITS=$(PRIMER_CACHE_INDEX_BITS) \
-		-Pprimer_ddr3_test.SAME_CLOCK=1 -Pprimer_ddr3_test.DATA_PREFETCH=1 -o $@ $^
-
-$(SPLIT_CACHE_TEST): CACHE_EXTRA := -Pprimer_ddr3_test.EXTRA_READ_PORT=1
-ifeq ($(PRIMER_CACHE_INDEX_BITS),13)
-ASSOC_CACHE_TEST := $(PRIMER_CACHE_TEST:.vvp=-assoc.vvp)
-$(ASSOC_CACHE_TEST): CACHE_EXTRA := -Pprimer_ddr3_test.EXTRA_READ_PORT=1 -Pprimer_ddr3_test.ASSOCIATIVE_FETCH=1
-endif
-$(STREAM_CACHE_TEST) $(SPLIT_CACHE_TEST) $(ASSOC_CACHE_TEST): $(PRIMER)/ddr3_cache.sv $(PRIMER)/ddr3_test.sv | build
-	$(IVERILOG) -g2012 -Wall -s primer_ddr3_test -Pprimer_ddr3_test.INDEX_BITS=$(PRIMER_CACHE_INDEX_BITS) \
-		-Pprimer_ddr3_test.SAME_CLOCK=1 -Pprimer_ddr3_test.DATA_PREFETCH=1 \
-		-Pprimer_ddr3_test.STREAM_BUFFER=1 $(CACHE_EXTRA) -o $@ $^
-
-.PHONY: primer-split-cache-test
-primer-split-cache-test: $(SPLIT_CACHE_TEST) $(ASSOC_CACHE_TEST)
-	@set -e; for model in $^; do \
-		echo "Testing $$model"; $(VVP) $$model +split_tags; $(VVP) $$model; \
-	done
-
-primer-ddr3-test: $(PRIMER_CACHE_TEST) $(SYNC_CACHE_TEST) $(DATA_CACHE_TEST) $(STREAM_CACHE_TEST) primer-split-cache-test
-	$(VVP) $(STREAM_CACHE_TEST)
-	$(VVP) $(DATA_CACHE_TEST) +data_prefetch
-	$(VVP) $(DATA_CACHE_TEST)
+primer-ddr3-test: $(PRIMER_CACHE_TEST)
 	$(VVP) $< +prefetch_store
 	$(VVP) $<
-	$(VVP) $(SYNC_CACHE_TEST) +prefetch_store
-	$(VVP) $(SYNC_CACHE_TEST)
 
 $(PRIMER_PERF_VVP): $(RTL) $(DECODE) $(PRIMER)/ddr3_cache.sv $(PRIMER)/perf_test.sv
 	$(IVERILOG) -g2012 -Ibuild -s primer_perf_test -o $@ $(filter %.sv,$^)

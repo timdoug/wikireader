@@ -86,13 +86,10 @@ module primer_perf_test;
     primer_ddr3_cache cache (
         .reset_n(!reset), .cpu_clk(clk),
         .i_req(i_req && i_ddr), .i_addr(i_addr[24:0]), .i_ready(ext_i_ready), .i_rdata(ext_i_rdata), .i_upper(ext_i_upper),
-        .d_window(1'b0), .window_data(128'b0), .window_lanes(16'b0), .window_result(),
-        .d_copy(1'b0), .d_store_ready(),
         .d_valid(d_accept && d_ddr), .d_write(d_write), .d_addr(d_addr[24:0]), .d_size(d_size),
         .d_wdata(d_wdata), .d_busy(ext_d_busy), .d_store_busy(ext_d_store_busy),
         .d_ready(ext_d_ready), .d_rdata(ext_d_rdata),
         .v_req(1'b0), .v_line(21'b0), .v_base(), .v_valid(), .v_index(3'b0), .v_word(),
-        .stream_line(), .stream_hit(1'b0), .stream_data(128'b0), .stream_taken(),
         .app_clk(app_clk), .app_calibrated(1'b1), .app_cmd_ready(1'b1), .app_wr_ready(1'b1),
         .app_cmd_en(cmd_en), .app_wr_en(wr_en), .app_cmd(cmd), .app_addr(app_addr),
         .app_wdata(app_wdata), .app_mask(app_mask), .app_rd_valid(rd_valid), .app_rdata(app_rdata)

@@ -18,10 +18,8 @@ module wikireader_fabric #(
     // board supplies (the OneChipBook-12's maps each lane to M4K blocks).
     parameter LANE_RAM = 0,
     parameter integer RAM_BITS = 25,
-    parameter SD_LINK = 0,
     // The SPI controller's SCK at twice the selected rate (wikireader_spi).
     parameter FAST_SCK = 0,
-    parameter PIPE_RAM_WRITE = 0,
     // Read the LCD, GPIO, interrupt, clock and SDRAM registers back from
     // one 128-word RAM with a registered read address, a single block RAM,
     // instead of each block's own distributed RAM.
@@ -64,11 +62,6 @@ module wikireader_fabric #(
     input  wire [1:0] eth_rxd,
     output wire       eth_tx_en, eth_mdc, eth_mdio_out, eth_mdio_drive,
     output wire [1:0] eth_txd,
-    // The SD card's byte link, used with SD_LINK.
-    output wire       sd_link_strobe,
-    output wire [7:0] sd_link_tx,
-    input  wire       sd_link_ready,
-    input  wire [7:0] sd_link_rx,
 
     // External memory. The fetch port follows the core's instruction port.
     // ext_d_valid marks a data request accepted on this clock edge, and
@@ -423,37 +416,13 @@ module wikireader_fabric #(
         reg [31:0] a_q, b_q;
         wire [12:0] a_slot = {video_take ? video_slot[12:11] : i_slot[12:11], a_index};
         initial $readmemh("build/primer-stock/ram.hex", ram);
-        if (PIPE_RAM_WRITE) begin : posted
-            // Replicate the two read ports on BRAM. Both copies take the
-            // previous cycle's registered write. Forward its enabled bytes
-            // on an address collision, including instruction and LCD reads.
-            reg [12:0] write_slot;
-            reg [31:0] write_data, forward_data;
-            reg [3:0] enables, forward_a, forward_b;
-            always @(posedge clk) begin
-                write_slot <= p_slot[12:0];
-                write_data <= b_wdata;
-                enables <= !reset && b_write ? b_lanes : 4'b0;
-                forward_data <= write_data;
-                forward_a <= a_slot == write_slot ? enables : 4'b0;
-                forward_b <= p_slot[12:0] == write_slot ? enables : 4'b0;
-            end
-            for (lane = 0; lane < 4; lane = lane + 1) begin : write_lane
-                always @(posedge clk)
-                    if (enables[lane])
-                        ram[write_slot][lane*8 +: 8] <= write_data[lane*8 +: 8];
-                assign a_word[lane*8 +: 8] = forward_a[lane] ? forward_data[lane*8 +: 8] : a_q[lane*8 +: 8];
-                assign b_word[lane*8 +: 8] = forward_b[lane] ? forward_data[lane*8 +: 8] : b_q[lane*8 +: 8];
-            end
-        end else begin : direct
-            for (lane = 0; lane < 4; lane = lane + 1) begin : write_lane
-                always @(posedge clk)
-                    if (b_write && b_lanes[lane])
-                        ram[p_slot[12:0]][lane*8 +: 8] <= b_wdata[lane*8 +: 8];
-            end
-            assign a_word = a_q;
-            assign b_word = b_q;
+        for (lane = 0; lane < 4; lane = lane + 1) begin : write_lane
+            always @(posedge clk)
+                if (b_write && b_lanes[lane])
+                    ram[p_slot[12:0]][lane*8 +: 8] <= b_wdata[lane*8 +: 8];
         end
+        assign a_word = a_q;
+        assign b_word = b_q;
         always @(posedge clk) begin
             a_q <= ram[a_slot];
             b_q <= ram[p_slot[12:0]];
@@ -485,7 +454,7 @@ module wikireader_fabric #(
             rom_q <= boot_rom[rom_index];
         assign rom_word = rom_q;
     end endgenerate
-    wikireader_boot_io #(.RAM_BITS(RAM_BITS), .SD_LINK(SD_LINK), .FAST_SCK(FAST_SCK),
+    wikireader_boot_io #(.RAM_BITS(RAM_BITS), .FAST_SCK(FAST_SCK),
                          .CLOCK_HZ(CLOCK_HZ), .TIMER_HZ(TIMER_HZ),
                          .SHARED_STORAGE(SHARED_REG_RAM), .TIMER_CHANNELS(TIMER_CHANNELS),
                          .BOARD_STRAPS(BOARD_STRAPS), .PS2_PORT(PS2_PORT),
@@ -507,9 +476,7 @@ module wikireader_fabric #(
         .power_off(power_off),
         .dma_valid(dma_valid), .dma_write(dma_write), .dma_addr(dma_addr),
         .dma_size(dma_size), .dma_wdata(dma_wdata),
-        .dma_ready(dma_ready), .dma_rdata(d_rdata),
-        .sd_link_strobe(sd_link_strobe), .sd_link_tx(sd_link_tx),
-        .sd_link_ready(sd_link_ready), .sd_link_rx(sd_link_rx)
+        .dma_ready(dma_ready), .dma_rdata(d_rdata)
     );
 
     // The shared register RAM. The read address is registered from the

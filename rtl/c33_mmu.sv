@@ -22,7 +22,7 @@ module c33_mmu #(
     input  wire        reset,
 
     // Translation state from the core.
-    input  wire        xlat_on,        // extended mode, MMUCR.E and not debug mode
+    input  wire        xlat_on,        // MMUCR.E and not debug mode
     input  wire [31:0] ptbr,           // root table address and ASID
     input  wire        tlb_flush,      // tlbi: every entry, and a walk in progress
     input  wire        walk_abort,     // PTBR or MMUCR written: a walk in progress

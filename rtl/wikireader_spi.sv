@@ -1,12 +1,5 @@
 // S1C33E07 master SPI registers at 0x00301700. Transfers are MSB first.
-//
-// With FAST_LINK, while link_enable is high, a character of whole bytes is
-// exchanged a byte at a time over the parallel link instead of shifted on
-// SCK: link_strobe carries link_tx out and takes link_rx in on the same
-// clock, whenever link_ready is high. The registers, DMA requests and
-// inter-character wait are unchanged.
 module wikireader_spi #(
-    parameter FAST_LINK = 0,
     // 1: SCK runs at twice the rate the control register selects, clk / 2
     // at its fastest.
     parameter FAST_SCK = 0
@@ -21,11 +14,7 @@ module wikireader_spi #(
     input wire dma_tx_valid, dma_rx_ready,
     input wire [31:0] dma_tx_data,
     output wire sck, mosi,
-    input wire miso,
-    input wire link_enable, link_ready,
-    input wire [7:0] link_rx,
-    output reg link_strobe,
-    output wire [7:0] link_tx
+    input wire miso
 );
     reg [14:0] ctl, rx_mask;
     reg [15:0] wait_clocks;
@@ -35,11 +24,6 @@ module wikireader_spi #(
     reg [4:0] last_bit, bit_index;
     reg [7:0] half_period, half_count;
     reg [17:0] wait_halves;
-    reg fast;
-    reg [2:0] bytes_left;
-    assign link_tx = tx_shift[31:24];
-    // A character uses the link when its length is a whole number of bytes.
-    wire use_link = FAST_LINK && link_enable && ctl[12:10] == 3'b111;
 
     wire enabled = clock_enable && ctl[1:0] == 2'b11;
     wire cpu_tx_write = access && write && word_addr == 1;
@@ -56,9 +40,9 @@ module wikireader_spi #(
                            32'hffffffff >> (5'd31 - rx_mask[14:10]);
 
     assign sck = ctl[8] ^ (shifting && trailing);
-    // Serial-only builds shift the unaligned word past a fixed tap for
-    // the whole character. The parallel link needs the top byte aligned.
-    assign mosi = shifting ? (FAST_LINK ? tx_shift[31] : tx_shift[last_bit]) : 1'b1;
+    // The unaligned word is shifted past a fixed tap for the whole
+    // character.
+    assign mosi = shifting ? tx_shift[last_bit] : 1'b1;
     always @* begin
         rdata = 0;
         if (clock_enable) begin
@@ -94,11 +78,7 @@ module wikireader_spi #(
             half_period <= 1;
             half_count <= 1;
             wait_halves <= 0;
-            fast <= 0;
-            bytes_left <= 0;
-            link_strobe <= 0;
         end else if (clock_enable) begin
-            link_strobe <= 0;
             if (rx_read) begin
                 rx_full <= 0;
                 rx_overflow <= 0;
@@ -115,7 +95,7 @@ module wikireader_spi #(
 
             if (launch) begin
                 queued <= 0;
-                tx_shift <= FAST_LINK ? queued_data << (5'd31 - ctl[14:10]) : queued_data;
+                tx_shift <= queued_data;
                 rx_shift <= 0;
                 last_bit <= ctl[14:10];
                 bit_index <= 0;
@@ -123,25 +103,6 @@ module wikireader_spi #(
                 half_count <= ((FAST_SCK ? 8'd1 : 8'd2) << ctl[6:4]) - 1'b1;
                 shifting <= 1;
                 trailing <= 0;
-                fast <= use_link;
-                bytes_left <= {1'b0, ctl[14:13]};
-            end else if (shifting && enabled && fast) begin
-                if (link_strobe) begin
-                    rx_shift <= {rx_shift[23:0], link_rx};
-                    tx_shift <= tx_shift << 8;
-                    if (bytes_left == 0) begin
-                        rx_data <= {rx_shift[23:0], link_rx} & valid_rx;
-                        rx_full <= 1;
-                        rx_overflow <= !rx_read && (rx_full || rx_overflow);
-                        shifting <= 0;
-                        fast <= 0;
-                        wait_halves <= {1'b0, wait_clocks, 1'b0} + 18'd2;
-                    end else begin
-                        bytes_left <= bytes_left - 1'b1;
-                    end
-                end else if (link_ready) begin
-                    link_strobe <= 1;
-                end
             end else if (shifting && enabled) begin
                 if (half_count != 0) begin
                     half_count <= half_count - 1'b1;

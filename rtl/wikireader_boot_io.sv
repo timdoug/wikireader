@@ -1,10 +1,7 @@
 // Board-facing peripherals needed by the stock flash boot programs.
 module wikireader_boot_io #(
     parameter integer RAM_BITS = 25,
-    // A board's own SD card can take bytes over the SPI controller's
-    // parallel link while it alone is selected.
-    parameter SD_LINK = 0,
-    // The SPI controller's SCK at twice the selected rate (wikireader_spi).
+    // SCK of the SPI controller at twice the selected rate (wikireader_spi).
     parameter FAST_SCK = 0,
     parameter integer CLOCK_HZ = 27000000,
     // The 16-bit timers count at TIMER_HZ, the guest's MCLK from the PLL,
@@ -60,11 +57,7 @@ module wikireader_boot_io #(
     output wire [31:0] dma_addr, dma_wdata,
     output wire [1:0] dma_size,
     input wire dma_ready,
-    input wire [31:0] dma_rdata,
-    output wire sd_link_strobe,
-    output wire [7:0] sd_link_tx,
-    input wire sd_link_ready,
-    input wire [7:0] sd_link_rx
+    input wire [31:0] dma_rdata
 );
     wire gpio_selected = addr >= 16'h0380 && addr < 16'h03d8;
     wire spi_selected = addr[15:5] == 11'h0b8;
@@ -152,15 +145,13 @@ module wikireader_boot_io #(
         .flash_cs_n(flash_cs_n), .sd_cs_n(sd_select_n), .sd_buffer(sd_buffer), .key_event(key_event),
         .power_off(power_off)
     );
-    wikireader_spi #(.FAST_LINK(SD_LINK), .FAST_SCK(FAST_SCK)) spi (
+    wikireader_spi #(.FAST_SCK(FAST_SCK)) spi (
         .clk(clk), .reset(reset), .access(access && spi_selected), .write(write),
         .clock_enable(gatedclk1[6]), .word_addr(addr[4:2]), .wdata(wdata), .rdata(spi_data),
         .dma_tx_request(spi_dma_tx_request), .dma_tx_ready(spi_dma_tx_ready),
         .dma_rx_valid(spi_dma_rx_valid), .dma_rx_data(spi_dma_rx_data),
         .dma_tx_valid(spi_dma_tx_valid), .dma_rx_ready(spi_dma_rx_ready), .dma_tx_data(spi_dma_tx_data),
-        .sck(spi_clk), .mosi(spi_mosi), .miso(!flash_cs_n ? flash_miso : sd_cs_n || sd_miso),
-        .link_enable(SD_LINK && !sd_cs_n && flash_cs_n), .link_ready(sd_link_ready),
-        .link_rx(sd_link_rx), .link_strobe(sd_link_strobe), .link_tx(sd_link_tx)
+        .sck(spi_clk), .mosi(spi_mosi), .miso(!flash_cs_n ? flash_miso : sd_cs_n || sd_miso)
     );
     wikireader_sd_dma #(.RAM_BITS(RAM_BITS)) sd_dma (
         .clk(clk), .reset(reset), .write(access && write), .size(size), .addr(addr), .wdata(wdata),

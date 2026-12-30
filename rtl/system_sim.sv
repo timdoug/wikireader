@@ -42,7 +42,7 @@ module wikireader_sim (
         .irq_valid, .irq_vector, .irq_level, .irq_ack, .nmi, .wake,
         .sleeping, .fault, .retire_valid, .retire_pc, .retire_pair(), .retire_prefix(),
         .retire_insn,
-        // The extended personality is off: kv260/MMU.md.
+        // The core is a PE.
         .i_user(), .i_hint(), .d_hint(), .d_soon(), .d_access(), .d_user(), .d_probe(), .d_phys(), .xlat_on(), .ptbr_value(),
         .tlb_flush(), .walk_abort(), .fault_clear(), .fetch_restart(), .double_fault(),
         .df_pc(), .df_psr(), .df_address(), .df_vector(), .df_stage(),
