@@ -68,7 +68,7 @@ index 97c2e33..a489809 100644
  #  include "jit/none/Assembler-none.h"
  #else
 diff --git a/js/src/jit/BaselineCodeGen.cpp b/js/src/jit/BaselineCodeGen.cpp
-index 066fbe7..51106da 100644
+index 066fbe7..b3d655a 100644
 --- a/js/src/jit/BaselineCodeGen.cpp
 +++ b/js/src/jit/BaselineCodeGen.cpp
 @@ -481,7 +481,7 @@ static void LoadUint8Operand(MacroAssembler& masm, Register dest) {
@@ -106,6 +106,90 @@ index 066fbe7..51106da 100644
    masm.rshift32(Imm32(8), dest);
  }
  
+@@ -5803,10 +5807,11 @@ void BaselineInterpreterCodeGen::emitGetTableSwitchIndex(ValueOperand val,
+   Address highAddr(pcReg, sizeof(jsbytecode) + TableSwitchOpHighOffset);
+ 
+   // Jump to default if val > high.
+-  masm.branch32(Assembler::LessThan, highAddr, dest, &jumpToDefault);
++  masm.load32Unaligned(highAddr, scratch2);
++  masm.branch32(Assembler::LessThan, scratch2, dest, &jumpToDefault);
+ 
+   // Jump to default if val < low.
+-  masm.load32(lowAddr, scratch2);
++  masm.load32Unaligned(lowAddr, scratch2);
+   masm.branch32(Assembler::GreaterThan, scratch2, dest, &jumpToDefault);
+ 
+   // index := val - low.
+diff --git a/js/src/jit/CacheIRCompiler.cpp b/js/src/jit/CacheIRCompiler.cpp
+index 3d7059e..6bf090c 100644
+--- a/js/src/jit/CacheIRCompiler.cpp
++++ b/js/src/jit/CacheIRCompiler.cpp
+@@ -11182,10 +11182,10 @@ bool CacheIRCompiler::emitSetHasBigIntResult(ObjOperandId setId,
+   AutoScratchRegister scratch3(allocator, masm);
+   AutoScratchRegister scratch4(allocator, masm);
+   AutoScratchRegister scratch5(allocator, masm);
+-#ifndef JS_CODEGEN_ARM
++#if !defined(JS_CODEGEN_ARM) && !defined(JS_CODEGEN_C33)
+   AutoScratchRegister scratch6(allocator, masm);
+ #else
+-  // We don't have more registers available on ARM32.
++  // We don't have more registers available on ARM32 and C33.
+   Register scratch6 = set;
+ 
+   masm.push(set);
+@@ -11198,7 +11198,7 @@ bool CacheIRCompiler::emitSetHasBigIntResult(ObjOperandId setId,
+                           scratch4, scratch5, scratch6);
+   masm.tagValue(JSVAL_TYPE_BOOLEAN, scratch2, output.valueReg());
+ 
+-#ifdef JS_CODEGEN_ARM
++#if defined(JS_CODEGEN_ARM) || defined(JS_CODEGEN_C33)
+   masm.pop(set);
+ #endif
+   return true;
+@@ -11351,10 +11351,10 @@ bool CacheIRCompiler::emitMapHasBigIntResult(ObjOperandId mapId,
+   AutoScratchRegister scratch3(allocator, masm);
+   AutoScratchRegister scratch4(allocator, masm);
+   AutoScratchRegister scratch5(allocator, masm);
+-#ifndef JS_CODEGEN_ARM
++#if !defined(JS_CODEGEN_ARM) && !defined(JS_CODEGEN_C33)
+   AutoScratchRegister scratch6(allocator, masm);
+ #else
+-  // We don't have more registers available on ARM32.
++  // We don't have more registers available on ARM32 and C33.
+   Register scratch6 = map;
+ 
+   masm.push(map);
+@@ -11367,7 +11367,7 @@ bool CacheIRCompiler::emitMapHasBigIntResult(ObjOperandId mapId,
+                           scratch4, scratch5, scratch6);
+   masm.tagValue(JSVAL_TYPE_BOOLEAN, scratch2, output.valueReg());
+ 
+-#ifdef JS_CODEGEN_ARM
++#if defined(JS_CODEGEN_ARM) || defined(JS_CODEGEN_C33)
+   masm.pop(map);
+ #endif
+   return true;
+@@ -11510,10 +11510,10 @@ bool CacheIRCompiler::emitMapGetBigIntResult(ObjOperandId mapId,
+   AutoScratchRegister scratch3(allocator, masm);
+   AutoScratchRegister scratch4(allocator, masm);
+   AutoScratchRegister scratch5(allocator, masm);
+-#ifndef JS_CODEGEN_ARM
++#if !defined(JS_CODEGEN_ARM) && !defined(JS_CODEGEN_C33)
+   AutoScratchRegister scratch6(allocator, masm);
+ #else
+-  // We don't have more registers available on ARM32.
++  // We don't have more registers available on ARM32 and C33.
+   Register scratch6 = map;
+ 
+   masm.push(map);
+@@ -11525,7 +11525,7 @@ bool CacheIRCompiler::emitMapGetBigIntResult(ObjOperandId mapId,
+   masm.mapObjectGetBigInt(map, output.valueReg(), scratch1, output.valueReg(),
+                           scratch2, scratch3, scratch4, scratch5, scratch6);
+ 
+-#ifdef JS_CODEGEN_ARM
++#if defined(JS_CODEGEN_ARM) || defined(JS_CODEGEN_C33)
+   masm.pop(map);
+ #endif
+   return true;
 diff --git a/js/src/jit/CodeGenerator.cpp b/js/src/jit/CodeGenerator.cpp
 index 3a6cf61..db57c89 100644
 --- a/js/src/jit/CodeGenerator.cpp
@@ -690,7 +774,7 @@ index 2eedaa4..5d21f55 100644
          MOZ_ASSERT(!evenReg().aliases(other.oddReg()));
          MOZ_ASSERT(!oddReg().aliases(other.evenReg()));
 diff --git a/js/src/jit/RegisterSets.h b/js/src/jit/RegisterSets.h
-index d9ca13d..f053bed 100644
+index d9ca13d..81e3824 100644
 --- a/js/src/jit/RegisterSets.h
 +++ b/js/src/jit/RegisterSets.h
 @@ -1310,7 +1310,9 @@ class ABIArg {
@@ -703,6 +787,16 @@ index d9ca13d..f053bed 100644
      MOZ_ASSERT(u.gpr_ + 1 == gprHigh.code());
    }
    explicit ABIArg(FloatRegister fpu) : kind_(FPU) { u.fpu_ = fpu.code(); }
+@@ -1407,6 +1409,9 @@ inline LiveGeneralRegisterSet SavedNonVolatileRegisters(
+ #elif defined(JS_CODEGEN_MIPS64) || defined(JS_CODEGEN_LOONG64) || \
+     defined(JS_CODEGEN_RISCV64)
+   result.add(Register::FromCode(Registers::ra));
++#elif defined(JS_CODEGEN_C33)
++  // C++ code doesn't save %r15 for JIT code, but it is preserved for C++ code.
++  result.add(Register::FromCode(Registers::r15));
+ #endif
+ 
+   return result;
 diff --git a/js/src/jit/Registers.h b/js/src/jit/Registers.h
 index e0d02e2..51e340c 100644
 --- a/js/src/jit/Registers.h
@@ -804,10 +898,10 @@ index 0000000..8a943e6
 +}
 diff --git a/js/src/jit/c33/Architecture-c33.h b/js/src/jit/c33/Architecture-c33.h
 new file mode 100644
-index 0000000..6dd9772
+index 0000000..a9904ef
 --- /dev/null
 +++ b/js/src/jit/c33/Architecture-c33.h
-@@ -0,0 +1,362 @@
+@@ -0,0 +1,367 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -842,9 +936,10 @@ index 0000000..6dd9772
 +//   %r4-%r9    volatile, allocatable; %r6-%r9 are the argument registers and
 +//              %r4:%r5 hold a result
 +//   %r10-%r14  scratch registers of the assembler (see MacroAssembler-c33.h)
-+//   %r15       the data pointer of the C ABI, constant in a process and never
-+//              used here
-+//   %sp        a special register, with the code 15 here
++//   %r15       volatile, allocatable. A C++ function computes the address of
++//              the data of its module into it and saves it only for callers
++//              in C++, so the code that C++ calls saves it here too.
++//   %sp        a special register, with the code 16 here
 +//
 +// `call` pushes the return address, so frames are laid out as on x86.
 +//
@@ -886,7 +981,10 @@ index 0000000..6dd9772
 +    r12,
 +    r13,
 +    r14,
++    r15,
 +    sp,
++    // Not a register. The size of RegisterDump is a multiple of eight with it.
++    pad,
 +    invalid_reg
 +  };
 +  using Code = uint8_t;
@@ -911,7 +1009,7 @@ index 0000000..6dd9772
 +    static const char* const Names[] = {"r0",  "r1",  "r2",  "r3",  "r4",
 +                                        "r5",  "r6",  "r7",  "r8",  "r9",
 +                                        "r10", "r11", "r12", "r13", "r14",
-+                                        "sp"};
++                                        "r15", "sp",  "pad"};
 +    MOZ_ASSERT(code < std::size(Names));
 +    return Names[code];
 +  }
@@ -927,9 +1025,9 @@ index 0000000..6dd9772
 +  static constexpr Encoding StackPointer = sp;
 +  static constexpr Encoding Invalid = invalid_reg;
 +
-+  static constexpr uint32_t Total = 16;
-+  static constexpr uint32_t TotalPhys = 16;
-+  static constexpr uint32_t Allocatable = 9;
++  static constexpr uint32_t Total = 18;
++  static constexpr uint32_t TotalPhys = 17;
++  static constexpr uint32_t Allocatable = 10;
 +
 +  static constexpr SetType AllMask = (1 << Total) - 1;
 +
@@ -937,7 +1035,8 @@ index 0000000..6dd9772
 +      (1 << r6) | (1 << r7) | (1 << r8) | (1 << r9);
 +
 +  static constexpr SetType VolatileMask =
-+      (1 << r4) | (1 << r5) | (1 << r6) | (1 << r7) | (1 << r8) | (1 << r9);
++      (1 << r4) | (1 << r5) | (1 << r6) | (1 << r7) | (1 << r8) | (1 << r9) |
++      (1 << r15);
 +
 +  static constexpr SetType NonVolatileMask =
 +      (1 << r0) | (1 << r1) | (1 << r2) | (1 << r3);
@@ -946,7 +1045,7 @@ index 0000000..6dd9772
 +
 +  static constexpr SetType NonAllocatableMask =
 +      (1 << r3) | (1 << r10) | (1 << r11) | (1 << r12) | (1 << r13) |
-+      (1 << r14) | (1 << sp);
++      (1 << r14) | (1 << sp) | (1 << pad);
 +
 +  static constexpr SetType AllocatableMask = AllMask & ~NonAllocatableMask;
 +
@@ -1612,10 +1711,10 @@ index 0000000..21d6fb0
 +}
 diff --git a/js/src/jit/c33/Assembler-c33.h b/js/src/jit/c33/Assembler-c33.h
 new file mode 100644
-index 0000000..87d555a
+index 0000000..16ee6a2
 --- /dev/null
 +++ b/js/src/jit/c33/Assembler-c33.h
-@@ -0,0 +1,504 @@
+@@ -0,0 +1,505 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -1657,6 +1756,7 @@ index 0000000..87d555a
 +static constexpr Register r12{Registers::r12};
 +static constexpr Register r13{Registers::r13};
 +static constexpr Register r14{Registers::r14};
++static constexpr Register r15{Registers::r15};
 +
 +static constexpr FloatRegister d0{FloatRegisters::d0};
 +static constexpr FloatRegister d7{FloatRegisters::d7};
@@ -4424,10 +4524,10 @@ index 0000000..fd19e39
 +#endif /* jit_c33_MacroAssembler_c33_inl_h */
 diff --git a/js/src/jit/c33/MacroAssembler-c33.cpp b/js/src/jit/c33/MacroAssembler-c33.cpp
 new file mode 100644
-index 0000000..f8bd72c
+index 0000000..51df1ef
 --- /dev/null
 +++ b/js/src/jit/c33/MacroAssembler-c33.cpp
-@@ -0,0 +1,1781 @@
+@@ -0,0 +1,1783 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -4624,6 +4724,8 @@ index 0000000..f8bd72c
 +
 +FaultingCodeOffset MacroAssemblerC33::access(OpRR op, OpRI spOp, uint32_t size,
 +                                             Register reg, Mem m) {
++  // The core traps on a misaligned access.
++  MOZ_ASSERT(m.disp % size == 0);
 +  FaultingCodeOffset fco(currentOffset());
 +  if (m.base == StackPointer) {
 +    if (m.disp % size == 0 && m.disp / size < 64) {
@@ -7565,10 +7667,10 @@ index 0000000..d753663
 +#endif /* jit_c33_SharedICRegisters_c33_h */
 diff --git a/js/src/jit/c33/Trampoline-c33.cpp b/js/src/jit/c33/Trampoline-c33.cpp
 new file mode 100644
-index 0000000..3a4802b
+index 0000000..cc87aa6
 --- /dev/null
 +++ b/js/src/jit/c33/Trampoline-c33.cpp
-@@ -0,0 +1,415 @@
+@@ -0,0 +1,418 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -7603,11 +7705,12 @@ index 0000000..3a4802b
 +
 +// The registers that the trampoline saves below the frame pointer.
 +enum EnterJitSavedOffset {
-+  SAVED_R2 = -1 * int32_t(sizeof(void*)),
-+  SAVED_R1 = -2 * int32_t(sizeof(void*)),
-+  SAVED_R0 = -3 * int32_t(sizeof(void*)),
-+  SAVED_JITCODE = -4 * int32_t(sizeof(void*)),
-+  SAVED_STACKFRAME = -5 * int32_t(sizeof(void*))
++  SAVED_R15 = -1 * int32_t(sizeof(void*)),
++  SAVED_R2 = -2 * int32_t(sizeof(void*)),
++  SAVED_R1 = -3 * int32_t(sizeof(void*)),
++  SAVED_R0 = -4 * int32_t(sizeof(void*)),
++  SAVED_JITCODE = -5 * int32_t(sizeof(void*)),
++  SAVED_STACKFRAME = -6 * int32_t(sizeof(void*))
 +};
 +
 +// Generates a trampoline for calling Jit compiled code from a C++ function.
@@ -7630,6 +7733,7 @@ index 0000000..3a4802b
 +  // Save non-volatile registers. These must be saved by the trampoline,
 +  // rather than the JIT'd code, because they are scanned by the conservative
 +  // scanner.
++  masm.push(r15);
 +  masm.push(r2);
 +  masm.push(r1);
 +  masm.push(r0);
@@ -7755,6 +7859,7 @@ index 0000000..3a4802b
 +  masm.pop(r0);
 +  masm.pop(r1);
 +  masm.pop(r2);
++  masm.pop(r15);
 +  masm.pop(FramePointer);
 +  masm.ret();
 +}
@@ -7771,7 +7876,7 @@ index 0000000..3a4802b
 +static void PushBailoutFrame(MacroAssembler& masm, Register spArg) {
 +  GeneralRegisterSet all{Registers::AllMask};
 +  for (GeneralRegisterBackwardIterator iter(all); iter.more(); ++iter) {
-+    masm.Push(*iter);
++    masm.Push((*iter).code() == Registers::pad ? AddrScratch : *iter);
 +  }
 +
 +  masm.reserveStack(sizeof(RegisterDump::FPUArray));
@@ -8045,6 +8150,30 @@ index 721ecff..2e47f28 100644
  #else
  #  error "JS_SWEPT_CODE_PATTERN not defined for this platform"
  #endif
+diff --git a/js/src/vm/Iteration.h b/js/src/vm/Iteration.h
+index 2271c86..781aacc 100644
+--- a/js/src/vm/Iteration.h
++++ b/js/src/vm/Iteration.h
+@@ -233,8 +233,10 @@ struct NativeIterator : public NativeIteratorListNode {
+   uint32_t propertyCursor_;    // initialized by constructor
+   uint32_t ownPropertyCount_;  // initialized by constructor
+   HashNumber shapesHash_;      // initialized by constructor
+-  uint16_t protoShapeCount_ = 0;
++  // JIT code accesses the flags as a word, so the address is aligned to four
++  // bytes.
+   uint8_t flags_ = 0;
++  uint16_t protoShapeCount_ = 0;
+ 
+  public:
+   // For cacheable native iterators, whether the iterator is currently
+@@ -630,6 +632,7 @@ struct NativeIterator : public NativeIteratorListNode {
+   }
+ 
+   static constexpr size_t offsetOfFlags() {
++    static_assert(offsetof(NativeIterator, flags_) % sizeof(uint32_t) == 0);
+     return offsetof(NativeIterator, flags_);
+   }
+ 
 diff --git a/js/src/wasm/WasmBCMemory.cpp b/js/src/wasm/WasmBCMemory.cpp
 index 1e73f4d..a65f0b0 100644
 --- a/js/src/wasm/WasmBCMemory.cpp

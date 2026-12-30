@@ -59,8 +59,9 @@ them.
 compares the encodings of `jit/c33/Encoding-c33.h` with `llvm-mc`.
 
 `r0` to `r9` are allocatable, except for `r3`, the frame pointer. `r10` to
-`r14` are scratch registers of the macro assembler. `r15` is never used in
-JIT code: it is the global data pointer of FDPIC code. `d0` to `d7` are
+`r14` are scratch registers of the macro assembler. `r15` is volatile, and
+the trampoline that enters JIT code saves it, because C++ code uses it for
+the data pointer of a module. `d0` to `d7` are
 thread-local slots of eight bytes at a constant offset from `%tp`, because
 the core operates on doubles in pairs of general registers.
 
@@ -68,7 +69,23 @@ A value that is patched at run time is in an instruction with two `ext`
 prefixes. A disabled call or jump has the opcode of `cmp`, so one byte is
 written to enable it. The instruction cache is coherent (`kv260/MMU.md`).
 
+The core traps on a misaligned access. `Assembler::SupportsUnalignedAccesses()`
+is false, and the macro assembler asserts that a displacement is a multiple
+of the size of the access.
+
 Ion is not supported: `ion` is false by default on the C33.
+
+`tests/bench.js` in wremu-kv260 at 60 MHz, in milliseconds:
+
+|            | interp | pbl  | jit |
+| ---------- | ------ | ---- | --- |
+| calls      | 613    | 465  | 98  |
+| integers   | 1593   | 1593 | 420 |
+| doubles    | 959    | 977  | 313 |
+| properties | 1138   | 1139 | 216 |
+| arrays     | 4191   | 4826 | 596 |
+| strings    | 187    | 191  | 77  |
+| regexp     | 89     | 98   | 52  |
 
 `--disable-jemalloc` selects the allocator of musl: mozjemalloc uses
 adaptive mutexes, which are an extension of glibc.
