@@ -302,7 +302,6 @@ int main(int argc, char **argv)
     // The first evaluation applies the port defaults of c33_core to the top
     // inputs, so the inputs are set after it.
     top->eval();
-    top->extended = 1;
     top->reset = 1;
     top->clk = 0;
     top->eval();
@@ -320,10 +319,9 @@ int main(int argc, char **argv)
     // the clock after the reply.
     uint32_t held[4] = {};
     bool line_read = false;
-    unsigned offset = 0, repeats = 0, reversed = 0, doubles = 0;
+    unsigned offset = 0, doubles = 0;
     uint8_t source[32] = {};
     uint32_t addresses[2] = {};
-    bool merged = false;
     uint16_t i_data = 0, i_upper = 0;
     uint64_t cycles = 0, retired = 0, stepped = 0;
     unsigned early_used = 0, early_stale = 0;
@@ -397,29 +395,14 @@ int main(int argc, char **argv)
                     const uint32_t addr = top->m_d_addr;
                     const unsigned off = addr & 15;
                     const bool merge = top->m_d_copy;
-                    const bool pack = merge && !offset && !off && !merged;
-                    const bool reverse = merge && !pack && off == offset;
                     if (!merge) {
                         offset = off;
                         std::memset(source + 16, 0, 16);
-                    } else if (!pack && (!offset || (!top->m_d_vector && (reverse ? !merged : off + 1 != offset)))) {
+                    } else if (!offset || (!top->m_d_vector && off + 1 != offset)) {
                         std::fprintf(stderr, "invalid copy merge at %08x (offset %u)\n", addr, offset);
                         return 1;
-                    } else if (merged) {
-                        // Reuse is legal only for adjacent lines on one page.
-                        const unsigned keep = reverse ? 0 : 1;
-                        uint32_t old = addresses[keep];
-                        if (old != (addr & ~15u) + (reverse ? 16 : -16) || (addr ^ old) >> 12) {
-                            std::fprintf(stderr, "invalid copy continuation at %08x after %08x\n", addr, old);
-                            return 1;
-                        }
-                        std::memcpy(source + 16 * !keep, source + 16 * keep, 16);
-                        addresses[!keep] = old;
-                        repeats++;
-                        reversed += reverse;
                     }
-                    merged = merge;
-                    unsigned part = merge && !reverse;
+                    const unsigned part = merge;
                     addresses[part] = addr & ~15u;
                     for (unsigned i = 0; i < 16; ++i)
                         source[16 * part + i] = ram_read(ram_r, addresses[part] + i, 1);
@@ -427,16 +410,8 @@ int main(int argc, char **argv)
                         v = 0;
                     // A vector load selects the bytes of a single line.
                     const bool raw = top->m_d_vector && !merge;
-                    if (pack) {
-                        for (unsigned i = 0; i < 8; ++i) {
-                            const uint8_t *p = source + 4 * i;
-                            unsigned pixel = ((p[2] >> 3) << 11) | ((p[1] >> 2) << 5) | (p[0] >> 3);
-                            line[i / 2] |= pixel << (16 * (i % 2));
-                        }
-                    } else {
-                        for (unsigned i = 0; i < 16; ++i)
-                            line[i / 4] |= uint32_t(source[(raw ? 0 : offset) + i]) << (8 * (i % 4));
-                    }
+                    for (unsigned i = 0; i < 16; ++i)
+                        line[i / 4] |= uint32_t(source[(raw ? 0 : offset) + i]) << (8 * (i % 4));
                     d_data = line[0];
                 }
             } else if (top->m_d_write) {
@@ -538,8 +513,6 @@ int main(int argc, char **argv)
             }
     }
     print_log();
-    if (repeats)
-        std::printf("reused %u source lines (%u backward)\n", repeats, reversed);
     if (doubles)
         std::printf("stores of eight bytes: %u\n", doubles);
     if (early_used || early_stale)

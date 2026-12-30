@@ -1,4 +1,4 @@
-// Check the L2 with CHAIN against a flat reference memory. Commands are
+// Check the L2 against a flat reference memory. Commands are
 // presented back to back, so a command is taken in the clock of the
 // lookup before it: reads behind stores of the same word, runs within a
 // set, partial stores, write-through traffic and dirty ways competing
@@ -14,7 +14,7 @@
 #include <vector>
 
 using Word = std::array<uint32_t, 4>;
-constexpr unsigned stride = 1u << 15; // 8192 sets of four 16-byte words
+constexpr unsigned stride = 1u << 15; // twice the 4096 sets of four 16-byte words
 constexpr unsigned banks = 10, span = 256;
 constexpr unsigned count = stride * banks;
 constexpr unsigned block = 1u << 14;  // lines in a 256 KiB block
@@ -62,7 +62,6 @@ struct Test {
         t.ram_base = 0;
         t.mapped = mapped;
         t.map_write = 0;
-        t.stream_line = t.stream_taken = 0;
         t.wt_first = (banks - 1) * stride;
         t.wt_end = t.wt_first + span;
         t.m_axi_rresp = t.m_axi_bresp = 0;

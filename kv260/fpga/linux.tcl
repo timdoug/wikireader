@@ -3,15 +3,11 @@
 # Linux.
 #
 # Run from rtl/:
-#   vivado -mode batch -source ../kv260/fpga/linux.tcl -tclargs OUTPUT_DIR [MHZ GUARD_NS INDEX_BITS CORES SMP_I_BITS SMP_D_BITS L2_SET_BITS I_ULTRA D_ULTRA]
+#   vivado -mode batch -source ../kv260/fpga/linux.tcl -tclargs OUTPUT_DIR [MHZ GUARD_NS]
 #
-# MHZ, 175 by default, is the machine's clock. The 16-bit timers count at
-# the guest's 60 MHz MCLK whatever the clock. GUARD_NS adds temporary
+# MHZ, 160 by default, is the clock of the machine. The 16-bit timers count at
+# the 60 MHz MCLK of the guest whatever the clock. GUARD_NS adds temporary
 # setup uncertainty during post-route optimization. Zero skips the pass.
-# INDEX_BITS selects the single-core L1 size. For 2 or 4 cores,
-# SMP_I_BITS and SMP_D_BITS select log2(lines) per private L1.
-# L2_SET_BITS selects log2(sets) of the second-level cache: 13 is 2 MiB.
-# I_ULTRA and D_ULTRA move the lines of the private caches to UltraRAM.
 #
 # The PS configuration matters only for the PL interfaces it enables: the
 # board's boot firmware has already set up the PS, and Linux loads this
@@ -20,16 +16,8 @@
 # the DDR through HP0 FPD; the interrupt is pl_ps_irq0[0], GIC SPI 89.
 
 set out [lindex $argv 0]
-set mhz [expr {$argc > 1 ? [lindex $argv 1] : 175}]
-set guard [expr {$argc > 2 ? [lindex $argv 2] : 0.5}]
-set index_bits [expr {$argc > 3 ? [lindex $argv 3] : 13}]
-set cores [expr {$argc > 4 ? [lindex $argv 4] : 1}]
-set ibits [expr {$argc > 5 ? [lindex $argv 5] : 11}]
-set dbits [expr {$argc > 6 ? [lindex $argv 6] : 10}]
-set l2bits [expr {$argc > 7 ? [lindex $argv 7] : 13}]
-set iultra [expr {$argc > 8 ? [lindex $argv 8] : 0}]
-set dultra [expr {$argc > 9 ? [lindex $argv 9] : 0}]
-if {$cores ni {1 2 4}} { error "CORES must be 1, 2 or 4" }
+set mhz [expr {$argc > 1 ? [lindex $argv 1] : 160}]
+set guard [expr {$argc > 2 ? [lindex $argv 2] : 0.2}]
 set here [file dirname [file normalize [info script]]]
 set kv [file dirname $here]
 set rtl [file join [file dirname $kv] rtl]
@@ -45,7 +33,6 @@ set sources {}
 foreach f {
     c33_core.sv c33_float.sv c33_vector.sv c33_mmu.sv wikireader_timer16.sv wikireader_itc.sv
     wikireader_reg_ram.sv
-    boards/tang_primer_20k/ddr3_cache.sv
 } {
     lappend sources [file join $rtl $f]
 }
@@ -95,13 +82,6 @@ set_property -dict [list CONFIG.NUM_SI 1 CONFIG.NUM_MI 2 CONFIG.STRATEGY 1 \
     CONFIG.ENABLE_ADVANCED_OPTIONS 1 CONFIG.XBAR_DATA_WIDTH 128] $ports
 set machine [create_bd_cell -type module -reference kv260_c33_linux_bd machine]
 set_property CONFIG.CLOCK_HZ [expr {round($mhz * 1000000)}] $machine
-set_property CONFIG.CACHE_INDEX_BITS $index_bits $machine
-set_property CONFIG.CORES $cores $machine
-set_property CONFIG.SMP_I_BITS $ibits $machine
-set_property CONFIG.SMP_D_BITS $dbits $machine
-set_property CONFIG.L2_SET_BITS $l2bits $machine
-set_property CONFIG.SMP_I_ULTRA $iultra $machine
-set_property CONFIG.SMP_D_ULTRA $dultra $machine
 
 # One clock: the PS's 100 MHz pl_clk0 feeds the clocking wizard, and the
 # wizard's MHZ output runs the machine and every port. The PS crosses each port's
@@ -132,10 +112,10 @@ assign_bd_address -target_address_space /machine/m_axi [get_bd_addr_segs ps/SAXI
 validate_bd_design
 # Apply the override after PL0's 99.999 MHz metadata has propagated.
 # Otherwise validation drops it and selects a ratio about 200 ppm fast.
-# The quad's clock is an exact ratio of PL0 where one exists: a VCO at
+# The clock is an exact ratio of PL0 where one exists: a VCO at
 # ten times the clock, in steps of 12.5 MHz from 0.8 to 1.6 GHz, divided
 # by ten. 155 MHz is 31/20 of PL0, with a 1.55 GHz VCO.
-set exact [expr {$cores == 4 && $mhz >= 80 && $mhz <= 160 && fmod($mhz * 8, 10) == 0}]
+set exact [expr {$mhz >= 80 && $mhz <= 160 && fmod($mhz * 8, 10) == 0}]
 if {$exact} {
     set_property -dict [list \
         CONFIG.OVERRIDE_MMCM true \
@@ -170,7 +150,7 @@ set cpu_clock [get_clocks -of_objects [get_pins c33_i/clk/inst/mmcme4_adv_inst/C
 if {[get_property MASTER_CLOCK $cpu_clock] ne "clk_pl_0"} {
     error "Expected the PS clock to drive the C33 clock"
 }
-# As in build.tcl, use the extra setup uncertainty only during optimization.
+# Use the extra setup uncertainty only during optimization.
 if {$guard > 0} {
     set_clock_uncertainty -setup $guard $cpu_clock
     phys_opt_design -directive AggressiveExplore

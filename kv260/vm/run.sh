@@ -1,6 +1,6 @@
 #!/bin/sh
 # Run a command in the amd64 Vivado container from the Mac:
-#   kv260/vm/run.sh vivado -mode batch -source build.tcl
+#   kv260/vm/run.sh vivado -mode batch -source linux.tcl
 #   VIVADO_CPUS=0.7 kv260/vm/run.sh vivado ...   (container CPU quota)
 #   kv260/vm/run.sh            (interactive shell)
 # The worktree, the current directory and /tmp/kv260-vivado keep their Mac

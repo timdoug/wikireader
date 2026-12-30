@@ -21,7 +21,6 @@ module wikireader_fabric #(
     parameter SD_LINK = 0,
     // The SPI controller's SCK at twice the selected rate (wikireader_spi).
     parameter FAST_SCK = 0,
-    parameter WIDE_FETCH = 0,
     parameter PIPE_RAM_WRITE = 0,
     // Read the LCD, GPIO, interrupt, clock and SDRAM registers back from
     // one 128-word RAM with a registered read address, a single block RAM,
@@ -150,7 +149,7 @@ module wikireader_fabric #(
     assign core_i_ready = c_i_ready;
     assign core_d_ready = c_d_ready;
 `endif
-    c33_core #(.WIDE_FETCH(WIDE_FETCH), .EXTENDED(0)) core (
+    c33_core #(.EXTENDED(0)) core (
         .clk(clk), .reset(reset),
         .i_req(c_i_req), .i_addr(c_i_addr), .i_ready(core_i_ready), .i_rdata(c_i_rdata), .i_upper(c_i_upper),
         .d_copy(),
@@ -161,7 +160,7 @@ module wikireader_fabric #(
         .nmi(1'b0), .wake(core_wake), .sleeping(sleeping), .fault(fault),
         .retire_valid(retire_valid), .retire_pc(retire_pc), .retire_pair(), .retire_prefix(),
         .retire_insn(retire_insn),
-        .extended(1'b0), .i_fault(1'b0), .i_cause(4'd0), .d_fault(1'b0), .d_cause(4'd0),
+        .i_fault(1'b0), .i_cause(4'd0), .d_fault(1'b0), .d_cause(4'd0),
         .d_xlat_ok(1'b1), .d_paddr(32'd0), .mem_idle(1'b1),
         .i_user(), .i_hint(), .d_hint(), .d_soon(), .d_access(), .d_user(), .d_probe(), .d_phys(), .xlat_on(), .ptbr_value(),
         .tlb_flush(), .walk_abort(), .fault_clear(), .fetch_restart(), .double_fault(),

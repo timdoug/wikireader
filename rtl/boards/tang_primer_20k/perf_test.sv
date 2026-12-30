@@ -1,5 +1,5 @@
 `timescale 1ps/1ps
-module primer_perf_test #(parameter WIDE_FETCH = 0);
+module primer_perf_test;
     localparam [31:0] DDR_BASE = 32'h10000000, IVRAM_BASE = 32'h00080000;
     localparam [31:0] DDR_DATA = 32'h10c00000, DDR_COPY = DDR_DATA + 32'h80000;
     localparam integer PASSES = 64;
@@ -67,7 +67,7 @@ module primer_perf_test #(parameter WIDE_FETCH = 0);
         end
     end
 
-    c33_core #(.WIDE_FETCH(WIDE_FETCH)) core (
+    c33_core #(.EXTENDED(0)) core (
         .clk(clk), .reset(reset),
         .i_req(i_req), .i_addr(i_addr), .i_hint(), .i_ready(i_local || ext_i_ready),
         .i_rdata(i_local ? image[i_addr_q[11:4]][{i_addr_q[3:1], 4'b0} +: 16] : ext_i_rdata),
@@ -79,7 +79,7 @@ module primer_perf_test #(parameter WIDE_FETCH = 0);
         .irq_valid(1'b0), .irq_vector(8'b0),
         .irq_level(4'b0), .irq_ack(), .nmi(1'b0), .wake(1'b0), .sleeping(), .fault(fault),
         .retire_valid(retire_valid), .retire_pc(retire_pc), .retire_insn(),
-        .extended(1'b0), .i_fault(1'b0), .i_cause(4'd0), .d_fault(1'b0), .d_cause(4'd0),
+        .i_fault(1'b0), .i_cause(4'd0), .d_fault(1'b0), .d_cause(4'd0),
         .d_xlat_ok(1'b1), .d_paddr(32'd0), .mem_idle(1'b1)
     );
 

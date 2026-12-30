@@ -10,48 +10,22 @@ module c33_core #(
     // A secondary CPU can start at a different word of the reset page.
     parameter [31:0] RESET_VECTOR = {RESET_TTBR[31:10], 10'b0},
     parameter [15:0] CPU_ID = 0,
-    // Register the barrel shifter output and write it in a second cycle.
-    parameter SHIFT_REGISTERED = 0,
-    parameter WIDE_FETCH = 0,
-    // Learn branch directions from the PC and recent outcomes.
-    parameter BRANCH_HISTORY = 0,
-    // Request the predicted target one cycle ahead of decode.
-    parameter EARLY_TARGET = 0,
-    // Pair conditional branches with their compare, and overlap a
-    // dependent compare with a load on the extended core.
-    parameter PAIR_COMPARE = 0,
-    // Pair a direct branch or call with its immediate prefix.
-    parameter PAIR_BRANCH = 0,
-    // Consume a register move with an ALU operation on its result.
-    parameter PAIR_MOVE = 0,
-    // Issue a second independent integer operation.
-    parameter DUAL_ALU = 0,
-    // Retire an array multiply directly into the accumulators.
-    parameter FAST_MULTIPLY = 0,
-    // A wide memory port can reuse the last unaligned source line.
-    parameter CHAIN_COPY = 0,
-    // 0 leaves the extended personality out, whatever the extended input.
-    // Synthesis cannot drop it on a constant input alone: the input is
-    // held in a register loaded at reset.
+    // 0 is the C33 PE of the S1C33E07. 1 is C33ext (kv260/MMU.md): the
+    // instructions, the MMU, the vector unit, two halfwords a fetch, branch
+    // prediction from past outcomes, and the pairing of instructions.
     parameter EXTENDED = 1,
-    // The vector registers and instructions of MMU.md 8.12.
-    parameter VECTOR = 0,
-    // Physical 256 MiB regions of RAM. In extended mode a halfword or
+    // Physical 256 MiB regions of RAM. In C33ext a halfword or
     // word can have any address there, and a read or write inside a
     // line is one request at that address. A read across the end of a
     // line needs the bytes up to that end only.
     // These regions also support line transfers (d_size = 3).
     // A line read saves 16 bytes starting at the addressed line. If
     // unaligned, a second line read marked d_copy supplies the tail.
-    // In a chain, d_copy requests a merge with the preceding line.
-    // Its address selects either the next tail or the previous head.
     // A line write uses the saved bytes for d_copy and repeats d_wdata
     // otherwise. Other regions receive ordinary word or byte accesses.
-    parameter [15:0] LINE_STORE_BANKS = 0,
-    // Issue sc.d to those regions as one store of eight bytes: d_wide
-    // is high and d_upper holds the high word. A machine with one CPU
-    // can store the two words separately.
-    parameter DOUBLE_STORE = 0
+    // sc.d in those regions is one store of eight bytes: d_wide is high
+    // and d_upper holds the high word.
+    parameter [15:0] LINE_STORE_BANKS = 0
 ) (
     input  wire        clk,
     input  wire        reset,
@@ -109,11 +83,10 @@ module c33_core #(
     output reg  [12:0] retire_prefix, // low 13 bits of the preceding instruction
     output reg  [15:0] retire_insn,
 
-    // The extended personality of kv260/MMU.md, selected by `extended` at
-    // reset and connected to c33_mmu. With extended, i_fault and d_fault
-    // low, d_xlat_ok and mem_idle high and the causes and d_paddr zero,
-    // the core is a PE. Input defaults are left out for Quartus.
-    input  wire        extended,
+    // The ports of C33ext to c33_mmu and the memory. Without EXTENDED,
+    // i_fault and d_fault are low, d_xlat_ok and mem_idle are high, and
+    // the causes and d_paddr are zero. Input defaults are left out for
+    // Quartus.
     input  wire        i_fault,               // with i_ready: the fetch faulted
     input  wire [3:0]  i_cause,
     output wire        i_user,
@@ -158,16 +131,15 @@ module c33_core #(
                      R_VECTOR = 6, R_DSP = 7;
     localparam [1:0] FL_NONE = 0, FL_ARITH = 1, FL_LOGIC = 2;
     localparam [1:0] E_INVALID = 1, E_PREFIX = 2, E_INT = 3;
-    // X_EXCP1, X_EXCP2 and X_EXCPH check an extended-mode exception frame
+    // X_EXCP1, X_EXCP2 and X_EXCPH check a C33ext exception frame
     // and handler before the frame is written (MMU.md 4.1).
-    // The steps from X_EXCP1 on belong to the extended personality. The
-    // step register holds five bits and is compared through a sixth bit
+    // The steps from X_EXCP1 on are for C33ext. The step register holds five bits and is compared through a sixth bit
     // that is always zero. The reachable values of a register are not
-    // derived in synthesis, so the extended steps of a PE build are
+    // derived in synthesis, so the C33ext steps of a PE build are
     // numbered with the sixth bit set. The comparisons and case arms of
     // those steps are then constant and the logic behind them is left out.
     localparam [5:0] XS_PE = EXTENDED != 0 ? 6'd0 : 6'd32;
-    localparam [5:0] X_RUN = 0, X_STACK = 1, X_JUMP = 2, X_BIT = 3, X_MUL = 4, X_SHIFT = 5,
+    localparam [5:0] X_RUN = 0, X_STACK = 1, X_JUMP = 2, X_BIT = 3, X_MUL = 4,
                      X_EXC0 = 6, X_EXC1 = 7, X_EXC2 = 8, X_RETI1 = 9, X_RETI2 = 10, X_BRK1 = 11,
                      X_BRK2 = 12, X_RETD1 = 13, X_RESET = 14, X_STOP = 15, X_WAIT = 16,
                      X_EXCP1 = XS_PE | 6'd17, X_EXCP2 = XS_PE | 6'd18, X_EXCPH = XS_PE | 6'd19,
@@ -180,9 +152,6 @@ module c33_core #(
     localparam [2:0] M_NONE = 0, M_GPR = 1, M_ALR = 2, M_AHR = 3, M_PC = 4, M_TMP = 5,
                      M_VECTOR = 6, M_JOIN = 7;
     localparam [1:0] B_SP = 0, B_XB = 1, B_PHYS = 2, B_HANDLER = 3;
-    // The second integer lane issues only from a wide fetch on the
-    // extended core.
-    localparam SECOND_LANE = DUAL_ALU != 0 && EXTENDED != 0 && WIDE_FETCH != 0;
 
     // Special registers whose access from user mode raises a privilege
     // violation (MMU.md 3.2).
@@ -279,10 +248,8 @@ module c33_core #(
     wire [31:0] delay_target /* verilator public_flat_rd */ = late_miss ? late_pc : delay_target_q;
     reg [1:0] ext_count /* verilator public_flat_rd */;
 
-    // Extended personality. sp is the bank selected by PSR.U and sp_other
+    // C33ext. sp is the bank selected by PSR.U and sp_other
     // the other one.
-    reg ext_mode_q;
-    wire ext_mode /* verilator public_flat_rd */ = EXTENDED != 0 && ext_mode_q;
     reg [31:0] sp_other /* verilator public_flat_rd */;
     reg [31:0] ptbr /* verilator public_flat_rd */;
     reg [31:0] far /* verilator public_flat_rd */;
@@ -292,12 +259,12 @@ module c33_core #(
     reg resv_valid /* verilator public_flat_rd */;
     reg [27:0] resv_line;
     wire user = psr[U];
-    assign xlat_on = ext_mode && mmucr && !debug_mode;
+    assign xlat_on = EXTENDED && mmucr && !debug_mode;
     assign i_user = user;
     assign ptbr_value = ptbr;
     // A delay slot or a word of an instruction can fault only in user mode
     // or with translation on.
-    wire checked = ext_mode && (user || xlat_on);
+    wire checked = EXTENDED && (user || xlat_on);
 
     // ------------------------------------------------------------------
     // Fetch
@@ -312,7 +279,7 @@ module c33_core #(
     reg [2:0] q_valid;
     reg [31:0] q_pc [0:2];
     // Each queued word carries two predecoded bits, call and return, and
-    // in extended mode a fault flag (bit 18) and a fault cause (bits 22-19).
+    // in C33ext a fault flag (bit 18) and a fault cause (bits 22-19).
     reg [22:0] q_insn [0:2];
     reg [22:0] q_upper [0:2];
     reg [2:0] q_two;
@@ -362,23 +329,23 @@ module c33_core #(
     // A memory fault restarts at unit_start. An interrupt before the first
     // prefix saves that prefix's PC. Delay slots always issue one word.
     function automatic ext_consumer(input [15:0] word);
-        ext_consumer = (VECTOR != 0 && ext_mode && word[15:12] == 4'hf) || word[15:14] == 2'b01 ||
+        ext_consumer = (EXTENDED && word[15:12] == 4'hf) || word[15:14] == 2'b01 ||
                        (word[15:13] == 3'b001 && !word[8]);
     endfunction
     wire [15:0] upper = q_upper[0][15:0];
     // Predict an aligned EXT and direct branch as one unit.
     // Calls push the address after the high halfword and its slot.
-    wire long_branch = PAIR_BRANCH && ext_mode && WIDE_FETCH && q_two[0] &&
+    wire long_branch = EXTENDED && q_two[0] &&
                        q_eligible[0][7] && !d_slot && d_ext_count == 0;
-    wire d_aligned = long_branch || (WIDE_FETCH && q_two[0] && !d_slot &&
+    wire d_aligned = long_branch || (EXTENDED && q_two[0] && !d_slot &&
                      ((q_eligible[0][1] && !d_ext_count[1]) ||
                       (q_eligible[0][0] && d_ext_count == 0)));
     // A prefix at the end of a fetch can consume the first halfword
     // of an already queued pair. Leave its second halfword at the head.
-    wire cross_prefix = EXTENDED && WIDE_FETCH && q_high_prefix[0];
+    wire cross_prefix = EXTENDED && q_high_prefix[0];
     // A branch in the next word can redirect on issue. Keep its
     // upper halfword only for a fall-through or a delay slot.
-    wire long_cross = PAIR_BRANCH && ext_mode && cross_prefix && !d_slot && d_ext_count == 0 &&
+    wire long_cross = cross_prefix && !d_slot && d_ext_count == 0 &&
                       q_two[1] && q_branch[1][2];
     wire d_cross = long_cross || (cross_prefix && !d_slot && !d_ext_count[1] &&
                                   q_two[1] && q_low_consumer[1]);
@@ -393,12 +360,12 @@ module c33_core #(
     wire first_mem = mem_op(q_insn[0][15:0]);
     // Only a test can pair with a delayed branch. Check the slot
     // first so a slot fault sees the test's new flags and result.
-    wire d_cond_pair = PAIR_COMPARE && ext_mode && WIDE_FETCH && q_two[0] &&
+    wire d_cond_pair = EXTENDED && q_two[0] &&
                        q_eligible[0][2] && !d_slot && d_ext_count == 0 &&
                        (!upper[8] || (q_valid[1] && q_slot_ok[1]));
     // Across fetches the next word includes the checked slot.
     // Among tests, bit 12 distinguishes AND (equality only) from CMP.
-    wire d_cond_cross = PAIR_COMPARE && ext_mode && WIDE_FETCH && !q_two[0] && q_two[1] &&
+    wire d_cond_cross = EXTENDED && !q_two[0] && q_two[1] &&
                         q_eligible[0][3] && q_eligible[1][4] && !d_slot && d_ext_count == 0 &&
                         (first_mem ? !q_insn[1][8] : !q_insn[0][12] || q_insn[1][12:11] == 3);
     wire cross_branch = d_cond_cross || long_cross;
@@ -413,7 +380,7 @@ module c33_core #(
     // source directly. Never combine a delay slot, a prefixed move
     // or a faulting fetch. When the move ends a fetch, consume only
     // the first word of the next pair.
-    wire move_ok = PAIR_MOVE && ext_mode && WIDE_FETCH && !d_slot && d_ext_count == 0;
+    wire move_ok = EXTENDED && !d_slot && d_ext_count == 0;
     wire move_same = move_ok && q_two[0] && q_eligible[0][5];
     wire move_cross = move_ok && !q_two[0] && q_two[1] && q_eligible[1][6] &&
                       q_insn[0][15:8] == 8'h2e && q_insn[0][3:0] == q_insn[1][3:0];
@@ -432,7 +399,7 @@ module c33_core #(
             8'b01??????, 8'b001???0?, 8'b001???10,
             8'b1010??01, 8'h92, 8'h9a: first_alu = 1;
             8'h23, 8'h27, 8'h2b, 8'h2f, 8'h33, 8'h37,
-            8'b10001?0?, 8'b1001??0?: first_alu = !SHIFT_REGISTERED;
+            8'b10001?0?, 8'b1001??0?: first_alu = 1;
             default: first_alu = 0;
         endcase
     endfunction
@@ -467,13 +434,13 @@ module c33_core #(
                          other[15:10] == 6'b0110_01);
     wire other_wait;
     wire overlap_compare;
-    wire d_second = !overlap_compare && SECOND_LANE && ext_mode && WIDE_FETCH && !d_slot && d_ext_count == 0 &&
+    wire d_second = !overlap_compare && EXTENDED && !d_slot && d_ext_count == 0 &&
                     (q_two[0] || q_two[1]) && (second_alu(other) || short_shift) && !other_wait &&
                     ((first_alu(primary) && (separate || index_add || logic_byte)) || d_fold || reverse_step);
     // An EXT following an ordinary instruction can issue
     // beside it. It doesn't use either lane's registers. The
     // next instruction sees the prefix even if X stalls.
-    wire d_trailing = SECOND_LANE && ext_mode && !d_slot &&
+    wire d_trailing = EXTENDED && !d_slot &&
                       (q_two[0] || q_two[1]) && first_alu(primary) && other[15:13] == 3'b110;
     wire main_two = d_aligned || d_cond_pair || move_same;
     wire main_next = d_cross || d_cond_cross || move_cross;
@@ -509,7 +476,7 @@ module c33_core #(
     wire [OP_COUNT-1:0] first_op;
     wire [FORM_COUNT-1:0] first_form;
     assign {first_op, first_form} = decode_onehot(first);
-    wire d_xvalid = ext_mode && first_op[OP_INVALID] && d_ext_count == 0;
+    wire d_xvalid = EXTENDED && first_op[OP_INVALID] && d_ext_count == 0;
     wire d_barrier = d_xvalid && barrier_encoding(first);
     wire d_tlbi = d_barrier && first[5:4] != 2'b11;
     // crc32.w uses source r14 or r15, outside the ld.cf encoding.
@@ -570,13 +537,13 @@ module c33_core #(
             default: vector_encoding = 1;
         endcase
     endfunction
-    wire d_vec = VECTOR != 0 && ext_mode && d_insn[15:12] == 4'hf && immediate_count == 1 &&
+    wire d_vec = EXTENDED && d_insn[15:12] == 4'hf && immediate_count == 1 &&
                  vector_encoding(d_insn, immediate_bits[12:0]);
     wire d_vmem = d_vec && d_insn[11];
     wire d_vstack = d_insn[9:8] == 2'b11;
     // Writing PTBR or MMUCR discards the instructions fetched after it, as
     // tlbi and fence do: they end with a jump to the next instruction.
-    wire d_serial = d_barrier || (ext_mode && d_op[OP_LD_W] && d_form[F_TO_SPECIAL] &&
+    wire d_serial = d_barrier || (EXTENDED && d_op[OP_LD_W] && d_form[F_TO_SPECIAL] &&
                                   (d_insn[3:0] == 4'd4 || d_insn[3:0] == 4'd7));
 
     wire [31:0] d_ext_offset = immediate_count == 0 ? 32'b0 : {6'b0, immediate_bits};
@@ -623,7 +590,7 @@ module c33_core #(
     // Use the prediction for the branch itself, even in a pair.
     wire [PRED_BITS-1:0] d_history = branch_pc[1] ? q_history[0][PRED_BITS +: PRED_BITS] :
                                                   q_history[0][0 +: PRED_BITS];
-    wire d_cond_taken = d_backward ^ (BRANCH_HISTORY && d_history[STATE_BITS]);
+    wire d_cond_taken = d_backward ^ (EXTENDED && d_history[STATE_BITS]);
     // A return is predicted from a stack of the return addresses of the
     // calls decode has seen. Execute compares the prediction with the
     // loaded address.
@@ -703,7 +670,7 @@ module c33_core #(
                         d_res = R_SPECIAL;
                         case (d_insn[7:4])
                             0, 1, 2, 3, 8, 10, 11: d_wr1 = 1;
-                            4, 5, 6, 7, 9, 12, 13, 14: d_wr1 = ext_mode;
+                            4, 5, 6, 7, 9, 12, 13, 14: d_wr1 = EXTENDED != 0;
                             // The silicon returns a stale PC outside a delay slot.
                             15: if (d_slot) d_wr1 = 1; else d_cls = C_FAULT;
                             default: begin end
@@ -875,7 +842,6 @@ module c33_core #(
     reg [31:0] exc_return;
     reg exc_irq;
     reg [3:0] exc_level;
-    reg [31:0] shift_q;
 
     // Vector instructions. x_vec is set for all of them, x_vmem for loads
     // and stores, and x_vread for vget.w and vmsk.b, which write a general
@@ -1087,7 +1053,6 @@ module c33_core #(
                              {32{x_op[OP_SRA] && x_a[31]}};
     wire [31:0] shifted = 32'({shift_fill, shift_value} >> shift_count);
     wire [31:0] shift_result = shift_left ? reverse_bits(shifted) : shifted;
-    wire [31:0] shift_out = SHIFT_REGISTERED ? shift_q : shift_result;
 
     wire half_multiply = x_op[OP_MLT_H] || x_op[OP_MLTU_H];
     wire signed_multiply = x_op[OP_MLT_H] || x_op[OP_MLT_W];
@@ -1227,15 +1192,14 @@ module c33_core #(
     wire take_irq = x_go && boundary && !take_nmi && irq_above && !irq_hold && psr[IE];
     wire [31:0] data_base = x_sprel ? sp : x_b;
     wire [3:0] data_low = data_base[3:0] + (x_postinc ? 4'd0 : x_imm[3:0]);
-    // Only fill.w and the copy instructions of the extended personality
+    // Only fill.w and the copy instructions of C33ext
     // transfer a line. x_size is a register, so the line steps of a PE
     // build are kept in synthesis unless they are tied to the parameter
     // here.
     wire x_line = EXTENDED != 0 && x_size == 3;
     wire x_copy = x_line && !x_store;
     reg x_copyu;
-    reg x_reuse, x_reverse, source_live;
-    wire copy_tail = x_copyu && |x_b[3:0] && !x_reuse;
+    wire copy_tail = x_copyu && |x_b[3:0];
     // A zero sum needs the opposite low nibble. At each bit the
     // required carry is the OR of all lower source bits. Compare
     // within a LUT per bit instead of putting a carry chain on traps.
@@ -1245,7 +1209,7 @@ module c33_core #(
                                                    (x_size == WORD && data_low[1]));
     wire misaligned = (unaligned && x_strict) ||
                       (x_cls == C_MEM && (x_line ? bad_line : x_two && x_b[2]));
-    // In extended mode a halfword or word in RAM can have any address
+    // In C33ext a halfword or word in RAM can have any address
     // (MMU.md 8.2). Inside a line it is one access. Across two lines
     // both are translated and checked before the first change of a
     // register or of memory. Outside RAM the access is only checked,
@@ -1273,7 +1237,7 @@ module c33_core #(
     // instruction, and the delay slot of a delayed transfer. A delayed transfer
     // commits only with the slot fetched and allowed, so the pair restarts
     // from the transfer (MMU.md 5.4).
-    wire x_privileged = ext_mode && user && privileged_insn(x_op, x_form, x_insn, x_b, psr, x_tlbi);
+    wire x_privileged = EXTENDED && user && privileged_insn(x_op, x_form, x_insn, x_b, psr, x_tlbi);
     wire run_req = x_cls == C_MEM || x_cls == C_CALL || x_cls == C_RET || x_cls == C_BIT ||
                    x_cls == C_RETI || (x_cls == C_STACK && !stack_noop);
     // A denied translation holds the request busy. Capture the fault
@@ -1352,7 +1316,7 @@ module c33_core #(
     // Start the predicted successor when the stack read completes.
     // Simple delay slots are already checked and can execute on
     // either path. A more complex slot keeps the regular jump cycle.
-    wire overlap_return = WIDE_FETCH && ext_mode && xs == X_JUMP && m_valid && m_dest == M_PC &&
+    wire overlap_return = EXTENDED && xs == X_JUMP && m_valid && m_dest == M_PC &&
                           x_valid && x_cls == C_RET && x_pred && !in_exception &&
                           (!jump_keep || (q_valid[0] && simple_slot(first)));
     wire jump_redir = return_miss ||
@@ -1385,7 +1349,7 @@ module c33_core #(
     reg copy_line;
     wire wide_copy = copy_line && !split_line;
     // On a line read d_copy requests a merge with a saved source.
-    assign d_copy = xs == X_COPY_WRITE || xs == X_COPY_TAIL || x_reuse || (xs == X_VTAIL && !x_store);
+    assign d_copy = xs == X_COPY_WRITE || xs == X_COPY_TAIL || (xs == X_VTAIL && !x_store);
     // For a narrow port, check the entire range before writing the
     // first byte. Even through different virtual aliases, page offsets
     // are preserved. For an overlap with a higher destination the
@@ -1493,16 +1457,13 @@ module c33_core #(
                     C_DSP: begin
                         if (EXTENDED != 0 && x_res == R_DSP)
                             xs_next = x_insn[15] || x_insn[10] || !x_insn[7] ? X_WAIT_DSP : x_insn[6] ? X_DSP : X_SCALE;
-                        else if (FAST_MULTIPLY)
+                        else if (EXTENDED)
                             finish = 1;
                         else
                             xs_next = X_MUL;
                     end
                     C_SHIFT: begin
-                        if (SHIFT_REGISTERED)
-                            xs_next = X_SHIFT;
-                        else
-                            finish = 1;
+                        finish = 1;
                     end
                     C_RETI: begin
                         req = 1;
@@ -1568,7 +1529,6 @@ module c33_core #(
             X_COMPARE: finish = 1;
             X_SCALE: xs_next = X_DSP;
             X_DSP: finish = 1;
-            X_SHIFT: finish = 1;
             X_RETI1: begin
                 req = 1;
                 req_dest = M_TMP;
@@ -2004,28 +1964,6 @@ module c33_core #(
     assign fault_clear = take_exc || (fire && xs == X_RETI2);
     assign fetch_restart = x_redir || take_exc;
 
-    // Consecutive copyu.w instructions with the same postincrement
-    // register share a source line. A previous destination with the
-    // same page offset could have overwritten it through an alias.
-    // Never skip the first translation of a page-spanning source.
-    // The ARM window holds d_busy, cancelling reuse on interference.
-    // For a byte offset k, a store to the tail has displacement
-    // 16-k modulo 4096, and a store to the head has -k. A paired
-    // subtract of 32 changes the net stride from +16 to -16.
-    wire keep_tail = x_a[11:4] != 0 && x_b[11:4] != 8'hfe;
-    wire stride_back = y_insn[14] ? y_insn[9:4] == 32 : y_b == 32;
-    wire keep_head = stride_back && x_a[11:4] != 8'hff && x_b[11:4] != 0;
-    wire reuse = CHAIN_COPY && source_live && xs == X_COPY_WRITE && !copy_bytes &&
-                 d_copyu_op && rs == first[7:4];
-    always @(posedge clk) begin
-        x_reuse <= !reset && d_advance && reuse;
-        x_reverse <= x_second;
-        if (reset || d_advance || take_exc || d_busy)
-            source_live <= 0;
-        else if (fire && ((xs == X_COPY_TAIL && wide_copy) || x_reuse))
-            source_live <= x_second ? keep_head : keep_tail;
-    end
-
     // Register file write ports. Execute writes results and base updates,
     // and the memory stage writes load data.
     wire run_fire = fire && xs == X_RUN;
@@ -2036,7 +1974,7 @@ module c33_core #(
             $fatal(1, "invalid reservation line at %08x", x_pc);
 `endif
     wire w1_select = (xs == X_RUN && (((x_cls == C_SIMPLE || x_cmp) && x_wr1) || (x_cls == C_MEM && x_postinc && !x_copy && !split && !v_multi) ||
-                                      (x_cls == C_SHIFT && !SHIFT_REGISTERED))) || xs == X_SHIFT ||
+                                      x_cls == C_SHIFT)) ||
                      xs == X_DSP || xs == X_LOW || (xs == X_COPY_WRITE && finish) ||
                      ((xs == X_VTAIL || xs == X_VSTORE) && finish && x_postinc) ||
                      // The base and then the result of a split load, unless they
@@ -2045,7 +1983,7 @@ module c33_core #(
                                      pair_step == 1 ? x_postinc : finish && split_result));
     wire w1_en = fire && w1_select;
     wire [3:0] w1_idx = x_cls == C_MEM ? rs : rd;
-    wire [31:0] w1_data = xs == X_SHIFT || x_cls == C_SHIFT ? shift_out : x_result;
+    wire [31:0] w1_data = x_cls == C_SHIFT ? shift_result : x_result;
     wire w2_en /* verilator public_flat_rd */ = m_done && m_dest == M_GPR;
     wire [3:0] w2_idx = m_idx;
 
@@ -2061,7 +1999,7 @@ module c33_core #(
     wire [3:0] moved_rhs = rhs_op == first[3:0] ? first[7:4] : rhs_op;
     wire [7:0] d_indices = cross_prefix ? q_insn[1][7:0] :
                            d_move ? {moved_rhs, first[7:4]} :
-                           WIDE_FETCH ? q_indices[0] : d_insn[7:0];
+                           EXTENDED ? q_indices[0] : d_insn[7:0];
     wire [3:0] left_index = !borrow ? d_indices[3:0] : x_cls == C_BRK ? 4'd0 : stack_next;
     wire [3:0] right_index = d_indices[7:4];
     // Register and immediate ALU opcodes share bits 12:10. Both
@@ -2100,7 +2038,7 @@ module c33_core #(
     wire [3:0] y_idx = y_insn[3:0];
     wire [3:0] other_a = other[3:0], other_b = other[7:4];
     wire [31:0] left_port, right_port, other_left, other_right, left_pair, right_pair;
-    c33_regfile #(.SECOND_LANE(SECOND_LANE), .PAIR_PORTS(EXTENDED)) regfile (
+    c33_regfile #(.EXTENDED(EXTENDED)) regfile (
         .clk(clk), .x_we(w1_en), .x_idx(w1_idx), .x_data(w1_data),
         .m_we(w2_en), .m_idx(w2_idx), .m_data(m_data),
         .y_we(y_we), .y_idx(y_idx), .y_data(y_data),
@@ -2111,7 +2049,7 @@ module c33_core #(
     assign v_dispatch = x_vmem ? issue && !d_probe && req_dest == M_VECTOR : run_fire && x_vec;
     assign d_vector = xs == X_VSTORE || (x_vmem && (xs == X_RUN || xs == X_VTAIL));
     assign d_lanes = pair_step[0] ? v_second : v_first;
-    if (VECTOR != 0) begin : vectors
+    if (EXTENDED) begin : vectors
         c33_vector unit (
             .clk(clk), .reset(reset),
             .d_load(d_advance), .d_insn(d_insn), .d_prefix(immediate_bits[12:0]),
@@ -2205,7 +2143,7 @@ module c33_core #(
     // CMP writes only flags. Take either or both operands directly
     // from the load, with the same extension as a register read.
     // Exclude extended register forms with a different left input.
-    assign overlap_compare = PAIR_COMPARE && ext_mode && WIDE_FETCH && depends_on_load &&
+    assign overlap_compare = EXTENDED && depends_on_load &&
                            !d_slot && xs == X_RUN && x_cls == C_MEM &&
                            d_ext_count == 0 && compare_op(primary);
 `ifdef VERILATOR
@@ -2281,7 +2219,7 @@ module c33_core #(
         req && step_ok && d_busy ? 4'd6 :
         !step_ok ? (xs == X_JUMP ? 4'd2 : 4'd7) :
         xs == X_RUN ? 4'd0 : xs == X_STACK ? 4'd1 : xs == X_JUMP ? 4'd2 :
-        xs == X_MUL || xs == X_SHIFT || xs == X_SCALE || xs == X_WAIT_DSP || xs == X_DSP || xs == X_LOW || xs == X_COMPARE ? 4'd3 : 4'd4;
+        xs == X_MUL || xs == X_SCALE || xs == X_WAIT_DSP || xs == X_DSP || xs == X_LOW || xs == X_COMPARE ? 4'd3 : 4'd4;
 `endif
 
     // ------------------------------------------------------------------
@@ -2292,7 +2230,7 @@ module c33_core #(
     wire hold_cross = cross_branch && !d_delayed && d_pred_taken && !q0_done && !d_consume;
     wire d_act = d_valid && !q0_done && !take_exc && !x_redir && !hold_cross;
     wire d_take = d_act && d_pred_taken;
-    wire slot_queued = q_valid[1] || (WIDE_FETCH && q_two[0] && !high_branch);
+    wire slot_queued = q_valid[1] || (EXTENDED && q_two[0] && !high_branch);
     // The target follows the delay slot. Issue it once the slot is queued
     // or in flight, and otherwise make it the successor of the slot.
     wire a_linear = a_valid && !a_target;
@@ -2306,7 +2244,7 @@ module c33_core #(
     // A delayed transfer can accept a target if the queue already
     // holds its slot. The slot stays at the front until it issues.
     wire accept_early = !d_delayed || slot_queued;
-    wire use_target = EARLY_TARGET && a_target && accept_early;
+    wire use_target = EXTENDED && a_target && accept_early;
     // A stalled branch can fill all three entries with the branch,
     // slot and anticipated target. Save the successor for the next
     // request as the queue drains.
@@ -2327,7 +2265,7 @@ module c33_core #(
     // The next can issue the fetch. Decode verifies it one cycle later.
     wire [31:0] early_addr;
     wire early_valid;
-    if (EARLY_TARGET) begin : targets
+    if (EXTENDED) begin : targets
         // A block RAM holds the addresses. Register the tag in
         // distributed RAM alongside it to leave time for validation.
         (* ram_style = "block" *) reg [30:0] destinations [0:2047];
@@ -2466,14 +2404,14 @@ module c33_core #(
             default: move_consumer = 0;
         endcase
     endfunction
-    wire move_pair = PAIR_MOVE && !i_fault && i_rdata[15:8] == 8'h2e &&
+    wire move_pair = EXTENDED && !i_fault && i_rdata[15:8] == 8'h2e &&
                      i_rdata[3:0] == i_upper[3:0] && move_consumer(i_upper);
-    wire branch_pair = PAIR_BRANCH && prefix_lo && !i_fault && i_upper[15:13] == 3'b000 &&
+    wire branch_pair = EXTENDED && prefix_lo && !i_fault && i_upper[15:13] == 3'b000 &&
                        i_upper[12:11] != 0;
-    wire [7:0] eligible = {branch_pair, PAIR_MOVE && !i_fault && move_consumer(i_rdata), move_pair,
-                           PAIR_COMPARE && test_lo,
-                           PAIR_COMPARE && (cmp_lo || mask_lo || mem_lo) && pc_a[1],
-                           PAIR_COMPARE && test_hi &&
+    wire [7:0] eligible = {branch_pair, EXTENDED && !i_fault && move_consumer(i_rdata), move_pair,
+                           EXTENDED && test_lo,
+                           EXTENDED && (cmp_lo || mask_lo || mem_lo) && pc_a[1],
+                           EXTENDED && test_hi &&
                               (cmp_lo || (mask_lo && i_upper[12:11] == 3) || (mem_lo && !i_upper[8])),
                            prefix_lo && !i_fault ? {consumer_hi, prefix_hi} : 2'b00};
     wire [3:0] fetched_sources = {source_mask(fetched_upper[15:0]), source_mask(fetched_word[15:0])};
@@ -2485,7 +2423,7 @@ module c33_core #(
     wire [2:0] fetched_branch = predict_bits(fetched_word[15:0]);
     wire resolved_branch = run_fire && (x_cls == C_BRANCH || x_mem_branch) &&
                            x_direct && x_insn[12:10] != 3'b111;
-    if (BRANCH_HISTORY) begin : history
+    if (EXTENDED) begin : history
         // A PC counter learns simple biases. A second counter
         // distinguishes paths into the same branch by XORing the
         // recent outcomes into the PC (gshare). A chooser learns
@@ -2589,8 +2527,8 @@ module c33_core #(
     end else begin : static_history
         assign fetched_history = 0;
     end
-    wire two = WIDE_FETCH && !pc_a[1] && !a_single && !(d_take && d_delayed && !a_target);
-    wire [31:0] sequential_pc = WIDE_FETCH ? {i_addr[31:2] + 30'd1, 2'b00} : i_addr + 32'd2;
+    wire two = EXTENDED && !pc_a[1] && !a_single && !(d_take && d_delayed && !a_target);
+    wire [31:0] sequential_pc = EXTENDED ? {i_addr[31:2] + 30'd1, 2'b00} : i_addr + 32'd2;
     reg [2:0] halves;
     // Redirects discard entries on the right. Move the payloads as if
     // every fetch succeeded and apply squashes only to the valid bits.
@@ -2600,12 +2538,12 @@ module c33_core #(
     // Bypass discarded payloads with the anticipated target. The
     // comparison only qualifies the response's valid bit.
     wire replace_tail = a_target && !q0_done && d_pred_taken && accept_early && !hold_cross;
-    wire use_upper = WIDE_FETCH && q_two[0] && !take_two && !(replace_tail && !d_delayed);
+    wire use_upper = EXTENDED && q_two[0] && !take_two && !(replace_tail && !d_delayed);
     wire keep_slot = slot_in_next && !(d_consume && d_second);
     wire [2:0] keep_next = q_valid & { !replace_tail, !replace_tail || keep_slot, 1'b1 };
 `ifdef VERILATOR
     always @(posedge clk) begin
-        if (!reset && d_valid && d_xvalid != (ext_mode && d_op[OP_INVALID] && immediate_count == 0))
+        if (!reset && d_valid && d_xvalid != (EXTENDED && d_op[OP_INVALID] && immediate_count == 0))
             $fatal(1, "prefix changed extension decode at %08x", d_pc);
         if (!reset && x_go && slot_check && d_valid && (d_pair || take_branch || d_move || d_second || d_trailing))
             $fatal(1, "paired delay slot at %08x", d_pc);
@@ -2652,7 +2590,7 @@ module c33_core #(
             $fatal(1, "bad cmp branch at %08x", x_pc);
     end
     always @(posedge clk)
-        if (!reset && WIDE_FETCH && d_valid && !d_op[OP_EXT] && !q_insn[0][18] &&
+        if (!reset && EXTENDED && d_valid && !d_op[OP_EXT] && !q_insn[0][18] &&
                 !d_move && d_insn[7:0] != d_indices)
             $fatal(1, "register selection mismatch");
     always @(posedge clk)
@@ -2708,7 +2646,7 @@ module c33_core #(
             q_indices[0] <= q_upper[0][7:0];
             q_sources[0][1:0] <= q_sources[0][3:2];
             q_high_prefix[0] <= q_upper[0][15:13] == 3'b110;
-            q_eligible[0][3] <= PAIR_COMPARE && branch_partner(q_upper[0][15:0]);
+            q_eligible[0][3] <= EXTENDED && branch_partner(q_upper[0][15:0]);
         end else if (d_consume && take_next && !(replace_tail && !keep_slot)) begin
             q_pc[0][1] <= 1;
             q_insn[0] <= q_upper[1];
@@ -2717,7 +2655,7 @@ module c33_core #(
             q_indices[0] <= q_upper[1][7:0];
             q_sources[0][1:0] <= q_sources[1][3:2];
             q_high_prefix[0] <= q_upper[1][15:13] == 3'b110;
-            q_eligible[0][3] <= PAIR_COMPARE && branch_partner(q_upper[1][15:0]);
+            q_eligible[0][3] <= EXTENDED && branch_partner(q_upper[1][15:0]);
         end
     end
 
@@ -2790,13 +2728,13 @@ module c33_core #(
                 halves = {2'b00, d_take && high_branch};
             end else if (d_take && slot_queued) begin
                 v[2] = 0;
-                if ((WIDE_FETCH && halves[0] && !high_branch) || (d_advance && d_second))
+                if ((EXTENDED && halves[0] && !high_branch) || (d_advance && d_second))
                     v[1] = 0;
                 // A stalled pair across fetches still needs both
                 // halves of the next fetch, the branch and its slot.
                 halves[1] = cross_branch;
             end
-            if (d_advance && WIDE_FETCH && halves[0] && !take_two) begin
+            if (d_advance && EXTENDED && halves[0] && !take_two) begin
                 halves[0] = 0;
             end else if (d_advance) begin
                 halves = {1'b0, halves[2:1]};
@@ -2814,7 +2752,7 @@ module c33_core #(
                 v = {v[1:0], 1'b1};
             end
             q_valid <= v;
-            q_two <= WIDE_FETCH ? halves & v : 3'b0;
+            q_two <= EXTENDED ? halves & v : 3'b0;
 
             if (d_advance || take_exc || (x_redir && !x_redir_keep))
                 q0_done <= 0;
@@ -2891,7 +2829,6 @@ module c33_core #(
             exc_return <= 0;
             exc_irq <= 0;
             exc_level <= 0;
-            ext_mode_q <= extended;
             sp_other <= 0;
             ptbr <= 0;
             far <= 0;
@@ -2950,12 +2887,6 @@ module c33_core #(
             if (mul_high)
                 ahr_q <= mul_q[63:32];
             mul_q <= product;
-            shift_q <= shift_result;
-            // Try the shortcut for one clock. If held, retry the
-            // ordinary head read. A successful step sets its own
-            // offset below, as does entry to an exception.
-            if (x_reuse)
-                ag_offset[3:0] <= 0;
 
             // Both source fragments and the destination must have a
             // line interface. Byte fallback starts after a store probe.
@@ -3101,24 +3032,24 @@ module c33_core #(
                                 case (rd)
                                     // ld.w %psr leaves U alone (MMU.md 3.1).
                                     0: psr_q <= (x_b & PSR_MASK) | (psr & 32'h0000_1000) |
-                                                (32'((user ? psr[VE] : x_b[VE]) && VECTOR != 0 && ext_mode) << VE);
+                                                (32'((user ? psr[VE] : x_b[VE]) && EXTENDED) << VE);
                                     1: begin
                                         sp <= {x_b[31:2], 2'b0};
                                         sp_initialized <= 1'b1;
                                     end
                                     2: alr_q <= x_b;
                                     3: ahr_q <= x_b;
-                                    4: if (ext_mode) ptbr <= x_b & 32'hffff_f0ff;
-                                    7: if (ext_mode) mmucr <= x_b[0];
+                                    4: if (EXTENDED) ptbr <= x_b & 32'hffff_f0ff;
+                                    7: if (EXTENDED) mmucr <= x_b[0];
                                     8: ttbr <= {x_b[31:10], 10'b0};
-                                    9: if (ext_mode) tp <= x_b;
-                                    13: if (ext_mode) begin
+                                    9: if (EXTENDED) tp <= x_b;
+                                    13: if (EXTENDED) begin
                                         if (user)
                                             sp <= {x_b[31:2], 2'b0};
                                         else
                                             sp_other <= {x_b[31:2], 2'b0};
                                     end
-                                    14: if (ext_mode) begin
+                                    14: if (EXTENDED) begin
                                         if (user) begin
                                             sp_other <= {x_b[31:2], 2'b0};
                                         end else begin
@@ -3171,18 +3102,18 @@ module c33_core #(
                             split_left <= x_size == WORD ? 2'd3 : 2'd1;
                             split_result <= !(x_postinc && rd == rs);
                             pair_step <= 0;
-                            pair_wide <= DOUBLE_STORE != 0 && x_two && LINE_STORE_BANKS[line_bank];
+                            pair_wide <= x_two && LINE_STORE_BANKS[line_bank];
                         end
                         C_STACK: if (!stack_noop && !x_stack_probe) begin
                             sp <= adjusted_sp;
                             stack_reg <= stack_next;
                             stack_final <= stack_next == stack_last;
                         end
-                        C_SHIFT: if (!SHIFT_REGISTERED) begin
+                        C_SHIFT: begin
                             psr_q[N] <= shift_result[31];
                             psr_q[Z] <= shift_result == 0;
                         end
-                        C_DSP: if (FAST_MULTIPLY && x_res != R_DSP) begin
+                        C_DSP: if (EXTENDED && x_res != R_DSP) begin
                             mul_low <= 1;
                             mul_high <= !half_multiply;
                         end
@@ -3204,16 +3135,11 @@ module c33_core #(
                         if (!half_multiply)
                             ahr_q <= mul_q[63:32];
                     end
-                    X_SHIFT: begin
-                        psr_q[N] <= shift_q[31];
-                        psr_q[Z] <= shift_q == 0;
-                    end
                     X_RETI2: begin
-                        // In extended mode U comes from the frame, and a return
+                        // In C33ext U comes from the frame, and a return
                         // to user mode switches to the user stack.
-                        psr_q <= (tmp_d & PSR_MASK) | (ext_mode ? tmp_d & 32'h0000_1000 : 32'b0) |
-                                 (VECTOR != 0 && ext_mode ? tmp_d & 32'h0000_2000 : 32'b0);
-                        if (ext_mode && tmp_d[U]) begin
+                        psr_q <= (tmp_d & PSR_MASK) | (EXTENDED ? tmp_d & 32'h0000_3000 : 32'b0);
+                        if (EXTENDED && tmp_d[U]) begin
                             sp <= sp_other;
                             sp_other <= adjusted_sp;
                         end else begin
@@ -3332,8 +3258,6 @@ module c33_core #(
                 slot_hint <= (d_base == B_XB ? address_page : page_hint(sp)) ^ offset_hint(d_offset);
                 ag_access <= d_first_access;
                 ag_offset <= d_offset;
-                if (reuse && !x_second)
-                    ag_offset[3:0] <= 4'd15;
                 x_pc <= issue_pc;
                 x_pair <= d_pair || take_branch || d_move;
                 x_cmp <= take_cmp;
@@ -3382,7 +3306,7 @@ module c33_core #(
                 x_serial <= d_serial;
                 x_ll <= d_ll;
                 x_sc <= d_sc;
-                x_strict <= !ext_mode || d_ll || d_sc;
+                x_strict <= !EXTENDED || d_ll || d_sc;
                 x_two <= EXTENDED && d_two;
                 x_vec <= d_vec;
                 x_vmem <= d_vmem;
@@ -3401,7 +3325,7 @@ module c33_core #(
                                    d_ext_count == 0 ? 13'b0 : d_ext_bits[12:0], d_insn[12:0]};
                 end else begin
                     d_ext_count <= {1'b0, d_trailing};
-                    if (SECOND_LANE)
+                    if (EXTENDED)
                         d_ext_bits <= {13'b0, other[12:0]};
                 end
             end else if (x_finish || annul) begin
@@ -3419,13 +3343,6 @@ module c33_core #(
     end
 
 `ifdef VERILATOR
-    always @(posedge clk) begin
-        if (!reset && x_reuse &&
-            (!x_go || xs != X_RUN || !x_copyu || !x_copy || x_b[3:0] == 0 ||
-             x_b[11:4] == 8'hff || d_addr != (x_reverse ? x_b : x_b + 15)))
-            $fatal(1, "invalid copy continuation at %08x", x_pc);
-    end
-
     // Count the request only once it reaches the response stage.
     // A rejected target is retried at the address computed in decode.
     wire [3:0] profile_target /* verilator public_flat_rd */ =
@@ -3450,7 +3367,7 @@ module c33_core #(
             $fatal(1, "fetch queue overflow at %08x", pc_a);
         if (!reset && hold_cross && !take_exc && !x_redir && (d_act || replace_tail || i_req))
             $fatal(1, "stalled cross-fetch branch lost its second word at %08x", d_pc);
-        if (!reset && EARLY_TARGET && x_go && x_pc != pc + (x_pair ? 32'd2 : 32'd0))
+        if (!reset && EXTENDED && x_go && x_pc != pc + (x_pair ? 32'd2 : 32'd0))
             $fatal(1, "execute PC %08x disagrees with retirement PC %08x", x_pc, pc);
         if (!reset && a_target && (!a_valid || a_single || nn_valid))
             $fatal(1, "inconsistent early request at %08x", pc_a);
@@ -3539,13 +3456,11 @@ module c33_pixel (
 endmodule
 
 // A LUT RAM per write port. Each read selects the newest copy.
-// The optional integer lane has its own bank and two read ports.
+// The second integer lane writes a third bank and reads two more ports.
 // Ports e and f supply the high words of binary64 operands.
 module c33_regfile #(
-    // 0 leaves out the bank of the second integer lane, which then never
-    // writes.
-    parameter SECOND_LANE = 1,
-    parameter PAIR_PORTS = 1
+    // 0 leaves out the bank of the second integer lane and ports e and f.
+    parameter EXTENDED = 1
 ) (
     input  wire        clk,
     input  wire        x_we, m_we, y_we,
@@ -3576,12 +3491,12 @@ module c33_regfile #(
             newest_m[x_idx] <= 0;
             newest_y[x_idx] <= 0;
         end
-        if (SECOND_LANE && y_we) begin
+        if (EXTENDED && y_we) begin
             bank_y[y_idx] <= y_data;
             newest_y[y_idx] <= 1;
         end
     end
-    wire [15:0] lane_newest = SECOND_LANE ? newest_y : 16'b0;
+    wire [15:0] lane_newest = EXTENDED ? newest_y : 16'b0;
     assign a_data = lane_newest[a_idx] ? bank_y[a_idx] :
                     newest_m[a_idx] ? bank_m[a_idx] : bank_x[a_idx];
     assign b_data = lane_newest[b_idx] ? bank_y[b_idx] :
@@ -3590,9 +3505,9 @@ module c33_regfile #(
                     newest_m[c_idx] ? bank_m[c_idx] : bank_x[c_idx];
     assign d_data = lane_newest[d_idx] ? bank_y[d_idx] :
                     newest_m[d_idx] ? bank_m[d_idx] : bank_x[d_idx];
-    assign e_data = PAIR_PORTS == 0 ? 32'b0 : lane_newest[e_idx] ? bank_y[e_idx] :
+    assign e_data = EXTENDED == 0 ? 32'b0 : lane_newest[e_idx] ? bank_y[e_idx] :
                     newest_m[e_idx] ? bank_m[e_idx] : bank_x[e_idx];
-    assign f_data = PAIR_PORTS == 0 ? 32'b0 : lane_newest[f_idx] ? bank_y[f_idx] :
+    assign f_data = EXTENDED == 0 ? 32'b0 : lane_newest[f_idx] ? bank_y[f_idx] :
                     newest_m[f_idx] ? bank_m[f_idx] : bank_x[f_idx];
 endmodule
 

@@ -3,8 +3,7 @@
 // waiting. Hold back write responses until the queue fills, then
 // release one slot at a time and drain the rest on a read miss.
 module l2_writes #(parameter MAPPED = 0);
-    localparam L = MAPPED ? 28 : 21;
-    localparam SET_BITS = MAPPED ? 13 : 12;
+    localparam L = 28;
     localparam [L-1:0] FIRST = MAPPED ? 16384 - 96 : 0;
     reg clk = 0, reset = 1;
     wire ready, wr_ready, awvalid, wvalid, wlast, arvalid, rd_valid;
@@ -26,11 +25,10 @@ module l2_writes #(parameter MAPPED = 0);
         address = BASE + (((FIRST + n)*16) ^ (MAPPED ? 64'h40000 : 64'h0));
     endfunction
 
-    kv260_l2 #(.LINE_BITS(L), .SET_BITS(SET_BITS), .STREAM_BUFFER(MAPPED)) dut (
+    kv260_l2 dut (
         .clk(clk), .reset(reset), .ram_base(BASE), .wt_first(FIRST), .wt_end(FIRST + L'(32)),
         .mapped(MAPPED != 0), .map_write(MAPPED && reset), .map_index({13'b0, second}),
         .map_frame(BASE[35:18] + {17'b0, !second}),
-        .stream_line({L{1'b0}}), .stream_taken(1'b0), .stream_hit(), .stream_data(),
         .app_cmd_ready(ready), .app_wr_ready(wr_ready),
         .app_cmd_en(offer && ready), .app_wr_en(offer && ready && write_cmd),
         .app_cmd(write_cmd ? 3'd0 : 3'd1), .app_line(line), .app_mask(mask),
@@ -69,7 +67,7 @@ module l2_writes #(parameter MAPPED = 0);
         second = 1;
         tick();
         reset = 0;
-        repeat (1 << SET_BITS) tick();
+        repeat (1 << dut.SET_BITS) tick();
         if (ready !== 1) $fatal(1, "L2 didn't finish clearing");
         // A store can overlap both a tag lookup and an AXI
         // transaction. Check the three handshakes independently.

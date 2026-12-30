@@ -36,12 +36,11 @@ PRIMER_FAMILY := GW2A-18C
 # The cache of the cache tests holds 2^PRIMER_CACHE_INDEX_BITS lines of 16
 # bytes. The Primer has 10 and the KV260 also uses others.
 PRIMER_CACHE_INDEX_BITS ?= 10
-CORE_WIDE_FETCH ?= 0
 # The core the c33_test targets check: c33_core.sv (pipelined) or
 # c33_core_mc.sv (multi-cycle).
 C33_TEST_CORE ?= c33_core.sv
-C33_TEST_VVP := build/c33_test$(if $(filter-out c33_core.sv,$(C33_TEST_CORE)),-$(basename $(C33_TEST_CORE)))$(if $(filter 1,$(CORE_WIDE_FETCH)),-wide,).vvp
-PRIMER_PERF_VVP := build/primer-perf$(if $(filter 1,$(CORE_WIDE_FETCH)),-wide,).vvp
+C33_TEST_VVP := build/c33_test$(if $(filter-out c33_core.sv,$(C33_TEST_CORE)),-$(basename $(C33_TEST_CORE))).vvp
+PRIMER_PERF_VVP := build/primer-perf.vvp
 PRIMER_PERF_MHZ ?= 60
 PRIMER_PERF_DDR_READ_CLOCKS ?= 5
 UBENCH_ASM := ../nuttx/overlay/apps/system/bench/ubench.S
@@ -67,7 +66,7 @@ build/reference: reference.c $(ORACLE) $(ORACLE_HEADERS) | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ reference.c $(ORACLE) $(LDFLAGS)
 
 $(C33_TEST_VVP): $(C33_TEST_CORE) c33_float.sv c33_test.sv $(DECODE)
-	$(IVERILOG) -g2012 -Wall -Ibuild -s c33_test -Pc33_test.WIDE_FETCH=$(CORE_WIDE_FETCH) -o $@ $(filter %.sv,$^)
+	$(IVERILOG) -g2012 -Wall -Ibuild -s c33_test -o $@ $(filter %.sv,$^)
 
 test: build/reference $(C33_TEST_VVP)
 	build/reference build/ram.bin > build/trace.txt
@@ -135,12 +134,11 @@ build/wremu-rtl: $(SYSTEM_RTL) $(DECODE) system_sim.cpp build/sim/main.o $(EMU_O
 		-LDFLAGS "$(abspath build/sim/main.o $(EMU_OBJS) $(EMU_JIT_OBJS)) $(SDL_LIBS) $(LDFLAGS)" \
 		-o $(abspath $@) $(SYSTEM_RTL) $(abspath system_sim.cpp)
 
-# The extended core and the translation unit against the C model, in
+# The C33ext core and the translation unit against the C model, in
 # lockstep: kv260/MMU.md, section 11.1.
 MMU_RTL := $(RTL) c33_vector.sv c33_mmu.sv mmu_sim.sv
 MMU_ORACLE_OBJS := build/sim/c33.o build/sim/frontend.o build/sim/model.o
 MMU_STALL_SEEDS ?= 1 2 3 4
-MMU_LOCKSTEPS := build/mmu-lockstep build/mmu-lockstep-wide
 
 build/mmu_test.elf: mmu_test.S mmu_test.h mmu_test.ld | build
 	$(C33MMU_BIN)/clang --target=c33mmu-unknown-none-elf -c -o build/mmu_test.o mmu_test.S
@@ -152,13 +150,10 @@ build/vector_test.elf: vector_test.py mmu_test.h mmu_test.ld | build
 	$(C33MMU_BIN)/clang --target=c33mmu-unknown-none-elf -I. -c -o build/vector_test.o build/vector_test.S
 	$(C33MMU_BIN)/ld.lld -n -T mmu_test.ld -o $@ build/vector_test.o
 
-build/mmu-lockstep: MMU_WIDE = 0
-build/mmu-lockstep-wide: MMU_WIDE = 1
-$(MMU_LOCKSTEPS): $(MMU_RTL) $(DECODE) mmu_lockstep.cpp mmu_test.h $(MMU_ORACLE_OBJS) Makefile
+build/mmu-lockstep: $(MMU_RTL) $(DECODE) mmu_lockstep.cpp mmu_test.h $(MMU_ORACLE_OBJS) Makefile
 	rm -f $@
-	$(VERILATOR) --cc --exe --build -j $(VERILATOR_JOBS) --Mdir build/verilated-mmu-$(MMU_WIDE) \
-		-GWIDE_FETCH=$(MMU_WIDE) -GDOUBLE_STORE=$(MMU_WIDE) \
-		--top-module c33_mmu_sim --prefix Vc33MMU -Ibuild "-GLINE_STORE_BANKS=16'h01fe" \
+	$(VERILATOR) --cc --exe --build -j $(VERILATOR_JOBS) --Mdir build/verilated-mmu \
+		--top-module c33_mmu_sim --prefix Vc33MMU -Ibuild \
 		-CFLAGS "-I$(abspath $(EMU)/src) -I$(abspath .)" \
 		-LDFLAGS "$(abspath $(MMU_ORACLE_OBJS)) $(LDFLAGS)" \
 		-o $(abspath $@) $(MMU_RTL) $(abspath mmu_lockstep.cpp)
@@ -185,7 +180,7 @@ build/c33-double: c33_float.sv c33_double_test.cpp $(EMU)/src/c33_float.h Makefi
 		--top-module c33_double --prefix Vc33Double -CFLAGS "-O2 -I$(abspath $(EMU)/src)" \
 		-o $(abspath $@) c33_float.sv $(abspath c33_double_test.cpp)
 
-test-mmu: $(MMU_LOCKSTEPS) build/mmu_test.elf build/vector_test.elf build/mmu-tlb.vvp build/mmu-tlb64.vvp \
+test-mmu: build/mmu-lockstep build/mmu_test.elf build/vector_test.elf build/mmu-tlb.vvp build/mmu-tlb64.vvp \
 		build/c33-pixel.vvp build/c33-divrem.vvp build/c33-float build/c33-double
 	build/c33-float
 	build/c33-double
@@ -193,19 +188,14 @@ test-mmu: $(MMU_LOCKSTEPS) build/mmu_test.elf build/vector_test.elf build/mmu-tl
 	$(VVP) build/mmu-tlb64.vvp
 	$(VVP) build/c33-pixel.vvp
 	$(VVP) build/c33-divrem.vvp
-	@set -e; for model in $(MMU_LOCKSTEPS); do \
-		echo "$$model"; \
-		for final in 0 1 2; do \
-			for seed in 0 $(MMU_STALL_SEEDS); do \
-				result=$$($$model build/mmu_test.elf --final $$final --stall $$seed) || \
-					{ printf '%s\n' "$$result" >&2; exit 1; }; \
-				printf '%s\n' "$$result" | tail -1; \
-			done; \
+	@set -e; for final in 0 1 2; do \
+		for seed in 0 $(MMU_STALL_SEEDS); do \
+			result=$$(build/mmu-lockstep build/mmu_test.elf --final $$final --stall $$seed) || \
+				{ printf '%s\n' "$$result" >&2; exit 1; }; \
+			printf '%s\n' "$$result" | tail -1; \
 		done; \
-		result=$$($$model build/vector_test.elf --stall 1) || \
-			{ printf '%s\n' "$$result" >&2; exit 1; }; \
-		printf '%s\n' "$$result" | tail -1; \
 	done
+	build/mmu-lockstep build/vector_test.elf --stall 1
 
 test-stock: build/wremu-reference build/wremu-rtl
 	$(PYTHON) test_stock.py --reference build/wremu-reference --rtl build/wremu-rtl \
@@ -304,7 +294,7 @@ primer-ddr3-test: $(PRIMER_CACHE_TEST) $(SYNC_CACHE_TEST) $(DATA_CACHE_TEST) $(S
 	$(VVP) $(SYNC_CACHE_TEST)
 
 $(PRIMER_PERF_VVP): $(RTL) $(DECODE) $(PRIMER)/ddr3_cache.sv $(PRIMER)/perf_test.sv
-	$(IVERILOG) -g2012 -Ibuild -s primer_perf_test -Pprimer_perf_test.WIDE_FETCH=$(CORE_WIDE_FETCH) -o $@ $(filter %.sv,$^)
+	$(IVERILOG) -g2012 -Ibuild -s primer_perf_test -o $@ $(filter %.sv,$^)
 
 build/primer-perf.o: $(UBENCH_ASM) | build
 	$(CROSS_COMPILE)gcc -mc33pe -c -o $@ $<

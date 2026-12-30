@@ -1,4 +1,3 @@
-# Run with the MMU personality enabled on a 2- or 4-core machine.
 # All CPUs start here. Only CPU0 can reach the power-off store.
 	.text
 	.global _start

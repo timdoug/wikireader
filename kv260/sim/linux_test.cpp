@@ -5,7 +5,7 @@
 // The command line and console are those of wremu-kv260, so the same
 // tools drive both:
 //
-//   linux-test -k VMLINUX -d DTB [-b DISK] [-r] [-x] [-c] [-m MIB] [-i FIFO] [-n CLOCKS]
+//   linux-test -k VMLINUX -d DTB [-b DISK] [-r] [-c] [-m MIB] [-i FIFO] [-n CLOCKS]
 //              [-f CLOCKS [-F]] [-w] [-H]
 //   linux-test --test-window   check AXI bursts, then run the mailbox test
 //     -k  kernel ELF, each segment loaded at the segment's physical address
@@ -16,7 +16,6 @@
 //     -M  use scattered 256 KiB blocks (automatic above 2048 MiB)
 //     -b  disk image for the virtio block device
 //     -r  open the disk read-only
-//     -x  extended personality (kv260/MMU.md)
 //     -c  accepted for wremu-kv260's command line: the fabric's timers
 //         always count fabric clocks
 //     -i  keyboard, mouse and screenshot FIFO shared with wremu-kv260
@@ -96,6 +95,8 @@ uint32_t scanout_size()
 
 // Include clocks spent servicing the AXI ports. Sampling only in the main
 // loop would miss guest execution during a virtio transfer.
+constexpr unsigned cores = 4;
+
 struct Profile {
     using Count = unsigned long long;
     FILE *file = nullptr, *pc_file = nullptr;
@@ -108,9 +109,7 @@ struct Profile {
     Count conditional = 0, mispredicted = 0;
     Count load_compare = 0, load_branch = 0, load_recover = 0;
     Count return_overlap = 0, return_recover = 0;
-#if LINUX_CORES > 1
-    Count instructions[LINUX_CORES] = {};
-#endif
+    Count instructions[cores] = {};
     std::array<Count, 12> steps{};
     std::string line;
 
@@ -134,7 +133,7 @@ struct Profile {
         pc_file = open_log("LINUX_TEST_PC");
         pc_context = pc_file && std::getenv("LINUX_TEST_PC_CONTEXT");
         if (const char *cpu = std::getenv("LINUX_TEST_PC_CPU"))
-            pc_cpu = unsigned(std::strtoul(cpu, nullptr, 0)) % LINUX_CORES;
+            pc_cpu = unsigned(std::strtoul(cpu, nullptr, 0)) % cores;
         if (pc_file)
             std::fputs(pc_context ? "through_clock\tpc\twords\tptbr\n" :
                                     "through_clock\tpc\twords\n", pc_file);
@@ -142,22 +141,18 @@ struct Profile {
         if (!file)
             return;
         std::fputs("clocks\tretired\tpaired", file);
-#if LINUX_CORES > 1
-        for (unsigned cpu = 1; cpu < LINUX_CORES; ++cpu)
+        for (unsigned cpu = 1; cpu < cores; ++cpu)
             std::fprintf(file, "\tcpu%u_words", cpu);
-#endif
         std::fputs("\trun\tstack\tjump\tarithmetic\tsequence\tmemory\tport"
                    "\tredirect\tload_use\tredirect_empty\tfetch_empty\tsleep\twalks\twalking"
                    "\td_refills\ti_refills\tl2_reads\tl2_writes\tl2_misses\tl2_writebacks"
                    "\tearly_sent\tearly_used\tearly_stale\tdecode_targets\tdual_alu\tdual_slots"
                    "\tconditional\tmispredicted\tload_compare\tload_branch\tload_recover"
                    "\treturn_overlap\treturn_recover", file);
-#if LINUX_CORES > 1
         std::fputs("\tsmp_stores\tsmp_store_wait\tsmp_wait_fill\tsmp_wait_turn\tsmp_i_fills"
                    "\tsmp_d_fills\tsmp_i_hold\tsmp_d_hold\tsmp_i_wait\tsmp_d_wait\tsmp_d_collide"
                    "\tsmp_wait_full\tsmp_wait_pending\tsmp_wait_load\tsmp_wait_other_cpu"
                    "\tsmp_port_write\tsmp_port_refused\tsmp_wait_window\tsmp_wait_io\tsmp_window_clocks\tsmp_pair_i\tsmp_pair_d\tsmp_load_reads\tsmp_load_queued\tsmp_behind_slow\tsmp_slow_clocks\tl2_wait_writes\tl2_wait_ahead\tsmp_awake", file);
-#endif
         std::fputs("\tconsole\n", file);
         // LINUX_TEST_LINES=FILE records the cache line lookups of each CPU and the
         // accepted stores between the console lines BEGIN and COMPLETE.
@@ -175,12 +170,11 @@ struct Profile {
             user_ptbr = (r.kv260_c33_linux__DOT__cpus__BRA__0__KET____DOT__core__DOT__psr_q & (1u << 12))
                           ? r.kv260_c33_linux__DOT__cpus__BRA__0__KET____DOT__core__DOT__ptbr : 0;
         ++clocks;
-#if LINUX_CORES > 1
-        awake += LINUX_CORES - __builtin_popcount(r.kv260_c33_linux__DOT__cpu_sleeping);
+        awake += cores - __builtin_popcount(r.kv260_c33_linux__DOT__cpu_sleeping);
         if (lines_on)
             trace_lines(r);
         if (port_log && port_left) {
-            unsigned v = r.kv260_c33_linux__DOT__port_trace__DOT__port_debug;
+            unsigned v = r.kv260_c33_linux__DOT__port_debug;
             if (port_left > 20000)
                 --port_left;
             else {
@@ -188,7 +182,6 @@ struct Profile {
                 std::fprintf(port_log, "%llu %08x\n", clocks, v);
             }
         }
-#endif
         ++steps[r.kv260_c33_linux__DOT__cpus__BRA__0__KET____DOT__core__DOT__profile_step];
         unsigned target = r.kv260_c33_linux__DOT__cpus__BRA__0__KET____DOT__core__DOT__profile_target;
         early += target & 1;
@@ -219,27 +212,22 @@ struct Profile {
     unsigned port_left = 0;
     Count awake = 0;
     bool lines_on = false;
-#if LINUX_CORES > 1
-    uint32_t last_line[LINUX_CORES][2] = {};
+    uint32_t last_line[cores][2] = {};
     void trace_lines(const Vkv260_c33_linux___024root &r)
     {
         const auto &c = r;
-        unsigned i = c.kv260_c33_linux__DOT__multi__DOT__cluster__DOT__trace_i;
-        unsigned d = c.kv260_c33_linux__DOT__multi__DOT__cluster__DOT__trace_d;
-        for (unsigned cpu = 0; cpu < LINUX_CORES; ++cpu) {
+        unsigned i = c.kv260_c33_linux__DOT__cluster__DOT__trace_i;
+        unsigned d = c.kv260_c33_linux__DOT__cluster__DOT__trace_d;
+        for (unsigned cpu = 0; cpu < cores; ++cpu) {
             for (unsigned kind = 0; kind < 2; ++kind) {
                 if (!(((kind ? d : i) >> cpu) & 1))
                     continue;
-                const auto &v = kind ? c.kv260_c33_linux__DOT__multi__DOT__cluster__DOT__trace_d_line
-                                     : c.kv260_c33_linux__DOT__multi__DOT__cluster__DOT__trace_i_line;
+                const auto &v = kind ? c.kv260_c33_linux__DOT__cluster__DOT__trace_d_line
+                                     : c.kv260_c33_linux__DOT__cluster__DOT__trace_i_line;
                 unsigned bit = 28 * cpu;
-#if LINUX_CORES > 2
-                uint64_t pair = v[bit / 32] | uint64_t(bit / 32 + 1 < (28 * LINUX_CORES + 31) / 32
+                uint64_t pair = v[bit / 32] | uint64_t(bit / 32 + 1 < (28 * cores + 31) / 32
                                                        ? v[bit / 32 + 1] : 0) << 32;
                 uint32_t line = (pair >> (bit % 32)) & 0xfffffff;
-#else
-                uint32_t line = (v >> bit) & 0xfffffff;
-#endif
                 if (line == last_line[cpu][kind])
                     continue;
                 last_line[cpu][kind] = line;
@@ -247,13 +235,12 @@ struct Profile {
                 std::fwrite(&record, 4, 1, lines_file);
             }
         }
-        if (c.kv260_c33_linux__DOT__multi__DOT__cluster__DOT__trace_store) {
-            uint32_t s = c.kv260_c33_linux__DOT__multi__DOT__cluster__DOT__trace_store_line;
+        if (c.kv260_c33_linux__DOT__cluster__DOT__trace_store) {
+            uint32_t s = c.kv260_c33_linux__DOT__cluster__DOT__trace_store_line;
             uint32_t record = (s >> 28) << 30 | 2u << 28 | (s & 0xfffffff);
             std::fwrite(&record, 4, 1, lines_file);
         }
     }
-#endif
 
     void mark(const Vkv260_c33_linux___024root &r, const char *label)
     {
@@ -280,10 +267,8 @@ struct Profile {
         if (!file)
             return;
         std::fprintf(file, "%llu\t%llu\t%llu", clocks, retired, paired);
-#if LINUX_CORES > 1
-        for (unsigned cpu = 1; cpu < LINUX_CORES; ++cpu)
+        for (unsigned cpu = 1; cpu < cores; ++cpu)
             std::fprintf(file, "\t%llu", instructions[cpu]);
-#endif
         for (auto n : steps)
             std::fprintf(file, "\t%llu", n);
         std::fprintf(file, "\t%llu\t%llu\t%llu\t%llu\t%u\t%u\t%u\t%u"
@@ -294,14 +279,12 @@ struct Profile {
                      r.kv260_c33_linux__DOT__l2_misses, r.kv260_c33_linux__DOT__l2_writebacks,
                      early, used, stale, targets, dual, slots, conditional, mispredicted,
                      load_compare, load_branch, load_recover, return_overlap, return_recover);
-#if LINUX_CORES > 1
         for (unsigned k = 0; k < 26; ++k)
             std::fprintf(file, "\t%llu", static_cast<Count>(
-                r.kv260_c33_linux__DOT__multi__DOT__cluster__DOT__stats[k]));
+                r.kv260_c33_linux__DOT__cluster__DOT__stats[k]));
         std::fprintf(file, "\t%u\t%u", r.kv260_c33_linux__DOT__l2__DOT__wait_writes,
                      r.kv260_c33_linux__DOT__l2__DOT__wait_ahead);
         std::fprintf(file, "\t%llu", awake);
-#endif
         std::fprintf(file, "\t%s\n", label);
         std::fflush(file);
     }
@@ -320,22 +303,20 @@ struct Profile {
 struct Sim {
     Vkv260_c33_linux top;
     Profile profile;
-#if LINUX_CORES > 1
-    uint32_t cpu_pc[LINUX_CORES] = {};
+    uint32_t cpu_pc[cores] = {};
 
     void report_cpus() const
     {
-        for (unsigned cpu = 0; cpu < LINUX_CORES; ++cpu)
+        for (unsigned cpu = 0; cpu < cores; ++cpu)
             std::fprintf(stderr, "linux-test: cpu%u pc 0x%08x, %llu instructions\n",
                          cpu, cpu_pc[cpu], profile.instructions[cpu]);
         std::fprintf(stderr, "linux-test: port 0x%08x, state 0x%08x, L2 misses %u, for stores %u, replayed %u\n",
-                     top.rootp->kv260_c33_linux__DOT__port_trace__DOT__port_debug,
-                     top.rootp->kv260_c33_linux__DOT__port_trace__DOT__port_state,
+                     top.rootp->kv260_c33_linux__DOT__port_debug,
+                     top.rootp->kv260_c33_linux__DOT__port_state,
                      top.rootp->kv260_c33_linux__DOT__l2_misses,
                      top.rootp->kv260_c33_linux__DOT__l2__DOT__store_misses,
                      top.rootp->kv260_c33_linux__DOT__l2__DOT__replays);
     }
-#endif
     uint64_t clocks = 0;
     unsigned ddr_latency = 0, stream_delay = 0;
     bool stall_beats = false, stall_addresses = false, ar_stalled = false;
@@ -521,8 +502,7 @@ struct Sim {
             profile.before(*top.rootp);
         top.clk = 1;
         top.eval();
-#if LINUX_CORES > 1
-        for (unsigned cpu = 0; cpu < LINUX_CORES; ++cpu)
+        for (unsigned cpu = 0; cpu < cores; ++cpu)
             if ((top.rootp->kv260_c33_linux__DOT__cpu_retire_valid >> cpu) & 1) {
                 bool pair = (top.rootp->kv260_c33_linux__DOT__cpu_retire_pair >> cpu) & 1;
                 cpu_pc[cpu] = top.rootp->kv260_c33_linux__DOT__cpu_retire_pc[cpu];
@@ -533,7 +513,6 @@ struct Sim {
                         ++profile.pcs[cpu_pc[cpu] - 2u];
                 }
             }
-#endif
         if (profile.active() && top.retire_valid) {
             bool pair = top.rootp->kv260_c33_linux__DOT__cpu_retire_pair & 1;
             ++profile.retired;
@@ -1074,21 +1053,11 @@ struct Sim {
             page[i] = uint8_t(i * 37 + (i >> 7) + (i >> 9));
         std::memcpy(ram + start, page, sizeof page);
         auto before = stream_commands, regular = read_commands;
-        auto lookups = top.rootp->kv260_c33_linux__DOT__l2_reads;
         for (unsigned n = 0; n < sizeof page; n += 16) {
             unsigned i = reverse ? sizeof page - 16 - n : n;
             window_read(start + i, actual + i, 16);
         }
         unsigned end = start + (reverse ? 0 : 3840);
-        // Neighboring words should take most of the 256 lookups
-        // off the L2 command port, even with address and beat stalls.
-        // The bridge of the cluster sends every read to that port.
-        lookups = top.rootp->kv260_c33_linux__DOT__l2_reads - lookups;
-        if (LINUX_CORES == 1 && lookups > 64) {
-            std::fprintf(stderr, "stream at %#x direction %d used %u L2 reads\n",
-                         start, reverse ? -1 : 1, lookups);
-            return false;
-        }
         if (std::memcmp(page, actual, sizeof page) || last_stream != physical(end) ||
             stream_commands - before != 15 || read_commands - regular > 3) {
             std::fprintf(stderr, "stream at %#x direction %d: %llu speculative, %llu regular, "
@@ -1232,14 +1201,11 @@ struct Sim {
                 return false;
             }
         }
-        // Include the address, initial latency and final response.
-        // A bubble per beat would roughly double either total. The
-        // registered bridge of the cluster passes a beat every second
-        // clock, so there a second bubble per beat is the failure.
-        unsigned limit = LINUX_CORES > 1 ? 2 * n + 8 : n + 6;
+        // Include the address, initial latency and final response. The
+        // port passes a beat every second clock.
+        unsigned limit = 2 * n + 8;
         if (writes > limit || reads > limit) {
-            std::fprintf(stderr, LINUX_CORES > 1 ? "window failed to sustain a beat in two clocks\n" :
-                                                   "window failed to sustain a beat per clock\n");
+            std::fprintf(stderr, "window failed to sustain a beat in two clocks\n");
             return false;
         }
 
@@ -1639,7 +1605,7 @@ const uint8_t *framebuffer(uint32_t offset)
 
 void usage(const char *argv0)
 {
-    std::fprintf(stderr, "usage: %s -k VMLINUX -d DTB [-b DISK] [-r] [-x] [-c] [-m MIB] [-M] [-i FIFO] [-n CLOCKS] "
+    std::fprintf(stderr, "usage: %s -k VMLINUX -d DTB [-b DISK] [-r] [-c] [-m MIB] [-M] [-i FIFO] [-n CLOCKS] "
                  "[-f CLOCKS [-F]] [-w] [-H]\n       %s --test-window | --test-map [-H]\n", argv0, argv0);
     std::exit(2);
 }
@@ -1649,7 +1615,7 @@ int main(int argc, char **argv)
 {
     const char *kernel = nullptr, *dtb_path = nullptr, *disk = nullptr;
     const char *control_path = nullptr;
-    bool readonly = false, extended = false, fb_hold = true, write_through = false;
+    bool readonly = false, fb_hold = true, write_through = false;
     unsigned long long limit = 0, fb_every = 0;
     bool mapped = (argc == 2 || (argc == 3 && !std::strcmp(argv[2], "-H"))) &&
                   !std::strcmp(argv[1], "--test-map");
@@ -1665,7 +1631,6 @@ int main(int argc, char **argv)
         case 'H': video = &hd; break;
         case 'b': disk = optarg; break;
         case 'r': readonly = true; break;
-        case 'x': extended = true; break;
         case 'c': break;
         case 'i': control_path = optarg; break;
         case 'm':
@@ -1752,7 +1717,7 @@ int main(int argc, char **argv)
     if (write_through && !s.set_scanout(image.framebuffer - guest_base))
         return 1;
     guest_ram = uint64_t(ram_mib) << 20;
-    const uint32_t control = C33_CONTROL_RUN | (extended ? C33_CONTROL_EXTENDED : 0) | C33_CONTROL_FORWARD_IRQ |
+    const uint32_t control = C33_CONTROL_RUN | C33_CONTROL_FORWARD_IRQ |
                              C33_CONTROL_CONSOLE_IRQ | C33_CONTROL_STOP_IRQ;
     boot(image, control);
     s.profile.start();
@@ -1777,9 +1742,7 @@ int main(int argc, char **argv)
             last_pc = s.top.retire_pc;
         if (s.clocks >= next_progress) {
             std::fprintf(stderr, "linux-test: %llu clocks, pc 0x%08x\n", (unsigned long long)s.clocks, last_pc);
-#if LINUX_CORES > 1
             s.report_cpus();
-#endif
             next_progress += progress;
         }
         if (limit && s.clocks >= limit) {
@@ -1893,9 +1856,7 @@ int main(int argc, char **argv)
             std::fclose(s.profile.pc_file);
         s.profile.file = s.profile.pc_file = nullptr;
     }
-#if LINUX_CORES > 1
     s.report_cpus();
-#endif
     std::fprintf(stderr, "\nlinux-test: stopped (%s) after %llu clocks, %u AXI errors\n", stop,
                  (unsigned long long)s.clocks, s.reg_read(C33_REG_AXI_ERRORS));
     if (fb_every)

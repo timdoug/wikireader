@@ -2,7 +2,6 @@
 module wikireader_primer20k_stock_soc #(
     parameter GOWIN_RAM = 0,
     parameter SD_LINK = 0,
-    parameter WIDE_FETCH = 0,
     parameter PIPE_RAM_WRITE = 0,
     // app_clk is the same clock as clk.
     parameter SAME_CLOCK = 0,
@@ -248,7 +247,7 @@ module wikireader_primer20k_stock_soc #(
     // leave unused, are left out.
     wikireader_fabric #(
         .RAM_BITS(RAM_BITS), .NATIVE_WIDTH(HDMI && !PANEL ? 1024 : 0),
-        .WIDE_FETCH(WIDE_FETCH), .PIPE_RAM_WRITE(PIPE_RAM_WRITE), .GOWIN_RAM(GOWIN_RAM), .SD_LINK(SD_LINK),
+        .PIPE_RAM_WRITE(PIPE_RAM_WRITE), .GOWIN_RAM(GOWIN_RAM), .SD_LINK(SD_LINK),
         .SHARED_REG_RAM(1), .PACK_BOOT_ROM(PACK_BOOT_ROM), .TIMER_CHANNELS(6'b100111), .CLOCK_HZ(CLOCK_HZ), .TIMER_HZ(TIMER_HZ),
         .ETHERNET(ETHERNET)
     ) soc (

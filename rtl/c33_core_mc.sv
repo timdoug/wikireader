@@ -20,11 +20,7 @@
 // and a barrel shifter shifts in one step.
 module c33_core #(
     parameter [31:0] RESET_TTBR = 32'h00c0_0000,
-    // Accepted for compatibility with the pipelined core. Shifts take one
-    // step, multiplies iterate and fetch reads one halfword here.
-    parameter SHIFT_REGISTERED = 0,
-    parameter WIDE_FETCH = 0,
-    // Accepted for compatibility: this core implements the PE alone.
+    // A parameter of the pipelined core. This core is the PE alone.
     parameter EXTENDED = 0
 ) (
     input  wire        clk,
@@ -66,9 +62,8 @@ module c33_core #(
     output wire [12:0] retire_prefix,
     output reg  [15:0] retire_insn,
 
-    // The pipelined core's extended-personality ports. This core is a PE
-    // only: the inputs are unused and the outputs are zero.
-    input  wire        extended,
+    // The C33ext ports of the pipelined core. This core is a PE only: the
+    // inputs are unused and the outputs are zero.
     input  wire        i_fault,
     input  wire [3:0]  i_cause,
     output wire        i_user,

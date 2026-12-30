@@ -6,9 +6,7 @@
 // that. A lookup of the slot in either clock is repeated, so the result
 // doesn't depend on the block RAM read-during-write mode of the device.
 module kv260_smp_cache #(
-    parameter integer B = 10,
-    // "ultra" places the lines in UltraRAM. The tags stay in block RAM.
-    parameter LINES = "block"
+    parameter integer B = 13
 ) (
     input wire         clk,
     // active is high in the clock after a lookup, when the hit is valid.
@@ -29,7 +27,8 @@ module kv260_smp_cache #(
     // An empty slot holds the tag of the top of the address space, which
     // is never cached memory, so a slot is without a valid bit.
     (* ram_style = "block" *) reg [TAG-1:0] tags [0:(1<<B)-1];
-    (* ram_style = LINES *) reg [127:0] lines [0:(1<<B)-1];
+    // The lines are in UltraRAM.
+    (* ram_style = "ultra" *) reg [127:0] lines [0:(1<<B)-1];
     initial
         for (integer j = 0; j < (1<<B); j = j+1)
             tags[j] = {TAG{1'b1}};
@@ -85,8 +84,8 @@ endmodule
 // and timer. Every CPU also has a software interrupt and a one-shot
 // microsecond timer. Software acknowledges each source explicitly.
 module kv260_smp_control #(
-    parameter integer N = 2,
-    parameter integer CLOCK_HZ = 125000000
+    parameter integer N = 4,
+    parameter integer CLOCK_HZ = 160000000
 ) (
     input wire clk, reset,
     input wire write,
@@ -163,12 +162,12 @@ endmodule
 // first clock without a broadcast check or update, so the broadcast and
 // the fill never share a RAM port.
 module kv260_smp #(
-    parameter integer N = 2,
-    parameter integer IB = 11,
-    parameter integer DB = 10,
-    parameter integer QB = 4,
-    parameter I_LINES = "block",
-    parameter D_LINES = "block"
+    // CPUs, log2 of the lines of each private cache, and log2 of the
+    // depth of the store queue. The tests use smaller ones.
+    parameter integer N = 4,
+    parameter integer IB = 13,
+    parameter integer DB = 13,
+    parameter integer QB = 4
 ) (
     input wire clk, reset,
     input wire [N-1:0] enabled,
@@ -440,7 +439,7 @@ module kv260_smp #(
     // Shared port: queued stores first, then one read at a time
     // ------------------------------------------------------------------
     reg active, poison, f_poison, f_fetch, o_ahead, f_ahead;
-    reg [C:0] sel, next, owner;
+    reg [C:0] sel, next, granted;
     reg [C-1:0] f_cpu;
     reg [27:0] rd_line, f_line;
     reg [127:0] f_data;
@@ -457,10 +456,10 @@ module kv260_smp #(
     always @* begin
         next = sel;
         for (integer k = 2*N; k > 0; k = k-1)
-            if (spare[sel + (C+1)'(k)] && !(filling && owner == sel + (C+1)'(k)))
+            if (spare[sel + (C+1)'(k)] && !(filling && granted == sel + (C+1)'(k)))
                 next = sel + (C+1)'(k);
         for (integer k = 2*N; k > 0; k = k-1)
-            if (soon[sel + (C+1)'(k)] && !(filling && owner == sel + (C+1)'(k)))
+            if (soon[sel + (C+1)'(k)] && !(filling && granted == sel + (C+1)'(k)))
                 next = sel + (C+1)'(k);
     end
     // A read of a line is issued ahead of the stores to that line in the
@@ -520,7 +519,7 @@ module kv260_smp #(
     assign copy_lanes = drain_lanes;
     wire issue = d_req && !d_busy;
     wire reply = filling && d_ready;
-    wire reply_fill = reply && (owner[0] || o_ahead || external[owner[C:1]]);
+    wire reply_fill = reply && (granted[0] || o_ahead || external[granted[C:1]]);
     assign install = pending && !bq_valid && !b2_valid && !f_poison;
     wire hit_rd = s_valid && s_addr[31:4] == rd_line;
     wire hit_f = s_valid && s_addr[31:4] == f_line;
@@ -529,9 +528,9 @@ module kv260_smp #(
         landed <= !reset && reply_fill;
         pending <= !reset && (reply_fill || (pending && !install && !f_poison));
         if (reply) begin
-            f_fetch <= owner[0];
+            f_fetch <= granted[0];
             f_ahead <= o_ahead;
-            f_cpu <= owner[C:1];
+            f_cpu <= granted[C:1];
             f_line <= rd_line;
             for (integer b = 0; b < 16; b = b+1)
                 f_data[8*b+:8] <= over_lanes[b] ? over_data[8*b+:8] : result[8*b+:8];
@@ -554,7 +553,7 @@ module kv260_smp #(
             active <= 0;
         end else if (issue && !d_write) begin
             active <= 1;
-            owner <= sel;
+            granted <= sel;
         end else if (!active || d_ready) begin
             active <= 0;
             sel <= next;
@@ -583,10 +582,10 @@ module kv260_smp #(
         stats[1] <= stats[1] + 64'($countones(stat_store_wait));
         stats[2] <= stats[2] + (!can_admit ? 64'($countones(stat_store_wait)) : 0);
         stats[3] <= stats[3] + (can_admit ? 64'($countones(stat_store_wait)) : 0);
-        stats[4] <= stats[4] + 64'(reply && owner[0]);
-        stats[5] <= stats[5] + 64'(reply && !owner[0]);
-        stats[6] <= stats[6] + 64'(filling && owner[0]);
-        stats[7] <= stats[7] + 64'(filling && !owner[0]);
+        stats[4] <= stats[4] + 64'(reply && granted[0]);
+        stats[5] <= stats[5] + 64'(reply && !granted[0]);
+        stats[6] <= stats[6] + 64'(filling && granted[0]);
+        stats[7] <= stats[7] + 64'(filling && !granted[0]);
         stats[8] <= stats[8] + 64'($countones(imiss));
         stats[9] <= stats[9] + 64'($countones(stat_d_wait));
         stats[10] <= stats[10] + 64'($countones(stat_collide));
@@ -616,7 +615,7 @@ module kv260_smp #(
         // more, and the clocks of such a read.
         stat_age <= !filling ? 0 : stat_age + 6'(!(&stat_age));
         stats[24] <= stats[24] + (filling && stat_age >= 4 ?
-                                  64'($countones(soon & ~((2*N)'(1) << owner))) : 0);
+                                  64'($countones(soon & ~((2*N)'(1) << granted))) : 0);
         stats[25] <= stats[25] + 64'(filling && stat_age >= 4);
         if (push && q_count == (QB+1)'(DEPTH))
             $fatal(1, "store queue overflow");
@@ -649,12 +648,12 @@ module kv260_smp #(
         // data fill is in the fill register follows the installation.
         wire d_settling = settling && !f_fetch && f_cpu == p;
         wire relook = replay || (deferred && !d_settling);
-        kv260_smp_cache #(.B(IB), .LINES(I_LINES)) icache (
+        kv260_smp_cache #(.B(IB)) icache (
             .clk(clk), .active(lookup_i), .lookup(ci_addr[p][31:4]), .hit(i_hit), .collision(i_collision), .data(i_line),
             .fill(i_fill), .fill_line(f_line), .fill_data(f_data),
             .check(bq_valid), .check_line(snoop_line), .lanes(b2_lanes), .update_data(b2_data)
         );
-        kv260_smp_cache #(.B(DB), .LINES(D_LINES)) dcache (
+        kv260_smp_cache #(.B(DB)) dcache (
             .clk(clk), .active(lookup_d), .lookup(relook ? load_addr[p][31:4] : cd_addr[p][31:4]),
             .hit(d_hit), .collision(d_collision), .data(d_line),
             .fill(d_fill), .fill_line(f_line), .fill_data(f_data),
@@ -667,7 +666,7 @@ module kv260_smp #(
         wire i_fwd = fwd && !f_poison;
         always @(posedge clk)
             fwd <= !reset && ci_req[p] && ci_ext[p] &&
-                   ((reply && owner == {C'(p), 1'b1} && ci_addr[p][31:4] == rd_line) ||
+                   ((reply && granted == {C'(p), 1'b1} && ci_addr[p][31:4] == rd_line) ||
                     (pending && f_fetch && f_cpu == p && ci_addr[p][31:4] == f_line));
         wire [31:0] word = i_fwd ? f_data[32*pc[3:2]+:32] : i_line[32*pc[3:2]+:32];
         // A held local word completes a fetch of the same address and is
@@ -747,7 +746,7 @@ module kv260_smp #(
         // after the read was issued: that store can precede the load.
         reg match;
         wire arrived = landed && !f_fetch && f_cpu == p && (!f_ahead || match);
-        wire done = arrived || (filling && d_io_ready && owner == {C'(p), 1'b0} && !o_ahead && !external[p]);
+        wire done = arrived || (filling && d_io_ready && granted == {C'(p), 1'b0} && !o_ahead && !external[p]);
         // Data runs on into the next line. After misses on two lines in
         // a row the line after them in the same page is read ahead, and
         // a load from a line read ahead queues the one after that.
@@ -755,7 +754,7 @@ module kv260_smp #(
         reg d_running;
         wire d_sent = issue && !d_write && sel == {C'(p), 1'b0} && spec;
         always @(posedge clk) begin
-            match <= reply && o_ahead && !poison && !hit_rd && owner == {C'(p), 1'b0} &&
+            match <= reply && o_ahead && !poison && !hit_rd && granted == {C'(p), 1'b0} &&
                      load[p] && external[p] && !lookup_d && !deferred &&
                      load_addr[p][31:4] == rd_line;
             if (reset || !enabled[p]) begin
@@ -796,7 +795,7 @@ module kv260_smp #(
         assign admit[p] = cd_req[p] && cd_write[p] && !cd_busy[p] && (!load[p] || hit);
         assign soon[2*p] = data_miss[p] && !done;
         always @(posedge clk)
-            dwant[p] <= !reset && enabled[p] && soon[2*p] && !(filling && owner == {C'(p), 1'b0});
+            dwant[p] <= !reset && enabled[p] && soon[2*p] && !(filling && granted == {C'(p), 1'b0});
 
         always @(posedge clk) begin
             if (reset || !enabled[p]) begin
@@ -840,7 +839,7 @@ module kv260_smp #(
                     $fatal(1, "store and load replies for CPU %d", p);
                 if (done && !load[p])
                     $fatal(1, "unexpected reply for CPU %d", p);
-                if (reply && owner == {C'(p), 1'b0} && !o_ahead && !external[p] && !d_io_ready)
+                if (reply && granted == {C'(p), 1'b0} && !o_ahead && !external[p] && !d_io_ready)
                     $fatal(1, "unmarked I/O reply for CPU %d", p);
             end
 `endif
