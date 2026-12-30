@@ -1051,6 +1051,10 @@ static void check_vector(const char *what, const union c33_vector *v,
 	check(what, 0, 0);
 }
 
+/* The bytes n to n + 3 of (a * b + a) >> 8 for the registers of vector_pair. */
+#define MULA1(n) ((uint32_t)((n) * 17 * (255 - (n)) + (n) * 17) >> 8)
+#define MULA(n) (MULA1(n) | MULA1((n) + 1) << 8 | MULA1((n) + 2) << 16 | MULA1((n) + 3) << 24)
+
 static void test_vector(void)
 {
 	/* %v3 = %v1 op %v2, where %v1 holds 00 11 22 ... ff and %v2 holds
@@ -1069,6 +1073,8 @@ static void test_vector(void)
 		{"vziph.b",  0x1c2, 0x013, {0xf699f788, 0xf4bbf5aa, 0xf2ddf3cc, 0xf0fff1ee}},
 		{"vuzp.b",   0x282, 0x013, {0x66442200, 0xeeccaa88, 0xf9fbfdff, 0xf1f3f5f7}},
 		{"vpack.b",  0x2b2, 0x013, {0xffffffff, 0x00000000, 0x00000000, 0x00000000}},
+		{"vmula.b",   0x2c2, 0x013, {MULA(0), MULA(4), MULA(8), MULA(12)}},
+		{"vzipl.d",   0x1b2, 0x013, {0x33221100, 0x77665544, 0xfcfdfeff, 0xf8f9fafb}},
 		{"vandn",    0x272, 0x013, {0x03020100, 0x07060504, 0x0b0a0908, 0x0f0e0d0c}},
 		{"valign",   0x232, 0x113, {0x66554433, 0xaa998877, 0xeeddccbb, 0xfdfeffff}},
 		{"vsrl.h",   0x044, 0x213, {0x03320110, 0x07760554, 0x0bba0998, 0x0ffe0ddc}},

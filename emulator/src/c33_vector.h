@@ -70,6 +70,8 @@ static inline bool c33_vector_op(union c33_vector v[16], uint32_t r[16],
 			n = op == 30 ? 2 : 0;
 			EACH(4, z.w[i] = (i & 1 ? y : x).w[n + i / 2]);
 			break;
+		case 27: z.w[0] = x.w[0]; z.w[1] = x.w[1]; z.w[2] = y.w[0]; z.w[3] = y.w[1]; break;
+		case 31: z.w[0] = x.w[2]; z.w[1] = x.w[3]; z.w[2] = y.w[2]; z.w[3] = y.w[3]; break;
 		case 32: EACH(16, z.b[i] = c33_clamp(x.b[i] + y.b[i], 0, 255)); break;
 		case 33: EACH(16, z.b[i] = c33_clamp(x.b[i] - y.b[i], 0, 255)); break;
 		case 34: EACH(16, z.b[i] = (x.b[i] * y.b[i] + 127) / 255); break;
@@ -82,6 +84,7 @@ static inline bool c33_vector_op(union c33_vector v[16], uint32_t r[16],
 		case 41: EACH(8, z.h[i] = (i & 4 ? y : x).h[(i & 3) * 2]); break;
 		case 42: EACH(8, z.h[i] = c33_clamp(SW((i & 4 ? y : x).w[i & 3]), -32768, 32767)); break;
 		case 43: EACH(16, z.b[i] = c33_clamp(SH((i & 8 ? y : x).h[i & 7]), 0, 255)); break;
+		case 44: EACH(16, z.b[i] = (x.b[i] * y.b[i] + x.b[i]) >> 8); break;
 		case 64: case 65: case 66:
 			EACH(4, z.w[i] = c33_binary32(op & 3, x.w[i], y.w[i]));
 			break;

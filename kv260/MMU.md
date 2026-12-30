@@ -772,8 +772,9 @@ a delay slot. A prefix makes them undefined.
 ### 8.12 Vectors (proposed)
 
 This section is a proposal. Sections 8.1–8.11 describe every extended
-core, and this one joins them when the RTL, the emulators and the
-compilers all have it.
+core, and this one joins them when the RTL and the kernel have it.
+`wremu` runs the instructions, and clang emits them with
+`-Xclang -target-feature -Xclang +vector`.
 
 The instructions cover the inner loops of software renderers such as
 SWGL in Firefox: 8-bit pixels, 16-bit intermediate values, 32-bit integers
@@ -854,8 +855,8 @@ Halfwords and words are signed where the sign matters.
 | 12, 13, 14 | `vceq.b`, `vceq.h`, `vceq.w` | All ones if `a = b`, otherwise zero |
 | 16, 17, 18 | `vmin.b`, `vmin.h`, `vmin.w` | The smaller |
 | 20, 21, 22 | `vmax.b`, `vmax.h`, `vmax.w` | The larger |
-| 24, 25, 26 | `vzipl.b`, `vzipl.h`, `vzipl.w` | Lanes of the low halves, alternating, `a` first |
-| 28, 29, 30 | `vziph.b`, `vziph.h`, `vziph.w` | Lanes of the high halves, alternating, `a` first |
+| 24, 25, 26, 27 | `vzipl.b`, `vzipl.h`, `vzipl.w`, `vzipl.d` | Lanes of the low halves, alternating, `a` first |
+| 28, 29, 30, 31 | `vziph.b`, `vziph.h`, `vziph.w`, `vziph.d` | Lanes of the high halves, alternating, `a` first |
 | 32 | `vadds.b` | `min(a + b, 255)` |
 | 33 | `vsubs.b` | `max(a - b, 0)` |
 | 34 | `vmuln.b` | `floor((a * b + 127) / 255)` |
@@ -864,6 +865,7 @@ Halfwords and words are signed where the sign matters.
 | 40, 41 | `vuzp.b`, `vuzp.h` | Even lanes of `a`, then even lanes of `b` |
 | 42 | `vpack.h` | Words of `a`, then of `b`, clamped to −32768…32767 |
 | 43 | `vpack.b` | Halfwords of `a`, then of `b`, clamped to 0…255 |
+| 44 | `vmula.b` | `(a * b + a) >> 8` |
 | 64, 65, 66 | `vfadd.s`, `vfsub.s`, `vfmul.s` | Binary32 arithmetic |
 | 68 | `vfmin.s` | `a < b ? a : b` |
 | 69 | `vfmax.s` | `a > b ? a : b` |
@@ -873,7 +875,9 @@ Halfwords and words are signed where the sign matters.
 
 `vmuln.b` treats each byte as a fraction of 255. It is `mul8x4` (section
 8.6) with a separate factor for each byte. To widen bytes or halfwords
-without a sign, interleave with a register of zeros.
+without a sign, interleave with a register of zeros. `vmula.b` is the
+product that SWGL computes in 16-bit lanes, with the same rounding, so
+clang can keep a blend in bytes (`C33ISelLoweringVector.cpp`).
 
 Arithmetic and conversions in each binary32 lane give exactly the result
 of the scalar instruction in section 8.8, including subnormals, NaNs and
@@ -971,6 +975,19 @@ every pixel of `%v3`. `%v14` holds the bytes 0, 0, 0, 0, 1, 1, 1, 1, 2, 2,
 - **Compilers.** Clang emits the instructions for the 16-byte vector
   types and splits longer vectors. A spill needs only the ordinary stack
   alignment.
+
+- **Code size of the loops.** `host-tools/toolchain-c33/llvm/tests/vector/swgl.cc`
+  holds six loops in the style of SWGL. For four pixels, clang emits
+  these instructions, loop control included and `ext` words excluded:
+
+  | Loop | Instructions |
+  | --- | ---: |
+  | Blend one color | 8 |
+  | Blend an image | 10 |
+  | Blend one color through an 8-bit mask | 13 |
+  | Bilinear filter | 71 |
+  | Gradient of four binary32 channels | 26 |
+  | Distance to a clip rectangle | 24 |
 
 #### Omissions
 
