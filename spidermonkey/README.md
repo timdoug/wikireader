@@ -68,9 +68,9 @@ A value that is patched at run time is in an instruction with two `ext`
 prefixes. A disabled call or jump has the opcode of `cmp`, so one byte is
 written to enable it. The instruction cache is coherent (`kv260/MMU.md`).
 
-The core traps on a misaligned access. `Assembler::SupportsUnalignedAccesses()`
-is false, and the macro assembler asserts that a displacement is a multiple
-of the size of the access.
+The core loads and stores halfwords and words at any address
+(`kv260/MMU.md`, section 8.2), so `Assembler::SupportsUnalignedAccesses()`
+is true. `ll.w`, `sc.w`, `ll.d` and `sc.d` require an aligned address.
 
 A branch with one prefix reaches 2 MB in either direction, and a branch with
 two prefixes reaches any address. The displacement of a forward branch is
@@ -81,8 +81,8 @@ Two prefixes in every forward branch cost 3 to 5% in `tests/bench.js`.
 `./test.sh VARIANT long` runs functions with up to 5 MB of machine code.
 
 In Ion, a division or remainder by a constant that is not a power of two is a
-multiplication by the reciprocal. `DataView` accesses of two bytes and
-more use the unaligned sequences of the macro assembler.
+multiplication by the reciprocal. A `DataView` access is one load or store
+for each word.
 
 `tests/ion.js` prints a hash of the results of each of 1,800 small functions
 over edge values. The output has to be the same with `--no-ion` and with

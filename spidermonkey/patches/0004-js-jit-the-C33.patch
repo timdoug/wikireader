@@ -6,11 +6,7 @@ compiler, Ion, the inline caches and irregexp generate native code. The
 WebAssembly compilers are stubs that crash, and are off by default.
 
 The float registers of the JIT are thread-local slots, because the core
-operates on doubles in pairs of general registers. The core traps on a
-misaligned load or store, so bytecode operands are loaded one byte at a
-time, and the string copies and comparisons use the width of a character
-when SupportsUnalignedAccesses() is false. DataView accesses in Ion use the
-unaligned sequences.
+operates on doubles in pairs of general registers.
 
 diff --git a/config/check_macroassembler_style.py b/config/check_macroassembler_style.py
 index aa1a541..02b3036 100644
@@ -69,7 +65,7 @@ index 97c2e33..a489809 100644
  #  include "jit/none/Assembler-none.h"
  #else
 diff --git a/js/src/jit/BaselineCodeGen.cpp b/js/src/jit/BaselineCodeGen.cpp
-index 066fbe7..214a4fb 100644
+index 066fbe7..7cdf7c5 100644
 --- a/js/src/jit/BaselineCodeGen.cpp
 +++ b/js/src/jit/BaselineCodeGen.cpp
 @@ -295,6 +295,12 @@ bool BaselineCompiler::compileImpl() {
@@ -85,55 +81,6 @@ index 066fbe7..214a4fb 100644
    perfSpewer_.startRecording();
    perfSpewer_.recordOffset(masm, "Prologue");
    if (!emitPrologue()) {
-@@ -481,7 +487,7 @@ static void LoadUint8Operand(MacroAssembler& masm, Register dest) {
- 
- static void LoadUint16Operand(MacroAssembler& masm, Register dest) {
-   Register pc = LoadBytecodePC(masm, dest);
--  masm.load16ZeroExtend(Address(pc, sizeof(jsbytecode)), dest);
-+  masm.load16UnalignedZeroExtend(Address(pc, sizeof(jsbytecode)), dest);
- }
- 
- static void LoadConstantCompareOperand(MacroAssembler& masm,
-@@ -499,19 +505,23 @@ static void LoadConstantCompareOperand(MacroAssembler& masm,
- 
- static void LoadInt32Operand(MacroAssembler& masm, Register dest) {
-   Register pc = LoadBytecodePC(masm, dest);
--  masm.load32(Address(pc, sizeof(jsbytecode)), dest);
-+  masm.load32Unaligned(Address(pc, sizeof(jsbytecode)), dest);
- }
- 
- static void LoadInt32OperandSignExtendToPtr(MacroAssembler& masm, Register pc,
-                                             Register dest) {
-+#ifdef JS_64BIT
-   masm.load32SignExtendToPtr(Address(pc, sizeof(jsbytecode)), dest);
-+#else
-+  masm.load32Unaligned(Address(pc, sizeof(jsbytecode)), dest);
-+#endif
- }
- 
- static void LoadUint24Operand(MacroAssembler& masm, size_t offset,
-                               Register dest) {
-   // Load the opcode and operand, then left shift to discard the opcode.
-   Register pc = LoadBytecodePC(masm, dest);
--  masm.load32(Address(pc, offset), dest);
-+  masm.load32Unaligned(Address(pc, offset), dest);
-   masm.rshift32(Imm32(8), dest);
- }
- 
-@@ -5803,10 +5813,11 @@ void BaselineInterpreterCodeGen::emitGetTableSwitchIndex(ValueOperand val,
-   Address highAddr(pcReg, sizeof(jsbytecode) + TableSwitchOpHighOffset);
- 
-   // Jump to default if val > high.
--  masm.branch32(Assembler::LessThan, highAddr, dest, &jumpToDefault);
-+  masm.load32Unaligned(highAddr, scratch2);
-+  masm.branch32(Assembler::LessThan, scratch2, dest, &jumpToDefault);
- 
-   // Jump to default if val < low.
--  masm.load32(lowAddr, scratch2);
-+  masm.load32Unaligned(lowAddr, scratch2);
-   masm.branch32(Assembler::GreaterThan, scratch2, dest, &jumpToDefault);
- 
-   // index := val - low.
 diff --git a/js/src/jit/CacheIRCompiler.cpp b/js/src/jit/CacheIRCompiler.cpp
 index 3d7059e..6bf090c 100644
 --- a/js/src/jit/CacheIRCompiler.cpp
@@ -205,23 +152,10 @@ index 3d7059e..6bf090c 100644
  #endif
    return true;
 diff --git a/js/src/jit/CodeGenerator.cpp b/js/src/jit/CodeGenerator.cpp
-index 3a6cf61..9731042 100644
+index 3a6cf61..a5cd51c 100644
 --- a/js/src/jit/CodeGenerator.cpp
 +++ b/js/src/jit/CodeGenerator.cpp
-@@ -13575,8 +13575,10 @@ static void CopyStringChars(MacroAssembler& masm, Register to, Register from,
-   size_t toWidth =
-       toEncoding == CharEncoding::Latin1 ? sizeof(char) : sizeof(char16_t);
- 
--  // Try to copy multiple characters at once when both encoding are equal.
--  if (fromEncoding == toEncoding) {
-+  // Try to copy multiple characters at once when both encoding are equal. The
-+  // addresses are only aligned to the size of a character.
-+  if (fromEncoding == toEncoding &&
-+      MacroAssembler::SupportsUnalignedAccesses()) {
-     constexpr size_t ptrWidth = sizeof(uintptr_t);
- 
-     // Copy |width| bytes and then adjust |from| and |to|.
-@@ -17044,6 +17046,12 @@ bool CodeGenerator::generateWasm(wasm::CallIndirectId callIndirectId,
+@@ -17044,6 +17044,12 @@ bool CodeGenerator::generateWasm(wasm::CallIndirectId callIndirectId,
  bool CodeGenerator::generate(const WarpSnapshot* snapshot) {
    AutoCreatedBy acb(masm, "CodeGenerator::generate");
  
@@ -234,75 +168,6 @@ index 3a6cf61..9731042 100644
    MOZ_ASSERT(snapshot);
    snapshot_ = snapshot;
  
-@@ -19116,6 +19124,16 @@ static void BranchIfNativeEndian(MacroAssembler& masm,
-   }
- }
- 
-+static bool SupportsDirectDataViewAccess(Scalar::Type type) {
-+#ifdef JS_CODEGEN_C33
-+  // Unaligned integer accesses trap.
-+  return Scalar::byteSize(type) == 1;
-+#else
-+  return !Scalar::isFloatingType(type) ||
-+         MacroAssembler::SupportsFastUnalignedFPAccesses();
-+#endif
-+}
-+
- void CodeGenerator::visitLoadDataViewElement(LLoadDataViewElement* lir) {
-   Register elements = ToRegister(lir->elements());
-   const LAllocation* littleEndian = lir->littleEndian();
-@@ -19137,8 +19155,7 @@ void CodeGenerator::visitLoadDataViewElement(LLoadDataViewElement* lir) {
- 
-   // Directly load if no byte swap is needed and the platform supports unaligned
-   // accesses for the access.  (Such support is assumed for integer types.)
--  if (noSwap && (!Scalar::isFloatingType(storageType) ||
--                 MacroAssembler::SupportsFastUnalignedFPAccesses())) {
-+  if (noSwap && SupportsDirectDataViewAccess(storageType)) {
-     Label fail;
-     source.match([&](const auto& source) {
-       masm.loadFromTypedArray(storageType, source, out, temp1, temp2, &fail,
-@@ -19457,8 +19474,7 @@ void CodeGenerator::visitStoreDataViewElement(LStoreDataViewElement* lir) {
-   // Directly store if no byte swap is needed and the platform supports
-   // unaligned accesses for the access.  (Such support is assumed for integer
-   // types.)
--  if (noSwap && (!Scalar::isFloatingType(writeType) ||
--                 MacroAssembler::SupportsFastUnalignedFPAccesses())) {
-+  if (noSwap && SupportsDirectDataViewAccess(writeType)) {
-     dest.match([&](const auto& dest) {
-       StoreToTypedArray(masm, writeType, value, dest, temp, volatileRegs);
-     });
-@@ -19578,7 +19594,7 @@ void CodeGenerator::visitStoreDataViewElement64(LStoreDataViewElement64* lir) {
-   // Directly store if no byte swap is needed and the platform supports
-   // unaligned accesses for the access.  (Such support is assumed for integer
-   // types.)
--  if (noSwap) {
-+  if (noSwap && SupportsDirectDataViewAccess(lir->mir()->writeType())) {
-     dest.match(
-         [&](const auto& dest) { StoreToTypedBigIntArray(masm, value, dest); });
-     return;
-@@ -19600,14 +19616,16 @@ void CodeGenerator::visitStoreDataViewElement64(LStoreDataViewElement64* lir) {
-     }
-   }
- 
--  // Swap the bytes in the loaded value.
--  Label skip;
--  BranchIfNativeEndian(masm, littleEndian, &skip);
-+  if (!noSwap) {
-+    // Swap the bytes in the loaded value.
-+    Label skip;
-+    BranchIfNativeEndian(masm, littleEndian, &skip);
- 
--  masm.byteSwap64(temp);
-+    masm.byteSwap64(temp);
- 
--  if (skip.used()) {
--    masm.bind(&skip);
-+    if (skip.used()) {
-+      masm.bind(&skip);
-+    }
-   }
- 
-   // Store the value into the destination.
 diff --git a/js/src/jit/CodeGenerator.h b/js/src/jit/CodeGenerator.h
 index 5919888..9a7b6bc 100644
 --- a/js/src/jit/CodeGenerator.h
@@ -457,33 +322,6 @@ index 7dcd3ed..f6a9fba 100644
  #elif !defined(JS_CODEGEN_NONE)
  #  error "Unknown architecture!"
  #endif
-diff --git a/js/src/jit/MacroAssembler.cpp b/js/src/jit/MacroAssembler.cpp
-index e3e058a..676cf53 100644
---- a/js/src/jit/MacroAssembler.cpp
-+++ b/js/src/jit/MacroAssembler.cpp
-@@ -1224,6 +1224,10 @@ void MacroAssembler::branchIfNotStringCharsEquals(Register stringChars,
- 
-   size_t pos = 0;
-   for (size_t stride : {8, 4, 2, 1}) {
-+    // The address is only aligned to the size of a character.
-+    if (!SupportsUnalignedAccesses() && stride > encodingSize) {
-+      continue;
-+    }
-     while (byteLength >= stride) {
-       Address addr(stringChars, pos * encodingSize);
-       switch (stride) {
-@@ -1335,8 +1339,9 @@ void MacroAssembler::compareStringChars(JSOp op, Register stringChars,
-   size_t byteLength = StringCharsByteLength(str);
- 
-   // Prefer a single compare-and-set instruction if possible.
--  if (byteLength == 1 || byteLength == 2 || byteLength == 4 ||
--      byteLength == 8) {
-+  if ((byteLength == 1 || byteLength == 2 || byteLength == 4 ||
-+       byteLength == 8) &&
-+      (SupportsUnalignedAccesses() || str->length() == 1)) {
-     auto cond = JSOpToCondition(op, /* isSigned = */ false);
- 
-     Address addr(stringChars, 0);
 diff --git a/js/src/jit/MacroAssembler.h b/js/src/jit/MacroAssembler.h
 index 3b49c6b..84b4f9d 100644
 --- a/js/src/jit/MacroAssembler.h
@@ -1891,7 +1729,7 @@ index 0000000..9e65166
 +}
 diff --git a/js/src/jit/c33/Assembler-c33.h b/js/src/jit/c33/Assembler-c33.h
 new file mode 100644
-index 0000000..876a6af
+index 0000000..0b5af19
 --- /dev/null
 +++ b/js/src/jit/c33/Assembler-c33.h
 @@ -0,0 +1,510 @@
@@ -2342,8 +2180,8 @@ index 0000000..876a6af
 +  static uintptr_t GetPointer(uint8_t* insn) { return GetPatchableImm(insn); }
 +
 +  static bool SupportsFloatingPoint() { return true; }
-+  static bool SupportsUnalignedAccesses() { return false; }
-+  static bool SupportsFastUnalignedFPAccesses() { return false; }
++  static bool SupportsUnalignedAccesses() { return true; }
++  static bool SupportsFastUnalignedFPAccesses() { return true; }
 +  static bool SupportsFloat64To16() { return false; }
 +  static bool SupportsFloat32To16() { return false; }
 +  static bool HasRoundInstruction(RoundingMode mode) { return false; }
@@ -6433,10 +6271,10 @@ index 0000000..1d7ee32
 +#endif /* jit_c33_MacroAssembler_c33_inl_h */
 diff --git a/js/src/jit/c33/MacroAssembler-c33.cpp b/js/src/jit/c33/MacroAssembler-c33.cpp
 new file mode 100644
-index 0000000..0e9e129
+index 0000000..0d6424d
 --- /dev/null
 +++ b/js/src/jit/c33/MacroAssembler-c33.cpp
-@@ -0,0 +1,1798 @@
+@@ -0,0 +1,1765 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -6633,8 +6471,6 @@ index 0000000..0e9e129
 +
 +FaultingCodeOffset MacroAssemblerC33::access(OpRR op, OpRI spOp, uint32_t size,
 +                                             Register reg, Mem m) {
-+  // The core traps on a misaligned access.
-+  MOZ_ASSERT(m.disp % size == 0);
 +  FaultingCodeOffset fco(currentOffset());
 +  if (m.base == StackPointer) {
 +    if (m.disp % size == 0 && m.disp / size < 64) {
@@ -6678,37 +6514,6 @@ index 0000000..0e9e129
 +  }
 +  FaultingCodeOffset first = storeW(lo, m);
 +  return {first, storeW(hi, Mem(m.base, m.disp + 4))};
-+}
-+
-+void MacroAssemblerC33::loadUnaligned(Mem m, uint32_t size, bool signExtend,
-+                                      Register dest) {
-+  Register value = DoubleScratchB;
-+  Register byte = HighOfPair(DoubleScratchB);
-+  auto loadByte = [&](uint32_t i, Register reg) {
-+    access(RR_LoadUB, RI_LoadSpUB, 1, reg, Mem(m.base, m.disp + i));
-+  };
-+  loadByte(size - 1, value);
-+  for (uint32_t i = size - 1; i-- > 0;) {
-+    loadByte(i, byte);
-+    shift(Shift::Sll, value, 8);
-+    rr(RR_Or, value, byte);
-+  }
-+  if (size == 2 && signExtend) {
-+    rr(RR_ExtH, dest, value);
-+  } else {
-+    move(value, dest);
-+  }
-+}
-+
-+void MacroAssemblerC33::storeUnaligned(Register src, Mem m, uint32_t size) {
-+  Register value = HighOfPair(DoubleScratchB);
-+  move(src, value);
-+  for (uint32_t i = 0; i < size; i++) {
-+    if (i) {
-+      shift(Shift::Srl, value, 8);
-+    }
-+    access(RR_StoreB, RI_StoreSpB, 1, value, Mem(m.base, m.disp + i));
-+  }
 +}
 +
 +void MacroAssemblerC33::incrementInt32Value(const Address& addr) {
@@ -8237,10 +8042,10 @@ index 0000000..0e9e129
 +
 diff --git a/js/src/jit/c33/MacroAssembler-c33.h b/js/src/jit/c33/MacroAssembler-c33.h
 new file mode 100644
-index 0000000..d7d1a06
+index 0000000..0eccb6b
 --- /dev/null
 +++ b/js/src/jit/c33/MacroAssembler-c33.h
-@@ -0,0 +1,968 @@
+@@ -0,0 +1,960 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -8602,19 +8407,18 @@ index 0000000..d7d1a06
 +    load32(ToPayload(src), dest);
 +  }
 +
-+  // The bytes of an unaligned operand are loaded one at a time.
-+  void loadUnaligned(Mem m, uint32_t size, bool signExtend, Register dest);
++  // The core loads and stores halfwords and words at any address.
 +  template <typename T>
 +  void load16UnalignedSignExtend(const T& src, Register dest) {
-+    loadUnaligned(mem(src), 2, true, dest);
++    load16SignExtend(src, dest);
 +  }
 +  template <typename T>
 +  void load16UnalignedZeroExtend(const T& src, Register dest) {
-+    loadUnaligned(mem(src), 2, false, dest);
++    load16ZeroExtend(src, dest);
 +  }
 +  template <typename T>
 +  void load32Unaligned(const T& src, Register dest) {
-+    loadUnaligned(mem(src), 4, false, dest);
++    load32(src, dest);
 +  }
 +
 +  template <typename T>
@@ -8623,10 +8427,7 @@ index 0000000..d7d1a06
 +  }
 +  template <typename T>
 +  void load64Unaligned(const T& src, Register64 dest) {
-+    // The address is in a register that is not written by the first load.
-+    computeEffectiveAddress(src, DoubleScratchA);
-+    loadUnaligned(Mem(DoubleScratchA, 0), 4, false, dest.low);
-+    loadUnaligned(Mem(DoubleScratchA, 4), 4, false, dest.high);
++    load64(src, dest);
 +  }
 +
 +  template <typename T>
@@ -8698,14 +8499,13 @@ index 0000000..d7d1a06
 +    store32(DataScratch, dest);
 +  }
 +
-+  void storeUnaligned(Register src, Mem m, uint32_t size);
 +  template <typename S, typename T>
 +  void store16Unaligned(const S& src, const T& dest) {
-+    storeUnaligned(toRegister(src, DoubleScratchA), mem(dest), 2);
++    store16(src, dest);
 +  }
 +  template <typename S, typename T>
 +  void store32Unaligned(const S& src, const T& dest) {
-+    storeUnaligned(toRegister(src, DoubleScratchA), mem(dest), 4);
++    store32(src, dest);
 +  }
 +
 +  template <typename T>
@@ -8720,14 +8520,11 @@ index 0000000..d7d1a06
 +  }
 +  template <typename T>
 +  void store64Unaligned(Register64 src, const T& dest) {
-+    computeEffectiveAddress(dest, DoubleScratchA);
-+    storeUnaligned(src.low, Mem(DoubleScratchA, 0), 4);
-+    storeUnaligned(src.high, Mem(DoubleScratchA, 4), 4);
++    store64(src, dest);
 +  }
 +  template <typename T>
 +  void store64Unaligned(Imm64 src, const T& dest) {
-+    store32Unaligned(src.low(), LowWord(dest));
-+    store32Unaligned(src.hi(), HighWord(dest));
++    store64(src, dest);
 +  }
 +
 +  template <typename T>
