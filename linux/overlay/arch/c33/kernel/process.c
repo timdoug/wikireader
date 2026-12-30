@@ -15,6 +15,7 @@
 
 #ifdef CONFIG_MMU
 #include <asm/c33-mmu.h>
+#include <asm/vector.h>
 #endif
 #include <asm/iram.h>
 #include <asm/processor.h>
@@ -145,8 +146,15 @@ asmlinkage struct pt_regs *c33_exception_enter(struct pt_regs *regs)
 
 asmlinkage struct pt_regs *c33_exception_exit(struct pt_regs *regs)
 {
-	if (user_mode(regs))
+	if (user_mode(regs)) {
 		current->thread.in_kernel = 0;
+#ifdef CONFIG_MMU
+		if (current->thread.vector)
+			regs->psr |= C33_PSR_VE;
+		else
+			regs->psr &= ~C33_PSR_VE;
+#endif
+	}
 	return regs;
 }
 
@@ -262,6 +270,7 @@ void flush_thread(void)
 	current->thread.tls = 0;
 #ifdef CONFIG_MMU
 	c33_publish_tls(current);
+	c33_vector_flush();
 #else
 	WRITE_ONCE(c33_current_tls, 0);
 #endif
@@ -339,7 +348,11 @@ int copy_thread(struct task_struct *p, const struct kernel_clone_args *args)
 		childregs->sp = args->stack;
 	p->thread.usp = childregs->sp;
 	switch_sp[4] = (unsigned long)ret_from_fork;
+#ifdef CONFIG_MMU
+	return c33_vector_fork(p);
+#else
 	return 0;
+#endif
 }
 
 int elf_core_copy_task_fpregs(struct task_struct *t, elf_fpregset_t *fpu)

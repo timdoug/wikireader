@@ -16,6 +16,8 @@
 #define STACK_TOP TASK_SIZE
 #define STACK_TOP_MAX STACK_TOP
 
+struct c33_vector_state;
+
 struct thread_struct {
 	unsigned long ksp;
 	unsigned long usp;
@@ -31,6 +33,10 @@ struct thread_struct {
 	unsigned long stack_lo;
 	/* Userspace TLS base; published on each switch, without reserving a GPR. */
 	unsigned long tls;
+#ifdef CONFIG_MMU
+	/* NULL until the first vector instruction: asm/vector.h. */
+	struct c33_vector_state *vector;
+#endif
 #ifdef CONFIG_SMP
 	/* Zero for native ELF, otherwise the legacy TLS slot's CPU + 1. */
 	unsigned int fdpic_cpu;

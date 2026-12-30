@@ -19,6 +19,9 @@
 #include <asm/traps.h>
 #include <asm/wikireader.h>
 #include <asm/c33-mmu.h>
+#ifdef CONFIG_MMU
+#include <asm/vector.h>
+#endif
 
 #define C33_SYSCALL_VECTOR    12	/* int 0; int N is vector 12 + N */
 #define C33_BREAKPOINT_VECTOR 15	/* int 3 */
@@ -212,7 +215,11 @@ asmlinkage struct pt_regs *c33_handle_irq(unsigned int vector,
 			c33_do_page_fault(regs, far, fsr);
 		else if (!user_mode(regs))
 			c33_die(vector, regs);
-		else if (!c33_emulate_legacy_atomic(regs))
+		else if (C33_FSR_CAUSE(fsr) == C33_CAUSE_VECTOR) {
+			local_irq_enable();
+			if (c33_vector_enable())
+				force_sig(SIGKILL);
+		} else if (!c33_emulate_legacy_atomic(regs))
 			c33_user_signal(SIGILL, ILL_PRVOPC, regs->pc, regs);
 		local_irq_disable();
 		irqentry_exit(regs, state);

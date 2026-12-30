@@ -11,4 +11,12 @@ struct sigcontext {
 	unsigned long pc;
 };
 
+/*
+ * Set in uc_flags if the interrupted thread has vector registers. A struct
+ * c33_vector_state follows at UC_C33_VECTOR_OFFSET bytes from the end of struct
+ * ucontext in the kernel, and rt_sigreturn restores the registers from it.
+ */
+#define UC_C33_VECTOR		1
+#define UC_C33_VECTOR_OFFSET	8
+
 #endif

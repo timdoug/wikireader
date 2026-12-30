@@ -23,6 +23,20 @@ struct user_pt_regs {
 };
 
 /*
+ * The vector registers of the extended core, %v0 to %v15, lane 0 first.
+ * PTRACE_GETREGSET and PTRACE_SETREGSET move them with NT_C33_VECTOR, and a
+ * core dump has a note of that type. A thread that has not executed a
+ * vector instruction has neither: the read fails with ENODATA, and a write
+ * gives the thread vector registers.
+ */
+struct c33_vector_state {
+	unsigned long v[16][4];
+};
+
+#define NT_C33_VECTOR	0xc33
+#define NN_C33_VECTOR	"LINUX"
+
+/*
  * FDPIC: PTRACE_GETFDPIC reads the address of a process's load map, its own
  * (PTRACE_GETFDPIC_EXEC) or its interpreter's (PTRACE_GETFDPIC_INTERP).
  * 31 and 32 are PTRACE_SYSEMU and PTRACE_SYSEMU_SINGLESTEP.

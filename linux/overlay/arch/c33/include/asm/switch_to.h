@@ -5,6 +5,7 @@ struct task_struct;
 extern struct task_struct *__c33_switch_to(struct task_struct *prev,
 					   struct task_struct *next);
 #ifdef CONFIG_MMU
+#include <asm/vector.h>
 /*
  * The thread pointer: %tp, writable in user mode, is saved for the thread
  * switched out and loaded for the next one.  The next thread's pointer is
@@ -14,6 +15,7 @@ void c33_publish_tls(struct task_struct *tsk);
 void c33_switch_tls(struct task_struct *prev, struct task_struct *next);
 #define switch_to(prev, next, last) do {			\
 	c33_switch_tls(prev, next);				\
+	c33_vector_switch(prev, next);				\
 	(last) = __c33_switch_to((prev), (next));		\
 } while (0)
 #else

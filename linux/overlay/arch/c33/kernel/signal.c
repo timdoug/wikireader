@@ -14,6 +14,9 @@
 #include <asm/ptrace.h>
 #include <asm/syscall.h>
 #include <asm/ucontext.h>
+#ifdef CONFIG_MMU
+#include <asm/vector.h>
+#endif
 
 /*
  * The handler returns to retcode, in the frame, which calls rt_sigreturn:
@@ -36,6 +39,65 @@ const unsigned short c33_sigreturn_code[4] = {
 	0x0000,		/* nop */
 };
 static_assert(__NR_rt_sigreturn == 139);
+
+#ifdef CONFIG_MMU
+/*
+ * The vector registers are saved above the frame of a thread that has
+ * them. They pass through a buffer here, because a fault in the user copy
+ * can switch tasks and overwrite thread.vector.
+ */
+static_assert(offsetofend(struct c33_rt_sigframe, uc) + UC_C33_VECTOR_OFFSET ==
+	      sizeof(struct c33_rt_sigframe));
+
+static size_t c33_vector_frame_size(void)
+{
+	return current->thread.vector ? sizeof(struct c33_vector_state) : 0;
+}
+
+static int c33_save_vector(struct c33_rt_sigframe __user *frame)
+{
+	struct c33_vector_state state;
+
+	if (!current->thread.vector)
+		return __put_user(0, &frame->uc.uc_flags);
+	c33_vector_save(&state);
+	if (__copy_to_user(frame + 1, &state, sizeof(state)))
+		return -EFAULT;
+	return __put_user(UC_C33_VECTOR, &frame->uc.uc_flags);
+}
+
+static int c33_restore_vector(struct c33_rt_sigframe __user *frame)
+{
+	struct c33_vector_state state;
+	unsigned long flags;
+
+	if (__get_user(flags, &frame->uc.uc_flags))
+		return -EFAULT;
+	if (!(flags & UC_C33_VECTOR))
+		return 0;
+	if (copy_from_user(&state, frame + 1, sizeof(state)))
+		return -EFAULT;
+	if (c33_vector_enable())
+		return -ENOMEM;
+	c33_vector_load(&state);
+	return 0;
+}
+#else
+static size_t c33_vector_frame_size(void)
+{
+	return 0;
+}
+
+static int c33_save_vector(struct c33_rt_sigframe __user *frame)
+{
+	return __put_user(0, &frame->uc.uc_flags);
+}
+
+static int c33_restore_vector(struct c33_rt_sigframe __user *frame)
+{
+	return 0;
+}
+#endif
 
 static int c33_restore_sigcontext(struct pt_regs *regs,
 				  struct sigcontext __user *context)
@@ -71,6 +133,8 @@ SYSCALL_DEFINE0(rt_sigreturn)
 		goto badframe;
 	set_current_blocked(&set);
 	if (c33_restore_sigcontext(regs, &frame->uc.uc_mcontext))
+		goto badframe;
+	if (c33_restore_vector(frame))
 		goto badframe;
 	if (restore_altstack(&frame->uc.uc_stack))
 		goto badframe;
@@ -118,10 +182,11 @@ static int c33_setup_rt_frame(struct ksignal *ksig, sigset_t *set,
 			      struct pt_regs *regs)
 {
 	struct c33_rt_sigframe __user *frame;
+	size_t size = sizeof(*frame) + c33_vector_frame_size();
 	int error = 0;
 
-	frame = c33_get_sigframe(ksig, regs, sizeof(*frame));
-	if (!access_ok(frame, sizeof(*frame)))
+	frame = c33_get_sigframe(ksig, regs, size);
+	if (!access_ok(frame, size))
 		return -EFAULT;
 	/*
 	 * Without an MMU a wild stack pointer is not stopped, and access_ok()
@@ -149,7 +214,7 @@ static int c33_setup_rt_frame(struct ksignal *ksig, sigset_t *set,
 #endif
 	if (ksig->ka.sa.sa_flags & SA_SIGINFO)
 		error |= copy_siginfo_to_user(&frame->info, &ksig->info);
-	error |= __put_user(0, &frame->uc.uc_flags);
+	error |= c33_save_vector(frame);
 	error |= __put_user(NULL, &frame->uc.uc_link);
 	error |= __save_altstack(&frame->uc.uc_stack, regs->sp);
 	error |= c33_save_sigcontext(&frame->uc.uc_mcontext, regs);

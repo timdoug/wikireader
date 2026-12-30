@@ -19,6 +19,7 @@
 #include <sched.h>
 #include <setjmp.h>
 #include <signal.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1245,6 +1246,199 @@ static void test_copy_unaligned(void)
 	munmap(p, 4 * PAGE);
 }
 
+#ifndef __FDPIC__
+/* ---- 8.12: vector registers ------------------------------------------- */
+
+#define NT_C33_VECTOR 0xc33
+#define UC_C33_VECTOR 1
+/* The registers in a signal frame, from the start of the ucontext. */
+#define SIGNAL_VECTORS (offsetof(ucontext_t, uc_mcontext) + 21 * 4 + 8 + 8)
+
+typedef uint32_t vectors[16][4];
+
+/* vld.q %vN,[%r6]+16 or vst.q [%r6]+16,%vN for each register */
+#define ALL_VECTORS(group)						\
+	".set number,0\n\t.rept 16\n\t"					\
+	".short 0xd010, 0xf060 | (" #group " << 8) | number\n\t"	\
+	".set number,number + 1\n\t.endr"
+
+static void load_vectors(const vectors v)
+{
+	register const void *p __asm__("r6") = v;
+
+	__asm__ volatile (ALL_VECTORS(8) : "+r" (p) : : "memory");
+}
+
+static void store_vectors(vectors v)
+{
+	register void *p __asm__("r6") = v;
+
+	__asm__ volatile (ALL_VECTORS(12) : "+r" (p) : : "memory");
+}
+
+static void vector_pattern(vectors v, uint32_t seed)
+{
+	for (int i = 0; i < 64; i++)
+		v[i / 4][i % 4] = seed = seed * 1664525 + 1013904223;
+}
+
+static int vectors_are(uint32_t seed)
+{
+	vectors v, expected;
+
+	store_vectors(v);
+	vector_pattern(expected, seed);
+	return !memcmp(v, expected, sizeof v);
+}
+
+static void set_vectors(uint32_t seed)
+{
+	vectors v;
+
+	vector_pattern(v, seed);
+	load_vectors(v);
+}
+
+static volatile int vector_frame;
+
+static void on_vector_signal(int sig, siginfo_t *si, void *ucv)
+{
+	ucontext_t *uc = ucv;
+	uint32_t (*saved)[4] = (void *)((char *)ucv + SIGNAL_VECTORS);
+	vectors expected;
+
+	(void)sig;
+	(void)si;
+	vector_pattern(expected, 5);
+	vector_frame = (uc->uc_flags & UC_C33_VECTOR) &&
+		       !memcmp(saved, expected, sizeof expected);
+	vector_pattern(expected, 6);
+	memcpy(saved, expected, sizeof expected);
+	set_vectors(99);
+}
+
+static void *vector_worker(void *arg)
+{
+	uint32_t seed = (uintptr_t)arg;
+
+	set_vectors(seed);
+	for (int i = 0; i < 300; i++) {
+		sched_yield();
+		if (!vectors_are(seed))
+			return (void *)1;
+		set_vectors(seed += 16);
+	}
+	return NULL;
+}
+
+static void test_vector_ptrace(void)
+{
+	vectors v, expected;
+	struct iovec iov = { v, sizeof v };
+	pid_t pid = child();
+	int status, before, after;
+
+	if (pid == 0) {
+		syscall(SYS_ptrace, PTRACE_TRACEME, 0, 0, 0);
+		syscall(SYS_kill, syscall(SYS_getpid), SIGSTOP);
+		set_vectors(7);
+		syscall(SYS_kill, syscall(SYS_getpid), SIGSTOP);
+		syscall(SYS_exit, vectors_are(8) ? 0 : 1);
+	}
+	waitpid(pid, &status, 0);
+	before = ptrace(PTRACE_GETREGSET, pid, (void *)NT_C33_VECTOR, &iov) < 0 &&
+		 errno == ENODATA;
+	ptrace(PTRACE_CONT, pid, 0, 0);
+	waitpid(pid, &status, 0);
+	after = !ptrace(PTRACE_GETREGSET, pid, (void *)NT_C33_VECTOR, &iov);
+	vector_pattern(expected, 7);
+	after = after && !memcmp(v, expected, sizeof v);
+	vector_pattern(v, 8);
+	ptrace(PTRACE_SETREGSET, pid, (void *)NT_C33_VECTOR, &iov);
+	ptrace(PTRACE_CONT, pid, 0, 0);
+	status = child_status(pid);
+	check("ptrace reads and writes the vector registers",
+	      before && after && status == 0);
+}
+
+static void test_vectors(void)
+{
+	static const vectors zero;
+	struct sigaction sa;
+	pthread_t thread[8];
+	vectors v;
+	pid_t pid;
+	int ok;
+
+	/* The parent has not used a vector yet, so the children start without. */
+	test_vector_ptrace();
+	memset(v, 0xff, sizeof v);
+	store_vectors(v);
+	check("the vector registers are zero at the first use",
+	      !memcmp(v, zero, sizeof v));
+
+	set_vectors(3);
+	syscall(SYS_getpid);
+	usleep(20000);
+	check("system calls and sleep preserve the vector registers",
+	      vectors_are(3));
+
+	pid = child();
+	if (pid == 0) {
+		ok = vectors_are(3);
+		set_vectors(4);
+		syscall(SYS_exit, ok ? 0 : 1);
+	}
+	ok = child_status(pid) == 0;
+	check("fork copies the vector registers", ok && vectors_are(3));
+
+	memset(&sa, 0, sizeof sa);
+	sa.sa_sigaction = on_vector_signal;
+	sa.sa_flags = SA_SIGINFO;
+	sigaction(SIGUSR2, &sa, NULL);
+	set_vectors(5);
+	syscall(SYS_kill, syscall(SYS_getpid), SIGUSR2);
+	check("a signal frame holds the vector registers", vector_frame);
+	check("signal return loads the vector registers from the frame",
+	      vectors_are(6));
+
+	ok = 1;
+	for (uintptr_t i = 0; i < 8; i++)
+		ok &= !pthread_create(&thread[i], NULL, vector_worker,
+				      (void *)(i + 1));
+	for (int i = 0; i < 8; i++) {
+		void *bad = NULL;
+
+		pthread_join(thread[i], &bad);
+		ok &= !bad;
+	}
+	check("eight threads keep separate vector registers", ok);
+
+	/* A store across two pages: both are new, then the second is denied. */
+	unsigned char *p = map(2 * PAGE, PROT_READ | PROT_WRITE);
+	register void *at __asm__("r6");
+
+	set_vectors(9);
+	at = p + PAGE - 5;
+	__asm__ volatile (".short 0xc000, 0xfc63" : : "r" (at) : "memory");
+	vector_pattern(v, 9);
+	check("vst.q across two new pages", !memcmp(p + PAGE - 5, v[3], 16));
+	mprotect(p + PAGE, PAGE, PROT_READ);
+	memset(p, 0, PAGE);
+	catch(SIGSEGV);
+	signals = 0;
+	if (!sigsetjmp(recover, 1)) {
+		at = p + PAGE - 5;
+		__asm__ volatile (".short 0xc000, 0xfc63" : : "r" (at) : "memory");
+	}
+	ok = signals == 1 && sig_addr == (unsigned long)(p + PAGE);
+	for (int i = 0; i < PAGE; i++)
+		ok &= !p[i];
+	check("vst.q into a read-only page faults without a partial store", ok);
+	munmap(p, 2 * PAGE);
+}
+#endif
+
 int main(int argc, char **argv)
 {
 	const char *scratch = argc > 1 ? argv[1] : "/tmp/mmutest.dat";
@@ -1267,6 +1461,7 @@ int main(int argc, char **argv)
 	check("running in user mode with interrupts on", user_psr(read_psr()));
 #ifndef __FDPIC__
 	test_unaligned();
+	test_vectors();
 #endif
 	test_pixels();
 	test_divrem();

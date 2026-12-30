@@ -4,7 +4,12 @@
 #include <linux/regset.h>
 #include <linux/sched.h>
 #include <linux/sched/task_stack.h>
+#include <linux/slab.h>
 #include <linux/uaccess.h>
+
+#ifdef CONFIG_MMU
+#include <asm/vector.h>
+#endif
 
 #define C33_SAME_WORD(field)						\
 	static_assert(offsetof(struct pt_regs, field) ==		\
@@ -61,6 +66,43 @@ static int c33_gpr_set(struct task_struct *target,
 	return 0;
 }
 
+#ifdef CONFIG_MMU
+static int c33_vector_active(struct task_struct *target,
+			     const struct user_regset *regset)
+{
+	return target->thread.vector ? regset->n : 0;
+}
+
+/* The target is stopped and switched out, or dumps core and is current. */
+static int c33_vector_get(struct task_struct *target,
+			  const struct user_regset *regset, struct membuf to)
+{
+	struct c33_vector_state *state = target->thread.vector;
+
+	if (!state)
+		return -ENODATA;
+	if (target == current)
+		c33_vector_save(state);
+	return membuf_write(&to, state, sizeof(*state));
+}
+
+static int c33_vector_set(struct task_struct *target,
+			  const struct user_regset *regset, unsigned int pos,
+			  unsigned int count, const void *kbuf,
+			  const void __user *ubuf)
+{
+	if (!target->thread.vector) {
+		target->thread.vector =
+			kzalloc(sizeof(*target->thread.vector), GFP_KERNEL);
+		if (!target->thread.vector)
+			return -ENOMEM;
+	}
+	return user_regset_copyin(&pos, &count, &kbuf, &ubuf,
+				  target->thread.vector, 0,
+				  sizeof(*target->thread.vector));
+}
+#endif
+
 static const struct user_regset c33_regsets[] = {
 	{
 		USER_REGSET_NOTE_TYPE(PRSTATUS),
@@ -70,6 +112,17 @@ static const struct user_regset c33_regsets[] = {
 		.regset_get = c33_gpr_get,
 		.set = c33_gpr_set,
 	},
+#ifdef CONFIG_MMU
+	{
+		USER_REGSET_NOTE_TYPE(C33_VECTOR),
+		.n = sizeof(struct c33_vector_state) / sizeof(unsigned long),
+		.size = sizeof(unsigned long),
+		.align = sizeof(unsigned long),
+		.active = c33_vector_active,
+		.regset_get = c33_vector_get,
+		.set = c33_vector_set,
+	},
+#endif
 };
 
 static const struct user_regset_view c33_user_view = {
