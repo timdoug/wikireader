@@ -78,7 +78,6 @@ unsigned int c33_parse_ram_mib(const char *s);
 #define C33_ID			0x4c333343u
 
 #define C33_CONTROL_RUN		1u
-#define C33_CONTROL_EXTENDED	2u
 #define C33_CONTROL_FORWARD_IRQ	4u
 #define C33_CONTROL_CONSOLE_IRQ	8u
 #define C33_CONTROL_STOP_IRQ	16u

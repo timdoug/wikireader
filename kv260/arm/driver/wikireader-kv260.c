@@ -1,22 +1,19 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * The KV260 fabrics: the WikiReader (kv260/rtl/kv260_wikireader.sv) and
- * the C33 Linux machine (kv260/rtl/kv260_c33_linux.sv).
+ * The C33 Linux machine of the KV260 (kv260/rtl/kv260_c33_linux.sv).
  *
- * The fabric reaches the guest's RAM through an HP port. The WikiReader
- * has a contiguous 32 MiB buffer. The C33 Linux machine has ram_mib MiB
- * and can map scattered blocks in front of a contiguous scanout buffer.
- * The device node, /dev/wikireader or /dev/c33-linux, gives the daemon the
- * register block at mmap offset 0, and the fabric's level interrupt in the
- * UIO style: read() blocks until the interrupt fires and returns the count
+ * The fabric reaches guest RAM through an HP port. The guest has
+ * ram_mib MiB, which can be scattered blocks in front of a contiguous
+ * scanout buffer. The device node, /dev/c33-linux, gives the daemon the
+ * register block at mmap offset 0, and the level interrupt of the fabric
+ * in the UIO style: read() blocks until the interrupt fires and returns the count
  * as a u32, the interrupt stays masked until a write() of a nonzero u32,
  * and poll() reports a pending interrupt as readable.
  *
- * At mmap offset 64 KiB is the guest RAM: the DMA buffer itself for the
- * WikiReader, and for the Linux machine the fabric's window onto it (the
- * second register range), whose accesses pass through the machine's
- * caches. The window is mapped as strongly ordered device memory, so each
- * store has completed in the fabric when the next access starts.
+ * At mmap offset 64 KiB is the guest RAM: the window of the fabric onto
+ * the DMA buffer (the second register range), whose accesses pass through
+ * the caches of the machine. The window is mapped as strongly ordered
+ * device memory, so each store has completed in the fabric when the next access starts.
  *
  * WIKIREADER_IOC_DMABUF exports a range of guest RAM as a dma-buf
  * (wikireader-kv260.h), which a display controller imports to scan out a
@@ -49,6 +46,11 @@
 #include "wikireader-kv260.h"
 
 #define WR_ID		0x0000
+#define WR_ID_VALUE	0x4c333343
+#define WR_CONTROL	0x0004
+#define WR_RAM_LOW	0x0014
+#define WR_RAM_HIGH	0x0018
+#define WR_RAM_MIB	0x0050
 #define WR_REG_SIZE	SZ_64K
 #define WR_RUN		BIT(0)
 #define WR_HOLD		BIT(5)
@@ -73,35 +75,6 @@ struct wikireader_block {
 	dma_addr_t dma;
 };
 
-struct wikireader_variant {
-	const char *name;
-	u32 id;
-	u32 control, ram_low, ram_high;
-	/* The register for the RAM size in MiB, or 0 for a fixed size. */
-	u32 ram_mib;
-	size_t ram_size;
-	bool window;
-};
-
-static const struct wikireader_variant wikireader_fabric = {
-	.name = "wikireader",
-	.id = 0x57524b56,
-	.control = 0x0004,
-	.ram_low = 0x0010,
-	.ram_high = 0x0014,
-	.ram_size = SZ_32M,
-};
-
-static const struct wikireader_variant c33_linux_fabric = {
-	.name = "c33-linux",
-	.id = 0x4c333343,
-	.control = 0x0004,
-	.ram_low = 0x0014,
-	.ram_high = 0x0018,
-	.ram_mib = 0x0050,
-	.window = true,
-};
-
 struct wikireader_window {
 	struct dma_chan *chan;
 	struct mutex lock;
@@ -114,7 +87,6 @@ struct wikireader_window {
 
 struct wikireader {
 	struct device *dev;
-	const struct wikireader_variant *variant;
 	void __iomem *regs;
 	resource_size_t regs_phys;
 	resource_size_t window_phys;
@@ -208,14 +180,10 @@ static int wikireader_mmap(struct file *file, struct vm_area_struct *vma)
 		return remap_pfn_range(vma, vma->vm_start, wr->regs_phys >> PAGE_SHIFT,
 				       size, vma->vm_page_prot);
 	}
-	if (offset == WR_REG_SIZE && size <= wr->ram_size && wr->variant->window) {
+	if (offset == WR_REG_SIZE && size <= wr->ram_size) {
 		vma->vm_page_prot = pgprot_noncached(vma->vm_page_prot);
 		return remap_pfn_range(vma, vma->vm_start, wr->window_phys >> PAGE_SHIFT,
 				       size, vma->vm_page_prot);
-	}
-	if (offset == WR_REG_SIZE && size <= wr->ram_size) {
-		vma->vm_pgoff = 0;
-		return dma_mmap_coherent(wr->dev, vma, wr->ram, wr->ram_dma, size);
 	}
 	return -EINVAL;
 }
@@ -470,7 +438,7 @@ static long wikireader_read_window(struct wikireader *wr, struct wikireader_read
 		goto out;
 	}
 	/* A forwarded load would block the window waiting for the daemon. */
-	control = readl(wr->regs + wr->variant->control);
+	control = readl(wr->regs + WR_CONTROL);
 	forward = readl(wr->regs + WR_FORWARD);
 	if ((control & WR_RUN) && ((forward & WR_PENDING) ?
 				   !(forward & WR_STORE) : !(control & WR_HOLD))) {
@@ -522,7 +490,7 @@ static void wikireader_deregister(void *data)
 {
 	struct wikireader *wr = data;
 
-	writel(0, wr->regs + wr->variant->control);
+	writel(0, wr->regs + WR_CONTROL);
 	misc_deregister(&wr->misc);
 }
 
@@ -610,12 +578,11 @@ static int wikireader_program_map(struct wikireader *wr)
 static int wikireader_alloc_ram(struct wikireader *wr)
 {
 	struct device *dev = wr->dev;
-	bool mapped = wr->variant->window && wr->ram_size > SZ_512M;
+	bool mapped = wr->ram_size > SZ_512M;
 	size_t tail_mib, tail, pad;
 	int ret;
 
-	if (wr->variant->window)
-		writel(0, wr->regs + WR_MAP_CONTROL);
+	writel(0, wr->regs + WR_MAP_CONTROL);
 	ret = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(mapped ? 36 : 40));
 	if (ret)
 		return dev_err_probe(dev, ret, "cannot set guest DMA mask\n");
@@ -626,8 +593,8 @@ static int wikireader_alloc_ram(struct wikireader *wr)
 			return dev_err_probe(dev, -ENOMEM,
 					     "%zu MiB contiguous RAM unavailable, check CMA\n",
 					     wr->ram_size / SZ_1M);
-		writel(lower_32_bits(wr->ram_dma), wr->regs + wr->variant->ram_low);
-		writel(upper_32_bits(wr->ram_dma), wr->regs + wr->variant->ram_high);
+		writel(lower_32_bits(wr->ram_dma), wr->regs + WR_RAM_LOW);
+		writel(upper_32_bits(wr->ram_dma), wr->regs + WR_RAM_HIGH);
 		return 0;
 	}
 
@@ -672,16 +639,10 @@ static int wikireader_probe(struct platform_device *pdev)
 	if (!wr)
 		return -ENOMEM;
 	wr->dev = dev;
-	wr->variant = of_device_get_match_data(dev);
-	if (!wr->variant)
-		return -ENODEV;
-	wr->ram_size = wr->variant->ram_size;
-	if (wr->variant->ram_mib) {
-		if (ram_mib < 16 || ram_mib > WR_MAX_MIB)
-			return dev_err_probe(dev, -EINVAL, "ram_mib %u is outside 16-%u\n",
-					     ram_mib, WR_MAX_MIB);
-		wr->ram_size = (size_t)ram_mib * SZ_1M;
-	}
+	if (ram_mib < 16 || ram_mib > WR_MAX_MIB)
+		return dev_err_probe(dev, -EINVAL, "ram_mib %u is outside 16-%u\n",
+				     ram_mib, WR_MAX_MIB);
+	wr->ram_size = (size_t)ram_mib * SZ_1M;
 	spin_lock_init(&wr->lock);
 	init_waitqueue_head(&wr->wait);
 
@@ -691,35 +652,32 @@ static int wikireader_probe(struct platform_device *pdev)
 	if (resource_size(res) < WR_REG_SIZE)
 		return dev_err_probe(dev, -EINVAL, "register window under 64 KiB\n");
 	wr->regs_phys = res->start;
-	if (readl(wr->regs + WR_ID) != wr->variant->id)
+	if (readl(wr->regs + WR_ID) != WR_ID_VALUE)
 		return dev_err_probe(dev, -ENODEV, "ID register reads %08x\n",
 				     readl(wr->regs + WR_ID));
-	writel(0, wr->regs + wr->variant->control);
-	if (wr->variant->window) {
-		res = platform_get_resource(pdev, IORESOURCE_MEM, 1);
-		if (!res || resource_size(res) < wr->ram_size)
-			return dev_err_probe(dev, -EINVAL, "guest RAM window missing or too small\n");
-		wr->window_phys = res->start;
-	}
+	writel(0, wr->regs + WR_CONTROL);
+	res = platform_get_resource(pdev, IORESOURCE_MEM, 1);
+	if (!res || resource_size(res) < wr->ram_size)
+		return dev_err_probe(dev, -EINVAL, "guest RAM window missing or too small\n");
+	wr->window_phys = res->start;
 
 	ret = wikireader_alloc_ram(wr);
 	if (ret)
 		return ret;
-	if (wr->variant->ram_mib)
-		writel(wr->ram_size / SZ_1M, wr->regs + wr->variant->ram_mib);
+	writel(wr->ram_size / SZ_1M, wr->regs + WR_RAM_MIB);
 
 	wr->irq = platform_get_irq(pdev, 0);
 	if (wr->irq < 0)
 		return wr->irq;
-	ret = devm_request_irq(dev, wr->irq, wikireader_irq, 0, wr->variant->name, wr);
+	ret = devm_request_irq(dev, wr->irq, wikireader_irq, 0, "c33-linux", wr);
 	if (ret)
 		return ret;
 
-	if (wr->variant->window && wikireader_setup_window(wr))
+	if (wikireader_setup_window(wr))
 		dev_info(dev, "Using CPU window reads\n");
 
 	wr->misc.minor = MISC_DYNAMIC_MINOR;
-	wr->misc.name = wr->variant->name;
+	wr->misc.name = "c33-linux";
 	wr->misc.fops = &wikireader_fops;
 	wr->misc.parent = dev;
 	ret = misc_register(&wr->misc);
@@ -735,8 +693,7 @@ static int wikireader_probe(struct platform_device *pdev)
 }
 
 static const struct of_device_id wikireader_of_match[] = {
-	{ .compatible = "wikireader,kv260-fabric", .data = &wikireader_fabric },
-	{ .compatible = "wikireader,kv260-c33-linux", .data = &c33_linux_fabric },
+	{ .compatible = "wikireader,kv260-c33-linux" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, wikireader_of_match);
@@ -750,6 +707,6 @@ static struct platform_driver wikireader_driver = {
 };
 module_platform_driver(wikireader_driver);
 
-MODULE_DESCRIPTION("KV260 WikiReader and C33 Linux fabrics");
+MODULE_DESCRIPTION("KV260 C33 Linux fabric");
 MODULE_LICENSE("GPL");
 MODULE_IMPORT_NS(DMA_BUF);

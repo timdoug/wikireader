@@ -1,31 +1,27 @@
 #!/bin/sh
-# Start one of the two machines of the KV260 board, at power-on from
+# Start the C33 Linux machine of the KV260 board, at power-on from
 # kv260-machine.service and by hand as root:
 #
-#   kv260-machine c33          the C33 Linux machine, now and at power-on
-#   kv260-machine wikireader   the WikiReader, now and at power-on
+#   kv260-machine start        start the machine now and at power-on
 #   kv260-machine stop         stop the machine until the next power-on
 #   kv260-machine console      the serial console; Ctrl-b d leaves it
 #   kv260-machine status
 #
-# /etc/default/kv260-machine sets the paths of the images. The selected
-# machine is kept in /var/lib/kv260-machine. The daemon runs in a tmux session
-# (socket name kv260), and the console output goes to the journal as well.
+# /etc/default/kv260-machine sets the paths of the images. The daemon runs
+# in a tmux session (socket name kv260), and the console output goes to the
+# journal as well.
 set -u
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
 
 C33_DIR=/var/lib/kv260
-CARD=/var/lib/kv260/card.img
 [ -r /etc/default/kv260-machine ] && . /etc/default/kv260-machine
 C33_KERNEL=${C33_KERNEL:-$C33_DIR/vmlinux}
 C33_DTB=${C33_DTB:-$C33_DIR/kv260.dtb}
 C33_DISK=${C33_DISK:-$C33_DIR/linux.img}
-state=/var/lib/kv260-machine
 
 error() { echo "kv260-machine: $*" >&2; }
 mux() { tmux -L kv260 "$@"; }
-selected() { cat $state 2>/dev/null || echo c33; }
 
 # wait_for SECONDS COMMAND...: poll COMMAND four times a second.
 wait_for() {
@@ -75,22 +71,14 @@ start() {
 	mux kill-server 2>/dev/null
 	output=
 	wait_for 3 display_connected && output=-o
-	case $(selected) in
-	wikireader)
-		load_design kv260-wikireader /dev/wikireader || exit 1
-		set -- wikireaderd ${output:--n} "$CARD"
-		;;
-	*)
-		load_design kv260-c33-linux /dev/c33-linux || exit 1
-		if [ -n "$output" ] && [ "${C33_DISPLAY:-}" = 1080p ]; then
-			output=-H
-		fi
-		nmcli con up c33 || error "the network connection c33 did not start"
-		tap=
-		[ -d /sys/class/net/c33tap0 ] && tap="-t c33tap0"
-		set -- c33-linuxd -x $output $tap -k "$C33_KERNEL" -d "$C33_DTB" -b "$C33_DISK"
-		;;
-	esac
+	load_design kv260-c33-linux /dev/c33-linux || exit 1
+	if [ -n "$output" ] && [ "${C33_DISPLAY:-}" = 1080p ]; then
+		output=-H
+	fi
+	nmcli con up c33 || error "the network connection c33 did not start"
+	tap=
+	[ -d /sys/class/net/c33tap0 ] && tap="-t c33tap0"
+	set -- c33-linuxd $output $tap -k "$C33_KERNEL" -d "$C33_DTB" -b "$C33_DISK"
 	echo "kv260-machine: $*"
 	# The delay puts the pipe to the journal in place before the first line.
 	mux new-session -d -s machine -x 100 -y 30 \
@@ -101,13 +89,9 @@ start() {
 # The C33 Linux machine is shut down from the console, which leaves the disk
 # image clean. systemd stops a machine that is still running afterwards.
 stop() {
-	if pgrep -x c33-linuxd >/dev/null; then
-		mux send-keys -t machine C-c
-		sleep 0.2
-		mux send-keys -t machine poweroff Enter
-	else
-		mux send-keys -t machine 'C-]'
-	fi
+	mux send-keys -t machine C-c
+	sleep 0.2
+	mux send-keys -t machine poweroff Enter
 	wait_for 20 stopped || error "the machine did not stop; ending the daemon"
 }
 stopped() { ! mux has-session -t machine; }
@@ -119,17 +103,13 @@ usage() {
 
 [ "$(id -u)" = 0 ] || { error "run this as root"; exit 1; }
 case ${1:-} in
-c33 | wikireader)
-	# The machine that runs now is stopped before the selection changes.
-	systemctl stop kv260-machine
-	echo "$1" >$state
+start)
 	systemctl enable -q kv260-machine
 	systemctl start kv260-machine
 	;;
 stop) systemctl stop kv260-machine ;;
 console) mux attach -t machine ;;
 status)
-	echo "selected: $(selected)"
 	systemctl --no-pager -n 0 status kv260-machine
 	;;
 service-start) start ;;

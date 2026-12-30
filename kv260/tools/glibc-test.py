@@ -76,8 +76,8 @@ def main():
     ap.add_argument("--kernel", default=ARTIFACTS / "vmlinux")
     ap.add_argument("--dtb", default=ARTIFACTS / "kv260.dtb")
     ap.add_argument("--emulator", default=ROOT / "emulator/wremu-kv260",
-                    help="wremu-kv260, or kv260/build/wremu-kv260-rtl for "
-                    "the RTL core")
+                    help="wremu-kv260, or kv260/build/linux-test for "
+                    "the RTL")
     ap.add_argument("--core-time", action="store_true",
                     help="pass -c: the timers count core clocks")
     ap.add_argument("--timeout", type=int, default=TIMEOUT,
@@ -89,7 +89,7 @@ def main():
         shutil.copyfile(args.disk, disk)
         programs = install(disk, args.glibc)
         emu = subprocess.Popen(
-            [str(args.emulator), "-x"] + (["-c"] if args.core_time else []) +
+            [str(args.emulator)] + (["-c"] if args.core_time else []) +
             ["-k", str(args.kernel), "-d", str(args.dtb), "-b", str(disk)],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT)

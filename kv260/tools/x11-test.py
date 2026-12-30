@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """Run linux/x11/run.py's X test on the extended core: Xorg through simpledrm
-with the virtio keyboard and mouse, in wremu-kv260 -x, or on the RTL core in
-kv260/build/wremu-kv260-rtl with --core-time. Use kv260/build/linux-test
-to include the fabric's caches, PS DDR and AXI transactions.
+with the virtio keyboard and mouse, in wremu-kv260, or on the RTL in
+kv260/build/linux-test with --core-time.
 
     x11-test.py [--disk IMAGE] [--tests DIR] [--kernel VMLINUX] [--dtb DTB]
                 [--emulator PROGRAM] [--core-time] [--screenshot FILE]
@@ -19,7 +18,7 @@ IMAGE is the MMU world's root image (linux/buildroot/kv260-mmu.fragment),
 and DIR holds pty-check and window-check from linux/x11/build.sh, built with
 C33_LINUX_TARGET=c33mmu-linux-musl. The image is copied, the programs and
 the guest's test script are written into the copy with debugfs, and the copy
-is booted with -x and a control FIFO for input and the screenshot. The test
+is booted with a control FIFO for input and the screenshot. The test
 passes when:
 
 - xterm runs pty-check on a PTY, and window-check finds xterm and xeyes
@@ -234,8 +233,7 @@ def main():
     ap.add_argument("--kernel", default=ARTIFACTS / "vmlinux")
     ap.add_argument("--dtb", default=ARTIFACTS / "kv260.dtb")
     ap.add_argument("--emulator", default=ROOT / "emulator/wremu-kv260",
-                    help="wremu-kv260, kv260/build/wremu-kv260-rtl for the "
-                    "RTL core or kv260/build/linux-test for the full fabric")
+                    help="wremu-kv260, or kv260/build/linux-test for the RTL")
     ap.add_argument("--ram", type=int, help="guest MiB for wremu-kv260 or linux-test")
     ap.add_argument("--write-through", action="store_true",
                     help="use linux-test's write-through framebuffer")
@@ -268,7 +266,7 @@ def main():
         fifo = Path(work, "control")
         os.mkfifo(fifo)
         emu = subprocess.Popen(
-            [str(args.emulator), "-x"] + (["-c"] if args.core_time else []) +
+            [str(args.emulator)] + (["-c"] if args.core_time else []) +
             (["-m", str(args.ram)] if args.ram is not None else []) +
             (["-w"] if args.write_through else []) +
             ["-k", str(args.kernel), "-d", str(args.dtb),

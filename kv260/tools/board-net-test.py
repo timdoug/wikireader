@@ -165,7 +165,7 @@ def main():
         disk = Path(work, "root.img")
         shutil.copyfile(args.disk, disk)
         key = add_key(disk, work)
-        guest = Guest([str(args.daemon), "-x", "-t", args.tap,
+        guest = Guest([str(args.daemon), "-t", args.tap,
                        "-k", str(args.kernel), "-d", str(args.dtb),
                        "-b", str(disk)], args.timeout)
         if check("boot to the shell", guest.until(rb"/ # ")):

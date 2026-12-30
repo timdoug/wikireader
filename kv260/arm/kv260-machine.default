@@ -1,6 +1,4 @@
-# Images of kv260-machine: vmlinux, kv260.dtb and linux.img in C33_DIR, and
-# the WikiReader card.
+# Images of kv260-machine: vmlinux, kv260.dtb and linux.img in C33_DIR.
 C33_DIR=/var/lib/kv260
-CARD=/var/lib/kv260/card.img
 # Uncomment for a 1920x1080 C33 desktop on the board.
 # C33_DISPLAY=1080p

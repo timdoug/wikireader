@@ -57,8 +57,6 @@ def main():
     ap.add_argument("--kernel", default=ARTIFACTS / "vmlinux")
     ap.add_argument("--dtb", default=ARTIFACTS / "kv260.dtb")
     ap.add_argument("--disk", default=ARTIFACTS / "linux.img")
-    ap.add_argument("--cpus", choices=("1", "2", "4"),
-                    help="emulate and check this many online CPUs in wremu-kv260")
     ap.add_argument("--ram", type=int, help="guest RAM in MiB")
     ap.add_argument("--bench", type=Path, required=True)
     ap.add_argument("--bytes", type=int, default=262147)
@@ -93,12 +91,9 @@ def main():
     machine = []
     if args.ram is not None:
         machine += ["--ram", str(args.ram)]
-    if args.cpus:
-        machine += ["--cpus", args.cpus]
-        expected = {"1": "0", "2": "0-1", "4": "0-3"}[args.cpus]
-        configure = f"""online=$(cat /sys/devices/system/cpu/online)
+    configure = f"""online=$(cat /sys/devices/system/cpu/online)
 echo "Online CPUs $online"
-test "$online" = "{expected}"
+test "$online" = 0-3
 {configure}"""
     with tempfile.TemporaryDirectory() as tmp, \
             server_class((host, 0), Transfer) as server:

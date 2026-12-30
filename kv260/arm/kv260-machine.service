@@ -1,5 +1,5 @@
 [Unit]
-Description=C33 Linux machine or WikiReader in the FPGA
+Description=C33 Linux machine in the FPGA
 After=dfx-mgr.service NetworkManager.service
 Requires=dfx-mgr.service
 Wants=NetworkManager.service

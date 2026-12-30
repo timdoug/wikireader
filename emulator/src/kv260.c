@@ -109,7 +109,7 @@ static uint64_t mono_ns(void)
  * Linux, not a model of the cache hierarchy or its arbitration delays.
  * Keep the legacy device clock running even when only CPU0 is asleep.
  */
-static unsigned ncpus = 1;
+enum { NCPUS = 4 };
 static bool core_time;
 static struct c33 secondary[3];
 static struct c33 *writer;
@@ -144,7 +144,7 @@ static void snoop(struct c33 *source, uint32_t addr, unsigned size)
 {
 	if (!size)
 		return;
-	for (unsigned i = 0; i < ncpus; ++i) {
+	for (unsigned i = 0; i < NCPUS; ++i) {
 		struct c33 *c = processor(i);
 
 		if (c != source && c->resv_valid && c->resv_line >= (addr & ~15u) &&
@@ -167,10 +167,10 @@ static bool smp_mmio(void *ctx, uint32_t off, unsigned size, uint32_t *val,
 	if (!write)
 		*val = 0;
 	/* Single-core FPGA builds return zero on the SMP kernel's probe. */
-	if (ncpus == 1 || id >= ncpus || size != 4 || (off & 3))
+	if (id >= NCPUS || size != 4 || (off & 3))
 		return true;
 	if (off == 0 && !write)
-		*val = 0x534d5000 | ncpus;
+		*val = 0x534d5000 | NCPUS;
 	switch (off >> 4) {
 	case 1:
 		if (!write) {
@@ -214,9 +214,7 @@ static bool smp_mmio(void *ctx, uint32_t off, unsigned size, uint32_t *val,
 static void smp_attach(void)
 {
 	mem_add_ext_mmio(&mem, "smp", 0x00c00100, 0x100, smp_mmio, NULL);
-	if (ncpus == 1)
-		return;
-	for (unsigned i = 0; i < ncpus; ++i) {
+	for (unsigned i = 0; i < NCPUS; ++i) {
 		struct c33 *c = processor(i);
 
 		c->extended = true;
@@ -235,7 +233,7 @@ static void smp_attach(void)
  */
 static bool smp_idle(uint64_t *next)
 {
-	for (unsigned i = 0; i < ncpus; ++i) {
+	for (unsigned i = 0; i < NCPUS; ++i) {
 		unsigned vector, priority;
 		struct c33 *c = processor(i);
 
@@ -253,7 +251,7 @@ static bool smp_step(void)
 {
 	uint64_t before = cpu.clk;
 
-	for (unsigned i = 0; i < ncpus; ++i) {
+	for (unsigned i = 0; i < NCPUS; ++i) {
 		struct c33 *c = processor(i);
 
 		if (i && !entry_pc[i])
@@ -297,8 +295,7 @@ static bool guest_write(void *ctx, uint64_t addr, const void *src,
 
 	if (!p)
 		return false;
-	if (ncpus > 1)
-		snoop(NULL, addr, len);
+	snoop(NULL, addr, len);
 	memcpy(p, src, len);
 	/* The write hook of the memory is called for the copy too. */
 	if (l->mem->ram_written)
@@ -668,8 +665,8 @@ static uint8_t *read_file(const char *path, size_t *len, size_t max)
 static void usage(const char *argv0)
 {
 	fprintf(stderr,
-		"usage: %s -k VMLINUX -d DTB [-b DISK] [-r] [-B MODE] [-N] [-x] [-c] [-n INSNS]\n"
-		"       [-i FIFO] [-m MIB] [-H] [-p CPUS]\n"
+		"usage: %s -k VMLINUX -d DTB [-b DISK] [-r] [-B MODE] [-N] [-c] [-n INSNS]\n"
+		"       [-i FIFO] [-m MIB] [-H]\n"
 		"  -k  kernel ELF\n"
 		"  -d  flattened device tree\n"
 		"  -m  set guest RAM and resize the device tree (%u-%u MiB)\n"
@@ -680,13 +677,6 @@ static void usage(const char *argv0)
 		"  -N  user-mode network through slirp (10.0.2.0/24)\n"
 #ifdef WREMU_TAP
 		"  -t TAP  use a Linux TAP instead of slirp (-T TAP for plain frames)\n"
-#endif
-		"  -x  extended personality: MMU, privilege, ll.w/sc.w\n"
-		"      (kv260/MMU.md); the default is the C33 PE\n"
-#ifdef WREMU_RTL_CPU
-		"  -p  this RTL harness supports one CPU only\n"
-#else
-		"  -p  1, 2 or 4 C33 processors (multiple CPUs require -x)\n"
 #endif
 		"  -c  timers count core clocks, not wall time, and an idle\n"
 		"      core skips to the next timer deadline\n"
@@ -707,7 +697,7 @@ int main(int argc, char **argv)
 	unsigned int ram_mib = 0;
 	static const struct c33_video hd = C33_VIDEO_HD;
 	const struct c33_video *video = NULL;
-	bool readonly = false, network = false, extended = false;
+	bool readonly = false, network = false;
 #ifdef WREMU_TAP
 	static struct c33_tap tap;
 	const char *tap_name = NULL;
@@ -730,7 +720,7 @@ int main(int argc, char **argv)
 	bool stdin_ready = false;
 	uint64_t uart_due = 0;
 
-	while ((opt = getopt(argc, argv, "k:d:b:rB:Nxcp:n:i:m:t:T:H")) != -1) {
+	while ((opt = getopt(argc, argv, "k:d:b:rB:Ncn:i:m:t:T:H")) != -1) {
 		switch (opt) {
 		case 'k': kernel = optarg; break;
 		case 'd': dtb_path = optarg; break;
@@ -749,23 +739,9 @@ int main(int argc, char **argv)
 			offload = opt == 't';
 			break;
 #endif
-		case 'x': extended = true; break;
 		case 'c': core_time = true; break;
 		case 'n': limit = strtoull(optarg, NULL, 0); break;
 		case 'i': control_path = optarg; break;
-		case 'p':
-			if (strcmp(optarg, "1") && strcmp(optarg, "2") && strcmp(optarg, "4"))
-				usage(argv[0]);
-			ncpus = atoi(optarg);
-#ifdef WREMU_RTL_CPU
-			/* rtl_cpu.cpp has one shared Verilated core. */
-			if (ncpus != 1) {
-				fprintf(stderr, "For %u RTL CPUs, build linux-test with LINUX_CORES=%u\n",
-					ncpus, ncpus);
-				return 2;
-			}
-#endif
-			break;
 		case 'm':
 			ram_mib = c33_parse_ram_mib(optarg);
 			if (!ram_mib)
@@ -774,7 +750,7 @@ int main(int argc, char **argv)
 		default: usage(argv[0]);
 		}
 	}
-	if (!kernel || !dtb_path || (ncpus > 1 && !extended))
+	if (!kernel || !dtb_path)
 		usage(argv[0]);
 	dtb = read_file(dtb_path, &dtb_len, KV_DTB_MAX);
 	if (!dtb) {
@@ -803,9 +779,6 @@ int main(int argc, char **argv)
 	}
 
 	memset(&cpu, 0, sizeof cpu);
-	/* The personality input the ARM loader sets before releasing reset. */
-	cpu.extended = extended;
-	cpu.no_ram_banks = NO_RAM_BANKS;
 	cpu.bus = (struct c33_bus){
 		.read = mem_read,
 		.write = mem_write,
@@ -817,8 +790,7 @@ int main(int argc, char **argv)
 	cpu.irq_poll = (bool (*)(void *, unsigned *, unsigned *))itc_next_irq;
 	cpu.irq_ctx = &itc;
 	mem.pc_src = &cpu.cur_pc;
-	if (extended)
-		smp_attach();
+	smp_attach();
 
 	wdt_attach(&mem, &wdt, &cmu, &cpu.clk);
 	timer_attach(&mem, &timer, &cpu.clk, &itc, &cmu);
@@ -935,7 +907,7 @@ int main(int argc, char **argv)
 		}
 
 		idle = cpu.sleeping && !cpu.irq_pending && !cpu.nmi_pending;
-		if (idle && ncpus > 1)
+		if (idle)
 			idle = smp_idle(&local_deadline);
 		if (idle || (++iterations & 0xfff) == 0) {
 			uint32_t timeout = 0;
@@ -1071,9 +1043,7 @@ int main(int argc, char **argv)
 
 		if (idle)
 			continue;
-		if (ncpus == 1)
-			c33_step(&cpu);
-		else if (!smp_step()) {
+		if (!smp_step()) {
 			stop = "core halted";
 			break;
 		}

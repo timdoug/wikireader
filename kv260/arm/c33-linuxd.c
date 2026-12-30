@@ -3,7 +3,7 @@
  * the kernel and the device tree, serves the virtio devices and the power
  * register, and makes the terminal the C33's serial console.
  *
- *   c33-linuxd [-x] [-r] [-B MODE] [-w | -o | -H] [-t TAP | -T TAP] -k VMLINUX -d DTB [-b DISK]
+ *   c33-linuxd [-r] [-B MODE] [-w | -o | -H] [-t TAP | -T TAP] -k VMLINUX -d DTB [-b DISK]
  *
  *   -k  kernel ELF, each segment loaded at the segment's physical address
  *   -d  flattened device tree; the tree's memory node is set to the guest RAM
@@ -14,7 +14,6 @@
  *   -t  connect the virtio network device to this TAP interface, which must
  *       exist (ip tuntap add TAP mode tap). Try TCP offload if available.
  *   -T  use ordinary Ethernet frames on TAP, without TCP segmentation
- *   -x  extended personality: the MMU kernel (kv260/MMU.md)
  *   -w  show the framebuffer in a window; the window's keyboard and pointer
  *       are the virtio keyboard and an absolute virtio pointer
  *   -o  show the framebuffer on the board display output, scanned out of
@@ -507,7 +506,7 @@ static void display_draw(struct display *d)
 
 static void usage(void)
 {
-	fprintf(stderr, "usage: c33-linuxd [-x] [-r] [-B inline|flush|worker] [-w | -o | -H] "
+	fprintf(stderr, "usage: c33-linuxd [-r] [-B inline|flush|worker] [-w | -o | -H] "
 			"[-t TAP | -T TAP] -k VMLINUX -d DTB [-b DISK]\n");
 	exit(2);
 }
@@ -515,7 +514,7 @@ static void usage(void)
 int main(int argc, char **argv)
 {
 	const char *kernel = NULL, *dtb_path = NULL, *disk = NULL, *tap_name = NULL;
-	bool readonly = false, extended = false, show = false;
+	bool readonly = false, show = false;
 	static const struct c33_video xga = C33_VIDEO_XGA;
 	static const struct c33_video hd = C33_VIDEO_HD;
 	const struct c33_video *output = NULL;
@@ -535,7 +534,7 @@ int main(int argc, char **argv)
 	char err[256];
 	int opt, fd;
 
-	while ((opt = getopt(argc, argv, "k:d:b:rB:t:T:woHx")) != -1) {
+	while ((opt = getopt(argc, argv, "k:d:b:rB:t:T:woH")) != -1) {
 		switch (opt) {
 		case 'k': kernel = optarg; break;
 		case 'd': dtb_path = optarg; break;
@@ -549,7 +548,6 @@ int main(int argc, char **argv)
 		case 'w': show = true; break;
 		case 'o': output = &xga; break;
 		case 'H': output = &hd; break;
-		case 'x': extended = true; break;
 		default: usage();
 		}
 	}
@@ -655,7 +653,7 @@ int main(int argc, char **argv)
 		if (ready < 0)
 			perror("c33-linuxd: falling back to synchronous disk I/O");
 	}
-	const uint32_t control = C33_CONTROL_RUN | (extended ? C33_CONTROL_EXTENDED : 0) |
+	const uint32_t control = C33_CONTROL_RUN |
 				 C33_CONTROL_FORWARD_IRQ | C33_CONTROL_CONSOLE_IRQ | C33_CONTROL_STOP_IRQ;
 	run_control = control;
 	boot(control);

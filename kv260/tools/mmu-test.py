@@ -3,18 +3,14 @@
 in the fabric testbench, or on the board through c33-linuxd.
 
     mmu-test.py --disk IMAGE --mmutest BINARY [--kernel VMLINUX] [--dtb DTB]
-                [--emulator PROGRAM] [--core-time] [--ram MIB] [--cpus N] [--expect-cpus N]
+                [--emulator PROGRAM] [--core-time] [--ram MIB]
                 [--musl-tests DIR] [--no-compilers] [--fast-poweroff] [--timeout SECONDS]
 
 The disk is copied, mmutest and linux/cc-tests/ are written into the copy
-with debugfs, and the copy is booted with -x. The test passes when the
-shell comes up, every mmutest check passes, TinyCC and PCC build and run
-each of linux/cc-tests/ (the command lines in runs.json), and the guest
+with debugfs, and the copy is booted. The test passes when the
+shell comes up with four CPUs online, every mmutest check passes, TinyCC
+and PCC build and run each of linux/cc-tests/ (the command lines in runs.json), and the guest
 powers off through the syscon register.
-With --cpus, wremu-kv260 emulates that many CPUs and the test checks
-that Linux brought them online. Use --expect-cpus to check a machine
-with a fixed CPU count, or to test a kernel booted with maxcpus.
-
 --musl-tests names the output of linux/musl/tests.sh. Its programs are
 written to /mnt/sd under the names of linux/card/tests.list, with
 linux/card/bin/t, and run as app-test.py and t run them on the WikiReader.
@@ -123,17 +119,12 @@ def main():
                     help="an ext4 system image; a copy is booted")
     ap.add_argument("--mmutest", default=ARTIFACTS / "mmutest")
     ap.add_argument("--emulator", default=ROOT / "emulator/wremu-kv260",
-                    help="wremu-kv260, kv260/build/wremu-kv260-rtl for the "
-                    "RTL core, kv260/build/linux-test for the fabric, or "
+                    help="wremu-kv260, kv260/build/linux-test for the RTL, or "
                     "c33-linuxd on the board")
     ap.add_argument("--core-time", action="store_true",
                     help="pass -c: the timers count core clocks")
     ap.add_argument("--ram", type=int,
                     help="guest RAM in MiB for wremu-kv260 or linux-test")
-    ap.add_argument("--cpus", choices=("1", "2", "4"),
-                    help="emulate and check this many online CPUs in wremu-kv260")
-    ap.add_argument("--expect-cpus", choices=("1", "2", "4"),
-                    help="require this many online CPUs without changing hardware")
     ap.add_argument("--musl-tests", type=Path,
                     help="the output directory of linux/musl/tests.sh")
     ap.add_argument("--no-compilers", action="store_true",
@@ -149,8 +140,7 @@ def main():
         shutil.copyfile(args.disk, disk)
         install(disk, args.mmutest, args.musl_tests, not args.no_compilers)
         emu = subprocess.Popen(
-            [str(args.emulator), "-x"] + (["-c"] if args.core_time else []) +
-            (["-p", args.cpus] if args.cpus else []) +
+            [str(args.emulator)] + (["-c"] if args.core_time else []) +
             (["-m", str(args.ram)] if args.ram is not None else []) +
             ["-k", str(args.kernel),
              "-d", str(args.dtb), "-b", str(disk)],
@@ -183,14 +173,12 @@ def main():
                 emu.stdin.flush()
 
         ok = until(PROMPT)
-        count = args.expect_cpus or args.cpus
-        if ok and count:
+        if ok:
             send("echo online=$(cat /sys/devices/system/cpu/online)")
-            expected = {"1": b"0", "2": b"0-1", "4": b"0-3"}[count]
             ok = (until(re.compile(rb"^online=.*\n", re.M)) and
-                  b"online=" + expected in out.splitlines())
+                  b"online=0-3" in out.splitlines())
             if not ok:
-                print(f"mmu-test: expected {count} online CPUs", file=sys.stderr)
+                print("mmu-test: expected four online CPUs", file=sys.stderr)
         if ok:
             send("mmutest; echo mmutest-status=$?")
             # The echoed command holds "mmutest-status=" without a digit.
