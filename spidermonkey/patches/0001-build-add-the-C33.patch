@@ -1,0 +1,52 @@
+build: add the C33 to the CPU tables
+
+c33mmu is the extended core with an MMU (kv260/MMU.md). libc++ declares
+classes of <system_error> with default visibility, so the header gets a
+wrapper too.
+
+diff --git a/build/moz.configure/init.configure b/build/moz.configure/init.configure
+index a4e6ed9..e522c04 100644
+--- a/build/moz.configure/init.configure
++++ b/build/moz.configure/init.configure
+@@ -585,6 +585,9 @@ def split_triplet(triplet, allow_wasi=False):
+     elif cpu == "sh4":
+         canonical_cpu = "sh4"
+         endianness = "little"
++    elif cpu in ("c33", "c33mmu"):
++        canonical_cpu = "c33"
++        endianness = "little"
+     elif cpu == "wasm32" and allow_wasi:
+         canonical_cpu = "wasm32"
+         endianness = "little"
+diff --git a/config/stl-headers.mozbuild b/config/stl-headers.mozbuild
+index 1fcbb19..b645069 100644
+--- a/config/stl-headers.mozbuild
++++ b/config/stl-headers.mozbuild
+@@ -47,6 +47,7 @@ stl_headers = [
+     "shared_mutex",
+     "stack",
+     "string",
++    "system_error",
+     "thread",
+     "tuple",
+     "type_traits",
+diff --git a/python/mozbuild/mozbuild/configure/constants.py b/python/mozbuild/mozbuild/configure/constants.py
+index 4e60004..abc6b79 100644
+--- a/python/mozbuild/mozbuild/configure/constants.py
++++ b/python/mozbuild/mozbuild/configure/constants.py
+@@ -65,6 +65,7 @@ CPU_bitness = {
+     "aarch64": 64,
+     "Alpha": 64,
+     "arm": 32,
++    "c33": 32,
+     "hppa": 32,
+     "ia64": 64,
+     "loongarch64": 64,
+@@ -131,6 +132,7 @@ CPU_preprocessor_checks = OrderedDict((
+     ("riscv64", "__riscv && __riscv_xlen == 64"),
+     ("loongarch64", "__loongarch64"),
+     ("sh4", "__sh__"),
++    ("c33", "__c33__"),
+     ("wasm32", "__wasm32__"),
+ ))
+ 

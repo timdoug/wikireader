@@ -1,0 +1,234 @@
+js, mfbt: the C33
+
+- Binary64 arithmetic is IEEE and rounds once.
+- The extended core has ll.d and sc.d for 8-byte atomics. The ABI aligns
+  int64_t to four bytes, so the atomic operations state the alignment of
+  typed array elements.
+- The ABI aligns max_align_t to four bytes, less than malloc aligns blocks
+  of eight bytes and more.
+
+diff --git a/js/public/Utility.h b/js/public/Utility.h
+index 0c9ff32..36fc376 100644
+--- a/js/public/Utility.h
++++ b/js/public/Utility.h
+@@ -486,6 +486,22 @@ static inline void js_free(void* p) {
+  *     JS::GCContext::{free_,delete_}
+  */
+ 
++namespace js {
++
++/*
++ * The alignment of js_malloc for every type that is at least as large as the
++ * alignment.
++ */
++#ifdef __c33__
++// The C33 ABI aligns max_align_t to four bytes. musl and mozjemalloc align
++// blocks of eight bytes and more to at least eight.
++static constexpr size_t MallocAlignment = 8;
++#else
++static constexpr size_t MallocAlignment = alignof(max_align_t);
++#endif
++
++}  // namespace js
++
+ /*
+  * Given a class which should provide a 'new' method, add
+  * JS_DECLARE_NEW_METHODS (see js::MallocProvider for an example).
+@@ -497,7 +513,7 @@ static inline void js_free(void* p) {
+   template <class T, typename... Args>                                      \
+   QUALIFIERS T* MOZ_HEAP_ALLOCATOR NEWNAME(Args&&... args) {                \
+     static_assert(                                                          \
+-        alignof(T) <= alignof(max_align_t),                                 \
++        alignof(T) <= js::MallocAlignment,                                  \
+         "over-aligned type is not supported by JS_DECLARE_NEW_METHODS");    \
+     void* memory = ALLOCATOR(sizeof(T));                                    \
+     return MOZ_LIKELY(memory) ? new (memory) T(std::forward<Args>(args)...) \
+@@ -516,7 +532,7 @@ static inline void js_free(void* p) {
+   template <class T, typename... Args>                                         \
+   QUALIFIERS T* MOZ_HEAP_ALLOCATOR NEWNAME(arena_id_t arena, Args&&... args) { \
+     static_assert(                                                             \
+-        alignof(T) <= alignof(max_align_t),                                    \
++        alignof(T) <= js::MallocAlignment,                                     \
+         "over-aligned type is not supported by JS_DECLARE_NEW_ARENA_METHODS"); \
+     void* memory = ALLOCATOR(arena, sizeof(T));                                \
+     return MOZ_LIKELY(memory) ? new (memory) T(std::forward<Args>(args)...)    \
+diff --git a/js/src/jit/shared/AtomicOperations-feeling-lucky-gcc.h b/js/src/jit/shared/AtomicOperations-feeling-lucky-gcc.h
+index a6909e5..3e08603 100644
+--- a/js/src/jit/shared/AtomicOperations-feeling-lucky-gcc.h
++++ b/js/src/jit/shared/AtomicOperations-feeling-lucky-gcc.h
+@@ -74,6 +74,11 @@
+ #  define HAS_64BIT_LOCKFREE
+ #endif
+ 
++#if defined(__c33mmu__)
++#  define HAS_64BIT_ATOMICS
++#  define HAS_64BIT_LOCKFREE
++#endif
++
+ #ifdef __sparc__
+ #  ifdef __LP64__
+ #    define HAS_64BIT_ATOMICS
+@@ -111,6 +116,25 @@
+ // When compiling with Clang on 32-bit linux it will be necessary to link with
+ // -latomic to get the proper 64-bit intrinsics.
+ 
++namespace js {
++namespace jit {
++
++// The elements of typed arrays are aligned to their size. The type alone can
++// promise less: some 32-bit ABIs align int64_t to four bytes, and the
++// compiler calls libatomic for such an address.
++template <typename T>
++struct NaturallyAlignedType {
++  typedef T Type __attribute__((aligned(sizeof(T))));
++};
++
++template <typename T>
++inline typename NaturallyAlignedType<T>::Type* NaturallyAligned(T* addr) {
++  return reinterpret_cast<typename NaturallyAlignedType<T>::Type*>(addr);
++}
++
++}  // namespace jit
++}  // namespace js
++
+ inline bool js::jit::AtomicOperations::hasAtomic8() {
+ #if defined(HAS_64BIT_ATOMICS)
+   return true;
+@@ -148,7 +172,7 @@ inline T js::jit::AtomicOperations::loadSeqCst(T* addr) {
+   __sync_synchronize();
+ #else
+   T v;
+-  __atomic_load(addr, &v, __ATOMIC_SEQ_CST);
++  __atomic_load(js::jit::NaturallyAligned(addr), &v, __ATOMIC_SEQ_CST);
+ #endif
+   return v;
+ }
+@@ -179,7 +203,7 @@ inline void js::jit::AtomicOperations::storeSeqCst(T* addr, T val) {
+   *addr = val;
+   __sync_synchronize();
+ #else
+-  __atomic_store(addr, &val, __ATOMIC_SEQ_CST);
++  __atomic_store(js::jit::NaturallyAligned(addr), &val, __ATOMIC_SEQ_CST);
+ #endif
+ }
+ 
+@@ -213,7 +237,7 @@ inline T js::jit::AtomicOperations::exchangeSeqCst(T* addr, T val) {
+   return v;
+ #else
+   T v;
+-  __atomic_exchange(addr, &val, &v, __ATOMIC_SEQ_CST);
++  __atomic_exchange(js::jit::NaturallyAligned(addr), &val, &v, __ATOMIC_SEQ_CST);
+   return v;
+ #endif
+ }
+@@ -243,7 +267,7 @@ inline T js::jit::AtomicOperations::compareExchangeSeqCst(T* addr, T oldval,
+ #ifdef ATOMICS_IMPLEMENTED_WITH_SYNC_INTRINSICS
+   return __sync_val_compare_and_swap(addr, oldval, newval);
+ #else
+-  __atomic_compare_exchange(addr, &oldval, &newval, false, __ATOMIC_SEQ_CST,
++  __atomic_compare_exchange(js::jit::NaturallyAligned(addr), &oldval, &newval, false, __ATOMIC_SEQ_CST,
+                             __ATOMIC_SEQ_CST);
+   return oldval;
+ #endif
+@@ -277,7 +301,7 @@ inline T js::jit::AtomicOperations::fetchAddSeqCst(T* addr, T val) {
+ #ifdef ATOMICS_IMPLEMENTED_WITH_SYNC_INTRINSICS
+   return __sync_fetch_and_add(addr, val);
+ #else
+-  return __atomic_fetch_add(addr, val, __ATOMIC_SEQ_CST);
++  return __atomic_fetch_add(js::jit::NaturallyAligned(addr), val, __ATOMIC_SEQ_CST);
+ #endif
+ }
+ 
+@@ -305,7 +329,7 @@ inline T js::jit::AtomicOperations::fetchSubSeqCst(T* addr, T val) {
+ #ifdef ATOMICS_IMPLEMENTED_WITH_SYNC_INTRINSICS
+   return __sync_fetch_and_sub(addr, val);
+ #else
+-  return __atomic_fetch_sub(addr, val, __ATOMIC_SEQ_CST);
++  return __atomic_fetch_sub(js::jit::NaturallyAligned(addr), val, __ATOMIC_SEQ_CST);
+ #endif
+ }
+ 
+@@ -333,7 +357,7 @@ inline T js::jit::AtomicOperations::fetchAndSeqCst(T* addr, T val) {
+ #ifdef ATOMICS_IMPLEMENTED_WITH_SYNC_INTRINSICS
+   return __sync_fetch_and_and(addr, val);
+ #else
+-  return __atomic_fetch_and(addr, val, __ATOMIC_SEQ_CST);
++  return __atomic_fetch_and(js::jit::NaturallyAligned(addr), val, __ATOMIC_SEQ_CST);
+ #endif
+ }
+ 
+@@ -361,7 +385,7 @@ inline T js::jit::AtomicOperations::fetchOrSeqCst(T* addr, T val) {
+ #ifdef ATOMICS_IMPLEMENTED_WITH_SYNC_INTRINSICS
+   return __sync_fetch_and_or(addr, val);
+ #else
+-  return __atomic_fetch_or(addr, val, __ATOMIC_SEQ_CST);
++  return __atomic_fetch_or(js::jit::NaturallyAligned(addr), val, __ATOMIC_SEQ_CST);
+ #endif
+ }
+ 
+@@ -389,7 +413,7 @@ inline T js::jit::AtomicOperations::fetchXorSeqCst(T* addr, T val) {
+ #ifdef ATOMICS_IMPLEMENTED_WITH_SYNC_INTRINSICS
+   return __sync_fetch_and_xor(addr, val);
+ #else
+-  return __atomic_fetch_xor(addr, val, __ATOMIC_SEQ_CST);
++  return __atomic_fetch_xor(js::jit::NaturallyAligned(addr), val, __ATOMIC_SEQ_CST);
+ #endif
+ }
+ 
+diff --git a/js/src/vm/ArrayBufferObject.h b/js/src/vm/ArrayBufferObject.h
+index 5aba8c2..3a379ea 100644
+--- a/js/src/vm/ArrayBufferObject.h
++++ b/js/src/vm/ArrayBufferObject.h
+@@ -376,9 +376,8 @@ class ArrayBufferObject : public ArrayBufferObjectMaybeShared {
+       // `std::malloc` returns memory at least as strictly aligned as for
+       // max_align_t and the alignment of max_align_t is a multiple of the array
+       // buffer alignment.
+-      static_assert(alignof(std::max_align_t) %
+-                        ArrayBufferObject::ARRAY_BUFFER_ALIGNMENT ==
+-                    0);
++      static_assert(
++          js::MallocAlignment % ArrayBufferObject::ARRAY_BUFFER_ALIGNMENT == 0);
+ 
+       // Otherwise the memory must be correctly alignment.
+       auto ptr = reinterpret_cast<uintptr_t>(data());
+diff --git a/js/src/vm/TypedArrayObject-inl.h b/js/src/vm/TypedArrayObject-inl.h
+index 2702836..5bdc1fb 100644
+--- a/js/src/vm/TypedArrayObject-inl.h
++++ b/js/src/vm/TypedArrayObject-inl.h
+@@ -385,7 +385,7 @@ class ElementSpecific {
+     // `malloc` returns memory at least as strictly aligned as for max_align_t
+     // and the alignment of max_align_t is a multiple of the size of `T`,
+     // so `SharedMem::cast` will be called with properly aligned memory.
+-    static_assert(alignof(std::max_align_t) % sizeof(T) == 0);
++    static_assert(js::MallocAlignment % sizeof(T) == 0);
+ 
+     SharedMem<T*> dest = Ops::extract(target).template cast<T*>() + offset;
+     SharedMem<void*> data = Ops::extract(source);
+diff --git a/mfbt/Assertions.h b/mfbt/Assertions.h
+index 5518bff..007b3d9 100644
+--- a/mfbt/Assertions.h
++++ b/mfbt/Assertions.h
+@@ -282,6 +282,11 @@ static inline void MOZ_CrashSequence(void* aAddress, intptr_t aLine) {
+       "st.d %1,%0,0;\n"  // Write the line number to the crashing address
+       :                  // no output registers
+       : "r"(aAddress), "r"(aLine));
++#  elif defined(__c33__)
++  asm volatile(
++      "ld.w [%0],%1\n"  // Write the line number to the crashing address
++      :                  // no output registers
++      : "r"(aAddress), "r"(aLine));
+ #  else
+ #    warning \
+         "Unsupported architecture, replace the code below with assembly suitable to crash the process"
+diff --git a/mfbt/double-conversion/double-conversion/utils.h b/mfbt/double-conversion/double-conversion/utils.h
+index 629ac2b..8fb3c04 100644
+--- a/mfbt/double-conversion/double-conversion/utils.h
++++ b/mfbt/double-conversion/double-conversion/utils.h
+@@ -153,6 +153,7 @@ int main(int argc, char** argv) {
+     defined(__riscv) || defined(__e2k__) || \
+     defined(__or1k__) || defined(__arc__) || defined(__ARC64__) || \
+     defined(__microblaze__) || defined(__XTENSA__) || \
++    defined(__c33__) || \
+     defined(__EMSCRIPTEN__) || defined(__wasm32__)
+ #define DOUBLE_CONVERSION_CORRECT_DOUBLE_OPERATIONS 1
+ #elif defined(__mc68000__) || \
