@@ -1,0 +1,454 @@
+// The vector unit of the extended core (kv260/MMU.md 8.12): sixteen
+// registers of 128 bits, integer and binary32 lanes and a byte crossbar.
+//
+// The execute stage of c33_core dispatches one instruction a clock. All
+// exceptions are found before the dispatch, so an instruction always
+// completes here while the core continues. The instruction in decode is
+// presented with d_load. In the next clock and until the dispatch, busy is
+// high while an operand or the destination is still to be written.
+//
+//   clock 0  dispatch: read the registers or forward a result
+//   clock 1  lanes, crossbar, shifter; first half of a multiplication
+//   clock 2  write back and forward; second half of a multiplication
+//   clock 3  write back a product
+//
+// Loads and binary32 results are written through a second bank.
+module c33_vector (
+    input  wire         clk, reset,
+
+    // The instruction entering execute: the halfword and the prefix.
+    input  wire         d_load,
+    input  wire [15:0]  d_insn,
+    input  wire [12:0]  d_prefix,
+
+    // active is high while the instruction is in execute, sample in the first
+    // step there, and dispatch in the clock in which that step ends. For a
+    // load dispatch is high in the clock of the last request, which can no
+    // longer fault.
+    input  wire         active, sample, dispatch,
+    input  wire [31:0]  source,         // the general register %ra
+    output wire         busy,
+    output reg  [31:0]  scalar,         // vget.w and vmsk.b, after sample
+
+    // A store: the register rotated into place in a line.
+    input  wire [3:0]   low,
+    output reg  [127:0] store_data,
+    output reg  [15:0]  store_first, store_second,
+
+    // A load completes. The line follows in the next clock.
+    input  wire         load_done,
+    input  wire [3:0]   load_idx, load_shift,
+    input  wire [1:0]   load_size,      // 0 16 bytes, 1 8 bytes, 2 4 bytes
+    input  wire [127:0] line
+);
+    // ------------------------------------------------------------------
+    // Decode
+    // ------------------------------------------------------------------
+    wire [3:0] group = d_insn[11:8], fa = d_insn[7:4], fd = d_insn[3:0];
+    wire [8:0] op = d_prefix[12:4];
+    wire [3:0] fb = d_prefix[3:0], fc = d_prefix[7:4];
+    wire three = group == 0, four = group == 1, shifts = group == 2, moves = group == 3;
+    wire memory = group[3];
+    wire is_vtbl = four && d_prefix[12:8] == 1;
+    wire is_valign = four && d_prefix[12:8] == 2;
+    wire is_vsel = four && d_prefix[12:8] == 0;
+    wire is_vdup = moves && op[2:0] < 3;
+    wire is_vdupl = moves && op[2:0] == 3;
+    wire is_vins = moves && op[2:0] == 4;
+    wire to_scalar = moves && op[2:0] > 4;
+    wire is_mul = three && !op[6] && op[5] && (op[4:0] == 2 || op[4:0] == 3 || op[4:0] == 12);
+    wire is_float = three && op[6] && (op[3:0] < 3 || op[3:2] == 3);
+    wire is_perm = is_vtbl || is_valign || is_vdup || is_vdupl || is_vins ||
+                   (three && !op[6] && (op[5:3] == 3 || (op[5] && op[4:1] == 4)));
+
+    // The byte that the crossbar places in byte i of the result. The bytes
+    // of the first operand are 0 to 15 and those of the second 16 to 31.
+    function automatic [4:0] pick(input integer i, input [15:0] insn, input [12:0] p);
+        reg [3:0] n, lane, from;
+        begin
+            n = i[3:0];
+            lane = n >> p[5:4];
+            from = (lane >> 1) + (p[6] ? 4'd8 >> p[5:4] : 4'd0);
+            if (insn[8] == 0)                       // vzipl, vziph, vuzp
+                pick = p[9] ? (p[4] ? {n[3:1], 1'b0, n[0]} : {n, 1'b0}) :
+                       {lane[0], (from << p[5:4]) | (n & ~(4'hf << p[5:4]))};
+            else if (!insn[9])                      // valign
+                pick = {1'b0, n} + {1'b0, p[7:4]};
+            else case (p[6:4])                      // moves
+                0: pick = 0;
+                1: pick = {4'b0, n[0]};
+                2: pick = {3'b0, n[1:0]};
+                3: pick = {1'b0, p[1:0], n[1:0]};
+                default: pick = n[3:2] == p[1:0] ? {3'b100, n[1:0]} : {1'b0, n};
+            endcase
+        end
+    endfunction
+
+    reg [3:0] ra, rb, rc, rd;
+    reg use_a, use_b, use_c, writes;
+    reg x_mul, x_float, x_short, x_vtbl, x_gpr_a, x_gpr_b, x_mask;
+    reg [1:0] x_lane, x_bytes;
+    reg [4:0] x_pick [0:15];
+    wire [3:0] next_a = is_vins ? fd : fa;
+    wire [3:0] next_c = memory ? fd : fc;
+    wire next_use_a = three || four || shifts || is_vdupl || is_vins || to_scalar;
+    wire next_use_b = (three && !(op[6] && op[3:2] == 3)) || four;
+    wire next_use_c = is_vsel || is_vtbl || (memory && group[2]);
+    wire next_writes = !to_scalar && !(memory && group[2]);
+
+    // Controls of the first pipeline stage, prepared in decode.
+    typedef struct packed {
+        logic [1:0] size;                   // lanes of 8, 16 or 32 bits
+        logic sub, flip;
+        logic sum, clamp_up, clamp_down, gt, eq, minmax, larger;
+        logic [2:0] logical;                // 0 off, then and, or, xor, andn, select
+        logic pack, fcmp;
+        logic [2:0] relation;
+        logic perm;
+        logic shift, left, arithmetic, wide;
+        logic [4:0] count;
+        logic product_half, product_plus;
+        logic [2:0] float_op;
+    } control_t;
+    control_t c_next, c_x, c_1, c_2;
+    wire plain = three && !op[6] && !op[5];
+    always @* begin
+        c_next = '0;
+        c_next.size = op[1:0];
+        c_next.sub = !(plain && op[4:2] == 0) && op != 32;
+        c_next.flip = op[1:0] != 0;
+        c_next.sum = (plain && op[4:3] == 0) || (three && op == 32) || (three && op == 33);
+        c_next.clamp_up = three && op == 32;
+        c_next.clamp_down = three && op == 33;
+        if (three && (op == 32 || op == 33)) begin
+            c_next.size = 0;
+            c_next.flip = 0;
+        end
+        c_next.gt = plain && op[4:2] == 2;
+        c_next.eq = plain && op[4:2] == 3;
+        c_next.minmax = plain && op[4:3] == 2;
+        c_next.larger = op[2];
+        if (three && op[8:2] == 9)
+            c_next.logical = {1'b0, op[1:0]} + 3'd1;
+        if (is_vsel)
+            c_next.logical = 5;
+        c_next.pack = three && (op == 42 || op == 43);
+        c_next.fcmp = three && op[6] && !is_float;
+        // 0 minimum, 1 maximum, 2 equal, 3 greater, 4 greater or equal
+        c_next.relation = op[3] ? 3'd2 + {1'b0, op[1:0]} : {2'b0, op[0]};
+        c_next.perm = is_perm;
+        c_next.shift = shifts;
+        c_next.left = d_prefix[8:6] == 0;
+        c_next.arithmetic = d_prefix[7];
+        c_next.wide = d_prefix[5];
+        c_next.count = d_prefix[4:0];
+        c_next.product_half = op[1:0] == 3;
+        c_next.product_plus = op[3];
+        c_next.float_op = op[3] ? {2'b10, op[0]} : {1'b0, op[1:0]};
+    end
+    always @(posedge clk)
+        if (d_load) begin
+            ra <= next_a;
+            rb <= fb;
+            rc <= next_c;
+            rd <= fd;
+            use_a <= next_use_a;
+            use_b <= next_use_b;
+            use_c <= next_use_c;
+            writes <= next_writes;
+            x_mul <= is_mul;
+            x_float <= is_float;
+            x_short <= !memory && !to_scalar && !is_mul && !is_float;
+            x_vtbl <= is_vtbl;
+            x_gpr_a <= is_vdup;
+            x_gpr_b <= is_vins;
+            x_mask <= op[1];
+            x_lane <= d_prefix[1:0];
+            x_bytes <= group[1:0] == 3 ? 2'd0 : group[1:0];
+            c_x <= c_next;
+            for (integer i = 0; i < 16; i = i + 1)
+                x_pick[i] <= pick(i, d_insn, d_prefix);
+        end
+
+    // ------------------------------------------------------------------
+    // Registers, results and the scoreboard
+    // ------------------------------------------------------------------
+    // Bank s holds the results of the pipeline and bank l loads and
+    // binary32 results. newest selects the bank of each register.
+    (* ram_style = "distributed" *) reg [127:0] bank_s [0:15];
+    (* ram_style = "distributed" *) reg [127:0] bank_l [0:15];
+    reg [15:0] newest, pending;
+    initial begin
+        newest = 0;
+        for (integer i = 0; i < 16; i = i + 1) begin
+            bank_s[i] = 0;
+            bank_l[i] = 0;
+        end
+    end
+
+    reg e1_valid, e1_mul, e1_float, e2_valid, w_valid;
+    reg [3:0] e1_idx, e2_idx, w_idx;
+    reg [127:0] r_lane, r_perm, r_shift, r_product;
+    wire [127:0] w_data = r_lane | r_perm | r_shift | r_product;
+
+    reg lw_valid;
+    reg [3:0] lw_idx, lw_shift;
+    reg [1:0] lw_size;
+    wire [127:0] float_data;
+    reg float_busy, float_run;
+    reg [3:0] float_idx;
+    wire float_done;
+    wire float_write = float_run && float_done && !lw_valid;
+    // Move an access inside one line to lane 0. A load across two lines
+    // arrives in place.
+    wire [63:0] placed = 64'(line >> {lw_shift, 3'b0});
+    wire [127:0] loaded = {lw_size == 0 ? line[127:64] : 64'b0,
+                           lw_size == 2 ? 32'b0 : placed[63:32], placed[31:0]};
+    wire l_valid = lw_valid || float_write;
+    wire [3:0] l_idx = lw_valid ? lw_idx : float_idx;
+    wire [127:0] l_data = lw_valid ? loaded : float_data;
+
+    always @(posedge clk) begin
+        if (w_valid) begin
+            bank_s[w_idx] <= w_data;
+            newest[w_idx] <= 0;
+        end
+        if (l_valid) begin
+            bank_l[l_idx] <= l_data;
+            newest[l_idx] <= 1;
+        end
+    end
+
+    function automatic [127:0] forward(
+        input at_w, at_l, input latest, input [127:0] w, l, s_ram, l_ram
+    );
+        forward = at_w ? w : at_l ? l : latest ? l_ram : s_ram;
+    endfunction
+    wire [127:0] port_a = forward(w_valid && w_idx == ra, l_valid && l_idx == ra, newest[ra],
+                                  w_data, l_data, bank_s[ra], bank_l[ra]);
+    wire [127:0] port_b = forward(w_valid && w_idx == rb, l_valid && l_idx == rb, newest[rb],
+                                  w_data, l_data, bank_s[rb], bank_l[rb]);
+    wire [127:0] port_c = forward(w_valid && w_idx == rc, l_valid && l_idx == rc, newest[rc],
+                                  w_data, l_data, bank_s[rc], bank_l[rc]);
+
+    // A register is ready in the next clock if it was written before, is
+    // written in this clock, or is forwarded in the next one. The test is
+    // registered with the instruction it is for, so the core sees one
+    // register and two single-bit conditions.
+    wire e1_ends = e1_valid && !e1_mul && !e1_float;
+    reg [15:0] waits;
+    always @* begin
+        waits = pending;
+        if (w_valid) waits[w_idx] = 0;
+        if (l_valid) waits[l_idx] = 0;
+        if (e1_ends) waits[e1_idx] = 0;
+        if (e2_valid) waits[e2_idx] = 0;
+        if (load_done) waits[load_idx] = 0;
+    end
+    wire same_a = active && writes && rd == next_a;
+    wire same_b = active && writes && rd == fb;
+    wire same_c = active && writes && rd == next_c;
+    wire same_d = active && writes && rd == fd;
+    reg stall;
+    always @(posedge clk)
+        stall <= d_load ?
+            (next_use_a && (waits[next_a] || same_a)) || (next_use_b && (waits[fb] || same_b)) ||
+            (next_use_c && (waits[next_c] || same_c)) || (next_writes && (waits[fd] || same_d)) :
+            (use_a && waits[ra]) || (use_b && waits[rb]) || (use_c && waits[rc]) || (writes && waits[rd]);
+    // A product takes the write port one clock later than other results.
+    assign busy = stall || (x_short && e1_valid && e1_mul) || (x_float && float_busy);
+
+    always @(posedge clk) begin
+        if (reset) begin
+            pending <= 0;
+            e1_valid <= 0;
+            e2_valid <= 0;
+            w_valid <= 0;
+            lw_valid <= 0;
+            float_busy <= 0;
+            float_run <= 0;
+        end else begin
+            if (w_valid) pending[w_idx] <= 0;
+            if (l_valid) pending[l_idx] <= 0;
+            if (dispatch && writes) pending[rd] <= 1;
+            e1_valid <= dispatch && (x_short || x_mul || x_float);
+            e2_valid <= e1_valid && e1_mul;
+            w_valid <= e1_ends || e2_valid;
+            lw_valid <= load_done;
+            if (float_write) float_busy <= 0;
+            if (dispatch && x_float) float_busy <= 1;
+            float_run <= (float_run && !float_write) || (e1_valid && e1_float);
+        end
+        e1_mul <= x_mul;
+        e1_float <= x_float;
+        e1_idx <= rd;
+        e2_idx <= e1_idx;
+        w_idx <= e2_valid ? e2_idx : e1_idx;
+        if (e1_valid && e1_float)
+            float_idx <= e1_idx;
+        lw_idx <= load_idx;
+        lw_shift <= load_shift;
+        lw_size <= load_size;
+    end
+`ifdef VERILATOR
+    always @(posedge clk)
+        if (!reset && e1_ends && e2_valid)
+            $fatal(1, "two vector results in one clock");
+`endif
+
+    // ------------------------------------------------------------------
+    // Clock 0: operands
+    // ------------------------------------------------------------------
+    reg [127:0] va, vb, vc;
+    reg [5:0] route [0:15];                 // the high bit selects zero
+    wire [15:0] mask = x_bytes == 0 ? 16'hffff : x_bytes == 1 ? 16'h00ff : 16'h000f;
+    wire [31:0] wide_mask = {16'b0, mask} << low;
+    always @(posedge clk) begin
+        va <= x_gpr_a ? {4{source}} : port_a;
+        vb <= x_gpr_b ? {4{source}} : port_b;
+        vc <= port_c;
+        for (integer i = 0; i < 16; i = i + 1)
+            route[i] <= x_vtbl ? {|port_c[8*i+5 +: 3], port_c[8*i +: 5]} : {1'b0, x_pick[i]};
+        c_1 <= c_x;
+        c_2 <= c_1;
+        if (sample) begin
+            store_data <= 128'({port_c, port_c} >> {-low, 3'b0});
+            store_first <= wide_mask[15:0];
+            store_second <= wide_mask[31:16];
+            scalar <= port_a[32*x_lane +: 32];
+            if (x_mask) begin
+                scalar <= 0;
+                for (integer i = 0; i < 16; i = i + 1)
+                    scalar[i] <= port_a[8*i+7];
+            end
+        end
+    end
+
+    // ------------------------------------------------------------------
+    // Clock 1: lanes
+    // ------------------------------------------------------------------
+    wire [127:0] lanes, moved, shifted;
+    for (genvar j = 0; j < 4; j = j + 1) begin : word
+        wire [31:0] a = va[32*j +: 32], b = vb[32*j +: 32], m = vc[32*j +: 32];
+        // One carry chain for the word, with a bit between bytes that
+        // either passes the carry on or starts a new lane. Signed
+        // comparisons change the sign bits and use the unsigned borrow.
+        wire [3:1] cut = c_1.size == 0 ? 3'b111 : c_1.size == 1 ? 3'b010 : 3'b000;
+        wire order = c_1.gt || c_1.minmax;
+        wire [31:0] signs = !(order && c_1.flip) ? 32'b0 : c_1.size[1] ? 32'h8000_0000 : 32'h8000_8000;
+        wire [31:0] p = a ^ signs, q = b ^ signs ^ {32{c_1.sub}};
+        wire [3:1] ga = ~cut | {3{c_1.sub}}, gb = cut & {3{c_1.sub}};
+        wire [35:0] total = {1'b0, p[31:24], ga[3], p[23:16], ga[2], p[15:8], ga[1], p[7:0]} +
+                            {1'b0, q[31:24], gb[3], q[23:16], gb[2], q[15:8], gb[1], q[7:0]} +
+                            {35'b0, c_1.sub};
+        wire [31:0] sum = {total[34:27], total[25:18], total[16:9], total[7:0]};
+        wire [3:0] carry = {total[35], total[26] ^ !cut[3], total[17] ^ !cut[2], total[8] ^ !cut[1]};
+        wire [3:0] same = {a[31:24] == b[31:24], a[23:16] == b[23:16], a[15:8] == b[15:8], a[7:0] == b[7:0]};
+        wire [31:0] picked;
+        for (genvar k = 0; k < 4; k = k + 1) begin : byte_lane
+            wire no_borrow = c_1.size == 0 ? carry[k] : c_1.size == 1 ? carry[k | 1] : carry[3];
+            wire equal = c_1.size == 0 ? same[k] : c_1.size == 1 ? same[k & 2] && same[k | 1] : &same;
+            assign picked[8*k +: 8] =
+                ({8{c_1.sum && !(c_1.clamp_down && !carry[k])}} & sum[8*k +: 8]) |
+                {8{(c_1.clamp_up && carry[k]) || (c_1.gt && no_borrow && !equal) || (c_1.eq && equal)}} |
+                ({8{c_1.minmax && (no_borrow == c_1.larger)}} & a[8*k +: 8]) |
+                ({8{c_1.minmax && (no_borrow != c_1.larger)}} & b[8*k +: 8]);
+        end
+        reg [31:0] bits;
+        always @* case (c_1.logical)
+            1: bits = a & b;
+            2: bits = a | b;
+            3: bits = a ^ b;
+            4: bits = a & ~b;
+            5: bits = (a & m) | (b & ~m);
+            default: bits = 0;
+        endcase
+
+        // Binary32 comparisons, minimum and maximum. All are false for a
+        // NaN, and zeros of either sign are equal.
+        wire nan = (&a[30:23] && |a[22:0]) || (&b[30:23] && |b[22:0]);
+        wire zeros = a[30:0] == 0 && b[30:0] == 0;
+        wire same_all = &same;
+        wire below = a[30:0] < b[30:0];
+        wire less = !nan && !zeros && !same_all &&
+                    (a[31] != b[31] ? a[31] : below ^ a[31]);
+        wire equal32 = !nan && (zeros || same_all);
+        wire more = !nan && !less && !equal32;
+        wire test = c_1.relation == 0 ? less : c_1.relation == 1 || c_1.relation == 3 ? more :
+                    c_1.relation == 2 ? equal32 : more || equal32;
+        wire [31:0] judged = !c_1.fcmp ? 32'b0 : c_1.relation > 1 ? {32{test}} : test ? a : b;
+
+        assign lanes[32*j +: 32] = picked | bits | judged;
+
+        // Shifts go right. A left shift reverses the word before and after.
+        wire [31:0] mirrored, value;
+        for (genvar k = 0; k < 32; k = k + 1) begin : mirror
+            assign value[k] = c_1.left ? a[31-k] : a[k];
+            assign shifted[32*j + k] = c_1.shift && (c_1.left ? mirrored[31-k] : mirrored[k]);
+        end
+        wire fill_high = c_1.arithmetic && a[31], fill_low = c_1.arithmetic && a[15];
+        wire [15:0] top = 16'({{16{fill_high}}, value[31:16]} >> c_1.count[3:0]);
+        wire [15:0] bottom = 16'({c_1.wide ? value[31:16] : {16{fill_low}}, value[15:0]} >> c_1.count[3:0]);
+        assign mirrored = c_1.wide && c_1.count[4] ? {{16{fill_high}}, top} : {top, bottom};
+    end
+
+    // Narrowing with saturation.
+    wire [127:0] packed_h, packed_b;
+    wire [255:0] both = {vb, va};
+    for (genvar i = 0; i < 8; i = i + 1) begin : narrow_h
+        wire [31:0] v = both[32*i +: 32];
+        assign packed_h[16*i +: 16] = v[31:15] == 0 || &v[31:15] ? v[15:0] : v[31] ? 16'h8000 : 16'h7fff;
+    end
+    for (genvar i = 0; i < 16; i = i + 1) begin : narrow_b
+        wire [15:0] v = both[16*i +: 16];
+        assign packed_b[8*i +: 8] = v[15] ? 8'h00 : |v[14:8] ? 8'hff : v[7:0];
+        assign moved[8*i +: 8] = route[i][5] || !c_1.perm ? 8'h00 : both[8*route[i][4:0] +: 8];
+    end
+    always @(posedge clk) begin
+        if (e1_ends) begin
+            r_lane <= lanes | (!c_1.pack ? 128'b0 : c_1.size[0] ? packed_b : packed_h);
+            r_perm <= moved;
+            r_shift <= shifted;
+        end else begin
+            r_lane <= 0;
+            r_perm <= 0;
+            r_shift <= 0;
+        end
+    end
+
+    // ------------------------------------------------------------------
+    // Clocks 1 and 2: products
+    // ------------------------------------------------------------------
+    // The nearest integer to p / 255: with p = 256h + l it is
+    // h + floor((h + l + 127) / 255). vmula.b multiplies by b + 1.
+    wire [127:0] product;
+    for (genvar i = 0; i < 16; i = i + 1) begin : multiply_b
+        (* use_dsp = "yes" *) reg [16:0] full;
+        wire [8:0] factor = {1'b0, vb[8*i +: 8]} + {8'b0, c_1.product_plus};
+        always @(posedge clk)
+            full <= va[8*i +: 8] * factor;
+        wire [8:0] parts = {1'b0, full[7:0]} + {1'b0, full[15:8]};
+        wire [1:0] correction = c_2.product_plus ? 2'd0 : parts >= 383 ? 2'd2 : parts >= 128 ? 2'd1 : 2'd0;
+        assign product[8*i +: 8] = full[15:8] + {6'b0, correction};
+    end
+    wire [127:0] product_h;
+    for (genvar i = 0; i < 8; i = i + 1) begin : multiply_h
+        (* use_dsp = "yes" *) reg [31:0] full;
+        always @(posedge clk)
+            full <= va[16*i +: 16] * vb[16*i +: 16];
+        assign product_h[16*i +: 16] = full[15:0];
+    end
+    always @(posedge clk)
+        r_product <= !e2_valid ? 128'b0 : c_2.product_half ? product_h : product;
+
+    // ------------------------------------------------------------------
+    // Binary32 lanes, one instruction at a time
+    // ------------------------------------------------------------------
+    wire [3:0] lane_done;
+    for (genvar j = 0; j < 4; j = j + 1) begin : binary32
+        c33_float #(.DIVIDER(0)) lane (
+            .clk(clk), .reset(reset), .start(e1_valid && e1_float), .op(c_1.float_op),
+            .a(va[32*j +: 32]), .b(vb[32*j +: 32]), .done(lane_done[j]), .result(float_data[32*j +: 32]));
+    end
+    assign float_done = &lane_done;
+endmodule

@@ -137,7 +137,7 @@ build/wremu-rtl: $(SYSTEM_RTL) $(DECODE) system_sim.cpp build/sim/main.o $(EMU_O
 
 # The extended core and the translation unit against the C model, in
 # lockstep: kv260/MMU.md, section 11.1.
-MMU_RTL := $(RTL) c33_mmu.sv mmu_sim.sv
+MMU_RTL := $(RTL) c33_vector.sv c33_mmu.sv mmu_sim.sv
 MMU_ORACLE_OBJS := build/sim/c33.o build/sim/frontend.o build/sim/model.o
 MMU_STALL_SEEDS ?= 1 2 3 4
 MMU_LOCKSTEPS := build/mmu-lockstep build/mmu-lockstep-wide
@@ -145,6 +145,12 @@ MMU_LOCKSTEPS := build/mmu-lockstep build/mmu-lockstep-wide
 build/mmu_test.elf: mmu_test.S mmu_test.h mmu_test.ld | build
 	$(C33MMU_BIN)/clang --target=c33mmu-unknown-none-elf -c -o build/mmu_test.o mmu_test.S
 	$(C33MMU_BIN)/ld.lld -n -T mmu_test.ld -o $@ build/mmu_test.o
+
+# A random program of vector instructions, loads and stores.
+build/vector_test.elf: vector_test.py mmu_test.h mmu_test.ld | build
+	$(PYTHON) vector_test.py 1 > build/vector_test.S
+	$(C33MMU_BIN)/clang --target=c33mmu-unknown-none-elf -I. -c -o build/vector_test.o build/vector_test.S
+	$(C33MMU_BIN)/ld.lld -n -T mmu_test.ld -o $@ build/vector_test.o
 
 build/mmu-lockstep: MMU_WIDE = 0
 build/mmu-lockstep-wide: MMU_WIDE = 1
@@ -179,7 +185,7 @@ build/c33-double: c33_float.sv c33_double_test.cpp $(EMU)/src/c33_float.h Makefi
 		--top-module c33_double --prefix Vc33Double -CFLAGS "-O2 -I$(abspath $(EMU)/src)" \
 		-o $(abspath $@) c33_float.sv $(abspath c33_double_test.cpp)
 
-test-mmu: $(MMU_LOCKSTEPS) build/mmu_test.elf build/mmu-tlb.vvp build/mmu-tlb64.vvp \
+test-mmu: $(MMU_LOCKSTEPS) build/mmu_test.elf build/vector_test.elf build/mmu-tlb.vvp build/mmu-tlb64.vvp \
 		build/c33-pixel.vvp build/c33-divrem.vvp build/c33-float build/c33-double
 	build/c33-float
 	build/c33-double
@@ -196,6 +202,9 @@ test-mmu: $(MMU_LOCKSTEPS) build/mmu_test.elf build/mmu-tlb.vvp build/mmu-tlb64.
 				printf '%s\n' "$$result" | tail -1; \
 			done; \
 		done; \
+		result=$$($$model build/vector_test.elf --stall 1) || \
+			{ printf '%s\n' "$$result" >&2; exit 1; }; \
+		printf '%s\n' "$$result" | tail -1; \
 	done
 
 test-stock: build/wremu-reference build/wremu-rtl

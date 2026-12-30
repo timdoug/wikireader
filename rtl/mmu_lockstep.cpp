@@ -316,6 +316,10 @@ int main(int argc, char **argv)
     unsigned d_wait = 0;
     uint32_t d_data = 0;
     uint32_t line[4] = {};
+    // The line of the last read of 16 bytes reaches the vector unit in
+    // the clock after the reply.
+    uint32_t held[4] = {};
+    bool line_read = false;
     unsigned offset = 0, repeats = 0, reversed = 0, doubles = 0;
     uint8_t source[32] = {};
     uint32_t addresses[2] = {};
@@ -335,6 +339,8 @@ int main(int argc, char **argv)
         top->m_i_ready = i_ok;
         top->m_i_rdata = i_data;
         top->m_i_upper = i_upper;
+        for (unsigned i = 0; i < 4; i++)
+            top->m_d_line_in[i] = held[i];
         top->eval();
 
         const auto &core = *top->rootp;
@@ -366,14 +372,22 @@ int main(int argc, char **argv)
         }
 
         const bool completing = top->m_d_ready;
+        uint32_t next[4];
+        std::memcpy(next, completing && line_read ? line : held, sizeof next);
         if (top->m_d_req && !top->m_d_busy && (!d_out || completing)) {
             const unsigned size = 1u << top->m_d_size;
             if (top->m_d_size == 3) {
-                if ((top->m_d_addr >> 28) != 1 || (top->m_d_write && (top->m_d_addr & 15))) {
+                if ((top->m_d_addr >> 28) != 1 ||
+                    (top->m_d_write && !top->m_d_vector && (top->m_d_addr & 15))) {
                     std::fprintf(stderr, "invalid line transfer at %08x\n", top->m_d_addr);
                     return 1;
                 }
-                if (top->m_d_write) {
+                if (top->m_d_write && top->m_d_vector) {
+                    for (unsigned i = 0; i < 16; ++i)
+                        if (top->m_d_lanes >> i & 1)
+                            ram_write(ram_r, (top->m_d_addr & ~15u) + i, 1,
+                                      top->m_d_line_out[i / 4] >> (8 * (i % 4)) & 255);
+                } else if (top->m_d_write) {
                     for (unsigned i = 0; i < 4; ++i)
                         ram_write(ram_r, top->m_d_addr + 4*i, 4,
                                   top->m_d_copy ? line[i] : top->m_d_wdata);
@@ -388,7 +402,7 @@ int main(int argc, char **argv)
                     if (!merge) {
                         offset = off;
                         std::memset(source + 16, 0, 16);
-                    } else if (!pack && (!offset || (reverse ? !merged : off + 1 != offset))) {
+                    } else if (!pack && (!offset || (!top->m_d_vector && (reverse ? !merged : off + 1 != offset)))) {
                         std::fprintf(stderr, "invalid copy merge at %08x (offset %u)\n", addr, offset);
                         return 1;
                     } else if (merged) {
@@ -411,6 +425,8 @@ int main(int argc, char **argv)
                         source[16 * part + i] = ram_read(ram_r, addresses[part] + i, 1);
                     for (auto &v : line)
                         v = 0;
+                    // A vector load selects the bytes of a single line.
+                    const bool raw = top->m_d_vector && !merge;
                     if (pack) {
                         for (unsigned i = 0; i < 8; ++i) {
                             const uint8_t *p = source + 4 * i;
@@ -419,7 +435,7 @@ int main(int argc, char **argv)
                         }
                     } else {
                         for (unsigned i = 0; i < 16; ++i)
-                            line[i / 4] |= uint32_t(source[offset + i]) << (8 * (i % 4));
+                            line[i / 4] |= uint32_t(source[(raw ? 0 : offset) + i]) << (8 * (i % 4));
                     }
                     d_data = line[0];
                 }
@@ -432,6 +448,7 @@ int main(int argc, char **argv)
             }
             else
                 d_data = ram_read(ram_r, top->m_d_addr, size);
+            line_read = top->m_d_size == 3 && !top->m_d_write;
             d_out = true;
             d_wait = stall(3) ? 1 + stall_state % 3 : 0;
         } else if (completing) {
@@ -447,6 +464,7 @@ int main(int argc, char **argv)
         top->eval();
         top->clk = 0;
         top->eval();
+        std::memcpy(held, next, sizeof held);
         cycles++;
 
         if (top->fault) {

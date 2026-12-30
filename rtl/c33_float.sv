@@ -2,7 +2,10 @@
 // gradual underflow, with the same NaNs and conversions as C33 soft-fp.
 // The caller can repeat start while execute stalls. Hold the completed
 // result through writeback, until the next start.
-module c33_float (
+module c33_float #(
+    // 0 leaves out the divider.
+    parameter DIVIDER = 1
+) (
     input  wire        clk, reset, start,
     input  wire [2:0]  op,
     input  wire [31:0] a, b,
@@ -156,7 +159,7 @@ module c33_float (
                         exponent <= ax + ay - 10'sd126;
                         phase <= PRODUCT;
                     end
-                    DIV: begin
+                    DIV: if (DIVIDER != 0) begin
                         exponent <= ax - ay + 10'sd127;
                         remaining <= 12;
                         triple <= {2'b0, my} + {1'b0, my, 1'b0};
@@ -188,7 +191,7 @@ module c33_float (
                 value <= {product[47:17], |product[16:0]};
                 phase <= NORMALIZE;
             end
-            DIVIDE: begin
+            DIVIDE: if (DIVIDER != 0) begin
                 partial <= {residual, 1'b0};
                 quotient <= {quotient[21:0], digit};
                 remaining <= remaining - 1'b1;
