@@ -69,10 +69,23 @@ index 97c2e33..a489809 100644
  #  include "jit/none/Assembler-none.h"
  #else
 diff --git a/js/src/jit/BaselineCodeGen.cpp b/js/src/jit/BaselineCodeGen.cpp
-index 066fbe7..b3d655a 100644
+index 066fbe7..214a4fb 100644
 --- a/js/src/jit/BaselineCodeGen.cpp
 +++ b/js/src/jit/BaselineCodeGen.cpp
-@@ -481,7 +481,7 @@ static void LoadUint8Operand(MacroAssembler& masm, Register dest) {
+@@ -295,6 +295,12 @@ bool BaselineCompiler::compileImpl() {
+ 
+   AutoCreatedBy acb(masm, "BaselineCompiler::compile");
+ 
++#ifdef JS_CODEGEN_C33
++  if (handler.script()->length() > 16000) {
++    masm.setUnlimitedBuffer();
++  }
++#endif
++
+   perfSpewer_.startRecording();
+   perfSpewer_.recordOffset(masm, "Prologue");
+   if (!emitPrologue()) {
+@@ -481,7 +487,7 @@ static void LoadUint8Operand(MacroAssembler& masm, Register dest) {
  
  static void LoadUint16Operand(MacroAssembler& masm, Register dest) {
    Register pc = LoadBytecodePC(masm, dest);
@@ -81,7 +94,7 @@ index 066fbe7..b3d655a 100644
  }
  
  static void LoadConstantCompareOperand(MacroAssembler& masm,
-@@ -499,19 +499,23 @@ static void LoadConstantCompareOperand(MacroAssembler& masm,
+@@ -499,19 +505,23 @@ static void LoadConstantCompareOperand(MacroAssembler& masm,
  
  static void LoadInt32Operand(MacroAssembler& masm, Register dest) {
    Register pc = LoadBytecodePC(masm, dest);
@@ -107,7 +120,7 @@ index 066fbe7..b3d655a 100644
    masm.rshift32(Imm32(8), dest);
  }
  
-@@ -5803,10 +5807,11 @@ void BaselineInterpreterCodeGen::emitGetTableSwitchIndex(ValueOperand val,
+@@ -5803,10 +5813,11 @@ void BaselineInterpreterCodeGen::emitGetTableSwitchIndex(ValueOperand val,
    Address highAddr(pcReg, sizeof(jsbytecode) + TableSwitchOpHighOffset);
  
    // Jump to default if val > high.
@@ -121,20 +134,6 @@ index 066fbe7..b3d655a 100644
    masm.branch32(Assembler::GreaterThan, scratch2, dest, &jumpToDefault);
  
    // index := val - low.
-diff --git a/js/src/jit/BaselineJIT.h b/js/src/jit/BaselineJIT.h
-index 5dae839..5bea1f9 100644
---- a/js/src/jit/BaselineJIT.h
-+++ b/js/src/jit/BaselineJIT.h
-@@ -69,6 +69,9 @@ using ResumeOffsetEntryVector =
- // that limitation. Use a stricter limit on the acceptable script size to
- // avoid crashing when branches go out of range.
- static constexpr uint32_t BaselineMaxScriptLength = 1000000u;
-+#elif defined(JS_CODEGEN_C33)
-+// The same for branches with a range of 2MB.
-+static constexpr uint32_t BaselineMaxScriptLength = 50000u;
- #else
- static constexpr uint32_t BaselineMaxScriptLength = 0x0fffffffu;
- #endif
 diff --git a/js/src/jit/CacheIRCompiler.cpp b/js/src/jit/CacheIRCompiler.cpp
 index 3d7059e..6bf090c 100644
 --- a/js/src/jit/CacheIRCompiler.cpp
@@ -206,7 +205,7 @@ index 3d7059e..6bf090c 100644
  #endif
    return true;
 diff --git a/js/src/jit/CodeGenerator.cpp b/js/src/jit/CodeGenerator.cpp
-index 3a6cf61..a004fbe 100644
+index 3a6cf61..9731042 100644
 --- a/js/src/jit/CodeGenerator.cpp
 +++ b/js/src/jit/CodeGenerator.cpp
 @@ -13575,8 +13575,10 @@ static void CopyStringChars(MacroAssembler& masm, Register to, Register from,
@@ -222,7 +221,20 @@ index 3a6cf61..a004fbe 100644
      constexpr size_t ptrWidth = sizeof(uintptr_t);
  
      // Copy |width| bytes and then adjust |from| and |to|.
-@@ -19116,6 +19118,16 @@ static void BranchIfNativeEndian(MacroAssembler& masm,
+@@ -17044,6 +17046,12 @@ bool CodeGenerator::generateWasm(wasm::CallIndirectId callIndirectId,
+ bool CodeGenerator::generate(const WarpSnapshot* snapshot) {
+   AutoCreatedBy acb(masm, "CodeGenerator::generate");
+ 
++#ifdef JS_CODEGEN_C33
++  if (graph.numInstructions() > 8000) {
++    masm.setUnlimitedBuffer();
++  }
++#endif
++
+   MOZ_ASSERT(snapshot);
+   snapshot_ = snapshot;
+ 
+@@ -19116,6 +19124,16 @@ static void BranchIfNativeEndian(MacroAssembler& masm,
    }
  }
  
@@ -239,7 +251,7 @@ index 3a6cf61..a004fbe 100644
  void CodeGenerator::visitLoadDataViewElement(LLoadDataViewElement* lir) {
    Register elements = ToRegister(lir->elements());
    const LAllocation* littleEndian = lir->littleEndian();
-@@ -19137,8 +19149,7 @@ void CodeGenerator::visitLoadDataViewElement(LLoadDataViewElement* lir) {
+@@ -19137,8 +19155,7 @@ void CodeGenerator::visitLoadDataViewElement(LLoadDataViewElement* lir) {
  
    // Directly load if no byte swap is needed and the platform supports unaligned
    // accesses for the access.  (Such support is assumed for integer types.)
@@ -249,7 +261,7 @@ index 3a6cf61..a004fbe 100644
      Label fail;
      source.match([&](const auto& source) {
        masm.loadFromTypedArray(storageType, source, out, temp1, temp2, &fail,
-@@ -19457,8 +19468,7 @@ void CodeGenerator::visitStoreDataViewElement(LStoreDataViewElement* lir) {
+@@ -19457,8 +19474,7 @@ void CodeGenerator::visitStoreDataViewElement(LStoreDataViewElement* lir) {
    // Directly store if no byte swap is needed and the platform supports
    // unaligned accesses for the access.  (Such support is assumed for integer
    // types.)
@@ -259,7 +271,7 @@ index 3a6cf61..a004fbe 100644
      dest.match([&](const auto& dest) {
        StoreToTypedArray(masm, writeType, value, dest, temp, volatileRegs);
      });
-@@ -19578,7 +19588,7 @@ void CodeGenerator::visitStoreDataViewElement64(LStoreDataViewElement64* lir) {
+@@ -19578,7 +19594,7 @@ void CodeGenerator::visitStoreDataViewElement64(LStoreDataViewElement64* lir) {
    // Directly store if no byte swap is needed and the platform supports
    // unaligned accesses for the access.  (Such support is assumed for integer
    // types.)
@@ -268,7 +280,7 @@ index 3a6cf61..a004fbe 100644
      dest.match(
          [&](const auto& dest) { StoreToTypedBigIntArray(masm, value, dest); });
      return;
-@@ -19600,14 +19610,16 @@ void CodeGenerator::visitStoreDataViewElement64(LStoreDataViewElement64* lir) {
+@@ -19600,14 +19616,16 @@ void CodeGenerator::visitStoreDataViewElement64(LStoreDataViewElement64* lir) {
      }
    }
  
@@ -1403,10 +1415,10 @@ index 0000000..a9904ef
 +#endif /* jit_c33_Architecture_c33_h */
 diff --git a/js/src/jit/c33/Assembler-c33.cpp b/js/src/jit/c33/Assembler-c33.cpp
 new file mode 100644
-index 0000000..21d6fb0
+index 0000000..9e65166
 --- /dev/null
 +++ b/js/src/jit/c33/Assembler-c33.cpp
-@@ -0,0 +1,434 @@
+@@ -0,0 +1,470 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -1560,23 +1572,38 @@ index 0000000..21d6fb0
 +  MOZ_CRASH("Unexpected condition");
 +}
 +
-+// The branches in the buffer have at most one prefix. The displacement in
-+// halfwords from the branch then has 21 bits. In a branch to an unbound
-+// label, the same bits hold the halfword offset of the previous use of the
-+// label.
-+static constexpr uint32_t DispBits = 21;
-+static constexpr uint32_t DispMask = (1 << DispBits) - 1;
-+static constexpr uint32_t EndOfChain = DispMask;
++// A branch in the buffer has zero, one or two prefixes, and a forward branch
++// has at least one. With one prefix, the displacement in halfwords from the
++// branch has 21 bits. With two, it has 31. In a branch to an unbound label, the
++// same bits hold the halfword offset of the previous use of the label.
++static constexpr uint32_t ShortDispBits = 21;
++static constexpr uint32_t ShortDispMask = (1 << ShortDispBits) - 1;
++static constexpr uint32_t LongDispMask = 0x7fffffff;
 +
-+static bool FitsDisp(int32_t disp) {
-+  return disp >= -(1 << (DispBits - 1)) && disp < (1 << (DispBits - 1));
++static bool FitsShortDisp(int32_t disp) {
++  return disp >= -(1 << (ShortDispBits - 1)) &&
++         disp < (1 << (ShortDispBits - 1));
 +}
 +
-+static uint32_t GetDispField(const uint16_t* insn) {
-+  return ((insn[0] & 0x1fff) << 8) | (insn[1] & 0xff);
++static bool HasTwoPrefixes(const uint16_t* insn) { return insn[1] >> 13 == 6; }
++
++// The previous use in a chain, or LongDispMask at the end of the chain.
++static uint32_t GetPreviousUse(const uint16_t* insn) {
++  if (HasTwoPrefixes(insn)) {
++    return ((insn[0] & 0x1ff8) << 18) | ((insn[1] & 0x1fff) << 8) |
++           (insn[2] & 0xff);
++  }
++  uint32_t field = ((insn[0] & 0x1fff) << 8) | (insn[1] & 0xff);
++  return field == ShortDispMask ? LongDispMask : field;
 +}
 +
-+static void SetDispField(uint16_t* insn, uint32_t value) {
++static void SetLongDisp(uint16_t* insn, uint32_t value) {
++  insn[0] = EncodeExt((value >> 21) << 3);
++  insn[1] = EncodeExt(value >> 8);
++  insn[2] = (insn[2] & 0xff00) | (value & 0xff);
++}
++
++static void SetShortDisp(uint16_t* insn, uint32_t value) {
 +  insn[0] = EncodeExt(value >> 8);
 +  insn[1] = (insn[1] & 0xff00) | (value & 0xff);
 +}
@@ -1585,19 +1612,11 @@ index 0000000..21d6fb0
 +  CodeOffset offset(currentOffset());
 +  uint32_t field;
 +  if (label->bound()) {
-+    int32_t disp = (label->offset() - int32_t(offset.offset() + 2)) / 2;
-+    if (!FitsDisp(disp)) {
-+      setOOM();
-+      return offset;
-+    }
-+    field = uint32_t(disp) & DispMask;
++    field = (label->offset() - int32_t(offset.offset() + 4)) / 2;
 +  } else {
-+    if (offset.offset() / 2 >= EndOfChain) {
-+      setOOM();
-+      return offset;
-+    }
-+    field = label->used() ? label->offset() / 2 : EndOfChain;
++    field = label->used() ? label->offset() / 2 : LongDispMask;
 +  }
++  emit(EncodeExt((field >> 21) << 3));
 +  emit(EncodeExt(field >> 8));
 +  emit(EncodeBranch(op, field));
 +  if (!label->bound() && !oom()) {
@@ -1607,14 +1626,31 @@ index 0000000..21d6fb0
 +}
 +
 +void Assembler::branchTo(OpBranch op, Label* label) {
++  int32_t offset = currentOffset();
++  uint32_t field;
 +  if (label->bound()) {
-+    int32_t disp = (label->offset() - int32_t(currentOffset())) / 2;
++    int32_t disp = (label->offset() - offset) / 2;
 +    if (disp >= -128) {
 +      emit(EncodeBranch(op, disp));
 +      return;
 +    }
++    if (!FitsShortDisp(disp - 1)) {
++      branchToPatchable(op, label);
++      return;
++    }
++    field = disp - 1;
++  } else {
++    if (longBranches_ || offset / 2 >= int32_t(ShortDispMask)) {
++      branchToPatchable(op, label);
++      return;
++    }
++    field = label->used() ? label->offset() / 2 : ShortDispMask;
 +  }
-+  branchToPatchable(op, label);
++  emit(EncodeExt(field >> 8));
++  emit(EncodeBranch(op, field));
++  if (!label->bound() && !oom()) {
++    label->use(offset);
++  }
 +}
 +
 +CodeOffset Assembler::branchFar(OpBranch op, void* target,
@@ -1634,15 +1670,19 @@ index 0000000..21d6fb0
 +  int32_t target = currentOffset();
 +  if (label->used() && !oom()) {
 +    uint32_t use = label->offset() / 2;
-+    while (use != EndOfChain) {
++    while (use != LongDispMask) {
 +      uint16_t* insn = &code_[use];
-+      uint32_t previous = GetDispField(insn);
-+      int32_t disp = target / 2 - int32_t(use + 1);
-+      if (!FitsDisp(disp)) {
-+        setOOM();
-+        break;
++      uint32_t previous = GetPreviousUse(insn);
++      if (HasTwoPrefixes(insn)) {
++        SetLongDisp(insn, target / 2 - int32_t(use + 2));
++      } else {
++        int32_t disp = target / 2 - int32_t(use + 1);
++        if (!FitsShortDisp(disp)) {
++          setOOM();
++          break;
++        }
++        SetShortDisp(insn, disp);
 +      }
-+      SetDispField(insn, uint32_t(disp) & DispMask);
 +      use = previous;
 +    }
 +  }
@@ -1657,11 +1697,19 @@ index 0000000..21d6fb0
 +    // Append the chain of the target to the chain of the label.
 +    uint32_t use = label->offset() / 2;
 +    uint32_t last = use;
-+    while (GetDispField(&code_[last]) != EndOfChain) {
-+      last = GetDispField(&code_[last]);
++    while (GetPreviousUse(&code_[last]) != LongDispMask) {
++      last = GetPreviousUse(&code_[last]);
 +    }
 +    if (target->used()) {
-+      SetDispField(&code_[last], target->offset() / 2);
++      uint32_t previous = target->offset() / 2;
++      if (HasTwoPrefixes(&code_[last])) {
++        SetLongDisp(&code_[last], previous);
++      } else if (previous < ShortDispMask) {
++        SetShortDisp(&code_[last], previous);
++      } else {
++        setOOM();
++        return;
++      }
 +    }
 +    target->use(use * 2);
 +  }
@@ -1802,11 +1850,11 @@ index 0000000..21d6fb0
 +}
 +
 +void Assembler::ToggleToJmp(CodeLocationLabel inst) {
-+  SetOpcodeByte(inst.raw() + 2, B_Jump);
++  SetOpcodeByte(inst.raw() + 4, B_Jump);
 +}
 +
 +void Assembler::ToggleToCmp(CodeLocationLabel inst) {
-+  SetOpcodeByte(inst.raw() + 2, DisabledBranchByte);
++  SetOpcodeByte(inst.raw() + 4, DisabledBranchByte);
 +}
 +
 +void Assembler::ToggleCall(CodeLocationLabel inst, bool enabled) {
@@ -1843,10 +1891,10 @@ index 0000000..21d6fb0
 +}
 diff --git a/js/src/jit/c33/Assembler-c33.h b/js/src/jit/c33/Assembler-c33.h
 new file mode 100644
-index 0000000..6484377
+index 0000000..876a6af
 --- /dev/null
 +++ b/js/src/jit/c33/Assembler-c33.h
-@@ -0,0 +1,508 @@
+@@ -0,0 +1,510 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -2091,6 +2139,7 @@ index 0000000..6484377
 +
 + protected:
 +  Vector<uint16_t, 256, SystemAllocPolicy> code_;
++  bool longBranches_ = false;
 +
 +  struct RelativePatch {
 +    uint32_t offset;
@@ -2177,7 +2226,7 @@ index 0000000..6484377
 +
 +  // A branch or a call to a label.
 +  void branchTo(c33::OpBranch op, Label* label);
-+  // The same with one prefix for any distance.
++  // The same with two prefixes for any distance.
 +  CodeOffset branchToPatchable(c33::OpBranch op, Label* label);
 +  // A jump or a call to an address outside of the buffer.
 +  static constexpr uint32_t FarBranchSize = 6;
@@ -2224,7 +2273,8 @@ index 0000000..6484377
 +  }
 +  bool appendRawCode(const uint8_t* code, size_t numBytes);
 +  bool swapBuffer(wasm::Bytes& bytes);
-+  void setUnlimitedBuffer() {}
++  // For code that can exceed the range of a branch with one prefix, 2 MB.
++  void setUnlimitedBuffer() { longBranches_ = true; }
 +
 +  void finish();
 +  void flushBuffer() {}
@@ -2282,7 +2332,7 @@ index 0000000..6484377
 +  static void PatchWrite_NearCall(CodeLocationLabel start,
 +                                  CodeLocationLabel target);
 +
-+  // A toggled jump is a prefix and `jp`, a toggled call two prefixes and
++  // A toggled jump is two prefixes and `jp`, a toggled call two prefixes and
 +  // `call`. When disabled, the last instruction is `cmp`.
 +  static void ToggleToJmp(CodeLocationLabel inst);
 +  static void ToggleToCmp(CodeLocationLabel inst);

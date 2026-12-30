@@ -6,8 +6,8 @@ extended core (`c33mmu-unknown-linux-musl`, `kv260/MMU.md`).
     fetch.sh           the Firefox source, checked against its SHA-256, into
                        work/src with patches/ applied
     build.sh VARIANT   the shell, in work/obj-VARIANT/dist/bin/js
-    test.sh            Mozilla's jit-test and jstests, and tests/smoke.js,
-                       under qemu-c33 in the wr-linux VM
+    test.sh            Mozilla's jit-test and jstests, tests/smoke.js and
+                       tests/long.js under qemu-c33 in the wr-linux VM
     guest.sh           commands with the shell on the MMU kernel in
                        wremu-kv260
     regen-patches.sh   patches/ from the changes in work/src
@@ -72,8 +72,13 @@ The core traps on a misaligned access. `Assembler::SupportsUnalignedAccesses()`
 is false, and the macro assembler asserts that a displacement is a multiple
 of the size of the access.
 
-A branch reaches 2 MB, so the baseline compiler takes scripts of up to 50,000
-bytes of bytecode. Longer ones run in the baseline interpreter.
+A branch with one prefix reaches 2 MB in either direction, and a branch with
+two prefixes reaches any address. The displacement of a forward branch is
+unknown when it is emitted. It has one prefix, or two in a function with
+more than 16,000 bytes of bytecode or 8,000 instructions of Ion and in a
+regular expression with more than 2,000 characters (`setUnlimitedBuffer()`).
+Two prefixes in every forward branch cost 3 to 5% in `tests/bench.js`.
+`./test.sh VARIANT long` runs functions with up to 5 MB of machine code.
 
 In Ion, a division or remainder by a constant that is not a power of two is a
 multiplication by the reciprocal. `DataView` accesses of two bytes and
