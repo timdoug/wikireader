@@ -1,81 +1,11 @@
-# Two or four C33 CPUs on the KV260
+# Four C33 CPUs on the KV260
 
-One Linux kernel schedules native C33 programs across the CPUs in the
-FPGA. Each CPU executes its own instruction stream, with its own
-registers, branch predictor, MMU, TLB and private caches. CPU0 boots the
-kernel and takes device interrupts. The ARM still runs the existing
-virtio backends and display service. The ARM CPUs don't appear as Linux
-CPUs in the C33 guest.
+One Linux kernel schedules C33 programs across the four CPUs in the FPGA.
+Each CPU has a separate instruction stream, register file, branch predictor,
+MMU, TLB and pair of private caches. CPU0 boots the kernel and takes device
+interrupts. The ARM runs the virtio backends and the display service.
 
-`LINUX_CORES=1` keeps the original processor and cache configuration.
-`LINUX_CORES=2` and `LINUX_CORES=4` select the cluster. One SMP kernel
-boots all three configurations. It uses `ll.d` and `sc.d`, which the
-FPGA images built from `edd9c6b7` or later have. A uniprocessor kernel
-leaves the extra CPUs in reset.
-
-## The 160 MHz build
-
-The four-core FPGA image passes timing at 160 MHz.
-
-The local release is `linux/artifacts/kv260-mmu/quad-160.tar.gz`.
-Git tracks the source and build instructions. The archive includes
-the bitstream built from `3d02d354`, the SMP kernel from `5173b7ac`,
-the guest device tree, a 128 MiB desktop disk based on FR8 with updated
-BusyBox, musl and Pixman, the ARM overlay, test programs and Vivado
-reports.
-
-### Completed checks
-
-The RTL checks ran in Verilator at 160 MHz with 256 MiB guests. The
-log names below are relative to `quad-160/checks/` in the archive.
-
-| Test environment | What passed | Logs |
-| --- | --- | --- |
-| 160 MHz quad RTL | Linux brought CPUs 0–3 online. `smptest 4` passed twice with 2,036 protected increments, 16 remaps, futex and TLS checks. All 81 MMU checks passed. The guest powered off with zero AXI errors. | `tests160.log` |
-| Shell benchmark on the quad RTL | Boots with one, two and four CPUs online each produced the expected byte count, sorted line count, Dillo version and four completed decompressions. | `shell160-*.log` |
-| Cache and AXI tests | `test-l2`, `test-smp`, `test-ram` and `test-window` passed, and so did four million randomized clocks of `test-smp-stress`. The two-core build passed `test-smp` and `test-window`. | |
-| Functional emulator, four CPUs | The musl and MMU suite passed. The stock desktop started Xorg, Fluxbox, xterm and xclock, `smptest 4` and `mmutest` passed there, and `dmesg` stayed free of warnings. | `musl4.log`, `ready4.log` |
-| Functional emulator, four CPUs, kernel at `570c7626` | All nine desktop workloads at 1080p and three byte-checked network round trips passed. | `xall4.log`, `smpnet4b.log` |
-
-The RTL Linux tests used a temporary console-only inittab. The
-functional emulator verified the Fluxbox gradient, all four Gears
-color and depth hashes, and Dillo's viewport after dragging. Its
-60 MHz time base doesn't predict desktop latency on the FPGA.
-
-### First board run
-
-The bundle assumes the existing [3 GiB RAM driver setup](README.md#giving-the-c33-linux-desktop-3-gib)
-and 1080p-capable [desktop service](README.md#start-at-power-on).
-Verify the archive before unpacking it. On the development Mac, run
-these commands from the repository root.
-
-```sh
-cd linux/artifacts/kv260-mmu
-shasum -a 256 -c quad-160.tar.gz.sha256
-work=$(mktemp -d)
-tar -xzf quad-160.tar.gz -C "$work"
-cd "$work/quad-160"
-shasum -a 256 --quiet -c SHA256SUMS
-```
-
-The ARM installation commands in `README.txt` replace the guest disk
-and reload the FPGA. Stopping and starting the service alone can reuse
-the old fabric. In the C33 guest, check for `0-3` online, four processors
-at 160 MHz, and a 60 MHz peripheral timer. Then run the bundled tests.
-
-```sh
-cat /sys/devices/system/cpu/online
-cat /proc/cpuinfo
-/opt/c33/fdpic-smp /opt/c33/smptest 4
-/opt/c33/mmutest
-cat /proc/interrupts
-```
-
-Look for the secondary timer counts under `LOC` and interprocessor
-interrupts under `RES` and `CAL`. The remaining desktop comparison is
-[Dillo page loading and window dragging at 1080p](PERFORMANCE.md#1080p-desktop-baselines).
-
-## What four CPUs buy us
+## Scaling
 
 At 160 MHz, four simultaneous BusyBox decompressions finished **3.32×
 as fast** with four CPUs online as with one. Each job decompressed the
@@ -112,54 +42,33 @@ jobs. In the slowest, one CPU retired 8.01 million words and another
 1.25 million. The 250 Hz tick adds 0.8% to the sequential mix. A
 1000 Hz tick adds 5%.
 
-The separate [165 MHz single-core design](PERFORMANCE.md#combined-four-way-cache-allocator-and-branch-pairing)
-took 102.54 ms for the four jobs and 201.28 ms for the sequential mix
-with the same userspace, so the quad matches it on the sequential mix.
-These timings are individual samples. See
-[Measuring throughput](#measuring-throughput) to reproduce them.
+See [Measuring throughput](#measuring-throughput) to reproduce these
+measurements.
 
 ## Build and run
 
-Use the MMU toolchains and root filesystem from
-[the extended core](README.md#the-extended-core). The extra configuration
-fragment enables SMP and a 250 Hz tick. The single-core build doesn't
-need it.
-
-In the build VM, from the repository root, use a separate output tree.
+[The README](README.md#build-and-test) builds the kernel and `mmutest`. The
+test programs of the four CPUs are built in the VM.
 
 ```sh
-out=$PWD/linux/artifacts/kv260-smp
-C33_TOOLCHAIN_WORK="$HOME/wr-linux/toolchain-mmu" \
-WR_ARTIFACTS="$out" WR_LINUX_BUILD="$HOME/wr-linux/linux-build-smp" \
-WR_LINUX_CONFIG_FRAGMENT="$PWD/linux/kv260.config $PWD/linux/kv260-mmu.config $PWD/linux/kv260-smp.config" \
-    ./linux/build.sh
-
+out=$PWD/linux/artifacts/kv260-mmu
 export PATH="$HOME/wr-linux/toolchain-mmu/install/bin:$PATH"
 c33mmu-linux-musl-gcc -O2 -Wall -Wextra -static -pthread -o "$out/smptest" kv260/tools/smptest.c -latomic
-c33mmu-linux-musl-gcc -O2 -Wall -Wextra -pthread -o "$out/mmutest" kv260/tools/mmutest.c
 "$HOME/wr-linux/toolchain/install/bin/c33-linux-musl-gcc" -O2 -static -pthread \
     -o "$out/fdpic-smp" kv260/tools/fdpic-smp.c
 ```
 
-For a debug build, append `$PWD/linux/kv260-smp-debug.config` to
-`WR_LINUX_CONFIG_FRAGMENT` in a separate build directory. It enables
-spinlock, mutex, per-CPU, high memory and atomic alignment checks.
-Inspect `dmesg` after the tests. `atomic64_t` is aligned to eight bytes
-for `ll.d` and `sc.d`, and the atomic checks report an `atomic64_t` at
-any other address.
-
 On the host, set `DISK` to an MMU desktop image. The runner makes a
-temporary copy and installs the tests there. Use `--cpus` only with
-the functional emulator. It interleaves processors and models timers,
-interrupts, reservations and shared memory. It doesn't model contention
-in the FPGA memory system.
+temporary copy and installs the tests there. The functional emulator
+interleaves the processors and models timers, interrupts, reservations and
+shared memory. It doesn't model contention in the FPGA memory system.
 
 ```sh
-out=$PWD/linux/artifacts/kv260-smp
+out=$PWD/linux/artifacts/kv260-mmu
 make -C emulator wremu-kv260
 printf '%s\n' '::sysinit:/etc/init.d/rcS' 'ttyEP0::respawn:-/bin/sh' > "$out/inittab"
 python3 kv260/tools/guest-run.py --kernel "$out/vmlinux" --dtb "$out/kv260.dtb" \
-    --disk "$DISK" --ram 256 --cpus 4 --core-time --fast-poweroff \
+    --disk "$DISK" --ram 256 --core-time --fast-poweroff \
     --install "$out/inittab:/etc/inittab" \
     --install "$out/smptest:/smptest" --install "$out/mmutest:/mmutest" \
     --install "$out/fdpic-smp:/fdpic-smp" \
@@ -169,39 +78,34 @@ python3 kv260/tools/guest-run.py --kernel "$out/vmlinux" --dtb "$out/kv260.dtb" 
 
 To include the [musl regression programs](README.md#the-elf-system), build
 them in the VM with the MMU toolchain. Then use `mmu-test.py` on the
-host. With `--cpus`, the runner checks Linux's online CPU list before
-running the suite. A kernel that boots only CPU0 fails a four-CPU test.
-For a machine with a fixed number of cores, such as Verilator or
-`c33-linuxd` on the ARM, use `--expect-cpus 4` in place of `--cpus 4`.
-This checks the online list without passing a processor count to the
-loader. When testing `maxcpus` in the emulator, use both options to
-set different hardware and online counts.
+host. The runner checks that Linux has four CPUs online before it runs the
+suite.
 
 ```sh
 # In the VM, with out set as above.
 C33_LINUX_TARGET=c33mmu-linux-musl C33_TOOLCHAIN_WORK="$HOME/wr-linux/toolchain-mmu" \
-WR_MUSL_BUILD="$HOME/wr-linux/musl-build-smp" WR_ARTIFACTS="$out/musl-tests" \
+WR_MUSL_BUILD="$HOME/wr-linux/musl-build-mmu" WR_ARTIFACTS="$out/musl-tests" \
     ./linux/musl/tests.sh
 
 # On the host.
 python3 kv260/tools/mmu-test.py --disk "$DISK" --kernel "$out/vmlinux" \
     --dtb "$out/kv260.dtb" --mmutest "$out/mmutest" --musl-tests "$out/musl-tests" \
-    --cpus 4 --ram 3072 --core-time --no-compilers --fast-poweroff
+    --ram 3072 --core-time --no-compilers --fast-poweroff
 
-# On the ARM with the quad bitstream loaded and the desktop service stopped.
+# On the ARM with the bitstream loaded and the desktop service stopped.
 sudo python3 kv260/tools/mmu-test.py --disk "$DISK" --kernel "$out/vmlinux" \
     --dtb "$out/kv260.dtb" --mmutest "$out/mmutest" --musl-tests "$out/musl-tests" \
-    --emulator /usr/local/bin/c33-linuxd --expect-cpus 4 --no-compilers
+    --emulator /usr/local/bin/c33-linuxd --no-compilers
 ```
 
-Verilator takes the CPU count at build time. `test-smp` runs the cache
+`test-smp` runs the cache
 and arbitration tests, then boots a bare-metal C33 program. Every CPU
 increments the same word 512 times with `ll.w` and `sc.w`, then a pair
 of words with `ll.d` and `sc.d`, where both words must always be equal.
 The program also checks timer wakeup, local and remote interference with reservations,
 and concurrent sends to CPU0. Finally all CPUs reserve the completion
-length of a virtio RNG request. Each must observe the ARM window's write
-to the used ring and fail its subsequent conditional store. Only CPU0
+length of a virtio RNG request. Each must observe the write of the ARM
+window to the used ring, and the next conditional store must fail. Only CPU0
 can power off the machine.
 
 For a cache check without a toolchain or guest image, run
@@ -213,7 +117,7 @@ progress under stalls. The normal `test-smp` includes a shorter 20,000
 clock run in Icarus.
 
 ```sh
-make -C kv260 test-smp test-ram test-window LINUX_CORES=4 \
+make -C kv260 test-smp test-ram test-window \
     LINUX_DTB="$out/kv260.dtb" LINUX_KERNEL="$out/vmlinux"
 
 LINUX_TEST_PROFILE="$out/quad.tsv" python3 kv260/tools/guest-run.py \
@@ -227,8 +131,7 @@ LINUX_TEST_PROFILE="$out/quad.tsv" python3 kv260/tools/guest-run.py \
 ```
 
 The temporary inittab leaves X11 and the network services off for these
-tests. For two CPUs, change the count in the build or emulator and pass
-`/smptest 2` or `/fdpic-smp /smptest 2`. For a quicker RTL run,
+tests. For a quicker RTL run,
 `--ram 256` reduces page initialization at boot.
 The test pins one thread to each online CPU. CPU0 mixes kernel
 `FUTEX_WAKE_OP` increments with userspace atomic increments to the same
@@ -243,73 +146,32 @@ stale translation on a remote CPU fails the test.
 With the project's Vivado VM running, build from the repository root.
 
 ```sh
-VIVADO_CPUS=4 make -C kv260 fpga-linux LINUX_CORES=4
+VIVADO_CPUS=4 make -C kv260 fpga-linux
 ```
 
-This selects 160 MHz and a temporary 0.20 ns setup margin during
-post-route optimization. Vivado writes the bitstream, timing, routing
-and utilization reports under `/tmp/kv260-vivado/c33-linux-smp4`.
-Use a distinct `FPGA_LINUX_OUT` when experimenting with clocks. A
-single-core build still uses `/tmp/kv260-vivado/c33-linux`.
+Vivado writes the bitstream and the timing, routing and utilization
+reports under `/tmp/kv260-vivado/c33-linux` (`FPGA_OUT`). A temporary
+0.20 ns setup margin applies during post-route optimization
+(`POST_ROUTE_GUARD_NS`).
 
-At 160 MHz the quad uses an MMCM feedback multiplier of 16 and an
-output divider of 10. This keeps the core at exactly 8/5 of the
-nominal 100 MHz input. Any quad clock from 80 to 160 MHz that is a
-multiple of 1.25 MHz gets an exact ratio the same way. The Linux loader
-and the one-shot timers use the nominal clock. The peripheral timer of
-CPU0 still runs at 60 MHz.
-
-### Where the LUTs went
-
-Vivado 2026.2 routed all 90,739 nets of the **160 MHz quad** with
-zero routing errors. Setup passed with 0.045 ns and hold with 0.011 ns
-across 101,576 endpoints.
-The fan output still connects the ARM timer to A12.
-
-| Part of the 160 MHz machine | LUTs | 36 Kb block RAM tiles | UltraRAMs |
-| --- | ---: | ---: | ---: |
-| Four CPU cores with MMUs | 38,514 | 44 | 0 |
-| Private caches, store queue, arbitration and coherence | 10,365 | 32 | 32 |
-| L2 | 2,576 | 15.5 | 32 |
-| Boot RAM, interrupt and timer registers, AXI and other logic | 3,127 | 8.5 | 0 |
-| **Total** | **54,582** | **100** | **64** |
-| Available | 117,120 | 144 | 64 |
-
-The whole design uses 23,008 flip-flops and 120 DSPs. The lines of
-the private caches use 32 UltraRAMs and the 1 MiB L2 the other 32. The
-block RAM of the cluster holds the cache tags. Each core with an MMU
-costs 9,423–9,770 LUTs before the private caches. The original
-single-core LUT figure included the whole machine. Sharing the memory
-controller, L2 and devices leaves 62,538 LUTs and 44 block RAM tiles
-free.
-
-The timing reports use nominal constraints after the extra optimization
-margin is removed. To try another clock, set `LINUX_CLOCK_HZ` and
-`POST_ROUTE_GUARD_NS`.
-
-| Clock (Hz) | Guard (ns) | Setup slack (ns) | Hold slack (ns) | LUTs | RAM tiles |
-| ---: | ---: | ---: | ---: | ---: | ---: |
-| 160000000 | 0.20 | +0.045 | +0.011 | 54,582 | 100 |
-
-The two-core build of the current RTL passes at 120 MHz with +0.456 ns
-setup slack, +0.011 ns hold slack and 30,953 LUTs.
+At 160 MHz the MMCM has a feedback multiplier of 16 and an output divider
+of 10. This keeps the cores at exactly 8/5 of the nominal 100 MHz input.
+Any clock from 80 to 160 MHz that is a multiple of 1.25 MHz (`CLOCK_HZ`)
+gets an exact ratio the same way. The Linux loader and the one-shot timers
+use the nominal clock. The peripheral timer of CPU0 runs at 60 MHz.
 
 ## Memory and ordering
 
 Each CPU can fetch and load on the same clock independently of the others.
 The private caches are direct mapped, physically indexed and physically
-tagged, with 16-byte lines. On the quad, `SMP_I_BITS=13` and
-`SMP_D_BITS=13` select 8,192 instruction lines and 8,192 data lines
+tagged, with 16-byte lines: 8,192 instruction lines and 8,192 data lines
 (128 KiB each) per CPU, with the lines in UltraRAM and the tags in block
 RAM. A bridge with a 16-entry request queue connects the cluster and the
-ARM window straight to the L2, which is 1 MiB on the quad
-(`L2_SET_BITS=12`), and DDR. The L2 takes one request a clock while
+ARM window to the 1 MiB L2 and DDR. The L2 takes one request a clock while
 lookups hit. A store is complete for the port once it is in the queue,
 and a read of the cluster for an empty queue reaches the L2 in the clock
 of the request, so the line of a hit is back in the next clock. A window
-burst stores one beat a clock and reads one beat in two clocks. The
-single-core machine keeps the 8 KiB
-first-level cache in front of a 2 MiB L2. All CPUs see **one** guest RAM
+burst stores one beat a clock and reads one beat in two clocks. All CPUs see **one** guest RAM
 allocation, up to 3 GiB.
 
 * One CPU store a clock enters a 16-entry store queue. The grant is
@@ -349,18 +211,17 @@ allocation, up to 3 GiB.
   of a burst, up to four held CPU stores are admitted before the queue
   drains for the next beat.
 * A write from another CPU or the ARM window breaks a reservation on the
-  same physical line. A CPU's own ordinary stores keep its reservation.
+  same physical line. Ordinary stores of the CPU that holds the reservation keep it.
   An exception, `reti`, `sc.w` or `sc.d` clears it. See the
   [ISA](MMU.md#81-llw-and-scw).
 * `sc.d` enters the store queue as one store of eight bytes. `ll.d` reads
   the two words in turn under one reservation. A store to the line from
   another CPU between the two reads clears the reservation, and both words
   are read again.
-* The cluster disables reuse of a saved source line across separate copy
-  instructions. A different CPU could have modified it. A single copy
-  instruction still uses the wide data path when possible. For example,
-  `copyu.w` snapshots two input lines per CPU and writes one output line
-  even when the destination overlaps the source.
+* A copy instruction reads the source lines again each time, because a
+  different CPU could have modified them. `copyu.w` snapshots two input
+  lines and writes one output line even when the destination overlaps the
+  source.
 * The on-chip RAM and boot ROM have a separate instruction port, granted
   round robin. The address is registered, and the word is held in a
   register of the requesting CPU until the fetch is repeated. External
@@ -418,12 +279,11 @@ detailed stall and PC samples describe CPU0. The TSV also records retired
 instruction words for each additional CPU. L2 traffic is shared.
 
 To separate the effect of scheduling more CPUs from changes in the
-hardware, use the same four-core Verilator executable for every run.
-Start with the project DTB and change only the kernel's `maxcpus` limit
+hardware, start with the project DTB and change only the `maxcpus` limit of the kernel
 in temporary copies. The ordinary DTB brings all four online.
 
 ```sh
-make -C kv260 linux-test LINUX_CORES=4
+make -C kv260 linux-test
 git show 6a0e8271:kv260/README.md > "$out/commands.txt"
 for n in 1 2 4; do
     dtb="$out/limit-$n.dtb"

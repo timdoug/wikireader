@@ -1,15 +1,12 @@
 # C33 MMU extension
 
 Draft specification for a memory management unit, a user/supervisor
-privilege split and load-linked/store-conditional atomics on the KV260 C33
-core. The core has two personalities, selected at reset. PE mode is the
-C33 PE exactly, for Grifo, Grifo applications, NuttX and the no-MMU Linux
-port. Extended mode adds the features below for an MMU kernel. The
-original WikiReader keeps the plain PE.
+privilege split, load-linked/store-conditional atomics and the added
+instructions of the C33ext core on the KV260. A PE is the core of the
+WikiReader, the Tang Primer 20K and the OneChipBook-12.
 
-**Compatibility promise.** PE mode runs original WikiReader images
-unchanged. Extended-mode Linux runs the documented legacy FDPIC binary set
-(section 11.2); existing Go binaries require PE mode or a rebuild.
+**Legacy binaries.** Linux on the extended core runs the documented FDPIC
+binary set of the WikiReader (section 11.2).
 
 References: C33 PE Core Manual (`s1c33.pdf`) sections 2, 5.14 and 6.3,
 and the S1C33E07 manual (`id001580.pdf`) for reserved special registers;
@@ -21,7 +18,6 @@ and the S1C33E07 manual (`id001580.pdf`) for reserved special registers;
 
 | Feature | Mechanism |
 | --- | --- |
-| Personality | PE or extended, selected at reset by the board |
 | Privilege | PSR.U bit; user mode traps privileged instructions |
 | Stacks | Banked SP: user SP and supervisor SP, switched on exception entry and `reti` |
 | Translation | 32-bit virtual to 32-bit physical, 4 KiB pages and 4 MiB megapages, RISC-V Sv32 page table format, hardware walker |
@@ -29,21 +25,17 @@ and the S1C33E07 manual (`id001580.pdf`) for reserved special registers;
 | TLB maintenance | `tlbi.va`, `tlbi.asid`, `tlbi.all` |
 | Ordering | `fence` |
 | Atomics | `ll.w`, `sc.w`, `ll.d`, `sc.d` |
-| Vectors (proposed) | Sixteen 128-bit registers, integer and binary32 lanes, enabled by PSR.VE |
+| Vectors | Sixteen 128-bit registers, integer and binary32 lanes, enabled by PSR.VE |
 | Thread pointer | `%tp`, user-accessible special register |
 | Faults | Precise and restartable, vector 4 (page fault) and vector 5 (privilege violation) |
 | Legacy binaries | Kernel emulation of the compilers' interrupt-masking atomics, and a mapped TLS slot page |
 
-## 2. Personalities
+## 2. The PE and the extended core
 
-The personality is an input to the core, sampled at reset. On the KV260
-the ARM loader sets it in a fabric control register before releasing the
-C33 from reset.
+### 2.1 The PE
 
-### 2.1 PE mode
-
-The core is a C33 PE. Decode, special registers, PSR, exception frames and
-vectors match the PE manual and the WikiReader machine in wremu:
+Decode, special registers, PSR, exception frames and vectors match the PE
+manual and the WikiReader machine in wremu:
 
 - Every encoding from this document raises the undefined instruction
   exception (vector 3).
@@ -53,19 +45,15 @@ vectors match the PE manual and the WikiReader machine in wremu:
   `reti` and every other PSR write.
 - Vectors 4 and 5 are never raised.
 
-The unchanged WikiReader image, Grifo and no-MMU Linux run in PE mode.
+The WikiReader image, Grifo and no-MMU Linux run on a PE.
 
-### 2.2 Extended mode
+### 2.2 The extended core
 
-Everything in sections 3-9 applies. The reset state is supervisor mode
-(PSR = 0), translation off (MMUCR = 0) and both stack pointers undefined
-until written. Extended mode is for software written for it; programs
-that write unimplemented PE special registers or put arbitrary values in
-reserved PSR bits behave differently there.
-
-The extended personality is a property of the machine. Every extended
-core has every instruction in this document, apart from the proposal in
-section 8.12.
+Everything in sections 3-9 applies, on every extended core. The reset state
+is supervisor mode (PSR = 0), translation off (MMUCR = 0) and both stack
+pointers undefined until written. The extended core is for software written
+for it; programs that write unimplemented PE special registers or put
+arbitrary values in reserved PSR bits behave differently there.
 
 ### 2.3 Encoding and register choices
 
@@ -162,7 +150,7 @@ If the restored PSR has U = 1, `%sp` is USP from the next instruction on.
 A return to user mode is: build the frame on the kernel stack, write
 `%usp`, `reti`. The current Linux exit path builds a three-word shim below
 the user stack and runs `reti` on it (`c33_restore`); the shim and the
-`.Lbad_stack` check are not used in extended mode.
+`.Lbad_stack` check are not used on the extended core.
 
 ### 4.3 Vectors
 
@@ -179,7 +167,7 @@ All other vectors keep their PE meaning.
 `brk`, the debug exception, `retd` and the save area at DBBR keep the PE
 behaviour: PC and R0 are saved at DBBR + 8 and DBBR + 12, the handler
 address is read from DBBR, and other exceptions stay pending until `retd`.
-The extensions in extended mode are:
+The extensions of the extended core are:
 
 - While the core is in debug mode, translation is suspended: every access
   is physical, whatever MMUCR.E holds.
@@ -409,7 +397,7 @@ table entries don't carry cache attributes.
 ## 6. Special registers
 
 Accessed with the existing `ld.w %rd,%sreg` (`0xA400 | sreg << 4 | rd`)
-and `ld.w %sreg,%rs` (`0xA000 | rs << 4 | sreg`) forms. In PE mode all of
+and `ld.w %sreg,%rs` (`0xA000 | rs << 4 | sreg`) forms. On a PE all of
 these are unimplemented (section 2.1).
 
 | Number | Name | Reset | Access | Contents |
@@ -496,7 +484,7 @@ either instruction can appear as two word accesses, the low word first.
 
 ### 8.2 Halfwords and words at any address
 
-In extended mode `ld.h`, `ld.uh` and `ld.w` load and store at any byte
+On the extended core `ld.h`, `ld.uh` and `ld.w` load and store at any byte
 address in RAM. The register, displacement, `%sp` and postincrement forms
 are all included. With an `ext` prefix, the displacement of the `%sp` form
 is in bytes and can have any value.
@@ -514,7 +502,7 @@ parameter of the core, and `NO_RAM_BANKS` in wremu-kv260 is the complement.
 
 Vector 6 is still raised before the translation for a misaligned `ll.w`,
 `sc.w`, `ll.d`, `sc.d`, `fill.w` or `copy.w` and for the
-destination of `copyu.w`. In PE mode every misaligned halfword or word
+destination of `copyu.w`. On a PE every misaligned halfword or word
 raises vector 6.
 
 ### 8.3 Repeated word store
@@ -769,11 +757,9 @@ The other instructions preserve PSR. All of them preserve AHR, ALR and
 the load-linked reservation, work in both privilege modes and can occupy
 a delay slot. A prefix makes them undefined.
 
-### 8.12 Vectors (proposed)
+### 8.12 Vectors
 
-This section is a proposal. Sections 8.1–8.11 describe every extended
-core, and this one joins them when the RTL and the kernel have it.
-`wremu` runs the instructions, and clang emits them with
+Clang emits the instructions with
 `-Xclang -target-feature -Xclang +vector`.
 
 The instructions cover the inner loops of software renderers such as
@@ -791,7 +777,7 @@ PSR bit 13 is VE, the vector enable. A vector instruction with VE = 0
 raises vector 5 with FSR.CAUSE = 10 before any state changes, in either
 privilege mode. Exception entry clears VE, and `reti` restores it from the
 popped PSR. `ld.w %psr,%rs` writes VE in supervisor mode and leaves it
-unchanged in user mode. In PE mode the bit reads as zero.
+unchanged in user mode. On a PE the bit reads as zero.
 
 #### Encoding
 
@@ -1130,7 +1116,7 @@ ld.w   %psr,%rS       ld.w   [%rA],%rN      cmp    %rD,%rE
                                             L: ld.w %psr,%rS
 ```
 
-In extended mode `psrclr 4` from user mode raises vector 5. The kernel
+On the extended core `psrclr 4` from user mode raises vector 5. The kernel
 reads the instructions that follow and, if they match one of these
 sequences exactly (registers consistent, `jrne` targeting the final
 instruction), performs the operation on behalf of the program. Let `A` be
@@ -1314,10 +1300,9 @@ an unaligned halfword or word in one instruction, and the kernel selects
 
 ### 11.1 Directed tests
 
-1. `wremu-kv260` implements both personalities. In PE mode the existing
-   tests (`make -C emulator check`) pass unchanged, and Grifo boot-test
-   passes on the WikiReader machine.
-2. New directed tests in `emulator/tools/` for extended mode: each
+1. The tests of the PE (`make -C emulator check`) and the Grifo boot test
+   pass on the WikiReader machine in `wremu`.
+2. New directed tests in `emulator/tools/` for the extended core: each
    privileged operation from user mode; frame placement on SSP, including
    a frame that straddles a page; `reti` to both modes; every row of the
    section 5.4 table (fault, fix the entry, restart, compare state);
@@ -1334,9 +1319,8 @@ an unaligned halfword or word in one instruction, and the kernel selects
 One frozen set of PE and FDPIC executables and libraries, identified by
 hash:
 
-1. The unchanged WikiReader image boots in PE mode on wremu-kv260 and on
-   the KV260.
-2. The MMU kernel runs the same Linux binaries in extended mode and
+1. The WikiReader image boots on the WikiReader machine.
+2. The MMU kernel runs the same Linux binaries on the extended core and
    exercises TLS (threads), signals, the emulated atomics under
    contention, and a multi-file compile.
 3. Separately, on the extended system: demand paging, copy-on-write after

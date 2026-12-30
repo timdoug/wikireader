@@ -232,7 +232,7 @@ These choices make the core small and its paths short:
 - Immediate SP adjustments, calls, returns, pushes, pops and exception
   frames share one word adder, and post-increment loads and stores
   write back through the ALU.
-- The PE build leaves out the paths of the extended personality, the
+- The PE build leaves out the paths of the C33ext core, the
   SPI shifts each character past a tap at the last bit, and the boot
   ROM shares a block with the peripheral registers.
 - The load-use interlock checks the operand form of the next
@@ -340,9 +340,7 @@ sets timer 2 to power off after 120 seconds at that clock. With the timers
 at the full clock, Grifo powered off after 3 seconds, and touches had
 no effect on the launcher.
 
-The extended personality of the core, which only the KV260 uses, is left out
-with `EXTENDED(0)`. It is chosen by an input held in a register loaded at
-reset, so synthesis kept it on a constant input.
+`EXTENDED(0)` selects the PE and leaves out the C33ext core of the KV260.
 
 Yosys's Gowin library gives a block RAM output zero delay, so the mapper
 places the cache's tag compare and ready signals deep in the core's

@@ -141,10 +141,9 @@ on the device and in the emulator.
 
 ### Hardware research
 
-- [C33 Linux on the KV260](kv260/OVERVIEW.md) runs a 190 MHz C33
-  desktop with 3 GiB of RAM and 1080p output on the board. The new
-  [140 MHz quad](kv260/SMP.md) runs one Linux kernel across four C33
-  cores in simulation. Its FPGA image passed timing and awaits a board test.
+- [C33 Linux on the KV260](kv260/OVERVIEW.md) runs one Linux kernel across
+  [four extended C33 cores](kv260/SMP.md) at 160 MHz with an MMU, floating
+  point and vectors, 3 GiB of RAM and 1080p output.
 - [`rtl`](rtl/README.md) implements the C33 PE integer core and LCD controller
   in SystemVerilog. The [OneChipBook-12](rtl/boards/onechipbook12/README.md)
   and [Tang Primer 20K Dock](rtl/boards/tang_primer_20k/README.md#full-wikireader-with-open-ddr3)

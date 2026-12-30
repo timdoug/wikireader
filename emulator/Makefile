@@ -140,7 +140,7 @@ test-exception: tools/test_exception.c $(C33_OBJS) src/model.o src/mem.o
 	$(CC) $(TEST_CFLAGS) -o /tmp/test_exception tools/test_exception.c $(C33_OBJS) src/model.o
 	/tmp/test_exception
 
-# The KV260 core's extended personality: kv260/MMU.md.
+# The C33ext core of the KV260: kv260/MMU.md.
 test-mmu: tools/test_mmu.c $(C33_OBJS) src/model.o src/mem.o
 	$(CC) $(TEST_CFLAGS) -o /tmp/test_mmu tools/test_mmu.c $(C33_OBJS) src/model.o
 	/tmp/test_mmu

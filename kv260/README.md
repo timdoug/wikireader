@@ -1,413 +1,29 @@
 # C33 on the AMD Kria KV260
 
-The KV260 starter kit carries two C33 designs. The WikiReader runs the
-original firmware and card software unchanged. The C33 Linux machine is a
-networked system with virtio devices.
+A C33 Linux machine for the KV260 starter kit: four extended C33 cores in
+the fabric at 160 MHz, up to 3 GiB of the DDR4 on the board as RAM, and disk,
+network, input and entropy served by the ARM side as virtio-mmio devices.
+The cores run one SMP kernel from the Linux source of the WikiReader, with
+`linux/kv260.config` on top of `wikireader_defconfig`. The device tree is
+`arch/c33/boot/dts/kv260.dts`.
 
-# The WikiReader
+- [MMU.md](MMU.md) specifies the extended core.
+- [SMP.md](SMP.md) describes the four CPUs, the caches and the memory order.
+- [PERFORMANCE.md](PERFORMANCE.md) has the measurements.
+- [OVERVIEW.md](OVERVIEW.md) is an introduction to the whole system.
 
-The fabric holds the WikiReader of the [Primer board](../rtl/boards/tang_primer_20k/README.md):
-the C33 core, the S1C33E07 peripherals, the LCD controller, the boot ROM
-and flash, and the external memory cache, here 64 KiB, clocked at
-140 MHz. The 16-bit timers count at the WikiReader's 60 MHz, so Grifo, the
-applications and Linux keep their timing. A board boots the way a
-WikiReader does: the reset ROM, the MBR
-flash from `samo-lib/mbr/make-flash.py`, Grifo (`kernel.elf`), `init.app`,
-and the application in `init.ini`, all from a card image.
+## Where the desktop runs
 
-The board-specific parts are in `rtl/`:
-
-- `kv260_l2.sv` is a 1 MiB second-level cache between the first-level
-  cache's DDR3 application port and the PS DDR, reached through
-  S_AXI_HP0_FPD: four ways of 4096 sets of 64-byte lines in UltraRAM,
-  write-back with tree pseudo-LRU replacement. The tags
-  and the four ways are read together, so a read hit is answered in the
-  clock after its request. A full 16-byte store miss writes one beat to
-  DDR. Other misses move whole lines as four-beat bursts. A read returns
-  on the requested beat while the remaining beats fill the cache. The
-  32 MiB of guest RAM is a contiguous buffer allocated by the driver. A line
-  read waits for every earlier write's response, because AXI doesn't order
-  reads behind writes.
-- `kv260_sd_card.sv` is an SPI-mode SDHC card that answers the commands of
-  the emulator's card model (`emulator/src/sdcard.c`) byte for byte. While
-  the card alone is selected, the SPI controller exchanges whole bytes with
-  it over a parallel link, one every three clocks, instead of shifting them
-  on SCK. The ARM side keeps the card's blocks in an image file. The card sends 0xff
-  until a requested block arrives in one of two read buffers, and it fetches
-  the next block of a multiple-block read while sending the current one.
-  A written block goes to the ARM from a third buffer, and the card holds
-  the bus busy until the ARM has stored it.
-- `kv260_uart.sv` carries the console (57600 baud) and the touch panel's
-  serial protocol (9600 baud) between ARM FIFOs and the WikiReader's pins.
-  The touch bridge's GT911 probe on I2C fails, so touches arrive in the
-  serial protocol.
-- `kv260_wikireader.sv` holds these, the AXI-Lite register block, and a
-  capture of the panel signals into a 240×208 bitmap. Its header lists the
-  registers. It sets the shared RTL's board options: `SD_LINK` for the
-  card's byte link, `TIMER_HZ` for the timers' 60 MHz, and `SAME_CLOCK`,
-  which runs the first-level cache's mailbox on the CPU clock, ends a line
-  read in the clock its data returns, and answers a fetch from a line being
-  filled with the returned data.
-- `kv260_wikireader_bd.v` is the block design's Verilog shell.
-
-`fpga/build.tcl` builds the block design: the Zynq PS with the KV260 SOM
-preset, a clocking wizard that makes the WikiReader clock from the PS's
-100 MHz `pl_clk0`, and a SmartConnect from M_AXI_HPM0_FPD to the registers
-at `0xa0000000`. The WikiReader clock also runs both AXI ports, so the
-fabric has one clock domain. The interrupt is `pl_ps_irq0[0]`, GIC SPI 89.
-
-The ARM side is in `arm/` and `host/`:
-
-- `host/wrhost.c` serves SD requests, moves console bytes and touch
-  packets, and reads the panel image, through register accessors that the
-  caller supplies.
-- `arm/driver/wikireader-kv260.c` allocates the guest RAM, writes its
-  address into the fabric, and provides `/dev/wikireader`: the registers
-  and the RAM by `mmap`, and the interrupt by `read`, `write` and `poll`
-  in the UIO style.
-- `arm/wikireaderd.c` serves the card, shows the panel in an SDL window
-  with the mouse as the touch panel, and makes the terminal the serial
-  console. F1 or S is the search button, F2 or H history, F3 or R random,
-  and Ctrl-] quits. `-n` runs without a window, with `-r` guest writes fail,
-  `-w` writes them to the image, and by default they are kept in memory.
-  The window is redrawn only when the panel image changes.
-- Grifo powers the WikiReader off after two idle minutes by driving P63
-  high. The fabric then holds the guest in reset and the window goes blank,
-  and a click in it boots the WikiReader from the flash again: a touch
-  written while the guest is off switches the power on and is dropped.
-- `arm/kv260-wikireader.dtso` is the overlay applied with the bitstream:
-  the PL clock, the AFI port widths, and the fabric's node.
-
-## Simulate
-
-`make -C kv260 build/fabric-test` builds the fabric with Verilator at
-140 MHz; `make -C kv260 BUILD=build-100 CLOCK_HZ=100000000 build-100/fabric-test`
-builds it for another clock. The test plays the ARM side through
-`host/wrhost.c` on the simulated AXI-Lite port and models the DDR behind
-the HP port with a 240 ns read latency and four-beat bursts. With reference
-frames it waits for each frame in the captured image, checks that the image
-read over AXI-Lite matches, and types and taps through the touch FIFO in
-between. `--profile-every` and `--profile-at` print where the cycles went:
-retired instructions, waits for the second-level cache or DDR on fetches
-and loads, sleep and pipeline stalls, with the card blocks read and the
-second-level cache's requests, misses and write-backs.
-
-```sh
-cd rtl
-../kv260/build/fabric-test --query paris --result-row 1 paris.dmg out.pgm \
-    keyboard.pgm search.pgm photo.pgm
-```
-
-On the Paris fixture of the [Primer performance section](../rtl/boards/tang_primer_20k/README.md#reproduce-the-paris-checkpoint)
-all three frames match the reference emulator and the final frame is
-byte-identical to the reference photo frame. The count of AXI error
-responses is zero.
-
-| Paris workload | KV260 fabric | Primer | Original hardware model |
-| --- | ---: | ---: | ---: |
-| Reset to matching keyboard | 297 ms | 882 ms | 1,476 ms |
-| Tap to matching article frame with photo | 642 ms | 1,568 ms | 3,262 ms |
-
-The repository's C33 Linux and its X desktop run on the fabric too. The card
-of `linux/x11/run.py` boots through Grifo and the launcher to the BusyBox
-shell. The test then types a command that starts X and waits for its
-windows, taps the xeyes window, and checks that the pupils moved:
-
-```sh
-cd rtl
-../kv260/build/fabric-test --clocks 6000000000 --until 'XEYES PASS' \
-  --type-after 'C33 BusyBox shell ready on ttyEP0' 'startx >/mnt/sd/xdemo.log 2>&1 & until DISPLAY=:0 /mnt/sd/xwin.bin >/tmp/w 2>&1; do sleep 1; done; cat /tmp/w; DISPLAY=:0 /mnt/sd/xwin.bin --eyes >/tmp/e0; echo X DESKTOP "U"P' \
-  --taps-after 'X DESKTOP UP' '234,64' \
-  --type-after 'X DESKTOP UP' 'sleep 3; DISPLAY=:0 /mnt/sd/xwin.bin --eyes >/tmp/e1; cat /tmp/e1; if grep -q "XEYES IMAGE" /tmp/e1 && ! cmp -s /tmp/e0 /tmp/e1; then echo XEYES "P"ASS; else echo XEYES "F"AIL; fi' \
-  ../linux/artifacts/x11-run/card.img x11.pgm
-```
-
-twm, the xterm, xeyes and xvkbd come up with the window geometry and xterm
-pixel count of the reference emulator's run, and `XEYES PASS` is printed
-12.48 s after reset, a time that includes the test's own waits. The count of
-AXI error responses is zero, and 38,381 card blocks are read and 127
-written. The quotes in the echoed markers keep the console's echo of the
-typed command from matching. Typed characters are 3.3 ms of guest time
-apart, because the guest's UART overruns on back-to-back characters at
-57600 baud. The simulation runs at about 1.4 MHz, so the run lasts about
-20 minutes.
-
-To time the boot to the desktop, `wr.blank=0` on the card's `init.ini`
-line keeps the panel on. The test types a plain `startx`, prints a cycle
-profile for each second, and stops when the panel matches a frame of the
-finished desktop captured by an earlier run:
-
-```sh
-cd rtl
-../kv260/build/fabric-test --clocks 1400000000 --profile-every 1000 \
-  --profile-at 'C33 BusyBox shell ready on ttyEP0' \
-  --type-after 'C33 BusyBox shell ready on ttyEP0' 'startx >/dev/null 2>&1' \
-  --until-frame desktop.pgm card.img out.pgm
-```
-
-The shell is ready 1.00 s after reset, and twm, the xterm, xeyes and the
-on-screen keyboard are drawn 5.18 s after reset, a time that includes the
-second the test waits before typing. While X starts, about 70% of the
-cycles retire an instruction, and the rest go to cache misses, branch and
-load bubbles, and waits for card blocks.
-
-## Compared with the Primer and the original hardware
-
-All three run the same flash, Grifo, firmware and card images. The
-original hardware figures come from the repository's emulator, whose
-timing model is fitted to the device.
-
-| | Original WikiReader | Primer | KV260 |
-| --- | --- | --- | --- |
-| CPU | Epson S1C33E07 | Pipelined C33 core | The Primer's core |
-| CPU clock | 60 MHz | 60 MHz | 140 MHz |
-| Guest RAM | 32 MiB SDRAM | 32 MiB of the DDR3 | 32 MiB of the PS DDR4, over AXI |
-| First-level cache | None: code runs from SDRAM through a 16-byte instruction queue, and software places hot code and data in on-chip RAM | 16 KiB, direct-mapped, write-through, 16-byte lines | 64 KiB, same organization |
-| Second-level cache | None | None | 1 MiB, 4-way, write-back, 64-byte lines |
-| Clock domains | One | CPU and DDR3 controller | One |
-| SD card | SPI, one bit per SCK | SPI, one bit per SCK | Byte link, one byte every three clocks |
-| 16-bit timers | 60 MHz | 60 MHz | 60 MHz, from a tick enable |
-| Reset to BusyBox shell | 8.01 s | 5.62 s | 1.00 s |
-
-On the original hardware about 70% of the cycles are SDRAM wait states. The
-Primer's 16 KiB cache is bounded by block RAM, all 46 blocks of which are
-in use, and its clock by the cache tag path at about 60 MHz. The KV260
-build uses 9% of the LUTs and half of the UltraRAM, almost all of it the
-second-level cache.
-
-With the second-level cache, the DDR latency barely moves the totals:
-raising the modeled read latency from 14 to 24 clocks adds 2.4% to the
-clocks to the shell, so the cycle counts stay flat as the clock rises.
-The first-level cache is write-through: on Paris it sends 4.6 million
-writes to the second-level cache against 0.32 million line reads, and the
-stores cost about 1 to 3% of the time. X startup is CPU-bound; replacing
-`startx`'s one-second socket poll with a ready signal leaves the desktop
-time unchanged. Part of X startup sleeps on card blocks. The simulator serves each
-512-byte block through 128 AXI-Lite data transfers plus control accesses.
-A board run also includes ARM interrupt delivery, scheduling and file I/O.
-
-## Build the bitstream
-
-Vivado runs on x86-64 Linux. On an Apple silicon Mac, `vm/` makes a Lima
-VM with Rosetta and an amd64 Ubuntu container for it; `vm/vivado.yaml`
-describes the setup and `vm/run.sh` runs a command in the container. The
-free Vivado Basic licence covers the Kria SOMs. Install the KV260 board
-files from AMD's board store in Vivado (`xhub::install` of `kv260_som`),
-then run the build from `rtl/`:
-
-```sh
-make -C kv260 generated
-cd rtl && ../kv260/vm/run.sh vivado -mode batch -source ../kv260/fpga/build.tcl \
-    -tclargs /tmp/kv260-vivado/build [MHZ]
-```
-
-MHZ is the requested WikiReader clock. The output directory receives
-`kv260-wikireader.bit.bin` for the FPGA manager, the timing and utilization
-reports, and the checkpoints. Set `VIVADO_CPUS=0.7` in the build environment
-to cap the container at 70% of one core while it runs.
-
-Both KV260 builds include the [carrier fan connection](#temperature-and-fan-speed).
-The build checks the physical pin and traces the implemented net back
-to the timer before writing a bitstream. See `io.rpt` in the output
-directory for the pin assignment.
-
-| Earlier scalar build, Vivado 2026.2, xck26-sfvc784-2LV-c | Result |
-| --- | ---: |
-| WikiReader clock | 140.028 MHz, setup slack 0.452 ns |
-| Worst hold slack | 0.011 ns |
-| CLB LUTs | 10,781 (9.2%) |
-| CLB registers | 6,855 (2.9%) |
-| Block RAM tiles | 37.5 (26%) |
-| UltraRAM blocks | 33 (52%) |
-| DSP slices | 5 |
-
-In that build the slowest paths ran from the second-level cache's state to the UltraRAM
-write data, 82% of it routing. The same RTL met timing at 120 MHz with
-1.39 ns of slack.
-
-## Linux boot and CPU performance
-
-For Linux, use scalar fetch with the short menu. At 160 MHz it reached
-the simulated shell 77 ms earlier (8.5%) and the X desktop 90 ms earlier
-(1.9%) than the previous scalar image. Paired fetch is an option for
-WikiReader workloads. It cut 19 ms (3.3%) from opening the Paris article,
-but took 39 ms longer to reach the shell than scalar fetch with the same
-menu. Its 1 MiB MD5 time was within 0.3% of the previous image.
-
-The Linux flash option shortens the menu to one group of four spinner ticks.
-Held buttons and received serial input still select the menu or an alternate
-loader. The reset ROM, MBR, serial-number field and file loader retain their
-stock bytes. To build the short-menu flash and a 160 MHz FPGA image from
-the repository root, with the C33 toolchain and firmware libraries built:
-
-```sh
-mkdir -p kv260/build
-python3 samo-lib/mbr/make-flash.py --short-menu kv260/build/linux-fast.rom
-make -C kv260 fpga FLASH="$PWD/kv260/build/linux-fast.rom" CLOCK_HZ=160000000 \
-    POST_ROUTE_GUARD_NS=0.75 FPGA_OUT=/tmp/kv260-vivado/linux-fast
-```
-
-`PIPE_RAM_WRITE=1` registers the write into internal RAM. Byte forwarding
-preserves the data seen by the next instruction fetch, display read or CPU
-load when addresses overlap. `WIDE_FETCH=1` fetches two halfwords from the
-same aligned word. When the low halfword is EXT, it can retire with an
-immediate or register ALU instruction, an eligible load or store, or a
-second EXT in the high halfword. Longer prefix chains still take the
-architectural exception.
-Fetching at a high-halfword target discards the preceding halfword.
-Delay slots consume prefixes and their extended instruction in order.
-Both switches also work with the Verilator build for comparisons at the
-same clock and cache sizes. The WikiReader default is scalar fetch with registered RAM
-writes. Add `WIDE_FETCH=1` and choose a separate `FPGA_OUT` to build the
-paired core.
-
-| 160 MHz fabric simulation | Previous scalar, stock menu | Scalar, short menu | Paired, short menu |
-| --- | ---: | ---: | ---: |
-| Reset to BusyBox shell | 900.1 ms | 823.2 ms | 861.9 ms |
-| Reset to matching X desktop frame | 4.818 s | 4.728 s | 4.758 s |
-| Reset to Paris keyboard | 277 ms | 202 ms | 192 ms |
-| Paris tap to matching article | 575 ms | 575 ms | 556 ms |
-| BusyBox 1 MiB MD5 pipeline | 195.38 ms | 199.12 ms | 194.88 ms |
-
-Changing only the menu on the previous scalar simulator also produced
-823.2 ms to the shell, exactly the cycle count with registered RAM writes.
-The paired core with the stock menu took 938.8 ms. Across both CPU modes,
-the menu cut about 77 ms from boot.
-
-The DDR model uses 240 ns read latency. The shell benchmark stops at the
-BusyBox ready banner. The MD5 interval uses the exact console marker
-clocks around `dd if=/dev/zero bs=4096 count=256 | md5sum`. All three
-hashes matched. The desktop and Paris runs checked the captured panel
-against the same reference images. All runs finished with zero AXI errors.
-
-The C33 retirement traces also matched the reference emulator on directed,
-compiled and randomized programs, with and without memory stalls. The
-directed tests cover interrupts at a paired prefix and a delayed branch
-whose slot contains an extended instruction. To repeat the core checks,
-run `make -C rtl test test-compiled test-random CORE_WIDE_FETCH=0`, then
-repeat with `CORE_WIDE_FETCH=1`.
-
-Both 160 MHz bitstreams meet setup and hold timing. The optional post-route
-pass works under extra setup uncertainty and restores the nominal clock
-constraints before packaging. These builds used a 0.75 ns guard.
-
-| Routed design at 160.039 MHz | Previous scalar | Scalar, short menu | Paired, short menu |
-| --- | ---: | ---: | ---: |
-| Worst setup slack | +0.652 ns | +0.665 ns | +0.613 ns |
-| Worst hold slack | +0.015 ns | +0.004 ns | +0.004 ns |
-| CLB LUTs | 10,770 (9.20%) | 10,955 (9.35%) | 11,154 (9.52%) |
-| Block RAM tiles | 37.5 / 144 | 45.5 / 144 | 45.5 / 144 |
-| UltraRAM blocks | 33 / 64 | 33 / 64 | 33 / 64 |
-| DSP slices | 5 / 1,248 | 5 / 1,248 | 5 / 1,248 |
-
-Registering RAM writes moved the old stack-pointer-to-RAM-write critical
-path. The slowest scalar path now runs from internal RAM to the SD DMA
-state register. With paired fetch it runs from the cache tag RAM to the
-upper-instruction queue enable. Compared with the previous scalar image,
-the new scalar image gained 0.013 ns of setup slack and gave up 0.011 ns
-of hold slack. Rechecking each routed image using the PS clock as the
-sole 100 MHz reference gave the same margins, with every internal timing
-endpoint constrained. Both retain the previous build's Vivado warning
-about a LUT driving an asynchronous reset and its MMCM placement advisory.
-Timing at a higher clock hasn't been verified.
-
-In the CPU microbenchmarks at 60 MHz, `ext2` took 20 cycles per pass
-with wide fetch and 28 with scalar fetch in both cached external and
-internal RAM. The ALU loop took 12 cycles in both modes. Run
-`make -C rtl primer-perf CORE_WIDE_FETCH=1` and repeat with
-`CORE_WIDE_FETCH=0` to compare them using the Primer memory model.
-
-## Run on the board
-
-The board runs Ubuntu for Kria. The WikiReader's RAM comes from CMA, so
-the kernel needs at least 32 MiB of it (`CmaTotal` in `/proc/meminfo`).
-Ubuntu 24.04 on our KV260 reserves 800 MiB. Copy `arm/`, `host/`,
-`virtio/` and `kv260-wikireader.bit.bin` to the board and run
-
-```sh
-sudo apt install build-essential libsdl2-dev libdrm-dev device-tree-compiler linux-headers-$(uname -r)
-cd arm && make && sudo make install BITSTREAM=../kv260-wikireader.bit.bin
-sudo xmutil unloadapp
-sudo xmutil loadapp kv260-wikireader
-sudo wikireaderd card.img
-```
-
-`-o` shows the panel on the display output of the board instead, the HDMI
-and DisplayPort connectors, in the mode the console uses. A USB mouse moves a
-pointer, with the left button as the finger on the panel, and the search,
-history and random buttons are drawn at the right of the panel. F1 or S, F2
-or H and F3 or R on a USB keyboard are the same buttons. The daemon grabs
-the USB mice and keyboards, including devices plugged in later, and puts
-the console back on the output on exit. The ARM draws the changed rows of
-the panel into a framebuffer of the PS display controller (`arm/wr-board.c`).
-
-```sh
-sudo wikireaderd -o card.img
-```
-
-`tools/serial-console.py` logs the serial console of the board to a file
-and sends text from a FIFO to it, for scripted access when the network is
-down.
-
-`/dev/wikireader` is readable by root only, so the daemon runs under sudo.
-Ubuntu Server has no desktop; to show the window on another machine's X
-server, such as XQuartz on a Mac, run it over a compressed ssh:
-
-```sh
-ssh -C -Y ubuntu@kv260 'sudo --preserve-env=DISPLAY XAUTHORITY=$HOME/.Xauthority \
-    SDL_RENDER_DRIVER=software SDL_FRAMEBUFFER_ACCELERATION=0 \
-    LD_PRELOAD=/usr/local/lib/wikireader-noshm.so wikireaderd card.img'
-```
-
-The two SDL settings keep SDL off GLX, since creating a GLX context in
-XQuartz over ssh fails, and `wikireader-noshm.so` keeps it off MIT-SHM
-(see `arm/noshm.c`). The whole window, 1.8 MB at the default scale of 3,
-is sent for each redraw; with `-C` the boot to the ZIM reader passes
-44 KB instead of 1.8 MB.
-
-For SD service timing, run `wikireaderd -n -p card.img`, boot to the desired
-milestone, then press Ctrl-]. The daemon reports separate read and write
-counts, means and maxima. The fabric latches the number of clocks from
-request assertion through completion at `0x4c` and reports its configured
-frequency at `0x50`. Durations saturate at `0xffffffff` clocks (26.84 s at
-160 MHz). The measurement includes ARM wakeup, file access and
-the transfer through the AXI-Lite buffer. In the simulator, `--sd-profile`
-checks the counter against the observed request duration on each completion.
-During the scalar boot it checked 13,511 reads and 77 writes, averaging
-3.30 µs per block in the host model. On the board, under Ubuntu 24.04 with
-the card image on the SD card, the boot to the ZIM reader read 1,426
-blocks at 29.7 µs mean and 97 µs maximum.
-
-`0x54` holds the address of the last retired instruction and `0x58` the
-count of retired instructions, for finding where the CPU is on the board.
-
-The card image is a WikiReader card, such as one made by
-[the ZIM card instructions](../zim/README.md#create-a-card-image).
-
-# The C33 Linux machine
-
-A C33 system for the KV260 starter kit: the C33 soft core in the fabric, its
-memory in the board's DDR4, and disk, network and input served by the ARM
-side as virtio-mmio devices. The C33 runs the same Linux source as the
-WikiReader, with `linux/kv260.config` on top of `wikireader_defconfig`, and
-the board is described by `arch/c33/boot/dts/kv260.dts`.
-
-The MMU build can also run [one kernel on two or four C33 CPUs](SMP.md).
-The FPGA implements each processor and its private caches. The CPUs share
-the existing memory and devices. The default build still has one CPU.
-
-### Where the desktop runs
-
-Open Dillo, load a page and drag the window. Each step uses a different
-part of the board.
+Open Dillo, load a page and drag the window. Each step uses a different part
+of the board.
 
 | Work | C33 Linux and the FPGA | ARM Linux and the fixed-function hardware |
 | --- | --- | --- |
-| Boot | The boot ROM enters the C33 kernel. It mounts the root disk, starts Xorg and runs the applications. | `c33-linuxd` loads the kernel and device tree, sets up guest RAM and starts the core. |
-| Read a page | Dillo handles HTTP and layout. C33 Linux owns the filesystem, sockets and TCP/IP. | Virtio block serves `linux.img`. Virtio net uses TAP and can offload [checksums](#network-checksums) and [TCP segmentation](#tcp-segmentation-on-linux-tap). |
-| Paint | FLTK, Xft, Xorg and Pixman draw on the C33. [Mesa](#opengl-on-the-c33) also runs here. The core has pixel instructions and optional single-precision arithmetic. | ARM Linux sets up the display mode. The display controller [reads the 32-bit surface](#direct-scanout) in DDR4 for HDMI or DisplayPort. |
+| Boot | The boot ROM enters the C33 kernel. It mounts the root disk, starts Xorg and runs the applications. | `c33-linuxd` loads the kernel and device tree, sets up guest RAM and starts the cores. |
+| Read a page | Dillo handles HTTP and layout. The filesystem, sockets and TCP/IP run in C33 Linux. | Virtio block serves `linux.img`. Virtio net uses TAP and can offload [checksums](#network-checksums) and [TCP segmentation](#tcp-segmentation-on-linux-tap). |
+| Paint | FLTK, Xft, Xorg and Pixman draw on the C33. [Mesa](#opengl-on-the-c33) also runs here. The cores have vector, pixel and floating-point instructions. | ARM Linux sets up the display mode. The display controller [reads the 32-bit surface](#direct-scanout) in DDR4 for HDMI or DisplayPort. |
 | Move the window | Libinput, Xorg and Fluxbox handle input and move the saved window pixels. | The daemon reads USB input and sends virtio events. With `-o` it doesn't copy the frames. |
-| Execute and wait | The core, MMU, caches, interrupt controller and interval timers run in [the fabric](#the-fabric). | The memory controller serves DDR4. The daemon supplies the boot time, virtio entropy and serial console. |
+| Execute and wait | The cores, MMUs, caches, interrupt controller and interval timers run in [the fabric](#the-fabric). | The memory controller serves DDR4. The daemon supplies the boot time, virtio entropy and serial console. |
 
 The [five virtio devices](#device-map) are block, network, keyboard,
 mouse and RNG. Graphics operations don't go through virtio. An application can
@@ -417,67 +33,42 @@ redraw from memory without a round trip to an ARM process.
 
 The fabric holds copies of the S1C33E07 blocks used by the kernel, at their
 S1C33E07 addresses: A0 RAM with the internal video RAM in area 0, the interrupt
-controller, the 16-bit timers with timer 0's output wired to timer 5's
-external clock, the watchdog, the clock management unit and serial
+controller, the 16-bit timers with the output of timer 0 wired to the external clock of
+timer 5, the watchdog, the clock management unit and serial
 channel 0.
 
 The Linux fabric builds timer channels 0 and 5 for the clocksource,
 2 for clock events and 3 for suspend wakeup. The KV260 device tree
 doesn't enable clients on 1 and 4. Their channel registers read zero
-and their compare outputs stay low. Set `TIMER_CHANNELS` in
-`rtl/kv260_linux_io.sv` to `6'h3f` for a design using all six. Vivado
-2026.2 synthesized this I/O block alone at 1,239 LUTs and 898 registers,
-down from 1,510 LUTs and 1,104 registers with all six channels.
+and their compare outputs stay low.
 
 ### CPU and timer clocks
 
-The single-core Linux FPGA and Verilator builds default to 175 MHz
-with split 128 KiB caches. The [SMP builds](SMP.md#fpga-build) target
-120 MHz for two cores and 160 MHz for four. The [performance
-notes](PERFORMANCE.md) compare the routed designs and distinguish
-simulation results from board tests.
-Set `LINUX_CLOCK_HZ` when rebuilding for a different clock.
+The four CPUs run at 160 MHz and the peripheral timers count at 60 MHz.
+`CLOCK_HZ` selects another CPU clock for the simulator and the FPGA build.
 
-In the C33 guest, `cat /proc/cpuinfo` shows the core and timer rates
-separately. The MMU kernel on a 190 MHz core reports the following
-fields, with every instruction of the extended core on the `features`
-line.
+In the C33 guest, `cat /proc/cpuinfo` shows both rates. `clock` is the
+nominal core rate. The ARM daemon and Verilator read register `0x0048` and
+fill in the `clock-frequency` of each CPU in the guest device tree before
+boot. The software emulator reports the modeled CPU rate from the clock
+management unit.
 
-```text
-machine         : C33 on AMD Kria KV260
-cpu model       : C33 extended
-MMU             : Sv32
-features        : fill.w copy.w copyu.w mul8x4 addsat.b divremu.w fadd.s fsub.s fmul.s fdiv.s fcmp.s itof.s ftoi.s fadd.d fsub.d fmul.d fdiv.d fcmp.d itof.d utof.d ftoi.d ftou.d fcvt.d.s fcvt.s.d crc32 clz.w ctz.w
-clock           : 190.00 MHz
-timer clock     : 60.00 MHz
-BogoMIPS        : 120.00
-```
+`timer clock` comes from the Linux timer driver. The clock management unit
+selects 48 MHz divided by eight and multiplied by ten, and the FPGA enables
+the timers at that 60 MHz rate: six ticks per 16 core cycles. Channels 0 and
+5 form the 32-bit counter used for elapsed time and delays. Delay
+calibration counts those ticks, so `BogoMIPS` is 120.00 at every core
+clock. The ARM real-time clock supplies the date and time at boot.
 
-`clock` is the nominal core rate. The ARM daemon and Verilator read
-register `0x0048` and fill in `/cpus/cpu@0/clock-frequency` in the guest
-device tree before boot. The software emulator reports the modeled CPU
-rate from the clock management unit.
-
-`timer clock` comes from the Linux timer driver. The emulated S1C33E07
-clock management unit selects 48 MHz divided by eight and multiplied by
-ten. The FPGA enables the timers at that 60 MHz rate. At 190 MHz the
-fractional divider gives them six ticks per 19 core cycles. Channels 0
-and 5 form the 32-bit counter used for elapsed time and delays.
-Delay calibration counts those ticks, so `BogoMIPS` stays at 120.00
-when the core clock changes. The ARM real-time clock supplies the date
-and time at boot.
-
-To check both clocks, the active clocksource and the MMU mode, pass
-the expected CPU frequency in Hz to `tools/cpuinfo-test.py`. It accepts
-`guest-run.py` options and boots a temporary disk. Use a matching MMU
-kernel and device tree in `linux/artifacts/kv260-mmu`, or supply them
-with `--kernel` and `--dtb`.
+To check both clocks, the active clocksource, the MMU mode and the online
+CPUs, pass the expected CPU frequency in Hz to `tools/cpuinfo-test.py`. It
+takes the options of `guest-run.py` and boots a temporary disk.
 
 ```sh
 make -C emulator wremu-kv260
 python3 kv260/tools/cpuinfo-test.py 60000000
 make -C kv260 linux-test
-python3 kv260/tools/cpuinfo-test.py 175000000 --emulator kv260/build/linux-test --ram 256
+python3 kv260/tools/cpuinfo-test.py 160000000 --emulator kv260/build/linux-test --ram 256
 ```
 
 ### Device map
@@ -496,10 +87,10 @@ python3 kv260/tools/cpuinfo-test.py 175000000 --emulator kv260/build/linux-test 
 | top − 6 MiB (−10 MiB with `-H`) | device tree, placed by the loader | |
 | top − 4 MiB (−8 MiB with `-H`) | XRGB8888 framebuffer, 1024×768 (1920×1080 with `-H`) | |
 
-The loader places the kernel's segments at their physical addresses and the
-device tree 2 MiB below the framebuffer, sets the tree's memory node
+The loader places the segments of the kernel at the physical addresses and
+the device tree 2 MiB below the framebuffer, sets the memory node of the tree
 to the guest RAM and places the framebuffer at the top of RAM, then
-starts the core at the entry point with
+starts CPU0 at the entry point with
 `0xd00dfeed` in `%r6` and the tree's address in `%r7`
 (`linux/overlay/Documentation/arch/c33/booting.rst`). The initramfs mounts
 the `root=` device from the tree's command line, `/dev/vda`.
@@ -509,26 +100,18 @@ The RNG returns fresh bytes from the host's
 for each request. The kernel's virtio-rng driver supplies them to Linux.
 The host must be trusted to supply randomness. A failed request signals
 that the device needs a reset. The image doesn't contain a fixed seed.
-Use the matching device tree, kernel and daemon to enable this on the
-board. The existing FPGA interrupt register already carries port input 3.
 
-On an image without a saved seed, the first `fc-list | cksum` took
-2,846 ms with the old tree and 286 ms with the RNG in the tree. Both
-second calls took about 48 ms. These are guest times on the same kernel
-in Verilator at 140 MHz. All four results were `2151257720 280`.
-Systems with a seed saved by `seedrng` can already avoid the initial wait.
 `make -C kv260 test-rng` checks descriptor handling and device errors.
 
 ### Network checksums
 
-C33 Linux owns the sockets, TCP and IP. On the board, the ARM virtio-net
+The sockets, TCP and IP run in C33 Linux. On the board, the ARM virtio-net
 device offers to finish outgoing checksums (`VIRTIO_NET_F_CSUM`) and verify
 incoming TCP and UDP over IPv4 and IPv6 (`VIRTIO_NET_F_GUEST_CSUM`).
 The device works on the bytes it already copies between TAP and guest RAM.
 It marks a received packet `DATA_VALID` only after checking its transport
 checksum. C33 Linux handles fragments, IP options, IPv6 extension headers
-and packets the device couldn't verify. Guests can decline either feature.
-This change doesn't need a new kernel, device tree or FPGA build.
+and packets the device couldn't verify. A guest can turn off either feature.
 
 `make -C kv260 test-net` exercises both directions through split queues.
 To time the MMU image in wremu, first build the
@@ -539,11 +122,6 @@ run the following commands.
 make -C emulator wremu-kv260
 python3 kv260/tools/net-bench.py --bench kv260/build/copy/bench --bytes 1048579
 ```
-
-With an [SMP kernel](SMP.md#build-and-run), add `--cpus 4 --ram 3072`
-and pass the kernel, DTB and console disk with `--kernel`, `--dtb` and
-`--disk`. The guest checks that all four CPUs are online before it
-brings up the interface.
 
 The test boots a temporary copy, uses slirp to reach a loopback HTTP
 server and runs BusyBox wget in the guest. Each GET writes a file to
@@ -565,8 +143,8 @@ With `-t TAP`, `c33-linuxd` and the Linux build of `wremu-kv260` request
 the 12-byte virtio header on TAP. C33 Linux can send a group of TCP
 segments through one descriptor chain. The host kernel can also send
 an aggregate to the guest. The host and guest negotiate these features
-separately for IPv4 and IPv6. The network stack in C33 Linux still owns
-the connections, including retransmission and congestion control.
+separately for IPv4 and IPv6. The connections, including retransmission
+and congestion control, stay in the network stack of C33 Linux.
 
 Use `-T TAP` for ordinary Ethernet frames with the checksum support above.
 This is also the fallback if the interface can't use virtio headers. If
@@ -634,14 +212,20 @@ network, FPGA and the ARM's guest memory window.
 ## Build and test
 
 ```sh
-# In the build VM: the kernel and kv260.dtb into linux/artifacts/kv260.
-WR_ARTIFACTS=$PWD/linux/artifacts/kv260 \
+# In the build VM, with the compiler of linux/toolchain-mmu.sh: the kernel
+# and kv260.dtb into linux/artifacts/kv260-mmu, and mmutest.
+C33_TOOLCHAIN_WORK=$HOME/wr-linux/toolchain-mmu \
+WR_ARTIFACTS=$PWD/linux/artifacts/kv260-mmu \
+WR_LINUX_BUILD=$HOME/wr-linux/linux-build-mmu \
 WR_LINUX_CONFIG_FRAGMENT=$PWD/linux/kv260.config ./linux/build.sh
+c33mmu-linux-musl-gcc -O2 -Wall -Wextra -pthread -o linux/artifacts/kv260-mmu/mmutest \
+	kv260/tools/mmutest.c
 
 # On the host.
 make -C emulator wremu-kv260
-emulator/wremu-kv260 -N -k linux/artifacts/kv260/vmlinux \
-	-d linux/artifacts/kv260/kv260.dtb -b root.img
+emulator/wremu-kv260 -N -k linux/artifacts/kv260-mmu/vmlinux \
+	-d linux/artifacts/kv260-mmu/kv260.dtb -b root.img
+kv260/tools/mmu-test.py --disk root.img
 kv260/tools/net-test.py --disk root.img
 ```
 
@@ -649,49 +233,32 @@ kv260/tools/net-test.py --disk root.img
 `/usr/bin/nettest` installed for the network test. The emulator writes to
 it. On the console, Ctrl-] ends the run.
 
-The MMU kernel includes simpledrm. Its framebuffer node points at
-reserved DDR through `memory-region`, so the driver can use the kernel's
-RAM copy routines to update the display. The reservation keeps `no-map`
-to avoid a second linear mapping. The kernel without an MMU runs without
-a display driver.
+For a debug build, append `$PWD/linux/kv260-debug.config` to
+`WR_LINUX_CONFIG_FRAGMENT` in a separate build directory. It enables
+spinlock, mutex, per-CPU, high memory and atomic alignment checks. Inspect
+`dmesg` after the tests.
 
-## The extended core
+The kernel is linked at `0x80000000` and loaded at `0x10040000`. It runs on
+the extended core only. The MMU kernel also runs the FDPIC binaries of the
+WikiReader: the TLS word at `0xfbc`, the signal return trampoline and the
+`psrclr 4` atomic sequences are provided by the kernel (`MMU.md`, section 9).
 
-`wremu-kv260 -x` runs the extended C33 of `MMU.md`: user and supervisor
-modes, Sv32 page tables, page faults and `ll.w`/`sc.w`. A kernel built with
-`linux/kv260-mmu.config` on top of `linux/kv260.config` runs on it with an
-MMU and does not boot on a C33 PE. The kernel is linked at `0x80000000`
-and loaded at `0x10040000`, so the loader and the device tree are the same
-as for the no-MMU kernel. Existing FDPIC binaries run unchanged: the TLS
-word at `0xfbc`, the signal return trampoline and the `psrclr 4` atomic
-sequences are provided by the kernel (`MMU.md`, section 9).
-
-```sh
-# In the build VM, with the compiler of linux/toolchain-mmu.sh: the kernel
-# into linux/artifacts/kv260-mmu, in a separate build directory, and mmutest.
-C33_TOOLCHAIN_WORK=$HOME/wr-linux/toolchain-mmu \
-WR_ARTIFACTS=$PWD/linux/artifacts/kv260-mmu \
-WR_LINUX_BUILD=$HOME/wr-linux/linux-build-mmu \
-WR_LINUX_CONFIG_FRAGMENT="$PWD/linux/kv260.config $PWD/linux/kv260-mmu.config" \
-	./linux/build.sh
-c33mmu-linux-musl-gcc -O2 -Wall -Wextra -pthread -o linux/artifacts/kv260-mmu/mmutest \
-	kv260/tools/mmutest.c
-
-# On the host.
-emulator/wremu-kv260 -x -k linux/artifacts/kv260-mmu/vmlinux \
-	-d linux/artifacts/kv260-mmu/kv260.dtb -b root.img
-kv260/tools/mmu-test.py --disk root.img
-```
+The framebuffer node of the device tree points at reserved DDR through
+`memory-region`, so simpledrm can use the RAM copy routines of the kernel to
+update the display. The reservation keeps `no-map` to avoid a second linear
+mapping.
 
 `tools/mmu-test.py` installs `mmutest` and `linux/cc-tests/` in a copy of
-the image with `debugfs` and boots the copy with `-x`. It passes when all
-100 checks pass, TinyCC and PCC build and run every compiler test, and the
-guest powers off. The checks cover user mode and the interrupt flag after
-signal return and ptrace, user copies that fault part way, page
-protection, unaligned loads and stores across lines and pages, demand paging, copy-on-write after `fork`, per-process TLS,
-every emulated atomic sequence, and four threads contending for a
-counter and a mutex. `make -C emulator test-mmu` tests the
-emulator's MMU alone.
+the image with `debugfs` and boots the copy. It passes when four CPUs are
+online, every check passes, TinyCC and PCC build and run every compiler
+test, and the guest powers off. The checks cover user mode and the
+interrupt flag after signal return and ptrace, user copies that fault part
+way, page protection, unaligned loads and stores across lines and pages,
+demand paging, copy-on-write after `fork`, per-process TLS, the vector
+registers, every emulated atomic sequence, and four threads contending for
+a counter and a mutex. `make -C emulator test-mmu` tests the CPU model of
+the emulator alone, and `make -C rtl test-mmu` runs `rtl/mmu_test.S` and
+`rtl/vector_test.S` on the RTL in lockstep with that model.
 
 ### The ELF system
 
@@ -750,9 +317,9 @@ test, a second mapping of the page's frame from `/proc/self/pagemap`.
 memory range and location, and the framebuffer. Without `-m` it keeps
 the original 2 GiB machine and the memory ranges in the supplied tree.
 The test runners pass `--ram MIB` through to either simulator. Use
-`--core-time` with `guest-run.py` for timing comparisons in wremu so
-the guest's timers count simulated clocks. The board driver sets the
-size on hardware.
+`--core-time` with `guest-run.py` for timing comparisons in wremu so the
+guest timers count simulated clocks. The board driver sets the size on
+hardware.
 
 The MMU kernel uses the first 1,792 MiB for its direct map. With
 `CONFIG_HIGHMEM`, user pages and the page cache can also use the rest.
@@ -824,61 +391,11 @@ In the same runs, 32 aligned 4 KiB `memcpy` calls took 117.6 and
 117.2 microseconds. Direct disk I/O bypasses the page cache. Its batch
 times ranged from 0.2% to 2.2% higher over two runs of each kernel.
 
-### FR8 desktop on the KV260
-
-The 190 MHz bitstream from `2695f3ec` ran on the board with 3 GiB,
-the X11 image through `a4576e25`, the musl loader from `5ea091c1`
-and the ARM daemon built on the board from `0539383e`. The service
-used direct 1024×768 scanout with 16-bit color at 60 Hz, and gears used a libGL
-with single-precision instructions. The display, CPU clock and RAM
-size were the same on the previous OC8 desktop.
-
-| Installed desktop | OC8 | FR8 |
-| --- | ---: | ---: |
-| Gears, 400×400, 48 frames | 10.471 FPS | 37.169 FPS |
-| Dillo first content, 480 comments | 1.211 s | 1.052 s |
-| Dillo last visible update | 5.995 s | 5.090 s |
-| Dillo Page Down | 36.94 ms | 33.41 ms |
-| Dillo wheel down | 20.89 ms | 19.58 ms |
-
-These compare whole systems. Gears matched the four reference color
-and depth pairs on both. Dillo used a warm launch with a local page
-from `linux/x11/browser-page.py 480`. Each scroll time is the median
-of three events. The FR8 first launch, which also started Dillo's file
-helper, took 1.506 s to first content and 5.499 s to the last visible
-update. The tests don't include network delay or panel refresh.
-
-The board also ran all nine workloads in `desktop-bench.py` on a
-temporary image with 32 comments and 48 Gears frames. The 125 Hz
-Dillo drag delivered 100 position updates in the XTEST run. The last
-arrived 4.78 ms after release and the viewport matched on return.
-The 300-line xterm test took 104–111 ms for plain text and 141–143 ms
-for colored text. Gears ran at 37.720 FPS before Fluxbox started.
-The separate MMU run passed all 71 checks and the musl suite. All
-three disposable boots, including the copy benchmarks, ended with
-zero AXI errors.
-
-With the new hardware and binaries fixed, swapping just the loader
-reduced the sum of the seven [startup tests](../linux/musl/bench/README.md#process-startup)
-from 204.49 to 185.56 ms. Each program ran once to warm up and four
-times for measurement per loader in old, new, new, old order. This
-measures process startup and exit. Dillo runs with `--version`.
-
-The median of three 1 MiB `memcpy` runs was 1.189 ms. A 1024×768
-pixmap took 2.291 ms to copy to scanout. The installed desktop also
-passed six 1 MiB round trips to the ARM over the private TAP. With
-`net-bench.py`'s handler and payload, the five runs after warmup took
-a median of 41.64 ms to download and 66.09 ms to upload, including
-BusyBox `wget` startup and tmpfs access. The server checked every byte.
-These times exclude Ethernet. During eight `fdatasync` calls on the
-guest root disk, `disk-wake` saw 35 timer wakeups, with a longest
-gap of 11.09 ms for a 10 ms timeout.
-
 ### X11 tests
 
 `tools/x11-test.py` runs the X test of `linux/x11/run.py` on that image
-with `-x`: Xorg's modesetting driver on simpledrm at 1024x768 and 16 bits
-a pixel, with libinput on the virtio keyboard and mouse. It passes when
+with the modesetting driver of Xorg on simpledrm at 1024x768 and 32 bits
+a pixel, and libinput on the virtio keyboard and mouse. It passes when
 xterm runs on a PTY beside xeyes with the 5x8 glyphs drawn, the
 session's processes exit with it, the default desktop starts, "touch /k"
 typed on the virtio keyboard reaches the desktop's xterm, xeyes' pupils
@@ -1797,189 +1314,71 @@ byte-identical to that of a native build. The
 [Primer README](../rtl/boards/tang_primer_20k/README.md#nextpnr-on-the-c33)
 has the build script, instruction counts and profile.
 
-### On the RTL core
-
-`make -C kv260 rtl-cpu` builds `kv260/build/wremu-kv260-rtl`: `kv260.c`
-with the Verilated extended core and translation unit (`rtl/c33_core.sv`,
-`rtl/c33_mmu.sv`) in place of the emulator's CPU, so every instruction of
-the run executes on the RTL. Each memory request completes in the cycle it is
-made. The RTL runs about forty times slower than the emulator's core, so
-`-c` makes the timers count core clocks instead of wall time, and an idle
-core skips to the next timer deadline.
-
-This harness instantiates one RTL core. For [multicore RTL tests](SMP.md#build-and-run)
-build `linux-test` with `LINUX_CORES=2` or `LINUX_CORES=4`. The functional
-`wremu-kv260` emulator selects the count at runtime with `-p`.
-
-```sh
-make -C kv260 rtl-cpu
-kv260/tools/mmu-test.py --disk root.img \
-	--emulator kv260/build/wremu-kv260-rtl --core-time --timeout 3600
-```
-
-The whole test, mmutest and the compiler tests, takes about 17 minutes.
-The ELF system runs on the RTL core the same way:
-
-```sh
-A=linux/artifacts/kv260-mmu
-kv260/tools/mmu-test.py --disk $A/linux.img --mmutest $A/mmutest-elf \
-	--musl-tests $A/musl-tests --no-compilers \
-	--emulator kv260/build/wremu-kv260-rtl --core-time --timeout 3600
-kv260/tools/x11-test.py --emulator kv260/build/wremu-kv260-rtl --core-time \
-	--timeout 21600
-```
-
-mmutest and the musl regression programs take about 7.5 minutes, and the X
-test about 11.
-`RTL_TRACE=N` lists each instruction retired from cycle N on, with the
-registers, on stderr. `make -C rtl test-mmu` runs `rtl/mmu_test.S` on the
-RTL in lockstep with the emulator's core.
-
 ## The fabric
 
-`rtl/kv260_c33_linux.sv` is the machine in the fabric: the extended core
-and the translation unit, the S1C33E07 blocks of `rtl/kv260_linux_io.sv`,
-the internal RAM in block RAM, a boot ROM (`rtl/linux_boot.S`), and the
-guest RAM in the PS DDR through the Primer's first-level cache and
-the KV260 second-level cache. Accesses to
+`rtl/kv260_c33_linux.sv` is the machine in the fabric: the four cores with
+the translation units and private caches (`rtl/kv260_smp.sv`), the
+S1C33E07 blocks of `rtl/kv260_linux_io.sv`, the internal RAM in block RAM, a
+boot ROM (`rtl/linux_boot.S`), and the guest RAM in the PS DDR through the
+second-level cache (`rtl/kv260_l2.sv`). [SMP.md](SMP.md#memory-and-ordering)
+describes the caches and the order of memory accesses. Accesses to
 `0x00400000-0x004fffff` wait in a one-entry slot for the ARM, which serves
 the virtio devices and the power register with the code of `virtio/`. The
-ARM reaches guest RAM through a window port whose accesses pass through
-both caches, so the virtio copies read and write the data the core uses.
-The guest's serial registers and the ARM's console ports share byte
-queues. The baud registers still read back, but the link runs at the
-consumers' pace. Each new receive byte raises the guest interrupt.
-TX-ready and input-full stop either writer when its queue fills.
-`make -C kv260 test-console` checks the queues, interrupt events,
-clock gating and backpressure across pointer wraps.
+ARM reaches guest RAM through a window port whose accesses pass through the
+caches, so the virtio copies read and write the data the cores use.
 
-The default single-core Linux design has separate 128 KiB instruction
-and data caches.
-The data cache is direct-mapped. The instruction cache has 2,048 sets
-of four 16-byte lines. It reads a word from each way in parallel and
-predicts which one to use with a two-bit entry indexed by the folded
-physical line address. The full tag must match before the CPU can use
-the word. A wrong prediction updates the entry and retries the fetch
-without reading L2. A miss fills an empty way first, then uses a
-three-bit tree per set to approximate least-recently-used replacement.
-CPU and ARM stores check all four instruction tags and update matching
-bytes in both caches. Smaller builds use a direct-mapped instruction
-cache. The [SMP design](SMP.md#memory-and-ordering) gives each core
-of the quad 128 KiB for instructions and 128 KiB for data. A store
-updates matching bytes across all the cores.
+The serial registers of the guest and the console ports of the ARM share
+byte queues. The baud registers read back, but the link runs at the pace of
+the consumers. Each new receive byte raises the guest interrupt. TX-ready
+and input-full stop either writer when the queue fills.
+`make -C kv260 test-console` checks the queues, interrupt events, clock
+gating and backpressure across pointer wraps.
 
-The 2 MiB L2 has 8,192 sets of four lines each. Each L2 line holds four
-16-byte words. On sequential reads
-L1 looks one word ahead. A copy stream can continue into the next
-128-byte pair within the same 4 KiB page. L2 recognizes
-forward and backward streams and reads the next 256 bytes into one of
-two alternating buffers in distributed RAM. It can issue this burst
-behind a demand read. Both requests have the same AXI ID and stay in
-one 4 KiB page. The WikiReader selects a 1 MiB L2 without these buffers.
-
-On the Linux machine, a separate 16-entry buffer in distributed RAM
-lets L1 read ahead without another L2 command. On a read hit, L2 uses
-the data port during the tag check to fetch the other 16-byte word of
-the same 32-byte pair. It then uses spare UltraRAM reads for the
-rest of the line and, if resident, the other line in the 128-byte
-pair. New requests take priority. A full store to another pair
-can overlap these reads. An accepted store invalidates its indexed
-slot even if the old data arrives on the same edge. On a miss L2
-saves each word it installs, skipping a speculative line if it
-would replace a dirty or resident line.
-
-L1 checks the full address against both pending stores and the
-L2 buffer. It can take a word while stores to other addresses
-drain. A simultaneous store to the requested word cancels the
-result. An aligned copy or the tail of an unaligned one can use
-the word and install it in L1 on the same clock. The duplicate
-tag RAM can still look up a following store. Another load at
-that point retries its lookup. The stream predictor sees
-these reads too, so a forward or reverse scan still triggers the next
-256-byte burst. The window tests read 4 KiB in each direction in
-256 separate steps. They check every byte, require all 15 speculative
-bursts and allow at most 64 reads on the L2 command port.
-
-On the Linux machine L1 can replace a store in its mailbox on the
-edge where L2 takes it. A run of full 16-byte stores to the same
-64-byte line shares the first tag lookup. The first hit updates
-the replacement and dirty bits, and the remaining words go straight
-to that way. This frees the tag port to start a lookup of the next
-line while the last word is written. On a miss or in the write-through
-range, a separate register holds the outgoing AXI data until the bus
-takes it. L2 checks the line and write policy again for every store.
-A read, a partial store or a map update ends the run. AXI backpressure
-and same-word interlocks still apply.
-
-`make -C kv260 test-l2` checks that L2 accepts 16 stores across four
-resident lines in 16 clocks, forwards and backwards, under both write
-policies. It reads the last word back first. The AXI test varies the
-address and data handshakes independently,
-fills the write response queue and crosses two 256 KiB DMA frames
-mapped in reverse order.
-
-On a demand miss, a buffered pair can fill the cache while the other
-buffer receives the next burst. A resident copy wins and the extra line
-can't evict a dirty victim. Stores and writebacks invalidate matching
-pairs even if the read is still in flight. A registered write port and
-two-deep UltraRAM cascades keep the tag comparison off the RAM write
-enables. A new command targeting the word being written waits a clock.
+The L2 is 1 MiB in UltraRAM: four ways of 4,096 sets of 64-byte lines. A
+miss on the first line of an aligned 128-byte pair fetches both lines in
+one burst, and descending reads are recognized on the second line. The
+extra line can replace only an invalid or clean way.
 
 The ARM window at `0x400000000` spans 4 GiB. The driver maps only the
-assigned RAM. In linear mode the L2 adds the offset to a single DMA
-base. In block mode a table translates each 256 KiB guest block to
-an aligned 36-bit DMA address in either PS DDR bank. The block number
-includes the L2 tag and the upper set bit. The table lookup runs
-alongside a cache probe, or while
-reading a dirty victim for writeback. A cache hit still takes the same
-number of clocks.
+assigned RAM. In linear mode the L2 adds the offset to a single DMA base.
+In block mode a table translates each 256 KiB guest block to an aligned
+36-bit DMA address in either PS DDR bank. With the cores stopped, write 0
+at `0x5c`, append all 16,384 DMA frame numbers (address bits 35 through 18)
+at `0x60`, check the count there, then write 1 at `0x5c`. The upper three
+bytes there read as `MAP`. Bit zero stays clear until the table is
+complete. The driver points unused entries into the guest allocation. The
+guest size in MiB at `0x50` independently bounds core accesses.
 
-With the core stopped, write 0 at `0x5c`, append all 16,384 DMA frame
-numbers (address bits 35 through 18) at `0x60`, check the count there,
-then write 1 at `0x5c`. Its upper three bytes read as `MAP`. Bit zero
-stays clear until the table is complete. The driver points unused
-entries into its own allocation. The guest size in MiB at `0x50`
-independently bounds core accesses.
+A load already in the forwarding slot holds the data port until the ARM
+answers. Waiting for the window at that point would deadlock. Before a RAM
+copy or disk completion the daemon sets the hold bit (bit 5 of the control
+register) and checks the slot. If the slot is occupied, the daemon releases
+the hold and answers the request first. The daemon can also use the window
+while handling a forwarded store, since that store has already released the
+data port.
 
-Forwarded requests enter a one-entry queue before reaching the mailbox.
-This keeps address decoding off the core's busy signal. While bit 5 of
-the control register holds dispatch, a queued request from the core
-can wait while the ARM accesses RAM through the window.
-
-A load already in the mailbox holds the data port until the ARM answers.
-Waiting for the window at that point would deadlock. Before a RAM copy
-or disk completion the daemon sets the hold bit and checks the mailbox.
-If it's occupied, the daemon releases the hold and answers the request
-first. The daemon can also use the window while handling a forwarded
-store, since that store has already released the data port.
-
-The second-level cache writes back, so stores from the guest reach the PS
-DDR late. Registers `0x54` and `0x58` give a range of guest RAM that the
-cache writes through: each store goes to memory as one AXI beat with the
-byte strobes, a cached copy of the line is updated without being marked
-dirty, and a miss does not allocate a line. The first-level cache writes
-every store through already. With the framebuffer in the range, the PS DDR
+The L2 writes back, so stores from the guest reach the PS DDR late.
+Registers `0x54` and `0x58` give a range of guest RAM that the cache writes
+through: each store goes to memory as one AXI beat with the byte strobes, a
+cached copy of the line is updated without being marked dirty, and a miss
+does not allocate a line. With the framebuffer in the range, the PS DDR
 holds the current image for other readers, such as the display controller.
 
-The ARM's loader writes the kernel and the device tree through the window
-while the core is held in reset, then the tree's address and the entry
-point, which the boot ROM loads into `%r7` and jumps to. The register
+The ARM loader writes the kernel and the device tree through the window
+while the cores are held in reset, then the address of the tree and the
+entry point, which the boot ROM loads into `%r7` and jumps to. The register
 block is listed at the top of `rtl/kv260_c33_linux.sv`;
-`host/c33linux.c` is the loader shared by the testbench and the daemon.
-It sets the guest RAM size, framebuffer location and CPU frequency in
-the tree. The software emulator shares the tree patcher and sets the
-memory layout when given `-m`.
+`host/c33linux.c` is the loader shared by the testbench and the daemon. It
+sets the guest RAM size, framebuffer location and CPU frequency in the
+tree. The software emulator shares the tree patcher and sets the memory
+layout when given `-m`.
+
+### Simulation
 
 `make -C kv260 linux-test` builds `kv260/build/linux-test`, the fabric in
 Verilator with the ARM side played over the AXI ports and the PS DDR
-modelled behind the HP port. It takes wremu-kv260's command line,
+modelled behind the HP port. It takes the command line of `wremu-kv260`,
 including `-m MIB` for the guest RAM.
-
-`linux-test` scatters blocks across both DDR banks above 2 GiB. Use
-`-M` to exercise the same path at smaller sizes. `make -C kv260
-test-window` also runs `--test-map`, which checks transfers through all
-12,288 guest blocks at 3 GiB, evictions, the physical backing store
-and the write-through scanout boundaries.
 
 ```sh
 make -C kv260 linux-test
@@ -1988,75 +1387,33 @@ kv260/tools/mmu-test.py --disk root.img --emulator kv260/build/linux-test \
 	--ram 256 --timeout 10800
 ```
 
+| Target | What it checks |
+| --- | --- |
+| `test-smp` | the arbitration of the cluster, then a bare-metal program on four CPUs: atomics, reservations, timers and interprocessor interrupts |
+| `test-smp-stress` | longer random runs of the caches and the window against a memory model |
+| `test-l2` | the AXI write queue, back-to-back masked writes, and reads against a memory model |
+| `test-window` | every AXI burst shape on both ports, stalls, evictions, the write-through range, and the block map at 3 GiB |
+| `test-ram` | the internal RAM from a C33 program |
+| `test-console`, `test-rng` | the console queues and the entropy device |
+
+`linux-test` scatters blocks across both DDR banks above 2 GiB. Use `-M` to
+exercise the same path at smaller sizes.
+
 For longer runs, `make -C kv260 linux-test-pgo` builds a faster
 `kv260/build/linux-test-pgo` alongside the regular simulator. Pass that
 path to `--emulator`. It needs Clang and a matching `llvm-profdata`
 (`xcrun llvm-profdata` on macOS). Override `PGO_CXX` and `LLVM_PROFDATA`
-to select another installation. The build profiles the window test and
-the first 9.5 million clocks of a diskless 256 MiB boot, then recompiles
-with the merged profile. It uses `vmlinux` and `kv260.dtb` from
-`linux/artifacts/kv260-mmu` by default. Set `LINUX_KERNEL` and
-`LINUX_DTB` to train on another build.
-
-On an 83,054,451-clock Linux run with fixed disk and entropy inputs,
-`wc`, gzip decompression, checksums and the user copy test, the optimized
-build took 69 host CPU seconds compared with 93 for the regular build.
-The console log and both simulator profiles matched byte for byte.
+to select another installation. The build profiles the window test and the
+start of a diskless 256 MiB boot, then recompiles with the merged profile.
+Set `LINUX_KERNEL` and `LINUX_DTB` to train on another kernel.
 
 For repeated benchmarks on disposable images, `tools/guest-run.py`,
-`tools/mmu-test.py` and `tools/x11-test.py` accept `--fast-poweroff`.
-After the tests they tell BusyBox to power off the guest directly with
-`poweroff -f`. This skips init's shutdown hooks and delays. Leave the
-option off when testing shutdown itself. The runners still check for
-guest poweroff and AXI errors on the fabric.
+`tools/mmu-test.py` and `tools/x11-test.py` accept `--fast-poweroff`. After
+the tests they run `poweroff -f` in the guest, which skips the shutdown
+hooks and delays of init. The runners still check for guest poweroff and
+AXI errors on the fabric.
 
-At 190 MHz, a run of the mutex and process startup benchmarks, gzip
-decompression, `wc` and six desktop program launches took 576.6 million
-simulator clocks with normal shutdown and 192.0 million with
-`--fast-poweroff`. Two one-second waits during shutdown accounted for
-380 million clocks. The timings printed by the programs exclude shutdown.
-
-`--test-window` first holds the core in reset and checks 1, 2, 4, 8 and
-16-byte beats in FIXED, INCR and WRAP bursts. It checks reads and writes
-separately against full-width transfers. Both ports exercise byte strobes,
-unaligned starts, 256-beat bursts, stalls and incorrect WLAST signals.
-The register tests also send write data before the address and read
-back consecutive registers at several widths. The test drives 4,096 writes
-to twelve lines that share an L2 set, checks the data against a byte
-model across evictions, and checks the write-through line in DDR.
-Both traversal directions must read a fresh page with 15 speculative
-bursts after the initial demand block. The test checks late replies,
-stores to prefetched data, dirty evictions, stalled addresses and the
-limit of two outstanding reads. `make -C kv260 test-l2` checks the AXI
-write queue, back-to-back masked writes, neighbor reads in both
-lines of a pair and cancellation by a later store. The window test
-also requests just the upper 64 bytes of each pair, including after
-a store. These reads must return exactly four words from the right
-half of the buffer. `make -C rtl primer-ddr3-test` exercises the
-L1 with randomized hit and stall patterns, checking that requests
-stay stable until accepted by L2.
-The testbench drives the machine's AXI ports directly.
-
-Finally, both `--test-window` and `--test-map` release the core into
-a small PE program. It posts two stores to adjacent device registers
-and echoes word, byte and halfword loads. The simulated ARM delays
-each response and holds off the next request while writing and reading
-guest RAM through the window. The test checks request order, widths,
-offsets, payloads and the final marker.
-The ARM interconnect is part of the Vivado block design.
-
-`make -C kv260 test-ram` runs a short C33 program from DDR. It writes
-distinct patterns to all 5,632 words of A0 and DSTRAM, checks consecutive
-stores, byte and halfword updates, and runs code from both banks. The
-program powers down the guest on success. It uses the C33 binutils in
-`CROSS_COMPILE` and the loader's usual device tree, which defaults to
-`linux/artifacts/kv260-mmu/kv260.dtb` and can be set with `LINUX_DTB`.
-
-The internal data port uses the registered address, size and store data
-from the I/O path. Each accepted write goes to block RAM when its reply
-is consumed. Consecutive stores can issue every clock. A load immediately
-after a store to internal RAM waits one clock for the port, and a fetch
-that collides with the store retries. The normal read latency is unchanged.
+### Profiling
 
 `LINUX_TEST_PROGRESS=N` prints the clock count and the last retired PC
 every N clocks. `-f N` copies 16 framebuffer rows through the window every
@@ -2151,398 +1508,36 @@ cost many clocks while its load contributes just one word.
 
 ### Build and timing
 
-`make -C kv260 fpga-linux` runs Vivado in the VM. The default output
-directory is `/tmp/kv260-vivado/c33-linux` (`FPGA_LINUX_OUT`). It holds
+`make -C kv260 fpga-linux` runs Vivado in the VM (`vm/run.sh`). The output
+directory is `/tmp/kv260-vivado/c33-linux` (`FPGA_OUT`). It holds
 `kv260-c33-linux.bit.bin`, the checkpoints and the clock, timing, routing
 and utilization reports. `hierarchy.rpt` breaks utilization down by module.
-The single-core defaults in Vivado and Verilator are a 175 MHz target
-and `LINUX_CACHE_INDEX_BITS=13`, or 8,192 lines of 16 bytes each (128 KiB).
-Use `LINUX_CLOCK_HZ=165000000` for the [combined single-core
-build](PERFORMANCE.md). The simulator rounds the DDR model's 240 ns
-read latency to the nearest clock. Changing either setting rebuilds the model.
-An explicit `CLOCK_HZ` or `CACHE_INDEX_BITS` also applies to Linux unless
-the corresponding Linux variable is set. The WikiReader fabric still
-defaults to 140 MHz and 64 KiB.
 
-The [SMP machine](SMP.md) uses private caches and a separate output
-directory ending in `-smp2` or `-smp4`. `LINUX_CORES=2` selects a 120 MHz
-target and `LINUX_CORES=4` selects 160 MHz. The single-core L1 setting
-doesn't change the size of the private caches.
+The clock wizard takes the buffered 100 MHz clock of the PS. The build
+checks that `clk_pl_0` is the master of the fabric clock and keeps 100 ps of
+input jitter on it. The post-route pass adds setup uncertainty for physical
+optimization, then restores nominal timing before checking setup and hold.
+The default is 0.20 ns, and `POST_ROUTE_GUARD_NS=0` skips the pass. Keep a
+separate `FPGA_OUT` for each experiment. [SMP.md](SMP.md#fpga-build) has the
+clock ratios and the utilization.
 
-To use the clock and L1 capacity of the earlier 140 MHz board build,
-add `LINUX_CLOCK_HZ=140000000 LINUX_CACHE_INDEX_BITS=12` to either build.
-Keep a separate `FPGA_LINUX_OUT` for each bitstream.
-
-The clock wizard takes the PS's buffered 100 MHz clock. The build checks
-that `clk_pl_0` is the master of the fabric clock and keeps 100 ps of
-input jitter on it. The post-route pass adds setup uncertainty for
-physical optimization, then restores nominal timing before checking
-setup and hold. The default is 0.5 ns for one core, 0.12 ns for two
-and 0.20 ns for four. `POST_ROUTE_GUARD_NS=0` skips the pass.
-
-| Routed Linux design, Vivado 2026.2 | Original | 140 MHz board | Offline scalar | Offline paired | 190 MHz board |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Requested fabric clock | 130 MHz | 140 MHz | 190 MHz | 190 MHz | 190 MHz |
-| L1 capacity | 64 KiB | 64 KiB | 128 KiB | 128 KiB | 128 KiB |
-| Worst setup slack | +0.002 ns | +0.504 ns | +0.096 ns | +0.070 ns | +0.010 ns |
-| Worst hold slack | +0.010 ns | +0.010 ns | +0.011 ns | +0.022 ns | +0.017 ns |
-| CLB LUTs | 13,047 | 9,365 | 9,290 | 9,651 | 9,933 |
-| CLB registers | 12,403 | 6,647 | 5,354 | 5,454 | 5,508 |
-| ARM interconnect LUTs | 4,619 | 1,344 | 274 | 274 | 268 |
-| MMU LUTs | 904 | 651 | 868 | 920 | 901 |
-| Block RAM tiles | 26 | 26 | 48 | 48 | 48 |
-| UltraRAM blocks | 33 | 33 | 33 | 33 | 33 |
-| DSP slices | 4 | 4 | 4 | 4 | 4 |
-
-The 3 GiB version retains the 190 MHz clock and 128 KiB L1. With
-`POST_ROUTE_GUARD_NS=0.5`, Vivado reported +0.219 ns setup and +0.006 ns
-hold slack across 23,723 endpoints. It used 9,959 CLB LUTs, 5,532
-registers, 52.5 block RAM tiles, 33 UltraRAM blocks and four DSPs.
-The block map itself occupies eight RAMB36s. The design as a whole
-adds 26 LUTs and 4.5 block RAM tiles to the last column above.
-
-The 2 MiB L2 build kept the same clock, L1 and 3 GiB RAM map. It met
-timing at all 28,685 endpoints with +0.147 ns setup and +0.004 ns
-hold slack. All 30,899 routable nets were routed. The design uses
-11,354 CLB LUTs (9.69%), 5,758 registers, 68.5 block RAM tiles, all
-64 UltraRAMs and four DSPs. The L2 accounts for 2,642 LUTs, including
-164 used as memory. We also simulated a 256 KiB L1. It changed the
-full-screen copy from 3.51 to 3.52 ms and cut the four shell workloads
-by 0.9–1.9%, so the board keeps the 128 KiB L1.
-
-The Linux core also enables the [branch history table](../rtl/README.md).
-It adds 510 LUTs and 97 registers to the 2 MiB L2 build. At 190 MHz the
-result uses 11,864 LUTs (10.13%) and 5,855 registers, with the same RAM
-and DSP counts. All 31,080 routable nets were routed. Setup slack was
-+0.037 ns and hold slack was +0.004 ns across 33,975 endpoints.
-
-On the 3 GiB board we booted the same console image on each bitstream
-and ran this sequence five times. The table gives medians in ms.
-The 13,054 lines in the input are the strings from the same BusyBox
-binary, 107,496 bytes before compression. The outputs matched on every run.
-
-| Command | Static | With history |
-| --- | ---: | ---: |
-| `gzip -dc test.gz \| cksum` | 68.547 | 65.755 |
-| `wc -l lines` | 19.133 | 18.281 |
-| `strings ref-busybox \| sort \| cksum` | 123.399 | 119.476 |
-| `dd if=/dev/zero bs=4096 count=256 \| md5sum` | 104.314 | 103.530 |
-
-Boot through fast poweroff for the 20 commands took 520,651,611 and
-503,638,395 clocks respectively. In Verilator, booting with 256 MiB
-and running one iteration reduced empty cycles after redirects from
-7,194,639 to 2,461,071. Other stalls absorbed some of that gain.
-Total clocks fell from 114,420,724 to 111,175,330.
-
-The [packed byte instructions](MMU.md#86-packed-bytes) scale and add
-four bytes at a time. Xorg runs
-both through normal C33 instructions. The pixels stay in C33 registers
-and memory. This path doesn't involve a virtqueue, a new buffer shared
-with the host, or an ARM request for each draw.
-
-The routed 190 MHz build with the pixel unit uses 11,951 LUTs (10.20%),
-6,151 registers, 68.5 block RAM tiles, 64 UltraRAMs and 28 DSPs. These
-are totals for the entire design. The net increase over the history
-build was 87 LUTs, 296 registers and 24 DSPs.
-
-The first route missed setup by 0.004 ns. An extra optimization pass
-on the checkpoint reached +0.028 ns. Simplifying the fetch queue's
-write enables lets the standard build meet timing with +0.118 ns setup
-and +0.008 ns hold across all 37,043 endpoints. All 31,598 routable
-nets were routed. On a flush the queue can still shift the payload
-because the same clock clears its valid bits. The saved retry address
-can also change speculatively while a fetch request is outstanding.
-The core only reads it when the saved address is valid.
-
-With wide fetch the extended core can now pair an EXT in the last
-halfword of a fetch with an eligible consumer at the start of the next
-queued fetch. Its other halfword stays in the queue. The first prefix
-remains the restart address. The core issues delay slots and faulting
-fetches separately. Decode checks the original first word for extended
-opcodes while choosing the pair. The pixel unit samples its operands
-separately to keep the load and store controls off the DSP inputs.
-
-The directed RTL test saw 68 pairs across fetch boundaries, or 56
-with memory stalls. The 190 MHz route used 12,251 LUTs and 6,241
-registers, with unchanged RAM and DSP counts. Vivado reported +0.169 ns
-setup and 0.000 ns hold across 37,287 endpoints, with all 31,987
-routable nets routed.
-
-On the board the same five repetitions of the four commands above
-took 510,613,173 clocks before and 483,123,956 after, including Linux
-startup and poweroff. The command medians in ms give a less noisy
-comparison than the two boot times.
-
-| Command | Within a fetch | Also across fetches |
-| --- | ---: | ---: |
-| gzip and checksum | 65.694 | 64.461 |
-| Line count | 18.275 | 18.013 |
-| Extract strings, sort and checksum | 119.795 | 118.786 |
-| MD5 of 1 MiB of zeros | 103.381 | 99.196 |
-
-In Verilator, booting with 256 MiB, running one iteration and powering
-off went from 109,671,366 to 106,794,810 clocks. Checksums and line
-counts matched on the board and in simulation.
-
-The single-clock KV260 cache can start the next data lookup while it
-installs a demand fill. For example, `copy.w` can submit its destination
-store on the same edge that returns its source. With `EXTRA_READ_PORT=1`
-the default single-core Linux machine uses separate 128 KiB instruction
-and data caches.
-They reuse the RAMs that previously held two copies of a shared cache.
-A data fill can replace a line without evicting code at the same index.
-Loads can follow stores to other indices without interrupting fetch.
-The dual-clock Primer builds keep the shared arrays and a one-line
-victim buffer for displaced code.
-
-Every store, including a write through the ARM window, checks both
-tags and updates each matching line. The instruction tag RAM has a
-second port for this check. The cache saves both results through any
-stall, then registers the write address, byte enables and data together.
-A conflicting lookup retries until the write reaches its RAM. A store
-that follows a data fill to the same index checks the incoming tag
-directly. These paths avoid relying on the result of a block RAM read
-during a write to the same row. With 8,192 rows each 16-bit slice uses
-four 8,192 × 4 block RAMs to keep a bank select off the read path and
-allow individual byte writes.
-
-`make -C rtl primer-ddr3-test` compares both arrangements against a
-memory model. The split cache test also keeps different lines at the
-same index, writes to cached code and checks a store that hits both
-caches. Run with `PRIMER_CACHE_INDEX_BITS=13` for both direct-mapped
-and four-way instruction caches. The four-way test also forces wrong
-way predictions, partial writes to all ways and replacement with eight
-competing lines in each set. `make -C kv260 test-l1-verilator` repeats
-the selected Linux configuration with multiple random seeds.
-
-The 190 MHz route used 12,249 LUTs, 6,236 registers, 72.5 block RAMs
-(four extra), 64 UltraRAMs and 28 DSPs. It met setup by 0.136 ns and
-hold by 0.014 ns across 37,412 endpoints with all 31,979 routable nets
-routed. On the board an overlapping 1 MiB move fell from 2.30–2.31 ms
-to 1.98–1.99 ms. See the [copy measurements](../linux/musl/bench/README.md#overlapping-l1-refills).
-
-Adding the 16-entry read buffer used 610 more LUTs and 21 more
-registers. The 190 MHz route used 12,859 LUTs, 6,257 registers,
-72.5 block RAMs, 64 UltraRAMs and 28 DSPs. It met setup by 0.051 ns
-and hold by 0.010 ns across 38,509 endpoints. All 32,651 routable
-nets were routed. Full-screen RGB565 copies on the board took
-[2.86–2.88 ms](../linux/musl/bench/README.md#reusing-neighboring-l2-words).
-
-The packed byte multiply takes three execute cycles.
-For a product `256h + l`, rounding after division by 255 gives
-`h + floor((h + l + 127) / 255)`. Each correction is 0, 1 or 2.
-Compute both corrections alongside the sum of the high bytes. The
-datapath test checks all 65,026 possible integer inputs to the
-rounding step and 65,536 vectors per packed instruction.
-
-At 190 MHz this version used 12,910 LUTs and 6,111 registers with
-the same RAM and DSP counts. Vivado reported 0.030 ns setup and
-0.000 ns hold slack with all constraints met at 36,376 endpoints.
-All 32,581 routable nets were routed. In one boot of each bitstream
-with identical software, `pix-bench` went from 42 to 40 ns per
-pixel on both backgrounds. All pixel hashes matched.
-
-Doubling the load and store micro-TLBs to 64 entries each cost 157 LUTs
-and 96 registers. On the KV260 the 480-comment page's last visible
-update went from 6.82 to 6.73 seconds on warm launches. In a separate
-copy benchmark, the wider TLBs changed the aligned 1 MiB copy time by
-less than 1%.
-
-The [unsigned divider](MMU.md#87-unsigned-division) adds another 224
-LUTs and 111 registers. A leading-bit comparison selects the initial
-shift, then each subtraction produces one quotient bit. The 190 MHz
-route uses 13,291 LUTs, 6,318 registers, 72.5 block RAMs, 64 UltraRAMs
-and 28 DSPs. Vivado reported 0.135 ns setup and 0.014 ns hold slack
-at 37,201 endpoints. All 33,056 routable nets were routed.
-
-The 190 MHz build with [paired compares](../rtl/README.md) and
-[longer L2 reads](../linux/musl/bench/README.md#reading-through-older-stores)
-used 13,751 LUTs, 6,335 registers, 72.5 block RAMs, 64 UltraRAMs
-and 28 DSPs. The board run used the CPU at `d6e43b8b` with the
-cache changes, before binary32. Vivado reported 0.110 ns setup
-and 0.003 ns hold slack across 37,470 endpoints. All 33,583
-routable nets were routed. On the KV260, three 1 MiB copy runs
-gave a median of 1.189 ms with aligned buffers and 1.176 ms
-with the source displaced by one byte.
-
-The first [binary32 unit](MMU.md#88-single-precision-arithmetic) used
-916 LUTs, 371 registers and two DSPs. The whole design with this
-unit routed at 190 MHz using 14,678 LUTs (12.53%), 6,780 registers,
-72.5 block RAMs, 64 UltraRAMs and 30 DSPs. Vivado 2026.2 reported
-0.042 ns setup and 0.002 ns hold slack across 38,433 endpoints,
-with all 34,692 routable nets routed. The tightest setup path
-runs from the execute instruction class to an L1 address input.
-
-To meet that clock, decode now prepares the branch recovery
-addresses and folds the data translation hint's offset before
-the address calculation. A paired compare uses the predicted
-instruction page for the hint even on a redirect. The MMU still
-checks the full address and can retry on a different page. The
-Verilator build checks recovery addresses, data hints and external
-request acceptance against their original expressions.
-
-The next 190 MHz implementation pairs register moves with dependent
-arithmetic, rotates the high bits of the data translation hint, queues
-forwarded I/O. Its binary32 unit handles two quotient
-bits per iteration and shortens the common normalization paths. The
-unit uses 1,119 LUTs, 396 registers and two DSPs. The whole machine
-uses 15,220 LUTs, 6,858 registers, 72.5 block RAMs, 64 UltraRAMs and
-30 DSPs. Vivado routed all 35,645 nets with 0.004 ns setup and
-0.002 ns hold slack across 38,501 endpoints.
-
-In the standalone test of 1,836,504 operations, mean cycles after
-start fell from 8.02 to 5.10 for addition, 6.16 to 5.30 for multiply,
-31.01 to 17.22 for divide and 4.95 to 2.54 for integer to float.
-Using the same binary32 Mesa library, changing just the floating-point
-unit in Verilator raised the 400×400 glxgears result from 35.86 to
-37.41 FPS over 12 frames. All four color and depth pairs matched.
-These measurements use the simulated FPGA clock.
-
-The next placement improves setup slack to 0.057 ns at the same
-190 MHz. The CPU selects signed byte and halfword lanes before a load
-returns. It also prepares a page hint while decoding a branch prefix.
-L2 puts the possible write address on AXI while looking up the tag.
-Only a store that needs the bus raises AWVALID. Vivado routed 35,641
-nets with 0.002 ns hold slack across 38,505 endpoints, using 15,228
-LUTs and 6,842 registers. RAM and DSP use stayed the same. Verilator
-checks the selected lanes against the original load extension on every
-completed access. The [FR8 desktop tests](#fr8-desktop-on-the-kv260)
-used this placement on the board.
-
-The 190 MHz board build at `920a4dd2` lets a load use the other L1
-RAM port while a copy writes its destination. A fetch can reuse the
-previously read instruction word if its index and tag still match.
-The cache retries a load that collides with the write. The ARM window
-uses a separate store completion signal to keep the load tag check off
-the AXI write handshake. Vivado met timing at all 23,577 setup and hold
-endpoints. The tightest setup path runs from the core's saved PC to
-the enable for the forwarding offset.
-
-The scalar 190 MHz build uses the RTL at `d3b08116` with the Linux defaults
-above. Vivado reports a 190.000 MHz clock and constrained all 23,380
-internal setup endpoints. The longest setup path runs from the L1 tag
-RAM to a data TLB valid bit. This build passed routing, bitstream
-generation and simulation. It hasn't run on the board.
-
-The paired build adds early L1 miss submission and uses both halves of
-each aligned fetch. Vivado constrained all 23,492 internal setup endpoints.
-The longest setup path runs from an L1 tag RAM to the fetch queue enable.
-This build also passed routing and bitstream generation and hasn't run
-on the board. In Verilator, booting Linux, running three BusyBox pipelines
-and powering off took 97,234,887 clocks. The scalar build took 100,780,404
-clocks with the same kernel, disk and inputs. The two runs produced the
-same gzip and sorted strings checksums and counted 13,054 lines. Both
-finished with zero AXI errors.
-
-The 140 MHz design met timing before the post-route pass with +0.209 ns
-setup and +0.010 ns hold slack. After optimization the slowest setup path
-runs from an L1 data RAM to the write enable for a TLB entry's ASID.
-All 25,344 internal timing endpoints are constrained. Vivado flags three
-LUT-driven asynchronous resets in the AXI width converter's FIFOs
-(`LUTAR-1`) and advises fixing the MMCM location (`CLKC-56`).
-
-In the 130 MHz build, a stack probe compared two page numbers before
-the MMU saw its address. The core now probes the last word directly and
-computes the precise fault address separately. It also selects the next
-fetch address while checking for faults. An exception cancels the request.
-
-In the 140 MHz build the ARM's register and RAM window ports shared a
-128-to-32-bit converter and a 32-bit AXI Interconnect in area mode.
-The L2 had its own 128-bit port to DDR.
-
-With the ELF image, `mmutest-elf` and 256 MiB of RAM, the original and
-140 MHz designs printed identical logs in Verilator at 140 MHz. Both
-passed 42 checks and powered off after 571,613,913 clocks with zero AXI
-errors. This comparison covers the core, MMU and caches. It doesn't
-measure ARM access latency through the interconnect.
-
-```sh
-A=linux/artifacts/kv260-mmu
-make -C kv260 linux-test
-kv260/tools/mmu-test.py --disk "$A/linux.img" --mmutest "$A/mmutest-elf" \
-    --no-compilers --emulator kv260/build/linux-test --ram 256 --timeout 5400
-```
-
-### Copy performance
-
-At 140 MHz in Verilator, copying 128 KiB with aligned 4 KiB calls to
-musl memcpy took 0.842 ms, down from 1.665 ms. The kernel batches four
-words per user copy and counts completed stores on a fault. The BusyBox
-1 MiB dd and md5sum pipeline went from 311 ms to 258 ms. The
-[copy benchmark](../linux/musl/bench/README.md) includes the commands,
-alignment cases and exact guest timings.
-
-On the KV260, the complete change from the 130 MHz system to the
-140 MHz system cut the same aligned copy from 1.792 ms to 0.839 ms.
-The MD5 pipeline took 256 ms, down from 328 ms, with a matching digest.
-The 190 MHz board build took 0.117 ms for the aligned copy and 103 ms
-for that pipeline. Both the KV260 and Verilator passed all 65 MMU
-checks and the musl suite with zero AXI errors.
-The [board comparison](../linux/musl/bench/README.md#kv260-hardware)
-includes the kernel and library changes as well as the clock increase.
+### The ARM window
 
 The ARM daemon uses aligned 128-bit loads and stores for the guest RAM
-window. AArch64 LDR and STR on a Q register use the full HPM0 width.
-At the edges the daemon uses aligned 8, 4, 2 or 1 byte transfers.
-A 16-bit ring index takes one transfer.
+window. AArch64 LDR and STR on a Q register use the full HPM0 width. At the
+edges the daemon uses aligned 8, 4, 2 or 1 byte transfers. A 16-bit ring
+index takes one transfer.
 
-The current design keeps the 128-bit AXI4 path through the interconnect
-to both targets. Each RAM beat addresses one 16-byte L1 line. Partial
-writes select byte lanes in that line. The window leaves a pending
-`copy.w` source intact. The control block serializes the addressed
-32-bit registers within each beat, so the daemon can keep its existing
-32-bit register accesses. Each read side effect happens once even if
-the ARM stalls. The [virtio block test](../linux/musl/bench/README.md#virtio-block-io)
-measures the change in Verilator.
+The 128-bit AXI4 path runs through the interconnect to both targets. Each
+RAM beat addresses one 16-byte line, and partial writes select byte lanes
+in that line. The control block serializes the addressed 32-bit registers
+within each beat. Each read side effect happens once even if the ARM
+stalls. The write response waits for the final store to finish.
 
-The RAM window can start the next access as the previous one completes.
-It buffers incoming write beats and reserves room for read replies
-before issuing them. If the ARM pauses a read, the FIFO holds the data
-and `RLAST` stays with the same beat. Masked writes advance the burst
-address without touching the cache. The write response waits for the
-final store to finish.
-
-`make -C kv260 test-window` times a 4 KiB page already in L1 with both
-linear and scattered RAM. In Verilator, a 256-beat burst went from
-516 to 261 clocks for writes and from 769 to 259 for reads, including
-address and response handshakes. This measures the fabric with the
-AXI initiator ready every clock. The board rates below also include
-the ARM, the interconnect and cache misses.
-
-With both AXI4 targets on the same crossbar and a 128 KiB L1, the two
-185 MHz Vivado builds gave these post-route results. The 32-bit version
-used a shared width converter. Both builds used the same C33 core and MMU.
-
-| Crossbar width | LUTs | Registers | Setup slack | Hold slack |
-| --- | ---: | ---: | ---: | ---: |
-| 32 bits | 9,442 | 5,728 | +0.230 ns | +0.002 ns |
-| 128 bits | 8,778 | 5,306 | +0.194 ns | +0.021 ns |
-
-The following board measurements used the earlier bridge that split
-each 128-bit transfer into four 32-bit beats.
-
-| ARM access width | Write 1.5 MiB | Read 1.5 MiB |
-| --- | ---: | ---: |
-| 32 bits | 23.91 ms | 76.67 ms |
-| 64 bits | 16.85 ms | 53.91 ms |
-| 128 bits | 14.16 ms | 41.32 ms |
-
-These are medians of three passes per width on the same board at
-140 MHz. With the guest stopped, `window-bench` snapshots the first
-1.5 MiB of guest RAM, writes back those bytes, reads them and checks
-the data and AXI error count. This measures a contiguous transfer
-through the caches. It excludes contention with a running guest and
-the cost of SDL rendering.
-
-Running the same 128-bit test immediately before and after the
-190 MHz upgrade gave median write times of 14.247 and 3.669 ms and
-read times of 41.232 and 21.849 ms. The new design keeps all 128 bits
-through the crossbar.
-
-Run `make -C kv260 test-window` to check the ARM helpers and the
-Verilated window separately. To repeat the hardware measurement, leave
-the C33 Linux design loaded and stop the guest before running these
-commands on the board. Keep the guest stopped until the test exits.
+To measure the window on the board, stop the guest and leave the design
+loaded. Keep the guest stopped until the test exits: `window-bench`
+snapshots the first 1.5 MiB of guest RAM, writes back those bytes, reads
+them and checks the data and the AXI error count.
 
 ```sh
 make -C kv260/arm window-bench
@@ -2607,15 +1602,15 @@ for measuring responsiveness separately from throughput.
 ### On the board
 
 The module parameter `ram_mib` sets the guest RAM in whole MiB, from 16
-to 3,072. It defaults to 256 for compatibility. The daemon `c33-linuxd`
-loads the kernel, serves the devices and makes the terminal the C33's
-console.
+to 3,072. It defaults to 256. The daemon `c33-linuxd`
+loads the kernel, serves the devices and makes the terminal the console of the
+guest.
 
 ```sh
-cd arm && make && sudo make install-c33-linux C33_BITSTREAM=../kv260-c33-linux.bit.bin
+cd arm && make && sudo make install BITSTREAM=../kv260-c33-linux.bit.bin
 sudo xmutil unloadapp
 sudo xmutil loadapp kv260-c33-linux
-sudo c33-linuxd -x -k vmlinux -d kv260.dtb -b root.img
+sudo c33-linuxd -k vmlinux -d kv260.dtb -b root.img
 ```
 
 `-t TAP` connects the network device to an existing TAP interface with
@@ -2650,24 +1645,21 @@ PWM signal to the connector.
 
 The [K26 fan connection](https://xilinx-wiki.atlassian.net/wiki/pages/viewpage.action?pageId=2459172876)
 runs through the programmable logic. Loading a custom bitstream
-replaces the starter kit's wiring. In both designs, [fan.tcl](fpga/fan.tcl)
+replaces the wiring of the starter kit. [fan.tcl](fpga/fan.tcl)
 selects bit 2 of the PS TTC0 waveform bus and sends it directly to
-[HDA20 on pin A12](fpga/fan.xdc). The WikiReader connects it in the
-block design. The Linux build routes just this net after optimizing
-the CPU so the extra pin doesn't change the 190 MHz placement.
+[HDA20 on pin A12](fpga/fan.xdc). The build routes just this net after optimizing the
+CPUs so the extra pin doesn't change the placement.
 Ubuntu's device tree selects the 40 µs period (25 kHz) and polarity.
 Fan control works independently of the guest while the design is loaded.
 
 #### Giving the C33 Linux desktop 3 GiB
 
-Use the block map bitstream, its matching 4 GiB window overlay, the
-current driver and daemon, and the MMU kernel built with
-`linux/kv260-mmu.config` (`CONFIG_HIGHMEM=y`). The loader moves the
+The kernel uses RAM above the linear map as high memory. The loader moves the
 device tree and framebuffer to the new top of RAM. The same root disk
 works at every size. The ARM boot partition and `cma=800M` stay as
 shipped.
 
-With these pieces installed and `kv260-machine` managing the C33, set a
+With `kv260-machine` managing the C33, set a
 persistent size on Ubuntu. Close guest applications and end the X session
 first so the guest can unmount its disk. Stop the daemon before unloading
 the design to release the display and all mappings.
@@ -2717,7 +1709,7 @@ board, and `nmcli con down c33` stops it.
 ```sh
 sudo kv260/tools/board-net-setup.sh
 sudo nmcli con up c33
-sudo c33-linuxd -x -t c33tap0 -k vmlinux -d kv260.dtb -b linux.img
+sudo c33-linuxd -t c33tap0 -k vmlinux -d kv260.dtb -b linux.img
 ```
 
 The ELF image starts a DHCP client on `eth0` and has `ip`, `ifconfig`,
@@ -2838,13 +1830,13 @@ the pointer in the guest follows the pointer on the host. The framebuffer is cop
 window port 16 rows at a time between services of the machine, under the
 hold bit, once every 100 ms, and the window is redrawn when the copy has
 changed. A whole copy passes through the caches of the machine. From a
-Mac, over ssh as for the WikiReader:
+Mac, over ssh:
 
 ```sh
 ssh -t -C -Y ubuntu@kv260 'cd c33-linux && sudo --preserve-env=DISPLAY \
 	XAUTHORITY=$HOME/.Xauthority SDL_RENDER_DRIVER=software \
 	SDL_FRAMEBUFFER_ACCELERATION=0 LD_PRELOAD=/usr/local/lib/wikireader-noshm.so \
-	c33-linuxd -x -w -k vmlinux -d kv260.dtb -b root.img'
+	c33-linuxd -w -k vmlinux -d kv260.dtb -b root.img'
 ```
 
 `-o` shows the framebuffer on the display output of the board instead: the
@@ -2889,18 +1881,18 @@ event times. Pointer acceleration varies with delivery time, and scanout
 can trail the events.
 
 ```sh
-sudo c33-linuxd -x -o -k vmlinux -d kv260.dtb -b root.img
+sudo c33-linuxd -o -k vmlinux -d kv260.dtb -b root.img
 ```
 
 ### Start at power-on
 
-`arm/kv260-machine` starts one of the two machines at power-on, from a systemd
-unit, and switches between them. Install both designs first, set the paths
-of the images in `/etc/default/kv260-machine`, and select a machine:
+`arm/kv260-machine` starts the machine at power-on, from a systemd unit.
+Install the design first, set the paths of the images in
+`/etc/default/kv260-machine`, and start it:
 
 ```sh
 cd arm && sudo make install-machine
-sudo kv260-machine c33          # or wikireader; now and at power-on
+sudo kv260-machine start        # now and at power-on
 sudo kv260-machine console      # the serial console; Ctrl-b d leaves it
 sudo kv260-machine stop         # until the next power-on
 ```
@@ -2909,7 +1901,7 @@ It loads the design, starts the network connection `c33`, and uses the
 display output when a display is connected at that time; a display connected
 later is used after the machine is started again. After some warm reboots the
 USB hub of the carrier card is absent, and the script then binds the USB
-host controller again. A stop, a switch or a reboot of the board
+host controller again. A stop or a reboot of the board
 shuts the C33 Linux machine down first, from the shell on its serial
 console. The console output is in the journal, under `kv260-console`.
 

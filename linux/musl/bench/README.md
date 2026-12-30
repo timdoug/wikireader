@@ -38,7 +38,7 @@ mkdir -p kv260/build/copy
 # On the host with the three libraries in kv260/build/copy
 # Set KERNEL, DTB and DISK to the C33 MMU guest files.
 D=kv260/build/copy
-make -C kv260 linux-test LINUX_CLOCK_HZ=175000000
+make -C kv260 linux-test
 python3 kv260/tools/guest-run.py --ram 256 --emulator kv260/build/linux-test \
     --mapped --write-through --core-time --kernel "$KERNEL" --dtb "$DTB" --disk "$DISK" \
     --install "$D/malloc-bench:/mall" --install "$D/0034.so:/base" \

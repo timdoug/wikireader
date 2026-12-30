@@ -1,11 +1,8 @@
 # From WikiReader to a C33 Linux workstation
 
-*Board results through December 24, 2026 · Quad build December 25, 2026*
-
 We took the processor architecture of a $99 offline Wikipedia reader and
-turned it into a **190 MHz, 3 GiB, 1080p Linux workstation** running on our
-own implementation of the processor. The board runs a single C33 core.
-We've also built a [four-core version](SMP.md) and tested it in simulation.
+turned it into a **four-core, 160 MHz, 3 GiB, 1080p Linux workstation**
+running on our own implementation of the processor.
 
 The part that makes this fun is how much of the computer we can change.
 We can design an instruction, implement it in SystemVerilog, teach GCC to
@@ -15,21 +12,17 @@ use it, and measure what it does for a real Linux application on the board.
 
 | Feature | Original WikiReader | Our AMD Kria KV260 |
 | --- | --- | --- |
-| CPU | Epson S1C33E07 | Our extended C33 soft core |
-| CPU clock | 60 MHz | **190 MHz** |
+| CPU | Epson S1C33E07 | Four of our extended C33 soft cores |
+| CPU clock | 60 MHz | **160 MHz** |
 | RAM | 16 or 32 MiB | **3 GiB of DDR4** |
 | Memory management unit | None | Sv32 |
-| Floating point | Software | Hardware single precision |
-| L1 cache | — | 128 KiB |
-| L2 cache | — | 2 MiB |
+| Floating point | Software | Hardware single and double precision |
+| Vectors | None | Sixteen 128-bit registers |
+| L1 cache | — | 128 KiB + 128 KiB per core |
+| L2 cache | — | 1 MiB |
 | Display | 240×208 monochrome | **1920×1080, 32-bit color, at 60 Hz** |
 | Operating system | WikiReader firmware | Linux 7.4 |
 | Desktop | — | Xorg, Fluxbox, Mesa, Dillo, xterm |
-
-The KV260 can also load a separate 140 MHz FPGA design that runs the
-original WikiReader firmware and card software unchanged. That gives us
-both a [compatible WikiReader](README.md#the-wikireader) and an
-[extended C33 Linux machine](README.md#the-c33-linux-machine) on one board.
 
 ## What we've built
 
@@ -42,13 +35,16 @@ beyond what Epson originally shipped.
 - Virtual memory, user and supervisor modes, and page faults
 - Load-linked and store-conditional instructions for atomic operations
   and threading
-- Hardware integer division, single-precision floating-point arithmetic
-  and conversions
+- Four coherent cores in one Linux kernel
+- Hardware integer division, and single- and double-precision
+  floating-point arithmetic and conversions
+- Unaligned loads and stores
+- 128-bit vectors of integers and floating-point values
 - Instructions for memory copies, fills and arithmetic on packed pixels
 - A two-level cache hierarchy backed by DDR4
 
-The processor runs at 190 MHz while the interval timers keep their
-original 60 MHz rate. Linux reports both in `/proc/cpuinfo`. Its delay
+The processors run at 160 MHz while the interval timers count at the
+original 60 MHz. Linux reports both in `/proc/cpuinfo`. The delay
 calibration counts timer ticks, which is why `BogoMIPS` still reads 120.
 
 See the [CPU implementation](../rtl/c33_core.sv), [floating-point
@@ -74,7 +70,7 @@ changes feel with a real keyboard, mouse and monitor.
 
 The [GNU toolchain](../host-tools/toolchain-c33/README.md),
 [Linux port](../linux/README.md) and [desktop tests](README.md#x11-tests)
-have their own build and test notes.
+have separate build and test notes.
 
 ## How the desktop works
 
@@ -87,9 +83,9 @@ have their own build and test notes.
          └────────────┬─────────────┘
                       │
          ┌────────────┴─────────────┐
-   FPGA  │ Our 190 MHz C33 CPU      │
-         │ MMU · FPU · Pixel ops    │
-         │ 128 KiB L1 · 2 MiB L2    │
+   FPGA  │ Four 160 MHz C33 CPUs    │
+         │ MMU · FPU · Vectors      │
+         │ 256 KiB L1 each · 1 MiB L2│
          └────────────┬─────────────┘
                       │
                  3 GiB DDR4
@@ -106,8 +102,8 @@ have their own build and test notes.
 
 Opening Hacker News in Dillo is a good way to see who does what.
 
-1. The ARM side passes network traffic through a TAP interface. C33 Linux
-   owns the sockets, TCP/IP stack and filesystem.
+1. The ARM side passes network traffic through a TAP interface. The
+   sockets, TCP/IP stack and filesystem run in C33 Linux.
 2. Dillo runs on the C33, parses the HTML and lays out the page.
 3. FLTK, Xft, Xorg and Pixman rasterize text, blend pixels and draw the
    window on the C33.
@@ -127,100 +123,26 @@ at boot and handles the serial console. It provides five virtio devices
 for disk, network, keyboard, mouse and random data. Graphics don't go
 through virtio.
 
-See [where the desktop runs](README.md#where-the-desktop-runs) or open
-the [interactive hardware map](../linux/artifacts/kv260-mmu/fr8-190/hardware.html)
-in the local build archive. The map predates the 1080p upgrade and shows
-the paths through the machine for individual operations.
+See [where the desktop runs](README.md#where-the-desktop-runs).
 
 ## How fast is it?
 
-These are measurements from the physical board. The first four rows
-compare the previous OC8 desktop with the newer FR8 desktop at the same
-190 MHz CPU clock and 3 GiB RAM. The last two rows measure separate
-changes to the display path and the musl dynamic loader.
-
-| Workload | Earlier | Optimized |
-| --- | ---: | ---: |
-| OpenGL gears, 400×400, 48 frames | 10.47 FPS | **37.17 FPS** |
-| Dillo first content, local page with 480 comments | 1.211 s | **1.052 s** |
-| Dillo last visible update on that page | 5.995 s | **5.090 s** |
-| Dillo Page Down | 36.94 ms | **33.41 ms** |
-| Last window position update after mouse release | 47–129 ms | **8.5–10.6 ms** |
-| Seven process startup benchmarks combined | 204.49 ms | **185.56 ms** |
-
-The OpenGL test rendered the same four reference color and depth pairs
-on both systems. The Dillo launch was warm and excluded network delay.
-The drag test measured when the client saw the last position change at
-125 Hz input. It didn't measure the monitor's refresh or physical input
-latency. Direct scanout brought that delay down to 13–15 ms, then the
-2 MiB L2 and read-ahead brought it down to 8.5–10.6 ms.
-
-Other results from the board include these milestones.
-
-- **841 MiB/s** for a 1 MiB `memcpy`, with a median time of 1.189 ms
-- **2.291 ms** to copy a 1024×768 pixmap to the display buffer
-- **104–111 ms** to display 300 lines of plain text in xterm
-- **71 of 71 MMU checks passed**, along with the musl regression suite
-
-These measurements used the **1024×768 desktop**. The current 1080p
-desktop has 2.64 times as many pixels. We confirmed direct scanout at
-1920×1080 with a 3,840-byte stride. We haven't rerun the performance
-suite at that resolution.
-
-See the [board benchmarks](README.md#fr8-desktop-on-the-kv260) and
-[direct scanout and window dragging results](README.md#direct-scanout).
-
-## How much FPGA is left?
-
-The deployed 190 MHz design with fan control uses the following resources.
-
-| Resource | Used | Available | Utilization |
-| --- | ---: | ---: | ---: |
-| LUTs | 15,228 | 117,120 | **13.0%** |
-| Registers | 6,842 | 234,240 | **2.9%** |
-| DSP slices | 30 | 1,248 | **2.4%** |
-| Block RAM tiles | 72.5 | 144 | **50.3%** |
-| UltraRAM blocks | 64 | 64 | **100%** |
-
-That leaves 101,892 LUTs and 1,218 DSP slices. The L2 cache occupies all
-the UltraRAM. The design met timing at 190 MHz with 0.056 ns of setup
-slack and 0.002 ns of hold slack. Future additions have plenty of logic
-available, but they'll need to fit the timing and memory bandwidth budget.
-
-The [CPU performance notes](PERFORMANCE.md) track the newer core's
-second execution lane, branch prediction and cache changes. They list
-simulator measurements and routed FPGA builds separately from the
-deployed desktop.
+With four CPUs online, a batch of four gzip jobs runs **3.32× as fast** as
+on one CPU of the same machine. The [measurements](PERFORMANCE.md) list the
+workloads and the commands that repeat them.
 
 ## Where we are today
 
 The board starts a networked Linux desktop with persistent storage, USB
 keyboard and mouse, hardware arithmetic, automatic cooling and a
-**1920×1080 display at 60 Hz**. The fan is back under Ubuntu's automatic
-control through a dedicated connection from the ARM timer to the physical
+**1920×1080 display at 60 Hz**. The fan is under the automatic control of
+Ubuntu through a dedicated connection from the ARM timer to the physical
 fan pin. It works independently of the C33 desktop.
 
 The board setup is documented in [Start at power-on](README.md#start-at-power-on),
 [Giving the C33 Linux desktop 3 GiB](README.md#giving-the-c33-linux-desktop-3-gib)
 and [Temperature and fan speed](README.md#temperature-and-fan-speed).
-
-## Four C33 cores on the same FPGA
-
-The [160 MHz quad](SMP.md) uses 66,641 LUTs and passes FPGA timing.
-In simulation one Linux kernel schedules processes across all four
-C33 cores with 3 GiB of shared RAM. The ARM still handles the devices.
-We have 50,479 LUTs and 44 block RAM tiles left. The private caches
-and the 1 MiB L2 occupy all 64 UltraRAMs.
-
-In Verilator, bringing all four CPUs online made a batch of four gzip
-jobs **3.32× as fast** as running it on one CPU of the same machine.
-The quad matches the separate 165 MHz single-core design on a sequential
-mix of shell commands. The [measurements](PERFORMANCE.md#four-c33-cpus)
-show how much the result depends on the workload.
-
-The functional emulator passed all nine desktop workloads at 1080p.
-The [build and test record](SMP.md#the-160-mhz-build) lists the
-completed checks and where to find the firmware.
+[SMP.md](SMP.md#fpga-build) lists how much of the FPGA is in use.
 
 We've gone from reverse-engineering a discontinued handheld to designing
 an extensible computer architecture and porting a full operating system

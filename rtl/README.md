@@ -32,12 +32,12 @@ The pipeline has four stages.
   immediately preceding load wait one cycle. A register move or
   extension only waits for its source, and a return doesn't wait
   for a general register named by fixed bits of its encoding.
-  The extended core can overlap a dependent compare as described below.
+  The C33ext core can overlap a dependent compare as described below.
 
 A 16-entry return-address stack supplies the target of a `ret` while the
 return address is still being loaded, and the loaded value is compared with
-the prediction. In extended wide-fetch mode a predicted return can start
-its successor as the stack read completes. If the caller changed the saved
+the prediction. On the C33ext core a predicted return can start the next
+instruction as the stack read completes. If the caller changed the saved
 address, the core cancels the speculative instruction and resumes at the
 loaded address. A simple slot of `ret.d` runs once in either case. A more
 complex slot keeps the separate return cycle.
@@ -46,9 +46,18 @@ Interrupt requests pass through one registered compare
 stage before execute, so the interrupt controller sits outside the
 instruction-address path.
 
-By default the core predicts backward conditional branches taken and
-forward branches untaken. The KV260 Linux build sets `BRANCH_HISTORY=1`.
-It predicts exceptions to this rule with three-bit saturating counters.
+A PE build predicts backward conditional branches taken and forward
+branches untaken.
+
+### The C33ext pipeline
+
+The parameter `EXTENDED` selects the core: 0 is the C33 PE of the
+WikiReader, the Tang Primer 20K and the OneChipBook-12, and 1 is the C33ext
+core of the KV260 with every unit described here and in
+[MMU.md](../kv260/MMU.md).
+
+The C33ext core predicts exceptions to the rule for backward and forward
+branches with three-bit saturating counters.
 One table learns the bias of each branch PC. A second mixes the PC
 with ten bits of recent branch outcomes. A chooser indexed by PC learns
 which prediction to trust when the two disagree. Each predictor has
@@ -60,13 +69,13 @@ Only a resolved conditional branch trains the tables.
 Aliasing and concurrent reads of an old value can cost a redirect.
 Execute still determines the outcome.
 
-`EARLY_TARGET=1` lets the KV260 request a likely target a clock before
-the branch reaches decode. A 2,048-entry table with targets in block
+The core can request a likely target a clock before the branch reaches
+decode. A 2,048-entry table with targets in block
 RAM and tags in distributed RAM remembers
 where decode redirected two cycles after a given PC. If decode was
 empty, the lookup uses the fetch PC instead. The synchronous read
 takes one cycle and the speculative instruction fetch takes another.
-The target's page number indexes the fetch micro-TLB on that early
+The page number of the target indexes the fetch micro-TLB on that early
 request, so crossing a page boundary needn't force a retry. The
 normal direction predictor still chooses the path in decode.
 
@@ -81,7 +90,7 @@ response, including any fetch fault. The MMU checks the current
 mapping and permissions on every request. The table holds addresses
 only, so changing instructions doesn't require flushing it.
 
-The KV260 simulator's `LINUX_TEST_PROFILE` reports speculative
+`LINUX_TEST_PROFILE` of the KV260 simulator reports speculative
 requests (`early_sent`), accepted responses (`early_used`), wrong
 addresses that required a retry (`early_stale`), and targets that
 decode could accept early (`decode_targets`). Count resolved conditional
@@ -89,8 +98,7 @@ branches and wrong directions with `conditional` and `mispredicted`.
 These include branches issued as part of a pair. A stalled branch
 can hide a fetch cycle, so use elapsed clocks to measure the gain.
 
-With `PAIR_COMPARE=1`, the extended wide-fetch core can issue a
-register or signed six-bit immediate `cmp` together with a conditional
+The core can issue a register or signed six-bit immediate `cmp` together with a conditional
 branch, including its delayed form. Equality can resolve alongside the
 subtract that updates all four arithmetic flags. Signed and unsigned
 order tests register the operands, follow the prediction for a cycle
@@ -104,29 +112,28 @@ fetch faults prevent pairing.
 
 An ordinary register-indirect, postincrement or stack-relative load
 or store can also issue with a non-delayed conditional branch. The
-branch reads the existing flags while the memory operation uses its
-own register indices. Both instructions retire together when the
+branch reads the existing flags while the memory operation uses separate
+register indices. Both instructions retire together when the
 access succeeds. A data fault, an alignment trap or an interrupt
-before the pair saves the memory instruction's PC. A handler that
+before the pair saves the PC of the memory instruction. A handler that
 skips just that instruction resumes at the branch.
 
-The KV260 Linux build enables this option. It can predict either
-direction even when the pair spans two fetches. For a
+The core can predict either direction even when the pair spans two fetches. For a
 taken prediction without a delay slot, a stall holds both words
-until the pair issues and redirects fetch. Otherwise the second
-word's upper halfword stays in the queue as the fall-through
+until the pair issues and redirects fetch. Otherwise the upper halfword
+of the second word stays in the queue as the fall-through
 instruction or delay slot. A delayed branch can pair
 only when its slot has already arrived and passed the fetch and
 privilege checks. Otherwise the compare issues separately so a slot
 fault saves the new flags and restarts at the branch. The slot of a
 paired compare and branch issues separately.
 
-The same option lets a dependent `cmp` start while a load returns.
+A dependent `cmp` can start while a load returns.
 Either or both operands can come directly from the extended load
 result. The next instruction sees the new flags, including the borrow
 for `adc` and `sbc`. A paired branch follows the prediction until the
 compare finishes. On a miss the core discards the wrong-path instruction
-before it can commit, or keeps a delay slot and corrects its destination.
+before it can commit, or keeps a delay slot and corrects the destination.
 Compares in delay slots and extended register forms that change the
 left operand still wait for the register write.
 
@@ -137,29 +144,28 @@ signed ordering. An immediately dependent `adc` or `sbc` waits for
 the registered carry to avoid two consecutive carry chains in one
 clock. This includes an arithmetic instruction in a delay slot.
 
-With `PAIR_BRANCH=1`, a single `ext` prefix and a direct branch or
+A single `ext` prefix and a direct branch or
 call can issue together. The branch halfword supplies the PC and
 history index. The return stack skips the slot of a delayed call.
 Across fetches the same stall and redirect rules apply as for a
 paired test and branch. If a fault restarts the transfer, execution
-resumes at its prefix.
+resumes at the prefix.
 
-With `PAIR_MOVE=1`, a plain `ld.w rd,rs` followed by an integer
+A plain `ld.w rd,rs` followed by an integer
 operation that overwrites `rd` can issue as a pair. This covers add,
-subtract, AND, OR, XOR, shifts and rotates. Decode reads the move's
-source for either input that uses its result, including both inputs of
+subtract, AND, OR, XOR, shifts and rotates. Decode reads the source of the
+move for either input that uses the result, including both inputs of
 `ld.w r0,r1` followed by `add r0,r0`. The move doesn't need a separate
-write port. The KV260 enables this for wide fetch in extended mode,
-within and across fetches. A prefix, delay slot or fetch fault keeps
+write port. The pair can span two fetches. A prefix, delay slot or fetch fault keeps
 the instructions separate. An interrupt ahead of the pair resumes
 at the move.
 
-With `DUAL_ALU=1`, the KV260 can also issue two independent instructions
+The core can also issue two independent instructions
 with separate register destinations. The second lane handles register
 moves, small constants, sign and zero extension, compares, add, subtract
 and bitwise operations. It can run alongside a regular integer instruction,
 a load or a store. An eligible delay slot can also execute alongside
-its branch. The branch tests the old flags before the slot changes them.
+the branch. The branch tests the old flags before the slot changes them.
 Prefixes, register dependencies and unavailable operands usually
 split the pair. For a left shift by up to three bits followed by a
 register add, the second lane can scale either or both inputs itself.
@@ -170,7 +176,7 @@ After a register logical operation, `ld.ub` can take the low byte
 directly from the first lane without changing its flags.
 
 A backward `memmove` often follows `copy.w` or `copyu.w` with a
-subtract from its postincrement register. The second lane can take
+subtract from the postincrement register. The second lane can take
 the updated base during the read and commit the subtraction and its
 flags when the store succeeds. A subtract that also uses that base
 as the subtrahend still runs separately.
@@ -191,11 +197,11 @@ faults, the prefix is discarded. If it succeeds, interrupts wait for
 the prefixed instruction to finish. These pairs count toward `paired`
 and don't increment `dual_alu`.
 
-With `FAST_MULTIPLY=1` the KV260 retires integer multiplies in execute.
-For one cycle the multiplier's output register supplies ALR and AHR
+Integer multiplies retire in execute. For one cycle the output register of
+the multiplier supplies ALR and AHR
 directly. Then each half copies into its accumulator unless a younger
 write takes priority. A halfword multiply updates only ALR. This keeps
-write selection off the multiplier's output path, and the next instruction
+write selection off the output path of the multiplier, and the next instruction
 can still read the result immediately.
 
 ## Build and verify
@@ -220,19 +226,19 @@ With `c33-epson-elf-gcc` and `c33-epson-elf-objcopy` on your PATH,
 checksum program. Use `CROSS_COMPILE` to specify the toolchain prefix
 when it's installed elsewhere.
 
-### The extended personality
+### The C33ext core
 
-With the `extended` input high at reset, `c33_core` is the extended C33 of
+With `EXTENDED=1`, `c33_core` is the core of
 [kv260/MMU.md](../kv260/MMU.md): user and supervisor modes, banked stack
 pointers, the fault registers, `tlbi`, `fence`, `ll.w`, `sc.w`, `ll.d` and
-`sc.d`. The extended build also implements the line, pixel,
-division, binary32 and CRC division, binary32 and CRC instructions. `mul8x4` scales four bytes by
+`sc.d`. It also implements the line, pixel, division, floating-point, CRC
+and vector instructions. `mul8x4` scales four bytes by
 one factor with four 8-bit products in three execute cycles. `addsat.b`
 adds four bytes in two cycles.
 `crc32.w` folds four bytes into a gzip CRC in two execute cycles. It
-uses parallel XOR trees between the arithmetic unit's registers.
-`clz.w` and `ctz.w` share the divider's priority encoder. The latter
-reverses the bits at its input. Both return 32 on zero and take two
+uses parallel XOR trees between the registers of the arithmetic unit.
+`clz.w` and `ctz.w` share the priority encoder of the divider. The latter
+reverses the input bits. Both return 32 on zero and take two
 execute cycles.
 `divremu.w` aligns the divisor by the highest set bits and tests one
 quotient bit per clock. It returns the remainder in ALR.
@@ -250,11 +256,13 @@ comparisons in both formats and the conversions. The register file has
 two more read ports for the high words of the operands. The multiplier
 sums eight 26 by 13 bit products in pipeline stages. The low and high
 words of a result are written in consecutive clocks.
+`c33_vector.sv` holds the sixteen 128-bit registers and the lane units.
+Integer adds, compares, shuffles and shifts take one execute stage behind
+the operand registers, and multiplies are pipelined through 24 DSPs.
 `c33_mmu.sv` sits between the core and the memory ports. Its 16 fetch,
 64 load and 64 store entries are backed by a shared TLB and the Sv32
 walker. A fault is signalled before the
-access leaves the core, so every fault is precise. With `extended` low, the core
-is the C33 PE and the extra ports are idle.
+access leaves the core, so every fault is precise.
 
 ```sh
 make -C rtl test-mmu
@@ -268,11 +276,10 @@ stack instructions across a page end, halfwords and words at every address
 of two lines and across two pages, an exception frame that straddles a
 page, ASIDs, each `tlbi`, `ll.w`, `sc.w`, `ll.d` and `sc.d`, and both stages of a double
 fault. The Verilated core and translation unit run it in lockstep with
-the emulator's C model, and the harness compares the registers, special
-registers and stored words at every retirement. It runs both scalar and
-paired fetch, with and without random memory stalls (`MMU_STALL_SEEDS`).
-The scalar run uses static prediction and the wide run exercises the
-KV260 branch history table. A separate Icarus test checks 65,536
+the C model of the emulator, and the harness compares the registers, special
+registers and stored words at every retirement, with and without random
+memory stalls (`MMU_STALL_SEEDS`). `vector_test.S` does the same for the
+vector instructions. A separate Icarus test checks 65,536
 vectors each for `mul8x4` and `addsat.b` against integer arithmetic.
 The MMU tests exercise forwarding and register aliasing for
 `crc32.w`. The Linux CRC test covers every bit of a word followed
@@ -287,8 +294,8 @@ and takes a seed and a round count for longer runs.
 
 The synthesis top is `c33_core`. For another synthesis tool, run
 `make -C rtl build/c33_decode.svh`, add `rtl/build` to the include path
-and read `rtl/c33_float.sv` alongside `rtl/c33_core.sv` for the extended
-core.
+and read `rtl/c33_float.sv` alongside `rtl/c33_core.sv`. `EXTENDED=1` also
+uses `rtl/c33_vector.sv`.
 
 `make -C rtl primer-perf` runs loops from the same `ubench.S` used to
 measure the original hardware, with the Primer's cache in front of a modeled
@@ -331,7 +338,7 @@ for the board's external memory, display scanner, SD card and console.
 `wikireader_row_scanner.sv` (guest rows for a display) are common to the
 [OneChipBook-12](boards/onechipbook12/README.md) and
 [MiSTer](boards/mister/README.md) targets. The
-[KV260](../kv260/README.md) WikiReader design wraps the Primer's stock SoC.
+[KV260](../kv260/README.md) has a separate machine for the C33ext core.
 
 The [Tang Primer 20K Dock open DDR3 build](boards/tang_primer_20k/README.md#full-wikireader-with-open-ddr3)
 uses HDMI and a USB mouse. Yosys, nextpnr and patched Apicula build the
