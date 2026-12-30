@@ -1,3 +1,22 @@
+# THERE ARE EXACTLY TWO ENVIRONMENTS. NEVER MIX THEM
+
+| | Classic C33 | C33ext |
+| --- | --- | --- |
+| Machine | The original WikiReader (S1C33E07), strictly hardware compatible | KV260 and everything we control: MMU, SMP, FPU, unaligned accesses, anything we add |
+| Can the hardware change? | Never | Yes, whenever that is useful |
+| Compiler | `c33-epson-elf`, `c33-linux-musl`, `-mc33pe` | `c33mmu-*`, `-mc33mmu`, clang `--target=c33mmu-*` |
+| Kernel | no-MMU, FDPIC, started by Grifo | MMU, ELF, built with the c33mmu compiler |
+| Emulator | `wremu` | `wremu-kv260`, `qemu-c33` |
+
+Before a build, a flag or a code change, name the environment and use only
+that column. A classic compiler or format in C33ext work is a bug: fix it
+at the source, and don't write a wrapper around it.
+
+C33ext has NO backward compatibility. We own all of it, and only the current
+state exists. Never keep, support, test or ask about old builds, old
+kernels, old binaries, old bitstreams or fallback paths. When C33ext
+changes, everything on it changes with it.
+
 # NEVER BYPASS GRIFO
 
 Everything on the WikiReader runs through Grifo, so every emulator run does
