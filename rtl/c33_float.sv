@@ -116,7 +116,7 @@ module c33_float (
                     result <= (nan_x && !(nan_y && x[22] && !y[22]) ? x : y) | 32'h0040_0000;
                 end else if (fn == ADD || fn == SUB) begin
                     if (inf_x && inf_y && x[31] != sy)
-                        result <= 32'h7fff_ffff;
+                        result <= 32'h7fc0_0000;
                     else if (inf_x)
                         result <= x;
                     else if (inf_y)
@@ -133,7 +133,7 @@ module c33_float (
                     sign <= sign_xy;
                     if (fn == MUL ? (inf_x && zero_y) || (zero_x && inf_y) :
                                     (inf_x && inf_y) || (zero_x && zero_y))
-                        result <= 32'h7fff_ffff;
+                        result <= 32'h7fc0_0000;
                     else if (inf_x || (fn == MUL ? inf_y : zero_y))
                         result <= {sign_xy, 8'hff, 23'b0};
                     else if (zero_x || (fn == MUL ? zero_y : inf_y))
@@ -438,7 +438,7 @@ module c33_double (
                                64'h0008_0000_0000_0000;
                     end else if (fn == ADD || fn == SUB) begin
                         if (inf_x && inf_y && x[63] != sy)
-                            out <= 64'h7fff_ffff_ffff_ffff;
+                            out <= 64'h7ff8_0000_0000_0000;
                         else if (inf_x)
                             out <= x;
                         else if (inf_y)
@@ -456,7 +456,7 @@ module c33_double (
                         sign <= sign_xy;
                         if (fn == MUL ? (inf_x && zero_y) || (zero_x && inf_y) :
                                         (inf_x && inf_y) || (zero_x && zero_y))
-                            out <= 64'h7fff_ffff_ffff_ffff;
+                            out <= 64'h7ff8_0000_0000_0000;
                         else if (inf_x || (fn == MUL ? inf_y : zero_y))
                             out <= {sign_xy, 11'h7ff, 52'b0};
                         else if (zero_x || (fn == MUL ? zero_y : inf_y))

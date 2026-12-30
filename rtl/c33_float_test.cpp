@@ -48,7 +48,7 @@ static uint32_t expected(unsigned op, uint32_t a, uint32_t b) {
     if (y > inf) return b;
     float f = unpack(a), g = unpack(b);
     uint32_t n = bits(op == 0 ? f + g : op == 1 ? f - g : op == 2 ? f * g : f / g);
-    return (n & 0x7fffffff) > inf ? 0x7fffffff : n;
+    return (n & 0x7fffffff) > inf ? 0x7fc00000 : n;
 }
 
 static void tick() {

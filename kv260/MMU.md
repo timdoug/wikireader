@@ -686,7 +686,8 @@ to even, including subnormal results. Overflow gives signed infinity.
 The first signaling NaN wins, otherwise the first quiet NaN wins.
 The result keeps its sign and payload with the quiet bit set. Subtraction
 doesn't negate a NaN. Other invalid operations, including zero divided
-by zero and infinity multiplied by zero, produce `0x7fffffff`.
+by zero and infinity multiplied by zero, produce the quiet NaN
+`0x7fc00000`.
 `ftoi.s` truncates toward zero. Results outside the signed range,
 infinities and NaNs saturate to `INT32_MIN` or `INT32_MAX` according
 to the input sign bit. These rules match the C33 libgcc helpers.
@@ -812,7 +813,7 @@ register. Every operand is read before the first write, so operands can
 overlap.
 
 The rounding, NaN and invalid-operation rules are those of section 8.8,
-with `0x7fffffffffffffff` as the result of an invalid operation.
+with `0x7ff8000000000000` as the result of an invalid operation.
 Conversions to integers truncate toward zero. `ftoi.d` saturates like
 `ftoi.s`. `ftou.d` gives 0 for every input with the sign bit set and
 `0xffffffff` for other inputs that are too large, including NaNs.

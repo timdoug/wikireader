@@ -68,13 +68,13 @@ static void c33_cpu_reset_hold(Object *obj, ResetType type)
     cpu->env.lock_addr = -1;
     /*
      * The first signaling NaN, then the first quiet one, quieted. An invalid
-     * operation gives a positive NaN with every fraction bit set. The
+     * operation gives a positive quiet NaN without a payload. The
      * inexact flag has no reader; with it set, softfloat uses the host FPU
      * for normal operands.
      */
     set_float_rounding_mode(float_round_nearest_even, &cpu->env.fp_status);
     set_float_2nan_prop_rule(float_2nan_prop_s_ab, &cpu->env.fp_status);
-    set_float_default_nan_pattern(0b01111111, &cpu->env.fp_status);
+    set_float_default_nan_pattern(0b01000000, &cpu->env.fp_status);
     set_float_exception_flags(float_flag_inexact, &cpu->env.fp_status);
     cs->exception_index = -1;
 }

@@ -38,7 +38,7 @@ static inline uint32_t c33_pack_float(uint32_t sign, int e, uint64_t m)
 static inline uint32_t c33_binary32(unsigned op, uint32_t a, uint32_t b)
 {
 	const uint32_t sign = 0x80000000, inf = 0x7f800000;
-	const uint32_t invalid = 0x7fffffff, quiet = 0x400000;
+	const uint32_t invalid = 0x7fc00000, quiet = 0x400000;
 	uint32_t x = a & ~sign, y = b & ~sign;
 	uint32_t sx = a & sign, sy = b & sign;
 	if (op == 4) { /* itof.s */
@@ -154,7 +154,7 @@ static inline uint64_t c33_pack_double(uint64_t sign, int e, unsigned __int128 m
 static inline uint64_t c33_binary64(unsigned op, uint64_t a, uint64_t b)
 {
 	const uint64_t sign = 1ull << 63, inf = 0x7ff0000000000000;
-	const uint64_t invalid = sign - 1, quiet = 1ull << 51, frac = (1ull << 52) - 1;
+	const uint64_t invalid = 0x7ff8000000000000, quiet = 1ull << 51, frac = (1ull << 52) - 1;
 	uint64_t x = a & ~sign, y = b & ~sign;
 	uint64_t sx = a & sign, sy = b & sign;
 	uint32_t w = b;

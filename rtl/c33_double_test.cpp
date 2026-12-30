@@ -66,7 +66,7 @@ static uint64_t expected(unsigned op, uint64_t a, uint64_t b) {
     if (nan64(a)) return a;
     if (nan64(b)) return b;
     uint64_t n = cast<uint64_t>(op == 0 ? f + g : op == 1 ? f - g : op == 2 ? f * g : f / g);
-    return nan64(n) ? 0x7fffffffffffffff : n;
+    return nan64(n) ? 0x7ff8000000000000 : n;
 }
 
 static void tick() {
