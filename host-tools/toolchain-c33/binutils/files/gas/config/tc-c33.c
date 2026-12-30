@@ -2530,7 +2530,7 @@ md_assemble (char * str)
                     else if (g_iMmu && (opcode->opcode & 0xf000) == 0xe000
                              && ((opcode->mask >> operand->shift) & 1)
                              && (ex.X_add_number & 1))
-                      errmsg = _("binary64 operand must be an even-numbered register");
+                      errmsg = _("64-bit operand must be an even-numbered register");
                     else if (g_iMmu && opcode->mask == 0xffe0
                              && (opcode->opcode & 0xfce0) == 0x0060
                              && operand->shift == 4

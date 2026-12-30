@@ -340,7 +340,8 @@ disassemble (bfd_vma memaddr,
           if ((insn & x->mask) == x->opcode)
             {
               info->fprintf_func (info->stream, "  %-8s", x->name);
-              if (x->mask == 0xff00 && (x->opcode & 0xf000) != 0xe000)
+              if ((x->mask == 0xff00 && (x->opcode & 0xf000) != 0xe000)
+                  || (x->opcode & 0xfe00) == 0xee00)
                 info->fprintf_func (info->stream, " %s,[%s]",
                                     c33_reg_names[insn & 15],
                                     c33_reg_names[(insn >> 4) & 15]);

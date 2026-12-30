@@ -66,8 +66,8 @@ which never relaxes at link time either.
 Code is generated for bare-metal Grifo applications (`-medda32` in GCC's
 terms: absolute addresses through `ext` words).  Variadic calls follow GCC:
 the last named argument is on the stack with the anonymous ones.  Atomics of
-a word or less are inline, with interrupts masked around the access (GCC's
-sequences); 64-bit addition and subtraction carry through `adc`/`sbc`; a
+eight bytes or less are inline, with interrupts masked around the access (see
+`gcc/ABI.md`); 64-bit addition and subtraction carry through `adc`/`sbc`; a
 pre-emission pass fills delay slots (`call.d`, `jrcc.d`, `ret.d`).  The C
 types and predefined macros are GCC's, `int32_t` as `long` included.
 `-mno-long-calls`, GCC's option of that name, gives calls and jumps to
@@ -147,7 +147,7 @@ sysroot when `C33_LINUX_TARGET` is `c33mmu-linux-musl`:
 A function that reaches data computes `__dp` into %r15 on entry. An address
 bound in the module is %r15 plus a link-time offset, and an imported one is
 loaded from a `.refptr.NAME` word in a COMDAT group, one per module. A variable larger than 64 KB goes in `.ldata` or `.lbss`. A function
-pointer is an entry address. Atomics are `ll.w`/`sc.w` loops, `%tp` is the
+pointer is an entry address. Atomics are `ll.w`/`sc.w` and `ll.d`/`sc.d` loops, `%tp` is the
 thread pointer, and division uses `divremu.w`.
 
 `float` and `double` arithmetic is in hardware. A `double` is in an

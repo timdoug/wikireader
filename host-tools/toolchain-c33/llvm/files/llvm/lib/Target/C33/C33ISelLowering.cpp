@@ -140,13 +140,18 @@ C33TargetLowering::C33TargetLowering(const TargetMachine &TM,
     setLoadExtAction(ISD::SEXTLOAD, VT, MVT::i1, Promote);
   }
 
-  // Atomics of a word or less are inline: compare-and-swap and exchange mask
-  // interrupts (ATOMIC_CMP_SWAP32, ATOMIC_SWAP32), narrower ones are masked
-  // into a word, other read-modify-writes become compare-and-swap loops, and
-  // loads, stores and fences on the single core are plain.  Wider ones call
-  // libatomic. The extended core, which can be one of several, loops on
-  // ll.w and sc.w instead, with fences for the ordering.
-  setMaxAtomicSizeInBitsSupported(32);
+  // Atomics of eight bytes or less are inline: compare-and-swap and exchange
+  // mask interrupts (ATOMIC_CMP_SWAP32, ATOMIC_SWAP32), narrower ones are
+  // masked into a word, other read-modify-writes become compare-and-swap
+  // loops, and loads, stores and fences on the single core are plain, except
+  // that an eight-byte load masks interrupts and an eight-byte store is an
+  // exchange.  Wider ones, and those below their natural alignment, call
+  // libatomic. The extended core, which can be one of several, loops on ll.w
+  // and sc.w or ll.d and sc.d instead, with fences for the ordering.
+  setMaxAtomicSizeInBitsSupported(64);
+  for (unsigned Op :
+       {ISD::ATOMIC_LOAD, ISD::ATOMIC_SWAP, ISD::ATOMIC_CMP_SWAP})
+    setOperationAction(Op, MVT::i64, Custom);
 
   // FDPIC text is free of absolute addresses, and a jump table is a list
   // of them.
@@ -954,9 +959,60 @@ SDValue C33TargetLowering::lowerBITCAST(SDValue Op, SelectionDAG &DAG) const {
 void C33TargetLowering::ReplaceNodeResults(SDNode *N,
                                            SmallVectorImpl<SDValue> &Results,
                                            SelectionDAG &DAG) const {
-  if (N->getOpcode() == ISD::BITCAST)
+  switch (N->getOpcode()) {
+  case ISD::BITCAST:
     if (SDValue V = lowerBITCAST(SDValue(N, 0), DAG))
       Results.push_back(V);
+    return;
+  case ISD::ATOMIC_LOAD:
+  case ISD::ATOMIC_SWAP:
+  case ISD::ATOMIC_CMP_SWAP:
+    replaceAtomic64(N, Results, DAG);
+    return;
+  default:
+    return;
+  }
+}
+
+// An eight-byte atomic load, exchange or compare-and-swap. The extended core's
+// ll.d and sc.d transfer a register pair, an f64 here; the PE core's
+// sequences work on two words.
+void C33TargetLowering::replaceAtomic64(SDNode *N,
+                                        SmallVectorImpl<SDValue> &Results,
+                                        SelectionDAG &DAG) const {
+  SDLoc DL(N);
+  auto *A = cast<AtomicSDNode>(N);
+  bool MMU = Subtarget.hasMMU();
+  bool Cas = N->getOpcode() == ISD::ATOMIC_CMP_SWAP;
+  unsigned Opcode = Cas ? (MMU ? C33::LLSC_CMP_SWAP64 : C33::ATOMIC_CMP_SWAP64)
+                    : N->getOpcode() == ISD::ATOMIC_SWAP
+                        ? (MMU ? C33::LLSC_SWAP64 : C33::ATOMIC_SWAP64)
+                        : (MMU ? C33::LLD : C33::ATOMIC_LOAD64);
+  SmallVector<SDValue, 6> Ops = {A->getBasePtr()};
+  auto AddWords = [&](SDValue V) {
+    auto [Lo, Hi] = DAG.SplitScalar(V, DL, MVT::i32, MVT::i32);
+    Ops.append({Lo, Hi});
+  };
+  if (Cas)
+    AddWords(N->getOperand(2));
+  if (N->getOpcode() != ISD::ATOMIC_LOAD) {
+    SDValue New = N->getOperand(Cas ? 3 : 2);
+    if (MMU)
+      Ops.push_back(DAG.getNode(ISD::BITCAST, DL, MVT::f64, New));
+    else
+      AddWords(New);
+  }
+  Ops.push_back(A->getChain());
+  SDVTList VTs = MMU ? DAG.getVTList(MVT::f64, MVT::Other)
+                     : DAG.getVTList(MVT::i32, MVT::i32, MVT::Other);
+  MachineSDNode *MN = DAG.getMachineNode(Opcode, DL, VTs, Ops);
+  DAG.setNodeMemRefs(MN, {A->getMemOperand()});
+  if (MMU)
+    Results.push_back(DAG.getNode(ISD::BITCAST, DL, MVT::i64, SDValue(MN, 0)));
+  else
+    Results.push_back(DAG.getNode(ISD::BUILD_PAIR, DL, MVT::i64,
+                                  SDValue(MN, 0), SDValue(MN, 1)));
+  Results.push_back(SDValue(MN, MMU ? 1 : 2));
 }
 
 SDValue C33TargetLowering::PerformDAGCombine(SDNode *N,
@@ -1229,14 +1285,22 @@ bool C33TargetLowering::getPostIndexedAddressParts(
   return true;
 }
 
-// Exchange of a word is an instruction sequence; everything else loops on
-// compare-and-swap.
+// Exchange of one or two words is an instruction sequence; everything else
+// loops on compare-and-swap.
 TargetLowering::AtomicExpansionKind
 C33TargetLowering::shouldExpandAtomicRMWInIR(const AtomicRMWInst *RMW) const {
   if (RMW->getOperation() == AtomicRMWInst::Xchg &&
-      RMW->getType()->isIntegerTy(32))
+      (RMW->getType()->isIntegerTy(32) || RMW->getType()->isIntegerTy(64)))
     return AtomicExpansionKind::None;
   return AtomicExpansionKind::CmpXChg;
+}
+
+// An eight-byte store is an exchange.
+TargetLowering::AtomicExpansionKind
+C33TargetLowering::shouldExpandAtomicStoreInIR(StoreInst *SI) const {
+  return SI->getValueOperand()->getType()->getPrimitiveSizeInBits() == 64
+             ? AtomicExpansionKind::Expand
+             : AtomicExpansionKind::None;
 }
 
 // The extended core orders accesses with fence: before a release and after an

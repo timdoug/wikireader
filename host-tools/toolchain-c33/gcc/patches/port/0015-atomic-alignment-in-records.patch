@@ -1,0 +1,37 @@
+From: Tim Douglas <me@timdoug.com>
+Subject: [PATCH] Keep the alignment of an atomic type in a record
+
+TARGET_ATOMIC_ALIGN_FOR_MODE can raise the alignment of an _Atomic type
+above BIGGEST_ALIGNMENT. A variable had that alignment. A member of a
+structure had at most BIGGEST_ALIGNMENT, and _Alignof gave
+BIGGEST_ALIGNMENT too. Mark the alignment as one that is given explicitly,
+the way the aligned attribute does, so the limit applies to neither.
+
+Signed-off-by: Tim Douglas <me@timdoug.com>
+
+--- a/gcc/tree.cc
++++ b/gcc/tree.cc
+@@ -5879,7 +5879,10 @@
+ 	      /* Ensure the alignment of this type is compatible with
+ 		 the required alignment of the atomic type.  */
+ 	      if (TYPE_ALIGN (atomic_type) > TYPE_ALIGN (t))
+-		SET_TYPE_ALIGN (t, TYPE_ALIGN (atomic_type));
++		{
++		  SET_TYPE_ALIGN (t, TYPE_ALIGN (atomic_type));
++		  TYPE_USER_ALIGN (t) |= TYPE_USER_ALIGN (atomic_type);
++		}
+ 	    }
+ 	}
+ 
+@@ -9640,7 +9643,10 @@
+   set_type_quals (t, TYPE_QUAL_ATOMIC);
+ 
+   if (align)
+-    SET_TYPE_ALIGN (t, align);
++    {
++      SET_TYPE_ALIGN (t, align);
++      TYPE_USER_ALIGN (t) = 1;
++    }
+ 
+   return t;
+ }

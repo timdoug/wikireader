@@ -704,6 +704,28 @@ def SCW : C33Inst<(outs), (ins GPR:$rs, GPR:$rb), "sc.w\t$rs, [$rb]", []> {
   let DecoderNamespace = "C33MMU";
   let Predicates = [HasMMU];
 }
+// Eight bytes, in a register pair.
+def LLD : C33Inst<(outs DPR:$rd), (ins GPR:$rb), "ll.d\t$rd, [$rb]", []> {
+  bits<4> rd;
+  bits<4> rb;
+  let Inst{15-8} = 0xee;
+  let Inst{7-4} = rb;
+  let Inst{3-1} = rd{3-1};
+  let Inst{0} = 0;
+  let DecoderNamespace = "C33MMU";
+  let Predicates = [HasMMU];
+}
+let Defs = [PSR] in
+def SCD : C33Inst<(outs), (ins DPR:$rs, GPR:$rb), "sc.d\t$rs, [$rb]", []> {
+  bits<4> rs;
+  bits<4> rb;
+  let Inst{15-8} = 0xef;
+  let Inst{7-4} = rb;
+  let Inst{3-1} = rs{3-1};
+  let Inst{0} = 0;
+  let DecoderNamespace = "C33MMU";
+  let Predicates = [HasMMU];
+}
 }
 
 let hasSideEffects = 1 in {
@@ -863,9 +885,19 @@ def ATOMIC_CMP_SWAP32 : C33Pseudo<(outs GPR:$dst),
 def ATOMIC_SWAP32 : C33Pseudo<(outs GPR:$dst), (ins GPR:$ptr, GPR:$new),
     [(set GPR:$dst, (atomic_swap_i32 GPR:$ptr, GPR:$new))]>;
 }
+// Two words.
+let Constraints = "@earlyclobber $lo,@earlyclobber $hi" in {
+def ATOMIC_LOAD64 : C33Pseudo<(outs GPR:$lo, GPR:$hi), (ins GPR:$ptr)>;
+def ATOMIC_SWAP64 : C33Pseudo<(outs GPR:$lo, GPR:$hi),
+                              (ins GPR:$ptr, GPR:$newlo, GPR:$newhi)>;
+def ATOMIC_CMP_SWAP64
+    : C33Pseudo<(outs GPR:$lo, GPR:$hi),
+                (ins GPR:$ptr, GPR:$cmplo, GPR:$cmphi, GPR:$newlo,
+                     GPR:$newhi)>;
+}
 }
 
-// The extended core: loops of ll.w and sc.w.
+// The extended core: loops of ll.w and sc.w, or of ll.d and sc.d.
 let Defs = [PSR], hasSideEffects = 1, mayLoad = 1, mayStore = 1,
     Constraints = "@earlyclobber $dst", Predicates = [HasMMU] in {
 def LLSC_CMP_SWAP32 : C33Pseudo<(outs GPR:$dst),
@@ -873,6 +905,10 @@ def LLSC_CMP_SWAP32 : C33Pseudo<(outs GPR:$dst),
     [(set GPR:$dst, (atomic_cmp_swap_i32 GPR:$ptr, GPR:$cmp, GPR:$new))]>;
 def LLSC_SWAP32 : C33Pseudo<(outs GPR:$dst), (ins GPR:$ptr, GPR:$new),
     [(set GPR:$dst, (atomic_swap_i32 GPR:$ptr, GPR:$new))]>;
+def LLSC_CMP_SWAP64
+    : C33Pseudo<(outs DPR:$dst),
+                (ins GPR:$ptr, GPR:$cmplo, GPR:$cmphi, DPR:$new)>;
+def LLSC_SWAP64 : C33Pseudo<(outs DPR:$dst), (ins GPR:$ptr, DPR:$new)>;
 }
 
 //===----------------------------------------------------------------------===//

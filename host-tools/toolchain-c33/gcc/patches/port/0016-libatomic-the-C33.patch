@@ -1,0 +1,17 @@
+From: Tim Douglas <me@timdoug.com>
+Subject: [PATCH] libatomic: use config/c33 for every C33 CPU name
+
+The extended core has the CPU name c33mmu.
+
+Signed-off-by: Tim Douglas <me@timdoug.com>
+
+--- a/libatomic/configure.tgt
++++ b/libatomic/configure.tgt
+@@ -36,6 +36,7 @@
+ 	XCFLAGS="${XCFLAGS} -mfp-trap-mode=sui"
+ 	ARCH=alpha
+ 	;;
++  c33*)			ARCH=c33 ;;
+   hppa*)		ARCH=pa ;;
+   rs6000 | powerpc*)	ARCH=powerpc ;;
+   riscv*)		ARCH=riscv ;;

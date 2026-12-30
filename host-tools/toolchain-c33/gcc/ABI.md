@@ -390,13 +390,26 @@ scratch:
   sequence saves `%psr`, masks interrupts with `psrclr 4`, does its load and
   store, and restores `%psr`. That is atomic on a single core, and the C33 has
   no privilege level that would stop user code masking interrupts. GCC builds
-  every operation from the compare-and-swap and exchange patterns. Larger
-  operations use the Linux toolchain's static `libatomic`, with pthread
-  mutexes; they are not lock-free or process-shared.
+  every operation from the compare-and-swap and exchange patterns.
 * On the extended core (`-mcore=c33mmu`, kv260/MMU.md) user code cannot mask
   interrupts, so the same operations are `ll.w`/`sc.w` loops. A byte or a
   halfword is updated inside the aligned word holding it: the loop compares
   and replaces only the field's bits.
+* An `_Atomic` or `std::atomic` type of 8 bytes is aligned to 8. A plain
+  `long long` or `double` keeps the alignment of 4. An 8-byte atomic at a
+  multiple of 8 is lock-free: `ll.d`/`sc.d` on the extended core, and two word
+  accesses in one masked sequence on the PE core. An 8-byte atomic at any
+  other address takes a lock in `libatomic`. The address alone decides, so all
+  code that accesses one object has to follow this rule. LLVM emits the
+  lock-free sequence inline when the type is aligned to 8. GCC calls
+  `__atomic_load_8` and the other functions of `libatomic`, which check the
+  address (`files/libatomic/config/c33/`), and `atomic_is_lock_free` gives the
+  answer for an address at run time. The bare-metal GCC is built without
+  `libatomic`. A program that contains a static `libatomic` from before this
+  rule takes the lock at every address, and has to be linked again before it
+  shares such an object with new code.
+* Larger operations use the Linux toolchain's `libatomic`, with pthread
+  mutexes; they are not lock-free or process-shared.
 * The memory model of each operation is kept. Release semantics put a barrier
   before the sequence and acquire semantics one after it, and
   `__atomic_thread_fence` is the same barrier. On the extended core the

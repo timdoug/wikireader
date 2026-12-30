@@ -14,8 +14,10 @@ a tree made afresh from the tarball whenever they or the tree change.
   and Blackfin's in libgcc's unwind-table discovery; `config.sub`; the
   target in `config.gcc` and libgcc's `config.host`; configure's answer to
   the exception-table GC probes for C33 FDPIC; the C33 in the manual; the
-  testsuite's per-target expectations; and the `c33mmu-*-linux*` target,
-  for the extended core's C33 Linux ELF ABI (`../ABI.md`).
+  testsuite's per-target expectations; the `c33mmu-*-linux*` target,
+  for the extended core's C33 Linux ELF ABI (`../ABI.md`); the
+  alignment of 8-byte `_Atomic` members of records; and the directory of
+  the C33 in libatomic.
 
 The generated `gcc/configure` carries a hunk matching `configure.ac`'s,
 edited by hand; a submission regenerates it with autoconf 2.69.

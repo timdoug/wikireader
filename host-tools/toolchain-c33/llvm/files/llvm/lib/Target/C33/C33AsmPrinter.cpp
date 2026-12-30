@@ -101,6 +101,8 @@ private:
   std::map<std::pair<std::string, unsigned>, MCSymbol *> PoolIndex;
   MCSymbol *poolWord(const MachineOperand &MO, unsigned Kind);
   void expandLLSC(const MachineInstr *MI);
+  void expandMaskedAtomic(const MachineInstr *MI);
+  void emitBranchNE(MCSymbol *S);
   void expandDPOffset(const MCExpr *E, unsigned Opcode, MCRegister Rd);
   void expandPairMem(const MachineInstr *MI, bool IsStore);
   void expandWordMem(const MachineInstr *MI, MCRegister Data, unsigned Add,
@@ -440,26 +442,87 @@ void C33AsmPrinter::expandDPOffset(const MCExpr *E, unsigned Opcode,
 //      sc.w %new,[%ptr]
 //      jrne 1b
 //   2:
+//
+// Eight bytes use ll.d and sc.d, and compare each word.
 void C33AsmPrinter::expandLLSC(const MachineInstr *MI) {
-  bool Cas = MI->getOpcode() == C33::LLSC_CMP_SWAP32;
-  MCOperand Dst = MCOperand::createReg(MI->getOperand(0).getReg());
-  MCOperand Ptr = MCOperand::createReg(MI->getOperand(1).getReg());
-  MCOperand New = MCOperand::createReg(MI->getOperand(Cas ? 3 : 2).getReg());
+  const MCRegisterInfo &MRI = *OutContext.getRegisterInfo();
+  unsigned Opcode = MI->getOpcode();
+  bool Pair = Opcode == C33::LLSC_CMP_SWAP64 || Opcode == C33::LLSC_SWAP64;
+  bool Cas = Opcode == C33::LLSC_CMP_SWAP32 || Opcode == C33::LLSC_CMP_SWAP64;
+  auto Reg = [&](unsigned I) {
+    return MCOperand::createReg(MI->getOperand(I).getReg());
+  };
+  MCOperand Dst = Reg(0), Ptr = Reg(1);
+  MCOperand New = Reg(MI->getNumExplicitOperands() - 1);
   MCSymbol *Loop = OutContext.createTempSymbol();
   MCSymbol *Done = OutContext.createTempSymbol();
-  auto BranchNE = [&](MCSymbol *S) {
-    emit(C33::JRNE,
-         {MCOperand::createExpr(MCSymbolRefExpr::create(S, OutContext))});
-  };
   OutStreamer->emitLabel(Loop);
-  emit(C33::LLW, {Dst, Ptr});
-  if (Cas) {
-    emit(C33::CMPrr, {Dst, MCOperand::createReg(MI->getOperand(2).getReg())});
-    BranchNE(Done);
+  emit(Pair ? C33::LLD : C33::LLW, {Dst, Ptr});
+  if (Cas && Pair) {
+    for (unsigned I : {0, 1}) {
+      emit(C33::CMPrr,
+           {MCOperand::createReg(MRI.getSubReg(
+                Dst.getReg(), I ? C33::sub_hi : C33::sub_lo)),
+            Reg(2 + I)});
+      emitBranchNE(Done);
+    }
+  } else if (Cas) {
+    emit(C33::CMPrr, {Dst, Reg(2)});
+    emitBranchNE(Done);
   }
-  emit(C33::SCW, {New, Ptr});
-  BranchNE(Loop);
+  emit(Pair ? C33::SCD : C33::SCW, {New, Ptr});
+  emitBranchNE(Loop);
   OutStreamer->emitLabel(Done);
+}
+
+void C33AsmPrinter::emitBranchNE(MCSymbol *S) {
+  emit(C33::JRNE,
+       {MCOperand::createExpr(MCSymbolRefExpr::create(S, OutContext))});
+}
+
+// The single core: interrupts are masked around the load, the comparison and
+// the store. Eight bytes are two words, the second at [%ptr+4].
+void C33AsmPrinter::expandMaskedAtomic(const MachineInstr *MI) {
+  unsigned Opcode = MI->getOpcode();
+  bool Cas = Opcode == C33::ATOMIC_CMP_SWAP32 ||
+             Opcode == C33::ATOMIC_CMP_SWAP64;
+  bool Store = Opcode != C33::ATOMIC_LOAD64;
+  unsigned Words = Opcode == C33::ATOMIC_CMP_SWAP32 ||
+                           Opcode == C33::ATOMIC_SWAP32
+                       ? 1
+                       : 2;
+  auto Reg = [&](unsigned I) {
+    return MCOperand::createReg(MI->getOperand(I).getReg());
+  };
+  MCOperand Ptr = Reg(Words);
+  MCOperand Tmp = MCOperand::createReg(C33::R13);
+  MCOperand PSR = MCOperand::createReg(C33::PSR);
+  emit(C33::LDsr, {Tmp, PSR});
+  emit(C33::PSRCLR, {MCOperand::createImm(4)});
+  for (unsigned I = 0; I != Words; ++I) {
+    if (I)
+      emitExt(4);
+    emit(C33::LDW_RB, {Reg(I), Ptr});
+  }
+  MCSymbol *Done = nullptr;
+  if (Cas) {
+    Done = OutContext.createTempSymbol();
+    for (unsigned I = 0; I != Words; ++I) {
+      emit(C33::CMPrr, {Reg(I), Reg(Words + 1 + I)});
+      emitBranchNE(Done);
+    }
+  }
+  if (Store) {
+    unsigned New = Words + 1 + (Cas ? Words : 0);
+    for (unsigned I = 0; I != Words; ++I) {
+      if (I)
+        emitExt(4);
+      emit(C33::STW_RB, {Reg(New + I), Ptr});
+    }
+  }
+  if (Done)
+    OutStreamer->emitLabel(Done);
+  emit(C33::STsr, {PSR, Tmp});
 }
 
 static unsigned branchOpcode(int64_t CC) {
@@ -559,6 +622,8 @@ void C33AsmPrinter::emitInstruction(const MachineInstr *MI) {
   case C33::STD:
     return expandPairMem(MI, /*IsStore=*/true);
   case C33::LLSC_CMP_SWAP32:
+  case C33::LLSC_CMP_SWAP64:
+  case C33::LLSC_SWAP64:
   case C33::LLSC_SWAP32:
     return expandLLSC(MI);
   case C33::ADDrx:
@@ -617,30 +682,11 @@ void C33AsmPrinter::emitInstruction(const MachineInstr *MI) {
     emit(C33::JPr, {MCOperand::createReg(MI->getOperand(0).getReg())});
     return;
   case C33::ATOMIC_CMP_SWAP32:
-  case C33::ATOMIC_SWAP32: {
-    MCOperand Dst = MCOperand::createReg(MI->getOperand(0).getReg());
-    MCOperand Ptr = MCOperand::createReg(MI->getOperand(1).getReg());
-    MCOperand Tmp = MCOperand::createReg(C33::R13);
-    MCOperand PSR = MCOperand::createReg(C33::PSR);
-    emit(C33::LDsr, {Tmp, PSR});
-    emit(C33::PSRCLR, {MCOperand::createImm(4)});
-    emit(C33::LDW_RB, {Dst, Ptr});
-    MCSymbol *Done = nullptr;
-    unsigned NewIdx = 2;
-    if (MI->getOpcode() == C33::ATOMIC_CMP_SWAP32) {
-      Done = OutContext.createTempSymbol();
-      emit(C33::CMPrr, {Dst, MCOperand::createReg(MI->getOperand(2).getReg())});
-      emit(C33::JRNE,
-           {MCOperand::createExpr(MCSymbolRefExpr::create(Done, OutContext))});
-      NewIdx = 3;
-    }
-    emit(C33::STW_RB,
-         {MCOperand::createReg(MI->getOperand(NewIdx).getReg()), Ptr});
-    if (Done)
-      OutStreamer->emitLabel(Done);
-    emit(C33::STsr, {PSR, Tmp});
-    return;
-  }
+  case C33::ATOMIC_SWAP32:
+  case C33::ATOMIC_LOAD64:
+  case C33::ATOMIC_CMP_SWAP64:
+  case C33::ATOMIC_SWAP64:
+    return expandMaskedAtomic(MI);
   case C33::MUL:
   case C33::MULHS:
   case C33::MULHU: {

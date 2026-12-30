@@ -183,9 +183,10 @@ c33_function_arg (cumulative_args_t cum_v, const function_arg_info &arg)
   if (size < 1)
     return NULL_RTX;
 
-  /* BIGGEST_ALIGNMENT is 32, so TYPE_ALIGN can never exceed a word and this
-     rounding is a no-op for every real type -- which is exactly why an
-     8-byte scalar starts at the next free word rather than the next free
+  /* BIGGEST_ALIGNMENT is 32, so only vectors and records with an aligned
+     attribute or an _Atomic member have a TYPE_ALIGN of more than a word.
+     For every other type this rounding is a no-op -- which is exactly why
+     an 8-byte scalar starts at the next free word rather than the next free
      *even* word.  Deriving the alignment from the size instead (as V850
      does) is what put a long long in %r8:%r9 where 3.3.2 uses %r7:%r8.  */
   if (arg.type)
@@ -1883,6 +1884,16 @@ c33_emit_memory_barrier (void)
   rtx mem = gen_rtx_MEM (BLKmode, gen_rtx_SCRATCH (Pmode));
   MEM_VOLATILE_P (mem) = 1;
   emit_insn (gen_c33_memory_barrier (mem));
+}
+
+/* An _Atomic type of eight bytes is aligned to eight, the alignment for
+   which ll.d and sc.d are defined.  A plain long long or double keeps the
+   alignment of a word.  */
+
+static unsigned int
+c33_atomic_align_for_mode (machine_mode mode)
+{
+  return known_eq (GET_MODE_BITSIZE (mode), 64) ? 64 : 0;
 }
 
 /* The barrier before an atomic operation with memory model MODEL: release
@@ -4152,6 +4163,9 @@ c33_expand_divmod_libfunc (rtx libfunc, machine_mode mode, rtx num, rtx den,
 
 #undef  TARGET_EXPAND_DIVMOD_LIBFUNC
 #define TARGET_EXPAND_DIVMOD_LIBFUNC c33_expand_divmod_libfunc
+
+#undef  TARGET_ATOMIC_ALIGN_FOR_MODE
+#define TARGET_ATOMIC_ALIGN_FOR_MODE c33_atomic_align_for_mode
 
 #undef TARGET_DOCUMENTATION_NAME
 #define TARGET_DOCUMENTATION_NAME "C33"

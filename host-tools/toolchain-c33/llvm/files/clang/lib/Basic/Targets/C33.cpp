@@ -28,7 +28,8 @@ C33TargetInfo::C33TargetInfo(const llvm::Triple &Triple, const TargetOptions &)
   DefaultAlignForAttributeAligned = 32;
   // A vector in a record is aligned to a word (BIGGEST_FIELD_ALIGNMENT).
   MaxVectorAlign = 32;
-  MaxAtomicPromoteWidth = MaxAtomicInlineWidth = 32;
+  // An _Atomic of eight bytes is aligned to eight (gcc/ABI.md, "Atomics").
+  MaxAtomicPromoteWidth = MaxAtomicInlineWidth = 64;
   SizeType = UnsignedInt;
   PtrDiffType = SignedInt;
   IntPtrType = SignedInt;

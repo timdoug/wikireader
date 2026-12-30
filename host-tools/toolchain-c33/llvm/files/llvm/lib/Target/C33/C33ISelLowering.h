@@ -86,6 +86,8 @@ public:
   bool isLegalICmpImmediate(int64_t Imm) const override;
   AtomicExpansionKind
   shouldExpandAtomicRMWInIR(const AtomicRMWInst *RMW) const override;
+  AtomicExpansionKind
+  shouldExpandAtomicStoreInIR(StoreInst *SI) const override;
   bool isLegalAddImmediate(int64_t Imm) const override;
   Align getPrefLoopAlignment(MachineLoop *ML) const override;
   Register getRegisterByName(const char *RegName, LLT VT,
@@ -95,6 +97,8 @@ public:
                                   SelectionDAG &DAG) const override;
 
 private:
+  void replaceAtomic64(SDNode *N, SmallVectorImpl<SDValue> &Results,
+                       SelectionDAG &DAG) const;
   SDValue LowerFormalArguments(SDValue Chain, CallingConv::ID CallConv,
                                bool IsVarArg,
                                const SmallVectorImpl<ISD::InputArg> &Ins,

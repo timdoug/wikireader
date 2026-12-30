@@ -141,7 +141,10 @@ unsigned C33InstrInfo::getInstSizeInBytes(const MachineInstr &MI) const {
     return memSize(MI, 1, 4) + memSize(MI, 1, 4, 4);
   case C33::LLSC_CMP_SWAP32:
     return 10;
+  case C33::LLSC_CMP_SWAP64:
+    return 14;
   case C33::LLSC_SWAP32:
+  case C33::LLSC_SWAP64:
     return 6;
   case C33::LA:
   case C33::LDPOOL:
@@ -188,6 +191,12 @@ unsigned C33InstrInfo::getInstSizeInBytes(const MachineInstr &MI) const {
     return 14;
   case C33::ATOMIC_SWAP32:
     return 10;
+  case C33::ATOMIC_LOAD64:
+    return 12;
+  case C33::ATOMIC_SWAP64:
+    return 18;
+  case C33::ATOMIC_CMP_SWAP64:
+    return 26;
   default:
     return get(MI.getOpcode()).getSize();
   }
