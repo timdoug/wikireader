@@ -6,6 +6,32 @@ use std::sync::mpsc;
 use std::time::Instant;
 use std::{env, fs, thread};
 
+/// Each thread adds to both halves, which stay equal in every load. The
+/// targets of the GCC backend have atomics of at most 32 bits.
+#[cfg(target_has_atomic = "64")]
+fn atomics() {
+    use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
+    const BOTH: u64 = 1 << 32 | 1;
+    static SUM: AtomicU64 = AtomicU64::new(0);
+    let workers: Vec<_> = (0..4)
+        .map(|_| {
+            thread::spawn(|| {
+                for _ in 0..5000 {
+                    let old = SUM.fetch_add(BOTH, SeqCst);
+                    assert_eq!(old as u32, (old >> 32) as u32);
+                }
+            })
+        })
+        .collect();
+    workers.into_iter().for_each(|w| w.join().unwrap());
+    assert_eq!(SUM.compare_exchange(BOTH, 0, SeqCst, SeqCst), Err(20_000 * BOTH));
+    assert_eq!(SUM.swap(7 << 40, SeqCst), 20_000 * BOTH);
+    assert_eq!(SUM.load(SeqCst), 7 << 40);
+}
+
+#[cfg(not(target_has_atomic = "64"))]
+fn atomics() {}
+
 fn main() {
     let start = Instant::now();
     let args: Vec<String> = env::args().collect();
@@ -34,5 +60,6 @@ fn main() {
         w.join().unwrap();
     }
     println!("stdhello: thread sums {sums:?}");
+    atomics();
     println!("stdhello: done in {:?}", start.elapsed());
 }

@@ -11,7 +11,7 @@ use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::process::ExitStatusExt;
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicU8, AtomicU16, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU16, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Barrier, Condvar, Mutex, OnceLock, RwLock};
 use std::{env, fs, thread};
 
@@ -23,14 +23,17 @@ fn threads() {
     const THREADS: u32 = 8;
     const ROUNDS: u32 = 20_000;
     let (byte, half, word) = (AtomicU8::new(0), AtomicU16::new(0), AtomicU32::new(0));
+    // Both halves always hold the same value.
+    const BOTH: u64 = 1 << 32 | 1;
+    let double = AtomicU64::new(0);
     let total = Mutex::new(0u64);
     let list = RwLock::new(Vec::new());
     let once = OnceLock::new();
     let barrier = Barrier::new(THREADS as usize);
     thread::scope(|s| {
         for t in 0..THREADS {
-            let (byte, half, word, total, list, once, barrier) =
-                (&byte, &half, &word, &total, &list, &once, &barrier);
+            let (byte, half, word, double, total, list, once, barrier) =
+                (&byte, &half, &word, &double, &total, &list, &once, &barrier);
             s.spawn(move || {
                 barrier.wait();
                 assert_eq!(*once.get_or_init(|| 42), 42);
@@ -38,6 +41,10 @@ fn threads() {
                     byte.fetch_add(1, Ordering::Relaxed);
                     half.fetch_add(3, Ordering::AcqRel);
                     word.fetch_xor(1 << (i % 32), Ordering::SeqCst);
+                    let old = double.fetch_add(BOTH, Ordering::AcqRel);
+                    assert_eq!(old as u32, (old >> 32) as u32);
+                    let now = double.load(Ordering::Acquire);
+                    assert_eq!(now as u32, (now >> 32) as u32);
                     if i % 16 == 0 {
                         *total.lock().unwrap() += u64::from(i) << 20;
                     }
@@ -54,6 +61,7 @@ fn threads() {
     assert_eq!(byte.into_inner(), n as u8);
     assert_eq!(half.into_inner(), (n * 3) as u16);
     assert_eq!(word.into_inner(), 0);
+    assert_eq!(double.into_inner(), u64::from(n) * BOTH);
     let sum: u64 = (0..u64::from(ROUNDS)).step_by(16).map(|i| i << 20).sum();
     assert_eq!(total.into_inner().unwrap(), sum * u64::from(THREADS));
     let mut list = list.into_inner().unwrap();

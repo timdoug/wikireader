@@ -66,7 +66,7 @@ with `--backend llvm`.
 
 `c33mmu-unknown-linux-musl` is Linux with an MMU: position-independent ELF
 executables and shared libraries, native TLS, hardware floating point and
-`ll.w`/`sc.w` atomics. It uses the `c33-llvm` toolchain and the sysroot of
+`ll.w`/`sc.w` and `ll.d`/`sc.d` atomics. It uses the `c33-llvm` toolchain and the sysroot of
 the `c33mmu-linux-musl` LLVM toolchain (`linux/llvm-toolchain.sh` with
 `C33_LINUX_TARGET=c33mmu-linux-musl` and its own `WR_LLVM_WORK`):
 

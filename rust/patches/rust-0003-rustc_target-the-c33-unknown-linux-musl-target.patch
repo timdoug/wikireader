@@ -63,7 +63,7 @@ new file mode 100644
 +            panic_strategy: PanicStrategy::Abort,
 +            relocation_model: RelocModel::Static,
 +            disable_redzone: true,
-+            max_atomic_width: Some(32),
++            max_atomic_width: Some(64),
 +            singlethread: true,
 +            emit_debug_gdb_scripts: false,
 +            eh_frame_header: false,
@@ -129,7 +129,7 @@ diff --git a/compiler/rustc_target/src/spec/targets/c33_unknown_linux_musl_llvm.
 new file mode 100644
 --- /dev/null
 +++ b/compiler/rustc_target/src/spec/targets/c33_unknown_linux_musl_llvm.rs
-@@ -0,0 +1,20 @@
+@@ -0,0 +1,22 @@
 +use crate::spec::{Cc, LinkerFlavor, Lld, RelocModel, Target, TargetOptions, cvs};
 +
 +pub(crate) fn target() -> Target {
@@ -148,6 +148,8 @@ new file mode 100644
 +    target.dynamic_linking = true;
 +    target.relocation_model = RelocModel::Pic;
 +    target.has_thread_local = true;
++    // LLVM masks interrupts around two word accesses. GCC calls libatomic.
++    target.max_atomic_width = Some(64);
 +    target
 +}
 diff --git a/compiler/rustc_target/src/spec/targets/c33mmu_unknown_linux_musl.rs b/compiler/rustc_target/src/spec/targets/c33mmu_unknown_linux_musl.rs
@@ -178,7 +180,7 @@ new file mode 100644
 +        options: TargetOptions {
 +            env: Env::Musl,
 +            cpu: "c33mmu".into(),
-+            max_atomic_width: Some(32),
++            max_atomic_width: Some(64),
 +            crt_static_default: true,
 +            static_position_independent_executables: true,
 +            linker: Some("clang".into()),
