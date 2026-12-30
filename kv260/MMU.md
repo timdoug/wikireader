@@ -29,6 +29,7 @@ and the S1C33E07 manual (`id001580.pdf`) for reserved special registers;
 | TLB maintenance | `tlbi.va`, `tlbi.asid`, `tlbi.all` |
 | Ordering | `fence` |
 | Atomics | `ll.w`, `sc.w`, `ll.d`, `sc.d` |
+| Vectors (proposed) | Sixteen 128-bit registers, integer and binary32 lanes, enabled by PSR.VE |
 | Thread pointer | `%tp`, user-accessible special register |
 | Faults | Precise and restartable, vector 4 (page fault) and vector 5 (privilege violation) |
 | Legacy binaries | Kernel emulation of the compilers' interrupt-masking atomics, and a mapped TLS slot page |
@@ -63,7 +64,8 @@ that write unimplemented PE special registers or put arbitrary values in
 reserved PSR bits behave differently there.
 
 The extended personality is a property of the machine. Every extended
-core has every instruction in this document.
+core has every instruction in this document, apart from the proposal in
+section 8.12.
 
 ### 2.3 Encoding and register choices
 
@@ -330,7 +332,7 @@ violations) and FSR holds:
 
 | Bits | Field | Values |
 | --- | --- | --- |
-| 3-0 | CAUSE | 1 root entry invalid, 2 second-level entry invalid, 3 permission or reserved encoding, 4 user/supervisor mismatch, 5 A clear, 6 D clear on store, 7 misaligned megapage, 8 privileged instruction, 9 physical address above 32 bits |
+| 3-0 | CAUSE | 1 root entry invalid, 2 second-level entry invalid, 3 permission or reserved encoding, 4 user/supervisor mismatch, 5 A clear, 6 D clear on store, 7 misaligned megapage, 8 privileged instruction, 9 physical address above 32 bits, 10 vector instruction with PSR.VE = 0 (section 8.12) |
 | 5-4 | ACCESS | 0 fetch, 1 load, 2 store, 3 read-modify-write |
 | 6 | USER | 1 if the access was from user mode |
 
@@ -766,6 +768,215 @@ Both signs of zero compare equal.
 The other instructions preserve PSR. All of them preserve AHR, ALR and
 the load-linked reservation, work in both privilege modes and can occupy
 a delay slot. A prefix makes them undefined.
+
+### 8.12 Vectors (proposed)
+
+This section is a proposal. Sections 8.1–8.11 describe every extended
+core, and this one joins them when the RTL, the emulators and the
+compilers all have it.
+
+The instructions cover the inner loops of software renderers such as
+SWGL in Firefox: 8-bit pixels, 16-bit intermediate values, 32-bit integers
+and binary32.
+
+#### Registers
+
+There are sixteen 128-bit registers, `%v0` to `%v15`. Lane 0 is in the
+least significant bits and at the lowest address. A register holds 16
+bytes, 8 halfwords, 4 words or 4 binary32 values. The contents at reset
+are undefined.
+
+PSR bit 13 is VE, the vector enable. A vector instruction with VE = 0
+raises vector 5 with FSR.CAUSE = 10 before any state changes, in either
+privilege mode. Exception entry clears VE, and `reti` restores it from the
+popped PSR. `ld.w %psr,%rs` writes VE in supervisor mode and leaves it
+unchanged in user mode. In PE mode the bit reads as zero.
+
+#### Encoding
+
+Every vector instruction is one `ext` followed by a halfword from the
+block `0xf000`–`0xffff`:
+
+```
+ 15 14 13 12                    0     15 14 13 12 11     8 7    4 3    0
+| 1  1  0 |          p           |   | 1  1  1  1 |  group |  a   |  d   |
+```
+
+`d` is the destination, or the data register of a store. `a` is the first
+source or the base register. `p` holds the second source `b` in bits 3–0
+and the rest of the operation. The pair issues like any other instruction
+with a prefix, and interrupts are masked between the halves (section 5.4).
+A pair can't occupy a delay slot.
+
+Groups 4–7, a halfword from the block with no prefix or two prefixes, and
+every value of `p` that isn't listed below are undefined and raise vector
+3, whatever the value of VE. Fields that an instruction doesn't use are zero.
+
+All sources are read before the destination is written, so registers can
+coincide. Vector instructions preserve PSR, AHR and ALR. A vector store
+affects reservations like any other store (section 8.1).
+
+#### Loads and stores
+
+| Group | Instruction | Bytes | Effect |
+| ---: | --- | ---: | --- |
+| 8 | `vld.q %vd,[%rb+imm]` | 16 | Load the register |
+| 9 | `vld.d %vd,[%rb+imm]` | 8 | Load the low half, clear the high half |
+| 10 | `vld.w %vd,[%rb+imm]` | 4 | Load lane 0, clear the other lanes |
+| 11 | `vld.q %vd,[%sp+imm]` | 16 | Load the register from the stack |
+| 12 | `vst.q [%rb+imm],%vd` | 16 | Store the register |
+| 13 | `vst.d [%rb+imm],%vd` | 8 | Store the low half |
+| 14 | `vst.w [%rb+imm],%vd` | 4 | Store lane 0 |
+| 15 | `vst.q [%sp+imm],%vd` | 16 | Store the register to the stack |
+
+With `%rb`, `p[11:0]` is a signed displacement in bytes. If `p[12]` is set
+the access is at `%rb` itself, and the displacement is added to `%rb`
+afterward. The syntax is `[%rb]+imm`, and `imm` can be negative. With
+`%sp`, all 13 bits of `p` are the signed displacement and `a` is zero.
+
+The address can have any alignment, under the rules of section 8.2: an
+access inside a 16-byte line is one access, an access across two lines
+reads or writes both, and both pages are translated and checked before a
+register or a byte of memory changes. Outside RAM an address that isn't a
+multiple of the size raises vector 6. Software can't assume that an
+access of 8 or 16 bytes is atomic.
+
+#### Three-register operations (group 0)
+
+`p[12:4]` selects the operation on `a` and `b`. Bytes are unsigned.
+Halfwords and words are signed where the sign matters.
+
+| `p[12:4]` | Instruction | Each lane of the result |
+| --- | --- | --- |
+| 0, 1, 2 | `vadd.b`, `vadd.h`, `vadd.w` | `a + b`, wrapping |
+| 4, 5, 6 | `vsub.b`, `vsub.h`, `vsub.w` | `a - b`, wrapping |
+| 8, 9, 10 | `vcgt.b`, `vcgt.h`, `vcgt.w` | All ones if `a > b`, otherwise zero |
+| 12, 13, 14 | `vceq.b`, `vceq.h`, `vceq.w` | All ones if `a = b`, otherwise zero |
+| 16, 17, 18 | `vmin.b`, `vmin.h`, `vmin.w` | The smaller |
+| 20, 21, 22 | `vmax.b`, `vmax.h`, `vmax.w` | The larger |
+| 24, 25, 26 | `vzipl.b`, `vzipl.h`, `vzipl.w` | Lanes of the low halves, alternating, `a` first |
+| 28, 29, 30 | `vziph.b`, `vziph.h`, `vziph.w` | Lanes of the high halves, alternating, `a` first |
+| 32 | `vadds.b` | `min(a + b, 255)` |
+| 33 | `vsubs.b` | `max(a - b, 0)` |
+| 34 | `vmuln.b` | `floor((a * b + 127) / 255)` |
+| 35 | `vmul.h` | Low 16 bits of `a * b` |
+| 36–39 | `vand`, `vor`, `vxor`, `vandn` | `a & b`, `a \| b`, `a ^ b`, `a & ~b` |
+| 40, 41 | `vuzp.b`, `vuzp.h` | Even lanes of `a`, then even lanes of `b` |
+| 42 | `vpack.h` | Words of `a`, then of `b`, clamped to −32768…32767 |
+| 43 | `vpack.b` | Halfwords of `a`, then of `b`, clamped to 0…255 |
+| 64, 65, 66 | `vfadd.s`, `vfsub.s`, `vfmul.s` | Binary32 arithmetic |
+| 68 | `vfmin.s` | `a < b ? a : b` |
+| 69 | `vfmax.s` | `a > b ? a : b` |
+| 72, 73, 74 | `vfceq.s`, `vfcgt.s`, `vfcge.s` | All ones if `a = b`, `a > b`, `a >= b` |
+| 76 | `vitof.s` | Signed word `a` to binary32, `b` is zero |
+| 77 | `vftoi.s` | Binary32 `a` to signed word, `b` is zero |
+
+`vmuln.b` treats each byte as a fraction of 255. It is `mul8x4` (section
+8.6) with a separate factor for each byte. To widen bytes or halfwords
+without a sign, interleave with a register of zeros.
+
+Arithmetic and conversions in each binary32 lane give exactly the result
+of the scalar instruction in section 8.8, including subnormals, NaNs and
+saturation. Comparisons with a NaN are false, so `vfmin.s` and `vfmax.s`
+return `b` if either operand is a NaN. They also return `b` for zeros of
+different sign.
+
+#### Four-operand operations (group 1)
+
+`p[12:8]` selects the operation and `p[7:4]` is `c`.
+
+| `p[12:8]` | Instruction | Effect |
+| ---: | --- | --- |
+| 0 | `vsel %vd,%va,%vb,%vc` | Each bit from `a` where `c` has a one, otherwise from `b` |
+| 1 | `vtbl %vd,%va,%vb,%vc` | Each byte of `c` selects a byte. 0–15 are the bytes of `a`, 16–31 the bytes of `b`, and any larger value gives zero |
+| 2 | `valign %vd,%va,%vb,c` | Bytes `c` to `c + 15` of the 32 bytes that begin with `a` and continue with `b` |
+
+#### Shifts (group 2)
+
+`p[12:5]` selects the operation and `p[4:0]` is the count. A count
+outside the range in the table is undefined.
+
+| `p[12:5]` | Instruction | Count | Effect |
+| ---: | --- | --- | --- |
+| 0, 1 | `vsll.h`, `vsll.w` | 0–15, 0–31 | Shift left |
+| 2, 3 | `vsrl.h`, `vsrl.w` | 0–15, 0–31 | Shift right, zeros enter |
+| 4, 5 | `vsra.h`, `vsra.w` | 0–15, 0–31 | Shift right, copies of the sign enter |
+
+#### Moves (group 3)
+
+`p[12:4]` selects the operation and `p[3:0]` is the lane, zero if unused.
+
+| `p[12:4]` | Instruction | Effect |
+| ---: | --- | --- |
+| 0, 1, 2 | `vdup.b`, `vdup.h`, `vdup.w %vd,%ra` | The low byte, halfword or word of a general register in every lane |
+| 3 | `vdupl.w %vd,%va,lane` | One word of `a` in every lane |
+| 4 | `vins.w %vd,lane,%ra` | Replace one word of `d` |
+| 5 | `vget.w %rd,%va,lane` | One word of `a` to a general register |
+| 6 | `vmsk.b %rd,%va` | The high bit of each byte of `a` in bits 0–15, zeros above |
+
+After a comparison, `vmsk.b` gives 0 if every lane is false and `0xffff`
+if every lane is true.
+
+#### Examples
+
+Composite premultiplied 32-bit pixels, four at a time, from `[%r7]` to
+`[%r6]`. `%r8` holds the count and `%v15` the bytes 3, 3, 3, 3, 7, 7, 7, 7,
+11, 11, 11, 11, 15, 15, 15, 15:
+
+```
+1:  vld.q     %v0,[%r7]+16
+    vld.q     %v1,[%r6]
+    vtbl      %v2,%v0,%v0,%v15       ; alpha in every byte of a pixel
+    vmuln.b   %v2,%v1,%v2
+    vsub.b    %v1,%v1,%v2            ; dst - dst * alpha
+    vadds.b   %v1,%v1,%v0
+    vst.q     [%r6]+16,%v1
+    sub       %r8,4
+    jrgt      1b
+```
+
+Draw through an 8-bit mask at `[%r9]` with the premultiplied color in
+every pixel of `%v3`. `%v14` holds the bytes 0, 0, 0, 0, 1, 1, 1, 1, 2, 2,
+2, 2, 3, 3, 3, 3:
+
+```
+1:  vld.w     %v0,[%r9]+4
+    vtbl      %v0,%v0,%v0,%v14       ; coverage in every byte of a pixel
+    vmuln.b   %v0,%v3,%v0
+    vld.q     %v1,[%r6]
+    vtbl      %v2,%v0,%v0,%v15
+    vmuln.b   %v2,%v1,%v2
+    vsub.b    %v1,%v1,%v2
+    vadds.b   %v1,%v1,%v0
+    vst.q     [%r6]+16,%v1
+    sub       %r8,4
+    jrgt      1b
+```
+
+#### Software
+
+- **Kernel.** Each task has a flag for VE, clear after `exec`, and every
+  return to user space builds PSR.VE from the flag. The first vector
+  instruction of a task raises CAUSE 10. The kernel then allocates 256
+  bytes for the registers, clears them and sets the flag. A context
+  switch saves and restores the registers only for a task with the flag.
+  Exception entry clears VE, so the registers survive system calls and
+  interrupts without a save. Signal frames, `fork`, core dumps and
+  ptrace include the registers if the flag is set. For other tasks,
+  classic FDPIC programs included, the cost of a switch is unchanged.
+- **ABI.** Every vector register is caller-saved, so `setjmp` and the
+  unwinder are unaffected. Vector arguments and results keep the rules in
+  `host-tools/toolchain-c33/gcc/ABI.md`, which pass them in general
+  registers or on the stack. GCC and clang objects stay compatible.
+- **Compilers.** Clang emits the instructions for the 16-byte vector
+  types and splits longer vectors. A spill needs only the ordinary stack
+  alignment.
+
+#### Omissions
+
+Vector division, square root, fused multiply-add, gather, 32-bit multiply
+and shifts by a variable count are left out. Code uses the scalar
+instructions one lane at a time.
 
 ## 9. Software
 
