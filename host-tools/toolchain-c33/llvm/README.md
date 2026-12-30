@@ -172,8 +172,8 @@ never used.
   clang and GCC 16 in all four combinations agree on all 36 values, and
   `ext-callee.c` and `ext-caller.c` on 91 for vectors, complex numbers and
   bit-fields.
-- `tests/torture.py`: of the 1,692 `gcc.c-torture/execute` sources in GCC,
-  1,590 pass at `-O2` and 1,589 at `-O0`, and none fail. 19 call runtime
+- `tests/torture.py`: of 1,694 sources, those of `gcc.c-torture/execute` in
+  GCC and the C files in `tests/`, 1,592 pass at `-O2`, and none fail. 19 call runtime
   functions mini-libc omits (the DejaGnu board for GCC reports them too), 15
   or 16 depend on GCC behaviour clang does not share (GCC-only attributes,
   `__printf_chk` folding), and 68 use GNU C clang does not compile (nested
@@ -209,8 +209,8 @@ For the extended core:
   against a shared library, print the same output as the GCC build. They
   cover arguments and returns (vectors, complex numbers and `double`
   included), TLS, atomics and large data.
-- `tests/torture-mmu.py`, in the VM under qemu-c33: of 1,762 sources, ieee
-  tests and `tests/overaligned-local.c` included, 1,674 pass at `-O2`. 16
+- `tests/torture-mmu.py`, in the VM under qemu-c33: of 1,763 sources, ieee
+  tests and the C files in `tests/` included, 1,675 pass at `-O2`. 16
   depend on GCC behavior and fail in a clang build for the host too, and 72
   use GNU C clang does not compile.
 - libc-test from musl, 485 programs built by clang against musl built by clang:

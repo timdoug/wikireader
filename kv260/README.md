@@ -743,7 +743,8 @@ breakpoints, the system call ABI, signals, then NPTL and native TLS,
 pthreads, atomics, IPC, C++ exceptions through shared libraries and
 strace. `--no-compilers` leaves out the TinyCC and PCC tests. Built
 without `__FDPIC__`, three programs check what the ELF ABI and the MMU
-provide instead: in mmutest, atomic faults at the `ll.w` or `sc.w`; in
+provide instead: in mmutest, atomic faults at the load-linked or
+store-conditional instruction; in
 the exec-stack test, a stack that grows on demand; in the `/dev/mem`
 test, a second mapping of the page's frame from `/proc/self/pagemap`.
 

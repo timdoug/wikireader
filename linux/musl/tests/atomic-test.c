@@ -62,7 +62,8 @@ static void *adder(void *arg)
 
 static void sized(void)
 {
-	uint64_t x = 0, expected;
+	_Alignas(8) uint64_t x = 0;
+	uint64_t expected;
 	const uint64_t a = UINT64_C(0x12345678abcdef01);
 	__atomic_store_n(&x, a, __ATOMIC_RELEASE);
 	CHECK(__atomic_load_n(&x, __ATOMIC_ACQUIRE) == a);
@@ -89,7 +90,7 @@ static void sized(void)
 	CHECK(__atomic_xor_fetch(&x, UINT64_MAX, __ATOMIC_SEQ_CST) == UINT64_C(0xabcdef01));
 	CHECK(__atomic_fetch_nand(&x, UINT64_MAX, __ATOMIC_SEQ_CST) == UINT64_C(0xabcdef01));
 	CHECK(__atomic_nand_fetch(&x, UINT64_MAX, __ATOMIC_SEQ_CST) == UINT64_C(0xabcdef01));
-	CHECK(!__atomic_is_lock_free(sizeof(x), &x));
+	CHECK(__atomic_is_lock_free(sizeof(x), &x));
 	_Atomic uint32_t word = 0;
 	CHECK(atomic_is_lock_free(&word));
 	CHECK(atomic_fetch_add(&word, 1) == 0 && atomic_load(&word) == 1);

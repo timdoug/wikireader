@@ -973,10 +973,13 @@ C++ uses the shared unwinder. Ordinary arithmetic helpers remain in the
 static libgcc archive. Threads call pthreads directly, which musl's libc
 holds (`GTHREAD_USE_WEAK` is 0 in `c33/linux.h`). Atomics of up to 4 bytes are
 inline and lock-free, masking interrupts around their read/modify/write.
-The runtime supplies 64-bit operations and generic aggregate load, store,
-exchange and compare-exchange. These use GCC's POSIX pthread-mutex fallback
-and report that they are not lock-free; do not use them in signal handlers
-or assume the locks synchronize separate processes. This unblocks C11
+The runtime supplies 64-bit operations, which mask interrupts in the same
+way for an address that is a multiple of 8 and are lock-free there. An
+`_Atomic` or `std::atomic` object of 8 bytes has that alignment. The runtime
+also supplies generic aggregate load, store, exchange and compare-exchange.
+These, and 64-bit operations at other addresses, use a pthread mutex and
+report that they are not lock-free; do not use them in signal handlers or
+assume the locks synchronize separate processes. This provides C11
 `_Atomic uint64_t`, C++ `std::atomic<uint64_t>` and wider atomic records,
 without requiring an MMU.
 

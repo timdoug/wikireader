@@ -313,7 +313,7 @@ static void threads(void)
 	long total = 0;
 	std::atomic<int> started(0);
 	std::atomic<std::uint64_t> sequence(UINT64_C(0xffffffff));
-	CHECK(!sequence.is_lock_free());
+	CHECK(sequence.is_lock_free());
 	std::vector<std::thread> pool;
 	for (int t = 0; t < 4; t++)
 		pool.emplace_back([&, t] {

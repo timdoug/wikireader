@@ -298,7 +298,8 @@ results. The build machine and the C33 print the same lines, and on the
 C33 the libgcc functions are compared with the instructions too.
 `tests/binary32.c` compares single precision with the integer model of
 the emulator, `tests/compare-sf.c` the comparisons with zero and
-`tests/zcount.c` the bit counts.
+`tests/zcount.c` the bit counts. `tests/atomic64.c` checks 8-byte atomics
+with and without the lock, and the alignment of `_Atomic` types.
 
 ```sh
 c33mmu-linux-gnu-gcc -O2 -o b64 host-tools/toolchain-c33/tests/binary64.c

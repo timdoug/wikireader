@@ -207,10 +207,10 @@ and [Temperature and fan speed](README.md#temperature-and-fan-speed).
 
 ## Four C33 cores on the same FPGA
 
-The [160 MHz quad](SMP.md) uses 54,582 LUTs and passes FPGA timing.
+The [160 MHz quad](SMP.md) uses 66,641 LUTs and passes FPGA timing.
 In simulation one Linux kernel schedules processes across all four
 C33 cores with 3 GiB of shared RAM. The ARM still handles the devices.
-We have 62,538 LUTs and 44 block RAM tiles left. The private caches
+We have 50,479 LUTs and 44 block RAM tiles left. The private caches
 and the 1 MiB L2 occupy all 64 UltraRAMs.
 
 In Verilator, bringing all four CPUs online made a batch of four gzip

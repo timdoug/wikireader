@@ -9,8 +9,9 @@ CPUs in the C33 guest.
 
 `LINUX_CORES=1` keeps the original processor and cache configuration.
 `LINUX_CORES=2` and `LINUX_CORES=4` select the cluster. One SMP kernel
-boots all three configurations. A uniprocessor kernel leaves the extra
-CPUs in reset.
+boots all three configurations. It uses `ll.d` and `sc.d`, which the
+FPGA images built from `edd9c6b7` or later have. A uniprocessor kernel
+leaves the extra CPUs in reset.
 
 ## The 160 MHz build
 
@@ -133,7 +134,7 @@ WR_LINUX_CONFIG_FRAGMENT="$PWD/linux/kv260.config $PWD/linux/kv260-mmu.config $P
     ./linux/build.sh
 
 export PATH="$HOME/wr-linux/toolchain-mmu/install/bin:$PATH"
-c33mmu-linux-musl-gcc -O2 -Wall -Wextra -pthread -o "$out/smptest" kv260/tools/smptest.c
+c33mmu-linux-musl-gcc -O2 -Wall -Wextra -static -pthread -o "$out/smptest" kv260/tools/smptest.c -latomic
 c33mmu-linux-musl-gcc -O2 -Wall -Wextra -pthread -o "$out/mmutest" kv260/tools/mmutest.c
 "$HOME/wr-linux/toolchain/install/bin/c33-linux-musl-gcc" -O2 -static -pthread \
     -o "$out/fdpic-smp" kv260/tools/fdpic-smp.c
