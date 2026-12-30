@@ -24,6 +24,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/auxv.h>
+#include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/ptrace.h>
 #include <sys/syscall.h>
@@ -820,6 +821,82 @@ static void test_atomic_faults(void)
 	munmap(fresh, PAGE);
 }
 
+#ifndef __FDPIC__
+/* Store and load the halfwords and words at each address from FIRST to
+ * LAST, and compare every byte near them. */
+static int unaligned_range(uint8_t *first, uint8_t *last)
+{
+	int ok = 1;
+
+	for (uint8_t *p = first; p <= last; p++) {
+		uint32_t v = 0x91b2c3d4 ^ (uintptr_t)p * 0x01010101, w, u;
+		int32_t h;
+
+		for (int i = -4; i < 8; i++)
+			p[i] = 0x5a;
+		__asm__ volatile ("ld.w [%1],%2\n\tld.w %0,[%1]"
+				  : "=&r" (w) : "r" (p), "r" (v) : "memory");
+		ok &= w == v && !(p[-1] ^ 0x5a) && !(p[4] ^ 0x5a);
+		for (int i = 0; i < 4; i++)
+			ok &= p[i] == (uint8_t)(v >> 8 * i);
+		__asm__ volatile ("ld.h [%2],%3\n\tld.h %0,[%2]\n\tld.uh %1,[%2]"
+				  : "=&r" (h), "=&r" (u)
+				  : "r" (p), "r" (~v) : "memory");
+		ok &= h == (int16_t)~v && u == (uint16_t)~v &&
+		      p[2] == (uint8_t)(v >> 16);
+	}
+	return ok;
+}
+
+static void test_unaligned(void)
+{
+	uint8_t *p = map(2 * PAGE, PROT_READ | PROT_WRITE);
+	uint8_t *end;
+	uint32_t v;
+	int pipes[2], n;
+
+	check("halfwords and words at every address of two lines",
+	      unaligned_range(p + 16, p + 47));
+	munmap(p, 2 * PAGE);
+
+	p = map(2 * PAGE, PROT_READ | PROT_WRITE);
+	end = p + PAGE;
+	*(volatile uint32_t *)(end - 4) = 0x44332211;
+	__asm__ volatile ("ld.w %0,[%1]" : "=r" (v) : "r" (end - 2));
+	check("a word across a page boundary, the second page untouched",
+	      v == 0x4433 && unaligned_range(end - 4, end));
+
+	catch(SIGSEGV);
+	memset(end - 4, 0x11, 8);
+	mprotect(end, PAGE, PROT_READ);
+	signals = 0;
+	if (!sigsetjmp(recover, 1))
+		__asm__ volatile ("ld.w [%0],%1" : : "r" (end - 3),
+				  "r" (0x22222222) : "memory");
+	check("a store whose second page is read-only: SIGSEGV at that page",
+	      signals == 1 && sig_code == SEGV_ACCERR &&
+	      sig_addr == (unsigned long)end);
+	check("  and the first page is unchanged",
+	      *(uint32_t *)(end - 4) == 0x11111111);
+
+	/* The kernel stores the byte count of a pipe with put_user(). */
+	mprotect(end, PAGE, PROT_READ | PROT_WRITE);
+	if (pipe(pipes) || write(pipes[1], "abc", 3) != 3) {
+		check("a pipe with three bytes", 0);
+		return;
+	}
+	check("put_user() of a word across two pages",
+	      ioctl(pipes[0], FIONREAD, end - 3) == 0 &&
+	      memcpy(&n, end - 3, 4) && n == 3);
+	munmap(end, PAGE);
+	check("  and EFAULT when the second page is unmapped",
+	      ioctl(pipes[0], FIONREAD, end - 3) == -1 && errno == EFAULT);
+	close(pipes[0]);
+	close(pipes[1]);
+	munmap(p, PAGE);
+}
+#endif
+
 /* Older toolchains can still build the probe. Keep the opcodes behind
  * the same runtime check that a library uses on the original core. */
 static void test_align(void)
@@ -1348,6 +1425,9 @@ int main(int argc, char **argv)
 
 	check("running in user mode with interrupts on", user_psr(read_psr()));
 	test_align();
+#ifndef __FDPIC__
+	test_unaligned();
+#endif
 	test_pixels();
 	test_divrem();
 	test_binary32();

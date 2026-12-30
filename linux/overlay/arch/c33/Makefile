@@ -5,11 +5,14 @@ KBUILD_CFLAGS += -pipe -D__linux__ -D__ELF__
 KBUILD_CFLAGS += -fno-builtin -fno-optimize-sibling-calls
 # A short call reaches 2 MB, and with ext4 the kernel's code is larger.
 KBUILD_CFLAGS += -mlong-calls
-# GCC's choice of the PE core and of absolute data addressing.  clang's
-# c33-unknown-elf target (scripts/Makefile.clang) generates only that.
+# The kernel for the extended core (CONFIG_MMU) is compiled for that core, and the
+# other kernels are for the PE core. Data addresses are absolute. The
+# c33-unknown-elf target of clang (scripts/Makefile.clang) generates only PE
+# code.
 ifdef CONFIG_CC_IS_GCC
-KBUILD_CFLAGS += -mc33pe -medda32
-KBUILD_AFLAGS += -mc33pe -medda32
+c33-core-$(CONFIG_MMU) := -mc33mmu
+KBUILD_CFLAGS += $(or $(c33-core-y),-mc33pe) -medda32
+KBUILD_AFLAGS += $(or $(c33-core-y),-mc33pe) -medda32
 endif
 # lld otherwise loads the ELF headers in a segment from the lowest section
 # address, A0 RAM's, up to SDRAM: a 256 MB file.  -N leaves them unloaded,

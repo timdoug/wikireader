@@ -105,9 +105,10 @@ static void c33_user_fault(unsigned int vector, struct pt_regs *regs)
 
 	/*
 	 * The core's exceptions (S1C33E07 manual 6.3): a third ext prefix (2),
-	 * an undefined instruction (3) and a misaligned halfword or word
-	 * access (6).  In a program they are its own bug, and it gets the
-	 * signal a larger machine would send.
+	 * an undefined instruction (3) and a misaligned access (6).  With an
+	 * MMU, vector 6 is a misaligned atomic or multiword access, or a
+	 * misaligned device register.  A program gets the signal that a
+	 * larger machine would send.
 	 */
 	switch (vector) {
 	case 2:

@@ -66,8 +66,8 @@ raw_copy_to_user(void __user *to, const void *from, unsigned long n)
 		: "memory")
 
 /*
- * An aligned 1, 2 or 4-byte value moves in one access; the core traps a
- * misaligned halfword or word, so anything else goes through the copy loop.
+ * A halfword or word in RAM can have any address. An access that faults on
+ * the second of two pages changes neither (kv260/MMU.md, section 8.2).
  */
 static __always_inline int
 __get_user_fn(size_t size, const void __user *from, void *to)
@@ -78,12 +78,19 @@ __get_user_fn(size_t size, const void __user *from, void *to)
 	if (size == 1) {
 		__c33_get_user_asm("ld.ub", v, from, err);
 		*(u8 *)to = v;
-	} else if (size == 2 && IS_ALIGNED((unsigned long)from, 2)) {
+	} else if (size == 2) {
 		__c33_get_user_asm("ld.uh", v, from, err);
 		*(u16 *)to = v;
-	} else if (size == 4 && IS_ALIGNED((unsigned long)from, 4)) {
+	} else if (size == 4) {
 		__c33_get_user_asm("ld.w", v, from, err);
 		*(u32 *)to = v;
+	} else if (size == 8) {
+		__c33_get_user_asm("ld.w", v, from, err);
+		((u32 *)to)[0] = v;
+		__c33_get_user_asm("ld.w", v, from + 4, err);
+		((u32 *)to)[1] = v;
+		if (err)
+			memset(to, 0, size);
 	} else if (raw_copy_from_user(to, from, size)) {
 		memset(to, 0, size);
 		err = -EFAULT;
@@ -99,11 +106,14 @@ __put_user_fn(size_t size, void __user *to, void *from)
 
 	if (size == 1)
 		__c33_put_user_asm("ld.b", *(u8 *)from, to, err);
-	else if (size == 2 && IS_ALIGNED((unsigned long)to, 2))
+	else if (size == 2)
 		__c33_put_user_asm("ld.h", *(u16 *)from, to, err);
-	else if (size == 4 && IS_ALIGNED((unsigned long)to, 4))
+	else if (size == 4)
 		__c33_put_user_asm("ld.w", *(u32 *)from, to, err);
-	else if (raw_copy_to_user(to, from, size))
+	else if (size == 8) {
+		__c33_put_user_asm("ld.w", ((u32 *)from)[0], to, err);
+		__c33_put_user_asm("ld.w", ((u32 *)from)[1], to + 4, err);
+	} else if (raw_copy_to_user(to, from, size))
 		err = -EFAULT;
 	return err;
 }

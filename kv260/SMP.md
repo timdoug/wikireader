@@ -129,6 +129,7 @@ In the build VM, from the repository root, use a separate output tree.
 
 ```sh
 out=$PWD/linux/artifacts/kv260-smp
+C33_TOOLCHAIN_WORK="$HOME/wr-linux/toolchain-mmu" \
 WR_ARTIFACTS="$out" WR_LINUX_BUILD="$HOME/wr-linux/linux-build-smp" \
 WR_LINUX_CONFIG_FRAGMENT="$PWD/linux/kv260.config $PWD/linux/kv260-mmu.config $PWD/linux/kv260-smp.config" \
     ./linux/build.sh

@@ -17,27 +17,13 @@
  * quotient and the dividend as the remainder, the results of the loops
  * below. __div64_32 calls .Ldivide for the quotient in %r4 and the
  * remainder in %r6, and only %r12 is changed besides.
- *
- * u32 __udivsi3(u32 n, u32 d)
  */
-SYM_FUNC_START(__udivsi3)
 .Ldivide:
 	ld.w	%r12,%r7
 	ld.w	%r4,%r6
 	.short	0x07c4			/* divremu.w %r4,%r12 */
 	ld.w	%r6,%alr
 	ret
-SYM_FUNC_END(__udivsi3)
-EXPORT_SYMBOL(__udivsi3)
-
-/* u32 __umodsi3(u32 n, u32 d) */
-SYM_FUNC_START(__umodsi3)
-	ld.w	%r12,%r7
-	.short	0x07c6			/* divremu.w %r6,%r12 */
-	ld.w	%r4,%alr
-	ret
-SYM_FUNC_END(__umodsi3)
-EXPORT_SYMBOL(__umodsi3)
 #else
 /*
  * Append an inverted quotient bit. cmp sets carry when n < d, which is

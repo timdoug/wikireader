@@ -12,7 +12,11 @@
 #endif
 #include <asm-generic/vmlinux.lds.h>
 
+#if defined(CONFIG_MMU) && defined(CONFIG_CC_IS_GCC)
+OUTPUT_FORMAT("elf32-c33linux")
+#else
 OUTPUT_FORMAT("elf32-c33")
+#endif
 OUTPUT_ARCH(c33)
 #ifdef CONFIG_MMU
 ENTRY(c33_physical_start)

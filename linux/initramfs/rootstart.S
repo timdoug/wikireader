@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 /*
- * A static FDPIC program with no C library.  The kernel enters with the
+ * A static program with no C library. ELF code computes %r15 itself.
+ *
+ * FDPIC:  The kernel enters with the
  * load map in %r6 and nothing relocated; as crt1 does, relocate the words
  * .rofixup lists (self-reloc.c) and take __dp, relocated, for %r15.
  */
@@ -8,10 +10,12 @@
 	.global _start
 	.type _start,@function
 _start:
+#ifdef __FDPIC__
 	xld.w %r7,__ROFIXUP_LIST__
 	xld.w %r8,__ROFIXUP_END__
 	xcall __self_reloc
 	ld.w %r15,%r4
+#endif
 	xcall root_main
 .Lhang:
 	jp .Lhang

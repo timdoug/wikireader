@@ -14,6 +14,13 @@ tool_dir=${C33_TOOLCHAIN_WORK:-$guest_root/toolchain}
 build_dir=${WR_LINUX_BUILD:-$guest_root/linux-build}
 jobs=${JOBS:-$(getconf _NPROCESSORS_ONLN)}
 cross=$tool_dir/install/bin/c33-epson-elf-
+ucc=$tool_dir/install/bin/c33-linux-musl-gcc
+# The prefix of linux/toolchain-mmu.sh has one compiler, for the extended core. It
+# builds the MMU kernel and the initramfs.
+if [ -x "$tool_dir/install/bin/c33mmu-linux-musl-gcc" ]; then
+	cross=$tool_dir/install/bin/c33mmu-linux-musl-
+	ucc=${cross}gcc
+fi
 artifacts=${WR_ARTIFACTS:-$root/linux/artifacts}
 if [ -n "${WR_LLVM:-}" ]; then
 	kmake="LLVM=$WR_LLVM/"
@@ -23,7 +30,6 @@ if [ -n "${WR_LLVM:-}" ]; then
 else
 	kmake="CROSS_COMPILE=$cross"
 	objcopy=${cross}objcopy size=${cross}size
-	ucc=$tool_dir/install/bin/c33-linux-musl-gcc
 	cc=${cross}gcc
 fi
 

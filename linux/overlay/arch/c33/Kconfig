@@ -30,6 +30,7 @@ config C33
 	select NOMMU_MLOCK if !MMU
 	select ARCH_HAS_PTE_SPECIAL if MMU
 	select GENERIC_IOREMAP if MMU
+	select HAVE_EFFICIENT_UNALIGNED_ACCESS if MMU
 	select LOCK_MM_AND_FIND_VMA if MMU
 	select IRQCHIP
 	select OF
