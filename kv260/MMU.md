@@ -100,8 +100,8 @@ FSR.CAUSE = 8) before any state changes:
 - `reti`, `retd`, `brk`, `halt`, `slp`
 - `tlbi.va`, `tlbi.asid`, `tlbi.all`
 
-`int 0` to `int 3`, `fence`, `ll.w`, `sc.w`, the byte alignment
-instructions when present, `ld.w %rd,%psr` and both
+`int 0` to `int 3`, `fence`, `ll.w`, `sc.w`, `ll.d`, `sc.d`, the byte
+alignment instructions when present, `ld.w %rd,%psr` and both
 directions of `%tp` are allowed in user mode. Linux uses `int 0` for
 system calls and `int 3` for breakpoints.
 
@@ -951,8 +951,29 @@ L: ld.w %psr,%rS
 
 LD is `ld.ub`, `ld.uh` or `ld.w`, and ST the store of the same size.
 
+LLVM and the libatomic of GCC access 8 bytes at an 8-byte boundary with
+two word accesses in one masked sequence. The atomic load, exchange and
+compare-and-swap are:
+
+```
+load                  exchange              compare-and-swap
+ld.w   %rS,%psr       ld.w   %rS,%psr       ld.w   %rS,%psr
+psrclr 4              psrclr 4              psrclr 4
+ld.w   %rD,[%rA]      ld.w   %rD,[%rA]      ld.w   %rD,[%rA]
+ext    4              ext    4              ext    4
+ld.w   %rH,[%rA]      ld.w   %rH,[%rA]      ld.w   %rH,[%rA]
+ld.w   %psr,%rS       ld.w   [%rA],%rN      cmp    %rD,%rE
+                      ext    4              jrne   L
+                      ld.w   [%rA],%rM      cmp    %rH,%rF
+                      ld.w   %psr,%rS       jrne   L
+                                            ld.w   [%rA],%rN
+                                            ext    4
+                                            ld.w   [%rA],%rM
+                                            L: ld.w %psr,%rS
+```
+
 In extended mode `psrclr 4` from user mode raises vector 5. The kernel
-reads the instructions that follow and, if they match one of the two
+reads the instructions that follow and, if they match one of these
 sequences exactly (registers consistent, `jrne` targeting the final
 instruction), performs the operation on behalf of the program. Let `A` be
 `%rA`, `n` the access size (1, 2 or 4 bytes), `W = A & ~3` the containing
@@ -996,6 +1017,10 @@ word, `shift = (A & 3) * 8` (little-endian) and `mask = (1 << 8n) - 1`.
    `ld.w %psr,%rS` restores them) and U = 1, IE = 1, IL = 0 as in section
    9.2. The PC resumes after the final instruction.
 
+The 8-byte sequences are performed in the same way with `ll.d` and `sc.d`
+on the 8 bytes at `A`, which must be a multiple of 8. The load is one
+`ll.d`.
+
 **Signal rule.** Every signal raised by an emulated operation (misaligned
 address, failed address check, unresolvable fault on the load or on the
 store) reports the start of the sequence: the saved PC is the `psrclr 4`,
@@ -1017,7 +1042,7 @@ which covers the `__ATOMIC_SEQ_CST` operations that musl requests. The
 result is exact on any number of cores, user code never runs with
 interrupts masked, and each emulated operation costs a trap.
 
-Required tests: byte, halfword and word compare-and-swap and exchange,
+Required tests: byte, halfword, word and doubleword compare-and-swap and exchange,
 successful and failed, against the original instruction sequence on a PE;
 a misaligned halfword; an operation whose first access faults on an
 untouched page and on a copy-on-write page; a matching compare-and-swap
@@ -1043,7 +1068,7 @@ rebuilt for the extended core and run with `ll.w`/`sc.w`.
 
 binutils gains the new mnemonics and register names under a separate
 architecture variant, and assembling them for a PE is an error. For the
-extended core, the compilers use `ll.w`/`sc.w` for atomics, and the C33
+extended core, the compilers use `ll.w`/`sc.w` and `ll.d`/`sc.d` for atomics, and the C33
 Linux ELF ABI uses `%tp` for the thread pointer. `linux/toolchain-mmu.sh`
 builds that ABI's GCC, binutils and musl as `c33mmu-linux-musl`
 (`host-tools/toolchain-c33/gcc/ABI.md`), and `linux/llvm-toolchain.sh` with

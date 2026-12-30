@@ -23,6 +23,9 @@ static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static atomic_uint counter;
 static _Atomic unsigned char lanes[MAX_CPUS];
 static unsigned locked;
+/* Both words of PAIR always hold the same value. */
+static _Atomic uint64_t pair;
+#define ONE_EACH ((uint64_t)1 << 32 | 1)
 static int fd, ncpu;
 static volatile unsigned *alias;
 static atomic_uint arrived, generation;
@@ -140,6 +143,10 @@ static void *worker(void *arg)
 		else
 			atomic_fetch_add(&counter, 1);
 		atomic_fetch_add(&lanes[id], id + 1);
+		uint64_t seen = atomic_fetch_add(&pair, ONE_EACH);
+		require((uint32_t)seen == seen >> 32, "torn fetch_add");
+		seen = atomic_load(&pair);
+		require((uint32_t)seen == seen >> 32, "torn load");
 		require(!pthread_mutex_lock(&lock), "lock");
 		locked++;
 		require(!pthread_mutex_unlock(&lock), "unlock");
@@ -184,6 +191,9 @@ int main(int argc, char **argv)
 	for (int i = 1; i < ncpu; i++)
 		require(!pthread_join(threads[i], NULL), "pthread_join");
 	require(atomic_load(&counter) == (unsigned)(ncpu * ROUNDS), "word LL/SC");
+	require(atomic_load(&pair) == ncpu * ROUNDS * ONE_EACH,
+		"doubleword LL/SC");
+	require(atomic_is_lock_free(&pair), "lock-free doubleword");
 	require(locked == (unsigned)(ncpu * ROUNDS), "mutex exclusion");
 	for (int i = 0; i < ncpu; i++) {
 		require(atomic_load(&lanes[i]) == (unsigned char)((i + 1) * ROUNDS),

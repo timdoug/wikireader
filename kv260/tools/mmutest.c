@@ -471,6 +471,107 @@ static void test_atomic_sizes(void)
 	check("word exchange", XCHG(&w, 5) == 0xcafef00d && w == 5);
 }
 
+/*
+ * Atomics of 8 bytes: ll.d and sc.d, or in an FDPIC program the sequences
+ * that LLVM emits for the PE core. The fixed registers are those of the
+ * encodings.
+ */
+static uint64_t load64(volatile uint64_t *p)
+{
+	register uint64_t old __asm__("r4");
+	register volatile uint64_t *a __asm__("r6") = p;
+
+#ifdef __FDPIC__
+	__asm__ volatile ("ld.w %%r13,%%psr\n psrclr 4\n"
+			  "ld.w %%r4,[%%r6]\n ext 4\n ld.w %%r5,[%%r6]\n"
+			  "ld.w %%psr,%%r13"
+			  : "=&r" (old) : "r" (a) : "r13", "memory", "cc");
+#else
+	__asm__ volatile (".short 0xee64"	/* ll.d %r4,[%r6] */
+			  : "=&r" (old) : "r" (a) : "memory");
+#endif
+	return old;
+}
+
+static uint64_t xchg64(volatile uint64_t *p, uint64_t v)
+{
+	register uint64_t old __asm__("r4");
+	register volatile uint64_t *a __asm__("r6") = p;
+	register uint64_t new __asm__("r8") = v;
+
+#ifdef __FDPIC__
+	__asm__ volatile ("ld.w %%r13,%%psr\n psrclr 4\n"
+			  "ld.w %%r4,[%%r6]\n ext 4\n ld.w %%r5,[%%r6]\n"
+			  "ld.w [%%r6],%%r8\n ext 4\n ld.w [%%r6],%%r9\n"
+			  "ld.w %%psr,%%r13"
+			  : "=&r" (old) : "r" (a), "r" (new)
+			  : "r13", "memory", "cc");
+#else
+	__asm__ volatile ("1: .short 0xee64\n"
+			  ".short 0xef68\n"	/* sc.d %r8,[%r6] */
+			  "jrne 1b"
+			  : "=&r" (old) : "r" (a), "r" (new) : "memory", "cc");
+#endif
+	return old;
+}
+
+static int cas64(volatile uint64_t *p, uint64_t *e, uint64_t v)
+{
+	register uint64_t old __asm__("r4");
+	register volatile uint64_t *a __asm__("r6") = p;
+	register uint64_t new __asm__("r8") = v;
+	register uint64_t want __asm__("r10") = *e;
+	int ok;
+
+#ifdef __FDPIC__
+	__asm__ volatile ("ld.w %%r13,%%psr\n psrclr 4\n"
+			  "ld.w %%r4,[%%r6]\n ext 4\n ld.w %%r5,[%%r6]\n"
+			  "cmp %%r4,%%r10\n jrne 1f\n"
+			  "cmp %%r5,%%r11\n jrne 1f\n"
+			  "ld.w [%%r6],%%r8\n ext 4\n ld.w [%%r6],%%r9\n"
+			  "1: ld.w %%psr,%%r13"
+			  : "=&r" (old) : "r" (a), "r" (new), "r" (want)
+			  : "r13", "memory", "cc");
+#else
+	__asm__ volatile ("1: .short 0xee64\n"
+			  "cmp %%r4,%%r10\n jrne 2f\n"
+			  "cmp %%r5,%%r11\n jrne 2f\n"
+			  ".short 0xef68\n jrne 1b\n"
+			  "2:"
+			  : "=&r" (old) : "r" (a), "r" (new), "r" (want)
+			  : "memory", "cc");
+#endif
+	ok = old == *e;
+	*e = old;
+	return ok;
+}
+
+static void test_atomic64(void)
+{
+	static volatile uint64_t d[2] __attribute__((aligned(8)));
+	uint64_t e;
+	int ok;
+
+	d[0] = 0x1111111122222222;
+	d[1] = 0x3333333344444444;
+	check("doubleword load", load64(&d[0]) == 0x1111111122222222);
+	check("doubleword exchange",
+	      xchg64(&d[0], 0x5555555566666666) == 0x1111111122222222 &&
+	      d[0] == 0x5555555566666666 && d[1] == 0x3333333344444444);
+	e = 0x5555555566666666;
+	ok = cas64(&d[0], &e, 0x7777777788888888);
+	check("doubleword compare-and-swap, matching",
+	      ok && d[0] == 0x7777777788888888 && d[1] == 0x3333333344444444);
+	e = 0x7777777788888889;
+	ok = cas64(&d[0], &e, 1);
+	check("doubleword compare-and-swap, low word not matching",
+	      !ok && e == 0x7777777788888888 && d[0] == e);
+	e = 0x7777777688888888;
+	ok = cas64(&d[0], &e, 1);
+	check("doubleword compare-and-swap, high word not matching",
+	      !ok && e == 0x7777777788888888 && d[0] == e);
+}
+
 /* ---- 11.2: threads, TLS and atomics under contention ------------------ */
 
 #define THREADS		4
@@ -479,6 +580,7 @@ static void test_atomic_sizes(void)
 static __thread int thread_index = -1;
 static volatile uint32_t shared_word;
 static volatile uint16_t shared_half;
+static volatile uint64_t shared_double __attribute__((aligned(8)));
 static unsigned long locked_count;
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static volatile uint32_t retries;
@@ -490,10 +592,15 @@ static void *worker(void *arg)
 	thread_index = index;
 	for (int i = 0; i < ROUNDS; i++) {
 		uint32_t seen = shared_word;
+		uint64_t pair = load64(&shared_double);
 
 		while (!CAS(&shared_word, &seen, seen + 1))
 			__atomic_fetch_add(&retries, 1, __ATOMIC_RELAXED);
 		__atomic_fetch_add(&shared_half, 1, __ATOMIC_SEQ_CST);
+		while (!cas64(&shared_double, &pair, pair + 0x100000001))
+			;
+		if ((uint32_t)pair != pair >> 32)
+			return (void *)1;
 		pthread_mutex_lock(&lock);
 		locked_count++;
 		pthread_mutex_unlock(&lock);
@@ -528,6 +635,8 @@ static void test_threads(void)
 	      shared_word == THREADS * ROUNDS);
 	check("contended halfword fetch_add loses no increment",
 	      shared_half == (uint16_t)(THREADS * ROUNDS));
+	check("contended doubleword compare-and-swap loses no increment",
+	      shared_double == THREADS * ROUNDS * 0x100000001ULL);
 	check("a contended mutex loses no increment",
 	      locked_count == THREADS * ROUNDS);
 	snprintf(what, sizeof what, "  (%u compare-and-swap retries)",
@@ -539,10 +648,13 @@ static void test_threads(void)
  * Where an atomic's fault is reported. FDPIC programs run the legacy
  * sequences of section 9.4, which fault at their psrclr 4. Programs of the
  * C33 Linux ELF ABI use ll.w and sc.w (section 8): a fault on the load is
- * reported at the ll.w and a fault on the store at the sc.w.
+ * reported at the ll.w and a fault on the store at the sc.w. The same holds
+ * for ll.d and sc.d.
  */
 #define LL_W		0xaf00
 #define SC_W		0x0500
+#define LL_D		0xee00
+#define SC_D		0xef00
 
 static int insn_at(unsigned long pc, uint16_t insn, uint16_t mask)
 {
@@ -552,14 +664,79 @@ static int insn_at(unsigned long pc, uint16_t insn, uint16_t mask)
 #ifdef __FDPIC__
 #define LOAD_FAULT_AT(pc)	insn_at(pc, PSRCLR_IE, 0xffff)
 #define STORE_FAULT_AT(pc)	insn_at(pc, PSRCLR_IE, 0xffff)
+#define LOAD64_FAULT_AT(pc)	LOAD_FAULT_AT(pc)
+#define STORE64_FAULT_AT(pc)	STORE_FAULT_AT(pc)
 #define LOAD_INSN		"the psrclr 4"
 #define STORE_INSN		"the psrclr 4"
 #else
 #define LOAD_FAULT_AT(pc)	insn_at(pc, LL_W, 0xff00)
 #define STORE_FAULT_AT(pc)	insn_at(pc, SC_W, 0xff00)
+#define LOAD64_FAULT_AT(pc)	insn_at(pc, LL_D, 0xff00)
+#define STORE64_FAULT_AT(pc)	insn_at(pc, SC_D, 0xff00)
 #define LOAD_INSN		"the ll.w"
 #define STORE_INSN		"the sc.w"
 #endif
+
+/* The pages of test_atomic_faults(), at an offset it does not use. */
+static void test_atomic64_faults(uint32_t *fresh, uint32_t *cow, uint32_t *ro)
+{
+	volatile uint64_t *p;
+	uint64_t e;
+	pid_t pid;
+	int ok;
+
+	munmap(fresh, PAGE);
+	fresh = mmap(fresh, PAGE, PROT_READ | PROT_WRITE,
+		     MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+	p = (void *)(fresh + 2);
+	check("doubleword exchange on an untouched page",
+	      xchg64(p, 0x700000008) == 0 && *p == 0x700000008);
+
+	p = (void *)(cow + 2);
+	*p = 0xa0000000b;
+	pid = child();
+	if (pid == 0) {
+		uint64_t was = xchg64(p, 0x1400000015);
+
+		syscall(SYS_exit, was == 0xa0000000b && *p == 0x1400000015 ? 0 : 1);
+	}
+	check("doubleword exchange on a copy-on-write page after fork",
+	      child_status(pid) == 0 && *p == 0xa0000000b);
+
+	signals = 0;
+	if (!sigsetjmp(recover, 1))
+		xchg64((volatile uint64_t *)(cow + 3), 1);
+	check("doubleword exchange at a multiple of 4 raises SIGBUS at the load",
+	      signals == 1 && sig_code == BUS_ADRALN && LOAD64_FAULT_AT(sig_pc));
+
+	signals = 0;
+	if (!sigsetjmp(recover, 1))
+		load64((uint64_t *)KERNEL_ADDRESS);
+	check("doubleword load at a kernel address raises SIGSEGV",
+	      signals == 1 && sig_addr == KERNEL_ADDRESS &&
+	      LOAD64_FAULT_AT(sig_pc));
+
+	p = (void *)(ro + 2);
+	mprotect(ro, PAGE, PROT_READ | PROT_WRITE);
+	*p = 0x700000008;
+	mprotect(ro, PAGE, PROT_READ);
+	signals = 0;
+	check("doubleword load of a read-only page: no signal",
+	      load64(p) == 0x700000008 && signals == 0);
+	e = 0x600000008;
+	ok = cas64(p, &e, 9);
+	check("non-matching doubleword compare-and-swap there: no signal",
+	      !ok && e == 0x700000008 && signals == 0);
+	fix_on_signal = 1;
+	fix_page = ro;
+	ok = cas64(p, &e, 0x900000001);
+	fix_on_signal = 0;
+	check("matching doubleword compare-and-swap there: one SIGSEGV",
+	      signals == 1 && sig_code == SEGV_ACCERR &&
+	      sig_addr == (unsigned long)p && STORE64_FAULT_AT(sig_pc));
+	check("  and completed after the handler made the page writable",
+	      ok && *p == 0x900000001);
+}
 
 static void test_atomic_faults(void)
 {
@@ -637,6 +814,7 @@ static void test_atomic_faults(void)
 	check("  and completed after the handler made the page writable",
 	      ok && *ro == 8);
 
+	test_atomic64_faults(fresh, cow, ro);
 	munmap(ro, PAGE);
 	munmap(cow, PAGE);
 	munmap(fresh, PAGE);
@@ -1187,6 +1365,7 @@ int main(int argc, char **argv)
 	test_protection();
 	test_demand_paging();
 	test_atomic_sizes();
+	test_atomic64();
 	test_atomic_faults();
 	test_threads();
 
