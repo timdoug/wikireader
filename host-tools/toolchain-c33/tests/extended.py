@@ -160,6 +160,7 @@ def main():
                      "itof.s %r4", "ftoi.s %r4", "fmov.s %r1,%r2", "fmov.d %s1,%d1",
                      "fadd.s %s16,%s0", "fadd.d %d0,%dp", "ll.d %r1,[%r2]",
                      "sc.d %r1,[%r2]", "vld.d %v0,[%sp+4096]", "vld.w %v0,[%r1+-2049]",
+                     "vld.q %v0,[%r1+missing]", "vins.w %v1,2*2,%r0",
                      "vld.q %v16,[%sp]", "vins.w %v1,4,%r0", "vget.w %r0,%v3,-1",
                      "vadd.b %v1,%r2,%v0", "vitof.s %v3,%v4,%v0",
                      "vdupl.w %v1,%v0,4", "valign %v0,%v1,%v2,16",
@@ -194,6 +195,17 @@ def main():
             ("vst.d [%r7+-2048],%v8", 0xc800, 0xfd78),
             ("vld.w %v11,[%r8+2047]", 0xc7ff, 0xfa8b),
         ]
+        # Stack layout constants and lane numbers in preprocessed assembly.
+        result = assemble("-mc33mmu", [".equ JB_V8,6",
+                                       "vst.q [%r6+JB_V8*4],%v8",
+                                       "vget.w %r5,%v3,(1+2)"])
+        if result.returncode:
+            raise SystemExit(result.stderr)
+        subprocess.run([prefix + "objcopy", "-O", "binary", "-j", ".text", obj, raw],
+                       check=True)
+        if raw.read_bytes() != struct.pack("<4H", 0xc018, 0xfc68, 0xc053, 0xf335):
+            raise SystemExit("Incorrect SIMD constant expression")
+
         result = assemble("-mc33mmu", [line for line, _, _ in vectors])
         if result.returncode:
             raise SystemExit(result.stderr)

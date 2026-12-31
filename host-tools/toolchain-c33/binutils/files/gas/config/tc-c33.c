@@ -2125,20 +2125,38 @@ c33_take (char **str, char token)
   return true;
 }
 
+/* Let the assembler evaluate frame offsets and lane indices, including
+   .equ names and expressions from preprocessed assembly.  The fields are
+   absolute and must fit before the instruction can be emitted.  */
+static bool
+c33_vector_constant (char **str, offsetT *value)
+{
+  char *saved = input_line_pointer;
+  expressionS ex;
+  input_line_pointer = *str;
+  expression (&ex);
+  *str = input_line_pointer;
+  input_line_pointer = saved;
+  if (ex.X_op != O_constant)
+    return false;
+  *value = ex.X_add_number;
+  return true;
+}
+
 /* Emit the prefix and its consumer together.  The scalar views use the
    same memory and lane instructions as the packed operations.  */
 static bool
 c33_vector_insn (const char *name, char *p)
 {
   unsigned int insn;
-  char *end, *out;
+  char *out;
 
   if (!strncmp (name, "vld.", 4) || !strncmp (name, "vst.", 4))
     {
       int d, a, prefix, group;
       bool store = name[1] == 's', stack, after, in_brackets;
       int size, limit;
-      long offset = 0;
+      offsetT offset = 0;
 
       if (!name[4] || name[5])
         return false;
@@ -2177,10 +2195,8 @@ c33_vector_insn (const char *name, char *p)
         {
           if (in_brackets && !c33_take (&p, '+') && *p != '-')
             return false;
-          offset = strtol (p, &end, 0);
-          if (end == p)
+          if (!c33_vector_constant (&p, &offset))
             return false;
-          p = end;
           if (in_brackets && !c33_take (&p, ']'))
             return false;
         }
@@ -2214,19 +2230,14 @@ c33_vector_insn (const char *name, char *p)
       for (field = op->operands; *field; ++field)
         {
           const struct c33_operand *arg = &c33_operands[*field];
-          long value;
+          offsetT value;
 
           if (field != op->operands && !c33_take (&p, ','))
             return false;
           if (arg->flags & C33_OPERAND_REG)
             value = c33_numbered_register (&p, c33_register_bank (*field));
-          else
-            {
-              value = strtol (p, &end, 0);
-              if (end == p)
-                return false;
-              p = end;
-            }
+          else if (!c33_vector_constant (&p, &value))
+            return false;
           if (value < 0 || value >= (1L << arg->bits))
             return false;
           insn |= (unsigned int) value << arg->shift;
