@@ -1,8 +1,5 @@
 /* Forward copy, also used by memmove when the destination is lower.
  * Keep r4 (the result) and the callee-saved registers out of the loop. */
-#ifdef __c33mmu__
-#include "vector.h"
-#endif
 	.cfi_sections .debug_frame
 	.text
 	.global memcpy
@@ -24,22 +21,22 @@ __c33_copy_forward:
 	jrugt	.Lover16
 	cmp	%r8,8
 	jrult	.Lunder8
-	vld.d	0,7
+	vld.d	%v0,[%r7]
 	add	%r7,%r8
-	vld.d	1,7,-8
-	vst.d	6,0,0
+	vld.d	%v1,[%r7+-8]
+	vst.d	[%r6],%v0
 	add	%r6,%r8
-	vst.d	6,-8,1
+	vst.d	[%r6+-8],%v1
 	ret
 .Lover16:
 	xcmp	%r8,32
 	jrugt	.Lover32
-	vld.q	0,7
+	vld.q	%v0,[%r7]
 	add	%r7,%r8
-	vld.q	1,7,-16
-	vst.q	6,0,0
+	vld.q	%v1,[%r7+-16]
+	vst.q	[%r6],%v0
 	add	%r6,%r8
-	vst.q	6,-16,1
+	vst.q	[%r6+-16],%v1
 	ret
 .Lunder8:
 	cmp	%r8,4
@@ -71,16 +68,16 @@ __c33_copy_forward:
 .Lover32:
 	xcmp	%r8,64
 	jrugt	.Lover64
-	vld.q	0,7
-	vld.q	1,7,16
+	vld.q	%v0,[%r7]
+	vld.q	%v1,[%r7+16]
 	add	%r7,%r8
-	vld.q	2,7,-32
-	vld.q	3,7,-16
-	vst.q	6,0,0
-	vst.q	6,16,1
+	vld.q	%v2,[%r7+-32]
+	vld.q	%v3,[%r7+-16]
+	vst.q	[%r6],%v0
+	vst.q	[%r6+16],%v1
 	add	%r6,%r8
-	vst.q	6,-32,2
-	vst.q	6,-16,3
+	vst.q	[%r6+-32],%v2
+	vst.q	[%r6+-16],%v3
 	ret
 .Lover64:
 	ld.w	%r5,%r6
@@ -93,21 +90,21 @@ __c33_copy_forward:
 /* Read the last 32 bytes before a store can reach them. */
 	ld.w	%r5,%r7
 	add	%r5,%r8
-	vld.q	2,5,-32
-	vld.q	3,5,-16
+	vld.q	%v2,[%r5+-32]
+	vld.q	%v3,[%r5+-16]
 	ld.w	%r5,%r6
 	add	%r5,%r8
 	sub	%r8,1
 	xand	%r8,-32
 	add	%r8,%r6
-1:	vld.q.inc 0,7
-	vld.q.inc 1,7
-	vst.q.inc 6,0
-	vst.q.inc 6,1
+1:	vld.q	%v0,[%r7]+16
+	vld.q	%v1,[%r7]+16
+	vst.q	[%r6]+16,%v0
+	vst.q	[%r6]+16,%v1
 	cmp	%r6,%r8
 	jrne	1b
-	vst.q	5,-32,2
-	vst.q	5,-16,3
+	vst.q	[%r5+-32],%v2
+	vst.q	[%r5+-16],%v3
 	ret
 #include "copy_line.h"
 #else

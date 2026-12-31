@@ -1,6 +1,3 @@
-#ifdef __c33mmu__
-#include "vector.h"
-#endif
 	.cfi_sections .debug_frame
 	.text
 	.global __strchrnul
@@ -25,23 +22,23 @@ __c33_find:
 	ld.w	%r5,%r6
 	and	%r5,15
 	sub	%r6,%r5
-	vxor	0,0,0
-	vdup.b	2,7
-	vld.q.inc 1,6
-	vxor	3,1,2
-	vmin.b	1,1,3
-	vceq.b	1,1,0
-	vmsk.b	4,1
+	vxor	%v0,%v0,%v0
+	vdup.b	%v2,%r7
+	vld.q	%v1,[%r6]+16
+	vxor	%v3,%v1,%v2
+	vmin.b	%v1,%v1,%v3
+	vceq.b	%v1,%v1,%v0
+	vmsk.b	%r4,%v1
 	srl	%r4,%r5
 	sll	%r4,%r5
 	cmp	%r4,0
 	jrne	2f
 	.balign 4
-1:	vld.q.inc 1,6
-	vxor	3,1,2
-	vmin.b	1,1,3
-	vceq.b	1,1,0
-	vmsk.b	4,1
+1:	vld.q	%v1,[%r6]+16
+	vxor	%v3,%v1,%v2
+	vmin.b	%v1,%v1,%v3
+	vceq.b	%v1,%v1,%v0
+	vmsk.b	%r4,%v1
 	cmp	%r4,0
 	jreq	1b
 2:	ctz.w	%r4

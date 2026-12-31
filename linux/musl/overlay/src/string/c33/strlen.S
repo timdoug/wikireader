@@ -1,6 +1,3 @@
-#ifdef __c33mmu__
-#include "vector.h"
-#endif
 	.cfi_sections .debug_frame
 	.text
 	.global strlen
@@ -14,10 +11,10 @@ strlen:
 	ld.w	%r4,%r6
 	and	%r5,15
 	sub	%r4,%r5
-	vxor	0,0,0
-	vld.q.inc 1,4
-	vceq.b	1,1,0
-	vmsk.b	7,1
+	vxor	%v0,%v0,%v0
+	vld.q	%v1,[%r4]+16
+	vceq.b	%v1,%v1,%v0
+	vmsk.b	%r7,%v1
 	srl	%r7,%r5
 	cmp	%r7,0
 	jreq	1f
@@ -25,9 +22,9 @@ strlen:
 	ctz.w	%r4
 	ret
 	.balign 4
-1:	vld.q.inc 1,4
-	vceq.b	1,1,0
-	vmsk.b	7,1
+1:	vld.q	%v1,[%r4]+16
+	vceq.b	%v1,%v1,%v0
+	vmsk.b	%r7,%v1
 	cmp	%r7,0
 	jreq	1b
 	ctz.w	%r7

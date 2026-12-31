@@ -1,6 +1,3 @@
-#ifdef __c33mmu__
-#include "vector.h"
-#endif
 	.cfi_sections .debug_frame
 	.text
 	.global memchr
@@ -22,10 +19,10 @@ memchr:
 	ld.w	%r8,-1
 1:	and	%r5,15
 	sub	%r6,%r5
-	vdup.b	2,7
-	vld.q.inc 1,6
-	vceq.b	1,1,2
-	vmsk.b	4,1
+	vdup.b	%v2,%r7
+	vld.q	%v1,[%r6]+16
+	vceq.b	%v1,%v1,%v2
+	vmsk.b	%r4,%v1
 	srl	%r4,%r5
 	sll	%r4,%r5
 	cmp	%r4,0
@@ -33,9 +30,9 @@ memchr:
 	.balign 4
 2:	cmp	%r6,%r8
 	jruge	.Lnone
-	vld.q.inc 1,6
-	vceq.b	1,1,2
-	vmsk.b	4,1
+	vld.q	%v1,[%r6]+16
+	vceq.b	%v1,%v1,%v2
+	vmsk.b	%r4,%v1
 	cmp	%r4,0
 	jreq	2b
 3:	ctz.w	%r4
