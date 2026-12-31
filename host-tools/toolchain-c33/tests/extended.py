@@ -77,6 +77,19 @@ def main():
         if [" ".join(pair) for pair in instructions] != lines:
             raise SystemExit("Disassembly didn't recover the original operands")
 
+        # A prefixed word belongs to SIMD, even for reserved vector opcodes.
+        # The same halfword immediately afterwards must decode independently.
+        pairs = [(0xc002, 0xf013, "mul8x4"), (0xc000, 0xf4c4, "fadd.s"),
+                 (0xdfff, 0xf811, "fill.w")]
+        result = assemble("-mc33mmu", [f".short 0x{x:04x},0x{y:04x},0x{y:04x}"
+                                       for x, y, _ in pairs])
+        if result.returncode:
+            raise SystemExit(result.stderr)
+        dump = subprocess.check_output([prefix + "objdump", "-d", obj], text=True)
+        for x, y, op in pairs:
+            if f"0x{x:04x},0x{y:04x}" not in dump or dump.count(op) != 1:
+                raise SystemExit(f"Incorrect vector/scalar boundary for {op}")
+
         # Every mnemonic in the table of the assembler is covered above.
         table = Path(__file__).parent.parent / "binutils/files/opcodes/c33-opc.c"
         table = table.read_text(encoding="latin-1").split("c33_mmu_opcodes[] =")[1]

@@ -243,10 +243,11 @@ static void describe_last(GString *s)
     g_string_append(s, "\n");
 }
 
-/* One prefix and a halfword from 0xf000 to 0xffff: a vector instruction. */
+/* A delayed branch can also end in an Fxxx word, in its scalar slot. */
 static bool is_vector(const struct unit *u)
 {
-    return u && u->n == 2 && (u->hw[1] & 0xf000) == 0xf000;
+    return u && u->n == 2 && (u->hw[0] & 0xe000) == 0xc000 &&
+           (u->hw[1] & 0xf000) == 0xf000;
 }
 
 /*

@@ -335,10 +335,24 @@ disassemble (bfd_vma memaddr,
     if (mmu)
       {
         const struct c33_opcode *x;
+        bfd_byte tail[2];
+
+        /* An ext prefix owns the following 0xfxxx word.  Preserve the
+           entire vector encoding even when the vector opcode is reserved.  */
+        if ((insn & 0xe000) == 0xc000
+            && info->read_memory_func (memaddr + 2, tail, 2, info) == 0
+            && (tail[1] & 0xf0) == 0xf0)
+          {
+            g_iExtCnt = 0;
+            info->fprintf_func (info->stream, "  .short  0x%04lx,0x%04x",
+                                insn, (unsigned int) bfd_getl16 (tail));
+            return 4;
+          }
 
         for (x = c33_mmu_opcodes; x->name; x++)
           if ((insn & x->mask) == x->opcode)
             {
+              g_iExtCnt = 0;
               info->fprintf_func (info->stream, "  %-8s", x->name);
               if (c33_operands[x->operands[0]].flags & C33_OPERAND_REGINC)
                 info->fprintf_func (info->stream, " [%s]+,%s",
