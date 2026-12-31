@@ -161,6 +161,29 @@ Any clock from 80 to 160 MHz that is a multiple of 1.25 MHz (`CLOCK_HZ`)
 gets an exact ratio the same way. The Linux loader and the one-shot timers
 use the nominal clock. The peripheral timer of CPU0 runs at 60 MHz.
 
+### Four CPUs with SIMD at 160 MHz
+
+Vivado 2026.2 reported these CLB LUT counts on the K26 with
+`Performance_Explore`. Setup and hold are the worst slacks after routing
+the fan and restoring nominal clock uncertainty. The original SIMD build
+stopped before routing finished, so only its synthesis and placement
+counts are available.
+
+| Build | Synthesized | Placed | Routed | Setup (ns) | Hold (ns) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Original SIMD (`c33-linux-smp4`) | 104,240 | 103,626 | — | — | — |
+| Shared shifter and revised vector dispatch (`9c621038`) | 102,478 | 101,883 | 101,976 | +0.048 | +0.003 |
+| Shared alignment and rounding logic (`3cfca464`) | 100,997 | 100,130 | 100,200 | −0.042 | +0.004 |
+| Earlier RAM checks and shared conversions (`7831c281`) | 99,416 | 98,495 | 98,496 | +0.084 | +0.005 |
+
+At `7831c281` the routed design uses 84.10% of the 117,120 LUTs,
+38,145 registers, 280 DSPs, 100 of 144 block RAM tiles and all 64
+UltraRAMs. The worst setup path runs from the cluster select register
+to the ARM window state machine. The worst setup path ending in a vector
+unit has +0.138 ns slack. Check both `timing.rpt` and `vector-timing.rpt`
+after changes. The intermediate build at `3cfca464` missed setup despite
+positive slack before routing.
+
 ## Memory and ordering
 
 Each CPU can fetch and load on the same clock independently of the others.
