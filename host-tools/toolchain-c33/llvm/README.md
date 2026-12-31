@@ -56,7 +56,7 @@ the first `build.sh`); `update-port.py` diffs it against that commit.
 
 The scalar instructions in `C33InstrInfo.td` use 16-bit words. The
 extended core gives each register operand of its scalar arithmetic and
-line transfers four bits. For example, `fadd.s %r4,%r12` fits in one
+line transfers four bits. For example, `fadd.s %s4,%s12` fits in one
 word. An `ext` prefix on that opcode space selects SIMD instead
 (`C33InstrVector.td`). `tests/check-encodings.py` compares all 65,536
 words on each core with GNU objdump. Wider immediates, symbol addresses and long displacements are
@@ -164,11 +164,12 @@ loaded from a `.refptr.NAME` word in a COMDAT group, one per module. A variable 
 pointer is an entry address. Atomics are `ll.w`/`sc.w` and `ll.d`/`sc.d` loops, `%tp` is the
 thread pointer, and division uses `divremu.w`.
 
-`float` and `double` arithmetic is in hardware. A `double` is in an
-even-aligned register pair. Both operands of single-precision arithmetic,
-packed byte arithmetic, CRC, division and line transfers can use any
-general register. They use the same two four-bit fields as integer ALU
-instructions.
+The sixteen SIMD registers have scalar views. A `float` occupies `%sN`
+and a `double` occupies `%dN`. Both alias the low lanes of `%vN`. Scalar
+loads and stores use the word and double forms of `vld` and `vst`. Arguments
+and results follow the C33 integer calling convention. The `f` constraint
+names a scalar register in inline assembly. Integer pairs for `ll.d` and
+`sc.d` have their own register class.
 
 lld's `-m c33linux` emulation writes the 16-byte PLT entries of the ABI,
 `R_C33_JMP_SLOT` relocations, and thunks for calls that reach farther than
@@ -178,12 +179,12 @@ never used.
 ## Checks
 
 - `tests/check-encodings.py`: `llvm-objdump`'s decode of all 65536 words
-  matches GNU objdump's, and `llvm-mc` assembles GNU's text for all 40203 valid
+  matches GNU objdump's, and `llvm-mc` assembles GNU's text for all valid
   instruction words back to the same words.
 - `python3 tests/scalar.py` runs the machine verifier on calls, branches
-  and returns on both cores. It checks that the extended compiler can use
-  arguments directly for a float multiply and add, an unsigned divide
-  and a combined quotient and remainder.
+  and returns on both cores. It checks scalar arithmetic, loads and
+  stores, register transfers across calls, integer division and the
+  integer-only code used for kernel copies and atomics.
 - `../tests/abi/run-abi-llvm.sh`: `abi-callee.c` and `abi-caller.c` built by
   clang and GCC 16 in all four combinations agree on all 36 values, and
   `ext-callee.c` and `ext-caller.c` on 91 for vectors, complex numbers and

@@ -171,7 +171,7 @@ static __attribute__((noinline)) double late(int i, int j, int k, double a, int 
     return a * (i + j) + (k - l);
 }
 
-/* More live doubles than there are register pairs. */
+/* Keep several independent doubles live across a loop. */
 static __attribute__((noinline)) double pressure(const double *v)
 {
     double a = v[0], b = v[1], c = v[2], d = v[3], e = v[4], f = v[5];

@@ -513,6 +513,12 @@ c33_print_operand (FILE * file, rtx x, int code)
 
   switch (code)
     {
+    case 's':
+    case 'v':
+      gcc_assert (c33_fp_reg_p (x));
+      fprintf (file, "%%%c%u", code, REGNO (x) - FIRST_FP_REGNUM);
+      break;
+
     case '#':
       /* The ".d" that turns a branch or call into its delayed form.  Printed
 	 only when the delay-slot pass actually found something to put in the
@@ -751,7 +757,10 @@ c33_print_operand (FILE * file, rtx x, int code)
 	  break;
 
 	case REG:
-	  fputs (reg_names[REGNO (x)], file);
+	  if (c33_fp_reg_p (x) && GET_MODE (x) == SFmode)
+	    c33_print_operand (file, x, 's');
+	  else
+	    fputs (reg_names[REGNO (x)], file);
 	  break;
 	case SUBREG:
 	  fputs (reg_names[subreg_regno (x)], file);
@@ -1377,6 +1386,9 @@ c33_move_length (rtx_insn *insn)
   if (GET_CODE (src) == ZERO_EXTEND || GET_CODE (src) == SIGN_EXTEND)
     src = XEXP (src, 0);
 
+  if ((MEM_P (dst) && c33_fp_reg_p (src))
+      || (MEM_P (src) && c33_fp_reg_p (dst)))
+    return 4;
   if (MEM_P (dst))
     return c33_mem_length (dst);
   if (MEM_P (src))
@@ -1394,16 +1406,74 @@ c33_move_length (rtx_insn *insn)
   return 2;
 }
 
-/* Whether a floating-point instruction can name register OP.  */
-
+/* The assembler spells the low word as %sN and the low double as %dN.  */
 bool
-c33_fp_register_p (rtx op)
+c33_fp_reg_p (rtx op)
 {
-  return (!REG_P (op) || !HARD_REGISTER_P (op)
-	  || targetm.hard_regno_mode_ok (REGNO (op), GET_MODE (op)));
+  return REG_P (op) && C33_FP_REGNO_P (REGNO (op));
 }
 
-/* Split a DFmode move after register allocation. A pair in a register
+/* The displacement is in bytes. A post-increment encodes the amount
+   explicitly, and the stack form gets an extra displacement bit.  */
+bool
+c33_fp_memory_p (rtx op)
+{
+  if (!TARGET_C33_MMU || !MEM_P (op))
+    return false;
+  rtx addr = XEXP (op, 0);
+  if (GET_CODE (addr) == POST_INC)
+    return !rtx_equal_p (XEXP (addr, 0), stack_pointer_rtx);
+  if (REG_P (addr))
+    return true;
+  if (GET_CODE (addr) != PLUS || !REG_P (XEXP (addr, 0))
+      || !CONST_INT_P (XEXP (addr, 1)))
+    return false;
+  int limit = REGNO (XEXP (addr, 0)) == STACK_POINTER_REGNUM ? 4096 : 2048;
+  return IN_RANGE (INTVAL (XEXP (addr, 1)), -limit, limit - 1);
+}
+
+/* Integer loads and stores have unsigned displacements. Splitting a
+   double into two words also requires an offsettable address.  */
+bool
+c33_fp_word_memory_p (rtx op)
+{
+  rtx addr = XEXP (op, 0);
+  if (GET_CODE (addr) == PLUS && CONST_INT_P (XEXP (addr, 1))
+      && INTVAL (XEXP (addr, 1)) < 0)
+    return false;
+  return GET_MODE (op) == SFmode || offsettable_nonstrict_memref_p (op);
+}
+
+const char *
+c33_output_fp_move (rtx *operands)
+{
+  rtx dst = operands[0], src = operands[1];
+  bool wide = GET_MODE (dst) == DFmode;
+  gcc_assert (c33_fp_reg_p (dst) || c33_fp_reg_p (src));
+  if (MEM_P (src))
+    {
+      bool inc = GET_CODE (XEXP (src, 0)) == POST_INC;
+      if (wide)
+	return inc ? "vld.d\t%v0,[%1]+8" : "vld.d\t%v0,[%1]";
+      return inc ? "vld.w\t%v0,[%1]+4" : "vld.w\t%v0,[%1]";
+    }
+  if (MEM_P (dst))
+    {
+      bool inc = GET_CODE (XEXP (dst, 0)) == POST_INC;
+      if (wide)
+	return inc ? "vst.d\t[%0]+8,%v1" : "vst.d\t[%0],%v1";
+      return inc ? "vst.w\t[%0]+4,%v1" : "vst.w\t[%0],%v1";
+    }
+  if (!wide)
+    return "fmov.s\t%0,%1";
+  if (!c33_fp_reg_p (src))
+    return "fmov.s\t%s0,%1\n\tvins.w\t%v0,1,%R1";
+  if (!c33_fp_reg_p (dst))
+    return "fmov.s\t%0,%s1\n\tvget.w\t%R0,%v1,1";
+  return "fmov.d\t%0,%1";
+}
+
+/* Split a GPR-only DFmode move after allocation. A pair in a register
    operand can start at an odd register, where an argument arrives.  */
 
 void
@@ -3155,6 +3225,12 @@ c33_conditional_register_usage (void)
 {
   fixed_regs[2] = 0;  call_used_regs[2] = 0;
   fixed_regs[5] = 0;  call_used_regs[5] = 1;
+  if (!TARGET_C33_MMU)
+    for (int r = FIRST_FP_REGNUM; r < FIRST_PSEUDO_REGISTER; ++r)
+      {
+	fixed_regs[r] = 1;
+	reg_names[r] = "";
+      }
 }
 
 /* Worker function for TARGET_ASM_TRAMPOLINE_TEMPLATE.
@@ -3664,8 +3740,8 @@ c33_legitimate_address_p (machine_mode mode, rtx x, bool strict_p,
      this check auto-inc-dec is free to build one, since %sp is in
      BASE_REG_CLASS for the sake of [%sp] and [%sp+imm6].  */
   if (GET_CODE (x) == POST_INC
-      /* A double is moved a word at a time on the extended core.  */
-      && !(TARGET_C33_MMU && GET_MODE_SIZE (mode) > 4)
+      /* Double post-increment requires the single vld.d/vst.d transfer.  */
+      && (!TARGET_C33_MMU || GET_MODE_SIZE (mode) <= 4 || mode == DFmode)
       && c33_rtx_ok_for_base_p (XEXP (x, 0), strict_p)
       && !(REG_P (XEXP (x, 0))
 	   && REGNO (XEXP (x, 0)) == STACK_POINTER_REGNUM))
@@ -3684,7 +3760,13 @@ c33_legitimate_address_p (machine_mode mode, rtx x, bool strict_p,
       HOST_WIDE_INT off = INTVAL (XEXP (x, 1));
       unsigned size = GET_MODE_SIZE (mode);
 
-      if (off < 0 || off >= (HOST_WIDE_INT) 1 << 26)
+      /* A post-incremented cursor can still address the preceding value
+	 directly with vld or vst.  */
+      if (off < 0)
+	return (TARGET_C33_MMU && (mode == SFmode || mode == DFmode)
+		&& off >= (rtx_equal_p (XEXP (x, 0), stack_pointer_rtx)
+			   ? -4096 : -2048));
+      if (off >= (HOST_WIDE_INT) 1 << 26)
 	return false;
       if (STRICT_ALIGNMENT && size == 2 && (off & 1) != 0)
 	return false;
@@ -3939,11 +4021,41 @@ c33_gen_movdi (rtx * operands)
   return "st.dw %1, %0";
 }
 
+/* A double occupies one SIMD register or two ABI words.  */
+static unsigned int
+c33_hard_regno_nregs (unsigned int regno, machine_mode mode)
+{
+  if (C33_FP_REGNO_P (regno))
+    return CEIL (GET_MODE_SIZE (mode), 8);
+  return default_hard_regno_nregs (regno, mode);
+}
+
+static unsigned char
+c33_class_max_nregs (reg_class_t rclass, machine_mode mode)
+{
+  if (rclass == FP_REGS)
+    return c33_hard_regno_nregs (FIRST_FP_REGNUM, mode);
+  return default_class_max_nregs (rclass, mode);
+}
+
+/* Moving a double takes two instructions unless both registers are SIMD.  */
+static int
+c33_register_move_cost (machine_mode mode, reg_class_t from, reg_class_t to)
+{
+  if (TARGET_C33_MMU && mode == DFmode && (from != FP_REGS || to != FP_REGS))
+    return 4;
+  return 2;
+}
+
 /* Implement TARGET_HARD_REGNO_MODE_OK.  */
 
 static bool
 c33_hard_regno_mode_ok (unsigned int regno, machine_mode mode)
 {
+  if (C33_FP_REGNO_P (regno))
+    return TARGET_C33_MMU && (mode == SFmode || mode == DFmode);
+  if (TARGET_C33_MMU && mode == DFmode)
+    return regno < 15;
   return (GET_MODE_SIZE (mode) <= 4
 	  || ((regno & 1) == 0 && (regno != 0 || TARGET_C33_MMU)));
 }
@@ -3953,6 +4065,8 @@ c33_hard_regno_mode_ok (unsigned int regno, machine_mode mode)
 static bool
 c33_modes_tieable_p (machine_mode mode1, machine_mode mode2)
 {
+  if (TARGET_C33_MMU && (FLOAT_MODE_P (mode1) || FLOAT_MODE_P (mode2)))
+    return mode1 == mode2;
   return (mode1 == mode2
 	  || (GET_MODE_SIZE (mode1) <= 4 && GET_MODE_SIZE (mode2) <= 4));
 }
@@ -4165,6 +4279,13 @@ c33_expand_divmod_libfunc (rtx libfunc, machine_mode mode, rtx num, rtx den,
 #undef  TARGET_CAN_USE_DOLOOP_P
 #define TARGET_CAN_USE_DOLOOP_P can_use_doloop_if_innermost
 
+#undef  TARGET_REGISTER_MOVE_COST
+#define TARGET_REGISTER_MOVE_COST c33_register_move_cost
+#undef  TARGET_HARD_REGNO_NREGS
+#define TARGET_HARD_REGNO_NREGS c33_hard_regno_nregs
+#undef  TARGET_CLASS_MAX_NREGS
+#define TARGET_CLASS_MAX_NREGS c33_class_max_nregs
+
 #undef  TARGET_HARD_REGNO_MODE_OK
 #define TARGET_HARD_REGNO_MODE_OK c33_hard_regno_mode_ok
 
@@ -4181,11 +4302,7 @@ c33_expand_divmod_libfunc (rtx libfunc, machine_mode mode, rtx num, rtx den,
 
    reorg only engages this when the branch carries a REG_DEAD note for the
    register, so it applies to exactly the branches where the flags really
-   are dead, and not to the compare-feeding-branch pair itself.
-
-   This was inherited from the V850 reading 32, which is not a register
-   here at all -- FIRST_PSEUDO_REGISTER is 22 -- so the hook had been
-   quietly disabled rather than doing the wrong thing.  */
+   are dead, and not to the compare-feeding-branch pair itself.  */
 #undef TARGET_FLAGS_REGNUM
 #define TARGET_FLAGS_REGNUM CC_REGNUM
 

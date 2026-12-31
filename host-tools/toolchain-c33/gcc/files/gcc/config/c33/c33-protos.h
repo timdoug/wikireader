@@ -74,7 +74,10 @@ extern rtx    c33_gen_compare              (enum rtx_code, machine_mode,
 extern void c33_expand_sf_zero_branch (rtx *);
 extern void c33_expand_fp_branch (rtx *);
 extern void c33_split_movdf (rtx *);
-extern bool c33_fp_register_p (rtx);
+extern bool c33_fp_memory_p (rtx);
+extern bool c33_fp_word_memory_p (rtx);
+extern bool c33_fp_reg_p (rtx);
+extern const char *c33_output_fp_move (rtx *);
 extern machine_mode  c33_select_cc_mode (RTX_CODE, rtx, rtx);
 #endif
 #endif /* RTX_CODE */

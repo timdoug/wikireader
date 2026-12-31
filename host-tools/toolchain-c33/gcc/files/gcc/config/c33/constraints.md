@@ -17,14 +17,14 @@
 ;; along with GCC; see the file COPYING3.  If not see
 ;; <http://www.gnu.org/licenses/>.
 
-(define_register_constraint "e" "EVEN_REGS"
-  "@internal")
-
 ;; %sp is a system register, not one of %r0-%r15, so it needs its own
 ;; constraint: the only instructions that name it are ld.w to/from a general
 ;; register, add/sub %sp,imm10, and the [%sp+imm6] addressing forms.
-(define_register_constraint "f" "SP_REGS"
+(define_register_constraint "k" "SP_REGS"
   "The stack pointer, @code{%sp}.")
+
+(define_register_constraint "f" "TARGET_C33_MMU ? FP_REGS : NO_REGS"
+  "A scalar view of a C33ext SIMD register.")
 
 ;; Anything usable as a memory base: %r0-%r15 or %sp.
 (define_register_constraint "b" "BASE_REGS"
@@ -86,6 +86,16 @@
        (match_test "0")))
 
 ;;; Extra constraints.
+(define_memory_constraint "x"
+  "A scalar address usable by integer word moves."
+  (and (match_code "mem")
+       (match_test "c33_fp_word_memory_p (op)")))
+
+(define_memory_constraint "T"
+  "C33ext scalar memory with a vector transfer displacement."
+  (and (match_code "mem")
+       (match_test "c33_fp_memory_p (op)")))
+
 (define_memory_constraint "Q"
   "Memory reachable in one two-byte instruction: [%rb] or [%rb]+."
   (and (match_code "mem")

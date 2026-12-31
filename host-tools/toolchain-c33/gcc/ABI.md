@@ -141,11 +141,10 @@ target - see *Data areas* below.
 * Floating-point arguments and results use the integer registers.
   Addition calls `__adddf3` for `double` and `__addsf3` for `float` on
   the cores without an FPU. With `-mc33mmu`, GCC emits the instructions
-  of the FPU. Either input of single-precision arithmetic can use any
-  general register. A double occupies an even register and the next one,
-  with the low word in the even register. Arguments keep the
-  places above, so a `double` that arrives in `%r7:%r8` is moved to an
-  even pair by the callee.
+  of the FPU. Within a function, singles and doubles occupy the low
+  32 and 64 bits of the sixteen caller-saved SIMD registers. For instance,
+  a double arriving in `%r7:%r8` can go straight into `%d3` with `fmov.s` and
+  `vins.w`. In inline assembly the `f` constraint selects a scalar register.
 * `char`/`short` arguments are promoted to `int`. Narrow return values are
   sign-extended by the callee (`ld.b %r4,%r4`).
 * The hardware stack minimum remains four bytes, but the modern compiler

@@ -12,13 +12,13 @@ unsigned to_unsigned (double a) { return a; }
 double widen (float a) { return a; }
 float narrow (double a) { return a; }
 
-/* An argument in %r7 and %r8 is moved to a pair.  */
+/* An argument can arrive in %r7 and %r8.  */
 double odd (int n, double a) { return n ? a + a : a; }
 
-/* { dg-final { scan-assembler-times {fadd[.]d[ \t]+%r[0-9]*[02468],%r[0-9]*[02468]\M} 2 } } */
-/* { dg-final { scan-assembler-times {fsub[.]d[ \t]+%r[0-9]*[02468],%r[0-9]*[02468]\M} 1 } } */
-/* { dg-final { scan-assembler-times {fmul[.]d[ \t]+%r[0-9]*[02468],%r[0-9]*[02468]\M} 1 } } */
-/* { dg-final { scan-assembler-times {fdiv[.]d[ \t]+%r[0-9]*[02468],%r[0-9]*[02468]\M} 1 } } */
+/* { dg-final { scan-assembler-times {fadd[.]d[ \t]+%d[0-9]+,%d[0-9]+\M} 2 } } */
+/* { dg-final { scan-assembler-times {fsub[.]d[ \t]+%d[0-9]+,%d[0-9]+\M} 1 } } */
+/* { dg-final { scan-assembler-times {fmul[.]d[ \t]+%d[0-9]+,%d[0-9]+\M} 1 } } */
+/* { dg-final { scan-assembler-times {fdiv[.]d[ \t]+%d[0-9]+,%d[0-9]+\M} 1 } } */
 /* { dg-final { scan-assembler-times {itof[.]d} 1 } } */
 /* { dg-final { scan-assembler-times {utof[.]d} 1 } } */
 /* { dg-final { scan-assembler-times {ftoi[.]d} 1 } } */

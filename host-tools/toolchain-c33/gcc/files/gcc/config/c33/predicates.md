@@ -40,12 +40,6 @@
        (and (match_test "TARGET_C33_MMU")
 	    (match_operand 0 "register_operand"))))
 
-;; A register that a floating-point instruction can name. An argument can
-;; arrive in a pair that starts at an odd register, which only moves reach.
-(define_predicate "c33_fp_operand"
-  (and (match_operand 0 "register_operand")
-       (match_test "c33_fp_register_p (op)")))
-
 ;; Return true if OP is either a register or 0.
 
 (define_predicate "reg_or_0_operand"

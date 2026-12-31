@@ -1,8 +1,7 @@
 /* { dg-do compile } */
 /* { dg-options "-O2" } */
 
-/* Both signs of binary32 zero have integer branch sequences,
-   including on the original PE.  */
+/* Both signs of binary32 zero can be tested inline, including on PE.  */
 float eq (float x, float a, float b) { return x == 0.0f ? a : b; }
 float ne (float x, float a, float b) { return x != -0.0f ? a : b; }
 float ge (float x, float a, float b) { return x >= 0.0f ? a : b; }

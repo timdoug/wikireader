@@ -34,8 +34,8 @@
 #undef STARTFILE_SPEC
 #undef ASM_SPEC
 
-/* The ABI always passes floating-point values in general registers. The
-   FPU of the extended core works on those too.  */
+/* The extended core has scalar FP operations in its SIMD registers.
+   Arguments and results follow the C33 integer calling convention.  */
 #define TARGET_SOFT_FLOAT	(!TARGET_C33_MMU)
 
 /* Both word instructions return 32 for zero, including when expanded
@@ -236,6 +236,8 @@
        19  CC         PSR condition flags (N, Z, V, C), for MODE_CC
        20  .fp        virtual frame pointer, always eliminated
        21  .ap        virtual arg pointer, always eliminated
+       22  %pc        return address column, fixed
+    23-38  %d0-%d15   scalar views of %v0-%v15, call-clobbered on C33ext
 
    Register roles, from the ABI (see host-tools/toolchain-c33/gcc/ABI.md):
 
@@ -245,7 +247,9 @@
      %r10-%r14  call-clobbered scratch; %r13 is the static chain
      %r15       default data area pointer (__dp)  */
 
-#define FIRST_PSEUDO_REGISTER 22
+#define FIRST_FP_REGNUM 23
+#define FIRST_PSEUDO_REGISTER 39
+#define C33_FP_REGNO_P(R) IN_RANGE ((R), FIRST_FP_REGNUM, FIRST_PSEUDO_REGISTER - 1)
 
 /* 1 for registers that have pervasive standard uses
    and are not available for the register allocator.
@@ -263,7 +267,9 @@
 #define FIXED_REGISTERS \
   { 0, 0, 0, 0, 0, 0, 0, 0, \
     0, 0, 0, 0, 0, 0, 0, 1, \
-    1, 1, 1, 1, 1, 1 }
+    1, 1, 1, 1, 1, 1, 1, \
+    0, 0, 0, 0, 0, 0, 0, 0, \
+    0, 0, 0, 0, 0, 0, 0, 0 }
 
 /* 1 for registers not available across function calls.
    These must include the FIXED_REGISTERS and also any
@@ -279,7 +285,9 @@
 #define CALL_USED_REGISTERS \
   { 0, 0, 0, 0, 1, 1, 1, 1, \
     1, 1, 1, 1, 1, 1, 1, 1, \
-    1, 1, 1, 1, 1, 1 }
+    1, 1, 1, 1, 1, 1, 1, \
+    1, 1, 1, 1, 1, 1, 1, 1, \
+    1, 1, 1, 1, 1, 1, 1, 1 }
 
 /* List the order in which to allocate registers.  Each register must be
    listed once, even those in FIXED_REGISTERS.
@@ -297,7 +305,9 @@
   10, 11, 12, 13, 14,			/* call-clobbered scratch */	\
    0,  1,  2,  3,			/* callee-saved */		\
   15,					/* %r15, the data pointer */	\
-  16, 17, 18, 19, 20, 21		/* sp, alr, ahr, cc, fp, ap */	\
+  23, 24, 25, 26, 27, 28, 29, 30,	/* %d0-%d7 */			\
+  31, 32, 33, 34, 35, 36, 37, 38,	/* %d8-%d15 */			\
+  16, 17, 18, 19, 20, 21, 22		/* fixed */	\
 }
 
 
@@ -323,8 +333,8 @@
 
 enum reg_class
 {
-  NO_REGS, SIBCALL_REGS, SAVED_REGS, EVEN_REGS, GENERAL_REGS,
-  SP_REGS, BASE_REGS, ALL_REGS, LIM_REG_CLASSES
+  NO_REGS, SIBCALL_REGS, SAVED_REGS, GENERAL_REGS,
+  SP_REGS, BASE_REGS, FP_REGS, ALL_REGS, LIM_REG_CLASSES
 };
 
 #define N_REG_CLASSES (int) LIM_REG_CLASSES
@@ -332,42 +342,25 @@ enum reg_class
 /* Give names of register classes as strings for dump file.  */
 
 #define REG_CLASS_NAMES							\
-{ "NO_REGS", "SIBCALL_REGS", "SAVED_REGS", "EVEN_REGS",	\
-  "GENERAL_REGS", "SP_REGS", "BASE_REGS", "ALL_REGS", "LIM_REGS" }
+{ "NO_REGS", "SIBCALL_REGS", "SAVED_REGS",	\
+  "GENERAL_REGS", "SP_REGS", "BASE_REGS", "FP_REGS", "ALL_REGS" }
 
 /* Define which registers fit in which classes.
    This is an initializer for a vector of HARD_REG_SET
    of length N_REG_CLASSES.  */
 
-/* The C33 has no even-alignment requirement on 64-bit register pairs -- a
-   DImode value lives in %rN/%rN+1, low word first, for any N.  So EVEN_REGS,
-   which the V850 used for its pair-alignment rule, is just GENERAL_REGS here.
-
-   Keeping it a strict subset is actively harmful: LRA will narrow a reload to
-   the smaller class and then be unable to copy the arg pointer (a member of
-   GENERAL_REGS only) into it, and loop until it hits the reload limit.
-
-   %sp is architecturally a *system* register on this target, not one of the
-   sixteen general registers, so it gets a class of its own and BASE_REGS is
-   the union.  This is not cosmetic.  BASE_REG_CLASS must contain %sp, because
-   LRA tests whether an eliminable register is a valid base by folding it to
-   its elimination target and asking for class membership -- see
-   lra_eliminate_reg_if_possible, which substitutes ep->to_rtx and drops the
-   offset.  With %sp outside the base class, [.ap + N] is judged an invalid
-   address, LRA reloads the base into a pseudo, the reload itself contains .ap
-   and is judged invalid the same way, and it recurses until it hits the
-   reload limit.  The 3.3.2 backend had exactly these classes.  */
-
+/* Stack addresses and frame elimination require %sp in BASE_REGS.
+   Only general registers can hold integer operands.  */
 #define REG_CLASS_CONTENTS                     \
 {                                              \
   { 0x00000000 }, /* NO_REGS       */          \
   { 0x00004000 }, /* SIBCALL_REGS: %r14 */     \
   { 0x0000000f }, /* SAVED_REGS: %r0-%r3, callee-saved */ \
-  { 0x0030ffff }, /* EVEN_REGS   = GENERAL_REGS */ \
   { 0x0030ffff }, /* GENERAL_REGS: %r0-%r15 + .fp/.ap */ \
   { 0x00010000 }, /* SP_REGS:      %sp */      \
   { 0x0031ffff }, /* BASE_REGS:    GENERAL_REGS + %sp */ \
-  { 0x003fffff }, /* ALL_REGS      */          \
+  { 0xff800000, 0x7f }, /* FP_REGS: %d0-%d15 */ \
+  { 0xffffffff, 0x7f }, /* ALL_REGS */          \
 }
 
 /* The same information, inverted:
@@ -377,9 +370,10 @@ enum reg_class
 
 /* The virtual frame and arg pointers must report GENERAL_REGS: they appear
    in ordinary insns until reload eliminates them, so the patterns have to
-   accept them.  Only %alr, %ahr and CC are genuinely unallocatable.  */
+   accept them.  */
 #define REGNO_REG_CLASS(REGNO)						\
-  ((REGNO) == STACK_POINTER_REGNUM ? SP_REGS				\
+  (C33_FP_REGNO_P (REGNO) ? FP_REGS					\
+   : (REGNO) == STACK_POINTER_REGNUM ? SP_REGS				\
    : (REGNO) == 14 ? SIBCALL_REGS					\
    : ((REGNO) < 16 || (REGNO) == FRAME_POINTER_REGNUM			\
       || (REGNO) == ARG_POINTER_REGNUM) ? GENERAL_REGS : NO_REGS)
@@ -791,9 +785,6 @@ typedef enum
 /* How to refer to registers in assembler output.
    This sequence is indexed by compiler's hard-register-number (see above).  */
 
-/* The assembler spells registers with a leading '%' (core manual 2.9), which
-   c33_print_operand emits; these are the bare names.  */
-
 /* The C33 assembler requires a '%' on every register name -- "add %r4,%r5",
    not "add r4,r5".  Carrying the prefix in REGISTER_NAMES rather than in each
    template is what the original toolchain's output looks like, and it means
@@ -807,16 +798,21 @@ typedef enum
 #define REGISTER_NAMES						\
 { "%r0",  "%r1",  "%r2",  "%r3",  "%r4",  "%r5",  "%r6",  "%r7", \
   "%r8",  "%r9", "%r10", "%r11", "%r12", "%r13", "%r14", "%r15", \
-  "%sp", "%alr", "%ahr",  "cc",  ".fp",  ".ap" }
+  "%sp", "%alr", "%ahr",  "cc",  ".fp",  ".ap", "%pc", \
+  "%d0", "%d1", "%d2", "%d3", "%d4", "%d5", "%d6", "%d7", \
+  "%d8", "%d9", "%d10", "%d11", "%d12", "%d13", "%d14", "%d15" }
 
-/* Register numbers */
-
-/* Aliases accepted in asm register names.  The C33 has no hardwired zero
-   register and no link register, so the V850 names for those are gone; %dp
-   is the conventional name for the default data area pointer.  */
-
-#define ADDITIONAL_REGISTER_NAMES              \
-{ { "dp",      15 } }
+/* Inline assembly can name the integer data pointer or any SIMD view.  */
+#define ADDITIONAL_REGISTER_NAMES \
+{ { "dp", 15 }, \
+  { "s0", 23 }, { "s1", 24 }, { "s2", 25 }, { "s3", 26 }, \
+  { "s4", 27 }, { "s5", 28 }, { "s6", 29 }, { "s7", 30 }, \
+  { "s8", 31 }, { "s9", 32 }, { "s10", 33 }, { "s11", 34 }, \
+  { "s12", 35 }, { "s13", 36 }, { "s14", 37 }, { "s15", 38 }, \
+  { "v0", 23 }, { "v1", 24 }, { "v2", 25 }, { "v3", 26 }, \
+  { "v4", 27 }, { "v5", 28 }, { "v6", 29 }, { "v7", 30 }, \
+  { "v8", 31 }, { "v9", 32 }, { "v10", 33 }, { "v11", 34 }, \
+  { "v12", 35 }, { "v13", 36 }, { "v14", 37 }, { "v15", 38 } }
 
 /* %r15 is the base register for the default data area (__dp).  See
    ABI.md; -medda32 turns data-area addressing off entirely.  */
@@ -927,13 +923,14 @@ typedef enum
 
 #define DWARF2_FRAME_INFO          1
 #define DWARF2_UNWIND_INFO         0
-/* On entry the return address is the word at the top of the stack, put
-   there by call (core manual 2.4.4).  There is no register holding it, so
-   the DWARF return column is a fake one past the real registers.  */
-
+/* The return address is on the stack. Its unwind column stays at 22.
+   Scalar and packed views share DWARF numbers 32 through 47.  */
+#define DBX_REGISTER_NUMBER(R) \
+  (C33_FP_REGNO_P (R) ? 32 + (R) - FIRST_FP_REGNUM : (R))
+#define DWARF_FRAME_REGISTERS 48
 #define INCOMING_FRAME_SP_OFFSET  UNITS_PER_WORD
 #define INCOMING_RETURN_ADDR_RTX   gen_rtx_MEM (Pmode, stack_pointer_rtx)
-#define DWARF_FRAME_RETURN_COLUMN  FIRST_PSEUDO_REGISTER
+#define DWARF_FRAME_RETURN_COLUMN  22
 
 #ifndef ASM_GENERATE_INTERNAL_LABEL
 #define ASM_GENERATE_INTERNAL_LABEL(STRING, PREFIX, NUM)  \
