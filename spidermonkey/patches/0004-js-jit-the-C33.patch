@@ -5,8 +5,8 @@ helpers for the extended core. The baseline interpreter, the baseline
 compiler, Ion, the inline caches and irregexp generate native code. The
 WebAssembly compilers are stubs that crash, and are off by default.
 
-The float registers of the JIT are thread-local slots, because the core
-operates on doubles in pairs of general registers.
+Scalar arithmetic uses the low lanes of the SIMD registers. Calls
+to C++ code pass floating-point arguments and results in integer registers.
 
 diff --git a/config/check_macroassembler_style.py b/config/check_macroassembler_style.py
 index aa1a541..02b3036 100644
@@ -833,17 +833,15 @@ index c3ab86b..3a4af2b 100644
  #else
 diff --git a/js/src/jit/c33/Architecture-c33.cpp b/js/src/jit/c33/Architecture-c33.cpp
 new file mode 100644
-index 0000000..0ddc9b5
+index 0000000..3a0cbb4
 --- /dev/null
 +++ b/js/src/jit/c33/Architecture-c33.cpp
-@@ -0,0 +1,43 @@
+@@ -0,0 +1,31 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 +
 +#include "jit/c33/Architecture-c33.h"
-+
-+#include "mozilla/C33JitRegisters.h"
 +
 +#include "jit/FlushICache.h"
 +#include "jit/Ion.h"
@@ -854,8 +852,7 @@ index 0000000..0ddc9b5
 +
 +FloatRegisterSet FloatRegister::ReduceSetForPush(const FloatRegisterSet& s) {
 +  SetType bits = s.bits();
-+  // Save the whole slot of a register that is live as a single and as a
-+  // double.
++  // Save aliased single and double values once, as a double.
 +  SetType doubles = bits & Codes::AllDoubleMask;
 +  return FloatRegisterSet(bits & ~(doubles >> Codes::TotalPhys));
 +}
@@ -866,15 +863,6 @@ index 0000000..0ddc9b5
 +
 +bool js::jit::CPUFlagsHaveBeenComputed() { return C33Flags::IsInitialized(); }
 +
-+static_assert(sizeof(JitFloatRegisters) ==
-+              sizeof(mozilla::gC33JitFloatRegisters));
-+
-+uint32_t JitFloatRegisters::OffsetFromThreadPointer() {
-+  char* tp;
-+  asm("ld.w %0,%%tp" : "=r"(tp));
-+  return uint32_t(reinterpret_cast<char*>(&mozilla::gC33JitFloatRegisters) - tp);
-+}
-+
 +// Stores update the instruction cache. The fence discards instructions that
 +// were fetched before the store.
 +void js::jit::FlushICache(void* code, size_t size) {
@@ -882,10 +870,10 @@ index 0000000..0ddc9b5
 +}
 diff --git a/js/src/jit/c33/Architecture-c33.h b/js/src/jit/c33/Architecture-c33.h
 new file mode 100644
-index 0000000..a9904ef
+index 0000000..e2ccd90
 --- /dev/null
 +++ b/js/src/jit/c33/Architecture-c33.h
-@@ -0,0 +1,367 @@
+@@ -0,0 +1,363 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -927,10 +915,8 @@ index 0000000..a9904ef
 +//
 +// `call` pushes the return address, so frames are laid out as on x86.
 +//
-+// The core does binary64 arithmetic on pairs of general registers. A
-+// FloatRegister is a slot of eight bytes in thread-local storage, at a
-+// constant offset from %tp (JitFloatRegisters below), and arithmetic loads
-+// the operands into scratch registers.
++// Each caller-saved SIMD register has a single and a double view.
++// Native C arguments and results still cross through the integer registers.
 +
 +static constexpr int32_t NUNBOX32_TYPE_OFFSET = 4;
 +static constexpr int32_t NUNBOX32_PAYLOAD_OFFSET = 0;
@@ -1045,7 +1031,10 @@ index 0000000..a9904ef
 +
 +class FloatRegisters {
 + public:
-+  enum FPRegisterID { d0 = 0, d1, d2, d3, d4, d5, d6, d7, invalid_freg };
++  enum FPRegisterID {
++    d0, d1, d2, d3, d4, d5, d6, d7,
++    d8, d9, d10, d11, d12, d13, d14, d15, invalid_freg = 32
++  };
 +  using Encoding = FPRegisterID;
 +  using Code = uint32_t;
 +
@@ -1059,14 +1048,18 @@ index 0000000..a9904ef
 +  using SetType = uint32_t;
 +
 +  static const char* GetName(uint32_t code) {
-+    static const char* const Names[] = {"d0", "d1", "d2", "d3",
-+                                        "d4", "d5", "d6", "d7"};
-+    return Names[code % TotalPhys];
++    static const char* const Names[] = {
++        "s0", "s1", "s2", "s3", "s4", "s5", "s6", "s7",
++        "s8", "s9", "s10", "s11", "s12", "s13", "s14", "s15",
++        "d0", "d1", "d2", "d3", "d4", "d5", "d6", "d7",
++        "d8", "d9", "d10", "d11", "d12", "d13", "d14", "d15"};
++    MOZ_ASSERT(code < Total);
++    return Names[code];
 +  }
 +  static Code FromName(const char* name) {
-+    for (size_t i = 0; i < TotalPhys; i++) {
++    for (Code i = 0; i < Total; ++i) {
 +      if (strcmp(GetName(i), name) == 0) {
-+        return Code(i | (Double << 3));
++        return i;
 +      }
 +    }
 +    return Invalid;
@@ -1074,9 +1067,9 @@ index 0000000..a9904ef
 +
 +  static constexpr Code Invalid = invalid_freg;
 +
-+  static constexpr uint32_t TotalPhys = 8;
++  static constexpr uint32_t TotalPhys = 16;
 +  static constexpr uint32_t Total = TotalPhys * NumTypes;
-+  static constexpr uint32_t Allocatable = 7 * NumTypes;
++  static constexpr uint32_t Allocatable = (TotalPhys - 3) * NumTypes;
 +
 +  static constexpr SetType SpreadSingle = SetType(1) << (Single * TotalPhys);
 +  static constexpr SetType SpreadDouble = SetType(1) << (Double * TotalPhys);
@@ -1087,13 +1080,13 @@ index 0000000..a9904ef
 +  static constexpr SetType AllSingleMask = AllPhysMask * SpreadSingle;
 +  static constexpr SetType AllDoubleMask = AllPhysMask * SpreadDouble;
 +
-+  // Compiled C++ code never uses the slots.
-+  static constexpr SetType NonVolatileMask = AllMask;
-+  static constexpr SetType VolatileMask = 0;
++  static constexpr SetType NonVolatileMask = 0;
++  static constexpr SetType VolatileMask = AllMask;
 +  static constexpr SetType WrapperMask = AllMask;
 +
-+  // d7 is the scratch register.
-+  static constexpr SetType NonAllocatableMask = (SetType(1) << d7) * Spread;
++  // d13 and d14 are private temporaries. Scratch scopes use d15.
++  static constexpr SetType NonAllocatableMask =
++      ((SetType(1) << d13) | (SetType(1) << d14) | (SetType(1) << d15)) * Spread;
 +  static constexpr SetType AllocatableMask = AllMask & ~NonAllocatableMask;
 +};
 +
@@ -1153,8 +1146,8 @@ index 0000000..a9904ef
 +    MOZ_ASSERT(!isInvalid());
 +    return Encoding(reg_);
 +  }
-+  const char* name() const { return Codes::GetName(reg_); }
-+  bool volatile_() const { return false; }
++  const char* name() const { return Codes::GetName(code()); }
++  bool volatile_() const { return true; }
 +
 +  constexpr bool operator==(const FloatRegister& other) const {
 +    return reg_ == other.reg_ && kind_ == other.kind_;
@@ -1226,15 +1219,6 @@ index 0000000..a9904ef
 +
 +inline bool hasUnaliasedDouble() { return false; }
 +inline bool hasMultiAlias() { return false; }
-+
-+// The slots of the float registers.
-+struct JitFloatRegisters {
-+  alignas(8) FloatRegisters::RegisterContent slots[FloatRegisters::TotalPhys];
-+
-+  // The offset of the slots from the thread pointer. It is the same for
-+  // every thread.
-+  static uint32_t OffsetFromThreadPointer();
-+};
 +
 +// The core has a fixed set of instructions, so only the call is recorded.
 +class C33Flags final {
@@ -1731,10 +1715,10 @@ index 0000000..9e65166
 +}
 diff --git a/js/src/jit/c33/Assembler-c33.h b/js/src/jit/c33/Assembler-c33.h
 new file mode 100644
-index 0000000..0b5af19
+index 0000000..48e1ed0
 --- /dev/null
 +++ b/js/src/jit/c33/Assembler-c33.h
-@@ -0,0 +1,510 @@
+@@ -0,0 +1,520 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -1780,7 +1764,8 @@ index 0000000..0b5af19
 +static constexpr Register r15{Registers::r15};
 +
 +static constexpr FloatRegister d0{FloatRegisters::d0};
-+static constexpr FloatRegister d7{FloatRegisters::d7};
++static constexpr FloatRegister FPTemp0{FloatRegisters::d13};
++static constexpr FloatRegister FPTemp1{FloatRegisters::d14};
 +
 +static constexpr Register InvalidReg{Registers::invalid_reg};
 +static constexpr FloatRegister InvalidFloatReg;
@@ -1797,9 +1782,9 @@ index 0000000..0b5af19
 +// DataScratch holds an immediate or a value from memory.
 +static constexpr Register DataScratch = r13;
 +static constexpr Register ScratchReg = DataScratch;
-+// The operands of a binary64 instruction, named by their low word.
-+static constexpr Register DoubleScratchA = r12;  // and r13
-+static constexpr Register DoubleScratchB = r10;  // and r11
++// Integer pairs for wide moves and atomics, named by their low word.
++static constexpr Register PairScratchA = r12;  // and r13
++static constexpr Register PairScratchB = r10;  // and r11
 +
 +static constexpr Register ReturnReg = r4;
 +static constexpr Register64 ReturnReg64(r5, r4);
@@ -1807,9 +1792,9 @@ index 0000000..0b5af19
 +                                                FloatRegisters::Single};
 +static constexpr FloatRegister ReturnDoubleReg = d0;
 +static constexpr FloatRegister ReturnSimd128Reg = InvalidFloatReg;
-+static constexpr FloatRegister ScratchFloat32Reg_{FloatRegisters::d7,
++static constexpr FloatRegister ScratchFloat32Reg_{FloatRegisters::d15,
 +                                                  FloatRegisters::Single};
-+static constexpr FloatRegister ScratchDoubleReg_ = d7;
++static constexpr FloatRegister ScratchDoubleReg_{FloatRegisters::d15};
 +static constexpr FloatRegister ScratchSimd128Reg = InvalidFloatReg;
 +
 +struct ScratchFloat32Scope : public AutoFloatRegisterScope {
@@ -2004,6 +1989,15 @@ index 0000000..0b5af19
 +  // Instructions.
 +  void rr(c33::OpRR op, Register rd, Register rs) {
 +    emit(c33::EncodeRR(op, gpr(rd), gpr(rs)));
++  }
++  void rr(c33::OpRR op, FloatRegister rd, FloatRegister rs) {
++    emit(c33::EncodeRR(op, rd.encoding(), rs.encoding()));
++  }
++  void rr(c33::OpRR op, FloatRegister rd, Register rs) {
++    emit(c33::EncodeRR(op, rd.encoding(), gpr(rs)));
++  }
++  void rr(c33::OpRR op, Register rd, FloatRegister rs) {
++    emit(c33::EncodeRR(op, gpr(rd), rs.encoding()));
 +  }
 +  // With prefixes, a load, a store, Add, Sub, Cmp, And, Or and Xor have the
 +  // immediate as the second operand: rd = rs op imm, or the access at
@@ -2247,10 +2241,10 @@ index 0000000..0b5af19
 +#endif /* jit_c33_Assembler_c33_h */
 diff --git a/js/src/jit/c33/CodeGenerator-c33.cpp b/js/src/jit/c33/CodeGenerator-c33.cpp
 new file mode 100644
-index 0000000..2ad6572
+index 0000000..ecdcc27
 --- /dev/null
 +++ b/js/src/jit/c33/CodeGenerator-c33.cpp
-@@ -0,0 +1,1361 @@
+@@ -0,0 +1,1360 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -2757,11 +2751,11 @@ index 0000000..2ad6572
 +    emitDivConstant(lhs, d, mir->canBeNegativeDividend());
 +    if (!mir->canTruncateRemainder()) {
 +      // The quotient is kept in %r12.
-+      masm.move32(DataScratch, DoubleScratchA);
++      masm.move32(DataScratch, PairScratchA);
 +      emitRemainderConstant(lhs, d, DataScratch);
 +      bailoutCmp32(Assembler::NotEqual, DataScratch, Imm32(0),
 +                   ins->snapshot());
-+      masm.move32(DoubleScratchA, output);
++      masm.move32(PairScratchA, output);
 +    } else {
 +      masm.move32(DataScratch, output);
 +    }
@@ -2792,9 +2786,9 @@ index 0000000..2ad6572
 +    masm.quotient32(lhs, rhs, output, false);
 +  } else {
 +    // The remainder stays in %r12.
-+    masm.flexibleDivMod32(lhs, rhs, output, DoubleScratchA, false,
++    masm.flexibleDivMod32(lhs, rhs, output, PairScratchA, false,
 +                          LiveRegisterSet());
-+    bailoutCmp32(Assembler::NotEqual, DoubleScratchA, Imm32(0),
++    bailoutCmp32(Assembler::NotEqual, PairScratchA, Imm32(0),
 +                 ins->snapshot());
 +  }
 +}
@@ -2910,9 +2904,9 @@ index 0000000..2ad6572
 +  if (mir->canTruncateRemainder()) {
 +    masm.quotient32(lhs, rhs, output, true);
 +  } else {
-+    masm.flexibleDivMod32(lhs, rhs, output, DoubleScratchA, true,
++    masm.flexibleDivMod32(lhs, rhs, output, PairScratchA, true,
 +                          LiveRegisterSet());
-+    bailoutCmp32(Assembler::NotEqual, DoubleScratchA, Imm32(0),
++    bailoutCmp32(Assembler::NotEqual, PairScratchA, Imm32(0),
 +                 ins->snapshot());
 +  }
 +
@@ -3246,26 +3240,25 @@ index 0000000..2ad6572
 +}
 +
 +void CodeGenerator::visitMathD(LMathD* math) {
-+  masm.doubleOp(DoubleOpOf(math->jsop()), ToFloatRegister(math->lhs()),
-+                ToFloatRegister(math->rhs()), ToFloatRegister(math->output()));
++  FloatRegister dest = ToFloatRegister(math->output());
++  MOZ_ASSERT(dest == ToFloatRegister(math->lhs()));
++  masm.rr(DoubleOpOf(math->jsop()), dest, ToFloatRegister(math->rhs()));
 +}
 +
 +void CodeGenerator::visitMathF(LMathF* math) {
-+  masm.floatOp(SingleOpOf(math->jsop()), ToFloatRegister(math->lhs()),
-+               ToFloatRegister(math->rhs()), ToFloatRegister(math->output()));
++  FloatRegister dest = ToFloatRegister(math->output());
++  MOZ_ASSERT(dest == ToFloatRegister(math->lhs()));
++  masm.rr(SingleOpOf(math->jsop()), dest, ToFloatRegister(math->rhs()));
 +}
 +
 +void CodeGenerator::visitNegD(LNegD* ins) {
-+  masm.loadSlot(ToFloatRegister(ins->input()), DoubleScratchA);
-+  masm.xor32(Imm32(INT32_MIN),
-+             MacroAssemblerC33::HighOfPair(DoubleScratchA));
-+  masm.storeSlot(DoubleScratchA, ToFloatRegister(ins->output()));
++  MOZ_ASSERT(ToFloatRegister(ins->input()) == ToFloatRegister(ins->output()));
++  masm.negateDouble(ToFloatRegister(ins->output()));
 +}
 +
 +void CodeGenerator::visitNegF(LNegF* ins) {
-+  masm.loadSingleSlot(ToFloatRegister(ins->input()), DataScratch);
-+  masm.xor32(Imm32(INT32_MIN), DataScratch);
-+  masm.storeSingleSlot(DataScratch, ToFloatRegister(ins->output()));
++  MOZ_ASSERT(ToFloatRegister(ins->input()) == ToFloatRegister(ins->output()));
++  masm.negateFloat(ToFloatRegister(ins->output()));
 +}
 +
 +void CodeGenerator::visitMinMaxD(LMinMaxD* ins) {
@@ -3703,10 +3696,10 @@ index 0000000..c01cf9a
 +#endif /* jit_c33_CodeGenerator_c33_h */
 diff --git a/js/src/jit/c33/Encoding-c33.h b/js/src/jit/c33/Encoding-c33.h
 new file mode 100644
-index 0000000..f225e59
+index 0000000..bb2e146
 --- /dev/null
 +++ b/js/src/jit/c33/Encoding-c33.h
-@@ -0,0 +1,191 @@
+@@ -0,0 +1,213 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -3776,19 +3769,24 @@ index 0000000..f225e59
 +  RR_MulS = 0xf6,
 +  RR_DivS = 0xf7,
 +
-+  // The binary64 operands are even registers.
 +  RR_AddD = 0xe0,
 +  RR_SubD = 0xe1,
 +  RR_MulD = 0xe2,
 +  RR_DivD = 0xe3,
 +  RR_CmpD = 0xe4,
 +  RR_CmpS = 0xe5,
++  RR_IntToS = 0xe6,
++  RR_SToInt = 0xe7,
 +  RR_IntToD = 0xe8,
 +  RR_UintToD = 0xe9,
 +  RR_DToInt = 0xea,
 +  RR_DToUint = 0xeb,
 +  RR_SToD = 0xec,
 +  RR_DToS = 0xed,
++  RR_GprToS = 0xfb,
++  RR_SToGpr = 0xfc,
++  RR_MovS = 0xfd,
++  RR_MovD = 0xfe,
 +};
 +
 +// A register and a 6-bit immediate: op << 10 | imm6 << 4 | rd. The prefixes
@@ -3834,8 +3832,7 @@ index 0000000..f225e59
 +  B_Jump = 0x1e,
 +};
 +
-+enum SpecialReg : uint8_t { SR_PSR = 0, SR_SP = 1, SR_ALR = 2, SR_AHR = 3,
-+                            SR_TP = 9 };
++enum SpecialReg : uint8_t { SR_PSR = 0, SR_SP = 1, SR_ALR = 2, SR_AHR = 3 };
 +
 +constexpr uint32_t PSR_N = 1 << 0;
 +constexpr uint32_t PSR_Z = 1 << 1;
@@ -3846,8 +3843,8 @@ index 0000000..f225e59
 +constexpr uint16_t Ret = 0x0640;
 +constexpr uint16_t Fence = 0x0330;
 +constexpr uint16_t Breakpoint = 0x0483;  // int 3
-+// ftou.d with an odd source register is undefined.
-+constexpr uint16_t Undefined = 0xeb10;
++// Group 15 without an ext prefix is reserved.
++constexpr uint16_t Undefined = 0xff00;
 +
 +constexpr uint16_t EncodeRR(OpRR op, unsigned rd, unsigned rs) {
 +  return uint16_t((op << 8) | (rs << 4) | rd);
@@ -3886,8 +3883,26 @@ index 0000000..f225e59
 +constexpr uint16_t EncodeJumpReg(unsigned r) { return uint16_t(0x0680 | r); }
 +constexpr uint16_t EncodeClz(unsigned r) { return uint16_t(0x02e0 | r); }
 +constexpr uint16_t EncodeCtz(unsigned r) { return uint16_t(0x02f0 | r); }
-+constexpr uint16_t EncodeIntToS(unsigned r) { return uint16_t(0x0120 | r); }
-+constexpr uint16_t EncodeSToInt(unsigned r) { return uint16_t(0x0130 | r); }
++// SIMD transfers follow an ext prefix. Lane 1 holds the upper word of a
++// double. Stack transfers encode the width in the base field.
++constexpr uint16_t EncodeInsertHigh(unsigned d, unsigned r) {
++  return uint16_t(0xf300 | (r << 4) | d);
++}
++constexpr uint16_t EncodeGetHigh(unsigned r, unsigned d) {
++  return uint16_t(0xf300 | (d << 4) | r);
++}
++constexpr uint16_t InsertHighPrefix = EncodeExt(0x41);
++constexpr uint16_t GetHighPrefix = EncodeExt(0x51);
++constexpr uint16_t EncodeFloatDisp(unsigned base, int32_t disp) {
++  return EncodeExt(base == 16 ? disp : (disp & 0xfff));
++}
++constexpr uint16_t EncodeFloatMem(bool store, bool wide, unsigned v,
++                                  unsigned base) {
++  unsigned size = wide ? 1 : 2;
++  bool stack = base == 16;
++  return uint16_t(0xf800 | (store ? 0x400 : 0) | ((stack ? 3 : size) << 8) |
++                  ((stack ? size : base) << 4) | v);
++}
 +
 +// The opcode of a disabled jump or call: `cmp %rd,imm6` has the operand
 +// fields in the same byte and changes only the flags.
@@ -3936,10 +3951,10 @@ index 0000000..6821464
 +#endif /* jit_c33_LIR_c33_h */
 diff --git a/js/src/jit/c33/Lowering-c33.cpp b/js/src/jit/c33/Lowering-c33.cpp
 new file mode 100644
-index 0000000..a8c3c2d
+index 0000000..0a21bb7
 --- /dev/null
 +++ b/js/src/jit/c33/Lowering-c33.cpp
-@@ -0,0 +1,683 @@
+@@ -0,0 +1,681 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -4345,21 +4360,19 @@ index 0000000..a8c3c2d
 +}
 +
 +// ===============================================================
-+// Floating point. The slots are in memory, so an operand and the output can
-+// be any of them.
-+
++// Scalar arithmetic writes its first operand.
 +void LIRGeneratorC33::lowerForFPU(LInstructionHelper<1, 1, 0>* ins,
 +                                  MDefinition* mir, MDefinition* input) {
 +  ins->setOperand(0, useRegisterAtStart(input));
-+  define(ins, mir);
++  defineReuseInput(ins, mir, 0);
 +}
 +
 +void LIRGeneratorC33::lowerForFPU(LInstructionHelper<1, 2, 0>* ins,
 +                                  MDefinition* mir, MDefinition* lhs,
 +                                  MDefinition* rhs) {
 +  ins->setOperand(0, useRegisterAtStart(lhs));
-+  ins->setOperand(1, useRegisterAtStart(rhs));
-+  define(ins, mir);
++  ins->setOperand(1, lhs == rhs ? useRegisterAtStart(rhs) : useRegister(rhs));
++  defineReuseInput(ins, mir, 0);
 +}
 +
 +void LIRGeneratorC33::lowerTruncateDToInt32(MTruncateToInt32* ins) {
@@ -4756,10 +4769,10 @@ index 0000000..af4fad9
 +#endif /* jit_c33_Lowering_c33_h */
 diff --git a/js/src/jit/c33/MacroAssembler-c33-inl.h b/js/src/jit/c33/MacroAssembler-c33-inl.h
 new file mode 100644
-index 0000000..1d7ee32
+index 0000000..5b562a8
 --- /dev/null
 +++ b/js/src/jit/c33/MacroAssembler-c33-inl.h
-@@ -0,0 +1,1509 @@
+@@ -0,0 +1,1508 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -4803,17 +4816,15 @@ index 0000000..1d7ee32
 +}
 +
 +void MacroAssembler::moveDoubleToGPR64(FloatRegister src, Register64 dest) {
-+  loadSpecial(dest.high, c33::SR_TP);
-+  rrImm(c33::RR_LoadW, dest.low, dest.high, SlotOffset(src));
-+  rrImm(c33::RR_LoadW, dest.high, dest.high, SlotOffset(src) + 4);
++  doubleToWords(src, dest.low, dest.high);
 +}
 +
 +void MacroAssembler::moveGPR64ToDouble(Register64 src, FloatRegister dest) {
-+  storeSlot(src.low, src.high, dest);
++  wordsToDouble(src.low, src.high, dest);
 +}
 +
 +void MacroAssembler::moveLowDoubleToGPR(FloatRegister src, Register dest) {
-+  loadSingleSlot(src, dest);
++  rr(c33::RR_SToGpr, dest, src);
 +}
 +
 +void MacroAssembler::move64To32(Register64 src, Register dest) {
@@ -4858,19 +4869,19 @@ index 0000000..1d7ee32
 +}
 +
 +void MacroAssembler::moveFloat32ToGPR(FloatRegister src, Register dest) {
-+  loadSingleSlot(src, dest);
++  rr(c33::RR_SToGpr, dest, src);
 +}
 +
 +void MacroAssembler::moveGPRToFloat32(Register src, FloatRegister dest) {
-+  storeSingleSlot(src, dest);
++  rr(c33::RR_GprToS, dest, src);
 +}
 +
 +void MacroAssembler::moveFloat16ToGPR(FloatRegister src, Register dest) {
-+  loadSingleSlot(src, dest);
++  rr(c33::RR_SToGpr, dest, src);
 +}
 +
 +void MacroAssembler::moveGPRToFloat16(Register src, FloatRegister dest) {
-+  storeSingleSlot(src, dest);
++  rr(c33::RR_GprToS, dest, src);
 +}
 +
 +void MacroAssembler::move8ZeroExtend(Register src, Register dest) {
@@ -5109,7 +5120,7 @@ index 0000000..1d7ee32
 +}
 +
 +void MacroAssembler::mul64(Imm64 imm, const Register64& dest) {
-+  Register64 scratch(HighOfPair(DoubleScratchB), DoubleScratchB);
++  Register64 scratch(HighOfPair(PairScratchB), PairScratchB);
 +  move64(imm, scratch);
 +  mul64(scratch, dest, InvalidReg);
 +}
@@ -5154,9 +5165,9 @@ index 0000000..1d7ee32
 +}
 +
 +void MacroAssembler::inc64(AbsoluteAddress dest) {
-+  Register low = DoubleScratchA;
-+  Register high = HighOfPair(DoubleScratchA);
-+  Register zero = DoubleScratchB;
++  Register low = PairScratchA;
++  Register high = HighOfPair(PairScratchA);
++  Register zero = PairScratchB;
 +  Address addr(AddrScratch, 0);
 +  moveImm(int32_t(uintptr_t(dest.addr)), AddrScratch);
 +  rr(c33::RR_LoadW, low, AddrScratch);
@@ -5190,11 +5201,11 @@ index 0000000..1d7ee32
 +#define DEFINE_FLOAT_OP(name, OP)                                          \
 +  void MacroAssembler::name##Double(FloatRegister src, FloatRegister dest) \
 +  {                                                                        \
-+    doubleOp(c33::RR_##OP##D, dest, src, dest);                            \
++    rr(c33::RR_##OP##D, dest, src);                                        \
 +  }                                                                        \
 +  void MacroAssembler::name##Float32(FloatRegister src,                    \
 +                                     FloatRegister dest) {                 \
-+    floatOp(c33::RR_##OP##S, dest, src, dest);                             \
++    rr(c33::RR_##OP##S, dest, src);                                        \
 +  }
 +DEFINE_FLOAT_OP(add, Add)
 +DEFINE_FLOAT_OP(sub, Sub)
@@ -5210,27 +5221,28 @@ index 0000000..1d7ee32
 +}
 +
 +void MacroAssembler::negateDouble(FloatRegister reg) {
-+  loadSlot(reg, DoubleScratchA);
-+  ri(c33::RI_Xor, HighOfPair(DoubleScratchA), INT32_MIN);
-+  storeSlot(DoubleScratchA, reg);
++  getHighWord(reg, DataScratch);
++  ri(c33::RI_Xor, DataScratch, INT32_MIN);
++  putHighWord(DataScratch, reg);
 +}
 +
 +void MacroAssembler::negateFloat(FloatRegister reg) {
-+  loadSingleSlot(reg, DataScratch);
++  rr(c33::RR_SToGpr, DataScratch, reg);
 +  ri(c33::RI_Xor, DataScratch, INT32_MIN);
-+  storeSingleSlot(DataScratch, reg);
++  rr(c33::RR_GprToS, reg, DataScratch);
 +}
 +
 +void MacroAssembler::absDouble(FloatRegister src, FloatRegister dest) {
-+  loadSlot(src, DoubleScratchA);
-+  ri(c33::RI_And, HighOfPair(DoubleScratchA), INT32_MAX);
-+  storeSlot(DoubleScratchA, dest);
++  getHighWord(src, DataScratch);
++  ri(c33::RI_And, DataScratch, INT32_MAX);
++  moveDouble(src, dest);
++  putHighWord(DataScratch, dest);
 +}
 +
 +void MacroAssembler::absFloat32(FloatRegister src, FloatRegister dest) {
-+  loadSingleSlot(src, DataScratch);
++  rr(c33::RR_SToGpr, DataScratch, src);
 +  ri(c33::RI_And, DataScratch, INT32_MAX);
-+  storeSingleSlot(DataScratch, dest);
++  rr(c33::RR_GprToS, dest, DataScratch);
 +}
 +
 +void MacroAssembler::sqrtDouble(FloatRegister src, FloatRegister dest) {
@@ -6220,13 +6232,13 @@ index 0000000..1d7ee32
 +}
 +FaultingCodeOffset MacroAssembler::storeFloat16(FloatRegister src,
 +                                                const Address& dest, Register) {
-+  loadSingleSlot(src, DataScratch);
++  rr(c33::RR_SToGpr, DataScratch, src);
 +  return store16(DataScratch, dest);
 +}
 +FaultingCodeOffset MacroAssembler::storeFloat16(FloatRegister src,
 +                                                const BaseIndex& dest,
 +                                                Register) {
-+  loadSingleSlot(src, DataScratch);
++  rr(c33::RR_SToGpr, DataScratch, src);
 +  return store16(DataScratch, dest);
 +}
 +
@@ -6271,7 +6283,7 @@ index 0000000..1d7ee32
 +#endif /* jit_c33_MacroAssembler_c33_inl_h */
 diff --git a/js/src/jit/c33/MacroAssembler-c33.cpp b/js/src/jit/c33/MacroAssembler-c33.cpp
 new file mode 100644
-index 0000000..db1c937
+index 0000000..f96b847
 --- /dev/null
 +++ b/js/src/jit/c33/MacroAssembler-c33.cpp
 @@ -0,0 +1,1778 @@
@@ -6488,6 +6500,20 @@ index 0000000..db1c937
 +  return fco;
 +}
 +
++FaultingCodeOffset MacroAssemblerC33::accessFloat(bool store, FloatRegister reg,
++                                                  Mem m) {
++  // A vector displacement is signed and in bytes, even on the stack.
++  int32_t limit = m.base == StackPointer ? 4096 : 2048;
++  if (int32_t(m.disp) < -limit || int32_t(m.disp) >= limit) {
++    addImm(int32_t(m.disp), m.base, AddrScratch);
++    m = Mem(AddrScratch, 0);
++  }
++  FaultingCodeOffset fco(currentOffset());
++  emit(EncodeFloatDisp(m.base.code(), int32_t(m.disp)));
++  emit(EncodeFloatMem(store, reg.isDouble(), reg.encoding(), m.base.code()));
++  return fco;
++}
++
 +FaultingCodeOffsetPair MacroAssemblerC33::loadPair(Mem m, Register lo,
 +                                                   Register hi) {
 +  MOZ_ASSERT(lo != hi);
@@ -6538,15 +6564,13 @@ index 0000000..db1c937
 +template <typename T>
 +static void LoadInt32OrDouble(MacroAssemblerC33& masm, const T& src,
 +                              FloatRegister dest) {
-+  Register lo = DoubleScratchA;
++  Register lo = PairScratchA;
 +  Register hi = DataScratch;
 +  masm.loadPair(masm.mem(src), lo, hi);
-+  Label isDouble;
++  masm.wordsToDouble(lo, hi, dest);
 +  masm.cmp32(hi, ImmTag(JSVAL_TAG_INT32));
-+  masm.j(Assembler::NotEqual, &isDouble);
-+  masm.rr(RR_IntToD, lo, lo);
-+  masm.bind(&isDouble);
-+  masm.storeSlot(lo, dest);
++  masm.skip(B_Ne, 1);
++  masm.convertInt32ToDouble(lo, dest);
 +}
 +
 +void MacroAssemblerC33::loadInt32OrDouble(const Address& src,
@@ -6577,62 +6601,30 @@ index 0000000..db1c937
 +
 +void MacroAssemblerC33::loadConstantDouble(double value, FloatRegister dest) {
 +  uint64_t bits = mozilla::BitwiseCast<uint64_t>(value);
-+  moveImm(int32_t(bits), DoubleScratchA);
-+  moveImm(int32_t(bits >> 32), HighOfPair(DoubleScratchA));
-+  storeSlot(DoubleScratchA, dest);
++  moveImm(int32_t(bits), DataScratch);
++  rr(RR_GprToS, dest, DataScratch);
++  if (bits >> 32) {
++    moveImm(int32_t(bits >> 32), DataScratch);
++    putHighWord(DataScratch, dest);
++  }
 +}
 +
 +void MacroAssemblerC33::loadConstantFloat32(float value, FloatRegister dest) {
 +  moveImm(mozilla::BitwiseCast<int32_t>(value), DataScratch);
-+  storeSingleSlot(DataScratch, dest);
-+}
-+
-+void MacroAssemblerC33::doubleOp(OpRR op, FloatRegister lhs, FloatRegister rhs,
-+                                 FloatRegister dest) {
-+  // Keep the thread pointer across both loads and the store. All operands
-+  // are in scratch registers, even when the output aliases an input slot.
-+  loadSpecial(AddrScratch, SR_TP);
-+  auto load = [&](FloatRegister src, Register lo) {
-+    rrImm(RR_LoadW, lo, AddrScratch, SlotOffset(src));
-+    rrImm(RR_LoadW, HighOfPair(lo), AddrScratch, SlotOffset(src) + 4);
-+  };
-+  load(lhs, DoubleScratchA);
-+  if (lhs != rhs) {
-+    load(rhs, DoubleScratchB);
-+  }
-+  rr(op, DoubleScratchA, lhs == rhs ? DoubleScratchA : DoubleScratchB);
-+  rrImm(RR_StoreW, DoubleScratchA, AddrScratch, SlotOffset(dest));
-+  rrImm(RR_StoreW, HighOfPair(DoubleScratchA), AddrScratch, SlotOffset(dest) + 4);
-+}
-+
-+void MacroAssemblerC33::floatOp(OpRR op, FloatRegister lhs, FloatRegister rhs,
-+                                FloatRegister dest) {
-+  loadSpecial(AddrScratch, SR_TP);
-+  rrImm(RR_LoadW, DataScratch, AddrScratch, SlotOffset(lhs));
-+  if (lhs != rhs) {
-+    rrImm(RR_LoadW, DoubleScratchA, AddrScratch, SlotOffset(rhs));
-+  }
-+  rr(op, DataScratch, lhs == rhs ? DataScratch : DoubleScratchA);
-+  rrImm(RR_StoreW, DataScratch, AddrScratch, SlotOffset(dest));
++  rr(RR_GprToS, dest, DataScratch);
 +}
 +
 +void MacroAssemblerC33::compareDouble(FloatRegister lhs, FloatRegister rhs) {
-+  loadSlot(lhs, DoubleScratchA);
-+  loadSlot(rhs, DoubleScratchB);
-+  rr(RR_CmpD, DoubleScratchA, DoubleScratchB);
++  rr(RR_CmpD, lhs, rhs);
 +}
 +
 +void MacroAssemblerC33::compareFloat(FloatRegister lhs, FloatRegister rhs) {
-+  loadSingleSlot(lhs, DoubleScratchA);
-+  loadSingleSlot(rhs, DataScratch);
-+  rr(RR_CmpS, DoubleScratchA, DataScratch);
++  rr(RR_CmpS, lhs, rhs);
 +}
 +
 +void MacroAssemblerC33::compareWithZero(FloatRegister src) {
-+  loadAsDouble(src, DoubleScratchA);
-+  moveImm(0, DoubleScratchB);
-+  moveImm(0, HighOfPair(DoubleScratchB));
-+  rr(RR_CmpD, DoubleScratchA, DoubleScratchB);
++  loadConstantDouble(0.0, FPTemp0);
++  rr(src.isSingle() ? RR_CmpS : RR_CmpD, src, FPTemp0);
 +}
 +
 +void MacroAssemblerC33::emitSetDouble(DoubleCondition cond, Register dest) {
@@ -6700,45 +6692,46 @@ index 0000000..db1c937
 +
 +void MacroAssemblerC33::minMaxDouble(FloatRegister srcDest, FloatRegister other,
 +                                     bool isMax) {
-+  Label done, equal, unordered, store;
++  Label done, equal, unordered;
 +  compareDouble(srcDest, other);
 +  branchDoubleFlags(DoubleUnordered, &unordered);
 +  branchTo(B_Eq, &equal);
 +  branchDoubleFlags(isMax ? DoubleGreaterThan : DoubleLessThan, &done);
-+  storeSlot(DoubleScratchB, srcDest);
++  moveDouble(other, srcDest);
 +  jump(&done);
 +
-+  // The operands are the same or zeros with different signs.
++  // For equal numbers only the signs of two zeros can differ.
 +  bind(&equal);
-+  rr(isMax ? RR_And : RR_Or, HighOfPair(DoubleScratchA),
-+     HighOfPair(DoubleScratchB));
-+  jump(&store);
++  getHighWord(srcDest, DataScratch);
++  getHighWord(other, AddrScratch);
++  rr(isMax ? RR_And : RR_Or, DataScratch, AddrScratch);
++  putHighWord(DataScratch, srcDest);
++  jump(&done);
 +
 +  bind(&unordered);
-+  rr(RR_AddD, DoubleScratchA, DoubleScratchB);
-+  bind(&store);
-+  storeSlot(DoubleScratchA, srcDest);
++  rr(RR_AddD, srcDest, other);
 +  bind(&done);
 +}
 +
 +void MacroAssemblerC33::minMaxFloat32(FloatRegister srcDest,
 +                                      FloatRegister other, bool isMax) {
-+  Label done, equal, unordered, store;
++  Label done, equal, unordered;
 +  compareFloat(srcDest, other);
 +  branchDoubleFlags(DoubleUnordered, &unordered);
 +  branchTo(B_Eq, &equal);
 +  branchDoubleFlags(isMax ? DoubleGreaterThan : DoubleLessThan, &done);
-+  storeSingleSlot(DataScratch, srcDest);
++  moveFloat32(other, srcDest);
 +  jump(&done);
 +
 +  bind(&equal);
-+  rr(isMax ? RR_And : RR_Or, DoubleScratchA, DataScratch);
-+  jump(&store);
++  rr(RR_SToGpr, DataScratch, srcDest);
++  rr(RR_SToGpr, AddrScratch, other);
++  rr(isMax ? RR_And : RR_Or, DataScratch, AddrScratch);
++  rr(RR_GprToS, srcDest, DataScratch);
++  jump(&done);
 +
 +  bind(&unordered);
-+  rr(RR_AddS, DoubleScratchA, DataScratch);
-+  bind(&store);
-+  storeSingleSlot(DoubleScratchA, srcDest);
++  rr(RR_AddS, srcDest, other);
 +  bind(&done);
 +}
 +
@@ -6748,28 +6741,33 @@ index 0000000..db1c937
 +  for (Register reg : {r4, r5, r6, r7, r8, r9, r15}) {
 +    push(reg);
 +  }
++  // The allocator sees a single instruction here. Preserve the other live
++  // FP registers around the native call, including the scratch scope.
++  auto spill = [&](bool store) {
++    for (unsigned i = 0; i < FloatRegisters::TotalPhys; ++i) {
++      FloatRegister reg(i);
++      if (!reg.aliases(dest) && reg != FPTemp0 && reg != FPTemp1) {
++        accessFloat(store, reg, Mem(StackPointer, i * sizeof(double)));
++      }
++    }
++  };
++  emit(EncodeSubSp(2 * FloatRegisters::TotalPhys));
++  spill(true);
 +  loadSpecial(DataScratch, SR_SP);
 +  move(DataScratch, AddrScratch);
 +  ri(RI_And, AddrScratch, -int32_t(ABIStackAlignment));
 +  storeSpecial(SR_SP, AddrScratch);
 +  emit(EncodeSubSp(3));
 +  push(DataScratch);
-+  loadSlot(src, IntArgReg0);
++  doubleToWords(src, IntArgReg0, IntArgReg1);
 +  branchFar(B_Call, reinterpret_cast<void*>(fun), RelocationKind::HARDCODED);
-+  storeSlot(ReturnReg, dest);
++  wordsToDouble(ReturnReg64.low, ReturnReg64.high, dest);
 +  loadW(Mem(StackPointer, 0), DataScratch);
 +  storeSpecial(SR_SP, DataScratch);
++  spill(false);
++  emit(EncodeAddSp(2 * FloatRegisters::TotalPhys));
 +  for (Register reg : {r15, r9, r8, r7, r6, r5, r4}) {
 +    pop(reg);
-+  }
-+}
-+
-+void MacroAssemblerC33::loadAsDouble(FloatRegister src, Register lo) {
-+  if (src.isSingle()) {
-+    loadSingleSlot(src, lo);
-+    rr(RR_SToD, lo, lo);
-+  } else {
-+    loadSlot(src, lo);
 +  }
 +}
 +
@@ -6787,9 +6785,9 @@ index 0000000..db1c937
 +  cmp32(value, Imm32(0));
 +  branchTo(B_Ne, &done);
 +  if (src.isSingle()) {
-+    loadSingleSlot(src, AddrScratch);
++    rr(RR_SToGpr, AddrScratch, src);
 +  } else {
-+    loadSlotHigh(src, AddrScratch);
++    getHighWord(src, AddrScratch);
 +  }
 +  cmp32(AddrScratch, Imm32(0));
 +  branchTo(B_Lt, label);
@@ -6798,8 +6796,7 @@ index 0000000..db1c937
 +
 +void MacroAssemblerC33::truncateToInt32(FloatRegister src, Register dest,
 +                                        Label* fail) {
-+  loadAsDouble(src, DoubleScratchA);
-+  rr(RR_DToInt, dest, DoubleScratchA);
++  rr(src.isSingle() ? RR_SToInt : RR_DToInt, dest, src);
 +  branchIfSaturated(dest, fail);
 +}
 +
@@ -6807,8 +6804,8 @@ index 0000000..db1c937
 +                                     Register dest, Label* fail) {
 +  truncateToInt32(src, dest, fail);
 +  if (mode != IntRounding::Trunc) {
-+    rr(RR_IntToD, DoubleScratchB, dest);
-+    rr(RR_CmpD, DoubleScratchA, DoubleScratchB);
++    rr(src.isSingle() ? RR_IntToS : RR_IntToD, FPTemp1, dest);
++    rr(src.isSingle() ? RR_CmpS : RR_CmpD, src, FPTemp1);
 +    if (mode == IntRounding::Ceil) {
 +      skip(B_Ule, 1);
 +      riUnsigned(RI_Add, dest, 1);
@@ -6819,11 +6816,15 @@ index 0000000..db1c937
 +  }
 +  if (mode == IntRounding::Round) {
 +    // Add one if the fraction is at least 0.5.
-+    rr(RR_IntToD, DoubleScratchB, dest);
-+    rr(RR_SubD, DoubleScratchA, DoubleScratchB);
-+    moveImm(0, DoubleScratchB);
-+    moveImm(0x3fe00000, HighOfPair(DoubleScratchB));
-+    rr(RR_CmpD, DoubleScratchA, DoubleScratchB);
++    if (src.isSingle()) {
++      convertFloat32ToDouble(src, FPTemp0);
++    } else {
++      moveDouble(src, FPTemp0);
++    }
++    convertInt32ToDouble(dest, FPTemp1);
++    rr(RR_SubD, FPTemp0, FPTemp1);
++    loadConstantDouble(0.5, FPTemp1);
++    compareDouble(FPTemp0, FPTemp1);
 +    skip(B_Ult, 1);
 +    riUnsigned(RI_Add, dest, 1);
 +  }
@@ -6833,10 +6834,15 @@ index 0000000..db1c937
 +void MacroAssemblerC33::convertDoubleToInt32(FloatRegister src, Register dest,
 +                                             Label* fail,
 +                                             bool negativeZeroCheck) {
-+  loadAsDouble(src, DoubleScratchA);
-+  rr(RR_DToInt, dest, DoubleScratchA);
-+  rr(RR_IntToD, DoubleScratchB, dest);
-+  rr(RR_CmpD, DoubleScratchA, DoubleScratchB);
++  FloatRegister value = src;
++  if (src.isSingle()) {
++    // Compare in binary64 so INT32_MAX stays distinct from 2^31.
++    convertFloat32ToDouble(src, FPTemp0);
++    value = FPTemp0;
++  }
++  rr(RR_DToInt, dest, value);
++  convertInt32ToDouble(dest, FPTemp1);
++  compareDouble(value, FPTemp1);
 +  branchTo(B_Ne, fail);
 +  if (negativeZeroCheck) {
 +    branchIfNegativeZero(src, dest, fail);
@@ -6997,21 +7003,18 @@ index 0000000..db1c937
 +void MacroAssembler::clampDoubleToUint8(FloatRegister input, Register output) {
 +  // Rounds to nearest, ties to even. The conversion saturates.
 +  Label done, zero, max;
-+  loadSlot(input, DoubleScratchA);
-+  moveImm(0, DoubleScratchB);
-+  moveImm(0, HighOfPair(DoubleScratchB));
-+  rr(RR_CmpD, DoubleScratchA, DoubleScratchB);
++  compareWithZero(input);
 +  branchDoubleFlags(DoubleLessThanOrEqualOrUnordered, &zero);
-+  moveImm(0x406fe000, HighOfPair(DoubleScratchB));  // 255.0
-+  rr(RR_CmpD, DoubleScratchA, DoubleScratchB);
++  loadConstantDouble(255.0, FPTemp1);
++  compareDouble(input, FPTemp1);
 +  branchDoubleFlags(DoubleGreaterThanOrEqual, &max);
 +
-+  rr(RR_DToInt, output, DoubleScratchA);
-+  rr(RR_IntToD, DoubleScratchB, output);
-+  rr(RR_SubD, DoubleScratchA, DoubleScratchB);
-+  moveImm(0, DoubleScratchB);
-+  moveImm(0x3fe00000, HighOfPair(DoubleScratchB));  // 0.5
-+  rr(RR_CmpD, DoubleScratchA, DoubleScratchB);
++  rr(RR_DToInt, output, input);
++  convertInt32ToDouble(output, FPTemp1);
++  moveDouble(input, FPTemp0);
++  rr(RR_SubD, FPTemp0, FPTemp1);
++  loadConstantDouble(0.5, FPTemp1);
++  compareDouble(FPTemp0, FPTemp1);
 +  branchTo(B_Lt, &done);
 +  Label tie;
 +  branchTo(B_Eq, &tie);
@@ -7083,9 +7086,9 @@ index 0000000..db1c937
 +  // Move a floating-point result from the general registers.
 +  if (abiArgs_.abi() == ABIKind::System) {
 +    if (result == ABIType::Float64) {
-+      storeSlot(ReturnReg, ReturnDoubleReg);
++      wordsToDouble(ReturnReg64.low, ReturnReg64.high, ReturnDoubleReg);
 +    } else if (result == ABIType::Float32) {
-+      storeSingleSlot(ReturnReg, ReturnFloat32Reg);
++      rr(RR_GprToS, ReturnFloat32Reg, ReturnReg);
 +    }
 +  }
 +
@@ -7192,7 +7195,7 @@ index 0000000..db1c937
 +
 +  // Signed division needs the original signs after dividing the magnitudes.
 +  Register q = DataScratch;
-+  Register r = DoubleScratchA;
++  Register r = PairScratchA;
 +  auto abs = [&](Register src, Register dest) {
 +    masm.move(src, dest);
 +    masm.ri(RI_Cmp, dest, 0);
@@ -7275,8 +7278,15 @@ index 0000000..db1c937
 +    Push(*iter);
 +  }
 +  FloatRegisterSet fpuSet(set.fpus().reduceSetForPush());
-+  for (FloatRegisterBackwardIterator iter(fpuSet); iter.more(); ++iter) {
-+    Push(*iter);
++  uint32_t bytes = set.fpus().getPushSizeInBytes();
++  if (bytes) {
++    reserveStack(bytes);
++    uint32_t offset = 0;
++    for (FloatRegisterForwardIterator iter(fpuSet); iter.more(); ++iter) {
++      storeDouble((*iter).asDouble(), Address(StackPointer, offset));
++      offset += sizeof(double);
++    }
++    MOZ_ASSERT(offset == bytes);
 +  }
 +
 +  MOZ_ASSERT(framePushed() - framePushedInitial ==
@@ -7303,12 +7313,16 @@ index 0000000..db1c937
 +  mozilla::DebugOnly<size_t> framePushedInitial = framePushed();
 +
 +  FloatRegisterSet fpuSet(set.fpus().reduceSetForPush());
++  uint32_t offset = 0;
 +  for (FloatRegisterForwardIterator iter(fpuSet); iter.more(); ++iter) {
-+    if (ignore.has(*iter)) {
-+      freeStack(sizeof(double));
-+    } else {
-+      Pop(*iter);
++    FloatRegister reg = *iter;
++    if (!ignore.has(reg.asSingle()) && !ignore.has(reg.asDouble())) {
++      loadDouble(Address(StackPointer, offset), reg.asDouble());
 +    }
++    offset += sizeof(double);
++  }
++  if (offset) {
++    freeStack(offset);
 +  }
 +  for (GeneralRegisterForwardIterator iter(set.gprs()); iter.more(); ++iter) {
 +    if (ignore.has(*iter)) {
@@ -7517,13 +7531,11 @@ index 0000000..db1c937
 +// high * 2^32 + low, where only the addition is inexact.
 +static void EmitInt64ToDouble(MacroAssembler& masm, Register64 src,
 +                              FloatRegister dest, bool isUnsigned) {
-+  masm.moveImm(0, DoubleScratchB);
-+  masm.moveImm(0x41f00000, r11);  // 2^32
-+  masm.rr(isUnsigned ? RR_UintToD : RR_IntToD, DoubleScratchA, src.high);
-+  masm.rr(RR_MulD, DoubleScratchA, DoubleScratchB);
-+  masm.rr(RR_UintToD, DoubleScratchB, src.low);
-+  masm.rr(RR_AddD, DoubleScratchA, DoubleScratchB);
-+  masm.storeSlot(DoubleScratchA, dest);
++  masm.rr(isUnsigned ? RR_UintToD : RR_IntToD, dest, src.high);
++  masm.rr(RR_UintToD, FPTemp0, src.low);
++  masm.loadConstantDouble(4294967296.0, FPTemp1);
++  masm.rr(RR_MulD, dest, FPTemp1);
++  masm.rr(RR_AddD, dest, FPTemp0);
 +}
 +
 +void MacroAssembler::convertInt64ToDouble(Register64 src, FloatRegister dest) {
@@ -7565,23 +7577,23 @@ index 0000000..db1c937
 +
 +void MacroAssembler::copySignDouble(FloatRegister lhs, FloatRegister rhs,
 +                                    FloatRegister output) {
-+  Register high = HighOfPair(DoubleScratchA);
-+  loadSlotHigh(rhs, DoubleScratchB);
-+  ri(RI_And, DoubleScratchB, INT32_MIN);
-+  loadSlot(lhs, DoubleScratchA);
-+  ri(RI_And, high, INT32_MAX);
-+  rr(RR_Or, high, DoubleScratchB);
-+  storeSlot(DoubleScratchA, output);
++  getHighWord(rhs, AddrScratch);
++  getHighWord(lhs, DataScratch);
++  ri(RI_And, AddrScratch, INT32_MIN);
++  ri(RI_And, DataScratch, INT32_MAX);
++  rr(RR_Or, DataScratch, AddrScratch);
++  moveDouble(lhs, output);
++  putHighWord(DataScratch, output);
 +}
 +
 +void MacroAssembler::copySignFloat32(FloatRegister lhs, FloatRegister rhs,
 +                                     FloatRegister output) {
-+  loadSingleSlot(rhs, DoubleScratchB);
-+  ri(RI_And, DoubleScratchB, INT32_MIN);
-+  loadSingleSlot(lhs, DataScratch);
++  rr(RR_SToGpr, AddrScratch, rhs);
++  rr(RR_SToGpr, DataScratch, lhs);
++  ri(RI_And, AddrScratch, INT32_MIN);
 +  ri(RI_And, DataScratch, INT32_MAX);
-+  rr(RR_Or, DataScratch, DoubleScratchB);
-+  storeSingleSlot(DataScratch, output);
++  rr(RR_Or, DataScratch, AddrScratch);
++  rr(RR_GprToS, output, DataScratch);
 +}
 +
 +// ========================================================================
@@ -7613,9 +7625,9 @@ index 0000000..db1c937
 +                                     Register output, F&& body) {
 +  Register addr = AddrScratch;
 +  Register value = DataScratch;
-+  Register word = DoubleScratchA;
-+  Register shiftCount = DoubleScratchB;
-+  Register mask = HighOfPair(DoubleScratchB);
++  Register word = PairScratchA;
++  Register shiftCount = PairScratchB;
++  Register mask = HighOfPair(PairScratchB);
 +  bool isWord = Scalar::byteSize(type) == 4;
 +
 +  asMasm().memoryBarrierBefore(sync);
@@ -7663,8 +7675,8 @@ index 0000000..db1c937
 +template <typename F>
 +void MacroAssemblerC33::atomicUpdate64(Synchronization sync, Register64 output,
 +                                       F&& body) {
-+  Register low = DoubleScratchA;
-+  Register high = HighOfPair(DoubleScratchA);
++  Register low = PairScratchA;
++  Register high = HighOfPair(PairScratchA);
 +
 +  asMasm().memoryBarrierBefore(sync);
 +  Label again, done;
@@ -7699,7 +7711,7 @@ index 0000000..db1c937
 +
 +static void EmitAtomicOp64(MacroAssembler& masm, AtomicOp op,
 +                           Register64 value) {
-+  masm.rr(OpOf(op), DoubleScratchA, value.low);
++  masm.rr(OpOf(op), PairScratchA, value.low);
 +  OpRR high = op == AtomicOp::Add   ? RR_Adc
 +              : op == AtomicOp::Sub ? RR_Sbc
 +                                    : OpOf(op);
@@ -7818,7 +7830,7 @@ index 0000000..db1c937
 +                                    Register64 output) {                      \
 +    atomicAddress(mem);                                                       \
 +    memoryBarrierBefore(sync);                                                \
-+    rr(RR_LoadLinkedD, DoubleScratchA, AddrScratch);                          \
++    rr(RR_LoadLinkedD, PairScratchA, AddrScratch);                          \
 +    move(r12, output.low);                                                    \
 +    move(r13, output.high);                                                   \
 +    memoryBarrierAfter(sync);                                                 \
@@ -8055,10 +8067,10 @@ index 0000000..db1c937
 +
 diff --git a/js/src/jit/c33/MacroAssembler-c33.h b/js/src/jit/c33/MacroAssembler-c33.h
 new file mode 100644
-index 0000000..0eccb6b
+index 0000000..4ec4c28
 --- /dev/null
 +++ b/js/src/jit/c33/MacroAssembler-c33.h
-@@ -0,0 +1,960 @@
+@@ -0,0 +1,921 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -8102,9 +8114,8 @@ index 0000000..0eccb6b
 +  explicit ScratchTagScopeRelease(ScratchTagScope*) {}
 +};
 +
-+// Any function here can clobber AddrScratch (%r14). A function with an
-+// immediate or a second operand from memory can clobber DataScratch (%r13),
-+// and one with float registers all of %r10-%r14.
++// Address calculations use r14. Immediates and data transfers may use r13.
++// Scalar operations can use the two private SIMD temporaries.
 +class MacroAssemblerC33 : public Assembler {
 +  // Perform a downcast. Should be removed by Bug 996602.
 +  MacroAssembler& asMasm();
@@ -8182,48 +8193,35 @@ index 0000000..0eccb6b
 +  FaultingCodeOffsetPair storePair(Register lo, Register hi, Mem m);
 +
 +  // ===============================================================
-+  // The slots of the float registers.
++  // Single and double views of the SIMD registers.
 +
 +  static Register HighOfPair(Register lo) {
 +    return Register::FromCode(lo.code() + 1);
 +  }
-+  static uint32_t SlotOffset(FloatRegister reg) {
-+    return JitFloatRegisters::OffsetFromThreadPointer() +
-+           reg.encoding() * sizeof(double);
++  void getHighWord(FloatRegister src, Register dest) {
++    emit(c33::GetHighPrefix);
++    emit(c33::EncodeGetHigh(gpr(dest), src.encoding()));
 +  }
-+  // Between a slot and lo:lo+1.
-+  void loadSlot(FloatRegister src, Register lo) {
-+    Register hi = HighOfPair(lo);
-+    loadSpecial(lo, c33::SR_TP);
-+    rrImm(c33::RR_LoadW, hi, lo, SlotOffset(src) + 4);
-+    rrImm(c33::RR_LoadW, lo, lo, SlotOffset(src));
++  void putHighWord(Register src, FloatRegister dest) {
++    emit(c33::InsertHighPrefix);
++    emit(c33::EncodeInsertHigh(dest.encoding(), gpr(src)));
 +  }
-+  void storeSlot(Register lo, Register hi, FloatRegister dest) {
-+    loadSpecial(AddrScratch, c33::SR_TP);
-+    rrImm(c33::RR_StoreW, lo, AddrScratch, SlotOffset(dest));
-+    rrImm(c33::RR_StoreW, hi, AddrScratch, SlotOffset(dest) + 4);
++  void doubleToWords(FloatRegister src, Register lo, Register hi) {
++    rr(c33::RR_SToGpr, lo, src);
++    getHighWord(src, hi);
 +  }
-+  void storeSlot(Register lo, FloatRegister dest) {
-+    storeSlot(lo, HighOfPair(lo), dest);
++  void wordsToDouble(Register lo, Register hi, FloatRegister dest) {
++    // A scalar write clears the upper lanes. Set the high word last.
++    rr(c33::RR_GprToS, dest, lo);
++    putHighWord(hi, dest);
 +  }
-+  void loadSlotHigh(FloatRegister src, Register dest) {
-+    loadSpecial(dest, c33::SR_TP);
-+    rrImm(c33::RR_LoadW, dest, dest, SlotOffset(src) + 4);
++  Mem floatMem(const Address& addr) { return Mem(addr.base, addr.offset); }
++  template <typename T>
++  Mem floatMem(const T& addr) {
++    return mem(addr);
 +  }
-+  void loadSingleSlot(FloatRegister src, Register dest) {
-+    loadSpecial(dest, c33::SR_TP);
-+    rrImm(c33::RR_LoadW, dest, dest, SlotOffset(src));
-+  }
-+  void storeSingleSlot(Register src, FloatRegister dest) {
-+    loadSpecial(AddrScratch, c33::SR_TP);
-+    rrImm(c33::RR_StoreW, src, AddrScratch, SlotOffset(dest));
-+  }
++  FaultingCodeOffset accessFloat(bool store, FloatRegister reg, Mem m);
 +
-+  // dest = lhs op rhs
-+  void doubleOp(c33::OpRR op, FloatRegister lhs, FloatRegister rhs,
-+                FloatRegister dest);
-+  void floatOp(c33::OpRR op, FloatRegister lhs, FloatRegister rhs,
-+               FloatRegister dest);
 +  void compareWithZero(FloatRegister src);
 +  // dest = cond ? 1 : 0, after a comparison of doubles or singles.
 +  void emitSetDouble(DoubleCondition cond, Register dest);
@@ -8234,8 +8232,7 @@ index 0000000..0eccb6b
 +  void branchArith(Condition cond, Register dest, Label* label);
 +  void minMaxDouble(FloatRegister srcDest, FloatRegister other, bool isMax);
 +  void minMaxFloat32(FloatRegister srcDest, FloatRegister other, bool isMax);
-+  // Calls a C function that doesn't use the slots. The general registers are
-+  // kept.
++  // A math helper called inside an instruction must preserve live registers.
 +  void callDoubleFunction(double (*fun)(double), FloatRegister src,
 +                          FloatRegister dest);
 +
@@ -8244,8 +8241,6 @@ index 0000000..0eccb6b
 +                    Label* fail);
 +  // Branches if a conversion to an integer has saturated.
 +  void branchIfSaturated(Register value, Label* label);
-+  // Loads a double, or a single converted to one.
-+  void loadAsDouble(FloatRegister src, Register lo);
 +  // Branches if value is zero and the sign bit of src is set.
 +  void branchIfNegativeZero(FloatRegister src, Register value, Label* label);
 +  void truncateToInt32(FloatRegister src, Register dest, Label* fail);
@@ -8369,14 +8364,12 @@ index 0000000..0eccb6b
 +
 +  void moveDouble(FloatRegister src, FloatRegister dest) {
 +    if (src.encoding() != dest.encoding()) {
-+      loadSlot(src, DoubleScratchA);
-+      storeSlot(DoubleScratchA, dest);
++      rr(c33::RR_MovD, dest, src);
 +    }
 +  }
 +  void moveFloat32(FloatRegister src, FloatRegister dest) {
 +    if (src.encoding() != dest.encoding()) {
-+      loadSingleSlot(src, DataScratch);
-+      storeSingleSlot(DataScratch, dest);
++      rr(c33::RR_MovS, dest, src);
 +    }
 +  }
 +
@@ -8445,22 +8438,17 @@ index 0000000..0eccb6b
 +
 +  template <typename T>
 +  FaultingCodeOffset loadDouble(const T& src, FloatRegister dest) {
-+    FaultingCodeOffsetPair fco =
-+        loadPair(mem(src), DoubleScratchA, HighOfPair(DoubleScratchA));
-+    storeSlot(DoubleScratchA, dest);
-+    return fco.first;
++    return accessFloat(false, dest.asDouble(), floatMem(src));
 +  }
 +  template <typename T>
 +  FaultingCodeOffset loadFloat32(const T& src, FloatRegister dest) {
-+    FaultingCodeOffset fco = loadW(mem(src), DataScratch);
-+    storeSingleSlot(DataScratch, dest);
-+    return fco;
++    return accessFloat(false, dest.asSingle(), floatMem(src));
 +  }
 +  // The bits of a Float16 are in the low half of a single register.
 +  template <typename T>
 +  FaultingCodeOffset loadFloat16(const T& src, FloatRegister dest, Register) {
 +    FaultingCodeOffset fco = load16ZeroExtend(src, DataScratch);
-+    storeSingleSlot(DataScratch, dest);
++    rr(c33::RR_GprToS, dest, DataScratch);
 +    return fco;
 +  }
 +
@@ -8527,9 +8515,9 @@ index 0000000..0eccb6b
 +  }
 +  template <typename T>
 +  void store64(Imm64 src, const T& dest) {
-+    moveImm(src.low().value, DoubleScratchA);
++    moveImm(src.low().value, PairScratchA);
 +    moveImm(src.hi().value, DataScratch);
-+    storePair(DoubleScratchA, DataScratch, mem(dest));
++    storePair(PairScratchA, DataScratch, mem(dest));
 +  }
 +  template <typename T>
 +  void store64Unaligned(Register64 src, const T& dest) {
@@ -8542,14 +8530,11 @@ index 0000000..0eccb6b
 +
 +  template <typename T>
 +  FaultingCodeOffset storeDoubleImpl(FloatRegister src, const T& dest) {
-+    Mem m = mem(dest);
-+    loadSlot(src, DoubleScratchA);
-+    return storePair(DoubleScratchA, HighOfPair(DoubleScratchA), m).first;
++    return accessFloat(true, src.asDouble(), floatMem(dest));
 +  }
 +  template <typename T>
 +  FaultingCodeOffset storeFloat32Impl(FloatRegister src, const T& dest) {
-+    loadSingleSlot(src, DataScratch);
-+    return storeW(DataScratch, mem(dest));
++    return accessFloat(true, src.asSingle(), floatMem(dest));
 +  }
 +
 +  void computeEffectiveAddress(const Address& address, Register dest) {
@@ -8588,9 +8573,8 @@ index 0000000..0eccb6b
 +  }
 +  // A single takes the space of a double.
 +  void push(FloatRegister reg) {
-+    loadSlot(reg, DoubleScratchA);
-+    push(HighOfPair(DoubleScratchA));
-+    push(DoubleScratchA);
++    emit(c33::EncodeSubSp(2));
++    accessFloat(true, reg.asDouble(), Mem(StackPointer, 0));
 +  }
 +  void pop(Register reg) {
 +    if (reg == StackPointer) {
@@ -8601,9 +8585,8 @@ index 0000000..0eccb6b
 +    emit(c33::EncodePop(gpr(reg)));
 +  }
 +  void pop(FloatRegister reg) {
-+    pop(DoubleScratchA);
-+    pop(HighOfPair(DoubleScratchA));
-+    storeSlot(DoubleScratchA, reg);
++    accessFloat(false, reg.asDouble(), Mem(StackPointer, 0));
++    emit(c33::EncodeAddSp(2));
 +  }
 +  CodeOffset pushWithPatch(ImmWord imm) {
 +    CodeOffset offset = movWithPatch(imm, AddrScratch);
@@ -8648,28 +8631,28 @@ index 0000000..0eccb6b
 +  template <typename T>
 +  void storeValue(JSValueType type, Register reg, const T& dest) {
 +    moveImm(JSVAL_TYPE_TO_TAG(type), DataScratch);
-+    storePair(notSp(reg, DoubleScratchA), DataScratch, mem(dest));
++    storePair(notSp(reg, PairScratchA), DataScratch, mem(dest));
 +  }
 +  template <typename T>
 +  void storeValue(const Value& val, const T& dest) {
-+    movePayload(val, DoubleScratchA);
++    movePayload(val, PairScratchA);
 +    moveImm(val.toNunboxTag(), DataScratch);
-+    storePair(DoubleScratchA, DataScratch, mem(dest));
++    storePair(PairScratchA, DataScratch, mem(dest));
 +  }
 +  void storeValue(const Address& src, const Address& dest, Register temp) {
-+    loadPair(mem(src), DoubleScratchA, DataScratch);
-+    storePair(DoubleScratchA, DataScratch, mem(dest));
++    loadPair(mem(src), PairScratchA, DataScratch);
++    storePair(PairScratchA, DataScratch, mem(dest));
 +  }
 +
 +  template <typename T>
 +  void storePrivateValue(Register src, const T& dest) {
 +    moveImm(0, DataScratch);
-+    storePair(notSp(src, DoubleScratchA), DataScratch, mem(dest));
++    storePair(notSp(src, PairScratchA), DataScratch, mem(dest));
 +  }
 +  template <typename T>
 +  void storePrivateValue(ImmGCPtr src, const T& dest) {
-+    movePtr(src, DoubleScratchA);
-+    storePrivateValue(DoubleScratchA, dest);
++    movePtr(src, PairScratchA);
++    storePrivateValue(PairScratchA, dest);
 +  }
 +
 +  template <typename T>
@@ -8694,14 +8677,14 @@ index 0000000..0eccb6b
 +    push(reg);
 +  }
 +  void pushValue(const Address& addr) {
-+    loadPair(mem(addr), DoubleScratchA, DataScratch);
++    loadPair(mem(addr), PairScratchA, DataScratch);
 +    push(DataScratch);
-+    push(DoubleScratchA);
++    push(PairScratchA);
 +  }
 +  void pushValue(const BaseIndex& addr, Register scratch) {
-+    loadPair(mem(addr), DoubleScratchA, DataScratch);
++    loadPair(mem(addr), PairScratchA, DataScratch);
 +    push(DataScratch);
-+    push(DoubleScratchA);
++    push(PairScratchA);
 +  }
 +  void popValue(ValueOperand val) {
 +    pop(val.payloadReg());
@@ -8802,7 +8785,7 @@ index 0000000..0eccb6b
 +    ri(c33::RI_And, dest, int32_t(wasm::AnyRef::GCThingChunkMask));
 +  }
 +  void unboxDouble(const ValueOperand& src, FloatRegister dest) {
-+    storeSlot(src.payloadReg(), src.typeReg(), dest);
++    wordsToDouble(src.payloadReg(), src.typeReg(), dest);
 +  }
 +  template <typename T>
 +  void unboxDouble(const T& src, FloatRegister dest) {
@@ -8811,9 +8794,7 @@ index 0000000..0eccb6b
 +  void unboxValue(const ValueOperand& src, AnyRegister dest, JSValueType type);
 +
 +  void boxDouble(FloatRegister src, const ValueOperand& dest, FloatRegister) {
-+    loadSpecial(dest.typeReg(), c33::SR_TP);
-+    rrImm(c33::RR_LoadW, dest.payloadReg(), dest.typeReg(), SlotOffset(src));
-+    rrImm(c33::RR_LoadW, dest.typeReg(), dest.typeReg(), SlotOffset(src) + 4);
++    doubleToWords(src, dest.payloadReg(), dest.typeReg());
 +  }
 +  template <typename T>
 +  void boxDouble(FloatRegister src, const T& dest) {
@@ -8919,8 +8900,7 @@ index 0000000..0eccb6b
 +    rr(c33::RR_ExtUB, dest, src);
 +  }
 +  void convertInt32ToDouble(Register src, FloatRegister dest) {
-+    rr(c33::RR_IntToD, DoubleScratchA, src);
-+    storeSlot(DoubleScratchA, dest);
++    rr(c33::RR_IntToD, dest, src);
 +  }
 +  template <typename T>
 +    requires IsJitMemory<T>
@@ -8929,28 +8909,21 @@ index 0000000..0eccb6b
 +    convertInt32ToDouble(DataScratch, dest);
 +  }
 +  void convertUInt32ToDouble(Register src, FloatRegister dest) {
-+    rr(c33::RR_UintToD, DoubleScratchA, src);
-+    storeSlot(DoubleScratchA, dest);
++    rr(c33::RR_UintToD, dest, src);
 +  }
 +  void convertInt32ToFloat32(Register src, FloatRegister dest) {
-+    move(src, DataScratch);
-+    emit(c33::EncodeIntToS(gpr(DataScratch)));
-+    storeSingleSlot(DataScratch, dest);
++    rr(c33::RR_IntToS, dest, src);
 +  }
 +  void convertUInt32ToFloat32(Register src, FloatRegister dest) {
-+    // The conversion to binary64 is exact.
-+    rr(c33::RR_UintToD, DoubleScratchA, src);
-+    rr(c33::RR_DToS, DataScratch, DoubleScratchA);
-+    storeSingleSlot(DataScratch, dest);
++    // Every unsigned word is exact in binary64.
++    rr(c33::RR_UintToD, dest, src);
++    rr(c33::RR_DToS, dest, dest);
 +  }
 +  void convertDoubleToFloat32(FloatRegister src, FloatRegister dest) {
-+    loadSlot(src, DoubleScratchA);
-+    rr(c33::RR_DToS, DataScratch, DoubleScratchA);
-+    storeSingleSlot(DataScratch, dest);
++    rr(c33::RR_DToS, dest, src);
 +  }
 +  void convertFloat32ToDouble(FloatRegister src, FloatRegister dest) {
-+    loadAsDouble(src, DoubleScratchA);
-+    storeSlot(DoubleScratchA, dest);
++    rr(c33::RR_SToD, dest, src);
 +  }
 +  void convertDoubleToInt32(FloatRegister src, Register dest, Label* fail,
 +                            bool negativeZeroCheck = true);
@@ -9021,10 +8994,10 @@ index 0000000..0eccb6b
 +#endif /* jit_c33_MacroAssembler_c33_h */
 diff --git a/js/src/jit/c33/MoveEmitter-c33.cpp b/js/src/jit/c33/MoveEmitter-c33.cpp
 new file mode 100644
-index 0000000..653724b
+index 0000000..3e0415a
 --- /dev/null
 +++ b/js/src/jit/c33/MoveEmitter-c33.cpp
-@@ -0,0 +1,140 @@
+@@ -0,0 +1,166 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -9036,8 +9009,7 @@ index 0000000..653724b
 +using namespace js;
 +using namespace js::jit;
 +
-+// The value that a cycle overwrites is saved in %r11, or in the slot of the
-+// scratch float register.
++// Break cycles with a reserved register of the same type.
 +static constexpr Register CycleReg = r11;
 +static constexpr FloatRegister CycleDoubleReg = ScratchDoubleReg_;
 +static constexpr FloatRegister CycleFloat32Reg = ScratchFloat32Reg_;
@@ -9052,7 +9024,24 @@ index 0000000..653724b
 +
 +void MoveEmitterC33::emitWordMove(const MoveOperand& from,
 +                                  const MoveOperand& to) {
-+  // The register that receives the value.
++  if (from.isFloatReg()) {
++    if (to.isFloatReg()) {
++      masm.moveFloat32(from.floatReg(), to.floatReg());
++    } else if (to.isMemory()) {
++      masm.storeFloat32(from.floatReg(), toAddress(to));
++    } else {
++      masm.moveFloat32ToGPR(from.floatReg(), to.reg());
++    }
++    return;
++  }
++  if (to.isFloatReg()) {
++    if (from.isMemory()) {
++      masm.loadFloat32(toAddress(from), to.floatReg());
++    } else {
++      masm.moveGPRToFloat32(from.reg(), to.floatReg());
++    }
++    return;
++  }
 +  Register reg = to.isGeneralReg() ? to.reg() : DataScratch;
 +  if (from.isGeneralReg()) {
 +    if (to.isMemory()) {
@@ -9060,25 +9049,39 @@ index 0000000..653724b
 +    } else {
 +      masm.move32(from.reg(), reg);
 +    }
-+  } else if (from.isFloatReg()) {
-+    masm.loadSingleSlot(from.floatReg(), reg);
 +  } else if (from.isMemory()) {
 +    masm.load32(toAddress(from), reg);
 +  } else {
 +    masm.computeEffectiveAddress(toAddress(from), reg);
 +  }
-+
-+  if (to.isFloatReg()) {
-+    masm.storeSingleSlot(reg, to.floatReg());
-+  } else if (to.isMemory()) {
++  if (to.isMemory()) {
 +    masm.store32(reg, toAddress(to));
 +  }
 +}
 +
 +void MoveEmitterC33::emitDoubleMove(const MoveOperand& from,
 +                                    const MoveOperand& to) {
-+  Register low = DoubleScratchA;
-+  Register high = MacroAssembler::HighOfPair(DoubleScratchA);
++  if (from.isFloatReg()) {
++    if (to.isFloatReg()) {
++      masm.moveDouble(from.floatReg(), to.floatReg());
++    } else if (to.isMemory()) {
++      masm.storeDouble(from.floatReg(), toAddress(to));
++    } else {
++      masm.doubleToWords(from.floatReg(), to.evenReg(), to.oddReg());
++    }
++    return;
++  }
++  if (to.isFloatReg()) {
++    if (from.isMemory()) {
++      masm.loadDouble(toAddress(from), to.floatReg());
++    } else {
++      masm.wordsToDouble(from.evenReg(), from.oddReg(), to.floatReg());
++    }
++    return;
++  }
++
++  Register low = PairScratchA;
++  Register high = MacroAssembler::HighOfPair(PairScratchA);
 +  if (to.isGeneralRegPair()) {
 +    low = to.evenReg();
 +    high = to.oddReg();
@@ -9092,15 +9095,11 @@ index 0000000..653724b
 +    }
 +    low = from.evenReg();
 +    high = from.oddReg();
-+  } else if (from.isFloatReg()) {
-+    masm.loadSlot(from.floatReg(), low);
 +  } else {
 +    masm.load64(toAddress(from), Register64(high, low));
 +  }
 +
-+  if (to.isFloatReg()) {
-+    masm.storeSlot(low, high, to.floatReg());
-+  } else if (to.isMemory()) {
++  if (to.isMemory()) {
 +    masm.store64(Register64(high, low), toAddress(to));
 +  }
 +}

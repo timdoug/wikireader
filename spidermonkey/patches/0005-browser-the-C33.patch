@@ -1,7 +1,6 @@
 The parts of Firefox outside SpiderMonkey that list the CPUs: NSPR, xptcall,
 the Chromium IPC headers, abseil, libevent and the Rust crates for system
-calls. The registers of the JIT that are in memory are in mozglue, since
-libxul is loaded with dlopen(). MIDI is off without ALSA.
+calls. MIDI is off without ALSA.
 
 bindgen gets a fix for unions that contain themselves (rust-bindgen issue
 3397), and two crates make a timespec without a struct literal, which does
@@ -106,72 +105,6 @@ index bdd4e78..f627998 100644
    nsZipItem* mItem;
    uint16_t mSlot;
    bool mRegExp;
-diff --git a/mozglue/misc/C33JitRegisters.cpp b/mozglue/misc/C33JitRegisters.cpp
-new file mode 100644
-index 0000000..4885816
---- /dev/null
-+++ b/mozglue/misc/C33JitRegisters.cpp
-@@ -0,0 +1,9 @@
-+/* This Source Code Form is subject to the terms of the Mozilla Public
-+ * License, v. 2.0. If a copy of the MPL was not distributed with this file,
-+ * You can obtain one at http://mozilla.org/MPL/2.0/. */
-+
-+#include "mozilla/C33JitRegisters.h"
-+
-+MFBT_DATA __thread uint64_t
-+    mozilla::gC33JitFloatRegisters[mozilla::kC33JitFloatRegisters]
-+    __attribute__((aligned(8)));
-diff --git a/mozglue/misc/C33JitRegisters.h b/mozglue/misc/C33JitRegisters.h
-new file mode 100644
-index 0000000..6e2adea
---- /dev/null
-+++ b/mozglue/misc/C33JitRegisters.h
-@@ -0,0 +1,26 @@
-+/* This Source Code Form is subject to the terms of the Mozilla Public
-+ * License, v. 2.0. If a copy of the MPL was not distributed with this file,
-+ * You can obtain one at http://mozilla.org/MPL/2.0/. */
-+
-+#ifndef mozilla_C33JitRegisters_h
-+#define mozilla_C33JitRegisters_h
-+
-+#include <stddef.h>
-+#include <stdint.h>
-+
-+#include "mozilla/Types.h"
-+
-+namespace mozilla {
-+
-+constexpr size_t kC33JitFloatRegisters = 8;
-+
-+// The slots of the float registers of SpiderMonkey. Generated code reads them
-+// at a constant offset from %tp. Only the modules that are loaded at the start
-+// of a program have such an offset, and libxul is loaded later, so the
-+// definition is in mozglue, which is part of every program.
-+extern MFBT_DATA __thread uint64_t gC33JitFloatRegisters[kC33JitFloatRegisters]
-+    __attribute__((tls_model("initial-exec")));
-+
-+}  // namespace mozilla
-+
-+#endif  // mozilla_C33JitRegisters_h
-diff --git a/mozglue/misc/moz.build b/mozglue/misc/moz.build
-index ff861a6..bca9beb 100644
---- a/mozglue/misc/moz.build
-+++ b/mozglue/misc/moz.build
-@@ -59,6 +59,14 @@ if CONFIG["TARGET_CPU"].startswith("x86"):
-     ]
-     SOURCES["SIMD_avx2.cpp"].flags += ["-mavx2"]
- 
-+if CONFIG["TARGET_CPU"] == "c33":
-+    EXPORTS.mozilla += [
-+        "C33JitRegisters.h",
-+    ]
-+    SOURCES += [
-+        "C33JitRegisters.cpp",
-+    ]
-+
- if not CONFIG["JS_STANDALONE"]:
-     EXPORTS.mozilla += [
-         "ProcessType.h",
 diff --git a/nsprpub/pr/include/md/_linux.cfg b/nsprpub/pr/include/md/_linux.cfg
 index f92f1b4..07cbd08 100644
 --- a/nsprpub/pr/include/md/_linux.cfg

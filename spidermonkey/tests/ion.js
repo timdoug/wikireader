@@ -99,6 +99,16 @@ for (const e of ["-a", "~a", "!a", "a | 0", "a >>> 0", "a ? 1 : 2", "a + ''",
 run("2 ** a", "a", "a &= 63; return 2 ** a", [ints]);
 run("a ** b", "a, b", "a &= 15; b &= 15; return a ** b", [ints, ints]);
 run("Math.imul", "a, b", "return Math.imul(a, b)", [ints, ints]);
+// Keep both register widths live across calls and force double spills.
+run("FP calls and spills", "x", `
+  let a = x + 0.1, b = x - 0.2, c = x * 0.3, d = x / 0.4,
+      e = x + 0.5, f = x - 0.6, g = x * 0.7, h = x / 0.8,
+      i = x + 0.9, j = x - 1.1, k = x * 1.2, l = x / 1.3,
+      m = Math.fround(x + 1.4), n = Math.fround(x - 1.5);
+  let y = Math.sqrt(a * a + b * b), z = Math.sin(c);
+  return y + z + a - b + c - d + e - f + g - h + i - j + k - l +
+         Math.fround(m * n)`, [doubles]);
+
 run("Math.atan2", "a, b", "return Math.atan2(a, b)", [doubles, doubles]);
 run("Math.hypot", "a, b", "return Math.hypot(a, b)", [doubles, doubles]);
 for (const f of ["min", "max"]) {

@@ -8,8 +8,7 @@ cd "$here/work/src"
 git add -N third_party/rust/libc/src/unix/linux_like/linux/musl/b32/c33.rs
 git add -N -f xpcom/reflect/xptcall/md/unix/xptcinvoke_c33.cpp \
 	xpcom/reflect/xptcall/md/unix/xptcstubs_c33.cpp \
-	third_party/rust/authenticator/src/transport/linux/ioctl_c33.rs \
-	mozglue/misc/C33JitRegisters.h mozglue/misc/C33JitRegisters.cpp
+	third_party/rust/authenticator/src/transport/linux/ioctl_c33.rs
 if [ -d js/src/jit/c33 ]; then git add -N js/src/jit/c33; fi
 
 regen() {

@@ -61,13 +61,14 @@ compares the encodings of `jit/c33/Encoding-c33.h` with `llvm-mc`.
 `r0` to `r9` are allocatable, except for `r3`, the frame pointer. `r10` to
 `r14` are scratch registers of the macro assembler. `r15` is volatile, and
 the trampoline that enters JIT code saves it, because C++ code uses it for
-the data pointer of a module. `d0` to `d7` are
-thread-local slots of eight bytes at a constant offset from `%tp`, because
-the core operates on doubles in pairs of general registers.
-For floating-point addition, subtraction, multiplication and division,
-the assembler reads `%tp` once. It loads each distinct input slot once,
-computes in scratch registers and stores the result. Either operand of
-a single-precision operation can use any general register.
+the data pointer of a module.
+
+The JIT allocates the low lanes of SIMD registers 0 through 12 for
+single and double precision. The two views alias. The macro assembler
+reserves registers 13 and 14 for intermediate values and 15 for scratch
+scopes. Arithmetic writes its first operand, so Ion reuses that input for
+the output. The C ABI treats every SIMD register as volatile and passes
+floating-point values through the integer registers or the stack.
 
 A value that is patched at run time is in an instruction with two `ext`
 prefixes. A disabled call or jump has the opcode of `cmp`, so one byte is
