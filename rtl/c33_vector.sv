@@ -422,17 +422,12 @@ module c33_vector (
     // ------------------------------------------------------------------
     // Clocks 1 and 2: products
     // ------------------------------------------------------------------
-    // The nearest integer to p / 255: with p = 256h + l it is
-    // h + floor((h + l + 127) / 255). vmula.b multiplies by b + 1.
     wire [127:0] product;
     for (genvar i = 0; i < 16; i = i + 1) begin : multiply_b
-        (* use_dsp = "yes" *) reg [16:0] full;
-        wire [8:0] factor = {1'b0, vb[8*i +: 8]} + {8'b0, c_1.product_plus};
-        always @(posedge clk)
-            full <= va[8*i +: 8] * factor;
-        wire [8:0] parts = {1'b0, full[7:0]} + {1'b0, full[15:8]};
-        wire [1:0] correction = c_2.product_plus ? 2'd0 : parts >= 383 ? 2'd2 : parts >= 128 ? 2'd1 : 2'd0;
-        assign product[8*i +: 8] = full[15:8] + {6'b0, correction};
+        c33_byte_product multiply (
+            .clk(clk), .enable(1'b1), .plus(c_1.product_plus),
+            .a(va[8*i +: 8]), .b(vb[8*i +: 8]), .result(product[8*i +: 8])
+        );
     end
     wire [127:0] product_h;
     for (genvar i = 0; i < 8; i = i + 1) begin : multiply_h

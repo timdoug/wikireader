@@ -233,8 +233,12 @@ With `EXTENDED=1`, `c33_core` is the core of
 pointers, the fault registers, `tlbi`, `fence`, `ll.w`, `sc.w`, `ll.d` and
 `sc.d`. It also implements the line, pixel, division, floating-point, CRC
 and vector instructions. `mul8x4` scales four bytes by
-one factor with four 8-bit products in three execute cycles. `addsat.b`
-adds four bytes in two cycles.
+one factor with four 8-bit products in three execute cycles. It uses the
+same byte multiplier as `vmuln.b` and `vmula.b`. To round the product
+divided by 255, the multiplier adds 128 to the product and
+the next stage adds the high byte back before taking the high byte of
+the sum. `vmula.b` uses the high byte of `a * (b + 1)` directly.
+`addsat.b` adds four bytes in two cycles.
 `crc32.w` folds four bytes into a gzip CRC in two execute cycles. It
 uses parallel XOR trees between the registers of the arithmetic unit.
 `clz.w` and `ctz.w` share the priority encoder of the divider. The latter
@@ -283,7 +287,8 @@ memory stalls (`MMU_STALL_SEEDS`). `scalar_test.S` exercises all 2,816
 register combinations in the unprefixed F0–FA groups and checks that the
 352 vacated words raise vector 3. `vector_test.S` checks the prefixed
 vector instructions. A separate Icarus test checks 65,536
-vectors each for `mul8x4` and `addsat.b` against integer arithmetic.
+vectors each for `mul8x4`, `addsat.b`, `vmuln.b` and `vmula.b` against
+integer arithmetic.
 The MMU tests exercise forwarding and register aliasing for
 `crc32.w`. The Linux CRC test covers every bit of a word followed
 by a stream of pseudorandom words. Another test checks

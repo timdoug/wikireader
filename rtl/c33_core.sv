@@ -3438,6 +3438,25 @@ module c33_core #(
 `endif
 endmodule
 
+// For p = a*b, round(p/255) is the high byte of t + (t >> 8),
+// where t = p + 128. Even at 255*255 the sum fits in 16 bits.
+// vmula.b uses a*(b+1) and skips both rounding steps.
+module c33_byte_product (
+    input  wire        clk, enable, plus,
+    input  wire [7:0]  a, b,
+    output wire [7:0]  result
+);
+    (* use_dsp = "yes" *) reg [15:0] product;
+    wire [8:0] factor = {1'b0, b} + {8'b0, plus};
+    reg truncate;
+    always @(posedge clk) if (enable) begin
+        product <= a * factor + (plus ? 16'd0 : 16'd128);
+        truncate <= plus;
+    end
+    wire [15:0] scaled = product + (truncate ? 16'b0 : {8'b0, product[15:8]});
+    assign result = scaled[15:8];
+endmodule
+
 // Register-only pixel operations for the extended core. Execute holds
 // the operands until writeback. A stall just repeats the calculation.
 module c33_pixel (
@@ -3445,22 +3464,12 @@ module c33_pixel (
     input  wire [31:0] dst, src,
     output reg  [31:0] result
 );
-    // Round each product to the nearest integer. If p = 256h + l then
-    // round(p / 255) = h + floor((h + l + 127) / 255).
-    function automatic [1:0] correction(input [15:0] product);
-        reg [8:0] sum;
-        begin
-            sum = {1'b0, product[7:0]} + {1'b0, product[15:8]};
-            correction = sum >= 383 ? 2'd2 : sum >= 128 ? 2'd1 : 2'd0;
-        end
-    endfunction
-
     wire [31:0] scaled, added;
     for (genvar i = 0; i < 4; i = i + 1) begin : lane
-        (* use_dsp = "yes" *) reg [15:0] product;
-        always @(posedge clk) if (active && !sat)
-            product <= dst[i*8+:8] * src[7:0];
-        assign scaled[i*8+:8] = product[15:8] + {6'b0, correction(product)};
+        c33_byte_product multiply (
+            .clk(clk), .enable(active && !sat), .plus(1'b0),
+            .a(dst[i*8+:8]), .b(src[7:0]), .result(scaled[i*8+:8])
+        );
         wire [8:0] sum = {1'b0, dst[i*8+:8]} + {1'b0, src[i*8+:8]};
         assign added[i*8+:8] = sum[8] ? 8'hff : sum[7:0];
     end
