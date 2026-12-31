@@ -211,6 +211,27 @@ network, FPGA and the ARM's guest memory window.
 
 ## Build and test
 
+The C33ext instruction encoding changed. Rebuild the FPGA or simulator
+and the entire C33ext software image together. Eleven operations now
+have two full register fields in a single 16-bit word
+([MMU.md, section 8](MMU.md#8-extended-instructions)). The old words
+raise the undefined instruction exception. The ELF core tag and C calling
+convention are unchanged, so the linker can't catch a stale object.
+Classic C33 binaries are unaffected.
+
+Use fresh kernel and Buildroot build directories after an ISA change.
+Rebuild the toolchains first, including their target runtimes. For Rust,
+relink rustc against the rebuilt LLVM and rebuild the target standard
+library. Start SpiderMonkey and Firefox with fresh object directories.
+Re-register the static QEMU in the build VM with
+`host-tools/qemu-c33/binfmt.sh` after rebuilding it.
+
+To keep builds separate, set `WR_ARTIFACTS` in the build VM and
+`WR_KV260` on the host to the same artifact directory.
+`tools/guest-run.py`, `rust/test-mmu.py` and both browser and shell
+`guest.sh` scripts take the kernel, device tree and root image from
+there. The default directory is `linux/artifacts/kv260-mmu`.
+
 ```sh
 # In the build VM, with the compiler of linux/toolchain-mmu.sh: the kernel
 # and kv260.dtb into linux/artifacts/kv260-mmu, and mmutest.
