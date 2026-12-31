@@ -168,8 +168,9 @@ static void test_pe_mode(void)
 
 	static const uint16_t new_words[] = {
 		SCW(1, 2), TLBI_VA(1), TLBI_ALL, FENCE, 0x0310u,
-		0x0412u, 0x0674u, 0x07f3u, 0x07c6u, 0x07eeu,
-		0x0066u, 0x0176u, 0x0266u, 0x0376u, 0x0126u, 0x0136u
+		0x0412u, 0x0674u, 0x07f3u, 0x0126u, 0x0136u,
+		0xf012u, 0xf134u, 0xf256u, 0xf378u, 0xf49au, 0xf5bcu,
+		0xf6deu, 0xf7f0u, 0xf812u, 0xf934u, 0xfa56u
 	};
 	for (unsigned i = 0; i < sizeof new_words / sizeof new_words[0]; i++) {
 		setup(false);
@@ -678,15 +679,34 @@ static void test_zcount(void)
 	check("prefixed clz.w is undefined", c.pc, handler(3));
 }
 
+static void test_reserved_words(void)
+{
+	static const uint16_t bases[] = {
+		0x0060, 0x0070, 0x0160, 0x0170, 0x0260, 0x0270, 0x0360, 0x0370,
+		0x01e0, 0x01f0, 0x0380, 0x0390, 0x03d0, 0x03f0, 0x07c0, 0x07e0,
+		0xbf60, 0xbf70, 0xbfa0, 0xbfb0, 0x03a0, 0x03b0
+	};
+	unsigned mismatches = 0;
+	for (unsigned i = 0; i < sizeof bases / sizeof *bases; ++i)
+		for (unsigned rd = 0; rd < 16; ++rd) {
+			user_insn(bases[i] | rd);
+			step(1);
+			if (c.pc != handler(3) || get32(KSTACK - 4) != UVA(PG_CODE) + 2 ||
+			    (c.sr[SR_IDIR] & 0xffff) != (bases[i] | rd))
+				++mismatches;
+		}
+	check("all 352 vacated scalar words trap", mismatches, 0);
+}
+
 static void test_fill(void)
 {
 	unsigned mismatches = 0;
 	uint32_t va = UVA(PG_DATA) + 0xff0, pa = UPA(PG_DATA) + 0xff0;
 
 	printf("\nreplicated word stores\n");
-	for (unsigned base = 6; base <= 7; ++base)
+	for (unsigned base = 0; base < 16; ++base)
 		for (unsigned src = 0; src < 16; ++src) {
-			user_insn(0xbf00 | (base << 4) | src);
+			user_insn(0xf800 | (base << 4) | src);
 			c.r[src] = 0x39a8f24e;
 			c.r[base] = va;
 			c.sr[SR_PSR] |= PSR_N | PSR_C | PSR_V;
@@ -702,9 +722,9 @@ static void test_fill(void)
 				if (get32(pa + off) != word)
 					++mismatches;
 		}
-	check("all 32 fill.w encodings at page end", mismatches, 0);
+	check("all 256 fill.w encodings at page end", mismatches, 0);
 	for (unsigned off = 1; off < 16; ++off) {
-		user_insn(0xbf67);
+		user_insn(0xf867);
 		c.r[6] = va + off;
 		c.r[7] = 0x55aabbcc;
 		put32(pa + 12, 0x12345678);
@@ -714,7 +734,7 @@ static void test_fill(void)
 			++mismatches;
 	}
 	check("misaligned fill.w traps before any store or update", mismatches, 0);
-	user_insn(0xbf67);
+	user_insn(0xf867);
 	c.r[6] = UVA(PG_RO);
 	c.r[7] = 0x12345678;
 	put32(UPA(PG_RO), 0x76543210);
@@ -722,10 +742,6 @@ static void test_fill(void)
 	expect_fault("read-only fill.w", UVA(PG_RO), C33_FAULT_PERMISSION, 2, UVA(PG_CODE));
 	check("faulting fill.w preserves memory", get32(UPA(PG_RO)), 0x76543210);
 	check("faulting fill.w preserves base", c.r[6], UVA(PG_RO));
-	user_insn(0xc000);
-	put16(UPA(PG_CODE) + 2, 0xbf67);
-	step(2);
-	check("prefixed fill.w is undefined", c.pc, handler(3));
 }
 
 static void test_copy(void)
@@ -734,10 +750,10 @@ static void test_copy(void)
 	uint32_t va = UVA(PG_DATA) + 0xff0, pa = UPA(PG_DATA) + 0xff0;
 
 	printf("\naligned line copies\n");
-	for (unsigned base = 10; base <= 11; ++base)
+	for (unsigned base = 0; base < 16; ++base)
 		for (unsigned delta = 0; delta < 16; ++delta) {
-			user_insn(0xbf00 | (base << 4) | delta);
-			/* Map 2*va as well, for the two aliased encodings. */
+			user_insn(0xf900 | (base << 4) | delta);
+			/* Map 2*va as well, for the aliased encodings. */
 			put32(ROOT1 + 0x200 * 4, pte(0, URW));
 			c.r[delta] = UVA(PG_STACK2) + 0xff0 - va;
 			c.r[base] = va;
@@ -757,10 +773,10 @@ static void test_copy(void)
 				if (get32(dst + 4*i) != 0x13579bdf + i)
 					++mismatches;
 		}
-	check("all 32 copy.w encodings at page end", mismatches, 0);
+	check("all 256 copy.w encodings at page end", mismatches, 0);
 	for (unsigned off = 1; off < 16; ++off)
 		for (unsigned dst = 0; dst <= 1; ++dst) {
-			user_insn(0xbfa6);
+			user_insn(0xf9a6);
 			c.r[10] = va + (dst ? 0 : off);
 			c.r[6] = UVA(PG_STACK2) + (dst ? off : 0) - c.r[10];
 			put32(UPA(PG_STACK2), 0xaabbccdd);
@@ -770,12 +786,12 @@ static void test_copy(void)
 				++mismatches;
 		}
 	check("either misaligned address traps before access", mismatches, 0);
-	user_insn(0xbfa6);
+	user_insn(0xf9a6);
 	c.r[10] = UVA(PG_HOLE);
 	c.r[6] = UVA(PG_RO) - c.r[10];
 	step(1);
 	expect_fault("copy.w source fault first", UVA(PG_HOLE), C33_FAULT_LEAF_INVALID, 1, UVA(PG_CODE));
-	user_insn(0xbfa6);
+	user_insn(0xf9a6);
 	c.r[10] = va;
 	c.r[6] = UVA(PG_RO) - va;
 	put32(UPA(PG_RO), 0x76543210);
@@ -783,10 +799,6 @@ static void test_copy(void)
 	expect_fault("copy.w store denied", UVA(PG_RO), C33_FAULT_PERMISSION, 2, UVA(PG_CODE));
 	check("copy.w fault preserves destination", get32(UPA(PG_RO)), 0x76543210);
 	check("copy.w fault preserves base", c.r[10], va);
-	user_insn(0xc000);
-	put16(UPA(PG_CODE) + 2, 0xbfa6);
-	step(2);
-	check("prefixed copy.w is undefined", c.pc, handler(3));
 }
 
 static void test_copy_unaligned(void)
@@ -795,10 +807,10 @@ static void test_copy_unaligned(void)
 	const uint32_t edge = UVA(PG_STACK2), tail = UPA(0x10);
 
 	printf("\nunaligned line copies\n");
-	for (unsigned base = 10; base <= 11; ++base)
+	for (unsigned base = 0; base < 16; ++base)
 		for (unsigned delta = 0; delta < 16; ++delta) {
 			/* Include aliased registers and noncontiguous physical pages. */
-			user_insn(0x0300 | (base << 4) | delta);
+			user_insn(0xfa00 | (base << 4) | delta);
 			map_user(L2_1, PG_STACK2, tail, URW);
 			put32(ROOT1 + 0x200 * 4, pte(0, URW));
 			unsigned off = delta == base ? 8 : delta;
@@ -823,8 +835,8 @@ static void test_copy_unaligned(void)
 				if (tr(NULL, dst + i, 1) != 0x70 + off + i)
 					++mismatches;
 		}
-	check("all 32 copyu.w encodings and all source offsets", mismatches, 0);
-	user_insn(0x03a6);
+	check("all 256 copyu.w encodings and all source offsets", mismatches, 0);
+	user_insn(0xfaa6);
 	c.r[10] = UVA(PG_HOLE) - 3;
 	c.r[6] = UVA(PG_RO) - c.r[10];
 	put32(UPA(PG_RO), 0x1234abcd);
@@ -833,27 +845,22 @@ static void test_copy_unaligned(void)
 		     C33_FAULT_LEAF_INVALID, 1, UVA(PG_CODE));
 	check("copyu.w fault preserves destination", get32(UPA(PG_RO)), 0x1234abcd);
 	check("copyu.w fault preserves base", c.r[10], UVA(PG_HOLE) - 3);
-	user_insn(0x03b6);
+	user_insn(0xfab6);
 	c.r[11] = UVA(PG_HOLE) + 3;
 	c.r[6] = 1;
 	step(1);
 	check("copyu.w destination alignment before source", c.pc, handler(6));
-	user_insn(0xc000);
-	put16(UPA(PG_CODE) + 2, 0x03a6);
-	step(2);
-	check("prefixed copyu.w is undefined", c.pc, handler(3));
 }
 
 static void test_pixels(void)
 {
-	static const unsigned sources[] = {8, 9, 13, 15};
 	unsigned mismatches = 0;
 
 	printf("\npacked pixel operations\n");
-	for (unsigned i = 0; i < 4; ++i) {
-		unsigned rs = sources[i];
-		for (unsigned rd = 0; rd < 16; ++rd) {
-			user_insn(0x0300 | rs << 4 | rd);
+	for (unsigned op = 0; op < 2; ++op) {
+		for (unsigned j = 0; j < 256; ++j) {
+			unsigned rs = j >> 4, rd = j & 15;
+			user_insn(0xf000 | op << 8 | j);
 			c.r[rd] = 0x0123a55a;
 			c.r[rs] = 0xdeadff80;
 			c.sr[SR_ALR] = 0x7bff0000;
@@ -861,7 +868,7 @@ static void test_pixels(void)
 			c.resv_valid = true;
 			c.resv_line = 0x3000;
 			uint32_t psr = c.sr[SR_PSR];
-			uint32_t want = i < 2 ? (rs == rd ? 0x6f578040 : 0x0112532d)
+			uint32_t want = op == 0 ? (rs == rd ? 0x6f578040 : 0x0112532d)
 					      : (rs == rd ? 0xffffffff : 0xdfd0ffda);
 			step(1);
 			if (c.r[rd] != want || (rs != rd && c.r[rs] != 0xdeadff80) ||
@@ -869,20 +876,16 @@ static void test_pixels(void)
 			    !c.resv_valid || c.resv_line != 0x3000 || c.pc != UVA(PG_CODE) + 2)
 				++mismatches;
 		}
-		user_insn(0xc000);
-		put16(UPA(PG_CODE) + 2, 0x0300 | rs << 4);
-		step(2);
-		check("prefixed pixel instruction is undefined", c.pc, handler(3));
 	}
-	check("all 64 pixel encodings in user mode", mismatches, 0);
+	check("all 512 pixel encodings in user mode", mismatches, 0);
 }
 
 static void test_crc32(void)
 {
 	unsigned mismatches = 0;
-	for (unsigned j = 0; j < 32; ++j) {
-		unsigned rd = j & 15, rs = 14 + (j >> 4);
-		user_insn(0x01e0 | j);
+	for (unsigned j = 0; j < 256; ++j) {
+		unsigned rd = j & 15, rs = j >> 4;
+		user_insn(0xf200 | j);
 		c.r[rd] = 0xffffffff;
 		c.r[rs] = 0x34333231; /* "1234" */
 		c.sr[SR_PSR] |= PSR_Z | PSR_V;
@@ -899,11 +902,7 @@ static void test_crc32(void)
 		    c.pc != UVA(PG_CODE) + 2)
 			++mismatches;
 	}
-	check("all 32 crc32.w encodings in user mode", mismatches, 0);
-	user_insn(0xc000);
-	put16(UPA(PG_CODE) + 2, 0x01e6);
-	step(2);
-	check("prefixed crc32.w is undefined", c.pc, handler(3));
+	check("all 256 crc32.w encodings in user mode", mismatches, 0);
 }
 
 static void test_binary32(void)
@@ -913,18 +912,18 @@ static void test_binary32(void)
 		uint32_t left, answer, same;
 	} cases[] = {
 		/* 3.0 op 2.0, or 2.0 op 2.0 if rd aliases rs */
-		{0x0060, 0x40400000, 0x40a00000, 0x40800000},
-		{0x0160, 0x40400000, 0x3f800000, 0},
-		{0x0260, 0x40400000, 0x40c00000, 0x40800000},
-		{0x0360, 0x40400000, 0x3fc00000, 0x3f800000},
+		{0xf400, 0x40400000, 0x40a00000, 0x40800000},
+		{0xf500, 0x40400000, 0x3f800000, 0},
+		{0xf600, 0x40400000, 0x40c00000, 0x40800000},
+		{0xf700, 0x40400000, 0x3fc00000, 0x3f800000},
 		{0x0120, -7u, 0xc0e00000, 0},
 		{0x0130, 0xc0f00000, -7u, 0},
 	};
 	unsigned mismatches = 0;
 	printf("\nbinary32 arithmetic\n");
 	for (unsigned i = 0; i < sizeof cases / sizeof *cases; ++i) {
-		for (unsigned j = 0; j < (i < 4 ? 32u : 16u); ++j) {
-			unsigned rd = j & 15, rs = 6 + (j >> 4);
+		for (unsigned j = 0; j < (i < 4 ? 256u : 16u); ++j) {
+			unsigned rd = j & 15, rs = j >> 4;
 			user_insn(cases[i].base | j);
 			c.r[rs] = 0x40000000;
 			c.r[rd] = cases[i].left;
@@ -949,18 +948,18 @@ static void test_binary32(void)
 		step(2);
 		check("prefixed binary32 instruction is undefined", c.pc, handler(3));
 	}
-	check("all 160 binary32 encodings in user mode", mismatches, 0);
+	check("all 1056 binary32 encodings in user mode", mismatches, 0);
 }
 
 static void test_divrem(void)
 {
 	printf("\nunsigned division\n");
 	unsigned mismatches = 0;
-	for (unsigned rs = 12; rs <= 14; rs += 2) {
+	for (unsigned rs = 0; rs < 16; ++rs) {
 		for (unsigned rd = 0; rd < 16; ++rd) {
 			static const uint32_t divisors[] = {0, 1, 3, 0x10001, 0xffffffff};
 			for (unsigned i = 0; i < sizeof divisors / sizeof *divisors; ++i) {
-				user_insn(0x0700 | rs << 4 | rd);
+				user_insn(0xf300 | rs << 4 | rd);
 				c.r[rd] = 0x87654321;
 				c.r[rs] = divisors[i];
 				c.sr[SR_PSR] |= PSR_Z | PSR_V;
@@ -977,12 +976,8 @@ static void test_divrem(void)
 					++mismatches;
 			}
 		}
-		user_insn(0xc000);
-		put16(UPA(PG_CODE) + 2, 0x0700 | rs << 4);
-		step(2);
-		check("prefixed divremu.w is undefined", c.pc, handler(3));
 	}
-	check("all 32 divremu.w encodings in user mode", mismatches, 0);
+	check("all 256 divremu.w encodings in user mode", mismatches, 0);
 }
 
 /* Halfwords and words of the extended core at any address of RAM. */
@@ -1140,9 +1135,23 @@ static void test_vector(void)
 	vector_pair(0x030, 0x013);
 	step(2);
 	check("an unlisted operation is undefined", c.pc, handler(3));
-	user_insn(0xf013);
+	/* One prefix selects a vector instruction even with VE clear.
+	 * Groups 4-7 have scalar instructions only. */
+	for (unsigned group = 0; group <= 10; group++) {
+		user_insn(0xc000);
+		put16(UPA(PG_CODE) + 2, 0xf013 | group << 8);
+		step(2);
+		check("prefix selects SIMD or a reserved group", c.pc,
+		      handler(group >= 4 && group <= 7 ? 3 : 5));
+		user_insn(0xc000);
+		put16(UPA(PG_CODE) + 2, 0xc000);
+		put16(UPA(PG_CODE) + 4, 0xf013 | group << 8);
+		step(3);
+		check("two prefixes never select a scalar operation", c.pc, handler(3));
+	}
+	user_insn(0xfb13);
 	step(1);
-	check("without a prefix: undefined", c.pc, handler(3));
+	check("unassigned scalar group is undefined", c.pc, handler(3));
 }
 
 int main(void)
@@ -1159,6 +1168,7 @@ int main(void)
 	test_llsc_pair();
 	test_cpuid();
 	test_zcount();
+	test_reserved_words();
 	test_fill();
 	test_copy();
 	test_copy_unaligned();

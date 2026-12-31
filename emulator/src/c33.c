@@ -766,17 +766,18 @@ static void wr(struct c33 *c, uint32_t a, unsigned sz, uint32_t v)
 
 /*
  * The instructions of the extended personality (MMU.md 5.7, 7, 8). They sit
- * in encodings every C33 core leaves unassigned, so the decoder reports
+ * in encodings the PE leaves unassigned, so the decoder reports
  * them as invalid. Returns true when insn is one of them.
  */
 static bool ext_insn(struct c33 *c, uint16_t insn)
 {
 	bool user = c->sr[SR_PSR] & PSR_U;
+	unsigned opcode = insn >> 8;
 	unsigned rx = insn & 0xfu, ry = (insn >> 4) & 0xfu;
 	uint32_t va, pa, v;
 
 	if (c->n_ext)
-		return false;                   /* ext before them: undefined */
+		return false;                   /* prefixed 0xfxxx belongs to SIMD */
 	if ((insn & 0xffc0u) == 0x0300u) {
 		unsigned sub = (insn >> 4) & 3u;
 
@@ -795,15 +796,15 @@ static bool ext_insn(struct c33 *c, uint16_t insn)
 		c->r[rx] = !v ? 32 : (insn & 16) ? __builtin_ctz(v) : __builtin_clz(v);
 		return true;
 	}
-	if ((insn & 0xffe0u) == 0x01e0u) {      /* crc32.w %rx,%ry */
+	if (opcode == 0xf2) {                 /* crc32.w %rx,%ry */
 		uint32_t crc = c->r[rx] ^ c->r[ry];
 		for (unsigned i = 0; i < 32; i++)
 			crc = (crc >> 1) ^ ((crc & 1) ? 0xedb88320u : 0);
 		c->r[rx] = crc;
 		return true;
 	}
-	if ((insn & 0xfce0u) == 0x0060u) {      /* fadd.s, fsub.s, fmul.s, fdiv.s */
-		c->r[rx] = c33_binary32(insn >> 8, c->r[rx], c->r[ry]);
+	if ((opcode & 0xfc) == 0xf4) {        /* fadd.s, fsub.s, fmul.s, fdiv.s */
+		c->r[rx] = c33_binary32(opcode & 3, c->r[rx], c->r[ry]);
 		return true;
 	}
 	if ((insn & 0xffe0u) == 0x0120u) {      /* itof.s, ftoi.s */
@@ -812,7 +813,7 @@ static bool ext_insn(struct c33 *c, uint16_t insn)
 	}
 	if ((insn & 0xf000u) == 0xe000u && (insn & 0xfe00u) != 0xee00u) {
 		/* binary64, compares, conversions */
-		unsigned op = (insn >> 8) & 15;
+		unsigned op = opcode & 15;
 		/* Undefined operations, and operands that have to be pairs. */
 		static const uint16_t valid = 0x3f3f;
 		static const uint16_t rx_pair = 0x131f, ry_pair = 0x2c1f;
@@ -834,13 +835,13 @@ static bool ext_insn(struct c33 *c, uint16_t insn)
 			c->r[rx + 1] = a >> 32;
 		return true;
 	}
-	if ((insn & 0xffd0u) == 0x07c0u) {      /* divremu.w %rx,%ry */
+	if (opcode == 0xf3) {                 /* divremu.w %rx,%ry */
 		uint32_t num = c->r[rx], den = c->r[ry];
 		c->r[rx] = den ? num / den : 0;
 		c->sr[SR_ALR] = den ? num % den : num;
 		return true;
 	}
-	if ((insn & 0xffe0u) == 0x0380u) {      /* mul8x4 %rx,%ry */
+	if (opcode == 0xf0) {                 /* mul8x4 %rx,%ry */
 		uint32_t alpha = c->r[ry] & 255;
 		v = 0;
 		for (unsigned i = 0; i < 32; i += 8)
@@ -848,7 +849,7 @@ static bool ext_insn(struct c33 *c, uint16_t insn)
 		c->r[rx] = v;
 		return true;
 	}
-	if ((insn & 0xffd0u) == 0x03d0u) {      /* addsat.b %rx,%ry */
+	if (opcode == 0xf1) {                 /* addsat.b %rx,%ry */
 		v = 0;
 		for (unsigned i = 0; i < 32; i += 8) {
 			unsigned sum = ((c->r[rx] >> i) & 255) + ((c->r[ry] >> i) & 255);
@@ -857,7 +858,7 @@ static bool ext_insn(struct c33 *c, uint16_t insn)
 		c->r[rx] = v;
 		return true;
 	}
-	if ((insn & 0xffe0u) == 0xbf60u) {      /* fill.w [%ry]+,%rx */
+	if (opcode == 0xf8) {                 /* fill.w [%ry]+,%rx */
 		/* The aligned line stays on one page. Check it once before
 		 * writing any words, and sample the value before writeback. */
 		va = c->r[ry];
@@ -872,13 +873,13 @@ static bool ext_insn(struct c33 *c, uint16_t insn)
 			c->r[ry] = va + 16;
 		return true;
 	}
-	if ((insn & 0xffe0u) == 0xbfa0u || (insn & 0xffe0u) == 0x03a0u) {
+	if (opcode == 0xf9 || opcode == 0xfa) {
 		/* copy.w and copyu.w: displacement from the original source.
 		 * For a split read the second translation uses the last byte.
 		 * Snapshot both parts before writing an overlapping line. */
 		uint32_t dst = c->r[ry] + c->r[rx];
 		uint32_t words[4] = {0}, last = 0;
-		bool unaligned = (insn & 0xffe0u) == 0x03a0u;
+		bool unaligned = opcode == 0xfa;
 
 		va = c->r[ry];
 		if ((!unaligned && misaligned(c, va, 16)) || misaligned(c, dst, 16) ||

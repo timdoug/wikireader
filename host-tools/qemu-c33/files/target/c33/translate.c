@@ -668,10 +668,11 @@ static bool do_fpu_insn(unsigned op, unsigned rx, unsigned ry)
 static bool do_ext_insn(DisasContext *dc)
 {
     uint16_t insn = dc->insn;
+    unsigned opcode = insn >> 8;
     unsigned rx = insn & 0xf, ry = (insn >> 4) & 0xf;
 
     if (dc->n_ext) {
-        return false;           /* ext before them: undefined */
+        return false;           /* prefixed 0xfxxx belongs to SIMD */
     }
     if ((insn & 0xffc0) == 0x0300) {
         unsigned sub = (insn >> 4) & 3;
@@ -687,16 +688,16 @@ static bool do_ext_insn(DisasContext *dc)
         return true;
     }
     if ((insn & 0xf000) == 0xe000 && (insn & 0xfe00) != 0xee00) {
-        return do_fpu_insn((insn >> 8) & 0xf, rx, ry);
+        return do_fpu_insn(opcode & 0xf, rx, ry);
     }
-    if ((insn & 0xfce0) == 0x0060) {        /* fadd.s, fsub.s, fmul.s, fdiv.s */
+    if ((opcode & 0xfc) == 0xf4) {                      /* fadd.s, fsub.s, fmul.s, fdiv.s */
         static void (* const arith[4])(TCGv_i32, TCGv_env, TCGv_i32,
                                        TCGv_i32) = {
             gen_helper_fadd_s, gen_helper_fsub_s,
             gen_helper_fmul_s, gen_helper_fdiv_s,
         };
 
-        arith[(insn >> 8) & 3](cpu_r[rx], tcg_env, cpu_r[rx], cpu_r[ry]);
+        arith[opcode & 3](cpu_r[rx], tcg_env, cpu_r[rx], cpu_r[ry]);
         return true;
     }
     if ((insn & 0xffe0) == 0x0120) {                    /* itof.s, ftoi.s */
@@ -715,7 +716,7 @@ static bool do_ext_insn(DisasContext *dc)
         }
         return true;
     }
-    if ((insn & 0xffd0) == 0x07c0) {                    /* divremu.w %rx,%ry */
+    if (opcode == 0xf3) {                               /* divremu.w %rx,%ry */
         /* A zero divisor gives quotient 0 and the dividend in %alr. */
         TCGv_i32 zero = tcg_constant_i32(0);
         TCGv_i32 num = tcg_temp_new_i32();
@@ -733,19 +734,19 @@ static bool do_ext_insn(DisasContext *dc)
         tcg_gen_movcond_i32(TCG_COND_EQ, cpu_r[rx], den, zero, zero, v);
         return true;
     }
-    if ((insn & 0xffe0) == 0x01e0) {                    /* crc32.w %rx,%ry */
+    if (opcode == 0xf2) {                               /* crc32.w %rx,%ry */
         gen_helper_crc32(cpu_r[rx], cpu_r[rx], cpu_r[ry]);
         return true;
     }
-    if ((insn & 0xffe0) == 0x0380) {                    /* mul8x4 %rx,%ry */
+    if (opcode == 0xf0) {                               /* mul8x4 %rx,%ry */
         gen_helper_mul8x4(cpu_r[rx], cpu_r[rx], cpu_r[ry]);
         return true;
     }
-    if ((insn & 0xffd0) == 0x03d0) {                    /* addsat.b %rx,%ry */
+    if (opcode == 0xf1) {                               /* addsat.b %rx,%ry */
         gen_helper_addsat(cpu_r[rx], cpu_r[rx], cpu_r[ry]);
         return true;
     }
-    if ((insn & 0xffe0) == 0xbf60) {                    /* fill.w [%ry]+,%rx */
+    if (opcode == 0xf8) {                               /* fill.w [%ry]+,%rx */
         /* An aligned line fits in one target page. Check the stronger
          * alignment on the first word and allow an aliased base. */
         tcg_gen_qemu_st_i32(cpu_r[rx], cpu_r[ry], MMU_USER_IDX,
@@ -756,8 +757,8 @@ static bool do_ext_insn(DisasContext *dc)
         tcg_gen_addi_i32(cpu_r[ry], cpu_r[ry], 16);
         return true;
     }
-    if ((insn & 0xffe0) == 0xbfa0 || (insn & 0xffe0) == 0x03a0) {
-        bool copyu = (insn & 0xffe0) == 0x03a0;
+    if (opcode == 0xf9 || opcode == 0xfa) {
+        bool copyu = opcode == 0xfa;
         TCGv_i32 dst = tcg_temp_new_i32();
         TCGv_i32 low = tcg_temp_new_i32();
         TCGv_i32 words[4];

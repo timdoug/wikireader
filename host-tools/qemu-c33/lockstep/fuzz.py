@@ -243,14 +243,14 @@ class Generator:
                       self.simple())
 
     def fill(self):
-        base = self.rng.choice((6, 7))
+        base = self.rng.choice(WRITABLE)
         self.emit(self.mov(base, BASE))
         for _ in range(self.rng.randint(1, 4)):
             src = self.rng.randrange(16)
-            self.emit(0xbf00 | (base << 4) | src, comment="fill.w")
+            self.emit(0xf800 | (base << 4) | src, comment="fill.w")
 
     def copy_line(self):
-        base = self.rng.choice((10, 11))
+        base = self.rng.choice(WRITABLE)
         unaligned = self.rng.choice((False, True))
         delta = self.rng.choice([r for r in WRITABLE if r != base])
         src = self.rng.randrange(0, BUFFER - 63, 1 if unaligned else 16)
@@ -260,19 +260,19 @@ class Generator:
         self.emit(self.enc.one("ADD", "R_R", [base, BASE]))
         self.load_imm(delta, (dst - src) & 0xffffffff)
         for _ in range(self.rng.randint(1, 4)):
-            self.emit((0x0300 if unaligned else 0xbf00) | (base << 4) | delta,
+            self.emit((0xfa00 if unaligned else 0xf900) | (base << 4) | delta,
                       comment="copyu.w" if unaligned else "copy.w")
 
     def word_op(self):
         """divremu.w, clz.w, ctz.w, crc32.w and the pixel instructions."""
         rd = self.rng.choice(WRITABLE)
-        base, sources = self.rng.choice((
-            (0x0700, (12, 14)), (0x0300, (8, 9)), (0x0300, (13, 15)),
-            (0x0100, (14, 15)), (0x0200, (14, 15))))
-        rs = self.rng.choice(sources)
-        if base == 0x0700 and rs == 12 and self.rng.random() < 0.7:
-            self.load_imm(12, self.rng.getrandbits(32) >>
-                          self.rng.randrange(33))
+        base = self.rng.choice((0xf000, 0xf100, 0xf200, 0xf300, 0x02e0, 0x02f0))
+        if base < 0xf000:
+            self.emit(base | rd, comment="count zeros")
+            return
+        rs = self.rng.randrange(16)
+        if base == 0xf300 and rs in WRITABLE and self.rng.random() < 0.7:
+            self.load_imm(rs, self.rng.getrandbits(32) >> self.rng.randrange(33))
         self.emit(base | (rs << 4) | rd, comment="word op")
 
     def single(self):
@@ -315,12 +315,12 @@ class Generator:
         elif kind < 0.7:                # binary32 arithmetic and compare
             op = self.rng.randrange(5)
             rd = self.rng.choice(WRITABLE)
-            rs = self.rng.choice(WRITABLE if op == 4 else (6, 7))
+            rs = self.rng.choice(WRITABLE)
             if fresh:
                 self.load_imm(rd, self.single())
                 if self.rng.random() < 0.8:
                     self.load_imm(rs, self.single())
-            insn = (0xE500 if op == 4 else op << 8) | rs << 4 | rd
+            insn = (0xE500 if op == 4 else 0xF400 | op << 8) | rs << 4 | rd
         elif kind < 0.8:                # itof.s, ftoi.s
             rd = self.rng.choice(WRITABLE)
             if fresh:
