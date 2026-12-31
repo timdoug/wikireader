@@ -243,11 +243,17 @@ static void describe_last(GString *s)
     g_string_append(s, "\n");
 }
 
-/* A delayed branch can also end in an Fxxx word, in its scalar slot. */
-static bool is_vector(const struct unit *u)
+/* Scalar FP writes the same registers as SIMD, even in a delay slot. */
+static bool touches_vectors(const struct unit *u)
 {
-    return u && u->n == 2 && (u->hw[0] & 0xe000) == 0xc000 &&
-           (u->hw[1] & 0xf000) == 0xf000;
+    if (!u || !u->n) {
+        return false;
+    }
+    unsigned op = u->hw[u->n - 1] >> 8;
+
+    return (op >= 0xe0 && op <= 0xed) || (op >= 0xf4 && op <= 0xf7) ||
+           (op >= 0xfb && op <= 0xfe) ||
+           (op >= 0xf0 && u->n == 2 && (u->hw[0] & 0xe000) == 0xc000);
 }
 
 /*
@@ -269,7 +275,7 @@ static bool compare(const uint32_t *regs, uint64_t pc, const char *where)
             differ = true;
         }
     }
-    for (int i = 0; i < 16 && is_vector(ls.last); i++) {
+    for (int i = 0; i < 16 && touches_vectors(ls.last); i++) {
         const union c33_vector v = read_vreg(i), *w = &ls.core.v[i];
 
         if (memcmp(&v, w, 16)) {

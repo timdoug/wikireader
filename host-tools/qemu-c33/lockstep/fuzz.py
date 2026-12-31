@@ -296,48 +296,31 @@ class Generator:
                                     self.rng.getrandbits(52)))
         return self.rng.getrandbits(1) << 63 | top << 52 | fraction
 
-    def load_double(self, pair):
-        value = self.double()
-        self.load_imm(pair, value & 0xffffffff)
-        self.load_imm(pair + 1, value >> 32)
+    def load_fp(self, reg, wide):
+        value = self.double() if wide else self.single()
+        tmp = self.rng.choice(WRITABLE)
+        self.load_imm(tmp, value & 0xffffffff)
+        self.emit(0xfb00 | tmp << 4 | reg, comment="fmov.s")
+        if wide:
+            self.load_imm(tmp, value >> 32)
+            self.emit(0xc041, 0xf300 | tmp << 4 | reg, comment="vins.w")
 
     def fpu(self):
-        pairs = range(0, 12, 2)
-        kind = self.rng.random()
-        fresh = self.rng.random() < 0.7
-        if kind < 0.45:                 # binary64 arithmetic and compare
-            rd, rs = self.rng.choice(pairs), self.rng.choice(pairs)
-            if fresh:
-                self.load_double(rd)
-                if self.rng.random() < 0.8:
-                    self.load_double(rs)
-            insn = 0xE000 | self.rng.randrange(5) << 8 | rs << 4 | rd
-        elif kind < 0.7:                # binary32 arithmetic and compare
-            op = self.rng.randrange(5)
-            rd = self.rng.choice(WRITABLE)
-            rs = self.rng.choice(WRITABLE)
-            if fresh:
-                self.load_imm(rd, self.single())
-                if self.rng.random() < 0.8:
-                    self.load_imm(rs, self.single())
-            insn = (0xE500 if op == 4 else 0xF400 | op << 8) | rs << 4 | rd
-        elif kind < 0.8:                # itof.s, ftoi.s
-            rd = self.rng.choice(WRITABLE)
-            if fresh:
-                self.load_imm(rd, self.single())
-            insn = 0x0120 | self.rng.getrandbits(1) << 4 | rd
-        elif kind < 0.9:                # itof.d, utof.d, fcvt.d.s
-            rs = self.rng.choice(WRITABLE)
-            if fresh:
-                self.load_imm(rs, self.single())
-            insn = (0xE000 | self.rng.choice((8, 9, 12)) << 8 | rs << 4 |
-                    self.rng.choice(pairs))
-        else:                           # ftoi.d, ftou.d, fcvt.s.d
-            rs = self.rng.choice(pairs)
-            if fresh:
-                self.load_double(rs)
-            insn = (0xE000 | self.rng.choice((10, 11, 13)) << 8 | rs << 4 |
-                    self.rng.choice(WRITABLE))
+        op = self.rng.choice([*range(0xe0, 0xee), *range(0xf4, 0xf8),
+                              0xfb, 0xfc, 0xfd, 0xfe])
+        gpr_out = op in (0xe7, 0xea, 0xeb, 0xfc)
+        gpr_in = op in (0xe6, 0xe8, 0xe9, 0xfb)
+        rs = self.rng.choice(WRITABLE if gpr_in else range(16))
+        rd = self.rng.choice(WRITABLE if gpr_out else range(16))
+        if self.rng.random() < 0.7:
+            if gpr_in:
+                self.load_imm(rs, self.rng.getrandbits(32))
+            else:
+                wide = op <= 0xe4 or op in (0xea, 0xeb, 0xed, 0xfe)
+                self.load_fp(rs, wide)
+                if op <= 0xe5 or 0xf4 <= op <= 0xf7:
+                    self.load_fp(rd, wide)
+        insn = op << 8 | rs << 4 | rd
         if self.rng.random() < 0.15:    # in a delay slot
             self.emit(self.enc.one(self.rng.choice(JR) + "_D", "I", [3]),
                       insn, self.simple())

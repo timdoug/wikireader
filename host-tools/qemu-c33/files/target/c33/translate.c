@@ -584,7 +584,7 @@ static void do_read_sreg(DisasContext *dc, unsigned reg, TCGv_i32 rd)
 
 /* ---- the extended core's own instructions ------------------------------ */
 
-/* A binary64 operand: the even register of a pair and the next one. */
+/* Only ll.d and sc.d use even/odd integer register pairs. */
 static TCGv_i64 load_pair(unsigned r)
 {
     TCGv_i64 v = tcg_temp_new_i64();
@@ -598,67 +598,122 @@ static void store_pair(unsigned r, TCGv_i64 v)
     tcg_gen_extr_i64_i32(cpu_r[r], cpu_r[r + 1], v);
 }
 
-/* Binary64, the compares and the conversions (kv260/MMU.md 8.11). */
-static bool do_fpu_insn(unsigned op, unsigned rx, unsigned ry)
+static uint32_t vofs(unsigned v)
 {
-    static void (* const arith[4])(TCGv_i64, TCGv_env, TCGv_i64, TCGv_i64) = {
+    return offsetof(CPUC33State, v) + 16 * v;
+}
+
+static TCGv_i32 load_s(unsigned r)
+{
+    TCGv_i32 v = tcg_temp_new_i32();
+
+    tcg_gen_ld_i32(v, tcg_env, vofs(r));
+    return v;
+}
+
+static TCGv_i64 load_d(unsigned r)
+{
+    TCGv_i64 v = tcg_temp_new_i64();
+
+    tcg_gen_ld_i64(v, tcg_env, vofs(r));
+    return v;
+}
+
+static void store_d(unsigned r, TCGv_i64 v)
+{
+    tcg_gen_st_i64(v, tcg_env, vofs(r));
+    tcg_gen_st_i64(tcg_constant_i64(0), tcg_env, vofs(r) + 8);
+}
+
+static void store_s(unsigned r, TCGv_i32 v)
+{
+    TCGv_i64 low = tcg_temp_new_i64();
+
+    tcg_gen_extu_i32_i64(low, v);
+    store_d(r, low);
+}
+
+/* Scalar views of v0-v15. Linux user mode always has VE set. */
+static bool do_fpu_insn(unsigned op, unsigned rd, unsigned rs)
+{
+    static void (* const arith_d[4])(TCGv_i64, TCGv_env, TCGv_i64, TCGv_i64) = {
         gen_helper_fadd_d, gen_helper_fsub_d,
         gen_helper_fmul_d, gen_helper_fdiv_d,
     };
+    static void (* const arith_s[4])(TCGv_i32, TCGv_env, TCGv_i32, TCGv_i32) = {
+        gen_helper_fadd_s, gen_helper_fsub_s,
+        gen_helper_fmul_s, gen_helper_fdiv_s,
+    };
     TCGv_i64 wide;
+    TCGv_i32 word;
 
     switch (op) {
-    case 0 ... 3:                                       /* fadd.d-fdiv.d */
-        if ((rx | ry) & 1) {
-            return false;
-        }
-        wide = load_pair(rx);
-        arith[op](wide, tcg_env, wide, load_pair(ry));
-        store_pair(rx, wide);
-        return true;
-    case 4:                                             /* fcmp.d */
-        if ((rx | ry) & 1) {
-            return false;
-        }
-        gen_helper_fcmp_d(tcg_env, load_pair(rx), load_pair(ry));
-        return true;
-    case 5:                                             /* fcmp.s */
-        gen_helper_fcmp_s(tcg_env, cpu_r[rx], cpu_r[ry]);
-        return true;
-    case 8:                                             /* itof.d */
-    case 9:                                             /* utof.d */
-    case 12:                                            /* fcvt.d.s */
-        if (rx & 1) {
-            return false;
-        }
+    case 0xe0 ... 0xe3:
+        wide = load_d(rd);
+        arith_d[op & 3](wide, tcg_env, wide, load_d(rs));
+        store_d(rd, wide);
+        break;
+    case 0xe4:
+        gen_helper_fcmp_d(tcg_env, load_d(rd), load_d(rs));
+        break;
+    case 0xe5:
+        gen_helper_fcmp_s(tcg_env, load_s(rd), load_s(rs));
+        break;
+    case 0xe6:
+        word = tcg_temp_new_i32();
+        gen_helper_itof_s(word, tcg_env, cpu_r[rs]);
+        store_s(rd, word);
+        break;
+    case 0xe7:
+        gen_helper_ftoi_s(cpu_r[rd], tcg_env, load_s(rs));
+        break;
+    case 0xe8:
+    case 0xe9:
         wide = tcg_temp_new_i64();
-        if (op == 8) {
-            gen_helper_itof_d(wide, tcg_env, cpu_r[ry]);
-        } else if (op == 9) {
-            gen_helper_utof_d(wide, tcg_env, cpu_r[ry]);
+        if (op == 0xe8) {
+            gen_helper_itof_d(wide, tcg_env, cpu_r[rs]);
         } else {
-            gen_helper_fcvt_d_s(wide, tcg_env, cpu_r[ry]);
+            gen_helper_utof_d(wide, tcg_env, cpu_r[rs]);
         }
-        store_pair(rx, wide);
-        return true;
-    case 10:                                            /* ftoi.d */
-    case 11:                                            /* ftou.d */
-    case 13:                                            /* fcvt.s.d */
-        if (ry & 1) {
-            return false;
-        }
-        wide = load_pair(ry);
-        if (op == 10) {
-            gen_helper_ftoi_d(cpu_r[rx], tcg_env, wide);
-        } else if (op == 11) {
-            gen_helper_ftou_d(cpu_r[rx], tcg_env, wide);
-        } else {
-            gen_helper_fcvt_s_d(cpu_r[rx], tcg_env, wide);
-        }
-        return true;
+        store_d(rd, wide);
+        break;
+    case 0xea:
+        gen_helper_ftoi_d(cpu_r[rd], tcg_env, load_d(rs));
+        break;
+    case 0xeb:
+        gen_helper_ftou_d(cpu_r[rd], tcg_env, load_d(rs));
+        break;
+    case 0xec:
+        wide = tcg_temp_new_i64();
+        gen_helper_fcvt_d_s(wide, tcg_env, load_s(rs));
+        store_d(rd, wide);
+        break;
+    case 0xed:
+        word = tcg_temp_new_i32();
+        gen_helper_fcvt_s_d(word, tcg_env, load_d(rs));
+        store_s(rd, word);
+        break;
+    case 0xf4 ... 0xf7:
+        word = load_s(rd);
+        arith_s[op & 3](word, tcg_env, word, load_s(rs));
+        store_s(rd, word);
+        break;
+    case 0xfb:
+        store_s(rd, cpu_r[rs]);
+        break;
+    case 0xfc:
+        tcg_gen_ld_i32(cpu_r[rd], tcg_env, vofs(rs));
+        break;
+    case 0xfd:
+        store_s(rd, load_s(rs));
+        break;
+    case 0xfe:
+        store_d(rd, load_d(rs));
+        break;
     default:
         return false;
     }
+    return true;
 }
 
 /*
@@ -687,25 +742,7 @@ static bool do_ext_insn(DisasContext *dc)
         }
         return true;
     }
-    if ((insn & 0xf000) == 0xe000 && (insn & 0xfe00) != 0xee00) {
-        return do_fpu_insn(opcode & 0xf, rx, ry);
-    }
-    if ((opcode & 0xfc) == 0xf4) {                      /* fadd.s, fsub.s, fmul.s, fdiv.s */
-        static void (* const arith[4])(TCGv_i32, TCGv_env, TCGv_i32,
-                                       TCGv_i32) = {
-            gen_helper_fadd_s, gen_helper_fsub_s,
-            gen_helper_fmul_s, gen_helper_fdiv_s,
-        };
-
-        arith[opcode & 3](cpu_r[rx], tcg_env, cpu_r[rx], cpu_r[ry]);
-        return true;
-    }
-    if ((insn & 0xffe0) == 0x0120) {                    /* itof.s, ftoi.s */
-        if (ry & 1) {
-            gen_helper_ftoi_s(cpu_r[rx], tcg_env, cpu_r[rx]);
-        } else {
-            gen_helper_itof_s(cpu_r[rx], tcg_env, cpu_r[rx]);
-        }
+    if (opcode >= 0xe0 && do_fpu_insn(opcode, rx, ry)) {
         return true;
     }
     if ((insn & 0xffe0) == 0x02e0) {                    /* clz.w, ctz.w */
@@ -894,11 +931,6 @@ static bool do_ext_insn(DisasContext *dc)
 
 /* ---- vectors (kv260/MMU.md 8.12) ----------------------------------------- */
 
-static uint32_t vofs(unsigned v)
-{
-    return offsetof(CPUC33State, v) + 16 * v;
-}
-
 /* Expand a three-register instruction inline, or return false. */
 static bool gen_vector3(unsigned op, uint32_t d, uint32_t a, uint32_t b)
 {
@@ -968,8 +1000,9 @@ static void gen_vector_memory(unsigned group, uint32_t p, unsigned a,
     int32_t disp = stack ? sextract32(p, 0, 13) : sextract32(p, 0, 12);
     TCGv_i32 addr = gen_addr(stack ? cpu_sp : cpu_r[a], after ? 0 : disp);
     uint32_t ofs = vofs(d);
+    unsigned size = stack ? a : group & 3;
 
-    if (stack || (group & 3) == 0) {
+    if (size == 0) {
         MemOp mop = MO_128 | MO_LE | MO_ATOM_NONE;
         TCGv_i64 low = tcg_temp_new_i64(), high = tcg_temp_new_i64();
         TCGv_i128 v = tcg_temp_new_i128();
@@ -986,7 +1019,7 @@ static void gen_vector_memory(unsigned group, uint32_t p, unsigned a,
             tcg_gen_st_i64(high, tcg_env, ofs + 8);
         }
     } else {
-        MemOp mop = (group & 3) == 1 ? MO_LEUQ : MO_LEUL;
+        MemOp mop = size == 1 ? MO_LEUQ : MO_LEUL;
         TCGv_i64 v = tcg_temp_new_i64();
 
         if (store) {
@@ -994,8 +1027,7 @@ static void gen_vector_memory(unsigned group, uint32_t p, unsigned a,
             tcg_gen_qemu_st_i64(v, addr, MMU_USER_IDX, mop);
         } else {
             tcg_gen_qemu_ld_i64(v, addr, MMU_USER_IDX, mop);
-            tcg_gen_st_i64(v, tcg_env, ofs);
-            tcg_gen_st_i64(tcg_constant_i64(0), tcg_env, ofs + 8);
+            store_d(d, v);
         }
     }
     if (after) {
@@ -1017,7 +1049,7 @@ static bool do_vector_insn(DisasContext *dc)
         return false;
     }
     if (group >= 8) {
-        if ((group & 3) == 3 && a) {
+        if ((group & 3) == 3 && a > 2) {
             return false;
         }
         gen_vector_memory(group, p, a, d);

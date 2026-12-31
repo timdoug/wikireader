@@ -73,14 +73,14 @@ seen by the parent; the C33 kernel shares them.
 
 ## Lockstep with wremu
 
-    qemu-c33 -plugin libc33-lockstep.so[,fatal=on][,max=N] PROGRAM ...
+    qemu-c33 -d plugin -plugin libc33-lockstep.so[,fatal=on][,max=N] PROGRAM ...
 
 `lockstep/c33-lockstep.c` links `emulator/src/c33.c` in, as the extended
 core in user mode, with wremu's loads served from the guest's memory and
 wremu's stores held back. Before each unit qemu runs, the registers and flags
 wremu reached after the previous unit are compared with qemu's, and each
-held store with the bytes in memory. After a vector instruction the
-vector registers are compared too. Then wremu runs the unit. At `int 0`,
+held store with the bytes in memory. After a SIMD or scalar FP instruction the
+checker compares all 128 bits of every vector register. Then wremu runs the unit. At `int 0`,
 a signal frame and any exception wremu takes, the kernel's part, wremu's
 state is set to qemu's. With other threads running, `ll.w`, `sc.w`, `ll.d`
 and `sc.d` units are not compared, since the word can change between the two. The
