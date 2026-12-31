@@ -13,6 +13,10 @@ module smp_data;
     reg [1:0] req = 0, wr = 0;
     reg [1:0][31:0] addr = 0, value = 0;
     reg [1:0][1:0] size = 0;
+    reg [1:0] vector = 0;
+    reg [1:0][127:0] line_out = 0;
+    reg [1:0][3:0] line_offset = 0;
+    reg [1:0][15:0] line_lanes = 0;
     wire [1:0] busy, ready;
     wire [1:0][31:0] data;
     wire d_req, write, settling, drained;
@@ -44,7 +48,8 @@ module smp_data;
         .ci_req(2'b0), .ci_ext(2'b0), .ci_addr(64'b0),
         .ci_ready(), .ci_data(), .ci_upper(),
         .cd_req(req), .cd_ext(2'b11), .cd_write(wr), .cd_copy(2'b0), .cd_double(2'b0), .cd_upper(64'b0),
-        .cd_vector(2'b0), .cd_line_out(256'b0), .cd_lanes(32'b0), .cd_line_in(),
+        .cd_vector(vector), .cd_line_out(line_out), .cd_line_offset(line_offset),
+        .cd_lanes(line_lanes), .cd_line_in(),
         .store_soon('0), .store_hint(req & wr), .cd_addr(addr), .cd_wdata(value), .cd_size(size),
         .cd_busy(busy), .cd_ready(ready), .cd_data(data),
         .i_req(), .i_addr(), .i_ready(1'b0), .i_data(16'b0), .i_upper(16'b0),
@@ -114,6 +119,35 @@ module smp_data;
         end
     endtask
 
+    // Supply the same register for both halves of a split store. Check
+    // the byte stream across the boundary independently of the rotator.
+    task automatic vector_store(input integer cpu, off, bytes);
+        reg [255:0] expected;
+        reg [127:0] payload;
+        reg [31:0] mask;
+        begin
+            expected = {mem[3], mem[2]};
+            payload = 128'hffeeddccbbaa99887766554433221100 ^ {16{8'(off + bytes)}};
+            for (integer i = 0; i < bytes; i = i+1)
+                expected[8*(i+off)+:8] = payload[8*i+:8];
+            mask = ((32'd1 << bytes) - 1) << off;
+            vector[cpu] = 1;
+            line_out[cpu] = payload;
+            line_offset[cpu] = off[3:0];
+            line_lanes[cpu] = mask[15:0];
+            store(cpu, BASE + 32'h20 + off, 3, 0);
+            if (|mask[31:16]) begin
+                line_lanes[cpu] = mask[31:16];
+                store(cpu, BASE + 32'h30, 3, 0);
+            end
+            vector[cpu] = 0;
+            settle();
+            if ({mem[3], mem[2]} !== expected)
+                $fatal(1, "CPU%0d vector store of %0d bytes at offset %0d", cpu, bytes, off);
+            load(1-cpu, BASE + 32'h2c, expected[127:96]);
+        end
+    endtask
+
     initial #20000 $fatal(1, "SMP store queue test timed out");
     initial begin
         for (integer i = 0; i < 16; i = i+1)
@@ -174,6 +208,11 @@ module smp_data;
         if (reads != 6)
             $fatal(1, "expected one more read ahead, counted %0d reads", reads);
         load(1, BASE + 32'h84, 32'h08080808);
+        settle();
+        for (integer bytes = 4; bytes <= 16; bytes = bytes*2)
+            for (integer off = 0; off < 16; off = off+1)
+                vector_store(off % 2, off, bytes);
+        $display("SMP vector stores passed at every offset for 4, 8 and 16 bytes");
         $display("SMP gathered stores, queued store reads, broadcast and window updates and read ahead passed");
         $finish;
     end

@@ -77,7 +77,7 @@ module smp_stress #(parameter integer CYCLES = 20000);
         .ci_req(fetching), .ci_ext(4'hf), .ci_addr(pc),
         .ci_ready(fetched), .ci_data(lo), .ci_upper(hi),
         .cd_req(req), .cd_ext(4'hf), .cd_write(wr), .cd_copy(4'b0), .cd_double(twice), .cd_upper(upper),
-        .cd_vector(4'b0), .cd_line_out(512'b0), .cd_lanes(64'b0), .cd_line_in(),
+        .cd_vector(4'b0), .cd_line_out(512'b0), .cd_lanes(64'b0), .cd_line_offset(16'b0), .cd_line_in(),
         .store_soon('0), .store_hint(req & wr), .cd_addr(addr), .cd_wdata(value), .cd_size(size),
         .cd_busy(busy), .cd_ready(ready), .cd_data(data),
         .i_req(), .i_addr(), .i_ready(1'b0), .i_data(16'b0), .i_upper(16'b0),

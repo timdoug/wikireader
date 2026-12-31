@@ -30,9 +30,10 @@ module c33_vector (
     output wire         busy,
     output reg  [31:0]  scalar,         // vget.w and vmsk.b, after sample
 
-    // A store: the register rotated into place in a line.
+    // A store: the unrotated register and the lane of its first byte.
     input  wire [3:0]   low,
     output reg  [127:0] store_data,
+    output reg  [3:0]   store_offset,
     output reg  [15:0]  store_first, store_second,
 
     // A load completes. The line follows in the next clock.
@@ -311,7 +312,8 @@ module c33_vector (
         c_1 <= c_x;
         c_2 <= c_1;
         if (sample) begin
-            store_data <= 128'({port_c, port_c} >> {-low, 3'b0});
+            store_data <= port_c;
+            store_offset <= low;
             store_first <= wide_mask[15:0];
             store_second <= wide_mask[31:16];
             scalar <= port_a[32*x_prefix[1:0] +: 32];

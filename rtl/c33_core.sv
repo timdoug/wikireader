@@ -53,11 +53,13 @@ module c33_core #(
     output wire        d_wide,
     output wire [31:0] d_upper,
     // d_vector marks the accesses of vector instructions, all of size 3.
-    // Of a store, d_line_out holds the bytes and d_lanes the bytes to
-    // write. d_line_in is the line of the
-    // last read of size 3, from the clock after d_ready.
+    // A store places byte i of d_line_out in lane (d_line_offset + i)
+    // modulo 16. Both parts use the same data and offset. d_lanes
+    // selects the lanes to write in this line. d_line_in is the line
+    // of the last read of size 3, from the clock after d_ready.
     output wire        d_vector,
     output wire [127:0] d_line_out,
+    output wire [3:0]   d_line_offset,
     output wire [15:0] d_lanes,
     input  wire [127:0] d_line_in,
     input  wire        d_busy,
@@ -2055,7 +2057,8 @@ module c33_core #(
             .d_load(d_advance), .d_insn(d_insn), .d_prefix(immediate_bits[12:0]),
             .active(x_valid && x_vec), .sample(xs == X_RUN), .dispatch(v_dispatch),
             .source(x_b), .busy(v_busy), .scalar(v_scalar),
-            .low(data_low), .store_data(d_line_out), .store_first(v_first), .store_second(v_second),
+            .low(data_low), .store_data(d_line_out), .store_offset(d_line_offset),
+            .store_first(v_first), .store_second(v_second),
             .load_wait(m_valid && m_dest == M_VECTOR && !d_ready),
             .load_done(m_done && m_dest == M_VECTOR), .load_idx(m_idx), .load_shift(m_vshift),
             .load_size(m_vsize), .line(d_line_in));
@@ -2063,6 +2066,7 @@ module c33_core #(
         assign v_busy = 0;
         assign v_scalar = 0;
         assign d_line_out = 0;
+        assign d_line_offset = 0;
         assign v_first = 0;
         assign v_second = 0;
     end

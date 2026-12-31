@@ -252,6 +252,7 @@ module kv260_c33_linux #(
     wire [CORES-1:0] cd_vector;
     wire [CORES-1:0][127:0] cd_line_out, cd_line_in;
     wire [CORES-1:0][15:0] cd_lanes;
+    wire [CORES-1:0][3:0] cd_line_offset;
     wire [CORES-1:0][1:0] cd_size;
     wire [CORES-1:0] cpu_sleeping /* verilator public_flat_rd */;
     wire [CORES-1:0] cpu_fault, cpu_double_fault;
@@ -319,7 +320,7 @@ module kv260_c33_linux #(
             .d_req(c_d_req), .d_write(c_d_write), .d_addr(c_d_addr), .d_size(c_d_size),
             .d_copy(c_d_copy), .d_wdata(c_d_wdata),
             .d_vector(cd_vector[cpu]), .d_line_out(cd_line_out[cpu]), .d_lanes(cd_lanes[cpu]),
-            .d_line_in(cd_line_in[cpu]),
+            .d_line_offset(cd_line_offset[cpu]), .d_line_in(cd_line_in[cpu]),
             .d_wide(cd_double[cpu]), .d_upper(cd_upper[cpu]), .d_busy(c_d_busy), .d_ready(c_d_ready), .d_rdata(c_d_rdata),
             .irq_valid(local_irq || (cpu == 0 && irq_valid)),
             .irq_vector(local_irq ? (ipi[cpu] ? 8'hf0 : 8'hf1) : irq_vector),
@@ -415,7 +416,8 @@ module kv260_c33_linux #(
         .cd_req(cd_req), .cd_ext(cd_ext), .cd_addr(cd_addr),
         .cd_write(cd_write), .cd_copy(cd_copy), .store_hint(store_hint), .store_soon(store_soon),
         .cd_size(cd_size), .cd_wdata(cd_wdata), .cd_double(cd_double), .cd_upper(cd_upper),
-        .cd_vector(cd_vector), .cd_line_out(cd_line_out), .cd_lanes(cd_lanes), .cd_line_in(cd_line_in),
+        .cd_vector(cd_vector), .cd_line_out(cd_line_out), .cd_line_offset(cd_line_offset),
+        .cd_lanes(cd_lanes), .cd_line_in(cd_line_in),
         .cd_busy(cd_busy), .cd_ready(cd_ready), .cd_data(cd_rdata),
         .i_req(i_req), .i_addr(i_addr), .i_ready(i_ready), .i_data(i_rdata), .i_upper(i_upper),
         .d_req(d_req), .d_addr(d_addr), .d_write(d_write), .d_copy(d_copy), .d_behind(d_behind), .d_read_line(d_read_line),

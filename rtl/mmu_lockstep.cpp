@@ -381,10 +381,12 @@ int main(int argc, char **argv)
                     return 1;
                 }
                 if (top->m_d_write && top->m_d_vector) {
-                    for (unsigned i = 0; i < 16; ++i)
-                        if (top->m_d_lanes >> i & 1)
-                            ram_write(ram_r, (top->m_d_addr & ~15u) + i, 1,
+                    for (unsigned i = 0; i < 16; ++i) {
+                        unsigned lane = (top->m_d_line_offset + i) & 15;
+                        if (top->m_d_lanes >> lane & 1)
+                            ram_write(ram_r, (top->m_d_addr & ~15u) + lane, 1,
                                       top->m_d_line_out[i / 4] >> (8 * (i % 4)) & 255);
+                    }
                 } else if (top->m_d_write) {
                     for (unsigned i = 0; i < 4; ++i)
                         ram_write(ram_r, top->m_d_addr + 4*i, 4,

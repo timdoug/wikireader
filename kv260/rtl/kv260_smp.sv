@@ -186,6 +186,7 @@ module kv260_smp #(
     // cd_line_in holds the line of the last read of size 3.
     input wire [N-1:0] cd_vector,
     input wire [N-1:0][127:0] cd_line_out,
+    input wire [N-1:0][3:0] cd_line_offset,
     input wire [N-1:0][15:0] cd_lanes,
     output wire [N-1:0][127:0] cd_line_in,
     output wire [N-1:0] cd_busy, cd_ready,
@@ -320,6 +321,10 @@ module kv260_smp #(
     wire [127:0] s_data = s_vector ? s_line_out : s_copy ? saved[s_cpu] : {2{s_rotated_upper, s_rotated}};
     wire b_check = enq || check;
     wire [31:0] turn_addr = cd_addr[turn];
+    // One CPU per clock can store. Rotate its register after the grant
+    // mux, before the queue and the broadcast both use the line.
+    wire [127:0] turn_data = cd_line_out[turn];
+    wire [3:0] turn_shift = -cd_line_offset[turn];
     wire [27:0] b_line = dma_store && !go ? check_line : turn_addr[31:4];
     wire [15:0] b_lanes = s_valid ? s_lanes : lanes;
     wire [127:0] b_data = s_valid ? s_data : update_data;
@@ -406,7 +411,7 @@ module kv260_smp #(
         s_copy <= cd_copy[turn] && cd_size[turn] == 3;
         s_ext <= cd_ext[turn];
         s_vector <= cd_vector[turn];
-        s_line_out <= cd_line_out[turn];
+        s_line_out <= 128'({turn_data, turn_data} >> {turn_shift, 3'b0});
         s_vlanes <= cd_lanes[turn];
         snoop <= reset ? 0 : enq ? ~(N'(1) << turn) : {N{check}};
         snoop_line <= b_line;

@@ -21,7 +21,7 @@ module smp_fetch;
         .ci_req(req), .ci_ext(ext), .ci_addr(addr),
         .ci_ready(ready), .ci_data(data), .ci_upper(upper),
         .cd_req(2'b0), .cd_write(2'b0), .cd_copy(2'b0), .cd_double(2'b0), .cd_upper(64'b0),
-        .cd_vector(2'b0), .cd_line_out(256'b0), .cd_lanes(32'b0), .cd_line_in(), .cd_ext(2'b0),
+        .cd_vector(2'b0), .cd_line_out(256'b0), .cd_lanes(32'b0), .cd_line_offset(8'b0), .cd_line_in(), .cd_ext(2'b0),
         .store_soon('0), .store_hint(2'b0), .cd_addr(64'b0), .cd_wdata(64'b0), .cd_size(4'b0),
         .cd_busy(), .cd_ready(), .cd_data(),
         .i_req(i_req), .i_addr(i_addr), .i_ready(i_ready),
