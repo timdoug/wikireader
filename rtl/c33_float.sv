@@ -69,18 +69,14 @@ module c33_float #(
                            !trial2[26] ? trial2[23:0] :
                            !trial1[26] ? trial1[23:0] : {partial[22:0], 1'b0};
 
-    // Add the increment to the packed exponent and fraction. This also
-    // carries the largest subnormal into the smallest normal, or a maximum
-    // finite number into infinity.
-    wire increment = value[7] && (value[8] || |value[6:0]);
-    wire [30:0] rounded = {exponent[7:0], value[30:8]} + {30'b0, increment};
-
-    // Common products, quotients and sums need at most one left
-    // shift. In that case the exponent decrement and the rounding
-    // increment share one carry chain.
-    wire shift_increment = value[6] && (value[7] || |value[5:0]);
-    wire [30:0] shift_rounded = {exponent[7:0], value[29:7]} +
-                                {8'hff, 22'b0, shift_increment};
+    // Use one carry chain for both positions of the leading one.
+    // A one-bit normalization subtracts one from the exponent in the
+    // same addition. ROUND follows a right shift and never normalizes.
+    wire shift_one = phase == NORMALIZE && !value[31];
+    wire [22:0] fraction = shift_one ? value[29:7] : value[30:8];
+    wire increment = shift_one ? value[6] && (value[7] || |value[5:0]) :
+                                 value[7] && (value[8] || |value[6:0]);
+    wire [30:0] rounded = {exponent[7:0], fraction} + {{8{shift_one}}, 22'b0, increment};
 
     always @(posedge clk) begin
         if (reset) begin
@@ -183,7 +179,7 @@ module c33_float #(
                 phase <= SUM;
             end
             SUM: begin
-                value <= subtract ? big - aligned : big + aligned;
+                value <= big + (aligned ^ {32{subtract}}) + {31'b0, subtract};
                 phase <= NORMALIZE;
             end
             PRODUCT: begin
@@ -208,7 +204,7 @@ module c33_float #(
                     phase <= COMPLETE;
                 end else if (value[31:30] == 2'b01 && exponent >= 10'sd2 &&
                              exponent <= 10'sd255) begin
-                    result <= {sign, shift_rounded};
+                    result <= {sign, rounded};
                     phase <= COMPLETE;
                 end else if (!value[31]) begin
                     if (value[31:24] == 0) begin
@@ -349,11 +345,12 @@ module c33_double (
                            !trial2[55] ? trial2[52:0] :
                            !trial1[55] ? trial1[52:0] : {partial[51:0], 1'b0};
 
-    wire increment = value[10] && (value[11] || |value[9:0]);
-    wire [62:0] rounded = {exponent[10:0], value[62:11]} + {62'b0, increment};
-    wire shift_increment = value[9] && (value[10] || |value[8:0]);
-    wire [62:0] shift_rounded = {exponent[10:0], value[61:10]} +
-                                {11'h7ff, 51'b0, shift_increment};
+    // As in binary32, select the fraction before the rounding adder.
+    wire shift_one = phase == NORMALIZE && !value[63];
+    wire [51:0] fraction = shift_one ? value[61:10] : value[62:11];
+    wire increment = shift_one ? value[9] && (value[10] || |value[8:0]) :
+                                 value[10] && (value[11] || |value[9:0]);
+    wire [62:0] rounded = {exponent[10:0], fraction} + {{11{shift_one}}, 51'b0, increment};
     // The leading one of a narrowed value is already at bit 63.
     wire narrow_increment = value[39] && (value[40] || |value[38:0]);
     wire [30:0] narrowed = {exponent[7:0], value[62:40]} + {30'b0, narrow_increment};
@@ -535,7 +532,7 @@ module c33_double (
                     phase <= COMPLETE;
                 end else if (value[63:62] == 2'b01 && exponent >= 13'sd2 &&
                              exponent <= 13'sd2047) begin
-                    out <= {sign, shift_rounded};
+                    out <= {sign, rounded};
                     phase <= COMPLETE;
                 end else if (!value[63]) begin
                     if (value[63:32] == 0) begin
