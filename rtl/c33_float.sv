@@ -43,6 +43,11 @@ module c33_float #(
     wire [31:0] shifted = shift_in >> distance;
     wire [31:0] discarded = shift_in & ~(32'hffff_ffff << distance);
     wire [31:0] jammed = shifted | {31'b0, |discarded};
+    // One conditional negation for both conversion directions. FLOAT
+    // needs the input magnitude, FIX the signed, truncated result.
+    wire [31:0] word_in = phase == CLASSIFY ? x : aligned;
+    wire negate = phase == CLASSIFY ? x[31] : sign;
+    wire [31:0] converted = (word_in ^ {32{negate}}) + {31'b0, negate};
     reg subtract;
     wire [9:0] gap = ax >= ay ? ax - ay : ay - ax;
     wire larger_y = ax < ay || (ax == ay && mx < my);
@@ -95,7 +100,7 @@ module c33_float #(
                 sign <= x[31];
                 phase <= COMPLETE;
                 if (fn == FLOAT) begin
-                    value <= x[31] ? -x : x;
+                    value <= converted;
                     exponent <= 10'sd158;
                     phase <= NORMALIZE;
                 end else if (fn == FIX) begin
@@ -245,11 +250,11 @@ module c33_float #(
                 phase <= COMPLETE;
             end
             TRUNCATE: begin
-                value <= shifted;
+                aligned <= shifted;
                 phase <= NEGATE;
             end
             NEGATE: begin
-                result <= sign ? -value : value;
+                result <= converted;
                 phase <= COMPLETE;
             end
             default: begin end
@@ -297,6 +302,11 @@ module c33_double (
     reg signed [12:0] ax, ay, exponent;
     reg [63:0] value;
     reg [5:0] distance;
+
+    // As in binary32, both conversions share a conditional negation.
+    wire [31:0] word_in = phase == CLASSIFY ? y[31:0] : value[31:0];
+    wire negate = phase == CLASSIFY ? signed_int && y[31] : sign;
+    wire [31:0] converted = (word_in ^ {32{negate}}) + {31'b0, negate};
 
     // Shift right in two steps and jam the discarded bits into the low bit.
     reg [63:0] big, aligned;
@@ -396,7 +406,7 @@ module c33_double (
                     CMPD, CMPS: phase <= COMPARE;
                     ITOF, UTOF: begin
                         sign <= signed_int && y[31];
-                        value <= {signed_int && y[31] ? -y[31:0] : y[31:0], 32'b0};
+                        value <= {converted, 32'b0};
                         exponent <= 13'sd1054;
                         phase <= NORMALIZE;
                     end
@@ -585,7 +595,7 @@ module c33_double (
                 phase <= NEGATE;
             end
             NEGATE: begin
-                out[31:0] <= sign ? -value[31:0] : value[31:0];
+                out[31:0] <= converted;
                 phase <= COMPLETE;
             end
             // An unordered result sets only C: the ordered branches are
