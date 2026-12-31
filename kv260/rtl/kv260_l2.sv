@@ -44,7 +44,7 @@ module kv260_l2 #(
 
     // Command port. Both enables may precede ready. The request stays
     // stable until accepted.
-    output wire                 app_cmd_ready, app_wr_ready,
+    output wire                 app_cmd_ready, app_wr_ready, app_settled,
     input  wire                 app_cmd_en, app_wr_en,
     input  wire [2:0]           app_cmd,
     input  wire [LINE_BITS-1:0] app_line,
@@ -360,7 +360,8 @@ module kv260_l2 #(
     // A lookup that hits ends in this clock, and the next command takes
     // the lookup stage. A read behind a store of the same word waits for
     // the registered write.
-    wire chain = state == S_LOOKUP && send_free && lookup_hit && !req_wt && !map_write &&
+    wire lookup_done = state == S_LOOKUP && send_free && lookup_hit && !req_wt && !map_write;
+    wire chain = lookup_done &&
                  !(req_write && app_cmd != 0 && app_line[WAY_INDEX-1:0] == req_line[WAY_INDEX-1:0]);
     always @(posedge clk) begin
         probed <= probe_next;
@@ -459,9 +460,13 @@ module kv260_l2 #(
     // A pipelined store can follow both an AW handshake and a
     // lookup that will need another AW. Reserve both slots.
     wire pipe_room = !(&writes_out[5:1]);
+    // All earlier commands reach the cache or both AXI write channels
+    // by this edge. Only acceptance of the next command depends on its
+    // address, the registered UltraRAM write and space for more writes.
+    wire idle = state == S_IDLE || (state == S_WT_SEND && wt_done);
+    assign app_settled = idle || lookup_done;
     assign app_cmd_ready = space && !writing_word &&
-                           (state == S_IDLE || (state == S_WT_SEND && wt_done) ||
-                            (pipeline && pipe_room && send_free) || chain);
+                           (idle || (pipeline && pipe_room && send_free) || chain);
     assign app_wr_ready = app_cmd_ready;
     reg [1:0] send_beat;
     assign wdata = wt_send ? wt_data : writeback[send_beat];

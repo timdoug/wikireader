@@ -6,7 +6,7 @@ module l2_writes #(parameter MAPPED = 0);
     localparam L = 28;
     localparam [L-1:0] FIRST = MAPPED ? 16384 - 96 : 0;
     reg clk = 0, reset = 1;
-    wire ready, wr_ready, awvalid, wvalid, wlast, arvalid, rd_valid;
+    wire ready, wr_ready, settled, awvalid, wvalid, wlast, arvalid, rd_valid;
     wire [48:0] awaddr, araddr;
     wire [7:0] awlen, arlen;
     wire [127:0] wdata;
@@ -29,7 +29,7 @@ module l2_writes #(parameter MAPPED = 0);
         .clk(clk), .reset(reset), .ram_base(BASE), .wt_first(FIRST), .wt_end(FIRST + L'(32)),
         .mapped(MAPPED != 0), .map_write(MAPPED && reset), .map_index({13'b0, second}),
         .map_frame(BASE[35:18] + {17'b0, !second}),
-        .app_cmd_ready(ready), .app_wr_ready(wr_ready),
+        .app_cmd_ready(ready), .app_wr_ready(wr_ready), .app_settled(settled),
         .app_cmd_en(offer && ready), .app_wr_en(offer && ready && write_cmd),
         .app_cmd(write_cmd ? 3'd0 : 3'd1), .app_line(line), .app_mask(mask),
         .app_wdata(data), .app_rd_valid(rd_valid),
@@ -110,6 +110,11 @@ module l2_writes #(parameter MAPPED = 0);
                     $fatal(1, "incorrect command handshake on write %d", sent);
                 held_aw = awvalid && !awready;
                 held_w = wvalid && !wready;
+                // Each channel can hold one beat under backpressure.
+                // Every store here bypasses the cache, so count the
+                // visible beat along with those already accepted.
+                if (settled !== (addresses + awvalid == sent && payloads + wvalid == sent))
+                    $fatal(1, "incorrect store completion at cycle %d", cycles);
                 if (awvalid && awready) addresses++;
                 if (wvalid && wready) payloads++;
                 if (bvalid) responses++;

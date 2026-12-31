@@ -167,6 +167,22 @@ struct Test {
 
     void run()
     {
+        // A store hit completes even if the next read must wait for
+        // the registered write. Check both clocks of the interlock.
+        request(0, 0);
+        while (!expected.empty() || !t.app_settled) tick();
+        request(0, 0x5a5a);
+        t.app_cmd_en = t.app_cmd = 1;
+        t.app_mask = 0xffff;
+        for (unsigned i = 0; i < 2; ++i) {
+            t.eval();
+            if (!t.app_settled || t.app_cmd_ready) fail("store/read interlock", 0);
+            tick();
+        }
+        if (!tick()) fail("read stalled after store", 0);
+        t.app_cmd_en = 0;
+        while (!expected.empty()) tick();
+
         for (unsigned pass = 0; pass < 1500; ++pass) {
             // A few lines of a few sets in several banks, so ways fill,
             // lookups hit and commands of one set follow one another.

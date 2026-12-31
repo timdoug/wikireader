@@ -378,7 +378,7 @@ module kv260_c33_linux #(
     // ------------------------------------------------------------------
     wire ext_d_valid, ext_d_busy, ext_d_ready;
     // High once the second-level cache has completed every request.
-    wire ext_settled;
+    wire ext_settled, app_settled;
     wire [31:0] ext_d_addr;
     reg [127:0] g_wdata;
     reg [15:0] g_strb;
@@ -482,7 +482,7 @@ module kv260_c33_linux #(
             $fatal(1, "the line of a direct read differs from the request");
 `endif
     assign ext_d_busy = count[FB];
-    assign ext_settled = !have && app_cmd_ready;
+    assign ext_settled = !have && app_settled;
     assign ext_d_ready = app_rd_valid;
 
     wire [31:0] axi_errors;
@@ -494,7 +494,7 @@ module kv260_c33_linux #(
         .clk(clk), .reset(fabric_reset), .ram_base(ram_base),
         .mapped(mapped), .map_write(map_write), .map_index(map_count[13:0]), .map_frame(map_frame),
         .wt_first(wt_first), .wt_end(wt_end),
-        .app_cmd_ready(app_cmd_ready), .app_wr_ready(app_wr_ready),
+        .app_cmd_ready(app_cmd_ready), .app_wr_ready(app_wr_ready), .app_settled(app_settled),
         .app_cmd_en(app_cmd_en), .app_wr_en(app_wr_en), .app_cmd(app_cmd),
         .app_line(app_line), .app_wdata(app_wdata), .app_mask(app_mask),
         .app_rd_valid(app_rd_valid), .app_rdata(app_rdata),
