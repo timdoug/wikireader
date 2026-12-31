@@ -429,8 +429,9 @@ module c33_core #(
     // Backward memmove follows each line transfer with a subtract
     // from its postincrement register. Read the independent subtrahend
     // in decode and pass the incremented base to Y during the copy.
-    wire reverse_step = (primary[15:5] == 11'b1011_1111_101 ||
-                         primary[15:5] == 11'b0000_0011_101) &&
+    wire copy_word = primary[15:8] == 8'hf9;
+    wire copy_unaligned = primary[15:8] == 8'hfa;
+    wire reverse_step = (copy_word || copy_unaligned) &&
                         other[3:0] == primary[7:4] &&
                         ((other[15:8] == 8'h26 && other[7:4] != primary[7:4]) ||
                          other[15:10] == 6'b0110_01);
@@ -485,8 +486,8 @@ module c33_core #(
     wire d_divrem = d_xvalid && first[15:8] == 8'hf3;
     wire d_float = d_xvalid && (first[15:10] == 6'b1111_01 || first[15:5] == 11'b0000_0001_001);
     wire d_fill = d_xvalid && first[15:8] == 8'hf8;
-    wire d_copy_op = d_xvalid && first[15:8] == 8'hf9;
-    wire d_copyu_op = d_xvalid && first[15:8] == 8'hfa;
+    wire d_copy_op = d_xvalid && copy_word;
+    wire d_copyu_op = d_xvalid && copy_unaligned;
     // clz.w and ctz.w read and replace rd. Bit 4 picks the direction.
     wire d_count = d_xvalid && first[15:5] == 11'b0000_0010_111;
     // The 0xe000 group: binary64, comparisons of both formats and the
@@ -3374,6 +3375,8 @@ module c33_core #(
         compared_load ? {late_miss && late_slot, late_miss, late_branch, late_cmp} : 4'd0;
     wire [2:0] profile_mem_branch /* verilator public_flat_rd */ =
         x_mem_branch ? {x_go && take_exc, run_fire && !x_pc[1], run_fire} : 3'd0;
+    wire [1:0] profile_copy_pair /* verilator public_flat_rd */ =
+        fire && y_finish && xs == X_COPY_WRITE ? {x_copyu, !x_copyu} : 2'b00;
     always @(posedge clk) begin
         if (!reset && response_ok && q_valid[2] && !(d_advance && !use_upper) &&
             !replace_tail && !d_take)

@@ -1392,6 +1392,13 @@ u_data:
 
 	/* Subtract the reverse stride from the updated source. Check
 	   aliasing, both alignments, flags, byte fallback and faults. */
+	xld.w	%r3,UVA(PG_DATA)+0xc20
+	xld.w	%r12,0xc0
+	.balign	4
+	copy.w	[%r3]+,%r12
+	sub	%r3,32
+	copy.w	[%r3]+,%r12
+	sub	%r3,%r12
 	xld.w	%r10,0x81000000+UPA(PG_DATA)+0xc3f
 	ld.w	%r6,1
 	xld.w	%r7,32

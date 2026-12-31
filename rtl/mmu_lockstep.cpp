@@ -274,17 +274,20 @@ int main(int argc, char **argv)
 {
     const char *elf = nullptr;
     uint32_t final_test = 0;
+    bool check_copy_pairs = false;
     for (int i = 1; i < argc; i++) {
         std::string arg = argv[i];
         if (arg == "--final" && i + 1 < argc)
             final_test = std::strtoul(argv[++i], nullptr, 0);
         else if (arg == "--stall" && i + 1 < argc)
             stall_state = std::strtoul(argv[++i], nullptr, 0);
+        else if (arg == "--check-copy-pairs")
+            check_copy_pairs = true;
         else
             elf = argv[i];
     }
     if (!elf) {
-        std::fprintf(stderr, "usage: mmu-lockstep ELF [--final N] [--stall SEED]\n");
+        std::fprintf(stderr, "usage: mmu-lockstep ELF [--final N] [--stall SEED] [--check-copy-pairs]\n");
         return 2;
     }
     const uint32_t seed = stall_state;
@@ -334,6 +337,7 @@ int main(int argc, char **argv)
     unsigned returns = 0, corrections = 0;
     unsigned compares = 0, branches = 0, misses = 0, slots = 0;
     unsigned mem_branches = 0, mem_cross = 0, mem_traps = 0;
+    unsigned copy_pairs = 0, copyu_pairs = 0;
     int bad = 0;
     bool finished = false;
     while (cycles < 2000000 && !bad) {
@@ -363,6 +367,9 @@ int main(int argc, char **argv)
         mem_branches += memory_step & 1;
         mem_cross += (memory_step >> 1) & 1;
         mem_traps += memory_step >> 2;
+        unsigned copy_pair = core.c33_mmu_sim__DOT__core__DOT__profile_copy_pair;
+        copy_pairs += copy_pair & 1;
+        copyu_pairs += copy_pair >> 1;
         if (pending_register >= 0 && core.c33_mmu_sim__DOT__core__DOT__w2_en) {
             if (core.c33_mmu_sim__DOT__core__DOT__m_idx == unsigned(pending_register) &&
                 core.c33_mmu_sim__DOT__core__DOT__m_data != pending_value) {
@@ -519,6 +526,10 @@ int main(int argc, char **argv)
             }
     }
     bad += print_log();
+    if (check_copy_pairs || copy_pairs || copyu_pairs)
+        std::printf("paired subtracts: %u after copy.w, %u after copyu.w\n", copy_pairs, copyu_pairs);
+    if (check_copy_pairs && (!copy_pairs || !copyu_pairs))
+        bad++;
     if (doubles)
         std::printf("stores of eight bytes: %u\n", doubles);
     if (early_used || early_stale)
