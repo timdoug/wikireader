@@ -12,7 +12,9 @@
 //   clock 2  write back and forward; second half of a multiplication
 //   clock 3  write back a product
 //
-// Loads and binary32 results are written through a second bank.
+// Loads, floating-point arithmetic and conversions write a second bank.
+// Scalar arithmetic holds execute until writeback. Scalar moves use the
+// short SIMD pipeline, including its normal forwarding and hazards.
 module c33_vector (
     input  wire         clk, reset,
 
@@ -20,6 +22,11 @@ module c33_vector (
     input  wire         d_load,
     input  wire [15:0]  d_insn,
     input  wire [12:0]  d_prefix,
+    input  wire         d_fp, d_fp_write, d_fmov,
+    input  wire         x_fp, fp_commit,
+    output wire [31:0]  fp_integer,
+    output wire [3:0]   fp_flags,
+    output wire         fp_done,
 
     // active is high while the instruction is in execute, sample in the first
     // step there, and dispatch in the clock in which that step ends. For a
@@ -49,14 +56,17 @@ module c33_vector (
     wire [8:0] op = d_prefix[12:4];
     wire [3:0] fb = d_prefix[3:0], fc = d_prefix[7:4];
     wire three = group == 0, four = group == 1, shifts = group == 2, moves = group == 3;
-    wire memory = group[3];
+    wire memory = group[3] && !d_fmov;
     wire is_vtbl = four && d_prefix[12:8] == 1;
     wire is_valign = four && d_prefix[12:8] == 2;
     wire is_vsel = four && d_prefix[12:8] == 0;
     wire is_vdup = moves && op[2:0] < 3;
     wire is_vdupl = moves && op[2:0] == 3;
     wire is_vins = moves && op[2:0] == 4;
-    wire to_scalar = moves && op[2:0] > 4;
+    wire to_scalar = d_fmov ? group == 12 : moves && op[2:0] > 4;
+    wire from_scalar = d_fmov && group == 11;
+    wire fp_gpr = d_insn[15:8] == 8'he6 || d_insn[15:9] == 7'b1110_100;
+    wire fp_binary = d_insn[12] || group < 6;
     wire is_mul = three && !op[6] && op[5] && (op[4:0] == 2 || op[4:0] == 3 || op[4:0] == 12);
     wire is_float = three && op[6] && (op[3:0] < 3 || op[3:2] == 3);
     wire is_perm = is_vtbl || is_valign || is_vdup || is_vdupl || is_vins ||
@@ -88,14 +98,20 @@ module c33_vector (
     reg [3:0] ra, rb, rc, rd;
     reg use_a, use_b, use_c, writes;
     reg x_mul, x_float, x_short, x_vtbl, x_vsel, x_gpr_a, x_gpr_b, x_mask;
+    reg x_fmov, x_single, x_fp_gpr, x_fp_single_convert;
+    reg [3:0] x_fp_op;
     reg [1:0] x_group, x_bytes;
     reg [9:0] x_prefix;
-    wire [3:0] next_a = is_vins ? fd : fa;
+    // Scalar binary arithmetic reads the old destination on port B and
+    // the source on port A. Unary operations only need the source.
+    wire [3:0] next_a = is_vins && !d_fp ? fd : fa;
+    wire [3:0] next_b = d_fp ? fd : fb;
     wire [3:0] next_c = memory ? fd : fc;
-    wire next_use_a = three || four || shifts || is_vdupl || is_vins || to_scalar;
-    wire next_use_b = (three && !(op[6] && op[3:2] == 3)) || four;
-    wire next_use_c = is_vsel || is_vtbl || (memory && group[2]);
-    wire next_writes = !to_scalar && !(memory && group[2]);
+    wire next_use_a = d_fp ? !fp_gpr : d_fmov ? !from_scalar :
+                      three || four || shifts || is_vdupl || is_vins || to_scalar;
+    wire next_use_b = d_fp ? fp_binary : (three && !(op[6] && op[3:2] == 3)) || four;
+    wire next_use_c = !d_fp && (is_vsel || is_vtbl || (memory && group[2]));
+    wire next_writes = d_fp ? d_fp_write : !to_scalar && !(memory && group[2]);
 
     // Controls of the first pipeline stage, prepared in decode.
     typedef struct packed {
@@ -147,7 +163,7 @@ module c33_vector (
             c_next.fgt = op == 69 || op == 73 || op == 74;
             c_next.feq = op == 72 || op == 74;
         end
-        c_next.perm = is_perm;
+        c_next.perm = is_perm || d_fmov;
         c_next.shift = shifts;
         c_next.left = d_prefix[8:6] == 0;
         c_next.arithmetic = d_prefix[7];
@@ -160,26 +176,31 @@ module c33_vector (
     always @(posedge clk)
         if (d_load) begin
             ra <= next_a;
-            rb <= fb;
+            rb <= next_b;
             rc <= next_c;
             rd <= fd;
             use_a <= next_use_a;
             use_b <= next_use_b;
             use_c <= next_use_c;
             writes <= next_writes;
-            x_mul <= is_mul;
-            x_float <= is_float;
-            x_short <= !memory && !to_scalar && !is_mul && !is_float;
+            x_mul <= !d_fp && is_mul;
+            x_float <= !d_fp && is_float;
+            x_short <= !d_fp && !memory && !to_scalar && !is_mul && !is_float;
+            x_fmov <= d_fmov;
+            x_single <= d_insn[12] || group[3:1] == 3;
+            x_fp_single_convert <= d_insn[15:9] == 7'b1110_011;
+            x_fp_op <= group;
+            x_fp_gpr <= fp_gpr;
             x_vtbl <= is_vtbl;
             x_vsel <= is_vsel;
-            x_gpr_a <= is_vdup;
+            x_gpr_a <= is_vdup || from_scalar;
             x_gpr_b <= is_vins;
-            x_mask <= op[1];
+            x_mask <= op[1] && !d_fmov;
             // Expand the byte selectors alongside the register reads.
             // Decode's late enable only has to hold the encoding.
             x_group <= group[1:0];
-            x_prefix <= d_prefix[9:0];
-            x_bytes <= group[1:0] == 3 ? 2'd0 : group[1:0];
+            x_prefix <= d_fmov ? 10'b0 : d_prefix[9:0];
+            x_bytes <= group[1:0] == 3 ? fa[1:0] : group[1:0];
             c_x <= c_next;
         end
 
@@ -187,7 +208,7 @@ module c33_vector (
     // Registers, results and the scoreboard
     // ------------------------------------------------------------------
     // Bank s holds the results of the pipeline and bank l loads and
-    // binary32 results. newest selects the bank of each register.
+    // FP results. newest selects the bank of each register.
     (* ram_style = "distributed" *) reg [127:0] bank_s [0:15];
     (* ram_style = "distributed" *) reg [127:0] bank_l [0:15];
     reg [15:0] newest;
@@ -208,6 +229,9 @@ module c33_vector (
     reg [3:0] lw_idx;
     reg [1:0] lw_size;
     wire [127:0] float_data;
+    wire [63:0] double_data;
+    wire [63:0] fp_result = x_single ? {32'b0, float_data[31:0]} : double_data;
+    assign fp_integer = fp_result[31:0];
     reg float_busy, float_run;
     reg [3:0] float_idx;
     wire float_done;
@@ -224,7 +248,12 @@ module c33_vector (
             bank_s[w_idx] <= w_data;
             newest[w_idx] <= 0;
         end
-        if (l_valid) begin
+        // The next instruction reads the RAM after scalar writeback.
+        // Keep this mux out of the forwarding paths.
+        if (fp_commit) begin
+            bank_l[rd] <= {64'b0, fp_result};
+            newest[rd] <= 1;
+        end else if (l_valid) begin
             bank_l[l_idx] <= l_data;
             newest[l_idx] <= 1;
         end
@@ -247,7 +276,7 @@ module c33_vector (
     // multiply in its first stage, the single binary32 operation and
     // the memory stage can keep an older destination busy longer.
     function automatic uses_next(input [3:0] idx);
-        uses_next = (next_use_a && next_a == idx) || (next_use_b && fb == idx) ||
+        uses_next = (next_use_a && next_a == idx) || (next_use_b && next_b == idx) ||
                     (next_use_c && next_c == idx) || (next_writes && fd == idx);
     endfunction
     function automatic uses_held(input [3:0] idx);
@@ -268,7 +297,7 @@ module c33_vector (
     always @(posedge clk)
         stall <= d_load ? stall_next : stall_held;
     // A product takes the write port one clock later than other results.
-    assign busy = stall || (x_short && e1_valid && e1_mul) || (x_float && float_busy);
+    assign busy = stall || (x_short && e1_valid && e1_mul) || ((x_float || x_fp) && float_busy);
 
     always @(posedge clk) begin
         if (reset) begin
@@ -304,6 +333,9 @@ module c33_vector (
         if (!reset && e1_ends && e2_valid)
             $fatal(1, "two vector results in one clock");
     always @(posedge clk)
+        if (!reset && fp_commit && (l_valid || (w_valid && w_idx == rd)))
+            $fatal(1, "conflicting scalar FP writeback");
+    always @(posedge clk)
         if (!reset && dispatch && x_float && float_busy)
             $fatal(1, "overlapping vector floating-point operations");
 `endif
@@ -320,7 +352,8 @@ module c33_vector (
         vb <= x_gpr_b ? {4{source}} : port_b;
         vc <= x_vsel ? port_c : 128'b0;
         for (integer i = 0; i < 16; i = i + 1)
-            route[i] <= x_vtbl ? {|port_c[8*i+5 +: 3], port_c[8*i +: 5]} :
+            route[i] <= x_fmov ? {i >= 8 || (i >= 4 && x_group != 2), 1'b0, i[3:0]} :
+                        x_vtbl ? {|port_c[8*i+5 +: 3], port_c[8*i +: 5]} :
                                 {1'b0, pick(i, x_group, x_prefix)};
         c_1 <= c_x;
         c_2 <= c_1;
@@ -444,13 +477,29 @@ module c33_vector (
         r_product <= !e2_valid ? 128'b0 : c_2.product_half ? product_h : product;
 
     // ------------------------------------------------------------------
-    // Binary32 lanes, one instruction at a time
+    // Share lane zero, including its divider, with scalar binary32.
+    // A scalar start can repeat while execute waits on an older result.
+    // Never restart a vector operation that's still using the lanes.
     // ------------------------------------------------------------------
     wire [3:0] lane_done;
+    wire scalar_start = sample && x_fp && !float_busy;
+    wire single_start = scalar_start && x_single;
+    wire [2:0] single_op = x_fp_single_convert ? {2'b10, x_fp_op[0]} : {1'b0, x_fp_op[1:0]};
+    wire [31:0] single_a = x_fp_gpr ? source : single_op[2] ? port_a[31:0] : port_b[31:0];
     for (genvar j = 0; j < 4; j = j + 1) begin : binary32
-        c33_float #(.DIVIDER(0)) lane (
-            .clk(clk), .reset(reset), .start(e1_valid && e1_float), .op(c_1.float_op),
-            .a(va[32*j +: 32]), .b(vb[32*j +: 32]), .done(lane_done[j]), .result(float_data[32*j +: 32]));
+        wire use_scalar = j == 0 && single_start;
+        c33_float #(.DIVIDER(j == 0)) lane (
+            .clk(clk), .reset(reset), .start((e1_valid && e1_float) || use_scalar),
+            .op(use_scalar ? single_op : c_1.float_op),
+            .a(use_scalar ? single_a : va[32*j +: 32]),
+            .b(use_scalar ? port_a[31:0] : vb[32*j +: 32]),
+            .done(lane_done[j]), .result(float_data[32*j +: 32]));
     end
+    wire double_done;
+    c33_double binary64 (
+        .clk(clk), .reset(reset), .start(scalar_start && !x_single),
+        .op(x_fp_op), .a(port_b[63:0]), .b(x_fp_gpr ? {32'b0, source} : port_a[63:0]),
+        .done(double_done), .result(double_data), .flags(fp_flags));
     assign float_done = &lane_done;
+    assign fp_done = x_single ? lane_done[0] : double_done;
 endmodule

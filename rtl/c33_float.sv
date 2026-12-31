@@ -1,4 +1,4 @@
-// Binary32 operations on ordinary C33 registers. Round to nearest even,
+// Binary32 operations for a C33ext SIMD lane. Round to nearest even,
 // gradual underflow, with the same NaNs and conversions as C33 soft-fp.
 // The caller can repeat start while execute stalls. Hold the completed
 // result through writeback, until the next start.
@@ -262,16 +262,15 @@ module c33_float #(
     end
 endmodule
 
-// Binary64 operations on pairs of C33 registers, the comparisons of both
+// Binary64 operations on low SIMD lanes, the comparisons of both
 // formats and the conversions between them. Rounding, NaNs and conversions
 // follow the binary32 unit. The start and completion rules are the same.
-// result holds the low word. `next` replaces it with the high word.
 module c33_double (
-    input  wire        clk, reset, start, next,
+    input  wire        clk, reset, start,
     input  wire [3:0]  op,       // bits 11-8 of the instruction
     input  wire [63:0] a, b,     // the unary operations read b
     output wire        done,
-    output wire [31:0] result,
+    output wire [63:0] result,
     output reg  [3:0]  flags     // C, V, Z, N
 );
     localparam [3:0] ADD = 0, SUB = 1, MUL = 2, DIV = 3, CMPD = 4, CMPS = 5,
@@ -283,7 +282,7 @@ module c33_double (
     reg [3:0] phase;
     assign done = phase == COMPLETE;
     reg [63:0] out;
-    assign result = out[31:0];
+    assign result = out;
 
     reg [3:0] fn;
     reg [63:0] x, y;
@@ -384,8 +383,6 @@ module c33_double (
                                   nan_x || nan_y;
         both_zero <= fn == CMPS ? x[30:0] == 0 && y[30:0] == 0 : zero_x && zero_y;
 
-        if (next)
-            out[31:0] <= out[63:32];
         if (reset) begin
             phase <= IDLE;
         end else if (start) begin
@@ -595,7 +592,7 @@ module c33_double (
                 phase <= NEGATE;
             end
             NEGATE: begin
-                out[31:0] <= converted;
+                out <= {32'b0, converted};
                 phase <= COMPLETE;
             end
             // An unordered result sets only C: the ordered branches are

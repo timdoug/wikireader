@@ -1,4 +1,4 @@
-/* Exercise every register combination in the unprefixed F0-FA groups.
+/* Exercise the integer and binary32 instructions in unprefixed F0-FA.
  * mmu_lockstep compares the GPRs, special registers and memory with the
  * emulator, including when the base is also the displacement or value. */
 #include "mmu_test.h"
@@ -16,7 +16,7 @@ _start:
 	ld.w	%r0,0
 
 	/* Count the vacated encodings in supervisor mode. */
-	.irp	base,0x0060,0x0160,0x0260,0x0360,0x01e0,0x0380,0x03a0,0xbf60,0xbfa0
+	.irp	base,0x0060,0x0120,0x0160,0x0260,0x0360,0x01e0,0x0380,0x03a0,0xbf60,0xbfa0
 	.irp	reg,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15
 	.short	\base + \reg, \base + 16 + \reg
 	.endr
@@ -26,7 +26,7 @@ _start:
 	.short	\base + \reg
 	.endr
 	.endr
-	xcmp	%r0,352
+	xcmp	%r0,384
 	jrne	fail
 	xld.w	%r5,fail
 	ld.w	[%r4],%r5
@@ -38,6 +38,8 @@ fail:
 	jp	fail
 
 begin:
+	xld.w	%r4,PSR_VE
+	ld.w	%psr,%r4
 	.irp	rs,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15
 	.irp	rd,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15
 	xld.w	%r\rd,0x8af3c162
@@ -49,10 +51,13 @@ begin:
 	divremu.w %r\rd,%r\rs
 	xld.w	%r\rd,0x40400000
 	xld.w	%r\rs,0x40000000
-	fadd.s	%r\rd,%r\rs
-	fsub.s	%r\rd,%r\rs
-	fmul.s	%r\rd,%r\rs
-	fdiv.s	%r\rd,%r\rs
+	fmov.s	%s\rd,%r\rd
+	fmov.s	%s\rs,%r\rs
+	fadd.s	%s\rd,%s\rs
+	fsub.s	%s\rd,%s\rs
+	fmul.s	%s\rd,%s\rs
+	fdiv.s	%s\rd,%s\rs
+	fmov.s	%r\rd,%s\rd
 
 	/* Store the result, then copy at offsets 0 and 8.
 	 * With aliased operands doubling either base is line aligned. */

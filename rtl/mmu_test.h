@@ -52,6 +52,7 @@
    page of RAM, a page outside RAM, and RAM. */
 #define PG_SPLIT	24
 
+#define PSR_VE		0x2000
 #define PSR_U		0x1000
 #define PSR_IE		0x10
 

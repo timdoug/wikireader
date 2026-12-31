@@ -3,8 +3,8 @@
 
     vector_test.py SEED [COUNT] > program.S
 
-The program mixes the instructions of kv260/MMU.md 8.12 with integer code:
-every operation, loads and stores at any address, accesses across lines and
+The program mixes SIMD and scalar FP with integer code.
+It exercises loads and stores at any address, accesses across lines and
 into faulting pages, and undefined encodings. The registers are stored to
 memory at intervals, where the harness compares both models.
 """
@@ -19,7 +19,6 @@ THREE = ([*range(0, 3), *range(4, 7), *range(8, 11), *range(12, 15), *range(16, 
           *range(20, 23), *range(24, 45), 64, 65, 66, 68, 69, 72, 73, 74, 76, 77])
 WIDE = 0x81201000           # PG_DATA through the megapage of RAM
 SPLIT = 0x40018000          # PG_SPLIT, seven pages
-SIZES = {8: 16, 9: 8, 10: 4, 11: 16, 12: 16, 13: 8, 14: 4, 15: 16}
 base = {}
 recent = [0, 1, 2, 3]
 
@@ -57,6 +56,14 @@ def operation():
         emit(3, op << 4 | lane, source, rng.randrange(8, 12) if op > 4 else dest())
 
 
+def scalar_fp():
+    op = rng.choice([*range(0xe0, 0xee), *range(0xf4, 0xf8), *range(0xfb, 0xff)])
+    src = rng.randrange(8, 12) if op in (0xe6, 0xe8, 0xe9, 0xfb) else reg()
+    dst = rng.randrange(8, 12) if op in (0xe7, 0xea, 0xeb, 0xfc) else (
+        reg() if op in (0xe4, 0xe5) else dest())
+    print(f"\t.short\t{op << 8 | src << 4 | dst:#06x}")
+
+
 def point(r, address):
     print(f"\txld.w\t%r{r},{address:#x}")
     base[r] = address
@@ -64,10 +71,9 @@ def point(r, address):
 
 def memory():
     group = rng.choice((8, 8, 8, 9, 10, 12, 12, 12, 13, 14, 11, 15))
-    size = SIZES[group]
     d = reg() if group >= 12 else dest()
     if group & 3 == 3:
-        emit(group, rng.randrange(200), 0, d)
+        emit(group, rng.randrange(200), rng.randrange(3), d)
         return
     r = rng.randrange(4, 8)
     if r not in base or rng.random() < .3:
@@ -175,7 +181,16 @@ enable:	ld.w	%r13,%far
 	ld.w	[%sp],%r12
 	reti
 
-begin:""")
+begin:
+	/* First use in a call slot faults before the return address is pushed.
+	   Retry with VE enabled and return through another FP slot. */
+	xld.w	%r8,7
+	call.d	1f
+	itof.d	%d15,%r8
+	jp	2f
+1:	ret.d
+	fadd.d	%d15,%d15
+2:	ftoi.d	%r8,%d15""")
 # Fill the registers from memory before the first operation.
 point(4, WIDE)
 for i in range(16):
@@ -197,9 +212,30 @@ print("""
 	vld.q	%v6,[%r4+7]
 	vziph.h	%v7,%v0,%v6
 	vst.q	[%r4+64],%v7
-	vst.q	[%r4+80],%v6""")
+	vst.q	[%r4+80],%v6
+
+	/* The scalar and packed ALUs share lane 0. Chain their results
+	   through vector moves, narrow stack transfers and both source ports. */
+	vfadd.s	%v9,%v3,%v3
+	fadd.s	%s9,%s9
+	fmov.s	%s5,%s9
+	fcvt.d.s %d5,%s5
+	vst.d	[%sp+3],%v5
+	vld.d	%v7,[%sp+3]
+	fadd.d	%d7,%d5
+	fmov.d	%d11,%d7
+	fcvt.s.d %s11,%d11
+	vst.w	[%sp+13],%v11
+	vld.w	%v13,[%sp+13]
+	vfsub.s	%v15,%v13,%v11
+	fmov.s	%r8,%s15
+	fmov.s	%s1,%r8
+	vst.q	[%r4+96],%v1
+	vst.q	[%r4+112],%v5
+	vst.q	[%r4+128],%v11""")
 for i in range(count):
-    rng.choices((operation, memory, fault, undefined, integer, dump), (50, 25, 2, 1, 15, 1))[0]()
+    rng.choices((operation, scalar_fp, memory, fault, undefined, integer, dump),
+                (45, 17, 25, 2, 1, 15, 1))[0]()
     if rng.random() < .004:
         print("\tld.w\t%r12,%psr\n\txand\t%r12,0x1fff\n\tld.w\t%psr,%r12")
 dump()

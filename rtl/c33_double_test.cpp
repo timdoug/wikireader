@@ -109,13 +109,6 @@ static void check(unsigned op, uint64_t a, uint64_t b) {
     if ((tests & 63) == 0) tick();
     if (!dut.done) fail("timeout", op, a, b, 0, want);
     uint64_t got = compare ? dut.flags : dut.result;
-    if (!compare && op != 10 && op != 11 && op != 13) {
-        dut.next = 1;
-        tick();
-        dut.next = 0;
-        dut.eval();
-        got |= uint64_t(dut.result) << 32;
-    }
     if (got != want) fail("RTL", op, a, b, got, want);
     slowest[op] = std::max(slowest[op], cycles);
     ++tests;

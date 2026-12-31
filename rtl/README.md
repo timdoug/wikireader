@@ -247,22 +247,23 @@ execute cycles.
 `divremu.w` aligns the divisor by the highest set bits and tests one
 quotient bit per clock. It returns the remainder in ALR.
 `c33_float.sv` performs single-precision arithmetic and signed integer
-conversion on GPRs. It uses a 24-bit significand multiplier and a
-divider that generates two bits per clock. For each digit, the divider
+conversion. Scalar instructions share SIMD lane 0, which includes a
+24-bit significand multiplier and a divider that generates two bits per clock. For each digit, the divider
 subtracts one, two and three times the divisor in parallel and keeps
 the largest multiple that fits. After 13 digits the final remainder
 supplies the sticky bit. A common rounding path handles normalized
-results and a one-bit left shift directly. Execute waits
-for completion, then forwards the result through the same write port
-as pixel and integer division operations.
+results and a one-bit left shift directly.
 `c33_double`, in the same file, performs double-precision arithmetic,
-comparisons in both formats and the conversions. On the first execute
-clock it reads the high words through the second integer lane's ports.
-That lane can read the next instruction's operands on the last clock.
-This also works for the high word of `sc.d`. The multiplier
-sums eight 26 by 13 bit products in pipeline stages. The low and high
-words of a result are written in consecutive clocks.
-`c33_vector.sv` holds the sixteen 128-bit registers and the lane units.
+comparisons in both formats and conversions. Its multiplier sums eight
+26 by 13 bit products in pipeline stages. Both words of a double now
+return in one clock. Only `sc.d` borrows a second-lane integer read port.
+
+`c33_vector.sv` holds sixteen 128-bit registers. The low 32 and 64 bits
+serve as scalar registers. Moves use the short SIMD pipeline. Arithmetic
+and conversions hold execute until writeback and use the load bank to
+write scalar FP results. Scalar and SIMD instructions share forwarding,
+dependency checks and the VE trap, including a check before a delayed
+call or return can change the stack.
 Integer adds, compares, shuffles and shifts take one execute stage behind
 the operand registers, and multiplies are pipelined through 24 DSPs.
 `c33_mmu.sv` sits between the core and the memory ports. Its 16 fetch,
@@ -287,8 +288,8 @@ the C model of the emulator, and the harness compares the registers, special
 registers and stored words at every retirement, with and without random
 memory stalls (`MMU_STALL_SEEDS`). `scalar_test.S` exercises all 2,816
 register combinations in the unprefixed F0–FA groups and checks that the
-352 vacated words raise vector 3. `vector_test.S` checks the prefixed
-vector instructions. A separate Icarus test checks 65,536
+384 vacated words raise vector 3. `vector_test.S` mixes scalar and SIMD operations,
+including first use in a delay slot and narrow stack loads and stores. A separate Icarus test checks 65,536
 vectors each for `mul8x4`, `addsat.b`, `vmuln.b` and `vmula.b` against
 integer arithmetic.
 The MMU tests exercise forwarding and register aliasing for
