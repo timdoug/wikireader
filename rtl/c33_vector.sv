@@ -63,16 +63,16 @@ module c33_vector (
 
     // The byte that the crossbar places in byte i of the result. The bytes
     // of the first operand are 0 to 15 and those of the second 16 to 31.
-    function automatic [4:0] pick(input integer i, input [15:0] insn, input [12:0] p);
+    function automatic [4:0] pick(input integer i, input [1:0] kind, input [9:0] p);
         reg [3:0] n, lane, from;
         begin
             n = i[3:0];
             lane = n >> p[5:4];
             from = (lane >> 1) + (p[6] ? 4'd8 >> p[5:4] : 4'd0);
-            if (insn[8] == 0)                       // vzipl, vziph, vuzp
+            if (kind[0] == 0)                       // vzipl, vziph, vuzp
                 pick = p[9] ? (p[4] ? {n[3:1], 1'b0, n[0]} : {n, 1'b0}) :
                        {lane[0], (from << p[5:4]) | (n & ~(4'hf << p[5:4]))};
-            else if (!insn[9])                      // valign
+            else if (!kind[1])                      // valign
                 pick = {1'b0, n} + {1'b0, p[7:4]};
             else case (p[6:4])                      // moves
                 0: pick = 0;
@@ -87,8 +87,8 @@ module c33_vector (
     reg [3:0] ra, rb, rc, rd;
     reg use_a, use_b, use_c, writes;
     reg x_mul, x_float, x_short, x_vtbl, x_gpr_a, x_gpr_b, x_mask;
-    reg [1:0] x_lane, x_bytes;
-    reg [4:0] x_pick [0:15];
+    reg [1:0] x_group, x_bytes;
+    reg [9:0] x_prefix;
     wire [3:0] next_a = is_vins ? fd : fa;
     wire [3:0] next_c = memory ? fd : fc;
     wire next_use_a = three || four || shifts || is_vdupl || is_vins || to_scalar;
@@ -163,11 +163,12 @@ module c33_vector (
             x_gpr_a <= is_vdup;
             x_gpr_b <= is_vins;
             x_mask <= op[1];
-            x_lane <= d_prefix[1:0];
+            // Expand the byte selectors alongside the register reads.
+            // Decode's late enable only has to hold the encoding.
+            x_group <= group[1:0];
+            x_prefix <= d_prefix[9:0];
             x_bytes <= group[1:0] == 3 ? 2'd0 : group[1:0];
             c_x <= c_next;
-            for (integer i = 0; i < 16; i = i + 1)
-                x_pick[i] <= pick(i, d_insn, d_prefix);
         end
 
     // ------------------------------------------------------------------
@@ -305,14 +306,15 @@ module c33_vector (
         vb <= x_gpr_b ? {4{source}} : port_b;
         vc <= port_c;
         for (integer i = 0; i < 16; i = i + 1)
-            route[i] <= x_vtbl ? {|port_c[8*i+5 +: 3], port_c[8*i +: 5]} : {1'b0, x_pick[i]};
+            route[i] <= x_vtbl ? {|port_c[8*i+5 +: 3], port_c[8*i +: 5]} :
+                                {1'b0, pick(i, x_group, x_prefix)};
         c_1 <= c_x;
         c_2 <= c_1;
         if (sample) begin
             store_data <= 128'({port_c, port_c} >> {-low, 3'b0});
             store_first <= wide_mask[15:0];
             store_second <= wide_mask[31:16];
-            scalar <= port_a[32*x_lane +: 32];
+            scalar <= port_a[32*x_prefix[1:0] +: 32];
             if (x_mask) begin
                 scalar <= 0;
                 for (integer i = 0; i < 16; i = i + 1)
