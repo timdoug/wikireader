@@ -764,6 +764,54 @@ static void wr(struct c33 *c, uint32_t a, unsigned sz, uint32_t v)
 		c->frontend_code_dirty = true;
 }
 
+/* Scalar FP and SIMD share one bank, including the lazy first-use trap. */
+static bool vector_disabled(struct c33 *c)
+{
+	if (c->sr[SR_PSR] & PSR_VE)
+		return false;
+	c->sr[SR_FAR] = c->cur_pc;
+	c->sr[SR_FSR] = C33_FAULT_VECTOR | (c->sr[SR_PSR] & PSR_U ? 1u << 6 : 0);
+	unit_raise(c, C33_VECTOR_PRIVILEGE, c->unit_pc);
+	return true;
+}
+
+static bool scalar_fp(struct c33 *c, unsigned opcode, unsigned rd, unsigned rs)
+{
+	uint64_t a, b, result;
+	uint32_t flags;
+
+	if (vector_disabled(c))
+		return true;
+	a = c->v[rd].w[0] | (uint64_t)c->v[rd].w[1] << 32;
+	b = c->v[rs].w[0] | (uint64_t)c->v[rs].w[1] << 32;
+	switch (opcode) {
+	case 0xe4: case 0xe5:                     /* fcmp.d, fcmp.s */
+		flags = opcode == 0xe4 ? c33_compare64(a, b) : c33_compare32(a, b);
+		c->sr[SR_PSR] = (c->sr[SR_PSR] & ~15u) | flags;
+		return true;
+	case 0xe6: result = c33_binary32(4, c->r[rs], 0); break;
+	case 0xe7: c->r[rd] = c33_binary32(5, b, 0); return true;
+	case 0xe8: case 0xe9:
+		result = c33_binary64(opcode & 15, 0, c->r[rs]);
+		break;
+	case 0xea: case 0xeb:
+		c->r[rd] = c33_binary64(opcode & 15, 0, b);
+		return true;
+	case 0xf4: case 0xf5: case 0xf6: case 0xf7:
+		result = c33_binary32(opcode & 3, a, b);
+		break;
+	case 0xfb: result = c->r[rs]; break;      /* fmov.s s,r */
+	case 0xfc: c->r[rd] = b; return true;    /* fmov.s r,s */
+	case 0xfd: result = (uint32_t)b; break;  /* fmov.s s,s */
+	case 0xfe: result = b; break;            /* fmov.d d,d */
+	default:                                  /* binary64 and fcvt */
+		result = c33_binary64(opcode & 15, a, b);
+		break;
+	}
+	c->v[rd] = (union c33_vector){.w = {result, result >> 32}};
+	return true;
+}
+
 /*
  * The instructions of the extended personality (MMU.md 5.7, 7, 8). They sit
  * in encodings the PE leaves unassigned, so the decoder reports
@@ -803,38 +851,9 @@ static bool ext_insn(struct c33 *c, uint16_t insn)
 		c->r[rx] = crc;
 		return true;
 	}
-	if ((opcode & 0xfc) == 0xf4) {        /* fadd.s, fsub.s, fmul.s, fdiv.s */
-		c->r[rx] = c33_binary32(opcode & 3, c->r[rx], c->r[ry]);
-		return true;
-	}
-	if ((insn & 0xffe0u) == 0x0120u) {      /* itof.s, ftoi.s */
-		c->r[rx] = c33_binary32(4 + (ry & 1), c->r[rx], 0);
-		return true;
-	}
-	if ((insn & 0xf000u) == 0xe000u && (insn & 0xfe00u) != 0xee00u) {
-		/* binary64, compares, conversions */
-		unsigned op = opcode & 15;
-		/* Undefined operations, and operands that have to be pairs. */
-		static const uint16_t valid = 0x3f3f;
-		static const uint16_t rx_pair = 0x131f, ry_pair = 0x2c1f;
-		uint64_t a, b;
-
-		if (!(valid >> op & 1) || ((rx & 1) && (rx_pair >> op & 1)) ||
-		    ((ry & 1) && (ry_pair >> op & 1)))
-			return false;
-		a = c->r[rx] | (uint64_t)c->r[rx | 1] << 32;
-		b = c->r[ry] | (uint64_t)c->r[ry | 1] << 32;
-		if (op == 4 || op == 5) {       /* fcmp.d, fcmp.s */
-			v = op == 4 ? c33_compare64(a, b) : c33_compare32(a, b);
-			c->sr[SR_PSR] = (c->sr[SR_PSR] & ~15u) | v;
-			return true;
-		}
-		a = c33_binary64(op, a, b);
-		c->r[rx] = a;
-		if (rx_pair >> op & 1)
-			c->r[rx + 1] = a >> 32;
-		return true;
-	}
+	if ((opcode >= 0xe0 && opcode <= 0xed) || (opcode & 0xfc) == 0xf4 ||
+	    (opcode >= 0xfb && opcode <= 0xfe))
+		return scalar_fp(c, opcode, rx, ry);
 	if (opcode == 0xf3) {                 /* divremu.w %rx,%ry */
 		uint32_t num = c->r[rx], den = c->r[ry];
 		c->r[rx] = den ? num / den : 0;
@@ -974,16 +993,11 @@ static bool vector_insn(struct c33 *c, uint16_t insn)
 	if ((insn & 0xf000u) != 0xf000u || c->n_ext != 1)
 		return false;
 	if (group < 8 ? !c33_vector_op(c->v, c->r, group, p, a, d, false)
-		      : stack && a)
+		      : stack && a > 2)
 		return false;
 	c->n_ext = 0;
-	if (!(c->sr[SR_PSR] & PSR_VE)) {
-		c->sr[SR_FAR] = c->cur_pc;
-		c->sr[SR_FSR] = C33_FAULT_VECTOR |
-				(c->sr[SR_PSR] & PSR_U ? 1u << 6 : 0);
-		unit_raise(c, C33_VECTOR_PRIVILEGE, c->unit_pc);
+	if (vector_disabled(c))
 		return true;
-	}
 	if (group < 8)
 		return c33_vector_op(c->v, c->r, group, p, a, d, true);
 
@@ -991,7 +1005,7 @@ static bool vector_insn(struct c33 *c, uint16_t insn)
 	disp = stack ? (int32_t)(p << 19) >> 19 : (int32_t)(p << 20) >> 20;
 	base = stack ? c->sr[SR_SP] : c->r[a];
 	va = after ? base : base + disp;
-	size = stack ? 16 : 16u >> (group & 3);
+	size = 16u >> (stack ? a : group & 3);
 	if (va & (size - 1)) {
 		head = translate_unaligned(c, va, size,
 					   store ? ACC_STORE : ACC_LOAD, pa);

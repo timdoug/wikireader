@@ -25,7 +25,7 @@ and the S1C33E07 manual (`id001580.pdf`) for reserved special registers;
 | TLB maintenance | `tlbi.va`, `tlbi.asid`, `tlbi.all` |
 | Ordering | `fence` |
 | Atomics | `ll.w`, `sc.w`, `ll.d`, `sc.d` |
-| Vectors | Sixteen 128-bit registers, integer and binary32 lanes, enabled by PSR.VE |
+| Vectors | Sixteen 128-bit registers, integer and binary32 lanes, scalar binary32 and binary64, enabled by PSR.VE |
 | Thread pointer | `%tp`, user-accessible special register |
 | Faults | Precise and restartable, vector 4 (page fault) and vector 5 (privilege violation) |
 | Legacy binaries | Kernel emulation of the compilers' interrupt-masking atomics, and a mapped TLS slot page |
@@ -427,10 +427,10 @@ intervene.
 
 ## 8. Extended instructions
 
-The unprefixed halfwords `0xf000` through `0xfaff` encode eleven
-two-register instructions (sections 8.3–8.9). Each register field
-accepts `%r0` through `%r15`, including the same register in both
-fields. Both operands are read before either is written.
+The unprefixed halfwords `0xf000` through `0xfeff` encode two-register
+instructions. Each field accepts register numbers 0 through 15 in the
+bank specified by the opcode. Both operands are read before either is
+written, including when the fields name the same register.
 
 | Bits | Arithmetic | Line transfer |
 | --- | --- | --- |
@@ -438,8 +438,8 @@ fields. Both operands are read before either is written.
 | 7–4 | Source | Postincrement base |
 | 3–0 | Destination | Fill value or destination displacement |
 
-For example, `fadd.s %r4,%r12` is `0xf4c4`. It adds the float in
-`%r12` to the float in `%r4` and writes the result to `%r4`.
+For example, `fadd.s %s4,%s12` is `0xf4c4`. It adds the float in
+`%s12` to the float in `%s4` and writes the result to `%s4`.
 With one `ext` prefix the entire `0xfxxx` block follows the vector
 rules in section 8.12. Two prefixes are undefined.
 
@@ -648,22 +648,36 @@ The instruction works in both privilege modes and can occupy a delay
 slot. Read ALR before executing a multiply or another divide if the
 remainder is needed.
 
-### 8.8 Single-precision arithmetic
+### 8.8 Scalar floating point
 
-| Instruction | Encoding | New value of `%rd` |
+`%s0` through `%s15` name bits 31–0 of the corresponding vector
+registers. `%d0` through `%d15` name bits 63–0. A write to either view
+clears every higher bit of the 128-bit register. Reading a scalar leaves
+the other bits alone. The same PSR.VE check as for SIMD applies to all
+instructions in sections 8.8 and 8.11, including comparisons and moves.
+They work in both privilege modes and can occupy a delay slot.
+
+| Instruction | Encoding | Effect |
 | --- | --- | --- |
-| `fadd.s %rd,%rs` | `0xf400 \| rs << 4 \| rd` | `rd + rs` |
-| `fsub.s %rd,%rs` | `0xf500 \| rs << 4 \| rd` | `rd - rs` |
-| `fmul.s %rd,%rs` | `0xf600 \| rs << 4 \| rd` | `rd * rs` |
-| `fdiv.s %rd,%rs` | `0xf700 \| rs << 4 \| rd` | `rd / rs` |
-| `itof.s %rd` | `0x0120 \| rd` | Signed 32-bit integer to binary32 |
-| `ftoi.s %rd` | `0x0130 \| rd` | Binary32 to signed 32-bit integer |
+| `fadd.s %sx,%sy` | `0xf400 \| y << 4 \| x` | `x + y` |
+| `fsub.s %sx,%sy` | `0xf500 \| y << 4 \| x` | `x - y` |
+| `fmul.s %sx,%sy` | `0xf600 \| y << 4 \| x` | `x * y` |
+| `fdiv.s %sx,%sy` | `0xf700 \| y << 4 \| x` | `x / y` |
+| `itof.s %sx,%ry` | `0xe600 \| y << 4 \| x` | Signed 32-bit integer to binary32 |
+| `ftoi.s %rx,%sy` | `0xe700 \| y << 4 \| x` | Binary32 to signed 32-bit integer |
+| `fmov.s %sx,%ry` | `0xfb00 \| y << 4 \| x` | Copy 32 bits from a general register |
+| `fmov.s %rx,%sy` | `0xfc00 \| y << 4 \| x` | Copy 32 bits to a general register |
+| `fmov.s %sx,%sy` | `0xfd00 \| y << 4 \| x` | Copy 32 bits |
+| `fmov.d %dx,%dy` | `0xfe00 \| y << 4 \| x` | Copy 64 bits |
 
-The instructions work in both privilege modes and in delay slots.
-They preserve PSR, AHR, ALR and the load-linked reservation. A prefix
-makes them undefined. The operands and result
-use ordinary general registers, so context switches and signal frames
-don't need extra state.
+Moves preserve all bits of the copied value, including NaN payloads.
+Use `vld.w`, `vld.d`, `vst.w` and `vst.d` for scalar memory accesses.
+The C calling convention still passes and returns floating-point values
+in general registers or memory. For a double in `%r7` and `%r8`, use
+`fmov.s %s3,%r7` then `vins.w %v3,1,%r8` to assemble `%d3`.
+All sixteen vector registers and their scalar views are caller-saved.
+
+These instructions preserve PSR, AHR, ALR and the load-linked reservation.
 
 Arithmetic and integer-to-float conversion round to nearest with ties
 to even, including subnormal results. Overflow gives signed infinity.
@@ -712,32 +726,22 @@ the undefined instruction exception.
 
 ### 8.11 Double-precision arithmetic, comparisons and conversions
 
-These instructions occupy `0xe000`–`0xedff`: bits 11–8 select the
-operation, bits 7–4 `%rs` and bits 3–0 `%rd`.
+The register views, upper-bit clearing and enable check follow section 8.8.
 
-| Instruction | Encoding | Effect | Clocks |
-| --- | --- | --- | ---: |
-| `fadd.d %rd,%rs` | `0xe000 \| rs << 4 \| rd` | `rd + rs` | 10 |
-| `fsub.d %rd,%rs` | `0xe100 \| rs << 4 \| rd` | `rd - rs` | 10 |
-| `fmul.d %rd,%rs` | `0xe200 \| rs << 4 \| rd` | `rd * rs` | 12 |
-| `fdiv.d %rd,%rs` | `0xe300 \| rs << 4 \| rd` | `rd / rs` | 35 |
-| `fcmp.d %rd,%rs` | `0xe400 \| rs << 4 \| rd` | Compare binary64, set PSR | 5 |
-| `fcmp.s %rd,%rs` | `0xe500 \| rs << 4 \| rd` | Compare binary32, set PSR | 5 |
-| `itof.d %rd,%rs` | `0xe800 \| rs << 4 \| rd` | Signed 32-bit integer to binary64 | 8 |
-| `utof.d %rd,%rs` | `0xe900 \| rs << 4 \| rd` | Unsigned 32-bit integer to binary64 | 8 |
-| `ftoi.d %rd,%rs` | `0xea00 \| rs << 4 \| rd` | Binary64 to signed 32-bit integer | 6 |
-| `ftou.d %rd,%rs` | `0xeb00 \| rs << 4 \| rd` | Binary64 to unsigned 32-bit integer | 6 |
-| `fcvt.d.s %rd,%rs` | `0xec00 \| rs << 4 \| rd` | Binary32 to binary64 | 6 |
-| `fcvt.s.d %rd,%rs` | `0xed00 \| rs << 4 \| rd` | Binary64 to binary32 | 6 |
-
-The clocks are for normal operands and results in the KV260 core.
-Subnormals and sums that cancel take longer.
-
-A binary64 operand is an even register and the one after it, with the
-low word in the even register. An odd register number for a binary64
-operand is undefined. Integers and binary32 values can use any general
-register. Every operand is read before the first write, so operands can
-overlap.
+| Instruction | Encoding | Effect |
+| --- | --- | --- |
+| `fadd.d %dx,%dy` | `0xe000 \| y << 4 \| x` | `x + y` |
+| `fsub.d %dx,%dy` | `0xe100 \| y << 4 \| x` | `x - y` |
+| `fmul.d %dx,%dy` | `0xe200 \| y << 4 \| x` | `x * y` |
+| `fdiv.d %dx,%dy` | `0xe300 \| y << 4 \| x` | `x / y` |
+| `fcmp.d %dx,%dy` | `0xe400 \| y << 4 \| x` | Compare binary64, set PSR |
+| `fcmp.s %sx,%sy` | `0xe500 \| y << 4 \| x` | Compare binary32, set PSR |
+| `itof.d %dx,%ry` | `0xe800 \| y << 4 \| x` | Signed 32-bit integer to binary64 |
+| `utof.d %dx,%ry` | `0xe900 \| y << 4 \| x` | Unsigned 32-bit integer to binary64 |
+| `ftoi.d %rx,%dy` | `0xea00 \| y << 4 \| x` | Binary64 to signed 32-bit integer |
+| `ftou.d %rx,%dy` | `0xeb00 \| y << 4 \| x` | Binary64 to unsigned 32-bit integer |
+| `fcvt.d.s %dx,%sy` | `0xec00 \| y << 4 \| x` | Binary32 to binary64 |
+| `fcvt.s.d %sx,%dy` | `0xed00 \| y << 4 \| x` | Binary64 to binary32 |
 
 The rounding, NaN and invalid-operation rules are those of section 8.8,
 with `0x7ff8000000000000` as the result of an invalid operation.
@@ -751,9 +755,9 @@ A comparison writes only the PSR flags:
 
 | Outcome | C | V | Z | N |
 | --- | ---: | ---: | ---: | ---: |
-| `rd < rs` | 1 | 0 | 0 | 1 |
-| `rd = rs` | 0 | 0 | 1 | 0 |
-| `rd > rs` | 0 | 0 | 0 | 0 |
+| `x < y` | 1 | 0 | 0 | 1 |
+| `x = y` | 0 | 0 | 1 | 0 |
+| `x > y` | 0 | 0 | 0 | 0 |
 | Unordered | 1 | 0 | 0 | 0 |
 
 `jreq`, `jrlt`, `jrle`, `jrugt` and `jruge` test the ordered relations
@@ -778,7 +782,7 @@ least significant bits and at the lowest address. A register holds 16
 bytes, 8 halfwords, 4 words or 4 binary32 values. The contents at reset
 are undefined.
 
-PSR bit 13 is VE, the vector enable. A vector instruction with VE = 0
+PSR bit 13 is VE, the vector enable. A SIMD or scalar FP instruction with VE = 0
 raises vector 5 with FSR.CAUSE = 10 before any state changes, in either
 privilege mode. Exception entry clears VE, and `reti` restores it from the
 popped PSR. `ld.w %psr,%rs` writes VE in supervisor mode and leaves it
@@ -800,8 +804,8 @@ and the rest of the operation. The pair issues like any other instruction
 with a prefix, and interrupts are masked between the halves (section 5.4).
 A pair can't occupy a delay slot.
 
-Without a prefix, groups 0–10 are scalar instructions and groups
-11–15 are undefined. With one prefix, groups 4–7 and every value of
+Without a prefix, groups 0–14 are scalar instructions and group 15
+is undefined. With one prefix, groups 4–7 and every value of
 `p` that isn't listed below are undefined. Two prefixes are always
 undefined. All these undefined encodings raise vector
 3, whatever the value of VE. Fields that an instruction doesn't use are zero.
@@ -818,15 +822,20 @@ affects reservations like any other store (section 8.1).
 | 9 | `vld.d %vd,[%rb+imm]` | 8 | Load the low half, clear the high half |
 | 10 | `vld.w %vd,[%rb+imm]` | 4 | Load lane 0, clear the other lanes |
 | 11 | `vld.q %vd,[%sp+imm]` | 16 | Load the register from the stack |
+| 11 | `vld.d %vd,[%sp+imm]` | 8 | Load the low half, clear the high half |
+| 11 | `vld.w %vd,[%sp+imm]` | 4 | Load lane 0, clear the other lanes |
 | 12 | `vst.q [%rb+imm],%vd` | 16 | Store the register |
 | 13 | `vst.d [%rb+imm],%vd` | 8 | Store the low half |
 | 14 | `vst.w [%rb+imm],%vd` | 4 | Store lane 0 |
 | 15 | `vst.q [%sp+imm],%vd` | 16 | Store the register to the stack |
+| 15 | `vst.d [%sp+imm],%vd` | 8 | Store the low half |
+| 15 | `vst.w [%sp+imm],%vd` | 4 | Store lane 0 |
 
 With `%rb`, `p[11:0]` is a signed displacement in bytes. If `p[12]` is set
 the access is at `%rb` itself, and the displacement is added to `%rb`
 afterward. The syntax is `[%rb]+imm`, and `imm` can be negative. With
-`%sp`, all 13 bits of `p` are the signed displacement and `a` is zero.
+`%sp`, all 13 bits of `p` are the signed displacement. The `a` field selects the
+size, 0 for `.q`, 1 for `.d` or 2 for `.w`. Other values are undefined.
 
 The address can have any alignment, under the rules of section 8.2: an
 access inside a 16-byte line is one access, an access across two lines
@@ -953,7 +962,7 @@ every pixel of `%v3`. `%v14` holds the bytes 0, 0, 0, 0, 1, 1, 1, 1, 2, 2,
 #### Software
 
 - **Kernel.** Each task has a flag for VE, clear after `exec`, and every
-  return to user space builds PSR.VE from the flag. The first vector
+  return to user space builds PSR.VE from the flag. The first SIMD or scalar FP
   instruction of a task raises CAUSE 10. The kernel then allocates 256
   bytes for the registers, clears them and sets the flag. A context
   switch saves and restores the registers only for a task with the flag.

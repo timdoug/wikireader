@@ -1,4 +1,4 @@
-/* Binary32 and binary64 on C33 general registers. Keep the host rounding mode, NaN
+/* C33ext scalar and vector floating point. Keep the host rounding mode, NaN
  * conventions and treatment of subnormals out of the instruction model.
  * The intermediate binary32 significand has the units bit at 55, with 32
  * extra bits for rounding to nearest even. */

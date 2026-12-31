@@ -168,9 +168,10 @@ static void test_pe_mode(void)
 
 	static const uint16_t new_words[] = {
 		SCW(1, 2), TLBI_VA(1), TLBI_ALL, FENCE, 0x0310u,
-		0x0412u, 0x0674u, 0x07f3u, 0x0126u, 0x0136u,
+		0x0412u, 0x0674u, 0x07f3u, 0xe6f1u, 0xe713u, 0xe011u,
 		0xf012u, 0xf134u, 0xf256u, 0xf378u, 0xf49au, 0xf5bcu,
-		0xf6deu, 0xf7f0u, 0xf812u, 0xf934u, 0xfa56u
+		0xf6deu, 0xf7f0u, 0xf812u, 0xf934u, 0xfa56u,
+		0xfb01u, 0xfc1fu, 0xfd77u, 0xfe59u
 	};
 	for (unsigned i = 0; i < sizeof new_words / sizeof new_words[0]; i++) {
 		setup(false);
@@ -905,50 +906,83 @@ static void test_crc32(void)
 	check("all 256 crc32.w encodings in user mode", mismatches, 0);
 }
 
-static void test_binary32(void)
+static void test_scalar_fp(void)
 {
+	/* 3.0 op 2.0, including the high word of a double as well as the
+	 * low word of a single. Poison everything outside the inputs. */
 	static const struct {
-		uint16_t base;
-		uint32_t left, answer, same;
-	} cases[] = {
-		/* 3.0 op 2.0, or 2.0 op 2.0 if rd aliases rs */
-		{0xf400, 0x40400000, 0x40a00000, 0x40800000},
-		{0xf500, 0x40400000, 0x3f800000, 0},
-		{0xf600, 0x40400000, 0x40c00000, 0x40800000},
-		{0xf700, 0x40400000, 0x3fc00000, 0x3f800000},
-		{0x0120, -7u, 0xc0e00000, 0},
-		{0x0130, 0xc0f00000, -7u, 0},
+		uint8_t op;
+		uint64_t left, right, answer;
+	} arith[] = {
+		{0xf4, 0x40400000, 0x40000000, 0x40a00000},
+		{0xf5, 0x40400000, 0x40000000, 0x3f800000},
+		{0xf6, 0x40400000, 0x40000000, 0x40c00000},
+		{0xf7, 0x40400000, 0x40000000, 0x3fc00000},
+		{0xe0, 0x4008000000000000, 0x4000000000000000, 0x4014000000000000},
+		{0xe1, 0x4008000000000000, 0x4000000000000000, 0x3ff0000000000000},
+		{0xe2, 0x4008000000000000, 0x4000000000000000, 0x4018000000000000},
+		{0xe3, 0x4008000000000000, 0x4000000000000000, 0x3ff8000000000000},
 	};
 	unsigned mismatches = 0;
-	printf("\nbinary32 arithmetic\n");
-	for (unsigned i = 0; i < sizeof cases / sizeof *cases; ++i) {
-		for (unsigned j = 0; j < (i < 4 ? 256u : 16u); ++j) {
-			unsigned rd = j & 15, rs = j >> 4;
-			user_insn(cases[i].base | j);
-			c.r[rs] = 0x40000000;
-			c.r[rd] = cases[i].left;
-			if (i < 4)
-				c.r[rs] = 0x40000000;
-			c.sr[SR_PSR] |= PSR_Z | PSR_V;
+	printf("\nscalar FP in vector registers\n");
+	for (unsigned i = 0; i < sizeof arith / sizeof *arith; ++i) {
+		for (unsigned rd = 0; rd < 16; ++rd) {
+			unsigned rs = (rd + 9) & 15;
+			user_insn(arith[i].op << 8 | rs << 4 | rd);
+			memset(c.v, 0xa5, sizeof c.v);
+			memcpy(&c.v[rd], &arith[i].left, i < 4 ? 4 : 8);
+			memcpy(&c.v[rs], &arith[i].right, i < 4 ? 4 : 8);
+			union c33_vector src = c.v[rs];
+			union c33_vector want = {{0}};
+			memcpy(&want, &arith[i].answer, 8);
+			c.r[rd] = 0xdeadbeef;
+			c.sr[SR_PSR] |= PSR_Z | PSR_V | PSR_VE;
 			c.sr[SR_AHR] = 0xa55a1234;
 			c.sr[SR_ALR] = 0xabcd4321;
 			c.resv_valid = true;
 			c.resv_line = 0x3000;
 			uint32_t psr = c.sr[SR_PSR];
-			uint32_t answer = i < 4 && rs == rd ? cases[i].same : cases[i].answer;
 			step(1);
-			if (c.r[rd] != answer || (rd != rs && c.r[rs] != 0x40000000) ||
+			if (memcmp(&c.v[rd], &want, 16) || memcmp(&c.v[rs], &src, 16) ||
+			    c.r[rd] != 0xdeadbeef ||
 			    c.sr[SR_ALR] != 0xabcd4321 || c.sr[SR_AHR] != 0xa55a1234 ||
 			    c.sr[SR_PSR] != psr || !c.resv_valid || c.resv_line != 0x3000 ||
 			    c.pc != UVA(PG_CODE) + 2)
 				++mismatches;
 		}
-		user_insn(0xc000);
-		put16(UPA(PG_CODE) + 2, cases[i].base);
-		step(2);
-		check("prefixed binary32 instruction is undefined", c.pc, handler(3));
 	}
-	check("all 1056 binary32 encodings in user mode", mismatches, 0);
+	check("arithmetic, upper lanes, all 16 register numbers", mismatches, 0);
+
+	user_insn(0xe6ff);                         /* itof.s %s15,%r15 */
+	c.r[15] = -7u;
+	step(1);
+	check("scalar FP with VE clear traps", c.pc, handler(5));
+	check("user vector-disabled fault", c.sr[SR_FSR], C33_FAULT_VECTOR | 1 << 6);
+	check("fault address", c.sr[SR_FAR], UVA(PG_CODE));
+	check("retry the instruction", get32(KSTACK - 4), UVA(PG_CODE));
+	check("trap leaves the destination intact", c.v[15].w[0], 0);
+
+	static const uint16_t ops[] = {
+		0xe6ff, 0xecff, 0xe0ff, 0xfeff, 0xeaf1, 0xedff, 0xfcf3, 0xe7f4,
+		0xfb35, 0xfd56, 0xe56f, 0xe81f, 0xe949, 0xeb92, 0xe49f
+	};
+	user_insn(ops[0]);
+	for (unsigned i = 1; i < sizeof ops / sizeof *ops; ++i)
+		put16(UPA(PG_CODE) + i * 2, ops[i]);
+	c.r[15] = -7u;
+	c.sr[SR_PSR] |= PSR_VE;
+	step(4);
+	check("in-place widening and doubling", c.v[15].w[1], 0xc02c0000);
+	step(4);
+	check("signed conversion into GPR", c.r[1], -14u);
+	check("narrowing clears the high word", c.v[15].w[1], 0);
+	check("bitwise move into GPR", c.r[3], 0xc1600000);
+	check("truncation into GPR", c.r[4], -14u);
+	step(3);
+	check("single compares equal after bit moves", c.sr[SR_PSR] & 15, PSR_Z);
+	step(4);
+	check("unsigned conversion round-trip", c.r[2], -14u);
+	check("double comparison", c.sr[SR_PSR] & 15, PSR_C | PSR_N);
 }
 
 static void test_divrem(void)
@@ -1023,7 +1057,7 @@ static void test_unaligned(void)
 /* Vector instructions: a pair of halfwords in user mode, with PSR.VE. */
 static void vector_pair(uint16_t p, uint16_t insn)
 {
-	user_insn(EXT(p));
+	user_insn(EXT(p & 0x1fff));
 	put16(UPA(PG_CODE) + 2, 0xf000u | insn);
 	c.sr[SR_PSR] |= PSR_VE;
 	for (unsigned i = 0; i < 16; i++) {
@@ -1149,7 +1183,22 @@ static void test_vector(void)
 		step(3);
 		check("two prefixes never select a scalar operation", c.pc, handler(3));
 	}
-	user_insn(0xfb13);
+	vector_pair(-8, 0xb13);
+	put32(UPA(PG_STACK) + 0x7f8, 0x87654321);
+	put32(UPA(PG_STACK) + 0x7fc, 0x12345678);
+	step(2);
+	check_vector("vld.d from SP", &c.v[3], 0x87654321, 0x12345678, 0, 0);
+
+	vector_pair(-8, 0xf21);
+	put32(UPA(PG_STACK) + 0x7fc, 0x12345678);
+	step(2);
+	check("vst.w to SP", get32(UPA(PG_STACK) + 0x7f8), 0x33221100);
+	check("vst.w preserves the next word", get32(UPA(PG_STACK) + 0x7fc), 0x12345678);
+
+	vector_pair(0, 0xb33);
+	step(2);
+	check("reserved stack size is undefined", c.pc, handler(3));
+	user_insn(0xff13);
 	step(1);
 	check("unassigned scalar group is undefined", c.pc, handler(3));
 }
@@ -1175,7 +1224,7 @@ int main(void)
 	test_pixels();
 	test_divrem();
 	test_crc32();
-	test_binary32();
+	test_scalar_fp();
 	test_double_fault();
 	test_unaligned();
 	test_vector();
