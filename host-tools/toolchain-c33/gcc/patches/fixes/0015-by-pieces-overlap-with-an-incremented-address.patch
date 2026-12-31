@@ -1,0 +1,55 @@
+From: Tim Douglas <me@timdoug.com>
+Subject: [PATCH] expr: by-pieces overlap with an incremented address
+
+op_by_pieces_d::run ends an operation with a piece that overlaps the one
+before it when TARGET_OVERLAP_OP_BY_PIECES_P is true, and m_offset moves
+back by the size of the overlap. With a post-increment address
+(USE_STORE_POST_INCREMENT), pieces_addr::adjust uses the address register
+instead of m_offset, and that register stayed after the previous piece.
+On C33 with an MMU, strcpy (p, "/etc/fonts") stored "/etc/fonnts".
+
+The address register moves with m_offset.
+
+diff --git a/gcc/expr.cc b/gcc/expr.cc
+--- a/gcc/expr.cc
++++ b/gcc/expr.cc
+@@ -1212,6 +1212,7 @@
+   void increment_address (HOST_WIDE_INT);
+   void maybe_predec (HOST_WIDE_INT);
+   void maybe_postinc (HOST_WIDE_INT);
++  void maybe_move (HOST_WIDE_INT);
+   void decide_autoinc (machine_mode, bool, HOST_WIDE_INT);
+   int get_addr_inc ()
+   {
+@@ -1358,6 +1359,16 @@
+   increment_address (size);
+ }
+ 
++/* If the address is in a register that we increment or decrement, emit
++   code to move it by SIZE.  */
++
++void
++pieces_addr::maybe_move (HOST_WIDE_INT size)
++{
++  if (m_explicit_inc != 0)
++    increment_address (size);
++}
++
+ /* This structure is used by do_op_by_pieces to describe the operation
+    to be performed.  */
+ 
+@@ -1567,10 +1578,10 @@
+ 	      /* If size of MODE > M_LEN, generate the last operation
+ 		 in MODE for the remaining bytes with ovelapping memory
+ 		 from the previois operation.  */
+-	      if (m_reverse)
+-		m_offset += gap;
+-	      else
+-		m_offset -= gap;
++	      HOST_WIDE_INT move = m_reverse ? gap : -gap;
++	      m_offset += move;
++	      m_to.maybe_move (move);
++	      m_from.maybe_move (move);
+ 	      length += gap;
+ 	    }
+ 	}

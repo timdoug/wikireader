@@ -8,8 +8,10 @@ a tree made afresh from the tarball whenever they or the tree change.
   diagnostics, the analyzer's model of a direct global `errno`,
   restricting ARM's FDPIC EH encodings to ARM, FDPIC's `dl_phdr_info`
   load map in libgcc's unwind-table discovery, libstdc++'s generic
-  locale model taking `C.UTF-8` as `C`, and reorg's exchange of
-  `CROSSING_JUMP_P` between two jumps that exchange targets.
+  locale model taking `C.UTF-8` as `C`, reorg's exchange of
+  `CROSSING_JUMP_P` between two jumps that exchange targets, and the
+  address of the last, overlapping piece of a copy by pieces with
+  post-increment addresses.
 - `port/`: the C33 port's changes to shared code: C33 FDPIC beside FRV's
   and Blackfin's in libgcc's unwind-table discovery; `config.sub`; the
   target in `config.gcc` and libgcc's `config.host`; configure's answer to
