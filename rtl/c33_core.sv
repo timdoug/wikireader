@@ -2096,10 +2096,18 @@ module c33_core #(
     // wrong. Form the index on each source before forwarding so
     // a cache response doesn't pass through the load extender and
     // register bypass first. Narrow loads rarely supply page bases.
+    // Resolve the bypass priority and the alternative hint in parallel
+    // with the cache read. Only the offset XOR and final selection
+    // remain after the load's page hash.
+    wire page_y = y_bypass && y_idx == right_index;
+    wire page_x = w1_bypass && w1_idx == right_index;
+    (* keep = "true" *) wire page_m = d_base == B_XB && !page_y && !page_x &&
+                                      w2_bypass && w2_idx == right_index;
+    wire [5:0] address_page = d_base != B_XB ? page_hint(sp) :
+                              page_y ? page_hint(y_data) : page_x ? page_hint(w1_data) : page_hint(right_port);
+    (* keep = "true" *) wire [5:0] hint_offset = offset_hint(d_offset);
+    (* keep = "true" *) wire [5:0] other_hint = address_page ^ hint_offset;
     (* keep = "true" *) wire [5:0] load_page = page_hint(d_rdata);
-    wire [5:0] address_page = y_bypass && y_idx == right_index ? page_hint(y_data) :
-                               w1_bypass && w1_idx == right_index ? page_hint(w1_data) :
-                               w2_bypass && w2_idx == right_index ? load_page : page_hint(right_port);
     wire [31:0] y_next_a = y_bypass && y_idx == other_a ? y_data :
                            w1_bypass && w1_idx == other_a ? w1_data :
                            w2_bypass && w2_idx == other_a ? m_data : other_left;
@@ -3258,7 +3266,7 @@ module c33_core #(
                 stack_reg <= d_stack_first;
                 stack_final <= d_stack_first == d_stack_last;
                 ag_base <= d_base;
-                slot_hint <= (d_base == B_XB ? address_page : page_hint(sp)) ^ offset_hint(d_offset);
+                slot_hint <= page_m ? load_page ^ hint_offset : other_hint;
                 ag_access <= d_first_access;
                 ag_offset <= d_offset;
                 x_pc <= issue_pc;
