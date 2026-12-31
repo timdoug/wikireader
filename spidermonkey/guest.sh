@@ -9,13 +9,11 @@ here=$(cd "$(dirname "$0")" && pwd)
 root=$here/..
 tc=$root/host-tools/toolchain-c33/work
 lib=$tc/llvm-sysroot-mmu
-dir=${WR_KV260:-$root/linux/artifacts/kv260-mmu/quad-160-vector}
 variant=$1
 shift
 "$tc/llvm-build/bin/llvm-strip" -o "$here/work/js-$variant" \
 	"$here/work/obj-$variant/dist/bin/js"
-exec python3 "$root/kv260/tools/guest-run.py" --disk "$dir/linux.img" \
-	--kernel "$dir/vmlinux" --dtb "$dir/kv260.dtb" --grow 128 --ram 512 \
+exec python3 "$root/kv260/tools/guest-run.py" --grow 128 --ram 512 \
 	--core-time --fast-poweroff --timeout "${TIMEOUT:-300}" \
 	--install "$here/work/js-$variant:/usr/bin/js" \
 	--install "$here/tests:/root/tests" \

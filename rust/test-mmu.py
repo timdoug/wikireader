@@ -5,7 +5,7 @@ they print: stdhello, unwindtest and abitest from ./build-linux.sh, and
 mmutest from mmutest/build.sh, static and dynamic. The dynamic one takes
 libunwind.so.1 from the LLVM sysroot, which goes in the copy of the image.
 
-    test-mmu.py [--cpus N] [--disk IMAGE] [--qemu]
+    test-mmu.py [--disk IMAGE] [--qemu]
 
 --qemu runs them with qemu-c33 in the wr-linux VM instead."""
 
@@ -50,7 +50,6 @@ def commands(folder):
 def main():
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--cpus", choices=("1", "2", "4"), default="4")
     parser.add_argument("--disk", type=Path)
     parser.add_argument("--qemu", action="store_true")
     args = parser.parse_args()
@@ -69,8 +68,7 @@ def main():
         command = ["limactl", "shell", "--workdir", "/", "wr-linux", "--", "sh", "-c", script]
         ok = re.compile(r"^status=0$", re.M)
     else:
-        command = [sys.executable, str(ROOT / "kv260/tools/guest-run.py"),
-                   "--cpus", args.cpus, "--fast-poweroff"]
+        command = [sys.executable, str(ROOT / "kv260/tools/guest-run.py"), "--fast-poweroff"]
         if args.disk:
             command += ["--disk", str(args.disk)]
         for name, path in FILES.items():

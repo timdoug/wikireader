@@ -12,7 +12,6 @@ here=$(cd "$(dirname "$0")" && pwd)
 root=$here/..
 tc=$root/host-tools/toolchain-c33/work
 lib=$tc/llvm-sysroot-mmu
-dir=${WR_KV260:-$root/linux/artifacts/kv260-mmu/gtk}
 work=$here/work
 fifo=$work/control
 cat > "$work/xfirefox" <<EOF
@@ -33,8 +32,7 @@ mkfifo "$fifo"
 ) &
 shots=$!
 trap 'kill $shots 2>/dev/null; rm -f "$fifo"' EXIT
-python3 "$root/kv260/tools/guest-run.py" --disk "$dir/linux.img" \
-	--kernel "$dir/vmlinux" --dtb "$dir/kv260.dtb" --grow 512 \
+python3 "$root/kv260/tools/guest-run.py" --grow 512 \
 	--ram "${RAM:-2048}" --slirp --control "$fifo" --fast-poweroff \
 	--timeout "${TIMEOUT:-900}" \
 	--install "$work/obj/dist/firefox:/opt/firefox" \

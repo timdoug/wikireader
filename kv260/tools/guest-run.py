@@ -51,7 +51,9 @@ from pathlib import Path, PurePosixPath
 from guest_image import install_files
 
 ROOT = Path(__file__).resolve().parents[2]
-ARTIFACTS = ROOT / "linux/artifacts/kv260-mmu"
+# Keep the disk, kernel and device tree from the same ISA build. The
+# individual command-line options still override these defaults.
+ARTIFACTS = Path(os.environ.get("WR_KV260") or ROOT / "linux/artifacts/kv260-mmu")
 PROMPT = b"/ # "
 
 
