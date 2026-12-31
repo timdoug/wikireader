@@ -87,7 +87,7 @@ module c33_vector (
 
     reg [3:0] ra, rb, rc, rd;
     reg use_a, use_b, use_c, writes;
-    reg x_mul, x_float, x_short, x_vtbl, x_gpr_a, x_gpr_b, x_mask;
+    reg x_mul, x_float, x_short, x_vtbl, x_vsel, x_gpr_a, x_gpr_b, x_mask;
     reg [1:0] x_group, x_bytes;
     reg [9:0] x_prefix;
     wire [3:0] next_a = is_vins ? fd : fa;
@@ -102,9 +102,8 @@ module c33_vector (
         logic [1:0] size;                   // lanes of 8, 16 or 32 bits
         logic sub, flip;
         logic sum, clamp_up, clamp_down, gt, eq, minmax, larger;
-        logic [2:0] logical;                // 0 off, then and, or, xor, andn, select
-        logic pack, fcmp;
-        logic [2:0] relation;
+        logic [2:0] logical;                // output bits for a:b = 11, 10, 01
+        logic pack, fminmax, flt, fgt, feq;
         logic perm;
         logic shift, left, arithmetic, wide;
         logic [4:0] count;
@@ -129,14 +128,25 @@ module c33_vector (
         c_next.eq = plain && op[4:2] == 3;
         c_next.minmax = plain && op[4:3] == 2;
         c_next.larger = op[2];
-        if (three && op[8:2] == 9)
-            c_next.logical = {1'b0, op[1:0]} + 3'd1;
+        if (three && op[8:2] == 9) begin
+            case (op[1:0])
+                0: c_next.logical = 3'b100; // and
+                1: c_next.logical = 3'b111; // or
+                2: c_next.logical = 3'b011; // xor
+                3: c_next.logical = 3'b010; // and not
+            endcase
+        end
         if (is_vsel)
-            c_next.logical = 5;
+            c_next.logical = 3'b101;        // b where the mask is clear
         c_next.pack = three && (op == 42 || op == 43);
-        c_next.fcmp = three && op[6] && !is_float;
-        // 0 minimum, 1 maximum, 2 equal, 3 greater, 4 greater or equal
-        c_next.relation = op[3] ? 3'd2 + {1'b0, op[1:0]} : {2'b0, op[0]};
+        if (three && op[6] && !is_float) begin
+            // Use the word subtraction for the magnitude comparison.
+            c_next.size = 2;
+            c_next.fminmax = op == 68 || op == 69;
+            c_next.flt = op == 68;
+            c_next.fgt = op == 69 || op == 73 || op == 74;
+            c_next.feq = op == 72 || op == 74;
+        end
         c_next.perm = is_perm;
         c_next.shift = shifts;
         c_next.left = d_prefix[8:6] == 0;
@@ -161,6 +171,7 @@ module c33_vector (
             x_float <= is_float;
             x_short <= !memory && !to_scalar && !is_mul && !is_float;
             x_vtbl <= is_vtbl;
+            x_vsel <= is_vsel;
             x_gpr_a <= is_vdup;
             x_gpr_b <= is_vins;
             x_mask <= op[1];
@@ -307,7 +318,7 @@ module c33_vector (
     always @(posedge clk) begin
         va <= x_gpr_a ? {4{source}} : port_a;
         vb <= x_gpr_b ? {4{source}} : port_b;
-        vc <= port_c;
+        vc <= x_vsel ? port_c : 128'b0;
         for (integer i = 0; i < 16; i = i + 1)
             route[i] <= x_vtbl ? {|port_c[8*i+5 +: 3], port_c[8*i +: 5]} :
                                 {1'b0, pick(i, x_group, x_prefix)};
@@ -347,41 +358,34 @@ module c33_vector (
         wire [31:0] sum = {total[34:27], total[25:18], total[16:9], total[7:0]};
         wire [3:0] carry = {total[35], total[26] ^ !cut[3], total[17] ^ !cut[2], total[8] ^ !cut[1]};
         wire [3:0] same = {a[31:24] == b[31:24], a[23:16] == b[23:16], a[15:8] == b[15:8], a[7:0] == b[7:0]};
-        wire [31:0] picked;
+        // When the signs agree the unsigned word carry orders the
+        // magnitudes. Negative numbers reverse that order. NaNs never
+        // match, and fp min/max take b for ties, including signed zeros.
+        wire nan = (&a[30:23] && |a[22:0]) || (&b[30:23] && |b[22:0]);
+        wire zeros = a[30:0] == 0 && b[30:0] == 0;
+        wire less = a[31] != b[31] ? a[31] : (a[31] == carry[3]);
+        wire test = !nan && (zeros || &same ? c_1.feq : less ? c_1.flt : c_1.fgt);
+        wire select_lane = c_1.minmax || c_1.fminmax;
+
         for (genvar k = 0; k < 4; k = k + 1) begin : byte_lane
             wire no_borrow = c_1.size == 0 ? carry[k] : c_1.size == 1 ? carry[k | 1] : carry[3];
             wire equal = c_1.size == 0 ? same[k] : c_1.size == 1 ? same[k & 2] && same[k | 1] : &same;
-            assign picked[8*k +: 8] =
-                ({8{c_1.sum && !(c_1.clamp_down && !carry[k])}} & sum[8*k +: 8]) |
-                {8{(c_1.clamp_up && carry[k]) || (c_1.gt && no_borrow && !equal) || (c_1.eq && equal)}} |
-                ({8{c_1.minmax && (no_borrow == c_1.larger)}} & a[8*k +: 8]) |
-                ({8{c_1.minmax && (no_borrow != c_1.larger)}} & b[8*k +: 8]);
+            wire take_a = c_1.fminmax ? test : (no_borrow == c_1.larger);
+            // All the bit operations and min/max return zero for 00.
+            // Three truth bits and a mask give a six-input LUT per bit.
+            // Only vsel has a mask, which selects a where set.
+            wire common_bit = c_1.logical[2] || select_lane;
+            wire only_a = c_1.logical[1] || (select_lane && take_a);
+            wire only_b = c_1.logical[0] || (select_lane && !take_a);
+            wire [7:0] x = a[8*k +: 8], y = b[8*k +: 8], sel = m[8*k +: 8];
+            wire [7:0] bits = (x & y & {8{common_bit}}) |
+                              (x & ~y & ({8{only_a}} | sel)) |
+                              (~x & y & ({8{only_b}} & ~sel));
+            wire ones = (c_1.clamp_up && carry[k]) || (c_1.gt && no_borrow && !equal) ||
+                        (c_1.eq && equal) || (!c_1.fminmax && test);
+            assign lanes[32*j + 8*k +: 8] = bits | {8{ones}} |
+                ({8{c_1.sum && !(c_1.clamp_down && !carry[k])}} & sum[8*k +: 8]);
         end
-        reg [31:0] bits;
-        always @* case (c_1.logical)
-            1: bits = a & b;
-            2: bits = a | b;
-            3: bits = a ^ b;
-            4: bits = a & ~b;
-            5: bits = (a & m) | (b & ~m);
-            default: bits = 0;
-        endcase
-
-        // Binary32 comparisons, minimum and maximum. All are false for a
-        // NaN, and zeros of either sign are equal.
-        wire nan = (&a[30:23] && |a[22:0]) || (&b[30:23] && |b[22:0]);
-        wire zeros = a[30:0] == 0 && b[30:0] == 0;
-        wire same_all = &same;
-        wire below = a[30:0] < b[30:0];
-        wire less = !nan && !zeros && !same_all &&
-                    (a[31] != b[31] ? a[31] : below ^ a[31]);
-        wire equal32 = !nan && (zeros || same_all);
-        wire more = !nan && !less && !equal32;
-        wire test = c_1.relation == 0 ? less : c_1.relation == 1 || c_1.relation == 3 ? more :
-                    c_1.relation == 2 ? equal32 : more || equal32;
-        wire [31:0] judged = !c_1.fcmp ? 32'b0 : c_1.relation > 1 ? {32{test}} : test ? a : b;
-
-        assign lanes[32*j +: 32] = picked | bits | judged;
 
         // Shifts go right. A left shift reverses the word before and after.
         wire [31:0] mirrored, value;
