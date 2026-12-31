@@ -2035,13 +2035,18 @@ module c33_core #(
     wire y_we = fire && y_finish && y_op != 2;
     wire [3:0] y_idx = y_insn[3:0];
     wire [3:0] other_a = other[3:0], other_b = other[7:4];
-    wire [31:0] left_port, right_port, other_left, other_right, left_pair, right_pair;
+    // Binary64 operations and sc.d read the high words on their first
+    // execute clock. Decode can't issue the next instruction until a
+    // later clock, so its second lane can lend both ports to execute.
+    wire pair_read = EXTENDED && x_issued && xs == X_RUN && (x_double || x_two);
+    wire [3:0] high_a = {rd[3:1], 1'b1}, high_b = {rs[3:1], 1'b1};
+    wire [31:0] left_port, right_port, other_left, other_right;
     c33_regfile #(.EXTENDED(EXTENDED)) regfile (
         .clk(clk), .x_we(w1_en), .x_idx(w1_idx), .x_data(w1_data),
         .m_we(w2_en), .m_idx(w2_idx), .m_data(m_data),
         .y_we(y_we), .y_idx(y_idx), .y_data(y_data),
-        .c_idx(other_a), .d_idx(other_b), .c_data(other_left), .d_data(other_right),
-        .e_idx({rd[3:1], 1'b1}), .f_idx({rs[3:1], 1'b1}), .e_data(left_pair), .f_data(right_pair),
+        .c_idx(pair_read ? high_a : other_a), .d_idx(pair_read ? high_b : other_b),
+        .c_data(other_left), .d_data(other_right),
         .a_idx(left_index), .b_idx(right_index), .a_data(left_port), .b_data(right_port)
     );
     assign v_dispatch = x_vmem ? issue && !d_probe && req_dest == M_VECTOR : run_fire && x_vec;
@@ -2079,8 +2084,8 @@ module c33_core #(
     wire y_bypass = y_step && x_valid && y_write;
     // An instruction in execute can depend only on a load still in the
     // memory stage. Both older lanes have written their results.
-    assign left_high = w2_bypass && w2_idx == {rd[3:1], 1'b1} ? m_data : left_pair;
-    assign right_high = w2_bypass && w2_idx == {rs[3:1], 1'b1} ? m_data : right_pair;
+    assign left_high = w2_bypass && w2_idx == high_a ? m_data : other_left;
+    assign right_high = w2_bypass && w2_idx == high_b ? m_data : other_right;
     assign left_value = y_bypass && y_idx == left_index ? y_data :
                              w1_bypass && w1_idx == left_index ? w1_data :
                              w2_bypass && w2_idx == left_index ? m_data : left_port;
@@ -3408,6 +3413,8 @@ module c33_core #(
              ((xs == X_COPY_TAIL || xs == X_COPY_WRITE) && copy_line)) &&
             direct_bank !== d_addr[31:28])
             $fatal(1, "bad physical line bank at %08x, address %08x", x_pc, d_addr);
+        if (!reset && pair_read && d_advance && d_second)
+            $fatal(1, "high words and auxiliary operands both requested at %08x", x_pc);
         if (!reset && fire && y_finish && xs == X_COPY_WRITE &&
             (y_op != 1 || y_idx != rs || y_lhs != x_b + 16 ||
              (!y_insn[14] && y_insn[7:4] == rs)))
@@ -3482,16 +3489,15 @@ endmodule
 
 // A LUT RAM per write port. Each read selects the newest copy.
 // The second integer lane writes a third bank and reads two more ports.
-// Ports e and f supply the high words of binary64 operands.
 module c33_regfile #(
-    // 0 leaves out the bank of the second integer lane and ports e and f.
+    // 0 leaves out the bank of the second integer lane.
     parameter EXTENDED = 1
 ) (
     input  wire        clk,
     input  wire        x_we, m_we, y_we,
-    input  wire [3:0]  x_idx, m_idx, y_idx, a_idx, b_idx, c_idx, d_idx, e_idx, f_idx,
+    input  wire [3:0]  x_idx, m_idx, y_idx, a_idx, b_idx, c_idx, d_idx,
     input  wire [31:0] x_data, m_data, y_data,
-    output wire [31:0] a_data, b_data, c_data, d_data, e_data, f_data
+    output wire [31:0] a_data, b_data, c_data, d_data
 );
     reg [31:0] bank_x [0:15], bank_m [0:15], bank_y [0:15];
     reg [15:0] newest_m, newest_y;
@@ -3530,10 +3536,6 @@ module c33_regfile #(
                     newest_m[c_idx] ? bank_m[c_idx] : bank_x[c_idx];
     assign d_data = lane_newest[d_idx] ? bank_y[d_idx] :
                     newest_m[d_idx] ? bank_m[d_idx] : bank_x[d_idx];
-    assign e_data = EXTENDED == 0 ? 32'b0 : lane_newest[e_idx] ? bank_y[e_idx] :
-                    newest_m[e_idx] ? bank_m[e_idx] : bank_x[e_idx];
-    assign f_data = EXTENDED == 0 ? 32'b0 : lane_newest[f_idx] ? bank_y[f_idx] :
-                    newest_m[f_idx] ? bank_m[f_idx] : bank_x[f_idx];
 endmodule
 
 // Unsigned C33 division. Align the divisor once, then emit one quotient

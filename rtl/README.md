@@ -256,8 +256,10 @@ results and a one-bit left shift directly. Execute waits
 for completion, then forwards the result through the same write port
 as pixel and integer division operations.
 `c33_double`, in the same file, performs double-precision arithmetic,
-comparisons in both formats and the conversions. The register file has
-two more read ports for the high words of the operands. The multiplier
+comparisons in both formats and the conversions. On the first execute
+clock it reads the high words through the second integer lane's ports.
+That lane can read the next instruction's operands on the last clock.
+This also works for the high word of `sc.d`. The multiplier
 sums eight 26 by 13 bit products in pipeline stages. The low and high
 words of a result are written in consecutive clocks.
 `c33_vector.sv` holds the sixteen 128-bit registers and the lane units.
