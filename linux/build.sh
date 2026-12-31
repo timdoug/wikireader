@@ -2,7 +2,7 @@
 # Build the kernel, linux/artifacts/linux.app, with GCC from linux/toolchain.sh,
 # or with LLVM when WR_LLVM names the bin directory of linux/llvm-toolchain.sh's
 # install: make LLVM=$WR_LLVM/, the LLVM binary tools, and its
-# c33-linux-musl-clang for the initramfs. WR_ARTIFACTS moves the results out
+# Linux clang for the initramfs. WR_ARTIFACTS moves the results out
 # of linux/artifacts. WR_LINUX_CONFIG_FRAGMENT adds options to the defconfig:
 # one file, or several separated by spaces.
 set -eu
@@ -25,7 +25,6 @@ artifacts=${WR_ARTIFACTS:-$root/linux/artifacts}
 if [ -n "${WR_LLVM:-}" ]; then
 	kmake="LLVM=$WR_LLVM/"
 	objcopy=$WR_LLVM/llvm-objcopy size=$WR_LLVM/llvm-size
-	ucc=$WR_LLVM/c33-linux-musl-clang
 	cc=$WR_LLVM/clang
 else
 	kmake="CROSS_COMPILE=$cross"
@@ -64,6 +63,13 @@ fi
 # rootstart needs before devtmpfs.
 initramfs=$build_dir/c33-initramfs
 here=$root/linux/initramfs
+if [ -n "${WR_LLVM:-}" ]; then
+	if grep -q '^CONFIG_C33_MMU=y' "$build_dir/.config"; then
+		ucc=$WR_LLVM/c33mmu-linux-musl-clang
+	else
+		ucc=$WR_LLVM/c33-linux-musl-clang
+	fi
+fi
 mkdir -p "$initramfs"
 "$here/build-freestanding.sh" "$ucc" \
 	"$initramfs/rootstart" "$here/rootstart.S" "$here/rootstart.c" -Wall -Werror

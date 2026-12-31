@@ -29,6 +29,8 @@ PATCHES = {
         lambda p: p == 'llvm/lib/CodeGen/SelectionDAG/SelectionDAGBuilder.cpp',
     'fixes/0010-GlobalOpt-keep-a-variable-of-another-module-in-writable-data.patch':
         lambda p: p == 'llvm/lib/Transforms/IPO/GlobalOpt.cpp',
+    'fixes/0011-SelectionDAG-respect-noimplicitfloat-when-merging-copies.patch':
+        lambda p: p == 'llvm/lib/CodeGen/SelectionDAG/DAGCombiner.cpp',
     'port/0001-llvm-add-the-Seiko-Epson-C33-target.patch': lambda p: p.startswith('llvm/'),
     'port/0002-clang-add-the-C33-target.patch': lambda p: p.startswith('clang/'),
     'port/0003-lld-add-the-C33-target.patch': lambda p: p.startswith('lld/'),

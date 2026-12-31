@@ -4,12 +4,13 @@ An LLVM 23.1.8 back end for the Seiko Epson S1C33 PE core and the extended
 core (`kv260/MMU.md`), with clang, the integrated assembler, lld and
 compiler-rt's builtins. On Linux the toolchain also builds C++ with libc++,
 libc++abi and libunwind. Its objects link with those of GCC, under the C33
-ABI in `../gcc/ABI.md`. The triple selects one of three targets:
+ABI in `../gcc/ABI.md`. The triple selects the core and the ABI.
 
 | Triple | Core | Output |
 |---|---|---|
 | `c33-unknown-elf` | PE | bare-metal Grifo applications |
 | `c33-unknown-linux-musl` | PE | FDPIC programs and libraries |
+| `c33mmu-unknown-elf` | extended | absolute-address code for the MMU kernel and bare metal |
 | `c33mmu-unknown-linux-musl` | extended | ELF: PIE, static PIE, `ET_EXEC`, shared libraries |
 
     build.sh        the tarball, files/ and patches/ into work/llvm-src,
@@ -22,7 +23,8 @@ ABI in `../gcc/ABI.md`. The triple selects one of three targets:
                     compiler-rt's builtins, crtbegin, crtend and
                     libclang_rt.atomic.so for c33-unknown-linux-musl too.
                     C33_LINUX_TRIPLE=c33mmu-unknown-linux-musl builds the
-                    Linux part alone, for the extended core
+                    extended Linux runtimes and the absolute-address
+                    builtins for the MMU kernel
     cxx-runtimes.sh libc++, libc++abi and libunwind for C33 Linux, built
                     together and installed in the musl sysroot, for the
                     same C33_LINUX_TRIPLE
@@ -39,9 +41,11 @@ ABI in `../gcc/ABI.md`. The triple selects one of three targets:
                     lld's script parser (samo-lib/grifo/lds/application.lds)
                     fixes/0010 keeps a variable that another ThinLTO
                     module addresses as data out of .rodata
+                    fixes/0011 keeps merged copies within legal integer
+                    widths when the kernel disables implicit SIMD
     update-port.py  writes a development tree's changes back into files/
                     and patches/
-    tests/          check-encodings.py, torture.py, torture-mmu.py,
+    tests/          check-encodings.py, scalar.py, torture.py, torture-mmu.py,
                     libc-test.py, vector.py
 
 `build.sh` leaves a top-level `.git` in `work/llvm-src` alone, so the tree
@@ -50,9 +54,12 @@ the first `build.sh`); `update-port.py` diffs it against that commit.
 
 ## The back end
 
-Every instruction is one 16-bit word, described in `C33InstrInfo.td` with
-the encoding GNU objdump decodes for each of the 65536 words under
-`-mc33pe`.  Wider immediates, symbol addresses and long displacements are
+The scalar instructions in `C33InstrInfo.td` use 16-bit words. The
+extended core gives each register operand of its scalar arithmetic and
+line transfers four bits. For example, `fadd.s %r4,%r12` fits in one
+word. An `ext` prefix on that opcode space selects SIMD instead
+(`C33InstrVector.td`). `tests/check-encodings.py` compares all 65,536
+words on each core with GNU objdump. Wider immediates, symbol addresses and long displacements are
 code generator pseudos, which `C33AsmPrinter.cpp` expands into one or two
 `ext` words and the base instruction, in the shortest form for the
 operands.  The printed assembly is EPSON gas syntax, relocation operators

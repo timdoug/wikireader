@@ -1862,7 +1862,15 @@ ELF ABI on the extended core, with compilers named
 ```sh
 C33_LINUX_TARGET=c33mmu-linux-musl WR_LLVM_WORK=$HOME/wr-linux/llvm-mmu \
     linux/llvm-toolchain.sh
+WR_LLVM=$HOME/wr-linux/llvm-mmu/install/bin \
+    WR_LINUX_BUILD=$HOME/wr-linux/linux-build-llvm-mmu \
+    WR_ARTIFACTS=$PWD/linux/artifacts/llvm-mmu \
+    WR_LINUX_CONFIG_FRAGMENT=$PWD/linux/kv260.config linux/build.sh
 ```
+
+The extended kernel and its builtins use `c33mmu-unknown-elf` for absolute
+addresses. Clang leaves the SIMD registers to userspace. The initramfs
+uses `c33mmu-linux-musl-clang`, like the other programs in that system.
 
 Without `WR_LLVM_WORK` it is installed beside the FDPIC target, in
 `~/wr-linux/llvm/install`, and shares the LLVM build with it. A run removes

@@ -15,8 +15,8 @@
 # With a C33 Linux sysroot in $SYSROOT (default WORK/musl-sysroot/sysroot),
 # compiler-rt also builds for c33-unknown-linux-musl: the builtins,
 # crtbegin/crtend and the shared atomics library, libclang_rt.atomic.so.
-# C33_LINUX_TRIPLE=c33mmu-unknown-linux-musl selects Linux
-# on the extended core instead, and builds those alone.
+# C33_LINUX_TRIPLE=c33mmu-unknown-linux-musl selects the extended core
+# and also builds the absolute-address builtins for its MMU kernel.
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -103,7 +103,14 @@ done
 }
 
 case $linux_triple in
-c33mmu-*) ;;
+c33mmu-*)
+	# The MMU kernel uses the absolute-address bare-metal ABI.
+	echo "==> compiler-rt for c33mmu-unknown-elf"
+	compiler_rt c33mmu-unknown-elf "$work/compiler-rt-c33mmu-elf" \
+		-DCMAKE_SYSTEM_NAME=Generic -DCOMPILER_RT_BAREMETAL_BUILD=ON \
+		-DCOMPILER_RT_BUILTINS_ENABLE_PIC=OFF -DCOMPILER_RT_BUILD_CRT=OFF \
+		-DCMAKE_C_FLAGS="-Xclang -no-implicit-float -fno-vectorize -fno-slp-vectorize"
+	;;
 *) bare_metal ;;
 esac
 
