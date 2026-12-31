@@ -1,0 +1,168 @@
+* {
+	outline-color: alpha(currentColor, 0.3);
+	outline-style: dashed;
+	outline-width: 1px;
+	outline-offset: -3px;
+	-gtk-secondary-caret-color: @theme_selected_bg_color;
+}
+.background { color: @theme_fg_color; background-color: @theme_bg_color; }
+*:disabled { color: @insensitive_fg_color; }
+.view, iconview, textview text, list, treeview.view {
+	color: @theme_text_color;
+	background-color: @theme_base_color;
+}
+*:selected, *:selected:focus, selection, entry selection, row:selected,
+textview text selection, treeview.view:selected, .view:selected {
+	color: @theme_selected_fg_color;
+	background-color: @theme_selected_bg_color;
+}
+label, box, grid { background-color: transparent; }
+label:disabled { color: @insensitive_fg_color; }
+*:link, button:link { color: @link_color; }
+*:visited, button:visited { color: @link_visited_color; }
+
+entry, spinbutton:not(.vertical) {
+	min-height: 28px;
+	padding: 0 8px;
+	border: 1px solid @borders;
+	border-radius: 5px;
+	color: @theme_text_color;
+	background-color: @theme_base_color;
+	caret-color: currentColor;
+}
+entry:focus { border-color: @theme_selected_bg_color; }
+entry:disabled {
+	color: @insensitive_fg_color;
+	background-color: @insensitive_bg_color;
+}
+
+button {
+	min-height: 22px;
+	min-width: 16px;
+	padding: 3px 9px;
+	border: 1px solid @borders;
+	border-radius: 5px;
+	color: @theme_fg_color;
+	background-color: @button_bg_color;
+}
+button:hover { background-color: @hover_bg_color; }
+button:active, button:checked { background-color: @active_bg_color; }
+button:disabled {
+	color: @insensitive_fg_color;
+	background-color: @insensitive_bg_color;
+}
+button.flat:not(:hover):not(:checked), headerbar button.titlebutton {
+	border-color: transparent;
+	background-color: transparent;
+}
+button.suggested-action {
+	color: @theme_selected_fg_color;
+	background-color: @theme_selected_bg_color;
+}
+button.destructive-action { color: #ffffff; background-color: @error_color; }
+
+headerbar, .titlebar, toolbar, actionbar {
+	min-height: 32px;
+	padding: 2px 6px;
+	color: @theme_fg_color;
+	background-color: @button_bg_color;
+	border-bottom: 1px solid @borders;
+}
+headerbar:backdrop { color: @insensitive_fg_color; }
+
+menubar, .menubar { color: @theme_fg_color; background-color: @theme_bg_color; }
+menubar > menuitem { padding: 4px 8px; }
+menu, .menu, .context-menu, popover {
+	padding: 2px 0;
+	border: 1px solid @borders;
+	color: @theme_fg_color;
+	background-color: @theme_base_color;
+}
+menuitem { min-height: 16px; min-width: 40px; padding: 4px 6px; }
+menuitem:hover {
+	color: @theme_selected_fg_color;
+	background-color: @theme_selected_bg_color;
+}
+menuitem accelerator { color: alpha(currentColor, 0.55); }
+menuitem arrow { min-height: 16px; min-width: 16px; }
+separator { min-width: 1px; min-height: 1px; background-color: @borders; }
+
+tooltip, .tooltip {
+	padding: 4px;
+	border-radius: 5px;
+	color: #ffffff;
+	background-color: rgba(0, 0, 0, 0.8);
+}
+tooltip * { background-color: transparent; color: #ffffff; }
+
+check, radio {
+	min-height: 14px;
+	min-width: 14px;
+	border: 1px solid @borders;
+	color: @theme_fg_color;
+	background-color: @theme_base_color;
+}
+check { border-radius: 3px; }
+radio { border-radius: 100%; }
+check:checked, radio:checked {
+	color: @theme_selected_fg_color;
+	background-color: @theme_selected_bg_color;
+}
+check:checked { -gtk-icon-source: -gtk-icontheme("object-select-symbolic"); }
+radio:checked { -gtk-icon-source: -gtk-icontheme("media-record-symbolic"); }
+arrow { -gtk-icon-source: -gtk-icontheme("pan-down-symbolic"); }
+
+scrollbar { background-color: @scroll_bg_color; }
+scrollbar slider {
+	min-width: 6px;
+	min-height: 6px;
+	margin: 3px;
+	border-radius: 8px;
+	background-color: @scroll_fg_color;
+}
+scrollbar.vertical slider { min-height: 40px; }
+scrollbar.horizontal slider { min-width: 40px; }
+
+progressbar trough, scale trough, levelbar trough {
+	min-height: 4px;
+	min-width: 4px;
+	border-radius: 3px;
+	background-color: @active_bg_color;
+}
+progressbar progress, scale highlight, levelbar block.filled {
+	min-height: 4px;
+	min-width: 4px;
+	border-radius: 3px;
+	background-color: @theme_selected_bg_color;
+}
+scale slider {
+	min-height: 16px;
+	min-width: 16px;
+	margin: -7px;
+	border: 1px solid @borders;
+	border-radius: 100%;
+	background-color: @button_bg_color;
+}
+switch { border-radius: 14px; background-color: @active_bg_color; }
+switch:checked { background-color: @theme_selected_bg_color; }
+switch slider {
+	min-height: 20px;
+	min-width: 20px;
+	border-radius: 100%;
+	background-color: @theme_base_color;
+}
+
+frame > border, .frame, scrolledwindow.frame { border: 1px solid @borders; }
+notebook > header {
+	background-color: @active_bg_color;
+	border-bottom: 1px solid @borders;
+}
+notebook > header tab { padding: 4px 12px; }
+notebook > header tab:checked { background-color: @theme_bg_color; }
+treeview.view header button {
+	padding: 2px 6px;
+	border-radius: 0;
+	border-width: 0 1px 1px 0;
+}
+placessidebar row, list row { padding: 4px; }
+spinner:checked { -gtk-icon-source: -gtk-icontheme("process-working-symbolic"); }
