@@ -30,6 +30,10 @@ ENTRY (__longjmp)
 	xld.w	%r1,[%r6+JB_R1*4]
 	xld.w	%r2,[%r6+JB_R2*4]
 	xld.w	%r3,[%r6+JB_R3*4]
+	vld.q	%v8,[%r6+JB_V8*4]
+	vld.q	%v9,[%r6+JB_V9*4]
+	vld.q	%v10,[%r6+JB_V10*4]
+	vld.q	%v11,[%r6+JB_V11*4]
 	xld.w	%r5,[%r6+JB_PC*4]
 	xld.w	%r7,[%r6+JB_SP*4]
 	ld.w	%sp,%r7

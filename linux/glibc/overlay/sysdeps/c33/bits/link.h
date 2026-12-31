@@ -20,18 +20,19 @@
 # error "Never include <bits/link.h> directly; use <link.h> instead."
 #endif
 
-/* Registers for entry into PLT on C33: the argument registers %r6-%r9
-   and the stack pointer.  */
+/* Include the integer arguments that span %r9 and the independent FP
+   slots.  A float occupies the low word of its slot.  */
 typedef struct La_c33_regs
 {
-  uint32_t lr_reg[4];
+  uint32_t lr_reg[7];
   uint32_t lr_sp;
+  uint64_t lr_fp[8];
 } La_c33_regs;
 
-/* Return values for calls from PLT on C33: %r4 and %r5.  */
 typedef struct La_c33_retval
 {
   uint32_t lrv_reg[2];
+  uint64_t lrv_fp;
 } La_c33_retval;
 
 __BEGIN_DECLS

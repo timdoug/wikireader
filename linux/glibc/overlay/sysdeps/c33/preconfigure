@@ -2,7 +2,8 @@ case "$machine" in
 c33*)
   base_machine=c33
   machine=c33
-  # The C33 lacks a floating-point unit.
+  # Scalar FP has fixed rounding and lacks exception flags.
+  # Use the generic software floating-point environment.
   with_fp_cond=0
   ;;
 esac

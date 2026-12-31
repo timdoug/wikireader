@@ -57,6 +57,11 @@ typedef struct ucontext_t
     stack_t uc_stack;
     mcontext_t uc_mcontext;
     sigset_t uc_sigmask;
+    /* A signal frame places %v8 at byte 144 from uc_sigmask (8 bytes
+       of mask, 8 of return code and the first eight vectors).  Put
+       the saved registers at the same offsets for swapcontext.  */
+    unsigned long int __reserved[4];
+    unsigned long int __v8_v11[4][4];
   } ucontext_t;
 
 #undef __ctx

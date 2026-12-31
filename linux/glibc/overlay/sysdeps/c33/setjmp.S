@@ -32,12 +32,9 @@ ENTRY (_setjmp)
 END (_setjmp)
 libc_hidden_def (_setjmp)
 
-/* int __sigsetjmp (jmp_buf env, int savemask): save %r0-%r3, the stack
-   pointer of the caller of setjmp, past the return address the call
-   pushed, and that return address; then __sigjmp_save (env, savemask)
-   saves the signal mask if asked and returns 0 to the caller of setjmp,
-   whose return address is still on the stack.  %r15 is not saved: a
-   caller restores its own after setjmp returns, either time.  */
+/* Save the caller's nonvolatile registers, its SP above the return
+   address, and the return address.  The caller restores its own %r15
+   on both returns.  __sigjmp_save handles the optional signal mask.  */
 ENTRY (__sigsetjmp)
 	ld.w	[%r6],%r0
 	xld.w	[%r6+JB_R1*4],%r1
@@ -48,6 +45,10 @@ ENTRY (__sigsetjmp)
 	xld.w	[%r6+JB_SP*4],%r4
 	ld.w	%r4,[%sp]
 	xld.w	[%r6+JB_PC*4],%r4
+	vst.q	[%r6+JB_V8*4],%v8
+	vst.q	[%r6+JB_V9*4],%v9
+	vst.q	[%r6+JB_V10*4],%v10
+	vst.q	[%r6+JB_V11*4],%v11
 	xjp	__sigjmp_save
 END (__sigsetjmp)
 hidden_def (__sigsetjmp)

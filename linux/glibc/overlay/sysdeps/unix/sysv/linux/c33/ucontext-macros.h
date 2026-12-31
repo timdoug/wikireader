@@ -22,10 +22,18 @@
 #include <sysdep.h>
 #include "ucontext_i.h"
 
+/* Match UC_C33_VECTOR in the kernel signal frame.  */
+#define C33_VECTOR_STATE 1
+
 /* Save the context of the caller of the function in %r6's ucontext_t,
-   as it is when the function returns 0: %r0-%r3, %r15, the stack pointer
-   above the return address and the return address. Uses %r5.  */
+   including the saved SIMD registers.  Use %r5 as scratch.  */
 # define SAVE_CONTEXT					\
+	ld.w	%r5,C33_VECTOR_STATE		ASM_LINE_SEP	\
+	xld.w	[%r6+UCONTEXT_FLAGS],%r5	ASM_LINE_SEP	\
+	vst.q	[%r6+UCONTEXT_V8],%v8		ASM_LINE_SEP	\
+	vst.q	[%r6+UCONTEXT_V9],%v9		ASM_LINE_SEP	\
+	vst.q	[%r6+UCONTEXT_V10],%v10		ASM_LINE_SEP	\
+	vst.q	[%r6+UCONTEXT_V11],%v11		ASM_LINE_SEP	\
 	xld.w	[%r6+MCONTEXT_R0],%r0		ASM_LINE_SEP	\
 	xld.w	[%r6+MCONTEXT_R1],%r1		ASM_LINE_SEP	\
 	xld.w	[%r6+MCONTEXT_R2],%r2		ASM_LINE_SEP	\
@@ -42,6 +50,14 @@
 /* Resume the context in %r6's ucontext_t: %r0-%r11 and %r15, the stack
    pointer and the PC. makecontext's arguments are in %r6-%r9.  */
 # define RESTORE_CONTEXT				\
+	xld.w	%r5,[%r6+UCONTEXT_FLAGS]	ASM_LINE_SEP	\
+	and	%r5,C33_VECTOR_STATE		ASM_LINE_SEP	\
+	jreq	L (skip_vectors)		ASM_LINE_SEP	\
+	vld.q	%v8,[%r6+UCONTEXT_V8]		ASM_LINE_SEP	\
+	vld.q	%v9,[%r6+UCONTEXT_V9]		ASM_LINE_SEP	\
+	vld.q	%v10,[%r6+UCONTEXT_V10]		ASM_LINE_SEP	\
+	vld.q	%v11,[%r6+UCONTEXT_V11]		ASM_LINE_SEP	\
+L (skip_vectors):				ASM_LINE_SEP	\
 	xld.w	%r13,[%r6+MCONTEXT_PC]		ASM_LINE_SEP	\
 	xld.w	%r12,[%r6+MCONTEXT_SP]		ASM_LINE_SEP	\
 	ld.w	%sp,%r12			ASM_LINE_SEP	\

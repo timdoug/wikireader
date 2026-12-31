@@ -23,8 +23,7 @@
 # error "Never include <bits/setjmp.h> directly; use <setjmp.h> instead."
 #endif
 
-/* The callee-saved %r0-%r3, the stack pointer of setjmp's caller and the
-   return address.  */
-typedef long int __jmp_buf[6];
+/* %r0-%r3, the caller's stack pointer, return address and %v8-%v11.  */
+typedef long int __jmp_buf[22];
 
 #endif

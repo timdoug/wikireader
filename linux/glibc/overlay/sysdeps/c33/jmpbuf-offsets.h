@@ -22,6 +22,10 @@
 #define JB_R3	3
 #define JB_SP	4
 #define JB_PC	5
+#define JB_V8	6
+#define JB_V9	10
+#define JB_V10	14
+#define JB_V11	18
 
 /* Helper for generic ____longjmp_chk.  */
 #define JB_FRAME_ADDRESS(buf) ((void *) (unsigned long int) (buf[JB_SP]))

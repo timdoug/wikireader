@@ -24,7 +24,8 @@
    at [%sp]. .got.plt starts with three words, the second the module's
    link map, and the words of the .plt entries follow in the order of
    their relocations, which are 12 bytes each. The arguments are in
-   %r6-%r12 and on the stack from [%sp+4]; %r13-%r15 are free.  */
+   %r6-%r12, the low halves of %v0-%v7 and on the stack from [%sp+4].
+   %r13-%r15 are free.  */
 
 #define GOT_HEADER	12
 
@@ -39,36 +40,39 @@
 
 	.text
 
-/* Resolve the symbol, write the address into the .got.plt word and jump
-   to it with the arguments as they were. A callee enters at 12 modulo 16,
-   so the seven saved registers leave the call to _dl_fixup at 0.  */
+/* Each FP slot is either a double or a single in its low word.  */
+	.macro	save_fp_args base, off
+	.irp	i,0,1,2,3,4,5,6,7
+	vst.d	[\base+\off+8*\i],%v\i
+	.endr
+	.endm
+	.macro	load_fp_args base, off
+	.irp	i,0,1,2,3,4,5,6,7
+	vld.d	%v\i,[\base+\off+8*\i]
+	.endr
+	.endm
+
+/* Preserve both argument banks across lazy resolution.  The 64 bytes
+   of FP slots and seven GPRs align the call to _dl_fixup to 16 bytes.  */
 ENTRY (_dl_runtime_resolve)
-	sub	%sp,7
-	cfi_adjust_cfa_offset (28)
-	ld.w	%r14,%sp
-	ld.w	[%r14],%r6
-	xld.w	[%r14+4],%r7
-	xld.w	[%r14+8],%r8
-	xld.w	[%r14+12],%r9
-	xld.w	[%r14+16],%r10
-	xld.w	[%r14+20],%r11
-	xld.w	[%r14+24],%r12
+	sub	%sp,23
+	cfi_adjust_cfa_offset (92)
+	save_fp_args %sp,0
+	.irp	i,6,7,8,9,10,11,12
+	xld.w	[%sp+64+4*(\i-6)],%r\i
+	.endr
 
 	xld.w	%r6,[%r13+4]
 	RELOC_OFFSET
 	xcall	_dl_fixup
 
 	ld.w	%r13,%r4
-	ld.w	%r14,%sp
-	ld.w	%r6,[%r14]
-	xld.w	%r7,[%r14+4]
-	xld.w	%r8,[%r14+8]
-	xld.w	%r9,[%r14+12]
-	xld.w	%r10,[%r14+16]
-	xld.w	%r11,[%r14+20]
-	xld.w	%r12,[%r14+24]
-	add	%sp,7
-	cfi_adjust_cfa_offset (-28)
+	load_fp_args %sp,0
+	.irp	i,6,7,8,9,10,11,12
+	xld.w	%r\i,[%sp+64+4*(\i-6)]
+	.endr
+	add	%sp,23
+	cfi_adjust_cfa_offset (-92)
 	jp	%r13
 END (_dl_runtime_resolve)
 
@@ -82,14 +86,15 @@ END (_dl_runtime_resolve)
 
    %r1 is the frame, at 0 modulo 16 after %r0 and %r1 are pushed:  */
 # define FR_ARG5	0	/* the fifth argument of a call */
-# define FR_REGS	16	/* La_c33_regs: %r6-%r9, %sp */
-# define FR_R10		36	/* %r10-%r12 */
-# define FR_FRAMESIZE	48
-# define FR_MAP		52
-# define FR_RELOC	56
-# define FR_TARGET	60
-# define FR_RETVAL	64	/* La_c33_retval: %r4, %r5 */
-# define FR_SIZE	84
+# define FR_REGS	16	/* La_c33_regs starts at %r6 */
+# define FR_SP		44
+# define FR_FP		48
+# define FR_FRAMESIZE	112
+# define FR_MAP		116
+# define FR_RELOC	120
+# define FR_TARGET	124
+# define FR_RETVAL	128	/* La_c33_retval holds %r4, %r5 and %d0 */
+# define FR_SIZE	148
 /* The return address and the caller's stack, past the pushed %r0 and
    %r1.  */
 # define FR_RA		(FR_SIZE + 8)
@@ -103,16 +108,13 @@ ENTRY (_dl_runtime_profile)
 	sub	%sp,FR_SIZE/4
 	cfi_adjust_cfa_offset (FR_SIZE)
 	ld.w	%r1,%sp
-	xld.w	[%r1+FR_REGS],%r6
-	xld.w	[%r1+FR_REGS+4],%r7
-	xld.w	[%r1+FR_REGS+8],%r8
-	xld.w	[%r1+FR_REGS+12],%r9
+	.irp	i,6,7,8,9,10,11,12
+	xld.w	[%r1+FR_REGS+4*(\i-6)],%r\i
+	.endr
 	ld.w	%r14,%r1
 	xadd	%r14,FR_ARGS
-	xld.w	[%r1+FR_REGS+16],%r14
-	xld.w	[%r1+FR_R10],%r10
-	xld.w	[%r1+FR_R10+4],%r11
-	xld.w	[%r1+FR_R10+8],%r12
+	xld.w	[%r1+FR_SP],%r14
+	save_fp_args %r1,FR_FP
 
 	/* _dl_profile_fixup (map, reloc, return address, &regs,
 	   &framesize).  */
@@ -134,13 +136,10 @@ ENTRY (_dl_runtime_profile)
 	jrge	L(pltexit)
 
 	ld.w	%r13,%r4
-	xld.w	%r6,[%r1+FR_REGS]
-	xld.w	%r7,[%r1+FR_REGS+4]
-	xld.w	%r8,[%r1+FR_REGS+8]
-	xld.w	%r9,[%r1+FR_REGS+12]
-	xld.w	%r10,[%r1+FR_R10]
-	xld.w	%r11,[%r1+FR_R10+4]
-	xld.w	%r12,[%r1+FR_R10+8]
+	load_fp_args %r1,FR_FP
+	.irp	i,6,7,8,9,10,11,12
+	xld.w	%r\i,[%r1+FR_REGS+4*(\i-6)]
+	.endr
 	add	%sp,FR_SIZE/4
 	popn	%r1
 	jp	%r13
@@ -164,17 +163,15 @@ L(copy):
 	sub	%r10,4
 
 L(call):
-	xld.w	%r6,[%r1+FR_REGS]
-	xld.w	%r7,[%r1+FR_REGS+4]
-	xld.w	%r8,[%r1+FR_REGS+8]
-	xld.w	%r9,[%r1+FR_REGS+12]
-	xld.w	%r10,[%r1+FR_R10]
-	xld.w	%r11,[%r1+FR_R10+4]
-	xld.w	%r12,[%r1+FR_R10+8]
+	load_fp_args %r1,FR_FP
+	.irp	i,6,7,8,9,10,11,12
+	xld.w	%r\i,[%r1+FR_REGS+4*(\i-6)]
+	.endr
 	xld.w	%r13,[%r1+FR_TARGET]
 	call	%r13
 	xld.w	[%r1+FR_RETVAL],%r4
 	xld.w	[%r1+FR_RETVAL+4],%r5
+	vst.d	[%r1+FR_RETVAL+8],%v0
 
 	/* _dl_audit_pltexit (map, reloc, &regs, &retval).  */
 	ld.w	%sp,%r1
@@ -186,6 +183,7 @@ L(call):
 	xadd	%r9,FR_RETVAL
 	xcall	_dl_audit_pltexit
 
+	vld.d	%v0,[%r1+FR_RETVAL+8]
 	xld.w	%r4,[%r1+FR_RETVAL]
 	xld.w	%r5,[%r1+FR_RETVAL+4]
 	add	%sp,FR_SIZE/4

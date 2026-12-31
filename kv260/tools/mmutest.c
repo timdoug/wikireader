@@ -1296,14 +1296,21 @@ static void test_copy_unaligned(void)
 
 typedef uint32_t vectors[16][4];
 
-#define ALL_VECTORS(insn) \
-	".irp n,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15\n\t" insn "\n\t.endr"
+/* Expand the list before the compiler sizes branches. An assembler
+ * loop would hide most of the 64 bytes of inline instructions. */
+#define ALL_VECTORS(op) \
+	op(0) op(1) op(2) op(3) op(4) op(5) op(6) op(7) \
+	op(8) op(9) op(10) op(11) op(12) op(13) op(14) op(15)
+#define LOAD_VECTOR(n) "vld.q %%v" #n ",[%0]+16\n\t"
+#define STORE_VECTOR(n) "vst.q [%0]+16,%%v" #n "\n\t"
 
-static void load_vectors(const vectors v)
+/* The caller must observe the writes directly. An out-of-line helper
+ * would restore %v8-%v11 on its own return. */
+static inline __attribute__((always_inline)) void load_vectors(const vectors v)
 {
 	const void *p = v;
 
-	__asm__ volatile (ALL_VECTORS("vld.q %%v\\n,[%0]+16")
+	__asm__ volatile (ALL_VECTORS(LOAD_VECTOR)
 			  : "+r" (p) : : "memory", "v0", "v1", "v2", "v3",
 			  "v4", "v5", "v6", "v7", "v8", "v9", "v10", "v11",
 			  "v12", "v13", "v14", "v15");
@@ -1313,7 +1320,7 @@ static void store_vectors(vectors v)
 {
 	void *p = v;
 
-	__asm__ volatile (ALL_VECTORS("vst.q [%0]+16,%%v\\n")
+	__asm__ volatile (ALL_VECTORS(STORE_VECTOR)
 			  : "+r" (p) : : "memory");
 }
 
@@ -1332,12 +1339,27 @@ static int vectors_are(uint32_t seed)
 	return !memcmp(v, expected, sizeof v);
 }
 
-static void set_vectors(uint32_t seed)
+static inline __attribute__((always_inline)) void set_vectors(uint32_t seed)
 {
 	vectors v;
 
 	vector_pattern(v, seed);
 	load_vectors(v);
+}
+
+static int saved_vectors_after_jump(void)
+{
+	sigjmp_buf env;
+	vectors v, expected;
+
+	set_vectors(11);
+	if (!sigsetjmp(env, 1)) {
+		set_vectors(12);
+		siglongjmp(env, 1);
+	}
+	store_vectors(v);
+	vector_pattern(expected, 11);
+	return !memcmp(&v[8], &expected[8], 4 * sizeof v[0]);
 }
 
 static volatile int vector_frame;
@@ -1453,6 +1475,8 @@ static void test_vectors(void)
 
 	check("the vector registers are zero at the first use", first_vectors_zero());
 	test_vector_ptrace();
+	check("siglongjmp restores all lanes of the four saved registers",
+	      saved_vectors_after_jump());
 
 	set_vectors(3);
 	ok = !raw_syscall(SYS_clock_nanosleep_time64, CLOCK_MONOTONIC, 0,
