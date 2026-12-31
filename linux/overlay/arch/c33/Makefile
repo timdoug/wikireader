@@ -6,13 +6,14 @@ KBUILD_CFLAGS += -fno-builtin -fno-optimize-sibling-calls
 # A short call reaches 2 MB, and with ext4 the kernel's code is larger.
 KBUILD_CFLAGS += -mlong-calls
 # The kernel for the extended core (CONFIG_MMU) is compiled for that core, and the
-# other kernels are for the PE core. Data addresses are absolute. The
-# c33-unknown-elf target of clang (scripts/Makefile.clang) generates only PE
-# code.
+# other kernels are for the PE core. Data addresses are absolute. Clang uses the PE
+# triple by default. Select the extended assembler for MMU kernels.
 ifdef CONFIG_CC_IS_GCC
 c33-core-$(CONFIG_MMU) := -mc33mmu
 KBUILD_CFLAGS += $(or $(c33-core-y),-mc33pe) -medda32
 KBUILD_AFLAGS += $(or $(c33-core-y),-mc33pe) -medda32
+else ifdef CONFIG_MMU
+KBUILD_AFLAGS += --target=c33mmu-unknown-elf
 endif
 # lld otherwise loads the ELF headers in a segment from the lowest section
 # address, A0 RAM's, up to SDRAM: a 256 MB file.  -N leaves them unloaded,

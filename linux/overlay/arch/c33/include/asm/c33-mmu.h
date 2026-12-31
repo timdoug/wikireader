@@ -2,8 +2,7 @@
 /*
  * The extended C33 core of the KV260 (kv260/MMU.md): the user/supervisor
  * bit, the banked stack pointer, Sv32 translation, the fault registers and
- * the new instructions. The assembler targets the PE, so the new special
- * registers and instructions are emitted as halfwords.
+ * the new instructions.
  */
 #ifndef _ASM_C33_C33_MMU_H
 #define _ASM_C33_C33_MMU_H
@@ -70,28 +69,6 @@
 	.macro	c33_fence
 	.short	0x0330
 	.endm
-	/* fill.w [%rb]+,%rs */
-	.macro	c33_fill rb, rs
-	.if (\rb != 6) && (\rb != 7)
-	.error "fill.w requires r6 or r7 as its base"
-	.endif
-	.short	0xbf00 | ((\rb) << 4) | (\rs)
-	.endm
-	/* copy.w [%rb]+,%rd */
-	.macro	c33_copy rb, rd
-	.if (\rb != 10) && (\rb != 11)
-	.error "copy.w requires r10 or r11 as its base"
-	.endif
-	.short	0xbf00 | ((\rb) << 4) | (\rd)
-	.endm
-	/* copyu.w [%rb]+,%rd */
-	.macro	c33_copyu rb, rd
-	.if (\rb != 10) && (\rb != 11)
-	.error "copyu.w requires r10 or r11 as its base"
-	.endif
-	.short	0x0300 | ((\rb) << 4) | (\rd)
-	.endm
-
 	/* Enter a group of 32 two-byte line instructions at the right
 	 * offset for its first pass. skip holds the negative number of
 	 * bytes in whole lines, with at least one line left. Each 16

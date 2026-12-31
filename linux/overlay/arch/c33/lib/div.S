@@ -11,20 +11,7 @@
 
 	.section .iram.text,"ax"
 
-#ifdef CONFIG_C33_MMU
-/*
- * The extended core divides in hardware. A zero divisor gives a zero
- * quotient and the dividend as the remainder, the results of the loops
- * below. __div64_32 calls .Ldivide for the quotient in %r4 and the
- * remainder in %r6, and only %r12 is changed besides.
- */
-.Ldivide:
-	ld.w	%r12,%r7
-	ld.w	%r4,%r6
-	.short	0x07c4			/* divremu.w %r4,%r12 */
-	ld.w	%r6,%alr
-	ret
-#else
+#ifndef CONFIG_C33_MMU
 /*
  * Append an inverted quotient bit. cmp sets carry when n < d, which is
  * exactly the case where we skip the subtraction. The branch samples
@@ -155,13 +142,28 @@ SYM_FUNC_START(__div64_32)
 	jreq	.Lstore
 	cmp	%r11,%r7
 	jrult	.Llow
+#ifdef CONFIG_C33_MMU
+	divremu.w	%r11,%r7
+	ld.w	%r12,%r11
+	ld.w	%r11,%alr
+#else
 	ld.w	%r14,%r6		/* save the pointer */
 	ld.w	%r6,%r11
 	call	.Ldivide
 	ld.w	%r11,%r6
 	ld.w	%r6,%r14
 	ld.w	%r12,%r4
+#endif
 .Llow:
+#ifdef CONFIG_C33_MMU
+	/* A zero high remainder leaves a single word to divide. */
+	cmp	%r11,0
+	jrne	1f
+	divremu.w	%r10,%r7
+	ld.w	%r11,%alr
+	jp	.Lstore
+1:
+#endif
 	cmp	%r7,0
 	jrlt	.Llarge
 	ld.w	%r13,4

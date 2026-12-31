@@ -895,7 +895,6 @@ static void test_unaligned(void)
 	close(pipes[1]);
 	munmap(p, PAGE);
 }
-#endif
 
 static void test_pixels(void)
 {
@@ -909,10 +908,8 @@ static void test_pixels(void)
 			unsigned v = ((x >> j) & 255) + ((y >> j) & 255);
 			expected |= (v < 255 ? v : 255) << j;
 		}
-		register uint32_t a __asm__("r6") = x;
-		register uint32_t b __asm__("r13") = y;
-		__asm__ volatile (".short 0x03d6" : "+r" (a) : "r" (b));
-		ok &= a == expected;
+		__asm__ volatile ("addsat.b %0,%1" : "+r" (x) : "r" (y));
+		ok &= x == expected;
 	}
 	check("addsat.b saturates each byte independently", ok);
 
@@ -926,10 +923,8 @@ static void test_pixels(void)
 		uint32_t expected = 0;
 		for (unsigned j = 0; j < 32; j += 8)
 			expected |= (((x >> j) & 255) * (i & 255) + 127) / 255 << j;
-		register uint32_t dst __asm__("r6") = x;
-		register uint32_t src __asm__("r8") = alpha;
-		__asm__ volatile (".short 0x0386" : "+r" (dst) : "r" (src));
-		ok &= dst == expected;
+		__asm__ volatile ("mul8x4 %0,%1" : "+r" (x) : "r" (alpha));
+		ok &= x == expected;
 	}
 	check("mul8x4 rounds each byte times alpha", ok);
 }
@@ -938,9 +933,9 @@ static void test_zcount(void)
 {
 	int ok = 1;
 	for (unsigned i = 0; i <= 32; ++i) {
-		register uint32_t left __asm__("r4") = i == 32 ? 0 : UINT32_MAX >> i;
-		register uint32_t right __asm__("r5") = i == 32 ? 0 : UINT32_MAX << i;
-		__asm__ volatile (".short 0x02e4,0x02f5" : "+r" (left), "+r" (right));
+		uint32_t left = i == 32 ? 0 : UINT32_MAX >> i;
+		uint32_t right = i == 32 ? 0 : UINT32_MAX << i;
+		__asm__ volatile ("clz.w %0\n\tctz.w %1" : "+r" (left), "+r" (right));
 		ok &= left == i && right == i;
 	}
 	check("clz.w and ctz.w count through zero", ok);
@@ -948,10 +943,8 @@ static void test_zcount(void)
 
 static uint32_t crc32_word(uint32_t initial, uint32_t data)
 {
-	register uint32_t crc __asm__("r6") = initial;
-	register uint32_t word __asm__("r14") = data;
-	__asm__ volatile (".short 0x01e6" : "+r" (crc) : "r" (word));
-	return crc;
+	__asm__ volatile ("crc32.w %0,%1" : "+r" (initial) : "r" (data));
+	return initial;
 }
 
 static void test_crc32(void)
@@ -987,11 +980,9 @@ static void test_divrem(void)
 		uint32_t n = i == 0 ? UINT32_MAX : seed;
 		seed = seed * 1664525 + 1013904223;
 		uint32_t d = i == 0 ? 1 : seed >> (i & 31);
-		register uint32_t q __asm__("r6") = n;
-		register uint32_t divisor __asm__("r12") = d;
-		uint32_t r;
-		__asm__ volatile (".short 0x07c6\n\tld.w %1,%%alr"
-				  : "+r" (q), "=r" (r) : "r" (divisor) : "alr");
+		uint32_t q = n, r;
+		__asm__ volatile ("divremu.w %0,%2\n\tld.w %1,%%alr"
+				  : "+r" (q), "=r" (r) : "r" (d) : "alr");
 		ok &= d ? r < d && (uint64_t)q * d + r == n : q == 0 && r == n;
 	}
 	check("divremu.w returns the unsigned quotient and the remainder in ALR", ok);
@@ -1012,18 +1003,17 @@ static void test_binary32(void)
 		{0x3f800001, 0x33800000, 0x3f800002, 0x3f800000, 0x33800001, 0x4b800001},
 		{0x7fc00001, 0xff800002, 0xffc00002, 0xffc00002, 0xffc00002, 0xffc00002},
 	};
-#define BINARY32(word, field) do { \
-		register uint32_t a __asm__("r6") = pairs[i].x; \
-		register uint32_t b __asm__("r7") = pairs[i].y; \
-		__asm__ volatile (".short " #word : "+r" (a) : "r" (b)); \
+#define BINARY32(op, field) do { \
+		uint32_t a = pairs[i].x; \
+		__asm__ volatile (op " %0,%1" : "+r" (a) : "r" (pairs[i].y)); \
 		ok &= a == pairs[i].field; \
 	} while (0)
 	int ok = 1;
 	for (unsigned i = 0; i < sizeof pairs / sizeof *pairs; ++i) {
-		BINARY32(0x0076, sum);
-		BINARY32(0x0176, diff);
-		BINARY32(0x0276, product);
-		BINARY32(0x0376, quotient);
+		BINARY32("fadd.s", sum);
+		BINARY32("fsub.s", diff);
+		BINARY32("fmul.s", product);
+		BINARY32("fdiv.s", quotient);
 	}
 #undef BINARY32
 	check("binary32 arithmetic rounds, preserves subnormals and quiets NaNs", ok);
@@ -1039,22 +1029,29 @@ static void test_binary32(void)
 	};
 	ok = 1;
 	for (unsigned i = 0; i < sizeof conversions / sizeof *conversions; ++i) {
-		register uint32_t a __asm__("r6") = conversions[i].integer;
-		__asm__ volatile (".short 0x0126" : "+r" (a));
+		uint32_t a = conversions[i].integer;
+		__asm__ volatile ("itof.s %0" : "+r" (a));
 		ok &= a == conversions[i].real;
-		__asm__ volatile (".short 0x0136" : "+r" (a));
+		__asm__ volatile ("ftoi.s %0" : "+r" (a));
 		ok &= a == conversions[i].truncated;
 	}
 	check("binary32 signed integer conversions round and saturate", ok);
 }
 
+/* Recover both operands from the faulting instruction. The compiler
+ * chooses the registers, and a fault must preserve their old values. */
+static int line_fault(unsigned op, const void *base, unsigned long value)
+{
+	uint16_t insn = *(volatile uint16_t *)sig_pc;
+
+	return (insn >> 8) == op && sig_r[(insn >> 4) & 15] == (unsigned long)base &&
+	       sig_r[insn & 15] == value;
+}
+
 static uint32_t *fill_line(uint32_t *base, uint32_t value)
 {
-	register uint32_t *dst __asm__("r6") = base;
-	register uint32_t word __asm__("r7") = value;
-
-	__asm__ volatile (".short 0xbf67" : "+r" (dst) : "r" (word) : "memory");
-	return dst;
+	__asm__ volatile ("fill.w [%0]+,%1" : "+r" (base) : "r" (value) : "memory");
+	return base;
 }
 
 static void test_fill(void)
@@ -1074,7 +1071,7 @@ static void test_fill(void)
 	fix_on_signal = 0;
 	check("fill.w faults before incrementing its base",
 	      signals == 1 && sig_code == SEGV_ACCERR && sig_addr == (unsigned long)last &&
-	      insn_at(sig_pc, 0xbf67, 0xffff) && sig_r[6] == (unsigned long)last);
+	      line_fault(0xf8, last, word));
 	check("fill.w restarts at page end and writes exactly four words",
 	      end == last + 4 && last[-1] == 0xa55aa55a &&
 	      last[0] == word && last[1] == word && last[2] == word && last[3] == word);
@@ -1084,17 +1081,16 @@ static void test_fill(void)
 		fill_line(p + 1, word);
 	check("a word-aligned fill.w off a line boundary raises SIGBUS",
 	      sig == SIGBUS && signals == 1 && p[1] == 0 &&
-	      insn_at(sig_pc, 0xbf67, 0xffff) && sig_r[6] == (unsigned long)(p + 1));
+	      line_fault(0xf8, p + 1, word));
 	munmap(p, 2 * PAGE);
 }
 
 static const uint32_t *copy_line(uint32_t *dst, const uint32_t *src)
 {
-	register const uint32_t *base __asm__("r10") = src;
-	register unsigned long delta __asm__("r6") = (unsigned long)dst - (unsigned long)src;
+	unsigned long delta = (unsigned long)dst - (unsigned long)src;
 
-	__asm__ volatile (".short 0xbfa6" : "+r" (base) : "r" (delta) : "memory");
-	return base;
+	__asm__ volatile ("copy.w [%0]+,%1" : "+r" (src) : "r" (delta) : "memory");
+	return src;
 }
 
 static void test_copy_line(void)
@@ -1117,8 +1113,7 @@ static void test_copy_line(void)
 	fix_on_signal = 0;
 	check("copy.w faults on the destination before advancing the source",
 	      signals == 1 && sig_code == SEGV_ACCERR && sig_addr == (unsigned long)dst &&
-	      insn_at(sig_pc, 0xbfa6, 0xffff) && sig_r[10] == (unsigned long)src &&
-	      sig_r[6] == 2 * PAGE);
+	      line_fault(0xf9, src, 2 * PAGE));
 	check("copy.w restarts and copies exactly one line at both page ends",
 	      end == src + 4 && dst[-1] == 0x98765432 && !memcmp(src, dst, 16));
 
@@ -1131,7 +1126,7 @@ static void test_copy_line(void)
 	fix_on_signal = 0;
 	check("copy.w restarts from the original source after a load fault",
 	      signals == 1 && sig_addr == (unsigned long)src &&
-	      sig_r[10] == (unsigned long)src && end == src + 4 && dst[2] == 0x33334444);
+	      line_fault(0xf9, src, 2 * PAGE) && end == src + 4 && dst[2] == 0x33334444);
 
 	signals = 0;
 	int sig = sigsetjmp(recover, 1);
@@ -1156,11 +1151,10 @@ static void test_copy_line(void)
 
 static const unsigned char *copy_unaligned(unsigned char *dst, const unsigned char *src)
 {
-	register const unsigned char *base __asm__("r10") = src;
-	register unsigned long delta __asm__("r6") = (unsigned long)dst - (unsigned long)src;
+	unsigned long delta = (unsigned long)dst - (unsigned long)src;
 
-	__asm__ volatile (".short 0x03a6" : "+r" (base) : "r" (delta) : "memory");
-	return base;
+	__asm__ volatile ("copyu.w [%0]+,%1" : "+r" (src) : "r" (delta) : "memory");
+	return src;
 }
 
 static int copy_fault(unsigned char *dst, const unsigned char *src)
@@ -1210,8 +1204,8 @@ static void test_copy_unaligned(void)
 	memset(saved, 0xaa, 16);
 	check("copyu.w faults on the last byte without a partial store",
 	      copy_fault(dst, src) == SIGSEGV && signals == 1 && sig_code == SEGV_ACCERR &&
-	      sig_addr == (unsigned long)(src + 15) && insn_at(sig_pc, 0x03a6, 0xffff) &&
-	      sig_r[10] == (unsigned long)src && sig_r[6] == (unsigned long)(dst - src) &&
+	      sig_addr == (unsigned long)(src + 15) &&
+	      line_fault(0xfa, src, dst - src) &&
 	      !memcmp(dst, saved, 16));
 	check("copyu.w checks both source pages before an inaccessible destination",
 	      copy_fault(dst + 16, src) == SIGSEGV && signals == 1 &&
@@ -1230,7 +1224,7 @@ static void test_copy_unaligned(void)
 	fix_on_signal = 0;
 	check("copyu.w restarts after a second-page read fault",
 	      signals == 1 && sig_addr == (unsigned long)(src + 15) &&
-	      sig_r[10] == (unsigned long)src && end == src + 16 &&
+	      line_fault(0xfa, src, dst - src) && end == src + 16 &&
 	      is_pattern(dst, 16, 9) && dst[-1] == 0x55);
 
 	mprotect(p + 2 * PAGE, PAGE, PROT_READ);
@@ -1241,12 +1235,11 @@ static void test_copy_unaligned(void)
 	fix_on_signal = 0;
 	check("copyu.w restarts after a destination write fault",
 	      signals == 1 && sig_code == SEGV_ACCERR && sig_addr == (unsigned long)dst &&
-	      sig_r[10] == (unsigned long)(src + 1) && end == src + 17 &&
+	      line_fault(0xfa, src + 1, dst - (src + 1)) && end == src + 17 &&
 	      is_pattern(dst, 16, 10) && dst[-1] == 0x55);
 	munmap(p, 4 * PAGE);
 }
 
-#ifndef __FDPIC__
 /* ---- 8.12: vector registers ------------------------------------------- */
 
 #define NT_C33_VECTOR 0xc33
@@ -1462,7 +1455,6 @@ int main(int argc, char **argv)
 #ifndef __FDPIC__
 	test_unaligned();
 	test_vectors();
-#endif
 	test_pixels();
 	test_divrem();
 	test_binary32();
@@ -1471,6 +1463,7 @@ int main(int argc, char **argv)
 	test_fill();
 	test_copy_line();
 	test_copy_unaligned();
+#endif
 	test_tls();
 	test_sigreturn_psr();
 	test_ptrace_psr();

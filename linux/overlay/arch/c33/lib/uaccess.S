@@ -54,7 +54,6 @@ SYM_FUNC_START(__c33_copy_user)
  * -bulk in %r8 and the end of the source lines in %r9.
  * The delay slot changes %r6 into the fixed displacement. */
 	.macro	USER_LINES op, fixup
-	ld.w	%r10,%r7
 	ld.w	%r8,%r4
 	and	%r8,15
 	add	%r8,%r6
@@ -63,20 +62,19 @@ SYM_FUNC_START(__c33_copy_user)
 	sub	%r9,%r8
 	c33_line_entry %r8, sub, %r6, %r7
 1:	.rept	32
-	USER	\fixup, \op, 10, 6
+	USER	\fixup, \op, [%r7]+, %r6
 	.endr
-	cmp	%r10,%r9
+	cmp	%r7,%r9
 	jrne	1b
 	.endm
-	USER_LINES c33_copy, .Lline_fault
-	ld.w	%r7,%r10
-	add	%r6,%r10
+	USER_LINES copy.w, .Lline_fault
+	add	%r6,%r7
 	jp	.Lcopy_tail
 /* Both addresses are line aligned. A fault can only stop a copy at
- * the first byte of a line. %r10 still names that line and %r6 holds
+ * the first byte of a line. %r7 still names that line and %r6 holds
  * the displacement, so the uncopied count is exact. */
 .Lline_fault:
-	add	%r6,%r10
+	add	%r6,%r7
 	sub	%r4,%r6
 	ret
 .Lcopy_tail:
@@ -127,13 +125,12 @@ SYM_FUNC_START(__c33_copy_user)
 	cmp	%r9,16
 	jrne	1b
 2:	add	%r4,%r6
-	USER_LINES c33_copyu, .Lany_rest
+	USER_LINES copyu.w, .Lany_rest
 /* The source base advances only for complete lines. If the second
  * page was inaccessible, retry from the first byte of this line so
  * the caller gets the whole accessible prefix and an exact residual. */
 .Lany_rest:
-	ld.w	%r7,%r10
-	add	%r6,%r10
+	add	%r6,%r7
 	xjp	.Lcopy_rest
 SYM_FUNC_END(__c33_copy_user)
 
@@ -176,7 +173,7 @@ SYM_FUNC_START(__c33_clear_user)
 	sub	%r10,%r7
 	c33_line_entry %r7, add, %r10, %r6
 1:	.rept	32
-	USER	.Lclear_rest, c33_fill, 6, 9
+	USER	.Lclear_rest, fill.w, [%r6]+, %r9
 	.endr
 	cmp	%r6,%r10
 	jrne	1b

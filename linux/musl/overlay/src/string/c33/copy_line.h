@@ -1,41 +1,40 @@
-/* copy.w and copyu.w both use [%r10]+,%r6. */
 	.macro	copy_line opcode
-	\opcode	[%r10]+,%r6
+	\opcode	[%r7]+,%r6
 #ifdef BACKWARD
-	sub	%r10,%r14
+	sub	%r7,%r14
 #endif
 	.endm
 
 	.macro	copy_lines opcode, tail
-/* r10 walks the source, r6 holds the fixed destination displacement.
- * Each opcode transfers a complete line before advancing r10 by 16. Work
+/* r7 walks the source, r6 holds the fixed destination displacement.
+ * Each opcode transfers a complete line before advancing r7 by 16. Work
  * back from the end for a higher, overlapping destination. */
-	ld.w	%r10,%r7
 	sub	%r6,%r7
 #ifdef BACKWARD
-	sub	%r10,16
+	sub	%r7,16
 	xld.w	%r14,32
 #endif
 
-/* Use r7 as the loop limit. Keep the remaining count in r8 for
+/* Use r5 as the loop limit. Keep the remaining count in r8 for
  * groups of four, single lines and the scalar tail. */
 	xcmp	%r8,256
 	jrult	.Lleft\@
-	ld.w	%r5,%r8
+	ld.w	%r5,%r7
+#ifdef BACKWARD
+	sub	%r5,%r8
+	xand	%r8,255
+	add	%r5,%r8
+#else
+	add	%r5,%r8
 	xand	%r8,255
 	sub	%r5,%r8
-#ifdef BACKWARD
-	sub	%r7,%r5
-	sub	%r7,16
-#else
-	add	%r7,%r5
 #endif
 
 	.balign 4
 1:	.rept	16
 	copy_line \opcode
 	.endr
-	cmp	%r10,%r7
+	cmp	%r7,%r5
 	jrne	1b
 	cmp	%r8,0
 	jreq	.Ldone\@
@@ -58,9 +57,8 @@
 2:
 /* Resume the scalar loop at the unconsumed bytes. */
 #ifdef BACKWARD
-	add	%r10,16
+	add	%r7,16
 #endif
-	ld.w	%r7,%r10
 	add	%r6,%r7
 	xjp	\tail
 .Ldone\@:

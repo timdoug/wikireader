@@ -76,7 +76,7 @@ SYM_FUNC_START(memset)
 	sub	%r9,%r5
 	c33_line_entry %r9, add, %r5, %r6
 1:	.rept	32
-	c33_fill 6, 7
+	fill.w	[%r6]+,%r7
 	.endr
 	cmp	%r6,%r5
 	jrne	1b
@@ -269,10 +269,9 @@ SYM_FUNC_START(memcpy)
 	jrne	1b
 .Lcpy_lines:
 /* Both alignment loops leave %r9 zero. Track progress with the
- * source pointer in %r10. The destination stays a fixed distance
+ * source pointer in %r7. The destination stays a fixed distance
  * ahead or behind until we restore the pointers for the tail. */
 	.macro	c33_copy_lines op
-	ld.w	%r10,%r7
 	sub	%r6,%r7
 	ld.w	%r5,%r8
 	and	%r8,15
@@ -280,17 +279,16 @@ SYM_FUNC_START(memcpy)
 	sub	%r9,%r5
 	c33_line_entry %r9, add, %r5, %r7
 1:	.rept	32
-	\op	10, 6
+	\op	[%r7]+,%r6
 	.endr
-	cmp	%r10,%r5
+	cmp	%r7,%r5
 	jrne	1b
 	cmp	%r8,0
 	jrne	2f
 	ret
-2:	ld.w	%r7,%r10
-	add	%r6,%r10
+2:	add	%r6,%r7
 	.endm
-	c33_copy_lines c33_copy
+	c33_copy_lines copy.w
 	xjp	.Lcpy_pair
 #endif
 #ifndef CONFIG_MMU
@@ -422,7 +420,7 @@ SYM_FUNC_START(memcpy)
 	add	%r9,1
 	ld.b	[%r6]+,%r10
 	jrne	1b
-2:	c33_copy_lines c33_copyu
+2:	c33_copy_lines copyu.w
 	ld.w	%r11,%r7
 	and	%r11,3
 	xjreq	.Lcpy_pair
@@ -505,19 +503,17 @@ SYM_FUNC_START(memmove)
 	sub	%r8,1
 	sub	%r9,1
 	jrne	1b
-2:	ld.w	%r10,%r7
-	sub	%r6,%r7
-	sub	%r10,16
+2:	sub	%r6,%r7
+	sub	%r7,16
 	xld.w	%r14,32
 	.balign	4
-1:	c33_copyu 10, 6
-	sub	%r10,%r14
+1:	copyu.w	[%r7]+,%r6
+	sub	%r7,%r14
 	sub	%r8,16
 	cmp	%r8,16
 	jruge	1b
-	add	%r10,16
-	ld.w	%r7,%r10
-	add	%r6,%r10
+	add	%r7,16
+	add	%r6,%r7
 	jp	.Lmove_bytes
 #endif
 SYM_FUNC_END(memmove)

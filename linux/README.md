@@ -1707,6 +1707,17 @@ printf '%s\n' '#define SYM_FUNC_START(name) name:' '#define SYM_FUNC_END(name)' 
 "$B-gcc" -O2 linux/div-test.c "$D/div.o" -o "$D/check"
 ```
 
+Those commands test the PE loops. To check the KV260 kernel's
+`__div64_32`, enable its hardware divides and link the word helpers
+from the extended compiler's libgcc.
+
+```sh
+"$B-gcc" -I"$D" -Wa,--noexecstack -DCONFIG_C33_MMU \
+    -D__div64_32=kernel_div64 -c linux/overlay/arch/c33/lib/div.S -o "$D/div.o"
+"$B-gcc" -O2 -Dkernel_div=__udivsi3 -Dkernel_mod=__umodsi3 \
+    linux/div-test.c "$D/div.o" -o "$D/check"
+```
+
 On the host, `python3 kv260/tools/guest-run.py --install
 kv260/build/div-test/check:/div-test /div-test` checks 174,672 inputs
 and prints `DIV PASS`. To compare with a kernel build, extract both
