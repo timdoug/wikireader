@@ -2139,13 +2139,17 @@ const struct c33_opcode c33_pe_opcodes[] =
    this table first and the PE table second.  */
 const struct c33_opcode c33_mmu_opcodes[] =
 {
-{ "fill.w",    0xbf60, 0xffe0, {REGINC,RS}, 0, 0},
-{ "copy.w",    0xbfa0, 0xffe0, {REGINC,RS}, 0, 0},
-{ "copyu.w",   0x03a0, 0xffe0, {REGINC,RS}, 0, 0},
-{ "fadd.s",    0x0060, 0xffe0, {RD,RS2}, 0,  0},
-{ "fsub.s",    0x0160, 0xffe0, {RD,RS2}, 0,  0},
-{ "fmul.s",    0x0260, 0xffe0, {RD,RS2}, 0,  0},
-{ "fdiv.s",    0x0360, 0xffe0, {RD,RS2}, 0,  0},
+{ "mul8x4",    0xf000, 0xff00, {RD,RS2},    0, 0},
+{ "addsat.b",  0xf100, 0xff00, {RD,RS2},    0, 0},
+{ "crc32.w",   0xf200, 0xff00, {RD,RS2},    0, 0},
+{ "divremu.w", 0xf300, 0xff00, {RD,RS2},    0, 0},
+{ "fadd.s",    0xf400, 0xff00, {RD,RS2},    0, 0},
+{ "fsub.s",    0xf500, 0xff00, {RD,RS2},    0, 0},
+{ "fmul.s",    0xf600, 0xff00, {RD,RS2},    0, 0},
+{ "fdiv.s",    0xf700, 0xff00, {RD,RS2},    0, 0},
+{ "fill.w",    0xf800, 0xff00, {REGINC,RS}, 0, 0},
+{ "copy.w",    0xf900, 0xff00, {REGINC,RS}, 0, 0},
+{ "copyu.w",   0xfa00, 0xff00, {REGINC,RS}, 0, 0},
 /* A binary64 operand is an even/odd register pair, named by the even
    register, so the low bit of that register is part of the opcode. */
 { "fadd.d",    0xe000, 0xff11, {RD,RS2}, 0,  0},
@@ -2162,10 +2166,6 @@ const struct c33_opcode c33_mmu_opcodes[] =
 { "fcvt.s.d",  0xed00, 0xff10, {RD,RS2}, 0,  0},
 { "itof.s",    0x0120, 0xfff0, {RD},     0,  0},
 { "ftoi.s",    0x0130, 0xfff0, {RD},     0,  0},
-{ "divremu.w", 0x07c0, 0xffd0, {RD,RS2}, 0,  0},
-{ "mul8x4",    0x0380, 0xffe0, {RD,RS2}, 0,  0},
-{ "addsat.b",  0x03d0, 0xffd0, {RD,RS2}, 0,  0},
-{ "crc32.w",   0x01e0, 0xffe0, {RD,RS2}, 0,  0},
 { "clz.w",     0x02e0, 0xfff0, {RD},     0,  0},
 { "ctz.w",     0x02f0, 0xfff0, {RD},     0,  0},
 { "ll.w",      0xaf00, 0xff00, {RD,RB},  0,  0},

@@ -2523,23 +2523,6 @@ md_assemble (char * str)
                              && ((opcode->mask >> operand->shift) & 1)
                              && (ex.X_add_number & 1))
                       errmsg = _("64-bit operand must be an even-numbered register");
-                    else if (g_iMmu && opcode->mask == 0xffe0
-                             && (opcode->opcode & 0xfce0) == 0x0060
-                             && operand->shift == 4
-                             && ex.X_add_number != 6 && ex.X_add_number != 7)
-                      errmsg = _("binary32 source must be r6 or r7");
-                    else if (g_iMmu && opcode->opcode == 0x07c0 && operand->shift == 4
-                             && ex.X_add_number != 12 && ex.X_add_number != 14)
-                      errmsg = _("divremu.w divisor must be r12 or r14");
-                    else if (g_iMmu && opcode->opcode == 0x0380 && operand->shift == 4
-                             && ex.X_add_number != 8 && ex.X_add_number != 9)
-                      errmsg = _("mul8x4 source must be r8 or r9");
-                    else if (g_iMmu && opcode->opcode == 0x03d0 && operand->shift == 4
-                             && ex.X_add_number != 13 && ex.X_add_number != 15)
-                      errmsg = _("addsat.b source must be r13 or r15");
-                    else if (g_iMmu && opcode->opcode == 0x01e0 && operand->shift == 4
-                             && ex.X_add_number != 14 && ex.X_add_number != 15)
-                      errmsg = _("crc32.w source must be r14 or r15");
                 }
                 else if ((operand->flags & C33_OPERAND_LD_SREG) != 0)   /* add 2002.06.19 error : ld.w %pc,%rs */
                 {
@@ -3680,14 +3663,6 @@ md_assemble (char * str)
                         {
                             errmsg = _("invalid register name");
                         }
-                        /* The base shares its high bits with the opcode. */
-                        else if (g_iMmu && opcode->opcode == 0xbf60
-                                 && ex.X_add_number != 6 && ex.X_add_number != 7)
-                          errmsg = _("fill.w base must be r6 or r7");
-                        else if (g_iMmu && (opcode->opcode == 0xbfa0 || opcode->opcode == 0x03a0
-                                            || opcode->opcode == 0x02a0)
-                                 && ex.X_add_number != 10 && ex.X_add_number != 11)
-                          errmsg = _("line copy base must be r10 or r11");
                         else {
                             str = input_line_pointer;
 

@@ -425,7 +425,23 @@ writing code and before running it. Also use one before releasing a lock
 and between a page table store and a dependent access if a `tlbi` won't
 intervene.
 
-## 8. Extended integer instructions
+## 8. Extended instructions
+
+The unprefixed halfwords `0xf000` through `0xfaff` encode eleven
+two-register instructions (sections 8.3–8.9). Each register field
+accepts `%r0` through `%r15`, including the same register in both
+fields. Both operands are read before either is written.
+
+| Bits | Arithmetic | Line transfer |
+| --- | --- | --- |
+| 15–8 | Opcode | Opcode |
+| 7–4 | Source | Postincrement base |
+| 3–0 | Destination | Fill value or destination displacement |
+
+For example, `fadd.s %r4,%r12` is `0xf4c4`. It adds the float in
+`%r12` to the float in `%r4` and writes the result to `%r4`.
+With one `ext` prefix the entire `0xfxxx` block follows the vector
+rules in section 8.12. Two prefixes are undefined.
 
 ### 8.1 `ll.w` and `sc.w`
 
@@ -509,12 +525,10 @@ raises vector 6.
 
 | Instruction | Encoding | Effect |
 | --- | --- | --- |
-| `fill.w [%rb]+,%rs` | `0xbf00 \| rb << 4 \| rs` | Store the old value of `%rs` at offsets 0, 4, 8 and 12 from the old `%rb`, then add 16 to `%rb` |
+| `fill.w [%rb]+,%rs` | `0xf800 \| rb << 4 \| rs` | Store the old value of `%rs` at offsets 0, 4, 8 and 12 from the old `%rb`, then add 16 to `%rb` |
 
-The base must be `%r6` or `%r7`. Any general register can supply the
-word, including the base itself. PSR and the reservation are preserved.
-An `ext` prefix raises the undefined instruction exception. The address
-must be 16-byte aligned or the core raises vector 6. The entire line fits
+PSR and the reservation are preserved. The address must be 16-byte
+aligned or the core raises vector 6. The entire line fits
 in one page. A failed store translation or permission check raises vector
 4 with the base address in FAR, before any write or base update.
 
@@ -528,14 +542,11 @@ word stores everywhere. Software can't assume 16-byte atomicity.
 
 | Instruction | Encoding | Effect |
 | --- | --- | --- |
-| `copy.w [%rb]+,%rd` | `0xbf00 \| rb << 4 \| rd` | Copy 16 bytes from the old `%rb` to the old `%rb + %rd`, then add 16 to `%rb` |
+| `copy.w [%rb]+,%rd` | `0xf900 \| rb << 4 \| rd` | Copy 16 bytes from the old `%rb` to the old `%rb + %rd`, then add 16 to `%rb` |
 
-The source base is `%r10` or `%r11`. Any general register can hold the
-destination displacement, including the base itself. For a forward copy
-loop, subtract the source from the destination once and keep the
-difference in `%rd`. Addition wraps modulo 2³². The instruction preserves
-PSR and the reservation. An `ext` prefix raises the undefined instruction
-exception.
+For a forward copy loop, subtract the source from the destination once and
+keep the difference in `%rd`. Addition wraps modulo 2³². The instruction preserves
+PSR and the reservation.
 
 Both addresses must be 16-byte aligned. Misalignment raises vector 6
 before translation. A source load fault takes precedence over a
@@ -553,7 +564,7 @@ the core copies in ascending word order. The transfer isn't atomic.
 
 | Instruction | Encoding | Effect |
 | --- | --- | --- |
-| `copyu.w [%rb]+,%rd` | `0x0300 \| rb << 4 \| rd` | Copy 16 bytes from the old `%rb` to the old `%rb + %rd`, then add 16 to `%rb` |
+| `copyu.w [%rb]+,%rd` | `0xfa00 \| rb << 4 \| rd` | Copy 16 bytes from the old `%rb` to the old `%rb + %rd`, then add 16 to `%rb` |
 
 The register choices, wraparound, PSR, reservation and prefix rules
 match `copy.w`. The source can have any byte offset. The destination
@@ -583,15 +594,15 @@ ordinary read sequence.
 
 ### 8.6 Packed bytes
 
-| Instruction | Encoding | Allowed sources |
-| --- | --- | --- |
-| `mul8x4 %rd,%rs` | `0x0300 \| rs << 4 \| rd` | `%r8`, `%r9` |
-| `addsat.b %rd,%rs` | `0x0300 \| rs << 4 \| rd` | `%r13`, `%r15` |
+| Instruction | Encoding |
+| --- | --- |
+| `mul8x4 %rd,%rs` | `0xf000 \| rs << 4 \| rd` |
+| `addsat.b %rd,%rs` | `0xf100 \| rs << 4 \| rd` |
 
 Both read the old values of the operands, including when the registers
 coincide. Only the destination GPR changes. They leave PSR, ALR, AHR
 and the load-linked reservation alone. They work in either privilege
-mode. An `ext` prefix makes them undefined.
+mode.
 
 `mul8x4` multiplies each unsigned byte of the destination by the low byte
 of the source and divides by 255, rounded to nearest. The upper 24 bits
@@ -622,9 +633,9 @@ an ordinary `add` is enough.
 
 ### 8.7 Unsigned division
 
-| Instruction | Encoding | Allowed divisors |
-| --- | --- | --- |
-| `divremu.w %rd,%rs` | `0x0700 \| rs << 4 \| rd` | `%r12`, `%r14` |
+| Instruction | Encoding |
+| --- | --- |
+| `divremu.w %rd,%rs` | `0xf300 \| rs << 4 \| rd` |
 
 Divide the old unsigned 32-bit value of `%rd` by the old unsigned
 32-bit value of `%rs`. Write the quotient to `%rd` and the remainder
@@ -633,26 +644,24 @@ as the remainder, matching the C33 libgcc helpers. Both operands are
 read before either write, including when the registers coincide.
 PSR, AHR and the load-linked reservation are preserved.
 
-The instruction works in both privilege modes. An `ext` prefix makes
-it undefined. It can occupy a delay slot. Read ALR before executing a
-multiply or another divide if the remainder is needed.
+The instruction works in both privilege modes and can occupy a delay
+slot. Read ALR before executing a multiply or another divide if the
+remainder is needed.
 
 ### 8.8 Single-precision arithmetic
 
 | Instruction | Encoding | New value of `%rd` |
 | --- | --- | --- |
-| `fadd.s %rd,%rs` | `0x0000 \| rs << 4 \| rd` | `rd + rs` |
-| `fsub.s %rd,%rs` | `0x0100 \| rs << 4 \| rd` | `rd - rs` |
-| `fmul.s %rd,%rs` | `0x0200 \| rs << 4 \| rd` | `rd * rs` |
-| `fdiv.s %rd,%rs` | `0x0300 \| rs << 4 \| rd` | `rd / rs` |
+| `fadd.s %rd,%rs` | `0xf400 \| rs << 4 \| rd` | `rd + rs` |
+| `fsub.s %rd,%rs` | `0xf500 \| rs << 4 \| rd` | `rd - rs` |
+| `fmul.s %rd,%rs` | `0xf600 \| rs << 4 \| rd` | `rd * rs` |
+| `fdiv.s %rd,%rs` | `0xf700 \| rs << 4 \| rd` | `rd / rs` |
 | `itof.s %rd` | `0x0120 \| rd` | Signed 32-bit integer to binary32 |
 | `ftoi.s %rd` | `0x0130 \| rd` | Binary32 to signed 32-bit integer |
 
-Any general register can be the destination. The second operand is
-`%r6` or `%r7`. Both operands are read before writeback, even if the
-registers coincide. The instructions work in both privilege modes
-and in delay slots. They preserve PSR, AHR, ALR and the load-linked
-reservation. A prefix makes them undefined. The operands and result
+The instructions work in both privilege modes and in delay slots.
+They preserve PSR, AHR, ALR and the load-linked reservation. A prefix
+makes them undefined. The operands and result
 use ordinary general registers, so context switches and signal frames
 don't need extra state.
 
@@ -670,8 +679,7 @@ The instructions don't generate floating-point traps or status flags.
 
 ### 8.9 CRC-32 over one word
 
-`crc32.w %rd,%rs` encodes as `0x0100 | rs << 4 | rd`. The source is
-`%r14` or `%r15`. Any general register can hold the running CRC.
+`crc32.w %rd,%rs` encodes as `0xf200 | rs << 4 | rd`.
 The operation reads both operands before writing the destination and
 consumes the source one byte at a time, least significant byte first.
 It uses the reflected IEEE polynomial, as in gzip.
@@ -688,7 +696,7 @@ For example, feeding words `0x34333231` and `0x38373635` ("12345678")
 leaves `0x651f2550` in the destination, giving checksum `0x9ae0daaf`.
 Aliased operands give zero. The instruction runs in either privilege
 mode, can occupy a delay slot and preserves PSR, AHR, ALR and the
-reservation. An `ext` prefix raises the undefined instruction exception.
+reservation.
 
 ### 8.10 Counting zero bits
 
@@ -792,8 +800,10 @@ and the rest of the operation. The pair issues like any other instruction
 with a prefix, and interrupts are masked between the halves (section 5.4).
 A pair can't occupy a delay slot.
 
-Groups 4–7, a halfword from the block with no prefix or two prefixes, and
-every value of `p` that isn't listed below are undefined and raise vector
+Without a prefix, groups 0–10 are scalar instructions and groups
+11–15 are undefined. With one prefix, groups 4–7 and every value of
+`p` that isn't listed below are undefined. Two prefixes are always
+undefined. All these undefined encodings raise vector
 3, whatever the value of VE. Fields that an instruction doesn't use are zero.
 
 All sources are read before the destination is written, so registers can

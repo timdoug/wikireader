@@ -24,12 +24,9 @@ def main():
 
         lines = []
         words = bytearray()
-        line_ops = {
-            "fill.w": (0xbf00, (6, 7)), "copy.w": (0xbf00, (10, 11)),
-            "copyu.w": (0x0300, (10, 11)),
-        }
-        for op, (group, bases) in line_ops.items():
-            for rb in bases:
+        line_ops = {"fill.w": 0xf800, "copy.w": 0xf900, "copyu.w": 0xfa00}
+        for op, group in line_ops.items():
+            for rb in range(16):
                 for rs in range(16):
                     lines.append(f"{op} [%r{rb}]+,%r{rs}")
                     words.extend(struct.pack("<H", group | rb << 4 | rs))
@@ -41,14 +38,11 @@ def main():
                 lines.append(f"{op} %r{rd}")
                 words.extend(struct.pack("<H", base | rd))
         register_ops = {
-            "divremu.w": (0x0700, (12, 14)), "mul8x4": (0x0300, (8, 9)),
-            "addsat.b": (0x0300, (13, 15)), "fadd.s": (0x0000, (6, 7)),
-            "fsub.s": (0x0100, (6, 7)), "fmul.s": (0x0200, (6, 7)),
-            "fdiv.s": (0x0300, (6, 7)),
-            "crc32.w": (0x0100, (14, 15)),
+            "mul8x4": 0xf000, "addsat.b": 0xf100, "crc32.w": 0xf200, "divremu.w": 0xf300,
+            "fadd.s": 0xf400, "fsub.s": 0xf500, "fmul.s": 0xf600, "fdiv.s": 0xf700,
         }
-        for op, (group, sources) in register_ops.items():
-            for rs in sources:
+        for op, group in register_ops.items():
+            for rs in range(16):
                 for rd in range(16):
                     lines.append(f"{op} %r{rd},%r{rs}")
                     words.extend(struct.pack("<H", group | rs << 4 | rd))
@@ -92,16 +86,25 @@ def main():
         if untested:
             raise SystemExit(f"Untested mnemonics: {sorted(untested)}")
 
-        # A bare binary lacks the MMU ELF flag. Check the ordinary
-        # disassembler too, to catch collisions with existing opcodes.
-        plain = subprocess.check_output(
-            [prefix + "objdump", "-D", "-b", "binary", "-m", "c33", raw], text=True)
-        unknown = [int(s, 16) for s in re.findall(r"\.short\s+0x([0-9a-f]+)", plain)]
-        # The 0xe000 group holds the %dp-relative loads of the Advanced core,
-        # which the PE core and the extended core lack.
-        unknown = [w for w in unknown if w >> 13 != 7]
-        if unknown != [w for w, in struct.iter_unpack("<H", words) if w >> 13 != 7]:
-            raise SystemExit("An extension overlaps an ordinary C33 instruction")
+        # Decode as PE explicitly. Raw binary mode can select the Advanced
+        # core, which has different instructions in the same address space.
+        def undefined(mode, values):
+            result = assemble(mode, [f".short 0x{w:04x}" for w in values])
+            if result.returncode:
+                raise SystemExit(result.stderr)
+            dump = subprocess.check_output([prefix + "objdump", "-d", obj], text=True)
+            unknown = [int(w, 16) for w in re.findall(r"\.short\s+0x([0-9a-f]+)", dump)]
+            if unknown != values:
+                raise SystemExit(f"{mode} decoded a reserved instruction")
+
+        undefined("-mc33pe", [w for w, in struct.iter_unpack("<H", words)])
+        # Check all 352 vacated encodings as well as the reserved scalar groups.
+        holes = [base | rd for base in (0x0060, 0x0160, 0x0260, 0x0360, 0x01e0,
+                                        0x0380, 0x03a0, 0xbf60, 0xbfa0)
+                 for rd in range(32)]
+        holes += [base | rd for base in (0x03d0, 0x03f0, 0x07c0, 0x07e0)
+                  for rd in range(16)]
+        undefined("-mc33mmu", holes + list(range(0xfb00, 0x10000)))
 
         rejected = 0
         for op in unary:
@@ -113,15 +116,9 @@ def main():
                 if assemble("-mc33mmu", [line]).returncode == 0:
                     raise SystemExit(f"Assembler accepted {line}")
                 rejected += 1
-        for op, (_, sources) in register_ops.items():
-            for rs in range(16):
-                if rs not in sources:
-                    line = f"{op} %r1,%r{rs}"
-                    if assemble("-mc33mmu", [line]).returncode == 0:
-                        raise SystemExit(f"Assembler accepted {line}")
-                    rejected += 1
+        for op in register_ops:
             for mode in ("-mc33pe", "-mc33adv"):
-                if assemble(mode, [f"{op} %r2,%r{sources[0]}"]).returncode == 0:
+                if assemble(mode, [f"{op} %r2,%r3"]).returncode == 0:
                     raise SystemExit(f"{mode} accepted {op}")
                 rejected += 1
         for op, (_, rd_pair, rs_pair) in fpu_ops.items():
@@ -134,16 +131,14 @@ def main():
                 if assemble(mode, [f"{op} %r2,%r4"]).returncode == 0:
                     raise SystemExit(f"{mode} accepted {op}")
                 rejected += 1
-        for op, (_, bases) in line_ops.items():
-            invalid = [f"{op} [%r{rb}]+,%r1" for rb in range(16) if rb not in bases]
-            invalid += [f"{op} [%r{bases[0]}],%r1", f"{op} %r{bases[0]},%r1",
-                        f"{op} [%r{bases[1]}]+,1"]
+        for op in line_ops:
+            invalid = [f"{op} [%r0],%r1", f"{op} %r0,%r1", f"{op} [%r1]+,1"]
             for line in invalid:
                 if assemble("-mc33mmu", [line]).returncode == 0:
                     raise SystemExit(f"Assembler accepted {line}")
                 rejected += 1
             for mode in ("-mc33pe", "-mc33adv"):
-                if assemble(mode, [f"{op} [%r{bases[0]}]+,%r3"]).returncode == 0:
+                if assemble(mode, [f"{op} [%r0]+,%r3"]).returncode == 0:
                     raise SystemExit(f"{mode} accepted {op}")
                 rejected += 1
     print(f"All {len(lines)} encodings and {rejected} invalid operands or modes passed")
