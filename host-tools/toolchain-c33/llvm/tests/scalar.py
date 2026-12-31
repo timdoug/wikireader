@@ -47,3 +47,20 @@ for core in ('c33', 'c33mmu'):
               both.count('divremu.w') != 1 or len(both) > 5):
             sys.exit(f'{target}: unexpected arithmetic sequence\n{assembly}')
         print(f'{target}: scalar instructions and delay slots passed')
+
+# The kernel's compiler-rt forwards two i128 arguments to __udivmodti4.
+# A merged vector copy would clobber userspace state. An i128 copy would
+# introduce an illegal type after legalization.
+forward = """
+typedef unsigned __int128 wide;
+extern wide divide(wide, wide, wide *);
+wide quotient128(wide x, wide y) { return divide(x, y, 0); }
+"""
+ir = subprocess.check_output([bin_dir / 'clang', '--target=c33mmu-unknown-elf',
+                              '-O2', '-Xclang', '-no-implicit-float', '-emit-llvm',
+                              '-S', '-o', '-', '-x', 'c', '-'], input=forward, text=True)
+assembly = subprocess.check_output([bin_dir / 'llc', '-O2', '-verify-machineinstrs',
+                                    '-o', '-'], input=ir, text=True)
+if re.search(r'%v\d+', assembly):
+    sys.exit(f'kernel copy used a vector register\n{assembly}')
+print('c33mmu-unknown-elf: scalar i128 argument copy passed')

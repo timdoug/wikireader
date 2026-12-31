@@ -1,0 +1,28 @@
+Subject: [PATCH] SelectionDAG: respect noimplicitfloat when merging copies
+
+The load/store combiner considers vector widths even when it must use
+an integer. It then takes the maximum legal width of either kind and
+can produce an illegal integer load/store pair after type legalization.
+Only consider the vector candidate if the function can use it. On C33
+this occurs when forwarding a pair of i128 arguments in compiler-rt.
+
+diff --git a/llvm/lib/CodeGen/SelectionDAG/DAGCombiner.cpp b/llvm/lib/CodeGen/SelectionDAG/DAGCombiner.cpp
+--- a/llvm/lib/CodeGen/SelectionDAG/DAGCombiner.cpp
++++ b/llvm/lib/CodeGen/SelectionDAG/DAGCombiner.cpp
+@@ -23718,7 +23718,7 @@
+       // legality checks for the integer type, but we can't handle the rotate
+       // case with vectors.
+       // FIXME: We could use a shuffle in place of the rotate.
+-      if (!NeedRotate && TLI.isTypeLegal(StoreTy) &&
++      if (AllowVectors && !NeedRotate && TLI.isTypeLegal(StoreTy) &&
+           TLI.canMergeStoresTo(FirstStoreAS, StoreTy,
+                                DAG.getMachineFunction()) &&
+           TLI.allowsMemoryAccess(Context, DL, StoreTy,
+@@ -23776,6 +23776,5 @@
+     // Only use vector types if the vector type is larger than the integer
+     // type. If they are the same, use integers.
+-    bool UseVectorTy =
+-        LastLegalVectorType > LastLegalIntegerType && AllowVectors;
++    bool UseVectorTy = LastLegalVectorType > LastLegalIntegerType;
+     unsigned LastLegalType =
+         std::max(LastLegalVectorType, LastLegalIntegerType);
