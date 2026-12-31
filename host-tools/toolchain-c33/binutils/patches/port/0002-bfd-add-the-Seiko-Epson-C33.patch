@@ -363,3 +363,40 @@ index fcf65041..2bc6dd58 100644
  	&vax_aout_1knbsd_vec,
  	&vax_aout_nbsd_vec,
  	&vax_elf32_vec,
+diff --git a/include/elf/common.h b/include/elf/common.h
+--- a/include/elf/common.h
++++ b/include/elf/common.h
+@@ -656,2 +656,4 @@
+ #define NT_AUXV		6		/* Contains copy of Elfxx_auxv_t */
++#define NT_C33_VECTOR	0xc33		/* C33ext SIMD and FP registers.  */
++					/*   note name must be "LINUX".  */
+ #define NT_PRXFPREG	0x46e62b7f	/* Contains a user_xfpregs_struct; */
+diff --git a/bfd/elf.c b/bfd/elf.c
+--- a/bfd/elf.c
++++ b/bfd/elf.c
+@@ -78,2 +78,3 @@
+ #define NOTE_PSEUDO_SECTION_ARM_VFP		".reg-arm-vfp"
++#define NOTE_PSEUDO_SECTION_C33_VECTOR		".reg-c33-vector"
+ #define NOTE_PSEUDO_SECTION_I386_TLS	 	".reg-i386-tls"
+@@ -11171,2 +11172,6 @@
+     {
++      if (note->type == NT_C33_VECTOR && note->descsz == 16 * 16)
++	return elfcore_make_note_pseudosection
++	  (abfd, NOTE_PSEUDO_SECTION_C33_VECTOR, note);
++
+       switch (note->type)
+@@ -13019,2 +13024,10 @@
+
++static char *
++elfcore_write_c33_vector (bfd *abfd, char *buf, int *bufsiz,
++			  const void *data, int size)
++{
++  return elfcore_write_note (abfd, buf, bufsiz, NOTE_NAME_LINUX,
++			     NT_C33_VECTOR, data, size);
++}
++
+ char *
+@@ -13048,2 +13061,3 @@
+       { NOTE_PSEUDO_SECTION_ARM_VFP,          elfcore_write_arm_vfp},
++      { NOTE_PSEUDO_SECTION_C33_VECTOR,       elfcore_write_c33_vector},
+       { NOTE_PSEUDO_SECTION_I386_TLS,         elfcore_write_i386_tls},

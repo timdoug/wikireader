@@ -5,16 +5,18 @@
 
 <!DOCTYPE feature SYSTEM "gdb-target.dtd">
 <!-- The C33ext vector registers.  -->
-<feature name="org.qemu.c33.vector">
+<feature name="org.gnu.gdb.c33.vector">
   <vector id="v16u8" type="uint8" count="16"/>
   <vector id="v8u16" type="uint16" count="8"/>
   <vector id="v4u32" type="uint32" count="4"/>
   <vector id="v4f32" type="ieee_single" count="4"/>
+  <vector id="v2f64" type="ieee_double" count="2"/>
   <union id="vec128">
     <field name="b" type="v16u8"/>
     <field name="h" type="v8u16"/>
     <field name="w" type="v4u32"/>
     <field name="s" type="v4f32"/>
+    <field name="d" type="v2f64"/>
   </union>
   <reg name="v0" bitsize="128" type="vec128"/>
   <reg name="v1" bitsize="128" type="vec128"/>

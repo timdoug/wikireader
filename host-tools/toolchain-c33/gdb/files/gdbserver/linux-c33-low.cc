@@ -85,11 +85,36 @@ c33_store_gregset (struct regcache *regcache, const void *buf)
     supply_register (regcache, i, regs + 4 * c33_pt_regs_word[i]);
 }
 
+#ifdef __c33mmu__
+/* NT_C33_VECTOR transfers the full register, including the lanes above
+   a scalar FP value. Linux allocates the bank on first use.  */
+static void
+c33_fill_vectors (struct regcache *regcache, void *buf)
+{
+  auto *regs = static_cast<gdb_byte *> (buf);
+  for (int i = 0; i < C33_NUM_VECTORS; ++i)
+    collect_register (regcache, C33_V0_REGNUM + i, regs + C33_VECTOR_BYTES * i);
+}
+
+static void
+c33_store_vectors (struct regcache *regcache, const void *buf)
+{
+  auto *regs = static_cast<const gdb_byte *> (buf);
+  for (int i = 0; i < C33_NUM_VECTORS; ++i)
+    supply_register (regcache, C33_V0_REGNUM + i, regs + C33_VECTOR_BYTES * i);
+}
+#endif
+
 static struct regset_info c33_regsets[] =
 {
   { PTRACE_GETREGSET, PTRACE_SETREGSET, NT_PRSTATUS,
     C33_PT_REGS_WORDS * 4, GENERAL_REGS,
     c33_fill_gregset, c33_store_gregset },
+#ifdef __c33mmu__
+  { PTRACE_GETREGSET, PTRACE_SETREGSET, NT_C33_VECTOR,
+    C33_NUM_VECTORS * C33_VECTOR_BYTES, OPTIONAL_RUNTIME_REGS,
+    c33_fill_vectors, c33_store_vectors },
+#endif
   NULL_REGSET
 };
 
@@ -121,7 +146,11 @@ void
 c33_target::low_arch_setup ()
 {
   static const char *expedite_regs[] = { "sp", "pc", NULL };
-  target_desc_up tdesc = c33_create_target_description (c33_features ());
+  c33_features features;
+#ifdef __c33mmu__
+  features.vectors = true;
+#endif
+  target_desc_up tdesc = c33_create_target_description (features);
 
   init_target_desc (tdesc.get (), expedite_regs, GDB_OSABI_LINUX);
   current_process ()->tdesc = tdesc.release ();

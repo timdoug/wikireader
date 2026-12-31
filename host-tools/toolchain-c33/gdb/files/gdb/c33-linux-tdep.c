@@ -1,4 +1,4 @@
-/* Target-dependent code for no-MMU GNU/Linux on the Epson S1C33, for GDB.
+/* Target-dependent code for GNU/Linux on the Epson S1C33, for GDB.
 
    Copyright (C) 2026 Free Software Foundation, Inc.
 
@@ -74,6 +74,17 @@ static const struct regset c33_linux_fdpic_gregset =
     c33_linux_fdpic_gregmap, regcache_supply_regset, regcache_collect_regset
   };
 
+static const struct regcache_map_entry c33_linux_vector_map[] =
+  {
+    { C33_NUM_VECTORS, C33_V0_REGNUM, C33_VECTOR_BYTES },
+    { 0 }
+  };
+
+static const struct regset c33_linux_vectors =
+  {
+    c33_linux_vector_map, regcache_supply_regset, regcache_collect_regset
+  };
+
 static void
 c33_linux_iterate_over_regset_sections (struct gdbarch *gdbarch,
 					iterate_over_regset_sections_cb *cb,
@@ -87,9 +98,16 @@ c33_linux_iterate_over_regset_sections (struct gdbarch *gdbarch,
   else
     cb (".reg", C33_LINUX_SIZEOF_PT_REGS, C33_LINUX_SIZEOF_PT_REGS,
 	&c33_linux_gregset, NULL, cb_data);
+  if (gdbarch_tdep<c33_gdbarch_tdep> (gdbarch)->vectors)
+    {
+      int bytes = C33_NUM_VECTORS * C33_VECTOR_BYTES;
+      cb (".reg-c33-vector", bytes, bytes, &c33_linux_vectors,
+	  "C33ext FP and SIMD registers", cb_data);
+    }
 }
 
-/* A core file's .reg has the load map addresses.  */
+/* Only the FDPIC .reg has load maps. A C33ext thread gets its own
+   vector note once it has used an FP or SIMD instruction.  */
 
 static const struct target_desc *
 c33_linux_core_read_description (struct gdbarch *gdbarch,
@@ -97,7 +115,9 @@ c33_linux_core_read_description (struct gdbarch *gdbarch,
 {
   c33_features features;
 
-  features.fdpic_loadmaps = true;
+  unsigned int flags = elf_elfheader (abfd)->e_flags;
+  features.fdpic_loadmaps = (flags & EF_C33_FDPIC) != 0;
+  features.vectors = (flags >> EF_C33_CORE_SHIFT) == EF_C33_CORE_MMU;
   return c33_lookup_target_description (features);
 }
 
@@ -131,6 +151,16 @@ c33_linux_rt_sigframe_init (const struct tramp_frame *self,
   trad_frame_set_reg_addr (this_cache, C33_SP_REGNUM, sc + 72);
   trad_frame_set_reg_addr (this_cache, C33_PSR_REGNUM, sc + 76);
   trad_frame_set_reg_addr (this_cache, C33_PC_REGNUM, sc + 80);
+  if (gdbarch_tdep<c33_gdbarch_tdep> (get_frame_arch (this_frame))->vectors
+      && (get_frame_memory_unsigned (this_frame, sp + C33_SIGINFO_SIZE, 4) & 1))
+    {
+      /* UC_C33_VECTOR. The kernel appends the vectors after sigcontext,
+	 its 8-byte signal mask and the 8-byte trampoline.  */
+      CORE_ADDR vectors = sc + 84 + 8 + 8;
+      for (int i = 0; i < C33_NUM_VECTORS; ++i)
+	trad_frame_set_reg_addr (this_cache, C33_V0_REGNUM + i,
+				 vectors + C33_VECTOR_BYTES * i);
+    }
   trad_frame_set_id (this_cache, frame_id_build (sp, func));
 }
 

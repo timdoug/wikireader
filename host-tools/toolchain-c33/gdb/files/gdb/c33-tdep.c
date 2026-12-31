@@ -60,6 +60,9 @@ c33_dwarf2_reg_to_regnum (struct gdbarch *gdbarch, int reg)
     return C33_PSR_REGNUM;
   if (reg == C33_DWARF_RETURN_COLUMN)
     return C33_PC_REGNUM;
+  if (reg >= C33_DWARF_V0 && reg < C33_DWARF_V0 + C33_NUM_VECTORS
+      && gdbarch_tdep<c33_gdbarch_tdep> (gdbarch)->vectors)
+    return C33_V0_REGNUM + reg - C33_DWARF_V0;
   return -1;
 }
 
@@ -104,10 +107,44 @@ c33_skip_prologue (struct gdbarch *gdbarch, CORE_ADDR pc)
   return pc;
 }
 
-/* Values of up to eight bytes with a scalar mode come back in r4 and r5;
-   anything else is written through a pointer the caller passes in r6,
-   which the callee returns in r4.  An aggregate has a scalar mode when it
-   is one, two, four or eight bytes.  */
+/* A single-field record can carry the same scalar mode as its member.
+   Unions and multi-field records use the integer convention.  */
+
+static bool
+c33_fp_result (struct type *type)
+{
+  type = check_typedef (type);
+  ULONGEST len = type->length ();
+
+  if (len != 4 && len != 8)
+    return false;
+  while (type->code () == TYPE_CODE_STRUCT || type->code () == TYPE_CODE_ARRAY)
+    {
+      if (type->code () == TYPE_CODE_ARRAY)
+	type = check_typedef (type->target_type ());
+      else
+	{
+	  struct type *field_type = nullptr;
+	  for (int i = 0; i < type->num_fields (); ++i)
+	    {
+	      const auto &field = type->field (i);
+	      if (field.is_static () || field.type ()->length () == 0)
+		continue;
+	      if (field_type != nullptr || field.bitsize () != 0)
+		return false;
+	      field_type = field.type ();
+	    }
+	  if (field_type == nullptr)
+	    return false;
+	  type = check_typedef (field_type);
+	}
+      if (type->length () != len)
+	return false;
+    }
+  return type->code () == TYPE_CODE_FLT;
+}
+
+/* The caller passes a hidden pointer in r6 for a memory result.  */
 
 static bool
 c33_in_memory (struct type *type)
@@ -122,7 +159,11 @@ c33_in_memory (struct type *type)
     case TYPE_CODE_STRUCT:
     case TYPE_CODE_UNION:
     case TYPE_CODE_ARRAY:
-      return len != 1 && len != 2 && len != 4 && len != 8;
+      if (len != 1 && len != 2 && len != 4 && len != 8)
+	return true;
+      if (unsigned align = type_align (type))
+	return align < std::min<ULONGEST> (len, 4);
+      return false;
     default:
       return false;
     }
@@ -145,6 +186,27 @@ c33_return_value (struct gdbarch *gdbarch, struct value *function,
 	  *read_value = value_at_non_lval (type, addr);
 	}
       return RETURN_VALUE_ABI_RETURNS_ADDRESS;
+    }
+
+  auto *tdep = gdbarch_tdep<c33_gdbarch_tdep> (gdbarch);
+  if (tdep->vectors && !tdep->fdpic && c33_fp_result (type))
+    {
+      if (read_value != nullptr)
+	{
+	  *read_value = value::allocate (type);
+	  if (regcache->cooked_read_part (C33_V0_REGNUM, 0,
+					   (*read_value)->contents_raw ())
+	      != REG_VALID)
+	    (*read_value)->mark_bytes_unavailable (0, len);
+	}
+      if (writebuf != nullptr)
+	{
+	  /* A scalar write clears the upper lanes.  */
+	  gdb_byte reg[C33_VECTOR_BYTES] = {};
+	  memcpy (reg, writebuf, len);
+	  regcache->cooked_write (C33_V0_REGNUM, reg);
+	}
+      return RETURN_VALUE_REGISTER_CONVENTION;
     }
 
   if (read_value != NULL)
@@ -334,9 +396,10 @@ static const struct frame_unwind_legacy c33_frame_unwind (
 static struct gdbarch *
 c33_gdbarch_init (struct gdbarch_info info, struct gdbarch_list *arches)
 {
-  bool fdpic = (info.abfd != NULL
-		&& bfd_get_flavour (info.abfd) == bfd_target_elf_flavour
-		&& (elf_elfheader (info.abfd)->e_flags & EF_C33_FDPIC) != 0);
+  unsigned int flags = 0;
+  if (info.abfd && bfd_get_flavour (info.abfd) == bfd_target_elf_flavour)
+    flags = elf_elfheader (info.abfd)->e_flags;
+  bool fdpic = (flags & EF_C33_FDPIC) != 0;
 
   /* The target's description, or by default the core registers, with the
      load map addresses for an FDPIC program, which a core file records.
@@ -348,6 +411,7 @@ c33_gdbarch_init (struct gdbarch_info info, struct gdbarch_list *arches)
   if (!tdesc_has_registers (tdesc))
     {
       features.fdpic_loadmaps = fdpic;
+      features.vectors = (flags >> EF_C33_CORE_SHIFT) == EF_C33_CORE_MMU;
       tdesc = c33_lookup_target_description (features);
     }
 
@@ -380,6 +444,22 @@ c33_gdbarch_init (struct gdbarch_info info, struct gdbarch_list *arches)
 					C33_LOADMAP_INTERP_REGNUM,
 					"loadmap_interp");
     }
+  const struct tdesc_feature *vectors
+    = tdesc_find_feature (tdesc, "org.gnu.gdb.c33.vector");
+  if (vectors != nullptr)
+    {
+      if (loadmaps != nullptr)
+	return nullptr;
+      for (int i = 0; i < C33_NUM_VECTORS; ++i)
+	{
+	  std::string name = string_printf ("v%d", i);
+	  if (!tdesc_numbered_register (vectors, tdesc_data.get (),
+					C33_V0_REGNUM + i, name.c_str ())
+	      || tdesc_register_bitsize (vectors, name.c_str ())
+		 != C33_VECTOR_BYTES * 8)
+	    return nullptr;
+	}
+    }
   if (!valid)
     return NULL;
 
@@ -390,7 +470,8 @@ c33_gdbarch_init (struct gdbarch_info info, struct gdbarch_list *arches)
       c33_gdbarch_tdep *tdep
 	= gdbarch_tdep<c33_gdbarch_tdep> (arches->gdbarch);
 
-      if (tdep->fdpic == fdpic && tdep->loadmap_regs == (loadmaps != NULL))
+      if (tdep->fdpic == fdpic && tdep->loadmap_regs == (loadmaps != NULL)
+	  && tdep->vectors == (vectors != nullptr))
 	return arches->gdbarch;
     }
 
@@ -399,9 +480,10 @@ c33_gdbarch_init (struct gdbarch_info info, struct gdbarch_list *arches)
   c33_gdbarch_tdep *tdep = gdbarch_tdep<c33_gdbarch_tdep> (gdbarch);
   tdep->fdpic = fdpic;
   tdep->loadmap_regs = loadmaps != NULL;
-
-  set_gdbarch_num_regs (gdbarch, loadmaps != NULL ? C33_NUM_REGS
-				 : C33_NUM_CORE_REGS);
+  tdep->vectors = vectors != nullptr;
+  set_gdbarch_num_regs (gdbarch, tdep->vectors ? C33_NUM_EXT_REGS
+			 : tdep->loadmap_regs ? C33_NUM_FDPIC_REGS
+			 : C33_NUM_CORE_REGS);
   set_gdbarch_sp_regnum (gdbarch, C33_SP_REGNUM);
   set_gdbarch_pc_regnum (gdbarch, C33_PC_REGNUM);
   set_gdbarch_ps_regnum (gdbarch, C33_PSR_REGNUM);

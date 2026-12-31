@@ -23,6 +23,7 @@
 
 #include "../features/c33/core.c"
 #include "../features/c33/fdpic.c"
+#include "../features/c33/vector.c"
 
 target_desc_up
 c33_create_target_description (const c33_features &features)
@@ -36,6 +37,8 @@ c33_create_target_description (const c33_features &features)
   long regnum = create_feature_c33_core (tdesc.get (), 0);
   if (features.fdpic_loadmaps)
     create_feature_c33_fdpic (tdesc.get (), regnum);
+  else if (features.vectors)
+    create_feature_c33_vector (tdesc.get (), regnum);
 
   return tdesc;
 }
@@ -45,8 +48,9 @@ c33_create_target_description (const c33_features &features)
 const target_desc *
 c33_lookup_target_description (const c33_features &features)
 {
-  static const_target_desc_up cache[2];
-  const_target_desc_up &tdesc = cache[features.fdpic_loadmaps];
+  static const_target_desc_up cache[3];
+  const_target_desc_up &tdesc
+    = cache[features.vectors ? 2 : features.fdpic_loadmaps];
 
   if (tdesc == nullptr)
     tdesc = c33_create_target_description (features);

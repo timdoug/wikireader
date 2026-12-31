@@ -50,6 +50,9 @@ void c33_set_elf_abi(bool fdpic);
 #define EF_C33_CORE_SHIFT 24
 #define EF_C33_CORE_MMU 'M'
 #ifdef CONFIG_C33_MMU
+/* Use the MMU register layout for binfmt_elf core dumps. FDPIC sets its
+ * own flags through ELF_FDPIC_CORE_EFLAGS. */
+#define ELF_CORE_EFLAGS (EF_C33_CORE_MMU << EF_C33_CORE_SHIFT)
 #define elf_check_arch(x) ((x)->e_machine == ELF_ARCH &&		\
 	(elf_check_fdpic(x) ||						\
 	 ((x)->e_flags >> EF_C33_CORE_SHIFT) == EF_C33_CORE_MMU))

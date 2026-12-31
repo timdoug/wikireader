@@ -86,12 +86,13 @@ diff --git a/gdb/features/Makefile b/gdb/features/Makefile
 index 161a745..a87be27 100644
 --- a/gdb/features/Makefile
 +++ b/gdb/features/Makefile
-@@ -223,6 +223,8 @@ FEATURE_XMLFILES = aarch64-core.xml \
+@@ -223,6 +223,9 @@ FEATURE_XMLFILES = aarch64-core.xml \
  	arm/arm-vfpv2.xml \
  	arm/arm-vfpv3.xml \
  	arm/xscale-iwmmxt.xml \
 +	c33/core.xml \
 +	c33/fdpic.xml \
++	c33/vector.xml \
  	cskyv2-linux.xml \
  	i386/32bit-core.xml \
  	i386/32bit-sse.xml \

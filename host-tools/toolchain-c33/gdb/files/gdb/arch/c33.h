@@ -24,9 +24,8 @@
 #include "gdbsupport/tdesc.h"
 #include <vector>
 
-/* Register numbers, in the order of the target description's
-   org.gnu.gdb.c33.core and org.gnu.gdb.c33.fdpic features.  The first
-   nineteen are also GCC's DWARF numbers.  */
+/* The core registers come first. FDPIC core files append two load map
+   addresses. C33ext appends sixteen physical SIMD registers. */
 
 enum c33_regnum
 {
@@ -43,7 +42,11 @@ enum c33_regnum
   C33_NUM_CORE_REGS = 21,
   C33_LOADMAP_EXEC_REGNUM = 21,
   C33_LOADMAP_INTERP_REGNUM = 22,
-  C33_NUM_REGS = 23
+  C33_NUM_FDPIC_REGS = 23,
+  C33_V0_REGNUM = C33_NUM_CORE_REGS,
+  C33_NUM_VECTORS = 16,
+  C33_VECTOR_BYTES = 16,
+  C33_NUM_EXT_REGS = C33_V0_REGNUM + C33_NUM_VECTORS
 };
 
 /* The C33's breakpoint, int 3.  Linux reports the PC at it.  */
@@ -55,8 +58,7 @@ struct c33_features
 {
   /* The FDPIC load map addresses, which a core file records.  */
   bool fdpic_loadmaps = false;
-
-  bool operator== (const c33_features &other) const = default;
+  bool vectors = false;
 };
 
 /* Create a target description with FEATURES.  */

@@ -1,0 +1,37 @@
+<?xml version="1.0"?>
+<!-- Copying and distribution of this file, with or without modification,
+     are permitted in any medium without royalty provided the copyright
+     notice and this notice are preserved.  -->
+
+<!DOCTYPE feature SYSTEM "gdb-target.dtd">
+<!-- The C33ext vector registers.  -->
+<feature name="org.gnu.gdb.c33.vector">
+  <vector id="v16u8" type="uint8" count="16"/>
+  <vector id="v8u16" type="uint16" count="8"/>
+  <vector id="v4u32" type="uint32" count="4"/>
+  <vector id="v4f32" type="ieee_single" count="4"/>
+  <vector id="v2f64" type="ieee_double" count="2"/>
+  <union id="vec128">
+    <field name="b" type="v16u8"/>
+    <field name="h" type="v8u16"/>
+    <field name="w" type="v4u32"/>
+    <field name="s" type="v4f32"/>
+    <field name="d" type="v2f64"/>
+  </union>
+  <reg name="v0" bitsize="128" type="vec128"/>
+  <reg name="v1" bitsize="128" type="vec128"/>
+  <reg name="v2" bitsize="128" type="vec128"/>
+  <reg name="v3" bitsize="128" type="vec128"/>
+  <reg name="v4" bitsize="128" type="vec128"/>
+  <reg name="v5" bitsize="128" type="vec128"/>
+  <reg name="v6" bitsize="128" type="vec128"/>
+  <reg name="v7" bitsize="128" type="vec128"/>
+  <reg name="v8" bitsize="128" type="vec128"/>
+  <reg name="v9" bitsize="128" type="vec128"/>
+  <reg name="v10" bitsize="128" type="vec128"/>
+  <reg name="v11" bitsize="128" type="vec128"/>
+  <reg name="v12" bitsize="128" type="vec128"/>
+  <reg name="v13" bitsize="128" type="vec128"/>
+  <reg name="v14" bitsize="128" type="vec128"/>
+  <reg name="v15" bitsize="128" type="vec128"/>
+</feature>

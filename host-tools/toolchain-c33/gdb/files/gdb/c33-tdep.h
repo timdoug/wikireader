@@ -31,12 +31,16 @@ struct c33_gdbarch_tdep : gdbarch_tdep_base
   /* Whether the target description has the FDPIC load map addresses,
      registers C33_LOADMAP_EXEC_REGNUM and C33_LOADMAP_INTERP_REGNUM.  */
   bool loadmap_regs = false;
+
+  /* The C33ext ABI uses low lanes for scalar arguments and results. */
+  bool vectors = false;
 };
 
 /* The registers are numbered as in the target description (arch/c33.h),
    the core's also as GCC's DWARF numbers, except for the return address:
-   no register holds it, so its column is one past the compiler's.  */
+   its column is 22.  Vector registers use DWARF columns 32-47.  */
 #define C33_DWARF_RETURN_COLUMN 22
+#define C33_DWARF_V0 32
 
 /* Fetch the addresses of the interpreter's and the executable's FDPIC
    load maps, either of which may be null.  Return 0 on success, -1 if
