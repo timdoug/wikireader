@@ -86,8 +86,13 @@ for t in tinycc pcc; do
 		"$root/linux/sync-trees.sh" $t
 	fi
 done
-# JOBS caps the parallel jobs, as it does for the kernel and the C library.
-make -C "$build_dir" ${JOBS:+BR2_JLEVEL=$JOBS}
+# Buildroot's Meson rules launch Ninja independently of BR2_JLEVEL.
+# Give both builders the same limit. Ninja treats -j0 as unlimited.
+if [ "${JOBS:-0}" -gt 0 ]; then
+	make -C "$build_dir" BR2_JLEVEL="$JOBS" NINJA_OPTS="-j$JOBS"
+else
+	make -C "$build_dir"
+fi
 
 mkdir -p "$artifacts"
 cp "$build_dir/images/rootfs.ext4" "$artifacts/linux.img"
