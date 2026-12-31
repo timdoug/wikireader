@@ -8,9 +8,8 @@
 #include <asm/vector.h>
 
 /*
- * The first vector instruction of a task: vector 5 with CAUSE 10. The
- * registers start at zero, so the contents left by another task are not
- * visible.
+ * The first scalar FP or SIMD instruction raises vector 5 with CAUSE 10.
+ * Start with zeroed registers so the task can't see another task's data.
  */
 int c33_vector_enable(void)
 {

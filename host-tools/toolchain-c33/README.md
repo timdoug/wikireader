@@ -275,14 +275,15 @@ ranges from 1 to 256. The full-width test uses odd divisors.
 ### Floating point and bit counts on the extended core
 
 With `-mc33mmu`, the default core of the c33mmu Linux compilers, GCC
-emits the [binary32](../../kv260/MMU.md#88-single-precision-arithmetic)
-and [binary64](../../kv260/MMU.md#813-double-precision-arithmetic-comparisons-and-conversions)
+emits the [binary32](../../kv260/MMU.md#88-scalar-floating-point)
+and [binary64](../../kv260/MMU.md#811-double-precision-arithmetic-comparisons-and-conversions)
 instructions for arithmetic, comparisons and conversions of `float` and
 `double`, and `clz.w` and `ctz.w` for `__builtin_clz` and
-`__builtin_ctz`. A `double` in registers is an even and odd pair, except
-for an argument that starts at an odd register, which the callee moves.
-The calling convention is the same as on the other cores
-([ABI.md](gcc/ABI.md)).
+`__builtin_ctz`. A `double` fits in one `%dN`, a `float` in one `%sN`.
+Both name the low bits of `%vN`. Calls use slots 0 through 7 for scalar FP
+arguments and slot 0 for the result. Slots 8 through 11 are callee-saved.
+The [C33ext ABI](gcc/ABI.md#c33ext-scalar-floating-point) leaves the
+classic Epson ABI intact.
 
 The binary32 and binary64 functions of libgcc are one operation each,
 from `config/hardfp.c` in GCC, for code that calls them by name. The

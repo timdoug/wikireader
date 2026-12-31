@@ -802,6 +802,12 @@ gdbserver over the console, and checks breakpoints, backtraces through a
 recursion and a signal handler, `next`, `step` into libc, `finish`, a
 watchpoint, a second thread, and the exit.
 
+On C33ext, GDB also reads `org.gnu.gdb.c33.vector` from QEMU or the
+MMU build of gdbserver. Use `p $v0.s[0]` or `p $v0.d[0]` for a scalar
+return value and `p $v8.w` for all four words of a preserved register.
+The kernel exposes the same bank through `NT_C33_VECTOR` for ptrace
+and in core dumps once a thread has FP or SIMD state.
+
 ### Breakpoints
 
 `int 3` is the breakpoint: it raises `SIGTRAP` with `TRAP_BRKPT`, and the
@@ -1496,11 +1502,13 @@ keyboard focus. A keymap takes seconds to compile or write out here, so
 cage compiles its one keymap once for all its keyboards and leaves a
 virtual keyboard the keymap its client sends (`cage/0003`), and wlroots
 keeps the text of the last keymap it wrote, for the next keyboard given
-that keymap and for a virtual keyboard sending that text back (`wlroots`). libffi had no C33 port; `libffi/0001` adds one for calls,
-which libwayland makes for every message (closures are not ported).
-`make -C linux libffi-test` runs libffi's own call tests on it through
-Grifo: 179 of 180 pass, and `call-overread`, which needs `mprotect` guard
-pages, cannot.
+that keymap and for a virtual keyboard sending that text back (`wlroots`).
+
+libwayland uses libffi for each message. The C33 port in `libffi/0001` supports
+calls on both targets and closures on C33ext. `libffi/fp.c` exercises scalar
+arguments and results, records, variadic calls and, where available,
+closures. `make -C linux libffi-test` runs the FDPIC call tests through
+Grifo. Its `call-overread` test requires `mprotect` guard pages.
 
 `wlkeyboard` (`console/wlkeyboard.c`) is the console's keyboard,
 `console/wr-keys.h`, which `wr-keyboard` also draws from, on a layer shell

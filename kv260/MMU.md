@@ -57,11 +57,11 @@ arbitrary values in reserved PSR bits behave differently there.
 
 ### 2.3 Encoding and register choices
 
-- Every new instruction uses an encoding that's unassigned on all C33
-  cores (PE, STD and ADV). The 546 original encodings were checked
-  against `c33-epson-elf-objdump`. The binutils test in
-  `host-tools/toolchain-c33/tests/extended.py` checks all 1824 optional
-  instruction encodings with and without the MMU ELF flag.
+- New instruction encodings occupy space reserved on the PE. Other Epson
+  cores can assign that space differently. In particular, ADV uses some
+  of it for data-pointer addressing. `host-tools/toolchain-c33/tests/extended.py`
+  checks all 7,456 encodings of the line, packed, division, CRC, bit-count
+  and scalar FP instructions, plus SIMD examples and PE rejection.
 - The new special registers use numbers the PE does not implement. Numbers
   4-7 and 9 are the ADV core's LCO, LSA, LEA, SOR and DP; 12 is
   unassigned; 13 and 14 are already named `%usp` and `%ssp` in binutils.
@@ -672,10 +672,10 @@ They work in both privilege modes and can occupy a delay slot.
 
 Moves preserve all bits of the copied value, including NaN payloads.
 Use `vld.w`, `vld.d`, `vst.w` and `vst.d` for scalar memory accesses.
-The C calling convention still passes and returns floating-point values
-in general registers or memory. For a double in `%r7` and `%r8`, use
-`fmov.s %s3,%r7` then `vins.w %v3,1,%r8` to assemble `%d3`.
-All sixteen vector registers and their scalar views are caller-saved.
+A bit transfer between a general register pair and a double takes two
+instructions. For example, `fmov.s %s3,%r7` followed by
+`vins.w %v3,1,%r8` assembles `%d3`. C33ext calls pass scalar FP values
+directly in the scalar registers (section 8.12).
 
 These instructions preserve PSR, AHR, ALR and the load-linked reservation.
 
@@ -970,10 +970,17 @@ every pixel of `%v3`. `%v14` holds the bytes 0, 0, 0, 0, 1, 1, 1, 1, 2, 2,
   interrupts without a save. Signal frames, `fork`, core dumps and
   ptrace include the registers if the flag is set. For other tasks,
   classic FDPIC programs included, the cost of a switch is unchanged.
-- **ABI.** Every vector register is caller-saved, so `setjmp` and the
-  unwinder are unaffected. Vector arguments and results keep the rules in
-  `host-tools/toolchain-c33/gcc/ABI.md`, which pass them in general
-  registers or on the stack. GCC and clang objects stay compatible.
+- **Calls.** Scalar `float` and `double` arguments share eight slots,
+  `%s0`/`%d0` through `%s7`/`%d7`, independently of the integer registers.
+  Further FP arguments go on the stack. The last named argument of a
+  variadic function and all anonymous arguments always go on the stack.
+  Scalar FP results use `%s0` or `%d0`. C vector types keep their ordinary
+  integer or memory convention. See the
+  [C33ext ABI](../host-tools/toolchain-c33/gcc/ABI.md#c33ext-scalar-floating-point).
+- **Preservation.** A callee that writes a scalar or vector in slots 8
+  through 11 must restore all 128 bits of that register. The other twelve
+  slots are caller-saved. `setjmp` saves all four preserved registers.
+  Unwind information describes each full register saved by a function.
 - **Compilers.** Clang emits the instructions for the 16-byte vector
   types and splits longer vectors. A spill needs only the ordinary stack
   alignment.

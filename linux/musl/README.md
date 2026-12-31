@@ -52,8 +52,12 @@ The same `arch/c33` builds musl for the extended core of the KV260
 whose ld.so is `/lib/ld-musl-c33mmu.so.1`. That is the C33 Linux ELF ABI
 (`host-tools/toolchain-c33/gcc/ABI.md`): ordinary ELF relocations,
 plain function pointers, `%tp` for the thread pointer and `ll.w`/`sc.w`
-atomics. Its start code passes only the stack vector, and ld.so's also the
-address of `_DYNAMIC`, reached PC-relative. Every FDPIC part of the port
+atomics. C33ext passes scalar FP arguments in slots 0 through 7 and
+returns them in slot 0. Its `__jmp_buf` holds 22 words, six for the
+integer state and sixteen for the full contents of `%v8` through `%v11`.
+The classic buffer stays at six words. C33ext startup passes only the
+stack vector. The dynamic linker also receives the address of `_DYNAMIC`
+through PC-relative addressing. Every FDPIC part of the port
 is under `#ifdef __FDPIC__`. `C33_LINUX_TARGET=c33mmu-linux-musl
 tests.sh` builds the regression programs for that ABI, and
 `kv260/tools/mmu-test.py --musl-tests` runs them under the MMU kernel.

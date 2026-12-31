@@ -1,12 +1,11 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 /*
- * The vector registers of the extended core (kv260/MMU.md 8.12). A task
- * has a struct c33_vector_state from the first vector instruction on, and
- * thread.vector != NULL is the VE flag: c33_exception_exit() builds PSR.VE
- * from it. The registers of the running task are live in the core, and
- * thread.vector holds them while the task is switched out. Exception entry
- * clears VE and kernel code has no vector instructions outside vector.S,
- * so a system call or an interrupt preserves the live registers.
+ * Scalar FP and SIMD share the extended core's registers (kv260/MMU.md
+ * 8.12). The first use allocates thread.vector. c33_exception_exit()
+ * sets PSR.VE if that pointer is non-NULL. The running task's registers
+ * are live in the core. thread.vector holds them while it's switched out.
+ * Exception entry clears VE. Only vector-regs.S accesses these registers
+ * in the kernel, so system calls and interrupts preserve them.
  */
 #ifndef _ASM_C33_VECTOR_H
 #define _ASM_C33_VECTOR_H

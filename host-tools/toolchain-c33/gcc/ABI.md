@@ -1,6 +1,11 @@
 # C33 ABI and code generation notes
 
-Sources, in decreasing order of authority:
+The classic target implements the Epson GCC 3.3.2 ABI. C33ext keeps its
+integer rules, type sizes and alignment, and adds a
+[hard-float calling convention](#c33ext-scalar-floating-point) for
+`-mc33mmu`. This applies to bare-metal and Linux C33ext code.
+
+The sources for the classic ABI, in decreasing order of authority, are
 
 1. **The 3.3.2 backend's own source**, extracted in the tree at
    `host-tools/gcc-3.3.2/gcc/config/c33/`. `c33.c`'s `function_arg` and
@@ -35,15 +40,10 @@ Internet Archive, and drop them wherever you like - nothing in the build reads
 them. Citations in this repository give document title, section and page, so
 they resolve against any copy.
 
-Note the division of labour: the ABI (argument registers, struct passing,
-callee-saved set) is a *software* convention that only the old compiler
-defines, so it must be derived by probing. Everything about the *machine* -
-flags, `ext` semantics, stack behaviour - comes from the manual and is stated
-here with a citation.
-
-The replacement backend must reproduce this ABI exactly: it has to interoperate
-with `samo-lib`, `mini-libc`, grifo's hand-written assembly stubs, and the
-prebuilt objects in `ROOT_IMAGE/`.
+Epson's compiler defines the classic calling convention. The modern
+backends must interoperate with `samo-lib`, `mini-libc`, grifo's assembly
+stubs and the prebuilt objects in `ROOT_IMAGE/`. The PE manual describes
+the hardware, including the stack, flags and `ext`.
 
 ## Registers
 
@@ -55,10 +55,13 @@ The 3.3.2 backend declares `FIRST_PSEUDO_REGISTER 19`: 0-15 are `%r0`-`%r15`,
 |---|---|---|
 | `%r0`-`%r3` | callee-saved scratch | **yes** |
 | `%r4`-`%r5` | return value (`%r4` low, `%r5` high) | no |
-| `%r6`-`%r9` | first four arguments | no |
-| `%r10`-`%r14` | fixed / reserved | - |
+| `%r6`-`%r9` | four general argument words | no |
+| `%r10`-`%r14` | fixed by 3.3.2, scratch in the modern compilers | no |
 | `%r15` | **default data area pointer** (`__dp`) | - |
 | `%sp` | stack pointer | - |
+| `%v0`-`%v7` | C33ext scalar FP arguments, result in slot 0 | no |
+| `%v8`-`%v11` | C33ext FP and SIMD locals | **yes**, all 128 bits |
+| `%v12`-`%v15` | C33ext FP and SIMD scratch | no |
 
 `%r13` is the static chain register: arguments reach `%r12` at most, and
 the callee's `__dp` prologue writes only `%r14` and `%r15`. The `.plt` head
@@ -70,7 +73,8 @@ target - see *Data areas* below.
 
 ## Calling convention
 
-* Integer/pointer arguments 1-4 go in `%r6`-`%r9`; the rest go on the stack.
+* Single-word integer and pointer arguments use `%r6` through `%r9` in
+  order, then the stack.
 * `call` pushes the return address, so on entry incoming stack arguments start
   at `[%sp+4]`, not `[%sp]`:
 
@@ -81,10 +85,12 @@ target - see *Data areas* below.
       f    -> [%sp+8]
   ```
 
-* 64-bit scalars (`long long`, `double`) occupy register **pairs**, low word
-  first. Returned in `%r4`/`%r5`.
-* **There is no even-pair alignment.** A 64-bit argument starts at the next
-  free word, not the next free *even* word:
+* A `long long` occupies a register pair, low word first, and returns in
+  `%r4`/`%r5`. Classic C33 passes and returns `double` in the same way,
+  subject to the last-slot rule below. A classic `float` takes one general
+  register and returns in `%r4`.
+* **General register pairs can start at odd numbers.** A 64-bit argument
+  in general registers starts at the next free word.
 
   ```
   f(u32, unsigned long long, u32)   ->  %r6, %r7:%r8, %r9
@@ -110,14 +116,14 @@ target - see *Data areas* below.
   is split, `function_arg` hands back a register of the argument's *full*
   mode, and a multi-word mode based at `%r9` simply continues into `%r10`
   and beyond. A `long long` takes `%r9:%r10`; a 16-byte `_Complex long
-  double` based at `%r9` reaches `%r12`. A following *scalar* argument still
+  double` based at `%r9` reaches `%r12`. A following integer argument still
   goes on the stack, so these are not general argument registers -- but
   `FUNCTION_ARG_REGNO_P` still has to cover `%r6`-`%r12`, or the later
   passes do not know an incoming argument lives there. See the
   `-frename-registers` note below.
-* **`double` is the exception, and only `double`.** A `DFmode` argument that
-  would start in the last slot goes *wholly on the stack* and consumes no
-  register at all, so the next argument still gets `%r9`. A `long long` in
+* **Classic C33 has a last-slot exception for `double`.** A `DFmode`
+  argument that would start in the last slot goes *wholly on the stack*
+  and leaves `%r9` available for the next argument. A `long long` in
   exactly the same position takes `%r9:%r10`. Same size, same slot, opposite
   rules -- `function_arg` special-cases `DFmode` and `FUNCTION_ARG_ADVANCE`
   matches it:
@@ -138,13 +144,6 @@ target - see *Data areas* below.
   register too. An empty C++ class takes one register.
 * **Bit-fields have the layout of other ELF targets**: `elfos.h` sets
   `PCC_BITFIELD_TYPE_MATTERS`.
-* Floating-point arguments and results use the integer registers.
-  Addition calls `__adddf3` for `double` and `__addsf3` for `float` on
-  the cores without an FPU. With `-mc33mmu`, GCC emits the instructions
-  of the FPU. Within a function, singles and doubles occupy the low
-  32 and 64 bits of the sixteen caller-saved SIMD registers. For instance,
-  a double arriving in `%r7:%r8` can go straight into `%d3` with `fmov.s` and
-  `vins.w`. In inline assembly the `f` constraint selects a scalar register.
 * `char`/`short` arguments are promoted to `int`. Narrow return values are
   sign-extended by the callee (`ld.b %r4,%r4`).
 * The hardware stack minimum remains four bytes, but the modern compiler
@@ -156,6 +155,33 @@ target - see *Data areas* below.
   `struct __attribute__((aligned(16)))` arrive at its promised alignment
   (`gcc.dg/pr84877.c`).
 
+### C33ext scalar floating point
+
+For `-mc33mmu`, the first eight eligible FP arguments go in slots 0 through
+7 in source order. Each `float` takes one `%sN` slot. Each `double` or
+binary64 `long double` takes one `%dN` slot. They share a single counter.
+The ninth and subsequent FP arguments go directly on the stack with
+ordinary word alignment. The general argument counter advances independently,
+including for the hidden result pointer. A scalar FP result uses `%s0` or
+`%d0`, including when returned from a variadic function.
+
+| Prototype | Incoming registers | Result |
+|---|---|---|
+| `double f(double, int, float)` | `%d0`, `%r6`, `%s1` | `%d0` |
+| `float g(int, int, int, double, int)` | `%r6`, `%r7`, `%r8`, `%d0`, `%r9` | `%s0` |
+
+The rule follows the scalar machine mode. It includes records with
+`SFmode` or `DFmode`, such as `struct { double x; }`. Integer-mode
+records, complex numbers and C vectors keep their existing rules.
+The variadic stack rule below takes precedence.
+
+`%sN` and `%dN` are the low 32 and 64 bits of the same `%vN`. A scalar
+write clears the higher lanes. A function that writes any part of
+`%v8` through `%v11` must restore the entire register before it returns
+or tail-calls. Save only the registers used, with `vst.q` and `vld.q`.
+DWARF numbers 32 through 47 name the full registers. The `f` constraint
+selects a scalar register for inline assembly.
+
 ### Variadic calls and `__builtin_apply`
 
 Every anonymous argument is on the stack, where `va_arg` finds it, and so
@@ -163,11 +189,13 @@ is the last named argument before them: this target defines neither
 `TARGET_STRICT_ARGUMENT_NAMING` nor `TARGET_PRETEND_OUTGOING_VARARGS_NAMED`,
 so in GCC's `calls.cc` and `function.cc` that argument counts as anonymous
 on both sides of the call.  `c_varargs (u32 n, ...)` takes `n` from `[%sp+4]`.
-The named arguments before the last use the argument registers.
-`__builtin_apply` forwards a
-prototyped function's arguments.  A variadic function's anonymous
-arguments are on the stack, where a typed destination does not look for
-them, so forwarding them is not supported, as nothing here uses it.
+The named arguments before the last use their usual registers. On C33ext,
+`f(double a, float b, double c, ...)` takes `a` in `%d0`, `b` in `%s1`,
+`c` at `[%sp+4]` and its first anonymous word at `[%sp+12]`.
+
+`__builtin_apply` forwards a prototyped function's arguments. It can't
+forward anonymous stack arguments to a typed destination that expects
+registers.
 
 ### Structures
 
@@ -335,7 +363,7 @@ scratch:
   word-aligned by hardware.
 * `push` is `SP -= 4` then store; `pop` is load then `SP += 4`.
 * `pushn %rN` pushes `%r0`...`%rN` as a block (so `pushn %r2` does `SP -= 12`);
-  `popn %rN` is the inverse. Saving all four callee-saved registers is
+  `popn %rN` is the inverse. Saving all four callee-saved general registers is
   `pushn %r3` / `popn %r3`.
 * `call` does `SP -= 4; PC -> [SP]`, and `ret` does `[SP] -> PC; SP += 4`. The
   return address lives **on the stack**, not in a link register - which is why
@@ -653,7 +681,8 @@ whole, text then data at fixed offsets from each other, and runs ordinary
 ELF programs. `c33mmu-linux-musl` builds them; `-mcore=c33mmu` is the
 default there and `-mfdpic` is refused. Objects carry `'M'` in the top byte
 of `e_flags` (`EF_C33_CORE_MMU`), and the linker's `elf32-c33linux` format
-takes only those. Code is `-msep-data` code, and the FDPIC rules for data
+takes only those. Calls use the [C33ext FP registers](#c33ext-scalar-floating-point).
+Code is `-msep-data` code, and the FDPIC rules for data
 and for calls between modules carry over, with these differences:
 
 - **`%r15` is computed at function entry**, in each function that reaches

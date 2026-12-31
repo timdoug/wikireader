@@ -23,7 +23,7 @@
 #define C33_ACCESS_STORE	2
 #define C33_ACCESS_RMW		3
 #define C33_CAUSE_PRIVILEGED	8
-#define C33_CAUSE_VECTOR	10	/* a vector instruction, VE = 0 */
+#define C33_CAUSE_VECTOR	10	/* FP or SIMD instruction, VE = 0 */
 
 #define C33_VECTOR_PAGE_FAULT	4
 #define C33_VECTOR_PRIVILEGE	5

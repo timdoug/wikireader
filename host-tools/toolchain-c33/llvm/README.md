@@ -166,8 +166,10 @@ thread pointer, and division uses `divremu.w`.
 
 The sixteen SIMD registers have scalar views. A `float` occupies `%sN`
 and a `double` occupies `%dN`. Both alias the low lanes of `%vN`. Scalar
-loads and stores use the word and double forms of `vld` and `vst`. Arguments
-and results follow the C33 integer calling convention. The `f` constraint
+loads and stores use the word and double forms of `vld` and `vst`. The
+[C33ext calling convention](../gcc/ABI.md#c33ext-scalar-floating-point)
+uses slots 0 through 7 for scalar arguments, slot 0 for FP results and
+preserves slots 8 through 11 at full width. The `f` constraint
 names a scalar register in inline assembly. Integer pairs for `ll.d` and
 `sc.d` have their own register class.
 
@@ -182,9 +184,9 @@ never used.
   matches GNU objdump's, and `llvm-mc` assembles GNU's text for all valid
   instruction words back to the same words.
 - `python3 tests/scalar.py` runs the machine verifier on calls, branches
-  and returns on both cores. It checks scalar arithmetic, loads and
-  stores, register transfers across calls, integer division and the
-  integer-only code used for kernel copies and atomics.
+  and returns on both cores. It checks scalar arithmetic, FP argument
+  slots and overflow to the stack, full-width saves, integer division
+  and the integer-only code used for kernel copies and atomics.
 - `../tests/abi/run-abi-llvm.sh`: `abi-callee.c` and `abi-caller.c` built by
   clang and GCC 16 in all four combinations agree on all 36 values, and
   `ext-callee.c` and `ext-caller.c` on 91 for vectors, complex numbers and
@@ -221,15 +223,15 @@ For the extended core:
 - `tests/vector.py`: every kind of vector operation that clang lowers to the
   instructions of `kv260/MMU.md` 8.12 gives the same results on the CPU
   model of the emulator and on the build machine.
-- `tests/check-encodings.py --mmu`: the decode of all 65536 words matches GNU
-  objdump, and `llvm-mc` assembles the GNU text of all 45247 valid
-  instruction words back to the same words. The test also alternates
-  scalar instructions with matching SIMD suffixes.
-- `../tests/abi/run-abi-mmu.sh`: 144 programs, whose halves are built by clang
-  and GCC in both directions and linked as PIE, static PIE, `ET_EXEC` and
-  against a shared library, print the same output as the GCC build. They
-  cover arguments and returns (vectors, complex numbers and `double`
-  included), TLS, atomics and large data.
+- `tests/check-encodings.py --mmu` compares the decode of all 65,536 words
+  with GNU objdump and assembles the valid ones with `llvm-mc`. It also
+  alternates scalar instructions with matching SIMD suffixes.
+- `../tests/abi/run-abi-mmu.sh` links GCC and Clang callers and callees
+  as PIE, static PIE, `ET_EXEC` and against a shared library. It covers
+  mixed FP and integer arguments, variadic calls, full-width saves,
+  records, vectors, complex numbers, TLS, atomics and large data.
+- `../tests/abi/fp-unwind.c` checks that libunwind can recover and resume
+  with all four preserved SIMD registers after a callee overwrites them.
 - `tests/torture-mmu.py`, in the VM under qemu-c33: of 1,763 sources, ieee
   tests and the C files in `tests/` included, 1,675 pass at `-O2`. 16
   depend on GCC behavior and fail in a clang build for the host too, and 72

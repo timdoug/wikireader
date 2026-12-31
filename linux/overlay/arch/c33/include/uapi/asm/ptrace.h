@@ -23,11 +23,10 @@ struct user_pt_regs {
 };
 
 /*
- * The vector registers of the extended core, %v0 to %v15, lane 0 first.
- * PTRACE_GETREGSET and PTRACE_SETREGSET move them with NT_C33_VECTOR, and a
- * core dump has a note of that type. A thread that has not executed a
- * vector instruction has neither: the read fails with ENODATA, and a write
- * gives the thread vector registers.
+ * C33ext FP and SIMD registers, %v0 to %v15, low word first.
+ * PTRACE_GETREGSET and PTRACE_SETREGSET use NT_C33_VECTOR. Before a
+ * thread's first FP or SIMD use, reads fail with ENODATA and core dumps
+ * omit the note. A ptrace write also allocates the register bank.
  */
 struct c33_vector_state {
 	unsigned long v[16][4];

@@ -34,7 +34,7 @@ struct thread_struct {
 	/* Userspace TLS base; published on each switch, without reserving a GPR. */
 	unsigned long tls;
 #ifdef CONFIG_MMU
-	/* NULL until the first vector instruction: asm/vector.h. */
+	/* Allocated on first FP or SIMD use. See asm/vector.h. */
 	struct c33_vector_state *vector;
 #endif
 #ifdef CONFIG_SMP

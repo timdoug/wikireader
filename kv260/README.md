@@ -211,13 +211,14 @@ network, FPGA and the ARM's guest memory window.
 
 ## Build and test
 
-The C33ext instruction encoding changed. Rebuild the FPGA or simulator
-and the entire C33ext software image together. Eleven operations now
-have two full register fields in a single 16-bit word
-([MMU.md, section 8](MMU.md#8-extended-instructions)). The old words
-raise the undefined instruction exception. The ELF core tag and C calling
-convention are unchanged, so the linker can't catch a stale object.
-Classic C33 binaries are unaffected.
+Build the C33ext hardware or simulator, QEMU and software image together.
+The [instruction set](MMU.md#8-extended-instructions) uses full register
+fields and shares the SIMD registers with scalar FP. The
+[calling convention](../host-tools/toolchain-c33/gcc/ABI.md#c33ext-scalar-floating-point)
+passes floats and doubles in those registers and preserves `%v8` through
+`%v11`. Stale objects can silently execute different instructions or read
+the wrong arguments. The ELF core tag alone can't detect this. Classic
+C33 binaries keep the Epson ABI.
 
 Use fresh kernel and Buildroot build directories after an ISA change.
 Rebuild the toolchains first, including their target runtimes. For Rust,
