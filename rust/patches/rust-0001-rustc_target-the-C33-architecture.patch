@@ -118,24 +118,17 @@ diff --git a/compiler/rustc_target/src/callconv/c33.rs b/compiler/rustc_target/s
 new file mode 100644
 --- /dev/null
 +++ b/compiler/rustc_target/src/callconv/c33.rs
-@@ -0,0 +1,103 @@
-+// Reference: the Seiko Epson C33 GCC port's calling convention, which follows
-+// Epson's original C33 compiler (gcc 3.3.2): c33_function_arg,
-+// c33_function_arg_advance and c33_return_in_memory in config/c33/c33.cc.
+@@ -0,0 +1,98 @@
++// Follow c33_function_arg and c33_return_in_memory in GCC's config/c33.
++// A record with a scalar mode needs the corresponding alignment, capped
++// at four bytes. Other records go on the stack by value and return through
++// a hidden pointer in r6.
 +//
-+// An aggregate is in registers exactly when GCC gives it a scalar mode: its
-+// size is 1, 2, 4 or 8 bytes and, the target being STRICT_ALIGNMENT, its
-+// alignment is at least that mode's (BIGGEST_ALIGNMENT is 32 bits, so 8-byte
-+// records need only 4).  Any other aggregate is BLKmode: returned through a
-+// hidden pointer in %r6, and passed by value on the stack without taking an
-+// argument register.
-+//
-+// A record with one real field takes that field's mode, so one holding just
-+// a double is DFmode and follows the double's own rule: an argument that
-+// would start in the last register slot goes wholly on the stack.  It is
-+// passed as an f64 for GCC to place.
++// Keep the scalar type of a record holding one float or double. C33ext
++// uses the FP argument and result registers for both. On classic C33,
++// Epson GCC 3.3.2 passes a double on the stack when only r9 remains.
 +
-+use rustc_abi::{CanonAbi, HasDataLayout, Size, TyAbiInterface};
++use rustc_abi::{CanonAbi, FieldsShape, HasDataLayout, Size, TyAbiInterface};
 +
 +use crate::callconv::{ArgAbi, ComputeCallConv, Reg, Uniform};
 +
@@ -147,13 +140,15 @@ new file mode 100644
 +    C: HasDataLayout,
 +{
 +    let size = arg.layout.size;
-+    if let Some(unit) = arg.layout.homogeneous_aggregate(cx).ok().and_then(|ha| ha.unit())
-+        && unit == Reg::f64()
++    let align = arg.layout.align.bytes();
++    if align >= 4
++        && !matches!(arg.layout.fields, FieldsShape::Union(_))
++        && let Some(unit) = arg.layout.homogeneous_aggregate(cx).ok().and_then(|ha| ha.unit())
++        && (unit == Reg::f32() || unit == Reg::f64())
 +        && size == unit.size
 +    {
 +        return Some(Uniform::new(unit, size));
 +    }
-+    let align = arg.layout.align.bytes();
 +    match size.bytes() {
 +        1 => Some(Uniform::new(Reg::i8(), size)),
 +        2 if align >= 2 => Some(Uniform::new(Reg::i16(), size)),

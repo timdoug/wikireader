@@ -128,8 +128,8 @@ TYPES(C_SIDE)
 	T rust_ret_##T(uint32_t seed);
 TYPES(RUST_DECL)
 
-/* Scalars: promotion of narrow types, 64-bit pairs with no even-pair
-   alignment, soft floats, and the DFmode-past-slot-3 rule. */
+/* Test narrow promotions and compare how the two cores place a double
+   and a 64-bit integer with only the last integer slot free. */
 uint32_t c_scalars(int8_t a, uint8_t b, int16_t c, uint16_t d, int64_t e,
 		   double f, float g, uint32_t h)
 {

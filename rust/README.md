@@ -113,12 +113,13 @@ which is the behavior of Rust with musl on every architecture.
   libc++ and the Darwin export list, 0104 one EH personality however many
   declarations name it (the C33's gas has no .cfi directives, so a unit
   has a single personality).
-- `patches/rust-0001`: `Arch::C33` in rustc_target, with the C calling
-  convention of the C33 GCC port (see its `ABI.md`): records of 1, 2, 4 or
-  8 bytes, aligned to their mode, in registers (one holding a lone double
-  as a double); others returned through a hidden pointer and passed by
-  value on the stack.  `rust-0003`: the built-in Linux
-  targets.  `rust-0004`: C33 object files for crate metadata.
+- `patches/rust-0001` adds `Arch::C33` to rustc_target with the GCC port's
+  C calling convention (see its `ABI.md`). A record with the scalar mode
+  of a single `f32` or `f64` follows that type, including C33ext's FP
+  registers. Other scalar records use integer registers. Records without
+  a scalar mode return through a hidden pointer and travel by value on
+  the stack. `rust-0003` adds the built-in Linux
+  targets. `rust-0004` supports C33 object files for crate metadata.
 - `patches/rustc_codegen_gcc-0001`: `-C llvm-args` reach the GCC driver as
   well as cc1, so `-mc33pe` reaches the assembler and the objects link with
   the C applications', and a target's own llvm-args are passed first.
