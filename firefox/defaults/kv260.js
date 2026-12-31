@@ -24,6 +24,25 @@ pref("browser.newtabpage.enabled", false);
 pref("browser.startup.homepage", "about:blank");
 pref("browser.newtab.preload", false);
 
+// The feeds of the new tab page run in the parent process also when the page
+// is off: top sites, stories, sponsored tiles and wallpapers, each with
+// connections and signature checks at the start. The same holds for the
+// messages about new features.
+pref("browser.newtabpage.activity-stream.feeds.topsites", false);
+pref("browser.newtabpage.activity-stream.feeds.system.topsites", false);
+pref("browser.newtabpage.activity-stream.feeds.section.topstories", false);
+pref("browser.newtabpage.activity-stream.feeds.system.topstories", false);
+pref("browser.newtabpage.activity-stream.discoverystream.enabled", false);
+pref("browser.newtabpage.activity-stream.showSponsored", false);
+pref("browser.newtabpage.activity-stream.showSponsoredTopSites", false);
+pref("browser.newtabpage.activity-stream.unifiedAds.tiles.enabled", false);
+pref("browser.newtabpage.activity-stream.unifiedAds.spocs.enabled", false);
+pref("browser.newtabpage.activity-stream.newtabWallpapers.enabled", false);
+pref("browser.newtabpage.activity-stream.asrouter.providers.message-groups", "");
+pref("browser.newtabpage.activity-stream.asrouter.providers.onboarding", "");
+pref("browser.newtabpage.activity-stream.asrouter.providers.cfr", "");
+pref("browser.newtabpage.activity-stream.asrouter.providers.messaging-experiments", "");
+
 // These lists come from a Google service, with a key that this build is
 // without.
 pref("browser.safebrowsing.malware.enabled", false);
