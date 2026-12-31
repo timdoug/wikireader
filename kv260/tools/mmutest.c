@@ -1018,7 +1018,7 @@ static void test_divrem(void)
 	check("divremu.w returns the unsigned quotient and the remainder in ALR", ok);
 }
 
-static void test_binary32(void)
+static void test_scalar_fp(void)
 {
 	/* Compare the bits directly. A floating-point reference compiled
 	 * here might use the same instructions as the operation under test. */
@@ -1033,10 +1033,11 @@ static void test_binary32(void)
 		{0x3f800001, 0x33800000, 0x3f800002, 0x3f800000, 0x33800001, 0x4b800001},
 		{0x7fc00001, 0xff800002, 0xffc00002, 0xffc00002, 0xffc00002, 0xffc00002},
 	};
+	typedef union { uint32_t bits; float value; } single;
 #define BINARY32(op, field) do { \
-		uint32_t a = pairs[i].x; \
-		__asm__ volatile (op " %0,%1" : "+r" (a) : "r" (pairs[i].y)); \
-		ok &= a == pairs[i].field; \
+		single a = {.bits = pairs[i].x}, b = {.bits = pairs[i].y}; \
+		__asm__ volatile (op " %0,%1" : "+f" (a.value) : "f" (b.value)); \
+		ok &= a.bits == pairs[i].field; \
 	} while (0)
 	int ok = 1;
 	for (unsigned i = 0; i < sizeof pairs / sizeof *pairs; ++i) {
@@ -1060,12 +1061,29 @@ static void test_binary32(void)
 	ok = 1;
 	for (unsigned i = 0; i < sizeof conversions / sizeof *conversions; ++i) {
 		uint32_t a = conversions[i].integer;
-		__asm__ volatile ("itof.s %0" : "+r" (a));
-		ok &= a == conversions[i].real;
-		__asm__ volatile ("ftoi.s %0" : "+r" (a));
+		single x;
+		__asm__ volatile ("itof.s %0,%1" : "=f" (x.value) : "r" (a));
+		ok &= x.bits == conversions[i].real;
+		__asm__ volatile ("ftoi.s %0,%1" : "=r" (a) : "f" (x.value));
 		ok &= a == conversions[i].truncated;
 	}
 	check("binary32 signed integer conversions round and saturate", ok);
+
+	/* The last register is usable at all three widths. Each scalar write
+	 * clears the lanes above it, including after a full-width load. */
+	uint32_t words[4] = {0, 0x3ff80000, ~0u, ~0u};
+	double addend = 0.75;
+	__asm__ volatile ("vld.q %%v15,[%0]\n\t"
+			  "fadd.d %%d15,%1\n\t"
+			  "vst.q [%0],%%v15"
+			  : : "r" (words), "f" (addend) : "v15", "memory");
+	ok = words[0] == 0 && words[1] == 0x40020000 && !words[2] && !words[3];
+	__asm__ volatile ("vld.q %%v15,[%0]\n\t"
+			  "fcvt.s.d %%s15,%%d15\n\t"
+			  "vst.q [%0],%%v15"
+			  : : "r" (words) : "v15", "memory");
+	check("scalar writes share v15 and clear higher lanes",
+	      ok && words[0] == 0x40100000 && !words[1] && !words[2] && !words[3]);
 }
 
 /* Recover both operands from the faulting instruction. The compiler
@@ -1278,24 +1296,25 @@ static void test_copy_unaligned(void)
 
 typedef uint32_t vectors[16][4];
 
-/* vld.q %vN,[%r6]+16 or vst.q [%r6]+16,%vN for each register */
-#define ALL_VECTORS(group)						\
-	".set number,0\n\t.rept 16\n\t"					\
-	".short 0xd010, 0xf060 | (" #group " << 8) | number\n\t"	\
-	".set number,number + 1\n\t.endr"
+#define ALL_VECTORS(insn) \
+	".irp n,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15\n\t" insn "\n\t.endr"
 
 static void load_vectors(const vectors v)
 {
-	register const void *p __asm__("r6") = v;
+	const void *p = v;
 
-	__asm__ volatile (ALL_VECTORS(8) : "+r" (p) : : "memory");
+	__asm__ volatile (ALL_VECTORS("vld.q %%v\\n,[%0]+16")
+			  : "+r" (p) : : "memory", "v0", "v1", "v2", "v3",
+			  "v4", "v5", "v6", "v7", "v8", "v9", "v10", "v11",
+			  "v12", "v13", "v14", "v15");
 }
 
 static void store_vectors(vectors v)
 {
-	register void *p __asm__("r6") = v;
+	void *p = v;
 
-	__asm__ volatile (ALL_VECTORS(12) : "+r" (p) : : "memory");
+	__asm__ volatile (ALL_VECTORS("vst.q [%0]+16,%%v\\n")
+			  : "+r" (p) : : "memory");
 }
 
 static void vector_pattern(vectors v, uint32_t seed)
@@ -1477,11 +1496,11 @@ static void test_vectors(void)
 
 	/* A store across two pages: both are new, then the second is denied. */
 	unsigned char *p = map(2 * PAGE, PROT_READ | PROT_WRITE);
-	register void *at __asm__("r6");
+	void *at;
 
 	set_vectors(9);
 	at = p + PAGE - 5;
-	__asm__ volatile (".short 0xc000, 0xfc63" : : "r" (at) : "memory");
+	__asm__ volatile ("vst.q [%0],%%v3" : : "r" (at) : "memory");
 	vector_pattern(v, 9);
 	check("vst.q across two new pages", !memcmp(p + PAGE - 5, v[3], 16));
 	mprotect(p + PAGE, PAGE, PROT_READ);
@@ -1490,7 +1509,7 @@ static void test_vectors(void)
 	signals = 0;
 	if (!sigsetjmp(recover, 1)) {
 		at = p + PAGE - 5;
-		__asm__ volatile (".short 0xc000, 0xfc63" : : "r" (at) : "memory");
+		__asm__ volatile ("vst.q [%0],%%v3" : : "r" (at) : "memory");
 	}
 	ok = signals == 1 && sig_addr == (unsigned long)(p + PAGE);
 	for (int i = 0; i < PAGE; i++)
@@ -1525,7 +1544,7 @@ int main(int argc, char **argv)
 	test_vectors();
 	test_pixels();
 	test_divrem();
-	test_binary32();
+	test_scalar_fp();
 	test_crc32();
 	test_zcount();
 	test_fill();

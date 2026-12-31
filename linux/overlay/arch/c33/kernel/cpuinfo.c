@@ -37,7 +37,7 @@ static int c33_cpuinfo_show(struct seq_file *m, void *v)
 		    "MMU\t\t: Sv32\n");
 	seq_puts(m, "features\t: fill.w copy.w copyu.w"
 		    " mul8x4 addsat.b divremu.w fadd.s fsub.s fmul.s fdiv.s"
-		    " fcmp.s itof.s ftoi.s fadd.d fsub.d fmul.d fdiv.d fcmp.d"
+		    " fmov.s fmov.d fcmp.s itof.s ftoi.s fadd.d fsub.d fmul.d fdiv.d fcmp.d"
 		    " itof.d utof.d ftoi.d ftou.d fcvt.d.s fcvt.s.d"
 		    " crc32 clz.w ctz.w\n");
 #else

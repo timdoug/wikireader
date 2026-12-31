@@ -14,25 +14,20 @@
 	ld.w	%psr,%r5
 	.endm
 
-	/* vld.q %vN,[%r6]+16 for group 8, vst.q [%r6]+16,%vN for group 12 */
-	.macro	c33_vector_all group
-	.set	number,0
-	.rept	16
-	.short	0xd010, 0xf060 | (\group << 8) | number
-	.set	number,number + 1
-	.endr
-	.endm
-
 SYM_FUNC_START(c33_vector_save)
 	c33_vector_on
-	c33_vector_all 12
+	.irp	n,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15
+	vst.q	[%r6]+16,%v\n
+	.endr
 	ld.w	%psr,%r4
 	ret
 SYM_FUNC_END(c33_vector_save)
 
 SYM_FUNC_START(c33_vector_load)
 	c33_vector_on
-	c33_vector_all 8
+	.irp	n,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15
+	vld.q	%v\n,[%r6]+16
+	.endr
 	ld.w	%psr,%r4
 	ret
 SYM_FUNC_END(c33_vector_load)
