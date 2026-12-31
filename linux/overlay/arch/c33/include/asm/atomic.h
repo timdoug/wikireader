@@ -14,24 +14,33 @@
  * One ALU instruction between ll.w and sc.w. sc.w sets Z when the store
  * was performed. A store to the line from another CPU, an exception and
  * a return from one all drop the reservation, and the sequence starts
- * again. The encodings are fixed to r4, r5 and r6.
+ * again. Only fetch operations need a copy of the old value. Early
+ * clobbers keep the address and operand intact on every retry.
  */
 #define C33_ATOMIC(op, insn)						\
 static __always_inline int c33_atomic_##op(int i, atomic_t *v, bool fetch) \
 {									\
-	register int *addr asm("r4") = &v->counter;			\
-	register int old asm("r5");					\
-	register int val asm("r6");					\
+	int old, val;							\
 									\
-	asm volatile ("1: .short 0xaf45\n"	/* ll.w r5,[r4] */	\
-		      "   ld.w %%r6,%%r5\n"				\
-		      "   " insn " %%r6,%3\n"				\
-		      "   .short 0x0546\n"	/* sc.w [r4],r6 */	\
+	if (!fetch) {							\
+		asm volatile ("1: ll.w %0,[%1]\n"			\
+			      "   " insn " %0,%2\n"			\
+			      "   sc.w %0,[%1]\n"			\
+			      "   jrne 1b"				\
+			      : "=&r" (val)				\
+			      : "r" (&v->counter), "r" (i)		\
+			      : "memory", "cc");			\
+		return val;						\
+	}								\
+	asm volatile ("1: ll.w %0,[%2]\n"				\
+		      "   ld.w %1,%0\n"					\
+		      "   " insn " %1,%3\n"				\
+		      "   sc.w %1,[%2]\n"				\
 		      "   jrne 1b"					\
 		      : "=&r" (old), "=&r" (val)			\
-		      : "r" (addr), "r" (i)				\
+		      : "r" (&v->counter), "r" (i)			\
 		      : "memory", "cc");				\
-	return fetch ? old : val;					\
+	return old;							\
 }									\
 static __always_inline void arch_atomic_##op(int i, atomic_t *v)	\
 {									\
@@ -79,8 +88,8 @@ static __always_inline int arch_atomic_sub_return(int i, atomic_t *v)
 
 /*
  * ll.d and sc.d are defined for an address aligned to 8 bytes. The ABI
- * aligns s64 to 4. The encodings are fixed to r4, r6 and r8, the even
- * registers of the pairs, and r10 and r11 hold the operand.
+ * aligns s64 to 4. Each s64 operand names the even register of its pair.
+ * %R selects the high word.
  */
 typedef struct {
 	s64 __aligned(8) counter;
@@ -90,33 +99,40 @@ typedef struct {
 
 static __always_inline s64 arch_atomic64_read(const atomic64_t *v)
 {
-	register const s64 *addr asm("r4") = &v->counter;
-	register s64 val asm("r6");
+	s64 val;
 
-	asm volatile (".short 0xee46"		/* ll.d r6,[r4] */
-		      : "=&r" (val) : "r" (addr), "m" (*v));
+	asm volatile ("ll.d %0,[%1]"
+		      : "=&r" (val) : "r" (&v->counter), "m" (*v));
 	return val;
 }
 
 #define C33_ATOMIC64(op, low, high)					\
 static __always_inline s64 c33_atomic64_##op(s64 i, atomic64_t *v, bool fetch) \
 {									\
-	register s64 *addr asm("r4") = &v->counter;			\
-	register s64 old asm("r6");					\
-	register s64 val asm("r8");					\
-	register s64 arg asm("r10") = i;				\
+	s64 old, val;							\
 									\
-	asm volatile ("1: .short 0xee46\n"	/* ll.d r6,[r4] */	\
-		      "   ld.w %%r8,%%r6\n"				\
-		      "   ld.w %%r9,%%r7\n"				\
-		      "   " low " %%r8,%%r10\n"				\
-		      "   " high " %%r9,%%r11\n"			\
-		      "   .short 0xef48\n"	/* sc.d [r4],r8 */	\
+	if (!fetch) {							\
+		asm volatile ("1: ll.d %0,[%1]\n"			\
+			      "   " low " %0,%2\n"			\
+			      "   " high " %R0,%R2\n"			\
+			      "   sc.d %0,[%1]\n"			\
+			      "   jrne 1b"				\
+			      : "=&r" (val)				\
+			      : "r" (&v->counter), "r" (i)		\
+			      : "memory", "cc");			\
+		return val;						\
+	}								\
+	asm volatile ("1: ll.d %0,[%2]\n"				\
+		      "   ld.w %1,%0\n"					\
+		      "   ld.w %R1,%R0\n"				\
+		      "   " low " %1,%3\n"				\
+		      "   " high " %R1,%R3\n"				\
+		      "   sc.d %1,[%2]\n"				\
 		      "   jrne 1b"					\
 		      : "=&r" (old), "=&r" (val)			\
-		      : "r" (addr), "r" (arg)				\
+		      : "r" (&v->counter), "r" (i)			\
 		      : "memory", "cc");				\
-	return fetch ? old : val;					\
+	return old;							\
 }									\
 static __always_inline void arch_atomic64_##op(s64 i, atomic64_t *v)	\
 {									\
@@ -146,36 +162,31 @@ static __always_inline s64 arch_atomic64_sub_return(s64 i, atomic64_t *v)
 
 static __always_inline s64 arch_atomic64_xchg(atomic64_t *v, s64 new)
 {
-	register s64 *addr asm("r4") = &v->counter;
-	register s64 old asm("r6");
-	register s64 val asm("r8") = new;
+	s64 old;
 
-	asm volatile ("1: .short 0xee46\n"	/* ll.d r6,[r4] */
-		      "   .short 0xef48\n"	/* sc.d [r4],r8 */
+	asm volatile ("1: ll.d %0,[%1]\n"
+		      "   sc.d %2,[%1]\n"
 		      "   jrne 1b"
 		      : "=&r" (old)
-		      : "r" (addr), "r" (val)
+		      : "r" (&v->counter), "r" (new)
 		      : "memory", "cc");
 	return old;
 }
 
 static __always_inline s64 arch_atomic64_cmpxchg(atomic64_t *v, s64 old, s64 new)
 {
-	register s64 *addr asm("r4") = &v->counter;
-	register s64 seen asm("r6");
-	register s64 val asm("r8") = new;
-	register s64 want asm("r10") = old;
+	s64 seen;
 
-	asm volatile ("1: .short 0xee46\n"	/* ll.d r6,[r4] */
-		      "   cmp %%r6,%%r10\n"
+	asm volatile ("1: ll.d %0,[%1]\n"
+		      "   cmp %0,%3\n"
 		      "   jrne 2f\n"
-		      "   cmp %%r7,%%r11\n"
+		      "   cmp %R0,%R3\n"
 		      "   jrne 2f\n"
-		      "   .short 0xef48\n"	/* sc.d [r4],r8 */
+		      "   sc.d %2,[%1]\n"
 		      "   jrne 1b\n"
 		      "2:"
 		      : "=&r" (seen)
-		      : "r" (addr), "r" (val), "r" (want)
+		      : "r" (&v->counter), "r" (new), "r" (old)
 		      : "memory", "cc");
 	return seen;
 }

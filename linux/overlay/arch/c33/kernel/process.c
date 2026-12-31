@@ -326,7 +326,7 @@ int copy_thread(struct task_struct *p, const struct kernel_clone_args *args)
 #ifdef CONFIG_MMU
 	/* User code may have written %tp since the last switch. */
 	else
-		p->thread.tls = c33_read_sreg(C33_SREG_TP);
+		p->thread.tls = c33_read_sreg(tp);
 #endif
 	/* A thread's stack is wherever its creator put it. */
 	if (args->stack && (args->flags & CLONE_VM) && !(args->flags & CLONE_VFORK))

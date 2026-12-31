@@ -188,7 +188,7 @@ void switch_mm(struct mm_struct *prev, struct mm_struct *next,
 	cpumask_set_cpu(smp_processor_id(), mm_cpumask(next));
 	smp_mb();
 #endif
-	c33_write_sreg(C33_SREG_PTBR, __pa(next->pgd));
+	c33_write_sreg(ptbr, __pa(next->pgd));
 	c33_tlbi_all();
 #ifdef CONFIG_SMP
 	cpumask_clear_cpu(smp_processor_id(), mm_cpumask(prev));
@@ -215,7 +215,7 @@ void c33_publish_tls(struct task_struct *tsk)
 	struct mm_struct *mm = tsk->mm;
 	unsigned long *slot;
 
-	c33_write_sreg(C33_SREG_TP, tsk->thread.tls);
+	c33_write_sreg(tp, tsk->thread.tls);
 	if (!mm || !mm->context.tls_page)
 		return;
 	slot = page_address(mm->context.tls_page) + C33_TLS_OFFSET;
@@ -224,7 +224,7 @@ void c33_publish_tls(struct task_struct *tsk)
 
 void c33_switch_tls(struct task_struct *prev, struct task_struct *next)
 {
-	prev->thread.tls = c33_read_sreg(C33_SREG_TP);
+	prev->thread.tls = c33_read_sreg(tp);
 	c33_publish_tls(next);
 }
 

@@ -10,25 +10,22 @@
 #include <asm-generic/cmpxchg-local.h>
 
 /*
- * The PE compiler emits interrupt-masked atomics. Encode ll.w and sc.w
- * ourselves so a store from another CPU can force a retry. The data port
+ * Retry if another CPU invalidates the reservation. The data port
  * is in order and doesn't retire a later access ahead of a pending store.
  */
 static __always_inline unsigned long
 c33_cmpxchg_word(volatile unsigned long *p, unsigned long old, unsigned long new)
 {
-	register volatile unsigned long *addr asm("r4") = p;
-	register unsigned long seen asm("r5");
-	register unsigned long val asm("r6") = new;
+	unsigned long seen;
 
-	asm volatile ("1: .short 0xaf45\n"	/* ll.w r5,[r4] */
-		      "   cmp %%r5,%3\n"
+	asm volatile ("1: ll.w %0,[%1]\n"
+		      "   cmp %0,%3\n"
 		      "   jrne 2f\n"
-		      "   .short 0x0546\n"	/* sc.w [r4],r6 */
+		      "   sc.w %2,[%1]\n"
 		      "   jrne 1b\n"
 		      "2:"
 		      : "=&r" (seen)
-		      : "r" (addr), "r" (val), "r" (old)
+		      : "r" (p), "r" (new), "r" (old)
 		      : "memory", "cc");
 	return seen;
 }

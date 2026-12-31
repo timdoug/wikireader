@@ -207,8 +207,8 @@ asmlinkage struct pt_regs *c33_handle_irq(unsigned int vector,
 #ifdef CONFIG_MMU
 	if (vector == C33_VECTOR_PAGE_FAULT || vector == C33_VECTOR_PRIVILEGE) {
 		/* Read before anything else can fault and replace them. */
-		unsigned long far = c33_read_sreg(C33_SREG_FAR);
-		unsigned long fsr = c33_read_sreg(C33_SREG_FSR);
+		unsigned long far = c33_read_sreg(far);
+		unsigned long fsr = c33_read_sreg(fsr);
 
 		state = irqentry_enter(regs);
 		if (vector == C33_VECTOR_PAGE_FAULT)

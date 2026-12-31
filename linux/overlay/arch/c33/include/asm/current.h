@@ -6,7 +6,7 @@ struct task_struct;
 #include <asm/c33-mmu.h>
 static inline unsigned int c33_cpu_id(void)
 {
-	return c33_read_sreg(C33_SREG_CPUID) & 0xffff;
+	return c33_read_sreg(cpuid) & 0xffff;
 }
 
 extern struct task_struct *c33_current_task[CONFIG_NR_CPUS];

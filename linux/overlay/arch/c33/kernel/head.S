@@ -91,10 +91,10 @@ _start:
 	xld.w	%r4,PA(c33_vector_table)
 	ld.w	%ttbr,%r4
 	xld.w	%r4,PA(swapper_pg_dir)
-	c33_wsr	C33_SREG_PTBR, 4
-	c33_tlbi_all
+	ld.w	%ptbr,%r4
+	tlbi.all
 	ld.w	%r4,C33_MMUCR_E
-	c33_wsr	C33_SREG_MMUCR, 4
+	ld.w	%mmucr,%r4
 	/* The next fetch is translated, through the identity map. */
 	xld.w	%r4,.Lvirtual
 	jp	%r4
@@ -104,7 +104,7 @@ _start:
 	xld.w	%r15,__dp
 	ld.w	%r4,0
 	ld.w	%psr,%r4
-	c33_wsr	C33_SREG_USP, 4
+	ld.w	%usp,%r4
 	xcall	c33_start
 1:
 	halt
@@ -120,23 +120,23 @@ c33_secondary_start:
 	xld.w	%r4,PA(c33_vector_table)
 	ld.w	%ttbr,%r4
 	xld.w	%r4,PA(c33_secondary_pgd)
-	c33_wsr	C33_SREG_PTBR, 4
-	c33_tlbi_all
+	ld.w	%ptbr,%r4
+	tlbi.all
 	ld.w	%r4,C33_MMUCR_E
-	c33_wsr	C33_SREG_MMUCR, 4
+	ld.w	%mmucr,%r4
 	xld.w	%r4,.Lsecondary_virtual
 	jp	%r4
 .Lsecondary_virtual:
 	xld.w	%r4,PA(swapper_pg_dir)
-	c33_wsr	C33_SREG_PTBR, 4
-	c33_tlbi_all
+	ld.w	%ptbr,%r4
+	tlbi.all
 	xld.w	%r4,c33_secondary_sp
 	ld.w	%r4,[%r4]
 	ld.w	%sp,%r4
 	xld.w	%r15,__dp
 	ld.w	%r4,0
 	ld.w	%psr,%r4
-	c33_wsr	C33_SREG_USP, 4
+	ld.w	%usp,%r4
 	xcall	c33_secondary_main
 #endif
 #else

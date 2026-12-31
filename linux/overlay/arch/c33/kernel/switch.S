@@ -1,9 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 #include <linux/linkage.h>
 #include <generated/asm-offsets.h>
-#ifdef CONFIG_SMP
-#include <asm/c33-mmu.h>
-#endif
 
 SYM_FUNC_START(__c33_switch_to)
 	pushn %r3
@@ -14,7 +11,7 @@ SYM_FUNC_START(__c33_switch_to)
 	ld.w %r4,%r6
 	xld.w %r10,c33_current_task
 #ifdef CONFIG_SMP
-	c33_rsr 11,C33_SREG_CPUID
+	ld.w	%r11,%cpuid
 	xand %r11,0xffff
 	sll %r11,2
 	add %r10,%r11

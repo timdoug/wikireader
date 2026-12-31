@@ -75,7 +75,7 @@ c33_exception:
 	xld.w %r5,[%sp+88]
 	xand %r5,C33_PSR_U
 	jreq 1f
-	c33_rsr 5, C33_SREG_USP
+	ld.w	%r5,%usp
 	ld.w %r6,1
 	jp 2f
 1:	ld.w %r5,%sp
@@ -110,7 +110,7 @@ c33_restore:
 	xand %r5,C33_PSR_U
 	jreq 1f
 	xld.w %r5,[%sp+72]
-	c33_wsr C33_SREG_USP, 5
+	ld.w	%usp,%r5
 1:	xld.w %r5,[%sp+64]
 	ld.w %alr,%r5
 	xld.w %r5,[%sp+68]
