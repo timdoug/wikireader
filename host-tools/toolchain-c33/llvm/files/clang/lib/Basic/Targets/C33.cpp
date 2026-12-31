@@ -48,10 +48,17 @@ const char *const C33TargetInfo::GCCRegNames[] = {
     "r0",  "r1",  "r2",  "r3",  "r4",  "r5",   "r6",   "r7",  "r8",
     "r9",  "r10", "r11", "r12", "r13", "r14",  "r15",  "sp",  "psr",
     "alr", "ahr", "lco", "lsa", "lea", "sor",  "ttbr", "dp",  "idir",
-    "dbbr", "usp", "ssp", "pc"};
+    "dbbr", "usp", "ssp", "pc",
+    "v0", "v1", "v2", "v3", "v4", "v5", "v6", "v7",
+    "v8", "v9", "v10", "v11", "v12", "v13", "v14", "v15",
+    "s0", "s1", "s2", "s3", "s4", "s5", "s6", "s7",
+    "s8", "s9", "s10", "s11", "s12", "s13", "s14", "s15",
+    "d0", "d1", "d2", "d3", "d4", "d5", "d6", "d7",
+    "d8", "d9", "d10", "d11", "d12", "d13", "d14", "d15"};
 
 ArrayRef<const char *> C33TargetInfo::getGCCRegNames() const {
-  return llvm::ArrayRef(GCCRegNames);
+  auto Names = llvm::ArrayRef(GCCRegNames);
+  return HasMMU ? Names : Names.drop_back(3 * 16);
 }
 
 bool C33TargetInfo::handleTargetFeatures(std::vector<std::string> &Features,

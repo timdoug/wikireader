@@ -219,27 +219,30 @@ multiclass VecMem<bits<2> width, string size> {
                   (!cast<Instruction>(NAME # "LD_RB") VR:$d, GPR:$a, 0)>;
   def : InstAlias<"vst." # size # "\t[$a], $d",
                   (!cast<Instruction>(NAME # "ST_RB") VR:$d, GPR:$a, 0)>;
+  let mayLoad = 1 in
+  def LD_SP : FVec<11, (outs VR:$d), (ins SPRegClass:$sp, simm13:$disp),
+                     "vld." # size # "\t$d, [${sp}+${disp}]"> {
+    bits<0> sp;
+    bits<13> disp;
+    let a = {0b00, width};
+    let p = disp;
+  }
+  let mayStore = 1 in
+  def ST_SP : FVec<15, (outs), (ins VR:$d, SPRegClass:$sp, simm13:$disp),
+                     "vst." # size # "\t[${sp}+${disp}], $d"> {
+    bits<0> sp;
+    bits<13> disp;
+    let a = {0b00, width};
+    let p = disp;
+  }
+  def : InstAlias<"vld." # size # "\t$d, [$sp]",
+                  (!cast<Instruction>(NAME # "LD_SP") VR:$d, SPRegClass:$sp, 0)>;
+  def : InstAlias<"vst." # size # "\t[$sp], $d",
+                  (!cast<Instruction>(NAME # "ST_SP") VR:$d, SPRegClass:$sp, 0)>;
 }
 defm VQ : VecMem<0, "q">;
 defm VD : VecMem<1, "d">;
 defm VW : VecMem<2, "w">;
-
-let mayLoad = 1 in
-def VQLD_SP : FVec<11, (outs VR:$d), (ins SPRegClass:$sp, simm13:$disp),
-                   "vld.q\t$d, [${sp}+${disp}]"> {
-  bits<0> sp;
-  bits<13> disp;
-  let a = 0;
-  let p = disp;
-}
-let mayStore = 1 in
-def VQST_SP : FVec<15, (outs), (ins VR:$d, SPRegClass:$sp, simm13:$disp),
-                   "vst.q\t[${sp}+${disp}], $d"> {
-  bits<0> sp;
-  bits<13> disp;
-  let a = 0;
-  let p = disp;
-}
 
 //===----------------------------------------------------------------------===//
 // Pseudos
@@ -250,12 +253,25 @@ def VQST_SP : FVec<15, (outs), (ins VR:$d, SPRegClass:$sp, simm13:$disp),
 def addrv : ComplexPattern<iPTR, 2, "SelectAddrV", [frameindex], []>;
 
 let Predicates = [HasMMU], hasSideEffects = 0, Size = 4 in {
+// Keep a double in DPR, including across calls. Only the final encoding
+// of lane 1 uses the enclosing vector register.
+let Constraints = "$src = $d" in
+def DINSHI : C33Pseudo<(outs DPR:$d), (ins DPR:$src, GPR:$hi)>;
+def DGETHI : C33Pseudo<(outs GPR:$hi), (ins DPR:$d)>;
 let mayLoad = 1 in {
+def FLDS : C33Pseudo<(outs FPR:$d), (ins memri:$addr),
+                     [(set FPR:$d, (load addrv:$addr))]>;
+def FLDD : C33Pseudo<(outs DPR:$d), (ins memri:$addr),
+                     [(set DPR:$d, (load addrv:$addr))]>;
 def VLDQ : C33Pseudo<(outs VR:$d), (ins memri:$addr)>;
 def VLDD : C33Pseudo<(outs VR:$d), (ins memri:$addr)>;
 def VLDW : C33Pseudo<(outs VR:$d), (ins memri:$addr)>;
 }
 let mayStore = 1 in {
+def FSTS : C33Pseudo<(outs), (ins FPR:$d, memri:$addr),
+                     [(store FPR:$d, addrv:$addr)]>;
+def FSTD : C33Pseudo<(outs), (ins DPR:$d, memri:$addr),
+                     [(store DPR:$d, addrv:$addr)]>;
 def VSTQ : C33Pseudo<(outs), (ins VR:$d, memri:$addr)>;
 def VSTD : C33Pseudo<(outs), (ins VR:$d, memri:$addr)>;
 def VSTW : C33Pseudo<(outs), (ins VR:$d, memri:$addr)>;

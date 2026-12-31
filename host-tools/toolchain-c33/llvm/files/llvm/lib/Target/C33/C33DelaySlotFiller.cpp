@@ -148,6 +148,10 @@ static bool isSlotInstruction(const MachineInstr &MI) {
   case C33::DIVREMUW:
   case C33::CLZW:
   case C33::CTZW:
+  case C33::FMOVsr:
+  case C33::FMOVrs:
+  case C33::FMOVss:
+  case C33::FMOVdd:
   case C33::FADDS:
   case C33::FSUBS:
   case C33::FMULS:

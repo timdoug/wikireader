@@ -84,6 +84,10 @@ public:
 
   bool validateAsmConstraint(const char *&Name,
                              TargetInfo::ConstraintInfo &Info) const override {
+    if (HasMMU && *Name == 'f') {
+      Info.setAllowsRegister();
+      return true;
+    }
     return false;
   }
 

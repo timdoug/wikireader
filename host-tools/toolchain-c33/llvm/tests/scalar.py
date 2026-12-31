@@ -10,6 +10,17 @@ bin_dir = (Path(sys.argv[1]) if len(sys.argv) > 1 else
 source = """
 extern unsigned combine(unsigned, unsigned, unsigned);
 float madd(float x, float a, float b) { return x * a + b; }
+double dadd(double a, double b) { return a + b; }
+void accumulate(double *restrict x, const double *restrict y, int n) {
+    for (int i = 0; i < n; ++i)
+        x[i] += y[i];
+}
+extern void opaque(void);
+double preserve(double a, double b) {
+    double x = a + b;
+    opaque();
+    return x * b;
+}
 unsigned quotient(unsigned x, unsigned y) { return x / y; }
 unsigned both(unsigned x, unsigned y, unsigned *r) {
     *r = x % y;
@@ -40,12 +51,21 @@ for core in ('c33', 'c33mmu'):
                                             '-o', '-'], input=ir, text=True)
         fp, div, both = (body(f) for f in ('madd', 'quotient', 'both'))
         if core == 'c33':
-            if any(op in fp + div + both for op in ('fadd.s', 'fmul.s', 'divremu.w')):
+            if re.search(r'%(?:s|d|v)\d+|divremu\.w', assembly):
                 sys.exit(f'{target}: unexpected extended instruction')
-        elif (fp.count('fadd.s') != 1 or fp.count('fmul.s') != 1 or len(fp) > 4 or
+        elif (fp.count('fadd.s') != 1 or fp.count('fmul.s') != 1 or
+              fp.count('fmov.s') != 4 or len(fp) > 7 or
               div.count('divremu.w') != 1 or len(div) > 3 or
               both.count('divremu.w') != 1 or len(both) > 5):
             sys.exit(f'{target}: unexpected arithmetic sequence\n{assembly}')
+        elif (body('dadd').count('fadd.d') != 1 or
+              body('dadd').count('vins.w') != 2 or
+              body('dadd').count('vget.w') != 1 or
+              body('accumulate').count('vld.d') != 2 or
+              body('accumulate').count('vst.d') != 1 or
+              'fmov.s' in body('accumulate') or
+              'vst.q' in body('preserve') or 'vld.q' in body('preserve')):
+            sys.exit(f'{target}: unexpected double or loop code\n{assembly}')
         print(f'{target}: scalar instructions and delay slots passed')
 
 # The kernel's compiler-rt forwards two i128 arguments to __udivmodti4.
@@ -55,12 +75,18 @@ forward = """
 typedef unsigned __int128 wide;
 extern wide divide(wide, wide, wide *);
 wide quotient128(wide x, wide y) { return divide(x, y, 0); }
+typedef unsigned long long pair __attribute__((aligned(8)));
+pair exchange(pair *p, pair x) { return __atomic_exchange_n(p, x, 5); }
+pair inline_pair(pair x) {
+    __asm__ ("add %R0,%0" : "+r"(x));
+    return x;
+}
 """
 ir = subprocess.check_output([bin_dir / 'clang', '--target=c33mmu-unknown-elf',
                               '-O2', '-Xclang', '-no-implicit-float', '-emit-llvm',
                               '-S', '-o', '-', '-x', 'c', '-'], input=forward, text=True)
 assembly = subprocess.check_output([bin_dir / 'llc', '-O2', '-verify-machineinstrs',
                                     '-o', '-'], input=ir, text=True)
-if re.search(r'%v\d+', assembly):
-    sys.exit(f'kernel copy used a vector register\n{assembly}')
-print('c33mmu-unknown-elf: scalar i128 argument copy passed')
+if re.search(r'%[sdv]\d+', assembly) or not {'ll.d', 'sc.d'} <= set(body('exchange')):
+    sys.exit(f'unexpected kernel register or atomic sequence\n{assembly}')
+print('c33mmu-unknown-elf: i128 argument copy and integer pairs passed')

@@ -20,15 +20,16 @@ class C33Reg<bits<4> Enc, string n, list<string> alt = []> : Register<n> {
 foreach I = 0-15 in
   def R#I : C33Reg<I, "r"#I>, DwarfRegNum<[I]>;
 
-// The binary64 registers of the extended core: an even general register, with the
-// low word, and the odd one after it. Assembly names the even one
-// (C33InstPrinter.cpp, C33AsmParser.cpp).
+// Integer pairs belong to ll.d, sc.d and 64-bit inline assembly. The
+// assembler names the even GPR holding the low word.
 let Namespace = "C33" in {
 def sub_lo : SubRegIndex<32>;
 def sub_hi : SubRegIndex<32, 32>;
+def sub_s : SubRegIndex<32>;
+def sub_d : SubRegIndex<64>;
 }
 foreach I = [0, 2, 4, 6, 8, 10, 12, 14] in
-  def D#I : RegisterWithSubRegs<"d"#I, [!cast<Register>("R"#I),
+  def P#I : RegisterWithSubRegs<"p"#I, [!cast<Register>("R"#I),
                                         !cast<Register>("R"#!add(I, 1))]> {
     let HWEncoding{3-0} = I;
     let Namespace = "C33";
@@ -36,9 +37,19 @@ foreach I = [0, 2, 4, 6, 8, 10, 12, 14] in
     let CoveredBySubRegs = 1;
   }
 
-// The vector registers of the extended core (kv260/MMU.md 8.12).
-foreach I = 0-15 in
-  def V#I : C33Reg<I, "v"#I>;
+// The scalar views alias the corresponding SIMD register. A scalar
+// definition clobbers the enclosing register by clearing its upper bits.
+foreach I = 0-15 in {
+  def S#I : C33Reg<I, "s"#I>, DwarfRegNum<[!add(I, 32)]>;
+  def D#I : C33Reg<I, "d"#I>, DwarfRegAlias<!cast<Register>("S"#I)> {
+    let SubRegs = [!cast<Register>("S"#I)];
+    let SubRegIndices = [sub_s];
+  }
+  def V#I : C33Reg<I, "v"#I>, DwarfRegAlias<!cast<Register>("S"#I)> {
+    let SubRegs = [!cast<Register>("D"#I)];
+    let SubRegIndices = [sub_d];
+  }
+}
 
 // Special registers, numbered as the ld.w %sd/%ss field.
 // DWARF numbers are GCC's: %sp, %alr, %ahr and the flags follow the general
@@ -75,16 +86,15 @@ def GPR : RegisterClass<"C33", [i32], 32,
                         (add R4, R5, R6, R7, R8, R9, R10, R11, R12, R13, R14,
                              R0, R1, R2, R3, R15)>;
 
-// Binary32 uses the same general registers as i32.
-def GPRF32 : RegisterClass<"C33", [f32], 32, (add GPR)>;
+// P14 is assembler-only because it includes the data pointer.
+def GPRPair : RegisterClass<"C33", [untyped], 32,
+                           (add P4, P6, P8, P10, P12, P0, P2, P14)> {
+  let Size = 64;
+}
 
-// Binary64 on the extended core. D14 is for the assembler: the high word
-// is %r15.
-def DPR : RegisterClass<"C33", [f64], 32,
-                        (add D4, D6, D8, D10, D12, D0, D2, D14)>;
-
-// Every vector register is caller-saved. The stack is aligned to a word, and the
-// loads and stores have no alignment.
+// These three views are caller-saved. Stack slots have word alignment.
+def FPR : RegisterClass<"C33", [f32], 32, (add (sequence "S%u", 0, 15))>;
+def DPR : RegisterClass<"C33", [f64], 32, (add (sequence "D%u", 0, 15))>;
 def VR : RegisterClass<"C33", [v16i8, v8i16, v4i32, v4f32], 32,
                        (add (sequence "V%u", 0, 15))> {
   let Size = 128;

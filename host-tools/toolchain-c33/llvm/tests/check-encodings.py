@@ -48,7 +48,7 @@ XDISPLAY = {'xcmp': 'cmp', 'xld.w': 'ld.w', 'xand': 'and', 'xoor': 'or',
 
 MMU_SREGS = re.compile(r'%(ptbr|far|fsr|mmucr|tp|cpuid)\b')
 MMU_ONLY = re.compile(
-    r'(f(add|sub|mul|div|cmp)\.[sd]|fcvt\.|[iu]tof\.|fto[iu]\.|'
+    r'(f(add|sub|mul|div|cmp|mov)\.[sd]|fcvt\.|[iu]tof\.|fto[iu]\.|'
     r'divremu\.w|mul8x4|addsat\.b|crc32\.w|c[lt]z\.w|fill\.w|'
     r'copyu?\.w|ll\.[wd]|sc\.[wd]|fence|tlbi\.)')
 

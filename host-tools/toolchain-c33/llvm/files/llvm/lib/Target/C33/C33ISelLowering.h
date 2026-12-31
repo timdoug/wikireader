@@ -26,6 +26,8 @@ public:
   bool isSelectSupported(SelectSupportKind) const override { return false; }
   // On the extended core a binary64 or binary32 value is passed and returned
   // in the general registers, word by word.
+  unsigned getNumRegisters(LLVMContext &Ctx, EVT VT,
+                           std::optional<MVT> RegVT = std::nullopt) const override;
   MVT getRegisterTypeForCallingConv(LLVMContext &Ctx, CallingConv::ID CC,
                                     EVT VT) const override;
   unsigned getNumRegistersForCallingConv(LLVMContext &Ctx, CallingConv::ID CC,

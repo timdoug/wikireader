@@ -161,6 +161,13 @@ void C33DAGToDAGISel::Select(SDNode *N) {
   }
 
   SDLoc DL(N);
+  // Widen a scalar view to name its enclosing vector register. Only
+  // the low bits are consumed. The views can coalesce.
+  auto asVector = [&](SDValue V, unsigned Sub) {
+    SDValue Undef(CurDAG->getMachineNode(TargetOpcode::IMPLICIT_DEF, DL,
+                                         MVT::v4i32), 0);
+    return CurDAG->getTargetInsertSubreg(Sub, DL, MVT::v4i32, Undef, V);
+  };
   auto vectorStep = [&](SDValue Offset) {
     return CurDAG->getSignedTargetConstant(
         cast<ConstantSDNode>(Offset)->getSExtValue(), DL, MVT::i32);
@@ -171,6 +178,22 @@ void C33DAGToDAGISel::Select(SDNode *N) {
     auto *LD = cast<LoadSDNode>(N);
     if (LD->getAddressingMode() != ISD::POST_INC)
       break;
+    if (LD->getMemoryVT() == MVT::f32 || LD->getMemoryVT() == MVT::f64) {
+      bool Wide = LD->getMemoryVT() == MVT::f64;
+      MachineSDNode *MN = CurDAG->getMachineNode(
+          Wide ? C33::VDLD_RBI : C33::VWLD_RBI, DL, MVT::v4i32, MVT::i32,
+          MVT::Other, {LD->getBasePtr(), vectorStep(LD->getOffset()),
+                       LD->getChain()});
+      CurDAG->setNodeMemRefs(MN, {LD->getMemOperand()});
+      SDValue Val = CurDAG->getTargetExtractSubreg(
+          Wide ? C33::sub_d : C33::sub_s, DL, LD->getValueType(0),
+          SDValue(MN, 0));
+      ReplaceUses(SDValue(N, 0), Val);
+      ReplaceUses(SDValue(N, 1), SDValue(MN, 1));
+      ReplaceUses(SDValue(N, 2), SDValue(MN, 2));
+      CurDAG->RemoveDeadNode(N);
+      return;
+    }
     if (LD->getMemoryVT().isVector()) {
       MachineSDNode *MN = CurDAG->getMachineNode(
           C33::VQLD_RBI, DL, LD->getValueType(0), MVT::i32, MVT::Other,
@@ -206,10 +229,17 @@ void C33DAGToDAGISel::Select(SDNode *N) {
     auto *ST = cast<StoreSDNode>(N);
     if (ST->getAddressingMode() != ISD::POST_INC)
       break;
-    if (ST->getMemoryVT().isVector()) {
+    EVT VT = ST->getMemoryVT();
+    if (VT.isVector() || VT == MVT::f32 || VT == MVT::f64) {
+      SDValue V = ST->getValue();
+      unsigned Opc = C33::VQST_RBI;
+      if (!VT.isVector()) {
+        V = asVector(V, VT == MVT::f64 ? C33::sub_d : C33::sub_s);
+        Opc = VT == MVT::f64 ? C33::VDST_RBI : C33::VWST_RBI;
+      }
       MachineSDNode *MN = CurDAG->getMachineNode(
-          C33::VQST_RBI, DL, MVT::i32, MVT::Other,
-          {ST->getValue(), ST->getBasePtr(), vectorStep(ST->getOffset()),
+          Opc, DL, MVT::i32, MVT::Other,
+          {V, ST->getBasePtr(), vectorStep(ST->getOffset()),
            ST->getChain()});
       CurDAG->setNodeMemRefs(MN, {ST->getMemOperand()});
       ReplaceNode(N, MN);
@@ -236,18 +266,61 @@ void C33DAGToDAGISel::Select(SDNode *N) {
     ReplaceNode(N, MN);
     return;
   }
+  case ISD::ConstantFP:
+    if (!Subtarget->hasMMU() || N->getValueType(0) != MVT::f64)
+      break;
+    [[fallthrough]];
   case C33ISD::BUILD_F64: {
+    // C calls and bitcasts supply two ordinary words. The low word
+    // starts the scalar value and vins.w supplies the upper word.
+    auto word = [&](unsigned I) {
+      if (N->getOpcode() != ISD::ConstantFP)
+        return N->getOperand(I);
+      APInt Bits = cast<ConstantFPSDNode>(N)->getValueAPF().bitcastToAPInt();
+      SDValue Imm = CurDAG->getTargetConstant(Bits.extractBits(32, I * 32), DL,
+                                             MVT::i32);
+      return SDValue(CurDAG->getMachineNode(C33::LI, DL, MVT::i32, Imm), 0);
+    };
+    SDValue Lo = word(0), Hi = word(1), D;
+    if (Lo.getOpcode() == C33ISD::SPLIT_F64 && Lo.getResNo() == 0) {
+      // Sign operations preserve the low word. Reuse the existing double.
+      D = Lo.getOperand(0);
+      if (Hi == Lo.getValue(1)) {
+        ReplaceUses(SDValue(N, 0), D);
+        CurDAG->RemoveDeadNode(N);
+        return;
+      }
+    } else {
+      SDValue S(CurDAG->getMachineNode(C33::FMOVsr, DL, MVT::f32, Lo), 0);
+      SDValue Undef(CurDAG->getMachineNode(TargetOpcode::IMPLICIT_DEF, DL,
+                                          MVT::f64), 0);
+      D = CurDAG->getTargetInsertSubreg(C33::sub_s, DL, MVT::f64, Undef, S);
+    }
+    ReplaceNode(N, CurDAG->getMachineNode(C33::DINSHI, DL, MVT::f64, D, Hi));
+    return;
+  }
+  case C33ISD::SPLIT_F64: {
+    SDValue V = N->getOperand(0);
+    SDValue S = CurDAG->getTargetExtractSubreg(C33::sub_s, DL, MVT::f32, V);
+    SDValue Lo(CurDAG->getMachineNode(C33::FMOVrs, DL, MVT::i32, S), 0);
+    SDValue Hi(CurDAG->getMachineNode(C33::DGETHI, DL, MVT::i32, V), 0);
+    ReplaceUses(SDValue(N, 0), Lo);
+    ReplaceUses(SDValue(N, 1), Hi);
+    CurDAG->RemoveDeadNode(N);
+    return;
+  }
+  case C33ISD::BUILD_GPR_PAIR: {
     SDValue Ops[] = {
-        CurDAG->getTargetConstant(C33::DPRRegClassID, DL, MVT::i32),
+        CurDAG->getTargetConstant(C33::GPRPairRegClassID, DL, MVT::i32),
         N->getOperand(0),
         CurDAG->getTargetConstant(C33::sub_lo, DL, MVT::i32),
         N->getOperand(1),
         CurDAG->getTargetConstant(C33::sub_hi, DL, MVT::i32)};
     ReplaceNode(N, CurDAG->getMachineNode(TargetOpcode::REG_SEQUENCE, DL,
-                                          MVT::f64, Ops));
+                                          MVT::Untyped, Ops));
     return;
   }
-  case C33ISD::SPLIT_F64: {
+  case C33ISD::SPLIT_GPR_PAIR: {
     SDValue V = N->getOperand(0);
     SDValue Lo = CurDAG->getTargetExtractSubreg(C33::sub_lo, DL, MVT::i32, V);
     SDValue Hi = CurDAG->getTargetExtractSubreg(C33::sub_hi, DL, MVT::i32, V);

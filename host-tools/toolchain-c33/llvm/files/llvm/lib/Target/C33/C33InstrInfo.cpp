@@ -37,7 +37,19 @@ void C33InstrInfo::copyPhysReg(MachineBasicBlock &MBB,
         .addReg(SrcReg, getKillRegState(KillSrc));
     return;
   }
-  if (C33::DPRRegClass.contains(DestReg, SrcReg)) {
+  bool DstSingle = C33::FPRRegClass.contains(DestReg);
+  bool SrcSingle = C33::FPRRegClass.contains(SrcReg);
+  unsigned Move = DstSingle && SrcSingle ? C33::FMOVss
+                  : DstSingle && SrcGPR   ? C33::FMOVsr
+                  : DstGPR && SrcSingle   ? C33::FMOVrs
+                  : C33::DPRRegClass.contains(DestReg, SrcReg) ? C33::FMOVdd
+                                                               : 0;
+  if (Move) {
+    BuildMI(MBB, I, DL, get(Move), DestReg)
+        .addReg(SrcReg, getKillRegState(KillSrc));
+    return;
+  }
+  if (C33::GPRPairRegClass.contains(DestReg, SrcReg)) {
     // Two pairs are the same or apart, so either word can go first.
     for (unsigned Sub : {C33::sub_lo, C33::sub_hi})
       BuildMI(MBB, I, DL, get(C33::MOVrr), RI.getSubReg(DestReg, Sub))
@@ -77,9 +89,11 @@ void C33InstrInfo::storeRegToStackSlot(MachineBasicBlock &MBB,
       MachineMemOperand::MOStore, MFI.getObjectSize(FrameIndex),
       MFI.getObjectAlign(FrameIndex));
   BuildMI(MBB, MI, DL,
-          get(C33::VRRegClass.hasSubClassEq(RC)    ? C33::VSTQ
-              : C33::DPRRegClass.hasSubClassEq(RC) ? C33::STD
-                                                   : C33::STW))
+          get(C33::VRRegClass.hasSubClassEq(RC)        ? C33::VSTQ
+              : C33::FPRRegClass.hasSubClassEq(RC)     ? C33::FSTS
+              : C33::DPRRegClass.hasSubClassEq(RC)     ? C33::FSTD
+              : C33::GPRPairRegClass.hasSubClassEq(RC) ? C33::STPAIR
+                                                       : C33::STW))
       .addReg(SrcReg, getKillRegState(IsKill))
       .addFrameIndex(FrameIndex)
       .addImm(0)
@@ -101,9 +115,11 @@ void C33InstrInfo::loadRegFromStackSlot(MachineBasicBlock &MBB,
       MachineMemOperand::MOLoad, MFI.getObjectSize(FrameIndex),
       MFI.getObjectAlign(FrameIndex));
   BuildMI(MBB, MI, DL,
-          get(C33::VRRegClass.hasSubClassEq(RC)    ? C33::VLDQ
-              : C33::DPRRegClass.hasSubClassEq(RC) ? C33::LDD
-                                                   : C33::LDW),
+          get(C33::VRRegClass.hasSubClassEq(RC)        ? C33::VLDQ
+              : C33::FPRRegClass.hasSubClassEq(RC)     ? C33::FLDS
+              : C33::DPRRegClass.hasSubClassEq(RC)     ? C33::FLDD
+              : C33::GPRPairRegClass.hasSubClassEq(RC) ? C33::LDPAIR
+                                                       : C33::LDW),
           DestReg)
       .addFrameIndex(FrameIndex)
       .addImm(0)
@@ -146,8 +162,8 @@ unsigned C33InstrInfo::getInstSizeInBytes(const MachineInstr &MI) const {
     return 2;
   case C33::UDIVREM:
     return MI.getOperand(1).isDead() ? 2 : 4;
-  case C33::LDD:
-  case C33::STD:
+  case C33::LDPAIR:
+  case C33::STPAIR:
     return memSize(MI, 1, 4) + memSize(MI, 1, 4, 4);
   case C33::LLSC_CMP_SWAP32:
     return 10;

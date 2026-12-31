@@ -48,7 +48,10 @@ C33TargetLowering::C33TargetLowering(const TargetMachine &TM,
     : TargetLowering(TM, STI), Subtarget(STI) {
   addRegisterClass(MVT::i32, &C33::GPRRegClass);
   if (STI.hasMMU()) {
-    addRegisterClass(MVT::f32, &C33::GPRF32RegClass);
+    // Account for the GPR pressure of LL/SC pairs without legalizing
+    // general i64 arithmetic or routing it through an FP class.
+    addRegisterClass(MVT::Untyped, &C33::GPRPairRegClass);
+    addRegisterClass(MVT::f32, &C33::FPRRegClass);
     addRegisterClass(MVT::f64, &C33::DPRRegClass);
   }
   if (STI.hasMMU())
@@ -91,6 +94,8 @@ C33TargetLowering::C33TargetLowering(const TargetMachine &TM,
     setOperationAction(ISD::UDIVREM, MVT::i32, Legal);
 
     for (MVT VT : {MVT::f32, MVT::f64}) {
+      setIndexedLoadAction(ISD::POST_INC, VT, Legal);
+      setIndexedStoreAction(ISD::POST_INC, VT, Legal);
       for (unsigned Op : {ISD::ConstantFP, ISD::BITCAST, ISD::FNEG, ISD::FABS,
                           ISD::FCOPYSIGN, ISD::BR_CC, ISD::SELECT_CC})
         setOperationAction(Op, VT, Custom);
@@ -888,6 +893,13 @@ SDValue C33TargetLowering::lowerGlobalTLSAddress(SDValue Op,
 // Floating point on the extended core
 //===----------------------------------------------------------------------===//
 
+unsigned C33TargetLowering::getNumRegisters(LLVMContext &Ctx, EVT VT,
+                                            std::optional<MVT> RegVT) const {
+  if (RegVT == MVT::Untyped && (VT == MVT::i64 || VT == MVT::f64))
+    return 1;
+  return TargetLowering::getNumRegisters(Ctx, VT, RegVT);
+}
+
 MVT C33TargetLowering::getRegisterTypeForCallingConv(LLVMContext &Ctx,
                                                      CallingConv::ID CC,
                                                      EVT VT) const {
@@ -928,11 +940,29 @@ unsigned C33TargetLowering::getVectorTypeBreakdownForCallingConv(
   return N;
 }
 
+// Keep the integer pair opaque to type legalization: one LL/SC or
+// inline-asm operand, with two ordinary i32 values on either side.
+static SDValue buildGPRPair(SelectionDAG &DAG, const SDLoc &DL, SDValue V) {
+  auto [Lo, Hi] = DAG.SplitScalar(V, DL, MVT::i32, MVT::i32);
+  return DAG.getNode(C33ISD::BUILD_GPR_PAIR, DL, MVT::Untyped, Lo, Hi);
+}
+
+static SDValue splitGPRPair(SelectionDAG &DAG, const SDLoc &DL, SDValue V) {
+  SDValue Words = DAG.getNode(C33ISD::SPLIT_GPR_PAIR, DL,
+                              DAG.getVTList(MVT::i32, MVT::i32), V);
+  return DAG.getNode(ISD::BUILD_PAIR, DL, MVT::i64, Words, Words.getValue(1));
+}
+
 // A binary64 argument or result is two words. The generic split goes through
 // i64, which is illegal in the library calls made after type legalization.
 bool C33TargetLowering::splitValueIntoRegisterParts(
     SelectionDAG &DAG, const SDLoc &DL, SDValue Val, SDValue *Parts,
     unsigned NumParts, MVT PartVT, std::optional<CallingConv::ID> CC) const {
+  if (NumParts == 1 && PartVT == MVT::Untyped &&
+      (Val.getValueType() == MVT::i64 || Val.getValueType() == MVT::f64)) {
+    Parts[0] = buildGPRPair(DAG, DL, DAG.getBitcast(MVT::i64, Val));
+    return true;
+  }
   if (!Subtarget.hasMMU() || Val.getValueType() != MVT::f64 ||
       PartVT != MVT::i32 || NumParts != 2)
     return false;
@@ -947,6 +977,9 @@ SDValue C33TargetLowering::joinRegisterPartsIntoValue(
     SelectionDAG &DAG, const SDLoc &DL, const SDValue *Parts,
     unsigned NumParts, MVT PartVT, EVT ValueVT,
     std::optional<CallingConv::ID> CC) const {
+  if (NumParts == 1 && PartVT == MVT::Untyped &&
+      (ValueVT == MVT::i64 || ValueVT == MVT::f64))
+    return DAG.getBitcast(ValueVT, splitGPRPair(DAG, DL, Parts[0]));
   if (!Subtarget.hasMMU() || ValueVT != MVT::f64 || PartVT != MVT::i32 ||
       NumParts != 2)
     return SDValue();
@@ -954,7 +987,7 @@ SDValue C33TargetLowering::joinRegisterPartsIntoValue(
 }
 
 // The extended core loads and stores a halfword or word at any address in
-// RAM (kv260/MMU.md 8.2). An f64 is two words.
+// RAM (kv260/MMU.md 8.2). Narrow SIMD loads and stores also allow it.
 bool C33TargetLowering::allowsMisalignedMemoryAccesses(
     EVT VT, unsigned, Align, MachineMemOperand::Flags, unsigned *Fast) const {
   bool Vector = Subtarget.hasMMU() && VT.isVector() &&
@@ -980,8 +1013,7 @@ bool C33TargetLowering::isCheapToSpeculateCtlz(Type *Ty) const {
   return Subtarget.hasMMU() && Ty->getScalarSizeInBits() <= 32;
 }
 
-// i64 is a pair of values and f64 one register pair: BUILD_F64 and SPLIT_F64
-// go between them.
+// i64 is two GPR values and f64 one D register.
 SDValue C33TargetLowering::lowerBITCAST(SDValue Op, SelectionDAG &DAG) const {
   SDLoc DL(Op);
   SDValue Src = Op.getOperand(0);
@@ -1022,7 +1054,7 @@ void C33TargetLowering::ReplaceNodeResults(SDNode *N,
 }
 
 // An eight-byte atomic load, exchange or compare-and-swap. The extended core's
-// ll.d and sc.d transfer a register pair, an f64 here; the PE core's
+// ll.d and sc.d transfer an integer pair. The PE core's
 // sequences work on two words.
 void C33TargetLowering::replaceAtomic64(SDNode *N,
                                         SmallVectorImpl<SDValue> &Results,
@@ -1045,17 +1077,17 @@ void C33TargetLowering::replaceAtomic64(SDNode *N,
   if (N->getOpcode() != ISD::ATOMIC_LOAD) {
     SDValue New = N->getOperand(Cas ? 3 : 2);
     if (MMU)
-      Ops.push_back(DAG.getNode(ISD::BITCAST, DL, MVT::f64, New));
+      Ops.push_back(buildGPRPair(DAG, DL, New));
     else
       AddWords(New);
   }
   Ops.push_back(A->getChain());
-  SDVTList VTs = MMU ? DAG.getVTList(MVT::f64, MVT::Other)
+  SDVTList VTs = MMU ? DAG.getVTList(MVT::Untyped, MVT::Other)
                      : DAG.getVTList(MVT::i32, MVT::i32, MVT::Other);
   MachineSDNode *MN = DAG.getMachineNode(Opcode, DL, VTs, Ops);
   DAG.setNodeMemRefs(MN, {A->getMemOperand()});
   if (MMU)
-    Results.push_back(DAG.getNode(ISD::BITCAST, DL, MVT::i64, SDValue(MN, 0)));
+    Results.push_back(splitGPRPair(DAG, DL, SDValue(MN, 0)));
   else
     Results.push_back(DAG.getNode(ISD::BUILD_PAIR, DL, MVT::i64,
                                   SDValue(MN, 0), SDValue(MN, 1)));
@@ -1321,14 +1353,15 @@ bool C33TargetLowering::getPostIndexedAddressParts(
   } else {
     return false;
   }
-  bool Vector = Subtarget.hasMMU() && VT.is128BitVector();
+  bool Vector = Subtarget.hasMMU() &&
+                (VT.is128BitVector() || VT == MVT::f32 || VT == MVT::f64);
   if (!Vector && VT != MVT::i8 && VT != MVT::i16 && VT != MVT::i32)
     return false;
   if (Op->getOpcode() != ISD::ADD || Op->getOperand(0) != Ptr)
     return false;
   auto *C = dyn_cast<ConstantSDNode>(Op->getOperand(1));
   if (!C || (Vector ? !isInt<12>(C->getSExtValue())
-                    : C->getSExtValue() != VT.getStoreSize()))
+                    : C->getZExtValue() != VT.getStoreSize()))
     return false;
   if (isa<FrameIndexSDNode>(Ptr))
     return false;
@@ -1373,7 +1406,7 @@ bool C33TargetLowering::isLegalAddImmediate(int64_t Imm) const {
 
 TargetLowering::ConstraintType
 C33TargetLowering::getConstraintType(StringRef Constraint) const {
-  if (Constraint.size() == 1 && Constraint[0] == 'r')
+  if (Constraint == "r" || (Subtarget.hasMMU() && Constraint == "f"))
     return C_RegisterClass;
   return TargetLowering::getConstraintType(Constraint);
 }
@@ -1382,12 +1415,16 @@ std::pair<unsigned, const TargetRegisterClass *>
 C33TargetLowering::getRegForInlineAsmConstraint(const TargetRegisterInfo *TRI,
                                                 StringRef Constraint,
                                                 MVT VT) const {
-  if (Constraint.size() == 1 && Constraint[0] == 'r') {
-    if (Subtarget.hasMMU() && VT == MVT::f32)
-      return {0U, &C33::GPRF32RegClass};
-    // A 64-bit operand is a register pair, printed as the even register.
-    if (Subtarget.hasMMU() && (VT == MVT::f64 || VT == MVT::i64))
+  if (Subtarget.hasMMU() && Constraint == "f") {
+    if (VT == MVT::f32)
+      return {0U, &C33::FPRRegClass};
+    if (VT == MVT::f64)
       return {0U, &C33::DPRRegClass};
+    return {0U, nullptr};
+  }
+  if (Constraint == "r") {
+    if (Subtarget.hasMMU() && (VT == MVT::f64 || VT == MVT::i64))
+      return {0U, &C33::GPRPairRegClass};
     return {0U, &C33::GPRRegClass};
   }
   return TargetLowering::getRegForInlineAsmConstraint(TRI, Constraint, VT);

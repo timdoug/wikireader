@@ -49,10 +49,10 @@ BitVector C33RegisterInfo::getReservedRegs(const MachineFunction &MF) const {
                       C33::PC, C33::PTBR, C33::FAR, C33::FSR, C33::MMUCR,
                       C33::TP, C33::CPUID})
     Reserved.set(R);
-  Reserved.set(C33::D14);
+  Reserved.set(C33::P14);
   if (MF.getSubtarget().getFrameLowering()->hasFP(MF)) {
     Reserved.set(C33::R3);
-    Reserved.set(C33::D2);
+    Reserved.set(C33::P2);
   }
   return Reserved;
 }
@@ -72,12 +72,15 @@ static bool frameOffsetFits(unsigned Opcode, Register Base, int64_t Offset) {
   switch (Opcode) {
   case C33::VLDQ:
   case C33::VSTQ:
-    return Base == C33::SP ? isInt<13>(Offset) : isInt<12>(Offset);
+  case C33::FLDS:
+  case C33::FSTS:
+  case C33::FLDD:
+  case C33::FSTD:
   case C33::VLDD:
   case C33::VSTD:
   case C33::VLDW:
   case C33::VSTW:
-    return Base != C33::SP && isInt<12>(Offset);
+    return Base == C33::SP ? isInt<13>(Offset) : isInt<12>(Offset);
   default:
     return true;
   }

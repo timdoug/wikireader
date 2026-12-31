@@ -83,6 +83,7 @@ private:
   void expandImm6(unsigned Opcode, MCRegister Rd, int64_t Imm, bool Signed);
   void expandMem(const MachineInstr *MI, unsigned RBOpc, unsigned SPOpc,
                  unsigned AccessSize);
+  MCOperand vectorReg(const MachineOperand &MO) const;
   void expandVectorMem(const MachineInstr *MI, unsigned RBOpc, unsigned SPOpc);
   void expandFrameAddr(const MachineInstr *MI);
 
@@ -238,7 +239,7 @@ void C33AsmPrinter::expandMem(const MachineInstr *MI, unsigned RBOpc,
   expandWordMem(MI, MI->getOperand(0).getReg(), 0, RBOpc, SPOpc, AccessSize);
 }
 
-// A binary64 load or store: two words. A load whose base is in the pair
+// Spill or reload a pair of integer registers. A load with its base in the pair
 // loads that half last.
 void C33AsmPrinter::expandPairMem(const MachineInstr *MI, bool IsStore) {
   const MCRegisterInfo &MRI = *OutContext.getRegisterInfo();
@@ -306,14 +307,24 @@ void C33AsmPrinter::expandWordMem(const MachineInstr *MI, MCRegister Data,
   emit(RBOpc, {MCOperand::createReg(Data), MCOperand::createReg(Base)});
 }
 
+// Lane transfers and memory operations name the enclosing SIMD register.
+MCOperand C33AsmPrinter::vectorReg(const MachineOperand &MO) const {
+  MCRegister Reg = MO.getReg();
+  if (!C33::VRRegClass.contains(Reg)) {
+    unsigned Sub = C33::FPRRegClass.contains(Reg) ? C33::sub_s : C33::sub_d;
+    Reg = OutContext.getRegisterInfo()->getMatchingSuperReg(Reg, Sub,
+                                                           &C33::VRRegClass);
+  }
+  return MCOperand::createReg(Reg);
+}
+
 // A vector load or store. The displacement is in range: SelectAddrV and
 // eliminateFrameIndex see to that.
 void C33AsmPrinter::expandVectorMem(const MachineInstr *MI, unsigned RBOpc,
                                     unsigned SPOpc) {
   MCRegister Base = MI->getOperand(1).getReg();
-  assert((Base != C33::SP || SPOpc) && "no %sp form");
   emit(Base == C33::SP ? SPOpc : RBOpc,
-       {MCOperand::createReg(MI->getOperand(0).getReg()),
+       {vectorReg(MI->getOperand(0)),
         MCOperand::createReg(Base),
         MCOperand::createImm(MI->getOperand(2).getImm())});
 }
@@ -628,27 +639,40 @@ void C33AsmPrinter::emitInstruction(const MachineInstr *MI) {
                        MCOperand::createReg(C33::ALR)});
     return;
   }
+  case C33::DINSHI: {
+    MCOperand V = vectorReg(MI->getOperand(0));
+    emit(C33::VINSW, {V, V, MCOperand::createImm(1), lowerOperand(MI->getOperand(2))});
+    return;
+  }
+  case C33::DGETHI:
+    emit(C33::VGETW, {lowerOperand(MI->getOperand(0)), vectorReg(MI->getOperand(1)),
+                      MCOperand::createImm(1)});
+    return;
   case C33::VLDQ:
     return expandVectorMem(MI, C33::VQLD_RB, C33::VQLD_SP);
+  case C33::FLDD:
   case C33::VLDD:
-    return expandVectorMem(MI, C33::VDLD_RB, 0);
+    return expandVectorMem(MI, C33::VDLD_RB, C33::VDLD_SP);
+  case C33::FLDS:
   case C33::VLDW:
-    return expandVectorMem(MI, C33::VWLD_RB, 0);
+    return expandVectorMem(MI, C33::VWLD_RB, C33::VWLD_SP);
   case C33::VSTQ:
     return expandVectorMem(MI, C33::VQST_RB, C33::VQST_SP);
+  case C33::FSTD:
   case C33::VSTD:
-    return expandVectorMem(MI, C33::VDST_RB, 0);
+    return expandVectorMem(MI, C33::VDST_RB, C33::VDST_SP);
+  case C33::FSTS:
   case C33::VSTW:
-    return expandVectorMem(MI, C33::VWST_RB, 0);
+    return expandVectorMem(MI, C33::VWST_RB, C33::VWST_SP);
   case C33::VZERO:
   case C33::VONES: {
     MCOperand V = MCOperand::createReg(MI->getOperand(0).getReg());
     emit(MI->getOpcode() == C33::VZERO ? C33::VXOR : C33::VCEQB, {V, V, V});
     return;
   }
-  case C33::LDD:
+  case C33::LDPAIR:
     return expandPairMem(MI, /*IsStore=*/false);
-  case C33::STD:
+  case C33::STPAIR:
     return expandPairMem(MI, /*IsStore=*/true);
   case C33::LLSC_CMP_SWAP32:
   case C33::LLSC_CMP_SWAP64:

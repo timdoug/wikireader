@@ -89,27 +89,29 @@ static DecodeStatus DecodeSPRWRegisterClass(MCInst &Inst, unsigned RegNo,
   return DecodeSPRRegisterClass(Inst, RegNo, Address, Decoder);
 }
 
-static constexpr auto DecodeGPRF32RegisterClass = DecodeGPRRegisterClass;
-
-static DecodeStatus DecodeDPRRegisterClass(MCInst &Inst, unsigned RegNo,
+static DecodeStatus DecodeGPRPairRegisterClass(MCInst &Inst, unsigned RegNo,
                                            uint64_t Address,
                                            const MCDisassembler *Decoder) {
-  static const MCPhysReg Table[] = {C33::D0, C33::D2,  C33::D4,  C33::D6,
-                                    C33::D8, C33::D10, C33::D12, C33::D14};
+  static const MCPhysReg Table[] = {C33::P0, C33::P2,  C33::P4,  C33::P6,
+                                    C33::P8, C33::P10, C33::P12, C33::P14};
   if (RegNo > 15 || RegNo % 2)
     return MCDisassembler::Fail;
   Inst.addOperand(MCOperand::createReg(Table[RegNo / 2]));
   return MCDisassembler::Success;
 }
 
-static DecodeStatus DecodeVRRegisterClass(MCInst &Inst, unsigned RegNo,
-                                          uint64_t Address,
-                                          const MCDisassembler *Decoder) {
+template <unsigned First>
+static DecodeStatus decodeSIMDReg(MCInst &Inst, unsigned RegNo, uint64_t,
+                                   const MCDisassembler *) {
   if (RegNo > 15)
     return MCDisassembler::Fail;
-  Inst.addOperand(MCOperand::createReg(C33::V0 + RegNo));
+  Inst.addOperand(MCOperand::createReg(First + RegNo));
   return MCDisassembler::Success;
 }
+
+static constexpr auto DecodeFPRRegisterClass = decodeSIMDReg<C33::S0>;
+static constexpr auto DecodeDPRRegisterClass = decodeSIMDReg<C33::D0>;
+static constexpr auto DecodeVRRegisterClass = decodeSIMDReg<C33::V0>;
 
 // The %sp of [%sp+imm6] and add/sub %sp,imm10: implied by the opcode.
 static DecodeStatus DecodeSPRegClassRegisterClass(MCInst &Inst,

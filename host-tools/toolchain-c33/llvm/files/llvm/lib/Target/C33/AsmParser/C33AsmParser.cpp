@@ -212,13 +212,13 @@ public:
 #define GET_MATCHER_IMPLEMENTATION
 #include "C33GenAsmMatcher.inc"
 
-// A binary64 operand is written as the even register.
+// ll.d and sc.d name a GPR pair by its low register.
 unsigned C33AsmParser::validateTargetOperandClass(MCParsedAsmOperand &AsmOp,
                                                   unsigned Kind) {
-  static const MCPhysReg Pairs[] = {C33::D0, C33::D2,  C33::D4,  C33::D6,
-                                    C33::D8, C33::D10, C33::D12, C33::D14};
+  static const MCPhysReg Pairs[] = {C33::P0, C33::P2,  C33::P4,  C33::P6,
+                                    C33::P8, C33::P10, C33::P12, C33::P14};
   C33Operand &Op = static_cast<C33Operand &>(AsmOp);
-  if (Kind != MCK_DPR || !Op.isReg() ||
+  if (Kind != MCK_GPRPair || !Op.isReg() ||
       !getC33MCRegisterClass(C33::GPRRegClassID).contains(Op.getReg()))
     return Match_InvalidOperand;
   unsigned N = getContext().getRegisterInfo()->getEncodingValue(Op.getReg());
@@ -245,7 +245,7 @@ ParseStatus C33AsmParser::tryParseRegister(MCRegister &Reg, SMLoc &StartLoc,
   if (Next.isNot(AsmToken::Identifier))
     return ParseStatus::NoMatch;
   MCRegister R = MatchRegisterName(Next.getIdentifier().lower());
-  if (!R)
+  if (!R || getC33MCRegisterClass(C33::GPRPairRegClassID).contains(R))
     return ParseStatus::NoMatch;
   Parser.Lex(); // %
   EndLoc = Lexer.getTok().getEndLoc();
