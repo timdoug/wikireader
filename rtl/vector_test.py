@@ -232,7 +232,22 @@ print("""
 	fmov.s	%s1,%r8
 	vst.q	[%r4+96],%v1
 	vst.q	[%r4+112],%v5
-	vst.q	[%r4+128],%v11""")
+	vst.q	[%r4+128],%v11
+
+	/* The crossbar reads integer operands only in the low word.
+	   Exercise its most distant outputs and the scalar clear masks. */
+	xld.w	%r12,0x76543210
+	vdup.w	%v0,%r12
+	vdup.h	%v1,%r12
+	vdup.b	%v2,%r12
+	vins.w	%v2,3,%r12
+	fmov.d	%d3,%d0
+	fmov.s	%s4,%s1
+	vst.q	[%r4+144],%v0
+	vst.q	[%r4+160],%v1
+	vst.q	[%r4+176],%v2
+	vst.q	[%r4+192],%v3
+	vst.q	[%r4+208],%v4""")
 for i in range(count):
     rng.choices((operation, scalar_fp, memory, fault, undefined, integer, dump),
                 (45, 17, 25, 2, 1, 15, 1))[0]()

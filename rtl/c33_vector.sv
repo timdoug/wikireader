@@ -98,7 +98,7 @@ module c33_vector (
     reg [3:0] ra, rb, rc, rd;
     reg use_a, use_b, use_c, writes;
     reg x_mul, x_float, x_short, x_vtbl, x_vsel, x_gpr_a, x_gpr_b, x_mask;
-    reg x_fmov, x_single, x_fp_gpr, x_fp_single_convert;
+    reg x_single, x_fp_gpr, x_fp_single_convert;
     reg [3:0] x_fp_op;
     reg [1:0] x_group, x_bytes;
     reg [9:0] x_prefix;
@@ -120,6 +120,7 @@ module c33_vector (
         logic sum, clamp_up, clamp_down, gt, eq, minmax, larger;
         logic [2:0] logical;                // output bits for a:b = 11, 10, 01
         logic pack, fminmax, flt, fgt, feq;
+        logic [1:0] move_word;             // low words to copy for fmov.s/d
         logic perm;
         logic shift, left, arithmetic, wide;
         logic [4:0] count;
@@ -163,7 +164,8 @@ module c33_vector (
             c_next.fgt = op == 69 || op == 73 || op == 74;
             c_next.feq = op == 72 || op == 74;
         end
-        c_next.perm = is_perm || d_fmov;
+        c_next.move_word = {d_fmov && group == 14, d_fmov};
+        c_next.perm = is_perm;
         c_next.shift = shifts;
         c_next.left = d_prefix[8:6] == 0;
         c_next.arithmetic = d_prefix[7];
@@ -186,7 +188,6 @@ module c33_vector (
             x_mul <= !d_fp && is_mul;
             x_float <= !d_fp && is_float;
             x_short <= !d_fp && !memory && !to_scalar && !is_mul && !is_float;
-            x_fmov <= d_fmov;
             x_single <= d_insn[12] || group[3:1] == 3;
             x_fp_single_convert <= d_insn[15:9] == 7'b1110_011;
             x_fp_op <= group;
@@ -199,7 +200,7 @@ module c33_vector (
             // Expand the byte selectors alongside the register reads.
             // Decode's late enable only has to hold the encoding.
             x_group <= group[1:0];
-            x_prefix <= d_fmov ? 10'b0 : d_prefix[9:0];
+            x_prefix <= {d_prefix[9:2], d_fmov ? 2'b0 : d_prefix[1:0]};
             x_bytes <= group[1:0] == 3 ? fa[1:0] : group[1:0];
             c_x <= c_next;
         end
@@ -243,19 +244,19 @@ module c33_vector (
     wire [3:0] l_idx = lw_valid ? lw_idx : float_idx;
     wire [127:0] l_data = lw_valid ? loaded : float_data;
 
+    // Choose the long bank's address and data from registered state.
+    // Scalar commit is just a write enable. Its successor reads RAM in
+    // the next cycle, so the scalar result doesn't need forwarding.
+    wire [3:0] long_idx = lw_valid ? lw_idx : float_run ? float_idx : rd;
+    wire [127:0] long_data = lw_valid ? loaded : float_run ? float_data : {64'b0, fp_result};
     always @(posedge clk) begin
         if (w_valid) begin
             bank_s[w_idx] <= w_data;
             newest[w_idx] <= 0;
         end
-        // The next instruction reads the RAM after scalar writeback.
-        // Keep this mux out of the forwarding paths.
-        if (fp_commit) begin
-            bank_l[rd] <= {64'b0, fp_result};
-            newest[rd] <= 1;
-        end else if (l_valid) begin
-            bank_l[l_idx] <= l_data;
-            newest[l_idx] <= 1;
+        if (l_valid || fp_commit) begin
+            bank_l[long_idx] <= long_data;
+            newest[long_idx] <= 1;
         end
     end
 
@@ -333,11 +334,14 @@ module c33_vector (
         if (!reset && e1_ends && e2_valid)
             $fatal(1, "two vector results in one clock");
     always @(posedge clk)
-        if (!reset && fp_commit && (l_valid || (w_valid && w_idx == rd)))
+        if (!reset && fp_commit && (lw_valid || float_busy || (w_valid && w_idx == rd)))
             $fatal(1, "conflicting scalar FP writeback");
     always @(posedge clk)
         if (!reset && dispatch && x_float && float_busy)
             $fatal(1, "overlapping vector floating-point operations");
+    always @(posedge clk)
+        if (!reset && e1_valid && e1_float && !float_busy)
+            $fatal(1, "vector FP start without ownership of lane zero");
 `endif
 
     // ------------------------------------------------------------------
@@ -348,12 +352,12 @@ module c33_vector (
     wire [15:0] mask = x_bytes == 0 ? 16'hffff : x_bytes == 1 ? 16'h00ff : 16'h000f;
     wire [31:0] wide_mask = {16'b0, mask} << low;
     always @(posedge clk) begin
-        va <= x_gpr_a ? {4{source}} : port_a;
-        vb <= x_gpr_b ? {4{source}} : port_b;
+        // The crossbar duplicates or inserts bytes from the low word.
+        va <= {port_a[127:32], x_gpr_a ? source : port_a[31:0]};
+        vb <= {port_b[127:32], x_gpr_b ? source : port_b[31:0]};
         vc <= x_vsel ? port_c : 128'b0;
         for (integer i = 0; i < 16; i = i + 1)
-            route[i] <= x_fmov ? {i >= 8 || (i >= 4 && x_group != 2), 1'b0, i[3:0]} :
-                        x_vtbl ? {|port_c[8*i+5 +: 3], port_c[8*i +: 5]} :
+            route[i] <= x_vtbl ? {|port_c[8*i+5 +: 3], port_c[8*i +: 5]} :
                                 {1'b0, pick(i, x_group, x_prefix)};
         c_1 <= c_x;
         c_2 <= c_1;
@@ -399,6 +403,7 @@ module c33_vector (
         wire less = a[31] != b[31] ? a[31] : (a[31] == carry[3]);
         wire test = !nan && (zeros || &same ? c_1.feq : less ? c_1.flt : c_1.fgt);
         wire select_lane = c_1.minmax || c_1.fminmax;
+        wire move_word = j == 0 ? c_1.move_word[0] : j == 1 && c_1.move_word[1];
 
         for (genvar k = 0; k < 4; k = k + 1) begin : byte_lane
             wire no_borrow = c_1.size == 0 ? carry[k] : c_1.size == 1 ? carry[k | 1] : carry[3];
@@ -407,8 +412,9 @@ module c33_vector (
             // All the bit operations and min/max return zero for 00.
             // Three truth bits and a mask give a six-input LUT per bit.
             // Only vsel has a mask, which selects a where set.
-            wire common_bit = c_1.logical[2] || select_lane;
-            wire only_a = c_1.logical[1] || (select_lane && take_a);
+            // A scalar move selects A (110) or clears the word (000).
+            wire common_bit = c_1.logical[2] || select_lane || move_word;
+            wire only_a = c_1.logical[1] || (select_lane && take_a) || move_word;
             wire only_b = c_1.logical[0] || (select_lane && !take_a);
             wire [7:0] x = a[8*k +: 8], y = b[8*k +: 8], sel = m[8*k +: 8];
             wire [7:0] bits = (x & y & {8{common_bit}}) |
@@ -487,9 +493,10 @@ module c33_vector (
     wire [2:0] single_op = x_fp_single_convert ? {2'b10, x_fp_op[0]} : {1'b0, x_fp_op[1:0]};
     wire [31:0] single_a = x_fp_gpr ? source : single_op[2] ? port_a[31:0] : port_b[31:0];
     for (genvar j = 0; j < 4; j = j + 1) begin : binary32
-        wire use_scalar = j == 0 && single_start;
+        // Ownership selects the inputs before the core asserts start.
+        wire use_scalar = j == 0 && !float_busy;
         c33_float #(.DIVIDER(j == 0)) lane (
-            .clk(clk), .reset(reset), .start((e1_valid && e1_float) || use_scalar),
+            .clk(clk), .reset(reset), .start((e1_valid && e1_float) || (j == 0 && single_start)),
             .op(use_scalar ? single_op : c_1.float_op),
             .a(use_scalar ? single_a : va[32*j +: 32]),
             .b(use_scalar ? port_a[31:0] : vb[32*j +: 32]),

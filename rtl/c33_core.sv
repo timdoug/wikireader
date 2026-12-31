@@ -488,7 +488,7 @@ module c33_core #(
     wire d_xvalid = EXTENDED && first_op[OP_INVALID] && d_ext_count == 0;
     wire d_barrier = d_xvalid && barrier_encoding(first);
     wire d_tlbi = d_barrier && first[5:4] != 2'b11;
-    // F0-FA use the full register fields. A prefix selects the
+    // F0-FE use the full register fields. A prefix selects the
     // vector decoder below instead, including its reserved groups.
     wire d_pixel = d_xvalid && first[15:9] == 7'b1111_000;
     wire d_crc = d_xvalid && first[15:8] == 8'hf2;
