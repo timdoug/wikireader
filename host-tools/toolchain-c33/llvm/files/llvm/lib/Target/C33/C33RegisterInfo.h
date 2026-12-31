@@ -30,6 +30,12 @@ struct C33RegisterInfo : public C33GenRegisterInfo {
                            unsigned FIOperandNum,
                            RegScavenger *RS = nullptr) const override;
 
+  // The registers of a memory operand of inline assembly.
+  const TargetRegisterClass *
+  getPointerRegClass(unsigned Kind = 0) const override {
+    return &C33::GPRRegClass;
+  }
+
   const TargetRegisterClass *
   getLargestLegalSuperClass(const TargetRegisterClass *RC,
                             const MachineFunction &MF) const override;
