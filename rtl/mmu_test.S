@@ -22,7 +22,7 @@
 #define PTE_A		0x40
 #define PTE_D		0x80
 
-/* The extended instructions, assembled as halfwords. */
+/* Special-register, TLB and atomic encodings. */
 .macro wsr sreg, rs
 	.short	0xa000 | ((\rs) << 4) | (\sreg)
 .endm
@@ -1057,10 +1057,10 @@ crossing:
 	lld	4, 10
 	scd	4, 10
 	ld.w	%r6,16
-	.short	0xbfa6
+	copy.w	[%r10]+,%r6
 	ld.w	%r6,%r10
 	add	%r6,4
-	.short	0xbf65
+	fill.w	[%r6]+,%r5
 
 	/* ---- the last test ---- */
 	xld.w	%r4,FINAL_TEST
@@ -1259,64 +1259,64 @@ u_data:
 	/* fill.w in a word-only region and its wide physical alias.
 	   Load to source, consecutive updates, aliased base, delayed
 	   execution, alignment and store permission faults. */
-	xld.w	%r6,UVA(PG_DATA)+0xfd0
+	xld.w	%r2,UVA(PG_DATA)+0xfd0
 	xld.w	%r5,UVA(PG_DATA)
 	ld.w	%r8,[%r5]
-	.short	0xbf68
-	.short	0xbf68
+	fill.w	[%r2]+,%r8
+	fill.w	[%r2]+,%r8
 	jp.d	1f
-	.short	0xbf66
-1:	xld.w	%r7,0x81000000+UPA(PG_DATA)+0xfd0
+	fill.w	[%r2]+,%r2
+1:	xld.w	%r11,0x81000000+UPA(PG_DATA)+0xfd0
 	xld.w	%r9,0x89abcdef
-	.short	0xbf79
-	.short	0xbf79
+	fill.w	[%r11]+,%r9
+	fill.w	[%r11]+,%r9
 	jp.d	1f
-	.short	0xbf77
-1:	xld.w	%r6,UVA(PG_DATA)+4
-	.short	0xbf68
-	xld.w	%r6,UVA(PG_RO)
-	.short	0xbf68
-	xld.w	%r6,UVA(PG_HOLE)
-	.short	0xbf68
+	fill.w	[%r11]+,%r11
+1:	xld.w	%r2,UVA(PG_DATA)+4
+	fill.w	[%r2]+,%r8
+	xld.w	%r2,UVA(PG_RO)
+	fill.w	[%r2]+,%r8
+	xld.w	%r2,UVA(PG_HOLE)
+	fill.w	[%r2]+,%r8
 
 	/* copy.w at all four combinations of line and word interfaces.
 	   Alternate the physical aliases and check the postincrement in
 	   a delayed slot and in the following instruction. */
-	xld.w	%r10,UVA(PG_DATA)+0xfd0
+	xld.w	%r7,UVA(PG_DATA)+0xfd0
 	xld.w	%r6,-0x80
-	.short	0xbfa6
-	.short	0xbfa6
-	ld.w	%r8,[%r10]
-	xld.w	%r11,0x81000000+UPA(PG_DATA)+0xfd0
+	copy.w	[%r7]+,%r6
+	copy.w	[%r7]+,%r6
+	ld.w	%r8,[%r7]
+	xld.w	%r9,0x81000000+UPA(PG_DATA)+0xfd0
 	xld.w	%r6,-0x100
-	.short	0xbfb6
+	copy.w	[%r9]+,%r6
 	jp.d	1f
-	.short	0xbfb6
+	copy.w	[%r9]+,%r6
 1:	xld.w	%r6,0x81000000+UPA(PG_DATA)+0xd00
-	sub	%r6,%r10
-	.short	0xbfa6
+	sub	%r6,%r7
+	copy.w	[%r7]+,%r6
 	xld.w	%r6,UVA(PG_DATA)+0xd10
-	sub	%r6,%r11
-	.short	0xbfb6
+	sub	%r6,%r9
+	copy.w	[%r9]+,%r6
 
 	/* Misaligned operands, a source fault with an inaccessible
 	   destination, then a store denial after a completed line read. */
 	xld.w	%r10,UVA(PG_DATA)+1
 	xld.w	%r6,0
-	.short	0xbfa6
+	copy.w	[%r10]+,%r6
 	xld.w	%r10,UVA(PG_DATA)
 	ld.w	%r6,1
-	.short	0xbfa6
+	copy.w	[%r10]+,%r6
 	xld.w	%r10,UVA(PG_HOLE)
 	xld.w	%r6,UVA(PG_RO)-UVA(PG_HOLE)
-	.short	0xbfa6
+	copy.w	[%r10]+,%r6
 	xld.w	%r10,0x81000000+UPA(PG_DATA)
 	xld.w	%r6,UVA(PG_RO)
 	sub	%r6,%r10
-	.short	0xbfa6
+	copy.w	[%r10]+,%r6
 	xld.w	%r6,UVA(PG_HOLE)
 	sub	%r6,%r10
-	.short	0xbfa6
+	copy.w	[%r10]+,%r6
 
 	/* copyu.w with every displacement in a line. Fill the source
 	   with distinct words and test overlap in both directions. */
@@ -1328,58 +1328,67 @@ u_data:
 	.endr
 	xld.w	%r10,UVA(PG_DATA)+0xc00
 	xld.w	%r6,0x100
-1:	.short	0x03a6
+1:	copyu.w	[%r10]+,%r6
 	sub	%r10,15
 	sub	%r6,1
 	xcmp	%r6,0xf0
 	jrne	1b
 	xld.w	%r10,UVA(PG_DATA)+0xc09
 	ld.w	%r6,7
-	.short	0x03a6
+	copyu.w	[%r10]+,%r6
 	xld.w	%r6,-9
-	.short	0x03a6
+	copyu.w	[%r10]+,%r6
 	xld.w	%r10,0x81000000+UPA(PG_DATA)+0xc01
 	xld.w	%r6,0x10f
 	jp.d	1f
-	.short	0x03a6
+	copyu.w	[%r10]+,%r6
 1:	xld.w	%r6,UVA(PG_DATA)+0xd40
 	sub	%r6,%r10
-	.short	0x03a6
+	copyu.w	[%r10]+,%r6
 	xld.w	%r11,UVA(PG_DATA)+0xc04
 	xld.w	%r6,0x81000000+UPA(PG_DATA)+0xd50
 	sub	%r6,%r11
-	.short	0x03b6
+	copyu.w	[%r11]+,%r6
 	/* Two aliases of the same narrow memory. The displacement's
 	   sign points in the wrong direction for both overlaps. */
 	xld.w	%r10,UVA(PG_DATA)+0xc05
 	xld.w	%r6,0x80000000+UPA(PG_DATA)+0xc00
 	sub	%r6,%r10
-	.short	0x03a6
+	copyu.w	[%r10]+,%r6
 	xld.w	%r10,0x80000000+UPA(PG_DATA)+0xc09
 	xld.w	%r6,UVA(PG_DATA)+0xc10
 	sub	%r6,%r10
-	.short	0x03a6
+	copyu.w	[%r10]+,%r6
 	/* Consecutive wide copies at every byte offset. The second
 	   and third reads can reuse a tail. Then force an alias with
 	   that tail, so the following copy must see the new bytes. */
 	.irp	off,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15
 	xld.w	%r10,0x81000000+UPA(PG_DATA)+0xc00+\off
 	xld.w	%r6,0x100-\off
-	.short	0x03a6,0x03a6,0x03a6
+	copyu.w	[%r10]+,%r6
+	copyu.w	[%r10]+,%r6
+	copyu.w	[%r10]+,%r6
 	.endr
 	xld.w	%r11,0x81000000+UPA(PG_DATA)+0xc07
 	ld.w	%r6,9
-	.short	0x03b6,0x03b6,0x03b6
+	copyu.w	[%r11]+,%r6
+	copyu.w	[%r11]+,%r6
+	copyu.w	[%r11]+,%r6
 
 	/* Stop reusing lines before a source crosses a page, then
 	   allow it again. Also exercise a narrow second page. */
 	xld.w	%r10,0x81000000+UPA(PG_DATA)+0xfd5
 	xld.w	%r6,-0x205
-	.short	0x03a6,0x03a6,0x03a6,0x03a6,0x03a6
+	copyu.w	[%r10]+,%r6
+	copyu.w	[%r10]+,%r6
+	copyu.w	[%r10]+,%r6
+	copyu.w	[%r10]+,%r6
+	copyu.w	[%r10]+,%r6
 	xld.w	%r10,UVA(PG_MIXED)+0x1fe5
 	xld.w	%r6,0x81000000+UPA(PG_DATA)+0xd90
 	sub	%r6,%r10
-	.short	0x03a6,0x03a6
+	copyu.w	[%r10]+,%r6
+	copyu.w	[%r10]+,%r6
 
 	/* Subtract the reverse stride from the updated source. Check
 	   aliasing, both alignments, flags, byte fallback and faults. */
@@ -1388,7 +1397,7 @@ u_data:
 	xld.w	%r7,32
 	.balign	4
 	.rept	4
-	.short	0x03a6
+	copyu.w	[%r10]+,%r6
 	sub	%r10,%r7
 	.endr
 	ld.w	%r8,%psr
@@ -1396,22 +1405,22 @@ u_data:
 	ld.w	%r6,16
 	.balign	4
 	nop
-	.short	0xbfb6
+	copy.w	[%r11]+,%r6
 	sub	%r11,32
-	.short	0xbfb6
+	copy.w	[%r11]+,%r6
 	sub	%r11,%r11
 	ld.w	%r8,%psr
 	xld.w	%r10,UVA(PG_DATA)+0xc13
 	xld.w	%r6,0xad
 	.balign	4
-	.short	0x03a6
+	copyu.w	[%r10]+,%r6
 	sub	%r10,%r7
 	ld.w	%r8,%psr
 	xld.w	%r10,0x81000000+UPA(PG_DATA)+0xc03
 	xld.w	%r6,UVA(PG_RO)
 	sub	%r6,%r10
 	.balign	4
-	.short	0x03a6
+	copyu.w	[%r10]+,%r6
 	sub	%r10,%r7
 	ld.w	%r8,%psr
 
@@ -1423,29 +1432,30 @@ u_data:
 	xld.w	%r10,0x81000000+UPA(PG_DATA)+0xc30+\off
 	xld.w	%r6,0x100-\off
 	.balign	4
-	.short	0x03a6
+	copyu.w	[%r10]+,%r6
 	sub	%r10,%r7
-	.short	0x03a6
+	copyu.w	[%r10]+,%r6
 	sub	%r10,32
-	.short	0x03a6,0x03a6
+	copyu.w	[%r10]+,%r6
+	copyu.w	[%r10]+,%r6
 	sub	%r10,%r7
-	.short	0x03a6
+	copyu.w	[%r10]+,%r6
 	.endr
 	xld.w	%r11,0x81000000+UPA(PG_DATA)+0x1017
 	xld.w	%r6,-0x207
 	.balign	4
 	.rept	4
-	.short	0x03b6
+	copyu.w	[%r11]+,%r6
 	sub	%r11,%r7
 	.endr
 	xld.w	%r11,0x81000000+UPA(PG_DATA)+0xc37
 	ld.w	%r6,-7
 	.balign	4
-	.short	0x03b6
+	copyu.w	[%r11]+,%r6
 	sub	%r11,%r7
-	.short	0x03b6
+	copyu.w	[%r11]+,%r6
 	sub	%r11,48
-	.short	0x03b6
+	copyu.w	[%r11]+,%r6
 
 	/* Either source fragment can require the byte fallback. */
 	xld.w	%r4,UVA(PG_MIXED)+0xffc
@@ -1456,7 +1466,7 @@ u_data:
 	xld.w	%r10,UVA(PG_MIXED)+0xffd
 	xld.w	%r6,0x81000000+UPA(PG_DATA)+0xd60
 	sub	%r6,%r10
-	.short	0x03a6
+	copyu.w	[%r10]+,%r6
 	xld.w	%r4,UVA(PG_MIXED)+0x1ffc
 	ld.w	[%r4]+,%r5
 	add	%r5,1
@@ -1464,18 +1474,18 @@ u_data:
 	xld.w	%r10,UVA(PG_MIXED)+0x1ff3
 	xld.w	%r6,0x81000000+UPA(PG_DATA)+0xd70
 	sub	%r6,%r10
-	.short	0x03a6
+	copyu.w	[%r10]+,%r6
 	/* Two readable pages, followed by a denial on the last byte
 	   before the destination, and a misaligned destination. */
 	xld.w	%r10,UVA(PG_DATA)+0xffe
 	xld.w	%r6,-0x4e
-	.short	0x03a6
+	copyu.w	[%r10]+,%r6
 	xld.w	%r10,UVA(PG_STACK2)+0xff1
 	xld.w	%r6,UVA(PG_RO)
 	sub	%r6,%r10
-	.short	0x03a6
+	copyu.w	[%r10]+,%r6
 	ld.w	%r6,0
-	.short	0x03a6
+	copyu.w	[%r10]+,%r6
 
 	/* Read products immediately and from a branch slot. Halfword
 	   multiplies preserve AHR, including a preceding full product. */
@@ -1517,74 +1527,74 @@ u_data:
 	   a load-use hazard, aliasing, and a delayed slot. */
 	xld.w	%r5,UVA(PG_DATA)+0xda0
 	xld.w	%r6,0x594df98a
-	xld.w	%r8,0xadbe80e6
+	xld.w	%r2,0xadbe80e6
 	xld.w	%r4,0xaaa659ea
 	ld.w	%alr,%r4
-	.short	0x0386			/* mul8x4 %r6,%r8 */
-	.short	0x0388			/* mul8x4 %r8,%r8 */
-	ld.w	[%r5],%r8
-	ld.w	%r9,[%r5]
-	.short	0x0396			/* mul8x4 %r6,%r9 */
-	ld.w	%r13,%r6
-	.short	0x03dd			/* addsat.b %r13,%r13 */
-	.short	0x03d6			/* addsat.b %r6,%r13 */
-	ld.w	%r15,[%r5]
+	mul8x4	%r6,%r2
+	mul8x4	%r2,%r2
+	ld.w	[%r5],%r2
+	ld.w	%r12,[%r5]
+	mul8x4	%r6,%r12
+	ld.w	%r7,%r6
+	addsat.b	%r7,%r7
+	addsat.b	%r6,%r7
+	ld.w	%r0,[%r5]
 	jp.d	1f
-	.short	0x03f6			/* addsat.b %r6,%r15 */
+	addsat.b	%r6,%r0
 1:	ld.w	[%r5],%r6
 	ld.w	%r6,%alr
-	.short	0xc000,0x0386		/* prefixed forms are undefined */
-	.short	0xc000,0x03d6
+	.short	0xdfff,0xf086		/* reserved SIMD operations */
+	.short	0xdfff,0xf1d6
 
 	/* Chained CRC over "12345678", load forwarding, both sources,
 	   a delayed slot and aliased operands. */
 	xld.w	%r6,0xffffffff
-	xld.w	%r14,0x34333231
-	xld.w	%r15,0x38373635
-	.short	0x01e6			/* crc32.w %r6,%r14 */
-	.short	0x01f6			/* crc32.w %r6,%r15 */
+	xld.w	%r2,0x34333231
+	xld.w	%r9,0x38373635
+	crc32.w	%r6,%r2
+	crc32.w	%r6,%r9
 	ld.w	[%r5],%r6
-	ld.w	%r14,[%r5]
-	.short	0x01ef			/* crc32.w %r15,%r14 */
+	ld.w	%r2,[%r5]
+	crc32.w	%r9,%r2
 	jp.d	1f
-	.short	0x01fe			/* crc32.w %r14,%r15 */
-1:	.short	0x01ee			/* crc32.w %r14,%r14 */
-	.short	0xc000,0x01e6
+	crc32.w	%r2,%r9
+1:	crc32.w	%r2,%r2
+	.short	0xdfff,0xf2e6
 
 	/* Zero, reversal, both ends of the register file, a load
 	   dependency and a delayed slot. */
 	ld.w	%r0,0
-	.short	0x02e0			/* clz.w %r0 */
-	.short	0x02f0			/* ctz.w %r0 */
+	clz.w	%r0
+	ctz.w	%r0
 	ld.w	[%r5],%r0
 	ld.w	%r15,[%r5]
-	.short	0x02ef			/* clz.w %r15 */
+	clz.w	%r15
 	xld.w	%r6,0x80000000
 	jp.d	1f
-	.short	0x02f6			/* ctz.w %r6 */
+	ctz.w	%r6
 1:	.short	0xc000,0x02f6		/* prefixed form is undefined */
 
 	/* Unsigned division. Follow the quotient and remainder immediately,
 	   alias operands and test a zero divisor in a delayed slot. */
 	xld.w	%r5,UVA(PG_DATA)+0xda0
 	xld.w	%r6,0xffffffff
-	xld.w	%r12,1
-	.short	0x07c6			/* divremu.w %r6,%r12 */
-	xld.w	%r14,73
-	.short	0x07e6			/* divremu.w %r6,%r14 */
-	.short	0x07e6
+	xld.w	%r3,1
+	divremu.w	%r6,%r3
+	xld.w	%r7,73
+	divremu.w	%r6,%r7
+	divremu.w	%r6,%r7
 	ld.w	%r4,%alr
 	ld.w	[%r5],%r4
-	ld.w	%r12,[%r5]
-	.short	0x07c6
+	ld.w	%r3,[%r5]
+	divremu.w	%r6,%r3
 	ld.w	%r6,[%r5]
-	.short	0x07e6
-	.short	0x07ee			/* divremu.w %r14,%r14 */
-	xld.w	%r12,0
+	divremu.w	%r6,%r7
+	divremu.w	%r7,%r7
+	xld.w	%r3,0
 	jp.d	1f
-	.short	0x07ce			/* divremu.w %r14,%r12 */
+	divremu.w	%r7,%r3
 1:	ld.w	%r6,%alr
-	.short	0xc000,0x07c6		/* prefixed form is undefined */
+	.short	0xdfff,0xf3c6		/* reserved SIMD operation */
 
 	/* Binary64 on register pairs. Forward both halves from the ALU,
 	   from loads that are still in the memory stage, and from the
@@ -1664,30 +1674,30 @@ u_data:
 	/* Binary32 operations use the ordinary GPR bypasses. Exercise
 	   dependencies on both load ports, exact cancellation, subnormal
 	   inputs and outputs, signed conversion and a delayed divide. */
-	xld.w	%r6,0x40400000
-	xld.w	%r7,0x40000000
-	.short	0x0076			/* fadd.s %r6,%r7 */
-	.short	0x0267			/* fmul.s %r7,%r6 */
-	.short	0x0166			/* fsub.s %r6,%r6 */
-	.short	0x0367			/* fdiv.s %r7,%r6 */
-	.short	0x0137			/* ftoi.s %r7 */
-	.short	0x0127			/* itof.s %r7 */
-	xld.w	%r6,0x00800000
-	ld.w	[%r5],%r6
-	ld.w	%r7,[%r5]
-	.short	0x0077
-	ld.w	%r6,[%r5]
-	.short	0x0167
-	xld.w	%r6,1
-	.short	0x0276
+	xld.w	%r12,0x40400000
+	xld.w	%r1,0x40000000
+	fadd.s	%r12,%r1
+	fmul.s	%r1,%r12
+	fsub.s	%r12,%r12
+	fdiv.s	%r1,%r12
+	ftoi.s	%r1
+	itof.s	%r1
+	xld.w	%r12,0x00800000
+	ld.w	[%r5],%r12
+	ld.w	%r1,[%r5]
+	fadd.s	%r1,%r1
+	ld.w	%r12,[%r5]
+	fsub.s	%r1,%r12
+	xld.w	%r12,1
+	fmul.s	%r12,%r1
 	xld.w	%r4,-17
-	.short	0x0124
-	xld.w	%r6,3
+	itof.s	%r4
+	xld.w	%r12,3
 	jp.d	1f
-	.short	0x0364			/* fdiv.s %r4,%r6 */
-1:	.short	0x0134
+	fdiv.s	%r4,%r12
+1:	ftoi.s	%r4
 	ld.w	[%r5],%r4
-	.short	0xc000,0x0067
+	.short	0xc000,0xf467
 	.short	0xc000,0x0137
 
 	/* Move and dependent ALU operation in one fetch. Exercise load

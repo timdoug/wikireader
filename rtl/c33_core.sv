@@ -469,11 +469,8 @@ module c33_core #(
     wire [FORM_COUNT-1:0] d_form;
     assign {d_op, d_form} = decode_onehot(d_insn);
 
-    // The extended instructions sit in encodings the PE leaves undefined
-    // (MMU.md sections 5, 7 and 8). A prefix leaves them undefined.
-    // The extended opcodes are all invalid in the base ISA and
-    // cannot take prefixes. Decode them and the delay-slot checks
-    // straight from the queue, in parallel with prefix selection.
+    // Decode unprefixed extensions at the head of the queue, in
+    // parallel with prefix selection. The PE leaves these words undefined.
     wire [15:0] first = q_insn[0][15:0];
     wire [OP_COUNT-1:0] first_op;
     wire [FORM_COUNT-1:0] first_form;
@@ -481,27 +478,17 @@ module c33_core #(
     wire d_xvalid = EXTENDED && first_op[OP_INVALID] && d_ext_count == 0;
     wire d_barrier = d_xvalid && barrier_encoding(first);
     wire d_tlbi = d_barrier && first[5:4] != 2'b11;
-    // crc32.w uses source r14 or r15, outside the ld.cf encoding.
-    wire d_crc = d_xvalid && first[15:5] == 11'b0000_0001_111;
+    // F0-FA use the full register fields. A prefix selects the
+    // vector decoder below instead, including its reserved groups.
+    wire d_pixel = d_xvalid && first[15:9] == 7'b1111_000;
+    wire d_crc = d_xvalid && first[15:8] == 8'hf2;
+    wire d_divrem = d_xvalid && first[15:8] == 8'hf3;
+    wire d_float = d_xvalid && (first[15:10] == 6'b1111_01 || first[15:5] == 11'b0000_0001_001);
+    wire d_fill = d_xvalid && first[15:8] == 8'hf8;
+    wire d_copy_op = d_xvalid && first[15:8] == 8'hf9;
+    wire d_copyu_op = d_xvalid && first[15:8] == 8'hfa;
     // clz.w and ctz.w read and replace rd. Bit 4 picks the direction.
     wire d_count = d_xvalid && first[15:5] == 11'b0000_0010_111;
-    // fill.w [%r6]+, %rd and fill.w [%r7]+, %rd use the existing
-    // postincrement path. The low nibble selects the word to repeat.
-    wire d_fill = d_xvalid && first[15:5] == 11'b1011_1111_011;
-    // copy.w [%rb]+,%rd uses r10 or r11 as the source.
-    wire d_copy_op = d_xvalid && first[15:5] == 11'b1011_1111_101;
-    // copyu.w has the same operands and allows an unaligned source.
-    wire d_copyu_op = d_xvalid && first[15:5] == 11'b0000_0011_101;
-    // mul8x4 scales the bytes of rd by the low byte of r8 or r9.
-    // addsat.b reads four bytes from r13 or r15. Both update rd.
-    wire d_pixel = d_xvalid && (first[15:5] == 11'b0000_0011_100 ||
-                                (first & 16'hffd0) == 16'h03d0);
-    // divremu.w reads the dividend from rd and the divisor from r12 or r14.
-    wire d_divrem = d_xvalid && (first & 16'hffd0) == 16'h07c0;
-    // Binary32 takes its second operand from r6 or r7. The conversions
-    // update rd in place. Bit 7 is clear only on these DSP operations.
-    wire d_float = d_xvalid && ((first & 16'hfce0) == 16'h0060 ||
-                                (first & 16'hffe0) == 16'h0120);
     // The 0xe000 group: binary64, comparisons of both formats and the
     // conversions. A binary64 operand is an even register pair with the
     // low word in the even register. An odd number is undefined.
@@ -814,6 +801,9 @@ module c33_core #(
     wire x_valid = x_issued && !annul;
     reg [31:0] x_pc, x_a, x_b, x_imm, x_target;
     reg [15:0] x_insn;
+    // Keep opcode comparisons off the arithmetic start and writeback paths.
+    reg x_float, x_double, x_divrem, x_pixel, x_ctz;
+    wire x_dsp_wait = x_float || x_double || x_divrem;
     reg [OP_COUNT-1:0] x_op;
     reg [FORM_COUNT-1:0] x_form;
     reg [1:0] x_ext_count;
@@ -973,7 +963,7 @@ module c33_core #(
         reg [31:0] dst, src;
         wire hold_operands = x_valid && x_res == R_DSP &&
                              (xs == X_RUN || xs == X_SCALE ||
-                              (xs == X_DSP && !x_insn[15] && !x_insn[10] && x_insn[7] && !advance));
+                              (xs == X_DSP && !x_dsp_wait && !advance));
         always @(posedge clk)
             if (!hold_operands) begin
                 dst <= left_value;
@@ -986,9 +976,9 @@ module c33_core #(
 `endif
         wire [31:0] pixel_result, quotient, float_result;
         wire float_done, integer_done;
-        wire [2:0] float_op = x_insn[6] ? {1'b0, x_insn[9:8]} : {2'b10, x_insn[4]};
+        wire [2:0] float_op = x_insn[15] ? {1'b0, x_insn[9:8]} : {2'b10, x_insn[4]};
         c33_float binary32 (.clk(clk), .reset(reset),
-                            .start(xs == X_RUN && x_res == R_DSP && !x_insn[15] && !x_insn[7]),
+                            .start(xs == X_RUN && x_float),
                             .op(float_op), .a(dst), .b(src),
                             .done(float_done), .result(float_result));
         // The low words are in dst and src. The high words are read
@@ -996,22 +986,21 @@ module c33_core #(
         wire double_done;
         wire [31:0] double_result;
         c33_double binary64 (.clk(clk), .reset(reset),
-                             .start(xs == X_RUN && x_res == R_DSP && x_insn[15]),
+                             .start(xs == X_RUN && x_double),
                              .next(xs == X_LOW), .op(x_insn[11:8]),
                              .a({left_high, dst}), .b({right_high, src}),
                              .done(double_done), .result(double_result), .flags(double_flags));
         // fadd.d to fdiv.d, itof.d, utof.d and fcvt.d.s write a pair.
         assign double_wide = x_insn[11:10] == 0 || x_insn[11:8] == 8 || x_insn[11:8] == 9 ||
                              x_insn[11:8] == 12;
-        // Reuse the divider's priority encoder. Both divremu.w
-        // source encodings have bit 4 clear.
-        wire [31:0] count_value = x_insn[4] ? reverse_bits(dst) : dst;
+        // Only ctz reverses the word entering the divider's priority encoder.
+        wire [31:0] count_value = x_ctz ? reverse_bits(dst) : dst;
         wire [5:0] count;
         c33_divrem divrem (.clk(clk), .reset(reset),
-                           .start(xs == X_RUN && x_res == R_DSP && !x_insn[15] && x_insn[10]),
+                           .start(xs == X_RUN && x_divrem),
                            .num(count_value), .den(src), .done(integer_done), .leading(count),
                            .quotient(quotient), .remainder(div_remainder));
-        assign arithmetic_done = x_insn[15] ? double_done : x_insn[10] ? integer_done : float_done;
+        assign arithmetic_done = x_double ? double_done : x_divrem ? integer_done : float_done;
         wire [31:0] crc_word = dst ^ src;
         reg [31:0] crc_result;
         for (genvar k = 0; k < 32; k = k + 1) begin : crc
@@ -1019,10 +1008,9 @@ module c33_core #(
             always @(posedge clk)
                 crc_result[k] <= ^(crc_word & TAPS);
         end
-        assign dsp_result = x_insn[15] ? double_result : x_insn[10] ? quotient : !x_insn[7] ? float_result :
-                            !x_insn[9] ? crc_result : x_insn[8] ? pixel_result : {26'b0, count};
-        c33_pixel pixel (.clk(clk), .active(x_res == R_DSP && x_insn[10:7] == 4'b0111),
-                         .sat(x_insn[6]),
+        assign dsp_result = x_double ? double_result : x_divrem ? quotient : x_float ? float_result :
+                            x_pixel ? pixel_result : x_insn[15] ? crc_result : {26'b0, count};
+        c33_pixel pixel (.clk(clk), .active(x_pixel), .sat(x_insn[8]),
                          .dst(dst), .src(src), .result(pixel_result));
     end else begin : no_extended_dsp
         assign dsp_result = 0;
@@ -1462,7 +1450,8 @@ module c33_core #(
                     end
                     C_DSP: begin
                         if (EXTENDED != 0 && x_res == R_DSP)
-                            xs_next = x_insn[15] || x_insn[10] || !x_insn[7] ? X_WAIT_DSP : x_insn[6] ? X_DSP : X_SCALE;
+                            xs_next = x_dsp_wait ? X_WAIT_DSP :
+                                      x_pixel && !x_insn[8] ? X_SCALE : X_DSP;
                         else if (EXTENDED)
                             finish = 1;
                         else
@@ -1529,7 +1518,7 @@ module c33_core #(
             end
             X_MUL: finish = 1;
             X_WAIT_DSP: if (arithmetic_done)
-                xs_next = !x_insn[15] ? X_DSP : x_insn[11:9] == 3'b010 ? X_COMPARE :
+                xs_next = !x_double ? X_DSP : x_insn[11:9] == 3'b010 ? X_COMPARE :
                           double_wide ? X_LOW : X_DSP;
             X_LOW: xs_next = X_DSP;
             X_COMPARE: finish = 1;
@@ -2150,7 +2139,9 @@ module c33_core #(
     // A following compare or branch always uses the first mask.
     wire [1:0] d_sources = d_aligned || move_same ? q_sources[0][3:2] :
                            d_cross || move_cross ? q_sources[1][1:0] : q_sources[0][1:0];
-    wire reads_rd = d_sources[0];
+    // Vector destinations never read a GPR. Only an unprefixed Fxxx
+    // at the queue head needs the low register for a scalar operation.
+    wire reads_rd = d_sources[0] || (EXTENDED && d_ext_count == 0 && first[15:12] == 4'hf);
     wire reads_rs = d_sources[1];
 `ifdef VERILATOR
     always @(posedge clk)
@@ -3145,7 +3136,7 @@ module c33_core #(
                     X_BIT: if (x_op[OP_BTST])
                         psr_q[Z] <= (tmp_d[7:0] & bit_mask) == 0;
                     X_COMPARE: psr_q[3:0] <= double_flags;
-                    X_DSP: if (x_insn[10] && !x_insn[15])
+                    X_DSP: if (x_divrem)
                         alr_q <= div_remainder;
                     X_MUL: begin
                         alr_q <= mul_q[31:0];
@@ -3291,6 +3282,11 @@ module c33_core #(
                 y_b <= y_next_b;
                 x_prefix <= q_insn[0][12:0];
                 x_insn <= issue_insn;
+                x_float <= d_float;
+                x_double <= d_double;
+                x_divrem <= d_divrem;
+                x_pixel <= d_pixel;
+                x_ctz <= d_count && first[4];
                 x_op <= d_op;
                 x_form <= d_form;
                 x_ext_count <= d_ext_count;

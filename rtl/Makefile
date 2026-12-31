@@ -140,9 +140,9 @@ MMU_RTL := $(RTL) c33_vector.sv c33_mmu.sv mmu_sim.sv
 MMU_ORACLE_OBJS := build/sim/c33.o build/sim/frontend.o build/sim/model.o
 MMU_STALL_SEEDS ?= 1 2 3 4
 
-build/mmu_test.elf: mmu_test.S mmu_test.h mmu_test.ld | build
-	$(C33MMU_BIN)/clang --target=c33mmu-unknown-none-elf -c -o build/mmu_test.o mmu_test.S
-	$(C33MMU_BIN)/ld.lld -n -T mmu_test.ld -o $@ build/mmu_test.o
+build/mmu_test.elf build/scalar_test.elf: build/%.elf: %.S mmu_test.h mmu_test.ld | build
+	$(C33MMU_BIN)/clang --target=c33mmu-unknown-none-elf -c -o $(@:.elf=.o) $<
+	$(C33MMU_BIN)/ld.lld -n -T mmu_test.ld -o $@ $(@:.elf=.o)
 
 # A random program of vector instructions, loads and stores.
 build/vector_test.elf: vector_test.py mmu_test.h mmu_test.ld | build
@@ -180,7 +180,7 @@ build/c33-double: c33_float.sv c33_double_test.cpp $(EMU)/src/c33_float.h Makefi
 		--top-module c33_double --prefix Vc33Double -CFLAGS "-O2 -I$(abspath $(EMU)/src)" \
 		-o $(abspath $@) c33_float.sv $(abspath c33_double_test.cpp)
 
-test-mmu: build/mmu-lockstep build/mmu_test.elf build/vector_test.elf build/mmu-tlb.vvp build/mmu-tlb64.vvp \
+test-mmu: build/mmu-lockstep build/mmu_test.elf build/scalar_test.elf build/vector_test.elf build/mmu-tlb.vvp build/mmu-tlb64.vvp \
 		build/c33-pixel.vvp build/c33-divrem.vvp build/c33-float build/c33-double
 	build/c33-float
 	build/c33-double
@@ -196,6 +196,7 @@ test-mmu: build/mmu-lockstep build/mmu_test.elf build/vector_test.elf build/mmu-
 		done; \
 	done
 	@set -e; for seed in 0 $(MMU_STALL_SEEDS); do \
+		build/mmu-lockstep build/scalar_test.elf --stall $$seed; \
 		build/mmu-lockstep build/vector_test.elf --stall $$seed; \
 	done
 

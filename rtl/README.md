@@ -268,7 +268,8 @@ access leaves the core, so every fault is precise.
 make -C rtl test-mmu
 ```
 
-Run it with Verilator and `c33-epson-elf-gcc` on PATH. It builds
+Run it with Verilator, Icarus and the C33 LLVM tools built by
+`host-tools/toolchain-c33/llvm/build.sh`. It builds
 `mmu_test.S`, a self-checking program that covers each privileged
 operation from user mode, fetch and data faults with each cause, faults
 in delay slots and on prefetched instructions, A and D repair and retry,
@@ -278,7 +279,9 @@ page, ASIDs, each `tlbi`, `ll.w`, `sc.w`, `ll.d` and `sc.d`, and both stages of 
 fault. The Verilated core and translation unit run it in lockstep with
 the C model of the emulator, and the harness compares the registers, special
 registers and stored words at every retirement, with and without random
-memory stalls (`MMU_STALL_SEEDS`). `vector_test.S` does the same for the
+memory stalls (`MMU_STALL_SEEDS`). `scalar_test.S` exercises all 2,816
+register combinations in the unprefixed F0–FA groups and checks that the
+352 vacated words raise vector 3. `vector_test.S` checks the prefixed
 vector instructions. A separate Icarus test checks 65,536
 vectors each for `mul8x4` and `addsat.b` against integer arithmetic.
 The MMU tests exercise forwarding and register aliasing for
