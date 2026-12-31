@@ -21,6 +21,10 @@
 	.balign 4
 memmove:
 	.cfi_startproc
+#ifdef __c33mmu__
+	xcmp	%r8,64
+	xjrule	__c33_copy_forward
+#endif
 /* Only a destination inside the source and above it needs to go backwards. */
 	ld.w	%r4,%r6
 	ld.w	%r5,%r6
@@ -42,8 +46,6 @@ memmove:
 	xjrne	.Lshift
 #else
 /* The extended core loads and stores words at any address. */
-	xcmp	%r8,64
-	jrule	.Lscalar
 	ld.w	%r5,%r6
 	xor	%r5,%r7
 	and	%r5,15
@@ -51,7 +53,6 @@ memmove:
 /* Different offsets need enough work to cover two source lines. */
 	xcmp	%r8,128
 	xjruge	.Lcopy_u
-.Lscalar:
 #endif
 /* Step down in 64-byte groups, then in 16-byte blocks. */
 	sub	%r7,16

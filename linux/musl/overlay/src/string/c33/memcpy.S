@@ -1,5 +1,8 @@
 /* Forward copy, also used by memmove when the destination is lower.
  * Keep r4 (the result) and the callee-saved registers out of the loop. */
+#ifdef __c33mmu__
+#include "vector.h"
+#endif
 	.cfi_sections .debug_frame
 	.text
 	.global memcpy
@@ -12,15 +15,108 @@ memcpy:
 __c33_copy_forward:
 	.cfi_startproc
 	ld.w	%r4,%r6
-#ifndef __c33mmu__
-/* Check both offsets at once on the aligned path. The extended core
- * loads and stores words at any address. */
+#ifdef __c33mmu__
+/* Up to 64 bytes are read whole before the first store, so memmove
+ * comes here with any overlap. Two accesses that overlap cover each
+ * range of lengths. The line copies leave their last bytes to it. */
+.Lwords:
+	cmp	%r8,16
+	jrugt	.Lover16
+	cmp	%r8,8
+	jrult	.Lunder8
+	vld.d	0,7
+	add	%r7,%r8
+	vld.d	1,7,-8
+	vst.d	6,0,0
+	add	%r6,%r8
+	vst.d	6,-8,1
+	ret
+.Lover16:
+	xcmp	%r8,32
+	jrugt	.Lover32
+	vld.q	0,7
+	add	%r7,%r8
+	vld.q	1,7,-16
+	vst.q	6,0,0
+	add	%r6,%r8
+	vst.q	6,-16,1
+	ret
+.Lunder8:
+	cmp	%r8,4
+	jrult	.Lunder4
+	ld.w	%r9,[%r7]
+	sub	%r8,4
+	add	%r7,%r8
+	ld.w	%r10,[%r7]
+	ld.w	[%r6],%r9
+	add	%r6,%r8
+	ld.w	[%r6],%r10
+	ret
+.Lunder4:
+	cmp	%r8,2
+	jrult	1f
+	ld.uh	%r9,[%r7]
+	sub	%r8,2
+	add	%r7,%r8
+	ld.uh	%r10,[%r7]
+	ld.h	[%r6],%r9
+	add	%r6,%r8
+	ld.h	[%r6],%r10
+	ret
+1:	cmp	%r8,0
+	jreq	1f
+	ld.ub	%r9,[%r7]
+	ld.b	[%r6],%r9
+1:	ret
+.Lover32:
+	xcmp	%r8,64
+	jrugt	.Lover64
+	vld.q	0,7
+	vld.q	1,7,16
+	add	%r7,%r8
+	vld.q	2,7,-32
+	vld.q	3,7,-16
+	vst.q	6,0,0
+	vst.q	6,16,1
+	add	%r6,%r8
+	vst.q	6,-32,2
+	vst.q	6,-16,3
+	ret
+.Lover64:
+	ld.w	%r5,%r6
+	xor	%r5,%r7
+	and	%r5,15
+	xjreq	.Lcopy_line
+/* Different offsets need enough work to cover two source lines. */
+	xcmp	%r8,128
+	xjruge	.Lcopy_u
+/* Read the last 32 bytes before a store can reach them. */
+	ld.w	%r5,%r7
+	add	%r5,%r8
+	vld.q	2,5,-32
+	vld.q	3,5,-16
+	ld.w	%r5,%r6
+	add	%r5,%r8
+	sub	%r8,1
+	xand	%r8,-32
+	add	%r8,%r6
+1:	vld.q.inc 0,7
+	vld.q.inc 1,7
+	vst.q.inc 6,0
+	vst.q.inc 6,1
+	cmp	%r6,%r8
+	jrne	1b
+	vst.q	5,-32,2
+	vst.q	5,-16,3
+	ret
+#include "copy_line.h"
+#else
+/* Check both offsets at once on the aligned path. */
 	ld.w	%r5,%r6
 	or	%r5,%r7
 	and	%r5,3
 	jrne	.Lunaligned
 .Laligned:
-#endif
 	cmp	%r8,16
 	jrne	.Lother
 	.macro	copy_block
@@ -41,17 +137,6 @@ __c33_copy_forward:
 /* Amortize the loop branch over a whole 64-byte cache line. */
 	xcmp	%r8,64
 	jrult	.Lsmall
-#ifdef __c33mmu__
-	jreq	.Lexact64
-	ld.w	%r5,%r6
-	xor	%r5,%r7
-	and	%r5,15
-	xjreq	.Lcopy_line
-/* Different offsets need enough work to cover two source lines. */
-	xcmp	%r8,128
-	xjruge	.Lcopy_u
-.Lscalar:
-#endif
 /* Keep the tail in r8 and the source limit in r5. */
 	ld.w	%r5,%r8
 	xand	%r8,63
@@ -90,7 +175,6 @@ __c33_copy_forward:
 	jrne	1b
 .Ldone:
 	ret
-#ifndef __c33mmu__
 .Lunaligned:
 	cmp	%r8,4
 	jrult	.Lbytes
@@ -171,14 +255,6 @@ __c33_copy_forward:
 	xsrl	%r11,3
 	add	%r7,%r11
 	xjp	.Lbytes
-#else
-/* For 64 bytes a straight copy beats the line setup. */
-.Lexact64:
-	.rept	4
-	copy_block
-	.endr
-	ret
-#include "copy_line.h"
 #endif
 	.cfi_endproc
 	.size memcpy,.-memcpy

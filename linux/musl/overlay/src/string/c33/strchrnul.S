@@ -1,3 +1,6 @@
+#ifdef __c33mmu__
+#include "vector.h"
+#endif
 	.cfi_sections .debug_frame
 	.text
 	.global __strchrnul
@@ -14,9 +17,45 @@ strchrnul:
 	.cfi_startproc
 	ld.w	%r8,0
 __c33_find:
-# r8 is zero when the terminator is an acceptable result. Handle
-# short fields before setting up the word masks and product.
+/* r8 is zero when the terminator is an acceptable result. */
 	ld.ub	%r7,%r7
+#ifdef __c33mmu__
+/* A byte of min(x, x ^ c) is zero for c and for the terminator.
+ * Aligned loads stay in the page of the string. */
+	ld.w	%r5,%r6
+	and	%r5,15
+	sub	%r6,%r5
+	vxor	0,0,0
+	vdup.b	2,7
+	vld.q.inc 1,6
+	vxor	3,1,2
+	vmin.b	1,1,3
+	vceq.b	1,1,0
+	vmsk.b	4,1
+	srl	%r4,%r5
+	sll	%r4,%r5
+	cmp	%r4,0
+	jrne	2f
+	.balign 4
+1:	vld.q.inc 1,6
+	vxor	3,1,2
+	vmin.b	1,1,3
+	vceq.b	1,1,0
+	vmsk.b	4,1
+	cmp	%r4,0
+	jreq	1b
+2:	ctz.w	%r4
+	sub	%r6,16
+	add	%r4,%r6
+	cmp	%r8,0
+	jreq	3f
+	ld.ub	%r5,[%r4]
+	cmp	%r5,%r7
+	jreq	3f
+	ld.w	%r4,0
+3:	ret
+#else
+/* Handle short fields before setting up the word masks and product. */
 	.rept	8
 	ld.ub	%r5,[%r6]+
 	cmp	%r5,0
@@ -43,10 +82,10 @@ __c33_find:
 	ld.w	%r10,%alr
 	.balign 4
 .Lwords:
-# Test (x - 0x01010101) & ~x for high bits on the original word
-# and the word XORed with four copies of the search character.
-# Aligned reads stay in the page. Check the final word in byte
-# order so a match after the terminator can't win.
+/* Test (x - 0x01010101) & ~x for high bits on the original word
+ * and the word XORed with four copies of the search character.
+ * Aligned reads stay in the page. Check the final word in byte
+ * order so a match after the terminator can't win. */
 	ld.w	%r4,[%r6]+
 	ld.w	%r5,%r4
 	sub	%r5,%r9
@@ -76,6 +115,7 @@ __c33_find:
 	jreq	.Lfound
 	ld.w	%r4,0
 	ret
+#endif
 	.cfi_endproc
 	.size __strchrnul,.-__strchrnul
 	.size __c33_find,.-__c33_find

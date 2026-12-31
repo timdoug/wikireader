@@ -54,7 +54,7 @@ int main(void)
 	p += page;
 
 	for (size_t n = 0; n <= 131; n++) {
-		for (size_t a = 0; a < 4; a++) {
+		for (size_t a = 0; a < 16; a += 1 + a / 4) {
 			for (size_t b = 0; b < 4; b++)
 				check(data, sizeof data, 160 + a, 4 + b, n, 0);
 			for (int d = -8; d <= 8; d++)
@@ -107,7 +107,7 @@ int main(void)
 	/* Put overlapping moves between two guards. Vary both the distance
 	 * and the end alignment, including an exact fit against each guard. */
 	for (size_t d = 1; d <= 17; d++) {
-		for (size_t a = 0; a < 4; a++) {
+		for (size_t a = 0; a < 16; a += 1 + a / 4) {
 			check(p, page, d, 0, page - d - a, 0);
 			check(p, page, 0, d, page - d - a, 0);
 			check(p, page, d + a, a, page - d - a, 0);

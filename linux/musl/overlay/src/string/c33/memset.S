@@ -1,3 +1,6 @@
+#ifdef __c33mmu__
+#include "vector.h"
+#endif
 	.cfi_sections .debug_frame
 	.text
 	.global memset
@@ -6,6 +9,39 @@
 memset:
 	.cfi_startproc
 	ld.w	%r4,%r6
+#ifdef __c33mmu__
+/* Up to 64 bytes: two or four stores that can overlap. */
+	xcmp	%r8,64
+	jrugt	.Llong
+	vdup.b	0,7
+	cmp	%r8,16
+	jrult	1f
+	vst.q	6,0,0
+	xcmp	%r8,32
+	jrule	2f
+	vst.q	6,16,0
+	add	%r6,%r8
+	vst.q	6,-32,0
+	vst.q	6,-16,0
+	ret
+2:	add	%r6,%r8
+	vst.q	6,-16,0
+	ret
+1:	cmp	%r8,8
+	jrult	1f
+	vst.d	6,0,0
+	add	%r6,%r8
+	vst.d	6,-8,0
+	ret
+1:	cmp	%r8,4
+	jrult	1f
+	vst.w	6,0,0
+	add	%r6,%r8
+	vst.w	6,-4,0
+	ret
+1:	jp	.Lbytes
+.Llong:
+#endif
 	cmp	%r8,4
 	jrult	.Lbytes
 	ld.w	%r5,%r6
