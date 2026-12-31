@@ -1,0 +1,35 @@
+Subject: [PATCH] linux-user: allow a target-specific FP register note
+
+C33ext exposes the FP and SIMD register bank through NT_C33_VECTOR.
+Use the kernel's note owner and type with the existing per-thread FP
+register hook. Keep the usual NT_FPREGSET default for other targets.
+
+diff --git a/linux-user/elfload.c b/linux-user/elfload.c
+--- a/linux-user/elfload.c
++++ b/linux-user/elfload.c
+@@ -1894,3 +1894,10 @@
+ #ifdef HAVE_ELF_CORE_FPREGS
++#ifndef ELF_CORE_FPREGSET_NAME
++#define ELF_CORE_FPREGSET_NAME "CORE"
++#endif
++#ifndef ELF_CORE_FPREGSET_TYPE
++#define ELF_CORE_FPREGSET_TYPE NT_FPREGSET
++#endif
++
+ static void fill_fpregset_note(void *data, CPUState *cpu)
+ {
+@@ -2184,4 +2191,5 @@
+ #ifdef HAVE_ELF_CORE_FPREGS
+-    offset += size_note("CORE", sizeof(target_elf_fpregset_t)) * cpus;
++    offset += size_note(ELF_CORE_FPREGSET_NAME,
++                        sizeof(target_elf_fpregset_t)) * cpus;
+ #endif
+     note_size = offset - note_offset;
+@@ -2244,5 +2252,6 @@
+ #ifdef HAVE_ELF_CORE_FPREGS
+-            dptr = fill_note(&hptr, NT_FPREGSET, "CORE",
++            dptr = fill_note(&hptr, ELF_CORE_FPREGSET_TYPE,
++                             ELF_CORE_FPREGSET_NAME,
+                              sizeof(target_elf_fpregset_t));
+             fill_fpregset_note(dptr, cpu_iter);
+ #endif

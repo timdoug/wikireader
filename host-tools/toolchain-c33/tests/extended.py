@@ -101,8 +101,11 @@ def main():
                                                 "-ex", f"x/{count}i 0"], text=True)
 
             dump = disassemble(2 * len(pairs))
-            if any(dump.count(op) != 1 for _, _, op in pairs):
-                raise SystemExit("GDB didn't select the extended core")
+            decoded = " ".join(dump.split())
+            if (any(dump.count(op) != 1 for _, _, op in pairs) or
+                    "vadd.b %v3,%v1,%v2" not in decoded or
+                    "fadd.s %s4,%s12" not in decoded):
+                raise SystemExit("GDB didn't decode the C33ext register banks")
             result = assemble("-mc33pe", [".short 0xf4c4"])
             if result.returncode or ".short" not in disassemble(1):
                 raise SystemExit("GDB didn't select the PE core")

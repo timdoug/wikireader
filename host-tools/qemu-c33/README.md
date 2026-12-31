@@ -57,6 +57,14 @@ accepts an unaligned source. It probes the first and last byte in
 order, then snapshots the source before any overlapping store. A fault
 leaves the base register unchanged for a retry.
 
+Guest core dumps keep the executable's ELF flags and include one
+`NT_C33_VECTOR` note per thread. With the matching executable and core,
+`p $v0.d[0]` in the C33 GDB reads the scalar double result and
+`p $v11.w` reads all four words of a preserved register. QEMU can omit
+file-backed text pages. If GDB's instruction cache shows zeros where a
+cache line crosses the start of a section, use `set code-cache off` to
+read those instructions from the executable.
+
 User mode raises what the kernel turns into signals: `int 0` is the
 system call (number in `%r4`, arguments `%r6`-`%r11`), `int 3` is
 `SIGTRAP`, `int 1` and `int 2` are `SIGSEGV`, an undefined instruction or

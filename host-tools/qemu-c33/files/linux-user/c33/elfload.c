@@ -26,3 +26,10 @@ void elf_core_copy_regs(target_elf_gregset_t *r, const CPUC33State *env)
     r->pt.psr = tswapal(c33_get_psr(env));
     r->pt.pc = tswapal(env->pc);
 }
+
+/* Use the same full-width layout as the kernel and signal frames. */
+void elf_core_copy_fpregs(target_elf_fpregset_t *r, const CPUC33State *env)
+{
+    QEMU_BUILD_BUG_ON(sizeof(*r) != sizeof(env->v));
+    memcpy(r, env->v, sizeof(*r));
+}

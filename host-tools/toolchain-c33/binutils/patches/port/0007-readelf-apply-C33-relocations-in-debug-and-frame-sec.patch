@@ -57,3 +57,10 @@ index 1f7a90e7..3ec9164a 100644
      case EM_386:     /* R_386_NONE.  */
      case EM_68K:     /* R_68K_NONE.  */
      case EM_ADAPTEVA_EPIPHANY:
+@@ -21939,4 +21949,6 @@ get_note_type (Filedata * filedata, unsigned e_type)
+   if (filedata->file_header.e_type == ET_CORE)
+     switch (e_type)
+       {
++      case NT_C33_VECTOR:
++	return _("NT_C33_VECTOR (C33ext FP and SIMD registers)");
+       case NT_AUXV:
