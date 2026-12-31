@@ -75,9 +75,7 @@ def GPR : RegisterClass<"C33", [i32], 32,
                         (add R4, R5, R6, R7, R8, R9, R10, R11, R12, R13, R14,
                              R0, R1, R2, R3, R15)>;
 
-// Binary32 on the extended core, in the general registers. The common subclass
-// of two classes is the first in name order among equal ones, which is GPR
-// here, and the type lists below cover the subclasses of both.
+// Binary32 uses the same general registers as i32.
 def GPRF32 : RegisterClass<"C33", [f32], 32, (add GPR)>;
 
 // Binary64 on the extended core. D14 is for the assembler: the high word
@@ -91,17 +89,6 @@ def VR : RegisterClass<"C33", [v16i8, v8i16, v4i32, v4f32], 32,
                        (add (sequence "V%u", 0, 15))> {
   let Size = 128;
 }
-
-// The registers that extended instructions encode for an operand.
-class GPRPick<list<Register> regs>
-    : RegisterClass<"C33", [i32, f32], 32, (add regs)>;
-def GPR6or7   : GPRPick<[R6, R7]>;
-def GPR8or9   : GPRPick<[R8, R9]>;
-def GPR10or11 : GPRPick<[R10, R11]>;
-def GPR12or14 : GPRPick<[R12, R14]>;
-def GPR13or15 : GPRPick<[R13, R15]>;
-def GPR14or15 : GPRPick<[R14, R15]>;
-def GPROdd    : GPRPick<[R5, R7, R9, R11, R13, R1, R3, R15]>;
 
 // A memory base: a general register, or %sp once a frame index has been
 // replaced.

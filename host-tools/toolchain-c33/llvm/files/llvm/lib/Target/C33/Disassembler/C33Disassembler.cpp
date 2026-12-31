@@ -89,20 +89,7 @@ static DecodeStatus DecodeSPRWRegisterClass(MCInst &Inst, unsigned RegNo,
   return DecodeSPRRegisterClass(Inst, RegNo, Address, Decoder);
 }
 
-// Operands of the extended core whose fields hold only the bits that vary.
-template <unsigned Fixed>
-static DecodeStatus decodePick(MCInst &Inst, unsigned RegNo, uint64_t Address,
-                               const MCDisassembler *Decoder) {
-  return DecodeGPRRegisterClass(Inst, RegNo | Fixed, Address, Decoder);
-}
-static constexpr auto DecodeGPR6or7RegisterClass = decodePick<6>;
-static constexpr auto DecodeGPR8or9RegisterClass = decodePick<8>;
-static constexpr auto DecodeGPR10or11RegisterClass = decodePick<10>;
-static constexpr auto DecodeGPR12or14RegisterClass = decodePick<12>;
-static constexpr auto DecodeGPR13or15RegisterClass = decodePick<13>;
-static constexpr auto DecodeGPR14or15RegisterClass = decodePick<14>;
-static constexpr auto DecodeGPROddRegisterClass = decodePick<1>;
-static constexpr auto DecodeGPRF32RegisterClass = decodePick<0>;
+static constexpr auto DecodeGPRF32RegisterClass = DecodeGPRRegisterClass;
 
 static DecodeStatus DecodeDPRRegisterClass(MCInst &Inst, unsigned RegNo,
                                            uint64_t Address,
@@ -225,12 +212,10 @@ DecodeStatus C33Disassembler::getInstruction(MCInst &Instr, uint64_t &Size,
   if (STI.hasFeature(C33::FeatureMMU) && Bytes.size() >= 4 &&
       (Insn & 0xe000) == 0xc000 && (Bytes[3] & 0xf0) == 0xf0) {
     uint32_t Pair = Insn | uint32_t(Bytes[2]) << 16 | uint32_t(Bytes[3]) << 24;
-    if (decodeInstruction(DecoderTableC33V32, Instr, Pair, Address, this,
-                          STI) != MCDisassembler::Fail) {
-      Size = 4;
-      return MCDisassembler::Success;
-    }
-    Instr.clear();
+    // A reserved vector opcode still consumes the scalar-looking suffix.
+    Size = 4;
+    return decodeInstruction(DecoderTableC33V32, Instr, Pair, Address, this,
+                             STI);
   }
   if (STI.hasFeature(C33::FeatureMMU)) {
     DecodeStatus S =

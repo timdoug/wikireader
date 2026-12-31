@@ -50,7 +50,7 @@ MMU_SREGS = re.compile(r'%(ptbr|far|fsr|mmucr|tp|cpuid)\b')
 MMU_ONLY = re.compile(
     r'(f(add|sub|mul|div|cmp)\.[sd]|fcvt\.|[iu]tof\.|fto[iu]\.|'
     r'divremu\.w|mul8x4|addsat\.b|crc32\.w|c[lt]z\.w|fill\.w|'
-    r'copyu?\.w|ll\.w|sc\.w|fence|tlbi\.)')
+    r'copyu?\.w|ll\.[wd]|sc\.[wd]|fence|tlbi\.)')
 
 
 def gnu_words():
@@ -128,9 +128,9 @@ def normalize_ours(addr, text):
     return mn, out
 
 
-def our_disassembly():
+def our_disassembly(path):
     r = subprocess.run([bindir / 'llvm-objdump', '-d', '--no-show-raw-insn',
-                        obj], capture_output=True, text=True)
+                        path], capture_output=True, text=True, check=True)
     words = {}
     rx = re.compile(r'^\s*([0-9a-f]+):\s+(\S.*)$')
     for line in r.stdout.splitlines():
@@ -144,7 +144,7 @@ def our_disassembly():
 
 
 gnu = gnu_words()
-ours = our_disassembly()
+ours = our_disassembly(obj)
 print(f'GNU decodes {len(gnu)} words')
 
 bad = []
@@ -191,3 +191,17 @@ if len(encs) == len(order):
 
 if bad or errors or asm_bad or len(encs) != len(order):
     sys.exit(1)
+
+if mmu:
+    # The same suffix appears with and without a prefix. Even the reserved
+    # vector group must consume the suffix before scalar decoding resumes.
+    mixed = work / 'mixed.o'
+    subprocess.run([gnubin / (gnu_prefix + 'as'), cpu, '-o', mixed], check=True,
+                   text=True, input='.text\n.short 0xc002,0xf013,0xf013,'
+                                    '0xc000,0xf4c4,0xf4c4,0xc000,0xf811,0xf811\n')
+    actual = {k: v.split()[0] if v else '<unknown>'
+              for k, v in our_disassembly(mixed).items()}
+    expected = {0: 'vadd.b', 2: 'mul8x4', 3: '<unknown>', 5: 'fadd.s',
+                6: 'vld.q', 8: 'fill.w'}
+    if actual != expected:
+        sys.exit(f'Incorrect vector/scalar boundaries: {actual}')

@@ -557,22 +557,23 @@ let hasSideEffects = 0 in
 def EXT : FExt<(ins extimm:$imm), "ext\t$imm">;
 
 //===----------------------------------------------------------------------===//
-// The extended core (kv260/MMU.md). An ext word before any of these is
-// undefined.
+// The extended core (kv260/MMU.md). With a prefix, 0xfxxx belongs to SIMD.
 //===----------------------------------------------------------------------===//
 
 let Constraints = "$src = $rd", hasSideEffects = 0 in {
 // Unsigned division: the quotient in rd, the remainder in %alr. Division by
 // zero gives 0 and rd.
 let Defs = [ALR] in
-def DIVREMUW : FXRR3<0x07, 0, (outs GPR:$rd), (ins GPR:$src, GPR12or14:$rs),
-                     "divremu.w\t$rd, $rs">;
-def MUL8X4   : FXRR2<0x03, 0b100, (outs GPR:$rd), (ins GPR:$src, GPR8or9:$rs),
-                     "mul8x4\t$rd, $rs">;
-def ADDSATB  : FXRR3<0x03, 1, (outs GPR:$rd), (ins GPR:$src, GPR13or15:$rs),
-                     "addsat.b\t$rd, $rs">;
-def CRC32W   : FXRR2<0x01, 0b111, (outs GPR:$rd), (ins GPR:$src, GPR14or15:$rs),
-                     "crc32.w\t$rd, $rs">;
+def DIVREMUW : FXRR<0xf3, (outs GPR:$rd), (ins GPR:$src, GPR:$rs),
+                    "divremu.w\t$rd, $rs">;
+def MUL8X4   : FXRR<0xf0, (outs GPR:$rd), (ins GPR:$src, GPR:$rs),
+                    "mul8x4\t$rd, $rs">;
+let isCommutable = 1 in {
+def ADDSATB  : FXRR<0xf1, (outs GPR:$rd), (ins GPR:$src, GPR:$rs),
+                    "addsat.b\t$rd, $rs">;
+def CRC32W   : FXRR<0xf2, (outs GPR:$rd), (ins GPR:$src, GPR:$rs),
+                    "crc32.w\t$rd, $rs">;
+}
 def CLZW : FXR<0x02e, (outs GPR:$r), (ins GPR:$src), "clz.w\t$r",
                [(set GPR:$r, (ctlz GPR:$src))]> {
   let Constraints = "$src = $r";
@@ -582,17 +583,17 @@ def CTZW : FXR<0x02f, (outs GPR:$r), (ins GPR:$src), "ctz.w\t$r",
   let Constraints = "$src = $r";
 }
 
-// Binary32, in place, with the second operand in %r6 or %r7.
+// Binary32, in place.
 class FArithS<bits<8> op, string asm, SDNode node>
-    : FXRR2<op, 0b011, (outs GPRF32:$rd), (ins GPRF32:$src, GPR6or7:$rs),
-            asm # "\t$rd, $rs",
-            [(set GPRF32:$rd, (node GPRF32:$src, GPR6or7:$rs))]>;
-// Commuting would put a tied operand where only %r6 and %r7 encode, so these
-// are not commutable after instruction selection.
-def FADDS : FArithS<0x00, "fadd.s", fadd>;
-def FMULS : FArithS<0x02, "fmul.s", fmul>;
-def FSUBS : FArithS<0x01, "fsub.s", fsub>;
-def FDIVS : FArithS<0x03, "fdiv.s", fdiv>;
+    : FXRR<op, (outs GPRF32:$rd), (ins GPRF32:$src, GPRF32:$rs),
+           asm # "\t$rd, $rs",
+           [(set GPRF32:$rd, (node GPRF32:$src, GPRF32:$rs))]>;
+let isCommutable = 1 in {
+def FADDS : FArithS<0xf4, "fadd.s", fadd>;
+def FMULS : FArithS<0xf6, "fmul.s", fmul>;
+}
+def FSUBS : FArithS<0xf5, "fsub.s", fsub>;
+def FDIVS : FArithS<0xf7, "fdiv.s", fdiv>;
 
 // Binary64, in register pairs.
 class FArithD<bits<8> op, string asm, SDNode node>
@@ -651,26 +652,23 @@ def FTOIS : FXR<0x013, (outs GPR:$r), (ins GPRF32:$src), "ftoi.s\t$r",
 }
 }
 
-// A whole 16-byte line at a base, which moves on by 16: filled with a word,
-// or copied from the address in the other register.
-let hasSideEffects = 1, mayLoad = 1, mayStore = 1 in {
-class FLine<bits<8> op, bits<3> hi, string asm, RegisterClass Base>
-    : C33Inst<(outs Base:$rb_wb), (ins Base:$rb, GPR:$rs),
-              asm # "\t[$rb]+, $rs", []> {
-  bits<4> rb;
-  bits<4> rs;
-  let Inst{15-8} = op;
-  let Inst{7-5} = hi;
-  let Inst{4} = rb{0};
-  let Inst{3-0} = rs;
-  let Constraints = "$rb = $rb_wb";
-  let DecoderNamespace = "C33MMU";
-  let Predicates = [HasMMU];
+// A 16-byte line at rs. The low nibble holds the fill word register
+// or the destination displacement register. Only the base is updated.
+let hasSideEffects = 1, mayStore = 1 in {
+class FLine<bits<8> op, string asm>
+    : FXRR<op, (outs GPR:$wb), (ins GPR:$rs, GPR:$rd),
+           asm # "\t[$rs]+, $rd"> {
+  let Constraints = "$rs = $wb";
 }
-def FILLW    : FLine<0xbf, 0b011, "fill.w", GPR6or7>;
-def COPYW    : FLine<0xbf, 0b101, "copy.w", GPR10or11>;
-def COPYUW   : FLine<0x03, 0b101, "copyu.w", GPR10or11>;
+let mayLoad = 0 in
+def FILLW  : FLine<0xf8, "fill.w">;
+let mayLoad = 1 in {
+def COPYW  : FLine<0xf9, "copy.w">;
+def COPYUW : FLine<0xfa, "copyu.w">;
+}
+}
 
+let hasSideEffects = 1, mayLoad = 1, mayStore = 1 in {
 def LLW : C33Inst<(outs GPR:$rd), (ins GPR:$rb), "ll.w\t$rd, [$rb]", []> {
   bits<4> rd;
   bits<4> rb;
@@ -845,8 +843,8 @@ def SELECT_D : C33Pseudo<(outs DPR:$rd), (ins DPR:$t, DPR:$f, i32imm:$cc),
 // Quotient and remainder: divremu.w, and ld.w from %alr if $r is live.
 let Defs = [ALR], hasSideEffects = 0, Constraints = "$n = $q",
     Predicates = [HasMMU] in
-def UDIVREM : C33Pseudo<(outs GPR:$q, GPR:$r), (ins GPR:$n, GPR12or14:$d),
-    [(set GPR:$q, GPR:$r, (udivrem GPR:$n, GPR12or14:$d))]>;
+def UDIVREM : C33Pseudo<(outs GPR:$q, GPR:$r), (ins GPR:$n, GPR:$d),
+    [(set GPR:$q, GPR:$r, (udivrem GPR:$n, GPR:$d))]>;
 
 // Multiplication through %ahr:%alr.
 let Defs = [ALR, AHR], hasSideEffects = 0 in {

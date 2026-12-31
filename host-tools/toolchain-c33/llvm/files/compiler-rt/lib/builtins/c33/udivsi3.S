@@ -30,8 +30,7 @@
 __udivsi3:
 #ifdef __c33mmu__
 	ld.w	%r4, %r6
-	ld.w	%r12, %r7		// %r12 or %r14 holds the divisor
-	divremu.w	%r4, %r12
+	divremu.w	%r4, %r7
 	ret.d
 	ld.w	%r5, %alr
 #else

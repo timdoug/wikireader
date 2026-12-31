@@ -36,15 +36,6 @@ struct C33RegisterInfo : public C33GenRegisterInfo {
     return &C33::GPRRegClass;
   }
 
-  const TargetRegisterClass *
-  getLargestLegalSuperClass(const TargetRegisterClass *RC,
-                            const MachineFunction &MF) const override;
-
-  bool shouldCoalesce(MachineInstr *MI, const TargetRegisterClass *SrcRC,
-                      unsigned SubReg, const TargetRegisterClass *DstRC,
-                      unsigned DstSubReg, const TargetRegisterClass *NewRC,
-                      LiveIntervals &LIS) const override;
-
   Register getFrameRegister(const MachineFunction &MF) const override;
 
   // For the address of a frame object out of reach of a vector load or store.

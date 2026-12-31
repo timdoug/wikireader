@@ -25,7 +25,6 @@ add_llvm_target(C33CodeGen
   C33ISelLoweringVector.cpp
   C33RegisterInfo.cpp
   C33SelectionDAGInfo.cpp
-  C33SplitNarrowRegs.cpp
   C33Subtarget.cpp
   C33TargetMachine.cpp
 

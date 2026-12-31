@@ -158,12 +158,10 @@ pointer is an entry address. Atomics are `ll.w`/`sc.w` and `ll.d`/`sc.d` loops, 
 thread pointer, and division uses `divremu.w`.
 
 `float` and `double` arithmetic is in hardware. A `double` is in an
-even-aligned register pair. Several instructions encode an operand in one
-bit, which selects between two registers. Instruction selection copies the
-value to a class of those two registers, and `C33SplitNarrowRegs.cpp` moves
-the copies back next to the instructions after common subexpression
-elimination and loop-invariant code motion, which otherwise leave one of the
-two registers occupied for a whole loop.
+even-aligned register pair. Both operands of single-precision arithmetic,
+packed byte arithmetic, CRC, division and line transfers can use any
+general register. They use the same two four-bit fields as integer ALU
+instructions.
 
 lld's `-m c33linux` emulation writes the 16-byte PLT entries of the ABI,
 `R_C33_JMP_SLOT` relocations, and thunks for calls that reach farther than
@@ -212,8 +210,9 @@ For the extended core:
   instructions of `kv260/MMU.md` 8.12 gives the same results on the CPU
   model of the emulator and on the build machine.
 - `tests/check-encodings.py --mmu`: the decode of all 65536 words matches GNU
-  objdump, and `llvm-mc` assembles the GNU text of all 42591 valid
-  instruction words back to the same words.
+  objdump, and `llvm-mc` assembles the GNU text of all 45247 valid
+  instruction words back to the same words. The test also alternates
+  scalar instructions with matching SIMD suffixes.
 - `../tests/abi/run-abi-mmu.sh`: 144 programs, whose halves are built by clang
   and GCC in both directions and linked as PIE, static PIE, `ET_EXEC` and
   against a shared library, print the same output as the GCC build. They

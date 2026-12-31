@@ -34,7 +34,6 @@ extern "C" LLVM_ABI LLVM_EXTERNAL_VISIBILITY void LLVMInitializeC33Target() {
   initializeC33AsmPrinterPass(PR);
   initializeC33DAGToDAGISelLegacyPass(PR);
   initializeC33DelaySlotFillerPass(PR);
-  initializeC33SplitNarrowRegsPass(PR);
 }
 
 namespace {
@@ -158,11 +157,6 @@ public:
   bool addInstSelector() override {
     addPass(createC33ISelDag(getC33TargetMachine(), getOptLevel()));
     return false;
-  }
-
-  void addPreRegAlloc() override {
-    if (getOptLevel() != CodeGenOptLevel::None)
-      addPass(createC33SplitNarrowRegsPass());
   }
 
   void addPreEmitPass() override {

@@ -57,27 +57,6 @@ BitVector C33RegisterInfo::getReservedRegs(const MachineFunction &MF) const {
   return Reserved;
 }
 
-// Some operands of extended instructions have two registers to be in. A copy
-// next to the instruction keeps that constraint off the rest of the live
-// range, where it could leave the allocator without a register; the
-// allocation hint of the copy removes it when the registers allow.
-bool C33RegisterInfo::shouldCoalesce(
-    MachineInstr *MI, const TargetRegisterClass *SrcRC, unsigned SubReg,
-    const TargetRegisterClass *DstRC, unsigned DstSubReg,
-    const TargetRegisterClass *NewRC, LiveIntervals &LIS) const {
-  return NewRC->getNumRegs() > 2 ||
-         (SrcRC->getNumRegs() <= 2 && DstRC->getNumRegs() <= 2);
-}
-
-// The allocator widens the class of a part that it splits off a live range to
-// this class when the instructions in the part permit it. Otherwise a value
-// from one of the classes with two registers stays in those two, which can
-// both be the arguments of a call.
-const TargetRegisterClass *C33RegisterInfo::getLargestLegalSuperClass(
-    const TargetRegisterClass *RC, const MachineFunction &MF) const {
-  return C33::GPRRegClass.hasSubClassEq(RC) ? &C33::GPRRegClass : RC;
-}
-
 Register C33RegisterInfo::getFrameRegister(const MachineFunction &MF) const {
   return MF.getSubtarget().getFrameLowering()->hasFP(MF) ? C33::R3 : C33::SP;
 }
