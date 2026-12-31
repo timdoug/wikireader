@@ -88,6 +88,37 @@ wait:
 	jrne	wait
 
 race:
+	# Exercise the shared vector store port from all CPUs. Each CPU
+	# slides a different register across its own pair of cache lines.
+	ld.w	%r4,%psr
+	xoor	%r4,0x2000
+	ld.w	%psr,%r4
+	xld.w	%r9,masks
+	vld.q	%v0,[%r9]
+	vdup.w	%v1,%r8
+	vadd.w	%v0,%v0,%v1
+	xld.w	%r9,vector_lines
+	ld.w	%r4,%r8
+	sll	%r4,5
+	add	%r9,%r4
+	ld.w	%r11,16
+	ld.w	%r13,%r8
+	add	%r13,1
+1:	vst.q	[%r9],%v0
+	vld.q	%v2,[%r9]
+	vceq.w	%v3,%v0,%v2
+	vmsk.b	%r4,%v3
+	xld.w	%r12,0xffff
+	cmp	%r4,%r12
+	xjrne	failed
+	# Check the first word through the scalar load path as well.
+	ld.w	%r4,[%r9]
+	cmp	%r4,%r13
+	xjrne	failed
+	add	%r9,1
+	sub	%r11,1
+	jrne	1b
+
 	xld.w	%r11,512
 1:	.short	0xaf54
 	add	%r4,1
@@ -229,6 +260,7 @@ go:	.long 0,0,0,0
 both:	.long 0,0,0,0
 done:	.long 0,0,0,0
 masks:	.long 1,2,4,8
+vector_lines:	.space 128
 descriptor:	.long entropy,0,4,2
 available:	.short 0,1,0,0
 	.balign 16

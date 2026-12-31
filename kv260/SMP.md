@@ -98,9 +98,10 @@ sudo python3 kv260/tools/mmu-test.py --disk "$DISK" --kernel "$out/vmlinux" \
     --emulator /usr/local/bin/c33-linuxd --no-compilers
 ```
 
-`test-smp` runs the cache
-and arbitration tests, then boots a bare-metal C33 program. Every CPU
-increments the same word 512 times with `ll.w` and `sc.w`, then a pair
+`test-smp` runs the cache and arbitration tests, then boots a bare-metal
+C33 program. The CPUs store distinct vectors at all 16 byte offsets and
+check the results with vector and scalar loads. Every CPU then increments
+the same word 512 times with `ll.w` and `sc.w`, then a pair
 of words with `ll.d` and `sc.d`, where both words must always be equal.
 The program also checks timer wakeup, local and remote interference with reservations,
 and concurrent sends to CPU0. Finally all CPUs reserve the completion
