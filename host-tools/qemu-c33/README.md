@@ -10,6 +10,11 @@ instruction.
     host-tools/qemu-c33/build.sh            # in the Linux VM
     host-tools/qemu-c33/binfmt.sh           # register with binfmt_misc
 
+Run `binfmt.sh` again after rebuilding the static emulator. The kernel
+keeps the registered executable open for chroots. Until you refresh it,
+a directly invoked QEMU can run a new instruction while a child started
+through `execve` still gets `SIGILL` for the same instruction.
+
 `build.sh` makes QEMU 11.2.0 from the release tarball, this directory's
 `files/` (`target/c33`, `linux-user/c33`, the gdb features) and
 `patches/` (the target's entries in QEMU's own files), in

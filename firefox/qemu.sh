@@ -30,10 +30,12 @@ fi
 # The address of the resolver of the VM.
 mkdir -p "$r/run"
 cp -L --remove-destination /etc/resolv.conf "$r/run/resolv.conf"
-if [ ! -e /proc/sys/fs/binfmt_misc/c33 ]; then
-	# ELF, 32-bit, little endian, EM_SE_C33.
-	printf '%s' ':c33:M:18:\x6b\x00:\xff\xff:'"$qemu"':F' |
-		sudo tee /proc/sys/fs/binfmt_misc/register >/dev/null
+# The F flag keeps the interpreter open across chroot. Refresh it after
+# rebuilding QEMU so child processes see the same ISA as their parent.
+entry=/proc/sys/fs/binfmt_misc/qemu-c33
+if [ ! -f "$entry" ] || [ "$qemu" -nt "$entry" ] ||
+   ! grep -Fxq "interpreter $qemu" "$entry"; then
+	"$root/host-tools/qemu-c33/binfmt.sh" "$qemu"
 fi
 exec sudo unshare -m sh -c '
 	mount --rbind /dev "$0/dev"; mount -t proc proc "$0/proc"
