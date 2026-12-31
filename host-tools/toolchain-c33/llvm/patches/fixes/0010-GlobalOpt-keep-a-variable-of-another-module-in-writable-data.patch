@@ -1,0 +1,26 @@
+From: Tim Douglas <me@timdoug.com>
+Subject: [PATCH] GlobalOpt: keep a variable of another module in writable data
+
+A const variable with a constructor becomes a constant when the constructor
+is evaluated. With ThinLTO another module can have a declaration of the
+variable that is not a constant, and a target with small data addresses it as
+writable data. The link then fails with a relocation out of range. Only a
+variable with local linkage becomes a constant now.
+
+diff --git a/llvm/lib/Transforms/IPO/GlobalOpt.cpp b/llvm/lib/Transforms/IPO/GlobalOpt.cpp
+--- a/llvm/lib/Transforms/IPO/GlobalOpt.cpp
++++ b/llvm/lib/Transforms/IPO/GlobalOpt.cpp
+@@ -2109,8 +2109,12 @@
+                       << " stores.\n");
+     for (const auto &Pair : NewInitializers)
+       Pair.first->setInitializer(Pair.second);
++    // Another module has a declaration of a variable without local linkage,
++    // and with ThinLTO that declaration is not a constant. The C33 and other
++    // targets with small data address it as writable data, so it stays there.
+     for (GlobalVariable *GV : Eval.getInvariants())
+-      GV->setConstant(true);
++      if (GV->hasLocalLinkage())
++        GV->setConstant(true);
+   }
+ 
+   return EvalSuccess;

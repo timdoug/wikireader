@@ -37,6 +37,8 @@ ABI in `../gcc/ABI.md`. The triple selects one of three targets:
                     vector argument out of the first stack slot;
                     fixes/0004 adds "OVERLAY ... > ivram AT> sdram" to
                     lld's script parser (samo-lib/grifo/lds/application.lds)
+                    fixes/0010 keeps a variable that another ThinLTO
+                    module addresses as data out of .rodata
     update-port.py  writes a development tree's changes back into files/
                     and patches/
     tests/          check-encodings.py, torture.py, torture-mmu.py,

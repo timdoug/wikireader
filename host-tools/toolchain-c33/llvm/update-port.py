@@ -27,6 +27,8 @@ PATCHES = {
         lambda p: p == 'llvm/lib/CodeGen/CodeGenPrepare.cpp',
     'fixes/0009-SelectionDAG-elide-an-argument-copy-only-from-one-stack-object.patch':
         lambda p: p == 'llvm/lib/CodeGen/SelectionDAG/SelectionDAGBuilder.cpp',
+    'fixes/0010-GlobalOpt-keep-a-variable-of-another-module-in-writable-data.patch':
+        lambda p: p == 'llvm/lib/Transforms/IPO/GlobalOpt.cpp',
     'port/0001-llvm-add-the-Seiko-Epson-C33-target.patch': lambda p: p.startswith('llvm/'),
     'port/0002-clang-add-the-C33-target.patch': lambda p: p.startswith('clang/'),
     'port/0003-lld-add-the-C33-target.patch': lambda p: p.startswith('lld/'),
