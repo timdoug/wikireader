@@ -35,6 +35,7 @@
 #include "inferior.h"
 #include "objfiles.h"
 #include "osabi.h"
+#include "progspace.h"
 #include "regcache.h"
 #include "symtab.h"
 #include "target.h"
@@ -167,6 +168,26 @@ c33_return_value (struct gdbarch *gdbarch, struct value *function,
 	regcache->cooked_write (C33_R5_REGNUM, regs + 4);
     }
   return RETURN_VALUE_REGISTER_CONVENTION;
+}
+
+/* The core is recorded in the ELF flags of the object containing the
+   instruction.  Without the section, opcodes falls back to the Advanced
+   core and prints C33ext arithmetic as data-pointer loads and stores.  */
+
+static int
+c33_print_insn (bfd_vma addr, disassemble_info *info)
+{
+  struct obj_section *sect = find_pc_section (addr);
+  info->section = sect != nullptr ? sect->the_bfd_section : nullptr;
+  /* JIT code lives outside the file's sections.  Use the main program's
+     core for that code.  */
+  if (sect == nullptr)
+    if (bfd *exec = current_program_space->exec_bfd ())
+      info->section = bfd_get_section_by_name (exec, ".text");
+  info->flavour = (info->section != nullptr
+		   ? bfd_get_flavour (info->section->owner)
+		   : bfd_target_unknown_flavour);
+  return default_print_insn (addr, info);
 }
 
 /* Whether ADDR is in a code section GDB knows.  */
@@ -400,6 +421,7 @@ c33_gdbarch_init (struct gdbarch_info info, struct gdbarch_list *arches)
   set_gdbarch_wchar_signed (gdbarch, 1);
 
   set_gdbarch_inner_than (gdbarch, core_addr_lessthan);
+  set_gdbarch_print_insn (gdbarch, c33_print_insn);
   set_gdbarch_frame_align (gdbarch, c33_frame_align);
   set_gdbarch_skip_prologue (gdbarch, c33_skip_prologue);
   set_gdbarch_return_value_as_value (gdbarch, c33_return_value);

@@ -12,7 +12,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--prefix", default="c33mmu-linux-musl-",
                         help="path and prefix of the tools, including the trailing dash")
-    prefix = parser.parse_args().prefix
+    parser.add_argument("--gdb", action="store_true",
+                        help="also check mode selection in the cross-debugger")
+    args = parser.parse_args()
+    prefix = args.prefix
 
     with tempfile.TemporaryDirectory() as tmp:
         obj = Path(tmp) / "ops.o"
@@ -89,6 +92,17 @@ def main():
         for x, y, op in pairs:
             if f"0x{x:04x},0x{y:04x}" not in dump or dump.count(op) != 1:
                 raise SystemExit(f"Incorrect vector/scalar boundary for {op}")
+        if args.gdb:
+            def disassemble(count):
+                return subprocess.check_output([prefix + "gdb", "-nx", "-batch", obj,
+                                                "-ex", f"x/{count}i 0"], text=True)
+
+            dump = disassemble(2 * len(pairs))
+            if any(dump.count(op) != 1 for _, _, op in pairs):
+                raise SystemExit("GDB didn't select the extended core")
+            result = assemble("-mc33pe", [".short 0xf4c4"])
+            if result.returncode or ".short" not in disassemble(1):
+                raise SystemExit("GDB didn't select the PE core")
 
         # Every mnemonic in the table of the assembler is covered above.
         table = Path(__file__).parent.parent / "binutils/files/opcodes/c33-opc.c"
