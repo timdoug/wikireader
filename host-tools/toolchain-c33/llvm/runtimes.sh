@@ -118,4 +118,23 @@ if [ -d "$sysroot" ]; then
 		-DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSROOT="$sysroot" \
 		-DCOMPILER_RT_BUILD_STANDALONE_LIBATOMIC=ON \
 		-DCOMPILER_RT_LIBATOMIC_LINK_FLAGS=-nostartfiles
+
+	# The runtime of -fprofile-generate, for the extended core.
+	case $linux_triple in
+	c33mmu-*)
+		echo "==> the profile runtime for $linux_triple"
+		profile=$work/profile-c33mmu
+		mkdir -p "$profile"
+		rm -f "$profile"/*.o
+		target="--target=$linux_triple --sysroot=$sysroot"
+		CFLAGS="-O2 -fPIC -fvisibility=hidden -DCOMPILER_RT_HAS_ATOMICS=1
+			-DCOMPILER_RT_HAS_FCNTL_LCK=1 -DCOMPILER_RT_HAS_UNAME=1
+			-I$src/compiler-rt/include -I$src/compiler-rt/lib/profile"
+		compile_all "$src/compiler-rt/lib/profile" "$profile" \
+			$(cd "$src/compiler-rt/lib/profile" && ls InstrProfiling*.c InstrProfilingRuntime.cpp)
+		rm -f "$resource/lib/$linux_triple/libclang_rt.profile.a"
+		"$bin/llvm-ar" rcs "$resource/lib/$linux_triple/libclang_rt.profile.a" \
+			"$profile"/*.o
+		;;
+	esac
 fi

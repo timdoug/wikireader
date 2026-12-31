@@ -857,6 +857,10 @@ def MULHS : C33Pseudo<(outs GPR:$rd), (ins GPR:$a, GPR:$b),
                       [(set GPR:$rd, (mulhs GPR:$a, GPR:$b))]>;
 def MULHU : C33Pseudo<(outs GPR:$rd), (ins GPR:$a, GPR:$b),
                       [(set GPR:$rd, (mulhu GPR:$a, GPR:$b))]>;
+def MULLHS : C33Pseudo<(outs GPR:$lo, GPR:$hi), (ins GPR:$a, GPR:$b),
+                       [(set GPR:$lo, GPR:$hi, (smullohi GPR:$a, GPR:$b))]>;
+def MULLHU : C33Pseudo<(outs GPR:$lo, GPR:$hi), (ins GPR:$a, GPR:$b),
+                       [(set GPR:$lo, GPR:$hi, (umullohi GPR:$a, GPR:$b))]>;
 }
 }
 

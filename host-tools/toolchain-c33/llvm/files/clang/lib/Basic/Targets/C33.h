@@ -94,6 +94,7 @@ public:
   }
 
   bool hasBitIntType() const override { return true; }
+  bool hasInt128Type() const override { return HasMMU; }
 };
 
 } // namespace targets

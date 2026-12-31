@@ -197,6 +197,9 @@ unsigned C33InstrInfo::getInstSizeInBytes(const MachineInstr &MI) const {
   case C33::MULHS:
   case C33::MULHU:
     return 4;
+  case C33::MULLHS:
+  case C33::MULLHU:
+    return 6;
   case C33::ATOMIC_CMP_SWAP32:
     return 14;
   case C33::ATOMIC_SWAP32:

@@ -729,6 +729,16 @@ void C33AsmPrinter::emitInstruction(const MachineInstr *MI) {
                      MCOperand::createReg(Half)});
     return;
   }
+  case C33::MULLHS:
+  case C33::MULLHU:
+    emit(MI->getOpcode() == C33::MULLHU ? C33::MLTUW : C33::MLTW,
+         {MCOperand::createReg(MI->getOperand(2).getReg()),
+          MCOperand::createReg(MI->getOperand(3).getReg())});
+    emit(C33::LDsr, {MCOperand::createReg(MI->getOperand(0).getReg()),
+                     MCOperand::createReg(C33::ALR)});
+    emit(C33::LDsr, {MCOperand::createReg(MI->getOperand(1).getReg()),
+                     MCOperand::createReg(C33::AHR)});
+    return;
   default:
     break;
   }

@@ -79,11 +79,12 @@ C33TargetLowering::C33TargetLowering(const TargetMachine &TM,
   for (unsigned Op : {ISD::SDIV, ISD::UDIV, ISD::SREM, ISD::UREM,
                       ISD::SDIVREM, ISD::UDIVREM})
     setOperationAction(Op, MVT::i32, Expand);
-  setOperationAction(ISD::SMUL_LOHI, MVT::i32, Expand);
+  // One multiplication gives both halves in %ahr:%alr.
+  setOperationAction(ISD::SMUL_LOHI, MVT::i32, Legal);
+  setOperationAction(ISD::UMUL_LOHI, MVT::i32, Legal);
   // add/adc and sub/sbc carry chains for 64-bit arithmetic.
   for (unsigned Op : {ISD::ADDC, ISD::ADDE, ISD::SUBC, ISD::SUBE})
     setOperationAction(Op, MVT::i32, Legal);
-  setOperationAction(ISD::UMUL_LOHI, MVT::i32, Expand);
 
   if (STI.hasMMU()) {
     // divremu.w gives the quotient and the remainder.

@@ -121,3 +121,25 @@ diff --git a/compiler-rt/lib/builtins/crtbegin.c b/compiler-rt/lib/builtins/crtb
  # else
  __attribute__((section(".fini_array"),
                 used)) static void (*__fini)(void) = __do_fini;
+diff --git a/compiler-rt/lib/profile/InstrProfiling.h b/compiler-rt/lib/profile/InstrProfiling.h
+--- a/compiler-rt/lib/profile/InstrProfiling.h
++++ b/compiler-rt/lib/profile/InstrProfiling.h
+@@ -364,7 +364,7 @@
+  * variable is defined as weak so that compiler can emit an overriding
+  * definition depending on user option.
+  */
+-COMPILER_RT_VISIBILITY extern uint64_t
++COMPILER_RT_VISIBILITY extern const uint64_t
+     INSTR_PROF_RAW_VERSION_VAR; /* __llvm_profile_raw_version */
+ 
+ /*!
+diff --git a/compiler-rt/lib/profile/InstrProfilingVersionVar.c b/compiler-rt/lib/profile/InstrProfilingVersionVar.c
+--- a/compiler-rt/lib/profile/InstrProfilingVersionVar.c
++++ b/compiler-rt/lib/profile/InstrProfilingVersionVar.c
+@@ -14,5 +14,5 @@
+  * user has not specified one. Set this up by moving the runtime's copy of this
+  * symbol to an object file within the archive.
+  */
+-COMPILER_RT_VISIBILITY COMPILER_RT_WEAK uint64_t INSTR_PROF_RAW_VERSION_VAR =
++COMPILER_RT_VISIBILITY COMPILER_RT_WEAK const uint64_t INSTR_PROF_RAW_VERSION_VAR =
+     INSTR_PROF_RAW_VERSION;

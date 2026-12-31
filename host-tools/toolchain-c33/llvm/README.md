@@ -85,6 +85,11 @@ bytes starts a 16-byte line, so that it runs from the fetch queue
 assembly of `c33/udivsi3.S`: the alignment in five tests and a loop over
 the quotient bits, the algorithm of libgcc's C33 routine.
 
+A product of two words is one `mltu.w` or `mlt.w` with both halves read from
+`%alr` and `%ahr`. For the extended core, clang has `__int128`, aligned to four
+bytes, and compiler-rt has the functions for it. `runtimes.sh` also builds
+`libclang_rt.profile.a` for that target, so `-fprofile-generate` works there.
+
 ## Linux on the PE core
 
 For `c33-unknown-linux-musl` the code is FDPIC (`../gcc/ABI.md`): %r15

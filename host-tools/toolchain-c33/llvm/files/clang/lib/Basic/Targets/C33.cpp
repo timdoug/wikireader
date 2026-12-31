@@ -20,6 +20,7 @@ C33TargetInfo::C33TargetInfo(const llvm::Triple &Triple, const TargetOptions &)
   resetDataLayout();
   // gcc/config/c33/c33.h: BIGGEST_ALIGNMENT is 32.
   LongLongAlign = 32;
+  Int128Align = 32;
   DoubleAlign = 32;
   LongDoubleWidth = 64;
   LongDoubleAlign = 32;
