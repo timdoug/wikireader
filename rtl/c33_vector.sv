@@ -281,7 +281,9 @@ module c33_vector (
         e1_idx <= rd;
         e2_idx <= e1_idx;
         w_idx <= e2_valid ? e2_idx : e1_idx;
-        if (dispatch && x_float)
+        // The index is live only while busy. Capture it on every idle
+        // clock, including dispatch, to keep issue off the clock enable.
+        if (!float_busy)
             float_idx <= rd;
         lw_idx <= load_idx;
         lw_size <= load_size;
@@ -290,6 +292,9 @@ module c33_vector (
     always @(posedge clk)
         if (!reset && e1_ends && e2_valid)
             $fatal(1, "two vector results in one clock");
+    always @(posedge clk)
+        if (!reset && dispatch && x_float && float_busy)
+            $fatal(1, "overlapping vector floating-point operations");
 `endif
 
     // ------------------------------------------------------------------
