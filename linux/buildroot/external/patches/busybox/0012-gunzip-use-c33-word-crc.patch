@@ -9,17 +9,15 @@ command benchmark took 8,241,416 clocks instead of 9,468,597.
 diff --git a/archival/libarchive/decompress_gunzip.c b/archival/libarchive/decompress_gunzip.c
 --- a/archival/libarchive/decompress_gunzip.c
 +++ b/archival/libarchive/decompress_gunzip.c
-@@ -962,10 +962,52 @@
+@@ -962,10 +962,50 @@
  	}
  }
  
 +#ifdef __c33mmu__
 +static ALWAYS_INLINE uint32_t c33_crc_word(uint32_t crc, uint32_t word)
 +{
-+	register uint32_t c __asm__("r6") = crc;
-+	register uint32_t w __asm__("r14") = word;
-+	__asm__(".short 0x01e6" : "+r" (c) : "r" (w));
-+	return c;
++	__asm__("crc32.w %0,%1" : "+r" (crc) : "r" (word));
++	return crc;
 +}
 +
 +/* The output window starts at a fresh xmalloc allocation. */
@@ -62,7 +60,7 @@ diff --git a/archival/libarchive/decompress_gunzip.c b/archival/libarchive/decom
  	gunzip_bytes_out += gunzip_outbuf_count;
  }
  
-@@ -1030,7 +1072,9 @@
+@@ -1030,7 +1070,9 @@
  	gunzip_bb = 0;
  
  	/* Create the crc table */

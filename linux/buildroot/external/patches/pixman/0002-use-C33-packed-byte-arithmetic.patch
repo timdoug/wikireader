@@ -8,7 +8,7 @@ results of the generic macros. Define the macros with them, so the
 diff --git a/pixman/pixman-combine32.h b/pixman/pixman-combine32.h
 --- a/pixman/pixman-combine32.h
 +++ b/pixman/pixman-combine32.h
-@@ -270,3 +270,48 @@ un8x4_add_un8x4 (uint32_t x, uint32_t y)
+@@ -270,3 +270,42 @@ un8x4_add_un8x4 (uint32_t x, uint32_t y)
  	x = r1__ | (r2__ << G_SHIFT);					\
      } while (0)
  #endif
@@ -23,21 +23,15 @@ diff --git a/pixman/pixman-combine32.h b/pixman/pixman-combine32.h
 +static force_inline uint32_t
 +c33_mul8x4 (uint32_t x, uint32_t a)
 +{
-+    register uint32_t d asm ("r6") = x;
-+    register uint32_t f asm ("r8") = a;
-+    /* mul8x4 %r6, %r8 */
-+    asm (".short 0x0386" : "+r" (d) : "r" (f));
-+    return d;
++    asm ("mul8x4 %0,%1" : "+r" (x) : "r" (a));
++    return x;
 +}
 +
 +static force_inline uint32_t
 +c33_addsat (uint32_t x, uint32_t y)
 +{
-+    register uint32_t d asm ("r6") = x;
-+    register uint32_t s asm ("r13") = y;
-+    /* addsat.b %r6, %r13 */
-+    asm (".short 0x03d6" : "+r" (d) : "r" (s));
-+    return d;
++    asm ("addsat.b %0,%1" : "+r" (x) : "r" (y));
++    return x;
 +}
 +
 +#undef UN8x4_MUL_UN8
