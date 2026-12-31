@@ -195,7 +195,9 @@ test-mmu: build/mmu-lockstep build/mmu_test.elf build/vector_test.elf build/mmu-
 			printf '%s\n' "$$result" | tail -1; \
 		done; \
 	done
-	build/mmu-lockstep build/vector_test.elf --stall 1
+	@set -e; for seed in 0 $(MMU_STALL_SEEDS); do \
+		build/mmu-lockstep build/vector_test.elf --stall $$seed; \
+	done
 
 test-stock: build/wremu-reference build/wremu-rtl
 	$(PYTHON) test_stock.py --reference build/wremu-reference --rtl build/wremu-rtl \

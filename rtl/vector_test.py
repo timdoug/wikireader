@@ -187,6 +187,23 @@ point(4, WIDE)
 for i in range(16):
     emit(8, 0x1010, 4, i)
 base.pop(4)
+# Keep these dependencies adjacent. A load feeds both multiplier inputs,
+# the product feeds the byte selector, and a binary32 result supplies the
+# third operand while an independent load uses the same write port. Then
+# overwrite a pending binary32 destination with a split load.
+print("""
+	vld.q	%v0,[%r4]
+	vmuln.b	%v1,%v0,%v0
+	valign	%v2,%v1,%v0,5
+	vitof.s	%v3,%v2
+	vld.q	%v4,[%r4+16]
+	vsel	%v5,%v2,%v4,%v3
+	vst.q	[%r4+48],%v5
+	vfadd.s	%v6,%v3,%v3
+	vld.q	%v6,[%r4+7]
+	vziph.h	%v7,%v0,%v6
+	vst.q	[%r4+64],%v7
+	vst.q	[%r4+80],%v6""")
 for i in range(count):
     rng.choices((operation, memory, fault, undefined, integer, dump), (50, 25, 2, 1, 15, 1))[0]()
     if rng.random() < .004:
