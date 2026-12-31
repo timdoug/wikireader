@@ -1,8 +1,9 @@
-Subject: [PATCH] libunwind, libcxxabi: add C33 FDPIC exception handling
+Subject: [PATCH] libunwind, libcxxabi: handle C33 FDPIC and C33ext exceptions
 
 Use musl's FDPIC load map to find unwind sections and use the frame's
 data pointer to resolve personality descriptors and RTTI. Capture and
 restore C33 register state using the existing DWARF register numbers.
+On C33ext the context includes v8 through v11 at DWARF numbers 40-43.
 
 diff --git a/libcxxabi/src/cxa_personality.cpp b/libcxxabi/src/cxa_personality.cpp
 --- a/libcxxabi/src/cxa_personality.cpp
@@ -37,22 +38,31 @@ diff --git a/libcxxabi/src/cxa_personality.cpp b/libcxxabi/src/cxa_personality.c
 diff --git a/libunwind/include/__libunwind_config.h b/libunwind/include/__libunwind_config.h
 --- a/libunwind/include/__libunwind_config.h
 +++ b/libunwind/include/__libunwind_config.h
-@@ -22,6 +22,7 @@
+@@ -22,6 +22,11 @@
  #define _LIBUNWIND_HIGHEST_DWARF_REGISTER_PPC64     116
  #define _LIBUNWIND_HIGHEST_DWARF_REGISTER_ARM64     95
  #define _LIBUNWIND_HIGHEST_DWARF_REGISTER_ARM       287
++#if defined(__c33mmu__)
++#define _LIBUNWIND_HIGHEST_DWARF_REGISTER_C33       43
++#else
 +#define _LIBUNWIND_HIGHEST_DWARF_REGISTER_C33       22
++#endif
  #define _LIBUNWIND_HIGHEST_DWARF_REGISTER_OR1K      32
  #define _LIBUNWIND_HIGHEST_DWARF_REGISTER_MIPS      65
  #define _LIBUNWIND_HIGHEST_DWARF_REGISTER_SPARC     31
-@@ -93,6 +94,11 @@
+@@ -93,6 +98,16 @@
  #    define _LIBUNWIND_CURSOR_SIZE 49
  #  endif
  #  define _LIBUNWIND_HIGHEST_DWARF_REGISTER _LIBUNWIND_HIGHEST_DWARF_REGISTER_ARM
 +# elif defined(__c33__)
 +#  define _LIBUNWIND_TARGET_C33 1
-+#  define _LIBUNWIND_CONTEXT_SIZE 9
-+#  define _LIBUNWIND_CURSOR_SIZE 16
++#  if defined(__c33mmu__)
++#    define _LIBUNWIND_CONTEXT_SIZE 17
++#    define _LIBUNWIND_CURSOR_SIZE 24
++#  else
++#    define _LIBUNWIND_CONTEXT_SIZE 9
++#    define _LIBUNWIND_CURSOR_SIZE 16
++#  endif
 +#  define _LIBUNWIND_HIGHEST_DWARF_REGISTER _LIBUNWIND_HIGHEST_DWARF_REGISTER_C33
  # elif defined(__or1k__)
  #  define _LIBUNWIND_TARGET_OR1K 1
@@ -334,7 +344,7 @@ diff --git a/libunwind/src/Registers.hpp b/libunwind/src/Registers.hpp
    REGISTERS_MIPS_O32,
    REGISTERS_MIPS_NEWABI,
    REGISTERS_SPARC,
-@@ -2786,8 +2787,76 @@
+@@ -2786,8 +2787,104 @@
    _LIBUNWIND_ABORT("ARM vector support not implemented");
  }
  #endif // _LIBUNWIND_TARGET_ARM
@@ -351,7 +361,7 @@ diff --git a/libunwind/src/Registers.hpp b/libunwind/src/Registers.hpp
 +  explicit Registers_c33(const void *registers) {
 +    static_assert(check_fit<Registers_c33, unw_context_t>::does_fit,
 +                  "C33 registers do not fit into unw_context_t");
-+    memcpy(_registers, registers, sizeof(_registers));
++    memcpy(this, registers, sizeof(*this));
 +  }
 +
 +  static constexpr int lastDwarfRegNum() {
@@ -376,6 +386,12 @@ diff --git a/libunwind/src/Registers.hpp b/libunwind/src/Registers.hpp
 +    static const char *const names[] = {
 +        "r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7",
 +        "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15", "sp", "pc"};
++#if defined(__c33mmu__)
++    if (validVectorRegister(num)) {
++      static const char *const vectors[] = {"v8", "v9", "v10", "v11"};
++      return vectors[num - FirstVector];
++    }
++#endif
 +    int i = index(num);
 +    return i < 0 ? "unknown register" : names[i];
 +  }
@@ -384,9 +400,25 @@ diff --git a/libunwind/src/Registers.hpp b/libunwind/src/Registers.hpp
 +  double getFloatRegister(int) const { _LIBUNWIND_ABORT("no C33 float register"); }
 +  void setFloatRegister(int, double) { _LIBUNWIND_ABORT("no C33 float register"); }
 +
++#if defined(__c33mmu__)
++  static bool validVectorRegister(int num) {
++    return num >= FirstVector && num < FirstVector + 4;
++  }
++  v128 getVectorRegister(int num) const {
++    if (!validVectorRegister(num))
++      _LIBUNWIND_ABORT("unsupported C33ext vector register");
++    return _vectors[num - FirstVector];
++  }
++  void setVectorRegister(int num, v128 value) {
++    if (!validVectorRegister(num))
++      _LIBUNWIND_ABORT("unsupported C33ext vector register");
++    _vectors[num - FirstVector] = value;
++  }
++#else
 +  bool validVectorRegister(int) const { return false; }
-+  v128 getVectorRegister(int) const { _LIBUNWIND_ABORT("no C33 vector register"); }
-+  void setVectorRegister(int, v128) { _LIBUNWIND_ABORT("no C33 vector register"); }
++  v128 getVectorRegister(int) const { _LIBUNWIND_ABORT("unsupported C33 vector register"); }
++  void setVectorRegister(int, v128) { _LIBUNWIND_ABORT("unsupported C33 vector register"); }
++#endif
 +
 +  uint32_t getSP() const { return _registers[16]; }
 +  void setSP(uint32_t value) { _registers[16] = value; }
@@ -405,6 +437,12 @@ diff --git a/libunwind/src/Registers.hpp b/libunwind/src/Registers.hpp
 +
 +  // The assembly routines store r0-r15, SP and PC in that order.
 +  uint32_t _registers[18] = {};
++#if defined(__c33mmu__)
++  // A scalar CFI save describes the full 128-bit register, including
++  // the upper lanes cleared by a scalar write.
++  static constexpr int FirstVector = 32 + 8;
++  v128 _vectors[4] = {};
++#endif
 +};
 +#endif // _LIBUNWIND_TARGET_C33
 +
@@ -486,7 +524,7 @@ diff --git a/libunwind/src/UnwindLevel1-gcc-ext.c b/libunwind/src/UnwindLevel1-g
 diff --git a/libunwind/src/UnwindRegistersRestore.S b/libunwind/src/UnwindRegistersRestore.S
 --- a/libunwind/src/UnwindRegistersRestore.S
 +++ b/libunwind/src/UnwindRegistersRestore.S
-@@ -890,6 +890,32 @@
+@@ -890,6 +890,38 @@
    JMP(lr)
  
  #endif
@@ -494,6 +532,12 @@ diff --git a/libunwind/src/UnwindRegistersRestore.S b/libunwind/src/UnwindRegist
 +#elif defined(__c33__)
 +
 +DEFINE_LIBUNWIND_FUNCTION(_ZN9libunwind13Registers_c336jumptoEv)
++#if defined(__c33mmu__)
++  vld.q %v8,[%r6+72]
++  vld.q %v9,[%r6+88]
++  vld.q %v10,[%r6+104]
++  vld.q %v11,[%r6+120]
++#endif
 +  ; Put the target PC on the target stack. ret pops it and restores SP.
 +  xld.w %r0,[%r6+64]
 +  xld.w %r1,[%r6+68]
@@ -522,7 +566,7 @@ diff --git a/libunwind/src/UnwindRegistersRestore.S b/libunwind/src/UnwindRegist
 diff --git a/libunwind/src/UnwindRegistersSave.S b/libunwind/src/UnwindRegistersSave.S
 --- a/libunwind/src/UnwindRegistersSave.S
 +++ b/libunwind/src/UnwindRegistersSave.S
-@@ -1049,7 +1049,35 @@
+@@ -1049,7 +1049,41 @@
    JMP(lr)
  
  #endif
@@ -552,6 +596,12 @@ diff --git a/libunwind/src/UnwindRegistersSave.S b/libunwind/src/UnwindRegisters
 +  xld.w [%r6+64],%r4
 +  ld.w %r4,[%sp]
 +  xld.w [%r6+68],%r4
++#if defined(__c33mmu__)
++  vst.q [%r6+72],%v8
++  vst.q [%r6+88],%v9
++  vst.q [%r6+104],%v10
++  vst.q [%r6+120],%v11
++#endif
 +  ld.w %r4,0
 +  ret
 +
