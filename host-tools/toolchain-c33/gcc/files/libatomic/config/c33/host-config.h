@@ -46,11 +46,12 @@ c33_load_8 (UTYPE *mptr)
 
   if (((uintptr_t) mptr & 7) == 0)
     {
-      register UTYPE old __asm__ ("r4");
 #ifdef __c33mmu__
-      __asm__ volatile ("ll.d\t%%r4,[%1]" : "=&r" (old)
+      UTYPE old;
+      __asm__ volatile ("ll.d\t%0,[%1]" : "=&r" (old)
 			: "r" (mptr) : "memory");
 #else
+      register UTYPE old __asm__ ("r4");
       UWORD psr;
       /* The kernel for the extended core emulates this sequence by its
 	 shape (arch/c33/kernel/legacy-atomic.c).  */
@@ -81,22 +82,23 @@ c33_compare_exchange_8 (UTYPE *mptr, UTYPE *eptr, UTYPE newval)
 
   if (((uintptr_t) mptr & 7) == 0)
     {
-      register UTYPE old __asm__ ("r4");
-      register UTYPE new __asm__ ("r8") = newval;
-      UWORD elow = expected, ehigh = expected >> 32;
 #ifdef __c33mmu__
-      __asm__ volatile ("1:\tll.d\t%%r4,[%1]\n\t"
-			"cmp\t%%r4,%2\n\t"
+      UTYPE old;
+      __asm__ volatile ("1:\tll.d\t%0,[%1]\n\t"
+			"cmp\t%0,%2\n\t"
 			"jrne\t2f\n\t"
-			"cmp\t%%r5,%3\n\t"
+			"cmp\t%R0,%R2\n\t"
 			"jrne\t2f\n\t"
-			"sc.d\t%%r8,[%1]\n\t"
+			"sc.d\t%3,[%1]\n\t"
 			"jrne\t1b\n"
 			"2:"
 			: "=&r" (old)
-			: "r" (mptr), "r" (elow), "r" (ehigh), "r" (new)
+			: "r" (mptr), "r" (expected), "r" (newval)
 			: "memory", "cc");
 #else
+      register UTYPE old __asm__ ("r4");
+      register UTYPE new __asm__ ("r8") = newval;
+      UWORD elow = expected, ehigh = expected >> 32;
       UWORD psr;
       /* As above.  */
       __asm__ volatile ("ld.w\t%1,%%psr\n\t"
