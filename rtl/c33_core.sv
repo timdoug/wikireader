@@ -1218,8 +1218,12 @@ module c33_core #(
     // and vector 6 follows the translation.
     wire loose = EXTENDED != 0 && unaligned && !x_strict;
     wire crossing = loose && (&data_low[3:2]) && (x_size == WORD || data_low[1]);
-    wire [3:0] data_bank = d_phys ? d_addr[31:28] : d_paddr[31:28];
-    wire outside = !LINE_STORE_BANKS[data_bank];
+    // Decode the translated bank once, in parallel with the physical
+    // address. Only the last gate of finish needs the RAM check for
+    // unaligned and vector accesses.
+    (* keep = "true" *) wire translated_ram = LINE_STORE_BANKS[d_paddr[31:28]];
+    wire outside = !(d_phys ? LINE_STORE_BANKS[d_addr[31:28]] : translated_ram);
+    (* keep = "true" *) wire check_data_bank = xs == X_RUN && x_cls == C_MEM && (loose || x_vmem);
     wire split = loose && (crossing || outside);
     // A vector access has any address in RAM and none outside. A store
     // checks both lines before the first write, and a load reads the
@@ -1346,8 +1350,8 @@ module c33_core #(
     reg [3:0] copy_bank;
     wire [31:0] next_line_addr = x_b + (xs == X_RUN && copy_tail ? 32'd15 : x_a);
     wire [3:0] direct_bank = xs == X_RUN ? x_b[31:28] : copy_bank;
-    wire [3:0] line_bank = d_phys ? direct_bank : d_paddr[31:28];
-    wire split_line = x_line && !LINE_STORE_BANKS[line_bank];
+    wire line_ram = d_phys ? LINE_STORE_BANKS[direct_bank] : translated_ram;
+    wire split_line = x_line && !line_ram;
     reg copy_line;
     wire wide_copy = copy_line && !split_line;
     // On a line read d_copy requests a merge with a saved source.
@@ -1396,7 +1400,7 @@ module c33_core #(
                                 req_dest = M_GPR;
                             if (crossing)
                                 req_dest = x_store ? M_NONE : M_TMP;
-                            finish = !split_line && !x_two && !split;
+                            finish = !split_line && !x_two && !crossing;
                             if (split_line)
                                 xs_next = X_FILL;
                             if (x_two || split)
@@ -1404,7 +1408,7 @@ module c33_core #(
                             if (x_vmem) begin
                                 req_size = 2'd3;
                                 req_dest = v_multi ? M_NONE : M_VECTOR;
-                                finish = !v_multi;
+                                finish = !x_store && !v_cross;
                                 xs_next = x_store && !v_cross ? X_VSTORE : X_VTAIL;
                             end
                         end
@@ -1683,6 +1687,8 @@ module c33_core #(
                 xs_next = X_JUMP;
             end
         end
+        if (check_data_bank && outside)
+            finish = 0;
         if (finish)
             xs_next = X_RUN;
     end
@@ -3113,7 +3119,7 @@ module c33_core #(
                             split_left <= x_size == WORD ? 2'd3 : 2'd1;
                             split_result <= !(x_postinc && rd == rs);
                             pair_step <= 0;
-                            pair_wide <= x_two && LINE_STORE_BANKS[line_bank];
+                            pair_wide <= x_two && line_ram;
                         end
                         C_STACK: if (!stack_noop && !x_stack_probe) begin
                             sp <= adjusted_sp;
