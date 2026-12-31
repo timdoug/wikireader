@@ -34,15 +34,13 @@ def main():
                     lines.append(f"{op} [%r{rb}]+,%r{rs}")
                     words.extend(struct.pack("<H", group | rb << 4 | rs))
 
-        unary = {"itof.s": 0x0120, "ftoi.s": 0x0130,
-                 "clz.w": 0x02e0, "ctz.w": 0x02f0}
+        unary = {"clz.w": 0x02e0, "ctz.w": 0x02f0}
         for op, base in unary.items():
             for rd in range(16):
                 lines.append(f"{op} %r{rd}")
                 words.extend(struct.pack("<H", base | rd))
         register_ops = {
             "mul8x4": 0xf000, "addsat.b": 0xf100, "crc32.w": 0xf200, "divremu.w": 0xf300,
-            "fadd.s": 0xf400, "fsub.s": 0xf500, "fmul.s": 0xf600, "fdiv.s": 0xf700,
         }
         for op, group in register_ops.items():
             for rs in range(16):
@@ -50,19 +48,23 @@ def main():
                     lines.append(f"{op} %r{rd},%r{rs}")
                     words.extend(struct.pack("<H", group | rs << 4 | rd))
 
-        # 1 marks an operand that is a register pair, so an even number.
-        fpu_ops = {
-            "fadd.d": (0xe000, 1, 1), "fsub.d": (0xe100, 1, 1),
-            "fmul.d": (0xe200, 1, 1), "fdiv.d": (0xe300, 1, 1),
-            "fcmp.d": (0xe400, 1, 1), "fcmp.s": (0xe500, 0, 0),
-            "itof.d": (0xe800, 1, 0), "utof.d": (0xe900, 1, 0),
-            "ftoi.d": (0xea00, 0, 1), "ftou.d": (0xeb00, 0, 1),
-            "fcvt.d.s": (0xec00, 1, 0), "fcvt.s.d": (0xed00, 0, 1),
-        }
-        for op, (base, rd_pair, rs_pair) in fpu_ops.items():
-            for rd in range(0, 16, 1 + rd_pair):
-                for rs in range(0, 16, 1 + rs_pair):
-                    lines.append(f"{op} %r{rd},%r{rs}")
+        fpu_ops = [
+            ("fadd.d", 0xe000, "dd"), ("fsub.d", 0xe100, "dd"),
+            ("fmul.d", 0xe200, "dd"), ("fdiv.d", 0xe300, "dd"),
+            ("fcmp.d", 0xe400, "dd"), ("fcmp.s", 0xe500, "ss"),
+            ("itof.s", 0xe600, "sr"), ("ftoi.s", 0xe700, "rs"),
+            ("itof.d", 0xe800, "dr"), ("utof.d", 0xe900, "dr"),
+            ("ftoi.d", 0xea00, "rd"), ("ftou.d", 0xeb00, "rd"),
+            ("fcvt.d.s", 0xec00, "ds"), ("fcvt.s.d", 0xed00, "sd"),
+            ("fadd.s", 0xf400, "ss"), ("fsub.s", 0xf500, "ss"),
+            ("fmul.s", 0xf600, "ss"), ("fdiv.s", 0xf700, "ss"),
+            ("fmov.s", 0xfb00, "sr"), ("fmov.s", 0xfc00, "rs"),
+            ("fmov.s", 0xfd00, "ss"), ("fmov.d", 0xfe00, "dd"),
+        ]
+        for op, base, (dst, src) in fpu_ops:
+            for rd in range(16):
+                for rs in range(16):
+                    lines.append(f"{op} %{dst}{rd},%{src}{rs}")
                     words.extend(struct.pack("<H", base | rs << 4 | rd))
 
         result = assemble("-mc33mmu", lines)
@@ -75,7 +77,7 @@ def main():
         dump = subprocess.check_output([prefix + "objdump", "-d", obj], text=True)
         instructions = re.findall(
             r"\b(fill\.w|copyu?\.w|crc32\.w|divremu\.w|mul8x4|addsat\.b|"
-            r"f(?:add|sub|mul|div|cmp)\.[sd]|[iuf]to[fiu]\.[sd]|fcvt\.(?:d\.s|s\.d)|"
+            r"f(?:add|sub|mul|div|cmp|mov)\.[sd]|[iuf]to[fiu]\.[sd]|fcvt\.(?:d\.s|s\.d)|"
             r"c[lt]z\.w)\s+(\S+)", dump)
         if [" ".join(pair) for pair in instructions] != lines:
             raise SystemExit("Disassembly didn't recover the original operands")
@@ -83,7 +85,7 @@ def main():
         # A prefixed word belongs to SIMD, even for reserved vector opcodes.
         # The same halfword immediately afterwards must decode independently.
         pairs = [(0xc002, 0xf013, "mul8x4"), (0xc000, 0xf4c4, "fadd.s"),
-                 (0xdfff, 0xf811, "fill.w")]
+                 (0xc070, 0xf311, "divremu.w")]
         result = assemble("-mc33mmu", [f".short 0x{x:04x},0x{y:04x},0x{y:04x}"
                                        for x, y, _ in pairs])
         if result.returncode:
@@ -125,13 +127,13 @@ def main():
                 raise SystemExit(f"{mode} decoded a reserved instruction")
 
         undefined("-mc33pe", [w for w, in struct.iter_unpack("<H", words)])
-        # Check all 352 vacated encodings as well as the reserved scalar groups.
-        holes = [base | rd for base in (0x0060, 0x0160, 0x0260, 0x0360, 0x01e0,
+        # Vacated encodings and the reserved scalar group.
+        holes = [base | rd for base in (0x0060, 0x0120, 0x0160, 0x0260, 0x0360, 0x01e0,
                                         0x0380, 0x03a0, 0xbf60, 0xbfa0)
                  for rd in range(32)]
         holes += [base | rd for base in (0x03d0, 0x03f0, 0x07c0, 0x07e0)
                   for rd in range(16)]
-        undefined("-mc33mmu", holes + list(range(0xfb00, 0x10000)))
+        undefined("-mc33mmu", holes + list(range(0xff00, 0x10000)))
 
         rejected = 0
         for op in unary:
@@ -148,16 +150,41 @@ def main():
                 if assemble(mode, [f"{op} %r2,%r3"]).returncode == 0:
                     raise SystemExit(f"{mode} accepted {op}")
                 rejected += 1
-        for op, (_, rd_pair, rs_pair) in fpu_ops.items():
-            for bad, line in ((rd_pair, f"{op} %r1,%r2"), (rs_pair, f"{op} %r2,%r1")):
-                if bad:
-                    if assemble("-mc33mmu", [line]).returncode == 0:
-                        raise SystemExit(f"Assembler accepted {line}")
-                    rejected += 1
+        for op, _, (dst, src) in fpu_ops:
             for mode in ("-mc33pe", "-mc33adv"):
-                if assemble(mode, [f"{op} %r2,%r4"]).returncode == 0:
+                if assemble(mode, [f"{op} %{dst}2,%{src}4"]).returncode == 0:
                     raise SystemExit(f"{mode} accepted {op}")
                 rejected += 1
+        for line in ("fadd.s %r1,%r2", "fmul.d %r2,%r4", "fcvt.s.d %d1,%s1",
+                     "itof.s %r4", "ftoi.s %r4", "fmov.s %r1,%r2", "fmov.d %s1,%d1",
+                     "fadd.s %s16,%s0", "fadd.d %d0,%dp", "ll.d %r1,[%r2]",
+                     "sc.d %r1,[%r2]", "vld.d %v0,[%sp+4096]", "vld.w %v0,[%r1+-2049]",
+                     "vld.q %v16,[%sp]", "vins.w %v1,4,%r0", "vget.w %r0,%v3,-1"):
+            if assemble("-mc33mmu", [line]).returncode == 0:
+                raise SystemExit(f"Assembler accepted {line}")
+            rejected += 1
+        transfers = [
+            ("vins.w %v15,1,%r0", 0xc041, 0xf30f),
+            ("vget.w %r5,%v3,3", 0xc053, 0xf335),
+            ("vld.d %v15,[%sp+-4096]", 0xd000, 0xfb1f),
+            ("vld.w %v12,[%sp+4095]", 0xcfff, 0xfb2c),
+            ("vst.d [%sp],%v3", 0xc000, 0xff13),
+            ("vst.w [%sp+4],%v7", 0xc004, 0xff27),
+            ("vld.q %v4,[%r5]+16", 0xd010, 0xf854),
+            ("vst.d [%r7+-2048],%v8", 0xc800, 0xfd78),
+            ("vld.w %v11,[%r8+2047]", 0xc7ff, 0xfa8b),
+        ]
+        result = assemble("-mc33mmu", [line for line, _, _ in transfers])
+        if result.returncode:
+            raise SystemExit(result.stderr)
+        subprocess.run([prefix + "objcopy", "-O", "binary", "-j", ".text", obj, raw],
+                       check=True)
+        if raw.read_bytes() != b"".join(struct.pack("<HH", p, h) for _, p, h in transfers):
+            raise SystemExit("Unexpected SIMD transfer encoding")
+        dump = subprocess.check_output([prefix + "objdump", "-d", obj], text=True)
+        for line, _, _ in transfers:
+            if line not in " ".join(dump.split()):
+                raise SystemExit(f"Failed to disassemble {line}")
         for op in line_ops:
             invalid = [f"{op} [%r0],%r1", f"{op} %r0,%r1", f"{op} [%r1]+,1"]
             for line in invalid:

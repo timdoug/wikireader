@@ -83,6 +83,20 @@ extern const struct c33_opcode c33_pe_opcodes[];
 /* The extended core's instructions, enabled by -mc33mmu.  */
 extern int g_iMmu;
 extern const struct c33_opcode c33_mmu_opcodes[];
+
+/* Operand indices in c33_operands for scalar views of a SIMD register.  */
+enum { C33_SD = 75, C33_SS, C33_DD, C33_DS };
+
+static inline char
+c33_register_bank (unsigned int index)
+{
+  switch (index)
+    {
+    case C33_SD: case C33_SS: return 's';
+    case C33_DD: case C33_DS: return 'd';
+    default: return 'r';
+    }
+}
 /* add T.Tazaki 2003/11/18 <<< */
 
 /* add T.Tazaki 2004/07/30 >>> */

@@ -2080,6 +2080,164 @@ c33_insert_operand (unsigned long insn,
 }
 
 
+/* Match exactly %s0..%s15, %d0..%d15 or %v0..%v15.  Keep these out
+   of register_name so the PE and ADV parsers never see them.  */
+static int
+c33_numbered_register (char **str, char bank)
+{
+  char *p = *str;
+  unsigned int n;
+
+  while (isspace (*p))
+    ++p;
+  if (p[0] != '%' || tolower (p[1]) != bank || !isdigit (p[2]))
+    return -1;
+  n = p[2] - '0';
+  p += 3;
+  if (n == 1 && isdigit (*p))
+    n = 10 + *p++ - '0';
+  if (n > 15 || isalnum (*p) || *p == '_')
+    return -1;
+  *str = p;
+  return n;
+}
+
+static bool
+c33_fp_register (expressionS *ex, char bank)
+{
+  int n = c33_numbered_register (&input_line_pointer, bank);
+  if (n < 0)
+    return false;
+  ex->X_op = O_register;
+  ex->X_add_number = n;
+  ex->X_add_symbol = ex->X_op_symbol = NULL;
+  return true;
+}
+
+static bool
+c33_take (char **str, char token)
+{
+  while (isspace (**str))
+    ++*str;
+  if (**str != token)
+    return false;
+  ++*str;
+  return true;
+}
+
+/* The scalar and SIMD register views use the same memory and lane
+   instructions.  Emit the prefix and its consumer as one instruction.  */
+static bool
+c33_vector_transfer (const char *name, char *p)
+{
+  int a, d, group, prefix;
+  char *end, *out;
+
+  if (!strcmp (name, "vins.w") || !strcmp (name, "vget.w"))
+    {
+      bool insert = name[1] == 'i';
+      long lane;
+
+      d = c33_numbered_register (&p, insert ? 'v' : 'r');
+      if (d < 0 || !c33_take (&p, ','))
+        return false;
+      if (!insert)
+        {
+          a = c33_numbered_register (&p, 'v');
+          if (a < 0 || !c33_take (&p, ','))
+            return false;
+        }
+      lane = strtol (p, &end, 0);
+      if (end == p || lane < 0 || lane > 3)
+        return false;
+      p = end;
+      if (insert)
+        {
+          if (!c33_take (&p, ','))
+            return false;
+          a = c33_numbered_register (&p, 'r');
+          if (a < 0)
+            return false;
+        }
+      group = 3;
+      prefix = (insert ? 0x40 : 0x50) | lane;
+    }
+  else
+    {
+      bool store = name[1] == 's', stack, after, in_brackets;
+      int size, limit;
+      long offset = 0;
+
+      if ((strncmp (name, "vld.", 4) && strncmp (name, "vst.", 4))
+          || !name[4] || name[5])
+        return false;
+      switch (name[4])
+        {
+        case 'q': size = 0; break;
+        case 'd': size = 1; break;
+        case 'w': size = 2; break;
+        default: return false;
+        }
+      if (!store)
+        {
+          d = c33_numbered_register (&p, 'v');
+          if (d < 0 || !c33_take (&p, ','))
+            return false;
+        }
+      if (!c33_take (&p, '['))
+        return false;
+      while (isspace (*p))
+        ++p;
+      stack = !strncasecmp (p, "%sp", 3);
+      if (stack)
+        {
+          a = size;
+          p += 3;
+        }
+      else
+        {
+          a = c33_numbered_register (&p, 'r');
+          if (a < 0)
+            return false;
+        }
+      in_brackets = !c33_take (&p, ']');
+      after = !in_brackets && !stack && c33_take (&p, '+');
+      if (in_brackets || after)
+        {
+          if (in_brackets && !c33_take (&p, '+') && *p != '-')
+            return false;
+          offset = strtol (p, &end, 0);
+          if (end == p)
+            return false;
+          p = end;
+          if (in_brackets && !c33_take (&p, ']'))
+            return false;
+        }
+      if (store)
+        {
+          if (!c33_take (&p, ','))
+            return false;
+          d = c33_numbered_register (&p, 'v');
+          if (d < 0)
+            return false;
+        }
+      limit = stack ? 4096 : 2048;
+      if (offset < -limit || offset >= limit)
+        return false;
+      group = (store ? 12 : 8) + (stack ? 3 : size);
+      prefix = (offset & (2 * limit - 1)) | (after ? 0x1000 : 0);
+    }
+  while (isspace (*p))
+    ++p;
+  if (*p)
+    return false;
+  dwarf2_emit_insn (0);
+  out = frag_more (4);
+  md_number_to_chars (out, 0xc000 | prefix, 2);
+  md_number_to_chars (out + 2, 0xf000 | group << 8 | a << 4 | d, 2);
+  return true;
+}
+
 static char                 copy_of_instruction [128];
 
 void
@@ -2148,6 +2306,9 @@ md_assemble (char * str)
 
     if (*s != '\0')
         *s++ = '\0';
+
+    if (g_iMmu && str[0] == 'v' && c33_vector_transfer (str, s))
+      return;
 
     /* find the first opcode with the proper name */
     opcode = (struct c33_opcode *) str_hash_find (c33_hash, str);
@@ -2514,12 +2675,13 @@ md_assemble (char * str)
                 }
                 else if ((operand->flags & C33_OPERAND_REG) != 0) 
                 {
-                    if (!register_name (& ex))
+                    char bank = c33_register_bank (*opindex_ptr);
+                    if (!(bank == 'r' ? register_name (&ex)
+                                      : c33_fp_register (&ex, bank)))
                     {
-                    /* YES  */
                         errmsg = _("invalid register name");
                     }
-                    else if (g_iMmu && (opcode->opcode & 0xf000) == 0xe000
+                    else if (g_iMmu && (opcode->opcode & 0xfe00) == 0xee00
                              && ((opcode->mask >> operand->shift) & 1)
                              && (ex.X_add_number & 1))
                       errmsg = _("64-bit operand must be an even-numbered register");

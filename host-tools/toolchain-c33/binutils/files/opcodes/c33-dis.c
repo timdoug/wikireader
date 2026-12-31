@@ -271,6 +271,49 @@ static char *find_symbolname_for_address(bfd_vma vma, struct disassemble_info *i
 }
 /* <<<<< ADDED D.Fujimoto 2007/10/03 */
 
+/* Decode the prefixed transfers used for the scalar and vector views.
+   Unknown vector operations stay together as a pair of halfwords.  */
+static bool
+c33_vector_transfer (struct disassemble_info *info, unsigned int p,
+                     unsigned int insn)
+{
+  unsigned int group = (insn >> 8) & 15;
+  unsigned int a = (insn >> 4) & 15, d = insn & 15;
+
+  if (group == 3 && (p & ~3u) == 0x40)
+    info->fprintf_func (info->stream, "  vins.w   %%v%u,%u,%%r%u", d, p & 3, a);
+  else if (group == 3 && (p & ~3u) == 0x50)
+    info->fprintf_func (info->stream, "  vget.w   %%r%u,%%v%u,%u", d, a, p & 3);
+  else if (group >= 8)
+    {
+      bool stack = (group & 3) == 3;
+      bool after = !stack && (p & 0x1000);
+      unsigned int size = stack ? a : group & 3;
+      const char *base = stack ? "%sp" : c33_reg_names[a];
+      int sign = stack ? 4096 : 2048;
+      int offset = (int) ((p & (2 * sign - 1)) ^ sign) - sign;
+      char address[32];
+
+      if (size > 2)
+        return false;
+      if (after)
+        snprintf (address, sizeof address, "[%s]+%d", base, offset);
+      else if (offset)
+        snprintf (address, sizeof address, "[%s+%d]", base, offset);
+      else
+        snprintf (address, sizeof address, "[%s]", base);
+      if (group < 12)
+        info->fprintf_func (info->stream, "  vld.%c    %%v%u,%s", "qdw"[size],
+                            d, address);
+      else
+        info->fprintf_func (info->stream, "  vst.%c    %s,%%v%u", "qdw"[size],
+                            address, d);
+    }
+  else
+    return false;
+  return true;
+}
+
 static int
 disassemble (bfd_vma memaddr,
              struct disassemble_info *info,
@@ -344,8 +387,9 @@ disassemble (bfd_vma memaddr,
             && (tail[1] & 0xf0) == 0xf0)
           {
             g_iExtCnt = 0;
-            info->fprintf_func (info->stream, "  .short  0x%04lx,0x%04x",
-                                insn, (unsigned int) bfd_getl16 (tail));
+            if (!c33_vector_transfer (info, insn & 0x1fff, bfd_getl16 (tail)))
+              info->fprintf_func (info->stream, "  .short  0x%04lx,0x%04x",
+                                  insn, (unsigned int) bfd_getl16 (tail));
             return 4;
           }
 
@@ -363,9 +407,11 @@ disassemble (bfd_vma memaddr,
                                     c33_reg_names[insn & 15],
                                     c33_reg_names[(insn >> 4) & 15]);
               else if (x->operands[1])
-                info->fprintf_func (info->stream, " %s,%s",
-                                    c33_reg_names[insn & 15],
-                                    c33_reg_names[(insn >> 4) & 15]);
+                info->fprintf_func (info->stream, " %%%c%u,%%%c%u",
+                                    c33_register_bank (x->operands[0]),
+                                    (unsigned int) (insn & 15),
+                                    c33_register_bank (x->operands[1]),
+                                    (unsigned int) ((insn >> 4) & 15));
               else if (x->operands[0])
                 info->fprintf_func (info->stream, " %s",
                                     c33_reg_names[insn & 15]);
