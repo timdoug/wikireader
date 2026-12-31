@@ -247,10 +247,15 @@ int compare(const State &rtl, const State &ref, uint32_t retired_pc)
     return bad;
 }
 
-void print_log()
+int print_log()
 {
     static const char *const kinds[] = {"fetch", "load", "store", "rmw"};
     uint32_t end = ram_read(ram_c, KDATA + 20, 4);
+    if (!end) return 0; // Only mmu_test.S records exceptions.
+    if (end < LOG || end > 0x10000 || (end - LOG) % 24) {
+        std::fprintf(stderr, "invalid exception log end 0x%08x\n", end);
+        return 1;
+    }
     for (uint32_t e = LOG; e + 24 <= end; e += 24) {
         uint32_t v = ram_read(ram_c, e, 4), far = ram_read(ram_c, e + 4, 4);
         uint32_t fsr = ram_read(ram_c, e + 8, 4), pc = ram_read(ram_c, e + 12, 4);
@@ -261,6 +266,7 @@ void print_log()
         else
             std::printf("  vector %2u  pc %08x  psr %08x  usp %08x\n", v, pc, psr, usp);
     }
+    return 0;
 }
 } // namespace
 
@@ -512,7 +518,7 @@ int main(int argc, char **argv)
                 break;
             }
     }
-    print_log();
+    bad += print_log();
     if (doubles)
         std::printf("stores of eight bytes: %u\n", doubles);
     if (early_used || early_stale)

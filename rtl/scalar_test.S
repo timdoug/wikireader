@@ -3,9 +3,7 @@
  * emulator, including when the base is also the displacement or value. */
 #include "mmu_test.h"
 
-	.section .ktext,"ax"
-	/* Keep the unrolled program above the stack and result area. */
-	.org 0xf000
+	.section .test,"ax"
 	.global _start
 _start:
 	xld.w	%r4,KSTACK

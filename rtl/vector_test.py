@@ -117,13 +117,7 @@ def dump():
 
 
 print("""#include "mmu_test.h"
-.macro wsr sreg, rs
-	.short	0xa000 | ((\\rs) << 4) | (\\sreg)
-.endm
-.macro rsr rd, sreg
-	.short	0xa400 | ((\\sreg) << 4) | (\\rd)
-.endm
-	.section .ktext,"ax"
+	.section .test,"ax"
 	.global	_start
 _start:
 	xld.w	%r4,KSTACK
@@ -145,10 +139,10 @@ _start:
 	ld.w	%r4,0
 	ld.w	%ttbr,%r4
 	xld.w	%r4,ROOT1 + 1
-	wsr	4, 4
-	.short	0x0320
+	ld.w	%ptbr,%r4
+	tlbi.all
 	ld.w	%r4,1
-	wsr	7, 4
+	ld.w	%mmucr,%r4
 	xld.w	%r4,0x81204800
 	ld.w	%sp,%r4
 	xld.w	%r4,data
@@ -166,16 +160,16 @@ next:	ld.w	%r12,[%sp+1]
 	ld.w	[%sp+1],%r12
 	reti
 	/* Skip the prefix and the halfword of a page fault. */
-page:	rsr	13, 5
-	rsr	14, 6
+page:	ld.w	%r13,%far
+	ld.w	%r14,%fsr
 	ld.w	%r12,[%sp+1]
 	add	%r12,4
 	ld.w	[%sp+1],%r12
 undefined:
 	reti
 	/* The first vector instruction, or one after VE was cleared. */
-enable:	rsr	13, 5
-	rsr	14, 6
+enable:	ld.w	%r13,%far
+	ld.w	%r14,%fsr
 	ld.w	%r12,[%sp]
 	xoor	%r12,0x2000
 	ld.w	[%sp],%r12

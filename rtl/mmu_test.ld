@@ -4,6 +4,10 @@ ENTRY(_start)
 SECTIONS
 {
 	.ktext 0x1000 : { *(.ktext) }
+	ASSERT(. <= 0x7000, "MMU test overlaps the kernel stack")
+	/* Long generated programs go above KSTACK, KDATA and LOG. */
+	.test 0x10000 : { *(.test) }
+	ASSERT(. <= 0x100000, "MMU test overlaps the page tables")
 	.kfar 0x3ff000 : { *(.kfar) }
 	.utext 0x40000000 : AT(0x200000) { *(.utext) }
 	.utext_end 0x40000ffe : AT(0x200ffe) { *(.utext_end) }
