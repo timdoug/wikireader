@@ -35,16 +35,14 @@ module c33_float #(
     reg [31:0] value;
     reg [4:0] distance;
 
-    // An alignment shift jams the discarded bits into the low bit.
-    // Leave enough guard bits for a borrow and a normalization shift.
-    function automatic [31:0] right_jam(input [31:0] v, input [4:0] n);
-        reg [31:0] mask;
-        begin
-            mask = ~(32'hffff_ffff << n);
-            right_jam = (v >> n) | {31'b0, |(v & mask)};
-        end
-    endfunction
-    reg [31:0] big, small_mag, aligned;
+    // Alignment, gradual underflow and conversion to integer share a
+    // barrel shifter. Register its input alongside the distance so the
+    // operand mux stays out of the shift path. Only TRUNCATE discards
+    // the low bits without folding them into the sticky bit.
+    reg [31:0] big, shift_in, aligned;
+    wire [31:0] shifted = shift_in >> distance;
+    wire [31:0] discarded = shift_in & ~(32'hffff_ffff << distance);
+    wire [31:0] jammed = shifted | {31'b0, |discarded};
     reg subtract;
     wire [9:0] gap = ax >= ay ? ax - ay : ay - ax;
     wire larger_y = ax < ay || (ax == ay && mx < my);
@@ -110,6 +108,7 @@ module c33_float #(
                     else if (ex >= 158)
                         result <= x[31] ? 32'h8000_0000 : 32'h7fff_ffff;
                     else begin
+                        shift_in <= {2'b01, x[22:0], 7'b0};
                         distance <= 5'd29 - ex[4:0]; // 157 - ex, modulo 32
                         phase <= TRUNCATE;
                     end
@@ -174,13 +173,13 @@ module c33_float #(
                 sign <= larger_y ? sy : x[31];
                 subtract <= x[31] != sy;
                 big <= {1'b0, larger_y ? my : mx, 7'b0};
-                small_mag <= {1'b0, larger_y ? mx : my, 7'b0};
+                shift_in <= {1'b0, larger_y ? mx : my, 7'b0};
                 exponent <= (larger_y ? ay : ax) + 1'b1;
                 distance <= |gap[9:5] ? 31 : gap[4:0];
                 phase <= ALIGN;
             end
             ALIGN: begin
-                aligned <= right_jam(small_mag, distance);
+                aligned <= jammed;
                 phase <= SUM;
             end
             SUM: begin
@@ -232,6 +231,7 @@ module c33_float #(
                     result <= {sign, 31'b0};
                     phase <= COMPLETE;
                 end else if (exponent <= 0) begin
+                    shift_in <= value;
                     distance <= 5'd1 - exponent[4:0];
                     phase <= TINY;
                 end else begin
@@ -240,7 +240,7 @@ module c33_float #(
                 end
             end
             TINY: begin
-                value <= right_jam(value, distance);
+                value <= jammed;
                 exponent <= 0;
                 phase <= ROUND;
             end
@@ -249,7 +249,7 @@ module c33_float #(
                 phase <= COMPLETE;
             end
             TRUNCATE: begin
-                value <= {1'b0, mx, 7'b0} >> distance;
+                value <= shifted;
                 phase <= NEGATE;
             end
             NEGATE: begin
