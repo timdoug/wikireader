@@ -453,13 +453,20 @@ c33_rtx_costs (rtx x, machine_mode mode, int outer_code,
       *total = COSTS_N_INSNS (const_costs (x, code));
       return true;
 
-    case MOD:
-    case DIV:
     case UMOD:
     case UDIV:
-      /* A word divide takes a call and a software loop.  Even a
-         ten-bit quotient costs dozens of instructions.  Let expmed
-         trade it for a multiply and shifts for constant divisors.  */
+      if (TARGET_C33_MMU && mode == SImode)
+	{
+	  /* divremu.w takes one word and up to 36 clocks including
+	     alignment and writeback.  The remainder needs a move.  */
+	  *total = COSTS_N_INSNS ((speed ? 36 : 1) + (code == UMOD));
+	  return false;
+	}
+      /* FALLTHRU */
+    case MOD:
+    case DIV:
+      /* Other word divides call a helper.  Let expmed trade the call
+         for a multiply and shifts for constant divisors.  */
       if (speed && mode == SImode)
 	*total = COSTS_N_INSNS (64);
       else if (TARGET_C33E && !speed)
@@ -3983,7 +3990,8 @@ c33_can_inline_p (tree caller, tree callee)
 static void
 c33_init_libfuncs (void)
 {
-  set_optab_libfunc (udivmod_optab, SImode, "__udivsi3");
+  if (!TARGET_C33_MMU)
+    set_optab_libfunc (udivmod_optab, SImode, "__udivsi3");
   set_optab_libfunc (sdivmod_optab, SImode, "__divsi3");
 }
 

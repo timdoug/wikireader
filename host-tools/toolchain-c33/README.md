@@ -235,10 +235,11 @@ variadic forwarding, relocations, instruction extension, and exception rules.
 
 ### Integer division on the extended Linux core
 
-The four signed and unsigned 32-bit quotient and remainder helpers of
-the c33mmu libgcc, static and shared, use
-[`divremu.w`](../../kv260/MMU.md#87-unsigned-division). They are one
-object with `__udivmodsi4`.
+On C33ext, GCC emits [`divremu.w`](../../kv260/MMU.md#87-unsigned-division)
+for unsigned 32-bit division and reads the remainder from `%alr` for
+`%`. A quotient and remainder for the same operands can share a single
+divide. The four signed and unsigned 32-bit quotient and remainder
+helpers in libgcc also use this instruction.
 
 Build the runtime check with the cross-compiler and run it in C33 Linux.
 
@@ -249,7 +250,8 @@ for kind in static shared; do
 done
 ```
 
-Each program checks boundary values and 32,768 pseudorandom inputs, then
+Each program checks the operators and helpers on boundary values and
+32,768 pseudorandom inputs, then
 times batches of signed and unsigned division. `--quick` shortens
 the batches for RTL simulation. To test another build without installing it,
 run `LD_LIBRARY_PATH=/path/to/library ./divbench-shared` inside the guest.

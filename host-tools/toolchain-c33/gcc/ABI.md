@@ -141,9 +141,9 @@ target - see *Data areas* below.
 * Floating-point arguments and results use the integer registers.
   Addition calls `__adddf3` for `double` and `__addsf3` for `float` on
   the cores without an FPU. With `-mc33mmu`, GCC emits the instructions
-  of the FPU, which works on the same registers: a `double` operand is an
-  even register, with the low word, and the next one, and the second
-  input of `float` arithmetic is `%r6` or `%r7`. Arguments keep the
+  of the FPU. Either input of single-precision arithmetic can use any
+  general register. A double occupies an even register and the next one,
+  with the low word in the even register. Arguments keep the
   places above, so a `double` that arrives in `%r7:%r8` is moved to an
   even pair by the callee.
 * `char`/`short` arguments are promoted to `int`. Narrow return values are

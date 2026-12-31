@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
-/* Exercise the four 32-bit C33 libgcc entry points, including the
- * C33 convention at zero. Exercise both -static-libgcc and -shared-libgcc.
+/* Exercise unsigned C operators and the four 32-bit C33 libgcc entry points,
+ * including the C33 convention at zero. Try -static-libgcc and -shared-libgcc.
  * Compare identities in 64 bits so the oracle never needs a divide.
  */
 #define _POSIX_C_SOURCE 200809L
@@ -15,6 +15,24 @@ extern uint32_t __umodsi3(uint32_t, uint32_t);
 extern int32_t __divsi3(int32_t, int32_t);
 extern int32_t __modsi3(int32_t, int32_t);
 
+/* Exercise separate quotient and remainder patterns as well as a combined
+ * divide.  Keep all three independent of the calls to the runtime helpers. */
+static __attribute__((noinline)) uint32_t quotient(uint32_t a, uint32_t b)
+{
+    return a / b;
+}
+
+static __attribute__((noinline)) uint32_t remainder_u32(uint32_t a, uint32_t b)
+{
+    return a % b;
+}
+
+static __attribute__((noinline)) uint32_t both(uint32_t a, uint32_t b, uint32_t *r)
+{
+    *r = a % b;
+    return a / b;
+}
+
 static int check(uint32_t a, uint32_t b)
 {
     uint32_t q = __udivsi3(a, b), r = __umodsi3(a, b);
@@ -22,6 +40,11 @@ static int check(uint32_t a, uint32_t b)
     int32_t sq = __divsi3(n, d), sr = __modsi3(n, d);
     int ok = b ? r < b && (uint64_t)q * b + r == a : q == 0 && r == a;
 
+    if (b) {
+        uint32_t rem;
+        ok &= both(a, b, &rem) == q && rem == r;
+        ok &= quotient(a, b) == q && remainder_u32(a, b) == r;
+    }
     if (d == 0)
         ok &= sq == 0 && sr == n;
     else if (n == INT32_MIN && d == -1)

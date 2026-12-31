@@ -323,7 +323,7 @@
 
 enum reg_class
 {
-  NO_REGS, SIBCALL_REGS, SF_SRC_REGS, SAVED_REGS, EVEN_REGS, GENERAL_REGS,
+  NO_REGS, SIBCALL_REGS, SAVED_REGS, EVEN_REGS, GENERAL_REGS,
   SP_REGS, BASE_REGS, ALL_REGS, LIM_REG_CLASSES
 };
 
@@ -332,7 +332,7 @@ enum reg_class
 /* Give names of register classes as strings for dump file.  */
 
 #define REG_CLASS_NAMES							\
-{ "NO_REGS", "SIBCALL_REGS", "SF_SRC_REGS", "SAVED_REGS", "EVEN_REGS",	\
+{ "NO_REGS", "SIBCALL_REGS", "SAVED_REGS", "EVEN_REGS",	\
   "GENERAL_REGS", "SP_REGS", "BASE_REGS", "ALL_REGS", "LIM_REGS" }
 
 /* Define which registers fit in which classes.
@@ -362,7 +362,6 @@ enum reg_class
 {                                              \
   { 0x00000000 }, /* NO_REGS       */          \
   { 0x00004000 }, /* SIBCALL_REGS: %r14 */     \
-  { 0x000000c0 }, /* SF_SRC_REGS: %r6 and %r7 */ \
   { 0x0000000f }, /* SAVED_REGS: %r0-%r3, callee-saved */ \
   { 0x0030ffff }, /* EVEN_REGS   = GENERAL_REGS */ \
   { 0x0030ffff }, /* GENERAL_REGS: %r0-%r15 + .fp/.ap */ \
@@ -381,7 +380,6 @@ enum reg_class
    accept them.  Only %alr, %ahr and CC are genuinely unallocatable.  */
 #define REGNO_REG_CLASS(REGNO)						\
   ((REGNO) == STACK_POINTER_REGNUM ? SP_REGS				\
-   : ((REGNO) == 6 || (REGNO) == 7) ? SF_SRC_REGS			\
    : (REGNO) == 14 ? SIBCALL_REGS					\
    : ((REGNO) < 16 || (REGNO) == FRAME_POINTER_REGNUM			\
       || (REGNO) == ARG_POINTER_REGNUM) ? GENERAL_REGS : NO_REGS)

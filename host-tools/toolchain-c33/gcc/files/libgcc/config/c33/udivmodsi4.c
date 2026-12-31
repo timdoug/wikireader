@@ -58,13 +58,11 @@ inline __attribute__ ((gnu_inline, always_inline))
 unsigned long
 __udivmodsi4 (unsigned long num, unsigned long den, int modwanted)
 {
-  register unsigned long d __asm__ ("r12") = den;
-
   if (modwanted)
     __asm__ ("divremu.w\t%0,%1\n\tld.w\t%0,%%alr"
-	     : "+r" (num) : "r" (d) : "alr");
+	     : "+r" (num) : "r" (den) : "alr");
   else
-    __asm__ ("divremu.w\t%0,%1" : "+r" (num) : "r" (d) : "alr");
+    __asm__ ("divremu.w\t%0,%1" : "+r" (num) : "r" (den) : "alr");
   return num;
 }
 
