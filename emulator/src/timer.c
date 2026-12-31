@@ -105,11 +105,17 @@ static void write_da16(struct timerblk *t, uint32_t reg, uint16_t value)
 #define TICKS_PER_MICROSECOND 60u
 #define RAW_HZ (TICKS_PER_MICROSECOND * 1000000u)
 
-static uint64_t mono_ns(void)
+uint64_t timer_mono_ns(void)
 {
+#ifdef __APPLE__
+	/* CLOCK_MONOTONIC there takes four times as long to read. */
+	return clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+#else
 	struct timespec ts;
+
 	clock_gettime(CLOCK_MONOTONIC, &ts);
 	return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+#endif
 }
 
 /*
@@ -131,13 +137,13 @@ static uint64_t mono_ns(void)
 void timer_use_wallclock(struct timerblk *t)
 {
 	t->wallclock = true;
-	t->t0_ns = mono_ns();
+	t->t0_ns = timer_mono_ns();
 }
 
 static uint64_t raw_now(struct timerblk *t)
 {
 	if (t->wallclock) {
-		uint64_t us = (mono_ns() - t->t0_ns) / 1000ull;
+		uint64_t us = (timer_mono_ns() - t->t0_ns) / 1000ull;
 		return us * TICKS_PER_MICROSECOND;
 	}
 	if (!t->cycles)
@@ -516,7 +522,7 @@ void timer_reset(struct timerblk *t)
 	t->cmu = cmu;
 	t->wallclock = wall;
 	if (wall)
-		t->t0_ns = mono_ns();
+		t->t0_ns = timer_mono_ns();
 }
 
 void timer_attach(struct mem *m, struct timerblk *t, const uint64_t *cycles,

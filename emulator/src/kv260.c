@@ -95,14 +95,6 @@ static struct {
 } rx_queue[RX_QUEUE];
 static unsigned rx_head, rx_count;
 
-static uint64_t mono_ns(void)
-{
-	struct timespec ts;
-
-	clock_gettime(CLOCK_MONOTONIC, &ts);
-	return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
-}
-
 /*
  * Interleave one instruction per enabled processor. All CPUs use the same
  * physical memory and devices. This is a functional model for testing
@@ -121,10 +113,17 @@ static struct c33 *processor(unsigned id)
 	return id ? &secondary[id - 1] : &cpu;
 }
 
-/* Local timers share the emulator's 60 MHz time base. */
+/*
+ * With wall time the devices are polled, and the host clock is read, once
+ * for this many rounds of one instruction per processor.
+ */
+enum { WALL_ROUNDS = 64 };
+static uint64_t wall_ticks;
+
+/* The local timers count the 60 MHz time base of the emulator. */
 static uint64_t smp_ticks(void)
 {
-	return core_time ? cpu.clk : mono_ns() / 1000 * 60;
+	return core_time ? cpu.clk : timer_mono_ns() / 1000 * 60;
 }
 
 static bool smp_irq(void *ctx, unsigned *vector, unsigned *priority)
@@ -132,7 +131,8 @@ static bool smp_irq(void *ctx, unsigned *vector, unsigned *priority)
 	struct c33 *c = ctx;
 	unsigned id = c->sr[SR_CPUID];
 
-	if (pending[id] || (deadline[id] && smp_ticks() >= deadline[id])) {
+	if (pending[id] ||
+	    (deadline[id] && (core_time ? cpu.clk : wall_ticks) >= deadline[id])) {
 		*vector = pending[id] ? 0xf0 : 0xf1;
 		*priority = 7;
 		return true;
@@ -256,6 +256,15 @@ static bool smp_step(void)
 
 		if (i && !entry_pc[i])
 			continue;
+		if (c->sleeping && !c->nmi_pending) {
+			unsigned vector, priority;
+
+			if (!smp_irq(c, &vector, &priority)) {
+				c->cycles++;
+				c->sleep_cycles++;
+				continue;
+			}
+		}
 		writer = c;
 		mem.pc_src = &c->cur_pc;
 		c33_step(c);
@@ -403,7 +412,7 @@ static void slirp_error(const char *msg, void *opaque)
 
 static int64_t slirp_clock(void *opaque)
 {
-	return (int64_t)mono_ns();
+	return (int64_t)timer_mono_ns();
 }
 
 struct slirp_timer {
@@ -462,7 +471,7 @@ static void slirp_timer_mod(void *timer, int64_t expire_ms, void *opaque)
 
 static void slirp_run_timers(void)
 {
-	int64_t now = (int64_t)(mono_ns() / 1000000u);
+	int64_t now = (int64_t)(timer_mono_ns() / 1000000u);
 
 	for (struct slirp_timer *t = timers; t; t = t->next) {
 		if (t->expire_ms < 0 || t->expire_ms > now)
@@ -717,6 +726,7 @@ int main(int argc, char **argv)
 	struct timerblk timer;
 	const char *stop = NULL;
 	unsigned long iterations = 0;
+	uint64_t polled = 0;
 	bool stdin_ready = false;
 	uint64_t uart_due = 0;
 
@@ -886,6 +896,8 @@ int main(int argc, char **argv)
 			continue;
 		}
 
+		if (!core_time)
+			wall_ticks = smp_ticks();
 		uart_poll(&uart);
 		timer_poll(&timer, &cpu);
 		wdt_poll(&wdt);
@@ -909,7 +921,10 @@ int main(int argc, char **argv)
 		idle = cpu.sleeping && !cpu.irq_pending && !cpu.nmi_pending;
 		if (idle)
 			idle = smp_idle(&local_deadline);
-		if (idle || (++iterations & 0xfff) == 0) {
+		/* Host files are polled every 4096 rounds or every millisecond. */
+		if (idle || (core_time ? (++iterations & 0xfff) == 0 :
+			     wall_ticks - polled >= 60000)) {
+			polled = wall_ticks;
 			uint32_t timeout = 0;
 			int wait_ms = 0;
 			uint64_t t0 = 0, skip = 0;
@@ -931,7 +946,7 @@ int main(int argc, char **argv)
 			} else if (idle) {
 				wait_ms = 10;
 				if (timer.deadline_valid) {
-					uint64_t now = (mono_ns() - timer.t0_ns) /
+					uint64_t now = (timer_mono_ns() - timer.t0_ns) /
 						       1000u * 60u;
 					uint64_t ms = timer.next_deadline > now ?
 						(timer.next_deadline - now) / 60000u : 0;
@@ -940,7 +955,7 @@ int main(int argc, char **argv)
 						wait_ms = (int)ms;
 				}
 				if (stream.due_us) {
-					uint64_t now = mono_ns() / 1000;
+					uint64_t now = timer_mono_ns() / 1000;
 					uint64_t ms = stream.due_us > now ?
 						(stream.due_us - now) / 1000 : 0;
 
@@ -984,7 +999,7 @@ int main(int argc, char **argv)
 			if (idle) {
 				if (timeout < (uint32_t)wait_ms)
 					wait_ms = (int)timeout;
-				t0 = mono_ns();
+				t0 = timer_mono_ns();
 			}
 			if (poll(pfd, npfd, wait_ms) < 0 && errno != EINTR)
 				npfd = 0;
@@ -997,7 +1012,7 @@ int main(int argc, char **argv)
 			}
 			if (control >= 0 && (stream.due_us ||
 			    (npfd && (pfd[control_index].revents & POLLIN)))) {
-				uint64_t now = core_time ? cpu.clk / 60 : mono_ns() / 1000;
+				uint64_t now = core_time ? cpu.clk / 60 : timer_mono_ns() / 1000;
 
 				if (now >= stream.due_us) {
 					control_poll(&ctl, &stream, control, now);
@@ -1017,7 +1032,7 @@ int main(int argc, char **argv)
 			}
 			if (idle) {
 				uint64_t elapsed = skipping ? skip :
-					(mono_ns() - t0) / 1000u * 60u;
+					(timer_mono_ns() - t0) / 1000u * 60u;
 
 				cpu.cycles += elapsed;
 				cpu.clk += elapsed;
@@ -1043,10 +1058,14 @@ int main(int argc, char **argv)
 
 		if (idle)
 			continue;
-		if (!smp_step()) {
-			stop = "core halted";
-			break;
+		for (int i = core_time || limit ? 1 : WALL_ROUNDS; i; --i) {
+			if (!smp_step()) {
+				stop = "core halted";
+				break;
+			}
 		}
+		if (stop)
+			break;
 	}
 
 	if (disk_ready >= 0)

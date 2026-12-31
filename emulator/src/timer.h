@@ -51,6 +51,8 @@ struct timerblk {
 /* Drive the tick from real elapsed time rather than emulated cycles. */
 void timer_use_wallclock(struct timerblk *t);
 /* Service due comparisons and present pending interrupts on every poll. */
+/* Nanoseconds of the monotonic host clock. */
+uint64_t timer_mono_ns(void);
 void timer_poll(struct timerblk *t, struct c33 *cpu);
 /* Clear counters and pending deadlines, keeping the clock sources. */
 void timer_reset(struct timerblk *t);
