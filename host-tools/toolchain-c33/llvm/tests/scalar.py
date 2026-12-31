@@ -15,12 +15,16 @@ void accumulate(double *restrict x, const double *restrict y, int n) {
     for (int i = 0; i < n; ++i)
         x[i] += y[i];
 }
-extern void opaque(void);
+extern double opaque(void);
 double preserve(double a, double b) {
     double x = a + b;
-    opaque();
-    return x * b;
+    return x * opaque();
 }
+#ifdef __c33mmu__
+void scratch(void) { __asm__ volatile ("" ::: "d8", "s9", "v10", "d11"); }
+double ninth(double a, float b, double c, float d, double e, float f,
+             double g, float h, double i) { return i + h + g; }
+#endif
 unsigned quotient(unsigned x, unsigned y) { return x / y; }
 unsigned both(unsigned x, unsigned y, unsigned *r) {
     *r = x % y;
@@ -54,17 +58,20 @@ for core in ('c33', 'c33mmu'):
             if re.search(r'%(?:s|d|v)\d+|divremu\.w', assembly):
                 sys.exit(f'{target}: unexpected extended instruction')
         elif (fp.count('fadd.s') != 1 or fp.count('fmul.s') != 1 or
-              fp.count('fmov.s') != 4 or len(fp) > 7 or
+              'fmov.s' in fp or len(fp) > 3 or
               div.count('divremu.w') != 1 or len(div) > 3 or
               both.count('divremu.w') != 1 or len(both) > 5):
             sys.exit(f'{target}: unexpected arithmetic sequence\n{assembly}')
         elif (body('dadd').count('fadd.d') != 1 or
-              body('dadd').count('vins.w') != 2 or
-              body('dadd').count('vget.w') != 1 or
+              len(body('dadd')) != 2 or
               body('accumulate').count('vld.d') != 2 or
               body('accumulate').count('vst.d') != 1 or
               'fmov.s' in body('accumulate') or
-              'vst.q' in body('preserve') or 'vld.q' in body('preserve')):
+              body('ninth').count('vld.d') != 1 or
+              body('preserve').count('vst.q') != 1 or
+              body('preserve').count('vld.q') != 1 or
+              body('scratch').count('vst.q') != 4 or
+              body('scratch').count('vld.q') != 4):
             sys.exit(f'{target}: unexpected double or loop code\n{assembly}')
         print(f'{target}: scalar instructions and delay slots passed')
 

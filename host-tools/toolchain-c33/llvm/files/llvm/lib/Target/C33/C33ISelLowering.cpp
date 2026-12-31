@@ -242,6 +242,27 @@ static bool CC_C33(unsigned ValNo, MVT ValVT, MVT LocVT,
     return false;
   }
 
+  // Only the extended core has legal scalar FP register types. S and D
+  // share the same eight argument slots, independent of the GPR cursor.
+  if (LocVT == MVT::f32 || LocVT == MVT::f64) {
+    static const MCPhysReg Single[] = {C33::S0, C33::S1, C33::S2, C33::S3,
+                                       C33::S4, C33::S5, C33::S6, C33::S7};
+    static const MCPhysReg Double[] = {C33::D0, C33::D1, C33::D2, C33::D3,
+                                       C33::D4, C33::D5, C33::D6, C33::D7};
+    if (!ArgFlags.isVarArg()) {
+      MCRegister Reg = State.AllocateReg(LocVT == MVT::f32
+                                             ? ArrayRef(Single)
+                                             : ArrayRef(Double));
+      if (Reg) {
+        State.addLoc(CCValAssign::getReg(ValNo, ValVT, Reg, LocVT, LocInfo));
+        return false;
+      }
+    }
+    unsigned Offset = State.AllocateStack(LocVT.getStoreSize(), Align(4));
+    State.addLoc(CCValAssign::getMem(ValNo, ValVT, Offset, LocVT, LocInfo));
+    return false;
+  }
+
   if (LocVT == MVT::i1 || LocVT == MVT::i8 || LocVT == MVT::i16) {
     LocVT = MVT::i32;
     LocInfo = ArgFlags.isSExt()   ? CCValAssign::SExt
@@ -292,11 +313,12 @@ SDValue C33TargetLowering::LowerFormalArguments(
 
   for (unsigned I = 0, E = ArgLocs.size(); I != E; ++I) {
     CCValAssign &VA = ArgLocs[I];
+    MVT LocVT = VA.getLocVT();
     SDValue Val;
     if (VA.isRegLoc()) {
-      Register VReg = RegInfo.createVirtualRegister(&C33::GPRRegClass);
+      Register VReg = RegInfo.createVirtualRegister(getRegClassFor(LocVT));
       RegInfo.addLiveIn(VA.getLocReg(), VReg);
-      Val = DAG.getCopyFromReg(Chain, DL, VReg, MVT::i32);
+      Val = DAG.getCopyFromReg(Chain, DL, VReg, LocVT);
     } else if (Ins[I].Flags.isByVal()) {
       // The copy is the argument: its address.
       int FI = MFI.CreateFixedObject(Ins[I].Flags.getByValSize(),
@@ -304,8 +326,9 @@ SDValue C33TargetLowering::LowerFormalArguments(
       InVals.push_back(DAG.getFrameIndex(FI, MVT::i32));
       continue;
     } else {
-      int FI = MFI.CreateFixedObject(4, VA.getLocMemOffset(), true);
-      Val = DAG.getLoad(MVT::i32, DL, Chain, DAG.getFrameIndex(FI, MVT::i32),
+      int FI = MFI.CreateFixedObject(LocVT.getStoreSize(), VA.getLocMemOffset(),
+                                     true);
+      Val = DAG.getLoad(LocVT, DL, Chain, DAG.getFrameIndex(FI, MVT::i32),
                         MachinePointerInfo::getFixedStack(MF, FI));
     }
     if (VA.getLocInfo() == CCValAssign::SExt)
@@ -903,41 +926,42 @@ unsigned C33TargetLowering::getNumRegisters(LLVMContext &Ctx, EVT VT,
 MVT C33TargetLowering::getRegisterTypeForCallingConv(LLVMContext &Ctx,
                                                      CallingConv::ID CC,
                                                      EVT VT) const {
-  // A vector in an argument or a result travels lane by lane.
-  if (Subtarget.hasMMU() && VT.isVector())
-    return getRegisterTypeForCallingConv(Ctx, CC, VT.getVectorElementType());
-  MVT R = TargetLowering::getRegisterTypeForCallingConv(Ctx, CC, VT);
-  return R == MVT::f32 || R == MVT::f64 ? MVT::i32 : R;
+  // C vector arguments are coerced by Clang. Keep the lane-wise integer
+  // convention for vector values introduced by IR transformations.
+  if (Subtarget.hasMMU() && VT.isVector()) {
+    EVT Elt = VT.getVectorElementType();
+    return Elt.isFloatingPoint()
+               ? MVT::i32
+               : TargetLowering::getRegisterTypeForCallingConv(Ctx, CC, Elt);
+  }
+  return TargetLowering::getRegisterTypeForCallingConv(Ctx, CC, VT);
 }
 
 unsigned
 C33TargetLowering::getNumRegistersForCallingConv(LLVMContext &Ctx,
                                                  CallingConv::ID CC,
                                                  EVT VT) const {
-  if (Subtarget.hasMMU() && VT.isVector())
-    return VT.getVectorNumElements() *
-           getNumRegistersForCallingConv(Ctx, CC, VT.getVectorElementType());
-  unsigned N = TargetLowering::getNumRegistersForCallingConv(Ctx, CC, VT);
-  MVT R = TargetLowering::getRegisterTypeForCallingConv(Ctx, CC, VT);
-  return R == MVT::f64 ? 2 * N : N;
+  if (Subtarget.hasMMU() && VT.isVector()) {
+    EVT Elt = VT.getVectorElementType();
+    unsigned Parts = Elt == MVT::f64
+                         ? 2
+                         : TargetLowering::getNumRegistersForCallingConv(
+                               Ctx, CC, Elt);
+    return VT.getVectorNumElements() * Parts;
+  }
+  return TargetLowering::getNumRegistersForCallingConv(Ctx, CC, VT);
 }
 
 unsigned C33TargetLowering::getVectorTypeBreakdownForCallingConv(
     LLVMContext &Ctx, CallingConv::ID CC, EVT VT, EVT &IntermediateVT,
     unsigned &NumIntermediates, MVT &RegisterVT) const {
-  if (Subtarget.hasMMU()) {
-    IntermediateVT = VT.getVectorElementType();
-    NumIntermediates = VT.getVectorNumElements();
-    RegisterVT = getRegisterTypeForCallingConv(Ctx, CC, IntermediateVT);
-    return getNumRegistersForCallingConv(Ctx, CC, VT);
-  }
-  unsigned N = TargetLowering::getVectorTypeBreakdownForCallingConv(
-      Ctx, CC, VT, IntermediateVT, NumIntermediates, RegisterVT);
-  if (RegisterVT == MVT::f64)
-    N *= 2;
-  if (RegisterVT == MVT::f32 || RegisterVT == MVT::f64)
-    RegisterVT = MVT::i32;
-  return N;
+  if (!Subtarget.hasMMU())
+    return TargetLowering::getVectorTypeBreakdownForCallingConv(
+        Ctx, CC, VT, IntermediateVT, NumIntermediates, RegisterVT);
+  IntermediateVT = VT.getVectorElementType();
+  NumIntermediates = VT.getVectorNumElements();
+  RegisterVT = getRegisterTypeForCallingConv(Ctx, CC, VT);
+  return getNumRegistersForCallingConv(Ctx, CC, VT);
 }
 
 // Keep the integer pair opaque to type legalization: one LL/SC or
@@ -953,8 +977,8 @@ static SDValue splitGPRPair(SelectionDAG &DAG, const SDLoc &DL, SDValue V) {
   return DAG.getNode(ISD::BUILD_PAIR, DL, MVT::i64, Words, Words.getValue(1));
 }
 
-// A binary64 argument or result is two words. The generic split goes through
-// i64, which is illegal in the library calls made after type legalization.
+// An explicit integer-register constraint can request the bits of a
+// double. Ordinary scalar FP calls keep the value in a single register.
 bool C33TargetLowering::splitValueIntoRegisterParts(
     SelectionDAG &DAG, const SDLoc &DL, SDValue Val, SDValue *Parts,
     unsigned NumParts, MVT PartVT, std::optional<CallingConv::ID> CC) const {

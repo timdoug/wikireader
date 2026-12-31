@@ -92,11 +92,16 @@ def GPRPair : RegisterClass<"C33", [untyped], 32,
   let Size = 64;
 }
 
-// These three views are caller-saved. Stack slots have word alignment.
-def FPR : RegisterClass<"C33", [f32], 32, (add (sequence "S%u", 0, 15))>;
-def DPR : RegisterClass<"C33", [f64], 32, (add (sequence "D%u", 0, 15))>;
-def VR : RegisterClass<"C33", [v16i8, v8i16, v4i32, v4f32], 32,
-                       (add (sequence "V%u", 0, 15))> {
+// Allocate the volatile registers first in every view. The four
+// preserved registers are saved at their full width on first use.
+class C33FPRegs<string Prefix, list<ValueType> Types>
+    : RegisterClass<"C33", Types, 32,
+                    (add (sequence Prefix#"%u", 0, 7),
+                         (sequence Prefix#"%u", 12, 15),
+                         (sequence Prefix#"%u", 8, 11))>;
+def FPR : C33FPRegs<"S", [f32]>;
+def DPR : C33FPRegs<"D", [f64]>;
+def VR : C33FPRegs<"V", [v16i8, v8i16, v4i32, v4f32]> {
   let Size = 128;
 }
 

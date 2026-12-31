@@ -28,6 +28,7 @@
 #include "ABIInfoImpl.h"
 #include "TargetInfo.h"
 #include "clang/AST/RecordLayout.h"
+#include "clang/Basic/TargetInfo.h"
 
 using namespace clang;
 using namespace clang::CodeGen;
@@ -168,8 +169,17 @@ void C33ABIInfo::computeInfo(CGFunctionInfo &FI) const {
     I.info = classifyArgumentType(I.type);
     if (N >= Named)
       continue;
-    // A vector outside a record is aligned to the whole size in GCC.
+    // C33ext passes scalar FP values (including records with that
+    // machine mode) in an independent bank. They neither align nor
+    // consume the integer argument cursor, even if the bank is full.
     QualType Ty = I.type;
+    if (I.info.isDirect() && getTarget().hasFeature("c33mmu")) {
+      llvm::Type *T = I.info.getCoerceToType();
+      if (T ? T->isFloatTy() || T->isDoubleTy()
+            : Ty->isRealFloatingType() && getContext().getTypeSize(Ty) <= 64)
+        continue;
+    }
+    // A vector outside a record is aligned to the whole size in GCC.
     unsigned Words = (Ty->isVectorType() ? getContext().getTypeSize(Ty)
                                          : getContext().getTypeAlign(Ty)) /
                      32;

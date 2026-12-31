@@ -27,17 +27,20 @@ const MCPhysReg *
 C33RegisterInfo::getCalleeSavedRegs(const MachineFunction *MF) const {
   // %r15 is saved by a function with a call that can change it, by the
   // register mask of the call.
-  return MF->getSubtarget<C33Subtarget>().isLinuxELF() ? CSR_C33_DP_SaveList
-                                                       : CSR_C33_SaveList;
+  const auto &ST = MF->getSubtarget<C33Subtarget>();
+  if (ST.isLinuxELF())
+    return CSR_C33Ext_DP_SaveList;
+  return ST.hasMMU() ? CSR_C33Ext_SaveList : CSR_C33_SaveList;
 }
 
 const uint32_t *C33RegisterInfo::getLocalCallPreservedMask() const {
-  return CSR_C33_DP_RegMask;
+  return CSR_C33Ext_DP_RegMask;
 }
 
 const uint32_t *C33RegisterInfo::getCallPreservedMask(const MachineFunction &MF,
                                                       CallingConv::ID) const {
-  return CSR_C33_RegMask;
+  return MF.getSubtarget<C33Subtarget>().hasMMU() ? CSR_C33Ext_RegMask
+                                                   : CSR_C33_RegMask;
 }
 
 BitVector C33RegisterInfo::getReservedRegs(const MachineFunction &MF) const {

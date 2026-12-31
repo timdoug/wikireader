@@ -51,7 +51,7 @@ public:
   bool handleTargetFeatures(std::vector<std::string> &Features,
                             DiagnosticsEngine &Diags) override;
   bool hasFeature(StringRef Feature) const override {
-    return Feature == "c33";
+    return Feature == "c33" || (Feature == "c33mmu" && HasMMU);
   }
 
   // GCC's bare-metal C33 types: int32_t, int_least32_t and char32_t are

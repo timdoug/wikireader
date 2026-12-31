@@ -245,13 +245,21 @@ bool C33FrameLowering::assignCalleeSavedSpillSlots(
   for (const CalleeSavedInfo &I : CSI) {
     if (I.getReg() == C33::R15)
       SavesR15 = true;
-    else
+    else if (C33::GPRRegClass.contains(I.getReg()))
       N = std::max<int>(N, I.getReg() - C33::R0);
   }
   auto *FI = MF.getInfo<C33MachineFunctionInfo>();
   FI->setSavedHighest(N);
   FI->setSavesR15(SavesR15);
+  // The CFA is aligned to 16. Place whole vector registers on cache
+  // line boundaries below the return address and integer save block.
+  int VectorOffset = -int(alignTo(4 + FI->getSaveSize(), 16));
   for (CalleeSavedInfo &I : CSI) {
+    if (C33::VRRegClass.contains(I.getReg())) {
+      VectorOffset -= 16;
+      I.setFrameIdx(MFI.CreateFixedSpillStackObject(16, VectorOffset));
+      continue;
+    }
     if (I.getReg() == C33::R15) {
       I.setFrameIdx(
           MFI.CreateFixedSpillStackObject(4, -4 - int(FI->getSaveSize())));
@@ -291,6 +299,21 @@ bool C33FrameLowering::spillCalleeSavedRegisters(
         .addReg(C33::R15)
         .setMIFlag(MachineInstr::FrameSetup);
   }
+  // emitPrologue allocates the rest of the frame before these stores.
+  for (const CalleeSavedInfo &I : CSI) {
+    Register Reg = I.getReg();
+    if (!C33::VRRegClass.contains(Reg))
+      continue;
+    MBB.addLiveIn(Reg);
+    TII.storeRegToStackSlot(MBB, MI, Reg, true, I.getFrameIdx(),
+                            &C33::VRRegClass, Register(), MachineInstr::FrameSetup);
+    if (MF.needsFrameMoves())
+      buildCFI(MBB, MI, DL,
+               MCCFIInstruction::createOffset(
+                   nullptr, TRI->getDwarfRegNum(Reg, true),
+                   MF.getFrameInfo().getObjectOffset(I.getFrameIdx())),
+               MachineInstr::FrameSetup);
+  }
   return true;
 }
 
@@ -305,6 +328,13 @@ bool C33FrameLowering::restoreCalleeSavedRegisters(
   int N = FI->getSavedHighest();
   DebugLoc DL = MI != MBB.end() ? MI->getDebugLoc() : DebugLoc();
 
+  // The frame pointer (when present) is still live here, including
+  // after a dynamic alloca. The integer pops follow the SP adjustment.
+  for (const CalleeSavedInfo &I : CSI)
+    if (C33::VRRegClass.contains(I.getReg()))
+      TII.loadRegFromStackSlot(MBB, MI, I.getReg(), I.getFrameIdx(),
+                               &C33::VRRegClass, Register(), 0,
+                               MachineInstr::FrameDestroy);
   if (FI->getSavesR15())
     BuildMI(MBB, MI, DL, TII.get(C33::POP), C33::R15)
         .setMIFlag(MachineInstr::FrameDestroy);
