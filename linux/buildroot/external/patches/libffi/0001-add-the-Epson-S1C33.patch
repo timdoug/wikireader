@@ -1,15 +1,12 @@
 From: Tim Douglas <me@timdoug.com>
 Subject: [PATCH] Add the Epson S1C33
 
-Calls through ffi_call have the calling convention of the C33 port of GCC.
-Arguments are in %r6-%r9. An 8-byte argument can run on into %r10, except a
-double, which is then on the stack. Further arguments and aggregates without
-a machine mode are on the stack in order. In a variadic call every unnamed
-argument, and the last named one, is on the stack and not in a register.
-Results are in %r4:%r5, or in memory through a hidden first argument. Under
-FDPIC the call loads the data pointer from the function descriptor. Closures
-are for the targets where a function pointer is the address of code, so not
-for FDPIC.
+Use the GCC calling convention of each target. Classic C33 uses the integer
+argument bank, including Epson's exception for doubles at the last word.
+C33ext adds eight independent scalar FP slots and returns floats and doubles
+in slot zero. Calls and closures share the same placement rules, including
+the stack arguments of variadic calls. FDPIC calls use function descriptors
+and don't support closures.
 
 Signed-off-by: Tim Douglas <me@timdoug.com>
 Upstream: N/A the C33 has no upstream GCC port
@@ -47,7 +44,7 @@ Upstream: N/A the C33 has no upstream GCC port
          SOURCES="ffi.c sysv.S"
 --- a/src/c33/ffi.c
 +++ b/src/c33/ffi.c
-@@ -0,0 +1,364 @@
+@@ -0,0 +1,351 @@
 +/* -----------------------------------------------------------------------
 +   ffi.c - Copyright (c) 2026 Tim Douglas
 +
@@ -74,28 +71,12 @@ Upstream: N/A the C33 has no upstream GCC port
 +   DEALINGS IN THE SOFTWARE.
 +   ----------------------------------------------------------------------- */
 +
-+/* The calling convention, as the C33 port of GCC makes calls:
-+
-+   - Arguments take 4-byte slots in %r6-%r9, in order, each starting at the
-+     next free word.  An 8-byte value may start in %r9 and run on into %r10
-+     (and a 16-byte complex into %r12), except a double: one that would
-+     start in %r9 goes on the stack and takes no slot, so a later word still
-+     gets %r9.  What finds no slot goes on the stack, in order, each item
-+     word-aligned and padded to a word.
-+   - An aggregate GCC gives a scalar machine mode (size 1, 2, 4 or 8, and
-+     aligned at least as that integer, to at most a word) travels as that
-+     scalar; one with a lone double, nested or not, is a double.  Any other
-+     aggregate is copied onto the stack and takes no slot.
-+   - A call to a variadic function treats its last named argument as
-+     unnamed too, and every unnamed argument goes on the stack, in order,
-+     where va_arg finds it, and in no register.  That holds for a call
-+     passing no unnamed argument at all: the last named one is still on
-+     the stack.
-+   - A value comes back in %r4, or %r4:%r5 for 8 bytes.  Anything larger,
-+     and an aggregate without a scalar mode, is returned to memory whose
-+     address is passed as a hidden first argument, in %r6.
-+   - %r0-%r3 are the callee's to preserve; %r15 is FDPIC's data pointer,
-+     which the caller restores.  */
++/* C33 passes words in r6-r9. A multi-word argument can run through r12.
++   On classic C33 a double starting at r9 goes on the stack and leaves r9
++   available. C33ext gives floats and doubles a separate bank of eight
++   slots. One-member records follow their scalar mode on both targets.
++   Unnamed arguments, the last named argument of a variadic call and
++   records without a scalar mode always go on the stack in source order. */
 +
 +#include <ffi.h>
 +#include <ffi_common.h>
@@ -104,17 +85,25 @@ Upstream: N/A the C33 has no upstream GCC port
 +#include <stdlib.h>
 +#include <string.h>
 +
-+/* regs[0] is %r5, regs[1..7] are %r6-%r12; ffi_call_SYSV leaves %r4 and
-+   %r5 as they came back in regs[8] and regs[9].  No call passes anything
-+   in %r5, which stays zero.  */
-+extern void ffi_call_SYSV (void *stack, unsigned bytes, unsigned *regs,
-+			   void (*fn) (void)) FFI_HIDDEN;
++/* Shared with sysv.S. The call and closure frames use the same offsets. */
++struct c33_regs
++{
++  unsigned r[7];                /* r6-r12 */
++  unsigned result[2];           /* r4:r5 or s0/d0 */
++#ifdef __c33mmu__
++  unsigned fp_use;              /* bit 0 for a result, bit 1 for arguments */
++  unsigned fp[8][2];            /* low halves of v0-v7 */
++#endif
++};
++
++extern void ffi_call_SYSV (void *stack, unsigned bytes, struct c33_regs *regs,
++                           void (*fn) (void)) FFI_HIDDEN;
 +
 +enum
 +{
 +  C33_ARG_STACK,		/* an aggregate without a scalar mode */
 +  C33_ARG_WORDS,		/* a scalar, or an aggregate passed as one */
-+  C33_ARG_DOUBLE		/* a double, or an aggregate of one */
++  C33_ARG_FP                    /* float or double, including a scalar record */
 +};
 +
 +/* cif->flags: how the value comes back, and whether ffi_prep_cif_var made
@@ -125,23 +114,12 @@ Upstream: N/A the C33 has no upstream GCC port
 +  C33_RET_VOID,
 +  C33_RET_REGS,
 +  C33_RET_MEMORY,
++#ifdef __c33mmu__
++  C33_RET_FP,
++#endif
 +  C33_RET_MASK = 3,
 +  C33_VARIADIC = 4
 +};
-+
-+/* Whether an aggregate holds a single double, at any depth, which GCC
-+   gives DFmode.  */
-+static int
-+c33_lone_double (const ffi_type *t)
-+{
-+  while (t->type == FFI_TYPE_STRUCT)
-+    {
-+      if (t->elements[0] == NULL || t->elements[1] != NULL)
-+	return 0;
-+      t = t->elements[0];
-+    }
-+  return t->type == FFI_TYPE_DOUBLE || t->type == FFI_TYPE_LONGDOUBLE;
-+}
 +
 +/* Whether GCC gives an aggregate a machine mode, alignment aside: the
 +   size is that of an integer mode, and every member that is a struct has a
@@ -166,18 +144,21 @@ Upstream: N/A the C33 has no upstream GCC port
 +
 +  switch (t->type)
 +    {
++    case FFI_TYPE_FLOAT:
 +    case FFI_TYPE_DOUBLE:
 +#if FFI_TYPE_LONGDOUBLE != FFI_TYPE_DOUBLE
 +    case FFI_TYPE_LONGDOUBLE:
 +#endif
-+      return C33_ARG_DOUBLE;
++      return C33_ARG_FP;
 +    case FFI_TYPE_STRUCT:
-+      /* STRICT_ALIGNMENT: the mode's alignment, a word at most, must not
-+	 exceed the aggregate's.  */
 +      need = t->size < 4 ? t->size : 4;
 +      if (!c33_has_mode (t) || t->alignment < need)
-+	return C33_ARG_STACK;
-+      return c33_lone_double (t) ? C33_ARG_DOUBLE : C33_ARG_WORDS;
++        return C33_ARG_STACK;
++      if (t->elements[0] && !t->elements[1]
++          && t->size == t->elements[0]->size
++          && c33_classify (t->elements[0]) == C33_ARG_FP)
++        return C33_ARG_FP;
++      return C33_ARG_WORDS;
 +    default:
 +      return C33_ARG_WORDS;
 +    }
@@ -202,6 +183,10 @@ Upstream: N/A the C33 has no upstream GCC port
 +	   || (r->type == FFI_TYPE_STRUCT
 +	       && c33_classify (r) == C33_ARG_STACK))
 +    cif->flags = C33_RET_MEMORY;
++#ifdef __c33mmu__
++  else if (c33_classify (r) == C33_ARG_FP)
++    cif->flags = C33_RET_FP;
++#endif
 +  else
 +    cif->flags = C33_RET_REGS;
 +
@@ -224,11 +209,60 @@ Upstream: N/A the C33 has no upstream GCC port
 +  return status;
 +}
 +
-+/* A scalar's words, widened to a word if it is narrower.  */
-+static void
-+c33_words (const ffi_type *t, const void *value, unsigned *w)
++/* Both directions use this cursor. The stack stream has word alignment
++   even when a double follows a single word. */
++struct c33_args
 +{
-+  memset (w, 0, 4 * sizeof (*w));
++  struct c33_regs *regs;
++  unsigned *stack;
++  unsigned gpr;
++#ifdef __c33mmu__
++  unsigned fp;
++#endif
++};
++
++static unsigned
++c33_named (const ffi_cif *cif)
++{
++  return (cif->flags & C33_VARIADIC) && cif->nfixedargs
++         ? cif->nfixedargs - 1 : cif->nfixedargs;
++}
++
++static unsigned *
++c33_next (struct c33_args *a, const ffi_type *t, int named)
++{
++  unsigned count = c33_round (t->size) / 4;
++  unsigned *slot;
++  if (named)
++    {
++      int kind = c33_classify (t);
++      if (kind == C33_ARG_FP)
++        {
++#ifdef __c33mmu__
++          if (a->fp < 8)
++            return a->regs->fp[a->fp++];
++          kind = C33_ARG_STACK;
++#else
++          if (t->size == 8 && a->gpr == 3)
++            kind = C33_ARG_STACK;
++#endif
++        }
++      if (kind != C33_ARG_STACK && a->gpr < 4)
++        {
++          slot = a->regs->r + a->gpr;
++          a->gpr += count;
++          return slot;
++        }
++    }
++  slot = a->stack;
++  a->stack += count;
++  return slot;
++}
++
++/* Small integer arguments are extended to a word. */
++static void
++c33_store (const ffi_type *t, const void *value, unsigned *w)
++{
 +  switch (t->type)
 +    {
 +    case FFI_TYPE_SINT8:
@@ -244,6 +278,8 @@ Upstream: N/A the C33 has no upstream GCC port
 +      w[0] = *(const uint16_t *) value;
 +      break;
 +    default:
++      if (t->size % 4)
++        w[t->size / 4] = 0;
 +      memcpy (w, value, t->size);
 +      break;
 +    }
@@ -252,78 +288,48 @@ Upstream: N/A the C33 has no upstream GCC port
 +void
 +ffi_call (ffi_cif *cif, void (*fn) (void), void *rvalue, void **avalue)
 +{
-+  unsigned regs[10] = { 0 };
-+  unsigned nbytes = 0, stack_bytes = 0;
-+  int variadic = (cif->flags & C33_VARIADIC) != 0;
-+  /* GCC treats a variadic call's last named argument as unnamed.  */
-+  unsigned named = variadic && cif->nfixedargs > 0
-+		   ? cif->nfixedargs - 1 : cif->nfixedargs;
-+  char *stack = alloca (cif->bytes + 4);
-+  void *result = rvalue;
++  struct c33_regs regs = { 0 };
++  unsigned *stack = alloca (cif->bytes + 4);
++  struct c33_args args = { .regs = &regs, .stack = stack };
++  unsigned named = c33_named (cif);
++  unsigned ret = cif->flags & C33_RET_MASK;
 +  unsigned i;
 +
-+  if ((cif->flags & C33_RET_MASK) == C33_RET_MEMORY)
++  if (ret == C33_RET_MEMORY)
 +    {
-+      if (result == NULL)
-+	result = alloca (cif->rtype->size);
-+      regs[1] = (unsigned) (uintptr_t) result;
-+      nbytes = 4;
++      if (rvalue == NULL)
++        rvalue = alloca (cif->rtype->size);
++      regs.r[args.gpr++] = (unsigned) (uintptr_t) rvalue;
 +    }
-+
-+  for (i = 0; i < cif->nargs; i++)
++  for (i = 0; i < cif->nargs; ++i)
 +    {
 +      const ffi_type *t = cif->arg_types[i];
-+      int kind = c33_classify (t);
-+      unsigned words = c33_round (t->size) / 4;
-+      int unnamed = i >= named;
-+      int skips = kind == C33_ARG_DOUBLE && nbytes >= 12;
-+      int reg = !unnamed && kind != C33_ARG_STACK && nbytes < 16 && !skips;
-+      unsigned w[4];
-+
-+      if (kind == C33_ARG_STACK)
-+	{
-+	  memcpy (stack + stack_bytes, avalue[i], t->size);
-+	  memset (stack + stack_bytes + t->size, 0,
-+		  c33_round (t->size) - t->size);
-+	  stack_bytes += c33_round (t->size);
-+	}
-+      else
-+	{
-+	  c33_words (t, avalue[i], w);
-+	  if (reg)
-+	    memcpy (&regs[1 + nbytes / 4], w, words * 4);
-+	  else
-+	    {
-+	      memcpy (stack + stack_bytes, w, words * 4);
-+	      stack_bytes += words * 4;
-+	    }
-+	}
-+
-+      if (kind == C33_ARG_STACK || skips)
-+	continue;
-+      nbytes += words * 4;
++      c33_store (t, avalue[i], c33_next (&args, t, i < named));
 +    }
 +
-+  ffi_call_SYSV (stack, stack_bytes, regs, fn);
++#ifdef __c33mmu__
++  regs.fp_use = (ret == C33_RET_FP) | ((args.fp != 0) << 1);
++#endif
++  ffi_call_SYSV (stack, (args.stack - stack) * 4, &regs, fn);
 +
-+  if ((cif->flags & C33_RET_MASK) != C33_RET_REGS || rvalue == NULL)
++  if (ret == C33_RET_VOID || ret == C33_RET_MEMORY || rvalue == NULL)
 +    return;
 +  switch (cif->rtype->type)
 +    {
 +    case FFI_TYPE_SINT8:
-+      *(ffi_sarg *) rvalue = (int8_t) regs[8];
++      *(ffi_sarg *) rvalue = (int8_t) regs.result[0];
 +      break;
 +    case FFI_TYPE_UINT8:
-+      *(ffi_arg *) rvalue = (uint8_t) regs[8];
++      *(ffi_arg *) rvalue = (uint8_t) regs.result[0];
 +      break;
 +    case FFI_TYPE_SINT16:
-+      *(ffi_sarg *) rvalue = (int16_t) regs[8];
++      *(ffi_sarg *) rvalue = (int16_t) regs.result[0];
 +      break;
 +    case FFI_TYPE_UINT16:
-+      *(ffi_arg *) rvalue = (uint16_t) regs[8];
++      *(ffi_arg *) rvalue = (uint16_t) regs.result[0];
 +      break;
 +    default:
-+      memcpy (rvalue, &regs[8], cif->rtype->size);
++      memcpy (rvalue, &regs.result[0], cif->rtype->size);
 +      break;
 +    }
 +}
@@ -367,47 +373,25 @@ Upstream: N/A the C33 has no upstream GCC port
 +  return FFI_OK;
 +}
 +
-+/* Run a closure.  REGS holds %r6-%r12 and STACK the stack of the caller
-+   stream; the result goes to RESULT, for %r4 and %r5.  A small argument is
-+   the low bytes of a word.  */
++/* The assembly stub saved the incoming argument registers in REGS. */
 +void FFI_HIDDEN
-+ffi_closure_inner (ffi_closure *closure, unsigned *regs, char *stack,
-+		   unsigned *result)
++ffi_closure_inner (ffi_closure *closure, struct c33_regs *regs, unsigned *stack)
 +{
 +  ffi_cif *cif = closure->cif;
 +  void **avalue = alloca (cif->nargs * sizeof (void *) + 4);
-+  int variadic = (cif->flags & C33_VARIADIC) != 0;
-+  unsigned named = variadic && cif->nfixedargs > 0
-+		   ? cif->nfixedargs - 1 : cif->nfixedargs;
-+  void *rvalue = result;
-+  unsigned nbytes = 0;
++  struct c33_args args = { .regs = regs, .stack = stack };
++  unsigned named = c33_named (cif);
++  void *rvalue = regs->result;
 +  unsigned i;
 +
++  regs->result[0] = regs->result[1] = 0;
 +  if ((cif->flags & C33_RET_MASK) == C33_RET_MEMORY)
 +    {
-+      result[0] = regs[0];
-+      rvalue = (void *) (uintptr_t) regs[0];
-+      nbytes = 4;
++      regs->result[0] = regs->r[args.gpr++];
++      rvalue = (void *) (uintptr_t) regs->result[0];
 +    }
-+
-+  for (i = 0; i < cif->nargs; i++)
-+    {
-+      const ffi_type *t = cif->arg_types[i];
-+      int kind = c33_classify (t);
-+      unsigned size = c33_round (t->size);
-+      int skips = kind == C33_ARG_DOUBLE && nbytes >= 12;
-+
-+      if (i < named && kind != C33_ARG_STACK && nbytes < 16 && !skips)
-+	avalue[i] = &regs[nbytes / 4];
-+      else
-+	{
-+	  avalue[i] = stack;
-+	  stack += size;
-+	}
-+      if (kind != C33_ARG_STACK && !skips)
-+	nbytes += size;
-+    }
-+
++  for (i = 0; i < cif->nargs; ++i)
++    avalue[i] = c33_next (&args, cif->arg_types[i], i < named);
 +  closure->fun (cif, rvalue, avalue, closure->user_data);
 +}
 +
@@ -478,7 +462,7 @@ Upstream: N/A the C33 has no upstream GCC port
 +#endif
 --- a/src/c33/sysv.S
 +++ b/src/c33/sysv.S
-@@ -0,0 +1,127 @@
+@@ -0,0 +1,145 @@
 +/* -----------------------------------------------------------------------
 +   sysv.S - Copyright (c) 2026 Tim Douglas
 +
@@ -509,15 +493,13 @@ Upstream: N/A the C33 has no upstream GCC port
 +#include <fficonfig.h>
 +#include <ffi.h>
 +
-+/* void ffi_call_SYSV (void *stack, unsigned bytes, unsigned *regs,
-+			void (*fn) (void));
-+
-+   Copies BYTES (a multiple of 4) from STACK to a new stack top, loads
-+   %r5-%r12 from REGS[0..7], calls FN and stores %r4 and %r5 as they come
-+   back in REGS[8] and REGS[9].  Under FDPIC, FN is a function descriptor
-+   and the call loads the data pointer from it;
-+   %r15 is put back before returning, since a caller in this module does
-+   not restore it.  */
++/* The register frame matches struct c33_regs in ffi.c. The result
++   occupies bytes 28..35 for either bank. FP slots start at byte 40. */
++#ifdef __c33mmu__
++#define C33_FRAME_WORDS 26
++#else
++#define C33_FRAME_WORDS 10
++#endif
 +
 +	.text
 +	.align	1
@@ -531,12 +513,10 @@ Upstream: N/A the C33 has no upstream GCC port
 +	ld.w	%r2,%r9		/* FN */
 +	ld.w	%r3,%r15	/* this module's data pointer */
 +
-+	/* Room for the stack stream, rounded to 16 bytes.  */
-+	ld.w	%r4,%r7
-+	xadd	%r4,15
-+	xand	%r4,-16
++	/* Align the call site, including the return address already pushed. */
 +	ld.w	%r10,%sp
-+	sub	%r10,%r4
++	sub	%r10,%r7
++	xand	%r10,-16
 +	ld.w	%sp,%r10
 +
 +	/* Copy it, a word at a time.  */
@@ -548,14 +528,21 @@ Upstream: N/A the C33 has no upstream GCC port
 +	xsub	%r7,4
 +	jp	1b
 +
-+2:	ld.w	%r5,[%r1]
-+	xld.w	%r6,[%r1+4]
-+	xld.w	%r7,[%r1+8]
-+	xld.w	%r8,[%r1+12]
-+	xld.w	%r9,[%r1+16]
-+	xld.w	%r10,[%r1+20]
-+	xld.w	%r11,[%r1+24]
-+	xld.w	%r12,[%r1+28]
++2:
++#ifdef __c33mmu__
++	xld.w	%r4,[%r1+36]
++	cmp	%r4,2
++	jrlt	3f
++	.irp	n,0,1,2,3,4,5,6,7
++	vld.d	%v\n,[%r1+40+8*\n]
++	.endr
++3:
++#endif
++	ld.w	%r5,0
++	ld.w	%r6,[%r1]
++	.irp	n,7,8,9,10,11,12
++	xld.w	%r\n,[%r1+4*(\n-6)]
++	.endr
 +#ifdef __FDPIC__
 +	xld.w	%r15,[%r2+4]
 +	ld.w	%r14,[%r2]
@@ -564,8 +551,17 @@ Upstream: N/A the C33 has no upstream GCC port
 +	call	%r2
 +#endif
 +	ld.w	%r15,%r3
-+	xld.w	[%r1+32],%r4
-+	xld.w	[%r1+36],%r5
++#ifdef __c33mmu__
++	xld.w	%r6,[%r1+36]
++	and	%r6,1
++	jreq	4f
++	vst.d	[%r1+28],%v0
++	jp	5f
++4:
++#endif
++	xld.w	[%r1+28],%r4
++	xld.w	[%r1+32],%r5
++5:
 +	ld.w	%sp,%r0
 +	popn	%r3
 +	ret
@@ -580,7 +576,7 @@ Upstream: N/A the C33 has no upstream GCC port
 +	.type	ffi_closure_SYSV, @function
 +ffi_closure_SYSV:
 +	push	%r15
-+	sub	%sp,10		/* 7 words of registers, 2 of result, 1 free */
++	sub	%sp,C33_FRAME_WORDS
 +	ld.w	[%sp+0],%r6
 +	ld.w	[%sp+1],%r7
 +	ld.w	[%sp+2],%r8
@@ -588,16 +584,22 @@ Upstream: N/A the C33 has no upstream GCC port
 +	ld.w	[%sp+4],%r10
 +	ld.w	[%sp+5],%r11
 +	ld.w	[%sp+6],%r12
++#ifdef __c33mmu__
++	.irp	n,0,1,2,3,4,5,6,7
++	vst.d	[%sp+40+8*\n],%v\n
++	.endr
++#endif
 +	ld.w	%r6,%r5
 +	ld.w	%r7,%sp
 +	ld.w	%r8,%r7
-+	xadd	%r8,48		/* past the frame, %r15 and the return address */
-+	ld.w	%r9,%r7
-+	add	%r9,28
++	xadd	%r8,4*C33_FRAME_WORDS+8  /* past r15 and the return address */
 +	xcall	ffi_closure_inner
++#ifdef __c33mmu__
++	vld.d	%v0,[%sp+28]
++#endif
 +	ld.w	%r4,[%sp+7]
 +	ld.w	%r5,[%sp+8]
-+	add	%sp,10
++	add	%sp,C33_FRAME_WORDS
 +	pop	%r15
 +	ret
 +	.size	ffi_closure_SYSV, .-ffi_closure_SYSV

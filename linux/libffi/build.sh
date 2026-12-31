@@ -41,6 +41,8 @@ staging=$(make -C "$b" -s --no-print-directory printvars VARS=STAGING_DIR |
 lib=$(readlink -f "$staging/usr/lib/libffi.so")
 soname=$("${cc%gcc}readelf" -d "$lib" | sed -n 's/.*(SONAME).*\[\(.*\)\]/\1/p')
 cp "$lib" "$out/lib/$soname"
+"$cc" -O2 -I"$cfg/include" -I"$src/include" -o "$out/bin/c33-fp" \
+	"$root/linux/libffi/fp.c" -lffi
 for f in "$t"/libffi.call/*.c; do
 	n=$(basename "$f" .c)
 	grep -q "ffi_closure\|ffi_prep_closure\|FFI_CLOSURES" "$f" && continue
