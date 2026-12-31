@@ -67,7 +67,7 @@ cd "$obj"
 if [ ! -f config.status ] || [ "$extra" -gt 0 ] || [ "${RECONFIGURE:-}" ]; then
 	nice -n 19 sh "$here/work/src/js/src/configure" --target=$triple \
 		--enable-linker=lld --enable-optimize $debug --disable-tests --disable-bootstrap \
-		--without-system-zlib --disable-jemalloc "$@"
+		--without-system-zlib --enable-jemalloc "$@"
 elif [ -n "$(find "$here/work/src/js/src" -name moz.build -newer backend.mk | head -1)" ]; then
 	# The make rules are generated from the moz.build files.
 	nice -n 19 ./config.status

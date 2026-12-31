@@ -23,7 +23,8 @@ regen() {
 }
 
 regen 0001-build-add-the-C33.patch build/moz.configure python/mozbuild \
-	config/stl-headers.mozbuild config/system-headers.mozbuild
+	config/stl-headers.mozbuild config/system-headers.mozbuild \
+	config/makefiles/rust.mk
 regen 0002-js-mfbt-the-C33.patch js/public js/src/vm \
 	':!js/src/vm/Iteration.h' \
 	js/src/jit/shared/AtomicOperations-feeling-lucky-gcc.h mfbt

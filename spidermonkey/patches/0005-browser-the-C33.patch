@@ -33,6 +33,79 @@ index 49864f7..65c100b 100644
  #define EVENT__SIZEOF_TIME_T 8
  #else
  #define EVENT__SIZEOF_TIME_T 4
+diff --git a/memory/build/Mutex.h b/memory/build/Mutex.h
+index a9fa6b5..4f87702 100644
+--- a/memory/build/Mutex.h
++++ b/memory/build/Mutex.h
+@@ -50,7 +50,7 @@ struct MOZ_CAPABILITY("mutex") Mutex {
+   mozilla::detail::MaybeStorageBase<CRITICAL_SECTION> mMutex;
+ #elif defined(XP_DARWIN)
+   os_unfair_lock mMutex = OS_UNFAIR_LOCK_INIT;
+-#elif defined(XP_LINUX) && !defined(ANDROID)
++#elif defined(__GLIBC__)
+   pthread_mutex_t mMutex = PTHREAD_ADAPTIVE_MUTEX_INITIALIZER_NP;
+ #else
+   pthread_mutex_t mMutex = PTHREAD_MUTEX_INITIALIZER;
+@@ -80,7 +80,7 @@ struct MOZ_CAPABILITY("mutex") Mutex {
+     }
+ #elif defined(XP_DARWIN)
+     mMutex = OS_UNFAIR_LOCK_INIT;
+-#elif defined(XP_LINUX) && !defined(ANDROID)
++#elif defined(__GLIBC__)
+     pthread_mutexattr_t attr;
+     if (pthread_mutexattr_init(&attr) != 0) {
+       return false;
+diff --git a/memory/build/malloc_decls.h b/memory/build/malloc_decls.h
+index f0b9302..5ef2a80 100644
+--- a/memory/build/malloc_decls.h
++++ b/memory/build/malloc_decls.h
+@@ -46,7 +46,9 @@
+ // consistent declare certain functions as `throw()`, though.
+ 
+ // Bionic and OS X don't seem to care about `throw()`ness.
+-#  if defined(ANDROID) || defined(XP_DARWIN)
++// The declarations in musl are without `throw()`.
++#  if defined(ANDROID) || defined(XP_DARWIN) || \
++      (defined(XP_LINUX) && !defined(__GLIBC__))
+ #    undef NOTHROW_MALLOC_DECL
+ #    define NOTHROW_MALLOC_DECL MALLOC_DECL
+ // Some places don't care about the distinction.
+diff --git a/modules/libjar/nsZipArchive.cpp b/modules/libjar/nsZipArchive.cpp
+index e6b559a..4d7fcd1 100644
+--- a/modules/libjar/nsZipArchive.cpp
++++ b/modules/libjar/nsZipArchive.cpp
+@@ -619,6 +619,10 @@ nsresult nsZipFind::FindNext(const char** aResult, uint16_t* aNameLen) {
+     else if (!mPattern)
+       found = true;  // always match
+     else if (mRegExp) {
++      if (mItem->nameLength < mPrefixLength ||
++          memcmp(mItem->Name(), mPattern, mPrefixLength) != 0) {
++        continue;
++      }
+       char buf[kMaxNameLength + 1];
+       memcpy(buf, mItem->Name(), mItem->nameLength);
+       buf[mItem->nameLength] = '\0';
+@@ -992,6 +996,7 @@ nsZipArchive::~nsZipArchive() {
+ nsZipFind::nsZipFind(nsZipArchive* aZip, char* aPattern, bool aRegExp)
+     : mArchive(aZip),
+       mPattern(aPattern),
++      mPrefixLength(aPattern ? strcspn(aPattern, "*?$[]()|~^\\") : 0),
+       mItem(nullptr),
+       mSlot(0),
+       mRegExp(aRegExp) {
+diff --git a/modules/libjar/nsZipArchive.h b/modules/libjar/nsZipArchive.h
+index bdd4e78..f627998 100644
+--- a/modules/libjar/nsZipArchive.h
++++ b/modules/libjar/nsZipArchive.h
+@@ -241,6 +241,8 @@ class nsZipFind final {
+  private:
+   RefPtr<nsZipArchive> mArchive;
+   char* mPattern;
++  // The length of the literal text before the first special character.
++  uint16_t mPrefixLength;
+   nsZipItem* mItem;
+   uint16_t mSlot;
+   bool mRegExp;
 diff --git a/mozglue/misc/C33JitRegisters.cpp b/mozglue/misc/C33JitRegisters.cpp
 new file mode 100644
 index 0000000..4885816
@@ -177,6 +250,34 @@ index 644d2f5..991c610 100644
  #if defined(__GNUC__)
  /* Use GCC built-in functions */
  #define _PR_HAVE_ATOMIC_OPS
+diff --git a/security/nss/lib/freebl/freebl.gyp b/security/nss/lib/freebl/freebl.gyp
+index cf5616c..17c97a2 100644
+--- a/security/nss/lib/freebl/freebl.gyp
++++ b/security/nss/lib/freebl/freebl.gyp
+@@ -682,7 +682,7 @@
+   'variables': {
+     'module': 'nss',
+     'conditions': [
+-      [ 'target_arch=="x64" or target_arch=="arm64" or target_arch=="aarch64"', {
++      [ 'target_arch=="x64" or target_arch=="arm64" or target_arch=="aarch64" or target_arch=="c33"', {
+         'have_int128_support%': 1,
+       }, {
+         'have_int128_support%': 0,
+diff --git a/startupcache/StartupCache.cpp b/startupcache/StartupCache.cpp
+index 2c69ad2..96a7691 100644
+--- a/startupcache/StartupCache.cpp
++++ b/startupcache/StartupCache.cpp
+@@ -570,7 +570,9 @@ Result<Ok, nsresult> StartupCache::WriteToDisk(WriteType aWriteType) {
+   size_t offset = 0;
+ 
+   const size_t chunkSize = 1024 * 16;
+-  LZ4FrameCompressionContext ctx(6,         /* aCompressionLevel */
++  // Level 0 is the fast compressor. The levels from 3 run LZ4HC, a slower
++  // search for a smaller file.
++  LZ4FrameCompressionContext ctx(0,         /* aCompressionLevel */
+                                  chunkSize, /* aReadBufLen */
+                                  true,      /* aChecksum */
+                                  true);     /* aStableSrc */
 diff --git a/third_party/abseil-cpp/absl/base/internal/direct_mmap.h b/third_party/abseil-cpp/absl/base/internal/direct_mmap.h
 index 986a820..7c9348f 100644
 --- a/third_party/abseil-cpp/absl/base/internal/direct_mmap.h
