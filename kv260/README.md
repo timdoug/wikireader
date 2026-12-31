@@ -1510,6 +1510,9 @@ cost many clocks while its load contributes just one word.
 directory is `/tmp/kv260-vivado/c33-linux` (`FPGA_OUT`). It holds
 `kv260-c33-linux.bit.bin`, the checkpoints and the clock, timing, routing
 and utilization reports. `hierarchy.rpt` breaks utilization down by module.
+`timing.rpt` covers the whole machine. `vector-timing.rpt` shows the 50
+worst setup paths ending in the vector units, including paths from the
+data caches and scalar pipelines.
 
 The clock wizard takes the buffered 100 MHz clock of the PS. The build
 checks that `clk_pl_0` is the master of the fabric clock and keeps 100 ps of

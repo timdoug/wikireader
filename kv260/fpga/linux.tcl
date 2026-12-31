@@ -166,6 +166,10 @@ report_clocks -file [file join $out clocks.rpt]
 report_utilization -file [file join $out utilization.rpt]
 report_utilization -hierarchical -file [file join $out hierarchy.rpt]
 report_timing_summary -max_paths 20 -file [file join $out timing.rpt]
+# The worst paths in the machine can all end outside the vector units.
+# Include paths into them from the caches and scalar pipeline too.
+set vector_regs [get_cells -hier -filter {NAME =~ *vectors.unit/* && IS_SEQUENTIAL}]
+report_timing -to $vector_regs -max_paths 50 -file [file join $out vector-timing.rpt]
 set wns [get_property SLACK [get_timing_paths -setup -max_paths 1]]
 set whs [get_property SLACK [get_timing_paths -hold -max_paths 1]]
 puts "TIMING setup slack $wns ns, hold slack $whs ns"
