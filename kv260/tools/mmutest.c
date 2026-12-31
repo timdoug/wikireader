@@ -30,8 +30,10 @@
 #include <sys/syscall.h>
 #include <sys/uio.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <ucontext.h>
 #include <unistd.h>
+#include <asm/ptrace.h>
 
 #define PSR_IE		(1u << 4)
 #define PSR_IL		(0xfu << 8)
@@ -71,10 +73,28 @@ static int user_psr(unsigned long psr)
 	return (psr & PSR_U) && (psr & PSR_IE) && !(psr & PSR_IL);
 }
 
+/* Keep libc out of the interval where the thread pointer is invalid
+ * or the caller-saved vectors hold a test pattern. Even the stack
+ * arguments to syscall() can use a vector store. */
+static inline long raw_syscall(long nr, long a, long b, long c)
+{
+	register long r4 __asm__("r4") = nr;
+	register long r6 __asm__("r6") = a;
+	register long r7 __asm__("r7") = b;
+	register long r8 __asm__("r8") = c;
+	register long r9 __asm__("r9") = 0;
+	register long r10 __asm__("r10") = 0;
+
+	__asm__ volatile ("int 0" : "+r" (r4)
+			  : "r" (r6), "r" (r7), "r" (r8), "r" (r9), "r" (r10)
+			  : "memory");
+	return r4;
+}
+
 /* A process without libc's fork(): the child only makes system calls. */
 static pid_t child(void)
 {
-	return syscall(SYS_clone, SIGCHLD, 0, 0, 0, 0);
+	return raw_syscall(SYS_clone, SIGCHLD, 0, 0);
 }
 
 static int child_status(pid_t pid)
@@ -158,8 +178,8 @@ static void test_sigreturn_psr(void)
 
 static void test_ptrace_psr(void)
 {
-	unsigned long regs[24];
-	struct iovec iov = { regs, sizeof regs };
+	struct user_pt_regs regs;
+	struct iovec iov = { &regs, sizeof regs };
 	pid_t pid = child();
 	int status;
 
@@ -170,7 +190,7 @@ static void test_ptrace_psr(void)
 	}
 	waitpid(pid, &status, 0);
 	ptrace(PTRACE_GETREGSET, pid, (void *)NT_PRSTATUS, &iov);
-	regs[22] = 0;			/* psr: U = 0, IE = 0 */
+	regs.psr = 0;			/* U = 0, IE = 0 */
 	ptrace(PTRACE_SETREGSET, pid, (void *)NT_PRSTATUS, &iov);
 	ptrace(PTRACE_CONT, pid, 0, 0);
 	check("ptrace writing PSR leaves the tracee in user mode, IE on",
@@ -401,21 +421,31 @@ static void test_demand_paging(void)
 
 static void test_tls(void)
 {
-	unsigned long old = *TLS_SLOT, seen, kept;
+	unsigned long old, seen, kept;
 	pid_t pid;
 
-	/* libc's own pointer is in the slot: put it back before libc runs. */
-	syscall(NR_C33_SET_TLS, 0x12345678UL);
+	/* Only FDPIC serializes threads on one CPU. The shared slot can
+	 * still hold a different thread's pointer after a join on SMP.
+	 * The compiler treats __builtin_thread_pointer() as invariant,
+	 * so order the actual read before changing the register. */
+#ifdef __FDPIC__
+	old = *TLS_SLOT;
+#else
+	__asm__ volatile ("ld.w %0,%%tp" : "=r" (old) : : "memory");
+#endif
+
+	/* Read the slot immediately, then restore this thread's pointer. */
+	raw_syscall(NR_C33_SET_TLS, 0x12345678UL, 0, 0);
 	seen = *TLS_SLOT;
-	syscall(NR_C33_SET_TLS, old);
+	raw_syscall(NR_C33_SET_TLS, old, 0, 0);
 	check("c33_set_tls shows at 0x1fbc before the call returns",
 	      seen == 0x12345678UL);
 
 	pid = child();
 	if (pid == 0) {
-		syscall(NR_C33_SET_TLS, 0xabcdef00UL);
+		raw_syscall(NR_C33_SET_TLS, 0xabcdef00UL, 0, 0);
 		seen = *TLS_SLOT;
-		syscall(NR_C33_SET_TLS, old);
+		raw_syscall(NR_C33_SET_TLS, old, 0, 0);
 		syscall(SYS_exit, seen == 0xabcdef00UL ? 0 : 1);
 	}
 	check("a child sets its own pointer", child_status(pid) == 0);
@@ -474,33 +504,33 @@ static void test_atomic_sizes(void)
 
 /*
  * Atomics of 8 bytes: ll.d and sc.d, or in an FDPIC program the sequences
- * that LLVM emits for the PE core. The fixed registers are those of the
- * encodings.
+ * that LLVM emits for the PE core. Only the PE sequences need fixed
+ * registers for the kernel to recognize them.
  */
 static uint64_t load64(volatile uint64_t *p)
 {
+#ifdef __FDPIC__
 	register uint64_t old __asm__("r4");
 	register volatile uint64_t *a __asm__("r6") = p;
 
-#ifdef __FDPIC__
 	__asm__ volatile ("ld.w %%r13,%%psr\n psrclr 4\n"
 			  "ld.w %%r4,[%%r6]\n ext 4\n ld.w %%r5,[%%r6]\n"
 			  "ld.w %%psr,%%r13"
 			  : "=&r" (old) : "r" (a) : "r13", "memory", "cc");
 #else
-	__asm__ volatile (".short 0xee64"	/* ll.d %r4,[%r6] */
-			  : "=&r" (old) : "r" (a) : "memory");
+	uint64_t old;
+	__asm__ volatile ("ll.d %0,[%1]" : "=&r" (old) : "r" (p) : "memory");
 #endif
 	return old;
 }
 
 static uint64_t xchg64(volatile uint64_t *p, uint64_t v)
 {
+#ifdef __FDPIC__
 	register uint64_t old __asm__("r4");
 	register volatile uint64_t *a __asm__("r6") = p;
 	register uint64_t new __asm__("r8") = v;
 
-#ifdef __FDPIC__
 	__asm__ volatile ("ld.w %%r13,%%psr\n psrclr 4\n"
 			  "ld.w %%r4,[%%r6]\n ext 4\n ld.w %%r5,[%%r6]\n"
 			  "ld.w [%%r6],%%r8\n ext 4\n ld.w [%%r6],%%r9\n"
@@ -508,23 +538,22 @@ static uint64_t xchg64(volatile uint64_t *p, uint64_t v)
 			  : "=&r" (old) : "r" (a), "r" (new)
 			  : "r13", "memory", "cc");
 #else
-	__asm__ volatile ("1: .short 0xee64\n"
-			  ".short 0xef68\n"	/* sc.d %r8,[%r6] */
-			  "jrne 1b"
-			  : "=&r" (old) : "r" (a), "r" (new) : "memory", "cc");
+	uint64_t old;
+	__asm__ volatile ("1: ll.d %0,[%1]\n sc.d %2,[%1]\n jrne 1b"
+			  : "=&r" (old) : "r" (p), "r" (v) : "memory", "cc");
 #endif
 	return old;
 }
 
 static int cas64(volatile uint64_t *p, uint64_t *e, uint64_t v)
 {
+	int ok;
+#ifdef __FDPIC__
 	register uint64_t old __asm__("r4");
 	register volatile uint64_t *a __asm__("r6") = p;
 	register uint64_t new __asm__("r8") = v;
 	register uint64_t want __asm__("r10") = *e;
-	int ok;
 
-#ifdef __FDPIC__
 	__asm__ volatile ("ld.w %%r13,%%psr\n psrclr 4\n"
 			  "ld.w %%r4,[%%r6]\n ext 4\n ld.w %%r5,[%%r6]\n"
 			  "cmp %%r4,%%r10\n jrne 1f\n"
@@ -534,12 +563,13 @@ static int cas64(volatile uint64_t *p, uint64_t *e, uint64_t v)
 			  : "=&r" (old) : "r" (a), "r" (new), "r" (want)
 			  : "r13", "memory", "cc");
 #else
-	__asm__ volatile ("1: .short 0xee64\n"
-			  "cmp %%r4,%%r10\n jrne 2f\n"
-			  "cmp %%r5,%%r11\n jrne 2f\n"
-			  ".short 0xef68\n jrne 1b\n"
+	uint64_t old;
+	__asm__ volatile ("1: ll.d %0,[%1]\n"
+			  "cmp %0,%3\n jrne 2f\n"
+			  "cmp %R0,%R3\n jrne 2f\n"
+			  "sc.d %2,[%1]\n jrne 1b\n"
 			  "2:"
-			  : "=&r" (old) : "r" (a), "r" (new), "r" (want)
+			  : "=&r" (old) : "r" (p), "r" (v), "r" (*e)
 			  : "memory", "cc");
 #endif
 	ok = old == *e;
@@ -1242,10 +1272,9 @@ static void test_copy_unaligned(void)
 
 /* ---- 8.12: vector registers ------------------------------------------- */
 
-#define NT_C33_VECTOR 0xc33
 #define UC_C33_VECTOR 1
 /* The registers in a signal frame, from the start of the ucontext. */
-#define SIGNAL_VECTORS (offsetof(ucontext_t, uc_mcontext) + 21 * 4 + 8 + 8)
+#define SIGNAL_VECTORS (offsetof(ucontext_t, uc_sigmask) + 8 + 8)
 
 typedef uint32_t vectors[16][4];
 
@@ -1316,7 +1345,7 @@ static void *vector_worker(void *arg)
 
 	set_vectors(seed);
 	for (int i = 0; i < 300; i++) {
-		sched_yield();
+		raw_syscall(SYS_sched_yield, 0, 0, 0);
 		if (!vectors_are(seed))
 			return (void *)1;
 		set_vectors(seed += 16);
@@ -1324,76 +1353,115 @@ static void *vector_worker(void *arg)
 	return NULL;
 }
 
+/* The dynamic linker and libc can use vectors before main. Stop a new
+ * image at exec, then run one instruction that only reads a vector. */
+static int first_vectors_zero(void)
+{
+	static const vectors zero;
+	struct user_pt_regs regs;
+	vectors v;
+	struct iovec general = { &regs, sizeof regs }, vec = { v, sizeof v };
+	int status, ok = 0;
+	pid_t pid = child();
+
+	if (pid < 0)
+		return 0;
+	if (pid == 0) {
+		char *args[] = { "mmutest", NULL };
+
+		if (!ptrace(PTRACE_TRACEME, 0, 0, 0))
+			execve("/proc/self/exe", args, args + 1);
+		_exit(1);
+	}
+	if (waitpid(pid, &status, 0) != pid || !WIFSTOPPED(status))
+		return 0;
+	if (WSTOPSIG(status) != SIGTRAP ||
+	    ptrace(PTRACE_GETREGSET, pid, (void *)NT_C33_VECTOR, &vec) != -1 ||
+	    errno != ENODATA)
+		goto out;
+	/* vmsk.b %r7,%v1 followed by int 3 at the entry PC. */
+	if (ptrace(PTRACE_GETREGSET, pid, (void *)NT_PRSTATUS, &general) ||
+	    ptrace(PTRACE_POKETEXT, pid, regs.pc, 0xf317c060UL) ||
+	    ptrace(PTRACE_POKETEXT, pid, regs.pc + 4, 0x0483UL) ||
+	    ptrace(PTRACE_CONT, pid, 0, 0))
+		goto out;
+	if (waitpid(pid, &status, 0) != pid || !WIFSTOPPED(status))
+		return 0;
+	vec.iov_len = sizeof v;
+	ok = WSTOPSIG(status) == SIGTRAP &&
+	     !ptrace(PTRACE_GETREGSET, pid, (void *)NT_C33_VECTOR, &vec) &&
+	     vec.iov_len == sizeof v && !memcmp(v, zero, sizeof v);
+out:
+	kill(pid, SIGKILL);
+	waitpid(pid, &status, 0);
+	return ok;
+}
+
 static void test_vector_ptrace(void)
 {
 	vectors v, expected;
 	struct iovec iov = { v, sizeof v };
 	pid_t pid = child();
-	int status, before, after;
+	int status, ok;
 
 	if (pid == 0) {
 		syscall(SYS_ptrace, PTRACE_TRACEME, 0, 0, 0);
-		syscall(SYS_kill, syscall(SYS_getpid), SIGSTOP);
+		pid_t self = getpid();
 		set_vectors(7);
-		syscall(SYS_kill, syscall(SYS_getpid), SIGSTOP);
+		raw_syscall(SYS_kill, self, SIGSTOP, 0);
 		syscall(SYS_exit, vectors_are(8) ? 0 : 1);
 	}
 	waitpid(pid, &status, 0);
-	before = ptrace(PTRACE_GETREGSET, pid, (void *)NT_C33_VECTOR, &iov) < 0 &&
-		 errno == ENODATA;
-	ptrace(PTRACE_CONT, pid, 0, 0);
-	waitpid(pid, &status, 0);
-	after = !ptrace(PTRACE_GETREGSET, pid, (void *)NT_C33_VECTOR, &iov);
+	ok = !ptrace(PTRACE_GETREGSET, pid, (void *)NT_C33_VECTOR, &iov);
 	vector_pattern(expected, 7);
-	after = after && !memcmp(v, expected, sizeof v);
+	ok = ok && !memcmp(v, expected, sizeof v);
 	vector_pattern(v, 8);
-	ptrace(PTRACE_SETREGSET, pid, (void *)NT_C33_VECTOR, &iov);
+	ok &= !ptrace(PTRACE_SETREGSET, pid, (void *)NT_C33_VECTOR, &iov);
 	ptrace(PTRACE_CONT, pid, 0, 0);
 	status = child_status(pid);
 	check("ptrace reads and writes the vector registers",
-	      before && after && status == 0);
+	      ok && status == 0);
 }
 
 static void test_vectors(void)
 {
-	static const vectors zero;
+	static const struct timespec delay = { .tv_nsec = 20000000 };
 	struct sigaction sa;
 	pthread_t thread[8];
 	vectors v;
 	pid_t pid;
 	int ok;
 
-	/* The parent has not used a vector yet, so the children start without. */
+	check("the vector registers are zero at the first use", first_vectors_zero());
 	test_vector_ptrace();
-	memset(v, 0xff, sizeof v);
-	store_vectors(v);
-	check("the vector registers are zero at the first use",
-	      !memcmp(v, zero, sizeof v));
 
 	set_vectors(3);
-	syscall(SYS_getpid);
-	usleep(20000);
+	ok = !raw_syscall(SYS_clock_nanosleep_time64, CLOCK_MONOTONIC, 0,
+			     (long)&delay);
 	check("system calls and sleep preserve the vector registers",
-	      vectors_are(3));
+	      ok && vectors_are(3));
 
+	set_vectors(3);
 	pid = child();
 	if (pid == 0) {
 		ok = vectors_are(3);
 		set_vectors(4);
 		syscall(SYS_exit, ok ? 0 : 1);
 	}
-	ok = child_status(pid) == 0;
-	check("fork copies the vector registers", ok && vectors_are(3));
+	ok = vectors_are(3);
+	ok &= pid > 0 && child_status(pid) == 0;
+	check("fork copies the vector registers", ok);
 
 	memset(&sa, 0, sizeof sa);
 	sa.sa_sigaction = on_vector_signal;
 	sa.sa_flags = SA_SIGINFO;
 	sigaction(SIGUSR2, &sa, NULL);
+	pid = getpid();
 	set_vectors(5);
-	syscall(SYS_kill, syscall(SYS_getpid), SIGUSR2);
+	raw_syscall(SYS_kill, pid, SIGUSR2, 0);
+	ok = vectors_are(6);
 	check("a signal frame holds the vector registers", vector_frame);
-	check("signal return loads the vector registers from the frame",
-	      vectors_are(6));
+	check("signal return loads the vector registers from the frame", ok);
 
 	ok = 1;
 	for (uintptr_t i = 0; i < 8; i++)

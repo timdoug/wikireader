@@ -186,11 +186,12 @@ static void traced(void)
 			CHECK(again.orig_r4 == SYS_getppid);
 			CHECK(again.vector == vector);
 			CHECK(again.reserved == reserved && reserved != 0);
-			/* The flags are the tracer's; the mode bits are the
-			 * kernel's user mode: IE, with PSR.U under an MMU. */
+			/* The tracee may already have used SIMD in libc.
+			 * SETREGSET takes only condition flags. The kernel
+			 * restores VE from the task on return to user mode. */
 			unsigned long mode = psr & ~0xfUL;
-			CHECK(mode == 0x10 || mode == 0x1010);
-			CHECK(again.psr == ((psr & 0xf) | mode));
+			CHECK(mode == 0x10 || mode == 0x1010 || mode == 0x3010);
+			CHECK(again.psr == (psr & ~0x2000UL));
 		}
 	}
 	CHECK(entered);
