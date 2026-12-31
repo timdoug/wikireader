@@ -173,6 +173,10 @@ never used.
 - `tests/check-encodings.py`: `llvm-objdump`'s decode of all 65536 words
   matches GNU objdump's, and `llvm-mc` assembles GNU's text for all 40203 valid
   instruction words back to the same words.
+- `python3 tests/scalar.py` runs the machine verifier on calls, branches
+  and returns on both cores. It checks that the extended compiler can use
+  arguments directly for a float multiply and add, an unsigned divide
+  and a combined quotient and remainder.
 - `../tests/abi/run-abi-llvm.sh`: `abi-callee.c` and `abi-caller.c` built by
   clang and GCC 16 in all four combinations agree on all 36 values, and
   `ext-callee.c` and `ext-caller.c` on 91 for vectors, complex numbers and

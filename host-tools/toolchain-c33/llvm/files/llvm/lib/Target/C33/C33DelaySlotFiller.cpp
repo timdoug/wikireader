@@ -34,6 +34,7 @@
 #include "llvm/ADT/Statistic.h"
 #include "llvm/CodeGen/MachineFunctionPass.h"
 #include "llvm/CodeGen/MachineInstrBuilder.h"
+#include "llvm/CodeGen/MachineRegisterInfo.h"
 #include "llvm/Support/CommandLine.h"
 
 using namespace llvm;
@@ -184,9 +185,6 @@ bool C33DelaySlotFiller::fillBlock(MachineBasicBlock &MBB) {
     MachineInstr &Slot = *Prev;
     if (Slot.isDebugInstr() || !isSlotInstruction(Slot))
       continue;
-    // It may already be the slot of the branch before it.
-    if (Prev != MBB.begin() && std::prev(Prev)->hasDelaySlot())
-      continue;
 
     // Nothing the branch reads may change.
     bool Conflict = false;
@@ -216,8 +214,9 @@ bool C33DelaySlotFiller::fillBlock(MachineBasicBlock &MBB) {
       I->removeOperand(1);
     Slot.removeFromParent();
     MBB.insertAfter(I, &Slot);
-    // Continue after the slot.
-    I = Slot.getIterator();
+    // The slot is part of the terminator. The next bundle iterator
+    // skips it, even if the following instruction also has a slot.
+    MIBundleBuilder(MBB, I, std::next(I, 2));
     ++FilledSlots;
     Changed = true;
   }
@@ -262,9 +261,12 @@ bool C33DelaySlotFiller::runOnMachineFunction(MachineFunction &MF) {
   bool Changed = false;
   for (MachineBasicBlock &MBB : MF)
     Changed |= dropRepeatedDPCopies(MBB);
-  if (DisableDelaySlotFiller)
-    return Changed;
-  for (MachineBasicBlock &MBB : MF)
-    Changed |= fillBlock(MBB);
+  if (!DisableDelaySlotFiller)
+    for (MachineBasicBlock &MBB : MF)
+      Changed |= fillBlock(MBB);
+  // A call can now consume an argument defined in its slot. The linear
+  // register liveness and kill flags from before scheduling are stale.
+  if (Changed)
+    MF.getRegInfo().invalidateLiveness();
   return Changed;
 }

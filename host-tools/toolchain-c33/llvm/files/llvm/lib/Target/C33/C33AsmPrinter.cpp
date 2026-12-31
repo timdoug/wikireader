@@ -66,8 +66,6 @@ public:
                        const char *ExtraCode, raw_ostream &O) override;
   bool PrintAsmMemoryOperand(const MachineInstr *MI, unsigned OpNo,
                              const char *ExtraCode, raw_ostream &O) override;
-  bool
-  isBlockOnlyReachableByFallthrough(const MachineBasicBlock *MBB) const override;
 
   static char ID;
 
@@ -746,6 +744,8 @@ void C33AsmPrinter::emitInstruction(const MachineInstr *MI) {
   MCInst I;
   lowerToMCInst(MI, I);
   EmitToStreamer(*OutStreamer, I);
+  if (MI->isBundledWithSucc())
+    emitInstruction(&*std::next(MI->getIterator()));
 }
 
 bool C33AsmPrinter::PrintAsmOperand(const MachineInstr *MI, unsigned OpNo,
@@ -784,26 +784,6 @@ bool C33AsmPrinter::PrintAsmMemoryOperand(const MachineInstr *MI,
     return true;
   O << "[%" << C33InstPrinter::getRegisterName(Base.getReg()) << ']';
   return false;
-}
-
-// A filled delay slot puts an ordinary instruction after a branch, where the
-// generic test looks for the branch: the block needs its label if any
-// terminator of its predecessor names it.
-bool C33AsmPrinter::isBlockOnlyReachableByFallthrough(
-    const MachineBasicBlock *MBB) const {
-  if (!AsmPrinter::isBlockOnlyReachableByFallthrough(MBB))
-    return false;
-  const MachineBasicBlock *Pred = *MBB->pred_begin();
-  for (const MachineInstr &MI : *Pred) {
-    if (!MI.isBranch() && !MI.isIndirectBranch())
-      continue;
-    if (MI.isIndirectBranch())
-      return false;
-    for (const MachineOperand &MO : MI.operands())
-      if (MO.isMBB() && MO.getMBB() == MBB)
-        return false;
-  }
-  return true;
 }
 
 extern "C" LLVM_ABI LLVM_EXTERNAL_VISIBILITY void
