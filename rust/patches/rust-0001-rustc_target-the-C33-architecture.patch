@@ -3,7 +3,8 @@ rustc_target and rustc_llvm: add the Seiko Epson C33 architecture
 Use the C33 GCC port's C calling convention in both backends. Records
 GCC gives a scalar mode travel in registers, and the other records
 return through a hidden pointer and pass by value on the stack.
-Initialize the LLVM target when llvm-config reports C33 support.
+Initialize the LLVM target when llvm-config reports C33 support and
+relink rustc when the static LLVM libraries change.
 
 diff --git a/compiler/rustc_codegen_llvm/src/abi.rs b/compiler/rustc_codegen_llvm/src/abi.rs
 --- a/compiler/rustc_codegen_llvm/src/abi.rs
@@ -56,6 +57,22 @@ diff --git a/compiler/rustc_llvm/build.rs b/compiler/rustc_llvm/build.rs
      "loongarch",
      "m68k",
      "csky",
+@@ -324,5 +325,15 @@
+     let (llvm_kind, llvm_link_arg) = detect_llvm_link();
+
++    // Rebuilding the C33 back end can leave llvm-config unchanged. Relink
++    // rustc when any of the static LLVM archives it embeds changes.
++    if llvm_kind == "static" && components.contains(&"c33") {
++        let mut files = Command::new(&llvm_config);
++        files.arg(llvm_link_arg).arg("--libfiles").args(&components);
++        for file in &quoted_split(files) {
++            println!("cargo:rerun-if-changed={file}");
++        }
++    }
++
+     // Link in all LLVM libraries, if we're using the "wrong" llvm-config then
+     // we don't pick up system libs because unfortunately they're for the host
+     // of llvm-config, not the target that we're attempting to link.
 diff --git a/compiler/rustc_llvm/src/lib.rs b/compiler/rustc_llvm/src/lib.rs
 --- a/compiler/rustc_llvm/src/lib.rs
 +++ b/compiler/rustc_llvm/src/lib.rs
