@@ -2056,6 +2056,7 @@ module c33_core #(
             .active(x_valid && x_vec), .sample(xs == X_RUN), .dispatch(v_dispatch),
             .source(x_b), .busy(v_busy), .scalar(v_scalar),
             .low(data_low), .store_data(d_line_out), .store_first(v_first), .store_second(v_second),
+            .load_wait(m_valid && m_dest == M_VECTOR && !d_ready),
             .load_done(m_done && m_dest == M_VECTOR), .load_idx(m_idx), .load_shift(m_vshift),
             .load_size(m_vsize), .line(d_line_in));
     end else begin : no_vectors

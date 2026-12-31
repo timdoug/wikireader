@@ -36,7 +36,7 @@ module c33_vector (
     output reg  [15:0]  store_first, store_second,
 
     // A load completes. The line follows in the next clock.
-    input  wire         load_done,
+    input  wire         load_wait, load_done,
     input  wire [3:0]   load_idx, load_shift,
     input  wire [1:0]   load_size,      // 0 16 bytes, 1 8 bytes, 2 4 bytes
     input  wire [127:0] line
@@ -177,7 +177,7 @@ module c33_vector (
     // binary32 results. newest selects the bank of each register.
     (* ram_style = "distributed" *) reg [127:0] bank_s [0:15];
     (* ram_style = "distributed" *) reg [127:0] bank_l [0:15];
-    reg [15:0] newest, pending;
+    reg [15:0] newest;
     initial begin
         newest = 0;
         for (integer i = 0; i < 16; i = i + 1) begin
@@ -231,36 +231,36 @@ module c33_vector (
     wire [127:0] port_c = forward(w_valid && w_idx == rc, l_valid && l_idx == rc, newest[rc],
                                   w_data, l_data, bank_s[rc], bank_l[rc]);
 
-    // A register is ready in the next clock if it was written before, is
-    // written in this clock, or is forwarded in the next one. The test is
-    // registered with the instruction it is for, so the core sees one
-    // register and two single-bit conditions.
+    // Check both source and destination hazards for the next clock.
+    // A short result forwards after one intervening clock. Only a
+    // multiply in its first stage, the single binary32 operation and
+    // the memory stage can keep an older destination busy longer.
+    function automatic uses_next(input [3:0] idx);
+        uses_next = (next_use_a && next_a == idx) || (next_use_b && fb == idx) ||
+                    (next_use_c && next_c == idx) || (next_writes && fd == idx);
+    endfunction
+    function automatic uses_held(input [3:0] idx);
+        uses_held = (use_a && ra == idx) || (use_b && rb == idx) ||
+                    (use_c && rc == idx) || (writes && rd == idx);
+    endfunction
+
     wire e1_ends = e1_valid && !e1_mul && !e1_float;
-    reg [15:0] waits;
-    always @* begin
-        waits = pending;
-        if (w_valid) waits[w_idx] = 0;
-        if (l_valid) waits[l_idx] = 0;
-        if (e1_ends) waits[e1_idx] = 0;
-        if (e2_valid) waits[e2_idx] = 0;
-        if (load_done) waits[load_idx] = 0;
-    end
-    wire same_a = active && writes && rd == next_a;
-    wire same_b = active && writes && rd == fb;
-    wire same_c = active && writes && rd == next_c;
-    wire same_d = active && writes && rd == fd;
+    wire wait_mul = e1_valid && e1_mul;
+    wire wait_float = float_busy && !float_write;
+    // Decode can't advance while a load waits. Check its index in
+    // parallel with the cache tag so ready only gates the final match.
+    wire stall_next = (active && writes && uses_next(rd)) ||
+                      (wait_mul && uses_next(e1_idx)) || (wait_float && uses_next(float_idx));
+    wire stall_held = (load_wait && uses_held(load_idx)) ||
+                      (wait_mul && uses_held(e1_idx)) || (wait_float && uses_held(float_idx));
     reg stall;
     always @(posedge clk)
-        stall <= d_load ?
-            (next_use_a && (waits[next_a] || same_a)) || (next_use_b && (waits[fb] || same_b)) ||
-            (next_use_c && (waits[next_c] || same_c)) || (next_writes && (waits[fd] || same_d)) :
-            (use_a && waits[ra]) || (use_b && waits[rb]) || (use_c && waits[rc]) || (writes && waits[rd]);
+        stall <= d_load ? stall_next : stall_held;
     // A product takes the write port one clock later than other results.
     assign busy = stall || (x_short && e1_valid && e1_mul) || (x_float && float_busy);
 
     always @(posedge clk) begin
         if (reset) begin
-            pending <= 0;
             e1_valid <= 0;
             e2_valid <= 0;
             w_valid <= 0;
@@ -268,9 +268,6 @@ module c33_vector (
             float_busy <= 0;
             float_run <= 0;
         end else begin
-            if (w_valid) pending[w_idx] <= 0;
-            if (l_valid) pending[l_idx] <= 0;
-            if (dispatch && writes) pending[rd] <= 1;
             e1_valid <= dispatch && (x_short || x_mul || x_float);
             e2_valid <= e1_valid && e1_mul;
             w_valid <= e1_ends || e2_valid;
@@ -284,8 +281,8 @@ module c33_vector (
         e1_idx <= rd;
         e2_idx <= e1_idx;
         w_idx <= e2_valid ? e2_idx : e1_idx;
-        if (e1_valid && e1_float)
-            float_idx <= e1_idx;
+        if (dispatch && x_float)
+            float_idx <= rd;
         lw_idx <= load_idx;
         lw_shift <= load_shift;
         lw_size <= load_size;
