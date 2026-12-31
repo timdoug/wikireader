@@ -12,6 +12,7 @@ in software and the JIT compilers of `spidermonkey/`.
     guest.sh     the packaged browser in a window on the MMU kernel in
                  wremu-kv260, with screenshots
     qemu.sh      a command with the browser under qemu-c33, in the wr-linux VM
+    train.sh     a training session of an instrumented build, in the same VM
 
 The source tree is `spidermonkey/work/src`, and `spidermonkey/fetch.sh`
 unpacks it with the patches applied. `patches/0005` there has the parts
@@ -40,6 +41,22 @@ libraries. Each requires either a port or a library that is not in the image.
 the preferences in omni.ja. A file in `defaults/pref` is read before them. The
 profile of a session is in `~/.config/mozilla/firefox`, and the caches are in
 `~/.cache/mozilla/firefox`.
+
+## Profile-guided build
+
+The compilers place and inline code from block counts of a training session:
+a start, pages of Mozilla's training set, and one page over HTTPS. `OBJ=NAME`
+selects the build directory `work/NAME`.
+
+    OBJ=obj-gen JOBS=5 ./build.sh --enable-profile-generate=cross
+    limactl shell wr-linux $PWD/train.sh
+    P=../host-tools/toolchain-c33/work/llvm-build/bin/llvm-profdata
+    $P merge -o work/firefox.profdata work/pgo/*.profraw
+    JOBS=5 ./build.sh --enable-profile-use=cross --enable-lto=cross,thin \
+        --with-pgo-profile-path=$PWD/work/firefox.profdata
+
+The counts are taken before code generation, so a profile stays valid after a
+change to the C33 backend.
 
 ## Rebuilding
 
