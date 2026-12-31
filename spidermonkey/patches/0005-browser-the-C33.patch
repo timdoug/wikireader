@@ -670,12 +670,59 @@ index 7cbe99b..0ced0da 100644
  if CONFIG["OS_ARCH"] == "Linux" and CONFIG["TARGET_CPU"] == "loongarch64":
      SOURCES += [
          "xptcinvoke_asm_loongarch64.S",
+diff --git a/xpcom/reflect/xptcall/md/unix/xptcargs_c33.h b/xpcom/reflect/xptcall/md/unix/xptcargs_c33.h
+new file mode 100644
+index 0000000..6b62d3f
+--- /dev/null
++++ b/xpcom/reflect/xptcall/md/unix/xptcargs_c33.h
+@@ -0,0 +1,41 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++#ifndef xptcargs_c33_h
++#define xptcargs_c33_h
++
++#include <stdint.h>
++
++// The call and stub assembly use words 0-4 for r6-r10, word 5 for the
++// outgoing FP count, and words 6-21 for the low 64 bits of v0-v7.
++template <class Word>
++struct C33XPTArgs {
++  Word* regs;
++  Word* stack;
++  uint32_t gpr = 1;  // r6 holds the object pointer.
++  uint32_t fp = 0;
++  uint32_t words = 0;
++
++  Word* NextStack(uint32_t count) {
++    Word* result = stack + words;
++    words += count;
++    return result;
++  }
++
++  Word* NextInteger(uint32_t count = 1) {
++    // A 64-bit integer can start in r9 and finish in r10.
++    if (gpr >= 4) {
++      return NextStack(count);
++    }
++    Word* result = regs + gpr;
++    gpr += count;
++    return result;
++  }
++
++  Word* NextFloat(uint32_t count) {
++    return fp < 8 ? regs + 6 + 2 * fp++ : NextStack(count);
++  }
++};
++
++#endif
 diff --git a/xpcom/reflect/xptcall/md/unix/xptcinvoke_c33.cpp b/xpcom/reflect/xptcall/md/unix/xptcinvoke_c33.cpp
 new file mode 100644
-index 0000000..0f88371
+index 0000000..998ad7a
 --- /dev/null
 +++ b/xpcom/reflect/xptcall/md/unix/xptcinvoke_c33.cpp
-@@ -0,0 +1,119 @@
+@@ -0,0 +1,120 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -683,14 +730,8 @@ index 0000000..0f88371
 +/* Platform specific code to invoke XPCOM methods on native objects */
 +
 +#include "xptcprivate.h"
++#include "xptcargs_c33.h"
 +
-+/*
-+ * The first four argument words are in %r6 to %r9 and the rest are on the
-+ * stack. A 64-bit integer that starts in %r9 continues in %r10. A double
-+ * that would start in %r9 is on the stack, and the next word is in %r9.
-+ */
-+
-+/* Call function with regs in %r6 to %r10 and a copy of the stack words. */
 +extern "C" nsresult XPTC_c33_call(const uint32_t* stack, uint32_t words,
 +                                  const uint32_t* regs, uint32_t function);
 +
@@ -720,7 +761,18 @@ index 0000000..0f88371
 +    "	jrne	1b\n"
 +    "2:	ld.w	%r4, %r9\n"
 +    "	ld.w	%r5, %r8\n"
-+    "	ld.w	%r6, [%r5]+\n"
++    "	xld.w	%r7, [%r5+20]\n"
++    "	cmp	%r7, 0\n"
++    "	jreq	3f\n"
++    "	vld.d	%v0, [%r5+24]\n"
++    "	vld.d	%v1, [%r5+32]\n"
++    "	vld.d	%v2, [%r5+40]\n"
++    "	vld.d	%v3, [%r5+48]\n"
++    "	vld.d	%v4, [%r5+56]\n"
++    "	vld.d	%v5, [%r5+64]\n"
++    "	vld.d	%v6, [%r5+72]\n"
++    "	vld.d	%v7, [%r5+80]\n"
++    "3:	ld.w	%r6, [%r5]+\n"
 +    "	ld.w	%r7, [%r5]+\n"
 +    "	ld.w	%r8, [%r5]+\n"
 +    "	ld.w	%r9, [%r5]+\n"
@@ -735,10 +787,10 @@ index 0000000..0f88371
 +extern "C" nsresult NS_InvokeByIndex(nsISupports* that, uint32_t methodIndex,
 +                                     uint32_t paramCount,
 +                                     nsXPTCVariant* params) {
-+  uint32_t regs[5] = {reinterpret_cast<uint32_t>(that)};
++  uint32_t regs[22] = {reinterpret_cast<uint32_t>(that)};
 +  uint32_t* stack =
 +      static_cast<uint32_t*>(__builtin_alloca(8 * paramCount + 4));
-+  uint32_t used = 1, words = 0;
++  C33XPTArgs<uint32_t> args{regs, stack};
 +
 +  for (uint32_t i = 0; i < paramCount; i++) {
 +    const nsXPTCVariant& s = params[i];
@@ -771,36 +823,32 @@ index 0000000..0f88371
 +          break;
 +        case nsXPTType::T_I64:
 +        case nsXPTType::T_U64:
-+        case nsXPTType::T_DOUBLE:
-+          if (used < (s.type == nsXPTType::T_DOUBLE ? 3 : 4)) {
-+            memcpy(regs + used, &s.val, 8);
-+            used += 2;
-+          } else {
-+            memcpy(stack + words, &s.val, 8);
-+            words += 2;
-+          }
++          memcpy(args.NextInteger(2), &s.val, 8);
 +          continue;
-+        default: /* 32-bit integers, floats and pointers */
++        case nsXPTType::T_FLOAT:
++          memcpy(args.NextFloat(1), &s.val, 4);
++          continue;
++        case nsXPTType::T_DOUBLE:
++          memcpy(args.NextFloat(2), &s.val, 8);
++          continue;
++        default: /* 32-bit integers and pointers */
 +          value = s.val.u32;
 +          break;
 +      }
 +    }
-+    if (used < 4) {
-+      regs[used++] = value;
-+    } else {
-+      stack[words++] = value;
-+    }
++    *args.NextInteger() = value;
 +  }
 +
++  regs[5] = args.fp;
 +  const uint32_t* vtable = *reinterpret_cast<uint32_t**>(that);
-+  return XPTC_c33_call(stack, words, regs, vtable[methodIndex]);
++  return XPTC_c33_call(stack, args.words, regs, vtable[methodIndex]);
 +}
 diff --git a/xpcom/reflect/xptcall/md/unix/xptcstubs_c33.cpp b/xpcom/reflect/xptcall/md/unix/xptcstubs_c33.cpp
 new file mode 100644
-index 0000000..11194d5
+index 0000000..283d117
 --- /dev/null
 +++ b/xpcom/reflect/xptcall/md/unix/xptcstubs_c33.cpp
-@@ -0,0 +1,141 @@
+@@ -0,0 +1,145 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -808,9 +856,8 @@ index 0000000..11194d5
 +/* Implement shared vtbl methods. */
 +
 +#include "xptcprivate.h"
++#include "xptcargs_c33.h"
 +
-+/* regs holds %r6 to %r10, and stack the arguments after them
-+ * (xptcinvoke_c33.cpp). */
 +extern "C" nsresult ATTRIBUTE_USED __attribute__((visibility("hidden")))
 +XPTC_c33_dispatch(nsXPTCStubBase* self, uint32_t methodIndex,
 +                  const uint32_t* regs, const uint32_t* stack) {
@@ -822,9 +869,8 @@ index 0000000..11194d5
 +
 +  const uint8_t paramCount = info->ParamCount();
 +  const uint8_t indexOfJSContext = info->IndexOfJSContext();
-+  uint32_t used = 1;
-+
-+  auto NextWord = [&]() { return used < 4 ? regs[used++] : *stack++; };
++  C33XPTArgs<const uint32_t> args{regs, stack};
++  auto NextWord = [&]() { return *args.NextInteger(); };
 +
 +  for (uint32_t i = 0; i < paramCount; i++) {
 +    const nsXPTParamInfo& param = info->Param(i);
@@ -832,7 +878,7 @@ index 0000000..11194d5
 +    nsXPTCMiniVariant* dp = &paramBuffer[i];
 +
 +    if (i == indexOfJSContext) {
-+      NextWord();
++      args.NextInteger();
 +    }
 +
 +    if (param.IsOut() || !type.IsArithmetic()) {
@@ -843,14 +889,13 @@ index 0000000..11194d5
 +    switch (type) {
 +      case nsXPTType::T_I64:
 +      case nsXPTType::T_U64:
++        memcpy(&dp->val, args.NextInteger(2), 8);
++        break;
 +      case nsXPTType::T_DOUBLE:
-+        if (used < (type == nsXPTType::T_DOUBLE ? 3 : 4)) {
-+          memcpy(&dp->val, regs + used, 8);
-+          used += 2;
-+        } else {
-+          memcpy(&dp->val, stack, 8);
-+          stack += 2;
-+        }
++        memcpy(&dp->val, args.NextFloat(2), 8);
++        break;
++      case nsXPTType::T_FLOAT:
++        memcpy(&dp->val, args.NextFloat(1), 4);
 +        break;
 +      case nsXPTType::T_I8:
 +        dp->val.i8 = NextWord();
@@ -866,7 +911,6 @@ index 0000000..11194d5
 +        break;
 +      case nsXPTType::T_I32:
 +      case nsXPTType::T_U32:
-+      case nsXPTType::T_FLOAT:
 +        dp->val.u32 = NextWord();
 +        break;
 +      case nsXPTType::T_BOOL:
@@ -894,18 +938,26 @@ index 0000000..11194d5
 +    ".type XPTC_c33_stub,@function\n"
 +    "XPTC_c33_stub:\n"
 +    "	push	%r15\n"
-+    "	sub	%sp, 6\n"
++    "	sub	%sp, 22\n"
 +    "	ld.w	[%sp+0], %r6\n"
 +    "	ld.w	[%sp+1], %r7\n"
 +    "	ld.w	[%sp+2], %r8\n"
 +    "	ld.w	[%sp+3], %r9\n"
 +    "	ld.w	[%sp+4], %r10\n"
++    "	vst.d	[%sp+24], %v0\n"
++    "	vst.d	[%sp+32], %v1\n"
++    "	vst.d	[%sp+40], %v2\n"
++    "	vst.d	[%sp+48], %v3\n"
++    "	vst.d	[%sp+56], %v4\n"
++    "	vst.d	[%sp+64], %v5\n"
++    "	vst.d	[%sp+72], %v6\n"
++    "	vst.d	[%sp+80], %v7\n"
 +    "	ld.w	%r7, %r5\n"
 +    "	ld.w	%r8, %sp\n"
 +    "	ld.w	%r9, %r8\n"
-+    "	add	%r9, 32\n"
++    "	xadd	%r9, 96\n"
 +    "	call	XPTC_c33_dispatch\n"
-+    "	add	%sp, 6\n"
++    "	add	%sp, 22\n"
 +    "	pop	%r15\n"
 +    "	ret\n"
 +    ".size XPTC_c33_stub,.-XPTC_c33_stub\n");
