@@ -410,10 +410,8 @@ int main(int argc, char **argv)
                         source[16 * part + i] = ram_read(ram_r, addresses[part] + i, 1);
                     for (auto &v : line)
                         v = 0;
-                    // A vector load selects the bytes of a single line.
-                    const bool raw = top->m_d_vector && !merge;
                     for (unsigned i = 0; i < 16; ++i)
-                        line[i / 4] |= uint32_t(source[(raw ? 0 : offset) + i]) << (8 * (i % 4));
+                        line[i / 4] |= uint32_t(source[offset + i]) << (8 * (i % 4));
                     d_data = line[0];
                 }
             } else if (top->m_d_write) {

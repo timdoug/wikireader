@@ -38,7 +38,7 @@ module c33_vector (
 
     // A load completes. The line follows in the next clock.
     input  wire         load_wait, load_done,
-    input  wire [3:0]   load_idx, load_shift,
+    input  wire [3:0]   load_idx,
     input  wire [1:0]   load_size,      // 0 16 bytes, 1 8 bytes, 2 4 bytes
     input  wire [127:0] line
 );
@@ -194,18 +194,16 @@ module c33_vector (
     wire [127:0] w_data = r_lane | r_perm | r_shift | r_product;
 
     reg lw_valid;
-    reg [3:0] lw_idx, lw_shift;
+    reg [3:0] lw_idx;
     reg [1:0] lw_size;
     wire [127:0] float_data;
     reg float_busy, float_run;
     reg [3:0] float_idx;
     wire float_done;
     wire float_write = float_run && float_done && !lw_valid;
-    // Move an access inside one line to lane 0. A load across two lines
-    // arrives in place.
-    wire [63:0] placed = 64'(line >> {lw_shift, 3'b0});
+    // The cache aligns both single-line and split loads to lane zero.
     wire [127:0] loaded = {lw_size == 0 ? line[127:64] : 64'b0,
-                           lw_size == 2 ? 32'b0 : placed[63:32], placed[31:0]};
+                           lw_size == 2 ? 32'b0 : line[63:32], line[31:0]};
     wire l_valid = lw_valid || float_write;
     wire [3:0] l_idx = lw_valid ? lw_idx : float_idx;
     wire [127:0] l_data = lw_valid ? loaded : float_data;
@@ -286,7 +284,6 @@ module c33_vector (
         if (dispatch && x_float)
             float_idx <= rd;
         lw_idx <= load_idx;
-        lw_shift <= load_shift;
         lw_size <= load_size;
     end
 `ifdef VERILATOR

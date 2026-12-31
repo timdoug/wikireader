@@ -55,8 +55,8 @@ module c33_core #(
     // d_vector marks the accesses of vector instructions, all of size 3.
     // A store places byte i of d_line_out in lane (d_line_offset + i)
     // modulo 16. Both parts use the same data and offset. d_lanes
-    // selects the lanes to write in this line. d_line_in is the line
-    // of the last read of size 3, from the clock after d_ready.
+    // selects the lanes to write in this line. From the clock after
+    // d_ready, d_line_in holds the requested bytes starting at lane 0.
     output wire        d_vector,
     output wire [127:0] d_line_out,
     output wire [3:0]   d_line_offset,
@@ -850,7 +850,7 @@ module c33_core #(
     // register in X_DSP. x_vlast is the offset of the last byte of a load or
     // store. split_cross, split_bad and pair_step are shared with X_PAIR.
     reg x_vec, x_vmem, x_vread;
-    reg [3:0] x_vlast, m_vshift;
+    reg [3:0] x_vlast;
     reg [1:0] m_vsize;
     wire v_busy, v_dispatch;
     wire [31:0] v_scalar;
@@ -2060,7 +2060,7 @@ module c33_core #(
             .low(data_low), .store_data(d_line_out), .store_offset(d_line_offset),
             .store_first(v_first), .store_second(v_second),
             .load_wait(m_valid && m_dest == M_VECTOR && !d_ready),
-            .load_done(m_done && m_dest == M_VECTOR), .load_idx(m_idx), .load_shift(m_vshift),
+            .load_done(m_done && m_dest == M_VECTOR), .load_idx(m_idx),
             .load_size(m_vsize), .line(d_line_in));
     end else begin : no_vectors
         assign v_busy = 0;
@@ -2913,8 +2913,6 @@ module c33_core #(
                 m_middle <= req_size != BYTE;
                 m_sign_byte <= req_signed && req_size == BYTE;
                 m_sign_half <= req_signed && req_size == HALF;
-                // The second line arrives merged, with the first byte in place.
-                m_vshift <= xs == X_RUN ? data_low : 4'd0;
                 m_vsize <= x_vlast[3] ? 2'd0 : x_vlast[2] ? 2'd1 : 2'd2;
 `ifdef VERILATOR
                 m_size <= req_size;

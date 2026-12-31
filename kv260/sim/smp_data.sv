@@ -13,7 +13,8 @@ module smp_data;
     reg [1:0] req = 0, wr = 0;
     reg [1:0][31:0] addr = 0, value = 0;
     reg [1:0][1:0] size = 0;
-    reg [1:0] vector = 0;
+    reg [1:0] vector = 0, merge = 0;
+    wire [1:0][127:0] line_in;
     reg [1:0][127:0] line_out = 0;
     reg [1:0][3:0] line_offset = 0;
     reg [1:0][15:0] line_lanes = 0;
@@ -47,9 +48,9 @@ module smp_data;
         .clk(clk), .reset(reset), .enabled(2'b11),
         .ci_req(2'b0), .ci_ext(2'b0), .ci_addr(64'b0),
         .ci_ready(), .ci_data(), .ci_upper(),
-        .cd_req(req), .cd_ext(2'b11), .cd_write(wr), .cd_copy(2'b0), .cd_double(2'b0), .cd_upper(64'b0),
+        .cd_req(req), .cd_ext(2'b11), .cd_write(wr), .cd_copy(merge), .cd_double(2'b0), .cd_upper(64'b0),
         .cd_vector(vector), .cd_line_out(line_out), .cd_line_offset(line_offset),
-        .cd_lanes(line_lanes), .cd_line_in(),
+        .cd_lanes(line_lanes), .cd_line_in(line_in),
         .store_soon('0), .store_hint(req & wr), .cd_addr(addr), .cd_wdata(value), .cd_size(size),
         .cd_busy(busy), .cd_ready(ready), .cd_data(data),
         .i_req(), .i_addr(), .i_ready(1'b0), .i_data(16'b0), .i_upper(16'b0),
@@ -148,7 +149,38 @@ module smp_data;
         end
     endtask
 
-    initial #20000 $fatal(1, "SMP store queue test timed out");
+    task automatic read_line(input integer cpu, input [31:0] a, input bit tail);
+        begin
+            req[cpu] = 1;
+            wr[cpu] = 0;
+            addr[cpu] = a;
+            size[cpu] = 3;
+            merge[cpu] = tail;
+            do @(negedge clk); while (!taken[cpu]);
+            req[cpu] = 0;
+            while (!ready[cpu]) @(negedge clk);
+            @(negedge clk);
+            merge[cpu] = 0;
+        end
+    endtask
+
+    task automatic vector_load(input integer cpu, off, bytes);
+        reg [127:0] expected, actual;
+        begin
+            expected = 128'({mem[3], mem[2]} >> (8*off));
+            vector[cpu] = 1;
+            read_line(cpu, BASE + 32'h20 + off, 0);
+            if (off + bytes > 16)
+                read_line(cpu, BASE + 32'h30, 1);
+            vector[cpu] = 0;
+            actual = line_in[cpu];
+            for (integer i = 0; i < bytes; i = i+1)
+                if (actual[8*i+:8] !== expected[8*i+:8])
+                    $fatal(1, "CPU%0d vector load of %0d bytes at offset %0d, byte %0d", cpu, bytes, off, i);
+        end
+    endtask
+
+    initial #40000 $fatal(1, "SMP store queue test timed out");
     initial begin
         for (integer i = 0; i < 16; i = i+1)
             mem[i] = {4{32'h01010101 * i}};
@@ -210,9 +242,16 @@ module smp_data;
         load(1, BASE + 32'h84, 32'h08080808);
         settle();
         for (integer bytes = 4; bytes <= 16; bytes = bytes*2)
-            for (integer off = 0; off < 16; off = off+1)
+            for (integer off = 0; off < 16; off = off+1) begin
                 vector_store(off % 2, off, bytes);
-        $display("SMP vector stores passed at every offset for 4, 8 and 16 bytes");
+                vector_load(1 - off % 2, off, bytes);
+            end
+        // copyu probes the last byte instead of the base of line two.
+        read_line(0, BASE + 32'h27, 0);
+        read_line(0, BASE + 32'h36, 1);
+        if (line_in[0] !== {mem[3][55:0], mem[2][127:56]})
+            $fatal(1, "copyu lost the first offset");
+        $display("SMP vector loads and stores passed at every offset for 4, 8 and 16 bytes");
         $display("SMP gathered stores, queued store reads, broadcast and window updates and read ahead passed");
         $finish;
     end

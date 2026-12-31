@@ -183,7 +183,8 @@ module kv260_smp #(
     input wire [N-1:0] cd_double,
     input wire [N-1:0][31:0] cd_upper,
     // A store of vector lanes: a line of data and the bytes to write.
-    // cd_line_in holds the line of the last read of size 3.
+    // cd_line_in holds the requested bytes of the last read of size 3
+    // starting at lane zero.
     input wire [N-1:0] cd_vector,
     input wire [N-1:0][127:0] cd_line_out,
     input wire [N-1:0][3:0] cd_line_offset,
@@ -788,6 +789,11 @@ module kv260_smp #(
         // Select the data alongside the tag check to shorten the path
         // from the tag RAM back to the CPU bypass network.
         wire [127:0] line = lookup_d ? d_line : f_data;
+        // Rotate both replies by the first address. A narrow vector
+        // load within a line is ready immediately. For a split load or
+        // copyu, replace only the bytes that wrapped on the first read.
+        wire [127:0] rotated = 128'({line, line} >> {offset, 3'b0});
+        wire [15:0] save_lanes = merge ? ~(16'hffff >> offset) : 16'hffff;
         wire [31:0] value = 32'(line >> {load_addr[p][3:0],3'b0});
         assign cd_data[p] = external[p] ? value : d_data;
         (* keep = "true" *) wire d_other = done || st_done;
@@ -818,15 +824,14 @@ module kv260_smp #(
                     load_addr[p] <= cd_addr[p];
                     load_size[p] <= cd_size[p];
                     merge <= cd_copy[p];
+                    if (!cd_copy[p])
+                        offset <= cd_addr[p][3:0];
                 end else if (hit || done)
                     load[p] <= 0;
-                if (load[p] && (hit || done) && load_size[p] == 3) begin
-                    offset <= load_addr[p][3:0];
-                    if (!merge)
-                        saved[p] <= line;
-                    else
-                        saved[p] <= 128'({line, saved[p]} >> {offset,3'b0});
-                end
+                if (load[p] && (hit || done) && load_size[p] == 3)
+                    for (integer b = 0; b < 16; b = b+1)
+                        if (save_lanes[b])
+                            saved[p][8*b+:8] <= rotated[8*b+:8];
             end
         end
 `ifdef VERILATOR
