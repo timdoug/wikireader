@@ -5,7 +5,8 @@
 #
 # The root is the Buildroot target directory with the C++ libraries of clang
 # and the browser in /opt/firefox. A binfmt_misc entry starts qemu-c33 for the
-# processes that the browser starts. With NOSYNC=1 the root stays as it is.
+# processes that the browser starts. With NOSYNC=1 the root stays as it is, and
+# with DIST=firefox it gets the browser that package.sh stages.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/.." && pwd)
@@ -15,14 +16,15 @@ r=$work/firefox-root
 lib=$root/host-tools/toolchain-c33/work/llvm-sysroot-mmu
 
 if [ -z "${NOSYNC:-}" ]; then
-rsync -a --delete --exclude /opt --exclude /tmp --exclude /dev \
+sudo rsync -a --delete --exclude /opt --exclude /tmp --exclude /dev \
 	--exclude /root --exclude /out --exclude /proc \
 	"$work/buildroot-build/target/" "$r/"
+sudo chown -R "$(id -u)" "$r"
 mkdir -p "$r/opt/firefox" "$r/tmp" "$r/dev" "$r/root" "$r/out" "$r/proc"
 cp -L "$lib"/usr/lib/libc++.so.1 "$lib"/usr/lib/libc++abi.so.1 \
 	"$lib"/usr/lib/libunwind.so.1 "$lib"/lib/libclang_rt.atomic.so "$r/usr/lib/"
 cp -L --remove-destination "$lib"/lib/ld-musl-c33mmu.so.1 "$r/lib/"
-rsync -rLt --delete "$here/work/obj/dist/bin/" "$r/opt/firefox/"
+rsync -rLt --delete "$here/work/obj/dist/${DIST:-bin}/" "$r/opt/firefox/"
 fi
 # The address of the resolver of the VM.
 mkdir -p "$r/run"

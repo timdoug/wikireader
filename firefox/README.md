@@ -8,7 +8,9 @@ in software and the JIT compilers of `spidermonkey/`.
                  KV260 image and the C++ libraries of clang
     build.sh     the browser, in work/obj/dist/bin
     package.sh   the browser stripped and with omni.ja, in
-                 work/obj/dist/firefox
+                 work/obj/dist/firefox with the preferences in defaults/
+    guest.sh     the packaged browser in a window on the MMU kernel in
+                 wremu-kv260, with screenshots
     qemu.sh      a command with the browser under qemu-c33, in the wr-linux VM
 
 The source tree is `spidermonkey/work/src`, and `spidermonkey/fetch.sh`
@@ -23,13 +25,21 @@ and Rust toolchain that `spidermonkey/README.md` names.
     limactl shell wr-linux $PWD/qemu.sh /opt/firefox/firefox --headless \
         --screenshot /out/shot.png https://news.ycombinator.com/
 
-The screenshot is then in `~/wr-linux/firefox-root/out` in the VM.
+The screenshot is then in `~/wr-linux/firefox-root/out` in the VM. With
+`DIST=firefox`, `qemu.sh` runs the packaged browser.
+
+    ./guest.sh https://news.ycombinator.com/
 
 ## Configuration
 
 These parts are off: WebRTC, the crash reporter, the sandbox, the updater,
 audio, speech, printing, accessibility and the sandboxed WebAssembly
 libraries. Each requires either a port or a library that is not in the image.
+
+`defaults/kv260.js` goes to `browser/defaults/preferences`, which is read after
+the preferences in omni.ja. A file in `defaults/pref` is read before them. The
+profile of a session is in `~/.config/mozilla/firefox`, and the caches are in
+`~/.cache/mozilla/firefox`.
 
 ## Rebuilding
 
