@@ -57,8 +57,17 @@ for (const op of binary) {
   run(`branch ${op}`, "a, b", `if (a ${op} b) return 1; return 2`, [doubles, doubles]);
   run(`mixed ${op}`, "a, b", `return a ${op} b`, [ints, doubles]);
 }
-for (const op of ["/", "%"])
+// Repeated inputs share a slot. Keep the dividend live across unsigned
+// division too, so the result can reuse the divisor's register.
+for (const op of ["+", "-", "*", "/"]) {
+  run(`double same ${op}`, "a", `return a ${op} a`, [doubles]);
+  run(`fround same ${op}`, "a", `a = Math.fround(a); return Math.fround(a ${op} a)`, [doubles]);
+}
+for (const op of ["/", "%"]) {
   run(`uint ${op}`, "a, b", `return ((a >>> 0) ${op} (b >>> 0)) >>> 0`, [ints, ints]);
+  run(`uint same ${op}`, "a", `return ((a >>> 0) ${op} (a >>> 0)) | 0`, [ints]);
+  run(`uint keep lhs ${op}`, "a, b", `return ((a >>> 0) ${op} (b >>> 0)) ^ a`, [ints, ints]);
+}
 run("uint / exact", "a, b", "return (a >>> 0) / (b >>> 0)", [ints, ints]);
 run("uint % exact", "a, b", "return (a >>> 0) % (b >>> 0)", [ints, ints]);
 for (const op of ["+", "-", "*", "/", "%", "&", "<<", ">>", ">>>", "<", "=="]) {

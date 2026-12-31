@@ -59,19 +59,21 @@ int main() {
       {RR_CmpD, "fcmp.d %%r%d,%%r%d"},
   };
   for (auto& i : dd) insn(EncodeRR(i.op, 12, 10), i.format, 12, 10);
-  RR ss[] = {
+  RR scalar[] = {
+      {RR_DivRemU, "divremu.w %%r%d,%%r%d"},
       {RR_AddS, "fadd.s %%r%d,%%r%d"}, {RR_SubS, "fsub.s %%r%d,%%r%d"},
       {RR_MulS, "fmul.s %%r%d,%%r%d"}, {RR_DivS, "fdiv.s %%r%d,%%r%d"},
   };
-  for (auto& i : ss) insn(EncodeRR(i.op, 13, 7), i.format, 13, 7);
+  for (auto& i : scalar)
+    for (int rd = 0; rd < 16; rd++)
+      for (int rs = 0; rs < 16; rs++)
+        insn(EncodeRR(i.op, rd, rs), i.format, rd, rs);
   insn(EncodeRR(RR_IntToD, 12, 5), "itof.d %%r12,%%r5");
   insn(EncodeRR(RR_UintToD, 12, 5), "utof.d %%r12,%%r5");
   insn(EncodeRR(RR_DToInt, 5, 12), "ftoi.d %%r5,%%r12");
   insn(EncodeRR(RR_DToUint, 5, 12), "ftou.d %%r5,%%r12");
   insn(EncodeRR(RR_SToD, 12, 13), "fcvt.d.s %%r12,%%r13");
   insn(EncodeRR(RR_DToS, 13, 12), "fcvt.s.d %%r13,%%r12");
-  insn(EncodeRR(RR_DivRemU, 13, 14), "divremu.w %%r13,%%r14");
-  insn(EncodeRR(RR_DivRemU, 13, 12), "divremu.w %%r13,%%r12");
   insn(EncodeRR(RR_LoadLinkedD, 12, 14), "ll.d %%r12,[%%r14]");
   insn(EncodeRR(RR_StoreCondD, 12, 14), "sc.d %%r12,[%%r14]");
 

@@ -3703,10 +3703,10 @@ index 0000000..c01cf9a
 +#endif /* jit_c33_CodeGenerator_c33_h */
 diff --git a/js/src/jit/c33/Encoding-c33.h b/js/src/jit/c33/Encoding-c33.h
 new file mode 100644
-index 0000000..3650177
+index 0000000..f225e59
 --- /dev/null
 +++ b/js/src/jit/c33/Encoding-c33.h
-@@ -0,0 +1,193 @@
+@@ -0,0 +1,191 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -3763,8 +3763,7 @@ index 0000000..3650177
 +  RR_Rr = 0x99,
 +  RR_Rl = 0x9d,
 +
-+  // rs is %r12 or %r14.
-+  RR_DivRemU = 0x07,
++  RR_DivRemU = 0xf3,
 +
 +  RR_LoadLinked = 0xaf,
 +  RR_StoreCond = 0x05,
@@ -3772,11 +3771,10 @@ index 0000000..3650177
 +  RR_LoadLinkedD = 0xee,
 +  RR_StoreCondD = 0xef,
 +
-+  // rs is %r6 or %r7.
-+  RR_AddS = 0x00,
-+  RR_SubS = 0x01,
-+  RR_MulS = 0x02,
-+  RR_DivS = 0x03,
++  RR_AddS = 0xf4,
++  RR_SubS = 0xf5,
++  RR_MulS = 0xf6,
++  RR_DivS = 0xf7,
 +
 +  // The binary64 operands are even registers.
 +  RR_AddD = 0xe0,
@@ -6273,10 +6271,10 @@ index 0000000..1d7ee32
 +#endif /* jit_c33_MacroAssembler_c33_inl_h */
 diff --git a/js/src/jit/c33/MacroAssembler-c33.cpp b/js/src/jit/c33/MacroAssembler-c33.cpp
 new file mode 100644
-index 0000000..0d6424d
+index 0000000..db1c937
 --- /dev/null
 +++ b/js/src/jit/c33/MacroAssembler-c33.cpp
-@@ -0,0 +1,1765 @@
+@@ -0,0 +1,1778 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -6591,27 +6589,31 @@ index 0000000..0d6424d
 +
 +void MacroAssemblerC33::doubleOp(OpRR op, FloatRegister lhs, FloatRegister rhs,
 +                                 FloatRegister dest) {
-+  loadSlot(lhs, DoubleScratchA);
-+  loadSlot(rhs, DoubleScratchB);
-+  rr(op, DoubleScratchA, DoubleScratchB);
-+  storeSlot(DoubleScratchA, dest);
-+}
-+
-+// The second operand of a binary32 instruction is %r6 or %r7.
-+static void EmitFloatOp(MacroAssemblerC33& masm, OpRR op, Register dest,
-+                        Register src) {
-+  masm.move(r7, AddrScratch);
-+  masm.move(src, r7);
-+  masm.rr(op, dest, r7);
-+  masm.move(AddrScratch, r7);
++  // Keep the thread pointer across both loads and the store. All operands
++  // are in scratch registers, even when the output aliases an input slot.
++  loadSpecial(AddrScratch, SR_TP);
++  auto load = [&](FloatRegister src, Register lo) {
++    rrImm(RR_LoadW, lo, AddrScratch, SlotOffset(src));
++    rrImm(RR_LoadW, HighOfPair(lo), AddrScratch, SlotOffset(src) + 4);
++  };
++  load(lhs, DoubleScratchA);
++  if (lhs != rhs) {
++    load(rhs, DoubleScratchB);
++  }
++  rr(op, DoubleScratchA, lhs == rhs ? DoubleScratchA : DoubleScratchB);
++  rrImm(RR_StoreW, DoubleScratchA, AddrScratch, SlotOffset(dest));
++  rrImm(RR_StoreW, HighOfPair(DoubleScratchA), AddrScratch, SlotOffset(dest) + 4);
 +}
 +
 +void MacroAssemblerC33::floatOp(OpRR op, FloatRegister lhs, FloatRegister rhs,
 +                                FloatRegister dest) {
-+  loadSingleSlot(lhs, DataScratch);
-+  loadSingleSlot(rhs, DoubleScratchA);
-+  EmitFloatOp(*this, op, DataScratch, DoubleScratchA);
-+  storeSingleSlot(DataScratch, dest);
++  loadSpecial(AddrScratch, SR_TP);
++  rrImm(RR_LoadW, DataScratch, AddrScratch, SlotOffset(lhs));
++  if (lhs != rhs) {
++    rrImm(RR_LoadW, DoubleScratchA, AddrScratch, SlotOffset(rhs));
++  }
++  rr(op, DataScratch, lhs == rhs ? DataScratch : DoubleScratchA);
++  rrImm(RR_StoreW, DataScratch, AddrScratch, SlotOffset(dest));
 +}
 +
 +void MacroAssemblerC33::compareDouble(FloatRegister lhs, FloatRegister rhs) {
@@ -6734,7 +6736,7 @@ index 0000000..0d6424d
 +  jump(&store);
 +
 +  bind(&unordered);
-+  EmitFloatOp(*this, RR_AddS, DoubleScratchA, DataScratch);
++  rr(RR_AddS, DoubleScratchA, DataScratch);
 +  bind(&store);
 +  storeSingleSlot(DoubleScratchA, srcDest);
 +  bind(&done);
@@ -7171,39 +7173,48 @@ index 0000000..0d6424d
 +static void EmitDivMod32(MacroAssembler& masm, Register lhs, Register rhs,
 +                         Register quotient, Register remainder,
 +                         bool isUnsigned) {
++  if (isUnsigned) {
++    // Divide in the output register unless it still holds the divisor.
++    Register q = quotient != InvalidReg ? quotient : remainder;
++    if (q == rhs && lhs != rhs) {
++      q = rhs == DataScratch ? AddrScratch : DataScratch;
++    }
++    masm.move(lhs, q);
++    masm.rr(RR_DivRemU, q, rhs);
++    if (quotient != InvalidReg) {
++      masm.move(q, quotient);
++    }
++    if (remainder != InvalidReg) {
++      masm.loadSpecial(remainder, SR_ALR);
++    }
++    return;
++  }
++
++  // Signed division needs the original signs after dividing the magnitudes.
 +  Register q = DataScratch;
 +  Register r = DoubleScratchA;
-+  Register divisor = AddrScratch;
-+
 +  auto abs = [&](Register src, Register dest) {
 +    masm.move(src, dest);
-+    if (!isUnsigned) {
-+      masm.ri(RI_Cmp, dest, 0);
-+      masm.skip(B_Ge, 2);
-+      masm.negate(dest);
-+    }
++    masm.ri(RI_Cmp, dest, 0);
++    masm.skip(B_Ge, 2);
++    masm.negate(dest);
 +  };
 +  abs(lhs, q);
-+  abs(rhs, divisor);
-+  masm.rr(RR_DivRemU, q, divisor);
++  abs(rhs, AddrScratch);
++  masm.rr(RR_DivRemU, q, AddrScratch);
 +  if (remainder != InvalidReg) {
 +    masm.loadSpecial(r, SR_ALR);
 +  }
-+
-+  if (!isUnsigned) {
-+    // The quotient is negative if the signs differ, and the remainder has the
-+    // sign of the dividend.
-+    if (quotient != InvalidReg) {
-+      masm.move(lhs, AddrScratch);
-+      masm.rr(RR_Xor, AddrScratch, rhs);
-+      masm.skip(B_Ge, 2);
-+      masm.negate(q);
-+    }
-+    if (remainder != InvalidReg) {
-+      masm.ri(RI_Cmp, lhs, 0);
-+      masm.skip(B_Ge, 2);
-+      masm.negate(r);
-+    }
++  if (quotient != InvalidReg) {
++    masm.move(lhs, AddrScratch);
++    masm.rr(RR_Xor, AddrScratch, rhs);
++    masm.skip(B_Ge, 2);
++    masm.negate(q);
++  }
++  if (remainder != InvalidReg) {
++    masm.ri(RI_Cmp, lhs, 0);
++    masm.skip(B_Ge, 2);
++    masm.negate(r);
 +  }
 +  if (quotient != InvalidReg) {
 +    masm.move(q, quotient);

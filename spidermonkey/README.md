@@ -64,6 +64,10 @@ the trampoline that enters JIT code saves it, because C++ code uses it for
 the data pointer of a module. `d0` to `d7` are
 thread-local slots of eight bytes at a constant offset from `%tp`, because
 the core operates on doubles in pairs of general registers.
+For floating-point addition, subtraction, multiplication and division,
+the assembler reads `%tp` once. It loads each distinct input slot once,
+computes in scratch registers and stores the result. Either operand of
+a single-precision operation can use any general register.
 
 A value that is patched at run time is in an instruction with two `ext`
 prefixes. A disabled call or jump has the opcode of `cmp`, so one byte is
@@ -85,7 +89,7 @@ In Ion, a division or remainder by a constant that is not a power of two is a
 multiplication by the reciprocal. A `DataView` access is one load or store
 for each word.
 
-`tests/ion.js` prints a hash of the results of each of 1,800 small functions
+`tests/ion.js` prints a hash of the results of each of 1,845 small functions
 over edge values. The output has to be the same with `--no-ion` and with
 `--ion-eager --ion-offthread-compile=off`. The arguments `K N` run part K of
 N.
