@@ -19,6 +19,8 @@
 
 #include "MCTargetDesc/C33BaseInfo.h"
 #include "MCTargetDesc/C33MCTargetDesc.h"
+#include "llvm/ADT/StringSwitch.h"
+#include "llvm/BinaryFormat/ELF.h"
 #include "llvm/MC/MCAsmBackend.h"
 #include "llvm/MC/MCAssembler.h"
 #include "llvm/MC/MCContext.h"
@@ -47,6 +49,7 @@ public:
     return createC33ELFObjectWriter(MCELFObjectTargetWriter::getOSABI(OSType));
   }
 
+  std::optional<MCFixupKind> getFixupKind(StringRef Name) const override;
   MCFixupKindInfo getFixupKindInfo(MCFixupKind Kind) const override;
 
   void applyFixup(const MCFragment &F, const MCFixup &Fixup,
@@ -68,6 +71,22 @@ public:
 
 } // namespace
 
+// The names for .reloc. The call graph section of a profile-guided build has
+// BFD_RELOC_NONE entries.
+std::optional<MCFixupKind> C33AsmBackend::getFixupKind(StringRef Name) const {
+  unsigned Type = StringSwitch<unsigned>(Name)
+#define ELF_RELOC(NAME, ID) .Case(#NAME, ID)
+#include "llvm/BinaryFormat/ELFRelocs/C33.def"
+#undef ELF_RELOC
+                      .Case("BFD_RELOC_NONE", ELF::R_C33_NONE)
+                      .Case("BFD_RELOC_16", ELF::R_C33_16)
+                      .Case("BFD_RELOC_32", ELF::R_C33_32)
+                      .Default(-1u);
+  if (Type == -1u)
+    return std::nullopt;
+  return static_cast<MCFixupKind>(FirstLiteralRelocationKind + Type);
+}
+
 MCFixupKindInfo C33AsmBackend::getFixupKindInfo(MCFixupKind Kind) const {
   // The bit ranges are those of the field in the word; some fixups fill only
   // part of it.
@@ -80,6 +99,9 @@ MCFixupKindInfo C33AsmBackend::getFixupKindInfo(MCFixupKind Kind) const {
       {"fixup_c33_rl", 0, 8, 0},  {"fixup_c33_l", 4, 6, 0},
       {"fixup_c33_dpl", 4, 6, 0},
   };
+  // A relocation from .reloc is emitted without a change to the word.
+  if (mc::isRelocation(Kind))
+    return {};
   if (Kind < FirstTargetFixupKind)
     return MCAsmBackend::getFixupKindInfo(Kind);
   assert(unsigned(Kind - FirstTargetFixupKind) < C33::NumTargetFixupKinds &&
@@ -119,7 +141,7 @@ void C33AsmBackend::applyFixup(const MCFragment &F, const MCFixup &Fixup,
   if (C33::isDataSpecifier(Target.getSpecifier()))
     IsResolved = false;
   maybeAddReloc(F, Fixup, Target, Value, IsResolved);
-  if (!IsResolved)
+  if (!IsResolved || mc::isRelocation(Fixup.getKind()))
     return;
 
   unsigned Kind = Fixup.getKind();
