@@ -271,19 +271,39 @@ static char *find_symbolname_for_address(bfd_vma vma, struct disassemble_info *i
 }
 /* <<<<< ADDED D.Fujimoto 2007/10/03 */
 
-/* Decode the prefixed transfers used for the scalar and vector views.
+/* Decode the SIMD prefix and its consumer together.
    Unknown vector operations stay together as a pair of halfwords.  */
 static bool
-c33_vector_transfer (struct disassemble_info *info, unsigned int p,
-                     unsigned int insn)
+c33_vector_insn (struct disassemble_info *info, unsigned int p,
+                 unsigned int insn)
 {
   unsigned int group = (insn >> 8) & 15;
   unsigned int a = (insn >> 4) & 15, d = insn & 15;
 
-  if (group == 3 && (p & ~3u) == 0x40)
-    info->fprintf_func (info->stream, "  vins.w   %%v%u,%u,%%r%u", d, p & 3, a);
-  else if (group == 3 && (p & ~3u) == 0x50)
-    info->fprintf_func (info->stream, "  vget.w   %%r%u,%%v%u,%u", d, a, p & 3);
+  if (group < 4)
+    {
+      const struct c33_opcode *op;
+      const unsigned char *field;
+      unsigned int word = p << 16 | insn;
+
+      for (op = c33_vector_opcodes; op->name; ++op)
+        if ((word & op->mask) == op->opcode)
+          break;
+      if (!op->name)
+        return false;
+      info->fprintf_func (info->stream, "  %-8s ", op->name);
+      for (field = op->operands; *field; ++field)
+        {
+          const struct c33_operand *arg = &c33_operands[*field];
+          unsigned int value = (word >> arg->shift) & ((1u << arg->bits) - 1);
+
+          if (field != op->operands)
+            info->fprintf_func (info->stream, ",");
+          if (arg->flags & C33_OPERAND_REG)
+            info->fprintf_func (info->stream, "%%%c", c33_register_bank (*field));
+          info->fprintf_func (info->stream, "%u", value);
+        }
+    }
   else if (group >= 8)
     {
       bool stack = (group & 3) == 3;
@@ -387,7 +407,7 @@ disassemble (bfd_vma memaddr,
             && (tail[1] & 0xf0) == 0xf0)
           {
             g_iExtCnt = 0;
-            if (!c33_vector_transfer (info, insn & 0x1fff, bfd_getl16 (tail)))
+            if (!c33_vector_insn (info, insn & 0x1fff, bfd_getl16 (tail)))
               info->fprintf_func (info->stream, "  .short  0x%04lx,0x%04x",
                                   insn, (unsigned int) bfd_getl16 (tail));
             return 4;

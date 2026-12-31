@@ -2125,51 +2125,22 @@ c33_take (char **str, char token)
   return true;
 }
 
-/* The scalar and SIMD register views use the same memory and lane
-   instructions.  Emit the prefix and its consumer as one instruction.  */
+/* Emit the prefix and its consumer together.  The scalar views use the
+   same memory and lane instructions as the packed operations.  */
 static bool
-c33_vector_transfer (const char *name, char *p)
+c33_vector_insn (const char *name, char *p)
 {
-  int a, d, group, prefix;
+  unsigned int insn;
   char *end, *out;
 
-  if (!strcmp (name, "vins.w") || !strcmp (name, "vget.w"))
+  if (!strncmp (name, "vld.", 4) || !strncmp (name, "vst.", 4))
     {
-      bool insert = name[1] == 'i';
-      long lane;
-
-      d = c33_numbered_register (&p, insert ? 'v' : 'r');
-      if (d < 0 || !c33_take (&p, ','))
-        return false;
-      if (!insert)
-        {
-          a = c33_numbered_register (&p, 'v');
-          if (a < 0 || !c33_take (&p, ','))
-            return false;
-        }
-      lane = strtol (p, &end, 0);
-      if (end == p || lane < 0 || lane > 3)
-        return false;
-      p = end;
-      if (insert)
-        {
-          if (!c33_take (&p, ','))
-            return false;
-          a = c33_numbered_register (&p, 'r');
-          if (a < 0)
-            return false;
-        }
-      group = 3;
-      prefix = (insert ? 0x40 : 0x50) | lane;
-    }
-  else
-    {
+      int d, a, prefix, group;
       bool store = name[1] == 's', stack, after, in_brackets;
       int size, limit;
       long offset = 0;
 
-      if ((strncmp (name, "vld.", 4) && strncmp (name, "vst.", 4))
-          || !name[4] || name[5])
+      if (!name[4] || name[5])
         return false;
       switch (name[4])
         {
@@ -2226,6 +2197,40 @@ c33_vector_transfer (const char *name, char *p)
         return false;
       group = (store ? 12 : 8) + (stack ? 3 : size);
       prefix = (offset & (2 * limit - 1)) | (after ? 0x1000 : 0);
+      insn = prefix << 16 | 0xf000 | group << 8 | a << 4 | d;
+    }
+  else
+    {
+      const struct c33_opcode *op;
+      const unsigned char *field;
+
+      for (op = c33_vector_opcodes; op->name; ++op)
+        if (strcmp (op->name, name) == 0)
+          break;
+      if (!op->name)
+        return false;
+
+      insn = op->opcode;
+      for (field = op->operands; *field; ++field)
+        {
+          const struct c33_operand *arg = &c33_operands[*field];
+          long value;
+
+          if (field != op->operands && !c33_take (&p, ','))
+            return false;
+          if (arg->flags & C33_OPERAND_REG)
+            value = c33_numbered_register (&p, c33_register_bank (*field));
+          else
+            {
+              value = strtol (p, &end, 0);
+              if (end == p)
+                return false;
+              p = end;
+            }
+          if (value < 0 || value >= (1L << arg->bits))
+            return false;
+          insn |= (unsigned int) value << arg->shift;
+        }
     }
   while (isspace (*p))
     ++p;
@@ -2233,8 +2238,8 @@ c33_vector_transfer (const char *name, char *p)
     return false;
   dwarf2_emit_insn (0);
   out = frag_more (4);
-  md_number_to_chars (out, 0xc000 | prefix, 2);
-  md_number_to_chars (out + 2, 0xf000 | group << 8 | a << 4 | d, 2);
+  md_number_to_chars (out, 0xc000 | (insn >> 16), 2);
+  md_number_to_chars (out + 2, insn & 0xffff, 2);
   return true;
 }
 
@@ -2307,8 +2312,12 @@ md_assemble (char * str)
     if (*s != '\0')
         *s++ = '\0';
 
-    if (g_iMmu && str[0] == 'v' && c33_vector_transfer (str, s))
-      return;
+    if (g_iMmu && str[0] == 'v')
+      {
+        if (!c33_vector_insn (str, s))
+          as_bad (_("Invalid C33 SIMD instruction: %s"), copy_of_instruction);
+        return;
+      }
 
     /* find the first opcode with the proper name */
     opcode = (struct c33_opcode *) str_hash_find (c33_hash, str);
@@ -4953,10 +4962,13 @@ c33_regname_to_dw2regnum (char *name)
 
   if (*name == '%')
     name++;
-  if ((name[0] == 'r' || name[0] == 'R') && name[1] >= '0' && name[1] <= '9')
+  if (*name && name[1] >= '0' && name[1] <= '9'
+      && (tolower (*name) == 'r' || (g_iMmu && strchr ("sSdDvV", *name))))
     {
       n = strtoul (name + 1, &end, 10);
-      return *end == '\0' && n < 16 ? (int) n : -1;
+      if (*end || n >= 16)
+        return -1;
+      return tolower (*name) == 'r' ? (int) n : 32 + (int) n;
     }
   for (i = 0; i < ARRAY_SIZE (special); i++)
     if (strcasecmp (name, special[i]) == 0)

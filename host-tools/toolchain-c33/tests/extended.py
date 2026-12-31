@@ -92,7 +92,8 @@ def main():
             raise SystemExit(result.stderr)
         dump = subprocess.check_output([prefix + "objdump", "-d", obj], text=True)
         for x, y, op in pairs:
-            if f"0x{x:04x},0x{y:04x}" not in dump or dump.count(op) != 1:
+            vector = "vadd.b %v3,%v1,%v2" if x == 0xc002 else f"0x{x:04x},0x{y:04x}"
+            if vector not in " ".join(dump.split()) or dump.count(op) != 1:
                 raise SystemExit(f"Incorrect vector/scalar boundary for {op}")
         if args.gdb:
             def disassemble(count):
@@ -159,11 +160,30 @@ def main():
                      "itof.s %r4", "ftoi.s %r4", "fmov.s %r1,%r2", "fmov.d %s1,%d1",
                      "fadd.s %s16,%s0", "fadd.d %d0,%dp", "ll.d %r1,[%r2]",
                      "sc.d %r1,[%r2]", "vld.d %v0,[%sp+4096]", "vld.w %v0,[%r1+-2049]",
-                     "vld.q %v16,[%sp]", "vins.w %v1,4,%r0", "vget.w %r0,%v3,-1"):
+                     "vld.q %v16,[%sp]", "vins.w %v1,4,%r0", "vget.w %r0,%v3,-1",
+                     "vadd.b %v1,%r2,%v0", "vitof.s %v3,%v4,%v0",
+                     "vdupl.w %v1,%v0,4", "valign %v0,%v1,%v2,16",
+                     "vsll.w %v1,%v0,32", "vsrl.h %v1,%v0,16", "vmsk.b %v1,%r0"):
             if assemble("-mc33mmu", [line]).returncode == 0:
                 raise SystemExit(f"Assembler accepted {line}")
             rejected += 1
-        transfers = [
+        for mode in ("-mc33pe", "-mc33adv"):
+            if assemble(mode, ["vadd.b %v0,%v1,%v2"]).returncode == 0:
+                raise SystemExit(f"{mode} accepted a SIMD instruction")
+            rejected += 1
+        vectors = [
+            ("vxor %v15,%v1,%v11", 0xc26b, 0xf01f),
+            ("vceq.b %v1,%v1,%v0", 0xc0c0, 0xf011),
+            ("vmin.b %v1,%v1,%v3", 0xc103, 0xf011),
+            ("vfadd.s %v3,%v2,%v1", 0xc401, 0xf023),
+            ("vitof.s %v1,%v2", 0xc4c0, 0xf021),
+            ("vtbl %v1,%v2,%v3,%v4", 0xc143, 0xf121),
+            ("valign %v4,%v3,%v2,15", 0xc2f2, 0xf134),
+            ("vsll.h %v2,%v3,15", 0xc00f, 0xf232),
+            ("vsra.w %v5,%v6,31", 0xc0bf, 0xf265),
+            ("vdup.b %v3,%r7", 0xc000, 0xf373),
+            ("vdupl.w %v0,%v9,3", 0xc033, 0xf390),
+            ("vmsk.b %r2,%v13", 0xc060, 0xf3d2),
             ("vins.w %v15,1,%r0", 0xc041, 0xf30f),
             ("vget.w %r5,%v3,3", 0xc053, 0xf335),
             ("vld.d %v15,[%sp+-4096]", 0xd000, 0xfb1f),
@@ -174,15 +194,15 @@ def main():
             ("vst.d [%r7+-2048],%v8", 0xc800, 0xfd78),
             ("vld.w %v11,[%r8+2047]", 0xc7ff, 0xfa8b),
         ]
-        result = assemble("-mc33mmu", [line for line, _, _ in transfers])
+        result = assemble("-mc33mmu", [line for line, _, _ in vectors])
         if result.returncode:
             raise SystemExit(result.stderr)
         subprocess.run([prefix + "objcopy", "-O", "binary", "-j", ".text", obj, raw],
                        check=True)
-        if raw.read_bytes() != b"".join(struct.pack("<HH", p, h) for _, p, h in transfers):
-            raise SystemExit("Unexpected SIMD transfer encoding")
+        if raw.read_bytes() != b"".join(struct.pack("<HH", p, h) for _, p, h in vectors):
+            raise SystemExit("Unexpected SIMD encoding")
         dump = subprocess.check_output([prefix + "objdump", "-d", obj], text=True)
-        for line, _, _ in transfers:
+        for line, _, _ in vectors:
             if line not in " ".join(dump.split()):
                 raise SystemExit(f"Failed to disassemble {line}")
         for op in line_ops:
@@ -195,7 +215,7 @@ def main():
                 if assemble(mode, [f"{op} [%r0]+,%r3"]).returncode == 0:
                     raise SystemExit(f"{mode} accepted {op}")
                 rejected += 1
-    print(f"All {len(lines)} encodings and {rejected} invalid operands or modes passed")
+    print(f"All {len(lines) + len(vectors)} encodings and {rejected} invalid operands or modes passed")
 
 
 if __name__ == "__main__":

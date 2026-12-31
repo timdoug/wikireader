@@ -84,8 +84,16 @@ extern const struct c33_opcode c33_pe_opcodes[];
 extern int g_iMmu;
 extern const struct c33_opcode c33_mmu_opcodes[];
 
-/* Operand indices in c33_operands for scalar views of a SIMD register.  */
-enum { C33_SD = 75, C33_SS, C33_DD, C33_DS };
+/* For SIMD operations the prefix payload occupies bits 28:16 and the
+   consuming halfword bits 15:0.  */
+extern const struct c33_opcode c33_vector_opcodes[];
+
+/* Operand indices in c33_operands for the three views of a SIMD register.  */
+enum
+{
+  C33_SD = 75, C33_SS, C33_DD, C33_DS,
+  C33_VD, C33_VA, C33_VB, C33_VC, C33_LANE, C33_IMM4, C33_IMM5, C33_ALIGN
+};
 
 static inline char
 c33_register_bank (unsigned int index)
@@ -94,6 +102,7 @@ c33_register_bank (unsigned int index)
     {
     case C33_SD: case C33_SS: return 's';
     case C33_DD: case C33_DS: return 'd';
+    case C33_VD: case C33_VA: case C33_VB: case C33_VC: return 'v';
     default: return 'r';
     }
 }

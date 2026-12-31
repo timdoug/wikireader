@@ -313,6 +313,14 @@ const struct c33_operand c33_operands[] =
   [C33_SS] = { 4, 4, NULL, NULL, C33_OPERAND_REG, 0 },
   [C33_DD] = { 4, 0, NULL, NULL, C33_OPERAND_REG, 0 },
   [C33_DS] = { 4, 4, NULL, NULL, C33_OPERAND_REG, 0 },
+  [C33_VD] = { 4, 0, NULL, NULL, C33_OPERAND_REG, 0 },
+  [C33_VA] = { 4, 4, NULL, NULL, C33_OPERAND_REG, 0 },
+  [C33_VB] = { 4, 16, NULL, NULL, C33_OPERAND_REG, 0 },
+  [C33_VC] = { 4, 20, NULL, NULL, C33_OPERAND_REG, 0 },
+  [C33_LANE] = { 2, 16, NULL, NULL, C33_OPERAND_IMM, 0 },
+  [C33_IMM4] = { 4, 16, NULL, NULL, C33_OPERAND_IMM, 0 },
+  [C33_IMM5] = { 5, 16, NULL, NULL, C33_OPERAND_IMM, 0 },
+  [C33_ALIGN] = { 4, 20, NULL, NULL, C33_OPERAND_IMM, 0 },
 
 };
 
@@ -2138,6 +2146,89 @@ const struct c33_opcode c33_pe_opcodes[] =
 { 0, 0, 0, {0}, 0, 0 },
 
 } ;
+
+/* SIMD groups 0 through 3.  VARIABLE gives the prefix bits occupied by
+   operands.  Matching every other bit keeps reserved combinations illegal.  */
+#define VOP(NAME, GROUP, PREFIX, VARIABLE, ...) \
+  { NAME, ((PREFIX) << 16) | 0xf000 | ((GROUP) << 8), \
+    0x1fffff00u & ~((VARIABLE) << 16), { __VA_ARGS__ }, 0, 0 }
+#define V3(NAME, OP) VOP (NAME, 0, (OP) << 4, 15, C33_VD, C33_VA, C33_VB)
+
+const struct c33_opcode c33_vector_opcodes[] =
+{
+  V3 ("vadd.b", 0),
+  V3 ("vadd.h", 1),
+  V3 ("vadd.w", 2),
+  V3 ("vsub.b", 4),
+  V3 ("vsub.h", 5),
+  V3 ("vsub.w", 6),
+  V3 ("vcgt.b", 8),
+  V3 ("vcgt.h", 9),
+  V3 ("vcgt.w", 10),
+  V3 ("vceq.b", 12),
+  V3 ("vceq.h", 13),
+  V3 ("vceq.w", 14),
+  V3 ("vmin.b", 16),
+  V3 ("vmin.h", 17),
+  V3 ("vmin.w", 18),
+  V3 ("vmax.b", 20),
+  V3 ("vmax.h", 21),
+  V3 ("vmax.w", 22),
+  V3 ("vzipl.b", 24),
+  V3 ("vzipl.h", 25),
+  V3 ("vzipl.w", 26),
+  V3 ("vzipl.d", 27),
+  V3 ("vziph.b", 28),
+  V3 ("vziph.h", 29),
+  V3 ("vziph.w", 30),
+  V3 ("vziph.d", 31),
+  V3 ("vadds.b", 32),
+  V3 ("vsubs.b", 33),
+  V3 ("vmuln.b", 34),
+  V3 ("vmul.h", 35),
+  V3 ("vand", 36),
+  V3 ("vor", 37),
+  V3 ("vxor", 38),
+  V3 ("vandn", 39),
+  V3 ("vuzp.b", 40),
+  V3 ("vuzp.h", 41),
+  V3 ("vpack.h", 42),
+  V3 ("vpack.b", 43),
+  V3 ("vmula.b", 44),
+  V3 ("vfadd.s", 64),
+  V3 ("vfsub.s", 65),
+  V3 ("vfmul.s", 66),
+  V3 ("vfmin.s", 68),
+  V3 ("vfmax.s", 69),
+  V3 ("vfceq.s", 72),
+  V3 ("vfcgt.s", 73),
+  V3 ("vfcge.s", 74),
+  VOP ("vitof.s", 0, 76 << 4, 0, C33_VD, C33_VA),
+  VOP ("vftoi.s", 0, 77 << 4, 0, C33_VD, C33_VA),
+
+  VOP ("vsel",   1, 0x000, 255, C33_VD, C33_VA, C33_VB, C33_VC),
+  VOP ("vtbl",   1, 0x100, 255, C33_VD, C33_VA, C33_VB, C33_VC),
+  VOP ("valign", 1, 0x200, 255, C33_VD, C33_VA, C33_VB, C33_ALIGN),
+
+  VOP ("vsll.h", 2, 0x00, 15, C33_VD, C33_VA, C33_IMM4),
+  VOP ("vsll.w", 2, 0x20, 31, C33_VD, C33_VA, C33_IMM5),
+  VOP ("vsrl.h", 2, 0x40, 15, C33_VD, C33_VA, C33_IMM4),
+  VOP ("vsrl.w", 2, 0x60, 31, C33_VD, C33_VA, C33_IMM5),
+  VOP ("vsra.h", 2, 0x80, 15, C33_VD, C33_VA, C33_IMM4),
+  VOP ("vsra.w", 2, 0xa0, 31, C33_VD, C33_VA, C33_IMM5),
+
+  VOP ("vdup.b",  3, 0x00, 0, C33_VD, RS2),
+  VOP ("vdup.h",  3, 0x10, 0, C33_VD, RS2),
+  VOP ("vdup.w",  3, 0x20, 0, C33_VD, RS2),
+  VOP ("vdupl.w", 3, 0x30, 3, C33_VD, C33_VA, C33_LANE),
+  VOP ("vins.w",  3, 0x40, 3, C33_VD, C33_LANE, RS2),
+  VOP ("vget.w",  3, 0x50, 3, RD, C33_VA, C33_LANE),
+  VOP ("vmsk.b",  3, 0x60, 0, RD, C33_VA),
+  { 0, 0, 0, { 0 }, 0, 0 }
+};
+
+#undef V3
+#undef VOP
 
 /* The extended core's additions to the PE set (kv260/MMU.md), assembled
    with -mc33mmu.  Objects marked EF_C33_CORE_MMU are disassembled against
