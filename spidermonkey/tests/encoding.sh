@@ -82,13 +82,13 @@ int main() {
     int limit = base == 16 ? 4096 : 2048;
     auto b = base == 16 ? "%sp" : "%r7";
     for (int offset : {-limit, 0, limit - 1}) {
-      for (bool wide : {true, false}) {
-        uint16_t p = EncodeFloatDisp(base, offset);
-        auto size = wide ? "d" : "w";
-        prefixed(p, EncodeFloatMem(false, wide, 13, base),
-                 "vld.%s %%v13,[%s+%d]", size, b, offset);
-        prefixed(p, EncodeFloatMem(true, wide, 14, base),
-                 "vst.%s [%s+%d],%%v14", size, b, offset);
+      for (auto width : {VectorSize::Quad, VectorSize::Double, VectorSize::Word}) {
+        uint16_t p = EncodeVectorDisp(base, offset);
+        char size = "qdw"[unsigned(width)];
+        prefixed(p, EncodeVectorMem(false, width, 13, base),
+                 "vld.%c %%v13,[%s+%d]", size, b, offset);
+        prefixed(p, EncodeVectorMem(true, width, 14, base),
+                 "vst.%c [%s+%d],%%v14", size, b, offset);
       }
     }
   }

@@ -870,10 +870,10 @@ index 0000000..3a0cbb4
 +}
 diff --git a/js/src/jit/c33/Architecture-c33.h b/js/src/jit/c33/Architecture-c33.h
 new file mode 100644
-index 0000000..e2ccd90
+index 0000000..6c1ed95
 --- /dev/null
 +++ b/js/src/jit/c33/Architecture-c33.h
-@@ -0,0 +1,363 @@
+@@ -0,0 +1,369 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -915,8 +915,9 @@ index 0000000..e2ccd90
 +//
 +// `call` pushes the return address, so frames are laid out as on x86.
 +//
-+// Each caller-saved SIMD register has a single and a double view.
-+// Native C arguments and results still cross through the integer registers.
++// Each SIMD register has a single and a double view. Native calls use
++// registers 0-7 for scalar FP arguments and 0 for a result. The entry
++// trampoline preserves all 128 bits of registers 8-11 for its C++ caller.
 +
 +static constexpr int32_t NUNBOX32_TYPE_OFFSET = 4;
 +static constexpr int32_t NUNBOX32_PAYLOAD_OFFSET = 0;
@@ -1080,9 +1081,12 @@ index 0000000..e2ccd90
 +  static constexpr SetType AllSingleMask = AllPhysMask * SpreadSingle;
 +  static constexpr SetType AllDoubleMask = AllPhysMask * SpreadDouble;
 +
-+  static constexpr SetType NonVolatileMask = 0;
-+  static constexpr SetType VolatileMask = AllMask;
-+  static constexpr SetType WrapperMask = AllMask;
++  static constexpr uint32_t FirstSaved = d8;
++  static constexpr uint32_t NumSaved = 4;
++  static constexpr SetType NonVolatileMask =
++      (((SetType(1) << NumSaved) - 1) << FirstSaved) * Spread;
++  static constexpr SetType VolatileMask = AllMask & ~NonVolatileMask;
++  static constexpr SetType WrapperMask = VolatileMask;
 +
 +  // d13 and d14 are private temporaries. Scratch scopes use d15.
 +  static constexpr SetType NonAllocatableMask =
@@ -1147,7 +1151,9 @@ index 0000000..e2ccd90
 +    return Encoding(reg_);
 +  }
 +  const char* name() const { return Codes::GetName(code()); }
-+  bool volatile_() const { return true; }
++  bool volatile_() const {
++    return (Codes::VolatileMask & (SetType(1) << code())) != 0;
++  }
 +
 +  constexpr bool operator==(const FloatRegister& other) const {
 +    return reg_ == other.reg_ && kind_ == other.kind_;
@@ -1239,10 +1245,10 @@ index 0000000..e2ccd90
 +#endif /* jit_c33_Architecture_c33_h */
 diff --git a/js/src/jit/c33/Assembler-c33.cpp b/js/src/jit/c33/Assembler-c33.cpp
 new file mode 100644
-index 0000000..9e65166
+index 0000000..146a5c3
 --- /dev/null
 +++ b/js/src/jit/c33/Assembler-c33.cpp
-@@ -0,0 +1,470 @@
+@@ -0,0 +1,473 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -1264,35 +1270,38 @@ index 0000000..9e65166
 +
 +ABIArg ABIArgGenerator::next(MIRType type) {
 +  switch (type) {
-+    case MIRType::Int32:
 +    case MIRType::Float32:
++    case MIRType::Double: {
++      bool wide = type == MIRType::Double;
++      if (floatRegIndex_ < NumFloatArgRegs) {
++        auto kind = wide ? FloatRegisters::Double : FloatRegisters::Single;
++        current_ = ABIArg(FloatRegister(floatRegIndex_++, kind));
++      } else {
++        current_ = ABIArg(stackOffset_);
++        stackOffset_ += wide ? sizeof(double) : sizeof(float);
++      }
++      break;
++    }
++    case MIRType::Int32:
++    case MIRType::Int64:
 +    case MIRType::Pointer:
 +    case MIRType::WasmAnyRef:
 +    case MIRType::WasmStructData:
 +    case MIRType::WasmArrayData:
-+    case MIRType::StackResults:
-+      if (intRegIndex_ == NumIntArgRegs) {
++    case MIRType::StackResults: {
++      bool pair = type == MIRType::Int64;
++      if (intRegIndex_ < NumIntArgRegs) {
++        // An int64_t starting in %r9 continues into %r10.
++        auto index = IntArgReg0.code() + intRegIndex_;
++        Register lo = Register::FromCode(index);
++        current_ = pair ? ABIArg(lo, Register::FromCode(index + 1)) : ABIArg(lo);
++        intRegIndex_ += pair ? 2 : 1;
++      } else {
 +        current_ = ABIArg(stackOffset_);
-+        stackOffset_ += sizeof(uint32_t);
-+        break;
++        stackOffset_ += pair ? sizeof(uint64_t) : sizeof(uint32_t);
 +      }
-+      current_ = ABIArg(Register::FromCode(IntArgReg0.code() + intRegIndex_));
-+      intRegIndex_++;
 +      break;
-+    case MIRType::Int64:
-+    case MIRType::Double:
-+      // A function of the C ABI with an int64_t in %r9:%r10 is never called
-+      // from JIT code.
-+      if (intRegIndex_ + 1 >= NumIntArgRegs) {
-+        current_ = ABIArg(stackOffset_);
-+        stackOffset_ += sizeof(double);
-+        break;
-+      }
-+      current_ =
-+          ABIArg(Register::FromCode(IntArgReg0.code() + intRegIndex_),
-+                 Register::FromCode(IntArgReg0.code() + intRegIndex_ + 1));
-+      intRegIndex_ += 2;
-+      break;
++    }
 +    default:
 +      MOZ_CRASH("Unexpected argument type");
 +  }
@@ -1715,10 +1724,10 @@ index 0000000..9e65166
 +}
 diff --git a/js/src/jit/c33/Assembler-c33.h b/js/src/jit/c33/Assembler-c33.h
 new file mode 100644
-index 0000000..48e1ed0
+index 0000000..cf092b5
 --- /dev/null
 +++ b/js/src/jit/c33/Assembler-c33.h
-@@ -0,0 +1,520 @@
+@@ -0,0 +1,519 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -1818,6 +1827,7 @@ index 0000000..48e1ed0
 +static constexpr Register IntArgReg2 = r8;
 +static constexpr Register IntArgReg3 = r9;
 +static constexpr uint32_t NumIntArgRegs = 4;
++static constexpr uint32_t NumFloatArgRegs = 8;
 +
 +static constexpr Register CallTempReg0 = r0;
 +static constexpr Register CallTempReg1 = r1;
@@ -1834,7 +1844,7 @@ index 0000000..48e1ed0
 +static constexpr Register ABINonArgReg1 = r1;
 +static constexpr Register ABINonArgReg2 = r4;
 +static constexpr Register ABINonArgReg3 = r5;
-+static constexpr FloatRegister ABINonArgDoubleReg = d0;
++static constexpr FloatRegister ABINonArgDoubleReg{FloatRegisters::d12};
 +static constexpr Register ABINonArgReturnReg0 = r6;
 +static constexpr Register ABINonArgReturnReg1 = r7;
 +static constexpr Register ABINonVolatileReg = r0;
@@ -1897,11 +1907,11 @@ index 0000000..48e1ed0
 +  explicit ImmType(JSValueType type) : ImmTag(JSVAL_TYPE_TO_TAG(type)) {}
 +};
 +
-+// The C ABI. The first four words are in %r6-%r9. A double takes two
-+// consecutive registers. If only %r9 is free, the double is on the stack and
-+// %r9 stays available for a later argument.
++// Native calls use independent integer and floating-point registers.
++// Singles and doubles each consume one slot in the same FP argument bank.
 +class ABIArgGenerator : public ABIArgGeneratorShared {
 +  uint32_t intRegIndex_ = 0;
++  uint32_t floatRegIndex_ = 0;
 +  ABIArg current_;
 +
 + public:
@@ -2224,10 +2234,8 @@ index 0000000..48e1ed0
 +};
 +
 +static inline bool GetTempRegForIntArg(uint32_t usedIntArgs,
-+                                       uint32_t usedFloatArgs, Register* out) {
-+  // NB: this implementation can't properly determine yet which regs are used
-+  // if there are float arguments.
-+  MOZ_ASSERT(usedFloatArgs == 0);
++                                       uint32_t /* usedFloatArgs */,
++                                       Register* out) {
 +  if (usedIntArgs >= NumCallTempNonArgRegs) {
 +    return false;
 +  }
@@ -3696,10 +3704,10 @@ index 0000000..c01cf9a
 +#endif /* jit_c33_CodeGenerator_c33_h */
 diff --git a/js/src/jit/c33/Encoding-c33.h b/js/src/jit/c33/Encoding-c33.h
 new file mode 100644
-index 0000000..bb2e146
+index 0000000..9c593fa
 --- /dev/null
 +++ b/js/src/jit/c33/Encoding-c33.h
-@@ -0,0 +1,213 @@
+@@ -0,0 +1,215 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -3893,12 +3901,14 @@ index 0000000..bb2e146
 +}
 +constexpr uint16_t InsertHighPrefix = EncodeExt(0x41);
 +constexpr uint16_t GetHighPrefix = EncodeExt(0x51);
-+constexpr uint16_t EncodeFloatDisp(unsigned base, int32_t disp) {
++enum class VectorSize : uint8_t { Quad, Double, Word };
++
++constexpr uint16_t EncodeVectorDisp(unsigned base, int32_t disp) {
 +  return EncodeExt(base == 16 ? disp : (disp & 0xfff));
 +}
-+constexpr uint16_t EncodeFloatMem(bool store, bool wide, unsigned v,
-+                                  unsigned base) {
-+  unsigned size = wide ? 1 : 2;
++constexpr uint16_t EncodeVectorMem(bool store, VectorSize width, unsigned v,
++                                   unsigned base) {
++  unsigned size = unsigned(width);
 +  bool stack = base == 16;
 +  return uint16_t(0xf800 | (store ? 0x400 : 0) | ((stack ? 3 : size) << 8) |
 +                  ((stack ? size : base) << 4) | v);
@@ -6283,10 +6293,10 @@ index 0000000..5b562a8
 +#endif /* jit_c33_MacroAssembler_c33_inl_h */
 diff --git a/js/src/jit/c33/MacroAssembler-c33.cpp b/js/src/jit/c33/MacroAssembler-c33.cpp
 new file mode 100644
-index 0000000..f96b847
+index 0000000..7d4b980
 --- /dev/null
 +++ b/js/src/jit/c33/MacroAssembler-c33.cpp
-@@ -0,0 +1,1778 @@
+@@ -0,0 +1,1774 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -6500,8 +6510,8 @@ index 0000000..f96b847
 +  return fco;
 +}
 +
-+FaultingCodeOffset MacroAssemblerC33::accessFloat(bool store, FloatRegister reg,
-+                                                  Mem m) {
++FaultingCodeOffset MacroAssemblerC33::accessVector(bool store, FloatRegister reg,
++                                                   Mem m, c33::VectorSize width) {
 +  // A vector displacement is signed and in bytes, even on the stack.
 +  int32_t limit = m.base == StackPointer ? 4096 : 2048;
 +  if (int32_t(m.disp) < -limit || int32_t(m.disp) >= limit) {
@@ -6509,8 +6519,8 @@ index 0000000..f96b847
 +    m = Mem(AddrScratch, 0);
 +  }
 +  FaultingCodeOffset fco(currentOffset());
-+  emit(EncodeFloatDisp(m.base.code(), int32_t(m.disp)));
-+  emit(EncodeFloatMem(store, reg.isDouble(), reg.encoding(), m.base.code()));
++  emit(EncodeVectorDisp(m.base.code(), int32_t(m.disp)));
++  emit(EncodeVectorMem(store, width, reg.encoding(), m.base.code()));
 +  return fco;
 +}
 +
@@ -6741,17 +6751,22 @@ index 0000000..f96b847
 +  for (Register reg : {r4, r5, r6, r7, r8, r9, r15}) {
 +    push(reg);
 +  }
-+  // The allocator sees a single instruction here. Preserve the other live
-+  // FP registers around the native call, including the scratch scope.
++  // The allocator sees one instruction. Preserve the volatile FP registers
++  // outside dest, including d15 in case the caller holds a scratch scope.
++  auto saved = FloatRegisters::VolatileMask & FloatRegisters::AllPhysMask;
++  for (FloatRegister reg : {dest, FPTemp0, FPTemp1}) {
++    saved &= ~(uint32_t(1) << reg.encoding());
++  }
 +  auto spill = [&](bool store) {
-+    for (unsigned i = 0; i < FloatRegisters::TotalPhys; ++i) {
-+      FloatRegister reg(i);
-+      if (!reg.aliases(dest) && reg != FPTemp0 && reg != FPTemp1) {
-+        accessFloat(store, reg, Mem(StackPointer, i * sizeof(double)));
-+      }
++    uint32_t offset = 0;
++    for (auto mask = saved; mask; mask &= mask - 1) {
++      FloatRegister reg(std::countr_zero(mask));
++      accessFloat(store, reg, Mem(StackPointer, offset));
++      offset += sizeof(double);
 +    }
 +  };
-+  emit(EncodeSubSp(2 * FloatRegisters::TotalPhys));
++  uint32_t words = 2 * std::popcount(saved);
++  emit(EncodeSubSp(words));
 +  spill(true);
 +  loadSpecial(DataScratch, SR_SP);
 +  move(DataScratch, AddrScratch);
@@ -6759,13 +6774,13 @@ index 0000000..f96b847
 +  storeSpecial(SR_SP, AddrScratch);
 +  emit(EncodeSubSp(3));
 +  push(DataScratch);
-+  doubleToWords(src, IntArgReg0, IntArgReg1);
++  moveDouble(src, ReturnDoubleReg);
 +  branchFar(B_Call, reinterpret_cast<void*>(fun), RelocationKind::HARDCODED);
-+  wordsToDouble(ReturnReg64.low, ReturnReg64.high, dest);
++  moveDouble(ReturnDoubleReg, dest);
 +  loadW(Mem(StackPointer, 0), DataScratch);
 +  storeSpecial(SR_SP, DataScratch);
 +  spill(false);
-+  emit(EncodeAddSp(2 * FloatRegisters::TotalPhys));
++  emit(EncodeAddSp(words));
 +  for (Register reg : {r15, r9, r8, r7, r6, r5, r4}) {
 +    pop(reg);
 +  }
@@ -7080,17 +7095,8 @@ index 0000000..f96b847
 +  assertStackAlignment(ABIStackAlignment);
 +}
 +
-+void MacroAssembler::callWithABIPost(uint32_t stackAdjust, ABIType result) {
++void MacroAssembler::callWithABIPost(uint32_t stackAdjust, ABIType /* result */) {
 +  freeStack(stackAdjust);
-+
-+  // Move a floating-point result from the general registers.
-+  if (abiArgs_.abi() == ABIKind::System) {
-+    if (result == ABIType::Float64) {
-+      wordsToDouble(ReturnReg64.low, ReturnReg64.high, ReturnDoubleReg);
-+    } else if (result == ABIType::Float32) {
-+      rr(RR_GprToS, ReturnFloat32Reg, ReturnReg);
-+    }
-+  }
 +
 +  if (dynamicAlignment_) {
 +    pop(StackPointer);
@@ -7102,8 +7108,8 @@ index 0000000..f96b847
 +#endif
 +}
 +
-+// The register is not used by the MoveEmitter.
-+static constexpr Register ABICalleeReg = r10;
++// The last integer pair can use r10 and the move emitter uses r11 for cycles.
++static constexpr Register ABICalleeReg = r12;
 +
 +void MacroAssembler::callWithABINoProfiler(Register fun, ABIType result) {
 +  move32(fun, ABICalleeReg);
@@ -8067,10 +8073,10 @@ index 0000000..f96b847
 +
 diff --git a/js/src/jit/c33/MacroAssembler-c33.h b/js/src/jit/c33/MacroAssembler-c33.h
 new file mode 100644
-index 0000000..4ec4c28
+index 0000000..873036d
 --- /dev/null
 +++ b/js/src/jit/c33/MacroAssembler-c33.h
-@@ -0,0 +1,921 @@
+@@ -0,0 +1,926 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -8220,7 +8226,12 @@ index 0000000..4ec4c28
 +  Mem floatMem(const T& addr) {
 +    return mem(addr);
 +  }
-+  FaultingCodeOffset accessFloat(bool store, FloatRegister reg, Mem m);
++  FaultingCodeOffset accessVector(bool store, FloatRegister reg, Mem m,
++                                  c33::VectorSize width);
++  FaultingCodeOffset accessFloat(bool store, FloatRegister reg, Mem m) {
++    return accessVector(store, reg, m, reg.isDouble() ? c33::VectorSize::Double
++                                                      : c33::VectorSize::Word);
++  }
 +
 +  void compareWithZero(FloatRegister src);
 +  // dest = cond ? 1 : 0, after a comparison of doubles or singles.
@@ -8994,10 +9005,10 @@ index 0000000..4ec4c28
 +#endif /* jit_c33_MacroAssembler_c33_h */
 diff --git a/js/src/jit/c33/MoveEmitter-c33.cpp b/js/src/jit/c33/MoveEmitter-c33.cpp
 new file mode 100644
-index 0000000..3e0415a
+index 0000000..1a73d9f
 --- /dev/null
 +++ b/js/src/jit/c33/MoveEmitter-c33.cpp
-@@ -0,0 +1,166 @@
+@@ -0,0 +1,102 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -9009,10 +9020,20 @@ index 0000000..3e0415a
 +using namespace js;
 +using namespace js::jit;
 +
-+// Break cycles with a reserved register of the same type.
-+static constexpr Register CycleReg = r11;
-+static constexpr FloatRegister CycleDoubleReg = ScratchDoubleReg_;
-+static constexpr FloatRegister CycleFloat32Reg = ScratchFloat32Reg_;
++// Break cycles with a reserved register of the saved value's type.
++static MoveOperand CycleOperand(MoveOp::Type type) {
++  switch (type) {
++    case MoveOp::GENERAL:
++    case MoveOp::INT32:
++      return MoveOperand(r11);
++    case MoveOp::FLOAT32:
++      return MoveOperand(ScratchFloat32Reg_);
++    case MoveOp::DOUBLE:
++      return MoveOperand(ScratchDoubleReg_);
++    default:
++      MOZ_CRASH("Unexpected move type");
++  }
++}
 +
 +Address MoveEmitterC33::toAddress(const MoveOperand& operand) const {
 +  int32_t disp = operand.disp();
@@ -9022,26 +9043,36 @@ index 0000000..3e0415a
 +  return Address(operand.base(), disp);
 +}
 +
-+void MoveEmitterC33::emitWordMove(const MoveOperand& from,
-+                                  const MoveOperand& to) {
-+  if (from.isFloatReg()) {
-+    if (to.isFloatReg()) {
-+      masm.moveFloat32(from.floatReg(), to.floatReg());
-+    } else if (to.isMemory()) {
-+      masm.storeFloat32(from.floatReg(), toAddress(to));
-+    } else {
-+      masm.moveFloat32ToGPR(from.floatReg(), to.reg());
++void MoveEmitterC33::emitMove(const MoveOperand& from, const MoveOperand& to,
++                               MoveOp::Type type) {
++  if (type == MoveOp::FLOAT32 || type == MoveOp::DOUBLE) {
++    MOZ_ASSERT(from.isFloatReg() || from.isMemory());
++    MOZ_ASSERT(to.isFloatReg() || to.isMemory());
++    // A cycle can exchange single and double aliases. Use the width of the
++    // saved value even when the destination names the other view.
++    bool wide = type == MoveOp::DOUBLE;
++    if (from.isFloatReg() && to.isFloatReg()) {
++      if (wide) {
++        masm.moveDouble(from.floatReg(), to.floatReg());
++      } else {
++        masm.moveFloat32(from.floatReg(), to.floatReg());
++      }
++      return;
 +    }
-+    return;
-+  }
-+  if (to.isFloatReg()) {
++    FloatRegister reg = from.isFloatReg() ? from.floatReg()
++                        : to.isFloatReg() ? to.floatReg()
++                                          : FPTemp0;
++    reg = wide ? reg.asDouble() : reg.asSingle();
 +    if (from.isMemory()) {
-+      masm.loadFloat32(toAddress(from), to.floatReg());
-+    } else {
-+      masm.moveGPRToFloat32(from.reg(), to.floatReg());
++      masm.accessFloat(false, reg, masm.floatMem(toAddress(from)));
++    }
++    if (to.isMemory()) {
++      masm.accessFloat(true, reg, masm.floatMem(toAddress(to)));
 +    }
 +    return;
 +  }
++
++  MOZ_ASSERT(type == MoveOp::GENERAL || type == MoveOp::INT32);
 +  Register reg = to.isGeneralReg() ? to.reg() : DataScratch;
 +  if (from.isGeneralReg()) {
 +    if (to.isMemory()) {
@@ -9059,85 +9090,6 @@ index 0000000..3e0415a
 +  }
 +}
 +
-+void MoveEmitterC33::emitDoubleMove(const MoveOperand& from,
-+                                    const MoveOperand& to) {
-+  if (from.isFloatReg()) {
-+    if (to.isFloatReg()) {
-+      masm.moveDouble(from.floatReg(), to.floatReg());
-+    } else if (to.isMemory()) {
-+      masm.storeDouble(from.floatReg(), toAddress(to));
-+    } else {
-+      masm.doubleToWords(from.floatReg(), to.evenReg(), to.oddReg());
-+    }
-+    return;
-+  }
-+  if (to.isFloatReg()) {
-+    if (from.isMemory()) {
-+      masm.loadDouble(toAddress(from), to.floatReg());
-+    } else {
-+      masm.wordsToDouble(from.evenReg(), from.oddReg(), to.floatReg());
-+    }
-+    return;
-+  }
-+
-+  Register low = PairScratchA;
-+  Register high = MacroAssembler::HighOfPair(PairScratchA);
-+  if (to.isGeneralRegPair()) {
-+    low = to.evenReg();
-+    high = to.oddReg();
-+  }
-+
-+  if (from.isGeneralRegPair()) {
-+    if (to.isGeneralRegPair()) {
-+      masm.move64(Register64(from.oddReg(), from.evenReg()),
-+                  Register64(high, low));
-+      return;
-+    }
-+    low = from.evenReg();
-+    high = from.oddReg();
-+  } else {
-+    masm.load64(toAddress(from), Register64(high, low));
-+  }
-+
-+  if (to.isMemory()) {
-+    masm.store64(Register64(high, low), toAddress(to));
-+  }
-+}
-+
-+void MoveEmitterC33::breakCycle(const MoveOperand& to, MoveOp::Type type) {
-+  switch (type) {
-+    case MoveOp::GENERAL:
-+    case MoveOp::INT32:
-+      emitWordMove(to, MoveOperand(CycleReg));
-+      break;
-+    case MoveOp::FLOAT32:
-+      emitWordMove(to, MoveOperand(CycleFloat32Reg));
-+      break;
-+    case MoveOp::DOUBLE:
-+      emitDoubleMove(to, MoveOperand(CycleDoubleReg));
-+      break;
-+    default:
-+      MOZ_CRASH("Unexpected move type");
-+  }
-+}
-+
-+void MoveEmitterC33::completeCycle(const MoveOperand& to, MoveOp::Type type) {
-+  switch (type) {
-+    case MoveOp::GENERAL:
-+    case MoveOp::INT32:
-+      emitWordMove(MoveOperand(CycleReg), to);
-+      break;
-+    case MoveOp::FLOAT32:
-+      emitWordMove(MoveOperand(CycleFloat32Reg), to);
-+      break;
-+    case MoveOp::DOUBLE:
-+      emitDoubleMove(MoveOperand(CycleDoubleReg), to);
-+      break;
-+    default:
-+      MOZ_CRASH("Unexpected move type");
-+  }
-+}
-+
 +void MoveEmitterC33::emit(const MoveResolver& moves) {
 +  for (size_t i = 0; i < moves.numMoves(); i++) {
 +    const MoveOp& move = moves.getMove(i);
@@ -9146,30 +9098,25 @@ index 0000000..3e0415a
 +
 +    if (move.isCycleEnd()) {
 +      MOZ_ASSERT(inCycle_);
-+      completeCycle(to, move.type());
++      emitMove(CycleOperand(move.type()), to, move.type());
 +      inCycle_ = false;
 +      continue;
 +    }
 +    if (move.isCycleBegin()) {
 +      MOZ_ASSERT(!inCycle_);
-+      breakCycle(to, move.endCycleType());
++      emitMove(to, CycleOperand(move.endCycleType()), move.endCycleType());
 +      inCycle_ = true;
 +    }
 +
-+    if (move.type() == MoveOp::DOUBLE) {
-+      emitDoubleMove(from, to);
-+    } else {
-+      MOZ_ASSERT(move.type() != MoveOp::SIMD128);
-+      emitWordMove(from, to);
-+    }
++    emitMove(from, to, move.type());
 +  }
 +}
 diff --git a/js/src/jit/c33/MoveEmitter-c33.h b/js/src/jit/c33/MoveEmitter-c33.h
 new file mode 100644
-index 0000000..d0c1fc1
+index 0000000..4932cc6
 --- /dev/null
 +++ b/js/src/jit/c33/MoveEmitter-c33.h
-@@ -0,0 +1,42 @@
+@@ -0,0 +1,40 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -9183,7 +9130,7 @@ index 0000000..d0c1fc1
 +namespace js {
 +namespace jit {
 +
-+// Clobbers the scratch registers except %r10.
++// Keep %r12 intact. It holds the target of an indirect native call.
 +class MoveEmitterC33 {
 +  MacroAssembler& masm;
 +  bool inCycle_ = false;
@@ -9191,10 +9138,8 @@ index 0000000..d0c1fc1
 +  uint32_t pushedAtStart_;
 +
 +  Address toAddress(const MoveOperand& operand) const;
-+  void emitWordMove(const MoveOperand& from, const MoveOperand& to);
-+  void emitDoubleMove(const MoveOperand& from, const MoveOperand& to);
-+  void breakCycle(const MoveOperand& to, MoveOp::Type type);
-+  void completeCycle(const MoveOperand& to, MoveOp::Type type);
++  void emitMove(const MoveOperand& from, const MoveOperand& to,
++                MoveOp::Type type);
 +
 + public:
 +  explicit MoveEmitterC33(MacroAssembler& masm)
@@ -9406,10 +9351,10 @@ index 0000000..d753663
 +#endif /* jit_c33_SharedICRegisters_c33_h */
 diff --git a/js/src/jit/c33/Trampoline-c33.cpp b/js/src/jit/c33/Trampoline-c33.cpp
 new file mode 100644
-index 0000000..cc87aa6
+index 0000000..dc611ca
 --- /dev/null
 +++ b/js/src/jit/c33/Trampoline-c33.cpp
-@@ -0,0 +1,418 @@
+@@ -0,0 +1,433 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -9479,6 +9424,19 @@ index 0000000..cc87aa6
 +
 +  masm.push(r6);
 +  masm.push(r9);
++
++  // A scalar write clears the upper lanes. Save each full vector across JS.
++  constexpr int32_t vectorBytes = FloatRegisters::NumSaved * 16;
++  auto transferVectors = [&](bool store) {
++    for (unsigned i = 0; i < FloatRegisters::NumSaved; ++i) {
++      FloatRegister reg(FloatRegisters::FirstSaved + i);
++      int32_t offset = SAVED_STACKFRAME - vectorBytes + int32_t(i) * 16;
++      masm.accessVector(store, reg, MacroAssembler::Mem(FramePointer, offset),
++                        c33::VectorSize::Quad);
++    }
++  };
++  masm.subPtr(Imm32(vectorBytes), StackPointer);
++  transferVectors(true);
 +
 +  Register reg_argc = r7;
 +  Register reg_argv = r8;
@@ -9588,6 +9546,7 @@ index 0000000..cc87aa6
 +  masm.bind(&returnLabel);
 +  masm.addCodeLabel(returnLabel);
 +
++  transferVectors(false);
 +  masm.computeEffectiveAddress(Address(FramePointer, SAVED_R0), StackPointer);
 +
 +  // Store the return value.
@@ -9713,6 +9672,7 @@ index 0000000..cc87aa6
 +        argDisp += sizeof(void*);
 +        break;
 +      case VMFunctionData::DoubleByValue:
++        MOZ_ASSERT(f.argPassedInFloatReg(explicitArg));
 +        masm.passABIArg(MoveOperand(FramePointer, argDisp), ABIType::Float64);
 +        argDisp += 2 * sizeof(void*);
 +        break;

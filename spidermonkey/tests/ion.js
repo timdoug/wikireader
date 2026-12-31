@@ -109,6 +109,10 @@ run("FP calls and spills", "x", `
   return y + z + a - b + c - d + e - f + g - h + i - j + k - l +
          Math.fround(m * n)`, [doubles]);
 
+// Swap the argument order between calls and keep both results live.
+run("FP native arguments", "a, b", `
+  let x = Math.atan2(a, b), y = Math.atan2(b, a);
+  return Math.hypot(y, x, a, b) + x - y`, [doubles, doubles]);
 run("Math.atan2", "a, b", "return Math.atan2(a, b)", [doubles, doubles]);
 run("Math.hypot", "a, b", "return Math.hypot(a, b)", [doubles, doubles]);
 for (const f of ["min", "max"]) {

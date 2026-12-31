@@ -67,8 +67,13 @@ The JIT allocates the low lanes of SIMD registers 0 through 12 for
 single and double precision. The two views alias. The macro assembler
 reserves registers 13 and 14 for intermediate values and 15 for scratch
 scopes. Arithmetic writes its first operand, so Ion reuses that input for
-the output. The C ABI treats every SIMD register as volatile and passes
-floating-point values through the integer registers or the stack.
+the output.
+
+Native calls share eight argument slots between singles and doubles.
+For example, a `double, int, float` signature uses `d0`, `r6` and `s1`.
+Results arrive in `s0` or `d0`. C++ callees preserve `v8` through `v11`,
+and the trampoline that enters JIT code saves and restores all 128 bits
+of each of those registers for its C++ caller.
 
 A value that is patched at run time is in an instruction with two `ext`
 prefixes. A disabled call or jump has the opcode of `cmp`, so one byte is
