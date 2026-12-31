@@ -833,15 +833,17 @@ index c3ab86b..3a4af2b 100644
  #else
 diff --git a/js/src/jit/c33/Architecture-c33.cpp b/js/src/jit/c33/Architecture-c33.cpp
 new file mode 100644
-index 0000000..8a943e6
+index 0000000..0ddc9b5
 --- /dev/null
 +++ b/js/src/jit/c33/Architecture-c33.cpp
-@@ -0,0 +1,41 @@
+@@ -0,0 +1,43 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 +
 +#include "jit/c33/Architecture-c33.h"
++
++#include "mozilla/C33JitRegisters.h"
 +
 +#include "jit/FlushICache.h"
 +#include "jit/Ion.h"
@@ -864,13 +866,13 @@ index 0000000..8a943e6
 +
 +bool js::jit::CPUFlagsHaveBeenComputed() { return C33Flags::IsInitialized(); }
 +
-+static __thread JitFloatRegisters floatRegisters
-+    __attribute__((tls_model("initial-exec")));
++static_assert(sizeof(JitFloatRegisters) ==
++              sizeof(mozilla::gC33JitFloatRegisters));
 +
 +uint32_t JitFloatRegisters::OffsetFromThreadPointer() {
 +  char* tp;
 +  asm("ld.w %0,%%tp" : "=r"(tp));
-+  return uint32_t(reinterpret_cast<char*>(&floatRegisters) - tp);
++  return uint32_t(reinterpret_cast<char*>(&mozilla::gC33JitFloatRegisters) - tp);
 +}
 +
 +// Stores update the instruction cache. The fence discards instructions that

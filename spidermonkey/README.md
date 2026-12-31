@@ -1,7 +1,8 @@
 # SpiderMonkey on the C33
 
 The JavaScript engine of Firefox ESR 153.9.0 as a shell for Linux on the
-extended core (`c33mmu-unknown-linux-musl`, `kv260/MMU.md`).
+extended core (`c33mmu-unknown-linux-musl`, `kv260/MMU.md`). The source tree
+and the patches are also those of the whole browser (`firefox/README.md`).
 
     fetch.sh           the Firefox source, checked against its SHA-256, into
                        work/src with patches/ applied

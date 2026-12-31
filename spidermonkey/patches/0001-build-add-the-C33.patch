@@ -19,10 +19,18 @@ index a4e6ed9..e522c04 100644
          canonical_cpu = "wasm32"
          endianness = "little"
 diff --git a/config/stl-headers.mozbuild b/config/stl-headers.mozbuild
-index 1fcbb19..b645069 100644
+index 1fcbb19..cc25381 100644
 --- a/config/stl-headers.mozbuild
 +++ b/config/stl-headers.mozbuild
-@@ -47,6 +47,7 @@ stl_headers = [
+@@ -30,6 +30,7 @@ stl_headers = [
+     "cstring",
+     "cwchar",
+     "deque",
++    "filesystem",
+     "functional",
+     "ios",
+     "iosfwd",
+@@ -47,6 +48,7 @@ stl_headers = [
      "shared_mutex",
      "stack",
      "string",
@@ -30,6 +38,72 @@ index 1fcbb19..b645069 100644
      "thread",
      "tuple",
      "type_traits",
+diff --git a/config/system-headers.mozbuild b/config/system-headers.mozbuild
+index 34d8245..20d7ff0 100644
+--- a/config/system-headers.mozbuild
++++ b/config/system-headers.mozbuild
+@@ -1024,6 +1024,61 @@ system_headers = [
+     "aom/aom_codec.h",
+     "aom/aom_decoder.h",
+     "aom/aom_encoder.h",
++    # The headers of the C++ library that are not in stl_headers.
++    "any",
++    "barrier",
++    "bit",
++    "ccomplex",
++    "cfenv",
++    "cfloat",
++    "charconv",
++    "chrono",
++    "cinttypes",
++    "ciso646",
++    "clocale",
++    "codecvt",
++    "compare",
++    "concepts",
++    "coroutine",
++    "csetjmp",
++    "csignal",
++    "cstdalign",
++    "cstdbool",
++    "cstdint",
++    "ctgmath",
++    "cuchar",
++    "cwctype",
++    "execution",
++    "expected",
++    "flat_map",
++    "flat_set",
++    "format",
++    "forward_list",
++    "future",
++    "latch",
++    "mdspan",
++    "memory_resource",
++    "numbers",
++    "numeric",
++    "optional",
++    "random",
++    "ranges",
++    "ratio",
++    "scoped_allocator",
++    "semaphore",
++    "source_location",
++    "span",
++    "stdexcept",
++    "stop_token",
++    "streambuf",
++    "string_view",
++    "strstream",
++    "syncstream",
++    "text_encoding",
++    "typeindex",
++    "valarray",
++    "variant",
++    "version",
+ ]
+ 
+ if CONFIG["HAVE_EXECINFO"]:
 diff --git a/python/mozbuild/mozbuild/configure/constants.py b/python/mozbuild/mozbuild/configure/constants.py
 index 4e60004..abc6b79 100644
 --- a/python/mozbuild/mozbuild/configure/constants.py

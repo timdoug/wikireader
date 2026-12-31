@@ -24,11 +24,13 @@ echo "$SHA256  $work/$tarball" | shasum -a 256 -c -
 }
 rm -rf "$work/unpack"
 mkdir "$work/unpack"
-# The web platform tests, the mobile browsers and WebRTC are more than half
-# of the tree and are not read by the shell's build.
+# The web platform tests and the mobile browsers are about half of the tree.
+# The build reads only the tools of the tests.
 tar -xJf "$work/$tarball" -C "$work/unpack" --strip-components 1 \
-	--exclude '*/testing/web-platform' --exclude '*/mobile/android' \
-	--exclude '*/mobile/ios' --exclude '*/third_party/libwebrtc'
+	--exclude '*/testing/web-platform/meta' \
+	--exclude '*/testing/web-platform/tests/[!t]*' \
+	--exclude '*/testing/web-platform/mozilla' \
+	--exclude '*/mobile/android' --exclude '*/mobile/ios'
 for p in "$here"/patches/*.patch; do
 	[ -e "$p" ] || continue
 	patch -d "$work/unpack" -p1 --no-backup-if-mismatch <"$p"
