@@ -45,6 +45,20 @@ c33_fallback_frame_state (struct _Unwind_Context *context,
   fs->retaddr_column = 22;
   fs->regs.how[22] = REG_SAVED_OFFSET;
   fs->regs.reg[22].loc.offset = (_Unwind_Ptr)&sc->pc - new_cfa;
+#ifdef __c33mmu__
+  /* The kernel saves the vectors after its eight-byte mask and
+     eight-byte sigreturn trampoline.  Both C libraries expose a
+     larger sigset_t, so count from its start.  */
+  if (frame->uc.uc_flags & 1)
+    {
+      _Unwind_Ptr vectors = (_Unwind_Ptr) &frame->uc.uc_sigmask + 8 + 8;
+      for (int i = 8; i < 12; ++i)
+	{
+	  fs->regs.how[32 + i] = REG_SAVED_OFFSET;
+	  fs->regs.reg[32 + i].loc.offset = vectors + i * 16 - new_cfa;
+	}
+    }
+#endif
   fs->signal_frame = 1;
   return _URC_NO_REASON;
 }

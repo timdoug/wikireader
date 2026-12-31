@@ -170,6 +170,14 @@ c33_memory_aggregate_p (machine_mode mode, const_tree type)
 	     && TYPE_ALIGN (type) < GET_MODE_ALIGNMENT (mode));
 }
 
+/* Scalar FP arguments and results, including records assigned these
+   machine modes, use a separate register bank on C33ext.  */
+static bool
+c33_fp_argument_p (machine_mode mode)
+{
+  return TARGET_C33_MMU && (mode == SFmode || mode == DFmode);
+}
+
 /* Return an RTX to represent where argument ARG will be passed to a function.
    If the result is NULL_RTX, the argument will be pushed.  */
 
@@ -177,7 +185,6 @@ static rtx
 c33_function_arg (cumulative_args_t cum_v, const function_arg_info &arg)
 {
   CUMULATIVE_ARGS *cum = get_cumulative_args (cum_v);
-  rtx result = NULL_RTX;
   int size, align;
 
   if (arg.end_marker_p ())
@@ -187,8 +194,13 @@ c33_function_arg (cumulative_args_t cum_v, const function_arg_info &arg)
      consumes no argument register -- scalars and aggregates are independent
      streams, so h1(u32 a, struct S12 s, u32 b) puts b in %r7, not %r8.
      Return before touching nbytes; see c33_function_arg_advance.  */
-  if (c33_memory_aggregate_p (arg.mode, arg.type))
+  if (!arg.named || c33_memory_aggregate_p (arg.mode, arg.type))
     return NULL_RTX;
+
+  if (c33_fp_argument_p (arg.mode))
+    return cum->fp_slots < C33_FP_ARG_REGS
+	   ? gen_rtx_REG (arg.mode, FIRST_FP_REGNUM + cum->fp_slots)
+	   : NULL_RTX;
 
   size = GET_MODE_SIZE (arg.mode);
 
@@ -214,10 +226,10 @@ c33_function_arg (cumulative_args_t cum_v, const function_arg_info &arg)
 
   cum->nbytes = (cum->nbytes + align - 1) &~(align - 1);
 
-  if (cum->nbytes > 4 * UNITS_PER_WORD)
+  if (cum->nbytes >= 4 * UNITS_PER_WORD)
     return NULL_RTX;
 
-  /* The one place the two 8-byte scalar modes disagree.  A double that would
+  /* On classic C33 the two 8-byte scalar modes disagree.  A double that would
      start in the last slot goes wholly on the stack and consumes nothing, so
      the next argument still gets %r9.  A long long in the same position is
      passed in %r9:%r10 -- one register past the documented argument set.
@@ -225,29 +237,7 @@ c33_function_arg (cumulative_args_t cum_v, const function_arg_info &arg)
   if (arg.mode == DFmode && cum->nbytes >= 3 * UNITS_PER_WORD)
     return NULL_RTX;
 
-  switch (cum->nbytes / UNITS_PER_WORD)
-    {
-    case 0:
-      result = gen_rtx_REG (arg.mode, 6);
-      break;
-    case 1:
-      result = gen_rtx_REG (arg.mode, 7);
-      break;
-    case 2:
-      result = gen_rtx_REG (arg.mode, 8);
-      break;
-    case 3:
-      result = gen_rtx_REG (arg.mode, 9);
-      break;
-    default:
-      result = NULL_RTX;
-    }
-
-  /* Every anonymous argument is on the stack, where va_arg finds it.  */
-  if (!arg.named)
-    return NULL_RTX;
-
-  return result;
+  return gen_rtx_REG (arg.mode, 6 + cum->nbytes / UNITS_PER_WORD);
 }
 
 /* Return the number of bytes which must be put into registers
@@ -278,10 +268,15 @@ c33_function_arg_advance (cumulative_args_t cum_v,
   if (arg.end_marker_p ())
     return;
 
-  /* These two mirror the early returns in c33_function_arg: an argument that
-     went on the stack there consumes no register slot here.  */
-  if (c33_memory_aggregate_p (arg.mode, arg.type))
+  /* Skip stack-only arguments before advancing either cursor.  */
+  if (!arg.named || c33_memory_aggregate_p (arg.mode, arg.type))
     return;
+
+  if (c33_fp_argument_p (arg.mode))
+    {
+      ++cum->fp_slots;
+      return;
+    }
 
   if (arg.mode == DFmode && cum->nbytes >= 3 * UNITS_PER_WORD)
     return;
@@ -1637,38 +1632,31 @@ c33_select_cc_mode (enum rtx_code cond, rtx op0, rtx op1)
 
 
 
-/* # of registers saved by the interrupt handler.  */
-#define INTERRUPT_FIXED_NUM 5
+/* The integer save block is a prefix of %r0-%r15 for pushn/popn.
+   On C33ext save only the modified nonvolatile SIMD registers.  A scalar
+   definition clears upper lanes, so each saved slot is a whole register.  */
+struct c33_saves
+{
+  int highest;
+  unsigned int vectors;
 
-/* # of bytes for registers saved by the interrupt handler.  */
-#define INTERRUPT_FIXED_SAVE_SIZE (4 * INTERRUPT_FIXED_NUM)
+  int pushed () const { return 4 * (highest + 1); }
 
-/* # of words saved for other registers.  */
-#define INTERRUPT_ALL_SAVE_NUM \
-  (30 - INTERRUPT_FIXED_NUM)
+  int size () const
+  {
+    if (!vectors)
+      return pushed ();
+    /* The caller's outgoing base, four bytes above the return PC, is
+       16-byte aligned.  Keep each transfer in a single cache line.  */
+    return ROUND_UP (pushed () + 4, 16) - 4 + 16 * popcount_hwi (vectors);
+  }
+};
 
-#define INTERRUPT_ALL_SAVE_SIZE (4 * INTERRUPT_ALL_SAVE_NUM)
-
-/* Compute how much stack the callee-saved registers need, and which ones
-   they are.
-
-   The C33 saves registers with push/pushn, which grow the stack downwards
-   by 4 per register (core manual 2.4.2).  pushn %rN pushes the whole block
-   %r0..%rN, so if any callee-saved register is live we save the contiguous
-   run %r0..%rHIGHEST -- pushing a couple of extra words is cheaper than the
-   individual pushes it would take to skip the gaps.
-
-   Only %r0-%r3 are callee-saved (see ABI.md).  An interrupt handler must
-   additionally preserve everything it touches, because it can interrupt
-   anything.  */
-
-int
-compute_register_save_size (long * p_reg_saved)
+static c33_saves
+c33_saved_regs (void)
 {
   int i;
-  int size = 0;
-  long reg_saved = 0;
-  int interrupt_handler = c33_interrupt_function_p (current_function_decl);
+  bool interrupt_handler = c33_interrupt_function_p (current_function_decl);
   int highest = -1;
 
   if (interrupt_handler)
@@ -1699,21 +1687,18 @@ compute_register_save_size (long * p_reg_saved)
 	highest = C33_EH_LAST_DATA_REG;
     }
 
-  for (i = 0; i <= highest; i++)
-    {
-      reg_saved |= 1L << i;
-      size += 4;
-    }
-
-  if (p_reg_saved)
-    *p_reg_saved = reg_saved;
-
-  return size;
+  unsigned int vectors = 0;
+  if (TARGET_C33_MMU)
+    for (i = FIRST_FP_REGNUM; i < FIRST_PSEUDO_REGISTER; ++i)
+      {
+	bool used = df_regs_ever_live_p (i);
+	bool clobbered = call_used_or_fixed_reg_p (i);
+	if (interrupt_handler ? used || (!crtl->is_leaf && clobbered)
+			      : !clobbered && (used || crtl->calls_eh_return))
+	  vectors |= 1U << (i - FIRST_FP_REGNUM);
+      }
+  return { highest, vectors };
 }
-
-/* The largest %sp adjustment a single add/sub %sp,imm10 can make.  The
-   immediate is 10 bits scaled by 4, and the form cannot be extended with
-   ext (core manual p64), so anything larger needs a scratch register.  */
 
 /* Add DELTA to the stack pointer.  DELTA is a byte count; negative grows
    the stack.  Emits the add/sub %sp,imm10 form when it fits, otherwise
@@ -1746,22 +1731,60 @@ c33_adjust_sp (HOST_WIDE_INT delta, bool frame_related)
     }
 }
 
+/* Normally one SP adjustment covers all locals and vector saves.
+   For a large frame, move SP in two steps so the transfers always fit
+   the signed 13-bit stack displacement and never need a scratch GPR.  */
+static void
+c33_adjust_frame (const c33_saves &saves, int frame_size, bool prologue)
+{
+  if (!saves.vectors)
+    {
+      int delta = frame_size - saves.pushed ();
+      c33_adjust_sp (prologue ? -delta : delta, prologue);
+      return;
+    }
+
+  int area = saves.size ();
+  int split = frame_size - saves.pushed () > 4096 ? area : frame_size;
+  if (prologue)
+    c33_adjust_sp (saves.pushed () - split, true);
+  else
+    c33_adjust_sp (frame_size - split, false);
+
+  int offset = split - area;
+  for (unsigned int mask = saves.vectors; mask; mask &= mask - 1)
+    {
+      int r = FIRST_FP_REGNUM + ctz_hwi (mask);
+      rtx reg = gen_rtx_REG (V4SImode, r);
+      rtx mem = gen_frame_mem (V4SImode,
+			       plus_constant (Pmode, stack_pointer_rtx, offset));
+      if (prologue)
+	{
+	  rtx insn = emit_insn (gen_movv4si (mem, reg));
+	  RTX_FRAME_RELATED_P (insn) = 1;
+	}
+      else
+	emit_insn (gen_movv4si (reg, mem));
+      offset += 16;
+    }
+  if (prologue)
+    c33_adjust_sp (split - frame_size, true);
+  else
+    c33_adjust_sp (split - saves.pushed (), false);
+}
+
+static int c33_frame_size (poly_int64, const c33_saves &);
+
 void
 expand_prologue (void)
 {
-  long reg_saved = 0;
-  unsigned int size = get_frame_size ();
-  int actual_fsize = compute_frame_size (size, &reg_saved);
-  int save_size = compute_register_save_size (NULL);
-  int highest = -1;
+  c33_saves saves = c33_saved_regs ();
+  int actual_fsize = c33_frame_size (get_frame_size (), saves);
+  int highest = saves.highest;
   int i;
 
   if (flag_stack_usage_info)
     current_function_static_stack_size = actual_fsize;
-
-  for (i = 0; i < 16; i++)
-    if (reg_saved & (1L << i))
-      highest = i;
 
   /* Save the callee-saved block with a single pushn %rHIGHEST.  This both
      stores the registers and moves %sp down by 4 * (highest + 1).
@@ -1791,7 +1814,7 @@ expand_prologue (void)
     }
 
   /* Then carve out the local frame and any outgoing argument area.  */
-  c33_adjust_sp (-(actual_fsize - save_size), true);
+  c33_adjust_frame (saves, actual_fsize, true);
 
   if (frame_pointer_needed)
     {
@@ -1821,16 +1844,9 @@ c33_gen_popn (int highest)
 static void
 c33_expand_epilogue_1 (bool sibcall_p, bool eh_return_p)
 {
-  long reg_saved = 0;
-  unsigned int size = get_frame_size ();
-  int actual_fsize = compute_frame_size (size, &reg_saved);
-  int save_size = compute_register_save_size (NULL);
-  int highest = -1;
-  int i;
-
-  for (i = 0; i < 16; i++)
-    if (reg_saved & (1L << i))
-      highest = i;
+  c33_saves saves = c33_saved_regs ();
+  int actual_fsize = c33_frame_size (get_frame_size (), saves);
+  int highest = saves.highest;
 
   /* If a frame pointer was set up, recover %sp from it: the frame may have
      been extended dynamically by alloca.
@@ -1848,7 +1864,7 @@ c33_expand_epilogue_1 (bool sibcall_p, bool eh_return_p)
   if (frame_pointer_needed)
     emit_move_insn (stack_pointer_rtx, hard_frame_pointer_rtx);
 
-  c33_adjust_sp (actual_fsize - save_size, false);
+  c33_adjust_frame (saves, actual_fsize, false);
 
   /* The ordinary return from a function that calls __builtin_eh_return
      leaves the exception data registers alone: %r4 holds its return value.
@@ -2134,11 +2150,11 @@ c33_frame_locals_size (poly_int64 size)
   return size;
 }
 
-int
-compute_frame_size (poly_int64 size, long * p_reg_saved)
+static int
+c33_frame_size (poly_int64 size, const c33_saves &saves)
 {
   poly_int64 frame_size = (c33_frame_locals_size (size)
-			   + compute_register_save_size (p_reg_saved)
+			   + saves.size ()
 			   + crtl->outgoing_args_size);
 
   /* A normal call pushes a four-byte return address.  If the caller's stack
@@ -2154,6 +2170,12 @@ compute_frame_size (poly_int64 size, long * p_reg_saved)
 		 - UNITS_PER_WORD;
 
   return frame_size;
+}
+
+int
+compute_frame_size (poly_int64 size)
+{
+  return c33_frame_size (size, c33_saved_regs ());
 }
 
 static void
@@ -2820,7 +2842,7 @@ c33_section_type_flags (tree decl, const char *name, int reloc)
 static bool
 c33_function_value_regno_p (const unsigned int regno)
 {
-  return (regno == RV_REGNUM);
+  return regno == RV_REGNUM || (TARGET_C33_MMU && regno == FIRST_FP_REGNUM);
 }
 
 /* Worker function for TARGET_SCALAR_MODE_SUPPORTED_P: TFmode too, IEEE
@@ -2851,7 +2873,9 @@ c33_function_value (const_tree valtype,
                     const_tree fn_decl_or_type ATTRIBUTE_UNUSED,
                     bool outgoing ATTRIBUTE_UNUSED)
 {
-  return gen_rtx_REG (TYPE_MODE (valtype), RV_REGNUM);
+  machine_mode mode = TYPE_MODE (valtype);
+  return gen_rtx_REG (mode, c33_fp_argument_p (mode) ? FIRST_FP_REGNUM
+						    : RV_REGNUM);
 }
 
 /* We can turn calls into sibling calls.  The sibling-call expanders preserve
@@ -3205,7 +3229,8 @@ static rtx
 c33_libcall_value (machine_mode mode,
 		    const_rtx func ATTRIBUTE_UNUSED)
 {
-  return gen_rtx_REG (mode, RV_REGNUM);
+  return gen_rtx_REG (mode, c33_fp_argument_p (mode) ? FIRST_FP_REGNUM
+						    : RV_REGNUM);
 }
 
 
@@ -3228,7 +3253,7 @@ c33_conditional_register_usage (void)
   if (!TARGET_C33_MMU)
     for (int r = FIRST_FP_REGNUM; r < FIRST_PSEUDO_REGISTER; ++r)
       {
-	fixed_regs[r] = 1;
+	fixed_regs[r] = call_used_regs[r] = 1;
 	reg_names[r] = "";
       }
 }
@@ -4021,12 +4046,12 @@ c33_gen_movdi (rtx * operands)
   return "st.dw %1, %0";
 }
 
-/* A double occupies one SIMD register or two ABI words.  */
+/* The scalar views and a full register save each use one register.  */
 static unsigned int
 c33_hard_regno_nregs (unsigned int regno, machine_mode mode)
 {
   if (C33_FP_REGNO_P (regno))
-    return CEIL (GET_MODE_SIZE (mode), 8);
+    return mode == V4SImode ? 1 : CEIL (GET_MODE_SIZE (mode), 8);
   return default_hard_regno_nregs (regno, mode);
 }
 
@@ -4053,7 +4078,8 @@ static bool
 c33_hard_regno_mode_ok (unsigned int regno, machine_mode mode)
 {
   if (C33_FP_REGNO_P (regno))
-    return TARGET_C33_MMU && (mode == SFmode || mode == DFmode);
+    return TARGET_C33_MMU && (mode == SFmode || mode == DFmode
+                              || mode == V4SImode);
   if (TARGET_C33_MMU && mode == DFmode)
     return regno < 15;
   return (GET_MODE_SIZE (mode) <= 4

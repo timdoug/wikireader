@@ -34,8 +34,7 @@
 #undef STARTFILE_SPEC
 #undef ASM_SPEC
 
-/* The extended core has scalar FP operations in its SIMD registers.
-   Arguments and results follow the C33 integer calling convention.  */
+/* C33ext has one hard-float convention for every scalar FP call.  */
 #define TARGET_SOFT_FLOAT	(!TARGET_C33_MMU)
 
 /* Both word instructions return 32 for zero, including when expanded
@@ -237,7 +236,7 @@
        20  .fp        virtual frame pointer, always eliminated
        21  .ap        virtual arg pointer, always eliminated
        22  %pc        return address column, fixed
-    23-38  %d0-%d15   scalar views of %v0-%v15, call-clobbered on C33ext
+    23-38  %d0-%d15   scalar views of %v0-%v15 on C33ext
 
    Register roles, from the ABI (see host-tools/toolchain-c33/gcc/ABI.md):
 
@@ -245,9 +244,13 @@
      %r4-%r5    return value (%r4 low, %r5 high)
      %r6-%r9    first four arguments
      %r10-%r14  call-clobbered scratch; %r13 is the static chain
-     %r15       default data area pointer (__dp)  */
+     %r15       default data area pointer (__dp)
+     %v0-%v7    scalar FP arguments, result in %v0
+     %v8-%v11   callee-saved, all four words
+     %v12-%v15  call-clobbered scratch  */
 
 #define FIRST_FP_REGNUM 23
+#define C33_FP_ARG_REGS 8
 #define FIRST_PSEUDO_REGISTER 39
 #define C33_FP_REGNO_P(R) IN_RANGE ((R), FIRST_FP_REGNUM, FIRST_PSEUDO_REGISTER - 1)
 
@@ -279,15 +282,22 @@
    Aside from that, you can include as many other registers as you
    like.
 
-   %r0-%r3 are the only callee-saved registers; everything else is
-   clobbered by a call.  */
+   All cores preserve %r0-%r3.  C33ext also preserves the full width
+   of %v8-%v11.  The other cores fix the entire FP bank in
+   c33_conditional_register_usage.  */
 
 #define CALL_USED_REGISTERS \
   { 0, 0, 0, 0, 1, 1, 1, 1, \
     1, 1, 1, 1, 1, 1, 1, 1, \
     1, 1, 1, 1, 1, 1, 1, \
     1, 1, 1, 1, 1, 1, 1, 1, \
-    1, 1, 1, 1, 1, 1, 1, 1 }
+    0, 0, 0, 0, 1, 1, 1, 1 }
+
+/* A caller knows the width of a live scalar.  A callee has to preserve
+   every lane, regardless of the width it writes.  */
+#define HARD_REGNO_CALLER_SAVE_MODE(R, N, MODE) \
+  (C33_FP_REGNO_P (R) && ((MODE) == SFmode || (MODE) == DFmode) \
+   ? machine_mode (MODE) : choose_hard_reg_mode ((R), (N), nullptr))
 
 /* List the order in which to allocate registers.  Each register must be
    listed once, even those in FIXED_REGISTERS.
@@ -306,7 +316,7 @@
    0,  1,  2,  3,			/* callee-saved */		\
   15,					/* %r15, the data pointer */	\
   23, 24, 25, 26, 27, 28, 29, 30,	/* %d0-%d7 */			\
-  31, 32, 33, 34, 35, 36, 37, 38,	/* %d8-%d15 */			\
+  35, 36, 37, 38, 31, 32, 33, 34,	/* scratch, then saved */	\
   16, 17, 18, 19, 20, 21, 22		/* fixed */	\
 }
 
@@ -545,7 +555,7 @@ enum reg_class
     (OFFSET) = c33_frame_locals_size (get_frame_size ())		\
 	       + crtl->outgoing_args_size;				\
   else if ((FROM) == ARG_POINTER_REGNUM)				\
-    (OFFSET) = compute_frame_size (get_frame_size (), (long *) 0)	\
+    (OFFSET) = compute_frame_size (get_frame_size ())	\
 	       + UNITS_PER_WORD;					\
   else									\
     gcc_unreachable ();							\
@@ -566,6 +576,7 @@ enum reg_class
 struct cum_arg
 {
   int nbytes;
+  unsigned int fp_slots;
 };
 
 /* Initialize a variable CUM of type CUMULATIVE_ARGS
@@ -573,10 +584,9 @@ struct cum_arg
    For a library call, FNTYPE is 0.  */
 
 #define INIT_CUMULATIVE_ARGS(CUM, FNTYPE, LIBNAME, INDIRECT, N_NAMED_ARGS) \
-  ((CUM).nbytes = 0)
+  ((CUM).nbytes = 0, (CUM).fp_slots = 0)
 
-/* When a parameter is passed in a register, stack space is still
-   allocated for it.  */
+/* Register arguments don't reserve stack space.  */
 #define REG_PARM_STACK_SPACE(DECL) 0
 
 /* 1 if N is a possible register number for function argument passing.
@@ -584,11 +594,11 @@ struct cum_arg
    %r6-%r9 are the four documented argument registers, but an argument that
    starts in the last slot is not split -- c33_function_arg hands back a
    register of the argument's full mode, which can run off the end of that
-   set.  An 8-byte scalar starting at %r9 occupies %r9:%r10; a 16-byte
+   set.  A long long starting at %r9 occupies %r9:%r10.  A 16-byte
    _Complex long double starting at %r9 reaches %r12.  gcc 3.3.2 does the
    same and its caller and callee agree, so it is the ABI.
 
-   This macro has to describe that, not the documented set.  df marks every
+   C33ext also passes scalar FP arguments in slots 0-7.  df marks every
    register satisfying it as defined on entry to the function, and that is
    what tells the later passes an incoming argument lives there.  With the
    range stopping at %r9, -frename-registers helped itself to %r10 as a
@@ -596,7 +606,10 @@ struct cum_arg
    sitting in %r9:%r10 -- see complex-7, which aborts at -O3 -funroll-loops
    (which implies -frename-registers) and passes without it.  */
 
-#define FUNCTION_ARG_REGNO_P(N) ((N) >= 6 && (N) <= 12)
+#define FUNCTION_ARG_REGNO_P(N) \
+  (IN_RANGE ((N), 6, 12) \
+   || (TARGET_C33_MMU \
+       && IN_RANGE ((N), FIRST_FP_REGNUM, FIRST_FP_REGNUM + C33_FP_ARG_REGS - 1)))
 
 #define DEFAULT_PCC_STRUCT_RETURN 0
 
@@ -832,7 +845,7 @@ typedef enum
    %r4 and %r5, the return value registers, as i386 and m68k use theirs.
    They sit just above the callee-saved block, so a function that calls
    __builtin_eh_return saves %r0-%r5 with one pushn (see
-   compute_register_save_size).  The stack adjustment travels in %r13,
+   c33_saved_regs).  The stack adjustment travels in %r13,
    which the epilogue does not touch.  */
 #define C33_EH_LAST_DATA_REG 5
 #define EH_RETURN_DATA_REGNO(N) ((N) < 2 ? (N) + 4 : INVALID_REGNUM)
@@ -925,7 +938,7 @@ typedef enum
 #define DWARF2_UNWIND_INFO         0
 /* The return address is on the stack. Its unwind column stays at 22.
    Scalar and packed views share DWARF numbers 32 through 47.  */
-#define DBX_REGISTER_NUMBER(R) \
+#define DEBUGGER_REGNO(R) \
   (C33_FP_REGNO_P (R) ? 32 + (R) - FIRST_FP_REGNUM : (R))
 #define DWARF_FRAME_REGISTERS 48
 #define INCOMING_FRAME_SP_OFFSET  UNITS_PER_WORD
