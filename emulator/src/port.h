@@ -91,31 +91,36 @@ struct port {
 void port_attach(struct mem *m, struct port *p, const struct itc *itc);
 
 /*
- * The PS/2 keyboard port of the OneChipBook-12 (rtl/wikireader_ps2_port.sv),
- * mapped when WREMU_BOARD_REV is 14: a data word at REG_BASE+0x1e00 that
- * reads the oldest scan code byte and removes it, a control word after it
- * with the request enable, and the request on port input 0.
+ * The port to the keyboard controller of the OneChipBook-12
+ * (rtl/boards/onechipbook12/keyboard.sv), mapped when WREMU_BOARD_REV is 14,
+ * with a model of the controller (keyboard-mcu/README.md there describes the
+ * messages). A message word is at REG_BASE+0x1e00 and a control word after it,
+ * with the request on port input 0. WREMU_USB_SERIAL names a file or terminal
+ * for the serial port that the controller passes on.
  */
-#define PS2_BASE 0x1e00u
-#define PS2_LEN  0x0008u
-#define PS2_DEPTH 4
-struct ps2 {
-	uint8_t queue[PS2_DEPTH];
+#define KEYBOARD_BASE 0x1e00u
+#define KEYBOARD_LEN  0x0008u
+#define KEYBOARD_QUEUE 64
+struct keyboard {
+	uint32_t queue[KEYBOARD_QUEUE];
 	unsigned head, count;
-	bool enable, requested;
+	uint32_t enable;	/* bit 0 receive, bit 1 send */
+	bool requested, serial_on;
+	uint8_t switches;
+	int serial;		/* file descriptor, -1 without one */
 	struct itc *itc;
 };
 /* True when the board has the keyboard port. */
-bool ps2_attach(struct mem *m, struct ps2 *k, struct itc *itc);
-/* A byte from the keyboard; it is lost when the queue is full. */
-void ps2_byte(struct ps2 *k, uint8_t byte);
+bool keyboard_attach(struct mem *m, struct keyboard *k, struct itc *itc);
+/* Bytes from the serial port, if the guest uses it. */
+void keyboard_poll(struct keyboard *k);
 /*
  * Press or release the key named at text: a character, or one of {up}
  * {down} {left} {right} {enter} {esc} {tab} {bksp} {pgup} {pgdn} {home}
  * {end} {f5}. An upper-case letter is typed with Shift held. Returns the
  * length of the name in text, or 0 for a key outside the table.
  */
-size_t ps2_key(struct ps2 *k, const char *text, bool down);
+size_t keyboard_key(struct keyboard *k, const char *text, bool down);
 /* Watch for the SDRAM losing the pin that addresses it.  Optional: without
    it the function registers are just bits that read back. */
 void port_watch_sdram(struct port *p, struct c33 *cpu);
