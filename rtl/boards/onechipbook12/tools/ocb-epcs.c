@@ -13,12 +13,13 @@
  * 0x70000, the offset epcs_flash.sv reads.
  *
  * While the tool runs, nCONFIG is held low, so the FPGA leaves the EPCS
- * pins alone, and nCE high. Releasing nCONFIG at the end reconfigures the
- * FPGA from the new contents.
+ * pins alone, and nCE high. Releasing nCONFIG reconfigures the FPGA from the
+ * EPCS. That happens on every exit, including errors and Ctrl-C.
  *
  * Build: cc -O2 -o ocb-epcs ocb-epcs.c $(pkg-config --cflags --libs libftdi1)
  */
 #include <errno.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -46,6 +47,29 @@ static struct ftdi_context *ftdi;
 static uint8_t out[1 << 16];
 static size_t used;
 
+static volatile sig_atomic_t interrupted;
+
+static void on_signal(int number)
+{
+	(void)number;
+	interrupted = 1;
+}
+
+/*
+ * Runs at exit. An interrupted transfer can leave the cable in shift mode, so
+ * as many idle bytes as one shift can hold come before the release.
+ */
+static void release_fpga(void)
+{
+	uint8_t bytes[65];
+	memset(bytes, LED | NCE | NCS, 63);
+	bytes[63] = LED | NCONFIG | NCS;
+	bytes[64] = NCONFIG | NCS;
+	ftdi_write_data(ftdi, bytes, sizeof bytes);
+	ftdi_usb_close(ftdi);
+	ftdi_free(ftdi);
+}
+
 static void die(const char *what)
 {
 	fprintf(stderr, "ocb-epcs: %s%s%s\n", what, ftdi ? ": " : "",
@@ -53,8 +77,17 @@ static void die(const char *what)
 	exit(1);
 }
 
+static void stop_if_interrupted(void)
+{
+	if (interrupted) {
+		fprintf(stderr, "\nocb-epcs: interrupted\n");
+		exit(1);
+	}
+}
+
 static void flush(void)
 {
+	stop_if_interrupted();
 	size_t done = 0;
 	while (done < used) {
 		int n = ftdi_write_data(ftdi, out + done, (int)(used - done));
@@ -81,6 +114,7 @@ static void receive(uint8_t *data, size_t length)
 		if (n < 0)
 			die("USB read failed");
 		done += (size_t)n;
+		stop_if_interrupted();
 	}
 }
 
@@ -293,6 +327,9 @@ int main(int argc, char **argv)
 	if (ftdi_usb_reset(ftdi) < 0 || ftdi_set_latency_timer(ftdi, 2) < 0 ||
 	    ftdi_tcioflush(ftdi) < 0)
 		die("USB-Blaster setup failed");
+	signal(SIGINT, on_signal);
+	signal(SIGTERM, on_signal);
+	atexit(release_fpga);
 
 	put(idle);
 	flush();
@@ -335,11 +372,6 @@ int main(int argc, char **argv)
 		usage();
 	}
 
-	/* Release nCONFIG: the FPGA configures from the EPCS. */
-	put(LED | NCONFIG | NCS);
-	put(NCONFIG | NCS);
 	flush();
-	ftdi_usb_close(ftdi);
-	ftdi_free(ftdi);
 	return 0;
 }

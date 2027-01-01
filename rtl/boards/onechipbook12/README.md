@@ -302,6 +302,7 @@ them. `write FILE OFFSET` writes any sector-aligned range. Every command
 first reads the EPCS silicon ID and stops unless it reads 0x12 (EPCS4).
 The tool holds nCONFIG low while it runs, and reads the EPCS in byte shift
 mode, 62 bytes to a USB packet.
+Every exit, including errors and Ctrl-C, releases nCONFIG.
 `tools/ch552-blaster/` has working firmware for the cheap CH552G clones.
 
 ## Board
