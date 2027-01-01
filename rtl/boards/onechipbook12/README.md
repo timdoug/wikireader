@@ -195,6 +195,11 @@ Touches reach the guest as the 9600-baud reports of the touch controller.
 An arrow key, Enter or Esc stays with the side that took the press until
 the release, so the guest receives presses and releases in pairs.
 
+The guest receives the position of the pointer only while Enter is held.
+On the 1024×768 X desktop the pointer is invisible and the arrow keys
+alone do not move the X cursor. Hold Enter with the arrow keys to drag
+it, or tap Enter to click at the current position.
+
 The keyboard port is at `0x301E00`, in the register layout of the Altera
 University Program PS/2 core:
 
@@ -449,6 +454,7 @@ through the bypass and barrel shifter to the zero flag.
 | Restore timers 3 and 4 | 11,568 | 492 | 1.741 ns |
 | Add Minimize Area register packing | 11,217 | 843 | 0.528 ns |
 | Add 1024×768 scanout alongside the scaled display | 11,333 | 727 | 1.087 ns |
+| Keep the selected SPI rate for the boot flash | 11,340 | 720 | 1.363 ns |
 
 If an edit needs more setup margin, remove the packing assignment to
 use Auto. With all six timers, Auto gave 1.741, 1.176 and 1.493 ns of
