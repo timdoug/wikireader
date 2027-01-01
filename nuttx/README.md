@@ -7,7 +7,7 @@ a native TinyCC that compiles C33 code on the device — including itself. NSH's
 `poweroff` turns the device off and `reboot` restarts it. There is no way back
 to the menu without restarting.
 
-On the OneChipBook-12 (board revision 14) the board registers the PS/2
+On the OneChipBook-12 (board revision 14) the board registers the laptop
 keyboard as `/dev/kbd0` through the keyboard upper half
 (`wikireader_keyboard.c`), and the terminal covers the whole panel, 23
 rows, and reads key events from it in place of the touch keyboard.

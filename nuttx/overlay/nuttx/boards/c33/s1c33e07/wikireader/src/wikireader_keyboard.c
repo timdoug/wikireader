@@ -43,32 +43,36 @@
 
 /* The laptop keyboard of a OneChipBook-12, an FPGA build of the WikiReader.
  * The revision straps on port A read as revision 14 on that board, and the
- * port registers exist only there. The port is in the register layout of
- * the Altera University Program PS/2 core: a read of the data word removes
- * the oldest scan code byte, and bit 0 of the control word enables the
- * request on port input 0. The flag of that interrupt is set when a byte
- * enters the empty queue, so the handler clears the flag and then reads
- * until the queue is empty.
+ * port registers exist only there (rtl/boards/onechipbook12/keyboard.sv). A
+ * read of the message word removes a message of the keyboard controller, and
+ * bit 0 of the control word enables the request on port input 0. The flag
+ * of that interrupt is set when a message arrives, so the handler clears the
+ * flag and then reads until no message waits.
  *
- * The keyboard sends scan code set 2. /dev/kbd0 reports the characters of
- * a US layout and the special keys of the keyboard codec.
+ * A key message has a USB HID usage and the state of the key. /dev/kbd0
+ * reports the characters of a US layout and the special keys of the keyboard
+ * codec.
  */
 
 #define WR_PORT_A          (S1C33_REGBASE + 0x0c01)
 #define WR_REVISION_OCB12  14
-#define WR_PS2_DATA        (S1C33_REGBASE + 0x1e00)
-#define WR_PS2_CONTROL     (S1C33_REGBASE + 0x1e04)
-#define WR_PS2_VALID       (1 << 15)
-#define WR_PS2_ENABLE      1
+#define WR_KEY_MESSAGE     (S1C33_REGBASE + 0x1e00)
+#define WR_KEY_CONTROL     (S1C33_REGBASE + 0x1e04)
+#define WR_KEY_VALID       (1u << 31)
+#define WR_KEY_TYPE(w)     (((w) >> 16) & 0x3f)
+#define WR_KEY_KEY         1
+#define WR_KEY_VERSION     2
+#define WR_KEY_HELLO       (1 << 16)
+#define WR_KEY_ENABLE      1
+#define WR_KEY_TXFREE      (1 << 9)
 #define WR_KEY_QUEUE       32
 
 /****************************************************************************
  * Private Types
  ****************************************************************************/
 
-struct wr_scancode_s
+struct wr_key_s
 {
-  uint8_t code;
   char plain;
   char shifted;
 };
@@ -77,31 +81,29 @@ struct wr_scancode_s
  * Private Data
  ****************************************************************************/
 
-static const struct wr_scancode_s g_keys[] =
+/* The usages 0x04 to 0x38 */
+
+static const struct wr_key_s g_keys[] =
 {
-  {0x0e, '`', '~'},  {0x16, '1', '!'},  {0x1e, '2', '@'},  {0x26, '3', '#'},
-  {0x25, '4', '$'},  {0x2e, '5', '%'},  {0x36, '6', '^'},  {0x3d, '7', '&'},
-  {0x3e, '8', '*'},  {0x46, '9', '('},  {0x45, '0', ')'},  {0x4e, '-', '_'},
-  {0x55, '=', '+'},  {0x15, 'q', 'Q'},  {0x1d, 'w', 'W'},  {0x24, 'e', 'E'},
-  {0x2d, 'r', 'R'},  {0x2c, 't', 'T'},  {0x35, 'y', 'Y'},  {0x3c, 'u', 'U'},
-  {0x43, 'i', 'I'},  {0x44, 'o', 'O'},  {0x4d, 'p', 'P'},  {0x54, '[', '{'},
-  {0x5b, ']', '}'},  {0x5d, '\\', '|'}, {0x1c, 'a', 'A'},  {0x1b, 's', 'S'},
-  {0x23, 'd', 'D'},  {0x2b, 'f', 'F'},  {0x34, 'g', 'G'},  {0x33, 'h', 'H'},
-  {0x3b, 'j', 'J'},  {0x42, 'k', 'K'},  {0x4b, 'l', 'L'},  {0x4c, ';', ':'},
-  {0x52, '\'', '"'}, {0x1a, 'z', 'Z'},  {0x22, 'x', 'X'},  {0x21, 'c', 'C'},
-  {0x2a, 'v', 'V'},  {0x32, 'b', 'B'},  {0x31, 'n', 'N'},  {0x3a, 'm', 'M'},
-  {0x41, ',', '<'},  {0x49, '.', '>'},  {0x4a, '/', '?'},  {0x29, ' ', ' '},
-  {0x5a, '\n', '\n'}, {0x66, '\b', '\b'}, {0x0d, '\t', '\t'},
-  {0x76, 0x1b, 0x1b}
+  {'a', 'A'},  {'b', 'B'},  {'c', 'C'},  {'d', 'D'},  {'e', 'E'},
+  {'f', 'F'},  {'g', 'G'},  {'h', 'H'},  {'i', 'I'},  {'j', 'J'},
+  {'k', 'K'},  {'l', 'L'},  {'m', 'M'},  {'n', 'N'},  {'o', 'O'},
+  {'p', 'P'},  {'q', 'Q'},  {'r', 'R'},  {'s', 'S'},  {'t', 'T'},
+  {'u', 'U'},  {'v', 'V'},  {'w', 'W'},  {'x', 'X'},  {'y', 'Y'},
+  {'z', 'Z'},  {'1', '!'},  {'2', '@'},  {'3', '#'},  {'4', '$'},
+  {'5', '%'},  {'6', '^'},  {'7', '&'},  {'8', '*'},  {'9', '('},
+  {'0', ')'},  {'\n', '\n'}, {0x1b, 0x1b}, {'\b', '\b'}, {'\t', '\t'},
+  {' ', ' '},  {'-', '_'},  {'=', '+'},  {'[', '{'},  {']', '}'},
+  {'\\', '|'}, {0, 0},      {';', ':'},  {'\'', '"'}, {'`', '~'},
+  {',', '<'},  {'.', '>'},  {'/', '?'}
 };
 
 static struct keyboard_lowerhalf_s g_keyboard;
-static sem_t g_bytes = SEM_INITIALIZER(0);
-static uint8_t g_queue[WR_KEY_QUEUE];
+static sem_t g_messages = SEM_INITIALIZER(0);
+static uint16_t g_queue[WR_KEY_QUEUE];
 static uint8_t g_head;
 static uint8_t g_tail;
-static bool g_extended;
-static bool g_released;
+static bool g_started;
 static bool g_shift[2];
 static bool g_control[2];
 static bool g_capslock;
@@ -110,40 +112,38 @@ static bool g_capslock;
  * Private Functions
  ****************************************************************************/
 
-/* The special key of an extended scan code, after 0xe0 */
-
 static uint32_t wr_keyboard_special(uint8_t code)
 {
   switch (code)
     {
-      case 0x75:
+      case 0x52:
         return KEYCODE_UP;
 
-      case 0x72:
+      case 0x51:
         return KEYCODE_DOWN;
 
-      case 0x6b:
+      case 0x50:
         return KEYCODE_LEFT;
 
-      case 0x74:
+      case 0x4f:
         return KEYCODE_RIGHT;
 
-      case 0x6c:
+      case 0x4a:
         return KEYCODE_HOME;
 
-      case 0x69:
+      case 0x4d:
         return KEYCODE_END;
 
-      case 0x7d:
+      case 0x4b:
         return KEYCODE_PAGEUP;
 
-      case 0x7a:
+      case 0x4e:
         return KEYCODE_PAGEDOWN;
 
-      case 0x70:
+      case 0x49:
         return KEYCODE_INSERT;
 
-      case 0x71:
+      case 0x4c:
         return KEYCODE_FWDDEL;
 
       default:
@@ -151,26 +151,31 @@ static uint32_t wr_keyboard_special(uint8_t code)
     }
 }
 
-static void wr_keyboard_key(uint8_t code, bool extended, bool released)
+/* A key: the usage in bits 7:0, and above them 0 for a release, 1 for a
+ * press and 2 for a repeat.
+ */
+
+static void wr_keyboard_key(uint16_t key)
 {
+  uint8_t code = key & 0xff;
+  bool released = (key >> 8) == 0;
   uint32_t special;
   bool shift;
   char ch;
-  unsigned int i;
 
-  if (!extended && (code == 0x12 || code == 0x59))
+  if (code == 0xe1 || code == 0xe5)
     {
-      g_shift[code == 0x59] = !released;
+      g_shift[code == 0xe5] = !released;
       return;
     }
 
-  if (code == 0x14)
+  if (code == 0xe0 || code == 0xe4)
     {
-      g_control[extended] = !released;
+      g_control[code == 0xe4] = !released;
       return;
     }
 
-  if (!extended && code == 0x58)
+  if (code == 0x39)
     {
       if (!released)
         {
@@ -180,76 +185,40 @@ static void wr_keyboard_key(uint8_t code, bool extended, bool released)
       return;
     }
 
-  if (extended)
+  special = wr_keyboard_special(code);
+  if (special != KEYCODE_NORMAL)
     {
-      special = wr_keyboard_special(code);
-      if (special != KEYCODE_NORMAL)
-        {
-          keyboard_event(&g_keyboard, special,
-                         released ? KEYBOARD_SPECREL : KEYBOARD_SPECPRESS);
-          return;
-        }
-
-      /* The Enter and the slash of the keypad */
-
-      if (code != 0x5a && code != 0x4a)
-        {
-          return;
-        }
-    }
-
-  for (i = 0; i < sizeof(g_keys) / sizeof(g_keys[0]); i++)
-    {
-      if (g_keys[i].code != code)
-        {
-          continue;
-        }
-
-      shift = g_shift[0] || g_shift[1];
-      ch = g_keys[i].plain;
-      if (g_capslock && ch >= 'a' && ch <= 'z')
-        {
-          shift = !shift;
-        }
-
-      if (shift)
-        {
-          ch = g_keys[i].shifted;
-        }
-
-      if ((g_control[0] || g_control[1]) &&
-          (ch == ' ' || (ch >= '@' && ch <= '_') ||
-           (ch >= 'a' && ch <= 'z')))
-        {
-          ch &= 0x1f;
-        }
-
-      keyboard_event(&g_keyboard, (uint8_t)ch,
-                     released ? KEYBOARD_RELEASE : KEYBOARD_PRESS);
+      keyboard_event(&g_keyboard, special,
+                     released ? KEYBOARD_SPECREL : KEYBOARD_SPECPRESS);
       return;
     }
-}
 
-static void wr_keyboard_byte(uint8_t byte)
-{
-  if (byte == 0xe0)
+  if (code < 4 || code >= 4 + sizeof(g_keys) / sizeof(g_keys[0]) ||
+      g_keys[code - 4].plain == 0)
     {
-      g_extended = true;
+      return;
     }
-  else if (byte == 0xf0)
-    {
-      g_released = true;
-    }
-  else
-    {
-      if (byte < 0x84)
-        {
-          wr_keyboard_key(byte, g_extended, g_released);
-        }
 
-      g_extended = false;
-      g_released = false;
+  shift = g_shift[0] || g_shift[1];
+  ch = g_keys[code - 4].plain;
+  if (g_capslock && ch >= 'a' && ch <= 'z')
+    {
+      shift = !shift;
     }
+
+  if (shift)
+    {
+      ch = g_keys[code - 4].shifted;
+    }
+
+  if ((g_control[0] || g_control[1]) &&
+      (ch == ' ' || (ch >= '@' && ch <= '_') || (ch >= 'a' && ch <= 'z')))
+    {
+      ch &= 0x1f;
+    }
+
+  keyboard_event(&g_keyboard, (uint8_t)ch,
+                 released ? KEYBOARD_RELEASE : KEYBOARD_PRESS);
 }
 
 static int wr_keyboard_interrupt(int irq, void *context, void *arg)
@@ -260,10 +229,22 @@ static int wr_keyboard_interrupt(int irq, void *context, void *arg)
   putreg8(1, S1C33_INT_FP03);
   for (; ; )
     {
-      word = getreg32(WR_PS2_DATA);
-      if ((word & WR_PS2_VALID) == 0)
+      word = getreg32(WR_KEY_MESSAGE);
+      if ((word & WR_KEY_VALID) == 0)
         {
           break;
+        }
+
+      /* The keys from before the answer to the start are old */
+
+      if (WR_KEY_TYPE(word) == WR_KEY_VERSION)
+        {
+          g_started = true;
+        }
+
+      if (!g_started || WR_KEY_TYPE(word) != WR_KEY_KEY)
+        {
+          continue;
         }
 
       next = (g_head + 1) % WR_KEY_QUEUE;
@@ -271,34 +252,34 @@ static int wr_keyboard_interrupt(int irq, void *context, void *arg)
         {
           g_queue[g_head] = word;
           g_head = next;
-          nxsem_post(&g_bytes);
+          nxsem_post(&g_messages);
         }
     }
 
   return OK;
 }
 
-/* A mutex is locked in keyboard_event(), so the bytes are decoded in a
+/* A mutex is locked in keyboard_event(), so the keys are decoded in a
  * thread.
  */
 
 static int wr_keyboard_thread(int argc, char **argv)
 {
   irqstate_t flags;
-  uint8_t byte;
+  uint16_t key;
 
   for (; ; )
     {
-      if (nxsem_wait_uninterruptible(&g_bytes) < 0)
+      if (nxsem_wait_uninterruptible(&g_messages) < 0)
         {
           continue;
         }
 
       flags = up_irq_save();
-      byte = g_queue[g_tail];
+      key = g_queue[g_tail];
       g_tail = (g_tail + 1) % WR_KEY_QUEUE;
       up_irq_restore(flags);
-      wr_keyboard_byte(byte);
+      wr_keyboard_key(key);
     }
 
   return OK;
@@ -312,7 +293,7 @@ static int wr_keyboard_thread(int argc, char **argv)
  * Name: wikireader_keyboard_initialize
  *
  * Description:
- *   Register /dev/kbd0 on a board with the PS/2 keyboard port.
+ *   Register /dev/kbd0 on a board with the keyboard port.
  *
  * Returned Value:
  *   OK with the keyboard registered, -ENODEV on a board without the port,
@@ -323,6 +304,7 @@ static int wr_keyboard_thread(int argc, char **argv)
 int wikireader_keyboard_initialize(void)
 {
   int ret;
+  int i;
 
   if ((8 ^ (getreg8(WR_PORT_A) & 15)) != WR_REVISION_OCB12)
     {
@@ -348,16 +330,24 @@ int wikireader_keyboard_initialize(void)
       return ret;
     }
 
-  /* The scan codes of keys pressed before now are discarded */
+  /* The controller answers the start with a version and then sends the keys
+   * pressed from now on.
+   */
 
-  putreg32(0, WR_PS2_CONTROL);
-  while ((getreg32(WR_PS2_DATA) & WR_PS2_VALID) != 0)
+  putreg32(0, WR_KEY_CONTROL);
+  for (i = 0; i < 100000; i++)
     {
+      if ((getreg32(WR_KEY_CONTROL) & WR_KEY_TXFREE) != 0)
+        {
+          break;
+        }
     }
+
+  putreg32(WR_KEY_HELLO, WR_KEY_MESSAGE);
 
   putreg8(1, S1C33_INT_FP03);
   modifyreg8(S1C33_INT_PP01, 7, 6);
   up_enable_irq(C33_IRQ_PORT0);
-  putreg32(WR_PS2_ENABLE, WR_PS2_CONTROL);
+  putreg32(WR_KEY_ENABLE, WR_KEY_CONTROL);
   return OK;
 }

@@ -88,7 +88,7 @@ config WIKIREADER_TOUCH
 		Decode the panel's 9600-baud coordinate packets as /dev/input0.
 
 config WIKIREADER_KEYBOARD
-	bool "OneChipBook-12 PS/2 keyboard"
+	bool "OneChipBook-12 keyboard"
 	select INPUT
 	select INPUT_KEYBOARD
 	---help---
