@@ -1,5 +1,5 @@
 diff --git a/main.c b/main.c
-index 2d52000..c86add0 100644
+index 2d52000..fbe488c 100644
 --- a/main.c
 +++ b/main.c
 @@ -33,6 +33,13 @@ SBIT(ASDO, 0xB0,3);//P3.3
@@ -16,7 +16,140 @@ index 2d52000..c86add0 100644
  //bit-bang
  SBIT(P2B7, 0xA0, 7);
  SBIT(P2B6, 0xA0, 6);
-@@ -731,6 +738,7 @@ void main()
+@@ -118,6 +125,12 @@ volatile __idata uint16_t sof_count = 0;
+ volatile __idata uint8_t ep1_in_busy = 0; //上传端点是否忙标志
+ volatile __idata uint8_t latency_timer = 4;
+ 
++// Work handed from the interrupt handler to the main loop.
++#define PURGE_REPLIES 0x01 // drop replies that are waiting for the host
++#define PURGE_INPUT   0x02 // drop the unprocessed packet and leave shift mode
++#define PURGE_STATUS  0x80 // then complete the control request
++volatile __idata uint8_t purge = 0;
++
+ /*******************************************************************************
+ * Function Name  : USBDeviceCfg()
+ * Description	: USB设备模式配置
+@@ -202,7 +215,10 @@ void DeviceInterrupt(void) __interrupt(INT_NO_USB) //USB中断服务程序,使
+ 			{
+ 				USBByteCount = USB_RX_LEN;
+ 				USBBufOutPoint = 0;										 //取数据指针复位
+-				UEP2_CTRL = UEP2_CTRL & ~MASK_UEP_R_RES | UEP_R_RES_NAK; //收到一包数据就NAK，主函数处理完，由主函数修改响应方式
++				// NAK until the main loop has copied the packet. An empty
++				// packet leaves the endpoint ready.
++				if (USBByteCount)
++					UEP2_CTRL = UEP2_CTRL & ~MASK_UEP_R_RES | UEP_R_RES_NAK;
+ 			}
+ 			break;
+ 		}
+@@ -215,6 +231,7 @@ void DeviceInterrupt(void) __interrupt(INT_NO_USB) //USB中断服务程序,使
+ 				SetupLen = ((uint16_t)UsbSetupBuf->wLengthH << 8) | (UsbSetupBuf->wLengthL);
+ 				len = 0;			// 默认为成功并且上传0长度
+ 				vendor_control = 0; //默认非vendor
++				purge &= ~PURGE_STATUS; // a new request replaces an unfinished one
+ 				SetupReq = UsbSetupBuf->bRequest;
+ 				if ((UsbSetupBuf->bRequestType & USB_REQ_TYP_MASK) == USB_REQ_TYP_VENDOR)
+ 				{
+@@ -225,6 +242,16 @@ void DeviceInterrupt(void) __interrupt(INT_NO_USB) //USB中断服务程序,使
+ 						switch (SetupReq)
+ 						{
+ 						case FTDI_VEN_REQ_RESET:
++							// 0 resets the device, 1 and 2 purge one FIFO. The
++							// status stage waits for the main loop, so data
++							// sent after this request is never purged.
++							if (UsbSetupBuf->wValueL == 0)
++								purge = PURGE_REPLIES | PURGE_INPUT | PURGE_STATUS;
++							else
++								purge |= PURGE_REPLIES | PURGE_STATUS;
++							break;
++						case FTDI_VEN_REQ_SET_LAT_TIMER:
++							latency_timer = UsbSetupBuf->wValueL;
+ 							break;
+ 						case FTDI_VEN_REQ_SET_BAUDRATE:
+ 							break;
+@@ -255,9 +282,9 @@ void DeviceInterrupt(void) __interrupt(INT_NO_USB) //USB中断服务程序,使
+ 							Ep0Buffer[1] = FTDI_MODEM_STA_DUMMY1;
+ 							len = 2;
+ 							break;
+-						case FTDI_VEN_REQ_SET_LAT_TIMER:
+-							latency_timer = UsbSetupBuf->wValueL;
+-							len = 0;
++						case FTDI_VEN_REQ_GET_LAT_TIMER:
++							Ep0Buffer[0] = latency_timer;
++							len = 1;
+ 							break;
+ 						default:
+ 							// return dummy data
+@@ -266,6 +293,8 @@ void DeviceInterrupt(void) __interrupt(INT_NO_USB) //USB中断服务程序,使
+ 							len = 2;
+ 							break;
+ 						}
++						if (len > SetupLen)
++							len = SetupLen;
+ 					}
+ 				}
+ 				else if ((UsbSetupBuf->bRequestType & USB_REQ_TYP_MASK) == USB_REQ_TYP_STANDARD)
+@@ -330,6 +359,11 @@ void DeviceInterrupt(void) __interrupt(INT_NO_USB) //USB中断服务程序,使
+ 						break;
+ 					case USB_SET_CONFIGURATION:
+ 						UsbConfig = UsbSetupBuf->wValueL;
++						// Both endpoints restart at DATA0.
++						UEP1_CTRL = bUEP_AUTO_TOG | UEP_T_RES_NAK;
++						UEP2_CTRL = bUEP_AUTO_TOG | UEP_R_RES_ACK;
++						USBByteCount = 0;
++						ep1_in_busy = 0;
+ 						break;
+ 					case USB_GET_INTERFACE:
+ 						break;
+@@ -357,7 +391,8 @@ void DeviceInterrupt(void) __interrupt(INT_NO_USB) //USB中断服务程序,使
+ 							switch (UsbSetupBuf->wIndexL)
+ 							{
+ 							case 0x02:
+-								UEP2_CTRL = UEP2_CTRL & ~(bUEP_R_TOG | MASK_UEP_R_RES) | UEP_R_RES_ACK;
++								// A packet that is still waiting keeps the NAK.
++								UEP2_CTRL = bUEP_AUTO_TOG | (USBByteCount ? UEP_R_RES_NAK : UEP_R_RES_ACK);
+ 								break;
+ 							case 0x81:
+ 								UEP1_CTRL = UEP1_CTRL & ~(bUEP_T_TOG | MASK_UEP_T_RES) | UEP_T_RES_NAK;
+@@ -479,6 +514,8 @@ void DeviceInterrupt(void) __interrupt(INT_NO_USB) //USB中断服务程序,使
+ 			{
+ 				UEP0_T_LEN = len;
+ 				UEP0_CTRL = bUEP_R_TOG | bUEP_T_TOG | UEP_R_RES_ACK | UEP_T_RES_ACK; //默认数据包是DATA1，返回应答ACK
++				if (purge & PURGE_STATUS)
++					UEP0_CTRL |= UEP_T_RES_NAK; // the main loop changes this to ACK
+ 			}
+ 			else
+ 			{
+@@ -549,12 +586,15 @@ void DeviceInterrupt(void) __interrupt(INT_NO_USB) //USB中断服务程序,使
+ 		USBByteCount = 0; //USB端点收到的长度
+ 		UsbConfig = 0;	//清除配置值
+ 		ep1_in_busy = 0;
++		purge = PURGE_REPLIES | PURGE_INPUT;
++		OUTPUTS_OFF();
+ 	}
+ 	if (UIF_SUSPEND) //USB总线挂起/唤醒完成
+ 	{
+ 		UIF_SUSPEND = 0;
+ 		if (USB_MIS_ST & bUMS_SUSPEND) //挂起
+ 		{
++			OUTPUTS_OFF();
+ #ifdef DE_PRINTF
+ 			printf("suspend\r\n"); //睡眠状态
+ #endif
+@@ -571,10 +611,9 @@ void DeviceInterrupt(void) __interrupt(INT_NO_USB) //USB中断服务程序,使
+ 			WAKE_CTRL = 0x00;
+ 		}
+ 	}
+-	else
+-	{					   //意外的中断,不可能发生的情况
+-		USB_INT_FG = 0xFF; //清中断标志
+-	}
++	// Clear only the two flags without a handler: FIFO overflow and host SOF.
++	// The other flags may have been set again since they were tested.
++	USB_INT_FG = 0x18;
+ }
+ 
+ __idata uint8_t transmit_buffer_in_offset;
+@@ -731,6 +770,7 @@ void main()
  
  	#endif
  
@@ -24,7 +157,7 @@ index 2d52000..c86add0 100644
  	TDO = 1;
  
  	#ifdef FTDI_AS_MODE
-@@ -749,7 +757,7 @@ void main()
+@@ -749,14 +789,34 @@ void main()
  
  	length = 0;
  	send_dummy = 1;
@@ -33,7 +166,46 @@ index 2d52000..c86add0 100644
  
  	while (1)
  	{
-@@ -811,7 +819,9 @@ void main()
++		if (purge)
++		{
++			EA = 0;
++			if (purge & PURGE_INPUT)
++			{
++				shift_count = 0;
++				USBByteCount = 0;
++				UEP2_CTRL &= ~MASK_UEP_R_RES; // ACK
++			}
++			transmit_buffer_out_offset = transmit_buffer_in_offset;
++			UEP1_CTRL |= UEP_T_RES_NAK;
++			ep1_in_busy = 0;
++			if (purge & PURGE_STATUS)
++				UEP0_CTRL &= ~MASK_UEP_T_RES; // ACK
++			purge = 0;
++			EA = 1;
++		}
+ 		if (UsbConfig)
+ 		{
+ 			length = 0;
+-			if (USBByteCount) //USB接收端点有数据
++			// A packet produces up to 64 replies. Until the ring has room for
++			// them the packet waits and the endpoint answers NAK.
++			if (USBByteCount &&
++				((transmit_buffer_in_offset - transmit_buffer_out_offset) & 0x7f) < 64)
+ 			{
+ 				//memcpy(receive_buffer, Ep2Buffer, USBByteCount);
+ 				
+@@ -777,9 +837,9 @@ void main()
+ 					pop ar7
+ 				__endasm;
+ 				
+-				UEP2_CTRL = UEP2_CTRL & ~MASK_UEP_R_RES | UEP_R_RES_ACK;
+ 				length = USBByteCount;
+ 				USBByteCount = 0;
++				UEP2_CTRL &= ~MASK_UEP_R_RES; // ACK
+ 			}
+ 
+ 			read_buffer_index = 0;
+@@ -811,7 +871,9 @@ void main()
  					else if (read_en)
  					{
  
@@ -44,7 +216,7 @@ index 2d52000..c86add0 100644
  						TDI = P2B4;
  						TMS = P2B1;
  						TCK = P2B0;
-@@ -820,6 +830,10 @@ void main()
+@@ -820,6 +882,10 @@ void main()
  							NCE = P2B2;
  							NCS = P2B3;
  						#endif
@@ -55,7 +227,7 @@ index 2d52000..c86add0 100644
  
  						#ifdef FTDI_AS_MODE
  								transmit_buffer[transmit_buffer_in_offset] = TDO;
-@@ -839,7 +853,9 @@ void main()
+@@ -839,7 +905,9 @@ void main()
  					}
  					else
  					{
@@ -66,7 +238,7 @@ index 2d52000..c86add0 100644
  						TDI = P2B4;
  						TMS = P2B1;
  						TCK = P2B0;
-@@ -848,6 +864,10 @@ void main()
+@@ -848,6 +916,10 @@ void main()
  							NCE = P2B2;
  							NCS = P2B3;
  						#endif
@@ -77,3 +249,28 @@ index 2d52000..c86add0 100644
  
  					}
  					
+@@ -927,21 +999,21 @@ void main()
+ 					
+ 					ep1_in_busy = 1;
+ 					UEP1_T_LEN = send_len + 2;
+-					UEP1_CTRL = UEP1_CTRL & ~MASK_UEP_T_RES | UEP_T_RES_ACK; //应答ACK
++					UEP1_CTRL &= ~MASK_UEP_T_RES; // ACK
+ 				}
+ 				else if ((sof_count - timeout_count) > latency_timer)
+ 				{
+ 					timeout_count = sof_count;
+ 					ep1_in_busy = 1;
+ 					UEP1_T_LEN = 2;											 //预使用发送长度一定要清空
+-					UEP1_CTRL = UEP1_CTRL & ~MASK_UEP_T_RES | UEP_T_RES_ACK; //应答ACK
++					UEP1_CTRL &= ~MASK_UEP_T_RES; // ACK
+ 				}
+ 				else if(send_dummy)
+ 				{
+ 					send_dummy--;
+ 					ep1_in_busy = 1;
+ 					UEP1_T_LEN = 2;											 //预使用发送长度一定要清空
+-					UEP1_CTRL = UEP1_CTRL & ~MASK_UEP_T_RES | UEP_T_RES_ACK; //应答ACK
++					UEP1_CTRL &= ~MASK_UEP_T_RES; // ACK
+ 				}
+ 			}
+ 		}

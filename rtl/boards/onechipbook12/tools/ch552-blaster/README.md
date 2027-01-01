@@ -10,7 +10,16 @@ The source is [dougg3/CH55x-USB-Blaster](https://github.com/dougg3/CH55x-USB-Bla
 - Bit 5 of a bit-bang byte is output enable. With the bit clear, and from
   power-up, DCLK, nCONFIG, nCE, nCS and ASDI are high impedance, so the FPGA
   can configure from the EPCS with the cable attached.
+- The same pins float on a USB reset and on suspend.
 - The activity LED is active high on this board.
+- A packet waits, and the endpoint answers NAK, until the 128-byte reply
+  buffer has room for 64 more replies.
+- The FTDI reset request drops waiting replies and input and leaves shift
+  mode. The two purge requests drop waiting replies.
+- SET_CONFIGURATION restarts both endpoints at DATA0, an empty OUT packet
+  leaves the endpoint ready, and the interrupt handler clears only the flags
+  it has handled.
+- The latency timer can be set and read.
 
 `usb_blaster.bin` is the built image (SDCC 4.6.0). `./build.sh` rebuilds it
 and compares the result.
@@ -53,3 +62,7 @@ the restart the USB ID is 09fb:6001. `ch55xtool` 1.0.4 can end with a USB
 error after "Finalize communication" because the chip restarts before
 replying; the flash is already written and verified by then. The CH552 is
 rated for about 200 flash cycles.
+
+`check.py` tests the flashed firmware over USB with the cable detached from
+any target. Shift reads in 62-byte packets run at about 52 KB/s, so the
+512 KB EPCS4 takes about ten seconds to read.
