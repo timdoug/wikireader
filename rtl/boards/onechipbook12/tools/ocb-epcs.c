@@ -270,12 +270,15 @@ enum sector_state { DIFFERENT, BLANK, SAME };
 /* Compares a sector with the new data, up to the first block that differs. */
 static enum sector_state compare_sector(uint32_t address, const uint8_t *data)
 {
-	uint8_t now[2048];
+	static uint8_t now[BLOCK];
 	int same = 1, blank = 1;
-	for (uint32_t p = 0; p < SECTOR && (same || blank); p += sizeof now) {
-		read_epcs(address + p, now, sizeof now);
-		same = same && !memcmp(now, data + p, sizeof now);
-		for (size_t i = 0; i < sizeof now; i++)
+	/* A short first block, because most changed sectors differ there. */
+	for (uint32_t p = 0, n = 1024; p < SECTOR && (same || blank); p += n, n = BLOCK) {
+		if (n > SECTOR - p)
+			n = SECTOR - p;
+		read_epcs(address + p, now, n);
+		same = same && !memcmp(now, data + p, n);
+		for (size_t i = 0; i < n; i++)
 			blank = blank && now[i] == 0xff;
 	}
 	return same ? SAME : blank ? BLANK : DIFFERENT;
@@ -283,12 +286,14 @@ static enum sector_state compare_sector(uint32_t address, const uint8_t *data)
 
 /*
  * Erase and program [offset, offset + length), sector-aligned. Sectors that
- * already hold the data are kept, and blank ones are not erased. The verify
- * pass reads the whole range.
+ * already hold the data are kept, and blank ones are not erased. Every byte of
+ * the range is compared with the EPCS once: kept sectors before the writes,
+ * written sectors after them.
  */
 static void write_epcs(uint32_t offset, const uint8_t *data, size_t length)
 {
-	static uint8_t check[EPCS_SIZE];
+	static uint8_t check[SECTOR];
+	int written[EPCS_SIZE / SECTOR] = {0};
 	if (offset % SECTOR || length % SECTOR || offset + length > EPCS_SIZE) {
 		fprintf(stderr, "ocb-epcs: writes cover whole 64 KB sectors inside 512 KB\n");
 		exit(1);
@@ -299,6 +304,7 @@ static void write_epcs(uint32_t offset, const uint8_t *data, size_t length)
 			fprintf(stderr, "\rsector %u: same   ", (offset + s) / SECTOR);
 			continue;
 		}
+		written[s / SECTOR] = 1;
 		if (state == DIFFERENT) {
 			fprintf(stderr, "\rsector %u: erase  ", (offset + s) / SECTOR);
 			erase_sector(offset + s);
@@ -313,14 +319,18 @@ static void write_epcs(uint32_t offset, const uint8_t *data, size_t length)
 				program_page(offset + s + p, page);
 		}
 	}
-	fprintf(stderr, "\rverify               ");
-	read_epcs(offset, check, length);
-	for (size_t i = 0; i < length; i++)
-		if (check[i] != data[i]) {
-			fprintf(stderr, "\rocb-epcs: verify failed at 0x%05zx: wrote %02x, read %02x\n",
-				offset + i, data[i], check[i]);
-			exit(1);
-		}
+	for (uint32_t s = 0; s < length; s += SECTOR) {
+		if (!written[s / SECTOR])
+			continue;
+		fprintf(stderr, "\rsector %u: verify ", (offset + s) / SECTOR);
+		read_epcs(offset + s, check, SECTOR);
+		for (size_t i = 0; i < SECTOR; i++)
+			if (check[i] != data[s + i]) {
+				fprintf(stderr, "\rocb-epcs: verify failed at 0x%05zx: wrote %02x, read %02x\n",
+					offset + s + i, data[s + i], check[i]);
+				exit(1);
+			}
+	}
 	fprintf(stderr, "\rverified 0x%05x-0x%05zx\n", offset, offset + length - 1);
 }
 

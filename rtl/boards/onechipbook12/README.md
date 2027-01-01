@@ -316,7 +316,9 @@ mode with the requests queued. A full read takes 8 seconds with the CH552G
 cable. The cable has to stop accepting requests while its reply buffer is
 full; the tool stops with an error if replies are lost.
 Sectors that already hold the new data are kept, and blank sectors are not
-erased. The verify pass always reads the whole range.
+erased. Every byte in the range is compared with the EPCS, before the
+writes for kept sectors and after them for written ones. A new bitstream
+takes about 14 seconds.
 Every exit, including errors and Ctrl-C, releases nCONFIG.
 `tools/ch552-blaster/` has working firmware for the cheap CH552G clones.
 
