@@ -1,0 +1,31 @@
+From: Tim Douglas <me@timdoug.com>
+Subject: [PATCH] platform: build the OneChipBook-12 EC driver
+
+Kconfig and Makefile entries for the embedded controller of the
+OneChipBook-12. The source of the driver is in the overlay of the port.
+
+Signed-off-by: Tim Douglas <me@timdoug.com>
+
+diff --git a/drivers/platform/Kconfig b/drivers/platform/Kconfig
+--- a/drivers/platform/Kconfig
++++ b/drivers/platform/Kconfig
+@@ -12,6 +12,8 @@ source "drivers/platform/mellanox/Kconfig"
+ 
+ source "drivers/platform/olpc/Kconfig"
+ 
++source "drivers/platform/onechipbook/Kconfig"
++
+ source "drivers/platform/surface/Kconfig"
+ 
+ source "drivers/platform/x86/Kconfig"
+diff --git a/drivers/platform/Makefile b/drivers/platform/Makefile
+--- a/drivers/platform/Makefile
++++ b/drivers/platform/Makefile
+@@ -8,6 +8,7 @@ obj-$(CONFIG_LOONGARCH)		+= loongarch/
+ obj-$(CONFIG_MELLANOX_PLATFORM)	+= mellanox/
+ obj-$(CONFIG_MIPS)		+= mips/
+ obj-$(CONFIG_OLPC_EC)		+= olpc/
++obj-$(CONFIG_ONECHIPBOOK12_EC)	+= onechipbook/
+ obj-$(CONFIG_GOLDFISH)		+= goldfish/
+ obj-$(CONFIG_CHROME_PLATFORMS)	+= chrome/
+ obj-$(CONFIG_CZNIC_PLATFORMS)	+= cznic/

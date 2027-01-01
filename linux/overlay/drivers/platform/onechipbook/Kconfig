@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: GPL-2.0-only
+config ONECHIPBOOK12_EC
+	tristate "OneChipBook-12 embedded controller"
+	depends on C33 || COMPILE_TEST
+	depends on HAS_IOMEM && OF
+	depends on INPUT && TTY
+	depends on LEDS_CLASS && POWER_SUPPLY
+	help
+	  Say yes here for the keyboard, the battery, the keyboard backlight,
+	  the USB serial port and the display text of the OneChipBook-12, a
+	  laptop with an FPGA. All of them are connected to a microcontroller,
+	  which exchanges messages with the FPGA.
+
+	  To compile this driver as a module, choose M here: the module
+	  will be called onechipbook12-ec.

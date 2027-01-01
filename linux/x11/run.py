@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 def onechipbook(out, fat, files):
-    """Boot the PS/2 board model, then check the X server and the VGA mode."""
+    """Boot the board model, then check the X server and the VGA mode."""
     files["xrun.sh"] = b"""#!/bin/sh
 stty size
 exec >/dev/ttyEP0 2>&1

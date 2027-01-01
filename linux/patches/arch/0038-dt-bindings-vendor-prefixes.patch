@@ -1,8 +1,8 @@
 From: Tim Douglas <me@timdoug.com>
-Subject: [PATCH] dt-bindings: vendor-prefixes: add openmoko
+Subject: [PATCH] dt-bindings: vendor-prefixes: add openmoko and onechipbook
 
-Openmoko made the WikiReader, whose device tree and bindings use the
-prefix.
+Openmoko made the WikiReader, and the OneChipBook-12 is a laptop that runs
+an FPGA build of it. The device trees and bindings use the prefixes.
 
 Signed-off-by: Tim Douglas <me@timdoug.com>
 
@@ -10,7 +10,16 @@ diff --git a/Documentation/devicetree/bindings/vendor-prefixes.yaml b/Documentat
 index ba20029693..ea00198a94 100644
 --- a/Documentation/devicetree/bindings/vendor-prefixes.yaml
 +++ b/Documentation/devicetree/bindings/vendor-prefixes.yaml
-@@ -1263,6 +1263,8 @@ patternProperties:
+@@ -1257,6 +1257,8 @@ patternProperties:
+     description: OLIMEX Ltd.
+   "^olpc,.*":
+     description: One Laptop Per Child
++  "^onechipbook,.*":
++    description: OneChipBook
+   "^oneplus,.*":
+     description: OnePlus Technology (Shenzhen) Co., Ltd.
+   "^onething,.*":
+@@ -1274,6 +1276,8 @@ patternProperties:
      description: OpenCores.org
    "^openembed,.*":
      description: OpenEmbed

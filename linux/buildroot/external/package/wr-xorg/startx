@@ -34,7 +34,7 @@ for n in 0 1 2 3 4 5 6 7; do
 	"WikiReader touchscreen"|"C33 virtio mouse"|"C33 virtio tablet")
 		pointer=/dev/input/event$n ;;
 	"WikiReader buttons"|"C33 virtio keyboard") keyboard=/dev/input/event$n ;;
-	"AT "*" keyboard") keys=/dev/input/event$n ;;
+	"OneChipBook-12 keyboard") keys=/dev/input/event$n ;;
 	esac
 done
 # The console leaves the small panel preferred. Request the FPGA's second

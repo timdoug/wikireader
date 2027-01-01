@@ -35,6 +35,8 @@ define WIKIREADER_SYSTEM_INSTALL_TARGET_CMDS
 	$(INSTALL) -D -m 0755 $(@D)/late $(TARGET_DIR)/etc/init.d/late
 	$(INSTALL) -D -m 0755 $(@D)/network \
 		$(TARGET_DIR)/etc/init.d/network
+	$(INSTALL) -D -m 0755 $(@D)/usb-console \
+		$(TARGET_DIR)/etc/init.d/usb-console
 	$(INSTALL) -D -m 0755 $(@D)/busybox-test \
 		$(TARGET_DIR)/etc/init.d/busybox-test
 	$(INSTALL) -D -m 0755 $(@D)/wr-selftest \

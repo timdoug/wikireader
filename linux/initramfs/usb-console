@@ -1,0 +1,9 @@
+#!/bin/sh
+# A shell on the USB-C serial port of the OneChipBook-12, through the keyboard
+# controller. late becomes this script as a session leader without a terminal,
+# so the port opened here is the controlling terminal of each shell.
+exec < /dev/ttyOCB > /dev/ttyOCB 2>&1
+while :; do
+	/bin/sh -l
+	sleep 1
+done

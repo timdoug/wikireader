@@ -13,6 +13,14 @@
 # Then become the watchdog daemon: the kernel feeds the watchdog until it
 # opens /dev/watchdog, then it pings every 30 s with a 60 s timeout, and a
 # clean shutdown stops it with the magic close.
+#
+# On the OneChipBook-12 that work is done in the background, and this process
+# becomes the console on the USB-C serial port: init made it a session leader,
+# which a terminal needs for job control.
+if [ -c /dev/ttyOCB ] && [ "$1" != background ]; then
+	"$0" background &
+	exec /etc/init.d/usb-console
+fi
 exec >/dev/null 2>&1
 sleep 20
 seedrng

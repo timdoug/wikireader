@@ -1,0 +1,42 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/embedded-controller/onechipbook,onechipbook-12-ec.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: OneChipBook-12 embedded controller
+
+maintainers:
+  - Tim Douglas <me@timdoug.com>
+
+description:
+  The port in the FPGA to the microcontroller of the OneChipBook-12, which
+  scans the keyboard, measures the battery, switches the keyboard backlight
+  and the video output, and passes a USB serial port on. The message register
+  holds one message in each direction. The control register enables the
+  interrupt for a received message and for a free send slot.
+
+properties:
+  compatible:
+    const: onechipbook,onechipbook-12-ec
+
+  reg:
+    maxItems: 1
+
+  interrupts:
+    maxItems: 1
+
+required:
+  - compatible
+  - reg
+  - interrupts
+
+additionalProperties: false
+
+examples:
+  - |
+    embedded-controller@301e00 {
+        compatible = "onechipbook,onechipbook-12-ec";
+        reg = <0x301e00 0x8>;
+        interrupts = <16 3>;
+    };
