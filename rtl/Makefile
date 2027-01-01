@@ -27,7 +27,7 @@ SYSTEM_RTL := $(RTL) wikireader_lcdc.sv system_sim.sv
 PRIMER := boards/tang_primer_20k
 BOOT_IO_RTL := wikireader_boot_io.sv wikireader_console.sv wikireader_gpio.sv \
 	wikireader_spi.sv wikireader_flash.sv wikireader_timer16.sv wikireader_itc.sv wikireader_sd_dma.sv \
-	wikireader_reg_ram.sv wikireader_ps2_port.sv wikireader_ethernet.sv
+	wikireader_reg_ram.sv wikireader_ethernet.sv
 PRIMER_RTL := $(RTL) $(BOOT_IO_RTL) wikireader_lcdc.sv wikireader_fabric.sv $(PRIMER)/panel_480x272.sv
 PRIMER_TOUCH_RTL := wikireader_ctp.sv $(PRIMER)/i2c_byte.sv $(PRIMER)/gt911.sv $(PRIMER)/touch_input.sv
 PRIMER_STOCK_RTL = $(PRIMER_RTL) $(PRIMER_FLASH_RTL) $(PRIMER_TOUCH_RTL) $(PRIMER)/ddr3_cache.sv wikireader_video_rows.sv $(PRIMER)/dvi_output.sv $(PRIMER)/usb_host.sv $(PRIMER)/usb_pointer.sv $(PRIMER)/stock_soc.sv
@@ -373,13 +373,16 @@ SDRAM_SYSTEM_RTL := wikireader_fabric.sv wikireader_sdram.sv wikireader_sdram_sy
 	wikireader_row_scanner.sv
 
 # OneChipBook-12: the SDRAM system with the board's EPCS boot flash bridge,
-# PS/2 keyboard and VGA output, booted from FLASH through Grifo against CARD.
+# keyboard link and VGA output, booted from FLASH through Grifo against CARD.
+# The keyboard controller runs its firmware.
 OCB := boards/onechipbook12
 OCB_BUILD := build/onechipbook12
 OCB_RTL := c33_core_mc.sv $(filter-out wikireader_flash.sv,$(BOOT_IO_RTL)) wikireader_lcdc.sv \
 	$(SDRAM_SYSTEM_RTL) \
 	wikireader_video_rows.sv $(OCB)/epcs_flash.sv $(OCB)/vga_1024x768.sv $(OCB)/keyboard.sv $(OCB)/lane_ram.sv $(OCB)/system.sv
 OCB_TEST := $(OCB_BUILD)/test
+OCB_MCU := $(OCB)/keyboard-mcu
+OCB_MCU_BUILD := $(abspath $(OCB_BUILD)/keyboard-mcu)
 
 $(OCB_BUILD): | build
 	mkdir -p $@
@@ -388,21 +391,22 @@ $(OCB_BUILD)/epcs-boot.hex: FORCE | $(OCB_BUILD)
 	$(PYTHON) -c 'import sys; d = open(sys.argv[1], "rb").read(); assert len(d) == 65536; print("\n".join(f"{b:02x}" for b in d))' "$(FLASH)" > $@.tmp
 	@if ! cmp -s $@.tmp $@; then mv $@.tmp $@; else rm $@.tmp; fi
 
-$(OCB_TEST): $(OCB_RTL) $(OCB)/sim/cyclone_asmiblock.sv $(OCB)/system_test.cpp boards/board_test.h $(DECODE) $(EMU_OBJS) Makefile | $(OCB_BUILD)
+$(OCB_MCU_BUILD)/keyboard.bin $(OCB_MCU_BUILD)/stc8.o: $(wildcard $(OCB_MCU)/*.[ch]) | $(OCB_BUILD)
+	$(MAKE) -C $(OCB_MCU) B=$(OCB_MCU_BUILD) $@
+
+$(OCB_TEST): $(OCB_MCU_BUILD)/keyboard.bin $(OCB_MCU_BUILD)/stc8.o $(OCB_RTL) $(OCB)/sim/cyclone_asmiblock.sv $(OCB)/system_test.cpp boards/board_test.h $(DECODE) $(EMU_OBJS) Makefile | $(OCB_BUILD)
 	rm -f $@
 	$(VERILATOR) --cc --exe --build -j $(VERILATOR_JOBS) --Mdir $(OCB_BUILD)/verilated \
 		--top-module onechipbook12_system -Ibuild -O3 \
-		-CFLAGS "-I$(abspath $(EMU)/src)" -LDFLAGS "$(abspath $(EMU_OBJS)) $(SDL_LIBS) $(LDFLAGS)" \
+		-CFLAGS "-I$(abspath $(EMU)/src) -I$(abspath $(OCB)) -DKEYBOARD_BIN=$(OCB_MCU_BUILD)/keyboard.bin" -LDFLAGS "$(abspath $(EMU_OBJS)) $(OCB_MCU_BUILD)/stc8.o $(SDL_LIBS) $(LDFLAGS)" \
 		-o $(abspath $@) $(OCB_RTL) $(OCB)/sim/cyclone_asmiblock.sv $(abspath $(OCB)/system_test.cpp)
 
 onechipbook12-test: $(OCB_TEST) $(PRIMER_STOCK)/boot.hex $(PRIMER_STOCK)/ram.hex $(OCB_BUILD)/epcs-boot.hex
 	$(OCB_TEST) $(OCB_TEST_FLAGS) "$(CARD)" $(OCB_BUILD)/guest.pgm $(OCB_BUILD)/screen.pgm
 
-build/onechipbook12-keyboard-test.vvp: $(OCB)/keyboard_test.sv $(OCB)/keyboard.sv wikireader_ctp.sv wikireader_ps2_port.sv | build
-	$(IVERILOG) -g2012 -Wall -Wno-timescale -s onechipbook12_keyboard_test -o $@ $^
-
-onechipbook12-keyboard-test: build/onechipbook12-keyboard-test.vvp
-	$(VVP) $<
+# The firmware of the keyboard controller against keyboard.sv.
+onechipbook12-keyboard-test: | $(OCB_BUILD)
+	$(MAKE) -C $(OCB_MCU) B=$(OCB_MCU_BUILD) check
 
 # The Ethernet MAC against a model of an RMII PHY, with a ring of two
 # transmit and five receive buffers and one of four and eight.

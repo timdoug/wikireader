@@ -18,7 +18,7 @@ module wikireader_sdram_system #(
     parameter FAST_SCK = 0,
     parameter [3:0] BOARD_STRAPS = 4'hf,
     parameter integer NATIVE_WIDTH = 0,
-    parameter PS2_PORT = 0,
+    parameter KEYBOARD_PORT = 0,
     parameter DEVICE_FAMILY = "Cyclone",
     parameter RAM_BLOCK_TYPE = "M4K"
 ) (
@@ -33,8 +33,10 @@ module wikireader_sdram_system #(
     input  wire [2:0]  buttons,
     input  wire        uart_rx, touch_rx, sd_miso,
     output wire        uart_tx, sd_clk, sd_mosi, sd_cs_n,
-    input  wire        ps2_valid,
-    input  wire [7:0]  ps2_byte,
+    output wire        keyboard_access, keyboard_write, keyboard_word,
+    output wire [31:0] keyboard_wdata,
+    input  wire [31:0] keyboard_rdata,
+    input  wire        keyboard_interrupt,
 
     output wire        sd_cke, sd_cs_n_ram, sd_ras_n, sd_cas_n, sd_we_n,
     output wire [1:0]  sd_ba,
@@ -68,7 +70,7 @@ module wikireader_sdram_system #(
         .LANE_RAM(1), .SHARED_REG_RAM(SHARED_REG_RAM), .FAST_SCK(FAST_SCK),
         .BOOT_ROM_LOGIC(BOOT_ROM_LOGIC), .NATIVE_WIDTH(NATIVE_WIDTH),
         .TIMER_CHANNELS(TIMER_CHANNELS), .CLOCK_HZ(CLOCK_HZ),
-        .BOARD_STRAPS(BOARD_STRAPS), .PS2_PORT(PS2_PORT)
+        .BOARD_STRAPS(BOARD_STRAPS), .KEYBOARD_PORT(KEYBOARD_PORT)
     ) fabric (
         .clk(clk), .reset_n(reset_n), .reset(reset), .led_n(led_n), .power_off(),
         .native_base(native_base), .native_req(native_req), .native_line(native_line),
@@ -77,7 +79,9 @@ module wikireader_sdram_system #(
         .scan_fetch_x(scan_fetch_x), .scan_x(scan_x), .scan_y(scan_y), .scan_black(scan_black),
         .buttons(buttons), .uart_rx(uart_rx), .touch_rx(touch_rx), .uart_tx(uart_tx),
         .sd_miso(sd_miso), .sd_clk(sd_clk), .sd_mosi(sd_mosi), .sd_cs_n(sd_cs_n),
-        .ps2_valid(ps2_valid), .ps2_byte(ps2_byte),
+        .keyboard_access(keyboard_access), .keyboard_write(keyboard_write),
+        .keyboard_word(keyboard_word), .keyboard_wdata(keyboard_wdata),
+        .keyboard_rdata(keyboard_rdata), .keyboard_interrupt(keyboard_interrupt),
         .eth_clk(1'b0), .eth_crs_dv(1'b0), .eth_rx_er(1'b0), .eth_mdio_in(1'b1), .eth_rxd(2'b00),
         .eth_tx_en(), .eth_mdc(), .eth_mdio_out(), .eth_mdio_drive(), .eth_txd(),
         .ext_i_req(i_req), .ext_i_addr(i_addr), .ext_i_ready(i_ready), .ext_i_rdata(i_rdata),

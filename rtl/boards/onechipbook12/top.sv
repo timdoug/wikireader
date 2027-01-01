@@ -22,7 +22,9 @@ module onechipbook12_top (
     output wire        sd_clk, sd_cmd, sd_dat3,
     input  wire        sd_dat0,
 
-    input  wire        ps2_clk, ps2_data,
+    // The keyboard controller (keyboard.sv): it drives the clock.
+    input  wire        link_clk,
+    inout  wire        link_data,
 
     // Console on DB9 #1: pin 2 receives, pin 3 transmits.
     input  wire        uart_rx,
@@ -62,6 +64,9 @@ module onechipbook12_top (
     assign sdram_dq = dq_oe ? dq_out : 16'bz;
     assign {sdram_udqm, sdram_ldqm} = dqm;
 
+    wire link_data_out, link_data_drive;
+    assign link_data = link_data_drive ? link_data_out : 1'bz;
+
     wire [1:0] led_n;
     wire sd_cs_n, sdram_select_n;
     assign sdram_cs_n = sdram_select_n | !clk;
@@ -73,7 +78,8 @@ module onechipbook12_top (
         .clk(clk), .pclk(pclk), .reset_n(reset_n && locked),
         .buttons(3'b000), .uart_rx(uart_rx), .touch_rx(1'b1), .sd_miso(sd_dat0),
         .uart_tx(uart_tx), .sd_clk(sd_clk), .sd_mosi(sd_cmd), .sd_cs_n(sd_cs_n), .led_n(led_n),
-        .ps2_clk(ps2_clk), .ps2_data(ps2_data),
+        .link_clk(link_clk), .link_data_in(link_data),
+        .link_data_out(link_data_out), .link_data_drive(link_data_drive),
         .vga_hs(vga_hs), .vga_vs(vga_vs), .vga_r(vga_r), .vga_g(vga_g), .vga_b(vga_b),
         .sd_cke(sdram_cke), .sd_cs_n_ram(sdram_select_n), .sd_ras_n(sdram_ras_n),
         .sd_cas_n(sdram_cas_n), .sd_we_n(sdram_we_n), .sd_ba(sdram_ba), .sd_a(sdram_a),

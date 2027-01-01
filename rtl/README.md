@@ -370,7 +370,7 @@ serves all 128 MiB of DDR3.
 
 The Primer and OneChipBook triple the 240×208 image to 720×624 and
 center it on a 1024×768 display. Linux can use all 1024×768 pixels on
-either board. The OneChipBook's [PS/2 keyboard](boards/onechipbook12/README.md#keyboard)
+either board. The OneChipBook [keyboard](boards/onechipbook12/README.md#keyboard)
 also controls a pointer for the original touchscreen interface.
 
 The board simulations start from the reset ROM and the SPI flash contents,

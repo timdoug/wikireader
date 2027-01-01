@@ -10,12 +10,14 @@
 // last complete frame's 240x208 guest image and screen.pgm the full
 // 1024x768 frame. In native mode both files contain the full frame.
 //
-// --keys presses keys on the PS/2 keyboard once the console has shown the
-// marker of the --keys-after before it, or at the entry of Grifo without one.
+// The keyboard controller runs its firmware (keyboard-mcu/keyboard.c) in the
+// model of keyboard-mcu/stc8.c, on the two wires of the link.
+//
+// --keys presses keys of its matrix once the console has shown the marker of the --keys-after before it, or at the entry of Grifo without one.
 // Both options repeat, a pair for each step. KEYS holds characters and key
 // names in braces: {up} {down} {left} {right} {enter} {esc} {tab} {bksp}
 // {pgup} {pgdn} {home} {end} {f1} to {f4}. An upper-case letter is typed
-// with Shift held. A key starts each --key-spacing-ms (20) and is held for
+// with Shift held. A key starts each --key-spacing-ms (60) and is held for
 // half of that.
 #include <cstdint>
 #include <cstdio>
@@ -31,6 +33,11 @@
 extern "C" {
 #include "mem.h"
 }
+#include "keyboard-mcu/stc8.h"
+
+// The firmware image, a path without quotes from the Makefile.
+#define TEXT_OF(x) #x
+#define TEXT(x) TEXT_OF(x)
 
 namespace {
 constexpr unsigned clock_hz = 42'954'545;
@@ -158,42 +165,38 @@ struct Monitor {
     }
 };
 
-// A PS/2 keyboard: scan code set 2 bytes as frames of a start bit, eight
-// data bits, odd parity and a stop bit on an 80 us clock, a byte each
-// millisecond. The data line changes while the clock is high.
+// The keyboard controller. Its time follows the CPU clock.
 struct Keyboard {
-    static constexpr uint64_t bit_clocks = clock_hz / 12500;
-    std::deque<std::pair<uint64_t, uint8_t>> bytes;
-    uint64_t start = 0;
-    uint16_t frame = 0;
-    bool sending = false;
+    struct Event { uint64_t at; uint8_t key; bool down; };
+    static constexpr uint8_t shift = 0x05;
+    std::deque<Event> events;
 
-    // The scan code of a key name or character: bit 8 marks an 0xe0
-    // prefix and bit 9 a key typed with Shift held.
-    static unsigned scan_code(const std::string &key)
+    // The matrix position (line * 8 + row) of a key name or character: bit 8
+    // marks a key typed with Shift held.
+    static int position(const std::string &key)
     {
-        static const struct { const char *name; unsigned code; } named[] = {
-            {"up", 0x175}, {"down", 0x172}, {"left", 0x16b}, {"right", 0x174},
-            {"enter", 0x5a}, {"esc", 0x76}, {"tab", 0x0d}, {"bksp", 0x66},
-            {"pgup", 0x17d}, {"pgdn", 0x17a}, {"home", 0x16c}, {"end", 0x169},
-            {"f1", 0x05}, {"f2", 0x06}, {"f3", 0x04}, {"f4", 0x0c},
+        static const struct { const char *name; int key; } named[] = {
+            {"up", 0x7b}, {"down", 0x7e}, {"left", 0x7c}, {"right", 0x7f},
+            {"enter", 0x6c}, {"esc", 0x16}, {"tab", 0x15}, {"bksp", 0x6d},
+            {"f1", 0x01}, {"f2", 0x31}, {"f3", 0x3d}, {"f4", 0x3e}, {"f5", 0x08},
+            {"end", 0x37}, {"del", 0x41}, {"ins", 0x1d},
         };
         static const char plain[] = "abcdefghijklmnopqrstuvwxyz1234567890 -=[];',./\n";
-        static const uint8_t codes[] = {
-            0x1c, 0x32, 0x21, 0x23, 0x24, 0x2b, 0x34, 0x33, 0x43, 0x3b, 0x42, 0x4b, 0x3a,
-            0x31, 0x44, 0x4d, 0x15, 0x2d, 0x1b, 0x2c, 0x3c, 0x2a, 0x1d, 0x22, 0x35, 0x1a,
-            0x16, 0x1e, 0x26, 0x25, 0x2e, 0x36, 0x3d, 0x3e, 0x46, 0x45,
-            0x29, 0x4e, 0x55, 0x54, 0x5b, 0x4c, 0x52, 0x41, 0x49, 0x4a, 0x5a};
+        static const uint8_t keys[] = {
+            0x13, 0x5f, 0x3c, 0x3b, 0x3a, 0x5b, 0x5e, 0x56, 0x62, 0x53, 0x63, 0x4b, 0x54,
+            0x57, 0x4a, 0x72, 0x12, 0x5a, 0x2b, 0x5d, 0x52, 0x5c, 0x2a, 0x2c, 0x55, 0x14,
+            0x10, 0x28, 0x38, 0x58, 0x59, 0x51, 0x50, 0x60, 0x48, 0x70,
+            0x46, 0x71, 0x61, 0x75, 0x65, 0x73, 0x76, 0x64, 0x4c, 0x77, 0x6c};
         if (key.size() != 1) {
             for (const auto &n : named)
                 if (key == n.name)
-                    return n.code;
-            return 0;
+                    return n.key;
+            return -1;
         }
         char c = key[0];
-        unsigned shift = c >= 'A' && c <= 'Z' ? 0x200 : 0;
-        const char *p = std::strchr(plain, shift ? c - 'A' + 'a' : c);
-        return p && c ? codes[p - plain] | shift : 0;
+        int upper = c >= 'A' && c <= 'Z' ? 0x100 : 0;
+        const char *p = std::strchr(plain, upper ? c - 'A' + 'a' : c);
+        return p && c ? keys[p - plain] | upper : -1;
     }
 
     bool type(uint64_t at, const std::string &keys, uint64_t spacing)
@@ -207,19 +210,14 @@ struct Keyboard {
                 key = keys.substr(i + 1, close - i - 1);
                 i = close;
             }
-            unsigned code = scan_code(key);
-            if (!code)
+            int k = position(key);
+            if (k < 0)
                 return false;
-            uint64_t ms = clock_hz / 1000, t = at;
-            auto send = [&](uint8_t byte) { bytes.push_back({t, byte}); t += ms; };
-            if (code & 0x200) send(0x12);
-            if (code & 0x100) send(0xe0);
-            send(uint8_t(code));
-            t = at + spacing / 2;
-            if (code & 0x100) send(0xe0);
-            send(0xf0);
-            send(uint8_t(code));
-            if (code & 0x200) { send(0xf0); send(0x12); }
+            uint64_t margin = k & 0x100 ? clock_hz / 100 : 0;
+            if (margin) events.push_back({at, shift, true});
+            events.push_back({at + margin, uint8_t(k), true});
+            events.push_back({at + margin + spacing / 2, uint8_t(k), false});
+            if (margin) events.push_back({at + 2 * margin + spacing / 2, shift, false});
             at += spacing;
         }
         return true;
@@ -227,25 +225,15 @@ struct Keyboard {
 
     void step(System &sys, uint64_t ticks)
     {
-        if (!sending) {
-            if (bytes.empty() || bytes.front().first > ticks)
-                return;
-            uint8_t byte = bytes.front().second;
-            bytes.pop_front();
-            frame = uint16_t(0x400 | (__builtin_parity(byte) ? 0 : 0x200) | (byte << 1));
-            start = ticks;
-            sending = true;
+        while (!events.empty() && events.front().at <= ticks) {
+            stc8_keys[events.front().key] = events.front().down;
+            events.pop_front();
         }
-        uint64_t elapsed = ticks - start;
-        unsigned bit = unsigned(elapsed / bit_clocks);
-        if (bit >= 11) {
-            sys.ps2_clk = 1;
-            sys.ps2_data = 1;
-            sending = false;
-            return;
-        }
-        sys.ps2_data = (frame >> bit) & 1;
-        sys.ps2_clk = elapsed % bit_clocks < bit_clocks / 2;
+        stc8_link_in = sys.link_data_drive ? sys.link_data_out : 1;
+        while (stc8_cycles() * uint64_t(clock_hz) < ticks * uint64_t(STC8_HZ))
+            stc8_step();
+        sys.link_clk = stc8_link_clock();
+        sys.link_data_in = stc8_link_out() && stc8_link_in;
     }
 };
 
@@ -263,7 +251,7 @@ int main(int argc, char **argv)
     const char *until = nullptr;
     std::vector<KeyStep> key_steps;
     std::string keys_after;
-    unsigned key_spacing_ms = 20;
+    unsigned key_spacing_ms = 60;
     while (argc > 2 && argv[1][0] == '-' && argv[1][1] == '-') {
         std::string option = argv[1];
         if (option == "--run")
@@ -289,6 +277,12 @@ int main(int argc, char **argv)
         return 2;
     }
 
+    stc8_quiet = 1;
+    if (!stc8_load(TEXT(KEYBOARD_BIN))) {
+        std::fputs("Can't read " TEXT(KEYBOARD_BIN) "\n", stderr);
+        return 2;
+    }
+
     mem memory{};
     SpiCard<System> card;
     if (!mem_init(&memory) || !sd_attach(&memory, &card.device, argv[1], nullptr, nullptr, true))
@@ -311,8 +305,8 @@ int main(int argc, char **argv)
     sys.uart_rx = 1;
     sys.touch_rx = 1;
     sys.sd_miso = 1;
-    sys.ps2_clk = 1;
-    sys.ps2_data = 1;
+    sys.link_clk = 1;
+    sys.link_data_in = 1;
     sys.sd_dq_in = 0;
 
     // CPU and pixel clocks in the board's 2:3 ratio: half periods of 6 and

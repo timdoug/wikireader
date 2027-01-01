@@ -3,8 +3,8 @@
 The OneChipBook-12 is a laptop-shaped FPGA board built around an Altera
 **EP1C12Q240C8N** (Cyclone, 12,060 logic elements, 52 M4K blocks of
 4,608 bits, two PLLs, no multipliers). It has 32 MB of 16-bit SDR SDRAM, a
-1024×768 LCD fed by VGA through an RTD2270 scaler, a PS/2 keyboard, a
-microSD slot and an EPCS4 configuration flash. The board's SDRAM matches
+1024×768 LCD fed by VGA through an RTD2270 scaler, a keyboard with a
+microcontroller, a microSD slot and an EPCS4 configuration flash. The board's SDRAM matches
 the S1C33E07's memory interface. The controller adds transparent fetch
 and data caches.
 
@@ -23,18 +23,16 @@ EPCS.
 | `system.sv` | The SDRAM system, VGA output and keyboard, up to the pins |
 | `epcs_flash.sv` | The guest's boot flash in the EPCS4 |
 | `vga_1024x768.sv` | 1024×768 VGA with the guest image at three times its size |
-| `keyboard.sv` | PS/2 keyboard: the buttons, a pointer that touches the panel, and scan codes for the guest |
-| `rtl/wikireader_ps2_port.sv` | The keyboard port the guest reads the scan codes from |
+| `keyboard.sv` | The link to the keyboard controller: the buttons, a pointer that touches the panel, and messages for the guest |
 | `lane_ram.sv` | One byte lane of the internal RAM, an explicit `altsyncram` |
 | `rtl/c33_core_mc.sv` | The multi-cycle CPU core this board builds |
 | `rtl/wikireader_sdram.sv` | SDRAM controller behind the fabric's fetch, data and display ports |
 | `rtl/wikireader_ctp.sv`, `rtl/wikireader_row_scanner.sv` | The keyboard's touch reports and the VGA output's row scanner, shared with the MiSTer target |
 | `board.tcl`, `board.sdc`, `board.sh` | Quartus project, timing constraints and build script |
 | `system_test.cpp`, `../board_test.h`, `sim/cyclone_asmiblock.sv` | Verilator boot test, its shared SDRAM, card and console models, and the EPCS model |
-| `keyboard_test.sv` | Keyboard testbench |
 | `tools/ocb-epcs.c` | EPCS reader and writer for a USB-Blaster on the AS header |
 | `tools/ch552-blaster/` | Firmware for a CH552G USB-Blaster clone with Active Serial support |
-| `keyboard-mcu/` | Firmware for the keyboard controller, with an emulator and tests |
+| `keyboard-mcu/` | Firmware for the keyboard controller, with tests against `keyboard.sv` |
 
 ### SDRAM
 
@@ -158,7 +156,7 @@ then walks the row through the fabric's scan inputs at two clocks a dot and
 stores each dot in a two-row buffer, a dual-clock block RAM.
 
 Linux can also scan out all 1024×768 pixels from a 96 KiB monochrome
-framebuffer. The PS/2 console then shows 85×48 characters. Run `startx`
+framebuffer. The console then shows 85×48 characters. Run `startx`
 for the full desktop or `WR_X11_CLASSIC=1 startx` for the scaled desktop.
 Grifo and the original firmware keep the scaled display.
 
@@ -178,19 +176,21 @@ active pixel of both full-screen outputs with delayed memory responses.
 
 ### Keyboard
 
-The FPGA uses the PS/2 keyboard to emulate the WikiReader's three buttons
-and touchscreen. This build doesn't take input from a physical touchpad.
-F1 through F4 always go to the FPGA. F4 toggles whether the FPGA also
-takes the arrow keys, Enter and Esc.
+The keyboard controller (`keyboard-mcu/`) and `keyboard.sv` exchange messages
+over two wires. This build needs version 2 of the firmware in the
+controller. An external PS/2 keyboard can't be used: the socket is on the same
+two wires. This build doesn't take input from a physical touchpad.
 
 | Key | WikiReader input |
 | --- | --- |
 | F1, F2, F3 | Search, history and random buttons |
 | F4 | Show or hide a pointer over the guest image |
-| Arrow keys, while the pointer shows | Move the pointer, four dots at a press and eight at each typematic repeat |
+| Arrow keys, while the pointer shows | Move the pointer, four dots at a press and eight at each repeat |
 | Enter, while the pointer shows | A touch at the pointer while Enter is held; arrow keys drag it |
 | Esc, while the pointer shows | Hide the pointer |
-| Every other key, and the arrow keys, Enter and Esc while the pointer is hidden | The scan code set 2 bytes from the keyboard, on the keyboard port |
+| Every other key, and the arrow keys, Enter and Esc while the pointer is hidden | A key message with a USB HID usage |
+
+`keyboard-mcu/README.md` has the keys with Fn.
 
 Touches reach the guest as the 9600-baud reports of the touch controller.
 An arrow key, Enter or Esc stays with the side that took the press until
@@ -201,22 +201,17 @@ On the 1024×768 X desktop the pointer is invisible and the arrow keys
 alone do not move the X cursor. Hold Enter with the arrow keys to drag
 it, or tap Enter to click at the current position.
 
-The keyboard port is at `0x301E00`, in the register layout of the Altera
-University Program PS/2 core:
+The message port is at `0x301E00`:
 
 | Register | Contents |
 | --- | --- |
-| `0x301E00`, read | Bits 31:16 the bytes waiting, bit 15 set while a byte waits, bits 7:0 the oldest byte; the read removes it |
-| `0x301E00`, write | A command byte for the keyboard |
-| `0x301E04` | Bit 0 enables the interrupt; bit 8 reads the request |
+| `0x301E00`, read | Bit 31 set with a message, bits 21:16 the type, bits 15:8 data byte 1, bits 7:0 data byte 0; the read removes the message |
+| `0x301E00`, write | A message for the controller in the same layout; ignored while the last one waits |
+| `0x301E04` | Bit 0 enables the interrupt for a received message, bit 1 for a free send slot; bits 8 and 9 read the two conditions |
 
-The queue holds four bytes. The interrupt is port input 0, vector 16: the
-flag is set when a byte enters the empty queue or the enable is set with a
-byte waiting, and a handler clears the flag and then reads until the queue
-is empty. Commands are answered by the port and are not sent to the
-keyboard: an ACK (`0xFA`) for each byte, then the ID of a scan code set 2
-keyboard (`0xAB 0x83`) after a read ID (`0xF2`) and a passed self-test
-(`0xAA`) after a reset (`0xFF`).
+The interrupt is port input 0, vector 16. The flag is set when the first
+enabled condition becomes true, and a handler clears the flag and then works
+until neither is true. `keyboard-mcu/README.md` lists the messages.
 
 The port A straps read 6 on this board, which firmware decodes as board
 revision 14 (`BOARD_REVISION_ONECHIPBOOK12` in
@@ -229,8 +224,9 @@ keyboard path on revision 14 only.
 | Grifo | `EVENT_KEY_DOWN` and `EVENT_KEY_UP` with a USB HID usage and the modifiers, `EVENT_KEY` with the typed character, and `keyboard_present()` |
 | Launcher (`init.app`) | The arrow keys move the selection and Enter starts the application |
 | `zim.app`, `wiki.app` | Search with nine results in place of the on-screen keyboard; Up and Down move a cursor over the results and the links of an article, Enter opens, PgUp, PgDn and Space page, Esc goes back, F5 shows the wiki selection |
-| Linux console | `altera_ps2` and `atkbd` feed the 85×48 terminal, or 40×26 with older display support. `wr-keyboard` stays hidden |
-| X | Xorg uses the AT keyboard and opens a 128×52 xterm at full resolution or 32×22 in classic mode |
+| Linux console | `onechipbook12-ec` feeds the 85×48 terminal, or 40×26 with older display support. `wr-keyboard` stays hidden |
+| Linux | The battery in `/sys/class/power_supply/battery`, the keyboard backlight in `/sys/class/leds`, the USB-C serial port `ttyOCB`, and `video_output` and `display_text` in `/sys/bus/platform/drivers/onechipbook12-ec/301e00.embedded-controller` |
+| X | Xorg uses the keyboard and opens a 128×52 xterm at full resolution or 32×22 in classic mode |
 | NuttX | `/dev/kbd0` through the keyboard upper half; the terminal uses the whole panel, 23 rows |
 
 The other Grifo applications read the buttons and the touches of the
@@ -257,7 +253,8 @@ turnaround), and the monitor checks every frame's 3×3
 dots and black border. The test passes at Grifo's entry; with
 `OCB_TEST_FLAGS="--until TEXT"` it runs on until the console shows TEXT,
 and `--run CLOCKS` runs that many clocks past the entry.
-`--keys KEYS` presses keys on the PS/2 keyboard model once the console has
+The firmware of the keyboard controller runs in a model of the chip, so sdcc is
+needed. `--keys KEYS` presses keys of the matrix once the console has
 shown the text of the `--keys-after TEXT` before it, or at the entry of Grifo
 without one; the pair repeats. KEYS holds characters and names in braces
 such as `{right}`, `{enter}` and `{f4}`, and an uppercase letter is typed
@@ -284,7 +281,7 @@ Both trials used the previous four-timer configuration.
 
 Both board timings include the 60/42.95 correction. The six-timer
 simulation reached the prompt 257,222,738 clocks (5.99 s) after Grifo's
-entry, including loading Linux from SD. Typing `stty size` on the PS/2
+entry, including loading Linux from SD. Typing `stty size` on the
 model returned `26 40` with the classic console. These comparisons cover these two workloads in
 simulation. Multiply-heavy loops in particular can take longer.
 
@@ -323,6 +320,13 @@ takes about 14 seconds.
 Every exit, including errors and Ctrl-C, releases nCONFIG.
 `tools/ch552-blaster/` has working firmware for the cheap CH552G clones.
 
+## Battery
+
+The FPGA has no connection to the battery: the EP1C12 has no A/D converter. The
+keyboard controller measures the voltage through a 10k/30k divider (`VBATADC`)
+and reads the charge LED of the IP2312 charger (`CHGLED`). Linux gets both in
+messages. The power switch is mechanical, so software can't cut the power.
+
 ## Board
 
 The pin numbers come from the OneChipBook-12 Technical Reference (Rev 1.01)
@@ -343,7 +347,7 @@ and its schematic page (OneChipBook Rev0.3).
 | VGA red 5–0 | 104, 101, 100, 99, 98, 95 |
 | VGA green 5–0 | 94, 93, 88, 87, 86, 85 |
 | VGA blue 5–0 | 84, 83, 82, 79, 78, 77 |
-| PS/2 clock, data | 68, 67 |
+| Keyboard controller clock, data; also the PS/2 socket | 68, 67 |
 | Reset (active low) | 153 |
 | LEDs 1–9 | 43–50, 240 |
 | DIP switches 1–8 | 53–60 |
@@ -351,7 +355,7 @@ and its schematic page (OneChipBook Rev0.3).
 | DB9 #2 pins 1–7 | 8, 11–16 |
 | USB host D+, D− | 239, 238 |
 
-The keyboard MCU drives the PS/2 lines and pulls reset low on FN+R. The
+The keyboard MCU drives the clock of the link and pulls reset low on FN+R. The
 board's CH340C connects to that MCU, not to the FPGA. The DB9 pins are
 3.3 V LVTTL through 100 Ω, and a serial console on them requires a
 3.3 V adapter. A 6-bit resistor DAC per colour drives the VGA output, and the
@@ -424,7 +428,7 @@ choose the shortest check that answers the question.
 | --- | --- | --- |
 | `./board.sh map` | Synthesis totals before packing, about 9 minutes under emulation | `board/` |
 | `./board.sh quick` | Fast Fit and TimeQuest at the board clocks, skipping assembly | `board-quick/` |
-| `./board.sh` | High-effort placement, routing, timing and EPCS image | `board/onechipbook12.rpd` |
+| `./board.sh` | High-effort placement, routing, timing and EPCS image, about 37 minutes under emulation | `board/onechipbook12.rpd` |
 
 The script replaces its output directory at the start of a build.
 The quick path keeps the last programming image intact. Fast Fit gives
@@ -432,16 +436,16 @@ an early timing estimate. Check the full build's slack before programming
 with `tools/ocb-epcs`. A seed sweep is useful if timing is marginal.
 
 The EP1C12Q240C8 build supports both scaled and full-screen scanout.
-Fast Fit used the same 11,333 LEs but missed CPU setup by 7.817 ns.
-The standard fit below reused synthesis and met the board clocks.
+Fast Fit of the 11,333 LE build missed CPU setup by 7.817 ns. The
+standard fit below meets the board clocks.
 
 | Quartus II 11.0, standard fit, placement effort ×4, maximum router timing optimization | Result |
 | --- | --- |
-| Logic elements | 11,333 of 12,060 (94%), 727 free |
+| Logic elements | 11,134 of 12,060 (92%), 926 free |
 | M4K blocks | 52 of 52 |
 | Pins | 86 of 173 |
-| CPU clock | 42.95 MHz, setup slack 1.087 ns, Fmax 45.06 MHz |
-| Pixel clock | 64.43 MHz, setup slack 2.229 ns |
+| CPU clock | 42.95 MHz, setup slack 0.879 ns, Fmax 44.64 MHz |
+| Pixel clock | 64.43 MHz, setup slack 2.951 ns |
 | SDRAM outputs | setup 4.566 ns, hold 2.007 ns slow model, 0.750 ns fast |
 | SDRAM reads | setup 2.647 ns slow model, hold 1.481 ns fast |
 | Worst hold slack | 0.338 ns fast model |
@@ -462,16 +466,18 @@ through the bypass and barrel shifter to the zero flag.
 | Add Minimize Area register packing | 11,217 | 843 | 0.528 ns |
 | Add 1024×768 scanout alongside the scaled display | 11,333 | 727 | 1.087 ns |
 | Keep the selected SPI rate for the boot flash | 11,340 | 720 | 1.363 ns |
+| Replace the PS/2 ports with the keyboard link | 11,134 | 926 | 0.879 ns |
 
 If an edit needs more setup margin, remove the packing assignment to
 use Auto. With all six timers, Auto gave 1.741, 1.176 and 1.493 ns of
 CPU setup slack for seeds 1, 2 and 3 before full-screen scanout.
-The current packed build uses 1,200 of
+The current packed build uses 1,204 of
 1,206 logic array blocks, so routing and local space still matter.
 
 Quartus warns that the PLL rounds the requested 10 ns SDRAM phase
 shift to 9.943 ns. TimeQuest derives the clock from the fitted PLL.
-The fast-model figures come from `create_timing_netlist -model fast`.
+The fast-model and SDRAM read figures come from
+`create_timing_netlist -model fast` and `report_timing` on the 11,333 LE build.
 The SDRAM limits in `board.sdc` assume a PC133-class part and 1 ns of
 trace delay. The board's exact SDRAM part is unconfirmed.
 
@@ -480,21 +486,21 @@ The indented peripheral rows are included in the peripheral total.
 
 | Entity | Logic elements |
 | --- | --- |
-| Whole design | 13,040 |
-| CPU core (`c33_core_mc.sv`) | 3,797 |
-| Peripherals (`wikireader_boot_io`) | 4,713 |
-| – 16-bit timers (six channels) | 1,693 |
-| – SD DMA | 963 |
-| – SPI | 407 |
-| – consoles | 391 |
-| – interrupt controller | 418 |
-| – GPIO | 201 |
-| – keyboard port | 102 |
-| Fabric glue, boot ROM and shared register RAM | 1,708 |
+| Whole design | 12,807 |
+| CPU core (`c33_core_mc.sv`) | 3,793 |
+| Peripherals (`wikireader_boot_io`) | 4,614 |
+| – 16-bit timers (six channels) | 1,691 |
+| – SD DMA | 966 |
+| – SPI | 414 |
+| – consoles | 392 |
+| – interrupt controller | 414 |
+| – GPIO | 202 |
+| Fabric glue, boot ROM and shared register RAM | 1,738 |
 | Internal RAM read multiplexers | 130 |
 | SDRAM controller | 1,406 |
 | LCD controller | 517 |
-| Keyboard and VGA | 768 |
+| Keyboard link and touch sender | 271 |
+| VGA | 337 |
 
 The M4K blocks hold the internal RAM (44), the register file (2), the
 shared register RAM, the SDRAM controller's fetch cache, data cache tags,

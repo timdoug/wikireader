@@ -17,10 +17,10 @@ module wikireader_boot_io #(
     // The board revision straps on PA3-PA0. The firmware reads revision
     // 8 ^ straps: 7 is the 32 MiB WikiReader and 14 the OneChipBook-12.
     parameter [3:0] BOARD_STRAPS = 4'hf,
-    // A PS/2 keyboard port at 0x301e00 with the request on port input 0
-    // (wikireader_ps2_port.sv). The firmware reads the port on the board
-    // revisions that come with one.
-    parameter PS2_PORT = 0,
+    // The two words of a keyboard port at 0x301e00 with the request on port
+    // input 0. The registers are in the board (boards/onechipbook12/keyboard.sv).
+    // The firmware uses them on the board revisions that come with the port.
+    parameter KEYBOARD_PORT = 0,
     // An Ethernet MAC at 0x302000 with the packet buffers at 0x304000 and
     // the request on port input 1 (wikireader_ethernet.sv).
     parameter ETHERNET = 0
@@ -36,9 +36,11 @@ module wikireader_boot_io #(
     input wire [31:0] storage_word,
     input wire [2:0] buttons,
     input wire sd_miso, console_rx, touch_rx,
-    // A scan code byte from the keyboard of the board, used with PS2_PORT.
-    input wire ps2_valid,
-    input wire [7:0] ps2_byte,
+    // An access to the keyboard port, used with KEYBOARD_PORT. write, addr[2]
+    // and wdata apply to it. The request lasts one clock.
+    output wire keyboard_access,
+    input wire [31:0] keyboard_rdata,
+    input wire keyboard_interrupt,
     // The address of the request that the fabric accepts on this clock, one
     // clock ahead of addr: the read address of the packet buffers.
     input wire [15:0] early_addr,
@@ -66,20 +68,8 @@ module wikireader_boot_io #(
     wire touch_selected = addr[15:4] == 12'h0b1;
     wire timer_selected = addr[15:7] == 9'h00f;
     wire itc_selected = addr >= 16'h0260 && addr < 16'h02a0;
-    wire ps2_selected = PS2_PORT && addr[15:3] == 13'h03c0;
-    wire [31:0] ps2_word;
-    wire ps2_interrupt;
-    generate if (PS2_PORT) begin : ps2
-        wikireader_ps2_port port (
-            .clk(clk), .reset(reset), .access(access && ps2_selected), .write(write),
-            .word(addr[2]), .wdata(wdata[7:0]), .rdata(ps2_word),
-            .rx_valid(ps2_valid), .rx_byte(ps2_byte), .request(), .interrupt(ps2_interrupt)
-        );
-    end else begin : no_ps2
-        assign ps2_word = 0;
-        assign ps2_interrupt = 0;
-    end endgenerate
-
+    wire keyboard_selected = KEYBOARD_PORT && addr[15:3] == 13'h03c0;
+    assign keyboard_access = access && keyboard_selected;
     wire eth_selected = ETHERNET && addr[15:11] == 5'b00100;
     wire eth_buffer_selected = ETHERNET && addr >= 16'h4000 && addr < 16'h6a00;
     wire [31:0] eth_word, eth_buffer_word;
@@ -190,7 +180,7 @@ module wikireader_boot_io #(
         .offset(addr[5:0] ^ 6'h20), .size(size), .wdata(wdata), .rdata(itc_data),
         .storage_lanes(itc_lanes), .storage_wdata(itc_storage_data), .storage_word(storage_word),
         .timer_a(timer_a), .timer_b(timer_b), .serial_flags({touch_events, console_events}),
-        .key_event(key_event), .input_events({3'b0, eth_interrupt, ps2_interrupt}),
+        .key_event(key_event), .input_events({3'b0, eth_interrupt, KEYBOARD_PORT && keyboard_interrupt}),
         .irq_valid(irq_valid), .wake(wake), .irq_vector(irq_vector), .irq_level(irq_level)
     );
 
@@ -230,7 +220,7 @@ module wikireader_boot_io #(
         else if (timer_selected) rdata = {16'b0, timer_data};
         else if (dma_selected) rdata = dma_io_data;
         else if (itc_selected) rdata = itc_data;
-        else if (ps2_selected) rdata = ps2_word;
+        else if (keyboard_selected) rdata = keyboard_rdata;
         else if (eth_selected) rdata = eth_word;
         else if (eth_buffer_selected) rdata = eth_buffer_word;
         else begin

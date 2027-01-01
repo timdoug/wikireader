@@ -33,11 +33,10 @@ module wikireader_fabric #(
     // Build the boot ROM from logic, for a device with every block RAM in
     // use (Quartus attributes).
     parameter BOOT_ROM_LOGIC = 0,
-    // The board revision straps and the PS/2 keyboard port
-    // (wikireader_boot_io).
+    // The board revision straps and the keyboard port (wikireader_boot_io).
     parameter [3:0] BOARD_STRAPS = 4'hf,
     parameter integer NATIVE_WIDTH = 0,
-    parameter PS2_PORT = 0,
+    parameter KEYBOARD_PORT = 0,
     // The Ethernet MAC (wikireader_boot_io), and with it the board-features
     // word at 0x301af8.
     parameter ETHERNET = 0
@@ -54,9 +53,11 @@ module wikireader_fabric #(
     input  wire [2:0] buttons,
     input  wire       uart_rx, touch_rx, sd_miso,
     output wire       uart_tx, sd_clk, sd_mosi, sd_cs_n,
-    // A scan code byte from the keyboard of the board, used with PS2_PORT.
-    input  wire       ps2_valid,
-    input  wire [7:0] ps2_byte,
+    // The keyboard port in the board, used with KEYBOARD_PORT.
+    output wire        keyboard_access, keyboard_write, keyboard_word,
+    output wire [31:0] keyboard_wdata,
+    input  wire [31:0] keyboard_rdata,
+    input  wire        keyboard_interrupt,
     // The RMII PHY and the MDIO bus, used with ETHERNET.
     input  wire       eth_clk, eth_crs_dv, eth_rx_er, eth_mdio_in,
     input  wire [1:0] eth_rxd,
@@ -454,17 +455,21 @@ module wikireader_fabric #(
             rom_q <= boot_rom[rom_index];
         assign rom_word = rom_q;
     end endgenerate
+    assign keyboard_write = io_write;
+    assign keyboard_word = io_addr[2];
+    assign keyboard_wdata = io_wdata;
     wikireader_boot_io #(.RAM_BITS(RAM_BITS), .FAST_SCK(FAST_SCK),
                          .CLOCK_HZ(CLOCK_HZ), .TIMER_HZ(TIMER_HZ),
                          .SHARED_STORAGE(SHARED_REG_RAM), .TIMER_CHANNELS(TIMER_CHANNELS),
-                         .BOARD_STRAPS(BOARD_STRAPS), .PS2_PORT(PS2_PORT),
+                         .BOARD_STRAPS(BOARD_STRAPS), .KEYBOARD_PORT(KEYBOARD_PORT),
                          .ETHERNET(ETHERNET)) boot_io (
         .clk(clk), .reset(reset), .access(io_strobe && io_addr[31:16] == 16'h0030),
         .write(io_write), .addr(io_addr[15:0]), .size(io_size), .wdata(io_wdata),
         .rdata(boot_io_data), .storage_lanes(boot_storage_lanes),
         .storage_wdata(boot_storage_wdata), .storage_word(storage_word),
         .buttons(buttons), .sd_miso(sd_miso), .console_rx(uart_rx),
-        .touch_rx(touch_rx), .ps2_valid(ps2_valid), .ps2_byte(ps2_byte),
+        .touch_rx(touch_rx), .keyboard_access(keyboard_access),
+        .keyboard_rdata(keyboard_rdata), .keyboard_interrupt(keyboard_interrupt),
         .early_addr(p_addr[15:0]),
         .eth_clk(eth_clk), .eth_crs_dv(eth_crs_dv), .eth_rx_er(eth_rx_er),
         .eth_mdio_in(eth_mdio_in), .eth_rxd(eth_rxd), .eth_tx_en(eth_tx_en),
