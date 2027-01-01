@@ -1,0 +1,24 @@
+// SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+/* The Sipeed Tang Primer 20K on the Dock, an FPGA build of the WikiReader. */
+#include "wikireader.dts"
+#include "wikireader-fpga.dtsi"
+
+/ {
+	model = "Sipeed Tang Primer 20K Dock";
+	compatible = "sipeed,tang-primer-20k-dock", "epson,s1c33e07";
+
+	cpus {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		cpu@0 {
+			device_type = "cpu";
+			reg = <0>;
+			clock-frequency = <64800000>;
+		};
+	};
+};
+
+&ethernet {
+	status = "okay";
+};

@@ -42,8 +42,9 @@ Entry from Grifo
 
 Grifo, the WikiReader's launcher, enters the kernel as an application:
 ``%r6`` holds ``argc`` and ``%r7`` ``argv``, and the trap table base
-(``TTBR``) is Grifo's. The kernel uses the built-in device tree
-(``CONFIG_BUILTIN_DTB_NAME``), takes the memory size from the S1C33E07
+(``TTBR``) is Grifo's. The kernel uses a built-in device tree
+(``CONFIG_BUILTIN_DTB_NAME``, or without an MMU the one that matches the
+board registers), takes the memory size from the S1C33E07
 SDRAM controller's address configuration, and appends the arguments to
 ``CONFIG_CMDLINE``.
 

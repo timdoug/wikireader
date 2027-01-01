@@ -91,7 +91,9 @@ make -C "$source_dir" O="$build_dir" ARCH=c33 $kmake olddefconfig
 make -C "$source_dir" O="$build_dir" ARCH=c33 $kmake -j"$jobs" vmlinux dtbs
 cp "$build_dir/vmlinux" "$artifacts/vmlinux"
 # The KV260's tree, which its loader passes to the kernel.
-cp "$build_dir/arch/c33/boot/dts/kv260.dtb" "$artifacts/kv260.dtb"
+if grep -q '^CONFIG_C33_MMU=y' "$build_dir/.config"; then
+	cp "$build_dir/arch/c33/boot/dts/kv260.dtb" "$artifacts/kv260.dtb"
+fi
 $objcopy -O binary "$build_dir/vmlinux" "$artifacts/vmlinux.bin"
 cp "$build_dir/vmlinux.map" "$artifacts/vmlinux.map"
 # Grifo loads the program headers' segments at their load addresses, so A0

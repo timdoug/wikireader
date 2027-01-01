@@ -151,28 +151,12 @@
 };
 
 /*
- * The keyboard of the OneChipBook-12, an FPGA build of the WikiReader inside
- * a laptop: a PS/2 port in the register layout of the Altera University
- * Program core, at an address the S1C33E07 leaves unused, with the request
- * on port input 0. The port is absent on a WikiReader, so the node is
- * disabled here, and setup_arch() enables it on board revision 14.
- */
-&{/soc} {
-	keyboard_port: serio@301e00 {
-		compatible = "altr,ps2-1.0";
-		reg = <0x301e00 0x8>;
-		interrupts = <16 3>;
-		status = "disabled";
-	};
-};
-
-/*
  * The Ethernet port of the Tang Primer 20K Dock, an FPGA build of the
  * WikiReader: a MAC in the register layout of the OpenCores 10/100 MAC with
  * the request on port input 1. The second region is the packet memory: two
  * transmit and five receive buffers of 1536 bytes. The MAC is absent on a
- * WikiReader, so the node is disabled here, and setup_arch() enables it when
- * the features word of the board reports one.
+ * WikiReader, so the node is disabled here, and tang-primer-20k.dts enables
+ * it.
  */
 &{/soc} {
 	ethernet: ethernet@302000 {

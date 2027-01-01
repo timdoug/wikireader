@@ -23,7 +23,7 @@ section build
 uname -a
 cat /proc/cmdline
 cat /proc/uptime
-cat /sys/class/power_supply/*/voltage_now
+cat /sys/class/power_supply/*/voltage_now 2>/dev/null
 
 section "the boot's card traffic, with s1c33_sd.timing=1 on the init.ini line"
 cat $timing

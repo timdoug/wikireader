@@ -28,15 +28,21 @@ else
 	echo "C33 input: touchscreen registration FAILED"
 fi
 # The battery through its divider and the board's thermistor, both read
-# by the stock drivers over the converter.
+# by the stock drivers over the converter. The FPGA boards are without both.
 battery=/sys/class/power_supply/battery
-read -r battery_uv < $battery/voltage_now
-read -r battery_status < $battery/status
+battery_uv=0
+battery_status=
 board_mc=
-for n in /sys/class/hwmon/hwmon*; do
-	[ "$(cat $n/name)" = ncp03wf104 ] && read -r board_mc < $n/temp1_input
-done
-if [ "$battery_uv" -gt 0 ] && [ "$battery_status" = Discharging ] &&
+if [ -d $battery ]; then
+	read -r battery_uv < $battery/voltage_now
+	read -r battery_status < $battery/status
+	for n in /sys/class/hwmon/hwmon*; do
+		[ "$(cat $n/name)" = ncp03wf104 ] && read -r board_mc < $n/temp1_input
+	done
+fi
+if [ ! -d $battery ]; then
+	echo "C33 sensors: none on this board"
+elif [ "$battery_uv" -gt 0 ] && [ "$battery_status" = Discharging ] &&
 	[ -n "$board_mc" ]; then
 	# Units to thousandths: this hush has no arithmetic.
 	echo "C33 sensors: battery ${battery_uv%???} mV, board ${board_mc%???} C"

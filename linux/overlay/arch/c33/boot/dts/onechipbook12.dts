@@ -1,0 +1,33 @@
+// SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+/*
+ * The OneChipBook-12: a laptop with an Altera EP1C12 that runs an FPGA build
+ * of the WikiReader. The keyboard, the battery and the charger are wired to
+ * a microcontroller, whose messages are at an address the S1C33E07 leaves
+ * unused, with the request on port input 0.
+ */
+#include "wikireader.dts"
+#include "wikireader-fpga.dtsi"
+
+/ {
+	model = "OneChipBook-12";
+	compatible = "onechipbook,onechipbook-12", "epson,s1c33e07";
+
+	cpus {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		cpu@0 {
+			device_type = "cpu";
+			reg = <0>;
+			clock-frequency = <42954545>;
+		};
+	};
+};
+
+&{/soc} {
+	embedded-controller@301e00 {
+		compatible = "onechipbook,onechipbook-12-ec";
+		reg = <0x301e00 0x8>;
+		interrupts = <16 3>;
+	};
+};

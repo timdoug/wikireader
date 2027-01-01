@@ -54,6 +54,12 @@ probes. Each binding has a schema in `overlay/Documentation/devicetree/
 bindings`; `make -C linux dt-check` runs `dt_binding_check` on them and
 `dtbs_check` on the board against every schema, with the dtschema
 `provision.sh` installs. The device-tree core costs the kernel about 100 KB.
+The no-MMU kernel has three trees built in (`BUILTIN_DTB_ALL`).
+`onechipbook12.dts` and `tang-primer-20k.dts` include the WikiReader tree
+and change the model name, the clock of the core and the devices:
+`/proc/cpuinfo` on the laptop shows `OneChipBook-12` and 42.95 MHz, with the
+timer clock at the 60 MHz of the original. `setup_arch()` selects a tree
+from the board revision straps and the features word of the FPGA.
 The S1C33
 interrupt controller is `drivers/irqchip/irq-s1c33.c`, an irqchip behind a
 linear irqdomain whose hardware interrupt numbers are the trap vectors. The
@@ -168,10 +174,12 @@ touch-to-shell latency the boot test bounds. BusyBox init respawns either
 program if it exits; the
 independent `ttyEP0` recovery shell remains available throughout.
 
-On the OneChipBook-12 (board revision 14) the PS/2 keyboard is an evdev
-node too: `setup_arch()` enables the `altr,ps2-1.0` node of the device
-tree, which is disabled on every other revision, and `altera_ps2` with
-`atkbd` drive it. With a physical keyboard present at console startup,
+On the OneChipBook-12 (board revision 14) the keyboard of the laptop is an evdev
+node too. The `onechipbook12-ec` driver exchanges messages with the keyboard
+controller. The battery, the keyboard backlight and the USB-C serial port,
+`/dev/ttyOCB`, are connected to that controller too. init starts a shell on
+the port through `/etc/init.d/late`, at 115200 baud. With a
+physical keyboard present at console startup,
 `wr-console` selects the FPGA's full output if available. On the
 OneChipBook that gives the shell 85 columns and 48 rows, with each 6×8
 glyph doubled to 12×16 pixels. On older bitstreams or with a keyboard
@@ -294,6 +302,8 @@ TCT6GJ104H410, is not in that driver's tables, so the board names the Murata
 NCP03WF104, another 100k thermistor with B = 4250 K. AIN2, the panel's V4
 bias, is a plain IIO channel. `generic-adc-battery` treats a battery nothing
 supplies as discharging rather than charging (upstream from 7.4-rc1).
+The trees of the OneChipBook and the Primer are without the converter, the
+battery and the thermistor, because the fabric returns fixed values for them.
 
 The chip's watchdog is `drivers/watchdog/s1c33_wdt.c` on the watchdog core:
 a 30-bit counter on MCLK that resets the chip at most 17.9 s after its last
@@ -1306,10 +1316,10 @@ Ethernet MAC and the 1024×768 output.
 On the OneChipBook and the Tang Primer 20K Dock HDMI build, `startx`
 requests the extra mode when the LCDC advertises it. X draws each pixel
 at the output resolution and uses a software cursor. The default xterm
-uses the fixed font. With a PS/2 keyboard, `startx` gives Xorg the AT
-keyboard and leaves out the on-screen keyboard. Without one it keeps
+uses the fixed font. With the keyboard of a laptop, `startx` gives it to Xorg
+and leaves out the on-screen keyboard. Without one it keeps
 the on-screen keyboard. Use `WR_X11_CLASSIC=1 startx` for the original
-desktop, including its 32×22 xterm with PS/2.
+desktop, including the 32×22 xterm with a keyboard.
 On the full desktop too, launch glxgears from twm's Gears menu.
 
 | Output | X screen | Framebuffer | Default xterm |

@@ -1,0 +1,18 @@
+// SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+/*
+ * Changes to wikireader.dts for the FPGA builds of the WikiReader. The A/D
+ * converter of the fabric returns fixed values for the battery, the
+ * thermistor and the panel bias, so the converter and the devices that read
+ * it are left out. The timers count at the 60 MHz of the original, and the
+ * clock of the core is in the cpu node of each board.
+ */
+/ {
+	/delete-node/ voltage-divider;
+	/delete-node/ battery-cells;
+	/delete-node/ battery;
+	/delete-node/ thermistor;
+};
+
+&adc {
+	status = "disabled";
+};

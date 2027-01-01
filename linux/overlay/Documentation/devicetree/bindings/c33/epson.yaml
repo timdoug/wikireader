@@ -18,6 +18,14 @@ properties:
         items:
           - const: openmoko,wikireader
           - const: epson,s1c33e07
+      - description: The OneChipBook-12, an FPGA build of the WikiReader
+        items:
+          - const: onechipbook,onechipbook-12
+          - const: epson,s1c33e07
+      - description: The Tang Primer 20K Dock, an FPGA build of the WikiReader
+        items:
+          - const: sipeed,tang-primer-20k-dock
+          - const: epson,s1c33e07
       - description: A C33 soft core on the AMD Kria KV260 starter kit
         items:
           - const: xlnx,zynqmp-sk-kv260

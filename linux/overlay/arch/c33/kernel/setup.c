@@ -35,12 +35,17 @@
  */
 #define C33_BOARD_FEATURES         ((volatile u32 *)C33_REG(0x00301af8UL))
 #define C33_BOARD_FEATURES_TAG     0x57460000U
-#define C33_BOARD_FEATURE_ETHERNET 0x00000001U
 #define C33_SDRAMC_ADDRC_MASK      7
 #define C33_SDRAMC_WREMU_128M      0x57510000U
 #define C33_SDRAMC_WREMU_256M      0x57520000U
 #define C33_SDRAMC_WREMU_1G        0x57540000U
 #define C33_SDRAMC_WREMU_2G        0x57550000U
+
+#ifdef CONFIG_BUILTIN_DTB_ALL
+extern u8 __dtb_wikireader_begin[];
+extern u8 __dtb_onechipbook12_begin[];
+extern u8 __dtb_tang_primer_20k_begin[];
+#endif
 
 unsigned long memory_start;
 EXPORT_SYMBOL(memory_start);
@@ -207,41 +212,29 @@ static unsigned long __init c33_ram_size(void)
 }
 
 /*
- * One image boots every WikiReader board, so the built-in tree carries the
- * devices that only some boards have, disabled. On the OneChipBook-12, an
- * FPGA build inside a laptop, the straps read as revision 14 and the laptop
- * keyboard is on a PS/2 port. On the Tang Primer 20K Dock the features word
- * reports the Ethernet MAC.
+ * One image boots every WikiReader board. On the OneChipBook-12, an FPGA
+ * build inside a laptop, the straps read as revision 14. On the Tang Primer
+ * 20K Dock the features word has a tag in the upper half.
  */
-static void __init c33_enable_board_device(void *fdt, const char *compatible)
+static void * __init c33_builtin_fdt(void)
 {
-	int node = fdt_node_offset_by_compatible(fdt, -1, compatible);
-
-	/* A node without a status property is enabled. */
-	if (node >= 0)
-		fdt_nop_property(fdt, node, "status");
-}
-
-static void __init c33_enable_board_devices(void *fdt)
-{
-	u32 features = *C33_BOARD_FEATURES;
-
-	if ((features & 0xffff0000U) != C33_BOARD_FEATURES_TAG)
-		features = 0;
+#ifdef CONFIG_BUILTIN_DTB_ALL
 	if ((8 ^ (*C33_PORT_A_DATA & 15)) == C33_REVISION_ONECHIPBOOK12)
-		c33_enable_board_device(fdt, "altr,ps2-1.0");
-	if (features & C33_BOARD_FEATURE_ETHERNET)
-		c33_enable_board_device(fdt, "opencores,ethoc");
+		return __dtb_onechipbook12_begin;
+	if ((*C33_BOARD_FEATURES & 0xffff0000U) == C33_BOARD_FEATURES_TAG)
+		return __dtb_tang_primer_20k_begin;
+	return __dtb_wikireader_begin;
+#else
+	return __dtb_start;
+#endif
 }
 
 void __init setup_arch(char **cmdline_p)
 {
-	void *fdt = c33_boot_fdt ?: __dtb_start;
+	void *fdt = c33_boot_fdt ?: c33_builtin_fdt();
 	unsigned long size;
 
 	c33_iram_init();
-	if (!c33_boot_fdt)
-		c33_enable_board_devices(fdt);
 
 #ifdef CONFIG_SMP
 	/* Declare possible CPUs before the generic percpu allocation. */
