@@ -34,6 +34,7 @@ EPCS.
 | `keyboard_test.sv` | Keyboard testbench |
 | `tools/ocb-epcs.c` | EPCS reader and writer for a USB-Blaster on the AS header |
 | `tools/ch552-blaster/` | Firmware for a CH552G USB-Blaster clone with Active Serial support |
+| `keyboard-mcu/` | Firmware for the keyboard controller, with an emulator and tests |
 
 ### SDRAM
 
