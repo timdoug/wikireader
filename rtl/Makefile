@@ -26,7 +26,7 @@ RTL := c33_core.sv c33_float.sv
 SYSTEM_RTL := $(RTL) wikireader_lcdc.sv system_sim.sv
 PRIMER := boards/tang_primer_20k
 BOOT_IO_RTL := wikireader_boot_io.sv wikireader_console.sv wikireader_gpio.sv \
-	wikireader_spi.sv wikireader_flash.sv wikireader_timer16.sv wikireader_itc.sv wikireader_sd_dma.sv \
+	wikireader_spi.sv wikireader_flash.sv wikireader_timer16.sv wikireader_watchdog.sv wikireader_itc.sv wikireader_sd_dma.sv \
 	wikireader_reg_ram.sv wikireader_ethernet.sv
 PRIMER_RTL := $(RTL) $(BOOT_IO_RTL) wikireader_lcdc.sv wikireader_fabric.sv $(PRIMER)/panel_480x272.sv
 PRIMER_TOUCH_RTL := wikireader_ctp.sv $(PRIMER)/i2c_byte.sv $(PRIMER)/gt911.sv $(PRIMER)/touch_input.sv
@@ -407,6 +407,12 @@ onechipbook12-test: $(OCB_TEST) $(PRIMER_STOCK)/boot.hex $(PRIMER_STOCK)/ram.hex
 # The firmware of the keyboard controller against keyboard.sv.
 onechipbook12-keyboard-test: | $(OCB_BUILD)
 	$(MAKE) -C $(OCB_MCU) B=$(OCB_MCU_BUILD) check
+
+# The watchdog with the register sequences of Grifo and Linux.
+.PHONY: watchdog-test
+watchdog-test: wikireader_watchdog_test.sv wikireader_watchdog.sv | build
+	$(IVERILOG) -g2012 -Wall -Wno-timescale -s wikireader_watchdog_test -o build/watchdog-test.vvp $^
+	$(VVP) -n build/watchdog-test.vvp
 
 # The Ethernet MAC against a model of an RMII PHY, with a ring of two
 # transmit and five receive buffers and one of four and eight.

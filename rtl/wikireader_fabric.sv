@@ -97,13 +97,14 @@ module wikireader_fabric #(
 );
     // A reset lasts 64 clocks past the button's release (128 with the
     // shared register RAM), the time taken by the peripherals' register RAMs
-    // to return to their reset values.
+    // to return to their reset values. The watchdog starts the same reset.
     localparam integer RESET_BITS = SHARED_REG_RAM ? 7 : 6;
     reg [2:0] reset_sync = 3'b111;
     reg [RESET_BITS-1:0] reset_count = 0;
+    wire watchdog_reset;
     initial reset = 1;
     always @(posedge clk) begin
-        reset_sync <= {reset_sync[1:0], !reset_n};
+        reset_sync <= {reset_sync[1:0], !reset_n || watchdog_reset};
         if (reset_sync[2]) begin
             reset_count <= 0;
             reset <= 1;
@@ -478,7 +479,7 @@ module wikireader_fabric #(
         .sd_clk(sd_clk), .sd_mosi(sd_mosi), .sd_cs_n(sd_cs_n), .console_tx(uart_tx),
         .sdram_command(sdram_command), .irq_valid(irq_valid), .wake(wake),
         .irq_vector(irq_vector), .irq_level(irq_level), .slp_auto_wake(slp_auto_wake),
-        .power_off(power_off),
+        .power_off(power_off), .watchdog_reset(watchdog_reset),
         .dma_valid(dma_valid), .dma_write(dma_write), .dma_addr(dma_addr),
         .dma_size(dma_size), .dma_wdata(dma_wdata),
         .dma_ready(dma_ready), .dma_rdata(d_rdata)

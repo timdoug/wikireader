@@ -356,6 +356,8 @@ and its schematic page (OneChipBook Rev0.3).
 | USB host D+, D− | 239, 238 |
 
 The keyboard MCU drives the clock of the link and pulls reset low on FN+R. The
+watchdog (`wikireader_watchdog.sv`) starts the same reset: Grifo uses it for a
+reboot, and Grifo and Linux keep it running to restart a system that hangs. The
 board's CH340C connects to that MCU, not to the FPGA. The DB9 pins are
 3.3 V LVTTL through 100 Ω, and a serial console on them requires a
 3.3 V adapter. A 6-bit resistor DAC per colour drives the VGA output, and the
@@ -441,11 +443,11 @@ standard fit below meets the board clocks.
 
 | Quartus II 11.0, standard fit, placement effort ×4, maximum router timing optimization | Result |
 | --- | --- |
-| Logic elements | 11,134 of 12,060 (92%), 926 free |
+| Logic elements | 11,335 of 12,060 (94%), 725 free |
 | M4K blocks | 52 of 52 |
 | Pins | 86 of 173 |
-| CPU clock | 42.95 MHz, setup slack 0.879 ns, Fmax 44.64 MHz |
-| Pixel clock | 64.43 MHz, setup slack 2.951 ns |
+| CPU clock | 42.95 MHz, setup slack 0.805 ns, Fmax 44.49 MHz |
+| Pixel clock | 64.43 MHz, setup slack 4.200 ns |
 | SDRAM outputs | setup 4.566 ns, hold 2.007 ns slow model, 0.750 ns fast |
 | SDRAM reads | setup 2.647 ns slow model, hold 1.481 ns fast |
 | Worst hold slack | 0.338 ns fast model |
@@ -467,11 +469,12 @@ through the bypass and barrel shifter to the zero flag.
 | Add 1024×768 scanout alongside the scaled display | 11,333 | 727 | 1.087 ns |
 | Keep the selected SPI rate for the boot flash | 11,340 | 720 | 1.363 ns |
 | Replace the PS/2 ports with the keyboard link | 11,134 | 926 | 0.879 ns |
+| Add the watchdog | 11,335 | 725 | 0.805 ns |
 
 If an edit needs more setup margin, remove the packing assignment to
 use Auto. With all six timers, Auto gave 1.741, 1.176 and 1.493 ns of
 CPU setup slack for seeds 1, 2 and 3 before full-screen scanout.
-The current packed build uses 1,204 of
+The current packed build uses 1,194 of
 1,206 logic array blocks, so routing and local space still matter.
 
 Quartus warns that the PLL rounds the requested 10 ns SDRAM phase

@@ -44,6 +44,8 @@ struct Sdram {
     unsigned dqm[3]{3, 3, 3};
     unsigned refreshes = 0, reads = 0, writes = 0;
     bool configured = false;
+    // The board's logic is in reset, which may start the SDRAM again.
+    bool resetting = false;
 
     Sdram(unsigned clock_hz, unsigned t_ras, unsigned t_rc)
         : clock_hz(clock_hz), t_ras(t_ras), t_rc(t_rc) {}
@@ -86,7 +88,11 @@ struct Sdram {
         unsigned bank = sys.sd_ba, a = sys.sd_a;
         // SDRAM inputs are ignored while CKE is low.
         if (!sys.sd_cke) {
-            if (configured) sdram_fail("CKE low after initialization", edge);
+            if (configured && !resetting) sdram_fail("CKE low after initialization", edge);
+            // The start sequence follows, whose PRECHARGE closes the rows.
+            configured = false;
+            refreshes = 0;
+            beats.clear();
             command = 0b0111;
         }
         switch (command) {

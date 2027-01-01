@@ -19,7 +19,7 @@ rm -rf "$out"
 mkdir -p "$out/build/primer-stock"
 cd "$rtl"
 cp c33_core_mc.sv wikireader_boot_io.sv wikireader_console.sv wikireader_gpio.sv \
-    wikireader_spi.sv wikireader_timer16.sv wikireader_itc.sv wikireader_sd_dma.sv \
+    wikireader_spi.sv wikireader_timer16.sv wikireader_watchdog.sv wikireader_itc.sv wikireader_sd_dma.sv \
     wikireader_reg_ram.sv wikireader_lcdc.sv wikireader_fabric.sv wikireader_sdram.sv \
     wikireader_sdram_system.sv wikireader_ctp.sv wikireader_row_scanner.sv wikireader_video_rows.sv \
     build/c33_decode.svh "$out/"

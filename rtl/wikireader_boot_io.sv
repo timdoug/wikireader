@@ -54,6 +54,8 @@ module wikireader_boot_io #(
     output wire irq_valid, wake, slp_auto_wake,
     // P63 driven high (wikireader_gpio).
     output wire power_off,
+    // The watchdog resets the chip: high for one clock.
+    output wire watchdog_reset,
     output wire [7:0] irq_vector,
     output wire [3:0] irq_level,
     output wire dma_valid, dma_write,
@@ -67,6 +69,7 @@ module wikireader_boot_io #(
     wire uart_selected = addr[15:4] == 12'h0b0;
     wire touch_selected = addr[15:4] == 12'h0b1;
     wire timer_selected = addr[15:7] == 9'h00f;
+    wire watchdog_selected = addr[15:4] == 12'h066;
     wire itc_selected = addr >= 16'h0260 && addr < 16'h02a0;
     wire keyboard_selected = KEYBOARD_PORT && addr[15:3] == 13'h03c0;
     assign keyboard_access = access && keyboard_selected;
@@ -110,6 +113,7 @@ module wikireader_boot_io #(
     wire [31:0] gpio_data, spi_data;
     wire [7:0] uart_data, touch_data;
     wire [15:0] timer_data;
+    wire [31:0] watchdog_data;
     wire [31:0] itc_data;
     wire dma_selected, spi_dma_tx_request, spi_dma_tx_ready, spi_dma_rx_valid;
     wire spi_dma_tx_valid, spi_dma_rx_ready;
@@ -175,6 +179,11 @@ module wikireader_boot_io #(
         .clock_enable(gatedclk1[18:13] & {6{timer_tick}}), .offset(addr[6:0]), .wdata(wdata[15:0]),
         .rdata(timer_data), .compare_a(timer_a), .compare_b(timer_b)
     );
+    wikireader_watchdog watchdog (
+        .clk(clk), .reset(reset), .tick(gatedclk1[9] && timer_tick),
+        .write(access && write && watchdog_selected), .offset(addr[3:0]), .size(size), .wdata(wdata),
+        .rdata(watchdog_data), .expired(watchdog_reset)
+    );
     wikireader_itc #(.SHARED_STORAGE(SHARED_STORAGE)) itc (
         .clk(clk), .reset(reset), .write(access && write && itc_selected),
         .offset(addr[5:0] ^ 6'h20), .size(size), .wdata(wdata), .rdata(itc_data),
@@ -218,6 +227,7 @@ module wikireader_boot_io #(
         else if (uart_selected) rdata = {24'b0, uart_data};
         else if (touch_selected) rdata = {24'b0, touch_data};
         else if (timer_selected) rdata = {16'b0, timer_data};
+        else if (watchdog_selected) rdata = watchdog_data;
         else if (dma_selected) rdata = dma_io_data;
         else if (itc_selected) rdata = itc_data;
         else if (keyboard_selected) rdata = keyboard_rdata;

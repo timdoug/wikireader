@@ -13,12 +13,14 @@
 // The keyboard controller runs its firmware (keyboard-mcu/keyboard.c) in the
 // model of keyboard-mcu/stc8.c, on the two wires of the link.
 //
-// --keys presses keys of its matrix once the console has shown the marker of the --keys-after before it, or at the entry of Grifo without one.
-// Both options repeat, a pair for each step. KEYS holds characters and key
-// names in braces: {up} {down} {left} {right} {enter} {esc} {tab} {bksp}
-// {pgup} {pgdn} {home} {end} {f1} to {f4}. An upper-case letter is typed
-// with Shift held. A key starts each --key-spacing-ms (60) and is held for
-// half of that.
+// --keys presses keys of its matrix once the console has shown the marker of
+// the --keys-after before it, or at the entry of Grifo without one. Both
+// options repeat, a pair for each step, and the steps run in order. KEYS holds
+// characters and key names in braces: {up} {down} {left} {right} {enter} {esc}
+// {tab} {bksp} {pgup} {pgdn} {home} {end} {f1} to {f4}. An upper-case letter is
+// typed with Shift held. A key starts each --key-spacing-ms (60) and is held
+// for half of that.
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -59,25 +61,31 @@ struct Monitor {
     int line = unlocked;
     unsigned column = 0;
     bool previous_hs = true, previous_vs = true, complete = false;
+    // A reset in this frame has started the picture again.
+    bool restarted = false;
 
     bool step(const System &sys)
     {
         bool updated = false;
+        if (sys.rootp->onechipbook12_system__DOT__soc__DOT__fabric__DOT__reset)
+            restarted = true;
         if (previous_vs && !sys.vga_vs) {
             if (complete) {
                 bool full = sys.rootp->onechipbook12_system__DOT__vga__DOT__wide;
-                if (native != full) {
+                // The frame of a switch has lines of both modes.
+                bool switched = native != full;
+                if (switched) {
                     native = full;
                     std::printf("VGA frame %u switched to %s\n", frames,
                                 native ? "1024x768" : "240x208");
                 }
-                if (!native && !check())
+                if (!native && !switched && !restarted && !check())
                     std::exit(1);
                 frame = pixels;
                 ++frames;
                 updated = true;
             }
-            complete = false;
+            complete = restarted = false;
             line = -35;
         }
         if (previous_hs && !sys.vga_hs) {
@@ -297,7 +305,7 @@ int main(int argc, char **argv)
     Console console{clocks_per_uart_bit};
     Monitor monitor;
     Keyboard keyboard;
-    size_t keys_seen = 0;
+    size_t keys_seen = 0, keys_from = 0;
     sys.clk = 0;
     sys.pclk = 0;
     sys.reset_n = 0;
@@ -342,6 +350,7 @@ int main(int argc, char **argv)
             pixel_edge += 4;
             continue;
         }
+        sdram.resetting = sys.rootp->onechipbook12_system__DOT__soc__DOT__fabric__DOT__reset;
         // The command is sampled on the SDRAM's first clock edge in a CPU
         // cycle, which also drives the beat for the falling-edge capture;
         // the second edge, with the chip select high, drives the beat for
@@ -428,12 +437,13 @@ int main(int argc, char **argv)
                     continue;
                 if (!step.marker.empty()) {
                     size_t back = step.marker.size();
-                    if (console.text.find(step.marker, keys_seen > back ? keys_seen - back : 0) ==
-                        std::string::npos)
-                        continue;
+                    size_t from = std::max(keys_from, keys_seen > back ? keys_seen - back : 0);
+                    if (console.text.find(step.marker, from) == std::string::npos)
+                        break;
                     std::printf("\n[%s at clock %llu]\n", step.marker.c_str(), (unsigned long long)ticks);
                 }
                 step.fired = true;
+                keys_from = console.text.size();
                 uint64_t ms = clock_hz / 1000;
                 if (!keyboard.type(ticks + 100 * ms, step.keys, key_spacing_ms * ms)) {
                     std::fprintf(stderr, "Can't type \"%s\"\n", step.keys.c_str());
