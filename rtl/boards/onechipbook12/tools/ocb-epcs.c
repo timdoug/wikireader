@@ -10,7 +10,10 @@
  *
  * "program" writes the FPGA bitstream (Quartus raw programming data, as
  * board.sh makes it) at offset 0 and the 64 KB WikiReader boot flash at
- * 0x70000, the offset epcs_flash.sv reads.
+ * 0x70000, the offset epcs_flash.sv reads. An .rpd file holds each byte least
+ * significant bit first and the EPCS shifts out the most significant bit
+ * first, so the bitstream bytes are reversed. The boot flash, "read" and
+ * "write" use plain EPCS byte order.
  *
  * While the tool runs, nCONFIG is held low, so the FPGA leaves the EPCS
  * pins alone, and nCE high. Releasing nCONFIG reconfigures the FPGA from the
@@ -358,6 +361,13 @@ int main(int argc, char **argv)
 	} else if (!strcmp(argv[1], "program") && argc == 4) {
 		memset(image, 0xff, sizeof image);
 		size_t n = load(argv[2], image, EPCS_SIZE);
+		static const uint8_t header[] = {0xff, 0x6a, 0xd6, 0xff, 0x7f};
+		if (n < 32 || memcmp(image + 15, header, sizeof header)) {
+			fprintf(stderr, "ocb-epcs: %s isn't a Cyclone .rpd file\n", argv[2]);
+			return 1;
+		}
+		for (size_t i = 0; i < n; i++)
+			image[i] = reverse(image[i]);
 		for (size_t i = FLASH_OFFSET; i < n; i++)
 			if (image[i] != 0xff) {
 				fprintf(stderr, "ocb-epcs: the bitstream reaches into 0x%05x\n", FLASH_OFFSET);

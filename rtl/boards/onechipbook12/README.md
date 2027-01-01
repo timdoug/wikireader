@@ -298,7 +298,10 @@ cc -O2 -o ocb-epcs rtl/boards/onechipbook12/tools/ocb-epcs.c $(pkg-config --cfla
 
 `program` writes the bitstream at offset 0 and the boot flash image at
 0x70000, verifies both, and releases nCONFIG so the FPGA configures from
-them. `write FILE OFFSET` writes any sector-aligned range. Every command
+them. The bytes of the `.rpd` are bit-reversed on the way, because the file
+holds them least significant bit first. `write FILE OFFSET` writes any
+sector-aligned range in plain EPCS byte order, which also restores a file
+made by `read`. Every command
 first reads the EPCS silicon ID and stops unless it reads 0x12 (EPCS4).
 The tool holds nCONFIG low while it runs, and reads the EPCS in byte shift
 mode, 62 bytes to a USB packet.
