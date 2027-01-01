@@ -64,5 +64,5 @@ replying; the flash is already written and verified by then. The CH552 is
 rated for about 200 flash cycles.
 
 `check.py` tests the flashed firmware over USB with the cable detached from
-any target. Shift reads in 62-byte packets run at about 52 KB/s, so the
-512 KB EPCS4 takes about ten seconds to read.
+any target. `../ocb-epcs.c` queues the shift reads and reads the 512 KB
+EPCS4 in 8 seconds.

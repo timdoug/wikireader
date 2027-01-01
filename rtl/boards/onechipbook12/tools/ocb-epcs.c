@@ -27,8 +27,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include <ftdi.h>
+#include <libusb.h>
 
 enum {
 	DCLK = 0x01,     /* TCK in JTAG mode */
@@ -108,19 +110,6 @@ static void put(uint8_t byte)
 	out[used++] = byte;
 }
 
-static void receive(uint8_t *data, size_t length)
-{
-	size_t done = 0;
-	flush();
-	while (done < length) {
-		int n = ftdi_read_data(ftdi, data + done, (int)(length - done));
-		if (n < 0)
-			die("USB read failed");
-		done += (size_t)n;
-		stop_if_interrupted();
-	}
-}
-
 /* Pins between transfers: the FPGA held in reset, the EPCS deselected. */
 static const uint8_t idle = LED | NCE | NCS;
 static const uint8_t selected = LED | NCE;
@@ -163,23 +152,48 @@ static void send(const uint8_t *data, size_t length)
 
 /*
  * Bytes in. With nCS low, byte shift mode samples DATAOUT before each rising
- * DCLK and returns one byte for each byte shifted. A USB packet holds 62
- * bytes of replies after two status bytes, and each packet is received before
- * the next request: a CH552 clone buffers 128 bytes of replies and overwrites
- * the oldest beyond that.
+ * DCLK and returns one byte for each byte shifted. Requests are queued while
+ * a transfer in the background takes the replies. The cable stops accepting
+ * requests while its reply buffer is full, as an FT245 does.
  */
-#define REPLY 62u
+#define BLOCK (16u * 1024)
+#define REPLY_SECONDS 5
+
+static void collect_block(uint8_t *data, size_t length)
+{
+	struct ftdi_transfer_control *replies;
+	struct timeval tick = {0, 100000};
+	time_t limit = time(NULL) + REPLY_SECONDS;
+
+	stop_if_interrupted();
+	replies = ftdi_read_data_submit(ftdi, data, (int)length);
+	if (!replies)
+		die("USB read failed");
+	for (size_t left = length; left;) {
+		size_t n = left > 63 ? 63 : left;
+		put((uint8_t)(SHIFT | READ | n));
+		for (size_t i = 0; i < n; i++)
+			put(0);
+		left -= n;
+	}
+	flush();
+	while (!replies->completed && time(NULL) <= limit)
+		libusb_handle_events_timeout_completed(ftdi->usb_ctx, &tick, &replies->completed);
+	if (!replies->completed) {
+		ftdi_transfer_data_cancel(replies, &tick);
+		die("the cable lost replies or stopped");
+	}
+	if (ftdi_transfer_data_done(replies) != (int)length)
+		die("USB read failed");
+	for (size_t i = 0; i < length; i++)
+		data[i] = reverse(data[i]);
+}
 
 static void collect(uint8_t *data, size_t length)
 {
 	while (length) {
-		size_t n = length > REPLY ? REPLY : length;
-		put((uint8_t)(SHIFT | READ | n));
-		for (size_t i = 0; i < n; i++)
-			put(0);
-		receive(data, n);
-		for (size_t i = 0; i < n; i++)
-			data[i] = reverse(data[i]);
+		size_t n = length > BLOCK ? BLOCK : length;
+		collect_block(data, n);
 		data += n;
 		length -= n;
 	}
@@ -193,21 +207,16 @@ static void command(const uint8_t *data, size_t length)
 	deselect_epcs();
 }
 
-static uint8_t status(void)
-{
-	uint8_t c = 0x05, s;
-	select_epcs();
-	send(&c, 1);
-	collect(&s, 1);
-	deselect_epcs();
-	flush();
-	return s;
-}
-
+/* The EPCS repeats the status register for as long as it is selected. */
 static void wait_ready(void)
 {
-	while (status() & 1)
-		;
+	uint8_t c = 0x05, s[60];
+	select_epcs();
+	send(&c, 1);
+	do
+		collect(s, sizeof s);
+	while (s[sizeof s - 1] & 1);
+	deselect_epcs();
 }
 
 static void write_enable(void)
@@ -242,7 +251,6 @@ static void erase_sector(uint32_t address)
 	uint8_t c[4] = {0xd8, (uint8_t)(address >> 16), (uint8_t)(address >> 8), (uint8_t)address};
 	write_enable();
 	command(c, sizeof c);
-	flush();
 	wait_ready();
 }
 
@@ -254,11 +262,30 @@ static void program_page(uint32_t address, const uint8_t *data)
 	send(c, sizeof c);
 	send(data, PAGE);
 	deselect_epcs();
-	flush();
 	wait_ready();
 }
 
-/* Erase and program [offset, offset + length), sector-aligned. */
+enum sector_state { DIFFERENT, BLANK, SAME };
+
+/* Compares a sector with the new data, up to the first block that differs. */
+static enum sector_state compare_sector(uint32_t address, const uint8_t *data)
+{
+	uint8_t now[2048];
+	int same = 1, blank = 1;
+	for (uint32_t p = 0; p < SECTOR && (same || blank); p += sizeof now) {
+		read_epcs(address + p, now, sizeof now);
+		same = same && !memcmp(now, data + p, sizeof now);
+		for (size_t i = 0; i < sizeof now; i++)
+			blank = blank && now[i] == 0xff;
+	}
+	return same ? SAME : blank ? BLANK : DIFFERENT;
+}
+
+/*
+ * Erase and program [offset, offset + length), sector-aligned. Sectors that
+ * already hold the data are kept, and blank ones are not erased. The verify
+ * pass reads the whole range.
+ */
 static void write_epcs(uint32_t offset, const uint8_t *data, size_t length)
 {
 	static uint8_t check[EPCS_SIZE];
@@ -267,8 +294,15 @@ static void write_epcs(uint32_t offset, const uint8_t *data, size_t length)
 		exit(1);
 	}
 	for (uint32_t s = 0; s < length; s += SECTOR) {
-		fprintf(stderr, "\rsector %u: erase", (offset + s) / SECTOR);
-		erase_sector(offset + s);
+		enum sector_state state = compare_sector(offset + s, data + s);
+		if (state == SAME) {
+			fprintf(stderr, "\rsector %u: same   ", (offset + s) / SECTOR);
+			continue;
+		}
+		if (state == DIFFERENT) {
+			fprintf(stderr, "\rsector %u: erase  ", (offset + s) / SECTOR);
+			erase_sector(offset + s);
+		}
 		fprintf(stderr, "\rsector %u: program", (offset + s) / SECTOR);
 		for (uint32_t p = 0; p < SECTOR; p += PAGE) {
 			const uint8_t *page = data + s + p;

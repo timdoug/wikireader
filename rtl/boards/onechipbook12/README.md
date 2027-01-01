@@ -312,7 +312,11 @@ sector-aligned range in plain EPCS byte order, which also restores a file
 made by `read`. Every command
 first reads the EPCS silicon ID and stops unless it reads 0x12 (EPCS4).
 The tool holds nCONFIG low while it runs, and reads the EPCS in byte shift
-mode, 62 bytes to a USB packet.
+mode with the requests queued. A full read takes 8 seconds with the CH552G
+cable. The cable has to stop accepting requests while its reply buffer is
+full; the tool stops with an error if replies are lost.
+Sectors that already hold the new data are kept, and blank sectors are not
+erased. The verify pass always reads the whole range.
 Every exit, including errors and Ctrl-C, releases nCONFIG.
 `tools/ch552-blaster/` has working firmware for the cheap CH552G clones.
 
