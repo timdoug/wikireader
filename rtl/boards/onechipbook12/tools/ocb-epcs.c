@@ -33,11 +33,9 @@ enum {
 	NCS = 0x08,
 	ASDI = 0x10,     /* TDI */
 	LED = 0x20,
-	READ = 0x40,     /* answer this byte with the inputs */
+	READ = 0x40,     /* with SHIFT, return the bytes shifted in */
 	SHIFT = 0x80,    /* the next (byte & 0x3f) bytes are shifted out on TDI */
 };
-/* The answer's bit 1 is DATAOUT in active serial mode. */
-#define DATAOUT 0x02
 
 #define EPCS_SIZE (512u * 1024)
 #define SECTOR (64u * 1024)
@@ -127,30 +125,28 @@ static void send(const uint8_t *data, size_t length)
 }
 
 /*
- * Bytes in. The EPCS changes DATAOUT after a falling DCLK, so each bit is
- * read with DCLK low, before the rising edge.
+ * Bytes in. With nCS low, byte shift mode samples DATAOUT before each rising
+ * DCLK and returns one byte for each byte shifted. A USB packet holds 62
+ * bytes of replies after two status bytes, and each packet is received before
+ * the next request: a CH552 clone buffers 128 bytes of replies and overwrites
+ * the oldest beyond that.
  */
+#define REPLY 62u
+
 static void collect(uint8_t *data, size_t length)
 {
-	static uint8_t bits[8 * 4096];
 	while (length) {
-		size_t n = length > 4096 ? 4096 : length;
-		for (size_t i = 0; i < 8 * n; i++) {
-			put(selected);
-			put(selected | READ);
-			put(selected | DCLK);
-		}
-		put(selected);
-		receive(bits, 8 * n);
-		for (size_t i = 0; i < n; i++) {
-			uint8_t b = 0;
-			for (unsigned k = 0; k < 8; k++)
-				b = (uint8_t)(b << 1 | ((bits[8 * i + k] & DATAOUT) != 0));
-			data[i] = b;
-		}
+		size_t n = length > REPLY ? REPLY : length;
+		put((uint8_t)(SHIFT | READ | n));
+		for (size_t i = 0; i < n; i++)
+			put(0);
+		receive(data, n);
+		for (size_t i = 0; i < n; i++)
+			data[i] = reverse(data[i]);
 		data += n;
 		length -= n;
 	}
+	put(selected);
 }
 
 static void command(const uint8_t *data, size_t length)
