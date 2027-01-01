@@ -289,7 +289,17 @@ registers and stored words at every retirement, with and without random
 memory stalls (`MMU_STALL_SEEDS`). `scalar_test.S` exercises all 2,816
 register combinations in the unprefixed F0–FA groups and checks that the
 384 vacated words raise vector 3. `vector_test.S` mixes scalar and SIMD operations,
-including first use in a delay slot and narrow stack loads and stores. A separate Icarus test checks 65,536
+including first use in a delay slot and narrow stack loads and stores.
+
+Run just the C33ext calling convention check with `make -C rtl test-fp-abi`.
+It links the freestanding FP caller and callee in `host-tools/toolchain-c33/tests/abi`
+and runs the result under memory stalls. It exercises mixed-width argument
+slots, overflow to the stack, variadic calls, callbacks and all 128 bits of
+each preserved register. Both files use Clang by default. Pass
+`FP_ABI_INPUTS="path/to/caller.o path/to/callee.o"` to run cross-compiled
+objects from different compilers. The full `test-mmu` target includes this check.
+
+A separate Icarus test checks 65,536
 vectors each for `mul8x4`, `addsat.b`, `vmuln.b` and `vmula.b` against
 integer arithmetic.
 The MMU tests exercise forwarding and register aliasing for

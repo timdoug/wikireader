@@ -144,6 +144,16 @@ build/mmu_test.elf build/scalar_test.elf: build/%.elf: %.S mmu_test.h mmu_test.l
 	$(C33MMU_BIN)/clang --target=c33mmu-unknown-none-elf -c -o $(@:.elf=.o) $<
 	$(C33MMU_BIN)/ld.lld -n -T mmu_test.ld -o $@ $(@:.elf=.o)
 
+# Run two separate translation units, or pass a GCC/Clang pair of objects
+# in FP_ABI_INPUTS. Keep the image and stack in the test RAM window.
+FP_ABI_INPUTS ?= $(addprefix ../host-tools/toolchain-c33/tests/abi/fp-,caller.c callee.c)
+.PHONY: test-fp-abi
+test-fp-abi: build/mmu-lockstep
+	$(C33MMU_BIN)/clang --target=c33mmu-unknown-linux-musl -O2 -ffreestanding \
+		-ffp-contract=off -fno-pic -nostdlib -static -fuse-ld=lld \
+		-Wl,-n,--image-base=0x10010000 -o build/fp_abi.elf fp_abi.S $(FP_ABI_INPUTS)
+	build/mmu-lockstep build/fp_abi.elf --stall 17
+
 # A random program of vector instructions, loads and stores.
 build/vector_test.elf: vector_test.py mmu_test.h mmu_test.ld | build
 	$(PYTHON) vector_test.py 1 > build/vector_test.S
@@ -180,7 +190,7 @@ build/c33-double: c33_float.sv c33_double_test.cpp $(EMU)/src/c33_float.h Makefi
 		--top-module c33_double --prefix Vc33Double -CFLAGS "-O2 -I$(abspath $(EMU)/src)" \
 		-o $(abspath $@) c33_float.sv $(abspath c33_double_test.cpp)
 
-test-mmu: build/mmu-lockstep build/mmu_test.elf build/scalar_test.elf build/vector_test.elf build/mmu-tlb.vvp build/mmu-tlb64.vvp \
+test-mmu: test-fp-abi build/mmu_test.elf build/scalar_test.elf build/vector_test.elf build/mmu-tlb.vvp build/mmu-tlb64.vvp \
 		build/c33-pixel.vvp build/c33-divrem.vvp build/c33-float build/c33-double
 	build/c33-float
 	build/c33-double
