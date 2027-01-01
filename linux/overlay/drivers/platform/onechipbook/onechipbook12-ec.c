@@ -613,7 +613,13 @@ static int ec_probe(struct platform_device *pdev)
 	if (ret)
 		return dev_err_probe(dev, ret, "cannot request the interrupt\n");
 
+	/*
+	 * Registering the keyboard sets the LEDs, and that message has enabled
+	 * the request for a free slot. The interrupt is for the start of a
+	 * request, and a received message may be waiting, so end the request.
+	 */
 	scoped_guard(spinlock_irqsave, &ec->lock) {
+		ec_enable(ec, 0);
 		ec_enable(ec, EC_RECEIVE);
 		ec_queue(ec, EC_HELLO, 0, 0);
 	}
