@@ -31,7 +31,7 @@
 // V9 -> 0101  1101
 //
 // FPGA boards answer with one of the two unassigned revisions, or with V3:
-// OneChipBook-12 -> 0110  1110     32M, PS/2 keyboard port
+// OneChipBook-12 -> 0110  1110     32M, keyboard port
 
 static inline int board_revision(void)
 {
@@ -47,17 +47,26 @@ static inline int board_sdram_is_16m(void)
 	return 6 == revision || (revision >= 8 && revision <= 13);
 }
 
-// The PS/2 keyboard port of an FPGA board, in the register layout of the
-// Altera University Program PS/2 core. These addresses are read and written
-// only when board_has_keyboard() is true.
-//   data, read:   D31-16 = bytes waiting, D15 = a byte waits, D7-0 = the
-//                 oldest byte, which the read removes
-//   control:      D0 = enable the request on port input 0, whose flag is
-//                 set when a byte enters the empty queue
-#define REG_PS2_DATA		*((REG_TYPE_32 *) (REG_BASE + 0x1e00))
-#define REG_PS2_CONTROL		*((REG_TYPE_32 *) (REG_BASE + 0x1e04))
-#define PS2_DATA_VALID		(1 << 15)
-#define PS2_CONTROL_ENABLE	(1 << 0)
+// The port to the keyboard controller of the OneChipBook-12
+// (rtl/boards/onechipbook12/keyboard.sv, messages in keyboard-mcu/README.md).
+// These addresses are read and written only when board_has_keyboard() is true.
+//   message, read:   D31 = a message waits, D21-16 = type, D15-8 and D7-0 =
+//                    data bytes 1 and 0; the read removes the message
+//   message, write:  a message for the controller in the same layout
+//   control:         D0 = enable the request for a received message, D1 = the
+//                    request for a free send slot, both on port input 0, whose
+//                    flag is set at the start of a request; D8 = a message
+//                    waits, D9 = the send slot is free
+#define REG_KEYBOARD_MESSAGE	*((REG_TYPE_32 *) (REG_BASE + 0x1e00))
+#define REG_KEYBOARD_CONTROL	*((REG_TYPE_32 *) (REG_BASE + 0x1e04))
+#define KEYBOARD_VALID		(1u << 31)
+#define KEYBOARD_MESSAGE(type, a, b)	((type) << 16 | (b) << 8 | (a))
+#define KEYBOARD_TYPE(word)	((word) >> 16 & 0x3f)
+#define KEYBOARD_KEY		1	// usage; 0 up, 1 down, 2 repeat
+#define KEYBOARD_VERSION	2	// the answer to KEYBOARD_HELLO
+#define KEYBOARD_HELLO		1	// written: a driver starts
+#define KEYBOARD_RX_ENABLE	(1 << 0)
+#define KEYBOARD_TX_FREE	(1 << 9)
 
 static inline int board_has_keyboard(void)
 {

@@ -3,9 +3,8 @@
 
 #include "standard.h"
 
-/* The PS/2 keyboard port of an FPGA board (samo_a1.h): scan code set 2
- * bytes become EVENT_KEY_DOWN and EVENT_KEY_UP with a USB HID usage ID,
- * and a press that types a character is followed by an EVENT_KEY with
+/* The keyboard port of an FPGA board (samo_a1.h): its key messages become
+ * EVENT_KEY_DOWN and EVENT_KEY_UP with a USB HID usage ID, and a press that types a character is followed by an EVENT_KEY with
  * that character. A board without the port is left alone. */
 void Keyboard_initialise(void);
 
