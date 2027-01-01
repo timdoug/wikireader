@@ -1,10 +1,10 @@
 // S1C33E07 master SPI registers at 0x00301700. Transfers are MSB first.
 module wikireader_spi #(
     // 1: SCK runs at twice the rate the control register selects, clk / 2
-    // at its fastest.
+    // at its fastest, except for a character launched with slow high.
     parameter FAST_SCK = 0
 ) (
-    input wire clk, reset, clock_enable,
+    input wire clk, reset, clock_enable, slow,
     input wire access, write,
     input wire [2:0] word_addr,
     input wire [31:0] wdata,
@@ -28,6 +28,7 @@ module wikireader_spi #(
     wire enabled = clock_enable && ctl[1:0] == 2'b11;
     wire cpu_tx_write = access && write && word_addr == 1;
     wire cpu_rx_read = access && !write && word_addr == 0;
+    wire fast = FAST_SCK && !slow;
     wire launch = enabled && !shifting && queued && wait_halves == 0;
     assign dma_tx_request = launch;
     assign dma_tx_ready = enabled && !cpu_tx_write && (!queued || launch);
@@ -99,8 +100,8 @@ module wikireader_spi #(
                 rx_shift <= 0;
                 last_bit <= ctl[14:10];
                 bit_index <= 0;
-                half_period <= ((FAST_SCK ? 8'd1 : 8'd2) << ctl[6:4]) - 1'b1;
-                half_count <= ((FAST_SCK ? 8'd1 : 8'd2) << ctl[6:4]) - 1'b1;
+                half_period <= ((fast ? 8'd1 : 8'd2) << ctl[6:4]) - 1'b1;
+                half_count <= ((fast ? 8'd1 : 8'd2) << ctl[6:4]) - 1'b1;
                 shifting <= 1;
                 trailing <= 0;
             end else if (shifting && enabled) begin

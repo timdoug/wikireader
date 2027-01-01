@@ -1,7 +1,8 @@
 // Board-facing peripherals needed by the stock flash boot programs.
 module wikireader_boot_io #(
     parameter integer RAM_BITS = 25,
-    // SCK of the SPI controller at twice the selected rate (wikireader_spi).
+    // SCK of the SPI controller at twice the selected rate (wikireader_spi)
+    // for the SD card. The boot flash keeps the selected rate.
     parameter FAST_SCK = 0,
     parameter integer CLOCK_HZ = 27000000,
     // The 16-bit timers count at TIMER_HZ, the guest's MCLK from the PLL,
@@ -147,7 +148,7 @@ module wikireader_boot_io #(
     );
     wikireader_spi #(.FAST_SCK(FAST_SCK)) spi (
         .clk(clk), .reset(reset), .access(access && spi_selected), .write(write),
-        .clock_enable(gatedclk1[6]), .word_addr(addr[4:2]), .wdata(wdata), .rdata(spi_data),
+        .clock_enable(gatedclk1[6]), .slow(!flash_cs_n), .word_addr(addr[4:2]), .wdata(wdata), .rdata(spi_data),
         .dma_tx_request(spi_dma_tx_request), .dma_tx_ready(spi_dma_tx_ready),
         .dma_rx_valid(spi_dma_rx_valid), .dma_rx_data(spi_dma_rx_data),
         .dma_tx_valid(spi_dma_tx_valid), .dma_rx_ready(spi_dma_rx_ready), .dma_tx_data(spi_dma_tx_data),

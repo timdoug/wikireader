@@ -83,4 +83,18 @@ module wikireader_flash (
                           bit_index >= 4 && bit_index != 7;
         end
     end
+
+`ifdef VERILATOR
+    // force_ones and epcs_off change one clock after a falling SCK. The EPCS
+    // samples them at the next rising edge, so SCK must stay low for at least
+    // two clocks. The EPCS model has no setup time and can't show the error.
+    reg fell;
+    always @(posedge clk) begin
+        fell <= !sck && last_sck && !cs_n;
+        if (!reset && !cs_n && sck && !last_sck && fell) begin
+            $display("epcs_flash: SCK was low for one clock, two are needed");
+            $fatal(1);
+        end
+    end
+`endif
 endmodule

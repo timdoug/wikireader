@@ -81,7 +81,10 @@ scan of that row into an 8×32 block RAM.
 
 The SPI block runs the card's clock at twice the rate its registers
 select (`FAST_SCK`), so the fastest setting gives 21.5 MHz, half the CPU
-clock. The SD specification allows up to 25 MHz in SPI mode.
+clock. The SD specification allows up to 25 MHz in SPI mode. The boot flash
+is on the same SPI block and keeps the selected rate, 10.7 MHz at the
+fastest: `epcs_flash.sv` needs SCK low for two clocks to change the address
+bits before the EPCS samples them.
 
 ### CPU core and internal RAM
 
