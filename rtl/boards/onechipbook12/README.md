@@ -33,6 +33,7 @@ EPCS.
 | `system_test.cpp`, `../board_test.h`, `sim/cyclone_asmiblock.sv` | Verilator boot test, its shared SDRAM, card and console models, and the EPCS model |
 | `keyboard_test.sv` | Keyboard testbench |
 | `tools/ocb-epcs.c` | EPCS reader and writer for a USB-Blaster on the AS header |
+| `tools/ch552-blaster/` | Firmware for a CH552G USB-Blaster clone with Active Serial support |
 
 ### SDRAM
 
@@ -299,9 +300,9 @@ cc -O2 -o ocb-epcs rtl/boards/onechipbook12/tools/ocb-epcs.c $(pkg-config --cfla
 0x70000, verifies both, and releases nCONFIG so the FPGA configures from
 them. `write FILE OFFSET` writes any sector-aligned range. Every command
 first reads the EPCS silicon ID and stops unless it reads 0x12 (EPCS4).
-The tool holds nCONFIG low while it runs. The answer bit used for DATAOUT
-(bit 1) comes from the USB-Blaster's documented AS-mode protocol and is
-unverified on this board.
+The tool holds nCONFIG low while it runs, and reads the EPCS in byte shift
+mode, 62 bytes to a USB packet.
+`tools/ch552-blaster/` has working firmware for the cheap CH552G clones.
 
 ## Board
 

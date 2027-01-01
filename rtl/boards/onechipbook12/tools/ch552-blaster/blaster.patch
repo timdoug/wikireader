@@ -1,0 +1,79 @@
+diff --git a/main.c b/main.c
+index 2d52000..c86add0 100644
+--- a/main.c
++++ b/main.c
+@@ -33,6 +33,13 @@ SBIT(ASDO, 0xB0,3);//P3.3
+ #define TDI MOSI // P1.5
+ #define TDO MISO // P1.6
+ 
++// Bit 5 of a bit-bang byte is output enable. Cleared, the five driven pins
++// are high impedance, so the target can drive the EPCS and configure.
++#define P1_OUTS ((1 << 4) | (1 << 5) | (1 << 7)) // NCS, TDI, TCK
++#define P3_OUTS ((1 << 2) | (1 << 4))            // TMS, NCE
++#define OUTPUTS_ON()  do { P1_DIR_PU |= P1_OUTS; P3_DIR_PU |= P3_OUTS; } while (0)
++#define OUTPUTS_OFF() do { P1_DIR_PU &= ~P1_OUTS; P3_DIR_PU &= ~P3_OUTS; } while (0)
++
+ //bit-bang
+ SBIT(P2B7, 0xA0, 7);
+ SBIT(P2B6, 0xA0, 6);
+@@ -731,6 +738,7 @@ void main()
+ 
+ 	#endif
+ 
++	OUTPUTS_OFF();
+ 	TDO = 1;
+ 
+ 	#ifdef FTDI_AS_MODE
+@@ -749,7 +757,7 @@ void main()
+ 
+ 	length = 0;
+ 	send_dummy = 1;
+-	LED = 1;
++	LED = 0;
+ 
+ 	while (1)
+ 	{
+@@ -811,7 +819,9 @@ void main()
+ 					else if (read_en)
+ 					{
+ 
+-						LED=!P2B5;
++						LED=P2B5;
++						if (!P2B5)
++							OUTPUTS_OFF();
+ 						TDI = P2B4;
+ 						TMS = P2B1;
+ 						TCK = P2B0;
+@@ -820,6 +830,10 @@ void main()
+ 							NCE = P2B2;
+ 							NCS = P2B3;
+ 						#endif
++						if (P2B5)
++							OUTPUTS_ON();
++						else
++							OUTPUTS_OFF();
+ 
+ 						#ifdef FTDI_AS_MODE
+ 								transmit_buffer[transmit_buffer_in_offset] = TDO;
+@@ -839,7 +853,9 @@ void main()
+ 					}
+ 					else
+ 					{
+-						LED=!P2B5;
++						LED=P2B5;
++						if (!P2B5)
++							OUTPUTS_OFF();
+ 						TDI = P2B4;
+ 						TMS = P2B1;
+ 						TCK = P2B0;
+@@ -848,6 +864,10 @@ void main()
+ 							NCE = P2B2;
+ 							NCS = P2B3;
+ 						#endif
++						if (P2B5)
++							OUTPUTS_ON();
++						else
++							OUTPUTS_OFF();
+ 
+ 					}
+ 					
