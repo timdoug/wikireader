@@ -132,12 +132,6 @@ module wikireader_sdram #(
         beat_data <= in_pair;
         beat_prev <= beat_data;
     end
-    // Whether halfword address a falls in a clock's beats that carry line
-    // halfword h of line l.
-    function automatic beats_cover(input [23:0] a, input [20:0] l, input [2:0] h);
-        beats_cover = DOUBLE_RATE ? a[23:1] == {l, h[2:1]} : a == {l, h};
-    endfunction
-
     // ------------------------------------------------------------------
     // Fetch line buffers
     // ------------------------------------------------------------------
@@ -158,6 +152,9 @@ module wikireader_sdram #(
     wire [20:0] i_line_q = i_addr_q[24:4];
     reg fill_we;
     reg [2:0] fill_waddr;
+    // Latched with the first beat. The next burst can't deliver its
+    // first beat until both forwarding stages of this one have drained,
+    // so this also identifies the line throughout the settle interval.
     reg [20:0] fill_line;
     reg [(16 >> BEAT_LSB)-1:0] fill_ready;
     wire [31:0] fetch_q;
@@ -197,11 +194,14 @@ module wikireader_sdram #(
     // of the block RAM returns them, unless a store to the line came before.
     wire beat_hit;
     reg prev2_valid;
-    reg [23:0] prev2_addr;
-    wire prev1_hit = fill_we && !op_stale && beats_cover(i_addr_q[24:1], op_addr[24:4], fill_waddr);
-    wire prev2_hit = prev2_valid && beats_cover(i_addr_q[24:1], prev2_addr[23:3], prev2_addr[2:0]);
+    reg [2:0] prev2_half;
+    wire [3:BEAT_LSB] i_beat = i_addr_q[3:BEAT_LSB];
+    wire op_match = i_line_q == op_addr[24:4];
+    wire fill_match = i_line_q == fill_line;
+    wire prev1_hit = fill_we && !op_stale && op_match && i_beat == fill_waddr[2:BEAT_LSB-1];
+    wire prev2_hit = prev2_valid && fill_match && i_beat == prev2_half[2:BEAT_LSB-1];
     wire ram_hit = !stale[i_addr_q[FL + 3:4]] && !ftag_bad && ftag_q == ftag(i_addr_q);
-    wire fill_hit = i_line_q == fill_line && fill_ready[i_addr_q[3:BEAT_LSB]];
+    wire fill_hit = fill_match && fill_ready[i_beat];
     assign i_ready = i_req_q && (ram_hit || fill_hit || beat_hit || prev1_hit || prev2_hit);
     wire [31:0] hit_word = beat_hit ? in_pair : prev1_hit ? beat_data : prev2_hit ? beat_prev : fetch_q;
     assign i_rdata = i_addr_q[1] ? hit_word[31:16] : hit_word[15:0];
@@ -354,19 +354,18 @@ module wikireader_sdram #(
     // that no store to its line overlapped, then clears the line index's
     // stale mark.
     reg [1:0] settle;
-    reg [20:0] settle_line;
     reg settle_fresh;
 
     // A second store to an open row follows the first store's last WRITE
     // straight to its own, unless a refresh or a display read waits.
     wire chain_open = open[w2_addr[11:10]] && open_row[w2_addr[11:10]] == w2_addr[24:12];
     assign beat_hit = state == S_DATA && op == OP_FETCH && beat_valid && !op_stale &&
-                      beats_cover(i_addr_q[24:1], op_addr[24:4], fill_half);
+                      op_match && i_beat == fill_half[2:BEAT_LSB-1];
     // A fetch miss in this clock. S_IDLE starts its read at once when no
     // other access waits.
     wire fetch_miss = i_req_q && !i_ready && !ftag_bad && !(f_pending && f_line == i_line_q) &&
-                      !(op_busy && op == OP_FETCH && op_addr[24:4] == i_line_q && !op_stale) &&
-                      !(settle != 0 && settle_line == i_line_q);
+                      !(op_busy && op == OP_FETCH && op_match && !op_stale) &&
+                      !(settle != 0 && fill_match);
     wire [24:0] miss_addr = DOUBLE_RATE ? {i_addr_q[24:2], 2'b0} : {i_addr_q[24:1], 1'b0};
     wire [24:0] read_addr = DOUBLE_RATE ? {look_addr[24:2], 2'b0} : look_addr;
     wire miss_open = open[miss_addr[11:10]] && open_row[miss_addr[11:10]] == miss_addr[24:12];
@@ -412,7 +411,7 @@ module wikireader_sdram #(
             // in that clock.
             if (o == OP_FETCH) begin
                 ftag_we <= 1;
-                if (settle != 0 && fidx({settle_line, 4'b0}) == fidx(a))
+                if (settle != 0 && fidx({fill_line, 4'b0}) == fidx(a))
                     settle_fresh <= 0;
             end
         end
@@ -442,14 +441,14 @@ module wikireader_sdram #(
         i_addr_q <= i_addr;
         prev2_valid <= fill_we && !op_stale &&
                        !(d_valid && d_write && d_addr[24:4] == op_addr[24:4]);
-        prev2_addr <= {op_addr[24:4], fill_waddr};
+        prev2_half <= fill_waddr;
         settle <= {settle[0], 1'b0};
         if (settle[1] && settle_fresh)
-            stale[settle_line[FL - 1:0]] <= 0;
+            stale[fill_line[FL - 1:0]] <= 0;
         if (ftag_we)
             stale[op_addr[FL + 3:4]] <= 1;
-        if (prev2_valid && prev2_addr[23:3] == fill_line)
-            fill_ready[prev2_addr[2:BEAT_LSB-1]] <= 1;
+        if (prev2_valid)
+            fill_ready[prev2_half[2:BEAT_LSB-1]] <= 1;
         if (state == S_IDLE) begin
             op_stale <= 0;
             v_stale <= 0;
@@ -474,7 +473,7 @@ module wikireader_sdram #(
             if (d_write) begin
                 // A store spoils a fill of its line in progress or
                 // settling.
-                if (settle != 0 && settle_line == d_addr[24:4])
+                if (settle != 0 && fill_line == d_addr[24:4])
                     settle_fresh <= 0;
                 if (state == S_IDLE ? (f_pending && f_line == d_addr[24:4]) ||
                                       (fetch_miss && i_line_q == d_addr[24:4]) :
@@ -696,7 +695,6 @@ module wikireader_sdram #(
                         case (op)
                         OP_FETCH: begin
                             settle <= 2'b01;
-                            settle_line <= op_addr[24:4];
                             settle_fresh <= !op_stale && !(d_valid && d_write &&
                                                            d_addr[24:4] == op_addr[24:4]);
                             // Read the following line ahead unless a miss
