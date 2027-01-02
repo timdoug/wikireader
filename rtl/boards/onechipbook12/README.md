@@ -152,9 +152,14 @@ RAM written as an array.
 The fabric's `SHARED_REG_RAM` option reads the LCD, GPIO, interrupt,
 clock and SDRAM registers back from one 128×32 M4K block. Its read
 address is registered from each request as it is accepted, and a write
-merges its byte lanes into the word read. GPIO, interrupt, LCD, boot ROM
-and chip ID reads share a single byte aligner. DMA registers inside the
-interrupt range bypass it.
+merges its byte lanes into the word read.
+
+Internal RAM, the registers above, boot ROM and chip ID reads share one
+byte aligner. RAM returns a word one cycle after the request. I/O takes
+two cycles, so the fabric saves the byte offset alongside the I/O word.
+DMA registers inside the interrupt range already return the requested
+byte in the low bits and use an offset of zero. External SDRAM aligns
+its own reads and bypasses the aligner.
 
 All six 16-bit timers are present. Each prescaler checks just the low
 bits needed for the selected divisor and lets those bits wrap naturally.
@@ -449,8 +454,9 @@ The first board build runs the CPU at 42.95 MHz, twice the crystal.
 ## Board synthesis
 
 For fast iteration, run `make -C rtl onechipbook12-smoke` from the repo
-root. It exercises DMA, timers, interrupts and boot ROM collisions in
-Icarus. Set `FLASH` to an absolute path if the MBR image is elsewhere.
+root. It exercises SPI, DMA, timers, interrupt priority, boot ROM
+collisions and back-to-back RAM and I/O reads in Icarus. Set `FLASH`
+to an absolute path if the MBR image is elsewhere.
 Use the following commands from this directory for a batch of changes.
 
 | Command | What it checks | Output under `/private/tmp/q11/work/` |
