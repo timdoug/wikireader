@@ -107,7 +107,7 @@ module primer_runtime_test;
         write_timer(7'h2e, 16'h000b);   // external clock, preset, run
         write_itc(6'h06, 8'h03);        // timer 0 priority
         write_itc(6'h12, 8'h0c);        // timer 0 A and B enable
-        write_itc(6'h09, 8'h70);        // UART0 priority
+        write_itc(6'h09, 8'h30);        // tie UART0 with timer 0
         write_itc(6'h16, 8'h02);        // UART0 RX enable
         @(negedge clk);
         if (irq || wake)
@@ -121,6 +121,8 @@ module primer_runtime_test;
         expect_irq(8'd30, 4'd3);
 
         send_uart(8'h61);
+        expect_irq(8'd30, 4'd3);        // the lower vector wins the tie
+        write_itc(6'h09, 8'h70);
         expect_irq(8'd57, 4'd7);
         uart_addr = 1;
         #1;
@@ -134,7 +136,7 @@ module primer_runtime_test;
         expect_irq(8'd31, 4'd3);
         write_itc(6'h06, 0);            // enabled flag can wake HALT at priority 0
         @(negedge clk);
-        if (irq || !wake)
+        if (irq || !wake || vector !== 0)
             $fatal(1, "Enabled priority-zero cause didn't wake HALT");
         write_itc(6'h22, 8'h08);
         @(negedge clk);

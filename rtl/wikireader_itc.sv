@@ -90,43 +90,34 @@ module wikireader_itc #(
         end
     end endgenerate
 
+    // Keep sources in vector order. Each priority field supplies one
+    // candidate, using the lowest pending vector in its group. Mask only
+    // the priority so constant vector bits stay constant through the tree.
+    // Slot zero wins an all-zero tie, so preserve its idle vector of zero.
     wire [23:0] pending;
-    wire [71:0] levels;
-    assign pending[0] = regs[16][4] && regs[32][4];
-    assign levels[2:0] = regs[2][2:0];
-    // Port inputs 0-3 and key input 1.
-    assign pending[23:19] = {regs[16][5] && regs[32][5], regs[16][3:0] & regs[32][3:0]};
-    assign levels[71:57] = {regs[2][6:4], regs[1][6:4], regs[1][2:0], regs[0][6:4], regs[0][2:0]};
-    generate for (i = 0; i < 6; i = i + 1) begin : timer_irq
-        localparam integer SHIFT = i % 2 == 0 ? 0 : 4;
-        wire [7:0] irq = regs[18+i/2] & regs[34+i/2];
-        assign pending[2*i+1 +: 2] = irq[SHIFT+2 +: 2];
-        assign levels[6*i+3 +: 6] = {2{regs[6+i/2][SHIFT +: 3]}};
-    end endgenerate
-    assign pending[18:13] = regs[22][5:0] & regs[38][5:0];
-    assign levels[47:39] = {3{regs[9][6:4]}};
-    assign levels[56:48] = {3{regs[10][2:0]}};
-
-    // Sources sharing a priority register form one candidate, the lowest
-    // pending source of the group. The highest level wins and the lowest
-    // source wins a tie, so the candidates are in vector order: port inputs
-    // 0-3, key inputs 0 and 1, the timers and the serial interfaces.
     wire [153:0] candidates;
-    assign candidates[11*4 +: 11] = pending[0] ? {levels[2:0], 8'd20} : 11'b0;
-    generate for (i = 0; i < 5; i = i + 1) begin : input_candidate
-        localparam [7:0] VECTOR = i == 4 ? 8'd21 : 8'd16 + 8'(i);
-        localparam integer SLOT = i == 4 ? 5 : i;
-        assign candidates[11*SLOT +: 11] = pending[19+i] ? {levels[57+3*i +: 3], VECTOR} : 11'b0;
+    assign pending[5:0] = regs[16][5:0] & regs[32][5:0];
+    generate for (i = 0; i < 6; i = i + 1) begin : input_candidate
+        localparam [7:0] VECTOR = 8'd16 + 8'(i);
+        wire [2:0] level = regs[i/2][4*(i%2) +: 3];
+        assign candidates[11*i +: 11] = {pending[i] ? level : 3'b0,
+                                         i == 0 && !pending[i] ? 8'd0 : VECTOR};
     end endgenerate
     generate for (i = 0; i < 6; i = i + 1) begin : timer_candidate
-        wire [1:0] request = pending[2*i+1 +: 2];
-        assign candidates[11*(i+6) +: 11] = request == 0 ? 11'b0 :
-            {levels[6*i+3 +: 3], 8'd30 + 8'(4*i) + {7'b0, !request[0]}};
+        localparam integer SHIFT = 4*(i%2);
+        localparam [7:0] VECTOR = 8'd30 + 8'(4*i);
+        wire [2:0] level = regs[6+i/2][SHIFT +: 3];
+        wire [1:0] request = regs[18+i/2][SHIFT+2 +: 2] & regs[34+i/2][SHIFT+2 +: 2];
+        assign pending[6+2*i +: 2] = request;
+        assign candidates[11*(i+6) +: 11] = {|request ? level : 3'b0, VECTOR[7:1], !request[0]};
     end endgenerate
+    assign pending[23:18] = regs[22][5:0] & regs[38][5:0];
     generate for (i = 0; i < 2; i = i + 1) begin : serial_candidate
-        wire [2:0] request = pending[13+3*i +: 3];
-        assign candidates[11*(i+12) +: 11] = request == 0 ? 11'b0 :
-            {levels[39+9*i +: 3], 8'd56 + 8'(4*i) + {6'b0, request[0] ? 2'd0 : request[1] ? 2'd1 : 2'd2}};
+        localparam [7:0] VECTOR = 8'd56 + 8'(4*i);
+        wire [2:0] level = i == 0 ? regs[9][6:4] : regs[10][2:0];
+        wire [2:0] request = pending[18+3*i +: 3];
+        wire [1:0] source = request[0] ? 2'd0 : request[1] ? 2'd1 : 2'd2;
+        assign candidates[11*(i+12) +: 11] = {|request ? level : 3'b0, VECTOR[7:2], source};
     end endgenerate
 
     function automatic [10:0] select_irq(input [153:0] choices);
