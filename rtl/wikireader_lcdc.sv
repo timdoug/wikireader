@@ -93,16 +93,20 @@ module wikireader_lcdc #(
     wire [9:0] pip_y_start = ssp[25:16];
     wire [9:0] pip_x_end = sep[9:0];
     wire [9:0] pip_y_end = sep[25:16];
-    wire pip = ssp[31] && word_x >= pip_x_start && word_x <= pip_x_end &&
-               row_y >= pip_y_start && row_y <= pip_y_end;
+    // The subtractions yield both the PIP coordinates and the lower
+    // bound tests. Keep all ten origin bits for the borrow checks.
+    wire [10:0] pip_column = {1'b0, word_x} - {1'b0, pip_x_start};
+    wire [10:0] pip_row = {1'b0, row_y} - {1'b0, pip_y_start};
+    wire pip = ssp[31] && !pip_column[10] && word_x <= pip_x_end &&
+               !pip_row[10] && row_y <= pip_y_end;
 
     wire [9:0] main_stride = mladd[9:0];
     wire [10:0] stride = pip ? {1'b0, pip_x_end} - {1'b0, pip_x_start} + 11'd1 :
                          main_stride == 0 ? 11'd8 : {1'b0, main_stride};
-    // The full-width PIP test guarantees that a selected origin fits
-    // within the scan coordinates. Keep the multiplier as narrow as y.
-    wire [7:0] row = pip ? y - pip_y_start[7:0] : y;
-    wire [2:0] word_column = pip ? x[7:5] - pip_x_start[2:0] : x[7:5];
+    // A selected origin fits the scan coordinates. Even with a 1,024
+    // word stride, the largest word offset is 255 * 1,024 + 7.
+    wire [7:0] row = pip ? pip_row[7:0] : y;
+    wire [2:0] word_column = pip ? pip_column[2:0] : x[7:5];
     wire [31:0] base = pip ? sadd : madd;
     wire visible = x < 8'd240 && y < 8'd208 && ps[1:0] == 2'b11 && base != 0;
     assign pixel_bit = ~x[2:0];  // A byte's most significant bit appears first.
@@ -112,7 +116,7 @@ module wikireader_lcdc #(
         reg [7:0] row_q;
         reg [2:0] column_q;
         reg [31:0] base_q, base_qq, address_q;
-        reg [20:0] offset_q;
+        reg [17:0] offset_q;
         reg [1:0] byte_q, byte_qq;
         reg [2:0] visible_q;
         always @(posedge clk) begin
@@ -121,17 +125,17 @@ module wikireader_lcdc #(
             column_q <= word_column;
             base_q <= base;
             byte_q <= x[4:3];
-            offset_q <= row_q * stride_q + {18'b0, column_q};
+            offset_q <= row_q * stride_q + {15'b0, column_q};
             base_qq <= base_q;
             byte_qq <= byte_q;
-            address_q <= base_qq + {9'b0, offset_q, byte_qq};
+            address_q <= base_qq + {12'b0, offset_q, byte_qq};
             visible_q <= {visible_q[1:0], visible};
         end
         assign pixel_valid = visible_q[2];
         assign pixel_address = address_q;
     end else begin : direct
-        wire [20:0] word_offset = row * stride + {18'b0, word_column};
+        wire [17:0] word_offset = row * stride + {15'b0, word_column};
         assign pixel_valid = visible;
-        assign pixel_address = base + {9'b0, word_offset, x[4:3]};
+        assign pixel_address = base + {12'b0, word_offset, x[4:3]};
     end endgenerate
 endmodule
