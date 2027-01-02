@@ -63,6 +63,14 @@ the block RAM returns them. The following line is then read. A line index is mar
 when a store lands on it, and a fill that no store to its line overlapped
 clears the mark.
 
+On OneChipBook the lower 64 words of the fetch M4K hold the 140-byte
+boot program and padding. Only the upper 64 words accept cache fills.
+The full 1 KiB ROM window still reads back with zeros beyond the image.
+The build rejects nonzero bytes beyond the first 256. A data read of
+the ROM takes the port for one clock and a simultaneous SDRAM instruction
+fetch retries. Linux reached the prompt 291,263,391 clocks after Grifo
+in Verilator both before and after sharing the RAM.
+
 The data port reads through a 512-byte write-through cache of 16-byte
 lines, direct mapped, with its tags and data in two M4K blocks. A read
 hit's word goes to the core with `d_early` in the clock after the access
@@ -84,6 +92,12 @@ clock. The SD specification allows up to 25 MHz in SPI mode. The boot flash
 is on the same SPI block and keeps the selected rate, 10.7 MHz at the
 fastest: `epcs_flash.sv` needs SCK low for two clocks to change the address
 bits before the EPCS samples them.
+
+SD DMA shares an address incrementer between RX stores and TX sends.
+The IDMA source register holds the payload after the load. A second
+register holds either the received word or the decremented IDMA count
+until memory accepts the write. The fabric selects the bus directly
+from the DMA request and blocks new transfers through its reply cycle.
 
 ### CPU core and internal RAM
 
@@ -434,19 +448,38 @@ The first board build runs the CPU at 42.95 MHz, twice the crystal.
 
 ## Board synthesis
 
-Each invocation builds one placement seed at most. From this directory,
-choose the shortest check that answers the question.
+For fast iteration, run `make -C rtl onechipbook12-smoke` from the repo
+root. It exercises DMA, timers, interrupts and boot ROM collisions in
+Icarus. Set `FLASH` to an absolute path if the MBR image is elsewhere.
+Use the following commands from this directory for a batch of changes.
 
 | Command | What it checks | Output under `/private/tmp/q11/work/` |
 | --- | --- | --- |
-| `./board.sh map` | Synthesis totals before packing, about 9 minutes under emulation | `board/` |
+| `./board.sh map` | Mapped LUTs and register counts, without fitting | `board-map/` |
 | `./board.sh quick` | Fast Fit and TimeQuest at the board clocks, skipping assembly | `board-quick/` |
-| `./board.sh` | High-effort placement, routing, timing and EPCS image, about 37 minutes under emulation | `board/onechipbook12.rpd` |
+| `./board.sh` | High-effort placement, routing, timing and EPCS image | `board/onechipbook12.rpd` |
 
 The script replaces its output directory at the start of a build.
-The quick path keeps the last programming image intact. Fast Fit gives
+Both shorter runs keep the last programming image intact. Fast Fit gives
 an early timing estimate. Check the full build's slack before programming
 with `tools/ocb-epcs`. A seed sweep is useful if timing is marginal.
+
+### Synthesis comparisons
+
+Quartus counts register-only cells separately before packing. The map
+script adds the top-level LUT-only and LUT/register columns. This sum
+matched the fitted LE count in six previous Minimize Area builds. The
+fitter can still need extra LEs for registers. Only a fit checks routing
+and timing.
+
+| Cumulative change | Mapped LUTs | Registers |
+| --- | ---: | ---: |
+| Cyclone Area baseline (`a45daeef`) | 10,937 | 4,111 |
+| Share SD DMA registers and incrementer | 10,801 | 4,079 |
+| Simplify arbitration and timer reads | 10,764 | 4,079 |
+| Share fetch RAM with boot ROM (`d134663c`) | 10,675 | 4,049 |
+
+### Fitted baseline at `a45daeef`
 
 The EP1C12Q240C8 build supports both scaled and full-screen scanout.
 Fast Fit of the 11,333 LE build missed CPU setup by 7.817 ns. The
@@ -493,7 +526,7 @@ write enable (1.446 ns slack).
 If an edit needs more setup margin, remove the packing assignment to
 use Auto. With all six timers, Auto gave 1.741, 1.176 and 1.493 ns of
 CPU setup slack for seeds 1, 2 and 3 before full-screen scanout.
-The current packed build uses 1,198 of 1,206 logic array blocks, up
+The 10,937 LE build uses 1,198 of 1,206 logic array blocks, up
 from 1,194. Average interconnect usage remains 66%. Most free elements
 are in partly occupied blocks, so check placement after adding a feature.
 
@@ -533,10 +566,8 @@ The M4K blocks hold the internal RAM (44), the register file (2), the
 shared register RAM, the SDRAM controller's fetch cache, data cache tags,
 data cache and display buffer, and the VGA row buffer. Cyclone I has no
 LUT RAM, so every register array either fills a whole M4K block or becomes
-flip-flops, and Quartus builds RAMs of eight words from logic. The boot
-ROM is built from logic (`BOOT_ROM_LOGIC` on the fabric): as a block ROM it
-fills two M4K blocks, and Quartus then builds the register file from 1,184
-logic elements.
+flip-flops, and Quartus builds RAMs of eight words from logic. This baseline built the boot ROM from logic.
+Sharing it with the fetch cache keeps both M4K register file banks.
 
 ### Trading compatibility or speed for space
 

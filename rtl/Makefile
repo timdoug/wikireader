@@ -412,7 +412,10 @@ onechipbook12-test: $(OCB_TEST) $(PRIMER_STOCK)/boot-cache.hex $(PRIMER_STOCK)/r
 	$(OCB_TEST) $(OCB_TEST_FLAGS) "$(CARD)" $(OCB_BUILD)/guest.pgm $(OCB_BUILD)/screen.pgm
 
 # Use the board's behavioral RAM models for the ROM and fetch collisions.
-.PHONY: onechipbook12-boot-rom-test
+.PHONY: onechipbook12-smoke onechipbook12-boot-rom-test
+onechipbook12-smoke: FLASH ?= ../samo-lib/mbr/flash.rom
+onechipbook12-smoke: primer-sd-dma-test primer-runtime-test onechipbook12-boot-rom-test
+
 onechipbook12-boot-rom-test: $(DECODE) $(PRIMER_STOCK)/boot-cache.hex $(OCB_BUILD)/epcs-boot.hex
 	$(IVERILOG) -g2012 -DVERILATOR -Ibuild -s boot_rom_test -o $(OCB_BUILD)/boot-rom.vvp \
 		$(OCB)/boot_rom_test.sv $(OCB_RTL) $(OCB)/sim/cyclone_asmiblock.sv
