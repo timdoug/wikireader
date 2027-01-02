@@ -161,6 +161,10 @@ DMA registers inside the interrupt range already return the requested
 byte in the low bits and use an offset of zero. External SDRAM aligns
 its own reads and bypasses the aligner.
 
+On writes the fabric saves the internal RAM's shifted word for the LCD,
+GPIO and interrupt registers. It also keeps the original data for
+peripherals such as DMA that take a byte in the low bits.
+
 All six 16-bit timers are present. Each prescaler checks just the low
 bits needed for the selected divisor and lets those bits wrap naturally.
 The timers share two selectors for the high ten and low six bits of a

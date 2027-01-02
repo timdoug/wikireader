@@ -5,7 +5,9 @@ module wikireader_gpio #(
     // wikireader_lcdc.
     parameter SHARED_STORAGE = 0,
     // The fabric can align the read with its other byte-addressed words.
-    parameter WORD_READ = 0
+    parameter WORD_READ = 0,
+    // The fabric already shifted wdata into the addressed byte lanes.
+    parameter WORD_WRITE = 0
 ) (
     input wire clk, reset, write,
     input wire [6:0] addr,
@@ -99,7 +101,7 @@ module wikireader_gpio #(
 
     wire [6:0] base = {addr[6:2], 2'b0};
     wire [3:0] lanes = (size == 0 ? 4'b0001 : size == 1 ? 4'b0011 : 4'b1111) << addr[1:0];
-    wire [31:0] data = (wdata << {addr[1:0], 3'b0}) &
+    wire [31:0] data = (WORD_WRITE ? wdata : wdata << {addr[1:0], 3'b0}) &
                        {mask(base + 7'd3), mask(base + 7'd2), mask(base + 7'd1), mask(base)};
     wire [31:0] stored_word;
     assign storage_lanes = SHARED_STORAGE ? {4{write}} & lanes : 4'b0;

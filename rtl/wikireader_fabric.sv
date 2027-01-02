@@ -204,6 +204,9 @@ module wikireader_fabric #(
     wire [31:0] p_addr = dma_valid ? dma_addr : c_d_addr;
     wire [1:0] p_size = dma_valid ? dma_size : c_d_size;
     wire [31:0] p_wdata = dma_valid ? dma_wdata : c_d_wdata;
+    // Internal RAM uses the shifted word immediately. Save the same
+    // word for byte-lane peripherals alongside the raw I/O payload.
+    wire [31:0] b_wdata = p_wdata << {p_addr[1:0], 3'b0};
     wire any_ready = ram_ready || io_ready || ext_d_ready;
     wire p_busy = p_write ? ext_d_store_busy : ext_d_busy;
     wire p_accept = p_req && !p_busy && (!pend || (any_ready && !pend_dma));
@@ -224,7 +227,7 @@ module wikireader_fabric #(
     // The peripherals take a registered request in the cycle after it is
     // accepted and their answer is registered again.
     reg io_write;
-    reg [31:0] io_addr, io_wdata, io_data;
+    reg [31:0] io_addr, io_wdata, io_aligned, io_data;
     reg [1:0] io_size, io_byte, b_bank;
     wire [31:0] b_word;
     // The internal RAM returns a word one cycle after acceptance. I/O
@@ -238,6 +241,7 @@ module wikireader_fabric #(
         io_addr <= p_addr;
         io_size <= p_size;
         io_wdata <= p_wdata;
+        io_aligned <= b_wdata;
         b_bank <= p_slot[12:11];
         if (reset) begin
             pend <= 0;
@@ -263,7 +267,7 @@ module wikireader_fabric #(
     // ------------------------------------------------------------------
     wire [31:0] pixel_address, lcd_read;
     wire [3:0] lcd_storage_lanes, boot_storage_lanes;
-    wire [31:0] lcd_storage_wdata, boot_storage_wdata, storage_word;
+    wire [31:0] storage_wdata, storage_word;
     wire [7:0] x = scan_x, y = scan_y, fetch_x = scan_fetch_x;
     wire pixel_valid;
     wire video_fetch = scan_fetch, video_load = scan_load, video_row_start = scan_row_start;
@@ -341,11 +345,11 @@ module wikireader_fabric #(
 
     // A group's word address leaves the LCD controller three clocks after
     // the coordinates are held, and the word is read two clocks later.
-    wikireader_lcdc #(.REGISTERED(1), .SHARED_STORAGE(SHARED_REG_RAM), .WORD_READ(1)) lcd (
+    wikireader_lcdc #(.REGISTERED(1), .SHARED_STORAGE(SHARED_REG_RAM), .WORD_READ(1), .WORD_WRITE(1)) lcd (
         .clk(clk), .reset(reset),
         .write(io_strobe && io_write && io_addr[31:8] == 24'h00301a),
-        .size(io_size), .offset(io_addr[7:0]), .wdata(io_wdata), .rdata(lcd_read),
-        .storage_lanes(lcd_storage_lanes), .storage_wdata(lcd_storage_wdata),
+        .size(io_size), .offset(io_addr[7:0]), .wdata(io_aligned), .rdata(lcd_read),
+        .storage_lanes(lcd_storage_lanes), .storage_wdata(),
         .storage_word(storage_word),
         .x({video_column, 5'b0}), .y(video_row), .pixel_valid(pixel_valid),
         .pixel_address(pixel_address), .pixel_bit(), .ivram_area0(ivram_area0)
@@ -393,7 +397,6 @@ module wikireader_fabric #(
     // ------------------------------------------------------------------
     wire b_write = p_accept && p_write && p_ram;
     wire [3:0] b_lanes = (p_size == 0 ? 4'b0001 : p_size == 1 ? 4'b0011 : 4'b1111) << p_addr[1:0];
-    wire [31:0] b_wdata = p_wdata << {p_addr[1:0], 3'b0};
     genvar bank, lane;
     generate if (GOWIN_RAM) begin : vendor_ram
         // The DPBs initialize to zero, matching the stock boot's empty
@@ -476,9 +479,10 @@ module wikireader_fabric #(
                          .ETHERNET(ETHERNET)) boot_io (
         .clk(clk), .reset(reset), .access(io_strobe && io_addr[31:16] == 16'h0030),
         .write(io_write), .addr(io_addr[15:0]), .size(io_size), .wdata(io_wdata),
+        .aligned_wdata(io_aligned),
         .rdata(boot_io_data), .word_read(boot_word_read), .read_word(boot_read_word),
         .storage_lanes(boot_storage_lanes),
-        .storage_wdata(boot_storage_wdata), .storage_word(storage_word),
+        .storage_wdata(storage_wdata), .storage_word(storage_word),
         .buttons(buttons), .sd_miso(sd_miso), .console_rx(uart_rx),
         .touch_rx(touch_rx), .keyboard_access(keyboard_access),
         .keyboard_rdata(keyboard_rdata), .keyboard_interrupt(keyboard_interrupt),
@@ -548,13 +552,12 @@ module wikireader_fabric #(
         reg [6:0] sweep = 0;
         wire [3:0] lanes = lcd_storage_lanes | boot_storage_lanes;
         wire [31:0] mask = {{8{lanes[3]}}, {8{lanes[2]}}, {8{lanes[1]}}, {8{lanes[0]}}};
-        wire [31:0] data = lcd_storage_lanes != 0 ? lcd_storage_wdata : boot_storage_wdata;
         always @(posedge clk) begin
             sweep <= reset ? sweep + 7'd1 : 7'd0;
             if (reset)
                 storage[ADDR_BITS'(sweep)] <= storage_reset(sweep);
             else if (lanes != 0)
-                storage[ADDR_BITS'(storage_index(io_addr))] <= (storage_q & ~mask) | (data & mask);
+                storage[ADDR_BITS'(storage_index(io_addr))] <= (storage_q & ~mask) | (storage_wdata & mask);
             storage_q <= storage[read_index];
         end
         assign storage_word = storage_q;

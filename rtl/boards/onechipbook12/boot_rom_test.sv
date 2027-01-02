@@ -114,6 +114,20 @@ module boot_rom_test;
             if (dut.fabric.c_d_ready !== 1 || dut.fabric.d_rdata !== (32'h87654321 >> (8*(3-n))))
                 $fatal(1, "LCD byte offset %0d", 3-n);
         end
+        // Check partial writes to each byte-lane peripheral. GPIO masks
+        // bit 7 of both upper bytes at 0x384. DMA takes unshifted data.
+        register_access('h1a19, 1, 'ha5);
+        register_access('h0384, 1, 'h5a);
+        register_access('h0263, 1, 'h78);
+        data_size = 1;
+        register_access('h1a1a, 1, 'hcdef);
+        register_access('h0386, 1, 'hff81);
+        register_access('h0260, 1, 'h1234);
+        data_size = 2;
+        register_access('h1a18, 0, 'hcdefa521);
+        register_access('h0384, 0, 'h7f01005a);
+        register_access('h0260, 0, 'h78001234);
+        data_size = 0;
         register_access('h0299, 1, 'h99);
         register_access('h0299, 0, 'h99);
         $display("Boot ROM, simultaneous fetches and shared register reads passed");

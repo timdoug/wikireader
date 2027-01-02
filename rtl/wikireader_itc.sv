@@ -5,7 +5,9 @@ module wikireader_itc #(
     // wikireader_lcdc.
     parameter SHARED_STORAGE = 0,
     // The fabric can align the read with its other byte-addressed words.
-    parameter WORD_READ = 0
+    parameter WORD_READ = 0,
+    // The fabric already shifted wdata into the addressed byte lanes.
+    parameter WORD_WRITE = 0
 ) (
     input wire clk, reset, write,
     input wire [5:0] offset,
@@ -31,7 +33,7 @@ module wikireader_itc #(
     wire [5:0] base = {offset[5:2], 2'b0};
     wire [31:0] stored_word;
     wire [31:0] word;
-    wire [31:0] write_data = wdata << {offset[1:0], 3'b0};
+    wire [31:0] write_data = WORD_WRITE ? wdata : wdata << {offset[1:0], 3'b0};
     wire [3:0] lanes = (size == 0 ? 4'b0001 : size == 1 ? 4'b0011 : 4'b1111) << offset[1:0];
     wire w1c = regs[63][0];
     assign rdata = WORD_READ ? word : word >> {offset[1:0], 3'b0};
