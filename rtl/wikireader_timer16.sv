@@ -14,7 +14,7 @@ module wikireader_timer16 #(
     reg advanced;
     reg [5:0] paused;
     reg [15:0] dac [0:2];
-    wire [15:0] channel_regs [0:23];
+    wire [15:0] channel_data [0:5];
     wire [3:0] clock_regs [0:5];
     wire [2:0] dac_write;
 
@@ -23,9 +23,8 @@ module wikireader_timer16 #(
     integer j;
     always @* begin
         rdata = 0;
-        for (j = 0; j < 24; j = j + 1)
-            if (offset == 7'(2*j))
-                rdata = rdata | channel_regs[j];
+        for (j = 0; j < 6; j = j + 1)
+            rdata = rdata | channel_data[j];
         for (j = 0; j < 6; j = j + 1)
             if (offset == 7'h60 + 7'(2*j))
                 rdata = rdata | {12'b0, clock_regs[j]};
@@ -67,10 +66,7 @@ module wikireader_timer16 #(
     wire cascade_pulse;
     generate for (i = 0; i < 6; i = i + 1) begin : timer
         if (!CHANNELS[i]) begin : absent
-            assign channel_regs[4*i + 0] = 0;
-            assign channel_regs[4*i + 1] = 0;
-            assign channel_regs[4*i + 2] = 0;
-            assign channel_regs[4*i + 3] = 0;
+            assign channel_data[i] = 0;
             assign clock_regs[i] = 0;
             assign compare_a[i] = 0;
             assign compare_b[i] = 0;
@@ -97,10 +93,17 @@ module wikireader_timer16 #(
             wire write_a = (write && offset == BASE) || dac_write[DAC_INDEX];
             wire [15:0] a_data = i % 2 == 1 ? odd_data : even_data;
 
-            assign channel_regs[4*i + 0] = control[5] ? a_buffer : a;
-            assign channel_regs[4*i + 1] = control[5] ? b_buffer : b;
-            assign channel_regs[4*i + 2] = counter;
-            assign channel_regs[4*i + 3] = {7'b0, control};
+            // Decode the buffer bit with the address, so each pair of
+            // active and buffered bits feeds one four-input LUT.
+            wire read_a = offset == BASE;
+            wire read_b = offset == BASE + 7'd2;
+            assign channel_data[i] =
+                ({16{read_a && !control[5]}} & a) |
+                ({16{read_a &&  control[5]}} & a_buffer) |
+                ({16{read_b && !control[5]}} & b) |
+                ({16{read_b &&  control[5]}} & b_buffer) |
+                ({16{offset == BASE + 7'd4}} & counter) |
+                ({16{offset == BASE + 7'd6}} & {7'b0, control});
             assign clock_regs[i] = prescale;
             wire b_match = step && counter == b;
             wire a_match = step && (b_match ? next_a_zero : next_count == a);

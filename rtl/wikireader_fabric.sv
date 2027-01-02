@@ -194,23 +194,23 @@ module wikireader_fabric #(
     // The DMA controller takes the port ahead of the core. Each accepted
     // request is answered by exactly one of the three ready strobes.
     reg pend, pend_dma, ram_ready, io_strobe, io_ready;
-    wire dma_grant = dma_valid && !(pend && pend_dma);
-    // The core is told the port is busy while a DMA transfer is outstanding,
-    // so its request must not be accepted on the edge that completes one.
+    // The DMA request stays valid until its reply. Select the bus with
+    // that request alone and block acceptance while DMA owns the port,
+    // including the reply cycle. This keeps pend_dma off the address mux.
     wire dma_outstanding = pend && pend_dma;
-    wire p_req = dma_grant || (c_d_req && !dma_outstanding);
-    wire p_write = dma_grant ? dma_write : c_d_write;
-    wire [31:0] p_addr = dma_grant ? dma_addr : c_d_addr;
-    wire [1:0] p_size = dma_grant ? dma_size : c_d_size;
-    wire [31:0] p_wdata = dma_grant ? dma_wdata : c_d_wdata;
+    wire p_req = dma_valid || c_d_req;
+    wire p_write = dma_valid ? dma_write : c_d_write;
+    wire [31:0] p_addr = dma_valid ? dma_addr : c_d_addr;
+    wire [1:0] p_size = dma_valid ? dma_size : c_d_size;
+    wire [31:0] p_wdata = dma_valid ? dma_wdata : c_d_wdata;
     wire any_ready = ram_ready || io_ready || ext_d_ready;
     wire p_busy = p_write ? ext_d_store_busy : ext_d_busy;
-    wire p_accept = p_req && !p_busy && (!pend || any_ready);
+    wire p_accept = p_req && !p_busy && (!pend || (any_ready && !pend_dma));
     wire [13:0] p_slot = ram_slot(p_addr, ivram_area0);
     wire p_ram = p_slot[13];
     wire p_external = external(p_addr);
     wire io_accept = p_accept && !p_ram && !p_external;
-    assign c_d_busy = (c_d_write ? ext_d_store_busy : ext_d_busy) || dma_grant || dma_outstanding;
+    assign c_d_busy = (c_d_write ? ext_d_store_busy : ext_d_busy) || dma_valid || dma_outstanding;
     assign c_d_ready = any_ready && !pend_dma;
     assign c_d_early = ext_d_early && !pend_dma;
     wire dma_ready = any_ready && pend_dma;
@@ -246,7 +246,7 @@ module wikireader_fabric #(
                 pend <= 0;
             if (p_accept) begin
                 pend <= 1;
-                pend_dma <= dma_grant;
+                pend_dma <= dma_valid;
             end
             ram_ready <= p_accept && p_ram;
             io_strobe <= io_accept;
