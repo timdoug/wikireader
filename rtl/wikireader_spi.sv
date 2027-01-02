@@ -23,13 +23,19 @@ module wikireader_spi #(
     reg queued, rx_full, rx_overflow, shifting, trailing;
     reg [4:0] last_bit, bit_index;
     reg [7:0] half_period, half_count;
-    reg [17:0] wait_halves;
+    // Count the inter-character delay through zero. Loading 2*N+1
+    // gives 2*(N+1) half periods before bit 17 signals underflow.
+    reg [17:0] wait_count;
+    wire waiting = !wait_count[17];
 
     wire enabled = clock_enable && ctl[1:0] == 2'b11;
     wire cpu_tx_write = access && write && word_addr == 1;
     wire cpu_rx_read = access && !write && word_addr == 0;
     wire fast = FAST_SCK && !slow;
-    wire launch = enabled && !shifting && queued && wait_halves == 0;
+    // Half periods are powers of two. A mask of low ones is the reload
+    // value, including 8'hff for a slow half period of 256 clocks.
+    wire [7:0] reload = ~((fast ? 8'hff : 8'hfe) << ctl[6:4]);
+    wire launch = enabled && !shifting && queued && !waiting;
     assign dma_tx_request = launch;
     assign dma_tx_ready = enabled && !cpu_tx_write && (!queued || launch);
     assign dma_rx_valid = enabled && !cpu_rx_read && rx_full;
@@ -78,7 +84,7 @@ module wikireader_spi #(
             bit_index <= 0;
             half_period <= 1;
             half_count <= 1;
-            wait_halves <= 0;
+            wait_count <= 18'h3ffff;
         end else if (clock_enable) begin
             if (rx_read) begin
                 rx_full <= 0;
@@ -100,8 +106,8 @@ module wikireader_spi #(
                 rx_shift <= 0;
                 last_bit <= ctl[14:10];
                 bit_index <= 0;
-                half_period <= ((fast ? 8'd1 : 8'd2) << ctl[6:4]) - 1'b1;
-                half_count <= ((fast ? 8'd1 : 8'd2) << ctl[6:4]) - 1'b1;
+                half_period <= reload;
+                half_count <= reload;
                 shifting <= 1;
                 trailing <= 0;
             end else if (shifting && enabled) begin
@@ -118,7 +124,7 @@ module wikireader_spi #(
                             rx_full <= 1;
                             rx_overflow <= !rx_read && (rx_full || rx_overflow);
                             shifting <= 0;
-                            wait_halves <= {1'b0, wait_clocks, 1'b0} + 18'd2;
+                            wait_count <= {1'b0, wait_clocks, 1'b1};
                         end else begin
                             bit_index <= bit_index + 1'b1;
                             if (!ctl[9])
@@ -128,12 +134,12 @@ module wikireader_spi #(
                         tx_shift <= tx_shift << 1;
                     end
                 end
-            end else if (wait_halves != 0) begin
+            end else if (waiting) begin
                 if (half_count != 0)
                     half_count <= half_count - 1'b1;
                 else begin
                     half_count <= half_period;
-                    wait_halves <= wait_halves - 1'b1;
+                    wait_count <= wait_count - 1'b1;
                 end
             end
             if (tx_write && (!queued || launch)) begin
