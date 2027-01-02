@@ -60,11 +60,14 @@ module onechipbook12_vga #(
     wire rows = v >= TOP && v < BOTTOM;
     wire in_image = rows && h >= LEFT && h < RIGHT;
 
-    function automatic near(input [7:0] a, input [7:0] b);
-        near = a - b <= 8'd3 || b - a <= 8'd3;
+    // The seven-dot cross uses the same wrapped 8-bit distance for
+    // both arms. Values 253 through 255 represent -3 through -1.
+    function automatic near(input [7:0] delta);
+        near = delta <= 8'd3 || delta >= 8'd253;
     endfunction
-    wire pointer = pointer_shown && ((gx == pointer_x && near(gy, pointer_y)) ||
-                                     (gy == pointer_y && near(gx, pointer_x)));
+    wire [7:0] dx = gx - pointer_x;
+    wire [7:0] dy = gy - pointer_y;
+    wire pointer = pointer_shown && ((dx == 0 && near(dy)) || (dy == 0 && near(dx)));
     reg in_image_q, pointer_q, hs_q, vs_q;
 
     always @(posedge pclk) begin
