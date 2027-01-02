@@ -195,8 +195,14 @@ module primer_sd_dma_test #(parameter integer RAM_BITS = 25);
         // control register's low byte extends the count.
         size = 2;
         set_reg(16'h1198, 32'h1234_5678);
+        check_reg(16'h1184, 32'h1001_0000);
+        check_reg(16'h1188, 32'h0030_1704);
+        check_reg(16'h1194, 32'h0030_1700);
         check_reg(16'h1198, 32'h1234_5678);
         size = 1;
+        check_reg(16'h1186, 'h1001);
+        check_reg(16'h1188, 'h1704);
+        check_reg(16'h1194, 'h1700);
         check_reg(16'h119a, 'h1234);
         set_reg(16'h1152, 'h8001);
         set_reg(16'h1150, 'h0002);

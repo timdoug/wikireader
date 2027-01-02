@@ -66,6 +66,11 @@ module wikireader_sd_dma #(parameter integer RAM_BITS = 25) (
     wire [31:0] next_address = mem_addr + (mem_size == WORD ? 32'd4 : 32'd1);
     wire [15:0] address_high = addr[1] ? wdata[15:0] : wdata[31:16];
 
+    // Select one address before choosing its high half or the full word.
+    // Bit 4 selects RX and bit 3 selects the destination in both channels.
+    wire [31:0] address_word = addr[4] ? (addr[3] ? rx_destination : rx_source) :
+                                         (addr[3] ? tx_destination : tx_source);
+
     always @* begin
         selected = 1'b1;
         rdata = 0;
@@ -88,15 +93,11 @@ module wikireader_sd_dma #(parameter integer RAM_BITS = 25) (
             16'h115c: rdata = {31'b0, rx_enabled};
             16'h115e: rdata = {31'b0, spi_rx_valid};
             16'h1182: rdata = {31'b0, tx_word};
-            16'h1184: rdata = size == WORD ? tx_source : {16'b0, tx_source[15:0]};
-            16'h1186: rdata = {16'b0, tx_source[31:16]};
-            16'h1188: rdata = size == WORD ? tx_destination : {16'b0, tx_destination[15:0]};
-            16'h118a: rdata = {16'b0, tx_destination[31:16]};
             16'h1192: rdata = {31'b0, rx_word};
-            16'h1194: rdata = size == WORD ? rx_source : {16'b0, rx_source[15:0]};
-            16'h1196: rdata = {16'b0, rx_source[31:16]};
-            16'h1198: rdata = size == WORD ? rx_destination : {16'b0, rx_destination[15:0]};
-            16'h119a: rdata = {16'b0, rx_destination[31:16]};
+            16'h1184, 16'h1188, 16'h1194, 16'h1198:
+                rdata = size == WORD ? address_word : {16'b0, address_word[15:0]};
+            16'h1186, 16'h118a, 16'h1196, 16'h119a:
+                rdata = {16'b0, address_word[31:16]};
             16'h119c: rdata = {31'b0, advanced};
             default: selected = 1'b0;
         endcase
