@@ -202,7 +202,11 @@ output. Reset, a zero write, or a normal LCDC MADD write selects the
 scaled panel. The output switches during vertical blanking. Each row
 is 128 bytes, bit 7 first, with set bits black. The scanner fetches
 four 32-byte blocks through the display port while showing the previous
-row. Both modes share the same two-row block RAM. The FPGA pointer
+row. Both modes share the same two-row block RAM. The falling-edge
+SDRAM buffer read feeds a halfword register on the next rising edge.
+Byte selection and the row RAM write then have a full CPU clock. This
+delays both modes' row writes by one clock and keeps the same request
+rate and pixel timing. The FPGA pointer
 overlay belongs to the scaled panel. X draws its own cursor.
 
 `make -C rtl native-video-test` at the repository root checks every

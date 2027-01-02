@@ -76,16 +76,29 @@ module wikireader_video_rows #(
     end
 
     // Pack the classic scanner's serial dots in the same bit order as D1.
-    reg [6:0] dots;
-    always @(posedge clk)
-        if (store)
-            dots <= {dots[5:0], black};
-    wire [7:0] byte_data = native_word[{pos[1:0], 3'b000} +: 8];
+    reg [7:0] dots;
     wire [7:0] classic_addr = {store_addr[8], 2'b00, store_addr[7:3]};
+
+    // SDRAM returns native_word on the falling edge. Select just the
+    // halfword in that half cycle. The byte and mode selects then get a
+    // full clock before the row RAM write. Delay both modes together so
+    // copy still wins a simultaneous write during a mode change.
+    reg [15:0] half_q;
+    reg [7:0] addr_q;
+    reg write_q, copy_q;
+    always @(posedge clk) begin
+        if (store)
+            dots <= {dots[6:0], black};
+        half_q <= pos[1] ? native_word[31:16] : native_word[15:0];
+        addr_q <= copy ? pos : classic_addr;
+        copy_q <= copy;
+        write_q <= !reset && (copy || (store && &store_addr[2:0]));
+    end
+    wire [7:0] byte_data = addr_q[0] ? half_q[15:8] : half_q[7:0];
     (* ram_style = "block" *) reg [7:0] line [0:255];
     always @(posedge clk)
-        if (copy || (store && &store_addr[2:0]))
-            line[copy ? pos : classic_addr] <= copy ? byte_data : {dots, black};
+        if (write_q)
+            line[addr_q] <= copy_q ? byte_data : dots;
 
     reg [7:0] data;
     reg [2:0] bit_index;
