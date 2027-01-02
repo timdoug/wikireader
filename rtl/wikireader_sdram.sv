@@ -141,8 +141,9 @@ module wikireader_sdram #(
     // ------------------------------------------------------------------
     // Fetch line buffers
     // ------------------------------------------------------------------
-    // stale has a bit for each line. A fill's line is ready halfword by
-    // halfword in fill_ready, from when a read of the block RAM returns it.
+    // Each fill_ready bit tracks one RAM write, a word at double rate
+    // and a halfword at single rate.
+    localparam integer BEAT_LSB = DOUBLE_RATE ? 2 : 1;
     localparam integer FL = FETCH_LINE_BITS;
     reg [(1 << FL) - 1:0] stale;
     // A line's index, and its tag {address bits 24:4 + FETCH_LINE_BITS}.
@@ -158,7 +159,7 @@ module wikireader_sdram #(
     reg fill_we;
     reg [2:0] fill_waddr;
     reg [20:0] fill_line;
-    reg [7:0] fill_ready;
+    reg [(16 >> BEAT_LSB)-1:0] fill_ready;
     wire [31:0] fetch_q;
     // A fill's writes take the line from op_addr, which holds until the
     // clock after the last beat.
@@ -200,7 +201,7 @@ module wikireader_sdram #(
     wire prev1_hit = fill_we && !op_stale && beats_cover(i_addr_q[24:1], op_addr[24:4], fill_waddr);
     wire prev2_hit = prev2_valid && beats_cover(i_addr_q[24:1], prev2_addr[23:3], prev2_addr[2:0]);
     wire ram_hit = !stale[i_addr_q[FL + 3:4]] && !ftag_bad && ftag_q == ftag(i_addr_q);
-    wire fill_hit = i_line_q == fill_line && fill_ready[i_addr_q[3:1]];
+    wire fill_hit = i_line_q == fill_line && fill_ready[i_addr_q[3:BEAT_LSB]];
     assign i_ready = i_req_q && (ram_hit || fill_hit || beat_hit || prev1_hit || prev2_hit);
     wire [31:0] hit_word = beat_hit ? in_pair : prev1_hit ? beat_data : prev2_hit ? beat_prev : fetch_q;
     assign i_rdata = i_addr_q[1] ? hit_word[31:16] : hit_word[15:0];
@@ -278,7 +279,16 @@ module wikireader_sdram #(
         .wdata(store_update ? look_wdata : beat_data),
         .raddr(d_addr[8:2]), .q(cache_q)
     );
-    wire [31:0] look_word = cache_q >> {look_addr[1:0], 3'b0};
+    // A miss blocks lookups. At double rate its first pair and a hit
+    // can use the same byte selector and zero extension. A burst starts
+    // at the containing word, with halfword selection on bit 1 alone.
+    wire from_pair = DOUBLE_RATE && r_pending;
+    wire [31:0] read_word = from_pair ? in_pair : cache_q;
+    wire [1:0] read_lane = !from_pair || look_size == 0 ? look_addr[1:0] :
+                           look_size == 1 ? {look_addr[1], 1'b0} : 2'b0;
+    wire [31:0] look_word = read_word >> {read_lane, 3'b0};
+    wire [31:0] read_data = look_size == 0 ? {24'b0, look_word[7:0]} :
+                            look_size == 1 ? {16'b0, look_word[15:0]} : look_word;
     // A read hit's word goes out in its lookup clock with d_early, the
     // clock before d_ready.
     reg [31:0] d_rdata_q;
@@ -438,11 +448,8 @@ module wikireader_sdram #(
             stale[settle_line[FL - 1:0]] <= 0;
         if (ftag_we)
             stale[op_addr[FL + 3:4]] <= 1;
-        if (prev2_valid && prev2_addr[23:3] == fill_line) begin
-            fill_ready[prev2_addr[2:0]] <= 1;
-            if (DOUBLE_RATE)
-                fill_ready[prev2_addr[2:0] | 3'd1] <= 1;
-        end
+        if (prev2_valid && prev2_addr[23:3] == fill_line)
+            fill_ready[prev2_addr[2:BEAT_LSB-1]] <= 1;
         if (state == S_IDLE) begin
             op_stale <= 0;
             v_stale <= 0;
@@ -490,8 +497,7 @@ module wikireader_sdram #(
         if (look_valid && !look_write) begin
             if (look_hit) begin
                 d_ready <= 1;
-                d_rdata_q <= look_size == 0 ? {24'b0, look_word[7:0]} :
-                           look_size == 1 ? {16'b0, look_word[15:0]} : look_word;
+                d_rdata_q <= read_data;
             end else begin
                 r_pending <= 1;
             end
@@ -671,9 +677,7 @@ module wikireader_sdram #(
                         if (DOUBLE_RATE) begin
                             // The first pair is the read's word.
                             if (beat_index == 0) begin
-                                d_rdata_q <= look_size == 0 ? {24'b0, in_pair[look_addr[1:0]*8 +: 8]} :
-                                           look_size == 1 ? {16'b0, look_addr[1] ? in_pair[31:16] : in_pair[15:0]} :
-                                           in_pair;
+                                d_rdata_q <= read_data;
                                 d_ready <= 1;
                             end
                         end else begin
