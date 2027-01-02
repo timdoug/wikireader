@@ -14,7 +14,7 @@ case "${1:-}" in
     quick) out=$out-quick ;;
     *) echo "Usage: $0 [map|quick]" >&2; exit 2 ;;
 esac
-make -s -C "$rtl" build/c33_decode.svh build/primer-stock/boot.hex build/primer-stock/ram.hex
+make -s -C "$rtl" build/c33_decode.svh build/primer-stock/boot-cache.hex build/primer-stock/ram.hex
 rm -rf "$out"
 mkdir -p "$out/build/primer-stock"
 cd "$rtl"
@@ -23,7 +23,7 @@ cp c33_core_mc.sv wikireader_boot_io.sv wikireader_console.sv wikireader_gpio.sv
     wikireader_reg_ram.sv wikireader_lcdc.sv wikireader_fabric.sv wikireader_sdram.sv \
     wikireader_sdram_system.sv wikireader_ctp.sv wikireader_row_scanner.sv wikireader_video_rows.sv \
     build/c33_decode.svh "$out/"
-cp build/primer-stock/boot.hex build/primer-stock/ram.hex "$out/build/primer-stock/"
+cp build/primer-stock/boot.hex build/primer-stock/boot-cache.hex build/primer-stock/ram.hex "$out/build/primer-stock/"
 cp "$here"/epcs_flash.sv "$here"/vga_1024x768.sv "$here"/keyboard.sv "$here"/lane_ram.sv \
     "$here"/system.sv "$here"/top.sv "$here"/board.sdc "$here"/board.tcl "$out/"
 limactl shell --workdir "$out" quartus11 -- sh -c \

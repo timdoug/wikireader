@@ -30,9 +30,8 @@ module wikireader_fabric #(
     parameter integer TIMER_HZ = CLOCK_HZ,
     // A 512 x 32 block can also hold the 256-word boot ROM.
     parameter PACK_BOOT_ROM = 0,
-    // Build the boot ROM from logic, for a device with every block RAM in
-    // use (Quartus attributes).
-    parameter BOOT_ROM_LOGIC = 0,
+    // The SDRAM controller holds the boot ROM beside the fetch lines.
+    parameter FETCH_BOOT_ROM = 0,
     // The board revision straps and the keyboard port (wikireader_boot_io).
     parameter [3:0] BOARD_STRAPS = 4'hf,
     parameter integer NATIVE_WIDTH = 0,
@@ -68,6 +67,8 @@ module wikireader_fabric #(
     // ext_d_valid marks a data request accepted on this clock edge, and
     // ext_d_busy holds every data request off, and ext_d_early marks a
     // read's data on ext_d_rdata a cycle ahead of its ext_d_ready.
+    output wire [5:0]  boot_index,
+    input  wire [31:0] boot_word,
     output wire        ext_i_req,
     output wire [RAM_BITS-1:0] ext_i_addr,
     input  wire        ext_i_ready,
@@ -310,7 +311,10 @@ module wikireader_fabric #(
     reg [1:0] a_bank;
     reg i_ram, i_ext, i_rom, i_none, i_half;
     wire [31:0] rom_word;
-    assign ext_i_req = c_i_req && external(c_i_addr);
+    // A data read of the boot ROM takes the fetch RAM port for one
+    // clock. Withhold the competing request so the CPU retries it.
+    wire boot_read = FETCH_BOOT_ROM && io_accept && !p_write && p_addr[31:10] == 22'h003001;
+    assign ext_i_req = c_i_req && external(c_i_addr) && !boot_read;
     assign ext_i_addr = c_i_addr[RAM_BITS-1:0];
     assign c_i_ready = i_ram || ext_i_ready || (i_rom && !io_strobe) || i_none;
     assign c_i_rdata = i_ram ? (i_half ? a_word[31:16] : a_word[15:0]) :
@@ -440,15 +444,15 @@ module wikireader_fabric #(
     localparam PACKED_ROM = SHARED_REG_RAM && PACK_BOOT_ROM;
     // On the next clock io_strobe stalls a competing instruction fetch.
     wire [7:0] rom_index = io_accept ? p_addr[9:2] : c_i_addr[9:2];
+    assign boot_index = rom_index[5:0];
     generate if (PACKED_ROM) begin : packed_boot
         assign rom_word = storage_word;
-    end else if (BOOT_ROM_LOGIC) begin : logic_boot
-        (* ramstyle = "logic", romstyle = "logic" *) reg [31:0] boot_rom [0:255];
-        reg [31:0] rom_q;
-        initial $readmemh("build/primer-stock/boot.hex", boot_rom);
+    end else if (FETCH_BOOT_ROM) begin : fetch_boot
+        // The rest of the 1 KiB window is zero-filled.
+        reg in_image;
         always @(posedge clk)
-            rom_q <= boot_rom[rom_index];
-        assign rom_word = rom_q;
+            in_image <= rom_index[7:6] == 0;
+        assign rom_word = in_image ? boot_word : 32'b0;
     end else begin : separate_boot
         (* ram_style = "block" *) reg [31:0] boot_rom [0:255];
         reg [31:0] rom_q;

@@ -230,6 +230,13 @@ $(PRIMER_STOCK)/boot.bin: $(PRIMER_STOCK)/boot.elf
 $(PRIMER_STOCK)/boot.hex: $(PRIMER_STOCK)/boot.bin
 	$(PYTHON) -c 'from pathlib import Path; p = Path("$<").read_bytes(); assert 0 < len(p) <= 1024; p = p.ljust(1024, bytes(1)); print("\n".join(p[i:i+4][::-1].hex() for i in range(0, len(p), 4)))' > $@
 
+# OneChipBook shares a 128-word block with the fetch cache. Reject a
+# boot image that would put code in the writable half or beyond it.
+$(PRIMER_STOCK)/boot-cache.hex: $(PRIMER_STOCK)/boot.hex
+	@awk 'NR > 64 && $$0 != "00000000" {exit 1} END {if (NR != 256) exit 1}' $< || \
+		{ echo "Expected a 1 KiB boot image padded with zeros after byte 256" >&2; exit 1; }
+	head -n 128 $< > $@
+
 $(PRIMER_STOCK)/ram.hex: | $(PRIMER_STOCK)
 	$(PYTHON) -c 'print("00000000\n" * 5632, end="")' > $@
 
@@ -394,15 +401,22 @@ $(OCB_BUILD)/epcs-boot.hex: FORCE | $(OCB_BUILD)
 $(OCB_MCU_BUILD)/keyboard.bin $(OCB_MCU_BUILD)/stc8.o: $(wildcard $(OCB_MCU)/*.[ch]) | $(OCB_BUILD)
 	$(MAKE) -C $(OCB_MCU) B=$(OCB_MCU_BUILD) $@
 
-$(OCB_TEST): $(OCB_MCU_BUILD)/keyboard.bin $(OCB_MCU_BUILD)/stc8.o $(OCB_RTL) $(OCB)/sim/cyclone_asmiblock.sv $(OCB)/system_test.cpp boards/board_test.h $(DECODE) $(EMU_OBJS) Makefile | $(OCB_BUILD)
+$(OCB_TEST): $(OCB_MCU_BUILD)/keyboard.bin $(OCB_MCU_BUILD)/stc8.o $(OCB_RTL) $(OCB)/sim/cyclone_asmiblock.sv $(OCB)/system_test.cpp boards/board_test.h $(DECODE) $(EMU_OBJS) Makefile | $(OCB_BUILD) $(PRIMER_STOCK)/boot-cache.hex
 	rm -f $@
 	$(VERILATOR) --cc --exe --build -j $(VERILATOR_JOBS) --Mdir $(OCB_BUILD)/verilated \
 		--top-module onechipbook12_system -Ibuild -O3 \
 		-CFLAGS "-I$(abspath $(EMU)/src) -I$(abspath $(OCB)) -DKEYBOARD_BIN=$(OCB_MCU_BUILD)/keyboard.bin" -LDFLAGS "$(abspath $(EMU_OBJS)) $(OCB_MCU_BUILD)/stc8.o $(SDL_LIBS) $(LDFLAGS)" \
 		-o $(abspath $@) $(OCB_RTL) $(OCB)/sim/cyclone_asmiblock.sv $(abspath $(OCB)/system_test.cpp)
 
-onechipbook12-test: $(OCB_TEST) $(PRIMER_STOCK)/boot.hex $(PRIMER_STOCK)/ram.hex $(OCB_BUILD)/epcs-boot.hex
+onechipbook12-test: $(OCB_TEST) $(PRIMER_STOCK)/boot-cache.hex $(PRIMER_STOCK)/ram.hex $(OCB_BUILD)/epcs-boot.hex
 	$(OCB_TEST) $(OCB_TEST_FLAGS) "$(CARD)" $(OCB_BUILD)/guest.pgm $(OCB_BUILD)/screen.pgm
+
+# Use the board's behavioral RAM models for the ROM and fetch collisions.
+.PHONY: onechipbook12-boot-rom-test
+onechipbook12-boot-rom-test: $(DECODE) $(PRIMER_STOCK)/boot-cache.hex $(OCB_BUILD)/epcs-boot.hex
+	$(IVERILOG) -g2012 -DVERILATOR -Ibuild -s boot_rom_test -o $(OCB_BUILD)/boot-rom.vvp \
+		$(OCB)/boot_rom_test.sv $(OCB_RTL) $(OCB)/sim/cyclone_asmiblock.sv
+	$(VVP) -n $(OCB_BUILD)/boot-rom.vvp
 
 # The firmware of the keyboard controller against keyboard.sv.
 onechipbook12-keyboard-test: | $(OCB_BUILD)

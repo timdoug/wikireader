@@ -7,7 +7,7 @@
 module wikireader_sdram_system #(
     parameter integer CLOCK_HZ = 60000000,
     parameter SHARED_REG_RAM = 0,
-    parameter BOOT_ROM_LOGIC = 0,
+    parameter FETCH_BOOT_ROM = 0,
     parameter [5:0] TIMER_CHANNELS = 6'h3f,
     parameter integer READ_LATENCY = 3,
     parameter integer INIT_CLOCKS = 10000,
@@ -60,6 +60,10 @@ module wikireader_sdram_system #(
     wire [15:0] i_rdata;
     wire [1:0] d_size;
     wire [31:0] d_wdata, d_rdata;
+    // A 16-line cache with full-word fills leaves 64 words for the ROM.
+    localparam SHARE_FETCH = FETCH_BOOT_ROM && FETCH_LINE_BITS == 4 && DOUBLE_RATE;
+    wire [5:0] boot_index;
+    wire [31:0] boot_word;
     wire v_req;
     wire [20:0] v_line, v_base;
     wire [1:0] v_valid;
@@ -68,7 +72,7 @@ module wikireader_sdram_system #(
 
     wikireader_fabric #(
         .LANE_RAM(1), .SHARED_REG_RAM(SHARED_REG_RAM), .FAST_SCK(FAST_SCK),
-        .BOOT_ROM_LOGIC(BOOT_ROM_LOGIC), .NATIVE_WIDTH(NATIVE_WIDTH),
+        .FETCH_BOOT_ROM(SHARE_FETCH), .NATIVE_WIDTH(NATIVE_WIDTH),
         .TIMER_CHANNELS(TIMER_CHANNELS), .CLOCK_HZ(CLOCK_HZ),
         .BOARD_STRAPS(BOARD_STRAPS), .KEYBOARD_PORT(KEYBOARD_PORT)
     ) fabric (
@@ -85,7 +89,7 @@ module wikireader_sdram_system #(
         .eth_clk(1'b0), .eth_crs_dv(1'b0), .eth_rx_er(1'b0), .eth_mdio_in(1'b1), .eth_rxd(2'b00),
         .eth_tx_en(), .eth_mdc(), .eth_mdio_out(), .eth_mdio_drive(), .eth_txd(),
         .ext_i_req(i_req), .ext_i_addr(i_addr), .ext_i_ready(i_ready), .ext_i_rdata(i_rdata),
-        .ext_i_upper(16'b0),
+        .ext_i_upper(16'b0), .boot_index(boot_index), .boot_word(boot_word),
         .ext_d_valid(d_valid), .ext_d_write(d_write), .ext_d_addr(d_addr), .ext_d_size(d_size),
         .ext_d_wdata(d_wdata), .ext_d_busy(d_busy), .ext_d_store_busy(d_store_busy),
         .ext_d_ready(d_ready), .ext_d_early(d_early), .ext_d_rdata(d_rdata),
@@ -96,10 +100,11 @@ module wikireader_sdram_system #(
 
     wikireader_sdram #(
         .READ_LATENCY(READ_LATENCY), .INIT_CLOCKS(INIT_CLOCKS), .REFRESH_CLOCKS(REFRESH_CLOCKS),
-        .COMPACT(COMPACT_SDRAM), .DOUBLE_RATE(DOUBLE_RATE), .FETCH_LINE_BITS(FETCH_LINE_BITS),
+        .FETCH_BOOT_ROM(SHARE_FETCH), .COMPACT(COMPACT_SDRAM), .DOUBLE_RATE(DOUBLE_RATE), .FETCH_LINE_BITS(FETCH_LINE_BITS),
         .DEVICE_FAMILY(DEVICE_FAMILY), .RAM_BLOCK_TYPE(RAM_BLOCK_TYPE)
     ) sdram (
         .clk(clk), .reset(reset),
+        .boot_index(boot_index), .boot_word(boot_word),
         .i_req(i_req), .i_addr(i_addr), .i_ready(i_ready), .i_rdata(i_rdata),
         .d_valid(d_valid), .d_write(d_write), .d_addr(d_addr), .d_size(d_size),
         .d_wdata(d_wdata), .d_busy(d_busy), .d_store_busy(d_store_busy), .d_ready(d_ready),

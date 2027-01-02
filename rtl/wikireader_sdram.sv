@@ -52,12 +52,15 @@ module wikireader_sdram #(
     parameter COMPACT = 0,
     // The fetch cache holds 2**FETCH_LINE_BITS lines of 16 bytes (4 or 5).
     parameter integer FETCH_LINE_BITS = 5,
+    parameter FETCH_BOOT_ROM = 0,
     // The cache RAMs' altsyncram family and block type (EP1C12: M4K).
     parameter DEVICE_FAMILY = "Cyclone",
     parameter RAM_BLOCK_TYPE = "M4K"
 ) (
     input  wire        clk, reset,
 
+    input  wire [5:0]  boot_index,
+    output wire [31:0] boot_word,
     input  wire        i_req,
     input  wire [24:0] i_addr,
     output wire        i_ready,
@@ -159,11 +162,28 @@ module wikireader_sdram #(
     wire [31:0] fetch_q;
     // A fill's writes take the line from op_addr, which holds until the
     // clock after the last beat.
-    wikireader_sdram_cache_ram #(.DEVICE_FAMILY(DEVICE_FAMILY), .RAM_BLOCK_TYPE(RAM_BLOCK_TYPE)) fetch_ram (
-        .clk(clk), .we(fill_we), .waddr({fidx(op_addr), fill_waddr[2:1]}),
-        .lanes(DOUBLE_RATE ? 4'b1111 : fill_waddr[0] ? 4'b1100 : 4'b0011), .wdata(beat_data),
-        .raddr({fidx(i_addr), i_addr[3:2]}), .q(fetch_q)
-    );
+    generate if (FETCH_BOOT_ROM) begin : shared_fetch
+        // With full-word fills, a simple dual-port RAM suffices. Fills
+        // write only the upper half and never disturb the boot program.
+        reg [31:0] words [0:127];
+        reg [31:0] q;
+        wire [6:0] index = i_req ? {1'b1, i_addr[7:2]} : {1'b0, boot_index};
+        initial $readmemh("build/primer-stock/boot-cache.hex", words);
+        always @(posedge clk) begin
+            if (fill_we)
+                words[{1'b1, op_addr[7:4], fill_waddr[2:1]}] <= beat_data;
+            q <= words[index];
+        end
+        assign fetch_q = q;
+        assign boot_word = q;
+    end else begin : separate_fetch
+        assign boot_word = 0;
+        wikireader_sdram_cache_ram #(.DEVICE_FAMILY(DEVICE_FAMILY), .RAM_BLOCK_TYPE(RAM_BLOCK_TYPE)) fetch_ram (
+            .clk(clk), .we(fill_we), .waddr({fidx(op_addr), fill_waddr[2:1]}),
+            .lanes(DOUBLE_RATE ? 4'b1111 : fill_waddr[0] ? 4'b1100 : 4'b0011), .wdata(beat_data),
+            .raddr({fidx(i_addr), i_addr[3:2]}), .q(fetch_q)
+        );
+    end endgenerate
     // A fill writes its line's tag in the clock after its READ, and port B
     // returns no tag to the lookup in the clock after that.
     reg ftag_we, ftag_bad;

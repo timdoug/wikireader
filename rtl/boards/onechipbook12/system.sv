@@ -64,8 +64,8 @@ module onechipbook12_system #(
 
     wikireader_sdram_system #(
         .NATIVE_WIDTH(1024), .SHARED_REG_RAM(1), .CLOCK_HZ(CLOCK_HZ),
-        // The 52 M4K blocks are all in use, so the boot ROM is logic.
-        .BOOT_ROM_LOGIC(1),
+        // The boot ROM fits beside the 16 fetch lines in one M4K.
+        .FETCH_BOOT_ROM(1),
         .INIT_CLOCKS(SDRAM_INIT_CLOCKS),
         // Keep both caches. Share the row comparator and post one store.
         .COMPACT_SDRAM(1), .DOUBLE_RATE(1), .READ_LATENCY(2), .FETCH_LINE_BITS(4), .FAST_SCK(1),

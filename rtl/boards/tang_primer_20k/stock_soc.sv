@@ -250,6 +250,7 @@ module wikireader_primer20k_stock_soc #(
         .eth_mdio_in(eth_mdio_in), .eth_rxd(eth_rxd), .eth_tx_en(eth_tx_en),
         .eth_mdc(eth_mdc), .eth_mdio_out(eth_mdio_out),
         .eth_mdio_drive(eth_mdio_drive), .eth_txd(eth_txd),
+        .boot_index(), .boot_word(32'b0),
         .ext_i_req(i_req), .ext_i_addr(i_addr), .ext_i_ready(i_ready), .ext_i_rdata(i_rdata), .ext_i_upper(i_upper),
         .ext_d_valid(d_valid), .ext_d_write(d_write), .ext_d_addr(d_addr), .ext_d_size(d_size),
         .ext_d_wdata(d_wdata), .ext_d_busy(d_busy), .ext_d_store_busy(d_store_busy), .ext_d_ready(d_ready), .ext_d_early(1'b0), .ext_d_rdata(d_rdata),
