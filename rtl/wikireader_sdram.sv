@@ -59,7 +59,7 @@ module wikireader_sdram #(
 ) (
     input  wire        clk, reset,
 
-    input  wire [5:0]  boot_index,
+    input  wire [5:0]  fetch_index,
     output wire [31:0] boot_word,
     input  wire        i_req,
     input  wire [24:0] i_addr,
@@ -167,7 +167,7 @@ module wikireader_sdram #(
         // write only the upper half and never disturb the boot program.
         reg [31:0] words [0:127];
         reg [31:0] q;
-        wire [6:0] index = i_req ? {1'b1, i_addr[7:2]} : {1'b0, boot_index};
+        wire [6:0] index = {i_req, fetch_index};
         initial $readmemh("build/primer-stock/boot-cache.hex", words);
         always @(posedge clk) begin
             if (fill_we)

@@ -67,7 +67,7 @@ module wikireader_fabric #(
     // ext_d_valid marks a data request accepted on this clock edge, and
     // ext_d_busy holds every data request off, and ext_d_early marks a
     // read's data on ext_d_rdata a cycle ahead of its ext_d_ready.
-    output wire [5:0]  boot_index,
+    output wire [5:0]  fetch_index,
     input  wire [31:0] boot_word,
     output wire        ext_i_req,
     output wire [RAM_BITS-1:0] ext_i_addr,
@@ -444,7 +444,9 @@ module wikireader_fabric #(
     localparam PACKED_ROM = SHARED_REG_RAM && PACK_BOOT_ROM;
     // On the next clock io_strobe stalls a competing instruction fetch.
     wire [7:0] rom_index = io_accept ? p_addr[9:2] : c_i_addr[9:2];
-    assign boot_index = rom_index[5:0];
+    // The low six address bits come from the PC for both ROM and cache
+    // fetches. Only a ROM data read needs the data port's address.
+    assign fetch_index = boot_read ? p_addr[7:2] : c_i_addr[7:2];
     generate if (PACKED_ROM) begin : packed_boot
         assign rom_word = storage_word;
     end else if (FETCH_BOOT_ROM) begin : fetch_boot

@@ -62,7 +62,7 @@ module wikireader_sdram_system #(
     wire [31:0] d_wdata, d_rdata;
     // A 16-line cache with full-word fills leaves 64 words for the ROM.
     localparam SHARE_FETCH = FETCH_BOOT_ROM && FETCH_LINE_BITS == 4 && DOUBLE_RATE;
-    wire [5:0] boot_index;
+    wire [5:0] fetch_index;
     wire [31:0] boot_word;
     wire v_req;
     wire [20:0] v_line, v_base;
@@ -89,7 +89,7 @@ module wikireader_sdram_system #(
         .eth_clk(1'b0), .eth_crs_dv(1'b0), .eth_rx_er(1'b0), .eth_mdio_in(1'b1), .eth_rxd(2'b00),
         .eth_tx_en(), .eth_mdc(), .eth_mdio_out(), .eth_mdio_drive(), .eth_txd(),
         .ext_i_req(i_req), .ext_i_addr(i_addr), .ext_i_ready(i_ready), .ext_i_rdata(i_rdata),
-        .ext_i_upper(16'b0), .boot_index(boot_index), .boot_word(boot_word),
+        .ext_i_upper(16'b0), .fetch_index(fetch_index), .boot_word(boot_word),
         .ext_d_valid(d_valid), .ext_d_write(d_write), .ext_d_addr(d_addr), .ext_d_size(d_size),
         .ext_d_wdata(d_wdata), .ext_d_busy(d_busy), .ext_d_store_busy(d_store_busy),
         .ext_d_ready(d_ready), .ext_d_early(d_early), .ext_d_rdata(d_rdata),
@@ -104,7 +104,7 @@ module wikireader_sdram_system #(
         .DEVICE_FAMILY(DEVICE_FAMILY), .RAM_BLOCK_TYPE(RAM_BLOCK_TYPE)
     ) sdram (
         .clk(clk), .reset(reset),
-        .boot_index(boot_index), .boot_word(boot_word),
+        .fetch_index(fetch_index), .boot_word(boot_word),
         .i_req(i_req), .i_addr(i_addr), .i_ready(i_ready), .i_rdata(i_rdata),
         .d_valid(d_valid), .d_write(d_write), .d_addr(d_addr), .d_size(d_size),
         .d_wdata(d_wdata), .d_busy(d_busy), .d_store_busy(d_store_busy), .d_ready(d_ready),
