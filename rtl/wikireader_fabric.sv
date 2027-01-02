@@ -557,13 +557,16 @@ module wikireader_fabric #(
         assign storage_word = 0;
     end endgenerate
 
-    // One byte aligner for ROM, LCD, GPIO and interrupt reads. The other
+    // One byte aligner for ROM and register RAM reads. The other
     // peripherals (including DMA bytes inside the ITC) already return the
     // selected register in the low bits.
     wire lcd_read_sel = io_addr[31:8] == 24'h00301a;
     wire rom_read_sel = io_addr[31:10] == 22'h003001;
     wire id_read_sel = io_addr[31:2] == 30'h00008000;
-    wire [31:0] io_word = lcd_read_sel ? lcd_read : rom_read_sel ? rom_word :
+    // With shared storage, boot_read_word already carries the LCD word
+    // at LCD addresses. Only the separate RAM needs another mux input.
+    wire [31:0] io_word = !SHARED_REG_RAM && lcd_read_sel ? lcd_read :
+                          rom_read_sel ? rom_word :
                           id_read_sel ? 32'h21070e06 : boot_read_word;
     wire peripheral = io_addr[31:16] == 16'h0030;
     always @(posedge clk) begin

@@ -5,7 +5,21 @@ module boot_rom_test;
     wire reset;
     reg [31:0] image [0:255];
     reg [31:0] fetch_address, data_address;
-    reg data_req;
+    reg data_req, data_write = 0;
+    reg [31:0] write_data;
+
+    task automatic register_access(input [15:0] addr, input wr, input [31:0] value);
+        data_address = {16'h0030, addr};
+        data_write = wr;
+        write_data = value;
+        data_req = 1;
+        @(negedge clk);
+        data_req = 0;
+        @(negedge clk);
+        if (dut.fabric.c_d_ready !== 1 || (!wr && dut.fabric.d_rdata !== value))
+            $fatal(1, "Register %h expected %h got %h", addr, value, dut.fabric.d_rdata);
+    endtask
+
     wikireader_sdram_system #(
         .SHARED_REG_RAM(1), .FETCH_BOOT_ROM(1), .COMPACT_SDRAM(1),
         .DOUBLE_RATE(1), .READ_LATENCY(2), .FETCH_LINE_BITS(4)
@@ -23,7 +37,8 @@ module boot_rom_test;
         force dut.fabric.c_i_addr = fetch_address;
         force dut.fabric.c_d_req = data_req;
         force dut.fabric.c_d_addr = data_address;
-        force dut.fabric.c_d_write = 0;
+        force dut.fabric.c_d_write = data_write;
+        force dut.fabric.c_d_wdata = write_data;
         force dut.fabric.c_d_size = 2;
         // Model cache hits and inject fills at the RAM interface.
         force dut.sdram.fill_we = 0;
@@ -67,7 +82,15 @@ module boot_rom_test;
             if (dut.fabric.c_i_ready !== 1 || dut.fabric.c_i_rdata !== (16'h4500 + n%64))
                 $fatal(1, "Fetch retry failed at %h", fetch_address);
         end
-        $display("Boot ROM, fetch fills and simultaneous ROM reads passed");
+        // LCD and clock registers share the read port with SDRAM.
+        register_access('h1a18, 1, 'h87654321);
+        register_access('h1b04, 0, 'h3f0fffff);
+        register_access('h1608, 1, 'hffffffff);
+        register_access('h1608, 0, 'h03ff0fff);
+        register_access('h1608, 1, 'hff7fffff);
+        register_access('h1608, 0, 'h017f0fff);
+        register_access('h1a18, 0, 'h87654321);
+        $display("Boot ROM, simultaneous fetches and shared register reads passed");
         $finish;
     end
 endmodule

@@ -196,7 +196,6 @@ module wikireader_boot_io #(
         .irq_valid(irq_valid), .wake(wake), .irq_vector(irq_vector), .irq_level(irq_level)
     );
 
-    reg [31:0] sdram_ref;
     reg [4:0] sdram_ini;
     reg sdram_initialized;
     assign sdram_command = sdram_ini[2:0] != 0;
@@ -225,8 +224,16 @@ module wikireader_boot_io #(
     reg [15:0] adc_clk, adc_channels, adc_ctrl, adc_adv;
     reg [4:0] adc_ready;
     // The DMA status bytes at 0x281 and 0x299..0x29c override the ITC.
-    assign word_read = gpio_selected || (itc_selected && !dma_selected);
-    assign read_word = gpio_selected ? gpio_data : itc_data;
+    // Clock and SDRAM words are always aligned. Route them through the
+    // same read port as GPIO and ITC, overlaying just the capacity tag
+    // and refresh status. REF bit 23 is already in the stored word.
+    wire [31:0] register_word =
+        RAM_BITS == 27 && addr == 16'h1604 ? {16'h5751, stored_word[15:0]} :
+        addr == 16'h1608 ? (stored_word | {6'b0, stored_word[23], 25'b0}) :
+        stored_word;
+    assign word_read = gpio_selected || (itc_selected && !dma_selected) ||
+                       clock_selected || sdram_selected;
+    assign read_word = gpio_selected ? gpio_data : itc_selected ? itc_data : register_word;
     always @* begin
         if (spi_selected) rdata = spi_data;
         else if (uart_selected) rdata = {24'b0, uart_data};
@@ -254,11 +261,6 @@ module wikireader_boot_io #(
                 16'h055e: rdata = {16'b0, adc_adv};
                 16'h0c01: rdata = {28'b0, BOARD_STRAPS};
                 16'h1600: rdata = {27'b0, sdram_ini[4], sdram_initialized, sdram_ini[2:0]};
-                // wremu's read-only capacity extension in the reserved CTL bits.
-                16'h1604: rdata = RAM_BITS == 27 ? {16'h5751, stored_word[15:0]} : stored_word;
-                16'h1610, 16'h1b00, 16'h1b04, 16'h1b08, 16'h1b0c, 16'h1b10, 16'h1b14:
-                    rdata = stored_word;
-                16'h1608: rdata = {stored_word[31:26], stored_word[25] || sdram_ref[23], stored_word[24:0]};
                 16'h1b24: rdata = {24'b0, protect};
                 default: begin end
             endcase
@@ -284,7 +286,6 @@ module wikireader_boot_io #(
             adc_ready <= 0;
             sdram_ini <= 0;
             sdram_initialized <= 0;
-            sdram_ref <= 0;
         end else if (access) begin
             if (write) begin
                 case (addr)
@@ -301,7 +302,6 @@ module wikireader_boot_io #(
                         if (!wdata[4] || wdata[2])
                             sdram_initialized <= wdata[4] && wdata[2];
                     end
-                    16'h1608: sdram_ref <= wdata & 32'h01ff0fff;
                     16'h1b04: if (protect == 8'h96) gatedclk1 <= wdata;
                     16'h1b08: if (protect == 8'h96) clock_setting <= {wdata[12], wdata[10:8], wdata[3:2]};
                     16'h1b14: if (protect == 8'h96) opt <= wdata;
