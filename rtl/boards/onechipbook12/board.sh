@@ -33,6 +33,11 @@ if [ "${1:-}" = map ]; then
     exit
 fi
 grep -h "Total logic elements\|Total memory bits\|Total PLLs\|Total pins" "$out/onechipbook12.fit.summary" || true
+# The bit count hides partially filled M4Ks. LAB occupancy also shows how
+# much room the fitter has to place logic that needs to stay together.
+awk -F ' *; *' '$2 == "Total LABs" || $2 == "M4Ks" || $2 == "Average interconnect usage (total/H/V)" {
+    print $2, ":", $3
+}' "$out/onechipbook12.fit.rpt"
 grep -A5 '^; Fmax Summary' "$out/onechipbook12.sta.rpt" || true
 awk '/^Type  : (Setup|Hold) / {check = $3 " " $4}
      /^Slack :/ && check {print check, "slack", $3, "ns"; check = ""}' "$out/onechipbook12.sta.summary"

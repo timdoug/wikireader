@@ -193,6 +193,26 @@ static void build_fixture(uint32_t *irq_pc, uint32_t *nmi_pc, uint32_t *wake_pc,
         emit(0x6018);
     }
 
+    /* JPR takes rd as its displacement even though bits 7:4 name r12.
+       Exercise both write bypass and a load that stalls the jump. */
+    move_immediate(6, 5);
+    emit(0x02c6);                     /* jpr %r6 */
+    emit(0x6018);                     /* skipped */
+    write_ram(NULL, 0x1910, 4, 6);
+    move_immediate(5, 0x1910);
+    emit(0x3056);                     /* ld.w %r6,[%r5] */
+    emit(0x03c6);                     /* jpr.d %r6 */
+    emit(0x6018);                     /* delay slot */
+    emit(0x6018);                     /* skipped */
+
+    /* The last set bit falls just outside the shift result, then
+       reappears at the other end for a rotate by the same count. */
+    move_immediate(5, 31);
+    move_immediate(6, 0x40000000);
+    emit(0x8956);                     /* srl %r6,%r5 */
+    move_immediate(6, 0x40000000);
+    emit(0x9956);                     /* rr %r6,%r5 */
+
     move_immediate(7, 0x14e1);
     emit(0x0707);                     /* call.d %r7 */
     emit(0x6018);

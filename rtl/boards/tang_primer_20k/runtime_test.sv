@@ -192,6 +192,19 @@ module primer_runtime_test;
         expect_timer(7'h60, 9);
         expect_timer(7'h5c, 16'h0021);
         expect_timer(7'h5e, 1);
+
+        // Channel 2 divides by four for several periods. Switching to
+        // divide-by-16 must discard the old phase's high bits.
+        write_timer(7'h12, 16'hffff);
+        write_timer(7'h64, 10);
+        write_timer(7'h16, 3);
+        repeat (23) @(negedge clk);
+        expect_timer(7'h14, 5);
+        write_timer(7'h64, 11);        // one more /4 tick before the write
+        repeat (15) @(negedge clk);
+        expect_timer(7'h14, 6);
+        @(negedge clk);
+        expect_timer(7'h14, 7);
         $display("Timer cascade, wake, DAC, UART RX, button edges, and interrupt routing passed");
         $finish;
     end

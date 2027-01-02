@@ -60,6 +60,10 @@ module wikireader_timer16 #(
                 dac[i] <= wdata;
     end endgenerate
 
+    // Each DAC writes one odd and one even channel. Share the two
+    // data selectors, leaving just the individual write enables below.
+    wire [15:0] odd_data = |dac_write ? {6'b0, wdata[15:6]} : wdata;
+    wire [15:0] even_data = |dac_write ? {10'b0, wdata[5:0]} : wdata;
     wire cascade_pulse;
     generate for (i = 0; i < 6; i = i + 1) begin : timer
         if (!CHANNELS[i]) begin : absent
@@ -80,19 +84,18 @@ module wikireader_timer16 #(
             reg [3:0] prescale;
             reg [15:0] counter, a, b, a_buffer, b_buffer;
             reg [11:0] phase, phase_limit;
-            wire [15:0] next_a = control[5] ? a_buffer : a;
+            wire next_a_zero = control[5] ? a_buffer == 0 : a == 0;
 
             wire running = control[0] && clock_enable[i] && !(advanced && paused[i]);
             wire internal_tick = running && !control[3] && prescale[3];
             wire step = control[3] ? (i == 5 && running && cascade_pulse) :
-                                     internal_tick && phase == phase_limit;
+                                     internal_tick && (phase & phase_limit) == phase_limit;
             wire [15:0] next_count = counter + 16'd1;
             wire write_control = write && offset == BASE + 7'd6;
             wire preset = write_control && wdata[1];
             wire write_clock = write && offset == CLOCK_CTL;
             wire write_a = (write && offset == BASE) || dac_write[DAC_INDEX];
-            wire [15:0] a_data = !dac_write[DAC_INDEX] ? wdata :
-                                 i % 2 == 1 ? {6'b0, wdata[15:6]} : {10'b0, wdata[5:0]};
+            wire [15:0] a_data = i % 2 == 1 ? odd_data : even_data;
 
             assign channel_regs[4*i + 0] = control[5] ? a_buffer : a;
             assign channel_regs[4*i + 1] = control[5] ? b_buffer : b;
@@ -100,12 +103,15 @@ module wikireader_timer16 #(
             assign channel_regs[4*i + 3] = {7'b0, control};
             assign clock_regs[i] = prescale;
             wire b_match = step && counter == b;
-            wire a_match = step && (b_match ? next_a == 0 : next_count == a);
+            wire a_match = step && (b_match ? next_a_zero : next_count == a);
             assign compare_a[i] = a_match;
             assign compare_b[i] = b_match;
             if (i == 0)
                 assign cascade_pulse = control[2] && (control[4] ? b_match : a_match);
 
+            // Every divisor is a power of two. Only its low bits matter,
+            // so their natural wrap starts the next period. A change of
+            // divisor restarts the phase, including the unused high bits.
             always @* begin
                 case (prescale[2:0])
                     0: phase_limit = 12'd0;
@@ -137,7 +143,7 @@ module wikireader_timer16 #(
                     if (write_clock || preset)
                         phase <= 0;
                     else if (internal_tick)
-                        phase <= step ? 12'b0 : phase + 12'd1;
+                        phase <= phase + 12'd1;
 
                     if (preset || b_match)
                         counter <= 0;

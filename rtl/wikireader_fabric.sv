@@ -334,7 +334,7 @@ module wikireader_fabric #(
 
     // A group's word address leaves the LCD controller three clocks after
     // the coordinates are held, and the word is read two clocks later.
-    wikireader_lcdc #(.REGISTERED(1), .SHARED_STORAGE(SHARED_REG_RAM)) lcd (
+    wikireader_lcdc #(.REGISTERED(1), .SHARED_STORAGE(SHARED_REG_RAM), .WORD_READ(1)) lcd (
         .clk(clk), .reset(reset),
         .write(io_strobe && io_write && io_addr[31:8] == 24'h00301a),
         .size(io_size), .offset(io_addr[7:0]), .wdata(io_wdata), .rdata(lcd_read),
@@ -434,7 +434,8 @@ module wikireader_fabric #(
     // ------------------------------------------------------------------
     // Boot ROM and peripherals
     // ------------------------------------------------------------------
-    wire [31:0] boot_io_data;
+    wire [31:0] boot_io_data, boot_read_word;
+    wire boot_word_read;
     wire [31:0] reset_entry = 32'h00c00400;
     localparam PACKED_ROM = SHARED_REG_RAM && PACK_BOOT_ROM;
     // On the next clock io_strobe stalls a competing instruction fetch.
@@ -466,7 +467,8 @@ module wikireader_fabric #(
                          .ETHERNET(ETHERNET)) boot_io (
         .clk(clk), .reset(reset), .access(io_strobe && io_addr[31:16] == 16'h0030),
         .write(io_write), .addr(io_addr[15:0]), .size(io_size), .wdata(io_wdata),
-        .rdata(boot_io_data), .storage_lanes(boot_storage_lanes),
+        .rdata(boot_io_data), .word_read(boot_word_read), .read_word(boot_read_word),
+        .storage_lanes(boot_storage_lanes),
         .storage_wdata(boot_storage_wdata), .storage_word(storage_word),
         .buttons(buttons), .sd_miso(sd_miso), .console_rx(uart_rx),
         .touch_rx(touch_rx), .keyboard_access(keyboard_access),
@@ -527,7 +529,7 @@ module wikireader_fabric #(
         if (PACKED_ROM) begin : with_boot
             // Register writes and reset only address words 0..127. The
             // upper half is read-only and uses the same synchronous port.
-            // A data read of the ROM window at 0x300400 reads the upper half.
+            // A data read of the ROM window at 0xc00400 reads the upper half.
             initial $readmemh("build/primer-stock/boot.hex", storage, 256, 511);
             wire read_regs = io_accept && p_addr[31:16] == 16'h0030 && p_addr[15:10] != 6'b000001;
             assign read_index = read_regs ? {2'b00, storage_index(p_addr)} : {1'b1, rom_index};
@@ -551,21 +553,26 @@ module wikireader_fabric #(
         assign storage_word = 0;
     end endgenerate
 
+    // One byte aligner for ROM, LCD, GPIO and interrupt reads. The other
+    // peripherals (including DMA bytes inside the ITC) already return the
+    // selected register in the low bits.
+    wire lcd_read_sel = io_addr[31:8] == 24'h00301a;
+    wire rom_read_sel = io_addr[31:10] == 22'h003001;
+    wire id_read_sel = io_addr[31:2] == 30'h00008000;
+    wire [31:0] io_word = lcd_read_sel ? lcd_read : rom_read_sel ? rom_word :
+                          id_read_sel ? 32'h21070e06 : boot_read_word;
+    wire peripheral = io_addr[31:16] == 16'h0030;
     always @(posedge clk) begin
         if (io_strobe) begin
             if (extension)
                 io_data <= {16'h5752, 16'(NATIVE_WIDTH)};
             else if (features)
                 io_data <= 32'h57460001;
-            else if (io_addr[31:8] == 24'h00301a)
-                io_data <= lcd_read;
             else if (io_addr == 32'h00c00000)
                 io_data <= reset_entry;
-            else if (io_addr[31:10] == 22'h003001)
-                io_data <= rom_word >> io_shift;
-            else if (io_addr[31:2] == 30'h00008000)
-                io_data <= 32'h21070e06 >> io_shift;
-            else if (io_addr[31:16] == 16'h0030)
+            else if (lcd_read_sel || rom_read_sel || id_read_sel || (peripheral && boot_word_read))
+                io_data <= io_word >> io_shift;
+            else if (peripheral)
                 io_data <= boot_io_data;
             else
                 io_data <= 0;

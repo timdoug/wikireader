@@ -122,7 +122,7 @@ module c33_core #(
     localparam [2:0] M_NONE = 0, M_GPR = 1, M_ALR = 2, M_AHR = 3, M_T = 4, M_PSR = 5;
     // Adder operands.
     localparam [2:0] L_A = 0, L_B = 1, L_SP = 2, L_PC = 3, L_MAR = 4, L_ZERO = 5;
-    localparam [1:0] RS_B = 0, RS_A = 1, RS_IMM = 2;
+    localparam RS_B = 0, RS_IMM = 1;
     localparam [1:0] I_K = 0, I_DECODE = 1;
     // Next PC sources at retirement.
     localparam [1:0] P_PLUS = 0, P_TARGET = 1, P_T = 2;
@@ -235,7 +235,8 @@ module c33_core #(
         endcase
     end
 
-    // The next instruction's address, and its direct branch target.
+    // Direct branches and calls use d_target. Their offsets don't need
+    // to pass through d_imm and the execute adder as well.
     wire [31:0] n_pc = state == S_WAITI ? pc : delay_pending && !keep_delay ? delay_target : pc + 32'd2;
     wire [31:0] n_target = n_pc + n_branch_offset;
 
@@ -347,17 +348,9 @@ module c33_core #(
             OP_JREQ, OP_JREQ_D, OP_JRNE, OP_JRNE_D, OP_JRGT, OP_JRGT_D,
             OP_JRGE, OP_JRGE_D, OP_JRLT, OP_JRLT_D, OP_JRLE, OP_JRLE_D,
             OP_JRUGT, OP_JRUGT_D, OP_JRUGE, OP_JRUGE_D,
-            OP_JRULT, OP_JRULT_D, OP_JRULE, OP_JRULE_D: begin
-                n_cls = C_BRANCH;
-                if (n_form != F_R)
-                    n_imm = n_branch_offset;
-            end
+            OP_JRULT, OP_JRULT_D, OP_JRULE, OP_JRULE_D: n_cls = C_BRANCH;
             OP_JPR, OP_JPR_D: n_cls = C_JPR;
-            OP_CALL, OP_CALL_D: begin
-                n_cls = C_CALL;
-                if (n_form != F_R)
-                    n_imm = n_branch_offset;
-            end
+            OP_CALL, OP_CALL_D: n_cls = C_CALL;
             OP_RET, OP_RET_D: n_cls = C_RET;
             OP_PUSH, OP_POP, OP_PUSHN, OP_POPN, OP_PUSHS, OP_POPS: n_cls = C_STACK;
             OP_BTST, OP_BSET, OP_BCLR, OP_BNOT: n_cls = C_BIT;
@@ -518,7 +511,8 @@ module c33_core #(
     // Adder and the other datapath units
     // ------------------------------------------------------------------
     reg [2:0] l_sel;
-    reg [1:0] r_sel, imm_sel;
+    reg r_sel;
+    reg [1:0] imm_sel;
     reg [3:0] kval;
     reg sub, use_carry;
     reg [31:0] lhs, rhs, imm;
@@ -535,11 +529,7 @@ module c33_core #(
             L_MAR: lhs = mar;
             default: lhs = 32'b0;
         endcase
-        case (r_sel)
-            RS_B: rhs = b_value;
-            RS_A: rhs = a_ext;
-            default: rhs = imm;
-        endcase
+        rhs = r_sel == RS_B ? b_value : imm;
     end
     // Subtraction adds the inverted operand and reports a borrow in PSR.C.
     wire [31:0] rhs_add = rhs ^ {32{sub}};
@@ -609,8 +599,16 @@ module c33_core #(
             reverse_bits[k] = value[31 - k];
     endfunction
     wire [31:0] shift_in = shift_left ? reverse_bits(a_value) : a_value;
-    wire [63:0] funnel = {rotate ? shift_in : {32{fill}}, shift_in} >> shift_count;
-    wire [31:0] shift_result = shift_left ? reverse_bits(funnel[31:0]) : funnel[31:0];
+    // The coarse step leaves at most seven bits to shift out. Check Z in
+    // parallel with that fine shift. Bits 7..31 of the window always
+    // survive, and each end contributes only the bits the shift keeps.
+    wire [63:0] funnel = {rotate ? shift_in : {32{fill}}, shift_in};
+    wire [38:0] window = 39'(funnel >> {shift_count[4:3], 3'b0});
+    wire [31:0] shifted = 32'(window >> shift_count[2:0]);
+    wire [6:0] discard = ~(7'h7f << shift_count[2:0]);
+    wire shift_zero = window[31:7] == 0 && (window[6:0] & ~discard) == 0 &&
+                      (window[38:32] & discard) == 0;
+    wire [31:0] shift_result = shift_left ? reverse_bits(shifted) : shifted;
 
     wire [7:0] bit_mask = 8'b1 << ir[2:0];
     reg [7:0] bit_result;
@@ -674,7 +672,9 @@ module c33_core #(
         sub = 0;
         use_carry = 0;
         a_idx = rd;
-        b_idx = rs;
+        // Read JPR's offset on port B so the adder only selects between
+        // B and an immediate. Repeat the selection while a load stalls it.
+        b_idx = d_cls == C_JPR ? rd : rs;
         req = 0;
         req_write = 0;
         req_size = WORD;
@@ -730,16 +730,11 @@ module c33_core #(
                     if (!branch_taken) begin
                         l_sel = L_PC;
                         kval = d_delayed ? 4'd4 : 4'd2;
-                    end else if (direct) begin
-                        l_sel = L_PC;
-                        imm_sel = I_DECODE;
-                    end else begin
-                        l_sel = L_A;
                     end
                 end
                 C_JPR: begin
                     l_sel = L_PC;
-                    r_sel = RS_A;
+                    r_sel = RS_B;
                 end
                 C_CALL: begin
                     l_sel = L_SP;
@@ -780,12 +775,6 @@ module c33_core #(
                 req = 1;
                 req_write = 1;
                 wdata = t;
-                if (direct) begin
-                    l_sel = L_PC;
-                    imm_sel = I_DECODE;
-                end else begin
-                    l_sel = L_A;
-                end
             end
             S_RET: begin
                 req = 1;
@@ -877,7 +866,7 @@ module c33_core #(
         // The next instruction's registers, for its first execute step.
         if (consume) begin
             a_idx = n_insn[3:0];
-            b_idx = n_insn[7:4];
+            b_idx = n_cls == C_JPR ? n_insn[3:0] : n_insn[7:4];
         end
     end
 
@@ -1298,8 +1287,7 @@ module c33_core #(
                         end
                         C_SHIFT: begin
                             psr[N] <= shift_result[31];
-                            // Reversing the output bits can't change Z.
-                            psr[Z] <= funnel[31:0] == 0;
+                            psr[Z] <= shift_zero;
                         end
                         C_RETI: begin
                             mar <= sum[31:0];

@@ -7,7 +7,9 @@ module wikireader_lcdc #(
     // Read registers back from a RAM outside the controller: storage_word
     // holds the accessed word in the cycle of a write, and storage_lanes
     // and storage_wdata carry the write.
-    parameter SHARED_STORAGE = 0
+    parameter SHARED_STORAGE = 0,
+    // The fabric can align the read with its other byte-addressed words.
+    parameter WORD_READ = 0
 ) (
     input  wire        clk,
     input  wire        reset,
@@ -42,7 +44,7 @@ module wikireader_lcdc #(
                sadd /* verilator public_flat_rd */, ssp /* verilator public_flat_rd */,
                sep /* verilator public_flat_rd */;
     wire [31:0] word;
-    assign rdata = word >> shift;
+    assign rdata = WORD_READ ? word : word >> shift;
     assign ivram_area0 = iram[0];
 
     assign storage_lanes = SHARED_STORAGE && write ? write_lanes : 4'b0;

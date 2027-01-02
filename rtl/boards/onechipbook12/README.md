@@ -113,11 +113,16 @@ pending write until a step leaves the register file's write port free. A
 read hit's data enters the pending write with `d_early`, a clock before
 the access completes, so an instruction that names the register waits one
 clock. The fabric passes `d_early` only for the core's own accesses; the
-Primer's controllers tie it low and the pipelined core leaves it unused. A
-barrel shifter does any shift or rotate in its execute step, and a
-radix-4 Booth multiplier takes two multiplier bits a clock (16 steps plus
-one for unsigned correction). The multiplier reuses one adder for both
-digits of what used to be a four-bit step.
+Primer's controllers tie it low and the pipelined core leaves it unused.
+
+The barrel shifter does any shift or rotate in one execute step. It checks
+the zero flag after the coarse shift, in parallel with the remaining shift
+of up to seven bits. JPR reads the displacement on register port B so the
+adder chooses between that port and an immediate. Direct jumps and calls
+use the target from decode. The radix-4 Booth multiplier processes two
+bits a clock with one adder, taking 16 steps plus one for unsigned
+correction.
+
 The core's tests run against it with
 `make test test-compiled test-random C33_TEST_CORE=c33_core_mc.sv`.
 
@@ -133,8 +138,14 @@ RAM written as an array.
 The fabric's `SHARED_REG_RAM` option reads the LCD, GPIO, interrupt,
 clock and SDRAM registers back from one 128×32 M4K block. Its read
 address is registered from each request as it is accepted, and a write
-merges its byte lanes into the word read. All six 16-bit timers are
-present. Linux programs timer 3 to wake from suspend on IRQ 42.
+merges its byte lanes into the word read. GPIO, interrupt, LCD, boot ROM
+and chip ID reads share a single byte aligner. DMA registers inside the
+interrupt range bypass it.
+
+All six 16-bit timers are present. Each prescaler checks just the low
+bits needed for the selected divisor and lets those bits wrap naturally.
+The timers share two selectors for the high ten and low six bits of a
+DAC write. Linux programs timer 3 to wake from suspend on IRQ 42.
 
 ### Boot flash
 
@@ -443,21 +454,26 @@ standard fit below meets the board clocks.
 
 | Quartus II 11.0, standard fit, placement effort ×4, maximum router timing optimization | Result |
 | --- | --- |
-| Logic elements | 11,335 of 12,060 (94%), 725 free |
+| Logic elements | 10,937 of 12,060 (91%), 1,123 free |
 | M4K blocks | 52 of 52 |
 | Pins | 86 of 173 |
-| CPU clock | 42.95 MHz, setup slack 0.805 ns, Fmax 44.49 MHz |
-| Pixel clock | 64.43 MHz, setup slack 4.200 ns |
+| CPU clock | 42.95 MHz, setup slack 1.398 ns, Fmax 45.80 MHz |
+| Pixel clock | 64.43 MHz, setup slack 3.352 ns |
 | SDRAM outputs | setup 4.566 ns, hold 2.007 ns slow model, 0.750 ns fast |
-| SDRAM reads | setup 2.647 ns slow model, hold 1.481 ns fast |
-| Worst hold slack | 0.338 ns fast model |
+| SDRAM reads | setup 2.504 ns slow model, hold 1.481 ns fast |
+| Worst hold slack | 0.339 ns fast model |
 
-The default uses seed 1 and `AUTO_PACKED_REGISTERS_CYCLONE MINIMIZE_AREA`.
+The default uses seed 1, `CYCLONE_OPTIMIZATION_TECHNIQUE AREA` and
+`AUTO_PACKED_REGISTERS_CYCLONE MINIMIZE_AREA`. Quartus 11 leaves this
+device on Balanced with the generic `OPTIMIZATION_TECHNIQUE AREA`.
 Before full-screen scanout, packing registers into occupied logic elements
 saved 351 LEs and reduced setup margin by 1.213 ns. All runs keep the same clock
 constraints. The CPU Fmax is a timing estimate, and the board still
-runs at 42.95 MHz. The slowest CPU path runs from register file bank A
-through the bypass and barrel shifter to the zero flag.
+runs at 42.95 MHz. The previous critical path ran from register file bank A
+through the barrel shifter to the zero flag. The tightest CPU-clock path
+now runs from the display buffer to the VGA row RAM in half a clock.
+The tightest full-cycle path goes from DMA arbitration to an internal RAM
+write enable (1.446 ns slack).
 
 | Seed 1 comparison | Fitted LEs | Free LEs | CPU setup slack |
 | --- | ---: | ---: | ---: |
@@ -470,40 +486,48 @@ through the bypass and barrel shifter to the zero flag.
 | Keep the selected SPI rate for the boot flash | 11,340 | 720 | 1.363 ns |
 | Replace the PS/2 ports with the keyboard link | 11,134 | 926 | 0.879 ns |
 | Add the watchdog | 11,335 | 725 | 0.805 ns |
+| Simplify CPU, I/O alignment and timers, Balanced | 10,963 | 1,097 | 1.050 ns |
+| Switch synthesis to Cyclone Area | 10,937 | 1,123 | 1.398 ns |
+| Same changes with automatic resource sharing and mux restructuring forced on | 10,966 | 1,094 | 0.771 ns |
 
 If an edit needs more setup margin, remove the packing assignment to
 use Auto. With all six timers, Auto gave 1.741, 1.176 and 1.493 ns of
 CPU setup slack for seeds 1, 2 and 3 before full-screen scanout.
-The current packed build uses 1,194 of
-1,206 logic array blocks, so routing and local space still matter.
+The current packed build uses 1,198 of 1,206 logic array blocks, up
+from 1,194. Average interconnect usage remains 66%. Most free elements
+are in partly occupied blocks, so check placement after adding a feature.
 
 Quartus warns that the PLL rounds the requested 10 ns SDRAM phase
 shift to 9.943 ns. TimeQuest derives the clock from the fitted PLL.
 The fast-model and SDRAM read figures come from
-`create_timing_netlist -model fast` and `report_timing` on the 11,333 LE build.
+`create_timing_netlist -model fast` and `report_timing` on the 10,937 LE build.
 The SDRAM limits in `board.sdc` assume a PC133-class part and 1 ns of
 trace delay. The board's exact SDRAM part is unconfirmed.
+As in the previous fit, TimeQuest reports five unconstrained inputs and
+29 unconstrained outputs. The reported margins cover the constrained
+paths only.
 
-Synthesis by entity, before the fitter packs registers into logic elements.
-The indented peripheral rows are included in the peripheral total.
+Fitted logic elements by entity, after register packing. The indented
+peripheral rows are included in the peripheral total.
 
 | Entity | Logic elements |
-| --- | --- |
-| Whole design | 12,807 |
-| CPU core (`c33_core_mc.sv`) | 3,793 |
-| Peripherals (`wikireader_boot_io`) | 4,614 |
-| – 16-bit timers (six channels) | 1,691 |
-| – SD DMA | 966 |
-| – SPI | 414 |
-| – consoles | 392 |
-| – interrupt controller | 414 |
-| – GPIO | 202 |
-| Fabric glue, boot ROM and shared register RAM | 1,738 |
-| Internal RAM read multiplexers | 130 |
-| SDRAM controller | 1,406 |
-| LCD controller | 517 |
-| Keyboard link and touch sender | 271 |
-| VGA | 337 |
+| --- | ---: |
+| Whole design | 10,937 |
+| CPU core (`c33_core_mc.sv`) | 3,299 |
+| Peripherals (`wikireader_boot_io`) | 3,884 |
+| – 16-bit timers (six channels) | 1,406 |
+| – SD DMA | 832 |
+| – SPI | 337 |
+| – consoles | 323 |
+| – interrupt controller | 296 |
+| – GPIO | 144 |
+| Fabric glue, boot ROM and shared register RAM | 1,475 |
+| Internal RAM read multiplexers | 129 |
+| SDRAM controller | 1,177 |
+| LCD controller | 419 |
+| Keyboard link and touch sender | 258 |
+| VGA | 295 |
+| Top level | 1 |
 
 The M4K blocks hold the internal RAM (44), the register file (2), the
 shared register RAM, the SDRAM controller's fetch cache, data cache tags,
@@ -513,3 +537,31 @@ flip-flops, and Quartus builds RAMs of eight words from logic. The boot
 ROM is built from logic (`BOOT_ROM_LOGIC` on the fabric): as a block ROM it
 fills two M4K blocks, and Quartus then builds the register file from 1,184
 logic elements.
+
+### Trading compatibility or speed for space
+
+Two exploratory Fast Fits used Balanced synthesis, seed 1 and Minimize
+Area packing. Neither trial changes the default build. Fast Fit and the
+standard fit can give different timing margins.
+
+| Experiment | Fitted LEs | Free LEs | CPU setup slack |
+| --- | ---: | ---: | ---: |
+| Timers 0, 2, 3 and 5 with immediate compare writes, full CPU and DMA | 10,254 | 1,806 | 0.786 ns |
+| Six timers with immediate compare writes, simpler CPU memory path, omit IDMA | 10,169 | 1,891 | 1.336 ns |
+
+The first trial keeps both caches and all CPU fast paths. Linux uses
+timers 0 and 5 for the clocksource, 2 for clock events and 3 to wake
+from suspend. The trial sets `TIMER_CHANNELS` to `6'b101101` and bypasses
+the compare buffers even when control bit 5 requests them. The stock
+contrast driver accesses timer 1, and firmware expecting a buffered
+compare update can see a new value too soon.
+
+With the same Linux card image in Verilator, the prompt appeared 291.3
+million clocks after Grifo's entry with the full design and 290.7 million
+with the first trial. With just the CPU changes from the second trial
+and full peripherals it took 304.3 million clocks. Those changes request
+all memory accesses after address calculation and stall for a load's
+writeback instead of forwarding it. The second trial combined those
+changes with reduced peripherals to measure area only. Grifo uses IDMA
+for byte transfers, so removing it would also require a firmware audit.
+Neither trial frees an M4K block.

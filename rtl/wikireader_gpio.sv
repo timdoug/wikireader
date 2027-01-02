@@ -3,7 +3,9 @@ module wikireader_gpio #(
     parameter integer BUTTON_SAMPLE_BITS = 17,
     // Read registers back from a RAM outside the block, as in
     // wikireader_lcdc.
-    parameter SHARED_STORAGE = 0
+    parameter SHARED_STORAGE = 0,
+    // The fabric can align the read with its other byte-addressed words.
+    parameter WORD_READ = 0
 ) (
     input wire clk, reset, write,
     input wire [6:0] addr,
@@ -111,7 +113,7 @@ module wikireader_gpio #(
         );
     end endgenerate
     wire [31:0] word = {stored_word[31:8], base == 7'h0c ? port6 : stored_word[7:0]};
-    assign rdata = word >> {addr[1:0], 3'b0};
+    assign rdata = WORD_READ ? word : word >> {addr[1:0], 3'b0};
     assign flash_cs_n = port_regs[10][2];
     assign sd_cs_n = port_regs[10][0];
     assign sd_buffer = ~port_regs[6][2] & port_regs[6][3];

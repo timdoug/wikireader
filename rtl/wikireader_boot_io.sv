@@ -31,6 +31,9 @@ module wikireader_boot_io #(
     input wire [1:0] size,
     input wire [31:0] wdata,
     output reg [31:0] rdata,
+    // The fabric shifts these words to the requested byte lane.
+    output wire word_read,
+    output wire [31:0] read_word,
     output wire [3:0] storage_lanes,
     output wire [31:0] storage_wdata,
     input wire [31:0] storage_word,
@@ -132,7 +135,7 @@ module wikireader_boot_io #(
     assign storage_wdata = gpio_selected ? gpio_storage_data : itc_selected ? itc_storage_data :
                            own_storage_data;
 
-    wikireader_gpio #(.SHARED_STORAGE(SHARED_STORAGE)) gpio (
+    wikireader_gpio #(.SHARED_STORAGE(SHARED_STORAGE), .WORD_READ(1)) gpio (
         .clk(clk), .reset(reset), .write(access && write && gpio_selected),
         .addr(addr[6:0]), .size(size), .wdata(wdata), .rdata(gpio_data),
         .storage_lanes(gpio_lanes), .storage_wdata(gpio_storage_data), .storage_word(storage_word),
@@ -184,7 +187,7 @@ module wikireader_boot_io #(
         .write(access && write && watchdog_selected), .offset(addr[3:0]), .size(size), .wdata(wdata),
         .rdata(watchdog_data), .expired(watchdog_reset)
     );
-    wikireader_itc #(.SHARED_STORAGE(SHARED_STORAGE)) itc (
+    wikireader_itc #(.SHARED_STORAGE(SHARED_STORAGE), .WORD_READ(1)) itc (
         .clk(clk), .reset(reset), .write(access && write && itc_selected),
         .offset(addr[5:0] ^ 6'h20), .size(size), .wdata(wdata), .rdata(itc_data),
         .storage_lanes(itc_lanes), .storage_wdata(itc_storage_data), .storage_word(storage_word),
@@ -221,15 +224,16 @@ module wikireader_boot_io #(
     // or contrast rail. Publish nominal inputs for the firmware's ADC sweep.
     reg [15:0] adc_clk, adc_channels, adc_ctrl, adc_adv;
     reg [4:0] adc_ready;
+    // The DMA status bytes at 0x281 and 0x299..0x29c override the ITC.
+    assign word_read = gpio_selected || (itc_selected && !dma_selected);
+    assign read_word = gpio_selected ? gpio_data : itc_data;
     always @* begin
-        if (gpio_selected) rdata = gpio_data;
-        else if (spi_selected) rdata = spi_data;
+        if (spi_selected) rdata = spi_data;
         else if (uart_selected) rdata = {24'b0, uart_data};
         else if (touch_selected) rdata = {24'b0, touch_data};
         else if (timer_selected) rdata = {16'b0, timer_data};
         else if (watchdog_selected) rdata = watchdog_data;
         else if (dma_selected) rdata = dma_io_data;
-        else if (itc_selected) rdata = itc_data;
         else if (keyboard_selected) rdata = keyboard_rdata;
         else if (eth_selected) rdata = eth_word;
         else if (eth_buffer_selected) rdata = eth_buffer_word;
