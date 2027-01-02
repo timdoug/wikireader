@@ -34,10 +34,13 @@ module wikireader_sd_dma #(parameter integer RAM_BITS = 25) (
     reg advanced, tx_pending, tx_done, rx_done;
     reg [7:0] selectors;
 
-    reg [31:0] idma_base, descriptor_addr, descriptor_count, descriptor_source;
+    reg [31:0] idma_base, descriptor_addr;
     reg idma_enabled, idma_request, idma_armed, idma_pending;
     reg [1:0] descriptor_size;
-    reg [31:0] payload;
+    // The IDMA source is dead once its load returns. Reuse the read
+    // register for the SPI word. RX stores and IDMA count writebacks
+    // never overlap, so they can share the memory write register too.
+    reg [31:0] read_data, store_data;
 
     function automatic ram_address(input [31:0] address);
         // External RAM at 0x10000000, 0x0000-0x1fff, 0x80000-0x82fff and
@@ -57,7 +60,11 @@ module wikireader_sd_dma #(parameter integer RAM_BITS = 25) (
                           (!rx_word || rx_destination[1:0] == 0);
     assign spi_tx_valid = (state == TX_SEND && tx_active) ||
                           (state == IDMA_SEND && idma_active);
-    assign spi_tx_data = payload;
+    assign spi_tx_data = read_data;
+
+    // TX_SEND keeps the load address on the idle bus for the increment.
+    wire [31:0] next_address = mem_addr + (mem_size == WORD ? 32'd4 : 32'd1);
+    wire [15:0] address_high = addr[1] ? wdata[15:0] : wdata[31:16];
 
     always @* begin
         selected = 1'b1;
@@ -100,14 +107,15 @@ module wikireader_sd_dma #(parameter integer RAM_BITS = 25) (
         mem_write = 0;
         mem_addr = descriptor_addr;
         mem_size = WORD;
-        mem_wdata = payload;
+        mem_wdata = store_data;
         case (state)
             RX_STORE: begin
                 mem_addr = rx_destination;
                 mem_size = rx_word ? WORD : BYTE;
                 mem_write = 1;
             end
-            TX_LOAD: begin
+            TX_LOAD, TX_SEND: begin
+                mem_valid = state == TX_LOAD;
                 mem_addr = tx_source;
                 mem_size = tx_word ? WORD : BYTE;
             end
@@ -118,12 +126,11 @@ module wikireader_sd_dma #(parameter integer RAM_BITS = 25) (
             IDMA_SOURCE: mem_addr = {descriptor_addr[31:4], 4'd8};
             IDMA_DESTINATION: mem_addr = {descriptor_addr[31:4], 4'd12};
             IDMA_LOAD: begin
-                mem_addr = descriptor_source;
+                mem_addr = read_data;
                 mem_size = descriptor_size;
             end
             IDMA_WRITEBACK: begin
                 mem_addr = {descriptor_addr[31:4], 4'd4};
-                mem_wdata = descriptor_count - 32'd1;
                 mem_write = 1;
             end
             default: mem_valid = 0;
@@ -195,31 +202,31 @@ module wikireader_sd_dma #(parameter integer RAM_BITS = 25) (
                     16'h115a: rx_increment <= wdata[13];
                     16'h115c: rx_enabled <= wdata[0];
                     16'h1182: tx_word <= wdata[0];
-                    16'h1184: begin
-                        tx_source[15:0] <= wdata[15:0];
-                        if (size == WORD)
-                            tx_source[31:16] <= wdata[31:16];
+                    16'h1184, 16'h1186: begin
+                        if (!addr[1])
+                            tx_source[15:0] <= wdata[15:0];
+                        if (addr[1] || size == WORD)
+                            tx_source[31:16] <= address_high;
                     end
-                    16'h1186: tx_source[31:16] <= wdata[15:0];
-                    16'h1188: begin
-                        tx_destination[15:0] <= wdata[15:0];
-                        if (size == WORD)
-                            tx_destination[31:16] <= wdata[31:16];
+                    16'h1188, 16'h118a: begin
+                        if (!addr[1])
+                            tx_destination[15:0] <= wdata[15:0];
+                        if (addr[1] || size == WORD)
+                            tx_destination[31:16] <= address_high;
                     end
-                    16'h118a: tx_destination[31:16] <= wdata[15:0];
                     16'h1192: rx_word <= wdata[0];
-                    16'h1194: begin
-                        rx_source[15:0] <= wdata[15:0];
-                        if (size == WORD)
-                            rx_source[31:16] <= wdata[31:16];
+                    16'h1194, 16'h1196: begin
+                        if (!addr[1])
+                            rx_source[15:0] <= wdata[15:0];
+                        if (addr[1] || size == WORD)
+                            rx_source[31:16] <= address_high;
                     end
-                    16'h1196: rx_source[31:16] <= wdata[15:0];
-                    16'h1198: begin
-                        rx_destination[15:0] <= wdata[15:0];
-                        if (size == WORD)
-                            rx_destination[31:16] <= wdata[31:16];
+                    16'h1198, 16'h119a: begin
+                        if (!addr[1])
+                            rx_destination[15:0] <= wdata[15:0];
+                        if (addr[1] || size == WORD)
+                            rx_destination[31:16] <= address_high;
                     end
-                    16'h119a: rx_destination[31:16] <= wdata[15:0];
                     16'h119c: advanced <= wdata[0];
                     default: begin end
                 endcase
@@ -228,7 +235,7 @@ module wikireader_sd_dma #(parameter integer RAM_BITS = 25) (
             case (state)
                 IDLE: begin
                     if (spi_rx_valid && spi_rx_ready) begin
-                        payload <= spi_rx_data;
+                        store_data <= spi_rx_data;
                         idma_pending <= idma_active;
                         state <= RX_STORE;
                     end else if (tx_pending && tx_active && ram_address(tx_source) &&
@@ -238,15 +245,15 @@ module wikireader_sd_dma #(parameter integer RAM_BITS = 25) (
                     end else if (idma_pending && idma_active) begin
                         idma_pending <= 0;
                         descriptor_addr <= next_descriptor;
-                        if (idma_base[3:0] == 0 && ram_address(next_descriptor) &&
-                            ram_address({next_descriptor[31:4], 4'd12}))
+                        // All RAM regions contain whole 16-byte descriptors.
+                        if (idma_base[3:0] == 0 && ram_address(next_descriptor))
                             state <= IDMA_CONTROL;
                     end
                 end
                 RX_STORE: if (mem_ready) begin
                     rx_count <= rx_count - 1'b1;
                     if (rx_increment)
-                        rx_destination <= rx_destination + (rx_word ? 32'd4 : 32'd1);
+                        rx_destination <= next_address;
                     if (rx_count == 1) begin
                         rx_enabled <= 0;
                         rx_done <= 1;
@@ -254,14 +261,14 @@ module wikireader_sd_dma #(parameter integer RAM_BITS = 25) (
                     state <= IDLE;
                 end
                 TX_LOAD: if (mem_ready) begin
-                    payload <= mem_rdata;
+                    read_data <= mem_rdata;
                     state <= TX_SEND;
                 end
                 TX_SEND: if (!tx_active || spi_tx_ready) begin
                     if (tx_active) begin
                         tx_count <= tx_count - 1'b1;
                         if (tx_increment)
-                            tx_source <= tx_source + (tx_word ? 32'd4 : 32'd1);
+                            tx_source <= next_address;
                         if (tx_count == 1) begin
                             tx_enabled <= 0;
                             tx_done <= 1;
@@ -278,7 +285,7 @@ module wikireader_sd_dma #(parameter integer RAM_BITS = 25) (
                         state <= IDLE;
                 end
                 IDMA_COUNT: if (mem_ready) begin
-                    descriptor_count <= mem_rdata;
+                    store_data <= mem_rdata - 32'd1;
                     if (mem_rdata != 0)
                         state <= IDMA_SOURCE;
                     else
@@ -287,18 +294,18 @@ module wikireader_sd_dma #(parameter integer RAM_BITS = 25) (
                 // The source is checked from its register, a clock after
                 // it arrives, while the destination is read.
                 IDMA_SOURCE: if (mem_ready) begin
-                    descriptor_source <= mem_rdata;
+                    read_data <= mem_rdata;
                     state <= IDMA_DESTINATION;
                 end
                 IDMA_DESTINATION: if (mem_ready) begin
-                    if (mem_rdata == SPI_TXD && ram_address(descriptor_source) &&
-                        (descriptor_size == BYTE || descriptor_source[1:0] == 0))
+                    if (mem_rdata == SPI_TXD && ram_address(read_data) &&
+                        (descriptor_size == BYTE || read_data[1:0] == 0))
                         state <= IDMA_LOAD;
                     else
                         state <= IDLE;
                 end
                 IDMA_LOAD: if (mem_ready) begin
-                    payload <= mem_rdata;
+                    read_data <= mem_rdata;
                     state <= IDMA_SEND;
                 end
                 IDMA_SEND: begin
@@ -308,7 +315,7 @@ module wikireader_sd_dma #(parameter integer RAM_BITS = 25) (
                         state <= IDMA_WRITEBACK;
                 end
                 IDMA_WRITEBACK: if (mem_ready) begin
-                    if (descriptor_count == 1)
+                    if (store_data == 0)
                         idma_armed <= 0;
                     state <= IDLE;
                 end
