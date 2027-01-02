@@ -6,6 +6,7 @@ module boot_rom_test;
     reg [31:0] image [0:255];
     reg [31:0] fetch_address, data_address;
     reg data_req, data_write = 0;
+    reg [1:0] data_size = 2;
     reg [31:0] write_data;
 
     task automatic register_access(input [15:0] addr, input wr, input [31:0] value);
@@ -39,7 +40,7 @@ module boot_rom_test;
         force dut.fabric.c_d_addr = data_address;
         force dut.fabric.c_d_write = data_write;
         force dut.fabric.c_d_wdata = write_data;
-        force dut.fabric.c_d_size = 2;
+        force dut.fabric.c_d_size = data_size;
         // Model cache hits and inject fills at the RAM interface.
         force dut.sdram.fill_we = 0;
         force dut.sdram.ram_hit = 1;
@@ -90,6 +91,31 @@ module boot_rom_test;
         register_access('h1608, 1, 'hff7fffff);
         register_access('h1608, 0, 'h017f0fff);
         register_access('h1a18, 0, 'h87654321);
+        // Alternate RAM and LCD byte reads at different offsets. Change
+        // the address during the I/O wait to check the saved byte index.
+        data_address = 'h100;
+        data_req = 1;
+        data_write = 1;
+        write_data = 'hfedcba98;
+        @(negedge clk);
+        data_write = 0;
+        data_size = 0;
+        for (n = 0; n < 4; n = n + 1) begin
+            data_req = 1;
+            data_address = 'h100 + n;
+            @(negedge clk);
+            if (dut.fabric.c_d_ready !== 1 || dut.fabric.d_rdata !== (32'hfedcba98 >> (8*n)))
+                $fatal(1, "RAM byte offset %0d", n);
+            data_address = 'h301a1b - n;
+            @(negedge clk);
+            data_req = 0;
+            data_address = 'h100 + n;
+            @(negedge clk);
+            if (dut.fabric.c_d_ready !== 1 || dut.fabric.d_rdata !== (32'h87654321 >> (8*(3-n))))
+                $fatal(1, "LCD byte offset %0d", 3-n);
+        end
+        register_access('h0299, 1, 'h99);
+        register_access('h0299, 0, 'h99);
         $display("Boot ROM, simultaneous fetches and shared register reads passed");
         $finish;
     end

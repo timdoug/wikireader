@@ -225,16 +225,19 @@ module wikireader_fabric #(
     // accepted and their answer is registered again.
     reg io_write;
     reg [31:0] io_addr, io_wdata, io_data;
-    reg [1:0] io_size, ram_byte, b_bank;
-    wire [4:0] io_shift = {io_addr[1:0], 3'b0};
+    reg [1:0] io_size, io_byte, b_bank;
     wire [31:0] b_word;
-    assign d_rdata = ram_ready ? b_word >> {ram_byte, 3'b0} : io_ready ? io_data : ext_d_rdata;
+    // The internal RAM returns a word one cycle after acceptance. I/O
+    // returns its word one cycle later and carries the byte index with it.
+    // SDRAM already aligns its response, including early cache hits.
+    wire [31:0] local_word = ram_ready ? b_word : io_data;
+    wire [1:0] local_byte = ram_ready ? io_addr[1:0] : io_byte;
+    assign d_rdata = ram_ready || io_ready ? local_word >> {local_byte, 3'b0} : ext_d_rdata;
     always @(posedge clk) begin
         io_write <= p_write;
         io_addr <= p_addr;
         io_size <= p_size;
         io_wdata <= p_wdata;
-        ram_byte <= p_addr[1:0];
         b_bank <= p_slot[12:11];
         if (reset) begin
             pend <= 0;
@@ -559,9 +562,8 @@ module wikireader_fabric #(
         assign storage_word = 0;
     end endgenerate
 
-    // One byte aligner for ROM and register RAM reads. The other
-    // peripherals (including DMA bytes inside the ITC) already return the
-    // selected register in the low bits.
+    // Only word sources need alignment. The other peripherals (including
+    // DMA bytes inside the ITC) return the selected register in the low bits.
     wire lcd_read_sel = io_addr[31:8] == 24'h00301a;
     wire rom_read_sel = io_addr[31:10] == 22'h003001;
     wire id_read_sel = io_addr[31:2] == 30'h00008000;
@@ -573,15 +575,17 @@ module wikireader_fabric #(
     wire peripheral = io_addr[31:16] == 16'h0030;
     always @(posedge clk) begin
         if (io_strobe) begin
+            io_byte <= 0;
             if (extension)
                 io_data <= {16'h5752, 16'(NATIVE_WIDTH)};
             else if (features)
                 io_data <= 32'h57460001;
             else if (io_addr == 32'h00c00000)
                 io_data <= reset_entry;
-            else if (lcd_read_sel || rom_read_sel || id_read_sel || (peripheral && boot_word_read))
-                io_data <= io_word >> io_shift;
-            else if (peripheral)
+            else if (lcd_read_sel || rom_read_sel || id_read_sel || (peripheral && boot_word_read)) begin
+                io_data <= io_word;
+                io_byte <= io_addr[1:0];
+            end else if (peripheral)
                 io_data <= boot_io_data;
             else
                 io_data <= 0;
