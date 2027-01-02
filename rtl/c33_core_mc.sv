@@ -121,13 +121,13 @@ module c33_core #(
     // Destinations of load data.
     localparam [2:0] M_NONE = 0, M_GPR = 1, M_ALR = 2, M_AHR = 3, M_T = 4, M_PSR = 5;
     // Adder operands.
-    localparam [2:0] L_A = 0, L_B = 1, L_SP = 2, L_PC = 3, L_MAR = 4, L_ZERO = 5;
+    localparam [2:0] L_A = 0, L_B = 1, L_SP = 2, L_PC = 3, L_ZERO = 4;
     localparam RS_B = 0, RS_IMM = 1;
     localparam [1:0] I_K = 0, I_DECODE = 1;
     // Next PC sources at retirement.
     localparam [1:0] P_PLUS = 0, P_TARGET = 1, P_T = 2;
     // Register file write data.
-    localparam [2:0] W_ALU = 0, W_EXT = 1, W_SPECIAL = 2, W_SWAP = 3, W_T = 4;
+    localparam [1:0] W_ALU = 0, W_T = 1, W_SPECIAL = 2, W_SWAP = 3;
 
     function automatic [31:0] extend_load(
         input [31:0] value, input [1:0] size, input sign_extend
@@ -489,7 +489,10 @@ module c33_core #(
     wire [31:0] a_value = a_pending || a_bypass ? a_held : a_ram;
     wire [31:0] b_value = b_pending || b_bypass ? b_held : b_ram;
     wire [31:0] a_ext = half_multiply ? {{16{signed_multiply && a_value[15]}}, a_value[15:0]} : a_value;
-    wire [31:0] b_ext = half_multiply ? {{16{signed_multiply && b_value[15]}}, b_value[15:0]} : b_value;
+    // Register moves and halfword multiplies both start with an extended
+    // B operand. Other operations use the full word, including addresses.
+    wire [1:0] b_size = half_multiply ? HALF : d_res == R_EXTEND ? d_width : WORD;
+    wire [31:0] b_ext = extend_load(b_value, b_size, d_signed || signed_multiply);
 
     reg m_valid;
     reg [2:0] m_dest;
@@ -526,7 +529,6 @@ module c33_core #(
             L_B: lhs = b_ext;
             L_SP: lhs = sp;
             L_PC: lhs = pc;
-            L_MAR: lhs = mar;
             default: lhs = 32'b0;
         endcase
         rhs = r_sel == RS_B ? b_value : imm;
@@ -663,7 +665,7 @@ module c33_core #(
     reg [2:0] rq_dest;
     reg [3:0] rq_idx;
     reg [31:0] wdata;
-    reg [2:0] w_sel;
+    reg [1:0] w_sel;
     always @* begin
         l_sel = L_ZERO;
         r_sel = RS_IMM;
@@ -696,7 +698,12 @@ module c33_core #(
                         r_sel = RS_IMM;
                         sub = d_op == OP_SUB;
                     end
-                    if (d_res == R_IMM) begin
+                    if (d_res == R_EXTEND) begin
+                        // B + 0 writes back through the existing ALU port.
+                        l_sel = L_B;
+                        r_sel = RS_IMM;
+                        imm_sel = I_K;
+                    end else if (d_res == R_IMM) begin
                         l_sel = L_ZERO;
                         r_sel = RS_IMM;
                     end
@@ -704,8 +711,7 @@ module c33_core #(
                         l_sel = L_ZERO;
                         r_sel = RS_B;
                     end
-                    w_sel = d_res == R_SPECIAL ? W_SPECIAL : d_res == R_EXTEND ? W_EXT :
-                            d_res == R_SWAP ? W_SWAP : W_ALU;
+                    w_sel = d_res == R_SPECIAL ? W_SPECIAL : d_res == R_SWAP ? W_SWAP : W_ALU;
                 end
                 C_MEM, C_BIT: begin
                     l_sel = d_sprel ? L_SP : L_B;
@@ -1026,7 +1032,6 @@ module c33_core #(
     // the port from registers and load_hold, so a stalled base update or an
     // interrupted execute step leaves it idle for a clock.
     wire [31:0] load_data = extend_load(d_rdata, m_size, m_signed);
-    wire [31:0] ext_loaded = extend_load(b_value, d_width, d_signed);
     wire step_writes = (state == S_EXEC && exec_writes && !load_hold) ||
                        (state == S_MEM && d_postinc);
     // The adder and the shifter settle last, so their results enter the
@@ -1035,7 +1040,6 @@ module c33_core #(
     wire [31:0] late_data = w_sel == W_T ? shift_result : alu_out;
     reg [31:0] early_data;
     always @* case (w_sel)
-        W_EXT: early_data = ext_loaded;
         W_SPECIAL: early_data = special_value;
         default: early_data = d_op == OP_SWAP ?
             {b_value[7:0], b_value[15:8], b_value[23:16], b_value[31:24]} :
