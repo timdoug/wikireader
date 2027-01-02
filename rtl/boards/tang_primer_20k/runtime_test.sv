@@ -193,6 +193,19 @@ module primer_runtime_test;
         expect_timer(7'h5c, 16'h0021);
         expect_timer(7'h5e, 1);
 
+        // Timer 4 wraps every clock with B = 0. Its active A is 1 from
+        // DAC 1, but the buffered A still holds the reset value of zero.
+        write_timer(7'h68, 8);
+        write_timer(7'h26, 3);
+        if ({a[4], b[4]} !== 2'b01) $fatal(1, "Unexpected A match at wrap");
+        write_timer(7'h26, 'h21);
+        if ({a[4], b[4]} !== 2'b11) $fatal(1, "Missed buffered zero at wrap");
+        write_timer(7'h20, 7);
+        if ({a[4], b[4]} !== 2'b01) $fatal(1, "Stale buffered zero at wrap");
+        write_timer(7'h26, 1);
+        if ({a[4], b[4]} !== 2'b01) $fatal(1, "Stale active zero at wrap");
+        write_timer(7'h26, 0);
+
         // Channel 2 divides by four for several periods. Switching to
         // divide-by-16 must discard the old phase's high bits.
         write_timer(7'h12, 16'hffff);

@@ -63,6 +63,10 @@ module wikireader_timer16 #(
     // data selectors, leaving just the individual write enables below.
     wire [15:0] odd_data = |dac_write ? {6'b0, wdata[15:6]} : wdata;
     wire [15:0] even_data = |dac_write ? {10'b0, wdata[5:0]} : wdata;
+    // A wrap compares the newly loaded A against zero. Check the two
+    // shared write buses once and keep that bit with each copy of A.
+    wire odd_zero = odd_data == 0;
+    wire even_zero = even_data == 0;
     wire cascade_pulse;
     generate for (i = 0; i < 6; i = i + 1) begin : timer
         if (!CHANNELS[i]) begin : absent
@@ -80,7 +84,8 @@ module wikireader_timer16 #(
             reg [3:0] prescale;
             reg [15:0] counter, a, b, a_buffer, b_buffer;
             reg [11:0] phase, phase_limit;
-            wire next_a_zero = control[5] ? a_buffer == 0 : a == 0;
+            reg a_zero, a_buffer_zero;
+            wire next_a_zero = control[5] ? a_buffer_zero : a_zero;
 
             wire running = control[0] && clock_enable[i] && !(advanced && paused[i]);
             wire internal_tick = running && !control[3] && prescale[3];
@@ -92,6 +97,7 @@ module wikireader_timer16 #(
             wire write_clock = write && offset == CLOCK_CTL;
             wire write_a = (write && offset == BASE) || dac_write[DAC_INDEX];
             wire [15:0] a_data = i % 2 == 1 ? odd_data : even_data;
+            wire data_zero = i % 2 == 1 ? odd_zero : even_zero;
 
             // Decode the buffer bit with the address, so each pair of
             // active and buffered bits feeds one four-input LUT.
@@ -138,6 +144,8 @@ module wikireader_timer16 #(
                     b <= 0;
                     a_buffer <= 0;
                     b_buffer <= 0;
+                    a_zero <= 1;
+                    a_buffer_zero <= 1;
                 end else begin
                     if (write_control)
                         control <= (wdata[8:0] & 9'h07d) | {advanced ? wdata[8] : control[8], 8'b0};
@@ -156,12 +164,14 @@ module wikireader_timer16 #(
                         counter <= next_count;
 
                     if ((preset && wdata[5]) || (b_match && control[5])) begin
-                        a <= a_buffer;
+                        {a_zero, a} <= {a_buffer_zero, a_buffer};
                         b <= b_buffer;
                     end
                     if (write_a) begin
-                        if (control[5]) a_buffer <= a_data;
-                        else a <= a_data;
+                        if (control[5])
+                            {a_buffer_zero, a_buffer} <= {data_zero, a_data};
+                        else
+                            {a_zero, a} <= {data_zero, a_data};
                     end
                     if (write && offset == BASE + 7'd2) begin
                         if (control[5]) b_buffer <= wdata;
