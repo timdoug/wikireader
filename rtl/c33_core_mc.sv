@@ -574,9 +574,18 @@ module c33_core #(
     wire [35:0] term = booth_term(booth_digit, mcand);
     wire [34:0] booth_sum = macc + term[34:0] + {34'b0, term[35]};
 
+    // Special register reads and stack writes use separate steps. Share
+    // the wide selector by choosing the register number first.
+    reg [3:0] special_index;
     reg [31:0] special_value;
     always @* begin
-        case (rs)
+        case (state)
+            S_PUSH: special_index = stack_reg;
+            S_BRK1: special_index = 15;
+            S_EXC2, S_EXC4: special_index = 0;
+            default: special_index = rs;
+        endcase
+        case (special_index)
             0: special_value = psr;
             1: special_value = sp;
             2: special_value = alr;
@@ -792,7 +801,7 @@ module c33_core #(
                 req = 1;
                 req_write = 1;
                 if (special_stack)
-                    wdata = stack_reg == 4'd2 ? alr : ahr;
+                    wdata = special_value;
                 // Read the next register while this one is stored.
                 if (can_issue && !stack_final)
                     a_idx = stack_next;
@@ -837,7 +846,7 @@ module c33_core #(
             S_BRK1: begin
                 req = 1;
                 req_write = 1;
-                wdata = pc_plus;
+                wdata = special_value;
                 a_idx = 0;
             end
             S_BRK2: begin
@@ -862,7 +871,7 @@ module c33_core #(
             S_EXC2, S_EXC3, S_EXC4: begin
                 req = state != S_EXC2;
                 req_write = 1;
-                wdata = state == S_EXC3 ? t : psr;
+                wdata = state == S_EXC3 ? t : special_value;
                 l_sel = L_SP;
                 kval = state == S_EXC2 ? 4'd4 : 4'd8;
                 sub = 1;

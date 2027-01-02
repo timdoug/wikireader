@@ -184,6 +184,11 @@ static void build_fixture(uint32_t *irq_pc, uint32_t *nmi_pc, uint32_t *wake_pc,
     emit(0x0093);                     /* pushs ahr/pops ahr */
     emit(0xa003);
     emit(0x00d3);
+    emit(0x0092);                     /* pushs alr alone */
+    emit(0xa002);
+    emit(0x00d2);
+    emit(0xa425);                     /* read back alr, then ahr */
+    emit(0xa436);
     emit(0x009f);                     /* unsupported special stack register is a no-op */
 
     for (unsigned cond = 0; cond < 20; cond++) {
